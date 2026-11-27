@@ -82,12 +82,12 @@ fn public_lobbies_are_bounded() {
     l.max_members = 1000;
     l.attrs = vec![
         attr("ok", crate::lobby::Value::Str("fine".into())),
-        attr("huge", crate::lobby::Value::Str("v".repeat(5000))),
+        attr("huge", crate::lobby::Value::Str("v".repeat(PUBLIC_VALUE_BYTES + 1))),
         attr(&"k".repeat(300), crate::lobby::Value::Int(1)),
         attr("nan", crate::lobby::Value::Double(f64::NAN)),
     ];
     l.attrs.extend((0..500).map(|i| attr(&format!("a{i}"), crate::lobby::Value::Bool(true))));
-    l.members = vec![Member { id: PeerId([1; 16]), attrs: vec![attr("big", crate::lobby::Value::Str("m".repeat(2000)))] }];
+    l.members = vec![Member { id: PeerId([1; 16]), attrs: vec![attr("big", crate::lobby::Value::Str("m".repeat(PUBLIC_VALUE_BYTES + 1)))] }];
     let mut m = Msg::State { lobby: l.clone(), secret: [0; 32] };
     assert!(cap_public(&mut m));
     let Msg::State { lobby: got, .. } = m else { unreachable!() };
