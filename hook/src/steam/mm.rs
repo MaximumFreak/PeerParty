@@ -252,6 +252,10 @@ pub fn current_lobby_id() -> Option<u64> {
     steam_lobby(&current_lobby()?.id)
 }
 
+fn is_hidden(key: &str) -> bool {
+    key.len() >= HIDDEN.len() && key.as_bytes()[..HIDDEN.len()].eq_ignore_ascii_case(HIDDEN.as_bytes())
+}
+
 fn attr<'a>(l: &'a Lobby, key: &str) -> Option<&'a Attr> {
     l.attrs.iter().find(|a| a.key == key)
 }
@@ -260,8 +264,12 @@ fn text(l: &Lobby, key: &str) -> Option<String> {
     attr(l, key).map(|a| a.value.text())
 }
 
+fn visible_text(l: &Lobby, key: &str) -> Option<String> {
+    (!is_hidden(key)).then(|| l.attrs.iter().find(|a| a.key.eq_ignore_ascii_case(key) && !is_hidden(&a.key)).map(|a| a.value.text())).flatten()
+}
+
 fn visible(attrs: &[Attr]) -> Vec<&Attr> {
-    attrs.iter().filter(|a| !a.key.starts_with(HIDDEN)).collect()
+    attrs.iter().filter(|a| !is_hidden(&a.key)).collect()
 }
 
 fn permission(kind: i64, joinable: bool) -> Permission {
@@ -335,7 +343,7 @@ fn set_hidden(l: &mut Lobby, key: &str, value: String) {
 // ---- search ----
 
 fn lobby_int(l: &Lobby, key: &str) -> Option<i64> {
-    text(l, key).and_then(|v| v.trim().parse().ok())
+    visible_text(l, key).and_then(|v| v.trim().parse().ok())
 }
 
 /// Steam's ELobbyComparison: how the lobby's value compares with the filter's.
@@ -354,7 +362,7 @@ fn compare(ord: std::cmp::Ordering, cmp: i32) -> bool {
 
 fn passes(l: &Lobby, f: &Filter) -> bool {
     match f {
-        Filter::Str(k, v, cmp) => match text(l, k) {
+        Filter::Str(k, v, cmp) => match visible_text(l, k) {
             Some(have) => compare(have.as_str().cmp(v.as_str()), *cmp),
             None => *cmp == 3,
         },
@@ -624,7 +632,7 @@ vmethod! {
         let k = s(key);
         let v = view(lobby)
             .and_then(|l| {
-                let v = l.attrs.iter().find(|a| a.key.eq_ignore_ascii_case(&k) && !a.key.starts_with(HIDDEN))?.value.text();
+                let v = visible_text(&l, &k)?;
                 let mapped = crate::steam::lan::ids_in_text(l.owner, v.clone());
                 if mapped != v {
                     crate::log::throttled(&format!("steam-lan lobby data mapped {k}"), 3, |n| {
@@ -645,7 +653,7 @@ vmethod! {
         crate::log::throttled(&format!("steam-lan set lobby data {k}"), 3, |n| {
             log!("steam-lan SetLobbyData {k}={} n={n}", v.chars().take(120).collect::<String>())
         });
-        if k.is_empty() || k.starts_with(HIDDEN) {
+        if k.is_empty() || is_hidden(&k) {
             return false;
         }
         edit(lobby, |l| {
@@ -694,7 +702,7 @@ vmethod! {
 vmethod! {
     fn delete_lobby_data(_this: usize, lobby: u64, key: *const c_char) -> bool {
         let k = s(key);
-        if k.starts_with(HIDDEN) {
+        if is_hidden(&k) {
             return false;
         }
         edit(lobby, |l| {
@@ -721,13 +729,16 @@ vmethod! {
     fn set_lobby_member_data(_this: usize, lobby: u64, key: *const c_char, value: *const c_char) {
         let (k, v) = (s(key), s(value));
         crate::steam::lan::dump("set-member-data", None, format!("{k}={v}").as_bytes());
+        if k.is_empty() || is_hidden(&k) {
+            return;
+        }
         let Some(lan) = lan() else { return };
         // The same value again changes nothing, and Steam says nothing about it: a game
         // that sets its member data on every LobbyDataUpdate_t would otherwise answer
         // its own update forever.
         let same = lan
             .lobby(&core_id(lobby))
-            .and_then(|l| l.member(lan.me()).and_then(|m| m.attrs.iter().find(|a| a.key == k).map(|a| a.value.text() == v)))
+            .and_then(|l| l.member(lan.me()).and_then(|m| m.attrs.iter().find(|a| a.key.eq_ignore_ascii_case(&k)).map(|a| a.value.text() == v)))
             .unwrap_or(false);
         crate::log::throttled("steam-lan SetLobbyMemberData", 4, |n| {
             log!("steam-lan SetLobbyMemberData n={n} {k}{}", if same { " (unchanged: no update)" } else { "" })

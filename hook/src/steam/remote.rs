@@ -177,6 +177,7 @@ vmethod! {
 vmethod! {
     fn v_read(this: usize, file: *const c_char, out: *mut u8, len: i32) -> i32 {
         let Some(d) = dir() else {
+            watched();
             let got = call_real!(this, "FileRead", fn(*const c_char, *mut u8, i32) -> i32, 0, file, out, len);
             if got == 0 && len > 0 {
                 let name = name_of(file).unwrap_or_default();
@@ -239,6 +240,7 @@ static READS: LazyLock<Mutex<HashMap<u64, Vec<u8>>>> = LazyLock::new(Mutex::defa
 vmethod! {
     fn v_read_async(this: usize, file: *const c_char, offset: u32, len: u32) -> u64 {
         let Some(d) = dir() else {
+            watched();
             return call_real!(this, "FileReadAsync", fn(*const c_char, u32, u32) -> u64, 0, file, offset, len);
         };
         let call = crate::steam::new_call();
@@ -259,7 +261,7 @@ vmethod! {
         r.extend_from_slice(&offset.to_le_bytes());
         r.extend_from_slice(&(got.len() as u32).to_le_bytes());
         r.extend_from_slice(&[0u8; 4]);
-        {
+        if result == RESULT_OK {
             let mut reads = crate::sys::lock(&READS);
             // A game that never collects its reads mustn't keep them all.
             if reads.len() >= 64 {
@@ -335,14 +337,19 @@ static NEXT_STREAM: AtomicU64 = AtomicU64::new(0x5050_0000_0000_0001);
 
 vmethod! {
     fn v_stream_open(this: usize, file: *const c_char) -> u64 {
-        if dir().is_none() {
+        let Some(d) = dir() else {
             watched();
             return call_real!(this, "FileWriteStreamOpen", fn(*const c_char) -> u64, u64::MAX, file);
-        }
+        };
         let Some(name) = name_of(file) else { return u64::MAX };
+        if file_in(&d, &name).is_none() {
+            return u64::MAX;
+        }
         let mut s = crate::sys::lock(&STREAMS);
         if s.len() >= 16 {
-            return u64::MAX;
+            if let Some(old) = s.keys().min().copied() {
+                s.remove(&old);
+            }
         }
         let h = NEXT_STREAM.fetch_add(1, Ordering::Relaxed);
         s.insert(h, (name, Vec::new()));
@@ -390,6 +397,7 @@ vmethod! {
 vmethod! {
     fn v_exists(this: usize, file: *const c_char) -> bool {
         let Some(d) = dir() else {
+            watched();
             return call_real!(this, "FileExists", fn(*const c_char) -> bool, false, file);
         };
         name_of(file).and_then(|n| file_in(&d, &n)).is_some_and(|p| p.is_file())
@@ -441,7 +449,10 @@ vmethod! {
     fn v_count(this: usize) -> i32 {
         let n = match dir() {
             Some(d) => list(&d).len() as i32,
-            None => call_real!(this, "GetFileCount", fn() -> i32, 0),
+            None => {
+                watched();
+                call_real!(this, "GetFileCount", fn() -> i32, 0)
+            }
         };
         crate::log::throttled(&format!("steam-remote count {n}"), 2, |_| {
             log!("steam-remote: GetFileCount -> {n}")
@@ -456,6 +467,7 @@ static NAMES: LazyLock<Mutex<HashMap<String, CString>>> = LazyLock::new(Mutex::d
 vmethod! {
     fn v_name_and_size(this: usize, i: i32, size: *mut i32) -> *const c_char {
         let Some(d) = dir() else {
+            watched();
             return call_real!(this, "GetFileNameAndSize", fn(i32, *mut i32) -> *const c_char, std::ptr::null(), i, size);
         };
         let files = list(&d);
@@ -572,7 +584,10 @@ mod tests {
         let mut buf = [0u8; 8];
         assert!(unsafe { v_read_async_complete(0, call, buf.as_mut_ptr(), 8) } != 0);
         assert_eq!(&buf[..2], b"ne");
+        let missing_call = unsafe { v_read_async(0, c"saves/missing.sav".as_ptr(), 0, 8) };
+        assert_eq!(unsafe { v_read_async_complete(0, missing_call, buf.as_mut_ptr(), 8) }, 0);
         // Streams.
+        assert_eq!(unsafe { v_stream_open(0, c"../escape.bin".as_ptr()) }, u64::MAX);
         let h = unsafe { v_stream_open(0, c"big.bin".as_ptr()) };
         assert!(unsafe { v_stream_chunk(0, h, b"ab".as_ptr(), 2) } != 0);
         assert!(unsafe { v_stream_chunk(0, h, b"cd".as_ptr(), 2) } != 0);

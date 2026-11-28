@@ -380,7 +380,8 @@ fn run(conn: &mut TcpStream, c: &mut Conn) -> io::Result<()> {
                     log!("demonware lobby: duplicate client auth ignored");
                     continue;
                 }
-                if whole.len() < 8 {
+                // 2-byte header (AB 82) + at least 1 payload byte + 8-byte trailer.
+                if body.len() <= 10 || whole.len() < 15 {
                     continue;
                 }
                 c.transcript.extend_from_slice(&whole[..whole.len() - 8]);
@@ -426,8 +427,11 @@ fn call(conn: &mut TcpStream, c: &mut Conn, keys: &Keys, plain: &[u8]) -> io::Re
     // The length counts the service id and the task's bytes (after 0x86); the rest is
     // the cipher's zero padding.
     let len = u32::from_le_bytes(plain[..4].try_into().unwrap()) as usize;
+    let Some(end) = 5usize.checked_add(len).filter(|&end| (6..=plain.len()).contains(&end)) else {
+        log!("demonware lobby: invalid call length {len} for {} decrypted bytes", plain.len());
+        return Ok(());
+    };
     let service = plain[5];
-    let end = 5usize.saturating_add(len).clamp(6, plain.len());
     let rest = &plain[6..end];
     // The task id, typed (3 then the id), or bare in builds without types.
     let (task, args) = match rest {

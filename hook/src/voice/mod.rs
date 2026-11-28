@@ -300,6 +300,18 @@ impl Room {
         }
         self.events.push_back(ev);
     }
+
+    fn peer_left(&mut self, peer: PeerId) -> bool {
+        self.opus.forget(&peer);
+        if self.heard.remove(&peer).is_some() {
+            self.push_event(RoomEvent::Speaking(peer, false));
+        }
+        let left = self.members.remove(&peer);
+        if left {
+            self.push_event(RoomEvent::Left(peer));
+        }
+        left
+    }
 }
 
 #[derive(Default)]
@@ -413,6 +425,7 @@ pub fn leave(lan: &Lan, room: &str) -> bool {
         send(lan, *peer, room, CH_CTRL, &[LEAVE], true);
     }
     log!("voice left room {room}");
+    devices::drop_room(room);
     devices::update();
     true
 }
@@ -686,11 +699,10 @@ pub fn on_event(lan: &Lan, ev: &Event) {
             let mut s = crate::sys::lock(&S);
             for r in s.rooms.values_mut() {
                 r.greeted.remove(peer);
-                r.opus.forget(peer);
-                if r.members.remove(peer) {
-                    r.push_event(RoomEvent::Left(*peer));
-                }
+                r.peer_left(*peer);
             }
+            drop(s);
+            devices::drop_peer(*peer);
         }
         _ => {}
     }
@@ -724,10 +736,7 @@ fn sweep(lan: &Lan) {
             for (p, known) in &strangers {
                 if !known {
                     r.greeted.remove(p);
-                    r.opus.forget(p);
-                    if r.members.remove(p) {
-                        r.push_event(RoomEvent::Left(*p));
-                    }
+                    r.peer_left(*p);
                 } else if r.greeted.insert(*p) && !r.members.contains(p) {
                     greet.push((name.clone(), *p));
                 }
@@ -765,10 +774,7 @@ pub fn pump(lan: &Lan) {
                     reply = kind == JOIN;
                 }
                 LEAVE => {
-                    r.opus.forget(&p.peer);
-                    if r.members.remove(&p.peer) {
-                        r.push_event(RoomEvent::Left(p.peer));
-                    }
+                    r.peer_left(p.peer);
                 }
                 AUDIO | OPUS => {
                     if !r.members.contains(&p.peer) {
@@ -1060,6 +1066,14 @@ mod devices {
         while queue.len() > MAX_QUEUE {
             queue.pop_front();
         }
+    }
+
+    pub(super) fn drop_room(room: &str) {
+        crate::sys::lock(&QUEUES).retain(|(r, _), _| r != room);
+    }
+
+    pub(super) fn drop_peer(peer: PeerId) {
+        crate::sys::lock(&QUEUES).retain(|(_, p), _| *p != peer);
     }
 
     /// One frame of everyone's voices, added together (interleaved stereo).

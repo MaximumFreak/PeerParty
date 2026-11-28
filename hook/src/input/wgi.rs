@@ -28,6 +28,8 @@ use crate::sys::hook::with_lock;
 type GamepadReading = unsafe extern "system" fn(usize, *mut u8) -> i32;
 type RawReading = unsafe extern "system" fn(usize, u32, *mut u8, u32, *mut i32, u32, *mut f64, *mut u64) -> i32;
 type PutVibration = unsafe extern "system" fn(usize, Vibration) -> i32;
+type RoGetFactory = unsafe extern "system" fn(usize, *const [u8; 16], *mut usize) -> i32;
+type GetVectorView = unsafe extern "system" fn(usize, *mut usize) -> i32;
 
 /// `Windows.Gaming.Input.GamepadVibration`: left and right motors, the triggers'.
 #[repr(C)]
@@ -46,6 +48,10 @@ static NAV: OnceLock<GenericDetour<GamepadReading>> = OnceLock::new();
 static ARCADE: OnceLock<GenericDetour<GamepadReading>> = OnceLock::new();
 static FLIGHT: OnceLock<GenericDetour<GamepadReading>> = OnceLock::new();
 static WHEEL: OnceLock<GenericDetour<GamepadReading>> = OnceLock::new();
+static RO_FACTORY: OnceLock<GenericDetour<RoGetFactory>> = OnceLock::new();
+static GET_GAMEPADS: OnceLock<GenericDetour<GetVectorView>> = OnceLock::new();
+static GET_RAWS: OnceLock<GenericDetour<GetVectorView>> = OnceLock::new();
+static GET_NAVS: OnceLock<GenericDetour<GetVectorView>> = OnceLock::new();
 /// Which of the hooks are in (a slot taken whose hook couldn't be switched on isn't).
 static ENABLED: AtomicU32 = AtomicU32::new(0);
 const GAMEPAD_BIT: u32 = 1;
@@ -116,7 +122,160 @@ fn both() -> bool {
     ENABLED.load(Ordering::Relaxed) & (GAMEPAD_BIT | RAW_BIT) == GAMEPAD_BIT | RAW_BIT
 }
 
+/// Hooks `combase.dll`'s `RoGetActivationFactory` export so `Windows.Gaming.Input`
+/// statics are intercepted synchronously when the game first requests them (no polling
+/// race). Safe under the loader lock: detours an already-loaded export and calls nothing.
+pub(super) fn hook_factory() {
+    if RO_FACTORY.get().is_some() {
+        return;
+    }
+    let Some(combase) = module("combase.dll") else { return };
+    if let Some(a) = proc_addr(combase, c"RoGetActivationFactory".as_ptr().cast()) {
+        arm(&RO_FACTORY, a, ro_get_activation_factory as RoGetFactory, "RoGetActivationFactory");
+    }
+}
+
+unsafe extern "system" fn ro_get_activation_factory(class_id: usize, iid: *const [u8; 16], out: *mut usize) -> i32 {
+    let Some(h) = RO_FACTORY.get() else { return -1 };
+    let hr = unsafe { h.call(class_id, iid, out) };
+    if hr < 0 || out.is_null() || iid.is_null() {
+        return hr;
+    }
+    let obj = unsafe { *out };
+    if obj == 0 {
+        return hr;
+    }
+    let got = unsafe { *iid };
+    if got == IID_GAMEPAD_STATICS {
+        arm(&GET_GAMEPADS, unsafe { slot(obj, 10) }, get_gamepads as GetVectorView, "IGamepadStatics::get_Gamepads");
+        if ENABLED.load(Ordering::Relaxed) & GAMEPAD_BIT == 0
+            && let Some(c) = unsafe { first_of(obj, 10) }
+        {
+            hook_gamepad_item(c);
+            unsafe { release(c) };
+        }
+    } else if got == IID_RAW_STATICS {
+        arm(&GET_RAWS, unsafe { slot(obj, 10) }, get_raws as GetVectorView, "IRawGameControllerStatics::get_RawGameControllers");
+        if ENABLED.load(Ordering::Relaxed) & RAW_BIT == 0
+            && let Some(c) = unsafe { first_of(obj, 10) }
+        {
+            hook_raw_item(c);
+            unsafe { release(c) };
+        }
+    } else if got == IID_NAV_STATICS {
+        arm(&GET_NAVS, unsafe { slot(obj, 10) }, get_navs as GetVectorView, "IUINavigationControllerStatics::get_UINavigationControllers");
+        if ENABLED.load(Ordering::Relaxed) & 4 == 0
+            && let Some(c) = unsafe { first_of(obj, 10) }
+        {
+            hook_nav_item(c);
+            unsafe { release(c) };
+        }
+    } else if got == IID_ARCADE_STATICS && ENABLED.load(Ordering::Relaxed) & 8 == 0 {
+        if let Some(c) = unsafe { first_of(obj, 10) } {
+            if arm(&ARCADE, unsafe { slot(c, 7) }, arcade_reading as GamepadReading, "ArcadeStick.GetCurrentReading") > 0 {
+                ENABLED.fetch_or(8, Ordering::Relaxed);
+            }
+            unsafe { release(c) };
+        }
+    } else if got == IID_FLIGHT_STATICS && ENABLED.load(Ordering::Relaxed) & 16 == 0 {
+        if let Some(c) = unsafe { first_of(obj, 10) } {
+            if arm(&FLIGHT, unsafe { slot(c, 8) }, flight_reading as GamepadReading, "FlightStick.GetCurrentReading") > 0 {
+                ENABLED.fetch_or(16, Ordering::Relaxed);
+            }
+            unsafe { release(c) };
+        }
+    } else if got == IID_WHEEL_STATICS && ENABLED.load(Ordering::Relaxed) & 32 == 0 {
+        if let Some(c) = unsafe { first_of(obj, 10) } {
+            if arm(&WHEEL, unsafe { slot(c, 13) }, wheel_reading as GamepadReading, "RacingWheel.GetCurrentReading") > 0 {
+                ENABLED.fetch_or(32, Ordering::Relaxed);
+            }
+            unsafe { release(c) };
+        }
+    }
+    hr
+}
+
+unsafe fn first_in_view(view: usize) -> Option<usize> {
+    if view == 0 {
+        return None;
+    }
+    let size: unsafe extern "system" fn(usize, *mut u32) -> i32 = unsafe { std::mem::transmute(slot(view, 7)) };
+    let at: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 = unsafe { std::mem::transmute(slot(view, 6)) };
+    let mut n = 0u32;
+    let mut item = 0usize;
+    let found = unsafe { size(view, &mut n) } >= 0 && n > 0 && unsafe { at(view, 0, &mut item) } >= 0 && item != 0;
+    found.then_some(item)
+}
+
+fn hook_gamepad_item(pad: usize) -> usize {
+    let k = arm(&GAMEPAD, unsafe { slot(pad, 8) }, gamepad_reading as GamepadReading, "Gamepad.GetCurrentReading")
+        + arm(&VIBRATION, unsafe { slot(pad, 7) }, put_vibration as PutVibration, "Gamepad.Vibration (put)");
+    if k > 0 {
+        ENABLED.fetch_or(GAMEPAD_BIT, Ordering::Relaxed);
+        log!("input: Windows.Gaming.Input Gamepad hooked synchronously ({k} methods)");
+    }
+    k
+}
+
+fn hook_raw_item(c: usize) -> usize {
+    let k = arm(&RAW, unsafe { slot(c, 13) }, raw_reading as RawReading, "RawGameController.GetCurrentReading");
+    if k > 0 {
+        ENABLED.fetch_or(RAW_BIT, Ordering::Relaxed);
+        log!("input: Windows.Gaming.Input RawGameController hooked synchronously ({k} methods)");
+    }
+    k
+}
+
+fn hook_nav_item(c: usize) -> usize {
+    let k = arm(&NAV, unsafe { slot(c, 6) }, nav_reading as GamepadReading, "UINavigationController.GetCurrentReading");
+    if k > 0 {
+        ENABLED.fetch_or(4, Ordering::Relaxed);
+        log!("input: Windows.Gaming.Input UINavigationController hooked synchronously ({k} methods)");
+    }
+    k
+}
+
+unsafe extern "system" fn get_gamepads(this: usize, out: *mut usize) -> i32 {
+    let Some(h) = GET_GAMEPADS.get() else { return -1 };
+    let hr = unsafe { h.call(this, out) };
+    if hr >= 0 && !out.is_null() && ENABLED.load(Ordering::Relaxed) & GAMEPAD_BIT == 0 {
+        let view = unsafe { *out };
+        if let Some(c) = unsafe { first_in_view(view) } {
+            hook_gamepad_item(c);
+            unsafe { release(c) };
+        }
+    }
+    hr
+}
+
+unsafe extern "system" fn get_raws(this: usize, out: *mut usize) -> i32 {
+    let Some(h) = GET_RAWS.get() else { return -1 };
+    let hr = unsafe { h.call(this, out) };
+    if hr >= 0 && !out.is_null() && ENABLED.load(Ordering::Relaxed) & RAW_BIT == 0 {
+        let view = unsafe { *out };
+        if let Some(c) = unsafe { first_in_view(view) } {
+            hook_raw_item(c);
+            unsafe { release(c) };
+        }
+    }
+    hr
+}
+
+unsafe extern "system" fn get_navs(this: usize, out: *mut usize) -> i32 {
+    let Some(h) = GET_NAVS.get() else { return -1 };
+    let hr = unsafe { h.call(this, out) };
+    if hr >= 0 && !out.is_null() && ENABLED.load(Ordering::Relaxed) & 4 == 0 {
+        let view = unsafe { *out };
+        if let Some(c) = unsafe { first_in_view(view) } {
+            hook_nav_item(c);
+            unsafe { release(c) };
+        }
+    }
+    hr
+}
+
 pub fn install() -> usize {
+    hook_factory();
     if module("windows.gaming.input.dll").is_none() || both() {
         return 0;
     }
@@ -153,6 +312,11 @@ pub(super) fn devices_changed() {
     for l in [&GAMEPADS, &NAVS, &RAWS] {
         l.forget();
     }
+    *ONE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *NAV_ONE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    STAMPS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    AXES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    REST.lock().unwrap_or_else(|e| e.into_inner()).clear();
     TRIED.store(0, Ordering::Relaxed);
 }
 
@@ -425,11 +589,16 @@ fn stamp(this: usize, pad: &VirtualPad, real_ts: u64) -> u64 {
     }
 }
 
+/// Consecutive mismatched reads before a learnt WGI object is forgotten and re-learnt
+/// (guards against two players pressing the same button at the exact same moment).
+const LEARNER_DISAGREES: u32 = 15;
+
 /// The copy's own physical controller among one class's objects, learnt for one seat
-/// (`super::seat_stamp`): the one whose buttons went down with the copy's controller's.
+/// (`super::seat_stamp`): the one whose buttons went down with the copy's controller's,
+/// verified against ongoing reads so a coincidence self-corrects.
 pub(super) struct Learner {
     what: &'static str,
-    learnt: Mutex<Option<(u64, usize)>>,
+    learnt: Mutex<Option<(u64, usize, u32)>>,
 }
 
 impl Learner {
@@ -439,21 +608,35 @@ impl Learner {
 
     /// Object `this` read `real` buttons while the copy's controller has `own` down.
     fn learn(&self, this: usize, real: u32, own: u32) {
+        let stamp = super::seat_stamp();
+        let mut l = self.learnt.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((s, d, ref mut disagrees)) = *l
+            && s == stamp
+        {
+            if d == this {
+                if (real != 0 || own != 0) && real != own {
+                    *disagrees += 1;
+                    if *disagrees >= LEARNER_DISAGREES {
+                        log!("input: Windows.Gaming.Input {} {this:#x} disagreed with this copy's controller ({LEARNER_DISAGREES} reads): forgetting and re-learning", self.what);
+                        *l = None;
+                    }
+                } else if own != 0 && real == own {
+                    *disagrees = 0;
+                }
+            }
+            return;
+        }
         if own == 0 || real != own {
             return;
         }
-        let stamp = super::seat_stamp();
-        let mut l = self.learnt.lock().unwrap_or_else(|e| e.into_inner());
-        if *l != Some((stamp, this)) {
-            log!("input: Windows.Gaming.Input {} {this:#x} is this copy's controller (its buttons went down with it)", self.what);
-            *l = Some((stamp, this));
-        }
+        log!("input: Windows.Gaming.Input {} {this:#x} is this copy's controller (its buttons went down with it)", self.what);
+        *l = Some((stamp, this, 0));
     }
 
     /// Whether `this` is the copy's own, once one is learnt for its seat.
     fn is(&self, this: usize) -> Option<bool> {
         let l = *self.learnt.lock().unwrap_or_else(|e| e.into_inner());
-        l.filter(|(s, _)| *s == super::seat_stamp()).map(|(_, d)| d == this)
+        l.filter(|(s, _, _)| *s == super::seat_stamp()).map(|(_, d, _)| d == this)
     }
 
     fn forget(&self) {
@@ -465,15 +648,17 @@ static GAMEPADS: Learner = Learner::new("gamepad");
 static NAVS: Learner = Learner::new("UI navigation controller");
 static RAWS: Learner = Learner::new("raw controller");
 
-/// The gamepad that carries a split-screen copy's controller, and when it was last read.
+/// The gamepad or UI navigation controller that carries a split-screen copy's controller,
+/// and when it was last read.
 static ONE: Mutex<Option<(usize, std::time::Instant)>> = Mutex::new(None);
+static NAV_ONE: Mutex<Option<(usize, std::time::Instant)>> = Mutex::new(None);
 
-/// Whether gamepad `this` is the one with the copy's controller: Windows lists every pad
-/// connected to the PC, and each answering with it would be a second controller. The
-/// first one read takes it, and another once it hasn't been read for two seconds (the
-/// game let it go).
-fn the_one(this: usize, now: std::time::Instant) -> bool {
-    let mut one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+/// Whether controller `this` in `slot` is the one standing in for the copy's controller:
+/// Windows lists every pad connected to the PC, and each answering with it would be a
+/// second controller. The first one read takes it, and another once it hasn't been read
+/// for two seconds (the game let it go).
+fn stand_in(slot: &Mutex<Option<(usize, std::time::Instant)>>, this: usize, now: std::time::Instant) -> bool {
+    let mut one = slot.lock().unwrap_or_else(|e| e.into_inner());
     match *one {
         Some((p, _)) if p == this => {}
         Some((_, t)) if now.duration_since(t) < std::time::Duration::from_secs(2) => return false,
@@ -481,6 +666,10 @@ fn the_one(this: usize, now: std::time::Instant) -> bool {
     }
     *one = Some((this, now));
     true
+}
+
+fn the_one(this: usize, now: std::time::Instant) -> bool {
+    stand_in(&ONE, this, now)
 }
 
 unsafe extern "system" fn raw_reading(
@@ -524,7 +713,7 @@ unsafe extern "system" fn raw_reading(
         let own = own_pad(&snap).xinput_buttons();
         let own_down = wgi_buttons(own).count_ones();
         let real_down = if buttons.is_null() || n_buttons > 1024 { 0 } else { unsafe { std::slice::from_raw_parts(buttons, n_buttons as usize) }.iter().filter(|b| **b != 0).count() as u32 };
-        if snap.pad.connected && own_down > 0 {
+        if snap.pad.connected && (own_down > 0 || real_down > 0) {
             RAWS.learn(this, real_down, own_down);
         }
         if snap.pad.connected && RAWS.is(this) == Some(true) {
@@ -599,9 +788,10 @@ unsafe extern "system" fn nav_reading(this: usize, out: *mut u8) -> i32 {
         Policy::Virtual(snap) => {
             let buf = unsafe { &mut *(out as *mut [u8; 16]) };
             let own = nav_buttons(own_pad(&snap).xinput_buttons());
-            let real = u32::from_le_bytes(buf[8..12].try_into().unwrap());
-            NAVS.learn(this, real, own.0);
-            let mine = snap.pad.connected && NAVS.is(this).unwrap_or_else(|| nav_one(this));
+            let real_req = u32::from_le_bytes(buf[8..12].try_into().unwrap());
+            let real_opt = u32::from_le_bytes(buf[12..16].try_into().unwrap());
+            NAVS.learn(this, (real_req & 0xffff) | (real_opt << 16), (own.0 & 0xffff) | (own.1 << 16));
+            let mine = snap.pad.connected && NAVS.is(this).unwrap_or_else(|| nav_one(this, std::time::Instant::now()));
             let (req, opt) = if mine { own } else { (0, 0) };
             buf[8..12].copy_from_slice(&req.to_le_bytes());
             buf[12..16].copy_from_slice(&opt.to_le_bytes());
@@ -611,9 +801,8 @@ unsafe extern "system" fn nav_reading(this: usize, out: *mut u8) -> i32 {
 }
 
 /// The UI navigation controller standing in for the copy's until its own is learnt.
-fn nav_one(this: usize) -> bool {
-    static ONE: Mutex<Option<usize>> = Mutex::new(None);
-    *ONE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(this) == this
+fn nav_one(this: usize, now: std::time::Instant) -> bool {
+    stand_in(&NAV_ONE, this, now)
 }
 
 /// XInput buttons as UI navigation's (required, optional): Menu, View, Accept (A),
@@ -757,6 +946,13 @@ mod tests {
         assert_eq!(l.is(0xA), None, "other buttons");
         l.learn(0xA, 4, 4);
         assert_eq!((l.is(0xA), l.is(0xB)), (Some(true), Some(false)));
+        // Persistent disagreements forget the wrongly learnt object so the real one can take over.
+        for _ in 0..LEARNER_DISAGREES {
+            l.learn(0xA, 0, 8);
+        }
+        assert_eq!(l.is(0xA), None, "forgotten after persistent disagrees");
+        l.learn(0xB, 8, 8);
+        assert_eq!((l.is(0xA), l.is(0xB)), (Some(false), Some(true)));
         l.forget();
         assert_eq!(l.is(0xA), None);
     }

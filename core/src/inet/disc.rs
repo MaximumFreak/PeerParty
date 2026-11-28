@@ -334,6 +334,9 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
         // the same port at our own LAN address: that reaches another copy on this PC
         // when the router kept the port. (Another PC on this LAN is found by LAN
         // discovery anyway.)
+        if let Some(e) = x.external {
+            d.selves.insert(e);
+        }
         let lan_ip = lan_ipv4();
         let this_hour = sh.cfg.room.topic(&sh.me.game, unix_now() / SLOT_SECS);
         for (topic, addr) in x.drain_found() {
@@ -346,6 +349,9 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
                 }
             }
             for a in add {
+                if d.selves.contains(&a) {
+                    continue;
+                }
                 if d.given_up.get(&a).is_some_and(|t| *t > now) {
                     continue;
                 }
@@ -356,9 +362,6 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
                 c.seen = now;
                 c.current |= topic == this_hour;
             }
-        }
-        if let Some(e) = x.external {
-            d.selves.insert(e);
         }
     }
     for a in d.statics.clone() {

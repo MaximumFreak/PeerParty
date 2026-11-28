@@ -5,7 +5,7 @@
 //! reads lock-free seqlock snapshots for `input::policy()`.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 
 use peerparty_protocol::input_shm::{CURSOR_CHANNEL_OFFSET, CURSOR_CHANNEL_SIZE, CursorChannel, INPUT_BLOCK_SIZE, InputHeader, InputMode, InputSnapshot};
 use peerparty_protocol::transport::ShmBacking;
@@ -25,6 +25,8 @@ static VIEW_NAME: Mutex<String> = Mutex::new(String::new());
 static ATTACHED: AtomicBool = AtomicBool::new(false);
 /// Last complete snapshot read, returned if the writer is mid-publish when a reader polls.
 static LAST: Mutex<Option<InputSnapshot>> = Mutex::new(None);
+/// Last observed `InputMode` (u32::MAX before the first read), so transitions are logged.
+static LAST_MODE: AtomicU32 = AtomicU32::new(u32::MAX);
 
 thread_local! {
     /// This thread's last whole read: the block (its address: views are never unmapped,
@@ -46,7 +48,11 @@ pub fn init_from_env() -> bool {
     if name.is_empty() {
         return false;
     }
-    attach(name)
+    let ok = attach(name);
+    if ok {
+        log!("input: attached virtual input block at process start from PEERPARTY_INPUT_SHM");
+    }
+    ok
 }
 
 /// Opens and maps `name` (a `ShmBacking` string). Returns true if attached.
@@ -130,7 +136,18 @@ const SPIN_FIRST: u32 = 16;
 /// snapshot with no controller, which every input layer would take as the copy's seat
 /// being empty (and unplug its own controller for good).
 pub(super) fn read_from(header: &InputHeader) -> Option<InputSnapshot> {
-    match header.mode() {
+    let mode = header.mode();
+    let mode_u = mode.as_u32();
+    let prev = LAST_MODE.swap(mode_u, Ordering::Relaxed);
+    if prev != mode_u {
+        let from = InputMode::from_u32(prev).map_or("Initial", |m| match m {
+            InputMode::PassThrough => "PassThrough",
+            InputMode::BlockAll => "BlockAll",
+            InputMode::Virtual => "Virtual",
+        });
+        log!("input: mode {from} -> {mode:?}");
+    }
+    match mode {
         InputMode::PassThrough => Some(InputSnapshot { mode: InputMode::PassThrough, ..Default::default() }),
         InputMode::BlockAll => Some(InputSnapshot { mode: InputMode::BlockAll, ..Default::default() }),
         InputMode::Virtual => {

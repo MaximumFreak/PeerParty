@@ -124,6 +124,14 @@ fn tokens(s: &str) -> Result<Vec<Tok>, String> {
             while i < b.len() && if quoted { b[i] != close } else { b[i].is_alphanumeric() || b[i] == '_' } {
                 i += 1;
             }
+            if quoted {
+                if b.get(i) != Some(&close) {
+                    return Err("unterminated identifier".into());
+                }
+                if i == start {
+                    return Err("empty identifier".into());
+                }
+            }
             out.push(Tok::Word(b[start..i].iter().collect()));
             if quoted {
                 i += 1;
@@ -135,7 +143,7 @@ fn tokens(s: &str) -> Result<Vec<Tok>, String> {
                 out.push(Tok::Op(op));
                 i += 2;
             } else {
-                let op = ["(", ")", ",", "=", "<", ">", "+", "-", "*", "/", "%"].into_iter().find(|o| o.starts_with(c)).ok_or(format!("unexpected '{c}'"))?;
+                let op = ["(", ")", ",", ";", "=", "<", ">", "+", "-", "*", "/", "%"].into_iter().find(|o| o.starts_with(c)).ok_or(format!("unexpected '{c}'"))?;
                 out.push(Tok::Op(op));
                 i += 1;
             }
@@ -465,10 +473,14 @@ fn text(v: &V) -> String {
     }
 }
 
-/// A parsed filter: its WHERE part and its ORDER BY terms (true = descending).
-pub struct Filter {
+struct Clause {
     filter: Option<Expr>,
     order: Vec<(Expr, bool)>,
+}
+
+/// A parsed filter: one or more semicolon-chained WHERE / ORDER BY clauses.
+pub struct Filter {
+    clauses: Vec<Clause>,
 }
 
 impl Filter {
@@ -483,51 +495,79 @@ impl Filter {
             return Err("filter too long".into());
         }
         let mut p = P { t: toks, i: 0, depth: 0 };
-        let filter = if p.peek().is_none() || p.word("ORDER") { None } else { Some(p.or()?) };
-        let mut order = Vec::new();
-        if p.eat_word("ORDER") {
-            if !p.eat_word("BY") {
-                return Err("expected BY after ORDER".into());
-            }
-            loop {
-                let e = p.add()?;
-                let desc = if p.eat_word("DESC") {
-                    true
-                } else {
-                    p.eat_word("ASC");
-                    false
-                };
-                order.push((e, desc));
-                if !p.eat_op(",") {
-                    break;
+        let mut clauses = Vec::new();
+        loop {
+            while p.eat_op(";") {}
+            if p.peek().is_none() {
+                if clauses.is_empty() {
+                    clauses.push(Clause { filter: None, order: Vec::new() });
                 }
+                break;
+            }
+            let filter = if p.op(";") || p.word("ORDER") { None } else { Some(p.or()?) };
+            let mut order = Vec::new();
+            if p.eat_word("ORDER") {
+                if !p.eat_word("BY") {
+                    return Err("expected BY after ORDER".into());
+                }
+                loop {
+                    let e = p.or()?;
+                    let desc = if p.eat_word("DESC") {
+                        true
+                    } else {
+                        p.eat_word("ASC");
+                        false
+                    };
+                    order.push((e, desc));
+                    if !p.eat_op(",") {
+                        break;
+                    }
+                }
+            }
+            clauses.push(Clause { filter, order });
+            if !p.eat_op(";") {
+                break;
             }
         }
         if let Some(t) = p.peek() {
             return Err(format!("unexpected {t:?}"));
         }
-        Ok(Filter { filter, order })
+        Ok(Filter { clauses })
+    }
+
+    fn first_match(&self, prop: &dyn Fn(&str) -> Option<Value>) -> Option<usize> {
+        let col = |n: &str| prop(n).map_or(V::Null, |v| V::of(&v));
+        self.clauses.iter().position(|c| c.filter.as_ref().is_none_or(|f| eval(f, &col).truth() == Some(true)))
     }
 
     /// Whether a room with these properties passes (`prop` finds one by name).
     pub fn matches(&self, prop: &dyn Fn(&str) -> Option<Value>) -> bool {
-        let col = |n: &str| prop(n).map_or(V::Null, |v| V::of(&v));
-        self.filter.as_ref().is_none_or(|f| eval(f, &col).truth() == Some(true))
+        self.first_match(prop).is_some()
     }
 
     pub fn has_order(&self) -> bool {
-        !self.order.is_empty()
+        self.clauses.len() > 1 || self.clauses.iter().any(|c| !c.order.is_empty())
     }
 
-    /// Compares two rooms by the ORDER BY terms.
+    /// Compares two rooms by the first matching chained clause and its ORDER BY terms.
     pub fn compare(&self, a: &dyn Fn(&str) -> Option<Value>, b: &dyn Fn(&str) -> Option<Value>) -> Ordering {
+        let (ma, mb) = (self.first_match(a), self.first_match(b));
+        match (ma, mb) {
+            (Some(ia), Some(ib)) if ia != ib => return ia.cmp(&ib),
+            (Some(_), None) => return Ordering::Less,
+            (None, Some(_)) => return Ordering::Greater,
+            _ => {}
+        }
+        let idx = ma.unwrap_or(0);
         let ca = |n: &str| a(n).map_or(V::Null, |v| V::of(&v));
         let cb = |n: &str| b(n).map_or(V::Null, |v| V::of(&v));
-        for (e, desc) in &self.order {
-            let o = eval(e, &ca).order(&eval(e, &cb));
-            let o = if *desc { o.reverse() } else { o };
-            if o != Ordering::Equal {
-                return o;
+        if let Some(clause) = self.clauses.get(idx) {
+            for (e, desc) in &clause.order {
+                let o = eval(e, &ca).order(&eval(e, &cb));
+                let o = if *desc { o.reverse() } else { o };
+                if o != Ordering::Equal {
+                    return o;
+                }
             }
         }
         Ordering::Equal
@@ -572,6 +612,17 @@ mod tests {
         }
         assert!(Filter::parse("C0 = ").is_err());
         assert!(Filter::parse("C0 = 1 extra").is_err());
+        assert!(Filter::parse("[C0 = 400").is_err());
+        assert!(Filter::parse("`C0 = 400").is_err());
+        assert!(Filter::parse("[] = 400").is_err());
+        assert!(Filter::parse("[C0] = 400;").unwrap().matches(&r));
+
+        // Semicolon-chained filters match earlier clauses before later fallbacks.
+        let chained = Filter::parse("C0 = 500; C0 BETWEEN 350 AND 450 ORDER BY C0 = 400 DESC").unwrap();
+        assert!(chained.matches(&r));
+        assert!(chained.has_order());
+        let exact = [("C0", Value::Int(500))];
+        assert_eq!(chained.compare(&room(&exact), &r), Ordering::Less);
     }
 
     #[test]

@@ -694,6 +694,13 @@ impl InputHeader {
         self.magic.store(INPUT_MAGIC, Ordering::Release);
     }
 
+    /// The writer's start on a new block in `mode` (set before `magic` so a reader that
+    /// maps the block at process start never observes an uninitialized `PassThrough`).
+    pub fn init_mode(&self, mode: InputMode) {
+        put(&self.mode, mode.as_u32());
+        self.magic.store(INPUT_MAGIC, Ordering::Release);
+    }
+
     pub fn valid_magic(&self) -> bool {
         self.magic.load(Ordering::Acquire) == INPUT_MAGIC
     }

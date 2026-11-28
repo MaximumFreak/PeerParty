@@ -87,7 +87,7 @@ impl Adapter {
 
     fn write(&mut self, channel: u8, reliable: bool, msg: &[u8]) {
         if self.ws {
-            if self.drop_init_response && msg.len() >= 2 && msg[0] == 0xF3 && msg[1] & 0x7F == 1 {
+            if self.drop_init_response && msg.len() >= 2 && matches!(msg[0], 0xF3 | 0xFD) && msg[1] & 0x7F == 1 {
                 self.drop_init_response = false;
                 return;
             }
@@ -153,7 +153,9 @@ fn read_tcp(sock: usize, from: SocketAddr, mut s: TcpStream, tx: mpsc::Sender<In
 
 /// Does a WebSocket client's handshake, then reads its messages until it closes.
 fn read_ws(sock: usize, from: SocketAddr, mut s: TcpStream, tx: mpsc::Sender<Input>, start: Instant) {
+    let _ = s.set_read_timeout(Some(WRITE_TIMEOUT));
     let Ok(hs) = ws::accept(&mut s) else { return };
+    let _ = s.set_read_timeout(None);
     let Ok(w) = s.try_clone() else { return };
     if tx.send(Input::WsOpen(sock, from, w, hs.init.is_some())).is_err() {
         return;

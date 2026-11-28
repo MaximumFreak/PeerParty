@@ -398,9 +398,13 @@ pub(super) fn devices_changed() {
     }
 }
 
+/// Consecutive mismatched readings before a learnt GameInput device is forgotten and
+/// re-learnt (guards against two players pressing the same button at the same moment).
+const OWN_DISAGREES: u32 = 15;
+
 /// The copy's own device (its identity: its IUnknown), learnt for one seat
-/// (`super::seat_stamp`).
-static OWN: Mutex<Option<(u64, usize)>> = Mutex::new(None);
+/// (`super::seat_stamp`), plus consecutive disagree count for self-correction.
+static OWN: Mutex<Option<(u64, usize, u32)>> = Mutex::new(None);
 
 /// `GameInputGamepadState` (28 bytes, identical across v0..v3).
 #[repr(C)]
@@ -516,7 +520,7 @@ fn gamepad_matches(want: &GamepadState, got: &GamepadState) -> bool {
 
 fn own_for_seat() -> Option<usize> {
     let stamp = super::seat_stamp();
-    OWN.lock().unwrap_or_else(|e| e.into_inner()).and_then(|(s, d)| (s == stamp).then_some(d))
+    OWN.lock().unwrap_or_else(|e| e.into_inner()).and_then(|(s, d, _)| (s == stamp).then_some(d))
 }
 
 /// Learns `dev` as this copy's controller for the current seat (unless another device was
@@ -525,12 +529,12 @@ fn learn_own(dev: usize, how: &str) -> bool {
     let stamp = super::seat_stamp();
     let learned = {
         let mut own = OWN.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((s, d)) = *own
+        if let Some((s, d, _)) = *own
             && s == stamp
         {
             return d == dev;
         }
-        *own = Some((stamp, dev));
+        *own = Some((stamp, dev, 0));
         true
     };
     if learned {
@@ -540,8 +544,33 @@ fn learn_own(dev: usize, how: &str) -> bool {
     true
 }
 
+/// Verifies a learnt device `dev` against a live gamepad reading `got` and the copy's
+/// expected state `want`: resets disagrees on match, or forgets `OWN` after
+/// `OWN_DISAGREES` consecutive mismatches so a coincidence self-corrects.
+fn verify_own(dev: usize, want: &GamepadState, got: &GamepadState) -> bool {
+    let stamp = super::seat_stamp();
+    let mut own = OWN.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((s, d, ref mut disagrees)) = *own else { return false };
+    if s != stamp || d != dev {
+        return false;
+    }
+    if (pad_active(want) || pad_active(got)) && !gamepad_matches(want, got) {
+        *disagrees += 1;
+        if *disagrees >= OWN_DISAGREES {
+            *own = None;
+            drop(own);
+            log!("input: GameInput device {dev:#x} disagreed with this copy's controller ({OWN_DISAGREES} reads): forgetting and re-learning");
+            return false;
+        }
+    } else if pad_active(want) {
+        *disagrees = 0;
+    }
+    true
+}
+
 /// Whether `reading` is the copy's own device's; learns the device when its buttons or
-/// sticks/triggers move with the copy's controller's.
+/// sticks/triggers move with the copy's controller's, and forgets it if it persistently
+/// disagrees.
 fn own_reading(reading: usize, snap: &InputSnapshot) -> bool {
     if !snap.pad.connected {
         return false;
@@ -550,10 +579,16 @@ fn own_reading(reading: usize, snap: &InputSnapshot) -> bool {
         crate::log::gap("input", "GameInput readings of this version don't say their device through the interface GameInput.h describes: its controllers read at rest in split screen");
         return false;
     };
-    if let Some(d) = own_for_seat() {
-        return d == dev;
-    }
     let want = pad_to_gamepad_state(&own_pad(snap));
+    if let Some(d) = own_for_seat() {
+        if d != dev {
+            return false;
+        }
+        if let Some(got) = gamepad_state(reading) {
+            return verify_own(dev, &want, &got);
+        }
+        return true;
+    }
     if pad_active(&want) && gamepad_state(reading).is_some_and(|got| gamepad_matches(&want, &got)) {
         let how = if want.buttons != 0 { "its buttons went down with it" } else { "its stick or trigger moved with it" };
         return learn_own(dev, how);
@@ -1461,6 +1496,15 @@ mod tests {
                 (a_ptr, DEVICE_CONNECTED, 0),
             ]
         );
+
+        // Persistent disagrees forget OWN so a simultaneous button press self-corrects.
+        let want = GamepadState { buttons: 0x4, ..Default::default() };
+        let wrong = GamepadState { buttons: 0x8, ..Default::default() };
+        for _ in 0..OWN_DISAGREES - 1 {
+            assert!(verify_own(a_ptr, &want, &wrong));
+        }
+        assert!(!verify_own(a_ptr, &want, &wrong));
+        assert_eq!(own_for_seat(), None, "forgotten after persistent disagrees");
 
         // Unregistering frees the relay cleanly and stops further replays.
         unregistered(0x99, true);

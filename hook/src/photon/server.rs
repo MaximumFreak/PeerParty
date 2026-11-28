@@ -572,6 +572,10 @@ impl Game {
     fn is_active(&self, nr: i32) -> bool {
         self.actor(nr).is_some_and(|a| a.inactive_until.is_none())
     }
+
+    fn has_active_actors(&self) -> bool {
+        self.actors.iter().any(|a| a.inactive_until.is_none())
+    }
 }
 
 /// Value equality for property matching: numbers compare by value whatever their
@@ -895,7 +899,7 @@ impl Server {
         let mut gone = Vec::new();
         for (k, g) in self.games.iter_mut() {
             g.expected.retain(|_, t| *t > now);
-            if g.actors.is_empty() && now >= g.keep_until {
+            if !g.has_active_actors() && now >= g.keep_until {
                 gone.push(k.clone());
             }
         }
@@ -1766,11 +1770,16 @@ impl Server {
         if let Some(f) = g.fusion.as_mut() {
             f.left(nr);
         }
+        if !g.has_active_actors() {
+            g.keep_until = now + g.empty_ttl.max(0) as i64;
+        }
+        super::left(&gk.1, nr);
         (self.cfg.log)(&format!(
             "photon: actor {nr} in room '{}' is inactive ({})",
             gk.1,
             if ttl < 0 { "kept until it rejoins".to_string() } else { format!("may rejoin for {} s", ttl / 1000) }
         ));
+        self.publish_room(gk);
         let g = self.games.get_mut(gk).unwrap();
         let mut p = vec![(key::ACTOR_NR, Value::Int(nr)), (key::ACTOR_LIST, Value::Ints(g.actor_ids())), (key::IS_INACTIVE, Value::Bool(true))];
         let master_changed = g.master == nr;
@@ -1790,6 +1799,7 @@ impl Server {
     fn remove_actor(&mut self, gk: &GameKey, nr: i32, now: i64) {
         let Some(g) = self.games.get_mut(gk) else { return };
         let Some(pos) = g.actors.iter().position(|a| a.nr == nr) else { return };
+        let was_active = g.actors[pos].inactive_until.is_none();
         g.actors.remove(pos);
         if let Some(f) = g.fusion.as_mut() {
             f.left(nr);
@@ -1802,8 +1812,10 @@ impl Server {
         (self.cfg.log)(&format!("photon: actor {nr} left room '{}' ({left} left)", gk.1));
         self.publish_room(gk);
         let g = self.games.get_mut(gk).unwrap();
-        if g.actors.is_empty() {
-            g.keep_until = now + g.empty_ttl.max(0) as i64;
+        if !g.has_active_actors() {
+            if was_active {
+                g.keep_until = now + g.empty_ttl.max(0) as i64;
+            }
             self.list_changed(gk);
             return;
         }

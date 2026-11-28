@@ -144,7 +144,9 @@ pub fn translate(p: &mut Pointer, m: u32, w: usize, x: i32, y: i32) -> Option<Ve
             p.buttons &= !(1 << b);
         }
         // POINTER_CHANGE_FIRSTBUTTON_DOWN is 1, its UP 2, then the second's...
-        p.change = b * 2 + if down { 1 } else { 2 };
+        if p.buttons != before {
+            p.change = b * 2 + if down { 1 } else { 2 };
+        }
         if before == 0 && p.buttons != 0 {
             WM_POINTERDOWN
         } else if before != 0 && p.buttons == 0 {
@@ -280,7 +282,7 @@ fn info_now() -> PointerInfo {
     let mut count = 0i64;
     unsafe { QueryPerformanceCounter(&mut count) };
     // HIMETRIC: hundredths of a millimetre, at 96 pixels to the inch.
-    let himetric = [p.x * 2540 / 96, p.y * 2540 / 96];
+    let himetric = [((p.x as i64) * 2540 / 96) as i32, ((p.y as i64) * 2540 / 96) as i32];
     PointerInfo {
         kind: PT_MOUSE,
         id: MOUSE_ID,

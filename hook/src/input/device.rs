@@ -286,12 +286,18 @@ static PATHS: Mutex<Vec<(Vec<u16>, Option<Hid>, Option<bool>)>> = Mutex::new(Vec
 /// copy, another player's game controller isn't there for it. Called from every
 /// CreateFile; a path that isn't a HID device's costs a comparison.
 pub(crate) fn refuse_open(path: &[u16]) -> bool {
-    if !super::shm::attached() || !is_hid_path(path) || is_xinput_path(path) || ASKING.with(Cell::get) {
+    if !super::shm::attached() || !is_hid_path(path) || super::in_xinput() || ASKING.with(Cell::get) {
         return false;
     }
     // While the overlay has the controllers too (`topology`): opened then, another
     // player's controller became the game's, and was gone when the overlay closed.
     let super::Policy::Virtual(snap) = super::topology() else { return false };
+    // An `&IG_` path is only exempted when this copy holds an XInput seat whose HID side
+    // hasn't been paired yet (`hid_key == 0`); once paired, or when the copy has no pad or
+    // a non-XInput pad, other players' `&IG_` controllers are refused like any other HID pad.
+    if is_xinput_path(path) && snap.pad.connected && snap.pad.xinput_slot.is_some() && snap.pad.hid_key == 0 {
+        return false;
+    }
     let mut path: Vec<u16> = path.iter().copied().take_while(|c| *c != 0).collect();
     path.push(0);
     let known = PATHS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(p, _, _)| *p == path).map(|(_, d, r)| (*d, *r));
@@ -396,15 +402,24 @@ fn ids_in_path(path: &str) -> Option<(u16, u16)> {
     Some((vid, pid))
 }
 
-/// Whether handle `h` (device `d`) may be unplugged for this copy: it isn't an XInput
-/// controller's HID side, by the path the hook saw it opened with or, for one opened
-/// before the hook (a game opening its controllers at start), by the one device present
-/// it can be (`place`). One that can't be told from an identical pad is left alone: it
-/// could be the copy's own.
-pub(super) fn may_unplug(h: usize, d: &Hid) -> bool {
+/// Whether handle `h` (device `d`) may be unplugged for this copy under `snap`:
+/// - Never while inside our own forwarded XInput call (`super::in_xinput()`).
+/// - Always when this copy has no controller connected (`!snap.pad.connected`), even if
+///   opened pre-hook among identical devices: no controller belongs to an empty seat.
+/// - For `&IG_` handles, unplugged whenever this copy's own controller is either non-XInput
+///   or already paired to its `&IG_` `hid_key`; left alone only while an XInput seat has no
+///   paired `hid_key` yet.
+pub(super) fn may_unplug_for(h: usize, d: &Hid, snap: &InputSnapshot) -> bool {
+    if super::in_xinput() {
+        return false;
+    }
+    if !snap.pad.connected {
+        return true;
+    }
+    let xinput_mapped = snap.pad.xinput_slot.is_none() || snap.pad.hid_key != 0;
     match opened_seen(h) {
-        Some(xinput) => !xinput && d.placed(),
-        None => place(d).is_some_and(|(_, xinput)| !xinput),
+        Some(xinput) => (!xinput || xinput_mapped) && d.placed(),
+        None => place(d).is_some_and(|(_, xinput)| !xinput || xinput_mapped),
     }
 }
 
@@ -614,6 +629,8 @@ mod tests {
         assert!(!is_others(&pad(7), &snap(true, 7)));
         assert!(is_others(&pad(7), &snap(false, 0)), "a keyboard player's copy has no controller");
         assert!(!is_others(&Hid { controller: false, ..pad(8) }, &snap(true, 7)), "not a controller: left alone");
+        // An empty seat (`!connected`) always allows unplugging even an unplaceable handle.
+        assert!(may_unplug_for(0xdead, &unnamed(0), &snap(false, 0)));
     }
 
     #[test]

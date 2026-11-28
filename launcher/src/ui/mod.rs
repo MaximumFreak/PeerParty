@@ -1691,16 +1691,15 @@ struct Plan {
     later: Option<Vec<String>>,
 }
 
-/// Drops leading `--split-screen`, `--no-kbm`, `--instances <n>`, `--layout <preset>`,
-/// `--inputs <list>`, and `--names <list>` flags from a command line so adding one more
-/// copy alongside a running session starts a single `--multi-instance` copy rather than
-/// a second split-screen session.
+/// Drops leading `--split-screen` and its companion split-screen flags from a command
+/// line so adding one more copy alongside a running session starts a single
+/// `--multi-instance` copy rather than a second split-screen session.
 fn strip_split_flags(args: &[String]) -> Vec<String> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--split-screen" | "--no-kbm" | "--no-sync" => i += 1,
-            "--instances" | "--layout" | "--inputs" | "--names" | "--stagger" | "--monitor" => i += 2,
+            "--split-screen" | "--no-kbm" | "--no-sync" | "--no-upscale" | "--no-vram-budget" | "--no-cpu-balance" => i += 1,
+            "--instances" | "--layout" | "--inputs" | "--names" | "--stagger" | "--render-scale" | "--fps" | "--monitor" => i += 2,
             _ => break,
         }
     }
@@ -2345,7 +2344,7 @@ mod tests {
         assert_eq!(plan(one.clone(), 1, false, true, true), Plan { now: one, later: None }, "an Xbox app game: one copy");
         // Split screen: one peerparty.exe runs all copies. Adding another copy while
         // running strips the split flags and launches one --multi-instance copy.
-        let split = s(&["--split-screen", "--instances", "3", "--layout", "top2", "--no-kbm", "--no-sync", r"C:\g\a.exe"]);
+        let split = s(&["--split-screen", "--instances", "3", "--layout", "top2", "--no-kbm", "--no-sync", "--render-scale", "75", "--no-upscale", "--fps", "60", "--no-vram-budget", "--no-cpu-balance", "--monitor", "2", r"C:\g\a.exe"]);
         assert_eq!(plan(split.clone(), 3, true, false, false), Plan { now: split.clone(), later: None });
         assert_eq!(plan(split, 3, true, true, false), Plan { now: two, later: None });
         let ctx = egui::Context::default();

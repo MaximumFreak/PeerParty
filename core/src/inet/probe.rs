@@ -189,12 +189,14 @@ pub fn probe(stun_servers: &[String], bootstrap: &[String]) -> io::Result<Probe>
             for (to, q) in d.drain_out() {
                 let _ = sock.send_to(&q, to);
             }
-            if !d.busy() && done.iter().all(|x: &dht::Done| x.announced == 0 || announce) {
-                // Give announces a moment to be answered.
-                let until = Instant::now() + Duration::from_secs(2);
-                while Instant::now() < until {
-                    if let Ok((n, from)) = sock.recv_from(buf) {
-                        d.handle(from, &buf[..n]);
+            if !d.busy() {
+                if announce && done.iter().any(|x: &dht::Done| x.announced > 0) {
+                    // Give announces a moment to be answered.
+                    let until = Instant::now() + Duration::from_secs(2);
+                    while Instant::now() < until {
+                        if let Ok((n, from)) = sock.recv_from(buf) {
+                            d.handle(from, &buf[..n]);
+                        }
                     }
                 }
                 break;

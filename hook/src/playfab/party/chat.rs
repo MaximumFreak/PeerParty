@@ -746,9 +746,10 @@ impl State {
         let (mut device_in, mut device_out, mut sending) = (false, false, false);
         for l in &n.local_chats {
             let Some(lc) = self.chats.get(l) else { continue };
-            device_in |= lc.input.ty != SELECTION_NONE && lc.capture.is_none();
-            device_out |= lc.output.ty != SELECTION_NONE;
-            sending |= !lc.input_muted;
+            let input_on = lc.input.state == DEVICE_INITIALIZED;
+            device_in |= input_on && lc.capture.is_none() && !lc.input_muted;
+            device_out |= lc.output.state == DEVICE_INITIALIZED;
+            sending |= (input_on || lc.capture.is_some()) && !lc.input_muted;
             for r in &n.chats {
                 let Some(rc) = self.chats.get(r) else { continue };
                 let Some(peer) = rc.peer else { continue };
@@ -867,7 +868,12 @@ pub(super) fn pump_chat(s: &mut State, lan: &Lan) {
                         c.talking = on;
                     }
                 }
-                RoomEvent::Joined(_) | RoomEvent::Left(_) => {}
+                RoomEvent::Left(peer) => {
+                    for c in s.chats.values_mut().filter(|c| c.peer == Some(peer)) {
+                        c.talking = false;
+                    }
+                }
+                RoomEvent::Joined(_) => {}
             }
         }
     }
@@ -1446,9 +1452,7 @@ extern "system" fn set_render_volume(chat: usize, target: usize, volume: f32) ->
         return E_BAD_ARG;
     }
     let mut s = crate::sys::lock(&STATE);
-    if !s.chats.contains_key(&target) {
-        return E_BAD_HANDLE;
-    }
+    try_party!(check_remote(&s, target));
     try_party!(local_mut(&mut s, chat)).volumes.insert(target, volume);
     s.apply_all();
     OK
@@ -1456,9 +1460,7 @@ extern "system" fn set_render_volume(chat: usize, target: usize, volume: f32) ->
 
 unsafe extern "system" fn get_render_volume(chat: usize, target: usize, out: *mut f32) -> u32 {
     let mut s = crate::sys::lock(&STATE);
-    if !s.chats.contains_key(&target) {
-        return E_BAD_HANDLE;
-    }
+    try_party!(check_remote(&s, target));
     let c = try_party!(local_mut(&mut s, chat));
     unsafe { put(out, c.volumes.get(&target).copied().unwrap_or(1.0)) };
     OK
@@ -1836,7 +1838,7 @@ unsafe extern "system" fn sink_submit_buffer(stream: usize, buffer: *const DataB
             trace("capture stream", || format!("{} samples at {} Hz", frame.samples.len(), frame.rate));
         }
         StreamKind::Render => {
-            if c.output.ty != SELECTION_NONE {
+            if c.output.state == DEVICE_INITIALIZED {
                 voice::play_local(&frame, 1.0);
             }
         }

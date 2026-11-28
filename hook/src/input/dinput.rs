@@ -36,6 +36,7 @@ use super::{Policy, Slots, arm, arm_once, device, guid, module, policy, proc_add
 use crate::log;
 
 type Create = unsafe extern "system" fn(isize, u32, *const [u8; 16], *mut usize, usize) -> i32;
+type CreateLegacy = unsafe extern "system" fn(isize, u32, *mut usize, usize) -> i32;
 type CreateDevice = unsafe extern "system" fn(usize, *const [u8; 16], *mut usize, usize) -> i32;
 type EnumDevices = unsafe extern "system" fn(usize, u32, usize, usize, u32) -> i32;
 type DevRelease = unsafe extern "system" fn(usize) -> u32;
@@ -48,16 +49,19 @@ type DevCreateEffect = unsafe extern "system" fn(usize, *const [u8; 16], *const 
 type DevSendCommand = unsafe extern "system" fn(usize, u32) -> i32;
 
 static CREATE: OnceLock<GenericDetour<Create>> = OnceLock::new();
-static CREATE_DEVICE: Slots<CreateDevice, 2> = Slots::new();
-static ENUM_DEVICES: Slots<EnumDevices, 2> = Slots::new();
-static DEV_RELEASE: Slots<DevRelease, 2> = Slots::new();
-static DEV_PROPERTY: Slots<DevSetProperty, 2> = Slots::new();
-static DEV_STATE: Slots<DevGetState, 2> = Slots::new();
-static DEV_DATA: Slots<DevGetData, 2> = Slots::new();
-static DEV_FORMAT: Slots<DevSetDataFormat, 2> = Slots::new();
-static DEV_COOP: Slots<DevSetCooperativeLevel, 2> = Slots::new();
-static DEV_EFFECT: Slots<DevCreateEffect, 2> = Slots::new();
-static DEV_COMMAND: Slots<DevSendCommand, 2> = Slots::new();
+static CREATE_EX: OnceLock<GenericDetour<Create>> = OnceLock::new();
+static CREATE_A: OnceLock<GenericDetour<CreateLegacy>> = OnceLock::new();
+static CREATE_W: OnceLock<GenericDetour<CreateLegacy>> = OnceLock::new();
+static CREATE_DEVICE: Slots<CreateDevice, 4> = Slots::new();
+static ENUM_DEVICES: Slots<EnumDevices, 4> = Slots::new();
+static DEV_RELEASE: Slots<DevRelease, 4> = Slots::new();
+static DEV_PROPERTY: Slots<DevSetProperty, 4> = Slots::new();
+static DEV_STATE: Slots<DevGetState, 4> = Slots::new();
+static DEV_DATA: Slots<DevGetData, 4> = Slots::new();
+static DEV_FORMAT: Slots<DevSetDataFormat, 4> = Slots::new();
+static DEV_COOP: Slots<DevSetCooperativeLevel, 4> = Slots::new();
+static DEV_EFFECT: Slots<DevCreateEffect, 4> = Slots::new();
+static DEV_COMMAND: Slots<DevSendCommand, 4> = Slots::new();
 
 /// Reads held back while the overlay showed, and joystick reads in split screen (the
 /// 30-second summary).
@@ -90,17 +94,40 @@ fn slot(obj: usize, i: usize) -> usize {
     unsafe { *vt(obj).add(i) }
 }
 
-/// dinput8.dll is there (loaded, or at the hooks' install): its `DirectInput8Create`
-/// export is hooked, which calls nothing in it (safe under the loader lock). Off the
-/// loader lock, objects made before are found too (`hook_existing`).
+/// dinput8.dll or dinput.dll is there (loaded, or at the hooks' install): its creation
+/// exports are hooked without calling into it (safe under the loader lock). Off the
+/// loader lock, objects made before (or via `CoCreateInstance`) are found too
+/// (`hook_existing`); under the loader lock, `hook_existing` is deferred to a worker thread.
 pub(super) fn module_loaded() -> usize {
-    let Some(m) = module("dinput8.dll") else { return 0 };
     let mut n = 0;
-    if let Some(a) = proc_addr(m, c"DirectInput8Create".as_ptr().cast()) {
-        n += arm_once(&CREATE, a, create as Create, "DirectInput8Create");
+    if let Some(m) = module("dinput8.dll") {
+        if let Some(a) = proc_addr(m, c"DirectInput8Create".as_ptr().cast()) {
+            n += arm_once(&CREATE, a, create as Create, "DirectInput8Create");
+        }
+        if !crate::watch::in_loader() {
+            n += hook_existing();
+        } else {
+            static DEFERRED: AtomicBool = AtomicBool::new(false);
+            if !DEFERRED.swap(true, Ordering::Relaxed) {
+                let _ = std::thread::Builder::new().name("peerparty-dinput".into()).spawn(|| {
+                    let k = hook_existing();
+                    if k > 0 {
+                        log!("input: DirectInput8 deferred hook_existing: {k} methods hooked");
+                    }
+                });
+            }
+        }
     }
-    if !crate::watch::in_loader() {
-        n += hook_existing();
+    if let Some(m) = module("dinput.dll") {
+        if let Some(a) = proc_addr(m, c"DirectInputCreateEx".as_ptr().cast()) {
+            n += arm_once(&CREATE_EX, a, create_ex as Create, "DirectInputCreateEx");
+        }
+        if let Some(a) = proc_addr(m, c"DirectInputCreateA".as_ptr().cast()) {
+            n += arm_once(&CREATE_A, a, create_a as CreateLegacy, "DirectInputCreateA");
+        }
+        if let Some(a) = proc_addr(m, c"DirectInputCreateW".as_ptr().cast()) {
+            n += arm_once(&CREATE_W, a, create_w as CreateLegacy, "DirectInputCreateW");
+        }
     }
     n
 }
@@ -154,24 +181,25 @@ fn real_create_device(di: usize) -> Option<&'static GenericDetour<CreateDevice>>
     CREATE_DEVICE.hooks[i].get()
 }
 
-/// `IDirectInput8A/W`: CreateDevice is slot 3, EnumDevices slot 4.
+/// `IDirectInput8A/W` (and `IDirectInputA/W` / `IDirectInput7A/W`): CreateDevice is slot 3,
+/// EnumDevices slot 4.
 fn hook_input_object(di: usize) -> usize {
-    arm(&CREATE_DEVICE, slot(di, 3), per_slot!(CreateDevice, [0, 1], create_device, (this: usize, guid: *const [u8; 16], out: *mut usize, outer: usize) -> i32), "IDirectInput8::CreateDevice")
-        + arm(&ENUM_DEVICES, slot(di, 4), per_slot!(EnumDevices, [0, 1], enum_devices, (this: usize, kind: u32, cb: usize, rf: usize, flags: u32) -> i32), "IDirectInput8::EnumDevices")
+    arm(&CREATE_DEVICE, slot(di, 3), per_slot!(CreateDevice, [0, 1, 2, 3], create_device, (this: usize, guid: *const [u8; 16], out: *mut usize, outer: usize) -> i32), "IDirectInput::CreateDevice")
+        + arm(&ENUM_DEVICES, slot(di, 4), per_slot!(EnumDevices, [0, 1, 2, 3], enum_devices, (this: usize, kind: u32, cb: usize, rf: usize, flags: u32) -> i32), "IDirectInput::EnumDevices")
 }
 
-/// `IDirectInputDevice8A/W`: Release 2, SetProperty 6, GetDeviceState 9, GetDeviceData
-/// 10, SetDataFormat 11, SetCooperativeLevel 13, CreateEffect 18,
-/// SendForceFeedbackCommand 22.
+/// `IDirectInputDevice8A/W` (and legacy `IDirectInputDevice`): Release 2, SetProperty 6,
+/// GetDeviceState 9, GetDeviceData 10, SetDataFormat 11, SetCooperativeLevel 13,
+/// CreateEffect 18, SendForceFeedbackCommand 22.
 fn hook_device_object(dev: usize) -> usize {
-    arm(&DEV_RELEASE, slot(dev, 2), per_slot!(DevRelease, [0, 1], dev_release, (this: usize) -> u32), "IDirectInputDevice8::Release")
-        + arm(&DEV_PROPERTY, slot(dev, 6), per_slot!(DevSetProperty, [0, 1], set_property, (this: usize, prop: usize, value: *const u8) -> i32), "IDirectInputDevice8::SetProperty")
-        + arm(&DEV_STATE, slot(dev, 9), per_slot!(DevGetState, [0, 1], dev_state, (this: usize, size: u32, out: *mut u8) -> i32), "IDirectInputDevice8::GetDeviceState")
-        + arm(&DEV_DATA, slot(dev, 10), per_slot!(DevGetData, [0, 1], dev_data, (this: usize, size: u32, data: *mut u8, count: *mut u32, flags: u32) -> i32), "IDirectInputDevice8::GetDeviceData")
-        + arm(&DEV_FORMAT, slot(dev, 11), per_slot!(DevSetDataFormat, [0, 1], set_data_format, (this: usize, format: *const DataFormat) -> i32), "IDirectInputDevice8::SetDataFormat")
-        + arm(&DEV_COOP, slot(dev, 13), per_slot!(DevSetCooperativeLevel, [0, 1], set_cooperative_level, (this: usize, hwnd: isize, flags: u32) -> i32), "IDirectInputDevice8::SetCooperativeLevel")
-        + arm(&DEV_EFFECT, slot(dev, 18), per_slot!(DevCreateEffect, [0, 1], create_effect, (this: usize, guid: *const [u8; 16], params: *const u8, out: *mut usize, outer: usize) -> i32), "IDirectInputDevice8::CreateEffect")
-        + arm(&DEV_COMMAND, slot(dev, 22), per_slot!(DevSendCommand, [0, 1], send_command, (this: usize, flags: u32) -> i32), "IDirectInputDevice8::SendForceFeedbackCommand")
+    arm(&DEV_RELEASE, slot(dev, 2), per_slot!(DevRelease, [0, 1, 2, 3], dev_release, (this: usize) -> u32), "IDirectInputDevice::Release")
+        + arm(&DEV_PROPERTY, slot(dev, 6), per_slot!(DevSetProperty, [0, 1, 2, 3], set_property, (this: usize, prop: usize, value: *const u8) -> i32), "IDirectInputDevice::SetProperty")
+        + arm(&DEV_STATE, slot(dev, 9), per_slot!(DevGetState, [0, 1, 2, 3], dev_state, (this: usize, size: u32, out: *mut u8) -> i32), "IDirectInputDevice::GetDeviceState")
+        + arm(&DEV_DATA, slot(dev, 10), per_slot!(DevGetData, [0, 1, 2, 3], dev_data, (this: usize, size: u32, data: *mut u8, count: *mut u32, flags: u32) -> i32), "IDirectInputDevice::GetDeviceData")
+        + arm(&DEV_FORMAT, slot(dev, 11), per_slot!(DevSetDataFormat, [0, 1, 2, 3], set_data_format, (this: usize, format: *const DataFormat) -> i32), "IDirectInputDevice::SetDataFormat")
+        + arm(&DEV_COOP, slot(dev, 13), per_slot!(DevSetCooperativeLevel, [0, 1, 2, 3], set_cooperative_level, (this: usize, hwnd: isize, flags: u32) -> i32), "IDirectInputDevice::SetCooperativeLevel")
+        + arm(&DEV_EFFECT, slot(dev, 18), per_slot!(DevCreateEffect, [0, 1, 2, 3], create_effect, (this: usize, guid: *const [u8; 16], params: *const u8, out: *mut usize, outer: usize) -> i32), "IDirectInputDevice::CreateEffect")
+        + arm(&DEV_COMMAND, slot(dev, 22), per_slot!(DevSendCommand, [0, 1, 2, 3], send_command, (this: usize, flags: u32) -> i32), "IDirectInputDevice::SendForceFeedbackCommand")
 }
 
 unsafe extern "system" fn create(instance: isize, version: u32, iid: *const [u8; 16], out: *mut usize, outer: usize) -> i32 {
@@ -183,6 +211,51 @@ unsafe extern "system" fn create(instance: isize, version: u32, iid: *const [u8;
             let n = hook_input_object(di);
             if n > 0 {
                 log!("input: DirectInput8Create: {n} IDirectInput8 methods hooked (its devices' once the first is made)");
+            }
+        }
+    }
+    hr
+}
+
+unsafe extern "system" fn create_ex(instance: isize, version: u32, iid: *const [u8; 16], out: *mut usize, outer: usize) -> i32 {
+    let Some(h) = CREATE_EX.get() else { return E_FAIL };
+    let hr = unsafe { h.call(instance, version, iid, out, outer) };
+    if hr >= 0 && !out.is_null() {
+        let di = unsafe { *out };
+        if di != 0 {
+            let n = hook_input_object(di);
+            if n > 0 {
+                log!("input: DirectInputCreateEx: {n} IDirectInput methods hooked");
+            }
+        }
+    }
+    hr
+}
+
+unsafe extern "system" fn create_a(instance: isize, version: u32, out: *mut usize, outer: usize) -> i32 {
+    let Some(h) = CREATE_A.get() else { return E_FAIL };
+    let hr = unsafe { h.call(instance, version, out, outer) };
+    if hr >= 0 && !out.is_null() {
+        let di = unsafe { *out };
+        if di != 0 {
+            let n = hook_input_object(di);
+            if n > 0 {
+                log!("input: DirectInputCreateA: {n} IDirectInput methods hooked");
+            }
+        }
+    }
+    hr
+}
+
+unsafe extern "system" fn create_w(instance: isize, version: u32, out: *mut usize, outer: usize) -> i32 {
+    let Some(h) = CREATE_W.get() else { return E_FAIL };
+    let hr = unsafe { h.call(instance, version, out, outer) };
+    if hr >= 0 && !out.is_null() {
+        let di = unsafe { *out };
+        if di != 0 {
+            let n = hook_input_object(di);
+            if n > 0 {
+                log!("input: DirectInputCreateW: {n} IDirectInput methods hooked");
             }
         }
     }
@@ -623,14 +696,21 @@ enum Joy {
     Rest,
 }
 
+/// Whether `&IG_` (XInput-side) HID controllers can be filtered by `hid_key` under `snap`:
+/// always when the copy has no controller, has a non-XInput pad, or has its XInput seat's
+/// `&IG_` `hid_key` paired.
+fn xinput_isolated(snap: &InputSnapshot) -> bool {
+    !snap.pad.connected || snap.pad.xinput_slot.is_none() || snap.pad.hid_key != 0
+}
+
 fn joystick(d: &Dev, snap: &InputSnapshot, real_down: u32) -> Joy {
     if d.hid.is_some_and(|h| device::is_own(&h, snap)) {
         super::note_own_hid_read(snap.pad.hid_key);
         return Joy::Own;
     }
-    // Another player's HID controller, or the copy's own HID one that the game reads
-    // natively some other way (it would get its input twice).
-    let others = d.hid.is_some_and(|h| device::is_others(&h, snap) && h.placed()) && !d.xinput_side;
+    // Another player's HID controller (including `&IG_` once isolated), or the copy's own
+    // HID one that the game reads natively some other way (it would get its input twice).
+    let others = d.hid.is_some_and(|h| device::is_others(&h, snap) && h.placed()) && (!d.xinput_side || xinput_isolated(snap));
     if !snap.pad.connected || others || (snap.pad.xinput_slot.is_none() && super::own_hid_read(snap.pad.hid_key)) {
         return Joy::Rest;
     }
@@ -841,7 +921,7 @@ fn hidden_from_copy(ctx: &EnumCtx, guid: *const [u8; 16]) -> bool {
     }
     let info = dev(d);
     release(d);
-    info.hid.is_some_and(|h| device::is_others(&h, &snap) && h.placed()) && !info.xinput_side
+    info.hid.is_some_and(|h| device::is_others(&h, &snap) && h.placed()) && (!info.xinput_side || xinput_isolated(&snap))
 }
 
 fn enum_devices(i: usize, this: usize, kind: u32, cb: usize, rf: usize, flags: u32) -> i32 {
@@ -872,7 +952,7 @@ fn create_device(i: usize, this: usize, guid: *const [u8; 16], out: *mut usize, 
     if let Policy::Virtual(snap) = super::topology() {
         let d = dev(made);
         if d.kind == Kind::Joystick
-            && !d.xinput_side
+            && (!d.xinput_side || xinput_isolated(&snap))
             && let Some(hid) = d.hid.filter(|h| device::is_others(h, &snap) && h.placed())
         {
             log!("input: the game makes DirectInput device HID {:04x}:{:04x}: another player's controller, not there for this copy", hid.vid, hid.pid);

@@ -6,7 +6,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
-use peerparty_core::{CloseReason, Event, Lan, PeerId, SendResult};
+use peerparty_core::{CloseReason, Event, Lan, SendResult};
 
 use super::abi::{self, result::*};
 use super::ids;
@@ -159,12 +159,16 @@ unsafe extern "system" fn receive_packet(
     {
         return INVALID_PARAMETERS;
     }
-    let (api_version, max_data_size) = unsafe {
+    let (api_version, local_user, max_data_size) = unsafe {
         (
             std::ptr::addr_of!((*o).ApiVersion).read(),
+            std::ptr::addr_of!((*o).LocalUserId).read(),
             std::ptr::addr_of!((*o).MaxDataSizeBytes).read(),
         )
     };
+    if !is_me(local_user) {
+        return INVALID_USER;
+    }
     if max_data_size > 0 && out_data.is_null() {
         return INVALID_PARAMETERS;
     }
@@ -203,7 +207,15 @@ unsafe extern "system" fn next_packet_size(
     if o.is_null() || out.is_null() {
         return INVALID_PARAMETERS;
     }
-    let api_version = unsafe { std::ptr::addr_of!((*o).ApiVersion).read() };
+    let (api_version, local_user) = unsafe {
+        (
+            std::ptr::addr_of!((*o).ApiVersion).read(),
+            std::ptr::addr_of!((*o).LocalUserId).read(),
+        )
+    };
+    if !is_me(local_user) {
+        return INVALID_USER;
+    }
     let channel = unsafe {
         requested_channel(
             api_version,
@@ -225,16 +237,27 @@ fn is_eos_socket(name: &str) -> bool {
     !name.contains(':')
 }
 
-unsafe fn peer_socket(o: *const abi::PeerSocketOptions) -> Option<(PeerId, Option<String>)> {
-    if o.is_null() || !is_me(unsafe { (*o).LocalUserId }) {
-        return None;
+unsafe fn optional_socket(s: *const abi::SocketId) -> Result<Option<String>, i32> {
+    if s.is_null() {
+        return Ok(None);
     }
-    let peer = ids::peer_of_puid(unsafe { (*o).RemoteUserId })?;
-    Some((peer, unsafe { socket_name((*o).SocketId) }))
+    unsafe { socket_name(s) }.map(Some).ok_or(INVALID_PARAMETERS)
 }
 
 unsafe extern "system" fn accept_connection(_h: usize, o: *const abi::PeerSocketOptions) -> i32 {
-    let (Some(lan), Some((peer, Some(socket)))) = (lan(), unsafe { peer_socket(o) }) else {
+    let Some(lan) = lan() else {
+        return NO_CONNECTION;
+    };
+    if o.is_null() {
+        return INVALID_PARAMETERS;
+    }
+    if !is_me(unsafe { (*o).LocalUserId }) {
+        return INVALID_USER;
+    }
+    let Some(peer) = ids::peer_of_puid(unsafe { (*o).RemoteUserId }) else {
+        return INVALID_USER;
+    };
+    let Some(socket) = (unsafe { socket_name((*o).SocketId) }) else {
         return INVALID_PARAMETERS;
     };
     trace("EOS_P2P_AcceptConnection", || format!("{peer} {socket}"));
@@ -243,7 +266,19 @@ unsafe extern "system" fn accept_connection(_h: usize, o: *const abi::PeerSocket
 }
 
 unsafe extern "system" fn close_connection(_h: usize, o: *const abi::PeerSocketOptions) -> i32 {
-    let (Some(lan), Some((peer, socket))) = (lan(), unsafe { peer_socket(o) }) else {
+    let Some(lan) = lan() else {
+        return NO_CONNECTION;
+    };
+    if o.is_null() {
+        return INVALID_PARAMETERS;
+    }
+    if !is_me(unsafe { (*o).LocalUserId }) {
+        return INVALID_USER;
+    }
+    let Some(peer) = ids::peer_of_puid(unsafe { (*o).RemoteUserId }) else {
+        return INVALID_USER;
+    };
+    let Ok(socket) = (unsafe { optional_socket((*o).SocketId) }) else {
         return INVALID_PARAMETERS;
     };
     lan.close(peer, socket.as_deref());
@@ -411,10 +446,28 @@ unsafe extern "system" fn queue_info(_h: usize, _o: usize, out: *mut abi::Packet
 }
 
 unsafe extern "system" fn clear_queue(_h: usize, o: *const abi::PeerSocketOptions) -> i32 {
-    let (Some(lan), Some((peer, socket))) = (lan(), unsafe { peer_socket(o) }) else {
+    let Some(lan) = lan() else {
+        return NO_CONNECTION;
+    };
+    if o.is_null() {
+        return INVALID_PARAMETERS;
+    }
+    if !is_me(unsafe { (*o).LocalUserId }) {
+        return INVALID_USER;
+    }
+    let remote = unsafe { (*o).RemoteUserId };
+    let peer = if remote == 0 {
+        None
+    } else {
+        let Some(p) = ids::peer_of_puid(remote) else {
+            return INVALID_USER;
+        };
+        Some(p)
+    };
+    let Ok(socket) = (unsafe { optional_socket((*o).SocketId) }) else {
         return INVALID_PARAMETERS;
     };
-    lan.clear(Some(peer), socket.as_deref());
+    lan.clear(peer, socket.as_deref());
     SUCCESS
 }
 

@@ -159,13 +159,13 @@ fn pad_policy() -> Policy {
     if waited >= BLOCK_WAIT {
         static TOLD: AtomicBool = AtomicBool::new(false);
         if !TOLD.swap(true, Ordering::Relaxed) {
-            log!("input: this split-screen copy's input block didn't come within {} s: it sees the PC's controllers as they are", BLOCK_WAIT.as_secs());
+            log!("input: this split-screen copy's input block still hasn't arrived after {} s: keeping controllers isolated so copies don't cross-talk", BLOCK_WAIT.as_secs());
         }
-        return policy();
-    }
-    static TOLD: AtomicBool = AtomicBool::new(false);
-    if !TOLD.swap(true, Ordering::Relaxed) {
-        log!("input: the game asks for controllers before this copy's input block came: it has none until then (not the PC's every controller)");
+    } else {
+        static TOLD: AtomicBool = AtomicBool::new(false);
+        if !TOLD.swap(true, Ordering::Relaxed) {
+            log!("input: the game asks for controllers before this copy's input block came: it has none until then (not the PC's every controller)");
+        }
     }
     Policy::Virtual(InputSnapshot { mode: InputMode::Virtual, ..Default::default() })
 }
@@ -312,27 +312,80 @@ pub(super) fn seat_stamp() -> u64 {
     SEAT_AT_MS.load(Ordering::Relaxed) ^ SEAT_KEY.load(Ordering::Relaxed).rotate_left(17) ^ (u64::from(SEAT_SLOT.load(Ordering::Relaxed)) << 56)
 }
 
+/// This split-screen copy's player slot (`PEERPARTY_PLAYER_SLOT`, 0 if unset).
+fn player_slot_index() -> usize {
+    static SLOT: OnceLock<usize> = OnceLock::new();
+    *SLOT.get_or_init(|| {
+        std::env::var(peerparty_protocol::env::PLAYER_SLOT)
+            .ok()
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .unwrap_or(0)
+    })
+}
+
 /// Whether Steam Input's actions read for controller `handle` are held at rest:
 /// everything while the overlay has the controllers; in a split-screen copy, every
 /// controller but its own. Steam Input numbers its controllers itself; `xinput_index`
 /// asks it which XInput slot one is (`GetGamepadIndexForController`), which places the
-/// copy's XInput controller. A copy whose controller isn't an XInput one has nothing to
-/// place it by, and its Steam Input actions are held (logged once, as a gap).
-pub fn steam_input_held(handle: u64, xinput_index: impl FnOnce(u64) -> Option<i32>) -> bool {
+/// copy's XInput controller. When Steam Input is in native action mode (`-1`), `all_handles`
+/// maps the copy to its slot's handle in the connected list so controllers aren't all
+/// deadlocked.
+pub fn steam_input_held(
+    handle: u64,
+    xinput_index: impl FnOnce(u64) -> Option<i32>,
+    all_handles: impl FnOnce() -> Vec<u64>,
+) -> bool {
     match policy() {
         Policy::PassThrough => false,
         Policy::BlockAll => true,
         Policy::Virtual(snap) => {
             first_use(&USED_STEAM_INPUT, "Steam Input actions (its own controller's only)");
-            let Some(slot) = snap.pad.xinput_slot.filter(|_| snap.pad.connected) else {
-                if snap.pad.connected {
-                    crate::log::gap("input", "Steam Input can't place this copy's controller (not an XInput one): its actions read at rest");
-                }
+            if !snap.pad.connected {
+                note_steam_handle(handle, false);
                 return true;
+            }
+            let idx = xinput_index(handle);
+            let own = match (snap.pad.xinput_slot, idx) {
+                (Some(slot), Some(gi @ 0..)) => gi == i32::from(slot),
+                (_, Some(..)) | (None, _) => {
+                    let target = snap.pad.xinput_slot.map(usize::from).unwrap_or_else(player_slot_index);
+                    let list = all_handles();
+                    static NATIVE_TOLD: AtomicBool = AtomicBool::new(false);
+                    if !NATIVE_TOLD.swap(true, Ordering::Relaxed) {
+                        log!("input: Steam Input handle {handle:#x} has no XInput slot (idx={idx:?}); mapping by connected-controller order (target index {target}, {} connected)", list.len());
+                    }
+                    list.get(target) == Some(&handle)
+                }
+                (Some(_), None) => false,
             };
-            let own = xinput_index(handle) == Some(i32::from(slot));
             note_steam_handle(handle, own);
             !own
+        }
+    }
+}
+
+/// Whether Steam Input controller `handle` should remain visible in
+/// `GetConnectedControllers` for this copy (uses `topology()` so opening the overlay
+/// doesn't make the controller look unplugged).
+pub fn steam_input_visible(
+    handle: u64,
+    xinput_index: impl FnOnce(u64) -> Option<i32>,
+    all_handles: &[u64],
+) -> bool {
+    match topology() {
+        Policy::PassThrough | Policy::BlockAll => true,
+        Policy::Virtual(snap) => {
+            if !snap.pad.connected {
+                return false;
+            }
+            match (snap.pad.xinput_slot, xinput_index(handle)) {
+                (Some(slot), Some(gi @ 0..)) => gi == i32::from(slot),
+                (_, Some(..)) | (None, _) => {
+                    let target = snap.pad.xinput_slot.map(usize::from).unwrap_or_else(player_slot_index);
+                    all_handles.get(target) == Some(&handle)
+                }
+                (Some(_), None) => false,
+            }
         }
     }
 }
@@ -365,6 +418,8 @@ type GetState = unsafe extern "system" fn(u32, *mut u8) -> u32;
 type GetKeystroke = unsafe extern "system" fn(u32, u32, *mut u8) -> u32;
 type SetState = unsafe extern "system" fn(u32, *mut u8) -> u32;
 type GetCapabilities = unsafe extern "system" fn(u32, u32, *mut u8) -> u32;
+type GetCapabilitiesEx = unsafe extern "system" fn(u32, u32, u32, *mut u8) -> u32;
+type XInputEnableFn = unsafe extern "system" fn(i32);
 type GetBattery = unsafe extern "system" fn(u32, u8, *mut u8) -> u32;
 type GetRawInputData = unsafe extern "system" fn(isize, u32, *mut u8, *mut u32, u32) -> u32;
 type GetRawInputBuffer = unsafe extern "system" fn(*mut u8, *mut u32, u32) -> u32;
@@ -390,13 +445,15 @@ impl<T: retour::Function, const N: usize> Slots<T, N> {
     }
 }
 
-static STATES: Slots<GetState, 8> = Slots::new();
-static KEYSTROKES: Slots<GetKeystroke, 4> = Slots::new();
-static SET_STATES: Slots<SetState, 4> = Slots::new();
-static CAPABILITIES: Slots<GetCapabilities, 4> = Slots::new();
-static BATTERIES: Slots<GetBattery, 4> = Slots::new();
-static AUDIO_IDS: Slots<GetAudioDeviceIds, 4> = Slots::new();
-static DSOUND_GUIDS: Slots<GetDSoundGuids, 4> = Slots::new();
+static STATES: Slots<GetState, 12> = Slots::new();
+static KEYSTROKES: Slots<GetKeystroke, 6> = Slots::new();
+static SET_STATES: Slots<SetState, 6> = Slots::new();
+static CAPABILITIES: Slots<GetCapabilities, 6> = Slots::new();
+static CAPABILITIES_EX: Slots<GetCapabilitiesEx, 6> = Slots::new();
+static ENABLES: Slots<XInputEnableFn, 6> = Slots::new();
+static BATTERIES: Slots<GetBattery, 6> = Slots::new();
+static AUDIO_IDS: Slots<GetAudioDeviceIds, 6> = Slots::new();
+static DSOUND_GUIDS: Slots<GetDSoundGuids, 6> = Slots::new();
 static RAW_INFO_W: OnceLock<GenericDetour<GetRawInputDeviceInfo>> = OnceLock::new();
 static RAW_INFO_A: OnceLock<GenericDetour<GetRawInputDeviceInfo>> = OnceLock::new();
 static RAW: OnceLock<GenericDetour<GetRawInputData>> = OnceLock::new();
@@ -464,11 +521,11 @@ impl Drop for XInputCall {
     }
 }
 
-fn in_xinput() -> bool {
+pub(super) fn in_xinput() -> bool {
     IN_XINPUT.with(std::cell::Cell::get)
 }
 
-const XINPUT: [&str; 4] = ["xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll", "xinputuap.dll"];
+const XINPUT: [&str; 6] = ["xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll", "xinputuap.dll", "xinput1_2.dll", "xinput1_1.dll"];
 const ERROR_DEVICE_NOT_CONNECTED: u32 = 1167;
 
 /// Loads `PEERPARTY_INPUT_SHM` at start-up (for split-screen instances) and installs input
@@ -523,6 +580,9 @@ pub fn install() {
             // of its own. Off this thread: it may hold the loader lock.
             let _ = std::thread::Builder::new().name("peerparty-input".into()).spawn(crate::saves::arm_now);
         }
+        // Hook RoGetActivationFactory early so WGI gamepads are intercepted synchronously
+        // the moment the game creates them (no polling race).
+        wgi::hook_factory();
     });
     // Windows.Gaming.Input's methods are found through a connected pad, so this is
     // tried at every opening until it works; GameInput's through objects of its own,
@@ -728,12 +788,16 @@ pub fn module_loaded(name: &str) {
         }
         return;
     }
-    if !INSTALLED.load(Ordering::Relaxed) && !(early && XINPUT.contains(&lower.as_str())) {
+    if !INSTALLED.load(Ordering::Relaxed)
+        && !(early
+            && (XINPUT.contains(&lower.as_str())
+                || matches!(lower.as_str(), "dinput8.dll" | "dinput.dll" | "winmm.dll")))
+    {
         return;
     }
     let n = if XINPUT.contains(&lower.as_str()) {
         hook_xinput(&lower)
-    } else if lower == "dinput8.dll" {
+    } else if lower == "dinput8.dll" || lower == "dinput.dll" {
         // By its export alone: calling into it (DirectInput8Create) can't be done from
         // a load notification, where the loader lock is held and dinput8's own start-up
         // hasn't run.
@@ -836,19 +900,30 @@ fn hook_xinput(dll: &str) -> usize {
         n += arm(&KEYSTROKES, a, keystroke_detours(), "XInputGetKeystroke");
     }
     if let Some(a) = proc_addr(m, c"XInputSetState".as_ptr().cast()) {
-        n += arm(&SET_STATES, a, per_slot!(SetState, [0, 1, 2, 3], set_state, (pad: u32, v: *mut u8) -> u32), "XInputSetState");
+        n += arm(&SET_STATES, a, per_slot!(SetState, [0, 1, 2, 3, 4, 5], set_state, (pad: u32, v: *mut u8) -> u32), "XInputSetState");
     }
     if let Some(a) = proc_addr(m, c"XInputGetCapabilities".as_ptr().cast()) {
-        n += arm(&CAPABILITIES, a, per_slot!(GetCapabilities, [0, 1, 2, 3], capabilities, (pad: u32, flags: u32, out: *mut u8) -> u32), "XInputGetCapabilities");
+        n += arm(&CAPABILITIES, a, per_slot!(GetCapabilities, [0, 1, 2, 3, 4, 5], capabilities, (pad: u32, flags: u32, out: *mut u8) -> u32), "XInputGetCapabilities");
+    }
+    if let Some(a) = proc_addr(m, 108 as *const u8) {
+        n += arm(
+            &CAPABILITIES_EX,
+            a,
+            per_slot!(GetCapabilitiesEx, [0, 1, 2, 3, 4, 5], capabilities_ex, (reserved: u32, pad: u32, flags: u32, out: *mut u8) -> u32),
+            "XInputGetCapabilitiesEx",
+        );
+    }
+    if let Some(a) = proc_addr(m, c"XInputEnable".as_ptr().cast()) {
+        n += arm(&ENABLES, a, per_slot!(XInputEnableFn, [0, 1, 2, 3, 4, 5], xinput_enable, (enable: i32) -> ()), "XInputEnable");
     }
     if let Some(a) = proc_addr(m, c"XInputGetBatteryInformation".as_ptr().cast()) {
-        n += arm(&BATTERIES, a, per_slot!(GetBattery, [0, 1, 2, 3], battery, (pad: u32, kind: u8, out: *mut u8) -> u32), "XInputGetBatteryInformation");
+        n += arm(&BATTERIES, a, per_slot!(GetBattery, [0, 1, 2, 3, 4, 5], battery, (pad: u32, kind: u8, out: *mut u8) -> u32), "XInputGetBatteryInformation");
     }
     if let Some(a) = proc_addr(m, c"XInputGetAudioDeviceIds".as_ptr().cast()) {
-        n += arm(&AUDIO_IDS, a, per_slot!(GetAudioDeviceIds, [0, 1, 2, 3], audio_ids, (pad: u32, render: *mut u16, render_n: *mut u32, capture: *mut u16, capture_n: *mut u32) -> u32), "XInputGetAudioDeviceIds");
+        n += arm(&AUDIO_IDS, a, per_slot!(GetAudioDeviceIds, [0, 1, 2, 3, 4, 5], audio_ids, (pad: u32, render: *mut u16, render_n: *mut u32, capture: *mut u16, capture_n: *mut u32) -> u32), "XInputGetAudioDeviceIds");
     }
     if let Some(a) = proc_addr(m, c"XInputGetDSoundAudioDeviceGuids".as_ptr().cast()) {
-        n += arm(&DSOUND_GUIDS, a, per_slot!(GetDSoundGuids, [0, 1, 2, 3], dsound_guids, (pad: u32, render: *mut [u8; 16], capture: *mut [u8; 16]) -> u32), "XInputGetDSoundAudioDeviceGuids");
+        n += arm(&DSOUND_GUIDS, a, per_slot!(GetDSoundGuids, [0, 1, 2, 3, 4, 5], dsound_guids, (pad: u32, render: *mut [u8; 16], capture: *mut [u8; 16]) -> u32), "XInputGetDSoundAudioDeviceGuids");
     }
     if !names.is_empty() {
         log!("input: {dll}: {}", names.join(", "));
@@ -856,8 +931,8 @@ fn hook_xinput(dll: &str) -> usize {
     n
 }
 
-fn state_detours() -> [GetState; 8] {
-    per_slot!(GetState, [0, 1, 2, 3, 4, 5, 6, 7], get_state, (pad: u32, out: *mut u8) -> u32)
+fn state_detours() -> [GetState; 12] {
+    per_slot!(GetState, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], get_state, (pad: u32, out: *mut u8) -> u32)
 }
 
 /// Packs `VirtualPad` into a 16-byte `XINPUT_STATE` buffer:
@@ -1184,6 +1259,69 @@ fn capabilities(i: usize, pad: u32, flags: u32, out: *mut u8) -> u32 {
     }
 }
 
+/// `XInputGetCapabilitiesEx` (xinput1_4 ordinal 108): 32-byte `XINPUT_CAPABILITIES_EX`
+/// (`XINPUT_CAPABILITIES` + VID, PID, version, unk). Routed like `XInputGetCapabilities`
+/// so games and input libraries don't see other players' controllers through ordinal 108.
+fn capabilities_ex(i: usize, reserved: u32, pad: u32, flags: u32, out: *mut u8) -> u32 {
+    let Some(h) = CAPABILITIES_EX.hooks[i].get() else { return ERROR_DEVICE_NOT_CONNECTED };
+    if in_xinput() {
+        return unsafe { h.call(reserved, pad, flags, out) };
+    }
+    match topology() {
+        Policy::Virtual(snap) => {
+            let r = route(pad, &snap);
+            let rc = match r {
+                Route::Real(k) => {
+                    let _g = XInputCall::enter();
+                    unsafe { h.call(reserved, k, flags, out) }
+                }
+                Route::Virtual => {
+                    if !out.is_null() {
+                        let mut caps_ex = [0u8; 32];
+                        let mut caps = [0u8; 20];
+                        virtual_capabilities(&mut caps);
+                        caps_ex[0..20].copy_from_slice(&caps);
+                        caps_ex[20..22].copy_from_slice(&0x045Eu16.to_le_bytes());
+                        caps_ex[22..24].copy_from_slice(&0x028Eu16.to_le_bytes());
+                        unsafe { std::ptr::copy_nonoverlapping(caps_ex.as_ptr(), out, caps_ex.len()) };
+                    }
+                    0
+                }
+                Route::Absent => ERROR_DEVICE_NOT_CONNECTED,
+            };
+            static CAPS_EX_TOLD: AtomicBool = AtomicBool::new(false);
+            if pad == 0 && !CAPS_EX_TOLD.swap(true, Ordering::Relaxed) {
+                log!("input: XInputGetCapabilitiesEx(0) -> {r:?}, rc={rc}");
+            }
+            rc
+        }
+        _ => {
+            let _g = XInputCall::enter();
+            unsafe { h.call(reserved, pad, flags, out) }
+        }
+    }
+}
+
+/// `XInputEnable`: split-screen game windows sit behind the compositor, so a game calling
+/// `XInputEnable(FALSE)` on focus loss would silently zero every `XInputGetState` read
+/// across the process. Ignore `FALSE` in split-screen.
+fn xinput_enable(i: usize, enable: i32) {
+    let Some(h) = ENABLES.hooks[i].get() else { return };
+    if in_xinput() {
+        unsafe { h.call(enable) };
+        return;
+    }
+    if enable == 0 && (shm::attached() || crate::window::focus_spoofed()) {
+        static TOLD: AtomicBool = AtomicBool::new(false);
+        if !TOLD.swap(true, Ordering::Relaxed) {
+            log!("input: game called XInputEnable(FALSE) in split screen: ignored so controllers stay responsive");
+        }
+        return;
+    }
+    let _g = XInputCall::enter();
+    unsafe { h.call(enable) };
+}
+
 fn battery(i: usize, pad: u32, kind: u8, out: *mut u8) -> u32 {
     let Some(h) = BATTERIES.hooks[i].get() else { return ERROR_DEVICE_NOT_CONNECTED };
     if in_xinput() {
@@ -1275,8 +1413,8 @@ fn dsound_guids(i: usize, pad: u32, render: *mut [u8; 16], capture: *mut [u8; 16
     }
 }
 
-fn keystroke_detours() -> [GetKeystroke; 4] {
-    per_slot!(GetKeystroke, [0, 1, 2, 3], get_keystroke, (pad: u32, reserved: u32, out: *mut u8) -> u32)
+fn keystroke_detours() -> [GetKeystroke; 6] {
+    per_slot!(GetKeystroke, [0, 1, 2, 3, 4, 5], get_keystroke, (pad: u32, reserved: u32, out: *mut u8) -> u32)
 }
 
 const ERROR_EMPTY: u32 = 0x10D2;
@@ -1519,8 +1657,19 @@ fn keep_raw(report: &mut [u8], header: usize) -> bool {
                         false
                     }
                     Some(d) if !d.controller => false,
-                    _ => {
-                        RAW_HID_DROPPED.fetch_add(1, Ordering::Relaxed);
+                    other => {
+                        if RAW_HID_DROPPED.fetch_add(1, Ordering::Relaxed) == 0 {
+                            match other {
+                                Some(d) => log!(
+                                    "input: Raw Input HID dropped report from {:04x}:{:04x} (inst={:#x}, key={:#x}; seat connected={}, xinput_slot={:?}, hid_key={:#x})",
+                                    d.vid, d.pid, d.inst, d.key, snap.pad.connected, snap.pad.xinput_slot, snap.pad.hid_key
+                                ),
+                                None => log!(
+                                    "input: Raw Input HID dropped report from unknown device (seat connected={}, xinput_slot={:?}, hid_key={:#x})",
+                                    snap.pad.connected, snap.pad.xinput_slot, snap.pad.hid_key
+                                ),
+                            }
+                        }
                         true
                     }
                 }
@@ -2451,6 +2600,45 @@ mod tests {
             assert!(suppress_mouse_button(0x01), "outer guard still active");
         }
         assert!(!suppress_mouse_button(0x01), "restored after drop");
+    }
+
+    #[test]
+    fn steam_input_native_mode_and_xinput_capabilities_ex() {
+        let _turn = crate::overlay::test_turn();
+        let _reset = PolicyReset;
+        let snap = |connected, xinput_slot| InputSnapshot {
+            mode: InputMode::Virtual,
+            pad: VirtualPad { connected, xinput_slot, ..Default::default() },
+            ..Default::default()
+        };
+        // XInput slot match vs native action mode (`-1`) fallback by connected handle index.
+        *TEST_POLICY.lock().unwrap() = Some(Policy::Virtual(snap(true, Some(1))));
+        let handles = [0x101u64, 0x102u64, 0x103u64];
+        assert!(!steam_input_held(0x102, |_| Some(1), || handles.to_vec()));
+        assert!(steam_input_held(0x101, |_| Some(0), || handles.to_vec()));
+        // Native Steam Input (`-1`): selects handles[1] instead of blocking all controllers.
+        assert!(!steam_input_held(0x102, |_| Some(-1), || handles.to_vec()));
+        assert!(steam_input_held(0x101, |_| Some(-1), || handles.to_vec()));
+        assert!(steam_input_visible(0x102, |_| Some(-1), &handles));
+        assert!(!steam_input_visible(0x101, |_| Some(-1), &handles));
+        // Disconnected seat hides and holds all Steam Input handles.
+        *TEST_POLICY.lock().unwrap() = Some(Policy::Virtual(snap(false, None)));
+        assert!(steam_input_held(0x101, |_| Some(-1), || handles.to_vec()));
+        assert!(!steam_input_visible(0x101, |_| Some(-1), &handles));
+        // XInputGetCapabilitiesEx (ordinal 108) routes virtual pad on 0 and hides 1..3.
+        load("xinput1_4.dll");
+        hook_xinput("xinput1_4.dll");
+        let m = module("xinput1_4.dll").unwrap();
+        if let Some(a) = proc_addr(m, 108 as *const u8) {
+            let caps_ex: GetCapabilitiesEx = unsafe { std::mem::transmute(a) };
+            *TEST_POLICY.lock().unwrap() = Some(Policy::Virtual(snap(true, None)));
+            let mut out = [0u8; 32];
+            assert_eq!(unsafe { caps_ex(1, 0, 0, out.as_mut_ptr()) }, 0);
+            assert_eq!(u16::from_le_bytes([out[20], out[21]]), 0x045E);
+            assert_eq!(u16::from_le_bytes([out[22], out[23]]), 0x028E);
+            assert_eq!(unsafe { caps_ex(1, 1, 0, out.as_mut_ptr()) }, ERROR_DEVICE_NOT_CONNECTED);
+        }
+        *TEST_POLICY.lock().unwrap() = None;
     }
 
     #[test]

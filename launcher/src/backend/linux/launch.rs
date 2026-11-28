@@ -265,6 +265,10 @@ mod run {
                 spec.dpi = Some(bounds.dpi);
             }
             env.set(penv::INSTANCE, spec.to_json().to_string());
+            let input_block = (count > 1).then(|| host::create_input_block_for_slot(slot, &pipe)).flatten();
+            if let Some(b) = &input_block {
+                env.set(penv::INPUT_SHM, b.name.clone());
+            }
 
             let mut cmd = std::process::Command::new(&command[0]);
             cmd.args(&command[1..]);
@@ -287,7 +291,7 @@ mod run {
             pids.push((pid, ended.clone()));
             waiters.push((pid, waiter));
             let stop = GroupStop { pid, ended: ended.clone() };
-            launches.push(SessionLaunch { process: ended, pid, pipe, spec, input: split.input(slot), stop: Some(Box::new(stop)) });
+            launches.push(SessionLaunch { process: ended, pid, pipe, spec, input: split.input(slot), input_block, stop: Some(Box::new(stop)) });
         }
 
         launch::remember(&t.listed);
@@ -303,6 +307,7 @@ mod run {
             upscale: !split.no_upscale,
             fps: split.fps,
             total_count: launches.len(),
+            all_inputs: (0..count).map(|s| split.input(s)).collect(),
         };
         host::run_session(launches, look, None, &t.exe, prefs, false);
 

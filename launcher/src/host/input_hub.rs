@@ -59,11 +59,25 @@ const _: () = assert!(MAPPED >= INPUT_BLOCK_SIZE);
 impl InputBlock {
     /// A named mapping for the game's process `pid`, named after it and random digits
     /// (nothing can open it by guessing, or make it first: one that exists is refused).
+    /// Starts in `InputMode::Virtual` (no devices) so a split-screen copy never flashes
+    /// `PassThrough` before the host's first publish.
     #[cfg(windows)]
     pub fn create(pid: u32) -> Option<InputBlock> {
+        InputBlock::create_named(&format!("{pid}"), InputMode::Virtual)
+    }
+
+    /// A named mapping created before launch for split-screen slot `slot`, so its name can
+    /// be passed in `PEERPARTY_INPUT_SHM` before the process executes its entry point.
+    #[cfg(windows)]
+    pub fn create_for_slot(slot: u32) -> Option<InputBlock> {
+        InputBlock::create_named(&format!("s{slot}"), InputMode::Virtual)
+    }
+
+    #[cfg(windows)]
+    fn create_named(tag: &str, initial: InputMode) -> Option<InputBlock> {
         use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, INVALID_HANDLE_VALUE};
         use windows_sys::Win32::System::Memory::{CreateFileMappingW, PAGE_READWRITE};
-        let name = format!(r"Local\peerparty-input-{pid}-{}", token_from_bytes(&peerparty_core::inet::crypto::random_array::<8>()));
+        let name = format!(r"Local\peerparty-input-{tag}-{}", token_from_bytes(&peerparty_core::inet::crypto::random_array::<8>()));
         let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
         let map = unsafe { CreateFileMappingW(INVALID_HANDLE_VALUE, std::ptr::null(), PAGE_READWRITE, 0, MAPPED as u32, wide.as_ptr()) };
         if map.is_null() {
@@ -74,26 +88,37 @@ impl InputBlock {
             unsafe { CloseHandle(map) };
             return None;
         }
-        InputBlock::map(ShmBacking::WinMapping { name }, map, None)
+        InputBlock::map(ShmBacking::WinMapping { name }, map, None, initial)
     }
 
     /// The same block in a file of its own in `dir`, deleted when this is dropped.
     #[cfg(windows)]
     pub fn create_file(dir: &Path, pid: u32) -> Option<InputBlock> {
+        InputBlock::create_file_tagged(dir, &format!("{pid}"), InputMode::Virtual)
+    }
+
+    /// Pre-launch file-backed block for split-screen slot `slot`.
+    #[cfg(windows)]
+    pub fn create_file_for_slot(dir: &Path, slot: u32) -> Option<InputBlock> {
+        InputBlock::create_file_tagged(dir, &format!("s{slot}"), InputMode::Virtual)
+    }
+
+    #[cfg(windows)]
+    fn create_file_tagged(dir: &Path, tag: &str, initial: InputMode) -> Option<InputBlock> {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::System::Memory::{CreateFileMappingW, PAGE_READWRITE};
-        let file = FileShm::create(&block_path(dir, pid), MAPPED as u64).ok()?;
+        let file = FileShm::create(&block_path_tagged(dir, tag), MAPPED as u64).ok()?;
         let map = unsafe { CreateFileMappingW(file.file.as_raw_handle(), std::ptr::null(), PAGE_READWRITE, 0, 0, std::ptr::null()) };
         if map.is_null() {
             let _ = file.remove();
             return None;
         }
         let backing = ShmBacking::FileMmap { path: file.path.to_string_lossy().into_owned() };
-        InputBlock::map(backing, map, Some(file))
+        InputBlock::map(backing, map, Some(file), initial)
     }
 
     #[cfg(windows)]
-    fn map(backing: ShmBacking, map: windows_sys::Win32::Foundation::HANDLE, file: Option<FileShm>) -> Option<InputBlock> {
+    fn map(backing: ShmBacking, map: windows_sys::Win32::Foundation::HANDLE, file: Option<FileShm>, initial: InputMode) -> Option<InputBlock> {
         use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::System::Memory::{FILE_MAP_ALL_ACCESS, MapViewOfFile};
         let view = unsafe { MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, MAPPED) };
@@ -105,7 +130,7 @@ impl InputBlock {
             return None;
         }
         let b = InputBlock { name: backing.to_env_string(), map, view: view.Value.cast(), file, last: None, last_pad: None };
-        b.header().init();
+        b.header().init_mode(initial);
         Some(b)
     }
 
@@ -113,7 +138,18 @@ impl InputBlock {
     /// Windows).
     #[cfg(unix)]
     pub fn create_file(dir: &Path, pid: u32) -> Option<InputBlock> {
-        let file = FileShm::create(&block_path(dir, pid), MAPPED as u64).ok()?;
+        InputBlock::create_file_tagged(dir, &format!("{pid}"), InputMode::Virtual)
+    }
+
+    /// Pre-launch file-backed block for split-screen slot `slot`.
+    #[cfg(unix)]
+    pub fn create_file_for_slot(dir: &Path, slot: u32) -> Option<InputBlock> {
+        InputBlock::create_file_tagged(dir, &format!("s{slot}"), InputMode::Virtual)
+    }
+
+    #[cfg(unix)]
+    fn create_file_tagged(dir: &Path, tag: &str, initial: InputMode) -> Option<InputBlock> {
+        let file = FileShm::create(&block_path_tagged(dir, tag), MAPPED as u64).ok()?;
         let map = match crate::backend::linux::overlay::Mmap::shared(&file.file, MAPPED) {
             Ok(m) => m,
             Err(_) => {
@@ -123,7 +159,7 @@ impl InputBlock {
         };
         let name = ShmBacking::FileMmap { path: file.path.to_string_lossy().into_owned() }.to_env_string();
         let b = InputBlock { name, view: map.as_ptr(), map, file: Some(file), last: None, last_pad: None };
-        b.header().init();
+        b.header().init_mode(initial);
         Some(b)
     }
 
@@ -181,9 +217,9 @@ impl Drop for InputBlock {
     }
 }
 
-/// A block file's name in `dir`, for a game's process.
-fn block_path(dir: &Path, pid: u32) -> std::path::PathBuf {
-    dir.join(format!("peerparty-input-{pid}-{}.bin", token_from_bytes(&peerparty_core::inet::crypto::random_array::<8>())))
+/// A block file's name in `dir`, for a game's process or split-screen slot.
+fn block_path_tagged(dir: &Path, tag: &str) -> std::path::PathBuf {
+    dir.join(format!("peerparty-input-{tag}-{}.bin", token_from_bytes(&peerparty_core::inet::crypto::random_array::<8>())))
 }
 
 /// The devices of a session as they are now, each apart.
@@ -330,7 +366,7 @@ pub fn reading_pad(r: &pad::Reading, packet: u32) -> VirtualPad {
         thumb_ry: i16_at(10),
         packet_number: packet,
         xinput_slot: u8::try_from(slot).ok(),
-        hid_key: 0,
+        hid_key: r.hid_key,
     }
 }
 
@@ -506,6 +542,19 @@ impl InputHub {
     #[allow(dead_code)]
     pub fn set_wheel(&mut self, device: u64, wheel: VirtualWheel) {
         self.wheels.insert(device, wheel);
+    }
+
+    /// Whether Windows reported a device arrival/removal (`WM_DEVICECHANGE`) since the last
+    /// check, used to wake XInput polling immediately when a wireless controller turns on.
+    pub fn take_device_changed(&self) -> bool {
+        #[cfg(windows)]
+        {
+            raw::DEVICE_CHANGED.swap(false, std::sync::atomic::Ordering::AcqRel)
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
     }
 
     /// Starts telling keyboards and mice apart (raw input, on this thread's window
@@ -721,9 +770,14 @@ pub struct RawInput {
 
 #[cfg(windows)]
 mod raw {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::UI::Input::{GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTHEADER, RID_INPUT};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{DefWindowProcW, WM_INPUT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DefWindowProcW, WM_DEVICECHANGE, WM_INPUT};
+
+    /// Set on any `WM_DEVICECHANGE` so `Pads` retries disconnected XInput slots immediately
+    /// instead of waiting out the 2-second backoff.
+    pub(super) static DEVICE_CHANGED: AtomicBool = AtomicBool::new(false);
 
     use super::RawEvent;
     use peerparty_protocol::input_shm::{MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_X1, MOUSE_X2};
@@ -772,7 +826,9 @@ mod raw {
     }
 
     pub(super) unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-        if m == WM_INPUT {
+        if m == WM_DEVICECHANGE {
+            DEVICE_CHANGED.store(true, Ordering::Release);
+        } else if m == WM_INPUT {
             let mut raw: RAWINPUT = unsafe { std::mem::zeroed() };
             let mut size = size_of::<RAWINPUT>() as u32;
             let got = unsafe { GetRawInputData(l as HRAWINPUT, RID_INPUT, (&mut raw as *mut RAWINPUT).cast(), &mut size, size_of::<RAWINPUTHEADER>() as u32) };
@@ -1003,7 +1059,7 @@ mod tests {
     #[cfg(windows)]
     fn round_trip(block: &mut InputBlock, reader: &InputHeader) {
         assert!(reader.valid_magic());
-        assert_eq!(reader.mode(), InputMode::PassThrough);
+        assert_eq!(reader.mode(), InputMode::Virtual, "new split-screen blocks start isolated");
         let s = route(&InputAssignment::Controller { index: 0 }, false, &devices());
         assert!(block.publish(&s));
         assert!(!block.publish(&s), "the same again");

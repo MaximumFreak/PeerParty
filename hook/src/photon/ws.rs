@@ -111,10 +111,12 @@ pub enum Message {
 /// Sorts a client message; `server_time` stamps ping answers.
 pub fn sort(msg: Vec<u8>, proto: Proto, server_time: i32) -> Message {
     if msg.first() == Some(&0xFB) && msg.len() >= 7 {
-        return Message::ToServer(msg[7..].to_vec());
+        let len = u32::from_be_bytes([msg[1], msg[2], msg[3], msg[4]]) as usize;
+        let end = if (7..=msg.len()).contains(&len) { len } else { msg.len() };
+        return Message::ToServer(msg[7..end].to_vec());
     }
     // An internal operation request (kind 6), code 1: a ping.
-    if msg.len() >= 3 && msg[0] == 0xF3 && msg[1] & 0x7F == 6 && msg[2] == 1 {
+    if msg.len() >= 3 && matches!(msg[0], 0xF3 | 0xFD) && msg[1] & 0x7F == 6 && msg[2] == 1 {
         if let Ok((Msg::InternalRequest(q), _)) = proto.decode(&msg, None) {
             let theirs = q.params.iter().find(|(k, _)| *k == 1).map(|(_, v)| v.clone()).unwrap_or(Value::Int(0));
             let resp = Msg::InternalResponse(Response { code: 1, ret: 0, debug: None, params: vec![(1, theirs), (2, Value::Int(server_time))] });
@@ -189,7 +191,13 @@ mod tests {
             assert_eq!(r.code, 1);
             assert!(r.params.contains(&(1, Value::Int(1234))) && r.params.contains(&(2, Value::Int(99))));
         }
-        let framed_init = [vec![0xFB, 0, 0, 0, 12, 0, 1], b"POST".to_vec()].concat();
+        let framed_init = [vec![0xFB, 0, 0, 0, 11, 0, 1], b"POST".to_vec()].concat();
         assert!(matches!(sort(framed_init, Proto::V18, 0), Message::ToServer(m) if m == b"POST"));
+        // Trailing bytes past the 0xFB frame length are trimmed, and 0xFD pings are answered.
+        let padded_init = [vec![0xFB, 0, 0, 0, 11, 0, 1], b"POSTEXTRA".to_vec()].concat();
+        assert!(matches!(sort(padded_init, Proto::V18, 0), Message::ToServer(m) if m == b"POST"));
+        let mut fd_ping = Proto::V18.encode(&Msg::InternalRequest(Request { code: 1, params: vec![(1, Value::Int(77))] }), None).unwrap();
+        fd_ping[0] = 0xFD;
+        assert!(matches!(sort(fd_ping, Proto::V18, 42), Message::Ping(_)));
     }
 }

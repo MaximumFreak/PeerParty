@@ -378,6 +378,8 @@ fn consider(m: Mod) {
         crate::video::module_loaded(&m.name, m.base);
     } else if m.name.to_ascii_lowercase().starts_with("xinput")
         || m.name.eq_ignore_ascii_case("dinput8.dll")
+        || m.name.eq_ignore_ascii_case("dinput.dll")
+        || m.name.eq_ignore_ascii_case("winmm.dll")
         || m.name.eq_ignore_ascii_case("gameinput.dll")
         || m.name.eq_ignore_ascii_case("gameinputredist.dll")
         || m.name.eq_ignore_ascii_case("windows.gaming.input.dll")

@@ -139,6 +139,14 @@ pub struct GetExternalAccountMappingOptions {
     pub TargetExternalUserId: *const c_char,
 }
 
+/// EOS_Connect_CopyProductUserExternalAccountByIndexOptions.
+#[repr(C)]
+pub struct CopyByIndexOptions {
+    pub ApiVersion: i32,
+    pub TargetUserId: Id,
+    pub ExternalAccountInfoIndex: u32,
+}
+
 /// EOS_Connect_CopyProductUserExternalAccountByAccountTypeOptions.
 #[repr(C)]
 pub struct CopyByAccountTypeOptions {

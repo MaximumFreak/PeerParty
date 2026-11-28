@@ -20,7 +20,7 @@ pub(super) struct Held {
     /// A snapshot from the member that would inherit the lobby, saying the owner has
     /// gone, received before we noticed it ourselves, and when: applied if we notice it
     /// soon after (`peer_lost`), so the heir's first State isn't lost.
-    pub(super) heir_state: Option<(Lobby, Instant)>,
+    pub(super) heir_state: Option<(Lobby, [u8; 32], Instant)>,
     /// Our member attributes as we last sent them to the owner, until a State shows
     /// them: if the lobby changes hands first, the old owner may never have had them,
     /// and they go to the new one (M-12).
@@ -298,7 +298,10 @@ impl Lan {
         };
         self.log_links_as_left(&s, "leaves", id, &held.lobby);
         s.joins.remove(id);
+        s.by_id.remove(id);
         s.join_secrets.remove(id);
+        s.owner_checks.remove(id);
+        s.owners_asked.remove(id);
         match held.role {
             Role::Hosting => s.close_hosted(me, held, true),
             _ => s.tell_left(&held.lobby),
@@ -331,7 +334,10 @@ impl Lan {
         };
         self.log_links_as_left(&s, "ends", id, &held.lobby);
         s.joins.remove(id);
+        s.by_id.remove(id);
         s.join_secrets.remove(id);
+        s.owner_checks.remove(id);
+        s.owners_asked.remove(id);
         match held.role {
             Role::Hosting => s.close_hosted(me, held, false),
             _ => s.tell_left(&held.lobby),
@@ -663,6 +669,10 @@ impl State {
         if ours {
             self.lobbies.remove(&id);
             self.joins.remove(&id);
+            self.by_id.remove(&id);
+            self.join_secrets.remove(&id);
+            self.owner_checks.remove(&id);
+            self.owners_asked.remove(&id);
             self.events.push_back(Event::MemberStatus {
                 lobby: id,
                 member: me,
@@ -735,6 +745,7 @@ impl State {
                 if held.role == Role::Joining {
                     self.lobbies.remove(&id);
                     self.joins.remove(&id);
+                    self.join_secrets.remove(&id);
                     self.events.push_back(Event::JoinDone {
                         lobby: id,
                         result: JoinResult::NotFound,
@@ -782,6 +793,8 @@ impl State {
             if held.role != Role::Joined || held.lobby.owner != peer {
                 return;
             }
+            self.owner_checks.remove(&id);
+            self.owners_asked.remove(&id);
             {
                 held.lobby.members.retain(|m| m.id != peer);
                 let heir = if held.lobby.host_migration {
@@ -801,28 +814,39 @@ impl State {
                     Some(h) => {
                         held.lobby.owner = h;
                         // The heir's snapshot, if it got here first.
-                        if let Some((new, at)) = held.heir_state.take()
+                        if let Some((new, secret, at)) = held.heir_state.take()
                             && new.owner == h
                             && at.elapsed() < HEIR_STATE_KEEP
                             && h != me
                         {
-                            if new.member(me).is_some() {
-                                let old = std::mem::replace(&mut held.lobby, new.clone());
+                            if new.member(me).is_none() {
+                                self.lobbies.remove(&id);
                                 self.events.push_back(Event::MemberStatus {
-                                    lobby: id.clone(),
-                                    member: peer,
-                                    status: MemberStatus::Disconnected,
+                                    lobby: id,
+                                    member: me,
+                                    status: MemberStatus::Left,
                                 });
-                                self.events.push_back(Event::MemberStatus {
-                                    lobby: id.clone(),
-                                    member: h,
-                                    status: MemberStatus::Promoted,
-                                });
-                                // Both name `h` as the owner: what else changed.
-                                self.diff(&old, &new);
-                                self.resend_wanted(me, &id);
                                 return;
                             }
+                            let old_claim = held.lobby.claim;
+                            let old = std::mem::replace(&mut held.lobby, new.clone());
+                            if old_claim.is_none() || old_claim.key == new.claim.key {
+                                held.take_secret(&secret);
+                            }
+                            self.events.push_back(Event::MemberStatus {
+                                lobby: id.clone(),
+                                member: peer,
+                                status: MemberStatus::Disconnected,
+                            });
+                            self.events.push_back(Event::MemberStatus {
+                                lobby: id.clone(),
+                                member: h,
+                                status: MemberStatus::Promoted,
+                            });
+                            // Both name `h` as the owner: what else changed.
+                            self.diff(&old, &new);
+                            self.resend_wanted(me, &id);
+                            return;
                         }
                         if h == me {
                             held.role = Role::Hosting;
@@ -1024,9 +1048,8 @@ impl State {
                 // The owner's answer to questions we passed on: back to whoever asked.
                 if held.role == Role::Joined && held.lobby.owner == from {
                     // Or to ours, asked of it once it was back: we're still in.
-                    if self.owners_asked.remove(&id) {
-                        self.owner_checks.remove(&id);
-                    }
+                    self.owners_asked.remove(&id);
+                    self.owner_checks.remove(&id);
                     let now = Instant::now();
                     let askers: Vec<PeerId> =
                         self.relayed_checks.iter().filter(|(l, _, until)| *l == id && *until > now).map(|(_, p, _)| *p).collect();
@@ -1045,6 +1068,7 @@ impl State {
                     return;
                 }
                 self.owner_checks.remove(&id);
+                self.owners_asked.remove(&id);
                 self.lobbies.remove(&id);
                 self.events.push_back(Event::MemberStatus { lobby: id, member: me, status: MemberStatus::Closed });
             }
@@ -1123,7 +1147,7 @@ impl State {
                     && crate::lobby::elect(&held.lobby.members, held.lobby.owner) == Some(from)
                     && held.speaks_for(&new)
                 {
-                    held.heir_state = Some((new, Instant::now()));
+                    held.heir_state = Some((new, secret, Instant::now()));
                     return;
                 }
                 // Only the owner we know speaks for the lobby, which also lets it name
@@ -1132,6 +1156,8 @@ impl State {
                     return;
                 }
                 held.heir_state = None;
+                self.owner_checks.remove(&new.id);
+                self.owners_asked.remove(&new.id);
                 let old_claim = held.lobby.claim;
                 let old = std::mem::replace(&mut held.lobby, new.clone());
                 if old_claim.is_none() || old_claim.key == new.claim.key {

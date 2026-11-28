@@ -315,6 +315,7 @@ pub fn start_session(t: Target, base_env: ChildEnv, split: &SplitScreen, prefs: 
             upscale: !split.no_upscale,
             fps: split.fps,
             total_count: count as usize,
+            all_inputs: (0..count).map(|s| split.input(s)).collect(),
         },
         spawner,
         &exe,
@@ -396,6 +397,13 @@ impl SpawnCtx {
             spec.dpi = Some(self.bounds.dpi);
         }
         env.set(penv::INSTANCE, spec.to_json().to_string());
+        // Create the virtual input block before launch so the hook attaches to it at
+        // process start (`PEERPARTY_INPUT_SHM`), closing the startup window before IPC
+        // connects and before starter processes hand off.
+        let input_block = (self.count > 1).then(|| host::create_input_block_for_slot(slot, &pipe)).flatten();
+        if let Some(b) = &input_block {
+            env.set(penv::INPUT_SHM, b.name.clone());
+        }
 
         let mut line = self.cmdline.clone();
         if let Some(unity_log) = unity_log_for(&self.exe, &self.args, &self.log_dir, &self.stamp, slot + 1) {
@@ -428,7 +436,7 @@ impl SpawnCtx {
         let closer = tree.as_ref().map_or_else(|| tree::Closer::process(pi.hProcess), |tr| tr.closer(pi.hProcess));
         let watch = tree.map(|tr| tr.watch(pi.hProcess, pi.dwProcessId, self.exe.clone()));
         let done = watch.as_ref().map_or(pi.hProcess, |w| w.0);
-        let launch = SessionLaunch { process: done, pid: pi.dwProcessId, pipe, spec, input: self.split.input(slot), stop: Some(Box::new(closer)) };
+        let launch = SessionLaunch { process: done, pid: pi.dwProcessId, pipe, spec, input: self.split.input(slot), input_block, stop: Some(Box::new(closer)) };
         let copy = SessionCopy { pi, watch };
         Ok((launch, copy))
     }

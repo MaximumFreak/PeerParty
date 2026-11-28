@@ -1460,12 +1460,20 @@ fn view(lobby: u64) -> Option<Lobby> {
     lan().and_then(|l| l.lobby(&core_id(lobby))).or_else(|| crate::sys::lock(&S).known.get(&lobby).cloned())
 }
 
+fn is_hidden(key: &str) -> bool {
+    key.len() >= HIDDEN.len() && key.as_bytes()[..HIDDEN.len()].eq_ignore_ascii_case(HIDDEN.as_bytes())
+}
+
 fn text(l: &Lobby, key: &str) -> Option<String> {
     l.attrs.iter().find(|a| a.key == key).map(|a| a.value.text())
 }
 
+fn visible_text(l: &Lobby, key: &str) -> Option<String> {
+    (!is_hidden(key)).then(|| l.attrs.iter().find(|a| a.key.eq_ignore_ascii_case(key) && !is_hidden(&a.key)).map(|a| a.value.text())).flatten()
+}
+
 fn visible(attrs: &[Attr]) -> Vec<&Attr> {
-    attrs.iter().filter(|a| !a.key.starts_with(HIDDEN)).collect()
+    attrs.iter().filter(|a| !is_hidden(&a.key)).collect()
 }
 
 fn permission(kind: u32, joinable: bool) -> Permission {
@@ -1619,11 +1627,11 @@ fn compare(ord: std::cmp::Ordering, cmp: u32) -> bool {
 
 fn passes(l: &Lobby, f: &Filter) -> bool {
     match f {
-        Filter::Str(k, v, cmp) => match text(l, k) {
+        Filter::Str(k, v, cmp) => match visible_text(l, k) {
             Some(have) => compare(have.as_str().cmp(v.as_str()), *cmp),
             None => *cmp == 1,
         },
-        Filter::Num(k, v, cmp) => match text(l, k).and_then(|t| t.trim().parse::<i64>().ok()) {
+        Filter::Num(k, v, cmp) => match visible_text(l, k).and_then(|t| t.trim().parse::<i64>().ok()) {
             Some(have) => compare(have.cmp(v), *cmp),
             None => *cmp == 1,
         },
@@ -1775,7 +1783,7 @@ vmethod! {
 vmethod! {
     fn get_lobby_data(_this: usize, lobby: Gid, key: *const c_char) -> *const c_char {
         ours();
-        let v = view(gid(lobby)).and_then(|l| text(&l, &s(key))).unwrap_or_default();
+        let v = view(gid(lobby)).and_then(|l| visible_text(&l, &s(key))).unwrap_or_default();
         c_str(&v)
     }
 }
@@ -1783,7 +1791,7 @@ vmethod! {
 vmethod! {
     fn get_lobby_data_copy(_this: usize, lobby: Gid, key: *const c_char, buf: *mut c_char, len: u32) {
         ours();
-        let v = view(gid(lobby)).and_then(|l| text(&l, &s(key))).unwrap_or_default();
+        let v = view(gid(lobby)).and_then(|l| visible_text(&l, &s(key))).unwrap_or_default();
         copy_out(&v, buf, len);
     }
 }
@@ -1793,7 +1801,7 @@ vmethod! {
         ours();
         let id = gid(lobby);
         let (k, v) = (s(key), s(value));
-        if k.starts_with(HIDDEN) {
+        if k.is_empty() || is_hidden(&k) {
             return;
         }
         let ok = edit(id, |l| {
@@ -1826,6 +1834,9 @@ vmethod! {
         ours();
         let id = gid(lobby);
         let k = s(key);
+        if is_hidden(&k) {
+            return;
+        }
         let ok = edit(id, |l| {
             peerparty_core::remove_attr(&mut l.attrs, &k);
         });
@@ -1834,15 +1845,18 @@ vmethod! {
 }
 
 fn member_attr(lobby: u64, member: u64, key: &str) -> Option<String> {
+    if is_hidden(key) {
+        return None;
+    }
     let l = view(lobby)?;
     let p = peer_of(member)?;
-    l.member(p)?.attrs.iter().find(|a| a.key == key).map(|a| a.value.text())
+    l.member(p)?.attrs.iter().find(|a| a.key.eq_ignore_ascii_case(key) && !is_hidden(&a.key)).map(|a| a.value.text())
 }
 
 fn member_attrs(lobby: u64, member: u64) -> Vec<(String, String)> {
     let (Some(l), Some(p)) = (view(lobby), peer_of(member)) else { return Vec::new() };
     l.member(p)
-        .map(|m| m.attrs.iter().filter(|a| !a.key.starts_with(HIDDEN)).map(|a| (a.key.clone(), a.value.text())).collect())
+        .map(|m| m.attrs.iter().filter(|a| !is_hidden(&a.key)).map(|a| (a.key.clone(), a.value.text())).collect())
         .unwrap_or_default()
 }
 
@@ -1880,6 +1894,9 @@ vmethod! {
         ours();
         let id = gid(lobby);
         let (k, v) = (s(key), s(value));
+        if k.is_empty() || is_hidden(&k) {
+            return;
+        }
         let ok = lan().is_some_and(|lan| {
             if v.is_empty() {
                 lan.update(&core_id(id), None, &[], std::slice::from_ref(&k)).is_ok()
@@ -1923,6 +1940,9 @@ vmethod! {
         ours();
         let id = gid(lobby);
         let k = s(key);
+        if is_hidden(&k) {
+            return;
+        }
         let ok = lan().is_some_and(|lan| lan.update(&core_id(id), None, &[], std::slice::from_ref(&k)).is_ok());
         member_data_updated(id, ok, listener);
     }
@@ -2337,7 +2357,7 @@ fn list_hits(results: &[Lobby], allow_full: bool, filters: &[Filter], count: Opt
     if !near.is_empty() {
         hits.sort_by_cached_key(|l| {
             near.iter()
-                .map(|(k, target)| text(l, k).and_then(|t| t.trim().parse::<i64>().ok()).map_or(u64::MAX, |v| v.abs_diff(*target)))
+                .map(|(k, target)| visible_text(l, k).and_then(|t| t.trim().parse::<i64>().ok()).map_or(u64::MAX, |v| v.abs_diff(*target)))
                 .collect::<Vec<u64>>()
         });
     }

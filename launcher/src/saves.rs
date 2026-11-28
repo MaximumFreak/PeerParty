@@ -484,14 +484,25 @@ impl GameSaves {
     fn install(&self, snap: &Path, slot: u32, report: &mut Report) -> Result<(), SaveError> {
         let reg_file = snap.join("registry.json");
         if slot == 0 {
+            // Clear player 1's existing discovered save folders and registry keys first so
+            // entries absent from `snap` (e.g. swapping with an empty player) don't linger.
+            let mut known = self.discovered();
+            let mut known_changed = false;
+            for d in &known {
+                match d {
+                    Discovered::Files { real, .. } => remove_any(Path::new(real)).map_err(|e| io("replacing", Path::new(real), e))?,
+                    Discovered::Registry(k) => reg::delete(k),
+                    _ => {}
+                }
+            }
             // Each game folder of the snapshot goes where player 1's game keeps it.
-            let known = self.discovered();
             for (zone, rel) in seed_entries(&snap.join("fs")) {
-                let real = known.iter().find_map(|d| match d {
+                let existing = known.iter().find_map(|d| match d {
                     Discovered::Files { zone: z, rel: r, real } if *z == zone && r.eq_ignore_ascii_case(&rel) => Some(real.clone()),
                     _ => None,
                 });
-                let real = match (zone, real) {
+                let is_new = existing.is_none();
+                let real = match (zone, existing) {
                     (_, Some(r)) => r,
                     // The game's own folder: only its folders of saves.
                     (Zone::GameDir, None) if layout::strict_in_game_dir(&rel) => match layout::real_path(&self.roots, zone, &rel) {
@@ -511,9 +522,25 @@ impl GameSaves {
                 let to = PathBuf::from(&real);
                 remove_any(&to).map_err(|e| io("replacing", &to, e))?;
                 report.files += copy_tree(&from, &to, &mut u64::MAX.clone(), &real)?;
+                if is_new {
+                    known.push(Discovered::Files { zone, rel, real });
+                    known_changed = true;
+                }
             }
             // Keys: each of the snapshot's under Software.
             report.keys += reg::import(&reg_file, "Software\\", true)?;
+            for key in reg::imported_keys(&reg_file, "Software\\") {
+                if !known.iter().any(|d| matches!(d, Discovered::Registry(k) if k.eq_ignore_ascii_case(&key))) {
+                    known.push(Discovered::Registry(key));
+                    known_changed = true;
+                }
+            }
+            if known_changed {
+                let dir = self.player_dir(0);
+                std::fs::create_dir_all(&dir).map_err(|e| io("making", &dir, e))?;
+                let text: String = known.iter().map(|d| d.to_line() + "\r\n").collect();
+                std::fs::write(dir.join(layout::DISCOVERED), text).map_err(|e| io("writing", &dir, e))?;
+            }
             if snap.join(layout::STEAM_REMOTE).exists() {
                 report.notes.push("Steam Cloud files are left as Steam has them for player 1".into());
             }
@@ -855,7 +882,7 @@ fn seed_entries(fs: &Path) -> Vec<(Zone, String)> {
         fn walk(base: &Path, p: &Path, zone: Zone, out: &mut Vec<(Zone, String)>) {
             for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
                 let path = e.path();
-                let rel = path.strip_prefix(base).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
+                let rel = path.strip_prefix(base).map(|r| r.to_string_lossy().replace('/', "\\")).unwrap_or_default();
                 let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
                 let deep_enough = if zone == Zone::GameDir { !is_dir } else { rel.split('\\').count() >= zone.seed_depth(&rel) };
                 if deep_enough || !is_dir {
@@ -1133,6 +1160,20 @@ mod reg {
         #[cfg(not(windows))]
         let _ = (all, under, replace);
         Ok(n)
+    }
+
+    /// Lists the valid game registry key paths in `file` under `under`.
+    pub fn imported_keys(file: &Path, under: &str) -> Vec<String> {
+        let Ok(text) = std::fs::read_to_string(file) else { return Vec::new() };
+        let Ok(all) = serde_json::from_str::<serde_json::Value>(&text) else { return Vec::new() };
+        let mut out = Vec::new();
+        for (rel, _) in all.as_object().into_iter().flatten() {
+            let path = if rel.is_empty() { under.trim_end_matches('\\').to_string() } else { format!("{under}{rel}") };
+            if layout::game_registry_key(&path).is_some() {
+                out.push(path);
+            }
+        }
+        out
     }
 
     /// Steam's folder (`HKCU\Software\Valve\Steam\SteamPath`).

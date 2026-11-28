@@ -1792,10 +1792,15 @@ impl Gfx {
 fn ensure_images(fx: &Funcs, dev: usize, swap_id: u64, swap: &mut Swap) {
     if swap.images.is_empty() {
         let mut n = 0u32;
-        unsafe { (fx.get_images)(dev, swap_id, &mut n, std::ptr::null_mut()) };
-        swap.images = vec![0; n as usize];
-        unsafe { (fx.get_images)(dev, swap_id, &mut n, swap.images.as_mut_ptr()) };
-        swap.targets = vec![(0, 0); n as usize];
+        if unsafe { (fx.get_images)(dev, swap_id, &mut n, std::ptr::null_mut()) } != 0 || n == 0 {
+            return;
+        }
+        let mut images = vec![0; n as usize];
+        if unsafe { (fx.get_images)(dev, swap_id, &mut n, images.as_mut_ptr()) } == 0 {
+            images.truncate(n as usize);
+            swap.targets = vec![(0, 0); images.len()];
+            swap.images = images;
+        }
     }
 }
 
@@ -1855,11 +1860,13 @@ fn draw(queue: usize, info: &PresentInfo) -> Option<u64> {
     let target = swap.targets.get_mut(index)?;
     if target.1 == 0 {
         let vi = ViewInfo { s_type: 15, next: 0, flags: 0, image, view_type: 1, format: swap.format, components: [0; 4], range: [1, 0, 1, 0, 1] };
-        if unsafe { (fx.create_view)(dev, &vi, 0, &mut target.0) } != 0 {
+        if !made(unsafe { (fx.create_view)(dev, &vi, 0, &mut target.0) }, &mut target.0) {
             return None;
         }
         let fbi = FramebufferInfo { s_type: 37, next: 0, flags: 0, pass: pass.0, count: 1, attachments: &target.0, width: sw, height: sh, layers: 1 };
-        if unsafe { (fx.create_framebuffer)(dev, &fbi, 0, &mut target.1) } != 0 {
+        if !made(unsafe { (fx.create_framebuffer)(dev, &fbi, 0, &mut target.1) }, &mut target.1) {
+            unsafe { (fx.destroy_view)(dev, target.0, 0) };
+            target.0 = 0;
             return None;
         }
     }

@@ -138,7 +138,7 @@ fn user_ptr(u: &ChatUser) -> usize {
 }
 
 fn find(h: usize) -> bool {
-    with(|s| s.users.iter().any(|u| user_ptr(u) == h))
+    with(|s| s.handles.contains(&h))
 }
 
 unsafe extern "system" fn initialize(_party: usize, _title: *const c_char, out: *mut usize) -> PartyError {
@@ -401,21 +401,26 @@ unsafe impl Send for EntityIdsCompleted {}
 const XUID_KEY: &str = "peerparty:xuid";
 
 fn publish_xuid(xuid: u64) {
+    crate::xboxlive::learn(xuid);
     crate::net::set_presence("xbl", vec![(XUID_KEY.into(), xuid.to_string())]);
 }
 
-/// The LAN player whose presence carries this Xbox user id.
+/// The LAN player whose presence or Xbox Live stand-in id carries this Xbox user id.
 fn peer_of_xuid(xuid: u64) -> Option<peerparty_core::PeerId> {
     let lan = crate::net::lan()?;
     let want = xuid.to_string();
-    lan.peers().into_iter().map(|(p, _)| p).find(|p| lan.presence(*p).iter().any(|(k, v)| k == XUID_KEY && *v == want))
+    lan.peers()
+        .into_iter()
+        .map(|(p, _)| p)
+        .find(|p| lan.presence(*p).iter().any(|(k, v)| k == XUID_KEY && *v == want))
+        .or_else(|| crate::xboxlive::peer_of(xuid).filter(|p| *p != lan.me()))
 }
 
 unsafe extern "system" fn entity_ids(_h: usize, count: u32, xuids: *const u64, user: usize, async_id: usize) -> PartyError {
     let ids: Vec<u64> = if xuids.is_null() { Vec::new() } else { unsafe { std::slice::from_raw_parts(xuids, count as usize) }.to_vec() };
     let mut strings = Vec::new();
     let mut maps = Vec::new();
-    let mine = with(|s| s.users.iter().find(|u| u.local).map(|u| u.xuid));
+    let mine = with(|s| s.users.iter().rev().find(|u| u.local && s.handles.contains(&user_ptr(u))).map(|u| u.xuid)).or_else(crate::xboxlive::my_xuid);
     for x in &ids {
         let entity = if Some(*x) == mine {
             Some(crate::playfab::entity_id())
@@ -573,6 +578,12 @@ mod tests {
             assert_eq!(finish(h, n, list), OK);
             assert_eq!(start(h, &mut n, &mut list), OK);
             assert_eq!(n, 0);
+
+            // Destroyed local chat users are no longer accepted by login() or matched as
+            // active in entity_ids(), while their XUID was taught to xboxlive::my_xuid().
+            assert_eq!(crate::xboxlive::my_xuid(), Some(42));
+            assert_eq!(destroy(h, u), OK);
+            assert_eq!(login(u, 9), BAD);
         }
     }
 }

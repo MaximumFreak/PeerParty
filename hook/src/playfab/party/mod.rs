@@ -1913,7 +1913,7 @@ unsafe extern "system" fn party_connect_to_network(
 
 unsafe extern "system" fn party_get_networks(_: usize, count: *mut u32, out: *mut usize) -> u32 {
     let mut s = crate::sys::lock(&STATE);
-    let nets: Vec<usize> = s.networks.keys().copied().collect();
+    let nets: Vec<usize> = s.networks.keys().copied().filter(|n| !s.forgotten(*n)).collect();
     let (n, p) = s.list("networks", nets);
     unsafe {
         put(count, n);
@@ -1972,8 +1972,16 @@ unsafe extern "system" fn party_network_authenticate(
 
 extern "system" fn party_network_remove_local_user(net: usize, user: usize, async_id: usize) -> u32 {
     let mut s = crate::sys::lock(&STATE);
-    if !s.networks.contains_key(&net) {
+    let Some(n) = s.networks.get_mut(&net) else {
         return E_BAD_HANDLE;
+    };
+    let guid = n.guid.clone();
+    if n.user == user || user == 0 {
+        n.user = 0;
+    }
+    let pending = n.auth.as_ref().is_some_and(|p| p.user == user || user == 0);
+    if pending {
+        n.auth = None;
     }
     s.push(LocalUserRemoved {
         ty: LOCAL_USER_REMOVED,
@@ -1989,6 +1997,12 @@ extern "system" fn party_network_remove_local_user(net: usize, user: usize, asyn
         user,
         async_id,
     });
+    drop(s);
+    if pending {
+        if let Some(lan) = net::lan() {
+            let _ = lan.update(&guid, None, &[], &[auth::AUTH_KEY.to_string()]);
+        }
+    }
     OK
 }
 
@@ -2143,10 +2157,13 @@ unsafe extern "system" fn party_network_get_endpoints(net: usize, count: *mut u3
 
 unsafe extern "system" fn party_network_find_endpoint(net: usize, uid: u16, out: *mut usize) -> u32 {
     let s = crate::sys::lock(&STATE);
+    if !s.networks.contains_key(&net) {
+        return E_BAD_HANDLE;
+    }
     let found = s
         .endpoints
         .iter()
-        .find(|(_, e)| e.network == net && e.uid == uid)
+        .find(|(h, e)| e.network == net && e.uid == uid && !s.forgotten(**h))
         .map(|(h, _)| *h);
     match found {
         Some(h) => {
@@ -2180,7 +2197,8 @@ unsafe extern "system" fn party_network_get_local_users(net: usize, count: *mut 
     let Some(n) = s.networks.get(&net) else {
         return E_BAD_HANDLE;
     };
-    let users: Vec<usize> = (n.user != 0).then_some(n.user).into_iter().collect();
+    let user = n.user;
+    let users: Vec<usize> = (user != 0 && !s.forgotten(user)).then_some(user).into_iter().collect();
     let (c, p) = s.list("network users", users);
     unsafe {
         put(count, c);

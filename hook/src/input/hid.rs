@@ -212,6 +212,9 @@ pub fn devices_changed() {
 pub(super) fn reopened(h: usize) {
     GONE.lock().unwrap().retain(|k| *k != h);
     KNOWN.lock().unwrap().retain(|(k, _)| *k != h);
+    LAST_READ.lock().unwrap().retain(|(k, _)| *k != h);
+    HELD.lock().unwrap().retain(|(k, _)| *k != h);
+    PENDING.lock().unwrap().retain(|(_, k, _)| *k != h);
 }
 
 /// Whether `h` is a HID device (not a file, pipe or console, and hid.dll answers for
@@ -253,8 +256,8 @@ fn device_of(h: usize) -> Option<device::Hid> {
     // (`reopened`), which takes `KNOWN` again (this thread waited on itself for good).
     if let Some(d) = d {
         let what = match super::topology() {
-            Policy::Virtual(snap) if device::is_others(&d, &snap) && device::may_unplug(h, &d) => "a controller that isn't this copy's: unplugged for this copy",
-            Policy::Virtual(snap) if device::is_others(&d, &snap) => "a controller that isn't this copy's, but an XInput controller's HID side (or one the hook can't place): as it is",
+            Policy::Virtual(snap) if device::is_others(&d, &snap) && device::may_unplug_for(h, &d, &snap) => "a controller that isn't this copy's: unplugged for this copy",
+            Policy::Virtual(snap) if device::is_others(&d, &snap) => "a controller that isn't this copy's, but an unmapped XInput controller's HID side (or one the hook can't place): as it is",
             Policy::Virtual(_) if d.controller && crate::overlay::pads_held_back() => "this copy's own controller: held at a report while the overlay has the controllers",
             Policy::Virtual(_) if d.controller => "this copy's own controller: as it is",
             Policy::Virtual(_) => "not a controller: as it is",
@@ -277,6 +280,9 @@ enum Read {
 }
 
 fn judge(h: usize) -> Read {
+    if super::in_xinput() {
+        return Read::Real;
+    }
     // A handle closed and its value reused for a file isn't a device any more.
     if is_gone(h) && unsafe { windows_sys::Win32::Storage::FileSystem::GetFileType(h as _) } == 0 {
         // The copy's seat may have changed since it was unplugged: its own now, it's
@@ -297,7 +303,7 @@ fn judge(h: usize) -> Read {
         Policy::BlockAll => match (device_of(h), super::seat_or_nothing()) {
             // A split-screen copy: another player's controller stays unplugged, and only
             // its own is held.
-            (Some(d), Some(seat)) if device::is_others(&d, &seat) && device::may_unplug(h, &d) => {
+            (Some(d), Some(seat)) if device::is_others(&d, &seat) && device::may_unplug_for(h, &d, &seat) => {
                 let mut g = GONE.lock().unwrap();
                 if !g.contains(&h) && g.len() < 64 {
                     g.push(h);
@@ -317,7 +323,7 @@ fn judge(h: usize) -> Read {
                 (Read::Real, "this copy's own controller")
             } else if !d.controller {
                 (Read::Real, "not a game controller")
-            } else if device::may_unplug(h, &d) {
+            } else if device::may_unplug_for(h, &d, &snap) {
                 let mut g = GONE.lock().unwrap();
                 if !g.contains(&h) && g.len() < 64 {
                     g.push(h);
@@ -325,7 +331,7 @@ fn judge(h: usize) -> Read {
                 UNPLUGGED_READS.fetch_add(1, Ordering::Relaxed);
                 (Read::Unplugged, if snap.pad.connected { "another player's controller" } else { "a controller, while this copy has none of its own yet" })
             } else {
-                (Read::Real, "not this copy's, but an XInput controller's HID side (or one the hook can't place): XInput's routing decides")
+                (Read::Real, "not this copy's, but an unmapped XInput controller's HID side (or one the hook can't place): XInput's routing decides")
             };
             note_read(h, &d, r, why);
             r
@@ -378,9 +384,21 @@ fn hold(h: usize, buf: *mut u8, n: u32) {
             r.clear();
             r.extend_from_slice(unsafe { std::slice::from_raw_parts(buf, n as usize) });
         }
-        Some((_, r)) if r.len() == n as usize => unsafe { std::ptr::copy_nonoverlapping(r.as_ptr(), buf, r.len()) },
-        Some(_) => {}
-        None => held.push((h, unsafe { std::slice::from_raw_parts(buf, n as usize) }.to_vec())),
+        Some((_, r)) => {
+            let copy_len = r.len().min(n as usize);
+            unsafe {
+                std::ptr::copy_nonoverlapping(r.as_ptr(), buf, copy_len);
+                if copy_len < n as usize {
+                    std::ptr::write_bytes(buf.add(copy_len), 0, n as usize - copy_len);
+                }
+            }
+        }
+        None => {
+            if held.len() >= 64 {
+                held.remove(0);
+            }
+            held.push((h, unsafe { std::slice::from_raw_parts(buf, n as usize) }.to_vec()));
+        }
     }
 }
 
@@ -461,9 +479,11 @@ unsafe extern "system" fn read_file(h: usize, buf: *mut u8, len: u32, read: *mut
             hold(h, buf, n);
         } else if err == ERROR_IO_PENDING && !ol.is_null() {
             let mut p = PENDING.lock().unwrap();
-            if p.len() < 64 {
-                p.push((ol as usize, h, buf as usize));
+            p.retain(|(o, _, _)| *o != ol as usize);
+            if p.len() >= 64 {
+                p.remove(0);
             }
+            p.push((ol as usize, h, buf as usize));
         }
     }
     set_last_error(err);
@@ -604,6 +624,11 @@ mod tests {
         assert_eq!(&buf[..4], &first);
         let mut small = [0u8; 2];
         assert_eq!(unsafe { serve_held(h, small.as_mut_ptr(), 2) }, None, "doesn't fit");
-        HELD.lock().unwrap().retain(|(k, _)| *k != h);
+        // A larger completed read buffer gets the held report and zeroes trailing bytes.
+        let mut larger = [7u8; 6];
+        hold(h, larger.as_mut_ptr(), 6);
+        assert_eq!(larger, [1, 2, 3, 4, 0, 0]);
+        reopened(h);
+        assert_eq!(unsafe { serve_held(h, buf.as_mut_ptr(), 8) }, None, "cleared on reopen");
     }
 }

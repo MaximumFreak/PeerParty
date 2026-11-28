@@ -179,21 +179,25 @@ pub fn my_connect() -> String {
         .unwrap_or_default()
 }
 
-/// Steam Input's and ISteamController's action reads (flat API), held at rest while the
-/// overlay shows.
-const STEAM_INPUT_READS: [&str; 4] = [
+/// Steam Input's and ISteamController's action reads and connected-controller listing
+/// (flat API), isolated per copy in split screen and held at rest while the overlay shows.
+const STEAM_INPUT_READS: [&str; 6] = [
     "SteamAPI_ISteamInput_GetDigitalActionData",
     "SteamAPI_ISteamInput_GetAnalogActionData",
+    "SteamAPI_ISteamInput_GetConnectedControllers",
     "SteamAPI_ISteamController_GetDigitalActionData",
     "SteamAPI_ISteamController_GetAnalogActionData",
+    "SteamAPI_ISteamController_GetConnectedControllers",
 ];
 
 fn resolve(name: &str) -> Option<usize> {
     let f: usize = match name {
         "SteamAPI_ISteamInput_GetDigitalActionData" => input_digital as *const () as usize,
         "SteamAPI_ISteamInput_GetAnalogActionData" => input_analog as *const () as usize,
+        "SteamAPI_ISteamInput_GetConnectedControllers" => input_connected as *const () as usize,
         "SteamAPI_ISteamController_GetDigitalActionData" => controller_digital as *const () as usize,
         "SteamAPI_ISteamController_GetAnalogActionData" => controller_analog as *const () as usize,
+        "SteamAPI_ISteamController_GetConnectedControllers" => controller_connected as *const () as usize,
         "SteamAPI_ISteamFriends_GetFriendCount" => get_friend_count as *const () as usize,
         "SteamAPI_ISteamFriends_GetFriendByIndex" => get_friend_by_index as *const () as usize,
         "SteamAPI_ISteamFriends_GetFriendPersonaName" => {
@@ -1228,9 +1232,52 @@ fn flat_beside(sibling: &str, want: &str) -> Option<usize> {
     f
 }
 
+/// Steam Input's connected controller handles (up to 16, `STEAM_INPUT_MAX_COUNT`),
+/// read through the real object's own `GetConnectedControllers` or the sibling flat export.
+fn connected_handles(this: usize, sibling: &str) -> Vec<u64> {
+    let mut handles = [0u64; 16];
+    let n = if unsafe { crate::steam::obj::real_method(this, "GetConnectedControllers") }.is_some() {
+        call_real!(this, "GetConnectedControllers", fn(*mut u64) -> i32, 0, handles.as_mut_ptr())
+    } else {
+        let flat = format!("{}GetConnectedControllers", &sibling[..sibling.len() - method_of(sibling).len()]);
+        let Some(f) = real(&flat).or_else(|| flat_beside(sibling, &flat)) else {
+            return Vec::new();
+        };
+        let f: unsafe extern "C" fn(usize, *mut u64) -> i32 = unsafe { std::mem::transmute(f) };
+        unsafe { f(unwrap(this), handles.as_mut_ptr()) }
+    };
+    let n = usize::try_from(n).unwrap_or(0).min(handles.len());
+    handles[..n].to_vec()
+}
+
+/// Filters `handles_out[..n]` in place so a split-screen copy only sees its own Steam
+/// Input controller handle(s).
+fn filter_connected(this: usize, sibling: &str, handles_out: *mut u64, n: i32) -> i32 {
+    if handles_out.is_null() || n <= 0 {
+        return n;
+    }
+    let count = (n as usize).min(16);
+    let slice = unsafe { std::slice::from_raw_parts_mut(handles_out, count) };
+    let all: Vec<u64> = slice.to_vec();
+    let mut kept = 0usize;
+    for &handle in &all {
+        if crate::input::steam_input_visible(handle, |h| gamepad_index(this, sibling, h), &all) {
+            slice[kept] = handle;
+            kept += 1;
+        }
+    }
+    if kept < count {
+        static FILTERED_TOLD: AtomicBool = AtomicBool::new(false);
+        if !FILTERED_TOLD.swap(true, Ordering::Relaxed) {
+            log!("input: Steam Input GetConnectedControllers kept {kept} of {count} controllers for this copy");
+        }
+    }
+    kept as i32
+}
+
 /// Whether controller `input`'s actions read at rest now (`input::steam_input_held`).
 fn held(this: usize, sibling: &str, input: u64) -> bool {
-    crate::input::steam_input_held(input, |h| gamepad_index(this, sibling, h))
+    crate::input::steam_input_held(input, |h| gamepad_index(this, sibling, h), || connected_handles(this, sibling))
 }
 
 /// `InputDigitalActionData_t { bool bState; bool bActive; }`: two bytes, returned in a
@@ -1268,9 +1315,17 @@ fn analog(name: &str, out: *mut u8, this: usize, input: u64, action: u64) -> *mu
 /// struct through a hidden pointer after `this`, whatever its size.
 pub fn input() -> Vec<(&'static str, usize)> {
     vec![
+        ("GetConnectedControllers", v_input_connected as *const () as usize),
         ("GetDigitalActionData", v_input_digital as *const () as usize),
         ("GetAnalogActionData", v_input_analog as *const () as usize),
     ]
+}
+
+vmethod! {
+    fn v_input_connected(this: usize, handles_out: *mut u64) -> i32 {
+        let n = call_real!(this, "GetConnectedControllers", fn(*mut u64) -> i32, 0, handles_out);
+        filter_connected(this, "SteamAPI_ISteamInput_GetConnectedControllers", handles_out, n)
+    }
 }
 
 vmethod! {
@@ -1305,6 +1360,20 @@ vmethod! {
         }
         r
     }
+}
+
+unsafe extern "C" fn input_connected(this: usize, handles_out: *mut u64) -> i32 {
+    let Some(f) = real("SteamAPI_ISteamInput_GetConnectedControllers") else { return 0 };
+    let f: unsafe extern "C" fn(usize, *mut u64) -> i32 = unsafe { std::mem::transmute(f) };
+    let n = unsafe { f(unwrap(this), handles_out) };
+    filter_connected(this, "SteamAPI_ISteamInput_GetConnectedControllers", handles_out, n)
+}
+
+unsafe extern "C" fn controller_connected(this: usize, handles_out: *mut u64) -> i32 {
+    let Some(f) = real("SteamAPI_ISteamController_GetConnectedControllers") else { return 0 };
+    let f: unsafe extern "C" fn(usize, *mut u64) -> i32 = unsafe { std::mem::transmute(f) };
+    let n = unsafe { f(unwrap(this), handles_out) };
+    filter_connected(this, "SteamAPI_ISteamController_GetConnectedControllers", handles_out, n)
 }
 
 unsafe extern "C" fn input_digital(this: usize, input: u64, action: u64) -> u16 {

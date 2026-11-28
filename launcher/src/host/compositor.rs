@@ -1175,7 +1175,7 @@ mod win {
     }
 
     fn is_session_chord(vk: usize) -> bool {
-        crate::host::ctrl_alt(|k| unsafe { GetKeyState(k) } < 0) && matches!(vk as u32, 0x45 | 0x4C | 0x5A | 0x31..=0x34 | 0x61..=0x64)
+        crate::host::ctrl_alt(|k| unsafe { GetKeyState(k) } < 0) && matches!(vk as u32, 0x45 | 0x4C | 0x5A | 0x31..=0x39 | 0x61..=0x69)
     }
 
     unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {

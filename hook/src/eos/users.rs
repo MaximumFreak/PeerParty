@@ -40,7 +40,7 @@ pub fn resolve(name: &str) -> Option<usize> {
             connect_account_count as *const () as usize
         }
         "EOS_Connect_CopyProductUserExternalAccountByIndex" => {
-            connect_copy_user_info as *const () as usize
+            connect_copy_by_index as *const () as usize
         }
         "EOS_Connect_CopyProductUserExternalAccountByAccountType" => {
             connect_copy_by_account_type as *const () as usize
@@ -229,6 +229,24 @@ unsafe extern "system" fn connect_copy_user_info(
     };
     unsafe { *out = hand_out(info, keep) };
     SUCCESS
+}
+
+unsafe extern "system" fn connect_copy_by_index(
+    h: usize,
+    o: *const abi::CopyByIndexOptions,
+    out: *mut usize,
+) -> i32 {
+    if out.is_null() || o.is_null() {
+        return INVALID_PARAMETERS;
+    }
+    unsafe { *out = 0 };
+    if ids::peer_of_puid(unsafe { (*o).TargetUserId }).is_none() {
+        return INVALID_USER;
+    }
+    if unsafe { (*o).ExternalAccountInfoIndex } != 0 {
+        return NOT_FOUND;
+    }
+    unsafe { connect_copy_user_info(h, o.cast(), out) }
 }
 
 /// EOS_EExternalAccountType: EPIC 0, STEAM 1, PSN 2, XBL 3.

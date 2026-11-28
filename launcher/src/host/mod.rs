@@ -85,6 +85,7 @@ use peerparty_protocol::ipc::{HookMsg, HostMsg};
 use peerparty_protocol::session::{InputAssignment, InstanceId, InstanceSpec, PaneRect, PaneSlot};
 
 pub use compositor::{CompositorWindow, MonitorBounds};
+pub use input_hub::InputBlock;
 pub use ring::pixel_frames;
 pub use desktop::Ended;
 use desktop::Rect;
@@ -151,6 +152,19 @@ fn usable_hotkeys(on: [bool; 4], foreign: &[String], other: bool) -> [bool; 4] {
 /// Recording a chord gives up after this long with no chord held.
 pub(crate) const RECORD_FOR: Duration = Duration::from_secs(10);
 
+/// Creates a virtual input block for split-screen slot `slot` before the game process
+/// starts, matching `pipe`'s transport so `PEERPARTY_INPUT_SHM` can be passed in the
+/// child environment before `main()` runs.
+pub fn create_input_block_for_slot(slot: u32, pipe: &pipe::Pipe) -> Option<InputBlock> {
+    match pipe.endpoint {
+        peerparty_protocol::transport::IpcEndpoint::TcpToken { .. } => InputBlock::create_file_for_slot(&desktop::frame_dir(), slot),
+        #[cfg(windows)]
+        peerparty_protocol::transport::IpcEndpoint::WinPipe { .. } => InputBlock::create_for_slot(slot),
+        #[cfg(not(windows))]
+        peerparty_protocol::transport::IpcEndpoint::WinPipe { .. } => None,
+    }
+}
+
 /// One copy of the game for `run_session`: what signals its end, its process, the
 /// connection its hook makes, and its place in the session (its slot, identity and
 /// input; its pane is the layout's).
@@ -161,6 +175,9 @@ pub struct SessionLaunch {
     pub spec: InstanceSpec,
     /// What the player plays with (their spec's `input_assignment` says it to the hook).
     pub input: SlotInput,
+    /// Virtual input block created before launch so `PEERPARTY_INPUT_SHM` is present at
+    /// process start (None falls back to creating one when the host starts).
+    pub input_block: Option<InputBlock>,
     /// What closes this copy, every program of it (a starter's game too).
     pub stop: Option<Box<dyn StopCopy>>,
 }
@@ -435,6 +452,10 @@ struct SessionHost {
     /// Per-copy WASAPI audio mute controller.
     audio: AudioMixer,
     audio_refresh: Instant,
+    /// Total planned copy count for this session (including staggered copies not spawned yet).
+    total_count: usize,
+    /// Controller-connected toasts queued for seats pre-seated before their staggered pane spawned.
+    pending_seat_toasts: Vec<(usize, String)>,
     /// Copies waiting to be started by the smart ready-gate stagger queue.
     pending_spawns: VecDeque<u32>,
     spawner: Option<PendingSpawner>,
@@ -495,6 +516,9 @@ pub struct SessionLook {
     pub upscale: bool,
     pub fps: crate::launch::FpsCap,
     pub total_count: usize,
+    /// Configured input mode for every planned slot `0..total_count` so pre-seating and
+    /// pins are known before staggered copies finish launching.
+    pub all_inputs: Vec<SlotInput>,
 }
 
 /// Runs a split-screen session until every copy in it has ended: one window shows them
@@ -511,6 +535,7 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
         .into_iter()
         .map(|l| {
             let mut c = InstanceConn::new(l.spec, l.process, l.pid, l.pipe);
+            c.input = l.input_block;
             c.stop = l.stop;
             c
         })
@@ -524,6 +549,8 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
     compositor.set_quality(look.render_scale, look.upscale);
     compositor.set_sync_interval(if look.sync { look.fps.sync_divisor() } else { 1 });
     let mut host = SessionHost::new(copies, Some(compositor), exe, prefs, packaged);
+    host.total_count = total;
+    host.kbm_player.resize(total, false);
     host.pixels = look.pixels;
     host.sync_frames = look.sync;
     host.fps_cap = look.fps;
@@ -536,7 +563,8 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
         host.spawner = Some(sp);
         host.last_spawned_at = Instant::now();
     }
-    host.set_inputs(inputs);
+    let all_inputs = if look.all_inputs.is_empty() { inputs } else { look.all_inputs };
+    host.set_inputs(all_inputs);
     host.set_kbm_off(look.no_kbm);
     let event = host.compositor.as_ref().and_then(|c| c.frame_event());
     let draws = host.compositor.as_ref().is_some_and(|c| c.draws_frames());
@@ -552,6 +580,11 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
             inst.send_capture(event.as_deref());
         }
     }
+    // Poll and publish once immediately so pre-launched InputBlocks carry any pinned or
+    // boot-pre-seated controllers before the game finishes its startup enumeration.
+    host.poll_pads();
+    let open = vec![false; host.instances.len()];
+    host.input.publish_session(&mut host.instances, &open, None, None, peerparty_protocol::input_shm::PaneProjection::default());
     host.run();
 }
 
@@ -571,6 +604,7 @@ impl SessionHost {
         let title = game_title(exe, &name);
         let panes = (0..instances.len()).map(|_| PaneOverlay::new(title.clone())).collect();
         let file = crate::ui::store::Settings::load();
+        let total_count = instances.len();
         let mut host = SessionHost {
             instances,
             panes,
@@ -603,6 +637,8 @@ impl SessionHost {
             layout_studio: LayoutStudio::new(),
             audio: AudioMixer::new(),
             audio_refresh: Instant::now(),
+            total_count,
+            pending_seat_toasts: Vec::new(),
             pending_spawns: VecDeque::new(),
             spawner: None,
             stagger: StaggerMode::Smart,
@@ -703,6 +739,10 @@ impl SessionHost {
             // Input waits: the next frame as soon as the last one is far enough behind.
             FRAME_GAP.saturating_sub(last_frame.elapsed()).as_millis() as u32
         } else if open || self.panes.iter().any(|p| p.overlay.has_toasts()) {
+            16
+        } else if self.compositor.is_some() && self.in_front() {
+            // 60 Hz in split-screen so brief taps claiming seats and virtual pad updates
+            // stay snappy.
             16
         } else if self.in_front() {
             33
@@ -1145,6 +1185,7 @@ impl SessionHost {
             Ok(launch) => {
                 let input = launch.input;
                 let mut conn = InstanceConn::new(launch.spec, launch.process, launch.pid, launch.pipe);
+                conn.input = launch.input_block;
                 conn.stop = launch.stop;
                 conn.make_input_block();
                 let event = self.compositor.as_ref().and_then(|c| c.frame_event());
@@ -1155,11 +1196,29 @@ impl SessionHost {
                     conn.set_fps_cap(self.fps_cap, self.sync_frames);
                     conn.send_capture(event.as_deref());
                 }
+                let seat_idx = self.instances.len();
                 self.instances.push(conn);
-                self.panes.push(PaneOverlay::new(self.game_title.clone()));
-                let seat_idx = self.inputs.len();
-                self.inputs.push(input);
-                self.kbm_player.push(false);
+                let mut pane_ov = PaneOverlay::new(self.game_title.clone());
+                if self.prefs.toasts {
+                    self.pending_seat_toasts.retain(|(s, name)| {
+                        if *s == seat_idx {
+                            pane_ov.overlay.toast(crate::t!("toast.pad_connected", name = name.as_str()), crate::t!("toast.pad_connected_detail", n = seat_idx + 1));
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                }
+                self.panes.push(pane_ov);
+                if seat_idx < self.inputs.len() {
+                    self.inputs[seat_idx] = input;
+                } else {
+                    self.inputs.push(input);
+                }
+                if seat_idx >= self.kbm_player.len() {
+                    self.kbm_player.resize(seat_idx + 1, false);
+                }
+                self.total_count = self.total_count.max(self.instances.len());
                 self.input.pads().set_seat_config(seat_idx, input.pin(), input.is_controller());
                 if input == SlotInput::KeyboardMouse {
                     self.kbm_off = false;
@@ -1271,8 +1330,9 @@ impl SessionHost {
     /// What each player plays with, for a session just started: each one's said in
     /// their game's log, and the session starts with the keyboard player's pane focused.
     fn set_inputs(&mut self, inputs: Vec<SlotInput>) {
+        let total = self.total_count.max(self.instances.len());
         self.inputs = inputs;
-        self.inputs.resize(self.instances.len(), SlotInput::Auto);
+        self.inputs.resize(total, SlotInput::Auto);
         let has_kbm = self.inputs.contains(&SlotInput::KeyboardMouse);
         let pins: Vec<Option<pad::DevicePin>> = self.inputs.iter().map(|i| i.pin()).collect();
         let explicit: Vec<bool> = self.inputs.iter().map(|i| i.is_controller()).collect();
@@ -1290,7 +1350,9 @@ impl SessionHost {
             };
             self.instances[k].send(&HostMsg::Note { text: format!("input: player {} plays with {what}", k + 1) });
         }
-        if let Some(k) = self.inputs.iter().position(|i| *i == SlotInput::KeyboardMouse) {
+        if let Some(k) = self.inputs.iter().position(|i| *i == SlotInput::KeyboardMouse)
+            && k < self.instances.len()
+        {
             self.instances[k].send(&HostMsg::Note { text: format!("input: the session starts with player {}'s pane focused: theirs are the keyboard and mouse", k + 1) });
             self.set_focus(k);
         }
@@ -1304,13 +1366,15 @@ impl SessionHost {
     }
 
     /// Whether a split-screen session's seat `k` may take a controller now (`Pads::set_open`);
-    /// None for a copy alone.
+    /// None for a copy alone. Includes planned seats waiting on staggered launch so boot
+    /// pre-seating works while copy 0 is starting up.
     fn seat_open(&self) -> Option<Vec<pad::Open>> {
-        if self.compositor.is_none() || self.instances.len() <= 1 {
+        let total = self.total_count.max(self.instances.len());
+        if self.compositor.is_none() || total <= 1 {
             return None;
         }
-        let open = (0..self.instances.len()).map(|k| match self.inputs.get(k).copied().unwrap_or_default() {
-            _ if self.instances[k].gone => pad::Open::No,
+        let open = (0..total).map(|k| match self.inputs.get(k).copied().unwrap_or_default() {
+            _ if self.instances.get(k).is_some_and(|i| i.gone) => pad::Open::No,
             SlotInput::KeyboardMouse => pad::Open::No,
             SlotInput::Controller | SlotInput::Device(_) => pad::Open::Yes,
             SlotInput::Auto if self.kbm_player.get(k) == Some(&true) => pad::Open::Later,
@@ -1322,7 +1386,11 @@ impl SessionHost {
     /// Reads the controllers, once for the tick.
     fn poll_pads(&mut self) {
         let open = self.seat_open();
+        let dev_changed = self.input.take_device_changed();
         let pads = self.input.pads();
+        if dev_changed {
+            pads.wake_xinput();
+        }
         if let Some(open) = open {
             pads.set_open(open);
         }
@@ -1330,7 +1398,7 @@ impl SessionHost {
         let seated = std::mem::take(&mut pads.newly_seated);
         let notes = std::mem::take(&mut pads.notes);
         self.pads = PadFrame { all, per: pads.per.clone(), spare: pads.spare, homes: std::mem::take(&mut pads.homes) };
-        let session = self.compositor.is_some() && self.instances.len() > 1;
+        let session = self.compositor.is_some() && self.total_count.max(self.instances.len()) > 1;
         for (seat, name) in seated {
             let to = if seat < self.instances.len() { seat } else { self.focus };
             // Its player is told which controller is theirs now, with more than one
@@ -1338,7 +1406,11 @@ impl SessionHost {
             let product = session.then(|| self.input.pads().product_name(seat)).flatten();
             let named = product.as_ref().map(|p| format!(", {p:?}")).unwrap_or_default();
             let text = format!("input: {name}{named} claimed seat {seat} (player {})", seat + 1);
-            self.instances[to].send(&HostMsg::Note { text });
+            if self.instances[to].first_state {
+                crate::launch::note(self.instances[to].pid, &text);
+            } else {
+                self.instances[to].send(&HostMsg::Note { text });
+            }
             // Why a player who'd used the keyboard got a controller anyway.
             if session && self.kbm_player.get(seat) == Some(&false) {
                 let (keys, all) = if self.kbm_seen.pane == seat { (self.kbm_seen.key_count, self.kbm_seen.count) } else { (0, 0) };
@@ -1346,17 +1418,29 @@ impl SessionHost {
                     "input: player {} wasn't the keyboard player yet ({keys} keys, {all} presses counted in their pane; {KBM_PLAYER_KEY_PRESSES} key or {KBM_PLAYER_PRESSES} presses make one, and presses into a startup dialog, the overlay or another window don't count)",
                     seat + 1
                 );
-                self.instances[to].send(&HostMsg::Note { text });
+                if self.instances[to].first_state {
+                    crate::launch::note(self.instances[to].pid, &text);
+                } else {
+                    self.instances[to].send(&HostMsg::Note { text });
+                }
             }
             if let Some(p) = product
                 && self.prefs.toasts
-                && seat < self.panes.len()
             {
-                self.panes[seat].overlay.toast(crate::t!("toast.pad_connected", name = p), crate::t!("toast.pad_connected_detail", n = seat + 1));
+                if seat < self.panes.len() {
+                    self.panes[seat].overlay.toast(crate::t!("toast.pad_connected", name = p), crate::t!("toast.pad_connected_detail", n = seat + 1));
+                } else {
+                    self.pending_seat_toasts.retain(|(s, _)| *s != seat);
+                    self.pending_seat_toasts.push((seat, p));
+                }
             }
         }
         for text in notes {
-            self.cur().send(&HostMsg::Note { text });
+            if self.cur().first_state {
+                crate::launch::note(self.cur().pid, &text);
+            } else {
+                self.cur().send(&HostMsg::Note { text });
+            }
         }
     }
 

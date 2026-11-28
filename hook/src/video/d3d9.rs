@@ -399,13 +399,16 @@ fn draw(device: usize, wnd: usize) {
         }
         release(back);
     }
-    // IDirect3DStateBlock9::Apply is slot 5.
-    vcall!(sb, 5, fn() -> i32);
-    release(sb);
+    // Restore the game's render target before applying the state block: in D3D9,
+    // SetRenderTarget resets the device's viewport and scissor rect to the surface's
+    // dimensions, so calling it after Apply clobbered the viewport Apply just restored.
     if old_rt != 0 {
         vcall!(device, 37, fn(u32, usize) -> i32, 0, old_rt);
         release(old_rt);
     }
+    // IDirect3DStateBlock9::Apply is slot 5.
+    vcall!(sb, 5, fn() -> i32);
+    release(sb);
 }
 
 thread_local! {

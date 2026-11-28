@@ -346,6 +346,11 @@ fn game_dir_route(st: &State, rel: &str, real: &str, sandbox: &Path, intent: Int
         }
         Intent::Write | Intent::MoveFrom => {
             if own || strict || deleted {
+                // Moving from a whiteouted (deleted) path that the player does not own
+                // must fail without clearing the whiteout or recording phantom ownership.
+                if matches!(intent, Intent::MoveFrom) && !own && deleted {
+                    return to();
+                }
                 ensure_parent(sandbox);
                 mine(st);
                 return to();
@@ -378,6 +383,9 @@ fn game_dir_route(st: &State, rel: &str, real: &str, sandbox: &Path, intent: Int
                     }
                 }
                 Err(_) => {
+                    if matches!(intent, Intent::MoveFrom) {
+                        return to();
+                    }
                     ensure_parent(sandbox);
                     mine(st);
                     to()
