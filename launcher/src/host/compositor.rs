@@ -1288,6 +1288,79 @@ mod win {
         unsafe { EndPaint(h, &ps) };
     }
 
+    /// Decides where foreground focus should go after one or more tracked game dialogs
+    /// closed: to the first remaining open dialog `(hwnd, Some(pane))`, or back to the
+    /// compositor `(compositor, None)` once the last dialog closes. Never steals focus from
+    /// an unrelated app (`!fg_orphaned`).
+    pub(super) fn dialog_closed_focus(
+        had: &[usize],
+        alive: &[(usize, usize)],
+        fg: usize,
+        fg_orphaned: bool,
+        compositor: usize,
+    ) -> Option<(usize, Option<usize>)> {
+        let any_closed = had.iter().any(|d| !alive.iter().any(|(_, a)| a == d));
+        if !any_closed {
+            return None;
+        }
+        if let Some(&(pane, next)) = alive.first() {
+            if alive.iter().any(|(_, a)| *a == fg) {
+                return None;
+            }
+            if fg_orphaned || fg == compositor {
+                return Some((next, Some(pane)));
+            }
+            return None;
+        }
+        if fg != compositor && fg_orphaned {
+            Some((compositor, None))
+        } else {
+            None
+        }
+    }
+
+    /// Whether foreground window `fg` is an orphaned focus target after a modal dialog
+    /// dismissed: no window (`NULL`), one of our own game copies' windows, or the Windows
+    /// desktop/taskbar (`Progman`, `WorkerW`, `Shell_TrayWnd` — not a File Explorer window).
+    fn is_orphaned_foreground(fg: HWND, instances: &[InstanceConn]) -> (bool, bool) {
+        if fg.is_null() {
+            return (true, false);
+        }
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(fg, &mut pid) };
+        if pid != 0 && instances.iter().any(|inst| !inst.gone && inst.pid == pid) {
+            return (true, true);
+        }
+        let mut cls = [0u16; 64];
+        let n = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW(fg, cls.as_mut_ptr(), cls.len() as i32) }.max(0) as usize;
+        let name = String::from_utf16_lossy(&cls[..n]);
+        let desktop = matches!(name.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd");
+        (desktop, false)
+    }
+
+    /// Moves Windows foreground focus to `target` after a dialog dismissed. When focus is
+    /// still held by one of our own hidden game windows (`own_game`), briefly attaches
+    /// thread input so Windows grants the foreground switch reliably.
+    fn restore_dialog_focus(target: HWND, fg: HWND, own_game: bool) {
+        use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+        if target.is_null() {
+            return;
+        }
+        unsafe {
+            if SetForegroundWindow(target) != 0 {
+                return;
+            }
+            if own_game && !fg.is_null() {
+                let fg_tid = GetWindowThreadProcessId(fg, std::ptr::null_mut());
+                let my_tid = GetCurrentThreadId();
+                if fg_tid != 0 && fg_tid != my_tid && AttachThreadInput(my_tid, fg_tid, 1) != 0 {
+                    SetForegroundWindow(target);
+                    AttachThreadInput(my_tid, fg_tid, 0);
+                }
+            }
+        }
+    }
+
     /// Where a dialog box of `size` goes in `pane` (client coordinates): centred, or at
     /// the pane's top left when it's bigger than the pane.
     pub(super) fn dialog_spot(pane: PaneRect, size: (i32, i32)) -> (i32, i32) {
@@ -2037,18 +2110,19 @@ mod win {
         /// window, so the player answers them with the real mouse and keyboard. Looked for
         /// every quarter second.
         fn place_dialogs(&mut self, bounds: MonitorBounds, instances: &[InstanceConn]) {
-            if self.dialogs_checked.is_some_and(|t| t.elapsed() < Duration::from_millis(250)) {
+            let interval = if self.dialogs.is_empty() { Duration::from_millis(250) } else { Duration::from_millis(100) };
+            if self.dialogs_checked.is_some_and(|t| t.elapsed() < interval) {
                 return;
             }
             self.dialogs_checked = Some(Instant::now());
-            let mut alive = Vec::new();
+            let mut alive: Vec<(usize, usize)> = Vec::new();
             for (i, inst) in instances.iter().enumerate() {
                 if inst.gone {
                     continue;
                 }
                 let Some(&(pane, ..)) = self.display.get(i).filter(|d| d.0.width > 0 && d.0.height > 0) else { continue };
                 for d in super::super::desktop::dialogs(inst.pid) {
-                    alive.push(d as usize);
+                    alive.push((i, d as usize));
                     let mut r: RECT = unsafe { std::mem::zeroed() };
                     if unsafe { GetWindowRect(d, &mut r) } == 0 {
                         continue;
@@ -2087,7 +2161,18 @@ mod win {
                     }
                 }
             }
-            self.dialogs = alive;
+            if !self.dialogs.is_empty() {
+                let fg = unsafe { GetForegroundWindow() };
+                let (fg_orphaned, own_game) = is_orphaned_foreground(fg, instances);
+                if let Some((target, next_pane)) = dialog_closed_focus(&self.dialogs, &alive, fg as usize, fg_orphaned, self.hwnd as usize) {
+                    restore_dialog_focus(target as HWND, fg, own_game);
+                    match next_pane {
+                        Some(p) => self.notes.push((p, format!("session: startup dialog closed; focusing player {}'s remaining dialog box", p + 1))),
+                        None => self.notes.push((0, "session: startup dialog closed; restored focus to the session's window".into())),
+                    }
+                }
+            }
+            self.dialogs = alive.into_iter().map(|(_, h)| h).collect();
         }
 
         /// Says in each empty pane what's going on there (`pane_labels`), repainted when
@@ -2632,6 +2717,24 @@ mod tests {
         assert_eq!(win::dialog_spot(r(1720, 0, 1720, 1440), (300, 130)), (1720 + 710, 655));
         // Bigger than its pane: from the pane's top left, never outside it to the left.
         assert_eq!(win::dialog_spot(r(100, 50, 200, 100), (300, 130)), (100, 50));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn closing_a_dialog_focuses_next_dialog_or_restores_compositor() {
+        const COMP: usize = 0x9999;
+        // No dialog closed -> no focus change.
+        assert_eq!(win::dialog_closed_focus(&[0x10], &[(0, 0x10)], 0, true, COMP), None);
+        // Pane 0's dialog closed while pane 1 still has a dialog open -> focus pane 1's dialog.
+        assert_eq!(win::dialog_closed_focus(&[0x10, 0x20], &[(1, 0x20)], 0, true, COMP), Some((0x20, Some(1))));
+        assert_eq!(win::dialog_closed_focus(&[0x10, 0x20], &[(1, 0x20)], COMP, false, COMP), Some((0x20, Some(1))));
+        // Remaining dialog already focused -> no redundant change.
+        assert_eq!(win::dialog_closed_focus(&[0x10, 0x20], &[(1, 0x20)], 0x20, false, COMP), None);
+        // Last dialog closed with orphaned foreground (NULL / desktop / hidden game) -> compositor.
+        assert_eq!(win::dialog_closed_focus(&[0x20], &[], 0, true, COMP), Some((COMP, None)));
+        // User deliberately Alt+Tabbed to another app -> never steal focus.
+        assert_eq!(win::dialog_closed_focus(&[0x20], &[], 0xBEEF, false, COMP), None);
+        assert_eq!(win::dialog_closed_focus(&[0x10, 0x20], &[(1, 0x20)], 0xBEEF, false, COMP), None);
     }
 
     #[cfg(windows)]
