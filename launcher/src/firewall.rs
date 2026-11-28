@@ -511,6 +511,39 @@ pub fn report(pipe: &str, why: &str) -> bool {
         && std::fs::OpenOptions::new().write(true).open(pipe).and_then(|mut f| f.write_all(why.as_bytes())).is_ok()
 }
 
+/// Quotes a single argument for Windows `CommandLineToArgvW` (escaping `"` and any
+/// backslashes immediately preceding `"` or the closing quote).
+#[cfg(windows)]
+fn quote_win_arg(arg: &str) -> String {
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut slashes = 0usize;
+    for ch in arg.chars() {
+        match ch {
+            '\\' => slashes += 1,
+            '"' => {
+                for _ in 0..slashes * 2 + 1 {
+                    out.push('\\');
+                }
+                out.push('"');
+                slashes = 0;
+            }
+            _ => {
+                for _ in 0..slashes {
+                    out.push('\\');
+                }
+                out.push(ch);
+                slashes = 0;
+            }
+        }
+    }
+    for _ in 0..slashes * 2 {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
 /// Runs `peerparty --fix-firewall` elevated (Windows shows its administrator prompt) and
 /// waits for it. Blocks: call it off the UI thread.
 #[cfg(windows)]
@@ -520,7 +553,7 @@ pub fn fix_elevated(peerparty: &Path, exe: &Path, public: bool) -> Outcome {
     use windows_sys::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
     let verb = wide("runas");
     let file = wide(peerparty);
-    let mut params = format!("--fix-firewall \"{}\"", exe.display());
+    let mut params = format!("--fix-firewall {}", quote_win_arg(&exe.to_string_lossy()));
     if public {
         params.push_str(" --public");
     }

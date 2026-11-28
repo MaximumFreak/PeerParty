@@ -175,9 +175,11 @@ const SM_CYVIRTUALSCREEN: i32 = 79;
 const ENUM_CURRENT_SETTINGS: u32 = u32::MAX;
 const ENUM_REGISTRY_SETTINGS: u32 = u32::MAX - 1;
 
-/// Byte offsets of `dmPelsWidth` and `dmPelsHeight` in `DEVMODEW` and `DEVMODEA`.
+/// Byte offsets of `dmSize`, `dmPelsWidth` and `dmPelsHeight` in `DEVMODEW` and `DEVMODEA`.
+const DEVMODEW_SIZE: usize = 68;
 const DEVMODEW_PELS_WIDTH: usize = 172;
 const DEVMODEW_PELS_HEIGHT: usize = 176;
+const DEVMODEA_SIZE: usize = 36;
 const DEVMODEA_PELS_WIDTH: usize = 108;
 const DEVMODEA_PELS_HEIGHT: usize = 112;
 
@@ -296,13 +298,16 @@ const MAX_WRAPPED: usize = 64;
 fn keep_focus(hwnd: usize) {
     use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowUnicode;
     let h = hwnd as HWND;
-    let mut w = crate::sys::lock(&WRAPPED);
-    if w.iter().any(|x| x.hwnd == hwnd) {
-        return;
-    }
-    if w.len() >= MAX_WRAPPED {
-        crate::log::throttled("window: wrapped full", 1, |_| log!("window: {MAX_WRAPPED} game windows wrapped already: window 0x{hwnd:x} is told of its focus losses"));
-        return;
+    {
+        let w = crate::sys::lock(&WRAPPED);
+        if w.iter().any(|x| x.hwnd == hwnd) {
+            return;
+        }
+        if w.len() >= MAX_WRAPPED {
+            drop(w);
+            crate::log::throttled("window: wrapped full", 1, |_| log!("window: {MAX_WRAPPED} game windows wrapped already: window 0x{hwnd:x} is told of its focus losses"));
+            return;
+        }
     }
     let unicode = unsafe { IsWindowUnicode(h) } != 0;
     // The procedure is known before the window can call the wrapper.
@@ -310,16 +315,28 @@ fn keep_focus(hwnd: usize) {
     if old == 0 {
         return;
     }
-    w.push(Wrapped { hwnd, old: old as usize, unicode });
-    drop(w);
-    let was = unsafe { set_real_proc(h, unicode, wrapper()) };
-    let mut w = crate::sys::lock(&WRAPPED);
-    if was == 0 {
-        w.retain(|x| x.hwnd != hwnd);
-        return;
+    {
+        let mut w = crate::sys::lock(&WRAPPED);
+        if w.iter().any(|x| x.hwnd == hwnd) {
+            return;
+        }
+        if w.len() >= MAX_WRAPPED {
+            drop(w);
+            crate::log::throttled("window: wrapped full", 1, |_| log!("window: {MAX_WRAPPED} game windows wrapped already: window 0x{hwnd:x} is told of its focus losses"));
+            return;
+        }
+        w.push(Wrapped { hwnd, old: old as usize, unicode });
     }
-    if let Some(x) = w.iter_mut().find(|x| x.hwnd == hwnd) {
-        x.old = was as usize;
+    let was = unsafe { set_real_proc(h, unicode, wrapper()) };
+    {
+        let mut w = crate::sys::lock(&WRAPPED);
+        if was == 0 {
+            w.retain(|x| x.hwnd != hwnd);
+            return;
+        }
+        if let Some(x) = w.iter_mut().find(|x| x.hwnd == hwnd) {
+            x.old = was as usize;
+        }
     }
     log!("window: the game's window (0x{hwnd:x}, {}) isn't told when it loses the focus (split screen: every copy keeps it)", if unicode { "Unicode" } else { "ANSI" });
     tell_active_after_wrap(hwnd);
@@ -414,6 +431,9 @@ fn proc_set_by_game(h: isize, unicode: bool, v: isize) -> Option<isize> {
         });
         return None;
     }
+    if v == 0 {
+        return None;
+    }
     if v == wrapper() {
         return Some(x.old as isize);
     }
@@ -492,15 +512,28 @@ unsafe extern "system" fn focus_proc(h: HWND, m: u32, w: usize, l: isize) -> isi
         // WM_NCACTIVATE's answer lets the frame go inactive: TRUE, as if drawn.
         return isize::from(m == WM_NCACTIVATE);
     }
+    struct ForwardingGuard((usize, u32, usize, isize));
+    impl Drop for ForwardingGuard {
+        fn drop(&mut self) {
+            FORWARDING.with(|f| f.set(self.0));
+        }
+    }
+    struct SynthCursorGuard(bool);
+    impl Drop for SynthCursorGuard {
+        fn drop(&mut self) {
+            if !self.0 {
+                let _ = crate::input::end_synth_setcursor();
+            }
+            IN_SYNTH_SETCURSOR.with(|f| f.set(false));
+        }
+    }
     let call = |m: u32, w: usize, l: isize| -> isize {
         if old == 0 {
             return unsafe { if unicode { DefWindowProcW(h, m, w, l) } else { DefWindowProcA(h, m, w, l) } };
         }
         let proc: WNDPROC = unsafe { std::mem::transmute::<usize, WNDPROC>(old) };
-        let outer = FORWARDING.with(|f| f.replace((h as usize, m, w, l)));
-        let rc = unsafe { if unicode { CallWindowProcW(proc, h, m, w, l) } else { CallWindowProcA(proc, h, m, w, l) } };
-        FORWARDING.with(|f| f.set(outer));
-        rc
+        let _guard = ForwardingGuard(FORWARDING.with(|f| f.replace((h as usize, m, w, l))));
+        unsafe { if unicode { CallWindowProcW(proc, h, m, w, l) } else { CallWindowProcA(proc, h, m, w, l) } }
     };
     let mut l = l;
     let spoof = FOCUS_SPOOF.load(Ordering::Relaxed);
@@ -515,11 +548,13 @@ unsafe extern "system" fn focus_proc(h: HWND, m: u32, w: usize, l: isize) -> isi
         && matches!(m, WM_MOUSEMOVE | 0x0201 | 0x0203 | 0x0204 | 0x0206 | 0x0207 | 0x0209 | 0x020B | 0x020D)
         && !IN_SYNTH_SETCURSOR.with(|f| f.replace(true))
     {
+        let mut guard = SynthCursorGuard(false);
         crate::input::begin_synth_setcursor();
         let sc_l = (HTCLIENT | ((m as usize & 0xffff) << 16)) as isize;
         let _ = call(WM_SETCURSOR, h as usize, sc_l);
         let called_set_cursor = crate::input::end_synth_setcursor();
-        IN_SYNTH_SETCURSOR.with(|f| f.set(false));
+        guard.0 = true;
+        drop(guard);
         if !called_set_cursor {
             let cur = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursor() } as isize;
             if cur != 0 {
@@ -842,12 +877,14 @@ fn find_own_window() -> usize {
             return 1;
         }
         let mut r: RECT = unsafe { std::mem::zeroed() };
-        unsafe { GetClientRect(h, &mut r) };
-        let (w, h_px) = (r.right - r.left, r.bottom - r.top);
+        if unsafe { GetClientRect(h, &mut r) } == 0 {
+            return 1;
+        }
+        let (w, h_px) = (i64::from(r.right) - i64::from(r.left), i64::from(r.bottom) - i64::from(r.top));
         if w <= 100 || h_px <= 100 {
             return 1;
         }
-        let area = i64::from(w) * i64::from(h_px);
+        let area = w.saturating_mul(h_px);
         if area > f.area {
             f.area = area;
             f.best = h;
@@ -949,6 +986,11 @@ pub(crate) fn sync_window_size() {
     }
 }
 
+/// A size as Win32 takes it: past i32's range, its largest.
+fn clamp_i32(v: u32) -> i32 {
+    i32::try_from(v).unwrap_or(i32::MAX)
+}
+
 /// Pure helper: the client size a contained window should keep inside `pane`. Normally
 /// the pane itself; if the game asked for exclusive fullscreen and created a smaller or
 /// different backbuffer `exclusive`, keeping the window at that backbuffer size keeps
@@ -956,8 +998,8 @@ pub(crate) fn sync_window_size() {
 /// coordinates instead of stretching them apart.
 pub(crate) fn target_window_size(pane: PaneRect, exclusive: Option<(u32, u32)>) -> (i32, i32) {
     match exclusive {
-        Some((w, h)) if w >= 320 && h >= 200 => (w as i32, h as i32),
-        _ => (pane.width as i32, pane.height as i32),
+        Some((w, h)) if w >= 320 && h >= 200 => (clamp_i32(w), clamp_i32(h)),
+        _ => (clamp_i32(pane.width), clamp_i32(pane.height)),
     }
 }
 
@@ -986,7 +1028,7 @@ fn put_in_pane(pane: PaneRect, notify_resize: bool) {
     unsafe {
         let mut cur: RECT = std::mem::zeroed();
         let (cur_w, cur_h) = if GetClientRect(h, &mut cur) != 0 {
-            (cur.right - cur.left, cur.bottom - cur.top)
+            (cur.right.saturating_sub(cur.left), cur.bottom.saturating_sub(cur.top))
         } else {
             (0, 0)
         };
@@ -1178,14 +1220,19 @@ pub fn track_mouse_flags(flags: u32, focus_spoof: bool) -> Option<u32> {
 
 unsafe extern "system" fn detour_track_mouse(t: *mut TrackMouse) -> i32 {
     let Some(h) = TRACK_MOUSE.get() else { return 0 };
-    if t.is_null() {
+    if t.is_null() || unsafe { (*t).size } as usize != std::mem::size_of::<TrackMouse>() {
         return unsafe { h.call(t) };
     }
     let flags = unsafe { (*t).flags };
     match track_mouse_flags(flags, FOCUS_SPOOF.load(Ordering::Relaxed)) {
         Some(f) if f == flags => unsafe { h.call(t) },
         Some(f) => {
-            let mut copy = TrackMouse { size: unsafe { (*t).size }, flags: f, hwnd: unsafe { (*t).hwnd }, hover_time: unsafe { (*t).hover_time } };
+            let mut copy = TrackMouse {
+                size: std::mem::size_of::<TrackMouse>() as u32,
+                flags: f,
+                hwnd: unsafe { (*t).hwnd },
+                hover_time: unsafe { (*t).hover_time },
+            };
             unsafe { h.call(&mut copy) }
         }
         None => 1,
@@ -1387,8 +1434,8 @@ pub fn should_contain_created_window(ex_style: u32, style: u32, w: i32, h: i32, 
 pub fn spoof_system_metric(index: i32, real: i32, vp: Option<(u32, u32)>) -> i32 {
     let Some((w, h)) = vp else { return real };
     match index {
-        SM_CXSCREEN | SM_CXFULLSCREEN | SM_CXVIRTUALSCREEN => w as i32,
-        SM_CYSCREEN | SM_CYFULLSCREEN | SM_CYVIRTUALSCREEN => h as i32,
+        SM_CXSCREEN | SM_CXFULLSCREEN | SM_CXVIRTUALSCREEN => clamp_i32(w),
+        SM_CYSCREEN | SM_CYFULLSCREEN | SM_CYVIRTUALSCREEN => clamp_i32(h),
         _ => real,
     }
 }
@@ -1438,13 +1485,18 @@ fn patch_monitor_info(mi: *mut MonitorInfo) {
     if (mi.cb_size as usize) < std::mem::size_of::<MonitorInfo>() {
         return;
     }
-    let r = RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 };
+    let r = RECT { left: 0, top: 0, right: clamp_i32(w), bottom: clamp_i32(h) };
     mi.rc_monitor = r;
     mi.rc_work = r;
 }
 
-fn patch_devmode(mode: u32, dm: *mut u8, off_w: usize, off_h: usize) {
+fn patch_devmode(mode: u32, dm: *mut u8, off_size: usize, off_w: usize, off_h: usize) {
     if dm.is_null() || (mode != ENUM_CURRENT_SETTINGS && mode != ENUM_REGISTRY_SETTINGS && mode != 0) {
+        return;
+    }
+    let dm_size = unsafe { (dm.add(off_size) as *const u16).read_unaligned() } as usize;
+    let needed = off_w.max(off_h) + std::mem::size_of::<u32>();
+    if dm_size < needed {
         return;
     }
     let Some((w, h)) = screen_for_caller() else { return };
@@ -1509,7 +1561,7 @@ unsafe extern "system" fn detour_enum_display_w(dev: *const u16, mode: u32, dm: 
     let Some(h) = ENUM_DISP_W.get() else { return 0 };
     let ok = unsafe { h.call(dev, mode, dm) };
     if ok != 0 {
-        patch_devmode(mode, dm, DEVMODEW_PELS_WIDTH, DEVMODEW_PELS_HEIGHT);
+        patch_devmode(mode, dm, DEVMODEW_SIZE, DEVMODEW_PELS_WIDTH, DEVMODEW_PELS_HEIGHT);
     }
     ok
 }
@@ -1518,7 +1570,7 @@ unsafe extern "system" fn detour_enum_display_a(dev: *const u8, mode: u32, dm: *
     let Some(h) = ENUM_DISP_A.get() else { return 0 };
     let ok = unsafe { h.call(dev, mode, dm) };
     if ok != 0 {
-        patch_devmode(mode, dm, DEVMODEA_PELS_WIDTH, DEVMODEA_PELS_HEIGHT);
+        patch_devmode(mode, dm, DEVMODEA_SIZE, DEVMODEA_PELS_WIDTH, DEVMODEA_PELS_HEIGHT);
     }
     ok
 }
@@ -1619,7 +1671,7 @@ fn contain_created(ex_style: &mut u32, style: &mut u32, x: &mut i32, y: &mut i32
     }
     *style = (*style & !CHROME_STYLES) | WS_POPUP;
     *ex_style = (*ex_style | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) & !(WS_EX_APPWINDOW | WS_EX_TOPMOST);
-    (*x, *y, *w, *h) = (pane.x, pane.y, pane.width as i32, pane.height as i32);
+    (*x, *y, *w, *h) = (pane.x, pane.y, clamp_i32(pane.width), clamp_i32(pane.height));
     true
 }
 
@@ -1672,7 +1724,7 @@ const SWP_NOZORDER_FLAG: u32 = 0x0004;
 /// window). Returns the call's x, y, width, height and flags.
 pub fn kept_window_pos(p: PaneRect, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> (i32, i32, i32, i32, u32) {
     let (x, y) = if flags & SWP_NOMOVE == 0 { (p.x, p.y) } else { (x, y) };
-    let (cx, cy) = if flags & SWP_NOSIZE == 0 { (p.width as i32, p.height as i32) } else { (cx, cy) };
+    let (cx, cy) = if flags & SWP_NOSIZE == 0 { (clamp_i32(p.width), clamp_i32(p.height)) } else { (cx, cy) };
     (x, y, cx, cy, flags | SWP_NOZORDER_FLAG)
 }
 
@@ -1820,7 +1872,7 @@ unsafe extern "system" fn detour_enum_display_ex_w(dev: *const u16, mode: u32, d
     let Some(h) = ENUM_DISP_EX_W.get() else { return 0 };
     let ok = unsafe { h.call(dev, mode, dm, flags) };
     if ok != 0 {
-        patch_devmode(mode, dm, DEVMODEW_PELS_WIDTH, DEVMODEW_PELS_HEIGHT);
+        patch_devmode(mode, dm, DEVMODEW_SIZE, DEVMODEW_PELS_WIDTH, DEVMODEW_PELS_HEIGHT);
     }
     ok
 }
@@ -1829,7 +1881,7 @@ unsafe extern "system" fn detour_enum_display_ex_a(dev: *const u8, mode: u32, dm
     let Some(h) = ENUM_DISP_EX_A.get() else { return 0 };
     let ok = unsafe { h.call(dev, mode, dm, flags) };
     if ok != 0 {
-        patch_devmode(mode, dm, DEVMODEA_PELS_WIDTH, DEVMODEA_PELS_HEIGHT);
+        patch_devmode(mode, dm, DEVMODEA_SIZE, DEVMODEA_PELS_WIDTH, DEVMODEA_PELS_HEIGHT);
     }
     ok
 }
@@ -1855,10 +1907,10 @@ unsafe extern "system" fn detour_enum_display_monitors(hdc: isize, clip: *const 
     if hdc != 0 || !clip.is_null() {
         return unsafe { hook.call(hdc, clip, Some(f), data) };
     }
-    let at = windows_sys::Win32::Foundation::POINT { x: pane.x.saturating_add(pane.width as i32 / 2), y: pane.y.saturating_add(pane.height as i32 / 2) };
+    let at = windows_sys::Win32::Foundation::POINT { x: pane.x.saturating_add(clamp_i32(pane.width / 2)), y: pane.y.saturating_add(clamp_i32(pane.height / 2)) };
     // MONITOR_DEFAULTTOPRIMARY.
     let mon = unsafe { windows_sys::Win32::Graphics::Gdi::MonitorFromPoint(at, 1) } as isize;
-    let mut r = RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 };
+    let mut r = RECT { left: 0, top: 0, right: clamp_i32(w), bottom: clamp_i32(h) };
     unsafe { f(mon, 0, &mut r, data) };
     1
 }

@@ -79,11 +79,12 @@ pub fn start() {
 /// the game's own copy of the hook takes the overlay. Our writer ends when its sender
 /// goes, closing our end; the launcher talks to the newest connection.
 pub fn hand_over() {
-    HANDED_OVER.store(true, Ordering::Relaxed);
-    if CONNECTED.swap(false, Ordering::Relaxed) {
+    let mut out = crate::sys::lock(&OUT);
+    HANDED_OVER.store(true, Ordering::Release);
+    if CONNECTED.swap(false, Ordering::AcqRel) {
         log!("ipc: handing the launcher over to the game this process started");
     }
-    *crate::sys::lock(&OUT) = None;
+    *out = None;
 }
 
 static HANDED_OVER: AtomicBool = AtomicBool::new(false);
@@ -211,13 +212,19 @@ fn run_pipes(base: &str) {
     };
     // The pipe's server must be the launcher the name was made by (its pid is in it):
     // nothing else can stand in for it, even with an instance of the same name.
-    if let Some(want) = launcher_pid(base) {
+    let Some(want) = launcher_pid(base) else {
+        log!("ipc: the pipe name {base} carries no launcher pid; the overlay is off");
+        return;
+    };
+    {
         use std::os::windows::io::AsRawHandle;
-        let mut got = 0u32;
-        let ok = unsafe { windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId(down.as_raw_handle() as _, &mut got) } != 0;
-        if !ok || got != want {
-            log!("ipc: the pipe {base} is served by process {got}, not the launcher ({want}); the overlay is off");
-            return;
+        for (side, handle) in [("up", up.as_raw_handle()), ("down", down.as_raw_handle())] {
+            let mut got = 0u32;
+            let ok = unsafe { windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId(handle as _, &mut got) } != 0;
+            if !ok || got != want {
+                log!("ipc: the {side} pipe {base} is served by process {got}, not the launcher ({want}); the overlay is off");
+                return;
+            }
         }
     }
     log!("ipc: connected to the launcher at {base}");
@@ -255,8 +262,14 @@ fn run_tcp(addr: std::net::SocketAddr, token: &str) {
 /// Talks to a connected launcher until it goes away (or this process hands it over).
 fn serve(up: Up, down: impl Read) {
     let (tx, rx) = mpsc::channel::<String>();
-    *crate::sys::lock(&OUT) = Some(tx);
-    CONNECTED.store(true, Ordering::Relaxed);
+    {
+        let mut out = crate::sys::lock(&OUT);
+        if HANDED_OVER.load(Ordering::Acquire) {
+            return;
+        }
+        *out = Some(tx);
+        CONNECTED.store(true, Ordering::Release);
+    }
     let _ = std::thread::Builder::new()
         .name("peerparty-ipc-out".into())
         .spawn(move || writer(up, rx));
@@ -288,6 +301,9 @@ fn writer(mut up: Up, rx: Receiver<String>) {
     let mut last_state = String::new();
     let mut last_sent = Instant::now() - HEARTBEAT;
     loop {
+        if HANDED_OVER.load(Ordering::Acquire) {
+            return;
+        }
         match rx.recv_timeout(STATE_EVERY) {
             Ok(mut msg) => {
                 // One pipe write a line, its newline with it.

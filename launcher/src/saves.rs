@@ -692,8 +692,11 @@ impl GameSaves {
     /// Player `slot`'s saves become backup `id` again; what it has now is a backup.
     pub fn restore(&self, slot: u32, id: &str) -> Result<Report, SaveError> {
         self.check(&[slot])?;
+        if id.is_empty() || id.contains(['/', '\\', ':', '\0']) || id.starts_with('.') {
+            return Err(SaveError::NoBackup(id.to_string()));
+        }
         let src = self.player_dir(slot).join(layout::BACKUPS).join(id);
-        if id.contains(['/', '\\']) || id.starts_with('.') || !src.join("snapshot.txt").exists() {
+        if !src.join("snapshot.txt").exists() {
             return Err(SaveError::NoBackup(id.to_string()));
         }
         // Copied out first: the backup made next may rotate this one away.
@@ -703,7 +706,13 @@ impl GameSaves {
             let _ = std::fs::remove_dir_all(&stage);
             return Err(e);
         }
-        let backup = self.backup(slot, "before-restore")?;
+        let backup = match self.backup(slot, "before-restore") {
+            Ok(b) => b,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&stage);
+                return Err(e);
+            }
+        };
         let done = self.install(&stage, slot, &mut report);
         let _ = std::fs::remove_dir_all(&stage);
         report.backup = Some(backup);
@@ -945,7 +954,11 @@ fn rename_tokens(dir: &Path, from: &[String], to: &[String]) -> Result<usize, Sa
         let name = e.file_name().to_string_lossy().into_owned();
         if let Some(new) = layout::remap_name(&name, from, to) {
             let dest = path.with_file_name(&new);
-            remove_any(&dest).map_err(|e| io("replacing", &dest, e))?;
+            // On case-insensitive filesystems (Windows), removing `dest` when only case
+            // differs would delete `path` itself before the rename.
+            if !name.eq_ignore_ascii_case(&new) {
+                remove_any(&dest).map_err(|e| io("replacing", &dest, e))?;
+            }
             std::fs::rename(&path, &dest).map_err(|e| io("renaming", &path, e))?;
             n += 1;
         }

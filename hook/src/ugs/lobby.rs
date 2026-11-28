@@ -195,7 +195,7 @@ fn bad_data(data: &Json, lobby_data: bool) -> Option<String> {
         if value.len() >= 128 {
             return Some(format!("data '{k}' is indexed and 128 bytes or longer"));
         }
-        if b[0] == b'N' && value.trim().parse::<f64>().is_err() {
+        if b[0] == b'N' && !value.trim().parse::<f64>().is_ok_and(f64::is_finite) {
             return Some(format!("data '{k}' is under a numeric index but isn't a number"));
         }
     }
@@ -395,9 +395,7 @@ pub fn refresh(id: &str) -> Option<Json> {
 }
 
 fn version_of(id: &str) -> (i64, String) {
-    TRACK
-        .lock()
-        .unwrap()
+    crate::sys::lock(&TRACK)
         .get(id)
         .map(|t| (t.version, t.updated.clone()))
         .unwrap_or((1, now_iso()))
@@ -556,8 +554,8 @@ pub fn passes(view: &Json, filter: &Json) -> bool {
     };
     use std::cmp::Ordering;
     let ord = if numeric(field) {
-        match (have_text.parse::<f64>(), want.parse::<f64>()) {
-            (Ok(a), Ok(b)) => a.partial_cmp(&b),
+        match (have_text.trim().parse::<f64>(), want.trim().parse::<f64>()) {
+            (Ok(a), Ok(b)) if a.is_finite() && b.is_finite() => a.partial_cmp(&b),
             _ => None,
         }
     } else if matches!(have, Json::Bool(_)) {
@@ -591,7 +589,7 @@ fn sort(views: &mut [Json], order: &[Json]) {
             let c = if numeric(field) {
                 // Indexed numbers are stored as text (`data_entry`), so read them as `passes` does.
                 let num = |j: &Json| j.as_f64().or_else(|| j.as_str().and_then(|s| s.trim().parse().ok())).unwrap_or(0.0);
-                num(&x).partial_cmp(&num(&y)).unwrap_or(std::cmp::Ordering::Equal)
+                num(&x).total_cmp(&num(&y))
             } else {
                 x.to_string().cmp(&y.to_string())
             };
@@ -994,7 +992,10 @@ fn bulk(id: &str, body: &Json) -> Reply {
     }
     for p in body.get("playersToRemove").as_arr() {
         if let Some(p) = p.as_str().map(str::to_string).or_else(|| p.get("id").as_str().map(str::to_string)) {
-            remove_player(id, &p);
+            last = remove_player(id, &p);
+            if last.0 / 100 != 2 {
+                return last;
+            }
         }
     }
     if !body.get("playersToAdd").as_arr().is_empty() {

@@ -97,8 +97,8 @@ impl Drop for D3d9Capture {
             release(c.target);
             release(c.other);
         }
-        if let Way::Shared { private: (dev, ctx), .. } = std::mem::replace(&mut self.way, Way::Readback { frames: CpuFrames::new(None, "d3d9") }) {
-            // The ring went first (it holds its own reference to the device).
+        if let Way::Shared { ring, private: (dev, ctx) } = std::mem::replace(&mut self.way, Way::Readback { frames: CpuFrames::new(None, "d3d9") }) {
+            drop(ring);
             release(ctx);
             release(dev);
         }
@@ -200,10 +200,13 @@ impl D3d9Capture {
             let (mut rt, mut sys, mut q) = (0usize, 0usize, 0usize);
             // CreateRenderTarget (28): no multisampling, not lockable.
             let made = vcall!(self.device, 28, fn(u32, u32, u32, u32, u32, i32, *mut usize, usize) -> i32, w, h, D3DFMT_A8R8G8B8, 0, 0, 0, &mut rt, 0) >= 0
+                && rt != 0
                 // CreateOffscreenPlainSurface (36) in D3DPOOL_SYSTEMMEM.
                 && vcall!(self.device, 36, fn(u32, u32, u32, u32, *mut usize, usize) -> i32, w, h, D3DFMT_A8R8G8B8, 2, &mut sys, 0) >= 0
+                && sys != 0
                 // CreateQuery (118): D3DQUERYTYPE_EVENT.
-                && vcall!(self.device, 118, fn(u32, *mut usize) -> i32, 8, &mut q) >= 0;
+                && vcall!(self.device, 118, fn(u32, *mut usize) -> i32, 8, &mut q) >= 0
+                && q != 0;
             if !made {
                 for o in [rt, sys, q] {
                     release(o);
@@ -241,8 +244,10 @@ impl D3d9Capture {
                     let mut lr = LockedRect { pitch: 0, bits: std::ptr::null_mut() };
                     // IDirect3DSurface9::LockRect (13), D3DLOCK_READONLY; UnlockRect (14).
                     if vcall!(c.other, 13, fn(*mut LockedRect, usize, u32) -> i32, &mut lr, 0, 0x10) >= 0 {
-                        let kind = Kind { width: w, height: h, format: DXGI_B8G8R8A8, color_space: 0 };
-                        unsafe { frames.deliver(kind, lr.bits, lr.pitch.max(0) as usize) };
+                        if let Some(pitch) = valid_readback_pitch(lr.bits, lr.pitch, w) {
+                            let kind = Kind { width: w, height: h, format: DXGI_B8G8R8A8, color_space: 0 };
+                            unsafe { frames.deliver(kind, lr.bits, pitch) };
+                        }
                         vcall!(c.other, 14, fn() -> i32);
                     }
                     true
@@ -312,9 +317,12 @@ fn shared_copy(device: usize, pdev: usize, w: u32, h: u32) -> Option<InFlight> {
     // CreateTexture (23) with the handle opens it: render target, A8R8G8B8, DEFAULT pool.
     let ok = ok
         && vcall!(device, 23, fn(u32, u32, u32, u32, u32, u32, *mut usize, *mut usize) -> i32, w, h, 1, 1, D3DFMT_A8R8G8B8, 0, &mut tex9, &mut handle) >= 0
+        && tex9 != 0
         // IDirect3DTexture9::GetSurfaceLevel (18).
         && vcall!(tex9, 18, fn(u32, *mut usize) -> i32, 0, &mut surf) >= 0
-        && vcall!(device, 118, fn(u32, *mut usize) -> i32, 8, &mut q) >= 0;
+        && surf != 0
+        && vcall!(device, 118, fn(u32, *mut usize) -> i32, 8, &mut q) >= 0
+        && q != 0;
     release(tex9);
     if !ok {
         for o in [surf, q, tex11] {
@@ -331,6 +339,16 @@ static CAPTURE: std::sync::Mutex<Option<D3d9Capture>> = std::sync::Mutex::new(No
 /// session's capture setup), so it isn't tried again every frame.
 static FAILED_FOR: std::sync::Mutex<Option<(usize, (u32, u32), bool, u64)>> = std::sync::Mutex::new(None);
 
+/// The row pitch a locked surface gave, when it holds a whole row of `width` pixels.
+fn valid_readback_pitch(bits: *const u8, pitch: i32, width: u32) -> Option<usize> {
+    if bits.is_null() || pitch <= 0 {
+        return None;
+    }
+    let min_pitch = (width as usize).checked_mul(4)?;
+    let pitch = pitch as usize;
+    (pitch >= min_pitch).then_some(pitch)
+}
+
 /// At present, after the overlay: copies `device`'s back buffer for the session.
 pub(super) fn capture(device: usize) {
     let mut back = 0usize;
@@ -340,7 +358,10 @@ pub(super) fn capture(device: usize) {
     }
     let mut d = SurfaceDesc::default();
     // IDirect3DSurface9::GetDesc is slot 12.
-    vcall!(back, 12, fn(*mut SurfaceDesc) -> i32, &mut d);
+    if vcall!(back, 12, fn(*mut SurfaceDesc) -> i32, &mut d) < 0 {
+        release(back);
+        return;
+    }
     let mut g = crate::sys::lock(&CAPTURE);
     let pixels = super::super::capture::pixels();
     let epoch = super::super::capture::epoch();

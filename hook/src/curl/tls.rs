@@ -79,7 +79,14 @@ pub fn is_option(option: u32) -> bool {
 impl Handles {
     fn entry(&mut self, h: usize) -> &mut Handle {
         if self.map.len() >= KEEP && !self.map.contains_key(&h) {
-            self.map.clear();
+            // Keep handles currently pinned to PeerParty so their TLS checks are still
+            // restored if the game later reuses them for an external host.
+            self.map.retain(|_, v| v.ours);
+            if self.map.len() >= KEEP
+                && let Some(&evict) = self.map.keys().next()
+            {
+                self.map.remove(&evict);
+            }
         }
         self.map.entry(h).or_default()
     }
@@ -261,6 +268,22 @@ mod tests {
         // Non-TLS options are none of this.
         assert_eq!(t.set(3, 10002, 1, None, no_pin), None);
         assert!(is_option(OPT_PINNEDPUBLICKEY) && !is_option(10002));
+    }
+
+    #[test]
+    fn overflow_eviction_keeps_pinned_handles_so_tls_restores() {
+        let pin = pin();
+        let no_pin = || -> Option<&CStr> { panic!("pin must not be asked") };
+        let mut t = Handles::default();
+        assert_eq!(t.url(1, true, &pin).len(), 5);
+        for h in 2..=KEEP + 16 {
+            assert_eq!(t.set(h, OPT_SSL_VERIFYPEER, 1, None, no_pin), None);
+        }
+        assert!(t.is_ours(1), "pinned handle survives non-pinned overflow");
+        let back = t.url(1, false, &pin);
+        assert_eq!(back[0], (OPT_PINNEDPUBLICKEY, Value::Text(None)));
+        assert_eq!(back[1], (OPT_SSL_VERIFYPEER, Value::Num(1)));
+        assert_eq!(back[2], (OPT_SSL_VERIFYHOST, Value::Num(2)));
     }
 
     #[test]

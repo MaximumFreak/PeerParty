@@ -388,6 +388,9 @@ unsafe extern "C" fn setopt<const I: usize>(h: usize, option: u32, value: usize,
                 text_value = Some(v);
             }
         } else if option == OPT_CURLU && value != 0 {
+            if crate::sys::lock(&TLS).is_ours(h) {
+                certificates(copy, h, "");
+            }
             crate::log::throttled(&format!("curl {} curlu", copy.label()), 1, |_| {
                 log!("gap: curl {}: a URL given as CURLOPT_CURLU; its host isn't read, so its certificate is left to curl", copy.label());
             });
@@ -522,10 +525,7 @@ unsafe extern "C" fn write_wrap(buf: *mut u8, size: usize, n: usize, data: usize
 unsafe extern "C" fn reset<const I: usize>(h: usize) {
     {
         let mut calls = crate::sys::lock(&CALLS);
-        if let Some(slot) = calls.slots.get(&h) {
-            *crate::sys::lock(&slot.read) = Side::default();
-            *crate::sys::lock(&slot.write) = Side::default();
-        }
+        calls.slots.remove(&h);
         calls.by_handle.remove(&h);
     }
     crate::sys::lock(&TLS).forget(h);

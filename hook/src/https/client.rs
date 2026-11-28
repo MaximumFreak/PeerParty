@@ -79,8 +79,10 @@ impl TlsStream {
 /// The client side of a handshake on `ctx`: the first (`have_ctx` false), or one the
 /// server starts later (TLS 1.3's tickets and key updates come as SEC_I_RENEGOTIATE).
 pub(crate) fn client_handshake(sock: &mut TcpStream, creds: &SecHandle, target: &[u16], ctx: &mut SecHandle, mut have_ctx: bool, incoming: &mut Vec<u8>) -> io::Result<()> {
+    // A later handshake with nothing read yet starts by reading what the server sent.
+    let mut need_more = have_ctx && incoming.is_empty();
     loop {
-        if have_ctx && incoming.is_empty() {
+        if need_more {
             read_more(sock, incoming)?;
         }
         if incoming.len() > MAX_HANDSHAKE {
@@ -99,7 +101,7 @@ pub(crate) fn client_handshake(sock: &mut TcpStream, creds: &SecHandle, target: 
                 ISC_FLAGS,
                 0,
                 0,
-                if have_ctx { &in_desc } else { ptr::null() },
+                if have_ctx && !incoming.is_empty() { &in_desc } else { ptr::null() },
                 0,
                 &mut *ctx,
                 &mut out_desc,
@@ -116,17 +118,18 @@ pub(crate) fn client_handshake(sock: &mut TcpStream, creds: &SecHandle, target: 
             sent?;
         }
         match rc {
-            SEC_E_INCOMPLETE_MESSAGE => read_more(sock, incoming)?,
+            SEC_E_INCOMPLETE_MESSAGE => need_more = true,
             SEC_I_CONTINUE_NEEDED | SEC_E_OK => {
                 if in_bufs[1].BufferType == SECBUFFER_EXTRA && in_bufs[1].cbBuffer > 0 {
                     let keep = in_bufs[1].cbBuffer as usize;
-                    incoming.drain(..incoming.len() - keep);
+                    incoming.drain(..incoming.len().saturating_sub(keep));
                 } else {
                     incoming.clear();
                 }
                 if rc == SEC_E_OK {
                     return Ok(());
                 }
+                need_more = incoming.is_empty();
             }
             other => return Err(io::Error::other(format!("InitializeSecurityContext {other:#x}"))),
         }
@@ -210,9 +213,15 @@ pub fn pass_on(host: &'static str, req: &Request, waits: Waits) -> Result<(u16, 
 
 /// The game's request as it goes to `host`.
 pub fn request_bytes(host: &str, req: &Request) -> Vec<u8> {
-    let mut head = format!("{} {} HTTP/1.1\r\nHost: {host}\r\n", req.method, req.path);
+    let clean_token = |s: &str| s.chars().filter(|c| !matches!(c, '\r' | '\n' | ' ' | '\t')).collect::<String>();
+    let clean_host: String = host.chars().filter(|c| !matches!(c, '\r' | '\n')).collect();
+    let mut head = format!("{} {} HTTP/1.1\r\nHost: {clean_host}\r\n", clean_token(&req.method), clean_token(&req.path));
     for (k, v) in &req.headers {
-        if !HOP.iter().any(|h| k.eq_ignore_ascii_case(h)) && !k.contains(['\r', '\n']) && !v.contains(['\r', '\n']) {
+        if !k.is_empty()
+            && !HOP.iter().any(|h| k.eq_ignore_ascii_case(h))
+            && !k.contains([':', '\r', '\n'])
+            && !v.contains(['\r', '\n'])
+        {
             head.push_str(&format!("{k}: {v}\r\n"));
         }
     }
@@ -240,39 +249,66 @@ pub fn exchange(host: &str, raw: &[u8], waits: Waits) -> Result<(u16, String), S
             Ok(0) => break,
             Ok(n) => got.extend_from_slice(&chunk[..n]),
             Err(e) if got.is_empty() => return Err(format!("receive: {e}")),
+            // A close-delimited answer may end with a reset; a framed one is checked below.
             Err(_) => break,
         }
         if got.len() > MAX_ANSWER {
             return Err("answer too long".into());
         }
-        if parse_response(&got).is_some_and(|(_, _, complete)| complete) {
+        if parse_response_framed(&got).is_some_and(|(_, _, complete, _)| complete) {
             break;
         }
     }
-    let (status, body, _) = parse_response(&got).ok_or("not an HTTP answer")?;
+    let (status, body, complete, framed) = parse_response_framed(&got).ok_or("not an HTTP answer")?;
+    if framed && !complete {
+        return Err("truncated HTTP answer".into());
+    }
     Ok((status, body))
 }
 
 /// (status, body, whether the whole body is here) of an HTTP/1.1 answer read so far.
 pub fn parse_response(got: &[u8]) -> Option<(u16, String, bool)> {
+    let (status, body, complete, _) = parse_response_framed(got)?;
+    Some((status, body, complete))
+}
+
+/// Like `parse_response`, also reporting whether the response has explicit framing
+/// (`framed == false` means close-delimited, so EOF completes it).
+fn parse_response_framed(got: &[u8]) -> Option<(u16, String, bool, bool)> {
     let end = got.windows(4).position(|w| w == b"\r\n\r\n")?;
     let head = std::str::from_utf8(&got[..end]).ok()?;
     let mut lines = head.split("\r\n");
     let status: u16 = lines.next()?.split(' ').nth(1)?.parse().ok()?;
-    let header = |name: &str| {
-        head.split("\r\n").skip(1).filter_map(|l| l.split_once(':')).find(|(k, _)| k.trim().eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_string())
-    };
+    if (100..200).contains(&status) || status == 204 || status == 304 {
+        return Some((status, String::new(), true, true));
+    }
+    let is_chunked = head
+        .split("\r\n")
+        .skip(1)
+        .filter_map(|l| l.split_once(':'))
+        .filter(|(k, _)| k.trim().eq_ignore_ascii_case("Transfer-Encoding"))
+        .flat_map(|(_, v)| v.split(','))
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .last()
+        .is_some_and(|t| t.eq_ignore_ascii_case("chunked"));
     let rest = &got[end + 4..];
-    if header("Transfer-Encoding").is_some_and(|t| t.eq_ignore_ascii_case("chunked")) {
+    if is_chunked {
         // The sizes are the server's: one past anything read so far is "not yet" (the
         // read stops at MAX_ANSWER), never a sum that wraps.
         let mut d = Dechunk::new(MAX_ANSWER);
         let complete = d.feed(&mut rest.to_vec()).ok()?;
-        return Some((status, String::from_utf8_lossy(d.body()).into(), complete));
+        return Some((status, String::from_utf8_lossy(d.body()).into(), complete, true));
     }
-    match header("Content-Length").and_then(|n| n.parse::<usize>().ok()) {
-        Some(n) => Some((status, String::from_utf8_lossy(&rest[..rest.len().min(n)]).into(), rest.len() >= n)),
-        None => Some((status, String::from_utf8_lossy(rest).into(), false)),
+    let content_length = head
+        .split("\r\n")
+        .skip(1)
+        .filter_map(|l| l.split_once(':'))
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case("Content-Length"))
+        .and_then(|(_, v)| v.trim().parse::<usize>().ok());
+    match content_length {
+        Some(n) => Some((status, String::from_utf8_lossy(&rest[..rest.len().min(n)]).into(), rest.len() >= n, true)),
+        None => Some((status, String::from_utf8_lossy(rest).into(), false, false)),
     }
 }
 
@@ -311,5 +347,25 @@ mod tests {
         assert_eq!(parse_response(&chunked[..60]).map(|r| r.2), Some(false));
         assert_eq!(parse_response(&chunked[..30]), None, "headers not all here yet");
         assert_eq!(parse_response(b"garbage"), None);
+    }
+
+    #[test]
+    fn request_bytes_strips_crlf_from_request_line_and_host() {
+        let r = req("GET\r\nX-Bad: 1", "/ok HTTP/1.1\r\nEvil: yes", &[("Bad:Name", "v"), ("X-Ok", "1")], "");
+        let text = String::from_utf8(request_bytes("example.com\r\nInjected: 1", &r)).unwrap();
+        assert!(!text.contains("\r\nEvil:"), "{text}");
+        assert!(!text.contains("\r\nInjected:"), "{text}");
+        assert!(!text.contains("Bad:Name"), "{text}");
+        assert!(text.contains("X-Ok: 1\r\n"), "{text}");
+    }
+
+    #[test]
+    fn handles_multi_value_chunked_and_bodiless_statuses() {
+        let multi = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n";
+        assert_eq!(parse_response(multi), Some((200, "hi".into(), true)));
+        let no_content = b"HTTP/1.1 204 No Content\r\n\r\n";
+        assert_eq!(parse_response(no_content), Some((204, String::new(), true)));
+        let truncated = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhi";
+        assert_eq!(parse_response_framed(truncated), Some((200, "hi".into(), false, true)));
     }
 }

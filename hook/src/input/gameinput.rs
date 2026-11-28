@@ -284,7 +284,7 @@ fn versions() -> Vec<Found> {
 /// Calls the real `GameInputCreate` at `addr` (through its hook's original once hooked:
 /// the hook would hook the object it makes, which `versions` does itself).
 fn call_create(addr: usize, out: &mut usize) -> i32 {
-    let i = CREATE.addrs.lock().unwrap().iter().position(|a| *a == addr);
+    let i = CREATE.addrs.lock().unwrap_or_else(|e| e.into_inner()).iter().position(|a| *a == addr);
     match i.and_then(|i| CREATE.hooks[i].get()) {
         Some(h) => unsafe { h.call(out) },
         None => unsafe { std::mem::transmute::<usize, Create>(addr)(out) },
@@ -292,7 +292,7 @@ fn call_create(addr: usize, out: &mut usize) -> i32 {
 }
 
 fn call_initialize(addr: usize, iid: &[u8; 16], out: &mut usize) -> i32 {
-    let i = INITIALIZE.addrs.lock().unwrap().iter().position(|a| *a == addr);
+    let i = INITIALIZE.addrs.lock().unwrap_or_else(|e| e.into_inner()).iter().position(|a| *a == addr);
     match i.and_then(|i| INITIALIZE.hooks[i].get()) {
         Some(h) => unsafe { h.call(iid, out) },
         None => unsafe { std::mem::transmute::<usize, Initialize>(addr)(iid, out) },
@@ -382,7 +382,7 @@ unsafe fn add_ref(obj: usize) {
 }
 
 pub fn hidden() {
-    let held: Vec<(u32, usize, usize)> = HELD.lock().unwrap().drain(..).collect();
+    let held: Vec<(u32, usize, usize)> = HELD.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
     for (_, _, r) in held {
         unsafe { release(r) };
     }
@@ -596,7 +596,7 @@ fn current(i: usize, this: usize, kind: u32, device: usize, out: *mut usize) -> 
     // The held reading: AddRef'd under the lock (another thread's `hidden` may let it
     // go), the real call made outside it.
     {
-        let held = HELD.lock().unwrap();
+        let held = HELD.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(&(_, _, r)) = held.iter().find(|(k, d, _)| *k == kind && *d == device) {
             unsafe { add_ref(r) };
             unsafe { *out = r };
@@ -606,7 +606,7 @@ fn current(i: usize, this: usize, kind: u32, device: usize, out: *mut usize) -> 
     let hr = unsafe { h.call(this, kind, device, out) };
     if hr >= 0 && unsafe { *out } != 0 {
         let r = unsafe { *out };
-        let mut held = HELD.lock().unwrap();
+        let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
         if !held.iter().any(|(k, d, _)| *k == kind && *d == device) {
             unsafe { add_ref(r) };
             held.push((kind, device, r));
@@ -770,7 +770,7 @@ struct DeviceRelay {
     status_filter: u32,
     token: AtomicU64,
     stopped: AtomicBool,
-    in_flight: Mutex<(usize, Option<std::thread::ThreadId>)>,
+    in_flight: Mutex<Vec<std::thread::ThreadId>>,
     in_flight_cv: Condvar,
     /// Devices announced as connected to this relay: (dev_id, AddRef'd device, last status).
     announced: Mutex<Vec<(usize, usize, u32)>>,
@@ -795,20 +795,19 @@ struct InFlight<'a>(&'a DeviceRelay);
 impl<'a> InFlight<'a> {
     fn enter(r: &'a DeviceRelay) -> Self {
         let mut g = r.in_flight.lock().unwrap_or_else(|e| e.into_inner());
-        g.0 += 1;
-        g.1 = Some(std::thread::current().id());
+        g.push(std::thread::current().id());
         InFlight(r)
     }
 }
 
 impl Drop for InFlight<'_> {
     fn drop(&mut self) {
+        let me = std::thread::current().id();
         let mut g = self.0.in_flight.lock().unwrap_or_else(|e| e.into_inner());
-        g.0 = g.0.saturating_sub(1);
-        if g.0 == 0 {
-            g.1 = None;
-            self.0.in_flight_cv.notify_all();
+        if let Some(pos) = g.iter().rposition(|id| *id == me) {
+            g.swap_remove(pos);
         }
+        self.0.in_flight_cv.notify_all();
     }
 }
 
@@ -816,7 +815,7 @@ impl DeviceRelay {
     fn wait_idle(&self) {
         let me = std::thread::current().id();
         let mut g = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
-        while g.0 > 0 && g.1 != Some(me) {
+        while g.iter().any(|id| *id != me) {
             g = self.in_flight_cv.wait(g).unwrap_or_else(|e| e.into_inner());
         }
     }
@@ -1128,7 +1127,7 @@ fn register_device(i: usize, this: usize, device: usize, kind: u32, status_filte
         status_filter,
         token: AtomicU64::new(0),
         stopped: AtomicBool::new(false),
-        in_flight: Mutex::new((0, None)),
+        in_flight: Mutex::new(Vec::new()),
         in_flight_cv: Condvar::new(),
         announced: Mutex::new(Vec::new()),
     });
@@ -1433,7 +1432,7 @@ mod tests {
             status_filter: DEVICE_CONNECTED,
             token: AtomicU64::new(0x99),
             stopped: AtomicBool::new(false),
-            in_flight: Mutex::new((0, None)),
+            in_flight: Mutex::new(Vec::new()),
             in_flight_cv: Condvar::new(),
             announced: Mutex::new(Vec::new()),
         });

@@ -93,10 +93,13 @@ pub fn has_address(s: &str) -> bool {
         }
         i += 1;
     }
-    s.split(|c: char| c.is_whitespace() || c == '[' || c == ']' || c == '(' || c == ')')
-        // A "%zone" suffix ("fe80::1%12") doesn't parse, but the address before it does,
-        // and a '%' anywhere in the word ("me%fe80::1%12") may hide one after it.
-        .any(|w| w.split('%').any(|p| p.matches(':').count() >= 2 && p.parse::<std::net::Ipv6Addr>().is_ok()))
+    let is_v6 = |p: &str| p.matches(':').count() >= 2 && p.parse::<std::net::Ipv6Addr>().is_ok();
+    s.split(|c: char| !(c.is_ascii_hexdigit() || c == ':' || c == '.')).any(|p| {
+        is_v6(p)
+            || p.strip_prefix(':')
+                .filter(|r| !r.starts_with(':'))
+                .is_some_and(is_v6)
+    })
 }
 
 /// A dotted quad starting at `i` (not part of a longer run of digits and dots): the
@@ -290,13 +293,12 @@ fn scrub_ascii(key: &str, s: &str, with: Ipv4Addr) -> Option<String> {
     let opens = |i: usize| i == 0 || matches!(b[i - 1], b'"' | b'\'' | b'=' | b':' | b'[' | b'{' | b'(' | b',' | b';' | b'|');
     let closes = |end: usize| end == b.len() || matches!(b[end], b'"' | b'\'' | b']' | b'}' | b')' | b',' | b';' | b'|');
     while i < b.len() {
-        let starts = |i: usize| i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'.' || b[i - 1] == b':');
+        let starts = |i: usize| i == 0 || !(b[i - 1].is_ascii_hexdigit() || b[i - 1] == b'.');
         // IPv4: after anything but a digit or a dot ("ip:1.2.3.4:7777", `"1.2.3.4"`). A
         // v4-mapped v6 ("::ffff:1.2.3.4") is taken whole by the v6 pass below, which
         // comes to it first.
         if b[i].is_ascii_digit()
             && (i == 0 || !(b[i - 1].is_ascii_digit() || b[i - 1] == b'.'))
-            && !(i > 0 && b[i - 1] == b':' && s[..i].ends_with("::"))
             && let Some((ip, end)) = quad(b, i)
         {
             let digits = |from: usize| b[from.min(b.len())..].iter().take_while(|c| c.is_ascii_digit()).count();
@@ -498,6 +500,24 @@ mod tests {
             assert_eq!(scrub(k, v, w).as_deref(), want, "{k}={v}");
         }
         assert!(has_address("\u{FF11}\u{FF10}\u{FF0E}\u{FF10}\u{FF0E}\u{FF10}\u{FF0E}\u{FF11}"));
+        for v in ["me@2001:db8::1", "ip:2001:db8::1", "<2001:db8::1>", "2001:db8::1,hi", "host=fe80::1%eth0"] {
+            assert!(has_address(v), "{v}");
+        }
+        for v in ["Robin", "12:30", "a:b:c", "time:12:30:45"] {
+            assert!(!has_address(v), "{v}");
+        }
+        for (v, want) in [
+            ("ip:2001:db8::1", Some("ip:198.18.4.9")),
+            ("addr:fe80::1", Some("addr:198.18.4.9")),
+            ("host::203.0.113.5:7777", Some("host::198.18.4.9:7777")),
+            // "::192.168.1.20" parses as one v6 address, so it goes whole.
+            ("tcp::192.168.1.20", Some("tcp198.18.4.9")),
+            ("::192.168.1.20:7777", Some("::198.18.4.9:7777")),
+            ("::1", None),
+            ("12:30:45", None),
+        ] {
+            assert_eq!(scrub("x", v, w).as_deref(), want, "{v}");
+        }
 
         let ip = |s: &str| u32::from(s.parse::<Ipv4Addr>().unwrap());
         let (wb, wl) = (u32::from(w) as i64, u32::from(w).swap_bytes() as i64);

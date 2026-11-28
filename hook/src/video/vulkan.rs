@@ -1763,7 +1763,8 @@ impl Gfx {
 
     /// Copies the shared frame into staging when it's newer than what's there.
     fn stage(&mut self, fx: &Funcs, dev: usize, f: &super::Frame, wait: &dyn Fn()) -> bool {
-        let need = (f.w * f.h * 4) as usize;
+        let Some(row) = (f.w as usize).checked_mul(4) else { return false };
+        let Some(need) = row.checked_mul(f.h as usize).filter(|&n| n > 0) else { return false };
         if self.staging.is_none_or(|s| s.3 < need) {
             wait();
             let Some((buf, mem, ptr)) = host_buffer(fx, dev, self.phys, need, 0x1) else { return false }; // TRANSFER_SRC
@@ -1779,7 +1780,7 @@ impl Gfx {
         }
         if self.staged != Some(f.seq) && !f.writing() {
             wait();
-            if unsafe { f.copy_to(self.staging.unwrap().2, f.w as usize * 4) } {
+            if unsafe { f.copy_to(self.staging.unwrap().2, row) } {
                 self.staged = Some(f.seq);
             }
         }
@@ -1903,11 +1904,16 @@ fn draw(queue: usize, info: &PresentInfo) -> Option<u64> {
         let fence_info = Flagged { s_type: 8, next: 0, flags: 1, extra: 0 };
         let mut fresh = 0u64;
         unsafe { (fx.destroy_fence)(dev, fence, 0) };
+        ring[at].1 = 0;
         if made(unsafe { (fx.create_fence)(dev, &fence_info, 0, &mut fresh) }, &mut fresh) {
             ring[at].1 = fresh;
         } else {
             // No fence: the ring goes, and is made again at the next frame.
             if let Some((pool, ring, _)) = d.pools.remove(&family) {
+                let remaining: Vec<u64> = ring.iter().map(|r| r.1).filter(|&f| f != 0).collect();
+                if !remaining.is_empty() {
+                    unsafe { (fx.wait_fences)(dev, remaining.len() as u32, remaining.as_ptr(), 1, 1_000_000_000) };
+                }
                 destroy_ring(fx, dev, pool, ring);
             }
         }

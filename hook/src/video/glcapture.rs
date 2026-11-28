@@ -286,7 +286,11 @@ impl GlCapture {
             if let Some((_, resolve)) = self.resolve {
                 let check = self.resolve_checks < RESOLVE_CHECKS;
                 if check {
-                    while (f.get_error)() != 0 {}
+                    for _ in 0..64 {
+                        if (f.get_error)() == 0 {
+                            break;
+                        }
+                    }
                 }
                 (f.bind_framebuffer)(DRAW_FRAMEBUFFER, resolve);
                 (f.blit)(0, 0, wi, hi, 0, 0, wi, hi, COLOR_BUFFER_BIT, NEAREST);
@@ -458,34 +462,39 @@ impl GlReadback {
             if r != ALREADY_SIGNALED && r != CONDITION_SATISFIED {
                 break;
             }
-            unsafe {
-                (f.delete_sync)(sync);
+            unsafe { (f.delete_sync)(sync) };
+            self.buffers[i].1 = 0;
+            let Some(bytes) = row.checked_mul(h as usize).filter(|&n| n <= isize::MAX as usize) else { continue };
+            self.rows.resize(bytes, 0);
+            let mapped = unsafe {
                 (f.bind_buffer)(PIXEL_PACK_BUFFER, name);
-                let p = (f.map_range)(PIXEL_PACK_BUFFER, 0, (row * h as usize) as isize, MAP_READ_BIT);
+                let p = (f.map_range)(PIXEL_PACK_BUFFER, 0, bytes as isize, MAP_READ_BIT);
                 if !p.is_null() {
                     // OpenGL's rows are bottom-up.
-                    self.rows.resize(row * h as usize, 0);
                     for y in 0..h as usize {
                         std::ptr::copy_nonoverlapping(p.add((h as usize - 1 - y) * row), self.rows.as_mut_ptr().add(y * row), row);
                     }
                     (f.unmap)(PIXEL_PACK_BUFFER);
                 }
                 (f.bind_buffer)(PIXEL_PACK_BUFFER, 0);
-                if !p.is_null() {
-                    let kind = self.kind();
-                    self.frames.deliver(kind, self.rows.as_ptr(), row);
-                }
+                !p.is_null()
+            };
+            if mapped {
+                let kind = self.kind();
+                unsafe { self.frames.deliver(kind, self.rows.as_ptr(), row) };
             }
-            self.buffers[i].1 = 0;
         }
     }
 
     /// Reads the back buffer (`w x h`) into a free buffer. PeerParty's context on the
     /// game's device context is current.
     pub fn capture(&mut self, w: u32, h: u32) {
-        if w == 0 || h == 0 {
+        if w == 0 || h == 0 || w > i32::MAX as u32 || h > i32::MAX as u32 {
             return;
         }
+        let Some(bytes) = (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(4)).filter(|&n| n <= isize::MAX as usize) else {
+            return;
+        };
         if self.size != (w, h) {
             // Reads of the old size are let go.
             for b in &mut self.buffers {
@@ -498,7 +507,7 @@ impl GlReadback {
             for b in &self.buffers {
                 unsafe {
                     (self.fns.bind_buffer)(PIXEL_PACK_BUFFER, b.0);
-                    (self.fns.buffer_data)(PIXEL_PACK_BUFFER, (w as usize * h as usize * 4) as isize, 0, STREAM_READ);
+                    (self.fns.buffer_data)(PIXEL_PACK_BUFFER, bytes as isize, 0, STREAM_READ);
                 }
             }
             unsafe { (self.fns.bind_buffer)(PIXEL_PACK_BUFFER, 0) };

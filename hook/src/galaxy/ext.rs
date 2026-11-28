@@ -806,7 +806,9 @@ vmethod! { fn shared_size(_this: usize, _id: u64) -> u32 { ours(); 0 } }
 vmethod! {
     fn shared_owner(_this: usize, ret: *mut u64, _id: u64) -> *mut u64 {
         ours();
-        unsafe { *ret = 0 };
+        if !ret.is_null() {
+            unsafe { *ret = 0 };
+        }
         ret
     }
 }
@@ -969,6 +971,9 @@ vmethod! {
     }
 }
 
+/// The most a cloud file read keeps: past it, the read fails.
+const MAX_CLOUD_FILE: usize = 200 << 20;
+
 /// Everything `read` hands out, or None when it fails.
 fn read_all(param: usize, read: usize) -> Option<Vec<u8>> {
     if read == 0 {
@@ -985,7 +990,11 @@ fn read_all(param: usize, read: usize) -> Option<Vec<u8>> {
         if n == 0 {
             return Some(out);
         }
-        out.extend_from_slice(&chunk[..(n as usize).min(chunk.len())]);
+        let take = (n as usize).min(chunk.len());
+        if out.len().saturating_add(take) > MAX_CLOUD_FILE {
+            return None;
+        }
+        out.extend_from_slice(&chunk[..take]);
     }
 }
 
@@ -1137,8 +1146,25 @@ fn showing(room: u64, msgs: &[(u64, u64, u32, String)]) {
     x.current_room = room;
 }
 
+const MAX_CHAT_ROOMS: usize = 256;
+const MAX_CHAT_HISTORY: usize = 512;
+const MAX_CHAT_BYTES: usize = 16 * 1024;
+const MAX_CHAT_PUMP: usize = 64;
+
+fn push_history(x: &mut Ext, room: u64, m: (u64, u64, u32, String)) {
+    let hist = x.history.entry(room).or_default();
+    if hist.len() >= MAX_CHAT_HISTORY {
+        let drop_n = hist.len() - MAX_CHAT_HISTORY + 1;
+        hist.drain(..drop_n);
+    }
+    hist.push(m);
+}
+
 fn longest(v: &[(u64, u64, u32, String)]) -> u32 {
-    v.iter().map(|m| m.3.len() as u32 + 1).max().unwrap_or(0)
+    v.iter()
+        .map(|m| u32::try_from(m.3.len()).unwrap_or(u32::MAX).saturating_add(1))
+        .max()
+        .unwrap_or(0)
 }
 
 vmethod! {
@@ -1181,7 +1207,7 @@ vmethod! {
         }
         let id = NEXT_MESSAGE.fetch_add(1, Ordering::Relaxed);
         let t = now();
-        crate::sys::lock(&X).history.entry(room).or_default().push((id, my_id(), t, text));
+        push_history(&mut crate::sys::lock(&X), room, (id, my_id(), t, text));
         notify(CHAT_ROOM_MESSAGE_SEND, listener, move |l| virt!(l, 1, fn(u64, u32, u64, u32), room, index, id, t));
         index
     }
@@ -1216,13 +1242,15 @@ vmethod! {
     fn chat_member_at(_this: usize, ret: *mut u64, room: u64, index: u32) -> *mut u64 {
         ours();
         let other = crate::sys::lock(&X).rooms.get(&room).copied();
-        unsafe {
-            *ret = match (index, other) {
-                (0, Some(_)) => my_id(),
-                (1, Some(o)) => o,
-                _ => 0,
-            }
-        };
+        if !ret.is_null() {
+            unsafe {
+                *ret = match (index, other) {
+                    (0, Some(_)) => my_id(),
+                    (1, Some(o)) => o,
+                    _ => 0,
+                }
+            };
+        }
         ret
     }
 }
@@ -1233,7 +1261,8 @@ vmethod! { fn chat_read(_this: usize, room: u64) { ours(); crate::sys::lock(&X).
 /// From ProcessData: chat messages LAN players sent us.
 pub fn pump() {
     let Some(lan) = lan() else { return };
-    while let Some(p) = lan.receive_where(None, |s| s == IM) {
+    for _ in 0..MAX_CHAT_PUMP {
+        let Some(p) = lan.receive_where(None, |s| s == IM) else { break };
         if p.data.len() < 8 {
             continue;
         }
@@ -1244,13 +1273,18 @@ pub fn pump() {
             continue;
         }
         crate::log::throttled("galaxy chat receive", 4, |n| log!("galaxy chat message n={n} from {from}"));
-        let text = String::from_utf8_lossy(&p.data[8..]).into_owned();
+        let raw = &p.data[8..p.data.len().min(8 + MAX_CHAT_BYTES)];
+        let text = String::from_utf8_lossy(raw).into_owned();
         let m = (NEXT_MESSAGE.fetch_add(1, Ordering::Relaxed), from, now(), text);
         {
             let mut x = crate::sys::lock(&X);
+            if !x.rooms.contains_key(&room) && x.rooms.len() >= MAX_CHAT_ROOMS {
+                continue;
+            }
             x.rooms.insert(room, from);
-            x.history.entry(room).or_default().push(m.clone());
-            *x.unread.entry(room).or_default() += 1;
+            push_history(&mut x, room, m.clone());
+            let unread = x.unread.entry(room).or_default();
+            *unread = unread.saturating_add(1);
         }
         let msgs = vec![m];
         let long = longest(&msgs);

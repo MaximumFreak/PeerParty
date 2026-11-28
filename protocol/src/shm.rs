@@ -160,7 +160,8 @@ impl FrameHeader {
 
     /// Marks the frame begun at `seq` as complete.
     pub fn end_write(&self, seq: u32) {
-        self.seq.store(seq.wrapping_add(2) & !1, Ordering::Release);
+        let odd = seq.wrapping_add(1) | 1;
+        self.seq.store(odd.wrapping_add(1), Ordering::Release);
     }
 
     /// Writes the header's words for a frame. Call between `begin_write` and

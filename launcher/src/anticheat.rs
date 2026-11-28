@@ -16,18 +16,33 @@ fn is_anticheat(file: &str) -> bool {
 
 /// Why `exe` won't be started, when it's anti-cheat's own starter or has an anti-cheat
 /// module (a .dll) in its folder.
-pub fn refuse(exe: &Path) -> Option<String> {
+fn check_one(exe: &Path) -> Option<String> {
     let name = exe.file_name()?.to_string_lossy().into_owned();
     if is_anticheat(&name) {
         return Some(name);
     }
-    let dir = exe.parent()?;
+    let dir = match exe.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
     let entries = std::fs::read_dir(dir).ok()?;
-    entries.flatten().take(5000).find_map(|e| {
+    entries.flatten().find_map(|e| {
         let n = e.file_name().to_string_lossy().into_owned();
         let module = n.to_ascii_lowercase().ends_with(".dll");
         (module && is_anticheat(&n) && e.path().is_file()).then_some(n)
     })
+}
+
+/// `check_one` for `exe`, and for where it really is when it's a link to another folder.
+pub fn refuse(exe: &Path) -> Option<String> {
+    if let Some(found) = check_one(exe) {
+        return Some(found);
+    }
+    let canon = std::fs::canonicalize(exe).ok()?;
+    if canon != exe {
+        return check_one(&canon);
+    }
+    None
 }
 
 #[cfg(test)]

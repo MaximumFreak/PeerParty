@@ -292,9 +292,10 @@ pub(super) fn tick(inner: &Inner, s: &mut State, now: Instant) -> Vec<Start> {
         s.send_to(hop, &Msg::Relay { stream, from: me, to: far, data: offer });
         s.relay.ends.insert(key, End { tx, crypt: Crypt::Offered(mine) });
         let trust = worse(s.peers[&far].trust, s.peers[&hop].trust);
+        let fp = (trust == Trust::Public).then(|| public::fingerprint(&s.peers[&far].conn.key));
         let name = s.peers[&far].name.clone();
         if let Ok(addr) = listener.local_addr() {
-            register(inner, addr, far, name, trust);
+            register(inner, addr, far, name, trust, fp);
         }
         (inner.log)(&format!("lan peer {far}: connecting through {hop}"));
         starts.push(Start { far, key, listener, rx });
@@ -304,15 +305,22 @@ pub(super) fn tick(inner: &Inner, s: &mut State, now: Instant) -> Vec<Start> {
 
 /// Tells the engine what a relayed connection's loopback end is before the mesh
 /// handshakes on it.
-fn register(inner: &Inner, mesh: SocketAddr, far: PeerId, name: String, trust: Trust) {
-    let tunnel = inet::Tunnel { id: far, public: trust == Trust::Public, key: None, name };
+fn register(inner: &Inner, mesh: SocketAddr, far: PeerId, name: String, trust: Trust, key: Option<String>) {
+    let tunnel = inet::Tunnel { id: far, public: trust == Trust::Public, key, name };
     let mut m = inner.tunnels.lock().unwrap();
     if m.len() >= 1024 {
         m.retain(|_, e| e.down.is_none_or(|d| d.elapsed() < Duration::from_secs(60)));
     }
-    if m.len() < 1024 {
-        m.insert(mesh, TunnelEntry { tunnel, down: None, closed: None, relayed: Some(trust) });
+    if m.len() >= 1024
+        && let Some(oldest) = m
+            .iter()
+            .filter_map(|(a, e)| e.down.map(|d| (*a, d)))
+            .min_by_key(|(_, d)| *d)
+            .map(|(a, _)| a)
+    {
+        m.remove(&oldest);
     }
+    m.insert(mesh, TunnelEntry { tunnel, down: None, closed: None, relayed: Some(trust) });
 }
 
 fn unregister(inner: &Inner, mesh: SocketAddr) {
@@ -350,7 +358,7 @@ pub(super) fn start(this: Weak<Inner>, mesh: &crate::mesh::Mesh, st: Start) {
 
 /// The far end of a relayed connection reached us: our mesh takes it as it takes an
 /// internet tunnel's.
-fn answer(this: Weak<Inner>, key: EndKey, trust: Trust, name: String, rx: Receiver<Vec<u8>>) {
+fn answer(this: Weak<Inner>, key: EndKey, trust: Trust, fp: Option<String>, name: String, rx: Receiver<Vec<u8>>) {
     let _ = thread::Builder::new().name("peerparty-relay".into()).spawn(move || {
         let Some(inner) = this.upgrade() else { return };
         let Some(port) = inner.mesh_port.get().copied() else { return };
@@ -360,7 +368,7 @@ fn answer(this: Weak<Inner>, key: EndKey, trust: Trust, name: String, rx: Receiv
             return;
         };
         let Ok(addr) = tcp.local_addr() else { return };
-        register(&inner, addr, key.1, name, trust);
+        register(&inner, addr, key.1, name, trust, fp);
         drop(inner);
         pump(this, key, addr, tcp, rx);
     });
@@ -549,6 +557,7 @@ fn offered(inner: &Inner, s: &mut State, key: EndKey, data: Vec<u8>) {
         conn.close();
         inner.lost(s, far);
         if !s.peers.contains_key(&far) {
+            refuse(s);
             return;
         }
     }
@@ -563,9 +572,10 @@ fn offered(inner: &Inner, s: &mut State, key: EndKey, data: Vec<u8>) {
     // This one is our try now: no offer of ours while it comes up.
     s.relay.tries.insert(far, Try { now: Some((hop, stream)), since: Instant::now(), tried: vec![hop] });
     let trust = worse(s.peers[&far].trust, s.peers[&hop].trust);
+    let fp = (trust == Trust::Public).then(|| public::fingerprint(&s.peers[&far].conn.key));
     (inner.log)(&format!("lan peer {far}: reached us through {hop}"));
     let Some(this) = inner.this.get().cloned() else { return };
-    answer(this, key, trust, s.peers[&far].name.clone(), rx);
+    answer(this, key, trust, fp, s.peers[&far].name.clone(), rx);
 }
 
 /// Bytes between two others that we carry: a new connection only for two players both
@@ -604,15 +614,22 @@ fn carry(inner: &Inner, s: &mut State, from: PeerId, to: PeerId, stream: u64, da
 }
 
 /// A peer left for good: the connections we carry for it end at the other end, and
-/// those that ran through it end here.
-pub(super) fn peer_gone(s: &mut State, peer: PeerId) {
+/// those that ran through or to it end here.
+pub(super) fn peer_gone(s: &mut State, me: PeerId, peer: PeerId) {
     let hops: Vec<(PeerId, PeerId, u64)> = s.relay.hops.iter().filter(|(a, b, _)| *a == peer || *b == peer).copied().collect();
     for (a, b, stream) in hops {
         s.relay.hops.remove(&(a, b, stream));
         let other = if a == peer { b } else { a };
         s.send_to(other, &Msg::RelayEnd { stream, from: peer, to: other });
     }
-    s.relay.ends.retain(|(hop, _, _), _| *hop != peer);
+    let ends: Vec<EndKey> = s.relay.ends.keys().filter(|(hop, far, _)| *hop == peer || *far == peer).copied().collect();
+    for key @ (hop, far, stream) in ends {
+        s.relay.ends.remove(&key);
+        if far == peer && hop != peer {
+            s.send_to(hop, &Msg::RelayEnd { stream, from: me, to: far });
+        }
+    }
+    s.relay.tries.remove(&peer);
 }
 
 #[cfg(test)]

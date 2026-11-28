@@ -300,7 +300,7 @@ pub(super) fn status() -> &'static str {
 }
 
 pub fn hidden() {
-    AXES.lock().unwrap().clear();
+    AXES.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 /// Converts XInput `wButtons` to `Windows.Gaming.Input.GamepadButtons` (GameInput's
@@ -541,7 +541,7 @@ unsafe extern "system" fn raw_reading(
         let now = unsafe { std::slice::from_raw_parts_mut(axes, n_axes as usize) };
         // Both read under their locks (AXES, then REST) rather than copied out: a held
         // controller is polled every frame.
-        let mut held = AXES.lock().unwrap();
+        let mut held = AXES.lock().unwrap_or_else(|e| e.into_inner());
         let at = match held.iter().position(|(c, _)| *c == this) {
             Some(i) if held[i].1.len() == now.len() => i,
             Some(_) => return hr,
@@ -556,7 +556,7 @@ unsafe extern "system" fn raw_reading(
             }
         };
         let at_open = &held[at].1;
-        let rest = REST.lock().unwrap();
+        let rest = REST.lock().unwrap_or_else(|e| e.into_inner());
         let learnt = rest.iter().find(|(c, r)| *c == this && r.len() == now.len()).map(|(_, r)| r);
         for (i, v) in now.iter_mut().enumerate() {
             *v = held_axis(learnt.and_then(|r| r[i].rest()), at_open[i]);

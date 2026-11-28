@@ -68,7 +68,9 @@ fn install_now() {
 }
 
 unsafe extern "system" fn execute_hook(queue: usize, n: u32, lists: *const usize) {
-    note_queue(queue);
+    if queue != 0 {
+        let _ = std::panic::catch_unwind(|| note_queue(queue));
+    }
     unsafe { EXECUTE.get().unwrap().call(queue, n, lists) }
 }
 
@@ -90,22 +92,25 @@ fn note_queue(queue: usize) {
     if desc[0] != 0 {
         return; // not a direct queue
     }
-    let mut q = crate::sys::lock(&QUEUES);
-    if q.iter().any(|(x, _)| *x == queue) {
-        return;
-    }
-    let mut dev = 0usize;
-    // ID3D12DeviceChild::GetDevice is slot 7.
-    if vcall!(queue, 7, fn(*const Guid, *mut usize) -> i32, &IID_ID3D12DEVICE, &mut dev) < 0 {
-        return;
-    }
-    let old = (q.len() >= MAX_QUEUES).then(|| q.remove(0).0);
-    vcall!(queue, 1, fn() -> u32);
-    q.push((queue, dev));
+    let (old, dev) = {
+        let mut q = crate::sys::lock(&QUEUES);
+        if q.iter().any(|(x, _)| *x == queue) {
+            return;
+        }
+        let mut dev = 0usize;
+        // ID3D12DeviceChild::GetDevice is slot 7.
+        if vcall!(queue, 7, fn(*const Guid, *mut usize) -> i32, &IID_ID3D12DEVICE, &mut dev) < 0 {
+            return;
+        }
+        let old = (q.len() >= MAX_QUEUES).then(|| q.remove(0).0);
+        vcall!(queue, 1, fn() -> u32);
+        q.push((queue, dev));
+        for (i, d) in DIRECT.iter().enumerate() {
+            d.store(q.get(i).map_or(0, |(x, _)| *x), Ordering::Relaxed);
+        }
+        (old, dev)
+    };
     release(dev);
-    for (i, d) in DIRECT.iter().enumerate() {
-        d.store(q.get(i).map_or(0, |(x, _)| *x), Ordering::Relaxed);
-    }
     if let Some(old) = old {
         release(old);
     }
@@ -124,19 +129,22 @@ pub fn note_swap(swap: usize, device: usize) {
     if queue == 0 {
         return;
     }
-    let mut q = crate::sys::lock(&SWAP_QUEUES);
-    if let Some(e) = q.iter_mut().find(|(s, _)| *s == swap) {
-        if e.1 != queue {
-            log!("video: the Direct3D 12 swap chain presents on another queue now; the overlay and copies follow it");
+    let old = {
+        let mut q = crate::sys::lock(&SWAP_QUEUES);
+        if let Some(e) = q.iter_mut().find(|(s, _)| *s == swap) {
+            if e.1 != queue {
+                log!("video: the Direct3D 12 swap chain presents on another queue now; the overlay and copies follow it");
+            }
+            Some(std::mem::replace(&mut e.1, queue))
+        } else {
+            let old = (q.len() >= 16).then(|| q.remove(0).1);
+            q.push((swap, queue));
+            old
         }
-        release(std::mem::replace(&mut e.1, queue));
-        return;
-    }
-    if q.len() >= 16 {
-        let (_, old) = q.remove(0);
+    };
+    if let Some(old) = old {
         release(old);
     }
-    q.push((swap, queue));
 }
 
 /// The queue Direct3D 12 swap chain `swap` was made on, if its making was seen.
@@ -182,6 +190,18 @@ pub fn forget_device(device: usize) {
     }
 }
 
+/// The queue an overlay for `swap` on `device` submits on (as `Renderer::new` picks it),
+/// AddRef'd: the caller releases it.
+fn acquire_queue(device: usize, swap: usize) -> Option<usize> {
+    if let Some(q) = crate::sys::lock(&SWAP_QUEUES).iter().find(|(s, _)| *s == swap).map(|(_, q)| *q) {
+        vcall!(q, 1, fn() -> u32);
+        return Some(q);
+    }
+    let q = crate::sys::lock(&QUEUES).iter().find(|(_, d)| *d == device).map(|(q, _)| *q)?;
+    vcall!(q, 1, fn() -> u32);
+    Some(q)
+}
+
 /// The first direct queue of `device` the game submitted on (not AddRef'd: kept alive
 /// by `QUEUES`).
 pub fn queue_of(device: usize) -> Option<usize> {
@@ -209,12 +229,18 @@ impl Renderer {
     /// first direct queue the game submitted on), so the overlay is ordered with the
     /// game's frame and its present.
     pub fn new(device: usize, swap: usize) -> Option<Renderer> {
-        let queue = swap_queue(swap).or_else(|| queue_of(device))?;
+        let queue = acquire_queue(device, swap)?;
         type Create = unsafe extern "system" fn(usize, u32, *const u32, u32, *const usize, u32, u32, *mut usize, *mut usize, *mut u32) -> i32;
-        let create: Create = unsafe { std::mem::transmute(com::proc(com::load("d3d11.dll"), c"D3D11On12CreateDevice")?) };
+        let Some(create_ptr) = com::proc(com::load("d3d11.dll"), c"D3D11On12CreateDevice") else {
+            release(queue);
+            return None;
+        };
+        let create: Create = unsafe { std::mem::transmute(create_ptr) };
         let (mut d11, mut ctx) = (0usize, 0usize);
         let hr = unsafe { create(device, 0x20, std::ptr::null(), 0, &queue, 1, 0, &mut d11, &mut ctx, std::ptr::null_mut()) };
+        release(queue);
         if hr < 0 || d11 == 0 {
+            release(ctx);
             log!("present: D3D11On12CreateDevice failed ({hr:#x})");
             return None;
         }

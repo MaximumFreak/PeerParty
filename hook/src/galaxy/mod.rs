@@ -279,13 +279,13 @@ fn rtti_slots(base: usize, class: &str) -> Option<usize> {
     let ptr = size_of::<usize>();
     let name = format!(".?AV{class}@api@galaxy@@\0");
     let at = find_first(img, name.as_bytes())?;
-    let td = at - 2 * ptr;
+    let td = at.checked_sub(2 * ptr)?;
     let secs = sections(base);
     let data: Vec<(usize, usize)> = secs.iter().filter(|s| s.2 & 0x4000_0000 != 0 && s.2 & 0x2000_0000 == 0).map(|s| (s.0, s.1)).collect();
     let code: Vec<(usize, usize)> = secs.iter().filter(|s| s.2 & 0x2000_0000 != 0).map(|s| (s.0, s.1)).collect();
     let rd32 = |o: usize| u32::from_le_bytes(img[o..o + 4].try_into().unwrap()) as usize;
     let rdp = |o: usize| if ptr == 8 { u64::from_le_bytes(img[o..o + 8].try_into().unwrap()) as usize } else { rd32(o) };
-    let is_code = |va: usize| va >= base && code.iter().any(|(r, s)| (base + r..base + r + s).contains(&va));
+    let is_code = |va: usize| va >= base && code.iter().any(|(r, s)| base.checked_add(*r).and_then(|lo| lo.checked_add(*s).map(|hi| (lo..hi).contains(&va))).unwrap_or(false));
     // The locator: x64 has signature 1 and image-relative fields, x86 signature 0 and
     // addresses.
     let mut col = None;
@@ -877,7 +877,9 @@ vmethod! {
 vmethod! {
     fn get_galaxy_id(_this: usize, ret: *mut u64) -> *mut u64 {
         ours();
-        unsafe { *ret = my_id() };
+        if !ret.is_null() {
+            unsafe { *ret = my_id() };
+        }
         ret
     }
 }
@@ -1250,7 +1252,9 @@ vmethod! {
     fn get_friend_by_index(_this: usize, ret: *mut u64, index: u32) -> *mut u64 {
         ours();
         let id = friends_list().get(index as usize).map_or(0, |(p, _)| galaxy_id(*p));
-        unsafe { *ret = id };
+        if !ret.is_null() {
+            unsafe { *ret = id };
+        }
         ret
     }
 }
@@ -1494,6 +1498,7 @@ fn edit(lobby: u64, f: impl FnOnce(&mut Lobby)) -> bool {
 /// A lobby setting changed: the call's listener hears success (or failure), every
 /// global data listener that the lobby's data changed.
 fn data_updated(lobby: u64, ok: bool, listener: usize) {
+    listener_live(listener);
     let to = if listener != 0 { vec![listener] } else { targets(LOBBY_DATA_UPDATE, 0) };
     let data = targets(LOBBY_DATA, 0);
     later(move || {
@@ -1630,7 +1635,9 @@ vmethod! {
     fn get_lobby_by_index(_this: usize, ret: *mut u64, index: u32) -> *mut u64 {
         ours();
         let id = crate::sys::lock(&S).results.get(index as usize).copied().unwrap_or(0);
-        unsafe { *ret = id };
+        if !ret.is_null() {
+            unsafe { *ret = id };
+        }
         ret
     }
 }
@@ -1703,7 +1710,9 @@ vmethod! {
     fn get_member_by_index(_this: usize, ret: *mut u64, lobby: Gid, index: u32) -> *mut u64 {
         ours();
         let id = view(gid(lobby)).and_then(|l| l.members.get(index as usize).map(|m| galaxy_id(m.id))).unwrap_or(0);
-        unsafe { *ret = id };
+        if !ret.is_null() {
+            unsafe { *ret = id };
+        }
         ret
     }
 }
@@ -1758,6 +1767,7 @@ vmethod! {
         q.lobby_id = Some(core_id(id));
         q.max_results = 1;
         let search = lan.search(q);
+        listener_live(listener);
         crate::sys::lock(&S).data_requests.insert(search, (id, listener));
     }
 }
@@ -1852,6 +1862,7 @@ vmethod! {
 
 fn member_data_updated(lobby: u64, ok: bool, listener: usize) {
     let me = my_id();
+    listener_live(listener);
     let to = if listener != 0 { vec![listener] } else { targets(LOBBY_MEMBER_DATA_UPDATE, 0) };
     later(move || {
         for l in to {
@@ -1921,7 +1932,9 @@ vmethod! {
     fn get_lobby_owner(_this: usize, ret: *mut u64, lobby: Gid) -> *mut u64 {
         ours();
         let id = view(gid(lobby)).map_or(0, |l| galaxy_id(l.owner));
-        unsafe { *ret = id };
+        if !ret.is_null() {
+            unsafe { *ret = id };
+        }
         ret
     }
 }
@@ -1970,8 +1983,11 @@ vmethod! {
         if !sender.is_null() {
             unsafe { *sender = *from };
         }
+        if buf.is_null() || len == 0 {
+            return 0;
+        }
         let n = body.len().min(len as usize);
-        if !buf.is_null() && n > 0 {
+        if n > 0 {
             unsafe { std::ptr::copy_nonoverlapping(body.as_ptr(), buf as *mut u8, n) };
         }
         n as u32

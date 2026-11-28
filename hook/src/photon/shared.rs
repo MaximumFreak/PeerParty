@@ -106,7 +106,11 @@ impl BitReader<'_> {
     }
     /// A PlayerRef, as its raw value.
     pub fn player(&mut self) -> Option<i32> {
-        Some(if self.bool()? { self.leb()? as i32 + 1 } else { 0 })
+        if self.bool()? {
+            i32::try_from(self.leb()?).ok()?.checked_add(1)
+        } else {
+            Some(0)
+        }
     }
 }
 
@@ -757,6 +761,7 @@ impl Server {
                 }
             }
         }
+        let mut lost_messages = Vec::new();
         let mut lost_reliable = Vec::new();
         for e in lost {
             for (id, reset) in e.objects {
@@ -769,12 +774,13 @@ impl Server {
                     c.destroys.push(id);
                 }
             }
-            for m in e.messages.into_iter().rev() {
-                c.out.push_front(m);
-            }
+            lost_messages.extend(e.messages);
             if let Some(s) = e.reliable {
                 lost_reliable.push(s);
             }
+        }
+        for m in lost_messages.into_iter().rev() {
+            c.out.push_front(m);
         }
         for s in lost_reliable.into_iter().rev() {
             c.reliable_out.push_front(s);
@@ -1018,7 +1024,11 @@ impl Server {
             }
             msg::REQUEST_STATE_AUTHORITY => {
                 let (Some(id), Some(acquire)) = (m.i32_at(4), m.i32_at(8)) else { return };
-                let Some(o) = self.objects.get_mut(&(id as u32)) else { return };
+                let id = id as u32;
+                if id == INTERNAL_STATE {
+                    return;
+                }
+                let Some(o) = self.objects.get_mut(&id) else { return };
                 let now = o.authority();
                 if acquire != 0 {
                     if now == 0 || now == raw || o.flags() & flags::ALLOW_STATE_AUTHORITY_OVERRIDE != 0 {
@@ -1663,6 +1673,46 @@ mod tests {
         assert_eq!(b.rpcs, vec![b"all".to_vec()]);
         assert_eq!(c.rpcs, vec![b"all".to_vec(), b"to c".to_vec()]);
         assert!(a.rpcs.is_empty());
+    }
+
+    #[test]
+    fn multiple_lost_packets_preserve_reliable_message_order() {
+        let mut s = Server::new(30, 4);
+        let (mut a, mut b) = (Client::new(1), Client::new(2));
+        a.connect(&mut s, 0);
+        b.connect(&mut s, 0);
+        // Drain initial join notifications so the next two ticks carry only our RPCs.
+        let init = s.tick(40);
+        b.recv(&init);
+        b.ack(&mut s, 41);
+
+        // Two consecutive ticks with one reliable RPC each, both lost on the way to b.
+        a.send(&mut s, 50, &[], &[], vec![rpc(b"first", None)]);
+        let _lost1 = s.tick(80);
+        a.send(&mut s, 90, &[], &[], vec![rpc(b"second", None)]);
+        let _lost2 = s.tick(120);
+
+        // b receives and acknowledges only the third tick, marking both earlier packets lost.
+        let third = s.tick(160);
+        let Some((_, p)) = third.iter().find(|(to, _)| *to == b.actor) else { panic!() };
+        let h = Notify::read(p).unwrap();
+        b.recv = h.seq;
+        b.mask = 1;
+        b.ack(&mut s, 161);
+
+        let resent = s.tick(200);
+        b.recv(&resent);
+        assert_eq!(b.rpcs, vec![b"first".to_vec(), b"second".to_vec()]);
+    }
+
+    #[test]
+    fn player_ref_rejects_overflowing_leb() {
+        for bad in [i32::MAX as u32, u32::MAX] {
+            let mut w = BitWriter::default();
+            w.bool(true);
+            w.leb(bad);
+            assert_eq!(BitReader::new(&w.data).player(), None);
+        }
     }
 
     #[test]

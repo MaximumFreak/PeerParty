@@ -298,6 +298,7 @@ impl Lan {
         };
         self.log_links_as_left(&s, "leaves", id, &held.lobby);
         s.joins.remove(id);
+        s.join_secrets.remove(id);
         match held.role {
             Role::Hosting => s.close_hosted(me, held, true),
             _ => s.tell_left(&held.lobby),
@@ -329,9 +330,11 @@ impl Lan {
             return Err(LobbyError::NotFound);
         };
         self.log_links_as_left(&s, "ends", id, &held.lobby);
+        s.joins.remove(id);
+        s.join_secrets.remove(id);
         match held.role {
             Role::Hosting => s.close_hosted(me, held, false),
-            _ => s.send_to(held.lobby.owner, &Msg::Leave { lobby: id.into() }),
+            _ => s.tell_left(&held.lobby),
         }
         Ok(())
     }
@@ -713,6 +716,16 @@ impl State {
     }
 
     pub(super) fn peer_lost(&mut self, me: PeerId, peer: PeerId) {
+        let ready: Vec<String> = self
+            .by_id
+            .iter_mut()
+            .filter_map(|(id, b)| (b.asked.remove(&peer) && b.asked.is_empty()).then(|| id.clone()))
+            .collect();
+        for id in ready {
+            if let Some((f, state)) = self.settle_by_id(&id) {
+                self.handle(me, f, state, true);
+            }
+        }
         let ids: Vec<String> = self.lobbies.keys().cloned().collect();
         for id in ids {
             let Some(held) = self.lobbies.get_mut(&id) else {
@@ -756,7 +769,7 @@ impl State {
                 });
             }
         }
-        self.peer_gone(peer);
+        self.peer_gone(me, peer);
     }
 
     /// A lobby we joined lost its owner `peer` for good: a new owner is elected (or the

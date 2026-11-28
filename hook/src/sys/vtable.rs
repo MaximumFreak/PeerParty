@@ -105,8 +105,13 @@ const STUB: usize = 16;
 /// # Safety
 /// Each `code(i)` is no longer than `each`, and is code that's safe to run.
 pub unsafe fn exec_block(n: usize, each: usize, code: impl Fn(usize) -> Vec<u8>) -> usize {
-    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_READWRITE, VirtualAlloc, VirtualProtect};
-    let size = n * each;
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_READWRITE, VirtualAlloc,
+        VirtualFree, VirtualProtect,
+    };
+    let Some(size) = n.checked_mul(each).filter(|&s| s > 0) else {
+        return 0;
+    };
     let p = unsafe { VirtualAlloc(std::ptr::null(), size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) } as *mut u8;
     if p.is_null() {
         return 0;
@@ -120,7 +125,10 @@ pub unsafe fn exec_block(n: usize, each: usize, code: impl Fn(usize) -> Vec<u8>)
         }
     }
     let mut old = 0;
-    unsafe { VirtualProtect(p.cast(), size, PAGE_EXECUTE_READ, &mut old) };
+    if unsafe { VirtualProtect(p.cast(), size, PAGE_EXECUTE_READ, &mut old) } == 0 {
+        unsafe { VirtualFree(p.cast(), 0, MEM_RELEASE) };
+        return 0;
+    }
     p as usize
 }
 

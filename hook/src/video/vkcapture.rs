@@ -300,8 +300,8 @@ impl VkCapture {
     pub(super) fn destroy(&mut self, fx: &Funcs, dev: usize) {
         self.idle();
         self.end_thread();
-        self.drop_images(fx, dev);
-        self.drop_readback(fx, dev);
+        self.free_images(fx, dev);
+        self.free_readback(fx, dev);
         if let Some((_, pool)) = self.pool.take() {
             let ring = self.entries.drain(..).map(|e| (e.cmd, e.fence, e.sem)).collect();
             destroy_ring(fx, dev, pool, ring);
@@ -318,8 +318,7 @@ impl VkCapture {
         }
     }
 
-    fn drop_readback(&mut self, fx: &Funcs, dev: usize) {
-        self.idle();
+    fn free_readback(&mut self, fx: &Funcs, dev: usize) {
         if let Some(r) = self.readback.take() {
             for (buf, mem, _) in r.buffers {
                 unsafe {
@@ -330,15 +329,25 @@ impl VkCapture {
         }
     }
 
+    fn drop_readback(&mut self, fx: &Funcs, dev: usize) -> bool {
+        if !self.idle() {
+            return false;
+        }
+        self.free_readback(fx, dev);
+        true
+    }
+
     /// Pixel mode's buffers, one per copy in flight, for frames of `kind`.
     fn ensure_readback(&mut self, fx: &Funcs, dev: usize, phys: usize, kind: Kind, bpp: u32) -> bool {
         if self.readback.as_ref().is_some_and(|r| r.kind == kind) {
             return true;
         }
         let frames = self.readback.as_ref().map(|r| r.frames.clone());
-        self.drop_readback(fx, dev);
-        let stride = kind.width * bpp;
-        let size = stride as usize * kind.height as usize;
+        if !self.drop_readback(fx, dev) {
+            return false;
+        }
+        let Some(stride) = kind.width.checked_mul(bpp) else { return false };
+        let Some(size) = (stride as usize).checked_mul(kind.height as usize).filter(|&s| s > 0) else { return false };
         let mut buffers = Vec::new();
         for _ in 0..SLOTS + 1 {
             // TRANSFER_DST.
@@ -361,16 +370,20 @@ impl VkCapture {
         true
     }
 
-    /// Waits (a second at most) for every copy in flight, so images can go.
-    pub(super) fn idle(&self) {
+    /// Waits (a second at most) for every copy in flight, so images can go: false when
+    /// some are still going.
+    pub(super) fn idle(&self) -> bool {
         let start = std::time::Instant::now();
-        while self.entries.iter().any(|e| e.busy.load(Ordering::Acquire)) && start.elapsed().as_millis() < 1000 {
+        while self.entries.iter().any(|e| e.busy.load(Ordering::Acquire)) {
+            if start.elapsed().as_millis() >= 1000 {
+                return false;
+            }
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
+        true
     }
 
-    fn drop_images(&mut self, fx: &Funcs, dev: usize) {
-        self.idle();
+    fn free_images(&mut self, fx: &Funcs, dev: usize) {
         for (image, mem) in self.images.drain(..) {
             unsafe {
                 (fx.destroy_image)(dev, image, 0);
@@ -378,6 +391,14 @@ impl VkCapture {
             }
         }
         self.ring = None;
+    }
+
+    fn drop_images(&mut self, fx: &Funcs, dev: usize) -> bool {
+        if !self.idle() {
+            return false;
+        }
+        self.free_images(fx, dev);
+        true
     }
 
     /// The ring and its images for frames of `swap` (w x h, Vulkan `format` and
@@ -388,7 +409,9 @@ impl VkCapture {
         if self.made_for == want {
             return self.ring.is_some();
         }
-        self.drop_images(fx, dev);
+        if !self.drop_images(fx, dev) {
+            return false;
+        }
         self.made_for = want;
         let Some((dxgi, vk)) = twin(format) else {
             log!("video: Vulkan frames in format {format} can't be shared; the session shows the copy's window instead");
@@ -406,7 +429,7 @@ impl VkCapture {
                 Some(im) => self.images.push(im),
                 None => {
                     log!("video: a shared texture couldn't be imported into the Vulkan device");
-                    self.drop_images(fx, dev);
+                    self.free_images(fx, dev);
                     return false;
                 }
             }

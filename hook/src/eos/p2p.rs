@@ -75,42 +75,54 @@ unsafe extern "system" fn send_packet(_h: usize, o: *const abi::SendPacketOption
     if o.is_null() {
         return INVALID_PARAMETERS;
     }
-    let o = unsafe { &*o };
-    let Some(socket) = (unsafe { socket_name(o.SocketId) }) else {
+    let (api_version, local_user, remote_user, socket_ptr, channel, data_len, data_ptr, allow_delayed) = unsafe {
+        (
+            std::ptr::addr_of!((*o).ApiVersion).read(),
+            std::ptr::addr_of!((*o).LocalUserId).read(),
+            std::ptr::addr_of!((*o).RemoteUserId).read(),
+            std::ptr::addr_of!((*o).SocketId).read(),
+            std::ptr::addr_of!((*o).Channel).read(),
+            std::ptr::addr_of!((*o).DataLengthBytes).read(),
+            std::ptr::addr_of!((*o).Data).read(),
+            std::ptr::addr_of!((*o).bAllowDelayedDelivery).read(),
+        )
+    };
+    let Some(socket) = (unsafe { socket_name(socket_ptr) }) else {
         return INVALID_PARAMETERS;
     };
-    if o.DataLengthBytes > 0 && o.Data.is_null() {
+    if data_len > 0 && data_ptr.is_null() {
         return INVALID_PARAMETERS;
     }
-    let Some(remote) = ids::peer_of_puid(o.RemoteUserId) else {
+    let Some(remote) = ids::peer_of_puid(remote_user) else {
         return INVALID_USER;
     };
-    if !is_me(o.LocalUserId) {
+    if !is_me(local_user) {
         return INVALID_USER;
     }
-    if o.DataLengthBytes > abi::P2P_MAX_PACKET_SIZE {
+    if data_len > abi::P2P_MAX_PACKET_SIZE {
         return LIMIT_EXCEEDED;
     }
-    let data = if o.DataLengthBytes == 0 {
+    let data = if data_len == 0 {
         &[][..]
     } else {
-        unsafe { std::slice::from_raw_parts(o.Data, o.DataLengthBytes as usize) }
+        unsafe { std::slice::from_raw_parts(data_ptr, data_len as usize) }
     };
     // A game from before the reliability field never asked to lose packets.
-    let reliable = o.ApiVersion < abi::SENDPACKET_RELIABILITY || o.Reliability != 0;
-    let auto_accept =
-        o.ApiVersion < abi::SENDPACKET_DISABLE_AUTO_ACCEPT || o.bDisableAutoAcceptConnection == 0;
+    let reliable = api_version < abi::SENDPACKET_RELIABILITY
+        || unsafe { std::ptr::addr_of!((*o).Reliability).read() } != 0;
+    let auto_accept = api_version < abi::SENDPACKET_DISABLE_AUTO_ACCEPT
+        || unsafe { std::ptr::addr_of!((*o).bDisableAutoAcceptConnection).read() } == 0;
     let r = lan.send(
         remote,
         &socket,
-        o.Channel,
+        channel,
         data,
         reliable,
-        o.bAllowDelayedDelivery != 0,
+        allow_delayed != 0,
         auto_accept,
     );
     trace("EOS_P2P_SendPacket", || {
-        format!("{remote} {socket}/{} {}B {r:?}", o.Channel, data.len())
+        format!("{remote} {socket}/{} {}B {r:?}", channel, data.len())
     });
     match r {
         SendResult::NoChannel => NO_CONNECTION,
@@ -118,8 +130,12 @@ unsafe extern "system" fn send_packet(_h: usize, o: *const abi::SendPacketOption
     }
 }
 
-unsafe fn requested_channel(version: i32, cutoff: i32, p: *const u8) -> Option<u8> {
-    (version >= cutoff && !p.is_null()).then(|| unsafe { *p })
+unsafe fn requested_channel(version: i32, cutoff: i32, field: *const *const u8) -> Option<u8> {
+    if version < cutoff {
+        return None;
+    }
+    let p = unsafe { field.read() };
+    (!p.is_null()).then(|| unsafe { *p })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -143,19 +159,27 @@ unsafe extern "system" fn receive_packet(
     {
         return INVALID_PARAMETERS;
     }
-    let o = unsafe { &*o };
+    let (api_version, max_data_size) = unsafe {
+        (
+            std::ptr::addr_of!((*o).ApiVersion).read(),
+            std::ptr::addr_of!((*o).MaxDataSizeBytes).read(),
+        )
+    };
+    if max_data_size > 0 && out_data.is_null() {
+        return INVALID_PARAMETERS;
+    }
     let channel = unsafe {
         requested_channel(
-            o.ApiVersion,
+            api_version,
             abi::RECEIVEPACKET_REQUESTED_CHANNEL,
-            o.RequestedChannel,
+            std::ptr::addr_of!((*o).RequestedChannel),
         )
     };
     let Some(p) = lan.receive_where(channel, is_eos_socket) else {
         return NOT_FOUND;
     };
     // A short buffer truncates; the packet is consumed either way.
-    let n = p.data.len().min(o.MaxDataSizeBytes as usize);
+    let n = p.data.len().min(max_data_size as usize);
     unsafe {
         *out_peer = ids::puid(p.peer);
         out_socket.write(socket_id(&p.socket));
@@ -179,12 +203,12 @@ unsafe extern "system" fn next_packet_size(
     if o.is_null() || out.is_null() {
         return INVALID_PARAMETERS;
     }
-    let o = unsafe { &*o };
+    let api_version = unsafe { std::ptr::addr_of!((*o).ApiVersion).read() };
     let channel = unsafe {
         requested_channel(
-            o.ApiVersion,
+            api_version,
             abi::PACKETSIZE_REQUESTED_CHANNEL,
-            o.RequestedChannel,
+            std::ptr::addr_of!((*o).RequestedChannel),
         )
     };
     match lan.next_packet_size_where(channel, is_eos_socket) {

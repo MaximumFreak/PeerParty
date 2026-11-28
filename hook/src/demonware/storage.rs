@@ -114,7 +114,7 @@ pub fn read_publisher_file(name: &str) -> Option<(Vec<u8>, PathBuf)> {
 
 fn read_bounded(path: &Path) -> Option<Vec<u8>> {
     let meta = fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() as usize > MAX_FILE_SIZE {
+    if !meta.is_file() || meta.len() > MAX_FILE_SIZE as u64 {
         return None;
     }
     fs::read(path).ok().filter(|b| b.len() <= MAX_FILE_SIZE)
@@ -297,7 +297,7 @@ fn list_publisher_files(pattern: &str, max_results: usize, offset: usize) -> Vec
         let Ok(rd) = fs::read_dir(&dir) else { continue };
         for entry in rd.flatten() {
             let Ok(meta) = entry.metadata() else { continue };
-            if !meta.is_file() || meta.len() as usize > MAX_FILE_SIZE {
+            if !meta.is_file() || meta.len() > MAX_FILE_SIZE as u64 {
                 continue;
             }
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -381,7 +381,7 @@ pub fn handle(task: u8, args: &[u8]) -> StorageReply {
                         .flatten()
                         .filter_map(|e| {
                             let meta = e.metadata().ok()?;
-                            if !meta.is_file() || meta.len() as usize > MAX_FILE_SIZE {
+                            if !meta.is_file() || meta.len() > MAX_FILE_SIZE as u64 {
                                 return None;
                             }
                             let name = e.file_name().to_string_lossy().into_owned();
@@ -508,14 +508,13 @@ fn lpc_file_in_game_dir(path: &str) -> Option<(PathBuf, String)> {
         return None;
     }
     let parent = Path::new(&norm[..idx]);
-    if let Some(g) = game_dir() {
-        let g_norm = g.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase();
-        let p_norm = parent.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase();
-        let p_norm = p_norm.strip_prefix(r"\\?\").unwrap_or(&p_norm);
-        let g_norm = g_norm.strip_prefix(r"\\?\").unwrap_or(&g_norm);
-        if p_norm != g_norm {
-            return None;
-        }
+    let g = game_dir()?;
+    let g_norm = g.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase();
+    let p_norm = parent.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase();
+    let p_norm = p_norm.strip_prefix(r"\\?\").unwrap_or(&p_norm);
+    let g_norm = g_norm.strip_prefix(r"\\?\").unwrap_or(&g_norm);
+    if p_norm != g_norm {
+        return None;
     }
     Some((PathBuf::from(&norm[..idx + 4]), name.to_string()))
 }
@@ -526,9 +525,9 @@ fn copy_lpc_file(lpc_dir: &Path, name: &str) -> bool {
         return false;
     }
     let Some(safe) = local_store::file_name(name) else { return false };
-    let src = lpc_dir.join(name);
+    let src = lpc_dir.join(&safe);
     let Ok(meta) = fs::metadata(&src) else { return false };
-    if !meta.is_file() || meta.len() == 0 || meta.len() as usize > MAX_FILE_SIZE {
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_FILE_SIZE as u64 {
         return false;
     }
     let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs() as u32).unwrap_or(0);
@@ -545,15 +544,20 @@ fn copy_lpc_file(lpc_dir: &Path, name: &str) -> bool {
         return false;
     }
     let _ = fs::create_dir_all(&dst_dir);
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dst = dst_dir.join(&safe);
-    let tmp = dst_dir.join(format!(".tmp-{safe}-{}", std::process::id()));
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dst_dir.join(format!(".tmp-{safe}-{}-{seq}", std::process::id()));
     if fs::write(&tmp, &bytes).is_err() {
         let _ = fs::remove_file(&tmp);
         return false;
     }
     if fs::rename(&tmp, &dst).is_err() {
-        let _ = fs::copy(&tmp, &dst);
+        let copied = fs::copy(&tmp, &dst).is_ok();
         let _ = fs::remove_file(&tmp);
+        if !copied {
+            return false;
+        }
     }
     crate::sys::lock(&HARVESTED).insert(key, stamp);
     log!("demonware storage: cached publisher file {safe} ({} bytes) from official session into {}", bytes.len(), dst.display());

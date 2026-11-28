@@ -197,12 +197,39 @@ const EXCLUDED_DOCUMENTS: &[&str] = &["my music", "my pictures", "my videos", "m
 /// through to player 1's.
 pub const STRICT_GAME_DIR: &[&str] = &["save", "saves", "savegame", "savegames", "save games", "savedata", "saved", "savedgames", "profile", "profiles", "userdata", "steamdata"];
 
-/// Strips a Win32 long-path prefix (`\\?\C:\`, not a UNC one's) and turns `/` into `\`.
+/// Strips a Win32 long-path prefix (`\\?\C:\`, not a UNC one's), turns `/` into `\`,
+/// and lexically resolves `.` and `..` segments on non-UNC paths.
 pub fn normalize(path: &str) -> String {
     let p = path.replace('/', "\\");
-    match p.strip_prefix(r"\\?\") {
-        Some(rest) if !rest.get(..4).is_some_and(|u| u.eq_ignore_ascii_case(r"UNC\")) => rest.to_string(),
-        _ => p,
+    let p = match p.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.get(..4).is_some_and(|u| u.eq_ignore_ascii_case(r"UNC\")) => rest,
+        _ => p.as_str(),
+    };
+    if p.starts_with(r"\\") {
+        return p.to_string();
+    }
+    let bytes = p.as_bytes();
+    let (prefix, rest) = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        if bytes.get(2) == Some(&b'\\') { (&p[..3], &p[3..]) } else { (&p[..2], &p[2..]) }
+    } else {
+        ("", p)
+    };
+    let mut stack: Vec<&str> = Vec::new();
+    for comp in rest.split('\\') {
+        match comp {
+            "" | "." => {}
+            ".." => {
+                stack.pop();
+            }
+            c => stack.push(c),
+        }
+    }
+    if stack.is_empty() {
+        prefix.to_string()
+    } else if prefix.is_empty() || prefix.ends_with('\\') {
+        format!("{prefix}{}", stack.join("\\"))
+    } else {
+        format!("{prefix}\\{}", stack.join("\\"))
     }
 }
 
@@ -294,9 +321,20 @@ fn steam_userdata(p: &str) -> Option<String> {
     (digits(acct) && digits(app) && at >= 1).then(|| comps[at + 1..].iter().filter(|c| !c.is_empty()).copied().collect::<Vec<_>>().join("\\"))
 }
 
+/// Whether `rel` is a safe relative path below a zone root (no traversal, root, drive, or NUL).
+fn is_safe_rel(rel: &str) -> bool {
+    !rel.is_empty()
+        && !rel.contains('\0')
+        && !rel.starts_with(['\\', '/'])
+        && rel.split(['\\', '/']).all(|c| !c.is_empty() && c != "." && c != ".." && !c.contains(':'))
+}
+
 /// The real path for `rel` in `zone` (None for Steam's userdata, whose folder only a
 /// recorded path knows, and a zone whose root isn't known).
 pub fn real_path(roots: &Roots, zone: Zone, rel: &str) -> Option<String> {
+    if !rel.is_empty() && !is_safe_rel(rel) {
+        return None;
+    }
     let root = match zone {
         Zone::LocalLow => roots.local_low.clone(),
         Zone::Local => roots.local.clone(),
@@ -318,7 +356,10 @@ pub fn real_path(roots: &Roots, zone: Zone, rel: &str) -> Option<String> {
 /// A later player's path for `rel` in `zone`.
 pub fn sandbox_path(fs: &Path, zone: Zone, rel: &str) -> PathBuf {
     let mut p = fs.join(zone.dir_name());
-    for c in rel.split('\\').filter(|c| !c.is_empty() && *c != "." && *c != "..") {
+    for c in rel
+        .split(['\\', '/'])
+        .filter(|c| !c.is_empty() && *c != "." && *c != ".." && !c.contains([':', '\0']))
+    {
         p.push(c);
     }
     p
@@ -383,14 +424,14 @@ impl Discovered {
                 let zone = Zone::from_dir_name(f.next()?)?;
                 let rel = f.next()?.to_string();
                 let real = f.next()?.to_string();
-                if rel.is_empty() || rel.split('\\').any(|c| c == "..") || real.is_empty() {
+                if !is_safe_rel(&rel) || real.is_empty() {
                     return None;
                 }
                 Discovered::Files { zone, rel, real }
             }
             "registry" => {
                 let k = f.next()?.to_string();
-                if !k.to_ascii_lowercase().starts_with("software\\") || k.split('\\').count() < 2 {
+                if game_registry_key(&k).is_none() {
                     return None;
                 }
                 Discovered::Registry(k)
@@ -622,5 +663,29 @@ mod tests {
         assert_eq!(remap_name(&"11".repeat(16).to_uppercase(), &from, &to), Some("22".repeat(16)), "any case");
         assert_eq!(remap_name(&format!("1{sa}"), &from, &to), None, "inside a longer number");
         assert_eq!(remap_name("savegame.dat", &from, &to), None);
+    }
+
+    #[test]
+    fn saves_paths_reject_traversal_drive_prefixes_and_dot_bypasses() {
+        let fs = Path::new(r"C:\pp\saves\g-00000000\player-2\fs");
+        assert_eq!(sandbox_path(fs, Zone::Local, "../../etc/passwd"), fs.join("Local").join("etc").join("passwd"));
+        assert_eq!(sandbox_path(fs, Zone::Local, "/etc/passwd"), fs.join("Local").join("etc").join("passwd"));
+        assert_eq!(sandbox_path(fs, Zone::Local, r"D:\Windows\evil"), fs.join("Local").join("Windows").join("evil"));
+        assert_eq!(sandbox_path(fs, Zone::Local, "C:evil"), fs.join("Local"));
+
+        let r = roots();
+        for bad in [r"..\Windows", "../Windows", "/etc/passwd", r"C:\Windows", "C:evil"] {
+            assert_eq!(real_path(&r, Zone::Local, bad), None, "{bad}");
+            assert_eq!(Discovered::from_line(&format!("files\tLocal\t{bad}\tC:\\x")), None, "{bad}");
+        }
+        assert_eq!(real_path(&r, Zone::Other, r"0\..\Windows"), None);
+        assert_eq!(Discovered::from_line("registry\tSoftware\\"), None);
+        assert_eq!(Discovered::from_line("registry\tSoftware\\Microsoft\\Windows"), None);
+
+        assert_eq!(classify(&r, r"C:\Users\a\AppData\Local\Foo\..\NVIDIA\DXCache\x.bin"), None);
+        assert_eq!(classify(&r, r"C:\Users\a\AppData\Local\.\NVIDIA\DXCache\x.bin"), None);
+        assert_eq!(classify(&r, r"C:\Users\a\AppData\Local\Foo\..\peerparty\saves\x"), None);
+        assert_eq!(classify(&r, r"C:\Users\a\AppData\Local\Foo\..\..\..\..\Windows\System32\cmd.exe"), None);
+        assert_eq!(classify(&r, r"C:\Users\a\AppData\Local\Foo\.\Bar\save.dat"), Some((Zone::Local, r"Foo\Bar\save.dat".into())));
     }
 }

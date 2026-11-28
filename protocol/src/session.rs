@@ -249,13 +249,13 @@ pub fn scale_dimensions(width: u32, height: u32, scale_pct: u8) -> (u32, u32) {
         return (width, height);
     }
     let pct = u64::from(scale_pct.clamp(50, 100));
-    let min_w = width.min(320).max(2);
-    let min_h = height.min(200).max(2);
+    let min_w = width.min(320) & !1;
+    let min_h = height.min(200) & !1;
     let mut w = ((u64::from(width) * pct + 50) / 100) as u32;
     let mut h = ((u64::from(height) * pct + 50) / 100) as u32;
-    w = (w & !1).clamp(min_w & !1, width);
-    h = (h & !1).clamp(min_h & !1, height);
-    (w.max(2), h.max(2))
+    w = (w & !1).clamp(min_w, width);
+    h = (h & !1).clamp(min_h, height);
+    (w.max(width.min(2)), h.max(height.min(2)))
 }
 
 /// One pane in a resolution-independent custom layout.
@@ -838,5 +838,12 @@ mod tests {
         }
         let long = format!(r#"{{"id":1,"slot":0,"identity_override":"{}"}}"#, "x".repeat(10_000));
         assert_eq!(InstanceSpec::from_json(&Json::parse(&long).unwrap()).unwrap().identity_override.unwrap().len(), MAX_IDENTITY);
+    }
+
+    #[test]
+    fn scale_dimensions_does_not_panic_on_unit_dimensions() {
+        assert_eq!(scale_dimensions(1, 1080, 75), (1, 810));
+        assert_eq!(scale_dimensions(1920, 1, 75), (1440, 1));
+        assert_eq!(scale_dimensions(1, 1, 50), (1, 1));
     }
 }

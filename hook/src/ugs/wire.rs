@@ -190,6 +190,16 @@ fn too_big(message: usize, pending: usize) -> bool {
     message > MESSAGE_MAX || pending > MESSAGE_MAX + 14
 }
 
+/// Adds a frame's payload to the message it continues, unless that takes the message
+/// past MESSAGE_MAX.
+fn append_frame(message: &mut Vec<u8>, payload: &[u8]) -> bool {
+    if message.len().saturating_add(payload.len()) > MESSAGE_MAX {
+        return false;
+    }
+    message.extend_from_slice(payload);
+    true
+}
+
 /// Runs one WebSocket on an upgraded HTTPS connection until it closes.
 pub fn serve(mut tls: TlsStream, req: &Request, mut pending: Vec<u8>) {
     let Some(key) = req.header("Sec-WebSocket-Key").map(str::to_string) else {
@@ -222,7 +232,10 @@ pub fn serve(mut tls: TlsStream, req: &Request, mut pending: Vec<u8>) {
             match opcode {
                 // A continuation (0), text or binary frame.
                 0 | OP_TEXT | OP_BINARY => {
-                    message.extend_from_slice(&payload);
+                    if !append_frame(&mut message, &payload) {
+                        let _ = tls.write_all(&frame(OP_CLOSE, &1009u16.to_be_bytes()));
+                        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("a message over {MESSAGE_MAX} bytes")));
+                    }
                     if fin {
                         let text = String::from_utf8_lossy(&message).to_string();
                         message.clear();

@@ -109,10 +109,15 @@ pub(super) const PUBLIC_PRESENCE_BYTES: usize = 4096;
 
 pub(super) fn cap_presence(kv: &mut Vec<(String, String)>) {
     kv.truncate(PUBLIC_PRESENCE_KEYS);
-    let mut total = 0;
+    let mut total = 0usize;
     kv.retain(|(k, v)| {
-        total += k.len() + v.len();
-        total <= PUBLIC_PRESENCE_BYTES
+        let next = total.saturating_add(k.len()).saturating_add(v.len());
+        if next <= PUBLIC_PRESENCE_BYTES {
+            total = next;
+            true
+        } else {
+            false
+        }
     });
 }
 

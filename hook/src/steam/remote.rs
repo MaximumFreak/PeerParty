@@ -112,13 +112,19 @@ fn list(dir: &Path) -> Vec<(String, u64)> {
                 return;
             }
             let path = e.path();
-            let Ok(meta) = e.metadata() else { continue };
-            if meta.is_dir() {
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
                 // write_whole's work folder.
                 if e.file_name() != ".peerparty-writing" {
                     walk(base, &path, out);
                 }
-            } else if let Ok(rel) = path.strip_prefix(base) {
+            } else if ft.is_file()
+                && let Ok(meta) = e.metadata()
+                && let Ok(rel) = path.strip_prefix(base)
+            {
                 out.push((rel.to_string_lossy().replace('\\', "/"), meta.len()));
             }
         }
@@ -181,6 +187,9 @@ vmethod! {
             return got;
         };
         let (Some(name), Ok(n)) = (name_of(file), usize::try_from(len)) else { return 0 };
+        if n > 0 && out.is_null() {
+            return 0;
+        }
         let Some(data) = read_file(&d, &name) else {
             if n > 0 {
                 crate::log::throttled("steam-remote read 0", 6, |c| {
@@ -270,9 +279,12 @@ vmethod! {
         if dir().is_none() {
             return call_real!(this, "FileReadAsyncComplete", fn(u64, *mut u8, u32) -> bool, false, call, out, len);
         }
+        if len > 0 && out.is_null() {
+            return false;
+        }
         let Some(data) = crate::sys::lock(&READS).remove(&call) else { return false };
         let k = data.len().min(len as usize);
-        if k > 0 && !out.is_null() {
+        if k > 0 {
             unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), out, k) };
         }
         true
@@ -457,9 +469,14 @@ vmethod! {
             unsafe { *size = i32::try_from(*len).unwrap_or(i32::MAX) };
         }
         let mut names = crate::sys::lock(&NAMES);
-        if names.len() > 20_000 {
-            // Pointers handed out long ago: a game doesn't keep them.
-            names.clear();
+        if let Some(c) = names.get(name) {
+            return c.as_ptr();
+        }
+        if names.len() >= 20_000 {
+            if !size.is_null() {
+                unsafe { *size = 0 };
+            }
+            return c"".as_ptr();
         }
         let c = names.entry(name.clone()).or_insert_with(|| CString::new(name.as_str()).unwrap_or_default());
         c.as_ptr()

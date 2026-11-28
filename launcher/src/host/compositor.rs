@@ -112,7 +112,7 @@ impl MonitorBounds {
         let all = MonitorBounds::all();
         match n {
             None | Some(1) => (all[0], None),
-            Some(n) => match all.get(n as usize - 1) {
+            Some(n) => match n.checked_sub(1).and_then(|i| all.get(i as usize)) {
                 Some(b) => (*b, None),
                 None => (all[0], Some(format!("monitor {n} was asked for, but this PC has {}: the session opens on the main one", all.len()))),
             },

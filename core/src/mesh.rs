@@ -437,7 +437,7 @@ impl PeerSeq {
 /// player, whose tunnel ends here), so there it's another port than the one the peer's
 /// Hello named: or one internet player could speak as another, or as the copy beside us.
 fn elsewhere(from: SocketAddr, tcp: SocketAddr, said: Option<SocketAddr>) -> bool {
-    from.ip() != tcp.ip() || (from.ip().is_loopback() && said.is_some_and(|s| s != from))
+    from.ip() != tcp.ip() || (from.ip().is_loopback() && said != Some(from))
 }
 
 /// Whether a datagram from an address other than the peer's TCP connection's may count
@@ -1587,8 +1587,9 @@ mod tests {
         // On this PC every peer is 127.0.0.1: only the port its Hello named is the peer.
         assert!(!elsewhere(at("127.0.0.1:4000"), at("127.0.0.1:51000"), Some(at("127.0.0.1:4000"))));
         assert!(elsewhere(at("127.0.0.1:4001"), at("127.0.0.1:51000"), Some(at("127.0.0.1:4000"))));
-        // A copy that named no port (it has no data socket) is told apart by address.
-        assert!(!elsewhere(at("127.0.0.1:4001"), at("127.0.0.1:51000"), None));
+        // A copy on loopback that named no UDP port (e.g. a relayed peer) must not
+        // accept datagrams from arbitrary loopback ports without an epoch.
+        assert!(elsewhere(at("127.0.0.1:4001"), at("127.0.0.1:51000"), None));
     }
 
     #[test]

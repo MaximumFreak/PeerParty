@@ -316,6 +316,9 @@ impl Parser<'_> {
                             let e = *self.s.get(self.i)?;
                             self.i += 1;
                             match e {
+                                b'"' => out.push('"'),
+                                b'\\' => out.push('\\'),
+                                b'/' => out.push('/'),
                                 b'n' => out.push('\n'),
                                 b'r' => out.push('\r'),
                                 b't' => out.push('\t'),
@@ -334,7 +337,7 @@ impl Parser<'_> {
                                     }
                                     out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
                                 }
-                                other => out.push(other as char),
+                                _ => return None,
                             }
                         }
                         _ => {
@@ -460,6 +463,13 @@ mod tests {
         assert_eq!(written, "\"quote \\\" backslash \\\\ newline \\n tab \\t bell \\u0007 é😀\"");
         assert_eq!(Json::parse(&written), Some(Json::str(s)));
         assert_eq!(Json::parse(r#""é\b\f\/""#), Some(Json::str("é\u{8}\u{c}/")));
+    }
+
+    #[test]
+    fn rejects_invalid_string_escapes() {
+        assert_eq!(Json::parse(r#""\a""#), None);
+        assert_eq!(Json::parse(r#""\x41""#), None);
+        assert_eq!(Json::parse("\"\\é\""), None);
     }
 
     #[test]

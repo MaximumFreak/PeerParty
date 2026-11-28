@@ -257,7 +257,7 @@ fn dispatch(service: u8, task: u8, args: &[u8]) -> Dispatch {
 
 /// An encrypted message with `body` (a type byte and data are already in it).
 pub fn seal(keys: &Keys, count: u32, body: &[u8]) -> Vec<u8> {
-    let mut plain = (body.len() as u32 - 1).to_le_bytes().to_vec();
+    let mut plain = (body.len().saturating_sub(1) as u32).to_le_bytes().to_vec();
     plain.extend_from_slice(body);
     plain.resize(plain.len().div_ceil(16) * 16, 0);
     let iv: [u8; 16] = crate::util::crypto::random_bytes(16).try_into().unwrap();
@@ -325,7 +325,10 @@ fn read_message(conn: &mut TcpStream) -> io::Result<(Vec<u8>, Vec<u8>)> {
     let mut len = [0u8; 4];
     conn.read_exact(&mut len)?;
     let n = i32::from_le_bytes(len);
-    if n <= 0 {
+    if n < 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("negative message length {n}")));
+    }
+    if n == 0 {
         return Ok((len.to_vec(), Vec::new()));
     }
     if n as usize > MAX_MESSAGE {
@@ -373,6 +376,10 @@ fn run(conn: &mut TcpStream, c: &mut Conn) -> io::Result<()> {
         }
         match body[1] {
             CLIENT_AUTH => {
+                if c.keys.is_some() {
+                    log!("demonware lobby: duplicate client auth ignored");
+                    continue;
+                }
                 if whole.len() < 8 {
                     continue;
                 }
@@ -382,6 +389,8 @@ fn run(conn: &mut TcpStream, c: &mut Conn) -> io::Result<()> {
                     return Ok(());
                 };
                 let keys = crypto::derive(&key, &c.transcript);
+                c.transcript.clear();
+                c.transcript.shrink_to_fit();
                 let mut done = vec![0x0A, 0, 0, 0, MARK, SERVER_AUTH_DONE];
                 done.extend_from_slice(&keys.response);
                 conn.write_all(&done)?;

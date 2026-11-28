@@ -62,6 +62,9 @@ fn weight(m: &Msg) -> usize {
     match m {
         Msg::Numbered { msg, .. } => weight(msg),
         Msg::ChanData { socket, data, .. } => data.len() + socket.len() + 64,
+        Msg::Relay { data, .. } => data.len() + 64,
+        Msg::Join { lobby, secret } => lobby.len() + secret.len() + 64,
+        Msg::Invite { connect, .. } => connect.len() + 256,
         Msg::Presence { kv } => kv.iter().map(|(k, v)| k.len() + v.len() + 48).sum::<usize>() + 64,
         _ => 256,
     }
@@ -933,9 +936,16 @@ impl inet::Host for InetHost {
             // Down long enough that whatever ran on them is long cut (RETIRE_GRACE).
             m.retain(|_, e| e.down.is_none_or(|d| d.elapsed() < Duration::from_secs(60)));
         }
-        if m.len() < 1024 {
-            m.insert(mesh, TunnelEntry { tunnel: t, down: None, closed: None, relayed: None });
+        if m.len() >= 1024
+            && let Some(oldest) = m
+                .iter()
+                .filter_map(|(a, e)| e.down.map(|d| (*a, d)))
+                .min_by_key(|(_, d)| *d)
+                .map(|(a, _)| a)
+        {
+            m.remove(&oldest);
         }
+        m.insert(mesh, TunnelEntry { tunnel: t, down: None, closed: None, relayed: None });
     }
     fn tunnel_down(&self, mesh: SocketAddr, leaving: bool) {
         // Kept until the mesh connection on it is gone (`Sink::disconnected`).
@@ -1881,7 +1891,20 @@ impl Inner {
                         p.gap.insert(n, (conn.clone(), msg));
                         if p.gap.len() > MOVE_HOLD_MAX || p.gap_bytes > MOVE_HOLD_BYTES {
                             (self.log)(&format!("lan peer {}: too much waiting on a gap in its messages; delivering without it", conn.peer));
-                            p.link.give_up_gap();
+                            let (mut rem_len, mut rem_bytes) = (p.gap.len(), p.gap_bytes);
+                            let mut released = p.link.recv();
+                            while rem_len > MOVE_HOLD_MAX || rem_bytes > MOVE_HOLD_BYTES {
+                                p.link.give_up_gap();
+                                let now_recv = p.link.recv();
+                                if now_recv == released {
+                                    break;
+                                }
+                                for (_, (_, m)) in p.gap.range((std::ops::Bound::Excluded(released), std::ops::Bound::Included(now_recv))) {
+                                    rem_len = rem_len.saturating_sub(1);
+                                    rem_bytes = rem_bytes.saturating_sub(weight(m));
+                                }
+                                released = now_recv;
+                            }
                         }
                         return;
                     }
@@ -2226,9 +2249,9 @@ impl State {
     }
 
     /// What else goes with a peer that left: its searches, channels, packets, presence.
-    fn peer_gone(&mut self, peer: PeerId) {
+    fn peer_gone(&mut self, me: PeerId, peer: PeerId) {
         self.unawait(peer);
-        relay::peer_gone(self, peer);
+        relay::peer_gone(self, me, peer);
         let chans: Vec<_> = self
             .chans
             .keys()

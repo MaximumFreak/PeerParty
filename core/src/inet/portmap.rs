@@ -469,7 +469,12 @@ fn http(host: SocketAddr, req: &str, timeout: Duration) -> Result<(u16, String),
     let deadline = Instant::now() + timeout;
     let mut raw = Vec::new();
     let mut buf = [0u8; 8192];
-    while Instant::now() < deadline {
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        let _ = s.set_read_timeout(Some(left));
         match s.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {

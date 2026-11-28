@@ -285,9 +285,7 @@ fn push(call: u64, id: i32, data: Vec<u8>, server: bool) {
 /// Whether the game will receive callback `id` from us.
 pub fn delivers(id: i32) -> bool {
     MANUAL.load(Ordering::Relaxed)
-        || REGISTERED
-            .lock()
-            .unwrap()
+        || crate::sys::lock(&REGISTERED)
             .get(&id)
             .is_some_and(|v| v.iter().any(|(_, server)| !server))
 }
@@ -584,10 +582,16 @@ unsafe extern "C" fn detour_run_frame(pipe: i32) {
 unsafe extern "C" fn detour_run_callbacks() {
     static SAID: std::sync::Once = std::sync::Once::new();
     SAID.call_once(|| log!("steam: the game dispatches Steam callbacks with SteamAPI_RunCallbacks"));
+    struct InRunGuard(bool);
+    impl Drop for InRunGuard {
+        fn drop(&mut self) {
+            IN_RUN_CALLBACKS.with(|c| c.set(self.0));
+        }
+    }
     if let Some(hook) = RUN_CALLBACKS.get() {
-        IN_RUN_CALLBACKS.with(|c| c.set(true));
+        let prev = IN_RUN_CALLBACKS.with(|c| c.replace(true));
+        let _guard = InRunGuard(prev);
         unsafe { hook.call() };
-        IN_RUN_CALLBACKS.with(|c| c.set(false));
     }
     let _ = std::panic::catch_unwind(crate::steam::lan::pump);
     if !MANUAL.load(Ordering::Relaxed) {
@@ -608,10 +612,14 @@ pub fn deliver_server() {
 
 unsafe extern "C" fn detour_register_result(obj: usize, call: u64) {
     if ours(call) {
-        crate::sys::lock(&RESULT_OBJS).insert(call, obj);
+        if obj != 0 {
+            crate::sys::lock(&RESULT_OBJS).insert(call, obj);
+        }
         return;
     }
-    unsafe { crate::steam::own::wrap(obj) };
+    if obj != 0 {
+        unsafe { crate::steam::own::wrap(obj) };
+    }
     if let Some(hook) = REGISTER_RESULT.get() {
         unsafe { hook.call(obj, call) };
     }
@@ -687,9 +695,7 @@ fn deliver_registered(server: bool) {
         }
         // As steam_api has it: a client callback reaches the client's listeners, a
         // server one the game server's.
-        let objs: Vec<usize> = REGISTERED
-            .lock()
-            .unwrap()
+        let objs: Vec<usize> = crate::sys::lock(&REGISTERED)
             .get(&p.id)
             .map(|v| v.iter().filter(|(_, gs)| *gs == server).map(|(o, _)| *o).collect())
             .unwrap_or_default();

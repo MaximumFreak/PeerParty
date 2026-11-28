@@ -296,6 +296,9 @@ impl PaneProjection {
             return None;
         }
         let uv = self.uv();
+        if !uv.iter().all(|v| v.is_finite()) {
+            return None;
+        }
         let rx = ((f64::from(sx) - f64::from(self.dest_x)) / f64::from(self.dest_w)).clamp(0.0, 1.0);
         let ry = ((f64::from(sy) - f64::from(self.dest_y)) / f64::from(self.dest_h)).clamp(0.0, 1.0);
         let u = f64::from(uv[0]) + rx * f64::from(uv[2] - uv[0]);
@@ -312,9 +315,12 @@ impl PaneProjection {
             return None;
         }
         let uv = self.uv();
+        if !uv.iter().all(|v| v.is_finite()) {
+            return None;
+        }
         let uw = f64::from(uv[2] - uv[0]);
         let vh = f64::from(uv[3] - uv[1]);
-        if uw <= 1e-6 || vh <= 1e-6 {
+        if !(uw > 1e-6 && vh > 1e-6) {
             return None;
         }
         let u = (f64::from(gx) + 0.5) / f64::from(cw);
@@ -331,13 +337,21 @@ impl PaneProjection {
     /// Maps a normalized game client clip rect `[left, top, right, bottom]` in `0.0..=1.0`
     /// to a physical screen rect `[left, top, right, bottom]` clamped inside `dest`.
     pub fn project_clip_rect(&self, norm: [f32; 4]) -> Option<[i32; 4]> {
-        if self.dest_w == 0 || self.dest_h == 0 {
+        if self.dest_w == 0 || self.dest_h == 0 || !norm.iter().all(|v| v.is_finite()) {
             return None;
         }
         let uv = self.uv();
+        if !uv.iter().all(|v| v.is_finite()) {
+            return None;
+        }
         let uw = f64::from(uv[2] - uv[0]);
         let vh = f64::from(uv[3] - uv[1]);
-        if uw <= 1e-6 || vh <= 1e-6 {
+        if !(uw > 1e-6 && vh > 1e-6) {
+            return None;
+        }
+        let max_r = (i64::from(self.dest_x) + i64::from(self.dest_w)).min(i64::from(i32::MAX)) as i32;
+        let max_b = (i64::from(self.dest_y) + i64::from(self.dest_h)).min(i64::from(i32::MAX)) as i32;
+        if max_r <= self.dest_x || max_b <= self.dest_y {
             return None;
         }
         let map_x = |u: f32| {
@@ -352,9 +366,7 @@ impl PaneProjection {
         let t = map_y(norm[1].min(norm[3]));
         let r = map_x(norm[0].max(norm[2])).max(l.saturating_add(1));
         let b = map_y(norm[1].max(norm[3])).max(t.saturating_add(1));
-        let max_r = self.dest_x.saturating_add(self.dest_w as i32);
-        let max_b = self.dest_y.saturating_add(self.dest_h as i32);
-        Some([l.clamp(self.dest_x, max_r.saturating_sub(1)), t.clamp(self.dest_y, max_b.saturating_sub(1)), r.clamp(self.dest_x.saturating_add(1), max_r), b.clamp(self.dest_y.saturating_add(1), max_b)])
+        Some([l.clamp(self.dest_x, max_r - 1), t.clamp(self.dest_y, max_b - 1), r.clamp(self.dest_x + 1, max_r), b.clamp(self.dest_y + 1, max_b)])
     }
 }
 
@@ -1158,5 +1170,17 @@ mod tests {
         assert_eq!(got.handle, 0x0001_0003);
         assert!(got.has_shape() && got.clipped() && got.coalescing() && !got.hidden_shape());
         assert_eq!(got.clip_norm(), Some([0.0, 0.25, 1.0, 0.75]));
+    }
+
+    #[test]
+    fn pane_projection_handles_extreme_coords_and_nan_uvs() {
+        let huge = PaneProjection { dest_x: 0, dest_y: 0, dest_w: u32::MAX, dest_h: u32::MAX, ..Default::default() };
+        assert!(huge.project_clip_rect([0.0, 0.0, 1.0, 1.0]).is_some());
+        let edge = PaneProjection { dest_x: i32::MAX, dest_y: 0, dest_w: 1, dest_h: 10, ..Default::default() };
+        assert_eq!(edge.project_clip_rect([0.0, 0.0, 1.0, 1.0]), None);
+        let nan_uv = PaneProjection { dest_w: 960, dest_h: 1080, uv_bits: PaneProjection::uv_to_bits([f32::NAN, 0.0, 1.0, 1.0]), ..Default::default() };
+        assert_eq!(nan_uv.project_to_client(10, 10, 1920, 1080), None);
+        assert_eq!(nan_uv.unproject_from_client(10, 10, 1920, 1080), None);
+        assert_eq!(nan_uv.project_clip_rect([0.0, 0.0, 1.0, 1.0]), None);
     }
 }

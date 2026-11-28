@@ -674,10 +674,13 @@ impl State {
         let (old, keep): (Vec<_>, Vec<_>) =
             std::mem::take(&mut self.closed_unread).into_iter().partition(|(_, at)| now.duration_since(*at) >= CLOSED_KEEP);
         self.closed_unread = keep;
-        for (key, _) in old {
-            if !self.chans.contains_key(&key) {
-                self.inbox.retain(|p| !(p.peer == key.0 && p.socket == key.1));
-            }
+        let drop_keys: HashSet<(PeerId, String)> = old
+            .into_iter()
+            .map(|(k, _)| k)
+            .filter(|k| !self.chans.contains_key(k))
+            .collect();
+        if !drop_keys.is_empty() {
+            self.inbox.retain(|p| !drop_keys.contains(&(p.peer, p.socket.clone())));
         }
     }
 
@@ -699,7 +702,19 @@ impl State {
         if local {
             self.inbox.retain(|p| !(p.peer == key.0 && p.socket == key.1));
         } else {
-            self.closed_unread.push((key.clone(), Instant::now()));
+            let has_unread = self
+                .inbox
+                .queues
+                .iter()
+                .any(|((_, socket), q)| socket == &key.1 && q.iter().any(|(_, p)| p.peer == key.0));
+            if has_unread {
+                let now = Instant::now();
+                if let Some((_, at)) = self.closed_unread.iter_mut().find(|(k, _)| *k == key) {
+                    *at = now;
+                } else {
+                    self.closed_unread.push((key.clone(), now));
+                }
+            }
         }
         self.events.push_back(Event::ChanClosed {
             peer: key.0,

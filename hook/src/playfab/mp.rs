@@ -1532,9 +1532,7 @@ fn watch_ticket(h: usize, id: String) {
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(Duration::from_millis(750));
-            let active = STATE
-                .lock()
-                .unwrap()
+            let active = crate::sys::lock(&STATE)
                 .tickets
                 .get(&h)
                 .is_some_and(|t| !t.done && t.outcome.is_none());
@@ -2703,6 +2701,9 @@ pub(crate) fn rest_join_arranged(arrangement: &str, c: RestCreate) -> Result<Str
 /// `DeleteLobby`: the owner ends the lobby for everyone.
 pub(crate) fn rest_delete(id: &str) -> Result<(), &'static str> {
     let lan = net::lan().ok_or("ServiceUnavailable")?;
+    if !lan.lobby(id).is_some_and(|l| l.namespace == NS) {
+        return Err("LobbyNotFound");
+    }
     if !lan.is_owner(id) {
         return Err("LobbyPlayerNotOwner");
     }
@@ -2718,7 +2719,7 @@ pub(crate) fn rest_delete(id: &str) -> Result<(), &'static str> {
 /// `RemoveMember`: the owner removes a member (a member removing itself leaves).
 pub(crate) fn rest_remove(id: &str, entity: &str) -> Result<(), &'static str> {
     let lan = net::lan().ok_or("ServiceUnavailable")?;
-    let l = lan.lobby(id).ok_or("LobbyNotFound")?;
+    let l = lan.lobby(id).filter(|l| l.namespace == NS).ok_or("LobbyNotFound")?;
     let target = l
         .members
         .iter()
@@ -2750,7 +2751,9 @@ pub(crate) fn rest_invite(id: &str, invitee: &str) -> Result<(), &'static str> {
 /// The REST API's `LeaveLobby`: this copy leaves the LAN lobby, and the library hears it
 /// left (member removed, then disconnected), as PlayFab's own notifications would say.
 pub(crate) fn rest_leave(id: &str) {
-    if let Some(lan) = net::lan() {
+    if let Some(lan) = net::lan()
+        && lan.lobby(id).is_some_and(|l| l.namespace == NS)
+    {
         let _ = lan.leave(id);
     }
     let mut s = crate::sys::lock(&STATE);

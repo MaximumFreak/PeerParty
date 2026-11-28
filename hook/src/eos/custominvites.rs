@@ -253,10 +253,12 @@ unsafe extern "system" fn send_custom_invite(_h: usize, o: *const SendCustomInvi
         (0, Vec::new())
     } else {
         let o = unsafe { &*o };
-        let targets = if o.TargetUserIds.is_null() {
+        let count = o.TargetUserIdsCount as usize;
+        let max_targets = (isize::MAX as usize) / size_of::<usize>();
+        let targets = if o.TargetUserIds.is_null() || count == 0 || count > max_targets {
             Vec::new()
         } else {
-            unsafe { std::slice::from_raw_parts(o.TargetUserIds, o.TargetUserIdsCount as usize) }.to_vec()
+            unsafe { std::slice::from_raw_parts(o.TargetUserIds, count) }.to_vec()
         };
         (o.LocalUserId, targets)
     };
@@ -281,7 +283,7 @@ unsafe extern "system" fn send_custom_invite(_h: usize, o: *const SendCustomInvi
             ResultCode: r,
             ClientData: cd,
             LocalUserId: local,
-            TargetUserIds: targets.as_ptr(),
+            TargetUserIds: if targets.is_empty() { std::ptr::null() } else { targets.as_ptr() },
             TargetUserIdsCount: targets.len() as u32,
         };
         unsafe { call(cb, &info) };
@@ -428,12 +430,12 @@ fn receive_invite(from: PeerId, connect: &str, payload: &str) {
 /// the requester hears it was accepted and a game listening for the overlay's acceptance
 /// gets it; otherwise the game's own Accept / RejectRequestToJoin answers.
 fn receive_request(from: PeerId, connect: &str) {
-    let decision = crate::invite::decision(from, connect, None);
     let Some(me) = me() else { return };
     if crate::sys::lock(&S).rtj_disabled {
         trace("RequestToJoinReceived", || format!("from {from}: ignored, the game disabled requests to join"));
         return;
     }
+    let decision = crate::invite::decision(from, connect, None);
     crate::sys::lock(&S).requests.insert(from);
     trace("RequestToJoinReceived", || format!("from {from}"));
     for (f, cd) in listeners(Kind::RequestToJoinReceived, None).into_iter().filter(|_| decision.received()) {

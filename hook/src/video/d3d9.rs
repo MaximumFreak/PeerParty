@@ -250,7 +250,23 @@ fn drop_texture() {
     }
 }
 
-fn texture(device: usize, w: u32, h: u32) -> Option<usize> {
+struct HeldCom(usize);
+impl Drop for HeldCom {
+    fn drop(&mut self) {
+        release(self.0);
+    }
+}
+
+fn valid_locked_pitch(bits: *const u8, pitch: i32, width: u32) -> Option<usize> {
+    if bits.is_null() || pitch <= 0 {
+        return None;
+    }
+    let row_bytes = (width as usize).checked_mul(4)?;
+    let pitch = pitch as usize;
+    (pitch >= row_bytes).then_some(pitch)
+}
+
+fn texture(device: usize, w: u32, h: u32) -> Option<HeldCom> {
     let mut g = crate::sys::lock(&TEX);
     if g.as_ref().is_some_and(|t| t.device != device || t.size != (w, h)) {
         if let Some(t) = g.take() {
@@ -261,7 +277,7 @@ fn texture(device: usize, w: u32, h: u32) -> Option<usize> {
     if g.is_none() {
         let mut tex = 0usize;
         // CreateTexture: 1 level, DYNAMIC, A8R8G8B8, DEFAULT pool.
-        if vcall!(device, 23, fn(u32, u32, u32, u32, u32, u32, *mut usize, usize) -> i32, w, h, 1, 0x200, 21, 0, &mut tex, 0) < 0 {
+        if vcall!(device, 23, fn(u32, u32, u32, u32, u32, u32, *mut usize, usize) -> i32, w, h, 1, 0x200, 21, 0, &mut tex, 0) < 0 || tex == 0 {
             return None;
         }
         vcall!(device, 1, fn() -> u32);
@@ -278,12 +294,22 @@ fn texture(device: usize, w: u32, h: u32) -> Option<usize> {
         let mut lr = LockedRect { pitch: 0, bits: std::ptr::null_mut() };
         // IDirect3DTexture9::LockRect / UnlockRect are slots 19 / 20; D3DLOCK_DISCARD.
         if vcall!(t.tex, 19, fn(u32, *mut LockedRect, usize, u32) -> i32, 0, &mut lr, 0, 0x2000) >= 0 {
-            unsafe { f.write_rows(&px, lr.bits, lr.pitch as usize) };
+            let copied = if let Some(pitch) = valid_locked_pitch(lr.bits, lr.pitch, f.w) {
+                unsafe { f.write_rows(&px, lr.bits, pitch) };
+                true
+            } else {
+                false
+            };
             vcall!(t.tex, 20, fn(u32) -> i32, 0);
-            t.seq = Some(f.seq);
+            if copied {
+                t.seq = Some(f.seq);
+            }
         }
     }
-    t.seq.map(|_| t.tex)
+    t.seq.map(|_| {
+        vcall!(t.tex, 1, fn() -> u32);
+        HeldCom(t.tex)
+    })
 }
 
 fn device_hwnd(device: usize, wnd: usize) -> usize {
@@ -325,13 +351,13 @@ fn draw(device: usize, wnd: usize) {
     let Some(tex) = texture(device, f.w, f.h) else { return };
     let mut sb = 0usize;
     // CreateStateBlock(D3DSBT_ALL) captures everything below.
-    if vcall!(device, 59, fn(u32, *mut usize) -> i32, 1, &mut sb) < 0 {
+    if vcall!(device, 59, fn(u32, *mut usize) -> i32, 1, &mut sb) < 0 || sb == 0 {
         return;
     }
     let mut old_rt = 0usize;
     vcall!(device, 38, fn(u32, *mut usize) -> i32, 0, &mut old_rt);
     let mut back = 0usize;
-    if vcall!(device, 18, fn(u32, u32, u32, *mut usize) -> i32, 0, 0, 0, &mut back) >= 0 {
+    if vcall!(device, 18, fn(u32, u32, u32, *mut usize) -> i32, 0, 0, 0, &mut back) >= 0 && back != 0 {
         // IDirect3DSurface9::GetDesc (slot 12): width and height are its 7th and 8th fields.
         let mut desc = [0u32; 8];
         vcall!(back, 12, fn(*mut u32) -> i32, desc.as_mut_ptr());
@@ -358,7 +384,7 @@ fn draw(device: usize, wnd: usize) {
             vcall!(device, 107, fn(usize) -> i32, 0);
             vcall!(device, 92, fn(usize) -> i32, 0);
             vcall!(device, 89, fn(u32) -> i32, 0x004 | 0x100); // XYZRHW | TEX1
-            vcall!(device, 65, fn(u32, usize) -> i32, 0, tex);
+            vcall!(device, 65, fn(u32, usize) -> i32, 0, tex.0);
             for (stage, kind, value) in [(0u32, 1u32, 2u32), (0, 2, 2), (0, 4, 2), (0, 5, 2), (1, 1, 1), (1, 4, 1)] {
                 vcall!(device, 67, fn(u32, u32, u32) -> i32, stage, kind, value);
             }
@@ -387,8 +413,21 @@ thread_local! {
     static IN_PRESENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+struct PresentGuard(bool);
+impl PresentGuard {
+    fn enter() -> (Self, bool) {
+        let prev = IN_PRESENT.with(|p| p.replace(true));
+        (Self(prev), !prev)
+    }
+}
+impl Drop for PresentGuard {
+    fn drop(&mut self) {
+        IN_PRESENT.with(|p| p.set(self.0));
+    }
+}
+
 fn presenting(dev: usize, wnd: usize, real: impl FnOnce() -> i32) -> i32 {
-    let outer = !IN_PRESENT.with(|p| p.replace(true));
+    let (_guard, outer) = PresentGuard::enter();
     if outer {
         // The size it presents at, to the session (only sent when it changes), as the
         // other APIs do: the pane is fitted to it.
@@ -408,8 +447,8 @@ fn presenting(dev: usize, wnd: usize, real: impl FnOnce() -> i32) -> i32 {
         }
     }
     let hr = real();
+    drop(_guard);
     if outer {
-        IN_PRESENT.with(|p| p.set(false));
         if !lower {
             super::capture::pace();
         }

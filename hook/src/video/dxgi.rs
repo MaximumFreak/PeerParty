@@ -445,7 +445,7 @@ fn kind_of(swap: usize) -> (Kind, Held) {
 }
 
 /// `swap`'s state (made, or moved to the back as the most recently used).
-fn state_for(st: &mut Vec<State>, swap: usize, window: usize) -> &mut State {
+fn state_for<'a>(st: &'a mut Vec<State>, swap: usize, window: usize, evicted: &mut Vec<State>) -> &'a mut State {
     let (kind, held) = kind_of(swap);
     if let Some(i) = st.iter().position(|s| s.swap == swap) {
         let mut s = st.remove(i);
@@ -456,10 +456,11 @@ fn state_for(st: &mut Vec<State>, swap: usize, window: usize) -> &mut State {
             st.push(s);
             return st.last_mut().unwrap();
         }
+        evicted.push(s);
         log!("video: a swap chain made where a released one was (another device): its drawing and copying start over");
     }
     if st.len() >= MAX_STATES {
-        st.remove(0);
+        evicted.push(st.remove(0));
     }
     st.push(State { swap, window, kind, drawer: None, capture11: D3d11Capture::default(), capture12: D3d12Frames::default(), _device: held });
     if st.len() == 2 {
@@ -505,7 +506,9 @@ fn on_present(swap: usize) {
     }
 
     let mut desc: SwapChainDesc = unsafe { std::mem::zeroed() };
-    vcall!(swap, 12, fn(*mut SwapChainDesc) -> i32, &mut desc);
+    if vcall!(swap, 12, fn(*mut SwapChainDesc) -> i32, &mut desc) < 0 {
+        return;
+    }
     if desc.width > 0 && desc.height > 0 {
         super::fullscreen::note_backbuffer_size(swap, desc.width, desc.height);
     }
@@ -514,9 +517,12 @@ fn on_present(swap: usize) {
     // what this side made for the swap chain goes (or the session would get two sets).
     let lower = super::lower_layer_presents(|| desc.window);
     if lower {
-        let mut st = crate::sys::lock(&STATES);
-        if let Some(i) = st.iter().position(|s| s.swap == swap) {
-            st.remove(i);
+        let removed = {
+            let mut st = crate::sys::lock(&STATES);
+            st.iter().position(|s| s.swap == swap).map(|i| st.remove(i))
+        };
+        if let Some(removed) = removed {
+            drop(removed);
             log!("video: this swap chain's frames go through Vulkan underneath (a translation layer): drawn into and copied there; this side's drawing and copying let go");
         }
     }
@@ -535,15 +541,16 @@ fn on_present(swap: usize) {
         return;
     }
 
+    let mut evicted = Vec::new();
     let mut st = crate::sys::lock(&STATES);
-    let s = state_for(&mut st, swap, desc.window);
+    let s = state_for(&mut st, swap, desc.window, &mut evicted);
     let space = color_space(swap, desc.format);
     let hdr10 = space == peerparty_protocol::frame_ring::COLOR_SPACE_HDR10;
     match s.kind {
         Kind::D3d11(dev) => {
             super::report_viewport(desc.width, desc.height, desc.window, "d3d11");
             let mut tex = 0usize;
-            if vcall!(swap, 9, fn(u32, *const Guid, *mut usize) -> i32, 0, &IID_ID3D11TEXTURE2D, &mut tex) < 0 {
+            if vcall!(swap, 9, fn(u32, *const Guid, *mut usize) -> i32, 0, &IID_ID3D11TEXTURE2D, &mut tex) < 0 || tex == 0 {
                 return;
             }
             if let Some(f) = f
@@ -624,8 +631,21 @@ thread_local! {
     static IN_PRESENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+struct PresentGuard(bool);
+impl PresentGuard {
+    fn enter() -> (Self, bool) {
+        let prev = IN_PRESENT.with(|p| p.replace(true));
+        (Self(prev), !prev)
+    }
+}
+impl Drop for PresentGuard {
+    fn drop(&mut self) {
+        IN_PRESENT.with(|p| p.set(self.0));
+    }
+}
+
 fn presenting(swap: usize, flags: u32, real: impl FnOnce(bool) -> i32) -> i32 {
-    let outer = !IN_PRESENT.with(|p| p.replace(true));
+    let (_guard, outer) = PresentGuard::enter();
     let mut sync_active = false;
     let mut pace_active = false;
     if outer && flags & 1 == 0 {
@@ -638,11 +658,9 @@ fn presenting(swap: usize, flags: u32, real: impl FnOnce(bool) -> i32) -> i32 {
         let _ = std::panic::catch_unwind(|| on_present(swap));
     }
     let hr = real(sync_active);
-    if outer {
-        IN_PRESENT.with(|p| p.set(false));
-        if pace_active {
-            capture::pace();
-        }
+    drop(_guard);
+    if outer && pace_active {
+        capture::pace();
     }
     not_occluded(hr)
 }

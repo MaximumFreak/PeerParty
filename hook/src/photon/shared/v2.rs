@@ -279,9 +279,11 @@ impl Server {
                 rates[0], rates[1], rates[2], rates[3], self.players
             ));
         }
-        let s = self.v2.as_mut().unwrap();
-        let id = s.next_id;
-        s.next_id += 1;
+        let mut id = self.v2.as_ref().unwrap().next_id;
+        while id <= MAX_RESERVED_ID || self.objects.contains_key(&id) {
+            id = id.wrapping_add(1);
+        }
+        self.v2.as_mut().unwrap().next_id = id.wrapping_add(1);
         let c = self.conns.get_mut(&actor).unwrap();
         c.player_data = id;
         let raw = c.raw_player();
@@ -414,7 +416,7 @@ impl Server {
         let tick = self.tick + 1;
         let mut id: i64 = 0;
         for _ in 0..head.updates {
-            id += unzigzag(r.varlen(6)?);
+            id = id.checked_add(unzigzag(r.varlen(6)?))?;
             let oid = u32::try_from(id).ok()?;
             *last = oid;
             let header = if r.bool()? {
@@ -483,7 +485,7 @@ impl Server {
             }
             if !self.objects.contains_key(&oid) {
                 let Some(h) = header else { continue };
-                if !self.room_for(count) {
+                if oid <= MAX_RESERVED_ID || !self.room_for(count) {
                     continue;
                 }
                 let mut ws = vec![0; count];
@@ -552,7 +554,12 @@ impl Server {
         match k {
             kind::REQUEST_STATE_AUTHORITY => {
                 let (Some(id), Some(acquire)) = (m.i32_at(4), m.i32_at(8)) else { return };
-                let Some(o) = self.objects.get_mut(&(id as u32)) else { return };
+                let id = id as u32;
+                let ours = id <= MAX_RESERVED_ID || self.conns.values().any(|c| c.player_data == id);
+                if ours {
+                    return;
+                }
+                let Some(o) = self.objects.get_mut(&id) else { return };
                 let now = o.authority();
                 let mine = now == raw || (now == MASTER_CLIENT && raw == master_raw);
                 let next = if acquire != 0 {

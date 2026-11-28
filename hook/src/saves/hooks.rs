@@ -151,10 +151,11 @@ pub fn open_intent(access: u32, disposition: u32, flags: u32) -> Intent {
     const WRITES: u32 = 0x2 | 0x4 | 0x10 | 0x100 | 0x1_0000 | 0x4_0000 | 0x8_0000; // data, append, EA, attributes, delete, DAC, owner
     const DELETE_ON_CLOSE: u32 = 0x0400_0000;
     match disposition {
-        1 | 2 | 5 => Intent::Create,
+        // CREATE_ALWAYS (2) unconditionally replaces the file; CREATE_NEW (1) and
+        // TRUNCATE_EXISTING (5) depend on whether the file already exists in GameDir.
+        2 => Intent::Create,
+        1 | 4 | 5 => Intent::Write,
         _ if access & (GENERIC_WRITE | GENERIC_ALL | MAXIMUM_ALLOWED | WRITES) != 0 || flags & DELETE_ON_CLOSE != 0 => Intent::Write,
-        // OPEN_ALWAYS makes the file if it isn't there.
-        4 => Intent::Write,
         _ => Intent::Read,
     }
 }
@@ -730,13 +731,18 @@ fn rename_target(info: *const u8, size: u32) -> Option<(usize, usize, String)> {
     if info.is_null() || (size as usize) < name_at || !crate::sys::win::readable(info as usize, name_at) {
         return None;
     }
-    let root = unsafe { *(info.add(root_at) as *const usize) };
-    let len = unsafe { *(info.add(len_at) as *const u32) } as usize;
-    if root != 0 || len == 0 || len % 2 != 0 || name_at + len > size as usize || len > 0x10000 {
+    let root = unsafe { std::ptr::read_unaligned(info.add(root_at) as *const usize) };
+    let len = unsafe { std::ptr::read_unaligned(info.add(len_at) as *const u32) } as usize;
+    let end = name_at.checked_add(len)?;
+    if root != 0 || len == 0 || len % 2 != 0 || len > 0x10000 || end > size as usize {
         return None;
     }
-    let w = unsafe { std::slice::from_raw_parts(info.add(name_at) as *const u16, len / 2) };
-    let name = String::from_utf16_lossy(w);
+    if !crate::sys::win::readable(info as usize, end) {
+        return None;
+    }
+    let raw = unsafe { std::slice::from_raw_parts(info.add(name_at), len) };
+    let w: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let name = String::from_utf16_lossy(&w);
     // `\??\C:\...` is the NT spelling of a full path.
     let plain = name.strip_prefix(r"\??\").unwrap_or(&name).to_string();
     let full = plain.get(1..3) == Some(":\\");
@@ -851,8 +857,9 @@ mod tests {
         assert_eq!(open_intent(0x4, 3, 0), Intent::Write, "append");
         assert_eq!(open_intent(0x1_0000, 3, 0), Intent::Write, "delete access");
         assert_eq!(open_intent(READ, 3, 0x0400_0000), Intent::Write, "delete on close");
-        for d in [1, 2, 5] {
-            assert_eq!(open_intent(WRITE, d, 0), Intent::Create);
+        assert_eq!(open_intent(WRITE, 2, 0), Intent::Create, "CREATE_ALWAYS");
+        for d in [1, 4, 5] {
+            assert_eq!(open_intent(WRITE, d, 0), Intent::Write, "disposition {d} depends on existing file");
         }
         assert_eq!(open_intent(0x80, 3, 0), Intent::Read, "attributes only");
     }

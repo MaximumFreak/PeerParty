@@ -206,16 +206,20 @@ fn move_dir(from: &Path, to: &Path) -> io::Result<()> {
         return Err(back(e));
     }
     let old = sibling(to, ".old");
+    let mut moved_old = false;
     if to.exists() {
         let _ = std::fs::remove_dir_all(&old);
         if let Err(e) = std::fs::rename(to, &old) {
             let _ = std::fs::remove_dir_all(&part);
             return Err(back(e));
         }
+        moved_old = true;
         eprintln!("peerparty: portable: {} was there already; kept as {}", to.display(), old.display());
     }
     if let Err(e) = std::fs::rename(&part, to) {
-        let _ = std::fs::rename(&old, to);
+        if moved_old {
+            let _ = std::fs::rename(&old, to);
+        }
         let _ = std::fs::remove_dir_all(&part);
         return Err(back(e));
     }

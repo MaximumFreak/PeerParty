@@ -283,12 +283,18 @@ impl RingHeader {
     }
 
     pub fn take(&self, generation: u32) -> Option<Published> {
+        let prev = self.reading.load(Ordering::SeqCst);
+        let mut touched = false;
         loop {
             let raw = self.published.load(Ordering::SeqCst);
             let Some((g, seq, slot)) = unpack(raw).filter(|p| p.0 == generation) else {
+                if touched {
+                    self.reading.store(prev, Ordering::SeqCst);
+                }
                 return None;
             };
             self.reading.store(u64::from(g) << 32 | slot as u64, Ordering::SeqCst);
+            touched = true;
             if self.published.load(Ordering::SeqCst) == raw {
                 return Some(Published { generation: g, seq, slot, ready: self.ready[slot].load(Ordering::SeqCst) });
             }

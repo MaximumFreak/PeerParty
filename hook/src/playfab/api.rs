@@ -79,6 +79,7 @@ struct Ticket {
     give_up: f64,
     canceled: Option<&'static str>,
     matched: Option<(String, Instant)>,
+    cleaned: bool,
 }
 
 #[derive(Default)]
@@ -457,9 +458,7 @@ pub fn handle(req: &Request) -> (u16, String) {
         }
         "/Match/ListMatchmakingTicketsForPlayer" => {
             let queue = body.get("QueueName").as_str().unwrap_or_default();
-            let ids: Vec<Json> = STATE
-                .lock()
-                .unwrap()
+            let ids: Vec<Json> = crate::sys::lock(&STATE)
                 .tickets
                 .iter()
                 .filter(|(_, t)| t.queue == queue && t.canceled.is_none() && t.matched.is_none())
@@ -647,6 +646,7 @@ pub(crate) fn open_ticket(queue: &str, entity: &str, data: &str, give_up: f64) -
             give_up,
             canceled: None,
             matched: None,
+            cleaned: false,
         },
     );
     Ok(id)
@@ -687,11 +687,22 @@ fn cancel(which: impl Fn(&str, &Ticket) -> bool, reason: &'static str) {
 
 /// Matched tickets leave the LAN once the other side has had time to adopt the match.
 fn tidy(lan: &peerparty_core::Lan) {
-    let s = crate::sys::lock(&STATE);
-    for (id, t) in &s.tickets {
-        if t.matched.as_ref().is_some_and(|(_, at)| at.elapsed() > MATCH_LINGER) {
-            let _ = lan.destroy(id);
-        }
+    let expired: Vec<String> = {
+        let mut s = crate::sys::lock(&STATE);
+        s.tickets
+            .iter_mut()
+            .filter_map(|(id, t)| {
+                if !t.cleaned && t.matched.as_ref().is_some_and(|(_, at)| at.elapsed() > MATCH_LINGER) {
+                    t.cleaned = true;
+                    Some(id.clone())
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
+    for id in expired {
+        let _ = lan.destroy(&id);
     }
 }
 
@@ -1077,20 +1088,28 @@ fn advance(lan: &peerparty_core::Lan, id: &str) -> bool {
             matched: String::new(),
         };
         if let Some((match_id, members)) = find_match(&me, &all) {
-            log!("playfab ticket {id} matched: {match_id}");
-            if let Some(mut l) = lan.lobby(&id) {
-                if let Some(a) = l.attrs.iter_mut().find(|a| a.key == "match") {
-                    a.value = Value::Str(match_id.clone());
+            let committed = {
+                let mut s = crate::sys::lock(&STATE);
+                match s.tickets.get_mut(&id) {
+                    Some(t) if t.canceled.is_none() && t.matched.is_none() => {
+                        t.matched = Some((match_id.clone(), Instant::now()));
+                        s.matches.insert(
+                            match_id.clone(),
+                            members.into_iter().map(|v| (v.entity, v.data)).collect(),
+                        );
+                        true
+                    }
+                    _ => false,
                 }
-                let _ = lan.update(&id, Some(&l), &[], &[]);
-            }
-            let mut s = crate::sys::lock(&STATE);
-            s.matches.insert(
-                match_id.clone(),
-                members.into_iter().map(|v| (v.entity, v.data)).collect(),
-            );
-            if let Some(t) = s.tickets.get_mut(&id) {
-                t.matched = Some((match_id, Instant::now()));
+            };
+            if committed {
+                log!("playfab ticket {id} matched: {match_id}");
+                if let Some(mut l) = lan.lobby(&id) {
+                    if let Some(a) = l.attrs.iter_mut().find(|a| a.key == "match") {
+                        a.value = Value::Str(match_id.clone());
+                    }
+                    let _ = lan.update(&id, Some(&l), &[], &[]);
+                }
             }
         }
     }

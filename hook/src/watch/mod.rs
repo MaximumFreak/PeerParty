@@ -164,8 +164,17 @@ fn poll_modules() {
         .name("peerparty-modules".into())
         .spawn(|| loop {
             std::thread::sleep(EVERY);
-            let seen = crate::sys::lock(&SEEN).clone();
-            for m in loaded_modules() {
+            let mods = loaded_modules();
+            let live: HashSet<usize> = mods.iter().map(|m| m.base as usize).collect();
+            let seen = {
+                let mut s = crate::sys::lock(&SEEN);
+                s.retain(|b| live.contains(b));
+                s.clone()
+            };
+            for m in mods {
+                if sdk::is_anticheat(&m.name) || sdk::is_anticheat(&m.full) {
+                    refuse(&m);
+                }
                 if !seen.contains(&(m.base as usize)) {
                     watch_module(m);
                 }
@@ -244,11 +253,13 @@ fn consider(m: Mod) {
             log!("module {} starts through peerparty: hooked as soon as its start-up returns", m.full);
         }
         crate::sys::lock(&SEEN).remove(&(m.base as usize));
-        PACKED
-            .lock()
-            .unwrap()
-            .push((m.base as usize, m.full.clone(), m.name.clone(), false));
-        if !ANY_PACKED.swap(true, Ordering::Relaxed) {
+        {
+            let mut packed = crate::sys::lock(&PACKED);
+            if !packed.iter().any(|(b, _, _, _)| *b == m.base as usize) {
+                packed.push((m.base as usize, m.full.clone(), m.name.clone(), false));
+            }
+        }
+        if !ANY_PACKED.swap(true, Ordering::AcqRel) {
             start_packed_poller();
         }
         return;
@@ -492,6 +503,10 @@ fn still_packed(exports: &[pe::Export]) -> bool {
     let sample: Vec<&pe::Export> = exports.iter().step_by((exports.len() / 8).max(1)).take(8).collect();
     !sample.is_empty()
         && sample.iter().all(|e| {
+            let addr = e.addr as usize;
+            if !crate::sys::read::readable(addr, 8) {
+                return true;
+            }
             let bytes = unsafe { std::slice::from_raw_parts(e.addr as *const u8, 8) };
             bytes.iter().all(|b| *b == 0)
         })
@@ -499,12 +514,44 @@ fn still_packed(exports: &[pe::Export]) -> bool {
 
 /// Whether every sampled export has code now.
 fn unpacked(base: usize) -> bool {
+    use windows_sys::Win32::Foundation::FreeLibrary;
+    use windows_sys::Win32::System::LibraryLoader::{
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GetModuleHandleExW,
+    };
+    struct Pinned(windows_sys::Win32::Foundation::HMODULE);
+    impl Drop for Pinned {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { FreeLibrary(self.0) };
+            }
+        }
+    }
+    let _pinned = if in_loader() {
+        if !crate::sys::read::readable(base, 64) {
+            return false;
+        }
+        None
+    } else {
+        let mut h = ptr::null_mut();
+        if unsafe { GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, base as *const u16, &mut h) } == 0 {
+            return false;
+        }
+        let guard = Pinned(h);
+        if h as usize != base {
+            return false;
+        }
+        Some(guard)
+    };
     let Ok(t) = (unsafe { pe::exports(base as *const u8) }) else {
         return false;
     };
     let sample: Vec<&pe::Export> = t.code.iter().step_by((t.code.len() / 8).max(1)).take(8).collect();
     !sample.is_empty()
         && sample.iter().all(|e| {
+            let addr = e.addr as usize;
+            if !crate::sys::read::readable(addr, 8) {
+                return false;
+            }
             let bytes = unsafe { std::slice::from_raw_parts(e.addr as *const u8, 8) };
             bytes.iter().any(|b| *b != 0)
         })
@@ -519,18 +566,17 @@ type DllMain = unsafe extern "system" fn(usize, u32, usize) -> i32;
 /// (where it unpacks) runs with GetProcAddress unhooked, and the module is hooked as soon as it returns, before
 /// `LoadLibrary` returns to the game. The module's own code isn't touched.
 fn wrap_entry(base: usize) -> bool {
-    let original = under_loader_lock(|| {
-        let entry = unsafe { &mut *ldr_entry(base)? };
+    under_loader_lock(|| {
+        let Some(ptr) = ldr_entry(base) else { return false };
+        let entry = unsafe { &mut *ptr };
         let original = entry.entry_point as usize;
         if original == 0 || original == packed_entry as *const () as usize {
-            return None;
+            return false;
         }
+        crate::sys::lock(&WRAPPED).insert(base, original);
         entry.entry_point = packed_entry as *mut core::ffi::c_void;
-        Some(original)
-    });
-    let Some(original) = original else { return false };
-    crate::sys::lock(&WRAPPED).insert(base, original);
-    true
+        true
+    })
 }
 
 unsafe extern "system" fn packed_entry(module: usize, reason: u32, reserved: usize) -> i32 {
@@ -562,14 +608,18 @@ pub fn looked_up(module: usize) {
 /// Hooks waiting packed modules that are ready: `module` if given (it's loaded),
 /// else (the poller) those whose code was already there on the previous poll.
 fn recheck(module: Option<usize>) {
+    // Checked with PACKED let go: `unpacked` pins the module, and its last FreeLibrary can
+    // unload it on this thread, whose unload notice (`on_dll`) takes PACKED.
+    let bases: Vec<usize> = crate::sys::lock(&PACKED).iter().map(|(b, _, _, _)| *b).filter(|b| module.is_none_or(|m| m == *b)).collect();
+    let now: HashMap<usize, bool> = bases.into_iter().map(|b| (b, unpacked(b))).collect();
     let ready: Vec<(usize, String, String)> = {
         let mut list = crate::sys::lock(&PACKED);
         let mut ready = Vec::new();
         list.retain_mut(|(base, full, name, seen)| {
+            let Some(&now) = now.get(base) else { return true };
             let done = match module {
-                Some(m) => m == *base && unpacked(*base),
+                Some(_) => now,
                 None => {
-                    let now = unpacked(*base);
                     let stable = now && *seen;
                     *seen = now;
                     stable
@@ -594,17 +644,27 @@ fn recheck(module: Option<usize>) {
 
 /// A fallback for a packed module nothing else rechecks: polls for a minute.
 fn start_packed_poller() {
-    let _ = std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name("peerparty-unpack".into())
         .spawn(|| {
             for _ in 0..1200 {
                 std::thread::sleep(std::time::Duration::from_millis(50));
-                if crate::sys::lock(&PACKED).is_empty() {
-                    return;
+                {
+                    let packed = crate::sys::lock(&PACKED);
+                    if packed.is_empty() {
+                        ANY_PACKED.store(false, Ordering::Release);
+                        return;
+                    }
                 }
                 recheck(None);
             }
+            if crate::sys::lock(&PACKED).is_empty() {
+                ANY_PACKED.store(false, Ordering::Release);
+            }
         });
+    if spawned.is_err() {
+        ANY_PACKED.store(false, Ordering::Release);
+    }
 }
 
 fn noteworthy(name: &str) -> bool {
@@ -750,11 +810,14 @@ fn under_loader_lock<R>(f: impl FnOnce() -> R) -> R {
         }
         std::thread::sleep(std::time::Duration::from_millis(if attempt < 20 { 0 } else { 1 }));
     }
-    let out = f();
-    if held {
-        unsafe { unlock(0, cookie) };
+    struct Guard(Unlock, usize);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            unsafe { (self.0)(0, self.1) };
+        }
     }
-    out
+    let _guard = held.then_some(Guard(unlock, cookie));
+    f()
 }
 /// The loader's record of the module at `base`. Call under `under_loader_lock`.
 fn ldr_entry(base: usize) -> Option<*mut LdrEntry> {
@@ -832,7 +895,17 @@ fn utf16(u: &UnicodeString) -> String {
 }
 
 unsafe extern "system" fn on_dll(reason: u32, data: *const LdrNote, _: *mut core::ffi::c_void) {
-    if reason != 1 || data.is_null() {
+    if data.is_null() {
+        return;
+    }
+    if reason == 2 {
+        let base = unsafe { (*data).dll_base as usize };
+        crate::sys::lock(&SEEN).remove(&base);
+        crate::sys::lock(&PACKED).retain(|(b, _, _, _)| *b != base);
+        crate::sys::lock(&WRAPPED).remove(&base);
+        return;
+    }
+    if reason != 1 {
         return;
     }
     let data = unsafe { &*data };

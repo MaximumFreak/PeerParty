@@ -111,8 +111,8 @@ pub fn patch_get_proc_imports() {
         let mut unbound = false;
         for imp in imports.iter().filter(|i| i.name == "GetProcAddress" && loader_dll(&i.dll)) {
             let now = unsafe { imp.slot.read() };
-            // An unbound slot still holds an RVA; a bound one an address in a DLL.
-            if now < 0x1000_0000 {
+            // An unbound slot still holds its ILT value; a bound one an address in a DLL.
+            if now == imp.unbound || now < 0x1_0000 {
                 unbound = true;
                 continue;
             }
@@ -328,7 +328,7 @@ unsafe fn lookup(module: usize, name: *const u8, next: usize) -> usize {
     }
     // Import-table mode: someone asking for GetProcAddress itself gets this one.
     if (name as usize) > 0xffff
-        && unsafe { std::ffi::CStr::from_ptr(name.cast()) }.to_bytes() == b"GetProcAddress"
+        && crate::sys::read::cstr(name as usize).as_deref() == Some("GetProcAddress")
         && is_loader_module(module)
     {
         return detour_get_proc as *const () as usize;
@@ -385,9 +385,7 @@ pub fn patch_imports() {
         return;
     }
     let mut pending = false;
-    let sdks: Vec<(usize, String, Resolver)> = MODULES
-        .lock()
-        .unwrap()
+    let sdks: Vec<(usize, String, Resolver)> = crate::sys::lock(&MODULES)
         .iter()
         .map(|m| (m.base, m.name.clone(), m.resolve))
         .collect();

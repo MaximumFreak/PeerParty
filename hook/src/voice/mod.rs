@@ -293,6 +293,13 @@ impl Room {
             && !self.muted.contains(&p)
             && !self.blocked.contains(&p)
     }
+
+    fn push_event(&mut self, ev: RoomEvent) {
+        if self.events.len() >= EVENTS_MAX {
+            self.events.pop_front();
+        }
+        self.events.push_back(ev);
+    }
 }
 
 #[derive(Default)]
@@ -385,7 +392,7 @@ pub fn join(lan: &Lan, room: &str, device_in: bool, device_out: bool) {
     }
     for (peer, _) in lan.peers() {
         // A stranger hears of the room from `sweep`, once there is reason to tell them.
-        if lan.peer_trust(peer) == Some(peerparty_core::Trust::Public) {
+        if !matches!(lan.peer_trust(peer), Some(peerparty_core::Trust::Lan | peerparty_core::Trust::Room)) {
             continue;
         }
         // Also answers a room channel the peer asked for while nobody here listened.
@@ -501,7 +508,7 @@ pub fn talking(room: &str) -> bool {
 
 /// Speaker volume (EOS: 0-100, 50 = unchanged), for a participant or the whole room.
 pub fn set_volume(room: &str, peer: Option<PeerId>, volume: f32) -> bool {
-    let v = (volume / 50.0).clamp(0.0, 2.0);
+    let v = if volume.is_finite() { (volume / 50.0).clamp(0.0, 2.0) } else { 1.0 };
     with_room(room, |r| match peer {
         None => r.volume_out = v,
         Some(p) => {
@@ -668,7 +675,7 @@ pub fn on_event(lan: &Lan, ev: &Event) {
         // A player met after we joined a room hasn't heard our join: tell them now (two
         // copies that each joined before meeting would otherwise never see each other).
         // A stranger hears of it from `sweep`.
-        Event::PeerJoined(peer) if lan.peer_trust(*peer) != Some(peerparty_core::Trust::Public) => {
+        Event::PeerJoined(peer) if matches!(lan.peer_trust(*peer), Some(peerparty_core::Trust::Lan | peerparty_core::Trust::Room)) => {
             let rooms: Vec<String> = crate::sys::lock(&S).rooms.keys().cloned().collect();
             for room in rooms {
                 lan.accept(*peer, &socket(&room));
@@ -681,7 +688,7 @@ pub fn on_event(lan: &Lan, ev: &Event) {
                 r.greeted.remove(peer);
                 r.opus.forget(peer);
                 if r.members.remove(peer) {
-                    r.events.push_back(RoomEvent::Left(*peer));
+                    r.push_event(RoomEvent::Left(*peer));
                 }
             }
         }
@@ -719,7 +726,7 @@ fn sweep(lan: &Lan) {
                     r.greeted.remove(p);
                     r.opus.forget(p);
                     if r.members.remove(p) {
-                        r.events.push_back(RoomEvent::Left(*p));
+                        r.push_event(RoomEvent::Left(*p));
                     }
                 } else if r.greeted.insert(*p) && !r.members.contains(p) {
                     greet.push((name.clone(), *p));
@@ -753,56 +760,46 @@ pub fn pump(lan: &Lan) {
             match kind {
                 JOIN | HERE => {
                     if r.members.insert(p.peer) {
-                        r.events.push_back(RoomEvent::Joined(p.peer));
+                        r.push_event(RoomEvent::Joined(p.peer));
                     }
                     reply = kind == JOIN;
                 }
                 LEAVE => {
                     r.opus.forget(&p.peer);
                     if r.members.remove(&p.peer) {
-                        r.events.push_back(RoomEvent::Left(p.peer));
+                        r.push_event(RoomEvent::Left(p.peer));
                     }
                 }
                 AUDIO | OPUS => {
                     if !r.members.contains(&p.peer) {
                         r.members.insert(p.peer);
-                        r.events.push_back(RoomEvent::Joined(p.peer));
+                        r.push_event(RoomEvent::Joined(p.peer));
                     }
                     if same_room_here(p.peer) {
                         // Another copy of this session: its player is in the room here.
                     } else if quiet_copy() {
                         // Player 1's copy plays it: who's speaking is all this one shows.
                         if r.hears(p.peer) && !player_muted(p.peer) && r.heard.insert(p.peer, Instant::now()).is_none() {
-                            r.events.push_back(RoomEvent::Speaking(p.peer, true));
+                            r.push_event(RoomEvent::Speaking(p.peer, true));
                         }
                     } else if r.hears(p.peer) && !player_muted(p.peer) {
                         let f = if kind == OPUS { r.opus.decode(p.peer, &p.data) } else { decode_audio(&p.data) };
                         if let Some(f) = f {
                             if r.heard.insert(p.peer, Instant::now()).is_none() {
-                                r.events.push_back(RoomEvent::Speaking(p.peer, true));
+                                r.push_event(RoomEvent::Speaking(p.peer, true));
                             }
                             if r.device_out && !r.no_play.contains(&p.peer) {
                                 let gain = r.volume_out * r.peer_volume.get(&p.peer).copied().unwrap_or(1.0);
                                 let [left, right] = pan_gains(r.peer_pan.get(&p.peer).copied().unwrap_or(0.0));
                                 devices::play(room, p.peer, &f, [gain * left, gain * right]);
                             }
-                            // Audio is the biggest event: a game that has stopped taking
-                            // them loses the oldest, as with data.
-                            if r.events.len() >= EVENTS_MAX {
-                                r.events.pop_front();
-                            }
-                            r.events.push_back(RoomEvent::Audio(p.peer, f));
+                            r.push_event(RoomEvent::Audio(p.peer, f));
                         }
                     }
                 }
                 DATA if r.blocked.contains(&p.peer) => {}
                 DATA => {
-                    // What isn't taken piles up: a room's data is a game's small
-                    // messages, and a game that has stopped taking them loses the oldest.
-                    if r.events.len() >= EVENTS_MAX {
-                        r.events.pop_front();
-                    }
-                    r.events.push_back(RoomEvent::Data(p.peer, p.data[1..].to_vec()))
+                    r.push_event(RoomEvent::Data(p.peer, p.data[1..].to_vec()))
                 }
                 _ => {}
             }
@@ -818,7 +815,7 @@ pub fn pump(lan: &Lan) {
             r.heard.iter().filter(|(_, t)| now.duration_since(**t) > SPEAKING_HOLD).map(|(p, _)| *p).collect();
         for p in quiet {
             r.heard.remove(&p);
-            r.events.push_back(RoomEvent::Speaking(p, false));
+            r.push_event(RoomEvent::Speaking(p, false));
         }
     }
 }
@@ -858,9 +855,7 @@ pub fn resample(f: &Frame, rate: u32) -> Vec<i16> {
 /// The microphone's frame, sent to every room PeerParty does the devices for.
 fn from_microphone(samples: &[i16]) {
     let Some(lan) = crate::net::lan() else { return };
-    let rooms: Vec<String> = S
-        .lock()
-        .unwrap()
+    let rooms: Vec<String> = crate::sys::lock(&S)
         .rooms
         .iter()
         .filter(|(_, r)| r.device_in && r.sending)
@@ -1211,9 +1206,11 @@ mod devices {
                     }
                 }
                 for hdr in b.hdrs.iter_mut() {
-                    if hdr.flags & WHDR_DONE != 0 {
+                    let flags = unsafe { std::ptr::read_volatile(&hdr.flags) };
+                    if flags & WHDR_DONE != 0 {
                         // Never past the buffer, whatever the driver says it recorded.
-                        let n = hdr.bytes_recorded.min(hdr.buffer_length) as usize / 2;
+                        let recorded = unsafe { std::ptr::read_volatile(&hdr.bytes_recorded) };
+                        let n = recorded.min(hdr.buffer_length) as usize / 2;
                         let samples = unsafe { std::slice::from_raw_parts(hdr.data as *const i16, n) }.to_vec();
                         unsafe { waveInAddBuffer(h, hdr, HDR) };
                         if gate.open(&samples) {
@@ -1265,12 +1262,15 @@ mod devices {
                     }
                 }
                 for hdr in b.hdrs.iter_mut() {
-                    if hdr.flags & WHDR_DONE != 0 {
+                    let flags = unsafe { std::ptr::read_volatile(&hdr.flags) };
+                    if flags & WHDR_DONE != 0 {
                         let frame = mix();
                         unsafe {
                             std::ptr::copy_nonoverlapping(frame.as_ptr(), hdr.data as *mut i16, FRAME * 2);
-                            hdr.flags &= !WHDR_DONE;
-                            waveOutWrite(h, hdr, HDR);
+                            std::ptr::write_volatile(&mut hdr.flags, flags & !WHDR_DONE);
+                            if waveOutWrite(h, hdr, HDR) != 0 {
+                                std::ptr::write_volatile(&mut hdr.flags, flags | WHDR_DONE);
+                            }
                         }
                     }
                 }
@@ -1586,6 +1586,23 @@ mod tests {
                 assert!(devices::wave_index(output, &e.id).is_some(), "no wave device for {e:?}");
             }
         }
+    }
+
+    #[test]
+    fn nan_volume_falls_back_to_unity_and_events_stay_bounded() {
+        let room = format!("nan-vol-{}", std::process::id());
+        crate::sys::lock(&S).rooms.insert(room.clone(), Room::new(false, false));
+        assert!(set_volume(&room, None, f32::NAN));
+        assert!(set_volume(&room, Some(PeerId([1; 16])), f32::INFINITY));
+        with_room(&room, |r| {
+            assert_eq!(r.volume_out, 1.0);
+            assert_eq!(r.peer_volume.get(&PeerId([1; 16])), Some(&1.0));
+            for _ in 0..EVENTS_MAX + 50 {
+                r.push_event(RoomEvent::Joined(PeerId([1; 16])));
+            }
+            assert_eq!(r.events.len(), EVENTS_MAX);
+        });
+        crate::sys::lock(&S).rooms.remove(&room);
     }
 
     #[test]

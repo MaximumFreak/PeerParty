@@ -704,28 +704,34 @@ pub(super) fn on_packet(sh: &Arc<Shared>, ss: &mut HashMap<SocketAddr, Session>,
             if d.len() < HEAD + 8 + 16 {
                 return acts;
             }
+            let c = u64::from_le_bytes(d[HEAD..HEAD + 8].try_into().unwrap());
+            if c == crypto::CONFIRM_COUNTER {
+                return acts;
+            }
             // From the session's own address, or from an IPv6 address its peer sent us.
-            let key = if ss.contains_key(&from) {
-                from
-            } else if from.is_ipv6() {
-                match ss.iter().find(|(_, s)| s.confirmed && s.alt.contains(&from)) {
-                    Some((k, _)) => *k,
-                    None => return acts,
+            let (key, plain) = if let Some(s) = ss.get(&from) {
+                if !s.confirmed || !s.replay.fresh(c) {
+                    return acts;
                 }
+                let Some(plain) = s.keys.as_ref().and_then(|k| k.open(c, &d[..HEAD + 8], &d[HEAD + 8..])) else {
+                    return acts;
+                };
+                (from, plain)
+            } else if from.is_ipv6() {
+                let Some((k, plain)) = ss.iter().find_map(|(k, s)| {
+                    if !s.confirmed || !s.alt.contains(&from) || !s.replay.fresh(c) {
+                        return None;
+                    }
+                    let plain = s.keys.as_ref().and_then(|keys| keys.open(c, &d[..HEAD + 8], &d[HEAD + 8..]))?;
+                    Some((*k, plain))
+                }) else {
+                    return acts;
+                };
+                (k, plain)
             } else {
                 return acts;
             };
             let s = ss.get_mut(&key).unwrap();
-            if !s.confirmed {
-                return acts;
-            }
-            let c = u64::from_le_bytes(d[HEAD..HEAD + 8].try_into().unwrap());
-            if c == crypto::CONFIRM_COUNTER || !s.replay.fresh(c) {
-                return acts;
-            }
-            let Some(plain) = s.keys.as_ref().and_then(|k| k.open(c, &d[..HEAD + 8], &d[HEAD + 8..])) else {
-                return acts;
-            };
             s.replay.commit(c);
             s.last_rx = now;
             if from == s.path {

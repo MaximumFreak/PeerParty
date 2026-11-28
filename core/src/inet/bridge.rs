@@ -92,6 +92,10 @@ pub(super) fn start_bridge(sh: Arc<Shared>, addr: SocketAddr, epoch: u64, id: Pe
         };
         if let Err(e) = attach(&sh, addr, epoch, tcp) {
             sh.log(&format!("{}: tunnel bridge failed: {e}", redact::addr(addr)));
+            if let Some(s) = sh.sessions.lock().unwrap().get_mut(&addr).filter(|s| s.epoch == epoch) {
+                s.bridging = false;
+                s.next_bridge = Instant::now() + Duration::from_secs(10);
+            }
         }
     });
 }
@@ -115,12 +119,16 @@ pub(super) fn attach(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, tcp: TcpStr
     let tag = redact::addr(addr);
     // Tell the engine what this connection is before any of the peer's bytes reach it.
     let tunnel = {
-        let ss = sh.sessions.lock().unwrap();
-        let Some(s) = ss.get(&addr).filter(|s| s.epoch == epoch) else {
+        let mut ss = sh.sessions.lock().unwrap();
+        let Some(s) = ss.get_mut(&addr).filter(|s| s.epoch == epoch) else {
             let _ = tcp.shutdown(std::net::Shutdown::Both);
             return Ok(());
         };
-        let Some(info) = &s.info else { return Ok(()) };
+        let Some(info) = &s.info else {
+            s.bridging = false;
+            let _ = tcp.shutdown(std::net::Shutdown::Both);
+            return Ok(());
+        };
         Tunnel { id: info.id, public: s.mode == Mode::Public, key: s.fp.clone(), name: info.name.clone() }
     };
     let id = tunnel.id;
@@ -153,6 +161,7 @@ pub(super) fn attach(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, tcp: TcpStr
         }
     }
     sh.log(&format!("{tag}: the mesh connection to {id} now runs through the tunnel"));
+    let spawned = (|| -> io::Result<()> {
     {
         let (closed, tag) = (closed.clone(), tag.clone());
         spawn(sh, "peerparty-inet-w", move |sh| {
@@ -266,6 +275,17 @@ pub(super) fn attach(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, tcp: TcpStr
                 s.send_dgram(&sh.cx(), &buf[..n], Instant::now());
             }
         })?;
+    }
+    Ok(())
+    })();
+    if let Err(e) = spawned {
+        closed.store(true, Ordering::Relaxed);
+        let bridge = sh.sessions.lock().unwrap().get_mut(&addr).filter(|s| s.epoch == epoch).and_then(|s| s.bridge.take());
+        if let Some(b) = bridge {
+            b.shut();
+            sh.host.tunnel_down(b.mesh, false);
+        }
+        return Err(e);
     }
     Ok(())
 }

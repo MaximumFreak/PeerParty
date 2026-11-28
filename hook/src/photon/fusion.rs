@@ -44,7 +44,7 @@ impl BitWriter {
             if self.bits % 8 == 0 {
                 self.data.push(0);
             }
-            if value >> i & 1 != 0 {
+            if i < 64 && (value >> i) & 1 != 0 {
                 *self.data.last_mut().unwrap() |= 1 << (self.bits % 8);
             }
             self.bits += 1;

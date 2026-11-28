@@ -34,7 +34,10 @@ pub struct Directory {
 
 impl Directory {
     fn find(&self, xuid: u64) -> Option<&Player> {
-        if xuid != 0 && xuid == self.me.xuid {
+        if xuid == 0 {
+            return None;
+        }
+        if xuid == self.me.xuid {
             return Some(&self.me);
         }
         self.peers.iter().find(|p| p.xuid == xuid)
@@ -270,7 +273,9 @@ fn presence_batch(dir: &Directory, body: &Json) -> Json {
 /// here whether it may. What the real service says about the same request (block
 /// lists, account limits; real.rs) is merged in by `merge_privacy`.
 fn allowed(dir: &Directory, target: u64, permission: &str, with_reasons: bool) -> Json {
-    let quiet = permission.to_ascii_lowercase().starts_with("communicateusing") && dir.peers.iter().any(|p| p.xuid == target && p.quiet);
+    let quiet = target != 0
+        && permission.to_ascii_lowercase().starts_with("communicateusing")
+        && dir.peers.iter().any(|p| p.xuid == target && p.quiet);
     let mut out = vec![("isAllowed", Json::Bool(!quiet))];
     if quiet || with_reasons {
         let reasons = if quiet { vec![Json::obj(vec![("reason", Json::str("MuteListRestrictsTarget"))])] } else { vec![] };
@@ -292,6 +297,20 @@ fn permissions(dir: &Directory, body: &Json) -> Json {
         })
         .collect();
     Json::obj(vec![("responses", Json::Arr(responses))])
+}
+
+/// Whether two privacy answers' `user` objects name the same player: by xuid, else by
+/// anonymous user kind.
+fn same_user(a: &Json, b: &Json) -> bool {
+    let ax = xuids(&Json::Arr(vec![a.get("xuid").clone()]));
+    let bx = xuids(&Json::Arr(vec![b.get("xuid").clone()]));
+    if !ax.is_empty() && !bx.is_empty() {
+        return ax == bx;
+    }
+    if let (Some(ka), Some(kb)) = (a.get("anonymousUser").as_str(), b.get("anonymousUser").as_str()) {
+        return ka.eq_ignore_ascii_case(kb);
+    }
+    a == b
 }
 
 /// PeerParty's answer to a privacy request (`route`) merged with the real service's
@@ -322,7 +341,7 @@ pub fn merge_privacy(method: &str, path_and_query: &str, ours: &str, real: &str)
                 .enumerate()
                 .map(|(i, mine)| {
                     // Each user as asked: by who it is, else where it stands.
-                    let theirs = real.iter().find(|x| x.get("user") == mine.get("user")).or_else(|| real.get(i).filter(|_| real.len() == ours.len()));
+                    let theirs = real.iter().find(|x| same_user(x.get("user"), mine.get("user"))).or_else(|| real.get(i).filter(|_| real.len() == ours.len()));
                     let Some(theirs) = theirs else { return mine.clone() };
                     let tp = theirs.get("permissions").as_arr();
                     let permissions = mine.get("permissions").as_arr().iter().enumerate().map(|(j, p)| tp.get(j).map_or_else(|| p.clone(), |t| stricter(p, t))).collect();

@@ -314,7 +314,8 @@ pub fn matches(lobby: &Lobby, q: &Query) -> bool {
     // looking for that lobby in particular; so is one for an exact bucket (a join code),
     // which finds an unlisted lobby too.
     let aimed = q.lobby_id.is_some() || q.member.is_some();
-    let by_code = q.filters.iter().any(|f| matches!(f, Filter::Bucket { op: Op::Eq, .. }));
+    let by_code = !lobby.bucket.is_empty()
+        && q.filters.iter().any(|f| matches!(f, Filter::Bucket { op: Op::Eq, value } if !value.is_empty()));
     let found = match lobby.permission {
         Permission::Public | Permission::Friends => true,
         Permission::Unlisted => aimed || by_code,
@@ -344,6 +345,7 @@ fn compare(have: &Value, op: Op, want: &Value) -> bool {
     let ord = match (have, want) {
         (Value::Str(a), Value::Str(b)) => Some(a.as_str().cmp(b.as_str())),
         (Value::Bool(a), Value::Bool(b)) => Some(a.cmp(b)),
+        (Value::Int(a), Value::Int(b)) => Some(a.cmp(b)),
         _ => match (have.as_f64(), want.as_f64()) {
             (Some(a), Some(b)) => a.partial_cmp(&b),
             _ => None,
@@ -491,5 +493,31 @@ mod tests {
         assert!(matches(&l, &by_id));
         l.permission = Permission::InviteOnly;
         assert!(!matches(&l, &by_code), "invite-only lobbies stay unfound by bucket");
+    }
+
+    #[test]
+    fn unlisted_lobby_without_bucket_is_not_found_by_empty_code() {
+        let mut l = lobby();
+        l.bucket.clear();
+        l.permission = Permission::Unlisted;
+        let mut empty_code = Query::new(&l.namespace);
+        empty_code.filters.push(Filter::Bucket { op: Op::Eq, value: String::new() });
+        assert!(!matches(&l, &empty_code));
+        let mut by_id = Query::new(&l.namespace);
+        by_id.lobby_id = Some(l.id.clone());
+        assert!(matches(&l, &by_id));
+    }
+
+    #[test]
+    fn large_int_attributes_compare_without_f64_precision_loss() {
+        let mut l = lobby();
+        let big = (1i64 << 53) + 1;
+        set_attr(&mut l.attrs, Attr { key: "BIG".into(), value: Value::Int(big), public: true });
+        let mut eq = Query::new(&l.namespace);
+        eq.filters.push(Filter::Attr { key: "big".into(), op: Op::Eq, value: Value::Int(1i64 << 53) });
+        assert!(!matches(&l, &eq));
+        let mut gt = Query::new(&l.namespace);
+        gt.filters.push(Filter::Attr { key: "big".into(), op: Op::Gt, value: Value::Int(1i64 << 53) });
+        assert!(matches(&l, &gt));
     }
 }

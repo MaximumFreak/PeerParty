@@ -389,7 +389,7 @@ fn ids_in_path(path: &str) -> Option<(u16, u16)> {
     let hex = |after: &str, len: usize| -> Option<u16> {
         let at = lower.find(after)? + after.len();
         let digits = lower.get(at..at + len)?;
-        u16::from_str_radix(&digits[len - 4..], 16).ok()
+        u16::from_str_radix(digits.get(len - 4..)?, 16).ok()
     };
     let vid = hex("vid_", 4).or_else(|| hex("vid&", 8))?;
     let pid = hex("pid_", 4).or_else(|| hex("pid&", 4))?;

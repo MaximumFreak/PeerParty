@@ -1312,7 +1312,9 @@ impl Range {
     /// The raw field as the number the descriptor means: a range below zero is
     /// two's complement in `bits`.
     fn signed(self, v: u32) -> i64 {
-        if self.min < 0 && (1..32).contains(&self.bits) && (v >> (self.bits - 1)) & 1 == 1 {
+        if self.min < 0 && self.bits == 32 {
+            i64::from(v as i32)
+        } else if self.min < 0 && (1..32).contains(&self.bits) && (v >> (self.bits - 1)) & 1 == 1 {
             v as i64 - (1i64 << self.bits)
         } else {
             v as i64
@@ -1363,11 +1365,12 @@ fn stick(v: u32, r: Option<Range>) -> f32 {
 fn hat_in(v: u32, r: Option<Range>) -> u32 {
     let Some(r) = r else { return hat(v.min(255) as u8) };
     let v = r.signed(v);
-    if v < r.min as i64 || v > r.max as i64 || r.max - r.min > 8 {
+    let span = i64::from(r.max) - i64::from(r.min);
+    if v < i64::from(r.min) || v > i64::from(r.max) || span > 8 {
         return 0;
     }
-    let pos = (v - r.min as i64) as u8;
-    if r.max - r.min == 3 { hat(pos * 2) } else { hat(pos) }
+    let pos = (v - i64::from(r.min)) as u8;
+    if span == 3 { hat(pos * 2) } else { hat(pos) }
 }
 
 /// The logical range of usage `page`:`usage` in a pad's input reports.
@@ -1718,15 +1721,18 @@ fn product_of(h: windows_sys::Win32::Foundation::HANDLE) -> String {
 #[cfg(windows)]
 fn xinput_ids(slot: u32) -> Option<(u16, u16)> {
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
-    type CapsEx = unsafe extern "system" fn(u32, u32, u32, *mut [u8; 28]) -> u32;
-    let wide: Vec<u16> = "xinput1_4.dll".encode_utf16().chain(Some(0)).collect();
-    let m = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
-    if m.is_null() {
-        return None;
-    }
-    let f: CapsEx = unsafe { std::mem::transmute(GetProcAddress(m, 108 as *const u8)?) };
-    // XINPUT_CAPABILITIES (20 bytes), then the vendor and product ids.
-    let mut caps = [0u8; 28];
+    type CapsEx = unsafe extern "system" fn(u32, u32, u32, *mut [u8; 32]) -> u32;
+    static CAPS_EX: std::sync::OnceLock<Option<CapsEx>> = std::sync::OnceLock::new();
+    let f = (*CAPS_EX.get_or_init(|| {
+        let wide: Vec<u16> = "xinput1_4.dll".encode_utf16().chain(Some(0)).collect();
+        let m = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+        if m.is_null() {
+            return None;
+        }
+        unsafe { GetProcAddress(m, 108 as *const u8).map(|p| std::mem::transmute::<_, CapsEx>(p)) }
+    }))?;
+    // XINPUT_CAPABILITIES_EX (32 bytes): XINPUT_CAPABILITIES (20), VID (2), PID (2), version (2), unk1 (2), unk2 (4).
+    let mut caps = [0u8; 32];
     (unsafe { f(1, slot, 0, &mut caps) } == 0).then(|| (u16::from_le_bytes([caps[20], caps[21]]), u16::from_le_bytes([caps[22], caps[23]])))
 }
 

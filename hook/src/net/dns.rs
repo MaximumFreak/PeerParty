@@ -397,7 +397,10 @@ unsafe extern "system" fn detour_dnsa(
                 unsafe { *results = r.cast() };
                 0
             }
-            Err(code) => code,
+            Err(code) => {
+                unsafe { *results = std::ptr::null_mut() };
+                code
+            }
         };
     }
     let rc = unsafe { hook.call(name, ty, options, extra, results, reserved) };
@@ -426,7 +429,10 @@ unsafe extern "system" fn detour_dnsw(
                 unsafe { *results = r.cast() };
                 0
             }
-            Err(code) => code,
+            Err(code) => {
+                unsafe { *results = std::ptr::null_mut() };
+                code
+            }
         };
     }
     let rc = unsafe { hook.call(name, ty, options, extra, results, reserved) };

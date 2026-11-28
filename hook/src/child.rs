@@ -221,7 +221,47 @@ fn norm_dir(s: &str) -> Option<String> {
 
 fn norm_path(s: &str) -> String {
     let s = s.trim().trim_matches('"').replace('/', "\\").to_ascii_lowercase();
-    s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s)
+    let s = if let Some(rest) = s.strip_prefix(r"\\?\unc\") {
+        format!(r"\\{rest}")
+    } else {
+        s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s)
+    };
+    let (prefix, rest) = if let Some(after) = s.strip_prefix(r"\\") {
+        let mut parts = after.split('\\').filter(|c| !c.is_empty());
+        match (parts.next(), parts.next()) {
+            (Some(srv), Some(share)) => {
+                let tail: Vec<&str> = parts.collect();
+                (format!(r"\\{srv}\{share}"), tail)
+            }
+            _ => return s,
+        }
+    } else if s.len() >= 2 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':' {
+        (s[..2].to_string(), s[2..].split('\\').filter(|c| !c.is_empty()).collect())
+    } else {
+        (String::new(), s.split('\\').filter(|c| !c.is_empty()).collect())
+    };
+    let rooted = !prefix.is_empty() || s.starts_with('\\');
+    let mut stack: Vec<&str> = Vec::with_capacity(rest.len());
+    for comp in rest {
+        match comp {
+            "." => {}
+            ".." => {
+                if stack.last().is_some_and(|&last| last != "..") {
+                    stack.pop();
+                } else if !rooted {
+                    stack.push("..");
+                }
+            }
+            c => stack.push(c),
+        }
+    }
+    if prefix.is_empty() {
+        if rooted { format!(r"\{}", stack.join(r"\")) } else { stack.join(r"\") }
+    } else if stack.is_empty() {
+        format!(r"{prefix}\")
+    } else {
+        format!(r"{prefix}\{}", stack.join(r"\"))
+    }
 }
 
 /// The game's install folder, as the launcher found it (`PEERPARTY_GAME_ROOT`).
@@ -797,13 +837,23 @@ fn own_path() -> Option<Vec<u16>> {
     if ok == 0 {
         return None;
     }
-    let mut buf = vec![0u16; 1024];
-    let n = unsafe { GetModuleFileNameW(m, buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    (n > 0).then(|| {
-        buf.truncate(n);
-        buf.push(0);
-        buf
-    })
+    let mut cap = 1024usize;
+    loop {
+        let mut buf = vec![0u16; cap];
+        let n = unsafe { GetModuleFileNameW(m, buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        if n == 0 {
+            return None;
+        }
+        if n < buf.len() {
+            buf.truncate(n);
+            buf.push(0);
+            return Some(buf);
+        }
+        if cap >= 32768 {
+            return None;
+        }
+        cap *= 2;
+    }
 }
 
 /// Whether a process is 32-bit (under WOW64); None if Windows won't say.

@@ -765,7 +765,7 @@ where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
     with_lock(|| {
-        let mut addrs = slots.addrs.lock().unwrap();
+        let mut addrs = slots.addrs.lock().unwrap_or_else(|e| e.into_inner());
         if addrs.contains(&addr) {
             return 0;
         }
@@ -1006,9 +1006,10 @@ fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
 /// detour's own way to the real call: the hooked export would route it as the copy's).
 pub(super) fn real_xinput(slot: u32) -> Option<[u8; 16]> {
     let h = STATES.hooks.iter().find_map(|h| h.get())?;
-    let mut s = [0u8; 16];
+    // 20 bytes so calling through an `XInputGetStateEx` slot never overruns the stack.
+    let mut s = [0u8; 20];
     let _g = XInputCall::enter();
-    (unsafe { h.call(slot, s.as_mut_ptr()) } == 0).then_some(s)
+    (unsafe { h.call(slot, s.as_mut_ptr()) } == 0).then(|| s[..16].try_into().unwrap())
 }
 
 /// Shakes XInput slot `slot`'s motors (`XINPUT_VIBRATION`), through the detour's own way
@@ -1598,11 +1599,12 @@ unsafe fn filter_batch(data: *mut u8, room: usize, n: u32, (header, align): (usi
     let next = |o: usize| ((base + o + align - 1) & !(align - 1)) - base;
     let (mut read, mut write, mut kept) = (0usize, 0usize, 0u32);
     for _ in 0..n {
-        if read + header > room {
+        if read.checked_add(header).is_none_or(|end| end > room) {
             break;
         }
         let len = u32::from_le_bytes(unsafe { std::slice::from_raw_parts(data.add(read + 4), 4) }.try_into().unwrap()) as usize;
-        if len < header || read + len > room {
+        let Some(read_end) = read.checked_add(len) else { break };
+        if len < header || read_end > room {
             break;
         }
         let report = unsafe { std::slice::from_raw_parts_mut(data.add(read), len) };
@@ -1613,7 +1615,7 @@ unsafe fn filter_batch(data: *mut u8, room: usize, n: u32, (header, align): (usi
             write = next(write + len);
             kept += 1;
         }
-        read = next(read + len);
+        read = next(read_end);
     }
     kept
 }

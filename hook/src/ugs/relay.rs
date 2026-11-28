@@ -174,7 +174,7 @@ pub struct Server {
     keys: HashMap<AllocId, (Vec<u8>, Instant)>,
     /// Where each bound allocation is, when it last spoke, and the nonce of the Bind
     /// that put it there.
-    bound: HashMap<AllocId, (SocketAddr, Instant, u16)>,
+    bound: HashMap<AllocId, (SocketAddr, Instant, std::collections::HashSet<u16>)>,
     /// Host allocations made on this copy, and their connection limits.
     hosts: HashMap<AllocId, u16>,
     /// Joiner -> host, once connected.
@@ -337,14 +337,19 @@ impl Server {
                     return vec![];
                 }
                 match self.bound.get(&id) {
-                    // Someone else's, still there, and this Bind is one already seen.
-                    Some((at, seen, last)) if *at != from && now.duration_since(*seen) < REBIND_AFTER && *last == nonce => return vec![],
+                    // Someone else's, still there, and this Bind's nonce was already seen.
+                    Some((at, seen, seen_nonces)) if *at != from && now.duration_since(*seen) < REBIND_AFTER && seen_nonces.contains(&nonce) => {
+                        return vec![];
+                    }
                     Some((at, _, _)) if *at != from => log!("ugs relay: allocation {} bound again, from {from}", hex(&id)),
                     Some(_) => {}
                     None if self.bound.len() >= MAX_BOUND => return vec![],
                     None => log!("ugs relay: allocation {} bound from {from} (Bind HMAC checks out)", hex(&id)),
                 }
-                self.bound.insert(id, (from, now, nonce));
+                let entry = self.bound.entry(id).or_insert_with(|| (from, now, std::collections::HashSet::new()));
+                entry.0 = from;
+                entry.1 = now;
+                entry.2.insert(nonce);
                 vec![(from, header(BIND_RECEIVED).to_vec())]
             }
             PING => {
@@ -449,7 +454,7 @@ fn relay() -> Option<&'static Running> {
                     // away as an error on the next receive.
                     Err(_) => continue,
                 };
-                let out = running.server.lock().unwrap().datagram(from, &buf[..n], Instant::now());
+                let out = crate::sys::lock(&running.server).datagram(from, &buf[..n], Instant::now());
                 for (to, pkt) in out {
                     let _ = sock.send_to(&pkt, to);
                 }
@@ -463,7 +468,7 @@ fn relay() -> Option<&'static Running> {
 /// Housekeeping from the event pump.
 pub fn tick() {
     if let Some(Some(r)) = RELAY_SERVER.get() {
-        let gone = r.server.lock().unwrap().expire(Instant::now());
+        let gone = crate::sys::lock(&r.server).expire(Instant::now());
         for id in gone {
             let Some(a) = crate::sys::lock(&ALLOCS).remove(&guid(&id)) else { continue };
             log!("ugs relay: allocation {} expired{}", guid(&id), a.code.as_deref().map(|c| format!(", join code {c} with it")).unwrap_or_default());
@@ -485,7 +490,7 @@ struct Alloc {
 /// This copy's requests to codes' hosts for an allocation: None while waiting, then the
 /// answer (None again inside: refused).
 type Answer = Option<Option<(AllocId, Vec<u8>)>>;
-static ANSWERS: LazyLock<(Mutex<HashMap<u64, Answer>>, std::sync::Condvar)> = LazyLock::new(Default::default);
+static ANSWERS: LazyLock<(Mutex<HashMap<u64, (peerparty_core::PeerId, Answer)>>, std::sync::Condvar)> = LazyLock::new(Default::default);
 
 static ALLOCS: LazyLock<Mutex<HashMap<String, Alloc>>> = LazyLock::new(Mutex::default);
 
@@ -544,7 +549,7 @@ fn allocate(body: &Json) -> Reply {
     let id: AllocId = random_bytes(16).try_into().unwrap();
     let key = new_key();
     let data = connection_data(&id, true, max as u16);
-    r.server.lock().unwrap().add_host(id, max as u16, key.clone(), Instant::now());
+    crate::sys::lock(&r.server).add_host(id, max as u16, key.clone(), Instant::now());
     let region = body.get("region").as_str().unwrap_or("lan").to_string();
     crate::sys::lock(&ALLOCS).insert(guid(&id), Alloc { id, data: data.clone(), code: None });
     log!("ugs relay: allocation {} for {max} connection(s), relay on port {}", guid(&id), r.port);
@@ -651,7 +656,7 @@ fn make_client(code: &str) -> Option<(AllocId, Vec<u8>)> {
     let r = relay()?;
     let id: AllocId = random_bytes(16).try_into().unwrap();
     let key = new_key();
-    r.server.lock().unwrap().add_client(id, key.clone(), Instant::now()).then_some((id, key))
+    crate::sys::lock(&r.server).add_client(id, key.clone(), Instant::now()).then_some((id, key))
 }
 
 /// Asks the host of a join code for an allocation on its relay (the core's channel to
@@ -662,20 +667,20 @@ fn ask_host(lan: &peerparty_core::Lan, host: peerparty_core::PeerId, code: &str)
     let mut m = ask.to_le_bytes().to_vec();
     m.extend_from_slice(code.as_bytes());
     let (lock, cv) = &*ANSWERS;
-    lock.lock().unwrap().insert(ask, None);
+    crate::sys::lock(lock).insert(ask, (host, None));
     lan.send(host, SOCKET, CH_ASK, &m, true, true, true);
     let deadline = Instant::now() + Duration::from_secs(5);
-    let mut w = lock.lock().unwrap();
+    let mut w = crate::sys::lock(lock);
     loop {
-        if w.get(&ask).is_some_and(|a| a.is_some()) {
-            return w.remove(&ask).flatten().flatten();
+        if w.get(&ask).is_some_and(|(_, a)| a.is_some()) {
+            return w.remove(&ask).and_then(|(_, a)| a).flatten();
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             w.remove(&ask);
             return None;
         }
-        w = cv.wait_timeout(w, left).unwrap().0;
+        w = cv.wait_timeout(w, left).unwrap_or_else(|e| e.into_inner()).0;
     }
 }
 
@@ -702,7 +707,9 @@ pub fn serve(lan: &peerparty_core::Lan) {
         let made = (p.data.len() == 8 + 16 + 64).then(|| (p.data[8..24].try_into().unwrap(), p.data[24..].to_vec()));
         let (lock, cv) = &*ANSWERS;
         // Only an answer someone here is waiting for.
-        if let Some(slot @ None) = lock.lock().unwrap().get_mut(&ask) {
+        if let Some((expected_host, slot @ None)) = crate::sys::lock(lock).get_mut(&ask)
+            && p.peer == *expected_host
+        {
             *slot = Some(made);
             cv.notify_all();
         }

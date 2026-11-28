@@ -36,7 +36,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread;
@@ -60,6 +60,9 @@ const OPEN: u8 = 2;
 const DONE: u8 = 3;
 /// Bytes a stream may have in flight before it waits for the peer's acks.
 const WINDOW: u64 = 1 << 20;
+/// Receive-side cap per TCP stream: headroom over `WINDOW + CHUNK` so an honest peer
+/// never hits it, while a peer ignoring `WINDOW` can't exhaust memory.
+const RECV_QUEUE_MAX: usize = (2 * WINDOW) as usize;
 const ACK_EVERY: u64 = 64 << 10;
 const CHUNK: usize = 16 << 10;
 const UDP_IDLE: Duration = Duration::from_secs(120);
@@ -129,6 +132,7 @@ struct Tcp {
     socket: String,
     stream: TcpStream,
     out: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
+    queued: AtomicUsize,
     flow: Mutex<Flow>,
     cv: Condvar,
 }
@@ -480,6 +484,7 @@ impl Forwarder {
             socket: socket.clone(),
             stream,
             out: Mutex::new(Some(tx)),
+            queued: AtomicUsize::new(0),
             flow: Mutex::new(Flow { sent: 0, acked: 0, open: !opener, closed: false, reading: true, writing: true, peer_done: false }),
             cv: Condvar::new(),
         });
@@ -501,7 +506,9 @@ impl Forwarder {
                         lan.send(t.peer, &t.socket, CONTROL, &[DONE], true, true, false);
                         break;
                     }
-                    if w.write_all(&buf).is_err() {
+                    let res = w.write_all(&buf);
+                    t.queued.fetch_sub(buf.len(), Ordering::Relaxed);
+                    if res.is_err() {
                         t.kill();
                         break;
                     }
@@ -646,7 +653,17 @@ impl Forwarder {
                 st.by_addr.remove(&a2.addr);
             }
         });
-        spawned.ok()?;
+        if spawned.is_err() {
+            a.dead.store(true, Ordering::Relaxed);
+            let mut st = self.st.lock().unwrap();
+            if st.udp.get(&key).is_some_and(|x| Arc::ptr_eq(x, &a)) {
+                st.udp.remove(&key);
+            }
+            if st.by_addr.get(&a.addr).is_some_and(|x| Arc::ptr_eq(x, &a)) {
+                st.by_addr.remove(&a.addr);
+            }
+            return None;
+        }
         Some(a)
     }
 
@@ -721,10 +738,9 @@ impl Forwarder {
         let Some(t) = self.find_tcp(p.peer, &p.socket) else { return };
         match (p.channel, p.data.first()) {
             (DATA, _) => {
-                if let Some(tx) = t.out.lock().unwrap().as_ref()
-                    && !p.data.is_empty()
-                {
-                    let _ = tx.send(p.data);
+                if !p.data.is_empty() && !t.enqueue(p.data) {
+                    self.log_refused("ipfwd: cut a TCP stream that ignored the receive window");
+                    self.lan.close(p.peer, Some(&p.socket));
                 }
             }
             (CONTROL, Some(&EOF)) => {
@@ -818,6 +834,22 @@ impl Alias {
 }
 
 impl Tcp {
+    fn enqueue(&self, data: Vec<u8>) -> bool {
+        let len = data.len();
+        let out = self.out.lock().unwrap();
+        let Some(tx) = out.as_ref() else { return true };
+        if self.queued.fetch_add(len, Ordering::Relaxed).saturating_add(len) > RECV_QUEUE_MAX {
+            self.queued.fetch_sub(len, Ordering::Relaxed);
+            drop(out);
+            self.kill();
+            return false;
+        }
+        if tx.send(data).is_err() {
+            self.queued.fetch_sub(len, Ordering::Relaxed);
+        }
+        true
+    }
+
     fn kill(&self) {
         self.flow.lock().unwrap().closed = true;
         self.out.lock().unwrap().take();
@@ -1047,5 +1079,30 @@ mod tests {
             assert_eq!(p(1004).connect_to(true), vec![v6lo]);
             assert_eq!(p(1005).connect_to(true), Vec::<IpAddr>::new());
         }
+    }
+
+    #[test]
+    fn tcp_receive_queue_is_bounded() {
+        let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let s = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let _peer = l.accept().unwrap();
+        let (tx, _rx) = mpsc::channel::<Vec<u8>>();
+        let t = Tcp {
+            peer: PeerId([1; 16]),
+            socket: "peerparty-ip:t:7777:1".into(),
+            stream: s,
+            out: Mutex::new(Some(tx)),
+            queued: AtomicUsize::new(0),
+            flow: Mutex::new(Flow { sent: 0, acked: 0, open: true, closed: false, reading: true, writing: true, peer_done: false }),
+            cv: Condvar::new(),
+        };
+        let chunk = 64 << 10;
+        let mut accepted = 0usize;
+        while t.enqueue(vec![0u8; chunk]) {
+            accepted += chunk;
+            assert!(accepted <= RECV_QUEUE_MAX, "exceeded cap without cutting");
+        }
+        assert!(t.flow.lock().unwrap().closed);
+        assert!(t.queued.load(Ordering::Relaxed) <= RECV_QUEUE_MAX);
     }
 }

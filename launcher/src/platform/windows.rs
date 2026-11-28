@@ -101,8 +101,15 @@ pub fn exe_icon(exe: &Path, size: i32) -> Option<Rgba> {
 }
 
 unsafe fn bitmap_pixels(bmp: HBITMAP, width: i32, height: i32) -> Option<Vec<u8>> {
+    if bmp.is_null() || width <= 0 || height <= 0 {
+        return None;
+    }
+    let len = usize::try_from(width).ok()?.checked_mul(usize::try_from(height).ok()?)?.checked_mul(4)?;
     unsafe {
         let dc = CreateCompatibleDC(ptr::null_mut());
+        if dc.is_null() {
+            return None;
+        }
         let mut info: BITMAPINFO = mem::zeroed();
         info.bmiHeader = BITMAPINFOHEADER {
             biSize: mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -113,7 +120,7 @@ unsafe fn bitmap_pixels(bmp: HBITMAP, width: i32, height: i32) -> Option<Vec<u8>
             biCompression: BI_RGB,
             ..mem::zeroed()
         };
-        let mut buf = vec![0u8; (width * height * 4) as usize];
+        let mut buf = vec![0u8; len];
         let lines = GetDIBits(dc, bmp, 0, height as u32, buf.as_mut_ptr().cast(), &mut info, DIB_RGB_COLORS);
         DeleteDC(dc);
         (lines == height).then_some(buf)
@@ -139,7 +146,10 @@ unsafe fn icon_pixels(icon: HICON) -> Option<Rgba> {
             return None;
         }
         let mut bm: BITMAP = mem::zeroed();
-        GetObjectW(ii.hbmColor, mem::size_of::<BITMAP>() as i32, (&mut bm as *mut BITMAP).cast());
+        if GetObjectW(ii.hbmColor, mem::size_of::<BITMAP>() as i32, (&mut bm as *mut BITMAP).cast()) == 0 {
+            cleanup(&ii);
+            return None;
+        }
         let (w, h) = (bm.bmWidth, bm.bmHeight);
         let Some(mut px) = bitmap_pixels(ii.hbmColor, w, h) else {
             cleanup(&ii);

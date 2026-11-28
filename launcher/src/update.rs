@@ -196,7 +196,10 @@ fn latest() -> Result<Release, String> {
 /// address of a checksum file published beside it and the exe's size.
 fn parse(v: &serde_json::Value) -> Option<(Release, Option<(String, Option<u64>)>)> {
     let version = v["tag_name"].as_str()?.trim_start_matches('v').to_string();
-    let page = v["html_url"].as_str().map(str::to_string).unwrap_or_else(releases_page);
+    // Downloads and release pages come from this project's GitHub repository only.
+    let repo_prefix = format!("https://github.com/{REPO}/");
+    let ok = |u: &str| u.get(..repo_prefix.len()).is_some_and(|p| p.eq_ignore_ascii_case(&repo_prefix));
+    let page = v["html_url"].as_str().filter(|u| ok(u)).map(str::to_string).unwrap_or_else(releases_page);
     let assets = v["assets"].as_array()?;
     let named = |name: &str| assets.iter().find(|a| a["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)));
     let asset = named(ASSET)?;
@@ -204,8 +207,6 @@ fn parse(v: &serde_json::Value) -> Option<(Release, Option<(String, Option<u64>)
     let size = asset["size"].as_u64().filter(|&s| s > 0);
     let digest = asset["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).and_then(peerparty_core::unhex::<32>);
     let sums = CHECKSUM_FILES.iter().find_map(|n| named(n)).and_then(|a| a["browser_download_url"].as_str()).map(str::to_string);
-    // Downloads come from GitHub only.
-    let ok = |u: &str| u.starts_with("https://github.com/");
     if !ok(&url) || sums.as_deref().is_some_and(|m| !ok(m)) {
         return None;
     }
@@ -424,6 +425,15 @@ mod tests {
         let mut v = answer();
         v["assets"][1]["browser_download_url"] = "https://example.com/peerparty.exe".into();
         assert!(parse(&v).is_none());
+        // Downloads from another GitHub repository are refused too.
+        let mut other_repo = answer();
+        other_repo["assets"][1]["browser_download_url"] = format!("https://github.com/{REPO}-fork/releases/download/v0.2.0/peerparty.exe").into();
+        assert!(parse(&other_repo).is_none());
+        // An untrusted html_url falls back to this repository's releases page.
+        let mut bad_page = answer();
+        bad_page["html_url"] = "https://example.com/phish".into();
+        let (r, _) = parse(&bad_page).unwrap();
+        assert_eq!(r.page, releases_page());
     }
 
     #[test]

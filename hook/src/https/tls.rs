@@ -766,7 +766,7 @@ fn handshake(sock: &mut TcpStream, ctx: &mut SecHandle, mut have_ctx: bool, inco
                 SEC_I_CONTINUE_NEEDED | SEC_E_OK => {
                     if in_bufs[1].BufferType == SECBUFFER_EXTRA && in_bufs[1].cbBuffer > 0 {
                         let keep = in_bufs[1].cbBuffer as usize;
-                        incoming.drain(..incoming.len() - keep);
+                        incoming.drain(..incoming.len().saturating_sub(keep));
                     } else {
                         incoming.clear();
                     }
@@ -837,11 +837,16 @@ impl TlsStream {
                         None => self.incoming.clear(),
                     }
                 }
-                SEC_E_INCOMPLETE_MESSAGE => match read_more(&mut self.sock, &mut self.incoming) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => self.eof = true,
-                    Err(e) => return Err(e),
-                },
+                SEC_E_INCOMPLETE_MESSAGE => {
+                    if self.incoming.len() > MAX_HANDSHAKE {
+                        return Err(io::Error::other("TLS record too long"));
+                    }
+                    match read_more(&mut self.sock, &mut self.incoming) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => self.eof = true,
+                        Err(e) => return Err(e),
+                    }
+                }
                 SEC_I_CONTEXT_EXPIRED => self.eof = true,
                 SEC_I_RENEGOTIATE => {
                     // The record's handshake message goes to AcceptSecurityContext (as

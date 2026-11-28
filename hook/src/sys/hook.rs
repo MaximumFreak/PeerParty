@@ -103,13 +103,15 @@ pub fn freeze(at: &[usize]) -> Option<Paused> {
     #[cfg(test)]
     tests::before_pause(me);
     // A thread caught in those bytes runs on for a moment, then all are paused again.
-    for _ in 0..100 {
+    for attempt in 0..100 {
         threads.suspend_all();
         if !threads.0.iter().any(|(h, paused)| *paused && at.iter().any(|&a| inside(*h, a))) {
             break;
         }
-        threads.resume_all();
-        unsafe { Sleep(1) };
+        if attempt + 1 < 100 {
+            threads.resume_all();
+            unsafe { Sleep(1) };
+        }
     }
     Some(threads)
 }
@@ -139,7 +141,7 @@ fn inside(thread: windows_sys::Win32::Foundation::HANDLE, at: usize) -> bool {
     let ip = ctx.0.Rip as usize;
     #[cfg(target_arch = "x86")]
     let ip = ctx.0.Eip as usize;
-    (at..at + 32).contains(&ip)
+    (at..at.saturating_add(32)).contains(&ip)
 }
 
 static ARENA: Mutex<Arena> = Mutex::new(Arena { chunks: Vec::new() });
