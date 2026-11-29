@@ -484,8 +484,35 @@ const WM_DESTROY: u32 = 0x0002;
 const WM_SETFOCUS: u32 = 0x0007;
 const WM_SETCURSOR: u32 = 0x0020;
 const WM_NCDESTROY: u32 = 0x0082;
+const WM_INPUT: u32 = 0x00FF;
+const WM_KEYUP: u32 = 0x0101;
+const WM_SYSKEYUP: u32 = 0x0105;
 const WM_MOUSEMOVE: u32 = 0x0200;
 const HTCLIENT: usize = 1;
+const RIM_INPUT: usize = 0;
+const RIM_INPUTSINK: usize = 1;
+
+/// Pure helper: strips PeerParty's `FORWARDED_KEY` marker (bit 25, already consumed by
+/// `detour_translate_message`) from forwarded key messages before they reach the game's
+/// window procedure, so engines inspecting `lParam` bitfields see the original Win32 value.
+pub fn clean_forwarded_key_lparam(msg: u32, lparam: isize, focus_spoof: bool) -> isize {
+    if focus_spoof && matches!(msg, WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP) {
+        lparam & !peerparty_protocol::session::FORWARDED_KEY
+    } else {
+        lparam
+    }
+}
+
+/// Pure helper: rewrites `WM_INPUT`'s `wParam` from `RIM_INPUTSINK` (1) to `RIM_INPUT` (0)
+/// while `focus_spoof` is enabled, so games whose Raw Input registrations were upgraded to
+/// `RIDEV_INPUTSINK` still treat delivered reports as foreground input.
+pub fn spoof_raw_input_wparam(msg: u32, wparam: usize, focus_spoof: bool) -> usize {
+    if focus_spoof && msg == WM_INPUT && (wparam & 0xff) == RIM_INPUTSINK {
+        (wparam & !0xff) | RIM_INPUT
+    } else {
+        wparam
+    }
+}
 
 #[cfg(test)]
 pub(crate) fn wrap_window_for_test(hwnd: usize) {
@@ -541,10 +568,25 @@ unsafe extern "system" fn focus_proc(h: HWND, m: u32, w: usize, l: isize) -> isi
         let _guard = ForwardingGuard(FORWARDING.with(|f| f.replace((h as usize, m, w, l))));
         unsafe { if unicode { CallWindowProcW(proc, h, m, w, l) } else { CallWindowProcA(proc, h, m, w, l) } }
     };
+    let mut w = w;
     let mut l = l;
     let spoof = FOCUS_SPOOF.load(Ordering::Relaxed);
     if spoof && m == WM_MOUSEMOVE {
         l = crate::input::on_forwarded_mouse_move(h as isize, l);
+    }
+    let clean_l = clean_forwarded_key_lparam(m, l, spoof);
+    if clean_l != l {
+        l = clean_l;
+        crate::log::throttled("window: forwarded key clean", 1, |_| {
+            log!("window: cleared FORWARDED_KEY mark before delivering forwarded key message to window 0x{:x}", h as usize);
+        });
+    }
+    let spoof_w = spoof_raw_input_wparam(m, w, spoof);
+    if spoof_w != w {
+        w = spoof_w;
+        crate::log::throttled("window: wm_input foreground", 1, |_| {
+            log!("window: rewrote WM_INPUT wParam from RIM_INPUTSINK to RIM_INPUT on window 0x{:x}", h as usize);
+        });
     }
     // The game's window sits behind the session's, so Windows never sends it WM_SETCURSOR.
     // Synthesize it right before forwarded mouse moves and button presses (just as Windows
@@ -1661,10 +1703,27 @@ unsafe extern "system" fn detour_register_raw_input(
         let rc = unsafe { hook.call(patched.as_ptr(), patched.len() as u32, cb_size) };
         if rc != 0 {
             RAW_SINKS_UPGRADED.store(true, Ordering::Relaxed);
+            crate::log::throttled("window: register raw input", 4, |_| {
+                let summary: Vec<String> = patched
+                    .iter()
+                    .map(|d| format!("{}:{} flags={:#x} hwnd=0x{:x}", d.usage_page, d.usage, d.flags, d.hwnd_target as usize))
+                    .collect();
+                log!("window: RegisterRawInputDevices upgraded {upgraded} of {count} device(s) to RIDEV_INPUTSINK [{}]", summary.join(", "));
+            });
             return rc;
         }
     }
-    unsafe { hook.call(devices, count, cb_size) }
+    let rc = unsafe { hook.call(devices, count, cb_size) };
+    if rc != 0 {
+        crate::log::throttled("window: register raw input passthrough", 4, |_| {
+            let summary: Vec<String> = slice
+                .iter()
+                .map(|d| format!("{}:{} flags={:#x} hwnd=0x{:x}", d.usage_page, d.usage, d.flags, d.hwnd_target as usize))
+                .collect();
+            log!("window: RegisterRawInputDevices passed through {count} device(s) [{}]", summary.join(", "));
+        });
+    }
+    rc
 }
 
 unsafe extern "system" fn detour_create_window_ex_w(
@@ -2214,5 +2273,27 @@ mod tests {
         assert!(!upgrade_raw_input_device(&mut rem, 0x200));
         let mut consumer = RawInputDevice { usage_page: 0x0C, usage: 1, flags: 0, hwnd_target: 0x100 };
         assert!(!upgrade_raw_input_device(&mut consumer, 0x200));
+    }
+
+    #[test]
+    fn forwarded_key_mark_is_stripped_for_game_wndproc() {
+        let base = 0x001E_0001_isize;
+        let marked = base | peerparty_protocol::session::FORWARDED_KEY;
+        assert_eq!(clean_forwarded_key_lparam(WM_KEYDOWN, marked, true), base);
+        assert_eq!(clean_forwarded_key_lparam(WM_KEYUP, marked, true), base);
+        assert_eq!(clean_forwarded_key_lparam(WM_SYSKEYDOWN, marked, true), base);
+        assert_eq!(clean_forwarded_key_lparam(WM_SYSKEYUP, marked, true), base);
+        // Untouched when not spoofing or on non-key messages (e.g. WM_CHAR).
+        assert_eq!(clean_forwarded_key_lparam(WM_KEYDOWN, marked, false), marked);
+        assert_eq!(clean_forwarded_key_lparam(0x0102, marked, true), marked);
+    }
+
+    #[test]
+    fn wm_input_inputsink_is_rewritten_to_foreground_when_spoofing() {
+        assert_eq!(spoof_raw_input_wparam(WM_INPUT, RIM_INPUTSINK, true), RIM_INPUT);
+        assert_eq!(spoof_raw_input_wparam(WM_INPUT, RIM_INPUT, true), RIM_INPUT);
+        assert_eq!(spoof_raw_input_wparam(WM_INPUT, 0x0300 | RIM_INPUTSINK, true), 0x0300 | RIM_INPUT);
+        assert_eq!(spoof_raw_input_wparam(WM_INPUT, RIM_INPUTSINK, false), RIM_INPUTSINK);
+        assert_eq!(spoof_raw_input_wparam(WM_KEYDOWN, RIM_INPUTSINK, true), RIM_INPUTSINK);
     }
 }

@@ -1626,6 +1626,23 @@ unsafe extern "system" fn raw_input_data(h: isize, cmd: u32, data: *mut u8, size
 /// its keyboard hook takes the keys, but Windows silently removes a low-level hook that
 /// exceeds its timeout, so this is a second barrier. Counts the reports it holds back,
 /// whole or not (`HELD_RAW`, `HELD_RAW_KEYS`, `HELD_RAW_MOUSE`).
+/// Pure helper: rewrites `RAWINPUTHEADER.wParam` from `RIM_INPUTSINK` (1) to `RIM_INPUT`
+/// (0) in a `header`-byte header (16 bytes for 32-bit, 24 bytes for 64-bit / WOW64) so
+/// split-screen copies treat kept Raw Input reports as foreground input. Returns true if
+/// the header was modified.
+pub(crate) fn spoof_raw_foreground(report: &mut [u8], header: usize) -> bool {
+    if header < 16 || !(header - 8).is_multiple_of(2) || report.len() < header {
+        return false;
+    }
+    let wparam_off = 8 + (header - 8) / 2;
+    if report[wparam_off] == 1 {
+        report[wparam_off] = 0;
+        true
+    } else {
+        false
+    }
+}
+
 fn keep_raw(report: &mut [u8], header: usize) -> bool {
     if report.len() < header {
         return true;
@@ -1635,7 +1652,8 @@ fn keep_raw(report: &mut [u8], header: usize) -> bool {
     // 64-bit header too).
     let dev = || isize::from_le_bytes(report[8..8 + size_of::<isize>()].try_into().unwrap());
     let mut overlay_held = false;
-    let block = match policy() {
+    let pol = policy();
+    let block = match pol {
         Policy::PassThrough => false,
         Policy::BlockAll => match kind {
             RIM_TYPEHID => device::of_raw(dev()).is_none_or(|d| d.controller),
@@ -1674,8 +1692,20 @@ fn keep_raw(report: &mut [u8], header: usize) -> bool {
                     }
                 }
             }
-            RIM_TYPEKEYBOARD => !snap.keyboard.active,
-            RIM_TYPEMOUSE => !snap.mouse.active,
+            RIM_TYPEKEYBOARD => {
+                static TOLD: AtomicBool = AtomicBool::new(false);
+                if !TOLD.swap(true, Ordering::Relaxed) {
+                    log!("input: the game reads Raw Input keyboard (active={})", snap.keyboard.active);
+                }
+                !snap.keyboard.active
+            }
+            RIM_TYPEMOUSE => {
+                static TOLD: AtomicBool = AtomicBool::new(false);
+                if !TOLD.swap(true, Ordering::Relaxed) {
+                    log!("input: the game reads Raw Input mouse (active={})", snap.mouse.active);
+                }
+                !snap.mouse.active
+            }
             _ => false,
         },
     };
@@ -1686,6 +1716,11 @@ fn keep_raw(report: &mut [u8], header: usize) -> bool {
     let held_input = overlay_held && kind == RIM_TYPEMOUSE && raw_mouse_input(report, header);
     let kept = !block
         || ((shm::attached() || overlay_held) && matches!(kind, RIM_TYPEKEYBOARD | RIM_TYPEMOUSE) && releases_only_at(kind, report, header));
+    if kept && matches!(pol, Policy::Virtual(_)) && spoof_raw_foreground(report, header) {
+        crate::log::throttled("input: raw foreground", 1, |_| {
+            log!("input: rewrote RAWINPUTHEADER.wParam from RIM_INPUTSINK to RIM_INPUT");
+        });
+    }
     if overlay_held && kept {
         // What reaches the game now: releases only, so this stays 0.
         note_raw_reached(kind, report, header);
@@ -1895,6 +1930,10 @@ unsafe extern "system" fn async_key_state(vkey: i32) -> i16 {
             }
         }
         Policy::Virtual(snap) => {
+            static TOLD: AtomicBool = AtomicBool::new(false);
+            if !TOLD.swap(true, Ordering::Relaxed) {
+                log!("input: the game reads GetAsyncKeyState (keyboard active={})", snap.keyboard.active);
+            }
             let v = virtual_async_key_state(vkey, &snap);
             match usize::try_from(vkey).ok().and_then(|k| ASYNC_DOWN.get(k)) {
                 Some(seen) => v | pressed_since(v < 0, seen),
@@ -1929,6 +1968,10 @@ unsafe extern "system" fn key_state(vkey: i32) -> i16 {
             }
         }
         Policy::Virtual(snap) => {
+            static TOLD: AtomicBool = AtomicBool::new(false);
+            if !TOLD.swap(true, Ordering::Relaxed) {
+                log!("input: the game reads GetKeyState (keyboard active={})", snap.keyboard.active);
+            }
             let v = virtual_async_key_state(vkey, &snap);
             // The lock keys' toggles are the keyboard's own (`toggle_of`); any other
             // key's flips at each of this copy's presses of it.
@@ -1968,6 +2011,10 @@ unsafe extern "system" fn keyboard_state(out: *mut u8) -> i32 {
             }
         }
         Policy::Virtual(snap) => {
+            static TOLD: AtomicBool = AtomicBool::new(false);
+            if !TOLD.swap(true, Ordering::Relaxed) {
+                log!("input: the game reads GetKeyboardState (keyboard active={})", snap.keyboard.active);
+            }
             let buf = unsafe { std::slice::from_raw_parts_mut(out, 256) };
             for (vk, slot) in buf.iter_mut().enumerate() {
                 *slot = if virtual_async_key_state(vk as i32, &snap) < 0 { 0x80 } else { 0 } | toggle_of(vk as i32) as u8;
@@ -2122,6 +2169,18 @@ mod tests {
         assert_eq!(&r[m + 12..m + 16], &[0u8; 4]);
         assert!(!releases_only(RIM_TYPEMOUSE, &mut mouse(MOUSE_MOVE_ABSOLUTE, 0x0002, 5)), "an absolute mouse would jump");
         assert!(!releases_only(RIM_TYPEHID, &mut [0u8; 64]));
+    }
+
+    #[test]
+    fn raw_header_inputsink_is_rewritten_to_foreground() {
+        for (header, off) in [(16usize, 12usize), (24, 16)] {
+            let mut r = vec![0u8; header + 16];
+            r[off] = 1; // RIM_INPUTSINK
+            assert!(spoof_raw_foreground(&mut r, header));
+            assert_eq!(r[off], 0, "RIM_INPUT for {header}-byte header");
+            assert!(!spoof_raw_foreground(&mut r, header), "already RIM_INPUT");
+        }
+        assert!(!spoof_raw_foreground(&mut [1u8; 8], 16), "short buffer ignored");
     }
 
     /// A 32-bit game on 64-bit Windows gets its batches with 64-bit headers on 8-byte

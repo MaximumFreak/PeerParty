@@ -750,7 +750,16 @@ fn apply_keyboard_state(buf: &mut [u8], kb: &VirtualKeyboard) {
 fn dev_state(i: usize, this: usize, size: u32, out: *mut u8) -> i32 {
     let Some(h) = DEV_STATE.hooks[i].get() else { return E_FAIL };
     let rc = unsafe { h.call(this, size, out) };
-    if rc < 0 || out.is_null() || size == 0 || size > 64 * 1024 {
+    if rc < 0 {
+        if matches!(policy(), Policy::Virtual(_)) {
+            let d = dev(this);
+            crate::log::throttled("input: dinput state err", 3, |n| {
+                log!("input: DirectInput {:?} GetDeviceState failed n={n} (rc={rc:#x}, size={size})", d.kind);
+            });
+        }
+        return rc;
+    }
+    if out.is_null() || size == 0 || size > 64 * 1024 {
         return rc;
     }
     let p = policy();
@@ -858,7 +867,16 @@ fn dev_data(i: usize, this: usize, size: u32, data: *mut u8, count: *mut u32, fl
     let room = if count.is_null() { 0 } else { unsafe { *count } };
     let rc = unsafe { h.call(this, size, data, count, flags) };
     let p = policy();
-    if p == Policy::PassThrough || rc < 0 || count.is_null() || data.is_null() || (size as usize) < EVENT_MIN {
+    if rc < 0 {
+        if matches!(p, Policy::Virtual(_)) {
+            let d = dev(this);
+            crate::log::throttled("input: dinput data err", 3, |n| {
+                log!("input: DirectInput {:?} GetDeviceData failed n={n} (rc={rc:#x}, size={size})", d.kind);
+            });
+        }
+        return rc;
+    }
+    if p == Policy::PassThrough || count.is_null() || data.is_null() || (size as usize) < EVENT_MIN {
         return rc;
     }
     let d = dev(this);
@@ -1094,10 +1112,9 @@ fn set_cooperative_level(i: usize, this: usize, hwnd: isize, flags: u32) -> i32 
         if want != flags {
             let rc = unsafe { h.call(this, hwnd, want) };
             if rc >= 0 {
-                static TOLD: AtomicBool = AtomicBool::new(false);
-                if !TOLD.swap(true, Ordering::Relaxed) {
-                    log!("input: DirectInput asked for access {flags:#x}; given {want:#x} (background, so its pane keeps its input while another has the focus; a joystick not this copy's own is shared)");
-                }
+                crate::log::throttled("input: dinput coop bg", 4, |_| {
+                    log!("input: DirectInput {:?} asked for access {flags:#x}; given {want:#x} (background, so its pane keeps its input while another has the focus; a joystick not this copy's own is shared)", d.kind);
+                });
                 return rc;
             }
             // Some drivers refuse DISCL_EXCLUSIVE | DISCL_BACKGROUND on a joystick: retry
