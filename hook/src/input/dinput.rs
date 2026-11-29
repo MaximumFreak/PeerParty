@@ -752,12 +752,18 @@ fn dev_state(i: usize, this: usize, size: u32, out: *mut u8) -> i32 {
     };
     match (kind, p) {
         (Kind::Keyboard, Policy::Virtual(snap)) => {
+            crate::log::throttled("input: dinput kb state", 1, |_| {
+                log!("input: the game reads DirectInput keyboard (GetDeviceState, active={})", snap.keyboard.active);
+            });
             buf.fill(0);
             if snap.keyboard.active && size == 256 {
                 pack_keyboard(buf, &snap.keyboard);
             }
         }
         (Kind::Mouse, Policy::Virtual(snap)) => {
+            crate::log::throttled("input: dinput mouse state", 1, |_| {
+                log!("input: the game reads DirectInput mouse (GetDeviceState, active={})", snap.mouse.active);
+            });
             if !snap.mouse.active {
                 buf.fill(0);
             }
@@ -832,11 +838,24 @@ fn dev_data(i: usize, this: usize, size: u32, data: *mut u8, count: *mut u32, fl
     let n = unsafe { *count };
     let sz = size as usize;
     match (d.kind, p) {
-        (Kind::Keyboard, Policy::Virtual(snap)) if snap.keyboard.active => {}
-        (Kind::Mouse, Policy::Virtual(snap)) if snap.mouse.active => {}
+        (Kind::Keyboard, Policy::Virtual(snap)) if snap.keyboard.active => {
+            crate::log::throttled("input: dinput kb data", 1, |_| {
+                log!("input: the game reads DirectInput keyboard (GetDeviceData, active=true)");
+            });
+        }
+        (Kind::Mouse, Policy::Virtual(snap)) if snap.mouse.active => {
+            crate::log::throttled("input: dinput mouse data", 1, |_| {
+                log!("input: the game reads DirectInput mouse (GetDeviceData, active=true)");
+            });
+        }
         // A key let go, or a mouse button (DIMOFS_BUTTON0..7), still reaches a copy that
         // doesn't have them now: it was pressed while it did.
-        (Kind::Keyboard, _) => unsafe { *count = keep_events(data, sz, n, |_, v| v & 0x80 == 0) },
+        (Kind::Keyboard, _) => {
+            crate::log::throttled("input: dinput kb data held", 1, |_| {
+                log!("input: the game reads DirectInput keyboard (GetDeviceData, held back while unfocused)");
+            });
+            unsafe { *count = keep_events(data, sz, n, |_, v| v & 0x80 == 0) };
+        }
         (Kind::Mouse, _) => unsafe { *count = keep_events(data, sz, n, |ofs, v| (12..20).contains(&ofs) && v & 0x80 == 0) },
         (Kind::Joystick, Policy::Virtual(snap)) => {
             // Its own events are the device's own; any other joystick's are dropped,
@@ -1051,6 +1070,22 @@ fn set_cooperative_level(i: usize, this: usize, hwnd: isize, flags: u32) -> i32 
                 }
                 return rc;
             }
+            // Some drivers refuse DISCL_EXCLUSIVE | DISCL_BACKGROUND on a joystick: retry
+            // shared background before falling back to foreground (which loses input when
+            // the session window is in front).
+            let shared = shared_level(want);
+            if shared != want {
+                let rc2 = unsafe { h.call(this, hwnd, shared) };
+                if rc2 >= 0 {
+                    crate::log::throttled("input: dinput coop shared fallback", 2, |_| {
+                        log!("input: DirectInput {kind:?} refused background exclusive ({want:#x}, rc={rc:#x}); given shared background {shared:#x}", kind = d.kind);
+                    });
+                    return rc2;
+                }
+            }
+            crate::log::throttled("input: dinput coop fallback", 2, |_| {
+                log!("input: DirectInput {kind:?} refused background access ({want:#x}, rc={rc:#x}); keeping {flags:#x}", kind = d.kind);
+            });
         }
     }
     unsafe { h.call(this, hwnd, flags) }

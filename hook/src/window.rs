@@ -112,6 +112,7 @@ static CREATE_WINDOW_EX_W: OnceLock<GenericDetour<CreateWindowExWFn>> = OnceLock
 static TRANSLATE: OnceLock<GenericDetour<TranslateMessageFn>> = OnceLock::new();
 static TRACK_MOUSE: OnceLock<GenericDetour<TrackMouseEventFn>> = OnceLock::new();
 static DISPATCH_W: OnceLock<GenericDetour<DispatchMessageWFn>> = OnceLock::new();
+static DISPATCH_A: OnceLock<GenericDetour<DispatchMessageWFn>> = OnceLock::new();
 static CREATE_WINDOW_EX_A: OnceLock<GenericDetour<CreateWindowExAFn>> = OnceLock::new();
 static SET_WINDOW_POS: OnceLock<GenericDetour<SetWindowPosFn>> = OnceLock::new();
 static MOVE_WINDOW: OnceLock<GenericDetour<MoveWindowFn>> = OnceLock::new();
@@ -410,7 +411,21 @@ unsafe fn set_real_proc(h: HWND, unicode: bool, v: isize) -> isize {
 fn proc_seen_by_game(h: isize, unicode: bool) -> Option<isize> {
     let x = crate::sys::lock(&WRAPPED).iter().find(|x| x.hwnd == h as usize).copied()?;
     if x.unicode != unicode {
-        unwrap_window(x, "read");
+        // The other character set's GetWindowLongPtr returns a Windows conversion handle,
+        // not a raw WNDPROC. Keep the focus wrapper in place and let Windows return its
+        // conversion handle to `focus_proc` rather than unwrapping the window: system
+        // libraries (such as DirectInput) read GWLP_WNDPROC through the Unicode API on
+        // ANSI game windows without intending to disable focus suppression.
+        crate::log::throttled("window: cross-charset proc read", 1, |_| {
+            log!(
+                "window: window 0x{:x}'s procedure was read through the {} calls: PeerParty's focus wrapper stays in place",
+                x.hwnd,
+                if x.unicode { "ANSI" } else { "Unicode" }
+            );
+        });
+        return None;
+    }
+    if unsafe { real_proc(h as HWND, unicode) } != wrapper() {
         return None;
     }
     Some(x.old as isize)
@@ -421,7 +436,16 @@ fn proc_seen_by_game(h: isize, unicode: bool) -> Option<isize> {
 fn proc_set_by_game(h: isize, unicode: bool, v: isize) -> Option<isize> {
     let x = crate::sys::lock(&WRAPPED).iter().find(|x| x.hwnd == h as usize).copied()?;
     if x.unicode != unicode {
-        unwrap_window(x, "set");
+        // Let Windows install the other-charset subclass in front of `focus_proc` and
+        // return its conversion handle to `focus_proc`; `focus_proc` stays in the chain
+        // and still suppresses focus losses before `x.old` sees them.
+        crate::log::throttled("window: cross-charset proc set", 1, |_| {
+            log!(
+                "window: window 0x{:x}'s procedure was set through the {} calls: set in front while PeerParty's focus wrapper stays in the chain",
+                x.hwnd,
+                if x.unicode { "ANSI" } else { "Unicode" }
+            );
+        });
         return None;
     }
     // Something set its procedure past these hooks: the wrapper isn't in front to stay.
@@ -445,24 +469,6 @@ fn proc_set_by_game(h: isize, unicode: bool, v: isize) -> Option<isize> {
         log!("window: the game set window 0x{h:x}'s procedure (0x{prev:x} -> 0x{v:x}); PeerParty's focus wrapper stays in front and calls it");
     });
     Some(prev as isize)
-}
-
-/// Puts wrapped window `x` back to the procedure it had: the game works with it through
-/// the other character set's calls, whose answers (Windows' conversion handles) the
-/// wrapper can't stand in for.
-fn unwrap_window(x: Wrapped, what: &str) {
-    let h = x.hwnd as HWND;
-    let front = unsafe { real_proc(h, x.unicode) } == wrapper();
-    if front {
-        unsafe { set_real_proc(h, x.unicode, x.old as isize) };
-        crate::sys::lock(&WRAPPED).retain(|e| e.hwnd != x.hwnd);
-    }
-    log!(
-        "window: the game {what} window 0x{:x}'s procedure through the {} calls: {}",
-        x.hwnd,
-        if x.unicode { "ANSI" } else { "Unicode" },
-        if front { "PeerParty's focus wrapper came off it, so the window is told when it loses the focus" } else { "PeerParty's focus wrapper isn't in front, so it stays" }
-    );
 }
 
 thread_local! {
@@ -1175,6 +1181,7 @@ fn arm_user32(src: &crate::sys::detour::Source) -> usize {
     one!(TRANSLATE, c"TranslateMessage", TranslateMessageFn, detour_translate_message);
     one!(TRACK_MOUSE, c"TrackMouseEvent", TrackMouseEventFn, detour_track_mouse);
     one!(DISPATCH_W, c"DispatchMessageW", DispatchMessageWFn, detour_dispatch_w);
+    one!(DISPATCH_A, c"DispatchMessageA", DispatchMessageWFn, detour_dispatch_a);
     one!(CHANGE_DISPLAY_EX_W, c"ChangeDisplaySettingsExW", ChangeDisplayExFn, detour_change_display_ex_w);
     one!(CHANGE_DISPLAY_EX_A, c"ChangeDisplaySettingsExA", ChangeDisplayExFn, detour_change_display_ex_a);
     one!(CHANGE_DISPLAY_W, c"ChangeDisplaySettingsW", ChangeDisplayFn, detour_change_display_w);
@@ -1239,17 +1246,19 @@ unsafe extern "system" fn detour_track_mouse(t: *mut TrackMouse) -> i32 {
     }
 }
 
-/// What mouse input a split-screen copy's game window was handed (`DispatchMessageW`),
-/// for its log (`log_mouse`, with the frame rate): plain mouse messages, pointer
-/// messages, "the mouse left", Raw Input, and the last mouse position given.
+/// What mouse and key input a split-screen copy's game window was handed
+/// (`DispatchMessageW` / `DispatchMessageA`), for its log (`log_mouse`, with the frame
+/// rate): plain mouse messages, pointer messages, "the mouse left", key downs, Raw Input,
+/// and the last mouse position given.
 static MOUSE_MOVES: AtomicUsize = AtomicUsize::new(0);
 static MOUSE_BUTTONS: AtomicUsize = AtomicUsize::new(0);
 static POINTER_MSGS: AtomicUsize = AtomicUsize::new(0);
 static MOUSE_LEAVES: AtomicUsize = AtomicUsize::new(0);
+static KEY_DOWNS: AtomicUsize = AtomicUsize::new(0);
 static RAW_MSGS: AtomicUsize = AtomicUsize::new(0);
 static LAST_MOVE: AtomicUsize = AtomicUsize::new(usize::MAX);
 
-unsafe extern "system" fn detour_dispatch_w(msg: *const Msg) -> isize {
+fn count_dispatched(msg: *const Msg) {
     if FOCUS_SPOOF.load(Ordering::Relaxed) && !msg.is_null() {
         let (m, l) = unsafe { ((*msg).message, (*msg).lparam) };
         match m {
@@ -1266,23 +1275,42 @@ unsafe extern "system" fn detour_dispatch_w(msg: *const Msg) -> isize {
             0x02A3 => {
                 MOUSE_LEAVES.fetch_add(1, Ordering::Relaxed);
             }
+            0x0100 | 0x0104 => {
+                KEY_DOWNS.fetch_add(1, Ordering::Relaxed);
+            }
             0x00FF => {
                 RAW_MSGS.fetch_add(1, Ordering::Relaxed);
             }
             _ => {}
         }
     }
+}
+
+unsafe extern "system" fn detour_dispatch_w(msg: *const Msg) -> isize {
+    count_dispatched(msg);
     DISPATCH_W.get().map_or(0, |h| unsafe { h.call(msg) })
 }
 
-/// Into the log: the mouse input the game window was handed since the last time, where
-/// the last mouse move said the mouse is, and where the game finds the cursor.
+unsafe extern "system" fn detour_dispatch_a(msg: *const Msg) -> isize {
+    count_dispatched(msg);
+    DISPATCH_A.get().map_or(0, |h| unsafe { h.call(msg) })
+}
+
+/// Into the log: the mouse and key input the game window was handed since the last time,
+/// where the last mouse move said the mouse is, and where the game finds the cursor.
 pub fn log_mouse() {
     if !FOCUS_SPOOF.load(Ordering::Relaxed) {
         return;
     }
     let take = |a: &AtomicUsize| a.swap(0, Ordering::Relaxed);
-    let (moves, buttons, pointer, leaves, raw) = (take(&MOUSE_MOVES), take(&MOUSE_BUTTONS), take(&POINTER_MSGS), take(&MOUSE_LEAVES), take(&RAW_MSGS));
+    let (moves, buttons, pointer, leaves, keys, raw) = (
+        take(&MOUSE_MOVES),
+        take(&MOUSE_BUTTONS),
+        take(&POINTER_MSGS),
+        take(&MOUSE_LEAVES),
+        take(&KEY_DOWNS),
+        take(&RAW_MSGS),
+    );
     let last = LAST_MOVE.load(Ordering::Relaxed);
     let at = if last == usize::MAX { "none".to_string() } else { format!("({}, {})", last as u16 as i16, (last >> 16) as u16 as i16) };
     let mut cursor = POINT_ZERO;
@@ -1297,7 +1325,7 @@ pub fn log_mouse() {
         }
     }
     log!(
-        "window: the game window got {moves} mouse moves (the last at {at}), {buttons} mouse buttons, {pointer} pointer messages, {leaves} mouse-left notices, {raw} Raw Input messages; GetCursorPos says {} and its client area is {}x{} at ({}, {})",
+        "window: the game window got {moves} mouse moves (the last at {at}), {buttons} mouse buttons, {pointer} pointer messages, {leaves} mouse-left notices, {keys} key downs, {raw} Raw Input messages; GetCursorPos says {} and its client area is {}x{} at ({}, {})",
         if got { format!("({}, {})", cursor.x, cursor.y) } else { "nothing".into() },
         rc.right,
         rc.bottom,
@@ -2141,18 +2169,21 @@ mod tests {
         unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(h) };
     }
 
-    /// The game using the other character set's calls on its wrapped window takes the
-    /// wrapper off it (their answers are Windows' conversion handles).
+    /// Reading or setting a wrapped window's procedure through the other character set's
+    /// calls lets Windows handle its conversion handle while keeping the focus wrapper in
+    /// the chain (so DirectInput reading `GWLP_WNDPROC` via W on an ANSI window doesn't
+    /// strip focus suppression).
     #[test]
-    fn the_other_character_set_takes_the_wrapper_off() {
+    fn the_other_character_set_keeps_the_wrapper_in_place() {
         let h = class_window();
         keep_focus(h as usize);
         assert_eq!(proc_seen_by_game(h as isize, false), None);
-        assert!(!is_wrapped_for_test(h as usize));
-        assert_eq!(unsafe { real_proc(h, true) }, class_proc as Proc as usize as isize);
+        assert!(is_wrapped_for_test(h as usize));
+        assert_eq!(unsafe { real_proc(h, true) }, wrapper());
         send_test(h);
         assert_eq!(CLASS_SEEN.with(|c| c.get()), 1);
         unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(h) };
+        assert!(!is_wrapped_for_test(h as usize));
     }
 
     #[test]
