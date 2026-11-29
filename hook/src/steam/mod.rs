@@ -382,8 +382,41 @@ pub fn attach(sdk: Sdk, exports: &[Export]) -> Typed {
     out
 }
 
-fn find<'a>(exports: &'a [Export], name: &str) -> Option<&'a Export> {
-    exports.iter().find(|e| e.name == name)
+/// Exports that legitimately share one entry point (same signature and behaviour).
+const INIT_ALIASES: &[&str] = &["SteamAPI_Init", "SteamAPI_InitSafe"];
+
+fn same_alias_group(a: &str, b: &str) -> bool {
+    INIT_ALIASES.contains(&a) && INIT_ALIASES.contains(&b)
+}
+
+/// Other exports whose code is at `addr` too, excluding known aliases of `name`.
+/// A DLL built with identical-COMDAT folding can share one stub across unrelated exports;
+/// detouring it with a typed signature would run that detour on their calls and read
+/// arguments they never passed.
+fn sharing<'a>(exports: &'a [Export], name: &str, addr: usize) -> Vec<&'a str> {
+    exports
+        .iter()
+        .filter(|e| e.addr as usize == addr && e.name != name && !same_alias_group(&e.name, name))
+        .map(|e| e.name.as_str())
+        .collect()
+}
+
+fn find<'a>(out: &Typed, exports: &'a [Export], name: &str) -> Option<&'a Export> {
+    let export = exports.iter().find(|e| e.name == name)?;
+    let addr = export.addr as usize;
+    if out.skip.contains(&addr) {
+        return None;
+    }
+    let others = sharing(exports, name, addr);
+    if !others.is_empty() {
+        let more = if others.len() > 4 { format!(", and {} more", others.len() - 4) } else { String::new() };
+        log!(
+            "steam: {name}'s code is other exports' too ({}{more}): not hooked, since its hook would take their calls for its own",
+            others[..others.len().min(4)].join(", ")
+        );
+        return None;
+    }
+    Some(export)
 }
 
 fn remember(out: &mut Typed, addr: *const (), armed: Armed) {
@@ -421,7 +454,7 @@ fn try_init(
     slot: &OnceLock<GenericDetour<InitFn>>,
     detour: InitFn,
 ) {
-    let Some(export) = find(exports, name) else {
+    let Some(export) = find(out, exports, name) else {
         return;
     };
     let target: InitFn = unsafe { mem::transmute(export.addr) };
@@ -429,7 +462,7 @@ fn try_init(
 }
 
 fn try_flat(out: &mut Typed, exports: &[Export]) {
-    let Some(export) = find(exports, "SteamAPI_InitFlat") else {
+    let Some(export) = find(out, exports, "SteamAPI_InitFlat") else {
         return;
     };
     let target: InitFlatFn = unsafe { mem::transmute(export.addr) };
@@ -441,7 +474,7 @@ fn try_flat(out: &mut Typed, exports: &[Export]) {
 }
 
 fn try_internal(out: &mut Typed, exports: &[Export]) {
-    let Some(export) = find(exports, "SteamInternal_SteamAPI_Init") else {
+    let Some(export) = find(out, exports, "SteamInternal_SteamAPI_Init") else {
         return;
     };
     let target: InternalInitFn = unsafe { mem::transmute(export.addr) };
@@ -458,7 +491,7 @@ fn try_internal(out: &mut Typed, exports: &[Export]) {
 }
 
 fn try_bget(out: &mut Typed, exports: &[Export]) {
-    let Some(export) = find(exports, "Steam_BGetCallback") else {
+    let Some(export) = find(out, exports, "Steam_BGetCallback") else {
         return;
     };
     let target: BGetFn = unsafe { mem::transmute(export.addr) };
@@ -470,7 +503,7 @@ fn try_bget(out: &mut Typed, exports: &[Export]) {
 }
 
 fn try_next(out: &mut Typed, exports: &[Export]) {
-    let Some(export) = find(exports, "SteamAPI_ManualDispatch_GetNextCallback") else {
+    let Some(export) = find(out, exports, "SteamAPI_ManualDispatch_GetNextCallback") else {
         return;
     };
     let target: NextCbFn = unsafe { mem::transmute(export.addr) };
@@ -493,7 +526,7 @@ fn try_result(
     slot: &'static OnceLock<GenericDetour<ApiResultFn>>,
     detour: ApiResultFn,
 ) {
-    let Some(export) = find(exports, name) else {
+    let Some(export) = find(out, exports, name) else {
         return;
     };
     let target: ApiResultFn = unsafe { mem::transmute(export.addr) };
@@ -509,7 +542,7 @@ fn try_typed<T>(
 ) where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    let Some(export) = find(exports, name) else {
+    let Some(export) = find(out, exports, name) else {
         return;
     };
     let target: T = unsafe { mem::transmute_copy(&export.addr) };
@@ -1132,6 +1165,27 @@ mod tests {
         unsafe { detour_run_frame(1) };
         IN_RUN_CALLBACKS.with(|c| c.set(false));
         assert!(!MANUAL.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn shared_folded_exports_are_not_typed_hooked() {
+        let exp = |name: &str, addr: usize| Export { name: name.into(), addr: addr as *const () };
+        let exports = vec![
+            exp("SteamAPI_Init", 0x1000),
+            exp("SteamAPI_InitSafe", 0x1000),
+            exp("SteamAPI_ManualDispatch_GetAPICallResult", 0x2000),
+            exp("SteamAPI_ISteamApps_BIsAppInstalled", 0x2000),
+            exp("SteamAPI_RunCallbacks", 0x3000),
+        ];
+        let mut out = Typed { skip: HashSet::new(), hooked: 0 };
+        // SteamAPI_Init / SteamAPI_InitSafe share an entry point as aliases: hooked once.
+        assert_eq!(find(&out, &exports, "SteamAPI_Init").map(|e| e.addr as usize), Some(0x1000));
+        out.skip.insert(0x1000);
+        assert!(find(&out, &exports, "SteamAPI_InitSafe").is_none());
+        // Unrelated folded exports are skipped so their calls aren't taken for manual dispatch.
+        assert!(find(&out, &exports, "SteamAPI_ManualDispatch_GetAPICallResult").is_none());
+        // Unique exports are still found.
+        assert_eq!(find(&out, &exports, "SteamAPI_RunCallbacks").map(|e| e.addr as usize), Some(0x3000));
     }
 
     #[test]

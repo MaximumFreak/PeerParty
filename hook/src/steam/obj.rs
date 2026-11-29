@@ -1151,17 +1151,37 @@ unsafe fn make_accessor_stubs(n: usize) -> usize {
 pub fn attach(base: usize, exports: &[Export]) -> Vec<usize> {
     let mut patched = Vec::new();
     let find = |n: &str| exports.iter().find(|e| e.name == n).map(|e| e.addr as usize);
-    if let Some(a) = find("SteamInternal_CreateInterface") {
+    let unique = |n: &str, a: usize| -> bool {
+        let others: Vec<&str> = exports
+            .iter()
+            .filter(|e| e.addr as usize == a && e.name != n)
+            .map(|e| e.name.as_str())
+            .collect();
+        if others.is_empty() {
+            return true;
+        }
+        let more = if others.len() > 4 { format!(", and {} more", others.len() - 4) } else { String::new() };
+        log!(
+            "steam-lan: {n}'s code is other exports' too ({}{more}): not hooked, since its hook would take their calls for its own",
+            others[..others.len().min(4)].join(", ")
+        );
+        false
+    };
+    if let Some(a) = find("SteamInternal_CreateInterface").filter(|&a| unique("SteamInternal_CreateInterface", a)) {
         if arm(&CREATE, a, detour_create as CreateFn) {
             patched.push(a);
         }
     }
-    if let Some(a) = find("SteamInternal_FindOrCreateUserInterface") {
+    if let Some(a) = find("SteamInternal_FindOrCreateUserInterface")
+        .filter(|&a| unique("SteamInternal_FindOrCreateUserInterface", a))
+    {
         if arm(&FIND_USER, a, detour_find_user as UserFn) {
             patched.push(a);
         }
     }
-    if let Some(a) = find("SteamInternal_FindOrCreateGameServerInterface") {
+    if let Some(a) = find("SteamInternal_FindOrCreateGameServerInterface")
+        .filter(|&a| unique("SteamInternal_FindOrCreateGameServerInterface", a))
+    {
         if arm(&FIND_SERVER, a, detour_find_server as UserFn) {
             patched.push(a);
         }
@@ -1199,15 +1219,19 @@ pub fn attach(base: usize, exports: &[Export]) -> Vec<usize> {
         let Some(a) = find(export) else { continue };
         let named = image.iter().filter_map(|s| newest_named(s, fam)).max();
         let target: LegacyFn = unsafe { std::mem::transmute(a) };
-        let hooked = with_lock(|| unsafe {
-            let h = GenericDetour::new(target, f).ok()?;
-            h.enable().ok()?;
-            Some(h)
-        });
+        let hooked = if unique(export, a) {
+            with_lock(|| unsafe {
+                let h = GenericDetour::new(target, f).ok()?;
+                h.enable().ok()?;
+                Some(h)
+            })
+        } else {
+            None
+        };
         if hooked.is_some() {
             patched.push(a);
         }
-        // Not hooked (too short to patch): the by-name swap still reaches it.
+        // Not hooked (too short or shared with other exports): the by-name swap still reaches it.
         legacy.push(Legacy {
             export,
             hook: hooked,
@@ -1225,7 +1249,7 @@ pub fn attach(base: usize, exports: &[Export]) -> Vec<usize> {
             .iter()
             .map(|l| {
                 let version = l.named.clone().unwrap_or_else(|| "version told from its object".into());
-                let how = if l.hook.is_some() { "" } else { ", not hooked (too short): only by name" };
+                let how = if l.hook.is_some() { "" } else { ", not hooked: only by name" };
                 format!("{} ({version}{how})", l.export)
             })
             .collect();
