@@ -36,6 +36,12 @@ struct Mod {
 }
 
 static SEEN: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+/// SDK kinds already hooked in this process, with the first module's base and path.
+/// A wrapper DLL that loads the real SDK DLL behind it must find the second copy
+/// untouched, or its lookups into it bounce back into the first copy's detours and
+/// overflow the stack.
+static ATTACHED_SDKS: LazyLock<Mutex<HashMap<sdk::Sdk, (usize, String)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 /// Packed modules waiting to unpack: (base, full path, name, seen unpacked by the poller).
 static PACKED: Mutex<Vec<(usize, String, String, bool)>> = Mutex::new(Vec::new());
 static ANY_PACKED: AtomicBool = AtomicBool::new(false);
@@ -171,6 +177,7 @@ fn poll_modules() {
                 s.retain(|b| live.contains(b));
                 s.clone()
             };
+            crate::sys::lock(&ATTACHED_SDKS).retain(|_, (b, _)| live.contains(b));
             for m in mods {
                 if sdk::is_anticheat(&m.name) || sdk::is_anticheat(&m.full) {
                     refuse(&m);
@@ -193,6 +200,40 @@ pub fn in_loader() -> bool {
 /// the game's entry point, so no thread of the game's can be in a function being hooked.
 pub fn starting() -> bool {
     STARTING.with(Cell::get)
+}
+
+/// Whether `kind` keeps process-wide detours and swap tables for one module at a time.
+fn single_instance_sdk(kind: sdk::Sdk) -> bool {
+    !matches!(kind, sdk::Sdk::SteamClient | sdk::Sdk::PlayFabCore)
+}
+
+/// Returns the first module's path if `kind` is already hooked. When `claim` is true,
+/// records `(base, full)` as the hooked module for `kind` if none is yet.
+fn already_attached_sdk(kind: sdk::Sdk, base: usize, full: &str, claim: bool) -> Option<String> {
+    if !single_instance_sdk(kind) {
+        return None;
+    }
+    claim_sdk(&mut crate::sys::lock(&ATTACHED_SDKS), kind, base, full, claim)
+}
+
+fn claim_sdk(
+    attached: &mut HashMap<sdk::Sdk, (usize, String)>,
+    kind: sdk::Sdk,
+    base: usize,
+    full: &str,
+    claim: bool,
+) -> Option<String> {
+    if let Some((_, first)) = attached.get(&kind) {
+        return Some(first.clone());
+    }
+    if claim {
+        attached.insert(kind, (base, full.to_string()));
+    }
+    None
+}
+
+fn release_attached_sdk(attached: &mut HashMap<sdk::Sdk, (usize, String)>, base: usize) {
+    attached.retain(|_, (b, _)| *b != base);
 }
 
 fn watch_module(m: Mod) {
@@ -246,6 +287,18 @@ fn consider(m: Mod) {
     if kind.is_some_and(|k| k != sdk::Sdk::SteamClient) {
         crate::child::sdk_loaded(&m.name);
     }
+    if let Some(kind) = kind {
+        if let Some(first) = already_attached_sdk(kind, m.base as usize, &m.full, false) {
+            log!(
+                "module {} base={:p} sdk={} left untouched ({} is already hooked)",
+                m.full,
+                m.base,
+                sdk::label(kind),
+                first
+            );
+            return;
+        }
+    }
     if kind.is_some() && still_packed(&table.code) {
         log!("module {} is packed: hooking it once it has unpacked", m.full);
         crate::sys::swap::leave_alone(m.base as usize);
@@ -265,6 +318,16 @@ fn consider(m: Mod) {
         return;
     }
     if let Some(kind) = kind {
+        if let Some(first) = already_attached_sdk(kind, m.base as usize, &m.full, true) {
+            log!(
+                "module {} base={:p} sdk={} left untouched ({} is already hooked)",
+                m.full,
+                m.base,
+                sdk::label(kind),
+                first
+            );
+            return;
+        }
         let anticheat = table
             .code
             .iter()
@@ -903,6 +966,7 @@ unsafe extern "system" fn on_dll(reason: u32, data: *const LdrNote, _: *mut core
     if reason == 2 {
         let base = unsafe { (*data).dll_base as usize };
         crate::sys::lock(&SEEN).remove(&base);
+        release_attached_sdk(&mut crate::sys::lock(&ATTACHED_SDKS), base);
         crate::sys::lock(&PACKED).retain(|(b, _, _, _)| *b != base);
         crate::sys::lock(&WRAPPED).remove(&base);
         return;
@@ -933,6 +997,37 @@ mod tests {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::System::LibraryLoader::LoadLibraryExW;
+
+    #[test]
+    fn second_copy_of_a_hooked_sdk_is_left_untouched() {
+        let mut attached = HashMap::new();
+        assert_eq!(claim_sdk(&mut attached, sdk::Sdk::SteamApi, 0x1000, r"C:\game\steam_api64.dll", false), None);
+        assert_eq!(claim_sdk(&mut attached, sdk::Sdk::SteamApi, 0x1000, r"C:\game\steam_api64.dll", true), None);
+        assert_eq!(
+            claim_sdk(&mut attached, sdk::Sdk::SteamApi, 0x2000, r"C:\game\wrapper\steam_api64.dll", false).as_deref(),
+            Some(r"C:\game\steam_api64.dll")
+        );
+        assert_eq!(
+            claim_sdk(&mut attached, sdk::Sdk::SteamApi, 0x2000, r"C:\game\wrapper\steam_api64.dll", true).as_deref(),
+            Some(r"C:\game\steam_api64.dll")
+        );
+        assert_eq!(claim_sdk(&mut attached, sdk::Sdk::Eos, 0x3000, r"C:\game\EOSSDK-Win64-Shipping.dll", true), None);
+        // Unloading an unrelated module keeps the hooked one; unloading the hooked one frees it.
+        release_attached_sdk(&mut attached, 0x2000);
+        assert_eq!(
+            claim_sdk(&mut attached, sdk::Sdk::SteamApi, 0x4000, r"C:\game\steam_api64.dll", false).as_deref(),
+            Some(r"C:\game\steam_api64.dll")
+        );
+        release_attached_sdk(&mut attached, 0x1000);
+        assert_eq!(claim_sdk(&mut attached, sdk::Sdk::SteamApi, 0x4000, r"C:\game\steam_api64.dll", true), None);
+        assert_eq!(
+            claim_sdk(&mut attached, sdk::Sdk::Eos, 0x5000, r"C:\game\other\EOSSDK-Win64-Shipping.dll", false).as_deref(),
+            Some(r"C:\game\EOSSDK-Win64-Shipping.dll")
+        );
+        assert!(!single_instance_sdk(sdk::Sdk::SteamClient));
+        assert!(!single_instance_sdk(sdk::Sdk::PlayFabCore));
+        assert!(single_instance_sdk(sdk::Sdk::SteamApi));
+    }
 
     /// A module the loader names without a file name gets its path's last part, split
     /// at either slash (Wine paths).

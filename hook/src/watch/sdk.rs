@@ -1,6 +1,6 @@
 //! Which SDK a module is, decided from its export names rather than its file name.
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Sdk {
     SteamApi,
     SteamClient,

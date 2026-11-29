@@ -409,6 +409,11 @@ pub fn patch_imports() {
                 pending = true;
                 continue;
             }
+            // Only patch imports bound to this loaded instance of `sdk`, so a second
+            // module with the same file name never overwrites slots bound to the first.
+            if !theirs.is_empty() && !theirs.iter().any(|i| module_of(unsafe { i.slot.read() }) == *base) {
+                continue;
+            }
             if !theirs.is_empty() {
                 crate::sys::lock(&IMPORTERS).insert((module, *base));
             }
