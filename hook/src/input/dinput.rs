@@ -732,6 +732,21 @@ fn ranges_for(d: &Dev, f: &Format) -> Arc<[Option<(i32, i32)>]> {
     r
 }
 
+/// Updates a DirectInput keyboard `GetDeviceState` buffer for a `Virtual` copy:
+/// unfocused panes are cleared; the focused pane keeps DirectInput's own buffer (so
+/// custom keyboard data formats and exact scan codes work as-is) and falls back to
+/// packing `snap.keyboard` into a standard 256-byte buffer when DirectInput saw no keys
+/// down (e.g. a key already held when focus entered the pane).
+fn apply_keyboard_state(buf: &mut [u8], kb: &VirtualKeyboard) {
+    if !kb.active {
+        buf.fill(0);
+        return;
+    }
+    if buf.len() == 256 && !buf.iter().any(|&b| b & 0x80 != 0) && kb.keys.iter().any(|&w| w != 0) {
+        pack_keyboard(buf, kb);
+    }
+}
+
 fn dev_state(i: usize, this: usize, size: u32, out: *mut u8) -> i32 {
     let Some(h) = DEV_STATE.hooks[i].get() else { return E_FAIL };
     let rc = unsafe { h.call(this, size, out) };
@@ -752,18 +767,30 @@ fn dev_state(i: usize, this: usize, size: u32, out: *mut u8) -> i32 {
     };
     match (kind, p) {
         (Kind::Keyboard, Policy::Virtual(snap)) => {
-            crate::log::throttled("input: dinput kb state", 1, |_| {
-                log!("input: the game reads DirectInput keyboard (GetDeviceState, active={})", snap.keyboard.active);
-            });
-            buf.fill(0);
-            if snap.keyboard.active && size == 256 {
-                pack_keyboard(buf, &snap.keyboard);
+            let real_down = buf.iter().filter(|&&b| b & 0x80 != 0).count();
+            let snap_down = snap.keyboard.keys.iter().map(|w| w.count_ones()).sum::<u32>();
+            apply_keyboard_state(buf, &snap.keyboard);
+            let out_down = buf.iter().filter(|&&b| b & 0x80 != 0).count();
+            static TOLD: AtomicBool = AtomicBool::new(false);
+            if !TOLD.swap(true, Ordering::Relaxed) {
+                log!(
+                    "input: the game reads DirectInput keyboard (GetDeviceState, size={size}, active={})",
+                    snap.keyboard.active
+                );
+            }
+            if snap.keyboard.active && (real_down > 0 || snap_down > 0) {
+                crate::log::throttled("input: dinput kb active", 4, |n| {
+                    log!(
+                        "input: DirectInput keyboard key read n={n} (size={size}, real_down={real_down}, snap_down={snap_down}, out_down={out_down})"
+                    );
+                });
             }
         }
         (Kind::Mouse, Policy::Virtual(snap)) => {
-            crate::log::throttled("input: dinput mouse state", 1, |_| {
-                log!("input: the game reads DirectInput mouse (GetDeviceState, active={})", snap.mouse.active);
-            });
+            static TOLD: AtomicBool = AtomicBool::new(false);
+            if !TOLD.swap(true, Ordering::Relaxed) {
+                log!("input: the game reads DirectInput mouse (GetDeviceState, size={size}, active={})", snap.mouse.active);
+            }
             if !snap.mouse.active {
                 buf.fill(0);
             }
@@ -839,21 +866,24 @@ fn dev_data(i: usize, this: usize, size: u32, data: *mut u8, count: *mut u32, fl
     let sz = size as usize;
     match (d.kind, p) {
         (Kind::Keyboard, Policy::Virtual(snap)) if snap.keyboard.active => {
-            crate::log::throttled("input: dinput kb data", 1, |_| {
+            static TOLD: AtomicBool = AtomicBool::new(false);
+            if !TOLD.swap(true, Ordering::Relaxed) {
                 log!("input: the game reads DirectInput keyboard (GetDeviceData, active=true)");
-            });
+            }
         }
         (Kind::Mouse, Policy::Virtual(snap)) if snap.mouse.active => {
-            crate::log::throttled("input: dinput mouse data", 1, |_| {
+            static TOLD: AtomicBool = AtomicBool::new(false);
+            if !TOLD.swap(true, Ordering::Relaxed) {
                 log!("input: the game reads DirectInput mouse (GetDeviceData, active=true)");
-            });
+            }
         }
         // A key let go, or a mouse button (DIMOFS_BUTTON0..7), still reaches a copy that
         // doesn't have them now: it was pressed while it did.
         (Kind::Keyboard, _) => {
-            crate::log::throttled("input: dinput kb data held", 1, |_| {
+            static TOLD: AtomicBool = AtomicBool::new(false);
+            if !TOLD.swap(true, Ordering::Relaxed) {
                 log!("input: the game reads DirectInput keyboard (GetDeviceData, held back while unfocused)");
-            });
+            }
             unsafe { *count = keep_events(data, sz, n, |_, v| v & 0x80 == 0) };
         }
         (Kind::Mouse, _) => unsafe { *count = keep_events(data, sz, n, |ofs, v| (12..20).contains(&ofs) && v & 0x80 == 0) },
@@ -1252,6 +1282,32 @@ mod tests {
         let down: Vec<usize> = (0..256).filter(|i| s[*i] != 0).collect();
         // DIK_SPACE 0x39, DIK_RCONTROL 0x9D, DIK_PAUSE 0xC5, DIK_LEFT 0xCB.
         assert_eq!(down, vec![0x39, 0x9D, 0xC5, 0xCB]);
+    }
+
+    #[test]
+    fn keyboard_state_preserves_focused_buffer_and_clears_unfocused() {
+        let mut kb = VirtualKeyboard { active: true, ..Default::default() };
+        kb.set(0x20, true); // Space -> DIK_SPACE (0x39)
+
+        // Custom-sized keyboard buffer stays intact while focused, cleared when unfocused.
+        let mut custom = [0u8; 64];
+        custom[7] = 0x80;
+        apply_keyboard_state(&mut custom, &kb);
+        assert_eq!(custom[7], 0x80);
+        apply_keyboard_state(&mut custom, &VirtualKeyboard::default());
+        assert_eq!(custom[7], 0);
+
+        // Standard 256-byte buffer keeps DirectInput's own pressed keys without overwriting.
+        let mut standard = [0u8; 256];
+        standard[0x11] = 0x80;
+        apply_keyboard_state(&mut standard, &kb);
+        assert_eq!(standard[0x11], 0x80);
+        assert_eq!(standard[0x39], 0);
+
+        // Empty 256-byte buffer falls back to virtual keyboard state.
+        let mut empty = [0u8; 256];
+        apply_keyboard_state(&mut empty, &kb);
+        assert_eq!(empty[0x39], 0x80);
     }
 
     #[test]
