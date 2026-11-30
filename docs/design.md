@@ -682,6 +682,10 @@ session; a Linux one (frames read back as pixels) isn't at the same level yet.
   game hid it (`ShowCursor`, or `SetCursor` with none), and when the mouse sits still
   while players are on controllers. A cursor the focused pane's game sets is the
   session's real pointer over the window, so a hardware cursor stays one.
+  A game that reads the keyboard and mouse in hooks of its own (`WH_KEYBOARD`,
+  `WH_MOUSE`), which Windows runs only for the devices' own input and never for the
+  messages the session posts, has them called with each key and mouse message its pane is
+  forwarded (`hook/src/msghook.rs`).
 - **Players' saves** (`hook/src/saves/`, `launcher/src/saves.rs`). Player 1's copy uses
   the game's own saves, untouched and the same ones it has when played alone. In players
   2–4's copies, the file calls for a save folder (Windows' data folders, Documents,

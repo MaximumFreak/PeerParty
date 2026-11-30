@@ -17,6 +17,7 @@ mod cpu;
 mod instance;
 mod invite;
 mod ipc;
+mod msghook;
 mod net;
 mod overlay;
 mod pointer;

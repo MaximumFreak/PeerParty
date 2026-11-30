@@ -574,6 +574,7 @@ unsafe extern "system" fn focus_proc(h: HWND, m: u32, w: usize, l: isize) -> isi
     if spoof && m == WM_MOUSEMOVE {
         l = crate::input::on_forwarded_mouse_move(h as isize, l);
     }
+    let marked_key = spoof && matches!(m, WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP) && l & peerparty_protocol::session::FORWARDED_KEY != 0;
     let clean_l = clean_forwarded_key_lparam(m, l, spoof);
     if clean_l != l {
         l = clean_l;
@@ -587,6 +588,23 @@ unsafe extern "system" fn focus_proc(h: HWND, m: u32, w: usize, l: isize) -> isi
         crate::log::throttled("window: wm_input foreground", 1, |_| {
             log!("window: rewrote WM_INPUT wParam from RIM_INPUTSINK to RIM_INPUT on window 0x{:x}", h as usize);
         });
+    }
+    // Windows runs a game's own keyboard and mouse hooks (`WH_KEYBOARD`, `WH_MOUSE`) only
+    // for input it takes from the devices, never for what the session posts: they get the
+    // forwarded input here, as they would have played alone (msghook.rs). A mouse message
+    // while one of this process's windows is the real one in front may be the device's
+    // own, which Windows handed them already.
+    if spoof {
+        let took = if marked_key {
+            crate::msghook::forwarded_key(w, l)
+        } else if crate::msghook::is_mouse_message(m) && crate::msghook::any() && !real_foreground_is_ours() {
+            crate::msghook::forwarded_mouse(h as isize, m, w, l)
+        } else {
+            false
+        };
+        if took {
+            return 0;
+        }
     }
     // The game's window sits behind the session's, so Windows never sends it WM_SETCURSOR.
     // Synthesize it right before forwarded mouse moves and button presses (just as Windows
@@ -1228,7 +1246,7 @@ fn arm_user32(src: &crate::sys::detour::Source) -> usize {
     one!(CHANGE_DISPLAY_EX_A, c"ChangeDisplaySettingsExA", ChangeDisplayExFn, detour_change_display_ex_a);
     one!(CHANGE_DISPLAY_W, c"ChangeDisplaySettingsW", ChangeDisplayFn, detour_change_display_w);
     one!(CHANGE_DISPLAY_A, c"ChangeDisplaySettingsA", ChangeDisplayFn, detour_change_display_a);
-    n + crate::pointer::arm(src)
+    n + crate::pointer::arm(src) + crate::msghook::arm(src)
 }
 
 const WM_KEYDOWN: u32 = 0x0100;
@@ -1643,6 +1661,16 @@ unsafe extern "system" fn detour_enum_display_a(dev: *const u8, mode: u32, dm: *
         patch_devmode(mode, dm, DEVMODEA_SIZE, DEVMODEA_PELS_WIDTH, DEVMODEA_PELS_HEIGHT);
     }
     ok
+}
+
+/// Whether the window really in front (not as the game is told) is one of this
+/// process's.
+fn real_foreground_is_ours() -> bool {
+    let real = match GET_FOREGROUND.get() {
+        Some(h) => unsafe { h.call() },
+        None => unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as isize },
+    };
+    is_our_window(real)
 }
 
 unsafe extern "system" fn detour_get_foreground() -> isize {
