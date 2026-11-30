@@ -546,6 +546,9 @@ pub struct Overlay {
     pub page: Page,
     /// Opened from the game's invite dialog: the Players page invites.
     pub invite_mode: bool,
+    /// Opened from the game's "Add friend" button: the Players page says first that
+    /// everyone on it is a friend already (PeerParty has no friend requests).
+    pub friend_add: bool,
     sel: usize,
     scroll_to_sel: bool,
     /// The selected row's `Row::key`, to find it again after a state update.
@@ -695,6 +698,7 @@ impl Overlay {
         Overlay {
             page: Page::Players,
             invite_mode: false,
+            friend_add: false,
             sel: 0,
             scroll_to_sel: false,
             sel_key: None,
@@ -718,6 +722,7 @@ impl Overlay {
     pub fn open(&mut self, page: Page, invite_mode: bool) {
         self.page = page;
         self.invite_mode = invite_mode;
+        self.friend_add = false;
         self.sel = 0;
         self.scroll_to_sel = true;
         self.sel_key = None;
@@ -983,6 +988,9 @@ impl Overlay {
         let st = &self.state;
         let in_real_lobby = st.lobby.as_ref().is_some_and(|l| l.kind != "photon.room");
         let mut rows: Vec<Row> = self.alert().into_iter().collect();
+        if self.friend_add {
+            rows.push(Row::info(t!("overlay.friend_add"), t!("overlay.friend_add_detail")).icon(Icon::People, Tone::Good));
+        }
         if let Some(l) = st.lobby.as_ref().filter(|l| l.kind == "photon.room") {
             rows.push(self.room_row(l));
         }
@@ -2380,6 +2388,28 @@ mod tests {
         o.state = invites_state(&[(4, "Pat")], 1);
         let cmds = press(&ctx, &mut tex, &mut o, &mut prefs, Nav { select: true, ..Nav::default() });
         assert_eq!(accepted(&cmds), Some(4));
+    }
+
+    /// The game's "Add friend" button opens the players with a word on top that they're
+    /// friends already, and the players still selectable under it; the page opened any
+    /// other way doesn't say it.
+    #[test]
+    fn add_friend_says_everyone_is_a_friend_already() {
+        crate::i18n::set("en");
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx);
+        let (mut tex, mut prefs) = (Textures::default(), Prefs::default());
+        let mut o = Overlay::new("Game".into());
+        o.state = invites_state(&[(3, "Alex")], 0);
+        o.open(Page::Players, false);
+        o.friend_add = true;
+        press(&ctx, &mut tex, &mut o, &mut prefs, Nav::default());
+        let rows = o.rows();
+        assert_eq!(rows[0].title, t!("overlay.friend_add"));
+        assert!(!rows[0].selectable);
+        assert!(rows[o.sel].selectable && rows[o.sel].title.contains("Alex"), "{:?}", rows[o.sel].title);
+        o.open(Page::Players, false);
+        assert!(!o.rows().iter().any(|r| r.title == t!("overlay.friend_add")));
     }
 
     /// The selected row itself goes away: the selection moves to its neighbour, and a

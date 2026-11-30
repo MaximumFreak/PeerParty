@@ -230,15 +230,23 @@ pub fn dialog_target() -> Option<(String, Option<Lobby>)> {
 
 /// Steam's `ActivateGameOverlay` / `ActivateGameOverlayToUser` dialog names, to pages.
 pub fn steam_dialog(dialog: &str, peer: Option<PeerId>) -> bool {
+    page(steam_page(dialog, peer.is_some()), peer)
+}
+
+/// The overlay page for Steam dialog `dialog`, about a LAN player or not. A game's "Add
+/// friend" button (`friendadd`, and the other friend-request dialogs with no one named)
+/// gets the players page with a word that there's nothing to add: everyone playing
+/// through PeerParty is a friend already.
+fn steam_page(dialog: &str, peer: bool) -> &'static str {
     let d = dialog.to_ascii_lowercase();
-    let p = match (d.as_str(), peer) {
-        (_, Some(_)) => "profile",
-        ("friends" | "players" | "community" | "chat" | "officialgamegroup", None) => "friends",
-        ("lobbyinvite", None) => "invite",
-        ("settings", None) => "settings",
+    match (d.as_str(), peer) {
+        (_, true) => "profile",
+        ("friends" | "players" | "community" | "chat" | "officialgamegroup", false) => "friends",
+        ("friendadd" | "friendrequestaccept" | "friendrequestignore" | "friendremove", false) => "friendadd",
+        ("lobbyinvite", false) => "invite",
+        ("settings", false) => "settings",
         _ => "home",
-    };
-    page(p, peer)
+    }
 }
 
 /// The launcher's frame for drawing inside the game is ready (`video`).
@@ -249,6 +257,20 @@ pub fn frame_ready(name: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Steam's dialog names reach the page that does what the game's button meant: its
+    /// friends and invite buttons the players page, its "Add friend" button the players
+    /// page saying everyone there is a friend already, a LAN player's dialog their page.
+    #[test]
+    fn steam_dialogs_open_the_page_their_button_meant() {
+        assert_eq!(steam_page("friends", false), "friends");
+        assert_eq!(steam_page("Players", false), "friends");
+        assert_eq!(steam_page("friendadd", false), "friendadd");
+        assert_eq!(steam_page("FriendRequestAccept", false), "friendadd");
+        assert_eq!(steam_page("friendadd", true), "profile");
+        assert_eq!(steam_page("lobbyinvite", false), "invite");
+        assert_eq!(steam_page("achievements", false), "home");
+    }
 
     /// A hold the launcher never ends (it didn't see the buttons go up) ends by itself:
     /// controllers reach the game again, and the hold is gone (not ended again at the

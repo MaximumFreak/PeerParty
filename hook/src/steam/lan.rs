@@ -146,6 +146,7 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) {
     }
     crate::steam::obj::note_flat(exports);
     crate::steam::own::note(exports);
+    crate::steam::note_dispatch(exports);
     crate::sys::swap::register(base, module_name, resolve);
     net::subscribe(Front::Steam);
     ON.store(true, Ordering::Relaxed);
@@ -255,7 +256,11 @@ fn resolve(name: &str) -> Option<usize> {
         "SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog" => {
             invite_dialog_lobby as *const () as usize
         }
-        _ => return crate::steam::own::resolve(name).or_else(|| crate::steam::obj::flat_swap(name)),
+        _ => {
+            return crate::steam::dispatch_swap(name)
+                .or_else(|| crate::steam::own::resolve(name))
+                .or_else(|| crate::steam::obj::flat_swap(name))
+        }
     };
     log::throttled(&format!("steam-lan resolve {name}"), 1, |_| {
         log!("steam-lan {name}: lan")

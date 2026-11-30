@@ -1022,7 +1022,10 @@ PeerParty's SDK answers and, while the overlay shows, its controllers held still
   `ActivateGameOverlayToUser`, the invite dialogs (`ActivateGameOverlayInviteDialog`,
   `...ConnectString`), EOS's `EOS_UI_ShowFriends` / `ShowNativeProfile` /
   `ShowBlockPlayer` / `ShowReportPlayer`, GOG's `ShowOverlayInviteDialog`. The invite
-  dialogs open the Players page in invite mode (pick players, or everyone). Games hear it
+  dialogs open the Players page in invite mode (pick players, or everyone). A game's "Add
+  friend" button (`ActivateGameOverlay("friendadd")` and the other friend-request dialogs)
+  opens the Players page saying everyone on it is a friend already: PeerParty has no
+  friend requests, its players show up by themselves. Games hear it
   open and close as their store's overlay (`GameOverlayActivated_t`, EOS's display
   settings), so they pause or free the cursor as they do for Steam's.
 - Pages, for what can be done in the game now (how it looks and opens is set in the

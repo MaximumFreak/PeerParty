@@ -276,7 +276,10 @@ has no game or SDK code in it.
   ignored).
 - Callbacks and call results reach the game through its own dispatch: registered
   `CCallbackBase` / `CCallResult` objects after `SteamAPI_RunCallbacks`, or the
-  ManualDispatch queue. PeerParty's `SteamAPICall_t` handles come from a reserved range;
+  ManualDispatch queue. A steam_api that folded its `RunCallbacks` exports into one body
+  gets that body hooked as the dispatch (it is one, whichever name is called); a dispatch
+  export whose code has no hook is taken by name instead (`dispatch_swap`), so callbacks
+  still go out after steam_api's own. PeerParty's `SteamAPICall_t` handles come from a reserved range;
   a game that polls them (ISteamUtils's `IsAPICallCompleted` / `GetAPICallResult`) gets
   them from ISteamUtils's stand-in.
 - Not carried: anything that needs Valve's relay network (Valve-hosted dedicated

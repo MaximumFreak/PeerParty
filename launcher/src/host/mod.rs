@@ -2037,11 +2037,13 @@ impl SessionHost {
             HookMsg::Open { page, peer } => {
                 let asked = format!("{page} {}", peer.as_deref().unwrap_or(""));
                 let invite = page == "invite";
+                // The game's "Add friend": the players, saying they're friends already.
+                let friend_add = page == "friendadd";
                 // Anything else (the game's "settings", its overlay's home) opens where
                 // the overlay opens by itself; its settings are the launcher window's.
                 let landing = self.landing(i);
                 let page = match page.as_str() {
-                    "friends" | "invite" | "invites" => Page::Players,
+                    "friends" | "invite" | "invites" | "friendadd" => Page::Players,
                     "profile" => match peer {
                         Some(p) => Page::Profile(p),
                         None => Page::Players,
@@ -2055,6 +2057,8 @@ impl SessionHost {
                 if self.prefs.overlay && !again {
                     self.show(i, page, invite, "the game");
                     if self.panes[i].visible {
+                        self.panes[i].overlay.friend_add = friend_add;
+                        self.panes[i].render.dirty = true;
                         self.panes[i].nav.game_asked = Some(asked);
                     }
                 }

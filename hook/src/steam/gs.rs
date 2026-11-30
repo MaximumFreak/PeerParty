@@ -346,6 +346,11 @@ pub fn piggyback_run_callbacks() -> bool {
     RUN_CALLBACKS.get().is_none()
 }
 
+/// Whether SteamGameServer_RunCallbacks's own code carries PeerParty's hook.
+pub fn run_callbacks_hooked() -> bool {
+    RUN_CALLBACKS.get().is_some()
+}
+
 /// The game server's dispatch pipe, once the game has started a game server.
 pub fn server_pipe() -> Option<i32> {
     let started = SERVER_STARTED.load(Ordering::Relaxed);
@@ -1517,9 +1522,14 @@ pub fn attach(exports: &[Export]) -> Vec<usize> {
     try_arm("SteamGameServer_Shutdown", &|a| arm(&SHUTDOWN, a, detour_shutdown as VoidFn));
     let client_run_cb = exports.iter().find(|e| e.name == "SteamAPI_RunCallbacks").map(|e| e.addr as usize);
     if find("SteamGameServer_RunCallbacks").is_some_and(|a| Some(a) == client_run_cb) {
-        // steam/mod.rs already hooked SteamAPI_RunCallbacks at this address, and
-        // delivers game server callbacks there too (`piggyback_run_callbacks`).
-        log!("steam-gs: SteamGameServer_RunCallbacks shares SteamAPI_RunCallbacks: server callbacks go out there too");
+        // steam/mod.rs hooks SteamAPI_RunCallbacks at this address (the RunCallbacks
+        // family is one dispatch there), and delivers game server callbacks there too
+        // (`piggyback_run_callbacks`); without that hook both are taken by name.
+        if crate::steam::run_callbacks_hooked() {
+            log!("steam-gs: SteamGameServer_RunCallbacks shares SteamAPI_RunCallbacks: server callbacks go out there too");
+        } else {
+            log!("steam-gs: SteamGameServer_RunCallbacks shares SteamAPI_RunCallbacks, whose code has no hook: both are taken by name, server callbacks go out after either");
+        }
     } else {
         try_arm("SteamGameServer_RunCallbacks", &|a| arm(&RUN_CALLBACKS, a, detour_run_callbacks as VoidFn));
     }
