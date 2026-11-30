@@ -197,6 +197,15 @@ both.
   where every service is PeerParty's (`lan`) until changed; without the variable a service
   is PeerParty's too. `auto` and `official` leave the game's rooms on the service's servers,
   where PeerParty's overlay can't invite to them.
+- `PEERPARTY_NETWORK=official` (the game page's switch, under the game's name: PeerParty
+  Network or Official Servers; `--set network=official` for one run): the game talks to its
+  own online services untouched. Every networking layer is off (each service's stand-in,
+  host name redirection, the typed-IP forwarder, the HTTPS stand-ins, the game's curl,
+  function swapping, invites, the call log, the SteamID of its own), every service's mode is
+  `official`, and there is no LAN engine, room, public sessions or voice. Split screen,
+  more than one copy, controllers, keyboard and mouse, windows, saves and the overlay still
+  work. With it on, the game's Advanced services and networking parts don't apply; they
+  do again with PeerParty Network (the default).
 - `PEERPARTY_NAME`: the name other players see, in every service (Steam's persona name,
   EOS and GOG display names, PlayFab, Unity). Set from the launcher's Settings ("Your
   name"); empty means the Windows user name, and a second copy on one PC adds " (2)".

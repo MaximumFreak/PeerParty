@@ -517,8 +517,9 @@ fn consider(m: Mod) {
         }
     } else if m.name.eq_ignore_ascii_case("crypt32.dll") {
         // PeerParty's HTTPS server answers the services in `https::services()`: its
-        // certificate check is needed unless every one of their layers is off.
-        let https = crate::https::services().iter().any(|s| !crate::net::skip(s.name));
+        // certificate check is needed unless every one of them is off for this game, its
+        // layer turned off or its mode set to the official servers.
+        let https = crate::https::services().iter().any(|s| !crate::net::skip(s.name) && crate::config::modes::mode(s.name) != crate::config::modes::Mode::Official);
         if https && crate::https::attach_crypt32(&table.code) {
             log!("tls {} certificate check noted (hooked only once PeerParty's HTTPS server starts)", m.full);
         }

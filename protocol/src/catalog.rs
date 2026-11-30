@@ -193,6 +193,22 @@ pub fn layer(id: &str) -> Option<&'static LayerEntry> {
     LAYERS.iter().find(|l| l.id.eq_ignore_ascii_case(id))
 }
 
+/// The layers that stay on with Official Servers (`env::NETWORK`): they only touch this
+/// PC (the overlay drawn in the game, controllers held while it shows). Every other layer
+/// is part of PeerParty's networking, or hooks an online SDK, and is off then.
+pub const LOCAL_LAYERS: &[&str] = &["padblock", "present"];
+
+/// Whether a layer is part of PeerParty's networking (off with Official Servers). An id
+/// that isn't a layer (`input`, `video`, which only `PEERPARTY_SKIP` names) isn't.
+pub fn is_network_layer(id: &str) -> bool {
+    layer(id).is_some_and(|l| !LOCAL_LAYERS.contains(&l.id))
+}
+
+/// Every networking layer (`is_network_layer`), in `LAYERS`' order.
+pub fn network_layers() -> impl Iterator<Item = &'static LayerEntry> {
+    LAYERS.iter().filter(|l| is_network_layer(l.id))
+}
+
 /// The layers the launcher's game page lists, in its order.
 pub fn game_page_layers() -> impl Iterator<Item = &'static LayerEntry> {
     LAYERS.iter().filter(|l| l.on_game_page)
@@ -304,6 +320,24 @@ mod tests {
         // The hook's names for services left on their servers (modes.rs official_in_use).
         assert_eq!(sdk_label("ugs"), "Unity Gaming Services");
         assert_eq!(sdk_label("nothing"), "an online service");
+    }
+
+    #[test]
+    fn official_servers_keep_only_the_local_layers() {
+        let kept: Vec<&str> = LAYERS.iter().filter(|l| !is_network_layer(l.id)).map(|l| l.id).collect();
+        assert_eq!(kept, ["padblock", "present"]);
+        for id in ["steam", "eos", "photon", "ugs", "playfab", "galaxy", "demonware", "xboxlive", "xgameui", "vivox", "invite", "ipfwd", "dns", "swap", "curl", "steamown", "calls", "PHOTON"] {
+            assert!(is_network_layer(id), "{id}");
+        }
+        // Not layers: only PEERPARTY_SKIP names them, and they're local.
+        assert!(!is_network_layer("input") && !is_network_layer("video") && !is_network_layer("nothing"));
+        // Every service's own layer is a networking one.
+        for s in SDKS {
+            if let Some(l) = s.layer {
+                assert!(is_network_layer(l), "{}", s.id);
+            }
+        }
+        assert_eq!(network_layers().count(), LAYERS.len() - LOCAL_LAYERS.len());
     }
 
     #[test]

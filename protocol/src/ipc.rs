@@ -93,6 +93,9 @@ fn u32_or(v: &Json, key: &str, default: u32) -> Option<u32> {
 pub enum InviteBlock {
     /// The game's online play is on these services' own servers (their labels).
     Official(Vec<String>),
+    /// The game was started with Official Servers (`env::NETWORK`): PeerParty's
+    /// networking is off for it.
+    OfficialServers,
     /// The game hosts a room on PeerParty's Photon, which has no invites: its name.
     PhotonRoom(String),
     /// The layers the game's lobbies travel through are turned off (their ids).
@@ -109,6 +112,7 @@ impl InviteBlock {
     pub fn code(&self) -> &'static str {
         match self {
             InviteBlock::Official(_) => "official",
+            InviteBlock::OfficialServers => "official_servers",
             InviteBlock::PhotonRoom(_) => "photon_room",
             InviteBlock::LayersOff(_) => "layers_off",
             InviteBlock::Unsupported(_) => "unsupported",
@@ -124,6 +128,9 @@ impl InviteBlock {
                 "This game's online play goes through {}'s own servers, which PeerParty can't invite through: use the game's own invites or room codes, or set it to PeerParty's own in this game's page in PeerParty (Advanced, Online services)",
                 names.join(" and ")
             ),
+            InviteBlock::OfficialServers => {
+                "This game is set to Official Servers in PeerParty, so it plays online through its own servers: use the game's own invites, or switch it to PeerParty Network on its page in PeerParty".into()
+            }
             InviteBlock::PhotonRoom(room) => {
                 format!("This game has no invites: players on your network join your session from the game's own menu (room {room})")
             }
@@ -139,7 +146,7 @@ impl InviteBlock {
         match self {
             InviteBlock::Official(items) | InviteBlock::LayersOff(items) | InviteBlock::Unsupported(items) => pairs.push(("items", strs(items))),
             InviteBlock::PhotonRoom(room) => pairs.push(("room", Json::str(room.as_str()))),
-            InviteBlock::LearnFirst | InviteBlock::HostFirst => {}
+            InviteBlock::OfficialServers | InviteBlock::LearnFirst | InviteBlock::HostFirst => {}
         }
         Json::obj(pairs)
     }
@@ -147,6 +154,7 @@ impl InviteBlock {
     pub fn from_json(v: &Json) -> Option<InviteBlock> {
         Some(match v.get("code").as_str()? {
             "official" => InviteBlock::Official(texts(v, "items")),
+            "official_servers" => InviteBlock::OfficialServers,
             "photon_room" => InviteBlock::PhotonRoom(text(v, "room")?),
             "layers_off" => InviteBlock::LayersOff(texts(v, "items")),
             "unsupported" => InviteBlock::Unsupported(texts(v, "items")),
@@ -716,6 +724,7 @@ mod tests {
         );
         for b in [
             InviteBlock::Official(names(&["Photon"])),
+            InviteBlock::OfficialServers,
             InviteBlock::PhotonRoom("R".into()),
             InviteBlock::LayersOff(names(&["steam"])),
             InviteBlock::Unsupported(names(&["Vivox"])),

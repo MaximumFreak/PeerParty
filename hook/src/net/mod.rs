@@ -85,6 +85,14 @@ pub fn enabled() -> bool {
     crate::config::HookConfig::global().active
 }
 
+/// The game was started with Official Servers (`PEERPARTY_NETWORK=official`): every
+/// networking layer is off (`skip`), every service on its own servers, and the LAN engine
+/// never starts. Input, windows, split screen, saves and the overlay still run.
+pub fn official_servers() -> bool {
+    let c = crate::config::HookConfig::global();
+    c.active && c.official_network
+}
+
 fn core_log(line: &str) {
     log!("{line}");
 }
@@ -239,6 +247,10 @@ pub fn skip(layer: &str) -> bool {
     static LOGGED: std::sync::Once = std::sync::Once::new();
     let c = crate::config::HookConfig::global();
     LOGGED.call_once(|| {
+        if c.official_network {
+            let off: Vec<&str> = catalog::network_layers().map(|l| l.id).collect();
+            log!("network: Official Servers: peerparty's networking is off for this game (layers off: {}); every service uses its own servers", off.join(", "));
+        }
         if !c.skip.is_empty() {
             log!("skipping peerparty layers: {}", c.skip.join(", "));
         }
@@ -253,7 +265,9 @@ static OFF_NEEDED: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 /// servers): if the player turned the layer off, it's noted for the overlay, which says
 /// what that costs and where to turn it back on. Nothing when the layer is on.
 pub fn needed_but_off(layer: &'static str) {
-    if !skip(layer) {
+    // With Official Servers every networking layer is off by the player's choice: the
+    // overlay says that once (`invite::why_not`), not what each layer costs.
+    if !skip(layer) || official_servers() {
         return;
     }
     let mut v = crate::sys::lock(&OFF_NEEDED);
@@ -266,6 +280,9 @@ pub fn needed_but_off(layer: &'static str) {
 /// The turned-off layers that matter in this run, for the overlay: the general ones
 /// whenever they're off, a service's only once the game used that service.
 pub fn off_layers() -> Vec<&'static str> {
+    if official_servers() {
+        return Vec::new();
+    }
     // The layers that touch every game: whenever one is off, the overlay says so.
     let mut v: Vec<&'static str> = catalog::always_reported_layers().map(|l| l.id).filter(|l| skip(l)).collect();
     v.extend(crate::sys::lock(&OFF_NEEDED).iter().copied());
@@ -289,7 +306,9 @@ pub fn on_exit() {
 }
 
 pub fn lan() -> Option<&'static Lan> {
-    if !enabled() {
+    // Official Servers: no LAN engine at all (no beacons, peer connections, internet
+    // play or voice), whatever asks for it.
+    if !enabled() || official_servers() {
         return None;
     }
     LAN.get_or_init(|| match Lan::global(&game_key(), dedicated(), core_log) {

@@ -31,6 +31,10 @@ pub const OTHER_NAME: &str = "PEERPARTY_OTHER_NAME";
 pub const SKIP: &str = "PEERPARTY_SKIP";
 /// Each service's mode: `PEERPARTY_MODE_<SDK>` (`mode_env_key`).
 pub const MODE_PREFIX: &str = "PEERPARTY_MODE_";
+/// The game's network for the run: `official` (Official Servers: every networking layer
+/// off and every service on its own servers, only PeerParty's local features left, such as
+/// split screen) or `peerparty` (the default). `official_network` reads it.
+pub const NETWORK: &str = "PEERPARTY_NETWORK";
 /// Where the overlay is drawn: `ingame` inside the game's frames, else a window.
 pub const DRAW: &str = "PEERPARTY_DRAW";
 /// Whether invites are accepted without asking (`auto`) or asked about (`ask`).
@@ -271,6 +275,13 @@ pub fn env_mode(sdk_id: &str) -> SdkMode {
     parse_mode(&std::env::var(mode_env_key(sdk_id)).unwrap_or_default())
 }
 
+/// Whether a `NETWORK` value picks Official Servers: `official` (or `online`, `off`, `0`).
+/// Anything else, unset included, is PeerParty's network.
+pub fn official_network(v: &str) -> bool {
+    let v = v.trim();
+    ["official", "online", "off", "0"].iter().any(|w| v.eq_ignore_ascii_case(w))
+}
+
 /// A list's items: split at commas, semicolons and white space, each trimmed, empty
 /// ones dropped. Case is kept (`list_contains_ci` compares without it).
 pub fn parse_list(v: &str) -> Vec<&str> {
@@ -326,6 +337,16 @@ mod tests {
         assert_eq!(mode_env_key("photon"), "PEERPARTY_MODE_PHOTON");
         assert_eq!(mode_env_key("steamid"), "PEERPARTY_MODE_STEAMID");
         assert_eq!(env_mode("protocoltestsdk-unset"), SdkMode::Lan);
+    }
+
+    #[test]
+    fn the_network_switch_reads_forgivingly() {
+        for v in ["official", " Official ", "ONLINE", "off", "0"] {
+            assert!(official_network(v), "{v:?}");
+        }
+        for v in ["", "peerparty", "lan", "1", "on", "maybe"] {
+            assert!(!official_network(v), "{v:?}");
+        }
     }
 
     #[test]

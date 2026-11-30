@@ -63,17 +63,16 @@ impl App {
                 ui.add_space(18.0);
                 ui.add(egui::Label::new(egui::RichText::new(&g.name).font(theme::strong(23.0)).color(TEXT)).wrap());
                 let running = self.sessions.running(&key);
-                ui.horizontal_wrapped(|ui| {
-                    let origin = self.origin(&g, &key);
-                    let (r, _) = ui.allocate_exact_size(vec2(ui.painter().layout_no_wrap(origin.to_string(), theme::strong(11.0), TEXT).size().x + 14.0, 20.0), Sense::hover());
-                    widgets::badge(ui.painter(), r.min, origin, TEXT2, false);
-                    if !running.is_empty() {
+                if !running.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
                         let label = if running.len() > 1 { t!("game.running_n", n = running.len()) } else { t!("game.running").to_string() };
                         let (r, _) = ui.allocate_exact_size(vec2(ui.painter().layout_no_wrap(label.clone(), theme::strong(11.0), TEXT).size().x + 14.0, 20.0), Sense::hover());
                         widgets::badge(ui.painter(), r.min, &label, theme::GOOD, false);
-                    }
-                });
-                ui.add_space(14.0);
+                    });
+                }
+                ui.add_space(12.0);
+                network_switch(ui, &mut o);
+                ui.add_space(12.0);
                 self.play_button(ui, &g, &key, &o, &running, &mut actions);
                 ui.add_space(10.0);
                 let xbox = g.source == Source::Xbox;
@@ -116,8 +115,13 @@ impl App {
                 }
                 ui.add_space(12.0);
                 // With players on this PC the panel is about them: who can join shrinks to
-                // a line (unless the firewall needs fixing).
-                self.who_can_join(ui, &key, !xbox && o.players >= 2, &mut actions);
+                // a line (unless the firewall needs fixing). With Official Servers nobody
+                // joins through PeerParty: a line says where online play goes instead.
+                if o.official_servers {
+                    official_card(ui);
+                } else {
+                    self.who_can_join(ui, &key, !xbox && o.players >= 2, &mut actions);
+                }
                 // Players' saves: where more than one player is in play, or a later
                 // player has saves of its own.
                 if !xbox && (o.players >= 2 || o.play_as >= 2 || self.later_saves(&key, &g, &o)) {
@@ -128,9 +132,15 @@ impl App {
                 let own = o.auto_accept.is_some() || o.overlay.is_some() || o.voice.is_some() || o.steam_saves.is_some();
                 fold(ui, "game-own", Icon::Sliders, t!("game.own_title"), t!("game.own_sub"), own, |ui| {
                     let p = self.settings.prefs.clone();
-                    tri(ui, t!("game.own_auto_accept"), &mut o.auto_accept, p.auto_accept);
+                    // Invites and voice travel through PeerParty's network: with Official
+                    // Servers they're off whatever these say.
+                    let net = !o.official_servers;
+                    if !net {
+                        widgets::note(ui, Icon::Info, TEXT3, t!("game.adv_official"));
+                    }
+                    ui.add_enabled_ui(net, |ui| tri(ui, t!("game.own_auto_accept"), &mut o.auto_accept, p.auto_accept));
                     tri(ui, t!("game.own_overlay"), &mut o.overlay, p.overlay);
-                    tri(ui, t!("game.own_voice"), &mut o.voice, p.voice);
+                    ui.add_enabled_ui(net, |ui| tri(ui, t!("game.own_voice"), &mut o.voice, p.voice));
                     tri(ui, t!("game.own_saves"), &mut o.steam_saves, p.steam_saves);
                 });
                 ui.add_space(6.0);
@@ -761,15 +771,30 @@ impl App {
     }
 
     fn advanced(&mut self, ui: &mut egui::Ui, g: &super::scan::Game, key: &str, o: &mut GameOptions, actions: &mut Vec<Action>) {
+        // The network switch above is the one control over PeerParty's networking: with
+        // Official Servers every service is on its own servers and every networking part
+        // off (launch.rs `official_env`), so those settings show what they'd be, greyed.
+        let net = !o.official_servers;
         widgets::section(ui, t!("settings.services"));
+        if !net {
+            widgets::note(ui, Icon::Info, TEXT3, t!("game.adv_official"));
+        }
         for (sdk, label, default) in sdk_modes() {
             let global = self.settings.prefs.modes.get(sdk).cloned().unwrap_or_else(|| default.to_string());
             let mut labels = vec![t!("common.default_value", value = mode_labels(sdk)[mode_values().iter().position(|m| *m == global).unwrap_or(0)])];
             labels.extend(mode_labels(sdk).iter().map(|s| s.to_string()));
             let cur = o.modes.get(sdk).cloned().unwrap_or_default();
             let mut i = if cur.is_empty() { 0 } else { 1 + mode_values().iter().position(|m| *m == cur).unwrap_or(0) };
-            ui.label(egui::RichText::new(sdk_name(sdk, label)).size(13.0).color(TEXT2));
-            if widgets::stepper(ui, ("mode", sdk), &labels, &mut i, ui.available_width()).changed() {
+            // A service whose part is turned off below is left alone whatever its mode
+            // (`PEERPARTY_SKIP` wins in the hook): its mode is greyed and says why.
+            let part_off = service_part_off(sdk, &o.skip);
+            ui.label(egui::RichText::new(sdk_name(sdk, label)).size(13.0).color(if net && part_off.is_none() { TEXT2 } else { TEXT3 }));
+            let resp = ui.add_enabled_ui(net && part_off.is_none(), |ui| widgets::stepper(ui, ("mode", sdk), &labels, &mut i, ui.available_width())).inner;
+            let resp = match part_off {
+                Some(why) if net => resp.on_disabled_hover_text(why),
+                _ => resp,
+            };
+            if resp.changed() {
                 if i == 0 {
                     o.modes.remove(sdk);
                 } else {
@@ -780,18 +805,23 @@ impl App {
         widgets::section(ui, t!("game.adv_layers"));
         ui.add(egui::Label::new(egui::RichText::new(t!("game.adv_layers_sub")).size(12.0).color(TEXT3)).wrap());
         // Each switch is on while its layer is (the default): off puts it on the game's
-        // skip list (`PEERPARTY_SKIP`).
+        // skip list (`PEERPARTY_SKIP`). With Official Servers the networking ones are off
+        // anyway (shown greyed); the local ones still count.
         for (layer, what) in layers() {
-            let mut on = !o.skip.iter().any(|s| s == layer);
+            let enabled = net || !peerparty_protocol::catalog::is_network_layer(layer);
+            let mut on = !o.skip.iter().any(|s| s.eq_ignore_ascii_case(layer));
             let changed = ui
-                .horizontal(|ui| {
-                    let c = widgets::switch(ui, &mut on).changed();
-                    ui.add(egui::Label::new(egui::RichText::new(what).size(13.0).color(TEXT2)).wrap());
-                    c
+                .add_enabled_ui(enabled, |ui| {
+                    ui.horizontal(|ui| {
+                        let c = widgets::switch(ui, &mut on).changed();
+                        ui.add(egui::Label::new(egui::RichText::new(what).size(13.0).color(if enabled { TEXT2 } else { TEXT3 })).wrap());
+                        c
+                    })
+                    .inner
                 })
                 .inner;
             if changed {
-                o.skip.retain(|s| s != layer);
+                o.skip.retain(|s| !s.eq_ignore_ascii_case(layer));
                 if !on {
                     o.skip.push(layer.to_string());
                 }
@@ -973,6 +1003,50 @@ fn advanced_split(ui: &mut egui::Ui, o: &mut GameOptions) {
         }
     });
     ui.add(egui::Label::new(egui::RichText::new(t!("game.adv_compositor_sub")).size(12.0).color(TEXT3)).wrap());
+}
+
+/// The game page's network switch, where the source label was: PeerParty Network (the
+/// default) or Official Servers, the game's own online services with PeerParty's
+/// networking off. A line under it says what the choice means.
+fn network_switch(ui: &mut egui::Ui, o: &mut GameOptions) {
+    let options = [
+        (false, Icon::People, t!("game.net_peerparty"), t!("game.net_peerparty_sub")),
+        (true, Icon::Globe, t!("game.net_official"), t!("game.net_official_sub")),
+    ];
+    widgets::segmented_wide(ui, "game-network", &mut o.official_servers, &options);
+    ui.add_space(5.0);
+    let sub = if o.official_servers { t!("game.net_official_sub") } else { t!("game.net_peerparty_sub") };
+    ui.vertical_centered(|ui| {
+        ui.add(egui::Label::new(egui::RichText::new(sub).size(12.0).color(TEXT3)).truncate());
+    });
+}
+
+/// In place of who can join, with Official Servers: online play is the game's own.
+fn official_card(ui: &mut egui::Ui) {
+    widgets::card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+            ui.painter().rect_filled(r, 8.0, ACCENT.gamma_multiply(0.16));
+            Icon::Globe.paint(ui.painter(), r.center(), 14.0, ACCENT_HI);
+            ui.vertical(|ui| {
+                ui.add_space(-1.0);
+                ui.label(egui::RichText::new(t!("game.net_official")).size(13.5).color(TEXT));
+                ui.add_space(-7.0);
+                ui.add(egui::Label::new(egui::RichText::new(t!("game.net_official_note")).size(12.0).color(TEXT2)).wrap());
+            });
+        });
+    });
+}
+
+/// Why a service's mode doesn't count: its part of PeerParty is turned off for the game
+/// (what that costs, as the overlay says it), else None.
+fn service_part_off(sdk: &str, skip: &[String]) -> Option<&'static str> {
+    let layer = peerparty_protocol::catalog::sdk_entry(sdk)?.layer?;
+    if !skip.iter().any(|s| s.eq_ignore_ascii_case(layer)) {
+        return None;
+    }
+    super::settings::layer_off_effect(layer).or(Some(t!("game.adv_part_off")))
 }
 
 /// Anything under a game's Advanced that differs from the recommended.

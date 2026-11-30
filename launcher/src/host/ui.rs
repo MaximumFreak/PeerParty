@@ -657,6 +657,7 @@ pub fn layer_off_text(layer: &str) -> (String, String) {
 pub fn block_text(b: &InviteBlock) -> String {
     match b {
         InviteBlock::Official(names) => t!("hook.official", names = names.join(" and "), mode = t!("mode.lan")),
+        InviteBlock::OfficialServers => t!("hook.official_servers").into(),
         InviteBlock::PhotonRoom(room) => t!("hook.photon_room", room = room),
         InviteBlock::LayersOff(layers) => t!("hook.layers_off", names = layers.iter().map(|l| layer_name(l)).collect::<Vec<_>>().join(", ")),
         InviteBlock::Unsupported(names) => t!("hook.unsupported", names = names.join(" or ")),
@@ -2212,6 +2213,7 @@ mod tests {
         assert_eq!(block_text(&official), t!("hook.official", names = "Steam and Photon", mode = t!("mode.lan")));
         assert_eq!(block_text(&InviteBlock::Unsupported(vec!["PlayFab Party".into()])), t!("hook.unsupported", names = "PlayFab Party"));
         assert_eq!(block_text(&InviteBlock::LearnFirst), t!("hook.learn_invite"));
+        assert_eq!(block_text(&InviteBlock::OfficialServers), t!("hook.official_servers"));
         assert_eq!(block_text(&InviteBlock::HostFirst), t!("overlay.host_first"));
         // A note this build can't read as a block shows as the hook wrote it; none at all
         // asks to host first.

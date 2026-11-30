@@ -86,6 +86,11 @@ pub struct GameOptions {
     pub modes: HashMap<String, String>,
     /// PeerParty layers turned off for this game (`PEERPARTY_SKIP`).
     pub skip: Vec<String>,
+    /// Official Servers, the game page's network switch (`PEERPARTY_NETWORK=official`):
+    /// PeerParty's networking is off for this game, which talks to its own online
+    /// services; only the local features run. `modes` and the networking layers in
+    /// `skip` apply only with PeerParty Network (false, the default).
+    pub official_servers: bool,
     /// The key players meet under (`PEERPARTY_GAME`); empty is the exe's name.
     pub game_key: String,
     /// Players 2–4's saves: "" (each player's own, the default) or "shared" (player
@@ -223,6 +228,7 @@ impl Default for GameOptions {
             steam_saves: None,
             modes: HashMap::new(),
             skip: Vec::new(),
+            official_servers: false,
             game_key: String::new(),
             save_mode: String::new(),
             seed_saves: false,

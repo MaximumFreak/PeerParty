@@ -513,7 +513,8 @@ fn detect_foreign_overlays(split_screen: bool, steam_overlay_env: bool, steam_dl
 fn state() -> String {
     let mut fields: Vec<(&str, Json)> = Vec::new();
     fields.push(("pid", Json::u64(u64::from(std::process::id()))));
-    fields.push(("lan", Json::Bool(crate::net::enabled())));
+    fields.push(("lan", Json::Bool(crate::net::enabled() && !crate::net::official_servers())));
+    fields.push(("official_servers", Json::Bool(crate::net::official_servers())));
     let sdks: Vec<Json> = crate::net::fronts().iter().map(|f| Json::str(f.name())).collect();
     fields.push(("sdks", Json::Arr(sdks)));
     // Whether the game joins by room code (Photon): the overlay offers to copy and paste codes.

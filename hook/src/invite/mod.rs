@@ -406,6 +406,9 @@ pub fn why_not() -> Option<InviteBlock> {
     if can_invite() {
         return None;
     }
+    if net::official_servers() {
+        return Some(InviteBlock::OfficialServers);
+    }
     let fronts = net::fronts();
     Some(why_not_with(&fronts))
 }

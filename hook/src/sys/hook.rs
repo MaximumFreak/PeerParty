@@ -520,9 +520,10 @@ const MULTIPLAYER: &[&str] = &[
 ];
 
 /// `name`'s method ("ISteamMatchmaking CreateLobby") when it's one of `MULTIPLAYER` and
-/// `this` isn't a stand-in, while PeerParty's Steam layer is on.
+/// `this` isn't a stand-in, while PeerParty's Steam layer is on and Steam isn't left on
+/// its official servers (there every such call is steam_api's own, as it should be).
 fn bypassed(name: &str, this: usize) -> Option<String> {
-    if !MULTIPLAYER.contains(&name) || this == 0 || !crate::net::enabled() || crate::net::skip("steam") {
+    if !MULTIPLAYER.contains(&name) || this == 0 || !crate::net::enabled() || crate::net::skip("steam") || crate::config::modes::official_now("steam") {
         return None;
     }
     if crate::steam::obj::is_stand_in(this) {

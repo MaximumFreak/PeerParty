@@ -563,7 +563,13 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
     // The player's settings for this game (the launcher window's, ui.json), with
     // `--set` on top. Variables already set (a .bat's own) win over both.
     let settings = store::Settings::load();
-    let game = settings.options(&store::key_of(&listed));
+    let mut game = settings.options(&store::key_of(&listed));
+    // `--set network=official|peerparty`: the game page's network switch, for this run.
+    for (k, v) in &l.sets {
+        if k.eq_ignore_ascii_case("network") {
+            game.official_servers = penv::official_network(v);
+        }
+    }
     // The game's folder: programs started from it get PeerParty too (the hook's
     // child.rs), and PeerParty runs until the last of them ends (tree.rs). Not for a
     // packaged game, which follows its own package's programs.
@@ -591,7 +597,7 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
         );
     }
     let mut prefs = settings.prefs.effective_for(&game);
-    for (k, v) in &l.sets {
+    for (k, v) in l.sets.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("network")) {
         apply_set(&mut prefs, k, v);
     }
     settings_env(&mut env, &prefs, &game).map_err(|e| log_failure(&log_dir, &exe, e))?;
@@ -842,9 +848,18 @@ pub fn connect(env: &mut ChildEnv, pipe: &host::pipe::Pipe) {
     env.set(pipe.env_key(), pipe.endpoint.to_env_string());
 }
 
+/// Whether a run plays on the official servers: the game page's switch (or `--set
+/// network=official`), or `PEERPARTY_NETWORK` already set to it (a .bat's own).
+pub fn official_servers(env: &ChildEnv, game: &store::GameOptions) -> bool {
+    game.official_servers || env.get(penv::NETWORK).is_some_and(|v| penv::official_network(&v.to_string_lossy()))
+}
+
 /// The player's settings as the hook reads them, each unless the environment already
 /// says (a .bat's own variables, a test's).
 fn settings_env(env: &mut ChildEnv, prefs: &Prefs, game: &store::GameOptions) -> Result<(), LaunchError> {
+    if official_servers(env, game) {
+        return official_env(env, prefs, game);
+    }
     if !prefs.name.trim().is_empty() {
         env.set_default(penv::NAME, prefs.name.trim());
     }
@@ -899,6 +914,49 @@ fn settings_env(env: &mut ChildEnv, prefs: &Prefs, game: &store::GameOptions) ->
     }
     for (sdk, _, _) in store::sdk_modes() {
         env.set_default(&penv::mode_env_key(sdk), prefs.mode(game, sdk));
+    }
+    Ok(())
+}
+
+/// `settings_env` for Official Servers: the game talks to its own online services
+/// untouched. Every networking layer is off and every service set to its official
+/// servers (set, not defaulted: the switch is the one control here, over the game's
+/// Advanced services and parts and any such variable), with no internet play and no
+/// voice. What only this PC needs is kept: names, the overlay, saves, split screen.
+/// The hook does the same from `PEERPARTY_NETWORK` alone (hook/src/config/mod.rs).
+fn official_env(env: &mut ChildEnv, prefs: &Prefs, game: &store::GameOptions) -> Result<(), LaunchError> {
+    env.set(penv::NETWORK, "official");
+    eprintln!("peerparty: Official Servers: peerparty's networking is off for this game, which uses its own online servers (split screen, controllers, saves and the overlay still work)");
+    if !prefs.name.trim().is_empty() {
+        env.set_default(penv::NAME, prefs.name.trim());
+    }
+    if !prefs.other_name.trim().is_empty() {
+        env.set_default(penv::OTHER_NAME, prefs.other_name.trim());
+    }
+    if !game.compositor.trim().is_empty() {
+        env.set_default(penv::COMPOSITOR, game.compositor.trim());
+    }
+    env.set_default(penv::DRAW, &prefs.draw);
+    if !prefs.steam_saves {
+        env.set_default(penv::STEAM_SAVES, "0");
+    }
+    env.set(penv::INVITES, "ask");
+    env.set(penv::VOICE, "0");
+    env.set(penv::PUBLIC_VOICE, "0");
+    for k in [penv::ROOM, penv::PUBLIC, penv::INTERNET, penv::PUBLIC_NAME] {
+        env.remove(k);
+    }
+    // The game's own parts turned off (the local ones still count), then every
+    // networking layer.
+    let mut skip: Vec<String> = penv::parse_list(&env.get(penv::SKIP).unwrap_or_default().to_string_lossy()).into_iter().map(String::from).collect();
+    for id in game.skip.iter().map(String::as_str).chain(peerparty_protocol::catalog::network_layers().map(|l| l.id)) {
+        if !skip.iter().any(|s| s.eq_ignore_ascii_case(id)) {
+            skip.push(id.to_string());
+        }
+    }
+    env.set(penv::SKIP, skip.join(","));
+    for (sdk, _, _) in store::sdk_modes() {
+        env.set(&penv::mode_env_key(sdk), "official");
     }
     Ok(())
 }
@@ -1232,6 +1290,43 @@ mod tests {
             let text = String::from_utf16_lossy(&block);
             assert!(text.contains("PEERPARTY_TEST_CHILD_ENV=1\0"));
         }
+    }
+
+    /// Official Servers: every networking layer off and every service official, whatever
+    /// the game's Advanced says, no internet play or voice, the game's own local parts
+    /// still off; PeerParty Network leaves the game's Advanced as it is.
+    #[test]
+    fn official_servers_turn_peerpartys_networking_off() {
+        let prefs = Prefs { room: "not a room code".into(), public: true, voice: true, public_voice: true, ..Prefs::default() };
+        let mut game = store::GameOptions { skip: vec!["present".into()], ..Default::default() };
+        game.modes.insert("photon".into(), "lan".into());
+        game.official_servers = true;
+        let mut e = ChildEnv::default();
+        settings_env(&mut e, &prefs, &game).expect("a bad room code doesn't matter with Official Servers");
+        let get = |e: &ChildEnv, k: &str| e.get(k).map(|v| v.to_string_lossy().into_owned());
+        assert_eq!(get(&e, penv::NETWORK).as_deref(), Some("official"));
+        let skip = get(&e, penv::SKIP).unwrap_or_default();
+        for id in ["present", "steam", "eos", "photon", "ipfwd", "dns", "invite", "curl", "swap", "steamown", "xboxlive"] {
+            assert!(penv::list_contains_ci(&skip, id), "{id} in {skip}");
+        }
+        assert!(!penv::list_contains_ci(&skip, "padblock"), "a local part stays on");
+        for (sdk, _, _) in store::sdk_modes() {
+            assert_eq!(get(&e, &penv::mode_env_key(sdk)).as_deref(), Some("official"), "{sdk}");
+        }
+        assert_eq!(get(&e, penv::VOICE).as_deref(), Some("0"));
+        assert!(!e.is_set(penv::ROOM) && !e.is_set(penv::PUBLIC));
+        // PeerParty Network: the game's own choices.
+        game.official_servers = false;
+        let prefs = Prefs { voice: true, ..Prefs::default() };
+        let mut e = ChildEnv::default();
+        settings_env(&mut e, &prefs, &game).unwrap();
+        assert!(!official_servers(&e, &game));
+        assert_eq!(get(&e, &penv::mode_env_key("photon")).as_deref(), Some("lan"));
+        assert_eq!(get(&e, penv::SKIP).as_deref(), Some("present"));
+        // A .bat's own PEERPARTY_NETWORK=official counts too.
+        let mut e = ChildEnv::default();
+        e.set(penv::NETWORK, "Official");
+        assert!(official_servers(&e, &game));
     }
 
     #[test]

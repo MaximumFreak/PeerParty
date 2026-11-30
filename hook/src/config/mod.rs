@@ -44,6 +44,10 @@ pub struct HookConfig {
     pub log_dir: Option<PathBuf>,
     /// `PEERPARTY_IPC` (else `PEERPARTY_PIPE`): the launcher's pipe or socket.
     pub ipc: Option<String>,
+    /// `PEERPARTY_NETWORK=official`: Official Servers. Every networking layer counts as
+    /// skipped (`catalog::is_network_layer`), every service's mode as official, and there
+    /// is no LAN engine, internet play or voice: only PeerParty's local features run.
+    pub official_network: bool,
     /// `PEERPARTY_SKIP`: layers turned off for this game, lowercase.
     pub skip: Vec<String>,
     /// `PEERPARTY_MODE_<SDK>`: each service's mode as written, by lowercase id.
@@ -136,8 +140,10 @@ impl HookConfig {
             .chain(["steamid"])
             .filter_map(|id| Some((id.to_string(), get(&env::mode_env_key(id))?)))
             .collect();
+        let official_network = get(env::NETWORK).is_some_and(|v| env::official_network(&v));
         HookConfig {
             active: get(env::ACTIVE).is_some(),
+            official_network,
             version: get(env::VERSION),
             game: get(env::GAME),
             dedicated: get(env::DEDICATED),
@@ -148,8 +154,9 @@ impl HookConfig {
             ipc: text(env::IPC).or_else(|| text(env::PIPE)),
             skip: env::parse_list(&get(env::SKIP).unwrap_or_default()).into_iter().map(str::to_ascii_lowercase).collect(),
             modes,
-            room: text(env::ROOM),
-            public: switch(env::PUBLIC),
+            // Official Servers: no internet play, whatever else asks.
+            room: text(env::ROOM).filter(|_| !official_network),
+            public: switch(env::PUBLIC).filter(|_| !official_network),
             multi_instance: get(env::MULTI_INSTANCE).is_some(),
             vram_share: text(env::VRAM_SHARE).and_then(|v| v.trim().parse::<u32>().ok()).filter(|&n| (2..=16).contains(&n)),
             cpu_cores: text(env::CPU_CORES).and_then(|v| v.trim().parse::<u32>().ok()).filter(|&n| (1..=256).contains(&n)),
@@ -164,7 +171,7 @@ impl HookConfig {
             shared_save_paths: env::path_list(&get(env::SHARED_SAVE_PATHS).unwrap_or_default()).into_iter().map(String::from).collect(),
             swap_inline: get(env::SWAP).is_some_and(|v| v.trim().eq_ignore_ascii_case("inline")),
             invites: get(env::INVITES).unwrap_or_default(),
-            voice: switch(env::VOICE),
+            voice: if official_network { Some(false) } else { switch(env::VOICE) },
             voice_aec: switch(env::VOICE_AEC),
             photon: switch(env::PHOTON),
             playfab: switch(env::PLAYFAB),
@@ -206,14 +213,18 @@ impl HookConfig {
         }
     }
 
-    /// Whether layer `id` is in `PEERPARTY_SKIP` (case aside).
+    /// Whether layer `id` is off: in `PEERPARTY_SKIP` (case aside), or a networking layer
+    /// with Official Servers on.
     pub fn skips(&self, id: &str) -> bool {
-        self.skip.iter().any(|s| s.eq_ignore_ascii_case(id))
+        (self.official_network && peerparty_protocol::catalog::is_network_layer(id)) || self.skip.iter().any(|s| s.eq_ignore_ascii_case(id))
     }
 
     /// Service `id`'s mode as written (`PEERPARTY_MODE_<ID>`), trimmed and lowercase;
-    /// empty when unset.
+    /// empty when unset. With Official Servers on, every service's is `official`.
     pub fn mode_text(&self, id: &str) -> String {
+        if self.official_network {
+            return SdkMode::Official.as_str().to_string();
+        }
         self.modes.iter().find(|(k, _)| k.eq_ignore_ascii_case(id)).map(|(_, v)| v.trim().to_ascii_lowercase()).unwrap_or_default()
     }
 
@@ -311,6 +322,35 @@ mod tests {
         assert_eq!(c.demonware_dir, Some(PathBuf::from(r"C:\dw")));
         assert_eq!(c.mode("photon"), SdkMode::Official);
         assert_eq!(c.mode_text("steamid"), "shared");
+    }
+
+    #[test]
+    fn official_servers_turn_every_networking_layer_off() {
+        let c = from(&[
+            ("PEERPARTY_ACTIVE", "1"),
+            ("PEERPARTY_NETWORK", " Official "),
+            ("PEERPARTY_MODE_PHOTON", "lan"),
+            ("PEERPARTY_MODE_STEAMID", "auto"),
+            ("PEERPARTY_ROOM", "abcd-efgh"),
+            ("PEERPARTY_PUBLIC", "1"),
+            ("PEERPARTY_VOICE", "1"),
+        ]);
+        assert!(c.official_network && c.active);
+        for id in ["steam", "eos", "photon", "ugs", "playfab", "galaxy", "demonware", "xboxlive", "xgameui", "vivox", "party", "pfmp", "invite", "ipfwd", "dns", "swap", "curl", "steamown", "calls"] {
+            assert!(c.skips(id), "{id} is off");
+        }
+        // What only this PC needs stays on.
+        for id in ["padblock", "present", "input", "video"] {
+            assert!(!c.skips(id), "{id} stays on");
+        }
+        for id in ["photon", "eos", "steam", "steamid", "demonware", "anything"] {
+            assert_eq!(c.mode(id), SdkMode::Official, "{id}");
+        }
+        assert_eq!((c.room, c.public, c.voice), (None, None, Some(false)));
+        // PeerParty's network (the default) leaves everything as set.
+        let c = from(&[("PEERPARTY_NETWORK", "peerparty"), ("PEERPARTY_MODE_PHOTON", "lan"), ("PEERPARTY_SKIP", "dns")]);
+        assert!(!c.official_network && !c.skips("steam") && c.skips("dns"));
+        assert_eq!(c.mode("photon"), SdkMode::Lan);
     }
 
     #[test]

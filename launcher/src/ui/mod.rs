@@ -875,6 +875,12 @@ impl App {
             args.push("--player".into());
             args.push(o.play_as.min(4).to_string());
         }
+        // The game page's network switch, said on the command line too, so a .bat or a
+        // copied command keeps it even where ui.json says otherwise.
+        if o.official_servers {
+            args.push("--set".into());
+            args.push("network=official".into());
+        }
         args.push(o.exe.clone().unwrap_or_else(|| g.exe.clone()).to_string_lossy().into_owned());
         args.extend(store::split_args(&o.args));
         args
@@ -2451,7 +2457,7 @@ mod tests {
         let mut tex = Textures::default();
         let mut frame = eframe::Frame::_new_kittest();
         let mut t = 0.0;
-        let scenes: [(&str, &dyn Fn(&mut App)); 15] = [
+        let scenes: [(&str, &dyn Fn(&mut App)); 16] = [
             ("library", &|a: &mut App| a.lib.selected = None),
             ("game", &|a: &mut App| a.lib.selected = Some(store::key_of(&a.lib.entries[3].exe))),
             ("together", &|a: &mut App| a.open_view(View::Together, false)),
@@ -2492,8 +2498,16 @@ mod tests {
                 a.settings.games.insert(key.clone(), GameOptions { players: 3, split_screen: true, split_layout: "top2".into(), ..GameOptions::default() });
                 a.lib.selected = Some(key);
             }),
+            ("game-official", &|a: &mut App| {
+                // Official Servers picked: the network switch on its second option, and
+                // where online play goes in place of who can join.
+                let key = store::key_of(&a.lib.entries[3].exe);
+                a.settings.games.insert(key.clone(), GameOptions { official_servers: true, ..GameOptions::default() });
+                a.lib.selected = Some(key);
+            }),
             ("game-waiting", &|a: &mut App| {
                 let key = store::key_of(&a.lib.entries[3].exe);
+                a.settings.games.remove(&key);
                 let name = a.lib.entries[3].name.clone();
                 a.sessions.sessions.push(Session { id: 9_999, key: key.clone(), name: name.clone(), player: 1, split_players: 0, started: Instant::now(), stderr: Arc::default(), pid: 0 });
                 a.sessions.pending.push(PendingStart { at: Instant::now() + Duration::from_secs(9), key, name, args: vec![], player: 2 });

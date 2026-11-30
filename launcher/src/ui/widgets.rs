@@ -186,6 +186,63 @@ pub fn segmented<T: PartialEq + Clone>(ui: &mut Ui, value: &mut T, options: &[(T
     changed
 }
 
+/// A choice between a few options across the whole width, each with an icon and a tip:
+/// a lit pill slides to the one picked. Bigger than `segmented`, for a choice that
+/// changes what Play does (the game page's network). True when it changed.
+pub fn segmented_wide<T: PartialEq + Clone>(ui: &mut Ui, id_salt: &str, value: &mut T, options: &[(T, Icon, &str, &str)]) -> bool {
+    const HEIGHT: f32 = 40.0;
+    const PAD: f32 = 3.0;
+    const R: f32 = 12.0;
+    let n = options.len().max(1);
+    let id = ui.make_persistent_id(id_salt);
+    let (track, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
+    let p = ui.painter().clone();
+    p.rect_filled(track, R, FIELD);
+    p.rect_stroke(track, R, Stroke::new(1.0, theme::line()), StrokeKind::Inside);
+    let w = (track.width() - 2.0 * PAD) / n as f32;
+    let slot = |i: f32| Rect::from_min_size(pos2(track.left() + PAD + i * w, track.top() + PAD), vec2(w, HEIGHT - 2.0 * PAD));
+    // The pill, easing from the last pick to this one.
+    let picked = options.iter().position(|(v, ..)| *v == *value).unwrap_or(0);
+    let at = ui.ctx().animate_value_with_time(id.with("pill"), picked as f32, if theme::effects() { 0.2 } else { 0.0 });
+    let pill = slot(at);
+    fx::glow(&p, pill, R - PAD, ACCENT.gamma_multiply(0.22), 9.0);
+    fx::gradient(&p, pill, R - PAD, false, &[(0.0, theme::mix(CARD_HI, ACCENT, 0.6)), (1.0, theme::mix(CARD_HI, VIOLET, 0.55))]);
+    fx::gradient(&p, pill.shrink(1.0), R - PAD - 1.0, true, &[(0.0, Color32::from_white_alpha(34)), (0.6, Color32::TRANSPARENT)]);
+    let mut changed = false;
+    for (i, (v, icon, label, tip)) in options.iter().enumerate() {
+        let r = slot(i as f32);
+        let resp = ui.interact(r, id.with(i), Sense::click());
+        if resp.clicked() && *value != *v {
+            *value = v.clone();
+            changed = true;
+        }
+        let lit = theme::anim(ui.ctx(), id.with(("lit", i)), *value == *v);
+        let hot = theme::anim(ui.ctx(), id.with(("hot", i)), resp.hovered() || focused(&resp));
+        if hot > 0.0 && lit < 1.0 {
+            p.rect_filled(r, R - PAD, Color32::from_white_alpha((12.0 * hot * (1.0 - lit)) as u8));
+        }
+        let color = theme::mix(theme::mix(TEXT2, TEXT, hot), Color32::WHITE, lit);
+        // A long label (a longer language) is set smaller, down to 11 points.
+        let room = w - 22.0 - 16.0;
+        let mut size = 13.5;
+        let galley = loop {
+            let g = p.layout_no_wrap(label.to_string(), theme::strong(size), color);
+            if g.size().x <= room || size <= 11.0 {
+                break g;
+            }
+            size -= 0.5;
+        };
+        let x = r.center().x - (22.0 + galley.size().x.min(room)) / 2.0;
+        icon.paint(&p, pos2(x + 7.0, r.center().y), 14.0, color);
+        p.galley(pos2(x + 22.0, r.center().y - galley.size().y / 2.0), galley, color);
+        ring(ui, &resp, R - PAD);
+        if !tip.is_empty() {
+            resp.on_hover_text(*tip);
+        }
+    }
+    changed
+}
+
 /// A value picked from a list: left / right (or the arrows) step through it, a click
 /// opens the whole list. The response says whether it changed.
 pub fn stepper(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, labels: &[String], index: &mut usize, width: f32) -> Response {
