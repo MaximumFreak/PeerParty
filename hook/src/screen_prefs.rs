@@ -355,11 +355,25 @@ pub fn swap_lookup(name: *const u8, addr: usize) -> usize {
         b"mono_add_internal_call" => (&REAL_ADD_MONO, add_mono, "mono_add_internal_call"),
         _ => return addr,
     };
-    let prev = slot.swap(addr, Ordering::Release);
-    if prev == 0 {
+    let (answer, first) = note_real(slot, addr, &[wrapper as usize, add_il2cpp as AddInternalCall as usize, add_mono as AddInternalCall as usize]);
+    if first {
         log!("window: the engine looks up {label}: Screen.SetResolution will be the pane's size");
     }
-    wrapper as usize
+    answer
+}
+
+/// Pure helper: notes `addr` in `slot` as the real registration call and answers the
+/// wrapper (`ours[0]`); says whether it's the first real one noted. One lookup can come
+/// through here twice: when another module had redirected GetProcAddress before us, its
+/// redirect asks GetProcAddress itself, which comes here first and answers the wrapper,
+/// so the outer pass gets one of `ours` back as `addr`. That's never taken for the real
+/// call, or the wrapper would call itself until the stack ran out.
+fn note_real(slot: &AtomicUsize, addr: usize, ours: &[usize]) -> (usize, bool) {
+    if ours.contains(&addr) {
+        return (ours[0], false);
+    }
+    let prev = slot.swap(addr, Ordering::Release);
+    (ours[0], prev == 0)
 }
 
 unsafe fn register_call(real: usize, name: *const u8, mut f: usize) {
@@ -370,12 +384,17 @@ unsafe fn register_call(real: usize, name: *const u8, mut f: usize) {
         if let Ok(n) = unsafe { std::ffi::CStr::from_ptr(name.cast()) }.to_str()
             && is_set_resolution(n)
         {
-            let prev = REAL_SET_RESOLUTION.swap(f, Ordering::Release);
-            if prev == 0 {
+            let ours = set_resolution as SetResolution as usize;
+            let (wrapped, first) = note_real(&REAL_SET_RESOLUTION, f, &[ours]);
+            if first {
                 log!("window: the engine registers {n}: the size the game asks for is its pane's");
             }
-            f = set_resolution as SetResolution as usize;
+            f = wrapped;
         }
+    }
+    // Never call a wrapper as the real call (it would call itself); noted above too.
+    if real == add_il2cpp as AddInternalCall as usize || real == add_mono as AddInternalCall as usize {
+        return;
     }
     let real: AddInternalCall = unsafe { std::mem::transmute(real) };
     unsafe { real(name, f) };
@@ -408,6 +427,34 @@ unsafe extern "C" fn set_resolution(w: i32, h: i32, mode: usize, rate: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lookup_that_comes_through_twice_keeps_the_real_call() {
+        let slot = AtomicUsize::new(0);
+        let (real, wrapper, other) = (0x1000usize, 0x2000usize, 0x3000usize);
+        let ours = [wrapper, other];
+        // The inner pass (another module's redirect asking GetProcAddress) sees the real one.
+        assert_eq!(note_real(&slot, real, &ours), (wrapper, true));
+        // The outer pass gets the wrapper back: the real one stays noted.
+        assert_eq!(note_real(&slot, wrapper, &ours), (wrapper, false));
+        assert_eq!(note_real(&slot, other, &ours), (wrapper, false), "any of ours");
+        assert_eq!(slot.load(Ordering::Acquire), real);
+        // A later plain lookup notes the real one again, not as the first.
+        assert_eq!(note_real(&slot, real, &ours), (wrapper, false));
+        assert_eq!(slot.load(Ordering::Acquire), real);
+    }
+
+    #[test]
+    fn the_wrappers_are_never_noted_as_the_real_calls() {
+        let (mono, il2cpp) = (add_mono as AddInternalCall as usize, add_il2cpp as AddInternalCall as usize);
+        let slot = AtomicUsize::new(0);
+        assert_eq!(note_real(&slot, mono, &[mono, il2cpp, mono]), (mono, false));
+        assert_eq!(slot.load(Ordering::Acquire), 0);
+        let res = set_resolution as SetResolution as usize;
+        let slot = AtomicUsize::new(0x4000);
+        assert_eq!(note_real(&slot, res, &[res]), (res, false), "an engine function already wrapped");
+        assert_eq!(slot.load(Ordering::Acquire), 0x4000);
+    }
 
     #[test]
     fn the_engines_screen_values_are_told_apart() {
