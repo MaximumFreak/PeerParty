@@ -183,13 +183,14 @@ pub fn wrap_as(real: usize, version: &str, server: bool) -> usize {
     };
     // How many slots of each name came before: an overload's `name@N` (see `slot`).
     let mut before: HashMap<&str, usize> = HashMap::new();
-    let Some((vtable, ours)) = vtable::build(names.len(), |i| {
+    let note = noted(fam, server).then_some(note_forwarded as vtable::Note);
+    let Some((vtable, ours)) = vtable::build_noted(names.len(), |i| {
         let n = *names.get(i)?;
         let k = before.entry(n).or_insert(0);
         let nth = format!("{n}@{k}");
         *k += 1;
         mine.iter().find(|(m, _)| *m == nth).or_else(|| mine.iter().find(|(m, _)| *m == n)).map(|(_, f)| *f)
-    }) else {
+    }, note) else {
         return real;
     };
     let proxy = Box::leak(Box::new(Proxy {
@@ -220,6 +221,64 @@ pub fn wrap_as(real: usize, version: &str, server: bool) -> usize {
         names.len()
     );
     proxy
+}
+
+/// Whether the game's first call to each method a stand-in leaves to steam_api goes in
+/// the log: every game server interface, and a player's interfaces for networking,
+/// sign-in and matchmaking. Those are where a game hosting or joining waits on Steam
+/// (a listen server that gives up, a join that never starts), and a call PeerParty
+/// doesn't answer is otherwise invisible: its stub jumps straight to steam_api.
+fn noted(family: &str, server: bool) -> bool {
+    server
+        || matches!(
+            family,
+            "SteamUser"
+                | "SteamMatchMaking"
+                | "SteamMatchMakingServers"
+                | "SteamNetworking"
+                | "SteamNetworkingSockets"
+                | "SteamNetworkingMessages"
+                | "SteamNetworkingUtils"
+        )
+}
+
+/// A noting stub's first call into slot `slot` of stand-in `this`: logged once, then the
+/// slot forwards straight to steam_api like any other (`vtable::forwarded`).
+unsafe extern "C" fn note_forwarded(this: usize, slot: usize) {
+    let _ = std::panic::catch_unwind(|| {
+        if !REALS.read().unwrap().contains_key(&this) {
+            return;
+        }
+        let proxy = unsafe { &*(this as *const Proxy) };
+        let name = layout(proxy.version).and_then(|(_, n)| n.get(slot).copied()).unwrap_or("?");
+        log!(
+            "steam-lan {}{}: the game calls {name} (slot {slot}), which PeerParty leaves to steam_api (its first call; later ones aren't logged)",
+            proxy.version,
+            if proxy.server { " (game server)" } else { "" }
+        );
+        unsafe { vtable::forwarded(proxy.vtable, slot) };
+    });
+}
+
+/// A method PeerParty answers that passed this call on to steam_api (`why`): logged the
+/// first time for each stand-in version and method, as `note_forwarded` does for the
+/// methods it doesn't answer at all.
+pub fn passed_on(this: usize, method: &str, why: impl FnOnce() -> String) {
+    static SEEN_PASSES: LazyLock<Mutex<std::collections::HashSet<(usize, String)>>> = LazyLock::new(Mutex::default);
+    let (version, server) = if REALS.read().unwrap().contains_key(&this) {
+        let p = unsafe { &*(this as *const Proxy) };
+        (p.version, p.server)
+    } else {
+        ("?", false)
+    };
+    if !crate::sys::lock(&SEEN_PASSES).insert((version.as_ptr() as usize ^ server as usize, method.to_string())) {
+        return;
+    }
+    log!(
+        "steam-lan {version}{}: {method} left to steam_api: {} (the first such call; later ones aren't logged)",
+        if server { " (game server)" } else { "" },
+        why()
+    );
 }
 
 /// Whether `p` is one of PeerParty's stand-ins.

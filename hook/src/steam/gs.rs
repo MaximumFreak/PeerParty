@@ -1190,7 +1190,9 @@ vmethod! {
 vmethod! {
     fn begin_auth_session(this: usize, ticket: *const u8, len: i32, user: u64) -> i32 {
         let Some(peer) = peer_of(user) else {
-            return call_real!(this, "BeginAuthSession", fn(*const u8, i32, u64) -> i32, 1, ticket, len, user);
+            let r = call_real!(this, "BeginAuthSession", fn(*const u8, i32, u64) -> i32, 1, ticket, len, user);
+            crate::steam::obj::passed_on(this, "BeginAuthSession", || format!("{user} isn't a LAN player; steam_api says {r}, and any ValidateAuthTicketResponse_t is its to send"));
+            return r;
         };
         let verdict = crate::steam::lan::auth_verdict(ticket, len, user, peer);
         if verdict != 0 {
@@ -1235,7 +1237,9 @@ vmethod! {
     fn send_user_connect(this: usize, ip: u32, data: *const u8, len: u32, out: *mut u64) -> bool {
         let user = player_at(ip);
         let Some(user) = user else {
-            return call_real!(this, "SendUserConnectAndAuthenticate", fn(u32, *const u8, u32, *mut u64) -> bool, false, ip, data, len, out);
+            let r = call_real!(this, "SendUserConnectAndAuthenticate", fn(u32, *const u8, u32, *mut u64) -> bool, false, ip, data, len, out);
+            crate::steam::obj::passed_on(this, "SendUserConnectAndAuthenticate", || format!("no LAN player at the client's address ({}); steam_api says {r}", peerparty_core::inet::redact::lan(std::net::SocketAddr::from((std::net::Ipv4Addr::from(ip), 0)))));
+            return r;
         };
         if !out.is_null() {
             unsafe { *out = user };

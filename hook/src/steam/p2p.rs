@@ -532,7 +532,9 @@ vmethod! {
 vmethod! {
     fn begin_auth_session(this: usize, ticket: *const u8, len: i32, user: u64) -> i32 {
         let Some(peer) = peer_of(user) else {
-            return call_real!(this, "BeginAuthSession", fn(*const u8, i32, u64) -> i32, 1, ticket, len, user);
+            let r = call_real!(this, "BeginAuthSession", fn(*const u8, i32, u64) -> i32, 1, ticket, len, user);
+            crate::steam::obj::passed_on(this, "BeginAuthSession", || format!("{user} isn't a LAN player; steam_api says {r}, and any ValidateAuthTicketResponse_t is its to send"));
+            return r;
         };
         let verdict = crate::steam::lan::auth_verdict(ticket, len, user, peer);
         if verdict != 0 {

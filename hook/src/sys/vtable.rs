@@ -159,11 +159,25 @@ pub fn forward_stub(i: usize) -> Option<usize> {
 /// A stand-in's vtable of `slots` entries, kept for the process's life: slot `i` is
 /// `ours(i)` where that's Some, else the stub forwarding it to the real object. Also how
 /// many slots are PeerParty's. None when it can't forward them all.
-pub fn build(slots: usize, mut ours: impl FnMut(usize) -> Option<usize>) -> Option<(*const usize, usize)> {
+pub fn build(slots: usize, ours: impl FnMut(usize) -> Option<usize>) -> Option<(*const usize, usize)> {
+    build_noted(slots, ours, None)
+}
+
+/// What a noting stub calls the first time the game calls a slot PeerParty forwards:
+/// the stand-in and the slot. It runs before the real method, with the method's own
+/// arguments kept aside, and must not unwind.
+pub type Note = unsafe extern "C" fn(this: usize, slot: usize);
+
+/// `build`, with `note` (when given) told of the first call to each forwarded slot: those
+/// slots start on a noting stub, which calls `note`, then goes on to the forwarding stub.
+/// `note` puts the forwarding stub in the slot (`forwarded`), so every later call costs
+/// nothing more than an unnoted one.
+pub fn build_noted(slots: usize, mut ours: impl FnMut(usize) -> Option<usize>, note: Option<Note>) -> Option<(*const usize, usize)> {
     if slots > MAX_SLOTS {
         return None;
     }
     let base = stubs()?;
+    let noting = note.and_then(note_stubs);
     let mut count = 0;
     let table: Vec<usize> = (0..slots)
         .map(|i| match ours(i) {
@@ -171,10 +185,109 @@ pub fn build(slots: usize, mut ours: impl FnMut(usize) -> Option<usize>) -> Opti
                 count += 1;
                 f
             }
-            None => base + i * STUB,
+            None => match noting {
+                Some(n) => n + i * NOTE_STUB,
+                None => base + i * STUB,
+            },
         })
         .collect();
-    Some((Box::leak(table.into_boxed_slice()).as_ptr(), count))
+    Some((Box::leak(table.into_boxed_slice()).as_mut_ptr() as *const usize, count))
+}
+
+/// Puts the plain forwarding stub in slot `i` of a stand-in vtable that `build_noted`
+/// made, once its first call has been noted.
+///
+/// # Safety
+/// `vtable` is a table `build_noted` returned, with more than `i` slots.
+pub unsafe fn forwarded(vtable: *const usize, i: usize) {
+    let Some(base) = stubs() else { return };
+    if i >= MAX_SLOTS || vtable.is_null() {
+        return;
+    }
+    // The tables are leaked heap memory of PeerParty's own: an aligned word, written
+    // atomically, while other threads may be calling through it.
+    let slot = unsafe { std::sync::atomic::AtomicUsize::from_ptr(vtable.add(i) as *mut usize) };
+    slot.store(base + i * STUB, std::sync::atomic::Ordering::Release);
+}
+
+const NOTE_STUB: usize = 128;
+
+/// Every slot's noting stub for `note`, in one executable block. One `note` per process
+/// (the first one asked for); another gets none.
+fn note_stubs(note: Note) -> Option<usize> {
+    static BLOCK: OnceLock<(usize, usize)> = OnceLock::new();
+    let base = stubs()?;
+    let (f, block) = *BLOCK.get_or_init(|| {
+        let f = note as usize;
+        (f, unsafe { exec_block(MAX_SLOTS, NOTE_STUB, |i| note_code(i, f, base + i * STUB)) })
+    });
+    (f == note as usize && block != 0).then_some(block)
+}
+
+/// A noting stub: keeps the argument registers, calls `note(this, i)`, puts them back and
+/// jumps to `forward` (slot `i`'s forwarding stub), so the real method sees the call as
+/// the game made it.
+fn note_code(i: usize, note: usize, forward: usize) -> Vec<u8> {
+    let slot = (i as u32).to_le_bytes();
+    #[cfg(target_arch = "x86_64")]
+    {
+        // On entry rsp is 8 past a 16-byte boundary; four pushes and 0x68 bring it to one
+        // for the call: 32 bytes of shadow space, then xmm0-3 (floating-point arguments).
+        let mut c: Vec<u8> = vec![
+            0x51, // push rcx
+            0x52, // push rdx
+            0x41, 0x50, // push r8
+            0x41, 0x51, // push r9
+            0x48, 0x83, 0xEC, 0x68, // sub rsp,0x68
+            0xF3, 0x0F, 0x7F, 0x44, 0x24, 0x20, // movdqu [rsp+0x20],xmm0
+            0xF3, 0x0F, 0x7F, 0x4C, 0x24, 0x30, // movdqu [rsp+0x30],xmm1
+            0xF3, 0x0F, 0x7F, 0x54, 0x24, 0x40, // movdqu [rsp+0x40],xmm2
+            0xF3, 0x0F, 0x7F, 0x5C, 0x24, 0x50, // movdqu [rsp+0x50],xmm3
+            0xBA, // mov edx,slot (rcx is still `this`)
+        ];
+        c.extend_from_slice(&slot);
+        c.extend_from_slice(&[0x48, 0xB8]); // mov rax,note
+        c.extend_from_slice(&(note as u64).to_le_bytes());
+        c.extend_from_slice(&[
+            0xFF, 0xD0, // call rax
+            0xF3, 0x0F, 0x6F, 0x44, 0x24, 0x20, // movdqu xmm0,[rsp+0x20]
+            0xF3, 0x0F, 0x6F, 0x4C, 0x24, 0x30, // movdqu xmm1,[rsp+0x30]
+            0xF3, 0x0F, 0x6F, 0x54, 0x24, 0x40, // movdqu xmm2,[rsp+0x40]
+            0xF3, 0x0F, 0x6F, 0x5C, 0x24, 0x50, // movdqu xmm3,[rsp+0x50]
+            0x48, 0x83, 0xC4, 0x68, // add rsp,0x68
+            0x41, 0x59, // pop r9
+            0x41, 0x58, // pop r8
+            0x5A, // pop rdx
+            0x59, // pop rcx
+            0x48, 0xB8, // mov rax,forward
+        ]);
+        c.extend_from_slice(&(forward as u64).to_le_bytes());
+        c.extend_from_slice(&[0xFF, 0xE0]); // jmp rax
+        c
+    }
+    #[cfg(target_arch = "x86")]
+    {
+        // thiscall: `this` in ecx, the rest on the stack, which this leaves as it was.
+        let mut c: Vec<u8> = vec![
+            0x51, // push ecx
+            0x52, // push edx
+            0x68, // push slot
+        ];
+        c.extend_from_slice(&slot);
+        c.push(0x51); // push ecx
+        c.push(0xB8); // mov eax,note
+        c.extend_from_slice(&(note as u32).to_le_bytes());
+        c.extend_from_slice(&[
+            0xFF, 0xD0, // call eax
+            0x83, 0xC4, 0x08, // add esp,8
+            0x5A, // pop edx
+            0x59, // pop ecx
+            0xB8, // mov eax,forward
+        ]);
+        c.extend_from_slice(&(forward as u32).to_le_bytes());
+        c.extend_from_slice(&[0xFF, 0xE0]); // jmp eax
+        c
+    }
 }
 
 #[cfg(test)]
@@ -216,6 +329,46 @@ mod tests {
         assert_eq!(unsafe { slot(1)(this, 5) }, real + 25, "the real method, on the real object");
         assert!(build(MAX_SLOTS + 1, |_| None).is_none());
         assert!(forward_stub(MAX_SLOTS).is_none() && forward_stub(0).is_some());
+    }
+
+    static NOTED: std::sync::Mutex<Vec<(usize, usize)>> = std::sync::Mutex::new(Vec::new());
+    unsafe extern "C" fn note(this: usize, slot: usize) {
+        NOTED.lock().unwrap().push((this, slot));
+        let vt = unsafe { *(this as *const *const usize) };
+        unsafe { forwarded(vt, slot) };
+    }
+    vmethod! {
+        fn many(this: usize, a: u32, b: f64, c: u32, d: f32, e: u32, f: f64) -> usize {
+            this.wrapping_add(a as usize * 1 + b as usize * 10 + c as usize * 100 + d as usize * 1000 + e as usize * 10000 + f as usize * 100000)
+        }
+    }
+
+    #[test]
+    fn noted_slots_are_told_once_and_still_reach_the_real_method() {
+        let real_vt = [0usize, twenty as *const () as usize, many as *const () as usize];
+        let real = Box::leak(Box::new(real_vt.as_ptr())) as *const *const usize as usize;
+        let (vt, count) = build_noted(3, |i| (i == 0).then_some(ours as *const () as usize), Some(note)).unwrap();
+        assert_eq!(count, 1);
+        let proxy = Proxy { vtable: vt, real };
+        let this = &proxy as *const Proxy as usize;
+        #[cfg(not(target_arch = "x86"))]
+        type M = unsafe extern "C" fn(usize, u32) -> usize;
+        #[cfg(target_arch = "x86")]
+        type M = unsafe extern "thiscall" fn(usize, u32) -> usize;
+        #[cfg(not(target_arch = "x86"))]
+        type Many = unsafe extern "C" fn(usize, u32, f64, u32, f32, u32, f64) -> usize;
+        #[cfg(target_arch = "x86")]
+        type Many = unsafe extern "thiscall" fn(usize, u32, f64, u32, f32, u32, f64) -> usize;
+        let slot = |i: usize| -> M { unsafe { std::mem::transmute(*vt.add(i)) } };
+        let noting = unsafe { *vt.add(1) };
+        assert_ne!(noting, forward_stub(1).unwrap(), "starts on the noting stub");
+        assert_eq!(unsafe { slot(1)(this, 5) }, real + 25, "the real method, arguments kept");
+        assert_eq!(unsafe { *vt.add(1) }, forward_stub(1).unwrap(), "then the plain stub");
+        assert_eq!(unsafe { slot(1)(this, 6) }, real + 26);
+        let m: Many = unsafe { std::mem::transmute(*vt.add(2)) };
+        assert_eq!(unsafe { m(this, 1, 2.0, 3, 4.0, 5, 6.0) }, real + 654321, "register and stack arguments, floats too");
+        let noted: Vec<(usize, usize)> = NOTED.lock().unwrap().iter().copied().filter(|(t, _)| *t == this).collect();
+        assert_eq!(noted, vec![(this, 1), (this, 2)], "each forwarded slot once, ours never");
     }
 
     #[test]
