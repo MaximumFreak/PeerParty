@@ -616,10 +616,13 @@ In a game started through PeerParty, Photon (hook/src/photon/):
   host.rs (each becomes an ENet peer of the server's own), and so are WebSocket (`ws://`)
   connections (ws.rs). SQL lobby filters (WHERE and ORDER BY) are evaluated (sql.rs), and
   rooms with a PlayerTTL keep a dropped player inactive until it rejoins. Secure
-  WebSockets (`wss://`) and datagram encryption aren't carried.
+  WebSockets (`wss://`, where Realtime v5 / PhotonClient 5.x signs in by default) end
+  their TLS on PeerParty's local HTTPS server and go on to the plain WebSocket server
+  (hook/src/photon/wss.rs); the name server then sends the client on over the protocol
+  it asked for (UDP for Fusion 2.1). Datagram encryption isn't carried.
 - Checked with Photon's own .NET client library (tests/photon/run.ps1). In a game's
   log look for
-  `photon ns.photonengine.io -> ...`, `photon: serving on`, `signed in as`,
+  `photon ns.photonengine.io -> ...`, `photon: serving on`, `a wss:// connection`, `signed in as`,
   `created room` / `joined room ... as actor N`.
 
 In a game started through PeerParty, Unity Gaming Services (hook/src/ugs/), for games that ship Unity's Lobby,

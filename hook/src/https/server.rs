@@ -1,8 +1,8 @@
 //! HTTP/1.1 over the TLS stream: the games' SDKs POST JSON and keep the connection.
 //! Each request goes to the service its Host header names (`super::service_for`: Unity
-//! Gaming Services', Demonware's sign-in, Xbox Live's friends hosts, else PlayFab's API),
-//! and a WebSocket upgrade to a service that has one (Unity's Wire) takes the
-//! connection over.
+//! Gaming Services', Demonware's sign-in, Xbox Live's friends hosts, Photon's `wss://`
+//! servers, else PlayFab's API), and a WebSocket upgrade to a service that has one
+//! (Unity's Wire, Photon) takes the connection over.
 
 use std::io::{self, Read, Write};
 use std::net::TcpStream;

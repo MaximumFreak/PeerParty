@@ -25,7 +25,7 @@ pub static DNS: &[&DnsService] =
     &[&crate::playfab::DNS, &crate::ugs::DNS, &crate::xboxlive::DNS, &crate::photon::DNS, &crate::demonware::DNS, &crate::steam::web::DNS];
 
 pub static HTTPS: &[&HttpsService] =
-    &[&crate::ugs::HTTPS, &crate::demonware::HTTPS, &crate::xboxlive::HTTPS, &crate::steam::web::HTTPS, &crate::playfab::HTTPS];
+    &[&crate::ugs::HTTPS, &crate::demonware::HTTPS, &crate::xboxlive::HTTPS, &crate::steam::web::HTTPS, &crate::photon::wss::HTTPS, &crate::playfab::HTTPS];
 
 pub static INVITES: &[&InviteCarrier] = &[&crate::steam::INVITES, &crate::eos::INVITES, &crate::playfab::mp::INVITES, &crate::galaxy::INVITES];
 

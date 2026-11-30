@@ -81,7 +81,8 @@ const fn sdk(id: &'static str, label: &'static str, env_key: &'static str, auto_
 
 /// Every service, in the order the launcher lists their modes.
 pub const SDKS: &[SdkEntry] = &[
-    SdkEntry { layer: Some("photon"), ..sdk("photon", "Photon", "PEERPARTY_MODE_PHOTON", AutoProbe::Tcp { host: "ns.photonengine.io", port: 4533 }) },
+    // Its wss:// servers end their TLS on the HTTPS server (hook/src/photon/wss.rs).
+    SdkEntry { layer: Some("photon"), uses_https: true, ..sdk("photon", "Photon", "PEERPARTY_MODE_PHOTON", AutoProbe::Tcp { host: "ns.photonengine.io", port: 4533 }) },
     SdkEntry {
         layer: Some("eos"),
         is_lobby_carrier: true,
@@ -347,8 +348,8 @@ mod tests {
         // The hook's auto checks (modes.rs SERVICES) and the launcher's list (store.rs
         // SDK_MODES), with demonware, which the launcher didn't offer.
         assert_eq!(ids(&mut mode_sdks()), ["photon", "eos", "ugs", "playfab", "demonware", "steam", "galaxy", "steamid"]);
-        assert_eq!(ids(&mut SDKS.iter().filter(|s| s.uses_https)), ["ugs", "playfab", "demonware", "steam", "xboxlive"]);
-        assert_eq!(https_layers().collect::<Vec<_>>(), ["ugs", "playfab", "demonware", "steam", "xboxlive"]);
+        assert_eq!(ids(&mut SDKS.iter().filter(|s| s.uses_https)), ["photon", "ugs", "playfab", "demonware", "steam", "xboxlive"]);
+        assert_eq!(https_layers().collect::<Vec<_>>(), ["photon", "ugs", "playfab", "demonware", "steam", "xboxlive"]);
         assert_eq!(sdk_entry("photon").unwrap().auto_probe_port(), Some(4533));
         assert_eq!(sdk_entry("steam").unwrap().auto_probe, AutoProbe::SteamClient);
         assert_eq!(sdk_entry("steamid").unwrap().default_mode, SdkMode::Auto);

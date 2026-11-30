@@ -643,6 +643,10 @@ static STARTING: AtomicBool = AtomicBool::new(false);
 /// Where a connection to `to` really goes (`None`: unchanged).
 unsafe fn tcp_target(to: *const u8, len: i32) -> Option<[u8; 28]> {
     let (dest, v6) = unsafe { parse(to, len) }?;
+    // Photon's wss:// servers end their TLS in this process (photon/wss.rs).
+    if let Some(via) = crate::photon::wss::tcp_target(dest) {
+        return Some(unsafe { rewritten(to, len, via, v6) });
+    }
     if !fwd::is_stand_in(*dest.ip()) {
         return None;
     }

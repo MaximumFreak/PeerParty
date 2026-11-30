@@ -62,6 +62,8 @@ pub mod shared;
 pub mod value;
 /// Photon's WebSocket transport (host.rs serves it).
 pub mod ws;
+/// Photon's secure WebSockets (`wss://`), through the local HTTPS server.
+pub mod wss;
 #[cfg(test)]
 mod loopback;
 #[cfg(test)]
@@ -104,6 +106,24 @@ static USED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 
 pub fn in_use() -> bool {
     USED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The addresses lookups of Photon's hosts were given (a connection to one on a
+/// `wss://` port is served by wss.rs).
+static GIVEN: Mutex<Vec<Ipv4Addr>> = Mutex::new(Vec::new());
+static ANY_GIVEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn note_given(ip: Ipv4Addr) {
+    let mut g = crate::sys::lock(&GIVEN);
+    if !g.contains(&ip) {
+        g.push(ip);
+    }
+    ANY_GIVEN.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether a lookup of a Photon host was given `ip`.
+pub fn gave(ip: Ipv4Addr) -> bool {
+    ANY_GIVEN.load(std::sync::atomic::Ordering::Relaxed) && crate::sys::lock(&GIVEN).contains(&ip)
 }
 
 /// The room this PC's own game is in on PeerParty's Photon servers, and its actor
@@ -259,6 +279,9 @@ pub fn redirect(host: &str) -> Option<String> {
     }
     let (ip, whose) = target()?;
     USED.store(true, std::sync::atomic::Ordering::Relaxed);
+    if let IpAddr::V4(v4) = ip {
+        note_given(v4);
+    }
     let h = host.trim_end_matches('.').to_ascii_lowercase();
     crate::log::throttled(&format!("photon redirect {h} {ip}"), 2, |n| {
         log!("photon {h} -> {ip} ({whose}) n={n}")

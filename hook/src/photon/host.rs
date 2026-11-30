@@ -42,6 +42,8 @@ pub struct Host {
     pub ports: [[u16; 3]; 2],
     /// The TCP ports listened on, by role (0 where none).
     pub tcp_ports: [u16; 3],
+    /// The WebSocket ports listened on, by role (0 where none).
+    pub ws_ports: [u16; 3],
 }
 
 /// What the reader threads hand the server thread.
@@ -544,7 +546,7 @@ impl Host {
         roles.extend((0..3).filter(|r| tcp_ports[*r] != 0).map(|r| format!("{} TCP {}", socket_role(r).0.label(), tcp_ports[r])));
         roles.extend((0..3).filter(|r| ws_ports[*r] != 0).map(|r| format!("{} WebSocket {}", socket_role(r).0.label(), ws_ports[r])));
         (opt.log)(&format!("photon: serving on {} ({})", opt.bind, roles.join(", ")));
-        Ok(Host { stop, threads, ports, tcp_ports })
+        Ok(Host { stop, threads, ports, tcp_ports, ws_ports })
     }
 
     pub fn stop(mut self) {

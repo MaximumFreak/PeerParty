@@ -24,8 +24,11 @@
 //! Inactive players: in a room with a PlayerTTL, an actor whose client drops (or leaves
 //! saying it will come back) stays in the room, inactive, for that long, and the same
 //! user takes it back with JoinMode Rejoin (Realtime's ReconnectAndRejoin / RejoinRoom).
+//! - AuthOnce's expected protocol (195) picks the protocol of the master server address
+//!   the name server gives: Realtime v5 signs in over `wss://` (wss.rs brings it here
+//!   as a plain WebSocket) and goes on over UDP.
 //! Not supported: plugins, webhooks,
-//! slice caches, datagram encryption, secure WebSockets (wss). TCP and WebSocket clients
+//! slice caches, datagram encryption. TCP and WebSocket clients
 //! are served through host.rs, which turns each connection into an ENet peer of its own:
 //! here they're connections on socket indexes 6-8 (TCP) and 9-11 (WebSocket) whose
 //! redirects name TCP ports, or `ws://` addresses.
@@ -114,6 +117,9 @@ pub mod key {
     pub const PLUGINS: u8 = 204;
     pub const MASTER_CLIENT_ID: u8 = 203;
     pub const ENCRYPTION_DATA: u8 = 192;
+    /// AuthOnce: the protocol the client uses after the name server (0 UDP, 1 TCP,
+    /// 4 WebSocket, 5 secure WebSocket).
+    pub const EXPECTED_PROTOCOL: u8 = 195;
     pub const GAME_FLAGS: u8 = 191;
     /// Leave: the player will come back; Leave event: the actor is inactive.
     pub const IS_INACTIVE: u8 = 233;
@@ -727,6 +733,24 @@ impl Server {
         format!("{}:{}", (self.cfg.advertise)(c.addr), port)
     }
 
+    /// The address of `role`'s server for a client that signed in over a WebSocket
+    /// (AuthOnceWss: Realtime v5's default, over `wss://`) and goes on with `protocol`
+    /// (AuthOnce's expected protocol: 0 UDP, 1 TCP, 4/5 WebSocket), else on the one it
+    /// came on (other clients' expected protocol is the one they use). Secure WebSocket
+    /// clients are given a plain `ws://` address (PeerParty's servers don't do TLS).
+    fn address_for(&self, c: &Conn, role: Role, protocol: Option<u8>) -> String {
+        if !is_ws(c.sock) {
+            return self.address(c, role);
+        }
+        let host = (self.cfg.advertise)(c.addr);
+        let i = socket_index(role, false);
+        match protocol {
+            Some(0) => format!("{host}:{}", self.cfg.ports[0][i]),
+            Some(1) => format!("{host}:{}", self.cfg.tcp_ports[i]),
+            _ => self.address(c, role),
+        }
+    }
+
     /// One datagram that arrived on socket `sock`. Returns what to send now.
     pub fn on_datagram(&mut self, sock: usize, from: SocketAddr, data: &[u8], now: i64) -> Vec<Out> {
         let Ok((hdr, cmds)) = enet::parse(data) else { return Vec::new() };
@@ -1193,7 +1217,8 @@ impl Server {
         let mut params = vec![];
         match role {
             Role::Name => {
-                let master = self.address(&self.conns[&id], Role::Master);
+                let expected = param(&req.params, key::EXPECTED_PROTOCOL).and_then(Value::as_u8);
+                let master = self.address_for(&self.conns[&id], Role::Master, expected);
                 params.push((key::USER_ID, Value::Str(user_id.clone())));
                 params.push((key::ADDRESS, Value::Str(master)));
                 params.push((key::TOKEN, Value::Str(token)));

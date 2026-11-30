@@ -451,7 +451,13 @@ has no game or SDK code in it.
   `hook/src/photon/LICENSE-Luxon`). On top: Photon Chat, SQL lobby filters, inactive
   players and rejoin, Bolt's relay events, and stand-ins for Fusion's room plugin in
   Host, Server, Client and Shared modes.
-- Not carried: secure WebSockets, datagram encryption, server plugins and webhooks.
+- Secure WebSockets (Realtime v5's default sign-in, `wss://ns.photonengine.io:443`, and
+  the older 19093/19090/19091): a connection to the address a Photon lookup was given,
+  on those ports, is sent to the local HTTPS server, whose certificate also names
+  Photon's domains; the upgrade and the frames after it go on unchanged to the plain
+  WebSocket server (`wss.rs`). AuthOnce's expected protocol then picks the master
+  server address's protocol (UDP for Realtime v5's default settings).
+- Not carried: datagram encryption, server plugins and webhooks.
   The local server issues its own session tokens; a title's custom-authentication
   webhook isn't called, and every client is accepted.
 

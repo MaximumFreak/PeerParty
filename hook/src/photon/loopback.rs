@@ -808,3 +808,94 @@ fn tcp_clients_sign_in_and_are_redirected_over_tcp() {
     assert!(logs.contains("TCP"), "{logs}");
     host.stop();
 }
+
+/// A Realtime v5 client's name server connection: a WebSocket (as wss.rs passes it
+/// on), with the v5 URL and no Init of its own.
+struct WsClient {
+    s: std::net::TcpStream,
+}
+
+impl WsClient {
+    fn connect(port: u16) -> WsClient {
+        use std::io::{Read, Write};
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let req = format!(
+            "GET /?libversion=5.1.16.0&sid=30&peerId=7_0&app={} HTTP/1.1\r\nHost: ns.photonengine.io\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: GpBinaryV18\r\n\r\n",
+            &APP[..8]
+        );
+        s.write_all(req.as_bytes()).unwrap();
+        let mut head = Vec::new();
+        let mut b = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            s.read_exact(&mut b).unwrap();
+            head.push(b[0]);
+        }
+        assert!(head.starts_with(b"HTTP/1.1 101"));
+        WsClient { s }
+    }
+
+    fn request(&mut self, code: u8, params: Params) -> Response {
+        use std::io::Write;
+        let msg = Proto::V18.encode(&Msg::Request(Request { code, params }), None).unwrap();
+        let mask = [9u8, 8, 7, 6];
+        let mut f = vec![0x82];
+        if msg.len() < 126 {
+            f.push(0x80 | msg.len() as u8);
+        } else {
+            f.push(0x80 | 126);
+            f.extend_from_slice(&(msg.len() as u16).to_be_bytes());
+        }
+        f.extend_from_slice(&mask);
+        f.extend(msg.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
+        self.s.write_all(&f).unwrap();
+        loop {
+            let (_, _, data) = crate::util::ws::read_frame(&mut self.s, 1 << 20).unwrap();
+            if let Ok((Msg::Response(r), _)) = Proto::V18.decode(&data, None) {
+                if r.code == code {
+                    return r;
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_websocket_sign_in_is_sent_on_with_the_protocol_it_expects() {
+    let (host, _logs) = start();
+    assert!(host.ws_ports[0] != 0);
+    let once = |expected: u8| {
+        vec![
+            (key::APP_VERSION, Value::Str("1.0".into())),
+            (key::APPLICATION_ID, Value::Str(APP.into())),
+            (key::REGION, Value::Str("eu".into())),
+            (key::EXPECTED_PROTOCOL, Value::Byte(expected)),
+            (193, Value::Byte(0)),
+        ]
+    };
+    // AuthOnceWss with UDP next (Realtime v5's default): the master's UDP address.
+    let mut n = WsClient::connect(host.ws_ports[0]);
+    let auth = n.request(op::AUTHENTICATE_ONCE, once(0));
+    assert_eq!(auth.ret, 0, "{:?}", auth.debug);
+    let master = addr(&str_param(&auth, key::ADDRESS));
+    assert_eq!(master.port(), host.ports[0][1], "a UDP client is sent to the master's UDP port");
+    let Some(Value::Dict(_, enc)) = param(&auth.params, key::ENCRYPTION_DATA) else { panic!("no EncryptionData: {auth:?}") };
+    let secret: [u8; 32] = enc.iter().find(|(k, _)| *k == Value::Byte(1)).unwrap().1.as_bytes().unwrap().try_into().unwrap();
+    let token = str_param(&auth, key::TOKEN);
+    // ... where its token signs it in over UDP.
+    let mut m = Client::connect("v5", master, Proto::V18, Some(http_init(Proto::V18, &token)));
+    let Msg::Response(r) = m.wait(|m| matches!(m, Msg::Response(r) if r.code == op::AUTHENTICATE_ONCE)) else { unreachable!() };
+    assert_eq!(r.ret, 0, "{r:?}");
+    m.aes = Some(Aes256::new(&secret));
+    m.ok(op::JOIN_LOBBY, vec![]);
+    // TCP next: the master's TCP port; WebSocket next (or none said): its ws:// address.
+    let mut n = WsClient::connect(host.ws_ports[0]);
+    let auth = n.request(op::AUTHENTICATE_ONCE, once(1));
+    assert_eq!(addr(&str_param(&auth, key::ADDRESS)).port(), host.tcp_ports[1]);
+    for expected in [4, 5] {
+        let mut n = WsClient::connect(host.ws_ports[0]);
+        let auth = n.request(op::AUTHENTICATE_ONCE, once(expected));
+        assert_eq!(str_param(&auth, key::ADDRESS), format!("ws://127.0.0.1:{}", host.ws_ports[1]));
+    }
+    host.stop();
+}
