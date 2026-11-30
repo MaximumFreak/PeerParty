@@ -540,6 +540,11 @@ pub fn init_from_env() {
 }
 
 /// Attaches a virtual input SHM block announced by the host via `HostMsg::InputShm`.
+/// The split-screen session's window, from the input block (0: none).
+pub(crate) fn compositor_hwnd() -> u64 {
+    shm::compositor_hwnd()
+}
+
 pub fn attach_shm(name: &str) {
     if skipped() {
         return;

@@ -1361,6 +1361,31 @@ mod win {
         }
     }
 
+    /// The window Windows would activate were `fg` to go: the next one down that's shown,
+    /// enabled and can be activated (not a tool window, as the games' windows in their
+    /// panes are), at most 256 looked at.
+    fn next_activated_below(fg: HWND) -> HWND {
+        let mut cur = unsafe { GetWindow(fg, GW_HWNDNEXT) };
+        for _ in 0..256 {
+            if cur.is_null() {
+                break;
+            }
+            let style = unsafe { GetWindowLongW(cur, GWL_STYLE) } as u32;
+            let ex = unsafe { GetWindowLongW(cur, GWL_EXSTYLE) } as u32;
+            if unsafe { IsWindowVisible(cur) } != 0 && style & WS_DISABLED == 0 && ex & (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) == 0 {
+                return cur;
+            }
+            cur = unsafe { GetWindow(cur, GW_HWNDNEXT) };
+        }
+        std::ptr::null_mut()
+    }
+
+    /// A mouse button, Alt or a Windows key is down: the player may be switching programs.
+    fn user_switching() -> bool {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_LWIN, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RWIN};
+        [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_MENU, VK_LWIN, VK_RWIN].iter().any(|&k| unsafe { GetAsyncKeyState(i32::from(k)) } as u16 & 0x8000 != 0)
+    }
+
     /// Where a dialog box of `size` goes in `pane` (client coordinates): centred, or at
     /// the pane's top left when it's bigger than the pane.
     pub(super) fn dialog_spot(pane: PaneRect, size: (i32, i32)) -> (i32, i32) {
@@ -1451,6 +1476,12 @@ mod win {
         if src.is_null() || unsafe { IsWindow(src) } == 0 || unsafe { IsHungAppWindow(src) } != 0 {
             return false;
         }
+        // A window in front that's hidden, or tucked behind the session's, would hand the
+        // foreground to the next window Windows finds when it goes, under the session's
+        // (some other program): the session's takes it first.
+        if !hidden && unsafe { GetForegroundWindow() } == src {
+            restore_dialog_focus(compositor, src, true);
+        }
         unsafe {
             let style = GetWindowLongW(src, GWL_STYLE) as u32;
             let want_style = (style & !GAME_CHROME) | WS_POPUP;
@@ -1511,10 +1542,10 @@ mod win {
         if unsafe { GetWindowLongW(src, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST != 0 {
             unsafe { SetWindowPos(src, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
         }
+        if unsafe { GetForegroundWindow() } == src {
+            restore_dialog_focus(compositor, src, true);
+        }
         unsafe {
-            if GetForegroundWindow() == src {
-                SetForegroundWindow(compositor);
-            }
             let mut wr: RECT = std::mem::zeroed();
             let have_rect = GetWindowRect(src, &mut wr) != 0;
             let actual_w = wr.right - wr.left;
@@ -1586,6 +1617,14 @@ mod win {
         dialogs: Vec<usize>,
         /// How often the session's window went under a dialog box (the first few logged).
         dialogs_sunk: u32,
+        /// A copy's window in front that isn't its pane's (`keep_session_next`), the copy,
+        /// and when it was last seen there.
+        copy_front: Option<(usize, usize, Instant)>,
+        /// When the session's window last went under a copy's window in front.
+        docked_at: Option<Instant>,
+        /// How often it went under one, and took the foreground back (the first few logged).
+        docked: u32,
+        reclaimed: u32,
     }
 
     impl HostWindow {
@@ -1689,6 +1728,10 @@ mod win {
                 dialogs_checked: None,
                 dialogs: Vec::new(),
                 dialogs_sunk: 0,
+                copy_front: None,
+                docked_at: None,
+                docked: 0,
+                reclaimed: 0,
             })
         }
 
@@ -2103,6 +2146,84 @@ mod win {
             self.push_panes();
             self.label_panes(instances, waiting);
             self.place_dialogs(bounds, instances);
+            self.keep_session_next(instances);
+        }
+
+        /// A copy's own window in front that isn't its pane's (a splash screen, a launcher
+        /// window): the session's window goes just under it. When the window in front
+        /// closes or hides, Windows activates the next window down that can be activated,
+        /// and the games' windows in their panes can't be: without this, that could be
+        /// whatever program was behind the session (a folder window, an editor), and every
+        /// game lost the keyboard. Should another program still get the foreground as the
+        /// copy's window went, with no mouse button, Alt or Windows key down, the session's
+        /// window takes it back. A program the player switches to doesn't follow a copy's
+        /// window going, so it's never taken from; nor is a copy's window in front.
+        fn keep_session_next(&mut self, instances: &[InstanceConn]) {
+            let fg = unsafe { GetForegroundWindow() };
+            if fg == self.hwnd {
+                self.copy_front = None;
+                return;
+            }
+            // Windows picks the next window a moment after the last one goes.
+            if fg.is_null() {
+                return;
+            }
+            let mut pid = 0u32;
+            unsafe { GetWindowThreadProcessId(fg, &mut pid) };
+            if let Some(k) = instances.iter().position(|i| !i.gone && i.pid == pid) {
+                // A pane's own window is given the foreground back by `keep_behind`, a
+                // dialog box is looked after by `place_dialogs`.
+                let source = self.shown.iter().flatten().any(|s| s.source as HWND == fg);
+                if source || super::super::desktop::is_dialog(fg) || unsafe { IsWindowVisible(fg) } == 0 {
+                    self.copy_front = None;
+                    return;
+                }
+                let new = self.copy_front.is_none_or(|(h, ..)| h != fg as usize);
+                self.copy_front = Some((fg as usize, k, Instant::now()));
+                let due = new || self.docked_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
+                if due && next_activated_below(fg) != self.hwnd {
+                    self.docked_at = Some(Instant::now());
+                    // Put under a topmost window, the session's would be made topmost too:
+                    // it goes to the top of the others instead, under every topmost one.
+                    let topmost = unsafe { GetWindowLongW(fg, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST != 0;
+                    let after = if topmost { HWND_TOP } else { fg };
+                    unsafe { SetWindowPos(self.hwnd, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+                    self.docked += 1;
+                    if self.docked <= 5 {
+                        self.notes.push((
+                            k,
+                            format!(
+                                "session: player {}'s window 0x{:x} is in front and isn't its pane's (a splash screen, say): the session's window went just under it, so it gets the foreground when that window goes ({} time(s))",
+                                k + 1,
+                                fg as usize,
+                                self.docked
+                            ),
+                        ));
+                    }
+                }
+                return;
+            }
+            let Some((h, k, seen)) = self.copy_front.take() else { return };
+            let h = h as HWND;
+            let went = unsafe { IsWindow(h) == 0 || IsWindowVisible(h) == 0 || IsIconic(h) != 0 };
+            if !went || seen.elapsed() > Duration::from_millis(1500) || instances.get(k).is_none_or(|i| i.gone) || user_switching() {
+                return;
+            }
+            let ok = unsafe { SetForegroundWindow(self.hwnd) } != 0;
+            self.reclaimed += 1;
+            if self.reclaimed <= 5 {
+                let who = crate::platform::process_exe(pid)
+                    .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                    .unwrap_or_else(|| "another program".into());
+                self.notes.push((
+                    k,
+                    format!(
+                        "session: player {}'s window in front went and Windows put {who} in front: {}",
+                        k + 1,
+                        if ok { "the session's window took the foreground back" } else { "taking it back for the session's window failed (Windows refused)" }
+                    ),
+                ));
+            }
         }
 
         /// A copy's dialog boxes (a start-up prompt, a message box) aren't the game: they

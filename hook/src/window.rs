@@ -55,6 +55,7 @@ type SetWindowLongPtrFn = unsafe extern "system" fn(isize, i32, isize) -> isize;
 /// `GetWindowLongPtrW/A`, or on x86 `GetWindowLongW/A` (the same call there).
 type GetWindowLongPtrFn = unsafe extern "system" fn(isize, i32) -> isize;
 type ShowWindowFn = unsafe extern "system" fn(isize, i32) -> i32;
+type DestroyWindowFn = unsafe extern "system" fn(isize) -> i32;
 type EnumDisplaySettingsExWFn = unsafe extern "system" fn(*const u16, u32, *mut u8, u32) -> i32;
 type EnumDisplaySettingsExAFn = unsafe extern "system" fn(*const u8, u32, *mut u8, u32) -> i32;
 type GetSystemMetricsForDpiFn = unsafe extern "system" fn(i32, u32) -> i32;
@@ -124,6 +125,7 @@ static SET_LONG_PTR_A: OnceLock<GenericDetour<SetWindowLongPtrFn>> = OnceLock::n
 static GET_LONG_PTR_W: OnceLock<GenericDetour<GetWindowLongPtrFn>> = OnceLock::new();
 static GET_LONG_PTR_A: OnceLock<GenericDetour<GetWindowLongPtrFn>> = OnceLock::new();
 static SHOW_WINDOW: OnceLock<GenericDetour<ShowWindowFn>> = OnceLock::new();
+static DESTROY_WINDOW: OnceLock<GenericDetour<DestroyWindowFn>> = OnceLock::new();
 static ENUM_DISP_EX_W: OnceLock<GenericDetour<EnumDisplaySettingsExWFn>> = OnceLock::new();
 static ENUM_DISP_EX_A: OnceLock<GenericDetour<EnumDisplaySettingsExAFn>> = OnceLock::new();
 static GET_METRICS_DPI: OnceLock<GenericDetour<GetSystemMetricsForDpiFn>> = OnceLock::new();
@@ -1260,6 +1262,7 @@ fn arm_user32(src: &crate::sys::detour::Source) -> usize {
         one!(GET_LONG_PTR_A, c"GetWindowLongA", GetWindowLongPtrFn, detour_get_window_long_ptr_a);
     }
     one!(SHOW_WINDOW, c"ShowWindow", ShowWindowFn, detour_show_window);
+    one!(DESTROY_WINDOW, c"DestroyWindow", DestroyWindowFn, detour_destroy_window);
     one!(ENUM_DISP_EX_W, c"EnumDisplaySettingsExW", EnumDisplaySettingsExWFn, detour_enum_display_ex_w);
     one!(ENUM_DISP_EX_A, c"EnumDisplaySettingsExA", EnumDisplaySettingsExAFn, detour_enum_display_ex_a);
     one!(GET_METRICS_DPI, c"GetSystemMetricsForDpi", GetSystemMetricsForDpiFn, detour_get_system_metrics_for_dpi);
@@ -1900,9 +1903,15 @@ unsafe extern "system" fn detour_create_window_ex_w(
 ) -> isize {
     let Some(hook) = CREATE_WINDOW_EX_W.get() else { return 0 };
     let contained = contain_created(&mut ex_style, &mut style, &mut x, &mut y, &mut w, &mut h, parent);
+    let asked = (x, y);
+    if !contained {
+        place_other_created(style, &mut x, &mut y, w, h, parent);
+    }
     let hwnd = unsafe { hook.call(ex_style, class_name, window_name, style, x, y, w, h, parent, menu, instance, param) };
     if contained && hwnd != 0 {
         note_created_window(hwnd as usize);
+    } else if hwnd != 0 && asked != (x, y) {
+        told_other_placed(hwnd, asked, (x, y));
     }
     hwnd
 }
@@ -1937,9 +1946,15 @@ unsafe extern "system" fn detour_create_window_ex_a(
 ) -> isize {
     let Some(hook) = CREATE_WINDOW_EX_A.get() else { return 0 };
     let contained = contain_created(&mut ex_style, &mut style, &mut x, &mut y, &mut w, &mut h, parent);
+    let asked = (x, y);
+    if !contained {
+        place_other_created(style, &mut x, &mut y, w, h, parent);
+    }
     let hwnd = unsafe { hook.call(ex_style, class_name, window_name, style, x, y, w, h, parent, menu, instance, param) };
     if contained && hwnd != 0 {
         note_created_window(hwnd as usize);
+    } else if hwnd != 0 && asked != (x, y) {
+        told_other_placed(hwnd, asked, (x, y));
     }
     hwnd
 }
@@ -2041,6 +2056,7 @@ fn told_kept(what: &str) {
 const SWP_NOSIZE: u32 = 0x0001;
 const SWP_NOMOVE: u32 = 0x0002;
 const SWP_NOZORDER_FLAG: u32 = 0x0004;
+const SWP_HIDEWINDOW_FLAG: u32 = 0x0080;
 
 /// Pure helper: a `SetWindowPos` on the game's window in pane `p`: its place and size
 /// are the pane's, and it isn't put in front of anything (it stays behind the session's
@@ -2076,7 +2092,17 @@ pub fn kept_show(cmd: i32) -> i32 {
 
 unsafe extern "system" fn detour_set_window_pos(h: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32 {
     let Some(hook) = SET_WINDOW_POS.get() else { return 0 };
-    let Some(mut p) = contained(h) else { return unsafe { hook.call(h, after, x, y, cx, cy, flags) } };
+    if flags & SWP_HIDEWINDOW_FLAG != 0 {
+        hand_foreground_on_leaving(h, false);
+    }
+    let Some(mut p) = contained(h) else {
+        let placed = if flags & SWP_NOMOVE == 0 { other_window_place(h, x, y, cx, cy, flags & SWP_NOSIZE != 0) } else { None };
+        let (nx, ny) = placed.unwrap_or((x, y));
+        if let Some(to) = placed {
+            told_other_placed(h, (x, y), to);
+        }
+        return unsafe { hook.call(h, after, nx, ny, cx, cy, flags) };
+    };
     let (tw, th) = target_window_size(p, crate::video::fullscreen::frame_window_size());
     (p.width, p.height) = (tw as u32, th as u32);
     let (nx, ny, ncx, ncy, nflags) = kept_window_pos(p, x, y, cx, cy, flags);
@@ -2109,7 +2135,13 @@ unsafe extern "system" fn detour_move_window(h: isize, x: i32, y: i32, w: i32, h
             }
             rc
         }
-        None => unsafe { hook.call(h, x, y, w, ht, repaint) },
+        None => {
+            let (nx, ny) = other_window_place(h, x, y, w, ht, false).unwrap_or((x, y));
+            if (nx, ny) != (x, y) {
+                told_other_placed(h, (x, y), (nx, ny));
+            }
+            unsafe { hook.call(h, nx, ny, w, ht, repaint) }
+        }
     }
 }
 
@@ -2195,7 +2227,168 @@ unsafe extern "system" fn detour_show_window(h: isize, cmd: i32) -> i32 {
         }
         None => cmd,
     };
+    if show_leaves_front(cmd) {
+        hand_foreground_on_leaving(h, false);
+    }
     unsafe { hook.call(h, cmd) }
+}
+
+unsafe extern "system" fn detour_destroy_window(h: isize) -> i32 {
+    let Some(hook) = DESTROY_WINDOW.get() else { return 0 };
+    hand_foreground_on_leaving(h, true);
+    unsafe { hook.call(h) }
+}
+
+/// Pure helper: whether `ShowWindow(cmd)` takes a window off the screen or minimizes it
+/// (hide, show minimized, minimize, show minimized without activating, force minimize),
+/// which moves the foreground on when it's the window in front.
+pub fn show_leaves_front(cmd: i32) -> bool {
+    matches!(cmd, 0 | 2 | 6 | 7 | 11)
+}
+
+/// The game is closing, hiding or minimizing window `h` while it's the window in front
+/// (a splash screen going once the game's own window is up, a launcher window): Windows
+/// then activates the next window down that can be activated, and the games' windows in
+/// their panes can't be (they're kept from it), so a program behind the session's window
+/// (a folder window, an editor) took the foreground and every game lost the keyboard.
+/// Being the program in front, this copy may hand the foreground to the session's window
+/// first. Nothing is done for a window that isn't in front, or outside a split-screen
+/// session, so nothing is taken from another program. `destroying`: `DestroyWindow`,
+/// which only the window's own thread can do.
+fn hand_foreground_on_leaving(h: isize, destroying: bool) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow, SetForegroundWindow};
+    if h == 0 || current_pane().is_none() {
+        return;
+    }
+    let real = match GET_FOREGROUND.get() {
+        Some(f) => unsafe { f.call() },
+        None => unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as isize },
+    };
+    if real != h {
+        return;
+    }
+    if destroying && unsafe { GetWindowThreadProcessId(h as HWND, std::ptr::null_mut()) } != unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() } {
+        return;
+    }
+    let comp = crate::input::compositor_hwnd() as usize as isize;
+    if comp == 0 || comp == h || unsafe { IsWindow(comp as HWND) } == 0 {
+        return;
+    }
+    // The session's window is the launcher's, another program's.
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(comp as HWND, &mut pid) };
+    if pid == 0 || pid == unsafe { GetCurrentProcessId() } {
+        return;
+    }
+    let ok = unsafe { SetForegroundWindow(comp as HWND) } != 0;
+    static TOLD: AtomicUsize = AtomicUsize::new(0);
+    if TOLD.fetch_add(1, Ordering::Relaxed) < 5 {
+        log!(
+            "window: the game takes its window 0x{h:x} away while it's in front ({}): {}",
+            if destroying { "closed" } else { "hidden or minimized" },
+            if ok {
+                "the session's window was handed the foreground first, so Windows doesn't hand it to a program behind the session"
+            } else {
+                "handing the session's window the foreground first failed"
+            }
+        );
+    }
+}
+
+/// Pure helper: where a window the game places at `(x, y)`, `w`x`h`, goes on the real
+/// screen, when its copy is told the screen is `screen` at the top left (what
+/// `GetMonitorInfo` and `GetSystemMetrics` say in a pane): a window placed inside that
+/// screen (a splash screen centred on it) is moved by the pane's place, so it shows over
+/// its own pane rather than the first one. None: it's left where it is: the pane is at
+/// the top left already, the window isn't inside that screen, or the pane overlaps that
+/// screen (where a place worked out from it can't be told from a real one).
+pub fn pane_place(p: PaneRect, screen: (u32, u32), x: i32, y: i32, w: i32, h: i32) -> Option<(i32, i32)> {
+    if p.x == 0 && p.y == 0 {
+        return None;
+    }
+    let (sw, sh) = (clamp_i32(screen.0), clamp_i32(screen.1));
+    if sw <= 0 || sh <= 0 {
+        return None;
+    }
+    let (pw, ph) = (clamp_i32(p.width), clamp_i32(p.height));
+    let overlaps = p.x < sw && p.y < sh && p.x.saturating_add(pw) > 0 && p.y.saturating_add(ph) > 0;
+    if overlaps {
+        return None;
+    }
+    let (w, h) = (w.max(0), h.max(0));
+    let inside = x >= 0 && y >= 0 && x.saturating_add(w) <= sw && y.saturating_add(h) <= sh;
+    inside.then(|| (x.saturating_add(p.x), y.saturating_add(p.y)))
+}
+
+/// Window `h` is one of this copy's own top-level windows that isn't kept in the pane:
+/// not the game's window, a child, an owned one (its owner places it) or a dialog box
+/// (the session places those).
+fn other_top_window(h: isize) -> bool {
+    if h == 0 || h as usize == PRIMARY_HWND.load(Ordering::Relaxed) {
+        return false;
+    }
+    let hw = h as HWND;
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hw, &mut pid) };
+    if pid != unsafe { GetCurrentProcessId() } {
+        return false;
+    }
+    let style = unsafe { GetWindowLongW(hw, GWL_STYLE) } as u32;
+    style & WS_CHILD == 0 && unsafe { GetWindow(hw, GW_OWNER) }.is_null() && !is_dialog(hw)
+}
+
+/// Where the game's other window `h` (`other_top_window`) goes when it's placed at
+/// `(x, y)` (`pane_place`); `size_kept`: its size is its own (`SWP_NOSIZE`).
+fn other_window_place(h: isize, x: i32, y: i32, w: i32, ht: i32, size_kept: bool) -> Option<(i32, i32)> {
+    let p = current_pane()?;
+    if p.x == 0 && p.y == 0 {
+        return None;
+    }
+    if !other_top_window(h) {
+        return None;
+    }
+    let screen = screen_for_caller()?;
+    let (w, ht) = if size_kept {
+        let mut r: RECT = unsafe { std::mem::zeroed() };
+        if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(h as HWND, &mut r) } == 0 {
+            return None;
+        }
+        (r.right - r.left, r.bottom - r.top)
+    } else {
+        (w, ht)
+    };
+    pane_place(p, screen, x, y, w, ht)
+}
+
+/// A top-level window the game makes that isn't put in the pane (a splash screen, which
+/// is a tool window): placed by the screen it's told of, it's put over its own pane
+/// (`pane_place`).
+fn place_other_created(style: u32, x: &mut i32, y: &mut i32, w: i32, h: i32, parent: isize) {
+    const CW_USEDEFAULT: i32 = i32::MIN;
+    if parent != 0 || style & WS_CHILD != 0 || *x == CW_USEDEFAULT || *y == CW_USEDEFAULT {
+        return;
+    }
+    let Some(p) = current_pane() else { return };
+    if p.x == 0 && p.y == 0 {
+        return;
+    }
+    let Some(screen) = screen_for_caller() else { return };
+    let size = |v: i32| if v == CW_USEDEFAULT { 0 } else { v };
+    if let Some(to) = pane_place(p, screen, *x, *y, size(w), size(h)) {
+        (*x, *y) = to;
+    }
+}
+
+/// Says in the log (the first few times) that the game's other window was put over its
+/// own pane.
+fn told_other_placed(h: isize, from: (i32, i32), to: (i32, i32)) {
+    static TOLD: AtomicUsize = AtomicUsize::new(0);
+    if TOLD.fetch_add(1, Ordering::Relaxed) < 5 {
+        log!(
+            "window: the game placed its other window 0x{h:x} (not the one in the pane, such as a splash screen) at ({}, {}) on the screen it's told of: put at ({}, {}), over its own pane",
+            from.0, from.1, to.0, to.1
+        );
+    }
 }
 
 /// `EnumDisplaySettingsExW/A`: as `EnumDisplaySettingsW/A`, the pane's size.
@@ -2265,6 +2458,39 @@ mod tests {
         assert_eq!(track_mouse_flags(TME_LEAVE | TME_CANCEL, true), Some(TME_LEAVE | TME_CANCEL));
         assert_eq!(track_mouse_flags(TME_LEAVE | TME_QUERY, true), Some(TME_LEAVE | TME_QUERY));
         assert_eq!(track_mouse_flags(TME_LEAVE, false), Some(TME_LEAVE), "a copy alone: as asked");
+    }
+
+    #[test]
+    fn another_window_placed_on_the_screen_a_copy_is_told_of_goes_over_its_pane() {
+        let right = PaneRect { x: 1720, y: 0, width: 1720, height: 1440 };
+        // Centred on the 1720x1440 screen the copy is told of: over its own pane.
+        assert_eq!(pane_place(right, (1720, 1440), 459, 529, 802, 382), Some((2179, 529)));
+        // Already on its pane (a place worked out from the real screen): left there.
+        assert_eq!(pane_place(right, (1720, 1440), 2179, 529, 802, 382), None);
+        // Not inside the screen it's told of.
+        assert_eq!(pane_place(right, (1720, 1440), -10, 0, 802, 382), None);
+        assert_eq!(pane_place(right, (1720, 1440), 1000, 0, 802, 382), None);
+        // The first pane, at the top left: nothing to move.
+        assert_eq!(pane_place(PaneRect { x: 0, y: 0, width: 1720, height: 1440 }, (1720, 1440), 459, 529, 802, 382), None);
+        // A lower pane of a 2x2 grid.
+        let lower = PaneRect { x: 0, y: 720, width: 1720, height: 720 };
+        assert_eq!(pane_place(lower, (1720, 720), 100, 100, 400, 200), Some((100, 820)));
+        // A pane overlapping the screen it's told of: places can't be told apart.
+        let overlap = PaneRect { x: 500, y: 0, width: 1720, height: 1440 };
+        assert_eq!(pane_place(overlap, (1720, 1440), 459, 529, 802, 382), None);
+        // A pane on a second monitor, its own first pane included.
+        let second = PaneRect { x: 3440, y: 0, width: 1720, height: 1440 };
+        assert_eq!(pane_place(second, (1720, 1440), 0, 0, 1720, 1440), Some((3440, 0)));
+    }
+
+    #[test]
+    fn a_window_hidden_or_minimized_leaves_the_front() {
+        for cmd in [0, 2, 6, 7, 11] {
+            assert!(show_leaves_front(cmd), "{cmd}");
+        }
+        for cmd in [1, 3, 4, 5, 8, 9, 10] {
+            assert!(!show_leaves_front(cmd), "{cmd}");
+        }
     }
 
     #[test]
