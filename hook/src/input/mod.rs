@@ -494,6 +494,10 @@ static XINPUT_OK: AtomicU32 = AtomicU32::new(0);
 static XINPUT_ERR: AtomicU32 = AtomicU32::new(0);
 static XINPUT_ACTIVE: AtomicU32 = AtomicU32::new(0);
 static XINPUT_ABSENT: AtomicU32 = AtomicU32::new(0);
+/// The absent answers by the controller number the game asked for (0 to 3, higher in 3).
+static XINPUT_ABSENT_BY_PAD: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+/// When the game last asked XInput for its controller 0 (`since_start_ms`; 0 never).
+static XINPUT_PAD0_AT_MS: AtomicU64 = AtomicU64::new(0);
 static XINPUT_REENTRANT: AtomicU32 = AtomicU32::new(0);
 static RAW_HID_KEPT: AtomicU32 = AtomicU32::new(0);
 static RAW_HID_DROPPED: AtomicU32 = AtomicU32::new(0);
@@ -644,12 +648,21 @@ pub fn log_summary() {
         take(&XINPUT_ABSENT),
         take(&XINPUT_REENTRANT),
     );
+    let absent_by_pad = XINPUT_ABSENT_BY_PAD.each_ref().map(take);
     let (raw_kept, raw_drop, di) = (take(&RAW_HID_KEPT), take(&RAW_HID_DROPPED), take(&dinput::READS));
     let (hid_own, hid_unplugged) = hid::take_counts();
     let hid_blocked = hid::take_blocked_writes();
     let wgi_reads = wgi::take_reads();
     let own_hid = OWN_HID_READ.load(Ordering::Relaxed);
-    let state = match policy() {
+    let policy = policy();
+    let unasked = match &policy {
+        Policy::Virtual(s) => pad0_unasked(s.pad.connected, SEAT_AT_MS.load(Ordering::Relaxed), XINPUT_PAD0_AT_MS.load(Ordering::Relaxed), since_start_ms()),
+        _ => None,
+    };
+    let unasked = unasked.map_or(String::new(), |(age, before)| {
+        format!("; the game hasn't asked XInput for its controller 0 since this copy's controller came {age} s ago (it last asked {before} s before that, and looks again only on a change it notices itself)")
+    });
+    let state = match policy {
         Policy::Virtual(s) => format!(
             "Virtual(connected={}, xinput_slot={:?}, hid_key={:#x}, pkt={}, btns={:#06x})",
             s.pad.connected,
@@ -662,9 +675,27 @@ pub fn log_summary() {
         Policy::PassThrough => "PassThrough".into(),
     };
     log!(
-        "input: last 30 s: XInput {calls} calls ({ok} ok, {err} err, {active} active, {absent} absent, {reent} nested), HID {hid_own} own/{hid_unplugged} unplugged/{hid_blocked} writes held back,RawInput HID {raw_kept} kept/{raw_drop} dropped, DirectInput {di}, WGI {wgi_reads} ({}); state={state}, own_hid={own_hid:#x}",
+        "input: last 30 s: XInput {calls} calls ({ok} ok, {err} err, {active} active, {absent} absent [controllers 0-3: {}/{}/{}/{}], {reent} nested), HID {hid_own} own/{hid_unplugged} unplugged/{hid_blocked} writes held back,RawInput HID {raw_kept} kept/{raw_drop} dropped, DirectInput {di}, WGI {wgi_reads} ({}); state={state}, own_hid={own_hid:#x}{unasked}",
+        absent_by_pad[0],
+        absent_by_pad[1],
+        absent_by_pad[2],
+        absent_by_pad[3],
         wgi::status()
     );
+}
+
+/// A split-screen copy whose seat got its controller while the game ran, when the game
+/// asked XInput for its controller 0 before that but not since: it looked for controllers
+/// at the wrong moment (the seat came just after) and hasn't looked again. The seat's
+/// age and how long before it the game last asked, in seconds; None otherwise (no
+/// controller, asked since, never asked: it reads controllers some other way, or the
+/// seat is under 5 s old).
+fn pad0_unasked(connected: bool, seat_at_ms: u64, pad0_at_ms: u64, now_ms: u64) -> Option<(u64, u64)> {
+    if !connected || seat_at_ms == 0 || pad0_at_ms == 0 || pad0_at_ms >= seat_at_ms {
+        return None;
+    }
+    let age = now_ms.saturating_sub(seat_at_ms);
+    (age >= 5000).then(|| (age / 1000, (seat_at_ms - pad0_at_ms).div_ceil(1000)))
 }
 
 /// The overlay closed: what was held for this opening goes.
@@ -1021,6 +1052,9 @@ fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
         }
         Policy::Virtual(snap) => {
             XINPUT_CALLS.fetch_add(1, Ordering::Relaxed);
+            if pad == 0 {
+                XINPUT_PAD0_AT_MS.store(since_start_ms(), Ordering::Relaxed);
+            }
             match route(pad, &snap) {
                 Route::Real(k) => {
                     let Some(h) = STATES.hooks[i].get() else { return ERROR_DEVICE_NOT_CONNECTED };
@@ -1062,6 +1096,7 @@ fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                 }
                 Route::Absent => {
                     XINPUT_ABSENT.fetch_add(1, Ordering::Relaxed);
+                    XINPUT_ABSENT_BY_PAD[(pad as usize).min(3)].fetch_add(1, Ordering::Relaxed);
                     if pad == 0 {
                         if !snap.pad.connected {
                             static NO_SEAT_TOLD: AtomicBool = AtomicBool::new(false);
@@ -2098,6 +2133,19 @@ pub(super) const fn guid(a: u32, b: u16, c: u16, d: [u8; 8]) -> [u8; 16] {
 mod tests {
     use super::*;
     use peerparty_protocol::input_shm::{VirtualKeyboard, VirtualMouse};
+
+    /// The 30 s summary tells when the game asked for its controller 0 before its seat
+    /// got a controller and not since; not when it asked since, never asked, or the seat
+    /// is new or empty.
+    #[test]
+    fn a_game_that_stopped_asking_for_its_controller_is_told() {
+        assert_eq!(pad0_unasked(true, 22_000, 4_500, 35_000), Some((13, 18)));
+        assert_eq!(pad0_unasked(true, 22_000, 22_400, 35_000), None, "asked since");
+        assert_eq!(pad0_unasked(true, 22_000, 0, 35_000), None, "never asked: read some other way");
+        assert_eq!(pad0_unasked(true, 22_000, 4_500, 24_000), None, "the seat is new");
+        assert_eq!(pad0_unasked(false, 22_000, 4_500, 35_000), None, "no controller");
+        assert_eq!(pad0_unasked(true, 0, 4_500, 35_000), None, "no seat yet");
+    }
 
     /// The press that took the seat reaches the game's first reads of its controller,
     /// held a few reads and frames, then the controller reads as it is.
