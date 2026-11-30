@@ -89,6 +89,26 @@ static CLIENT_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 pub fn client_started() -> bool {
     CLIENT_STARTED.load(std::sync::atomic::Ordering::Relaxed)
 }
+
+/// The exports that start Steam's client API, in any of its forms.
+const CLIENT_INITS: &[&str] = &["SteamAPI_Init", "SteamAPI_InitSafe", "SteamAPI_InitFlat", "SteamInternal_SteamAPI_Init", "SteamAPI_InitAnonymousUser"];
+
+/// A call the by-name call log saw (sys/hook.rs `on_enter`), before it runs: one of
+/// `CLIENT_INITS` starts Steam's client. Their typed hooks aren't put in when a DLL
+/// shares one stub between several of them (identical-code folding: `find`), so
+/// without this a game that starts both the client and a game server (a player hosting
+/// a listen server) would read as a dedicated server, and take a server's name.
+pub fn note_call(name: &str) {
+    if CLIENT_INITS.contains(&name) && !CLIENT_STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        log!("steam: the game starts Steam's client ({name}, seen by name): a player's copy, even if it starts a game server too");
+    }
+}
+
+/// Whether `name` is one of the exports that start Steam's client API.
+#[cfg(test)]
+pub(crate) fn is_client_init(name: &str) -> bool {
+    CLIENT_INITS.contains(&name)
+}
 static INIT_SAFE: OnceLock<GenericDetour<InitFn>> = OnceLock::new();
 static INIT_FLAT: OnceLock<GenericDetour<InitFlatFn>> = OnceLock::new();
 static INTERNAL_INIT: OnceLock<GenericDetour<InternalInitFn>> = OnceLock::new();
@@ -1154,6 +1174,18 @@ mod tests {
         assert_eq!(&buf[..4], &[1, 2, 3, 4]);
         // Taken: no longer complete.
         assert!(!polled(call));
+    }
+
+    /// Every form of starting Steam's client counts when the by-name log sees it (a DLL
+    /// sharing one stub between them gets no typed hooks); a game server's start doesn't.
+    #[test]
+    fn a_client_start_seen_by_name_counts() {
+        for name in ["SteamAPI_Init", "SteamAPI_InitSafe", "SteamAPI_InitFlat", "SteamInternal_SteamAPI_Init", "SteamAPI_InitAnonymousUser"] {
+            assert!(is_client_init(name), "{name}");
+        }
+        for name in ["SteamGameServer_Init", "SteamInternal_GameServer_Init", "SteamInternal_GameServer_Init_V2", "SteamAPI_RunCallbacks", "SteamAPI_Init2"] {
+            assert!(!is_client_init(name), "{name}");
+        }
     }
 
     #[test]

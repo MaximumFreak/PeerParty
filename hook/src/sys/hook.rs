@@ -477,6 +477,7 @@ unsafe extern "C" fn on_enter(
             return;
         }
         let text = unsafe { CStr::from_ptr(name.cast()) }.to_string_lossy();
+        crate::steam::note_call(&text);
         #[cfg(test)]
         {
             if let Ok(mut slot) = LAST_ARGS.lock() {

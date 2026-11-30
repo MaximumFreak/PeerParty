@@ -399,6 +399,47 @@ fn normalize_clip(r: RECT) -> Option<[f32; 4]> {
     ])
 }
 
+/// Pure helper: a `ClipCursor` rect wholly off window client area `client` (screen
+/// coordinates) but its size is the client area's own: the game confines the cursor to
+/// its window as it thinks it is placed (its window kept in a pane elsewhere), so it's
+/// taken as the window where it is. Any other rect is as the game gave it.
+pub(super) fn shifted_clip(c: RECT, client: RECT) -> Option<RECT> {
+    let off = c.right <= client.left || c.left >= client.right || c.bottom <= client.top || c.top >= client.bottom;
+    let same = ((c.right - c.left) - (client.right - client.left)).abs() <= 2 && ((c.bottom - c.top) - (client.bottom - client.top)).abs() <= 2;
+    if !off || !same || client.right - client.left <= 1 || client.bottom - client.top <= 1 {
+        return None;
+    }
+    let (dx, dy) = (client.left - c.left, client.top - c.top);
+    Some(RECT { left: c.left + dx, top: c.top + dy, right: c.right + dx, bottom: c.bottom + dy })
+}
+
+/// `shifted_clip` against the game's window as it is now.
+fn fit_clip_to_window(c: RECT) -> RECT {
+    let hwnd = crate::window::game_window() as HWND;
+    if hwnd.is_null() {
+        return c;
+    }
+    let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let mut tl = POINT { x: 0, y: 0 };
+    if unsafe { GetClientRect(hwnd, &mut rc) == 0 || ClientToScreen(hwnd, &mut tl) == 0 } {
+        return c;
+    }
+    let client = RECT { left: tl.x, top: tl.y, right: tl.x + rc.right - rc.left, bottom: tl.y + rc.bottom - rc.top };
+    match shifted_clip(c, client) {
+        Some(s) => {
+            static TOLD: AtomicBool = AtomicBool::new(false);
+            if !TOLD.swap(true, Ordering::Relaxed) {
+                log!(
+                    "input: the game confines its cursor to ({}, {})-({}, {}), its window's size but off it (it's at ({}, {})-({}, {})): taken as its window",
+                    c.left, c.top, c.right, c.bottom, client.left, client.top, client.right, client.bottom
+                );
+            }
+            s
+        }
+        None => c,
+    }
+}
+
 unsafe extern "system" fn set_cursor_pos(x: i32, y: i32) -> i32 {
     if !ours() {
         return SET_POS.get().map_or(0, |h| unsafe { h.call(x, y) });
@@ -460,7 +501,7 @@ unsafe extern "system" fn clip_cursor(r: *const RECT) -> i32 {
     if !ours() {
         return CLIP.get().map_or(0, |h| unsafe { h.call(r) });
     }
-    let clip = (!r.is_null()).then(|| unsafe { *r });
+    let clip = (!r.is_null()).then(|| unsafe { *r }).map(fit_clip_to_window);
     let clip_norm = clip.and_then(normalize_clip);
     let copy = {
         let mut own = crate::sys::lock(&OWN);
@@ -686,6 +727,19 @@ mod tests {
         assert_eq!(pos, (650, 350), "live pointer inside clip");
         let (clamped, _) = position_with_live(&snap((15, 20), (0, 0)), Some((10, 20)), &mut own, later);
         assert_eq!(clamped, (600, 300), "live pointer clamped to clip");
+    }
+
+    /// A clip rect of the window's size off the window (where the game thinks its window
+    /// is) is moved onto it; one inside it, or of another size, is the game's.
+    #[test]
+    fn a_clip_off_the_window_of_its_size_is_moved_onto_it() {
+        let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let client = r(1720, 0, 3440, 1440);
+        let s = shifted_clip(r(0, 0, 1720, 1440), client).unwrap();
+        assert_eq!((s.left, s.top, s.right, s.bottom), (1720, 0, 3440, 1440));
+        assert!(shifted_clip(r(1800, 100, 1900, 200), client).is_none(), "inside the window");
+        assert!(shifted_clip(r(0, 0, 800, 600), client).is_none(), "another size");
+        assert!(shifted_clip(r(1720, 0, 3440, 1440), client).is_none(), "already the window");
     }
 
     #[test]

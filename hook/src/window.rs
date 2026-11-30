@@ -8,6 +8,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, Once, OnceLock};
+use std::time::{Duration, Instant};
 
 use peerparty_protocol::session::{InstanceSpec, PaneRect};
 use retour::GenericDetour;
@@ -481,6 +482,7 @@ thread_local! {
 }
 
 const WM_DESTROY: u32 = 0x0002;
+const WM_MOVE: u32 = 0x0003;
 const WM_SETFOCUS: u32 = 0x0007;
 const WM_SETCURSOR: u32 = 0x0020;
 const WM_NCDESTROY: u32 = 0x0082;
@@ -570,6 +572,16 @@ unsafe extern "system" fn focus_proc(h: HWND, m: u32, w: usize, l: isize) -> isi
     };
     let mut w = w;
     let mut l = l;
+    // Where the window really is, also in the `WM_MOVE` `tell_true_place` posted (its
+    // place may have changed since).
+    if m == WM_MOVE {
+        crate::sys::lock(&MOVE_TELL).owed = None;
+        if contained(h as isize).is_some()
+            && let Some(o) = client_origin(h as isize)
+        {
+            l = move_lparam(o);
+        }
+    }
     let spoof = FOCUS_SPOOF.load(Ordering::Relaxed);
     if spoof && m == WM_MOUSEMOVE {
         l = crate::input::on_forwarded_mouse_move(h as isize, l);
@@ -1940,6 +1952,84 @@ fn contained(h: isize) -> Option<PaneRect> {
     current_pane()
 }
 
+/// The `WM_MOVE`s `tell_true_place` posts: one not yet handled (`owed`, when posted)
+/// and how many in the second since `since`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct MoveTell {
+    owed: Option<Instant>,
+    since: Option<Instant>,
+    told: u32,
+}
+
+static MOVE_TELL: Mutex<MoveTell> = Mutex::new(MoveTell { owed: None, since: None, told: 0 });
+
+/// A posted `WM_MOVE` not handled in this long (a window procedure PeerParty doesn't
+/// wrap) no longer holds the next one back.
+const MOVE_OWED_FOR: Duration = Duration::from_millis(500);
+/// At most this many a second: a game that answers `WM_MOVE` by moving its window again
+/// would otherwise go round for good.
+const MOVE_TELLS_PER_SECOND: u32 = 8;
+
+/// Pure helper: whether another `WM_MOVE` is posted at `now` (and notes it). Several
+/// moves before the first is handled share it; it says where the window is when handled.
+fn move_tell_due(t: &mut MoveTell, now: Instant) -> bool {
+    if t.owed.is_some_and(|at| now.saturating_duration_since(at) < MOVE_OWED_FOR) {
+        return false;
+    }
+    match t.since {
+        Some(s) if now.saturating_duration_since(s) < Duration::from_secs(1) => {
+            if t.told >= MOVE_TELLS_PER_SECOND {
+                return false;
+            }
+            t.told += 1;
+        }
+        _ => {
+            t.since = Some(now);
+            t.told = 1;
+        }
+    }
+    t.owed = Some(now);
+    true
+}
+
+/// Pure helper: `WM_MOVE`'s lParam for a client area at `(x, y)` on the screen.
+fn move_lparam((x, y): (i32, i32)) -> isize {
+    ((x as u16 as u32) | ((y as u16 as u32) << 16)) as i32 as isize
+}
+
+/// Where window `h`'s client area starts on the screen.
+fn client_origin(h: isize) -> Option<(i32, i32)> {
+    let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+    (unsafe { windows_sys::Win32::Graphics::Gdi::ClientToScreen(h as HWND, &mut pt) } != 0).then_some((pt.x, pt.y))
+}
+
+/// The game moved its window to `asked` and it was kept in its pane instead: if it was
+/// already there Windows says nothing, and an engine that keeps the place it asked for
+/// as its window's (from its own call, not Windows' answer) places the cursor, its
+/// clicks and its `ClipCursor` rect by a window somewhere else, so the mouse misses
+/// everything (a pane not at the screen's top left; one there happens to match). A
+/// posted `WM_MOVE` says where the window is, after the game's call has returned, just
+/// as Windows would have had the window moved. It only says what is true, so a game
+/// that already knows changes nothing.
+fn tell_true_place(h: isize, asked: (i32, i32)) {
+    if !crate::config::screen_on("windowed") {
+        return;
+    }
+    let due = move_tell_due(&mut crate::sys::lock(&MOVE_TELL), Instant::now());
+    if !due {
+        return;
+    }
+    let Some(o) = client_origin(h) else { return };
+    let ok = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(h as HWND, WM_MOVE, 0, move_lparam(o)) } != 0;
+    static TOLD: AtomicUsize = AtomicUsize::new(0);
+    if ok && TOLD.fetch_add(1, Ordering::Relaxed) < 3 {
+        log!(
+            "window: the game asked for its window at ({}, {}); kept in its pane, it's told it's at ({}, {}) (WM_MOVE), so its mouse and cursor clip are worked out from where it is",
+            asked.0, asked.1, o.0, o.1
+        );
+    }
+}
+
 /// Says once in the log that the game tried to move its window out of its pane.
 fn told_kept(what: &str) {
     static TOLD: AtomicUsize = AtomicUsize::new(0);
@@ -1998,7 +2088,11 @@ unsafe extern "system" fn detour_set_window_pos(h: isize, after: isize, x: i32, 
     if (nx, ny, ncx, ncy) != (x, y, cx, cy) || (flags & SWP_NOZORDER_FLAG == 0 && after != 0) {
         told_kept("SetWindowPos");
     }
-    unsafe { hook.call(h, 0, nx, ny, ncx, ncy, nflags) }
+    let rc = unsafe { hook.call(h, 0, nx, ny, ncx, ncy, nflags) };
+    if flags & SWP_NOMOVE == 0 && (nx, ny) != (x, y) {
+        tell_true_place(h, (x, y));
+    }
+    rc
 }
 
 unsafe extern "system" fn detour_move_window(h: isize, x: i32, y: i32, w: i32, ht: i32, repaint: i32) -> i32 {
@@ -2009,7 +2103,11 @@ unsafe extern "system" fn detour_move_window(h: isize, x: i32, y: i32, w: i32, h
             if (x, y, w, ht) != (p.x, p.y, tw, th) {
                 told_kept("MoveWindow");
             }
-            unsafe { hook.call(h, p.x, p.y, tw, th, repaint) }
+            let rc = unsafe { hook.call(h, p.x, p.y, tw, th, repaint) };
+            if (x, y) != (p.x, p.y) {
+                tell_true_place(h, (x, y));
+            }
+            rc
         }
         None => unsafe { hook.call(h, x, y, w, ht, repaint) },
     }
@@ -2234,6 +2332,29 @@ mod tests {
         assert_eq!(ex & (WS_EX_TOPMOST | WS_EX_APPWINDOW | WS_EX_TOOLWINDOW), WS_EX_TOOLWINDOW);
         assert_eq!(kept_style(-21, 7), 7, "GWLP_USERDATA is the game's");
         assert_eq!((kept_show(6), kept_show(3), kept_show(5), kept_show(0), kept_show(8)), (4, 4, 4, 0, 8));
+    }
+
+    /// A window kept in its pane is told where it is once per burst of moves, and never
+    /// more than `MOVE_TELLS_PER_SECOND` times a second.
+    #[test]
+    fn a_kept_window_is_told_its_place_without_going_round() {
+        let t0 = Instant::now();
+        let mut t = MoveTell::default();
+        assert!(move_tell_due(&mut t, t0));
+        assert!(!move_tell_due(&mut t, t0 + Duration::from_millis(5)), "one is owed: it says where the window is then");
+        t.owed = None;
+        assert!(move_tell_due(&mut t, t0 + Duration::from_millis(10)), "handled: the next move is told");
+        assert!(move_tell_due(&mut t, t0 + MOVE_OWED_FOR + Duration::from_millis(20)), "never handled: no longer held back");
+        let mut u = MoveTell::default();
+        let told = (0..20u64).filter(|i| {
+            let due = move_tell_due(&mut u, t0 + Duration::from_millis(i * 10));
+            u.owed = None;
+            due
+        });
+        assert_eq!(told.count(), MOVE_TELLS_PER_SECOND as usize);
+        assert!(move_tell_due(&mut u, t0 + Duration::from_millis(1100)), "a second on");
+        assert_eq!(move_lparam((1720, 0)), 1720);
+        assert_eq!(move_lparam((-8, 30)), ((0xfff8u32) | (30 << 16)) as isize);
     }
 
     const TEST_MSG: u32 = 0x0400 + 0x2d1;
