@@ -317,6 +317,20 @@ both.
   The tests set it (and `cargo` sets it for what it runs, .cargo/config.toml).
 - `PEERPARTY_PEERS=host[:port],...`: extra beacon targets for networks that broadcast
   doesn't cross (VPNs, other subnets).
+- `PEERPARTY_SCREEN_OFF=method,...` (or `all`): turns off split screen's ways of fitting
+  a game's resolution, window and mouse to its pane, to find which a game needs (the
+  game page's Advanced, "Fitting to the pane", or `--set screen.<method>=off` for one
+  run): `guess` (a saved resolution recognised in a settings file or registry value on
+  the first run), `learned` (one learned in an earlier run), `unity` (Unity's saved
+  screen values), `unity_setres` (Unity's `Screen.SetResolution`), `unreal`
+  (`GameUserSettings.ini`), `options_txt` (a `Settings\options.txt` resolution), `modes`
+  (display mode lists hold only the pane's size), `screen_size` (the screen's size reads
+  as the pane's), `windowed` (exclusive fullscreen and display mode changes kept
+  windowed), `swapchain_fit` (the window takes the size of the swap chain or device the
+  game makes), `exclusive_fit` (the window takes an exclusive-fullscreen resolution),
+  `frame_fit` (the window takes the size of frames stretched into it for 2.5 s),
+  `display_change` (`WM_DISPLAYCHANGE` when the pane is resized) and `dpi` (DPI
+  awareness). All are on by default.
 - `PEERPARTY_SKIP=layer,...`: turns PeerParty layers off for a game that objects to
   one: `swap`, `invite`, `eos`, `steam`, `party`, `pfmp`, `playfab`, `photon`, `ugs`, `galaxy`, `demonware`, `dns`,
   `padblock` (holding controllers back while the overlay shows), `present` (drawing the

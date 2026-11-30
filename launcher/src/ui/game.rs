@@ -1003,6 +1003,59 @@ fn advanced_split(ui: &mut egui::Ui, o: &mut GameOptions) {
         }
     });
     ui.add(egui::Label::new(egui::RichText::new(t!("game.adv_compositor_sub")).size(12.0).color(TEXT3)).wrap());
+    screen_methods(ui, o);
+}
+
+/// A split-screen fitting method's name on the game page (`catalog::SCREEN_METHODS`).
+fn screen_method_label(id: &str) -> &'static str {
+    match id {
+        "guess" => t!("game.screen_guess"),
+        "learned" => t!("game.screen_learned"),
+        "unity" => t!("game.screen_unity"),
+        "unity_setres" => t!("game.screen_unity_setres"),
+        "unreal" => t!("game.screen_unreal"),
+        "options_txt" => t!("game.screen_options_txt"),
+        "modes" => t!("game.screen_modes"),
+        "screen_size" => t!("game.screen_screen_size"),
+        "windowed" => t!("game.screen_windowed"),
+        "swapchain_fit" => t!("game.screen_swapchain_fit"),
+        "exclusive_fit" => t!("game.screen_exclusive_fit"),
+        "frame_fit" => t!("game.screen_frame_fit"),
+        "display_change" => t!("game.screen_display_change"),
+        "dpi" => t!("game.screen_dpi"),
+        _ => "",
+    }
+}
+
+/// Split screen's ways of fitting the game's resolution, window and mouse to its pane,
+/// each with a switch (all on by default; off puts it in `screen_off`), to find which a
+/// game needs by trying them one at a time.
+fn screen_methods(ui: &mut egui::Ui, o: &mut GameOptions) {
+    widgets::section(ui, t!("game.screen_title"));
+    ui.add(egui::Label::new(egui::RichText::new(t!("game.screen_sub")).size(12.0).color(TEXT3)).wrap());
+    ui.add_space(4.0);
+    for &id in peerparty_protocol::catalog::SCREEN_METHODS {
+        let mut on = !o.screen_off.iter().any(|s| s.eq_ignore_ascii_case(id));
+        let changed = ui
+            .horizontal(|ui| {
+                let c = widgets::switch(ui, &mut on).changed();
+                ui.add(egui::Label::new(egui::RichText::new(screen_method_label(id)).size(13.0).color(if on { TEXT2 } else { TEXT3 })).wrap());
+                c
+            })
+            .inner;
+        if changed {
+            o.screen_off.retain(|s| !s.eq_ignore_ascii_case(id));
+            if !on {
+                o.screen_off.push(id.to_string());
+            }
+        }
+    }
+    if !o.screen_off.is_empty() {
+        ui.add_space(4.0);
+        if widgets::button(ui, None, t!("game.screen_all_on"), Kind::Ghost).clicked() {
+            o.screen_off.clear();
+        }
+    }
 }
 
 /// The game page's network switch, where the source label was: PeerParty Network (the
@@ -1053,6 +1106,7 @@ fn service_part_off(sdk: &str, skip: &[String]) -> Option<&'static str> {
 fn advanced_changed(o: &GameOptions) -> bool {
     !o.modes.is_empty()
         || !o.skip.is_empty()
+        || !o.screen_off.is_empty()
         || !o.game_key.is_empty()
         || o.exe.is_some()
         || !o.args.trim().is_empty()

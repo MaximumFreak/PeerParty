@@ -658,8 +658,8 @@ session; a Linux one (frames read back as pixels) isn't at the same level yet.
   values (`hook/src/screen_prefs.rs`), and Unreal's `GameUserSettings.ini`, read as a
   fullscreen window at the pane's size, since in exclusive fullscreen Unreal doesn't
   follow its window when the pane is resized (`hook/src/saves/screen_ini.rs`; what the
-  game saves goes back to its file with the single-window values kept), and Crate's
-  engine's `Settings\options.txt` (Grim Dawn, Titan Quest AE), whose `resolution` reads as
+  game saves goes back to its file with the single-window values kept), and an
+  engine's `Settings\options.txt`, whose `resolution` reads as
   the pane's with the window mode left as the player set it. Any other game is learned
   from (`hook/src/saves/screen_learn.rs`): in a pane, each time its frames come out at a
   new size (640x480 or more), the text settings files it read in its first 3 minutes and the
@@ -669,12 +669,27 @@ session; a Linux one (frames read back as pixels) isn't at the same level yet.
   textures, shadows, captures, …) and files with more than 3 matches are left alone.
   Where it's found is kept per game (`screen-learned\`), and from then on those values
   read as the pane's, with what the game saves going back with them as they were.
-  Whatever size a game draws
+  Before anything is learned, a settings file the game opens whose name says settings
+  (`*.ini`, `*.cfg`, a `config`, `settings`, `video` or `display` json, xml or txt) is
+  read once and its saved resolution recognised on sight, so the first run starts at the
+  pane's size too: a width/height pair within 3 lines whose names or section say screen
+  (`ResolutionWidth`, `Width=` under `[Display]`), or a resolution key holding the two,
+  with values that are a display mode (640x480 to 7680x4320, 5:4 to 32:9), at most 2
+  places a file; registry DWORDs of the game's own key named that way read as the pane's
+  too. A guess is kept once the game's frames come at the pane's size, and dropped after
+  3 runs without. The numbered display modes `EnumDisplaySettings` lists are the pane's
+  size too, as DXGI's and Direct3D 9's are, so an engine that checks its saved resolution
+  against them or picks the largest takes the pane's. Whatever size a game draws
   at, its window is kept that size (and the frames scaled into the pane), so the mouse,
   `GetClientRect` and `ClipCursor` are in the frames' pixels: at once for exclusive
-  fullscreen, and for a borderless or fullscreen window drawn at another resolution than
-  its window (any graphics API) once that has lasted 2.5 s, so a game that follows its
-  window's size isn't held to its old one (`hook/src/video/fullscreen.rs`). A graphics
+  fullscreen, at once too when a game makes or resizes a swap chain or Direct3D 9 device
+  at a size of its own (neither its window's nor the pane's), and for a borderless or
+  fullscreen window drawn at another resolution than its window (any graphics API) once
+  that has lasted 2.5 s, so a game that follows its window's size isn't held to its old
+  one (`hook/src/video/fullscreen.rs`). The size a game asks for is never changed under
+  it (its depth buffers, viewports and interface are made at that size); it's scaled
+  into the pane. Each of these ways can be turned off on its own to find which a game
+  needs: `PEERPARTY_SCREEN_OFF` (protocol/src/catalog.rs `SCREEN_METHODS`). A graphics
   driver in the game (a module from Windows' driver store) is told the real screen: told
   the pane's, an OpenGL driver finds the borderless window covering "the monitor" and
   takes the display for it as fullscreen. Minimizing the session's window leaves every

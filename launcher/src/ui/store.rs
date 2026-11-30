@@ -86,6 +86,10 @@ pub struct GameOptions {
     pub modes: HashMap<String, String>,
     /// PeerParty layers turned off for this game (`PEERPARTY_SKIP`).
     pub skip: Vec<String>,
+    /// Split screen's ways of fitting the game to its pane turned off for this game
+    /// (`PEERPARTY_SCREEN_OFF`, `catalog::SCREEN_METHODS`): for finding which it needs.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub screen_off: Vec<String>,
     /// Official Servers, the game page's network switch (`PEERPARTY_NETWORK=official`):
     /// PeerParty's networking is off for this game, which talks to its own online
     /// services; only the local features run. `modes` and the networking layers in
@@ -228,6 +232,7 @@ impl Default for GameOptions {
             steam_saves: None,
             modes: HashMap::new(),
             skip: Vec::new(),
+            screen_off: Vec::new(),
             official_servers: false,
             game_key: String::new(),
             save_mode: String::new(),

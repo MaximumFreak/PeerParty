@@ -825,6 +825,9 @@ fn keep_display_mode(mode: usize) -> Option<i32> {
     if !pane && !FOCUS_SPOOF.load(Ordering::Relaxed) {
         return None;
     }
+    if !crate::config::screen_on("windowed") {
+        return None;
+    }
     if mode != 0 && !TOLD_DISPLAY_MODE.swap(true, Ordering::Relaxed) {
         log!(
             "window: the game changes the display mode (fullscreen): left as it is, as this copy {}",
@@ -842,7 +845,14 @@ fn keep_display_mode(mode: usize) -> Option<i32> {
 /// session's and the Start menu, and unseen by screen captures).
 pub(crate) fn screen_for_caller() -> Option<(u32, u32)> {
     let size = virtual_size()?;
-    (!from_graphics_driver()).then_some(size)
+    (!from_graphics_driver() && crate::config::screen_on("screen_size")).then_some(size)
+}
+
+/// The size the display mode lists (DXGI's, Direct3D 9's, user32's) are made of in a
+/// pane: as `screen_for_caller`, for `modes`.
+pub(crate) fn modes_for_caller() -> Option<(u32, u32)> {
+    let size = virtual_size()?;
+    (!from_graphics_driver() && crate::config::screen_on("modes")).then_some(size)
 }
 
 /// What a module calling the screen calls is: Windows' own and PeerParty's are looked
@@ -1153,6 +1163,9 @@ fn put_in_pane(pane: PaneRect, notify_resize: bool) {
 fn enable_dpi_awareness() {
     static DONE: Once = Once::new();
     DONE.call_once(|| {
+        if !crate::config::screen_on("dpi") {
+            return;
+        }
         type SetCtx = unsafe extern "system" fn(isize) -> i32;
         type SetAware = unsafe extern "system" fn() -> i32;
         const DPI_PER_MONITOR_V2: isize = -4;
@@ -1646,8 +1659,109 @@ unsafe extern "system" fn detour_get_monitor_info_a(mon: isize, mi: *mut Monitor
     ok
 }
 
+/// `DEVMODEW` and `DEVMODEA`'s sizes, without driver data.
+const DEVMODEW_FULL: u16 = 220;
+const DEVMODEA_FULL: u16 = 156;
+
+/// The real numbered modes kept for `pane_mode`, per display (and A or W): the
+/// monitor's modes at its current resolution and colour depth, by their real numbers.
+static MODE_LISTS: Mutex<Vec<(String, Vec<u32>)>> = Mutex::new(Vec::new());
+
+/// `EnumDisplaySettings*`'s numbered modes (`mode` 0, 1, ...) in a pane (`modes`): the
+/// pane's size at each refresh rate the monitor has at its current resolution, and no
+/// other size, as DXGI's and Direct3D 9's lists are. A game that checks its saved
+/// resolution against the list (or picks the largest) finds the pane's. `call(i, buf)`
+/// is the real call for mode `i`; `key` names the display. None: not answered here.
+fn pane_mode(key: String, wide: bool, mode: u32, dm: *mut u8, call: impl Fn(u32, *mut u8) -> i32) -> Option<i32> {
+    if dm.is_null() || mode == ENUM_CURRENT_SETTINGS || mode == ENUM_REGISTRY_SETTINGS {
+        return None;
+    }
+    let (w, h) = modes_for_caller()?;
+    let (off_size, off_w, off_h, full) = if wide {
+        (DEVMODEW_SIZE, DEVMODEW_PELS_WIDTH, DEVMODEW_PELS_HEIGHT, DEVMODEW_FULL)
+    } else {
+        (DEVMODEA_SIZE, DEVMODEA_PELS_WIDTH, DEVMODEA_PELS_HEIGHT, DEVMODEA_FULL)
+    };
+    let dm_size = unsafe { (dm.add(off_size) as *const u16).read_unaligned() } as usize;
+    if dm_size < off_h + 4 {
+        return None;
+    }
+    let key = format!("{}{key}", if wide { "w:" } else { "a:" });
+    let cached = crate::sys::lock(&MODE_LISTS).iter().find(|(k, _)| *k == key).map(|(_, l)| l.clone());
+    let list = match cached {
+        Some(l) => l,
+        None => {
+            let mut buf = [0u8; 512];
+            let fresh = |buf: &mut [u8; 512]| {
+                buf.fill(0);
+                buf[off_size..off_size + 2].copy_from_slice(&full.to_le_bytes());
+            };
+            let read = |buf: &[u8; 512], off: usize| u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]);
+            fresh(&mut buf);
+            if call(ENUM_CURRENT_SETTINGS, buf.as_mut_ptr()) == 0 {
+                return None;
+            }
+            // dmBitsPerPel is just before dmPelsWidth.
+            let cur = (read(&buf, off_w), read(&buf, off_h), read(&buf, off_w - 4));
+            let mut l = Vec::new();
+            for i in 0..4096u32 {
+                fresh(&mut buf);
+                if call(i, buf.as_mut_ptr()) == 0 {
+                    break;
+                }
+                if (read(&buf, off_w), read(&buf, off_h), read(&buf, off_w - 4)) == cur {
+                    l.push(i);
+                }
+            }
+            crate::sys::lock(&MODE_LISTS).push((key, l.clone()));
+            l
+        }
+    };
+    if list.is_empty() {
+        return None;
+    }
+    let Some(&real) = list.get(mode as usize) else { return Some(0) };
+    let ok = call(real, dm);
+    if ok != 0 {
+        unsafe {
+            (dm.add(off_w) as *mut u32).write_unaligned(w);
+            (dm.add(off_h) as *mut u32).write_unaligned(h);
+        }
+        static TOLD: AtomicBool = AtomicBool::new(false);
+        if !TOLD.swap(true, Ordering::Relaxed) {
+            log!("window: the game lists the display's modes (EnumDisplaySettings): each reads as its pane's {w}x{h}, at the monitor's {} refresh rate(s)", list.len());
+        }
+    }
+    Some(ok)
+}
+
+fn display_key_w(dev: *const u16) -> String {
+    if dev.is_null() {
+        return String::new();
+    }
+    let mut n = 0;
+    while n < 64 && unsafe { *dev.add(n) } != 0 {
+        n += 1;
+    }
+    String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(dev, n) }).to_ascii_lowercase()
+}
+
+fn display_key_a(dev: *const u8) -> String {
+    if dev.is_null() {
+        return String::new();
+    }
+    let mut n = 0;
+    while n < 64 && unsafe { *dev.add(n) } != 0 {
+        n += 1;
+    }
+    String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(dev, n) }).to_ascii_lowercase()
+}
+
 unsafe extern "system" fn detour_enum_display_w(dev: *const u16, mode: u32, dm: *mut u8) -> i32 {
     let Some(h) = ENUM_DISP_W.get() else { return 0 };
+    if let Some(r) = pane_mode(display_key_w(dev), true, mode, dm, |i, b| unsafe { h.call(dev, i, b) }) {
+        return r;
+    }
     let ok = unsafe { h.call(dev, mode, dm) };
     if ok != 0 {
         patch_devmode(mode, dm, DEVMODEW_SIZE, DEVMODEW_PELS_WIDTH, DEVMODEW_PELS_HEIGHT);
@@ -1657,6 +1771,9 @@ unsafe extern "system" fn detour_enum_display_w(dev: *const u16, mode: u32, dm: 
 
 unsafe extern "system" fn detour_enum_display_a(dev: *const u8, mode: u32, dm: *mut u8) -> i32 {
     let Some(h) = ENUM_DISP_A.get() else { return 0 };
+    if let Some(r) = pane_mode(display_key_a(dev), false, mode, dm, |i, b| unsafe { h.call(dev, i, b) }) {
+        return r;
+    }
     let ok = unsafe { h.call(dev, mode, dm) };
     if ok != 0 {
         patch_devmode(mode, dm, DEVMODEA_SIZE, DEVMODEA_PELS_WIDTH, DEVMODEA_PELS_HEIGHT);
@@ -1986,6 +2103,9 @@ unsafe extern "system" fn detour_show_window(h: isize, cmd: i32) -> i32 {
 /// `EnumDisplaySettingsExW/A`: as `EnumDisplaySettingsW/A`, the pane's size.
 unsafe extern "system" fn detour_enum_display_ex_w(dev: *const u16, mode: u32, dm: *mut u8, flags: u32) -> i32 {
     let Some(h) = ENUM_DISP_EX_W.get() else { return 0 };
+    if let Some(r) = pane_mode(display_key_w(dev), true, mode, dm, |i, b| unsafe { h.call(dev, i, b, flags) }) {
+        return r;
+    }
     let ok = unsafe { h.call(dev, mode, dm, flags) };
     if ok != 0 {
         patch_devmode(mode, dm, DEVMODEW_SIZE, DEVMODEW_PELS_WIDTH, DEVMODEW_PELS_HEIGHT);
@@ -1995,6 +2115,9 @@ unsafe extern "system" fn detour_enum_display_ex_w(dev: *const u16, mode: u32, d
 
 unsafe extern "system" fn detour_enum_display_ex_a(dev: *const u8, mode: u32, dm: *mut u8, flags: u32) -> i32 {
     let Some(h) = ENUM_DISP_EX_A.get() else { return 0 };
+    if let Some(r) = pane_mode(display_key_a(dev), false, mode, dm, |i, b| unsafe { h.call(dev, i, b, flags) }) {
+        return r;
+    }
     let ok = unsafe { h.call(dev, mode, dm, flags) };
     if ok != 0 {
         patch_devmode(mode, dm, DEVMODEA_SIZE, DEVMODEA_PELS_WIDTH, DEVMODEA_PELS_HEIGHT);

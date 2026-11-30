@@ -501,6 +501,17 @@ fn finish_d3d9_reset(dev: usize, want_fs: bool, hr: i32) -> i32 {
     hr
 }
 
+/// A device made or reset with buffers of the size in `pp` for window `hwnd` (the
+/// device window's, else `pp`'s, else the game's): video/fullscreen.rs `note_requested`.
+fn note_size(dev: usize, pp: *const PresentParameters, hwnd: usize, hr: i32) {
+    if hr < 0 || pp.is_null() {
+        return;
+    }
+    let (w, h, own) = unsafe { ((*pp).width, (*pp).height, (*pp).window) };
+    let wnd = if own != 0 { own } else if hwnd != 0 { hwnd } else { crate::window::game_window() };
+    super::fullscreen::note_requested(dev, w, h, wnd, "Direct3D 9");
+}
+
 fn finish_d3d9_create(out: *mut usize, want_fs: bool, hr: i32) -> i32 {
     if hr >= 0 && !out.is_null() {
         let dev = unsafe { *out };
@@ -519,6 +530,7 @@ unsafe extern "system" fn reset_hook(dev: usize, pp: usize) -> i32 {
         want_fs = w;
         unsafe { RESET.get().unwrap().call(dev, pp) }
     });
+    note_size(dev, pp as *const PresentParameters, 0, hr);
     finish_d3d9_reset(dev, want_fs, hr)
 }
 
@@ -530,6 +542,7 @@ unsafe extern "system" fn reset_9ex_hook(dev: usize, pp: usize) -> i32 {
         want_fs = w;
         unsafe { RESET_9EX.get().unwrap().call(dev, pp) }
     });
+    note_size(dev, pp as *const PresentParameters, 0, hr);
     finish_d3d9_reset(dev, want_fs, hr)
 }
 
@@ -541,6 +554,7 @@ unsafe extern "system" fn reset_ex_hook(dev: usize, pp: usize, mode: usize) -> i
         want_fs = w;
         unsafe { RESET_EX.get().unwrap().call(dev, pp, if w { 0 } else { mode }) }
     });
+    note_size(dev, pp as *const PresentParameters, 0, hr);
     finish_d3d9_reset(dev, want_fs, hr)
 }
 
@@ -550,6 +564,7 @@ unsafe extern "system" fn create_hook(d3d: usize, adapter: u32, kind: u32, hwnd:
         want_fs = w;
         unsafe { CREATE.get().unwrap().call(d3d, adapter, kind, hwnd, flags, pp, out) }
     });
+    note_size(if out.is_null() || hr < 0 { 0 } else { unsafe { *out } }, pp, hwnd, hr);
     finish_d3d9_create(out, want_fs, hr)
 }
 
@@ -559,6 +574,7 @@ unsafe extern "system" fn create_9ex_hook(d3d: usize, adapter: u32, kind: u32, h
         want_fs = w;
         unsafe { CREATE_9EX.get().unwrap().call(d3d, adapter, kind, hwnd, flags, pp, out) }
     });
+    note_size(if out.is_null() || hr < 0 { 0 } else { unsafe { *out } }, pp, hwnd, hr);
     finish_d3d9_create(out, want_fs, hr)
 }
 
@@ -569,6 +585,7 @@ unsafe extern "system" fn create_ex_hook(d3d: usize, adapter: u32, kind: u32, hw
         want_fs = w;
         unsafe { CREATE_EX.get().unwrap().call(d3d, adapter, kind, hwnd, flags, pp, if w { 0 } else { mode }, out) }
     });
+    note_size(if out.is_null() || hr < 0 { 0 } else { unsafe { *out } }, pp, hwnd, hr);
     finish_d3d9_create(out, want_fs, hr)
 }
 

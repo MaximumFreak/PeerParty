@@ -568,6 +568,8 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
     for (k, v) in &l.sets {
         if k.eq_ignore_ascii_case("network") {
             game.official_servers = penv::official_network(v);
+        } else if let Some(id) = k.to_ascii_lowercase().strip_prefix("screen.") {
+            set_screen_method(&mut game, id, v);
         }
     }
     // The game's folder: programs started from it get PeerParty too (the hook's
@@ -597,7 +599,7 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
         );
     }
     let mut prefs = settings.prefs.effective_for(&game);
-    for (k, v) in l.sets.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("network")) {
+    for (k, v) in l.sets.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("network") && !k.to_ascii_lowercase().starts_with("screen.")) {
         apply_set(&mut prefs, k, v);
     }
     settings_env(&mut env, &prefs, &game).map_err(|e| log_failure(&log_dir, &exe, e))?;
@@ -857,6 +859,7 @@ pub fn official_servers(env: &ChildEnv, game: &store::GameOptions) -> bool {
 /// The player's settings as the hook reads them, each unless the environment already
 /// says (a .bat's own variables, a test's).
 fn settings_env(env: &mut ChildEnv, prefs: &Prefs, game: &store::GameOptions) -> Result<(), LaunchError> {
+    screen_env(env, game);
     if official_servers(env, game) {
         return official_env(env, prefs, game);
     }
@@ -916,6 +919,39 @@ fn settings_env(env: &mut ChildEnv, prefs: &Prefs, game: &store::GameOptions) ->
         env.set_default(&penv::mode_env_key(sdk), prefs.mode(game, sdk));
     }
     Ok(())
+}
+
+/// `--set screen.<id>=off|on` (`screen.all=...` for every one): split screen's way `id`
+/// of fitting the game to its pane, for this run.
+pub fn set_screen_method(game: &mut store::GameOptions, id: &str, v: &str) {
+    let on = matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes");
+    let ids: Vec<&str> = if id == "all" { peerparty_protocol::catalog::SCREEN_METHODS.to_vec() } else { vec![id] };
+    for id in ids {
+        if !peerparty_protocol::catalog::SCREEN_METHODS.contains(&id) {
+            eprintln!("peerparty: unknown setting screen.{id} (one of: all, {})", peerparty_protocol::catalog::SCREEN_METHODS.join(", "));
+            continue;
+        }
+        game.screen_off.retain(|s| !s.eq_ignore_ascii_case(id));
+        if !on {
+            game.screen_off.push(id.to_string());
+        }
+    }
+}
+
+/// The game's split-screen fitting methods turned off (`PEERPARTY_SCREEN_OFF`), added to
+/// any the environment already turns off.
+fn screen_env(env: &mut ChildEnv, game: &store::GameOptions) {
+    if game.screen_off.is_empty() {
+        return;
+    }
+    let mut off: Vec<String> = penv::parse_list(&env.get(penv::SCREEN_OFF).unwrap_or_default().to_string_lossy()).into_iter().map(String::from).collect();
+    for id in &game.screen_off {
+        if !off.iter().any(|s| s.eq_ignore_ascii_case(id)) {
+            off.push(id.clone());
+        }
+    }
+    eprintln!("peerparty: split screen's ways of fitting the game to its pane turned off: {}", off.join(", "));
+    env.set(penv::SCREEN_OFF, off.join(","));
 }
 
 /// `settings_env` for Official Servers: the game talks to its own online services
@@ -1290,6 +1326,35 @@ mod tests {
             let text = String::from_utf16_lossy(&block);
             assert!(text.contains("PEERPARTY_TEST_CHILD_ENV=1\0"));
         }
+    }
+
+    /// `--set screen.<id>=off` and the game page's switches reach the hook as
+    /// `PEERPARTY_SCREEN_OFF`, on top of the environment's own, with Official Servers too.
+    #[test]
+    fn screen_methods_turned_off_reach_the_hook() {
+        let mut game = store::GameOptions::default();
+        set_screen_method(&mut game, "guess", "off");
+        set_screen_method(&mut game, "frame_fit", "0");
+        set_screen_method(&mut game, "nonsense", "off");
+        assert_eq!(game.screen_off, vec!["guess".to_string(), "frame_fit".to_string()]);
+        set_screen_method(&mut game, "guess", "on");
+        assert_eq!(game.screen_off, vec!["frame_fit".to_string()]);
+        let get = |e: &ChildEnv| e.get(penv::SCREEN_OFF).map(|v| v.to_string_lossy().into_owned());
+        let mut e = ChildEnv::default();
+        e.set(penv::SCREEN_OFF, "dpi");
+        settings_env(&mut e, &Prefs::default(), &game).unwrap();
+        assert_eq!(get(&e).as_deref(), Some("dpi,frame_fit"));
+        game.official_servers = true;
+        let mut e = ChildEnv::default();
+        settings_env(&mut e, &Prefs::default(), &game).unwrap();
+        assert_eq!(get(&e).as_deref(), Some("frame_fit"));
+        set_screen_method(&mut game, "all", "off");
+        assert_eq!(game.screen_off.len(), peerparty_protocol::catalog::SCREEN_METHODS.len());
+        let mut none = store::GameOptions::default();
+        none.screen_off.clear();
+        let mut e = ChildEnv::default();
+        settings_env(&mut e, &Prefs::default(), &none).unwrap();
+        assert!(!e.is_set(penv::SCREEN_OFF));
     }
 
     /// Official Servers: every networking layer off and every service official, whatever

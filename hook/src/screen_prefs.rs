@@ -135,7 +135,12 @@ fn pane_value_for(which: Screen, pane: Option<(u32, u32)>) -> Option<u32> {
 }
 
 fn pane_value(which: Screen) -> Option<u32> {
-    pane_value_for(which, crate::window::virtual_size())
+    pane_value_for(which, unity_pane())
+}
+
+/// The pane's size while Unity's saved screen values are answered with it (`unity`).
+fn unity_pane() -> Option<(u32, u32)> {
+    crate::window::virtual_size().filter(|_| crate::config::screen_on("unity"))
 }
 
 static TOLD_READ: AtomicBool = AtomicBool::new(false);
@@ -171,7 +176,7 @@ fn patch(name: Option<String>, kind: *const u32, data: *mut u8, len: *const u32)
 /// not the build's defaults).
 fn skip_write(name: Option<String>) -> bool {
     let Some(n) = name else { return false };
-    if !screen_value(&n).is_some_and(|s| s != Screen::Default) || crate::window::virtual_size().is_none() {
+    if !screen_value(&n).is_some_and(|s| s != Screen::Default) || unity_pane().is_none() {
         return false;
     }
     if !TOLD_WRITE.swap(true, Ordering::Relaxed) {
@@ -230,7 +235,7 @@ fn missing_with(name: Option<String>, pane: Option<(u32, u32)>, kind: *mut u32, 
 }
 
 fn missing(name: Option<String>, kind: *mut u32, data: *mut u8, len: *mut u32, rc: i32) -> i32 {
-    missing_with(name, crate::window::virtual_size(), kind, data, len, rc)
+    missing_with(name, unity_pane(), kind, data, len, rc)
 }
 
 unsafe extern "system" fn query_w(key: isize, name: *const u16, reserved: *mut u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
@@ -341,7 +346,7 @@ pub fn pane_resolution(w: i32, h: i32, pane: Option<(u32, u32)>) -> (i32, i32) {
 /// Unity's `il2cpp_add_internal_call` / `mono_add_internal_call` lookups so
 /// `Screen.SetResolution` receives the pane's size.
 pub fn swap_lookup(name: *const u8, addr: usize) -> usize {
-    if addr == 0 || (name as usize) <= 0xffff || crate::window::virtual_size().is_none() {
+    if addr == 0 || (name as usize) <= 0xffff || crate::window::virtual_size().is_none() || !crate::config::screen_on("unity_setres") {
         return addr;
     }
     let bytes = unsafe { std::ffi::CStr::from_ptr(name.cast()) }.to_bytes();
@@ -389,7 +394,7 @@ unsafe extern "C" fn set_resolution(w: i32, h: i32, mode: usize, rate: usize) {
     if real == 0 {
         return;
     }
-    let (rw, rh) = pane_resolution(w, h, crate::window::virtual_size());
+    let (rw, rh) = pane_resolution(w, h, crate::window::virtual_size().filter(|_| crate::config::screen_on("unity_setres")));
     if (rw, rh) != (w, h) {
         let m = mode as u32;
         crate::log::throttled("window: set resolution", 3, |n| {

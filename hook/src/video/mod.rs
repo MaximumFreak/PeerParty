@@ -67,6 +67,9 @@ pub(super) fn current_viewport() -> (u32, u32) {
 /// told what a real display mode change tells a game (`WM_DISPLAYCHANGE` at the new
 /// size), and Source engine Direct3D 9 games are also asked to apply the new mode live.
 pub fn pane_resized(w: u32, h: u32) {
+    if !crate::config::screen_on("display_change") {
+        return;
+    }
     let (vw, vh, hwnd, api) = *crate::sys::lock(&LAST_VIEWPORT);
     source::on_pane_resized(w, h);
     let exclusive = fullscreen::exclusive_wanted();

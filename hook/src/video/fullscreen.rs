@@ -15,10 +15,21 @@
 //! The game's window is kept the size of the frames it draws when they aren't the pane's
 //! (and the compositor scales them into the pane), so `GetClientRect`, `WM_MOUSEMOVE`,
 //! `GetCursorPos` and `ClipCursor` are in the frames' pixels, which is where a game puts
-//! its menus: at once for a swap chain the game asked to be fullscreen, and for any other
-//! (a borderless or fullscreen window drawn at a lower resolution and stretched, in any
-//! graphics API) once its frames have stayed another size than the window for
-//! `STRETCH_SETTLE`, so a game that follows its window's size is never held to its old one.
+//! its menus: at once for a swap chain the game asked to be fullscreen (`exclusive_fit`),
+//! at once too for a swap chain or Direct3D 9 device the game makes or resizes at a size
+//! of its own, neither its window's nor the pane's (`swapchain_fit`, `note_requested`:
+//! from its first frame), and for any other (a borderless or fullscreen window drawn at
+//! a lower resolution and stretched, in any graphics API) once its frames have stayed
+//! another size than the window for `STRETCH_SETTLE` (`frame_fit`), so a game that
+//! follows its window's size is never held to its old one. A game asking for the pane's
+//! size again has its window back at the pane's at once.
+//!
+//! The size a game asks for is never changed under it: its depth buffers, viewports,
+//! render targets and interface are made at the size it chose, and a swap chain of
+//! another size would leave them a part of the frame (or, with a depth buffer of the
+//! old size bound beside it, nothing drawn). Its frames are scaled into the pane instead,
+//! and the size it starts at is made the pane's where it comes from: the display modes
+//! it's offered and its saved settings (saves/screen_learn.rs).
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -139,7 +150,7 @@ pub struct FullscreenDesc {
 
 /// Whether this copy is kept windowed: it's in a split-screen pane.
 pub fn keep_windowed() -> bool {
-    crate::window::in_pane()
+    crate::window::in_pane() && crate::config::screen_on("windowed")
 }
 
 /// Whether a swap chain of the game's is one it asked to be fullscreen.
@@ -245,7 +256,7 @@ fn client_size(hwnd: usize) -> Option<(u32, u32)> {
 /// that has lasted `STRETCH_SETTLE` the window takes the frames' size, as for exclusive
 /// fullscreen (`note_backbuffer_size`), and goes back to the pane's when the frames do.
 pub(crate) fn note_presented(w: u32, h: u32, hwnd: usize) {
-    if hwnd == 0 || !keep_windowed() || exclusive_size().is_some() {
+    if hwnd == 0 || !crate::window::in_pane() || exclusive_size().is_some() {
         return;
     }
     let now = epoch_ms();
@@ -265,6 +276,9 @@ pub(crate) fn note_presented(w: u32, h: u32, hwnd: usize) {
             *crate::sys::lock(&MISMATCH) = None;
             set_stretched(None, client);
         }
+        // With `frame_fit` off a window held by `swapchain_fit` still goes back to the
+        // pane when the frames do, but a mismatch isn't acted on.
+        Stretch::Mismatch if !crate::config::screen_on("frame_fit") => {}
         Stretch::Mismatch => {
             let key = pack(w, h);
             let settled = {
@@ -288,6 +302,40 @@ pub(crate) fn note_presented(w: u32, h: u32, hwnd: usize) {
             }
         }
     }
+}
+
+/// The game makes (or resizes) a swap chain or device for window `hwnd` with buffers of
+/// `w`×`h`, a size it gave (not 0, its window's): when that's neither the window's nor
+/// the pane's, it's the resolution it chose, and the window takes it now rather than
+/// after `STRETCH_SETTLE` of frames (`swapchain_fit`), so the mouse is right from the
+/// first frame. The pane's size asked for again gives the window back the pane's.
+/// `chain` is the swap chain or device: one the game asked to be fullscreen is
+/// `exclusive_fit`'s.
+pub(crate) fn note_requested(chain: usize, w: u32, h: u32, hwnd: usize, api: &str) {
+    if w < 320 || h < 200 || hwnd == 0 || !crate::window::in_pane() || exclusive_size().is_some() {
+        return;
+    }
+    if !crate::config::screen_on("swapchain_fit") || hwnd != crate::window::game_window() {
+        return;
+    }
+    if api != "Direct3D 9" && crate::sys::lock(&WANTED).contains(&chain) {
+        return;
+    }
+    let Some(pane) = crate::window::virtual_size() else { return };
+    let Some(client) = client_size(hwnd) else { return };
+    if (w, h) == pane {
+        if stretched_size().is_some() {
+            *crate::sys::lock(&MISMATCH) = None;
+            set_stretched(None, client);
+        }
+        return;
+    }
+    if (w, h) == client || stretched_size() == Some((w, h)) {
+        return;
+    }
+    *crate::sys::lock(&MISMATCH) = None;
+    log!("video: the game makes its {api} buffers {w}x{h} for its {}x{} window (its own resolution, not its pane's {}x{}): the window takes their size now, so the mouse matches from the first frame", client.0, client.1, pane.0, pane.1);
+    set_stretched(Some((w, h)), client);
 }
 
 fn set_exclusive_size(size: Option<(u32, u32)>) {
@@ -320,7 +368,7 @@ pub(super) fn note_backbuffer_size(swap: usize, w: u32, h: u32) {
     if !keep_windowed() || w < 320 || h < 200 {
         return;
     }
-    let is_exclusive = crate::sys::lock(&WANTED).contains(&swap);
+    let is_exclusive = crate::sys::lock(&WANTED).contains(&swap) && crate::config::screen_on("exclusive_fit");
     if !is_exclusive {
         if !exclusive_wanted() && EXCLUSIVE_SIZE.load(Ordering::Relaxed) != 0 {
             set_exclusive_size(None);
@@ -538,7 +586,7 @@ unsafe extern "system" fn output_get_modes(output: usize, format: u32, flags: u3
     let Some(_guard) = enter_output_hook() else {
         return unsafe { real.call(output, format, flags, num_modes, desc) };
     };
-    let Some((vw, vh)) = crate::window::screen_for_caller() else {
+    let Some((vw, vh)) = crate::window::modes_for_caller() else {
         return unsafe { real.call(output, format, flags, num_modes, desc) };
     };
     if num_modes.is_null() {
@@ -582,7 +630,7 @@ unsafe extern "system" fn output_get_modes1(output: usize, format: u32, flags: u
     let Some(_guard) = enter_output_hook() else {
         return unsafe { real.call(output, format, flags, num_modes, desc) };
     };
-    let Some((vw, vh)) = crate::window::screen_for_caller() else {
+    let Some((vw, vh)) = crate::window::modes_for_caller() else {
         return unsafe { real.call(output, format, flags, num_modes, desc) };
     };
     if num_modes.is_null() {
@@ -630,7 +678,7 @@ unsafe extern "system" fn output_find_closest(output: usize, want: *const ModeDe
     if hr >= 0
         && !want.is_null()
         && !closest.is_null()
-        && let Some((vw, vh)) = crate::window::screen_for_caller()
+        && let Some((vw, vh)) = crate::window::modes_for_caller()
     {
         let w = unsafe { ((*want).width, (*want).height) };
         let mut c = unsafe { ((*closest).width, (*closest).height) };
@@ -652,7 +700,7 @@ unsafe extern "system" fn output_find_closest1(output: usize, want: *const ModeD
     if hr >= 0
         && !want.is_null()
         && !closest.is_null()
-        && let Some((vw, vh)) = crate::window::screen_for_caller()
+        && let Some((vw, vh)) = crate::window::modes_for_caller()
     {
         let w = unsafe { ((*want).width, (*want).height) };
         let mut c = unsafe { ((*closest).width, (*closest).height) };
@@ -801,7 +849,12 @@ unsafe extern "system" fn create_swap_chain(factory: usize, device: usize, desc:
     if !keep_windowed() || desc.is_null() {
         let hr = unsafe { real.call(factory, device, desc, out) };
         if hr >= 0 && !out.is_null() {
-            finish_create(unsafe { out.read() }, device, false);
+            let swap = unsafe { out.read() };
+            finish_create(swap, device, false);
+            if !desc.is_null() && unsafe { (*desc).windowed } != 0 {
+                let (w, h, wnd) = unsafe { ((*desc).width, (*desc).height, (*desc).window) };
+                note_requested(swap, w, h, wnd, "DXGI");
+            }
         }
         return hr;
     }
@@ -833,9 +886,11 @@ unsafe extern "system" fn create_swap_chain(factory: usize, device: usize, desc:
     if hr >= 0 && !out.is_null() {
         let swap = unsafe { out.read() };
         finish_create(swap, device, want_fs);
+        let (w, h) = unsafe { ((*desc).width, (*desc).height) };
         if want_fs {
-            let (w, h) = unsafe { ((*desc).width, (*desc).height) };
             note_backbuffer_size(swap, w, h);
+        } else {
+            note_requested(swap, w, h, req_hwnd, "DXGI");
         }
     }
     hr
@@ -854,7 +909,12 @@ unsafe extern "system" fn create_for_hwnd(
     if !keep_windowed() {
         let hr = unsafe { real.call(factory, device, hwnd, desc, fs, output, out) };
         if hr >= 0 && !out.is_null() {
-            finish_create(unsafe { out.read() }, device, false);
+            let swap = unsafe { out.read() };
+            finish_create(swap, device, false);
+            if desc != 0 && (fs.is_null() || unsafe { (*fs).windowed } != 0) {
+                let d = unsafe { *(desc as *const [u32; 2]) };
+                note_requested(swap, d[0], d[1], hwnd, "DXGI");
+            }
         }
         return hr;
     }
@@ -886,10 +946,12 @@ unsafe extern "system" fn create_for_hwnd(
     if hr >= 0 && !out.is_null() {
         let swap = unsafe { out.read() };
         finish_create(swap, device, want_fs);
-        if want_fs
-            && let Some(d) = desc1
-        {
-            note_backbuffer_size(swap, d[0], d[1]);
+        if let Some(d) = desc1 {
+            if want_fs {
+                note_backbuffer_size(swap, d[0], d[1]);
+            } else {
+                note_requested(swap, d[0], d[1], hwnd, "DXGI");
+            }
         }
     }
     hr
@@ -978,7 +1040,7 @@ mod tests {
     #[test]
     fn stretched_frames_size_the_window_only_when_they_differ() {
         let pane = (1720, 1440);
-        // Grim Dawn borderless at 1024x768: a window the pane's size, frames stretched.
+        // A game borderless at 1024x768: a window the pane's size, frames stretched.
         assert_eq!(stretch_decision((1024, 768), (1720, 1440), pane, None), Stretch::Mismatch);
         // Once held at the frames' size, nothing more to do, even if the game later sizes
         // its buffers to that window (ResizeBuffers(0, 0)).

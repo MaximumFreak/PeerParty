@@ -59,7 +59,7 @@ fn pane() -> Option<(u32, u32)> {
     if !super::super::fullscreen::keep_windowed() {
         return None;
     }
-    crate::window::virtual_size().filter(|(w, h)| *w > 0 && *h > 0)
+    crate::window::modes_for_caller().filter(|(w, h)| *w > 0 && *h > 0)
 }
 
 /// Says once what the game is told.

@@ -20,7 +20,7 @@
 //! The real file is the one the copy's saves give it (vfs.rs): player 1's, or a later
 //! player's own.
 //!
-//! Crate's engine (Grim Dawn, Titan Quest Anniversary Edition) does the same with
+//! Another engine does the same with
 //! `…\Settings\options.txt` (`resolution = <w> <h>`, `screenMode`, `windowPosition`): it
 //! makes its swap chain at the saved resolution at start-up without asking DXGI which
 //! modes there are, so a copy that last ran in another layout, or whose resolution was
@@ -58,7 +58,7 @@ pub fn is_settings_ini(path: &str) -> bool {
 pub(crate) enum Kind {
     /// Unreal's `…\Saved\Config\<Platform>\GameUserSettings.ini`.
     Unreal,
-    /// Crate's engine's `…\Settings\options.txt` (Grim Dawn, Titan Quest AE).
+    /// An engine's `…\Settings\options.txt`.
     Options,
     /// A file screen_learn.rs learned the game keeps its resolution in.
     Learned,
@@ -74,7 +74,7 @@ impl Kind {
     }
 }
 
-/// Whether `path` is `…\<game>\Settings\options.txt`, where Crate's engine keeps its
+/// Whether `path` is `…\<game>\Settings\options.txt`, where one engine keeps its
 /// resolution (`resolution = <w> <h>`). Only its resolution line is ever changed, and
 /// only when it is two numbers, so another game's file of that name reads as it is.
 pub fn is_options_txt(path: &str) -> bool {
@@ -200,7 +200,7 @@ pub(crate) fn pane_view(kind: Kind, text: &str, w: u32, h: u32) -> (String, Vec<
 
 /// What the game wrote, with its screen values back as `before` (the real file) has
 /// them. Where it has none: left out of an Unreal file (the engine's default stays), and
-/// kept as written in an options.txt (Crate's engine reads a missing resolution as its
+/// kept as written in an options.txt (that engine reads a missing resolution as its
 /// lowest default, and the next read in a pane is the pane's again anyway).
 pub(crate) fn restore(kind: Kind, written: &str, before: &str) -> String {
     let mut saved: HashMap<String, String> = HashMap::new();
@@ -308,15 +308,27 @@ pub fn route(path: &str, intent: Intent) -> Option<String> {
     if !matches!(intent, Intent::Read | Intent::Write | Intent::Create) {
         return None;
     }
-    let (kind, rules) = match settings_kind(path) {
+    let known = settings_kind(path).filter(|k| match k {
+        Kind::Unreal => crate::config::screen_on("unreal"),
+        Kind::Options => crate::config::screen_on("options_txt"),
+        Kind::Learned => true,
+    });
+    let (kind, rules) = match known {
         Some(k) => (k, Vec::new()),
         None => {
-            let rules = super::screen_learn::rules_for(path);
+            let mut rules = super::screen_learn::rules_for(path);
+            if rules.is_empty() {
+                // Not learned yet: what's recognised on sight, the first run too.
+                rules = super::screen_learn::guessed_for(path);
+            }
             if rules.is_empty() {
                 if intent == Intent::Read {
                     super::screen_learn::note_read(path);
                 }
                 return None;
+            }
+            if intent == Intent::Read {
+                super::screen_learn::note_read(path);
             }
             (Kind::Learned, rules)
         }
@@ -580,13 +592,13 @@ mod tests {
 
     #[test]
     fn finds_options_txt_settings_files_only() {
-        assert!(is_options_txt(r"C:\Users\p\OneDrive\Documents\My Games\Grim Dawn\Settings\options.txt"));
-        assert!(is_options_txt(r"\\?\C:\x\Grim Dawn\settings\Options.TXT"));
-        assert!(is_options_txt("C:/x/Titan Quest - Immortal Throne/Settings/options.txt"));
-        assert!(!is_options_txt(r"C:\x\Grim Dawn\options.txt"));
-        assert!(!is_options_txt(r"C:\x\Grim Dawn\Settings\keybindings.txt"));
+        assert!(is_options_txt(r"C:\Users\p\OneDrive\Documents\My Games\Some Game\Settings\options.txt"));
+        assert!(is_options_txt(r"\\?\C:\x\Some Game\settings\Options.TXT"));
+        assert!(is_options_txt("C:/x/Other Game - Expansion/Settings/options.txt"));
+        assert!(!is_options_txt(r"C:\x\Some Game\options.txt"));
+        assert!(!is_options_txt(r"C:\x\Some Game\Settings\keybindings.txt"));
         assert!(!is_options_txt(r"Settings\options.txt"));
-        assert_eq!(settings_kind(r"C:\x\Grim Dawn\Settings\options.txt"), Some(Kind::Options));
+        assert_eq!(settings_kind(r"C:\x\Some Game\Settings\options.txt"), Some(Kind::Options));
         assert_eq!(settings_kind(r"C:\x\Saved\Config\Windows\GameUserSettings.ini"), Some(Kind::Unreal));
         assert_eq!(settings_kind(r"C:\x\Saved\Config\Windows\Engine.ini"), None);
         // Our own copies of a file aren't taken for the game's.

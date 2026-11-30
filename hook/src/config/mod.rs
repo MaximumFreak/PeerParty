@@ -50,6 +50,9 @@ pub struct HookConfig {
     pub official_network: bool,
     /// `PEERPARTY_SKIP`: layers turned off for this game, lowercase.
     pub skip: Vec<String>,
+    /// `PEERPARTY_SCREEN_OFF`: split screen's ways of fitting the game to its pane turned
+    /// off (`catalog::SCREEN_METHODS`, or `all`), lowercase.
+    pub screen_off: Vec<String>,
     /// `PEERPARTY_MODE_<SDK>`: each service's mode as written, by lowercase id.
     pub modes: Vec<(String, String)>,
     /// `PEERPARTY_ROOM` (non-empty) and `PEERPARTY_PUBLIC`: internet play.
@@ -153,6 +156,7 @@ impl HookConfig {
             log_dir: get(env::LOG_DIR).map(PathBuf::from),
             ipc: text(env::IPC).or_else(|| text(env::PIPE)),
             skip: env::parse_list(&get(env::SKIP).unwrap_or_default()).into_iter().map(str::to_ascii_lowercase).collect(),
+            screen_off: env::parse_list(&get(env::SCREEN_OFF).unwrap_or_default()).into_iter().map(str::to_ascii_lowercase).collect(),
             modes,
             // Official Servers: no internet play, whatever else asks.
             room: text(env::ROOM).filter(|_| !official_network),
@@ -219,6 +223,12 @@ impl HookConfig {
         (self.official_network && peerparty_protocol::catalog::is_network_layer(id)) || self.skip.iter().any(|s| s.eq_ignore_ascii_case(id))
     }
 
+    /// Whether split screen's way `id` of fitting the game to its pane is on
+    /// (`PEERPARTY_SCREEN_OFF` doesn't name it, or `all`).
+    pub fn screen_on(&self, id: &str) -> bool {
+        !self.screen_off.iter().any(|s| s == "all" || s.eq_ignore_ascii_case(id))
+    }
+
     /// Service `id`'s mode as written (`PEERPARTY_MODE_<ID>`), trimmed and lowercase;
     /// empty when unset. With Official Servers on, every service's is `official`.
     pub fn mode_text(&self, id: &str) -> String {
@@ -263,6 +273,26 @@ impl HookConfig {
 
 static CURRENT: AtomicPtr<HookConfig> = AtomicPtr::new(std::ptr::null_mut());
 
+/// Whether split screen's way `id` of fitting the game to its pane is on for this copy
+/// (`HookConfig::screen_on`); says once in the log when one is off.
+pub fn screen_on(id: &str) -> bool {
+    let on = HookConfig::global().screen_on(id);
+    if !on {
+        static TOLD: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        let first = {
+            let mut t = crate::sys::lock(&TOLD);
+            !t.iter().any(|x| x == id) && {
+                t.push(id.to_string());
+                true
+            }
+        };
+        if first {
+            crate::log!("screen: split screen's \"{id}\" way of fitting the game to its pane is off (PEERPARTY_SCREEN_OFF)");
+        }
+    }
+    on
+}
+
 /// Reads the environment again, for a test that just changed it. The old settings stay
 /// allocated (a thread may still be reading them). One reload at a time: two tests
 /// reloading together could otherwise store the older reading last, losing the variable
@@ -288,6 +318,16 @@ mod tests {
         assert_eq!(c, HookConfig::default());
         assert!(!c.skips("photon"));
         assert_eq!(c.mode("photon"), SdkMode::Lan);
+    }
+
+    #[test]
+    fn screen_methods_are_turned_off_by_name_or_all() {
+        let c = from(&[("PEERPARTY_SCREEN_OFF", "Guess, frame_fit")]);
+        assert!(!c.screen_on("guess") && !c.screen_on("frame_fit"));
+        assert!(c.screen_on("unity") && c.screen_on("swapchain_fit"));
+        let all = from(&[("PEERPARTY_SCREEN_OFF", "all")]);
+        assert!(peerparty_protocol::catalog::SCREEN_METHODS.iter().all(|m| !all.screen_on(m)));
+        assert!(from(&[]).screen_on("guess"));
     }
 
     #[test]

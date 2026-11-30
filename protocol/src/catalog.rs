@@ -214,6 +214,44 @@ pub fn game_page_layers() -> impl Iterator<Item = &'static LayerEntry> {
     LAYERS.iter().filter(|l| l.on_game_page)
 }
 
+/// Split screen's ways of making a game's resolution, window and mouse fit its pane,
+/// in the game page's order. Each is on unless `env::SCREEN_OFF` names it (or `all`);
+/// turning them off one by one is for finding which a game needs.
+///
+/// - `guess`: a saved resolution recognised in a settings file or registry value the
+///   game reads, on its first run (hook/src/saves/screen_learn.rs).
+/// - `learned`: places learned from the size the game drew at in an earlier run.
+/// - `unity`: Unity's saved screen values in the registry (hook/src/screen_prefs.rs).
+/// - `unity_setres`: Unity's `Screen.SetResolution` asked for the pane's size.
+/// - `unreal`: Unreal's `GameUserSettings.ini` (hook/src/saves/screen_ini.rs).
+/// - `options_txt`: `Settings\options.txt` of one engine (screen_ini.rs).
+/// - `modes`: the display modes listed (DXGI, Direct3D 9, user32) are the pane's size.
+/// - `screen_size`: the screen's size reads as the pane's (system metrics, monitor
+///   info, the current display mode, DXGI's output bounds).
+/// - `windowed`: exclusive fullscreen and display mode changes are kept windowed.
+/// - `swapchain_fit`: the game's window takes the size of the swap chain or device it
+///   makes, from its first frame (hook/src/video/fullscreen.rs).
+/// - `exclusive_fit`: the window takes an exclusive-fullscreen swap chain's size.
+/// - `frame_fit`: the window takes the size of frames stretched into it for 2.5 s.
+/// - `display_change`: `WM_DISPLAYCHANGE` at the pane's size when the pane is resized.
+/// - `dpi`: the game is made DPI-aware, so its window isn't scaled by Windows.
+pub const SCREEN_METHODS: &[&str] = &[
+    "guess",
+    "learned",
+    "unity",
+    "unity_setres",
+    "unreal",
+    "options_txt",
+    "modes",
+    "screen_size",
+    "windowed",
+    "swapchain_fit",
+    "exclusive_fit",
+    "frame_fit",
+    "display_change",
+    "dpi",
+];
+
 /// The layers the overlay mentions whenever they're off.
 pub fn always_reported_layers() -> impl Iterator<Item = &'static LayerEntry> {
     LAYERS.iter().filter(|l| l.always_reported)

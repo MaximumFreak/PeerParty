@@ -5,7 +5,7 @@
 //! (vfs.rs `route`). Handle-based renames (`SetFileInformationByHandle`) get their
 //! target sent the same way, so a save written to a temporary file and renamed onto the
 //! real name stays the player's. In a split-screen copy, CreateFile also sends a game's
-//! screen settings file (Unreal's, Crate's engine's options.txt) to PeerParty's copy of
+//! screen settings file (Unreal's, an engine's options.txt) to PeerParty's copy of
 //! it (screen_ini.rs).
 //!
 //! They're only armed when needed (saves/mod.rs).

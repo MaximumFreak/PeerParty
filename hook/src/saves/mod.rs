@@ -56,7 +56,7 @@
 //! - hooks.rs: the file calls.
 //! - vfs.rs: where each path goes.
 //! - registry.rs: `HKCU\Software\<vendor>` keys.
-//! - screen_ini.rs: a game's saved screen settings (Unreal's, Crate's engine's options.txt)
+//! - screen_ini.rs: a game's saved screen settings (Unreal's, an engine's options.txt)
 //!   in a split-screen pane.
 //! - screen_learn.rs: where any other game keeps its resolution, learned in split screen.
 

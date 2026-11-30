@@ -610,6 +610,7 @@ fn before_resize(swap: usize, w: u32, h: u32) {
     VIEWPORT_DIRTY.store(true, Ordering::Release);
     if w > 0 && h > 0 {
         super::fullscreen::note_backbuffer_size(swap, w, h);
+        super::fullscreen::note_requested(swap, w, h, window_of(swap), "DXGI");
     }
     let mut st = crate::sys::lock(&STATES);
     if let Some(s) = st.iter_mut().find(|s| s.swap == swap)
