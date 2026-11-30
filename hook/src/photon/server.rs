@@ -1941,6 +1941,26 @@ impl Server {
         self.deliver(&gk, me, if to_all { Receivers::All } else { Receivers::Others }, &e, 0, true);
     }
 
+    /// Makes an active actor the room's master client, as a property change from the
+    /// server (Fusion 2.1's plugin does this for a Shared mode peer's request).
+    fn set_master(&mut self, gk: &GameKey, nr: i32) {
+        let Some(g) = self.games.get_mut(gk) else { return };
+        if g.master == nr || !g.actors.iter().any(|a| a.nr == nr && a.inactive_until.is_none()) {
+            return;
+        }
+        g.master = nr;
+        (self.cfg.log)(&format!("photon: actor {nr} is the master client of room '{}' now", gk.1));
+        let e = EventMsg {
+            code: ev::PROPERTIES_CHANGED,
+            params: vec![
+                (key::TARGET_ACTOR, Value::Int(0)),
+                (key::PROPERTIES, Value::Hashtable(vec![(Value::Byte(prop::MASTER_CLIENT_ID), Value::Int(nr))])),
+                (key::ACTOR_NR, Value::Int(0)),
+            ],
+        };
+        self.deliver(gk, 0, Receivers::All, &e, 0, true);
+    }
+
     /// Luxon `GameServer::handle_change_groups`: an empty array means every group.
     fn on_change_groups(&mut self, id: u64, req: &Request) {
         let (gk, me) = {
@@ -2045,6 +2065,7 @@ impl Server {
                     id
                 };
                 let out = plugin.handle(me, bytes, unique, &mut lines);
+                let master_request = plugin.take_master_request();
                 for l in lines {
                     self.log(&l);
                 }
@@ -2054,6 +2075,9 @@ impl Server {
                     }
                     let e = EventMsg { code: super::fusion::PROTOCOL_EVENT, params: vec![(key::DATA, Value::Bytes(msg))] };
                     self.deliver(&gk, 0, Receivers::Actors(vec![to]), &e, 1, true);
+                }
+                if let Some(nr) = master_request {
+                    self.set_master(&gk, nr);
                 }
                 let rest: Vec<i32> = targets.take().unwrap_or_default().into_iter().filter(|a| *a != 0).collect();
                 if rest.is_empty() {

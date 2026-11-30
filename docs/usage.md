@@ -605,7 +605,9 @@ In a game started through PeerParty, Photon (hook/src/photon/):
   Photon Voice uses the same rooms. Bolt's Photon transport (udpkit.platform.photon:
   event 150 to one actor, punch info in events 80-82) needs nothing more. Fusion rooms
   that ask for "FusionPlugin" get PeerParty's (hook/src/photon/fusion.rs): Join / Start
-  / ReflexiveInfo for Host, Server and Client mode, host-migration snapshots confirmed;
+  / ReflexiveInfo for Host, Server and Client mode, host-migration snapshots confirmed
+  (Fusion 2.1's protocol 12 too: each peer's player in its Join, the host told which
+  player each client is, and a Shared peer's master client request applied to the room);
   Shared mode is served by PeerParty's own Shared server (hook/src/photon/shared.rs):
   every player connects to actor 0 through the room
   (event 101), and the server keeps every networked object, takes updates only from an

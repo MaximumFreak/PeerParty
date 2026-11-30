@@ -655,12 +655,12 @@ fn fusion_host_and_client_meet_through_the_plugin() {
     let (host, logs) = start();
     let ns = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), host.ports[0][0]);
     let mut a = to_game("A", ns, "a", Proto::V18, op::CREATE_GAME, "fusion", None);
-    send(&mut a, Body::Join { kind: 1, game_mode: fusion::CLIENT_SERVER, peer_mode: fusion::PEER_SERVER, requests: 0, unique_id: None, player_ref: -1 });
+    send(&mut a, Body::Join { kind: 1, game_mode: fusion::CLIENT_SERVER, peer_mode: fusion::PEER_SERVER, requests: 0, unique_id: None, player_ref: -1, player_counter: 0 });
     assert!(matches!(recv(&mut a)[..], [Body::Join { kind: 2, .. }]));
     assert!(matches!(recv(&mut a)[..], [Body::Start { remote_server: 1, .. }]));
     send(&mut a, Body::ReflexiveInfo { actor: 1, public: [0; 3], private: [7, 0, 0], nat: 2, unique_id: None });
     let mut b = to_game("B", ns, "b", Proto::V18, op::JOIN_GAME, "fusion", None);
-    send(&mut b, Body::Join { kind: 1, game_mode: fusion::CLIENT_SERVER, peer_mode: fusion::PEER_CLIENT, requests: 0, unique_id: None, player_ref: -1 });
+    send(&mut b, Body::Join { kind: 1, game_mode: fusion::CLIENT_SERVER, peer_mode: fusion::PEER_CLIENT, requests: 0, unique_id: None, player_ref: -1, player_counter: 0 });
     assert!(matches!(recv(&mut b)[..], [Body::Join { kind: 2, .. }]));
     assert!(matches!(recv(&mut b)[..], [Body::Start { remote_server: 1, .. }]));
     send(&mut b, Body::ReflexiveInfo { actor: 2, public: [0; 3], private: [8, 0, 0], nat: 2, unique_id: None });
@@ -703,11 +703,11 @@ fn fusion_shared_peers_connect_to_the_plugin_server() {
     let (host, logs) = start();
     let ns = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), host.ports[0][0]);
     let mut a = to_game("A", ns, "a", Proto::V18, op::CREATE_GAME, "fusion", None);
-    send(&mut a, Body::Join { kind: 1, game_mode: fusion::SHARED, peer_mode: fusion::PEER_CLIENT, requests: 0, unique_id: None, player_ref: -1 });
+    send(&mut a, Body::Join { kind: 1, game_mode: fusion::SHARED, peer_mode: fusion::PEER_CLIENT, requests: 0, unique_id: None, player_ref: -1, player_counter: 0 });
     assert!(matches!(recv(&mut a)[..], [Body::Join { kind: 2, .. }]));
     assert!(matches!(recv(&mut a)[..], [Body::Start { requests: fusion::start_requests::CONNECT_TO_SHARED, .. }]));
     let mut b = to_game("B", ns, "b", Proto::V18, op::JOIN_GAME, "fusion", None);
-    send(&mut b, Body::Join { kind: 1, game_mode: fusion::SHARED, peer_mode: fusion::PEER_CLIENT, requests: 0, unique_id: None, player_ref: -1 });
+    send(&mut b, Body::Join { kind: 1, game_mode: fusion::SHARED, peer_mode: fusion::PEER_CLIENT, requests: 0, unique_id: None, player_ref: -1, player_counter: 0 });
     assert!(matches!(recv(&mut b)[..], [Body::Join { kind: 2, .. }]));
     assert!(matches!(recv(&mut b)[..], [Body::Start { .. }]));
     a.raise_to(101, connect(0xa1), &[0], false);
@@ -728,6 +728,34 @@ fn fusion_shared_peers_connect_to_the_plugin_server() {
     // a room left at "any" made a Fusion client throw IndexOutOfRange on the Accepted and
     // shut down.
     assert!(logs.contains("created room 'fusion' as actor 1 (1/2 players)"), "{logs}");
+    host.stop();
+}
+
+/// Fusion 2.1 Shared mode: a peer's request to make another the master client
+/// (`NetworkRunner.SetMasterClient`, ChangeMasterClient to the plugin) makes it the
+/// room's master client, which every peer sees as a room property change.
+#[test]
+fn fusion_2_1_master_client_requests_change_the_rooms_master_client() {
+    use super::fusion::{self, Body, Message, Version};
+    let v = Version { protocol: 12, fusion: (2, 1, 1) };
+    let send = |c: &mut Client, body: Body| c.raise_to(100, Value::Bytes(fusion::encode(&Message::new(v, body))), &[0], true);
+    let join = || Body::Join { kind: 1, game_mode: fusion::SHARED, peer_mode: fusion::PEER_CLIENT, requests: 0, unique_id: None, player_ref: 0, player_counter: 0 };
+    let (host, logs) = start();
+    let ns = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), host.ports[0][0]);
+    let mut a = to_game("A", ns, "a", Proto::V18, op::CREATE_GAME, "fusion", None);
+    send(&mut a, join());
+    a.event(100);
+    let mut b = to_game("B", ns, "b", Proto::V18, op::JOIN_GAME, "fusion", None);
+    send(&mut b, join());
+    b.event(100);
+    send(&mut a, Body::ChangeMasterClient { candidate: 2 });
+    for c in [&mut a, &mut b] {
+        let e = c.event(ev::PROPERTIES_CHANGED);
+        let props = param(&e.params, key::PROPERTIES).and_then(Value::as_table).unwrap().clone();
+        assert_eq!(table_get(&props, &Value::Byte(248)), Some(&Value::Int(2)));
+    }
+    let logs = logs.lock().unwrap().join("\n");
+    assert!(logs.contains("actor 2 is the master client of room 'fusion' now"), "{logs}");
     host.stop();
 }
 

@@ -185,9 +185,10 @@ pub struct Version {
     pub fusion: (u32, u32, u32),
 }
 
-/// The newest protocol version spoken (Fusion 2.0.9's, V1_6_0). Versions 7 and up add
-/// the player's index to `Join`, 9 and up two encryption keys (left empty here).
-pub const MAX_PROTOCOL: u8 = 10;
+/// The newest protocol version spoken (Fusion 2.1's, V1_7_0). Versions 7 and up add
+/// the player's index to `Join`, 9 and up two encryption keys (left empty here), 12 the
+/// player counter (the highest player index given so far, kept for a rejoin).
+pub const MAX_PROTOCOL: u8 = 12;
 /// What Host mode peers are answered in: the version that mode was read from.
 const HOST_PROTOCOL: u8 = 6;
 
@@ -200,6 +201,12 @@ pub mod kind {
     pub const START: u8 = 5;
     pub const SNAPSHOT: u8 = 6;
     pub const HOST_MIGRATION: u8 = 7;
+    /// Fusion 2.1: a client's player and unique id, for the host to place its connection.
+    pub const PLAYER_REF_MAPPING: u8 = 8;
+    /// Fusion 2.1: a Shared mode peer asks for another master client.
+    pub const CHANGE_MASTER_CLIENT: u8 = 9;
+    /// Fusion 2.1: the plugin's keep-alive traffic settings.
+    pub const DUMMY_TRAFFIC_SYNC: u8 = 10;
 }
 
 pub mod join_requests {
@@ -229,13 +236,17 @@ pub const SERVER_ALREADY_IN_ROOM: u8 = 6;
 pub enum Body {
     /// `player_ref` (protocol 7 on): the player index the plugin gives the peer, which a
     /// Fusion 2 client takes as its own PlayerRef (-1 = none).
-    Join { kind: u8, game_mode: u8, peer_mode: u8, requests: u32, unique_id: Option<Vec<u8>>, player_ref: i32 },
+    /// `player_counter` (protocol 12 on): the highest player index given in the session.
+    Join { kind: u8, game_mode: u8, peer_mode: u8, requests: u32, unique_id: Option<Vec<u8>>, player_ref: i32, player_counter: i32 },
     NetworkConfig { kind: u8, config: Option<String> },
     ReflexiveInfo { actor: i32, public: [u64; 3], private: [u64; 3], nat: u8, unique_id: Option<Vec<u8>> },
     Disconnect { reason: u8 },
     Start { remote_server: i32, requests: u32 },
     Snapshot { tick: i32, network_id: u32, kind: u8, size: i32, crc: u64, data: Option<Vec<u8>> },
     HostMigration { peer_mode: u8 },
+    PlayerRefMapping { actor: i32, player_ref: i32, unique_id: Option<Vec<u8>> },
+    ChangeMasterClient { candidate: i32 },
+    DummyTrafficSync { interval: i32, size: i32 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -259,6 +270,9 @@ impl Message {
             Body::Start { .. } => kind::START,
             Body::Snapshot { .. } => kind::SNAPSHOT,
             Body::HostMigration { .. } => kind::HOST_MIGRATION,
+            Body::PlayerRefMapping { .. } => kind::PLAYER_REF_MAPPING,
+            Body::ChangeMasterClient { .. } => kind::CHANGE_MASTER_CLIENT,
+            Body::DummyTrafficSync { .. } => kind::DUMMY_TRAFFIC_SYNC,
         }
     }
 
@@ -273,7 +287,7 @@ impl Message {
             w.u32(c);
         }
         match &self.body {
-            Body::Join { kind, game_mode, peer_mode, requests, unique_id, player_ref } => {
+            Body::Join { kind, game_mode, peer_mode, requests, unique_id, player_ref, player_counter } => {
                 w.u8(*kind);
                 w.u8(*game_mode);
                 w.u8(*peer_mode);
@@ -287,6 +301,9 @@ impl Message {
                 if v >= 9 {
                     w.array(None);
                     w.array(None);
+                }
+                if v >= 12 {
+                    w.u32(*player_counter as u32);
                 }
             }
             Body::NetworkConfig { kind, config } => {
@@ -326,6 +343,16 @@ impl Message {
                 w.array(data.as_deref());
             }
             Body::HostMigration { peer_mode } => w.u8(*peer_mode),
+            Body::PlayerRefMapping { actor, player_ref, unique_id } => {
+                w.u32(*actor as u32);
+                w.u32(*player_ref as u32);
+                w.array(unique_id.as_deref());
+            }
+            Body::ChangeMasterClient { candidate } => w.u32(*candidate as u32),
+            Body::DummyTrafficSync { interval, size } => {
+                w.u32(*interval as u32);
+                w.u32(*size as u32);
+            }
         }
         if v >= 3 {
             w.string(self.custom.as_deref());
@@ -363,7 +390,8 @@ impl Message {
                     r.array().ok_or_else(err)?;
                     r.array().ok_or_else(err)?;
                 }
-                Body::Join { kind, game_mode, peer_mode, requests, unique_id, player_ref }
+                let player_counter = if v >= 12 { r.u32().ok_or_else(err)? as i32 } else { 0 };
+                Body::Join { kind, game_mode, peer_mode, requests, unique_id, player_ref, player_counter }
             }
             kind::NETWORK_CONFIG => Body::NetworkConfig { kind: r.u8().ok_or_else(err)?, config: r.string().ok_or_else(err)? },
             kind::REFLEXIVE_INFO => {
@@ -394,6 +422,13 @@ impl Message {
                 Body::Snapshot { tick, network_id, kind, size, crc, data }
             }
             kind::HOST_MIGRATION => Body::HostMigration { peer_mode: r.u8().ok_or_else(err)? },
+            kind::PLAYER_REF_MAPPING => Body::PlayerRefMapping {
+                actor: r.u32().ok_or_else(err)? as i32,
+                player_ref: r.u32().ok_or_else(err)? as i32,
+                unique_id: r.array().ok_or_else(err)?,
+            },
+            kind::CHANGE_MASTER_CLIENT => Body::ChangeMasterClient { candidate: r.u32().ok_or_else(err)? as i32 },
+            kind::DUMMY_TRAFFIC_SYNC => Body::DummyTrafficSync { interval: r.u32().ok_or_else(err)? as i32, size: r.u32().ok_or_else(err)? as i32 },
             _ => return Err(err()),
         };
         let custom = if v >= 3 { r.string().ok_or_else(err)? } else { Some(String::new()) };
@@ -453,6 +488,15 @@ pub struct Plugin {
     capture: Option<Capture>,
     /// The plugin name the room asked for (None = `PLUGIN_NAME`).
     plugin_name: Option<String>,
+    /// Fusion 2.1 Shared mode: the actor a peer asked to make master client, for the
+    /// room to apply (server.rs).
+    master_request: Option<i32>,
+}
+
+/// The first player index the plugin gives: Fusion 2.1's plugin never gives 0 (its
+/// Join confirmation checks `PlayerRef > 0`); earlier versions start at 0.
+fn first_player(v: Version) -> usize {
+    if v.fusion >= (2, 1, 0) { 1 } else { 0 }
 }
 
 /// A Fusion 2 Shared session's relayed packets, whole, for finding where a client reads
@@ -573,10 +617,7 @@ impl Plugin {
                     let asks = if first { join_requests::NETWORK_CONFIG } else { 0 };
                     // Each peer's player index, kept for an actor that joins again: its Fusion
                     // connection to the Shared server gets the same one.
-                    let player = match self.peers.get(&sender).and_then(|p| p.player) {
-                        Some(p) => p,
-                        None => (0..).find(|i| !self.peers.values().any(|p| p.player == Some(*i))).unwrap(),
-                    };
+                    let player = self.player_for(sender, shared_v);
                     self.peers.insert(
                         sender,
                         Peer {
@@ -605,6 +646,7 @@ impl Plugin {
                         requests: asks | (requests & join_requests::DISABLE_NAT_PUNCH),
                         unique_id: Some(id.to_vec()),
                         player_ref: player as i32,
+                        player_counter: self.player_counter(),
                     };
                     out.push((sender, encode(&Message::new(shared_v, confirm))));
                     let start = Body::Start { remote_server: 0, requests: start_requests::CONNECT_TO_SHARED };
@@ -634,21 +676,35 @@ impl Plugin {
                     self.host = Some(sender);
                     self.host_left = None;
                 }
-                self.peers.insert(
-                    sender,
-                    Peer { server, unique_id: id, version: v, started: false, reflexive: None, wants_host_info: false, player: None },
-                );
-                log.push(format!("photon: Fusion {} joined as actor {sender}", if server { "host" } else { "client" }));
+                // Fusion 2.1 takes every peer's own PlayerRef from its Join confirmation
+                // (the host's too), and its host places each client's connection by the
+                // player the plugin mapped to its unique id: those peers are answered in
+                // their own protocol, with a player each.
+                let modern = shared_v.fusion >= (2, 1, 0);
+                let v = if modern { shared_v } else { v };
+                let player = modern.then(|| self.player_for(sender, shared_v));
+                self.peers.insert(sender, Peer { server, unique_id: id, version: v, started: false, reflexive: None, wants_host_info: false, player });
+                log.push(format!(
+                    "photon: Fusion {} joined as actor {sender}{}",
+                    if server { "host" } else { "client" },
+                    player.map_or(String::new(), |p| format!(" (Fusion {}.{}.{}, protocol {}): player {p}", v.fusion.0, v.fusion.1, v.fusion.2, v.protocol))
+                ));
                 let confirm = Body::Join {
                     kind: 2,
                     game_mode,
                     peer_mode,
                     requests: asks | (requests & join_requests::DISABLE_NAT_PUNCH),
                     unique_id: Some(id.to_vec()),
-                    player_ref: -1,
+                    player_ref: player.map_or(-1, |p| p as i32),
+                    player_counter: self.player_counter(),
                 };
                 out.push((sender, encode(&Message::new(v, confirm))));
                 if server {
+                    // The clients already here, for the host to place their connections.
+                    let mapped: Vec<i32> = self.peers.iter().filter(|(a, p)| **a != sender && !p.server && p.player.is_some()).map(|(a, _)| *a).collect();
+                    for a in mapped {
+                        self.send_mapping(a, out);
+                    }
                     self.start(sender, out);
                     // Clients that joined before the host start now.
                     let waiting: Vec<i32> = self.peers.iter().filter(|(_, p)| !p.server && !p.started).map(|(a, _)| *a).collect();
@@ -656,6 +712,7 @@ impl Plugin {
                         self.start(a, out);
                     }
                 } else if self.host.is_some() {
+                    self.send_mapping(sender, out);
                     self.start(sender, out);
                 }
             }
@@ -700,6 +757,10 @@ impl Plugin {
                 let confirm = Body::Snapshot { tick, network_id, kind: 2, size: 0, crc: 0, data: None };
                 out.push((sender, encode(&Message::new(v, confirm))));
             }
+            Body::ChangeMasterClient { candidate } if self.shared_mode => {
+                log.push(format!("photon: Fusion Shared actor {sender} asks for actor {candidate} as the master client"));
+                self.master_request = Some(candidate);
+            }
             _ => {
                 let (a, b, c) = m.version.fusion;
                 log.push(format!(
@@ -709,6 +770,35 @@ impl Plugin {
                 ));
             }
         }
+    }
+
+    /// A peer's player index: the one it had (an actor that joins again keeps it), else
+    /// the lowest free one.
+    fn player_for(&self, actor: i32, v: Version) -> usize {
+        match self.peers.get(&actor).and_then(|p| p.player) {
+            Some(p) => p,
+            None => (first_player(v)..).find(|i| !self.peers.values().any(|p| p.player == Some(*i))).unwrap(),
+        }
+    }
+
+    /// The highest player index given so far (Join's player counter, protocol 12).
+    fn player_counter(&self) -> i32 {
+        self.peers.values().filter_map(|p| p.player).max().map_or(0, |p| p as i32)
+    }
+
+    /// Fusion 2.1 Host mode: tells the host which player a client is (by its actor and
+    /// unique id), before the client's connection reaches it.
+    fn send_mapping(&self, client: i32, out: &mut Out) {
+        let Some(h) = self.host.and_then(|h| self.peers.get(&h)) else { return };
+        let Some(c) = self.peers.get(&client) else { return };
+        let Some(player) = c.player else { return };
+        let m = Body::PlayerRefMapping { actor: client, player_ref: player as i32, unique_id: Some(c.unique_id.to_vec()) };
+        out.push((self.host.unwrap(), encode(&Message::new(h.version, m))));
+    }
+
+    /// The master client a Shared mode peer asked for (once).
+    pub fn take_master_request(&mut self) -> Option<i32> {
+        self.master_request.take()
     }
 
     fn start(&mut self, actor: i32, out: &mut Out) {
@@ -861,7 +951,7 @@ mod tests {
     const V: Version = Version { protocol: 6, fusion: (2, 0, 6) };
 
     fn join(peer_mode: u8, game_mode: u8) -> Vec<u8> {
-        encode(&Message::new(V, Body::Join { kind: 1, game_mode, peer_mode, requests: 0, unique_id: None, player_ref: -1 }))
+        encode(&Message::new(V, Body::Join { kind: 1, game_mode, peer_mode, requests: 0, unique_id: None, player_ref: -1, player_counter: 0 }))
     }
 
     fn reflexive(actor: i32, private: u64) -> Vec<u8> {
@@ -878,7 +968,7 @@ mod tests {
     #[test]
     fn shared_peers_get_their_player_in_the_join_and_the_connection() {
         let v10 = Version { protocol: 10, fusion: (2, 0, 9) };
-        let join = |kind| encode(&Message::new(v10, Body::Join { kind, game_mode: SHARED, peer_mode: PEER_CLIENT, requests: 0, unique_id: None, player_ref: -1 }));
+        let join = |kind| encode(&Message::new(v10, Body::Join { kind, game_mode: SHARED, peer_mode: PEER_CLIENT, requests: 0, unique_id: None, player_ref: -1, player_counter: 0 }));
         let mut p = Plugin::default();
         let mut log = Vec::new();
         let mut players = Vec::new();
@@ -900,7 +990,7 @@ mod tests {
             assert_eq!(i16::from_le_bytes([a[10], a[11]]), actor as i16 - 1, "actor {actor}");
         }
         // A Join at protocol 10 reads back whole.
-        let m = Message::new(v10, Body::Join { kind: 2, game_mode: SHARED, peer_mode: PEER_CLIENT, requests: 2, unique_id: Some(vec![9; 8]), player_ref: 5 });
+        let m = Message::new(v10, Body::Join { kind: 2, game_mode: SHARED, peer_mode: PEER_CLIENT, requests: 2, unique_id: Some(vec![9; 8]), player_ref: 5, player_counter: 0 });
         assert_eq!(decode(&encode(&m)), vec![m]);
     }
 
@@ -918,7 +1008,7 @@ mod tests {
         assert_eq!(r.u8(), Some(0xFF));
         assert_eq!(r.string(), Some(Some("ab".into())));
         for m in [
-            Message::new(V, Body::Join { kind: 2, game_mode: 1, peer_mode: 2, requests: 6, unique_id: Some(vec![1, 2, 3, 4, 5, 6, 7, 8]), player_ref: -1 }),
+            Message::new(V, Body::Join { kind: 2, game_mode: 1, peer_mode: 2, requests: 6, unique_id: Some(vec![1, 2, 3, 4, 5, 6, 7, 8]), player_ref: -1, player_counter: 0 }),
             Message::new(V, Body::Start { remote_server: 3, requests: 4 }),
             Message::new(V, Body::Snapshot { tick: 99, network_id: 7, kind: 2, size: 0, crc: 0, data: None }),
             Message::new(V, Body::NetworkConfig { kind: 2, config: Some("{\"x\":1}".into()) }),
@@ -1002,18 +1092,106 @@ mod tests {
 
         let mut p = Plugin::with_name("FusionPlugin21".into());
         let mut log = Vec::new();
-        let v10 = Version { protocol: 10, fusion: (2, 1, 1) };
-        let mut raw = encode(&Message::new(
-            v10,
-            Body::Join { kind: 1, game_mode: SHARED, peer_mode: PEER_CLIENT, requests: 0, unique_id: None, player_ref: -1 },
-        ));
-        raw[1] = 11;
-        let out = p.handle(1, &raw, || [1; 8], &mut log);
+        let v12 = Version { protocol: 12, fusion: (2, 1, 1) };
+        let join = Body::Join { kind: 1, game_mode: SHARED, peer_mode: PEER_CLIENT, requests: 0, unique_id: None, player_ref: -1, player_counter: 0 };
+        // Fusion 2.1's own protocol (12) is spoken: no gap.
+        let out = p.handle(1, &encode(&Message::new(v12, join.clone())), || [1; 8], &mut log);
         assert!(!out.is_empty());
-        assert!(log.iter().any(|l| l.contains("gap:") && l.contains("protocol 11") && l.contains("FusionPlugin21")), "{log:?}");
+        assert!(!log.iter().any(|l| l.contains("gap:")), "{log:?}");
+        // A newer one is read as 12 and said.
+        let mut raw = encode(&Message::new(v12, join));
+        raw[1] = 13;
+        let out = p.handle(2, &raw, || [2; 8], &mut log);
+        assert!(!out.is_empty());
+        assert!(log.iter().any(|l| l.contains("gap:") && l.contains("protocol 13") && l.contains("FusionPlugin21")), "{log:?}");
 
         log.clear();
         p.handle(1, &[99, 11, 2, 0, 0, 0], || [1; 8], &mut log);
         assert!(log.iter().any(|l| l.contains("gap:") && l.contains("stopped at bit 0") && l.contains("id=Some(99)")), "{log:?}");
+    }
+
+    const V21: Version = Version { protocol: 12, fusion: (2, 1, 1) };
+
+    fn join21(peer_mode: u8, game_mode: u8) -> Vec<u8> {
+        encode(&Message::new(V21, Body::Join { kind: 1, game_mode, peer_mode, requests: 0, unique_id: None, player_ref: 0, player_counter: 0 }))
+    }
+
+    /// Fusion 2.1 (protocol 12, V1_7_0) adds the player counter after Join's encryption
+    /// keys and three messages; a client that read them as protocol 10 lost every field
+    /// after the keys (and the custom data string).
+    #[test]
+    fn fusion_2_1_messages_read_back_whole() {
+        let join = Body::Join { kind: 2, game_mode: SHARED, peer_mode: PEER_CLIENT, requests: 2, unique_id: Some(vec![7; 8]), player_ref: 3, player_counter: 4 };
+        let m = Message::new(V21, join.clone());
+        assert_eq!(decode(&encode(&m)), vec![m.clone()]);
+        // The counter is 32 bits, only from protocol 12 on.
+        let v11 = Message::new(Version { protocol: 11, ..V21 }, join);
+        assert_eq!(encode(&m).len(), encode(&v11).len() + 4);
+        let Body::Join { player_counter, .. } = decode(&encode(&v11))[0].body else { unreachable!() };
+        assert_eq!(player_counter, 0);
+        for body in [
+            Body::PlayerRefMapping { actor: 5, player_ref: 2, unique_id: Some(vec![1, 2, 3, 4, 5, 6, 7, 8]) },
+            Body::ChangeMasterClient { candidate: 3 },
+            Body::DummyTrafficSync { interval: 1000, size: 16 },
+        ] {
+            let m = Message::new(V21, body);
+            assert_eq!(decode(&encode(&m)), vec![m]);
+        }
+        // Several in one event, as Fusion packs them.
+        let mut w = BitWriter::default();
+        Message::new(V21, Body::ChangeMasterClient { candidate: 2 }).write(&mut w);
+        Message::new(V21, Body::Start { remote_server: 0, requests: start_requests::CONNECT_TO_SHARED }).write(&mut w);
+        assert_eq!(decode(&w.data).len(), 2);
+    }
+
+    /// Fusion 2.1 takes every peer's PlayerRef from its Join confirmation (Host mode
+    /// too), and its host throws "No PlayerRef mapping was found" for a client
+    /// connection the plugin didn't map; the plugin's players start at 1.
+    #[test]
+    fn fusion_2_1_host_mode_peers_get_players_and_the_host_their_mappings() {
+        let mut p = Plugin::with_name("FusionPlugin21".into());
+        let mut log = Vec::new();
+        // A client before the host.
+        let out = p.handle(3, &join21(PEER_CLIENT, CLIENT_SERVER), || [3; 8], &mut log);
+        let m: Vec<Message> = out.iter().filter(|(a, _)| *a == 3).flat_map(|(_, d)| decode(d)).collect();
+        assert_eq!(m[0].version.protocol, 12, "answered in its own protocol");
+        assert!(matches!(m[0].body, Body::Join { kind: 2, player_ref: 1, player_counter: 1, .. }), "{:?}", m[0]);
+        let out = p.handle(1, &join21(PEER_SERVER, CLIENT_SERVER), || [1; 8], &mut log);
+        let host = bodies(&out, 1);
+        assert!(matches!(host[0], Body::Join { kind: 2, player_ref: 2, player_counter: 2, .. }), "{host:?}");
+        assert!(
+            host.iter().any(|b| matches!(b, Body::PlayerRefMapping { actor: 3, player_ref: 1, unique_id } if unique_id.as_deref() == Some(&[3u8; 8][..]))),
+            "{host:?}"
+        );
+        assert!(host.iter().any(|b| matches!(b, Body::Start { remote_server: 1, .. })));
+        // A client after the host: its mapping goes to the host at once.
+        let out = p.handle(4, &join21(PEER_CLIENT, CLIENT_SERVER), || [4; 8], &mut log);
+        assert!(matches!(bodies(&out, 4)[0], Body::Join { kind: 2, player_ref: 3, player_counter: 3, .. }));
+        assert!(matches!(bodies(&out, 1)[..], [Body::PlayerRefMapping { actor: 4, player_ref: 3, .. }]));
+        // Fusion 2.0 Host mode is answered as before (protocol 6, no players).
+        let mut old = Plugin::default();
+        let out = old.handle(1, &join(PEER_SERVER, CLIENT_SERVER), || [1; 8], &mut log);
+        let m: Vec<Message> = out.iter().flat_map(|(_, d)| decode(d)).collect();
+        assert_eq!(m[0].version.protocol, 6);
+        assert!(matches!(m[0].body, Body::Join { player_ref: -1, .. }));
+    }
+
+    #[test]
+    fn fusion_2_1_shared_players_start_at_1_and_master_client_requests_go_to_the_room() {
+        let mut p = Plugin::with_name("FusionPlugin21".into());
+        let mut log = Vec::new();
+        let mut players = Vec::new();
+        for actor in [1, 2] {
+            let out = p.handle(actor, &join21(PEER_CLIENT, SHARED), || [actor as u8; 8], &mut log);
+            let Body::Join { kind: 2, player_ref, player_counter, .. } = bodies(&out, actor)[0] else { panic!() };
+            players.push((player_ref, player_counter));
+        }
+        assert_eq!(players, vec![(1, 1), (2, 2)]);
+        assert_eq!(p.take_master_request(), None);
+        let out = p.handle(1, &encode(&Message::new(V21, Body::ChangeMasterClient { candidate: 2 })), || [1; 8], &mut log);
+        assert!(out.is_empty());
+        assert_eq!(p.take_master_request(), Some(2));
+        assert_eq!(p.take_master_request(), None);
+        assert!(!log.iter().any(|l| l.contains("unhandled")), "{log:?}");
     }
 }
