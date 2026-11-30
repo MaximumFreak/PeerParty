@@ -58,10 +58,12 @@
 //! - registry.rs: `HKCU\Software\<vendor>` keys.
 //! - screen_ini.rs: a game's saved screen settings (Unreal's, Crate's engine's options.txt)
 //!   in a split-screen pane.
+//! - screen_learn.rs: where any other game keeps its resolution, learned in split screen.
 
 pub(crate) mod hooks;
 pub(crate) mod registry;
 pub(crate) mod screen_ini;
+pub(crate) mod screen_learn;
 pub(crate) mod vfs;
 
 use std::cell::Cell;

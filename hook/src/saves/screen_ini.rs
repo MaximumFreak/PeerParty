@@ -29,6 +29,10 @@
 //! player's (fullscreen is kept windowed in the pane by video/fullscreen.rs, a borderless
 //! window is the pane), and what the game writes goes back with the resolution and the
 //! window's place as they were in the real file (or as written, when it had none).
+//!
+//! Any other game's settings file is handled the same way once screen_learn.rs has
+//! learned where in it the game keeps its resolution (`Kind::Learned`): only those values
+//! read as the pane's, and they go back as they were on a write.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -56,6 +60,8 @@ pub(crate) enum Kind {
     Unreal,
     /// Crate's engine's `…\Settings\options.txt` (Grim Dawn, Titan Quest AE).
     Options,
+    /// A file screen_learn.rs learned the game keeps its resolution in.
+    Learned,
 }
 
 impl Kind {
@@ -63,6 +69,7 @@ impl Kind {
         match self {
             Kind::Unreal => "Unreal settings",
             Kind::Options => "screen settings",
+            Kind::Learned => "saved resolution",
         }
     }
 }
@@ -103,6 +110,9 @@ enum Key {
 
 fn screen_key(kind: Kind, k: &str) -> Option<Key> {
     let is = |names: &[&str]| names.iter().any(|n| n.eq_ignore_ascii_case(k));
+    if kind == Kind::Learned {
+        return None;
+    }
     if kind == Kind::Options {
         return if is(&["resolution"]) {
             Some(Key::Size)
@@ -247,6 +257,8 @@ struct Entry {
     real: PathBuf,
     /// Which kind of file it is.
     kind: Kind,
+    /// Where a learned file keeps the resolution (`Kind::Learned`).
+    rules: Vec<super::screen_learn::Rule>,
     /// Its file name, for our files' names.
     name: String,
     /// Its number, for our files' names.
@@ -296,7 +308,19 @@ pub fn route(path: &str, intent: Intent) -> Option<String> {
     if !matches!(intent, Intent::Read | Intent::Write | Intent::Create) {
         return None;
     }
-    let kind = settings_kind(path)?;
+    let (kind, rules) = match settings_kind(path) {
+        Some(k) => (k, Vec::new()),
+        None => {
+            let rules = super::screen_learn::rules_for(path);
+            if rules.is_empty() {
+                if intent == Intent::Read {
+                    super::screen_learn::note_read(path);
+                }
+                return None;
+            }
+            (Kind::Learned, rules)
+        }
+    };
     let full = super::vfs::full_path(path)?;
     let dir = dir()?;
     if !USED.swap(true, Ordering::Relaxed) {
@@ -309,7 +333,10 @@ pub fn route(path: &str, intent: Intent) -> Option<String> {
     let mut files = crate::sys::lock(&FILES);
     let n = files.len();
     let name = Path::new(&full).file_name().map_or_else(|| "settings".to_owned(), |f| f.to_string_lossy().into_owned());
-    let e = files.entry(full.to_lowercase()).or_insert_with(|| Entry { real: PathBuf::from(&full), kind, name, n, reads: 0, dirty: None });
+    let e = files.entry(full.to_lowercase()).or_insert_with(|| Entry { real: PathBuf::from(&full), kind, rules: Vec::new(), name, n, reads: 0, dirty: None });
+    if kind == Kind::Learned {
+        e.rules = rules;
+    }
     if intent == Intent::Read {
         merge(e, &dir, true);
         return view(e, &dir, w, h);
@@ -319,10 +346,10 @@ pub fn route(path: &str, intent: Intent) -> Option<String> {
         // Opened to change what's there: it starts as the real file. An options.txt opened
         // for reading and writing at once (OPEN_ALWAYS) is read from too: it starts as the
         // pane's view of it, and its screen values go back on the merge as for any write.
-        let viewed = (e.kind == Kind::Options)
-            .then(|| std::fs::read(&e.real).ok().and_then(|b| decode(&b)))
+        let viewed = matches!(e.kind, Kind::Options | Kind::Learned)
+            .then(|| std::fs::read(&e.real).ok().and_then(|b| view_of(e, &b, w, h)))
             .flatten()
-            .is_some_and(|(enc, text)| std::fs::write(&ours, encode(enc, &pane_view(e.kind, &text, w, h).0)).is_ok());
+            .is_some_and(|(out, _)| std::fs::write(&ours, out).is_ok());
         if !viewed {
             let _ = std::fs::copy(&e.real, &ours);
         }
@@ -330,7 +357,11 @@ pub fn route(path: &str, intent: Intent) -> Option<String> {
     let first = e.dirty.is_none();
     e.dirty = Some(Instant::now());
     let what = e.kind.what();
-    let kept = if e.kind == Kind::Options { "its resolution and window place" } else { "its window mode and resolution" };
+    let kept = match e.kind {
+        Kind::Options => "its resolution and window place",
+        Kind::Learned => "its resolution",
+        Kind::Unreal => "its window mode and resolution",
+    };
     drop(files);
     if first {
         crate::log::throttled("window: unreal settings write", 3, |n| {
@@ -339,6 +370,27 @@ pub fn route(path: &str, intent: Intent) -> Option<String> {
     }
     start_merger();
     Some(ours.to_string_lossy().into_owned())
+}
+
+/// The real file's bytes as a copy in a `w`×`h` pane reads them, and what changed (None:
+/// not text PeerParty reads).
+fn view_of(e: &Entry, bytes: &[u8], w: u32, h: u32) -> Option<(Vec<u8>, Vec<String>)> {
+    if e.kind == Kind::Learned {
+        return super::screen_learn::view_bytes(bytes, &e.rules, w, h);
+    }
+    let (enc, text) = decode(bytes)?;
+    let (out, changed) = pane_view(e.kind, &text, w, h);
+    Some((encode(enc, &out), changed))
+}
+
+/// What the game wrote, with its screen values as the real file (`before`) has them.
+fn restored(e: &Entry, written: &[u8], before: &[u8]) -> Option<Vec<u8>> {
+    if e.kind == Kind::Learned {
+        return super::screen_learn::restore_bytes(written, before, &e.rules);
+    }
+    let (enc, text) = decode(written)?;
+    let before = decode(before).map(|(_, t)| t).unwrap_or_default();
+    Some(encode(enc, &restore(e.kind, &text, &before)))
 }
 
 /// A copy of the real file with the pane's screen values, for the game to read.
@@ -352,14 +404,13 @@ fn view(e: &mut Entry, dir: &Path, w: u32, h: u32) -> Option<String> {
             return None;
         }
     };
-    let Some((enc, text)) = decode(&bytes) else {
+    let Some((out, changed)) = view_of(e, &bytes, w, h) else {
         log!("window: the game's {} ({}) aren't text PeerParty reads: the game reads them as they are", e.kind.what(), e.real.display());
         return None;
     };
-    let (out, changed) = pane_view(e.kind, &text, w, h);
     e.reads += 1;
     let path = dir.join(format!("{}-read{}-{}", e.n, e.reads, e.name));
-    if let Err(err) = std::fs::write(&path, encode(enc, &out)) {
+    if let Err(err) = std::fs::write(&path, out) {
         log!("window: {} couldn't be written ({err}): the game reads its {} as they are", path.display(), e.kind.what());
         return None;
     }
@@ -375,6 +426,10 @@ fn view(e: &mut Entry, dir: &Path, w: u32, h: u32) -> Option<String> {
             ),
             Kind::Options => log!(
                 "window: the game reads its screen settings ({}) with its pane's {w}x{h} as the resolution ({what}); its window mode stays its own (call {n})",
+                e.real.display()
+            ),
+            Kind::Learned => log!(
+                "screen: the game reads {} with its pane's {w}x{h} where it keeps its resolution (learned: {what}) (call {n})",
                 e.real.display()
             ),
         }
@@ -414,10 +469,11 @@ fn merge(e: &mut Entry, dir: &Path, force: bool) -> bool {
         if bytes.is_empty() {
             return "nothing written: its own file left as it was".to_owned();
         }
-        let Some((enc, written)) = decode(&bytes) else { return "not text PeerParty reads: its own file left as it was".to_owned() };
-        let before = std::fs::read(&e.real).ok().and_then(|b| decode(&b)).map(|(_, t)| t).unwrap_or_default();
-        match super::write_whole(&e.real, &encode(enc, &restore(e.kind, &written, &before))) {
+        let before = std::fs::read(&e.real).unwrap_or_default();
+        let Some(merged) = restored(e, &bytes, &before) else { return "not text PeerParty reads: its own file left as it was".to_owned() };
+        match super::write_whole(&e.real, &merged) {
             Ok(()) if e.kind == Kind::Options => "in its own file, with its resolution and window place as they were".to_owned(),
+            Ok(()) if e.kind == Kind::Learned => "in its own file, with its resolution as it was".to_owned(),
             Ok(()) => "in its own file, with its window mode and resolution as they were".to_owned(),
             Err(err) => format!("its own file couldn't be written ({err})"),
         }

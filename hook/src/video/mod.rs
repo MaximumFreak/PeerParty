@@ -163,6 +163,11 @@ pub(crate) fn report_viewport(width: u32, height: u32, hwnd: usize, api: &'stati
         *last = key;
     }
     log!("video: viewport {width}x{height} ({api}, hwnd=0x{hwnd:x})");
+    // A new size of the game's frames in a pane: where it keeps its resolution may be
+    // learned from it (saves/screen_learn.rs).
+    if hwnd != 0 && hwnd == crate::window::game_window() && crate::window::virtual_size().is_some() {
+        crate::saves::screen_learn::note_frames(width, height);
+    }
     if crate::ipc::connected() {
         crate::ipc::send(HookMsg::Viewport {
             width,

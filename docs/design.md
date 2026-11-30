@@ -660,7 +660,16 @@ session; a Linux one (frames read back as pixels) isn't at the same level yet.
   follow its window when the pane is resized (`hook/src/saves/screen_ini.rs`; what the
   game saves goes back to its file with the single-window values kept), and Crate's
   engine's `Settings\options.txt` (Grim Dawn, Titan Quest AE), whose `resolution` reads as
-  the pane's with the window mode left as the player set it. Whatever size a game draws
+  the pane's with the window mode left as the player set it. Any other game is learned
+  from (`hook/src/saves/screen_learn.rs`): in a pane, each time its frames come out at a
+  new size (640x480 or more), the text settings files it read in its first 3 minutes and the
+  size-named DWORDs it read from the registry are searched for exactly that width and
+  height, as a width/height pair of keys or a resolution-like key holding the two
+  (`W H`, `WxH`, `W,H`, `[W, H]`); keys about anything but the screen (min/max, UI,
+  textures, shadows, captures, …) and files with more than 3 matches are left alone.
+  Where it's found is kept per game (`screen-learned\`), and from then on those values
+  read as the pane's, with what the game saves going back with them as they were.
+  Whatever size a game draws
   at, its window is kept that size (and the frames scaled into the pane), so the mouse,
   `GetClientRect` and `ClipCursor` are in the frames' pixels: at once for exclusive
   fullscreen, and for a borderless or fullscreen window drawn at another resolution than

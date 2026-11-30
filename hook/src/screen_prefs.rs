@@ -237,6 +237,7 @@ unsafe extern "system" fn query_w(key: isize, name: *const u16, reserved: *mut u
     let rc = unsafe { QUERY_W.get().unwrap().call(key, name, reserved, kind, data, len) };
     if rc == ERROR_SUCCESS && !data.is_null() {
         patch(name_w(name), kind, data, len);
+        crate::saves::screen_learn::reg_read(key, None, name_w(name), kind, data, len);
     }
     missing(name_w(name), kind, data, len, rc)
 }
@@ -245,6 +246,7 @@ unsafe extern "system" fn query_a(key: isize, name: *const u8, reserved: *mut u3
     let rc = unsafe { QUERY_A.get().unwrap().call(key, name, reserved, kind, data, len) };
     if rc == ERROR_SUCCESS && !data.is_null() {
         patch(name_a(name), kind, data, len);
+        crate::saves::screen_learn::reg_read(key, None, name_a(name), kind, data, len);
     }
     missing(name_a(name), kind, data, len, rc)
 }
@@ -256,6 +258,7 @@ unsafe extern "system" fn get_w(key: isize, sub: *const u16, name: *const u16, f
     let rc = unsafe { GET_W.get().unwrap().call(key, sub, name, flags, kind, data, len) };
     if rc == ERROR_SUCCESS && !data.is_null() {
         patch(name_w(name), kind, data, len);
+        crate::saves::screen_learn::reg_read(key, name_w(sub), name_w(name), kind, data, len);
     }
     missing(name_w(name), kind, data, len, rc)
 }
@@ -269,19 +272,20 @@ unsafe extern "system" fn enum_w(key: isize, i: u32, name: *mut u16, name_len: *
     let rc = unsafe { ENUM_W.get().unwrap().call(key, i, name, name_len, reserved, kind, data, len) };
     if rc == ERROR_SUCCESS && !data.is_null() {
         patch(name_w(name), kind, data, len);
+        crate::saves::screen_learn::reg_read(key, None, name_w(name), kind, data, len);
     }
     rc
 }
 
 unsafe extern "system" fn set_w(key: isize, name: *const u16, reserved: u32, kind: u32, data: *const u8, len: u32) -> i32 {
-    if skip_write(name_w(name)) {
+    if skip_write(name_w(name)) || crate::saves::screen_learn::reg_skip_write(key, name_w(name)) {
         return ERROR_SUCCESS;
     }
     unsafe { SET_W.get().unwrap().call(key, name, reserved, kind, data, len) }
 }
 
 unsafe extern "system" fn set_a(key: isize, name: *const u8, reserved: u32, kind: u32, data: *const u8, len: u32) -> i32 {
-    if skip_write(name_a(name)) {
+    if skip_write(name_a(name)) || crate::saves::screen_learn::reg_skip_write(key, name_a(name)) {
         return ERROR_SUCCESS;
     }
     unsafe { SET_A.get().unwrap().call(key, name, reserved, kind, data, len) }
