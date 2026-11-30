@@ -349,6 +349,12 @@ pub fn swap_lookup(name: *const u8, addr: usize) -> usize {
     if addr == 0 || (name as usize) <= 0xffff || crate::window::virtual_size().is_none() || !crate::config::screen_on("unity_setres") {
         return addr;
     }
+    wrap_lookup(name, addr)
+}
+
+/// `swap_lookup`'s answer once a pane is known: the wrapper for a registration call
+/// found at `addr` (noted as the real one), else `addr`.
+fn wrap_lookup(name: *const u8, addr: usize) -> usize {
     let bytes = unsafe { std::ffi::CStr::from_ptr(name.cast()) }.to_bytes();
     let (slot, wrapper, label): (&AtomicUsize, AddInternalCall, &str) = match bytes {
         b"il2cpp_add_internal_call" => (&REAL_ADD_IL2CPP, add_il2cpp, "il2cpp_add_internal_call"),
@@ -427,6 +433,43 @@ unsafe extern "C" fn set_resolution(w: i32, h: i32, mode: usize, rate: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_registration_call_looked_up_through_another_modules_redirect_reaches_the_runtime() {
+        // A loader DLL beside the game redirected the engine's GetProcAddress before
+        // PeerParty did, and its redirect asks GetProcAddress itself, which comes to
+        // PeerParty again: one lookup is answered twice, inner pass first.
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn runtime_add(_name: *const u8, f: usize) {
+            assert_eq!(f, 0x5678);
+            CALLS.fetch_add(1, Ordering::AcqRel);
+        }
+        fn real_get_proc(_name: *const u8) -> usize {
+            runtime_add as AddInternalCall as usize
+        }
+        fn peerparty_get_proc(name: *const u8, next: fn(*const u8) -> usize) -> usize {
+            wrap_lookup(name, next(name))
+        }
+        fn loader_redirect(name: *const u8) -> usize {
+            peerparty_get_proc(name, real_get_proc)
+        }
+        let name: *const u8 = c"mono_add_internal_call".as_ptr().cast();
+        let got = peerparty_get_proc(name, loader_redirect);
+        assert_eq!(got, add_mono as AddInternalCall as usize, "the engine gets the wrapper");
+        // Checked before calling: noting the wrapper as the real call makes it call
+        // itself until the stack runs out.
+        assert_eq!(REAL_ADD_MONO.load(Ordering::Acquire), runtime_add as AddInternalCall as usize);
+        let add: AddInternalCall = unsafe { std::mem::transmute(got) };
+        unsafe { add(c"UnityEngine.Object::GetName".as_ptr().cast(), 0x5678) };
+        assert_eq!(CALLS.load(Ordering::Acquire), 1, "registered with the runtime once");
+        // A plain lookup later (no redirect) answers the same and keeps the real call.
+        assert_eq!(peerparty_get_proc(name, real_get_proc), got);
+        assert_eq!(peerparty_get_proc(name, loader_redirect), got);
+        assert_eq!(REAL_ADD_MONO.load(Ordering::Acquire), runtime_add as AddInternalCall as usize);
+        // Other names pass through untouched.
+        let other: *const u8 = c"mono_jit_init_version".as_ptr().cast();
+        assert_eq!(peerparty_get_proc(other, loader_redirect), real_get_proc(other));
+    }
 
     #[test]
     fn a_lookup_that_comes_through_twice_keeps_the_real_call() {
