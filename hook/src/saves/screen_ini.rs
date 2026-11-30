@@ -592,7 +592,7 @@ mod tests {
 
     #[test]
     fn finds_options_txt_settings_files_only() {
-        assert!(is_options_txt(r"C:\Users\p\OneDrive\Documents\My Games\Some Game\Settings\options.txt"));
+        assert!(is_options_txt(r"C:\Users\p\Cloud\Documents\My Games\Some Game\Settings\options.txt"));
         assert!(is_options_txt(r"\\?\C:\x\Some Game\settings\Options.TXT"));
         assert!(is_options_txt("C:/x/Other Game - Expansion/Settings/options.txt"));
         assert!(!is_options_txt(r"C:\x\Some Game\options.txt"));

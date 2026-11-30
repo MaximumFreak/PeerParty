@@ -1221,7 +1221,7 @@ mod tests {
         assert!(!text_like(r"\\.\pipe\x"));
         assert!(!text_like("CONIN$"));
         assert_eq!(file_id(r"C:\Users\p\AppData\Local\peerparty\saves\g\player-2\fs\Documents\My Games\X\cfg.ini"), r"my games\x\cfg.ini");
-        assert_eq!(file_id(r"C:\Users\p\OneDrive\Documents\My Games\X\cfg.ini"), r"my games\x\cfg.ini");
+        assert_eq!(file_id(r"C:\Users\p\Cloud\Documents\My Games\X\cfg.ini"), r"my games\x\cfg.ini");
         let l = parse_cache("file\tmy games\\x\\cfg.ini\tpair\tscreenwidth\tscreenheight\nfile\tmy games\\x\\cfg.ini\tpair\tscreenwidth\tscreenheight\nfile\ta\\b\\c.txt\tjoined\tresolution\nreg\tcompany\\game\twidth\theight\njunk\n");
         assert_eq!(l.files.len(), 2, "duplicates once");
         assert_eq!(l.regs, vec![("company\\game".to_owned(), "width".to_owned(), "height".to_owned())]);
