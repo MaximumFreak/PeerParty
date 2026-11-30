@@ -687,6 +687,7 @@ pub fn notice_text(note: &Notice) -> (String, String) {
         NoticeCode::JoinAsked => (t!("hook.asked_to_join").into(), reason()),
         NoticeCode::AlreadyTogether => (t!("hook.already_together").into(), t!("hook.together_detail", name = name)),
         NoticeCode::CantJoin => (t!("hook.cant_join").into(), t!("hook.nowhere_detail", name = name)),
+        NoticeCode::JoinInBrowser => (t!("hook.join_in_browser").into(), t!("hook.browser_detail", name = name)),
         NoticeCode::NoCodeToPaste => (t!("hook.no_code").into(), t!("hook.no_code_detail").into()),
         NoticeCode::Achievement => (t!("hook.achievement").into(), name),
         NoticeCode::Text => (note.title(), note.detail()),

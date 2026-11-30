@@ -40,10 +40,12 @@ pub static INVITES: crate::invite::InviteCarrier = crate::invite::InviteCarrier 
     front: crate::net::Front::Steam,
     namespaces: &[mm::NS],
     current_lobby: mm::current_lobby,
-    my_connect: || Some(lan::my_connect()).filter(|c| !c.is_empty()),
+    // A game that gives no `connect` but hosts a game server invites to that.
+    my_connect: || Some(lan::my_connect()).filter(|c| !c.is_empty()).or_else(gs::server_invite),
     in_our_session: |peer| crate::demonware::active() && crate::demonware::mm::together(lan::my_steam_id(), lan::steam_id(peer)),
     accept_invite: |connect, ns| {
-        if ns == Some(mm::NS) || (!connect.is_empty() && lan::takes_joins()) {
+        let server = gs::is_server_invite(connect);
+        if ns == Some(mm::NS) || (server && ns.is_none() && lan::on()) || (!server && !connect.is_empty() && lan::takes_joins()) {
             crate::invite::Claim::Takes
         } else {
             crate::invite::Claim::No

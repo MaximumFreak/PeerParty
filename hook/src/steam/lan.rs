@@ -163,6 +163,18 @@ pub fn takes_joins() -> bool {
     ON.load(Ordering::Relaxed) && crate::steam::delivers(GAME_RICH_PRESENCE_JOIN_REQUESTED)
 }
 
+/// Hands the game a rich presence join from `from` (`GameRichPresenceJoinRequested_t`),
+/// as Steam's friends list does with a friend's `connect`.
+pub fn rich_presence_join(from: PeerId, connect: &str) {
+    let mut msg = JoinRequested {
+        friend: steam_id(from),
+        connect: [0; 256],
+    };
+    let n = connect.len().min(255);
+    msg.connect[..n].copy_from_slice(&connect.as_bytes()[..n]);
+    crate::steam::inject(GAME_RICH_PRESENCE_JOIN_REQUESTED, bytes(&msg));
+}
+
 /// Whether a player's presence says they're in a Steam lobby or give a `connect` to join
 /// them by: a friend joins them that way, as Steam's friends list does, before their
 /// game server (gs.rs `join_server`).
@@ -1776,14 +1788,20 @@ pub fn pump() {
                     log!("steam-lan invite from {from} waits for the player: connect={connect}");
                     continue;
                 }
+                if crate::steam::gs::is_server_invite(&connect) {
+                    // Not a string for the game: the sender's game server, joined as
+                    // the overlay's Join would.
+                    if lobby.is_some() {
+                        continue;
+                    }
+                    log!("steam-lan invite from {from} to their game server accepted");
+                    if !crate::steam::gs::join_server(from) {
+                        log!("steam-lan invite from {from}: they host no game server we can join now");
+                    }
+                    continue;
+                }
                 log!("steam-lan invite from {from} accepted: connect={connect}");
-                let mut msg = JoinRequested {
-                    friend: steam_id(from),
-                    connect: [0; 256],
-                };
-                let n = connect.len().min(255);
-                msg.connect[..n].copy_from_slice(&connect.as_bytes()[..n]);
-                crate::steam::inject(GAME_RICH_PRESENCE_JOIN_REQUESTED, bytes(&msg));
+                rich_presence_join(from, &connect);
             }
             _ => {}
         }

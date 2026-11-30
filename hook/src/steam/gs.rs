@@ -563,45 +563,110 @@ fn publish(s: &Server, listed: bool) {
     net::set_presence("steamgs", kv);
 }
 
-/// The overlay's Join on a player who hosts a game server: the game is handed Steam's
-/// "join this server" request with the server's address, as Steam's friends list
-/// would. False when the game doesn't use Steam, the peer hosts no server, or it is
-/// joined through its lobby or rich presence (the invite path takes it then).
+/// The overlay's Join on a player who hosts a game server (and accepting their invite
+/// to it): the game is asked to join the server's address the way it listens for that
+/// (`hand_server`). False when the game doesn't use Steam, the peer hosts no server, or
+/// it is joined through its lobby or rich presence (the invite path takes it then).
 pub fn join_server(peer: PeerId) -> bool {
+    let Some(address) = server_address(peer) else { return false };
+    hand_server(peer, &address);
+    true
+}
+
+/// Where `peer`'s game server is, for a game that joins it through Steam.
+fn server_address(peer: PeerId) -> Option<String> {
     if !net::fronts().contains(&net::Front::Steam) {
-        return false;
+        return None;
     }
-    let Some(lan) = lan() else { return false };
+    let lan = lan()?;
     let presence = lan.presence(peer);
     let get = |key: &str| presence.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
     let (Some(_), Some(port)) = (get(KEY_GS), get(KEY_GS_PORT).and_then(|p| p.parse::<u16>().ok())) else {
-        return false;
+        return None;
     };
     // A listen server's game lets friends in through its lobby (or rich presence): a
     // "join this server" request to it may take the dedicated-server path instead.
     if crate::steam::lan::joined_by_lobby_or_connect(&presence) {
         log!("steam-lan join: {peer} hosts a game server but is in a Steam lobby or gives a connect: asking them to invite us there instead");
-        return false;
+        return None;
     }
-    let address = if get(KEY_GS_LISTED).as_deref() == Some("1") {
+    if get(KEY_GS_LISTED).as_deref() == Some("1") {
         match lan.game_address(peer) {
-            Some(std::net::IpAddr::V4(v4)) => format!("{v4}:{port}"),
-            _ => return false,
+            Some(std::net::IpAddr::V4(v4)) => Some(format!("{v4}:{port}")),
+            _ => None,
         }
     } else {
         // Not listed on Steam: reached through another service, at the address its
         // lobby there advertises.
-        match crate::playfab::api::lobby_address(peer, port) {
-            Some(a) => a,
-            None => {
-                log!("steam-lan join: {peer}'s game server isn't listed on Steam and advertises no address elsewhere");
-                return false;
-            }
+        let a = crate::playfab::api::lobby_address(peer, port);
+        if a.is_none() {
+            log!("steam-lan join: {peer}'s game server isn't listed on Steam and advertises no address elsewhere");
         }
-    };
-    log!("steam-lan join: the game is asked to join {peer}'s game server at {address}");
-    crate::steam::inject(GAME_SERVER_CHANGE_REQUESTED, change_server(&address));
-    true
+        a
+    }
+}
+
+/// How a game is asked to join a server, by the callbacks it listens for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ServerJoin {
+    /// Steam's "join this server" (`GameServerChangeRequested_t`), as its friends list
+    /// sends for a friend on a server.
+    ChangeServer,
+    /// A rich presence join (`GameRichPresenceJoinRequested_t`) with `+connect address`,
+    /// what Steam passes a game it starts to join a server.
+    Connect,
+    /// Neither: the game joins a server only from its own server list (or at launch,
+    /// from its command line). The player is told to find it there.
+    OwnList,
+}
+
+fn server_join(change_server: bool, connect: bool) -> ServerJoin {
+    if change_server {
+        ServerJoin::ChangeServer
+    } else if connect {
+        ServerJoin::Connect
+    } else {
+        ServerJoin::OwnList
+    }
+}
+
+/// Asks the game to join `peer`'s server at `address`.
+fn hand_server(peer: PeerId, address: &str) {
+    match server_join(crate::steam::delivers(GAME_SERVER_CHANGE_REQUESTED), crate::steam::lan::takes_joins()) {
+        ServerJoin::ChangeServer => {
+            log!("steam-lan join: the game is asked to join {peer}'s game server at {address}");
+            crate::steam::inject(GAME_SERVER_CHANGE_REQUESTED, change_server(address));
+        }
+        ServerJoin::Connect => {
+            let connect = format!("+connect {address}");
+            log!("steam-lan join: the game doesn't listen for \"join this server\": it is handed {peer}'s game server as a rich presence join ({connect})");
+            crate::steam::lan::rich_presence_join(peer, &connect);
+        }
+        ServerJoin::OwnList => {
+            log!(
+                "steam-lan join: the game listens for neither \"join this server\" nor a rich presence join: it joins {peer}'s game server at {address} only from its own server list (or when started with +connect)"
+            );
+            let name = lan().and_then(|l| l.peer_name(peer)).unwrap_or_else(|| peer.to_string());
+            crate::ipc::note_notice(peerparty_protocol::ipc::Notice::join_in_browser(&name));
+        }
+    }
+}
+
+/// What an invite to our game server carries, before its SteamID: the player it reaches
+/// joins the server as the overlay's Join would (`join_server`). A game whose friends
+/// join a server, with no lobby or `connect` of its own, has this to invite to.
+pub const SERVER_INVITE: &str = "peerparty:server:";
+
+/// The invite to the game server we host (the Steam carrier's `my_connect` when the
+/// game gives no `connect`); None when we host none.
+pub fn server_invite() -> Option<String> {
+    let published = crate::sys::lock(&PUBLISHED).clone()?;
+    (published.1 != 0).then(|| format!("{SERVER_INVITE}{}", published.0))
+}
+
+/// Whether `connect` is an invite to the sender's game server (`server_invite`).
+pub fn is_server_invite(connect: &str) -> bool {
+    connect.strip_prefix(SERVER_INVITE).is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn change_server(address: &str) -> Vec<u8> {
@@ -1979,6 +2044,25 @@ mod tests {
         assert!(listed(&s), "asked for, name or not");
         s.logged_on = false;
         assert!(!listed(&s));
+    }
+
+    /// Join hands a server's address over the way the game listens for it, and tells
+    /// the player to use the game's own server list when it listens for neither.
+    #[test]
+    fn a_server_join_takes_what_the_game_listens_for() {
+        assert_eq!(server_join(true, true), ServerJoin::ChangeServer);
+        assert_eq!(server_join(true, false), ServerJoin::ChangeServer);
+        assert_eq!(server_join(false, true), ServerJoin::Connect);
+        assert_eq!(server_join(false, false), ServerJoin::OwnList);
+    }
+
+    #[test]
+    fn server_invites_name_a_server() {
+        assert!(is_server_invite("peerparty:server:90071992547409920"));
+        assert!(!is_server_invite("peerparty:server:"));
+        assert!(!is_server_invite("peerparty:server:12x"));
+        assert!(!is_server_invite("+connect 192.168.1.20:2456"));
+        assert!(!is_server_invite(""));
     }
 
     #[test]

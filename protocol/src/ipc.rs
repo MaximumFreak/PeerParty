@@ -180,6 +180,9 @@ pub enum NoticeCode {
     AlreadyTogether,
     /// Join's answer: that player (`name`) isn't anywhere to join yet.
     CantJoin,
+    /// Join's answer: the game joins that player's (`name`) server only from its own
+    /// server list.
+    JoinInBrowser,
     /// Paste found nothing code-like on the clipboard.
     NoCodeToPaste,
     /// The game unlocked an achievement (`name`).
@@ -189,13 +192,14 @@ pub enum NoticeCode {
 }
 
 impl NoticeCode {
-    pub const ALL: [NoticeCode; 9] = [
+    pub const ALL: [NoticeCode; 10] = [
         NoticeCode::InviteSent,
         NoticeCode::CantInvite,
         NoticeCode::NobodyToInvite,
         NoticeCode::JoinAsked,
         NoticeCode::AlreadyTogether,
         NoticeCode::CantJoin,
+        NoticeCode::JoinInBrowser,
         NoticeCode::NoCodeToPaste,
         NoticeCode::Achievement,
         NoticeCode::Text,
@@ -209,6 +213,7 @@ impl NoticeCode {
             NoticeCode::JoinAsked => "join_asked",
             NoticeCode::AlreadyTogether => "already_together",
             NoticeCode::CantJoin => "cant_join",
+            NoticeCode::JoinInBrowser => "join_in_browser",
             NoticeCode::NoCodeToPaste => "no_code",
             NoticeCode::Achievement => "achievement",
             NoticeCode::Text => "text",
@@ -271,6 +276,10 @@ impl Notice {
         Notice { name: Some(name.into()), ..Notice::new(NoticeCode::CantJoin) }
     }
 
+    pub fn join_in_browser(name: &str) -> Notice {
+        Notice { name: Some(name.into()), ..Notice::new(NoticeCode::JoinInBrowser) }
+    }
+
     pub fn no_code_to_paste() -> Notice {
         Notice::new(NoticeCode::NoCodeToPaste)
     }
@@ -292,6 +301,7 @@ impl Notice {
             NoticeCode::JoinAsked => "A player asked to join you".into(),
             NoticeCode::AlreadyTogether => "Already playing together".into(),
             NoticeCode::CantJoin => "Can't join".into(),
+            NoticeCode::JoinInBrowser => "Join from the game's server list".into(),
             NoticeCode::NoCodeToPaste => "No code to paste".into(),
             NoticeCode::Achievement => "Achievement unlocked".into(),
             NoticeCode::Text => self.fallback_title.clone().unwrap_or_default(),
@@ -311,6 +321,7 @@ impl Notice {
             NoticeCode::NobodyToInvite => "No other player of this game is running on your network, or they're all with you already".into(),
             NoticeCode::AlreadyTogether => format!("You're already in {name}'s game"),
             NoticeCode::CantJoin => format!("{name} isn't in a game you can join yet"),
+            NoticeCode::JoinInBrowser => format!("This game joins a server only from its own server list: find {name}'s game there"),
             NoticeCode::NoCodeToPaste => "Copy the room code first, then try again".into(),
             NoticeCode::Achievement => self.name.clone().unwrap_or_default(),
             NoticeCode::Text => self.fallback_detail.clone().unwrap_or_default(),
@@ -341,7 +352,9 @@ impl Notice {
         let reason = InviteBlock::from_json(v.get("reason"));
         let known = match code {
             Some(NoticeCode::CantInvite | NoticeCode::JoinAsked) => reason.is_some(),
-            Some(NoticeCode::AlreadyTogether | NoticeCode::CantJoin | NoticeCode::Achievement) => v.get("name").as_str().is_some(),
+            Some(NoticeCode::AlreadyTogether | NoticeCode::CantJoin | NoticeCode::JoinInBrowser | NoticeCode::Achievement) => {
+                v.get("name").as_str().is_some()
+            }
             Some(_) => true,
             None => false,
         };
@@ -736,6 +749,9 @@ mod tests {
         for c in NoticeCode::ALL {
             assert_eq!(NoticeCode::parse(c.as_str()), Some(c));
         }
+        let n = Notice::join_in_browser("Alex");
+        assert_eq!(Notice::from_json(&n.to_json()), n);
+        assert_eq!(n.detail(), "This game joins a server only from its own server list: find Alex's game there");
     }
 
     /// A note from an older hook (no code), or with a code this build doesn't know or

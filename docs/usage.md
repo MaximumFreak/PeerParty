@@ -1041,7 +1041,12 @@ PeerParty's SDK answers and, while the overlay shows, its controllers held still
   ping, and a different version of the game is flagged. A dedicated server is listed by
   the name it advertises, with Join only, which hands a Steam game Steam's own "join
   this server" request with its address: its LAN address when it is listed on Steam,
-  else the address its PlayFab lobby advertises, as for a crossplay server. A player's
+  else the address its PlayFab lobby advertises, as for a crossplay server. A game that
+  doesn't listen for that request gets the address as a rich presence join
+  (`+connect address`); one that listens for neither joins servers only from its own
+  server list, and Join says to find the player's game there. A player hosting a game
+  server (with no lobby or `connect` of their own) can Invite: the invited player's
+  copy joins that server the same way. A player's
   page has how they're connected, the stand-in address to type for an internet player,
   Mute their voice, Invite and Join where they apply, and Block for public players),
   **Network** (this PC's Windows Firewall, which keeps out players at home as much as
