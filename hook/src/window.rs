@@ -286,6 +286,8 @@ struct Wrapped {
     hwnd: usize,
     old: usize,
     unicode: bool,
+    /// Wrapped before it was shown: told it's active once it is (`tell_active_after_wrap`).
+    owed_active: bool,
 }
 
 /// Every wrapped window, until it's destroyed (`WM_NCDESTROY`).
@@ -329,7 +331,7 @@ fn keep_focus(hwnd: usize) {
             crate::log::throttled("window: wrapped full", 1, |_| log!("window: {MAX_WRAPPED} game windows wrapped already: window 0x{hwnd:x} is told of its focus losses"));
             return;
         }
-        w.push(Wrapped { hwnd, old: old as usize, unicode });
+        w.push(Wrapped { hwnd, old: old as usize, unicode, owed_active: false });
     }
     let was = unsafe { set_real_proc(h, unicode, wrapper()) };
     {
@@ -352,11 +354,56 @@ fn keep_focus(hwnd: usize) {
 /// from those messages (XNA's `Game.IsActive`, set only by `WM_ACTIVATEAPP`) then ignores
 /// its input for good. Told it's active once more: every loss from now on stops at the
 /// wrapper, so this is the last word.
+///
+/// A window not shown yet hasn't had the focus, so it lost none, and its engine may still
+/// be setting up: one that made its window hidden and pumps messages while it waits on
+/// something else takes the gain as its cue to use what it hasn't made yet, and crashes.
+/// Such a window is told once it's shown (`tell_active_owed`): Windows activates a window
+/// as it shows it, so its engine is ready for that by then.
 fn tell_active_after_wrap(hwnd: usize) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    if !FOCUS_SPOOF.load(Ordering::Relaxed) {
+    if FOCUS_SPOOF.load(Ordering::Relaxed) {
+        tell_active_now_or_once_shown(hwnd);
+    }
+}
+
+fn tell_active_now_or_once_shown(hwnd: usize) {
+    if !owe_active_until_shown(hwnd) {
+        tell_active_now(hwnd);
+    }
+}
+
+/// Whether window `hwnd` is hidden, so it's told it's active once it's shown instead of
+/// now (noted on its wrapped entry).
+fn owe_active_until_shown(hwnd: usize) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    if unsafe { IsWindowVisible(hwnd as HWND) } != 0 {
+        return false;
+    }
+    let mut w = crate::sys::lock(&WRAPPED);
+    let Some(x) = w.iter_mut().find(|x| x.hwnd == hwnd) else { return false };
+    x.owed_active = true;
+    drop(w);
+    log!("window: the game's window 0x{hwnd:x} isn't shown yet as it's wrapped: it's told it's active once it is");
+    true
+}
+
+/// After window `h` handled a message: a window owed the gain of the focus that's shown
+/// now is told it (once).
+fn tell_active_owed(h: usize) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    if unsafe { IsWindowVisible(h as HWND) } == 0 {
         return;
     }
+    {
+        let mut w = crate::sys::lock(&WRAPPED);
+        let Some(x) = w.iter_mut().find(|x| x.hwnd == h && x.owed_active) else { return };
+        x.owed_active = false;
+    }
+    tell_active_now(h);
+}
+
+fn tell_active_now(hwnd: usize) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     let front = GET_FOREGROUND.get().map_or_else(|| unsafe { GetForegroundWindow() } as isize, |h| unsafe { h.call() }) as usize;
     let Some(posted) = post_active_unless_front(hwnd, front) else { return };
     log!(
@@ -668,6 +715,9 @@ unsafe extern "system" fn focus_proc(h: HWND, m: u32, w: usize, l: isize) -> isi
     }
     let _focus_gain = (spoof && ((m == WM_ACTIVATE && (w & 0xffff) != 0) || m == WM_SETFOCUS)).then(crate::input::suppress_focus_click_buttons);
     let rc = call(m, w, l);
+    if me.is_some_and(|x| x.owed_active) {
+        tell_active_owed(h as usize);
+    }
     if m == WM_NCDESTROY {
         // The window's last message: its entry goes (a later window may get its handle).
         crate::sys::lock(&WRAPPED).retain(|x| x.hwnd != h as usize);
@@ -2673,6 +2723,49 @@ mod tests {
         assert_eq!(post_active_unless_front(h as usize, 0), Some(true));
         drain(&mut posted);
         assert_eq!(posted, [(WM_ACTIVATEAPP, 1), (WM_ACTIVATE, 1), (WM_SETFOCUS, 0)]);
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(h) };
+    }
+
+    /// A window wrapped before it's shown isn't posted the focus gain then (its engine may
+    /// still be setting up, pumping messages while hidden): it's posted it once, as it's
+    /// shown.
+    #[test]
+    fn a_window_wrapped_while_hidden_is_told_it_is_active_once_shown() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, ShowWindow};
+        let h = class_window();
+        // A shown window's paint comes back until it's handled, so the rest is dispatched.
+        let drain = |posted: &mut Vec<(u32, usize)>| {
+            let mut msg: MSG = unsafe { std::mem::zeroed() };
+            for _ in 0..1000 {
+                if unsafe { PeekMessageW(&mut msg, h, 0, 0, PM_REMOVE) } == 0 {
+                    break;
+                }
+                if matches!(msg.message, WM_ACTIVATEAPP | WM_ACTIVATE | WM_SETFOCUS) {
+                    posted.push((msg.message, msg.wParam));
+                } else {
+                    unsafe { DispatchMessageW(&msg) };
+                }
+            }
+        };
+        let mut posted = Vec::new();
+        drain(&mut posted);
+        posted.clear();
+        assert_eq!(unsafe { IsWindowVisible(h) }, 0, "made hidden");
+        keep_focus(h as usize);
+        // What wrapping does with the focus kept (not on in tests).
+        tell_active_now_or_once_shown(h as usize);
+        send_test(h);
+        drain(&mut posted);
+        assert!(posted.is_empty(), "nothing while it's hidden: {posted:?}");
+        unsafe { ShowWindow(h, SW_SHOWNOACTIVATE) };
+        send_test(h);
+        drain(&mut posted);
+        assert_eq!(posted, [(WM_ACTIVATEAPP, 1), (WM_ACTIVATE, 1), (WM_SETFOCUS, 0)], "once, as it's shown");
+        posted.clear();
+        send_test(h);
+        drain(&mut posted);
+        assert!(posted.is_empty(), "only once");
+        assert!(!owe_active_until_shown(h as usize), "a shown window is told at once");
         unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(h) };
     }
 
