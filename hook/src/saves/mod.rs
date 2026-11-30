@@ -56,7 +56,8 @@
 //! - hooks.rs: the file calls.
 //! - vfs.rs: where each path goes.
 //! - registry.rs: `HKCU\Software\<vendor>` keys.
-//! - screen_ini.rs: an Unreal game's screen settings in a split-screen pane.
+//! - screen_ini.rs: a game's saved screen settings (Unreal's, Crate's engine's options.txt)
+//!   in a split-screen pane.
 
 pub(crate) mod hooks;
 pub(crate) mod registry;

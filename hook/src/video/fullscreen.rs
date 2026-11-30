@@ -11,11 +11,20 @@
 //! - Direct3D 9: a device created or reset fullscreen is created or reset windowed.
 //!
 //! A copy that isn't in a pane gets the real calls.
+//!
+//! The game's window is kept the size of the frames it draws when they aren't the pane's
+//! (and the compositor scales them into the pane), so `GetClientRect`, `WM_MOUSEMOVE`,
+//! `GetCursorPos` and `ClipCursor` are in the frames' pixels, which is where a game puts
+//! its menus: at once for a swap chain the game asked to be fullscreen, and for any other
+//! (a borderless or fullscreen window drawn at a lower resolution and stretched, in any
+//! graphics API) once its frames have stayed another size than the window for
+//! `STRETCH_SETTLE`, so a game that follows its window's size is never held to its old one.
 
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use retour::GenericDetour;
 
@@ -51,6 +60,19 @@ static WANTED: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(Mutex::default);
 /// differs from the pane's virtual size (0 when inactive or matching the pane).
 static EXCLUSIVE_SIZE: AtomicU64 = AtomicU64::new(0);
 static TOLD: AtomicBool = AtomicBool::new(false);
+/// Packed `(w | (h << 32))` size of the frames a swap chain that isn't (or isn't seen as)
+/// exclusive fullscreen presents to the game's window, when they've stayed a size other
+/// than the window's and the pane's: the window is held at it (0: none).
+static STRETCHED_SIZE: AtomicU64 = AtomicU64::new(0);
+/// A frames/window mismatch being watched: the frames' packed size, and since when.
+static MISMATCH: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
+/// When the window's size was last compared with the frames' (ms since `epoch()`).
+static LAST_LOOK_MS: AtomicU64 = AtomicU64::new(0);
+/// How long frames must stay another size than their window before the window takes it:
+/// longer than a game takes to follow its window being resized (Layout Studio, start-up).
+const STRETCH_SETTLE: Duration = Duration::from_millis(2500);
+/// How often a present compares the window's size with the frames'.
+const LOOK_EVERY_MS: u64 = 250;
 
 thread_local! {
     /// Prevents nested re-entry when DXGI's `IDXGIOutput1::*1` methods delegate into
@@ -125,10 +147,147 @@ pub fn exclusive_wanted() -> bool {
     !crate::sys::lock(&WANTED).is_empty()
 }
 
+fn unpack(v: u64) -> Option<(u32, u32)> {
+    (v != 0).then_some((v as u32, (v >> 32) as u32))
+}
+
+fn pack(w: u32, h: u32) -> u64 {
+    u64::from(w) | (u64::from(h) << 32)
+}
+
 /// Non-pane backbuffer size of an exclusive-fullscreen swap chain, if active.
 pub(crate) fn exclusive_size() -> Option<(u32, u32)> {
-    let v = EXCLUSIVE_SIZE.load(Ordering::Relaxed);
-    (v != 0).then_some((v as u32, (v >> 32) as u32))
+    unpack(EXCLUSIVE_SIZE.load(Ordering::Relaxed))
+}
+
+/// Size of the stretched frames of a windowed swap chain the game's window is held at.
+pub(crate) fn stretched_size() -> Option<(u32, u32)> {
+    unpack(STRETCHED_SIZE.load(Ordering::Relaxed))
+}
+
+/// The client size the game's window is held at instead of the pane's, if any: an
+/// exclusive-fullscreen swap chain's backbuffer, else a windowed one's stretched frames.
+pub(crate) fn frame_window_size() -> Option<(u32, u32)> {
+    exclusive_size().or_else(stretched_size)
+}
+
+/// What a present says about the game's window and its frames (`stretch_decision`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stretch {
+    /// The frames are the window's size (or the pane's, the window at it): nothing to do.
+    Fits,
+    /// The frames are another size than the window and the pane: the window takes it once
+    /// that has lasted `STRETCH_SETTLE`.
+    Mismatch,
+    /// The frames are the pane's again while the window is held at another size: back to
+    /// the pane.
+    Release,
+}
+
+/// Pure helper: a windowed swap chain's `frames` presented to the game's window of client
+/// size `client` in a pane of size `pane`, with the window held at `held` (None: the
+/// pane). Frames too small to be the game's (a throwaway, a splash) say nothing.
+pub(crate) fn stretch_decision(frames: (u32, u32), client: (u32, u32), pane: (u32, u32), held: Option<(u32, u32)>) -> Stretch {
+    if frames.0 < 320 || frames.1 < 200 || client.0 == 0 || client.1 == 0 {
+        return Stretch::Fits;
+    }
+    if frames == pane {
+        return if held.is_some() { Stretch::Release } else { Stretch::Fits };
+    }
+    if held == Some(frames) || frames == client {
+        return Stretch::Fits;
+    }
+    Stretch::Mismatch
+}
+
+fn set_stretched(size: Option<(u32, u32)>, client: (u32, u32)) {
+    let packed = size.map_or(0, |(w, h)| pack(w, h));
+    if STRETCHED_SIZE.swap(packed, Ordering::Relaxed) == packed {
+        return;
+    }
+    match size {
+        Some((w, h)) => log!(
+            "video: the game draws {w}x{h} frames into its {}x{} window (stretched, not exclusive fullscreen): matching window client size to {w}x{h} so cursor coordinates stay 1:1 with them",
+            client.0,
+            client.1
+        ),
+        None => {
+            if let Some((vw, vh)) = crate::window::virtual_size() {
+                log!("video: the game's frames are the pane's {vw}x{vh} again (or its window went): restoring window client size to pane");
+            }
+        }
+    }
+    if exclusive_size().is_none() {
+        crate::window::sync_window_size();
+    }
+}
+
+fn epoch_ms() -> u64 {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    // +1: 0 is "never looked".
+    EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+/// The client size of window `hwnd`.
+fn client_size(hwnd: usize) -> Option<(u32, u32)> {
+    use windows_sys::Win32::Foundation::RECT;
+    let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd as _, &mut rc) } == 0 {
+        return None;
+    }
+    Some(((rc.right - rc.left).max(0) as u32, (rc.bottom - rc.top).max(0) as u32))
+}
+
+/// At a present of `w`×`h` frames to window `hwnd` (any graphics API, video/mod.rs
+/// `report_viewport`): a split-screen game drawing a borderless or fullscreen window at
+/// another resolution than its window has (stretched by DXGI or the driver) puts its
+/// menus where its frames have them, while the mouse comes in the window's pixels; once
+/// that has lasted `STRETCH_SETTLE` the window takes the frames' size, as for exclusive
+/// fullscreen (`note_backbuffer_size`), and goes back to the pane's when the frames do.
+pub(crate) fn note_presented(w: u32, h: u32, hwnd: usize) {
+    if hwnd == 0 || !keep_windowed() || exclusive_size().is_some() {
+        return;
+    }
+    let now = epoch_ms();
+    let last = LAST_LOOK_MS.load(Ordering::Relaxed);
+    if last != 0 && now.saturating_sub(last) < LOOK_EVERY_MS {
+        return;
+    }
+    LAST_LOOK_MS.store(now, Ordering::Relaxed);
+    if hwnd != crate::window::game_window() {
+        return;
+    }
+    let Some(pane) = crate::window::virtual_size() else { return };
+    let Some(client) = client_size(hwnd) else { return };
+    match stretch_decision((w, h), client, pane, stretched_size()) {
+        Stretch::Fits => *crate::sys::lock(&MISMATCH) = None,
+        Stretch::Release => {
+            *crate::sys::lock(&MISMATCH) = None;
+            set_stretched(None, client);
+        }
+        Stretch::Mismatch => {
+            let key = pack(w, h);
+            let settled = {
+                let mut m = crate::sys::lock(&MISMATCH);
+                match *m {
+                    Some((k, since)) if k == key => {
+                        let done = since.elapsed() >= STRETCH_SETTLE;
+                        if done {
+                            *m = None;
+                        }
+                        done
+                    }
+                    _ => {
+                        *m = Some((key, Instant::now()));
+                        false
+                    }
+                }
+            };
+            if settled {
+                set_stretched(Some((w, h)), client);
+            }
+        }
+    }
 }
 
 fn set_exclusive_size(size: Option<(u32, u32)>) {
@@ -602,9 +761,15 @@ pub(super) fn keep_flags(flags: u32, windowed: bool) -> u32 {
     if windowed { flags & !ALLOW_MODE_SWITCH } else { flags }
 }
 
-/// Drops any remembered fullscreen wish for `swap` (when its window is destroyed).
+/// Drops any remembered fullscreen wish for `swap` (when its window is destroyed), and
+/// the size a window was held at for stretched frames: a new window is put in the pane
+/// and looked at afresh.
 pub(super) fn forget_swap(swap: usize) {
     wanted(swap, false);
+    *crate::sys::lock(&MISMATCH) = None;
+    if STRETCHED_SIZE.load(Ordering::Relaxed) != 0 {
+        set_stretched(None, (0, 0));
+    }
 }
 
 /// Records whether a Direct3D 9 device asked for exclusive fullscreen (kept windowed in a pane).
@@ -808,6 +973,31 @@ mod tests {
             closest_in_pane(want, &mut c, 1720, 1440);
             assert_eq!(c, (1720, 1440), "asked {want:?}");
         }
+    }
+
+    #[test]
+    fn stretched_frames_size_the_window_only_when_they_differ() {
+        let pane = (1720, 1440);
+        // Grim Dawn borderless at 1024x768: a window the pane's size, frames stretched.
+        assert_eq!(stretch_decision((1024, 768), (1720, 1440), pane, None), Stretch::Mismatch);
+        // Once held at the frames' size, nothing more to do, even if the game later sizes
+        // its buffers to that window (ResizeBuffers(0, 0)).
+        assert_eq!(stretch_decision((1024, 768), (1024, 768), pane, Some((1024, 768))), Stretch::Fits);
+        // Another resolution picked while held: the window follows it.
+        assert_eq!(stretch_decision((1280, 960), (1024, 768), pane, Some((1024, 768))), Stretch::Mismatch);
+        // The pane's resolution again: back to the pane.
+        assert_eq!(stretch_decision((1720, 1440), (1024, 768), pane, Some((1024, 768))), Stretch::Release);
+        // Frames the pane's size, or the game's own smaller window drawn 1:1: fine as it is.
+        assert_eq!(stretch_decision((1720, 1440), (1720, 1440), pane, None), Stretch::Fits);
+        assert_eq!(stretch_decision((1280, 720), (1280, 720), pane, None), Stretch::Fits);
+        // A throwaway or splash swap chain, or a minimized window, says nothing.
+        assert_eq!(stretch_decision((64, 64), (1720, 1440), pane, None), Stretch::Fits);
+        assert_eq!(stretch_decision((1024, 768), (0, 0), pane, None), Stretch::Fits);
+        // Frames larger than the pane (a saved native resolution): the window takes them too.
+        assert_eq!(stretch_decision((3440, 1440), (1720, 1440), pane, None), Stretch::Mismatch);
+        // The size the window is held at wins over the pane's in placement.
+        let rect = peerparty_protocol::session::PaneRect { x: 0, y: 0, width: 1720, height: 1440 };
+        assert_eq!(crate::window::target_window_size(rect, Some((1024, 768))), (1024, 768));
     }
 
     #[test]

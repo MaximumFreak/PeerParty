@@ -153,6 +153,7 @@ pub(crate) fn report_viewport(width: u32, height: u32, hwnd: usize, api: &'stati
     if width == 0 || height == 0 {
         return;
     }
+    fullscreen::note_presented(width, height, hwnd);
     let key = (width, height, hwnd, api);
     {
         let mut last = crate::sys::lock(&LAST_VIEWPORT);

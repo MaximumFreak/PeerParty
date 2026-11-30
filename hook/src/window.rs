@@ -1058,8 +1058,9 @@ fn clamp_i32(v: u32) -> i32 {
 }
 
 /// Pure helper: the client size a contained window should keep inside `pane`. Normally
-/// the pane itself; if the game asked for exclusive fullscreen and created a smaller or
-/// different backbuffer `exclusive`, keeping the window at that backbuffer size keeps
+/// the pane itself; if the game draws frames of another size `exclusive` (an
+/// exclusive-fullscreen backbuffer, or a borderless window's stretched frames,
+/// video/fullscreen.rs `frame_window_size`), keeping the window at that size keeps
 /// `GetClientRect`, `WM_MOUSEMOVE` and `GetCursorPos` 1:1 with the game's render/UI
 /// coordinates instead of stretching them apart.
 pub(crate) fn target_window_size(pane: PaneRect, exclusive: Option<(u32, u32)>) -> (i32, i32) {
@@ -1090,7 +1091,7 @@ fn put_in_pane(pane: PaneRect, notify_resize: bool) {
         return;
     }
     let h = hwnd as HWND;
-    let (tw, th) = target_window_size(pane, crate::video::fullscreen::exclusive_size());
+    let (tw, th) = target_window_size(pane, crate::video::fullscreen::frame_window_size());
     unsafe {
         let mut cur: RECT = std::mem::zeroed();
         let (cur_w, cur_h) = if GetClientRect(h, &mut cur) != 0 {
@@ -1869,7 +1870,7 @@ pub fn kept_show(cmd: i32) -> i32 {
 unsafe extern "system" fn detour_set_window_pos(h: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32 {
     let Some(hook) = SET_WINDOW_POS.get() else { return 0 };
     let Some(mut p) = contained(h) else { return unsafe { hook.call(h, after, x, y, cx, cy, flags) } };
-    let (tw, th) = target_window_size(p, crate::video::fullscreen::exclusive_size());
+    let (tw, th) = target_window_size(p, crate::video::fullscreen::frame_window_size());
     (p.width, p.height) = (tw as u32, th as u32);
     let (nx, ny, ncx, ncy, nflags) = kept_window_pos(p, x, y, cx, cy, flags);
     // HWND_NOTOPMOST only takes it down: that one goes through.
@@ -1887,7 +1888,7 @@ unsafe extern "system" fn detour_move_window(h: isize, x: i32, y: i32, w: i32, h
     let Some(hook) = MOVE_WINDOW.get() else { return 0 };
     match contained(h) {
         Some(p) => {
-            let (tw, th) = target_window_size(p, crate::video::fullscreen::exclusive_size());
+            let (tw, th) = target_window_size(p, crate::video::fullscreen::frame_window_size());
             if (x, y, w, ht) != (p.x, p.y, tw, th) {
                 told_kept("MoveWindow");
             }

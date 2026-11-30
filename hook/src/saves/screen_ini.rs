@@ -19,6 +19,16 @@
 //!
 //! The real file is the one the copy's saves give it (vfs.rs): player 1's, or a later
 //! player's own.
+//!
+//! Crate's engine (Grim Dawn, Titan Quest Anniversary Edition) does the same with
+//! `…\Settings\options.txt` (`resolution = <w> <h>`, `screenMode`, `windowPosition`): it
+//! makes its swap chain at the saved resolution at start-up without asking DXGI which
+//! modes there are, so a copy that last ran in another layout, or whose resolution was
+//! once dropped to a low default, draws a frame of the wrong size, stretched into its
+//! pane. There only the resolution reads as the pane's; the window mode stays the
+//! player's (fullscreen is kept windowed in the pane by video/fullscreen.rs, a borderless
+//! window is the pane), and what the game writes goes back with the resolution and the
+//! window's place as they were in the real file (or as written, when it had none).
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -39,18 +49,69 @@ pub fn is_settings_ini(path: &str) -> bool {
     file.eq_ignore_ascii_case("GameUserSettings.ini") && config.eq_ignore_ascii_case("Config") && saved.eq_ignore_ascii_case("Saved")
 }
 
+/// Which kind of screen settings file a path is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// Unreal's `…\Saved\Config\<Platform>\GameUserSettings.ini`.
+    Unreal,
+    /// Crate's engine's `…\Settings\options.txt` (Grim Dawn, Titan Quest AE).
+    Options,
+}
+
+impl Kind {
+    fn what(self) -> &'static str {
+        match self {
+            Kind::Unreal => "Unreal settings",
+            Kind::Options => "screen settings",
+        }
+    }
+}
+
+/// Whether `path` is `…\<game>\Settings\options.txt`, where Crate's engine keeps its
+/// resolution (`resolution = <w> <h>`). Only its resolution line is ever changed, and
+/// only when it is two numbers, so another game's file of that name reads as it is.
+pub fn is_options_txt(path: &str) -> bool {
+    let mut parts = path.rsplit(['\\', '/']).filter(|p| !p.is_empty());
+    let (Some(file), Some(settings), Some(_game)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    file.eq_ignore_ascii_case("options.txt") && settings.eq_ignore_ascii_case("Settings")
+}
+
+/// The kind of screen settings file `path` is, if it is one.
+pub(crate) fn settings_kind(path: &str) -> Option<Kind> {
+    if is_settings_ini(path) {
+        Some(Kind::Unreal)
+    } else if is_options_txt(path) {
+        Some(Kind::Options)
+    } else {
+        None
+    }
+}
+
 /// A screen value of the settings file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Key {
     Mode,
     Width,
     Height,
+    /// Width and height in one value (`resolution = <w> <h>`).
+    Size,
     /// The window's place: only put back, a pane's isn't the single window's.
     Position,
 }
 
-fn screen_key(k: &str) -> Option<Key> {
+fn screen_key(kind: Kind, k: &str) -> Option<Key> {
     let is = |names: &[&str]| names.iter().any(|n| n.eq_ignore_ascii_case(k));
+    if kind == Kind::Options {
+        return if is(&["resolution"]) {
+            Some(Key::Size)
+        } else if is(&["windowPosition"]) {
+            Some(Key::Position)
+        } else {
+            None
+        };
+    }
     if is(&["FullscreenMode", "LastConfirmedFullscreenMode", "PreferredFullscreenMode"]) {
         Some(Key::Mode)
     } else if is(&["ResolutionSizeX", "LastUserConfirmedResolutionSizeX", "DesiredScreenWidth"]) {
@@ -73,7 +134,8 @@ enum Edit {
     Drop,
 }
 
-/// `text` with each `key=value` line edited by `edit(key, value)`; line endings kept.
+/// `text` with each `key=value` line edited by `edit(key, value)`; line endings kept, and
+/// the spacing around `=` (`resolution                = 1024 768`).
 fn rewrite(text: &str, mut edit: impl FnMut(&str, &str) -> Edit) -> String {
     let mut out = String::with_capacity(text.len() + 32);
     for line in text.split_inclusive('\n') {
@@ -87,6 +149,7 @@ fn rewrite(text: &str, mut edit: impl FnMut(&str, &str) -> Edit) -> String {
             Edit::Set(new) => {
                 out.push_str(k);
                 out.push('=');
+                out.push_str(&v[..v.len() - v.trim_start().len()]);
                 out.push_str(&new);
                 out.push_str(&line[body.len()..]);
             }
@@ -96,15 +159,24 @@ fn rewrite(text: &str, mut edit: impl FnMut(&str, &str) -> Edit) -> String {
     out
 }
 
+/// `<w> <h>`, when `v` is two numbers.
+fn parse_size(v: &str) -> Option<(u32, u32)> {
+    let mut it = v.split_whitespace();
+    let (w, h) = (it.next()?.parse().ok()?, it.next()?.parse().ok()?);
+    it.next().is_none().then_some((w, h))
+}
+
 /// The settings file as a copy in a `w`×`h` pane reads it, and the values that changed
 /// (`key old->new`).
-pub(crate) fn pane_view(text: &str, w: u32, h: u32) -> (String, Vec<String>) {
+pub(crate) fn pane_view(kind: Kind, text: &str, w: u32, h: u32) -> (String, Vec<String>) {
     let mut changed = Vec::new();
     let out = rewrite(text, |k, v| {
-        let new = match screen_key(k) {
+        let new = match screen_key(kind, k) {
             Some(Key::Mode) => FULLSCREEN_WINDOW.to_owned(),
             Some(Key::Width) => w.to_string(),
             Some(Key::Height) => h.to_string(),
+            Some(Key::Size) if parse_size(v).is_some() => format!("{w} {h}"),
+            Some(Key::Size) => return Edit::Keep,
             Some(Key::Position) | None => return Edit::Keep,
         };
         if new == v {
@@ -117,18 +189,24 @@ pub(crate) fn pane_view(text: &str, w: u32, h: u32) -> (String, Vec<String>) {
 }
 
 /// What the game wrote, with its screen values back as `before` (the real file) has
-/// them, and left out where it has none.
-pub(crate) fn restore(written: &str, before: &str) -> String {
+/// them. Where it has none: left out of an Unreal file (the engine's default stays), and
+/// kept as written in an options.txt (Crate's engine reads a missing resolution as its
+/// lowest default, and the next read in a pane is the pane's again anyway).
+pub(crate) fn restore(kind: Kind, written: &str, before: &str) -> String {
     let mut saved: HashMap<String, String> = HashMap::new();
     rewrite(before, |k, v| {
-        if screen_key(k).is_some() {
+        if screen_key(kind, k).is_some() {
             saved.entry(k.to_ascii_lowercase()).or_insert_with(|| v.to_owned());
         }
         Edit::Keep
     });
-    rewrite(written, |k, _| match screen_key(k) {
+    rewrite(written, |k, _| match screen_key(kind, k) {
         None => Edit::Keep,
-        Some(_) => saved.get(&k.to_ascii_lowercase()).map_or(Edit::Drop, |v| Edit::Set(v.clone())),
+        Some(_) => match saved.get(&k.to_ascii_lowercase()) {
+            Some(v) => Edit::Set(v.clone()),
+            None if kind == Kind::Options => Edit::Keep,
+            None => Edit::Drop,
+        },
     })
 }
 
@@ -167,6 +245,10 @@ fn encode(enc: Enc, s: &str) -> Vec<u8> {
 struct Entry {
     /// The real file (the copy's own, vfs.rs).
     real: PathBuf,
+    /// Which kind of file it is.
+    kind: Kind,
+    /// Its file name, for our files' names.
+    name: String,
     /// Its number, for our files' names.
     n: usize,
     /// Reads made: each gets a file of its own, as the game may still hold the last.
@@ -202,8 +284,8 @@ fn clear_old(dir: &Path) {
     }
 }
 
-fn written_path(dir: &Path, n: usize) -> PathBuf {
-    dir.join(format!("{n}-written-GameUserSettings.ini"))
+fn written_path(dir: &Path, e: &Entry) -> PathBuf {
+    dir.join(format!("{}-written-{}", e.n, e.name))
 }
 
 /// Where the game's open of `path` (the copy's own file, vfs.rs) goes while this copy is
@@ -211,36 +293,48 @@ fn written_path(dir: &Path, n: usize) -> PathBuf {
 /// `BUSY`) are on while it runs.
 pub fn route(path: &str, intent: Intent) -> Option<String> {
     let (w, h) = crate::window::virtual_size()?;
-    if !is_settings_ini(path) || !matches!(intent, Intent::Read | Intent::Write | Intent::Create) {
+    if !matches!(intent, Intent::Read | Intent::Write | Intent::Create) {
         return None;
     }
+    let kind = settings_kind(path)?;
     let full = super::vfs::full_path(path)?;
     let dir = dir()?;
     if !USED.swap(true, Ordering::Relaxed) {
         clear_old(&dir);
     }
     if let Err(e) = std::fs::create_dir_all(&dir) {
-        log!("window: {} couldn't be made ({e}): the game reads its Unreal settings as they are", dir.display());
+        log!("window: {} couldn't be made ({e}): the game reads its {} as they are", dir.display(), kind.what());
         return None;
     }
     let mut files = crate::sys::lock(&FILES);
     let n = files.len();
-    let e = files.entry(full.to_lowercase()).or_insert_with(|| Entry { real: PathBuf::from(&full), n, reads: 0, dirty: None });
+    let name = Path::new(&full).file_name().map_or_else(|| "settings".to_owned(), |f| f.to_string_lossy().into_owned());
+    let e = files.entry(full.to_lowercase()).or_insert_with(|| Entry { real: PathBuf::from(&full), kind, name, n, reads: 0, dirty: None });
     if intent == Intent::Read {
         merge(e, &dir, true);
         return view(e, &dir, w, h);
     }
-    let ours = written_path(&dir, e.n);
+    let ours = written_path(&dir, e);
     if intent == Intent::Write && !ours.exists() {
-        // Opened to change what's there: it starts as the real file.
-        let _ = std::fs::copy(&e.real, &ours);
+        // Opened to change what's there: it starts as the real file. An options.txt opened
+        // for reading and writing at once (OPEN_ALWAYS) is read from too: it starts as the
+        // pane's view of it, and its screen values go back on the merge as for any write.
+        let viewed = (e.kind == Kind::Options)
+            .then(|| std::fs::read(&e.real).ok().and_then(|b| decode(&b)))
+            .flatten()
+            .is_some_and(|(enc, text)| std::fs::write(&ours, encode(enc, &pane_view(e.kind, &text, w, h).0)).is_ok());
+        if !viewed {
+            let _ = std::fs::copy(&e.real, &ours);
+        }
     }
     let first = e.dirty.is_none();
     e.dirty = Some(Instant::now());
+    let what = e.kind.what();
+    let kept = if e.kind == Kind::Options { "its resolution and window place" } else { "its window mode and resolution" };
     drop(files);
     if first {
         crate::log::throttled("window: unreal settings write", 3, |n| {
-            log!("window: the game saves its Unreal settings ({full}) to {}: they go to its own file once it's written, its window mode and resolution as they were there (call {n})", ours.display())
+            log!("window: the game saves its {what} ({full}) to {}: they go to its own file once it's written, {kept} as they were there (call {n})", ours.display())
         });
     }
     start_merger();
@@ -253,31 +347,37 @@ fn view(e: &mut Entry, dir: &Path, w: u32, h: u32) -> Option<String> {
         Ok(b) => b,
         Err(err) => {
             crate::log::throttled("window: unreal settings missing", 1, |_| {
-                log!("window: the game's Unreal settings ({}) aren't there yet ({err}): it starts from its defaults", e.real.display())
+                log!("window: the game's {} ({}) aren't there yet ({err}): it starts from its defaults", e.kind.what(), e.real.display())
             });
             return None;
         }
     };
     let Some((enc, text)) = decode(&bytes) else {
-        log!("window: the game's Unreal settings ({}) aren't text PeerParty reads: the game reads them as they are", e.real.display());
+        log!("window: the game's {} ({}) aren't text PeerParty reads: the game reads them as they are", e.kind.what(), e.real.display());
         return None;
     };
-    let (out, changed) = pane_view(&text, w, h);
+    let (out, changed) = pane_view(e.kind, &text, w, h);
     e.reads += 1;
-    let path = dir.join(format!("{}-read{}-GameUserSettings.ini", e.n, e.reads));
+    let path = dir.join(format!("{}-read{}-{}", e.n, e.reads, e.name));
     if let Err(err) = std::fs::write(&path, encode(enc, &out)) {
-        log!("window: {} couldn't be written ({err}): the game reads its Unreal settings as they are", path.display());
+        log!("window: {} couldn't be written ({err}): the game reads its {} as they are", path.display(), e.kind.what());
         return None;
     }
     if e.reads > 1 {
-        let _ = std::fs::remove_file(dir.join(format!("{}-read{}-GameUserSettings.ini", e.n, e.reads - 1)));
+        let _ = std::fs::remove_file(dir.join(format!("{}-read{}-{}", e.n, e.reads - 1, e.name)));
     }
     crate::log::throttled("window: unreal settings read", 3, |n| {
         let what = if changed.is_empty() { "already the pane's".to_owned() } else { changed.join(", ") };
-        log!(
-            "window: the game reads its Unreal settings ({}) with a fullscreen window at its pane's {w}x{h} ({what}): in exclusive fullscreen Unreal keeps its size when the pane is resized, in a fullscreen window it follows (call {n})",
-            e.real.display()
-        )
+        match e.kind {
+            Kind::Unreal => log!(
+                "window: the game reads its Unreal settings ({}) with a fullscreen window at its pane's {w}x{h} ({what}): in exclusive fullscreen Unreal keeps its size when the pane is resized, in a fullscreen window it follows (call {n})",
+                e.real.display()
+            ),
+            Kind::Options => log!(
+                "window: the game reads its screen settings ({}) with its pane's {w}x{h} as the resolution ({what}); its window mode stays its own (call {n})",
+                e.real.display()
+            ),
+        }
     });
     Some(path.to_string_lossy().into_owned())
 }
@@ -290,7 +390,7 @@ fn merge(e: &mut Entry, dir: &Path, force: bool) -> bool {
     if !force && since.elapsed() < GRACE {
         return false;
     }
-    let ours = written_path(dir, e.n);
+    let ours = written_path(dir, e);
     // Opened with no sharing: that fails while the game still has it open.
     let opened = {
         use std::os::windows::fs::OpenOptionsExt;
@@ -316,13 +416,14 @@ fn merge(e: &mut Entry, dir: &Path, force: bool) -> bool {
         }
         let Some((enc, written)) = decode(&bytes) else { return "not text PeerParty reads: its own file left as it was".to_owned() };
         let before = std::fs::read(&e.real).ok().and_then(|b| decode(&b)).map(|(_, t)| t).unwrap_or_default();
-        match super::write_whole(&e.real, &encode(enc, &restore(&written, &before))) {
+        match super::write_whole(&e.real, &encode(enc, &restore(e.kind, &written, &before))) {
+            Ok(()) if e.kind == Kind::Options => "in its own file, with its resolution and window place as they were".to_owned(),
             Ok(()) => "in its own file, with its window mode and resolution as they were".to_owned(),
             Err(err) => format!("its own file couldn't be written ({err})"),
         }
     })();
     let _ = std::fs::remove_file(&ours);
-    log!("window: the game's saved Unreal settings ({}): {done}", e.real.display());
+    log!("window: the game's saved {} ({}): {done}", e.kind.what(), e.real.display());
     true
 }
 
@@ -365,7 +466,7 @@ pub fn on_exit() {
     }
     let was = super::BUSY.with(|b| b.replace(true));
     if merge_all(true) {
-        log!("window: the game exits with its last Unreal settings still open: they're left in {}", dir().map(|d| d.display().to_string()).unwrap_or_default());
+        log!("window: the game exits with its last screen settings still open: they're left in {}", dir().map(|d| d.display().to_string()).unwrap_or_default());
     } else if let Some(d) = dir() {
         let _ = std::fs::remove_dir_all(d);
     }
@@ -391,7 +492,7 @@ mod tests {
 
     #[test]
     fn pane_reads_a_fullscreen_window_of_its_size() {
-        let (view, changed) = pane_view(SAVED, 1147, 1440);
+        let (view, changed) = pane_view(Kind::Unreal, SAVED, 1147, 1440);
         assert!(view.contains("ResolutionSizeX=1147\r\n") && view.contains("LastUserConfirmedResolutionSizeX=1147\r\n"), "{view}");
         assert!(view.contains("ResolutionSizeY=1440\r\n"));
         assert!(view.contains("\r\nFullscreenMode=1\r\n") && view.contains("LastConfirmedFullscreenMode=1") && view.contains("PreferredFullscreenMode=1"));
@@ -402,21 +503,70 @@ mod tests {
         assert_eq!(changed.len(), 5, "{changed:?}");
         assert!(changed.contains(&"FullscreenMode 0->1".to_owned()));
         // Already the pane's: nothing to say.
-        let (again, none) = pane_view(&view, 1147, 1440);
+        let (again, none) = pane_view(Kind::Unreal, &view, 1147, 1440);
         assert_eq!(again, view);
         assert!(none.is_empty());
     }
 
     #[test]
     fn saved_settings_keep_the_single_window_screen() {
-        let (view, _) = pane_view(SAVED, 1147, 1440);
+        let (view, _) = pane_view(Kind::Unreal, SAVED, 1147, 1440);
         // The game saves what it has, a graphics setting changed and the pane's place.
         let written = view.replace("sg.ShadowQuality=3", "sg.ShadowQuality=1").replace("WindowPosX=-1", "WindowPosX=1720");
-        let merged = restore(&written, SAVED);
+        let merged = restore(Kind::Unreal, &written, SAVED);
         assert_eq!(merged, SAVED.replace("sg.ShadowQuality=3", "sg.ShadowQuality=1"));
         // A value the real file never had isn't added: the engine's default stays.
-        let fresh = restore("[S]\nFullscreenMode=1\nResolutionSizeX=1147\nbUseVSync=False\n", "");
+        let fresh = restore(Kind::Unreal, "[S]\nFullscreenMode=1\nResolutionSizeX=1147\nbUseVSync=False\n", "");
         assert_eq!(fresh, "[S]\nbUseVSync=False\n");
+    }
+
+    const OPTIONS: &str = "displayDamage             = true\r\nresolution                = 1024 768\r\nrefreshRate               = 100 1\r\nwindowPosition            = 0 0\r\nscreenMode                = 2\r\nsyncToRefresh             = true\r\n";
+
+    #[test]
+    fn finds_options_txt_settings_files_only() {
+        assert!(is_options_txt(r"C:\Users\p\OneDrive\Documents\My Games\Grim Dawn\Settings\options.txt"));
+        assert!(is_options_txt(r"\\?\C:\x\Grim Dawn\settings\Options.TXT"));
+        assert!(is_options_txt("C:/x/Titan Quest - Immortal Throne/Settings/options.txt"));
+        assert!(!is_options_txt(r"C:\x\Grim Dawn\options.txt"));
+        assert!(!is_options_txt(r"C:\x\Grim Dawn\Settings\keybindings.txt"));
+        assert!(!is_options_txt(r"Settings\options.txt"));
+        assert_eq!(settings_kind(r"C:\x\Grim Dawn\Settings\options.txt"), Some(Kind::Options));
+        assert_eq!(settings_kind(r"C:\x\Saved\Config\Windows\GameUserSettings.ini"), Some(Kind::Unreal));
+        assert_eq!(settings_kind(r"C:\x\Saved\Config\Windows\Engine.ini"), None);
+        // Our own copies of a file aren't taken for the game's.
+        assert_eq!(settings_kind(r"C:\Users\p\AppData\Local\peerparty\screen\123\0-read1-options.txt"), None);
+    }
+
+    #[test]
+    fn options_txt_reads_the_pane_resolution_and_keeps_the_mode() {
+        let (view, changed) = pane_view(Kind::Options, OPTIONS, 1720, 1440);
+        assert!(view.contains("resolution                = 1720 1440\r\n"), "{view}");
+        // The window mode (borderless here), refresh rate and window place stay.
+        assert!(view.contains("screenMode                = 2\r\n") && view.contains("refreshRate               = 100 1\r\n"));
+        assert!(view.contains("windowPosition            = 0 0\r\n"));
+        assert_eq!(changed, vec!["resolution 1024 768->1720 1440".to_owned()]);
+        let (again, none) = pane_view(Kind::Options, &view, 1720, 1440);
+        assert_eq!(again, view);
+        assert!(none.is_empty());
+        // A resolution that isn't two numbers isn't touched.
+        let odd = "resolution = auto\n";
+        assert_eq!(pane_view(Kind::Options, odd, 1720, 1440).0, odd);
+        // Unreal's keys mean nothing in an options.txt, and the other way round.
+        let unreal_like = "ResolutionSizeX=2560\nFullscreenMode=0\n";
+        assert_eq!(pane_view(Kind::Options, unreal_like, 1720, 1440).0, unreal_like);
+        assert_eq!(pane_view(Kind::Unreal, OPTIONS, 1720, 1440).0, OPTIONS);
+    }
+
+    #[test]
+    fn options_txt_saves_keep_the_single_window_resolution() {
+        let (view, _) = pane_view(Kind::Options, OPTIONS, 1720, 1440);
+        // The game saves a new window mode, the pane's place and a gameplay setting.
+        let written = view.replace("screenMode                = 2", "screenMode                = 0").replace("windowPosition            = 0 0", "windowPosition            = 1720 0").replace("displayDamage             = true", "displayDamage             = false");
+        let merged = restore(Kind::Options, &written, OPTIONS);
+        assert_eq!(merged, OPTIONS.replace("screenMode                = 2", "screenMode                = 0").replace("displayDamage             = true", "displayDamage             = false"));
+        // No real file yet (a later player's first run): what it wrote is kept.
+        let fresh = restore(Kind::Options, "resolution = 1720 1440\nscreenMode = 0\n", "");
+        assert_eq!(fresh, "resolution = 1720 1440\nscreenMode = 0\n");
     }
 
     #[test]

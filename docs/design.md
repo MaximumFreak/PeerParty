@@ -658,7 +658,14 @@ session; a Linux one (frames read back as pixels) isn't at the same level yet.
   values (`hook/src/screen_prefs.rs`), and Unreal's `GameUserSettings.ini`, read as a
   fullscreen window at the pane's size, since in exclusive fullscreen Unreal doesn't
   follow its window when the pane is resized (`hook/src/saves/screen_ini.rs`; what the
-  game saves goes back to its file with the single-window values kept). A graphics
+  game saves goes back to its file with the single-window values kept), and Crate's
+  engine's `Settings\options.txt` (Grim Dawn, Titan Quest AE), whose `resolution` reads as
+  the pane's with the window mode left as the player set it. Whatever size a game draws
+  at, its window is kept that size (and the frames scaled into the pane), so the mouse,
+  `GetClientRect` and `ClipCursor` are in the frames' pixels: at once for exclusive
+  fullscreen, and for a borderless or fullscreen window drawn at another resolution than
+  its window (any graphics API) once that has lasted 2.5 s, so a game that follows its
+  window's size isn't held to its old one (`hook/src/video/fullscreen.rs`). A graphics
   driver in the game (a module from Windows' driver store) is told the real screen: told
   the pane's, an OpenGL driver finds the borderless window covering "the monitor" and
   takes the display for it as fullscreen. Minimizing the session's window leaves every

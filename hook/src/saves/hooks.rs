@@ -4,8 +4,9 @@
 //! (`touch`), and in a later player's copy sends it to the player's own folder
 //! (vfs.rs `route`). Handle-based renames (`SetFileInformationByHandle`) get their
 //! target sent the same way, so a save written to a temporary file and renamed onto the
-//! real name stays the player's. In a split-screen copy, CreateFile also sends an Unreal
-//! game's settings file to PeerParty's copy of it (screen_ini.rs).
+//! real name stays the player's. In a split-screen copy, CreateFile also sends a game's
+//! screen settings file (Unreal's, Crate's engine's options.txt) to PeerParty's copy of
+//! it (screen_ini.rs).
 //!
 //! They're only armed when needed (saves/mod.rs).
 
@@ -71,7 +72,7 @@ fn own_a(name: *const u8, intent: Intent) -> Own<u8> {
     Own::To(out)
 }
 
-/// Unreal's settings file in a split-screen copy (screen_ini.rs), after `own_w` gave
+/// A screen settings file in a split-screen copy (screen_ini.rs), after `own_w` gave
 /// the copy's own path.
 fn ini_w(name: *const u16, intent: Intent) -> Own<u16> {
     if name.is_null() || BUSY.with(|b| b.get()) || crate::window::virtual_size().is_none() {
@@ -81,6 +82,29 @@ fn ini_w(name: *const u16, intent: Intent) -> Own<u16> {
     let r = std::panic::catch_unwind(|| read::wstr(name as usize).and_then(|p| super::screen_ini::route(&p, intent))).unwrap_or(None);
     BUSY.with(|b| b.set(false));
     r.map_or(Own::Same, |p| Own::To(p.encode_utf16().chain(Some(0)).collect()))
+}
+
+/// `ini_w` for an ANSI path (a game built without Unicode, or an old C runtime's
+/// `fopen`): the new path in the system code page, or the game's own if it has a
+/// character that code page can't hold.
+fn ini_a(name: *const u8, intent: Intent) -> Own<u8> {
+    use windows_sys::Win32::Globalization::{CP_ACP, WideCharToMultiByte};
+    if name.is_null() || BUSY.with(|b| b.get()) || crate::window::virtual_size().is_none() {
+        return Own::Same;
+    }
+    BUSY.with(|b| b.set(true));
+    let r = std::panic::catch_unwind(|| ansi(name).and_then(|p| super::screen_ini::route(&p, intent))).unwrap_or(None);
+    BUSY.with(|b| b.set(false));
+    let Some(p) = r else { return Own::Same };
+    let w: Vec<u16> = p.encode_utf16().collect();
+    let n = unsafe { WideCharToMultiByte(CP_ACP, 0, w.as_ptr(), w.len() as i32, std::ptr::null_mut(), 0, std::ptr::null(), std::ptr::null_mut()) };
+    if n <= 0 {
+        return Own::Same;
+    }
+    let mut out = vec![0u8; n as usize + 1];
+    let mut lossy = 0i32;
+    unsafe { WideCharToMultiByte(CP_ACP, 0, w.as_ptr(), w.len() as i32, out.as_mut_ptr(), n, std::ptr::null(), &mut lossy) };
+    if lossy != 0 { Own::Same } else { Own::To(out) }
 }
 
 /// A move's source the call moved away (vfs.rs `gone`).
@@ -384,6 +408,7 @@ unsafe extern "system" fn detour_create_file_a(name: *const u8, access: u32, sha
     let asked = name;
     let intent = open_intent(access, disposition, flags);
     own!(own_a, name, intent, keep, not_there());
+    own!(ini_a, name, intent, keep_ini, not_there());
     let h = unsafe { CREATE_FILE_A.get().unwrap().call(name, access, share, sa, disposition, flags, template) };
     if h != -1 && intent != Intent::Read {
         harvest_a(asked, false);
