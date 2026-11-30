@@ -50,12 +50,17 @@ pub fn set(own: u64, steam: u64) {
         return;
     }
     STEAM.store(steam, Ordering::SeqCst);
-    OWN.store(own, Ordering::SeqCst);
-    log!("steamown: steam_api's SteamID {steam} is {own} to the game, both ways (calls in, callbacks out)");
+    if OWN.swap(own, Ordering::SeqCst) != own {
+        log!("steamown: steam_api's SteamID {steam} is {own} to the game, both ways (calls in, callbacks out)");
+    }
 }
 
 fn pair() -> Option<(u64, u64)> {
-    let own = OWN.load(Ordering::Relaxed);
+    let mut own = OWN.load(Ordering::Relaxed);
+    if own == 0 {
+        crate::steam::lan::sync_own_id();
+        own = OWN.load(Ordering::Relaxed);
+    }
     (own != 0).then(|| (own, STEAM.load(Ordering::Relaxed)))
 }
 
@@ -135,7 +140,12 @@ static OURS: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(Mutex::default);
 /// with the Steam client loaded. A game whose SteamID turns out to be kept anyway only
 /// pays a check per callback.
 fn wrap_wanted() -> bool {
-    crate::net::enabled() && !crate::net::skip("steamown") && crate::steam::lan::own_id_on()
+    crate::net::enabled()
+        && !crate::net::skip("steamown")
+        && (crate::steam::lan::own_id_on()
+            || crate::window::session_slot().is_some_and(|s| s != 0)
+            || crate::net::lan().is_some_and(|l| l.slot() != 0 && !l.server())
+            || std::env::var_os(peerparty_protocol::env::MULTI_INSTANCE).is_some())
 }
 
 /// A `CCallbackBase` the game registers (a callback, or a call result): from now on

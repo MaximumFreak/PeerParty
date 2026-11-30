@@ -69,6 +69,8 @@ static BOOK: LazyLock<Mutex<crate::steam::ids::Book>> = LazyLock::new(Mutex::def
 static STRINGS: LazyLock<Mutex<HashMap<String, CString>>> = LazyLock::new(Mutex::default);
 /// Our SteamID once settled (0 until then).
 static ME: AtomicU64 = AtomicU64::new(0);
+/// Whether `steamown` has been checked against `steam_api`'s SteamID after `ME` settled.
+static OWN_CHECKED: AtomicBool = AtomicBool::new(false);
 
 /// Presence keys PeerParty keeps for itself; the game never sees them.
 const KEY_PREFIX: &str = "peerparty:";
@@ -462,6 +464,44 @@ pub fn peer_of(id: u64) -> Option<PeerId> {
     lan_peer(id).or_else(|| crate::steam::gs::host_of(id))
 }
 
+/// Decides what SteamID this copy presents to the game, whether `steam_api`'s SteamID
+/// must be mapped to it (`steamown`), and whether the first copy adopts saves under it.
+fn resolve_steam_id(first: bool, server: bool, own_id: bool, lan_id: u64, real: Option<u64>) -> (u64, Option<u64>, bool) {
+    if server {
+        return (lan_id, None, false);
+    }
+    if first {
+        let own = real.is_some_and(|r| own_id && r != lan_id);
+        let id = if own { lan_id } else { real.unwrap_or(lan_id) };
+        (id, real.filter(|&r| r != id), own)
+    } else {
+        // A second+ copy always gets a LAN SteamID while steam_api underneath still knows
+        // the player by its own SteamID: map between them both ways so callbacks (such as
+        // UserStatsReceived_t) match GetSteamID().
+        (lan_id, real.filter(|&r| r != lan_id), false)
+    }
+}
+
+/// If our SteamID settled before `ISteamUser` was seen (possible on a second+ copy),
+/// finish wiring `steamown` once `steam_api`'s real SteamID can be read.
+pub(crate) fn sync_own_id() {
+    if OWN_CHECKED.load(Ordering::Acquire) {
+        return;
+    }
+    let known = ME.load(Ordering::Relaxed);
+    if known == 0 || crate::steam::obj::seen("SteamUser").is_none() {
+        return;
+    }
+    if let Some(game) = real_steam_id() {
+        OWN_CHECKED.store(true, Ordering::Release);
+        if game != known {
+            crate::steam::own::set(known, game);
+        }
+    } else if crate::steam::client_started() {
+        OWN_CHECKED.store(true, Ordering::Release);
+    }
+}
+
 /// Our SteamID. The first copy on this PC: one of its own for this PC (derived from
 /// PeerParty's identity), so every PC's game sees a different SteamID and account ID
 /// even when steam_api gives every player the same one; or, with the game's SteamID
@@ -470,26 +510,33 @@ pub fn peer_of(id: u64) -> Option<PeerId> {
 pub fn my_steam_id() -> u64 {
     let known = ME.load(Ordering::Relaxed);
     if known != 0 {
+        sync_own_id();
         return known;
     }
     let Some(lan) = net::lan() else { return 0 };
     let first = lan.slot() == 0 && !lan.server();
-    let real = if first { real_steam_id() } else { None };
-    let own = real.is_some_and(|r| own_id_on() && r != lan_steam_id(lan.me()));
-    let id = if own { lan_steam_id(lan.me()) } else { real.unwrap_or_else(|| lan_steam_id(lan.me())) };
-    if let (true, Some(game)) = (own, real) {
+    let real = if !lan.server() { real_steam_id() } else { None };
+    let own_id = if first && real.is_some() { own_id_on() } else { false };
+    let (id, map_from, own) = resolve_steam_id(first, lan.server(), own_id, lan_steam_id(lan.me()), real);
+    if let Some(game) = map_from {
         // steam_api still knows the player by its own SteamID: what goes to it and comes
-        // back from it is mapped (steamown.rs). Saves keyed by SteamID start from a copy
-        // of an earlier one of its own for this PC, else steam_api's (saves.rs).
+        // back from it is mapped (steamown.rs).
         crate::steam::own::set(id, game);
-        crate::saves::adopt_steam(id, game, &crate::saves::earlier_own_steam_ids());
+        if own {
+            // Saves keyed by SteamID start from a copy of an earlier one of its own for
+            // this PC, else steam_api's (saves.rs).
+            crate::saves::adopt_steam(id, game, &crate::saves::earlier_own_steam_ids());
+        }
     }
     // The first copy waits for the game to fetch its ISteamUser before settling. Once
     // SteamUser is seen and SteamAPI_Init has run, settle anyway if steam_api gave no
     // plausible SteamID when we're assigning this PC's own ID, so presence still publishes.
-    let no_real_needed = own_id_on() && crate::steam::obj::seen("SteamUser").is_some() && crate::steam::client_started();
+    let no_real_needed = first && own_id_on() && crate::steam::obj::seen("SteamUser").is_some() && crate::steam::client_started();
     if real.is_some() || !first || no_real_needed {
         ME.store(id, Ordering::Relaxed);
+        if real.is_some() || lan.server() {
+            OWN_CHECKED.store(true, Ordering::Release);
+        }
         {
             let mut b = crate::sys::lock(&BOOK);
             b.mine = id;
@@ -503,7 +550,7 @@ pub fn my_steam_id() -> u64 {
             if own_id_on() {
                 mains.extend(crate::saves::first_slot().map(lan_steam_id));
             }
-            mains.extend(real_steam_id());
+            mains.extend(real);
             for main in mains {
                 crate::saves::learn(&id.to_string(), &main.to_string());
                 crate::saves::learn(&(id as u32).to_string(), &(main as u32).to_string());
@@ -513,12 +560,14 @@ pub fn my_steam_id() -> u64 {
             "steam-lan our SteamID is {id} ({})",
             if own {
                 format!("this PC's own, account {}; steam_api's is {}", id as u32, real.unwrap_or(0))
-            } else if real.is_some() {
+            } else if first && real.is_some() {
                 "the game's own from steam_api".to_string()
             } else if lan.server() {
                 "a LAN one: this is a dedicated server".to_string()
             } else if first && no_real_needed {
                 format!("this PC's own, account {}; steam_api gave no SteamID", id as u32)
+            } else if let Some(game) = real {
+                format!("a LAN one: another copy has this PC's; steam_api's is {game}")
             } else {
                 "a LAN one: another copy has this PC's".to_string()
             }
@@ -1829,6 +1878,24 @@ mod tests {
         assert_eq!(appid_in("\u{feff} 1245620 \r\n"), Some(1245620));
         assert_eq!(appid_in("0"), None);
         assert_eq!(appid_in("abc"), None);
+    }
+
+    #[test]
+    fn second_copy_maps_steam_api_id_without_adopting_first_copy_saves() {
+        let lan_id = lan_steam_id(PeerId([9; 16]));
+        let real_id = 0x0110_0001_0000_56BA;
+        // First copy with own_id on: gets LAN ID, maps steam_api's ID, adopts saves.
+        assert_eq!(resolve_steam_id(true, false, true, lan_id, Some(real_id)), (lan_id, Some(real_id), true));
+        // First copy keeping steam_api's ID: no mapping, no adoption.
+        assert_eq!(resolve_steam_id(true, false, false, lan_id, Some(real_id)), (real_id, None, false));
+        // Second+ copy always gets its LAN ID and maps steam_api's ID (even when own_id is off),
+        // without adopting the first copy's saves.
+        assert_eq!(resolve_steam_id(false, false, true, lan_id, Some(real_id)), (lan_id, Some(real_id), false));
+        assert_eq!(resolve_steam_id(false, false, false, lan_id, Some(real_id)), (lan_id, Some(real_id), false));
+        // Second+ copy when ISteamUser hasn't been seen yet: still gets LAN ID, no mapping yet.
+        assert_eq!(resolve_steam_id(false, false, true, lan_id, None), (lan_id, None, false));
+        // Dedicated server never maps a player SteamID.
+        assert_eq!(resolve_steam_id(false, true, true, lan_id, Some(real_id)), (lan_id, None, false));
     }
 
     #[test]
