@@ -444,6 +444,7 @@ pub struct Server {
     reserved: HashMap<i32, usize>,
     /// Fusion 2's layout and the state that goes with it; None for Fusion 1.
     v2: Option<v2::State>,
+    unknown_packets: u32,
     pub log: Vec<String>,
 }
 
@@ -468,6 +469,7 @@ impl Server {
             master: 0,
             reserved: HashMap::new(),
             v2: None,
+            unknown_packets: 0,
             log: Vec::new(),
         }
     }
@@ -503,6 +505,7 @@ impl Server {
             return out;
         }
         if !self.conns.contains_key(&actor) {
+            self.log_unknown(actor, "before Connect", data);
             return out;
         }
         self.conns.get_mut(&actor).unwrap().last_recv_ms = now;
@@ -513,9 +516,24 @@ impl Server {
                     self.acks(actor, h, now);
                 }
             }
-            _ => {}
+            _ => self.log_unknown(actor, "unknown packet type", data),
         }
         out
+    }
+
+    fn log_unknown(&mut self, actor: i32, why: &str, data: &[u8]) {
+        self.unknown_packets = self.unknown_packets.saturating_add(1);
+        let n = self.unknown_packets;
+        if n <= 8 || n.is_power_of_two() {
+            let kind = data.first().copied().unwrap_or(0);
+            let hex: Vec<String> = data.iter().take(64).map(|x| format!("{x:02x}")).collect();
+            self.log.push(format!(
+                "gap: photon Fusion Shared packet from actor {actor} ({why}: type {kind:#04x}/{kind}, {} bytes; #{n}): {}{}",
+                data.len(),
+                hex.join(" "),
+                if data.len() > 64 { " ..." } else { "" }
+            ));
+        }
     }
 
     fn command(&mut self, actor: i32, data: &[u8], now: i64, out: &mut Out) {
@@ -582,7 +600,7 @@ impl Server {
                     self.left(actor);
                 }
             }
-            _ => {}
+            _ => self.log_unknown(actor, "unknown command", data),
         }
     }
 
@@ -1596,6 +1614,22 @@ mod tests {
         }
         let words: usize = s.objects.values().map(|o| o.words.len()).sum();
         assert!(words <= ROOM_WORDS, "{words} words held");
+    }
+
+    #[test]
+    fn unknown_packet_types_are_logged_and_rate_limited() {
+        let mut s = Server::new(60, 4);
+        let mut a = Client::new(1);
+        let v2_pkt = [250u8, 1, 2, 3, 4, 5, 6, 7];
+        s.packet(1, &v2_pkt, 0, 1);
+        assert!(s.log.iter().any(|l| l.contains("gap:") && l.contains("before Connect") && l.contains("0xfa/250")), "{:?}", s.log);
+        a.connect(&mut s, 10);
+        s.log.clear();
+        for i in 0..20 {
+            s.packet(1, &v2_pkt, 20 + i, 1);
+        }
+        let logged = s.log.iter().filter(|l| l.contains("unknown packet type") && l.contains("0xfa/250")).count();
+        assert!(logged > 0 && logged < 20, "expected rate-limited gap logs, got {logged}: {:?}", s.log);
     }
 
     #[test]

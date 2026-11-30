@@ -28,6 +28,19 @@ use std::collections::HashMap;
 pub const PROTOCOL_EVENT: u8 = 100;
 pub const PLUGIN_NAME: &str = "FusionPlugin";
 
+/// Matches `FusionPlugin` and versioned variants such as `FusionPlugin21`.
+pub fn is_plugin_name(name: &str) -> bool {
+    name == PLUGIN_NAME
+        || name
+            .strip_prefix(PLUGIN_NAME)
+            .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn hex_head(b: &[u8], limit: usize) -> String {
+    let hex: Vec<String> = b.iter().take(limit).map(|x| format!("{x:02x}")).collect();
+    format!("{} bytes {}{}", b.len(), hex.join(" "), if b.len() > limit { " ..." } else { "" })
+}
+
 #[derive(Default)]
 pub struct BitWriter {
     pub data: Vec<u8>,
@@ -320,54 +333,71 @@ impl Message {
     }
 
     fn read(r: &mut BitReader) -> Option<Message> {
-        let id = r.u8()?;
-        let protocol = r.u8()?.min(MAX_PROTOCOL);
-        let fusion = if protocol >= 2 { (r.u32()?, r.u32()?, r.u32()?) } else { (0, 0, 0) };
+        Self::read_raw(r).ok().map(|(m, _)| m)
+    }
+
+    /// Reads one message, returning `(message, raw_protocol)` or `(id, raw_protocol)` on failure
+    /// so callers can log newer protocol versions and unparsed payloads without losing them.
+    fn read_raw(r: &mut BitReader) -> Result<(Message, u8), (Option<u8>, Option<u8>)> {
+        let id = r.u8().ok_or((None, None))?;
+        let raw_protocol = r.u8().ok_or((Some(id), None))?;
+        let err = || (Some(id), Some(raw_protocol));
+        let protocol = raw_protocol.min(MAX_PROTOCOL);
+        let fusion = if protocol >= 2 {
+            (r.u32().ok_or_else(err)?, r.u32().ok_or_else(err)?, r.u32().ok_or_else(err)?)
+        } else {
+            (0, 0, 0)
+        };
         let v = protocol;
         let body = match id {
             kind::JOIN => {
-                let (kind, game_mode, peer_mode, requests) = (r.u8()?, r.u8()?, r.u8()?, r.u32()?);
-                let unique_id = if v >= 6 { r.array()? } else { None };
-                let player_ref = if v >= 7 { r.u32()? as i32 } else { -1 };
+                let (kind, game_mode, peer_mode, requests) = (
+                    r.u8().ok_or_else(err)?,
+                    r.u8().ok_or_else(err)?,
+                    r.u8().ok_or_else(err)?,
+                    r.u32().ok_or_else(err)?,
+                );
+                let unique_id = if v >= 6 { r.array().ok_or_else(err)? } else { None };
+                let player_ref = if v >= 7 { r.u32().ok_or_else(err)? as i32 } else { -1 };
                 if v >= 9 {
-                    r.array()?;
-                    r.array()?;
+                    r.array().ok_or_else(err)?;
+                    r.array().ok_or_else(err)?;
                 }
                 Body::Join { kind, game_mode, peer_mode, requests, unique_id, player_ref }
             }
-            kind::NETWORK_CONFIG => Body::NetworkConfig { kind: r.u8()?, config: r.string()? },
+            kind::NETWORK_CONFIG => Body::NetworkConfig { kind: r.u8().ok_or_else(err)?, config: r.string().ok_or_else(err)? },
             kind::REFLEXIVE_INFO => {
-                let actor = r.u32()? as i32;
-                let public = [r.u64()?, r.u64()?, r.u64()?];
-                let private = [r.u64()?, r.u64()?, r.u64()?];
-                let nat = if v >= 4 { r.u8()? } else { 4 };
-                let unique_id = if v >= 6 { r.array()? } else { None };
+                let actor = r.u32().ok_or_else(err)? as i32;
+                let public = [r.u64().ok_or_else(err)?, r.u64().ok_or_else(err)?, r.u64().ok_or_else(err)?];
+                let private = [r.u64().ok_or_else(err)?, r.u64().ok_or_else(err)?, r.u64().ok_or_else(err)?];
+                let nat = if v >= 4 { r.u8().ok_or_else(err)? } else { 4 };
+                let unique_id = if v >= 6 { r.array().ok_or_else(err)? } else { None };
                 Body::ReflexiveInfo { actor, public, private, nat, unique_id }
             }
             kind::DISCONNECT => {
                 if v >= 2 {
-                    Body::Disconnect { reason: r.u8()? }
+                    Body::Disconnect { reason: r.u8().ok_or_else(err)? }
                 } else {
-                    let s = r.string()?.unwrap_or_default();
+                    let s = r.string().ok_or_else(err)?.unwrap_or_default();
                     Body::Disconnect { reason: DISCONNECT_NAMES.iter().position(|n| *n == s).unwrap_or(7) as u8 }
                 }
             }
-            kind::START => Body::Start { remote_server: r.u32()? as i32, requests: r.u32()? },
+            kind::START => Body::Start { remote_server: r.u32().ok_or_else(err)? as i32, requests: r.u32().ok_or_else(err)? },
             kind::SNAPSHOT => {
-                let tick = r.u32()? as i32;
-                let network_id = r.u32()?;
-                let kind = r.u8()?;
-                let size = r.u32()? as i32;
-                let crc = r.u64()?;
-                let _len = r.u32()?;
-                let data = r.array()?;
+                let tick = r.u32().ok_or_else(err)? as i32;
+                let network_id = r.u32().ok_or_else(err)?;
+                let kind = r.u8().ok_or_else(err)?;
+                let size = r.u32().ok_or_else(err)? as i32;
+                let crc = r.u64().ok_or_else(err)?;
+                let _len = r.u32().ok_or_else(err)?;
+                let data = r.array().ok_or_else(err)?;
                 Body::Snapshot { tick, network_id, kind, size, crc, data }
             }
-            kind::HOST_MIGRATION => Body::HostMigration { peer_mode: r.u8()? },
-            _ => return None,
+            kind::HOST_MIGRATION => Body::HostMigration { peer_mode: r.u8().ok_or_else(err)? },
+            _ => return Err(err()),
         };
-        let custom = if v >= 3 { r.string()? } else { Some(String::new()) };
-        Some(Message { version: Version { protocol, fusion }, body, custom })
+        let custom = if v >= 3 { r.string().ok_or_else(err)? } else { Some(String::new()) };
+        Ok((Message { version: Version { protocol, fusion }, body, custom }, raw_protocol))
     }
 }
 
@@ -421,6 +451,8 @@ pub struct Plugin {
     host_left: Option<i32>,
     /// Fusion 2 Shared: the session's relayed packets, whole (capture.rs below).
     capture: Option<Capture>,
+    /// The plugin name the room asked for (None = `PLUGIN_NAME`).
+    plugin_name: Option<String>,
 }
 
 /// A Fusion 2 Shared session's relayed packets, whole, for finding where a client reads
@@ -485,11 +517,42 @@ impl Capture {
 pub type Out = Vec<(i32, Vec<u8>)>;
 
 impl Plugin {
+    pub fn with_name(name: String) -> Plugin {
+        Plugin { plugin_name: Some(name), ..Plugin::default() }
+    }
+
+    fn plugin_name(&self) -> &str {
+        self.plugin_name.as_deref().unwrap_or(PLUGIN_NAME)
+    }
+
     /// A protocol event from `sender` addressed to the plugin.
     pub fn handle(&mut self, sender: i32, data: &[u8], unique: impl Fn() -> [u8; 8], log: &mut Vec<String>) -> Out {
         let mut out = Out::new();
-        for m in decode(data) {
-            self.message(sender, m, &unique, &mut out, log);
+        let mut r = BitReader::new(data);
+        while r.left() >= 8 {
+            let start = r.pos();
+            match Message::read_raw(&mut r) {
+                Ok((m, raw_protocol)) => {
+                    if raw_protocol > MAX_PROTOCOL {
+                        let (a, b, c) = m.version.fusion;
+                        log.push(format!(
+                            "gap: photon Fusion event 100 from actor {sender} uses protocol {raw_protocol} (Fusion {a}.{b}.{c}, plugin '{}'), clamped to {MAX_PROTOCOL}; raw {}",
+                            self.plugin_name(),
+                            hex_head(data, 256)
+                        ));
+                    }
+                    self.message(sender, m, &unique, &mut out, log);
+                }
+                Err((id, proto)) => {
+                    log.push(format!(
+                        "gap: photon Fusion event 100 from actor {sender} stopped at bit {start}/{} (id={id:?}, protocol={proto:?}, plugin '{}'); raw {}",
+                        data.len() * 8,
+                        self.plugin_name(),
+                        hex_head(data, 256)
+                    ));
+                    break;
+                }
+            }
         }
         out
     }
@@ -497,6 +560,7 @@ impl Plugin {
     fn message(&mut self, sender: i32, m: Message, unique: &impl Fn() -> [u8; 8], out: &mut Out, log: &mut Vec<String>) {
         // Shared peers are answered in their own protocol (a Fusion 2 client takes its
         // PlayerRef from the Join that confirms it); Host mode ones in the one it was read from.
+        let type_id = m.type_id();
         let shared_v = m.version;
         let v = Version { protocol: m.version.protocol.min(HOST_PROTOCOL), ..m.version };
         match m.body {
@@ -596,6 +660,18 @@ impl Plugin {
                 }
             }
             Body::NetworkConfig { config, .. } => {
+                if let Some(cfg) = config.as_deref()
+                    && (self.plugin_name() != PLUGIN_NAME || m.version.fusion >= (2, 1, 0))
+                {
+                    let (a, b, c) = m.version.fusion;
+                    let flat: String = cfg.chars().take(4096).map(|ch| if ch == '\r' || ch == '\n' { ' ' } else { ch }).collect();
+                    log.push(format!(
+                        "photon: Fusion NetworkConfig from actor {sender} (Fusion {a}.{b}.{c}, plugin '{}', {} chars): {flat}{}",
+                        self.plugin_name(),
+                        cfg.len(),
+                        if cfg.chars().count() > 4096 { " ..." } else { "" }
+                    ));
+                }
                 let shared_first = self.shared_mode && self.peers.get(&sender).is_some_and(|p| p.server);
                 if self.host == Some(sender) || (shared_first && self.config.is_none()) {
                     self.config = config;
@@ -624,7 +700,14 @@ impl Plugin {
                 let confirm = Body::Snapshot { tick, network_id, kind: 2, size: 0, crc: 0, data: None };
                 out.push((sender, encode(&Message::new(v, confirm))));
             }
-            _ => {}
+            _ => {
+                let (a, b, c) = m.version.fusion;
+                log.push(format!(
+                    "gap: photon Fusion unhandled event 100 message from actor {sender} (type {type_id}, protocol {}, Fusion {a}.{b}.{c}, plugin '{}')",
+                    m.version.protocol,
+                    self.plugin_name()
+                ));
+            }
         }
     }
 
@@ -664,6 +747,12 @@ impl Plugin {
                     "photon: Fusion Shared server up ({} ticks/s, {players} players; Fusion {a}.{b}.{d}, the Fusion 2 layout; tick rate selection {} / {} / {} / {})",
                     rates[2], c.tick_rate, c.server_index, c.client_send_index, c.server_send_index
                 ));
+                if fusion >= (2, 1, 0) || self.plugin_name() != PLUGIN_NAME {
+                    log.push(format!(
+                        "gap: photon Fusion {a}.{b}.{d} Shared mode (plugin '{}') is newer than PeerParty's 2.0.x layout; full relayed packets go to the fusion2-*.bin capture for diagnosis",
+                        self.plugin_name()
+                    ));
+                }
                 let mut server = super::shared::Server::new_v2(rates, players);
                 for (a, p) in self.peers.iter().filter_map(|(a, p)| p.player.map(|i| (*a, i))) {
                     server.reserve(a, p);
@@ -902,5 +991,29 @@ mod tests {
         assert!(matches!(bodies(&out, 3)[..], [Body::Disconnect { reason: SERVER_ALREADY_IN_ROOM }]));
         let out = p.handle(1, &join(PEER_SERVER, CLIENT_SERVER), || [1; 8], &mut log);
         assert!(!bodies(&out, 1).iter().any(|b| matches!(b, Body::Disconnect { .. })), "the host's own rejoin");
+    }
+
+    #[test]
+    fn versioned_plugin_names_and_protocol_gaps_are_logged() {
+        assert!(is_plugin_name("FusionPlugin"));
+        assert!(is_plugin_name("FusionPlugin21"));
+        assert!(!is_plugin_name("FusionPluginBeta"));
+        assert!(!is_plugin_name("OtherPlugin"));
+
+        let mut p = Plugin::with_name("FusionPlugin21".into());
+        let mut log = Vec::new();
+        let v10 = Version { protocol: 10, fusion: (2, 1, 1) };
+        let mut raw = encode(&Message::new(
+            v10,
+            Body::Join { kind: 1, game_mode: SHARED, peer_mode: PEER_CLIENT, requests: 0, unique_id: None, player_ref: -1 },
+        ));
+        raw[1] = 11;
+        let out = p.handle(1, &raw, || [1; 8], &mut log);
+        assert!(!out.is_empty());
+        assert!(log.iter().any(|l| l.contains("gap:") && l.contains("protocol 11") && l.contains("FusionPlugin21")), "{log:?}");
+
+        log.clear();
+        p.handle(1, &[99, 11, 2, 0, 0, 0], || [1; 8], &mut log);
+        assert!(log.iter().any(|l| l.contains("gap:") && l.contains("stopped at bit 0") && l.contains("id=Some(99)")), "{log:?}");
     }
 }

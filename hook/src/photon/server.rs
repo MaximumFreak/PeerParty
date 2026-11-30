@@ -1628,6 +1628,7 @@ impl Server {
         }
         let rejoin = g.created && mode == JOIN_MODE_REJOIN;
         let mut joined_props = param(&req.params, key::PLAYER_PROPERTIES).and_then(Value::as_table).cloned().unwrap_or_default();
+        let mut option_logs = Vec::new();
         let nr = if rejoin {
             let nr = match g.validate_rejoin(&user, player) {
                 Ok(nr) => nr,
@@ -1652,7 +1653,7 @@ impl Server {
         } else {
             if create {
                 g.created = true;
-                apply_room_options(g, &req.params);
+                apply_room_options(g, &req.params, &mut option_logs);
             } else if let Err((ret, why)) = g.validate_join(&user, ip, now) {
                 let why = why.to_owned();
                 return self.gs_fail(id, code, ret, &why);
@@ -1720,6 +1721,9 @@ impl Server {
             gk.1,
             if max == 0 { "any".to_string() } else { max.to_string() }
         ));
+        for l in option_logs {
+            self.log(&l);
+        }
         self.respond(id, r, 0, false);
         if !suppress {
             let mut p = vec![(key::ACTOR_NR, Value::Int(nr)), (key::ACTOR_LIST, Value::Ints(ids))];
@@ -1992,6 +1996,16 @@ impl Server {
                     return;
                 }
                 targets = Some(rest);
+            } else if g.fusion.is_none() {
+                let payload = match data.as_ref() {
+                    Some(Value::Bytes(b)) => head(b),
+                    Some(v) => format!("{v:?}").chars().take(120).collect(),
+                    None => "none".into(),
+                };
+                self.log(&format!(
+                    "gap: photon room '{}' got Fusion relay event {code} for actor 0 from actor {me} with no Fusion plugin attached ({payload})",
+                    gk.1
+                ));
             }
         }
         // Fusion's protocol messages to its plugin (actor 0) are answered here.
@@ -2021,6 +2035,16 @@ impl Server {
                     return;
                 }
                 targets = Some(rest);
+            } else if g.fusion.is_none() {
+                let payload = match data.as_ref() {
+                    Some(Value::Bytes(b)) => head(b),
+                    Some(v) => format!("{v:?}").chars().take(120).collect(),
+                    None => "none".into(),
+                };
+                self.log(&format!(
+                    "gap: photon room '{}' got Fusion protocol event {code} for actor 0 from actor {me} with no Fusion plugin attached ({payload})",
+                    gk.1
+                ));
             }
         }
         let g = self.games.get_mut(&gk).unwrap();
@@ -2147,7 +2171,7 @@ fn is_custom(k: &Value) -> bool {
 }
 
 /// Room options the creating client sends (LoadBalancingPeer `RoomOptionsToOpParameters`).
-fn apply_room_options(g: &mut Game, p: &Params) {
+fn apply_room_options(g: &mut Game, p: &Params, log: &mut Vec<String>) {
     let mut flags = flag::CHECK_USER_ON_JOIN | flag::DELETE_CACHE_ON_LEAVE;
     if let Some(false) = param(p, key::CLEANUP_CACHE_ON_LEAVE).and_then(Value::as_bool) {
         flags &= !flag::DELETE_CACHE_ON_LEAVE;
@@ -2167,8 +2191,18 @@ fn apply_room_options(g: &mut Game, p: &Params) {
         flags = f as u32;
     }
     g.flags = flags;
-    if param(p, key::PLUGINS).and_then(Value::as_strs).is_some_and(|l| l.iter().any(|n| n == super::fusion::PLUGIN_NAME)) {
-        g.fusion = Some(super::fusion::Plugin::default());
+    if let Some(plugins) = param(p, key::PLUGINS).and_then(Value::as_strs) {
+        if let Some(name) = plugins.iter().find(|n| super::fusion::is_plugin_name(n)) {
+            if name != super::fusion::PLUGIN_NAME {
+                log.push(format!(
+                    "gap: photon room requested Fusion plugin '{name}' (PeerParty implements '{}'); attaching with diagnostic logging",
+                    super::fusion::PLUGIN_NAME
+                ));
+            }
+            g.fusion = Some(super::fusion::Plugin::with_name(name.clone()));
+        } else if !plugins.is_empty() {
+            log.push(format!("gap: photon room requested unsupported plugin(s): {}", plugins.join(", ")));
+        }
     }
     if let Some(n) = param(p, key::PLAYER_TTL).and_then(Value::as_i32) {
         g.player_ttl = n;
