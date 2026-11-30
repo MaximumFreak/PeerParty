@@ -15,7 +15,8 @@
 //! That is Fusion 1's simulation layer (Fusion.Runtime 1.x, read from a 1.1.8 client). Fusion 2
 //! (2.0.x) keeps the sockets layer and the message envelope but lays
 //! out the packet, the objects and the server's own state anew: v2.rs. The plugin picks
-//! by the Fusion version the first peer's `Join` gives.
+//! by the Fusion version the first peer's `Join` gives. Fusion 2.1 replaces the sockets
+//! layer too (32-byte V2 headers, channels, byte-oriented packets): v21.rs, a server of its own.
 //!
 //! Interest management isn't done: everyone gets every object.
 
@@ -23,6 +24,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use super::fusion::{BitReader, BitWriter};
 
+pub mod v21;
 mod v2;
 pub use v2::resolve_rates;
 

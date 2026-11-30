@@ -478,7 +478,7 @@ pub struct Plugin {
     /// The host's network config, as it sent it (Shared mode: the first peer's).
     config: Option<String>,
     /// Shared mode: PeerParty's Fusion server, from the first relayed packet on.
-    shared: Option<super::shared::Server>,
+    shared: Option<SharedServer>,
     shared_mode: bool,
     /// The host's actor once it left: the session ended with it (Fusion without host
     /// migration), so no other peer may claim to be its host; the same actor coming
@@ -491,6 +491,59 @@ pub struct Plugin {
     /// Fusion 2.1 Shared mode: the actor a peer asked to make master client, for the
     /// room to apply (server.rs).
     master_request: Option<i32>,
+}
+
+/// The Shared server for the session's Fusion version.
+enum SharedServer {
+    /// Fusion 1 and 2.0.
+    Classic(super::shared::Server),
+    /// Fusion 2.1 and later.
+    V21(super::shared::v21::Server),
+}
+
+impl SharedServer {
+    fn reserve(&mut self, actor: i32, player: usize) {
+        match self {
+            SharedServer::Classic(s) => s.reserve(actor, player),
+            SharedServer::V21(s) => s.reserve(actor, player),
+        }
+    }
+    fn packet(&mut self, actor: i32, data: &[u8], now: i64, master: i32) -> Out {
+        match self {
+            SharedServer::Classic(s) => s.packet(actor, data, now, master),
+            SharedServer::V21(s) => s.packet(actor, data, now, master),
+        }
+    }
+    fn tick(&mut self, now: i64) -> Out {
+        match self {
+            SharedServer::Classic(s) => s.tick(now),
+            SharedServer::V21(s) => s.tick(now),
+        }
+    }
+    fn next_tick(&self, now: i64) -> i64 {
+        match self {
+            SharedServer::Classic(s) => s.next_tick(now),
+            SharedServer::V21(s) => s.next_tick(now),
+        }
+    }
+    fn players(&self) -> usize {
+        match self {
+            SharedServer::Classic(s) => s.players(),
+            SharedServer::V21(s) => s.players(),
+        }
+    }
+    fn left(&mut self, actor: i32) {
+        match self {
+            SharedServer::Classic(s) => s.left(actor),
+            SharedServer::V21(s) => s.left(actor),
+        }
+    }
+    fn log(&mut self) -> &mut Vec<String> {
+        match self {
+            SharedServer::Classic(s) => &mut s.log,
+            SharedServer::V21(s) => &mut s.log,
+        }
+    }
 }
 
 /// The first player index the plugin gives: Fusion 2.1's plugin never gives 0 (its
@@ -833,17 +886,27 @@ impl Plugin {
             let (a, b, d) = fusion;
             if fusion.0 >= 2 {
                 let rates = super::shared::resolve_rates(c.tick_rate, c.server_index, c.client_send_index, c.server_send_index);
+                let v21 = fusion >= (2, 1, 0);
                 log.push(format!(
-                    "photon: Fusion Shared server up ({} ticks/s, {players} players; Fusion {a}.{b}.{d}, the Fusion 2 layout; tick rate selection {} / {} / {} / {})",
-                    rates[2], c.tick_rate, c.server_index, c.client_send_index, c.server_send_index
+                    "photon: Fusion Shared server up ({} ticks/s, {players} players; Fusion {a}.{b}.{d}, the Fusion {} layout; tick rate selection {} / {} / {} / {})",
+                    rates[2],
+                    if v21 { "2.1" } else { "2" },
+                    c.tick_rate,
+                    c.server_index,
+                    c.client_send_index,
+                    c.server_send_index
                 ));
-                if fusion >= (2, 1, 0) || self.plugin_name() != PLUGIN_NAME {
+                if fusion >= (2, 2, 0) || (!v21 && self.plugin_name() != PLUGIN_NAME) {
                     log.push(format!(
-                        "gap: photon Fusion {a}.{b}.{d} Shared mode (plugin '{}') is newer than PeerParty's 2.0.x layout; full relayed packets go to the fusion2-*.bin capture for diagnosis",
+                        "gap: photon Fusion {a}.{b}.{d} Shared mode (plugin '{}') isn't a layout PeerParty knows (2.0.x, 2.1.x); it gets the nearest, and full relayed packets go to the fusion2-*.bin capture for diagnosis",
                         self.plugin_name()
                     ));
                 }
-                let mut server = super::shared::Server::new_v2(rates, players);
+                let mut server = if v21 {
+                    SharedServer::V21(super::shared::v21::Server::new(rates, players))
+                } else {
+                    SharedServer::Classic(super::shared::Server::new_v2(rates, players))
+                };
                 for (a, p) in self.peers.iter().filter_map(|(a, p)| p.player.map(|i| (*a, i))) {
                     server.reserve(a, p);
                 }
@@ -854,7 +917,7 @@ impl Plugin {
                     "photon: Fusion Shared server up ({} ticks/s, {players} players; Fusion {a}.{b}.{d}, the Fusion 1 layout)",
                     c.tick_rate
                 ));
-                let mut server = super::shared::Server::new(c.tick_rate, players);
+                let mut server = SharedServer::Classic(super::shared::Server::new(c.tick_rate, players));
                 for (a, p) in self.peers.iter().filter_map(|(a, p)| p.player.map(|i| (*a, i))) {
                     server.reserve(a, p);
                 }
@@ -863,7 +926,7 @@ impl Plugin {
         }
         let s = self.shared.as_mut().unwrap();
         let out = s.packet(actor, data, now, master);
-        log.append(&mut s.log);
+        log.append(s.log());
         if let Some(c) = self.capture.as_mut() {
             let kept = c.record(now, actor, 0, data) && c.records(now, &out, log);
             if !kept {
@@ -877,7 +940,7 @@ impl Plugin {
     pub fn tick(&mut self, now: i64, log: &mut Vec<String>) -> Out {
         let Some(s) = self.shared.as_mut() else { return Out::new() };
         let out = s.tick(now);
-        log.append(&mut s.log);
+        log.append(s.log());
         if let Some(c) = self.capture.as_mut()
             && !c.records(now, &out, log)
         {
@@ -1193,5 +1256,31 @@ mod tests {
         assert_eq!(p.take_master_request(), Some(2));
         assert_eq!(p.take_master_request(), None);
         assert!(!log.iter().any(|l| l.contains("unhandled")), "{log:?}");
+    }
+
+    /// Fusion 2.1 Shared sessions get the 2.1 server (V2 transport): the 2.0 one answered
+    /// a 2.1 client's packets with nothing it could read.
+    #[test]
+    fn fusion_2_1_shared_sessions_get_the_2_1_server() {
+        let mut p = Plugin::with_name("FusionPlugin21".into());
+        let mut log = Vec::new();
+        p.handle(1, &join21(PEER_CLIENT, SHARED), || [1; 8], &mut log);
+        let mut c = vec![0u8; 152];
+        c[0] = 1;
+        c[1] = 1;
+        let out = p.relay(1, &c, 10, 4, 1, &mut log);
+        let (_, a) = out.iter().find(|(to, _)| *to == 1).unwrap();
+        assert_eq!((a[0], a[1], i16::from_le_bytes([a[10], a[11]])), (1, 2, 1), "Accepted, with the player from the Join");
+        let out = p.tick(100, &mut log);
+        let (_, s) = out.iter().find(|(to, _)| *to == 1).expect("a state packet");
+        assert_eq!((s[0], s[2]), (250, 1), "a V2 packet on the Game channel");
+        assert!(log.iter().any(|l| l.contains("the Fusion 2.1 layout")), "{log:?}");
+        assert!(!log.iter().any(|l| l.contains("gap:")), "{log:?}");
+        // Fusion 2.0 keeps the 2.0 server.
+        let mut old = Plugin::default();
+        old.handle(1, &join(PEER_CLIENT, SHARED), || [1; 8], &mut log);
+        old.relay(1, &c, 10, 4, 1, &mut log);
+        let out = old.tick(100, &mut log);
+        assert!(out.iter().all(|(_, s)| s[0] != 250));
     }
 }
