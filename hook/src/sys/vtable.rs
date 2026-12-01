@@ -212,16 +212,19 @@ pub unsafe fn forwarded(vtable: *const usize, i: usize) {
 
 const NOTE_STUB: usize = 128;
 
-/// Every slot's noting stub for `note`, in one executable block. One `note` per process
-/// (the first one asked for); another gets none.
+/// Every slot's noting stub for `note`, in one executable block per note (a game asks
+/// for one; a test process may ask for more).
 fn note_stubs(note: Note) -> Option<usize> {
-    static BLOCK: OnceLock<(usize, usize)> = OnceLock::new();
+    static BLOCKS: OnceLock<std::sync::Mutex<Vec<(usize, usize)>>> = OnceLock::new();
     let base = stubs()?;
-    let (f, block) = *BLOCK.get_or_init(|| {
-        let f = note as usize;
-        (f, unsafe { exec_block(MAX_SLOTS, NOTE_STUB, |i| note_code(i, f, base + i * STUB)) })
-    });
-    (f == note as usize && block != 0).then_some(block)
+    let f = note as usize;
+    let mut blocks = BLOCKS.get_or_init(Default::default).lock().unwrap();
+    if let Some(&(_, block)) = blocks.iter().find(|&&(n, _)| n == f) {
+        return (block != 0).then_some(block);
+    }
+    let block = unsafe { exec_block(MAX_SLOTS, NOTE_STUB, |i| note_code(i, f, base + i * STUB)) };
+    blocks.push((f, block));
+    (block != 0).then_some(block)
 }
 
 /// A noting stub: keeps the argument registers, calls `note(this, i)`, puts them back and
