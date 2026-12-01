@@ -582,6 +582,7 @@ impl Peer {
                         || c.frag_total as usize > MAX_ASSEMBLY
                         || c.frag_off >= c.frag_total
                         || c.frag_off as usize + c.payload.len() > c.frag_total as usize
+                        || c.frag_start.checked_add(c.frag_no) != Some(c.seq)
                     {
                         return;
                     }
@@ -603,6 +604,9 @@ impl Peer {
         let reliable = c.reliable();
         let unseq = c.unsequenced();
         if !reliable && unseq {
+            if c.ch != CONTROL && c.ch >= self.channel_count {
+                return false;
+            }
             // Unsequenced groups: a 128-wide window of seen group numbers. Compared as
             // distances, so the numbers can wrap: up to half the number space ahead is
             // newer, the rest behind is old.
@@ -644,7 +648,8 @@ impl Peer {
             return true;
         }
         if reliable {
-            if c.seq <= ch.in_rel_seq || c.seq > ch.in_rel_seq + WINDOW || ch.in_reliable.contains_key(&c.seq) {
+            let covered = ch.in_reliable.range(..=c.seq).next_back().is_some_and(|(_, prev)| c.seq <= prev.seq);
+            if c.seq <= ch.in_rel_seq || c.seq > ch.in_rel_seq + WINDOW || covered {
                 return false;
             }
             ch.in_reliable.insert(c.seq, c);
@@ -670,12 +675,12 @@ impl Peer {
         // command sitting at a sequence number of this run, would be copied past the
         // end of the buffer.
         let Some(end) = start.checked_add(count) else { return };
-        let fits = |f: &Cmd| {
+        let fits = |i: u32, f: &Cmd| {
             (f.ty == ct::FRAGMENT || f.ty == ct::FRAGMENT_UNSEQUENCED)
-                && (f.frag_start, f.frag_count, f.frag_total) == (start, count, total)
+                && (f.frag_start, f.frag_count, f.frag_no, f.frag_total) == (start, count, i, total)
                 && f.frag_off as usize + f.payload.len() <= total as usize
         };
-        if count == 0 || !(start..end).all(|s| store(ch, s, sequenced).is_some_and(fits)) {
+        if count == 0 || !(0..count).all(|i| store(ch, start + i, sequenced).is_some_and(|f| fits(i, f))) {
             return;
         }
         let mut full = vec![0u8; total as usize];
@@ -974,6 +979,19 @@ mod tests {
         let (_c, mut s) = pair();
         s.handle(&h, vec![frag(2, (1, 2, 20), 1, 10, 10), frag(1, (1, 2, 20), 0, 0, 10)], 5);
         assert_eq!(s.dispatch().unwrap().payload, vec![7; 20]);
+
+        // A fragment run assembled behind a missing earlier sequence ignores late
+        // retransmits of its tail fragments instead of leaving orphans in in_reliable.
+        let (_c, mut s) = pair();
+        s.handle(&h, vec![frag(2, (2, 2, 20), 0, 0, 10), frag(3, (2, 2, 20), 1, 10, 10)], 5);
+        s.handle(&h, vec![frag(3, (2, 2, 20), 1, 10, 10)], 6);
+        let mut first = Cmd::new(ct::RELIABLE, 0, FLAG_RELIABLE);
+        first.seq = 1;
+        first.payload = vec![1; 4];
+        s.handle(&h, vec![first], 7);
+        assert_eq!(s.dispatch().unwrap().payload, vec![1; 4]);
+        assert_eq!(s.dispatch().unwrap().payload, vec![7; 20]);
+        assert_eq!(s.holding(), 0);
     }
 
     #[test]
