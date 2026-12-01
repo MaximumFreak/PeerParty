@@ -317,6 +317,30 @@ pub fn active() -> bool {
     STATE.get().is_some_and(Option::is_some)
 }
 
+/// This slot's virtual LAN IPv4 (`10.240.0.0/12`), when virtual LAN isolation is active.
+pub fn own_virtual_ip() -> Option<Ipv4Addr> {
+    state().map(|st| st.virtual_ip)
+}
+
+/// This slot's `(slot, peer_id, virtual_ip)`, when virtual LAN isolation is active.
+pub fn own_slot_info() -> Option<(u32, PeerId, Ipv4Addr)> {
+    state().map(|st| (st.slot, st.peer_id, st.virtual_ip))
+}
+
+/// Other live local player slots on the shared-memory virtual LAN board (`(slot, peer_id,
+/// virtual_ip)`), sorted by slot. Works even when PeerParty's mesh isn't started (e.g.
+/// Official Servers split-screen mode).
+pub fn local_peers_snapshot() -> Vec<(u32, PeerId, Ipv4Addr)> {
+    let Some(st) = state() else { return Vec::new() };
+    let mut out: Vec<(u32, PeerId, Ipv4Addr)> = snapshot_board(st, false)
+        .into_iter()
+        .filter(|e| e.slot != st.slot as usize)
+        .map(|e| (e.slot as u32, e.peer_id, e.virtual_ip))
+        .collect();
+    out.sort_by_key(|(slot, _, _)| *slot);
+    out
+}
+
 pub fn lan_wanted() -> bool {
     LAN_WANTED.load(Ordering::Relaxed)
 }

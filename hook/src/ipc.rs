@@ -350,7 +350,12 @@ fn command(cmd: HostMsg) {
             crate::invite::type_clipboard();
         }
         HostMsg::Copy { text } => {
-            if let Some(text) = crate::invite::typing::clean_code(&text) {
+            let valid = crate::invite::typing::clean_code(&text).or_else(|| {
+                let t = text.trim();
+                let ip: std::net::IpAddr = t.parse().ok()?;
+                peerparty_core::inet::redact::is_local(ip).then(|| ip.to_string())
+            });
+            if let Some(text) = valid {
                 crate::invite::typing::set_clipboard(&text);
             }
         }
@@ -509,6 +514,33 @@ fn detect_foreign_overlays(split_screen: bool, steam_overlay_env: bool, steam_dl
     out
 }
 
+/// This PC's primary private LAN IPv4 address (never a public internet address), cached
+/// briefly so `state()` doesn't re-enumerate adapters every second.
+fn own_lan_ip() -> Option<std::net::Ipv4Addr> {
+    static CACHE: std::sync::Mutex<Option<(Instant, Option<std::net::Ipv4Addr>)>> = std::sync::Mutex::new(None);
+    let now = Instant::now();
+    if let Some((at, ip)) = *crate::sys::lock(&CACHE)
+        && now.saturating_duration_since(at) < Duration::from_secs(10)
+    {
+        return ip;
+    }
+    let addrs = peerparty_core::local_ipv4();
+    let picked = addrs
+        .iter()
+        .copied()
+        .find(|ip| ip.is_private())
+        .or_else(|| {
+            addrs.into_iter().find(|ip| {
+                !ip.is_loopback()
+                    && !ip.is_unspecified()
+                    && !ip.is_link_local()
+                    && peerparty_core::inet::redact::is_local(std::net::IpAddr::V4(*ip))
+            })
+        });
+    *crate::sys::lock(&CACHE) = Some((now, picked));
+    picked
+}
+
 /// What the overlay shows, as one line of JSON.
 fn state() -> String {
     let mut fields: Vec<(&str, Json)> = Vec::new();
@@ -546,11 +578,42 @@ fn state() -> String {
     // (a room code or public sessions) for it to switch.
     fields.push(("internet_on", Json::Bool(lan.map_or_else(peerparty_core::internet_wanted, |l| l.internet_on()))));
     fields.push(("internet_configured", Json::Bool(lan.map_or_else(crate::net::ipfwd::internet_configured, |l| l.internet_configured()))));
+    let vlan_on = crate::net::vlan::active();
     let name_of = |p: PeerId| lan.and_then(|l| l.peer_name(p)).unwrap_or_else(|| format!("Player {}", &p.hex()[..6]));
     if let Some(l) = lan {
         // Which of this PC's player slots this copy holds (0: the first player).
         let slot = if l.server() || l.slot() == u32::MAX { 0 } else { l.slot() };
-        fields.push(("me", Json::obj(vec![("id", Json::str(l.me().hex())), ("name", Json::str(l.name())), ("slot", Json::u64(u64::from(slot)))])));
+        let me_ip = crate::net::vlan::own_virtual_ip().or_else(own_lan_ip).map(|ip| ip.to_string()).unwrap_or_default();
+        // In virtual LAN mode, `me_ip` (`10.240/12`) already routes for local, LAN and
+        // internet peers alike. In single-copy mode, internet friends reach us at our
+        // `198.18/15` stand-in instead of our real IP.
+        let me_stand_in = if !vlan_on && l.internet_configured() && l.internet_on() {
+            peerparty_core::fwd::Forwarder::address_of(l.me()).to_string()
+        } else {
+            String::new()
+        };
+        fields.push((
+            "me",
+            Json::obj(vec![
+                ("id", Json::str(l.me().hex())),
+                ("name", Json::str(l.name())),
+                ("slot", Json::u64(u64::from(slot))),
+                ("ip", Json::str(me_ip)),
+                ("stand_in", Json::str(me_stand_in)),
+            ]),
+        ));
+    } else if let Some((slot, peer_id, vip)) = crate::net::vlan::own_slot_info() {
+        fields.push((
+            "me",
+            Json::obj(vec![
+                ("id", Json::str(peer_id.hex())),
+                ("name", Json::str(format!("Player {}", slot + 1))),
+                ("slot", Json::u64(u64::from(slot))),
+                ("ip", Json::str(vip.to_string())),
+            ]),
+        ));
+    } else if let Some(lip) = own_lan_ip() {
+        fields.push(("me", Json::obj(vec![("ip", Json::str(lip.to_string()))])));
     }
     let here = crate::invite::current_lobby();
     if let Some(lobby) = &here {
@@ -575,58 +638,88 @@ fn state() -> String {
             ]),
         ));
     }
-    let peers: Vec<Json> = lan
-        .map(|l| l.peers())
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|(p, _)| !crate::net::has_live_host(*p))
-        .map(|(p, name)| {
-            // In our lobby, or with us in a session whose lobbies don't say so
-            // (demonware/mm.rs `together`).
-            let with_me = here.as_ref().is_some_and(|h| h.member(p).is_some()) || crate::invite::in_our_session(p);
-            let presence = lan.map(|l| l.presence(p)).unwrap_or_default();
-            let status = presence
-                .iter()
-                .find(|(k, _)| k == "steam_display" || k == "status")
-                .map(|(_, v)| v.clone())
-                .unwrap_or_default();
-            // The overlay may show a LAN peer's private address, nothing else: internet
-            // peers (rooms, public players) never have theirs on screen.
-            let trust = lan.and_then(|l| l.peer_trust(p));
-            let ip = lan
-                .filter(|_| trust == Some(peerparty_core::Trust::Lan))
-                .and_then(|l| l.peer_direct_ip(p))
-                .filter(|ip| peerparty_core::inet::redact::is_local(*ip))
-                .map(|ip| ip.to_string())
-                .unwrap_or_default();
-            let via = match trust {
-                Some(peerparty_core::Trust::Public) => "public",
-                Some(peerparty_core::Trust::Room) => "room",
-                _ => "lan",
-            };
-            let fp = lan.and_then(|l| l.peer_key(p)).unwrap_or_default();
-            // A dedicated server goes by the name it advertises, if it has one.
-            let server = crate::net::is_server_peer(p);
-            let this_pc = on_this_pc(p);
-            let name = presence
-                .iter()
-                .find(|(k, v)| server && k == crate::net::SERVER_NAME_KEY && !v.trim().is_empty())
-                .map_or(name, |(_, v)| v.clone());
-            Json::obj(vec![
-                ("id", Json::str(p.hex())),
-                ("name", Json::str(name)),
-                ("server", Json::Bool(server)),
-                ("this_pc", Json::Bool(this_pc)),
-                ("with_me", Json::Bool(with_me)),
-                ("status", Json::str(status)),
-                ("ip", Json::str(ip)),
-                ("via", Json::str(via)),
-                ("fp", Json::str(fp)),
-                ("same_build", Json::Bool(crate::net::same_build(p))),
-                ("muted", Json::Bool(crate::voice::player_muted(p))),
-            ])
-        })
-        .collect();
+    let peers: Vec<Json> = if let Some(l) = lan {
+        l.peers()
+            .into_iter()
+            .filter(|(p, _)| !crate::net::has_live_host(*p))
+            .map(|(p, name)| {
+                // In our lobby, or with us in a session whose lobbies don't say so
+                // (demonware/mm.rs `together`).
+                let with_me = here.as_ref().is_some_and(|h| h.member(p).is_some()) || crate::invite::in_our_session(p);
+                let presence = l.presence(p);
+                let status = presence
+                    .iter()
+                    .find(|(k, _)| k == "steam_display" || k == "status")
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_default();
+                // The overlay may show a LAN peer's virtual LAN or private address,
+                // nothing else: internet peers (rooms, public players) never have their
+                // real address on screen (they get a synthetic typed-IP address below).
+                let trust = l.peer_trust(p);
+                let ip = if trust == Some(peerparty_core::Trust::Lan) {
+                    if vlan_on {
+                        peerparty_core::fwd::Forwarder::vlan_address_of(p).to_string()
+                    } else {
+                        l.peer_direct_ip(p)
+                            .filter(|ip| peerparty_core::inet::redact::is_local(*ip))
+                            .map(|ip| ip.to_string())
+                            .unwrap_or_default()
+                    }
+                } else {
+                    String::new()
+                };
+                let via = match trust {
+                    Some(peerparty_core::Trust::Public) => "public",
+                    Some(peerparty_core::Trust::Room) => "room",
+                    _ => "lan",
+                };
+                let fp = l.peer_key(p).unwrap_or_default();
+                // A dedicated server goes by the name it advertises, if it has one.
+                let server = crate::net::is_server_peer(p);
+                let this_pc = on_this_pc(p);
+                let name = presence
+                    .iter()
+                    .find(|(k, v)| server && k == crate::net::SERVER_NAME_KEY && !v.trim().is_empty())
+                    .map_or(name, |(_, v)| v.clone());
+                Json::obj(vec![
+                    ("id", Json::str(p.hex())),
+                    ("name", Json::str(name)),
+                    ("server", Json::Bool(server)),
+                    ("this_pc", Json::Bool(this_pc)),
+                    ("with_me", Json::Bool(with_me)),
+                    ("status", Json::str(status)),
+                    ("ip", Json::str(ip)),
+                    ("via", Json::str(via)),
+                    ("fp", Json::str(fp)),
+                    ("same_build", Json::Bool(crate::net::same_build(p))),
+                    ("muted", Json::Bool(crate::voice::player_muted(p))),
+                ])
+            })
+            .collect()
+    } else if vlan_on {
+        // Official Servers split-screen (or before an SDK starts `Lan`): show the other
+        // local copies on the virtual LAN board with their routable `10.240/12` IPs.
+        crate::net::vlan::local_peers_snapshot()
+            .into_iter()
+            .map(|(slot, pid, vip)| {
+                Json::obj(vec![
+                    ("id", Json::str(pid.hex())),
+                    ("name", Json::str(format!("Player {}", slot + 1))),
+                    ("server", Json::Bool(false)),
+                    ("this_pc", Json::Bool(true)),
+                    ("with_me", Json::Bool(false)),
+                    ("status", Json::str("")),
+                    ("ip", Json::str(vip.to_string())),
+                    ("via", Json::str("lan")),
+                    ("fp", Json::str("")),
+                    ("same_build", Json::Bool(true)),
+                    ("muted", Json::Bool(false)),
+                ])
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     fields.push(("peers", Json::Arr(peers)));
     fields.push(("voice", Json::obj(vec![("in_use", Json::Bool(crate::voice::in_use())), ("mic", Json::Bool(crate::voice::mic_on()))])));
     // The overlay's Internet page: how internet play is doing, with no addresses (the
@@ -647,10 +740,20 @@ fn state() -> String {
                         ("resent", Json::u64(p.resent)),
                         ("ipv6", Json::Bool(p.ipv6)),
                         // What to type in a game that asks for an IP (ipfwd.rs): a
-                        // stand-in, never the player's real address.
+                        // synthetic virtual LAN (`10.240/12`) or stand-in (`198.18/15`)
+                        // address, never the player's real address.
                         (
                             "address",
-                            Json::str(p.id.map(|id| peerparty_core::fwd::Forwarder::address_of(id).to_string()).unwrap_or_default()),
+                            Json::str(
+                                p.id.map(|id| {
+                                    if vlan_on {
+                                        peerparty_core::fwd::Forwarder::vlan_address_of(id).to_string()
+                                    } else {
+                                        peerparty_core::fwd::Forwarder::address_of(id).to_string()
+                                    }
+                                })
+                                .unwrap_or_default(),
+                            ),
                         ),
                     ])
                 })

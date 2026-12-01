@@ -40,6 +40,13 @@ pub struct GameState {
     /// Which of this PC's player slots this copy holds: 0 is the first player, 1 and up
     /// another copy of the game on this PC (another player, saves of its own).
     pub me_slot: u32,
+    /// This copy's own routable private / virtual LAN IP (never a public internet address).
+    pub me_ip: String,
+    /// Single-copy internet stand-in (`198.18/15`) friends over the internet type to reach us
+    /// (empty in virtual LAN mode, where `me_ip` in `10.240/12` works for everyone).
+    pub me_stand_in: String,
+    /// True when started in Official Servers mode (PeerParty's SDK networking is off).
+    pub official_servers: bool,
     /// A voice chat is on in the game, and whether the player's microphone is.
     pub voice_in_use: bool,
     pub mic_on: bool,
@@ -102,6 +109,17 @@ pub struct NetInfo {
     /// the stand-in address games that ask for an IP reach them at, and whether the
     /// tunnel runs over direct IPv6.
     pub peers: Vec<(String, Option<u64>, u64, String, bool)>,
+}
+
+/// Keeps only a private / synthetic (`10.240/12`, `198.18/15`, RFC1918) IP string;
+/// anything else — including any public internet address — becomes empty.
+fn local_ip_only(s: &str) -> String {
+    s.trim()
+        .parse::<std::net::IpAddr>()
+        .ok()
+        .filter(|ip| peerparty_core::inet::redact::is_local(*ip))
+        .map(|ip| ip.to_string())
+        .unwrap_or_default()
 }
 
 /// Replaces anything in `s` that reads as an IP address on the internet with "hidden".
@@ -222,6 +240,9 @@ impl GameState {
             newer_version: v.get("lan_newer_version").and_then(Value::as_bool).unwrap_or(false),
             me: v.get("me").map(|m| s(m, "name")).unwrap_or_default(),
             me_slot: v.get("me").and_then(|m| m.get("slot")).and_then(Value::as_u64).map_or(0, |n| n as u32),
+            me_ip: v.get("me").map(|m| local_ip_only(&s(m, "ip"))).unwrap_or_default(),
+            me_stand_in: v.get("me").map(|m| local_ip_only(&s(m, "stand_in"))).unwrap_or_default(),
+            official_servers: v.get("official_servers").and_then(Value::as_bool).unwrap_or(false),
             peers: arr(v, "peers")
                 .iter()
                 .map(|p| Peer {
@@ -392,6 +413,10 @@ enum Action {
     /// Copy the room code we're in; type the copied one into the game.
     CopyCode,
     PasteCode,
+    /// Copy a local / virtual LAN / stand-in IP to the clipboard for typed-IP games.
+    CopyMyIp,
+    CopyMyStandIn,
+    CopyPeerIp(usize),
     Invite(usize),
     Join(usize),
     Profile(usize),
@@ -916,14 +941,19 @@ impl Overlay {
         Some(if *v6 { t!("overlay.d_ipv6", ping = ping) } else { ping })
     }
 
-    /// The stand-in address a game that asks for an IP reaches an internet player at.
+    /// The stand-in or virtual LAN address a game that asks for an IP reaches an internet player at.
     fn ip_to_type(&self, p: &Peer) -> Option<String> {
         let (.., address, _) = self.state.internet.iter().flat_map(|n| &n.peers).find(|x| x.0 == p.name)?;
         (!address.is_empty() && address != "hidden").then(|| address.clone())
     }
 
+    /// The routable IP a player can type in-game to reach `p` (never a public internet IP).
+    fn peer_connect_ip(&self, p: &Peer) -> Option<String> {
+        p.shown_ip().or_else(|| self.ip_to_type(p))
+    }
+
     /// A player's line under their name: what they're doing, where they play from, their
-    /// ping over the internet, and a different version of the game.
+    /// routable IP (if any), their ping over the internet, and a different version of the game.
     fn peer_detail(&self, p: &Peer) -> String {
         let mut parts = vec![if p.server {
             t!("overlay.dedicated_server").to_string()
@@ -936,8 +966,10 @@ impl Overlay {
         }];
         if p.public() {
             parts.push(t!("overlay.public_player").to_string());
+            parts.extend(self.ip_to_type(p));
         } else if p.via == "room" {
             parts.push(t!("overlay.your_room").to_string());
+            parts.extend(self.ip_to_type(p));
         } else if let Some(ip) = p.shown_ip() {
             parts.push(ip);
         }
@@ -949,8 +981,8 @@ impl Overlay {
     }
 
     /// A player's one row, with the same buttons wherever it is: A does the likely thing
-    /// (join them; invite them when the game asked; their voice once they're with you),
-    /// X invites them here, Y their details.
+    /// (join them; copy their IP in Official Servers mode; invite them when the game asked;
+    /// their voice once they're with you), X invites them here, Y their details.
     fn peer_row(&self, i: usize) -> Row {
         let st = &self.state;
         let p = &st.peers[i];
@@ -960,6 +992,8 @@ impl Overlay {
             // Join asks the game to join the server (the hook's steamgs.rs).
             let r = Row::action(name, detail, Action::Join(i), t!("overlay.join"));
             if p.public() { r.third(details.0, details.1) } else { r }
+        } else if st.official_servers && self.peer_connect_ip(p).is_some() {
+            Row::action(name, detail, Action::CopyPeerIp(i), t!("overlay.copy_ip")).third(details.0, details.1)
         } else if self.invite_mode {
             Row::action(name, detail, Action::Invite(i), t!("overlay.invite")).third(details.0, details.1)
         } else if p.with_me && st.voice_in_use {
@@ -1086,17 +1120,29 @@ impl Overlay {
             Row::setting(t!("overlay.keyboard_to"), t!("overlay.keyboard_to_detail"), kbm_val, Action::KeyboardStep(1), (Action::KeyboardStep(-1), Action::KeyboardStep(1)))
                 .icon(Icon::Keyboard, Tone::Plain),
         );
+        if !self.state.me_ip.is_empty() {
+            rows.push(
+                Row::action(t!("overlay.your_ip", ip = self.state.me_ip), t!("overlay.your_ip_detail"), Action::CopyMyIp, t!("overlay.copy_ip"))
+                    .icon(Icon::Link, Tone::Plain),
+            );
+        }
         rows
     }
 
-    /// Network: this PC's problems (the firewall fixed here), the home network, internet
-    /// play and its switch.
+    /// Network: this PC's own IP & problems (the firewall fixed here), the home network,
+    /// internet play and its switch.
     fn network_rows(&self) -> Vec<Row> {
         let st = &self.state;
         let mut rows = Vec::new();
         let problems = self.problems();
-        if !problems.is_empty() || st.lan_unreachable.is_some() {
+        if !problems.is_empty() || st.lan_unreachable.is_some() || !st.me_ip.is_empty() {
             rows.push(Row::header(t!("overlay.net_pc")));
+        }
+        if !st.me_ip.is_empty() {
+            rows.push(
+                Row::action(t!("overlay.your_ip", ip = st.me_ip), t!("overlay.your_ip_detail"), Action::CopyMyIp, t!("overlay.copy_ip"))
+                    .icon(Icon::Link, Tone::Plain),
+            );
         }
         if problems.is_empty() && st.lan_unreachable.is_some() {
             rows.push(Row::info(t!("overlay.net_fw_ok"), t!("overlay.net_fw_ok_detail")).icon(Icon::Shield, Tone::Good));
@@ -1113,6 +1159,12 @@ impl Overlay {
             rows.push(
                 Row::toggle(t!("overlay.net_switch"), if st.internet_on { t!("overlay.net_switch_on") } else { t!("overlay.net_switch_off") }, st.internet_on, Action::ToggleInternet)
                     .icon(Icon::Globe, if st.internet_on { Tone::Good } else { Tone::Plain }),
+            );
+        }
+        if st.internet_on && !st.me_stand_in.is_empty() && st.me_stand_in != st.me_ip {
+            rows.push(
+                Row::action(t!("overlay.your_internet_ip", ip = st.me_stand_in), t!("overlay.your_internet_ip_detail"), Action::CopyMyStandIn, t!("overlay.copy_ip"))
+                    .icon(Icon::Globe, Tone::Plain),
             );
         }
         if st.internet_on {
@@ -1188,8 +1240,16 @@ impl Overlay {
         if !p.with_me && !p.server && st.can_invite {
             rows.push(Row::action(t!("overlay.invite_to_yours"), "", Action::Invite(i), t!("overlay.invite")).icon(Icon::People, Tone::Plain));
         }
-        if !p.with_me {
+        if !p.with_me && !st.official_servers {
             rows.push(Row::action(t!("overlay.join_theirs"), "", Action::Join(i), t!("overlay.join")).icon(Icon::Play, Tone::Plain));
+        }
+        if !p.with_me
+            && let Some(ip) = self.peer_connect_ip(p)
+        {
+            rows.push(
+                Row::action(t!("overlay.peer_ip", ip = ip), t!("overlay.peer_ip_detail"), Action::CopyPeerIp(i), t!("overlay.copy_ip"))
+                    .icon(Icon::Link, Tone::Plain),
+            );
         }
         if p.public() {
             let armed = self.block_armed.as_ref().is_some_and(|(a, at)| a == &p.id && at.elapsed() < BLOCK_ARMED);
@@ -1221,6 +1281,26 @@ impl Overlay {
             Action::CopyCode => {
                 if let Some(l) = st.lobby.as_ref().filter(|l| l.kind == "photon.room") {
                     out.push(msg(HostMsg::Copy { text: l.id.clone() }));
+                }
+            }
+            Action::CopyMyIp => {
+                if !st.me_ip.is_empty() {
+                    let ip = st.me_ip.clone();
+                    out.push(msg(HostMsg::Copy { text: ip.clone() }));
+                    self.notice = Some((t!("overlay.copied_ip", ip = ip), Instant::now() + Duration::from_secs(3)));
+                }
+            }
+            Action::CopyMyStandIn => {
+                if !st.me_stand_in.is_empty() {
+                    let ip = st.me_stand_in.clone();
+                    out.push(msg(HostMsg::Copy { text: ip.clone() }));
+                    self.notice = Some((t!("overlay.copied_ip", ip = ip), Instant::now() + Duration::from_secs(3)));
+                }
+            }
+            Action::CopyPeerIp(i) => {
+                if let Some(ip) = st.peers.get(i).and_then(|p| self.peer_connect_ip(p)) {
+                    out.push(msg(HostMsg::Copy { text: ip.clone() }));
+                    self.notice = Some((t!("overlay.copied_ip", ip = ip), Instant::now() + Duration::from_secs(3)));
                 }
             }
             Action::PasteCode => {
@@ -1876,6 +1956,68 @@ mod tests {
         out.clear();
         o.act(Action::Unblock, &mut prefs, &mut out);
         assert!(matches!(&out[..], [Cmd::Hook(HostMsg::Unblock { peer })] if peer == "cc"));
+    }
+
+    /// Your own IP and other players' routable IPs are shown (with one-click Copy IP) across
+    /// virtual LAN, single-copy internet, and Official Servers split-screen modes, while any
+    /// public internet address in `me.ip` / `me.stand_in` is refused.
+    #[test]
+    fn overlay_shows_own_and_peer_routable_ips_and_copies_them() {
+        let mut o = Overlay::new("Game".into());
+        o.state = GameState::from_json(&serde_json::json!({
+            "t": "state",
+            "me": {"id": "aa", "name": "Kim", "ip": "192.168.1.10", "stand_in": "198.18.4.5"},
+            "internet_on": true,
+            "internet_configured": true,
+            "peers": [
+                {"id": "bb", "name": "Sam", "with_me": false, "ip": "10.251.9.42", "via": "lan", "this_pc": true},
+                {"id": "cc", "name": "Pat", "with_me": false, "ip": "", "via": "room"}
+            ],
+            "internet": [{"mode": "room", "online": true, "nat": "open", "peers": [{"name": "Pat", "rtt_ms": 18, "address": "10.244.7.8"}]}]
+        }));
+        // Network page shows both own LAN IP and single-copy internet stand-in IP.
+        o.open(Page::Network, false);
+        let net_rows = o.rows();
+        assert!(net_rows.iter().any(|r| r.title == "Your IP: 192.168.1.10" && r.main == Action::CopyMyIp));
+        assert!(net_rows.iter().any(|r| r.title == "Your internet IP: 198.18.4.5" && r.main == Action::CopyMyStandIn));
+
+        // Players page shows both local virtual LAN IP and internet player's virtual LAN IP.
+        o.open(Page::Players, false);
+        let player_rows = o.rows();
+        let sam = player_rows.iter().find(|r| r.title == "Sam").expect("Sam listed");
+        assert!(sam.detail.contains("10.251.9.42"), "{}", sam.detail);
+        let pat = player_rows.iter().find(|r| r.title == "Pat").expect("Pat listed");
+        assert!(pat.detail.contains("10.244.7.8"), "{}", pat.detail);
+
+        // Profile page offers Copy IP for any player with a routable IP.
+        o.open(Page::Profile("cc".into()), false);
+        assert!(o.rows().iter().any(|r| r.title == "IP to type: 10.244.7.8" && r.main == Action::CopyPeerIp(1)));
+
+        // Acting on CopyMyIp / CopyMyStandIn / CopyPeerIp sends HostMsg::Copy and shows a notice.
+        let mut prefs = Prefs::default();
+        let mut out = Vec::new();
+        o.act(Action::CopyMyIp, &mut prefs, &mut out);
+        assert!(matches!(&out[..], [Cmd::Hook(HostMsg::Copy { text })] if text == "192.168.1.10"));
+        assert!(o.notice.as_ref().is_some_and(|(n, _)| n.contains("192.168.1.10")));
+        out.clear();
+        o.act(Action::CopyMyStandIn, &mut prefs, &mut out);
+        assert!(matches!(&out[..], [Cmd::Hook(HostMsg::Copy { text })] if text == "198.18.4.5"));
+        out.clear();
+        o.act(Action::CopyPeerIp(1), &mut prefs, &mut out);
+        assert!(matches!(&out[..], [Cmd::Hook(HostMsg::Copy { text })] if text == "10.244.7.8"));
+
+        // Official Servers split-screen mode uses Copy IP as the primary action on local peers
+        // and drops public IPs if they ever appear in `me.ip` / `me.stand_in`.
+        o.state = GameState::from_json(&serde_json::json!({
+            "t": "state",
+            "official_servers": true,
+            "me": {"id": "aa", "name": "Player 1", "ip": "203.0.113.9", "stand_in": "8.8.8.8"},
+            "peers": [{"id": "bb", "name": "Player 2", "ip": "10.251.9.42", "via": "lan", "this_pc": true}]
+        }));
+        assert!(o.state.me_ip.is_empty() && o.state.me_stand_in.is_empty());
+        o.open(Page::Players, false);
+        let p2 = o.rows().into_iter().find(|r| r.title == "Player 2").expect("Player 2 listed");
+        assert_eq!(p2.main, Action::CopyPeerIp(0));
     }
 
     /// A dedicated server is listed by its own name as a server: no version warning
@@ -2620,12 +2762,12 @@ mod tests {
             o.rows().iter().filter(|r| r.selectable).map(|r| r.main).collect()
         };
         assert!(actions(&mut o, "bb").is_empty(), "Sam is in your lobby");
-        assert_eq!(actions(&mut o, "cc"), [Action::Invite(1), Action::Join(1)]);
+        assert_eq!(actions(&mut o, "cc"), [Action::Invite(1), Action::Join(1), Action::CopyPeerIp(1)]);
         o.state.can_invite = false;
-        assert_eq!(actions(&mut o, "cc"), [Action::Join(1)]);
+        assert_eq!(actions(&mut o, "cc"), [Action::Join(1), Action::CopyPeerIp(1)]);
         o.state.can_invite = true;
         o.state.peers[1].server = true;
-        assert_eq!(actions(&mut o, "cc"), [Action::Join(1)]);
+        assert_eq!(actions(&mut o, "cc"), [Action::Join(1), Action::CopyPeerIp(1)]);
     }
 
     #[test]
