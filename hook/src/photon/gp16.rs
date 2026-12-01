@@ -80,16 +80,16 @@ fn write_typed(w: &mut Vec<u8>, v: &Value, depth: usize) -> R<()> {
         Value::Event(e) => {
             w.push(EVENT);
             w.push(e.code);
-            write_params(w, &e.params)?;
+            write_params_at(w, &e.params, depth + 1)?;
         }
         Value::Request(q) => {
             w.push(REQUEST);
             w.push(q.code);
-            write_params(w, &q.params)?;
+            write_params_at(w, &q.params, depth + 1)?;
         }
         Value::Response(r) => {
             w.push(RESPONSE);
-            write_response_body(w, r)?;
+            write_response_at(w, r, depth + 1)?;
         }
         _ => {
             w.push(ARRAY);
@@ -318,15 +318,26 @@ fn array_payload(w: &mut Vec<u8>, v: &Value, depth: usize) -> R<()> {
 }
 
 pub fn write_params(w: &mut Vec<u8>, p: &Params) -> R<()> {
+    write_params_at(w, p, 1)
+}
+
+fn write_params_at(w: &mut Vec<u8>, p: &Params, depth: usize) -> R<()> {
     len16(w, p.len())?;
     for (k, v) in p {
         w.push(*k);
-        write_typed(w, v, 1)?;
+        write_typed(w, v, depth)?;
     }
     Ok(())
 }
 
 pub fn write_response_body(w: &mut Vec<u8>, r: &Response) -> R<()> {
+    write_response_at(w, r, 1)
+}
+
+fn write_response_at(w: &mut Vec<u8>, r: &Response, depth: usize) -> R<()> {
+    if depth > MAX_DEPTH {
+        return Err("value nested too deep");
+    }
     w.push(r.code);
     w.extend_from_slice(&r.ret.to_be_bytes());
     match r.debug.as_deref() {
@@ -336,7 +347,7 @@ pub fn write_response_body(w: &mut Vec<u8>, r: &Response) -> R<()> {
         }
         _ => w.push(NULL),
     }
-    write_params(w, &r.params)
+    write_params_at(w, &r.params, depth)
 }
 
 // ---- reading ----
@@ -631,6 +642,25 @@ mod depth_tests {
                         let mut params = [0u8, 1, 9].to_vec();
                         params.extend_from_slice(&nested(levels));
                         assert_eq!(read_params(&mut Rd::new(&params)), Err("value nested too deep"));
+                    }
+                    let build = |levels: usize, mut v: Value| {
+                        for _ in 0..levels {
+                            let params = vec![(9, v)];
+                            v = match outer {
+                                REQUEST => Value::Request(Box::new(Request { code: 1, params })),
+                                EVENT => Value::Event(Box::new(EventMsg { code: 1, params })),
+                                _ => Value::Response(Box::new(Response { code: 1, ret: 0, debug: None, params })),
+                            };
+                        }
+                        v
+                    };
+                    assert!(write_value(&mut Vec::new(), &build(MAX_DEPTH - 1, Value::Null)).is_ok());
+                    let deep = build(MAX_DEPTH + 2, Value::Null);
+                    assert_eq!(write_value(&mut Vec::new(), &deep), Err("value nested too deep"));
+                    assert_eq!(write_params(&mut Vec::new(), &vec![(9, deep)]), Err("value nested too deep"));
+                    if outer == RESPONSE {
+                        let empty_leaf = Value::Response(Box::new(Response { code: 1, ret: 0, debug: None, params: vec![] }));
+                        assert_eq!(write_value(&mut Vec::new(), &build(MAX_DEPTH, empty_leaf)), Err("value nested too deep"));
                     }
                 }
             })
