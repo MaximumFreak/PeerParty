@@ -2,6 +2,8 @@
 //! player may send and is sent: rations, caps on what reaches the game (`cap_public`), and
 //! addresses replaced with stand-ins on the way in and out (`scrub_public`).
 
+use std::sync::Mutex;
+
 use super::*;
 
 /// A token bucket: `burst` at once, then one more every `every`.
@@ -123,9 +125,40 @@ pub(super) fn cap_presence(kv: &mut Vec<(String, String)>) {
 
 /// What a public player's lobbies may hold (EOS's own limits are lower: 64 attributes,
 /// 1000-character values), so a stranger can't hand the game oversized or endless data.
+/// A layer whose values run longer calls `allow_longer_public_values` for its own
+/// namespace and refuses anything past that itself; every other lobby stays here.
 pub(super) const PUBLIC_ATTRS: usize = 100;
 pub(super) const PUBLIC_KEY_BYTES: usize = 256;
-pub(super) const PUBLIC_VALUE_BYTES: usize = 1000;
+pub const PUBLIC_VALUE_BYTES: usize = 1000;
+/// The most `allow_longer_public_values` will grant one namespace.
+pub const PUBLIC_VALUE_BYTES_LONG: usize = 10_000;
+
+static LONG_VALUES: Mutex<Vec<(&'static str, usize)>> = Mutex::new(Vec::new());
+
+/// Lets public lobbies in `namespace` carry text values up to `bytes`, and no further
+/// than `PUBLIC_VALUE_BYTES_LONG`. Other namespaces stay at `PUBLIC_VALUE_BYTES`.
+pub fn allow_longer_public_values(namespace: &'static str, bytes: usize) {
+    if namespace.is_empty() {
+        return;
+    }
+    let bytes = bytes.clamp(PUBLIC_VALUE_BYTES, PUBLIC_VALUE_BYTES_LONG);
+    let mut granted = LONG_VALUES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(slot) = granted.iter_mut().find(|(n, _)| *n == namespace) {
+        slot.1 = slot.1.max(bytes);
+    } else {
+        granted.push((namespace, bytes));
+    }
+}
+
+pub(super) fn public_value_limit(namespace: &str) -> usize {
+    LONG_VALUES.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(n, _)| *n == namespace).map_or(PUBLIC_VALUE_BYTES, |(_, n)| *n)
+}
+
+/// The text cap for member attributes of `namespace`, or the usual cap when that lobby
+/// isn't one we know (a member update names the lobby, not its namespace).
+pub(super) fn member_value_limit(namespace: Option<&str>) -> usize {
+    namespace.map(public_value_limit).unwrap_or(PUBLIC_VALUE_BYTES)
+}
 pub(super) const PUBLIC_MEMBERS: usize = 64;
 pub(super) const PUBLIC_ID_BYTES: usize = 256;
 pub(super) const PUBLIC_CONNECT_BYTES: usize = 1024;
@@ -157,11 +190,11 @@ pub(super) const PUBLIC_PRESENCE_BURST: f32 = 8.0;
 pub(super) const PUBLIC_PRESENCE_EVERY: Duration = Duration::from_millis(500);
 
 /// Drops attributes that are too big and keeps at most `PUBLIC_ATTRS`.
-pub(super) fn cap_attrs(attrs: &mut Vec<Attr>) {
+fn cap_attrs_to(attrs: &mut Vec<Attr>, value_bytes: usize) {
     attrs.retain(|a| {
         a.key.len() <= PUBLIC_KEY_BYTES
             && match &a.value {
-                crate::lobby::Value::Str(s) => s.len() <= PUBLIC_VALUE_BYTES,
+                crate::lobby::Value::Str(s) => s.len() <= value_bytes,
                 crate::lobby::Value::Double(d) => d.is_finite(),
                 _ => true,
             }
@@ -180,9 +213,10 @@ pub(super) fn cap_lobby(l: &mut Lobby) -> bool {
         return false;
     }
     l.max_members = l.max_members.min(PUBLIC_MEMBERS as u32);
-    cap_attrs(&mut l.attrs);
+    let limit = public_value_limit(&l.namespace);
+    cap_attrs_to(&mut l.attrs, limit);
     for m in &mut l.members {
-        cap_attrs(&mut m.attrs);
+        cap_attrs_to(&mut m.attrs, limit);
     }
     true
 }
@@ -279,6 +313,10 @@ pub(super) fn plain_connect(connect: &str) -> bool {
 }
 
 pub(super) fn cap_public(msg: &mut Msg) -> bool {
+    cap_scoped(msg, |_| PUBLIC_VALUE_BYTES)
+}
+
+fn cap_scoped(msg: &mut Msg, member_limit: impl Fn(&str) -> usize) -> bool {
     match msg {
         Msg::Presence { kv } => cap_presence(kv),
         Msg::SearchReply { lobbies, .. } => {
@@ -286,7 +324,7 @@ pub(super) fn cap_public(msg: &mut Msg) -> bool {
             lobbies.truncate(PUBLIC_MEMBERS);
         }
         Msg::State { lobby, .. } => return cap_lobby(lobby),
-        Msg::MemberAttrs { attrs, .. } => cap_attrs(attrs),
+        Msg::MemberAttrs { lobby, attrs } => cap_attrs_to(attrs, member_limit(lobby)),
         Msg::Invite { connect, lobby } => {
             if connect.len() > PUBLIC_CONNECT_BYTES || !plain_connect(connect) {
                 return false;
@@ -314,7 +352,19 @@ impl Inner {
         if msg_socket(msg).is_some_and(|s| s.len() > PUBLIC_SOCKET_BYTES) {
             return Err(Some(("a channel".to_string(), "ignored: its name is too long to be one of ours")));
         }
-        if !cap_public(msg) {
+        // A member update names a lobby but not its namespace. `receive` holds no state
+        // lock here, so this one is taken only to read that lobby, then let go.
+        let member_limit = if let Msg::MemberAttrs { lobby, .. } = &msg {
+            let s = self.state.lock().unwrap();
+            Some(member_value_limit(s.lobbies.get(lobby).map(|h| h.lobby.namespace.as_str())))
+        } else {
+            None
+        };
+        let ok = match member_limit {
+            Some(limit) => cap_scoped(msg, |_| limit),
+            None => cap_public(msg),
+        };
+        if !ok {
             return Err(None);
         }
         // The stand-in is an HMAC: worked out only for what can carry an address, not

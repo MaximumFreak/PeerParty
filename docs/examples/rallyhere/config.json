@@ -1,0 +1,4 @@
+{
+  "_note": "Made-up values. Replace the hosts with the title's own; its title data goes in the config folder, one file per API.",
+  "hosts": ["api.example-game.invalid"]
+}

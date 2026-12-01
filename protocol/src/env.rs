@@ -106,6 +106,10 @@ pub const PLAYFAB: &str = "PEERPARTY_PLAYFAB";
 pub const PLAYFAB_DIR: &str = "PEERPARTY_PLAYFAB_DIR";
 pub const UGS: &str = "PEERPARTY_UGS";
 pub const UGS_DIR: &str = "PEERPARTY_UGS_DIR";
+pub const RALLYHERE: &str = "PEERPARTY_RALLYHERE";
+/// The hosts of the game's RallyHere API, comma separated: in place of the config file's.
+pub const RALLYHERE_HOSTS: &str = "PEERPARTY_RALLYHERE_HOSTS";
+pub const RALLYHERE_DIR: &str = "PEERPARTY_RALLYHERE_DIR";
 pub const GALAXY_DIR: &str = "PEERPARTY_GALAXY_DIR";
 pub const DEMONWARE: &str = "PEERPARTY_DEMONWARE";
 pub const DEMONWARE_DIR: &str = "PEERPARTY_DEMONWARE_DIR";

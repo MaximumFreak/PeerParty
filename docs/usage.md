@@ -190,7 +190,7 @@ both.
   that event), a notification appears, and the player accepts or declines in the
   overlay.
 - `PEERPARTY_MODE_<SERVICE>=lan|official|auto` (`PHOTON`, `UGS`, `EOS`, `PLAYFAB`,
-  `STEAM`, `GALAXY`; and `STEAMID`, default `auto`: `lan` shows the game a SteamID of its own for
+  `RALLYHERE`, `STEAM`, `GALAXY`; and `STEAMID`, default `auto`: `lan` shows the game a SteamID of its own for
   this PC so players never share one, `official` keeps the one its steam_api gives, `auto` is
   `lan` unless the Steam client runs the game): PeerParty's own stand-in (your local network, room and public players), the service's official servers (the
   game meets real online players), or official when they answer and PeerParty's otherwise. Set by the launcher from its settings,
@@ -298,6 +298,11 @@ both.
 - `PEERPARTY_UGS=0` / `=1`: never / always answer Unity Gaming Services' Authentication,
   Lobby and Relay locally (default: for games that ship Unity's Lobby, Relay or
   Multiplayer SDK).
+- `PEERPARTY_RALLYHERE=0` / `=1`: never / always answer RallyHere's web API locally, for the
+  title's hosts (default: on once hosts are known, below). `=1` without any host logs that
+  they are missing and stays off. `PEERPARTY_RALLYHERE_HOSTS=host,host` names the hosts in
+  place of the config file's, and `PEERPARTY_RALLYHERE_DIR=folder` reads the config and keeps
+  its data in that folder instead of `%LOCALAPPDATA%\peerparty\rallyhere\<exe stem, lowercase>`.
 - `PEERPARTY_VIVOX=0` / `=1`: never / always answer Vivox voice chat on the LAN
   (default: whenever Unity Gaming Services are answered locally, since Vivox would
   refuse that sign-in).
@@ -332,7 +337,7 @@ both.
   `display_change` (`WM_DISPLAYCHANGE` when the pane is resized) and `dpi` (DPI
   awareness). All are on by default.
 - `PEERPARTY_SKIP=layer,...`: turns PeerParty layers off for a game that objects to
-  one: `swap`, `invite`, `eos`, `steam`, `party`, `pfmp`, `playfab`, `photon`, `ugs`, `galaxy`, `demonware`, `dns`,
+  one: `swap`, `invite`, `eos`, `steam`, `party`, `pfmp`, `playfab`, `photon`, `ugs`, `rallyhere`, `galaxy`, `demonware`, `dns`,
   `padblock` (holding controllers back while the overlay shows), `present` (drawing the
   overlay inside the game), `ipfwd` (typed-IP forwarding to internet players, and the
   path to another PC's Photon servers; without it they're reached directly, which that
@@ -395,7 +400,7 @@ both.
   started from among them.
 - `PEERPARTY_HTTP_TRACE=1`: log the HTTP calls the game makes, through its curl or
   WinHTTP, to the services PeerParty stands in for (PlayFab, Unity Gaming Services,
-  Xbox Live, Demonware, Steam's Web API), with their URLs and bodies (up to 4 KB each;
+  RallyHere, Xbox Live, Demonware, Steam's Web API), with their URLs and bodies (up to 4 KB each;
   never their headers). Other hosts aren't logged. `PEERPARTY_XBL_TRACE=1` does the same.
 - `PEERPARTY_PATTERNS_DIR=folder`: the folder of pattern files to read instead of
   `%LOCALAPPDATA%\peerparty\patterns` (below).
@@ -665,6 +670,87 @@ Relay or Multiplayer SDK:
   N away ...: volume N%, pan P` (-1 left to +1 right); `voice: microphone '...'` and
   `voice: speakers '...' open` name the devices in use.
 
+In a game started through PeerParty, RallyHere (hook/src/rallyhere/), for games whose sign-in,
+sessions and notifications use RallyHere's web API over HTTPS. Every title has its own API
+host, so nothing is answered until the game's hosts are known:
+
+- Give the hosts in `PEERPARTY_RALLYHERE_HOSTS=api.example-game.invalid` or in the game's
+  config file (`"hosts"`). Lookups of those hosts go to PeerParty's local HTTPS service, and
+  its requests are answered there. A game whose libcurl is linked into its exe needs a
+  patterns file for it, see [A game's own libcurl](#a-games-own-libcurl). The mode `auto`
+  is LAN for this layer (it doesn't probe the service); `official` leaves the layer out, so
+  the game uses the real service.
+- The game's files are in `%LOCALAPPDATA%\peerparty\rallyhere\<exe stem, lowercase>\` (the
+  folder is named after the game's exe without `.exe`, in lowercase):
+
+  ```
+  config.json                  the title's hosts
+  config\session\template.json GET /session/v1/template: the session templates
+  config\session\regions.json  GET /session/v1/regions: the regions
+  config\session\instance.json a session's instance: its settings' defaults
+  config\config\kv.json        GET /config/v2/kv: the key-value settings
+  harvested\...                what official mode kept, in the same layout (below)
+  ```
+
+  Each file is read once per run, as UTF-8 text of at most 256 KiB. A wrong type or a bound
+  exceeded refuses the whole file, with one log line saying why. Keys starting with `_` and
+  unknown keys are ignored, so a `_note` can say where the values came from. Strings are at
+  most 1024 characters.
+- `config.json` holds `hosts`, a list of host names, at most 16 (a port and a trailing dot
+  are ignored). A refused config.json keeps the layer off for the run, even with
+  `PEERPARTY_RALLYHERE_HOSTS` set: fix the file, or remove it to use those. Its `templates`, `kv` and `instance` keys, which held the
+  title data before, are no longer read: the log says where each goes
+  (`rallyhere: config.json's "templates" is no longer read: it goes in config\session\template.json`).
+- The title data, one file per resource in a folder named after the API that answers it:
+  - `config\session\template.json`: an object keyed by session type, at most 64 entries. Each
+    is a session template with RallyHere's field names (the fields the web API documents;
+    unknown fields are dropped). Templates are per game and nothing works without them: a
+    session type with no template fails with RallyHere's error, and a `gap:` line in the log.
+  - `config\config\kv.json`: an object of strings, at most 256 entries: the key-value
+    settings the config service answers.
+  - `config\session\regions.json`: a list of regions, at most 64, each with a `region_id` and
+    optional `sort_order`, `custom_only` and `description`: what the regions route serves, in
+    place of the one local region.
+  - `config\session\instance.json`: `instance_startup_params`, an object whose values are
+    strings or objects of strings, and `join_params`, with `public_conn_str` and
+    `private_conn_str` as strings and `custom_data` an object of strings. Every hosted
+    instance is rendered with these keys: the game's own values win, and a default fills in a
+    key the game did not send. A default connection string is rewritten for a joiner only
+    when it holds an address. With public sessions on, an instance the game hosts may hold at
+    most 10,000 bytes (RallyHere's sessions; other lobbies stay at 1,000); a longer one is refused with
+    RallyHere's error (413) and the log line `rallyhere: instance of session <id> refused (413)`.
+- The examples, with made-up values, are in [docs/examples/rallyhere](examples/rallyhere):
+  `config.json` and the `config` folder.
+- Official mode harvests the title's data. With `PEERPARTY_MODE_RALLYHERE=official` the game
+  talks to the real service, and PeerParty copies what it sees of the title's data (session
+  templates, key-value settings, regions and the shape of a hosted instance's settings, with
+  every value left blank) into the `harvested\` folder beside config.json, in the layout of the
+  `config\` folder: `harvested\session\template.json`, and so on. Nothing about you or other
+  players is kept: no sign-in, tokens, inventory, friends, presence, ids or addresses. Files
+  are written only in official mode, atomically, each validated and at most 256 KiB, and an
+  identical file is not rewritten. Its curl calls are seen through the game's libcurl, so
+  that needs its patterns file too.
+- Precedence, per resource (the templates, the key-value settings, the regions, the instance's
+  settings): your `config\` file, then your `harvested\` one, then nothing. A file that is
+  refused (too big, not valid) counts as absent. The log says which was used:
+  `rallyhere: templates from config\session\template.json` or
+  `rallyhere: templates from harvested\session\template.json`.
+- Troubleshooting. In `%TEMP%\peerparty\logs\` look for `rallyhere: config.json read: N hosts`
+  (or `config.json refused: ...`), `rallyhere: PEERPARTY_RALLYHERE
+  is on but no hosts are known`, `rallyhere <method> <host><path> n=` for each answered request
+  (throttled), and `gap: rallyhere ...` for a route or a template that isn't answered. With
+  `PEERPARTY_HTTP_TRACE=1` the calls to the title's hosts are logged with their bodies (up to
+  4 KB each), which shows what the game sent and what came back. The game's own log shows what
+  it did with those answers; compare the two.
+- Voice through Epic works: a member of a session that asks for its Epic voice join gets a room
+  named after the session (the same for every member) and its own EOS user id, then the game joins
+  that room through the EOS layer, which puts the members in one LAN voice room (the same voice
+  settings and `PEERPARTY_VOICE=0` apply). Voice through Vivox, and a team's voice room, aren't
+  answered (the `voip` routes answer the unknown-route error, with a `gap:` line).
+- Not supported: matchmaking tickets, voice other than through Epic (see above),
+  inventory and DLC data (inventory reads empty, entitlements grant nothing, store writes are
+  refused).
+
 Offline (no internet at all, or the online services shut down):
 
 - Steam: lobbies, P2P, NetworkingSockets, friends and invites are all LAN. Steam in
@@ -680,6 +766,8 @@ Offline (no internet at all, or the online services shut down):
 - Photon: rooms are hosted by a copy on the LAN; Photon Cloud is never contacted.
 - Unity Gaming Services: sign-in, lobbies, relays and Vivox voice are PeerParty's (QoS
   and other Unity services are not).
+- RallyHere: sign-in, sessions, notifications and hosted instances are PeerParty's once
+  the title's hosts are in its config (or `PEERPARTY_RALLYHERE_HOSTS`); no internet is needed.
 - Finding each other: by UDP broadcast on the LAN, and copies on one PC also through a
   peer board (`%LOCALAPPDATA%\peerparty\peers`), which needs no network adapter at
   all.

@@ -1,0 +1,17 @@
+{
+  "_note": "Made-up values: GET /session/v1/template, the session templates by session type.",
+  "example_party": {
+    "engine_session_type": "example_party",
+    "can_join_matchmaking": true,
+    "can_be_created_by_players_directly": true,
+    "notify_on_reservation": false
+  },
+  "example_match": {
+    "engine_session_type": "example_match",
+    "can_be_created_by_players_directly": true,
+    "players_per_team": 4,
+    "platform_templates": {
+      "Steam": { "platform_id": 5, "platform": "Steam", "platform_session_type": "example_match" }
+    }
+  }
+}

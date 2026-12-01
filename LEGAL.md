@@ -44,7 +44,10 @@ players on one PC, directly with friends, and after its online services have clo
   - Demonware sign-in, lobby authentication and token requests succeed locally with
     PeerParty's own session tickets and tokens, and `bdDDL` checksum verification reports
     matching checksums; publisher files aren't bundled with PeerParty and are served only
-    when already cached on the player's own PC.
+    when already cached on the player's own PC;
+  - RallyHere sign-in succeeds as this copy's player, and the tokens handed back are
+    PeerParty's own; inventory reads come back empty, an entitlement check grants
+    nothing, and store writes are refused.
 - **No piracy.** PeerParty is for games you're licensed to run. Issues and pull requests
   about running unlicensed copies are closed.
 - **No cheating.** PeerParty stops a game in which EasyAntiCheat or BattlEye loads, or

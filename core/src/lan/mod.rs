@@ -29,7 +29,7 @@ mod tests;
 use channel::*;
 pub use lobby::JoinCheck;
 use lobby::*;
-pub use policy::{ChannelKind, Trust};
+pub use policy::{ChannelKind, PUBLIC_VALUE_BYTES, PUBLIC_VALUE_BYTES_LONG, Trust, allow_longer_public_values};
 use policy::*;
 
 use crate::id::{Identity, PeerId};

@@ -101,6 +101,9 @@ pub fn init(module: *mut core::ffi::c_void) {
             crate::ipc::start();
         }
         crate::config::modes::start();
+        // RallyHere's longer public values, once, when that layer is on. Off, this
+        // changes nothing for any other service.
+        crate::rallyhere::wanted();
         crate::input::init_from_env();
     }
     let mods = loaded_modules();

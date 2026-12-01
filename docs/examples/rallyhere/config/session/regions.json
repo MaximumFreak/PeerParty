@@ -1,0 +1,4 @@
+[
+  { "region_id": "1", "sort_order": 1, "custom_only": false, "description": "Example Region East" },
+  { "region_id": "2", "sort_order": 2, "custom_only": false, "description": "Example Region West" }
+]

@@ -18,7 +18,7 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use peerparty_protocol::catalog::{AutoProbe, SDKS, SdkEntry, sdk_label};
+use peerparty_protocol::catalog::{AutoProbe, SDKS, SdkEntry, sdk_entry, sdk_label};
 pub use peerparty_protocol::env::SdkMode as Mode;
 
 use crate::log;
@@ -124,19 +124,25 @@ fn decide(sdk: &'static str, wait: bool) -> bool {
         Mode::Lan => false,
         Mode::Official => true,
         Mode::Auto => {
-            // Under the loader lock the check's thread can't load what it needs, so
-            // waiting for it would only stall the game.
-            let wait = wait && !crate::watch::in_loader();
-            let deadline = Instant::now() + if wait { WAIT } else { Duration::ZERO };
-            loop {
-                if let Some((_, v)) = crate::sys::lock(&PROBED).iter().find(|(s, _)| *s == sdk) {
-                    break *v;
+            // Nothing to probe (RallyHere, the Steam player id, Xbox Live): auto is LAN.
+            // No check is started, so waiting would only stall the game.
+            if sdk_entry(sdk).is_none_or(|s| s.auto_probe == AutoProbe::None) {
+                false
+            } else {
+                // Under the loader lock the check's thread can't load what it needs, so
+                // waiting for it would only stall the game.
+                let wait = wait && !crate::watch::in_loader();
+                let deadline = Instant::now() + if wait { WAIT } else { Duration::ZERO };
+                loop {
+                    if let Some((_, v)) = crate::sys::lock(&PROBED).iter().find(|(s, _)| *s == sdk) {
+                        break *v;
+                    }
+                    if Instant::now() >= deadline || STARTED.get().is_none() {
+                        log!("modes: {sdk} is auto but its check hasn't finished; using LAN");
+                        break false;
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
                 }
-                if Instant::now() >= deadline || STARTED.get().is_none() {
-                    log!("modes: {sdk} is auto but its check hasn't finished; using LAN");
-                    break false;
-                }
-                std::thread::sleep(Duration::from_millis(25));
             }
         }
     };

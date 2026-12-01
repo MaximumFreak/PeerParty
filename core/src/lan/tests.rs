@@ -82,12 +82,12 @@ fn public_lobbies_are_bounded() {
     l.max_members = 1000;
     l.attrs = vec![
         attr("ok", crate::lobby::Value::Str("fine".into())),
-        attr("huge", crate::lobby::Value::Str("v".repeat(5000))),
+        attr("huge", crate::lobby::Value::Str("v".repeat(PUBLIC_VALUE_BYTES + 1))),
         attr(&"k".repeat(300), crate::lobby::Value::Int(1)),
         attr("nan", crate::lobby::Value::Double(f64::NAN)),
     ];
     l.attrs.extend((0..500).map(|i| attr(&format!("a{i}"), crate::lobby::Value::Bool(true))));
-    l.members = vec![Member { id: PeerId([1; 16]), attrs: vec![attr("big", crate::lobby::Value::Str("m".repeat(2000)))] }];
+    l.members = vec![Member { id: PeerId([1; 16]), attrs: vec![attr("big", crate::lobby::Value::Str("m".repeat(PUBLIC_VALUE_BYTES + 1)))] }];
     let mut m = Msg::State { lobby: l.clone(), secret: [0; 32] };
     assert!(cap_public(&mut m));
     let Msg::State { lobby: got, .. } = m else { unreachable!() };
@@ -113,6 +113,34 @@ fn public_lobbies_are_bounded() {
     assert!(!cap_public(&mut Msg::Invite { connect: "+connect 1.2.3.4 +exec evil".into(), lobby: None }));
     assert!(!cap_public(&mut Msg::Invite { connect: "+connect 1.2.3.4;quit".into(), lobby: None }));
     assert!(!cap_public(&mut Msg::Invite { connect: "+connect 1.2.3.4\n+exec x".into(), lobby: None }));
+}
+
+/// A layer may raise the text cap for its own namespace. Every other lobby, and a
+/// member update for a lobby we don't know, stays at the usual cap.
+#[test]
+fn a_layer_can_raise_only_its_own_namespace() {
+    let attr = |k: &str, n: usize| Attr { key: k.into(), value: crate::lobby::Value::Str("v".repeat(n)), public: true };
+    let lobby = |ns: &str, n: usize, member: usize| {
+        let mut l = Lobby::new(ns);
+        l.id = "x".into();
+        l.attrs = vec![attr("body", n)];
+        l.members = vec![Member { id: PeerId([1; 16]), attrs: vec![attr("mine", member)] }];
+        l
+    };
+    let kept = |ns: &str, n: usize, member: usize| {
+        let mut m = Msg::State { lobby: lobby(ns, n, member), secret: [0; 32] };
+        assert!(cap_public(&mut m));
+        let Msg::State { lobby, .. } = m else { unreachable!() };
+        (lobby.attrs.len(), lobby.members[0].attrs.len())
+    };
+    assert_eq!(kept("rallyhere.session", 5_000, 2_000), (0, 0), "until the layer asks, the usual cap");
+    assert_eq!(member_value_limit(None), PUBLIC_VALUE_BYTES);
+    allow_longer_public_values("rallyhere.session", PUBLIC_VALUE_BYTES_LONG);
+    assert_eq!(kept("rallyhere.session", 5_000, 2_000), (1, 1));
+    assert_eq!(kept("rallyhere.session", PUBLIC_VALUE_BYTES_LONG + 1, 1), (0, 1));
+    assert_eq!(kept("eos.lobby", PUBLIC_VALUE_BYTES + 1, PUBLIC_VALUE_BYTES + 1), (0, 0));
+    assert_eq!(member_value_limit(Some("eos.lobby")), PUBLIC_VALUE_BYTES);
+    assert_eq!(member_value_limit(Some("rallyhere.session")), PUBLIC_VALUE_BYTES_LONG);
 }
 
 /// A snapshot held back for a stranger's quick attribute changes goes out once its

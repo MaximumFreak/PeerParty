@@ -65,7 +65,8 @@ limiter, names), `core/src/inet/redact.rs` (address hiding), the public paths in
      Game traffic is every game channel, PlayFab Party's endpoint messages
      (`party:<guid>`) included: none of it is ever filtered for public players.
    - Their lobbies are bounded before the game sees them: at most 100 attributes (keys
-     up to 256 bytes, text values up to 1000 bytes, no NaN or infinite numbers; larger
+     up to 256 bytes, text values up to 1,000 bytes (10,000 for a namespace a layer
+     raised, which RallyHere's sessions do while that layer is on), no NaN or infinite numbers; larger
      ones are dropped), 64 members and 64 slots, ids, namespaces and buckets up to 256
      bytes (a lobby over these is dropped), invite connect strings up to 1 KB.
    - Voice and party chat (voice.rs's `rtc:` rooms: EOS RTC, EOS lobby voice, PlayFab

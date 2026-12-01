@@ -1,0 +1,5 @@
+{
+  "_note": "Made-up values: the defaults of a session's instance.",
+  "instance_startup_params": { "map": "", "mode": "", "misc_params": "" },
+  "join_params": { "custom_data": {}, "private_conn_str": "", "public_conn_str": "" }
+}
