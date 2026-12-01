@@ -47,13 +47,6 @@ fn meet(a: &Lan, b: &Lan) {
     }
 }
 
-fn v4(a: SocketAddr) -> SocketAddrV4 {
-    match a {
-        SocketAddr::V4(a) => a,
-        _ => panic!("not v4"),
-    }
-}
-
 #[test]
 fn typed_ip_tcp_and_udp_cross_the_mesh() {
     let port = base_port(0);
@@ -145,7 +138,7 @@ fn typed_ip_tcp_and_udp_cross_the_mesh() {
         ga.send_to(b"ping", via).unwrap();
         if let Ok((n, from)) = gb.recv_from(&mut buf) {
             assert_eq!(&buf[..n], b"ping");
-            break v4(from);
+            break from;
         }
         assert!(Instant::now() < deadline, "the datagram never arrived");
     };
@@ -157,14 +150,14 @@ fn typed_ip_tcp_and_udp_cross_the_mesh() {
         gb.send_to(b"pong", reply_via).unwrap();
         if let Ok((n, from)) = ga.recv_from(&mut buf) {
             assert_eq!(&buf[..n], b"pong");
-            break v4(from);
+            break from;
         }
         assert!(Instant::now() < deadline, "the reply never arrived");
     };
     assert_eq!(fa.udp_from(from), Some(SocketAddrV4::new(sb, pb)));
 
     // A datagram for a port B's game doesn't have is dropped, not delivered anywhere.
-    assert!(fa.udp_from(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 9)).is_none());
+    assert!(fa.udp_from(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 9))).is_none());
 }
 
 /// Another PC's server reached over the mesh by a game whose UDP socket is connected
@@ -232,4 +225,29 @@ fn a_connected_udp_socket_reaches_a_server_on_the_other_pc() {
     assert!(got >= 15, "only {got} of 20 answers came back");
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     echo.join().unwrap();
+}
+
+#[test]
+fn tcp_peer_dest_of_and_forwarded_tcp_peer_map_both_sides() {
+    let port = base_port(4);
+    let game = format!("fwdpeer:{}", std::process::id());
+    let a = start(&game, port, "a");
+    let b = start(&game, port, "b");
+    meet(&a, &b);
+    let fa = Forwarder::new(a.clone(), None, quiet);
+    let fb = Forwarder::new(b.clone(), None, quiet);
+    fa.ensure_pump();
+    fb.ensure_pump();
+    let sb = Forwarder::address_of(b.me());
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let sport = listener.local_addr().unwrap().port();
+    let dest = SocketAddrV4::new(sb, sport);
+    let local_to = fa.tcp_dest(dest).unwrap();
+    assert_eq!(fa.tcp_peer_dest_of(local_to), Some(dest));
+    assert_eq!(fa.forwarded_tcp_peer(SocketAddr::V4(local_to)), None);
+    let client = TcpStream::connect(local_to).unwrap();
+    let (_srv, from) = listener.accept().unwrap();
+    assert_eq!(fb.forwarded_tcp_peer(from), Some(a.me()));
+    assert_eq!(fa.tcp_peer_dest_of(local_to), Some(dest));
+    drop(client);
 }

@@ -81,6 +81,35 @@ const PEERS_FRESH: Duration = Duration::from_secs(2);
 const OWNER_REFRESH: Duration = Duration::from_millis(50);
 /// Packets handled before the pump looks at the engine's events again.
 const PUMP_BATCH: usize = 512;
+/// Biggest UDP payload the forwarder hands to a local socket (IPv4 UDP max).
+const MAX_UDP_PAYLOAD: usize = 65_507;
+/// Biggest broadcast/multicast payload relayed to internet peers.
+pub const MAX_BROADCAST_PAYLOAD: usize = 4096;
+/// Internet peers a single relayed broadcast fans out to, at most.
+const MAX_BROADCAST_PEERS: usize = 64;
+/// Outbound broadcast relay rate limit (burst, then 1 per interval).
+const BROADCAST_BURST: f32 = 16.0;
+const BROADCAST_EVERY: Duration = Duration::from_millis(100);
+/// How often local adapter subnet-broadcast addresses are refreshed.
+const SUBNETS_FRESH: Duration = Duration::from_secs(30);
+
+fn frame_udp(dst: u16, src: u16, payload: &[u8]) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(4 + payload.len());
+    buf.extend_from_slice(&dst.to_be_bytes());
+    buf.extend_from_slice(&src.to_be_bytes());
+    buf.extend_from_slice(payload);
+    buf
+}
+
+/// Infrastructure broadcast/multicast traffic that never belongs to a game's LAN browser.
+pub fn is_excluded_broadcast(dest: SocketAddrV4) -> bool {
+    let port = dest.port();
+    if port == 0 || port == crate::mesh::DISCOVERY_PORT || crate::own::is_held(false, port) {
+        return true;
+    }
+    // SSDP (1900), mDNS (5353), LLMNR (5355), NetBIOS (137/138), DHCP (67/68), WS-Discovery (3702).
+    matches!(port, 67 | 68 | 137 | 138 | 1900 | 3702 | 5353 | 5355)
+}
 
 /// Whether `ip` is in the stand-in range (198.18.0.0/15).
 pub fn is_stand_in(ip: Ipv4Addr) -> bool {
@@ -96,14 +125,14 @@ enum Proto {
 
 struct Alias {
     sock: UdpSocket,
-    addr: SocketAddrV4,
+    addr: SocketAddr,
     peer: PeerId,
     /// The peer's port: the header's `src` going out, its `dst` coming in.
     remote: u16,
     /// Our game's port.
     local: u16,
-    /// Where our game listens (loopback, or the address it bound to).
-    target: SocketAddrV4,
+    /// Where our game listens (loopback, `[::1]`, or the address it bound to).
+    target: SocketAddr,
     /// The peer's stand-in, worked out once: `udp_from` is asked for every datagram the
     /// game reads, and the stand-in is an HMAC.
     shown: Ipv4Addr,
@@ -131,6 +160,10 @@ struct Tcp {
     peer: PeerId,
     socket: String,
     stream: TcpStream,
+    /// True for client-side streams (`tcp_dest`), false for server-side (`request`).
+    opener: bool,
+    /// `stream.local_addr()` cached once at start (what the game sees as the peer).
+    local_addr: Option<SocketAddr>,
     out: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
     queued: AtomicUsize,
     flow: Mutex<Flow>,
@@ -140,8 +173,10 @@ struct Tcp {
 #[derive(Default)]
 struct St {
     udp: HashMap<(PeerId, u16, u16), Arc<Alias>>,
-    by_addr: HashMap<SocketAddrV4, Arc<Alias>>,
+    by_addr: HashMap<SocketAddr, Arc<Alias>>,
     tcp: HashMap<(PeerId, String), Arc<Tcp>>,
+    /// Client-side TCP listeners handed out by `tcp_dest`: local listener addr -> (id, original stand-in dest).
+    tcp_dests: HashMap<SocketAddrV4, (u64, SocketAddrV4)>,
     /// Streams a peer asked for that are still connecting to the game: they count toward
     /// its limit, and one closed (or whose peer left) meanwhile is dropped once connected.
     connecting: HashSet<(PeerId, String)>,
@@ -149,6 +184,10 @@ struct St {
     owned: Option<(Instant, Owned)>,
     peers: Vec<(Ipv4Addr, PeerId)>,
     peers_at: Option<Instant>,
+    subnets: Vec<Ipv4Addr>,
+    subnets_at: Option<Instant>,
+    bcast_tokens: f32,
+    bcast_at: Option<Instant>,
 }
 
 /// One per process: carries typed-IP traffic for the game over `lan`.
@@ -172,6 +211,12 @@ pub struct Forwarder {
     /// Some UDP alias is on a LAN address (a game socket bound to one gets its peers'
     /// datagrams from there): senders that aren't loopback are looked up too.
     lan_aliases: AtomicBool,
+    /// Signalled when an incoming TCP stream finishes registering in `st.tcp` or fails.
+    tcp_cv: Condvar,
+    /// Count of connecting + active server-side (`!opener`) TCP streams for lock-free fast paths.
+    incoming_tcp: AtomicUsize,
+    /// Fast lock-free check for hook hot paths: true when at least one internet peer is known.
+    has_internet: AtomicBool,
     log: fn(&str),
 }
 
@@ -210,6 +255,7 @@ impl Forwarder {
     /// and polls `lan` itself (it then sees every event; only for a process with no
     /// other user of `lan`).
     pub fn new(lan: Lan, tick: Option<fn()>, log: fn(&str)) -> Arc<Forwarder> {
+        let has_internet = lan.peers().into_iter().any(|(p, _)| lan.peer_is_internet(p));
         Arc::new_cyclic(|me| Forwarder {
             lan,
             st: Mutex::new(St::default()),
@@ -221,14 +267,107 @@ impl Forwarder {
             refused: AtomicU64::new(0),
             loopback_private: AtomicBool::new(!crate::loopback_only()),
             lan_aliases: AtomicBool::new(false),
+            tcp_cv: Condvar::new(),
+            incoming_tcp: AtomicUsize::new(0),
+            has_internet: AtomicBool::new(has_internet),
             log,
         })
     }
 
+    fn sync_incoming_tcp(&self, st: &St) {
+        let n = st.connecting.len() + st.tcp.values().filter(|t| !t.opener).count();
+        self.incoming_tcp.store(n, Ordering::Release);
+    }
+
+    /// Whether any server-side forwarded TCP stream is connecting or active.
+    pub fn has_incoming_tcp(&self) -> bool {
+        self.incoming_tcp.load(Ordering::Acquire) != 0
+    }
+
+    /// Fast check on the hook's send path: false with a single atomic load when no
+    /// internet peer is connected.
+    pub fn has_internet_peers(&self) -> bool {
+        self.has_internet.load(Ordering::Relaxed)
+    }
+
+    fn refresh_has_internet(&self) {
+        let any = self.lan.peers().into_iter().any(|(p, _)| self.lan.peer_is_internet(p));
+        self.has_internet.store(any, Ordering::Relaxed);
+    }
+
+    /// Whether `ip` is a broadcast or multicast destination (255.255.255.255, 224.0.0.0/4,
+    /// or a local adapter's directed subnet broadcast).
+    pub fn is_broadcast_dest(&self, ip: Ipv4Addr) -> bool {
+        if ip.is_broadcast() || ip.is_multicast() {
+            return true;
+        }
+        if ip.is_loopback() || ip.is_unspecified() {
+            return false;
+        }
+        let mut st = self.st.lock().unwrap();
+        if st.subnets_at.is_none_or(|t| t.elapsed() >= SUBNETS_FRESH) {
+            st.subnets = crate::mesh::subnet_broadcasts();
+            st.subnets_at = Some(Instant::now());
+        }
+        st.subnets.contains(&ip)
+    }
+
+    /// Relays a copy of an outbound game UDP broadcast/multicast datagram to internet
+    /// peers only (LAN peers already receive the OS broadcast).
+    pub fn relay_broadcast(&self, local: u16, dest: SocketAddrV4, payload: &[u8]) {
+        if local == 0
+            || payload.is_empty()
+            || payload.len() > MAX_BROADCAST_PAYLOAD
+            || crate::own::is_held(false, local)
+            || is_excluded_broadcast(dest)
+            || !self.is_broadcast_dest(*dest.ip())
+        {
+            return;
+        }
+        let peers: Vec<PeerId> = self
+            .lan
+            .peers_by_standing()
+            .into_iter()
+            .filter(|p| self.lan.peer_is_internet(*p))
+            .take(MAX_BROADCAST_PEERS)
+            .collect();
+        self.has_internet.store(!peers.is_empty(), Ordering::Relaxed);
+        if peers.is_empty() {
+            return;
+        }
+        {
+            let mut st = self.st.lock().unwrap();
+            let now = Instant::now();
+            let prev = st.bcast_at.unwrap_or(now);
+            let tokens = if st.bcast_at.is_none() {
+                BROADCAST_BURST
+            } else {
+                (st.bcast_tokens + now.saturating_duration_since(prev).as_secs_f32() / BROADCAST_EVERY.as_secs_f32())
+                    .min(BROADCAST_BURST)
+            };
+            st.bcast_at = Some(now);
+            if tokens < 1.0 {
+                st.bcast_tokens = tokens;
+                return;
+            }
+            st.bcast_tokens = tokens - 1.0;
+            // Ensure a brand-new ephemeral broadcaster socket is visible to replies without
+            // waiting out OWNER_REFRESH.
+            if st.owned.as_ref().is_some_and(|(_, o)| o.get(Proto::Udp, local).is_none()) {
+                st.owned = None;
+            }
+        }
+        self.ensure_pump();
+        let framed = frame_udp(dest.port(), local, payload);
+        for peer in peers {
+            self.lan.send(peer, UDP_SOCKET, DATA, &framed, false, true, true);
+        }
+    }
+
     /// Whether a datagram's sender can be one of our aliases: a loopback one always
     /// can, another one only once an alias sits on a LAN address.
-    pub fn may_be_alias(&self, from: Ipv4Addr) -> bool {
-        from.is_loopback() || self.lan_aliases.load(Ordering::Relaxed)
+    pub fn may_be_alias(&self, from: IpAddr) -> bool {
+        from.is_loopback() || (from.is_ipv4() && self.lan_aliases.load(Ordering::Relaxed))
     }
 
     /// Whether public players are kept off ports the game bound to loopback only. On
@@ -269,7 +408,10 @@ impl Forwarder {
             return find(&st);
         }
         // Best first: `find` takes the first peer at an address (see the module docs).
-        st.peers = self.lan.peers_by_standing().into_iter().map(|id| (stand_in(&id.0), id)).collect();
+        let ids = self.lan.peers_by_standing();
+        self.has_internet
+            .store(ids.iter().any(|id| self.lan.peer_is_internet(*id)), Ordering::Relaxed);
+        st.peers = ids.into_iter().map(|id| (stand_in(&id.0), id)).collect();
         st.peers_at = Some(Instant::now());
         find(&st)
     }
@@ -281,7 +423,7 @@ impl Forwarder {
 
     /// Where a UDP datagram from our game's port `local` to `dest` should really go,
     /// when `dest` is a peer's stand-in.
-    pub fn udp_dest(&self, dest: SocketAddrV4, local: u16) -> Option<SocketAddrV4> {
+    pub fn udp_dest(&self, dest: SocketAddrV4, local: u16) -> Option<SocketAddr> {
         let peer = self.peer_at(*dest.ip())?;
         self.ensure_pump();
         let a = self.alias(peer, dest.port(), local)?;
@@ -291,10 +433,23 @@ impl Forwarder {
 
     /// What our game should see as the sender of a datagram from `from`: the peer's
     /// stand-in and port, when `from` is one of our aliases.
-    pub fn udp_from(&self, from: SocketAddrV4) -> Option<SocketAddrV4> {
+    pub fn udp_from(&self, from: SocketAddr) -> Option<SocketAddrV4> {
         let st = self.st.lock().unwrap();
         let a = st.by_addr.get(&from)?;
         Some(SocketAddrV4::new(a.shown, a.remote))
+    }
+
+    /// What our game should see as the peer of a TCP socket connected to `local`
+    /// (handed out by `tcp_dest`): the peer's original stand-in and remote port.
+    pub fn tcp_peer_dest_of(&self, local: SocketAddrV4) -> Option<SocketAddrV4> {
+        self.st.lock().unwrap().tcp_dests.get(&local).map(|(_, dest)| *dest)
+    }
+
+    fn remove_tcp_dest(&self, addr: SocketAddrV4, id: u64) {
+        let mut st = self.st.lock().unwrap();
+        if st.tcp_dests.get(&addr).is_some_and(|(n, _)| *n == id) {
+            st.tcp_dests.remove(&addr);
+        }
     }
 
     /// Where a TCP `connect` to `dest` should really go, when `dest` is a peer's stand-in.
@@ -315,11 +470,13 @@ impl Forwarder {
         let n = self.next.fetch_add(1, Ordering::Relaxed);
         let socket = format!("{TCP_PREFIX}{}:{n}", dest.port());
         let own = crate::own::tcp(addr.port());
-        thread::Builder::new()
+        self.st.lock().unwrap().tcp_dests.insert(addr, (n, dest));
+        let spawned = thread::Builder::new()
             .name("peerparty-ipfwd-accept".into())
             .spawn(move || {
                 let _own = own;
                 if listener.set_nonblocking(true).is_err() {
+                    me.remove_tcp_dest(addr, n);
                     return;
                 }
                 let deadline = Instant::now() + OPEN_WAIT;
@@ -327,14 +484,18 @@ impl Forwarder {
                     match listener.accept() {
                         Ok((stream, _)) => {
                             let _ = stream.set_nonblocking(false);
-                            me.run_tcp(peer, socket, stream, true);
+                            me.run_tcp(peer, socket, stream, true, Some((addr, n)));
                             return;
                         }
                         Err(_) => thread::sleep(Duration::from_millis(5)),
                     }
                 }
-            })
-            .ok()?;
+                me.remove_tcp_dest(addr, n);
+            });
+        if spawned.is_err() {
+            self.remove_tcp_dest(addr, n);
+            return None;
+        }
         Some(addr)
     }
 
@@ -349,20 +510,32 @@ impl Forwarder {
                 }
             }
             Event::ChanClosed { peer, socket, .. } => {
-                self.st.lock().unwrap().connecting.remove(&(*peer, socket.clone()));
+                {
+                    let mut st = self.st.lock().unwrap();
+                    if st.connecting.remove(&(*peer, socket.clone())) {
+                        self.sync_incoming_tcp(&st);
+                        self.tcp_cv.notify_all();
+                    }
+                }
                 if let Some(t) = self.find_tcp(*peer, socket) {
                     t.kill();
                 }
+            }
+            Event::PeerJoined(_) => {
+                self.refresh_has_internet();
             }
             Event::PeerLeft(peer) => {
                 let (tcps, aliases): (Vec<_>, Vec<_>) = {
                     let mut st = self.st.lock().unwrap();
                     st.connecting.retain(|(p, _)| p != peer);
+                    self.sync_incoming_tcp(&st);
+                    self.tcp_cv.notify_all();
                     (
                         st.tcp.values().filter(|t| t.peer == *peer).cloned().collect(),
                         st.udp.values().filter(|a| a.peer == *peer).cloned().collect(),
                     )
                 };
+                self.refresh_has_internet();
                 tcps.iter().for_each(|t| t.kill());
                 aliases.iter().for_each(|a| a.dead.store(true, Ordering::Relaxed));
             }
@@ -376,7 +549,7 @@ impl Forwarder {
             Event::ChanRequest { socket, .. } | Event::ChanOpen { socket, .. } | Event::ChanClosed { socket, .. } => {
                 socket.starts_with(PREFIX)
             }
-            Event::PeerLeft(_) => true,
+            Event::PeerJoined(_) | Event::PeerLeft(_) => true,
             _ => false,
         }
     }
@@ -386,15 +559,45 @@ impl Forwarder {
     /// from loopback, so a game server can't tell them from a local client otherwise.
     /// Also answers for datagrams from one of our UDP aliases.
     pub fn forwarded_peer(&self, game_sees: SocketAddr) -> Option<PeerId> {
-        let st = self.st.lock().unwrap();
         // The alias knows its peer: not through its stand-in address, which two peers
         // can share and which `peer_at` reads from a list that may not have it yet.
-        if let SocketAddr::V4(v4) = game_sees
-            && let Some(a) = st.by_addr.get(&v4)
-        {
+        if let Some(a) = self.st.lock().unwrap().by_addr.get(&game_sees) {
             return Some(a.peer);
         }
-        st.tcp.values().find(|t| t.stream.local_addr().ok() == Some(game_sees)).map(|t| t.peer)
+        self.forwarded_tcp_peer(game_sees)
+    }
+
+    /// The internet peer behind a TCP connection the game accepted from `game_sees`
+    /// (checks only server-side forwarded TCP streams, never UDP aliases).
+    pub fn forwarded_tcp_peer(&self, game_sees: SocketAddr) -> Option<PeerId> {
+        let mut st = self.st.lock().unwrap();
+        let find_tcp = |st: &St| {
+            st.tcp
+                .values()
+                .find(|t| !t.opener && t.local_addr == Some(game_sees))
+                .map(|t| t.peer)
+        };
+        if let Some(peer) = find_tcp(&st) {
+            return Some(peer);
+        }
+        if st.connecting.is_empty() {
+            return None;
+        }
+        // A game server on loopback can return from accept() before peerparty-ipfwd-connect
+        // inserts the stream into `st.tcp`; wait briefly for in-flight connects to finish.
+        let deadline = Instant::now() + Duration::from_millis(50);
+        loop {
+            let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                return find_tcp(&st);
+            };
+            st = self.tcp_cv.wait_timeout(st, rem).unwrap().0;
+            if let Some(peer) = find_tcp(&st) {
+                return Some(peer);
+            }
+            if st.connecting.is_empty() {
+                return None;
+            }
+        }
     }
 
     /// Streams and aliases alive (tests, the overlay).
@@ -443,7 +646,11 @@ impl Forwarder {
             return;
         };
         let socket = socket.to_string();
-        self.st.lock().unwrap().connecting.insert(key.clone());
+        {
+            let mut st = self.st.lock().unwrap();
+            st.connecting.insert(key.clone());
+            self.sync_incoming_tcp(&st);
+        }
         let gone = key.clone();
         let spawned = thread::Builder::new().name("peerparty-ipfwd-connect".into()).spawn(move || {
             let mut stream = Err(std::io::Error::from(std::io::ErrorKind::NotFound));
@@ -453,28 +660,53 @@ impl Forwarder {
                     break;
                 }
             }
-            // Closed, or the peer gone, while connecting: nobody wants it now.
-            if !me.st.lock().unwrap().connecting.remove(&key) {
-                return;
-            }
             match stream {
-                Ok(s) => me.run_tcp(peer, socket, s, false),
+                Ok(s) => me.run_tcp(peer, socket, s, false, None),
                 Err(e) => {
+                    {
+                        let mut st = me.st.lock().unwrap();
+                        let still = st.connecting.remove(&key);
+                        me.sync_incoming_tcp(&st);
+                        me.tcp_cv.notify_all();
+                        if !still {
+                            return;
+                        }
+                    }
                     me.log_refused(&format!("ipfwd: couldn't reach the game on port {port}: {e}"));
                     me.lan.close(peer, Some(&socket));
                 }
             }
         });
         if spawned.is_err() {
-            self.st.lock().unwrap().connecting.remove(&gone);
+            let mut st = self.st.lock().unwrap();
+            st.connecting.remove(&gone);
+            self.sync_incoming_tcp(&st);
+            self.tcp_cv.notify_all();
             self.lan.close(peer, Some(&gone.1));
         }
     }
 
     /// Runs one stream until both directions finish (on the calling thread).
-    fn run_tcp(&self, peer: PeerId, socket: String, stream: TcpStream, opener: bool) {
+    fn run_tcp(
+        &self,
+        peer: PeerId,
+        socket: String,
+        stream: TcpStream,
+        opener: bool,
+        dest_key: Option<(SocketAddrV4, u64)>,
+    ) {
         let _ = stream.set_nodelay(true);
+        let local_addr = stream.local_addr().ok();
         let (Ok(read_half), Ok(write_half)) = (stream.try_clone(), stream.try_clone()) else {
+            if !opener {
+                let mut st = self.st.lock().unwrap();
+                st.connecting.remove(&(peer, socket.clone()));
+                self.sync_incoming_tcp(&st);
+                self.tcp_cv.notify_all();
+            }
+            if let Some((addr, id)) = dest_key {
+                self.remove_tcp_dest(addr, id);
+            }
             self.lan.close(peer, Some(&socket));
             return;
         };
@@ -483,12 +715,28 @@ impl Forwarder {
             peer,
             socket: socket.clone(),
             stream,
+            opener,
+            local_addr,
             out: Mutex::new(Some(tx)),
             queued: AtomicUsize::new(0),
             flow: Mutex::new(Flow { sent: 0, acked: 0, open: !opener, closed: false, reading: true, writing: true, peer_done: false }),
             cv: Condvar::new(),
         });
-        self.st.lock().unwrap().tcp.insert((peer, socket.clone()), t.clone());
+        {
+            let mut st = self.st.lock().unwrap();
+            let key = (peer, socket.clone());
+            // Closed, or the peer gone, while connecting: nobody wants it now.
+            if !opener && !st.connecting.remove(&key) {
+                self.sync_incoming_tcp(&st);
+                self.tcp_cv.notify_all();
+                return;
+            }
+            st.tcp.insert(key, t.clone());
+            if !opener {
+                self.sync_incoming_tcp(&st);
+                self.tcp_cv.notify_all();
+            }
+        }
         if opener {
             self.lan.send(peer, &socket, CONTROL, &[OPEN], true, true, true);
         } else {
@@ -583,6 +831,14 @@ impl Forwarder {
         // Only this stream's entry: a later one under the same name isn't ours to drop.
         if st.tcp.get(&key).is_some_and(|x| Arc::ptr_eq(x, &t)) {
             st.tcp.remove(&key);
+            if !opener {
+                self.sync_incoming_tcp(&st);
+            }
+        }
+        if let Some((addr, id)) = dest_key
+            && st.tcp_dests.get(&addr).is_some_and(|(n, _)| *n == id)
+        {
+            st.tcp_dests.remove(&addr);
         }
     }
 
@@ -593,7 +849,7 @@ impl Forwarder {
         {
             return Some(a.clone());
         }
-        let ip = self.owner(Proto::Udp, local).map_or(Ipv4Addr::LOCALHOST, |p| p.ip);
+        let ip = self.owner(Proto::Udp, local).map_or(IpAddr::V4(Ipv4Addr::LOCALHOST), |p| p.udp_target());
         let me = self.arc()?;
         let mut st = self.st.lock().unwrap();
         if let Some(a) = st.udp.get(&key)
@@ -605,7 +861,7 @@ impl Forwarder {
             return None;
         }
         let sock = UdpSocket::bind((ip, 0)).ok()?;
-        let SocketAddr::V4(addr) = sock.local_addr().ok()? else { return None };
+        let addr = sock.local_addr().ok()?;
         if !ip.is_loopback() {
             self.lan_aliases.store(true, Ordering::Relaxed);
         }
@@ -616,7 +872,7 @@ impl Forwarder {
             peer,
             remote,
             local,
-            target: SocketAddrV4::new(ip, local),
+            target: SocketAddr::new(ip, local),
             shown: stand_in(&peer.0),
             born: Instant::now(),
             last_ms: AtomicU64::new(0),
@@ -635,7 +891,7 @@ impl Forwarder {
                 }
                 let Ok((n, from)) = a2.sock.recv_from(&mut buf[4..]) else { continue };
                 // Only our game's socket may use the alias.
-                let ours = from.ip() == IpAddr::V4(*a2.target.ip()) || from.ip().is_loopback();
+                let ours = from.ip() == a2.target.ip() || from.ip().is_loopback();
                 if from.port() != a2.local || !ours {
                     continue;
                 }
@@ -711,7 +967,7 @@ impl Forwarder {
 
     fn packet(&self, p: Packet) {
         if p.socket == UDP_SOCKET {
-            if p.channel != DATA || p.data.len() < 4 {
+            if p.channel != DATA || p.data.len() < 4 || p.data.len() > 4 + MAX_UDP_PAYLOAD {
                 return;
             }
             let dst = u16::from_be_bytes([p.data[0], p.data[1]]);
@@ -881,6 +1137,12 @@ impl Port {
     /// kept to this PC.
     fn kept_local(&self) -> bool {
         if self.v4 { self.loopback4 } else { self.loopback6 }
+    }
+
+    /// Where UDP traffic for this port goes: the IPv4 socket's address when there is
+    /// one, otherwise `[::1]` for an IPv6-only socket.
+    fn udp_target(&self) -> IpAddr {
+        if self.v4 { IpAddr::V4(self.ip) } else { IpAddr::V6(Ipv6Addr::LOCALHOST) }
     }
 
     /// Where to connect, in order: the IPv4 socket's address, then `[::1]` if an IPv6
@@ -1091,6 +1353,8 @@ mod tests {
             peer: PeerId([1; 16]),
             socket: "peerparty-ip:t:7777:1".into(),
             stream: s,
+            opener: false,
+            local_addr: None,
             out: Mutex::new(Some(tx)),
             queued: AtomicUsize::new(0),
             flow: Mutex::new(Flow { sent: 0, acked: 0, open: true, closed: false, reading: true, writing: true, peer_done: false }),
@@ -1104,5 +1368,27 @@ mod tests {
         }
         assert!(t.flow.lock().unwrap().closed);
         assert!(t.queued.load(Ordering::Relaxed) <= RECV_QUEUE_MAX);
+    }
+
+    #[test]
+    fn excluded_broadcast_filters_infrastructure_ports() {
+        let b = Ipv4Addr::BROADCAST;
+        assert!(is_excluded_broadcast(SocketAddrV4::new(b, 0)));
+        assert!(is_excluded_broadcast(SocketAddrV4::new(b, crate::mesh::DISCOVERY_PORT)));
+        assert!(is_excluded_broadcast(SocketAddrV4::new(Ipv4Addr::new(239, 255, 255, 250), 1900)));
+        assert!(is_excluded_broadcast(SocketAddrV4::new(Ipv4Addr::new(224, 0, 0, 251), 5353)));
+        assert!(is_excluded_broadcast(SocketAddrV4::new(Ipv4Addr::new(224, 0, 0, 252), 5355)));
+        assert!(is_excluded_broadcast(SocketAddrV4::new(b, 137)));
+        assert!(is_excluded_broadcast(SocketAddrV4::new(b, 138)));
+        assert!(!is_excluded_broadcast(SocketAddrV4::new(b, 27015)));
+        assert!(!is_excluded_broadcast(SocketAddrV4::new(Ipv4Addr::new(239, 1, 2, 3), 7777)));
+    }
+
+    #[test]
+    fn port_udp_target_uses_ipv6_loopback_when_ipv6_only() {
+        let v4_only = Port { ip: Ipv4Addr::new(192, 168, 1, 5), loopback4: false, loopback6: false, v4: true, v6: false };
+        assert_eq!(v4_only.udp_target(), IpAddr::V4(Ipv4Addr::new(192, 168, 1, 5)));
+        let v6_only = Port { ip: Ipv4Addr::LOCALHOST, loopback4: false, loopback6: false, v4: false, v6: true };
+        assert_eq!(v6_only.udp_target(), IpAddr::V6(Ipv6Addr::LOCALHOST));
     }
 }

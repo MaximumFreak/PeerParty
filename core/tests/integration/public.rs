@@ -862,8 +862,7 @@ fn typed_ip_games_reach_a_public_player() {
         }
         assert!(Instant::now() < deadline, "the datagram never arrived");
     };
-    let SocketAddr::V4(alias4) = alias else { panic!("not v4") };
-    assert_eq!(fa.udp_from(alias4), Some(SocketAddrV4::new(sb, pb)));
+    assert_eq!(fa.udp_from(alias), Some(SocketAddrV4::new(sb, pb)));
     assert_eq!(fa.forwarded_peer(alias), Some(ib));
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {

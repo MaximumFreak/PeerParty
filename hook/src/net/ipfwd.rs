@@ -39,6 +39,11 @@ type WsaSendTo =
 type RecvFrom = unsafe extern "system" fn(usize, *mut u8, i32, i32, *mut u8, *mut i32) -> i32;
 type WsaRecvFrom =
     unsafe extern "system" fn(usize, *const u8, u32, *mut u32, *mut u32, *mut u8, *mut i32, *mut u8, *mut u8) -> i32;
+type Accept = unsafe extern "system" fn(usize, *mut u8, *mut i32) -> usize;
+type WsaAccept = unsafe extern "system" fn(usize, *mut u8, *mut i32, *const u8, usize) -> usize;
+type GetPeerName = unsafe extern "system" fn(usize, *mut u8, *mut i32) -> i32;
+type GetAcceptExSockaddrs =
+    unsafe extern "system" fn(*mut u8, u32, u32, u32, *mut *mut u8, *mut i32, *mut *mut u8, *mut i32);
 
 static CONNECT: OnceLock<GenericDetour<Connect>> = OnceLock::new();
 static WSACONNECT: OnceLock<GenericDetour<WsaConnect>> = OnceLock::new();
@@ -52,6 +57,11 @@ static SENDTO: OnceLock<GenericDetour<SendTo>> = OnceLock::new();
 static WSASENDTO: OnceLock<GenericDetour<WsaSendTo>> = OnceLock::new();
 static RECVFROM: OnceLock<GenericDetour<RecvFrom>> = OnceLock::new();
 static WSARECVFROM: OnceLock<GenericDetour<WsaRecvFrom>> = OnceLock::new();
+static ACCEPT: OnceLock<GenericDetour<Accept>> = OnceLock::new();
+static WSAACCEPT: OnceLock<GenericDetour<WsaAccept>> = OnceLock::new();
+static GETPEERNAME: OnceLock<GenericDetour<GetPeerName>> = OnceLock::new();
+static REAL_GETACCEPTEXSOCKADDRS: OnceLock<usize> = OnceLock::new();
+const INVALID_SOCKET: usize = usize::MAX;
 
 type WsaIoctl =
     unsafe extern "system" fn(usize, u32, *const u8, u32, *mut u8, u32, *mut u32, *mut u8, *mut u8) -> i32;
@@ -169,6 +179,9 @@ static REAL_SENDMSG: OnceLock<usize> = OnceLock::new();
 /// {a441e712-754f-43ca-84a7-0dee44cf606d}, as laid out in memory.
 const WSAID_WSARECVMSG: [u8; 16] = [0xc8, 0xd7, 0x89, 0xf6, 0x1f, 0x6f, 0x6b, 0x43, 0x8a, 0x53, 0xe5, 0x4f, 0xe3, 0x51, 0xc3, 0x22];
 const WSAID_WSASENDMSG: [u8; 16] = [0x12, 0xe7, 0x41, 0xa4, 0x4f, 0x75, 0xca, 0x43, 0x84, 0xa7, 0x0d, 0xee, 0x44, 0xcf, 0x60, 0x6d];
+/// WSAID_GETACCEPTEXSOCKADDRS {b5367df2-cbac-11cf-95ca-00805f48a192}, as laid out in memory.
+const WSAID_GETACCEPTEXSOCKADDRS: [u8; 16] =
+    [0xf2, 0x7d, 0x36, 0xb5, 0xac, 0xcb, 0xcf, 0x11, 0x95, 0xca, 0x00, 0x80, 0x5f, 0x48, 0xa1, 0x92];
 
 /// The handles a wait that returned `r` found signalled: all of them for a wait-all, the
 /// one it names otherwise (WAIT_OBJECT_0 + i). Read in place: no copy.
@@ -279,24 +292,102 @@ unsafe extern "system" fn detour_recvmsg(s: usize, msg: *mut u8, got: *mut u32, 
     r
 }
 
-/// WSASendMsg: a datagram to a stand-in goes where sendto's would.
+#[repr(C)]
+struct WsaBuf {
+    len: u32,
+    buf: *const u8,
+}
+
+/// Gathers up to `max` bytes from a WSABUF array before an overlapped send can hand
+/// the buffers back to the game's completion thread.
+unsafe fn gather_wsabufs(bufs: *const u8, count: u32, max: usize) -> Option<Vec<u8>> {
+    if bufs.is_null() || count == 0 || count > 64 {
+        return None;
+    }
+    let mut total = 0usize;
+    for i in 0..count as usize {
+        let b = unsafe { std::ptr::read_unaligned(bufs.cast::<WsaBuf>().add(i)) };
+        total = total.checked_add(b.len as usize)?;
+        if total > max {
+            return None;
+        }
+    }
+    if total == 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(total);
+    for i in 0..count as usize {
+        let b = unsafe { std::ptr::read_unaligned(bufs.cast::<WsaBuf>().add(i)) };
+        if b.len == 0 {
+            continue;
+        }
+        if b.buf.is_null() {
+            return None;
+        }
+        out.extend_from_slice(unsafe { std::slice::from_raw_parts(b.buf, b.len as usize) });
+    }
+    Some(out)
+}
+
+/// WSAMSG's lpBuffers and dwBufferCount (offsets 2*ptr and 3*ptr on both x64 and x86).
+unsafe fn msg_buffers(msg: *const u8) -> (*const u8, u32) {
+    if msg.is_null() {
+        return (std::ptr::null(), 0);
+    }
+    let bufs = unsafe { std::ptr::read_unaligned(msg.add(2 * size_of::<usize>()).cast::<*const u8>()) };
+    let count = unsafe { std::ptr::read_unaligned(msg.add(3 * size_of::<usize>()).cast::<u32>()) };
+    (bufs, count)
+}
+
+/// Checks if an outbound UDP send is a game LAN broadcast/multicast to relay to internet peers.
+unsafe fn broadcast_target(s: usize, to: *const u8, len: i32) -> Option<(&'static Arc<Forwarder>, u16, SocketAddrV4)> {
+    let f = FWD.get()?;
+    if !f.has_internet_peers() {
+        return None;
+    }
+    let (dest, v6) = unsafe { parse(to, len) }?;
+    if fwd::is_stand_in(*dest.ip())
+        || fwd::is_excluded_broadcast(dest)
+        || !f.is_broadcast_dest(*dest.ip())
+        || !unsafe { is_datagram(s) }
+    {
+        return None;
+    }
+    let local = unsafe { local_port(s, v6) }?;
+    Some((f, local, dest))
+}
+
+/// WSASendMsg: a datagram to a stand-in goes where sendto's would; a game broadcast is
+/// also relayed to internet peers.
 unsafe extern "system" fn detour_sendmsg(s: usize, msg: *const u8, flags: u32, sent: *mut u32, ov: *mut u8, done: *mut u8) -> i32 {
     let real = unsafe { std::mem::transmute::<usize, WsaSendMsg>(*REAL_SENDMSG.get().unwrap()) };
     overlapped_reused(ov as usize);
     let (to, len) = unsafe { msg_name(msg) };
     let len = if len.is_null() { 0 } else { unsafe { *len } };
-    let Some(buf) = (unsafe { udp_target(s, to, len) }) else {
-        return unsafe { real(s, msg, flags, sent, ov, done) };
-    };
-    // A copy of the WSAMSG naming the forwarder's address instead (the game's stays as
-    // it was).
-    // sizeof(WSAMSG): name, namelen, lpBuffers, dwBufferCount, Control (WSABUF), dwFlags.
-    const WSAMSG_SIZE: usize = if cfg!(target_pointer_width = "64") { 56 } else { 28 };
-    let mut copy = [0u8; WSAMSG_SIZE];
-    unsafe { std::ptr::copy_nonoverlapping(msg, copy.as_mut_ptr(), WSAMSG_SIZE) };
-    unsafe { std::ptr::write_unaligned(copy.as_mut_ptr().cast::<*const u8>(), buf.as_ptr()) };
-    unsafe { std::ptr::write_unaligned(copy.as_mut_ptr().add(size_of::<usize>()).cast::<i32>(), len.min(ADDR_MAX)) };
-    unsafe { real(s, copy.as_ptr(), flags, sent, ov, done) }
+    if let Some(buf) = unsafe { udp_target(s, to, len) } {
+        // A copy of the WSAMSG naming the forwarder's address instead (the game's stays as
+        // it was).
+        // sizeof(WSAMSG): name, namelen, lpBuffers, dwBufferCount, Control (WSABUF), dwFlags.
+        const WSAMSG_SIZE: usize = if cfg!(target_pointer_width = "64") { 56 } else { 28 };
+        let mut copy = [0u8; WSAMSG_SIZE];
+        unsafe { std::ptr::copy_nonoverlapping(msg, copy.as_mut_ptr(), WSAMSG_SIZE) };
+        unsafe { std::ptr::write_unaligned(copy.as_mut_ptr().cast::<*const u8>(), buf.as_ptr()) };
+        unsafe { std::ptr::write_unaligned(copy.as_mut_ptr().add(size_of::<usize>()).cast::<i32>(), len.min(ADDR_MAX)) };
+        return unsafe { real(s, copy.as_ptr(), flags, sent, ov, done) };
+    }
+    let bcast = unsafe { broadcast_target(s, to, len) }.and_then(|(f, local, dest)| {
+        let (bufs, count) = unsafe { msg_buffers(msg) };
+        unsafe { gather_wsabufs(bufs, count, fwd::MAX_BROADCAST_PAYLOAD) }.map(|p| (f, local, dest, p))
+    });
+    let r = unsafe { real(s, msg, flags, sent, ov, done) };
+    if let Some((f, local, dest, payload)) = bcast {
+        let err = unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() };
+        if r == 0 || err == WSA_IO_PENDING {
+            f.relay_broadcast(local, dest, &payload);
+        }
+        unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
+    }
+    r
 }
 
 /// Receives in flight, by their OVERLAPPED. ANY_PENDING spares the completion hooks a
@@ -345,7 +436,11 @@ pub fn active() -> bool {
 /// of a stream we opened to the game.
 pub fn forwarded_peer(addr: std::net::SocketAddr) -> Option<peerparty_core::PeerId> {
     let f = FWD.get()?;
-    if let std::net::IpAddr::V4(v4) = addr.ip()
+    let mapped = match addr.ip() {
+        std::net::IpAddr::V4(v4) => Some(v4),
+        std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped(),
+    };
+    if let Some(v4) = mapped
         && fwd::is_stand_in(v4)
     {
         return f.peer_at(v4);
@@ -383,6 +478,15 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
     });
     n += hook_one(exports, "WSARecvFrom", |a| {
         arm(&WSARECVFROM, unsafe { std::mem::transmute::<*const (), WsaRecvFrom>(a) }, detour_wsarecvfrom, "WSARecvFrom")
+    });
+    n += hook_one(exports, "accept", |a| {
+        arm(&ACCEPT, unsafe { std::mem::transmute::<*const (), Accept>(a) }, detour_accept, "accept")
+    });
+    n += hook_one(exports, "WSAAccept", |a| {
+        arm(&WSAACCEPT, unsafe { std::mem::transmute::<*const (), WsaAccept>(a) }, detour_wsaaccept, "WSAAccept")
+    });
+    n += hook_one(exports, "getpeername", |a| {
+        arm(&GETPEERNAME, unsafe { std::mem::transmute::<*const (), GetPeerName>(a) }, detour_getpeername, "getpeername")
     });
     n += hook_one(exports, "WSAIoctl", |a| {
         arm(&WSAIOCTL, unsafe { std::mem::transmute::<*const (), WsaIoctl>(a) }, detour_wsaioctl, "WSAIoctl")
@@ -556,12 +660,17 @@ unsafe fn parse(sa: *const u8, len: i32) -> Option<(SocketAddrV4, bool)> {
     }
 }
 
-/// Writes `to` over the address part of `sa` (its family kept).
-unsafe fn put(sa: *mut u8, to: SocketAddrV4, v6: bool) {
-    let b = unsafe { std::slice::from_raw_parts_mut(sa, if v6 { 24 } else { 8 }) };
+/// Writes `to` over the address part of `sa` (its family kept, clearing `sin6_scope_id`
+/// on IPv6 buffers of full size so IPv4-mapped stand-ins carry no stale link scope).
+unsafe fn put(sa: *mut u8, to: SocketAddrV4, v6: bool, len: i32) {
+    let n = if v6 { if len >= 28 { 28 } else { 24 } } else { 8 };
+    let b = unsafe { std::slice::from_raw_parts_mut(sa, n) };
     b[2..4].copy_from_slice(&to.port().to_be_bytes());
     if v6 {
         b[8..24].copy_from_slice(&to.ip().to_ipv6_mapped().octets());
+        if n >= 28 {
+            b[24..28].copy_from_slice(&0u32.to_ne_bytes());
+        }
     } else {
         b[4..8].copy_from_slice(&to.ip().octets());
     }
@@ -573,14 +682,51 @@ unsafe fn put(sa: *mut u8, to: SocketAddrV4, v6: bool) {
 /// and Winsock would read that far past the end of ours.
 const ADDR_MAX: i32 = 28;
 
+/// A socket address from recvfrom/accept/getpeername: IPv4, IPv4-mapped IPv6 (`true`,
+/// normalized to `SocketAddr::V4`), or native IPv6 (`true`, e.g. `[::1]`).
+unsafe fn parse_addr(sa: *const u8, len: i32) -> Option<(std::net::SocketAddr, bool)> {
+    if sa.is_null() || len < 16 {
+        return None;
+    }
+    let b = unsafe { std::slice::from_raw_parts(sa, (len as usize).min(28)) };
+    let port = u16::from_be_bytes([b[2], b[3]]);
+    match u16::from_le_bytes([b[0], b[1]]) {
+        AF_INET => Some((std::net::SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(b[4], b[5], b[6], b[7]), port)), false)),
+        AF_INET6 if b.len() >= 24 => {
+            let a: [u8; 16] = b[8..24].try_into().ok()?;
+            let ip6 = std::net::Ipv6Addr::from(a);
+            match ip6.to_ipv4_mapped() {
+                Some(v4) => Some((std::net::SocketAddr::V4(SocketAddrV4::new(v4, port)), true)),
+                None => Some((std::net::SocketAddr::V6(std::net::SocketAddrV6::new(ip6, port, 0, 0)), true)),
+            }
+        }
+        _ => None,
+    }
+}
+
 unsafe fn rewritten(sa: *const u8, len: i32, to: SocketAddrV4, v6: bool) -> [u8; 28] {
     let mut buf = [0u8; 28];
     let n = (len as usize).min(28);
     unsafe {
         std::ptr::copy_nonoverlapping(sa, buf.as_mut_ptr(), n);
-        put(buf.as_mut_ptr(), to, v6);
+        put(buf.as_mut_ptr(), to, v6, n as i32);
     }
     buf
+}
+
+unsafe fn rewritten_addr(sa: *const u8, len: i32, to: std::net::SocketAddr, v6: bool) -> Option<[u8; 28]> {
+    match (to, v6) {
+        (std::net::SocketAddr::V4(a), _) => Some(unsafe { rewritten(sa, len, a, v6) }),
+        (std::net::SocketAddr::V6(a), true) if len >= 28 => {
+            let mut buf = [0u8; 28];
+            unsafe { std::ptr::copy_nonoverlapping(sa, buf.as_mut_ptr(), 28) };
+            buf[2..4].copy_from_slice(&a.port().to_be_bytes());
+            buf[8..24].copy_from_slice(&a.ip().octets());
+            buf[24..28].copy_from_slice(&0u32.to_ne_bytes());
+            Some(buf)
+        }
+        _ => None,
+    }
 }
 
 /// The socket's own port, binding it (as sending would) if it isn't bound yet.
@@ -613,7 +759,7 @@ unsafe fn udp_target(s: usize, to: *const u8, len: i32) -> Option<[u8; 28]> {
     let f = forwarder_soon()?;
     let local = unsafe { local_port(s, v6) }?;
     let via = f.udp_dest(dest, local)?;
-    Some(unsafe { rewritten(to, len, via, v6) })
+    unsafe { rewritten_addr(to, len, via, v6) }
 }
 
 /// The forwarder, for traffic to a stand-in address. It starts on a thread of its own
@@ -666,12 +812,59 @@ unsafe fn fix_from(from: *mut u8, fromlen: *mut i32) {
     }
     let len = unsafe { *fromlen };
     // A game socket bound to a LAN address gets its peers' datagrams from aliases on
-    // that address, not loopback: those are rewritten too.
-    if let Some((src, v6)) = unsafe { parse(from, len) }
-        && f.may_be_alias(*src.ip())
+    // that address, not loopback; an IPv6-only socket gets them from `[::1]`.
+    if let Some((src, v6)) = unsafe { parse_addr(from, len) }
+        && f.may_be_alias(src.ip())
         && let Some(peer) = f.udp_from(src)
     {
-        unsafe { put(from, peer, v6) };
+        unsafe { put(from, peer, v6, len) };
+    }
+}
+
+/// Shows a TCP connection accepted from the forwarder as coming from the peer's
+/// stand-in address (keeping the ephemeral port so concurrent streams stay distinct).
+unsafe fn fix_accepted_peer(sa: *mut u8, salen: *mut i32) {
+    let Some(f) = FWD.get() else { return };
+    if sa.is_null() || salen.is_null() || !f.has_incoming_tcp() {
+        return;
+    }
+    let len = unsafe { *salen };
+    if let Some((src, v6)) = unsafe { parse_addr(sa, len) }
+        && let Some(peer) = f.forwarded_tcp_peer(src)
+    {
+        unsafe { put(sa, SocketAddrV4::new(Forwarder::address_of(peer), src.port()), v6, len) };
+    }
+}
+
+/// Shows `getpeername` as the peer's stand-in: client-side redirected TCP/UDP sockets
+/// report their original `198.18.x.y:<remote_port>`, and server-side accepted TCP
+/// sockets report `198.18.x.y:<ephemeral_port>`.
+unsafe fn fix_peer_name(s: usize, name: *mut u8, namelen: *mut i32) {
+    let Some(f) = FWD.get() else { return };
+    if name.is_null() || namelen.is_null() {
+        return;
+    }
+    let len = unsafe { *namelen };
+    let Some((src, v6)) = (unsafe { parse_addr(name, len) }) else { return };
+    if unsafe { is_datagram(s) } {
+        if f.may_be_alias(src.ip())
+            && let Some(dest) = f.udp_from(src)
+        {
+            unsafe { put(name, dest, v6, len) };
+        }
+        return;
+    }
+    if let std::net::SocketAddr::V4(v4) = src
+        && v4.ip().is_loopback()
+        && let Some(dest) = f.tcp_peer_dest_of(v4)
+    {
+        unsafe { put(name, dest, v6, len) };
+        return;
+    }
+    if f.has_incoming_tcp()
+        && let Some(peer) = f.forwarded_tcp_peer(src)
+    {
+        unsafe { put(name, SocketAddrV4::new(Forwarder::address_of(peer), src.port()), v6, len) };
     }
 }
 
@@ -722,10 +915,19 @@ unsafe extern "system" fn detour_wsaconnect(
 
 unsafe extern "system" fn detour_sendto(s: usize, data: *const u8, n: i32, flags: i32, to: *const u8, len: i32) -> i32 {
     let real = SENDTO.get().unwrap();
-    match unsafe { udp_target(s, to, len) } {
-        Some(buf) => unsafe { real.call(s, data, n, flags, buf.as_ptr(), len.min(ADDR_MAX)) },
-        None => unsafe { real.call(s, data, n, flags, to, len) },
+    if let Some(buf) = unsafe { udp_target(s, to, len) } {
+        return unsafe { real.call(s, data, n, flags, buf.as_ptr(), len.min(ADDR_MAX)) };
     }
+    let r = unsafe { real.call(s, data, n, flags, to, len) };
+    if r > 0 && !data.is_null() && (r as usize) <= fwd::MAX_BROADCAST_PAYLOAD {
+        let err = unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() };
+        if let Some((f, local, dest)) = unsafe { broadcast_target(s, to, len) } {
+            let payload = unsafe { std::slice::from_raw_parts(data, r as usize) };
+            f.relay_broadcast(local, dest, payload);
+        }
+        unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
+    }
+    r
 }
 
 unsafe extern "system" fn detour_wsasendto(
@@ -741,10 +943,21 @@ unsafe extern "system" fn detour_wsasendto(
 ) -> i32 {
     let real = WSASENDTO.get().unwrap();
     overlapped_reused(ov as usize);
-    match unsafe { udp_target(s, to, len) } {
-        Some(buf) => unsafe { real.call(s, bufs, count, sent, flags, buf.as_ptr(), len.min(ADDR_MAX), ov, done) },
-        None => unsafe { real.call(s, bufs, count, sent, flags, to, len, ov, done) },
+    if let Some(buf) = unsafe { udp_target(s, to, len) } {
+        return unsafe { real.call(s, bufs, count, sent, flags, buf.as_ptr(), len.min(ADDR_MAX), ov, done) };
     }
+    let bcast = unsafe { broadcast_target(s, to, len) }.and_then(|(f, local, dest)| {
+        unsafe { gather_wsabufs(bufs, count, fwd::MAX_BROADCAST_PAYLOAD) }.map(|p| (f, local, dest, p))
+    });
+    let r = unsafe { real.call(s, bufs, count, sent, flags, to, len, ov, done) };
+    if let Some((f, local, dest, payload)) = bcast {
+        let err = unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() };
+        if r == 0 || err == WSA_IO_PENDING {
+            f.relay_broadcast(local, dest, &payload);
+        }
+        unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
+    }
+    r
 }
 
 unsafe extern "system" fn detour_recvfrom(s: usize, data: *mut u8, n: i32, flags: i32, from: *mut u8, fromlen: *mut i32) -> i32 {
@@ -803,6 +1016,56 @@ unsafe extern "system" fn detour_wsarecvfrom(
         unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
     }
     r
+}
+
+unsafe extern "system" fn detour_accept(s: usize, addr: *mut u8, addrlen: *mut i32) -> usize {
+    let r = unsafe { ACCEPT.get().unwrap().call(s, addr, addrlen) };
+    if r != INVALID_SOCKET {
+        unsafe { fix_accepted_peer(addr, addrlen) };
+    }
+    r
+}
+
+unsafe extern "system" fn detour_wsaaccept(
+    s: usize,
+    addr: *mut u8,
+    addrlen: *mut i32,
+    cond: *const u8,
+    data: usize,
+) -> usize {
+    let r = unsafe { WSAACCEPT.get().unwrap().call(s, addr, addrlen, cond, data) };
+    if r != INVALID_SOCKET {
+        unsafe { fix_accepted_peer(addr, addrlen) };
+    }
+    r
+}
+
+unsafe extern "system" fn detour_getpeername(s: usize, name: *mut u8, namelen: *mut i32) -> i32 {
+    let r = unsafe { GETPEERNAME.get().unwrap().call(s, name, namelen) };
+    if r == 0 {
+        unsafe { fix_peer_name(s, name, namelen) };
+    }
+    r
+}
+
+unsafe extern "system" fn detour_getacceptexsockaddrs(
+    buf: *mut u8,
+    recv_len: u32,
+    local_len: u32,
+    remote_len: u32,
+    local_sa: *mut *mut u8,
+    local_sa_len: *mut i32,
+    remote_sa: *mut *mut u8,
+    remote_sa_len: *mut i32,
+) {
+    let real = unsafe { std::mem::transmute::<usize, GetAcceptExSockaddrs>(*REAL_GETACCEPTEXSOCKADDRS.get().unwrap()) };
+    unsafe { real(buf, recv_len, local_len, remote_len, local_sa, local_sa_len, remote_sa, remote_sa_len) };
+    if !remote_sa.is_null() && !remote_sa_len.is_null() {
+        let sa = unsafe { *remote_sa };
+        if !sa.is_null() {
+            unsafe { fix_accepted_peer(sa, remote_sa_len) };
+        }
+    }
 }
 
 /// The game's completion routines for receives our shim stands in for, by OVERLAPPED.
@@ -1055,6 +1318,8 @@ unsafe extern "system" fn detour_wsaioctl(
             (&REAL_RECVMSG, detour_recvmsg as *const () as usize)
         } else if id == WSAID_WSASENDMSG {
             (&REAL_SENDMSG, detour_sendmsg as *const () as usize)
+        } else if id == WSAID_GETACCEPTEXSOCKADDRS {
+            (&REAL_GETACCEPTEXSOCKADDRS, detour_getacceptexsockaddrs as *const () as usize)
         } else {
             return r;
         };
@@ -1192,5 +1457,35 @@ mod tests {
         assert_eq!(unsafe { parse(real6.as_ptr(), 28) }, None);
         assert_eq!(unsafe { parse(v4.as_ptr(), 8) }, None);
         assert_eq!(unsafe { parse(std::ptr::null(), 16) }, None);
+    }
+
+    #[test]
+    fn parse_addr_and_rewritten_addr_handle_ipv6_loopback() {
+        let mut v6 = [0u8; 28];
+        v6[0..2].copy_from_slice(&AF_INET6.to_le_bytes());
+        v6[2..4].copy_from_slice(&4567u16.to_be_bytes());
+        v6[8..24].copy_from_slice(&std::net::Ipv6Addr::LOCALHOST.octets());
+        let parsed = unsafe { parse_addr(v6.as_ptr(), 28) };
+        assert_eq!(
+            parsed,
+            Some((std::net::SocketAddr::V6(std::net::SocketAddrV6::new(std::net::Ipv6Addr::LOCALHOST, 4567, 0, 0)), true))
+        );
+        let target = std::net::SocketAddr::V6(std::net::SocketAddrV6::new(std::net::Ipv6Addr::LOCALHOST, 54321, 0, 0));
+        let out = unsafe { rewritten_addr(v6.as_ptr(), 28, target, true) }.unwrap();
+        assert_eq!(unsafe { parse_addr(out.as_ptr(), 28) }, Some((target, true)));
+    }
+
+    #[test]
+    fn gather_wsabufs_combines_slices_and_enforces_limit() {
+        let a = b"hello ";
+        let b = b"world";
+        let bufs = [
+            WsaBuf { len: a.len() as u32, buf: a.as_ptr() },
+            WsaBuf { len: 0, buf: std::ptr::null() },
+            WsaBuf { len: b.len() as u32, buf: b.as_ptr() },
+        ];
+        let got = unsafe { gather_wsabufs(bufs.as_ptr().cast(), 3, 64) };
+        assert_eq!(got.as_deref(), Some(&b"hello world"[..]));
+        assert!(unsafe { gather_wsabufs(bufs.as_ptr().cast(), 3, 5) }.is_none());
     }
 }

@@ -1128,7 +1128,7 @@ impl Drop for Board {
 
 /// The broadcast address of each IPv4 network this PC is on (not loopback, not a
 /// single-address one), from its address and mask.
-fn subnet_broadcasts() -> Vec<Ipv4Addr> {
+pub(crate) fn subnet_broadcasts() -> Vec<Ipv4Addr> {
     let mut out: Vec<Ipv4Addr> = crate::sys::ipv4_networks().into_iter().filter_map(|(a, m)| directed_broadcast(a, m)).collect();
     out.sort();
     out.dedup();
