@@ -1509,105 +1509,157 @@ const GUID_DEVINTERFACE_HID: [u8; 16] = [0xB2, 0x55, 0x1E, 0x4D, 0x6F, 0xF1, 0xC
 /// `dbcc_name` (or inspect its prefix/GUID) accept the notification.
 const SYNTHETIC_HID_PATH: &str = r"\\?\HID#VID_045E&PID_028E&IG_00#0&0&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
 
-fn bytes_to_u32_box(bytes: &[u8]) -> Box<[u32]> {
-    debug_assert_eq!(bytes.len() % 4, 0);
-    bytes
-        .chunks_exact(4)
-        .map(|c| u32::from_ne_bytes([c[0], c[1], c[2], c[3]]))
-        .collect::<Vec<u32>>()
-        .into_boxed_slice()
-}
-
-/// Builds a 4-byte-aligned `DEV_BROADCAST_DEVICEINTERFACE_W` buffer for `path` (with or
-/// without a trailing NUL).
-fn build_dev_broadcast_w(path: &[u16]) -> Box<[u32]> {
-    let trimmed = match path.iter().position(|&c| c == 0) {
-        Some(n) => &path[..n],
-        None => path,
+/// Builds a 4-byte-aligned `DEV_BROADCAST_DEVICEINTERFACE_W` buffer for `path` (falling
+/// back to `SYNTHETIC_HID_PATH` when absent or empty). Returns `(buffer, used_real_path)`.
+fn build_dev_broadcast_w(path: Option<&[u16]>) -> (Box<[u32]>, bool) {
+    let real = path.and_then(|raw| {
+        let trimmed = match raw.iter().position(|&c| c == 0) {
+            Some(n) => &raw[..n],
+            None => raw,
+        };
+        (!trimmed.is_empty()).then_some(trimmed)
+    });
+    let synth: Vec<u16>;
+    let (units, is_real) = match real {
+        Some(u) => (u, true),
+        None => {
+            synth = SYNTHETIC_HID_PATH.encode_utf16().collect();
+            (synth.as_slice(), false)
+        }
     };
-    let name_bytes = (trimmed.len() + 1) * 2;
+    let name_bytes = (units.len() + 1) * 2;
     let total_bytes = (28 + name_bytes + 3) & !3;
     let mut bytes = vec![0u8; total_bytes];
     bytes[0..4].copy_from_slice(&(total_bytes as u32).to_le_bytes());
     bytes[4..8].copy_from_slice(&DBT_DEVTYP_DEVICEINTERFACE.to_le_bytes());
     bytes[12..28].copy_from_slice(&GUID_DEVINTERFACE_HID);
-    for (i, &ch) in trimmed.iter().enumerate() {
+    for (i, &ch) in units.iter().enumerate() {
         let off = 28 + i * 2;
         bytes[off..off + 2].copy_from_slice(&ch.to_le_bytes());
     }
-    bytes_to_u32_box(&bytes)
+    let words = bytes
+        .chunks_exact(4)
+        .map(|c| u32::from_ne_bytes([c[0], c[1], c[2], c[3]]))
+        .collect::<Vec<u32>>()
+        .into_boxed_slice();
+    (words, is_real)
 }
 
-/// Builds a 4-byte-aligned `DEV_BROADCAST_DEVICEINTERFACE_A` buffer for `path`. Leaves at
-/// least 3 trailing NUL bytes so an ANSI window whose handler reads `dbcc_name` as UTF-16
-/// still sees a non-empty string and hits a 2-byte-aligned NUL inside the struct.
-fn build_dev_broadcast_a(path: &[u16]) -> Box<[u32]> {
-    let trimmed = match path.iter().position(|&c| c == 0) {
-        Some(n) => &path[..n],
-        None => path,
-    };
-    let ascii: Vec<u8> = trimmed.iter().map(|&c| u8::try_from(c).unwrap_or(b'?')).collect();
-    let total_bytes = (28 + ascii.len() + 3 + 3) & !3;
-    let mut bytes = vec![0u8; total_bytes];
-    bytes[0..4].copy_from_slice(&(total_bytes as u32).to_le_bytes());
-    bytes[4..8].copy_from_slice(&DBT_DEVTYP_DEVICEINTERFACE.to_le_bytes());
-    bytes[12..28].copy_from_slice(&GUID_DEVINTERFACE_HID);
-    bytes[28..28 + ascii.len()].copy_from_slice(&ascii);
-    bytes_to_u32_box(&bytes)
+/// Timeout per `SendMessageTimeoutW` delivery of a pointer-carrying `WM_DEVICECHANGE`.
+const DEVICE_CHANGE_TIMEOUT_MS: u32 = 200;
+
+struct DeviceNotifyJob {
+    hwnds: Vec<usize>,
+    message_only: usize,
+    arrival: Option<(Box<[u32]>, bool)>,
+    removal: Option<(Box<[u32]>, bool)>,
 }
 
-/// Immutable `'static` `DEV_BROADCAST_DEVICEINTERFACE_{W,A}` pointers for async
-/// `PostMessage`: Windows passes `WM_DEVICECHANGE` `lParam` verbatim without copying.
-#[derive(Clone, Copy)]
-struct DevBroadcastPtrs {
-    wide: isize,
-    ansi: isize,
-}
-
-fn synthetic_broadcast() -> DevBroadcastPtrs {
-    static SYNTH: OnceLock<DevBroadcastPtrs> = OnceLock::new();
-    *SYNTH.get_or_init(|| {
-        let w: Vec<u16> = SYNTHETIC_HID_PATH.encode_utf16().collect();
-        DevBroadcastPtrs {
-            wide: Box::leak(build_dev_broadcast_w(&w)).as_ptr() as isize,
-            ansi: Box::leak(build_dev_broadcast_a(&w)).as_ptr() as isize,
+/// Sends `WM_DEVICECHANGE` synchronously via `SendMessageTimeoutW` for pointer-carrying
+/// `DBT_DEVICEARRIVAL` / `DBT_DEVICEREMOVECOMPLETE` events: Windows rejects `PostMessage`,
+/// `SendNotifyMessage`, and `SendMessageCallback` for `wParam & 0x8000 != 0` with
+/// `ERROR_MESSAGE_SYNC_ONLY` (1159), while `SendMessageTimeoutW` delivers `_W` to Unicode
+/// windows and converts to `_A` for ANSI windows automatically.
+fn deliver_device_change(job: &DeviceNotifyJob) -> (usize, usize, u32) {
+    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, SMTO_ABORTIFHUNG, SMTO_NORMAL, SendMessageTimeoutW};
+    let mut delivered = 0usize;
+    let mut failed = 0usize;
+    let mut last_err = 0u32;
+    for &h in &job.hwnds {
+        let hwnd = h as HWND;
+        let mut ok = unsafe { PostMessageW(hwnd, WM_DEVICECHANGE, DBT_DEVNODES_CHANGED, 0) } != 0;
+        let send_iface = |w: usize, buf: &[u32]| -> Result<(), u32> {
+            let mut result = 0usize;
+            if unsafe {
+                SendMessageTimeoutW(
+                    hwnd,
+                    WM_DEVICECHANGE,
+                    w,
+                    buf.as_ptr() as isize,
+                    SMTO_ABORTIFHUNG | SMTO_NORMAL,
+                    DEVICE_CHANGE_TIMEOUT_MS,
+                    &mut result,
+                )
+            } != 0
+            {
+                Ok(())
+            } else {
+                Err(unsafe { GetLastError() })
+            }
+        };
+        let mut iface_ok = false;
+        let mut iface_err = None;
+        if let Some((buf, _)) = &job.removal {
+            match send_iface(DBT_DEVICEREMOVECOMPLETE, buf) {
+                Ok(()) => iface_ok = true,
+                Err(e) => iface_err = Some(e),
+            }
         }
-    })
+        if let Some((buf, _)) = &job.arrival {
+            match send_iface(DBT_DEVICEARRIVAL, buf) {
+                Ok(()) => iface_ok = true,
+                Err(e) => iface_err = Some(e),
+            }
+        }
+        ok |= iface_ok;
+        if iface_ok {
+            delivered += 1;
+        } else if let Some(e) = iface_err {
+            failed += 1;
+            last_err = e;
+        } else if ok {
+            delivered += 1;
+        }
+    }
+    (delivered, failed, last_err)
 }
 
-/// Returns a `'static` `(wide, ansi)` `DEV_BROADCAST_DEVICEINTERFACE` pair for `path`
-/// (falling back to the synthetic HID path when `path` is absent/empty or the cache is full).
-fn broadcast_for_path(path: Option<&[u16]>) -> (DevBroadcastPtrs, bool) {
-    const MAX_CACHED_PATHS: usize = 16;
-    let Some(raw) = path else { return (synthetic_broadcast(), false) };
-    let trimmed = match raw.iter().position(|&c| c == 0) {
-        Some(n) => &raw[..n],
-        None => raw,
-    };
-    if trimmed.is_empty() {
-        return (synthetic_broadcast(), false);
-    }
-    static CACHE: Mutex<Vec<(Vec<u16>, DevBroadcastPtrs)>> = Mutex::new(Vec::new());
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, ptrs)) = cache.iter().find(|(p, _)| p.as_slice() == trimmed) {
-        return (*ptrs, true);
-    }
-    if cache.len() >= MAX_CACHED_PATHS {
-        return (synthetic_broadcast(), false);
-    }
-    let ptrs = DevBroadcastPtrs {
-        wide: Box::leak(build_dev_broadcast_w(trimmed)).as_ptr() as isize,
-        ansi: Box::leak(build_dev_broadcast_a(trimmed)).as_ptr() as isize,
-    };
-    cache.push((trimmed.to_vec(), ptrs));
-    (ptrs, true)
+fn device_notify_sender() -> Option<&'static Mutex<std::sync::mpsc::Sender<DeviceNotifyJob>>> {
+    static TX: OnceLock<Option<Mutex<std::sync::mpsc::Sender<DeviceNotifyJob>>>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<DeviceNotifyJob>();
+        std::thread::Builder::new()
+            .name("peerparty-devchg".into())
+            .spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    let what = match (job.removal.is_some(), job.arrival.is_some()) {
+                        (true, true) => "devices changed, a HID device removed and one arrived",
+                        (false, true) => "devices changed and a HID device arrived",
+                        (true, false) => "devices changed and a HID device removed",
+                        (false, false) => "devices changed",
+                    };
+                    let path_kind = if job.arrival.as_ref().is_some_and(|(_, r)| *r) || job.removal.as_ref().is_some_and(|(_, r)| *r) {
+                        "real HID path"
+                    } else {
+                        "synthetic HID path"
+                    };
+                    let (delivered, failed, last_err) = deliver_device_change(&job);
+                    let list: Vec<String> = job.hwnds.iter().map(|h| format!("0x{h:x}")).collect();
+                    let note = if failed > 0 {
+                        format!(", {failed} timed out/failed (last err={last_err})")
+                    } else {
+                        String::new()
+                    };
+                    log!(
+                        "window: told {delivered}/{} game window(s) [{}] that controllers changed (WM_DEVICECHANGE, {what}, {path_kind}; {} message-only{note})",
+                        job.hwnds.len(),
+                        list.join(", "),
+                        job.message_only
+                    );
+                }
+            })
+            .ok()?;
+        Some(Mutex::new(tx))
+    })
+    .as_ref()
 }
 
 /// Tells this process's windows that its controllers changed (`WM_DEVICECHANGE`), posting
-/// `DBT_DEVNODES_CHANGED` plus `DBT_DEVICEARRIVAL` / `DBT_DEVICEREMOVECOMPLETE` with a
-/// non-empty `DEV_BROADCAST_DEVICEINTERFACE` matching each window's Unicode/ANSI type.
+/// `DBT_DEVNODES_CHANGED` and synchronously sending `DBT_DEVICEARRIVAL` /
+/// `DBT_DEVICEREMOVECOMPLETE` with a non-empty `DEV_BROADCAST_DEVICEINTERFACE_W` on a
+/// worker thread so the IPC loop never blocks.
 pub fn notify_devices_changed(change: &crate::input::DeviceChange) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindowUnicode, PostMessageA, PostMessageW};
     struct Collect {
         pid: u32,
         hwnds: Vec<usize>,
@@ -1625,7 +1677,7 @@ pub fn notify_devices_changed(change: &crate::input::DeviceChange) {
     unsafe { EnumWindows(Some(each), &mut c as *mut Collect as isize) };
     // Message-only windows (SDL's and Unity's device watchers) aren't top-level ones:
     // EnumWindows doesn't list them.
-    let top_level = c.hwnds.len();
+    let mut msg_only = Vec::new();
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, HWND_MESSAGE};
         let mut after: HWND = std::ptr::null_mut();
@@ -1636,53 +1688,41 @@ pub fn notify_devices_changed(change: &crate::input::DeviceChange) {
             }
             let mut pid = 0u32;
             unsafe { GetWindowThreadProcessId(h, &mut pid) };
-            if pid == c.pid && !c.hwnds.contains(&(h as usize)) {
-                c.hwnds.push(h as usize);
+            if pid == c.pid && !c.hwnds.contains(&(h as usize)) && !msg_only.contains(&(h as usize)) {
+                msg_only.push(h as usize);
             }
             after = h;
         }
     }
-    let message_only = c.hwnds.len() - top_level;
+    let message_only = msg_only.len();
+    // Order: primary game window first, then message-only device watchers, then other
+    // top-level windows so an unpumped helper/IME window never delays the game window.
     let primary = PRIMARY_HWND.load(Ordering::Relaxed);
-    if primary != 0 && !c.hwnds.contains(&primary) {
-        c.hwnds.push(primary);
+    let mut hwnds = Vec::with_capacity(c.hwnds.len() + msg_only.len() + 1);
+    if primary != 0 {
+        hwnds.push(primary);
     }
-    let arrival = change.arrived.then(|| broadcast_for_path(change.arrival_path.as_deref()));
-    let removal = change.removed.then(|| broadcast_for_path(change.removal_path.as_deref()));
-    let mut posted = Vec::new();
+    for h in msg_only {
+        if !hwnds.contains(&h) {
+            hwnds.push(h);
+        }
+    }
     for h in c.hwnds {
-        let hwnd = h as HWND;
-        let unicode = unsafe { IsWindowUnicode(hwnd) } != 0;
-        let post = |w: usize, l: isize| -> bool {
-            if unicode {
-                unsafe { PostMessageW(hwnd, WM_DEVICECHANGE, w, l) != 0 }
-            } else {
-                unsafe { PostMessageA(hwnd, WM_DEVICECHANGE, w, l) != 0 }
-            }
-        };
-        let mut any = post(DBT_DEVNODES_CHANGED, 0);
-        if let Some((p, _)) = removal {
-            any |= post(DBT_DEVICEREMOVECOMPLETE, if unicode { p.wide } else { p.ansi });
-        }
-        if let Some((p, _)) = arrival {
-            any |= post(DBT_DEVICEARRIVAL, if unicode { p.wide } else { p.ansi });
-        }
-        if any {
-            posted.push(format!("0x{h:x}"));
+        if !hwnds.contains(&h) {
+            hwnds.push(h);
         }
     }
-    let what = match (removal.is_some(), arrival.is_some()) {
-        (true, true) => "devices changed, a HID device removed and one arrived",
-        (false, true) => "devices changed and a HID device arrived",
-        (true, false) => "devices changed and a HID device removed",
-        (false, false) => "devices changed",
+    let job = DeviceNotifyJob {
+        hwnds,
+        message_only,
+        arrival: change.arrived.then(|| build_dev_broadcast_w(change.arrival_path.as_deref())),
+        removal: change.removed.then(|| build_dev_broadcast_w(change.removal_path.as_deref())),
     };
-    let path_kind = if arrival.is_some_and(|(_, real)| real) || removal.is_some_and(|(_, real)| real) {
-        "real HID path"
+    if let Some(tx) = device_notify_sender() {
+        let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send(job);
     } else {
-        "synthetic HID path"
-    };
-    log!("window: told {} game window(s) [{}] that controllers changed (WM_DEVICECHANGE, {what}, {path_kind}; {message_only} of them message-only)", posted.len(), posted.join(", "));
+        let _ = deliver_device_change(&job);
+    }
 }
 
 /// Pure helper: whether a `CreateWindowExW` call looks like the game's top-level window
@@ -2995,39 +3035,116 @@ mod tests {
     }
 
     #[test]
-    fn dev_broadcast_interface_buffers_have_nonempty_paths_and_safe_terminators() {
-        for path in [SYNTHETIC_HID_PATH, r"\\?\HID#VID_054C&PID_0CE6#1&2&3#{4d1e55b2-f16f-11cf-88cb-001111000030}", r"\\?\HID#ODD"] {
-            let wide_in: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
-            let bw = build_dev_broadcast_w(&wide_in);
-            let bw_bytes = unsafe { std::slice::from_raw_parts(bw.as_ptr() as *const u8, bw.len() * 4) };
-            assert_eq!(u32::from_le_bytes(bw_bytes[0..4].try_into().unwrap()) as usize, bw_bytes.len());
-            assert_eq!(u32::from_le_bytes(bw_bytes[4..8].try_into().unwrap()), DBT_DEVTYP_DEVICEINTERFACE);
-            assert_eq!(&bw_bytes[12..28], &GUID_DEVINTERFACE_HID);
-            let w_units: Vec<u16> = bw_bytes[28..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-            let w_len = w_units.iter().position(|&c| c == 0).expect("wide NUL terminator");
-            assert_eq!(String::from_utf16(&w_units[..w_len]).unwrap(), path);
-
-            let ba = build_dev_broadcast_a(&wide_in);
-            let ba_bytes = unsafe { std::slice::from_raw_parts(ba.as_ptr() as *const u8, ba.len() * 4) };
-            assert_eq!(u32::from_le_bytes(ba_bytes[0..4].try_into().unwrap()) as usize, ba_bytes.len());
-            assert_eq!(u32::from_le_bytes(ba_bytes[4..8].try_into().unwrap()), DBT_DEVTYP_DEVICEINTERFACE);
-            assert_eq!(&ba_bytes[12..28], &GUID_DEVINTERFACE_HID);
-            let a_len = ba_bytes[28..].iter().position(|&b| b == 0).expect("ANSI NUL terminator");
-            assert_eq!(std::str::from_utf8(&ba_bytes[28..28 + a_len]).unwrap(), path);
-            // A wide wcslen reader on an ANSI window must also see non-empty text and a 2-byte NUL inside the struct.
-            let a_as_u16: Vec<u16> = ba_bytes[28..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-            let wide_scan = a_as_u16.iter().position(|&c| c == 0).expect("aligned 16-bit NUL inside ANSI struct");
-            assert!(wide_scan > 0);
+    fn dev_broadcast_interface_delivers_nonempty_paths_to_ansi_and_unicode_windows() {
+        use std::cell::RefCell;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExA, CreateWindowExW, DefWindowProcA, DefWindowProcW, DestroyWindow,
+            DispatchMessageW, GetMessageW, MSG, PostMessageW, RegisterClassA, RegisterClassW,
+            WNDCLASSA, WNDCLASSW,
+        };
+        const WM_QUIT_TEST: u32 = 0x8001;
+        thread_local! {
+            static GOT: RefCell<Vec<(bool, usize, u32, [u8; 16], Vec<u8>)>> = const { RefCell::new(Vec::new()) };
         }
-        let (s1, real1) = broadcast_for_path(None);
-        let (s2, real2) = broadcast_for_path(Some(&[0]));
-        assert!(!real1 && !real2);
-        assert_eq!((s1.wide, s1.ansi), (s2.wide, s2.ansi));
-        let custom: Vec<u16> = r"\\?\HID#VID_045E&PID_028E&IG_00#7&1234&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}".encode_utf16().chain(Some(0)).collect();
-        let (c1, cr1) = broadcast_for_path(Some(&custom));
-        let (c2, cr2) = broadcast_for_path(Some(&custom[..custom.len() - 1]));
-        assert!(cr1 && cr2);
-        assert_eq!((c1.wide, c1.ansi), (c2.wide, c2.ansi));
-        assert_ne!(c1.wide, s1.wide);
+        unsafe fn record(unicode: bool, w: usize, l: isize) {
+            let mut guid = [0u8; 16];
+            let mut dtype = 0u32;
+            let mut name = Vec::new();
+            if l != 0 {
+                let p = l as *const u8;
+                let size = u32::from_le_bytes(unsafe { *(p as *const [u8; 4]) }) as usize;
+                dtype = u32::from_le_bytes(unsafe { *(p.add(4) as *const [u8; 4]) });
+                guid = unsafe { *(p.add(12) as *const [u8; 16]) };
+                if size > 28 {
+                    name = unsafe { std::slice::from_raw_parts(p.add(28), size - 28) }.to_vec();
+                }
+            }
+            GOT.with(|g| g.borrow_mut().push((unicode, w, dtype, guid, name)));
+        }
+        unsafe extern "system" fn proc_a(h: HWND, m: u32, w: usize, l: isize) -> isize {
+            if m == WM_DEVICECHANGE {
+                unsafe { record(false, w, l) };
+                return 1;
+            }
+            unsafe { DefWindowProcA(h, m, w, l) }
+        }
+        unsafe extern "system" fn proc_w(h: HWND, m: u32, w: usize, l: isize) -> isize {
+            if m == WM_DEVICECHANGE {
+                unsafe { record(true, w, l) };
+                return 1;
+            }
+            unsafe { DefWindowProcW(h, m, w, l) }
+        }
+
+        let (synth_buf, is_real) = build_dev_broadcast_w(None);
+        assert!(!is_real);
+        let custom_str = r"\\?\HID#VID_045E&PID_028E&IG_00#7&1234&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        let custom_u16: Vec<u16> = custom_str.encode_utf16().chain(Some(0)).collect();
+        let (real_buf, is_real) = build_dev_broadcast_w(Some(&custom_u16));
+        assert!(is_real);
+
+        let cls_a = b"PeerPartyDevChgTestA\0";
+        let cls_w: Vec<u16> = "PeerPartyDevChgTestW\0".encode_utf16().collect();
+        let mut wca: WNDCLASSA = unsafe { std::mem::zeroed() };
+        wca.lpfnWndProc = Some(proc_a);
+        wca.lpszClassName = cls_a.as_ptr();
+        unsafe { RegisterClassA(&wca) };
+        let mut wcw: WNDCLASSW = unsafe { std::mem::zeroed() };
+        wcw.lpfnWndProc = Some(proc_w);
+        wcw.lpszClassName = cls_w.as_ptr();
+        unsafe { RegisterClassW(&wcw) };
+        let ha = unsafe { CreateWindowExA(0, cls_a.as_ptr(), b"\0".as_ptr(), 0, 0, 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null()) };
+        let hw = unsafe { CreateWindowExW(0, cls_w.as_ptr(), [0u16].as_ptr(), 0, 0, 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null()) };
+        assert!(!ha.is_null() && !hw.is_null());
+
+        GOT.with(|g| g.borrow_mut().clear());
+        let ha_raw = ha as usize;
+        let hw_raw = hw as usize;
+        let job = DeviceNotifyJob {
+            hwnds: vec![ha_raw, hw_raw],
+            message_only: 0,
+            arrival: Some((real_buf, true)),
+            removal: Some((synth_buf, false)),
+        };
+        let sender = std::thread::spawn(move || {
+            let res = deliver_device_change(&job);
+            unsafe { PostMessageW(hw_raw as HWND, WM_QUIT_TEST, 0, 0) };
+            res
+        });
+        let mut msg: MSG = unsafe { std::mem::zeroed() };
+        while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
+            if msg.message == WM_QUIT_TEST {
+                break;
+            }
+            unsafe { DispatchMessageW(&msg) };
+        }
+        let (delivered, failed, last_err) = sender.join().unwrap();
+        assert_eq!((delivered, failed, last_err), (2, 0, 0));
+
+        GOT.with(|g| {
+            let events = g.borrow();
+            // Both ANSI and Unicode windows must receive DEVNODES_CHANGED, REMOVECOMPLETE, and ARRIVAL.
+            for unicode in [false, true] {
+                assert!(events.iter().any(|e| e.0 == unicode && e.1 == DBT_DEVNODES_CHANGED));
+                let rem = events.iter().find(|e| e.0 == unicode && e.1 == DBT_DEVICEREMOVECOMPLETE).expect("DBT_DEVICEREMOVECOMPLETE delivered");
+                assert_eq!((rem.2, rem.3), (DBT_DEVTYP_DEVICEINTERFACE, GUID_DEVINTERFACE_HID));
+                let arr = events.iter().find(|e| e.0 == unicode && e.1 == DBT_DEVICEARRIVAL).expect("DBT_DEVICEARRIVAL delivered");
+                assert_eq!((arr.2, arr.3), (DBT_DEVTYP_DEVICEINTERFACE, GUID_DEVINTERFACE_HID));
+                if unicode {
+                    let units: Vec<u16> = arr.4.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                    let n = units.iter().position(|&c| c == 0).expect("wide NUL");
+                    assert_eq!(String::from_utf16(&units[..n]).unwrap(), custom_str);
+                } else {
+                    let n = arr.4.iter().position(|&b| b == 0).expect("ANSI NUL");
+                    assert_eq!(std::str::from_utf8(&arr.4[..n]).unwrap(), custom_str);
+                    // Non-empty even if an ANSI window reads dbcc_name as 16-bit code units.
+                    assert_ne!(u16::from_le_bytes([arr.4[0], arr.4[1]]), 0);
+                }
+            }
+        });
+        unsafe {
+            DestroyWindow(ha);
+            DestroyWindow(hw);
+        }
     }
 }
