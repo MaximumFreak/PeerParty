@@ -168,10 +168,11 @@ pub fn learn(xuid: u64) {
 pub fn own_xuid_in(host: &str, path: &str) -> Option<u64> {
     let path = path.split('?').next().unwrap_or_default();
     let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
-    let host = host.split(':').next().unwrap_or_default().to_ascii_lowercase();
+    let host = host.split(':').next().unwrap_or_default().trim_end_matches('.').to_ascii_lowercase();
     let mine = match (host.as_str(), segs.as_slice()) {
         ("social.xboxlive.com", ["users", _, "people"]) => true,
-        ("userpresence.xboxlive.com", ["users", _, "devices", "current", ..]) => true,
+        ("profile.xboxlive.com", ["users", _, "profile", "settings", "people", _]) => true,
+        ("userpresence.xboxlive.com", ["users", _, "devices", "current", ..] | ["users", _, "groups", _]) => true,
         ("privacy.xboxlive.com", ["users", _, "people", "avoid" | "mute"] | ["users", _, "permission", "validate"]) => true,
         ("achievements.xboxlive.com", ["users", _, "achievements", ..]) => true,
         _ => false,
@@ -223,8 +224,11 @@ pub fn xuid_of(peer: PeerId) -> u64 {
 
 /// The LAN player (or this copy) listed under `xuid`.
 pub fn peer_of(xuid: u64) -> Option<PeerId> {
+    if xuid == 0 {
+        return None;
+    }
     let lan = net::lan()?;
-    if my_xuid() == Some(xuid) {
+    if xuid == xuid_of(lan.me()) {
         return Some(lan.me());
     }
     lan.peers().into_iter().map(|(p, _)| p).find(|p| xuid_of(*p) == xuid)
@@ -233,7 +237,7 @@ pub fn peer_of(xuid: u64) -> Option<PeerId> {
 fn directory() -> api::Directory {
     let lan = net::lan();
     let me = api::Player {
-        xuid: my_xuid().unwrap_or(0),
+        xuid: lan.map(|l| xuid_of(l.me())).unwrap_or_else(|| my_xuid().unwrap_or(0)),
         name: lan.map(|l| l.name().to_string()).unwrap_or_default(),
         quiet: false,
     };
@@ -315,6 +319,8 @@ mod tests {
         assert_eq!(own_xuid_in("userpresence.xboxlive.com", "/users/xuid(7)/devices/current/titles/current"), Some(7));
         assert_eq!(own_xuid_in("privacy.xboxlive.com", "/users/xuid(7)/permission/validate"), Some(7));
         assert_eq!(own_xuid_in("achievements.xboxlive.com", "/users/xuid(7)/achievements?titleId=1&maxItems=100"), Some(7));
+        assert_eq!(own_xuid_in("profile.xboxlive.com.", "/users/xuid(7)/profile/settings/people/People?settings=Gamertag"), Some(7));
+        assert_eq!(own_xuid_in("userpresence.xboxlive.com:443", "/users/xuid(7)/groups/People?level=all"), Some(7));
         // Someone else's presence, a batch, or another host: no.
         assert_eq!(own_xuid_in("userpresence.xboxlive.com", "/users/xuid(7)?level=all"), None);
         assert_eq!(own_xuid_in("profile.xboxlive.com", "/users/batch/profile/settings"), None);

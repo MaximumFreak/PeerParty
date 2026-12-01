@@ -109,10 +109,10 @@ pub fn route(service: &str, method: &str, path_and_query: &str, body: &Json, dir
             ok(profiles(dir, &[w], &settings))
         }
         // GET /users/me/profile/settings/people/People?settings=...
-        ("profile", ["users", w, "profile", "settings", "people", _]) if get => {
+        ("profile", ["users", w, "profile", "settings", "people", group]) if get => {
             let Some(w) = who(w, dir) else { return not_found() };
             let settings: Vec<&str> = query(q, "settings").map(|s| s.split(',').collect()).unwrap_or_default();
-            let ids: Vec<u64> = dir.friends_of(w).iter().map(|p| p.xuid).collect();
+            let ids: Vec<u64> = if is_favorite_group(group) { Vec::new() } else { dir.friends_of(w).iter().map(|p| p.xuid).collect() };
             ok(profiles(dir, &ids, &settings))
         }
         // POST /users/batch {"users":[..]} or {"group":"People","groupXuid":".."}
@@ -123,9 +123,10 @@ pub fn route(service: &str, method: &str, path_and_query: &str, body: &Json, dir
             ok(presence(dir, w))
         }
         // GET /users/xuid(X)/groups/People?level=all (older XSAPI)
-        ("userpresence", ["users", w, "groups", _]) if get => {
+        ("userpresence", ["users", w, "groups", group]) if get => {
             let Some(w) = who(w, dir) else { return not_found() };
-            ok(Json::Arr(dir.friends_of(w).iter().map(|p| presence(dir, p.xuid)).collect()))
+            let list = if is_favorite_group(group) { Vec::new() } else { dir.friends_of(w).iter().map(|p| presence(dir, p.xuid)).collect() };
+            ok(Json::Arr(list))
         }
         // The title's own presence (POST, heartbeat) and its removal (DELETE).
         ("userpresence", ["users", _, "devices", "current", "titles", "current"]) => (200, String::new()),
@@ -146,11 +147,15 @@ pub fn route(service: &str, method: &str, path_and_query: &str, body: &Json, dir
     }
 }
 
+fn is_favorite_group(s: &str) -> bool {
+    s.eq_ignore_ascii_case("Favorite") || s.eq_ignore_ascii_case("Favorites")
+}
+
 /// The friends list: every LAN player, as Xbox Live friends, a page of it.
 fn people(dir: &Directory, who: u64, q: &str) -> Json {
     let all = dir.friends_of(who);
     // Nobody is a favourite.
-    let all = if query(q, "view").is_some_and(|v| v.eq_ignore_ascii_case("Favorite")) { Vec::new() } else { all };
+    let all = if query(q, "view").is_some_and(is_favorite_group) { Vec::new() } else { all };
     let start: usize = query(q, "startIndex").and_then(|s| s.parse().ok()).unwrap_or(0);
     let max: usize = query(q, "maxItems").and_then(|s| s.parse().ok()).filter(|n| *n > 0).unwrap_or(usize::MAX);
     let page: Vec<Json> = all.iter().skip(start).take(max).map(|p| person(p)).collect();
@@ -253,8 +258,12 @@ fn presence(dir: &Directory, xuid: u64) -> Json {
 fn presence_batch(dir: &Directory, body: &Json) -> Json {
     let ids: Vec<u64> = if body.get("users").as_arr().is_empty() {
         // A social group ("People", "Favorites") of groupXuid or this copy's player.
-        let owner = body.get("groupXuid").as_str().and_then(|s| s.parse().ok()).unwrap_or(dir.me.xuid);
-        dir.friends_of(owner).iter().map(|p| p.xuid).collect()
+        if body.get("group").as_str().is_some_and(is_favorite_group) {
+            Vec::new()
+        } else {
+            let owner = xuids(&Json::Arr(vec![body.get("groupXuid").clone()])).first().copied().filter(|&x| x != 0).unwrap_or(dir.me.xuid);
+            dir.friends_of(owner).iter().map(|p| p.xuid).collect()
+        }
     } else {
         xuids(body.get("users"))
     };
@@ -434,6 +443,8 @@ mod tests {
         assert_eq!(value(&j.get("profileUsers").as_arr()[0], "Gamertag").as_deref(), Some("Timber"));
         let (_, j) = call("profile", "GET", "/users/me/profile/settings/people/People?settings=Gamertag,GameDisplayName", "");
         assert_eq!(j.get("profileUsers").as_arr().len(), 2);
+        let (_, j) = call("profile", "GET", "/users/me/profile/settings/people/Favorites?settings=Gamertag", "");
+        assert!(j.get("profileUsers").as_arr().is_empty());
     }
 
     #[test]
@@ -461,6 +472,12 @@ mod tests {
         assert_eq!(j.as_arr().len(), 1);
         let (_, j) = call("userpresence", "POST", "/users/batch", r#"{"group":"People","groupXuid":"2533274800000001","level":"all","onlineOnly":true}"#);
         assert_eq!(j.as_arr().len(), 2);
+        let (_, j) = call("userpresence", "POST", "/users/batch", r#"{"group":"Favorites","groupXuid":"2533274800000001","level":"all"}"#);
+        assert!(j.as_arr().is_empty());
+        let (_, j) = call("userpresence", "POST", "/users/batch", r#"{"group":"People","groupXuid":2533274800000002,"level":"all"}"#);
+        assert!(j.as_arr().iter().any(|r| r.get("xuid").as_str() == Some("2533274800000001")));
+        let (_, j) = call("userpresence", "GET", "/users/xuid(2533274800000001)/groups/Favorites?level=all", "");
+        assert!(j.as_arr().is_empty());
         // One user, and the title's own presence writes.
         let (status, j) = call("userpresence", "GET", "/users/xuid(2533274800000003)?level=all", "");
         assert_eq!((status, j.get("state").as_str()), (200, Some("Online")));
