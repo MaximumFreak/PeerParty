@@ -653,3 +653,56 @@ fn spans_and_sizes_read_well() {
     assert_eq!(size_text(4_200), "4.1 KB");
     assert_eq!(size_text(3 << 20), "3.0 MB");
 }
+
+#[test]
+fn companion_server_lobby_invite_accepted_only_when_companion_presence_attests_host_and_lobby() {
+    let mut s = State::default();
+    let me = PeerId::random();
+    let host = PeerId::random();
+    let companion = PeerId::random();
+    let stranger = PeerId::random();
+
+    s.presence.insert(
+        companion,
+        vec![
+            ("peerparty:server".into(), "1".into()),
+            ("peerparty:host".into(), host.hex()),
+            ("peerparty:steamlobby".into(), "109775242984789731".into()),
+        ],
+    );
+
+    let mut lobby = Lobby::new("steam.lobby");
+    lobby.id = "steam:109775242984789731".into();
+    lobby.owner = companion;
+    lobby.join_by_id = true;
+
+    // Invite from the attested host is accepted.
+    s.handle(me, host, Msg::Invite { connect: String::new(), lobby: Some(lobby.clone()) }, true);
+    let Some(Event::Invite { lobby: got, .. }) = s.events.pop_front() else { panic!("expected invite event") };
+    assert_eq!(got.as_ref().map(|l| l.id.as_str()), Some("steam:109775242984789731"));
+
+    // Invite from a different peer is stripped.
+    s.handle(me, stranger, Msg::Invite { connect: String::new(), lobby: Some(lobby.clone()) }, true);
+    let Some(Event::Invite { lobby: got, .. }) = s.events.pop_front() else { panic!("expected invite event") };
+    assert!(got.is_none());
+
+    // Invite for a lobby id the companion didn't advertise is stripped.
+    let mut other = lobby.clone();
+    other.id = "steam:109775240000000001".into();
+    s.handle(me, host, Msg::Invite { connect: String::new(), lobby: Some(other) }, true);
+    let Some(Event::Invite { lobby: got, .. }) = s.events.pop_front() else { panic!("expected invite event") };
+    assert!(got.is_none());
+
+    // Invite with a non-steam namespace or an unverified non-empty claim is stripped.
+    let mut wrong_ns = lobby.clone();
+    wrong_ns.namespace = "eos.lobby".into();
+    s.handle(me, host, Msg::Invite { connect: String::new(), lobby: Some(wrong_ns) }, true);
+    let Some(Event::Invite { lobby: got, .. }) = s.events.pop_front() else { panic!("expected invite event") };
+    assert!(got.is_none());
+
+    let mut bogus_claim = lobby.clone();
+    bogus_claim.claim.key = [7; 32];
+    s.handle(me, host, Msg::Invite { connect: String::new(), lobby: Some(bogus_claim) }, true);
+    let Some(Event::Invite { lobby: got, .. }) = s.events.pop_front() else { panic!("expected invite event") };
+    assert!(got.is_none());
+}

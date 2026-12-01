@@ -2236,8 +2236,13 @@ impl State {
             }
             Msg::Invite { connect, lobby } => {
                 // A lobby in an invite is only taken from the peer that owns it, or a
-                // member, under its owner's signed claim.
-                let lobby = lobby.filter(|l| (l.owner == from || l.member(from).is_some()) && l.claim.holds(&l.id, l.owner));
+                // member, under its owner's signed claim — or from the host of a
+                // companion server whose own presence attests both the host and the
+                // invited lobby id.
+                let lobby = lobby.filter(|l| {
+                    ((l.owner == from || l.member(from).is_some()) && l.claim.holds(&l.id, l.owner))
+                        || self.companion_owns_lobby(from, l)
+                });
                 self.events.push_back(Event::Invite {
                     from,
                     connect,
@@ -2246,6 +2251,24 @@ impl State {
             }
             m => self.handle_lobby(me, from, m),
         }
+    }
+
+    /// Whether `l.owner` is a companion server of `from` whose own presence on this LAN
+    /// attests both `peerparty:host == from` and the invited lobby id.
+    fn companion_owns_lobby(&self, from: PeerId, l: &Lobby) -> bool {
+        if l.namespace != "steam.lobby" || !l.claim.is_none() {
+            return false;
+        }
+        let Some(kv) = self.presence.get(&l.owner) else { return false };
+        let host = from.hex();
+        let is_host = kv.iter().any(|(k, v)| k == "peerparty:host" && v.trim().eq_ignore_ascii_case(&host));
+        if !is_host {
+            return false;
+        }
+        l.id.strip_prefix("steam:").is_some_and(|sid| {
+            !sid.is_empty()
+                && kv.iter().any(|(k, v)| k == "peerparty:steamlobby" && v.trim() == sid)
+        })
     }
 
     /// What else goes with a peer that left: its searches, channels, packets, presence.
