@@ -288,10 +288,16 @@ fn put_player(w: &mut Vec<u8>, raw: i32) {
     put_uvar(w, if raw < MASTER_CLIENT { 0 } else { u64::from((raw as u32).wrapping_add(2)) });
 }
 
-/// Fixed-point 1/256 s rounded half away from zero (`put_ivar` applies zigzag once).
-fn fixed_256(v: f64) -> i32 {
+/// FloatUtils.Compress(v, 256): 1/256 s rounded half away from zero, zigzagged.
+///
+/// Fusion 2.1 writes this zigzagged `i32` through `WriteInt32VarLength` (`put_ivar`),
+/// and the client decodes it via `FloatUtils.Decompress(r.ReadInt32VarLength(), 256)`.
+/// Both zigzag layers are required: passing a raw negative `i32` to `put_ivar` makes
+/// `FloatUtils.Decompress` treat the negative `int` as `uint` and produce ~±8.39M seconds.
+fn compress(v: f64) -> i32 {
     let x = (v * 256.0) as f32;
-    (x + if x.is_sign_negative() { -0.5 } else { 0.5 }) as i32
+    let r = (x + if x.is_sign_negative() { -0.5 } else { 0.5 }) as i32;
+    (r << 1) ^ (r >> 31)
 }
 
 /// A simulation message.
@@ -514,6 +520,7 @@ fn write_object(b: &mut Vec<u8>, id: u32, o: &Obj, since: i32, owner: bool, crea
 struct SentObj {
     tick: i32,
     create: bool,
+    create_in_flight: bool,
 }
 
 /// What one Game group carried, for when it's delivered or lost.
@@ -563,6 +570,7 @@ struct Conn {
     recv: [RecvChannel; 3],
     // simulation
     objects: HashMap<u32, SentObj>,
+    object_cursor: u32,
     destroys: Vec<u32>,
     out: VecDeque<Msg>,
     out_seq: u64,
@@ -594,6 +602,7 @@ impl Conn {
             stream_resend: VecDeque::new(),
             recv: Default::default(),
             objects: HashMap::new(),
+            object_cursor: 0,
             destroys: Vec::new(),
             out: VecDeque::new(),
             out_seq: 0,
@@ -850,6 +859,16 @@ impl Server {
         if self.started_ms.is_none() {
             self.started_ms = Some(now);
             self.tick = 1;
+            for o in self.objects.values_mut() {
+                for t in &mut o.changed {
+                    if *t > 1 {
+                        *t = 1;
+                    }
+                }
+                if o.authority_tick > 1 {
+                    o.authority_tick = 1;
+                }
+            }
         }
         let tick = self.tick + 1;
         if !self.objects.contains_key(&RUNTIME_CONFIG) {
@@ -981,13 +1000,20 @@ impl Server {
         }
         let c = self.conns.get_mut(&actor).unwrap();
         let d = distance(h.seq, c.recv_seq);
-        if d.abs() >= wire::SEQUENCE_SPAN || d <= 0 {
+        if d.abs() >= wire::SEQUENCE_SPAN || d == 0 || d <= -64 {
+            return;
+        }
+        if d < 0 && (c.recv_mask & (1u64 << (-d) as u32)) != 0 {
             return;
         }
         if data.len() == wire::HEADER {
-            c.recv_mask = if d >= 64 { 1 } else { (c.recv_mask << d) | 1 };
-            c.recv_seq = h.seq;
-            self.acks(actor, h);
+            if d > 0 {
+                c.recv_mask = if d >= 64 { 1 } else { (c.recv_mask << d) | 1 };
+                c.recv_seq = h.seq;
+                self.acks(actor, h);
+            } else {
+                c.recv_mask |= 1u64 << (-d) as u32;
+            }
             return;
         }
         if h.kind & wire::NOTIFY_DATA == 0 {
@@ -1006,13 +1032,19 @@ impl Server {
         if h.group <= r.group || h.index >= GROUP_FRAGMENTS_MAX || r.bytes + body.len() > RECV_BYTES_MAX {
             return;
         }
-        c.recv_mask = if d >= 64 { 1 } else { (c.recv_mask << d) | 1 };
-        c.recv_seq = h.seq;
+        if d > 0 {
+            c.recv_mask = if d >= 64 { 1 } else { (c.recv_mask << d) | 1 };
+            c.recv_seq = h.seq;
+        } else {
+            c.recv_mask |= 1u64 << (-d) as u32;
+        }
         if let std::collections::btree_map::Entry::Vacant(e) = r.queue.entry((h.group, h.index)) {
             r.bytes += body.len();
             e.insert((h.last(), body.to_vec()));
         }
-        self.acks(actor, h);
+        if d > 0 {
+            self.acks(actor, h);
+        }
         self.deliver(actor, ch, now, out);
     }
 
@@ -1052,7 +1084,7 @@ impl Server {
                 }
                 continue;
             }
-            if ch != 0 || r.queue.len() <= n as usize {
+            if ch != 0 || r.queue.keys().next_back().is_none_or(|&(g, _)| g <= target) {
                 return;
             }
             let dropped: Vec<(u32, u32)> = r.queue.range((target, 0)..(target + 1, 0)).map(|(k, _)| *k).collect();
@@ -1096,6 +1128,7 @@ impl Server {
             for (id, _) in e.objects {
                 if let Some(s) = c.objects.get_mut(&id) {
                     s.create = false;
+                    s.create_in_flight = false;
                 }
             }
         }
@@ -1104,6 +1137,9 @@ impl Server {
             for (id, reset) in e.objects {
                 if let Some(s) = c.objects.get_mut(&id) {
                     s.tick = s.tick.min(reset);
+                    if reset == 0 {
+                        s.create_in_flight = false;
+                    }
                 }
             }
             for id in e.destroys {
@@ -1148,16 +1184,19 @@ impl Server {
     }
 
     /// The client's tick against the session clock, for the time feedback.
-    /// Fusion 2.1 expects `now - due` (positive = client is late / speed up,
-    /// negative = client is early / slow down).
+    /// Fusion 2.1 expects `due - now` (positive = client is early / slow down,
+    /// negative = client is late / speed up).
     fn timing(&mut self, actor: i32, tick: i32, now: i64) {
+        if tick <= 0 {
+            return;
+        }
         let started = self.started_ms.unwrap_or(now);
         let client_tick_ms = self.tick_ms() / f64::from(self.tick_step());
         let c = self.conns.get_mut(&actor).unwrap();
-        if tick > c.input_tick || c.input_tick - tick > 8 {
+        if tick > c.input_tick || c.input_tick.saturating_sub(tick) > 8 {
             c.input_tick = tick;
             let due = started as f64 + f64::from(tick - 1) * client_tick_ms;
-            c.input_offset.add((now as f64 - due) / 1000.0);
+            c.input_offset.add((due - now as f64) / 1000.0);
         }
         if let Some(last) = c.last_packet_ms {
             let dt = now - last;
@@ -1230,7 +1269,7 @@ impl Server {
             ws[w::STATE_AUTHORITY] = if a == MASTER_CLIENT && raw == master_raw { MASTER_CLIENT } else { raw };
             self.objects.insert(id, Obj::new(ws, tick));
             // Its creator has it.
-            self.conns.get_mut(&actor).unwrap().objects.insert(id, SentObj { tick, create: false });
+            self.conns.get_mut(&actor).unwrap().objects.insert(id, SentObj { tick, create: false, create_in_flight: false });
             return;
         }
         let o = self.objects.get_mut(&id).unwrap();
@@ -1473,7 +1512,7 @@ impl Server {
         b[4..8].copy_from_slice(&message_bytes.to_le_bytes());
         b.push(0);
         for v in [c.input_offset.val, c.input_offset.dev, c.packet_interval.val, c.packet_interval.dev] {
-            put_ivar(&mut b, fixed_256(v));
+            put_ivar(&mut b, compress(v));
         }
         let n = c.destroys.len().min(4096);
         let destroys: Vec<u32> = c.destroys.drain(..n).collect();
@@ -1481,15 +1520,27 @@ impl Server {
             put_uvar(&mut b, u64::from(*id));
         }
         put_uvar(&mut b, 0);
-        // Objects: the server's structs (the lowest ids) first.
+        // Objects: the server's structs (the lowest ids) first, then dynamic objects from a
+        // rotating cursor so large spawns/late joins can't starve higher-id objects.
         let start = b.len();
         let mut sent = Vec::new();
-        for (id, o) in self.objects.iter() {
+        let cursor = c.object_cursor.max(MAX_RESERVED_ID);
+        let reserved = self.objects.range(..=MAX_RESERVED_ID);
+        let tail = self.objects.range((std::ops::Bound::Excluded(cursor), std::ops::Bound::Unbounded));
+        let head = (cursor > MAX_RESERVED_ID)
+            .then(|| self.objects.range((std::ops::Bound::Excluded(MAX_RESERVED_ID), std::ops::Bound::Included(cursor))));
+        let mut hit_budget = false;
+        let mut last_dynamic = c.object_cursor;
+        for (id, o) in reserved.chain(tail).chain(head.into_iter().flatten()) {
             if b.len() - start >= OBJECT_BYTES {
+                hit_budget = true;
                 break;
             }
-            let s = c.objects.entry(*id).or_insert(SentObj { tick: 0, create: true });
-            if s.tick == tick {
+            let s = c.objects.entry(*id).or_insert(SentObj { tick: 0, create: true, create_in_flight: false });
+            if s.tick == tick || (s.create && s.create_in_flight) {
+                if *id > MAX_RESERVED_ID {
+                    last_dynamic = *id;
+                }
                 continue;
             }
             let since = if s.create { 0 } else { s.tick };
@@ -1497,9 +1548,16 @@ impl Server {
             if write_object(&mut b, *id, o, since, owner, s.create) {
                 // A lost create goes again whole, whichever of its packets went missing.
                 sent.push((*id, if s.create { 0 } else { s.tick }));
+                if s.create {
+                    s.create_in_flight = true;
+                }
             }
             s.tick = tick;
+            if *id > MAX_RESERVED_ID {
+                last_dynamic = *id;
+            }
         }
+        c.object_cursor = if hit_budget { last_dynamic } else { 0 };
         put_uvar(&mut b, 0);
         let (group, packets) = c.group(wire::GAME, &b);
         c.game_groups.insert(group, GameGroup { left: packets.len(), env: Envelope { objects: sent, destroys, messages } });
@@ -1948,9 +2006,13 @@ mod tests {
         let _ = s.tick(2000);
         assert_eq!(s.tick, 33);
         assert_eq!(s.next_tick(2000), 2063);
-        // Client tick 33 arriving at t = 2050 ms is 50 ms late (+0.05 s -> speed up), matching Server::tick.
+        // Client tick 33 arriving at t = 2050 ms is 50 ms late (-0.05 s -> speed up), matching Server::tick.
         s.timing(1, 33, 2050);
-        assert!((s.conns[&1].input_offset.val - 0.05).abs() < 1e-6);
+        assert!((s.conns[&1].input_offset.val - (-0.05)).abs() < 1e-6);
+        // Invalid non-positive ticks must be ignored without panicking or altering state.
+        s.timing(1, 0, 2060);
+        s.timing(1, i32::MIN, 2070);
+        assert_eq!(s.conns[&1].input_tick, 33);
         // A 1200 ms scene-load stall should not pollute packet_interval, while the next normal
         // 62 ms packet after it should be recorded cleanly.
         s.timing(1, 35, 3250);
@@ -1958,9 +2020,73 @@ mod tests {
         s.timing(1, 37, 3312);
         let c = &s.conns[&1];
         assert!((c.packet_interval.val - 0.062).abs() < 1e-6);
+        // Backward jump > 8 ticks resyncs input_tick.
+        s.timing(1, 20, 3375);
+        assert_eq!(s.conns[&1].input_tick, 20);
+        // Verify Fusion 2.1's double-zigzag wire format:
+        // server writes `put_ivar(compress(v))`, client decodes `FloatUtils.Decompress(r.ReadInt32VarLength(), 256)`.
+        let decompress = |v: i32| -> i32 {
+            let u = v as u32;
+            ((u >> 1) as i32) ^ -((u & 1) as i32)
+        };
+        assert_eq!(compress(0.0), 0);
+        assert_eq!(compress(-0.0), 0);
+        assert_eq!(compress(f64::NAN), 0);
         let mut buf = Vec::new();
-        put_ivar(&mut buf, fixed_256(-0.05));
+        put_ivar(&mut buf, compress(-0.05));
+        put_ivar(&mut buf, compress(0.05));
         let mut r = Rd::new(&buf);
-        assert_eq!(r.ivar().unwrap(), -13, "-0.05 * 256 rounded half away from zero, single-zigzagged");
+        assert_eq!(r.ivar().unwrap(), 25, "compress(-0.05) = zigzag(-13) = 25");
+        assert_eq!(decompress(25), -13);
+        assert_eq!(r.ivar().unwrap(), 26, "compress(+0.05) = zigzag(+13) = 26");
+        assert_eq!(decompress(26), 13);
+    }
+
+    #[test]
+    fn reordered_fragments_and_in_flight_creates_and_room_reuse_behave_cleanly() {
+        let mut s = Server::new(RATES, 4);
+        let mut a = Client::connect(1, &mut s, 0);
+        let mut b = Client::connect(2, &mut s, 0);
+        run(&mut s, 40, &mut [&mut a, &mut b]);
+        // 1. Out-of-order client fragments within the 64-bit recv_mask window still complete a group.
+        let id = a.id(1);
+        let mut words = vec![(1, 550 | 1 << 16), (8, a.raw)];
+        words.extend((34..550).map(|i| (i, 500 + i as i32)));
+        let body = a.body(&[(id, &words)], &[], vec![]);
+        a.groups[1] += 1;
+        let g = a.groups[1];
+        let split = wire::MTU_DATA.min(body.len());
+        assert!(body.len() > split, "test object must span at least 2 fragments");
+        a.seq += 1;
+        let seq1 = a.seq;
+        let mut p1 = Header { kind: wire::NOTIFY_DATA, channel: wire::GAME, seq: seq1, ack: a.recv, mask: a.mask, group: g, index: 0 }.bytes().to_vec();
+        p1.extend_from_slice(&body[..split]);
+        a.seq += 1;
+        let seq2 = a.seq;
+        let mut p2 = Header { kind: wire::NOTIFY_DATA | wire::LAST_FRAG, channel: wire::GAME, seq: seq2, ack: a.recv, mask: a.mask, group: g, index: 1 }.bytes().to_vec();
+        p2.extend_from_slice(&body[split..]);
+        // Deliver fragment 2 before fragment 1; both should be accepted and reassembled.
+        s.packet(1, &p2, 50, 1);
+        s.packet(1, &p1, 55, 1);
+        // Duplicate of fragment 1 is ignored.
+        s.packet(1, &p1, 56, 1);
+        assert!(s.objects.contains_key(&id), "reordered fragments should assemble object");
+        // 2. While b's create for `id` is in flight, the next server tick must not resend it whole.
+        let out1 = s.tick(80);
+        assert!(out1.iter().any(|(x, p)| *x == 2 && p[2] == wire::GAME));
+        assert!(s.conns[&2].objects[&id].create_in_flight);
+        let out2 = s.tick(120);
+        let b_bytes_tick2: usize = out2.iter().filter(|(x, p)| *x == 2 && p[2] == wire::GAME).map(|(_, p)| p.len()).sum();
+        assert!(b_bytes_tick2 < 200, "in-flight create should not be re-serialized on the next tick (got {b_bytes_tick2} bytes)");
+        // 3. Room reuse clamps surviving objects' changed ticks when tick resets to 1.
+        s.left(1);
+        s.left(2);
+        assert!(s.started_ms.is_none());
+        let _c = Client::connect(3, &mut s, 5000);
+        assert_eq!(s.tick, 1);
+        for o in s.objects.values() {
+            assert!(o.authority_tick <= 2);
+            assert!(o.changed.iter().all(|&t| t <= 2));
+        }
     }
 }
