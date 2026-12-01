@@ -616,6 +616,7 @@ fn enter_result(lobby: u64, call: u64, response: u32) {
 
 vmethod! {
     fn join_lobby(_this: usize, lobby: u64) -> u64 {
+        crate::steam::gs::note_join_activity();
         let call = crate::steam::new_call();
         let Some(lan) = lan() else { return 0 };
         let core = core_id(lobby);

@@ -498,6 +498,7 @@ fn connect_loopback(
     listen_cb: usize,
     listen_server: bool,
 ) -> u32 {
+    crate::steam::gs::note_join_activity();
     let global = s.global.get(&CB_STATUS).copied().unwrap_or(0);
     let hc = new_handle(s);
     let hs = new_handle(s);
@@ -527,6 +528,7 @@ fn connect_loopback(
 /// `wait_for`: an IP connection with nobody listening there yet waits for them (see
 /// IP_WAIT) instead of failing at once.
 fn connect(peer: Option<PeerId>, socket: String, cb: usize, addr: IpAddr, server: bool, remote_id: u64, wait_for: Option<Wait>) -> u32 {
+    crate::steam::gs::note_join_activity();
     let mut s = crate::sys::lock(&S);
     let h = new_handle(&mut s);
     let mut c = new_conn(peer, socket.clone(), 0, cb, addr);
@@ -1381,6 +1383,7 @@ pub fn messages() -> Vec<(&'static str, usize)> {
 
 vmethod! {
     fn send_to_user(_this: usize, who: *const Identity, data: *const u8, len: u32, flags: i32, channel: i32) -> i32 {
+        crate::steam::gs::note_join_activity();
         let (Some(peer), Some(lan)) = (unsafe { peer_of_identity(who) }, lan()) else { return NO_CONNECTION };
         if len > MAX_MESSAGE {
             return LIMIT_EXCEEDED;

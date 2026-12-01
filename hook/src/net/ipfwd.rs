@@ -606,6 +606,7 @@ unsafe fn local_port(s: usize, v6: bool) -> Option<u16> {
 /// Where a datagram to `to` really goes (`None`: unchanged).
 unsafe fn udp_target(s: usize, to: *const u8, len: i32) -> Option<[u8; 28]> {
     let (dest, v6) = unsafe { parse(to, len) }?;
+    crate::steam::gs::note_join_socket(*dest.ip(), dest.port());
     if !fwd::is_stand_in(*dest.ip()) {
         return None;
     }
@@ -643,6 +644,7 @@ static STARTING: AtomicBool = AtomicBool::new(false);
 /// Where a connection to `to` really goes (`None`: unchanged).
 unsafe fn tcp_target(to: *const u8, len: i32) -> Option<[u8; 28]> {
     let (dest, v6) = unsafe { parse(to, len) }?;
+    crate::steam::gs::note_join_socket(*dest.ip(), dest.port());
     // Photon's wss:// servers end their TLS in this process (photon/wss.rs).
     if let Some(via) = crate::photon::wss::tcp_target(dest) {
         return Some(unsafe { rewritten(to, len, via, v6) });

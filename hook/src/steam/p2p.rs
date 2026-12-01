@@ -192,6 +192,7 @@ pub fn networking() -> Vec<(&'static str, usize)> {
 
 vmethod! {
     fn send_p2p_packet(_this: usize, remote: u64, data: *const u8, len: u32, kind: i32, chan: i32) -> bool {
+        crate::steam::gs::note_join_activity();
         let (Some(lan), Some((peer, socket))) = (lan(), route(remote)) else {
             crate::log::throttled(&format!("steam-lan p2p to unknown {remote}"), 2, |_| {
                 log!("steam-lan SendP2PPacket to {remote}, who isn't on the LAN")

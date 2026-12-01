@@ -695,6 +695,123 @@ fn server_join(change_server: bool, connect: bool) -> ServerJoin {
     }
 }
 
+/// How long we wait after delivering a synthesized `+connect` rich presence join before
+/// concluding the game's callback ignored it and telling the player to use the server list.
+const CONNECT_JOIN_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// A synthesized `+connect` server join awaiting confirmation that the game acted on it.
+struct PendingJoin {
+    name: String,
+    ip: Option<std::net::Ipv4Addr>,
+    port: u16,
+    /// Set on the first game-thread tick after arming so a paused/loading game that hasn't
+    /// pumped callbacks yet doesn't time out before receiving the callback.
+    started: Option<std::time::Instant>,
+}
+
+impl PendingJoin {
+    fn new(name: String, address: &str) -> Self {
+        let (ip, port) = parse_ipv4_port(address);
+        Self { name, ip, port, started: None }
+    }
+
+    /// Whether an outbound Winsock destination matches this pending server join.
+    /// When the server port is known, requires a port match so PeerParty's own mesh traffic
+    /// to the same host IP (on its mesh/discovery ports) never falsely clears the watch.
+    fn matches_socket(&self, ip: std::net::Ipv4Addr, port: u16) -> bool {
+        if self.port != 0 {
+            port == self.port
+        } else {
+            self.ip == Some(ip)
+        }
+    }
+
+    fn expired_at(&mut self, now: std::time::Instant) -> bool {
+        let started = *self.started.get_or_insert(now);
+        now.saturating_duration_since(started) >= CONNECT_JOIN_WAIT
+    }
+}
+
+static PENDING_JOIN: Mutex<Option<PendingJoin>> = Mutex::new(None);
+static HAS_PENDING_JOIN: AtomicBool = AtomicBool::new(false);
+
+fn parse_ipv4_port(address: &str) -> (Option<std::net::Ipv4Addr>, u16) {
+    if let Ok(a) = address.parse::<std::net::SocketAddrV4>() {
+        return (Some(*a.ip()), a.port());
+    }
+    let port = address.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok()).unwrap_or(0);
+    (None, port)
+}
+
+fn arm_pending_join(peer: PeerId, address: &str) {
+    // Only arm when Winsock hooks are active; otherwise raw-socket games that act on
+    // `+connect` can't be observed and would falsely trigger the browser notice.
+    if !crate::net::ipfwd::hooks_connect() {
+        return;
+    }
+    let name = lan().and_then(|l| l.peer_name(peer)).unwrap_or_else(|| peer.to_string());
+    let mut g = crate::sys::lock(&PENDING_JOIN);
+    *g = Some(PendingJoin::new(name, address));
+    HAS_PENDING_JOIN.store(true, Ordering::Release);
+}
+
+/// Notes Steam-layer join or server-query activity (GNS, P2P, lobby join, or server browser)
+/// so a pending synthesized `+connect` watch is cleared as handled.
+pub(crate) fn note_join_activity() {
+    if !HAS_PENDING_JOIN.load(Ordering::Acquire) {
+        return;
+    }
+    let mut g = crate::sys::lock(&PENDING_JOIN);
+    if g.take().is_some() {
+        HAS_PENDING_JOIN.store(false, Ordering::Release);
+    }
+}
+
+/// Notes an outbound Winsock connect/send; clears a pending synthesized `+connect` watch
+/// when the destination matches the target server.
+pub(crate) fn note_join_socket(ip: std::net::Ipv4Addr, port: u16) {
+    if !HAS_PENDING_JOIN.load(Ordering::Acquire) {
+        return;
+    }
+    let mut g = crate::sys::lock(&PENDING_JOIN);
+    if g.as_ref().is_some_and(|p| p.matches_socket(ip, port)) {
+        g.take();
+        HAS_PENDING_JOIN.store(false, Ordering::Release);
+    }
+}
+
+/// Checks whether a pending synthesized `+connect` join has timed out with no activity,
+/// and if so tells the player to join from the game's server list.
+fn check_pending_join() {
+    if !HAS_PENDING_JOIN.load(Ordering::Acquire) {
+        return;
+    }
+    let expired = {
+        let mut g = crate::sys::lock(&PENDING_JOIN);
+        let Some(p) = g.as_mut() else {
+            HAS_PENDING_JOIN.store(false, Ordering::Release);
+            return;
+        };
+        if p.expired_at(std::time::Instant::now()) {
+            HAS_PENDING_JOIN.store(false, Ordering::Release);
+            g.take()
+        } else {
+            None
+        }
+    };
+    if let Some(p) = expired {
+        let target = p
+            .ip
+            .map(|ip| peerparty_core::inet::redact::lan(std::net::SocketAddr::from((ip, p.port))))
+            .unwrap_or_else(|| format!("port {}", p.port));
+        log!(
+            "steam-lan join: the game ignored the rich presence join (+connect to {target}) for {}s: telling the player to join from the game's server list",
+            CONNECT_JOIN_WAIT.as_secs()
+        );
+        crate::ipc::note_notice(peerparty_protocol::ipc::Notice::join_in_browser(&p.name));
+    }
+}
+
 /// Asks the game to join `peer`'s server at `address`.
 fn hand_server(peer: PeerId, address: &str) {
     match server_join(crate::steam::delivers(GAME_SERVER_CHANGE_REQUESTED), crate::steam::lan::takes_joins()) {
@@ -705,6 +822,7 @@ fn hand_server(peer: PeerId, address: &str) {
         ServerJoin::Connect => {
             let connect = format!("+connect {address}");
             log!("steam-lan join: the game doesn't listen for \"join this server\": it is handed {peer}'s game server as a rich presence join ({connect})");
+            arm_pending_join(peer, address);
             crate::steam::lan::rich_presence_join(peer, &connect);
         }
         ServerJoin::OwnList => {
@@ -819,6 +937,7 @@ fn advert_attrs(s: &Server) -> Vec<Attr> {
 
 /// Puts up, updates or takes down the advert. Runs from the game's dispatch.
 pub fn tick() {
+    check_pending_join();
     let Some(lan) = lan() else { return };
     let (want, server, advert) = {
         let mut st = crate::sys::lock(&S);
@@ -1763,6 +1882,7 @@ unsafe fn read_filters(filters: *const *const KeyValue, n: u32) -> Vec<(String, 
 }
 
 fn start_list(kind: ListKind, filters: Vec<(String, String)>, response: usize) -> usize {
+    note_join_activity();
     let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
     let search = searches(kind).then(|| lan().map(|l| l.search(Query::new(NS)))).flatten();
     log!("steam-lan server list {kind:?} request={handle:#x} filters={filters:?}");
@@ -1889,16 +2009,19 @@ fn start_query(kind: QueryKind, ip: u32, port: u16, response: usize) -> i32 {
 
 vmethod! {
     fn ping_server(_this: usize, ip: u32, port: u16, response: usize) -> i32 {
+        note_join_activity();
         start_query(QueryKind::Ping, ip, port, response)
     }
 }
 vmethod! {
     fn player_details(_this: usize, ip: u32, port: u16, response: usize) -> i32 {
+        note_join_activity();
         start_query(QueryKind::Players, ip, port, response)
     }
 }
 vmethod! {
     fn server_rules(_this: usize, ip: u32, port: u16, response: usize) -> i32 {
+        note_join_activity();
         start_query(QueryKind::Rules, ip, port, response)
     }
 }
@@ -2168,6 +2291,23 @@ mod tests {
         assert_eq!(server_join(true, false), ServerJoin::ChangeServer);
         assert_eq!(server_join(false, true), ServerJoin::Connect);
         assert_eq!(server_join(false, false), ServerJoin::OwnList);
+    }
+
+    #[test]
+    fn pending_connect_join_matches_server_port_and_expires_after_wait() {
+        let mut p = PendingJoin::new("Host".into(), "192.168.1.69:33540");
+        assert_eq!(p.ip, Some(std::net::Ipv4Addr::new(192, 168, 1, 69)));
+        assert_eq!(p.port, 33540);
+        // Mesh or unrelated traffic to the same host IP on another port doesn't match.
+        assert!(!p.matches_socket(std::net::Ipv4Addr::new(192, 168, 1, 69), 64987));
+        assert!(!p.matches_socket(std::net::Ipv4Addr::new(10, 0, 0, 1), 443));
+        // Outbound traffic to the server port matches.
+        assert!(p.matches_socket(std::net::Ipv4Addr::new(192, 168, 1, 69), 33540));
+
+        let t0 = std::time::Instant::now();
+        assert!(!p.expired_at(t0));
+        assert!(!p.expired_at(t0 + std::time::Duration::from_secs(2)));
+        assert!(p.expired_at(t0 + CONNECT_JOIN_WAIT));
     }
 
     #[test]
