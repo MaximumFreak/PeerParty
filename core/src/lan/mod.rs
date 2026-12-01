@@ -388,6 +388,40 @@ struct State {
 /// nonce, signature.
 pub const TICKET_MAGIC: &[u8; 4] = b"PPAT";
 pub const TICKET_LEN: usize = 4 + 32 + 16 + 64;
+const MAX_TICKET_SCAN: usize = 4096;
+const MAX_TICKET_VERIFY_ATTEMPTS: usize = 8;
+
+pub(crate) fn check_auth_ticket_bytes(ticket: &[u8], claimed: PeerId) -> Option<bool> {
+    let end = ticket.len().checked_sub(TICKET_LEN)?;
+    let suffix = &ticket[end..];
+    if &suffix[..4] == TICKET_MAGIC {
+        let key: [u8; 32] = suffix[4..36].try_into().ok()?;
+        let nonce: [u8; 16] = suffix[36..52].try_into().ok()?;
+        let sig: [u8; 64] = suffix[52..116].try_into().ok()?;
+        return Some(PeerId::of_key(&key) == claimed && identity_key::ticket_proves(&key, &sig, "", &nonce));
+    }
+    let scan_limit = ticket.len().min(MAX_TICKET_SCAN);
+    let scan_end = scan_limit.checked_sub(TICKET_LEN)?;
+    let upper = end.min(scan_end + 1);
+    let mut attempts = 0usize;
+    for i in (0..upper).rev() {
+        let t = &ticket[i..i + TICKET_LEN];
+        if &t[..4] != TICKET_MAGIC {
+            continue;
+        }
+        attempts += 1;
+        let key: [u8; 32] = t[4..36].try_into().ok()?;
+        let nonce: [u8; 16] = t[36..52].try_into().ok()?;
+        let sig: [u8; 64] = t[52..116].try_into().ok()?;
+        if identity_key::ticket_proves(&key, &sig, "", &nonce) {
+            return Some(PeerId::of_key(&key) == claimed);
+        }
+        if attempts >= MAX_TICKET_VERIFY_ATTEMPTS {
+            break;
+        }
+    }
+    None
+}
 
 struct Inner {
     me: PeerId,
@@ -1401,17 +1435,12 @@ impl Lan {
         Some(t)
     }
 
-    /// Whose a sign-in ticket is: None when it carries no proof of PeerParty's at its
-    /// end; else whether the proof holds and is `claimed`'s.
+    /// Whose a sign-in ticket is: None when it carries no proof of PeerParty's; else
+    /// whether the proof holds and is `claimed`'s. Checks the exact suffix first, then
+    /// scans backwards (bounded) for a cryptographically valid `TICKET_MAGIC` block in
+    /// case the game passed a fixed-size/zero-padded buffer or appended trailing bytes.
     pub fn check_auth_ticket(&self, ticket: &[u8], claimed: PeerId) -> Option<bool> {
-        let t = ticket.get(ticket.len().checked_sub(TICKET_LEN)?..)?;
-        if &t[..4] != TICKET_MAGIC {
-            return None;
-        }
-        let key: [u8; 32] = t[4..36].try_into().ok()?;
-        let nonce: [u8; 16] = t[36..52].try_into().ok()?;
-        let sig: [u8; 64] = t[52..116].try_into().ok()?;
-        Some(PeerId::of_key(&key) == claimed && identity_key::ticket_proves(&key, &sig, "", &nonce))
+        check_auth_ticket_bytes(ticket, claimed)
     }
 
     /// A public player's key fingerprint.

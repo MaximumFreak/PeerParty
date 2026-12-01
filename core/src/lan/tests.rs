@@ -706,3 +706,36 @@ fn companion_server_lobby_invite_accepted_only_when_companion_presence_attests_h
     let Some(Event::Invite { lobby: got, .. }) = s.events.pop_front() else { panic!("expected invite event") };
     assert!(got.is_none());
 }
+
+#[test]
+fn auth_ticket_proof_found_in_suffix_and_padded_buffers() {
+    let key = IdentityKey::generate();
+    let me = PeerId::of_key(&key.public());
+    let other = PeerId::random();
+    let nonce: [u8; 16] = [0x42; 16];
+    let sig = key.sign_ticket("", &nonce);
+    let mut proof = Vec::with_capacity(TICKET_LEN);
+    proof.extend_from_slice(TICKET_MAGIC);
+    proof.extend_from_slice(&key.public());
+    proof.extend_from_slice(&nonce);
+    proof.extend_from_slice(&sig);
+
+    // Exact suffix fast path.
+    let mut exact = vec![0xAA; 256];
+    exact.extend_from_slice(&proof);
+    assert_eq!(check_auth_ticket_bytes(&exact, me), Some(true));
+    assert_eq!(check_auth_ticket_bytes(&exact, other), Some(false));
+
+    // Zero-padded fixed-size buffer (e.g. 1024-byte Steam auth ticket buffer).
+    let mut padded = exact.clone();
+    padded.resize(1024, 0);
+    assert_eq!(check_auth_ticket_bytes(&padded, me), Some(true));
+    assert_eq!(check_auth_ticket_bytes(&padded, other), Some(false));
+
+    // Random or repeated magic bytes without a valid signature are ignored.
+    let mut fake = vec![0u8; 256];
+    for chunk in fake[..128].chunks_exact_mut(4) {
+        chunk.copy_from_slice(TICKET_MAGIC);
+    }
+    assert_eq!(check_auth_ticket_bytes(&fake, me), None);
+}

@@ -831,7 +831,12 @@ pub unsafe fn add_ticket_proof(ticket: *mut u8, max: i32, len: *mut u32) {
     }
     let Some(proof) = net::lan().and_then(|l| l.auth_ticket()) else { return };
     let n = unsafe { *len } as usize;
-    if n + proof.len() > max.max(0) as usize {
+    let Some(end) = n.checked_add(proof.len()) else {
+        log!("steam-lan auth: ticket buffer length overflow (len={n}, max={max})");
+        return;
+    };
+    if end > max.max(0) as usize {
+        log!("steam-lan auth: ticket buffer too small for PeerParty proof (len={n}, max={max}, need={end})");
         return;
     }
     unsafe {
@@ -856,7 +861,7 @@ pub fn auth_verdict(ticket: *const u8, len: i32, user: u64, peer: PeerId) -> i32
             1
         }
         None if wants_proof => {
-            log!("steam-lan auth: a ticket for {user} without that player's proof: refused");
+            log!("steam-lan auth: a ticket for {user} (len={len}) without that player's proof: refused");
             1
         }
         None => 0,
