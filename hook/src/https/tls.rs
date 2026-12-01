@@ -33,10 +33,11 @@ use windows_sys::Win32::Security::Credentials::SecHandle;
 use windows_sys::Win32::Security::Cryptography::{
     CERT_ALT_NAME_ENTRY, CERT_ALT_NAME_ENTRY_0, CERT_ALT_NAME_INFO, CERT_CHAIN_ENGINE_CONFIG,
     CERT_CONTEXT, CERT_EXTENSION, CERT_EXTENSIONS, CRYPT_ALGORITHM_IDENTIFIER,
-    CRYPT_INTEGER_BLOB, CRYPT_KEY_PROV_INFO, CertAddCertificateContextToStore,
-    CertCreateCertificateChainEngine, CertCreateSelfSignCertificate, CertOpenStore,
-    CertStrToNameW, CryptAcquireContextW, CryptEncodeObjectEx, CryptGenKey, CryptGetUserKey,
-    MS_ENH_RSA_AES_PROV_W, X509_ALTERNATE_NAME, CertFreeCertificateContext,
+    CRYPT_INTEGER_BLOB, CRYPT_KEY_PROV_INFO, CertAddCertificateContextToStore, CertCloseStore,
+    CertCreateCertificateChainEngine, CertCreateSelfSignCertificate,
+    CertFreeCertificateChainEngine, CertFreeCertificateContext, CertOpenStore, CertStrToNameW,
+    CryptAcquireContextW, CryptDestroyKey, CryptEncodeObjectEx, CryptGenKey, CryptGetUserKey,
+    CryptReleaseContext, MS_ENH_RSA_AES_PROV_W, X509_ALTERNATE_NAME,
 };
 
 use crate::sys::hook::with_lock;
@@ -126,9 +127,15 @@ pub fn ready() -> bool {
 }
 
 fn make_cert() -> Result<Cert, String> {
+    struct Prov(usize);
+    impl Drop for Prov {
+        fn drop(&mut self) {
+            unsafe { CryptReleaseContext(self.0, 0) };
+        }
+    }
     let container = wide(CONTAINER);
     let mut prov = 0usize;
-    unsafe {
+    let _prov = unsafe {
         let open = |prov: &mut usize, flags: u32| CryptAcquireContextW(prov, container.as_ptr(), MS_ENH_RSA_AES_PROV_W, PROV_RSA_AES, flags) != 0;
         // The key set is the Windows account's, shared by every process: another one
         // (a second copy of the game, another test run) can make it between our open
@@ -140,13 +147,16 @@ fn make_cert() -> Result<Cert, String> {
             }
             log!("https: another process made the key set at the same moment; using it");
         }
+        let prov_guard = Prov(prov);
         let mut key = 0usize;
         if CryptGetUserKey(prov, AT_KEYEXCHANGE, &mut key) == 0
             && CryptGenKey(prov, AT_KEYEXCHANGE, 2048 << 16, &mut key) == 0
         {
             return Err(os_error("CryptGenKey"));
         }
-    }
+        CryptDestroyKey(key);
+        prov_guard
+    };
 
     // Subject name.
     let subject = wide(SUBJECT);
@@ -290,19 +300,31 @@ fn make_cert() -> Result<Cert, String> {
     // A chain engine whose only root is this certificate.
     let store = unsafe { CertOpenStore(CERT_STORE_PROV_MEMORY as _, 0, 0, 0, ptr::null()) };
     if store.is_null() {
-        return Err(os_error("CertOpenStore"));
+        let err = os_error("CertOpenStore");
+        unsafe { CertFreeCertificateContext(context) };
+        return Err(err);
     }
     if unsafe { CertAddCertificateContextToStore(store, context, CERT_STORE_ADD_ALWAYS, ptr::null_mut()) }
         == 0
     {
-        return Err(os_error("CertAddCertificateContextToStore"));
+        let err = os_error("CertAddCertificateContextToStore");
+        unsafe {
+            CertCloseStore(store, 0);
+            CertFreeCertificateContext(context);
+        }
+        return Err(err);
     }
     let mut config: CERT_CHAIN_ENGINE_CONFIG = unsafe { std::mem::zeroed() };
     config.cbSize = std::mem::size_of::<CERT_CHAIN_ENGINE_CONFIG>() as u32;
     config.hExclusiveRoot = store;
     let mut engine = ptr::null_mut();
     if unsafe { CertCreateCertificateChainEngine(&config, &mut engine) } == 0 {
-        return Err(os_error("CertCreateCertificateChainEngine"));
+        let err = os_error("CertCreateCertificateChainEngine");
+        unsafe {
+            CertCloseStore(store, 0);
+            CertFreeCertificateContext(context);
+        }
+        return Err(err);
     }
 
     // SChannel server credentials.
@@ -330,6 +352,11 @@ fn make_cert() -> Result<Cert, String> {
         )
     };
     if rc != SEC_E_OK {
+        unsafe {
+            CertFreeCertificateChainEngine(engine);
+            CertCloseStore(store, 0);
+            CertFreeCertificateContext(context);
+        }
         return Err(format!("AcquireCredentialsHandle {rc:#x}"));
     }
     Ok(Cert {
@@ -580,7 +607,7 @@ fn opens_root(provider: *const u8, flags: u32, para: *const core::ffi::c_void) -
 /// The real ROOT store and an in-memory store with our certificate, as one collection
 /// store; the real store itself if anything fails.
 fn with_our_root(real: *mut core::ffi::c_void, ours: *const CERT_CONTEXT) -> *mut core::ffi::c_void {
-    use windows_sys::Win32::Security::Cryptography::{CertAddStoreToCollection, CertCloseStore};
+    use windows_sys::Win32::Security::Cryptography::CertAddStoreToCollection;
     unsafe {
         let mem = CertOpenStore(CERT_STORE_PROV_MEMORY as _, 0, 0, 0, ptr::null());
         if mem.is_null() {
