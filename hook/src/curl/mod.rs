@@ -50,7 +50,9 @@ use crate::sys::scan::{self, Found};
 const OPT_WRITEDATA: u32 = 10001;
 const OPT_URL: u32 = 10002;
 const OPT_READDATA: u32 = 10009;
+const OPT_POSTFIELDS: u32 = 10015;
 const OPT_CUSTOMREQUEST: u32 = 10036;
+const OPT_COPYPOSTFIELDS: u32 = 10165;
 const OPT_UPLOAD: u32 = 46;
 const OPT_POST: u32 = 47;
 const OPT_NOBODY: u32 = 44;
@@ -129,8 +131,9 @@ static HOOKED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 #[derive(Default)]
 struct Call {
     url: String,
-    /// The method the request options make: the last of `CURLOPT_POST`, `_UPLOAD`,
-    /// `_NOBODY` set (`HTTPGET`, or the same one turned off, goes back to GET); empty for GET.
+    /// The method the request options make: the last of `CURLOPT_POST`, `_POSTFIELDS`,
+    /// `_COPYPOSTFIELDS`, `_UPLOAD`, `_NOBODY` set (`HTTPGET`, or the same one turned off,
+    /// goes back to GET); empty for GET.
     base: &'static str,
     /// `CURLOPT_CUSTOMREQUEST`, which wins over `base`.
     custom: Option<&'static str>,
@@ -363,8 +366,9 @@ fn install(kind: Kind, module: &str, setopt: usize, cleanup: usize, reset: usize
 /// The host and path of an `https://host/path?query` URL.
 pub(crate) fn split_url(url: &str) -> (&str, &str) {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
-    match rest.find('/') {
-        Some(i) => (&rest[..i], &rest[i..]),
+    match rest.find(['/', '?', '#']) {
+        Some(i) if rest.as_bytes()[i] == b'/' => (&rest[..i], &rest[i..]),
+        Some(i) => (&rest[..i], "/"),
         None => (rest, "/"),
     }
 }
@@ -465,6 +469,11 @@ unsafe extern "C" fn setopt<const I: usize>(h: usize, option: u32, value: usize,
                 over = call.next();
                 call.url = url.unwrap_or_default();
                 call.harvest = watched;
+            }
+            OPT_POSTFIELDS | OPT_COPYPOSTFIELDS if value != 0 => {
+                let call = c.by_handle.entry(h).or_default();
+                over = call.next();
+                call.base = "POST";
             }
             OPT_CUSTOMREQUEST | OPT_POST | OPT_UPLOAD | OPT_NOBODY | OPT_HTTPGET => {
                 let call = c.by_handle.entry(h).or_default();
@@ -750,6 +759,9 @@ mod tests {
     fn splits_urls() {
         assert_eq!(split_url("https://social.xboxlive.com/users/xuid(1)/people?view=All"), ("social.xboxlive.com", "/users/xuid(1)/people?view=All"));
         assert_eq!(split_url("https://rta.xboxlive.com"), ("rta.xboxlive.com", "/"));
+        assert_eq!(split_url("https://rta.xboxlive.com?redirect=https://other.example/x"), ("rta.xboxlive.com", "/"));
+        assert_eq!(split_url("https://rta.xboxlive.com#frag"), ("rta.xboxlive.com", "/"));
+        assert!(is_xbox("https://social.xboxlive.com?view=All"));
         assert!(is_xbox("https://sessiondirectory.xboxlive.com/handles/query"));
         assert!(is_xbox("https://user@Social.XboxLive.com:443/x"));
         assert!(!is_xbox("https://telemetry.example.net/x"));
@@ -977,6 +989,21 @@ mod tests {
         custom(h, Some(&patch));
         assert_eq!(method(h), Some("PATCH"), "a custom request wins");
         unsafe { cleanup(h) };
+
+        // CURLOPT_POSTFIELDS / CURLOPT_COPYPOSTFIELDS imply POST unless a custom request overrides it.
+        let body = CString::new("{}").unwrap();
+        for opt in [OPT_POSTFIELDS, OPT_COPYPOSTFIELDS] {
+            let h = 0x7E57_0009;
+            unsafe { setopt(h, opt, body.as_ptr() as usize, 0) };
+            assert_eq!(method(h), Some("POST"));
+            custom(h, Some(&patch));
+            assert_eq!(method(h), Some("PATCH"));
+            custom(h, None);
+            assert_eq!(method(h), Some("POST"));
+            unsafe { setopt(h, OPT_HTTPGET, 1, 0) };
+            assert_eq!(method(h), Some("GET"));
+            unsafe { cleanup(h) };
+        }
 
         let list = |d: &std::path::Path| -> Vec<String> { std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect() };
         let mut apis = list(&dir);
