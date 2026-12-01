@@ -121,6 +121,23 @@ impl Identity {
         Self::claim_as(dir, true, None, None)
     }
 
+    /// Reads (or creates) slot `slot`'s stable `PeerId` without claiming its lock file.
+    /// Used at hook start so virtual LAN addresses match the identity `Lan::global` claims
+    /// later (and still work identically when the LAN engine is off).
+    pub fn slot_peer_id(dir: &Path, slot: u32) -> PeerId {
+        if slot < SLOTS && fs::create_dir_all(dir).is_ok() {
+            let key = IdentityKey::load_or_create(&dir.join(format!("slot-{slot}.ed25519")));
+            return PeerId::of_key(&key.public());
+        }
+        let host = crate::sys::user_name().unwrap_or_default();
+        let h = Sha256::new()
+            .chain_update(b"peerparty fallback slot id")
+            .chain_update(slot.to_le_bytes())
+            .chain_update(host.as_bytes())
+            .finalize();
+        PeerId(h[..16].try_into().expect("16 of 32 bytes"))
+    }
+
     /// As `claim_server`, held per game.
     pub fn claim_server_for(dir: &Path, game: &str) -> Identity {
         Self::claim_as(dir, true, Some(game), None)

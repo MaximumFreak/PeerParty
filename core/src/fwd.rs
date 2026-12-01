@@ -42,7 +42,7 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::redact::stand_in;
+use crate::redact::{stand_in, vlan_ip};
 use crate::{Event, Lan, Packet, PeerId, SendResult, Trust};
 
 /// Every socket name the forwarder uses starts with this.
@@ -68,6 +68,15 @@ const CHUNK: usize = 16 << 10;
 const UDP_IDLE: Duration = Duration::from_secs(120);
 const MAX_UDP_PER_PEER: usize = 64;
 const MAX_TCP_PER_PEER: usize = 32;
+/// Global caps on forwarded aliases and streams from `Trust::Public` peers so many
+/// strangers together can't exhaust sockets or threads.
+const MAX_PUBLIC_UDP_TOTAL: usize = 256;
+const MAX_PUBLIC_TCP_TOTAL: usize = 128;
+/// Per-public-peer token bucket for unsolicited inbound UDP (discovery probes/adverts to
+/// ports we haven't replied to that peer on yet); active gameplay traffic bypasses this.
+const PUBLIC_UNSOLICITED_UDP_BURST: f32 = 32.0;
+const PUBLIC_UNSOLICITED_UDP_EVERY: Duration = Duration::from_millis(100);
+const MAX_PUBLIC_BUDGET_PEERS: usize = 256;
 const OPEN_WAIT: Duration = Duration::from_secs(10);
 /// How long a port found in the socket tables counts as still open.
 const OWNER_CACHE: Duration = Duration::from_secs(5);
@@ -101,6 +110,20 @@ fn frame_udp(dst: u16, src: u16, payload: &[u8]) -> Vec<u8> {
     buf
 }
 
+/// Parses a forwarded UDP frame (`[dst_be16, src_be16, payload...]`), rejecting empty
+/// headers, zero ports and oversized payloads.
+pub fn parse_udp_frame(data: &[u8]) -> Option<(u16, u16, &[u8])> {
+    if data.len() < 4 || data.len() > 4 + MAX_UDP_PAYLOAD {
+        return None;
+    }
+    let dst = u16::from_be_bytes([data[0], data[1]]);
+    let src = u16::from_be_bytes([data[2], data[3]]);
+    if dst == 0 {
+        return None;
+    }
+    Some((dst, src, &data[4..]))
+}
+
 /// Infrastructure broadcast/multicast traffic that never belongs to a game's LAN browser.
 pub fn is_excluded_broadcast(dest: SocketAddrV4) -> bool {
     let port = dest.port();
@@ -115,6 +138,26 @@ pub fn is_excluded_broadcast(dest: SocketAddrV4) -> bool {
 pub fn is_stand_in(ip: Ipv4Addr) -> bool {
     let o = ip.octets();
     o[0] == 198 && o[1] & 0xfe == 18
+}
+
+/// Whether `ip` is in PeerParty's virtual LAN range (`10.240.0.0/12`).
+pub fn is_vlan_ip(ip: Ipv4Addr) -> bool {
+    crate::redact::is_vlan_ip(ip)
+}
+
+/// Whether `ip` is any synthetic peer address carried by the forwarder (either a `198.18/15`
+/// stand-in or a `10.240/12` virtual LAN address).
+pub fn is_routable(ip: Ipv4Addr) -> bool {
+    is_stand_in(ip) || is_vlan_ip(ip)
+}
+
+/// Whether `ip` is one of PeerParty's kernel loopback backing addresses for network-exposed
+/// virtual LAN sockets (`127.100.0.1`..`127.100.0.16`). Those sockets were originally bound
+/// to `0.0.0.0` or a virtual LAN IP (never loopback-only), so public sessions may reach
+/// them while genuine `127.0..63.x.y` loopback sockets stay private to this PC.
+pub fn is_vlan_backing(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    o[0] == 127 && o[1] == 100 && o[2] == 0 && (1..=16).contains(&o[3])
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -183,7 +226,13 @@ struct St {
     /// The ports this process has open, and when the socket tables were read.
     owned: Option<(Instant, Owned)>,
     peers: Vec<(Ipv4Addr, PeerId)>,
+    vlan_peers: Vec<(Ipv4Addr, PeerId)>,
     peers_at: Option<Instant>,
+    /// Same-PC virtual LAN slot peers: already reached directly over kernel loopback, so
+    /// `relay_broadcast` skips them to avoid duplicate broadcast delivery.
+    local_peers: HashSet<PeerId>,
+    /// Per-public-peer token bucket for unsolicited inbound UDP frames.
+    pub_udp_budget: HashMap<PeerId, (f32, Instant)>,
     subnets: Vec<Ipv4Addr>,
     subnets_at: Option<Instant>,
     bcast_tokens: f32,
@@ -217,6 +266,12 @@ pub struct Forwarder {
     incoming_tcp: AtomicUsize,
     /// Fast lock-free check for hook hot paths: true when at least one internet peer is known.
     has_internet: AtomicBool,
+    /// Fast lock-free check: true when broadcasts should be relayed (internet peers, or
+    /// remote-PC LAN peers while `vlan_mode` is active).
+    has_relay: AtomicBool,
+    /// Virtual LAN mode (`hook/src/net/vlan.rs`): remote peers display in `10.240.0.0/12`
+    /// and broadcasts also relay to remote-PC LAN peers.
+    vlan_mode: AtomicBool,
     log: fn(&str),
 }
 
@@ -270,8 +325,33 @@ impl Forwarder {
             tcp_cv: Condvar::new(),
             incoming_tcp: AtomicUsize::new(0),
             has_internet: AtomicBool::new(has_internet),
+            has_relay: AtomicBool::new(has_internet),
+            vlan_mode: AtomicBool::new(false),
             log,
         })
+    }
+
+    /// Enables or disables virtual LAN mode: remote peers are shown in `10.240.0.0/12`
+    /// (same subnet as local virtual adapters) and broadcasts also relay to remote-PC
+    /// LAN peers that cannot see local loopback-backed sockets directly.
+    pub fn set_vlan_mode(&self, on: bool) {
+        self.vlan_mode.store(on, Ordering::Relaxed);
+        self.refresh_relay_flags();
+    }
+
+    pub fn vlan_mode(&self) -> bool {
+        self.vlan_mode.load(Ordering::Relaxed)
+    }
+
+    /// Records the `PeerId`s of copies running on this PC's local virtual LAN board so
+    /// `relay_broadcast` skips them (local loopback fan-out already reaches them).
+    pub fn set_local_peers(&self, peers: &[PeerId]) {
+        {
+            let mut st = self.st.lock().unwrap();
+            st.local_peers.clear();
+            st.local_peers.extend(peers.iter().copied());
+        }
+        self.refresh_relay_flags();
     }
 
     fn sync_incoming_tcp(&self, st: &St) {
@@ -290,15 +370,46 @@ impl Forwarder {
         self.has_internet.load(Ordering::Relaxed)
     }
 
-    fn refresh_has_internet(&self) {
-        let any = self.lan.peers().into_iter().any(|(p, _)| self.lan.peer_is_internet(p));
-        self.has_internet.store(any, Ordering::Relaxed);
+    /// Fast check on the hook's broadcast path: true when at least one peer should
+    /// receive relayed broadcasts (any internet peer, or any remote-PC LAN peer in
+    /// virtual LAN mode).
+    pub fn has_relay_peers(&self) -> bool {
+        self.has_relay.load(Ordering::Relaxed)
+    }
+
+    fn should_relay_to(&self, peer: PeerId, local_peers: &HashSet<PeerId>, vlan: bool) -> bool {
+        if self.lan.peer_is_internet(peer) {
+            return true;
+        }
+        if !vlan || local_peers.contains(&peer) {
+            return false;
+        }
+        // Without a local peer list (or before a same-PC copy registers), loopback LAN
+        // peers on non-test runs are already on this PC.
+        crate::loopback_only() || self.lan.peer_ip(peer).is_none_or(|ip| !ip.is_loopback())
+    }
+
+    fn refresh_relay_flags(&self) {
+        let vlan = self.vlan_mode.load(Ordering::Relaxed);
+        let ids: Vec<PeerId> = self.lan.peers().into_iter().map(|(p, _)| p).collect();
+        let any_inet = ids.iter().any(|p| self.lan.peer_is_internet(*p));
+        let any_relay = if any_inet {
+            true
+        } else if vlan {
+            let st = self.st.lock().unwrap();
+            ids.iter().any(|p| self.should_relay_to(*p, &st.local_peers, true))
+        } else {
+            false
+        };
+        self.has_internet.store(any_inet, Ordering::Relaxed);
+        self.has_relay.store(any_relay, Ordering::Relaxed);
     }
 
     /// Whether `ip` is a broadcast or multicast destination (255.255.255.255, 224.0.0.0/4,
-    /// or a local adapter's directed subnet broadcast).
+    /// the virtual LAN broadcast `10.255.255.255`, or a local adapter's directed subnet
+    /// broadcast).
     pub fn is_broadcast_dest(&self, ip: Ipv4Addr) -> bool {
-        if ip.is_broadcast() || ip.is_multicast() {
+        if ip.is_broadcast() || ip.is_multicast() || ip == Ipv4Addr::new(10, 255, 255, 255) {
             return true;
         }
         if ip.is_loopback() || ip.is_unspecified() {
@@ -313,7 +424,8 @@ impl Forwarder {
     }
 
     /// Relays a copy of an outbound game UDP broadcast/multicast datagram to internet
-    /// peers only (LAN peers already receive the OS broadcast).
+    /// peers, and in virtual LAN mode to remote-PC LAN peers too (same-PC virtual LAN
+    /// slots already receive the direct loopback fan-out).
     pub fn relay_broadcast(&self, local: u16, dest: SocketAddrV4, payload: &[u8]) {
         if local == 0
             || payload.is_empty()
@@ -324,14 +436,19 @@ impl Forwarder {
         {
             return;
         }
-        let peers: Vec<PeerId> = self
-            .lan
-            .peers_by_standing()
-            .into_iter()
-            .filter(|p| self.lan.peer_is_internet(*p))
-            .take(MAX_BROADCAST_PEERS)
-            .collect();
-        self.has_internet.store(!peers.is_empty(), Ordering::Relaxed);
+        let vlan = self.vlan_mode.load(Ordering::Relaxed);
+        let standing = self.lan.peers_by_standing();
+        let any_inet = standing.iter().any(|p| self.lan.peer_is_internet(*p));
+        let peers: Vec<PeerId> = {
+            let st = self.st.lock().unwrap();
+            standing
+                .into_iter()
+                .filter(|p| self.should_relay_to(*p, &st.local_peers, vlan))
+                .take(MAX_BROADCAST_PEERS)
+                .collect()
+        };
+        self.has_internet.store(any_inet, Ordering::Relaxed);
+        self.has_relay.store(!peers.is_empty(), Ordering::Relaxed);
         if peers.is_empty() {
             return;
         }
@@ -391,13 +508,20 @@ impl Forwarder {
         }
     }
 
-    /// The peer behind a stand-in address.
+    /// The peer behind a stand-in (`198.18.0.0/15`) or virtual LAN (`10.240.0.0/12`) address.
     pub fn peer_at(&self, ip: Ipv4Addr) -> Option<PeerId> {
-        if !is_stand_in(ip) {
+        let vlan_lookup = if is_stand_in(ip) {
+            false
+        } else if is_vlan_ip(ip) {
+            true
+        } else {
             return None;
-        }
+        };
         let mut st = self.st.lock().unwrap();
-        let find = |st: &St| st.peers.iter().find(|(a, _)| *a == ip).map(|(_, p)| *p);
+        let find = |st: &St| {
+            let list = if vlan_lookup { &st.vlan_peers } else { &st.peers };
+            list.iter().find(|(a, _)| *a == ip).map(|(_, p)| *p)
+        };
         // A hit is kept for PEERS_FRESH (a peer that left, or one more trusted at the
         // same stand-in, shows within that); a miss looks again after 200 ms at most.
         let age = st.peers_at.map(|t| t.elapsed());
@@ -409,24 +533,39 @@ impl Forwarder {
         }
         // Best first: `find` takes the first peer at an address (see the module docs).
         let ids = self.lan.peers_by_standing();
-        self.has_internet
-            .store(ids.iter().any(|id| self.lan.peer_is_internet(*id)), Ordering::Relaxed);
-        st.peers = ids.into_iter().map(|id| (stand_in(&id.0), id)).collect();
+        let vlan = self.vlan_mode.load(Ordering::Relaxed);
+        let any_inet = ids.iter().any(|id| self.lan.peer_is_internet(*id));
+        let any_relay = any_inet || (vlan && ids.iter().any(|id| self.should_relay_to(*id, &st.local_peers, true)));
+        self.has_internet.store(any_inet, Ordering::Relaxed);
+        self.has_relay.store(any_relay, Ordering::Relaxed);
+        st.peers = ids.iter().map(|id| (stand_in(&id.0), *id)).collect();
+        st.vlan_peers = ids.into_iter().map(|id| (vlan_ip(&id.0), id)).collect();
         st.peers_at = Some(Instant::now());
         find(&st)
     }
 
-    /// The stand-in address games see for `peer`.
+    /// The stand-in address games see for `peer` (`198.18.0.0/15`).
     pub fn address_of(peer: PeerId) -> Ipv4Addr {
         stand_in(&peer.0)
     }
 
+    /// The virtual LAN address games see for `peer` (`10.240.0.0/12`).
+    pub fn vlan_address_of(peer: PeerId) -> Ipv4Addr {
+        vlan_ip(&peer.0)
+    }
+
+    /// The synthetic address this forwarder presents for `peer` on incoming connections
+    /// and unsolicited datagrams (`10.240/12` in virtual LAN mode, `198.18/15` otherwise).
+    pub fn display_address_of(&self, peer: PeerId) -> Ipv4Addr {
+        if self.vlan_mode.load(Ordering::Relaxed) { vlan_ip(&peer.0) } else { stand_in(&peer.0) }
+    }
+
     /// Where a UDP datagram from our game's port `local` to `dest` should really go,
-    /// when `dest` is a peer's stand-in.
+    /// when `dest` is a peer's stand-in or virtual LAN address.
     pub fn udp_dest(&self, dest: SocketAddrV4, local: u16) -> Option<SocketAddr> {
         let peer = self.peer_at(*dest.ip())?;
         self.ensure_pump();
-        let a = self.alias(peer, dest.port(), local)?;
+        let a = self.alias(peer, dest.port(), local, *dest.ip())?;
         a.touch();
         Some(a.addr)
     }
@@ -522,12 +661,13 @@ impl Forwarder {
                 }
             }
             Event::PeerJoined(_) => {
-                self.refresh_has_internet();
+                self.refresh_relay_flags();
             }
             Event::PeerLeft(peer) => {
                 let (tcps, aliases): (Vec<_>, Vec<_>) = {
                     let mut st = self.st.lock().unwrap();
                     st.connecting.retain(|(p, _)| p != peer);
+                    st.pub_udp_budget.remove(peer);
                     self.sync_incoming_tcp(&st);
                     self.tcp_cv.notify_all();
                     (
@@ -535,7 +675,7 @@ impl Forwarder {
                         st.udp.values().filter(|a| a.peer == *peer).cloned().collect(),
                     )
                 };
-                self.refresh_has_internet();
+                self.refresh_relay_flags();
                 tcps.iter().for_each(|t| t.kill());
                 aliases.iter().for_each(|a| a.dead.store(true, Ordering::Relaxed));
             }
@@ -627,16 +767,27 @@ impl Forwarder {
             return;
         };
         let key = (peer, socket.to_string());
-        let count = {
+        let is_public = self.lan.peer_trust(peer).is_none_or(|t| t == Trust::Public);
+        let (count, public_total) = {
             let st = self.st.lock().unwrap();
             if st.tcp.contains_key(&key) || st.connecting.contains(&key) {
                 // Asked again while it's open or connecting: the one there stands.
                 return;
             }
-            st.tcp.keys().chain(st.connecting.iter()).filter(|(p, _)| *p == peer).count()
+            let count = st.tcp.keys().chain(st.connecting.iter()).filter(|(p, _)| *p == peer).count();
+            let public_total = if is_public {
+                st.tcp
+                    .keys()
+                    .chain(st.connecting.iter())
+                    .filter(|(p, _)| self.lan.peer_trust(*p).is_none_or(|t| t == Trust::Public))
+                    .count()
+            } else {
+                0
+            };
+            (count, public_total)
         };
         let target = match self.for_peer(peer, Proto::Tcp, port) {
-            Ok(t) if count < MAX_TCP_PER_PEER => Ok(t),
+            Ok(t) if count < MAX_TCP_PER_PEER && (!is_public || public_total < MAX_PUBLIC_TCP_TOTAL) => Ok(t),
             Ok(_) => Err("too many streams from that peer"),
             Err(r) => Err(r.why()),
         };
@@ -842,7 +993,7 @@ impl Forwarder {
         }
     }
 
-    fn alias(&self, peer: PeerId, remote: u16, local: u16) -> Option<Arc<Alias>> {
+    fn alias(&self, peer: PeerId, remote: u16, local: u16, shown: Ipv4Addr) -> Option<Arc<Alias>> {
         let key = (peer, remote, local);
         if let Some(a) = self.st.lock().unwrap().udp.get(&key)
             && !a.dead.load(Ordering::Relaxed)
@@ -851,6 +1002,7 @@ impl Forwarder {
         }
         let ip = self.owner(Proto::Udp, local).map_or(IpAddr::V4(Ipv4Addr::LOCALHOST), |p| p.udp_target());
         let me = self.arc()?;
+        let is_public = self.lan.peer_trust(peer).is_none_or(|t| t == Trust::Public);
         let mut st = self.st.lock().unwrap();
         if let Some(a) = st.udp.get(&key)
             && !a.dead.load(Ordering::Relaxed)
@@ -859,6 +1011,16 @@ impl Forwarder {
         }
         if st.udp.keys().filter(|(p, _, _)| *p == peer).count() >= MAX_UDP_PER_PEER {
             return None;
+        }
+        if is_public {
+            let total_pub = st
+                .udp
+                .keys()
+                .filter(|(p, _, _)| self.lan.peer_trust(*p).is_none_or(|t| t == Trust::Public))
+                .count();
+            if total_pub >= MAX_PUBLIC_UDP_TOTAL {
+                return None;
+            }
         }
         let sock = UdpSocket::bind((ip, 0)).ok()?;
         let addr = sock.local_addr().ok()?;
@@ -873,7 +1035,7 @@ impl Forwarder {
             remote,
             local,
             target: SocketAddr::new(ip, local),
-            shown: stand_in(&peer.0),
+            shown,
             born: Instant::now(),
             last_ms: AtomicU64::new(0),
             dead: AtomicBool::new(false),
@@ -965,29 +1127,62 @@ impl Forwarder {
         found
     }
 
+    /// Token bucket for unsolicited inbound UDP frames from a `Trust::Public` peer
+    /// (discovery probes/adverts to ports we haven't replied to yet). Once our game
+    /// answers that peer, `answering == true` and gameplay traffic isn't throttled here.
+    fn take_public_udp_budget(&self, peer: PeerId) -> bool {
+        let mut st = self.st.lock().unwrap();
+        let now = Instant::now();
+        if !st.pub_udp_budget.contains_key(&peer) && st.pub_udp_budget.len() >= MAX_PUBLIC_BUDGET_PEERS {
+            // Evict the oldest idle entry to keep memory bounded.
+            if let Some((&oldest, _)) = st.pub_udp_budget.iter().min_by_key(|(_, (_, at))| *at) {
+                st.pub_udp_budget.remove(&oldest);
+            }
+        }
+        let entry = st.pub_udp_budget.entry(peer).or_insert((PUBLIC_UNSOLICITED_UDP_BURST, now));
+        let elapsed = now.saturating_duration_since(entry.1).as_secs_f32();
+        let tokens = (entry.0 + elapsed / PUBLIC_UNSOLICITED_UDP_EVERY.as_secs_f32()).min(PUBLIC_UNSOLICITED_UDP_BURST);
+        entry.1 = now;
+        if tokens < 1.0 {
+            entry.0 = tokens;
+            return false;
+        }
+        entry.0 = tokens - 1.0;
+        true
+    }
+
     fn packet(&self, p: Packet) {
         if p.socket == UDP_SOCKET {
-            if p.channel != DATA || p.data.len() < 4 || p.data.len() > 4 + MAX_UDP_PAYLOAD {
+            if p.channel != DATA {
                 return;
             }
-            let dst = u16::from_be_bytes([p.data[0], p.data[1]]);
-            let src = u16::from_be_bytes([p.data[2], p.data[3]]);
+            let Some((dst, src, payload)) = parse_udp_frame(&p.data) else {
+                return;
+            };
             // An answer to what our game sent this peer from that port: the game has
             // the port, as it just used it. Only a port a peer is first to name is
             // looked up. (Looked up always, a socket opened since the tables were last
             // read lost the answer to its first datagram.)
             let answering = self.st.lock().unwrap().udp.get(&(p.peer, src, dst)).is_some_and(|a| !a.dead.load(Ordering::Relaxed));
-            if !answering
-                && let Err(r) = self.for_peer(p.peer, Proto::Udp, dst)
-            {
-                if r == Refused::LoopbackOnly {
-                    self.log_refused(&format!("ipfwd: dropped datagrams for port {dst}: {}", r.why()));
+            if !answering {
+                if is_excluded_broadcast(SocketAddrV4::new(Ipv4Addr::BROADCAST, dst)) {
+                    return;
                 }
-                return;
+                if self.lan.peer_trust(p.peer).is_none_or(|t| t == Trust::Public) && !self.take_public_udp_budget(p.peer) {
+                    self.log_refused("ipfwd: rate-limited unsolicited UDP from a public peer");
+                    return;
+                }
+                if let Err(r) = self.for_peer(p.peer, Proto::Udp, dst) {
+                    if r == Refused::LoopbackOnly {
+                        self.log_refused(&format!("ipfwd: dropped datagrams for port {dst}: {}", r.why()));
+                    }
+                    return;
+                }
             }
-            if let Some(a) = self.alias(p.peer, src, dst) {
+            let shown = self.display_address_of(p.peer);
+            if let Some(a) = self.alias(p.peer, src, dst, shown) {
                 a.touch();
-                let _ = a.sock.send_to(&p.data[4..], a.target);
+                let _ = a.sock.send_to(payload, a.target);
             }
             return;
         }
@@ -1170,13 +1365,15 @@ struct Row {
 }
 
 impl Row {
-    /// The row of a socket at `addr`.
+    /// The row of a socket at `addr`. Virtual LAN backing sockets (`127.100.0.1..16`) were
+    /// originally bound to `0.0.0.0` or a virtual LAN IP rather than loopback, so they are
+    /// not marked loopback-only; genuine `127.0..63.x.y` binds stay loopback-only.
     fn of(addr: SocketAddr) -> Row {
         match addr {
-            SocketAddr::V4(a) => Row { port: a.port(), v4: Some(*a.ip()), loopback: a.ip().is_loopback() },
+            SocketAddr::V4(a) => Row { port: a.port(), v4: Some(*a.ip()), loopback: a.ip().is_loopback() && !is_vlan_backing(*a.ip()) },
             SocketAddr::V6(a) => {
                 let ip = a.ip();
-                let loopback = ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|v| v.is_loopback());
+                let loopback = ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|v| v.is_loopback() && !is_vlan_backing(v));
                 Row { port: a.port(), v4: None, loopback }
             }
         }
@@ -1390,5 +1587,45 @@ mod tests {
         assert_eq!(v4_only.udp_target(), IpAddr::V4(Ipv4Addr::new(192, 168, 1, 5)));
         let v6_only = Port { ip: Ipv4Addr::LOCALHOST, loopback4: false, loopback6: false, v4: false, v6: true };
         assert_eq!(v6_only.udp_target(), IpAddr::V6(Ipv6Addr::LOCALHOST));
+    }
+
+    #[test]
+    fn vlan_backing_sockets_are_network_exposed_while_slot_loopbacks_stay_private() {
+        let mut owned = Owned::default();
+        let rows = [
+            // Virtual LAN backing address (originally 0.0.0.0:7777) -> network-exposed.
+            Row::of(SocketAddr::from(([127, 100, 0, 1], 7777))),
+            Row::of(SocketAddr::from(([127, 100, 0, 16], 7778))),
+            // Genuine loopback & slot-namespaced loopback bridge -> private to this PC.
+            Row::of(SocketAddr::from(([127, 0, 0, 1], 8080))),
+            Row::of(SocketAddr::from(([127, 19, 1, 2], 8081))),
+            Row::of(SocketAddr::from(([127, 100, 0, 17], 8082))),
+            Row::of(SocketAddr::from(([127, 80, 1, 2], 443))),
+        ];
+        owned.add(Proto::Udp, &rows);
+        owned.add(Proto::Tcp, &rows);
+        for proto in [Proto::Udp, Proto::Tcp] {
+            let p7777 = owned.get(proto, 7777).unwrap();
+            assert!(!p7777.kept_local(), "vlan backing slot 0 is reachable by public peers");
+            assert_eq!(p7777.connect_to(true), vec![IpAddr::V4(Ipv4Addr::new(127, 100, 0, 1))]);
+            let p7778 = owned.get(proto, 7778).unwrap();
+            assert!(!p7778.kept_local(), "vlan backing slot 15 is reachable by public peers");
+            for private_port in [8080, 8081, 8082, 443] {
+                let p = owned.get(proto, private_port).unwrap();
+                assert!(p.kept_local(), "port {private_port} stays loopback-only");
+                assert!(p.connect_to(true).is_empty(), "public peers blocked from port {private_port}");
+            }
+        }
+    }
+
+    #[test]
+    fn parse_udp_frame_validates_bounds_and_ports() {
+        assert_eq!(parse_udp_frame(&[]), None);
+        assert_eq!(parse_udp_frame(&[0, 1, 2]), None);
+        assert_eq!(parse_udp_frame(&[0, 0, 0x1e, 0x61, 1]), None, "zero dst port rejected");
+        let framed = frame_udp(7777, 12345, b"hello");
+        assert_eq!(parse_udp_frame(&framed), Some((7777, 12345, &b"hello"[..])));
+        let oversized = vec![0x1e; 4 + MAX_UDP_PAYLOAD + 1];
+        assert_eq!(parse_udp_frame(&oversized), None);
     }
 }

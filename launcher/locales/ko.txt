@@ -350,6 +350,7 @@ layer.vivox = Vivox 음성 채팅
 layer.xboxlive = Xbox Live 친구 목록
 layer.xgameui = Xbox 초대 화면 (Microsoft Store 게임)
 layer.ipfwd = IP 주소로 인터넷 플레이어에게 연결
+layer.vlan = 복사본별 가상 LAN 주소(화면 분할)
 off.steam = 게임의 Steam 로비, 초대, 연결이 PeerParty를 거치지 않아 여기 있는 플레이어가 보거나 참가할 수 없습니다.
 off.eos = 게임의 Epic Online Services 로비와 연결이 PeerParty를 거치지 않아 여기 있는 플레이어가 보거나 참가할 수 없습니다.
 off.party = 게임의 PlayFab Party 채팅과 연결이 PeerParty를 거치지 않습니다.
@@ -366,6 +367,7 @@ off.invite = peerparty --invite 명령이 아무 일도 하지 않습니다. 여
 off.padblock = 이 오버레이가 표시되는 동안에도 컨트롤러로 게임이 움직입니다.
 off.present = 오버레이가 게임 안에 그려지지 않아 전체 화면 게임에서는 가려질 수 있습니다.
 off.ipfwd = 호스트의 IP 주소를 입력하는 게임은 인터넷 플레이어에게 연결할 수 없고, 다른 PC의 Photon 서버에도 PeerParty로 연결되지 않습니다.
+off.vlan = 이 PC의 복사본들이 같은 IP 주소를 공유하므로 내장 LAN 플레이가 3명 이상이거나 고정 포트에서 충돌할 수 있습니다.
 off.swap = 온라인 서비스 함수를 이름으로 찾는 게임은 PeerParty를 우회할 수 있어 온라인 플레이가 여기 있는 플레이어에게 닿지 않을 수 있습니다.
 off.dns = 게임의 Photon, PlayFab, Unity, Xbox Live 서버가 PeerParty 서버로 바뀌지 않습니다.
 

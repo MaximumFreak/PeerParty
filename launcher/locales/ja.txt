@@ -350,6 +350,7 @@ layer.vivox = Vivox ボイスチャット
 layer.xboxlive = Xbox Live のフレンドリスト
 layer.xgameui = Xbox の招待画面 (Microsoft Store のゲーム)
 layer.ipfwd = IP アドレスでインターネットのプレイヤーに接続
+layer.vlan = コピーごとの仮想LANアドレス（画面分割）
 off.steam = ゲームの Steam ロビー、招待、接続が PeerParty を通らないため、ここにいるプレイヤーはそれを見ることも参加することもできません。
 off.eos = ゲームの Epic Online Services のロビーと接続が PeerParty を通らないため、ここにいるプレイヤーはそれを見ることも参加することもできません。
 off.party = ゲームの PlayFab Party のチャットと接続が PeerParty を通りません。
@@ -366,6 +367,7 @@ off.invite = peerparty --invite コマンドは何もしません。ここから
 off.padblock = このオーバーレイの表示中もコントローラーでゲームが動きます。
 off.present = オーバーレイがゲーム内に描画されないため、フルスクリーンのゲームでは隠れることがあります。
 off.ipfwd = ホストの IP アドレスを入力するゲームではインターネットのプレイヤーに接続できず、他の PC の Photon サーバーにも PeerParty 経由で接続しません。
+off.vlan = このPC上の各コピーが同じIPアドレスを共有するため、内蔵LAN対戦が3人以上や固定ポートで競合する場合があります。
 off.swap = オンラインサービスの関数を名前で探すゲームは PeerParty を素通りすることがあり、オンラインプレイがここにいるプレイヤーに届かない場合があります。
 off.dns = ゲームの Photon、PlayFab、Unity、Xbox Live のサーバーが PeerParty のものに置き換わりません。
 

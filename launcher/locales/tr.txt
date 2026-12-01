@@ -357,6 +357,7 @@ layer.vivox = Vivox sesli sohbet
 layer.xboxlive = Xbox Live arkadaş listesi
 layer.xgameui = Xbox davet ekranları (Microsoft Store oyunları)
 layer.ipfwd = İnternetteki oyunculara IP adresiyle ulaşmak
+layer.vlan = Kopya başına sanal LAN adresi (bölünmüş ekran)
 off.steam = Oyunun Steam lobileri, davetleri ve bağlantıları PeerParty'den geçmiyor, bu yüzden buradaki oyuncular onları göremez ve katılamaz.
 off.eos = Oyunun Epic Online Services lobileri ve bağlantıları PeerParty'den geçmiyor, bu yüzden buradaki oyuncular onları göremez ve katılamaz.
 off.party = Oyunun PlayFab Party sohbeti ve bağlantıları PeerParty'den geçmiyor.
@@ -373,6 +374,7 @@ off.invite = peerparty --invite komutu hiçbir şey yapmaz; buradan davet etmek 
 off.padblock = Bu katman açıkken kumandan oyunu kontrol etmeye devam eder.
 off.present = Katman oyunun içinde çizilmiyor, bu yüzden tam ekran bir oyun onu gizleyebilir.
 off.ipfwd = Sunucunun IP adresinin yazıldığı oyunlar internetteki oyunculara ulaşamaz ve diğer PC'lerin Photon sunucularına PeerParty üzerinden ulaşılmaz.
+off.vlan = Bu bilgisayardaki kopyalar tek bir IP adresini paylaşır; bu yüzden yerleşik LAN modu ikiden fazla oyuncuda veya sabit portlarda çakışabilir.
 off.swap = Çevrimiçi hizmetinin işlevlerini adıyla arayan bir oyun PeerParty'yi atlayabilir, bu yüzden çevrimiçi oyunu buradaki oyunculara ulaşmayabilir.
 off.dns = Oyunun Photon, PlayFab, Unity ve Xbox Live sunucuları PeerParty'ninkilerle değiştirilmez.
 

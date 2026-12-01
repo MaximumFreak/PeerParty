@@ -350,6 +350,7 @@ layer.vivox = Vivox 語音聊天
 layer.xboxlive = Xbox Live 好友清單
 layer.xgameui = Xbox 邀請畫面（Microsoft Store 遊戲）
 layer.ipfwd = 透過 IP 位址連線網際網路玩家
+layer.vlan = 每個副本獨立虛擬區域網路位址（分割畫面）
 off.steam = 遊戲的 Steam 大廳、邀請和連線不經過 PeerParty，因此這裡的玩家看不到也無法加入。
 off.eos = 遊戲的 Epic Online Services 大廳和連線不經過 PeerParty，因此這裡的玩家看不到也無法加入。
 off.party = 遊戲的 PlayFab Party 聊天和連線不經過 PeerParty。
@@ -366,6 +367,7 @@ off.invite = peerparty --invite 指令不起作用；這裡的邀請仍可使用
 off.padblock = 此覆疊層顯示時，你的控制器仍會操作遊戲。
 off.present = 覆疊層不在遊戲內繪製，因此全螢幕遊戲可能會遮住它。
 off.ipfwd = 需要輸入主機 IP 位址的遊戲無法連線網際網路玩家，其他電腦上的 Photon 伺服器也不會透過 PeerParty 連線。
+off.vlan = 本機上的多個副本共用同一個 IP 位址，內建區域網路連線在超過兩名玩家或使用固定連接埠時可能會衝突。
 off.swap = 依名稱尋找其線上服務函式的遊戲可能繞過 PeerParty，因此它的連線遊玩可能無法到達這裡的玩家。
 off.dns = 遊戲的 Photon、PlayFab、Unity 和 Xbox Live 伺服器不會被替換為 PeerParty 的伺服器。
 

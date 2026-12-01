@@ -180,6 +180,7 @@ pub const LAYERS: &[LayerEntry] = &[
     general("padblock"),
     general("present"),
     general("ipfwd"),
+    general("vlan"),
     general("swap"),
     general("dns"),
     // Not on the game page yet (no texts for it).
@@ -198,9 +199,10 @@ pub fn layer(id: &str) -> Option<&'static LayerEntry> {
 }
 
 /// The layers that stay on with Official Servers (`env::NETWORK`): they only touch this
-/// PC (the overlay drawn in the game, controllers held while it shows). Every other layer
-/// is part of PeerParty's networking, or hooks an online SDK, and is off then.
-pub const LOCAL_LAYERS: &[&str] = &["padblock", "present"];
+/// PC (the overlay drawn in the game, controllers held while it shows, and local virtual
+/// LAN isolation between copies on this PC). Every other layer is part of PeerParty's
+/// networking, or hooks an online SDK, and is off then.
+pub const LOCAL_LAYERS: &[&str] = &["padblock", "present", "vlan"];
 
 /// Whether a layer is part of PeerParty's networking (off with Official Servers). An id
 /// that isn't a layer (`input`, `video`, which only `PEERPARTY_SKIP` names) isn't.
@@ -370,7 +372,7 @@ mod tests {
     #[test]
     fn official_servers_keep_only_the_local_layers() {
         let kept: Vec<&str> = LAYERS.iter().filter(|l| !is_network_layer(l.id)).map(|l| l.id).collect();
-        assert_eq!(kept, ["padblock", "present"]);
+        assert_eq!(kept, ["padblock", "present", "vlan"]);
         for id in ["steam", "eos", "photon", "ugs", "playfab", "galaxy", "demonware", "xboxlive", "xgameui", "vivox", "invite", "ipfwd", "dns", "swap", "curl", "steamown", "calls", "PHOTON"] {
             assert!(is_network_layer(id), "{id}");
         }
@@ -391,18 +393,18 @@ mod tests {
         // launcher/src/ui/settings.rs layers()
         assert_eq!(
             page,
-            ["steam", "eos", "party", "pfmp", "playfab", "galaxy", "photon", "ugs", "rallyhere", "vivox", "xboxlive", "xgameui", "invite", "padblock", "present", "ipfwd", "swap", "dns"]
+            ["steam", "eos", "party", "pfmp", "playfab", "galaxy", "photon", "ugs", "rallyhere", "vivox", "xboxlive", "xgameui", "invite", "padblock", "present", "ipfwd", "vlan", "swap", "dns"]
         );
         // hook/src/net.rs GENERAL_LAYERS, in any order
         let mut general: Vec<&str> = always_reported_layers().map(|l| l.id).collect();
         general.sort_unstable();
-        assert_eq!(general, ["dns", "invite", "ipfwd", "padblock", "present", "swap"]);
+        assert_eq!(general, ["dns", "invite", "ipfwd", "padblock", "present", "swap", "vlan"]);
         // hook/src/invite.rs LOBBY_LAYERS
         let mut lobbies: Vec<&str> = LAYERS.iter().filter(|l| l.carries_lobbies).map(|l| l.id).collect();
         lobbies.sort_unstable();
         assert_eq!(lobbies, ["eos", "galaxy", "party", "pfmp", "photon", "playfab", "rallyhere", "steam", "ugs"]);
         // Every layer the hook checks with skip().
-        for id in ["steam", "eos", "party", "pfmp", "playfab", "galaxy", "photon", "ugs", "rallyhere", "vivox", "xboxlive", "xgameui", "demonware", "invite", "padblock", "present", "ipfwd", "swap", "dns", "steamown", "calls", "curl"] {
+        for id in ["steam", "eos", "party", "pfmp", "playfab", "galaxy", "photon", "ugs", "rallyhere", "vivox", "xboxlive", "xgameui", "demonware", "invite", "padblock", "present", "ipfwd", "vlan", "swap", "dns", "steamown", "calls", "curl"] {
             assert!(layer(id).is_some(), "{id}");
         }
         let mut seen = std::collections::HashSet::new();

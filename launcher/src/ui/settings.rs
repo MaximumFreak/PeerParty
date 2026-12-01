@@ -515,7 +515,7 @@ mod tests {
         let ids: Vec<&str> = layers().iter().map(|(id, _)| *id).collect();
         assert_eq!(
             ids,
-            ["steam", "eos", "party", "pfmp", "playfab", "galaxy", "photon", "ugs", "rallyhere", "vivox", "xboxlive", "xgameui", "invite", "padblock", "present", "ipfwd", "swap", "dns"]
+            ["steam", "eos", "party", "pfmp", "playfab", "galaxy", "photon", "ugs", "rallyhere", "vivox", "xboxlive", "xgameui", "invite", "padblock", "present", "ipfwd", "vlan", "swap", "dns"]
         );
         for id in ids {
             let (name, effect) = (format!("layer.{id}"), format!("off.{id}"));

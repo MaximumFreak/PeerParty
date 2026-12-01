@@ -357,6 +357,7 @@ layer.vivox = Chat vocal Vivox
 layer.xboxlive = Liste d’amis Xbox Live
 layer.xgameui = Écrans d’invitation Xbox (jeux du Microsoft Store)
 layer.ipfwd = Joindre les joueurs sur Internet par adresse IP
+layer.vlan = Adresse LAN virtuelle par copie (écran partagé)
 off.steam = Les salons, invitations et connexions Steam du jeu ne passent pas par PeerParty : les joueurs ici ne peuvent ni les voir ni les rejoindre.
 off.eos = Les salons et connexions Epic Online Services du jeu ne passent pas par PeerParty : les joueurs ici ne peuvent ni les voir ni les rejoindre.
 off.party = Le chat et les connexions PlayFab Party du jeu ne passent pas par PeerParty.
@@ -373,6 +374,7 @@ off.invite = La commande peerparty --invite ne fait rien ; Inviter ici fonctionn
 off.padblock = Ta manette continue de contrôler le jeu pendant que cet overlay s’affiche.
 off.present = L’overlay n’est pas dessiné dans le jeu : un jeu en plein écran peut le cacher.
 off.ipfwd = Les jeux où l’on tape l’adresse IP de l’hôte ne joignent pas les joueurs sur Internet, et les serveurs Photon des autres PC ne sont pas joints via PeerParty.
+off.vlan = Les copies sur ce PC partagent une seule adresse IP : le mode LAN intégré peut entrer en conflit au-delà de deux joueurs ou sur des ports fixes.
 off.swap = Un jeu qui cherche les fonctions de son service en ligne par leur nom peut contourner PeerParty : son jeu en ligne risque de ne pas joindre les joueurs ici.
 off.dns = Les serveurs Photon, PlayFab, Unity et Xbox Live du jeu ne sont pas remplacés par ceux de PeerParty.
 

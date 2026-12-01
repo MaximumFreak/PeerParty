@@ -138,8 +138,14 @@ limiter, names), `core/src/inet/redact.rs` (address hiding), the public paths in
   overlay's Network > Connection details shows the stand-in to type. A peer only delivers to ports its own
   game process has open, and never to PeerParty's own (its mesh, its tunnels, its stand-in
   web service: `core/src/own.rs`), which are open in that process too. A public player is
-  also never delivered to a port the game keeps to the PC (a socket bound to 127.0.0.1 or
-  `::1` only, such as a debug console); LAN and room players still are. Two players whose
+  also never delivered to a port the game keeps to the PC (a socket bound to 127.0.0.1,
+  `::1`, or a per-slot namespaced loopback bridge, such as a debug console); LAN and room
+  players still are. In multi-instance / split-screen virtual LAN mode (`vlan`),
+  network-exposed binds (`0.0.0.0` or the virtual LAN IP) sit on `127.100.0.1..16` and
+  stay reachable on `10.240.0.0/12` so native-LAN games see remote public peers on the
+  same virtual subnet, with per-public-peer unsolicited UDP rate limiting, global public
+  socket caps, and an SSRF guard that refuses unsolicited outbound traffic from virtual
+  LAN sockets to real private LAN or unresolved external IPs. Two players whose
   ids give the same stand-in are told apart by trust, then by who was here first, so a
   stranger can't take a friend's. A datagram a tunnel carries must name the player the
   tunnel was proved to be. `PEERPARTY_SKIP=ipfwd` turns it off.

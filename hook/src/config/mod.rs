@@ -400,7 +400,7 @@ mod tests {
             assert!(c.skips(id), "{id} is off");
         }
         // What only this PC needs stays on.
-        for id in ["padblock", "present", "input", "video"] {
+        for id in ["padblock", "present", "vlan", "input", "video"] {
             assert!(!c.skips(id), "{id} stays on");
         }
         for id in ["photon", "eos", "steam", "steamid", "demonware", "anything"] {

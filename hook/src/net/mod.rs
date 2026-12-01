@@ -10,6 +10,7 @@
 
 pub(crate) mod dns;
 pub(crate) mod ipfwd;
+pub(crate) mod vlan;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{LazyLock, Mutex, OnceLock};
@@ -340,6 +341,7 @@ pub fn services_off() -> Vec<&'static str> {
 /// The game is exiting: deletes the router port mappings internet play made (their
 /// leases would end them anyway). Starts nothing that isn't running.
 pub fn on_exit() {
+    vlan::on_exit();
     if let Some(Some(l)) = LAN.get() {
         l.release_port_maps();
         // A run started while this one finishes exiting gets this player's slot.

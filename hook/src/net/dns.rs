@@ -221,12 +221,19 @@ pub struct DnsService {
 
 /// Where a lookup of `host` goes instead: the first service in hub/mod.rs `DNS` whose
 /// host it is and that redirects it (PeerParty's web stand-ins on its HTTPS server, or
-/// the copy of PeerParty on the LAN that hosts Photon's servers).
+/// the copy of PeerParty on the LAN that hosts Photon's servers), or this slot's virtual
+/// LAN IP when a split-screen copy looks up its own hostname.
 fn redirect(host: &str) -> Option<String> {
     if BYPASS.with(|b| b.get()) {
         return None;
     }
     let h = host.trim_end_matches('.').to_ascii_lowercase();
+    if let Some(ip) = crate::net::vlan::local_dns_ip(&h) {
+        return Some(ip);
+    }
+    if crate::net::skip("dns") {
+        return None;
+    }
     crate::hub::DNS.iter().filter(|s| (s.is_host)(&h)).find_map(|s| {
         // A service the player turned off for this game: the overlay says what that costs.
         if crate::net::enabled() {
@@ -234,6 +241,20 @@ fn redirect(host: &str) -> Option<String> {
         }
         (s.redirect)(host)
     })
+}
+
+/// Records real IPv4 addresses parsed from `read::addrinfos` output for the virtual LAN
+/// Public Sessions SSRF guard.
+fn note_resolved_v4(addrs: &str) {
+    if addrs.is_empty() || !crate::net::vlan::active() {
+        return;
+    }
+    let ips: Vec<std::net::Ipv4Addr> = addrs
+        .split(',')
+        .filter_map(|p| p.trim().parse::<std::net::Ipv4Addr>().ok())
+        .filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
+        .collect();
+    crate::net::vlan::note_dns_ips(&ips);
 }
 
 /// Whether a lookup of `host` comes to PeerParty's own HTTPS server (https/), so a
@@ -315,6 +336,7 @@ unsafe extern "system" fn detour_gai(
     } else {
         String::new()
     };
+    note_resolved_v4(&addrs);
     log::throttled(&format!("dns getaddrinfo {host}"), 4, |n| {
         log!("dns getaddrinfo n={n} host={host} service={service_name} -> {rc} {addrs}");
     });
@@ -337,6 +359,7 @@ unsafe extern "system" fn detour_gaiw(
     } else {
         String::new()
     };
+    note_resolved_v4(&addrs);
     log::throttled(&format!("dns GetAddrInfoW {host}"), 4, |n| {
         log!("dns GetAddrInfoW n={n} host={host} service={service_name} -> {rc} {addrs}");
     });
@@ -372,6 +395,7 @@ unsafe extern "system" fn detour_gaiexw(
     } else {
         String::new()
     };
+    note_resolved_v4(&addrs);
     log::throttled(&format!("dns GetAddrInfoExW {host}"), 4, |n| {
         log!("dns GetAddrInfoExW n={n} host={host} service={service_name} -> {rc} {addrs}");
     });

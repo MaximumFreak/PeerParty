@@ -130,10 +130,11 @@ fn quad(b: &[u8], i: usize) -> Option<(Ipv4Addr, usize)> {
     Some((Ipv4Addr::from(o), j))
 }
 
-/// Stand-ins, this PC, masks, multicast and broadcast say nothing about where anyone is.
+/// Stand-ins, virtual LAN addresses, this PC, masks, multicast and broadcast say nothing
+/// about where anyone is.
 fn says_nothing(ip: Ipv4Addr) -> bool {
     let o = ip.octets();
-    (o[0] == 198 && o[1] & 0xFE == 18) || ip.is_loopback() || o[0] == 0 || o[0] >= 224
+    (o[0] == 198 && o[1] & 0xFE == 18) || is_vlan_ip(ip) || ip.is_loopback() || o[0] == 0 || o[0] >= 224
 }
 
 /// The first digit (zero) of each run of ten decimal digits Unicode has besides ASCII's
@@ -243,9 +244,9 @@ pub fn scrub_int(key: &str, v: i64, with: Ipv4Addr) -> Option<i64> {
         return None;
     }
     let (be, le) = (Ipv4Addr::from(raw), Ipv4Addr::from(raw.swap_bytes()));
-    // A stand-in or this PC in either order is that (the other order reads as some
-    // public address, which it isn't).
-    let ours = |ip: Ipv4Addr| ip.is_loopback() || (ip.octets()[0] == 198 && ip.octets()[1] & 0xFE == 18);
+    // A stand-in, virtual LAN address or this PC in either order is that (the other order
+    // reads as some public address, which it isn't).
+    let ours = |ip: Ipv4Addr| ip.is_loopback() || (ip.octets()[0] == 198 && ip.octets()[1] & 0xFE == 18) || is_vlan_ip(ip);
     if ours(be) || ours(le) {
         return None;
     }
@@ -369,6 +370,31 @@ fn scrub_ascii(key: &str, s: &str, with: Ipv4Addr) -> Option<String> {
 pub fn stand_in(id: &[u8; 16]) -> std::net::Ipv4Addr {
     let h = crate::crypto::mac16(&[0x5a; 32], &[b"peerparty stand-in address", id]);
     std::net::Ipv4Addr::new(198, 18 + (h[0] & 1), h[1], 1 + h[2] % 254)
+}
+
+/// Whether `ip` is in PeerParty's virtual LAN range (`10.240.0.0/12`, mask `255.240.0.0`).
+/// RFC1918 private so games treat it as a real LAN subnet, yet kept well clear of typical
+/// home and office `10.0.x.y` subnets.
+pub fn is_vlan_ip(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    o[0] == 10 && (o[1] & 0xF0) == 240
+}
+
+/// A stable virtual LAN IPv4 address for a peer, in `10.241.0.1`..`10.255.255.254`
+/// (inside `10.240.0.0/12`, leaving `10.240.x.y` clear for local fallbacks). Derived from
+/// the peer's id so every copy on the LAN or internet agrees on it without revealing any
+/// real address.
+pub fn vlan_ip(id: &[u8; 16]) -> Ipv4Addr {
+    let h = crate::crypto::mac16(&[0x5a; 32], &[b"peerparty virtual lan address", id]);
+    Ipv4Addr::new(10, 241 + (h[0] % 15), h[1], 1 + (h[2] % 254))
+}
+
+/// A deterministic locally-administered unicast MAC address (`02:50:50:xx:yy:zz`) for a
+/// peer's virtual LAN adapter, so engines that derive machine ids from adapter MACs see
+/// each copy as a distinct machine.
+pub fn vlan_mac(id: &[u8; 16]) -> [u8; 6] {
+    let h = crate::crypto::mac16(&[0x5a; 32], &[b"peerparty virtual lan mac", id]);
+    [0x02, 0x50, 0x50, h[0], h[1], h[2]]
 }
 
 #[cfg(test)]
@@ -551,5 +577,28 @@ mod tests {
         assert!(matches!(ip.octets()[1], 18 | 19));
         assert!(!is_local("8.8.8.8".parse().unwrap()));
         assert!(is_local("fe80::1".parse().unwrap()));
+    }
+
+    #[test]
+    fn virtual_lan_addresses_and_macs_are_stable_and_unscrubbed() {
+        let a = vlan_ip(&[1; 16]);
+        let b = vlan_ip(&[2; 16]);
+        assert_eq!(a, vlan_ip(&[1; 16]));
+        assert_ne!(a, b);
+        assert!(is_vlan_ip(a) && is_vlan_ip(b));
+        assert!((241..=255).contains(&a.octets()[1]));
+        assert!((1..=254).contains(&a.octets()[3]));
+        assert!(is_local(a.into()));
+        assert!(!is_vlan_ip(Ipv4Addr::new(10, 0, 0, 1)));
+        assert!(!is_vlan_ip(Ipv4Addr::new(10, 239, 255, 254)));
+        assert!(is_vlan_ip(Ipv4Addr::new(10, 240, 0, 1)));
+        let mac = vlan_mac(&[1; 16]);
+        assert_eq!(mac, vlan_mac(&[1; 16]));
+        assert_ne!(mac, vlan_mac(&[2; 16]));
+        assert_eq!(mac[0] & 0x03, 0x02, "locally administered unicast MAC");
+        // Synthetic virtual LAN addresses aren't overwritten by the public scrubber.
+        let w = Ipv4Addr::new(198, 18, 4, 9);
+        assert_eq!(scrub("host", &format!("{a}:7777"), w), None);
+        assert_eq!(scrub_int("ip", u32::from(a) as i64, w), None);
     }
 }

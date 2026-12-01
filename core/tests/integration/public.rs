@@ -1513,3 +1513,100 @@ fn a_public_player_cant_send_datagrams_as_another() {
         l.shutdown();
     }
 }
+
+/// Public players using virtual LAN mode (`10.240.0.0/12`): broadcasts and UDP/TCP
+/// traffic reach network-exposed virtual LAN backing sockets (`127.100.0.x`), report the
+/// peer's synthetic virtual LAN IP, keep genuine loopback sockets (`127.0.0.1`,
+/// `127.19.1.2`) blocked from public peers, and rate-limit unsolicited UDP floods.
+#[test]
+fn public_vlan_forwarder_isolates_loopback_and_relays_in_virtual_subnet() {
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
+
+    let game = format!("test:public-vlan:{}", std::process::id());
+    let (pa, pb) = (base_port(50), base_port(51));
+    let a = start(&game, "a", base_port(52), public_cfg("Ann", pa, None, vec![format!("127.0.0.1:{pb}")]));
+    let b = start(&game, "b", base_port(53), public_cfg("Ben", pb, None, vec![format!("127.0.0.1:{pa}")]));
+    let lans = [&a, &b];
+    let mut seen = vec![Vec::new(), Vec::new()];
+    let (ida, idb) = (a.me(), b.me());
+    wait_all(&lans, &mut seen, 30, |s| joined(&s[0], idb) && joined(&s[1], ida));
+
+    let fa = fwd::Forwarder::new(a.clone(), None, test_log());
+    let fb = fwd::Forwarder::new(b.clone(), None, test_log());
+    fa.set_vlan_mode(true);
+    fb.set_vlan_mode(true);
+    // Enforce the public loopback-only restriction even though tests run with PEERPARTY_LOOPBACK=1.
+    fa.keep_loopback_private(true);
+    fb.keep_loopback_private(true);
+    fa.ensure_pump();
+    fb.ensure_pump();
+
+    // Ann binds a network-exposed virtual LAN backing UDP + TCP port (127.100.0.1) AND
+    // a private slot-namespaced loopback bridge port (127.19.1.2).
+    let ann_udp = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::new(127, 100, 0, 1), 0)).unwrap();
+    ann_udp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let ann_udp_port = ann_udp.local_addr().unwrap().port();
+
+    let ann_priv_udp = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::new(127, 19, 1, 2), 0)).unwrap();
+    ann_priv_udp.set_read_timeout(Some(Duration::from_millis(400))).unwrap();
+    let ann_priv_port = ann_priv_udp.local_addr().unwrap().port();
+
+    let ann_tcp = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::new(127, 100, 0, 1), 0)).unwrap();
+    let ann_tcp_port = ann_tcp.local_addr().unwrap().port();
+
+    let ann_priv_tcp = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::new(127, 19, 1, 2), 0)).unwrap();
+    let ann_priv_tcp_port = ann_priv_tcp.local_addr().unwrap().port();
+
+    // 1. Broadcast relay from Ben -> Ann arrives on Ann's virtual LAN backing socket and
+    //    reports Ben's synthetic virtual LAN IP (10.241..255.x.y).
+    let ben_udp = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::new(127, 100, 0, 2), 0)).unwrap();
+    ben_udp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let ben_udp_port = ben_udp.local_addr().unwrap().port();
+    fb.relay_broadcast(ben_udp_port, SocketAddrV4::new(Ipv4Addr::new(10, 255, 255, 255), ann_udp_port), b"lan-ping");
+
+    let mut buf = [0u8; 64];
+    let (n, from) = ann_udp.recv_from(&mut buf).expect("relayed broadcast arrives on 127.100.0.1");
+    assert_eq!(&buf[..n], b"lan-ping");
+    let shown = fa.udp_from(from).expect("alias maps to peer virtual LAN address");
+    assert_eq!(*shown.ip(), fwd::Forwarder::vlan_address_of(idb));
+    assert!(fwd::is_vlan_ip(*shown.ip()));
+    assert_eq!(shown.port(), ben_udp_port);
+
+    // 2. Direct UDP reply to Ben's virtual LAN address reaches Ben cleanly.
+    let via_ben = fa.udp_dest(shown, ann_udp_port).expect("routes back to Ben");
+    ann_udp.send_to(b"lan-pong", via_ben).unwrap();
+    let (n, from_ann) = ben_udp.recv_from(&mut buf).expect("reply arrives on Ben");
+    assert_eq!(&buf[..n], b"lan-pong");
+    let ann_shown = fb.udp_from(from_ann).expect("maps to Ann virtual LAN IP");
+    assert_eq!(*ann_shown.ip(), fwd::Forwarder::vlan_address_of(ida));
+
+    // 3. TCP connection to Ann's virtual LAN IP reaches Ann's 127.100.0.1 listener.
+    let ann_vlan = fwd::Forwarder::vlan_address_of(ida);
+    let via_tcp = fb.tcp_dest(SocketAddrV4::new(ann_vlan, ann_tcp_port)).expect("tcp dest");
+    let mut client = TcpStream::connect(via_tcp).unwrap();
+    client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let (mut server, srv_peer) = ann_tcp.accept().unwrap();
+    assert_eq!(fa.forwarded_tcp_peer(srv_peer), Some(idb));
+    client.write_all(b"join-match").unwrap();
+    let mut tcp_buf = [0u8; 10];
+    server.read_exact(&mut tcp_buf).unwrap();
+    assert_eq!(&tcp_buf, b"join-match");
+
+    // 4. Public peer CANNOT reach Ann's private loopback bridge (127.19.1.2) via UDP or TCP.
+    let via_priv_udp = fb.udp_dest(SocketAddrV4::new(ann_vlan, ann_priv_port), ben_udp_port).unwrap();
+    ben_udp.send_to(b"blocked", via_priv_udp).unwrap();
+    assert!(ann_priv_udp.recv_from(&mut buf).is_err(), "public peer must not reach 127.19.1.2 UDP");
+
+    let via_priv_tcp = fb.tcp_dest(SocketAddrV4::new(ann_vlan, ann_priv_tcp_port)).unwrap();
+    let mut blocked_tcp = TcpStream::connect(via_priv_tcp).unwrap();
+    blocked_tcp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let mut b1 = [0u8; 1];
+    assert!(matches!(blocked_tcp.read(&mut b1), Ok(0) | Err(_)), "public peer must not reach 127.19.1.2 TCP");
+
+    drop(fa);
+    drop(fb);
+    for l in lans {
+        l.shutdown();
+    }
+}

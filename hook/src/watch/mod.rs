@@ -462,11 +462,28 @@ fn consider(m: Mod) {
             log!("xgameui {} hooked {n}", m.full);
         }
     } else if m.name.eq_ignore_ascii_case("ws2_32.dll") {
-        let n = if crate::net::skip("dns") { 0 } else { crate::net::dns::attach_winsock(&table.code) };
+        let vlan_on = crate::net::vlan::enabled();
+        if vlan_on {
+            crate::net::vlan::init();
+        }
+        let n = if crate::net::skip("dns") && !vlan_on { 0 } else { crate::net::dns::attach_winsock(&table.code) };
         log!("dns {} hooked {n}", m.full);
         let n = crate::net::ipfwd::attach_winsock(&table.code);
         if n > 0 {
             log!("ipfwd {} hooked {n}", m.full);
+        }
+        if vlan_on {
+            let vn = crate::net::vlan::attach_winsock(&table.code);
+            if vn > 0 {
+                log!("vlan {} hooked {vn}", m.full);
+            }
+        }
+    } else if m.name.eq_ignore_ascii_case("iphlpapi.dll") {
+        if crate::net::vlan::enabled() {
+            let n = crate::net::vlan::attach_iphlpapi(&table.code);
+            if n > 0 {
+                log!("vlan {} hooked {n}", m.full);
+            }
         }
     } else if m.name.eq_ignore_ascii_case("kernelbase.dll") {
         if crate::window::virtual_size().is_some() {

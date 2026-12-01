@@ -279,3 +279,26 @@ fn room_codes_and_adverts_survive_noise() {
         let _ = public::sanitize_name(&String::from_utf8_lossy(&d));
     }
 }
+
+#[test]
+fn forwarder_udp_frames_and_vlan_addresses_survive_noise() {
+    let mut r = Rng(0x71a4_b007_cafe_1234);
+    let mut seed = Vec::from([0x1e, 0x61, 0x30, 0x39]);
+    seed.extend_from_slice(b"lan discovery payload");
+    for i in 0..ROUNDS {
+        let d = if i % 3 == 0 { r.noise(256) } else { r.mutate(&seed) };
+        if let Some((dst, _src, payload)) = crate::fwd::parse_udp_frame(&d) {
+            assert_ne!(dst, 0);
+            assert_eq!(payload.len() + 4, d.len());
+        }
+        let id: [u8; 16] = r.bytes(16).try_into().unwrap();
+        let ip = crate::redact::vlan_ip(&id);
+        assert!(crate::fwd::is_vlan_ip(ip));
+        assert!(crate::fwd::is_routable(ip));
+        assert!(!crate::fwd::is_vlan_backing(ip));
+        let mac = crate::redact::vlan_mac(&id);
+        assert_eq!(mac[0] & 0x03, 0x02);
+        let raw_ip = std::net::Ipv4Addr::from(r.next() as u32);
+        let _ = crate::fwd::is_excluded_broadcast(std::net::SocketAddrV4::new(raw_ip, r.next() as u16));
+    }
+}

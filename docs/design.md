@@ -790,6 +790,21 @@ session; a Linux one (frames read back as pixels) isn't at the same level yet.
 - **Sound** (`host/audio.rs`). Muting a pane mutes every WASAPI audio session of that
   copy's process (`IAudioSessionManager2`), again when a game opens its audio late, and
   everything muted is unmuted when the host exits.
+- **Per-copy virtual LAN** (`hook/src/net/vlan.rs`, `core/src/fwd.rs`). When several
+  copies run on one PC (`PEERPARTY_MULTI_INSTANCE`, including in Official Servers mode;
+  `PEERPARTY_SKIP=vlan` turns it off), each copy gets its own synthetic RFC1918 address in
+  `10.240.0.0/12` (mask `255.240.0.0`, derived from its `PeerId`) and unique synthetic MAC
+  from `GetAdaptersAddresses`/`GetAdaptersInfo`/`GetIpAddrTable`/`SIO_GET_INTERFACE_LIST`
+  and local hostname lookups, backed 1:1 in the kernel by `127.100.0.<slot+1>`. Fixed-port
+  binds never collide, games that key peers by IP see every local player as a separate
+  machine, UDP broadcasts and multicast (`IP_ADD_MEMBERSHIP`) fan out via a shared-memory
+  board, and hardcoded loopback bridges (`127.0..15.x.y`) are namespaced per slot
+  (`127.0..63.x.y`, keeping `127.80..95` for PeerParty's HTTPS server and `127.100` for
+  virtual LAN backing). Unbound external sockets and deferred TCP `bind(0.0.0.0:0)`
+  (`ConnectEx`) reach external servers natively; bound UDP sockets reaching external hosts
+  use a lazy companion socket. With PeerParty networking on, remote LAN, room and public
+  peers appear on the same `10.240.0.0/12` subnet through `core/src/fwd.rs` (with genuine
+  loopback binds staying private to this PC and unsolicited public UDP rate-limited).
 - **Starting** (`host/mod.rs`). Copy 1 starts first; with the smart stagger (the
   default) each next copy starts once the one before has a window or a viewport (plus
   half a second) or its first frame, 8 s at most, so copies don't compile shaders and
