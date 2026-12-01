@@ -1148,14 +1148,16 @@ impl Server {
     }
 
     /// The client's tick against the session clock, for the time feedback.
+    /// Fusion 2.1 expects `now - due` (positive = client is late / speed up,
+    /// negative = client is early / slow down).
     fn timing(&mut self, actor: i32, tick: i32, now: i64) {
         let started = self.started_ms.unwrap_or(now);
         let client_tick_ms = self.tick_ms() / f64::from(self.tick_step());
         let c = self.conns.get_mut(&actor).unwrap();
-        if tick > c.input_tick {
+        if tick > c.input_tick || c.input_tick - tick > 8 {
             c.input_tick = tick;
             let due = started as f64 + f64::from(tick - 1) * client_tick_ms;
-            c.input_offset.add((due - now as f64) / 1000.0);
+            c.input_offset.add((now as f64 - due) / 1000.0);
         }
         if let Some(last) = c.last_packet_ms {
             let dt = now - last;
@@ -1946,8 +1948,9 @@ mod tests {
         let _ = s.tick(2000);
         assert_eq!(s.tick, 33);
         assert_eq!(s.next_tick(2000), 2063);
-        // Client tick 33 arriving at t = 2050 ms is 50 ms late (-0.05 s), matching Server::tick.
+        // Client tick 33 arriving at t = 2050 ms is 50 ms late (+0.05 s -> speed up), matching Server::tick.
         s.timing(1, 33, 2050);
+        assert!((s.conns[&1].input_offset.val - 0.05).abs() < 1e-6);
         // A 1200 ms scene-load stall should not pollute packet_interval, while the next normal
         // 62 ms packet after it should be recorded cleanly.
         s.timing(1, 35, 3250);
