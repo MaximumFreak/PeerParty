@@ -23,8 +23,9 @@ struct View {
 static VIEW: AtomicPtr<View> = AtomicPtr::new(std::ptr::null_mut());
 static VIEW_NAME: Mutex<String> = Mutex::new(String::new());
 static ATTACHED: AtomicBool = AtomicBool::new(false);
-/// Last complete snapshot read, returned if the writer is mid-publish when a reader polls.
-static LAST: Mutex<Option<InputSnapshot>> = Mutex::new(None);
+/// Last complete snapshot read for a block `(base, snapshot)`, returned if the writer is
+/// mid-publish when a reader polls.
+static LAST: Mutex<Option<(usize, InputSnapshot)>> = Mutex::new(None);
 /// Last observed `InputMode` (u32::MAX before the first read), so transitions are logged.
 static LAST_MODE: AtomicU32 = AtomicU32::new(u32::MAX);
 
@@ -63,6 +64,7 @@ pub fn attach(name: &str) -> bool {
     }
     match open(name) {
         Some((base, size, writable)) => {
+            *crate::sys::lock(&LAST) = None;
             VIEW.store(Box::into_raw(Box::new(View { base, size, writable })), Ordering::Release);
             *known = name.to_string();
             ATTACHED.store(true, Ordering::Release);
@@ -166,7 +168,7 @@ pub(super) fn read_from(header: &InputHeader) -> Option<InputSnapshot> {
             for i in 0..TRIES {
                 if let Some(snap) = header.read_stable() {
                     let _ = SEEN.try_with(|c| c.set(Some((at, snap.seq, snap))));
-                    *crate::sys::lock(&LAST) = Some(snap);
+                    *crate::sys::lock(&LAST) = Some((at, snap));
                     return Some(snap);
                 }
                 if i < SPIN_FIRST {
@@ -175,7 +177,7 @@ pub(super) fn read_from(header: &InputHeader) -> Option<InputSnapshot> {
                     std::thread::yield_now();
                 }
             }
-            let last = *crate::sys::lock(&LAST);
+            let last = (*crate::sys::lock(&LAST)).filter(|(h, _)| *h == at).map(|(_, s)| s);
             crate::log::throttled("input: torn read", 1, |n| {
                 log!("input: the session was writing this copy's input for {TRIES} tries ({n} time(s) so far): {}", if last.is_some() { "the last whole snapshot stands in" } else { "none read yet, its controllers held still for that read" });
             });
@@ -376,6 +378,16 @@ mod tests {
             let got = read_from(&stuck).unwrap();
             assert!(whole(&got), "stuck writer: {got:?}");
         }
+        // A torn read on a different block never inherits `LAST` from an earlier block.
+        let other = InputHeader::new();
+        other.init();
+        other.publish(&InputSnapshot { mode: InputMode::Virtual, pad: VirtualPad { connected: true, buttons: 0xBEEF, ..Default::default() }, ..Default::default() });
+        assert_eq!(read_from(&other).unwrap().pad.buttons, 0xBEEF);
+        let fresh_stuck = InputHeader::new();
+        fresh_stuck.init();
+        fresh_stuck.publish(&InputSnapshot { mode: InputMode::Virtual, pad: VirtualPad { connected: true, ..Default::default() }, ..Default::default() });
+        fresh_stuck.seq.fetch_add(1, Ordering::AcqRel);
+        assert_eq!(read_from(&fresh_stuck).unwrap().mode, InputMode::BlockAll);
         // A writer that never stops: every read is whole.
         let busy: &'static InputHeader = Box::leak(Box::new(InputHeader::new()));
         busy.init();

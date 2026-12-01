@@ -388,17 +388,19 @@ fn opened_inst(h: usize) -> Option<u64> {
     OPENED.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _, i)| *k == h && *i != 0).map(|(_, _, i)| *i)
 }
 
-/// The vendor and product ids in a HID path (`VID_054C&PID_0CE6`, or Bluetooth's
-/// `VID&0002054C_PID&0CE6`).
+/// The vendor and product ids in a HID path (`VID_054C&PID_0CE6`, Bluetooth Classic's
+/// `VID&0002054C_PID&0CE6`, or Bluetooth LE's `VID&02045E_PID&0B13`).
 fn ids_in_path(path: &str) -> Option<(u16, u16)> {
     let lower = path.to_ascii_lowercase();
-    let hex = |after: &str, len: usize| -> Option<u16> {
+    let hex = |after: &str| -> Option<u16> {
         let at = lower.find(after)? + after.len();
-        let digits = lower.get(at..at + len)?;
-        u16::from_str_radix(digits.get(len - 4..)?, 16).ok()
+        let rest = &lower[at..];
+        let len = rest.bytes().take_while(u8::is_ascii_hexdigit).count();
+        let start = len.checked_sub(4)?;
+        u16::from_str_radix(&rest[start..len], 16).ok()
     };
-    let vid = hex("vid_", 4).or_else(|| hex("vid&", 8))?;
-    let pid = hex("pid_", 4).or_else(|| hex("pid&", 4))?;
+    let vid = hex("vid_").or_else(|| hex("vid&"))?;
+    let pid = hex("pid_").or_else(|| hex("pid&"))?;
     Some((vid, pid))
 }
 
@@ -419,7 +421,7 @@ pub(super) fn may_unplug_for(h: usize, d: &Hid, snap: &InputSnapshot) -> bool {
     let xinput_mapped = snap.pad.xinput_slot.is_none() || snap.pad.hid_key != 0;
     match opened_seen(h) {
         Some(xinput) => (!xinput || xinput_mapped) && d.placed(),
-        None => place(d).is_some_and(|(_, xinput)| !xinput || xinput_mapped),
+        None => place(d).is_some_and(|(inst, xinput)| (!xinput || xinput_mapped) && (d.key != 0 || inst != 0)),
     }
 }
 
@@ -448,12 +450,13 @@ pub(super) fn place(d: &Hid) -> Option<(u64, bool)> {
     places.sort_unstable();
     places.dedup();
     let side = match places.as_slice() {
-        [inst] => Some((*inst, matching.iter().any(|(p, _)| is_xinput_path(p)))),
+        [inst] if *inst != 0 => Some((*inst, matching.iter().any(|(p, _)| is_xinput_path(p)))),
         _ => None,
     };
     let shown: Vec<String> = matching.iter().map(|(p, _)| String::from_utf16_lossy(&p[..p.len().saturating_sub(1)])).collect();
     let what = match (side, places.len()) {
         (None, 0) => format!("no HID device present matches it ({} looked at): left as it is", paths.len()),
+        (None, 1) => format!("its path can't be placed ({}): left as it is", shown.join(", ")),
         (None, n) => format!("{n} identical devices match it ({}): which is which can't be told, left as it is", shown.join(", ")),
         (Some((_, true)), _) => format!("an XInput controller's HID side ({}): left to XInput's own routing", shown.join(", ")),
         (Some((_, false)), _) => format!("not an XInput controller's ({}): judged as if its opening had been seen", shown.join(", ")),
@@ -637,6 +640,8 @@ mod tests {
     fn vendor_and_product_come_from_a_path() {
         assert_eq!(ids_in_path("\\\\?\\HID#VID_054C&PID_0CE6&MI_03#8&1&0&0000#{4d1e55b2}"), Some((0x054c, 0x0ce6)));
         assert_eq!(ids_in_path("\\\\?\\HID#{00001124-0000-1000-8000-00805f9b34fb}_VID&0002054c_PID&0ce6#9&2&0&0000#{4d1e55b2}"), Some((0x054c, 0x0ce6)));
+        assert_eq!(ids_in_path("\\\\?\\HID#{00001812-0000-1000-8000-00805f9b34fb}_Dev_VID&02045e_PID&0b13&REV&0509#9&2&0&0000#{4d1e55b2}"), Some((0x045e, 0x0b13)));
+        assert_eq!(ids_in_path("\\\\?\\HID#VID_054&PID_0CE6#8&1&0&0000#{4d1e55b2}"), None);
         assert_eq!(ids_in_path("\\\\?\\HID#Nothing"), None);
     }
 
