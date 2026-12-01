@@ -238,6 +238,13 @@ fn note_latest(lobby: u64) {
     *crate::sys::lock(&LATEST) = Some(lobby);
 }
 
+fn forget_lobby(lobby: u64) {
+    let mut st = crate::sys::lock(&S);
+    st.chat.forget(lobby);
+    st.servers.remove(&lobby);
+    st.data_answered.remove(&lobby);
+}
+
 /// k_ELobbyTypeInvisible: the one kind a player may be in besides a regular lobby.
 const TYPE_INVISIBLE: i64 = 3;
 
@@ -261,7 +268,7 @@ fn leave_other_regular(kept: u64) {
     for id in regular_to_leave(&kinds, kept) {
         let Some((_, _, core)) = mine.iter().find(|(i, ..)| *i == id) else { continue };
         let r = lan.leave(core);
-        crate::sys::lock(&S).chat.forget(id);
+        forget_lobby(id);
         log!("steam-lan entering lobby {kept} leaves lobby {id} (one regular lobby at a time, as on Steam): {r:?}");
     }
 }
@@ -621,6 +628,7 @@ vmethod! {
         let Some(lan) = lan() else { return 0 };
         let core = core_id(lobby);
         if lan.lobby(&core).is_some() {
+            note_latest(lobby);
             enter_result(lobby, call, ENTER_SUCCESS);
             return call;
         }
@@ -633,7 +641,6 @@ vmethod! {
         match r {
             Ok(()) => {
                 crate::sys::lock(&S).joins.insert(core, call);
-                note_latest(lobby);
             }
             Err(_) => enter_result(lobby, call, ENTER_DOESNT_EXIST),
         }
@@ -647,7 +654,7 @@ vmethod! {
             let r = lan.leave(&core_id(lobby));
             log!("steam-lan LeaveLobby {lobby} -> {r:?}");
         }
-        crate::sys::lock(&S).chat.forget(lobby);
+        forget_lobby(lobby);
         publish_presence();
     }
 }
@@ -1082,6 +1089,7 @@ pub fn on_event(ev: &Event) {
             };
             log!("steam-lan JoinLobby {lobby} done: {result:?}");
             if matches!(result, JoinResult::Ok) {
+                note_latest(lobby);
                 leave_other_regular(lobby);
             }
             enter_result(lobby, call, response);
@@ -1114,6 +1122,7 @@ pub fn on_event(ev: &Event) {
                 MemberStatus::Left => chat_update(lobby, who, who, LEFT),
                 MemberStatus::Disconnected => chat_update(lobby, who, who, DISCONNECTED),
                 MemberStatus::Kicked if *member == lan.me() => {
+                    forget_lobby(lobby);
                     crate::steam::inject(
                         LOBBY_KICKED,
                         bytes(&LobbyKickedT { lobby, admin: owner, disconnected: 0 }),
@@ -1123,6 +1132,7 @@ pub fn on_event(ev: &Event) {
                 MemberStatus::Kicked => chat_update(lobby, who, owner, KICKED),
                 MemberStatus::Promoted => {}
                 MemberStatus::Closed => {
+                    forget_lobby(lobby);
                     crate::steam::inject(
                         LOBBY_KICKED,
                         bytes(&LobbyKickedT { lobby, admin: 0, disconnected: 1 }),
