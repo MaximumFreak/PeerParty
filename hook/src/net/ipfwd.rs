@@ -301,6 +301,12 @@ struct WsaBuf {
 /// Gathers up to `max` bytes from a WSABUF array before an overlapped send can hand
 /// the buffers back to the game's completion thread.
 unsafe fn gather_wsabufs(bufs: *const u8, count: u32, max: usize) -> Option<Vec<u8>> {
+    let out = unsafe { gather_wsabufs_any(bufs, count, max) }?;
+    (!out.is_empty()).then_some(out)
+}
+
+/// Like `gather_wsabufs`, but also allows a 0-byte datagram.
+unsafe fn gather_wsabufs_any(bufs: *const u8, count: u32, max: usize) -> Option<Vec<u8>> {
     if bufs.is_null() || count == 0 || count > 64 {
         return None;
     }
@@ -311,9 +317,6 @@ unsafe fn gather_wsabufs(bufs: *const u8, count: u32, max: usize) -> Option<Vec<
         if total > max {
             return None;
         }
-    }
-    if total == 0 {
-        return None;
     }
     let mut out = Vec::with_capacity(total);
     for i in 0..count as usize {
@@ -398,16 +401,38 @@ unsafe extern "system" fn detour_sendmsg(s: usize, msg: *const u8, flags: u32, s
                     let (t_ov, t_done) = if i + 1 == targets.len() { (ov, done) } else { (std::ptr::null_mut(), std::ptr::null_mut()) };
                     last_rc = unsafe { real(s, copy.as_ptr(), flags, sent, t_ov, t_done) };
                 }
-                if targets.is_empty() && !sent.is_null() {
-                    unsafe { *sent = payload.as_ref().map_or(0, |p| p.len() as u32) };
+                if targets.is_empty() {
+                    if (!ov.is_null() || !done.is_null())
+                        && let Some(sink) = crate::net::vlan::overlapped_sink_addr()
+                    {
+                        let buf = unsafe { rewritten(to, len, sink, v6) };
+                        let mut copy = [0u8; WSAMSG_SIZE];
+                        unsafe { std::ptr::copy_nonoverlapping(msg, copy.as_mut_ptr(), WSAMSG_SIZE) };
+                        unsafe { std::ptr::write_unaligned(copy.as_mut_ptr().cast::<*const u8>(), buf.as_ptr()) };
+                        unsafe { std::ptr::write_unaligned(copy.as_mut_ptr().add(size_of::<usize>()).cast::<i32>(), len.min(ADDR_MAX)) };
+                        return unsafe { real(s, copy.as_ptr(), flags, sent, ov, done) };
+                    }
+                    if !sent.is_null() {
+                        unsafe { *sent = payload.as_ref().map_or(0, |p| p.len() as u32) };
+                    }
                 }
                 return last_rc;
             }
-            crate::net::vlan::UdpSendAction::ExternalVia(ext, dest) => {
+            crate::net::vlan::UdpSendAction::ExternalVia(ext, dest, v6) => {
                 let (bufs, count) = unsafe { msg_buffers(msg) };
-                if let Some(p) = unsafe { gather_wsabufs(bufs, count, 65_507) } {
+                if let Some(p) = unsafe { gather_wsabufs_any(bufs, count, 65_507) } {
                     return match ext.send_to(&p, dest) {
                         Ok(n) => {
+                            if (!ov.is_null() || !done.is_null())
+                                && let Some(sink) = crate::net::vlan::overlapped_sink_addr()
+                            {
+                                let buf = unsafe { rewritten(to, len, sink, v6) };
+                                let mut copy = [0u8; WSAMSG_SIZE];
+                                unsafe { std::ptr::copy_nonoverlapping(msg, copy.as_mut_ptr(), WSAMSG_SIZE) };
+                                unsafe { std::ptr::write_unaligned(copy.as_mut_ptr().cast::<*const u8>(), buf.as_ptr()) };
+                                unsafe { std::ptr::write_unaligned(copy.as_mut_ptr().add(size_of::<usize>()).cast::<i32>(), len.min(ADDR_MAX)) };
+                                return unsafe { real(s, copy.as_ptr(), flags, sent, ov, done) };
+                            }
                             if !sent.is_null() {
                                 unsafe { *sent = n as u32 };
                             }
@@ -1068,9 +1093,9 @@ unsafe extern "system" fn detour_sendto(s: usize, data: *const u8, n: i32, flags
                 }
                 return sent;
             }
-            crate::net::vlan::UdpSendAction::ExternalVia(ext, dest) => {
-                if n >= 0 && !data.is_null() {
-                    let payload = unsafe { std::slice::from_raw_parts(data, n as usize) };
+            crate::net::vlan::UdpSendAction::ExternalVia(ext, dest, _) => {
+                if n >= 0 && (!data.is_null() || n == 0) {
+                    let payload = if n == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, n as usize) } };
                     return match ext.send_to(payload, dest) {
                         Ok(sent) => sent as i32,
                         Err(e) => {
@@ -1134,15 +1159,29 @@ unsafe extern "system" fn detour_wsasendto(
                     let (t_ov, t_done) = if i + 1 == targets.len() { (ov, done) } else { (std::ptr::null_mut(), std::ptr::null_mut()) };
                     last_rc = unsafe { real.call(s, bufs, count, sent, flags, buf.as_ptr(), len.min(ADDR_MAX), t_ov, t_done) };
                 }
-                if targets.is_empty() && !sent.is_null() {
-                    unsafe { *sent = payload.as_ref().map_or(0, |p| p.len() as u32) };
+                if targets.is_empty() {
+                    if (!ov.is_null() || !done.is_null())
+                        && let Some(sink) = crate::net::vlan::overlapped_sink_addr()
+                    {
+                        let buf = unsafe { rewritten(to, len, sink, v6) };
+                        return unsafe { real.call(s, bufs, count, sent, flags, buf.as_ptr(), len.min(ADDR_MAX), ov, done) };
+                    }
+                    if !sent.is_null() {
+                        unsafe { *sent = payload.as_ref().map_or(0, |p| p.len() as u32) };
+                    }
                 }
                 return last_rc;
             }
-            crate::net::vlan::UdpSendAction::ExternalVia(ext, dest) => {
-                if let Some(p) = unsafe { gather_wsabufs(bufs, count, 65_507) } {
+            crate::net::vlan::UdpSendAction::ExternalVia(ext, dest, v6) => {
+                if let Some(p) = unsafe { gather_wsabufs_any(bufs, count, 65_507) } {
                     return match ext.send_to(&p, dest) {
                         Ok(n) => {
+                            if (!ov.is_null() || !done.is_null())
+                                && let Some(sink) = crate::net::vlan::overlapped_sink_addr()
+                            {
+                                let buf = unsafe { rewritten(to, len, sink, v6) };
+                                return unsafe { real.call(s, bufs, count, sent, flags, buf.as_ptr(), len.min(ADDR_MAX), ov, done) };
+                            }
                             if !sent.is_null() {
                                 unsafe { *sent = n as u32 };
                             }

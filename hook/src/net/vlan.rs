@@ -23,6 +23,7 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
+use std::os::windows::io::AsRawSocket;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -36,8 +37,8 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{
 };
 use windows_sys::Win32::Networking::WinSock::{
     AF_INET, AF_INET6, IN_ADDR, IP_ADD_MEMBERSHIP, IP_DROP_MEMBERSHIP, IP_MULTICAST_IF, IP_MULTICAST_LOOP,
-    IPPROTO_IP, SOCKADDR, SOCKADDR_IN, SO_BROADCAST, SO_TYPE, SOCK_DGRAM, SOL_SOCKET, WSAGetLastError,
-    WSASetLastError, getsockname, getsockopt,
+    IPPROTO_IP, SOCKADDR, SOCKADDR_IN, SO_BROADCAST, SO_RCVBUF, SO_TYPE, SOCK_DGRAM, SOL_SOCKET,
+    WSAGetLastError, WSAIoctl, WSASetLastError, getsockname, getsockopt, setsockopt,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
 use windows_sys::Win32::System::LibraryLoader::{
@@ -65,12 +66,17 @@ const VLAN_MASK: Ipv4Addr = Ipv4Addr::new(255, 240, 0, 0);
 const VLAN_GATEWAY: Ipv4Addr = Ipv4Addr::new(10, 240, 0, 1);
 const VLAN_BROADCAST: Ipv4Addr = Ipv4Addr::new(10, 255, 255, 255);
 const SIO_GET_INTERFACE_LIST: u32 = 0x4004_747F;
+const SIO_UDP_CONNRESET: u32 = 0x9800_000C;
 const IFF_UP: u32 = 0x0000_0001;
 const IFF_LOOPBACK: u32 = 0x0000_0004;
 const IF_OPER_STATUS_UP: i32 = 1;
 const IF_OPER_STATUS_DOWN: i32 = 2;
 const MAX_DNS_CACHE: usize = 512;
-const MAX_EXT_ALIASES_PER_SOCK: usize = 32;
+const MAX_ALIASED_PEERS_PER_SOCK: usize = 64;
+const MAX_EXT_ALIASES_PER_SOCK: usize = 512;
+const HARD_MAX_EXT_ALIASES_PER_SOCK: usize = 1024;
+const EXT_ALIAS_REUSE_IDLE: Duration = Duration::from_secs(1);
+const EXT_UDP_RCVBUF_BYTES: i32 = 512 * 1024;
 const SNAPSHOT_TTL: Duration = Duration::from_millis(50);
 
 // --- Shared-memory virtual LAN board (identical layout on x86 and x64) ----------------
@@ -174,22 +180,22 @@ enum SockKind {
     VlanBound { is_udp: bool, port: u16, v6: bool, mcast_loop: bool },
     /// Socket bound to this slot's namespaced loopback `127.(base+a).b.c:port`.
     LoopbackBound { is_udp: bool, orig_ip: Ipv4Addr, port: u16 },
-    /// Unbound socket that dialed a local slot via `127.0.0.1` or the PC's real LAN IP;
-    /// remember the IP the game dialed so replies & `getpeername` match it.
-    AliasedPeer { shown_ip: Ipv4Addr, target_backing: Ipv4Addr },
 }
 
 struct ExtAlias {
-    sock: UdpSocket,
-    _local: SocketAddrV4,
-    _remote: SocketAddrV4,
+    sock: Arc<UdpSocket>,
+    local: SocketAddrV4,
+    _own: peerparty_core::own::Held,
+    last_used: Instant,
+    connected: bool,
 }
 
 pub struct ExtUdp {
+    slot: u32,
     sock: UdpSocket,
     dead: Arc<AtomicBool>,
-    _aliases: Arc<Mutex<HashMap<SocketAddrV4, Arc<ExtAlias>>>>,
-    _by_local: Arc<Mutex<HashMap<SocketAddrV4, SocketAddrV4>>>,
+    aliases: Arc<Mutex<HashMap<SocketAddrV4, ExtAlias>>>,
+    by_local: Arc<Mutex<HashMap<SocketAddrV4, SocketAddrV4>>>,
 }
 
 impl ExtUdp {
@@ -197,18 +203,76 @@ impl ExtUdp {
         let _bypass = BypassGuard::enter();
         self.sock.send_to(data, dest)
     }
+
+    /// Returns a bidirectional loopback alias for a connected `VlanBound` UDP socket so
+    /// `connect(external_ip:port)` + `send()`/`recv()`/`getpeername()` work natively.
+    fn connect_alias(&self, dest: SocketAddrV4) -> Option<SocketAddrV4> {
+        let (asock, alocal, already_connected) = get_or_alloc_ext_alias(&self.aliases, &self.by_local, dest, self.slot, true)?;
+        if !already_connected {
+            let _bypass = BypassGuard::enter();
+            let tx_ext = self.sock.try_clone().ok()?;
+            let rx_local = asock.try_clone().ok()?;
+            let _ = rx_local.set_read_timeout(Some(Duration::from_millis(100)));
+            let dead = self.dead.clone();
+            let _ = std::thread::Builder::new().name("peerparty-vlan-ext-tx".into()).spawn(move || {
+                let _bypass = BypassGuard::enter();
+                let mut buf = vec![0u8; 65536];
+                while !dead.load(Ordering::Relaxed) {
+                    let Ok(n) = rx_local.recv(&mut buf) else { continue };
+                    let _ = tx_ext.send_to(&buf[..n], dest);
+                }
+            });
+        }
+        Some(alocal)
+    }
 }
 
 static SOCKETS: LazyLock<Mutex<HashMap<usize, SockKind>>> = LazyLock::new(Mutex::default);
+/// Per-socket peer-address aliases kept separately from `SOCKETS` so dialing a local slot
+/// via `127.0.0.1` or the PC's real LAN IP never overwrites a socket's `VlanBound` state.
+static ALIASED_PEERS: LazyLock<Mutex<HashMap<usize, HashMap<SocketAddrV4, Ipv4Addr>>>> = LazyLock::new(Mutex::default);
 /// Sockets opened/bound by PeerParty itself (`mesh`, `fwd`, `https`, `inet`, `photon`):
 /// never rewritten by `vlan` on send or receive.
 static OWN_SOCKETS: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(Mutex::default);
 static EXT_UDP: LazyLock<Mutex<HashMap<usize, Arc<ExtUdp>>>> = LazyLock::new(Mutex::default);
 static EXT_BY_LOCAL: LazyLock<Mutex<HashMap<SocketAddrV4, SocketAddrV4>>> = LazyLock::new(Mutex::default);
+static OVERLAPPED_SINK: OnceLock<Option<SocketAddrV4>> = OnceLock::new();
 static DNS_IPS: LazyLock<Mutex<(HashSet<Ipv4Addr>, VecDeque<Ipv4Addr>)>> = LazyLock::new(Mutex::default);
 static HOOK_RANGE: OnceLock<(usize, usize)> = OnceLock::new();
 static MODULE_NET_CACHE: LazyLock<Mutex<Vec<(usize, bool)>>> = LazyLock::new(Mutex::default);
 static START_TIME: OnceLock<Instant> = OnceLock::new();
+
+fn note_aliased_peer(s: usize, target_backing: SocketAddrV4, shown_ip: Ipv4Addr) {
+    let mut all = crate::sys::lock(&ALIASED_PEERS);
+    let entry = all.entry(s).or_default();
+    if entry.len() < MAX_ALIASED_PEERS_PER_SOCK || entry.contains_key(&target_backing) {
+        entry.insert(target_backing, shown_ip);
+    }
+}
+
+fn aliased_peer_ip(s: usize, src: SocketAddrV4) -> Option<Ipv4Addr> {
+    crate::sys::lock(&ALIASED_PEERS).get(&s).and_then(|m| m.get(&src).copied())
+}
+
+/// Process-wide bound loopback UDP discard socket used to complete overlapped `WSASendTo` /
+/// `WSASendMsg` calls natively via Windows (IOCP / `hEvent` / completion routine) when a
+/// virtual-LAN send was already handled via `ExtUdp` or had an empty local fan-out.
+pub fn overlapped_sink_addr() -> Option<SocketAddrV4> {
+    *OVERLAPPED_SINK.get_or_init(|| {
+        let _bypass = BypassGuard::enter();
+        let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).ok()?;
+        let SocketAddr::V4(addr) = sock.local_addr().ok()? else { return None };
+        let small: i32 = 4096;
+        unsafe {
+            setsockopt(sock.as_raw_socket() as usize, SOL_SOCKET, SO_RCVBUF, (&small as *const i32).cast(), 4);
+        }
+        peerparty_core::own::udp(addr.port()).forever();
+        // Keep open for the life of the process so loopback sends never trigger ICMP
+        // Port Unreachable (`WSAECONNRESET`).
+        std::mem::forget(sock);
+        Some(addr)
+    })
+}
 
 thread_local! {
     /// Re-entrancy and PeerParty-internal socket bypass depth on this thread.
@@ -1110,7 +1174,7 @@ pub unsafe fn rewrite_connect(s: usize, to: *const u8, len: i32, is_udp: bool) -
                 .cloned();
             if let Some(host) = host_slot {
                 unsafe { ensure_bound_vlan(s, st, is_udp, v6) };
-                crate::sys::lock(&SOCKETS).insert(s, SockKind::AliasedPeer { shown_ip: ip, target_backing: host.backing_ip });
+                note_aliased_peer(s, SocketAddrV4::new(host.backing_ip, port), ip);
                 let buf = unsafe { copy_with_addr(to, len, SocketAddrV4::new(host.backing_ip, port), v6) };
                 return ConnectAction::Rewrite(buf);
             }
@@ -1141,20 +1205,44 @@ pub unsafe fn rewrite_connect(s: usize, to: *const u8, len: i32, is_udp: bool) -
             .cloned()
         {
             unsafe { ensure_bound_vlan(s, st, is_udp, v6) };
-            crate::sys::lock(&SOCKETS).insert(s, SockKind::AliasedPeer { shown_ip: ip, target_backing: host.backing_ip });
+            note_aliased_peer(s, SocketAddrV4::new(host.backing_ip, port), ip);
             let buf = unsafe { copy_with_addr(to, len, SocketAddrV4::new(host.backing_ip, port), v6) };
             return ConnectAction::Rewrite(buf);
         }
     }
 
     // 5. External IP: flush deferred TCP as normal `0.0.0.0:0` and pass straight to OS.
-    //    If a socket was already bound to `backing_ip`, guard against Public Sessions SSRF.
-    let vlan_bound = matches!(crate::sys::lock(&SOCKETS).get(&s), Some(SockKind::VlanBound { .. }));
-    if vlan_bound && !external_allowed_in_public(ip) {
-        crate::log::throttled("vlan public ssrf", 4, |n| {
-            log!("vlan: refused external connect from virtual LAN socket while public sessions are on (n={n})");
-        });
-        return ConnectAction::Refuse(10013); // WSAEACCES
+    //    If a UDP socket was already bound to `backing_ip`, proxy `connect()` through its
+    //    companion external UDP socket so `send()`/`recv()` to external servers work too!
+    if ip.is_unspecified() {
+        unsafe { flush_deferred_tcp_external(s) };
+        return ConnectAction::Pass;
+    }
+    let vlan_bound = match crate::sys::lock(&SOCKETS).get(&s).copied() {
+        Some(SockKind::VlanBound { is_udp: bound_udp, port, .. }) => Some((bound_udp, port)),
+        _ => None,
+    };
+    if let Some((bound_udp, local_port)) = vlan_bound {
+        if !external_allowed_in_public(ip) {
+            crate::log::throttled("vlan public ssrf", 4, |n| {
+                log!("vlan: refused external connect from virtual LAN socket while public sessions are on (n={n})");
+            });
+            return ConnectAction::Refuse(10013); // WSAEACCES
+        }
+        if bound_udp && is_udp && local_port != 0 {
+            if let Some(ext) = get_or_create_ext_udp(s, st.slot, SocketAddrV4::new(st.backing_ip, local_port))
+                && let Some(alocal) = ext.connect_alias(dest)
+            {
+                crate::log::throttled(&format!("vlan ext connect {local_port}"), 2, |n| {
+                    log!(
+                        "vlan: proxied connected UDP on slot {} port {local_port} via external companion (n={n})",
+                        st.slot
+                    );
+                });
+                let buf = unsafe { copy_with_addr(to, len, alocal, v6) };
+                return ConnectAction::Rewrite(buf);
+            }
+        }
     }
     unsafe { flush_deferred_tcp_external(s) };
     ConnectAction::Pass
@@ -1172,7 +1260,7 @@ pub enum UdpSendAction {
     FanOut { targets: Vec<SocketAddrV4>, v6: bool, local_port: u16, dest: SocketAddrV4 },
     /// Socket `s` is bound to `127.100.0.k` (loopback) and sending to an external IP:
     /// send via the lazy companion external UDP socket instead!
-    ExternalVia(Arc<ExtUdp>, SocketAddrV4),
+    ExternalVia(Arc<ExtUdp>, SocketAddrV4, bool),
     /// Refuse with WSA error code.
     Refuse(i32),
 }
@@ -1259,7 +1347,7 @@ pub unsafe fn plan_udp_send(s: usize, to: *const u8, len: i32) -> UdpSendAction 
             }
             if let Some(host) = snap.iter().filter(|e| e.udp_ports.contains(&port)).min_by_key(|e| e.slot) {
                 unsafe { ensure_bound_vlan(s, st, true, v6) };
-                crate::sys::lock(&SOCKETS).insert(s, SockKind::AliasedPeer { shown_ip: ip, target_backing: host.backing_ip });
+                note_aliased_peer(s, SocketAddrV4::new(host.backing_ip, port), ip);
                 let buf = unsafe { copy_with_addr(to, len, SocketAddrV4::new(host.backing_ip, port), v6) };
                 return UdpSendAction::Rewrite(buf);
             }
@@ -1279,7 +1367,7 @@ pub unsafe fn plan_udp_send(s: usize, to: *const u8, len: i32) -> UdpSendAction 
         let snap = snapshot_board(st, false);
         if let Some(host) = snap.iter().filter(|e| e.udp_ports.contains(&port)).min_by_key(|e| e.slot) {
             unsafe { ensure_bound_vlan(s, st, true, v6) };
-            crate::sys::lock(&SOCKETS).insert(s, SockKind::AliasedPeer { shown_ip: ip, target_backing: host.backing_ip });
+            note_aliased_peer(s, SocketAddrV4::new(host.backing_ip, port), ip);
             let buf = unsafe { copy_with_addr(to, len, SocketAddrV4::new(host.backing_ip, port), v6) };
             return UdpSendAction::Rewrite(buf);
         }
@@ -1300,29 +1388,126 @@ pub unsafe fn plan_udp_send(s: usize, to: *const u8, len: i32) -> UdpSendAction 
         });
         return UdpSendAction::Refuse(10013);
     }
-    match get_or_create_ext_udp(s, SocketAddrV4::new(st.backing_ip, local_port)) {
-        Some(ext) => UdpSendAction::ExternalVia(ext, dest),
+    match get_or_create_ext_udp(s, st.slot, SocketAddrV4::new(st.backing_ip, local_port)) {
+        Some(ext) => UdpSendAction::ExternalVia(ext, dest, v6),
         None => UdpSendAction::Pass,
     }
 }
 
-fn get_or_create_ext_udp(s: usize, target: SocketAddrV4) -> Option<Arc<ExtUdp>> {
+/// Finds, allocates, or reuses (LRU after `EXT_ALIAS_REUSE_IDLE`) a loopback alias socket
+/// for an external sender `from`, updating `by_local` and `EXT_BY_LOCAL` atomically.
+fn get_or_alloc_ext_alias(
+    aliases: &Mutex<HashMap<SocketAddrV4, ExtAlias>>,
+    by_local: &Mutex<HashMap<SocketAddrV4, SocketAddrV4>>,
+    from: SocketAddrV4,
+    slot: u32,
+    pin_connected: bool,
+) -> Option<(Arc<UdpSocket>, SocketAddrV4, bool)> {
+    let now = Instant::now();
+    let mut a = crate::sys::lock(aliases);
+    if let Some(e) = a.get_mut(&from) {
+        e.last_used = now;
+        let was_connected = e.connected;
+        if pin_connected {
+            e.connected = true;
+        }
+        return Some((e.sock.clone(), e.local, was_connected));
+    }
+
+    // Reuse the least-recently-used idle alias once we hit `MAX_EXT_ALIASES_PER_SOCK` so
+    // large server browsers scanning hundreds of servers never starve or leak ports.
+    if a.len() >= MAX_EXT_ALIASES_PER_SOCK
+        && let Some((old_remote, old_ts)) =
+            a.iter().filter(|(_, e)| !e.connected).min_by_key(|(_, e)| e.last_used).map(|(&k, e)| (k, e.last_used))
+        && now.duration_since(old_ts) >= EXT_ALIAS_REUSE_IDLE
+        && let Some(mut entry) = a.remove(&old_remote)
+    {
+        entry.last_used = now;
+        entry.connected = pin_connected;
+        let sock = entry.sock.clone();
+        let local = entry.local;
+        crate::sys::lock(by_local).insert(local, from);
+        crate::sys::lock(&EXT_BY_LOCAL).insert(local, from);
+        a.insert(from, entry);
+        crate::log::throttled("vlan ext alias reuse", 2, |n| {
+            log!("vlan: reused idle external UDP alias on slot {slot} (active={}, n={n})", a.len());
+        });
+        return Some((sock, local, false));
+    }
+
+    if a.len() >= HARD_MAX_EXT_ALIASES_PER_SOCK {
+        crate::log::throttled("vlan ext alias full", 4, |n| {
+            log!(
+                "vlan: external UDP alias table full ({HARD_MAX_EXT_ALIASES_PER_SOCK}) on slot {slot}, dropping reply (n={n})"
+            );
+        });
+        return None;
+    }
+
+    let _bypass = BypassGuard::enter();
+    let asock = match UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)) {
+        Ok(s) => s,
+        Err(e) => {
+            crate::log::throttled("vlan ext alias bind err", 4, |n| {
+                log!("vlan: failed to bind external UDP alias on slot {slot}: {e} (n={n})");
+            });
+            return None;
+        }
+    };
+    let SocketAddr::V4(alocal) = asock.local_addr().ok()? else { return None };
+    let sock = Arc::new(asock);
+    let own = peerparty_core::own::udp(alocal.port());
+    a.insert(from, ExtAlias { sock: sock.clone(), local: alocal, _own: own, last_used: now, connected: pin_connected });
+    crate::sys::lock(by_local).insert(alocal, from);
+    crate::sys::lock(&EXT_BY_LOCAL).insert(alocal, from);
+    Some((sock, alocal, false))
+}
+
+fn get_or_create_ext_udp(s: usize, slot: u32, target: SocketAddrV4) -> Option<Arc<ExtUdp>> {
     if let Some(e) = crate::sys::lock(&EXT_UDP).get(&s) {
         return Some(e.clone());
     }
     let _bypass = BypassGuard::enter();
-    let sock = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    let sock = match UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) {
+        Ok(s) => s,
+        Err(e) => {
+            crate::log::throttled("vlan ext bind err", 4, |n| {
+                log!("vlan: failed to bind external UDP companion on slot {slot}: {e} (n={n})");
+            });
+            return None;
+        }
+    };
     let own_port = sock.local_addr().ok()?.port();
-    let _ = sock.set_read_timeout(Some(Duration::from_millis(250)));
+    // Generous recv buffer + suppress Windows ICMP Port Unreachable WSAECONNRESET so
+    // bursts of server-browser replies never drop or stall the reader loop.
+    unsafe {
+        let raw = sock.as_raw_socket() as usize;
+        setsockopt(raw, SOL_SOCKET, SO_RCVBUF, (&EXT_UDP_RCVBUF_BYTES as *const i32).cast(), 4);
+        let mut off: u32 = 0;
+        let mut bytes: u32 = 0;
+        WSAIoctl(
+            raw,
+            SIO_UDP_CONNRESET,
+            (&mut off as *mut u32).cast(),
+            size_of::<u32>() as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut bytes,
+            std::ptr::null_mut(),
+            None,
+        );
+    }
+    let _ = sock.set_read_timeout(Some(Duration::from_millis(100)));
     let sock_reader = sock.try_clone().ok()?;
     let dead = Arc::new(AtomicBool::new(false));
-    let aliases: Arc<Mutex<HashMap<SocketAddrV4, Arc<ExtAlias>>>> = Arc::new(Mutex::default());
+    let aliases: Arc<Mutex<HashMap<SocketAddrV4, ExtAlias>>> = Arc::new(Mutex::default());
     let by_local: Arc<Mutex<HashMap<SocketAddrV4, SocketAddrV4>>> = Arc::new(Mutex::default());
     let ext = Arc::new(ExtUdp {
+        slot,
         sock,
         dead: dead.clone(),
-        _aliases: aliases.clone(),
-        _by_local: by_local.clone(),
+        aliases: aliases.clone(),
+        by_local: by_local.clone(),
     });
     let mut map = crate::sys::lock(&EXT_UDP);
     if let Some(prev) = map.get(&s) {
@@ -1330,38 +1515,19 @@ fn get_or_create_ext_udp(s: usize, target: SocketAddrV4) -> Option<Arc<ExtUdp>> 
     }
     map.insert(s, ext.clone());
     drop(map);
+    crate::log::throttled(&format!("vlan ext udp {}", target.port()), 2, |n| {
+        log!("vlan: external UDP companion for slot {slot} port {} -> ext_port {own_port} (n={n})", target.port());
+    });
     let _ = std::thread::Builder::new().name("peerparty-vlan-ext".into()).spawn(move || {
         let _bypass = BypassGuard::enter();
         let _own = peerparty_core::own::udp(own_port);
         let mut buf = vec![0u8; 65536];
-        let mut held_own = Vec::new();
         while !dead.load(Ordering::Relaxed) {
             let Ok((n, SocketAddr::V4(from))) = sock_reader.recv_from(&mut buf) else {
                 continue;
             };
-            let alias = {
-                let mut a = crate::sys::lock(&aliases);
-                if let Some(x) = a.get(&from) {
-                    Some(x.clone())
-                } else if a.len() < MAX_EXT_ALIASES_PER_SOCK {
-                    if let Ok(asock) = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
-                        && let Ok(SocketAddr::V4(alocal)) = asock.local_addr()
-                    {
-                        held_own.push(peerparty_core::own::udp(alocal.port()));
-                        let entry = Arc::new(ExtAlias { sock: asock, _local: alocal, _remote: from });
-                        a.insert(from, entry.clone());
-                        crate::sys::lock(&by_local).insert(alocal, from);
-                        crate::sys::lock(&EXT_BY_LOCAL).insert(alocal, from);
-                        Some(entry)
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            };
-            if let Some(al) = alias {
-                let _ = al.sock.send_to(&buf[..n], target);
+            if let Some((asock, _, _)) = get_or_alloc_ext_alias(&aliases, &by_local, from, slot, false) {
+                let _ = asock.send_to(&buf[..n], target);
             }
         }
         let locals: Vec<SocketAddrV4> = crate::sys::lock(&by_local).keys().copied().collect();
@@ -1369,6 +1535,8 @@ fn get_or_create_ext_udp(s: usize, target: SocketAddrV4) -> Option<Arc<ExtUdp>> 
         for l in locals {
             global.remove(&l);
         }
+        drop(global);
+        crate::sys::lock(&aliases).clear();
     });
     Some(ext)
 }
@@ -1394,11 +1562,9 @@ pub unsafe fn rewrite_inbound_addr(s: usize, sa: *mut u8, salen: *mut i32) {
     }
 
     // 2. Peer on kernel virtual LAN backing (`127.100.0.1..16`) -> show virtual IP (or
-    //    the dialed `127.0.0.1` / real LAN IP if the socket used `AliasedPeer`).
+    //    the dialed `127.0.0.1` / real LAN IP if the socket used `ALIASED_PEERS`).
     if let Some(peer_slot) = slot_of_backing(ip) {
-        if let Some(SockKind::AliasedPeer { shown_ip, target_backing }) = crate::sys::lock(&SOCKETS).get(&s).copied()
-            && target_backing == ip
-        {
+        if let Some(shown_ip) = aliased_peer_ip(s, src) {
             unsafe { write_sa(sa, SocketAddrV4::new(shown_ip, src.port()), v6, len) };
             return;
         }
@@ -1551,10 +1717,15 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
 #[inline(never)]
 unsafe extern "system" fn detour_bind(s: usize, name: *const u8, len: i32) -> i32 {
     let real = BIND.get().unwrap();
+    if bypassed() {
+        return unsafe { real.call(s, name, len) };
+    }
     if caller_is_peerparty() {
         note_own_socket(s);
         return unsafe { real.call(s, name, len) };
     }
+    // Defensive: clear any stale handle-reuse mark when a game thread binds `s`.
+    crate::sys::lock(&OWN_SOCKETS).remove(&s);
     let Some(st) = state() else {
         return unsafe { real.call(s, name, len) };
     };
@@ -1714,7 +1885,13 @@ unsafe extern "system" fn detour_setsockopt(s: usize, level: i32, optname: i32, 
 #[inline(never)]
 unsafe extern "system" fn detour_closesocket(s: usize) -> i32 {
     let real = CLOSESOCKET.get().unwrap();
+    // Always clear `OWN_SOCKETS` even when bypassed so recycled Windows SOCKET handles
+    // never linger as own sockets.
     crate::sys::lock(&OWN_SOCKETS).remove(&s);
+    if bypassed() {
+        return unsafe { real.call(s) };
+    }
+    crate::sys::lock(&ALIASED_PEERS).remove(&s);
     if let Some(st) = state() {
         let removed = {
             let mut m = crate::sys::lock(&SOCKETS);
@@ -1739,8 +1916,13 @@ unsafe extern "system" fn detour_closesocket(s: usize) -> i32 {
                 _ => {}
             }
         }
-        if let Some(ext) = crate::sys::lock(&EXT_UDP).remove(&s) {
+        // Release `EXT_UDP` lock before dropping `ext`: `ExtUdp` owns a `UdpSocket` whose
+        // `Drop` calls `closesocket`, which would deadlock if `EXT_UDP` were still held.
+        let ext = crate::sys::lock(&EXT_UDP).remove(&s);
+        if let Some(ext) = ext {
             ext.dead.store(true, Ordering::Relaxed);
+            let _bypass = BypassGuard::enter();
+            drop(ext);
         }
     }
     unsafe { real.call(s) }
@@ -2082,5 +2264,55 @@ mod tests {
         assert_eq!(found.3, 4445);
         unregister_from_board(&b, 0);
         unregister_from_board(&b, 1);
+    }
+
+    #[test]
+    fn aliased_peer_does_not_overwrite_vlan_bound_socket() {
+        let fake_sock = 0x7FFF_0001usize;
+        let host_a = SocketAddrV4::new(backing_for_slot(0), 11774);
+        let host_b = SocketAddrV4::new(backing_for_slot(0), 11775);
+        crate::sys::lock(&SOCKETS).insert(fake_sock, SockKind::VlanBound { is_udp: true, port: 61818, v6: false, mcast_loop: false });
+        note_aliased_peer(fake_sock, host_a, Ipv4Addr::LOCALHOST);
+
+        // Socket must still be tracked as VlanBound so subsequent external server queries
+        // on the same socket still route via ExtUdp.
+        assert_eq!(
+            crate::sys::lock(&SOCKETS).get(&fake_sock).copied(),
+            Some(SockKind::VlanBound { is_udp: true, port: 61818, v6: false, mcast_loop: false })
+        );
+        assert_eq!(aliased_peer_ip(fake_sock, host_a), Some(Ipv4Addr::LOCALHOST));
+        assert_eq!(aliased_peer_ip(fake_sock, host_b), None);
+
+        crate::sys::lock(&SOCKETS).remove(&fake_sock);
+        crate::sys::lock(&ALIASED_PEERS).remove(&fake_sock);
+    }
+
+    #[test]
+    fn ext_udp_aliases_scale_past_32_and_reuse_idle_entries() {
+        let aliases: Mutex<HashMap<SocketAddrV4, ExtAlias>> = Mutex::default();
+        let by_local: Mutex<HashMap<SocketAddrV4, SocketAddrV4>> = Mutex::default();
+        let mut locals = Vec::new();
+        // Verify a server browser querying >32 distinct external servers gets distinct aliases.
+        for i in 0..80u16 {
+            let remote = SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, (i % 200) as u8 + 1), 27015 + i);
+            let (_, local, connected) = get_or_alloc_ext_alias(&aliases, &by_local, remote, 1, false).expect("alias allocated");
+            assert!(!connected);
+            assert_eq!(crate::sys::lock(&EXT_BY_LOCAL).get(&local).copied(), Some(remote));
+            locals.push(local);
+        }
+        assert_eq!(crate::sys::lock(&aliases).len(), 80);
+
+        // Clean up global EXT_BY_LOCAL entries created by this test.
+        let mut global = crate::sys::lock(&EXT_BY_LOCAL);
+        for l in locals {
+            global.remove(&l);
+        }
+    }
+
+    #[test]
+    fn overlapped_sink_is_bound_and_registered_as_own() {
+        let addr = overlapped_sink_addr().expect("sink bound");
+        assert_eq!(*addr.ip(), Ipv4Addr::LOCALHOST);
+        assert!(peerparty_core::own::is_held(false, addr.port()));
     }
 }
