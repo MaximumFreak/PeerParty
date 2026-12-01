@@ -126,6 +126,7 @@ pub fn policy() -> Policy {
         return p;
     }
     if pads_held_back() {
+        sync_seat_from_shm(true);
         return Policy::BlockAll;
     }
     if shm::attached()
@@ -201,6 +202,20 @@ fn virtual_policy(snap: InputSnapshot) -> Policy {
     }
 }
 
+/// Refreshes the cached seat (`SEAT_SEEN`/`SEAT_SLOT`/`SEAT_KEY`) from SHM when attached
+/// and in `Virtual` mode. Called while `pads_held_back()` is true and at the start of
+/// `devices_changed` so `topology()` never serves a stale pre-overlay seat during a
+/// `WM_DEVICECHANGE` rescan.
+fn sync_seat_from_shm(held: bool) {
+    if shm::attached()
+        && let Some(snap) = shm::read()
+        && snap.mode == InputMode::Virtual
+    {
+        let flags = if held { snap.flags | INPUT_FLAG_PAD_HELD } else { snap.flags };
+        note_seat(&snap.pad, flags);
+    }
+}
+
 fn note_seat(pad: &VirtualPad, flags: u32) {
     let slot = pad.xinput_slot.map_or(0, |k| u32::from(k) + 1);
     let moved = SEAT_SLOT.load(Ordering::Relaxed) != slot;
@@ -210,6 +225,7 @@ fn note_seat(pad: &VirtualPad, flags: u32) {
     if moved || SEAT_KEY.load(Ordering::Relaxed) != pad.hid_key || (pad.connected && SEAT_SEEN.load(Ordering::Relaxed) != 2) {
         SEAT_KEY.store(pad.hid_key, Ordering::Relaxed);
         SEAT_AT_MS.store(since_start_ms(), Ordering::Relaxed);
+        XINPUT_DEAD_SINCE_MS.store(0, Ordering::Relaxed);
         // Only a genuine in-game first-use claim press replays on the game's first
         // reads; overlay swaps, pre-seating, and HID correlation updates never replay.
         let opening = if pad.connected && (flags & INPUT_FLAG_CLAIM_PRESS != 0) && (flags & INPUT_FLAG_PAD_HELD == 0) {
@@ -224,6 +240,7 @@ fn note_seat(pad: &VirtualPad, flags: u32) {
     let seen = if pad.connected { 2 } else { 1 };
     if SEAT_SEEN.load(Ordering::Relaxed) != seen {
         SEAT_SEEN.store(seen, Ordering::Relaxed);
+        XINPUT_DEAD_SINCE_MS.store(0, Ordering::Relaxed);
     }
 }
 
@@ -645,12 +662,66 @@ fn install_objects() {
     }
 }
 
+/// What changed in this copy's controller seat for `window::notify_devices_changed`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeviceChange {
+    /// A controller arrived (or replaced an earlier one).
+    pub arrived: bool,
+    /// An earlier controller went away (unplugged or swapped out).
+    pub removed: bool,
+    /// Cached HID interface path (NUL-terminated UTF-16) of the arriving controller
+    /// when known; falls back to a synthetic HID path when `None`.
+    pub arrival_path: Option<Vec<u16>>,
+    /// Cached HID interface path (NUL-terminated UTF-16) of the departing controller
+    /// when known; falls back to a synthetic HID path when `None`.
+    pub removal_path: Option<Vec<u16>>,
+}
+
+/// Seat state `(connected, slot_plus_one, hid_key)` as of the last `devices_changed`
+/// notification, separate from `SEAT_*` which `policy()` may update before the IPC arrives.
+static LAST_NOTIFIED_SEAT: Mutex<(bool, u32, u64)> = Mutex::new((false, 0, 0));
+
+/// Classifies a seat transition `(connected, slot_plus_one, hid_key)` into
+/// `(arrived, removed)` for `WM_DEVICECHANGE`.
+fn classify_seat_change(prev: (bool, u32, u64), now: (bool, u32, u64)) -> (bool, bool) {
+    let (was, old_slot, old_key) = prev;
+    let (is, new_slot, new_key) = now;
+    match (was, is) {
+        (false, true) => (true, false),
+        (true, false) | (false, false) => (false, true),
+        (true, true) => {
+            // A pure HID-key enrichment (0 -> non-zero on the same XInput slot) is the
+            // same physical pad; any other slot or key switch is a removal + arrival.
+            let swapped = old_slot != new_slot || (old_key != 0 && new_key != 0 && old_key != new_key);
+            (true, swapped)
+        }
+    }
+}
+
 /// Controllers came or went (`HostMsg::DevicesChanged`, the session's seat changes too):
-/// what was learnt of devices is asked again, and Windows.Gaming.Input hooked if it had
-/// no controller to hook through before.
-pub fn devices_changed() {
+/// refreshes the seat from SHM, forgets stale device caches, and hooks Windows.Gaming.Input
+/// if it had no controller to hook through before.
+pub fn devices_changed() -> DeviceChange {
+    sync_seat_from_shm(pads_held_back());
+    let change = if shm::attached() {
+        let now = (
+            SEAT_SEEN.load(Ordering::Relaxed) == 2,
+            SEAT_SLOT.load(Ordering::Relaxed),
+            SEAT_KEY.load(Ordering::Relaxed),
+        );
+        let prev = {
+            let mut last = LAST_NOTIFIED_SEAT.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::replace(&mut *last, now)
+        };
+        let (arrived, removed) = classify_seat_change(prev, now);
+        let arrival_path = if arrived { device::cached_path_for(now.2) } else { None };
+        let removal_path = if removed { device::cached_path_for(prev.2) } else { None };
+        DeviceChange { arrived, removed, arrival_path, removal_path }
+    } else {
+        DeviceChange { arrived: true, ..Default::default() }
+    };
     if skipped() || !INSTALLED.load(Ordering::Relaxed) {
-        return;
+        return change;
     }
     device::forget_devices();
     hid::devices_changed();
@@ -661,6 +732,7 @@ pub fn devices_changed() {
     if !crate::watch::in_loader() {
         install_objects();
     }
+    change
 }
 
 /// Into the log every 30 s in split screen: how the game read controllers and what the
@@ -1380,6 +1452,15 @@ pub(crate) fn virtual_capabilities(out: &mut [u8; 20]) {
     out[16..20].copy_from_slice(&[0xFF; 4]);
 }
 
+fn caps_log_tag(r: Route, rc: u32) -> u64 {
+    let kind: u32 = match r {
+        Route::Absent => 0,
+        Route::Real(k) => 1 + u32::from(k),
+        Route::Virtual => 10,
+    };
+    (u64::from(kind) << 32) | u64::from(rc)
+}
+
 fn capabilities(i: usize, pad: u32, flags: u32, out: *mut u8) -> u32 {
     let Some(h) = CAPABILITIES.hooks[i].get() else { return ERROR_DEVICE_NOT_CONNECTED };
     if in_xinput() {
@@ -1403,8 +1484,9 @@ fn capabilities(i: usize, pad: u32, flags: u32, out: *mut u8) -> u32 {
                 }
                 Route::Absent => ERROR_DEVICE_NOT_CONNECTED,
             };
-            static CAPS_TOLD: AtomicBool = AtomicBool::new(false);
-            if pad == 0 && !CAPS_TOLD.swap(true, Ordering::Relaxed) {
+            static LAST_CAPS: AtomicU64 = AtomicU64::new(u64::MAX);
+            let tag = caps_log_tag(r, rc);
+            if pad == 0 && LAST_CAPS.swap(tag, Ordering::Relaxed) != tag {
                 log!("input: XInputGetCapabilities(0) -> {r:?}, rc={rc}");
             }
             rc
@@ -1446,8 +1528,9 @@ fn capabilities_ex(i: usize, reserved: u32, pad: u32, flags: u32, out: *mut u8) 
                 }
                 Route::Absent => ERROR_DEVICE_NOT_CONNECTED,
             };
-            static CAPS_EX_TOLD: AtomicBool = AtomicBool::new(false);
-            if pad == 0 && !CAPS_EX_TOLD.swap(true, Ordering::Relaxed) {
+            static LAST_CAPS_EX: AtomicU64 = AtomicU64::new(u64::MAX);
+            let tag = caps_log_tag(r, rc);
+            if pad == 0 && LAST_CAPS_EX.swap(tag, Ordering::Relaxed) != tag {
                 log!("input: XInputGetCapabilitiesEx(0) -> {r:?}, rc={rc}");
             }
             rc
@@ -2928,6 +3011,20 @@ mod tests {
             assert_eq!(unsafe { caps_ex(1, 1, 0, out.as_mut_ptr()) }, ERROR_DEVICE_NOT_CONNECTED);
         }
         *TEST_POLICY.lock().unwrap() = None;
+    }
+
+    #[test]
+    fn seat_change_classification_and_caps_log_tags() {
+        assert_eq!(classify_seat_change((false, 0, 0), (true, 1, 0x10)), (true, false));
+        assert_eq!(classify_seat_change((true, 1, 0x10), (false, 0, 0)), (false, true));
+        assert_eq!(classify_seat_change((false, 0, 0), (false, 0, 0)), (false, true));
+        assert_eq!(classify_seat_change((true, 1, 0x10), (true, 2, 0x20)), (true, true));
+        assert_eq!(classify_seat_change((true, 0, 0x10), (true, 0, 0x20)), (true, true));
+        assert_eq!(classify_seat_change((true, 1, 0), (true, 1, 0x10)), (true, false));
+        assert_eq!(classify_seat_change((true, 1, 0x10), (true, 1, 0x10)), (true, false));
+        assert_ne!(caps_log_tag(Route::Absent, ERROR_DEVICE_NOT_CONNECTED), caps_log_tag(Route::Real(0), 0));
+        assert_ne!(caps_log_tag(Route::Real(0), 0), caps_log_tag(Route::Real(1), 0));
+        assert_ne!(caps_log_tag(Route::Real(0), 0), caps_log_tag(Route::Virtual, 0));
     }
 
     #[test]

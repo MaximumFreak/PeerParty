@@ -470,6 +470,20 @@ pub(super) fn place(d: &Hid) -> Option<(u64, bool)> {
     side
 }
 
+/// Cached HID interface path (NUL-terminated) for `key`, if the game has already touched
+/// that device; pure in-memory lookup with no device I/O.
+pub(super) fn cached_path_for(key: u64) -> Option<Vec<u16>> {
+    if key == 0 {
+        return None;
+    }
+    PATHS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(_, d, _)| d.is_some_and(|h| h.is(key)))
+        .map(|(p, _, _)| p.clone())
+}
+
 /// Controllers came or went (`HostMsg::DevicesChanged`): what was learnt of devices by
 /// Raw Input handle or path may be stale (a handle reused, a device in another port).
 pub(super) fn forget_devices() {

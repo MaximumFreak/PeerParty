@@ -450,8 +450,8 @@ fn command(cmd: HostMsg) {
         }
         HostMsg::DevicesChanged => {
             // What the hook knows of devices first, so the game's own look finds it fresh.
-            crate::input::devices_changed();
-            crate::window::notify_devices_changed();
+            let change = crate::input::devices_changed();
+            crate::window::notify_devices_changed(&change);
         }
     }
 }
