@@ -104,6 +104,62 @@ struct Disconnected {
     result: i32,
 }
 
+/// Steam's SteamIPAddress_t (#pragma pack(push, 1)): 16-byte address union (host-order
+/// IPv4 in the first 4 bytes, or 16-byte network-order IPv6) followed by ESteamIPType
+/// (0 = IPv4, 1 = IPv6).
+#[repr(C, packed)]
+#[derive(Clone, Copy)]
+pub struct SteamIpAddress {
+    addr: [u8; 16],
+    kind: i32,
+}
+
+const _: () = assert!(
+    std::mem::offset_of!(SteamIpAddress, kind) == 16 && size_of::<SteamIpAddress>() == 20
+);
+
+impl SteamIpAddress {
+    pub fn ipv4(ip: u32) -> Self {
+        let mut addr = [0u8; 16];
+        addr[..4].copy_from_slice(&ip.to_ne_bytes());
+        Self { addr, kind: 0 }
+    }
+}
+
+/// Host's LAN IPv4 address via a non-sending UDP route probe, or loopback when offline
+/// or in loopback-only test mode.
+pub(crate) fn local_ipv4() -> std::net::Ipv4Addr {
+    static IP: OnceLock<std::net::Ipv4Addr> = OnceLock::new();
+    *IP.get_or_init(|| {
+        if peerparty_core::loopback_only() {
+            return std::net::Ipv4Addr::LOCALHOST;
+        }
+        std::net::UdpSocket::bind("0.0.0.0:0")
+            .and_then(|s| {
+                s.connect("192.0.2.1:9")?;
+                s.local_addr()
+            })
+            .ok()
+            .and_then(|a| match a.ip() {
+                std::net::IpAddr::V4(ip) if !ip.is_unspecified() && !ip.is_loopback() => Some(ip),
+                _ => None,
+            })
+            .unwrap_or(std::net::Ipv4Addr::LOCALHOST)
+    })
+}
+
+/// Host-order IPv4 reported by ISteamGameServer::GetPublicIP (0 before logon).
+pub fn public_ip_v4() -> u32 {
+    let st = crate::sys::lock(&S);
+    let Some(s) = st.server.as_ref().filter(|s| s.logged_on) else {
+        return 0;
+    };
+    if s.ip != 0 {
+        return s.ip;
+    }
+    u32::from(local_ipv4())
+}
+
 /// Steam's gameserveritem_t. CSteamID is byte-packed in Steam's headers, so it follows
 /// the tags directly.
 #[repr(C)]
@@ -1059,6 +1115,8 @@ pub fn server() -> Vec<(&'static str, usize)> {
         ("BLoggedOn", logged_on as *const () as usize),
         ("BSecure", secure as *const () as usize),
         ("GetSteamID", get_steam_id as *const () as usize),
+        ("GetPublicIP", get_public_ip as *const () as usize),
+        ("GetPublicIP_old~0", get_public_ip_old as *const () as usize),
         ("SetMaxPlayerCount", set_max_players as *const () as usize),
         ("SetBotPlayerCount", set_bots as *const () as usize),
         ("SetServerName", set_server_name as *const () as usize),
@@ -1216,6 +1274,25 @@ vmethod! {
         }
         unsafe { *ret = id };
         ret
+    }
+}
+
+vmethod! {
+    /// SteamGameServer013+: returns a 20-byte SteamIPAddress_t through MSVC's hidden
+    /// pointer after `this` on both x64 and x86 (thiscall).
+    fn get_public_ip(_this: usize, ret: *mut SteamIpAddress) -> *mut SteamIpAddress {
+        let ip = SteamIpAddress::ipv4(public_ip_v4());
+        if !ret.is_null() {
+            unsafe { ret.write_unaligned(ip) };
+        }
+        ret
+    }
+}
+
+vmethod! {
+    /// SteamGameServer008-012: returns host-order IPv4 u32 in a register.
+    fn get_public_ip_old(_this: usize) -> u32 {
+        public_ip_v4()
     }
 }
 
@@ -1476,6 +1553,7 @@ unsafe extern "C" fn detour_init_safe(ip: u32, steam_port: u16, game_port: u16, 
 
 unsafe extern "C" fn detour_shutdown() {
     log_off();
+    crate::steam::gns::on_server_shutdown();
     crate::sys::lock(&S).server = None;
     crate::steam::clear_server_callbacks();
     if let Some(h) = SHUTDOWN.get() {
@@ -2244,5 +2322,38 @@ mod tests {
         assert!(wildcard("my*", "My server"));
         assert!(!wildcard("my*", "Your server"));
         assert!(wildcard("exact", "EXACT"));
+    }
+
+    #[test]
+    fn public_ip_reports_zero_before_logon_and_ipv4_after() {
+        let ip = SteamIpAddress::ipv4(0x7f00_0001);
+        let kind = ip.kind;
+        assert_eq!(kind, 0);
+        assert_eq!(&ip.addr[..4], &0x7f00_0001u32.to_ne_bytes());
+        assert_eq!(&ip.addr[4..], &[0u8; 12]);
+
+        let saved = crate::sys::lock(&S).server.clone();
+        {
+            let mut st = crate::sys::lock(&S);
+            st.server = Some(Server { logged_on: false, ip: 0x0a00_0002, ..Server::default() });
+        }
+        assert_eq!(public_ip_v4(), 0);
+        {
+            let mut st = crate::sys::lock(&S);
+            st.server = Some(Server { logged_on: true, ip: 0x0a00_0002, ..Server::default() });
+        }
+        assert_eq!(public_ip_v4(), 0x0a00_0002);
+        {
+            let mut st = crate::sys::lock(&S);
+            st.server = Some(Server { logged_on: true, ip: 0, ..Server::default() });
+        }
+        assert_ne!(public_ip_v4(), 0);
+        crate::sys::lock(&S).server = saved;
+    }
+
+    #[test]
+    fn public_ip_slots_resolve_across_game_server_versions() {
+        assert_eq!(crate::steam::obj::slot("SteamGameServer014", "GetPublicIP"), Some(33));
+        assert_eq!(crate::steam::obj::slot("SteamGameServer012", "GetPublicIP_old~0"), Some(36));
     }
 }

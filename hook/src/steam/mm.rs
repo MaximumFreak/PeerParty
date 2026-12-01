@@ -925,9 +925,25 @@ vmethod! {
 
 vmethod! {
     fn get_lobby_game_server(_this: usize, lobby: u64, ip: *mut u32, port: *mut u16, server: *mut u64) -> bool {
-        let Some((a, b, c)) = view(lobby).and_then(|l| text(&l, KEY_SERVER)).and_then(|v| parse_server(&v)) else {
+        let Some(l) = view(lobby) else {
             return false;
         };
+        let Some((mut a, b, c)) = text(&l, KEY_SERVER).and_then(|v| parse_server(&v)) else {
+            return false;
+        };
+        if b != 0
+            && let Some(lan) = lan()
+            && l.owner != lan.me()
+            && (a == 0
+                || std::net::Ipv4Addr::from(a).is_loopback()
+                || matches!(
+                    lan.peer_ip(l.owner),
+                    Some(std::net::IpAddr::V4(ip)) if peerparty_core::fwd::is_stand_in(ip)
+                ))
+            && let Some(std::net::IpAddr::V4(v4)) = lan.game_address(l.owner)
+        {
+            a = u32::from(v4);
+        }
         unsafe {
             if !ip.is_null() {
                 *ip = a;

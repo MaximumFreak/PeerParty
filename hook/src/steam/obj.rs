@@ -602,6 +602,10 @@ pub fn note_flat(exports: &[Export]) {
     }
     let class = returns_class_flat(exports.iter().map(|e| e.name.as_str()));
     FLAT_CLASS.store(class, std::sync::atomic::Ordering::Relaxed);
+    FLAT_PUBLIC_IP_STRUCT.store(
+        public_ip_returns_struct(exports.iter().map(|e| e.name.as_str())),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     if class && exports.iter().any(|e| flat_interface(&e.name).is_some()) {
         log!(
             "steam-lan flat API without versioned accessors: its CSteamID returns may come through a hidden pointer before self or in a register; PeerParty's first such call finds out which"
@@ -617,6 +621,11 @@ pub fn note_flat(exports: &[Export]) {
 /// plain number too, a later one the class. A guess from the export names, for the
 /// game's own flat calls, whose adapters are handed out before any call can be tried.
 static FLAT_CLASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether SteamAPI_ISteamGameServer_GetPublicIP returns a 20-byte SteamIPAddress_t
+/// through a hidden pointer before `self` (SDK 1.47+, SteamGameServer013+) rather than
+/// a host-order IPv4 u32 in a register.
+static FLAT_PUBLIC_IP_STRUCT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// How this build's flat functions were seen to return a CSteamID (`ID_*`).
 static FLAT_ID: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(ID_UNKNOWN);
@@ -776,6 +785,18 @@ fn returns_class_flat<'a>(mut names: impl Iterator<Item = &'a str>) -> bool {
         n.strip_prefix("SteamAPI_Steam")
             .and_then(|rest| rest.rsplit_once("_v"))
             .is_some_and(|(_, d)| (1..=3).contains(&d.len()) && d.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+/// Whether the flat exports belong to SDK 1.47+ (SteamGameServer013+), where
+/// ISteamGameServer::GetPublicIP returns SteamIPAddress_t instead of uint32.
+fn public_ip_returns_struct<'a>(mut names: impl Iterator<Item = &'a str>) -> bool {
+    names.any(|n| {
+        n == "SteamAPI_SteamIPAddress_t_IsSet"
+            || n == "SteamAPI_ISteamGameServer_SetAdvertiseServerActive"
+            || n.strip_prefix("SteamAPI_SteamGameServer_v")
+                .and_then(|v| v.parse::<u32>().ok())
+                .is_some_and(|v| v >= 13)
     })
 }
 
@@ -1010,6 +1031,43 @@ flat_returns_id!(
     lobby: u64
 );
 
+/// SDK 1.47+ flat API: hidden sret pointer precedes `self` on both x64 and x86 (cdecl).
+unsafe extern "C" fn flat_server_public_ip_struct(
+    out: *mut crate::steam::gs::SteamIpAddress,
+    this: usize,
+) -> *mut crate::steam::gs::SteamIpAddress {
+    if is_stand_in(this) {
+        let ip = crate::steam::gs::SteamIpAddress::ipv4(crate::steam::gs::public_ip_v4());
+        if !out.is_null() {
+            unsafe { out.write_unaligned(ip) };
+        }
+        return out;
+    }
+    if let Some(real) = FLAT_REAL.get().and_then(|r| r.get("SteamAPI_ISteamGameServer_GetPublicIP").copied()) {
+        let f: unsafe extern "C" fn(
+            *mut crate::steam::gs::SteamIpAddress,
+            usize,
+        ) -> *mut crate::steam::gs::SteamIpAddress = unsafe { std::mem::transmute(real) };
+        return unsafe { f(out, unwrap(this)) };
+    }
+    if !out.is_null() {
+        unsafe { out.write_unaligned(crate::steam::gs::SteamIpAddress::ipv4(0)) };
+    }
+    out
+}
+
+/// Pre-1.47 flat API: returns host-order IPv4 u32 in a register.
+unsafe extern "C" fn flat_server_public_ip_u32(this: usize) -> u32 {
+    if is_stand_in(this) {
+        return crate::steam::gs::public_ip_v4();
+    }
+    if let Some(real) = FLAT_REAL.get().and_then(|r| r.get("SteamAPI_ISteamGameServer_GetPublicIP").copied()) {
+        let f: unsafe extern "C" fn(usize) -> u32 = unsafe { std::mem::transmute(real) };
+        return unsafe { f(unwrap(this)) };
+    }
+    0
+}
+
 // ---- ISteamNetworkingUtils's inline helpers ----
 //
 // `SetGlobalConfigValueInt32`, `SetGlobalCallback_SteamNetConnectionStatusChanged` and the
@@ -1143,6 +1201,14 @@ fn adapters() -> Vec<(&'static str, usize)> {
         (
             "SteamAPI_ISteamMatchmaking_GetLobbyOwner",
             id(flat_lobby_owner as *const () as usize, flat_lobby_owner_old as *const () as usize),
+        ),
+        (
+            "SteamAPI_ISteamGameServer_GetPublicIP",
+            if FLAT_PUBLIC_IP_STRUCT.load(std::sync::atomic::Ordering::Relaxed) {
+                flat_server_public_ip_struct as *const () as usize
+            } else {
+                flat_server_public_ip_u32 as *const () as usize
+            },
         ),
     ]
 }
