@@ -573,12 +573,21 @@ pub fn join_server(peer: PeerId) -> bool {
     true
 }
 
-/// Where `peer`'s game server is, for a game that joins it through Steam.
+/// Where `peer`'s game server is, for a game that joins it through Steam. Also checks
+/// any companion server child spawned by `peer`.
 fn server_address(peer: PeerId) -> Option<String> {
     if !net::fronts().contains(&net::Front::Steam) {
         return None;
     }
     let lan = lan()?;
+    server_address_of(lan, peer).or_else(|| {
+        net::companions_of(peer)
+            .into_iter()
+            .find_map(|c| server_address_of(lan, c))
+    })
+}
+
+fn server_address_of(lan: &Lan, peer: PeerId) -> Option<String> {
     let presence = lan.presence(peer);
     let get = |key: &str| presence.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
     let (Some(_), Some(port)) = (get(KEY_GS), get(KEY_GS_PORT).and_then(|p| p.parse::<u16>().ok())) else {
@@ -657,11 +666,34 @@ fn hand_server(peer: PeerId, address: &str) {
 /// join a server, with no lobby or `connect` of its own, has this to invite to.
 pub const SERVER_INVITE: &str = "peerparty:server:";
 
-/// The invite to the game server we host (the Steam carrier's `my_connect` when the
-/// game gives no `connect`); None when we host none.
+/// The invite to the game server we host (or that our companion server child hosts),
+/// for the Steam carrier's `my_connect` when the game gives no `connect`; None when none.
 pub fn server_invite() -> Option<String> {
-    let published = crate::sys::lock(&PUBLISHED).clone()?;
-    (published.1 != 0).then(|| format!("{SERVER_INVITE}{}", published.0))
+    if let Some(published) = crate::sys::lock(&PUBLISHED).clone()
+        && published.1 != 0
+    {
+        return Some(format!("{SERVER_INVITE}{}", published.0));
+    }
+    let lan = net::lan_if_started()?;
+    for c in net::my_companions() {
+        let presence = lan.presence(c);
+        if crate::steam::lan::joined_by_lobby_or_connect(&presence) {
+            continue;
+        }
+        let gs = presence.iter().find(|(k, _)| k == KEY_GS).map(|(_, v)| v.as_str());
+        let port = presence
+            .iter()
+            .find(|(k, _)| k == KEY_GS_PORT)
+            .and_then(|(_, v)| v.parse::<u16>().ok())
+            .unwrap_or(0);
+        if let Some(gs) = gs
+            && !gs.is_empty()
+            && port != 0
+        {
+            return Some(format!("{SERVER_INVITE}{gs}"));
+        }
+    }
+    None
 }
 
 /// Whether `connect` is an invite to the sender's game server (`server_invite`).

@@ -134,7 +134,7 @@ fn key_for(stem: &str, env: Option<&str>) -> String {
 
 /// What an exe's name says about it being a dedicated server.
 #[derive(Debug, PartialEq, Eq)]
-enum ServerExe {
+pub(crate) enum ServerExe {
     /// Not a server's name.
     No,
     /// A server's, with its client's name: the server word taken out, the build tail
@@ -162,7 +162,7 @@ const SEPARATORS: [char; 4] = ['_', '-', ' ', '.'];
 /// Reads a lowercase exe stem: the build tail is looked past, then a server word (or a
 /// whole server name) decides. Too little left before the word (xserver, observer)
 /// isn't a client's name, so not a server's either.
-fn server_exe(stem: &str) -> ServerExe {
+pub(crate) fn server_exe(stem: &str) -> ServerExe {
     // Peel build words off the end ("mygameserver-win64-shipping-cmd").
     let mut base = stem;
     while let Some(cut) = base.rfind(SEPARATORS) {
@@ -202,6 +202,10 @@ pub const SERVER_KEY: &str = "peerparty:server";
 /// overlay shows in place of the host's player name for a dedicated server.
 pub const SERVER_NAME_KEY: &str = "peerparty:server_name";
 
+/// The presence key a companion server child publishes its parent player's PeerId (hex) in,
+/// so the parent can bridge invites to lobbies or game servers the companion hosts.
+pub const HOST_KEY: &str = "peerparty:host";
+
 /// Whether this process is a dedicated server, decided when the LAN starts:
 /// `PEERPARTY_DEDICATED` (1 or 0) says so; else it started a Steam game server without
 /// starting Steam's client API (what a Steam dedicated server is, whatever its exe is
@@ -238,6 +242,41 @@ fn dedicated_for(stem: &str, env: Option<&str>, steam_alone: bool) -> (bool, &'s
 /// Whether a LAN peer is a dedicated server (its presence says so).
 pub fn is_server_peer(peer: peerparty_core::PeerId) -> bool {
     lan_if_started().is_some_and(|l| l.presence(peer).iter().any(|(k, v)| k == SERVER_KEY && v == "1"))
+}
+
+/// The host peer id (hex) a companion server advertises in `peerparty:host`, if any.
+pub fn companion_host(peer: peerparty_core::PeerId) -> Option<String> {
+    lan_if_started()?
+        .presence(peer)
+        .into_iter()
+        .find(|(k, v)| k == HOST_KEY && !v.trim().is_empty())
+        .map(|(_, v)| v.trim().to_ascii_lowercase())
+}
+
+/// Companion server peers spawned by `host` that are currently on the LAN.
+pub fn companions_of(host: peerparty_core::PeerId) -> Vec<peerparty_core::PeerId> {
+    let Some(lan) = lan_if_started() else { return Vec::new() };
+    let wanted = host.hex();
+    lan.peers()
+        .into_iter()
+        .map(|(p, _)| p)
+        .filter(|&p| lan.presence(p).iter().any(|(k, v)| k == HOST_KEY && v.eq_ignore_ascii_case(&wanted)))
+        .collect()
+}
+
+/// Companion server peers spawned by this process that are currently on the LAN.
+pub fn my_companions() -> Vec<peerparty_core::PeerId> {
+    let Some(lan) = lan_if_started() else { return Vec::new() };
+    companions_of(lan.me())
+}
+
+/// Whether `peer` is a companion server whose host player (`peerparty:host`) is this
+/// process or another live peer on the LAN.
+pub fn has_live_host(peer: peerparty_core::PeerId) -> bool {
+    let Some(lan) = lan_if_started() else { return false };
+    let Some(host) = companion_host(peer) else { return false };
+    lan.me().hex().eq_ignore_ascii_case(&host)
+        || lan.peers().iter().any(|(p, _)| p.hex().eq_ignore_ascii_case(&host))
 }
 
 /// Whether `PEERPARTY_SKIP` (a list of `catalog::LAYERS` ids: swap, invite, eos, steam,
@@ -316,6 +355,10 @@ pub fn lan() -> Option<&'static Lan> {
             if l.server() {
                 log!("lan: this copy takes a server slot of its own, not a player's");
                 crate::sys::lock(&PRESENCE).insert("server", vec![(SERVER_KEY.into(), "1".into())]);
+            }
+            if let Some(host) = crate::config::HookConfig::global().companion_of.as_deref() {
+                log!("lan: companion server of {host}");
+                crate::sys::lock(&PRESENCE).insert("host", vec![(HOST_KEY.into(), host.into())]);
             }
             crate::saves::learn_lan(&l);
             crate::saves::learn_slot(&l);

@@ -88,6 +88,10 @@ pub const CPU_CORES: &str = "PEERPARTY_CPU_CORES";
 
 /// `1` or `0`: this copy is or isn't a dedicated server (else guessed from its exe).
 pub const DEDICATED: &str = "PEERPARTY_DEDICATED";
+/// The PeerId (hex) of the game process that spawned this companion server child:
+/// published in LAN presence (`peerparty:host`) so the parent game can invite players
+/// to lobbies or game servers its companion hosts.
+pub const COMPANION_OF: &str = "PEERPARTY_COMPANION_OF";
 /// `inline`: the `swap` layer hooks the loader's lookup inline.
 pub const SWAP: &str = "PEERPARTY_SWAP";
 

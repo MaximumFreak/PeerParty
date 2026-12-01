@@ -579,6 +579,7 @@ fn state() -> String {
         .map(|l| l.peers())
         .unwrap_or_default()
         .into_iter()
+        .filter(|(p, _)| !crate::net::has_live_host(*p))
         .map(|(p, name)| {
             // In our lobby, or with us in a session whose lobbies don't say so
             // (demonware/mm.rs `together`).

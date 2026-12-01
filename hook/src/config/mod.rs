@@ -34,6 +34,8 @@ pub struct HookConfig {
     pub game: Option<String>,
     /// `PEERPARTY_DEDICATED`: the dedicated server this copy is (or `0`).
     pub dedicated: Option<String>,
+    /// `PEERPARTY_COMPANION_OF`: the parent game's PeerId (hex), for a companion server child.
+    pub companion_of: Option<String>,
     /// `PEERPARTY_EXE`: the launcher's exe, to inject a child of the other bitness.
     pub exe: Option<String>,
     /// `PEERPARTY_GAME_ROOT`: the folder the game's own processes are started from.
@@ -150,6 +152,7 @@ impl HookConfig {
             version: get(env::VERSION),
             game: get(env::GAME),
             dedicated: get(env::DEDICATED),
+            companion_of: text(env::COMPANION_OF).map(|v| v.trim().to_ascii_lowercase()),
             exe: get(env::EXE),
             game_root: get(env::GAME_ROOT),
             follow: switch(env::FOLLOW) == Some(true),

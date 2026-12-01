@@ -17,7 +17,7 @@ use std::ffi::c_char;
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 
-use peerparty_core::{Attr, Event, JoinResult, Lan, Lobby, MemberStatus, Permission, Query, Value};
+use peerparty_core::{Attr, Event, JoinResult, Lan, Lobby, MemberStatus, PeerId, Permission, Query, Value};
 
 use crate::log;
 use crate::net;
@@ -187,9 +187,45 @@ fn view(lobby: u64) -> Option<Lobby> {
         .or_else(|| crate::sys::lock(&S).known.get(&lobby).cloned())
 }
 
-/// A LAN lobby by SteamID, for invites.
+/// Builds a Lobby handle from a LAN peer's `peerparty:steamlobby` presence entry
+/// (e.g. a companion server child process hosting a Steam lobby on the host's behalf).
+fn peer_lobby_from_presence(lan: &Lan, peer: PeerId, wanted: Option<u64>) -> Option<Lobby> {
+    let id: u64 = lan
+        .presence(peer)
+        .into_iter()
+        .find(|(k, _)| k == crate::steam::lan::KEY_STEAM_LOBBY)?
+        .1
+        .trim()
+        .parse()
+        .ok()?;
+    if id == 0 || wanted.is_some_and(|w| w != id) {
+        return None;
+    }
+    let mut l = Lobby::new(NS);
+    l.id = core_id(id);
+    l.owner = peer;
+    l.join_by_id = true;
+    Some(l)
+}
+
+/// A LAN lobby by SteamID, for invites. Also resolves lobbies owned by a companion
+/// server child (or another LAN peer) advertising the lobby in its presence.
 pub fn lobby_for(lobby: u64) -> Option<Lobby> {
-    view(lobby)
+    if let Some(l) = view(lobby) {
+        return Some(l);
+    }
+    let lan = net::lan_if_started()?;
+    let found = net::my_companions()
+        .into_iter()
+        .find_map(|p| peer_lobby_from_presence(lan, p, Some(lobby)))
+        .or_else(|| {
+            lan.peers()
+                .into_iter()
+                .map(|(p, _)| p)
+                .find_map(|p| peer_lobby_from_presence(lan, p, Some(lobby)))
+        })?;
+    crate::sys::lock(&S).known.entry(lobby).or_insert_with(|| found.clone());
+    Some(found)
 }
 
 /// The Steam lobby we're in, if any.
@@ -240,16 +276,31 @@ fn regular_to_leave(mine: &[(u64, i64)], kept: u64) -> Vec<u64> {
 }
 
 pub fn current_lobby() -> Option<Lobby> {
-    let mine = lan()?.my_lobbies(NS);
-    let latest = (*crate::sys::lock(&LATEST)).map(core_id);
-    match latest.and_then(|id| mine.iter().position(|l| l.id == id)) {
-        Some(i) => mine.into_iter().nth(i),
-        None => mine.into_iter().next(),
+    let lan = net::lan_if_started()?;
+    let mine = lan.my_lobbies(NS);
+    if !mine.is_empty() {
+        let latest = (*crate::sys::lock(&LATEST)).map(core_id);
+        return match latest.and_then(|id| mine.iter().position(|l| l.id == id)) {
+            Some(i) => mine.into_iter().nth(i),
+            None => mine.into_iter().next(),
+        };
     }
+    net::my_companions()
+        .into_iter()
+        .find_map(|p| peer_lobby_from_presence(lan, p, None))
 }
 
-pub fn current_lobby_id() -> Option<u64> {
-    steam_lobby(&current_lobby()?.id)
+/// The Steam lobby this process itself hosts or joined (excluding companion servers'
+/// lobbies), for publishing `peerparty:steamlobby` in this process's own presence.
+pub fn own_lobby_id() -> Option<u64> {
+    let lan = net::lan_if_started()?;
+    let mine = lan.my_lobbies(NS);
+    let latest = (*crate::sys::lock(&LATEST)).map(core_id);
+    let lobby = match latest.and_then(|id| mine.iter().position(|l| l.id == id)) {
+        Some(i) => mine.into_iter().nth(i),
+        None => mine.into_iter().next(),
+    }?;
+    steam_lobby(&lobby.id)
 }
 
 fn is_hidden(key: &str) -> bool {
@@ -602,7 +653,7 @@ vmethod! {
 
 vmethod! {
     fn invite_user_to_lobby(_this: usize, lobby: u64, user: u64) -> bool {
-        match (view(lobby), peer_of(user)) {
+        match (lobby_for(lobby), peer_of(user)) {
             (Some(l), Some(p)) => crate::invite::send_lobby(Some(p), l) > 0,
             _ => false,
         }

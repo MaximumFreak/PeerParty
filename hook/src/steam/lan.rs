@@ -74,7 +74,7 @@ static OWN_CHECKED: AtomicBool = AtomicBool::new(false);
 
 /// Presence keys PeerParty keeps for itself; the game never sees them.
 const KEY_PREFIX: &str = "peerparty:";
-const KEY_STEAM_LOBBY: &str = "peerparty:steamlobby";
+pub(crate) const KEY_STEAM_LOBBY: &str = "peerparty:steamlobby";
 
 #[repr(C)]
 struct FriendGameInfo {
@@ -445,8 +445,11 @@ fn lan_peer(id: u64) -> Option<PeerId> {
     if let Some(p) = book().peer(id) {
         return Some(p);
     }
-    // A SteamID the game kept from before we mapped it.
-    lan_friends()
+    // A SteamID the game kept from before we mapped it (includes companion servers so
+    // P2P and friend-relationship checks against a companion lobby owner still resolve).
+    net::lan()
+        .map(|l| l.peers())
+        .unwrap_or_default()
         .into_iter()
         .map(|(p, _)| p)
         .find(|p| steam_id(*p) == id)
@@ -644,7 +647,12 @@ fn plausible_steam_id(id: u64) -> bool {
 /// Whether we're a second copy on this PC (with a LAN SteamID and name).
 /// LAN friends in a stable order.
 fn lan_friends() -> Vec<(PeerId, String)> {
-    let mut v = net::lan().map(|l| l.peers()).unwrap_or_default();
+    let mut v: Vec<(PeerId, String)> = net::lan()
+        .map(|l| l.peers())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(p, _)| !net::has_live_host(*p))
+        .collect();
     v.sort_by_key(|(id, _)| *id);
     v
 }
@@ -1113,15 +1121,22 @@ unsafe extern "C" fn get_friend_game_played(
         );
     }
     if !out.is_null() {
+        let peer_lobby = |lan: &peerparty_core::Lan, p: PeerId| {
+            lan.presence(p)
+                .into_iter()
+                .find(|(k, _)| k == KEY_STEAM_LOBBY)?
+                .1
+                .parse::<u64>()
+                .ok()
+        };
         let lobby = lan_peer(id)
             .and_then(|p| {
-                net::lan()?
-                    .presence(p)
-                    .into_iter()
-                    .find(|(k, _)| k == KEY_STEAM_LOBBY)?
-                    .1
-                    .parse::<u64>()
-                    .ok()
+                let lan = net::lan()?;
+                peer_lobby(lan, p).or_else(|| {
+                    net::companions_of(p)
+                        .into_iter()
+                        .find_map(|c| peer_lobby(lan, c))
+                })
             })
             .unwrap_or(0);
         unsafe {
@@ -1214,7 +1229,7 @@ pub fn publish_presence() {
         b.mine = ME.load(Ordering::Relaxed);
         kv.extend(b.presence());
     }
-    if let Some(lobby) = crate::steam::mm::current_lobby_id() {
+    if let Some(lobby) = crate::steam::mm::own_lobby_id() {
         kv.push((KEY_STEAM_LOBBY.into(), lobby.to_string()));
     }
     if !real_steam_client() {

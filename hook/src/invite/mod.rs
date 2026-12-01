@@ -506,7 +506,10 @@ fn deliver_to(to: Option<PeerId>, connect: &str, lobby: Option<Lobby>) -> Vec<Pe
         .map(|(p, _)| p)
         .filter(|p| match to {
             Some(t) => t == *p,
-            None => !matches!(lan.peer_trust(*p), Some(peerparty_core::Trust::Room | peerparty_core::Trust::Public)),
+            None => {
+                !net::has_live_host(*p)
+                    && !matches!(lan.peer_trust(*p), Some(peerparty_core::Trust::Room | peerparty_core::Trust::Public))
+            }
         })
         // Whoever is in the lobby we're in, through any SDK, is there already.
         .filter(|p| lobby.as_ref().or(inside.as_ref()).is_none_or(|l| l.member(*p).is_none()))

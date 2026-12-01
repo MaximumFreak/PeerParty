@@ -144,6 +144,126 @@ fn is_ours<T: Copy + Into<u32>>(entry: &[T]) -> bool {
     entry.len() >= PREFIX.len() && entry.iter().zip(PREFIX).all(|(&c, &p)| c.into() < 128 && (c.into() as u8).to_ascii_uppercase() == p)
 }
 
+/// PeerParty variables stripped when spawning a companion server child: UI, overlay
+/// IPC, split-screen viewport/input/GPU/CPU caps, and variables replaced explicitly for
+/// the companion (`PEERPARTY_DEDICATED`, `PEERPARTY_GAME`, `PEERPARTY_COMPANION_OF`).
+const COMPANION_STRIP: &[&str] = &[
+    "PEERPARTY_PIPE",
+    "PEERPARTY_IPC",
+    "PEERPARTY_FRAME",
+    "PEERPARTY_DRAW",
+    "PEERPARTY_VOICE",
+    "PEERPARTY_VOICE_AEC",
+    "PEERPARTY_INSTANCE",
+    "PEERPARTY_INPUT_SHM",
+    "PEERPARTY_CAPTURE_SHM",
+    "PEERPARTY_VRAM_SHARE",
+    "PEERPARTY_CPU_CORES",
+    "PEERPARTY_SCREEN_OFF",
+    "PEERPARTY_COMPOSITOR",
+    "PEERPARTY_DXVK",
+    "PEERPARTY_SAVE_WATCH",
+    "PEERPARTY_COPY_SAVES",
+    "PEERPARTY_PUBLIC",
+    "PEERPARTY_PUBLIC_PORT",
+    "PEERPARTY_INET_PORT",
+    "PEERPARTY_FOLLOW",
+    "PEERPARTY_DEDICATED",
+    "PEERPARTY_GAME",
+    "PEERPARTY_COMPANION_OF",
+];
+
+/// Whether an environment entry ("NAME=value") has a name in `COMPANION_STRIP`.
+fn is_companion_strip<T: Copy + Into<u32>>(entry: &[T]) -> bool {
+    let eq = entry.iter().position(|&c| c.into() == b'=' as u32).unwrap_or(entry.len());
+    let name = &entry[..eq];
+    COMPANION_STRIP.iter().any(|&strip| {
+        name.len() == strip.len()
+            && name
+                .iter()
+                .zip(strip.bytes())
+                .all(|(&c, s)| c.into() < 128 && (c.into() as u8).to_ascii_uppercase() == s)
+    })
+}
+
+/// Copies an environment block without `COMPANION_STRIP` entries and appends `extras`,
+/// encoding each `KEY=VALUE` pair via `push`.
+///
+/// # Safety
+/// `block` points at a whole environment block ending in an empty entry.
+/// Case-insensitive ASCII/Unicode key sort for Win32 environment blocks (`CreateProcessW`
+/// expects entries sorted alphabetically by variable name).
+fn env_key_upper<T: Copy + Into<u32>>(entry: &[T]) -> Vec<u32> {
+    let eq = entry.iter().position(|&c| c.into() == b'=' as u32).unwrap_or(entry.len());
+    entry[..eq]
+        .iter()
+        .map(|&c| {
+            let u = c.into();
+            if u < 128 { (u as u8).to_ascii_uppercase() as u32 } else { u }
+        })
+        .collect()
+}
+
+unsafe fn companion_block<T: Copy + Into<u32> + From<u8>>(
+    block: *const T,
+    extras: &[(&str, String)],
+    push: impl Fn(&str, &mut Vec<T>),
+) -> Vec<T> {
+    let mut entries: Vec<Vec<T>> = Vec::new();
+    let mut at = block;
+    loop {
+        let len = (0..).take_while(|&i| unsafe { *at.add(i) }.into() != 0).count();
+        if len == 0 {
+            break;
+        }
+        let entry = unsafe { std::slice::from_raw_parts(at, len) };
+        if !is_companion_strip(entry) {
+            entries.push(entry.to_vec());
+        }
+        at = unsafe { at.add(len + 1) };
+    }
+    for (k, v) in extras {
+        let mut line = Vec::new();
+        push(k, &mut line);
+        line.push(T::from(b'='));
+        push(v, &mut line);
+        entries.push(line);
+    }
+    entries.sort_by(|a, b| env_key_upper(a).cmp(&env_key_upper(b)));
+    let mut out = Vec::new();
+    for entry in entries {
+        out.extend_from_slice(&entry);
+        out.push(T::from(0));
+    }
+    if out.is_empty() {
+        out.push(T::from(0));
+    }
+    out.push(T::from(0));
+    out
+}
+
+/// The environment a companion server child gets: the caller's (or this process's)
+/// environment without split-screen/IPC vars, plus `extras`.
+fn companion_env(env: usize, unicode: bool, extras: &[(&str, String)]) -> Option<Block> {
+    use windows_sys::Win32::System::Environment::{FreeEnvironmentStringsW, GetEnvironmentStringsW};
+    let push_wide = |s: &str, out: &mut Vec<u16>| out.extend(s.encode_utf16());
+    let push_ansi = |s: &str, out: &mut Vec<u8>| out.extend_from_slice(s.as_bytes());
+    if env != 0 {
+        return Some(if unicode {
+            Block::Wide(unsafe { companion_block(env as *const u16, extras, push_wide) })
+        } else {
+            Block::Ansi(unsafe { companion_block(env as *const u8, extras, push_ansi) })
+        });
+    }
+    let own = unsafe { GetEnvironmentStringsW() };
+    if own.is_null() {
+        return None;
+    }
+    let block = unsafe { companion_block(own as *const u16, extras, push_wide) };
+    unsafe { FreeEnvironmentStringsW(own) };
+    Some(Block::Wide(block))
+}
+
 /// The entries of a block that ends in an empty one, without PeerParty's; None when it
 /// has none of PeerParty's (it can go as it is).
 ///
@@ -503,13 +623,65 @@ fn never_followed(path: &str) -> Option<&'static str> {
     None
 }
 
+/// How a followed child process relates to this one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Follow {
+    /// A starter launching the real game: the child may claim the overlay and LAN slot.
+    HandOver,
+    /// A running game launching a sidecar server (e.g. TerrariaServer.exe): the parent
+    /// keeps the overlay, split-screen pane, and player slot while the child joins the
+    /// same LAN mesh as a dedicated companion server.
+    CompanionServer,
+}
+
+/// Command-line flags indicating a game is re-executing its own binary as a server.
+const SERVER_ARGS: &[&str] = &[
+    "-server",
+    "--server",
+    "-dedicated",
+    "--dedicated",
+    "-headless",
+    "--headless",
+    "-batchmode",
+    "-nographics",
+];
+
+/// Whether `cmdline` contains a standalone server-mode flag.
+fn has_server_arg(cmdline: &str) -> bool {
+    cmdline.split_whitespace().any(|tok| {
+        let t = tok.trim_matches('"').to_ascii_lowercase();
+        SERVER_ARGS.contains(&t.as_str())
+    })
+}
+
+/// Whether `path` (normalized) is a companion server child: either its exe name looks
+/// like a dedicated server (`net::server_exe`, e.g. `TerrariaServer.exe`), or the game
+/// is re-executing its own binary with server-mode flags.
+fn is_companion_server(path: &str, cmdline: &str, self_path: Option<&str>) -> bool {
+    let file = path.rsplit('\\').next().unwrap_or(path);
+    let stem = file.strip_suffix(".exe").unwrap_or(file);
+    if crate::net::server_exe(stem) != crate::net::ServerExe::No {
+        return true;
+    }
+    self_path.is_some_and(|me| me == path) && has_server_arg(cmdline)
+}
+
 /// Whether a child started as `image` gets the hook, and if not, why.
-fn follow_verdict(image: &str) -> Result<(), &'static str> {
+fn follow_verdict(image: &str, cmdline: &str) -> Result<Follow, &'static str> {
     let path = norm_path(image);
     if is_peerparty(&path, crate::config::HookConfig::global().exe.as_deref().map(norm_path).as_deref()) {
         return Err("PeerParty itself");
     }
-    verdict(&path, follow_all(), package_roots(), game_root().or(unreal_root()), SDK_SEEN.load(Ordering::Relaxed))
+    let self_path = std::env::current_exe().ok().map(|p| norm_path(&p.to_string_lossy()));
+    verdict(
+        &path,
+        cmdline,
+        self_path.as_deref(),
+        follow_all(),
+        package_roots(),
+        game_root().or(unreal_root()),
+        SDK_SEEN.load(Ordering::Relaxed),
+    )
 }
 
 /// PeerParty's own program (the launcher's `PEERPARTY_EXE`, or any `peerparty.exe`): its
@@ -519,22 +691,37 @@ fn is_peerparty(path: &str, exe: Option<&str>) -> bool {
     exe.is_some_and(|e| e == path) || path.rsplit('\\').next() == Some("peerparty.exe")
 }
 
-fn verdict(path: &str, all: bool, packages: &[String], root: Option<&str>, sdk_seen: bool) -> Result<(), &'static str> {
+fn verdict(
+    path: &str,
+    cmdline: &str,
+    self_path: Option<&str>,
+    all: bool,
+    packages: &[String],
+    root: Option<&str>,
+    sdk_seen: bool,
+) -> Result<Follow, &'static str> {
     if let Some(why) = never_followed(path) {
         return Err(why);
     }
+    let mode = if sdk_seen && is_companion_server(path, cmdline, self_path) {
+        Follow::CompanionServer
+    } else {
+        Follow::HandOver
+    };
     if all {
-        return Ok(());
+        return Ok(mode);
     }
     if packages.iter().any(|r| path.starts_with(r.as_str())) {
-        return Ok(());
+        return Ok(mode);
     }
     match root {
         Some(root) if path.starts_with(root) => {
-            if sdk_seen {
-                Err("this process is the game (a game SDK loaded), so what it starts isn't")
+            if !sdk_seen {
+                Ok(Follow::HandOver)
+            } else if mode == Follow::CompanionServer {
+                Ok(Follow::CompanionServer)
             } else {
-                Ok(())
+                Err("this process is the game (a game SDK loaded), so what it starts isn't")
             }
         }
         Some(_) => Err("outside the game's folder"),
@@ -937,37 +1124,71 @@ unsafe extern "system" fn create_hook(
     }
     let _leave = Leave;
     let image = image_of(app, cmd, dir);
+    let cmdline = long_wstr(cmd);
     let (flags, console) = match hidden_console(flags, crate::window::wants_hooks(), has_console()) {
         Some(f) => (f, console_note(&image)),
         None => (flags, ""),
     };
-    if let Err(why) = follow_verdict(&image) {
-        log!("child: {image} is left alone ({why}){console}");
-        // A program left alone gets no PeerParty variables: they mean nothing to it, and
-        // the room code and pipe name shouldn't travel on in a crash report's copy of its
-        // environment. PeerParty's own program keeps them (its `--attach` needs them).
-        let ours = is_peerparty(&norm_path(&image), crate::config::HookConfig::global().exe.as_deref().map(norm_path).as_deref());
-        if !ours && let Some(block) = scrubbed_env(env, flags & CREATE_UNICODE_ENVIRONMENT != 0) {
-            let (env, flags) = match &block {
-                Block::Wide(b) => (b.as_ptr() as usize, flags | CREATE_UNICODE_ENVIRONMENT),
-                Block::Ansi(b) => (b.as_ptr() as usize, flags),
-            };
+    let mode = match follow_verdict(&image, &cmdline) {
+        Ok(mode) => mode,
+        Err(why) => {
+            log!("child: {image} is left alone ({why}){console}");
+            // A program left alone gets no PeerParty variables: they mean nothing to it, and
+            // the room code and pipe name shouldn't travel on in a crash report's copy of its
+            // environment. PeerParty's own program keeps them (its `--attach` needs them).
+            let ours = is_peerparty(&norm_path(&image), crate::config::HookConfig::global().exe.as_deref().map(norm_path).as_deref());
+            if !ours && let Some(block) = scrubbed_env(env, flags & CREATE_UNICODE_ENVIRONMENT != 0) {
+                let (env, flags) = match &block {
+                    Block::Wide(b) => (b.as_ptr() as usize, flags | CREATE_UNICODE_ENVIRONMENT),
+                    Block::Ansi(b) => (b.as_ptr() as usize, flags),
+                };
+                return unsafe { real.call(token, app, cmd, pa, ta, inherit, flags, env, dir, si, pi, new_token) };
+            }
             return unsafe { real.call(token, app, cmd, pa, ta, inherit, flags, env, dir, si, pi, new_token) };
         }
-        return unsafe { real.call(token, app, cmd, pa, ta, inherit, flags, env, dir, si, pi, new_token) };
-    }
+    };
     let asked_suspended = flags & CREATE_SUSPENDED != 0;
-    let ok = unsafe { real.call(token, app, cmd, pa, ta, inherit, flags | CREATE_SUSPENDED, env, dir, si, pi, new_token) };
+    let companion_block = if mode == Follow::CompanionServer {
+        let key = crate::net::game_key();
+        let game = key.strip_prefix("exe:").unwrap_or(&key).to_string();
+        let mut extras = vec![
+            (peerparty_protocol::env::DEDICATED, "1".to_string()),
+            (peerparty_protocol::env::GAME, game),
+        ];
+        let host = crate::config::HookConfig::global()
+            .companion_of
+            .clone()
+            .or_else(|| crate::net::lan().map(|l| l.me().hex()));
+        if let Some(host) = host {
+            extras.push((peerparty_protocol::env::COMPANION_OF, host));
+        }
+        companion_env(env, flags & CREATE_UNICODE_ENVIRONMENT != 0, &extras)
+    } else {
+        None
+    };
+    let (child_env, child_flags) = match &companion_block {
+        Some(Block::Wide(b)) => (b.as_ptr() as usize, flags | CREATE_UNICODE_ENVIRONMENT),
+        Some(Block::Ansi(b)) => (b.as_ptr() as usize, flags),
+        None => (env, flags),
+    };
+    let ok = unsafe { real.call(token, app, cmd, pa, ta, inherit, child_flags | CREATE_SUSPENDED, child_env, dir, si, pi, new_token) };
     if ok == 0 || pi.is_null() {
         return ok;
     }
     let info = unsafe { &*pi };
     // Made before the child can run (`--attach` may resume it). The helper has no pipe
-    // to give (its game connects at once).
-    let event = (!is_helper() && crate::ipc::enabled()).then(|| make_follow_event(info.pid)).flatten();
+    // to give (its game connects at once), and a companion server leaves the parent's
+    // overlay and LAN session untouched.
+    let event = (mode == Follow::HandOver && !is_helper() && crate::ipc::enabled())
+        .then(|| make_follow_event(info.pid))
+        .flatten();
     match inject(info, asked_suspended) {
         Ok(()) => {
-            log!("child: peerparty goes into {image} (pid {}){console}", info.pid);
+            if mode == Follow::CompanionServer {
+                log!("child: peerparty goes into companion server {image} (pid {}){console}", info.pid);
+            } else {
+                log!("child: peerparty goes into {image} (pid {}){console}", info.pid);
+            }
             if let Some(event) = event {
                 hand_over_when_claimed(event, info.process, info.pid, &image);
             }
@@ -996,7 +1217,7 @@ unsafe extern "system" fn create_hook(
 
 #[cfg(test)]
 mod tests {
-    use super::{console_program, console_subsystem, filter_block, game_window_min, hidden_console, is_peerparty, program_of, is_unreal_starter_dir, norm_dir, norm_path, verdict};
+    use super::{Follow, companion_block, console_program, console_subsystem, filter_block, game_window_min, has_server_arg, hidden_console, is_peerparty, program_of, is_unreal_starter_dir, norm_dir, norm_path, verdict};
     use super::{CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, CREATE_SUSPENDED, DETACHED_PROCESS};
     use std::fs;
 
@@ -1033,7 +1254,7 @@ mod tests {
     }
 
     fn follows(image: &str, root: &str, sdk_seen: bool) -> bool {
-        verdict(&norm_path(image), false, &[], norm_dir(root).as_deref(), sdk_seen).is_ok()
+        verdict(&norm_path(image), "", None, false, &[], norm_dir(root).as_deref(), sdk_seen).is_ok()
     }
 
     /// A split-screen copy's window is its pane's size: a quarter of a small screen is
@@ -1086,10 +1307,25 @@ mod tests {
         // Outside the folder, or a folder that only starts the same.
         assert!(!follows(r"D:\Games\Some Game 2\Game.exe", root, false));
         assert!(!follows(r"C:\Windows\System32\cmd.exe", root, false));
-        // Once this process is the game, what it starts isn't followed.
-        assert!(!follows(r"D:\Games\Some Game\Server.exe", root, true));
+        // Once this process is the game, non-server tools aren't followed, while
+        // companion servers (by exe name or same-exe server flags) are.
+        assert!(!follows(r"D:\Games\Some Game\Tool.exe", root, true));
+        assert_eq!(
+            verdict(&norm_path(r"D:\Games\Some Game\TerrariaServer.exe"), "", None, false, &[], norm_dir(root).as_deref(), true),
+            Ok(Follow::CompanionServer)
+        );
+        assert_eq!(
+            verdict(&norm_path(r"D:\Games\Some Game\Server.exe"), "", None, false, &[], norm_dir(root).as_deref(), true),
+            Ok(Follow::CompanionServer)
+        );
+        let me = norm_path(r"D:\Games\Some Game\Game.exe");
+        assert_eq!(
+            verdict(&me, r#""D:\Games\Some Game\Game.exe" -server -port 7777"#, Some(&me), false, &[], norm_dir(root).as_deref(), true),
+            Ok(Follow::CompanionServer)
+        );
+        assert!(verdict(&me, r#""D:\Games\Some Game\Game.exe" --help"#, Some(&me), false, &[], norm_dir(root).as_deref(), true).is_err());
         // No folder: nothing.
-        assert!(verdict(&norm_path(r"D:\Games\Some Game\Game.exe"), false, &[], None, false).is_err());
+        assert!(verdict(&norm_path(r"D:\Games\Some Game\Game.exe"), "", None, false, &[], None, false).is_err());
     }
 
     #[test]
@@ -1119,15 +1355,80 @@ mod tests {
         assert!(follows(r"D:\Games\Some Game\Sentry Tower.exe", root, false), "a game's own name");
         assert!(follows(r"D:\Games\Some Game\Upcoming.exe", root, false), "a game's own name");
         // Even when following everything.
-        assert!(verdict(&norm_path(r"C:\x\start_protected_game.exe"), true, &[], None, false).is_err());
-        assert!(verdict(&norm_path(r"C:\x\Game.exe"), true, &[], None, false).is_ok());
+        assert!(verdict(&norm_path(r"C:\x\start_protected_game.exe"), "", None, true, &[], None, false).is_err());
+        assert!(verdict(&norm_path(r"C:\x\Game.exe"), "", None, true, &[], None, false).is_ok());
     }
 
     #[test]
     fn packaged_games_follow_their_package() {
         let packages = vec![norm_dir(r"C:\XboxGames\Some Game\Content").unwrap()];
-        assert!(verdict(&norm_path(r"C:\XboxGames\Some Game\Content\Game.exe"), false, &packages, None, false).is_ok());
-        assert!(verdict(&norm_path(r"C:\Windows\GamingServicesUI.exe"), false, &packages, None, false).is_err());
+        assert_eq!(verdict(&norm_path(r"C:\XboxGames\Some Game\Content\Game.exe"), "", None, false, &packages, None, false), Ok(Follow::HandOver));
+        assert_eq!(verdict(&norm_path(r"C:\XboxGames\Some Game\Content\GameServer.exe"), "", None, false, &packages, None, true), Ok(Follow::CompanionServer));
+        assert!(verdict(&norm_path(r"C:\Windows\GamingServicesUI.exe"), "", None, false, &packages, None, false).is_err());
+    }
+
+    #[test]
+    fn companion_env_strips_ui_and_injects_server_vars() {
+        let raw = "Z_LAST=1\0PATH=C:\\Win\0PEERPARTY_ACTIVE=1\0peerparty_pipe=\\\\.\\pipe\\x\0PEERPARTY_INSTANCE={}\0PEERPARTY_INPUT_SHM=shm\0PEERPARTY_SAVE_WATCH=1\0PEERPARTY_COPY_SAVES=1\0PEERPARTY_PUBLIC=1\0PEERPARTY_PLAYER_SLOT=1\0PEERPARTY_GAME=old\0\0";
+        let wide: Vec<u16> = raw.encode_utf16().collect();
+        let extras = [
+            ("PEERPARTY_DEDICATED", "1".to_string()),
+            ("PEERPARTY_GAME", "terraria".to_string()),
+            ("PEERPARTY_COMPANION_OF", "a1b2c3".to_string()),
+        ];
+        let out = unsafe { companion_block(wide.as_ptr(), &extras, |s, o| o.extend(s.encode_utf16())) };
+        let text = String::from_utf16_lossy(&out);
+        let entries: Vec<&str> = text.split('\0').filter(|s| !s.is_empty()).collect();
+        assert!(entries.contains(&"PATH=C:\\Win"));
+        assert!(entries.contains(&"PEERPARTY_ACTIVE=1"));
+        assert!(entries.contains(&"PEERPARTY_PLAYER_SLOT=1"));
+        assert!(entries.contains(&"PEERPARTY_DEDICATED=1"));
+        assert!(entries.contains(&"PEERPARTY_GAME=terraria"));
+        assert!(entries.contains(&"PEERPARTY_COMPANION_OF=a1b2c3"));
+        assert!(!entries.iter().any(|e| e.to_ascii_uppercase().starts_with("PEERPARTY_PIPE=")));
+        assert!(!entries.iter().any(|e| e.starts_with("PEERPARTY_INSTANCE=")));
+        assert!(!entries.iter().any(|e| e.starts_with("PEERPARTY_INPUT_SHM=")));
+        assert!(!entries.iter().any(|e| e.starts_with("PEERPARTY_SAVE_WATCH=")));
+        assert!(!entries.iter().any(|e| e.starts_with("PEERPARTY_COPY_SAVES=")));
+        assert!(!entries.iter().any(|e| e.starts_with("PEERPARTY_PUBLIC=")));
+        assert!(!entries.contains(&"PEERPARTY_GAME=old"));
+        // Sorted case-insensitively by key (PATH < PEERPARTY_* < Z_LAST).
+        let pos = |k: &str| entries.iter().position(|e| e.starts_with(k)).unwrap();
+        assert!(pos("PATH=") < pos("PEERPARTY_ACTIVE="));
+        assert!(pos("PEERPARTY_COMPANION_OF=") < pos("PEERPARTY_DEDICATED="));
+        assert!(pos("PEERPARTY_PLAYER_SLOT=") < pos("Z_LAST="));
+
+        // ANSI block + empty-result double-NUL termination.
+        let ansi = b"PEERPARTY_PIPE=x\0KEEP=1\0\0";
+        let out_ansi = unsafe { companion_block(ansi.as_ptr(), &[], |s, o| o.extend_from_slice(s.as_bytes())) };
+        assert_eq!(out_ansi, b"KEEP=1\0\0");
+        let all_stripped = b"PEERPARTY_PIPE=x\0\0";
+        let out_empty = unsafe { companion_block(all_stripped.as_ptr(), &[], |s, o| o.extend_from_slice(s.as_bytes())) };
+        assert_eq!(out_empty, b"\0\0");
+
+        // Server CLI flag edge cases.
+        assert!(has_server_arg(r#""Game.exe" -dedicated"#));
+        assert!(has_server_arg(r#""Game.exe" -SERVER"#));
+        assert!(has_server_arg(r#""Game.exe" "-headless""#));
+        assert!(!has_server_arg(r#""Game.exe" -windowed"#));
+        assert!(!has_server_arg(r#""Game.exe" -servername foo"#));
+        assert!(!has_server_arg(r#""Game.exe" -server=1"#));
+
+        // Additional verdict edge cases: PEERPARTY_FOLLOW=1 + sdk_seen, and pre-SDK server exe.
+        let root = norm_dir(r"D:\Games\Some Game");
+        assert_eq!(
+            verdict(&norm_path(r"D:\Games\Some Game\TerrariaServer.exe"), "", None, false, &[], root.as_deref(), false),
+            Ok(Follow::HandOver)
+        );
+        assert_eq!(
+            verdict(&norm_path(r"C:\Other\TerrariaServer.exe"), "", None, true, &[], None, true),
+            Ok(Follow::CompanionServer)
+        );
+        assert_eq!(
+            verdict(&norm_path(r"C:\Other\Tool.exe"), "", None, true, &[], None, true),
+            Ok(Follow::HandOver)
+        );
+        assert!(verdict(&norm_path(r"C:\Other\TerrariaServer.exe"), "", None, false, &[], root.as_deref(), true).is_err());
     }
 
     #[test]
