@@ -16,9 +16,11 @@
 //! (and the compositor scales them into the pane), so `GetClientRect`, `WM_MOUSEMOVE`,
 //! `GetCursorPos` and `ClipCursor` are in the frames' pixels, which is where a game puts
 //! its menus: at once for a swap chain the game asked to be fullscreen (`exclusive_fit`),
-//! at once too for a swap chain or Direct3D 9 device the game makes or resizes at a size
+//! after brief presentation confirmation (`RESIZE_SETTLE` and `RESIZE_SETTLE_FRAMES`
+//! presents) for a windowed swap chain or Direct3D 9 device created or resized at a size
 //! of its own, neither its window's nor the pane's (`swapchain_fit`, `note_requested`:
-//! from its first frame), and for any other (a borderless or fullscreen window drawn at
+//! so transient blips and pane-resize races never lock the window to a wrong size), and
+//! for any other (a borderless or fullscreen window drawn at
 //! a lower resolution and stretched, in any graphics API) once its frames have stayed
 //! another size than the window for `STRETCH_SETTLE` (`frame_fit`), so a game that
 //! follows its window's size is never held to its old one. A game asking for the pane's
@@ -79,6 +81,9 @@ static STRETCHED_SIZE: AtomicU64 = AtomicU64::new(0);
 static MISMATCH: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
 /// Recent `swapchain_fit` transitions for the active game window (`SwapchainFit`).
 static SWAPCHAIN_FIT: Mutex<SwapchainFit> = Mutex::new(SwapchainFit::new());
+/// Fast-path flag: true while `SWAPCHAIN_FIT` has a pending non-pane size awaiting
+/// presentation confirmation (avoids locking on the steady-state present hot path).
+static HAS_PENDING_RESIZE: AtomicBool = AtomicBool::new(false);
 /// When the window's size was last compared with the frames' (ms since `epoch()`).
 static LAST_LOOK_MS: AtomicU64 = AtomicU64::new(0);
 /// How long frames must stay another size than their window before the window takes it:
@@ -91,6 +96,12 @@ const LOOK_EVERY_MS: u64 = 250;
 const OSCILLATION_FLIPS: u32 = 4;
 /// Fixed time window over which `swapchain_fit` size flips are counted.
 const OSCILLATION_WINDOW: Duration = Duration::from_secs(2);
+/// How long a windowed swap-chain/device size request must persist across presented frames
+/// before `swapchain_fit` resizes the window (avoids locking in transient resizes).
+const RESIZE_SETTLE: Duration = Duration::from_millis(300);
+/// Minimum presented frames at the requested non-pane size before `swapchain_fit` confirms
+/// (prevents a single slow/hitching transient frame from settling prematurely).
+const RESIZE_SETTLE_FRAMES: u32 = 3;
 
 thread_local! {
     /// Prevents nested re-entry when DXGI's `IDXGIOutput1::*1` methods delegate into
@@ -230,24 +241,60 @@ pub(crate) enum SwapchainAction {
     BackOff,
 }
 
-/// Tracks recent `swapchain_fit` size transitions for one game window so a feedback loop
-/// (where async `SetWindowPos` triggers `WM_SIZE` and the game's `ResizeBuffers` chases
-/// the previous frame's size) is broken quickly and stays broken for that window.
+/// A windowed non-pane swap-chain/device size request waiting for presented frames to
+/// confirm that the game actually stayed at the new size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PendingResize {
+    chain: usize,
+    size: (u32, u32),
+    since: Instant,
+    presents: u32,
+    api: &'static str,
+}
+
+/// Tracks recent `swapchain_fit` size transitions, any pending size awaiting presentation
+/// confirmation, and the pane-resize grace window for one game window.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SwapchainFit {
     hwnd: usize,
     window_start: Option<Instant>,
     flips: u32,
     suppressed: bool,
+    pending: Option<PendingResize>,
+    last_pane_resize: Option<Instant>,
 }
 
 impl SwapchainFit {
     pub(crate) const fn new() -> Self {
-        Self { hwnd: 0, window_start: None, flips: 0, suppressed: false }
+        Self { hwnd: 0, window_start: None, flips: 0, suppressed: false, pending: None, last_pane_resize: None }
     }
 
-    /// Pure helper: decides how `swapchain_fit` should react to a `frames` size request
-    /// on window `hwnd` (client size `client`, pane size `pane`, currently held at `held`).
+    pub(crate) fn has_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub(crate) fn in_pane_resize_grace(&self, now: Instant) -> bool {
+        matches!(self.last_pane_resize, Some(t) if now.saturating_duration_since(t) < STRETCH_SETTLE)
+    }
+
+    /// Records a live pane resize (e.g. Layout Studio or zoom) and cancels any pending
+    /// `swapchain_fit` resize so slow-debouncing engines are never snapped back to an old
+    /// or intermediate drag size. Returns the cancelled pending size, if any.
+    pub(crate) fn note_pane_resized(&mut self, now: Instant) -> Option<(u32, u32)> {
+        self.last_pane_resize = Some(now);
+        self.pending.take().map(|p| p.size)
+    }
+
+    /// Cancels any pending resize for `chain` (or unconditionally when `chain == 0`).
+    /// Returns the cancelled pending size, if any.
+    pub(crate) fn cancel_pending(&mut self, chain: usize) -> Option<(u32, u32)> {
+        let matches = self.pending.is_some_and(|p| chain == 0 || p.chain == 0 || p.chain == chain);
+        if matches { self.pending.take().map(|p| p.size) } else { None }
+    }
+
+    /// Pure helper: decides how `swapchain_fit` should react to a confirmed or pane-sized
+    /// `frames` transition on window `hwnd` (client size `client`, pane size `pane`,
+    /// currently held at `held`).
     pub(crate) fn step(
         &mut self,
         hwnd: usize,
@@ -258,7 +305,8 @@ impl SwapchainFit {
         now: Instant,
     ) -> SwapchainAction {
         if self.hwnd != hwnd {
-            *self = Self { hwnd, ..Self::new() };
+            let last_pane_resize = self.last_pane_resize;
+            *self = Self { hwnd, last_pane_resize, ..Self::new() };
         }
         if self.suppressed {
             return SwapchainAction::Ignore;
@@ -291,12 +339,149 @@ impl SwapchainFit {
         SwapchainAction::Apply(target)
     }
 
+    /// Pure helper: handles a windowed swap-chain/device size request on `chain`.
+    /// Returns to `pane` size act immediately; any non-pane size arms a pending
+    /// confirmation settled by `on_present` (unless within the pane-resize grace window,
+    /// where `frame_fit` handles any genuinely persistent mismatch after `STRETCH_SETTLE`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn request(
+        &mut self,
+        hwnd: usize,
+        chain: usize,
+        frames: (u32, u32),
+        client: (u32, u32),
+        pane: (u32, u32),
+        held: Option<(u32, u32)>,
+        api: &'static str,
+        now: Instant,
+    ) -> SwapchainAction {
+        if self.hwnd != hwnd {
+            let last_pane_resize = self.last_pane_resize;
+            *self = Self { hwnd, last_pane_resize, ..Self::new() };
+        }
+        if self.suppressed {
+            self.pending = None;
+            return SwapchainAction::Ignore;
+        }
+        if frames == pane {
+            self.pending = None;
+            return self.step(hwnd, frames, client, pane, held, now);
+        }
+        if frames == client || held == Some(frames) {
+            self.pending = None;
+            return SwapchainAction::Ignore;
+        }
+        if self.in_pane_resize_grace(now) {
+            self.pending = None;
+            return SwapchainAction::Ignore;
+        }
+        match &mut self.pending {
+            Some(p) if p.chain == chain && p.size == frames => {
+                p.api = api;
+            }
+            _ => {
+                self.pending = Some(PendingResize {
+                    chain,
+                    size: frames,
+                    since: now,
+                    presents: 0,
+                    api,
+                });
+            }
+        }
+        SwapchainAction::Ignore
+    }
+
+    /// Pure helper: advances or cancels any pending resize on a presented frame from
+    /// `chain`. Confirms once the requested size has persisted for `RESIZE_SETTLE` and
+    /// been presented at least `RESIZE_SETTLE_FRAMES` times on that chain, then feeds the
+    /// transition through `step` so oscillation backoff still applies.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn on_present(
+        &mut self,
+        hwnd: usize,
+        chain: usize,
+        frames: (u32, u32),
+        client: (u32, u32),
+        pane: (u32, u32),
+        held: Option<(u32, u32)>,
+        now: Instant,
+    ) -> Option<(&'static str, SwapchainAction)> {
+        if self.hwnd != hwnd || self.suppressed || self.in_pane_resize_grace(now) {
+            self.pending = None;
+            return None;
+        }
+        if frames.0 < 320 || frames.1 < 200 || client.0 == 0 || client.1 == 0 {
+            return None;
+        }
+        let mut pending = self.pending?;
+        if frames != pending.size || frames == pane || frames == client || held == Some(frames) {
+            self.pending = None;
+            return None;
+        }
+        // On multi-swapchain windows, only the requesting chain counts toward settling
+        // (while a different size presented on any chain on this HWND still cancels above).
+        if pending.chain != 0 && chain != 0 && pending.chain != chain {
+            return None;
+        }
+        pending.presents = pending.presents.saturating_add(1);
+        if pending.presents >= RESIZE_SETTLE_FRAMES
+            && now.saturating_duration_since(pending.since) >= RESIZE_SETTLE
+        {
+            self.pending = None;
+            let action = self.step(hwnd, pending.size, client, pane, held, now);
+            return Some((pending.api, action));
+        }
+        self.pending = Some(pending);
+        None
+    }
+
     /// Clears state when the tracked window is destroyed (so a recycled HWND starts clean
     /// while closing an unrelated secondary window does not lift suppression).
     pub(crate) fn forget_window(&mut self, hwnd: usize) {
         if hwnd != 0 && self.hwnd == hwnd {
             *self = Self::new();
         }
+    }
+}
+
+/// Fast-path check for present hooks: true while a `swapchain_fit` non-pane request is
+/// awaiting presentation confirmation.
+pub(super) fn has_pending_resize() -> bool {
+    HAS_PENDING_RESIZE.load(Ordering::Acquire)
+}
+
+/// Cancels any pending `swapchain_fit` resize on `chain` (or any chain when `chain == 0`).
+pub(super) fn cancel_pending_resize(chain: usize) {
+    if !HAS_PENDING_RESIZE.load(Ordering::Acquire) {
+        return;
+    }
+    let cancelled = {
+        let mut fit = crate::sys::lock(&SWAPCHAIN_FIT);
+        let c = fit.cancel_pending(chain);
+        HAS_PENDING_RESIZE.store(fit.has_pending(), Ordering::Release);
+        c
+    };
+    if let Some((w, h)) = cancelled {
+        crate::log::throttled("video: swapchain fit cancel", 4, |_| {
+            log!("video: cancelled pending {w}x{h} swapchain_fit resize (buffers matched window or swap chain released)");
+        });
+    }
+}
+
+/// Notes that the split-screen pane was resized (e.g. Layout Studio or zoom), cancelling
+/// any pending `swapchain_fit` resize and starting the pane-resize grace window.
+pub(super) fn note_pane_resized() {
+    let cancelled = {
+        let mut fit = crate::sys::lock(&SWAPCHAIN_FIT);
+        let c = fit.note_pane_resized(Instant::now());
+        HAS_PENDING_RESIZE.store(fit.has_pending(), Ordering::Release);
+        c
+    };
+    if let Some((w, h)) = cancelled {
+        crate::log::throttled("video: swapchain fit pane cancel", 4, |_| {
+            log!("video: cancelled pending {w}x{h} swapchain_fit resize because the pane was resized");
+        });
     }
 }
 
@@ -336,6 +521,39 @@ fn client_size(hwnd: usize) -> Option<(u32, u32)> {
         return None;
     }
     Some(((rc.right - rc.left).max(0) as u32, (rc.bottom - rc.top).max(0) as u32))
+}
+
+/// Advances or cancels any pending `swapchain_fit` resize when `chain` presents `w`×`h`
+/// frames to `hwnd`. Called on the present path only when `has_pending_resize()` is true.
+pub(super) fn note_swapchain_present(chain: usize, w: u32, h: u32, hwnd: usize) {
+    if hwnd == 0 || !crate::window::in_pane() {
+        return;
+    }
+    if exclusive_size().is_some() {
+        cancel_pending_resize(0);
+        return;
+    }
+    if hwnd != crate::window::game_window() {
+        return;
+    }
+    let Some(pane) = crate::window::virtual_size() else { return };
+    let Some(client) = client_size(hwnd) else { return };
+    let (confirmed, cancelled) = {
+        let mut fit = crate::sys::lock(&SWAPCHAIN_FIT);
+        let prev = fit.pending.map(|p| p.size);
+        let res = fit.on_present(hwnd, chain, (w, h), client, pane, stretched_size(), Instant::now());
+        HAS_PENDING_RESIZE.store(fit.has_pending(), Ordering::Release);
+        let cancelled = if res.is_none() && !fit.has_pending() { prev } else { None };
+        (res, cancelled)
+    };
+    if let Some((pw, ph)) = cancelled {
+        crate::log::throttled("video: swapchain fit reverted", 4, |_| {
+            log!("video: pending {pw}x{ph} swapchain_fit resize cancelled before settling (presented {w}x{h}; window stays {}x{})", client.0, client.1);
+        });
+    }
+    if let Some((api, action)) = confirmed {
+        apply_swapchain_action(action, hwnd, client, pane, api);
+    }
 }
 
 /// At a present of `w`×`h` frames to window `hwnd` (any graphics API, video/mod.rs
@@ -393,26 +611,7 @@ pub(crate) fn note_presented(w: u32, h: u32, hwnd: usize) {
     }
 }
 
-/// The game makes (or resizes) a swap chain or device for window `hwnd` with buffers of
-/// `w`×`h`, a size it gave (not 0, its window's): when that's neither the window's nor
-/// the pane's, it's the resolution it chose, and the window takes it now rather than
-/// after `STRETCH_SETTLE` of frames (`swapchain_fit`), so the mouse is right from the
-/// first frame. The pane's size asked for again gives the window back the pane's.
-/// `chain` is the swap chain or device: one the game asked to be fullscreen is
-/// `exclusive_fit`'s.
-pub(crate) fn note_requested(chain: usize, w: u32, h: u32, hwnd: usize, api: &str) {
-    if w < 320 || h < 200 || hwnd == 0 || !crate::window::in_pane() || exclusive_size().is_some() {
-        return;
-    }
-    if !crate::config::screen_on("swapchain_fit") || hwnd != crate::window::game_window() {
-        return;
-    }
-    if api != "Direct3D 9" && crate::sys::lock(&WANTED).contains(&chain) {
-        return;
-    }
-    let Some(pane) = crate::window::virtual_size() else { return };
-    let Some(client) = client_size(hwnd) else { return };
-    let action = crate::sys::lock(&SWAPCHAIN_FIT).step(hwnd, (w, h), client, pane, stretched_size(), Instant::now());
+fn apply_swapchain_action(action: SwapchainAction, hwnd: usize, client: (u32, u32), pane: (u32, u32), api: &str) {
     match action {
         SwapchainAction::Ignore => {}
         SwapchainAction::Apply(None) => {
@@ -421,7 +620,13 @@ pub(crate) fn note_requested(chain: usize, w: u32, h: u32, hwnd: usize, api: &st
         }
         SwapchainAction::Apply(Some((rw, rh))) => {
             *crate::sys::lock(&MISMATCH) = None;
-            log!("video: the game makes its {api} buffers {rw}x{rh} for its {}x{} window (its own resolution, not its pane's {}x{}): the window takes their size now, so the mouse matches from the first frame", client.0, client.1, pane.0, pane.1);
+            log!(
+                "video: the game's {api} buffers stayed {rw}x{rh} for its {}x{} window (its own resolution, not its pane's {}x{}): matching window client size to {rw}x{rh}",
+                client.0,
+                client.1,
+                pane.0,
+                pane.1
+            );
             set_stretched(Some((rw, rh)), client);
         }
         SwapchainAction::BackOff => {
@@ -440,11 +645,78 @@ pub(crate) fn note_requested(chain: usize, w: u32, h: u32, hwnd: usize, api: &st
     }
 }
 
+/// The game creates or resizes a swap chain or device (`chain`) for window `hwnd` with
+/// explicit buffers of `w`×`h` (not 0, its window's): when that's neither the window's nor
+/// the pane's, `swapchain_fit` waits for presented frames to confirm it lasted
+/// `RESIZE_SETTLE` across at least `RESIZE_SETTLE_FRAMES` presents before sizing the
+/// window to it (or defers to `frame_fit` while within the pane-resize grace window).
+/// Asking for the pane's size again restores the window to the pane immediately.
+/// A swap chain the game asked to be fullscreen is `exclusive_fit`'s.
+pub(crate) fn note_requested(chain: usize, w: u32, h: u32, hwnd: usize, api: &'static str) {
+    if w < 320 || h < 200 || hwnd == 0 || !crate::window::in_pane() || exclusive_size().is_some() {
+        return;
+    }
+    if !crate::config::screen_on("swapchain_fit") || hwnd != crate::window::game_window() {
+        return;
+    }
+    if api != "Direct3D 9" && crate::sys::lock(&WANTED).contains(&chain) {
+        return;
+    }
+    let Some(pane) = crate::window::virtual_size() else { return };
+    let Some(client) = client_size(hwnd) else { return };
+    let now = Instant::now();
+    let (action, armed, cancelled, deferred_grace) = {
+        let mut fit = crate::sys::lock(&SWAPCHAIN_FIT);
+        let prev = fit.pending.map(|p| (p.chain, p.size));
+        let in_grace = fit.in_pane_resize_grace(now);
+        let held = stretched_size();
+        let action = fit.request(hwnd, chain, (w, h), client, pane, held, api, now);
+        let next = fit.pending.map(|p| (p.chain, p.size));
+        HAS_PENDING_RESIZE.store(fit.has_pending(), Ordering::Release);
+        let armed = next.is_some() && next != prev;
+        let cancelled = if next.is_none() { prev.map(|(_, s)| s) } else { None };
+        let deferred_grace = in_grace && next.is_none() && (w, h) != pane && (w, h) != client && held != Some((w, h)) && !fit.suppressed;
+        (action, armed, cancelled, deferred_grace)
+    };
+    if armed {
+        crate::log::throttled("video: swapchain fit armed", 4, |_| {
+            log!(
+                "video: the game asked for {w}x{h} {api} buffers on its {}x{} window (pane {}x{}): waiting {}ms/{RESIZE_SETTLE_FRAMES} frames before resizing the window",
+                client.0,
+                client.1,
+                pane.0,
+                pane.1,
+                RESIZE_SETTLE.as_millis()
+            );
+        });
+    } else if deferred_grace {
+        crate::log::throttled("video: swapchain fit grace", 4, |_| {
+            log!(
+                "video: deferring {w}x{h} {api} swapchain_fit request during pane-resize grace window (pane {}x{}, window {}x{})",
+                pane.0,
+                pane.1,
+                client.0,
+                client.1
+            );
+        });
+    } else if let Some((pw, ph)) = cancelled
+        && matches!(action, SwapchainAction::Ignore)
+    {
+        crate::log::throttled("video: swapchain fit reverted req", 4, |_| {
+            log!("video: pending {pw}x{ph} swapchain_fit resize cancelled by {w}x{h} {api} request (window stays {}x{})", client.0, client.1);
+        });
+    }
+    apply_swapchain_action(action, hwnd, client, pane, api);
+}
+
 fn set_exclusive_size(size: Option<(u32, u32)>) {
     let packed = match size {
         Some((w, h)) if w >= 320 && h >= 200 => u64::from(w) | (u64::from(h) << 32),
         _ => 0,
     };
+    if packed != 0 && HAS_PENDING_RESIZE.load(Ordering::Acquire) {
+        cancel_pending_resize(0);
+    }
     let prev = EXCLUSIVE_SIZE.swap(packed, Ordering::Relaxed);
     if prev != packed {
         match size {
@@ -917,11 +1189,14 @@ pub(super) fn keep_flags(flags: u32, windowed: bool) -> u32 {
 /// Clears `swapchain_fit` oscillation tracking when `hwnd` is destroyed (so a recycled
 /// HWND starts clean without letting an unrelated secondary window lift suppression).
 pub(super) fn forget_window(hwnd: usize) {
-    crate::sys::lock(&SWAPCHAIN_FIT).forget_window(hwnd);
+    let mut fit = crate::sys::lock(&SWAPCHAIN_FIT);
+    fit.forget_window(hwnd);
+    HAS_PENDING_RESIZE.store(fit.has_pending(), Ordering::Release);
 }
 
 pub(super) fn forget_swap(swap: usize) {
     wanted(swap, false);
+    cancel_pending_resize(swap);
     *crate::sys::lock(&MISMATCH) = None;
     if STRETCHED_SIZE.load(Ordering::Relaxed) != 0 {
         set_stretched(None, (0, 0));
@@ -1261,6 +1536,148 @@ mod tests {
         assert_eq!(fit.step(0x100, alt, pane, pane, None, t0 + Duration::from_millis(140)), SwapchainAction::Apply(Some(alt)));
         assert_eq!(fit.step(0x100, pane, alt, pane, Some(alt), t0 + Duration::from_millis(160)), SwapchainAction::BackOff);
         assert_eq!(fit.step(0x200, alt, pane, pane, None, t0 + Duration::from_millis(180)), SwapchainAction::Apply(Some(alt)));
+    }
+
+    #[test]
+    fn swapchain_fit_ignores_transient_resize_and_cancels_cleanly() {
+        let pane = (1720, 720);
+        let alt = (1920, 1080);
+        let hwnd = 0x4004usize;
+        let chain = 0xA001usize;
+        let t0 = Instant::now();
+        let mut fit = SwapchainFit::new();
+
+        // A non-pane request arms pending without resizing immediately.
+        assert_eq!(fit.request(hwnd, chain, alt, pane, pane, None, "DXGI", t0), SwapchainAction::Ignore);
+        assert!(fit.has_pending());
+        // 1 present at the non-pane size is not enough to settle.
+        assert_eq!(fit.on_present(hwnd, chain, alt, pane, pane, None, t0 + Duration::from_millis(13)), None);
+        assert!(fit.has_pending());
+        // Reverting to pane size via ResizeBuffers(pane) cancels cleanly.
+        assert_eq!(fit.request(hwnd, chain, pane, pane, pane, None, "DXGI", t0 + Duration::from_millis(14)), SwapchainAction::Ignore);
+        assert!(!fit.has_pending());
+
+        // Reverting via pane-sized present also cancels cleanly.
+        assert_eq!(fit.request(hwnd, chain, alt, pane, pane, None, "DXGI", t0 + Duration::from_millis(100)), SwapchainAction::Ignore);
+        assert!(fit.has_pending());
+        assert_eq!(fit.on_present(hwnd, chain, pane, pane, pane, None, t0 + Duration::from_millis(113)), None);
+        assert!(!fit.has_pending());
+
+        // Explicit cancel (e.g. ResizeBuffers(0, 0) or swap chain destroyed) only clears its own chain.
+        assert_eq!(fit.request(hwnd, chain, alt, pane, pane, None, "DXGI", t0 + Duration::from_millis(200)), SwapchainAction::Ignore);
+        assert_eq!(fit.cancel_pending(0xDEAD), None);
+        assert!(fit.has_pending());
+        assert_eq!(fit.cancel_pending(chain), Some(alt));
+        assert!(!fit.has_pending());
+    }
+
+    #[test]
+    fn swapchain_fit_single_slow_frame_does_not_settle() {
+        let pane = (1720, 720);
+        let alt = (1920, 1080);
+        let hwnd = 0x5005usize;
+        let chain = 0xA002usize;
+        let t0 = Instant::now();
+        let mut fit = SwapchainFit::new();
+
+        assert_eq!(fit.request(hwnd, chain, alt, pane, pane, None, "DXGI", t0), SwapchainAction::Ignore);
+        // Even if frame 1 hitched past RESIZE_SETTLE, 1 present must NOT confirm.
+        assert_eq!(fit.on_present(hwnd, chain, alt, pane, pane, None, t0 + Duration::from_millis(500)), None);
+        assert!(fit.has_pending());
+        // 2nd present is still below RESIZE_SETTLE_FRAMES (3).
+        assert_eq!(fit.on_present(hwnd, chain, alt, pane, pane, None, t0 + Duration::from_millis(516)), None);
+        // Reverting on the next frame cancels without ever resizing the window.
+        assert_eq!(fit.on_present(hwnd, chain, pane, pane, pane, None, t0 + Duration::from_millis(532)), None);
+        assert!(!fit.has_pending());
+    }
+
+    #[test]
+    fn swapchain_fit_confirms_persistent_size_and_releases_immediately() {
+        let pane = (1720, 720);
+        let alt = (1280, 720);
+        let hwnd = 0x6006usize;
+        let chain = 0xA003usize;
+        let t0 = Instant::now();
+        let mut fit = SwapchainFit::new();
+
+        assert_eq!(fit.request(hwnd, chain, alt, pane, pane, None, "DXGI", t0), SwapchainAction::Ignore);
+        // Redundant identical request keeps the original pending timer.
+        assert_eq!(fit.request(hwnd, chain, alt, pane, pane, None, "DXGI", t0 + Duration::from_millis(10)), SwapchainAction::Ignore);
+        // Presents before RESIZE_SETTLE elapses do not confirm even once >= 3 frames.
+        assert_eq!(fit.on_present(hwnd, chain, alt, pane, pane, None, t0 + Duration::from_millis(16)), None);
+        assert_eq!(fit.on_present(hwnd, chain, alt, pane, pane, None, t0 + Duration::from_millis(32)), None);
+        assert_eq!(fit.on_present(hwnd, chain, alt, pane, pane, None, t0 + Duration::from_millis(48)), None);
+        // Once both RESIZE_SETTLE and RESIZE_SETTLE_FRAMES are met, confirms and applies.
+        assert_eq!(
+            fit.on_present(hwnd, chain, alt, pane, pane, None, t0 + RESIZE_SETTLE),
+            Some(("DXGI", SwapchainAction::Apply(Some(alt))))
+        );
+        assert!(!fit.has_pending());
+        // Returning to pane size releases immediately without waiting.
+        assert_eq!(
+            fit.request(hwnd, chain, pane, alt, pane, Some(alt), "DXGI", t0 + Duration::from_secs(1)),
+            SwapchainAction::Apply(None)
+        );
+    }
+
+    #[test]
+    fn swapchain_fit_respects_pane_resize_grace_window() {
+        let old_pane = (1720, 720);
+        let mid_pane = (2000, 720);
+        let new_pane = (2293, 720);
+        let hwnd = 0x7007usize;
+        let chain = 0xA004usize;
+        let t0 = Instant::now();
+        let mut fit = SwapchainFit::new();
+
+        // Pending resize is cancelled when a live pane resize happens.
+        assert_eq!(fit.request(hwnd, chain, old_pane, new_pane, new_pane, None, "DXGI", t0), SwapchainAction::Ignore);
+        assert!(fit.has_pending());
+        assert_eq!(fit.note_pane_resized(t0 + Duration::from_millis(20)), Some(old_pane));
+        assert!(!fit.has_pending());
+
+        // Stale intermediate drag size during the grace window does not arm swapchain_fit.
+        assert_eq!(fit.request(hwnd, chain, mid_pane, new_pane, new_pane, None, "DXGI", t0 + Duration::from_millis(50)), SwapchainAction::Ignore);
+        assert!(!fit.has_pending());
+
+        // Returning to the new pane size still releases immediately even inside the grace window.
+        assert_eq!(
+            fit.request(hwnd, chain, new_pane, old_pane, new_pane, Some(old_pane), "DXGI", t0 + Duration::from_millis(100)),
+            SwapchainAction::Apply(None)
+        );
+
+        // Once the grace window elapses, normal presentation confirmation works again.
+        let t_after = t0 + Duration::from_millis(20) + STRETCH_SETTLE;
+        assert_eq!(fit.request(hwnd, chain, (1280, 720), new_pane, new_pane, None, "DXGI", t_after), SwapchainAction::Ignore);
+        assert!(fit.has_pending());
+    }
+
+    #[test]
+    fn swapchain_fit_multi_swapchain_and_forget_window() {
+        let pane = (1720, 720);
+        let alt = (1920, 1080);
+        let hwnd = 0x8008usize;
+        let chain_a = 0xA010usize;
+        let chain_b = 0xA020usize;
+        let t0 = Instant::now();
+        let mut fit = SwapchainFit::new();
+
+        assert_eq!(fit.request(hwnd, chain_a, alt, pane, pane, None, "DXGI", t0), SwapchainAction::Ignore);
+        // Presents on another swap chain at the same size do not count toward chain_a's settle.
+        for i in 1..=5u64 {
+            assert_eq!(fit.on_present(hwnd, chain_b, alt, pane, pane, None, t0 + Duration::from_millis(i * 100)), None);
+        }
+        assert!(fit.has_pending());
+        // Another swap chain on the same HWND presenting pane size cancels pending cleanly.
+        assert_eq!(fit.on_present(hwnd, chain_b, pane, pane, pane, None, t0 + Duration::from_millis(600)), None);
+        assert!(!fit.has_pending());
+
+        // forget_window clears pending only for the destroyed HWND.
+        assert_eq!(fit.request(hwnd, chain_a, alt, pane, pane, None, "Direct3D 9", t0 + Duration::from_secs(1)), SwapchainAction::Ignore);
+        fit.forget_window(0x9999);
+        assert!(fit.has_pending());
+        fit.forget_window(hwnd);
+        assert!(!fit.has_pending());
     }
 
     #[test]

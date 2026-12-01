@@ -343,7 +343,11 @@ fn report_size(device: usize, wnd: usize) {
     let mut desc = [0u32; 8];
     vcall!(back, 12, fn(*mut u32) -> i32, desc.as_mut_ptr());
     release(back);
-    super::report_viewport(desc[6], desc[7], device_hwnd(device, wnd), "d3d9");
+    let hwnd = device_hwnd(device, wnd);
+    if super::fullscreen::has_pending_resize() {
+        super::fullscreen::note_swapchain_present(device, desc[6], desc[7], hwnd);
+    }
+    super::report_viewport(desc[6], desc[7], hwnd, "d3d9");
 }
 
 fn draw(device: usize, wnd: usize) {
@@ -509,7 +513,11 @@ fn note_size(dev: usize, pp: *const PresentParameters, hwnd: usize, hr: i32) {
     }
     let (w, h, own) = unsafe { ((*pp).width, (*pp).height, (*pp).window) };
     let wnd = if own != 0 { own } else if hwnd != 0 { hwnd } else { crate::window::game_window() };
-    super::fullscreen::note_requested(dev, w, h, wnd, "Direct3D 9");
+    if w > 0 && h > 0 {
+        super::fullscreen::note_requested(dev, w, h, wnd, "Direct3D 9");
+    } else {
+        super::fullscreen::cancel_pending_resize(dev);
+    }
 }
 
 fn finish_d3d9_create(out: *mut usize, want_fs: bool, hr: i32) -> i32 {

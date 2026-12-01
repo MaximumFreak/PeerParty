@@ -501,7 +501,8 @@ fn on_present(swap: usize) {
     let f = frame();
     let cap = capture::enabled();
     let dirty = VIEWPORT_DIRTY.swap(false, Ordering::AcqRel);
-    if f.is_none() && !cap && !dirty {
+    let pending = super::fullscreen::has_pending_resize();
+    if f.is_none() && !cap && !dirty && !pending {
         return;
     }
 
@@ -511,6 +512,9 @@ fn on_present(swap: usize) {
     }
     if desc.width > 0 && desc.height > 0 {
         super::fullscreen::note_backbuffer_size(swap, desc.width, desc.height);
+        if pending {
+            super::fullscreen::note_swapchain_present(swap, desc.width, desc.height, desc.window);
+        }
     }
 
     // Drawn with Vulkan underneath: the Vulkan hooks draw into and copy these frames, and
@@ -607,16 +611,27 @@ fn on_present(swap: usize) {
 /// a new set each time would leave the session's pane between sets).
 fn before_resize(swap: usize, w: u32, h: u32) {
     crate::log::throttled("video: resize buffers", 3, |n| log!("video: the game resizes its swap chain's buffers to {w}x{h} (0: its window's size) (call {n})"));
-    VIEWPORT_DIRTY.store(true, Ordering::Release);
-    if w > 0 && h > 0 {
-        super::fullscreen::note_backbuffer_size(swap, w, h);
-        super::fullscreen::note_requested(swap, w, h, window_of(swap), "DXGI");
-    }
     let mut st = crate::sys::lock(&STATES);
     if let Some(s) = st.iter_mut().find(|s| s.swap == swap)
         && let Some(Drawer::D3d12(r)) = &mut s.drawer
     {
         r.release_buffers();
+    }
+}
+
+/// Records the outcome of a `ResizeBuffers` / `ResizeBuffers1` call only once DXGI accepts
+/// it; an explicit size feeds `exclusive_fit` / `swapchain_fit`, while `(0, 0)` (window's
+/// client size) cancels any pending non-pane `swapchain_fit` resize on `swap`.
+fn after_resize(swap: usize, w: u32, h: u32, hr: i32) {
+    if hr < 0 {
+        return;
+    }
+    VIEWPORT_DIRTY.store(true, Ordering::Release);
+    if w > 0 && h > 0 {
+        super::fullscreen::note_backbuffer_size(swap, w, h);
+        super::fullscreen::note_requested(swap, w, h, window_of(swap), "DXGI");
+    } else {
+        super::fullscreen::cancel_pending_resize(swap);
     }
 }
 
@@ -686,7 +701,9 @@ unsafe extern "system" fn present1_hook(swap: usize, sync: u32, flags: u32, para
 unsafe extern "system" fn resize_hook(swap: usize, n: u32, w: u32, h: u32, fmt: u32, flags: u32) -> i32 {
     let _ = std::panic::catch_unwind(|| before_resize(swap, w, h));
     let flags = super::fullscreen::keep_flags(flags, super::fullscreen::keep_windowed());
-    unsafe { RESIZE.get().unwrap().call(swap, n, w, h, fmt, flags) }
+    let hr = unsafe { RESIZE.get().unwrap().call(swap, n, w, h, fmt, flags) };
+    let _ = std::panic::catch_unwind(|| after_resize(swap, w, h, hr));
+    hr
 }
 
 unsafe extern "system" fn set_color_space_hook(swap: usize, space: u32) -> i32 {
@@ -706,6 +723,7 @@ unsafe extern "system" fn resize1_hook(swap: usize, n: u32, w: u32, h: u32, fmt:
     let _ = std::panic::catch_unwind(|| before_resize(swap, w, h));
     let flags = super::fullscreen::keep_flags(flags, super::fullscreen::keep_windowed());
     let hr = unsafe { RESIZE1.get().unwrap().call(swap, n, w, h, fmt, flags, mask, queues) };
+    let _ = std::panic::catch_unwind(|| after_resize(swap, w, h, hr));
     // A Direct3D 12 swap chain may present on another queue from here on (the first
     // buffer's): the overlay and the copies follow it.
     if hr >= 0 && !queues.is_null() && n > 0 {
