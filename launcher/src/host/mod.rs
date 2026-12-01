@@ -584,7 +584,8 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
     // boot-pre-seated controllers before the game finishes its startup enumeration.
     host.poll_pads();
     let open = vec![false; host.instances.len()];
-    host.input.publish_session(&mut host.instances, &open, None, None, peerparty_protocol::input_shm::PaneProjection::default());
+    let pads_held = vec![false; host.instances.len()];
+    host.input.publish_session(&mut host.instances, &open, &pads_held, None, None, peerparty_protocol::input_shm::PaneProjection::default());
     host.run();
 }
 
@@ -1532,6 +1533,22 @@ impl SessionHost {
         let takes_pad = |j: usize| !self.instances[j].gone && self.inputs.get(j) != Some(&SlotInput::KeyboardMouse);
         let Some(other) = (1..n).map(|d| (k + d) % n).find(|&j| takes_pad(j)) else { return };
         self.input.pads().swap(k, other);
+        let need = k.max(other) + 1;
+        if self.pads.per.len() < need {
+            self.pads.per.resize(need, 0);
+        }
+        self.pads.per.swap(k, other);
+        for j in [k, other] {
+            if j < self.panes.len() {
+                let pad = self.pane_pad(j);
+                if self.panes[j].visible {
+                    self.panes[j].nav.pad_prev = pad;
+                    self.panes[j].nav.repeat.reset();
+                } else if pad & PAD_BUTTONS != 0 {
+                    self.panes[j].nav.pads_held = Some(Instant::now());
+                }
+            }
+        }
         let text = format!("input: player {} and player {} traded controllers (asked from player {}'s overlay)", k + 1, other + 1, asked_by + 1);
         for j in [k, other] {
             self.instances[j].send(&HostMsg::Note { text: text.clone() });
@@ -1789,12 +1806,13 @@ impl SessionHost {
         }
         self.frame_toasts();
         let open: Vec<bool> = self.panes.iter().map(|p| p.visible || self.layout_studio.active).collect();
+        let pads_held: Vec<bool> = self.panes.iter().map(|p| !p.visible && p.nav.pads_held.is_some()).collect();
         // The keyboard and mouse are the focused player's only while the session is in
         // front, Layout Studio is closed, and keyboard/mouse input to games is enabled.
         let focus = self.compositor.as_ref().map(|_| self.focus).filter(|_| front && !self.kbm_off && !self.layout_studio.active);
         let focus_cursor = self.compositor.as_ref().and_then(|c| c.cursor_screen(self.focus));
         let focus_pane = self.focus_pane_projection(focus, front);
-        self.input.publish_session(&mut self.instances, &open, focus, focus_cursor, focus_pane);
+        self.input.publish_session(&mut self.instances, &open, &pads_held, focus, focus_cursor, focus_pane);
         if let Some(c) = self.compositor.as_ref() {
             let _ = c.take_cursor_dirty();
         }

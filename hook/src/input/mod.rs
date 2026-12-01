@@ -71,7 +71,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, Once, OnceLock};
 
 use peerparty_protocol::input_shm::{
-    InputMode, InputSnapshot, MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_X1, MOUSE_X2, VirtualPad,
+    INPUT_FLAG_CLAIM_PRESS, INPUT_FLAG_PAD_HELD, InputMode, InputSnapshot, MOUSE_LEFT, MOUSE_MIDDLE,
+    MOUSE_RIGHT, MOUSE_X1, MOUSE_X2, VirtualPad,
 };
 use retour::GenericDetour;
 use windows_sys::Win32::Foundation::POINT;
@@ -136,10 +137,7 @@ pub fn policy() -> Policy {
                 Policy::PassThrough
             }
             InputMode::BlockAll => Policy::BlockAll,
-            InputMode::Virtual => {
-                note_seat(&snap.pad);
-                Policy::Virtual(snap)
-            }
+            InputMode::Virtual => virtual_policy(snap),
         };
     }
     Policy::PassThrough
@@ -183,7 +181,27 @@ static SEAT_KEY: AtomicU64 = AtomicU64::new(0);
 /// When the seat got the controller it has now (`since_start_ms`; 0 never).
 static SEAT_AT_MS: AtomicU64 = AtomicU64::new(0);
 
-fn note_seat(pad: &VirtualPad) {
+/// Whether the previous SHM snapshot held the seat's controller via `INPUT_FLAG_PAD_HELD`
+/// (e.g. a button was still down when a controller was swapped onto a closed pane).
+static SHM_PAD_HELD: AtomicBool = AtomicBool::new(false);
+
+fn virtual_policy(snap: InputSnapshot) -> Policy {
+    note_seat(&snap.pad, snap.flags);
+    if snap.flags & INPUT_FLAG_PAD_HELD != 0 {
+        SHM_PAD_HELD.store(true, Ordering::Relaxed);
+        Policy::BlockAll
+    } else {
+        if SHM_PAD_HELD.swap(false, Ordering::Relaxed) && INSTALLED.load(Ordering::Relaxed) {
+            dinput::hidden();
+            wgi::hidden();
+            gameinput::hidden();
+            hid::hidden();
+        }
+        Policy::Virtual(snap)
+    }
+}
+
+fn note_seat(pad: &VirtualPad, flags: u32) {
     let slot = pad.xinput_slot.map_or(0, |k| u32::from(k) + 1);
     let moved = SEAT_SLOT.load(Ordering::Relaxed) != slot;
     if moved {
@@ -192,9 +210,13 @@ fn note_seat(pad: &VirtualPad) {
     if moved || SEAT_KEY.load(Ordering::Relaxed) != pad.hid_key || (pad.connected && SEAT_SEEN.load(Ordering::Relaxed) != 2) {
         SEAT_KEY.store(pad.hid_key, Ordering::Relaxed);
         SEAT_AT_MS.store(since_start_ms(), Ordering::Relaxed);
-        // The press that gave the seat its controller (a controller takes a seat when
-        // it's first used), for the game's first reads of it (`replay_opening`).
-        let opening = if pad.connected { pad.buttons & 0xFFFF } else { 0 };
+        // Only a genuine in-game first-use claim press replays on the game's first
+        // reads; overlay swaps, pre-seating, and HID correlation updates never replay.
+        let opening = if pad.connected && (flags & INPUT_FLAG_CLAIM_PRESS != 0) && (flags & INPUT_FLAG_PAD_HELD == 0) {
+            pad.buttons & 0xFFFF
+        } else {
+            0
+        };
         OPENING_FIRST_MS.store(0, Ordering::Relaxed);
         OPENING_READS.store(0, Ordering::Relaxed);
         OPENING.store(opening, Ordering::Relaxed);
@@ -446,6 +468,8 @@ impl<T: retour::Function, const N: usize> Slots<T, N> {
 }
 
 static STATES: Slots<GetState, 12> = Slots::new();
+/// Whether each `STATES` hook slot is `XInputGetStateEx` (ordinal 100, keeps Guide bit `0x0400`).
+static STATES_IS_EX: [AtomicBool; 12] = [const { AtomicBool::new(false) }; 12];
 static KEYSTROKES: Slots<GetKeystroke, 6> = Slots::new();
 static SET_STATES: Slots<SetState, 6> = Slots::new();
 static CAPABILITIES: Slots<GetCapabilities, 6> = Slots::new();
@@ -499,6 +523,16 @@ static XINPUT_ABSENT_BY_PAD: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 /// When the game last asked XInput for its controller 0 (`since_start_ms`; 0 never).
 static XINPUT_PAD0_AT_MS: AtomicU64 = AtomicU64::new(0);
 static XINPUT_REENTRANT: AtomicU32 = AtomicU32::new(0);
+/// Latched when in-process `XInputGetState(Ex)` reads at rest while SHM has live input,
+/// e.g. suppressed by an overlay or background-focus hook in the game process.
+static XINPUT_USE_SHM: AtomicBool = AtomicBool::new(false);
+static XINPUT_DEAD_SINCE_MS: AtomicU64 = AtomicU64::new(0);
+static XINPUT_REAL_PKT: AtomicU32 = AtomicU32::new(0);
+/// Offset added to SHM's `packet_number` once `XINPUT_USE_SHM` latches so the first
+/// fallback read never collides with the frozen `dwPacketNumber` from in-process XInput.
+static XINPUT_SHM_PKT_OFFSET: AtomicU32 = AtomicU32::new(0);
+const XINPUT_GUIDE_BIT: u16 = 0x0400;
+const XINPUT_SHM_FALLBACK_MS: u64 = 50;
 static RAW_HID_KEPT: AtomicU32 = AtomicU32::new(0);
 static RAW_HID_DROPPED: AtomicU32 = AtomicU32::new(0);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
@@ -674,8 +708,10 @@ pub fn log_summary() {
         Policy::BlockAll => "BlockAll".into(),
         Policy::PassThrough => "PassThrough".into(),
     };
+    let real_pkt = XINPUT_REAL_PKT.load(Ordering::Relaxed);
+    let shm_fb = if XINPUT_USE_SHM.load(Ordering::Relaxed) { ", shm_fallback=true" } else { "" };
     log!(
-        "input: last 30 s: XInput {calls} calls ({ok} ok, {err} err, {active} active, {absent} absent [controllers 0-3: {}/{}/{}/{}], {reent} nested), HID {hid_own} own/{hid_unplugged} unplugged/{hid_blocked} writes held back,RawInput HID {raw_kept} kept/{raw_drop} dropped, DirectInput {di}, WGI {wgi_reads} ({}); state={state}, own_hid={own_hid:#x}{unasked}",
+        "input: last 30 s: XInput {calls} calls ({ok} ok, {err} err, {active} active, {absent} absent [controllers 0-3: {}/{}/{}/{}], {reent} nested, real_pkt={real_pkt}{shm_fb}), HID {hid_own} own/{hid_unplugged} unplugged/{hid_blocked} writes held back,RawInput HID {raw_kept} kept/{raw_drop} dropped, DirectInput {di}, WGI {wgi_reads} ({}); state={state}, own_hid={own_hid:#x}{unasked}",
         absent_by_pad[0],
         absent_by_pad[1],
         absent_by_pad[2],
@@ -860,38 +896,46 @@ pub(super) fn proc_addr(m: windows_sys::Win32::Foundation::HMODULE, name: *const
 
 /// Detours `addr` once (by address: several names can share one function), with the
 /// first free slot's detour function.
-pub(super) fn arm<T, const N: usize>(slots: &Slots<T, N>, addr: usize, detours: [T; N], label: &str) -> usize
+fn arm_slot<T, const N: usize>(slots: &Slots<T, N>, addr: usize, detours: [T; N], label: &str, before_enable: impl FnOnce(usize)) -> Option<usize>
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
     with_lock(|| {
         let mut addrs = slots.addrs.lock().unwrap_or_else(|e| e.into_inner());
         if addrs.contains(&addr) {
-            return 0;
+            return None;
         }
         let Some(i) = addrs.iter().position(|a| *a == 0) else {
             log!("input {label}: no slot left");
-            return 0;
+            return None;
         };
         let target: T = unsafe { T::from_ptr(addr as *const ()) };
         match unsafe { GenericDetour::new(target, detours[i]) } {
             Ok(h) => {
                 let _ = slots.hooks[i].set(h);
+                before_enable(i);
                 if let Err(e) = crate::sys::hook::frozen(addr, || unsafe { slots.hooks[i].get().unwrap().enable() }) {
                     log!("input {label}: {e}");
                     // The slot keeps this detour (a OnceLock), so it can't be handed out again.
                     addrs[i] = usize::MAX;
-                    return 0;
+                    return None;
                 }
                 addrs[i] = addr;
-                1
+                Some(i)
             }
             Err(e) => {
                 log!("input {label} not hooked: {e}");
-                0
+                None
             }
         }
     })
+}
+
+pub(super) fn arm<T, const N: usize>(slots: &Slots<T, N>, addr: usize, detours: [T; N], label: &str) -> usize
+where
+    T: retour::Function + Copy + Send + Sync + 'static,
+{
+    usize::from(arm_slot(slots, addr, detours, label, |_| {}).is_some())
 }
 
 fn arm_once<T>(cell: &OnceLock<GenericDetour<T>>, addr: usize, detour: T, label: &str) -> usize
@@ -920,16 +964,17 @@ fn hook_xinput(dll: &str) -> usize {
     let Some(m) = module(dll) else { return 0 };
     let mut n = 0;
     let mut names = Vec::new();
-    for (name, label) in [
-        (c"XInputGetState".as_ptr() as *const u8, "XInputGetState"),
-        (100 as *const u8, "XInputGetStateEx"),
+    for (name, label, is_ex) in [
+        (c"XInputGetState".as_ptr() as *const u8, "XInputGetState", false),
+        (100 as *const u8, "XInputGetStateEx", true),
     ] {
         if let Some(a) = proc_addr(m, name) {
-            let k = arm(&STATES, a, state_detours(), label);
-            if k > 0 {
+            if arm_slot(&STATES, a, state_detours(), label, |slot| {
+                STATES_IS_EX[slot].store(is_ex, Ordering::Relaxed);
+            }).is_some() {
                 names.push(format!("{label} at {a:#x}"));
+                n += 1;
             }
-            n += k;
         }
     }
     if let Some(a) = proc_addr(m, c"XInputGetKeystroke".as_ptr().cast()) {
@@ -982,6 +1027,47 @@ pub(crate) fn pack_xinput_state(pad: &VirtualPad, out: &mut [u8; 16]) {
     out[10..12].copy_from_slice(&pad.thumb_ly.to_le_bytes());
     out[12..14].copy_from_slice(&pad.thumb_rx.to_le_bytes());
     out[14..16].copy_from_slice(&pad.thumb_ry.to_le_bytes());
+}
+
+fn pack_xinput_state_for_slot(pad: &VirtualPad, is_ex: bool, pkt_offset: u32, out: &mut [u8; 16]) {
+    pack_xinput_state(pad, out);
+    if pkt_offset != 0 {
+        let pkt = pad.packet_number.wrapping_add(pkt_offset);
+        out[0..4].copy_from_slice(&pkt.to_le_bytes());
+    }
+    if !is_ex {
+        let btns = pad.xinput_buttons() & !XINPUT_GUIDE_BIT;
+        out[4..6].copy_from_slice(&btns.to_le_bytes());
+    }
+}
+
+/// Whether the SHM virtual pad has live input that the given XInput export would report
+/// (non-Ex `XInputGetState` masks out the `0x0400` Guide bit).
+fn virtual_pad_active(pad: &VirtualPad, is_ex: bool) -> bool {
+    let btns = if is_ex { pad.xinput_buttons() } else { pad.xinput_buttons() & !XINPUT_GUIDE_BIT };
+    btns != 0
+        || pad.left_trigger > 16
+        || pad.right_trigger > 16
+        || pad.thumb_lx.unsigned_abs() > 8000
+        || pad.thumb_ly.unsigned_abs() > 8000
+        || pad.thumb_rx.unsigned_abs() > 8000
+        || pad.thumb_ry.unsigned_abs() > 8000
+}
+
+/// Returns `true` once in-process XInput has read at rest while SHM had live input for
+/// at least `XINPUT_SHM_FALLBACK_MS`, avoiding false latches from single-tick poll skew.
+fn should_latch_shm_fallback(real_active: bool, shm_active: bool, now_ms: u64, dead_since_ms: &AtomicU64) -> bool {
+    if real_active || !shm_active {
+        if dead_since_ms.load(Ordering::Relaxed) != 0 {
+            dead_since_ms.store(0, Ordering::Relaxed);
+        }
+        return false;
+    }
+    let now = now_ms.max(1);
+    match dead_since_ms.compare_exchange(0, now, Ordering::Relaxed, Ordering::Relaxed) {
+        Ok(_) => false,
+        Err(start) => now.saturating_sub(start) >= XINPUT_SHM_FALLBACK_MS,
+    }
 }
 
 /// Summarizes an `XINPUT_STATE` buffer's contents and whether any button, trigger, or
@@ -1057,6 +1143,19 @@ fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
             }
             match route(pad, &snap) {
                 Route::Real(k) => {
+                    let is_ex = STATES_IS_EX[i].load(Ordering::Relaxed);
+                    if XINPUT_USE_SHM.load(Ordering::Acquire) {
+                        if !out.is_null() {
+                            let mut buf = [0u8; 16];
+                            let off = XINPUT_SHM_PKT_OFFSET.load(Ordering::Relaxed);
+                            pack_xinput_state_for_slot(&snap.pad, is_ex, off, &mut buf);
+                            unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), out, 16) };
+                            replay_opening(out);
+                        }
+                        XINPUT_OK.fetch_add(1, Ordering::Relaxed);
+                        note_xinput_active(out);
+                        return 0;
+                    }
                     let Some(h) = STATES.hooks[i].get() else { return ERROR_DEVICE_NOT_CONNECTED };
                     let rc = {
                         let _g = XInputCall::enter();
@@ -1064,6 +1163,21 @@ fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                     };
                     if rc == 0 {
                         XINPUT_OK.fetch_add(1, Ordering::Relaxed);
+                        if let Some((pkt, .., real_active)) = xinput_inspect(out) {
+                            XINPUT_REAL_PKT.store(pkt, Ordering::Relaxed);
+                            if OPENING.load(Ordering::Relaxed) == 0
+                                && should_latch_shm_fallback(real_active, virtual_pad_active(&snap.pad, is_ex), since_start_ms(), &XINPUT_DEAD_SINCE_MS)
+                            {
+                                let off = pkt.wrapping_add(1).wrapping_sub(snap.pad.packet_number);
+                                XINPUT_SHM_PKT_OFFSET.store(off, Ordering::Relaxed);
+                                if !XINPUT_USE_SHM.swap(true, Ordering::Release) {
+                                    log!("input: in-process XInput slot {k} read at rest while the session's input block had live input; serving XInput state from the virtual pad");
+                                }
+                                let mut buf = [0u8; 16];
+                                pack_xinput_state_for_slot(&snap.pad, is_ex, off, &mut buf);
+                                unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), out, 16) };
+                            }
+                        }
                         replay_opening(out);
                         note_xinput_active(out);
                     } else {
@@ -1086,7 +1200,7 @@ fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                     first_use_with(&USED_XINPUT, || format!("XInput (hook slot {i}): its controller 0 is the virtual pad, the others aren't there"));
                     if !out.is_null() {
                         let mut buf = [0u8; 16];
-                        pack_xinput_state(&snap.pad, &mut buf);
+                        pack_xinput_state_for_slot(&snap.pad, STATES_IS_EX[i].load(Ordering::Relaxed), 0, &mut buf);
                         unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), out, 16) };
                         replay_opening(out);
                     }
@@ -1120,6 +1234,9 @@ fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
 /// XInput slot `slot`'s state as it is now, `XINPUT_STATE`'s 16 bytes (through the
 /// detour's own way to the real call: the hooked export would route it as the copy's).
 pub(super) fn real_xinput(slot: u32) -> Option<[u8; 16]> {
+    if XINPUT_USE_SHM.load(Ordering::Acquire) {
+        return None;
+    }
     let h = STATES.hooks.iter().find_map(|h| h.get())?;
     // 20 bytes so calling through an `XInputGetStateEx` slot never overruns the stack.
     let mut s = [0u8; 20];
@@ -2151,8 +2268,9 @@ mod tests {
     /// held a few reads and frames, then the controller reads as it is.
     #[test]
     fn the_press_that_took_the_seat_reaches_the_game() {
-        note_seat(&VirtualPad { connected: false, ..Default::default() });
-        note_seat(&VirtualPad { connected: true, xinput_slot: Some(2), buttons: 0x1000, ..Default::default() });
+        let _turn = crate::overlay::test_turn();
+        note_seat(&VirtualPad { connected: false, ..Default::default() }, 0);
+        note_seat(&VirtualPad { connected: true, xinput_slot: Some(2), buttons: 0x1000, ..Default::default() }, INPUT_FLAG_CLAIM_PRESS);
         // The game reads the controller once the press is over: buttons up, packet 7.
         let read = || {
             let mut s = [0u8; 16];
@@ -2168,6 +2286,65 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(OPENING_HOLD_MS + 20));
         assert_eq!(read().1, 0x1000, "held for its time");
         assert_eq!(read(), (7, 0), "then the controller as it is");
+    }
+
+    #[test]
+    fn note_seat_replays_only_on_claim_press_and_blocks_when_pad_held() {
+        let _turn = crate::overlay::test_turn();
+        note_seat(&VirtualPad { connected: false, ..Default::default() }, 0);
+        // Seat change without INPUT_FLAG_CLAIM_PRESS (e.g. overlay swap or pre-seating) never replays.
+        note_seat(&VirtualPad { connected: true, xinput_slot: Some(1), buttons: 0x1000, ..Default::default() }, 0);
+        assert_eq!(OPENING.load(Ordering::Relaxed), 0);
+        // Seat change with INPUT_FLAG_CLAIM_PRESS latches OPENING.
+        note_seat(&VirtualPad { connected: true, xinput_slot: Some(2), buttons: 0x2000, ..Default::default() }, INPUT_FLAG_CLAIM_PRESS);
+        assert_eq!(OPENING.load(Ordering::Relaxed), 0x2000);
+        // INPUT_FLAG_PAD_HELD suppresses OPENING, updates seat, and yields Policy::BlockAll.
+        let held_snap = InputSnapshot {
+            mode: InputMode::Virtual,
+            flags: INPUT_FLAG_CLAIM_PRESS | INPUT_FLAG_PAD_HELD,
+            pad: VirtualPad { connected: true, xinput_slot: Some(3), hid_key: 0x55, buttons: 0x1000, ..Default::default() },
+            ..Default::default()
+        };
+        assert_eq!(virtual_policy(held_snap), Policy::BlockAll);
+        assert_eq!(OPENING.load(Ordering::Relaxed), 0);
+        assert_eq!(SEAT_SLOT.load(Ordering::Relaxed), 4);
+        assert_eq!(SEAT_KEY.load(Ordering::Relaxed), 0x55);
+        // Releasing PAD_HELD returns Policy::Virtual with the same seat.
+        let live_snap = InputSnapshot { flags: 0, ..held_snap };
+        assert_eq!(virtual_policy(live_snap), Policy::Virtual(live_snap));
+        OPENING.store(0, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn shm_fallback_latches_only_on_sustained_mismatch() {
+        let dead = AtomicU64::new(0);
+        // Single-tick mismatch starts the timer without latching.
+        assert!(!should_latch_shm_fallback(false, true, 100, &dead));
+        assert_eq!(dead.load(Ordering::Relaxed), 100);
+        assert!(!should_latch_shm_fallback(false, true, 149, &dead));
+        // Sustained >= 50 ms mismatch latches.
+        assert!(should_latch_shm_fallback(false, true, 150, &dead));
+        // Active real input resets the timer.
+        assert!(!should_latch_shm_fallback(true, true, 160, &dead));
+        assert_eq!(dead.load(Ordering::Relaxed), 0);
+        // Idle SHM also resets the timer.
+        assert!(!should_latch_shm_fallback(false, true, 200, &dead));
+        assert!(!should_latch_shm_fallback(false, false, 230, &dead));
+        assert_eq!(dead.load(Ordering::Relaxed), 0);
+        // Guide-only (0x0400) on non-Ex XInputGetState is not active and never latches.
+        let guide_only = VirtualPad { connected: true, buttons: u32::from(XINPUT_GUIDE_BIT), ..Default::default() };
+        assert!(!virtual_pad_active(&guide_only, false));
+        assert!(virtual_pad_active(&guide_only, true));
+        assert!(!should_latch_shm_fallback(false, virtual_pad_active(&guide_only, false), 300, &dead));
+        assert!(!should_latch_shm_fallback(false, virtual_pad_active(&guide_only, false), 400, &dead));
+        // Packing masks 0x0400 on non-Ex and preserves it on Ex.
+        let combo = VirtualPad { connected: true, buttons: 0x1000 | u32::from(XINPUT_GUIDE_BIT), ..Default::default() };
+        let (mut non_ex, mut ex) = ([0u8; 16], [0u8; 16]);
+        pack_xinput_state_for_slot(&combo, false, 0, &mut non_ex);
+        pack_xinput_state_for_slot(&combo, true, 10, &mut ex);
+        assert_eq!(u32::from_le_bytes([ex[0], ex[1], ex[2], ex[3]]), combo.packet_number.wrapping_add(10));
+        assert_eq!(u16::from_le_bytes([non_ex[4], non_ex[5]]), 0x1000);
+        assert_eq!(u16::from_le_bytes([ex[4], ex[5]]), 0x1400);
     }
 
     fn load(name: &str) {

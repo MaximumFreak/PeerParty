@@ -9,7 +9,7 @@
 //! | 0 | magic `PPIN` |
 //! | 4 | sequence: odd while being written, even when complete |
 //! | 8 | mode (`InputMode`) |
-//! | 12 | flags (none defined yet, zero) |
+//! | 12 | flags (`INPUT_FLAG_*`) |
 //! | 16 | pad: connected, buttons, left trigger, right trigger, thumbs lx, ly, rx, ry, packet number, real XInput slot + 1 (0: none), HID key low, high |
 //! | 64 | mouse: active, cursor x, y, motion x, y, wheel, buttons; 1 reserved |
 //! | 96 | keyboard: active, 8 words of keys (bit `vk % 32` of word `vk / 32`); 3 reserved |
@@ -50,6 +50,15 @@ pub const MOUSE_RIGHT: u32 = 1 << 1;
 pub const MOUSE_MIDDLE: u32 = 1 << 2;
 pub const MOUSE_X1: u32 = 1 << 3;
 pub const MOUSE_X2: u32 = 1 << 4;
+
+/// `InputHeader::flags` / `InputSnapshot::flags`: this seat was just claimed by an
+/// in-game button press, so the hook may replay that press on the game's first reads
+/// of its new controller.
+pub const INPUT_FLAG_CLAIM_PRESS: u32 = 1 << 0;
+/// `InputHeader::flags` / `InputSnapshot::flags`: buttons from an overlay action
+/// (closing or swapping seats) are still held, so the hook blocks input while keeping
+/// seat tracking up to date.
+pub const INPUT_FLAG_PAD_HELD: u32 = 1 << 1;
 
 /// `PaneProjection::flags`: this copy is driven by the real OS pointer, so the hook can
 /// project the live hardware cursor directly in-process instead of waiting on host IPC.

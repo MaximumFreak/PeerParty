@@ -22,7 +22,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use peerparty_protocol::input_shm::{CursorChannel, INPUT_BLOCK_SIZE, InputHeader, InputMode, InputSnapshot, PaneProjection, VirtualKeyboard, VirtualMouse, VirtualPad, VirtualWheel};
+use peerparty_protocol::input_shm::{CursorChannel, INPUT_BLOCK_SIZE, INPUT_FLAG_CLAIM_PRESS, INPUT_FLAG_PAD_HELD, InputHeader, InputMode, InputSnapshot, PaneProjection, VirtualKeyboard, VirtualMouse, VirtualPad, VirtualWheel};
 use peerparty_protocol::session::{ANY_KEYBOARD, InputAssignment};
 use peerparty_protocol::transport::{FileShm, ShmBacking, token_from_bytes};
 
@@ -231,6 +231,8 @@ pub struct Devices {
     pub pad_wheels: Vec<Option<VirtualWheel>>,
     /// Each controller's log name ("XInput slot 1", "HID 054c:0ce6"), matching `pads`.
     pub pad_names: Vec<Option<String>>,
+    /// Whether each seat's controller is currently carrying a first-use claim press.
+    pub pad_claim_press: Vec<bool>,
     pub keyboards: HashMap<u64, VirtualKeyboard>,
     pub mice: HashMap<u64, VirtualMouse>,
     pub wheels: HashMap<u64, VirtualWheel>,
@@ -295,6 +297,9 @@ pub fn route(assignment: &InputAssignment, overlay_open: bool, d: &Devices) -> I
             s.mode = InputMode::Virtual;
             if let Ok(i) = usize::try_from(index) {
                 s.pad = d.pads.get(i).copied().unwrap_or_default();
+                if d.pad_claim_press.get(i).copied().unwrap_or(false) {
+                    s.flags |= INPUT_FLAG_CLAIM_PRESS;
+                }
                 if let Some(w) = d.pad_wheels.get(i).and_then(|w| *w) {
                     s.wheel = w;
                 }
@@ -652,12 +657,14 @@ impl InputHub {
         let mut pads = Vec::with_capacity(readings.len());
         let mut pad_wheels = Vec::with_capacity(readings.len());
         let mut pad_names = Vec::with_capacity(readings.len());
+        let mut pad_claim_press = Vec::with_capacity(readings.len());
         for (r, (last, packet)) in readings.iter().zip(self.last_pads.iter_mut()) {
             // A seat whose controller is away: its copy has no controller meanwhile.
             let Some(r) = r else {
                 pads.push(VirtualPad::default());
                 pad_wheels.push(None);
                 pad_names.push(None);
+                pad_claim_press.push(false);
                 continue;
             };
             if r.state != *last {
@@ -667,9 +674,10 @@ impl InputHub {
             pads.push(reading_pad(r, *packet));
             pad_wheels.push(reading_wheel(r));
             pad_names.push(Some(r.name.clone()));
+            pad_claim_press.push(r.claim_press);
         }
         let (keyboards, mice) = self.with_kbm(|k| (k.keyboards.clone(), k.mice.clone()));
-        Devices { pads, pad_wheels, pad_names, keyboards, mice, wheels: self.wheels.clone(), pairs: self.pairs.clone() }
+        Devices { pads, pad_wheels, pad_names, pad_claim_press, keyboards, mice, wheels: self.wheels.clone(), pairs: self.pairs.clone() }
     }
 
     /// Writes each copy's block from its assignment (`route`). A copy given a keyboard
@@ -678,15 +686,24 @@ impl InputHub {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn publish(&mut self, instances: &mut [InstanceConn], overlay_open: bool) {
         let open = vec![overlay_open; instances.len()];
-        self.publish_session(instances, &open, None, None, PaneProjection::default());
+        let held = vec![false; instances.len()];
+        self.publish_session(instances, &open, &held, None, None, PaneProjection::default());
     }
 
     /// Writes each copy's block from its assignment (`route`; `open[i]`: copy `i`'s
-    /// overlay is open, and has its input), and in a split-screen session (`focus:
-    /// Some(i)`) also routes combined keyboard and mouse state to the focused pane (a
-    /// controller player's, or the keyboard player's: `ANY_KEYBOARD`) while keeping
-    /// unfocused panes isolated.
-    pub fn publish_session(&mut self, instances: &mut [InstanceConn], open: &[bool], focus: Option<usize>, focus_cursor: Option<(i32, i32)>, focus_pane: PaneProjection) {
+    /// overlay is open, and has its input; `pads_held[i]`: buttons from an overlay close
+    /// or seat swap are still held), and in a split-screen session (`focus: Some(i)`) also
+    /// routes combined keyboard and mouse state to the focused pane (a controller player's,
+    /// or the keyboard player's: `ANY_KEYBOARD`) while keeping unfocused panes isolated.
+    pub fn publish_session(
+        &mut self,
+        instances: &mut [InstanceConn],
+        open: &[bool],
+        pads_held: &[bool],
+        focus: Option<usize>,
+        focus_cursor: Option<(i32, i32)>,
+        focus_pane: PaneProjection,
+    ) {
         if !instances.iter().any(|i| i.input.is_some()) {
             return;
         }
@@ -706,11 +723,15 @@ impl InputHub {
         }
         let devices = self.devices();
         let is_open = |i: usize| open.get(i).copied().unwrap_or(false);
+        let is_held = |i: usize| pads_held.get(i).copied().unwrap_or(false);
         self.kbm_focus = focus.filter(|&f| !is_open(f));
         let focused_kbm = self.kbm_focus.map(|_| devices.combined_kbm(focus_cursor));
         let idle_pane = PaneProjection { compositor_hwnd: focus_pane.compositor_hwnd, ..Default::default() };
         for (idx, inst) in instances.iter_mut().enumerate() {
             let mut snapshot = route(&inst.spec.input_assignment, is_open(idx), &devices);
+            if is_held(idx) {
+                apply_pad_held(&mut snapshot);
+            }
             snapshot.pane = idle_pane;
             if let Some((kb, ms)) = focused_kbm
                 && focus == Some(idx)
@@ -751,6 +772,23 @@ impl InputHub {
             }
         }
     }
+}
+
+/// Holds controller inputs at rest after an overlay close or seat swap while keeping
+/// `connected`, `xinput_slot`, and `hid_key` intact for seat tracking.
+fn apply_pad_held(snapshot: &mut InputSnapshot) {
+    if snapshot.mode != InputMode::Virtual {
+        return;
+    }
+    snapshot.flags |= INPUT_FLAG_PAD_HELD;
+    snapshot.flags &= !INPUT_FLAG_CLAIM_PRESS;
+    snapshot.pad.buttons = 0;
+    snapshot.pad.left_trigger = 0;
+    snapshot.pad.right_trigger = 0;
+    snapshot.pad.thumb_lx = 0;
+    snapshot.pad.thumb_ly = 0;
+    snapshot.pad.thumb_rx = 0;
+    snapshot.pad.thumb_ry = 0;
 }
 
 /// The keyboards and mice raw input has seen, written by `RawInput`'s window procedure.
@@ -969,13 +1007,13 @@ mod tests {
         raw[0..2].copy_from_slice(&(0x1000u16 | 0x0400).to_le_bytes());
         raw[2] = 7;
         raw[8..10].copy_from_slice(&(-123i16).to_le_bytes());
-        let r = pad::Reading { name: "XInput slot 2".into(), style: pad::Style::Xbox, kind: pad::DeviceKind::Gamepad, state: pad::State::default(), xinput: Some((2, raw)), hid_key: 0 };
+        let r = pad::Reading { name: "XInput slot 2".into(), style: pad::Style::Xbox, kind: pad::DeviceKind::Gamepad, state: pad::State::default(), xinput: Some((2, raw)), hid_key: 0, claim_press: false };
         let p = reading_pad(&r, 5);
         assert_eq!((p.xinput_buttons(), p.left_trigger, p.thumb_rx, p.xinput_slot, p.packet_number), (0x1400, 7, -123, Some(2), 5));
-        let r = pad::Reading { name: "HID 054c:09cc".into(), style: pad::Style::PlayStation, kind: pad::DeviceKind::Gamepad, state: pad::State { buttons: pad::SOUTH, ..Default::default() }, xinput: None, hid_key: 99 };
+        let r = pad::Reading { name: "HID 054c:09cc".into(), style: pad::Style::PlayStation, kind: pad::DeviceKind::Gamepad, state: pad::State { buttons: pad::SOUTH, ..Default::default() }, xinput: None, hid_key: 99, claim_press: false };
         let p = reading_pad(&r, 1);
         assert_eq!((p.xinput_buttons(), p.xinput_slot, p.hid_key), (0x1000, None, 99));
-        let w = pad::Reading { name: "HID 046d:c24f".into(), style: pad::Style::Xbox, kind: pad::DeviceKind::Wheel, state: pad::State { lx: -0.5, lt: 0.5, rt: 1.0, buttons: pad::SOUTH, ..Default::default() }, xinput: None, hid_key: 77 };
+        let w = pad::Reading { name: "HID 046d:c24f".into(), style: pad::Style::Xbox, kind: pad::DeviceKind::Wheel, state: pad::State { lx: -0.5, lt: 0.5, rt: 1.0, buttons: pad::SOUTH, ..Default::default() }, xinput: None, hid_key: 77, claim_press: false };
         let vw = reading_wheel(&w).expect("wheel reading");
         assert!(vw.connected && vw.steer < -16000 && vw.throttle == u16::MAX && vw.brake > 32000 && vw.buttons == 0x1000);
     }
@@ -1143,10 +1181,11 @@ mod tests {
         hub.publish(&mut instances, false);
         assert_eq!(instances[2].input.as_ref().unwrap().header().mode(), InputMode::Virtual, "closed again");
         // One player's overlay open holds back that copy alone.
-        hub.publish_session(&mut instances, &[false, false, true, false], None, None, PaneProjection::default());
+        let no_held = [false; 4];
+        hub.publish_session(&mut instances, &[false, false, true, false], &no_held, None, None, PaneProjection::default());
         let modes: Vec<_> = instances[..3].iter().map(|i| i.input.as_ref().unwrap().header().mode()).collect();
         assert_eq!(modes, [InputMode::PassThrough, InputMode::BlockAll, InputMode::BlockAll]);
-        hub.publish_session(&mut instances, &[true, false, false, false], None, None, PaneProjection::default());
+        hub.publish_session(&mut instances, &[true, false, false, false], &no_held, None, None, PaneProjection::default());
         let modes: Vec<_> = instances[..3].iter().map(|i| i.input.as_ref().unwrap().header().mode()).collect();
         assert_eq!(modes, [InputMode::BlockAll, InputMode::BlockAll, InputMode::Virtual], "the others play on");
         // A copy given a keyboard and mouse keeps its mouse's cursor inside its screen.
@@ -1183,5 +1222,44 @@ mod tests {
         let hid = VirtualPad { connected: true, xinput_slot: None, hid_key: 42, ..Default::default() };
         assert!(block.note_pad(&virt(hid)), "switched controller");
         assert!(block.note_pad(&empty), "controller went away");
+    }
+
+    #[test]
+    fn claim_press_and_pad_held_flags_propagate_cleanly() {
+        let mut d = devices();
+        d.pads[0].xinput_slot = Some(1);
+        d.pads[0].hid_key = 0xabcd;
+        d.pads[0].left_trigger = 200;
+        d.pads[0].thumb_rx = -12000;
+        d.pad_claim_press = vec![true, false];
+
+        let mut s = route(&InputAssignment::Controller { index: 0 }, false, &d);
+        assert_eq!(s.flags, INPUT_FLAG_CLAIM_PRESS);
+        assert_eq!(s.pad.buttons, 0x1000);
+
+        // Arming pad-held zeros active inputs, clears CLAIM_PRESS, sets PAD_HELD, and preserves identity.
+        apply_pad_held(&mut s);
+        assert_eq!(s.flags, INPUT_FLAG_PAD_HELD);
+        assert!(s.pad.connected);
+        assert_eq!(s.pad.xinput_slot, Some(1));
+        assert_eq!(s.pad.hid_key, 0xabcd);
+        assert_eq!((s.pad.buttons, s.pad.left_trigger, s.pad.right_trigger, s.pad.thumb_lx, s.pad.thumb_ly, s.pad.thumb_rx, s.pad.thumb_ry), (0, 0, 0, 0, 0, 0, 0));
+
+        // InputBlock::note_pad still sees the controller arrival while PAD_HELD is active.
+        let dir = std::env::temp_dir();
+        let mut block = InputBlock::create_file(&dir, std::process::id()).unwrap();
+        assert!(block.note_pad(&s));
+
+        // publish_session propagates pads_held into INPUT_FLAG_PAD_HELD on Virtual blocks.
+        let mut hub = InputHub::new();
+        let mut spec = InstanceSpec::solo(InstanceId(0), 0);
+        spec.input_assignment = InputAssignment::Controller { index: 0 };
+        let mut inst = InstanceConn::detached(spec);
+        inst.input = InputBlock::create_file(&dir, std::process::id());
+        let mut instances = vec![inst];
+        hub.publish_session(&mut instances, &[false], &[true], None, None, PaneProjection::default());
+        let got = instances[0].input.as_ref().unwrap().header().read_stable().unwrap();
+        assert_eq!(got.mode, InputMode::Virtual);
+        assert_eq!(got.flags, INPUT_FLAG_PAD_HELD);
     }
 }

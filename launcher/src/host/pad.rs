@@ -241,11 +241,16 @@ pub struct Reading {
     /// A HID pad's key (`input_shm::hid_key`); 0 for none, or when another pad read has
     /// the same one (two pads of a model without serial numbers can't be told apart).
     pub hid_key: u64,
+    /// True only while this seat's initial first-use claim button press is still active
+    /// (cleared on release, after 2 s, or on swap/pre-seat/HID re-correlation).
+    pub claim_press: bool,
 }
 
 /// How long `Threads::stop_all` waits for its threads before leaving the rest to end by
 /// themselves (each checks `stop` after its next read).
 const STOP_WAIT: Duration = Duration::from_millis(500);
+/// Matches `OPENING_WITHIN_MS` in the hook: how long a first-use claim press stays eligible.
+const CLAIM_PRESS_WINDOW: Duration = Duration::from_secs(2);
 
 /// The threads reading controllers: a flag that asks them to end, and their handles,
 /// joined by `stop_all` (which `Pads` calls when it's dropped).
@@ -442,6 +447,9 @@ pub struct Pads {
     /// `k`'s (`set_open`); a copy alone hands seats out in the order controllers are
     /// first used.
     seats: Vec<Option<Seat>>,
+    /// When each seat was claimed by an in-game button press (`first_use`), cleared once
+    /// buttons return to rest, after `CLAIM_PRESS_WINDOW`, or on non-claim seat changes.
+    claim_press: Vec<Option<Instant>>,
     /// Which seats a controller used for the first time may take (`set_open`); empty:
     /// any, a new one at the end when they're all held.
     open: Vec<Open>,
@@ -515,6 +523,7 @@ impl Pads {
         Pads {
             xinput: xinput(),
             seats: Vec::new(),
+            claim_press: Vec::new(),
             open: Vec::new(),
             pins: Vec::new(),
             explicit_pads: Vec::new(),
@@ -566,6 +575,12 @@ impl Pads {
         self.tried = [None; 4];
     }
 
+    fn clear_claim_press(&mut self, k: usize) {
+        if let Some(c) = self.claim_press.get_mut(k) {
+            *c = None;
+        }
+    }
+
     /// A split-screen session's seats, one per pane: which of them a controller used for
     /// the first time may take. A seat that turns `No` lets its controller go (it takes
     /// another seat at its next use, if one is open).
@@ -573,10 +588,12 @@ impl Pads {
         if self.seats.len() < open.len() {
             self.seats.resize(open.len(), None);
         }
+        self.claim_press.resize(self.seats.len(), None);
         for (k, o) in open.iter().enumerate() {
             if *o == Open::No && self.seats[k].is_some() {
                 let name = self.name_of(self.seats[k].as_ref());
                 self.seats[k] = None;
+                self.clear_claim_press(k);
                 self.notes.push(format!("input: {name} let go of seat {k}: that player takes no controller now"));
             }
         }
@@ -588,6 +605,7 @@ impl Pads {
         if self.seats.len() < pins.len() {
             self.seats.resize(pins.len(), None);
         }
+        self.claim_press.resize(self.seats.len(), None);
         self.pins = pins;
     }
 
@@ -603,6 +621,7 @@ impl Pads {
         if self.seats.len() <= k {
             self.seats.resize(k + 1, None);
         }
+        self.claim_press.resize(self.seats.len(), None);
         if self.pins.len() <= k {
             self.pins.resize(k + 1, None);
         }
@@ -617,7 +636,10 @@ impl Pads {
     pub fn swap(&mut self, a: usize, b: usize) {
         let n = self.seats.len().max(a + 1).max(b + 1);
         self.seats.resize(n, None);
+        self.claim_press.resize(n, None);
         self.seats.swap(a, b);
+        self.claim_press[a] = None;
+        self.claim_press[b] = None;
         if self.pins.len() < n && self.pins.iter().any(Option::is_some) {
             self.pins.resize(n, None);
         }
@@ -632,6 +654,7 @@ impl Pads {
         if let Some(s) = self.seats.get_mut(k) {
             *s = None;
         }
+        self.clear_claim_press(k);
         if let Some(p) = self.pins.get_mut(k) {
             *p = None;
         }
@@ -799,6 +822,19 @@ impl Pads {
             live.push(Live { id: Seat::Wgi(w.id), pin: DevicePin::Wgi(w.id), name, style: Style::Xbox, state: w.state, dir, home: false });
         }
         self.place(&live);
+        self.claim_press.resize(self.seats.len(), None);
+        let now = Instant::now();
+        for (k, seat) in self.seats.iter().enumerate() {
+            let Some(at) = self.claim_press[k] else { continue };
+            let expired = now.saturating_duration_since(at) >= CLAIM_PRESS_WINDOW;
+            let released = seat
+                .as_ref()
+                .and_then(|s| live.iter().find(|l| l.id.same(s)))
+                .is_none_or(|l| l.state.buttons == 0);
+            if expired || released {
+                self.claim_press[k] = None;
+            }
+        }
         self.per.clear();
         self.per.resize(self.seats.len(), 0);
         self.spare = 0;
@@ -862,9 +898,13 @@ impl Pads {
         ig.retain(|h| h.alive.load(Ordering::Relaxed));
         for i in 0..4 {
             if !self.connected[i] {
+                if self.x_hid_keys[i] != 0 {
+                    clear_claim_press_for_slot(&self.seats, &mut self.claim_press, i as u32);
+                }
                 self.x_hid_keys[i] = 0;
                 self.x_hid_locked[i] = false;
             } else if self.x_hid_keys[i] != 0 && !ig.iter().any(|h| h.inst_key == self.x_hid_keys[i]) {
+                clear_claim_press_for_slot(&self.seats, &mut self.claim_press, i as u32);
                 self.x_hid_keys[i] = 0;
                 self.x_hid_locked[i] = false;
             }
@@ -894,12 +934,14 @@ impl Pads {
                 for j in 0..4 {
                     if j != i && self.x_hid_keys[j] == key && !self.x_hid_locked[j] {
                         self.x_hid_keys[j] = 0;
+                        clear_claim_press_for_slot(&self.seats, &mut self.claim_press, j as u32);
                     }
                 }
                 let changed = self.x_hid_keys[i] != key;
                 self.x_hid_keys[i] = key;
                 self.x_hid_locked[i] = true;
                 if changed {
+                    clear_claim_press_for_slot(&self.seats, &mut self.claim_press, i as u32);
                     self.x_products[i] = None;
                     self.notes.push(format!("input: XInput slot {i} matched to HID {:04x}:{:04x} (hid_key={key:#x}) by live input", m.0, m.1));
                 }
@@ -929,6 +971,7 @@ impl Pads {
                 _ => None,
             };
             if let Some((m, locked)) = picked {
+                clear_claim_press_for_slot(&self.seats, &mut self.claim_press, i as u32);
                 self.x_hid_keys[i] = m.3;
                 self.x_hid_locked[i] = locked;
                 self.x_products[i] = None;
@@ -962,6 +1005,7 @@ impl Pads {
                 return Some(k);
             }
             self.seats.push(None);
+            self.claim_press.push(None);
             return Some(self.seats.len() - 1);
         }
         for want in [Open::Yes, Open::Later] {
@@ -1019,12 +1063,15 @@ impl Pads {
             if self.seats.len() <= seat_idx {
                 self.seats.resize(seat_idx + 1, None);
             }
+            self.claim_press.resize(self.seats.len(), None);
             let already = self.seats[seat_idx].as_ref().is_some_and(|s| s.same(&l.id));
             if !already {
                 if let Some(other) = self.seat_of(&l.id) {
                     self.seats[other] = None;
+                    self.clear_claim_press(other);
                 }
                 self.seats[seat_idx] = Some(l.id.clone());
+                self.clear_claim_press(seat_idx);
                 self.newly_seated.push((seat_idx, l.name.clone()));
             }
         }
@@ -1055,6 +1102,7 @@ impl Pads {
                     let count = unseated.len();
                     for (seat_idx, l) in empty_explicit.into_iter().zip(unseated) {
                         self.seats[seat_idx] = Some(l.id.clone());
+                        self.clear_claim_press(seat_idx);
                         self.newly_seated.push((seat_idx, l.name.clone()));
                     }
                     self.notes.push(format!("input: pre-seated {count} controller(s) into explicit controller seat(s) at boot"));
@@ -1088,6 +1136,7 @@ impl Pads {
                     let count = unseated.len();
                     for (seat_idx, l) in empty_auto.into_iter().zip(unseated) {
                         self.seats[seat_idx] = Some(l.id.clone());
+                        self.clear_claim_press(seat_idx);
                         self.newly_seated.push((seat_idx, l.name.clone()));
                     }
                     self.notes.push(format!("input: pre-seated {count} controller(s) at boot (matches {count} open seat(s))"));
@@ -1154,6 +1203,10 @@ impl Pads {
             self.notes.push(format!("input: seat {k}'s controller ({name}) is away, so {} takes it", l.name));
         }
         self.seats[k] = Some(l.id.clone());
+        if self.claim_press.len() <= k {
+            self.claim_press.resize(k + 1, None);
+        }
+        self.claim_press[k] = (l.state.buttons != 0).then(Instant::now);
         self.newly_seated.push((k, l.name.clone()));
     }
 
@@ -1165,6 +1218,7 @@ impl Pads {
             self.known[i].twin_of = None;
             if let Some(k) = self.seat_of(of) {
                 self.seats[k] = Some(l.id.clone());
+                self.clear_claim_press(k);
                 self.notes.push(format!("input: {} went away; {}, the same pad seen twice, keeps its seat {k}", self.name_of(Some(of)), l.name));
             }
             return;
@@ -1179,6 +1233,17 @@ impl Pads {
             k.twin_of = None;
             k.disagrees = 0;
             self.notes.push(format!("input: {} isn't {} seen twice after all (their inputs differ): it takes a seat of its own at its next use", l.name, o.name));
+        }
+    }
+}
+
+#[cfg(windows)]
+fn clear_claim_press_for_slot(seats: &[Option<Seat>], claim_press: &mut [Option<Instant>], slot: u32) {
+    for (k, s) in seats.iter().enumerate() {
+        if matches!(s, Some(Seat::XInput(x)) if *x == slot)
+            && let Some(c) = claim_press.get_mut(k)
+        {
+            *c = None;
         }
     }
 }
@@ -1225,38 +1290,45 @@ impl Pads {
         let mut out: Vec<Option<Reading>> = self
             .seats
             .iter()
-            .map(|seat| match seat.as_ref()? {
-                Seat::XInput(slot) => {
-                    let i = *slot as usize;
-                    (self.xinput.is_some() && self.connected[i]).then(|| Reading {
-                        name: format!("XInput slot {slot}"),
+            .enumerate()
+            .map(|(k, seat)| {
+                let claim_press = self.claim_press.get(k).is_some_and(Option::is_some);
+                match seat.as_ref()? {
+                    Seat::XInput(slot) => {
+                        let i = *slot as usize;
+                        (self.xinput.is_some() && self.connected[i]).then(|| Reading {
+                            name: format!("XInput slot {slot}"),
+                            style: Style::Xbox,
+                            kind: DeviceKind::Gamepad,
+                            state: self.x_state[i],
+                            xinput: Some((*slot, self.x_raw[i])),
+                            hid_key: self.x_hid_keys[i],
+                            claim_press,
+                        })
+                    }
+                    Seat::Wgi(id) => self.wgi_snap.iter().enumerate().find(|(_, w)| w.id == *id).map(|(idx, w)| Reading {
+                        name: if w.vid != 0 || w.pid != 0 {
+                            format!("WGI {:04x}:{:04x} #{}", w.vid, w.pid, idx + 1)
+                        } else {
+                            format!("WGI gamepad #{}", idx + 1)
+                        },
                         style: Style::Xbox,
                         kind: DeviceKind::Gamepad,
-                        state: self.x_state[i],
-                        xinput: Some((*slot, self.x_raw[i])),
-                        hid_key: self.x_hid_keys[i],
-                    })
+                        state: w.state,
+                        xinput: None,
+                        hid_key: 0,
+                        claim_press,
+                    }),
+                    s @ Seat::Device { .. } => hid.iter().find(|h| h.alive.load(Ordering::Relaxed) && device_seat(h, &hid).same(s)).map(|h| Reading {
+                        name: format!("HID {:04x}:{:04x}", h.vid, h.pid),
+                        style: h.style,
+                        kind: h.kind,
+                        state: *h.state.lock().unwrap(),
+                        xinput: None,
+                        hid_key: h.key(&hid),
+                        claim_press,
+                    }),
                 }
-                Seat::Wgi(id) => self.wgi_snap.iter().enumerate().find(|(_, w)| w.id == *id).map(|(idx, w)| Reading {
-                    name: if w.vid != 0 || w.pid != 0 {
-                        format!("WGI {:04x}:{:04x} #{}", w.vid, w.pid, idx + 1)
-                    } else {
-                        format!("WGI gamepad #{}", idx + 1)
-                    },
-                    style: Style::Xbox,
-                    kind: DeviceKind::Gamepad,
-                    state: w.state,
-                    xinput: None,
-                    hid_key: 0,
-                }),
-                s @ Seat::Device { .. } => hid.iter().find(|h| h.alive.load(Ordering::Relaxed) && device_seat(h, &hid).same(s)).map(|h| Reading {
-                    name: format!("HID {:04x}:{:04x}", h.vid, h.pid),
-                    style: h.style,
-                    kind: h.kind,
-                    state: *h.state.lock().unwrap(),
-                    xinput: None,
-                    hid_key: h.key(&hid),
-                }),
             })
             .collect();
         unique_keys(&mut out);
@@ -2504,6 +2576,30 @@ mod tests {
         pads.poll();
         assert_eq!(names(&pads), [Some("XInput slot 1".to_string()), Some("XInput slot 0".to_string())], "kept once used");
         FAKE_SLOT0_BUTTONS.store(0x2000, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn claim_press_sets_on_first_use_and_clears_on_release_and_swap() {
+        let (_g, mut pads) = fake_session();
+        pads.set_open(vec![Open::Yes, Open::Yes]);
+        FAKE_PADS[0].store(0x1000, Ordering::Relaxed);
+        FAKE_PADS[1].store(0, Ordering::Relaxed);
+        poll(&mut pads);
+        let r = pads.readings();
+        assert!(r[0].as_ref().unwrap().claim_press, "first_use button press sets claim_press");
+        assert!(r[1].is_none());
+        // Swapping clears claim_press on both seats even while the button stays held.
+        pads.swap(0, 1);
+        let r = pads.readings();
+        assert!(r[0].is_none());
+        assert!(!r[1].as_ref().unwrap().claim_press, "swap clears claim_press");
+        // Second pad claims seat 0 via first_use, then releasing clears claim_press.
+        FAKE_PADS[1].store(0x2000, Ordering::Relaxed);
+        poll(&mut pads);
+        assert!(pads.readings()[0].as_ref().unwrap().claim_press);
+        FAKE_PADS[1].store(0, Ordering::Relaxed);
+        poll(&mut pads);
+        assert!(!pads.readings()[0].as_ref().unwrap().claim_press, "button release clears claim_press");
     }
 
     #[test]
