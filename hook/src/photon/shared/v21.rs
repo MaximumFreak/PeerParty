@@ -288,11 +288,10 @@ fn put_player(w: &mut Vec<u8>, raw: i32) {
     put_uvar(w, if raw < MASTER_CLIENT { 0 } else { u64::from((raw as u32).wrapping_add(2)) });
 }
 
-/// FloatUtils.Compress(v, 256): 1/256 rounded half away from zero, zigzagged.
-fn compress(v: f64) -> i32 {
+/// Fixed-point 1/256 s rounded half away from zero (`put_ivar` applies zigzag once).
+fn fixed_256(v: f64) -> i32 {
     let x = (v * 256.0) as f32;
-    let r = (x + if x.is_sign_negative() { -0.5 } else { 0.5 }) as i32;
-    (r << 1) ^ (r >> 31)
+    (x + if x.is_sign_negative() { -0.5 } else { 0.5 }) as i32
 }
 
 /// A simulation message.
@@ -738,10 +737,18 @@ impl Server {
         1000.0 / f64::from(self.rates[2])
     }
 
+    /// Client ticks per server tick (`rates[0] / rates[2]`).
+    fn tick_step(&self) -> i32 {
+        (self.rates[0] / self.rates[2]).max(1) as i32
+    }
+
     /// When the next server tick is due.
     pub fn next_tick(&self, now: i64) -> i64 {
         match self.started_ms {
-            Some(s) if !self.conns.is_empty() => s + (f64::from(self.tick) * self.tick_ms()).ceil() as i64,
+            Some(s) if !self.conns.is_empty() => {
+                let next_step = (self.tick - 1) / self.tick_step() + 1;
+                s + (f64::from(next_step) * self.tick_ms()).ceil() as i64
+            }
             _ => now + 250,
         }
     }
@@ -1140,20 +1147,22 @@ impl Server {
         }
     }
 
-    /// The client's tick against the server's clock, for the time feedback.
+    /// The client's tick against the session clock, for the time feedback.
     fn timing(&mut self, actor: i32, tick: i32, now: i64) {
         let started = self.started_ms.unwrap_or(now);
-        let tick_ms = self.tick_ms();
+        let client_tick_ms = self.tick_ms() / f64::from(self.tick_step());
         let c = self.conns.get_mut(&actor).unwrap();
         if tick > c.input_tick {
             c.input_tick = tick;
-            let due = started as f64 + f64::from(tick - 1) * tick_ms;
+            let due = started as f64 + f64::from(tick - 1) * client_tick_ms;
             c.input_offset.add((due - now as f64) / 1000.0);
         }
-        if let Some(last) = c.last_packet_ms
-            && now - last >= 10
-        {
-            c.packet_interval.add((now - last) as f64 / 1000.0);
+        if let Some(last) = c.last_packet_ms {
+            let dt = now - last;
+            // Ignore long scene-load stalls so they don't inflate the client's buffer delay.
+            if (10..=500).contains(&dt) {
+                c.packet_interval.add(dt as f64 / 1000.0);
+            }
         }
         if c.last_packet_ms.is_none_or(|l| now - l >= 10) {
             c.last_packet_ms = Some(now);
@@ -1409,7 +1418,8 @@ impl Server {
             self.drop_conn(a);
         }
         let Some(started) = self.started_ms else { return out };
-        let due = ((now - started) as f64 / self.tick_ms()).floor() as i32 + 1;
+        let steps = ((now - started) as f64 / self.tick_ms()).floor() as i32;
+        let due = 1 + steps * self.tick_step();
         if due <= self.tick {
             return out;
         }
@@ -1461,7 +1471,7 @@ impl Server {
         b[4..8].copy_from_slice(&message_bytes.to_le_bytes());
         b.push(0);
         for v in [c.input_offset.val, c.input_offset.dev, c.packet_interval.val, c.packet_interval.dev] {
-            put_ivar(&mut b, compress(v));
+            put_ivar(&mut b, fixed_256(v));
         }
         let n = c.destroys.len().min(4096);
         let destroys: Vec<u32> = c.destroys.drain(..n).collect();
@@ -1926,5 +1936,28 @@ mod tests {
         assert!(b.destroyed.contains(&gone) && b.destroyed.contains(&pd) && !b.destroyed.contains(&kept));
         assert_eq!(b.word(kept, w::STATE_AUTHORITY), NONE);
         assert_eq!(b.word(RUNTIME_CONFIG, rc::MASTER), b.raw, "the master client is who's left");
+    }
+
+    #[test]
+    fn time_feedback_preserves_sign_aligns_asymmetric_ticks_and_clamps_stalls() {
+        let mut s = Server::new([32, 16, 16, 16], 4);
+        let _a = Client::connect(1, &mut s, 1000);
+        // At 16 Hz server / 32 Hz client (step = 2), t = 2000 ms is 16 server steps -> tick 33.
+        let _ = s.tick(2000);
+        assert_eq!(s.tick, 33);
+        assert_eq!(s.next_tick(2000), 2063);
+        // Client tick 33 arriving at t = 2050 ms is 50 ms late (-0.05 s), matching Server::tick.
+        s.timing(1, 33, 2050);
+        // A 1200 ms scene-load stall should not pollute packet_interval, while the next normal
+        // 62 ms packet after it should be recorded cleanly.
+        s.timing(1, 35, 3250);
+        assert!(!s.conns[&1].packet_interval.started);
+        s.timing(1, 37, 3312);
+        let c = &s.conns[&1];
+        assert!((c.packet_interval.val - 0.062).abs() < 1e-6);
+        let mut buf = Vec::new();
+        put_ivar(&mut buf, fixed_256(-0.05));
+        let mut r = Rd::new(&buf);
+        assert_eq!(r.ivar().unwrap(), -13, "-0.05 * 256 rounded half away from zero, single-zigzagged");
     }
 }

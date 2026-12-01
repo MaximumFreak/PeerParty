@@ -489,10 +489,18 @@ impl Server {
         1000.0 / f64::from(self.tick_rate)
     }
 
+    /// Client ticks per server tick (1 for Fusion 1 and symmetric Fusion 2 configs).
+    fn tick_step(&self) -> i32 {
+        self.v2.as_ref().map_or(1, |v| v.tick_step())
+    }
+
     /// When the next server tick is due.
     pub fn next_tick(&self, now: i64) -> i64 {
         match self.started_ms {
-            Some(s) if !self.conns.is_empty() => s + (f64::from(self.tick) * self.tick_ms()).ceil() as i64,
+            Some(s) if !self.conns.is_empty() => {
+                let next_step = (self.tick - 1) / self.tick_step() + 1;
+                s + (f64::from(next_step) * self.tick_ms()).ceil() as i64
+            }
             _ => now + 250,
         }
     }
@@ -1079,7 +1087,8 @@ impl Server {
             self.left(a);
         }
         let Some(started) = self.started_ms else { return out };
-        let due = ((now - started) as f64 / self.tick_ms()).floor() as i32 + 1;
+        let steps = ((now - started) as f64 / self.tick_ms()).floor() as i32;
+        let due = 1 + steps * self.tick_step();
         if due <= self.tick {
             return out;
         }

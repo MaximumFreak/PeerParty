@@ -191,6 +191,13 @@ pub(in crate::photon) struct State {
     refused: std::collections::HashSet<(i32, u32)>,
 }
 
+impl State {
+    /// Client ticks per server tick (`rates[0] / rates[2]`).
+    pub(in crate::photon) fn tick_step(&self) -> i32 {
+        (self.rates[0] / self.rates[2]).max(1) as i32
+    }
+}
+
 /// The packet header.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Head {
@@ -254,6 +261,7 @@ pub fn resolve_rates(client: u32, server: u32, client_send: u32, server_send: u3
 impl Server {
     /// Fusion 2's server, with the session's resolved tick rates.
     pub fn new_v2(rates: [u32; 4], players: usize) -> Server {
+        let rates = rates.map(|r| r.clamp(1, 1000));
         let mut s = Server::new(rates[2], players);
         s.v2 = Some(State { rates, next_id: MAX_RESERVED_ID + 1, parse_failures: 0, scene: Vec::new(), refused: Default::default() });
         s
@@ -385,20 +393,21 @@ impl Server {
         }
     }
 
-    /// The client's tick against the server's clock, for the time feedback.
+    /// The client's tick against the session clock, for the time feedback.
     fn timing_v2(&mut self, actor: i32, tick: i32, now: i64) {
         let started = self.started_ms.unwrap_or(now);
-        let tick_ms = self.tick_ms();
+        let client_tick_ms = self.tick_ms() / f64::from(self.tick_step());
         let c = self.conns.get_mut(&actor).unwrap();
         if tick > c.input_tick {
             c.input_tick = tick;
-            let due = started as f64 + f64::from(tick - 1) * tick_ms;
+            let due = started as f64 + f64::from(tick - 1) * client_tick_ms;
             c.input_offset.add((due - now as f64) / 1000.0);
         }
-        if let Some(last) = c.last_packet_ms
-            && now - last >= 10
-        {
-            c.packet_interval.add((now - last) as f64 / 1000.0);
+        if let Some(last) = c.last_packet_ms {
+            let dt = now - last;
+            if (10..=500).contains(&dt) {
+                c.packet_interval.add(dt as f64 / 1000.0);
+            }
         }
         if c.last_packet_ms.is_none_or(|l| now - l >= 10) {
             c.last_packet_ms = Some(now);

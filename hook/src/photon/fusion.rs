@@ -885,16 +885,16 @@ impl Plugin {
             let players = if players > 0 { players } else { c.players };
             let (a, b, d) = fusion;
             if fusion.0 >= 2 {
-                let rates = super::shared::resolve_rates(c.tick_rate, c.server_index, c.client_send_index, c.server_send_index);
+                let rates = c.resolve_rates();
                 let v21 = fusion >= (2, 1, 0);
                 log.push(format!(
-                    "photon: Fusion Shared server up ({} ticks/s, {players} players; Fusion {a}.{b}.{d}, the Fusion {} layout; tick rate selection {} / {} / {} / {})",
+                    "photon: Fusion Shared server up ({} ticks/s, {players} players; Fusion {a}.{b}.{d}, the Fusion {} layout; tick rates client {} / send {}, server {} / send {})",
                     rates[2],
                     if v21 { "2.1" } else { "2" },
-                    c.tick_rate,
-                    c.server_index,
-                    c.client_send_index,
-                    c.server_send_index
+                    rates[0],
+                    rates[1],
+                    rates[2],
+                    rates[3]
                 ));
                 if fusion >= (2, 2, 0) || (!v21 && self.plugin_name() != PLUGIN_NAME) {
                     log.push(format!(
@@ -972,15 +972,35 @@ impl Plugin {
 struct ConfigNumbers {
     tick_rate: u32,
     players: usize,
-    /// Fusion 2's TickRateSelection indexes (0 = the client rate).
+    /// Fusion 2.0's TickRateSelection indexes (0 = the client rate).
     server_index: u32,
     client_send_index: u32,
     server_send_index: u32,
+    /// Fusion 2.1's explicit tick divisors (`Client / interval`), when present.
+    server_tick_interval: Option<u32>,
+    client_send_interval: Option<u32>,
+    server_send_interval: Option<u32>,
+}
+
+impl ConfigNumbers {
+    /// Resolved `[client, client_send, server, server_send]` rates: prefers Fusion 2.1's
+    /// explicit `*Interval` divisors when present, falling back to Fusion 2.0's shift indexes.
+    fn resolve_rates(&self) -> [u32; 4] {
+        let fallback = super::shared::resolve_rates(self.tick_rate, self.server_index, self.client_send_index, self.server_send_index);
+        let div = |interval: Option<u32>, default: u32| interval.filter(|&d| d > 0).map_or(default, |d| (self.tick_rate / d).max(1));
+        [
+            fallback[0],
+            div(self.client_send_interval, fallback[1]),
+            div(self.server_tick_interval, fallback[2]),
+            div(self.server_send_interval, fallback[3]),
+        ]
+    }
 }
 
 /// The tick rate and player count from a serialized NetworkProjectConfig (its
 /// Simulation section), or Fusion's defaults (60, 10). Fusion 1 says `TickRate` and
-/// `DefaultPlayers`; Fusion 2 `TickRateSelection: {Client, ServerIndex, ...}` and
+/// `DefaultPlayers`; Fusion 2 `TickRateSelection: {Client, ServerIndex, ...}` (and in
+/// Fusion 2.1, `ServerTickInterval`, `ClientSendInterval`, `ServerSendInterval`) and
 /// `PlayerCount`.
 fn config_numbers(config: Option<&str>) -> ConfigNumbers {
     let number = |within: &str, key: &str| -> Option<f64> {
@@ -995,6 +1015,7 @@ fn config_numbers(config: Option<&str>) -> ConfigNumbers {
         &s[..s.find('}').unwrap_or(s.len())]
     });
     let index = |key: &str| selection.and_then(|s| number(s, key)).filter(|i| (0.0..8.0).contains(i)).map_or(0, |i| i as u32);
+    let interval = |key: &str| selection.and_then(|s| number(s, key)).filter(|i| (1.0..=256.0).contains(i)).map(|i| i as u32);
     let tick_rate =
         selection.and_then(|s| number(s, "Client")).or_else(|| number(c, "TickRate")).filter(|t| *t >= 1.0).map_or(60, |t| (t as u32).min(1000));
     let players = number(c, "PlayerCount").or_else(|| number(c, "DefaultPlayers")).filter(|p| *p >= 1.0).map_or(10, |p| p as usize);
@@ -1004,6 +1025,9 @@ fn config_numbers(config: Option<&str>) -> ConfigNumbers {
         server_index: index("ServerIndex"),
         client_send_index: index("ClientSendIndex"),
         server_send_index: index("ServerSendIndex"),
+        server_tick_interval: interval("ServerTickInterval"),
+        client_send_interval: interval("ClientSendInterval"),
+        server_send_interval: interval("ServerSendInterval"),
     }
 }
 
@@ -1125,6 +1149,10 @@ mod tests {
         let f2 = r#"{"PeerMode":0,"Client":5,"Simulation":{"PlayerCount":6,"TickRateSelection":{"Client":64,"ServerIndex":1,"ClientSendIndex":0,"ServerSendIndex":2}}}"#;
         let c = config_numbers(Some(f2));
         assert_eq!((c.tick_rate, c.players, c.server_index, c.client_send_index, c.server_send_index), (64, 6, 1, 0, 2));
+        assert_eq!(c.resolve_rates(), [64, 64, 32, 16]);
+        // Fusion 2.1 carries explicit *Interval divisors alongside the legacy *Index fields.
+        let f21 = r#"{"Simulation":{"PlayerCount":4,"TickRateSelection":{"Client":32,"ClientSendInterval":2,"ServerTickInterval":1,"ServerSendInterval":2,"ClientSendIndex":2,"ServerIndex":1,"ServerSendIndex":2}}}"#;
+        assert_eq!(config_numbers(Some(f21)).resolve_rates(), [32, 16, 32, 16]);
         // A Host mode peer can't join a Shared room.
         let out = p.handle(3, &join(PEER_SERVER, CLIENT_SERVER), || [3; 8], &mut log);
         assert!(matches!(bodies(&out, 3)[..], [Body::Disconnect { reason: INCOMPATIBLE_CONFIGURATION }]));
