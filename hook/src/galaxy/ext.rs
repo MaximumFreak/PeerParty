@@ -851,6 +851,7 @@ type WriteFunc = unsafe extern "C" fn(usize, *const u8, i32) -> i32;
 type ReadFunc = unsafe extern "C" fn(usize, *mut u8, i32) -> i32;
 type RewindFunc = unsafe extern "C" fn(usize, u32) -> i32;
 /// ICloudStorage::ReadPhase.
+const CHECKSUM_CALCULATING: u32 = 0;
 const UPLOADING: u32 = 1;
 
 vmethod! { fn nothing(_this: usize) { ours(); } }
@@ -944,7 +945,7 @@ vmethod! {
     fn cloud_metadata(_this: usize, container: *const c_char, name: *const c_char, listener: usize) {
         ours();
         let (c, n) = (s(container), s(name));
-        match cloud_path(&c, &n).and_then(|p| std::fs::metadata(p).ok()) {
+        match cloud_path(&c, &n).and_then(|p| std::fs::metadata(p).ok()).filter(|m| m.is_file()) {
             Some(m) => get_succeeded(&c, &n, m.len() as u32, listener),
             None => get_failed(&c, &n, CLOUD_NOT_FOUND, listener),
         }
@@ -998,18 +999,20 @@ fn read_all(param: usize, read: usize) -> Option<Vec<u8>> {
     }
 }
 
-fn rewind(param: usize, f: usize) {
-    if f != 0 {
-        let f: RewindFunc = unsafe { std::mem::transmute(f) };
-        unsafe { f(param, UPLOADING) };
+/// Rewinds the caller's stream for `phase`; returns true when no rewind callback was
+/// supplied or it returned 0 (success per ICloudStorage::RewindFunc).
+fn rewind(param: usize, f: usize, phase: u32) -> bool {
+    if f == 0 {
+        return true;
     }
+    let f: RewindFunc = unsafe { std::mem::transmute(f) };
+    unsafe { f(param, phase) == 0 }
 }
 
 vmethod! {
     fn cloud_put_func(_this: usize, container: *const c_char, name: *const c_char, param: usize, read: usize, rewind_f: usize, listener: usize, _kind: u32, _time: u32, _hash: *const c_char) {
         ours();
-        rewind(param, rewind_f);
-        let data = read_all(param, read);
+        let data = if rewind(param, rewind_f, UPLOADING) { read_all(param, read) } else { None };
         put_done(&s(container), &s(name), data.as_deref(), listener);
     }
 }
@@ -1024,8 +1027,14 @@ vmethod! {
 vmethod! {
     fn hash_func(_this: usize, param: usize, read: usize, rewind_f: usize, out: *mut c_char, size: u32) {
         ours();
-        let data = read_all(param, read).unwrap_or_default();
-        rewind(param, rewind_f);
+        if !rewind(param, rewind_f, CHECKSUM_CALCULATING) {
+            copy_out("", out, size);
+            return;
+        }
+        let Some(data) = read_all(param, read) else {
+            copy_out("", out, size);
+            return;
+        };
         copy_out(&crate::util::crypto::md5_hex(&data), out, size);
     }
 }
@@ -1381,12 +1390,14 @@ vmethod! {
     fn get_ticket(_this: usize, buf: *mut u8, max: u32, current: *mut u32) {
         ours();
         let t = ticket();
-        let n = t.len().min(max as usize);
-        if !buf.is_null() && n > 0 {
-            unsafe { std::ptr::copy_nonoverlapping(t.as_ptr(), buf, n) };
-        }
         if !current.is_null() {
-            unsafe { *current = n as u32 };
+            unsafe { *current = t.len() as u32 };
+        }
+        if !buf.is_null() {
+            let n = t.len().min(max as usize);
+            if n > 0 {
+                unsafe { std::ptr::copy_nonoverlapping(t.as_ptr(), buf, n) };
+            }
         }
     }
 }
