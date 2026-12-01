@@ -666,8 +666,9 @@ impl Plugin {
                     self.shared_mode = true;
                     let id = unique();
                     // The first peer's config gives the session's tick rate.
-                    let first = self.config.is_none() && !self.peers.values().any(|p| p.server);
-                    let asks = if first { join_requests::NETWORK_CONFIG } else { 0 };
+                    let was_server = self.peers.get(&sender).is_some_and(|p| p.server);
+                    let first = was_server || (self.config.is_none() && !self.peers.values().any(|p| p.server));
+                    let asks = if first && self.config.is_none() { join_requests::NETWORK_CONFIG } else { 0 };
                     // Each peer's player index, kept for an actor that joins again: its Fusion
                     // connection to the Shared server gets the same one.
                     let player = self.player_for(sender, shared_v);
@@ -759,10 +760,14 @@ impl Plugin {
                         self.send_mapping(a, out);
                     }
                     self.start(sender, out);
-                    // Clients that joined before the host start now.
+                    // Clients that joined before the host start now, and any reflexive
+                    // addresses they already reported go to the host.
                     let waiting: Vec<i32> = self.peers.iter().filter(|(_, p)| !p.server && !p.started).map(|(a, _)| *a).collect();
                     for a in waiting {
                         self.start(a, out);
+                    }
+                    for info in self.peers.values().filter(|p| !p.server).filter_map(|p| p.reflexive.clone()) {
+                        out.push((sender, encode(&Message::new(v, info))));
                     }
                 } else if self.host.is_some() {
                     self.send_mapping(sender, out);
@@ -1131,9 +1136,34 @@ mod tests {
     }
 
     #[test]
+    fn early_client_reflexive_info_reaches_host_on_join() {
+        let mut p = Plugin::default();
+        let mut log = Vec::new();
+        let uid = || [9u8; 8];
+        p.handle(2, &join(PEER_CLIENT, CLIENT_SERVER), uid, &mut log);
+        // Client reports its reflexive addresses before the host has joined.
+        let out = p.handle(2, &reflexive(2, 0xC0A8), uid, &mut log);
+        assert!(out.is_empty());
+        // When the host joins, it receives the client's cached ReflexiveInfo.
+        let out = p.handle(1, &join(PEER_SERVER, CLIENT_SERVER), uid, &mut log);
+        assert!(bodies(&out, 1).iter().any(|b| matches!(
+            b,
+            Body::ReflexiveInfo { actor: 2, private: [0xC0A8, 0, 0], unique_id, .. }
+                if unique_id.as_deref() == Some(&[9u8; 8][..])
+        )));
+    }
+
+    #[test]
     fn shared_peers_connect_to_the_plugin() {
         let mut p = Plugin::default();
         let mut log = Vec::new();
+        let out = p.handle(1, &join(PEER_CLIENT, SHARED), || [1; 8], &mut log);
+        assert!(matches!(
+            bodies(&out, 1)[..],
+            [Body::Join { kind: 2, requests: join_requests::NETWORK_CONFIG, .. }, Body::Start { requests: start_requests::CONNECT_TO_SHARED, .. }]
+        ));
+        // A duplicate Join from the first peer before its NetworkConfig arrives keeps
+        // its server flag and config request.
         let out = p.handle(1, &join(PEER_CLIENT, SHARED), || [1; 8], &mut log);
         assert!(matches!(
             bodies(&out, 1)[..],
@@ -1145,6 +1175,13 @@ mod tests {
         p.handle(1, &encode(&Message::new(V, Body::NetworkConfig { kind: 2, config: Some(config.into()) })), || [1; 8], &mut log);
         let c = config_numbers(p.config.as_deref());
         assert_eq!((c.tick_rate, c.players), (30, 4));
+        // A duplicate Join after NetworkConfig keeps the server flag without re-requesting config.
+        let out = p.handle(1, &join(PEER_CLIENT, SHARED), || [1; 8], &mut log);
+        assert!(matches!(
+            bodies(&out, 1)[..],
+            [Body::Join { kind: 2, requests: 0, .. }, Body::Start { requests: start_requests::CONNECT_TO_SHARED, .. }]
+        ));
+        assert!(p.peers[&1].server);
         // Fusion 2's names; the selection's "Client" is read inside it, not elsewhere.
         let f2 = r#"{"PeerMode":0,"Client":5,"Simulation":{"PlayerCount":6,"TickRateSelection":{"Client":64,"ServerIndex":1,"ClientSendIndex":0,"ServerSendIndex":2}}}"#;
         let c = config_numbers(Some(f2));
