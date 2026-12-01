@@ -471,7 +471,12 @@ pub fn peer_of(id: u64) -> Option<PeerId> {
 /// must be mapped to it (`steamown`), and whether the first copy adopts saves under it.
 fn resolve_steam_id(first: bool, server: bool, own_id: bool, lan_id: u64, real: Option<u64>) -> (u64, Option<u64>, bool) {
     if server {
-        return (lan_id, None, false);
+        // A dedicated/companion server that also initializes Steam's client API
+        // (e.g. TerrariaServer.exe) gets a LAN SteamID while steam_api underneath still
+        // knows its own SteamID: map between them both ways so client callbacks such as
+        // UserStatsReceived_t match GetSteamID(). Pure SteamGameServer-only servers never
+        // fetch ISteamUser, so `real` is None and no mapping is set.
+        return (lan_id, real.filter(|&r| r != lan_id), false);
     }
     if first {
         let own = real.is_some_and(|r| own_id && r != lan_id);
@@ -496,10 +501,10 @@ pub(crate) fn sync_own_id() {
         return;
     }
     if let Some(game) = real_steam_id() {
-        OWN_CHECKED.store(true, Ordering::Release);
         if game != known {
             crate::steam::own::set(known, game);
         }
+        OWN_CHECKED.store(true, Ordering::Release);
     } else if crate::steam::client_started() {
         OWN_CHECKED.store(true, Ordering::Release);
     }
@@ -518,7 +523,7 @@ pub fn my_steam_id() -> u64 {
     }
     let Some(lan) = net::lan() else { return 0 };
     let first = lan.slot() == 0 && !lan.server();
-    let real = if !lan.server() { real_steam_id() } else { None };
+    let real = real_steam_id();
     let own_id = if first && real.is_some() { own_id_on() } else { false };
     let (id, map_from, own) = resolve_steam_id(first, lan.server(), own_id, lan_steam_id(lan.me()), real);
     if let Some(game) = map_from {
@@ -537,7 +542,7 @@ pub fn my_steam_id() -> u64 {
     let no_real_needed = first && own_id_on() && crate::steam::obj::seen("SteamUser").is_some() && crate::steam::client_started();
     if real.is_some() || !first || no_real_needed {
         ME.store(id, Ordering::Relaxed);
-        if real.is_some() || lan.server() {
+        if real.is_some() {
             OWN_CHECKED.store(true, Ordering::Release);
         }
         {
@@ -566,7 +571,10 @@ pub fn my_steam_id() -> u64 {
             } else if first && real.is_some() {
                 "the game's own from steam_api".to_string()
             } else if lan.server() {
-                "a LAN one: this is a dedicated server".to_string()
+                match real {
+                    Some(game) => format!("a LAN one: this is a dedicated server; steam_api's is {game}"),
+                    None => "a LAN one: this is a dedicated server".to_string(),
+                }
             } else if first && no_real_needed {
                 format!("this PC's own, account {}; steam_api gave no SteamID", id as u32)
             } else if let Some(game) = real {
@@ -1909,8 +1917,11 @@ mod tests {
         assert_eq!(resolve_steam_id(false, false, false, lan_id, Some(real_id)), (lan_id, Some(real_id), false));
         // Second+ copy when ISteamUser hasn't been seen yet: still gets LAN ID, no mapping yet.
         assert_eq!(resolve_steam_id(false, false, true, lan_id, None), (lan_id, None, false));
-        // Dedicated server never maps a player SteamID.
-        assert_eq!(resolve_steam_id(false, true, true, lan_id, Some(real_id)), (lan_id, None, false));
+        // Dedicated/companion server gets its LAN ID and maps steam_api's ID when it uses
+        // Steam's client API (ISteamUser), without adopting player saves; pure game servers
+        // (real = None) set no mapping.
+        assert_eq!(resolve_steam_id(false, true, true, lan_id, Some(real_id)), (lan_id, Some(real_id), false));
+        assert_eq!(resolve_steam_id(false, true, true, lan_id, None), (lan_id, None, false));
     }
 
     #[test]
