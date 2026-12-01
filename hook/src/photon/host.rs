@@ -168,26 +168,43 @@ fn read_ws(sock: usize, from: SocketAddr, mut s: TcpStream, tx: mpsc::Sender<Inp
         }
     }
     let mut msg: Vec<u8> = Vec::new();
+    let mut fragmented = false;
     while let Ok((fin, op, payload)) = ws::read_frame(&mut s) {
         match op {
             ws::OP_CLOSE => {
+                if !fin || payload.len() > 125 {
+                    break;
+                }
                 let _ = tx.send(Input::Write(sock, from, ws::frame(ws::OP_CLOSE, &payload[..payload.len().min(2)])));
                 break;
             }
             ws::OP_PING => {
+                if !fin || payload.len() > 125 {
+                    break;
+                }
                 let _ = tx.send(Input::Write(sock, from, ws::frame(ws::OP_PONG, &payload)));
                 continue;
             }
-            ws::OP_PONG => continue,
-            _ => {}
+            ws::OP_PONG => {
+                if !fin || payload.len() > 125 {
+                    break;
+                }
+                continue;
+            }
+            0 if !fragmented => break,
+            1 | ws::OP_BINARY if fragmented => break,
+            0 | 1 | ws::OP_BINARY => {}
+            _ => break,
         }
         msg.extend_from_slice(&payload);
         if msg.len() > enet::MAX_MESSAGE {
             break;
         }
         if !fin {
+            fragmented = true;
             continue;
         }
+        fragmented = false;
         let whole = std::mem::take(&mut msg);
         let out = match ws::sort(whole, hs.proto, start.elapsed().as_millis() as i32) {
             ws::Message::ToServer(m) => Input::TcpFrame(sock, from, 0, true, m),
@@ -228,6 +245,10 @@ fn route(server: &mut Server, adapters: &mut HashMap<(usize, SocketAddr), Adapte
         }
         for dg in a.peer.flush(now) {
             work.extend(server.on_datagram(o.sock, o.to, &dg, now));
+        }
+        let dead = matches!(a.peer.state, State::Disconnected | State::TimedOut);
+        if dead {
+            adapters.remove(&(o.sock, o.to));
         }
     }
 }
@@ -459,6 +480,10 @@ impl Host {
                         route(&mut server, &mut adapters, &senders, outs, t);
                     }
                     Some(Input::TcpOpen(sock, from, stream)) => {
+                        if let Some(mut old) = adapters.remove(&(sock, from)) {
+                            let old_dgs = old.peer.disconnect(t);
+                            feed(&mut server, &mut adapters, &senders, (sock, from), old_dgs, t);
+                        }
                         let challenge = u32::from_le_bytes(crate::util::crypto::random_bytes(4).try_into().unwrap());
                         let mut a = Adapter::new(Peer::connect(challenge, 32, t), stream, false, false);
                         let dgs = a.peer.flush(t);
@@ -466,6 +491,10 @@ impl Host {
                         feed(&mut server, &mut adapters, &senders, (sock, from), dgs, t);
                     }
                     Some(Input::WsOpen(sock, from, stream, made_init)) => {
+                        if let Some(mut old) = adapters.remove(&(sock, from)) {
+                            let old_dgs = old.peer.disconnect(t);
+                            feed(&mut server, &mut adapters, &senders, (sock, from), old_dgs, t);
+                        }
                         let challenge = u32::from_le_bytes(crate::util::crypto::random_bytes(4).try_into().unwrap());
                         let mut a = Adapter::new(Peer::connect(challenge, 32, t), stream, is_ws(sock), made_init);
                         let dgs = a.peer.flush(t);
@@ -523,7 +552,13 @@ impl Host {
                     // The adapters' own acks and pings.
                     let keys: Vec<(usize, SocketAddr)> = adapters.keys().copied().collect();
                     for k in keys {
-                        let dgs = adapters.get_mut(&k).map(|a| a.peer.flush(t)).unwrap_or_default();
+                        let (dgs, dead) = adapters
+                            .get_mut(&k)
+                            .map(|a| (a.peer.flush(t), matches!(a.peer.state, State::Disconnected | State::TimedOut)))
+                            .unwrap_or_default();
+                        if dead {
+                            adapters.remove(&k);
+                        }
                         feed(&mut server, &mut adapters, &senders, k, dgs, t);
                     }
                     next = server.next_tick(t);
