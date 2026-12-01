@@ -77,6 +77,8 @@ static TOLD: AtomicBool = AtomicBool::new(false);
 static STRETCHED_SIZE: AtomicU64 = AtomicU64::new(0);
 /// A frames/window mismatch being watched: the frames' packed size, and since when.
 static MISMATCH: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
+/// Recent `swapchain_fit` transitions for the active game window (`SwapchainFit`).
+static SWAPCHAIN_FIT: Mutex<SwapchainFit> = Mutex::new(SwapchainFit::new());
 /// When the window's size was last compared with the frames' (ms since `epoch()`).
 static LAST_LOOK_MS: AtomicU64 = AtomicU64::new(0);
 /// How long frames must stay another size than their window before the window takes it:
@@ -84,6 +86,11 @@ static LAST_LOOK_MS: AtomicU64 = AtomicU64::new(0);
 const STRETCH_SETTLE: Duration = Duration::from_millis(2500);
 /// How often a present compares the window's size with the frames'.
 const LOOK_EVERY_MS: u64 = 250;
+/// How many `swapchain_fit` size flips within `OSCILLATION_WINDOW` indicate a
+/// `SetWindowPos` <-> `ResizeBuffers` feedback loop rather than a settings change.
+const OSCILLATION_FLIPS: u32 = 4;
+/// Fixed time window over which `swapchain_fit` size flips are counted.
+const OSCILLATION_WINDOW: Duration = Duration::from_secs(2);
 
 thread_local! {
     /// Prevents nested re-entry when DXGI's `IDXGIOutput1::*1` methods delegate into
@@ -211,6 +218,88 @@ pub(crate) fn stretch_decision(frames: (u32, u32), client: (u32, u32), pane: (u3
     Stretch::Mismatch
 }
 
+/// What `note_requested` should do with a swap-chain or device size request (`SwapchainFit::step`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SwapchainAction {
+    /// Nothing to change (already at that size, or `swapchain_fit` backed off on this window).
+    Ignore,
+    /// Match the window client size to `size` (`None`: restore to the pane).
+    Apply(Option<(u32, u32)>),
+    /// Rapid flip-flopping detected: restore the window to the pane and suppress
+    /// `swapchain_fit` for this window (`frame_fit` still handles persistent mismatches).
+    BackOff,
+}
+
+/// Tracks recent `swapchain_fit` size transitions for one game window so a feedback loop
+/// (where async `SetWindowPos` triggers `WM_SIZE` and the game's `ResizeBuffers` chases
+/// the previous frame's size) is broken quickly and stays broken for that window.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SwapchainFit {
+    hwnd: usize,
+    window_start: Option<Instant>,
+    flips: u32,
+    suppressed: bool,
+}
+
+impl SwapchainFit {
+    pub(crate) const fn new() -> Self {
+        Self { hwnd: 0, window_start: None, flips: 0, suppressed: false }
+    }
+
+    /// Pure helper: decides how `swapchain_fit` should react to a `frames` size request
+    /// on window `hwnd` (client size `client`, pane size `pane`, currently held at `held`).
+    pub(crate) fn step(
+        &mut self,
+        hwnd: usize,
+        frames: (u32, u32),
+        client: (u32, u32),
+        pane: (u32, u32),
+        held: Option<(u32, u32)>,
+        now: Instant,
+    ) -> SwapchainAction {
+        if self.hwnd != hwnd {
+            *self = Self { hwnd, ..Self::new() };
+        }
+        if self.suppressed {
+            return SwapchainAction::Ignore;
+        }
+        let target = if frames == pane {
+            if held.is_none() {
+                return SwapchainAction::Ignore;
+            }
+            None
+        } else {
+            if frames == client || held == Some(frames) {
+                return SwapchainAction::Ignore;
+            }
+            Some(frames)
+        };
+        let within_window = matches!(
+            self.window_start,
+            Some(start) if now.saturating_duration_since(start) < OSCILLATION_WINDOW
+        );
+        if within_window {
+            self.flips += 1;
+        } else {
+            self.window_start = Some(now);
+            self.flips = 1;
+        }
+        if self.flips >= OSCILLATION_FLIPS {
+            self.suppressed = true;
+            return SwapchainAction::BackOff;
+        }
+        SwapchainAction::Apply(target)
+    }
+
+    /// Clears state when the tracked window is destroyed (so a recycled HWND starts clean
+    /// while closing an unrelated secondary window does not lift suppression).
+    pub(crate) fn forget_window(&mut self, hwnd: usize) {
+        if hwnd != 0 && self.hwnd == hwnd {
+            *self = Self::new();
+        }
+    }
+}
+
 fn set_stretched(size: Option<(u32, u32)>, client: (u32, u32)) {
     let packed = size.map_or(0, |(w, h)| pack(w, h));
     if STRETCHED_SIZE.swap(packed, Ordering::Relaxed) == packed {
@@ -323,19 +412,32 @@ pub(crate) fn note_requested(chain: usize, w: u32, h: u32, hwnd: usize, api: &st
     }
     let Some(pane) = crate::window::virtual_size() else { return };
     let Some(client) = client_size(hwnd) else { return };
-    if (w, h) == pane {
-        if stretched_size().is_some() {
+    let action = crate::sys::lock(&SWAPCHAIN_FIT).step(hwnd, (w, h), client, pane, stretched_size(), Instant::now());
+    match action {
+        SwapchainAction::Ignore => {}
+        SwapchainAction::Apply(None) => {
             *crate::sys::lock(&MISMATCH) = None;
             set_stretched(None, client);
         }
-        return;
+        SwapchainAction::Apply(Some((rw, rh))) => {
+            *crate::sys::lock(&MISMATCH) = None;
+            log!("video: the game makes its {api} buffers {rw}x{rh} for its {}x{} window (its own resolution, not its pane's {}x{}): the window takes their size now, so the mouse matches from the first frame", client.0, client.1, pane.0, pane.1);
+            set_stretched(Some((rw, rh)), client);
+        }
+        SwapchainAction::BackOff => {
+            *crate::sys::lock(&MISMATCH) = None;
+            log!(
+                "video: the game's {api} buffer size keeps flipping on window 0x{hwnd:x} ({OSCILLATION_FLIPS} changes in {}s): restoring window client size to pane {}x{} and backing off swapchain_fit",
+                OSCILLATION_WINDOW.as_secs(),
+                pane.0,
+                pane.1
+            );
+            let cleared = STRETCHED_SIZE.swap(0, Ordering::Relaxed) != 0;
+            if (cleared || client != pane) && exclusive_size().is_none() {
+                crate::window::sync_window_size();
+            }
+        }
     }
-    if (w, h) == client || stretched_size() == Some((w, h)) {
-        return;
-    }
-    *crate::sys::lock(&MISMATCH) = None;
-    log!("video: the game makes its {api} buffers {w}x{h} for its {}x{} window (its own resolution, not its pane's {}x{}): the window takes their size now, so the mouse matches from the first frame", client.0, client.1, pane.0, pane.1);
-    set_stretched(Some((w, h)), client);
 }
 
 fn set_exclusive_size(size: Option<(u32, u32)>) {
@@ -812,6 +914,12 @@ pub(super) fn keep_flags(flags: u32, windowed: bool) -> u32 {
 /// Drops any remembered fullscreen wish for `swap` (when its window is destroyed), and
 /// the size a window was held at for stretched frames: a new window is put in the pane
 /// and looked at afresh.
+/// Clears `swapchain_fit` oscillation tracking when `hwnd` is destroyed (so a recycled
+/// HWND starts clean without letting an unrelated secondary window lift suppression).
+pub(super) fn forget_window(hwnd: usize) {
+    crate::sys::lock(&SWAPCHAIN_FIT).forget_window(hwnd);
+}
+
 pub(super) fn forget_swap(swap: usize) {
     wanted(swap, false);
     *crate::sys::lock(&MISMATCH) = None;
@@ -1060,6 +1168,99 @@ mod tests {
         // The size the window is held at wins over the pane's in placement.
         let rect = peerparty_protocol::session::PaneRect { x: 0, y: 0, width: 1720, height: 1440 };
         assert_eq!(crate::window::target_window_size(rect, Some((1024, 768))), (1024, 768));
+    }
+
+    #[test]
+    fn swapchain_fit_allows_single_resolution_change_and_return_to_pane() {
+        let pane = (1720, 1440);
+        let hwnd = 0x1001usize;
+        let t0 = Instant::now();
+        let mut fit = SwapchainFit::new();
+
+        // Single non-pane resolution change (e.g. from settings menu) applies immediately.
+        assert_eq!(fit.step(hwnd, (1920, 1080), pane, pane, None, t0), SwapchainAction::Apply(Some((1920, 1080))));
+        // Redundant requests for the already-held size are ignored and don't count as flips.
+        for i in 1..=10 {
+            let t = t0 + Duration::from_millis(i * 16);
+            assert_eq!(fit.step(hwnd, (1920, 1080), (1920, 1080), pane, Some((1920, 1080)), t), SwapchainAction::Ignore);
+        }
+        // Returning to the pane releases immediately.
+        assert_eq!(fit.step(hwnd, pane, (1920, 1080), pane, Some((1920, 1080)), t0 + Duration::from_millis(500)), SwapchainAction::Apply(None));
+        // Redundant pane requests while already at pane are ignored.
+        assert_eq!(fit.step(hwnd, pane, pane, pane, None, t0 + Duration::from_millis(520)), SwapchainAction::Ignore);
+        // Switching to another resolution still works.
+        assert_eq!(fit.step(hwnd, (1280, 720), pane, pane, None, t0 + Duration::from_millis(600)), SwapchainAction::Apply(Some((1280, 720))));
+    }
+
+    #[test]
+    fn swapchain_fit_backs_off_on_rapid_oscillation() {
+        let pane = (1720, 1440);
+        let alt = (1920, 1080);
+        let hwnd = 0x2002usize;
+        let t0 = Instant::now();
+        let mut fit = SwapchainFit::new();
+
+        // Simulate ~50 Hz ResizeBuffers <-> async SetWindowPos oscillation.
+        assert_eq!(fit.step(hwnd, alt, pane, pane, None, t0), SwapchainAction::Apply(Some(alt)));
+        assert_eq!(fit.step(hwnd, pane, pane, pane, Some(alt), t0 + Duration::from_millis(13)), SwapchainAction::Apply(None));
+        assert_eq!(fit.step(hwnd, alt, pane, pane, None, t0 + Duration::from_millis(33)), SwapchainAction::Apply(Some(alt)));
+        assert_eq!(fit.step(hwnd, pane, alt, pane, Some(alt), t0 + Duration::from_millis(53)), SwapchainAction::BackOff);
+        // Once backed off, further requests on the same window are ignored even after the window elapses.
+        assert_eq!(fit.step(hwnd, alt, pane, pane, None, t0 + Duration::from_millis(73)), SwapchainAction::Ignore);
+        assert_eq!(fit.step(hwnd, alt, pane, pane, None, t0 + Duration::from_secs(10)), SwapchainAction::Ignore);
+
+        // Oscillation starting while already held at a non-pane size also triggers BackOff
+        // (even when the 4th transition itself is a non-pane request).
+        let mut fit2 = SwapchainFit::new();
+        assert_eq!(fit2.step(hwnd, pane, alt, pane, Some(alt), t0), SwapchainAction::Apply(None));
+        assert_eq!(fit2.step(hwnd, alt, pane, pane, None, t0 + Duration::from_millis(20)), SwapchainAction::Apply(Some(alt)));
+        assert_eq!(fit2.step(hwnd, pane, alt, pane, Some(alt), t0 + Duration::from_millis(40)), SwapchainAction::Apply(None));
+        assert_eq!(fit2.step(hwnd, alt, pane, pane, None, t0 + Duration::from_millis(60)), SwapchainAction::BackOff);
+    }
+
+    #[test]
+    fn swapchain_fit_allows_slow_back_and_forth() {
+        let pane = (1720, 1440);
+        let alt = (1920, 1080);
+        let hwnd = 0x3003usize;
+        let t0 = Instant::now();
+        let mut fit = SwapchainFit::new();
+
+        // Legitimate menu changes spaced outside OSCILLATION_WINDOW never suppress swapchain_fit.
+        for cycle in 0..5u64 {
+            let t_stretch = t0 + Duration::from_secs(cycle * 10);
+            let t_release = t_stretch + Duration::from_secs(5);
+            assert_eq!(fit.step(hwnd, alt, pane, pane, None, t_stretch), SwapchainAction::Apply(Some(alt)));
+            assert_eq!(fit.step(hwnd, pane, alt, pane, Some(alt), t_release), SwapchainAction::Apply(None));
+        }
+    }
+
+    #[test]
+    fn swapchain_fit_resets_only_for_new_or_destroyed_hwnd() {
+        let pane = (1720, 1440);
+        let alt = (1920, 1080);
+        let t0 = Instant::now();
+        let mut fit = SwapchainFit::new();
+
+        // Suppress swapchain_fit on the first window.
+        assert_eq!(fit.step(0x100, alt, pane, pane, None, t0), SwapchainAction::Apply(Some(alt)));
+        assert_eq!(fit.step(0x100, pane, alt, pane, Some(alt), t0 + Duration::from_millis(20)), SwapchainAction::Apply(None));
+        assert_eq!(fit.step(0x100, alt, pane, pane, None, t0 + Duration::from_millis(40)), SwapchainAction::Apply(Some(alt)));
+        assert_eq!(fit.step(0x100, pane, alt, pane, Some(alt), t0 + Duration::from_millis(60)), SwapchainAction::BackOff);
+
+        // Destroying an unrelated secondary window does NOT lift suppression.
+        fit.forget_window(0x999);
+        assert_eq!(fit.step(0x100, alt, pane, pane, None, t0 + Duration::from_millis(80)), SwapchainAction::Ignore);
+
+        // Destroying the tracked window clears suppression (even if Windows recycles the same HWND).
+        fit.forget_window(0x100);
+        assert_eq!(fit.step(0x100, alt, pane, pane, None, t0 + Duration::from_millis(100)), SwapchainAction::Apply(Some(alt)));
+
+        // Re-suppress and verify a different HWND also starts clean.
+        assert_eq!(fit.step(0x100, pane, alt, pane, Some(alt), t0 + Duration::from_millis(120)), SwapchainAction::Apply(None));
+        assert_eq!(fit.step(0x100, alt, pane, pane, None, t0 + Duration::from_millis(140)), SwapchainAction::Apply(Some(alt)));
+        assert_eq!(fit.step(0x100, pane, alt, pane, Some(alt), t0 + Duration::from_millis(160)), SwapchainAction::BackOff);
+        assert_eq!(fit.step(0x200, alt, pane, pane, None, t0 + Duration::from_millis(180)), SwapchainAction::Apply(Some(alt)));
     }
 
     #[test]

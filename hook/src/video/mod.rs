@@ -415,6 +415,7 @@ pub fn set_capture(enabled: bool, ring: Option<&str>, event: Option<&str>, pace:
 
 /// Drops any DXGI capture/drawer state bound to `hwnd` when that window is destroyed.
 pub(crate) fn window_destroyed(hwnd: usize) {
+    fullscreen::forget_window(hwnd);
     if !skipped() {
         let _ = dxgi::window_destroyed(hwnd);
     }
