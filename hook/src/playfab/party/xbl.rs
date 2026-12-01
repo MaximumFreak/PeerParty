@@ -278,6 +278,14 @@ struct CreateLocalCompleted {
 
 unsafe extern "system" fn create_local(_h: usize, xuid: u64, async_id: usize, out: *mut usize) -> PartyError {
     let h = with(|s| {
+        if let Some(u) = s.users.iter_mut().find(|u| u.xuid == xuid && u.local) {
+            let h = user_ptr(u);
+            if !s.handles.contains(&h) {
+                u.context = 0;
+                s.handles.push(h);
+            }
+            return h;
+        }
         let u = Box::new(ChatUser { xuid, local: true, context: 0 });
         let h = user_ptr(&u);
         s.users.push(u);
@@ -295,11 +303,12 @@ unsafe extern "system" fn create_local(_h: usize, xuid: u64, async_id: usize, ou
 
 unsafe extern "system" fn create_remote(_h: usize, xuid: u64, out: *mut usize) -> PartyError {
     let h = with(|s| {
-        if let Some(u) = s.users.iter().find(|u| u.xuid == xuid && !u.local) {
+        if let Some(u) = s.users.iter_mut().find(|u| u.xuid == xuid && !u.local) {
             // One destroyed earlier is kept alive but forgotten: made again, it is listed
             // again (and hears permission changes) like a new one.
             let h = user_ptr(u);
             if !s.handles.contains(&h) {
+                u.context = 0;
                 s.handles.push(h);
             }
             return h;
@@ -420,9 +429,16 @@ unsafe extern "system" fn entity_ids(_h: usize, count: u32, xuids: *const u64, u
     let ids: Vec<u64> = if xuids.is_null() { Vec::new() } else { unsafe { std::slice::from_raw_parts(xuids, count as usize) }.to_vec() };
     let mut strings = Vec::new();
     let mut maps = Vec::new();
-    let mine = with(|s| s.users.iter().rev().find(|u| u.local && s.handles.contains(&user_ptr(u))).map(|u| u.xuid)).or_else(crate::xboxlive::my_xuid);
+    let mine: Vec<u64> = with(|s| {
+        s.users
+            .iter()
+            .filter(|u| u.local && s.handles.contains(&user_ptr(u)))
+            .map(|u| u.xuid)
+            .collect()
+    });
+    let fallback_mine = if mine.is_empty() { crate::xboxlive::my_xuid() } else { None };
     for x in &ids {
-        let entity = if Some(*x) == mine {
+        let entity = if mine.contains(x) || Some(*x) == fallback_mine {
             Some(crate::playfab::entity_id())
         } else {
             peer_of_xuid(*x).map(crate::playfab::entity_of)
@@ -584,6 +600,33 @@ mod tests {
             assert_eq!(crate::xboxlive::my_xuid(), Some(42));
             assert_eq!(destroy(h, u), OK);
             assert_eq!(login(u, 9), BAD);
+
+            // Recreating a destroyed local or remote chat user reuses its handle and clears
+            // any stale custom context, while recreating a live user preserves its context.
+            let mut u2 = 0usize;
+            assert_eq!(create_local(h, 42, 8, &mut u2), OK);
+            assert_eq!(u2, u);
+            assert_eq!(set_context(u2, 0x1234), OK);
+            let mut u3 = 0usize;
+            assert_eq!(create_local(h, 42, 9, &mut u3), OK);
+            assert_eq!(u3, u2);
+            let mut ctx = 0usize;
+            assert_eq!(get_context(u3, &mut ctx), OK);
+            assert_eq!(ctx, 0x1234);
+            assert_eq!(destroy(h, u3), OK);
+            assert_eq!(create_local(h, 42, 10, &mut u3), OK);
+            assert_eq!(get_context(u3, &mut ctx), OK);
+            assert_eq!(ctx, 0);
+
+            let mut r = 0usize;
+            assert_eq!(create_remote(h, 99, &mut r), OK);
+            assert_eq!(set_context(r, 0x5678), OK);
+            assert_eq!(destroy(h, r), OK);
+            let mut r2 = 0usize;
+            assert_eq!(create_remote(h, 99, &mut r2), OK);
+            assert_eq!(r2, r);
+            assert_eq!(get_context(r2, &mut ctx), OK);
+            assert_eq!(ctx, 0);
         }
     }
 }
