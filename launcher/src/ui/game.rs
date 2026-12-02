@@ -735,7 +735,7 @@ impl App {
                     ui.add(egui::Label::new(egui::RichText::new(text).size(12.0).color(TEXT2)).wrap());
                     ui.horizontal_wrapped(|ui| {
                         let label = if v.blocked() { t!("common.fix") } else { t!("join.allow_now") };
-                        if ui.add_enabled_ui(self.checks.fixing.is_none(), |ui| widgets::button(ui, Some(Icon::Shield), label, Kind::Secondary)).inner.on_hover_text(t!("join.fix_tip")).clicked() {
+                        if ui.add_enabled(self.checks.fixing.is_none(), |ui: &mut egui::Ui| widgets::button(ui, Some(Icon::Shield), label, Kind::Secondary)).on_hover_text(t!("join.fix_tip")).clicked() {
                             actions.push(Action::FixFirewall(exe.clone(), self.checks.fw_public));
                         }
                         widgets::switch(ui, &mut self.checks.fw_public).on_hover_text(t!("join.public_too_tip"));
@@ -1231,7 +1231,7 @@ fn segmented_width<T>(ui: &egui::Ui, options: &[(T, &str)]) -> f32 {
 
 /// One of a few options: side by side where they fit in `width`, else a stepper (three
 /// players' layouts and a custom one don't fit a row). Returns whether it changed.
-fn choice<T: PartialEq + Clone>(ui: &mut egui::Ui, id: &str, value: &mut T, options: &[(T, &str)], width: f32) -> bool {
+pub(super) fn choice<T: PartialEq + Clone>(ui: &mut egui::Ui, id: &str, value: &mut T, options: &[(T, &str)], width: f32) -> bool {
     if segmented_width(ui, options) <= width {
         return ui.push_id(id, |ui| widgets::segmented(ui, value, options)).inner;
     }
