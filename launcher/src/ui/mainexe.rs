@@ -18,15 +18,18 @@
 //! or gone while the other's is whole, or, with nothing to tell them apart there, that
 //! it was written later. The other ranks after it, to be picked by hand.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::SystemTime;
 
+use super::lnk::norm_path;
 use super::pattern::Pattern;
 
 pub const MAX_DEPTH: usize = 6;
+const IMAGE_FILE_MACHINE_AMD64: u16 = 0x8664;
 
 /// Programs that are never the game. Whole names, case ignored, no ".exe".
 const UTILITY_NAMES: &[&str] = &[
@@ -53,6 +56,11 @@ const REDIST_DIRS: &[&str] = &[
     r"dotnet", r"\.net", r"physx", r"prerequisites", r"prereqs?", r"support", r"__installer", r"installers?",
     r"_installer", r"__macosx", r"artbook", r"gamingrepair",
 ];
+
+/// Subdirectories holding fallback compatibility or legacy builds; ranked after normal
+/// builds rather than excluded, so a sibling `x64/` build beats `compat/` instead of
+/// losing alphabetically.
+const COMPAT_DIRS: &[&str] = &[r"compat(ibility)?", r"legacy"];
 
 /// Programs that come with a game and aren't it. Whole names, case ignored, no ".exe";
 /// ranked last rather than left out, since a game's own name may end in one of these.
@@ -107,6 +115,7 @@ fn without_tags(tags: &Pattern, name: &str) -> String {
 static MAIN_NOT: LazyLock<Pattern> = LazyLock::new(|| whole(&[UTILITY_NAMES, MAIN_NOT_EXTRA], r"\.exe"));
 static TOOL: LazyLock<Pattern> = LazyLock::new(|| whole(&[TOOL_NAMES], ""));
 static NOT_GAME_DIR: LazyLock<Pattern> = LazyLock::new(|| whole(&[REDIST_DIRS], ""));
+static COMPAT_DIR: LazyLock<Pattern> = LazyLock::new(|| whole(&[COMPAT_DIRS], ""));
 static RENDERER_TAG: LazyLock<Pattern> = LazyLock::new(|| tag(RENDERER_TAGS));
 static OLD_RENDERER_TAG: LazyLock<Pattern> = LazyLock::new(|| tag(OLD_RENDERER_TAGS));
 
@@ -115,10 +124,28 @@ pub fn find(folder: &Path) -> Option<PathBuf> {
     choose(folder, &executables(folder))
 }
 
+/// Like `find`, preferring a non-excluded program targeted by a Desktop or Start Menu
+/// shortcut when `shortcuts` contains normalized `.exe` paths.
+pub fn find_with_shortcuts(folder: &Path, shortcuts: Option<&HashSet<String>>) -> Option<PathBuf> {
+    choose_with_shortcuts(folder, &executables(folder), shortcuts)
+}
+
 /// Every program in `folder` that could be the game, the likeliest first (the one
 /// `find` picks), for picking another by hand.
 pub fn programs(folder: &Path) -> Vec<PathBuf> {
-    rank(folder, &executables(folder)).into_iter().map(|c| c.path).collect()
+    rank(folder, &executables(folder), None).into_iter().map(|c| c.path).collect()
+}
+
+/// Non-tool, non-excluded `.exe` files directly in `folder` (depth 1), best first.
+pub fn root_programs(folder: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(folder) else { return Vec::new() };
+    let root_exes: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")))
+        .collect();
+    rank(folder, &root_exes, None).into_iter().filter(|c| !c.tool).map(|c| c.path).collect()
 }
 
 /// A name's words for matching: lower case, letters and digits only, a roman numeral
@@ -187,8 +214,7 @@ struct Build {
     certificate: bool,
 }
 
-/// `exe`'s build, from its PE headers (`len` bytes long), or None if it isn't a PE file
-/// or carries no time stamp (nothing then says two programs are the same link).
+/// `exe`'s build, from its PE headers (`len` bytes long), or None if it isn't a PE file.
 fn build(exe: &Path, len: u64) -> Option<Build> {
     let mut head = Vec::with_capacity(4096);
     fs::File::open(exe).ok()?.take(4096).read_to_end(&mut head).ok()?;
@@ -209,8 +235,7 @@ fn build(exe: &Path, len: u64) -> Option<Build> {
         let (at, size) = (rd32(dirs + 32)?, rd32(dirs + 36)?);
         size > 0 && u64::from(at) + u64::from(size) <= len
     };
-    let stamp = rd32(nt + 8)?;
-    (stamp != 0).then_some(Build { machine: rd16(nt + 4)?, stamp, certificate })
+    Some(Build { machine: rd16(nt + 4)?, stamp: rd32(nt + 8)?, certificate })
 }
 
 struct Candidate {
@@ -218,8 +243,14 @@ struct Candidate {
     size: u64,
     modified: Option<SystemTime>,
     build: Option<Build>,
+    /// Targeted by a Desktop or Start Menu shortcut.
+    shortcut: bool,
     /// A copy of the same build beside it was changed after it shipped.
     superseded: bool,
+    /// Lives under a `compat` / `compatibility` / `legacy` subdirectory.
+    compat: bool,
+    /// 64-bit PE binary, and no stub.
+    x64: bool,
     depth: usize,
     sort_key: String,
     unity: bool,
@@ -233,18 +264,31 @@ struct Candidate {
 
 /// The rules over these programs of `folder`.
 pub fn choose(folder: &Path, exes: &[PathBuf]) -> Option<PathBuf> {
-    let ranked = rank(folder, exes);
+    choose_with_shortcuts(folder, exes, None)
+}
+
+/// Like `choose`, preferring a non-excluded program targeted by `shortcuts`.
+pub fn choose_with_shortcuts(folder: &Path, exes: &[PathBuf], shortcuts: Option<&HashSet<String>>) -> Option<PathBuf> {
+    let ranked = rank(folder, exes, shortcuts);
     let first = ranked.first()?;
     // Said only where these rules beat the importer's (largest wins), so a game's log
     // shows why its program isn't the biggest one in its folder.
     if let Some(largest) = ranked.iter().filter(|c| c.unity == first.unity).max_by_key(|c| c.size) {
         if largest.path != first.path {
-            let why = if largest.superseded {
+            let why = if first.shortcut && !largest.shortcut {
+                "a Desktop or Start Menu shortcut points to it"
+            } else if largest.superseded {
                 "the same build as shipped; this copy was changed from it"
             } else if largest.tool {
                 "named as a tool"
-            } else {
+            } else if largest.compat && !first.compat {
+                "in a compatibility or legacy folder"
+            } else if first.named && !largest.named {
                 "not named after the folder"
+            } else if first.x64 && !largest.x64 {
+                "32-bit; this copy is 64-bit"
+            } else {
+                "ranked ahead by the folder's rules"
             };
             eprintln!(
                 "peerparty: library: {}: {} rather than the bigger {} ({why})",
@@ -258,7 +302,7 @@ pub fn choose(folder: &Path, exes: &[PathBuf]) -> Option<PathBuf> {
 }
 
 /// `choose`'s candidates, best first.
-fn rank(folder: &Path, exes: &[PathBuf]) -> Vec<Candidate> {
+fn rank(folder: &Path, exes: &[PathBuf], shortcuts: Option<&HashSet<String>>) -> Vec<Candidate> {
     let folder_name = folder.file_name().unwrap_or_default().to_string_lossy().to_string();
     let mut candidates = Vec::new();
     for exe in exes {
@@ -271,12 +315,17 @@ fn rank(folder: &Path, exes: &[PathBuf]) -> Vec<Candidate> {
         let Ok(meta) = fs::metadata(exe) else { continue };
         let dir = exe.parent().unwrap_or(folder).to_path_buf();
         let stem = exe.file_stem().unwrap_or_default().to_string_lossy().to_string();
+        let b = build(exe, meta.len());
+        let shortcut = shortcuts.is_some_and(|s| !s.is_empty() && s.contains(&norm_path(exe)));
         candidates.push(Candidate {
             path: exe.clone(),
             size: meta.len(),
             modified: meta.modified().ok(),
-            build: build(exe, meta.len()),
+            x64: b.is_some_and(|b| b.machine == IMAGE_FILE_MACHINE_AMD64),
+            build: b,
+            shortcut,
             superseded: false,
+            compat: dirs.iter().any(|d| COMPAT_DIR.is_match(d)),
             depth: parts.len(),
             sort_key: parts.join("/").to_lowercase(),
             unity: dir.join(format!("{stem}_Data")).is_dir(),
@@ -291,6 +340,7 @@ fn rank(folder: &Path, exes: &[PathBuf]) -> Vec<Candidate> {
         .iter()
         .map(|c| {
             !(c.old_renderer
+                && !c.shortcut
                 && candidates
                     .iter()
                     .any(|o| o.dir == c.dir && o.base == c.base && !o.old_renderer))
@@ -310,14 +360,19 @@ fn rank(folder: &Path, exes: &[PathBuf]) -> Vec<Candidate> {
     let unity = candidates.iter().any(|c| c.unity);
     let biggest = candidates.iter().filter(|c| !c.tool && c.unity == unity).map(|c| c.size).max().unwrap_or(0);
     for c in &mut candidates {
-        c.named &= c.size.saturating_mul(STUB_SHARE) >= biggest;
+        let non_stub = c.size.saturating_mul(STUB_SHARE) >= biggest;
+        c.named &= non_stub;
+        c.x64 &= non_stub;
     }
     candidates.sort_by(|a, b| {
-        b.unity
-            .cmp(&a.unity)
-            .then(a.tool.cmp(&b.tool))
+        a.tool
+            .cmp(&b.tool)
+            .then(b.shortcut.cmp(&a.shortcut))
+            .then(b.unity.cmp(&a.unity))
             .then(a.superseded.cmp(&b.superseded))
+            .then(a.compat.cmp(&b.compat))
             .then(b.named.cmp(&a.named))
+            .then(b.x64.cmp(&a.x64))
             .then(b.size.cmp(&a.size))
             .then(a.depth.cmp(&b.depth))
             .then(a.sort_key.cmp(&b.sort_key))
@@ -331,6 +386,7 @@ fn changed_copy_of(copy: &Candidate, of: &Candidate) -> bool {
     let (Some(a), Some(b)) = (copy.build, of.build) else { return false };
     if copy.path == of.path
         || copy.dir != of.dir
+        || a.stamp == 0
         || (a.machine, a.stamp) != (b.machine, b.stamp)
         || copy.size.abs_diff(of.size).saturating_mul(COPY_SHARE) >= copy.size.max(of.size)
     {
@@ -524,5 +580,182 @@ mod tests {
             assert_eq!(TOOL.is_match(n), tool.is_match(n), "tool {n:?}");
             assert_eq!(without_tags(&RENDERER_TAG, n), renderer.replace_all(n, "${sep}"), "tags {n:?}");
         }
+    }
+
+    /// A 32-bit PE file of `len` bytes linked at `stamp`.
+    fn pe32(stamp: u32, len: usize) -> Vec<u8> {
+        let mut b = vec![0u8; len];
+        b[0..2].copy_from_slice(b"MZ");
+        b[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        b[0x40..0x44].copy_from_slice(b"PE\0\0");
+        b[0x44..0x46].copy_from_slice(&0x014cu16.to_le_bytes());
+        b[0x48..0x4c].copy_from_slice(&stamp.to_le_bytes());
+        let opt = 0x58;
+        b[opt..opt + 2].copy_from_slice(&0x10bu16.to_le_bytes());
+        b[opt + 92..opt + 96].copy_from_slice(&16u32.to_le_bytes());
+        b
+    }
+
+    fn write_bytes_tree(tag: &str, name: &str, files: &[(&str, Vec<u8>)]) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("peerparty-mainexe-{tag}-{}", std::process::id())).join(name);
+        let _ = fs::remove_dir_all(&root);
+        for (f, bytes) in files {
+            let p = root.join(f);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, bytes).unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn prefers_x64_safely_and_demotes_compat_dirs() {
+        // Non-stub x64 beats larger x86 (even when PE timestamp is 0).
+        let root = write_bytes_tree(
+            "x64",
+            "Bramble Hollow",
+            &[("Game32.exe", pe32(0, 10_000)), ("Game64.exe", pe(0, (0, 0), 8_000))],
+        );
+        assert_eq!(find(&root).unwrap().file_name().unwrap(), "Game64.exe");
+
+        // A tiny x64 stub (< 1/4 of biggest) never beats a large x86 main game.
+        let root = write_bytes_tree(
+            "x64",
+            "Bramble Hollow 2",
+            &[("Game32.exe", pe32(1, 20_000)), ("Helper64.exe", pe(1, (0, 0), 500))],
+        );
+        assert_eq!(find(&root).unwrap().file_name().unwrap(), "Game32.exe");
+
+        // Named x86 root exe (3.6 MB) vs named x64 subdir exe (4.5 MB): x64 wins.
+        let root = write_bytes_tree(
+            "x64",
+            "Bramble Hollow",
+            &[
+                ("BrambleHollow.exe", pe32(1, 3_600)),
+                ("x64/BrambleHollow_x64.exe", pe(1, (0, 0), 4_500)),
+            ],
+        );
+        assert_eq!(find(&root).unwrap().file_name().unwrap(), "BrambleHollow_x64.exe");
+
+        // Named x86 root exe vs unnamed x64 subdir exe: `named` stays ahead of x64.
+        let root = write_bytes_tree(
+            "x64",
+            "Bramble Hollow",
+            &[
+                ("BrambleHollow.exe", pe32(1, 3_600)),
+                ("x64/Engine.exe", pe(1, (0, 0), 4_500)),
+            ],
+        );
+        assert_eq!(find(&root).unwrap().file_name().unwrap(), "BrambleHollow.exe");
+
+        // `compat/` and `legacy/` lose to sibling `x64/` even when identical in size
+        // (and alphabetically earlier).
+        let root = write_bytes_tree(
+            "x64",
+            "Cinder Keep",
+            &[
+                ("compat/CinderKeep.exe", pe(1, (0, 0), 8_000)),
+                ("x64/CinderKeep.exe", pe(2, (0, 0), 8_000)),
+            ],
+        );
+        assert!(find(&root).unwrap().parent().unwrap().ends_with("x64"));
+
+        let root = write_bytes_tree(
+            "x64",
+            "Cinder Keep 2",
+            &[
+                ("Legacy/CinderKeep.exe", pe(1, (0, 0), 9_000)),
+                ("bin/CinderKeep.exe", pe(2, (0, 0), 8_000)),
+            ],
+        );
+        assert!(find(&root).unwrap().parent().unwrap().ends_with("bin"));
+
+        let _ = fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    #[test]
+    fn prefers_shortcut_target_while_filtering_excluded() {
+        let root = write_bytes_tree(
+            "shortcut",
+            "Cobalt Ridge",
+            &[
+                ("RUN_GAME.exe", vec![0u8; 34]),
+                ("System/Game.exe", vec![0u8; 188]),
+                ("unins000.exe", vec![0u8; 500]),
+            ],
+        );
+        // Without shortcuts, the larger System/Game.exe wins.
+        assert_eq!(find(&root).unwrap().file_name().unwrap(), "Game.exe");
+
+        // With a shortcut pointing to RUN_GAME.exe (and another to unins000.exe),
+        // RUN_GAME.exe wins while unins000.exe remains excluded.
+        let shortcuts: HashSet<String> = [
+            norm_path(&root.join("RUN_GAME.exe")),
+            norm_path(&root.join("unins000.exe")),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            find_with_shortcuts(&root, Some(&shortcuts)).unwrap().file_name().unwrap(),
+            "RUN_GAME.exe"
+        );
+
+        // If a shortcut points only to an excluded uninstaller, normal ranking applies.
+        let bad_only: HashSet<String> = [norm_path(&root.join("unins000.exe"))].into_iter().collect();
+        assert_eq!(
+            find_with_shortcuts(&root, Some(&bad_only)).unwrap().file_name().unwrap(),
+            "Game.exe"
+        );
+
+        // Multiple valid shortcut targets fall back to normal rank order among them.
+        let both: HashSet<String> = [
+            norm_path(&root.join("RUN_GAME.exe")),
+            norm_path(&root.join("System/Game.exe")),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            find_with_shortcuts(&root, Some(&both)).unwrap().file_name().unwrap(),
+            "Game.exe"
+        );
+
+        let _ = fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    #[test]
+    fn shortcut_to_tool_does_not_beat_main_game() {
+        let root = write_bytes_tree(
+            "shortcut-tool",
+            "Amber Spire",
+            &[
+                ("Config.exe", vec![0u8; 400]),
+                ("System/Game.exe", vec![0u8; 200]),
+            ],
+        );
+        let shortcuts: HashSet<String> = [norm_path(&root.join("Config.exe"))].into_iter().collect();
+        assert_eq!(
+            find_with_shortcuts(&root, Some(&shortcuts)).unwrap().file_name().unwrap(),
+            "Game.exe"
+        );
+        let _ = fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    #[test]
+    fn root_programs_lists_only_non_tool_depth_one_exes() {
+        let root = write_bytes_tree(
+            "root-progs",
+            "Dune Lantern",
+            &[
+                ("Play.exe", vec![0u8; 50]),
+                ("Config.exe", vec![0u8; 100]),
+                ("unins000.exe", vec![0u8; 200]),
+                ("Bin/Game.exe", vec![0u8; 900]),
+            ],
+        );
+        let names: Vec<String> = root_programs(&root)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(names, ["Play.exe"]);
+        let _ = fs::remove_dir_all(root.parent().unwrap());
     }
 }

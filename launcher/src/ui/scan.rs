@@ -4,6 +4,7 @@
 //! player's game folders (`platform::default_games_dir` to begin with), whose program is
 //! picked by mainexe.rs. Nothing here is specific to one PC.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -68,8 +69,9 @@ pub fn scan(folders: Vec<PathBuf>, tx: Sender<Found>) {
         steam_games(&shown, &steam_libraries(&shown), &send);
     } else {
         crate::platform::scan_installed_games(&send);
+        let shortcuts = if folders.is_empty() { HashSet::new() } else { super::lnk::collect_shortcut_targets(&folders) };
         for root in folders {
-            folder(&root, &send);
+            folder(&root, &shortcuts, &send);
         }
     }
     let _ = tx.send(Found::Done);
@@ -193,7 +195,7 @@ pub fn steam_games(steam: &Path, libs: &[PathBuf], send: &dyn Fn(Game)) {
 
 // ---- folders of games ----
 
-fn folder(root: &Path, send: &dyn Fn(Game)) {
+fn folder(root: &Path, shortcuts: &HashSet<String>, send: &dyn Fn(Game)) {
     let Ok(entries) = fs::read_dir(root) else { return };
     let mut dirs: Vec<PathBuf> = entries
         .flatten()
@@ -206,7 +208,7 @@ fn folder(root: &Path, send: &dyn Fn(Game)) {
         if name.starts_with('.') || NOT_GAME_FOLDERS.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
             continue;
         }
-        let Some(exe) = mainexe::find(&dir) else { continue };
+        let Some(exe) = mainexe::find_with_shortcuts(&dir, Some(shortcuts)) else { continue };
         let icon = dir.join("icon.png");
         send(Game {
             name: clean_name(&name),

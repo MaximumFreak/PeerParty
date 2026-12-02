@@ -113,6 +113,7 @@ impl App {
                         }
                     });
                 }
+                self.root_program_hint(ui, &g, &key, &mut o);
                 ui.add_space(12.0);
                 // With players on this PC the panel is about them: who can join shrinks to
                 // a line (unless the firewall needs fixing). With Official Servers nobody
@@ -172,6 +173,39 @@ impl App {
             self.save_settings();
         }
         self.apply(actions);
+    }
+
+    /// For a scanned folder game whose auto-picked program lives in a subfolder while
+    /// a non-tool program sits in the folder's root, offer a quiet inline switch without
+    /// digging into Advanced. Disappears once an override is picked.
+    fn root_program_hint(&mut self, ui: &mut egui::Ui, g: &super::scan::Game, key: &str, o: &mut GameOptions) {
+        if g.source != Source::Folder || o.exe.is_some() {
+            return;
+        }
+        let Ok(rel) = g.exe.strip_prefix(&g.dir) else { return };
+        if rel.components().count() < 2 {
+            return;
+        }
+        let need_load = !matches!(&self.lib.root_exes, Some((k, _)) if k == key);
+        if need_load {
+            self.lib.root_exes = Some((key.to_string(), mainexe::root_programs(&g.dir)));
+        }
+        let Some(first_root) = self.lib.root_exes.as_ref().and_then(|(_, list)| list.first()).cloned() else {
+            return;
+        };
+        let picked = rel.display().to_string();
+        let root_name = first_root.file_name().unwrap_or_default().to_string_lossy().to_string();
+        ui.push_id("root-program-hint", |ui| {
+            ui.add_space(10.0);
+            widgets::note(ui, Icon::Info, TEXT3, &t!("game.root_exe_note", picked = picked, root = root_name));
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(22.0);
+                if widgets::button(ui, None, &t!("game.root_exe_use", name = root_name), Kind::Secondary).clicked() {
+                    o.exe = Some(first_root);
+                }
+                self.program_picker(ui, g, key, o);
+            });
+        });
     }
 
     /// Advanced's Change…: the programs in the game's folder, best first, and any other.

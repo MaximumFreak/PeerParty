@@ -23,6 +23,7 @@ mod game;
 pub mod icons;
 mod input_stage;
 mod library;
+mod lnk;
 mod covers;
 pub mod mainexe;
 mod pattern;
@@ -237,6 +238,9 @@ struct LibraryState {
     /// The programs in a game's folder (its key, `mainexe::programs`), read when its
     /// panel's program list opens.
     programs: Option<(String, Vec<PathBuf>)>,
+    /// Non-tool `.exe` files in a scanned game's root folder (its key, `mainexe::root_programs`),
+    /// cached while its panel is open so a subfolder pick can offer a subtle root-folder hint.
+    root_exes: Option<(String, Vec<PathBuf>)>,
 }
 
 impl LibraryState {
@@ -260,6 +264,7 @@ impl LibraryState {
             focus_search: false,
             top_bar_ids: HashSet::new(),
             programs: None,
+            root_exes: None,
         };
         lib.reload_recent();
         if !lib.recent.is_empty() {
@@ -328,6 +333,7 @@ impl LibraryState {
         self.found_rx = rx;
         self.rescanned = Some(Vec::new());
         self.scanning = true;
+        self.root_exes = None;
         start_scan(ctx, settings.folders.clone(), tx);
         self.reload_recent();
         self.rebuild(settings);
