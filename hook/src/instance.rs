@@ -515,10 +515,53 @@ unsafe extern "system" fn detour_mapping(file: isize, attrs: *const core::ffi::c
     h
 }
 
+/// Whether `name` matched `single_instance` solely because it embeds `stem` (and not an
+/// explicit `SingleInstanceMutex` / `instance` / `singleton` marker, which a starter with
+/// a different exe name would already have renamed).
+fn stem_only_match(name: &str, stem: &str) -> bool {
+    if name.contains(MARKER) || shared_on_purpose(name) || stem.len() < 4 {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    let bare = lower.rsplit('\\').next().unwrap_or(&lower);
+    !bare.contains("instance") && !bare.contains("singleton") && bare.contains(stem)
+}
+
+fn log_starter_mapping(text: &str) {
+    static SEEN: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+    {
+        let mut seen = crate::sys::lock(&SEEN);
+        if seen.len() >= MAX_FOUND || !seen.insert(text.to_string()) {
+            return;
+        }
+    }
+    log!("instance OpenFileMappingW {text}: opened unrenamed mapping from starter");
+}
+
 unsafe extern "system" fn detour_open_mapping(access: u32, inherit: i32, name: *const u16) -> isize {
     let Some(hook) = OPEN_MAPPING.get() else { return 0 };
+    let prev_err = unsafe { GetLastError() };
     let (keep, at) = named(name, "OpenFileMappingW", false);
-    let h = unsafe { hook.call(access, inherit, at) };
+    let mut h = unsafe { hook.call(access, inherit, at) };
+    // A starter in the same install folder may hand launch state to its child via a file
+    // mapping named after the child's exe; the starter didn't rename it because its own
+    // exe name differed. Fall back to the unrenamed name only for stem-only matches in a
+    // followed child (explicit single-instance markers stay isolated, and PeerParty copies
+    // never create an unrenamed mapping).
+    if h == 0 && keep.is_some() && crate::child::was_followed() {
+        let err = unsafe { GetLastError() };
+        if let Some(text) = read::wstr(name as usize) {
+            if stem_only_match(&text, stem()) {
+                h = unsafe { hook.call(access, inherit, name) };
+                if h != 0 {
+                    log_starter_mapping(&text);
+                    unsafe { SetLastError(prev_err) };
+                    return h;
+                }
+            }
+        }
+        unsafe { SetLastError(err) };
+    }
     found("OpenFileMappingW", name, keep.is_some(), h, true);
     h
 }

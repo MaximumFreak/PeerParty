@@ -58,6 +58,13 @@ static CREATE: OnceLock<GenericDetour<CreateInternal>> = OnceLock::new();
 static GRANTS: std::sync::Mutex<Vec<(u32, usize)>> = std::sync::Mutex::new(Vec::new());
 /// Whether a child's claim to be the game was granted (the first one only).
 static GRANTED: AtomicBool = AtomicBool::new(false);
+/// Whether this process itself was started by a followed starter (`claim_later`).
+static FOLLOWED: AtomicBool = AtomicBool::new(false);
+
+/// True when this process was launched by a starter that passed PeerParty on.
+pub fn was_followed() -> bool {
+    FOLLOWED.load(Ordering::Acquire)
+}
 
 #[repr(C)]
 pub struct ProcessInformation {
@@ -922,6 +929,7 @@ pub fn claim_later() -> bool {
     if event.is_null() {
         return false;
     }
+    FOLLOWED.store(true, Ordering::Release);
     let event = event as usize;
     let parent = parent_process();
     // A slot the starter holds is ours once this is the game (`give_up_lan` there).
