@@ -229,8 +229,15 @@ fn build_hooks(root: &Path, out: &Path) {
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
         .env_remove("CARGO_TARGET_DIR");
     // A release build's flags for the hook too (the static CRT, and the path remapping
-    // that keeps local paths out of the DLLs), when it passes them here.
-    if let Ok(flags) = env::var("PEERPARTY_HOOK_RUSTFLAGS") {
+    // that keeps local paths out of the DLLs), when it passes them here. Preserve
+    // frame pointers so 32-bit RtlCaptureStackBackTrace walks out of release hook frames.
+    if let Ok(mut flags) = env::var("PEERPARTY_HOOK_RUSTFLAGS") {
+        if !flags.contains("force-frame-pointers") {
+            if !flags.is_empty() {
+                flags.push('\x1f');
+            }
+            flags.push_str("-C\x1fforce-frame-pointers=yes");
+        }
         cmd.env("CARGO_ENCODED_RUSTFLAGS", flags);
     }
     if profile_dir != "debug" {

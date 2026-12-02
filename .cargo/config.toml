@@ -3,9 +3,11 @@
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
 
-# 32-bit games: the x86 hook DLL.
+# 32-bit games: the x86 hook DLL. Keep EBP frame pointers so RtlCaptureStackBackTrace
+# (caller-origin single-instance checks, driver stack checks, exit traces) can walk out
+# of release-compiled hook frames into the game.
 [target.i686-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static"]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "force-frame-pointers=yes"]
 
 # What cargo runs (tests) binds to 127.0.0.1 only: no Windows Firewall prompt for every
 # rebuilt test binary. peerparty.exe started directly isn't affected.
