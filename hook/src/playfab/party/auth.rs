@@ -200,8 +200,11 @@ impl State {
                 let serving = crate::https::serving();
                 if let Some(attrs) = verdicts(&l, me, |p| serving.then(|| crate::playfab::entity_of(p))) {
                     l.attrs = attrs;
-                    if let Err(e) = lan.update(&guid, Some(&l), &[], &[]) {
-                        log!("party-lan verdicts on {guid}: {e:?}");
+                    match lan.update(&guid, Some(&l), &[], &[]) {
+                        // Our own edit raises no lobby event here, so nothing else would
+                        // show the members just let in to our game.
+                        Ok(()) => self.reconcile(lan, net),
+                        Err(e) => log!("party-lan verdicts on {guid}: {e:?}"),
                     }
                 }
                 for m in &l.members {

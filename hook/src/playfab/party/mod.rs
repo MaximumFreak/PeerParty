@@ -1244,6 +1244,11 @@ fn pump(s: &mut State) {
             }
             Event::LobbyUpdated { lobby } | Event::MemberUpdated { lobby, .. } => {
                 if let Some(h) = s.network_of_guid(&lobby) {
+                    // The owner's verdict on our user may be in it: judged this pump,
+                    // so messages held for it wait no longer than they must.
+                    if s.networks[&h].auth.is_some() {
+                        s.auth_ticked = None;
+                    }
                     s.reconcile(lan, h);
                 }
             }
@@ -1306,7 +1311,8 @@ fn receive(
         reconcile(s, net);
         sender = find(s);
     }
-    let local = s.networks[&net].local_endpoint;
+    // Not before the game is told its user got in: a game can drop what comes before.
+    let local = s.networks[&net].local_endpoint.filter(|_| s.networks[&net].auth.is_none());
     let (Some(sender), Some(local)) = (sender, local) else {
         if came.elapsed() >= EARLY_WAIT {
             s.drop_message(&p, "no endpoint was shown for it in time");
@@ -1463,18 +1469,18 @@ fn resolve(name: &str) -> Option<usize> {
         "PartyDeviceIsLocal" => party_device_is_local as *const () as usize,
         "PartyInvitationGetCreatorEntityId" => party_invitation_get_creator as *const () as usize,
         "PartyInvitationGetInvitationConfiguration" => party_invitation_get_configuration as *const () as usize,
-        "PartyDeviceGetSharedPropertyKeys" | "PartyEndpointGetSharedPropertyKeys"
-        | "PartyNetworkGetSharedPropertyKeys" | "PartyChatControlGetSharedPropertyKeys" => {
-            no_items as *const () as usize
-        }
-        "PartyDeviceGetSharedProperty" | "PartyEndpointGetSharedProperty"
-        | "PartyNetworkGetSharedProperty" | "PartyChatControlGetSharedProperty" => {
-            no_property as *const () as usize
-        }
-        "PartyDeviceSetSharedProperties" | "PartyEndpointSetSharedProperties"
-        | "PartyNetworkSetSharedProperties" | "PartyChatControlSetSharedProperties" => {
-            ok4 as *const () as usize
-        }
+        "PartyDeviceGetSharedPropertyKeys" => shared::device_keys as *const () as usize,
+        "PartyEndpointGetSharedPropertyKeys" => shared::endpoint_keys as *const () as usize,
+        "PartyNetworkGetSharedPropertyKeys" => shared::network_keys as *const () as usize,
+        "PartyChatControlGetSharedPropertyKeys" => shared::chat_keys as *const () as usize,
+        "PartyDeviceGetSharedProperty" => shared::device_get as *const () as usize,
+        "PartyEndpointGetSharedProperty" => shared::endpoint_get as *const () as usize,
+        "PartyNetworkGetSharedProperty" => shared::network_get as *const () as usize,
+        "PartyChatControlGetSharedProperty" => shared::chat_get as *const () as usize,
+        "PartyDeviceSetSharedProperties" => shared::device_set as *const () as usize,
+        "PartyEndpointSetSharedProperties" => shared::endpoint_set as *const () as usize,
+        "PartyNetworkSetSharedProperties" => shared::network_set as *const () as usize,
+        "PartyChatControlSetSharedProperties" => shared::chat_set as *const () as usize,
         "PartyDoWork" | "PartySetOption" | "PartySetWorkMode" | "PartySetThreadAffinityMask"
         | "PartySetMemoryCallbacks" | "PartySetProfilingCallbacksForMethodEntryExit" => {
             ok3 as *const () as usize
@@ -1516,8 +1522,41 @@ extern "system" fn ok3(_: usize, _: usize, _: usize) -> u32 {
     OK
 }
 
-extern "system" fn ok4(_: usize, _: usize, _: usize, _: usize) -> u32 {
-    OK
+/// Shared properties aren't carried on the LAN yet: each call is logged (its first ones)
+/// with the keys, so a game that relies on them shows it.
+mod shared {
+    use super::*;
+
+    macro_rules! carried_not {
+        ($keys:ident, $get:ident, $set:ident, $what:literal) => {
+            pub(super) unsafe extern "system" fn $keys(h: usize, count: *mut u32, items: *mut usize) -> u32 {
+                trace(concat!("Party", $what, "GetSharedPropertyKeys"), || format!("{h:#x}: none"));
+                unsafe { no_items(h, count, items) }
+            }
+            pub(super) unsafe extern "system" fn $get(h: usize, key: *const c_char, value: *mut DataBuffer) -> u32 {
+                trace(concat!("Party", $what, "GetSharedProperty"), || format!("{h:#x} key={:?}: none", unsafe { text(key) }));
+                unsafe { no_property(h, key, value) }
+            }
+            pub(super) unsafe extern "system" fn $set(h: usize, n: u32, keys: *const *const c_char, values: *const DataBuffer) -> u32 {
+                trace(concat!("Party", $what, "SetSharedProperties"), || {
+                    let set: Vec<String> = (0..n.min(16) as usize)
+                        .map(|i| unsafe {
+                            let k = if keys.is_null() { String::new() } else { text(*keys.add(i)) };
+                            let len = if values.is_null() { 0 } else { (*values.add(i)).len };
+                            format!("{k:?}={len}B")
+                        })
+                        .collect();
+                    format!("{h:#x} n={n} {} (not carried on the LAN)", set.join(" "))
+                });
+                OK
+            }
+        };
+    }
+
+    carried_not!(device_keys, device_get, device_set, "Device");
+    carried_not!(endpoint_keys, endpoint_get, endpoint_set, "Endpoint");
+    carried_not!(network_keys, network_get, network_set, "Network");
+    carried_not!(chat_keys, chat_get, chat_set, "ChatControl");
 }
 
 unsafe extern "system" fn no_items(_: usize, count: *mut u32, items: *mut usize) -> u32 {
@@ -2699,6 +2738,28 @@ mod tests {
     }
 
     #[test]
+    fn messages_wait_until_our_user_is_authenticated() {
+        let mut s = with_network();
+        let a = show(&mut s, A);
+        s.networks.get_mut(&NET).unwrap().auth = Some(auth::Pending {
+            user: 1,
+            entity: "E".into(),
+            invitation: "i".into(),
+            async_id: 0,
+            until: Instant::now() + Duration::from_secs(10),
+            published: true,
+        });
+        let mut reconcile = |_: &mut State, _: usize| {};
+        let mut reconciled = Vec::new();
+        receive(&mut s, &mut reconcile, packet(A, 1, true), Instant::now(), false, &mut reconciled);
+        assert!(delivered(&s).is_empty());
+        assert_eq!(s.early.len(), 1);
+        s.networks.get_mut(&NET).unwrap().auth = None;
+        retry(&mut s, &mut reconcile);
+        assert_eq!(delivered(&s), vec![(a, 1, SEND_GUARANTEED | SEND_SEQUENTIAL)]);
+    }
+
+    #[test]
     fn a_reconcile_that_shows_the_sender_delivers_at_once() {
         let mut s = with_network();
         let mut shown = None;
@@ -2709,6 +2770,64 @@ mod tests {
         // A datagram was neither guaranteed nor sequential.
         assert_eq!(delivered(&s), vec![(shown.unwrap(), 7, 0)]);
         assert_eq!(s.traffic.waited, 0);
+    }
+
+    /// The owner's verdict shows the member it lets in from that same tick: the owner's
+    /// own lobby edit raises no event that would reconcile later.
+    #[test]
+    fn a_member_the_owner_lets_in_shows_at_once() {
+        let start = |game: &str, port: u16, name: &str| {
+            Lan::start(peerparty_core::Options {
+                game: game.into(),
+                identity: peerparty_core::Identity::ephemeral(name),
+                discovery_port: port,
+                extra_targets: Vec::new(),
+                log: |_| {},
+                internet: None,
+                public: None,
+                lan_discovery: true,
+                public_voice: None,
+            })
+            .expect("start")
+        };
+        let until = |lans: &[&Lan], what: &str, done: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while !done() {
+                for l in lans {
+                    l.tick();
+                    let _ = l.poll();
+                }
+                assert!(Instant::now() < deadline, "timed out waiting for {what}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let port = peerparty_core::test_ports::claim(1);
+        let name = format!("test:partyadmit:{}", std::process::id());
+        let (game, other) = (start(&name, port, "a"), start(&name, port, "b"));
+        let o = other.me();
+        until(&[&game, &other], "the copies to meet", &|| game.peers().iter().any(|(p, _)| *p == o));
+        let guid = new_guid();
+        let mut lobby = Lobby::new(NS);
+        lobby.id = guid.clone();
+        lobby.max_members = 4;
+        lobby.join_by_id = true;
+        lobby.members = vec![Member { id: game.me(), attrs: vec![auth::invitation_attr("inv", &[], 0)] }];
+        game.create_lobby(lobby).unwrap();
+        until(&[&game, &other], "the lobby to show", &|| other.join_by_id(NS, &guid).is_ok());
+        until(&[&game, &other], "the member to join", &|| game.lobby(&guid).is_some_and(|l| l.member(o).is_some()));
+        let attr = |key: &str, v: &str| Attr { key: key.into(), value: Value::Str(v.into()), public: false };
+        other.update(&guid, None, &[attr(ENTITY_KEY, "E2"), attr(auth::AUTH_KEY, "E2\ninv")], &[]).unwrap();
+        until(&[&game, &other], "its attributes", &|| {
+            game.lobby(&guid).is_some_and(|l| l.member(o).is_some_and(|m| find_attr(&m.attrs, auth::AUTH_KEY).is_some()))
+        });
+        let mut s = with_network();
+        s.networks.get_mut(&NET).unwrap().guid = guid.clone();
+        s.reconcile(&game, NET);
+        assert!(s.networks[&NET].remote.is_empty(), "not shown before the owner lets it in");
+        s.auth_tick(&game);
+        let remote = &s.networks[&NET].remote;
+        assert_eq!(remote.len(), 1, "shown by the verdict's tick");
+        assert_eq!(s.endpoints[&remote[0]].peer, Some(o));
     }
 
     #[test]
