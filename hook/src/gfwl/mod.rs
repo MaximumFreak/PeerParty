@@ -212,6 +212,12 @@ unsafe extern "system" fn detour_gpa(module: usize, name: *const u8) -> usize {
             ordinals::log_missing_ordinal(ord);
             return 0;
         }
+        if let Ok(s) = unsafe { CStr::from_ptr(name.cast()) }.to_str() {
+            if let Some(f) = ordinals::resolve_name(s) {
+                return f;
+            }
+            ordinals::log_missing_name(s);
+        }
         return 0;
     }
     unsafe { DETOUR_GPA.get().unwrap().call(module, name) }
@@ -349,9 +355,56 @@ mod tests {
     }
 
     #[test]
-    fn resolve_ordinal_covers_core_surface() {
-        for ord in [1, 2, 3, 51, 57, 60, 73, 651, 1082, 1083, 5000, 5215, 5251, 5261, 5262, 5263, 5267, 5270, 5297, 5300, 5310, 5312, 5321, 5326, 5327, 5360, 5376] {
+    fn resolve_ordinal_and_name_cover_core_surface() {
+        for ord in [1, 2, 3, 5, 7, 12, 18, 20, 22, 24, 37, 40, 51, 54, 57, 60, 62, 70, 72, 73, 75, 83, 84, 651, 1082, 1083, 5000, 5018, 5021, 5032, 5215, 5251, 5261, 5262, 5263, 5267, 5270, 5288, 5289, 5295, 5296, 5297, 5300, 5310, 5312, 5315, 5316, 5320, 5321, 5326, 5327, 5340, 5360, 5376] {
             assert!(ordinals::resolve_ordinal(ord).is_some(), "missing ordinal #{ord}");
         }
+        assert_eq!(ordinals::resolve_name("XLiveInitialize"), ordinals::resolve_ordinal(5000));
+        assert_eq!(ordinals::resolve_name("XNetQosLookup"), ordinals::resolve_ordinal(70));
+        assert_eq!(ordinals::resolve_name("XInviteSend"), ordinals::resolve_ordinal(5316));
+        assert_eq!(ordinals::resolve_name("NotAGfwlExport"), None);
+    }
+
+    #[test]
+    fn qos_lookup_and_user_contexts_and_pbuffer_rw() {
+        let mut qos: *mut core::ffi::c_void = std::ptr::null_mut();
+        assert_eq!(unsafe { state::qos_lookup(2, std::ptr::null_mut(), &mut qos) }, 0);
+        assert!(!qos.is_null());
+        let words = qos.cast::<u32>();
+        assert_eq!(unsafe { words.read_unaligned() }, 2);
+        assert_eq!(unsafe { words.add(1).read_unaligned() }, 0);
+        assert_eq!(state::qos_release(qos), 0);
+
+        state::set_user_context(42, 99);
+        assert_eq!(state::get_user_context(42), Some(99));
+        state::set_user_property(7, b"hello");
+        assert_eq!(state::get_user_property(7).as_deref(), Some(&b"hello"[..]));
+
+        let mut pb: *mut u8 = std::ptr::null_mut();
+        assert_eq!(unsafe { state::pbuffer_alloc(8, &mut pb) }, 0);
+        assert_eq!(unsafe { ordinals::xlive_pbuffer_set_dword(pb, 0, 0x1122_3344) }, 0);
+        let mut val = 0u32;
+        assert_eq!(unsafe { ordinals::xlive_pbuffer_get_dword(pb, 0, &mut val) }, 0);
+        assert_eq!(val, 0x1122_3344);
+        assert_eq!(state::pbuffer_free(pb), 0);
+    }
+
+    #[test]
+    fn presence_enum_and_arcade_license_stays_denied() {
+        let xuids = [0x0009_0000_0000_00AAu64, 0x0009_0000_0000_00BBu64];
+        let mut cb = 0u32;
+        let mut h = 0usize;
+        assert_eq!(state::create_presence_enum(&xuids, &mut cb, &mut h), state::ERROR_SUCCESS);
+        assert_eq!(cb, (2 * 160) as u32);
+        let mut buf = vec![0u8; cb as usize];
+        let mut got = 0u32;
+        assert_eq!(unsafe { state::enumerate(h, buf.as_mut_ptr(), cb, &mut got, std::ptr::null_mut()) }, state::ERROR_SUCCESS);
+        assert_eq!(got, 2);
+        assert_eq!(u64::from_le_bytes(buf[0..8].try_into().unwrap()), xuids[0]);
+        assert_eq!(u64::from_le_bytes(buf[160..168].try_into().unwrap()), xuids[1]);
+        assert_eq!(state::close_handle(h), 1);
+
+        // Licence checks must never grant ownership locally.
+        assert_ne!(unsafe { ordinals::xlive_verify_arcade_license(std::ptr::null_mut(), 0) }, 0);
     }
 }
