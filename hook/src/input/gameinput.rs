@@ -979,10 +979,10 @@ unsafe extern "system" fn device_relay(token: u64, relay_ptr: usize, device: usi
         return;
     }
     let f: DeviceCallback = unsafe { std::mem::transmute(r.callback) };
-    if !matches!(super::topology(), Policy::Virtual(_)) {
+    let Policy::Virtual(snap) = super::topology() else {
         unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
         return;
-    }
+    };
     // Wildcard callbacks also see keyboards and mice: pass those straight through.
     if (r.kind == 0 || r.kind & (KEYBOARD | MOUSE) != 0) && device != 0 && !device_is_controller(device) {
         unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
@@ -1009,7 +1009,7 @@ unsafe extern "system" fn device_relay(token: u64, relay_ptr: usize, device: usi
             }
         }
     } else if connected {
-        let known = own_for_seat().is_some();
+        let known = all_own_known(&snap);
         let why = if known { "isn't this copy's controller" } else { "waiting to learn this copy's controller" };
         log!("input: GameInput controller {dev_id:#x} held back from device callback ({why})");
         if !known {
@@ -1093,13 +1093,17 @@ fn wake_probe() {
     cv.notify_all();
 }
 
-/// Probes held controller devices while `OWN` is unknown so games that only poll devices
-/// announced via `RegisterDeviceCallback` still learn this copy's controller as soon as
-/// its player presses a button or moves a stick/trigger.
+/// Probes held controller devices while any assigned port is unknown so games that only
+/// poll devices announced via `RegisterDeviceCallback` still learn this copy's controllers
+/// as soon as a player presses a button or moves a stick/trigger.
 fn probe_loop() {
     let (lock, cv) = &PROBE_WAKE;
     loop {
-        let should_poll = own_for_seat().is_none()
+        let snap = match super::topology() {
+            Policy::Virtual(s) => Some(s),
+            _ => None,
+        };
+        let should_poll = snap.as_ref().is_some_and(|s| !all_own_known(s))
             && !DEVICE_RELAYS.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
             && !SEEN_DEVICES.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
         if !should_poll {
@@ -1107,11 +1111,38 @@ fn probe_loop() {
             drop(cv.wait(g).unwrap_or_else(|e| e.into_inner()));
             continue;
         }
-        if let Policy::Virtual(snap) = super::topology()
-            && snap.pad.connected
-        {
-            let want = pad_to_gamepad_state(&own_pad(&snap));
-            if pad_active(&want) {
+        if let Some(snap) = snap {
+            let count = snap.effective_pad_count();
+            let stamp = super::seat_stamp();
+            let mut wanted = Vec::new();
+            if own_for_seat().is_none() && snap.pad.connected {
+                let want = pad_to_gamepad_state(&own_pad(&snap));
+                if pad_active(&want) {
+                    wanted.push((0usize, want));
+                }
+            }
+            if count > 1 {
+                let learned_ports: Vec<usize> = {
+                    let extra = OWN_EXTRA.lock().unwrap_or_else(|e| e.into_inner());
+                    if extra.0 == stamp {
+                        extra.1.iter().map(|(p, _, _)| *p).collect()
+                    } else {
+                        Vec::new()
+                    }
+                };
+                for port in 1..count {
+                    if learned_ports.contains(&port) {
+                        continue;
+                    }
+                    if snap.pad_at(port).is_some_and(|p| p.connected) {
+                        let want = pad_to_gamepad_state(&own_pad_at(&snap, port));
+                        if pad_active(&want) {
+                            wanted.push((port, want));
+                        }
+                    }
+                }
+            }
+            if !wanted.is_empty() {
                 let relay = DEVICE_RELAYS
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -1124,21 +1155,27 @@ fn probe_loop() {
                         let devs: Vec<(usize, usize)> = {
                             let seen = SEEN_DEVICES.lock().unwrap_or_else(|e| e.into_inner());
                             seen.iter()
+                                .filter(|s| !is_own_device(s.id))
                                 .map(|s| {
                                     unsafe { add_ref(s.device) };
                                     (s.id, s.device)
                                 })
                                 .collect()
                         };
-                        let mut matched = None;
+                        let mut learned = Vec::new();
                         for &(dev_id, dev_ptr) in &devs {
                             let mut reading = 0usize;
                             if call_current(r.gi, GAMEPAD, dev_ptr, &mut reading) >= 0 && reading != 0 {
-                                let ok = gamepad_state(reading).is_some_and(|got| gamepad_matches(&want, &got));
+                                let got = gamepad_state(reading);
                                 unsafe { release(reading) };
-                                if ok {
-                                    matched = Some(dev_id);
-                                    break;
+                                if let Some(got) = got
+                                    && let Some(idx) = wanted.iter().position(|(_, w)| gamepad_matches(w, &got))
+                                {
+                                    let (port, want) = wanted.swap_remove(idx);
+                                    learned.push((port, dev_id, want.buttons != 0));
+                                    if wanted.is_empty() {
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -1146,9 +1183,31 @@ fn probe_loop() {
                             unsafe { release(dev_ptr) };
                         }
                         drop(_guard);
-                        if let Some(dev_id) = matched {
-                            let how = if want.buttons != 0 { "its buttons matched a held device" } else { "its stick or trigger matched a held device" };
-                            learn_own(dev_id, how);
+                        if !learned.is_empty() {
+                            for (port, dev_id, had_buttons) in learned {
+                                if port == 0 {
+                                    let how = if had_buttons { "its buttons matched a held device" } else { "its stick or trigger matched a held device" };
+                                    learn_own(dev_id, how);
+                                } else if super::seat_stamp() == stamp {
+                                    let added = {
+                                        let mut extra = OWN_EXTRA.lock().unwrap_or_else(|e| e.into_inner());
+                                        if extra.0 != stamp {
+                                            extra.0 = stamp;
+                                            extra.1.clear();
+                                        }
+                                        if !extra.1.iter().any(|(p, d, _)| *p == port || *d == dev_id) {
+                                            extra.1.push((port, dev_id, 0));
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    };
+                                    if added {
+                                        log!("input: GameInput device {dev_id:#x} is this copy's controller port {port} (probed held device)");
+                                        replay_device_callbacks(dev_id);
+                                    }
+                                }
+                            }
                             continue;
                         }
                     }

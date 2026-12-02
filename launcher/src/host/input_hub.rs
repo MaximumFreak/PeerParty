@@ -1680,6 +1680,15 @@ mod raw {
         if !hwnd.is_null() {
             for vk in 1u8..=254 {
                 if state[vk as usize] != 0 {
+                    let has_sided = match vk {
+                        0x10 => state[0xA0] != 0 || state[0xA1] != 0,
+                        0x11 => state[0xA2] != 0 || state[0xA3] != 0,
+                        0x12 => state[0xA4] != 0 || state[0xA5] != 0,
+                        _ => false,
+                    };
+                    if has_sided {
+                        continue;
+                    }
                     let scan = unsafe { MapVirtualKeyW(u32::from(vk), 0) } as u16;
                     let lp = make_key_lparam(scan, 0, false);
                     let msg = if is_alt && vk != 0x12 { WM_SYSKEYUP } else { WM_KEYUP };
@@ -1707,13 +1716,15 @@ mod raw {
             }
             if !st.routing.paused {
                 for (&dev, target) in &st.routing.mice {
-                    let was_active = !old_paused && old_routing.mice.get(&dev).is_some_and(|t| t.active);
-                    if target.active && target.virtual_cursor && !was_active {
+                    let was_vc = !old_paused && old_routing.mice.get(&dev).is_some_and(|t| t.active && t.virtual_cursor);
+                    if target.active && target.virtual_cursor && !was_vc {
                         let w = target.client_w.max(1) as i32;
                         let h = target.client_h.max(1) as i32;
-                        let pos = *st.mouse_pos.entry(dev).or_insert((w / 2, h / 2));
+                        let pos = st.mouse_pos.entry(dev).or_insert((w / 2, h / 2));
+                        pos.0 = pos.0.clamp(0, w - 1);
+                        pos.1 = pos.1.clamp(0, h - 1);
                         if let Some(fm) = target.mapping.fast_mouse() {
-                            fm.record_motion(0, 0, pos.0.clamp(0, w - 1), pos.1.clamp(0, h - 1));
+                            fm.record_motion(0, 0, pos.0, pos.1);
                         }
                         if let Some(wake) = target.wake_event.as_ref() {
                             wake.signal();
@@ -1807,6 +1818,14 @@ mod raw {
         let w = target.client_w.max(1);
         let h = target.client_h.max(1);
         let pos = st.mouse_pos.entry(device).or_insert((w as i32 / 2, h as i32 / 2));
+        if target.virtual_cursor
+            && let Some(fm) = target.mapping.fast_mouse()
+        {
+            let shm_pos = fm.cursor_xy();
+            if shm_pos != *pos {
+                *pos = shm_pos;
+            }
+        }
         let mut moved = false;
         let hwnd = target.hwnd as HWND;
         for &ev in events {

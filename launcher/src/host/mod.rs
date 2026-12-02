@@ -1514,9 +1514,9 @@ impl SessionHost {
     /// Pushes updated pinned KB/M targets to the dedicated high-priority Raw Input thread
     /// whenever assignments, target HWNDs, client sizes, or pause state change.
     fn sync_direct_routing(&mut self, front: bool) {
-        // Per-instance `active` already blocks only instances whose overlay is open;
-        // global `paused` only applies when the session leaves foreground or Layout Studio is open.
-        let paused = !front || self.layout_studio.active;
+        // Per-instance `active` already blocks only instances whose overlay is open or WatchOnly;
+        // global `paused` applies when the session leaves foreground, Layout Studio is open, or KB/M is off.
+        let paused = !front || self.layout_studio.active || self.kbm_off;
         let multi_mouse = self.multi_mouse_active();
         #[cfg(windows)]
         let wake_event = self.compositor.as_ref().and_then(|c| c.gpu_wake_handle());
@@ -1529,14 +1529,18 @@ impl SessionHost {
         for (i, prof) in self.profiles.iter().enumerate() {
             let hwnd = self.compositor.as_ref().and_then(|c| c.source_hwnd(i)).unwrap_or(0);
             let (cw, ch) = self.instances.get(i).and_then(|inst| inst.screen_size()).unwrap_or((1280, 720));
-            let active = self.instances.get(i).is_some_and(|inst| !inst.gone) && !self.panes.get(i).is_some_and(|p| p.visible);
+            let active = prof.mode != InstanceInputMode::WatchOnly
+                && self.instances.get(i).is_some_and(|inst| !inst.gone)
+                && !self.panes.get(i).is_some_and(|p| p.visible);
             if let KbmDeviceBinding::Pinned(k) = prof.keyboard {
                 any_pinned = true;
-                sig ^= k ^ ((hwnd as u64).rotate_left(13)) ^ (u64::from(active) << 3);
+                let h = k ^ ((i as u64).rotate_left(29)) ^ ((hwnd as u64).rotate_left(13)) ^ (u64::from(active) << 3);
+                sig = sig.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(h ^ 1);
             }
             if let KbmDeviceBinding::Pinned(m) = prof.mouse {
                 any_pinned = true;
-                sig ^= m.rotate_left(5) ^ ((hwnd as u64).rotate_left(19)) ^ (u64::from(cw) << 16) ^ u64::from(ch) ^ (u64::from(active) << 4);
+                let h = m.rotate_left(5) ^ ((i as u64).rotate_left(31)) ^ ((hwnd as u64).rotate_left(19)) ^ (u64::from(cw) << 16) ^ u64::from(ch) ^ (u64::from(active) << 4);
+                sig = sig.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(h ^ 2);
             }
         }
         if !any_pinned && !self.direct_routing_active {
@@ -1553,7 +1557,9 @@ impl SessionHost {
             let Some(block) = inst.input.as_ref() else { continue };
             let hwnd = self.compositor.as_ref().and_then(|c| c.source_hwnd(i)).unwrap_or(0);
             let (cw, ch) = inst.screen_size().unwrap_or((1280, 720));
-            let active = !inst.gone && !self.panes.get(i).is_some_and(|p| p.visible);
+            let active = prof.mode != InstanceInputMode::WatchOnly
+                && !inst.gone
+                && !self.panes.get(i).is_some_and(|p| p.visible);
             if let KbmDeviceBinding::Pinned(kb_key) = prof.keyboard {
                 routing.keyboards.insert(kb_key, input_hub::DirectKbTarget {
                     instance_idx: i,

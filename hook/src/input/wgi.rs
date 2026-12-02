@@ -122,7 +122,7 @@ const IID_IUNKNOWN: [u8; 16] = super::guid(0x00000000, 0x0000, 0x0000, [0xC0, 0x
 const IID_IAGILEOBJECT: [u8; 16] = super::guid(0x94EA2B94, 0xE9CC, 0x49E0, [0xC0, 0xFF, 0xEE, 0x64, 0xCA, 0x8F, 0x5B, 0x90]);
 const IID_EVENT_HANDLER_GAMEPAD: [u8; 16] = super::guid(0x8A7639EE, 0x624A, 0x501A, [0xBB, 0x53, 0x56, 0x2D, 0x1E, 0xC1, 0x1B, 0x52]);
 const IID_EVENT_HANDLER_RAW: [u8; 16] = super::guid(0x00621C22, 0x42E8, 0x529F, [0x92, 0x70, 0x83, 0x6B, 0x32, 0x93, 0x1D, 0x72]);
-const IID_EVENT_HANDLER_NAV: [u8; 16] = super::guid(0xA7297379, 0xCF94, 0x58AE, [0xAF, 0x79, 0x89, 0x83, 0x68, 0x6E, 0xED, 0x13]);
+const IID_EVENT_HANDLER_NAV: [u8; 16] = super::guid(0x9EAEC424, 0x75C1, 0x5871, [0x8D, 0xA9, 0xCE, 0x59, 0x0C, 0x65, 0x30, 0x45]);
 
 /// Tiny COM proxy wrapping a WinRT `ITypedEventHandler<IInspectable*, T*>` passed to
 /// `add_*Added`: hooks the controller class's vtable synchronously when WinRT fires
@@ -1145,7 +1145,7 @@ unsafe extern "system" fn put_vibration(this: usize, v: Vibration) -> i32 {
         let port = {
             let g = MULTI_GAMEPADS.lock().unwrap_or_else(|e| e.into_inner());
             if g.0 == super::seat_stamp() {
-                g.1.iter().find(|(_, p, _)| *p == this).map(|(port, _, _)| *port)
+                g.1.iter().find(|(p, _, _)| *p == this).map(|(_, port, _)| *port)
             } else {
                 None
             }
