@@ -1148,6 +1148,13 @@ impl Pads {
         None
     }
 
+    /// Whether `pin` is reserved for a currently open seat (`self.open[k] != Open::No`).
+    /// Pins on closed or exited seats do not block a controller from claiming another
+    /// player's open seat or an offline-pinned seat.
+    fn pinned_to_open_seat(&self, pin: DevicePin) -> bool {
+        self.pins.iter().enumerate().any(|(k, p)| *p == Some(pin) && self.open.get(k) != Some(&Open::No))
+    }
+
     /// Seats pinned controllers immediately, pre-seats unambiguous explicit `Controller`
     /// seats and `Auto` seats (`0 < M <= N` gamepads, tentative when `M < N`) at boot,
     /// seats remaining controllers when first used, and keeps track of twins.
@@ -1212,7 +1219,7 @@ impl Pads {
                     .iter()
                     .filter(|l| {
                         self.seat_of(&l.id).is_none()
-                            && !self.pins.contains(&Some(l.pin))
+                            && !self.pinned_to_open_seat(l.pin)
                             && !self.known.iter().any(|k| k.id.same(&l.id) && k.twin_of.is_some())
                     })
                     .collect();
@@ -1248,7 +1255,7 @@ impl Pads {
                     .filter(|l| {
                         l.kind == DeviceKind::Gamepad
                             && self.seat_of(&l.id).is_none()
-                            && !self.pins.contains(&Some(l.pin))
+                            && !self.pinned_to_open_seat(l.pin)
                             && !self.known.iter().any(|k| k.id.same(&l.id) && k.twin_of.is_some())
                     })
                     .collect();
@@ -1293,7 +1300,7 @@ impl Pads {
             let fresh_button = l.state.buttons & !self.known[i].buttons != 0;
             if let Some(of) = self.known[i].twin_of.clone() {
                 self.twin(i, l, &of, live);
-            } else if ((l.state.in_use() && !self.known[i].used) || fresh_button) && self.seat_of(&l.id).is_none() && !self.pins.contains(&Some(l.pin)) {
+            } else if ((l.state.in_use() && !self.known[i].used) || fresh_button) && self.seat_of(&l.id).is_none() && !self.pinned_to_open_seat(l.pin) {
                 self.first_use(i, l, live);
             } else if l.state.in_use()
                 && let Some(seat_idx) = self.seat_of(&l.id)
@@ -3194,5 +3201,26 @@ mod tests {
         poll(&mut pads);
         assert_eq!(names(&pads), [None, None], "3 pads > 2 Auto seats must not guess");
         assert!(pads.has_any_physical_pad());
+    }
+
+    #[test]
+    fn closed_pinned_seat_releases_controller_to_claim_remaining_seats() {
+        let (_g, mut pads) = fake_session();
+        pads.scanned.store(true, Ordering::Release);
+        pads.set_pins(vec![Some(DevicePin::XInput(0)), Some(DevicePin::XInput(1))]);
+        pads.set_open(vec![Open::Yes, Open::Yes]);
+        set_x(0, 0);
+        poll(&mut pads);
+        assert_eq!(names(&pads), [Some("XInput slot 0".into()), None]);
+
+        // Player 1 exits (seat 0 closes). Its pin must no longer lock XInput slot 0 out
+        // from claiming Player 2's offline-pinned seat on button press.
+        pads.set_open(vec![Open::No, Open::Yes]);
+        poll(&mut pads);
+        assert_eq!(names(&pads), [None, None]);
+
+        set_x(0, 0x1000);
+        poll(&mut pads);
+        assert_eq!(names(&pads), [None, Some("XInput slot 0".into())]);
     }
 }
