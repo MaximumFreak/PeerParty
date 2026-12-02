@@ -231,9 +231,9 @@ static SOCKETS: LazyLock<Mutex<HashMap<usize, SockKind>>> = LazyLock::new(Mutex:
 /// Per-socket peer-address aliases kept separately from `SOCKETS` so dialing a local slot
 /// via `127.0.0.1` or the PC's real LAN IP never overwrites a socket's `VlanBound` state.
 static ALIASED_PEERS: LazyLock<Mutex<HashMap<usize, HashMap<SocketAddrV4, Ipv4Addr>>>> = LazyLock::new(Mutex::default);
-/// Sockets opened/bound by PeerParty itself (`mesh`, `fwd`, `https`, `inet`, `photon`):
-/// never rewritten by `vlan` on send or receive.
-static OWN_SOCKETS: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(Mutex::default);
+/// Cached socket ownership (`true` = PeerParty's own socket, never rewritten by `vlan` on
+/// send or receive; `false` = game socket, avoiding repeated stack walks on unbound sends).
+static OWN_SOCKETS: LazyLock<Mutex<HashMap<usize, bool>>> = LazyLock::new(Mutex::default);
 static EXT_UDP: LazyLock<Mutex<HashMap<usize, Arc<ExtUdp>>>> = LazyLock::new(Mutex::default);
 static EXT_BY_LOCAL: LazyLock<Mutex<HashMap<SocketAddrV4, SocketAddrV4>>> = LazyLock::new(Mutex::default);
 static OVERLAPPED_SINK: OnceLock<Option<SocketAddrV4>> = OnceLock::new();
@@ -310,11 +310,28 @@ pub fn bypassed() -> bool {
 }
 
 pub fn note_own_socket(s: usize) {
-    crate::sys::lock(&OWN_SOCKETS).insert(s);
+    crate::sys::lock(&OWN_SOCKETS).insert(s, true);
+}
+
+pub fn note_socket_owner(s: usize, own: bool) {
+    crate::sys::lock(&OWN_SOCKETS).insert(s, own);
+}
+
+pub fn own_socket_cached(s: usize) -> Option<bool> {
+    crate::sys::lock(&OWN_SOCKETS).get(&s).copied()
 }
 
 pub fn is_own_socket(s: usize) -> bool {
-    crate::sys::lock(&OWN_SOCKETS).contains(&s)
+    matches!(crate::sys::lock(&OWN_SOCKETS).get(&s), Some(&true))
+}
+
+pub fn is_tracked_socket(s: usize) -> bool {
+    crate::sys::lock(&SOCKETS).contains_key(&s)
+}
+
+#[cfg(test)]
+pub(crate) fn clear_own_socket(s: usize) {
+    crate::sys::lock(&OWN_SOCKETS).remove(&s);
 }
 
 /// Whether `vlan` should run in this process: multi-instance / split-screen runs, unless
@@ -1337,6 +1354,10 @@ pub enum UdpSendAction {
 
 pub unsafe fn plan_udp_send(s: usize, to: *const u8, len: i32) -> UdpSendAction {
     let Some(st) = state() else { return UdpSendAction::Pass };
+    unsafe { plan_udp_send_in(st, s, to, len) }
+}
+
+unsafe fn plan_udp_send_in(st: &State, s: usize, to: *const u8, len: i32) -> UdpSendAction {
     if bypassed() || is_own_socket(s) {
         return UdpSendAction::Pass;
     }
@@ -1812,8 +1833,8 @@ unsafe extern "system" fn detour_bind(s: usize, name: *const u8, len: i32) -> i3
         note_own_socket(s);
         return unsafe { real.call(s, name, len) };
     }
-    // Defensive: clear any stale handle-reuse mark when a game thread binds `s`.
-    crate::sys::lock(&OWN_SOCKETS).remove(&s);
+    // Defensive: overwrite any stale handle-reuse mark when a game thread binds `s`.
+    note_socket_owner(s, false);
     let Some(st) = state() else {
         return unsafe { real.call(s, name, len) };
     };
@@ -2543,5 +2564,67 @@ mod tests {
         unregister_from_board(b, 0);
         unregister_from_board(b, 1);
         unregister_from_board(b, 2);
+    }
+
+    #[test]
+    fn own_socket_skips_vlan_udp_rewrite_for_local_slot_vlan_ip() {
+        use std::os::windows::io::AsRawSocket;
+
+        let key = format!("test-vlan-own-udp-{}", std::process::id());
+        let b = open_board(&key).expect("shared memory board");
+        let p0 = PeerId([0x41; 16]);
+        let p1 = PeerId([0x42; 16]);
+        let vip0 = redact::vlan_ip(&p0.0);
+        let vip1 = redact::vlan_ip(&p1.0);
+        let backing1 = backing_for_slot(1);
+        register_in_board(&b, 0, p0, vip0, backing_for_slot(0));
+        register_in_board(&b, 1, p1, vip1, backing1);
+
+        let st = State {
+            slot: 0,
+            peer_id: p0,
+            virtual_ip: vip0,
+            virtual_mac: redact::vlan_mac(&p0.0),
+            backing_ip: backing_for_slot(0),
+            loopback_base: 0,
+            loopback_span: 16,
+            hostname_lower: String::new(),
+            synthetic_hostname: None,
+            real_ifaces: OnceLock::new(),
+            board: Some(b),
+            snap: Mutex::new((Instant::now() - Duration::from_secs(10), Vec::new())),
+        };
+
+        let sock = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let raw = sock.as_raw_socket() as usize;
+        let mut to = [0u8; 16];
+        to[0..2].copy_from_slice(&AF_INET.to_le_bytes());
+        to[2..4].copy_from_slice(&51234u16.to_be_bytes());
+        to[4..8].copy_from_slice(&vip1.octets());
+
+        // Unmarked or negatively cached sockets sending to a local split-screen peer's
+        // 10.240/12 IP get rewritten to that slot's backing IP (game-to-game shortcut).
+        assert_eq!(own_socket_cached(raw), None);
+        note_socket_owner(raw, false);
+        assert_eq!(own_socket_cached(raw), Some(false));
+        assert!(!is_own_socket(raw));
+        match unsafe { plan_udp_send_in(&st, raw, to.as_ptr(), to.len() as i32) } {
+            UdpSendAction::Rewrite(buf) => {
+                assert_eq!(unsafe { parse_sa(buf.as_ptr(), 16) }, Some((SocketAddrV4::new(backing1, 51234), false)));
+            }
+            _ => panic!("expected unmarked socket to rewrite to local slot backing IP"),
+        }
+
+        // Once marked as PeerParty's own socket (e.g. a cloned Photon host sender),
+        // vlan must pass so ipfwd can route the reply back through the forwarder.
+        note_own_socket(raw);
+        assert_eq!(own_socket_cached(raw), Some(true));
+        assert!(is_own_socket(raw));
+        assert!(matches!(unsafe { plan_udp_send_in(&st, raw, to.as_ptr(), to.len() as i32) }, UdpSendAction::Pass));
+
+        clear_own_socket(raw);
+        let b = st.board.as_ref().unwrap();
+        unregister_from_board(b, 0);
+        unregister_from_board(b, 1);
     }
 }

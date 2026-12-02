@@ -354,7 +354,15 @@ impl Host {
                 continue;
             };
             s.set_read_timeout(Some(Duration::from_millis(200)))?;
-            senders.push(Some(s.try_clone()?));
+            let sender = s.try_clone()?;
+            // try_clone duplicates the WinSock handle without going through bind(), so
+            // mark it as PeerParty's own socket; otherwise split-screen vlan::plan_udp_send
+            // would rewrite replies to a peer's 10.240/12 address to its local backing IP
+            // instead of letting ipfwd route them back through the forwarder.
+            if crate::net::vlan::active() {
+                crate::net::vlan::note_own_socket(std::os::windows::io::AsRawSocket::as_raw_socket(&sender) as usize);
+            }
+            senders.push(Some(sender));
             let (tx, stop) = (tx.clone(), stop.clone());
             let mut allowed = Allowed::new(opt.allow.clone());
             threads.push(thread::Builder::new().name(format!("pp-photon-rx{i}")).spawn(move || {

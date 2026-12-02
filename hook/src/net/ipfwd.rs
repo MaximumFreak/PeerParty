@@ -362,6 +362,7 @@ unsafe fn broadcast_target(s: usize, to: *const u8, len: i32) -> Option<(&'stati
 
 /// WSASendMsg: a datagram to a virtual LAN peer or stand-in goes where sendto's would;
 /// a game broadcast fans out to local virtual LAN slots and relays to remote peers.
+#[inline(never)]
 unsafe extern "system" fn detour_sendmsg(s: usize, msg: *const u8, flags: u32, sent: *mut u32, ov: *mut u8, done: *mut u8) -> i32 {
     let real = unsafe { std::mem::transmute::<usize, WsaSendMsg>(*REAL_SENDMSG.get().unwrap()) };
     overlapped_reused(ov as usize);
@@ -369,7 +370,19 @@ unsafe extern "system" fn detour_sendmsg(s: usize, msg: *const u8, flags: u32, s
     let len = if len.is_null() { 0 } else { unsafe { *len } };
     const WSAMSG_SIZE: usize = if cfg!(target_pointer_width = "64") { 56 } else { 28 };
     if crate::net::vlan::active() && !crate::net::vlan::bypassed() && !to.is_null() {
-        match unsafe { crate::net::vlan::plan_udp_send(s, to, len) } {
+        // PeerParty sockets that bypassed bind() (such as try_clone() duplicates) aren't
+        // in OWN_SOCKETS yet; detect them once on first send so vlan doesn't rewrite
+        // their replies before udp_target() runs.
+        let own = match crate::net::vlan::own_socket_cached(s) {
+            Some(own) => own,
+            None => {
+                let own = !crate::net::vlan::is_tracked_socket(s)
+                    && crate::net::vlan::caller_is_peerparty();
+                crate::net::vlan::note_socket_owner(s, own);
+                own
+            }
+        };
+        match if own { crate::net::vlan::UdpSendAction::Pass } else { unsafe { crate::net::vlan::plan_udp_send(s, to, len) } } {
             crate::net::vlan::UdpSendAction::Pass => {}
             crate::net::vlan::UdpSendAction::Refuse(err) => {
                 unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
@@ -1003,27 +1016,57 @@ unsafe fn connect_target(s: usize, to: *const u8, len: i32) -> Option<[u8; 28]> 
     unsafe { tcp_target(to, len) }
 }
 
-#[inline(never)]
-unsafe extern "system" fn detour_connect(s: usize, name: *const u8, len: i32) -> i32 {
-    let real = CONNECT.get().unwrap();
-    if crate::net::vlan::active() {
-        if crate::net::vlan::caller_is_peerparty() {
+/// Outcome of deciding where a `connect` / `WSAConnect` / `ConnectEx` call should go.
+#[derive(Debug, PartialEq, Eq)]
+enum ConnectPlan {
+    Pass,
+    Rewrite([u8; 28]),
+    Refuse(i32),
+}
+
+/// Applies virtual LAN rewriting (for game callers) and then PeerParty stand-in/virtual
+/// LAN forwarding. PeerParty's own callers skip `vlan` rewriting (and mark their socket
+/// as own) but still fall through to `ipfwd` so internal bridges such as the Photon
+/// `wss://` proxy can dial `198.18.0.0/15` stand-ins in split-screen mode.
+unsafe fn plan_connect_with(
+    s: usize,
+    name: *const u8,
+    len: i32,
+    vlan_active: bool,
+    peerparty_caller: bool,
+    tcp_only: bool,
+    ipfwd_target: impl FnOnce() -> Option<[u8; 28]>,
+) -> ConnectPlan {
+    if vlan_active {
+        if peerparty_caller {
             crate::net::vlan::note_own_socket(s);
-            return unsafe { real.call(s, name, len) };
-        }
-        let is_udp = unsafe { is_datagram(s) };
-        match unsafe { crate::net::vlan::rewrite_connect(s, name, len, is_udp) } {
-            crate::net::vlan::ConnectAction::Pass => {}
-            crate::net::vlan::ConnectAction::Rewrite(buf) => return unsafe { real.call(s, buf.as_ptr(), len.min(ADDR_MAX)) },
-            crate::net::vlan::ConnectAction::Refuse(err) => {
-                unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
-                return -1;
+        } else {
+            let is_udp = !tcp_only && unsafe { is_datagram(s) };
+            match unsafe { crate::net::vlan::rewrite_connect(s, name, len, is_udp) } {
+                crate::net::vlan::ConnectAction::Pass => {}
+                crate::net::vlan::ConnectAction::Rewrite(buf) => return ConnectPlan::Rewrite(buf),
+                crate::net::vlan::ConnectAction::Refuse(err) => return ConnectPlan::Refuse(err),
             }
         }
     }
-    match unsafe { connect_target(s, name, len) } {
-        Some(buf) => unsafe { real.call(s, buf.as_ptr(), len.min(ADDR_MAX)) },
-        None => unsafe { real.call(s, name, len) },
+    match ipfwd_target() {
+        Some(buf) => ConnectPlan::Rewrite(buf),
+        None => ConnectPlan::Pass,
+    }
+}
+
+#[inline(never)]
+unsafe extern "system" fn detour_connect(s: usize, name: *const u8, len: i32) -> i32 {
+    let real = CONNECT.get().unwrap();
+    let vlan_active = crate::net::vlan::active();
+    let own = vlan_active && crate::net::vlan::caller_is_peerparty();
+    match unsafe { plan_connect_with(s, name, len, vlan_active, own, false, || connect_target(s, name, len)) } {
+        ConnectPlan::Pass => unsafe { real.call(s, name, len) },
+        ConnectPlan::Rewrite(buf) => unsafe { real.call(s, buf.as_ptr(), len.min(ADDR_MAX)) },
+        ConnectPlan::Refuse(err) => {
+            unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
+            -1
+        }
     }
 }
 
@@ -1038,33 +1081,32 @@ unsafe extern "system" fn detour_wsaconnect(
     gqos: *mut u8,
 ) -> i32 {
     let real = WSACONNECT.get().unwrap();
-    if crate::net::vlan::active() {
-        if crate::net::vlan::caller_is_peerparty() {
-            crate::net::vlan::note_own_socket(s);
-            return unsafe { real.call(s, name, len, caller, callee, sqos, gqos) };
+    let vlan_active = crate::net::vlan::active();
+    let own = vlan_active && crate::net::vlan::caller_is_peerparty();
+    match unsafe { plan_connect_with(s, name, len, vlan_active, own, false, || connect_target(s, name, len)) } {
+        ConnectPlan::Pass => unsafe { real.call(s, name, len, caller, callee, sqos, gqos) },
+        ConnectPlan::Rewrite(buf) => unsafe { real.call(s, buf.as_ptr(), len.min(ADDR_MAX), caller, callee, sqos, gqos) },
+        ConnectPlan::Refuse(err) => {
+            unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
+            -1
         }
-        let is_udp = unsafe { is_datagram(s) };
-        match unsafe { crate::net::vlan::rewrite_connect(s, name, len, is_udp) } {
-            crate::net::vlan::ConnectAction::Pass => {}
-            crate::net::vlan::ConnectAction::Rewrite(buf) => {
-                return unsafe { real.call(s, buf.as_ptr(), len.min(ADDR_MAX), caller, callee, sqos, gqos) };
-            }
-            crate::net::vlan::ConnectAction::Refuse(err) => {
-                unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
-                return -1;
-            }
-        }
-    }
-    match unsafe { connect_target(s, name, len) } {
-        Some(buf) => unsafe { real.call(s, buf.as_ptr(), len.min(ADDR_MAX), caller, callee, sqos, gqos) },
-        None => unsafe { real.call(s, name, len, caller, callee, sqos, gqos) },
     }
 }
 
+#[inline(never)]
 unsafe extern "system" fn detour_sendto(s: usize, data: *const u8, n: i32, flags: i32, to: *const u8, len: i32) -> i32 {
     let real = SENDTO.get().unwrap();
     if crate::net::vlan::active() && !crate::net::vlan::bypassed() && !to.is_null() {
-        match unsafe { crate::net::vlan::plan_udp_send(s, to, len) } {
+        let own = match crate::net::vlan::own_socket_cached(s) {
+            Some(own) => own,
+            None => {
+                let own = !crate::net::vlan::is_tracked_socket(s)
+                    && crate::net::vlan::caller_is_peerparty();
+                crate::net::vlan::note_socket_owner(s, own);
+                own
+            }
+        };
+        match if own { crate::net::vlan::UdpSendAction::Pass } else { unsafe { crate::net::vlan::plan_udp_send(s, to, len) } } {
             crate::net::vlan::UdpSendAction::Pass => {}
             crate::net::vlan::UdpSendAction::Refuse(err) => {
                 unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
@@ -1122,6 +1164,7 @@ unsafe extern "system" fn detour_sendto(s: usize, data: *const u8, n: i32, flags
     r
 }
 
+#[inline(never)]
 unsafe extern "system" fn detour_wsasendto(
     s: usize,
     bufs: *const u8,
@@ -1136,7 +1179,16 @@ unsafe extern "system" fn detour_wsasendto(
     let real = WSASENDTO.get().unwrap();
     overlapped_reused(ov as usize);
     if crate::net::vlan::active() && !crate::net::vlan::bypassed() && !to.is_null() {
-        match unsafe { crate::net::vlan::plan_udp_send(s, to, len) } {
+        let own = match crate::net::vlan::own_socket_cached(s) {
+            Some(own) => own,
+            None => {
+                let own = !crate::net::vlan::is_tracked_socket(s)
+                    && crate::net::vlan::caller_is_peerparty();
+                crate::net::vlan::note_socket_owner(s, own);
+                own
+            }
+        };
+        match if own { crate::net::vlan::UdpSendAction::Pass } else { unsafe { crate::net::vlan::plan_udp_send(s, to, len) } } {
             crate::net::vlan::UdpSendAction::Pass => {}
             crate::net::vlan::UdpSendAction::Refuse(err) => {
                 unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
@@ -1607,25 +1659,15 @@ unsafe extern "system" fn detour_connectex(
 ) -> i32 {
     let real = unsafe { std::mem::transmute::<usize, ConnectEx>(*REAL_CONNECTEX.get().unwrap()) };
     overlapped_reused(ov as usize);
-    if crate::net::vlan::active() {
-        if crate::net::vlan::caller_is_peerparty() {
-            crate::net::vlan::note_own_socket(s);
-            return unsafe { real(s, name, len, send, send_len, sent, ov) };
+    let vlan_active = crate::net::vlan::active();
+    let own = vlan_active && crate::net::vlan::caller_is_peerparty();
+    match unsafe { plan_connect_with(s, name, len, vlan_active, own, true, || tcp_target(name, len)) } {
+        ConnectPlan::Pass => unsafe { real(s, name, len, send, send_len, sent, ov) },
+        ConnectPlan::Rewrite(buf) => unsafe { real(s, buf.as_ptr(), len.min(ADDR_MAX), send, send_len, sent, ov) },
+        ConnectPlan::Refuse(err) => {
+            unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
+            0
         }
-        match unsafe { crate::net::vlan::rewrite_connect(s, name, len, false) } {
-            crate::net::vlan::ConnectAction::Pass => {}
-            crate::net::vlan::ConnectAction::Rewrite(buf) => {
-                return unsafe { real(s, buf.as_ptr(), len.min(ADDR_MAX), send, send_len, sent, ov) };
-            }
-            crate::net::vlan::ConnectAction::Refuse(err) => {
-                unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
-                return 0;
-            }
-        }
-    }
-    match unsafe { tcp_target(name, len) } {
-        Some(buf) => unsafe { real(s, buf.as_ptr(), len.min(ADDR_MAX), send, send_len, sent, ov) },
-        None => unsafe { real(s, name, len, send, send_len, sent, ov) },
     }
 }
 
@@ -1768,5 +1810,38 @@ mod tests {
         let got = unsafe { gather_wsabufs(bufs.as_ptr().cast(), 3, 64) };
         assert_eq!(got.as_deref(), Some(&b"hello world"[..]));
         assert!(unsafe { gather_wsabufs(bufs.as_ptr().cast(), 3, 5) }.is_none());
+    }
+
+    #[test]
+    fn peerparty_connect_in_vlan_mode_still_reaches_ipfwd_target() {
+        let fake_sock = 0x7FFF_0099usize;
+        let mut stand_in = [0u8; 16];
+        stand_in[0..2].copy_from_slice(&AF_INET.to_le_bytes());
+        stand_in[2..4].copy_from_slice(&9093u16.to_be_bytes());
+        stand_in[4..8].copy_from_slice(&[198, 19, 1, 2]);
+        let fwd_listener = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 54321);
+        let expected = unsafe { rewritten(stand_in.as_ptr(), 16, fwd_listener, false) };
+
+        // In split-screen (vlan active), a PeerParty caller dialing a 198.18/15 stand-in
+        // (such as Photon's wss:// proxy) must still mark the socket as own AND reach the
+        // ipfwd target resolver instead of returning early before connect_target/tcp_target.
+        let plan = unsafe {
+            plan_connect_with(fake_sock, stand_in.as_ptr(), 16, true, true, true, || Some(expected))
+        };
+        assert_eq!(plan, ConnectPlan::Rewrite(expected));
+        assert!(crate::net::vlan::is_own_socket(fake_sock));
+
+        // PeerParty's own non-stand-in TCP connections (LAN/loopback/internet) pass through
+        // untouched because tcp_target returns None for non-routable addresses.
+        let mut lan = [0u8; 16];
+        lan[0..2].copy_from_slice(&AF_INET.to_le_bytes());
+        lan[2..4].copy_from_slice(&9093u16.to_be_bytes());
+        lan[4..8].copy_from_slice(&[192, 168, 1, 50]);
+        let pass = unsafe {
+            plan_connect_with(fake_sock, lan.as_ptr(), 16, true, true, true, || tcp_target(lan.as_ptr(), 16))
+        };
+        assert_eq!(pass, ConnectPlan::Pass);
+
+        crate::net::vlan::clear_own_socket(fake_sock);
     }
 }
