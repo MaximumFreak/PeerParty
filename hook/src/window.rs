@@ -1126,7 +1126,8 @@ fn reposition_window_with(pane: PaneRect, notify_resize: bool) {
     }
     let spawned = std::thread::Builder::new().name("peerparty-pane".into()).spawn(|| {
         loop {
-            while let Some((p, notify)) = crate::sys::lock(&PENDING_PANE).take() {
+            loop {
+                let Some((p, notify)) = crate::sys::lock(&PENDING_PANE).take() else { break };
                 put_in_pane(p, notify);
             }
             REPOSITIONING.store(false, Ordering::Release);
@@ -1138,7 +1139,8 @@ fn reposition_window_with(pane: PaneRect, notify_resize: bool) {
     });
     if spawned.is_err() {
         REPOSITIONING.store(false, Ordering::Release);
-        if let Some((p, notify)) = crate::sys::lock(&PENDING_PANE).take() {
+        let pending = crate::sys::lock(&PENDING_PANE).take();
+        if let Some((p, notify)) = pending {
             put_in_pane(p, notify);
         }
     }

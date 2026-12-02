@@ -1816,21 +1816,49 @@ unsafe extern "system" fn detour_bind(s: usize, name: *const u8, len: i32) -> i3
     unsafe { real.call(s, name, len) }
 }
 
+/// Binds a `DeferredTcp` socket onto `backing_ip:0` and promotes its `SOCKETS` entry
+/// to `VlanBound`. Drops `SOCKETS` before calling WinSock or updating the map.
+unsafe fn materialize_deferred_tcp(s: usize, backing_ip: Ipv4Addr) -> Option<Result<u16, i32>> {
+    let v6 = match crate::sys::lock(&SOCKETS).get(&s).copied() {
+        Some(SockKind::DeferredTcp { v6 }) => v6,
+        _ => return None,
+    };
+    let rc = unsafe { real_bind_addr(s, SocketAddrV4::new(backing_ip, 0), v6) };
+    if rc != 0 {
+        return Some(Err(rc));
+    }
+    let port = unsafe { real_sockname(s) }.map(|(a, _)| a.port()).unwrap_or(0);
+    let mut map = crate::sys::lock(&SOCKETS);
+    if matches!(map.get(&s), Some(SockKind::DeferredTcp { .. })) {
+        map.insert(s, SockKind::VlanBound { is_udp: false, port, v6, mcast_loop: false });
+    }
+    Some(Ok(port))
+}
+
 #[inline(never)]
 unsafe extern "system" fn detour_listen(s: usize, backlog: i32) -> i32 {
     let real = LISTEN.get().unwrap();
     if !caller_is_peerparty()
         && let Some(st) = state()
-        && let Some(SockKind::DeferredTcp { v6 }) = crate::sys::lock(&SOCKETS).get(&s).copied()
     {
-        mark_lan_wanted();
-        let rc = unsafe { real_bind_addr(s, SocketAddrV4::new(st.backing_ip, 0), v6) };
-        if rc != 0 {
-            return rc;
+        if let Some(res) = unsafe { materialize_deferred_tcp(s, st.backing_ip) } {
+            match res {
+                Ok(port) => {
+                    mark_lan_wanted();
+                    board_port_op(st, false, false, port, true);
+                }
+                Err(rc) => return rc,
+            }
+        } else {
+            let bound_port = match crate::sys::lock(&SOCKETS).get(&s).copied() {
+                Some(SockKind::VlanBound { is_udp: false, port, .. }) if port != 0 => Some(port),
+                _ => None,
+            };
+            if let Some(port) = bound_port {
+                mark_lan_wanted();
+                board_port_op(st, false, false, port, true);
+            }
         }
-        let port = unsafe { real_sockname(s) }.map(|(a, _)| a.port()).unwrap_or(0);
-        crate::sys::lock(&SOCKETS).insert(s, SockKind::VlanBound { is_udp: false, port, v6, mcast_loop: false });
-        board_port_op(st, false, false, port, true);
     }
     unsafe { real.call(s, backlog) }
 }
@@ -1841,13 +1869,8 @@ unsafe extern "system" fn detour_getsockname(s: usize, name: *mut u8, namelen: *
     if caller_is_peerparty() {
         return unsafe { real.call(s, name, namelen) };
     }
-    if let Some(st) = state()
-        && let Some(SockKind::DeferredTcp { v6 }) = crate::sys::lock(&SOCKETS).get(&s).copied()
-    {
-        if unsafe { real_bind_addr(s, SocketAddrV4::new(st.backing_ip, 0), v6) } == 0 {
-            let port = unsafe { real_sockname(s) }.map(|(a, _)| a.port()).unwrap_or(0);
-            crate::sys::lock(&SOCKETS).insert(s, SockKind::VlanBound { is_udp: false, port, v6, mcast_loop: false });
-        }
+    if let Some(st) = state() {
+        let _ = unsafe { materialize_deferred_tcp(s, st.backing_ip) };
     }
     let rc = unsafe { real.call(s, name, namelen) };
     if rc == 0 {
@@ -2338,5 +2361,74 @@ mod tests {
         let addr = overlapped_sink_addr().expect("sink bound");
         assert_eq!(*addr.ip(), Ipv4Addr::LOCALHOST);
         assert!(peerparty_core::own::is_held(false, addr.port()));
+    }
+
+    #[test]
+    fn deferred_tcp_getsockname_materializes_without_deadlocking() {
+        use windows_sys::Win32::Networking::WinSock::{INVALID_SOCKET, IPPROTO_TCP, SOCK_STREAM, closesocket, socket};
+
+        // Ensure WinSock is initialized via std::net.
+        let _wsa = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let s = unsafe { socket(AF_INET as i32, SOCK_STREAM as i32, IPPROTO_TCP) };
+        assert_ne!(s, INVALID_SOCKET);
+        struct Guard(usize);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                crate::sys::lock(&SOCKETS).remove(&self.0);
+                unsafe { closesocket(self.0) };
+            }
+        }
+        let _guard = Guard(s);
+
+        // Simulate deferred TCP `bind(0.0.0.0:0)` followed by `getsockname()`.
+        let backing = backing_for_slot(0);
+        crate::sys::lock(&SOCKETS).insert(s, SockKind::DeferredTcp { v6: false });
+
+        let port = unsafe { materialize_deferred_tcp(s, backing) }
+            .expect("deferred TCP socket should materialize")
+            .expect("backing bind should succeed");
+        assert_ne!(port, 0);
+        assert_eq!(
+            crate::sys::lock(&SOCKETS).get(&s).copied(),
+            Some(SockKind::VlanBound { is_udp: false, port, v6: false, mcast_loop: false })
+        );
+        assert_eq!(unsafe { real_sockname(s) }, Some((SocketAddrV4::new(backing, port), false)));
+        // Subsequent call sees `VlanBound`, not `DeferredTcp`.
+        assert_eq!(unsafe { materialize_deferred_tcp(s, backing) }, None);
+    }
+
+    #[test]
+    fn deferred_tcp_listen_materializes_and_accepts_connections() {
+        use std::net::TcpStream;
+        use windows_sys::Win32::Networking::WinSock::{INVALID_SOCKET, IPPROTO_TCP, SOCK_STREAM, closesocket, listen, socket};
+
+        let _wsa = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let s = unsafe { socket(AF_INET as i32, SOCK_STREAM as i32, IPPROTO_TCP) };
+        assert_ne!(s, INVALID_SOCKET);
+        struct Guard(usize);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                crate::sys::lock(&SOCKETS).remove(&self.0);
+                unsafe { closesocket(self.0) };
+            }
+        }
+        let _guard = Guard(s);
+
+        // Simulate deferred TCP `bind(0.0.0.0:0)` followed by `listen()`.
+        let backing = backing_for_slot(1);
+        crate::sys::lock(&SOCKETS).insert(s, SockKind::DeferredTcp { v6: false });
+
+        let port = unsafe { materialize_deferred_tcp(s, backing) }
+            .expect("deferred TCP socket should materialize")
+            .expect("backing bind should succeed");
+        assert_ne!(port, 0);
+        assert_eq!(
+            crate::sys::lock(&SOCKETS).get(&s).copied(),
+            Some(SockKind::VlanBound { is_udp: false, port, v6: false, mcast_loop: false })
+        );
+        assert_eq!(unsafe { listen(s, 1) }, 0, "listen succeeds on materialized socket");
+
+        let client = TcpStream::connect_timeout(&SocketAddr::V4(SocketAddrV4::new(backing, port)), Duration::from_secs(2));
+        assert!(client.is_ok(), "TCP client connects to materialized listener on {backing}:{port}");
     }
 }

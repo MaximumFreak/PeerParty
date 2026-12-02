@@ -244,7 +244,8 @@ where
 }
 
 fn drop_texture() {
-    if let Some(t) = crate::sys::lock(&TEX).take() {
+    let tex = crate::sys::lock(&TEX).take();
+    if let Some(t) = tex {
         release(t.tex);
         release(t.device);
     }

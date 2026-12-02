@@ -353,7 +353,8 @@ pub fn close_handle(h: usize) -> i32 {
     }
     crate::sys::lock(&NOTIFY).listeners.remove(&h);
     crate::sys::lock(&ENUMS).remove(&h);
-    if let Some(s) = crate::sys::lock(&SESSIONS).remove(&h) {
+    let removed = crate::sys::lock(&SESSIONS).remove(&h);
+    if let Some(s) = removed {
         if let (Some(lid), Some(lan)) = (s.lobby_id, net::lan()) {
             let _ = lan.leave(&lid);
         }
