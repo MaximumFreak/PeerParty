@@ -265,6 +265,38 @@ fn image(pid: u32) -> Option<String> {
     ok.then(|| String::from_utf16_lossy(&buf[..len as usize]))
 }
 
+fn should_hide_xlive_attach(process: windows_sys::Win32::Foundation::HANDLE) -> bool {
+    use peerparty_protocol::env as penv;
+    use windows_sys::Win32::System::Threading::QueryFullProcessImageNameW;
+    if std::env::var_os(penv::ACTIVE).is_none() {
+        return false;
+    }
+    if std::env::var(penv::NETWORK).is_ok_and(|v| v.trim().eq_ignore_ascii_case("official")) {
+        return false;
+    }
+    if std::env::var(penv::SKIP).is_ok_and(|v| v.split([',', ';']).any(|s| s.trim().eq_ignore_ascii_case("gfwl"))) {
+        return false;
+    }
+    let mut buf = vec![0u16; 1024];
+    let mut len = buf.len() as u32;
+    if unsafe { QueryFullProcessImageNameW(process, 0, buf.as_mut_ptr(), &mut len) } == 0 {
+        return false;
+    }
+    let img = String::from_utf16_lossy(&buf[..len as usize]);
+    if Path::new(&img).parent().is_some_and(|d| d.join("xlive.dll").is_file()) {
+        return false;
+    }
+    // This launcher is x64 and the target is WOW64 x86, so only SysWOW64 is loadable by it.
+    let sys_root = std::env::var_os("SystemRoot").unwrap_or_else(|| std::ffi::OsString::from(r"C:\Windows"));
+    if Path::new(&sys_root).join(r"SysWOW64\xlive.dll").is_file() {
+        return false;
+    }
+    if std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("xlive.dll").is_file())) {
+        return false;
+    }
+    true
+}
+
 /// `peerparty --attach -p <pid> -tid <tid>`: Windows started a package's process
 /// suspended for us (step 3). Inject and resume it.
 /// `--attach -p <pid> -tid <tid>`: Windows runs this for a packaged game's first
@@ -289,8 +321,9 @@ pub fn attach(args: &[String]) -> Result<u32, String> {
     unsafe { IsWow64Process2(process, &mut machine, &mut native) };
     let x86 = machine == 0x014c;
     let pi = PROCESS_INFORMATION { hProcess: process, hThread: thread, dwProcessId: pid, dwThreadId: tid };
+    let hide_xlive = x86 && should_hide_xlive_attach(process);
     let result = crate::hooks::extract(x86).and_then(|dll| unsafe {
-        if x86 { super::wow64::inject(&pi, &dll, false) } else { super::launch::inject_x64(&pi, &dll) }
+        if x86 { super::wow64::inject(&pi, &dll, hide_xlive) } else { super::launch::inject_x64(&pi, &dll) }
     });
     // The hook's child following (hook/src/child.rs) asks for this when the program
     // that started the child wanted it suspended.

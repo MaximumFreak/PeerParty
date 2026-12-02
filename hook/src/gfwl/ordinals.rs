@@ -151,31 +151,22 @@ pub unsafe extern "system" fn xnet_unregister_key(_xnkid: *const c_void) -> i32 
 
 pub unsafe extern "system" fn xnet_xnaddr_to_inaddr(
     pxna: *const u8,
-    _pxnkid: *const c_void,
+    pxnkid: *const c_void,
     pina: *mut u32,
 ) -> i32 {
-    if !pxna.is_null() && !pina.is_null() {
-        unsafe { pina.write_unaligned(pxna.cast::<u32>().read_unaligned()) };
-    }
-    0
+    unsafe { state::register_xnaddr(pxna, pxnkid.cast(), pina) }
 }
 
 pub unsafe extern "system" fn xnet_inaddr_to_xnaddr(
-    _ina: u32,
+    ina: u32,
     pxna: *mut u8,
     pxnkid: *mut u8,
 ) -> i32 {
-    if !pxna.is_null() {
-        state::fill_title_xnaddr(pxna);
-    }
-    if !pxnkid.is_null() {
-        unsafe { std::ptr::write_bytes(pxnkid, 0, 8) };
-    }
-    0
+    unsafe { state::lookup_xnaddr(ina, pxna, pxnkid) }
 }
 
-pub unsafe extern "system" fn xnet_unregister_inaddr(_ina: u32) -> i32 {
-    0
+pub unsafe extern "system" fn xnet_unregister_inaddr(ina: u32) -> i32 {
+    state::unregister_inaddr(ina)
 }
 
 pub unsafe extern "system" fn xnet_xnaddr_to_machine_id(pxna: *const u8, out_id: *mut u64) -> i32 {

@@ -4,11 +4,12 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
-use peerparty_core::{Attr, Lobby, PeerId, Permission, Value};
+use peerparty_core::{Attr, Event, Lobby, PeerId, Permission, Query, Value};
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::Threading::SetEvent;
 
@@ -313,6 +314,26 @@ pub unsafe fn session_create(
     unsafe { complete_overlapped(overlapped, ERROR_SUCCESS, 0) }
 }
 
+fn search_lan_sessions(max_results: u32) -> Vec<Lobby> {
+    let Some(lan) = net::lan() else {
+        return Vec::new();
+    };
+    net::subscribe(net::Front::Gfwl);
+    let mut q = Query::new("gfwl.session");
+    q.max_results = max_results.clamp(1, 100);
+    let id = lan.search(q);
+    let deadline = Instant::now() + Duration::from_millis(2500);
+    let keep = |e: &Event| matches!(e, Event::SearchDone { .. });
+    while Instant::now() < deadline {
+        let mine = |e: &Event| matches!(e, Event::SearchDone { search, .. } if *search == id);
+        if let Some(Event::SearchDone { results, .. }) = net::take_one(net::Front::Gfwl, mine, keep) {
+            return results;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    lan.my_lobbies("gfwl.session")
+}
+
 pub unsafe fn session_search(
     max_results: u32,
     cb_buf: *mut u32,
@@ -323,26 +344,55 @@ pub unsafe fn session_search(
     if cb_buf.is_null() {
         return ERROR_INVALID_PARAMETER;
     }
-    let lobbies: Vec<Lobby> = net::lan()
-        .map(|l| l.my_lobbies("gfwl.session"))
-        .unwrap_or_default();
-    let count = lobbies.len().min(max_results as usize);
-    let Some(needed) = count.checked_mul(SEARCH_RESULT_SIZE).and_then(|n| n.checked_add(8)) else {
-        return ERROR_INVALID_PARAMETER;
-    };
-    let Ok(needed_u32) = u32::try_from(needed) else {
+    let capped = max_results.min(100) as usize;
+    let Some(max_needed) = capped.checked_mul(SEARCH_RESULT_SIZE).and_then(|n| n.checked_add(8)) else {
         return ERROR_INVALID_PARAMETER;
     };
     let provided = unsafe { cb_buf.read_unaligned() } as usize;
-    unsafe { cb_buf.write_unaligned(needed_u32) };
-    if results.is_null() || provided < needed {
+    // Two-call size probe: answer from `max_results` immediately without blocking on a
+    // LAN search (avoids double-blocking and TOCTOU size mismatches).
+    if results.is_null() {
+        unsafe { cb_buf.write_unaligned(max_needed as u32) };
+        return ERROR_INSUFFICIENT_BUFFER;
+    }
+    let lobbies = if capped == 0 { Vec::new() } else { search_lan_sessions(capped as u32) };
+    let count = lobbies.len().min(capped);
+    let Some(needed) = count.checked_mul(SEARCH_RESULT_SIZE).and_then(|n| n.checked_add(8)) else {
+        return ERROR_INVALID_PARAMETER;
+    };
+    unsafe { cb_buf.write_unaligned(needed as u32) };
+    if provided < needed {
         return ERROR_INSUFFICIENT_BUFFER;
     }
     unsafe {
-        std::ptr::write_bytes(results.cast::<u8>(), 0, needed);
-        let hdr = results.cast::<u32>();
+        let base = results.cast::<u8>();
+        std::ptr::write_bytes(base, 0, needed);
+        let hdr = base.cast::<u32>();
         hdr.add(0).write_unaligned(count as u32);
-        hdr.add(1).write_unaligned(if count > 0 { results as u32 + 8 } else { 0 });
+        hdr.add(1).write_unaligned(if count > 0 { base.add(8) as usize as u32 } else { 0 });
+        for (idx, lobby) in lobbies.iter().take(count).enumerate() {
+            let entry = base.add(8 + idx * SEARCH_RESULT_SIZE);
+            let sid = lobby
+                .attr("gfwl_sid")
+                .and_then(|a| u64::from_str_radix(a.value.text().trim(), 16).ok())
+                .unwrap_or_else(|| peer_xuid(lobby.owner));
+            let ip = net::lan()
+                .and_then(|l| l.peer_direct_ip(lobby.owner).or_else(|| l.peer_ip(lobby.owner)))
+                .and_then(|ip| match ip {
+                    IpAddr::V4(v4) => Some(v4),
+                    IpAddr::V6(_) => None,
+                })
+                .unwrap_or(Ipv4Addr::LOCALHOST);
+            // XSESSION_INFO: +0 sessionID (8), +8 hostAddress XNADDR (36), +44 keyExchangeKey (16)
+            std::ptr::copy_nonoverlapping(sid.to_le_bytes().as_ptr(), entry, 8);
+            fill_xnaddr(entry.add(8), ip, peer_xuid(lobby.owner));
+            let filled = lobby.members.len().min(lobby.max_members as usize) as u32;
+            let open = lobby.max_members.saturating_sub(filled);
+            entry.add(60).cast::<u32>().write_unaligned(open);
+            entry.add(64).cast::<u32>().write_unaligned(0);
+            entry.add(68).cast::<u32>().write_unaligned(filled);
+            entry.add(72).cast::<u32>().write_unaligned(0);
+        }
     }
     unsafe { complete_overlapped(overlapped, ERROR_SUCCESS, count as u32) }
 }
@@ -409,23 +459,77 @@ pub unsafe fn pbuffer_get_bytes(ptr: *mut u8, offset: u32, dst: *mut u8, size: u
 
 // --- XNet -------------------------------------------------------------------------------
 
+pub const WSAEINVAL: i32 = 10022;
+
+static XNET_ADDRS: LazyLock<Mutex<HashMap<u32, ([u8; 36], [u8; 8])>>> = LazyLock::new(Mutex::default);
+
 /// XNADDR is 36 bytes:
 ///   +0: ina (4), +4: inaOnline (4), +8: wPortOnline (2, big-endian),
 ///   +10: abEnet (6), +16: abOnline (20)
-pub fn fill_title_xnaddr(dst: *mut u8) -> u32 {
+pub fn fill_xnaddr(dst: *mut u8, ip: Ipv4Addr, id: u64) -> u32 {
     if dst.is_null() {
         return 0;
     }
-    let ip = Ipv4Addr::LOCALHOST.octets();
-    let id = local_xuid();
+    let octets = ip.octets();
     unsafe {
         std::ptr::write_bytes(dst, 0, 36);
-        std::ptr::copy_nonoverlapping(ip.as_ptr(), dst, 4);
-        std::ptr::copy_nonoverlapping(ip.as_ptr(), dst.add(4), 4);
+        std::ptr::copy_nonoverlapping(octets.as_ptr(), dst, 4);
+        std::ptr::copy_nonoverlapping(octets.as_ptr(), dst.add(4), 4);
         dst.add(8).cast::<u16>().write_unaligned(3074u16.to_be());
         let id_bytes = id.to_le_bytes();
         std::ptr::copy_nonoverlapping(id_bytes.as_ptr(), dst.add(10), 6);
         std::ptr::copy_nonoverlapping(id_bytes.as_ptr(), dst.add(16), 8);
     }
     0x0001 | 0x0008
+}
+
+pub fn fill_title_xnaddr(dst: *mut u8) -> u32 {
+    fill_xnaddr(dst, Ipv4Addr::LOCALHOST, local_xuid())
+}
+
+pub unsafe fn register_xnaddr(pxna: *const u8, pxnkid: *const u8, pina: *mut u32) -> i32 {
+    if pxna.is_null() || pina.is_null() {
+        return WSAEINVAL;
+    }
+    let mut raw = [0u8; 36];
+    unsafe { std::ptr::copy_nonoverlapping(pxna, raw.as_mut_ptr(), 36) };
+    let mut xnkid = [0u8; 8];
+    if !pxnkid.is_null() {
+        unsafe { std::ptr::copy_nonoverlapping(pxnkid, xnkid.as_mut_ptr(), 8) };
+    }
+    let ina_local = u32::from_ne_bytes([raw[0], raw[1], raw[2], raw[3]]);
+    let ina_online = u32::from_ne_bytes([raw[4], raw[5], raw[6], raw[7]]);
+    let ina = if ina_local != 0 {
+        ina_local
+    } else if ina_online != 0 {
+        ina_online
+    } else {
+        u32::from_ne_bytes(Ipv4Addr::LOCALHOST.octets())
+    };
+    {
+        let mut map = crate::sys::lock(&XNET_ADDRS);
+        if map.len() < 1024 || map.contains_key(&ina) {
+            map.insert(ina, (raw, xnkid));
+        }
+    }
+    unsafe { pina.write_unaligned(ina) };
+    0
+}
+
+pub unsafe fn lookup_xnaddr(ina: u32, pxna: *mut u8, pxnkid: *mut u8) -> i32 {
+    let Some((raw, xnkid)) = crate::sys::lock(&XNET_ADDRS).get(&ina).copied() else {
+        return WSAEINVAL;
+    };
+    if !pxna.is_null() {
+        unsafe { std::ptr::copy_nonoverlapping(raw.as_ptr(), pxna, 36) };
+    }
+    if !pxnkid.is_null() {
+        unsafe { std::ptr::copy_nonoverlapping(xnkid.as_ptr(), pxnkid, 8) };
+    }
+    0
+}
+
+pub fn unregister_inaddr(ina: u32) -> i32 {
+    crate::sys::lock(&XNET_ADDRS).remove(&ina);
+    0
 }
