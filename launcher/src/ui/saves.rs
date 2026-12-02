@@ -142,22 +142,20 @@ impl App {
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
-                    ui.add_enabled_ui(!busy, |ui| {
-                        if widgets::button(ui, Some(Icon::Play), t!("saves.play_solo"), Kind::Secondary).clicked() {
-                            actions.push(Action::Saves(key.to_string(), Op::PlaySolo(p.slot)));
-                        }
-                    });
+                    // Each button on its own (`add_enabled`, not a nested Ui), so the row
+                    // wraps between them instead of widening the panel.
+                    if ui.add_enabled(!busy, |ui: &mut egui::Ui| widgets::button(ui, Some(Icon::Play), t!("saves.play_solo"), Kind::Secondary)).clicked() {
+                        actions.push(Action::Saves(key.to_string(), Op::PlaySolo(p.slot)));
+                    }
                     if let Some(f) = &p.folder {
                         if widgets::button(ui, Some(Icon::Folder), t!("saves.open"), Kind::Ghost).clicked() {
                             actions.push(Action::Reveal(f.clone()));
                         }
                     }
                     if p.has_saves() {
-                        ui.add_enabled_ui(!busy, |ui| {
-                            if widgets::button(ui, None, t!("saves.reset"), Kind::Ghost).on_hover_text(t!("saves.reset_tip")).clicked() {
-                                actions.push(Action::Saves(key.to_string(), Op::Reset(p.slot)));
-                            }
-                        });
+                        if ui.add_enabled(!busy, |ui: &mut egui::Ui| widgets::button(ui, None, t!("saves.reset"), Kind::Ghost)).on_hover_text(t!("saves.reset_tip")).clicked() {
+                            actions.push(Action::Saves(key.to_string(), Op::Reset(p.slot)));
+                        }
                     }
                 });
             }
@@ -188,14 +186,13 @@ impl App {
                     widgets::note(ui, Icon::Info, color, &t!("saves.replace_note", n = to + 1));
                 }
                 ui.horizontal_wrapped(|ui| {
-                    ui.add_enabled_ui(!busy && from != to, |ui| {
-                        if widgets::button(ui, Some(Icon::Copy), t!("saves.copy"), Kind::Secondary).on_disabled_hover_text(t!("saves.running")).clicked() {
-                            actions.push(Action::Saves(key.to_string(), Op::Copy(from, to)));
-                        }
-                        if widgets::button(ui, Some(Icon::Refresh), t!("saves.swap"), Kind::Ghost).on_disabled_hover_text(t!("saves.running")).clicked() {
-                            actions.push(Action::Saves(key.to_string(), Op::Swap(from, to)));
-                        }
-                    });
+                    let can = !busy && from != to;
+                    if ui.add_enabled(can, |ui: &mut egui::Ui| widgets::button(ui, Some(Icon::Copy), t!("saves.copy"), Kind::Secondary)).on_disabled_hover_text(t!("saves.running")).clicked() {
+                        actions.push(Action::Saves(key.to_string(), Op::Copy(from, to)));
+                    }
+                    if ui.add_enabled(can, |ui: &mut egui::Ui| widgets::button(ui, Some(Icon::Refresh), t!("saves.swap"), Kind::Ghost)).on_disabled_hover_text(t!("saves.running")).clicked() {
+                        actions.push(Action::Saves(key.to_string(), Op::Swap(from, to)));
+                    }
                 });
             });
             if busy {
@@ -235,11 +232,11 @@ impl App {
             ui.add_space(8.0);
             ui.label(egui::RichText::new(t!("saves.mode")).size(13.5).color(TEXT));
             let mut mode = if shared { "shared" } else { "" };
-            ui.push_id("save-mode", |ui| {
-                if widgets::segmented(ui, &mut mode, &[("", t!("saves.mode_own")), ("shared", t!("saves.mode_shared"))]) {
-                    o.save_mode = mode.to_string();
-                }
-            });
+            // Side by side where both fit, else a stepper: in some languages they don't.
+            let w = ui.available_width();
+            if super::game::choice(ui, "save-mode", &mut mode, &[("", t!("saves.mode_own")), ("shared", t!("saves.mode_shared"))], w) {
+                o.save_mode = mode.to_string();
+            }
             if !shared {
                 ui.add_space(4.0);
                 let mut seed = o.seed_saves;
