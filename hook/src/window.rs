@@ -41,8 +41,14 @@ type GetMonitorInfoAFn = unsafe extern "system" fn(isize, *mut MonitorInfo) -> i
 type EnumDisplaySettingsWFn = unsafe extern "system" fn(*const u16, u32, *mut u8) -> i32;
 type EnumDisplaySettingsAFn = unsafe extern "system" fn(*const u8, u32, *mut u8) -> i32;
 type GetForegroundWindowFn = unsafe extern "system" fn() -> isize;
+type SetForegroundWindowFn = unsafe extern "system" fn(isize) -> i32;
+type BringWindowToTopFn = unsafe extern "system" fn(isize) -> i32;
 type GetActiveWindowFn = unsafe extern "system" fn() -> isize;
 type GetFocusFn = unsafe extern "system" fn() -> isize;
+type CreateDialogParamWFn = unsafe extern "system" fn(isize, *const u16, isize, isize, isize) -> isize;
+type CreateDialogParamAFn = unsafe extern "system" fn(isize, *const u8, isize, isize, isize) -> isize;
+type CreateDialogIndirectParamWFn = unsafe extern "system" fn(isize, *const u8, isize, isize, isize) -> isize;
+type CreateDialogIndirectParamAFn = unsafe extern "system" fn(isize, *const u8, isize, isize, isize) -> isize;
 type RegisterRawInputDevicesFn = unsafe extern "system" fn(*const RawInputDevice, u32, u32) -> i32;
 type TranslateMessageFn = unsafe extern "system" fn(*const Msg) -> i32;
 type TrackMouseEventFn = unsafe extern "system" fn(*mut TrackMouse) -> i32;
@@ -115,8 +121,14 @@ static MONITOR_INFO_A: OnceLock<GenericDetour<GetMonitorInfoAFn>> = OnceLock::ne
 static ENUM_DISP_W: OnceLock<GenericDetour<EnumDisplaySettingsWFn>> = OnceLock::new();
 static ENUM_DISP_A: OnceLock<GenericDetour<EnumDisplaySettingsAFn>> = OnceLock::new();
 static GET_FOREGROUND: OnceLock<GenericDetour<GetForegroundWindowFn>> = OnceLock::new();
+static SET_FOREGROUND: OnceLock<GenericDetour<SetForegroundWindowFn>> = OnceLock::new();
+static BRING_TO_TOP: OnceLock<GenericDetour<BringWindowToTopFn>> = OnceLock::new();
 static GET_ACTIVE: OnceLock<GenericDetour<GetActiveWindowFn>> = OnceLock::new();
 static GET_FOCUS: OnceLock<GenericDetour<GetFocusFn>> = OnceLock::new();
+static CREATE_DIALOG_PARAM_W: OnceLock<GenericDetour<CreateDialogParamWFn>> = OnceLock::new();
+static CREATE_DIALOG_PARAM_A: OnceLock<GenericDetour<CreateDialogParamAFn>> = OnceLock::new();
+static CREATE_DIALOG_INDIRECT_PARAM_W: OnceLock<GenericDetour<CreateDialogIndirectParamWFn>> = OnceLock::new();
+static CREATE_DIALOG_INDIRECT_PARAM_A: OnceLock<GenericDetour<CreateDialogIndirectParamAFn>> = OnceLock::new();
 static REGISTER_RAW_INPUT: OnceLock<GenericDetour<RegisterRawInputDevicesFn>> = OnceLock::new();
 static CREATE_WINDOW_EX_W: OnceLock<GenericDetour<CreateWindowExWFn>> = OnceLock::new();
 static TRANSLATE: OnceLock<GenericDetour<TranslateMessageFn>> = OnceLock::new();
@@ -180,6 +192,14 @@ static INSTALL: Once = Once::new();
 static VIEWPORT_ACTIVE: AtomicBool = AtomicBool::new(false);
 static FOCUS_SPOOF: AtomicBool = AtomicBool::new(false);
 static PRIMARY_HWND: AtomicUsize = AtomicUsize::new(0);
+/// Whether `PRIMARY_HWND` was confirmed by graphics hooks (`note_game_window`), rather
+/// than tentatively chosen when a window was created (`note_created_window`).
+static PRIMARY_DRAWN: AtomicBool = AtomicBool::new(false);
+/// Top-level windows contained at creation (`contain_created`), so a real game window
+/// created after an earlier hidden helper window takes over `PRIMARY_HWND` as soon as it
+/// is configured, shown, or brought to the foreground (before its first rendered frame).
+static CONTAINED_AT_CREATE: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+const MAX_CONTAINED_TRACKED: usize = 32;
 static SPEC: Mutex<Option<InstanceSpec>> = Mutex::new(None);
 
 /// `MONITORINFO` prefix (identical for `MONITORINFO` and `MONITORINFOEXW/A`).
@@ -281,12 +301,17 @@ pub fn viewport_of(spec: &InstanceSpec) -> Option<(u32, u32)> {
     (w > 0 && h > 0).then_some((w, h))
 }
 
-/// Records the game's primary rendering window (called from `video` on Present or on
-/// window creation). When split-screen hooks are active, upgrades any already-registered
-/// keyboard, mouse and controller Raw Input devices to `RIDEV_INPUTSINK` so background
-/// panes keep receiving `WM_INPUT` (gated per pane by `input::raw_input_data`).
+/// Records the game's primary rendering window (called from `video` on Present or device
+/// creation). Marks `PRIMARY_DRAWN` so tentative window-creation hooks won't replace it.
 pub fn note_game_window(hwnd: usize) {
+    set_primary_window(hwnd, true);
+}
+
+fn set_primary_window(hwnd: usize, drawn: bool) {
     if hwnd != 0 {
+        if drawn {
+            PRIMARY_DRAWN.store(true, Ordering::Release);
+        }
         let prev = PRIMARY_HWND.swap(hwnd, Ordering::Relaxed);
         if prev != hwnd && prev != 0 {
             log!("window: the game draws in window 0x{hwnd:x} now (0x{prev:x} before)");
@@ -297,6 +322,18 @@ pub fn note_game_window(hwnd: usize) {
         if prev != hwnd && FOCUS_SPOOF.load(Ordering::Relaxed) {
             keep_focus(hwnd);
         }
+    }
+}
+
+/// Drops tracking for a destroyed window so a recycled HWND starts fresh and a new
+/// window can claim `PRIMARY_HWND`.
+fn forget_window(hwnd: usize) {
+    if hwnd == 0 {
+        return;
+    }
+    crate::sys::lock(&CONTAINED_AT_CREATE).retain(|&x| x != hwnd);
+    if PRIMARY_HWND.compare_exchange(hwnd, 0, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+        PRIMARY_DRAWN.store(false, Ordering::Release);
     }
 }
 
@@ -743,7 +780,7 @@ unsafe extern "system" fn focus_proc(h: HWND, m: u32, w: usize, l: isize) -> isi
     if m == WM_NCDESTROY {
         // The window's last message: its entry goes (a later window may get its handle).
         crate::sys::lock(&WRAPPED).retain(|x| x.hwnd != h as usize);
-        let _ = PRIMARY_HWND.compare_exchange(h as usize, 0, Ordering::Relaxed, Ordering::Relaxed);
+        forget_window(h as usize);
         crate::video::window_destroyed(h as usize);
     }
     rc
@@ -1180,7 +1217,7 @@ fn put_in_pane(pane: PaneRect, notify_resize: bool) {
             // wrapper included, or it's told of every focus loss and never asked for its
             // cursor (WM_SETCURSOR), and the session's pointer shows over its own.
             log!("window: the game's window 0x{hwnd:x} was found in the process's windows (it wasn't contained as it was made): it's the game's window now");
-            note_game_window(hwnd);
+            set_primary_window(hwnd, false);
         }
     }
     if hwnd == 0 {
@@ -1312,11 +1349,17 @@ fn arm_user32(src: &crate::sys::detour::Source) -> usize {
     one!(ENUM_DISP_W, c"EnumDisplaySettingsW", EnumDisplaySettingsWFn, detour_enum_display_w);
     one!(ENUM_DISP_A, c"EnumDisplaySettingsA", EnumDisplaySettingsAFn, detour_enum_display_a);
     one!(GET_FOREGROUND, c"GetForegroundWindow", GetForegroundWindowFn, detour_get_foreground);
+    one!(SET_FOREGROUND, c"SetForegroundWindow", SetForegroundWindowFn, detour_set_foreground_window);
+    one!(BRING_TO_TOP, c"BringWindowToTop", BringWindowToTopFn, detour_bring_window_to_top);
     one!(GET_ACTIVE, c"GetActiveWindow", GetActiveWindowFn, detour_get_active);
     one!(GET_FOCUS, c"GetFocus", GetFocusFn, detour_get_focus);
     one!(REGISTER_RAW_INPUT, c"RegisterRawInputDevices", RegisterRawInputDevicesFn, detour_register_raw_input);
     one!(CREATE_WINDOW_EX_W, c"CreateWindowExW", CreateWindowExWFn, detour_create_window_ex_w);
     one!(CREATE_WINDOW_EX_A, c"CreateWindowExA", CreateWindowExAFn, detour_create_window_ex_a);
+    one!(CREATE_DIALOG_PARAM_W, c"CreateDialogParamW", CreateDialogParamWFn, detour_create_dialog_param_w);
+    one!(CREATE_DIALOG_PARAM_A, c"CreateDialogParamA", CreateDialogParamAFn, detour_create_dialog_param_a);
+    one!(CREATE_DIALOG_INDIRECT_PARAM_W, c"CreateDialogIndirectParamW", CreateDialogIndirectParamWFn, detour_create_dialog_indirect_param_w);
+    one!(CREATE_DIALOG_INDIRECT_PARAM_A, c"CreateDialogIndirectParamA", CreateDialogIndirectParamAFn, detour_create_dialog_indirect_param_a);
     one!(SET_WINDOW_POS, c"SetWindowPos", SetWindowPosFn, detour_set_window_pos);
     one!(MOVE_WINDOW, c"MoveWindow", MoveWindowFn, detour_move_window);
     one!(SET_LONG_W, c"SetWindowLongW", SetWindowLongFn, detour_set_window_long_w);
@@ -1658,12 +1701,83 @@ fn live_primary() -> isize {
     if h != 0 && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(h as HWND) } != 0 { h as isize } else { 0 }
 }
 
+/// Pure helper: whether a created or actively configured contained window `candidate`
+/// should become `PRIMARY_HWND`. Never replaces a window already confirmed by graphics
+/// (`drawn`) or a currently visible tentative window (`cur_visible`); replaces an absent
+/// or still-hidden tentative window (e.g. a hidden startup log/helper window) once
+/// `candidate` is visible or actively configured/shown/focused (`activating`).
+pub fn should_promote_created(
+    cur: usize,
+    cur_visible: bool,
+    drawn: bool,
+    candidate: usize,
+    candidate_visible: bool,
+    activating: bool,
+) -> bool {
+    if candidate == 0 || candidate == cur {
+        return false;
+    }
+    if cur == 0 {
+        return true;
+    }
+    if drawn || cur_visible {
+        return false;
+    }
+    candidate_visible || activating
+}
+
+fn record_contained_created(hwnd: usize) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsWindow;
+    if hwnd == 0 {
+        return;
+    }
+    let mut list = crate::sys::lock(&CONTAINED_AT_CREATE);
+    if list.contains(&hwnd) {
+        return;
+    }
+    if list.len() >= MAX_CONTAINED_TRACKED {
+        list.retain(|&h| unsafe { IsWindow(h as HWND) } != 0);
+    }
+    if list.len() < MAX_CONTAINED_TRACKED {
+        list.push(hwnd);
+    }
+}
+
+/// Promotes a window previously contained at creation (`CONTAINED_AT_CREATE`) to
+/// `PRIMARY_HWND` when the earlier tentative primary is still hidden and graphics hasn't
+/// confirmed a rendering window yet.
+fn maybe_promote_contained(h: isize) {
+    let hwnd = h as usize;
+    if hwnd == 0 || hwnd == PRIMARY_HWND.load(Ordering::Relaxed) || PRIMARY_DRAWN.load(Ordering::Acquire) {
+        return;
+    }
+    if !crate::sys::lock(&CONTAINED_AT_CREATE).contains(&hwnd) {
+        return;
+    }
+    let cur = live_primary() as usize;
+    let cur_visible = cur != 0 && unsafe { IsWindowVisible(cur as HWND) } != 0;
+    if should_promote_created(cur, cur_visible, false, hwnd, false, true) {
+        if cur != 0 {
+            log!("window: promoting contained window 0x{hwnd:x} over hidden earlier window 0x{cur:x}");
+        }
+        set_primary_window(hwnd, false);
+    }
+}
+
 /// A window the game made was put in its pane: it's the game's window until a frame says
-/// another is, but a second one (a splash, a launcher dialog) doesn't take over from one
-/// still there.
+/// another is, replacing an earlier hidden helper window once a visible window opens,
+/// without taking over from a visible or already-rendering window.
 fn note_created_window(hwnd: usize) {
-    if live_primary() == 0 {
-        note_game_window(hwnd);
+    record_contained_created(hwnd);
+    let cur = live_primary() as usize;
+    let cur_visible = cur != 0 && unsafe { IsWindowVisible(cur as HWND) } != 0;
+    let drawn = PRIMARY_DRAWN.load(Ordering::Acquire);
+    let cand_visible = hwnd != 0 && unsafe { IsWindowVisible(hwnd as HWND) } != 0;
+    if should_promote_created(cur, cur_visible, drawn, hwnd, cand_visible, false) {
+        if cur != 0 {
+            log!("window: promoting visible window 0x{hwnd:x} over hidden earlier window 0x{cur:x}");
+        }
+        set_primary_window(hwnd, false);
     }
 }
 
@@ -2172,6 +2286,15 @@ fn real_foreground_is_ours() -> bool {
     is_our_window(real)
 }
 
+/// Pure helper: whether `SetForegroundWindow` on a game window should return true
+/// without touching real Windows foreground (split-screen pane containment with focus
+/// spoofing on: calling the real API either fails under Windows' foreground lock while
+/// the session compositor is in front, causing engines to fall back to windowed mode, or
+/// steals real foreground from the session).
+pub fn spoof_foreground_call(is_contained: bool, focus_spoof: bool) -> bool {
+    is_contained && focus_spoof
+}
+
 unsafe extern "system" fn detour_get_foreground() -> isize {
     let real = GET_FOREGROUND.get().map_or(0, |h| unsafe { h.call() });
     let spoof = FOCUS_SPOOF.load(Ordering::Relaxed);
@@ -2180,6 +2303,28 @@ unsafe extern "system" fn detour_get_foreground() -> isize {
         return real;
     }
     spoof_focus_hwnd(real, is_our_window(real), live_primary(), true)
+}
+
+unsafe extern "system" fn detour_set_foreground_window(h: isize) -> i32 {
+    maybe_promote_contained(h);
+    if spoof_foreground_call(contained(h).is_some(), FOCUS_SPOOF.load(Ordering::Relaxed)) {
+        crate::log::throttled("window: set foreground spoof", 3, |_| {
+            log!("window: the game called SetForegroundWindow(0x{h:x}) on its pane window: answered true without stealing the session's foreground");
+        });
+        return 1;
+    }
+    SET_FOREGROUND.get().map_or(0, |f| unsafe { f.call(h) })
+}
+
+unsafe extern "system" fn detour_bring_window_to_top(h: isize) -> i32 {
+    maybe_promote_contained(h);
+    if contained(h).is_some() {
+        crate::log::throttled("window: bring to top", 3, |_| {
+            log!("window: the game called BringWindowToTop(0x{h:x}) on its pane window: kept behind the session's window");
+        });
+        return 1;
+    }
+    BRING_TO_TOP.get().map_or(0, |f| unsafe { f.call(h) })
 }
 
 unsafe extern "system" fn detour_get_active() -> isize {
@@ -2253,6 +2398,46 @@ unsafe extern "system" fn detour_register_raw_input(
     rc
 }
 
+/// Win32 integer atom for the standard dialog box class (`WC_DIALOG` / `"#32770"`).
+const DIALOG_CLASS_ATOM: usize = 32770;
+
+/// Whether a `CreateWindowExW` `lpClassName` names the standard Win32 dialog class
+/// (`MAKEINTATOM(32770)` or `"#32770"`). Values below `0x10000` are atoms, never pointers.
+fn is_dialog_class_w(class_name: *const u16) -> bool {
+    let addr = class_name as usize;
+    if addr == 0 {
+        return false;
+    }
+    if addr < 0x10000 {
+        return addr == DIALOG_CLASS_ATOM;
+    }
+    const WANT: [u16; 7] = [b'#' as u16, b'3' as u16, b'2' as u16, b'7' as u16, b'7' as u16, b'0' as u16, 0];
+    for (i, &w) in WANT.iter().enumerate() {
+        if unsafe { *class_name.add(i) } != w {
+            return false;
+        }
+    }
+    true
+}
+
+/// ANSI form of `is_dialog_class_w`.
+fn is_dialog_class_a(class_name: *const u8) -> bool {
+    let addr = class_name as usize;
+    if addr == 0 {
+        return false;
+    }
+    if addr < 0x10000 {
+        return addr == DIALOG_CLASS_ATOM;
+    }
+    const WANT: [u8; 7] = *b"#32770\0";
+    for (i, &w) in WANT.iter().enumerate() {
+        if unsafe { *class_name.add(i) } != w {
+            return false;
+        }
+    }
+    true
+}
+
 unsafe extern "system" fn detour_create_window_ex_w(
     mut ex_style: u32,
     class_name: *const u16,
@@ -2268,16 +2453,21 @@ unsafe extern "system" fn detour_create_window_ex_w(
     param: *const core::ffi::c_void,
 ) -> isize {
     let Some(hook) = CREATE_WINDOW_EX_W.get() else { return 0 };
-    let contained = contain_created(&mut ex_style, &mut style, &mut x, &mut y, &mut w, &mut h, parent);
+    let is_dlg = is_dialog_class_w(class_name);
+    let contained = !is_dlg && contain_created(&mut ex_style, &mut style, &mut x, &mut y, &mut w, &mut h, parent);
     let asked = (x, y);
     if !contained {
-        place_other_created(style, &mut x, &mut y, w, h, parent);
+        place_other_created(style, is_dlg, &mut x, &mut y, w, h, parent);
     }
     let hwnd = unsafe { hook.call(ex_style, class_name, window_name, style, x, y, w, h, parent, menu, instance, param) };
     if contained && hwnd != 0 {
         note_created_window(hwnd as usize);
-    } else if hwnd != 0 && asked != (x, y) {
-        told_other_placed(hwnd, asked, (x, y));
+    } else if hwnd != 0 {
+        if asked != (x, y) {
+            told_other_placed(hwnd, asked, (x, y), is_dlg);
+        } else if is_dlg {
+            place_other_window_now(hwnd);
+        }
     }
     hwnd
 }
@@ -2311,16 +2501,21 @@ unsafe extern "system" fn detour_create_window_ex_a(
     param: *const core::ffi::c_void,
 ) -> isize {
     let Some(hook) = CREATE_WINDOW_EX_A.get() else { return 0 };
-    let contained = contain_created(&mut ex_style, &mut style, &mut x, &mut y, &mut w, &mut h, parent);
+    let is_dlg = is_dialog_class_a(class_name);
+    let contained = !is_dlg && contain_created(&mut ex_style, &mut style, &mut x, &mut y, &mut w, &mut h, parent);
     let asked = (x, y);
     if !contained {
-        place_other_created(style, &mut x, &mut y, w, h, parent);
+        place_other_created(style, is_dlg, &mut x, &mut y, w, h, parent);
     }
     let hwnd = unsafe { hook.call(ex_style, class_name, window_name, style, x, y, w, h, parent, menu, instance, param) };
     if contained && hwnd != 0 {
         note_created_window(hwnd as usize);
-    } else if hwnd != 0 && asked != (x, y) {
-        told_other_placed(hwnd, asked, (x, y));
+    } else if hwnd != 0 {
+        if asked != (x, y) {
+            told_other_placed(hwnd, asked, (x, y), is_dlg);
+        } else if is_dlg {
+            place_other_window_now(hwnd);
+        }
     }
     hwnd
 }
@@ -2422,6 +2617,7 @@ fn told_kept(what: &str) {
 const SWP_NOSIZE: u32 = 0x0001;
 const SWP_NOMOVE: u32 = 0x0002;
 const SWP_NOZORDER_FLAG: u32 = 0x0004;
+const SWP_SHOWWINDOW_FLAG: u32 = 0x0040;
 const SWP_HIDEWINDOW_FLAG: u32 = 0x0080;
 
 /// Pure helper: a `SetWindowPos` on the game's window in pane `p`: its place and size
@@ -2460,14 +2656,22 @@ unsafe extern "system" fn detour_set_window_pos(h: isize, after: isize, x: i32, 
     let Some(hook) = SET_WINDOW_POS.get() else { return 0 };
     if flags & SWP_HIDEWINDOW_FLAG != 0 {
         hand_foreground_on_leaving(h, false);
+    } else {
+        maybe_promote_contained(h);
     }
     let Some(mut p) = contained(h) else {
-        let placed = if flags & SWP_NOMOVE == 0 { other_window_place(h, x, y, cx, cy, flags & SWP_NOSIZE != 0) } else { None };
-        let (nx, ny) = placed.unwrap_or((x, y));
-        if let Some(to) = placed {
-            told_other_placed(h, (x, y), to);
+        if flags & SWP_NOMOVE == 0 {
+            if let Some((nx, ny, is_dlg)) = other_window_place(h, x, y, cx, cy, flags & SWP_NOSIZE != 0) {
+                told_other_placed(h, (x, y), (nx, ny), is_dlg);
+                return unsafe { hook.call(h, after, nx, ny, cx, cy, flags) };
+            }
+        } else if flags & SWP_SHOWWINDOW_FLAG != 0
+            && let Some((from, to, is_dlg)) = current_other_window_place(h)
+        {
+            told_other_placed(h, from, to, is_dlg);
+            return unsafe { hook.call(h, after, to.0, to.1, cx, cy, flags & !SWP_NOMOVE) };
         }
-        return unsafe { hook.call(h, after, nx, ny, cx, cy, flags) };
+        return unsafe { hook.call(h, after, x, y, cx, cy, flags) };
     };
     let (tw, th) = target_window_size(p, crate::video::fullscreen::frame_window_size());
     (p.width, p.height) = (tw as u32, th as u32);
@@ -2489,6 +2693,7 @@ unsafe extern "system" fn detour_set_window_pos(h: isize, after: isize, x: i32, 
 
 unsafe extern "system" fn detour_move_window(h: isize, x: i32, y: i32, w: i32, ht: i32, repaint: i32) -> i32 {
     let Some(hook) = MOVE_WINDOW.get() else { return 0 };
+    maybe_promote_contained(h);
     match contained(h) {
         Some(p) => {
             let (tw, th) = target_window_size(p, crate::video::fullscreen::frame_window_size());
@@ -2502,10 +2707,13 @@ unsafe extern "system" fn detour_move_window(h: isize, x: i32, y: i32, w: i32, h
             rc
         }
         None => {
-            let (nx, ny) = other_window_place(h, x, y, w, ht, false).unwrap_or((x, y));
-            if (nx, ny) != (x, y) {
-                told_other_placed(h, (x, y), (nx, ny));
-            }
+            let (nx, ny) = match other_window_place(h, x, y, w, ht, false) {
+                Some((nx, ny, is_dlg)) => {
+                    told_other_placed(h, (x, y), (nx, ny), is_dlg);
+                    (nx, ny)
+                }
+                None => (x, y),
+            };
             unsafe { hook.call(h, nx, ny, w, ht, repaint) }
         }
     }
@@ -2520,6 +2728,9 @@ unsafe extern "system" fn detour_set_window_long_w(h: isize, index: i32, v: i32)
     {
         return prev as i32;
     }
+    if matches!(index, GWL_STYLE | GWL_EXSTYLE) {
+        maybe_promote_contained(h);
+    }
     let v = if contained(h).is_some() { kept_style(index, v as u32) as i32 } else { v };
     unsafe { hook.call(h, index, v) }
 }
@@ -2532,6 +2743,9 @@ unsafe extern "system" fn detour_set_window_long_a(h: isize, index: i32, v: i32)
     {
         return prev as i32;
     }
+    if matches!(index, GWL_STYLE | GWL_EXSTYLE) {
+        maybe_promote_contained(h);
+    }
     let v = if contained(h).is_some() { kept_style(index, v as u32) as i32 } else { v };
     unsafe { hook.call(h, index, v) }
 }
@@ -2543,6 +2757,9 @@ unsafe extern "system" fn detour_set_window_long_ptr_w(h: isize, index: i32, v: 
     {
         return prev;
     }
+    if matches!(index, GWL_STYLE | GWL_EXSTYLE) {
+        maybe_promote_contained(h);
+    }
     let v = if contained(h).is_some() && matches!(index, GWL_STYLE | GWL_EXSTYLE) { kept_style(index, v as u32) as isize } else { v };
     unsafe { hook.call(h, index, v) }
 }
@@ -2553,6 +2770,9 @@ unsafe extern "system" fn detour_set_window_long_ptr_a(h: isize, index: i32, v: 
         && let Some(prev) = proc_set_by_game(h, false, v)
     {
         return prev;
+    }
+    if matches!(index, GWL_STYLE | GWL_EXSTYLE) {
+        maybe_promote_contained(h);
     }
     let v = if contained(h).is_some() && matches!(index, GWL_STYLE | GWL_EXSTYLE) { kept_style(index, v as u32) as isize } else { v };
     unsafe { hook.call(h, index, v) }
@@ -2580,6 +2800,10 @@ unsafe extern "system" fn detour_get_window_long_ptr_a(h: isize, index: i32) -> 
 
 unsafe extern "system" fn detour_show_window(h: isize, cmd: i32) -> i32 {
     let Some(hook) = SHOW_WINDOW.get() else { return 0 };
+    let leaving = show_leaves_front(cmd);
+    if !leaving {
+        maybe_promote_contained(h);
+    }
     let cmd = match contained(h) {
         Some(_) => {
             let kept = kept_show(cmd);
@@ -2591,7 +2815,12 @@ unsafe extern "system" fn detour_show_window(h: isize, cmd: i32) -> i32 {
             }
             kept
         }
-        None => cmd,
+        None => {
+            if !leaving {
+                place_other_window_now(h);
+            }
+            cmd
+        }
     };
     if show_leaves_front(cmd) {
         hand_foreground_on_leaving(h, false);
@@ -2603,7 +2832,11 @@ unsafe extern "system" fn detour_destroy_window(h: isize) -> i32 {
     let Some(hook) = DESTROY_WINDOW.get() else { return 0 };
     VIRTUAL_CAPTURE.with(|c| if c.get() == h as isize { c.set(0); });
     hand_foreground_on_leaving(h, true);
-    unsafe { hook.call(h) }
+    let rc = unsafe { hook.call(h) };
+    if rc != 0 {
+        forget_window(h as usize);
+    }
+    rc
 }
 
 /// Pure helper: whether `ShowWindow(cmd)` takes a window off the screen or minimizes it
@@ -2647,7 +2880,10 @@ fn hand_foreground_on_leaving(h: isize, destroying: bool) {
     if pid == 0 || pid == unsafe { GetCurrentProcessId() } {
         return;
     }
-    let ok = unsafe { SetForegroundWindow(comp as HWND) } != 0;
+    let ok = match SET_FOREGROUND.get() {
+        Some(f) => unsafe { f.call(comp) != 0 },
+        None => unsafe { SetForegroundWindow(comp as HWND) != 0 },
+    };
     static TOLD: AtomicUsize = AtomicUsize::new(0);
     if TOLD.fetch_add(1, Ordering::Relaxed) < 5 {
         log!(
@@ -2687,34 +2923,74 @@ pub fn pane_place(p: PaneRect, screen: (u32, u32), x: i32, y: i32, w: i32, h: i3
     inside.then(|| (x.saturating_add(p.x), y.saturating_add(p.y)))
 }
 
+/// Pure helper: where a dialog box (`#32770`, including a splash dialog) placed at
+/// `(x, y)` of size `w`x`h` goes for a copy in pane `p`. Shifts by the pane's origin
+/// when placed on the spoofed screen (`pane_place`), and otherwise centres it in `p`
+/// whenever its bounds fall outside `p` (for instance `DS_CENTER` centring on the whole
+/// monitor across panes, or default placement at the desktop origin). Returns `None`
+/// when it is already inside its pane or already at its clamped position.
+pub fn dialog_pane_place(p: PaneRect, screen: (u32, u32), x: i32, y: i32, w: i32, h: i32) -> Option<(i32, i32)> {
+    if let Some(to) = pane_place(p, screen, x, y, w, h) {
+        return Some(to);
+    }
+    let (pw, ph) = (clamp_i32(p.width), clamp_i32(p.height));
+    if pw <= 0 || ph <= 0 || w <= 0 || h <= 0 {
+        return None;
+    }
+    let inside = x >= p.x
+        && y >= p.y
+        && x.saturating_add(w) <= p.x.saturating_add(pw)
+        && y.saturating_add(h) <= p.y.saturating_add(ph);
+    if inside {
+        return None;
+    }
+    let cx = p.x.saturating_add((pw - w).max(0) / 2);
+    let cy = p.y.saturating_add((ph - h).max(0) / 2);
+    ((cx, cy) != (x, y)).then_some((cx, cy))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OtherWindow {
+    Top,
+    Dialog,
+}
+
 /// Window `h` is one of this copy's own top-level windows that isn't kept in the pane:
-/// not the game's window, a child, an owned one (its owner places it) or a dialog box
-/// (the session places those).
-fn other_top_window(h: isize) -> bool {
+/// either an unowned top-level window (such as a custom splash screen) or a `#32770`
+/// dialog box (which includes dialog-based splash screens and startup prompts).
+fn other_top_window(h: isize) -> Option<OtherWindow> {
     if h == 0 || h as usize == PRIMARY_HWND.load(Ordering::Relaxed) {
-        return false;
+        return None;
     }
     let hw = h as HWND;
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(hw, &mut pid) };
     if pid != unsafe { GetCurrentProcessId() } {
-        return false;
+        return None;
     }
     let style = unsafe { GetWindowLongW(hw, GWL_STYLE) } as u32;
-    style & WS_CHILD == 0 && unsafe { GetWindow(hw, GW_OWNER) }.is_null() && !is_dialog(hw)
+    if style & WS_CHILD != 0 {
+        return None;
+    }
+    if is_dialog(hw) {
+        return Some(OtherWindow::Dialog);
+    }
+    unsafe { GetWindow(hw, GW_OWNER) }.is_null().then_some(OtherWindow::Top)
 }
 
 /// Where the game's other window `h` (`other_top_window`) goes when it's placed at
-/// `(x, y)` (`pane_place`); `size_kept`: its size is its own (`SWP_NOSIZE`).
-fn other_window_place(h: isize, x: i32, y: i32, w: i32, ht: i32, size_kept: bool) -> Option<(i32, i32)> {
+/// `(x, y)` (`pane_place` or `dialog_pane_place`); `size_kept`: its size is its own
+/// (`SWP_NOSIZE`). Returns `(new_x, new_y, is_dialog)`.
+fn other_window_place(h: isize, x: i32, y: i32, w: i32, ht: i32, size_kept: bool) -> Option<(i32, i32, bool)> {
     let p = current_pane()?;
-    if p.x == 0 && p.y == 0 {
+    let kind = other_top_window(h)?;
+    if kind == OtherWindow::Top && p.x == 0 && p.y == 0 {
         return None;
     }
-    if !other_top_window(h) {
-        return None;
-    }
-    let screen = screen_for_caller()?;
+    let screen = match kind {
+        OtherWindow::Top => screen_for_caller()?,
+        OtherWindow::Dialog => screen_for_caller().unwrap_or((p.width, p.height)),
+    };
     let (w, ht) = if size_kept {
         let mut r: RECT = unsafe { std::mem::zeroed() };
         if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(h as HWND, &mut r) } == 0 {
@@ -2724,31 +3000,140 @@ fn other_window_place(h: isize, x: i32, y: i32, w: i32, ht: i32, size_kept: bool
     } else {
         (w, ht)
     };
-    pane_place(p, screen, x, y, w, ht)
+    let to = match kind {
+        OtherWindow::Top => pane_place(p, screen, x, y, w, ht)?,
+        OtherWindow::Dialog => dialog_pane_place(p, screen, x, y, w, ht)?,
+    };
+    Some((to.0, to.1, kind == OtherWindow::Dialog))
+}
+
+/// Checks window `h`'s current screen rectangle against `other_window_place`. Returns
+/// `(from, to, is_dialog)` when it should move over its own pane.
+fn current_other_window_place(h: isize) -> Option<((i32, i32), (i32, i32), bool)> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic};
+    if h == 0 || unsafe { IsIconic(h as HWND) } != 0 {
+        return None;
+    }
+    let mut r: RECT = unsafe { std::mem::zeroed() };
+    if unsafe { GetWindowRect(h as HWND, &mut r) } == 0 {
+        return None;
+    }
+    let (w, ht) = (r.right - r.left, r.bottom - r.top);
+    let (nx, ny, is_dlg) = other_window_place(h, r.left, r.top, w, ht, false)?;
+    Some(((r.left, r.top), (nx, ny), is_dlg))
+}
+
+/// Synchronously moves an already-created non-pane window (such as a `#32770` splash
+/// dialog created via `CreateDialogParam*` or shown via `ShowWindow`) onto its own pane
+/// on the game's own thread, so it appears over its pane immediately even if the thread
+/// then blocks loading without pumping messages.
+fn place_other_window_now(h: isize) {
+    let Some((from, to, is_dlg)) = current_other_window_place(h) else { return };
+    let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+    match SET_WINDOW_POS.get() {
+        Some(f) => unsafe { f.call(h, 0, to.0, to.1, 0, 0, flags) },
+        None => unsafe { SetWindowPos(h as HWND, std::ptr::null_mut(), to.0, to.1, 0, 0, flags) },
+    };
+    told_other_placed(h, from, to, is_dlg);
+}
+
+unsafe extern "system" fn detour_create_dialog_param_w(
+    instance: isize,
+    template: *const u16,
+    parent: isize,
+    dlg_proc: isize,
+    init_param: isize,
+) -> isize {
+    let Some(hook) = CREATE_DIALOG_PARAM_W.get() else { return 0 };
+    let hwnd = unsafe { hook.call(instance, template, parent, dlg_proc, init_param) };
+    if hwnd != 0 {
+        place_other_window_now(hwnd);
+    }
+    hwnd
+}
+
+unsafe extern "system" fn detour_create_dialog_param_a(
+    instance: isize,
+    template: *const u8,
+    parent: isize,
+    dlg_proc: isize,
+    init_param: isize,
+) -> isize {
+    let Some(hook) = CREATE_DIALOG_PARAM_A.get() else { return 0 };
+    let hwnd = unsafe { hook.call(instance, template, parent, dlg_proc, init_param) };
+    if hwnd != 0 {
+        place_other_window_now(hwnd);
+    }
+    hwnd
+}
+
+unsafe extern "system" fn detour_create_dialog_indirect_param_w(
+    instance: isize,
+    template: *const u8,
+    parent: isize,
+    dlg_proc: isize,
+    init_param: isize,
+) -> isize {
+    let Some(hook) = CREATE_DIALOG_INDIRECT_PARAM_W.get() else { return 0 };
+    let hwnd = unsafe { hook.call(instance, template, parent, dlg_proc, init_param) };
+    if hwnd != 0 {
+        place_other_window_now(hwnd);
+    }
+    hwnd
+}
+
+unsafe extern "system" fn detour_create_dialog_indirect_param_a(
+    instance: isize,
+    template: *const u8,
+    parent: isize,
+    dlg_proc: isize,
+    init_param: isize,
+) -> isize {
+    let Some(hook) = CREATE_DIALOG_INDIRECT_PARAM_A.get() else { return 0 };
+    let hwnd = unsafe { hook.call(instance, template, parent, dlg_proc, init_param) };
+    if hwnd != 0 {
+        place_other_window_now(hwnd);
+    }
+    hwnd
 }
 
 /// A top-level window the game makes that isn't put in the pane (a splash screen, which
-/// is a tool window): placed by the screen it's told of, it's put over its own pane
-/// (`pane_place`).
-fn place_other_created(style: u32, x: &mut i32, y: &mut i32, w: i32, h: i32, parent: isize) {
+/// is a tool window or dialog): placed by the screen it's told of, it's put over its own
+/// pane (`pane_place` / `dialog_pane_place`).
+fn place_other_created(style: u32, is_dlg: bool, x: &mut i32, y: &mut i32, w: i32, h: i32, parent: isize) {
     const CW_USEDEFAULT: i32 = i32::MIN;
-    if parent != 0 || style & WS_CHILD != 0 || *x == CW_USEDEFAULT || *y == CW_USEDEFAULT {
+    if (!is_dlg && parent != 0) || style & WS_CHILD != 0 || *x == CW_USEDEFAULT || *y == CW_USEDEFAULT {
         return;
     }
     let Some(p) = current_pane() else { return };
-    if p.x == 0 && p.y == 0 {
+    if !is_dlg && p.x == 0 && p.y == 0 {
         return;
     }
-    let Some(screen) = screen_for_caller() else { return };
+    let Some(screen) = (if is_dlg { Some(screen_for_caller().unwrap_or((p.width, p.height))) } else { screen_for_caller() }) else { return };
     let size = |v: i32| if v == CW_USEDEFAULT { 0 } else { v };
-    if let Some(to) = pane_place(p, screen, *x, *y, size(w), size(h)) {
+    let to = if is_dlg {
+        dialog_pane_place(p, screen, *x, *y, size(w), size(h))
+    } else {
+        pane_place(p, screen, *x, *y, size(w), size(h))
+    };
+    if let Some(to) = to {
         (*x, *y) = to;
     }
 }
 
-/// Says in the log (the first few times) that the game's other window was put over its
-/// own pane.
-fn told_other_placed(h: isize, from: (i32, i32), to: (i32, i32)) {
+/// Says in the log (the first few times) that the game's other window or dialog/splash
+/// was put over its own pane.
+fn told_other_placed(h: isize, from: (i32, i32), to: (i32, i32), is_dlg: bool) {
+    if is_dlg {
+        static TOLD_DLG: AtomicUsize = AtomicUsize::new(0);
+        if TOLD_DLG.fetch_add(1, Ordering::Relaxed) < 5 {
+            log!(
+                "window: the game placed its dialog/splash 0x{h:x} at ({}, {}): put at ({}, {}), over its own pane",
+                from.0, from.1, to.0, to.1
+            );
+        }
+        return;
+    }
     static TOLD: AtomicUsize = AtomicUsize::new(0);
     if TOLD.fetch_add(1, Ordering::Relaxed) < 5 {
         log!(
@@ -2848,6 +3233,69 @@ mod tests {
         // A pane on a second monitor, its own first pane included.
         let second = PaneRect { x: 3440, y: 0, width: 1720, height: 1440 };
         assert_eq!(pane_place(second, (1720, 1440), 0, 0, 1720, 1440), Some((3440, 0)));
+    }
+
+    #[test]
+    fn dialog_or_splash_dialog_is_kept_over_its_own_pane() {
+        let left = PaneRect { x: 0, y: 0, width: 1720, height: 1440 };
+        let right = PaneRect { x: 1720, y: 0, width: 1720, height: 1440 };
+        // Splash dialog centred on the spoofed 1720x1440 screen for pane 2 -> pane 2's centre.
+        assert_eq!(dialog_pane_place(right, (1720, 1440), 575, 490, 570, 460), Some((2295, 490)));
+        // Already inside pane 2 -> untouched (idempotent).
+        assert_eq!(dialog_pane_place(right, (1720, 1440), 2295, 490, 570, 460), None);
+        // DS_CENTER on a 3440x1440 monitor straddles the seam at (1435, 490) -> centred in own pane.
+        assert_eq!(dialog_pane_place(right, (1720, 1440), 1435, 490, 570, 460), Some((2295, 490)));
+        assert_eq!(dialog_pane_place(left, (1720, 1440), 1435, 490, 570, 460), Some((575, 490)));
+        // Already inside pane 1 -> untouched.
+        assert_eq!(dialog_pane_place(left, (1720, 1440), 575, 490, 570, 460), None);
+        // Wider than its pane: clamped to pane's left, then idempotent.
+        assert_eq!(dialog_pane_place(right, (1720, 1440), 0, 100, 1900, 400), Some((1720, 520)));
+        assert_eq!(dialog_pane_place(right, (1720, 1440), 1720, 520, 1900, 400), None);
+        // Zero size: only shifts via pane_place, never invents a centre.
+        assert_eq!(dialog_pane_place(left, (1720, 1440), 1800, 0, 0, 0), None);
+    }
+
+    #[test]
+    fn dialog_class_recognizes_atom_and_string_safely() {
+        assert!(is_dialog_class_w(DIALOG_CLASS_ATOM as *const u16));
+        assert!(is_dialog_class_a(DIALOG_CLASS_ATOM as *const u8));
+        assert!(!is_dialog_class_w(std::ptr::null()));
+        assert!(!is_dialog_class_a(std::ptr::null()));
+        assert!(!is_dialog_class_w(0x1234 as *const u16));
+        assert!(!is_dialog_class_a(0x1234 as *const u8));
+        assert!(is_dialog_class_w(wide("#32770").as_ptr()));
+        assert!(!is_dialog_class_w(wide("#3277").as_ptr()));
+        assert!(!is_dialog_class_w(wide("#327701").as_ptr()));
+        assert!(!is_dialog_class_w(wide("A").as_ptr()));
+        assert!(is_dialog_class_a(b"#32770\0".as_ptr()));
+        assert!(!is_dialog_class_a(b"#3277\0".as_ptr()));
+        assert!(!is_dialog_class_a(b"#327701\0".as_ptr()));
+        assert!(!is_dialog_class_a(b"A\0".as_ptr()));
+    }
+
+    #[test]
+    fn created_window_promotes_over_hidden_helper_but_never_visible_or_drawn() {
+        // First window claims an empty primary even while hidden.
+        assert!(should_promote_created(0, false, false, 0x10, false, false));
+        // A second hidden window does not displace a hidden primary until shown/configured.
+        assert!(!should_promote_created(0x10, false, false, 0x20, false, false));
+        // A visible or actively configured window replaces an earlier hidden helper window.
+        assert!(should_promote_created(0x10, false, false, 0x20, true, false));
+        assert!(should_promote_created(0x10, false, false, 0x20, false, true));
+        // Never replaces a visible primary or a graphics-confirmed primary.
+        assert!(!should_promote_created(0x10, true, false, 0x20, true, true));
+        assert!(!should_promote_created(0x10, false, true, 0x20, true, true));
+        // Same or null candidate is a no-op.
+        assert!(!should_promote_created(0x10, false, false, 0x10, true, true));
+        assert!(!should_promote_created(0, false, false, 0, true, true));
+    }
+
+    #[test]
+    fn foreground_call_is_spoofed_only_for_contained_window_with_focus_spoof() {
+        assert!(spoof_foreground_call(true, true));
+        assert!(!spoof_foreground_call(true, false));
+        assert!(!spoof_foreground_call(false, true));
+        assert!(!spoof_foreground_call(false, false));
     }
 
     #[test]
