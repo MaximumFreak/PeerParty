@@ -812,6 +812,7 @@ pub fn devices_changed() -> DeviceChange {
         let mut removal_raw_handle = None;
         let staying_in_standby = !now.iter().any(|p| p.0) && matches!(topology(), Policy::Virtual(s) if s.is_pad_standby());
         let old_standby_raw = if !staying_in_standby {
+            device::set_standby_anchor(None);
             STANDBY_RAW_HANDLE.swap(0, Ordering::Relaxed)
         } else {
             0
@@ -2080,8 +2081,21 @@ unsafe extern "system" fn raw_device_list(list: *mut RawDevice, count: *mut u32,
                 Some((d.handle, ig))
             })
             .collect();
-        let chosen = pick_standby_ig_anchor(&ig_candidates).unwrap_or(0);
+        let latched = device::standby_anchor();
+        let chosen = latched
+            .and_then(|a| {
+                ig_candidates.iter().find_map(|&(h, _)| {
+                    device::of_raw(h)
+                        .filter(|d| (a.inst != 0 && d.inst == a.inst) || (a.key != 0 && d.key == a.key))
+                        .map(|_| h)
+                })
+            })
+            .or_else(|| pick_standby_ig_anchor(&ig_candidates))
+            .unwrap_or(0);
         STANDBY_RAW_HANDLE.store(chosen, Ordering::Relaxed);
+        if let Some(h) = (chosen != 0).then(|| device::of_raw(chosen)).flatten() {
+            let _ = device::latch_standby_anchor(h);
+        }
         if chosen != 0 {
             WAS_STANDBY.store(true, Ordering::Relaxed);
             static STANDBY_RAW_TOLD: AtomicBool = AtomicBool::new(false);
@@ -2092,6 +2106,7 @@ unsafe extern "system" fn raw_device_list(list: *mut RawDevice, count: *mut u32,
         chosen
     } else {
         STANDBY_RAW_HANDLE.store(0, Ordering::Relaxed);
+        device::set_standby_anchor(None);
         0
     };
     let before = all.len();

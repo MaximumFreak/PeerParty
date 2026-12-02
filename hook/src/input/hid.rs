@@ -41,6 +41,9 @@ const KNOWN_MAX: usize = 128;
 /// to be its own after all: `judge`).
 static GONE: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 static HELD: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new(Vec::new());
+/// Neutral resting HID input reports built from `HidP_GetValueCaps` for cloaked `&IG_`
+/// standby handles, so reads never leak another player's live inputs while unseated.
+static STANDBY_REST: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new(Vec::new());
 static PENDING: Mutex<Vec<(usize, usize, usize)>> = Mutex::new(Vec::new());
 static OWN_READS: AtomicU32 = AtomicU32::new(0);
 /// Reads answered with the held report while the overlay showed (`serve_held`).
@@ -104,40 +107,71 @@ pub(super) fn take_blocked_writes() -> u32 {
     BLOCKED_WRITES.swap(0, Ordering::Relaxed)
 }
 
-/// Whether a write to `h` goes nowhere: a HID device this copy has unplugged (another
-/// player's controller). Only handles already known as HID devices (read from, or seen
-/// opened) are judged: every file write passes here, the log's own among them.
-fn write_unplugged(h: usize) -> bool {
-    if !super::shm::attached() {
-        return false;
-    }
-    // Unplugged already: whatever else was forgotten since (`hidden`), it stays so.
-    let known_hid = is_gone(h) || KNOWN.lock().unwrap().iter().any(|(k, d)| *k == h && d.is_some()) || device::opened_seen(h).is_some();
-    if !known_hid {
-        return false;
-    }
-    let gone = judge(h) == Read::Unplugged;
-    if gone && BLOCKED_WRITES.fetch_add(1, Ordering::Relaxed) == 0 {
-        log!("input: the game writes to another player's controller (handle {h:#x}: rumble, lights or sound): held back from it");
-    }
-    gone
+fn known_hid(h: usize) -> bool {
+    is_gone(h) || KNOWN.lock().unwrap().iter().any(|(k, d)| *k == h && d.is_some()) || device::opened_seen(h).is_some()
 }
 
-unsafe extern "system" fn write_file(h: usize, buf: *const u8, len: u32, written: *mut u32, ol: *mut Overlapped) -> i32 {
-    if write_unplugged(h) {
-        if !written.is_null() {
-            unsafe { *written = 0 };
+/// Whether a write to `h` must be blocked: either an unplugged controller (`Read::Unplugged`)
+/// or a cloaked `&IG_` standby anchor (`Read::Standby`). Only handles already known as HID
+/// devices (read from, or seen opened) are judged: every file write passes here, the log's
+/// own among them.
+fn write_blocked(h: usize) -> Option<Read> {
+    if !super::shm::attached() || !known_hid(h) {
+        return None;
+    }
+    let r = judge(h);
+    if matches!(r, Read::Unplugged | Read::Standby) {
+        if BLOCKED_WRITES.fetch_add(1, Ordering::Relaxed) == 0 {
+            log!("input: the game writes to another player's controller (handle {h:#x}: rumble, lights or sound): held back from it");
         }
-        set_last_error(ERROR_DEVICE_NOT_CONNECTED);
-        return 0;
+        Some(r)
+    } else {
+        None
+    }
+}
+
+const ERROR_NOT_SUPPORTED: u32 = 50;
+
+unsafe extern "system" fn write_file(h: usize, buf: *const u8, len: u32, written: *mut u32, ol: *mut Overlapped) -> i32 {
+    match write_blocked(h) {
+        Some(Read::Unplugged) => {
+            if !written.is_null() {
+                unsafe { *written = 0 };
+            }
+            set_last_error(ERROR_DEVICE_NOT_CONNECTED);
+            return 0;
+        }
+        Some(Read::Standby) => {
+            if ol.is_null() {
+                if !written.is_null() {
+                    unsafe { *written = len };
+                }
+                set_last_error(0);
+                return 1;
+            }
+            if !written.is_null() {
+                unsafe { *written = 0 };
+            }
+            // Non-removal error so engines don't discard the standby handle on overlapped writes.
+            set_last_error(ERROR_NOT_SUPPORTED);
+            return 0;
+        }
+        _ => {}
     }
     unsafe { WRITE.get().unwrap().call(h, buf, len, written, ol) }
 }
 
 unsafe extern "system" fn write_file_ex(h: usize, buf: *const u8, len: u32, ol: *mut Overlapped, done: Option<Completion>) -> i32 {
-    if write_unplugged(h) {
-        set_last_error(ERROR_DEVICE_NOT_CONNECTED);
-        return 0;
+    match write_blocked(h) {
+        Some(Read::Unplugged) => {
+            set_last_error(ERROR_DEVICE_NOT_CONNECTED);
+            return 0;
+        }
+        Some(Read::Standby) => {
+            set_last_error(ERROR_NOT_SUPPORTED);
+            return 0;
+        }
+        _ => {}
     }
     unsafe { WRITE_EX.get().unwrap().call(h, buf, len, ol, done) }
 }
@@ -154,14 +188,75 @@ fn is_gone(h: usize) -> bool {
 /// `HidD_GetInputReport`, `HidD_GetFeature` and the like are another player's). Every
 /// other handle's codes pass untouched.
 unsafe extern "system" fn device_io_control(h: usize, code: u32, inb: *const u8, inl: u32, outb: *mut u8, outl: u32, ret: *mut u32, ol: *mut Overlapped) -> i32 {
+    // IOCTL_HID_GET_INPUT_REPORT (0xB01A2): in Standby, serve/overwrite with the neutral
+    // resting report (sync or overlapped) so live inputs from another player never leak.
+    if code == 0x000B_01A2 && super::shm::attached() && known_hid(h) && judge(h) == Read::Standby {
+        if ol.is_null() {
+            if let Some(n) = unsafe { serve_standby_rest(h, outb, outl) } {
+                if !ret.is_null() {
+                    unsafe { *ret = n };
+                }
+                set_last_error(0);
+                return 1;
+            }
+            if !ret.is_null() {
+                unsafe { *ret = 0 };
+            }
+            set_last_error(ERROR_NOT_SUPPORTED);
+            return 0;
+        }
+        let ok = unsafe { IOCTL.get().unwrap().call(h, code, inb, inl, outb, outl, ret, ol) };
+        let err = last_error();
+        forget(ol);
+        if ok != 0 {
+            let n = if !ret.is_null() {
+                unsafe { *ret }
+            } else {
+                unsafe { (*ol).internal_high as u32 }
+            };
+            overwrite_standby_rest(h, outb, n);
+        } else if err == ERROR_IO_PENDING {
+            let mut p = PENDING.lock().unwrap();
+            p.retain(|(o, _, _)| *o != ol as usize);
+            if p.len() >= 64 {
+                p.remove(0);
+            }
+            p.push((ol as usize, h, outb as usize));
+        }
+        set_last_error(err);
+        return ok;
+    }
     // IOCTL_HID_SET_FEATURE (0xB0191), IOCTL_HID_SET_OUTPUT_REPORT (0xB0195).
     let unplugged = super::shm::attached() && ((code >> 16) == 0xB && is_gone(h) && judge(h) == Read::Unplugged);
-    if unplugged || (matches!(code, 0x000B_0191 | 0x000B_0195) && write_unplugged(h)) {
+    if unplugged {
         if !ret.is_null() {
             unsafe { *ret = 0 };
         }
         set_last_error(ERROR_DEVICE_NOT_CONNECTED);
         return 0;
+    }
+    if matches!(code, 0x000B_0191 | 0x000B_0195) {
+        match write_blocked(h) {
+            Some(Read::Unplugged) => {
+                if !ret.is_null() {
+                    unsafe { *ret = 0 };
+                }
+                set_last_error(ERROR_DEVICE_NOT_CONNECTED);
+                return 0;
+            }
+            Some(Read::Standby) => {
+                if !ret.is_null() {
+                    unsafe { *ret = 0 };
+                }
+                if ol.is_null() {
+                    set_last_error(0);
+                    return 1;
+                }
+                set_last_error(ERROR_NOT_SUPPORTED);
+                return 0;
+            }
+            _ => {}
+        }
     }
     unsafe { IOCTL.get().unwrap().call(h, code, inb, inl, outb, outl, ret, ol) }
 }
@@ -196,6 +291,7 @@ pub fn hidden() {
 /// again at its next read, a handle unplugged for this copy too (it may be its own now).
 pub fn devices_changed() {
     KNOWN.lock().unwrap().clear();
+    STANDBY_REST.lock().unwrap().clear();
     let n = {
         let mut g = GONE.lock().unwrap();
         let n = g.len();
@@ -214,6 +310,7 @@ pub(super) fn reopened(h: usize) {
     KNOWN.lock().unwrap().retain(|(k, _)| *k != h);
     LAST_READ.lock().unwrap().retain(|(k, _)| *k != h);
     HELD.lock().unwrap().retain(|(k, _)| *k != h);
+    STANDBY_REST.lock().unwrap().retain(|(k, _)| *k != h);
     PENDING.lock().unwrap().retain(|(_, k, _)| *k != h);
 }
 
@@ -256,6 +353,7 @@ fn device_of(h: usize) -> Option<device::Hid> {
     // (`reopened`), which takes `KNOWN` again (this thread waited on itself for good).
     if let Some(d) = d {
         let what = match super::topology() {
+            Policy::Virtual(snap) if device::is_standby_handle(h, &d, &snap) => "cloaked &IG_ standby anchor: reads at rest until a controller claims this seat",
             Policy::Virtual(snap) if device::is_others(&d, &snap) && device::may_unplug_for(h, &d, &snap) => "a controller that isn't this copy's: unplugged for this copy",
             Policy::Virtual(snap) if device::is_others(&d, &snap) => "a controller that isn't this copy's, but an unmapped XInput controller's HID side (or one the hook can't place): as it is",
             Policy::Virtual(_) if d.controller && crate::overlay::pads_held_back() => "this copy's own controller: held at a report while the overlay has the controllers",
@@ -275,6 +373,8 @@ enum Read {
     Real,
     /// The first report read while the overlay has the controllers.
     Held,
+    /// Cloaked `&IG_` standby anchor while unseated: neutral resting report, zero live input.
+    Standby,
     /// Nothing: another player's controller, unplugged for this split-screen copy.
     Unplugged,
 }
@@ -301,8 +401,9 @@ fn judge(h: usize) -> Read {
     match policy() {
         Policy::PassThrough => Read::Real,
         Policy::BlockAll => match (device_of(h), super::seat_or_nothing()) {
-            // A split-screen copy: another player's controller stays unplugged, and only
-            // its own is held.
+            // A split-screen copy: another player's controller stays unplugged (except the
+            // cloaked standby anchor which stays at rest), and only its own is held.
+            (Some(d), Some(seat)) if device::is_standby_handle(h, &d, &seat) => Read::Standby,
             (Some(d), Some(seat)) if device::is_others(&d, &seat) && device::may_unplug_for(h, &d, &seat) => {
                 let mut g = GONE.lock().unwrap();
                 if !g.contains(&h) && g.len() < 64 {
@@ -324,6 +425,8 @@ fn judge(h: usize) -> Read {
                 (Read::Real, "this copy's own controller")
             } else if !d.controller {
                 (Read::Real, "not a game controller")
+            } else if device::is_standby_handle(h, &d, &snap) {
+                (Read::Standby, "cloaked &IG_ standby anchor at rest")
             } else if device::may_unplug_for(h, &d, &snap) {
                 let mut g = GONE.lock().unwrap();
                 if !g.contains(&h) && g.len() < 64 {
@@ -360,6 +463,7 @@ fn note_read(h: usize, d: &device::Hid, r: Read, why: &str) {
     let how = match r {
         Read::Real => "as it is",
         Read::Held => "held still",
+        Read::Standby => "at rest (cloaked standby)",
         Read::Unplugged => "unplugged",
     };
     let opened = match device::opened_seen(h) {
@@ -367,11 +471,6 @@ fn note_read(h: usize, d: &device::Hid, r: Read, why: &str) {
         None => "opened before the hook could see it",
     };
     log!("input: HID {:04x}:{:04x} (handle {h:#x}, {opened}) now reads {how}: {why}", d.vid, d.pid);
-}
-
-/// Whether reads from `h` hold still now (the overlay has the controllers).
-fn held(h: usize) -> bool {
-    judge(h) == Read::Held
 }
 
 fn hold(h: usize, buf: *mut u8, n: u32) {
@@ -421,6 +520,58 @@ unsafe fn serve_held(h: usize, buf: *mut u8, len: u32) -> Option<u32> {
     Some(r.len() as u32)
 }
 
+/// Returns (and caches) a neutral resting HID input report for standby handle `h`.
+fn standby_rest_for(h: usize) -> Option<Vec<u8>> {
+    if let Some((_, r)) = STANDBY_REST.lock().unwrap().iter().find(|(k, _)| *k == h) {
+        return Some(r.clone());
+    }
+    let built = device::build_rest_report(h)?;
+    let mut cache = STANDBY_REST.lock().unwrap();
+    if let Some((_, r)) = cache.iter().find(|(k, _)| *k == h) {
+        return Some(r.clone());
+    }
+    if cache.len() >= 64 {
+        cache.remove(0);
+    }
+    cache.push((h, built.clone()));
+    Some(built)
+}
+
+/// Copies `h`'s neutral resting standby report into `buf` (room for `len`).
+///
+/// # Safety
+/// `buf` holds `len` bytes.
+unsafe fn serve_standby_rest(h: usize, buf: *mut u8, len: u32) -> Option<u32> {
+    if buf.is_null() {
+        return None;
+    }
+    let rest = standby_rest_for(h)?;
+    if rest.is_empty() || rest.len() > len as usize {
+        return None;
+    }
+    unsafe { std::ptr::copy_nonoverlapping(rest.as_ptr(), buf, rest.len()) };
+    Some(rest.len() as u32)
+}
+
+/// Overwrites a completed read buffer `buf[..n]` on standby handle `h` with its neutral
+/// resting report (zeroing any trailing bytes), so another player's live inputs never leak.
+fn overwrite_standby_rest(h: usize, buf: *mut u8, n: u32) {
+    if buf.is_null() || n == 0 {
+        return;
+    }
+    if let Some(rest) = standby_rest_for(h) {
+        let copy_len = rest.len().min(n as usize);
+        unsafe {
+            std::ptr::copy_nonoverlapping(rest.as_ptr(), buf, copy_len);
+            if copy_len < n as usize {
+                std::ptr::write_bytes(buf.add(copy_len), 0, n as usize - copy_len);
+            }
+        }
+    } else {
+        unsafe { std::ptr::write_bytes(buf, 0, n as usize) };
+    }
+}
+
 fn last_error() -> u32 {
     unsafe { windows_sys::Win32::Foundation::GetLastError() }
 }
@@ -442,6 +593,18 @@ unsafe extern "system" fn read_file(h: usize, buf: *mut u8, len: u32, read: *mut
         }
         set_last_error(ERROR_DEVICE_NOT_CONNECTED);
         return 0;
+    }
+    if read_now == Read::Standby
+        && ol.is_null()
+        && let Some(n) = unsafe { serve_standby_rest(h, buf, len) }
+    {
+        std::thread::sleep(HELD_PACE);
+        if !read.is_null() {
+            unsafe { *read = n };
+        }
+        HELD_READS.fetch_add(1, Ordering::Relaxed);
+        set_last_error(0);
+        return 1;
     }
     // Held, with its report in hand, read and waited for (no OVERLAPPED): answered with
     // it, about a report's time later, and no real one is started. An overlapped read
@@ -468,7 +631,7 @@ unsafe extern "system" fn read_file(h: usize, buf: *mut u8, len: u32, read: *mut
         forget(ol);
         set_last_error(err);
     }
-    if read_now == Read::Held {
+    if matches!(read_now, Read::Held | Read::Standby) {
         if ok != 0 {
             let n = if !read.is_null() {
                 unsafe { *read }
@@ -477,7 +640,11 @@ unsafe extern "system" fn read_file(h: usize, buf: *mut u8, len: u32, read: *mut
             } else {
                 0
             };
-            hold(h, buf, n);
+            if read_now == Read::Standby {
+                overwrite_standby_rest(h, buf, n);
+            } else {
+                hold(h, buf, n);
+            }
         } else if err == ERROR_IO_PENDING && !ol.is_null() {
             let mut p = PENDING.lock().unwrap();
             p.retain(|(o, _, _)| *o != ol as usize);
@@ -499,8 +666,9 @@ fn forget(ol: *mut Overlapped) {
 }
 
 /// `ReadFileEx`: the read's completion routine runs as an APC on the reading thread. A
-/// controller unplugged for this copy fails at once; one held still is read as it is,
-/// its report swapped for the held one before the game's routine sees it (`held_done`).
+/// controller unplugged for this copy fails at once; one held still or in cloaked standby
+/// is read as it is, its report swapped for the held/resting one before the game's
+/// routine sees it (`held_done`).
 unsafe extern "system" fn read_file_ex(h: usize, buf: *mut u8, len: u32, ol: *mut Overlapped, done: Option<Completion>) -> i32 {
     let real = READ_EX.get().unwrap();
     let read_now = if super::shm::attached() || crate::overlay::pads_held_back() { judge(h) } else { Read::Real };
@@ -509,7 +677,7 @@ unsafe extern "system" fn read_file_ex(h: usize, buf: *mut u8, len: u32, ol: *mu
             set_last_error(ERROR_DEVICE_NOT_CONNECTED);
             0
         }
-        (Read::Held, Some(f)) if !ol.is_null() => {
+        (Read::Held | Read::Standby, Some(f)) if !ol.is_null() => {
             {
                 let mut p = EX_PENDING.lock().unwrap();
                 p.retain(|(o, _, _, _)| *o != ol as usize);
@@ -530,17 +698,26 @@ unsafe extern "system" fn read_file_ex(h: usize, buf: *mut u8, len: u32, ol: *mu
     }
 }
 
-/// A held `ReadFileEx` read finished: the held report in its buffer (while still held),
-/// then the game's own completion routine.
+/// A held or standby `ReadFileEx` read finished: swap the buffer for the held/resting
+/// report before invoking the game's own completion routine.
 unsafe extern "system" fn held_done(err: u32, n: u32, ol: *mut Overlapped) {
     let entry = {
         let mut p = EX_PENDING.lock().unwrap();
         p.iter().position(|(o, _, _, _)| *o == ol as usize).map(|i| p.swap_remove(i))
     };
     let Some((_, h, buf, f)) = entry else { return };
-    if err == 0 && held(h) {
-        hold(h, buf as *mut u8, n);
-        HELD_READS.fetch_add(1, Ordering::Relaxed);
+    if err == 0 {
+        match judge(h) {
+            Read::Held => {
+                hold(h, buf as *mut u8, n);
+                HELD_READS.fetch_add(1, Ordering::Relaxed);
+            }
+            Read::Standby => {
+                overwrite_standby_rest(h, buf as *mut u8, n);
+                HELD_READS.fetch_add(1, Ordering::Relaxed);
+            }
+            _ => {}
+        }
     }
     let f: Completion = unsafe { std::mem::transmute(f) };
     unsafe { f(err, n, ol) };
@@ -550,14 +727,18 @@ const ERROR_IO_INCOMPLETE: u32 = 996;
 const WAIT_TIMEOUT_ERR: u32 = 258;
 const WAIT_IO_COMPLETION_ERR: u32 = 192;
 
-fn finished(h: usize, ol: *mut Overlapped, n: *mut u32) {
+fn finished(h: usize, ol: *mut Overlapped, n: *mut u32, standby: bool) {
     let entry = {
         let mut p = PENDING.lock().unwrap();
         let i = p.iter().position(|(o, k, _)| *o == ol as usize && *k == h);
         i.map(|i| p.swap_remove(i))
     };
     if let (Some((_, _, buf)), false) = (entry, n.is_null()) {
-        hold(h, buf as *mut u8, unsafe { *n });
+        if standby {
+            overwrite_standby_rest(h, buf as *mut u8, unsafe { *n });
+        } else {
+            hold(h, buf as *mut u8, unsafe { *n });
+        }
     }
 }
 
@@ -573,12 +754,14 @@ pub(crate) fn on_overlapped_result(h: usize, ol: *mut Overlapped, n: *mut u32, o
     }
     if ok && !PENDING.lock().unwrap().is_empty() {
         let err = last_error();
-        if held(h) {
-            finished(h, ol, n);
-        } else {
-            // Read while it was held, finished once it isn't (the overlay closed): the
-            // report is the device's own.
-            forget(ol);
+        match judge(h) {
+            Read::Held => finished(h, ol, n, false),
+            Read::Standby => finished(h, ol, n, true),
+            _ => {
+                // Read while it was held/standby, finished once it isn't: the report is
+                // the device's own.
+                forget(ol);
+            }
         }
         set_last_error(err);
     }

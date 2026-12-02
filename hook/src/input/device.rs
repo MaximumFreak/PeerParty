@@ -30,7 +30,46 @@ type GetSerial = unsafe extern "system" fn(usize, *mut u16, u32) -> u8;
 type GetPreparsed = unsafe extern "system" fn(usize, *mut usize) -> u8;
 type FreePreparsed = unsafe extern "system" fn(usize) -> u8;
 type GetCaps = unsafe extern "system" fn(usize, *mut [u16; 32]) -> i32;
+type GetValueCaps = unsafe extern "system" fn(i32, *mut HidpValueCaps, *mut u16, usize) -> i32;
+type SetUsageValue = unsafe extern "system" fn(i32, u16, u16, u16, u32, usize, *mut u8, u32) -> i32;
 type GetDeviceInfo = unsafe extern "system" fn(isize, u32, *mut u16, *mut u32) -> u32;
+
+/// `HIDP_VALUE_CAPS` (72 bytes on both x86 and x64).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct HidpValueCaps {
+    usage_page: u16,
+    report_id: u8,
+    is_alias: u8,
+    bit_field: u16,
+    link_collection: u16,
+    link_usage: u16,
+    link_usage_page: u16,
+    is_range: u8,
+    is_string_range: u8,
+    is_designator_range: u8,
+    is_absolute: u8,
+    has_null: u8,
+    reserved: u8,
+    bit_size: u16,
+    report_count: u16,
+    reserved2: [u16; 5],
+    units_exp: u32,
+    units: u32,
+    logical_min: i32,
+    logical_max: i32,
+    physical_min: i32,
+    physical_max: i32,
+    usage_min: u16,
+    usage_max: u16,
+    tail: [u16; 6],
+}
+
+impl HidpValueCaps {
+    fn zeroed() -> Self {
+        unsafe { std::mem::zeroed() }
+    }
+}
 
 const RIDI_DEVICENAME: u32 = 0x2000_0007;
 const HIDP_STATUS_SUCCESS: i32 = 0x0011_0000;
@@ -78,6 +117,8 @@ struct HidFns {
     preparsed: GetPreparsed,
     free: FreePreparsed,
     caps: GetCaps,
+    get_value_caps: Option<GetValueCaps>,
+    set_usage_value: Option<SetUsageValue>,
 }
 
 /// hid.dll's calls, from System32 (loaded when the game hasn't: a game reading Raw Input
@@ -107,10 +148,91 @@ fn hid() -> Option<&'static HidFns> {
                 preparsed: std::mem::transmute::<usize, GetPreparsed>(get(c"HidD_GetPreparsedData")?),
                 free: std::mem::transmute::<usize, FreePreparsed>(get(c"HidD_FreePreparsedData")?),
                 caps: std::mem::transmute::<usize, GetCaps>(get(c"HidP_GetCaps")?),
+                get_value_caps: get(c"HidP_GetValueCaps").map(|a| std::mem::transmute::<usize, GetValueCaps>(a)),
+                set_usage_value: get(c"HidP_SetUsageValue").map(|a| std::mem::transmute::<usize, SetUsageValue>(a)),
             }
         })
     })
     .as_ref()
+}
+
+/// Computes the neutral resting value for a HID Generic Desktop axis (`X..Rz`).
+fn rest_axis_value(logical_min: i32, logical_max: i32, bit_size: u16) -> u32 {
+    if logical_min < logical_max {
+        ((i64::from(logical_min) + i64::from(logical_max) + 1) / 2) as i32 as u32
+    } else if logical_min == 0 && (1..=31).contains(&bit_size) {
+        1u32 << (bit_size - 1)
+    } else {
+        0
+    }
+}
+
+/// Builds a neutral resting HID input report for `h` using its HID preparsed data:
+/// all buttons released, hat switch at null/0, and Generic Desktop axes (`X..Rz`)
+/// centered at the midpoint of their logical range.
+pub(super) fn build_rest_report(h: usize) -> Option<Vec<u8>> {
+    let f = hid()?;
+    let mut pp = 0usize;
+    if unsafe { (f.preparsed)(h, &mut pp) } == 0 || pp == 0 {
+        return None;
+    }
+    struct FreePp(FreePreparsed, usize);
+    impl Drop for FreePp {
+        fn drop(&mut self) {
+            unsafe { (self.0)(self.1) };
+        }
+    }
+    let _guard = FreePp(f.free, pp);
+    let mut caps = [0u16; 32];
+    if unsafe { (f.caps)(pp, &mut caps) } != HIDP_STATUS_SUCCESS {
+        return None;
+    }
+    let report_len = caps[2] as usize;
+    if report_len == 0 || report_len > 1024 {
+        return None;
+    }
+    let mut report = vec![0u8; report_len];
+    let val_count_cap = caps[24];
+    if let (Some(get_vc), Some(set_uv)) = (f.get_value_caps, f.set_usage_value)
+        && val_count_cap > 0
+        && val_count_cap <= 128
+    {
+        let mut count = val_count_cap;
+        let mut vcaps = vec![HidpValueCaps::zeroed(); count as usize];
+        if unsafe { get_vc(0, vcaps.as_mut_ptr(), &mut count, pp) } == HIDP_STATUS_SUCCESS && count > 0 {
+            let slice = &vcaps[..count as usize];
+            let target_id = slice
+                .iter()
+                .find(|vc| {
+                    vc.usage_page == USAGE_PAGE_GENERIC
+                        && vc.has_null == 0
+                        && {
+                            let lo = vc.usage_min;
+                            let hi = if vc.is_range != 0 && vc.usage_max >= vc.usage_min { vc.usage_max } else { vc.usage_min };
+                            lo <= 0x35 && hi >= 0x30
+                        }
+                })
+                .map_or(slice[0].report_id, |vc| vc.report_id);
+            report[0] = target_id;
+            for vc in slice {
+                if vc.report_id != report[0] || vc.has_null != 0 {
+                    continue;
+                }
+                if vc.usage_page != USAGE_PAGE_GENERIC {
+                    continue;
+                }
+                let lo = vc.usage_min;
+                let hi = if vc.is_range != 0 && vc.usage_max >= vc.usage_min { vc.usage_max } else { vc.usage_min };
+                let center = rest_axis_value(vc.logical_min, vc.logical_max, vc.bit_size);
+                for usage in lo..=hi {
+                    if matches!(usage, 0x30..=0x35) {
+                        let _ = unsafe { set_uv(0, vc.usage_page, vc.link_collection, usage, center, pp, report.as_mut_ptr(), report_len as u32) };
+                    }
+                }
+            }
+        }
+    }
+    Some(report)
 }
 
 /// The HID device `h` is open on; None when it isn't one. Where it's plugged in comes
@@ -363,6 +485,75 @@ pub(super) fn is_xinput_path(path: &[u16]) -> bool {
 /// Paths already judged, with what they are and whether the last open was refused.
 static PATHS: Mutex<Vec<(Vec<u16>, Option<Hid>, Option<bool>)>> = Mutex::new(Vec::new());
 
+/// The single cloaked `&IG_` XInput HID device exposed while this copy is unseated with
+/// `INPUT_FLAG_PAD_STANDBY` (so Raw Input + HID + XInput engines complete startup
+/// initialization and poll XInput, while reads stay at rest until a pad claims the seat).
+static STANDBY_ANCHOR: Mutex<Option<Hid>> = Mutex::new(None);
+
+fn matches_anchor(d: &Hid, anchor: &Hid) -> bool {
+    (anchor.inst != 0 && d.inst == anchor.inst) || (anchor.key != 0 && d.key == anchor.key)
+}
+
+/// Sets or clears the active cloaked `&IG_` standby anchor (`None` when leaving Standby).
+pub(super) fn set_standby_anchor(anchor: Option<Hid>) {
+    *STANDBY_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = anchor;
+}
+
+/// Latches `anchor` as the cloaked `&IG_` standby anchor only if none is latched yet,
+/// preventing `raw_device_list()` from clobbering an `&IG_` handle already opened by
+/// `CreateFileW` while in Standby. Returns the active anchor.
+pub(super) fn latch_standby_anchor(anchor: Hid) -> Hid {
+    let mut guard = STANDBY_ANCHOR.lock().unwrap_or_else(|e| e.into_inner());
+    *guard.get_or_insert(anchor)
+}
+
+/// Returns the currently latched cloaked `&IG_` standby anchor, if any.
+pub(super) fn standby_anchor() -> Option<Hid> {
+    *STANDBY_ANCHOR.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether `path` (device `d`) is the single cloaked `&IG_` standby anchor that may be
+/// opened while unseated with `INPUT_FLAG_PAD_STANDBY`.
+pub(super) fn is_standby_anchor_path(path: &[u16], d: &Hid, snap: &InputSnapshot) -> bool {
+    if snap.any_pad_connected() || !snap.is_pad_standby() || !d.controller || !is_xinput_path(path) {
+        return false;
+    }
+    let mut guard = STANDBY_ANCHOR.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(anchor) = *guard {
+        matches_anchor(d, &anchor)
+    } else if d.placed() {
+        *guard = Some(*d);
+        true
+    } else {
+        false
+    }
+}
+
+/// Whether open HID handle `h` (device `d`) is the cloaked `&IG_` standby anchor that
+/// should read at rest (and block output writes) rather than unplugging while in Standby.
+pub(super) fn is_standby_handle(h: usize, d: &Hid, snap: &InputSnapshot) -> bool {
+    if snap.any_pad_connected() || !snap.is_pad_standby() || !d.controller {
+        return false;
+    }
+    let is_ig = match opened_seen(h) {
+        Some(true) => true,
+        Some(false) => false,
+        None => place(d).is_some_and(|(_, xinput)| xinput),
+    };
+    if !is_ig {
+        return false;
+    }
+    let mut guard = STANDBY_ANCHOR.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(anchor) = *guard {
+        matches_anchor(d, &anchor)
+    } else if d.placed() {
+        *guard = Some(*d);
+        true
+    } else {
+        false
+    }
+}
+
 /// Whether the game's open of `path` (NUL-terminated or not) fails: in a split-screen
 /// copy, another player's game controller isn't there for it. Called from every
 /// CreateFile; a path that isn't a HID device's costs a comparison.
@@ -396,12 +587,19 @@ pub(crate) fn refuse_open(path: &[u16]) -> bool {
     if d.controller {
         GAME_OPENS_PADS.store(true, std::sync::atomic::Ordering::Relaxed);
     }
-    let refuse = is_others(&d, &snap) && d.placed();
+    let standby_anchor = is_others(&d, &snap) && d.placed() && is_standby_anchor_path(&path, &d, &snap);
+    let refuse = is_others(&d, &snap) && d.placed() && !standby_anchor;
     if d.controller && prev_refused != Some(refuse) {
         if let Some(entry) = PATHS.lock().unwrap_or_else(|e| e.into_inner()).iter_mut().find(|(p, _, _)| *p == path) {
             entry.2 = Some(refuse);
         }
-        let what = if refuse { "another player's controller: not there for this copy" } else { "this copy's own controller: as it is" };
+        let what = if refuse {
+            "another player's controller: not there for this copy"
+        } else if standby_anchor {
+            "cloaked &IG_ standby anchor: as it is (reads at rest until a controller claims this seat)"
+        } else {
+            "this copy's own controller: as it is"
+        };
         log!("input: the game opens HID {:04x}:{:04x}, {what}", d.vid, d.pid);
     }
     refuse
@@ -812,5 +1010,40 @@ mod tests {
         let h = Hid { vid: 0x045e, pid: 0x028e, key: 0, inst: 0x9988_7766, controller: true };
         record_path(p.clone(), Some(h));
         assert_eq!(cached_path_for(0x9988_7766), Some(p));
+    }
+
+    #[test]
+    fn standby_anchor_allows_single_ig_pad_only_when_unseated_with_standby() {
+        use peerparty_protocol::input_shm::INPUT_FLAG_PAD_STANDBY;
+        assert_eq!(size_of::<HidpValueCaps>(), 72);
+        assert_eq!(rest_axis_value(0, 65535, 16), 0x8000);
+        assert_eq!(rest_axis_value(-32768, 32767, 16), 0);
+        assert_eq!(rest_axis_value(0, 255, 8), 0x80);
+        assert_eq!(rest_axis_value(0, -1, 16), 0x8000);
+
+        let ig0: Vec<u16> = "\\\\?\\HID#VID_045E&PID_028E&IG_00#inst0#{4d1e55b2}\0".encode_utf16().collect();
+        let ig1: Vec<u16> = "\\\\?\\HID#VID_045E&PID_028E&IG_01#inst1#{4d1e55b2}\0".encode_utf16().collect();
+        let ds: Vec<u16> = "\\\\?\\HID#VID_054C&PID_0CE6#inst2#{4d1e55b2}\0".encode_utf16().collect();
+        let h0 = Hid { vid: 0x045e, pid: 0x028e, key: 0, inst: 0x1001, controller: true };
+        let h1 = Hid { vid: 0x045e, pid: 0x028e, key: 0, inst: 0x1002, controller: true };
+        let hds = Hid { vid: 0x054c, pid: 0x0ce6, key: 0x2001, inst: 0x1003, controller: true };
+
+        let standby_snap = InputSnapshot { mode: InputMode::Virtual, flags: INPUT_FLAG_PAD_STANDBY, ..Default::default() };
+        let no_standby_snap = InputSnapshot { mode: InputMode::Virtual, flags: 0, ..Default::default() };
+        let connected_snap = InputSnapshot {
+            mode: InputMode::Virtual,
+            flags: INPUT_FLAG_PAD_STANDBY,
+            pad: VirtualPad { connected: true, hid_key: 0x9999, ..Default::default() },
+            ..Default::default()
+        };
+
+        set_standby_anchor(None);
+        assert!(!is_standby_anchor_path(&ig0, &h0, &no_standby_snap), "off when standby flag is clear");
+        assert!(!is_standby_anchor_path(&ig0, &h0, &connected_snap), "off once a pad is connected");
+        assert!(!is_standby_anchor_path(&ds, &hds, &standby_snap), "never expose non-&IG_ HID pads in standby");
+        assert!(is_standby_anchor_path(&ig0, &h0, &standby_snap), "first &IG_ pad locks as standby anchor");
+        assert!(is_standby_anchor_path(&ig0, &h0, &standby_snap), "same &IG_ anchor stays allowed");
+        assert!(!is_standby_anchor_path(&ig1, &h1, &standby_snap), "second &IG_ pad is refused");
+        set_standby_anchor(None);
     }
 }
