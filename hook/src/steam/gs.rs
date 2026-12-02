@@ -1040,6 +1040,11 @@ fn players_of(l: &Lobby) -> Vec<(u64, u32, String)> {
 
 /// The address a client reaches an advertised server at: its host's LAN address.
 fn address_of(l: &Lobby) -> u32 {
+    if crate::net::vlan::active()
+        && let Some(vip) = crate::net::vlan::vlan_ip_for_peer(l.owner)
+    {
+        return u32::from(vip);
+    }
     let advertised: u32 = num(l, "ip");
     let host = lan().and_then(|lan| {
         if l.owner == lan.me() {
@@ -1460,10 +1465,47 @@ vmethod! {
     }
 }
 
+/// Resolves the connecting PeerParty SteamID from a `SendUserConnectAndAuthenticate` auth
+/// blob (preferring a signed PeerParty `InitiateGameConnection` ticket from a known peer)
+/// or by IP. Returns `Err(())` when a PeerParty-marked blob fails verification or names an
+/// unknown/untrusted peer.
+fn resolve_connect_user(
+    blob: &[u8],
+    is_known_peer: impl FnOnce(PeerId) -> bool,
+    by_ip: impl FnOnce() -> Option<u64>,
+) -> Result<Option<u64>, ()> {
+    match crate::steam::p2p::verify_game_conn_blob(blob) {
+        crate::steam::p2p::GameConnBlob::Valid(peer) => {
+            if is_known_peer(peer) { Ok(Some(steam_id(peer))) } else { Err(()) }
+        }
+        crate::steam::p2p::GameConnBlob::Invalid => Err(()),
+        crate::steam::p2p::GameConnBlob::NotOurs => Ok(by_ip()),
+    }
+}
+
 vmethod! {
-    /// The old auth: the ticket's owner is the LAN player at that address.
+    /// The old auth: prefers a signed PeerParty InitiateGameConnection ticket when
+    /// present, else falls back to the LAN player at that address.
     fn send_user_connect(this: usize, ip: u32, data: *const u8, len: u32, out: *mut u64) -> bool {
-        let user = player_at(ip);
+        let blob = if data.is_null() || len == 0 {
+            &[][..]
+        } else {
+            let n = (len as usize).min(4096);
+            unsafe { std::slice::from_raw_parts(data, n) }
+        };
+        let is_known = |peer: PeerId| {
+            lan().is_some_and(|l| peer == l.me() || l.peers().iter().any(|(p, _)| *p == peer))
+                || crate::net::vlan::vlan_ip_for_peer(peer).is_some()
+        };
+        let user = match resolve_connect_user(blob, is_known, || player_at(ip)) {
+            Ok(user) => user,
+            Err(()) => {
+                crate::log::throttled("gs bad connect blob", 2, |n| {
+                    log!("steam-lan game server: rejected invalid or unknown PeerParty game-connection auth blob (len={len}, n={n})");
+                });
+                return false;
+            }
+        };
         let Some(user) = user else {
             let r = call_real!(this, "SendUserConnectAndAuthenticate", fn(u32, *const u8, u32, *mut u64) -> bool, false, ip, data, len, out);
             crate::steam::obj::passed_on(this, "SendUserConnectAndAuthenticate", || format!("no LAN player at the client's address ({}); steam_api says {r}", peerparty_core::inet::redact::lan(std::net::SocketAddr::from((std::net::Ipv4Addr::from(ip), 0)))));
@@ -1561,29 +1603,65 @@ vmethod! {
     }
 }
 
-/// The LAN player at a client address the game gives (host byte order).
-fn player_at(ip: u32) -> Option<u64> {
-    let lan = lan()?;
+/// Core IP-to-SteamID resolution for `player_at`, factored for unit testing.
+fn player_at_with(
+    ip: u32,
+    vlan_peer: impl FnOnce(std::net::Ipv4Addr) -> Option<PeerId>,
+    fwd_peer: impl Fn(std::net::Ipv4Addr) -> Option<PeerId>,
+    lan_match: impl FnOnce(std::net::Ipv4Addr) -> Option<u64>,
+    self_steam_id: impl FnOnce() -> u64,
+) -> Option<u64> {
     let v4 = std::net::Ipv4Addr::from(ip);
-    let addr = std::net::IpAddr::V4(v4);
+    // Virtual LAN address (`10.240.0.0/12`): check local split-screen board first, then
+    // remote VLAN peers in the forwarder.
+    if peerparty_core::fwd::is_vlan_ip(v4) {
+        if let Some(p) = vlan_peer(v4).or_else(|| fwd_peer(v4)) {
+            return Some(steam_id(p));
+        }
+    }
     // A stand-in address (one per player: what the server sees of a player that comes
     // through the forwarder) names its player alone.
     if peerparty_core::fwd::is_stand_in(v4)
-        && let Some(p) = crate::net::ipfwd::forwarded_peer(std::net::SocketAddr::new(addr, 0))
+        && let Some(p) = fwd_peer(v4)
     {
         return Some(steam_id(p));
     }
-    let known: Vec<u64> = crate::sys::lock(&S).server.as_ref().map(|s| s.players.keys().copied().collect()).unwrap_or_default();
-    let mut at: Vec<u64> = lan
-        .peers()
-        .into_iter()
-        .filter(|(p, _)| lan.peer_has_ip(*p, addr) || (addr.is_loopback() && lan.peer_ip(*p).is_some_and(|a| a.is_loopback())))
-        .map(|(p, _)| steam_id(p))
-        .collect();
-    // Two players behind one real address (one PC, or one NAT): the one not on the
-    // server yet. The old auth gives nothing else to tell them apart.
-    at.sort_by_key(|id| known.contains(id));
-    at.into_iter().next()
+    if let Some(id) = lan_match(v4) {
+        return Some(id);
+    }
+    // Listen server's own local client connecting over loopback.
+    if v4.is_loopback() {
+        let me = self_steam_id();
+        if me != 0 {
+            return Some(me);
+        }
+    }
+    None
+}
+
+/// The LAN player at a client address the game gives (host byte order).
+fn player_at(ip: u32) -> Option<u64> {
+    player_at_with(
+        ip,
+        crate::net::vlan::peer_for_vlan_ip,
+        |v4| crate::net::ipfwd::forwarded_peer(std::net::SocketAddr::new(std::net::IpAddr::V4(v4), 0)),
+        |v4| {
+            let lan = lan()?;
+            let addr = std::net::IpAddr::V4(v4);
+            let known: Vec<u64> = crate::sys::lock(&S).server.as_ref().map(|s| s.players.keys().copied().collect()).unwrap_or_default();
+            let mut at: Vec<u64> = lan
+                .peers()
+                .into_iter()
+                .filter(|(p, _)| lan.peer_has_ip(*p, addr) || (addr.is_loopback() && lan.peer_ip(*p).is_some_and(|a| a.is_loopback())))
+                .map(|(p, _)| steam_id(p))
+                .collect();
+            // Two players behind one real address (one PC, or one NAT): the one not on the
+            // server yet. The old auth gives nothing else to tell them apart.
+            at.sort_by_key(|id| known.contains(id));
+            at.into_iter().next()
+        },
+        crate::steam::lan::my_steam_id,
+    )
 }
 
 // ---- server init and dispatch exports ----
@@ -2495,5 +2573,93 @@ mod tests {
     fn public_ip_slots_resolve_across_game_server_versions() {
         assert_eq!(crate::steam::obj::slot("SteamGameServer014", "GetPublicIP"), Some(33));
         assert_eq!(crate::steam::obj::slot("SteamGameServer012", "GetPublicIP_old~0"), Some(36));
+    }
+
+    #[test]
+    fn player_at_resolves_vlan_and_loopback_self_connect() {
+        let local_peer = PeerId([0x41; 16]);
+        let remote_vlan_peer = PeerId([0x42; 16]);
+        let local_vip = peerparty_core::redact::vlan_ip(&local_peer.0);
+        let remote_vip = peerparty_core::redact::vlan_ip(&remote_vlan_peer.0);
+        let self_id = 76561197960287999u64;
+        let remote_lo_id = 76561197960287988u64;
+
+        // Local VLAN IP resolves via vlan::peer_for_vlan_ip.
+        assert_eq!(
+            player_at_with(
+                u32::from(local_vip),
+                |ip| (ip == local_vip).then_some(local_peer),
+                |_| None,
+                |_| None,
+                || self_id,
+            ),
+            Some(steam_id(local_peer))
+        );
+        // Remote VLAN IP falls back to ipfwd::forwarded_peer.
+        assert_eq!(
+            player_at_with(
+                u32::from(remote_vip),
+                |_| None,
+                |ip| (ip == remote_vip).then_some(remote_vlan_peer),
+                |_| None,
+                || self_id,
+            ),
+            Some(steam_id(remote_vlan_peer))
+        );
+        // Loopback with no remote loopback peer resolves to local listen-server client.
+        let lo = u32::from(std::net::Ipv4Addr::LOCALHOST);
+        assert_eq!(
+            player_at_with(lo, |_| None, |_| None, |_| None, || self_id),
+            Some(self_id)
+        );
+        // Loopback with my_steam_id == 0 returns None.
+        assert_eq!(
+            player_at_with(lo, |_| None, |_| None, |_| None, || 0),
+            None
+        );
+        // Loopback with a matching remote loopback peer prefers that peer over self.
+        assert_eq!(
+            player_at_with(lo, |_| None, |_| None, |_| Some(remote_lo_id), || self_id),
+            Some(remote_lo_id)
+        );
+    }
+
+    #[test]
+    fn send_user_connect_auth_blob_round_trip() {
+        let key = peerparty_core::identity_key::IdentityKey::generate();
+        let peer = PeerId::of_key(&key.public());
+        let expected_id = steam_id(peer);
+        let nonce = [0x3Cu8; 16];
+        let sig = key.sign_ticket("", &nonce);
+        let mut proof = Vec::with_capacity(4 + 32 + 16 + 64);
+        proof.extend_from_slice(b"PPAT");
+        proof.extend_from_slice(&key.public());
+        proof.extend_from_slice(&nonce);
+        proof.extend_from_slice(&sig);
+
+        let mut blob = [0u8; 256];
+        let n = crate::steam::p2p::write_game_conn_blob(blob.as_mut_ptr(), blob.len() as i32, expected_id, &proof);
+        assert_eq!(n as usize, crate::steam::p2p::GAME_CONN_LEN);
+
+        // Valid PeerParty ticket from a known peer resolves exact SteamID without needing IP lookup.
+        assert_eq!(
+            resolve_connect_user(&blob[..n as usize], |p| p == peer, || None),
+            Ok(Some(expected_id))
+        );
+
+        // Self-signed PeerParty ticket from an unknown/blocked peer is rejected.
+        assert_eq!(
+            resolve_connect_user(&blob[..n as usize], |_| false, || Some(12345)),
+            Err(())
+        );
+
+        // Tampered PeerParty ticket is rejected (never falls back to IP).
+        let mut bad = blob;
+        bad[n as usize - 1] ^= 0x01;
+        assert_eq!(resolve_connect_user(&bad[..n as usize], |_| true, || Some(12345)), Err(()));
+
+        // Non-PeerParty ticket falls back cleanly to IP lookup.
+        assert_eq!(resolve_connect_user(b"other-ticket", |_| true, || Some(98765)), Ok(Some(98765)));
+        assert_eq!(resolve_connect_user(&[], |_| true, || None), Ok(None));
     }
 }

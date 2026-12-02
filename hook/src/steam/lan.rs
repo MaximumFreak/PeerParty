@@ -791,7 +791,7 @@ fn real_friends(this: usize) -> Vec<u64> {
 
 /// Whether the Steam client is in the process. Without it nothing answers an auth
 /// ticket request.
-fn real_steam_client() -> bool {
+pub(crate) fn real_steam_client() -> bool {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     ["steamclient64.dll", "steamclient.dll"].iter().any(|n| {
         let w: Vec<u16> = n.encode_utf16().chain(Some(0)).collect();

@@ -36,6 +36,96 @@ static CONTACTED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet
 static USED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(bool, u64), std::collections::HashSet<i32>>>> =
     std::sync::LazyLock::new(Default::default);
 
+/// `(server_ip, server_port)` connections handled locally by `InitiateGameConnection` so
+/// `TerminateGameConnection` can finish as a clean no-op without hitting `steam_api`.
+static GAME_CONNS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<(u32, u16)>>> =
+    std::sync::LazyLock::new(Default::default);
+const MAX_GAME_CONNS: usize = 64;
+
+const GAME_CONN_MAGIC: &[u8; 4] = b"PPGC";
+const PPAT_MAGIC: &[u8; 4] = b"PPAT";
+const PPAT_LEN: usize = 4 + 32 + 16 + 64;
+pub(crate) const GAME_CONN_LEN: usize = 4 + 8 + PPAT_LEN;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum GameConnBlob {
+    NotOurs,
+    Valid(peerparty_core::PeerId),
+    Invalid,
+}
+
+/// Writes a PeerParty `InitiateGameConnection` auth blob (`PPGC` + `steam_id` + `PPAT`
+/// proof) into `dst`, bounded by `max`. Returns bytes written, or `0` on failure.
+pub(crate) fn write_game_conn_blob(dst: *mut u8, max: i32, steam_id: u64, proof: &[u8]) -> i32 {
+    if dst.is_null() || max <= 0 || steam_id == 0 || proof.len() != PPAT_LEN {
+        return 0;
+    }
+    if (max as usize) < GAME_CONN_LEN || &proof[..4] != PPAT_MAGIC {
+        return 0;
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(GAME_CONN_MAGIC.as_ptr(), dst, 4);
+        std::ptr::copy_nonoverlapping(steam_id.to_le_bytes().as_ptr(), dst.add(4), 8);
+        std::ptr::copy_nonoverlapping(proof.as_ptr(), dst.add(12), PPAT_LEN);
+    }
+    GAME_CONN_LEN as i32
+}
+
+/// Verifies a `SendUserConnectAndAuthenticate` auth blob. Non-PeerParty blobs return
+/// `NotOurs`; PeerParty (`PPGC`) blobs must carry a valid Ed25519 `PPAT` proof.
+pub(crate) fn verify_game_conn_blob(blob: &[u8]) -> GameConnBlob {
+    if blob.len() < 4 || &blob[..4] != GAME_CONN_MAGIC {
+        return GameConnBlob::NotOurs;
+    }
+    if blob.len() < GAME_CONN_LEN {
+        return GameConnBlob::Invalid;
+    }
+    let claimed_id = u64::from_le_bytes(blob[4..12].try_into().unwrap());
+    if claimed_id == 0 {
+        return GameConnBlob::Invalid;
+    }
+    let proof = &blob[12..GAME_CONN_LEN];
+    if &proof[..4] != PPAT_MAGIC {
+        return GameConnBlob::Invalid;
+    }
+    let Ok(key): Result<[u8; 32], _> = proof[4..36].try_into() else {
+        return GameConnBlob::Invalid;
+    };
+    let Ok(nonce): Result<[u8; 16], _> = proof[36..52].try_into() else {
+        return GameConnBlob::Invalid;
+    };
+    let Ok(sig): Result<[u8; 64], _> = proof[52..116].try_into() else {
+        return GameConnBlob::Invalid;
+    };
+    if !peerparty_core::identity_key::ticket_proves(&key, &sig, "", &nonce) {
+        return GameConnBlob::Invalid;
+    }
+    GameConnBlob::Valid(peerparty_core::PeerId::of_key(&key))
+}
+
+fn is_peerparty_game_server(server_id: u64, server_ip: u32) -> bool {
+    if !crate::steam::lan::real_steam_client() {
+        return true;
+    }
+    if crate::steam::gs::host_of(server_id).is_some() || peer_of(server_id).is_some() {
+        return true;
+    }
+    if server_ip == 0 {
+        return crate::steam::gs::my_server_id() != 0 || crate::net::vlan::active();
+    }
+    let v4 = std::net::Ipv4Addr::from(server_ip);
+    if v4.is_loopback() || peerparty_core::fwd::is_vlan_ip(v4) || peerparty_core::fwd::is_stand_in(v4) {
+        return true;
+    }
+    if let Some(lan) = lan() {
+        let addr = std::net::IpAddr::V4(v4);
+        if lan.peers().iter().any(|(p, _)| lan.peer_has_ip(*p, addr)) {
+            return true;
+        }
+    }
+    false
+}
+
 fn used(server: bool, remote: u64, chan: i32) {
     crate::sys::lock(&USED).entry((server, remote)).or_default().insert(chan);
 }
@@ -425,6 +515,8 @@ vmethod! {
 pub fn user() -> Vec<(&'static str, usize)> {
     vec![
         ("GetSteamID", get_steam_id as *const () as usize),
+        ("InitiateGameConnection", initiate_game_connection as *const () as usize),
+        ("TerminateGameConnection", terminate_game_connection as *const () as usize),
         ("GetAuthSessionTicket", get_auth_session_ticket as *const () as usize),
         ("GetAuthSessionTicket~3", get_auth_session_ticket_3 as *const () as usize),
         ("GetAuthTicketForWebApi", get_auth_ticket_for_web_api as *const () as usize),
@@ -435,6 +527,59 @@ pub fn user() -> Vec<(&'static str, usize)> {
         ("RequestEncryptedAppTicket", request_encrypted_app_ticket as *const () as usize),
         ("GetEncryptedAppTicket", get_encrypted_app_ticket as *const () as usize),
     ]
+}
+
+vmethod! {
+    /// Legacy game-server auth (`SteamUser010`..`SteamUser023`): writes a signed
+    /// PeerParty blob when connecting to a PeerParty LAN/VLAN/loopback server so client
+    /// and server agree on the exact PeerParty `CSteamID`.
+    fn initiate_game_connection(
+        this: usize,
+        auth_blob: *mut u8,
+        max_auth_blob: i32,
+        server_id: u64,
+        server_ip: u32,
+        server_port: u16,
+        secure: bool,
+    ) -> i32 {
+        if is_peerparty_game_server(server_id, server_ip)
+            && let Some(proof) = lan().and_then(|l| l.auth_ticket())
+        {
+            let id = my_steam_id();
+            let n = write_game_conn_blob(auth_blob, max_auth_blob, id, &proof);
+            if n > 0 {
+                let mut conns = crate::sys::lock(&GAME_CONNS);
+                if conns.len() < MAX_GAME_CONNS {
+                    conns.insert((server_ip, server_port));
+                }
+                drop(conns);
+                log!("steam-lan InitiateGameConnection: issued {n}-byte PeerParty ticket for {id}");
+                return n;
+            }
+        }
+        call_real!(
+            this,
+            "InitiateGameConnection",
+            fn(*mut u8, i32, u64, u32, u16, bool) -> i32,
+            0,
+            auth_blob,
+            max_auth_blob,
+            server_id,
+            server_ip,
+            server_port,
+            secure
+        )
+    }
+}
+
+vmethod! {
+    fn terminate_game_connection(this: usize, server_ip: u32, server_port: u16) {
+        let ours = crate::sys::lock(&GAME_CONNS).remove(&(server_ip, server_port));
+        if ours || (lan().is_some() && is_peerparty_game_server(0, server_ip)) {
+            return;
+        }
+        call_real!(this, "TerminateGameConnection", fn(u32, u16) -> (), (), server_ip, server_port);
+    }
 }
 
 vmethod! {
@@ -634,5 +779,59 @@ mod tests {
         assert_eq!(size_of::<ConnectFail>(), 16);
         assert_eq!(size_of::<SessionState>(), 20);
         assert_eq!(size_of::<AuthResponse>(), 20);
+    }
+
+    #[test]
+    fn game_connection_slots_resolve_across_steam_user_versions() {
+        for v in 12..=23 {
+            let iface = format!("SteamUser{v:03}");
+            assert_eq!(
+                crate::steam::obj::slot(&iface, "InitiateGameConnection"),
+                Some(3),
+                "{iface} InitiateGameConnection slot"
+            );
+            assert_eq!(
+                crate::steam::obj::slot(&iface, "TerminateGameConnection"),
+                Some(4),
+                "{iface} TerminateGameConnection slot"
+            );
+        }
+    }
+
+    #[test]
+    fn game_conn_blob_round_trip_and_tamper_rejection() {
+        let key = peerparty_core::identity_key::IdentityKey::generate();
+        let peer = peerparty_core::PeerId::of_key(&key.public());
+        let id = crate::steam::ids::lan_steam_id(peer);
+        let nonce = [0x5Au8; 16];
+        let sig = key.sign_ticket("", &nonce);
+        let mut proof = Vec::with_capacity(PPAT_LEN);
+        proof.extend_from_slice(PPAT_MAGIC);
+        proof.extend_from_slice(&key.public());
+        proof.extend_from_slice(&nonce);
+        proof.extend_from_slice(&sig);
+
+        let mut buf = [0u8; 256];
+        let n = write_game_conn_blob(buf.as_mut_ptr(), buf.len() as i32, id, &proof);
+        assert_eq!(n as usize, GAME_CONN_LEN);
+        assert_eq!(verify_game_conn_blob(&buf[..n as usize]), GameConnBlob::Valid(peer));
+        // Trailing padding (fixed-size buffer) still verifies cleanly.
+        assert_eq!(verify_game_conn_blob(&buf), GameConnBlob::Valid(peer));
+
+        // Tampered signature is rejected as Invalid (never NotOurs).
+        let mut bad_sig = buf;
+        bad_sig[GAME_CONN_LEN - 1] ^= 0xFF;
+        assert_eq!(verify_game_conn_blob(&bad_sig[..n as usize]), GameConnBlob::Invalid);
+
+        // Truncated PPGC blob is rejected as Invalid.
+        assert_eq!(verify_game_conn_blob(&buf[..20]), GameConnBlob::Invalid);
+
+        // Zero SteamID is rejected.
+        assert_eq!(write_game_conn_blob(buf.as_mut_ptr(), buf.len() as i32, 0, &proof), 0);
+        // Buffer smaller than GAME_CONN_LEN writes nothing.
+        assert_eq!(write_game_conn_blob(buf.as_mut_ptr(), (GAME_CONN_LEN - 1) as i32, id, &proof), 0);
+        // Non-PeerParty blob falls through cleanly as NotOurs.
+        assert_eq!(verify_game_conn_blob(b"real-steam-blob"), GameConnBlob::NotOurs);
+        assert_eq!(verify_game_conn_blob(&[]), GameConnBlob::NotOurs);
     }
 }

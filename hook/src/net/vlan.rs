@@ -24,7 +24,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::os::windows::io::AsRawSocket;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -241,6 +241,17 @@ static DNS_IPS: LazyLock<Mutex<(HashSet<Ipv4Addr>, VecDeque<Ipv4Addr>)>> = LazyL
 static HOOK_RANGE: OnceLock<(usize, usize)> = OnceLock::new();
 static MODULE_NET_CACHE: LazyLock<Mutex<Vec<(usize, bool)>>> = LazyLock::new(Mutex::default);
 static START_TIME: OnceLock<Instant> = OnceLock::new();
+/// Bounded set of `(route_kind, target_slot, dst_port)` pairs already logged for local
+/// UDP routing diagnostics so split-screen traffic is visible without spamming logs.
+static UDP_ROUTE_LOGGED: LazyLock<Mutex<HashSet<(u8, usize, u16)>>> = LazyLock::new(Mutex::default);
+const MAX_UDP_ROUTE_LOGS: usize = 64;
+/// Bitmask of peer slots (`0..MAX_SLOTS`) whose first inbound rewrite has been logged.
+static INBOUND_LOGGED: AtomicU32 = AtomicU32::new(0);
+
+fn should_log_udp_route(kind: u8, target_slot: usize, port: u16) -> bool {
+    let mut g = crate::sys::lock(&UDP_ROUTE_LOGGED);
+    g.len() < MAX_UDP_ROUTE_LOGS && g.insert((kind, target_slot, port))
+}
 
 fn note_aliased_peer(s: usize, target_backing: SocketAddrV4, shown_ip: Ipv4Addr) {
     let mut all = crate::sys::lock(&ALIASED_PEERS);
@@ -339,6 +350,41 @@ pub fn local_peers_snapshot() -> Vec<(u32, PeerId, Ipv4Addr)> {
         .collect();
     out.sort_by_key(|(slot, _, _)| *slot);
     out
+}
+
+fn peer_for_vlan_ip_in(st: &State, ip: Ipv4Addr) -> Option<PeerId> {
+    if !fwd::is_vlan_ip(ip) {
+        return None;
+    }
+    if ip == st.virtual_ip {
+        return Some(st.peer_id);
+    }
+    snapshot_board(st, false)
+        .into_iter()
+        .find(|e| e.virtual_ip == ip)
+        .or_else(|| snapshot_board(st, true).into_iter().find(|e| e.virtual_ip == ip))
+        .map(|e| e.peer_id)
+}
+
+/// Resolves a local virtual LAN IP (`10.240.0.0/12`) to its slot's `PeerId`.
+pub fn peer_for_vlan_ip(ip: Ipv4Addr) -> Option<PeerId> {
+    peer_for_vlan_ip_in(state()?, ip)
+}
+
+fn vlan_ip_for_peer_in(st: &State, peer: PeerId) -> Option<Ipv4Addr> {
+    if peer == st.peer_id {
+        return Some(st.virtual_ip);
+    }
+    snapshot_board(st, false)
+        .into_iter()
+        .find(|e| e.peer_id == peer)
+        .or_else(|| snapshot_board(st, true).into_iter().find(|e| e.peer_id == peer))
+        .map(|e| e.virtual_ip)
+}
+
+/// Resolves a local slot's `PeerId` to its virtual LAN IP (`10.240.0.0/12`).
+pub fn vlan_ip_for_peer(peer: PeerId) -> Option<Ipv4Addr> {
+    vlan_ip_for_peer_in(state()?, peer)
 }
 
 pub fn lan_wanted() -> bool {
@@ -1330,17 +1376,20 @@ pub unsafe fn plan_udp_send(s: usize, to: *const u8, len: i32) -> UdpSendAction 
     // 2. Virtual LAN address (`10.240.0.0/12`): check local slots first; if remote, Pass to `ipfwd`.
     if fwd::is_vlan_ip(ip) {
         mark_lan_wanted();
-        let backing = if ip == st.virtual_ip {
-            Some(st.backing_ip)
+        let target = if ip == st.virtual_ip {
+            Some((st.slot as usize, st.backing_ip))
         } else {
             snapshot_board(st, false)
                 .into_iter()
                 .find(|e| e.virtual_ip == ip)
                 .or_else(|| snapshot_board(st, true).into_iter().find(|e| e.virtual_ip == ip))
-                .map(|e| e.backing_ip)
+                .map(|e| (e.slot, e.backing_ip))
         };
-        if let Some(backing) = backing {
+        if let Some((target_slot, backing)) = target {
             unsafe { ensure_bound_vlan(s, st, true, v6) };
+            if should_log_udp_route(0, target_slot, port) {
+                log!("vlan: udp route slot {} -> slot {target_slot} ({ip}:{port} -> {backing}:{port})", st.slot);
+            }
             let buf = unsafe { copy_with_addr(to, len, SocketAddrV4::new(backing, port), v6) };
             return UdpSendAction::Rewrite(buf);
         }
@@ -1372,6 +1421,9 @@ pub unsafe fn plan_udp_send(s: usize, to: *const u8, len: i32) -> UdpSendAction 
             if let Some(host) = snap.iter().filter(|e| e.udp_ports.contains(&port)).min_by_key(|e| e.slot) {
                 unsafe { ensure_bound_vlan(s, st, true, v6) };
                 note_aliased_peer(s, SocketAddrV4::new(host.backing_ip, port), ip);
+                if should_log_udp_route(1, host.slot, port) {
+                    log!("vlan: udp route slot {} -> slot {} (127.0.0.1:{port} -> {}:{port})", st.slot, host.slot, host.backing_ip);
+                }
                 let buf = unsafe { copy_with_addr(to, len, SocketAddrV4::new(host.backing_ip, port), v6) };
                 return UdpSendAction::Rewrite(buf);
             }
@@ -1392,6 +1444,9 @@ pub unsafe fn plan_udp_send(s: usize, to: *const u8, len: i32) -> UdpSendAction 
         if let Some(host) = snap.iter().filter(|e| e.udp_ports.contains(&port)).min_by_key(|e| e.slot) {
             unsafe { ensure_bound_vlan(s, st, true, v6) };
             note_aliased_peer(s, SocketAddrV4::new(host.backing_ip, port), ip);
+            if should_log_udp_route(2, host.slot, port) {
+                log!("vlan: udp route slot {} -> slot {} (lan:{port} -> {}:{port})", st.slot, host.slot, host.backing_ip);
+            }
             let buf = unsafe { copy_with_addr(to, len, SocketAddrV4::new(host.backing_ip, port), v6) };
             return UdpSendAction::Rewrite(buf);
         }
@@ -1588,11 +1643,9 @@ pub unsafe fn rewrite_inbound_addr(s: usize, sa: *mut u8, salen: *mut i32) {
     // 2. Peer on kernel virtual LAN backing (`127.100.0.1..16`) -> show virtual IP (or
     //    the dialed `127.0.0.1` / real LAN IP if the socket used `ALIASED_PEERS`).
     if let Some(peer_slot) = slot_of_backing(ip) {
-        if let Some(shown_ip) = aliased_peer_ip(s, src) {
-            unsafe { write_sa(sa, SocketAddrV4::new(shown_ip, src.port()), v6, len) };
-            return;
-        }
-        let virtual_ip = if peer_slot == st.slot as usize {
+        let shown = if let Some(shown_ip) = aliased_peer_ip(s, src) {
+            Some(shown_ip)
+        } else if peer_slot == st.slot as usize {
             Some(st.virtual_ip)
         } else {
             snapshot_board(st, false)
@@ -1601,8 +1654,19 @@ pub unsafe fn rewrite_inbound_addr(s: usize, sa: *mut u8, salen: *mut i32) {
                 .or_else(|| snapshot_board(st, true).into_iter().find(|e| e.slot == peer_slot))
                 .map(|e| e.virtual_ip)
         };
-        if let Some(vip) = virtual_ip {
-            unsafe { write_sa(sa, SocketAddrV4::new(vip, src.port()), v6, len) };
+        if let Some(shown_ip) = shown {
+            unsafe { write_sa(sa, SocketAddrV4::new(shown_ip, src.port()), v6, len) };
+            if peer_slot < 32 {
+                let bit = 1u32 << (peer_slot as u32);
+                if INBOUND_LOGGED.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
+                    let shown_label = if fwd::is_vlan_ip(shown_ip) || shown_ip.is_loopback() {
+                        format!("{shown_ip}:{}", src.port())
+                    } else {
+                        redact::lan(SocketAddr::V4(SocketAddrV4::new(shown_ip, src.port())))
+                    };
+                    log!("vlan: inbound rewrite on slot {} from peer slot {peer_slot} ({src} -> {shown_label})", st.slot);
+                }
+            }
         }
         return;
     }
@@ -2430,5 +2494,54 @@ mod tests {
 
         let client = TcpStream::connect_timeout(&SocketAddr::V4(SocketAddrV4::new(backing, port)), Duration::from_secs(2));
         assert!(client.is_ok(), "TCP client connects to materialized listener on {backing}:{port}");
+    }
+
+    #[test]
+    fn peer_and_vlan_ip_helpers_resolve_self_and_board_slots() {
+        let key = format!("test-vlan-lookup-{}", std::process::id());
+        let b = open_board(&key).expect("shared memory board");
+        let p0 = PeerId([0x11; 16]);
+        let p1 = PeerId([0x22; 16]);
+        let p2 = PeerId([0x33; 16]);
+        let vip0 = redact::vlan_ip(&p0.0);
+        let vip1 = redact::vlan_ip(&p1.0);
+        let vip2 = redact::vlan_ip(&p2.0);
+        register_in_board(&b, 0, p0, vip0, backing_for_slot(0));
+        register_in_board(&b, 1, p1, vip1, backing_for_slot(1));
+
+        let st = State {
+            slot: 0,
+            peer_id: p0,
+            virtual_ip: vip0,
+            virtual_mac: redact::vlan_mac(&p0.0),
+            backing_ip: backing_for_slot(0),
+            loopback_base: 0,
+            loopback_span: 16,
+            hostname_lower: String::new(),
+            synthetic_hostname: None,
+            real_ifaces: OnceLock::new(),
+            board: Some(b),
+            snap: Mutex::new((Instant::now() - Duration::from_secs(10), Vec::new())),
+        };
+
+        // Self lookup works directly from State.
+        assert_eq!(peer_for_vlan_ip_in(&st, vip0), Some(p0));
+        assert_eq!(vlan_ip_for_peer_in(&st, p0), Some(vip0));
+        // Peer slot lookup resolves via shared-memory board.
+        assert_eq!(peer_for_vlan_ip_in(&st, vip1), Some(p1));
+        assert_eq!(vlan_ip_for_peer_in(&st, p1), Some(vip1));
+        // Newly joined slot after cached snapshot is still found via `force = true` fallback.
+        register_in_board(st.board.as_ref().unwrap(), 2, p2, vip2, backing_for_slot(2));
+        assert_eq!(peer_for_vlan_ip_in(&st, vip2), Some(p2));
+        assert_eq!(vlan_ip_for_peer_in(&st, p2), Some(vip2));
+        // Non-VLAN or unknown addresses return None.
+        assert_eq!(peer_for_vlan_ip_in(&st, Ipv4Addr::LOCALHOST), None);
+        assert_eq!(peer_for_vlan_ip_in(&st, Ipv4Addr::new(10, 240, 250, 250)), None);
+        assert_eq!(vlan_ip_for_peer_in(&st, PeerId([0x99; 16])), None);
+
+        let b = st.board.as_ref().unwrap();
+        unregister_from_board(b, 0);
+        unregister_from_board(b, 1);
+        unregister_from_board(b, 2);
     }
 }
