@@ -23,7 +23,7 @@ use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex, OnceLock};
 
 use retour::GenericDetour;
-use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, SetLastError};
+use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, GetLastError, SetLastError};
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 
 use crate::log;
@@ -287,6 +287,48 @@ where
     crate::sys::detour::arm(slot, target, detour, "instance", label)
 }
 
+/// Normalized keys of caller-isolated sync objects that this process successfully created
+/// via a `Create*` call, so later `Open*` / `Create*` calls on the same name from unpacked
+/// code or helper DLLs in the same process still resolve to this process's renamed object.
+static RENAMED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+const MAX_RENAMED: usize = 512;
+
+/// Normalizes a Win32 sync object name for `RENAMED`: lower-cased, with an optional
+/// leading `Local\` stripped (in Win32, `Foo` and `Local\Foo` name the same session-local
+/// object, while `Global\Foo` remains distinct).
+fn renamed_key(text: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    lower.strip_prefix("local\\").unwrap_or(&lower).to_string()
+}
+
+fn remember_renamed(text: &str) {
+    let key = renamed_key(text);
+    let mut set = crate::sys::lock(&RENAMED);
+    if set.len() < MAX_RENAMED {
+        set.insert(key);
+    }
+}
+
+fn was_renamed_by_us(text: &str) -> bool {
+    crate::sys::lock(&RENAMED).contains(&renamed_key(text))
+}
+
+/// Records `name` in `RENAMED` after a `Create*` call succeeds (`handle != 0`) with a
+/// caller-only rename (skipping `single_instance` matches, which are already handled by
+/// name, and failed creates). Preserves `GetLastError()`.
+fn note_created(name: *const u16, renamed: bool, handle: isize) {
+    if !renamed || handle == 0 || name.is_null() {
+        return;
+    }
+    let err = unsafe { GetLastError() };
+    if let Some(text) = read::wstr(name as usize) {
+        if !single_instance(&text, stem()) {
+            remember_renamed(&text);
+        }
+    }
+    unsafe { SetLastError(err) };
+}
+
 /// The per-process name for an isolated named object, or None to leave `name` alone.
 /// `by_caller` enables caller-origin isolation (for mutexes, events and semaphores):
 /// any named sync object created or opened directly by a game module is isolated per copy,
@@ -305,8 +347,12 @@ fn rename(name: *const u16, api: &str, by_caller: bool) -> Option<Vec<u16>> {
     let reason = if single_instance(&text, stem()) {
         "name".to_string()
     } else if by_caller && !shared_on_purpose(&text) && !contains_pid(&text, pid) {
-        let caller = game_caller()?;
-        format!("caller {caller}")
+        if was_renamed_by_us(&text) {
+            "own".to_string()
+        } else {
+            let caller = game_caller()?;
+            format!("caller {caller}")
+        }
     } else {
         return None;
     };
@@ -326,6 +372,59 @@ fn log_renamed(api: &str, text: &str, renamed: &str, reason: &str) {
     log!("instance {api} {text} -> {renamed} ({reason})");
 }
 
+fn log_unrenamed_open(api: &str, text: &str) {
+    static SEEN: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+    {
+        let mut seen = crate::sys::lock(&SEEN);
+        if seen.len() >= MAX_FOUND || !seen.insert(format!("{api}:{text}")) {
+            return;
+        }
+    }
+    log!("instance {api} {text}: opened unrenamed object");
+}
+
+/// Calls an `Open*` Win32 API with caller-origin renaming; if the renamed open fails
+/// with `ERROR_FILE_NOT_FOUND` on an object that was only renamed by caller origin (not a
+/// `single_instance` name match and not created by this process), falls back to the
+/// unrenamed name so objects created by external services, starters, or non-game DLLs
+/// remain reachable while another PeerParty copy's isolated objects (which were created
+/// renamed) stay invisible.
+unsafe fn open_sync(
+    hook: &GenericDetour<OpenMutexW>,
+    api: &str,
+    access: u32,
+    inherit: i32,
+    name: *const u16,
+) -> isize {
+    let prev_err = unsafe { GetLastError() };
+    let renamed = rename(name, api, true);
+    let at = renamed.as_ref().map_or(name, |w| w.as_ptr());
+    unsafe { SetLastError(prev_err) };
+    let mut h = unsafe { hook.call(access, inherit, at) };
+    if h == 0 && renamed.is_some() {
+        let err = unsafe { GetLastError() };
+        if err == ERROR_FILE_NOT_FOUND {
+            if let Some(text) = read::wstr(name as usize) {
+                if !single_instance(&text, stem()) && !was_renamed_by_us(&text) {
+                    unsafe { SetLastError(prev_err) };
+                    h = unsafe { hook.call(access, inherit, name) };
+                    if h != 0 {
+                        log_unrenamed_open(api, &text);
+                        unsafe { SetLastError(prev_err) };
+                        return h;
+                    }
+                    let fb_err = unsafe { GetLastError() };
+                    unsafe { SetLastError(if fb_err != ERROR_FILE_NOT_FOUND { fb_err } else { err }) };
+                    return 0;
+                }
+            }
+        }
+        unsafe { SetLastError(err) };
+    }
+    found(api, name, renamed.is_some(), h, true);
+    h
+}
+
 unsafe extern "system" fn detour_create(
     attrs: *const core::ffi::c_void,
     owner: i32,
@@ -335,6 +434,7 @@ unsafe extern "system" fn detour_create(
     let renamed = rename(name, "CreateMutexW", true);
     let at = renamed.as_ref().map_or(name, |w| w.as_ptr());
     let h = unsafe { hook.call(attrs, owner, at) };
+    note_created(name, renamed.is_some(), h);
     found("CreateMutexW", name, renamed.is_some(), h, false);
     h
 }
@@ -351,17 +451,14 @@ unsafe extern "system" fn detour_create_ex(
     let renamed = rename(name, "CreateMutexExW", true);
     let at = renamed.as_ref().map_or(name, |w| w.as_ptr());
     let h = unsafe { hook.call(attrs, at, flags, access) };
+    note_created(name, renamed.is_some(), h);
     found("CreateMutexExW", name, renamed.is_some(), h, false);
     h
 }
 
 unsafe extern "system" fn detour_open(access: u32, inherit: i32, name: *const u16) -> isize {
     let Some(hook) = OPEN.get() else { return 0 };
-    let renamed = rename(name, "OpenMutexW", true);
-    let at = renamed.as_ref().map_or(name, |w| w.as_ptr());
-    let h = unsafe { hook.call(access, inherit, at) };
-    found("OpenMutexW", name, renamed.is_some(), h, true);
-    h
+    unsafe { open_sync(hook, "OpenMutexW", access, inherit, name) }
 }
 
 /// `name`, renamed for this copy when it's a single-instance check's (`rename`).
@@ -463,6 +560,7 @@ unsafe extern "system" fn detour_event(attrs: *const core::ffi::c_void, manual: 
     let Some(hook) = EVENT.get() else { return 0 };
     let (keep, at) = named(name, "CreateEventW", true);
     let h = unsafe { hook.call(attrs, manual, initial, at) };
+    note_created(name, keep.is_some(), h);
     found("CreateEventW", name, keep.is_some(), h, false);
     h
 }
@@ -471,22 +569,21 @@ unsafe extern "system" fn detour_event_ex(attrs: *const core::ffi::c_void, name:
     let Some(hook) = EVENT_EX.get() else { return 0 };
     let (keep, at) = named(name, "CreateEventExW", true);
     let h = unsafe { hook.call(attrs, at, flags, access) };
+    note_created(name, keep.is_some(), h);
     found("CreateEventExW", name, keep.is_some(), h, false);
     h
 }
 
 unsafe extern "system" fn detour_open_event(access: u32, inherit: i32, name: *const u16) -> isize {
     let Some(hook) = OPEN_EVENT.get() else { return 0 };
-    let (keep, at) = named(name, "OpenEventW", true);
-    let h = unsafe { hook.call(access, inherit, at) };
-    found("OpenEventW", name, keep.is_some(), h, true);
-    h
+    unsafe { open_sync(hook, "OpenEventW", access, inherit, name) }
 }
 
 unsafe extern "system" fn detour_semaphore(attrs: *const core::ffi::c_void, initial: i32, max: i32, name: *const u16) -> isize {
     let Some(hook) = SEMAPHORE.get() else { return 0 };
     let (keep, at) = named(name, "CreateSemaphoreW", true);
     let h = unsafe { hook.call(attrs, initial, max, at) };
+    note_created(name, keep.is_some(), h);
     found("CreateSemaphoreW", name, keep.is_some(), h, false);
     h
 }
@@ -495,16 +592,14 @@ unsafe extern "system" fn detour_semaphore_ex(attrs: *const core::ffi::c_void, i
     let Some(hook) = SEMAPHORE_EX.get() else { return 0 };
     let (keep, at) = named(name, "CreateSemaphoreExW", true);
     let h = unsafe { hook.call(attrs, initial, max, at, flags, access) };
+    note_created(name, keep.is_some(), h);
     found("CreateSemaphoreExW", name, keep.is_some(), h, false);
     h
 }
 
 unsafe extern "system" fn detour_open_semaphore(access: u32, inherit: i32, name: *const u16) -> isize {
     let Some(hook) = OPEN_SEMAPHORE.get() else { return 0 };
-    let (keep, at) = named(name, "OpenSemaphoreW", true);
-    let h = unsafe { hook.call(access, inherit, at) };
-    found("OpenSemaphoreW", name, keep.is_some(), h, true);
-    h
+    unsafe { open_sync(hook, "OpenSemaphoreW", access, inherit, name) }
 }
 
 unsafe extern "system" fn detour_mapping(file: isize, attrs: *const core::ffi::c_void, protect: u32, high: u32, low: u32, name: *const u16) -> isize {
@@ -694,6 +789,19 @@ mod tests {
         assert!(!single_instance("GameBarPresenceWriter", "game"));
         assert!(single_instance("Local\\GameLauncherRunning", "game"));
         assert!(!single_instance("Local\\peerparty-frame-7-0102", "frame"), "PeerParty's own mappings");
+        // An object remembered from a prior Create* in this process is renamed case-insensitively
+        // (treating Local\Foo and Foo as the same session-local object, while keeping Global\ distinct).
+        remember_renamed("Local\\CustomSyncLock");
+        assert!(was_renamed_by_us("local\\customsynclock"));
+        assert!(was_renamed_by_us("CustomSyncLock"));
+        assert!(!was_renamed_by_us("Global\\CustomSyncLock"));
+        let again = rename(wide("CustomSyncLock").as_ptr(), "test", true).expect("renamed via own");
+        let again = String::from_utf16(&again[..again.len() - 1]).unwrap();
+        assert_eq!(again, format!("CustomSyncLock-peerparty-{pid}"));
+        // Failed Create* calls do not populate RENAMED.
+        let fail_name = wide("NeverCreatedLock");
+        note_created(fail_name.as_ptr(), true, 0);
+        assert!(!was_renamed_by_us("NeverCreatedLock"));
     }
 
     #[test]
