@@ -28,13 +28,31 @@ const BTN_HOV: Color32 = Color32::from_rgb(46, 52, 68);
 const BTN_ACTIVE: Color32 = Color32::from_rgb(52, 88, 172);
 const BORDER: Color32 = Color32::from_rgba_premultiplied(255, 255, 255, 34);
 
-/// Distinct accent color per player slot (P1..P4).
-const PLAYER_COLORS: [Color32; 4] = [
+/// Distinct accent colors per player slot (scales seamlessly to 16 players).
+pub const PLAYER_COLORS: [Color32; 16] = [
     Color32::from_rgb(82, 146, 255),  // P1: blue
     Color32::from_rgb(52, 211, 153),  // P2: emerald
     Color32::from_rgb(251, 191, 36),  // P3: amber
     Color32::from_rgb(167, 139, 250), // P4: violet
+    Color32::from_rgb(244, 114, 182), // P5: pink
+    Color32::from_rgb(56, 189, 248),  // P6: sky
+    Color32::from_rgb(251, 146, 60),  // P7: orange
+    Color32::from_rgb(163, 230, 53),  // P8: lime
+    Color32::from_rgb(248, 113, 113), // P9: rose
+    Color32::from_rgb(45, 212, 191),  // P10: teal
+    Color32::from_rgb(192, 132, 252), // P11: purple
+    Color32::from_rgb(250, 204, 21),  // P12: yellow
+    Color32::from_rgb(129, 140, 248), // P13: indigo
+    Color32::from_rgb(74, 222, 128),  // P14: green
+    Color32::from_rgb(251, 113, 133), // P15: coral
+    Color32::from_rgb(34, 211, 238),  // P16: cyan
 ];
+
+/// Accent RGBA bytes `[r, g, b, a]` for player `i`.
+pub fn player_accent_rgba(i: usize) -> [u8; 4] {
+    let c = PLAYER_COLORS[i % PLAYER_COLORS.len()];
+    [c.r(), c.g(), c.b(), 255]
+}
 
 /// Magnetic snap stops in `0..=NORM_SCALE` (edges, quarters, thirds, half).
 const SNAP_STOPS: [u16; 7] = [0, 2_500, 3_333, 5_000, 6_667, 7_500, NORM_SCALE];
@@ -53,6 +71,8 @@ pub struct PlayerInfo {
     pub muted: bool,
     pub starting: bool,
     pub gone: bool,
+    /// Compact summary of this player's live input profile (e.g. `"KB + Mouse"`, `"2 Pads"`).
+    pub input_summary: String,
 }
 
 /// Compositor VSync pacing mode controlled live in Layout Studio.
@@ -946,6 +966,12 @@ impl LayoutStudio {
                                         (format!("{vw}×{vh}"), TEXT2)
                                     };
                                     ui.label(egui::RichText::new(res).font(theme::font(11.5)).color(res_col));
+                                    if let Some(inp) = p_info.map(|p| p.input_summary.as_str()).filter(|s| !s.is_empty()) {
+                                        let gal = ui.painter().layout_no_wrap(inp.to_string(), theme::strong(10.5), color);
+                                        let (ir, _) = ui.allocate_exact_size(vec2(gal.size().x + 10.0, 17.0), egui::Sense::hover());
+                                        ui.painter().rect_filled(ir, 5.0, color.gamma_multiply(0.16));
+                                        ui.painter().galley(pos2(ir.left() + 5.0, ir.center().y - gal.size().y / 2.0), gal, color);
+                                    }
                                 }
                                 if show_pad && pill_button(ui, t!("studio.edit_pane"), false, true, Some(Glyph::South), style, None) {
                                     self.pad_mode = PadMode::Adjust;
@@ -2087,7 +2113,7 @@ mod tests {
     fn test_info(n: usize) -> StudioInfo {
         StudioInfo {
             players: (0..n)
-                .map(|i| PlayerInfo { name: format!("Player{}", i + 1), muted: false, starting: false, gone: false })
+                .map(|i| PlayerInfo { name: format!("Player{}", i + 1), muted: false, starting: false, gone: false, input_summary: String::new() })
                 .collect(),
             screen: (1280, 720),
             keyboard: Some(0),

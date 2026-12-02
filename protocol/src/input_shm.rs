@@ -36,11 +36,42 @@
 //! then makes it even again; a reader that saw the same even sequence before and after
 //! its copy has a whole snapshot.
 
-use std::sync::atomic::{AtomicU32, Ordering, fence};
+use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering, fence};
 
 pub const INPUT_MAGIC: u32 = u32::from_le_bytes(*b"PPIN");
-/// The block's size in bytes.
+/// The core header block's size in bytes.
 pub const INPUT_BLOCK_SIZE: usize = 256;
+/// Maximum simultaneous controllers routed to a single split-screen instance
+/// (XInput exposes ports 0..3; DirectInput / HID / WGI / GameInput / WinMM / Steam Input expose 0..7).
+pub const MAX_PADS_PER_INSTANCE: usize = 8;
+/// Total shared-memory mapping size per split-screen instance (32 KiB): holds
+/// `InputHeader` (0..256), `CursorChannel` (256..384), `FastMouseBlock` (384..448),
+/// `FastKeyboardBlock` (448..512), `MultiPadsBlock` (512..1024), `CursorBitmapSlot`
+/// (1024..17472), and reserved tail.
+pub const INPUT_SHM_SIZE: usize = 32 * 1024;
+/// Offset and size of lock-free `FastMouseBlock` (own 64-byte cache line, zero seqlock spin).
+pub const FAST_MOUSE_OFFSET: usize = 384;
+pub const FAST_MOUSE_SIZE: usize = 64;
+/// Offset and size of lock-free `FastKeyboardBlock` (own 64-byte cache line, zero seqlock spin).
+pub const FAST_KB_OFFSET: usize = 448;
+pub const FAST_KB_SIZE: usize = 64;
+/// Offset and size of `MultiPadsBlock` (up to 8 controllers per instance with own seqlock).
+pub const MULTI_PADS_OFFSET: usize = 512;
+pub const MULTI_PADS_SIZE: usize = 512;
+/// `FastMouseBlock::flags` bits.
+pub const MOUSE_FLAG_ACTIVE: u32 = 1 << 0;
+/// This pane renders a virtual GPU cursor (≥2 physical mice active in the session).
+pub const MOUSE_FLAG_VIRTUAL_CURSOR: u32 = 1 << 1;
+/// `FastKeyboardBlock::flags` bits.
+pub const KB_FLAG_ACTIVE: u32 = 1 << 0;
+/// Offset and dimensions of `CursorBitmapSlot` inside the 32 KiB mapping.
+pub const CURSOR_BITMAP_OFFSET: usize = 1024;
+pub const CURSOR_BITMAP_MAX_DIM: usize = 64;
+pub const CURSOR_BITMAP_PIXELS: usize = CURSOR_BITMAP_MAX_DIM * CURSOR_BITMAP_MAX_DIM;
+pub const CURSOR_BITMAP_BYTES: usize = CURSOR_BITMAP_PIXELS * 4;
+pub const CURSOR_BITMAP_SLOT_SIZE: usize = 64 + CURSOR_BITMAP_BYTES;
+/// `CursorBitmapSlot::flags` bits.
+pub const CURSOR_BMP_VALID: u32 = 1 << 0;
 /// The keyboard's keys: one bit per Win32 virtual-key code.
 pub const KEY_WORDS: usize = 8;
 
@@ -134,6 +165,10 @@ pub struct VirtualPad {
     pub xinput_slot: Option<u8>,
     /// Its HID device's key (`hid_key`), 0 when it isn't one or can't be told apart.
     pub hid_key: u64,
+    /// Stable `Windows.Gaming.Input` device identifier (`wgi_stable_id`, 0 when none).
+    /// Enables deterministic matching for Xbox / GIP controllers #1..#16 (including >4
+    /// XInput overflow pads).
+    pub wgi_id: u64,
 }
 
 /// A HID device's key, the same in the launcher and in the game: its vendor, product and
@@ -152,9 +187,11 @@ pub fn hid_key(vid: u16, pid: u16, serial: &str) -> u64 {
 /// The part of a HID device interface path (`\\?\HID#VID_054C&PID_0CE6&MI_03&Col01#8&3a1b2c&0&0001#{guid}`)
 /// that names the physical device where it's plugged in, the same for each of its
 /// top-level collections and whoever reads the path (the session's own scan, Raw Input,
-/// DirectInput, the game's CreateFile): the device id without its collection, and the
-/// instance id without the collection's number, lower case. None for a path that isn't
-/// a HID one.
+/// DirectInput, the game's CreateFile): the device id without its collection, and (only
+/// when the path carries a `&ColNN` multi-collection suffix) the instance id without the
+/// trailing collection ordinal, lower case. Single-collection devices (such as XInput
+/// `&IG_XX` interfaces) keep their full instance id so identical pads on shared hubs or
+/// wireless receivers never collapse to the same key. None for a path that isn't a HID one.
 pub fn hid_instance(path: &str) -> Option<String> {
     let lower = path.trim_end_matches('\0').to_ascii_lowercase();
     let rest = lower.strip_prefix(r"\\?\").or_else(|| lower.strip_prefix(r"\\.\")).unwrap_or(&lower);
@@ -162,15 +199,64 @@ pub fn hid_instance(path: &str) -> Option<String> {
     if parts.next()? != "hid" {
         return None;
     }
-    let device: Vec<&str> = parts.next()?.split('&').filter(|p| !p.is_empty() && !p.starts_with("col")).collect();
+    let raw_device: Vec<&str> = parts.next()?.split('&').filter(|p| !p.is_empty()).collect();
+    let has_col = raw_device.iter().any(|p| p.starts_with("col"));
+    let device: Vec<&str> = raw_device.into_iter().filter(|p| !p.starts_with("col")).collect();
     let mut instance: Vec<&str> = parts.next()?.split('&').collect();
     if device.is_empty() || instance.iter().all(|p| p.is_empty()) {
         return None;
     }
-    if instance.len() > 1 {
+    if has_col && instance.len() > 1 {
         instance.pop();
     }
     Some(format!("{}#{}", device.join("&"), instance.join("&")))
+}
+
+/// Stable 64-bit FNV-1a identifier for a `Windows.Gaming.Input` device (shared between
+/// launcher `WgiPads` and hook `wgi.rs`, never 0). Uses `IRawGameController2::NonRoamableId`
+/// when available, falling back to `(vid, pid, ordinal)`.
+pub fn wgi_stable_id(non_roamable_id: &str, vid: u16, pid: u16, ordinal: usize) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let feed = |h: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *h ^= u64::from(b);
+            *h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    let trimmed = non_roamable_id.trim();
+    if !trimmed.is_empty() {
+        feed(&mut h, b"wgi:");
+        feed(&mut h, trimmed.as_bytes());
+    } else {
+        feed(&mut h, b"wgi-ord:");
+        feed(&mut h, &vid.to_le_bytes());
+        feed(&mut h, &pid.to_le_bytes());
+        feed(&mut h, &(ordinal as u32).to_le_bytes());
+    }
+    if h == 0 { 1 } else { h }
+}
+
+/// Stable 64-bit FNV-1a key for a Raw Input keyboard or mouse device interface path
+/// (`RIDI_DEVICENAME`), identical in launcher and hook (never 0 for a non-empty path).
+/// Normalizes prefix (`\\?\` / `\\.\`), ASCII case, and trailing NULs; strips the
+/// trailing interface GUID so the same physical port hashes consistently.
+pub fn kbm_device_key(path: &str) -> u64 {
+    let trimmed = path.trim_end_matches('\0').trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = lower.strip_prefix(r"\\?\").or_else(|| lower.strip_prefix(r"\\.\")).unwrap_or(&lower);
+    let core = match rest.rfind("#{") {
+        Some(at) => &rest[..at],
+        None => rest,
+    };
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in b"kbm:".iter().chain(core.as_bytes()) {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h.max(1)
 }
 
 /// A HID device's key by where it's plugged in (`hid_instance`), for one without a
@@ -210,6 +296,10 @@ pub struct VirtualMouse {
     pub wheel_delta: i32,
     /// `MOUSE_*`.
     pub buttons: u32,
+    /// Pinned physical mouse key (`kbm_device_key`), or `0` for shared/any mouse.
+    pub device_key: u64,
+    /// Whether this mouse uses a compositor-rendered virtual cursor (≥2 mice active).
+    pub virtual_cursor: bool,
 }
 
 impl VirtualMouse {
@@ -229,6 +319,8 @@ pub struct VirtualKeyboard {
     pub active: bool,
     /// Bit `vk % 32` of word `vk / 32` for each Win32 virtual-key code.
     pub keys: [u32; KEY_WORDS],
+    /// Pinned physical keyboard key (`kbm_device_key`), or `0` for shared/any keyboard.
+    pub device_key: u64,
 }
 
 impl VirtualKeyboard {
@@ -386,11 +478,87 @@ pub struct InputSnapshot {
     pub seq: u32,
     pub mode: InputMode,
     pub flags: u32,
+    /// Primary controller (port 0), kept in sync with `pads[0]` for single-pad callers.
     pub pad: VirtualPad,
+    /// All controller ports routed to this copy (`0..pad_count`, up to 8).
+    pub pads: [VirtualPad; MAX_PADS_PER_INSTANCE],
+    /// Number of active ports in `pads` (`0..=8`; 0 falls back to `pad` for legacy tests).
+    pub pad_count: u8,
+    /// Bit `port` is set when port `port` is carrying a first-use claim press.
+    pub pad_claim_mask: u32,
     pub mouse: VirtualMouse,
     pub keyboard: VirtualKeyboard,
     pub wheel: VirtualWheel,
     pub pane: PaneProjection,
+}
+
+impl InputSnapshot {
+    /// Populates `pads`, `pad_count`, and mirrors `pads[0]` into `pad`.
+    pub fn with_pads(mut self, list: &[VirtualPad]) -> Self {
+        let n = list.len().min(MAX_PADS_PER_INSTANCE);
+        self.pads = [VirtualPad::default(); MAX_PADS_PER_INSTANCE];
+        for (dst, src) in self.pads.iter_mut().zip(list.iter().take(n)) {
+            *dst = *src;
+        }
+        self.pad_count = n as u8;
+        self.pad = if n > 0 { self.pads[0] } else { VirtualPad::default() };
+        self
+    }
+
+    /// Number of controller ports configured on this copy (honors legacy single-`pad` snapshots).
+    pub fn effective_pad_count(&self) -> usize {
+        let n = usize::from(self.pad_count).min(MAX_PADS_PER_INSTANCE);
+        if n > 0 { n } else { usize::from(self.pad.connected) }
+    }
+
+    /// Controller at in-game `port` (`0..MAX_PADS_PER_INSTANCE`), if present.
+    pub fn pad_at(&self, port: usize) -> Option<&VirtualPad> {
+        if port >= MAX_PADS_PER_INSTANCE {
+            return None;
+        }
+        let n = usize::from(self.pad_count).min(MAX_PADS_PER_INSTANCE);
+        if n > 0 {
+            (port < n).then_some(&self.pads[port])
+        } else if port == 0 && self.pad.connected {
+            Some(&self.pad)
+        } else {
+            None
+        }
+    }
+
+    /// Whether any controller port on this copy is currently connected.
+    pub fn any_pad_connected(&self) -> bool {
+        (0..self.effective_pad_count()).any(|i| self.pad_at(i).is_some_and(|p| p.connected))
+    }
+
+    /// Port index of the connected pad matching `hid_key`, if any.
+    pub fn port_for_hid(&self, key: u64) -> Option<usize> {
+        if key == 0 {
+            return None;
+        }
+        (0..self.effective_pad_count()).find(|&i| self.pad_at(i).is_some_and(|p| p.connected && p.hid_key == key))
+    }
+
+    /// Port index of the connected pad matching `wgi_id`, if any.
+    pub fn port_for_wgi(&self, id: u64) -> Option<usize> {
+        if id == 0 {
+            return None;
+        }
+        (0..self.effective_pad_count()).find(|&i| self.pad_at(i).is_some_and(|p| p.connected && p.wgi_id == id))
+    }
+
+    /// Port index of the connected pad matching real XInput slot `slot`, if any.
+    pub fn port_for_xinput(&self, slot: u8) -> Option<usize> {
+        (0..self.effective_pad_count()).find(|&i| self.pad_at(i).is_some_and(|p| p.connected && p.xinput_slot == Some(slot)))
+    }
+
+    /// Whether port `port` currently has a first-use claim press active.
+    pub fn port_claim_press(&self, port: usize) -> bool {
+        if port >= MAX_PADS_PER_INSTANCE {
+            return false;
+        }
+        (self.pad_claim_mask & (1u32 << port) != 0) || (port == 0 && self.flags & INPUT_FLAG_CLAIM_PRESS != 0)
+    }
 }
 
 /// The pad's words, at 16.
@@ -669,6 +837,476 @@ impl Default for CursorChannel {
     }
 }
 
+/// Cache-line-isolated, 100% lock-free mouse state at offset 384 (64 bytes).
+/// Written directly by the dedicated Raw Input thread and read by the hook & GPU
+/// compositor with zero seqlock spin/retries even at 8000 Hz.
+#[repr(C)]
+pub struct FastMouseBlock {
+    /// Packed `(cursor_x as u32) | ((cursor_y as u32) << 32)` — single 64-bit atomic load/store.
+    pub cursor_packed: AtomicU64,
+    pub delta_x: AtomicI32,
+    pub delta_y: AtomicI32,
+    pub wheel_delta: AtomicI32,
+    pub buttons: AtomicU32,
+    /// `MOUSE_FLAG_*` bits.
+    pub flags: AtomicU32,
+    pub device_key_lo: AtomicU32,
+    pub device_key_hi: AtomicU32,
+    /// Monotonic generation bumped on every write (`0` means legacy header-only writer).
+    pub generation: AtomicU32,
+    pub _pad: [AtomicU32; 6],
+}
+
+const _: () = assert!(std::mem::size_of::<FastMouseBlock>() == FAST_MOUSE_SIZE);
+const _: () = assert!(FAST_MOUSE_OFFSET + FAST_MOUSE_SIZE <= FAST_KB_OFFSET);
+
+impl FastMouseBlock {
+    /// Borrows `FastMouseBlock` from the base of a 32 KiB `InputBlock` mapping.
+    ///
+    /// # Safety
+    /// Same requirements as `InputHeader::from_raw`.
+    pub unsafe fn from_mapping<'a>(base: *const u8, len: usize) -> Option<&'a FastMouseBlock> {
+        if base.is_null() || len < FAST_MOUSE_OFFSET + FAST_MOUSE_SIZE {
+            return None;
+        }
+        let ptr = unsafe { base.add(FAST_MOUSE_OFFSET) };
+        if ptr.align_offset(std::mem::align_of::<FastMouseBlock>()) != 0 {
+            return None;
+        }
+        Some(unsafe { &*(ptr as *const FastMouseBlock) })
+    }
+
+    pub fn pack_xy(x: i32, y: i32) -> u64 {
+        u64::from(x as u32) | (u64::from(y as u32) << 32)
+    }
+
+    pub fn unpack_xy(packed: u64) -> (i32, i32) {
+        (packed as u32 as i32, (packed >> 32) as u32 as i32)
+    }
+
+    pub fn cursor_xy(&self) -> (i32, i32) {
+        Self::unpack_xy(self.cursor_packed.load(Ordering::Acquire))
+    }
+
+    pub fn generation(&self) -> u32 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    pub fn is_virtual_cursor(&self) -> bool {
+        let f = self.flags.load(Ordering::Acquire);
+        f & (MOUSE_FLAG_ACTIVE | MOUSE_FLAG_VIRTUAL_CURSOR) == (MOUSE_FLAG_ACTIVE | MOUSE_FLAG_VIRTUAL_CURSOR)
+    }
+
+    /// Publishes a full `VirtualMouse` lock-free.
+    pub fn write(&self, m: &VirtualMouse) {
+        self.cursor_packed.store(Self::pack_xy(m.cursor_x, m.cursor_y), Ordering::Release);
+        self.delta_x.store(m.delta_x, Ordering::Release);
+        self.delta_y.store(m.delta_y, Ordering::Release);
+        self.wheel_delta.store(m.wheel_delta, Ordering::Release);
+        self.buttons.store(m.buttons, Ordering::Release);
+        self.device_key_lo.store(m.device_key as u32, Ordering::Release);
+        self.device_key_hi.store((m.device_key >> 32) as u32, Ordering::Release);
+        let mut f = 0u32;
+        if m.active {
+            f |= MOUSE_FLAG_ACTIVE;
+        }
+        if m.virtual_cursor {
+            f |= MOUSE_FLAG_VIRTUAL_CURSOR;
+        }
+        self.flags.store(f, Ordering::Release);
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+
+    /// Lock-free hot-path motion update directly from the Raw Input thread.
+    pub fn record_motion(&self, dx: i32, dy: i32, cx: i32, cy: i32) {
+        self.cursor_packed.store(Self::pack_xy(cx, cy), Ordering::Release);
+        self.delta_x.fetch_add(dx, Ordering::Release);
+        self.delta_y.fetch_add(dy, Ordering::Release);
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+
+    /// Lock-free hot-path cursor position update (e.g. `SetCursorPos` warp or bounds clamp).
+    pub fn set_cursor(&self, cx: i32, cy: i32) {
+        self.cursor_packed.store(Self::pack_xy(cx, cy), Ordering::Release);
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+
+    /// Lock-free hot-path button update directly from the Raw Input thread.
+    pub fn record_buttons(&self, down: u32, up: u32) {
+        if down != 0 {
+            self.buttons.fetch_or(down, Ordering::Release);
+        }
+        if up != 0 {
+            self.buttons.fetch_and(!up, Ordering::Release);
+        }
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+
+    /// Lock-free hot-path wheel update directly from the Raw Input thread.
+    pub fn record_wheel(&self, delta: i32) {
+        self.wheel_delta.fetch_add(delta, Ordering::Release);
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+
+    /// Lock-free read (zero spin loops, zero retries). Returns `None` if never written (`generation == 0`).
+    pub fn read(&self) -> Option<VirtualMouse> {
+        if self.generation.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        let (cursor_x, cursor_y) = self.cursor_xy();
+        let flags = self.flags.load(Ordering::Acquire);
+        let device_key = u64::from(self.device_key_lo.load(Ordering::Acquire)) | (u64::from(self.device_key_hi.load(Ordering::Acquire)) << 32);
+        Some(VirtualMouse {
+            active: flags & MOUSE_FLAG_ACTIVE != 0,
+            cursor_x,
+            cursor_y,
+            delta_x: self.delta_x.load(Ordering::Acquire),
+            delta_y: self.delta_y.load(Ordering::Acquire),
+            wheel_delta: self.wheel_delta.load(Ordering::Acquire),
+            buttons: self.buttons.load(Ordering::Acquire),
+            device_key,
+            virtual_cursor: flags & MOUSE_FLAG_VIRTUAL_CURSOR != 0,
+        })
+    }
+}
+
+/// Cache-line-isolated, 100% lock-free keyboard state at offset 448 (64 bytes).
+/// Written directly by the dedicated Raw Input thread with zero seqlock spin/retries.
+#[repr(C)]
+pub struct FastKeyboardBlock {
+    /// `KB_FLAG_*` bits.
+    pub flags: AtomicU32,
+    pub keys: [AtomicU32; KEY_WORDS],
+    pub device_key_lo: AtomicU32,
+    pub device_key_hi: AtomicU32,
+    /// Monotonic generation bumped on every write (`0` means legacy header-only writer).
+    pub generation: AtomicU32,
+    pub _pad: [AtomicU32; 4],
+}
+
+const _: () = assert!(std::mem::size_of::<FastKeyboardBlock>() == FAST_KB_SIZE);
+const _: () = assert!(FAST_KB_OFFSET + FAST_KB_SIZE <= MULTI_PADS_OFFSET);
+
+impl FastKeyboardBlock {
+    /// Borrows `FastKeyboardBlock` from the base of a 32 KiB `InputBlock` mapping.
+    ///
+    /// # Safety
+    /// Same requirements as `InputHeader::from_raw`.
+    pub unsafe fn from_mapping<'a>(base: *const u8, len: usize) -> Option<&'a FastKeyboardBlock> {
+        if base.is_null() || len < FAST_KB_OFFSET + FAST_KB_SIZE {
+            return None;
+        }
+        let ptr = unsafe { base.add(FAST_KB_OFFSET) };
+        if ptr.align_offset(std::mem::align_of::<FastKeyboardBlock>()) != 0 {
+            return None;
+        }
+        Some(unsafe { &*(ptr as *const FastKeyboardBlock) })
+    }
+
+    pub fn write(&self, k: &VirtualKeyboard) {
+        for (dst, &src) in self.keys.iter().zip(&k.keys) {
+            dst.store(src, Ordering::Release);
+        }
+        self.device_key_lo.store(k.device_key as u32, Ordering::Release);
+        self.device_key_hi.store((k.device_key >> 32) as u32, Ordering::Release);
+        self.flags.store(if k.active { KB_FLAG_ACTIVE } else { 0 }, Ordering::Release);
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+
+    /// Lock-free hot-path single-key update directly from the Raw Input thread.
+    pub fn set_key(&self, vk: u8, down: bool) {
+        let word = &self.keys[usize::from(vk >> 5)];
+        let bit = 1u32 << (vk & 31);
+        if down {
+            word.fetch_or(bit, Ordering::Release);
+        } else {
+            word.fetch_and(!bit, Ordering::Release);
+        }
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+
+    pub fn read(&self) -> Option<VirtualKeyboard> {
+        if self.generation.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        let mut keys = [0u32; KEY_WORDS];
+        for (dst, src) in keys.iter_mut().zip(&self.keys) {
+            *dst = src.load(Ordering::Acquire);
+        }
+        let flags = self.flags.load(Ordering::Acquire);
+        let device_key = u64::from(self.device_key_lo.load(Ordering::Acquire)) | (u64::from(self.device_key_hi.load(Ordering::Acquire)) << 32);
+        Some(VirtualKeyboard { active: flags & KB_FLAG_ACTIVE != 0, keys, device_key })
+    }
+}
+
+/// One controller port inside `MultiPadsBlock` (56 bytes, includes `wgi_id` for >4 Xbox/GIP).
+#[repr(C)]
+pub struct MultiPadWords {
+    pub connected: AtomicU32,
+    pub buttons: AtomicU32,
+    pub left_trigger: AtomicU32,
+    pub right_trigger: AtomicU32,
+    pub thumb_lx: AtomicU32,
+    pub thumb_ly: AtomicU32,
+    pub thumb_rx: AtomicU32,
+    pub thumb_ry: AtomicU32,
+    pub packet_number: AtomicU32,
+    /// `xinput_slot + 1`, 0 for none (HID or WGI #5..#16 overflow).
+    pub xinput_slot: AtomicU32,
+    pub hid_key_lo: AtomicU32,
+    pub hid_key_hi: AtomicU32,
+    pub wgi_id_lo: AtomicU32,
+    pub wgi_id_hi: AtomicU32,
+}
+
+const _: () = assert!(std::mem::size_of::<MultiPadWords>() == 56);
+
+/// Multi-controller block (up to 8 controllers per copy) with its own `pad_seq` seqlock,
+/// completely decoupled from mouse/keyboard traffic. Sits at offset 512 (512 bytes).
+#[repr(C)]
+pub struct MultiPadsBlock {
+    /// Odd while writing, even when stable (`0` = never written; fall back to `InputHeader.pad`).
+    pub pad_seq: AtomicU32,
+    pub pad_count: AtomicU32,
+    /// Bit `port` is set when port `port` carries a first-use claim press.
+    pub claim_mask: AtomicU32,
+    pub _hdr_pad: AtomicU32,
+    pub pads: [MultiPadWords; MAX_PADS_PER_INSTANCE],
+    pub _tail_pad: [AtomicU32; 12],
+}
+
+const _: () = assert!(std::mem::size_of::<MultiPadsBlock>() == MULTI_PADS_SIZE);
+const _: () = assert!(MULTI_PADS_OFFSET + MULTI_PADS_SIZE <= CURSOR_BITMAP_OFFSET);
+
+impl MultiPadsBlock {
+    /// Borrows `MultiPadsBlock` from the base of a 32 KiB `InputBlock` mapping.
+    ///
+    /// # Safety
+    /// Same requirements as `InputHeader::from_raw`.
+    pub unsafe fn from_mapping<'a>(base: *const u8, len: usize) -> Option<&'a MultiPadsBlock> {
+        if base.is_null() || len < MULTI_PADS_OFFSET + MULTI_PADS_SIZE {
+            return None;
+        }
+        let ptr = unsafe { base.add(MULTI_PADS_OFFSET) };
+        if ptr.align_offset(std::mem::align_of::<MultiPadsBlock>()) != 0 {
+            return None;
+        }
+        Some(unsafe { &*(ptr as *const MultiPadsBlock) })
+    }
+
+    pub fn publish(&self, pads: &[VirtualPad], claim_mask: u32) {
+        let n = pads.len().min(MAX_PADS_PER_INSTANCE);
+        let odd = self.pad_seq.load(Ordering::Acquire).wrapping_add(1) | 1;
+        self.pad_seq.store(odd, Ordering::Release);
+        fence(Ordering::Release);
+        put(&self.pad_count, n as u32);
+        put(&self.claim_mask, claim_mask);
+        for (i, dst) in self.pads.iter().enumerate() {
+            let p = pads.get(i).copied().unwrap_or_default();
+            put(&dst.connected, u32::from(p.connected));
+            put(&dst.buttons, p.buttons);
+            put(&dst.left_trigger, p.left_trigger.into());
+            put(&dst.right_trigger, p.right_trigger.into());
+            put(&dst.thumb_lx, i32::from(p.thumb_lx) as u32);
+            put(&dst.thumb_ly, i32::from(p.thumb_ly) as u32);
+            put(&dst.thumb_rx, i32::from(p.thumb_rx) as u32);
+            put(&dst.thumb_ry, i32::from(p.thumb_ry) as u32);
+            put(&dst.packet_number, p.packet_number);
+            put(&dst.xinput_slot, p.xinput_slot.map_or(0, |k| u32::from(k) + 1));
+            put(&dst.hid_key_lo, p.hid_key as u32);
+            put(&dst.hid_key_hi, (p.hid_key >> 32) as u32);
+            put(&dst.wgi_id_lo, p.wgi_id as u32);
+            put(&dst.wgi_id_hi, (p.wgi_id >> 32) as u32);
+        }
+        fence(Ordering::Release);
+        self.pad_seq.store(odd.wrapping_add(1), Ordering::Release);
+    }
+
+    /// Reads a tear-free multi-pad snapshot `(pad_seq, pad_count, pads, claim_mask)`.
+    /// Returns `None` if never published (`pad_seq == 0`) or torn mid-write.
+    pub fn read_stable(&self) -> Option<(u32, u8, [VirtualPad; MAX_PADS_PER_INSTANCE], u32)> {
+        let seq = self.pad_seq.load(Ordering::Acquire);
+        if seq == 0 || seq & 1 != 0 {
+            return None;
+        }
+        let count = (get(&self.pad_count) as usize).min(MAX_PADS_PER_INSTANCE) as u8;
+        let claim_mask = get(&self.claim_mask);
+        let mut out = [VirtualPad::default(); MAX_PADS_PER_INSTANCE];
+        for (dst, src) in out.iter_mut().take(usize::from(count)).zip(&self.pads) {
+            *dst = VirtualPad {
+                connected: get(&src.connected) != 0,
+                buttons: get(&src.buttons),
+                left_trigger: get(&src.left_trigger) as u8,
+                right_trigger: get(&src.right_trigger) as u8,
+                thumb_lx: get(&src.thumb_lx) as i16,
+                thumb_ly: get(&src.thumb_ly) as i16,
+                thumb_rx: get(&src.thumb_rx) as i16,
+                thumb_ry: get(&src.thumb_ry) as i16,
+                packet_number: get(&src.packet_number),
+                xinput_slot: get(&src.xinput_slot).checked_sub(1).and_then(|k| u8::try_from(k).ok()),
+                hid_key: u64::from(get(&src.hid_key_lo)) | (u64::from(get(&src.hid_key_hi)) << 32),
+                wgi_id: u64::from(get(&src.wgi_id_lo)) | (u64::from(get(&src.wgi_id_hi)) << 32),
+            };
+        }
+        fence(Ordering::Acquire);
+        (self.pad_seq.load(Ordering::Acquire) == seq).then_some((seq, count, out, claim_mask))
+    }
+}
+
+/// Metadata for a captured RGBA/BGRA game cursor bitmap in `CursorBitmapSlot`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct CursorBitmapMeta {
+    pub shape_gen: u32,
+    pub width: u32,
+    pub height: u32,
+    pub hotspot_x: i32,
+    pub hotspot_y: i32,
+    pub flags: u32,
+}
+
+impl CursorBitmapMeta {
+    pub fn valid(&self) -> bool {
+        self.flags & CURSOR_BMP_VALID != 0
+            && self.width > 0
+            && self.width <= CURSOR_BITMAP_MAX_DIM as u32
+            && self.height > 0
+            && self.height <= CURSOR_BITMAP_MAX_DIM as u32
+    }
+}
+
+/// In-process captured BGRA8 cursor bitmap written by the hook on `SetCursor` shape
+/// changes and read lock-free by the GPU compositor (automatic fallback when cross-process
+/// `CopyIcon` fails, and primary source for multi-mouse GPU virtual cursors).
+///
+/// Sits at `CURSOR_BITMAP_OFFSET` (1024) inside the 32 KiB input mapping.
+#[repr(C)]
+pub struct CursorBitmapSlot {
+    /// Odd while the hook is writing pixels, even when stable (seqlock).
+    pub bmp_seq: AtomicU32,
+    pub shape_gen: AtomicU32,
+    pub width: AtomicU32,
+    pub height: AtomicU32,
+    pub hotspot_x: AtomicU32,
+    pub hotspot_y: AtomicU32,
+    pub flags: AtomicU32,
+    pub _pad: [AtomicU32; 9],
+    /// Up to `64 * 64` straight-alpha BGRA8 pixels (`B, G, R, A` in little-endian bytes).
+    pub pixels: [AtomicU32; CURSOR_BITMAP_PIXELS],
+}
+
+const _: () = assert!(std::mem::size_of::<CursorBitmapSlot>() == CURSOR_BITMAP_SLOT_SIZE);
+const _: () = assert!(std::mem::offset_of!(CursorBitmapSlot, pixels) == 64);
+const _: () = assert!(CURSOR_BITMAP_OFFSET + CURSOR_BITMAP_SLOT_SIZE <= INPUT_SHM_SIZE);
+
+impl CursorBitmapSlot {
+    /// Borrows the bitmap slot from the base of a 32 KiB `InputBlock` mapping.
+    ///
+    /// # Safety
+    /// Same requirements as `InputHeader::from_raw`.
+    pub unsafe fn from_mapping<'a>(base: *const u8, len: usize) -> Option<&'a CursorBitmapSlot> {
+        if base.is_null() || len < CURSOR_BITMAP_OFFSET + CURSOR_BITMAP_SLOT_SIZE {
+            return None;
+        }
+        let ptr = unsafe { base.add(CURSOR_BITMAP_OFFSET) };
+        if ptr.align_offset(std::mem::align_of::<CursorBitmapSlot>()) != 0 {
+            return None;
+        }
+        Some(unsafe { &*(ptr as *const CursorBitmapSlot) })
+    }
+
+    /// Fast lock-free check of the last published `shape_gen` (0 when none/cleared).
+    pub fn current_shape_gen(&self) -> u32 {
+        self.shape_gen.load(Ordering::Acquire)
+    }
+
+    /// Hook: publishes a `width x height` BGRA8 cursor bitmap (clamped to 64x64) via
+    /// seqlock. Single writer (serialized by the hook's cursor state).
+    pub fn publish(&self, shape_gen: u32, width: u32, height: u32, hotspot_x: i32, hotspot_y: i32, bgra: &[u8]) {
+        let count = (width as usize).saturating_mul(height as usize);
+        if width == 0
+            || height == 0
+            || width as usize > CURSOR_BITMAP_MAX_DIM
+            || height as usize > CURSOR_BITMAP_MAX_DIM
+            || bgra.len() < count * 4
+        {
+            self.clear(shape_gen);
+            return;
+        }
+        let odd = self.bmp_seq.load(Ordering::Acquire).wrapping_add(1) | 1;
+        self.bmp_seq.store(odd, Ordering::Release);
+        fence(Ordering::Release);
+        put(&self.width, width);
+        put(&self.height, height);
+        put(&self.hotspot_x, hotspot_x as u32);
+        put(&self.hotspot_y, hotspot_y as u32);
+        put(&self.flags, CURSOR_BMP_VALID);
+        for (dst, chunk) in self.pixels[..count].iter().zip(bgra.chunks_exact(4)) {
+            let word = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            dst.store(word, Ordering::Relaxed);
+        }
+        put(&self.shape_gen, shape_gen);
+        fence(Ordering::Release);
+        self.bmp_seq.store(odd.wrapping_add(1), Ordering::Release);
+    }
+
+    /// Hook: marks the bitmap slot empty (e.g., `SetCursor(NULL)`).
+    pub fn clear(&self, shape_gen: u32) {
+        let odd = self.bmp_seq.load(Ordering::Acquire).wrapping_add(1) | 1;
+        self.bmp_seq.store(odd, Ordering::Release);
+        fence(Ordering::Release);
+        put(&self.width, 0);
+        put(&self.height, 0);
+        put(&self.hotspot_x, 0);
+        put(&self.hotspot_y, 0);
+        put(&self.flags, 0);
+        put(&self.shape_gen, shape_gen);
+        fence(Ordering::Release);
+        self.bmp_seq.store(odd.wrapping_add(1), Ordering::Release);
+    }
+
+    /// Host: reads a tear-free cursor bitmap into `out` (BGRA8 bytes, `width * height * 4`).
+    /// Returns `None` if never published, cleared/invalid, or mid-write.
+    pub fn read_into(&self, out: &mut Vec<u8>) -> Option<CursorBitmapMeta> {
+        for _ in 0..8 {
+            let seq = self.bmp_seq.load(Ordering::Acquire);
+            if seq == 0 {
+                return None;
+            }
+            if seq & 1 != 0 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let meta = CursorBitmapMeta {
+                shape_gen: get(&self.shape_gen),
+                width: get(&self.width),
+                height: get(&self.height),
+                hotspot_x: get(&self.hotspot_x) as i32,
+                hotspot_y: get(&self.hotspot_y) as i32,
+                flags: get(&self.flags),
+            };
+            if !meta.valid() {
+                fence(Ordering::Acquire);
+                if self.bmp_seq.load(Ordering::Acquire) == seq {
+                    out.clear();
+                    return None;
+                }
+                continue;
+            }
+            let count = (meta.width as usize) * (meta.height as usize);
+            out.clear();
+            out.reserve(count * 4);
+            for src in &self.pixels[..count] {
+                out.extend_from_slice(&src.load(Ordering::Relaxed).to_le_bytes());
+            }
+            fence(Ordering::Acquire);
+            if self.bmp_seq.load(Ordering::Acquire) == seq {
+                return Some(meta);
+            }
+        }
+        None
+    }
+}
+
 fn put(word: &AtomicU32, v: u32) {
     word.store(v, Ordering::Release);
 }
@@ -794,23 +1432,28 @@ impl InputHeader {
         for (v, word) in keys.iter_mut().zip(&k.keys) {
             *v = get(word);
         }
+        let pad = VirtualPad {
+            connected: get(&p.connected) != 0,
+            buttons: get(&p.buttons),
+            left_trigger: get(&p.left_trigger) as u8,
+            right_trigger: get(&p.right_trigger) as u8,
+            thumb_lx: get(&p.thumb_lx) as i16,
+            thumb_ly: get(&p.thumb_ly) as i16,
+            thumb_rx: get(&p.thumb_rx) as i16,
+            thumb_ry: get(&p.thumb_ry) as i16,
+            packet_number: get(&p.packet_number),
+            xinput_slot: get(&p.xinput_slot).checked_sub(1).and_then(|k| u8::try_from(k).ok()),
+            hid_key: u64::from(get(&p.hid_key_lo)) | (u64::from(get(&p.hid_key_hi)) << 32),
+            wgi_id: 0,
+        };
         InputSnapshot {
             seq,
             mode: InputMode::from_u32(get(&self.mode)).unwrap_or_default(),
             flags: get(&self.flags),
-            pad: VirtualPad {
-                connected: get(&p.connected) != 0,
-                buttons: get(&p.buttons),
-                left_trigger: get(&p.left_trigger) as u8,
-                right_trigger: get(&p.right_trigger) as u8,
-                thumb_lx: get(&p.thumb_lx) as i16,
-                thumb_ly: get(&p.thumb_ly) as i16,
-                thumb_rx: get(&p.thumb_rx) as i16,
-                thumb_ry: get(&p.thumb_ry) as i16,
-                packet_number: get(&p.packet_number),
-                xinput_slot: get(&p.xinput_slot).checked_sub(1).and_then(|k| u8::try_from(k).ok()),
-                hid_key: u64::from(get(&p.hid_key_lo)) | (u64::from(get(&p.hid_key_hi)) << 32),
-            },
+            pad,
+            pads: [VirtualPad::default(); MAX_PADS_PER_INSTANCE],
+            pad_count: 0,
+            pad_claim_mask: 0,
             mouse: VirtualMouse {
                 active: get(&m.active) != 0,
                 cursor_x: get(&m.cursor_x) as i32,
@@ -819,8 +1462,10 @@ impl InputHeader {
                 delta_y: get(&m.delta_y) as i32,
                 wheel_delta: get(&m.wheel_delta) as i32,
                 buttons: get(&m.buttons),
+                device_key: 0,
+                virtual_cursor: false,
             },
-            keyboard: VirtualKeyboard { active: get(&k.active) != 0, keys },
+            keyboard: VirtualKeyboard { active: get(&k.active) != 0, keys, device_key: 0 },
             wheel: VirtualWheel {
                 connected: get(&r.connected) != 0,
                 steer: get(&r.steer) as i32,
@@ -878,7 +1523,7 @@ mod tests {
     /// two shows.
     fn snapshot(i: u32) -> InputSnapshot {
         let n = i as i32;
-        let mut keyboard = VirtualKeyboard { active: true, keys: [i; KEY_WORDS] };
+        let mut keyboard = VirtualKeyboard { active: true, keys: [i; KEY_WORDS], device_key: 0 };
         keyboard.set(0xff, true);
         InputSnapshot {
             seq: 0,
@@ -896,8 +1541,22 @@ mod tests {
                 packet_number: i,
                 xinput_slot: Some((i % 4) as u8),
                 hid_key: u64::from(i) << 32 | 0x1234,
+                wgi_id: 0,
             },
-            mouse: VirtualMouse { active: true, cursor_x: n.wrapping_neg(), cursor_y: n, delta_x: n.wrapping_mul(3), delta_y: n.wrapping_neg(), wheel_delta: n.wrapping_mul(120), buttons: MOUSE_LEFT | MOUSE_X2 },
+            pads: [VirtualPad::default(); MAX_PADS_PER_INSTANCE],
+            pad_count: 0,
+            pad_claim_mask: 0,
+            mouse: VirtualMouse {
+                active: true,
+                cursor_x: n.wrapping_neg(),
+                cursor_y: n,
+                delta_x: n.wrapping_mul(3),
+                delta_y: n.wrapping_neg(),
+                wheel_delta: n.wrapping_mul(120),
+                buttons: MOUSE_LEFT | MOUSE_X2,
+                device_key: 0,
+                virtual_cursor: false,
+            },
             keyboard,
             wheel: VirtualWheel { connected: true, steer: n.wrapping_neg(), throttle: i as u16, brake: u16::MAX, clutch: !i as u16, buttons: i },
             pane: PaneProjection {
@@ -1198,5 +1857,135 @@ mod tests {
         assert_eq!(nan_uv.project_to_client(10, 10, 1920, 1080), None);
         assert_eq!(nan_uv.unproject_from_client(10, 10, 1920, 1080), None);
         assert_eq!(nan_uv.project_clip_rect([0.0, 0.0, 1.0, 1.0]), None);
+    }
+
+    #[test]
+    fn hid_instance_keeps_trailing_segment_for_single_collection_devices() {
+        // Multi-collection HID device: Col01 and Col02 collapse to one physical device key.
+        let col1 = r"\\?\HID#VID_054C&PID_0CE6&MI_03&Col01#8&3a1b2c&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        let col2 = r"\\?\HID#VID_054C&PID_0CE6&MI_03&Col02#8&3a1b2c&0&0001#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        assert_eq!(hid_instance_key(0x054c, 0x0ce6, col1), hid_instance_key(0x054c, 0x0ce6, col2));
+        // Single-collection XInput &IG_ controllers on a shared hub/bus whose trailing
+        // instance segment differs MUST stay distinct (never collide in unique_keys).
+        let ig_a = r"\\?\HID#VID_045E&PID_028E&IG_00#00&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        let ig_b = r"\\?\HID#VID_045E&PID_028E&IG_00#00&0001#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        assert_eq!(hid_instance(ig_a).as_deref(), Some("vid_045e&pid_028e&ig_00#00&0000"));
+        assert_eq!(hid_instance(ig_b).as_deref(), Some("vid_045e&pid_028e&ig_00#00&0001"));
+        assert_ne!(hid_instance_key(0x045e, 0x028e, ig_a), hid_instance_key(0x045e, 0x028e, ig_b));
+        // Wireless receiver pads differing in &IG_00 vs &IG_01 stay distinct.
+        let rx0 = r"\\?\HID#VID_045E&PID_02A1&IG_00#8&1a2b3c&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        let rx1 = r"\\?\HID#VID_045E&PID_02A1&IG_01#8&1a2b3c&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        assert_ne!(hid_instance_key(0x045e, 0x02a1, rx0), hid_instance_key(0x045e, 0x02a1, rx1));
+    }
+
+    #[test]
+    fn wgi_stable_id_matches_non_roamable_and_falls_back_to_ordinal() {
+        let a = wgi_stable_id("HID\\VID_045E&PID_028E\\1", 0x045e, 0x028e, 0);
+        let b = wgi_stable_id("  HID\\VID_045E&PID_028E\\1 ", 0x045e, 0x028e, 3);
+        let c = wgi_stable_id("HID\\VID_045E&PID_028E\\2", 0x045e, 0x028e, 0);
+        assert_ne!(a, 0);
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+        let ord0 = wgi_stable_id("", 0x045e, 0x028e, 0);
+        let ord1 = wgi_stable_id("", 0x045e, 0x028e, 1);
+        assert_ne!(ord0, 0);
+        assert_ne!(ord0, ord1);
+    }
+
+    #[test]
+    fn cursor_bitmap_slot_round_trips_and_clears() {
+        let words: Vec<AtomicU32> = (0..INPUT_SHM_SIZE / 4).map(|_| AtomicU32::new(0)).collect();
+        let base = words.as_ptr() as *const u8;
+        assert!(unsafe { CursorBitmapSlot::from_mapping(base, 4096) }.is_none(), "4 KiB mapping has no bitmap slot");
+        let slot = unsafe { CursorBitmapSlot::from_mapping(base, INPUT_SHM_SIZE) }.unwrap();
+        let mut out = Vec::new();
+        assert_eq!(slot.read_into(&mut out), None);
+        let pixels: Vec<u8> = (0..(4 * 4 * 4) as u8).collect();
+        slot.publish(5, 4, 4, 1, 2, &pixels);
+        assert_eq!(slot.current_shape_gen(), 5);
+        let meta = slot.read_into(&mut out).unwrap();
+        assert_eq!(meta, CursorBitmapMeta { shape_gen: 5, width: 4, height: 4, hotspot_x: 1, hotspot_y: 2, flags: CURSOR_BMP_VALID });
+        assert_eq!(out, pixels);
+        slot.clear(6);
+        assert_eq!(slot.current_shape_gen(), 6);
+        assert_eq!(slot.read_into(&mut out), None);
+    }
+
+    #[test]
+    fn fast_mouse_keyboard_and_multi_pads_round_trip() {
+        let mut backing: Vec<AtomicU64> = (0..INPUT_SHM_SIZE / 8).map(|_| AtomicU64::new(0)).collect();
+        let base = backing.as_mut_ptr() as *const u8;
+        let fm = unsafe { FastMouseBlock::from_mapping(base, INPUT_SHM_SIZE) }.unwrap();
+        let fk = unsafe { FastKeyboardBlock::from_mapping(base, INPUT_SHM_SIZE) }.unwrap();
+        let mp = unsafe { MultiPadsBlock::from_mapping(base, INPUT_SHM_SIZE) }.unwrap();
+        assert_eq!(fm.read(), None);
+        assert_eq!(fk.read(), None);
+        assert_eq!(mp.read_stable(), None);
+
+        let k_key = kbm_device_key(r"\\?\HID#VID_046D&PID_C52B#7&1234&0&0000#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}");
+        let m_key = kbm_device_key(r"\\?\HID#VID_046D&PID_C08B#7&5678&0&0000#{378de44c-56ef-11d1-bc8c-00a0c91405dd}");
+        assert_ne!(k_key, 0);
+        assert_ne!(m_key, 0);
+        assert_ne!(k_key, m_key);
+        assert_eq!(k_key, kbm_device_key(r"\\.\hid#vid_046d&pid_c52b#7&1234&0&0000#{00000000-0000-0000-0000-000000000000}"));
+
+        fm.write(&VirtualMouse { active: true, cursor_x: -12, cursor_y: 420, delta_x: 10, delta_y: -5, wheel_delta: 120, buttons: MOUSE_LEFT, device_key: m_key, virtual_cursor: true });
+        fm.record_motion(3, -2, 100, 200);
+        fm.record_buttons(MOUSE_RIGHT, MOUSE_LEFT);
+        fm.record_wheel(-120);
+        let got_m = fm.read().unwrap();
+        assert_eq!((got_m.cursor_x, got_m.cursor_y), (100, 200));
+        assert_eq!((got_m.delta_x, got_m.delta_y, got_m.wheel_delta), (13, -7, 0));
+        assert_eq!(got_m.buttons, MOUSE_RIGHT);
+        assert_eq!(got_m.device_key, m_key);
+        assert!(got_m.active && got_m.virtual_cursor && fm.is_virtual_cursor());
+
+        let mut kb = VirtualKeyboard { active: true, device_key: k_key, ..Default::default() };
+        kb.set(0x57, true); // W
+        fk.write(&kb);
+        fk.set_key(0x41, true); // A
+        fk.set_key(0x57, false);
+        let got_k = fk.read().unwrap();
+        assert!(got_k.active && got_k.is_down(0x41) && !got_k.is_down(0x57));
+        assert_eq!(got_k.device_key, k_key);
+
+        // Multi-pad: 2 controllers in one copy, including an Xbox #5 WGI overflow pad (`xinput_slot: None, wgi_id != 0`).
+        let p0 = VirtualPad { connected: true, buttons: 0x1000, xinput_slot: Some(0), hid_key: 0xaa, wgi_id: 0x1111, ..Default::default() };
+        let p1 = VirtualPad { connected: true, buttons: 0x2000, xinput_slot: None, hid_key: 0, wgi_id: 0x5555, ..Default::default() };
+        mp.publish(&[p0, p1], 0b10);
+        let (_seq, count, pads, claim_mask) = mp.read_stable().unwrap();
+        assert_eq!((count, claim_mask), (2, 0b10));
+        assert_eq!(pads[0], p0);
+        assert_eq!(pads[1], p1);
+        let snap = InputSnapshot::default().with_pads(&[p0, p1]);
+        assert_eq!(snap.effective_pad_count(), 2);
+        assert_eq!(snap.port_for_hid(0xaa), Some(0));
+        assert_eq!(snap.port_for_wgi(0x5555), Some(1));
+        assert_eq!(snap.port_for_xinput(0), Some(0));
+    }
+
+    #[test]
+    fn fast_mouse_block_is_tear_free_under_concurrent_high_rate_updates() {
+        let mut backing = vec![0u64; INPUT_SHM_SIZE / 8];
+        let base_addr = backing.as_mut_ptr() as usize;
+        let fm = unsafe { FastMouseBlock::from_mapping(base_addr as *const u8, INPUT_SHM_SIZE) }.unwrap();
+        fm.write(&VirtualMouse { active: true, cursor_x: 0, cursor_y: 0, virtual_cursor: true, ..Default::default() });
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done_w = done.clone();
+        let writer = std::thread::spawn(move || {
+            let fm = unsafe { FastMouseBlock::from_mapping(base_addr as *const u8, INPUT_SHM_SIZE) }.unwrap();
+            for i in 1..=20_000i32 {
+                // Keep x == y so any torn 32-bit half would immediately break `cx == cy`.
+                fm.record_motion(1, 2, i, i);
+            }
+            done_w.store(true, std::sync::atomic::Ordering::Release);
+        });
+        while !done.load(std::sync::atomic::Ordering::Acquire) {
+            let (cx, cy) = fm.cursor_xy();
+            assert_eq!(cx, cy, "cursor_packed must never tear between x and y");
+        }
+        writer.join().unwrap();
+        let got = fm.read().unwrap();
+        assert_eq!((got.cursor_x, got.cursor_y, got.delta_x, got.delta_y), (20_000, 20_000, 20_000, 40_000));
     }
 }

@@ -294,14 +294,188 @@ fn publish_own(own: &Own) {
 pub(super) fn on_shm_attached() {
     let own = *crate::sys::lock(&OWN);
     if own.has_shape || own.show_count < 0 || own.clip.is_some() || own.recentering {
+        if own.has_shape {
+            publish_bitmap(own.shape_handle as usize as isize, own.shape_gen);
+        }
         publish_own(&own);
+    }
+}
+
+/// Captures `HCURSOR`'s BGRA8 bitmap and hotspot in-process (handles both 32-bit ARGB /
+/// color+mask cursors and 1-bit monochrome AND/XOR cursors, scaling down if > 64x64).
+fn capture_cursor_bitmap(cursor: isize) -> Option<(u32, u32, i32, i32, Vec<u8>)> {
+    use peerparty_protocol::input_shm::CURSOR_BITMAP_MAX_DIM;
+    use windows_sys::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject,
+        GetDIBits, GetObjectW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetIconInfo, ICONINFO};
+
+    if cursor == 0 {
+        return None;
+    }
+    let mut info: ICONINFO = unsafe { std::mem::zeroed() };
+    if unsafe { GetIconInfo(cursor as HICON, &mut info) } == 0 {
+        return None;
+    }
+    struct Guard(windows_sys::Win32::Graphics::Gdi::HBITMAP, windows_sys::Win32::Graphics::Gdi::HBITMAP);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.0.is_null() {
+                    DeleteObject(self.0);
+                }
+                if !self.1.is_null() {
+                    DeleteObject(self.1);
+                }
+            }
+        }
+    }
+    let _g = Guard(info.hbmMask, info.hbmColor);
+    let dc = unsafe { CreateCompatibleDC(std::ptr::null_mut()) };
+    if dc.is_null() {
+        return None;
+    }
+    struct DcGuard(windows_sys::Win32::Graphics::Gdi::HDC);
+    impl Drop for DcGuard {
+        fn drop(&mut self) {
+            unsafe { DeleteDC(self.0) };
+        }
+    }
+    let _dcg = DcGuard(dc);
+
+    let read_bgra = |hbm: windows_sys::Win32::Graphics::Gdi::HBITMAP, w: i32, h: i32| -> Option<Vec<u8>> {
+        if hbm.is_null() || w <= 0 || h <= 0 || w > 512 || h > 512 {
+            return None;
+        }
+        let mut bi: BITMAPINFO = unsafe { std::mem::zeroed() };
+        bi.bmiHeader = BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h, // top-down DIB
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..unsafe { std::mem::zeroed() }
+        };
+        let mut buf = vec![0u8; (w as usize) * (h as usize) * 4];
+        let lines = unsafe { GetDIBits(dc, hbm, 0, h as u32, buf.as_mut_ptr().cast(), &mut bi, DIB_RGB_COLORS) };
+        (lines > 0).then_some(buf)
+    };
+
+    let (raw_w, raw_h, mut pixels) = if !info.hbmColor.is_null() {
+        let mut bm: BITMAP = unsafe { std::mem::zeroed() };
+        if unsafe { GetObjectW(info.hbmColor, std::mem::size_of::<BITMAP>() as i32, (&mut bm as *mut BITMAP).cast()) } == 0 {
+            return None;
+        }
+        let (w, h) = (bm.bmWidth, bm.bmHeight.abs());
+        let mut color = read_bgra(info.hbmColor, w, h)?;
+        let has_alpha = color.chunks_exact(4).any(|p| p[3] != 0);
+        if !has_alpha {
+            if let Some(mask) = read_bgra(info.hbmMask, w, h) {
+                for (c, m) in color.chunks_exact_mut(4).zip(mask.chunks_exact(4)) {
+                    // In AND mask: 0 = opaque, 255 = transparent (unless XOR color is non-black).
+                    c[3] = if m[0] == 0 || (c[0] | c[1] | c[2]) != 0 { 255 } else { 0 };
+                }
+            } else {
+                for c in color.chunks_exact_mut(4) {
+                    c[3] = 255;
+                }
+            }
+        }
+        (w as u32, h as u32, color)
+    } else if !info.hbmMask.is_null() {
+        let mut bm: BITMAP = unsafe { std::mem::zeroed() };
+        if unsafe { GetObjectW(info.hbmMask, std::mem::size_of::<BITMAP>() as i32, (&mut bm as *mut BITMAP).cast()) } == 0 {
+            return None;
+        }
+        let w = bm.bmWidth;
+        let full_h = bm.bmHeight.abs();
+        let h = full_h / 2;
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        let mask = read_bgra(info.hbmMask, w, full_h)?;
+        let half = (w as usize) * (h as usize) * 4;
+        let (and_half, xor_half) = mask.split_at(half);
+        let mut out = vec![0u8; half];
+        for ((dst, a), x) in out.chunks_exact_mut(4).zip(and_half.chunks_exact(4)).zip(xor_half.chunks_exact(4)) {
+            let and_bit = a[0] != 0;
+            let xor_bit = x[0] != 0;
+            match (and_bit, xor_bit) {
+                (false, false) => dst.copy_from_slice(&[0, 0, 0, 255]),
+                (false, true) => dst.copy_from_slice(&[255, 255, 255, 255]),
+                (true, false) => dst.copy_from_slice(&[0, 0, 0, 0]),
+                (true, true) => dst.copy_from_slice(&[255, 255, 255, 255]),
+            }
+        }
+        (w as u32, h as u32, out)
+    } else {
+        return None;
+    };
+
+    let (mut w, mut h, mut hx, mut hy) = (raw_w, raw_h, info.xHotspot as i32, info.yHotspot as i32);
+    let max_d = CURSOR_BITMAP_MAX_DIM as u32;
+    if w > max_d || h > max_d {
+        let scale = (max_d as f32 / w.max(h) as f32).min(1.0);
+        let nw = ((w as f32 * scale).round() as u32).clamp(1, max_d);
+        let nh = ((h as f32 * scale).round() as u32).clamp(1, max_d);
+        let mut scaled = vec![0u8; (nw as usize) * (nh as usize) * 4];
+        for y in 0..nh {
+            let sy = ((y as u64 * h as u64) / nh as u64).min(h as u64 - 1) as usize;
+            for x in 0..nw {
+                let sx = ((x as u64 * w as u64) / nw as u64).min(w as u64 - 1) as usize;
+                let src_off = (sy * w as usize + sx) * 4;
+                let dst_off = (y as usize * nw as usize + x as usize) * 4;
+                scaled[dst_off..dst_off + 4].copy_from_slice(&pixels[src_off..src_off + 4]);
+            }
+        }
+        hx = ((hx as f32 * nw as f32 / w as f32).round() as i32).clamp(0, nw as i32 - 1);
+        hy = ((hy as f32 * nh as f32 / h as f32).round() as i32).clamp(0, nh as i32 - 1);
+        w = nw;
+        h = nh;
+        pixels = scaled;
+    }
+    Some((w, h, hx, hy, pixels))
+}
+
+/// Captures and publishes `cursor`'s bitmap into `CursorBitmapSlot` (or clears when 0).
+fn publish_bitmap(cursor: isize, shape_gen: u32) {
+    let Some(slot) = shm::cursor_bitmap() else { return };
+    if cursor == 0 {
+        slot.clear(shape_gen);
+        return;
+    }
+    if let Some((w, h, hx, hy, bgra)) = capture_cursor_bitmap(cursor) {
+        slot.publish(shape_gen, w, h, hx, hy, &bgra);
+    } else {
+        slot.clear(shape_gen);
     }
 }
 
 /// The copy's cursor now, for `GetCursorPos` (the copy has the mouse).
 pub(super) fn now(snap: &InputSnapshot) -> (i32, i32) {
-    // Project live OS cursor outside `OWN` lock so we never hold a mutex across Win32 calls.
-    let live = (!RECENTERING.load(Ordering::Relaxed) && snap.pane.live_os()).then(|| live_screen_pos(&snap.pane)).flatten();
+    // In virtual-cursor mode (multi-mouse), `snap.mouse.(cursor_x, cursor_y)` holds
+    // zero-age client coordinates written lock-free by the dedicated Raw Input thread.
+    // Otherwise project the live OS hardware pointer directly in-process.
+    let live = if !RECENTERING.load(Ordering::Relaxed) {
+        if snap.mouse.virtual_cursor {
+            let hwnd = crate::window::game_window() as HWND;
+            if !hwnd.is_null() {
+                let mut pt = POINT { x: snap.mouse.cursor_x, y: snap.mouse.cursor_y };
+                unsafe { ClientToScreen(hwnd, &mut pt) };
+                Some((pt.x, pt.y))
+            } else {
+                Some((snap.mouse.cursor_x, snap.mouse.cursor_y))
+            }
+        } else if snap.pane.live_os() {
+            live_screen_pos(&snap.pane)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let mut guard = crate::sys::lock(&OWN);
     let (pos, expired) = position_with_live(snap, live, &mut guard, Instant::now());
     if expired {
@@ -316,7 +490,8 @@ pub(super) fn now(snap: &InputSnapshot) -> (i32, i32) {
 
 /// Called from `window.rs` `focus_proc` when a forwarded `WM_MOUSEMOVE` arrives:
 /// acknowledges the coalesced move in `CursorChannel` and substitutes the live-projected
-/// hardware cursor position so the game always sees zero-age coordinates.
+/// hardware cursor position (or lock-free virtual cursor position) so the game always sees
+/// zero-age coordinates.
 pub(crate) fn on_forwarded_mouse_move(hwnd: isize, lparam: isize) -> isize {
     let ch = shm::cursor_channel();
     let seq = ch.map(|c| c.ack_latest_move());
@@ -324,10 +499,20 @@ pub(crate) fn on_forwarded_mouse_move(hwnd: isize, lparam: isize) -> isize {
         return lparam;
     }
     let Policy::Virtual(snap) = policy() else { return lparam };
-    if !snap.mouse.active || !snap.pane.live_os() {
+    if !snap.mouse.active {
         return lparam;
     }
     let h = hwnd as HWND;
+    if snap.mouse.virtual_cursor {
+        let (gx, gy) = (snap.mouse.cursor_x, snap.mouse.cursor_y);
+        let mut pt = POINT { x: gx, y: gy };
+        unsafe { ClientToScreen(h, &mut pt) };
+        super::remember_cursor(pt.x, pt.y);
+        return ((gx as u16 as u32) | ((gy as u16 as u32) << 16)) as isize;
+    }
+    if !snap.pane.live_os() {
+        return lparam;
+    }
     let mut pos = live_client_pos(&snap.pane, h);
     // If another move arrived concurrently right after our ack, ack again and re-read
     // once so the final stop position can never be missed.
@@ -638,6 +823,7 @@ fn record_cursor_shape(cursor: isize) {
                 log!("input: the game sets its cursor (SetCursor 0x{cursor:x}): the session's pointer takes it over its pane");
             }
         }
+        publish_bitmap(held, copy.shape_gen);
         publish_own(&copy);
         crate::ipc::send(peerparty_protocol::ipc::HookMsg::CursorShape { handle: copy.shape_handle });
     }
@@ -758,5 +944,16 @@ mod tests {
         assert_eq!((std::mem::size_of::<CursorInfo>(), std::mem::offset_of!(CursorInfo, pos)), (24, 16));
         #[cfg(target_pointer_width = "32")]
         assert_eq!((std::mem::size_of::<CursorInfo>(), std::mem::offset_of!(CursorInfo, pos)), (20, 12));
+    }
+
+    #[test]
+    fn capture_cursor_bitmap_reads_standard_arrow() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{IDC_ARROW, LoadCursorW};
+        let cur = unsafe { LoadCursorW(std::ptr::null_mut(), IDC_ARROW) } as isize;
+        assert_ne!(cur, 0);
+        let (w, h, _hx, _hy, pixels) = capture_cursor_bitmap(cur).expect("captures system arrow cursor");
+        assert!(w >= 16 && w <= 64 && h >= 16 && h <= 64, "{w}x{h}");
+        assert_eq!(pixels.len(), (w * h * 4) as usize);
+        assert!(pixels.chunks_exact(4).any(|p| p[3] != 0), "at least some visible pixels");
     }
 }

@@ -475,9 +475,19 @@ fn gamepad_state(reading: usize) -> Option<GamepadState> {
     ok.then_some(s)
 }
 
-fn own_pad(snap: &InputSnapshot) -> VirtualPad {
-    snap.pad.xinput_slot.and_then(|k| super::real_xinput(k.into()).map(|s| super::pad_of_xinput(k, &s))).unwrap_or(snap.pad)
+fn own_pad_at(snap: &InputSnapshot, port: usize) -> VirtualPad {
+    let Some(vp) = snap.pad_at(port).filter(|p| p.connected) else {
+        return VirtualPad::default();
+    };
+    vp.xinput_slot.and_then(|k| super::real_xinput(k.into()).map(|s| super::pad_of_xinput(k, &s))).unwrap_or(*vp)
 }
+
+fn own_pad(snap: &InputSnapshot) -> VirtualPad {
+    own_pad_at(snap, 0)
+}
+
+/// Additional learned GameInput devices for ports `1..8` when a copy has multiple controllers.
+static OWN_EXTRA: Mutex<(u64, Vec<(usize, usize, u32)>)> = Mutex::new((0, Vec::new()));
 
 fn pad_to_gamepad_state(pad: &VirtualPad) -> GamepadState {
     GamepadState {
@@ -572,26 +582,67 @@ fn verify_own(dev: usize, want: &GamepadState, got: &GamepadState) -> bool {
 /// sticks/triggers move with the copy's controller's, and forgets it if it persistently
 /// disagrees.
 fn own_reading(reading: usize, snap: &InputSnapshot) -> bool {
-    if !snap.pad.connected {
+    if !snap.any_pad_connected() {
         return false;
     }
     let Some(dev) = device_of(reading) else {
         crate::log::gap("input", "GameInput readings of this version don't say their device through the interface GameInput.h describes: its controllers read at rest in split screen");
         return false;
     };
-    let want = pad_to_gamepad_state(&own_pad(snap));
+    let count = snap.effective_pad_count();
+    let want0 = pad_to_gamepad_state(&own_pad_at(snap, 0));
     if let Some(d) = own_for_seat() {
-        if d != dev {
-            return false;
+        if d == dev {
+            if let Some(got) = gamepad_state(reading) {
+                return verify_own(dev, &want0, &got);
+            }
+            return true;
         }
-        if let Some(got) = gamepad_state(reading) {
-            return verify_own(dev, &want, &got);
+    } else if pad_active(&want0) && gamepad_state(reading).is_some_and(|got| gamepad_matches(&want0, &got)) {
+        let how = if want0.buttons != 0 { "its buttons went down with it" } else { "its stick or trigger moved with it" };
+        return learn_own(dev, how);
+    }
+    if count <= 1 {
+        return false;
+    }
+    // Additional ports `1..count`: match already-learned extra devices or learn a free port.
+    let stamp = super::seat_stamp();
+    let got = gamepad_state(reading);
+    let mut extra = OWN_EXTRA.lock().unwrap_or_else(|e| e.into_inner());
+    if extra.0 != stamp {
+        extra.0 = stamp;
+        extra.1.clear();
+    }
+    if let Some(pos) = extra.1.iter().position(|(_, d, _)| *d == dev) {
+        let port = extra.1[pos].0;
+        if let Some(g) = got {
+            let want = pad_to_gamepad_state(&own_pad_at(snap, port));
+            if (pad_active(&want) || pad_active(&g)) && !gamepad_matches(&want, &g) {
+                extra.1[pos].2 += 1;
+                if extra.1[pos].2 >= OWN_DISAGREES {
+                    extra.1.remove(pos);
+                    return false;
+                }
+            } else if pad_active(&want) {
+                extra.1[pos].2 = 0;
+            }
         }
         return true;
     }
-    if pad_active(&want) && gamepad_state(reading).is_some_and(|got| gamepad_matches(&want, &got)) {
-        let how = if want.buttons != 0 { "its buttons went down with it" } else { "its stick or trigger moved with it" };
-        return learn_own(dev, how);
+    if let Some(g) = got {
+        for port in 1..count {
+            if extra.1.iter().any(|(p, _, _)| *p == port) {
+                continue;
+            }
+            let want = pad_to_gamepad_state(&own_pad_at(snap, port));
+            if pad_active(&want) && gamepad_matches(&want, &g) {
+                extra.1.push((port, dev, 0));
+                drop(extra);
+                log!("input: GameInput device {dev:#x} is this copy's controller port {port}");
+                replay_device_callbacks(dev);
+                return true;
+            }
+        }
     }
     false
 }

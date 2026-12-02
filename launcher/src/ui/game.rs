@@ -385,40 +385,101 @@ impl App {
 
     /// Per-player split-screen input assignment: simple `Auto` by default, with a live
     /// connected-device picker (controllers, extended >4 Xbox pads, racing wheels, flight
-    /// sticks) and one-click press-to-detect binding.
+    /// sticks), one-click press-to-detect binding, smart multi-KB/M opt-in suggestion,
+    /// and a "Configure…" button opening the full visual Input Stage.
     fn player_devices(&mut self, ui: &mut egui::Ui, key: &str, o: &mut GameOptions) {
         if self.nav.binding_input.as_ref().is_some_and(|(bk, _, _)| bk != key) {
             self.nav.binding_input = None;
         }
+        crate::host::input_hub::ensure_kbm_monitor();
         let devices = self.nav.pads.devices();
         let active_dev = self.nav.pads.active_device();
+        let kbm_devs = crate::host::input_hub::list_kbm_devices();
+        let kb_count = kbm_devs.iter().filter(|d| d.kind == crate::host::input_hub::KbmKind::Keyboard).count();
+        let mouse_count = kbm_devs.iter().filter(|d| d.kind == crate::host::input_hub::KbmKind::Mouse).count();
         let count = usize::from(o.players.clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8));
-        // Header row: title + info tooltip on left, live connected-device pill on right.
+        let game_name = self.lib.game(key).map_or_else(|| key.to_string(), |g| g.name.clone());
+        let mut open_stage = false;
+
+        // Header row: title + info tooltip on left, Configure… button + live hardware pill on right.
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(t!("game.player_inputs")).size(13.5).color(TEXT));
             let (ir, iresp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
             Icon::Info.paint(ui.painter(), ir.center(), 13.0, if iresp.hovered() { TEXT2 } else { TEXT3 });
             iresp.on_hover_text(t!("game.inputs_note"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (dot_col, pill_text, tip) = if devices.is_empty() {
+                // "Configure…" opens the visual Input Stage (multi-KB/M, split pairs, multi-pad).
+                let cgal = ui.painter().layout_no_wrap(t!("game.input_configure").to_string(), theme::strong(11.5), ACCENT_HI);
+                let (cr, cresp) = ui.allocate_exact_size(vec2(cgal.size().x + 24.0, 22.0), Sense::click());
+                let chot = cresp.hovered() || cresp.has_focus();
+                ui.painter().rect_filled(cr, 7.0, if chot { ACCENT.gamma_multiply(0.24) } else { ACCENT.gamma_multiply(0.12) });
+                ui.painter().rect_stroke(cr, 7.0, egui::Stroke::new(1.0, ACCENT.gamma_multiply(if chot { 0.7 } else { 0.35 })), egui::StrokeKind::Inside);
+                Icon::Sliders.paint(ui.painter(), pos2(cr.left() + 11.0, cr.center().y), 11.0, ACCENT_HI);
+                ui.painter().galley(pos2(cr.left() + 19.0, cr.center().y - cgal.size().y / 2.0), cgal, ACCENT_HI);
+                widgets::ring(ui, &cresp, 7.0);
+                if cresp.clicked() {
+                    open_stage = true;
+                }
+
+                // Compact live hardware pill (pads + KB + mice).
+                let any_act = devices.iter().any(|d| d.active) || kbm_devs.iter().any(|d| d.active);
+                let mut parts: Vec<String> = Vec::new();
+                if !devices.is_empty() {
+                    parts.push(t!("game.input_count", n = devices.len()));
+                }
+                if kb_count > 1 {
+                    parts.push(format!("{kb_count} KB"));
+                }
+                if mouse_count > 1 {
+                    parts.push(format!("{mouse_count} Mice"));
+                }
+                let (dot_col, pill_text, tip) = if parts.is_empty() {
                     (TEXT3, t!("game.input_none_found").to_string(), String::new())
                 } else {
-                    let any_act = devices.iter().any(|d| d.active);
-                    let list = devices.iter().map(|d| format!("{} ({})", d.label, d.badge)).collect::<Vec<_>>().join("\n");
-                    (if any_act { theme::GOOD } else { theme::GOOD.gamma_multiply(0.75) }, t!("game.input_count", n = devices.len()), list)
+                    let mut tip_lines: Vec<String> = devices.iter().map(|d| format!("{} ({})", d.label, d.badge)).collect();
+                    tip_lines.extend(kbm_devs.iter().map(|d| format!("{} ({})", d.label, d.badge)));
+                    (if any_act { theme::GOOD } else { theme::GOOD.gamma_multiply(0.75) }, parts.join(" · "), tip_lines.join("\n"))
                 };
-                let galley = ui.painter().layout_no_wrap(pill_text, theme::font(11.5), if devices.is_empty() { TEXT3 } else { TEXT2 });
-                let (pr, presp) = ui.allocate_exact_size(vec2(galley.size().x + 22.0, 20.0), Sense::hover());
+                let galley = ui.painter().layout_no_wrap(pill_text, theme::font(11.0), if parts.is_empty() { TEXT3 } else { TEXT2 });
+                let (pr, presp) = ui.allocate_exact_size(vec2(galley.size().x + 20.0, 20.0), Sense::hover());
                 let p = ui.painter();
                 p.rect_filled(pr, 10.0, theme::FIELD);
                 p.rect_stroke(pr, 10.0, egui::Stroke::new(1.0, theme::line()), egui::StrokeKind::Inside);
-                fx::dot(p, pos2(pr.left() + 9.0, pr.center().y), 3.0, dot_col);
-                p.galley(pos2(pr.left() + 16.0, pr.center().y - galley.size().y / 2.0), galley, if devices.is_empty() { TEXT3 } else { TEXT2 });
+                fx::dot(p, pos2(pr.left() + 8.0, pr.center().y), 3.0, dot_col);
+                p.galley(pos2(pr.left() + 15.0, pr.center().y - galley.size().y / 2.0), galley, if parts.is_empty() { TEXT3 } else { TEXT2 });
                 if !tip.is_empty() {
                     presp.on_hover_text(tip);
                 }
             });
         });
+
+        // Smart Opt-In Suggestion Banner: only shown when every player is still on `Auto`
+        // AND >= 2 physical keyboards or >= 2 physical mice are connected. Never auto-splits.
+        let all_auto = (0..count).all(|k| o.split_profile(k).is_auto());
+        if all_auto && (kb_count >= 2 || mouse_count >= 2) {
+            ui.add_space(6.0);
+            egui::Frame::new()
+                .fill(ACCENT.gamma_multiply(0.10))
+                .stroke(egui::Stroke::new(1.0, ACCENT.gamma_multiply(0.32)))
+                .corner_radius(egui::CornerRadius::same(9))
+                .inner_margin(egui::Margin::symmetric(10, 7))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        Icon::Keyboard.paint(ui.painter(), pos2(ui.cursor().left() + 8.0, ui.cursor().top() + 10.0), 13.0, ACCENT_HI);
+                        ui.add_space(18.0);
+                        ui.add(egui::Label::new(egui::RichText::new(t!("game.input_multi_banner")).size(11.5).color(TEXT2)).wrap());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if widgets::button(ui, None, t!("game.input_configure"), widgets::Kind::Secondary).clicked() {
+                                open_stage = true;
+                            }
+                        });
+                    });
+                });
+        }
+        if open_stage {
+            self.nav.binding_input = None;
+            self.input_stage = Some(super::input_stage::InputStage::open(key.to_string(), game_name, count));
+        }
         ui.add_space(4.0);
         for k in 0..count {
             ui.add_space(4.0);
@@ -493,6 +554,12 @@ impl App {
                         (None, Some(theme::WARN), saved, t!("game.input_offline").to_string(), true)
                     }
                 },
+                crate::launch::SlotInput::Custom(ref prof) => {
+                    let chips = super::input_stage::profile_chips(prof, &o.split_input_names, &devices, &kbm_devs);
+                    let icon = chips.first().map_or(Icon::Sliders, |c| c.0);
+                    let label = chips.into_iter().map(|c| c.1).collect::<Vec<_>>().join(" + ");
+                    (Some(icon), None, label, String::new(), false)
+                }
             };
 
             ui.horizontal(|ui| {

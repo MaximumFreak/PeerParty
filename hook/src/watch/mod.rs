@@ -449,6 +449,7 @@ fn consider(m: Mod) {
         || m.name.eq_ignore_ascii_case("gameinput.dll")
         || m.name.eq_ignore_ascii_case("gameinputredist.dll")
         || m.name.eq_ignore_ascii_case("windows.gaming.input.dll")
+        || m.name.eq_ignore_ascii_case("combase.dll")
     {
         crate::input::module_loaded(&m.name);
     } else if m.name.eq_ignore_ascii_case("mmdevapi.dll") {

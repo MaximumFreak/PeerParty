@@ -241,6 +241,8 @@ pub struct Reading {
     /// A HID pad's key (`input_shm::hid_key`); 0 for none, or when another pad read has
     /// the same one (two pads of a model without serial numbers can't be told apart).
     pub hid_key: u64,
+    /// Stable `Windows.Gaming.Input` device identifier (`wgi_stable_id`, 0 when none).
+    pub wgi_id: u64,
     /// True only while this seat's initial first-use claim button press is still active
     /// (cleared on release, after 2 s, or on swap/pre-seat/HID re-correlation).
     pub claim_press: bool,
@@ -613,23 +615,6 @@ impl Pads {
     /// allowing unambiguous pre-seating once the initial device scan completes.
     pub fn set_explicit_pads(&mut self, explicit: Vec<bool>) {
         self.explicit_pads = explicit;
-    }
-
-    /// Configures pin and explicit-pad flag for a single seat `k` (used when staggered
-    /// split-screen copies spawn after session start without disturbing existing seats).
-    pub fn set_seat_config(&mut self, k: usize, pin: Option<DevicePin>, explicit: bool) {
-        if self.seats.len() <= k {
-            self.seats.resize(k + 1, None);
-        }
-        self.claim_press.resize(self.seats.len(), None);
-        if self.pins.len() <= k {
-            self.pins.resize(k + 1, None);
-        }
-        if self.explicit_pads.len() <= k {
-            self.explicit_pads.resize(k + 1, false);
-        }
-        self.pins[k] = pin;
-        self.explicit_pads[k] = explicit;
     }
 
     /// Swaps the controllers of seats `a` and `b` (a player's overlay asked).
@@ -1296,6 +1281,14 @@ impl Pads {
                 match seat.as_ref()? {
                     Seat::XInput(slot) => {
                         let i = *slot as usize;
+                        let wgi_id = self
+                            .known
+                            .iter()
+                            .find_map(|k| match (&k.id, &k.twin_of) {
+                                (Seat::Wgi(wid), Some(Seat::XInput(s))) if s == slot => Some(*wid),
+                                _ => None,
+                            })
+                            .unwrap_or(0);
                         (self.xinput.is_some() && self.connected[i]).then(|| Reading {
                             name: format!("XInput slot {slot}"),
                             style: Style::Xbox,
@@ -1303,6 +1296,7 @@ impl Pads {
                             state: self.x_state[i],
                             xinput: Some((*slot, self.x_raw[i])),
                             hid_key: self.x_hid_keys[i],
+                            wgi_id,
                             claim_press,
                         })
                     }
@@ -1317,6 +1311,7 @@ impl Pads {
                         state: w.state,
                         xinput: None,
                         hid_key: 0,
+                        wgi_id: w.id,
                         claim_press,
                     }),
                     s @ Seat::Device { .. } => hid.iter().find(|h| h.alive.load(Ordering::Relaxed) && device_seat(h, &hid).same(s)).map(|h| Reading {
@@ -1326,6 +1321,7 @@ impl Pads {
                         state: *h.state.lock().unwrap(),
                         xinput: None,
                         hid_key: h.key(&hid),
+                        wgi_id: 0,
                         claim_press,
                     }),
                 }

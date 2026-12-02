@@ -176,9 +176,13 @@ const BLOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 /// The split-screen copy's seat as `Virtual` last said it (`seat`): 0 not known, 1 no
 /// controller, 2 a controller (`SEAT_SLOT`, `SEAT_KEY`).
 static SEAT_SEEN: AtomicU32 = AtomicU32::new(0);
-/// Its controller's `xinput_slot + 1` (0 for none) and `hid_key`.
+/// Its primary controller's `xinput_slot + 1` (0 for none) and `hid_key`.
 static SEAT_SLOT: AtomicU32 = AtomicU32::new(0);
 static SEAT_KEY: AtomicU64 = AtomicU64::new(0);
+/// Full multi-pad seat identity (`0..=8` pads, at rest) remembered for `BlockAll` topology.
+static SEAT_PADS: Mutex<Option<([VirtualPad; peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE], u8)>> = Mutex::new(None);
+/// Monotonic hash of all connected ports' identities (for `seat_stamp()`).
+static SEAT_MULTI_HASH: AtomicU64 = AtomicU64::new(0);
 /// When the seat got the controller it has now (`since_start_ms`; 0 never).
 static SEAT_AT_MS: AtomicU64 = AtomicU64::new(0);
 
@@ -187,7 +191,7 @@ static SEAT_AT_MS: AtomicU64 = AtomicU64::new(0);
 static SHM_PAD_HELD: AtomicBool = AtomicBool::new(false);
 
 fn virtual_policy(snap: InputSnapshot) -> Policy {
-    note_seat(&snap.pad, snap.flags);
+    note_seat_snap(&snap, snap.flags);
     if snap.flags & INPUT_FLAG_PAD_HELD != 0 {
         SHM_PAD_HELD.store(true, Ordering::Relaxed);
         Policy::BlockAll
@@ -202,7 +206,7 @@ fn virtual_policy(snap: InputSnapshot) -> Policy {
     }
 }
 
-/// Refreshes the cached seat (`SEAT_SEEN`/`SEAT_SLOT`/`SEAT_KEY`) from SHM when attached
+/// Refreshes the cached seat (`SEAT_SEEN`/`SEAT_SLOT`/`SEAT_KEY`/`SEAT_PADS`) from SHM when attached
 /// and in `Virtual` mode. Called while `pads_held_back()` is true and at the start of
 /// `devices_changed` so `topology()` never serves a stale pre-overlay seat during a
 /// `WM_DEVICECHANGE` rescan.
@@ -212,20 +216,54 @@ fn sync_seat_from_shm(held: bool) {
         && snap.mode == InputMode::Virtual
     {
         let flags = if held { snap.flags | INPUT_FLAG_PAD_HELD } else { snap.flags };
-        note_seat(&snap.pad, flags);
+        note_seat_snap(&snap, flags);
     }
 }
 
-fn note_seat(pad: &VirtualPad, flags: u32) {
+fn note_seat_snap(snap: &InputSnapshot, flags: u32) {
+    let count = snap.effective_pad_count();
+    let mut hash = (count as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    for i in 0..count {
+        if let Some(p) = snap.pad_at(i) {
+            let slot_bits = p.xinput_slot.map_or(0xffu64, u64::from);
+            let mix = p.hid_key ^ p.wgi_id.rotate_left(13) ^ (slot_bits << 56) ^ (u64::from(p.connected) << 63);
+            hash = hash.rotate_left(7) ^ mix.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        }
+    }
+    let multi_changed = SEAT_MULTI_HASH.swap(hash, Ordering::Relaxed) != hash;
+    if multi_changed {
+        let mut resting = [VirtualPad::default(); peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE];
+        for i in 0..count {
+            if let Some(p) = snap.pad_at(i) {
+                resting[i] = VirtualPad {
+                    connected: p.connected,
+                    xinput_slot: p.xinput_slot,
+                    hid_key: p.hid_key,
+                    wgi_id: p.wgi_id,
+                    ..Default::default()
+                };
+            }
+        }
+        *SEAT_PADS.lock().unwrap_or_else(|e| e.into_inner()) = Some((resting, count as u8));
+        for d in &XINPUT_DEAD_SINCE_MS {
+            d.store(0, Ordering::Relaxed);
+        }
+    }
+    note_seat(&snap.pad, flags, snap.any_pad_connected());
+}
+
+fn note_seat(pad: &VirtualPad, flags: u32, any_connected: bool) {
     let slot = pad.xinput_slot.map_or(0, |k| u32::from(k) + 1);
     let moved = SEAT_SLOT.load(Ordering::Relaxed) != slot;
     if moved {
         SEAT_SLOT.store(slot, Ordering::Relaxed);
     }
-    if moved || SEAT_KEY.load(Ordering::Relaxed) != pad.hid_key || (pad.connected && SEAT_SEEN.load(Ordering::Relaxed) != 2) {
+    if moved || SEAT_KEY.load(Ordering::Relaxed) != pad.hid_key || (any_connected && SEAT_SEEN.load(Ordering::Relaxed) != 2) {
         SEAT_KEY.store(pad.hid_key, Ordering::Relaxed);
         SEAT_AT_MS.store(since_start_ms(), Ordering::Relaxed);
-        XINPUT_DEAD_SINCE_MS.store(0, Ordering::Relaxed);
+        for d in &XINPUT_DEAD_SINCE_MS {
+            d.store(0, Ordering::Relaxed);
+        }
         // Only a genuine in-game first-use claim press replays on the game's first
         // reads; overlay swaps, pre-seating, and HID correlation updates never replay.
         let opening = if pad.connected && (flags & INPUT_FLAG_CLAIM_PRESS != 0) && (flags & INPUT_FLAG_PAD_HELD == 0) {
@@ -237,10 +275,12 @@ fn note_seat(pad: &VirtualPad, flags: u32) {
         OPENING_READS.store(0, Ordering::Relaxed);
         OPENING.store(opening, Ordering::Relaxed);
     }
-    let seen = if pad.connected { 2 } else { 1 };
+    let seen = if any_connected { 2 } else { 1 };
     if SEAT_SEEN.load(Ordering::Relaxed) != seen {
         SEAT_SEEN.store(seen, Ordering::Relaxed);
-        XINPUT_DEAD_SINCE_MS.store(0, Ordering::Relaxed);
+        for d in &XINPUT_DEAD_SINCE_MS {
+            d.store(0, Ordering::Relaxed);
+        }
     }
 }
 
@@ -311,6 +351,10 @@ pub(super) fn seat() -> Option<InputSnapshot> {
     if seen == 0 || !shm::attached() {
         return None;
     }
+    if let Some((pads, count)) = *SEAT_PADS.lock().unwrap_or_else(|e| e.into_inner()) {
+        let pad = if count > 0 { pads[0] } else { VirtualPad::default() };
+        return Some(InputSnapshot { mode: InputMode::Virtual, pad, pads, pad_count: count, ..Default::default() });
+    }
     let slot = SEAT_SLOT.load(Ordering::Relaxed);
     let pad = VirtualPad {
         connected: seen == 2,
@@ -348,7 +392,10 @@ pub(super) fn topology() -> Policy {
 /// A value that changes whenever the copy's seat does (another controller, or its slot):
 /// what was chosen for one seat is chosen again for the next.
 pub(super) fn seat_stamp() -> u64 {
-    SEAT_AT_MS.load(Ordering::Relaxed) ^ SEAT_KEY.load(Ordering::Relaxed).rotate_left(17) ^ (u64::from(SEAT_SLOT.load(Ordering::Relaxed)) << 56)
+    SEAT_AT_MS.load(Ordering::Relaxed)
+        ^ SEAT_KEY.load(Ordering::Relaxed).rotate_left(17)
+        ^ (u64::from(SEAT_SLOT.load(Ordering::Relaxed)) << 56)
+        ^ SEAT_MULTI_HASH.load(Ordering::Relaxed)
 }
 
 /// This split-screen copy's player slot (`PEERPARTY_PLAYER_SLOT`, 0 if unset).
@@ -378,24 +425,33 @@ pub fn steam_input_held(
         Policy::PassThrough => false,
         Policy::BlockAll => true,
         Policy::Virtual(snap) => {
-            first_use(&USED_STEAM_INPUT, "Steam Input actions (its own controller's only)");
-            if !snap.pad.connected {
+            first_use(&USED_STEAM_INPUT, "Steam Input actions (its own controllers only)");
+            if !snap.any_pad_connected() {
                 note_steam_handle(handle, false);
                 return true;
             }
             let idx = xinput_index(handle);
-            let own = match (snap.pad.xinput_slot, idx) {
-                (Some(slot), Some(gi @ 0..)) => gi == i32::from(slot),
-                (_, Some(..)) | (None, _) => {
-                    let target = snap.pad.xinput_slot.map(usize::from).unwrap_or_else(player_slot_index);
-                    let list = all_handles();
-                    static NATIVE_TOLD: AtomicBool = AtomicBool::new(false);
-                    if !NATIVE_TOLD.swap(true, Ordering::Relaxed) {
-                        log!("input: Steam Input handle {handle:#x} has no XInput slot (idx={idx:?}); mapping by connected-controller order (target index {target}, {} connected)", list.len());
-                    }
-                    list.get(target) == Some(&handle)
+            let own = match idx {
+                Some(gi @ 0..=3) if snap.port_for_xinput(gi as u8).is_some() => true,
+                Some(gi @ 0..) if (0..snap.effective_pad_count()).all(|i| snap.pad_at(i).is_none_or(|p| !p.connected || p.xinput_slot.is_some())) => {
+                    let _ = gi;
+                    false
                 }
-                (Some(_), None) => false,
+                _ => {
+                    let list = all_handles();
+                    let base = player_slot_index();
+                    let mut matched = false;
+                    for i in 0..snap.effective_pad_count() {
+                        if let Some(p) = snap.pad_at(i).filter(|p| p.connected) {
+                            let target = p.xinput_slot.map(usize::from).unwrap_or(base + i);
+                            if list.get(target) == Some(&handle) {
+                                matched = true;
+                                break;
+                            }
+                        }
+                    }
+                    matched
+                }
             };
             note_steam_handle(handle, own);
             !own
@@ -414,16 +470,21 @@ pub fn steam_input_visible(
     match topology() {
         Policy::PassThrough | Policy::BlockAll => true,
         Policy::Virtual(snap) => {
-            if !snap.pad.connected {
+            if !snap.any_pad_connected() {
                 return false;
             }
-            match (snap.pad.xinput_slot, xinput_index(handle)) {
-                (Some(slot), Some(gi @ 0..)) => gi == i32::from(slot),
-                (_, Some(..)) | (None, _) => {
-                    let target = snap.pad.xinput_slot.map(usize::from).unwrap_or_else(player_slot_index);
-                    all_handles.get(target) == Some(&handle)
+            match xinput_index(handle) {
+                Some(gi @ 0..=3) if snap.port_for_xinput(gi as u8).is_some() => true,
+                Some(0..) if (0..snap.effective_pad_count()).all(|i| snap.pad_at(i).is_none_or(|p| !p.connected || p.xinput_slot.is_some())) => false,
+                _ => {
+                    let base = player_slot_index();
+                    (0..snap.effective_pad_count()).any(|i| {
+                        snap.pad_at(i).filter(|p| p.connected).is_some_and(|p| {
+                            let target = p.xinput_slot.map(usize::from).unwrap_or(base + i);
+                            all_handles.get(target) == Some(&handle)
+                        })
+                    })
                 }
-                (Some(_), None) => false,
             }
         }
     }
@@ -540,14 +601,14 @@ static XINPUT_ABSENT_BY_PAD: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 /// When the game last asked XInput for its controller 0 (`since_start_ms`; 0 never).
 static XINPUT_PAD0_AT_MS: AtomicU64 = AtomicU64::new(0);
 static XINPUT_REENTRANT: AtomicU32 = AtomicU32::new(0);
-/// Latched when in-process `XInputGetState(Ex)` reads at rest while SHM has live input,
-/// e.g. suppressed by an overlay or background-focus hook in the game process.
-static XINPUT_USE_SHM: AtomicBool = AtomicBool::new(false);
-static XINPUT_DEAD_SINCE_MS: AtomicU64 = AtomicU64::new(0);
-static XINPUT_REAL_PKT: AtomicU32 = AtomicU32::new(0);
-/// Offset added to SHM's `packet_number` once `XINPUT_USE_SHM` latches so the first
+/// Latched per XInput port `0..3` when in-process `XInputGetState(Ex)` reads at rest while
+/// SHM has live input, e.g. suppressed by an overlay or background-focus hook in the game.
+static XINPUT_USE_SHM: [AtomicBool; 4] = [const { AtomicBool::new(false) }; 4];
+static XINPUT_DEAD_SINCE_MS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+static XINPUT_REAL_PKT: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+/// Offset added to SHM's `packet_number` once `XINPUT_USE_SHM[port]` latches so the first
 /// fallback read never collides with the frozen `dwPacketNumber` from in-process XInput.
-static XINPUT_SHM_PKT_OFFSET: AtomicU32 = AtomicU32::new(0);
+static XINPUT_SHM_PKT_OFFSET: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 const XINPUT_GUIDE_BIT: u16 = 0x0400;
 const XINPUT_SHM_FALLBACK_MS: u64 = 50;
 static RAW_HID_KEPT: AtomicU32 = AtomicU32::new(0);
@@ -759,7 +820,7 @@ pub fn log_summary() {
     let (hid_own, hid_unplugged) = hid::take_counts();
     let hid_blocked = hid::take_blocked_writes();
     let wgi_reads = wgi::take_reads();
-    let own_hid = OWN_HID_READ.load(Ordering::Relaxed);
+    let own_hid = OWN_HID_READ[0].load(Ordering::Relaxed);
     let policy = policy();
     let unasked = match &policy {
         Policy::Virtual(s) => pad0_unasked(s.pad.connected, SEAT_AT_MS.load(Ordering::Relaxed), XINPUT_PAD0_AT_MS.load(Ordering::Relaxed), since_start_ms()),
@@ -780,8 +841,8 @@ pub fn log_summary() {
         Policy::BlockAll => "BlockAll".into(),
         Policy::PassThrough => "PassThrough".into(),
     };
-    let real_pkt = XINPUT_REAL_PKT.load(Ordering::Relaxed);
-    let shm_fb = if XINPUT_USE_SHM.load(Ordering::Relaxed) { ", shm_fallback=true" } else { "" };
+    let real_pkt = XINPUT_REAL_PKT[0].load(Ordering::Relaxed);
+    let shm_fb = if XINPUT_USE_SHM.iter().any(|b| b.load(Ordering::Relaxed)) { ", shm_fallback=true" } else { "" };
     log!(
         "input: last 30 s: XInput {calls} calls ({ok} ok, {err} err, {active} active, {absent} absent [controllers 0-3: {}/{}/{}/{}], {reent} nested, real_pkt={real_pkt}{shm_fb}), HID {hid_own} own/{hid_unplugged} unplugged/{hid_blocked} writes held back,RawInput HID {raw_kept} kept/{raw_drop} dropped, DirectInput {di}, WGI {wgi_reads} ({}); state={state}, own_hid={own_hid:#x}{unasked}",
         absent_by_pad[0],
@@ -917,11 +978,18 @@ pub fn audio_loaded() {
 pub fn module_loaded(name: &str) {
     let lower = name.to_ascii_lowercase();
     let early = (crate::ipc::enabled() || shm::attached()) && !skipped();
+    if lower == "combase.dll" {
+        if early || INSTALLED.load(Ordering::Relaxed) {
+            wgi::hook_factory();
+        }
+        return;
+    }
     if lower == "windows.gaming.input.dll" {
         // Loaded after the other hooks went in (a split-screen copy's go in when its
         // input block comes, often before the game starts on its controllers): without
         // this its reads stay unhooked, and every copy gets every controller.
-        if INSTALLED.load(Ordering::Relaxed) {
+        if early || INSTALLED.load(Ordering::Relaxed) {
+            wgi::hook_factory();
             wgi::install();
         }
         return;
@@ -1215,14 +1283,18 @@ fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
             }
             match route(pad, &snap) {
                 Route::Real(k) => {
+                    let port = (pad as usize).min(3);
+                    let vp = snap.pad_at(port).copied().unwrap_or(snap.pad);
                     let is_ex = STATES_IS_EX[i].load(Ordering::Relaxed);
-                    if XINPUT_USE_SHM.load(Ordering::Acquire) {
+                    if XINPUT_USE_SHM[port].load(Ordering::Acquire) {
                         if !out.is_null() {
                             let mut buf = [0u8; 16];
-                            let off = XINPUT_SHM_PKT_OFFSET.load(Ordering::Relaxed);
-                            pack_xinput_state_for_slot(&snap.pad, is_ex, off, &mut buf);
+                            let off = XINPUT_SHM_PKT_OFFSET[port].load(Ordering::Relaxed);
+                            pack_xinput_state_for_slot(&vp, is_ex, off, &mut buf);
                             unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), out, 16) };
-                            replay_opening(out);
+                            if port == 0 {
+                                replay_opening(out);
+                            }
                         }
                         XINPUT_OK.fetch_add(1, Ordering::Relaxed);
                         note_xinput_active(out);
@@ -1236,27 +1308,29 @@ fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                     if rc == 0 {
                         XINPUT_OK.fetch_add(1, Ordering::Relaxed);
                         if let Some((pkt, .., real_active)) = xinput_inspect(out) {
-                            XINPUT_REAL_PKT.store(pkt, Ordering::Relaxed);
-                            if OPENING.load(Ordering::Relaxed) == 0
-                                && should_latch_shm_fallback(real_active, virtual_pad_active(&snap.pad, is_ex), since_start_ms(), &XINPUT_DEAD_SINCE_MS)
+                            XINPUT_REAL_PKT[port].store(pkt, Ordering::Relaxed);
+                            if (port != 0 || OPENING.load(Ordering::Relaxed) == 0)
+                                && should_latch_shm_fallback(real_active, virtual_pad_active(&vp, is_ex), since_start_ms(), &XINPUT_DEAD_SINCE_MS[port])
                             {
-                                let off = pkt.wrapping_add(1).wrapping_sub(snap.pad.packet_number);
-                                XINPUT_SHM_PKT_OFFSET.store(off, Ordering::Relaxed);
-                                if !XINPUT_USE_SHM.swap(true, Ordering::Release) {
-                                    log!("input: in-process XInput slot {k} read at rest while the session's input block had live input; serving XInput state from the virtual pad");
+                                let off = pkt.wrapping_add(1).wrapping_sub(vp.packet_number);
+                                XINPUT_SHM_PKT_OFFSET[port].store(off, Ordering::Relaxed);
+                                if !XINPUT_USE_SHM[port].swap(true, Ordering::Release) {
+                                    log!("input: in-process XInput slot {k} (port {port}) read at rest while the session's input block had live input; serving XInput state from the virtual pad");
                                 }
                                 let mut buf = [0u8; 16];
-                                pack_xinput_state_for_slot(&snap.pad, is_ex, off, &mut buf);
+                                pack_xinput_state_for_slot(&vp, is_ex, off, &mut buf);
                                 unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), out, 16) };
                             }
                         }
-                        replay_opening(out);
+                        if port == 0 {
+                            replay_opening(out);
+                        }
                         note_xinput_active(out);
                     } else {
                         XINPUT_ERR.fetch_add(1, Ordering::Relaxed);
                         static ERR_TOLD: AtomicBool = AtomicBool::new(false);
                         if !ERR_TOLD.swap(true, Ordering::Relaxed) {
-                            log!("input: XInput real slot {k} (from controller 0, hook slot {i}) returned error {rc}");
+                            log!("input: XInput real slot {k} (from controller {pad}, hook slot {i}) returned error {rc}");
                         }
                     }
                     if !USED_XINPUT.load(Ordering::Relaxed) {
@@ -1264,17 +1338,21 @@ fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                             (0, Some((pkt, btns, ..))) => format!("rc=0, pkt={pkt}, buttons={btns:#06x}"),
                             _ => format!("rc={rc}"),
                         };
-                        first_use(&USED_XINPUT, &format!("XInput (hook slot {i}): its controller 0 is XInput slot {k} as it is ({detail}), the others aren't there"));
+                        first_use(&USED_XINPUT, &format!("XInput (hook slot {i}): controller {pad} -> XInput slot {k} as it is ({detail})"));
                     }
                     rc
                 }
                 Route::Virtual => {
-                    first_use_with(&USED_XINPUT, || format!("XInput (hook slot {i}): its controller 0 is the virtual pad, the others aren't there"));
+                    let port = (pad as usize).min(3);
+                    let vp = snap.pad_at(port).copied().unwrap_or(snap.pad);
+                    first_use_with(&USED_XINPUT, || format!("XInput (hook slot {i}): controller {pad} is a virtual pad (wgi_id={:#x}, hid_key={:#x})", vp.wgi_id, vp.hid_key));
                     if !out.is_null() {
                         let mut buf = [0u8; 16];
-                        pack_xinput_state_for_slot(&snap.pad, STATES_IS_EX[i].load(Ordering::Relaxed), 0, &mut buf);
+                        pack_xinput_state_for_slot(&vp, STATES_IS_EX[i].load(Ordering::Relaxed), 0, &mut buf);
                         unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), out, 16) };
-                        replay_opening(out);
+                        if port == 0 {
+                            replay_opening(out);
+                        }
                     }
                     XINPUT_OK.fetch_add(1, Ordering::Relaxed);
                     note_xinput_active(out);
@@ -1284,7 +1362,7 @@ fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                     XINPUT_ABSENT.fetch_add(1, Ordering::Relaxed);
                     XINPUT_ABSENT_BY_PAD[(pad as usize).min(3)].fetch_add(1, Ordering::Relaxed);
                     if pad == 0 {
-                        if !snap.pad.connected {
+                        if !snap.any_pad_connected() {
                             static NO_SEAT_TOLD: AtomicBool = AtomicBool::new(false);
                             if !NO_SEAT_TOLD.swap(true, Ordering::Relaxed) {
                                 log!("input: XInput controller 0 polled before a controller took this copy's seat (returning 1167)");
@@ -1306,7 +1384,7 @@ fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
 /// XInput slot `slot`'s state as it is now, `XINPUT_STATE`'s 16 bytes (through the
 /// detour's own way to the real call: the hooked export would route it as the copy's).
 pub(super) fn real_xinput(slot: u32) -> Option<[u8; 16]> {
-    if XINPUT_USE_SHM.load(Ordering::Acquire) {
+    if XINPUT_USE_SHM.iter().any(|b| b.load(Ordering::Acquire)) {
         return None;
     }
     let h = STATES.hooks.iter().find_map(|h| h.get())?;
@@ -1342,11 +1420,13 @@ pub(super) fn pad_of_xinput(slot: u8, s: &[u8; 16]) -> VirtualPad {
         packet_number: u32::from_le_bytes([s[0], s[1], s[2], s[3]]),
         xinput_slot: Some(slot),
         hid_key: 0,
+        wgi_id: 0,
     }
 }
 
-/// Where a split-screen copy's XInput call for controller `pad` goes: the copy has one
-/// controller, its first; it's a real XInput slot (called as it is), or the virtual pad.
+/// Where a split-screen copy's XInput call for controller `pad` (`0..3`) goes:
+/// a real XInput slot (called as it is), a virtual pad (HID or >4 Xbox WGI overflow),
+/// or absent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Route {
     Real(u32),
@@ -1354,26 +1434,44 @@ enum Route {
     Absent,
 }
 
-/// The copy's own HID controller (`hid_key`), once the game reads it natively (direct
+/// This copy's own HID controllers (`hid_key`s), once the game reads them natively (direct
 /// HID, Raw Input, or DirectInput): XInput and Windows.Gaming.Input don't also synthesize
 /// a virtual Xbox pad for that same controller, so the game doesn't receive its input twice.
-static OWN_HID_READ: AtomicU64 = AtomicU64::new(0);
+static OWN_HID_READ: [AtomicU64; peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE] =
+    [const { AtomicU64::new(0) }; peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE];
 
 pub(super) fn note_own_hid_read(key: u64) {
-    if key != 0 {
-        OWN_HID_READ.store(key, Ordering::Relaxed);
+    if key == 0 {
+        return;
     }
+    for slot in &OWN_HID_READ {
+        let cur = slot.load(Ordering::Relaxed);
+        if cur == key {
+            return;
+        }
+        if cur == 0 && slot.compare_exchange(0, key, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+            return;
+        }
+    }
+    OWN_HID_READ[0].store(key, Ordering::Relaxed);
 }
 
 pub(super) fn own_hid_read(key: u64) -> bool {
-    key != 0 && OWN_HID_READ.load(Ordering::Relaxed) == key
+    key != 0 && OWN_HID_READ.iter().any(|s| s.load(Ordering::Relaxed) == key)
 }
 
 fn route(pad: u32, snap: &InputSnapshot) -> Route {
-    let own_hid = OWN_HID_READ.load(Ordering::Relaxed);
-    let waiting = snap.pad.xinput_slot.is_none()
-        && snap.pad.hid_key != 0
-        && snap.pad.hid_key != own_hid
+    if pad >= 4 {
+        return Route::Absent;
+    }
+    let Some(vp) = snap.pad_at(pad as usize) else {
+        return Route::Absent;
+    };
+    let already_native = own_hid_read(vp.hid_key);
+    let waiting = vp.connected
+        && vp.xinput_slot.is_none()
+        && vp.hid_key != 0
+        && !already_native
         && device::game_opens_pads()
         && seat_age().is_some_and(|age| age < NATIVE_WAIT);
     if waiting && pad == 0 {
@@ -1382,7 +1480,7 @@ fn route(pad: u32, snap: &InputSnapshot) -> Route {
             log!("input: XInput controller 0 waits for the game to open this copy's HID controller itself (it opens controllers), up to {} s", NATIVE_WAIT.as_secs());
         }
     }
-    route_with(pad, snap, if waiting { snap.pad.hid_key } else { own_hid })
+    route_with(pad, snap, if waiting || already_native { vp.hid_key } else { 0 })
 }
 
 /// How long a copy whose game opens HID controllers itself (`device::game_opens_pads`)
@@ -1404,12 +1502,15 @@ fn since_start_ms() -> u64 {
 }
 
 fn route_with(pad: u32, snap: &InputSnapshot, own_hid: u64) -> Route {
-    if pad != 0 || !snap.pad.connected {
+    if pad >= 4 {
         return Route::Absent;
     }
-    match snap.pad.xinput_slot {
+    let Some(vp) = snap.pad_at(pad as usize).filter(|p| p.connected) else {
+        return Route::Absent;
+    };
+    match vp.xinput_slot {
         Some(k) => Route::Real(u32::from(k)),
-        None if snap.pad.hid_key != 0 && snap.pad.hid_key == own_hid => Route::Absent,
+        None if vp.hid_key != 0 && vp.hid_key == own_hid => Route::Absent,
         None => Route::Virtual,
     }
 }
@@ -1792,17 +1893,23 @@ unsafe extern "system" fn raw_device_list(list: *mut RawDevice, count: *mut u32,
     }
     let before = all.len();
     let mut dropped = Vec::new();
-    all.retain(|d| {
-        if d.kind != RIM_TYPEHID {
-            return true;
+    all.retain(|d| match d.kind {
+        RIM_TYPEHID => {
+            if let Some(h) = device::of_raw(d.handle)
+                && device::is_others(&h, &snap)
+            {
+                dropped.push(format!("{:04x}:{:04x}", h.vid, h.pid));
+                return false;
+            }
+            true
         }
-        if let Some(h) = device::of_raw(d.handle)
-            && device::is_others(&h, &snap)
-        {
-            dropped.push(format!("{:04x}:{:04x}", h.vid, h.pid));
-            return false;
+        RIM_TYPEKEYBOARD if snap.keyboard.device_key != 0 => {
+            device::kbm_key_of_raw(d.handle) == snap.keyboard.device_key
         }
-        true
+        RIM_TYPEMOUSE if snap.mouse.device_key != 0 => {
+            device::kbm_key_of_raw(d.handle) == snap.mouse.device_key
+        }
+        _ => true,
     });
     static TOLD: AtomicBool = AtomicBool::new(false);
     if before != all.len() && !TOLD.swap(true, Ordering::Relaxed) {
@@ -1892,6 +1999,7 @@ fn keep_raw(report: &mut [u8], header: usize) -> bool {
     // 64-bit header too).
     let dev = || isize::from_le_bytes(report[8..8 + size_of::<isize>()].try_into().unwrap());
     let mut overlay_held = false;
+    let mut other_kbm_dev = false;
     let pol = policy();
     let block = match pol {
         Policy::PassThrough => false,
@@ -1910,7 +2018,7 @@ fn keep_raw(report: &mut [u8], header: usize) -> bool {
                 first_use(&USED_RAW_HID, "Raw Input reports from HID controllers (only its own reach it)");
                 match device::of_raw(dev()) {
                     Some(d) if device::is_own(&d, &snap) => {
-                        note_own_hid_read(snap.pad.hid_key);
+                        note_own_hid_read(device::own_hid_key(&d, &snap));
                         RAW_HID_KEPT.fetch_add(1, Ordering::Relaxed);
                         false
                     }
@@ -1935,16 +2043,44 @@ fn keep_raw(report: &mut [u8], header: usize) -> bool {
             RIM_TYPEKEYBOARD => {
                 static TOLD: AtomicBool = AtomicBool::new(false);
                 if !TOLD.swap(true, Ordering::Relaxed) {
-                    log!("input: the game reads Raw Input keyboard (active={})", snap.keyboard.active);
+                    log!(
+                        "input: the game reads Raw Input keyboard (active={}, device_key={:#x})",
+                        snap.keyboard.active,
+                        snap.keyboard.device_key
+                    );
                 }
-                !snap.keyboard.active
+                if !snap.keyboard.active {
+                    true
+                } else if snap.keyboard.device_key != 0 {
+                    let match_dev = device::kbm_key_of_raw(dev()) == snap.keyboard.device_key;
+                    if !match_dev {
+                        other_kbm_dev = true;
+                    }
+                    !match_dev
+                } else {
+                    false
+                }
             }
             RIM_TYPEMOUSE => {
                 static TOLD: AtomicBool = AtomicBool::new(false);
                 if !TOLD.swap(true, Ordering::Relaxed) {
-                    log!("input: the game reads Raw Input mouse (active={})", snap.mouse.active);
+                    log!(
+                        "input: the game reads Raw Input mouse (active={}, device_key={:#x})",
+                        snap.mouse.active,
+                        snap.mouse.device_key
+                    );
                 }
-                !snap.mouse.active
+                if !snap.mouse.active {
+                    true
+                } else if snap.mouse.device_key != 0 {
+                    let match_dev = device::kbm_key_of_raw(dev()) == snap.mouse.device_key;
+                    if !match_dev {
+                        other_kbm_dev = true;
+                    }
+                    !match_dev
+                } else {
+                    false
+                }
             }
             _ => false,
         },
@@ -1952,10 +2088,14 @@ fn keep_raw(report: &mut [u8], header: usize) -> bool {
     // A key or button let go still reaches a copy that doesn't have the keyboard and
     // mouse now (the focus moved to another pane, or its overlay opened while it was
     // held): it was pressed while the copy had them, and would stay down there for good.
+    // Never rewrite releases from ANOTHER player's dedicated keyboard/mouse (`other_kbm_dev`).
     // The motion counts before the rewrite takes it out.
     let held_input = overlay_held && kind == RIM_TYPEMOUSE && raw_mouse_input(report, header);
     let kept = !block
-        || ((shm::attached() || overlay_held) && matches!(kind, RIM_TYPEKEYBOARD | RIM_TYPEMOUSE) && releases_only_at(kind, report, header));
+        || (!other_kbm_dev
+            && (shm::attached() || overlay_held)
+            && matches!(kind, RIM_TYPEKEYBOARD | RIM_TYPEMOUSE)
+            && releases_only_at(kind, report, header));
     if kept && matches!(pol, Policy::Virtual(_)) && spoof_raw_foreground(report, header) {
         crate::log::throttled("input: raw foreground", 1, |_| {
             log!("input: rewrote RAWINPUTHEADER.wParam from RIM_INPUTSINK to RIM_INPUT");
@@ -2352,8 +2492,8 @@ mod tests {
     #[test]
     fn the_press_that_took_the_seat_reaches_the_game() {
         let _turn = crate::overlay::test_turn();
-        note_seat(&VirtualPad { connected: false, ..Default::default() }, 0);
-        note_seat(&VirtualPad { connected: true, xinput_slot: Some(2), buttons: 0x1000, ..Default::default() }, INPUT_FLAG_CLAIM_PRESS);
+        note_seat(&VirtualPad { connected: false, ..Default::default() }, 0, false);
+        note_seat(&VirtualPad { connected: true, xinput_slot: Some(2), buttons: 0x1000, ..Default::default() }, INPUT_FLAG_CLAIM_PRESS, true);
         // The game reads the controller once the press is over: buttons up, packet 7.
         let read = || {
             let mut s = [0u8; 16];
@@ -2374,12 +2514,12 @@ mod tests {
     #[test]
     fn note_seat_replays_only_on_claim_press_and_blocks_when_pad_held() {
         let _turn = crate::overlay::test_turn();
-        note_seat(&VirtualPad { connected: false, ..Default::default() }, 0);
+        note_seat(&VirtualPad { connected: false, ..Default::default() }, 0, false);
         // Seat change without INPUT_FLAG_CLAIM_PRESS (e.g. overlay swap or pre-seating) never replays.
-        note_seat(&VirtualPad { connected: true, xinput_slot: Some(1), buttons: 0x1000, ..Default::default() }, 0);
+        note_seat(&VirtualPad { connected: true, xinput_slot: Some(1), buttons: 0x1000, ..Default::default() }, 0, true);
         assert_eq!(OPENING.load(Ordering::Relaxed), 0);
         // Seat change with INPUT_FLAG_CLAIM_PRESS latches OPENING.
-        note_seat(&VirtualPad { connected: true, xinput_slot: Some(2), buttons: 0x2000, ..Default::default() }, INPUT_FLAG_CLAIM_PRESS);
+        note_seat(&VirtualPad { connected: true, xinput_slot: Some(2), buttons: 0x2000, ..Default::default() }, INPUT_FLAG_CLAIM_PRESS, true);
         assert_eq!(OPENING.load(Ordering::Relaxed), 0x2000);
         // INPUT_FLAG_PAD_HELD suppresses OPENING, updates seat, and yields Policy::BlockAll.
         let held_snap = InputSnapshot {

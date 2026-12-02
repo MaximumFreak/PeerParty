@@ -304,8 +304,11 @@ struct Dev {
     format: Option<Arc<Format>>,
     /// Each format object's range (`DIPROP_RANGE`), asked at the first read.
     ranges: Option<Arc<[Option<(i32, i32)>]>>,
-    /// The last state its buffered reads handed out (a joystick carrying the virtual pad).
+    /// The last state its buffered reads handed out (a joystick carrying the virtual pad,
+    /// or a pinned DirectInput keyboard).
     last: Option<Arc<[u8]>>,
+    /// Last `(delta_x, delta_y, wheel_delta, buttons)` read for a pinned DirectInput mouse.
+    last_mouse: Option<(i32, i32, i32, u32)>,
 }
 
 static DEVS: Mutex<Vec<Dev>> = Mutex::new(Vec::new());
@@ -383,7 +386,7 @@ fn dev(this: usize) -> Dev {
     } else {
         (None, false)
     };
-    let d = Dev { this, kind, hid, xinput_side, format: None, ranges: None, last: None };
+    let d = Dev { this, kind, hid, xinput_side, format: None, ranges: None, last: None, last_mouse: None };
     let mut devs = DEVS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(known) = devs.iter().find(|k| k.this == this) {
         return known.clone();
@@ -650,41 +653,63 @@ fn dik_map() -> &'static [AtomicU8; 256] {
     &MAP
 }
 
-/// The seat the virtual pad's joystick was chosen for (`super::seat_stamp`), the
-/// joystick, and whether it was learnt (its own buttons went down with the copy's
-/// controller's) rather than taken as the first one read.
-static BOUND: Mutex<Option<(u64, usize, bool)>> = Mutex::new(None);
+/// Per-seat bindings from DirectInput joystick object pointer `this` to in-game pad port
+/// `0..MAX_PADS_PER_INSTANCE`, plus whether the binding was learnt by live button match.
+static BOUND: Mutex<(u64, Vec<(usize, usize, bool)>)> = Mutex::new((0, Vec::new()));
 
-/// Whether joystick `this` carries the virtual pad: one does, the first one read for
-/// the copy's seat, or the one whose buttons went down with the copy's controller's
-/// (`own_down` and `real_down` buttons, as read now).
-fn bound(this: usize, own_down: u32, real_down: u32) -> bool {
+/// Assigns DirectInput joystick `this` to an eligible controller port in `ports`
+/// `(port_idx, VirtualPad, own_down_count)`, returning the bound `VirtualPad` if any.
+fn bound_port(this: usize, ports: &[(usize, VirtualPad, u32)], real_down: u32) -> Option<VirtualPad> {
+    if ports.is_empty() {
+        return None;
+    }
     let stamp = super::seat_stamp();
-    let mut b = BOUND.lock().unwrap_or_else(|e| e.into_inner());
-    let learnt = own_down > 0 && own_down == real_down;
-    match *b {
-        Some((s, d, true)) if s == stamp => d == this,
-        Some((s, d, false)) if s == stamp && !learnt => d == this,
-        Some((s, d, false)) if s == stamp && d == this => {
-            log!("input: DirectInput joystick {this:#x} carries this copy's controller (its buttons went down with the controller's)");
-            *b = Some((s, d, true));
-            true
-        }
-        _ => {
-            log!(
-                "input: DirectInput joystick {this:#x} carries this copy's controller ({})",
-                if learnt { "its buttons went down with the controller's" } else { "the first one read" }
-            );
-            *b = Some((stamp, this, learnt));
-            true
+    let mut guard = BOUND.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.0 != stamp {
+        guard.0 = stamp;
+        guard.1.clear();
+    }
+    // Single-pad fast path: preserves exact live-input re-learning when 1 pad is seated.
+    if ports.len() == 1 {
+        let (port, pad, own_down) = ports[0];
+        let learnt = own_down > 0 && own_down == real_down;
+        match guard.1.first().copied() {
+            Some((d, _, true)) => return (d == this).then_some(pad),
+            Some((d, _, false)) if !learnt => return (d == this).then_some(pad),
+            Some((d, _, false)) if d == this => {
+                log!("input: DirectInput joystick {this:#x} carries this copy's controller (its buttons went down with the controller's)");
+                guard.1[0] = (d, port, true);
+                return Some(pad);
+            }
+            _ => {
+                log!(
+                    "input: DirectInput joystick {this:#x} carries this copy's controller ({})",
+                    if learnt { "its buttons went down with the controller's" } else { "the first one read" }
+                );
+                guard.1.clear();
+                guard.1.push((this, port, learnt));
+                return Some(pad);
+            }
         }
     }
+    // Multi-pad path: map each distinct DirectInput joystick to a distinct eligible port.
+    if let Some(&(_, port, _)) = guard.1.iter().find(|(d, _, _)| *d == this) {
+        return ports.iter().find(|(p, _, _)| *p == port).map(|(_, pad, _)| *pad);
+    }
+    if let Some(&(port, pad, own_down)) = ports.iter().find(|(p, _, _)| !guard.1.iter().any(|(_, used, _)| used == p)) {
+        let learnt = own_down > 0 && own_down == real_down;
+        log!("input: DirectInput joystick {this:#x} bound to this copy's controller port {port}");
+        guard.1.push((this, port, learnt));
+        return Some(pad);
+    }
+    None
 }
 
-/// The copy's controller as the virtual pad reads now: an XInput pad read in this
+/// Port `port`'s controller as the virtual pad reads now: an XInput pad read in this
 /// process (fresher than the session's copy of it), else the session's.
-fn own_pad(snap: &InputSnapshot) -> VirtualPad {
-    snap.pad.xinput_slot.and_then(|k| super::real_xinput(k.into()).map(|s| super::pad_of_xinput(k, &s))).unwrap_or(snap.pad)
+fn own_pad_at(snap: &InputSnapshot, port: usize) -> Option<VirtualPad> {
+    let vp = snap.pad_at(port).filter(|p| p.connected)?;
+    Some(vp.xinput_slot.and_then(|k| super::real_xinput(k.into()).map(|s| super::pad_of_xinput(k, &s))).unwrap_or(*vp))
 }
 
 /// What joystick `d` reads in split screen: its own state (the copy's own HID
@@ -697,26 +722,47 @@ enum Joy {
 }
 
 /// Whether `&IG_` (XInput-side) HID controllers can be filtered by `hid_key` under `snap`:
-/// always when the copy has no controller, has a non-XInput pad, or has its XInput seat's
-/// `&IG_` `hid_key` paired.
+/// true when every connected XInput pad on this copy has its `&IG_` `hid_key` paired (or
+/// when this copy has no XInput pads at all).
 fn xinput_isolated(snap: &InputSnapshot) -> bool {
-    !snap.pad.connected || snap.pad.xinput_slot.is_none() || snap.pad.hid_key != 0
+    if !snap.any_pad_connected() {
+        return true;
+    }
+    (0..snap.effective_pad_count()).all(|i| {
+        snap.pad_at(i)
+            .filter(|p| p.connected)
+            .is_none_or(|p| p.xinput_slot.is_none() || p.hid_key != 0)
+    })
 }
 
 fn joystick(d: &Dev, snap: &InputSnapshot, real_down: u32) -> Joy {
-    if d.hid.is_some_and(|h| device::is_own(&h, snap)) {
-        super::note_own_hid_read(snap.pad.hid_key);
-        return Joy::Own;
+    if let Some(h) = d.hid {
+        let own_key = device::own_hid_key(&h, snap);
+        if own_key != 0 {
+            super::note_own_hid_read(own_key);
+            return Joy::Own;
+        }
     }
-    // Another player's HID controller (including `&IG_` once isolated), or the copy's own
-    // HID one that the game reads natively some other way (it would get its input twice).
     let others = d.hid.is_some_and(|h| device::is_others(&h, snap) && h.placed()) && (!d.xinput_side || xinput_isolated(snap));
-    if !snap.pad.connected || others || (snap.pad.xinput_slot.is_none() && super::own_hid_read(snap.pad.hid_key)) {
+    if !snap.any_pad_connected() || others {
         return Joy::Rest;
     }
-    let pad = own_pad(snap);
-    let own_down = BTN_BITS.iter().filter(|m| pad.xinput_buttons() & **m != 0).count() as u32;
-    if bound(d.this, own_down, real_down) { Joy::Pad(pad) } else { Joy::Rest }
+    let mut eligible = Vec::new();
+    for port in 0..snap.effective_pad_count() {
+        if let Some(raw_vp) = snap.pad_at(port).filter(|p| p.connected) {
+            if raw_vp.xinput_slot.is_none() && super::own_hid_read(raw_vp.hid_key) {
+                continue;
+            }
+            if let Some(pad) = own_pad_at(snap, port) {
+                let own_down = BTN_BITS.iter().filter(|m| pad.xinput_buttons() & **m != 0).count() as u32;
+                eligible.push((port, pad, own_down));
+            }
+        }
+    }
+    match bound_port(d.this, &eligible, real_down) {
+        Some(pad) => Joy::Pad(pad),
+        None => Joy::Rest,
+    }
 }
 
 fn format_of(d: &Dev, size: u32) -> Option<Arc<Format>> {
@@ -733,18 +779,51 @@ fn ranges_for(d: &Dev, f: &Format) -> Arc<[Option<(i32, i32)>]> {
 }
 
 /// Updates a DirectInput keyboard `GetDeviceState` buffer for a `Virtual` copy:
-/// unfocused panes are cleared; the focused pane keeps DirectInput's own buffer (so
-/// custom keyboard data formats and exact scan codes work as-is) and falls back to
-/// packing `snap.keyboard` into a standard 256-byte buffer when DirectInput saw no keys
-/// down (e.g. a key already held when focus entered the pane).
+/// - Unfocused / disabled panes are cleared.
+/// - Dedicated pinned keyboard (`device_key != 0`): always replaces the buffer strictly
+///   from `snap.keyboard` so keys from other keyboards never leak into this copy.
+/// - Shared focused pane (`device_key == 0`): keeps DirectInput's own buffer (so custom
+///   keyboard formats work as-is) and falls back to `pack_keyboard` when DirectInput saw
+///   no keys down (e.g. a key already held when focus entered the pane).
 fn apply_keyboard_state(buf: &mut [u8], kb: &VirtualKeyboard) {
     if !kb.active {
         buf.fill(0);
         return;
     }
+    if kb.device_key != 0 {
+        buf.fill(0);
+        if buf.len() == 256 {
+            pack_keyboard(buf, kb);
+        }
+        return;
+    }
     if buf.len() == 256 && !buf.iter().any(|&b| b & 0x80 != 0) && kb.keys.iter().any(|&w| w != 0) {
         pack_keyboard(buf, kb);
     }
+}
+
+/// Packs a pinned DirectInput mouse (`DIMOUSESTATE` 16 B or `DIMOUSESTATE2` 20 B) from
+/// `VirtualMouse` using per-device previous `(delta_x, delta_y, wheel_delta)` counters so
+/// other physical mice are 100% isolated.
+fn pack_mouse_state(buf: &mut [u8], m: &peerparty_protocol::input_shm::VirtualMouse, prev: Option<(i32, i32, i32, u32)>) -> (i32, i32, i32, u32) {
+    buf.fill(0);
+    let cur = (m.delta_x, m.delta_y, m.wheel_delta, m.buttons);
+    let (dx, dy, dz) = match prev {
+        Some((px, py, pz, _)) => (m.delta_x.wrapping_sub(px), m.delta_y.wrapping_sub(py), m.wheel_delta.wrapping_sub(pz)),
+        None => (0, 0, 0),
+    };
+    if buf.len() >= 16 {
+        buf[0..4].copy_from_slice(&dx.to_le_bytes());
+        buf[4..8].copy_from_slice(&dy.to_le_bytes());
+        buf[8..12].copy_from_slice(&dz.to_le_bytes());
+        let btn_n = (buf.len() - 12).min(5);
+        for b in 0..btn_n {
+            if m.buttons & (1u32 << b) != 0 {
+                buf[12 + b] = 0x80;
+            }
+        }
+    }
+    cur
 }
 
 fn dev_state(i: usize, this: usize, size: u32, out: *mut u8) -> i32 {
@@ -798,10 +877,17 @@ fn dev_state(i: usize, this: usize, size: u32, out: *mut u8) -> i32 {
         (Kind::Mouse, Policy::Virtual(snap)) => {
             static TOLD: AtomicBool = AtomicBool::new(false);
             if !TOLD.swap(true, Ordering::Relaxed) {
-                log!("input: the game reads DirectInput mouse (GetDeviceState, size={size}, active={})", snap.mouse.active);
+                log!(
+                    "input: the game reads DirectInput mouse (GetDeviceState, size={size}, active={}, device_key={:#x})",
+                    snap.mouse.active,
+                    snap.mouse.device_key
+                );
             }
             if !snap.mouse.active {
                 buf.fill(0);
+            } else if snap.mouse.device_key != 0 {
+                let next = pack_mouse_state(buf, &snap.mouse, d.last_mouse);
+                update(this, |k| k.last_mouse = Some(next));
             }
         }
         (Kind::Keyboard | Kind::Mouse, _) => {
@@ -886,13 +972,84 @@ fn dev_data(i: usize, this: usize, size: u32, data: *mut u8, count: *mut u32, fl
         (Kind::Keyboard, Policy::Virtual(snap)) if snap.keyboard.active => {
             static TOLD: AtomicBool = AtomicBool::new(false);
             if !TOLD.swap(true, Ordering::Relaxed) {
-                log!("input: the game reads DirectInput keyboard (GetDeviceData, active=true)");
+                log!("input: the game reads DirectInput keyboard (GetDeviceData, active=true, device_key={:#x})", snap.keyboard.device_key);
+            }
+            if snap.keyboard.device_key != 0 {
+                let mut now = [0u8; 256];
+                pack_keyboard(&mut now, &snap.keyboard);
+                let before = d.last.as_ref().filter(|l| l.len() == 256);
+                let mut given = before.map_or([0u8; 256], |l| {
+                    let mut a = [0u8; 256];
+                    a.copy_from_slice(l);
+                    a
+                });
+                let at = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() };
+                let mut w = 0u32;
+                for dik in 0..256usize {
+                    if now[dik] != given[dik] && w < room {
+                        let e = unsafe { data.add(w as usize * sz) };
+                        unsafe {
+                            std::ptr::write_bytes(e, 0, sz);
+                            *(e as *mut u32) = dik as u32;
+                            *(e.add(4) as *mut u32) = u32::from(now[dik]);
+                            *(e.add(8) as *mut u32) = at;
+                            *(e.add(12) as *mut u32) = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+                        }
+                        given[dik] = now[dik];
+                        w += 1;
+                    }
+                }
+                if flags & 1 == 0 {
+                    update(this, |k| k.last = Some(given.as_slice().into()));
+                }
+                unsafe { *count = w };
             }
         }
         (Kind::Mouse, Policy::Virtual(snap)) if snap.mouse.active => {
             static TOLD: AtomicBool = AtomicBool::new(false);
             if !TOLD.swap(true, Ordering::Relaxed) {
-                log!("input: the game reads DirectInput mouse (GetDeviceData, active=true)");
+                log!("input: the game reads DirectInput mouse (GetDeviceData, active=true, device_key={:#x})", snap.mouse.device_key);
+            }
+            if snap.mouse.device_key != 0 {
+                let cur = (snap.mouse.delta_x, snap.mouse.delta_y, snap.mouse.wheel_delta, snap.mouse.buttons);
+                let (px, py, pz, pbtn) = d.last_mouse.unwrap_or(cur);
+                let at = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() };
+                let mut w = 0u32;
+                let mut emit = |ofs: u32, val: u32| {
+                    if w < room {
+                        let e = unsafe { data.add(w as usize * sz) };
+                        unsafe {
+                            std::ptr::write_bytes(e, 0, sz);
+                            *(e as *mut u32) = ofs;
+                            *(e.add(4) as *mut u32) = val;
+                            *(e.add(8) as *mut u32) = at;
+                            *(e.add(12) as *mut u32) = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+                        }
+                        w += 1;
+                    }
+                };
+                let dx = cur.0.wrapping_sub(px);
+                let dy = cur.1.wrapping_sub(py);
+                let dz = cur.2.wrapping_sub(pz);
+                if dx != 0 {
+                    emit(0, dx as u32);
+                }
+                if dy != 0 {
+                    emit(4, dy as u32);
+                }
+                if dz != 0 {
+                    emit(8, dz as u32);
+                }
+                for b in 0..5u32 {
+                    let bit = 1u32 << b;
+                    if (cur.3 & bit) != (pbtn & bit) {
+                        emit(12 + b, if cur.3 & bit != 0 { 0x80 } else { 0 });
+                    }
+                }
+                if flags & 1 == 0 {
+                    update(this, |k| k.last_mouse = Some(cur));
+                }
+                unsafe { *count = w };
             }
         }
         // A key let go, or a mouse button (DIMOFS_BUTTON0..7), still reaches a copy that
@@ -1037,9 +1194,7 @@ fn dev_release(i: usize, this: usize) -> u32 {
     if left == 0 {
         DEVS.lock().unwrap_or_else(|e| e.into_inner()).retain(|d| d.this != this);
         let mut b = BOUND.lock().unwrap_or_else(|e| e.into_inner());
-        if b.is_some_and(|(_, d, _)| d == this) {
-            *b = None;
-        }
+        b.1.retain(|(d, _, _)| *d != this);
     }
     left
 }
@@ -1177,7 +1332,7 @@ fn send_command(i: usize, this: usize, flags: u32) -> i32 {
 /// joystick chosen again.
 pub(super) fn devices_changed() {
     DEVS.lock().unwrap_or_else(|e| e.into_inner()).iter_mut().for_each(|d| d.ranges = None);
-    *BOUND.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    BOUND.lock().unwrap_or_else(|e| e.into_inner()).1.clear();
 }
 
 #[cfg(test)]
@@ -1325,16 +1480,57 @@ mod tests {
         let mut empty = [0u8; 256];
         apply_keyboard_state(&mut empty, &kb);
         assert_eq!(empty[0x39], 0x80);
+
+        // Dedicated pinned keyboard (`device_key != 0`) replaces the buffer completely so
+        // keys pressed on other keyboards never leak through.
+        let mut pinned_kb = VirtualKeyboard { active: true, device_key: 0xdeadbeef, ..Default::default() };
+        pinned_kb.set(0x20, true);
+        let mut other_kb_buf = [0u8; 256];
+        other_kb_buf[0x11] = 0x80; // W held on someone else's keyboard
+        apply_keyboard_state(&mut other_kb_buf, &pinned_kb);
+        assert_eq!(other_kb_buf[0x11], 0, "other keyboard's key is cleared");
+        assert_eq!(other_kb_buf[0x39], 0x80, "only pinned keyboard's key is reported");
+
+        // Pinned DirectInput mouse packs incremental delta and buttons.
+        let m1 = peerparty_protocol::input_shm::VirtualMouse {
+            active: true,
+            delta_x: 10,
+            delta_y: -5,
+            wheel_delta: 120,
+            buttons: 0b00101, // left + middle
+            device_key: 0x1234,
+            ..Default::default()
+        };
+        let mut mbuf = [0u8; 20];
+        let prev = pack_mouse_state(&mut mbuf, &m1, None);
+        assert_eq!(i32::from_le_bytes(mbuf[0..4].try_into().unwrap()), 0, "first poll establishes baseline");
+        assert_eq!(mbuf[12], 0x80);
+        assert_eq!(mbuf[13], 0);
+        assert_eq!(mbuf[14], 0x80);
+        let m2 = peerparty_protocol::input_shm::VirtualMouse { delta_x: 25, delta_y: -15, wheel_delta: 240, ..m1 };
+        let _ = pack_mouse_state(&mut mbuf, &m2, Some(prev));
+        assert_eq!(i32::from_le_bytes(mbuf[0..4].try_into().unwrap()), 15);
+        assert_eq!(i32::from_le_bytes(mbuf[4..8].try_into().unwrap()), -10);
+        assert_eq!(i32::from_le_bytes(mbuf[8..12].try_into().unwrap()), 120);
     }
 
     #[test]
     fn the_first_joystick_read_carries_the_pad_until_the_right_one_shows() {
-        *BOUND.lock().unwrap() = None;
-        assert!(bound(0xA, 0, 0), "the first one read");
-        assert!(!bound(0xB, 0, 0));
-        assert!(!bound(0xB, 2, 1), "its buttons don't match the controller's");
-        assert!(bound(0xB, 2, 2), "its buttons went down with the controller's: learnt");
-        assert!(!bound(0xA, 1, 1), "learnt holds");
-        *BOUND.lock().unwrap() = None;
+        BOUND.lock().unwrap().1.clear();
+        let one = |own_down| vec![(0, VirtualPad { connected: true, ..Default::default() }, own_down)];
+        assert!(bound_port(0xA, &one(0), 0).is_some(), "the first one read");
+        assert!(bound_port(0xB, &one(0), 0).is_none());
+        assert!(bound_port(0xB, &one(2), 1).is_none(), "its buttons don't match the controller's");
+        assert!(bound_port(0xB, &one(2), 2).is_some(), "its buttons went down with the controller's: learnt");
+        assert!(bound_port(0xA, &one(1), 1).is_none(), "learnt holds");
+        // Multi-pad: 2 controllers in one copy bind to 2 distinct DirectInput joysticks; a 3rd rests.
+        BOUND.lock().unwrap().1.clear();
+        let p0 = VirtualPad { connected: true, buttons: 0x1000, ..Default::default() };
+        let p1 = VirtualPad { connected: true, buttons: 0x2000, ..Default::default() };
+        let two = vec![(0, p0, 1), (1, p1, 1)];
+        assert_eq!(bound_port(0xA, &two, 0), Some(p0));
+        assert_eq!(bound_port(0xB, &two, 0), Some(p1));
+        assert_eq!(bound_port(0xC, &two, 0), None, "third joystick rests");
+        BOUND.lock().unwrap().1.clear();
     }
 }

@@ -58,11 +58,11 @@ fn which(id: u32) -> Joy {
         Policy::PassThrough => Joy::Real,
         Policy::BlockAll => Joy::Rest,
         Policy::Virtual(snap) => {
-            super::first_use(&super::USED_WINMM, "winmm joysticks (joystick 0 is its controller, the others aren't there)");
-            match (id, snap.pad.connected, super::policy()) {
-                (0, true, Policy::Virtual(_)) => Joy::Pad(snap.pad),
+            super::first_use(&super::USED_WINMM, "winmm joysticks (this copy's assigned controllers, the others aren't there)");
+            match (snap.pad_at(id as usize).filter(|p| p.connected), super::policy()) {
+                (Some(pad), Policy::Virtual(_)) => Joy::Pad(*pad),
                 // The overlay has the controllers: the copy's own at rest.
-                (0, true, _) => Joy::Rest,
+                (Some(_), _) => Joy::Rest,
                 _ => Joy::Absent,
             }
         }

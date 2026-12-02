@@ -145,15 +145,87 @@ impl GameOptions {
         }
     }
 
-    /// Whether any active split-screen player is explicitly assigned keyboard and mouse.
+    /// Whether any active split-screen player is explicitly assigned keyboard and mouse
+    /// (shared or pinned).
     pub fn has_kbm_player(&self) -> bool {
         let n = usize::from(self.players.clamp(2, 4));
-        (0..n).any(|k| self.split_input(k) == "kbm")
+        (0..n).any(|k| {
+            let p = self.split_profile(k);
+            p.is_kbm_only() || p.has_pinned_kbm()
+        })
     }
 
-    /// Split-screen player `k`'s input: "auto", "kbm", "pad", or a pinned device token.
+    /// Split-screen player `k`'s input token: "auto", "kbm", "pad", a device pin, or a
+    /// compound `+`-joined profile token (`kb:...`, `mouse:...`, `xinput:0+xinput:1`, ...).
     pub fn split_input(&self, k: usize) -> String {
         crate::launch::SlotInput::named(self.split_inputs.get(k).map_or("", String::as_str)).unwrap_or_default().to_arg()
+    }
+
+    /// Split-screen player `k`'s parsed composable `InstanceInputs` profile.
+    pub fn split_profile(&self, k: usize) -> crate::launch::InstanceInputs {
+        crate::launch::InstanceInputs::parse(self.split_inputs.get(k).map_or("", String::as_str)).unwrap_or_default()
+    }
+
+    /// Saves composable `profile` for player `k`, automatically clearing any duplicate
+    /// pinned keyboard, mouse, or controller from other instances so two players never
+    /// fight over the same physical hardware.
+    pub fn set_split_profile(&mut self, k: usize, profile: &crate::launch::InstanceInputs) {
+        use crate::launch::{KbmDeviceBinding, PadPortBinding};
+        let pinned_kb = match profile.keyboard {
+            KbmDeviceBinding::Pinned(id) => Some(id),
+            _ => None,
+        };
+        let pinned_ms = match profile.mouse {
+            KbmDeviceBinding::Pinned(id) => Some(id),
+            _ => None,
+        };
+        let pinned_pads: Vec<crate::host::pad::DevicePin> = profile
+            .pads
+            .iter()
+            .filter_map(|p| match *p {
+                PadPortBinding::Pinned(pin) => Some(pin),
+                _ => None,
+            })
+            .collect();
+        for j in 0..self.split_inputs.len() {
+            if j == k {
+                continue;
+            }
+            let mut other = self.split_profile(j);
+            let mut changed = false;
+            if let Some(id) = pinned_kb && other.keyboard == KbmDeviceBinding::Pinned(id) {
+                other.keyboard = KbmDeviceBinding::None;
+                changed = true;
+            }
+            if let Some(id) = pinned_ms && other.mouse == KbmDeviceBinding::Pinned(id) {
+                other.mouse = KbmDeviceBinding::None;
+                changed = true;
+            }
+            if !pinned_pads.is_empty() {
+                let was_single_pad_only = other.pads.len() == 1
+                    && other.keyboard == KbmDeviceBinding::Shared
+                    && other.mouse == KbmDeviceBinding::Shared;
+                let before = other.pads.len();
+                other.pads.retain(|p| !matches!(p, PadPortBinding::Pinned(pin) if pinned_pads.contains(pin)));
+                if other.pads.len() != before {
+                    if was_single_pad_only && other.pads.is_empty() {
+                        other = crate::launch::InstanceInputs::auto();
+                    }
+                    changed = true;
+                }
+            }
+            if changed {
+                self.split_inputs[j] = other.to_token();
+            }
+        }
+        self.set_split_input(k, &profile.to_token());
+    }
+
+    pub fn remember_input_name(&mut self, token: &str, friendly_name: &str) {
+        let name = friendly_name.trim();
+        if !token.is_empty() && !name.is_empty() {
+            self.split_input_names.insert(token.to_string(), name.to_string());
+        }
     }
 
     pub fn set_split_input(&mut self, k: usize, v: &str) {
@@ -166,19 +238,12 @@ impl GameOptions {
     /// Assigns `token` to player `k`, clearing any duplicate pin on another player so two
     /// players never fight over the same physical device, and remembers its friendly name.
     pub fn set_split_device(&mut self, k: usize, token: &str, friendly_name: Option<&str>) {
-        let parsed = crate::launch::SlotInput::named(token).unwrap_or_default();
-        let canonical = parsed.to_arg();
-        if parsed.pin().is_some() {
-            for (j, slot) in self.split_inputs.iter_mut().enumerate() {
-                if j != k && crate::launch::SlotInput::named(slot).is_some_and(|s| s == parsed) {
-                    *slot = "auto".into();
-                }
-            }
-            if let Some(name) = friendly_name.map(str::trim).filter(|n| !n.is_empty()) {
-                self.split_input_names.insert(canonical.clone(), name.to_string());
-            }
+        let profile = crate::launch::InstanceInputs::parse(token).unwrap_or_default();
+        let canonical = profile.to_token();
+        if let Some(name) = friendly_name {
+            self.remember_input_name(&canonical, name);
         }
-        self.set_split_input(k, &canonical);
+        self.set_split_profile(k, &profile);
     }
 
     /// `--inputs`' value for the players there are, or None when they're all "auto".

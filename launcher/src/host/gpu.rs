@@ -205,7 +205,8 @@ impl Drop for SharedSurface {
 pub const FULL_UV: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
 /// What a pane shows: where, its source UV crop, draw Z-order, whether CAS sharpening
-/// applies when upscaled, from which ring, and which textures.
+/// applies when upscaled, from which ring, which textures, and optional input SHM for
+/// multi-mouse GPU virtual cursor rendering.
 #[derive(Clone)]
 pub struct PaneDraw {
     pub dest: PaneRect,
@@ -218,6 +219,11 @@ pub struct PaneDraw {
     pub sharpen: bool,
     pub ring: Option<Arc<RingBlock>>,
     pub surface: Option<Arc<SharedSurface>>,
+    /// Input shared memory for reading live `FastMouseBlock`, `CursorChannel`, and
+    /// `CursorBitmapSlot` when multi-mouse GPU virtual cursors are active.
+    pub input: Option<Arc<super::input_hub::InputMapping>>,
+    /// RGBA player accent color used for the built-in fallback cursor outline.
+    pub accent: [u8; 4],
 }
 
 impl PartialEq for PaneDraw {
@@ -232,7 +238,19 @@ impl PartialEq for PaneDraw {
             (None, None) => true,
             _ => false,
         };
-        self.dest == o.dest && self.uv == o.uv && self.z == o.z && self.sharpen == o.sharpen && same(&self.ring, &o.ring) && same_surface
+        let same_input = match (&self.input, &o.input) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        self.dest == o.dest
+            && self.uv == o.uv
+            && self.z == o.z
+            && self.sharpen == o.sharpen
+            && self.accent == o.accent
+            && same(&self.ring, &o.ring)
+            && same_surface
+            && same_input
     }
 }
 
@@ -321,6 +339,12 @@ impl Gpu {
     /// Whether pane `i` is drawn here (its thumbnail hidden).
     pub fn live(&self, i: usize) -> bool {
         self.shared.live.lock().unwrap_or_else(|e| e.into_inner()).get(i).copied().unwrap_or(false)
+    }
+
+    /// Raw Win32 event handle that wakes the compositor thread immediately (e.g. when a
+    /// dedicated Raw Input mouse moves a GPU virtual cursor on a static frame).
+    pub fn wake_handle(&self) -> usize {
+        self.wake.0 as usize
     }
 }
 
@@ -465,6 +489,11 @@ float4 ps(V i) : SV_Target {
     if (output == 1) return float4(nits / 80.0, 1);
     return float4(srgb_encode(roll_off(max(nits, 0) / hdr_white)), 1);
 }
+float4 cursor_ps(V i) : SV_Target {
+    float4 c = t.Sample(s, i.uv);
+    float3 rgb = output == 1 ? srgb_decode(c.rgb) * sdr_white : c.rgb;
+    return float4(rgb * c.a, c.a);
+}
 "#;
 
 /// A pane's `cbuffer Pane` (48 bytes, 16-byte aligned for D3D11).
@@ -580,6 +609,7 @@ struct Renderer {
     size: (u32, u32),
     vs: usize,
     ps: usize,
+    cursor_ps: usize,
     /// `cbuffer Pane`, and what it holds now.
     cb: usize,
     params: Option<PaneParams>,
@@ -588,6 +618,7 @@ struct Renderer {
     /// that leave D3D11 blend, rasterizer, scissor, depth, or shader state dirty cannot
     /// cull or black out the compositor's frames.
     blend: usize,
+    cursor_blend: usize,
     raster: usize,
     depth: usize,
     /// The window's monitor as last looked at (the swap chain's format follows it), and
@@ -659,9 +690,11 @@ impl Drop for Renderer {
             self.swap,
             self.depth,
             self.raster,
+            self.cursor_blend,
             self.blend,
             self.sampler,
             self.cb,
+            self.cursor_ps,
             self.ps,
             self.vs,
             self.ctx4,
@@ -892,10 +925,12 @@ impl Renderer {
             size: (0, 0),
             vs: 0,
             ps: 0,
+            cursor_ps: 0,
             cb: 0,
             params: None,
             sampler: 0,
             blend: 0,
+            cursor_blend: 0,
             raster: 0,
             depth: 0,
             display: Display::SDR,
@@ -923,12 +958,15 @@ impl Renderer {
         if self.dev1 == 0 || self.dev5 == 0 || self.ctx4 == 0 || f2 == 0 {
             return false;
         }
-        let (Some(vs), Some(ps)) = (compile(c"vs", c"vs_4_0"), compile(c"ps", c"ps_4_0")) else { return false };
+        let (Some(vs), Some(ps), Some(cursor_ps)) = (compile(c"vs", c"vs_4_0"), compile(c"ps", c"ps_4_0"), compile(c"cursor_ps", c"ps_4_0")) else {
+            return false;
+        };
         let ok = |hr: i32| hr >= 0;
         // D3D11_BUFFER_DESC: 16 bytes, DEFAULT, CONSTANT_BUFFER.
         let cb: [u32; 6] = [std::mem::size_of::<PaneParams>() as u32, 0, 0x4, 0, 0, 0];
         if !ok(vcall!(self.dev, 12, fn(*const u8, usize, usize, *mut usize) -> i32, vs.as_ptr(), vs.len(), 0, &mut self.vs))
             || !ok(vcall!(self.dev, 15, fn(*const u8, usize, usize, *mut usize) -> i32, ps.as_ptr(), ps.len(), 0, &mut self.ps))
+            || !ok(vcall!(self.dev, 15, fn(*const u8, usize, usize, *mut usize) -> i32, cursor_ps.as_ptr(), cursor_ps.len(), 0, &mut self.cursor_ps))
             || !ok(vcall!(self.dev, 3, fn(*const u32, usize, *mut usize) -> i32, cb.as_ptr(), 0, &mut self.cb))
         {
             return false;
@@ -943,6 +981,16 @@ impl Renderer {
         blend[7] = 1; // DestBlendAlpha ZERO
         blend[8] = 1; // BlendOpAlpha ADD
         blend[9] = 0xf; // RenderTargetWriteMask ALL
+        // Premultiplied alpha blend for GPU virtual cursor quads.
+        let mut cursor_blend = [0u32; 2 + 8 * 8];
+        cursor_blend[2] = 1; // BlendEnable = TRUE
+        cursor_blend[3] = 2; // SrcBlend ONE
+        cursor_blend[4] = 6; // DestBlend INV_SRC_ALPHA
+        cursor_blend[5] = 1; // BlendOp ADD
+        cursor_blend[6] = 2; // SrcBlendAlpha ONE
+        cursor_blend[7] = 6; // DestBlendAlpha INV_SRC_ALPHA
+        cursor_blend[8] = 1; // BlendOpAlpha ADD
+        cursor_blend[9] = 0xf; // RenderTargetWriteMask ALL
         // D3D11_RASTERIZER_DESC: solid, no culling, depth clip on, scissor off.
         let raster: [u32; 10] = [3, 1, 0, 0, 0, 0, 1, 0, 0, 0];
         // D3D11_DEPTH_STENCIL_DESC: depth and stencil off (valid comparison functions).
@@ -957,6 +1005,7 @@ impl Renderer {
         sampler[6] = 1;
         sampler[12] = f32::MAX.to_bits();
         if !ok(vcall!(self.dev, 20, fn(*const u32, *mut usize) -> i32, blend.as_ptr(), &mut self.blend))
+            || !ok(vcall!(self.dev, 20, fn(*const u32, *mut usize) -> i32, cursor_blend.as_ptr(), &mut self.cursor_blend))
             || !ok(vcall!(self.dev, 21, fn(*const u32, *mut usize) -> i32, depth.as_ptr(), &mut self.depth))
             || !ok(vcall!(self.dev, 22, fn(*const u32, *mut usize) -> i32, raster.as_ptr(), &mut self.raster))
             || !ok(vcall!(self.dev, 23, fn(*const u32, *mut usize) -> i32, sampler.as_ptr(), &mut self.sampler))
@@ -1148,9 +1197,9 @@ impl Renderer {
     }
 
     /// Draws the frames `take` says (slot and content-fence value, by pane) into `rtv`:
-    /// black, then each pane's frame scaled into its destination. The panes drawn, with
-    /// their slots.
-    fn draw(&mut self, rtv: usize, panes: &[Pane], take: &[Option<(usize, u64)>]) -> Vec<(usize, usize)> {
+    /// black, then each pane's frame scaled into its destination, then any active
+    /// multi-mouse GPU virtual cursor quads. The panes drawn, with their slots.
+    fn draw(&mut self, rtv: usize, panes: &mut [Pane], take: &[Option<(usize, u64)>]) -> Vec<(usize, usize)> {
         let ctx = self.ctx;
         // DirectComposition sits above the window's black GDI background and any fallback
         // DWM thumbnails: clear transparent outside drawn GPU panes so thumbnails show
@@ -1177,7 +1226,7 @@ impl Renderer {
         let mut order: Vec<usize> = (0..panes.len()).collect();
         order.sort_by_key(|&i| (panes[i].draw.z, i));
         let mut drawn = Vec::new();
-        for i in order {
+        for &i in &order {
             let p = &panes[i];
             let (Some(o), Some(&Some((slot, ready)))) = (p.shown(), take.get(i)) else { continue };
             let d = p.draw.dest;
@@ -1200,9 +1249,162 @@ impl Renderer {
             vcall!(ctx, 13, fn(u32, u32) -> (), 4, 0);
             drawn.push((i, slot));
         }
+        self.draw_cursors(panes, &order);
         let null = 0usize;
         vcall!(ctx, 8, fn(u32, u32, *const usize) -> (), 0, 1, &null);
         drawn
+    }
+
+    /// Uploads a BGRA8 cursor image (`w x h`) into a dynamic D3D11 texture + SRV.
+    fn upload_cursor_tex(&self, w: u32, h: u32, bgra: &[u8]) -> Option<(usize, usize)> {
+        if w == 0 || h == 0 || bgra.len() < (w * h * 4) as usize {
+            return None;
+        }
+        // D3D11_TEXTURE2D_DESC: BGRA8_UNORM (87), IMMUTABLE (1), SHADER_RESOURCE (0x8).
+        let desc: [u32; 11] = [w, h, 1, 1, 87, 1, 0, 1, 0x8, 0, 0];
+        #[repr(C)]
+        struct SubData {
+            mem: *const u8,
+            pitch: u32,
+            slice_pitch: u32,
+        }
+        let init = SubData { mem: bgra.as_ptr(), pitch: w * 4, slice_pitch: 0 };
+        let (mut tex, mut srv) = (0usize, 0usize);
+        if vcall!(self.dev, 5, fn(*const u32, *const SubData, *mut usize) -> i32, desc.as_ptr(), &init, &mut tex) < 0
+            || vcall!(self.dev, 7, fn(usize, usize, *mut usize) -> i32, tex, 0, &mut srv) < 0
+        {
+            release(srv);
+            release(tex);
+            return None;
+        }
+        Some((tex, srv))
+    }
+
+    /// Ensures `pane.cursor_tex` matches the latest `CursorBitmapSlot` (or a crisp
+    /// player-accented fallback arrow when the game hasn't published a bitmap).
+    fn sync_cursor_tex(&self, pane: &mut Pane) -> Option<(usize, u32, u32, i32, i32)> {
+        let bmp = pane.draw.input.as_ref().and_then(|m| m.cursor_bitmap());
+        if let Some(slot) = bmp {
+            let sgen = slot.current_shape_gen();
+            if sgen != 0 {
+                if let Some(cur) = pane.cursor_tex.as_ref().filter(|c| !c.is_fallback && c.shape_gen == sgen) {
+                    return Some((cur.srv, cur.width, cur.height, cur.hot_x, cur.hot_y));
+                }
+                let mut pixels = Vec::new();
+                if let Some(meta) = slot.read_into(&mut pixels)
+                    && meta.width > 0
+                    && meta.height > 0
+                    && let Some((tex, srv)) = self.upload_cursor_tex(meta.width, meta.height, &pixels)
+                {
+                    pane.cursor_tex = Some(CursorTex {
+                        tex,
+                        srv,
+                        shape_gen: meta.shape_gen,
+                        width: meta.width,
+                        height: meta.height,
+                        hot_x: meta.hotspot_x,
+                        hot_y: meta.hotspot_y,
+                        is_fallback: false,
+                        accent: pane.draw.accent,
+                    });
+                    let cur = pane.cursor_tex.as_ref().unwrap();
+                    return Some((cur.srv, cur.width, cur.height, cur.hot_x, cur.hot_y));
+                }
+            }
+        }
+        if let Some(cur) = pane.cursor_tex.as_ref().filter(|c| c.is_fallback && c.accent == pane.draw.accent) {
+            return Some((cur.srv, cur.width, cur.height, cur.hot_x, cur.hot_y));
+        }
+        let pixels = fallback_arrow_bgra(pane.draw.accent);
+        let (tex, srv) = self.upload_cursor_tex(24, 24, &pixels)?;
+        pane.cursor_tex = Some(CursorTex {
+            tex,
+            srv,
+            shape_gen: 0,
+            width: 24,
+            height: 24,
+            hot_x: 1,
+            hot_y: 1,
+            is_fallback: true,
+            accent: pane.draw.accent,
+        });
+        let cur = pane.cursor_tex.as_ref().unwrap();
+        Some((cur.srv, cur.width, cur.height, cur.hot_x, cur.hot_y))
+    }
+
+    /// Multi-mouse GPU virtual cursor quad pass (sub-ms, drawn right before `Present`).
+    fn draw_cursors(&mut self, panes: &mut [Pane], order: &[usize]) {
+        let mut any_cursor = false;
+        for &i in order {
+            let p = &panes[i];
+            if p.draw.dest.width == 0 || p.draw.dest.height == 0 {
+                continue;
+            }
+            if p.draw.input.as_ref().and_then(|m| m.fast_mouse()).is_some_and(|fm| fm.is_virtual_cursor()) {
+                any_cursor = true;
+                break;
+            }
+        }
+        if !any_cursor {
+            return;
+        }
+        let ctx = self.ctx;
+        vcall!(ctx, 35, fn(usize, *const f32, u32) -> (), self.cursor_blend, [0f32; 4].as_ptr(), 0xffff_ffff);
+        vcall!(ctx, 9, fn(usize, usize, u32) -> (), self.cursor_ps, 0, 0);
+        // Ensure `cbuffer Pane` carries current display `output` and `sdr_white` for HDR cursors.
+        let cursor_params = PaneParams {
+            input: 0,
+            output: u32::from(self.display.hdr),
+            sdr_white: self.display.sdr_white,
+            hdr_white: HDR_WHITE_NITS,
+            uv_rect: [0.0, 0.0, 1.0, 1.0],
+            src_inv: [0.0, 0.0],
+            sharpen: 0.0,
+            _pad: 0.0,
+        };
+        if self.params != Some(cursor_params) {
+            vcall!(ctx, 48, fn(usize, u32, usize, *const PaneParams, u32, u32) -> (), self.cb, 0, 0, &cursor_params, 0, 0);
+            self.params = Some(cursor_params);
+        }
+        for &i in order {
+            let p = &mut panes[i];
+            let d = p.draw.dest;
+            if d.width == 0 || d.height == 0 {
+                continue;
+            }
+            let Some(mapping) = p.draw.input.as_ref() else { continue };
+            let Some(fm) = mapping.fast_mouse() else { continue };
+            if !fm.is_virtual_cursor() {
+                continue;
+            }
+            p.last_cursor_gen = fm.generation();
+            // Respect game-requested cursor hiding / FPS mouselook recentering.
+            if let Some((fb, _)) = mapping.cursor_channel().and_then(|ch| ch.read_feedback())
+                && (fb.hidden_show() || fb.hidden_shape() || fb.recentering())
+            {
+                continue;
+            }
+            let (gx, gy) = fm.cursor_xy();
+            let (src_w, src_h) = p
+                .shown()
+                .map(|o| o.surface.size)
+                .filter(|&(w, h)| w > 0 && h > 0)
+                .unwrap_or((d.width, d.height));
+            let uv = p.draw.uv;
+            let u = (gx as f32 / src_w.max(1) as f32).clamp(0.0, 1.0);
+            let v = (gy as f32 / src_h.max(1) as f32).clamp(0.0, 1.0);
+            let du = (uv[2] - uv[0]).max(1e-5);
+            let dv = (uv[3] - uv[1]).max(1e-5);
+            let rx = ((u - uv[0]) / du).clamp(0.0, 1.0);
+            let ry = ((v - uv[1]) / dv).clamp(0.0, 1.0);
+            let sx = d.x as f32 + rx * d.width as f32;
+            let sy = d.y as f32 + ry * d.height as f32;
+            let Some((srv, cw, ch, hx, hy)) = self.sync_cursor_tex(p) else { continue };
+            let vp: [f32; 6] = [sx - hx as f32, sy - hy as f32, cw as f32, ch as f32, 0.0, 1.0];
+            vcall!(ctx, 44, fn(u32, *const [f32; 6]) -> (), 1, &vp);
+            vcall!(ctx, 8, fn(u32, u32, *const usize) -> (), 0, 1, &srv);
+            vcall!(ctx, 13, fn(u32, u32) -> (), 4, 0);
+        }
     }
 
     /// A pixel pane's frame in `slot` (sequence `seq`) uploaded, unless it already is.
@@ -1292,6 +1494,82 @@ fn note_external_osd() {
     }
 }
 
+/// Cached GPU cursor texture for a pane (uploaded from `CursorBitmapSlot` on shape
+/// changes, or built-in crisp arrow fallback tinted with the player's accent outline).
+struct CursorTex {
+    tex: usize,
+    srv: usize,
+    shape_gen: u32,
+    width: u32,
+    height: u32,
+    hot_x: i32,
+    hot_y: i32,
+    is_fallback: bool,
+    accent: [u8; 4],
+}
+
+impl Drop for CursorTex {
+    fn drop(&mut self) {
+        release(self.srv);
+        release(self.tex);
+    }
+}
+
+/// Crisp 24x24 BGRA8 pointer arrow with white fill and player-accent colored outline
+/// (`accent` is `[r, g, b, a]`), hotspot at `(1, 1)`.
+fn fallback_arrow_bgra(accent: [u8; 4]) -> Vec<u8> {
+    const W: usize = 24;
+    const H: usize = 24;
+    const MASK: [&str; H] = [
+        "XX......................",
+        "XWX.....................",
+        "XWWX....................",
+        "XWWWX...................",
+        "XWWWWX..................",
+        "XWWWWWX.................",
+        "XWWWWWWX................",
+        "XWWWWWWWX...............",
+        "XWWWWWWWWX..............",
+        "XWWWWWWWWWX.............",
+        "XWWWWWWWWWWX............",
+        "XWWWWWWWWWWWX...........",
+        "XWWWWWWWWWWWWX..........",
+        "XWWWWWWWWWWWWWX.........",
+        "XWWWWWWXXXXXXXX.........",
+        "XWWWWWWX................",
+        "XWWXWWWX................",
+        "XWX.XWWWX...............",
+        "XX..XWWWX...............",
+        ".....XWWWX..............",
+        ".....XWWWX..............",
+        "......XWWX..............",
+        "......XXX...............",
+        "........................",
+    ];
+    let mut out = vec![0u8; W * H * 4];
+    for (y, row) in MASK.iter().enumerate() {
+        for (x, ch) in row.bytes().enumerate() {
+            let i = (y * W + x) * 4;
+            match ch {
+                b'W' => {
+                    out[i] = 255;
+                    out[i + 1] = 255;
+                    out[i + 2] = 255;
+                    out[i + 3] = 255;
+                }
+                b'X' => {
+                    out[i] = accent[2];
+                    out[i + 1] = accent[1];
+                    out[i + 2] = accent[0];
+                    out[i + 3] = 255;
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
 /// A pane on the drawing thread.
 struct Pane {
     draw: PaneDraw,
@@ -1305,17 +1583,32 @@ struct Pane {
     failed_on: Option<Luid>,
     /// How its frames were shown lately (`Shown`).
     shown: Shown,
+    /// Cached GPU virtual cursor texture for this pane (multi-mouse mode).
+    cursor_tex: Option<CursorTex>,
+    /// Last `FastMouseBlock::generation()` drawn for this pane.
+    last_cursor_gen: u32,
 }
 
 impl Default for Pane {
     fn default() -> Pane {
         Pane {
-            draw: PaneDraw { dest: PaneRect { x: 0, y: 0, width: 0, height: 0 }, uv: FULL_UV, z: 0, sharpen: false, ring: None, surface: None },
+            draw: PaneDraw {
+                dest: PaneRect { x: 0, y: 0, width: 0, height: 0 },
+                uv: FULL_UV,
+                z: 0,
+                sharpen: false,
+                ring: None,
+                surface: None,
+                input: None,
+                accent: [0x5b, 0x8d, 0xef, 0xff],
+            },
             opened: None,
             previous: None,
             failed: None,
             failed_on: None,
             shown: Shown::default(),
+            cursor_tex: None,
+            last_cursor_gen: 0,
         }
     }
 }
@@ -1387,6 +1680,7 @@ fn reset_gpu(panes: &mut [Pane]) {
         p.previous = None;
         p.failed = None;
         p.failed_on = None;
+        p.cursor_tex = None;
     }
 }
 
@@ -1408,12 +1702,15 @@ impl Pane {
 fn any_fresh(panes: &[Pane]) -> bool {
     panes.iter().any(|p| {
         let visible = p.draw.dest.width > 0 && p.draw.dest.height > 0;
-        match (p.opened.as_ref(), p.draw.ring.as_ref(), visible) {
+        let frame_fresh = match (p.opened.as_ref(), p.draw.ring.as_ref(), visible) {
             (Some(o), Some(ring), true) => {
                 ring.header().peek(o.surface.generation).is_some_and(|f| o.last != Some(f)) || (o.last.is_some() && p.previous.is_some())
             }
             _ => false,
-        }
+        };
+        let cursor_fresh = visible
+            && p.draw.input.as_ref().and_then(|m| m.fast_mouse()).is_some_and(|fm| fm.is_virtual_cursor() && fm.generation() != p.last_cursor_gen);
+        frame_fresh || cursor_fresh
     })
 }
 
@@ -1743,7 +2040,7 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
             failed_luid = None;
             continue;
         };
-        let drawn = r.draw(rtv, &panes, &take);
+        let drawn = r.draw(rtv, &mut panes, &take);
         // IDXGISwapChain::Present (8): vsync (1 = full, 2 = 1/2, 3 = 1/3 display refresh).
         let present_at = std::time::Instant::now();
         let hr = vcall!(r.swap, 8, fn(u32, u32) -> i32, sync_interval, 0);
@@ -1973,7 +2270,7 @@ mod tests {
         // Test window isn't shown on an interactive desktop (and may run on an isolated
         // non-input desktop where Present returns DXGI_STATUS_OCCLUDED).
         let gpu = Gpu::start_for_test(hwnd).expect("the drawing thread");
-        gpu.set(vec![PaneDraw { dest: PaneRect { x: 0, y: 0, width: 128, height: 64 }, uv: FULL_UV, z: 0, sharpen: true, ring: Some(ring.clone()), surface: Some(surface) }]);
+        gpu.set(vec![PaneDraw { dest: PaneRect { x: 0, y: 0, width: 128, height: 64 }, uv: FULL_UV, z: 0, sharpen: true, ring: Some(ring.clone()), surface: Some(surface), input: None, accent: [0xff; 4] }]);
         let start = std::time::Instant::now();
         while !(gpu.live(0) && ring.header().presents.load(Ordering::SeqCst) > 0) {
             assert!(start.elapsed().as_secs() < 10, "drawn within 10 s");
@@ -2007,7 +2304,7 @@ mod tests {
         r.display = Display::SDR;
         let s2 = Arc::new(surface_again(&m));
         let mut pane = Pane::default();
-        pane.draw = PaneDraw { dest: PaneRect { x: 32, y: 16, width: 64, height: 32 }, uv: FULL_UV, z: 0, sharpen: true, ring: None, surface: Some(s2.clone()) };
+        pane.draw = PaneDraw { dest: PaneRect { x: 32, y: 16, width: 64, height: 32 }, uv: FULL_UV, z: 0, sharpen: true, ring: None, surface: Some(s2.clone()), input: None, accent: [0xff; 4] };
         pane.opened = r.open(&s2);
         assert!(pane.opened.is_some(), "the textures open on the window's device");
         let target_desc = TexDesc { width: 128, height: 64, mips: 1, array: 1, format: 87, samples: 1, quality: 0, usage: 0, bind: 0x20, cpu: 0, misc: 0 };
@@ -2015,7 +2312,7 @@ mod tests {
         assert!(vcall!(r.dev, 5, fn(*const TexDesc, usize, *mut usize) -> i32, &target_desc, 0, &mut target) >= 0);
         let mut trtv = 0usize;
         assert!(vcall!(r.dev, 9, fn(usize, usize, *mut usize) -> i32, target, 0, &mut trtv) >= 0);
-        assert_eq!(r.draw(trtv, std::slice::from_ref(&pane), &[Some((0, 1))]), vec![(0, 0)]);
+        assert_eq!(r.draw(trtv, std::slice::from_mut(&mut pane), &[Some((0, 1))]), vec![(0, 0)]);
         let px = read(&r, target, 128, 64);
         assert_eq!(px[40 * 128 / 2 + 64] & 0x00ff_ffff, 0xff0000, "red inside the pane");
         assert_eq!(px[8 * 128 + 8] & 0x00ff_ffff, 0, "black outside it");
@@ -2123,7 +2420,7 @@ mod tests {
         r.params = None;
         let s = Arc::new(surface_again(&sets[set].0));
         let mut pane = Pane::default();
-        pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 16, height: 16 }, uv: FULL_UV, z: 0, sharpen: false, ring: None, surface: Some(s.clone()) };
+        pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 16, height: 16 }, uv: FULL_UV, z: 0, sharpen: false, ring: None, surface: Some(s.clone()), input: None, accent: [0xff; 4] };
         pane.opened = r.open(&s);
         assert!(pane.opened.is_some(), "set {set} opens");
         let desc = TexDesc { width: 16, height: 16, mips: 1, array: 1, format, samples: 1, quality: 0, usage: 0, bind: 0x20, cpu: 0, misc: 0 };
@@ -2131,7 +2428,7 @@ mod tests {
         assert!(vcall!(r.dev, 5, fn(*const TexDesc, usize, *mut usize) -> i32, &desc, 0, &mut t) >= 0);
         let mut rtv = 0usize;
         assert!(vcall!(r.dev, 9, fn(usize, usize, *mut usize) -> i32, t, 0, &mut rtv) >= 0);
-        assert_eq!(r.draw(rtv, std::slice::from_ref(&pane), &[Some((0, 0))]).len(), 1);
+        assert_eq!(r.draw(rtv, std::slice::from_mut(&mut pane), &[Some((0, 0))]).len(), 1);
         release(rtv);
         t
     }
@@ -2248,7 +2545,7 @@ mod tests {
         let mut r = Renderer::new(hwnd, default_luid().expect("an adapter")).expect("a renderer");
         r.display = Display::SDR;
         let mut pane = Pane::default();
-        pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 16, height: 16 }, uv: FULL_UV, z: 0, sharpen: false, ring: None, surface: Some(s.clone()) };
+        pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 16, height: 16 }, uv: FULL_UV, z: 0, sharpen: false, ring: None, surface: Some(s.clone()), input: None, accent: [0xff; 4] };
         pane.opened = r.open(&s);
         let o = pane.opened.as_mut().expect("its texture");
         assert!(o.pixels);
@@ -2272,7 +2569,7 @@ mod tests {
         vcall!(r.ctx, 43, fn(usize) -> (), bad_raster);
         vcall!(r.ctx, 45, fn(u32, *const [i32; 4]) -> (), 1, &empty_scissor);
 
-        assert_eq!(r.draw(rtv, std::slice::from_ref(&pane), &[Some((1, 0))]), vec![(0, 1)]);
+        assert_eq!(r.draw(rtv, std::slice::from_mut(&mut pane), &[Some((1, 0))]), vec![(0, 1)]);
         assert_eq!(read(&r, t, 16, 16)[8 * 16 + 8] & 0x00ff_ffff, 0xff0000, "red from slot 1 even after dirty D3D11 state");
         release(bad_raster);
         release(bad_blend);
@@ -2358,13 +2655,13 @@ mod tests {
         r.upload(pane.opened.as_mut().unwrap(), 0, 1);
 
         // Draw with CAS OFF (plain bilinear).
-        pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 32, height: 32 }, uv: FULL_UV, z: 0, sharpen: false, ring: None, surface: Some(s.clone()) };
-        r.draw(rtv, std::slice::from_ref(&pane), &[Some((0, 0))]);
+        pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 32, height: 32 }, uv: FULL_UV, z: 0, sharpen: false, ring: None, surface: Some(s.clone()), input: None, accent: [0xff; 4] };
+        r.draw(rtv, std::slice::from_mut(&mut pane), &[Some((0, 0))]);
         let plain = read(&r, target, 32, 32);
 
         // Draw with CAS ON.
         pane.draw.sharpen = true;
-        r.draw(rtv, std::slice::from_ref(&pane), &[Some((0, 0))]);
+        r.draw(rtv, std::slice::from_mut(&mut pane), &[Some((0, 0))]);
         let sharp = read(&r, target, 32, 32);
 
         // Check mid-row pixels across the vertical edge: every pixel stays bounded in [40, 215],
@@ -2450,7 +2747,7 @@ mod tests {
         let ring = RingBlock::create(std::process::id()).expect("ring block");
         let mut r = Renderer::new(hwnd, luid_of(surface.textures[0]).unwrap()).expect("renderer");
         let mut pane = Pane::default();
-        pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 32, height: 32 }, uv: FULL_UV, z: 0, sharpen: false, ring: Some(ring.clone()), surface: Some(surface.clone()) };
+        pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 32, height: 32 }, uv: FULL_UV, z: 0, sharpen: false, ring: Some(ring.clone()), surface: Some(surface.clone()), input: None, accent: [0xff; 4] };
         pane.opened = r.open(&surface);
         assert!(pane.opened.is_some());
 

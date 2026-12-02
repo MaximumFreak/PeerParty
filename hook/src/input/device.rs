@@ -241,9 +241,22 @@ fn raw_path(dev: isize) -> Option<Vec<u16>> {
     Some(buf)
 }
 
-/// Whether device `d` is this copy's own controller.
+/// Whether device `d` is any of this copy's assigned controllers (`0..pad_count`).
 pub(super) fn is_own(d: &Hid, snap: &InputSnapshot) -> bool {
-    snap.pad.connected && d.is(snap.pad.hid_key)
+    own_hid_key(d, snap) != 0
+}
+
+/// The matching `hid_key` among this copy's connected controllers (`0` if `d` isn't one).
+pub(super) fn own_hid_key(d: &Hid, snap: &InputSnapshot) -> u64 {
+    for i in 0..snap.effective_pad_count() {
+        if let Some(p) = snap.pad_at(i)
+            && p.connected
+            && d.is(p.hid_key)
+        {
+            return p.hid_key;
+        }
+    }
+    0
 }
 
 /// Whether device `d` is a game controller that isn't this copy's: another player's, or
@@ -292,12 +305,10 @@ pub(crate) fn refuse_open(path: &[u16]) -> bool {
     // While the overlay has the controllers too (`topology`): opened then, another
     // player's controller became the game's, and was gone when the overlay closed.
     let super::Policy::Virtual(snap) = super::topology() else { return false };
-    // An `&IG_` path is only exempted when this copy holds an XInput seat whose HID side
-    // hasn't been paired yet (`hid_key == 0`); once paired, or when the copy has no pad or
-    // a non-XInput pad, other players' `&IG_` controllers are refused like any other HID pad.
-    if is_xinput_path(path) && snap.pad.connected && snap.pad.xinput_slot.is_some() && snap.pad.hid_key == 0 {
-        return false;
-    }
+    // Never exempt uncorrelated `&IG_` paths (`hid_key == 0`): XInput's own DLL opens
+    // already pass through via `super::in_xinput()` above, while a game opening `&IG_`
+    // directly (HIDAPI / Raw Input) when `hid_key == 0` would otherwise see every
+    // connected XInput controller in every split-screen copy.
     let mut path: Vec<u16> = path.iter().copied().take_while(|c| *c != 0).collect();
     path.push(0);
     let known = PATHS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(p, _, _)| *p == path).map(|(_, d, r)| (*d, *r));
@@ -408,20 +419,21 @@ fn ids_in_path(path: &str) -> Option<(u16, u16)> {
 /// - Never while inside our own forwarded XInput call (`super::in_xinput()`).
 /// - Always when this copy has no controller connected (`!snap.pad.connected`), even if
 ///   opened pre-hook among identical devices: no controller belongs to an empty seat.
-/// - For `&IG_` handles, unplugged whenever this copy's own controller is either non-XInput
-///   or already paired to its `&IG_` `hid_key`; left alone only while an XInput seat has no
-///   paired `hid_key` yet.
+/// - For `&IG_` handles, always unplugged when not `is_own(&d, &snap)` (even while
+///   `hid_key == 0` or if opened pre-hook among identical `&IG_` pads): XInput's own DLL
+///   reads still go through `super::in_xinput()`, so unplugging direct HID prevents
+///   multiple XInput pads from leaking into every split-screen copy.
 pub(super) fn may_unplug_for(h: usize, d: &Hid, snap: &InputSnapshot) -> bool {
     if super::in_xinput() {
         return false;
     }
-    if !snap.pad.connected {
+    if !snap.any_pad_connected() {
         return true;
     }
-    let xinput_mapped = snap.pad.xinput_slot.is_none() || snap.pad.hid_key != 0;
     match opened_seen(h) {
-        Some(xinput) => (!xinput || xinput_mapped) && d.placed(),
-        None => place(d).is_some_and(|(inst, xinput)| (!xinput || xinput_mapped) && (d.key != 0 || inst != 0)),
+        Some(true) => true,
+        Some(false) => d.placed(),
+        None => place(d).is_some_and(|(inst, xinput)| xinput || d.key != 0 || inst != 0),
     }
 }
 
@@ -449,8 +461,10 @@ pub(super) fn place(d: &Hid) -> Option<(u64, bool)> {
     let mut places: Vec<u64> = matching.iter().map(|(_, o)| o.inst).collect();
     places.sort_unstable();
     places.dedup();
+    let all_xinput = !matching.is_empty() && matching.iter().all(|(p, _)| is_xinput_path(p));
     let side = match places.as_slice() {
         [inst] if *inst != 0 => Some((*inst, matching.iter().any(|(p, _)| is_xinput_path(p)))),
+        _ if all_xinput => Some((0, true)),
         _ => None,
     };
     let shown: Vec<String> = matching.iter().map(|(p, _)| String::from_utf16_lossy(&p[..p.len().saturating_sub(1)])).collect();
@@ -484,12 +498,66 @@ pub(super) fn cached_path_for(key: u64) -> Option<Vec<u16>> {
         .map(|(p, _, _)| p.clone())
 }
 
+/// Lock-free 64-entry open-addressed cache mapping Win32 `HANDLE` (`hDevice`) to its
+/// stable `kbm_device_key` (`u64`) for zero-overhead per-device KB/M filtering on the
+/// `WM_INPUT` hot path (zero mutex locks, zero allocations on hit).
+const KBM_CACHE_CAP: usize = 64;
+static KBM_CACHE_HDEV: [std::sync::atomic::AtomicIsize; KBM_CACHE_CAP] = [const { std::sync::atomic::AtomicIsize::new(0) }; KBM_CACHE_CAP];
+static KBM_CACHE_KEY: [std::sync::atomic::AtomicU64; KBM_CACHE_CAP] = [const { std::sync::atomic::AtomicU64::new(0) }; KBM_CACHE_CAP];
+
+/// Stable `kbm_device_key` for Raw Input keyboard/mouse handle `dev`.
+/// Fast path is O(1) lock-free; miss calls `GetRawInputDeviceInfoW(RIDI_DEVICENAME)` once.
+pub(super) fn kbm_key_of_raw(dev: isize) -> u64 {
+    use std::sync::atomic::Ordering;
+    if dev == 0 {
+        return 0;
+    }
+    let start = ((dev as usize).wrapping_mul(0x9E37_79B9) >> 4) & (KBM_CACHE_CAP - 1);
+    for probe in 0..KBM_CACHE_CAP {
+        let idx = (start + probe) & (KBM_CACHE_CAP - 1);
+        let h = KBM_CACHE_HDEV[idx].load(Ordering::Acquire);
+        if h == dev {
+            return KBM_CACHE_KEY[idx].load(Ordering::Acquire);
+        }
+        if h == 0 {
+            break;
+        }
+    }
+    let key = raw_path(dev)
+        .map(|w| {
+            let n = w.iter().position(|&c| c == 0).unwrap_or(w.len());
+            peerparty_protocol::input_shm::kbm_device_key(&String::from_utf16_lossy(&w[..n]))
+        })
+        .unwrap_or(0);
+    let key = if key != 0 { key } else { dev as usize as u64 };
+    for probe in 0..KBM_CACHE_CAP {
+        let idx = (start + probe) & (KBM_CACHE_CAP - 1);
+        let h = KBM_CACHE_HDEV[idx].load(Ordering::Relaxed);
+        if h == dev {
+            KBM_CACHE_KEY[idx].store(key, Ordering::Release);
+            return key;
+        }
+        if h == 0 {
+            KBM_CACHE_KEY[idx].store(key, Ordering::Release);
+            if KBM_CACHE_HDEV[idx].compare_exchange(0, dev, Ordering::Release, Ordering::Relaxed).is_ok() {
+                return key;
+            }
+        }
+    }
+    key
+}
+
 /// Controllers came or went (`HostMsg::DevicesChanged`): what was learnt of devices by
 /// Raw Input handle or path may be stale (a handle reused, a device in another port).
 pub(super) fn forget_devices() {
+    use std::sync::atomic::Ordering;
     RAW.lock().unwrap_or_else(|e| e.into_inner()).clear();
     PATHS.lock().unwrap_or_else(|e| e.into_inner()).clear();
     SIDES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    for i in 0..KBM_CACHE_CAP {
+        KBM_CACHE_HDEV[i].store(0, Ordering::Release);
+        KBM_CACHE_KEY[i].store(0, Ordering::Release);
+    }
 }
 
 /// The interface paths (NUL-terminated) of the HID devices present, from cfgmgr32.dll

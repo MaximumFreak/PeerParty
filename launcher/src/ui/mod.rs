@@ -21,6 +21,7 @@
 pub mod fx;
 mod game;
 pub mod icons;
+mod input_stage;
 mod library;
 mod covers;
 pub mod mainexe;
@@ -641,6 +642,8 @@ struct App {
     reset_undo: Option<store::Prefs>,
     /// The first-run setup, while it shows.
     welcome: Option<welcome::Welcome>,
+    /// The visual Input Stage modal for split-screen devices, while open.
+    input_stage: Option<input_stage::InputStage>,
     /// Play together's state (the code being typed, the blocked players).
     together: together::State,
     /// Settings' open section.
@@ -712,6 +715,7 @@ impl App {
             snack: None,
             reset_undo: None,
             welcome,
+            input_stage: None,
             together: together::State::default(),
             settings_tab: settings::Tab::General,
             saves_view: saves::SavesView::default(),
@@ -1246,7 +1250,7 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
             return;
         }
-        if self.nav.binding_input.is_some() {
+        if self.nav.binding_input.is_some() || self.input_stage.as_ref().is_some_and(input_stage::InputStage::wizard_active) {
             ctx.request_repaint_after(std::time::Duration::from_millis(40));
             return;
         }
@@ -1898,8 +1902,9 @@ impl eframe::App for App {
             self.view = View::Library;
             self.lib.focus_search = true;
         }
+        let modal_open = self.welcome.is_some() || self.input_stage.is_some();
         let typing = ctx.egui_wants_keyboard_input();
-        if self.welcome.is_none() && ctx.input(|i| i.key_pressed(Key::Escape)) && ctx.memory(|m| m.focused()).is_none() && !egui::Popup::is_any_open(&ctx) {
+        if !modal_open && ctx.input(|i| i.key_pressed(Key::Escape)) && ctx.memory(|m| m.focused()).is_none() && !egui::Popup::is_any_open(&ctx) {
             if self.view != View::Library {
                 self.view = View::Library;
             } else if self.lib.selected.is_some() {
@@ -1908,8 +1913,8 @@ impl eframe::App for App {
                 self.lib.search.clear();
             }
         }
-        let enter = self.welcome.is_none() && !typing && self.view == View::Library && ctx.memory(|m| m.focused()).is_none() && ctx.input(|i| i.key_pressed(Key::Enter));
-        if self.view == View::Library && self.welcome.is_none() {
+        let enter = !modal_open && !typing && self.view == View::Library && ctx.memory(|m| m.focused()).is_none() && ctx.input(|i| i.key_pressed(Key::Enter));
+        if self.view == View::Library && !modal_open {
             if !typing && ctx.memory(|m| m.focused()).is_none() && !egui::Popup::is_any_open(&ctx) {
                 for (k, bit) in [(Key::ArrowUp, pad::UP), (Key::ArrowDown, pad::DOWN), (Key::ArrowLeft, pad::LEFT), (Key::ArrowRight, pad::RIGHT)] {
                     if ctx.input(|i| i.key_pressed(k)) {
@@ -1955,6 +1960,23 @@ impl eframe::App for App {
         });
         if self.welcome.is_some() {
             self.welcome_modal(&ctx);
+        }
+        if let Some(mut stage) = self.input_stage.take() {
+            let key = stage.game_key.clone();
+            let mut o = self.settings.options(&key);
+            let count = usize::from(o.players.clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8));
+            let names: Vec<String> = (0..count).map(|i| self.player_name(i as u32)).collect();
+            let pads = self.nav.pads.devices();
+            let active_pad = self.nav.pads.active_device();
+            let kbm = crate::host::input_hub::list_kbm_devices();
+            let (closed, changed) = input_stage::show_modal(&ctx, &mut stage, &mut o, &names, &pads, active_pad.as_ref(), &kbm);
+            if changed {
+                self.settings.games.insert(key, o);
+                self.save_settings();
+            }
+            if !closed {
+                self.input_stage = Some(stage);
+            }
         }
         self.snackbar(&ctx, content);
         if enter {

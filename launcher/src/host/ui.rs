@@ -394,6 +394,8 @@ pub enum Cmd {
     SwapSeat(usize),
     /// Player `k`'s controller is let go: the next controller used takes their seat.
     FreeSeat(usize),
+    /// Adds another controller port to player `k` live mid-session (up to 8 per instance).
+    AddPadSlot(usize),
     /// The keyboard and mouse go to the next (1) or previous (-1) player.
     KeyboardStep(i32),
     /// Open the live Layout Studio canvas over the split-screen panes.
@@ -408,6 +410,7 @@ enum Action {
     /// A split-screen session's seats (`Cmd::SwapSeat` and the others).
     SwapSeat(usize),
     FreeSeat(usize),
+    AddPadSlot(usize),
     KeyboardStep(i32),
     ArrangePanes,
     /// Copy the room code we're in; type the copied one into the game.
@@ -628,6 +631,8 @@ pub struct PlayerSeat {
     pub can_swap: bool,
     /// They hold a controller that can be let go.
     pub can_free: bool,
+    /// Another controller port can be stacked onto this instance live mid-session.
+    pub can_add_pad: bool,
 }
 
 /// How long Block waits for its second press, and how long Undo is offered after.
@@ -1103,11 +1108,18 @@ impl Overlay {
                 Row::action(title, p.detail.clone(), Action::SwapSeat(k), t!("overlay.seat_swap"))
             } else if p.can_free {
                 Row::action(title, p.detail.clone(), Action::FreeSeat(k), t!("overlay.seat_free"))
+            } else if p.can_add_pad {
+                Row::action(title, p.detail.clone(), Action::AddPadSlot(k), t!("overlay.seat_add_pad"))
             } else {
                 Row::info(title, p.detail.clone())
             };
             if p.can_swap && p.can_free {
                 row = row.second(Action::FreeSeat(k), t!("overlay.seat_free"));
+                if p.can_add_pad {
+                    row = row.third(Action::AddPadSlot(k), t!("overlay.seat_add_pad"));
+                }
+            } else if (p.can_swap || p.can_free) && p.can_add_pad {
+                row = row.second(Action::AddPadSlot(k), t!("overlay.seat_add_pad"));
             }
             rows.push(Row { id: format!("seat {k}"), ..row.icon(Icon::Gamepad, Tone::Plain) });
         }
@@ -1382,6 +1394,7 @@ impl Overlay {
             }
             Action::SwapSeat(k) => out.push(Cmd::SwapSeat(k)),
             Action::FreeSeat(k) => out.push(Cmd::FreeSeat(k)),
+            Action::AddPadSlot(k) => out.push(Cmd::AddPadSlot(k)),
             Action::KeyboardStep(d) => out.push(Cmd::KeyboardStep(d)),
             Action::ArrangePanes => out.push(Cmd::OpenLayoutStudio),
             Action::FixFirewall(public) => out.push(Cmd::FixFirewall(public)),
@@ -2682,7 +2695,7 @@ mod tests {
     }
 
     fn two_seats() -> Seats {
-        let seat = |d: &str| PlayerSeat { detail: d.into(), can_swap: true, can_free: true };
+        let seat = |d: &str| PlayerSeat { detail: d.into(), can_swap: true, can_free: true, can_add_pad: true };
         Seats { players: vec![seat("Xbox controller"), seat("Xbox controller")], me: 0, keyboard: Some(0) }
     }
 

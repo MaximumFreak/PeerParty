@@ -71,24 +71,7 @@ pub fn logical_buttons(wgi: u32) -> u32 {
 
 /// Stable 64-bit FNV-1a hash for a WGI device id string (never 0).
 pub fn stable_id(non_roamable_id: &str, vid: u16, pid: u16, ordinal: usize) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    let feed = |h: &mut u64, bytes: &[u8]| {
-        for &b in bytes {
-            *h ^= u64::from(b);
-            *h = h.wrapping_mul(0x0100_0000_01b3);
-        }
-    };
-    let trimmed = non_roamable_id.trim();
-    if !trimmed.is_empty() {
-        feed(&mut h, b"wgi:");
-        feed(&mut h, trimmed.as_bytes());
-    } else {
-        feed(&mut h, b"wgi-ord:");
-        feed(&mut h, &vid.to_le_bytes());
-        feed(&mut h, &pid.to_le_bytes());
-        feed(&mut h, &(ordinal as u32).to_le_bytes());
-    }
-    if h == 0 { 1 } else { h }
+    peerparty_protocol::input_shm::wgi_stable_id(non_roamable_id, vid, pid, ordinal)
 }
 
 /// Background reader for `Windows.Gaming.Input.Gamepad`.
@@ -294,8 +277,13 @@ mod win {
         if gp_statics != 0 {
             // IGamepadStatics::get_Gamepads is slot 10.
             let get_gamepads: unsafe extern "system" fn(usize, *mut usize) -> i32 = unsafe { std::mem::transmute(slot(gp_statics, 10)) };
+            // Cache `(vid, pid, non_roamable_id, product)` per COM identity pointer so we
+            // don't call `FromGameController` + `HSTRING` allocations on every poll tick.
+            let mut meta_cache: std::collections::HashMap<usize, (u16, u16, String, String)> = std::collections::HashMap::new();
+            let mut seen_ptrs: Vec<usize> = Vec::with_capacity(MAX_WGI_PADS);
             while !stop.load(Ordering::Acquire) {
                 let mut out = Vec::new();
+                seen_ptrs.clear();
                 let mut view = 0usize;
                 if unsafe { get_gamepads(gp_statics, &mut view) } >= 0 && view != 0 {
                     let get_size: unsafe extern "system" fn(usize, *mut u32) -> i32 = unsafe { std::mem::transmute(slot(view, 7)) };
@@ -308,21 +296,26 @@ mod win {
                             if unsafe { get_at(view, idx as u32, &mut gp) } < 0 || gp == 0 {
                                 continue;
                             }
+                            seen_ptrs.push(gp);
                             let read_fn: unsafe extern "system" fn(usize, *mut [u8; 64]) -> i32 = unsafe { std::mem::transmute(slot(gp, 8)) };
                             let mut buf = [0u8; 64];
                             if unsafe { read_fn(gp, &mut buf) } >= 0 {
-                                let (vid, pid, nrid, product) = unsafe { raw_meta(&com, raw_statics, gp) };
-                                let id = stable_id(&nrid, vid, pid, idx);
-                                out.push(WgiPad { id, vid, pid, product, state: parse_reading(&buf) });
+                                let (vid, pid, nrid, product) = meta_cache
+                                    .entry(gp)
+                                    .or_insert_with(|| unsafe { raw_meta(&com, raw_statics, gp) });
+                                let id = stable_id(nrid, *vid, *pid, idx);
+                                out.push(WgiPad { id, vid: *vid, pid: *pid, product: product.clone(), state: parse_reading(&buf) });
                             }
                             unsafe { release(gp) };
                         }
                     }
                     unsafe { release(view) };
                 }
+                meta_cache.retain(|k, _| seen_ptrs.contains(k));
+                let empty = out.is_empty();
                 *list.lock().unwrap_or_else(|e| e.into_inner()) = out;
-                // Poll briskly when controllers exist, gently when idle.
-                let sleep_ms = if list.lock().unwrap_or_else(|e| e.into_inner()).is_empty() { 250 } else { 8 };
+                // Poll at 250 Hz when controllers exist (low latency for Xbox #5..#16), gently when idle.
+                let sleep_ms = if empty { 250 } else { 4 };
                 std::thread::sleep(Duration::from_millis(sleep_ms));
             }
         }

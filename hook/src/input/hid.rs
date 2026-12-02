@@ -317,8 +317,9 @@ fn judge(h: usize) -> Read {
         },
         Policy::Virtual(snap) => {
             let Some(d) = device_of(h) else { return Read::Real };
-            let (r, why) = if device::is_own(&d, &snap) {
-                super::note_own_hid_read(snap.pad.hid_key);
+            let own_key = device::own_hid_key(&d, &snap);
+            let (r, why) = if own_key != 0 {
+                super::note_own_hid_read(own_key);
                 OWN_READS.fetch_add(1, Ordering::Relaxed);
                 (Read::Real, "this copy's own controller")
             } else if !d.controller {
@@ -329,9 +330,9 @@ fn judge(h: usize) -> Read {
                     g.push(h);
                 }
                 UNPLUGGED_READS.fetch_add(1, Ordering::Relaxed);
-                (Read::Unplugged, if snap.pad.connected { "another player's controller" } else { "a controller, while this copy has none of its own yet" })
+                (Read::Unplugged, if snap.any_pad_connected() { "another player's controller" } else { "a controller, while this copy has none of its own yet" })
             } else {
-                (Read::Real, "not this copy's, but an unmapped XInput controller's HID side (or one the hook can't place): XInput's routing decides")
+                (Read::Real, "not this copy's, but the hook can't place which physical device it is")
             };
             note_read(h, &d, r, why);
             r

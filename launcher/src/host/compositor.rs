@@ -548,6 +548,28 @@ impl CompositorWindow {
         0
     }
 
+    /// Game window HWND currently adopted into pane `i` (if any).
+    pub fn source_hwnd(&self, i: usize) -> Option<isize> {
+        #[cfg(windows)]
+        if let Some(w) = &self.window {
+            return w.source_hwnd(i);
+        }
+        #[cfg(not(windows))]
+        let _ = i;
+        None
+    }
+
+    /// Raw Win32 event handle waking the GPU compositor thread (`0` if unavailable).
+    pub fn gpu_wake_handle(&self) -> usize {
+        #[cfg(windows)]
+        if let Some(w) = &self.window {
+            if let Some(g) = &w.gpu {
+                return g.wake_handle();
+            }
+        }
+        0
+    }
+
     /// Where the player last clicked in the window's client area, once.
     pub fn take_click(&mut self) -> Option<(i32, i32)> {
         #[cfg(windows)]
@@ -676,12 +698,13 @@ impl CompositorWindow {
         idle_hide: bool,
         shape: u64,
         shape_gen: u32,
+        cursor_bmp: Option<&peerparty_protocol::input_shm::CursorBitmapSlot>,
     ) -> bool {
         #[cfg(windows)]
         if let Some(w) = self.window.as_mut() {
-            return w.update_pointer(focus, confine, clip_norm, overlay_owns, game_hide, idle_hide, shape, shape_gen);
+            return w.update_pointer(focus, confine, clip_norm, overlay_owns, game_hide, idle_hide, shape, shape_gen, cursor_bmp);
         }
-        let _ = (focus, confine, clip_norm, overlay_owns, game_hide, idle_hide, shape, shape_gen);
+        let _ = (focus, confine, clip_norm, overlay_owns, game_hide, idle_hide, shape, shape_gen, cursor_bmp);
         false
     }
 
@@ -1065,9 +1088,64 @@ mod win {
         }
     }
 
+    /// Reconstructs a native 32-bit BGRA Win32 `HCURSOR` in the compositor process from
+    /// the hook's in-process captured `CursorBitmapSlot` (fallback whenever cross-process
+    /// `CopyIcon` fails on custom game cursors).
+    fn cursor_from_bitmap(slot: &peerparty_protocol::input_shm::CursorBitmapSlot) -> usize {
+        use windows_sys::Win32::Graphics::Gdi::{
+            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, DeleteObject,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, ICONINFO};
+
+        let mut pixels = Vec::new();
+        let Some(meta) = slot.read_into(&mut pixels) else { return 0 };
+        let (w, h) = (meta.width as i32, meta.height as i32);
+        let mut bi: BITMAPINFO = unsafe { std::mem::zeroed() };
+        bi.bmiHeader = BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h, // top-down DIB matching `CursorBitmapSlot`
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..unsafe { std::mem::zeroed() }
+        };
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let color = unsafe { CreateDIBSection(std::ptr::null_mut(), &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0) };
+        if color.is_null() || bits.is_null() {
+            if !color.is_null() {
+                unsafe { DeleteObject(color) };
+            }
+            return 0;
+        }
+        unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits.cast::<u8>(), pixels.len()) };
+        // All-zero 1-bit mask lets Windows use the 32-bit DIB's alpha channel directly.
+        let mask_stride = (((w as usize + 15) / 16) * 2).max(2);
+        let mask_bytes = vec![0u8; mask_stride * h as usize];
+        let mask = unsafe { CreateBitmap(w, h, 1, 1, mask_bytes.as_ptr().cast()) };
+        if mask.is_null() {
+            unsafe { DeleteObject(color) };
+            return 0;
+        }
+        let info = ICONINFO {
+            fIcon: 0, // cursor
+            xHotspot: meta.hotspot_x.clamp(0, w - 1) as u32,
+            yHotspot: meta.hotspot_y.clamp(0, h - 1) as u32,
+            hbmMask: mask,
+            hbmColor: color,
+        };
+        let hcur = unsafe { CreateIconIndirect(&info) } as usize;
+        unsafe {
+            DeleteObject(mask);
+            DeleteObject(color);
+        }
+        hcur
+    }
+
     /// Takes the game's cursor `(shape, shape_gen)` (`shape == 0`: none to take, the arrow
-    /// then). The copy it replaced, to destroy once it's no longer shown; None when unchanged.
-    fn take_game_cursor(shape: u64, shape_gen: u32) -> Option<usize> {
+    /// then). Falls back to reconstructing a native `HCURSOR` from `cursor_bmp` whenever
+    /// cross-process `CopyIcon` fails on custom cursors. Returns the replaced copy to destroy.
+    fn take_game_cursor(shape: u64, shape_gen: u32, cursor_bmp: Option<&peerparty_protocol::input_shm::CursorBitmapSlot>) -> Option<usize> {
         let prev_shape = GAME_CURSOR_FROM.load(Ordering::Relaxed);
         let prev_gen = GAME_CURSOR_GEN.load(Ordering::Relaxed);
         if prev_shape == shape && prev_gen == shape_gen {
@@ -1075,9 +1153,20 @@ mod win {
         }
         GAME_CURSOR_FROM.store(shape, Ordering::Relaxed);
         GAME_CURSOR_GEN.store(shape_gen, Ordering::Relaxed);
-        let copy = if shape == 0 { 0 } else { (unsafe { CopyIcon(shape as usize as HICON) }) as usize };
+        let mut copy = if shape == 0 { 0 } else { (unsafe { CopyIcon(shape as usize as HICON) }) as usize };
         if shape != 0 && copy == 0 {
-            eprintln!("peerparty: session: the game's cursor 0x{shape:x} couldn't be copied (error {}): the pointer stays the arrow", unsafe { windows_sys::Win32::Foundation::GetLastError() });
+            let err = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+            if let Some(slot) = cursor_bmp {
+                copy = cursor_from_bitmap(slot);
+            }
+            if copy != 0 {
+                static TOLD_BMP: AtomicBool = AtomicBool::new(false);
+                if !TOLD_BMP.swap(true, Ordering::Relaxed) {
+                    eprintln!("peerparty: session: cross-process CopyIcon failed (error {err}); rebuilt hardware cursor from SHM bitmap");
+                }
+            } else {
+                eprintln!("peerparty: session: the game's cursor 0x{shape:x} couldn't be copied (error {err}): the pointer stays the arrow");
+            }
         }
         Some(GAME_CURSOR.swap(copy, Ordering::Relaxed))
     }
@@ -1591,6 +1680,8 @@ mod win {
         pub gpu: Option<Gpu>,
         /// Per copy: its ring block and textures, once its hook reported them.
         surfaces: Vec<(Option<Arc<RingBlock>>, Option<Arc<SharedSurface>>)>,
+        /// Per copy: shared input mapping for GPU multi-mouse virtual cursor rendering.
+        pane_inputs: Vec<Option<Arc<crate::host::input_hub::InputMapping>>>,
         hidden_for_minimize: bool,
         icon_big: HICON,
         icon_small: HICON,
@@ -1659,7 +1750,7 @@ mod win {
             for slot in &FOCUSED_DEST {
                 slot.store(0, Ordering::Relaxed);
             }
-            if let Some(old) = take_game_cursor(0, 0) {
+            if let Some(old) = take_game_cursor(0, 0, None) {
                 drop_game_cursor(old);
             }
             LAST_MOUSE_MS.store(0, Ordering::Relaxed);
@@ -1714,6 +1805,7 @@ mod win {
                 shown: Vec::new(),
                 gpu,
                 surfaces: Vec::new(),
+                pane_inputs: Vec::new(),
                 hidden_for_minimize: false,
                 icon_big,
                 icon_small,
@@ -1746,6 +1838,10 @@ mod win {
             if let Some(gpu) = &self.gpu {
                 gpu.set_sync_interval(interval);
             }
+        }
+
+        pub fn source_hwnd(&self, i: usize) -> Option<isize> {
+            self.shown.get(i).and_then(|s| s.as_ref()).map(|s| s.source as isize).filter(|&h| h != 0)
         }
 
         /// Where the mouse is in copy `i`'s window, on screen as the game counts it: where
@@ -1822,6 +1918,7 @@ mod win {
             idle_hide: bool,
             shape: u64,
             shape_gen: u32,
+            cursor_bmp: Option<&peerparty_protocol::input_shm::CursorBitmapSlot>,
         ) -> bool {
             let focus_dest = self.shown.get(focus).and_then(|s| s.as_ref()).map(|s| s.dest).unwrap_or(super::HIDDEN);
             let dest_changed = FOCUSED_DEST[0].swap(focus_dest.x, Ordering::Relaxed) != focus_dest.x
@@ -1829,7 +1926,7 @@ mod win {
                 || FOCUSED_DEST[2].swap(focus_dest.width as i32, Ordering::Relaxed) != focus_dest.width as i32
                 || FOCUSED_DEST[3].swap(focus_dest.height as i32, Ordering::Relaxed) != focus_dest.height as i32;
 
-            let replaced = take_game_cursor(shape, shape_gen);
+            let replaced = take_game_cursor(shape, shape_gen, cursor_bmp);
             let confine_shown = confine.and_then(|i| self.shown.get(i)?.as_ref()).filter(|s| s.dest.width > 0 && s.dest.height > 0);
             let i = confine.filter(|_| confine_shown.is_some());
             if let Some(s) = confine_shown {
@@ -2060,7 +2157,9 @@ mod win {
                             _ => (super::HIDDEN, FULL_UV, 0),
                         },
                     };
-                    PaneDraw { dest, uv, z, sharpen: self.upscale, ring, surface }
+                    let input = self.pane_inputs.get(i).cloned().flatten();
+                    let accent = crate::host::layout_studio::player_accent_rgba(i);
+                    PaneDraw { dest, uv, z, sharpen: self.upscale, ring, surface, input, accent }
                 })
                 .collect();
             gpu.set(panes);
@@ -2142,6 +2241,20 @@ mod win {
                 let display_pane = s.display_pane;
                 let vp = instances.get(i).and_then(|inst| inst.viewport.as_ref()).map(|v| (v.width, v.height));
                 self.update(i, display_pane, vp, force_thumb, true);
+            }
+            if self.pane_inputs.len() != instances.len() {
+                self.pane_inputs.resize(instances.len(), None);
+            }
+            for (slot, inst) in self.pane_inputs.iter_mut().zip(instances.iter()) {
+                let next = inst.input.as_ref().map(|b| b.mapping());
+                let same = match (&*slot, &next) {
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    (None, None) => true,
+                    _ => false,
+                };
+                if !same {
+                    *slot = next;
+                }
             }
             self.push_panes();
             self.label_panes(instances, waiting);
@@ -2478,7 +2591,7 @@ mod win {
                         let in_flight = ch.coalescing_active()
                             && last != 0
                             && !ch.is_move_acked(last)
-                            && self.last_move_at[*focus].elapsed() < Duration::from_millis(100);
+                            && self.last_move_at[*focus].elapsed() < Duration::from_millis(16);
                         if in_flight {
                             return true;
                         }
@@ -2595,7 +2708,7 @@ mod win {
             CONFINED_POINTER.store(false, Ordering::Relaxed);
             FORCE_HIDE_POINTER.store(false, Ordering::Relaxed);
             CURSOR_DIRTY.store(false, Ordering::Relaxed);
-            if let Some(old) = take_game_cursor(0, 0) {
+            if let Some(old) = take_game_cursor(0, 0, None) {
                 unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_ARROW)) };
                 drop_game_cursor(old);
             }

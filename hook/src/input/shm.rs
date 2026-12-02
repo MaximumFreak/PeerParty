@@ -7,7 +7,12 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 
-use peerparty_protocol::input_shm::{CURSOR_CHANNEL_OFFSET, CURSOR_CHANNEL_SIZE, CursorChannel, INPUT_BLOCK_SIZE, InputHeader, InputMode, InputSnapshot};
+use peerparty_protocol::input_shm::{
+    CURSOR_BITMAP_OFFSET, CURSOR_BITMAP_SLOT_SIZE, CURSOR_CHANNEL_OFFSET, CURSOR_CHANNEL_SIZE, CursorBitmapSlot,
+    CursorChannel, FAST_KB_OFFSET, FAST_KB_SIZE, FAST_MOUSE_OFFSET, FAST_MOUSE_SIZE, FastKeyboardBlock,
+    FastMouseBlock, INPUT_BLOCK_SIZE, InputHeader, InputMode, InputSnapshot, MAX_PADS_PER_INSTANCE,
+    MULTI_PADS_OFFSET, MULTI_PADS_SIZE, MultiPadsBlock, VirtualPad,
+};
 use peerparty_protocol::transport::ShmBacking;
 
 use crate::log;
@@ -33,6 +38,8 @@ thread_local! {
     /// This thread's last whole read: the block (its address: views are never unmapped,
     /// so a new block has another), its sequence and the snapshot.
     static SEEN: std::cell::Cell<Option<(usize, u32, InputSnapshot)>> = const { std::cell::Cell::new(None) };
+    /// Cached `MultiPadsBlock` read per thread: `(base, pad_seq, pad_count, pads, claim_mask)`.
+    static SEEN_PADS: std::cell::Cell<Option<(usize, u32, u8, [VirtualPad; MAX_PADS_PER_INSTANCE], u32)>> = const { std::cell::Cell::new(None) };
 }
 
 /// Fast lock-free check: whether an input SHM block is mapped.
@@ -97,6 +104,24 @@ pub fn cursor_channel() -> Option<&'static CursorChannel> {
     unsafe { CursorChannel::from_mapping(base as *const u8, size) }
 }
 
+/// The BGRA cursor bitmap slot (offset 1024 of the 32 KiB block), when the block is
+/// mapped read-write and large enough.
+pub fn cursor_bitmap() -> Option<&'static CursorBitmapSlot> {
+    if !attached() {
+        return None;
+    }
+    let v = VIEW.load(Ordering::Acquire);
+    if v.is_null() {
+        return None;
+    }
+    let (base, size, writable) = unsafe { ((*v).base, (*v).size, (*v).writable) };
+    if !writable || size < CURSOR_BITMAP_OFFSET + CURSOR_BITMAP_SLOT_SIZE {
+        return None;
+    }
+    // SAFETY: `open` validated the mapping and views stay mapped for the process lifetime.
+    unsafe { CursorBitmapSlot::from_mapping(base as *const u8, size) }
+}
+
 /// The session compositor's HWND from the input block's pane projection (`0` when none).
 pub fn compositor_hwnd() -> u64 {
     if !attached() {
@@ -113,6 +138,8 @@ pub fn compositor_hwnd() -> u64 {
 
 /// Reads the current snapshot from the mapped input block, if attached.
 /// In `PassThrough` or `BlockAll`, completes in a single atomic mode load.
+/// In `Virtual`, merges lock-free `FastMouseBlock`, `FastKeyboardBlock`, and
+/// `MultiPadsBlock` (when present) so 8000 Hz mouse updates never cause seqlock retries.
 pub fn read() -> Option<InputSnapshot> {
     if !attached() {
         return None;
@@ -124,7 +151,64 @@ pub fn read() -> Option<InputSnapshot> {
     let (base, size) = unsafe { ((*v).base, (*v).size) };
     // SAFETY: `open` validated alignment, size, and magic, and views stay mapped.
     let header = unsafe { InputHeader::from_raw(base as *const u8, size) }?;
-    read_from(header)
+    let mut snap = read_from(header)?;
+    if snap.mode != InputMode::Virtual {
+        return Some(snap);
+    }
+    if size >= FAST_MOUSE_OFFSET + FAST_MOUSE_SIZE
+        && let Some(fm) = unsafe { FastMouseBlock::from_mapping(base as *const u8, size) }
+        && let Some(m) = fm.read()
+    {
+        snap.mouse = m;
+    }
+    if size >= FAST_KB_OFFSET + FAST_KB_SIZE
+        && let Some(fk) = unsafe { FastKeyboardBlock::from_mapping(base as *const u8, size) }
+        && let Some(k) = fk.read()
+    {
+        snap.keyboard = k;
+    }
+    if size >= MULTI_PADS_OFFSET + MULTI_PADS_SIZE
+        && let Some(mp) = unsafe { MultiPadsBlock::from_mapping(base as *const u8, size) }
+    {
+        let pseq = mp.pad_seq.load(Ordering::Acquire);
+        if pseq != 0 {
+            let cached = (pseq & 1 == 0)
+                .then(|| SEEN_PADS.try_with(std::cell::Cell::get).ok().flatten())
+                .flatten()
+                .filter(|(b, s, ..)| *b == base && *s == pseq);
+            if let Some((_, _, count, pads, claim_mask)) = cached {
+                snap.pad_count = count;
+                snap.pads = pads;
+                snap.pad_claim_mask = claim_mask;
+                if count > 0 {
+                    snap.pad = pads[0];
+                } else {
+                    snap.pad = VirtualPad::default();
+                }
+            } else {
+                for i in 0..TRIES {
+                    if let Some((s, count, pads, claim_mask)) = mp.read_stable() {
+                        let _ = SEEN_PADS.try_with(|c| c.set(Some((base, s, count, pads, claim_mask))));
+                        snap.pad_count = count;
+                        snap.pads = pads;
+                        snap.pad_claim_mask = claim_mask;
+                        if count > 0 {
+                            snap.pad = pads[0];
+                        } else {
+                            snap.pad = VirtualPad::default();
+                        }
+                        break;
+                    }
+                    if i < SPIN_FIRST {
+                        std::hint::spin_loop();
+                    } else {
+                        std::thread::yield_now();
+                    }
+                }
+            }
+        }
+    }
+    Some(snap)
 }
 
 /// How many times a read tries for a whole snapshot while the session writes one, and

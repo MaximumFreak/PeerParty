@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use peerparty_protocol::session::{InstanceSpec, PaneRect};
 use retour::GenericDetour;
-use windows_sys::Win32::Foundation::{HWND, RECT};
+use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GWLP_WNDPROC, GetClientRect, GetWindow, GetWindowLongW,
@@ -47,6 +47,14 @@ type RegisterRawInputDevicesFn = unsafe extern "system" fn(*const RawInputDevice
 type TranslateMessageFn = unsafe extern "system" fn(*const Msg) -> i32;
 type TrackMouseEventFn = unsafe extern "system" fn(*mut TrackMouse) -> i32;
 type DispatchMessageWFn = unsafe extern "system" fn(*const Msg) -> isize;
+type PeekMessageFn = unsafe extern "system" fn(*mut Msg, isize, u32, u32, u32) -> i32;
+type GetMessageFn = unsafe extern "system" fn(*mut Msg, isize, u32, u32) -> i32;
+type WindowFromPointFn = unsafe extern "system" fn(POINT) -> isize;
+type ChildWindowFromPointFn = unsafe extern "system" fn(isize, POINT) -> isize;
+type ChildWindowFromPointExFn = unsafe extern "system" fn(isize, POINT, u32) -> isize;
+type SetCaptureFn = unsafe extern "system" fn(isize) -> isize;
+type GetCaptureFn = unsafe extern "system" fn() -> isize;
+type ReleaseCaptureFn = unsafe extern "system" fn() -> i32;
 type CreateWindowExAFn = unsafe extern "system" fn(u32, *const u8, *const u8, u32, i32, i32, i32, i32, isize, isize, isize, *const core::ffi::c_void) -> isize;
 type SetWindowPosFn = unsafe extern "system" fn(isize, isize, i32, i32, i32, i32, u32) -> i32;
 type MoveWindowFn = unsafe extern "system" fn(isize, i32, i32, i32, i32, i32) -> i32;
@@ -115,6 +123,18 @@ static TRANSLATE: OnceLock<GenericDetour<TranslateMessageFn>> = OnceLock::new();
 static TRACK_MOUSE: OnceLock<GenericDetour<TrackMouseEventFn>> = OnceLock::new();
 static DISPATCH_W: OnceLock<GenericDetour<DispatchMessageWFn>> = OnceLock::new();
 static DISPATCH_A: OnceLock<GenericDetour<DispatchMessageWFn>> = OnceLock::new();
+static PEEK_MSG_W: OnceLock<GenericDetour<PeekMessageFn>> = OnceLock::new();
+static PEEK_MSG_A: OnceLock<GenericDetour<PeekMessageFn>> = OnceLock::new();
+static GET_MSG_W: OnceLock<GenericDetour<GetMessageFn>> = OnceLock::new();
+static GET_MSG_A: OnceLock<GenericDetour<GetMessageFn>> = OnceLock::new();
+static WINDOW_FROM_POINT: OnceLock<GenericDetour<WindowFromPointFn>> = OnceLock::new();
+static CHILD_WINDOW_FROM_POINT: OnceLock<GenericDetour<ChildWindowFromPointFn>> = OnceLock::new();
+static CHILD_WINDOW_FROM_POINT_EX: OnceLock<GenericDetour<ChildWindowFromPointExFn>> = OnceLock::new();
+static REAL_CHILD_WINDOW_FROM_POINT: OnceLock<GenericDetour<ChildWindowFromPointFn>> = OnceLock::new();
+static SET_CAPTURE: OnceLock<GenericDetour<SetCaptureFn>> = OnceLock::new();
+static GET_CAPTURE: OnceLock<GenericDetour<GetCaptureFn>> = OnceLock::new();
+static RELEASE_CAPTURE: OnceLock<GenericDetour<ReleaseCaptureFn>> = OnceLock::new();
+static VIRTUAL_CAPTURE: AtomicUsize = AtomicUsize::new(0);
 static CREATE_WINDOW_EX_A: OnceLock<GenericDetour<CreateWindowExAFn>> = OnceLock::new();
 static SET_WINDOW_POS: OnceLock<GenericDetour<SetWindowPosFn>> = OnceLock::new();
 static MOVE_WINDOW: OnceLock<GenericDetour<MoveWindowFn>> = OnceLock::new();
@@ -1321,6 +1341,17 @@ fn arm_user32(src: &crate::sys::detour::Source) -> usize {
     one!(TRACK_MOUSE, c"TrackMouseEvent", TrackMouseEventFn, detour_track_mouse);
     one!(DISPATCH_W, c"DispatchMessageW", DispatchMessageWFn, detour_dispatch_w);
     one!(DISPATCH_A, c"DispatchMessageA", DispatchMessageWFn, detour_dispatch_a);
+    one!(PEEK_MSG_W, c"PeekMessageW", PeekMessageFn, detour_peek_message_w);
+    one!(PEEK_MSG_A, c"PeekMessageA", PeekMessageFn, detour_peek_message_a);
+    one!(GET_MSG_W, c"GetMessageW", GetMessageFn, detour_get_message_w);
+    one!(GET_MSG_A, c"GetMessageA", GetMessageFn, detour_get_message_a);
+    one!(WINDOW_FROM_POINT, c"WindowFromPoint", WindowFromPointFn, detour_window_from_point);
+    one!(CHILD_WINDOW_FROM_POINT, c"ChildWindowFromPoint", ChildWindowFromPointFn, detour_child_window_from_point);
+    one!(CHILD_WINDOW_FROM_POINT_EX, c"ChildWindowFromPointEx", ChildWindowFromPointExFn, detour_child_window_from_point_ex);
+    one!(REAL_CHILD_WINDOW_FROM_POINT, c"RealChildWindowFromPoint", ChildWindowFromPointFn, detour_real_child_window_from_point);
+    one!(SET_CAPTURE, c"SetCapture", SetCaptureFn, detour_set_capture);
+    one!(GET_CAPTURE, c"GetCapture", GetCaptureFn, detour_get_capture);
+    one!(RELEASE_CAPTURE, c"ReleaseCapture", ReleaseCaptureFn, detour_release_capture);
     one!(CHANGE_DISPLAY_EX_W, c"ChangeDisplaySettingsExW", ChangeDisplayExFn, detour_change_display_ex_w);
     one!(CHANGE_DISPLAY_EX_A, c"ChangeDisplaySettingsExA", ChangeDisplayExFn, detour_change_display_ex_a);
     one!(CHANGE_DISPLAY_W, c"ChangeDisplaySettingsW", ChangeDisplayFn, detour_change_display_w);
@@ -1433,6 +1464,139 @@ unsafe extern "system" fn detour_dispatch_w(msg: *const Msg) -> isize {
 unsafe extern "system" fn detour_dispatch_a(msg: *const Msg) -> isize {
     count_dispatched(msg);
     DISPATCH_A.get().map_or(0, |h| unsafe { h.call(msg) })
+}
+
+const PM_REMOVE: u32 = 0x0001;
+const WM_MOUSEMOVE_ID: u32 = 0x0200;
+
+/// When a split-screen game consumes `WM_MOUSEMOVE` directly in `PeekMessage` / `GetMessage`
+/// (bypassing `DispatchMessage` / `focus_proc`), acknowledge `CursorChannel` and refresh
+/// `lparam` from the live projected cursor so coalescing never stalls.
+unsafe fn refresh_dequeued_mouse_move(msg: *mut Msg) {
+    if !FOCUS_SPOOF.load(Ordering::Relaxed) || msg.is_null() {
+        return;
+    }
+    let m = unsafe { &mut *msg };
+    if m.message == WM_MOUSEMOVE_ID && m.hwnd != 0 {
+        m.lparam = crate::input::on_forwarded_mouse_move(m.hwnd, m.lparam);
+    }
+}
+
+unsafe extern "system" fn detour_peek_message_w(msg: *mut Msg, hwnd: isize, min: u32, max: u32, remove: u32) -> i32 {
+    let rc = PEEK_MSG_W.get().map_or(0, |h| unsafe { h.call(msg, hwnd, min, max, remove) });
+    if rc != 0 && (remove & PM_REMOVE) != 0 {
+        unsafe { refresh_dequeued_mouse_move(msg) };
+    }
+    rc
+}
+
+unsafe extern "system" fn detour_peek_message_a(msg: *mut Msg, hwnd: isize, min: u32, max: u32, remove: u32) -> i32 {
+    let rc = PEEK_MSG_A.get().map_or(0, |h| unsafe { h.call(msg, hwnd, min, max, remove) });
+    if rc != 0 && (remove & PM_REMOVE) != 0 {
+        unsafe { refresh_dequeued_mouse_move(msg) };
+    }
+    rc
+}
+
+unsafe extern "system" fn detour_get_message_w(msg: *mut Msg, hwnd: isize, min: u32, max: u32) -> i32 {
+    let rc = GET_MSG_W.get().map_or(-1, |h| unsafe { h.call(msg, hwnd, min, max) });
+    if rc > 0 {
+        unsafe { refresh_dequeued_mouse_move(msg) };
+    }
+    rc
+}
+
+unsafe extern "system" fn detour_get_message_a(msg: *mut Msg, hwnd: isize, min: u32, max: u32) -> i32 {
+    let rc = GET_MSG_A.get().map_or(-1, |h| unsafe { h.call(msg, hwnd, min, max) });
+    if rc > 0 {
+        unsafe { refresh_dequeued_mouse_move(msg) };
+    }
+    rc
+}
+
+/// Pure helper: whether `pt` lies inside `rect` (Win32 right/bottom exclusive).
+fn point_in_rect(pt: POINT, r: RECT) -> bool {
+    pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom
+}
+
+/// In split screen, the session compositor window sits in front of the game window, so
+/// `WindowFromPoint(GetCursorPos())` would return the compositor HWND instead of the game's
+/// own window. Games that gate hover/cursor rendering on `WindowFromPoint` then ignore the
+/// mouse. Return the game's primary window whenever `pt` lands inside its screen rect.
+unsafe extern "system" fn detour_window_from_point(pt: POINT) -> isize {
+    if FOCUS_SPOOF.load(Ordering::Relaxed) {
+        let game = live_primary();
+        if game != 0 {
+            let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(game as HWND, &mut r) } != 0
+                && point_in_rect(pt, r)
+            {
+                crate::log::throttled("window: WindowFromPoint spoofed", 1, |_| {
+                    log!("window: WindowFromPoint({}, {}) spoofed to game window 0x{game:x} (compositor sits in front)", pt.x, pt.y);
+                });
+                return game;
+            }
+        }
+    }
+    WINDOW_FROM_POINT.get().map_or(0, |h| unsafe { h.call(pt) })
+}
+
+fn spoof_child_hit(parent: isize, pt: POINT, real: isize) -> isize {
+    if real != 0 || !FOCUS_SPOOF.load(Ordering::Relaxed) || parent == 0 {
+        return real;
+    }
+    let game = live_primary();
+    if parent == game {
+        let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        if unsafe { GetClientRect(parent as HWND, &mut r) } != 0 && point_in_rect(pt, r) {
+            return parent;
+        }
+    }
+    real
+}
+
+unsafe extern "system" fn detour_child_window_from_point(parent: isize, pt: POINT) -> isize {
+    let real = CHILD_WINDOW_FROM_POINT.get().map_or(0, |h| unsafe { h.call(parent, pt) });
+    spoof_child_hit(parent, pt, real)
+}
+
+unsafe extern "system" fn detour_child_window_from_point_ex(parent: isize, pt: POINT, flags: u32) -> isize {
+    let real = CHILD_WINDOW_FROM_POINT_EX.get().map_or(0, |h| unsafe { h.call(parent, pt, flags) });
+    spoof_child_hit(parent, pt, real)
+}
+
+unsafe extern "system" fn detour_real_child_window_from_point(parent: isize, pt: POINT) -> isize {
+    let real = REAL_CHILD_WINDOW_FROM_POINT.get().map_or(0, |h| unsafe { h.call(parent, pt) });
+    spoof_child_hit(parent, pt, real)
+}
+
+/// `SetCapture` fails silently for background windows when the compositor holds foreground,
+/// breaking click-and-hold movement and dragging. Track virtual capture per process while
+/// focus-spoofing is active.
+unsafe extern "system" fn detour_set_capture(hwnd: isize) -> isize {
+    let real = SET_CAPTURE.get().map_or(0, |h| unsafe { h.call(hwnd) });
+    if !FOCUS_SPOOF.load(Ordering::Relaxed) {
+        return real;
+    }
+    let prev = VIRTUAL_CAPTURE.swap(hwnd as usize, Ordering::Relaxed) as isize;
+    if real != 0 { real } else { prev }
+}
+
+unsafe extern "system" fn detour_get_capture() -> isize {
+    let real = GET_CAPTURE.get().map_or(0, |h| unsafe { h.call() });
+    if real != 0 || !FOCUS_SPOOF.load(Ordering::Relaxed) {
+        return real;
+    }
+    VIRTUAL_CAPTURE.load(Ordering::Relaxed) as isize
+}
+
+unsafe extern "system" fn detour_release_capture() -> i32 {
+    let real = RELEASE_CAPTURE.get().map_or(0, |h| unsafe { h.call() });
+    if !FOCUS_SPOOF.load(Ordering::Relaxed) {
+        return real;
+    }
+    let had = VIRTUAL_CAPTURE.swap(0, Ordering::Relaxed) != 0;
+    if real != 0 || had { 1 } else { 0 }
 }
 
 /// Into the log: the mouse and key input the game window was handed since the last time,
@@ -2430,6 +2594,7 @@ unsafe extern "system" fn detour_show_window(h: isize, cmd: i32) -> i32 {
 
 unsafe extern "system" fn detour_destroy_window(h: isize) -> i32 {
     let Some(hook) = DESTROY_WINDOW.get() else { return 0 };
+    let _ = VIRTUAL_CAPTURE.compare_exchange(h as usize, 0, Ordering::Relaxed, Ordering::Relaxed);
     hand_foreground_on_leaving(h, true);
     unsafe { hook.call(h) }
 }
