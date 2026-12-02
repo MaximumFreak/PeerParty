@@ -819,7 +819,12 @@ pub fn devices_changed() -> DeviceChange {
         };
         if now.iter().any(|p| p.0) {
             if WAS_STANDBY.swap(false, Ordering::Relaxed) {
-                log!("input: seat transitioned from cloaked standby to connected controller (xinput_slot={:?}, hid_key={:#x})", now[0].1.checked_sub(1), now[0].2);
+                log!(
+                    "input: seat transitioned from cloaked standby to connected controller (xinput_slot={:?}, hid_key={:#x}, standby_xinput_calls={})",
+                    now[0].1.checked_sub(1),
+                    now[0].2,
+                    XINPUT_STANDBY.load(Ordering::Relaxed),
+                );
             }
         } else if !staying_in_standby {
             WAS_STANDBY.store(false, Ordering::Relaxed);
@@ -1344,7 +1349,7 @@ fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                 Some(Route::Standby) => {
                     if !out.is_null() {
                         let mut buf = [0u8; 16];
-                        let pkt = LAST_XINPUT_PKT[0].load(Ordering::Relaxed);
+                        let pkt = LAST_XINPUT_PKT[0].load(Ordering::Relaxed).max(1);
                         buf[0..4].copy_from_slice(&pkt.to_le_bytes());
                         unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), out, 16) };
                     }
@@ -1469,13 +1474,13 @@ fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                 }
                 Route::Standby => {
                     WAS_STANDBY.store(true, Ordering::Relaxed);
+                    let pkt = LAST_XINPUT_PKT[0].load(Ordering::Relaxed).max(1);
                     static STANDBY_TOLD: AtomicBool = AtomicBool::new(false);
                     if !STANDBY_TOLD.swap(true, Ordering::Relaxed) {
-                        log!("input: XInput (hook slot {i}): controller 0 serving cloaked standby pad at rest (frozen pkt={})", LAST_XINPUT_PKT[0].load(Ordering::Relaxed));
+                        log!("input: XInput (hook slot {i}): controller 0 serving cloaked standby pad at rest (frozen pkt={pkt})");
                     }
                     if !out.is_null() {
                         let mut buf = [0u8; 16];
-                        let pkt = LAST_XINPUT_PKT[0].load(Ordering::Relaxed);
                         buf[0..4].copy_from_slice(&pkt.to_le_bytes());
                         unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), out, 16) };
                     }
