@@ -383,6 +383,12 @@ struct Endpoint {
     user: usize,
 }
 
+/// Whether our user is in `n`: authenticated, not waiting on the owner's verdict. Party
+/// shows a device the network (its endpoint, the others') only from then on.
+fn signed_in(n: &Network) -> bool {
+    n.user != 0 && n.auth.is_none()
+}
+
 struct Invitation {
     network: usize,
     id: String,
@@ -415,6 +421,10 @@ struct Network {
     pending_chats: Vec<(usize, usize)>,
     /// Our user's authentication, waiting for the owner's verdict (auth.rs).
     auth: Option<auth::Pending>,
+    /// Our endpoint's creation, made before our user was in: Party queues an endpoint
+    /// until the device is authenticated, so its completion (the user and the async id)
+    /// is told once it is.
+    held_endpoint: Option<(usize, usize)>,
     /// The game's async identifier from PartyConnectToNetwork, for its completion.
     connect_async: usize,
 }
@@ -892,8 +902,9 @@ impl State {
         if !n.connected {
             return;
         }
-        let show_eps = n.local_endpoint.is_some();
-        let show_chats = self.chat_used && n.user != 0;
+        // Nothing of the others before our user is in, as Party shows them.
+        let show_eps = n.local_endpoint.is_some() && signed_in(n);
+        let show_chats = self.chat_used && signed_in(n);
         if !show_eps && !show_chats {
             return;
         }
@@ -1312,7 +1323,7 @@ fn receive(
         sender = find(s);
     }
     // Not before the game is told its user got in: a game can drop what comes before.
-    let local = s.networks[&net].local_endpoint.filter(|_| s.networks[&net].auth.is_none());
+    let local = s.networks[&net].local_endpoint.filter(|_| signed_in(&s.networks[&net]));
     let (Some(sender), Some(local)) = (sender, local) else {
         if came.elapsed() >= EARLY_WAIT {
             s.drop_message(&p, "no endpoint was shown for it in time");
@@ -1927,6 +1938,7 @@ unsafe extern "system" fn party_connect_to_network(
             local_chats: Vec::new(),
             pending_chats: Vec::new(),
             auth: None,
+            held_endpoint: None,
             connect_async: async_id,
         },
     );
@@ -2096,20 +2108,11 @@ unsafe extern "system" fn party_network_create_endpoint(
     );
     s.networks.get_mut(&net).unwrap().local_endpoint = Some(ep);
     unsafe { put(out, ep) };
-    s.push(CreateEndpointCompleted {
-        ty: CREATE_ENDPOINT_COMPLETED,
-        result: SUCCEEDED,
-        detail: 0,
-        network: net,
-        user,
-        async_id,
-        endpoint: ep,
-    });
-    s.push(EndpointCreated {
-        ty: ENDPOINT_CREATED,
-        network: net,
-        endpoint: ep,
-    });
+    if signed_in(&s.networks[&net]) {
+        s.endpoint_done(net, ep, user, async_id, SUCCEEDED);
+    } else {
+        s.networks.get_mut(&net).unwrap().held_endpoint = Some((user, async_id));
+    }
     // A game may create its endpoint right after asking to connect, before the join is
     // through: the others are told of it once it is (`JoinDone`).
     if s.networks[&net].connected {
@@ -2118,6 +2121,38 @@ unsafe extern "system" fn party_network_create_endpoint(
     log!("party-lan endpoint {entity} on network {guid}");
     s.reconcile(lan, net);
     OK
+}
+
+impl State {
+    /// Tells the game how creating our endpoint `ep` went. Failed, it's gone.
+    fn endpoint_done(&mut self, net: usize, ep: usize, user: usize, async_id: usize, result: u32) {
+        self.push(CreateEndpointCompleted {
+            ty: CREATE_ENDPOINT_COMPLETED,
+            result,
+            detail: 0,
+            network: net,
+            user,
+            async_id,
+            endpoint: ep,
+        });
+        if result == SUCCEEDED {
+            self.push(EndpointCreated { ty: ENDPOINT_CREATED, network: net, endpoint: ep });
+        } else {
+            self.endpoints.remove(&ep);
+            if let Some(n) = self.networks.get_mut(&net) {
+                n.local_endpoint = None;
+            }
+        }
+    }
+
+    /// Our user's authentication in `net` is over (`result`): an endpoint made before it
+    /// is told now, after the authentication, as Party orders them.
+    pub(super) fn release_endpoint(&mut self, net: usize, result: u32) {
+        let Some(n) = self.networks.get_mut(&net) else { return };
+        let Some((user, async_id)) = n.held_endpoint.take() else { return };
+        let Some(ep) = n.local_endpoint else { return };
+        self.endpoint_done(net, ep, user, async_id, result);
+    }
 }
 
 /// Shows the network's other members our endpoint: without it they drop what it sends.
@@ -2640,7 +2675,7 @@ mod tests {
                 descriptor: descriptor_for("g"),
                 config: Box::default(),
                 connected: true,
-                user: 0,
+                user: 1,
                 local_endpoint: Some(LOCAL),
                 remote: Vec::new(),
                 invitations: Vec::new(),
@@ -2649,6 +2684,7 @@ mod tests {
                 local_chats: Vec::new(),
                 pending_chats: Vec::new(),
                 auth: None,
+                held_endpoint: None,
                 connect_async: 0,
             },
         );
@@ -2735,6 +2771,43 @@ mod tests {
         assert_eq!(s.traffic.received, 2);
         assert_eq!(s.traffic.waited, 2);
         assert_eq!(s.traffic.dropped, 0);
+    }
+
+    /// An endpoint made before our user is in is told once the authentication is over:
+    /// made then, or gone with it.
+    #[test]
+    fn an_endpoint_made_before_the_authentication_waits_for_it() {
+        let types = |s: &State| -> Vec<u32> { s.queue.iter().map(|c| unsafe { *(c.ptr as *const u32) }).collect() };
+        let mut s = with_network();
+        s.endpoints.insert(LOCAL, Endpoint { network: NET, peer: None, entity: cstring("e"), uid: 1, device: 0, user: 1 });
+        s.networks.get_mut(&NET).unwrap().held_endpoint = Some((1, 7));
+        s.release_endpoint(NET, SUCCEEDED);
+        assert_eq!(types(&s), vec![CREATE_ENDPOINT_COMPLETED, ENDPOINT_CREATED]);
+        assert_eq!(s.networks[&NET].local_endpoint, Some(LOCAL));
+        // Nothing held: nothing more to tell.
+        s.release_endpoint(NET, SUCCEEDED);
+        assert_eq!(types(&s).len(), 2);
+
+        let mut s = with_network();
+        s.endpoints.insert(LOCAL, Endpoint { network: NET, peer: None, entity: cstring("e"), uid: 1, device: 0, user: 1 });
+        s.networks.get_mut(&NET).unwrap().held_endpoint = Some((1, 7));
+        s.release_endpoint(NET, auth::USER_NOT_AUTHORIZED);
+        assert_eq!(types(&s), vec![CREATE_ENDPOINT_COMPLETED]);
+        let c = unsafe { &*(s.queue[0].ptr as *const CreateEndpointCompleted) };
+        assert_eq!((c.result, c.async_id, c.endpoint), (auth::USER_NOT_AUTHORIZED, 7, LOCAL));
+        assert!(s.networks[&NET].local_endpoint.is_none() && !s.endpoints.contains_key(&LOCAL));
+    }
+
+    /// Before our user is in, the others aren't shown, whatever the lobby says.
+    #[test]
+    fn nothing_of_the_others_shows_before_our_user_is_in() {
+        let mut n = with_network().networks.remove(&NET).unwrap();
+        assert!(signed_in(&n));
+        n.user = 0;
+        assert!(!signed_in(&n));
+        n.user = 1;
+        n.auth = Some(auth::Pending { user: 1, entity: "E".into(), invitation: "i".into(), async_id: 0, until: Instant::now(), published: true });
+        assert!(!signed_in(&n));
     }
 
     #[test]

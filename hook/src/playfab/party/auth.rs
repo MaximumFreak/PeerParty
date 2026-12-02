@@ -371,6 +371,7 @@ impl State {
             Some(cstring(&p.invitation)),
             |c, _, _, t| c.invitation = t,
         );
+        self.release_endpoint(net, result);
         if result != SUCCEEDED {
             self.push(LocalUserRemoved { ty: LOCAL_USER_REMOVED, network: net, user: p.user, reason: REMOVED_AUTHENTICATION_FAILED });
         } else {
