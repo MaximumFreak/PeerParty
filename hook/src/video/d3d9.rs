@@ -420,6 +420,12 @@ thread_local! {
     static IN_PRESENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Whether this thread is currently inside a Direct3D 9 present hook (e.g. D3D9On12
+/// presenting through an internal DXGI swap chain, which DXGI hooks must pass through).
+pub(super) fn in_present() -> bool {
+    IN_PRESENT.with(|p| p.get())
+}
+
 struct PresentGuard(bool);
 impl PresentGuard {
     fn enter() -> (Self, bool) {
@@ -598,16 +604,30 @@ unsafe extern "system" fn create_ex_hook(d3d: usize, adapter: u32, kind: u32, hw
 }
 
 /// Runs `call` with a fullscreen device's parameters made windowed while this copy is
-/// in a pane (`call` is told whether they were), and puts the game's own values back
-/// after, so the game still sees what it asked for.
+/// in a pane (`call` is told whether they were) and with `D3DPRESENT_INTERVAL_IMMEDIATE`
+/// while compositor capture is active (so the hidden window never double-VSyncs behind
+/// the compositor), then puts the game's own values back so it still sees what it asked for.
 fn windowed(pp: *mut PresentParameters, call: impl FnOnce(bool) -> i32) -> i32 {
-    if pp.is_null() || !super::fullscreen::keep_windowed() || unsafe { (*pp).windowed } != 0 {
+    if pp.is_null() {
         return call(false);
     }
-    super::fullscreen::told("Direct3D 9");
     let game = unsafe { (*pp).clone_values() };
-    let fixed = windowed_values(game);
-    if (fixed.interval, fixed.format) != (game.interval, game.format) {
+    let want_fs = super::fullscreen::keep_windowed() && game.windowed == 0;
+    let uncap = super::capture::wanted();
+    if !want_fs && (!uncap || game.interval == D3DPRESENT_INTERVAL_IMMEDIATE) {
+        return call(false);
+    }
+    if want_fs {
+        super::fullscreen::told("Direct3D 9");
+    }
+    let mut fixed = if want_fs { windowed_values(game) } else { game };
+    if uncap && fixed.interval != D3DPRESENT_INTERVAL_IMMEDIATE {
+        fixed.interval = D3DPRESENT_INTERVAL_IMMEDIATE;
+        crate::log::throttled("present: d3d9 immediate", 1, |_| {
+            log!("video: Direct3D 9 hidden window uses D3DPRESENT_INTERVAL_IMMEDIATE (was {:#x}) so it doesn't double-VSync behind the compositor", game.interval);
+        });
+    }
+    if want_fs && (fixed.interval, fixed.format) != (game.interval, game.format) {
         log!(
             "present: the game's fullscreen Direct3D 9 device asked for present interval {:#x} and back buffer format {}; windowed takes {:#x} and {}",
             game.interval,
@@ -617,10 +637,12 @@ fn windowed(pp: *mut PresentParameters, call: impl FnOnce(bool) -> i32) -> i32 {
         );
     }
     unsafe { (*pp).set_values(fixed) };
-    let hr = call(true);
+    let hr = call(want_fs);
     unsafe { (*pp).set_values(game) };
     hr
 }
+
+const D3DPRESENT_INTERVAL_IMMEDIATE: u32 = 0x8000_0000;
 
 /// What `windowed` changes of a device's parameters.
 #[derive(Clone, Copy, PartialEq, Debug)]

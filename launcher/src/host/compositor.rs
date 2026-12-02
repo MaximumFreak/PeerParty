@@ -291,9 +291,10 @@ impl CompositorWindow {
         }
     }
 
-    /// Sets the compositor's VSync interval (`1` = full refresh, `2` = 1/2, `3` = 1/3).
+    /// Sets the compositor's VSync interval (`0` = unsynced / tearing when supported,
+    /// `1` = full refresh, `2` = 1/2, `3` = 1/3).
     pub fn set_sync_interval(&mut self, interval: u8) {
-        let interval = interval.clamp(1, 4);
+        let interval = interval.min(4);
         #[cfg(windows)]
         if let Some(w) = self.window.as_mut() {
             w.set_sync_interval(interval);
@@ -2168,6 +2169,34 @@ mod win {
                     self.update(i, pane, Some(src).filter(|s| s.0 > 0), true, true);
                 }
             }
+            self.sync_transparency();
+        }
+
+        /// DirectComposition transparency is needed whenever a GDI pane label
+        /// ("Starting...", "Waiting...", "Closed") is visible, any pane still relies on a
+        /// fallback DWM thumbnail, or not all visible panes are GPU-drawn yet. Once every
+        /// visible pane is GPU-drawn with zero labels or thumbnails, switching to an
+        /// opaque HWND flip-model swap chain enables Independent Flip and tearing.
+        fn sync_transparency(&self) {
+            let Some(gpu) = self.gpu.as_ref() else { return };
+            let has_labels = LABELS.lock().is_ok_and(|l| !l.is_empty());
+            let mut any_drawn = false;
+            let mut need_fallback = false;
+            for slot in &self.shown {
+                let Some(s) = slot.as_ref() else { continue };
+                let visible = s.display_pane.width > 0 && s.display_pane.height > 0;
+                if s.drawn {
+                    if visible {
+                        any_drawn = true;
+                    }
+                } else if visible || s.thumbnail != 0 {
+                    need_fallback = true;
+                }
+            }
+            if !any_drawn {
+                any_drawn = (0..self.surfaces.len()).any(|i| gpu.live(i));
+            }
+            gpu.set_transparency(has_labels || need_fallback || !any_drawn);
         }
 
         /// Periodic maintenance: syncs hide/show with compositor minimize, restores any
@@ -2436,6 +2465,7 @@ mod win {
             *held = labels;
             drop(held);
             unsafe { windows_sys::Win32::Graphics::Gdi::InvalidateRect(self.hwnd, std::ptr::null(), 1) };
+            self.sync_transparency();
         }
 
         /// Drains keyboard/mouse messages received by the compositor window and forwards

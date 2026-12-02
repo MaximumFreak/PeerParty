@@ -515,6 +515,13 @@ pub(super) fn now(snap: &InputSnapshot) -> (i32, i32) {
     pos
 }
 
+/// Lock-free check: true while the game is actively recentering its cursor (`SetCursorPos`
+/// mouselook loop) or hiding it (`ShowCursor(FALSE)`). Used to skip redundant synchronous
+/// `WM_SETCURSOR` synthesis on `WM_MOUSEMOVE` during 3D camera aim.
+pub(crate) fn cursor_suppressed() -> bool {
+    RECENTERING.load(Ordering::Relaxed) || HIDDEN.load(Ordering::Relaxed)
+}
+
 /// Called from `window.rs` `focus_proc` when a forwarded `WM_MOUSEMOVE` arrives:
 /// acknowledges the coalesced move in `CursorChannel` and substitutes the live-projected
 /// hardware cursor position (or lock-free virtual cursor position) so the game always sees

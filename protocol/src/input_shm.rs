@@ -933,6 +933,21 @@ impl FastMouseBlock {
         self.generation.fetch_add(1, Ordering::Release);
     }
 
+    /// Updates routing metadata (`device_key` and `flags`) and cursor coordinates without
+    /// touching `delta_x`, `delta_y`, `wheel_delta`, or `buttons` owned by the Raw Input thread.
+    pub fn write_cursor_and_meta(&self, cx: i32, cy: i32, active: bool, virtual_cursor: bool, device_key: u64) {
+        self.cursor_packed.store(Self::pack_xy(cx, cy), Ordering::Release);
+        self.write_meta(active, virtual_cursor, device_key);
+    }
+
+    /// Lock-free hot-path relative delta update directly from the Raw Input thread
+    /// (preserves `cursor_packed` when live OS cursor projection owns cursor position).
+    pub fn record_delta(&self, dx: i32, dy: i32) {
+        self.delta_x.fetch_add(dx, Ordering::Release);
+        self.delta_y.fetch_add(dy, Ordering::Release);
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+
     /// Lock-free hot-path motion update directly from the Raw Input thread.
     pub fn record_motion(&self, dx: i32, dy: i32, cx: i32, cy: i32) {
         self.cursor_packed.store(Self::pack_xy(cx, cy), Ordering::Release);
@@ -2020,5 +2035,35 @@ mod tests {
         writer.join().unwrap();
         let got = fm.read().unwrap();
         assert_eq!((got.cursor_x, got.cursor_y, got.delta_x, got.delta_y), (20_000, 20_000, 20_000, 40_000));
+    }
+
+    #[test]
+    fn fast_mouse_record_delta_and_write_cursor_and_meta_do_not_clobber_each_other() {
+        let mut backing = vec![0u64; INPUT_SHM_SIZE / 8];
+        let base = backing.as_mut_ptr() as *const u8;
+        let fm = unsafe { FastMouseBlock::from_mapping(base, INPUT_SHM_SIZE) }.unwrap();
+        fm.write(&VirtualMouse {
+            active: true,
+            cursor_x: 320,
+            cursor_y: 240,
+            delta_x: 10,
+            delta_y: -5,
+            buttons: MOUSE_LEFT,
+            wheel_delta: 120,
+            ..Default::default()
+        });
+        let g0 = fm.generation();
+        fm.record_delta(7, -3);
+        assert!(fm.generation() > g0);
+        // `record_delta` preserves cursor coordinates while accumulating deltas.
+        let got = fm.read().unwrap();
+        assert_eq!((got.cursor_x, got.cursor_y), (320, 240));
+        assert_eq!((got.delta_x, got.delta_y), (17, -8));
+
+        // `write_cursor_and_meta` updates cursor & flags without overwriting deltas/buttons/wheel.
+        fm.write_cursor_and_meta(400, 300, true, false, 0);
+        let got2 = fm.read().unwrap();
+        assert_eq!((got2.cursor_x, got2.cursor_y), (400, 300));
+        assert_eq!((got2.delta_x, got2.delta_y, got2.buttons, got2.wheel_delta), (17, -8, MOUSE_LEFT, 120));
     }
 }

@@ -62,7 +62,7 @@ mod joy;
 
 pub(crate) use device::{opened_a, opened_w, refuse_open_a, refuse_open_w};
 pub(crate) use audio::unfiltered as audio_unfiltered;
-pub(crate) use cursor::{begin_synth_setcursor, end_synth_setcursor, observe_thread_cursor, on_forwarded_mouse_move};
+pub(crate) use cursor::{begin_synth_setcursor, cursor_suppressed, end_synth_setcursor, observe_thread_cursor, on_forwarded_mouse_move};
 pub(crate) mod hid;
 mod shm;
 mod wgi;

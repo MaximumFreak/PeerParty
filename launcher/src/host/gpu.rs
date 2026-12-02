@@ -259,8 +259,13 @@ struct Shared {
     want: Mutex<(u64, Vec<PaneDraw>)>,
     /// Which panes the thread draws.
     live: Mutex<Vec<bool>>,
-    /// DXGI `Present` sync interval (`1` = full refresh, `2` = 1/2, `3` = 1/3).
+    /// DXGI `Present` sync interval (`0` = unsynced / tearing when supported, `1` = full
+    /// refresh, `2` = 1/2, `3` = 1/3).
     sync_interval: AtomicU32,
+    /// Whether DirectComposition transparency is needed so GDI pane labels or fallback
+    /// DWM thumbnails underneath the swap chain remain visible. False switches to an
+    /// opaque HWND flip-model swap chain for Independent Flip and tearing support.
+    need_transparency: AtomicBool,
     quit: AtomicBool,
 }
 
@@ -335,6 +340,7 @@ impl Gpu {
             want: Mutex::new((0, Vec::new())),
             live: Mutex::new(Vec::new()),
             sync_interval: AtomicU32::new(1),
+            need_transparency: AtomicBool::new(true),
             quit: AtomicBool::new(false),
         });
         let (frames, wake) = (Arc::new(Handle(frames)), Arc::new(WakeHandle(wake)));
@@ -354,10 +360,20 @@ impl Gpu {
         }
     }
 
-    /// Sets the DXGI `Present` sync interval (`1` = full refresh, `2` = 1/2, `3` = 1/3).
+    /// Sets the DXGI `Present` sync interval (`0` = unsynced, `1` = full refresh,
+    /// `2` = 1/2, `3` = 1/3).
     pub fn set_sync_interval(&self, interval: u8) {
-        let clamped = u32::from(interval.clamp(1, 4));
+        let clamped = u32::from(interval.min(4));
         if self.shared.sync_interval.swap(clamped, Ordering::AcqRel) != clamped {
+            unsafe { SetEvent(self.wake.0) };
+        }
+    }
+
+    /// Whether DirectComposition transparency is needed for GDI labels or fallback DWM
+    /// thumbnails. When false, the compositor uses an opaque HWND flip-model swap chain
+    /// so Windows can promote it to Independent Flip (bypassing DWM composition).
+    pub fn set_transparency(&self, need: bool) {
+        if self.shared.need_transparency.swap(need, Ordering::AcqRel) != need {
             unsafe { SetEvent(self.wake.0) };
         }
     }
@@ -421,6 +437,13 @@ impl Gpu {
 const DXGI_STATUS_OCCLUDED: i32 = 0x087A_0001;
 /// Present's flag for asking whether it could be seen, presenting nothing.
 const DXGI_PRESENT_TEST: u32 = 1;
+/// Present's flag allowing tearing / immediate scanout with `sync_interval == 0` on
+/// non-DirectComposition flip-model swap chains.
+const DXGI_PRESENT_ALLOW_TEARING: u32 = 0x200;
+/// Swap chain flag for a frame-latency waitable handle (`IDXGISwapChain2`).
+const DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT: u32 = 0x40;
+/// Swap chain flag enabling `DXGI_PRESENT_ALLOW_TEARING` on HWND flip-model swap chains.
+const DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING: u32 = 0x800;
 /// How often an occluded window is asked whether it can be seen again.
 const OCCLUDED_RETRY: std::time::Duration = std::time::Duration::from_millis(250);
 /// Win32 `WAIT_OBJECT_0`.
@@ -432,6 +455,14 @@ const CONTENT_WAIT_MS: u32 = 4;
 const MAX_WAIT_TIMEOUTS: u32 = 5;
 /// Present duration above which a stall is logged to the session's hook logs.
 const PRESENT_STALL_MS: u128 = 200;
+
+/// DXGI `Present(sync_interval, flags)` arguments: tearing is only legal when
+/// `sync_interval == 0` on an HWND flip-model swap chain created with `ALLOW_TEARING`.
+fn present_args(sync_interval: u32, composition: bool, allow_tearing: bool) -> (u32, u32) {
+    let interval = sync_interval.min(4);
+    let flags = if interval == 0 && !composition && allow_tearing { DXGI_PRESENT_ALLOW_TEARING } else { 0 };
+    (interval, flags)
+}
 
 const HLSL: &str = r#"
 struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
@@ -625,6 +656,13 @@ struct Renderer {
     ctx: usize,
     ctx4: usize,
     swap: usize,
+    /// True when `swap` is bound through DirectComposition (transparent alpha); false
+    /// when `swap` is an opaque HWND flip-model swap chain (Independent Flip eligible).
+    composition: bool,
+    /// True when DXGI reports `DXGI_FEATURE_PRESENT_ALLOW_TEARING` support on this OS/GPU.
+    allow_tearing: bool,
+    /// Set if switching to an HWND flip-model swap chain failed so it isn't retried every frame.
+    hwnd_flip_failed: bool,
     dcomp_dev: usize,
     dcomp_target: usize,
     dcomp_visual: usize,
@@ -774,8 +812,22 @@ impl Display {
     }
 }
 
+const IID_IDXGIFACTORY5: Guid = Guid(0x7632e1f5, 0xee65, 0x4dca, [0x87, 0xfd, 0x84, 0xcd, 0x75, 0xf8, 0x83, 0x8d]);
 const IID_IDXGIOUTPUT6: Guid = Guid(0x068346e8, 0xaaec, 0x4b84, [0xad, 0xd7, 0x13, 0x7f, 0x51, 0x3f, 0x77, 0xa1]);
 const IID_IDXGISWAPCHAIN3: Guid = Guid(0x94d99bdb, 0xf1f8, 0x4ab0, [0xb2, 0x36, 0x7d, 0xa0, 0x17, 0x0e, 0xda, 0xb1]);
+
+/// Queries `IDXGIFactory5::CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING)`.
+fn query_allow_tearing(factory: usize) -> bool {
+    let f5 = query(factory, &IID_IDXGIFACTORY5);
+    if f5 == 0 {
+        return false;
+    }
+    let mut allow = 0u32;
+    // IDXGIFactory5::CheckFeatureSupport is slot 28; DXGI_FEATURE_PRESENT_ALLOW_TEARING = 0.
+    let hr = vcall!(f5, 28, fn(u32, *mut u32, u32) -> i32, 0, &mut allow, 4);
+    release(f5);
+    hr >= 0 && allow != 0
+}
 
 /// DXGI_OUTPUT_DESC1.
 #[repr(C)]
@@ -922,11 +974,21 @@ fn luid_of(handle: HANDLE) -> Option<Luid> {
 }
 
 impl Renderer {
-    /// A device on the adapter `luid` and a swap chain on `hwnd`.
+    /// A device on the adapter `luid` and a swap chain on `hwnd` (starting in
+    /// DirectComposition mode so startup labels and fallback thumbnails show through).
+    #[cfg_attr(not(test), allow(dead_code))]
     fn new(hwnd: HWND, luid: Luid) -> Option<Renderer> {
+        Renderer::new_with_mode(hwnd, luid, true)
+    }
+
+    /// A device on the adapter `luid` and a swap chain on `hwnd`, choosing
+    /// DirectComposition when `use_composition` is true or an opaque HWND flip-model swap
+    /// chain (Independent Flip + tearing eligible) when false.
+    fn new_with_mode(hwnd: HWND, luid: Luid, use_composition: bool) -> Option<Renderer> {
         let f = factory()?;
         let f4 = query(f, &IID_IDXGIFACTORY4);
         let f2 = query(f, &IID_IDXGIFACTORY2);
+        let allow_tearing = query_allow_tearing(f);
         let mut adapter = 0usize;
         if f4 != 0 {
             // IDXGIFactory4::EnumAdapterByLuid is slot 26.
@@ -943,6 +1005,9 @@ impl Renderer {
             ctx: 0,
             ctx4: 0,
             swap: 0,
+            composition: false,
+            allow_tearing,
+            hwnd_flip_failed: false,
             dcomp_dev: 0,
             dcomp_target: 0,
             dcomp_visual: 0,
@@ -969,7 +1034,7 @@ impl Renderer {
         let mut fl = 0u32;
         let ok = adapter != 0
             && create.is_some_and(|c| unsafe { c(adapter, 0, 0, 0x20, std::ptr::null(), 0, 7, &mut r.dev, &mut fl, &mut r.ctx) } >= 0)
-            && r.setup(f2);
+            && r.setup(f2, use_composition);
         for o in [adapter, f2, f4, f] {
             release(o);
         }
@@ -979,7 +1044,25 @@ impl Renderer {
         ok.then_some(r)
     }
 
-    fn setup(&mut self, f2: usize) -> bool {
+    fn swap_flags(&self) -> u32 {
+        let mut flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+        if !self.composition && self.allow_tearing {
+            flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+        }
+        flags
+    }
+
+    fn swap_mode_desc(&self) -> &'static str {
+        if self.composition {
+            "DirectComposition"
+        } else if self.allow_tearing {
+            "HWND flip (Independent Flip, tearing-capable)"
+        } else {
+            "HWND flip (Independent Flip)"
+        }
+    }
+
+    fn setup(&mut self, f2: usize, use_composition: bool) -> bool {
         self.dev1 = query(self.dev, &IID_ID3D11DEVICE1);
         self.dev5 = query(self.dev, &IID_ID3D11DEVICE5);
         self.ctx4 = query(self.ctx, &IID_ID3D11DEVICECONTEXT4);
@@ -1043,27 +1126,34 @@ impl Renderer {
             return false;
         }
         note_external_osd();
-        let (w, h) = client_size(self.hwnd);
         self.fence_event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+        if !self.attach_swap_chain(f2, use_composition) {
+            return false;
+        }
+        if self.display.hdr {
+            eprintln!("peerparty: session: the window's display is in HDR; it draws in scRGB (SDR white {:.0} nits)", self.display.sdr_white * 80.0);
+        }
+        true
+    }
+
+    /// Creates and binds either a premultiplied DirectComposition flip swap chain (when
+    /// GDI labels or fallback DWM thumbnails need to show through) or an opaque HWND
+    /// flip-model swap chain (allowing Windows Independent Flip and tearing).
+    fn attach_swap_chain(&mut self, f2: usize, use_composition: bool) -> bool {
+        let (w, h) = client_size(self.hwnd);
+        let (w, h) = (w.max(1), h.max(1));
         let (format, space) = self.display.swap_format();
-        // Prefer a premultiplied DirectComposition flip swap chain (3 buffers) so the
-        // full-monitor borderless compositor window stays cleanly DWM-composed without
-        // Direct Flip / MPO transitions (which can stall Present or flash the desktop on
-        // close). Fall back to an HWND flip swap chain (3 buffers) where dcomp.dll is
-        // unavailable.
-        if !self.setup_composition(f2, w.max(1), h.max(1), format) {
-            // DXGI_SWAP_CHAIN_DESC1: the display's format, 3 buffers, flip-discard, its
-            // latency waitable.
-            let desc: [u32; 12] = [w.max(1), h.max(1), format, 0, 1, 0, 0x20, 3, 0, 4, 0, 0x40];
-            // IDXGIFactory2::CreateSwapChainForHwnd is slot 15.
-            if !ok(vcall!(f2, 15, fn(usize, HWND, *const u32, usize, usize, *mut usize) -> i32, self.dev, self.hwnd, desc.as_ptr(), 0, 0, &mut self.swap)) {
+        if use_composition {
+            if !self.setup_composition(f2, w, h, format) && !self.setup_hwnd_flip(f2, w, h, format) {
+                return false;
+            }
+        } else if !self.setup_hwnd_flip(f2, w, h, format) {
+            self.hwnd_flip_failed = true;
+            if !self.setup_composition(f2, w, h, format) {
                 return false;
             }
         }
         self.set_color_space(space);
-        if self.display.hdr {
-            eprintln!("peerparty: session: the window's display is in HDR; it draws in scRGB (SDR white {:.0} nits)", self.display.sdr_white * 80.0);
-        }
         // No Alt+Enter fullscreen of DXGI's own: the window manages itself.
         vcall!(f2, 8, fn(HWND, u32) -> i32, self.hwnd, 0x1 | 0x2);
         let swap2 = query(self.swap, &IID_IDXGISWAPCHAIN2);
@@ -1072,8 +1162,86 @@ impl Renderer {
             self.waitable = vcall!(swap2, 33, fn() -> HANDLE); // GetFrameLatencyWaitableObject
             release(swap2);
         }
-        self.size = (w.max(1), h.max(1));
+        self.size = (w, h);
         true
+    }
+
+    /// Releases the current swap chain (and any DirectComposition visual tree) without
+    /// touching the D3D11 device or opened pane textures.
+    fn teardown_swap_chain(&mut self) {
+        if !self.waitable.is_null() {
+            unsafe { CloseHandle(self.waitable) };
+            self.waitable = std::ptr::null_mut();
+        }
+        if self.dcomp_visual != 0 {
+            vcall!(self.dcomp_visual, 15, fn(usize) -> i32, 0); // SetContent(NULL)
+        }
+        if self.dcomp_target != 0 {
+            vcall!(self.dcomp_target, 3, fn(usize) -> i32, 0); // SetRoot(NULL)
+        }
+        if self.dcomp_dev != 0 {
+            vcall!(self.dcomp_dev, 3, fn() -> i32); // Commit
+            vcall!(self.dcomp_dev, 4, fn() -> i32); // WaitForCommitCompletion
+        }
+        if self.ctx != 0 {
+            vcall!(self.ctx, 110, fn() -> ()); // ClearState
+            vcall!(self.ctx, 111, fn() -> ()); // Flush
+        }
+        for o in [&mut self.dcomp_visual, &mut self.dcomp_target, &mut self.dcomp_dev, &mut self.rtv, &mut self.swap] {
+            release(*o);
+            *o = 0;
+        }
+        self.composition = false;
+        self.size = (0, 0);
+    }
+
+    /// Switches between DirectComposition and opaque HWND flip-model swap chain in place
+    /// without recreating the D3D11 device or reopening any copy's shared textures.
+    /// Returns true if the requested mode is now active.
+    fn switch_swap_chain(&mut self, use_composition: bool) -> bool {
+        if self.composition == use_composition && self.swap != 0 {
+            return true;
+        }
+        let Some(f) = factory() else { return false };
+        let f2 = query(f, &IID_IDXGIFACTORY2);
+        release(f);
+        if f2 == 0 {
+            return false;
+        }
+        self.teardown_swap_chain();
+        let ok = self.attach_swap_chain(f2, use_composition);
+        release(f2);
+        ok && self.composition == use_composition
+    }
+
+    /// Creates an opaque HWND flip-discard swap chain (3 buffers), enabling
+    /// `DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING` when supported.
+    fn setup_hwnd_flip(&mut self, f2: usize, w: u32, h: u32, format: u32) -> bool {
+        let mut flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+        if self.allow_tearing {
+            flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+        }
+        // DXGI_SWAP_CHAIN_DESC1: 3 buffers, DXGI_SCALING_STRETCH (0),
+        // DXGI_SWAP_EFFECT_FLIP_DISCARD (4), DXGI_ALPHA_MODE_UNSPECIFIED (0).
+        let mut desc: [u32; 12] = [w, h, format, 0, 1, 0, 0x20, 3, 0, 4, 0, flags];
+        // IDXGIFactory2::CreateSwapChainForHwnd is slot 15.
+        let hr = vcall!(f2, 15, fn(usize, HWND, *const u32, usize, usize, *mut usize) -> i32, self.dev, self.hwnd, desc.as_ptr(), 0, 0, &mut self.swap);
+        if hr >= 0 && self.swap != 0 {
+            self.composition = false;
+            return true;
+        }
+        // Retry without ALLOW_TEARING if the driver rejected that flag on this output.
+        if self.allow_tearing {
+            desc[11] = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+            let hr = vcall!(f2, 15, fn(usize, HWND, *const u32, usize, usize, *mut usize) -> i32, self.dev, self.hwnd, desc.as_ptr(), 0, 0, &mut self.swap);
+            if hr >= 0 && self.swap != 0 {
+                self.allow_tearing = false;
+                self.composition = false;
+                return true;
+            }
+        }
+        self.swap = 0;
+        false
     }
 
     /// Creates a premultiplied DirectComposition flip-discard swap chain (3 buffers) and
@@ -1095,7 +1263,7 @@ impl Renderer {
         // DXGI_SWAP_CHAIN_DESC1: 3 buffers, DXGI_SCALING_STRETCH (0),
         // DXGI_SWAP_EFFECT_FLIP_DISCARD (4), DXGI_ALPHA_MODE_PREMULTIPLIED (1),
         // DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT (0x40).
-        let desc: [u32; 12] = [w, h, format, 0, 1, 0, 0x20, 3, 0, 4, 1, 0x40];
+        let desc: [u32; 12] = [w, h, format, 0, 1, 0, 0x20, 3, 0, 4, 1, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT];
         let mut swap = 0usize;
         let mut target = 0usize;
         let mut visual = 0usize;
@@ -1126,6 +1294,7 @@ impl Renderer {
             return false;
         }
         self.swap = swap;
+        self.composition = true;
         self.dcomp_dev = dcomp_dev;
         self.dcomp_target = target;
         self.dcomp_visual = visual;
@@ -1205,8 +1374,9 @@ impl Renderer {
             vcall!(self.ctx, 110, fn() -> ());
             let (format, space) = self.display.swap_format();
             // IDXGISwapChain::ResizeBuffers (13), same count, the display's format, the
-            // same flags.
-            if vcall!(self.swap, 13, fn(u32, u32, u32, u32, u32) -> i32, 0, w, h, format, 0x40) < 0 {
+            // same flags (`ALLOW_TEARING` must be preserved when created with it).
+            let flags = self.swap_flags();
+            if vcall!(self.swap, 13, fn(u32, u32, u32, u32, u32) -> i32, 0, w, h, format, flags) < 0 {
                 return None;
             }
             self.set_color_space(space);
@@ -1949,10 +2119,11 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
             })
             && failed_luid != Some(luid)
         {
-            gpu = Renderer::new(hwnd, luid);
+            let want_comp = shared.need_transparency.load(Ordering::Acquire);
+            gpu = Renderer::new_with_mode(hwnd, luid, want_comp);
             wait_timeouts = 0;
             if let Some(r) = &gpu {
-                let mode = if r.dcomp_dev != 0 { "DirectComposition" } else { "HWND" };
+                let mode = r.swap_mode_desc();
                 note_all(&panes, &format!("session: compositor swap chain ready ({mode}, 3 buffers, {})", if r.display.hdr { "HDR scRGB" } else { "SDR" }));
             } else {
                 failed_luid = Some(luid);
@@ -1963,6 +2134,24 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
             set_live(shared, &panes, false);
             continue;
         };
+        let want_comp = shared.need_transparency.load(Ordering::Acquire);
+        if r.composition != want_comp && (want_comp || !r.hwnd_flip_failed) {
+            if r.switch_swap_chain(want_comp) {
+                let mode = r.swap_mode_desc();
+                note_all(&panes, &format!("session: compositor swap chain switched to {mode}"));
+                dirty = true;
+            } else if r.swap == 0 {
+                note_all(&panes, "session: compositor swap chain switch lost the swap chain; making a new device");
+                set_live(shared, &panes, false);
+                reset_gpu(&mut panes);
+                gpu = None;
+                failed_luid = None;
+                continue;
+            } else if !want_comp {
+                r.hwnd_flip_failed = true;
+                note_all(&panes, "session: compositor HWND flip swap chain unavailable; staying on DirectComposition");
+            }
+        }
         if r.check_display() {
             dirty = true;
         }
@@ -2033,9 +2222,9 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
         if !fresh && !dirty {
             continue;
         }
-        let sync_interval = shared.sync_interval.load(Ordering::Acquire).clamp(1, 4);
+        let sync_interval = shared.sync_interval.load(Ordering::Acquire).min(4);
         if !r.waitable.is_null() {
-            let rc = unsafe { WaitForSingleObjectEx(r.waitable, 100 * sync_interval, 1) };
+            let rc = unsafe { WaitForSingleObjectEx(r.waitable, 100 * sync_interval.max(1), 1) };
             if rc != WAIT_OBJECT_0 {
                 wait_timeouts += 1;
                 // Release frame pacing right away so copies aren't throttled while the
@@ -2076,9 +2265,10 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
             continue;
         };
         let drawn = r.draw(rtv, &mut panes, &take);
-        // IDXGISwapChain::Present (8): vsync (1 = full, 2 = 1/2, 3 = 1/3 display refresh).
+        // IDXGISwapChain::Present (8): 0 = immediate/tearing, 1 = full, 2 = 1/2, 3 = 1/3.
+        let (interval, flags) = present_args(sync_interval, r.composition, r.allow_tearing);
         let present_at = std::time::Instant::now();
-        let hr = vcall!(r.swap, 8, fn(u32, u32) -> i32, sync_interval, 0);
+        let hr = vcall!(r.swap, 8, fn(u32, u32) -> i32, interval, flags);
         let present_ms = present_at.elapsed().as_millis();
         if present_ms >= PRESENT_STALL_MS {
             stall_logs += 1;
@@ -2831,6 +3021,55 @@ mod tests {
         release(ctx4);
         release(ctx);
         release(dev);
+        unsafe { DestroyWindow(hwnd) };
+    }
+
+    #[test]
+    fn present_args_only_allow_tearing_when_unsynced_on_hwnd_flip() {
+        assert_eq!(present_args(0, false, true), (0, DXGI_PRESENT_ALLOW_TEARING));
+        assert_eq!(present_args(0, false, false), (0, 0));
+        assert_eq!(present_args(0, true, true), (0, 0), "DirectComposition cannot use ALLOW_TEARING");
+        assert_eq!(present_args(1, false, true), (1, 0), "sync_interval > 0 forbids ALLOW_TEARING");
+        assert_eq!(present_args(2, false, true), (2, 0));
+        assert_eq!(present_args(9, false, true), (4, 0), "clamped to DXGI max sync interval 4");
+    }
+
+    /// Switching the live swap chain from DirectComposition to an opaque HWND flip-model
+    /// swap chain (Independent Flip / tearing-capable) and back succeeds on the same HWND
+    /// without recreating the D3D11 device.
+    #[test]
+    fn swap_chain_switches_between_dcomp_and_hwnd_flip_cleanly() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP};
+        let class = wide("STATIC");
+        let hwnd = unsafe { CreateWindowExW(0, class.as_ptr(), class.as_ptr(), WS_POPUP, 0, 0, 64, 64, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null()) };
+        assert!(!hwnd.is_null());
+        let mut r = Renderer::new_with_mode(hwnd, default_luid().expect("an adapter"), true).expect("renderer");
+        let orig_dev = r.dev;
+        if system_proc("dcomp.dll", c"DCompositionCreateDevice").is_some() {
+            assert!(r.composition, "starts in DirectComposition mode");
+            assert_ne!(r.dcomp_dev, 0);
+        }
+        // Switch to opaque HWND flip-model swap chain.
+        assert!(r.switch_swap_chain(false), "switching to HWND flip-model swap chain must succeed");
+        assert!(!r.composition);
+        assert_eq!(r.dcomp_dev, 0);
+        assert_eq!(r.dev, orig_dev, "D3D11 device stays alive across swap chain switch");
+        assert!(r.target().is_some(), "backbuffer RTV ready on HWND flip swap chain");
+        let (interval, flags) = present_args(0, r.composition, r.allow_tearing);
+        let hr = vcall!(r.swap, 8, fn(u32, u32) -> i32, interval, flags);
+        assert!(hr >= 0, "Present({interval}, {flags:#x}) on HWND flip swap chain failed: {hr:#x}");
+
+        // Switch back to DirectComposition (e.g. if a player exits and a GDI label shows).
+        if system_proc("dcomp.dll", c"DCompositionCreateDevice").is_some() {
+            assert!(r.switch_swap_chain(true), "switching back to DirectComposition must succeed");
+            assert!(r.composition);
+            assert_ne!(r.dcomp_dev, 0);
+            assert_eq!(r.dev, orig_dev);
+            assert!(r.target().is_some(), "backbuffer RTV ready on DirectComposition swap chain");
+            let hr = vcall!(r.swap, 8, fn(u32, u32) -> i32, 1, 0);
+            assert!(hr >= 0, "Present(1, 0) on DirectComposition failed: {hr:#x}");
+        }
+        drop(r);
         unsafe { DestroyWindow(hwnd) };
     }
 }

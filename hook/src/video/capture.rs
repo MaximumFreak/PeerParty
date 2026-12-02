@@ -948,18 +948,18 @@ struct HeapProperties {
 }
 
 #[repr(C)]
-struct ResourceDesc {
-    dimension: u32,
-    alignment: u64,
-    width: u64,
-    height: u32,
-    depth: u16,
-    mips: u16,
-    format: u32,
-    sample_count: u32,
-    sample_quality: u32,
-    layout: u32,
-    flags: u32,
+pub(super) struct ResourceDesc {
+    pub dimension: u32,
+    pub alignment: u64,
+    pub width: u64,
+    pub height: u32,
+    pub depth: u16,
+    pub mips: u16,
+    pub format: u32,
+    pub sample_count: u32,
+    pub sample_quality: u32,
+    pub layout: u32,
+    pub flags: u32,
 }
 
 #[repr(C)]
@@ -1003,7 +1003,7 @@ pub struct D3d12Capture {
 unsafe impl Send for D3d12Capture {}
 
 impl D3d12Capture {
-    fn new(device: usize, queue: usize, width: u32, height: u32, format: u32) -> Option<D3d12Capture> {
+    pub(super) fn new(device: usize, queue: usize, width: u32, height: u32, format: u32) -> Option<D3d12Capture> {
         vcall!(device, 1, fn() -> u32);
         vcall!(queue, 1, fn() -> u32);
         let mut c = D3d12Capture {
@@ -1021,6 +1021,20 @@ impl D3d12Capture {
             value: 0,
         };
         c.make().then_some(c)
+    }
+
+    pub(super) fn report_as(&self, color_space: u32, api: &str) {
+        let kind = Kind { width: self.width, height: self.height, format: self.format, color_space };
+        report(self.generation, &self.handles[..SLOTS], self.handles[SLOTS], self.handles[SLOTS + 1], kind, api);
+    }
+
+    pub(super) fn content_fence(&self) -> usize {
+        self.content
+    }
+
+    #[cfg(test)]
+    pub(super) fn handle(&self, slot: usize) -> HANDLE {
+        self.handles[slot]
     }
 
     fn make(&mut self) -> bool {
@@ -1102,15 +1116,16 @@ impl D3d12Capture {
         vcall!(fence, 8, fn() -> u64)
     }
 
-    /// Copies `buffer` (the back buffer about to be presented) into a free slot.
-    fn capture(&mut self, buffer: usize) {
+    /// Copies `buffer` (the back buffer about to be presented) into a free slot, returning
+    /// the signalled content-fence value if a copy was submitted.
+    pub(super) fn capture_and_signal(&mut self, buffer: usize) -> Option<u64> {
         let done = Self::completed(self.content);
-        let Some(li) = self.lists.iter().position(|l| l.2 <= done) else { return };
-        let Some(slot) = pick(self.generation, Self::completed(self.release_fence)) else { return };
+        let li = self.lists.iter().position(|l| l.2 <= done)?;
+        let slot = pick(self.generation, Self::completed(self.release_fence))?;
         let (alloc, list, _) = self.lists[li];
         // ID3D12CommandAllocator::Reset (8); ID3D12GraphicsCommandList::Reset (10).
         if vcall!(alloc, 8, fn() -> i32) < 0 || vcall!(list, 10, fn(usize, usize) -> i32, alloc, 0) < 0 {
-            return;
+            return None;
         }
         let dst = self.textures[slot];
         let before = [barrier(buffer, STATE_COMMON, STATE_COPY_SOURCE), barrier(dst, STATE_COMMON, STATE_COPY_DEST)];
@@ -1120,7 +1135,7 @@ impl D3d12Capture {
         vcall!(list, 17, fn(usize, usize) -> (), dst, buffer);
         vcall!(list, 26, fn(u32, *const Barrier) -> (), 2, after.as_ptr());
         if vcall!(list, 9, fn() -> i32) < 0 {
-            return;
+            return None;
         }
         // ID3D12CommandQueue::ExecuteCommandLists (10), then Signal (14).
         vcall!(self.queue, 10, fn(u32, *const usize) -> (), 1, &list);
@@ -1128,6 +1143,12 @@ impl D3d12Capture {
         vcall!(self.queue, 14, fn(usize, u64) -> i32, self.content, self.value);
         self.lists[li].2 = self.value;
         publish(self.generation, slot, self.value);
+        Some(self.value)
+    }
+
+    /// Copies `buffer` (the back buffer about to be presented) into a free slot.
+    fn capture(&mut self, buffer: usize) {
+        let _ = self.capture_and_signal(buffer);
     }
 }
 

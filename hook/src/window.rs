@@ -729,9 +729,12 @@ unsafe extern "system" fn focus_proc(h: HWND, m: u32, w: usize, l: isize) -> isi
     // The game's window sits behind the session's, so Windows never sends it WM_SETCURSOR.
     // Synthesize it right before forwarded mouse moves and button presses (just as Windows
     // does), so engines that set their cursor in WM_SETCURSOR or via WNDCLASS.hCursor
-    // update the session's hardware pointer immediately.
+    // update the session's hardware pointer immediately. Skip on WM_MOUSEMOVE while the
+    // game is already hiding or recentering its cursor (3D camera aim) to avoid redundant
+    // synchronous WndProc re-entry on every mouse packet.
     if spoof
         && matches!(m, WM_MOUSEMOVE | 0x0201 | 0x0203 | 0x0204 | 0x0206 | 0x0207 | 0x0209 | 0x020B | 0x020D)
+        && !(m == WM_MOUSEMOVE && crate::input::cursor_suppressed())
         && !IN_SYNTH_SETCURSOR.with(|f| f.replace(true))
     {
         let mut guard = SynthCursorGuard(false);

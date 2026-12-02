@@ -107,6 +107,11 @@ pub struct InputBlock {
     /// so a controller arriving, switching, or leaving notifies the game once (not when
     /// the overlay opens or closes).
     last_pad: Option<(bool, Option<u8>, u64)>,
+    /// True while the high-priority `peerparty-rawinput` thread writes mouse deltas,
+    /// buttons, and wheel directly into `FastMouseBlock` for this copy (pinned or active
+    /// shared mouse), so `publish()` updates only cursor/metadata without overwriting
+    /// fresher lock-free motion totals.
+    direct_mouse: bool,
 }
 
 /// The size mapped: 32 KiB (`INPUT_SHM_SIZE`), holding the core header, cursor channel,
@@ -188,7 +193,7 @@ impl InputBlock {
             return None;
         }
         let mapping = std::sync::Arc::new(InputMapping { map, view: view.Value.cast(), file });
-        let b = InputBlock { name: backing.to_env_string(), mapping, last: None, last_pad: None };
+        let b = InputBlock { name: backing.to_env_string(), mapping, last: None, last_pad: None, direct_mouse: false };
         b.header().init_mode(initial);
         Some(b)
     }
@@ -219,7 +224,7 @@ impl InputBlock {
         let name = ShmBacking::FileMmap { path: file.path.to_string_lossy().into_owned() }.to_env_string();
         let view = map.as_ptr();
         let mapping = std::sync::Arc::new(InputMapping { map, view, file: Some(file) });
-        let b = InputBlock { name, mapping, last: None, last_pad: None };
+        let b = InputBlock { name, mapping, last: None, last_pad: None, direct_mouse: false };
         b.header().init_mode(initial);
         Some(b)
     }
@@ -245,6 +250,12 @@ impl InputBlock {
         self.mapping.cursor_bitmap()
     }
 
+    /// Marks whether `peerparty-rawinput` (`DirectRouting`) currently owns lock-free
+    /// `FastMouseBlock` delta/button/wheel updates for this copy.
+    pub fn set_direct_mouse(&mut self, on: bool) {
+        self.direct_mouse = on;
+    }
+
     /// Publishes `s`, unless it's the one published last. Updates lock-free `FastMouseBlock`,
     /// `FastKeyboardBlock`, and `MultiPadsBlock` alongside `InputHeader` (only bumping each
     /// sub-block when its own slice actually changed to keep seqlock contention at zero).
@@ -259,10 +270,20 @@ impl InputBlock {
         let core_changed = prev.is_none_or(|p| p.mode != s.mode || p.flags != s.flags || p.wheel != s.wheel || p.pane != s.pane || p.pad != s.pad);
         if mouse_changed && let Some(fm) = self.mapping.fast_mouse() {
             let direct_mouse_owned = s.mode == InputMode::Virtual
-                && s.mouse.device_key != 0
-                && prev.is_some_and(|p| p.mode == InputMode::Virtual && p.mouse.device_key == s.mouse.device_key);
+                && s.mouse.active
+                && (self.direct_mouse || s.mouse.device_key != 0)
+                && prev.is_some_and(|p| {
+                    p.mode == InputMode::Virtual
+                        && p.mouse.active
+                        && p.mouse.device_key == s.mouse.device_key
+                        && p.mouse.virtual_cursor == s.mouse.virtual_cursor
+                });
             if direct_mouse_owned {
-                fm.write_meta(s.mouse.active, s.mouse.virtual_cursor, s.mouse.device_key);
+                if s.mouse.virtual_cursor || s.mouse.device_key != 0 {
+                    fm.write_meta(s.mouse.active, s.mouse.virtual_cursor, s.mouse.device_key);
+                } else {
+                    fm.write_cursor_and_meta(s.mouse.cursor_x, s.mouse.cursor_y, s.mouse.active, s.mouse.virtual_cursor, s.mouse.device_key);
+                }
             } else {
                 fm.write(&s.mouse);
             }
@@ -461,12 +482,16 @@ pub struct DirectMouseTarget {
     pub active: bool,
 }
 
-/// Snapshot of pinned KB/M routing read lock-free (via version check) by the dedicated
-/// Raw Input thread on every `WM_INPUT` packet.
+/// Snapshot of pinned and active shared KB/M routing read lock-free (via version check)
+/// by the dedicated Raw Input thread on every `WM_INPUT` packet.
 #[derive(Clone, Default)]
 pub struct DirectRouting {
     pub keyboards: HashMap<u64, DirectKbTarget>,
     pub mice: HashMap<u64, DirectMouseTarget>,
+    /// Active shared (unpinned) mouse target (the focused pane when its mouse binding is
+    /// `KbmDeviceBinding::Shared`), so raw deltas/buttons/wheel land in `FastMouseBlock`
+    /// at full mouse polling rate instead of waiting for the 60 Hz session host tick.
+    pub shared_mouse: Option<DirectMouseTarget>,
     /// True while any overlay/Layout Studio/dialog owns global input (suppresses direct game posting).
     pub paused: bool,
 }
@@ -959,7 +984,7 @@ impl InputHub {
     /// Raw Input thread so pinned keyboards and mice write straight into SHM and post
     /// directly to their target game windows with zero host-tick wait.
     pub fn set_direct_routing(&mut self, routing: DirectRouting) {
-        if !routing.keyboards.is_empty() || !routing.mice.is_empty() {
+        if !routing.keyboards.is_empty() || !routing.mice.is_empty() || routing.shared_mouse.is_some() {
             self.want_kbm();
         }
         #[cfg(windows)]
@@ -1640,12 +1665,12 @@ mod raw {
     }
 
     /// Per-thread state on the dedicated `peerparty-rawinput` thread (zero locks on hot path!).
-    struct ThreadState {
+    pub(super) struct ThreadState {
         dev_gen: u64,
         /// `hDevice -> stable kbm_device_key`
         dev_keys: HashMap<isize, u64>,
         routing_ver: u64,
-        routing: Arc<DirectRouting>,
+        pub(super) routing: Arc<DirectRouting>,
         /// Per-pinned-keyboard Win32 256-byte key state for independent `ToUnicodeEx`.
         kb_states: HashMap<u64, [u8; 256]>,
         /// Per-pinned-mouse virtual cursor coordinates `(cx, cy)` & coalesced move seq.
@@ -1767,12 +1792,11 @@ mod raw {
                 }
             }
             if !st.routing.paused {
-                for (&dev, target) in &st.routing.mice {
-                    let was_vc = !old_paused && old_routing.mice.get(&dev).is_some_and(|t| t.active && t.virtual_cursor);
+                let mut init_vc = |key: u64, target: &super::DirectMouseTarget, was_vc: bool| {
                     if target.active && target.virtual_cursor && !was_vc {
                         let w = target.client_w.max(1) as i32;
                         let h = target.client_h.max(1) as i32;
-                        let pos = st.mouse_pos.entry(dev).or_insert((w / 2, h / 2));
+                        let pos = st.mouse_pos.entry(key).or_insert((w / 2, h / 2));
                         pos.0 = pos.0.clamp(0, w - 1);
                         pos.1 = pos.1.clamp(0, h - 1);
                         if let Some(fm) = target.mapping.fast_mouse() {
@@ -1782,6 +1806,14 @@ mod raw {
                             wake.signal();
                         }
                     }
+                };
+                for (&dev, target) in &st.routing.mice {
+                    let was_vc = !old_paused && old_routing.mice.get(&dev).is_some_and(|t| t.active && t.virtual_cursor);
+                    init_vc(dev, target, was_vc);
+                }
+                if let Some(target) = st.routing.shared_mouse.as_ref() {
+                    let was_vc = !old_paused && old_routing.shared_mouse.as_ref().is_some_and(|t| t.active && t.virtual_cursor);
+                    init_vc(0, target, was_vc);
                 }
             }
             st.routing_ver = ver;
@@ -1862,14 +1894,20 @@ mod raw {
         }
     }
 
-    fn direct_mouse(st: &mut ThreadState, device: u64, events: &[RawEvent]) {
-        let Some(target) = st.routing.mice.get(&device).cloned() else { return };
+    pub(super) fn direct_mouse(st: &mut ThreadState, device: u64, events: &[RawEvent]) {
+        let (target, pos_key) = match st.routing.mice.get(&device) {
+            Some(t) => (t.clone(), device),
+            None => match st.routing.shared_mouse.as_ref() {
+                Some(t) => (t.clone(), 0u64),
+                None => return,
+            },
+        };
         if st.routing.paused || !target.active {
             return;
         }
         let w = target.client_w.max(1);
         let h = target.client_h.max(1);
-        let pos = st.mouse_pos.entry(device).or_insert((w as i32 / 2, h as i32 / 2));
+        let pos = st.mouse_pos.entry(pos_key).or_insert((w as i32 / 2, h as i32 / 2));
         if target.virtual_cursor
             && let Some(fm) = target.mapping.fast_mouse()
         {
@@ -1883,10 +1921,16 @@ mod raw {
         for &ev in events {
             match ev {
                 RawEvent::Motion { dx, dy, .. } => {
-                    pos.0 = pos.0.saturating_add(dx).clamp(0, w as i32 - 1);
-                    pos.1 = pos.1.saturating_add(dy).clamp(0, h as i32 - 1);
-                    if let Some(fm) = target.mapping.fast_mouse() {
-                        fm.record_motion(dx, dy, pos.0, pos.1);
+                    if target.virtual_cursor {
+                        pos.0 = pos.0.saturating_add(dx).clamp(0, w as i32 - 1);
+                        pos.1 = pos.1.saturating_add(dy).clamp(0, h as i32 - 1);
+                        if let Some(fm) = target.mapping.fast_mouse() {
+                            fm.record_motion(dx, dy, pos.0, pos.1);
+                        }
+                    } else if let Some(fm) = target.mapping.fast_mouse() {
+                        // Live OS cursor mode: write raw deltas at full hardware polling
+                        // rate without touching `cursor_packed` (live OS cursor owns that).
+                        fm.record_delta(dx, dy);
                     }
                     moved = true;
                 }
@@ -1957,13 +2001,13 @@ mod raw {
                 });
                 let post = if let Some(ch) = target.mapping.cursor_channel() {
                     let seq = ch.record_move(mk as u32, cx, cy);
-                    let in_flight = st.mouse_move_posted.get(&device).is_some_and(|&(last, at)| {
+                    let in_flight = st.mouse_move_posted.get(&pos_key).is_some_and(|&(last, at)| {
                         ch.coalescing_active() && last != 0 && !ch.is_move_acked(last) && at.elapsed().as_millis() < 16
                     });
                     if in_flight {
                         false
                     } else {
-                        st.mouse_move_posted.insert(device, (seq, Instant::now()));
+                        st.mouse_move_posted.insert(pos_key, (seq, Instant::now()));
                         true
                     }
                 } else {
@@ -2507,5 +2551,58 @@ mod tests {
         assert_eq!(raw::combine_hid_name("", "USB Receiver", KbmKind::Mouse).as_deref(), Some("USB Receiver"));
         assert_eq!(raw::combine_hid_name("Corsair", "", KbmKind::Keyboard).as_deref(), Some("Corsair Keyboard"));
         assert_eq!(raw::combine_hid_name("  ", "  ", KbmKind::Keyboard), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shared_direct_mouse_updates_deltas_without_publish_stepping_them_back() {
+        let mut block = InputBlock::create(std::process::id()).expect("input block");
+        let mapping = block.mapping();
+        let fm = mapping.fast_mouse().expect("fast mouse block");
+        let mut s = InputSnapshot {
+            mode: InputMode::Virtual,
+            mouse: VirtualMouse { active: true, cursor_x: 100, cursor_y: 200, delta_x: 10, delta_y: 20, buttons: MOUSE_LEFT, ..Default::default() },
+            ..Default::default()
+        };
+        block.set_direct_mouse(true);
+        assert!(block.publish(&s));
+        assert_eq!(fm.read().unwrap().delta_x, 10);
+
+        // Simulate `peerparty-rawinput` writing fresher raw deltas for the active shared mouse.
+        let mut st = raw::ThreadState::default();
+        st.routing = std::sync::Arc::new(DirectRouting {
+            shared_mouse: Some(DirectMouseTarget {
+                mapping: mapping.clone(),
+                hwnd: 0,
+                client_w: 1280,
+                client_h: 720,
+                virtual_cursor: false,
+                wake_event: None,
+                active: true,
+            }),
+            paused: false,
+            ..Default::default()
+        });
+        raw::direct_mouse(&mut st, 0x1234, &[RawEvent::Motion { device: 0x1234, dx: 5, dy: -4 }]);
+        let after_raw = fm.read().unwrap();
+        assert_eq!((after_raw.delta_x, after_raw.delta_y), (15, 16));
+        assert_eq!((after_raw.cursor_x, after_raw.cursor_y), (100, 200), "live OS cursor coords untouched");
+
+        // A slightly stale 60 Hz snapshot from `publish()` updates cursor coords without
+        // stepping `delta_x`/`delta_y` backward.
+        s.mouse.cursor_x = 120;
+        s.mouse.cursor_y = 210;
+        assert!(block.publish(&s));
+        let after_pub = fm.read().unwrap();
+        assert_eq!((after_pub.cursor_x, after_pub.cursor_y), (120, 210));
+        assert_eq!((after_pub.delta_x, after_pub.delta_y), (15, 16), "lock-free raw deltas preserved");
+
+        // Deactivating mouse (e.g. focus moved away or overlay opened) writes full reset.
+        s.mouse.active = false;
+        s.mouse.buttons = 0;
+        assert!(block.publish(&s));
+        let after_off = fm.read().unwrap();
+        assert!(!after_off.active);
+        assert_eq!(after_off.buttons, 0);
     }
 }

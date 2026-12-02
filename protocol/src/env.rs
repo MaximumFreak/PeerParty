@@ -76,6 +76,9 @@ pub const COMPOSITOR: &str = "PEERPARTY_COMPOSITOR";
 /// `%LOCALAPPDATA%\peerparty\dxvk`): a split-screen copy of a Direct3D 9 game draws through
 /// it, so its frames reach the session's window through Vulkan.
 pub const DXVK: &str = "PEERPARTY_DXVK";
+/// `0` / `off`: keep plain Direct3D 9 on the legacy driver + CPU readback instead of
+/// Windows' built-in Direct3D 9On12 zero-copy GPU capture in split screen. Unset: on.
+pub const D3D9ON12: &str = "PEERPARTY_D3D9ON12";
 /// Fair-share GPU memory budget divisor for split-screen copies (`2..=16`): clamps the
 /// VRAM budget reported to each copy (`QueryVideoMemoryInfo` / `VK_EXT_memory_budget`) so
 /// engines size their texture streaming pools for sharing one GPU instead of thrashing.

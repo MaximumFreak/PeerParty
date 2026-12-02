@@ -661,6 +661,11 @@ impl Drop for PresentGuard {
 }
 
 fn presenting(swap: usize, flags: u32, real: impl FnOnce(bool) -> i32) -> i32 {
+    // Nested DXGI present inside a Direct3D 9 present (e.g. D3D9On12 presenting its
+    // internal swap chain): d3d9.rs already drew the overlay, captured, and paced.
+    if super::d3d9::in_present() {
+        return not_occluded(real(capture::wanted()));
+    }
     let (_guard, outer) = PresentGuard::enter();
     let mut sync_active = false;
     let mut pace_active = false;

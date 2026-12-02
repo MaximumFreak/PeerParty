@@ -554,7 +554,7 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
     // The window is made on this thread, which hands it its messages (desktop::wait).
     let mut compositor = CompositorWindow::open(look.layout, look.bounds, total, &title, exe);
     compositor.set_quality(look.render_scale, look.upscale);
-    compositor.set_sync_interval(if look.sync { look.fps.sync_divisor() } else { 1 });
+    compositor.set_sync_interval(if look.sync { look.fps.sync_divisor() } else { 0 });
     let mut host = SessionHost::new(copies, Some(compositor), exe, prefs, packaged);
     host.total_count = total;
     host.kbm_player.resize(total, false);
@@ -755,6 +755,7 @@ impl SessionHost {
             focus.and_then(|f| self.compositor.as_ref().and_then(|c| c.cursor_screen(f)))
         };
         let focus_pane = self.focus_pane_projection(focus, front);
+        self.sync_direct_routing(front);
         self.input.publish_kbm_profiles(&mut self.instances, &self.profiles, focus, multi_mouse, focus_cursor, focus_pane);
         if self.compositor.as_ref().is_some_and(|c| c.take_cursor_dirty()) {
             self.update_pointer(front);
@@ -1132,7 +1133,7 @@ impl SessionHost {
                         StudioSync::Third => self.fps_cap = crate::launch::FpsCap::Divisor(3),
                         StudioSync::Off => {}
                     }
-                    let interval = if on { self.fps_cap.sync_divisor() } else { 1 };
+                    let interval = if on { self.fps_cap.sync_divisor() } else { 0 };
                     if let Some(c) = self.compositor.as_mut() {
                         c.set_sync_interval(interval);
                     }
@@ -1511,13 +1512,15 @@ impl SessionHost {
         pinned_mice.len() >= 2 || (pinned_mice.len() == 1 && has_other_shared_mouse)
     }
 
-    /// Pushes updated pinned KB/M targets to the dedicated high-priority Raw Input thread
-    /// whenever assignments, target HWNDs, client sizes, or pause state change.
+    /// Pushes updated pinned KB/M targets and the active shared-mouse target to the
+    /// dedicated high-priority Raw Input thread whenever assignments, focus, target HWNDs,
+    /// client sizes, or pause state change.
     fn sync_direct_routing(&mut self, front: bool) {
         // Per-instance `active` already blocks only instances whose overlay is open or WatchOnly;
         // global `paused` applies when the session leaves foreground, Layout Studio is open, or KB/M is off.
         let paused = !front || self.layout_studio.active || self.kbm_off;
         let multi_mouse = self.multi_mouse_active();
+        let has_session = self.compositor.is_some();
         #[cfg(windows)]
         let wake_event = self.compositor.as_ref().and_then(|c| c.gpu_wake_handle());
         #[cfg(windows)]
@@ -1525,40 +1528,52 @@ impl SessionHost {
         #[cfg(not(windows))]
         let wake_raw = 0usize;
         let mut sig = u64::from(paused) | (u64::from(multi_mouse) << 1) | ((wake_raw as u64).rotate_left(7));
-        let mut any_pinned = false;
+        let mut any_routing = false;
+        let mut shared_mouse_idx: Option<usize> = None;
         for (i, prof) in self.profiles.iter().enumerate() {
+            let has_block = self.instances.get(i).is_some_and(|inst| inst.input.is_some());
+            if !has_block {
+                continue;
+            }
             let hwnd = self.compositor.as_ref().and_then(|c| c.source_hwnd(i)).unwrap_or(0);
             let (cw, ch) = self.instances.get(i).and_then(|inst| inst.screen_size()).unwrap_or((1280, 720));
             let active = prof.mode != InstanceInputMode::WatchOnly
                 && self.instances.get(i).is_some_and(|inst| !inst.gone)
                 && !self.panes.get(i).is_some_and(|p| p.visible);
             if let KbmDeviceBinding::Pinned(k) = prof.keyboard {
-                any_pinned = true;
+                any_routing = true;
                 let h = k ^ ((i as u64).rotate_left(29)) ^ ((hwnd as u64).rotate_left(13)) ^ (u64::from(active) << 3);
                 sig = sig.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(h ^ 1);
             }
             if let KbmDeviceBinding::Pinned(m) = prof.mouse {
-                any_pinned = true;
+                any_routing = true;
                 let h = m.rotate_left(5) ^ ((i as u64).rotate_left(31)) ^ ((hwnd as u64).rotate_left(19)) ^ (u64::from(cw) << 16) ^ u64::from(ch) ^ (u64::from(active) << 4);
                 sig = sig.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(h ^ 2);
+            } else if has_session && i == self.focus && prof.mouse == KbmDeviceBinding::Shared {
+                any_routing = true;
+                shared_mouse_idx = Some(i);
+                let h = ((i as u64).rotate_left(33)) ^ ((hwnd as u64).rotate_left(21)) ^ (u64::from(cw) << 16) ^ u64::from(ch) ^ (u64::from(active) << 5);
+                sig = sig.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(h ^ 3);
             }
         }
-        if !any_pinned && !self.direct_routing_active {
+        if !any_routing && !self.direct_routing_active {
             return;
         }
-        if any_pinned && self.direct_routing_active && sig == self.direct_routing_sig {
+        if any_routing && self.direct_routing_active && sig == self.direct_routing_sig {
             return;
         }
-        self.direct_routing_sig = if any_pinned { sig } else { 0 };
-        self.direct_routing_active = any_pinned;
+        self.direct_routing_sig = if any_routing { sig } else { 0 };
+        self.direct_routing_active = any_routing;
         let mut routing = input_hub::DirectRouting { paused, ..Default::default() };
-        for (i, prof) in self.profiles.iter().enumerate() {
-            let Some(inst) = self.instances.get(i) else { continue };
-            let Some(block) = inst.input.as_ref() else { continue };
-            let hwnd = self.compositor.as_ref().and_then(|c| c.source_hwnd(i)).unwrap_or(0);
+        for i in 0..self.profiles.len() {
+            let Some(inst) = self.instances.get_mut(i) else { continue };
             let (cw, ch) = inst.screen_size().unwrap_or((1280, 720));
+            let gone = inst.gone;
+            let Some(block) = inst.input.as_mut() else { continue };
+            let prof = &self.profiles[i];
+            let hwnd = self.compositor.as_ref().and_then(|c| c.source_hwnd(i)).unwrap_or(0);
             let active = prof.mode != InstanceInputMode::WatchOnly
-                && !inst.gone
+                && !gone
                 && !self.panes.get(i).is_some_and(|p| p.visible);
             if let KbmDeviceBinding::Pinned(kb_key) = prof.keyboard {
                 routing.keyboards.insert(kb_key, input_hub::DirectKbTarget {
@@ -1568,7 +1583,7 @@ impl SessionHost {
                     active,
                 });
             }
-            if let KbmDeviceBinding::Pinned(ms_key) = prof.mouse {
+            let is_direct_mouse = if let KbmDeviceBinding::Pinned(ms_key) = prof.mouse {
                 routing.mice.insert(ms_key, input_hub::DirectMouseTarget {
                     mapping: block.mapping(),
                     hwnd,
@@ -1579,7 +1594,23 @@ impl SessionHost {
                     wake_event: wake_event.clone(),
                     active,
                 });
-            }
+                true
+            } else if shared_mouse_idx == Some(i) {
+                routing.shared_mouse = Some(input_hub::DirectMouseTarget {
+                    mapping: block.mapping(),
+                    hwnd,
+                    client_w: cw,
+                    client_h: ch,
+                    virtual_cursor: multi_mouse,
+                    #[cfg(windows)]
+                    wake_event: wake_event.clone(),
+                    active,
+                });
+                true
+            } else {
+                false
+            };
+            block.set_direct_mouse(is_direct_mouse);
         }
         self.input.set_direct_routing(routing);
     }

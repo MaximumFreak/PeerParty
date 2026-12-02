@@ -21,19 +21,20 @@
 //! Direct3D 9 can also be drawn through DXVK instead (opt-in with `PEERPARTY_DXVK`): its
 //! frames then come through Vulkan, with no copy on the CPU.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 use retour::GenericDetour;
 
-use super::super::capture::{D3d11Ring, Kind, private_device};
+use super::super::capture::{D3d11Ring, D3d12Capture, Kind, ResourceDesc, private_device, typeless};
 use super::super::pixels::CpuFrames;
-use super::com::{self, Guid, query, release, vcall};
+use super::com::{self, Guid, IID_ID3D12COMMANDQUEUE, IID_ID3D12DEVICE, IID_ID3D12RESOURCE, query, release, vcall};
 use crate::log;
 
 const IID_IDIRECT3DDEVICE9EX: Guid = Guid(0xb18b10ce, 0x2649, 0x405a, [0x87, 0x0f, 0x95, 0xf7, 0x77, 0xd4, 0x31, 0x3a]);
 const IID_IDIRECT3D9EX: Guid = Guid(0x02177241, 0x69fc, 0x400c, [0x8f, 0xf1, 0x93, 0xa4, 0x4d, 0xf6, 0x86, 0x1d]);
 const IID_IDXGIRESOURCE: Guid = Guid(0x035f3ab4, 0x482e, 0x4e50, [0xb4, 0x1f, 0x8a, 0x7f, 0x8b, 0xd8, 0x96, 0x0b]);
+const IID_IDIRECT3DDEVICE9ON12: Guid = Guid(0xe7fda234, 0xb589, 0x4049, [0x94, 0x0d, 0x88, 0x78, 0x97, 0x75, 0x31, 0xc8]);
 
 const D3DFMT_A8R8G8B8: u32 = 21;
 const DXGI_B8G8R8A8: u32 = 87;
@@ -72,6 +73,7 @@ struct InFlight {
 }
 
 enum Way {
+    On12 { on12: usize, queue: usize, target: usize, cap: D3d12Capture },
     Shared { ring: D3d11Ring, private: (usize, usize) },
     Readback { frames: CpuFrames },
 }
@@ -97,10 +99,19 @@ impl Drop for D3d9Capture {
             release(c.target);
             release(c.other);
         }
-        if let Way::Shared { ring, private: (dev, ctx) } = std::mem::replace(&mut self.way, Way::Readback { frames: CpuFrames::new(None, "d3d9") }) {
-            drop(ring);
-            release(ctx);
-            release(dev);
+        match std::mem::replace(&mut self.way, Way::Readback { frames: CpuFrames::new(None, "d3d9") }) {
+            Way::On12 { on12, queue, target, cap } => {
+                drop(cap);
+                release(target);
+                release(queue);
+                release(on12);
+            }
+            Way::Shared { ring, private: (dev, ctx) } => {
+                drop(ring);
+                release(ctx);
+                release(dev);
+            }
+            Way::Readback { frames } => drop(frames),
         }
         release(self.device);
     }
@@ -146,13 +157,19 @@ impl D3d9Capture {
             copies: Vec::new(),
             next_order: 0,
         };
-        if ex != 0 && !pixels {
-            if let Some(shared) = c.make_shared(w, h) {
-                log!("video: Direct3D 9Ex at {w}x{h}: its frames are copied on the GPU into textures PeerParty's device shares");
-                return Some(shared);
+        if !pixels {
+            if let Some(on12) = c.make_on12(w, h) {
+                log!("video: Direct3D 9On12 at {w}x{h}: frames are copied directly on the GPU (zero CPU readback, zero-frame capture lag)");
+                return Some(on12);
             }
-            log!("video: this Direct3D 9Ex device's frames can't be shared with PeerParty's device; they're read back instead");
-            c.copies.clear();
+            if ex != 0 {
+                if let Some(shared) = c.make_shared(w, h) {
+                    log!("video: Direct3D 9Ex at {w}x{h}: its frames are copied on the GPU into textures PeerParty's device shares");
+                    return Some(shared);
+                }
+                log!("video: this Direct3D 9Ex device's frames can't be shared with PeerParty's device; they're read back instead");
+                c.copies.clear();
+            }
         }
         let made = c.make_readback(w, h);
         if made {
@@ -160,6 +177,96 @@ impl D3d9Capture {
             log!("video: Direct3D 9 at {w}x{h}: its frames are read back through system memory ({why})");
         }
         made.then_some(c)
+    }
+
+    /// Zero-copy GPU capture for a Direct3D 9On12 device: unwraps a 1x A8R8G8B8 render
+    /// target surface to its underlying `ID3D12Resource` and copies on the same frame
+    /// into shared D3D12 textures without touching system memory.
+    fn make_on12(&self, w: u32, h: u32) -> Option<D3d9Capture> {
+        let on12 = query(self.device, &IID_IDIRECT3DDEVICE9ON12);
+        if on12 == 0 {
+            return None;
+        }
+        let mut d12 = 0usize;
+        // IDirect3DDevice9On12::GetD3D12Device is slot 3.
+        if vcall!(on12, 3, fn(*const Guid, *mut usize) -> i32, &IID_ID3D12DEVICE, &mut d12) < 0 || d12 == 0 {
+            release(on12);
+            return None;
+        }
+        // D3D12_COMMAND_QUEUE_DESC: DIRECT (0), normal priority, no flags, node 0.
+        let qdesc = [0u32; 4];
+        let mut queue = 0usize;
+        // ID3D12Device::CreateCommandQueue is slot 8.
+        if vcall!(d12, 8, fn(*const u32, *const Guid, *mut usize) -> i32, qdesc.as_ptr(), &IID_ID3D12COMMANDQUEUE, &mut queue) < 0 || queue == 0 {
+            release(d12);
+            release(on12);
+            return None;
+        }
+        let mut target = 0usize;
+        // CreateRenderTarget (28): 1x non-multisampled A8R8G8B8 surface (resolves MSAA + converts format on GPU).
+        if vcall!(self.device, 28, fn(u32, u32, u32, u32, u32, i32, *mut usize, usize) -> i32, w, h, D3DFMT_A8R8G8B8, 0, 0, 0, &mut target, 0) < 0 || target == 0 {
+            release(queue);
+            release(d12);
+            release(on12);
+            return None;
+        }
+        // Probe unwrap once to confirm 9On12 resource interop and read the exact D3D12 format.
+        let mut res12 = 0usize;
+        // IDirect3DDevice9On12::UnwrapUnderlyingResource (4), ReturnUnderlyingResource (5).
+        let hr = vcall!(on12, 4, fn(usize, usize, *const Guid, *mut usize) -> i32, target, queue, &IID_ID3D12RESOURCE, &mut res12);
+        if hr < 0 || res12 == 0 {
+            release(target);
+            release(queue);
+            release(d12);
+            release(on12);
+            return None;
+        }
+        let mut desc: ResourceDesc = unsafe { std::mem::zeroed() };
+        vcall!(res12, 10, fn(*mut ResourceDesc) -> *mut ResourceDesc, &mut desc);
+        vcall!(on12, 5, fn(usize, u32, *const u64, *const usize) -> i32, target, 0, std::ptr::null(), std::ptr::null());
+        release(res12);
+        let fmt = typeless(if desc.format != 0 { desc.format } else { DXGI_B8G8R8A8 });
+        let Some(cap) = D3d12Capture::new(d12, queue, w, h, fmt) else {
+            release(target);
+            release(queue);
+            release(d12);
+            release(on12);
+            return None;
+        };
+        release(d12);
+        cap.report_as(0, "d3d9");
+        vcall!(self.device, 1, fn() -> u32);
+        Some(D3d9Capture {
+            device: self.device,
+            size: (w, h),
+            pixels: false,
+            epoch: self.epoch,
+            way: Way::On12 { on12, queue, target, cap },
+            copies: Vec::new(),
+            next_order: 0,
+        })
+    }
+
+    /// Same-frame GPU copy for `Way::On12`: StretchRects `back` into `target`, unwraps it
+    /// into D3D12, copies into a free shared texture slot, and returns ownership with the
+    /// copy's GPU fence so D3D9On12 waits on the GPU without ever stalling the CPU.
+    fn capture_on12(&mut self, back: usize) {
+        let Way::On12 { on12, queue, target, cap } = &mut self.way else { return };
+        // StretchRect (34): GPU-only resolve/format conversion into the unwrapped target.
+        if vcall!(self.device, 34, fn(usize, usize, usize, usize, u32) -> i32, back, 0, *target, 0, 0) < 0 {
+            return;
+        }
+        let mut res12 = 0usize;
+        if vcall!(*on12, 4, fn(usize, usize, *const Guid, *mut usize) -> i32, *target, *queue, &IID_ID3D12RESOURCE, &mut res12) < 0 || res12 == 0 {
+            return;
+        }
+        if let Some(val) = cap.capture_and_signal(res12) {
+            let fence = cap.content_fence();
+            vcall!(*on12, 5, fn(usize, u32, *const u64, *const usize) -> i32, *target, 1, &val, &fence);
+        } else {
+            vcall!(*on12, 5, fn(usize, u32, *const u64, *const usize) -> i32, *target, 0, std::ptr::null(), std::ptr::null());
+        }
+        release(res12);
     }
 
     fn make_shared(&mut self, w: u32, h: u32) -> Option<D3d9Capture> {
@@ -231,6 +338,7 @@ impl D3d9Capture {
                 break;
             }
             let taken = match &mut self.way {
+                Way::On12 { .. } => true,
                 Way::Shared { ring, .. } => match ring.pick() {
                     Some(slot) => {
                         // ID3D11DeviceContext::CopyResource is slot 47.
@@ -383,8 +491,12 @@ pub(super) fn capture(device: usize) {
         }
     }
     if let Some(c) = g.as_mut() {
-        c.collect();
-        c.start(back);
+        if matches!(c.way, Way::On12 { .. }) {
+            c.capture_on12(back);
+        } else {
+            c.collect();
+            c.start(back);
+        }
     }
     release(back);
 }
@@ -402,13 +514,67 @@ pub(super) fn lower_layer_took_over() {
     }
 }
 
-// --- DXVK (opt-in) ----------------------------------------------------------------------
+// --- DXVK & Direct3D 9On12 --------------------------------------------------------------
 
 type Create9 = unsafe extern "system" fn(u32) -> usize;
 type Create9Ex = unsafe extern "system" fn(u32, *mut usize) -> i32;
+type Create9On12 = unsafe extern "system" fn(u32, *const D3d9On12Args, u32) -> usize;
+
+/// `D3D9ON12_ARGS` (`d3d9on12.h`).
+#[repr(C)]
+struct D3d9On12Args {
+    enable_9on12: i32,
+    d3d12_device: usize,
+    queues: [usize; 2],
+    num_queues: u32,
+    node_mask: u32,
+}
 
 static CREATE9: OnceLock<GenericDetour<Create9>> = OnceLock::new();
 static CREATE9EX: OnceLock<GenericDetour<Create9Ex>> = OnceLock::new();
+/// Handle of system `d3d9.dll` for looking up `Direct3DCreate9On12`.
+static SYSTEM_D3D9: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether plain `Direct3DCreate9` should be upgraded to Windows' built-in Direct3D 9On12
+/// for zero-copy GPU capture in split screen.
+fn want_d3d9on12() -> bool {
+    !crate::sys::wine::is_wine()
+        && !super::super::capture::pixels()
+        && DXVK_PATH.get().is_none()
+        && peerparty_protocol::env::env_bool(peerparty_protocol::env::D3D9ON12) != Some(false)
+}
+
+fn create9_on12(version: u32) -> usize {
+    if !want_d3d9on12() {
+        return 0;
+    }
+    let m = SYSTEM_D3D9.load(Ordering::Acquire) as windows_sys::Win32::Foundation::HMODULE;
+    if m.is_null() {
+        return 0;
+    }
+    let Some(p) = com::proc(m, c"Direct3DCreate9On12") else {
+        static TOLD_MISSING: AtomicBool = AtomicBool::new(false);
+        if !TOLD_MISSING.swap(true, Ordering::Relaxed) {
+            log!("video: Direct3DCreate9On12 not exported by d3d9.dll; falling back to plain Direct3D 9");
+        }
+        return 0;
+    };
+    let f: Create9On12 = unsafe { std::mem::transmute(p) };
+    let args = D3d9On12Args { enable_9on12: 1, d3d12_device: 0, queues: [0, 0], num_queues: 0, node_mask: 0 };
+    let d3d = unsafe { f(version, &args, 1) };
+    if d3d != 0 {
+        static TOLD: AtomicBool = AtomicBool::new(false);
+        if !TOLD.swap(true, Ordering::Relaxed) {
+            log!("video: plain Direct3D 9 uses Windows' built-in Direct3D 9On12 for zero-copy split-screen frames (set PEERPARTY_D3D9ON12=0 to disable)");
+        }
+    } else {
+        static TOLD_FAIL: AtomicBool = AtomicBool::new(false);
+        if !TOLD_FAIL.swap(true, Ordering::Relaxed) {
+            log!("video: Direct3DCreate9On12 returned NULL; falling back to plain Direct3D 9");
+        }
+    }
+    d3d
+}
 
 /// Where DXVK's d3d9.dll is for this process, from `PEERPARTY_DXVK`: a DXVK release's
 /// folder (its x64 and x32 folders inside), one of those folders, or `1` for
@@ -448,6 +614,7 @@ pub fn redirect(system: windows_sys::Win32::Foundation::HMODULE) {
     if !crate::window::compositor_capture() || EARLY_DONE.load(Ordering::Acquire) || CREATE9.get().is_some() || CREATE9EX.get().is_some() {
         return;
     }
+    SYSTEM_D3D9.store(system as usize, Ordering::Release);
     if !crate::sys::wine::is_wine()
         && let Ok(setting) = std::env::var(peerparty_protocol::env::DXVK)
     {
@@ -552,6 +719,10 @@ unsafe extern "system" fn create9(version: u32) -> usize {
         }
         None => {
             early_hooks();
+            let on12 = create9_on12(version);
+            if on12 != 0 {
+                return on12;
+            }
             unsafe { CREATE9.get().unwrap().call(version) }
         }
     }
@@ -708,6 +879,82 @@ mod tests {
         let px = ct::pixel_slot(&dir.0, p.slot, row, 64 * 32 * 4);
         let mid = (16 * 64 + 32) * 4;
         assert_eq!(&px[mid..mid + 3], &[0xff, 0, 0], "blue (BGRA) in the pixel file");
+        cap::configure(false, None, None);
+        release_all();
+        release(dev);
+        release(d3d);
+    }
+
+    /// A Direct3D 9On12 device's back buffer is copied directly on the GPU into a shared
+    /// D3D12 texture on the very first present (zero CPU readback, zero-frame lag).
+    #[test]
+    fn d3d9on12_frames_are_shared_same_frame() {
+        let _turn = crate::sys::lock(&ct::SERIAL);
+        let m = com::load("d3d9.dll");
+        let Some(win) = com::HiddenWindow::new() else { return };
+        let args = D3d9On12Args { enable_9on12: 1, d3d12_device: 0, queues: [0, 0], num_queues: 0, node_mask: 0 };
+        let pp = super::super::PresentParameters {
+            width: 64,
+            height: 32,
+            format: 22, // X8R8G8B8
+            count: 1,
+            multisample: 0,
+            quality: 0,
+            swap_effect: 1,
+            window: win.0 as usize,
+            windowed: 1,
+            auto_depth: 0,
+            depth_format: 0,
+            flags: 0,
+            refresh: 0,
+            interval: 0x8000_0000,
+        };
+        let mut d3d = 0usize;
+        let mut dev = 0usize;
+        if let Some(p) = com::proc(m, c"Direct3DCreate9On12") {
+            let create: Create9On12 = unsafe { std::mem::transmute(p) };
+            d3d = unsafe { create(32, &args, 1) };
+            if d3d != 0 {
+                vcall!(d3d, 16, fn(u32, u32, usize, u32, *const super::super::PresentParameters, *mut usize) -> i32, 0, 1, win.0 as usize, super::super::THROWAWAY_BEHAVIOR, &pp, &mut dev);
+                if dev == 0 {
+                    release(d3d);
+                    d3d = 0;
+                }
+            }
+        }
+        // Plain D3D9 CreateDevice can return D3DERR_NOTAVAILABLE on a non-interactive/locked
+        // desktop, while Direct3DCreate9On12Ex still exercises the exact same IDirect3DDevice9On12 path.
+        if dev == 0
+            && let Some(p) = com::proc(m, c"Direct3DCreate9On12Ex")
+        {
+            type Create9On12Ex = unsafe extern "system" fn(u32, *const D3d9On12Args, u32, *mut usize) -> i32;
+            let create: Create9On12Ex = unsafe { std::mem::transmute(p) };
+            if unsafe { create(32, &args, 1, &mut d3d) } >= 0 && d3d != 0 {
+                vcall!(d3d, 20, fn(u32, u32, usize, u32, *const super::super::PresentParameters, usize, *mut usize) -> i32, 0, 1, win.0 as usize, super::super::THROWAWAY_BEHAVIOR, &pp, 0, &mut dev);
+            }
+        }
+        if dev == 0 {
+            release(d3d);
+            eprintln!("no Direct3D 9On12 device: skipped");
+            return;
+        }
+        let mut back = 0usize;
+        vcall!(dev, 18, fn(u32, u32, u32, *mut usize) -> i32, 0, 0, 0, &mut back);
+        vcall!(dev, 35, fn(usize, usize, u32) -> i32, back, 0, 0xffff_8800);
+        release(back);
+
+        let (_map, name) = ct::session_ring();
+        cap::configure(true, Some(&name), None);
+        // Single capture call must publish immediately (0-frame lag).
+        capture(dev);
+        let pub_f = cap::published().expect("published on the very first capture");
+        let handle = {
+            let g = crate::sys::lock(&CAPTURE);
+            let c = g.as_ref().unwrap();
+            let Way::On12 { cap: c12, .. } = &c.way else { panic!("expected Way::On12") };
+            c12.handle(pub_f.slot)
+        };
+        assert_eq!(middle(handle, None), 0xff8800, "orange arrived via zero-copy D3D9On12");
         cap::configure(false, None, None);
         release_all();
         release(dev);
