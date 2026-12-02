@@ -525,9 +525,7 @@ impl InstanceInputs {
         match (self.keyboard, self.mouse) {
             (KbmDeviceBinding::Shared, KbmDeviceBinding::Shared) => parts.push("kbm".into()),
             (KbmDeviceBinding::None, KbmDeviceBinding::None) => {
-                if !self.pads.is_empty() {
-                    parts.push("nokbm".into());
-                }
+                parts.push("nokbm".into());
             }
             (kb, ms) => {
                 match kb {
@@ -549,7 +547,7 @@ impl InstanceInputs {
                 PadPortBinding::Pinned(pin) => parts.push(pin.to_token()),
             }
         }
-        if parts.is_empty() { "none".into() } else { parts.join("+") }
+        if parts.is_empty() { "nokbm".into() } else { parts.join("+") }
     }
 
     /// Parses a single or compound `+`-joined token string into `InstanceInputs`.
@@ -755,7 +753,12 @@ impl SlotInput {
     pub fn assignment(&self, slot: u32) -> InputAssignment {
         match self {
             SlotInput::KeyboardMouse => InputAssignment::KeyboardMouse { device_id: ANY_KEYBOARD },
-            SlotInput::Custom(p) if p.mode == InstanceInputMode::WatchOnly => InputAssignment::None,
+            SlotInput::Custom(p)
+                if p.mode == InstanceInputMode::WatchOnly
+                    || (p.pads.is_empty() && p.keyboard == KbmDeviceBinding::None && p.mouse == KbmDeviceBinding::None) =>
+            {
+                InputAssignment::None
+            }
             SlotInput::Custom(p) if p.pads.is_empty() => InputAssignment::KeyboardMouse {
                 device_id: match p.keyboard {
                     KbmDeviceBinding::Pinned(k) => k,

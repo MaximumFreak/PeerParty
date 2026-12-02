@@ -255,10 +255,20 @@ fn live_screen_pos(pane: &PaneProjection) -> Option<(i32, i32)> {
     Some((pt.x, pt.y))
 }
 
+/// Serializes single-writer seqlock writes to `CursorChannel` and `CursorBitmapSlot`
+/// across the window and render/input threads, tracking the highest published `shape_gen`.
+static PUBLISH_LOCK: Mutex<u32> = Mutex::new(0);
+
 /// Builds the `CursorFeedback` value from `own` and publishes it into `CursorChannel`,
 /// then wakes the compositor window immediately via `WM_APP_CURSOR`.
-fn publish_own(own: &Own) {
+fn publish_own(_own: &Own) {
     let Some(ch) = shm::cursor_channel() else { return };
+    let mut last_gen = crate::sys::lock(&PUBLISH_LOCK);
+    let own = *crate::sys::lock(&OWN);
+    if own.shape_gen.wrapping_sub(*last_gen) > u32::MAX / 2 {
+        return;
+    }
+    *last_gen = own.shape_gen;
     let mut flags = 0u32;
     if own.has_shape {
         flags |= CURSOR_HAS_SHAPE;
@@ -440,17 +450,23 @@ fn capture_cursor_bitmap(cursor: isize) -> Option<(u32, u32, i32, i32, Vec<u8>)>
 }
 
 /// Captures and publishes `cursor`'s bitmap into `CursorBitmapSlot` (or clears when 0).
-fn publish_bitmap(cursor: isize, shape_gen: u32) {
+fn publish_bitmap_data(bmp: Option<(u32, u32, i32, i32, Vec<u8>)>, shape_gen: u32) {
     let Some(slot) = shm::cursor_bitmap() else { return };
-    if cursor == 0 {
-        slot.clear(shape_gen);
+    let mut last_gen = crate::sys::lock(&PUBLISH_LOCK);
+    if shape_gen.wrapping_sub(*last_gen) > u32::MAX / 2 {
         return;
     }
-    if let Some((w, h, hx, hy, bgra)) = capture_cursor_bitmap(cursor) {
+    *last_gen = shape_gen;
+    if let Some((w, h, hx, hy, bgra)) = bmp {
         slot.publish(shape_gen, w, h, hx, hy, &bgra);
     } else {
         slot.clear(shape_gen);
     }
+}
+
+fn publish_bitmap(cursor: isize, shape_gen: u32) {
+    let bmp = if cursor != 0 { capture_cursor_bitmap(cursor) } else { None };
+    publish_bitmap_data(bmp, shape_gen);
 }
 
 /// The copy's cursor now, for `GetCursorPos` (the copy has the mouse).
@@ -477,7 +493,18 @@ pub(super) fn now(snap: &InputSnapshot) -> (i32, i32) {
         None
     };
     let mut guard = crate::sys::lock(&OWN);
-    let (pos, expired) = position_with_live(snap, live, &mut guard, Instant::now());
+    let (mut pos, expired) = position_with_live(snap, live, &mut guard, Instant::now());
+    if snap.mouse.virtual_cursor && live.is_none() && !guard.recentering {
+        let hwnd = crate::window::game_window() as HWND;
+        let raw = if !hwnd.is_null() {
+            let mut pt = POINT { x: snap.mouse.cursor_x, y: snap.mouse.cursor_y };
+            unsafe { ClientToScreen(hwnd, &mut pt) };
+            (pt.x, pt.y)
+        } else {
+            (snap.mouse.cursor_x, snap.mouse.cursor_y)
+        };
+        pos = clamp_clip(raw, guard.clip);
+    }
     if expired {
         RECENTERING.store(false, Ordering::Relaxed);
         let copy = *guard;
@@ -658,23 +685,30 @@ unsafe extern "system" fn set_cursor_pos(x: i32, y: i32) -> i32 {
     if first_recenter {
         log!("input: the game recenters its cursor (SetCursorPos to ({x}, {y})): reading raw mouse deltas from there while it keeps recentering");
     }
-    // One-shot warp (menu / UI): inversely map to the compositor's pane and move the
-    // real OS cursor so hardware cursor and game stay 1:1.
+    // One-shot warp (menu / UI): update `FastMouseBlock` in virtual-cursor mode, or
+    // inversely map to the compositor's pane and move the real OS cursor.
     if !recenter
         && let Some(s) = snap
-        && s.pane.live_os()
-        && s.pane.compositor_front()
     {
         let hwnd = crate::window::game_window() as HWND;
         if !hwnd.is_null() {
-            let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-            let mut pt = POINT { x, y };
-            if unsafe { GetClientRect(hwnd, &mut rc) != 0 && ScreenToClient(hwnd, &mut pt) != 0 } {
-                let (cw, ch) = ((rc.right - rc.left).max(0) as u32, (rc.bottom - rc.top).max(0) as u32);
-                if let Some((sx, sy)) = s.pane.unproject_from_client(pt.x, pt.y, cw, ch)
-                    && let Some(real) = SET_POS.get()
+            if s.mouse.virtual_cursor {
+                let mut pt = POINT { x, y };
+                if unsafe { ScreenToClient(hwnd, &mut pt) != 0 }
+                    && let Some(fm) = shm::fast_mouse()
                 {
-                    with_per_monitor_v2(|| unsafe { real.call(sx, sy) });
+                    fm.set_cursor(pt.x, pt.y);
+                }
+            } else if s.pane.live_os() && s.pane.compositor_front() {
+                let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                let mut pt = POINT { x, y };
+                if unsafe { GetClientRect(hwnd, &mut rc) != 0 && ScreenToClient(hwnd, &mut pt) != 0 } {
+                    let (cw, ch) = ((rc.right - rc.left).max(0) as u32, (rc.bottom - rc.top).max(0) as u32);
+                    if let Some((sx, sy)) = s.pane.unproject_from_client(pt.x, pt.y, cw, ch)
+                        && let Some(real) = SET_POS.get()
+                    {
+                        with_per_monitor_v2(|| unsafe { real.call(sx, sy) });
+                    }
                 }
             }
         }
@@ -790,6 +824,12 @@ fn record_cursor_shape(cursor: isize) {
         let dup = unsafe { CopyIcon(cursor as HICON) } as isize;
         if dup != 0 { dup } else { cursor }
     };
+    // Snapshot `ours()` once so a concurrent `shm::attach` cannot skip capture and then
+    // publish `None` (clearing a valid cursor); `on_shm_attached()` will flush `OWN` instead.
+    let is_ours = ours();
+    // Capture the GDI bitmap before inserting `held` into `held_copies`, so a concurrent
+    // `SetCursor` on another thread cannot evict and destroy `held` mid-capture.
+    let bmp = if is_ours && held != 0 { capture_cursor_bitmap(held) } else { None };
     let (evicted, copy) = {
         let mut own = crate::sys::lock(&OWN);
         let evicted = if held != 0 && held != cursor {
@@ -814,7 +854,7 @@ fn record_cursor_shape(cursor: isize) {
         unsafe { DestroyIcon(evicted as HICON) };
         IN_OWN_DESTROY.with(|f| f.set(false));
     }
-    if ours() {
+    if is_ours {
         static TOLD: AtomicUsize = AtomicUsize::new(0);
         if TOLD.fetch_add(1, Ordering::Relaxed) < 4 {
             if cursor == 0 {
@@ -823,7 +863,7 @@ fn record_cursor_shape(cursor: isize) {
                 log!("input: the game sets its cursor (SetCursor 0x{cursor:x}): the session's pointer takes it over its pane");
             }
         }
-        publish_bitmap(held, copy.shape_gen);
+        publish_bitmap_data(bmp, copy.shape_gen);
         publish_own(&copy);
         crate::ipc::send(peerparty_protocol::ipc::HookMsg::CursorShape { handle: copy.shape_handle });
     }

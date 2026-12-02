@@ -245,9 +245,7 @@ fn note_seat_snap(snap: &InputSnapshot, flags: u32) {
             }
         }
         *SEAT_PADS.lock().unwrap_or_else(|e| e.into_inner()) = Some((resting, count as u8));
-        for d in &XINPUT_DEAD_SINCE_MS {
-            d.store(0, Ordering::Relaxed);
-        }
+        reset_xinput_shm_fallback();
     }
     note_seat(&snap.pad, flags, snap.any_pad_connected());
 }
@@ -261,9 +259,7 @@ fn note_seat(pad: &VirtualPad, flags: u32, any_connected: bool) {
     if moved || SEAT_KEY.load(Ordering::Relaxed) != pad.hid_key || (any_connected && SEAT_SEEN.load(Ordering::Relaxed) != 2) {
         SEAT_KEY.store(pad.hid_key, Ordering::Relaxed);
         SEAT_AT_MS.store(since_start_ms(), Ordering::Relaxed);
-        for d in &XINPUT_DEAD_SINCE_MS {
-            d.store(0, Ordering::Relaxed);
-        }
+        reset_xinput_shm_fallback();
         // Only a genuine in-game first-use claim press replays on the game's first
         // reads; overlay swaps, pre-seating, and HID correlation updates never replay.
         let opening = if pad.connected && (flags & INPUT_FLAG_CLAIM_PRESS != 0) && (flags & INPUT_FLAG_PAD_HELD == 0) {
@@ -278,9 +274,7 @@ fn note_seat(pad: &VirtualPad, flags: u32, any_connected: bool) {
     let seen = if any_connected { 2 } else { 1 };
     if SEAT_SEEN.load(Ordering::Relaxed) != seen {
         SEAT_SEEN.store(seen, Ordering::Relaxed);
-        for d in &XINPUT_DEAD_SINCE_MS {
-            d.store(0, Ordering::Relaxed);
-        }
+        reset_xinput_shm_fallback();
     }
 }
 
@@ -604,6 +598,17 @@ static XINPUT_REENTRANT: AtomicU32 = AtomicU32::new(0);
 /// Latched per XInput port `0..3` when in-process `XInputGetState(Ex)` reads at rest while
 /// SHM has live input, e.g. suppressed by an overlay or background-focus hook in the game.
 static XINPUT_USE_SHM: [AtomicBool; 4] = [const { AtomicBool::new(false) }; 4];
+/// Physical XInput slots (`0..4`) that have latched to SHM fallback.
+static XINPUT_PHYS_USE_SHM: [AtomicBool; 4] = [const { AtomicBool::new(false) }; 4];
+
+fn reset_xinput_shm_fallback() {
+    for i in 0..4 {
+        XINPUT_USE_SHM[i].store(false, Ordering::Release);
+        XINPUT_PHYS_USE_SHM[i].store(false, Ordering::Release);
+        XINPUT_SHM_PKT_OFFSET[i].store(0, Ordering::Relaxed);
+        XINPUT_DEAD_SINCE_MS[i].store(0, Ordering::Relaxed);
+    }
+}
 static XINPUT_DEAD_SINCE_MS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 static XINPUT_REAL_PKT: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 /// Offset added to SHM's `packet_number` once `XINPUT_USE_SHM[port]` latches so the first
@@ -738,9 +743,10 @@ pub struct DeviceChange {
     pub removal_path: Option<Vec<u16>>,
 }
 
-/// Seat state `(connected, slot_plus_one, hid_key)` as of the last `devices_changed`
+/// Per-port seat state `(connected, slot_plus_one, hid_key)` as of the last `devices_changed`
 /// notification, separate from `SEAT_*` which `policy()` may update before the IPC arrives.
-static LAST_NOTIFIED_SEAT: Mutex<(bool, u32, u64)> = Mutex::new((false, 0, 0));
+static LAST_NOTIFIED_SEAT: Mutex<[(bool, u32, u64); peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE]> =
+    Mutex::new([(false, 0, 0); peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE]);
 
 /// Classifies a seat transition `(connected, slot_plus_one, hid_key)` into
 /// `(arrived, removed)` for `WM_DEVICECHANGE`.
@@ -763,20 +769,49 @@ fn classify_seat_change(prev: (bool, u32, u64), now: (bool, u32, u64)) -> (bool,
 /// refreshes the seat from SHM, forgets stale device caches, and hooks Windows.Gaming.Input
 /// if it had no controller to hook through before.
 pub fn devices_changed() -> DeviceChange {
+    reset_xinput_shm_fallback();
     sync_seat_from_shm(pads_held_back());
     let change = if shm::attached() {
-        let now = (
-            SEAT_SEEN.load(Ordering::Relaxed) == 2,
-            SEAT_SLOT.load(Ordering::Relaxed),
-            SEAT_KEY.load(Ordering::Relaxed),
-        );
+        let mut now = [(false, 0u32, 0u64); peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE];
+        if let Some((pads, count)) = *SEAT_PADS.lock().unwrap_or_else(|e| e.into_inner()) {
+            let n = (count as usize).min(now.len());
+            for i in 0..n {
+                let p = pads[i];
+                now[i] = (p.connected, p.xinput_slot.map_or(0, |k| u32::from(k) + 1), p.hid_key);
+            }
+        } else {
+            now[0] = (
+                SEAT_SEEN.load(Ordering::Relaxed) == 2,
+                SEAT_SLOT.load(Ordering::Relaxed),
+                SEAT_KEY.load(Ordering::Relaxed),
+            );
+        }
         let prev = {
             let mut last = LAST_NOTIFIED_SEAT.lock().unwrap_or_else(|e| e.into_inner());
             std::mem::replace(&mut *last, now)
         };
-        let (arrived, removed) = classify_seat_change(prev, now);
-        let arrival_path = if arrived { device::cached_path_for(now.2) } else { None };
-        let removal_path = if removed { device::cached_path_for(prev.2) } else { None };
+        let mut arrived = false;
+        let mut removed = false;
+        let mut arrival_path = None;
+        let mut removal_path = None;
+        for i in 0..now.len() {
+            if prev[i] == now[i] && !(i == 0 && !now[i].0 && prev.iter().all(|p| !p.0) && now.iter().all(|p| !p.0)) {
+                continue;
+            }
+            let (a, r) = classify_seat_change(prev[i], now[i]);
+            if a {
+                arrived = true;
+                if arrival_path.is_none() {
+                    arrival_path = device::cached_path_for(now[i].2);
+                }
+            }
+            if r {
+                removed = true;
+                if removal_path.is_none() {
+                    removal_path = device::cached_path_for(prev[i].2);
+                }
+            }
+        }
         DeviceChange { arrived, removed, arrival_path, removal_path }
     } else {
         DeviceChange { arrived: true, ..Default::default() }
@@ -1314,6 +1349,9 @@ fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                             {
                                 let off = pkt.wrapping_add(1).wrapping_sub(vp.packet_number);
                                 XINPUT_SHM_PKT_OFFSET[port].store(off, Ordering::Relaxed);
+                                if (k as usize) < 4 {
+                                    XINPUT_PHYS_USE_SHM[k as usize].store(true, Ordering::Release);
+                                }
                                 if !XINPUT_USE_SHM[port].swap(true, Ordering::Release) {
                                     log!("input: in-process XInput slot {k} (port {port}) read at rest while the session's input block had live input; serving XInput state from the virtual pad");
                                 }
@@ -1384,7 +1422,7 @@ fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
 /// XInput slot `slot`'s state as it is now, `XINPUT_STATE`'s 16 bytes (through the
 /// detour's own way to the real call: the hooked export would route it as the copy's).
 pub(super) fn real_xinput(slot: u32) -> Option<[u8; 16]> {
-    if XINPUT_USE_SHM.iter().any(|b| b.load(Ordering::Acquire)) {
+    if (slot as usize) < 4 && XINPUT_PHYS_USE_SHM[slot as usize].load(Ordering::Acquire) {
         return None;
     }
     let h = STATES.hooks.iter().find_map(|h| h.get())?;
@@ -1773,22 +1811,41 @@ fn get_keystroke(i: usize, pad: u32, reserved: u32, out: *mut u8) -> u32 {
             unsafe { h.call(pad, reserved, out) }
         }
         Policy::BlockAll => ERROR_EMPTY,
-        Policy::Virtual(snap) => match route(if pad == ANY_USER { 0 } else { pad }, &snap) {
-            Route::Real(k) => {
-                let rc = {
-                    let _g = XInputCall::enter();
-                    unsafe { h.call(k, reserved, out) }
-                };
-                if rc == 0 && !out.is_null() {
-                    // XINPUT_KEYSTROKE's UserIndex: the copy's own first controller.
-                    unsafe { *out.add(6) = 0 };
+        Policy::Virtual(snap) => {
+            if pad == ANY_USER {
+                let count = snap.effective_pad_count().min(4) as u32;
+                for port in 0..count {
+                    if let Route::Real(k) = route(port, &snap) {
+                        let rc = {
+                            let _g = XInputCall::enter();
+                            unsafe { h.call(k, reserved, out) }
+                        };
+                        if rc == 0 {
+                            if !out.is_null() {
+                                unsafe { *out.add(6) = port as u8 };
+                            }
+                            return 0;
+                        }
+                    }
                 }
-                rc
+                ERROR_EMPTY
+            } else {
+                match route(pad, &snap) {
+                    Route::Real(k) => {
+                        let rc = {
+                            let _g = XInputCall::enter();
+                            unsafe { h.call(k, reserved, out) }
+                        };
+                        if rc == 0 && !out.is_null() {
+                            unsafe { *out.add(6) = pad as u8 };
+                        }
+                        rc
+                    }
+                    Route::Virtual => ERROR_EMPTY,
+                    Route::Absent => ERROR_DEVICE_NOT_CONNECTED,
+                }
             }
-            Route::Virtual => ERROR_EMPTY,
-            Route::Absent if pad == ANY_USER => ERROR_EMPTY,
-            Route::Absent => ERROR_DEVICE_NOT_CONNECTED,
-        },
+        }
     }
 }
 
@@ -2049,16 +2106,14 @@ fn keep_raw(report: &mut [u8], header: usize) -> bool {
                         snap.keyboard.device_key
                     );
                 }
-                if !snap.keyboard.active {
-                    true
-                } else if snap.keyboard.device_key != 0 {
+                if snap.keyboard.device_key != 0 {
                     let match_dev = device::kbm_key_of_raw(dev()) == snap.keyboard.device_key;
                     if !match_dev {
                         other_kbm_dev = true;
                     }
-                    !match_dev
+                    !snap.keyboard.active || !match_dev
                 } else {
-                    false
+                    !snap.keyboard.active
                 }
             }
             RIM_TYPEMOUSE => {
@@ -2070,16 +2125,14 @@ fn keep_raw(report: &mut [u8], header: usize) -> bool {
                         snap.mouse.device_key
                     );
                 }
-                if !snap.mouse.active {
-                    true
-                } else if snap.mouse.device_key != 0 {
+                if snap.mouse.device_key != 0 {
                     let match_dev = device::kbm_key_of_raw(dev()) == snap.mouse.device_key;
                     if !match_dev {
                         other_kbm_dev = true;
                     }
-                    !match_dev
+                    !snap.mouse.active || !match_dev
                 } else {
-                    false
+                    !snap.mouse.active
                 }
             }
             _ => false,

@@ -559,15 +559,10 @@ impl CompositorWindow {
         None
     }
 
-    /// Raw Win32 event handle waking the GPU compositor thread (`0` if unavailable).
-    pub fn gpu_wake_handle(&self) -> usize {
-        #[cfg(windows)]
-        if let Some(w) = &self.window {
-            if let Some(g) = &w.gpu {
-                return g.wake_handle();
-            }
-        }
-        0
+    /// Ref-counted Win32 event handle waking the GPU compositor thread (`None` if unavailable).
+    #[cfg(windows)]
+    pub fn gpu_wake_handle(&self) -> Option<std::sync::Arc<super::gpu::WakeHandle>> {
+        self.window.as_ref().and_then(|w| w.gpu.as_ref()).map(super::gpu::Gpu::wake_handle)
     }
 
     /// Where the player last clicked in the window's client area, once.
@@ -626,16 +621,16 @@ impl CompositorWindow {
     /// allows it). Returns the newly focused pane if a mouse click changed focus. While
     /// `overlay_open` or `kbm_off`, only releases for already-held keys and buttons are
     /// delivered.
-    pub fn forward_input(&mut self, focus: usize, overlay_open: bool, kbm_off: bool, can_click_focus: &[bool], instances: &[InstanceConn]) -> Option<usize> {
+    pub fn forward_input(&mut self, focus: usize, forward_kb: bool, forward_mouse: bool, can_click_focus: &[bool], instances: &[InstanceConn]) -> Option<usize> {
         #[cfg(windows)]
         if self.window.is_some() {
             let panes = self.display_panes();
             let zs: Vec<u8> = self.slots.iter().map(|s| s.z).collect();
             let w = self.window.as_mut().expect("checked");
-            return w.forward_input(focus, overlay_open || kbm_off, &panes, &zs, can_click_focus, instances);
+            return w.forward_input(focus, forward_kb, forward_mouse, &panes, &zs, can_click_focus, instances);
         }
         #[cfg(not(windows))]
-        let _ = (focus, overlay_open, kbm_off, can_click_focus, instances);
+        let _ = (focus, forward_kb, forward_mouse, can_click_focus, instances);
         None
     }
 
@@ -2445,7 +2440,7 @@ mod win {
 
         /// Drains keyboard/mouse messages received by the compositor window and forwards
         /// them to the focused pane's game window with mapped coordinates.
-        pub fn forward_input(&mut self, mut focus: usize, overlay_open: bool, panes: &[PaneRect], zs: &[u8], can_click_focus: &[bool], instances: &[InstanceConn]) -> Option<usize> {
+        pub fn forward_input(&mut self, mut focus: usize, forward_kb: bool, forward_mouse: bool, panes: &[PaneRect], zs: &[u8], can_click_focus: &[bool], instances: &[InstanceConn]) -> Option<usize> {
             let events: Vec<ForwardedInput> = match input_queue().lock() {
                 Ok(mut q) => std::mem::take(&mut *q),
                 Err(_) => return None,
@@ -2499,8 +2494,13 @@ mod win {
                 {
                     let (_, hwnd, lp) = self.pressed.swap_remove(i);
                     let here = self.shown.get(focus).and_then(|s| s.as_ref()).map(|s| s.source as isize);
+                    let allow = match ev {
+                        ForwardedInput::Key { .. } => forward_kb,
+                        ForwardedInput::Mouse { .. } => forward_mouse,
+                        ForwardedInput::ReleaseAll => false,
+                    };
                     // Let go where it went down: as any other message, where the mouse is now.
-                    if !overlay_open && here == Some(hwnd) && self.forward_one(ev, &mut focus, &mut switched, &pane_at, can_click_focus, instances) {
+                    if allow && here == Some(hwnd) && self.forward_one(ev, &mut focus, &mut switched, &pane_at, can_click_focus, instances) {
                         continue;
                     }
                     let (msg, w, lp) = match ev {
@@ -2511,7 +2511,12 @@ mod win {
                     unsafe { PostMessageW(hwnd as HWND, msg, w, lp) };
                     continue;
                 }
-                if !overlay_open {
+                let allow = match ev {
+                    ForwardedInput::Key { .. } => forward_kb,
+                    ForwardedInput::Mouse { .. } => forward_mouse,
+                    ForwardedInput::ReleaseAll => false,
+                };
+                if allow {
                     self.forward_one(ev, &mut focus, &mut switched, &pane_at, can_click_focus, instances);
                 }
             }

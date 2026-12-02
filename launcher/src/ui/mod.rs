@@ -1250,7 +1250,7 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
             return;
         }
-        if self.nav.binding_input.is_some() || self.input_stage.as_ref().is_some_and(input_stage::InputStage::wizard_active) {
+        if self.nav.binding_input.is_some() || self.input_stage.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(40));
             return;
         }

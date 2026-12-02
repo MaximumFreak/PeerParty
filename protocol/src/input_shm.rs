@@ -917,6 +917,22 @@ impl FastMouseBlock {
         self.generation.fetch_add(1, Ordering::Release);
     }
 
+    /// Updates only routing metadata (`device_key` and `flags`) without touching cursor
+    /// coordinates, deltas, wheel, or button bits owned by the Raw Input thread.
+    pub fn write_meta(&self, active: bool, virtual_cursor: bool, device_key: u64) {
+        self.device_key_lo.store(device_key as u32, Ordering::Release);
+        self.device_key_hi.store((device_key >> 32) as u32, Ordering::Release);
+        let mut f = 0u32;
+        if active {
+            f |= MOUSE_FLAG_ACTIVE;
+        }
+        if virtual_cursor {
+            f |= MOUSE_FLAG_VIRTUAL_CURSOR;
+        }
+        self.flags.store(f, Ordering::Release);
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+
     /// Lock-free hot-path motion update directly from the Raw Input thread.
     pub fn record_motion(&self, dx: i32, dy: i32, cx: i32, cy: i32) {
         self.cursor_packed.store(Self::pack_xy(cx, cy), Ordering::Release);
@@ -1010,6 +1026,23 @@ impl FastKeyboardBlock {
         self.device_key_lo.store(k.device_key as u32, Ordering::Release);
         self.device_key_hi.store((k.device_key >> 32) as u32, Ordering::Release);
         self.flags.store(if k.active { KB_FLAG_ACTIVE } else { 0 }, Ordering::Release);
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+
+    /// Updates only routing metadata (`device_key` and `flags`) without touching key bits
+    /// owned by the Raw Input thread.
+    pub fn write_meta(&self, active: bool, device_key: u64) {
+        self.device_key_lo.store(device_key as u32, Ordering::Release);
+        self.device_key_hi.store((device_key >> 32) as u32, Ordering::Release);
+        self.flags.store(if active { KB_FLAG_ACTIVE } else { 0 }, Ordering::Release);
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+
+    /// Clears all held key bits atomically (e.g. when a pinned keyboard pauses or blurs).
+    pub fn clear_keys(&self) {
+        for dst in &self.keys {
+            dst.store(0, Ordering::Release);
+        }
         self.generation.fetch_add(1, Ordering::Release);
     }
 

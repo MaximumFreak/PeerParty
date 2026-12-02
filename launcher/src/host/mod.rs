@@ -443,6 +443,7 @@ struct SessionHost {
     seat_map: Vec<Vec<usize>>,
     /// Fingerprint of the last pushed `DirectRouting` table to avoid redundant RCU swaps.
     direct_routing_sig: u64,
+    direct_routing_active: bool,
     /// Keyboard and mouse are kept from reaching the games (controllers only); overlay
     /// and session hotkeys still work.
     kbm_off: bool,
@@ -651,6 +652,7 @@ impl SessionHost {
             profiles: Vec::new(),
             seat_map: Vec::new(),
             direct_routing_sig: 0,
+            direct_routing_active: false,
             kbm_off: false,
             pointer_to_focus: false,
             kbm_player: Vec::new(),
@@ -707,6 +709,7 @@ impl SessionHost {
                 self.tick_failed(e);
             }
         }
+        self.input.set_direct_routing(input_hub::DirectRouting::default());
         input::capture(false);
         input::watch_hotkeys(&[]);
         self.saver.finish();
@@ -743,9 +746,15 @@ impl SessionHost {
         self.forward_queued_input();
         let front = self.in_front();
         let focus = self.compositor.as_ref().map(|_| self.focus).filter(|_| front && !self.kbm_off && !self.layout_studio.active && !self.panes[self.focus].visible);
-        let focus_cursor = focus.and_then(|f| self.compositor.as_ref().and_then(|c| c.cursor_screen(f)));
-        let focus_pane = self.focus_pane_projection(focus, front);
         let multi_mouse = self.multi_mouse_active();
+        // When `multi_mouse` is active, OS mouse forwarding is disabled so `combined_excluding`
+        // uses unpinned Raw Input mouse client coordinates instead of `cursor_screen`.
+        let focus_cursor = if multi_mouse {
+            None
+        } else {
+            focus.and_then(|f| self.compositor.as_ref().and_then(|c| c.cursor_screen(f)))
+        };
+        let focus_pane = self.focus_pane_projection(focus, front);
         self.input.publish_kbm_profiles(&mut self.instances, &self.profiles, focus, multi_mouse, focus_cursor, focus_pane);
         if self.compositor.as_ref().is_some_and(|c| c.take_cursor_dirty()) {
             self.update_pointer(front);
@@ -1320,6 +1329,7 @@ impl SessionHost {
         let focused_has_pad = self.instances.get(f).is_some_and(|i| i.input.as_ref().is_some_and(|b| b.pad_connected()));
         let fb = self.instances.get(f).and_then(|i| i.input.as_ref()).and_then(|b| b.cursor_channel()).and_then(|ch| ch.read_feedback());
         let cursor_bmp = self.instances.get(f).and_then(|i| i.input.as_ref()).and_then(|b| b.cursor_bitmap());
+        let multi_mouse = self.multi_mouse_active();
         let Some(c) = self.compositor.as_mut() else { return };
         let ours = front && c.hwnd() != 0 && desktop::in_front(std::process::id());
         let overlay_owns = ours && (self.panes[f].visible || self.layout_studio.active) && !self.under_gamebar;
@@ -1344,9 +1354,9 @@ impl SessionHost {
                 None,
             ),
         };
-        let lock = active && !self.kbm_off && (clipped || recentering);
-        let shape = if active && !self.kbm_off { shape } else { None };
-        let game_hide = active && !self.kbm_off && (hidden_show || hidden_shape || recentering);
+        let lock = active && !self.kbm_off && !multi_mouse && (clipped || recentering);
+        let shape = if active && !self.kbm_off && !multi_mouse { shape } else { None };
+        let game_hide = active && (multi_mouse || (!self.kbm_off && (hidden_show || hidden_shape || recentering)));
         let idle_hide = active && (self.kbm_off || focused_has_pad);
         if c.update_pointer(f, lock.then_some(f), clip_norm, overlay_owns, game_hide, idle_hide, shape.unwrap_or(0), shape_gen, cursor_bmp) {
             let text = if lock {
@@ -1388,6 +1398,7 @@ impl SessionHost {
     fn rebuild_seat_map(&mut self) {
         let total = self.total_count.max(self.instances.len()).max(self.inputs.len());
         self.inputs.resize(total, SlotInput::Auto);
+        let prev_seat_map = self.seat_map.clone();
         self.profiles = self.inputs.iter().map(SlotInput::to_profile).collect();
         let any_multi = self.profiles.iter().any(|p| p.pads.len() > 1);
         let mut seat_map: Vec<Vec<usize>> = Vec::with_capacity(total);
@@ -1443,6 +1454,28 @@ impl SessionHost {
                 seat_map.push(ports);
             }
         }
+        let new_len = pins.len();
+        if !prev_seat_map.is_empty() && prev_seat_map != seat_map {
+            let mut old_to_new: Vec<(usize, usize)> = Vec::new();
+            for (inst_idx, new_ports) in seat_map.iter().enumerate() {
+                if let Some(old_ports) = prev_seat_map.get(inst_idx) {
+                    for (port_idx, &new_flat) in new_ports.iter().enumerate() {
+                        if let Some(&old_flat) = old_ports.get(port_idx) {
+                            old_to_new.push((old_flat, new_flat));
+                        }
+                    }
+                }
+            }
+            let mut new_per = vec![0u32; new_len];
+            for &(old_flat, new_flat) in &old_to_new {
+                if new_flat < new_len && let Some(&b) = self.pads.per.get(old_flat) {
+                    new_per[new_flat] = b;
+                }
+            }
+            self.pads.per = new_per;
+            self.input.remap_last_pads(new_len, &old_to_new);
+            self.input.pads().remap_seats(new_len, &old_to_new);
+        }
         self.seat_map = seat_map;
         let pads = self.input.pads();
         pads.set_pins(pins);
@@ -1481,10 +1514,17 @@ impl SessionHost {
     /// Pushes updated pinned KB/M targets to the dedicated high-priority Raw Input thread
     /// whenever assignments, target HWNDs, client sizes, or pause state change.
     fn sync_direct_routing(&mut self, front: bool) {
-        let paused = !front || self.layout_studio.active || self.any_open();
+        // Per-instance `active` already blocks only instances whose overlay is open;
+        // global `paused` only applies when the session leaves foreground or Layout Studio is open.
+        let paused = !front || self.layout_studio.active;
         let multi_mouse = self.multi_mouse_active();
-        let wake_event = self.compositor.as_ref().map_or(0usize, |c| c.gpu_wake_handle());
-        let mut sig = u64::from(paused) | (u64::from(multi_mouse) << 1) | ((wake_event as u64).rotate_left(7));
+        #[cfg(windows)]
+        let wake_event = self.compositor.as_ref().and_then(|c| c.gpu_wake_handle());
+        #[cfg(windows)]
+        let wake_raw = wake_event.as_ref().map_or(0usize, |w| w.raw());
+        #[cfg(not(windows))]
+        let wake_raw = 0usize;
+        let mut sig = u64::from(paused) | (u64::from(multi_mouse) << 1) | ((wake_raw as u64).rotate_left(7));
         let mut any_pinned = false;
         for (i, prof) in self.profiles.iter().enumerate() {
             let hwnd = self.compositor.as_ref().and_then(|c| c.source_hwnd(i)).unwrap_or(0);
@@ -1499,13 +1539,14 @@ impl SessionHost {
                 sig ^= m.rotate_left(5) ^ ((hwnd as u64).rotate_left(19)) ^ (u64::from(cw) << 16) ^ u64::from(ch) ^ (u64::from(active) << 4);
             }
         }
-        if !any_pinned && self.direct_routing_sig == 0 {
+        if !any_pinned && !self.direct_routing_active {
             return;
         }
-        if sig == self.direct_routing_sig {
+        if any_pinned && self.direct_routing_active && sig == self.direct_routing_sig {
             return;
         }
-        self.direct_routing_sig = sig;
+        self.direct_routing_sig = if any_pinned { sig } else { 0 };
+        self.direct_routing_active = any_pinned;
         let mut routing = input_hub::DirectRouting { paused, ..Default::default() };
         for (i, prof) in self.profiles.iter().enumerate() {
             let Some(inst) = self.instances.get(i) else { continue };
@@ -1528,7 +1569,8 @@ impl SessionHost {
                     client_w: cw,
                     client_h: ch,
                     virtual_cursor: multi_mouse,
-                    wake_event,
+                    #[cfg(windows)]
+                    wake_event: wake_event.clone(),
                     active,
                 });
             }
@@ -2128,9 +2170,13 @@ impl SessionHost {
         // The keyboard and mouse are the focused player's only while the session is in
         // front, Layout Studio is closed, and keyboard/mouse input to games is enabled.
         let focus = self.compositor.as_ref().map(|_| self.focus).filter(|_| front && !self.kbm_off && !self.layout_studio.active);
-        let focus_cursor = self.compositor.as_ref().and_then(|c| c.cursor_screen(self.focus));
-        let focus_pane = self.focus_pane_projection(focus, front);
         let virtual_cursors = self.multi_mouse_active();
+        let focus_cursor = if virtual_cursors {
+            None
+        } else {
+            self.compositor.as_ref().and_then(|c| c.cursor_screen(self.focus))
+        };
+        let focus_pane = self.focus_pane_projection(focus, front);
         self.sync_direct_routing(front);
         self.input.publish_session_profiles(&mut self.instances, &self.profiles, &self.seat_map, &open, &pads_held, focus, virtual_cursors, focus_cursor, focus_pane);
         if let Some(c) = self.compositor.as_ref() {
@@ -2293,9 +2339,22 @@ impl SessionHost {
     /// bursts, and its cursor lagged and stepped behind the mouse.
     fn forward_queued_input(&mut self) {
         let overlay_open = self.panes[self.focus].visible || self.layout_studio.active;
+        let any_pinned_kb = self.profiles.iter().enumerate().any(|(i, p)| {
+            !self.instances.get(i).is_some_and(|inst| inst.gone)
+                && p.mode != InstanceInputMode::WatchOnly
+                && matches!(p.keyboard, KbmDeviceBinding::Pinned(_))
+        });
+        let focus_kb_shared = self.profiles.get(self.focus).is_none_or(|p| {
+            p.mode != InstanceInputMode::WatchOnly && p.keyboard == KbmDeviceBinding::Shared
+        });
+        let focus_ms_shared = self.profiles.get(self.focus).is_none_or(|p| {
+            p.mode != InstanceInputMode::WatchOnly && p.mouse == KbmDeviceBinding::Shared
+        });
+        let forward_kb = !overlay_open && !self.kbm_off && !any_pinned_kb && focus_kb_shared;
+        let forward_mouse = !overlay_open && !self.kbm_off && !self.multi_mouse_active() && focus_ms_shared;
         let can_click: Vec<bool> = (0..self.instances.len()).map(|i| self.click_can_focus(i)).collect();
         let clicked_focus = match self.compositor.as_mut() {
-            Some(c) => c.forward_input(self.focus, overlay_open, self.kbm_off, &can_click, &self.instances),
+            Some(c) => c.forward_input(self.focus, forward_kb, forward_mouse, &can_click, &self.instances),
             None => None,
         };
         if let Some(i) = clicked_focus.filter(|&i| i != self.focus && i < self.instances.len() && !self.instances[i].gone) {
@@ -2671,8 +2730,15 @@ impl SessionHost {
         self.log_pads();
         if self.guide_opens() {
             let split = self.compositor.is_some() && self.instances.len() > 1;
-            let homes: Vec<(Option<usize>, String, bool)> =
-                self.pads.homes.iter().map(|(k, name)| (*k, name.clone(), split && k.and_then(|k| self.instance_for_pad(k)).is_some())).collect();
+            let homes: Vec<(Option<usize>, String, bool)> = self
+                .pads
+                .homes
+                .iter()
+                .map(|(k, name)| {
+                    let seated = k.and_then(|k| self.instance_for_flat_seat(k).map(|(inst, _)| inst).or_else(|| self.instance_for_pad(k))).is_some();
+                    (*k, name.clone(), split && seated)
+                })
+                .collect();
             let (homes, twins) = real_homes(homes, &mut self.nav.given_home_at, Instant::now());
             for name in twins {
                 self.cur().send(&HostMsg::Note {

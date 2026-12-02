@@ -300,11 +300,17 @@ mod win {
                             let read_fn: unsafe extern "system" fn(usize, *mut [u8; 64]) -> i32 = unsafe { std::mem::transmute(slot(gp, 8)) };
                             let mut buf = [0u8; 64];
                             if unsafe { read_fn(gp, &mut buf) } >= 0 {
-                                let (vid, pid, nrid, product) = meta_cache
-                                    .entry(gp)
-                                    .or_insert_with(|| unsafe { raw_meta(&com, raw_statics, gp) });
-                                let id = stable_id(nrid, *vid, *pid, idx);
-                                out.push(WgiPad { id, vid: *vid, pid: *pid, product: product.clone(), state: parse_reading(&buf) });
+                                let (vid, pid, nrid, product) = if let Some(cached) = meta_cache.get(&gp) {
+                                    cached.clone()
+                                } else {
+                                    let fresh = unsafe { raw_meta(&com, raw_statics, gp) };
+                                    if fresh.0 != 0 || fresh.1 != 0 || !fresh.2.is_empty() {
+                                        meta_cache.insert(gp, fresh.clone());
+                                    }
+                                    fresh
+                                };
+                                let id = stable_id(&nrid, vid, pid, idx);
+                                out.push(WgiPad { id, vid, pid, product, state: parse_reading(&buf) });
                             }
                             unsafe { release(gp) };
                         }

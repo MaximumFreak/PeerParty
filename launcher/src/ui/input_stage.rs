@@ -71,9 +71,6 @@ impl InputStage {
         }
     }
 
-    pub fn wizard_active(&self) -> bool {
-        self.wizard.is_some()
-    }
 }
 
 /// Pure helper: assigns `dev` to instance `target`, deduplicating it from all other
@@ -87,6 +84,9 @@ pub fn assign_device_to_instance(profiles: &mut [InstanceInputs], target: usize,
             for (i, p) in profiles.iter_mut().enumerate() {
                 if i != target && p.keyboard == KbmDeviceBinding::Pinned(*key) {
                     p.keyboard = KbmDeviceBinding::None;
+                    if p.mouse == KbmDeviceBinding::None && p.pads.is_empty() {
+                        *p = InstanceInputs::auto();
+                    }
                 }
             }
             profiles[target].keyboard = KbmDeviceBinding::Pinned(*key);
@@ -96,6 +96,9 @@ pub fn assign_device_to_instance(profiles: &mut [InstanceInputs], target: usize,
             for (i, p) in profiles.iter_mut().enumerate() {
                 if i != target && p.mouse == KbmDeviceBinding::Pinned(*key) {
                     p.mouse = KbmDeviceBinding::None;
+                    if p.keyboard == KbmDeviceBinding::None && p.pads.is_empty() {
+                        *p = InstanceInputs::auto();
+                    }
                 }
             }
             profiles[target].mouse = KbmDeviceBinding::Pinned(*key);
@@ -104,7 +107,16 @@ pub fn assign_device_to_instance(profiles: &mut [InstanceInputs], target: usize,
         StageDevice::Pad { pin, .. } => {
             for (i, p) in profiles.iter_mut().enumerate() {
                 if i != target {
+                    let was_single_pad_only = p.pads.len() == 1
+                        && p.keyboard == KbmDeviceBinding::Shared
+                        && p.mouse == KbmDeviceBinding::Shared;
+                    let before = p.pads.len();
                     p.pads.retain(|b| !matches!(b, PadPortBinding::Pinned(existing) if existing == pin));
+                    if p.pads.len() != before && p.pads.is_empty()
+                        && (was_single_pad_only || (p.keyboard == KbmDeviceBinding::None && p.mouse == KbmDeviceBinding::None))
+                    {
+                        *p = InstanceInputs::auto();
+                    }
                 }
             }
             let dest = &mut profiles[target];
@@ -291,42 +303,8 @@ pub fn show_modal(
     // Poll smoothly while modal is open so Touch-to-Identify activity glows in real time.
     ctx.request_repaint_after(Duration::from_millis(50));
 
-    // Step the "Press to Assign All" guided wizard if active.
-    if let Some(wiz) = stage.wizard.as_mut() {
-        // Detect any keyboard or mouse rising into active state (Touch-to-Identify).
-        for dev in kbm {
-            let was = wiz.kbm_seen_active.insert(dev.key, dev.active).unwrap_or(false);
-            if dev.active && !was {
-                let sd = match dev.kind {
-                    KbmKind::Keyboard => StageDevice::Keyboard { key: dev.key, label: dev.label.clone() },
-                    KbmKind::Mouse => StageDevice::Mouse { key: dev.key, label: dev.label.clone() },
-                };
-                assign_device_to_instance(&mut profiles, wiz.slot, &sd);
-                let (tok, lbl) = sd.name_entry();
-                o.remember_input_name(&tok, &lbl);
-                changed = true;
-            }
-        }
-        // Detect any controller button/stick press.
-        if !wiz.pad_armed {
-            if active_pad.is_none() {
-                wiz.pad_armed = true;
-            }
-        } else if let Some(dev) = active_pad {
-            if wiz.last_pad_id.as_deref() != Some(dev.id.as_str()) {
-                if let Some(pin) = DevicePin::parse(&dev.id) {
-                    let sd = StageDevice::Pad { pin, token: dev.id.clone(), label: dev.label.clone() };
-                    assign_device_to_instance(&mut profiles, wiz.slot, &sd);
-                    o.remember_input_name(&dev.id, &dev.label);
-                    wiz.last_pad_id = Some(dev.id.clone());
-                    wiz.pad_armed = false;
-                    changed = true;
-                }
-            }
-        }
-    }
-
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    let esc_pressed = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    if esc_pressed {
         if stage.wizard.is_some() {
             stage.wizard = None;
         } else if stage.selected.is_some() {
@@ -335,6 +313,8 @@ pub fn show_modal(
             closed = true;
         }
     }
+    let mut wizard_ui_acted = esc_pressed;
+    let mut wizard_banner_hovered = false;
 
     let screen = ctx.content_rect();
     // Dimmed backdrop covering the launcher window.
@@ -428,6 +408,7 @@ pub fn show_modal(
                         )
                         .clicked()
                         {
+                            wizard_ui_acted = true;
                             if wiz_on {
                                 stage.wizard = None;
                             } else {
@@ -450,7 +431,7 @@ pub fn show_modal(
                             .inner_margin(Margin::symmetric(12, 8));
                         let mut advance = false;
                         let mut finish = false;
-                        banner.show(ui, |ui| {
+                        let banner_resp = banner.show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 let pulse = ((ctx.input(|i| i.time) * 5.0).sin() as f32 * 0.5 + 0.5).clamp(0.4, 1.0);
                                 let (dr, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
@@ -472,9 +453,12 @@ pub fn show_modal(
                                 });
                             });
                         });
+                        wizard_banner_hovered = banner_resp.response.contains_pointer();
                         if finish {
+                            wizard_ui_acted = true;
                             stage.wizard = None;
                         } else if advance {
+                            wizard_ui_acted = true;
                             wiz.slot += 1;
                             wiz.kbm_seen_active = kbm.iter().map(|d| (d.key, d.active)).collect();
                             wiz.last_pad_id = None;
@@ -702,6 +686,44 @@ pub fn show_modal(
             });
         });
 
+    // Step the "Press to Assign All" guided wizard after modal controls so clicking
+    // Next/Cancel or pressing Escape never accidentally pins that mouse/keyboard.
+    if let Some(wiz) = stage.wizard.as_mut() {
+        for dev in kbm {
+            let was = wiz.kbm_seen_active.insert(dev.key, dev.active).unwrap_or(false);
+            let skip = wizard_ui_acted
+                || closed
+                || (dev.kind == KbmKind::Mouse && wizard_banner_hovered)
+                || (dev.kind == KbmKind::Keyboard && dev.last_activity == "Esc");
+            if dev.active && !was && !skip {
+                let sd = match dev.kind {
+                    KbmKind::Keyboard => StageDevice::Keyboard { key: dev.key, label: dev.label.clone() },
+                    KbmKind::Mouse => StageDevice::Mouse { key: dev.key, label: dev.label.clone() },
+                };
+                assign_device_to_instance(&mut profiles, wiz.slot, &sd);
+                let (tok, lbl) = sd.name_entry();
+                o.remember_input_name(&tok, &lbl);
+                changed = true;
+            }
+        }
+        if !wiz.pad_armed {
+            if active_pad.is_none() {
+                wiz.pad_armed = true;
+            }
+        } else if !wizard_ui_acted && !closed
+            && let Some(dev) = active_pad
+            && wiz.last_pad_id.as_deref() != Some(dev.id.as_str())
+            && let Some(pin) = DevicePin::parse(&dev.id)
+        {
+            let sd = StageDevice::Pad { pin, token: dev.id.clone(), label: dev.label.clone() };
+            assign_device_to_instance(&mut profiles, wiz.slot, &sd);
+            o.remember_input_name(&dev.id, &dev.label);
+            wiz.last_pad_id = Some(dev.id.clone());
+            wiz.pad_armed = false;
+            changed = true;
+        }
+    }
+
     if changed {
         for (i, prof) in profiles.iter().enumerate() {
             o.set_split_profile(i, prof);
@@ -790,17 +812,29 @@ fn draw_dock_device(
     let ngal = p.layout_job(job);
     p.with_clip_rect(name_rect).galley(pos2(name_rect.left(), name_rect.center().y - ngal.size().y / 2.0), ngal, TEXT);
 
-    // Bottom sub-row: badge + active indicator on left, quick 1-click P1..PN pills on right.
+    // Quick-assign P1..PN mini-buttons at bottom-right (compute left edge first so the
+    // bottom sub-row truncates cleanly without overlapping the pills).
+    let pill_w = 22.0;
+    let pill_h = 16.0;
+    let pills_total_w = if player_count > 0 { player_count as f32 * pill_w + (player_count - 1) as f32 * 3.0 } else { 0.0 };
+    let pills_left = rect.right() - 8.0 - pills_total_w;
+
+    // Bottom sub-row: badge + active indicator on left, clipped before the P1..PN pills.
     let sub = if active {
         format!("● {} · {badge}", t!("input_stage.active"))
     } else {
         badge.to_string()
     };
-    p.text(pos2(rect.left() + 34.0, rect.bottom() - 12.0), Align2::LEFT_CENTER, sub, theme::font(10.5), if active { GOOD } else { TEXT3 });
+    let sub_col = if active { GOOD } else { TEXT3 };
+    let sub_rect = Rect::from_min_max(
+        pos2(rect.left() + 34.0, rect.bottom() - 21.0),
+        pos2((pills_left - 6.0).max(rect.left() + 54.0), rect.bottom() - 3.0),
+    );
+    let mut sjob = egui::text::LayoutJob::simple_singleline(sub, theme::font(10.5), sub_col);
+    sjob.wrap = egui::text::TextWrapping::truncate_at_width(sub_rect.width());
+    let sgal = p.layout_job(sjob);
+    p.with_clip_rect(sub_rect).galley(pos2(sub_rect.left(), sub_rect.center().y - sgal.size().y / 2.0), sgal, sub_col);
 
-    // Quick-assign P1..PN mini-buttons at bottom-right.
-    let pill_w = 22.0;
-    let pill_h = 16.0;
     let mut px = rect.right() - 8.0;
     let mut pill_clicked = false;
     for i in (0..player_count).rev() {
@@ -1024,8 +1058,11 @@ fn draw_instance_card(
     });
 
     // Click-to-assign or drag-and-drop onto this instance card.
+    // Only capture clicks over the full card while click-to-assign (`selected.is_some()`)
+    // is active; otherwise use `Sense::hover()` so child buttons/slots receive clicks.
     let card_rect = resp.response.rect;
-    let drop_resp = ui.interact(card_rect, ui.make_persistent_id(("stage-card-drop", idx)), Sense::click());
+    let drop_sense = if selected.is_some() { Sense::click() } else { Sense::hover() };
+    let drop_resp = ui.interact(card_rect, ui.make_persistent_id(("stage-card-drop", idx)), drop_sense);
     if let Some(payload) = drop_resp.dnd_release_payload::<StageDevice>() {
         assign_device_to_instance(profiles, idx, &payload);
         let (tok, lbl) = payload.name_entry();

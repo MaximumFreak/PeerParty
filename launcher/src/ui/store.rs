@@ -215,6 +215,13 @@ impl GameOptions {
                 }
             }
             if changed {
+                if other.mode != crate::launch::InstanceInputMode::WatchOnly
+                    && other.keyboard == KbmDeviceBinding::None
+                    && other.mouse == KbmDeviceBinding::None
+                    && other.pads.is_empty()
+                {
+                    other = crate::launch::InstanceInputs::auto();
+                }
                 self.split_inputs[j] = other.to_token();
             }
         }

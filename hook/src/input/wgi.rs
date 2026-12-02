@@ -120,8 +120,9 @@ const IID_WHEEL_STATICS: [u8; 16] = super::guid(0x3AC12CD5, 0x581B, 0x4936, [0x9
 const IID_IRAW_GAME_CONTROLLER2: [u8; 16] = super::guid(0x43C0C035, 0xBB73, 0x4756, [0xA7, 0x87, 0x3E, 0xD6, 0xBE, 0xA6, 0x17, 0xBD]);
 const IID_IUNKNOWN: [u8; 16] = super::guid(0x00000000, 0x0000, 0x0000, [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46]);
 const IID_IAGILEOBJECT: [u8; 16] = super::guid(0x94EA2B94, 0xE9CC, 0x49E0, [0xC0, 0xFF, 0xEE, 0x64, 0xCA, 0x8F, 0x5B, 0x90]);
-const IID_IMARSHAL: [u8; 16] = super::guid(0x00000003, 0x0000, 0x0000, [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46]);
-const IID_INOMARSHAL: [u8; 16] = super::guid(0xECC8691B, 0xC1DB, 0x4DC0, [0x85, 0x5E, 0x65, 0xF6, 0xC5, 0x51, 0xAF, 0x49]);
+const IID_EVENT_HANDLER_GAMEPAD: [u8; 16] = super::guid(0x8A7639EE, 0x624A, 0x501A, [0xBB, 0x53, 0x56, 0x2D, 0x1E, 0xC1, 0x1B, 0x52]);
+const IID_EVENT_HANDLER_RAW: [u8; 16] = super::guid(0x00621C22, 0x42E8, 0x529F, [0x92, 0x70, 0x83, 0x6B, 0x32, 0x93, 0x1D, 0x72]);
+const IID_EVENT_HANDLER_NAV: [u8; 16] = super::guid(0xA7297379, 0xCF94, 0x58AE, [0xAF, 0x79, 0x89, 0x83, 0x68, 0x6E, 0xED, 0x13]);
 
 /// Tiny COM proxy wrapping a WinRT `ITypedEventHandler<IInspectable*, T*>` passed to
 /// `add_*Added`: hooks the controller class's vtable synchronously when WinRT fires
@@ -139,6 +140,7 @@ struct EventProxy {
     vtbl: *const EventProxyVtbl,
     refs: AtomicU32,
     inner: usize,
+    expected_iid: [u8; 16],
     on_item: fn(usize) -> usize,
 }
 
@@ -174,19 +176,20 @@ unsafe extern "system" fn proxy_qi(this: *mut EventProxy, iid: *const [u8; 16], 
         return -2147467262i32; // E_NOINTERFACE
     }
     let want = unsafe { *iid };
-    if want == IID_IMARSHAL || want == IID_INOMARSHAL {
-        return -2147467262i32;
-    }
     let p = unsafe { &*this };
-    let accept = want == IID_IUNKNOWN || want == IID_IAGILEOBJECT || {
-        let probe = unsafe { query_interface_raw(p.inner, &want) };
-        if probe != 0 {
-            unsafe { release(probe) };
-            true
-        } else {
-            false
-        }
-    };
+    // Only answer IIDs backed by our 4-slot vtable, and only claim `IAgileObject` when
+    // the wrapped delegate is itself agile (so STA delegates keep apartment marshaling).
+    let accept = want == IID_IUNKNOWN
+        || want == p.expected_iid
+        || (want == IID_IAGILEOBJECT && {
+            let probe = unsafe { query_interface_raw(p.inner, &IID_IAGILEOBJECT) };
+            if probe != 0 {
+                unsafe { release(probe) };
+                true
+            } else {
+                false
+            }
+        });
     if accept {
         unsafe { proxy_add_ref(this) };
         unsafe { *out = this as usize };
@@ -232,12 +235,12 @@ unsafe extern "system" fn proxy_invoke(this: *mut EventProxy, sender: usize, ite
     unsafe { f(p.inner, sender, item) }
 }
 
-fn wrap_event_handler(inner: usize, on_item: fn(usize) -> usize) -> usize {
+fn wrap_event_handler(inner: usize, expected_iid: [u8; 16], on_item: fn(usize) -> usize) -> usize {
     if inner == 0 {
         return 0;
     }
     unsafe { add_ref_raw(inner) };
-    Box::into_raw(Box::new(EventProxy { vtbl: &EVENT_PROXY_VTBL, refs: AtomicU32::new(1), inner, on_item })) as usize
+    Box::into_raw(Box::new(EventProxy { vtbl: &EVENT_PROXY_VTBL, refs: AtomicU32::new(1), inner, expected_iid, on_item })) as usize
 }
 
 /// Cached identity metadata for an `IRawGameController` COM object pointer.
@@ -506,7 +509,7 @@ unsafe extern "system" fn add_gamepad_added(this: usize, handler: usize, token: 
         hook_gamepad_item(c);
         unsafe { release(c) };
     }
-    let proxy = wrap_event_handler(handler, hook_gamepad_item);
+    let proxy = wrap_event_handler(handler, IID_EVENT_HANDLER_GAMEPAD, hook_gamepad_item);
     if proxy == 0 {
         return unsafe { h.call(this, handler, token) };
     }
@@ -523,7 +526,7 @@ unsafe extern "system" fn add_raw_added(this: usize, handler: usize, token: *mut
         hook_raw_item(c);
         unsafe { release(c) };
     }
-    let proxy = wrap_event_handler(handler, hook_raw_item);
+    let proxy = wrap_event_handler(handler, IID_EVENT_HANDLER_RAW, hook_raw_item);
     if proxy == 0 {
         return unsafe { h.call(this, handler, token) };
     }
@@ -540,7 +543,7 @@ unsafe extern "system" fn add_nav_added(this: usize, handler: usize, token: *mut
         hook_nav_item(c);
         unsafe { release(c) };
     }
-    let proxy = wrap_event_handler(handler, hook_nav_item);
+    let proxy = wrap_event_handler(handler, IID_EVENT_HANDLER_NAV, hook_nav_item);
     if proxy == 0 {
         return unsafe { h.call(this, handler, token) };
     }
@@ -1036,9 +1039,11 @@ unsafe extern "system" fn raw_reading(
         if snap.any_pad_connected() {
             // Deterministic match first across ALL 0..8 assigned pads: check `wgi_id`
             // (including >4 Xbox/GIP overflow pads) AND `hid_inst` from `NonRoamableId`.
-            let any_ident = (0..snap.effective_pad_count()).any(|i| snap.pad_at(i).is_some_and(|p| p.connected && (p.wgi_id != 0 || p.hid_key != 0)));
-            if any_ident
-                && let Some(meta) = raw_meta_of(this)
+            // Only reject deterministically when every connected pad has a `wgi_id` AND
+            // `meta.wgi_id != 0` — serial-keyed HID pads carry `hid_key != hid_inst` and
+            // mixed multi-pad seats must fall through to `RAWS.learn`.
+            let mut deterministic_reject = false;
+            if let Some(meta) = raw_meta_of(this)
                 && (meta.wgi_id != 0 || meta.hid_inst != 0)
             {
                 if snap.port_for_wgi(meta.wgi_id).is_some() || snap.port_for_hid(meta.hid_inst).is_some() {
@@ -1047,14 +1052,13 @@ unsafe extern "system" fn raw_reading(
                     });
                     return hr;
                 }
-                // Known different physical controller when all assigned pads carry deterministic ids.
-                let all_ident = (0..snap.effective_pad_count()).all(|i| snap.pad_at(i).is_none_or(|p| !p.connected || p.wgi_id != 0 || p.hid_key != 0));
-                if all_ident {
-                    // Fall through to zero/rest.
-                } else if RAWS.is(this) == Some(true) {
-                    return hr;
+                let all_wgi_ident = meta.wgi_id != 0
+                    && (0..snap.effective_pad_count()).all(|i| snap.pad_at(i).is_none_or(|p| !p.connected || p.wgi_id != 0));
+                if all_wgi_ident {
+                    deterministic_reject = true;
                 }
-            } else {
+            }
+            if !deterministic_reject {
                 // Fallback correlation when `hid_key == 0` or `NonRoamableId` is non-HID:
                 // combine button count, D-pad/switch state, and stick-deflection bit so
                 // sticks/d-pad learn too and two players pressing different inputs don't collide.
@@ -1136,11 +1140,28 @@ unsafe extern "system" fn raw_reading(
 unsafe extern "system" fn put_vibration(this: usize, v: Vibration) -> i32 {
     let Some(h) = VIBRATION.get() else { return 0 };
     let Policy::Virtual(snap) = super::topology() else { return unsafe { h.call(this, v) } };
+    let motor = |x: f64| (x.clamp(0.0, 1.0) * 65535.0) as u16;
+    if snap.effective_pad_count() > 1 {
+        let port = {
+            let g = MULTI_GAMEPADS.lock().unwrap_or_else(|e| e.into_inner());
+            if g.0 == super::seat_stamp() {
+                g.1.iter().find(|(_, p, _)| *p == this).map(|(port, _, _)| *port)
+            } else {
+                None
+            }
+        };
+        if let Some(port) = port
+            && let Some(pad) = snap.pad_at(port)
+            && let Some(k) = pad.xinput_slot.filter(|_| pad.connected && super::policy() != Policy::BlockAll)
+        {
+            super::real_xinput_vibrate(k.into(), motor(v.left), motor(v.right));
+        }
+        return 0;
+    }
     if GAMEPADS.is(this) == Some(true) {
         return unsafe { h.call(this, v) };
     }
     if let Some(k) = snap.pad.xinput_slot.filter(|_| snap.pad.connected && super::policy() != Policy::BlockAll) {
-        let motor = |x: f64| (x.clamp(0.0, 1.0) * 65535.0) as u16;
         super::real_xinput_vibrate(k.into(), motor(v.left), motor(v.right));
     }
     crate::log::throttled("input: wgi vibration", 1, |_| {

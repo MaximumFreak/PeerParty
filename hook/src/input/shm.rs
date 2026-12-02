@@ -39,8 +39,11 @@ thread_local! {
     /// so a new block has another), its sequence and the snapshot.
     static SEEN: std::cell::Cell<Option<(usize, u32, InputSnapshot)>> = const { std::cell::Cell::new(None) };
     /// Cached `MultiPadsBlock` read per thread: `(base, pad_seq, pad_count, pads, claim_mask)`.
-    static SEEN_PADS: std::cell::Cell<Option<(usize, u32, u8, [VirtualPad; MAX_PADS_PER_INSTANCE], u32)>> = const { std::cell::Cell::new(None) };
+    static SEEN_PADS: std::cell::Cell<Option<PadsCache>> = const { std::cell::Cell::new(None) };
 }
+
+type PadsCache = (usize, u32, u8, [VirtualPad; MAX_PADS_PER_INSTANCE], u32);
+static LAST_PADS: std::sync::Mutex<Option<PadsCache>> = std::sync::Mutex::new(None);
 
 /// Fast lock-free check: whether an input SHM block is mapped.
 pub fn attached() -> bool {
@@ -122,6 +125,22 @@ pub fn cursor_bitmap() -> Option<&'static CursorBitmapSlot> {
     unsafe { CursorBitmapSlot::from_mapping(base as *const u8, size) }
 }
 
+/// The lock-free mouse block (offset 512 of the 32 KiB block), when mapped read-write.
+pub fn fast_mouse() -> Option<&'static FastMouseBlock> {
+    if !attached() {
+        return None;
+    }
+    let v = VIEW.load(Ordering::Acquire);
+    if v.is_null() {
+        return None;
+    }
+    let (base, size, writable) = unsafe { ((*v).base, (*v).size, (*v).writable) };
+    if !writable || size < FAST_MOUSE_OFFSET + FAST_MOUSE_SIZE {
+        return None;
+    }
+    unsafe { FastMouseBlock::from_mapping(base as *const u8, size) }
+}
+
 /// The session compositor's HWND from the input block's pane projection (`0` when none).
 pub fn compositor_hwnd() -> u64 {
     if !attached() {
@@ -186,9 +205,34 @@ pub fn read() -> Option<InputSnapshot> {
                     snap.pad = VirtualPad::default();
                 }
             } else {
+                let mut got = None;
                 for i in 0..TRIES {
                     if let Some((s, count, pads, claim_mask)) = mp.read_stable() {
-                        let _ = SEEN_PADS.try_with(|c| c.set(Some((base, s, count, pads, claim_mask))));
+                        let entry = (base, s, count, pads, claim_mask);
+                        let _ = SEEN_PADS.try_with(|c| c.set(Some(entry)));
+                        if let Ok(mut g) = LAST_PADS.try_lock() {
+                            *g = Some(entry);
+                        }
+                        got = Some((count, pads, claim_mask));
+                        break;
+                    }
+                    if i < SPIN_FIRST {
+                        std::hint::spin_loop();
+                    } else {
+                        std::thread::yield_now();
+                    }
+                }
+                let fallback = got.or_else(|| {
+                    SEEN_PADS
+                        .try_with(std::cell::Cell::get)
+                        .ok()
+                        .flatten()
+                        .filter(|(b, ..)| *b == base)
+                        .or_else(|| LAST_PADS.lock().ok().and_then(|g| *g).filter(|(b, ..)| *b == base))
+                        .map(|(_, _, count, pads, claim_mask)| (count, pads, claim_mask))
+                });
+                match fallback {
+                    Some((count, pads, claim_mask)) => {
                         snap.pad_count = count;
                         snap.pads = pads;
                         snap.pad_claim_mask = claim_mask;
@@ -197,12 +241,11 @@ pub fn read() -> Option<InputSnapshot> {
                         } else {
                             snap.pad = VirtualPad::default();
                         }
-                        break;
                     }
-                    if i < SPIN_FIRST {
-                        std::hint::spin_loop();
-                    } else {
-                        std::thread::yield_now();
+                    None => {
+                        // Never hand back a torn multi-pad read with `pad_count == 0` /
+                        // `wgi_id == 0`, which input layers treat as unplugged pads.
+                        return Some(InputSnapshot { mode: InputMode::BlockAll, ..Default::default() });
                     }
                 }
             }

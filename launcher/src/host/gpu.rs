@@ -268,10 +268,36 @@ struct Handle(HANDLE);
 unsafe impl Send for Handle {}
 unsafe impl Sync for Handle {}
 
+/// Ref-counted Win32 auto-reset event handle waking the GPU compositor thread.
+/// Closes the handle only once the GPU thread, `Gpu`, and any `DirectRouting` targets drop it.
+pub struct WakeHandle(HANDLE);
+unsafe impl Send for WakeHandle {}
+unsafe impl Sync for WakeHandle {}
+
+impl WakeHandle {
+    pub fn signal(&self) {
+        if !self.0.is_null() {
+            unsafe { SetEvent(self.0) };
+        }
+    }
+
+    pub fn raw(&self) -> usize {
+        self.0 as usize
+    }
+}
+
+impl Drop for WakeHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
 /// The drawing thread of one session window.
 pub struct Gpu {
     shared: Arc<Shared>,
-    wake: Arc<Handle>,
+    wake: Arc<WakeHandle>,
     frames: Arc<Handle>,
     /// The frame event's name, for the copies' hooks (`HostMsg::Capture`).
     pub event_name: String,
@@ -311,7 +337,7 @@ impl Gpu {
             sync_interval: AtomicU32::new(1),
             quit: AtomicBool::new(false),
         });
-        let (frames, wake) = (Arc::new(Handle(frames)), Arc::new(Handle(wake)));
+        let (frames, wake) = (Arc::new(Handle(frames)), Arc::new(WakeHandle(wake)));
         let (s, f, w, h) = (shared.clone(), frames.clone(), wake.clone(), hwnd as usize);
         let thread = std::thread::Builder::new().name("peerparty-compositor".into()).spawn(move || run(h, &s, f.0, w.0, pause_on_occluded)).ok()?;
         Some(Gpu { shared, wake, frames, event_name, thread: Some(thread), left_running: false })
@@ -341,10 +367,10 @@ impl Gpu {
         self.shared.live.lock().unwrap_or_else(|e| e.into_inner()).get(i).copied().unwrap_or(false)
     }
 
-    /// Raw Win32 event handle that wakes the compositor thread immediately (e.g. when a
-    /// dedicated Raw Input mouse moves a GPU virtual cursor on a static frame).
-    pub fn wake_handle(&self) -> usize {
-        self.wake.0 as usize
+    /// Ref-counted Win32 event handle that wakes the compositor thread immediately (e.g.
+    /// when a dedicated Raw Input mouse moves a GPU virtual cursor on a static frame).
+    pub fn wake_handle(&self) -> Arc<WakeHandle> {
+        self.wake.clone()
     }
 }
 
@@ -378,7 +404,6 @@ impl Gpu {
         if t.is_finished() {
             let _ = t.join();
             unsafe {
-                CloseHandle(self.wake.0);
                 CloseHandle(self.frames.0);
             }
             return true;
@@ -620,6 +645,7 @@ struct Renderer {
     blend: usize,
     cursor_blend: usize,
     raster: usize,
+    raster_scissor: usize,
     depth: usize,
     /// The window's monitor as last looked at (the swap chain's format follows it), and
     /// what the probe thread last found it shows.
@@ -690,6 +716,7 @@ impl Drop for Renderer {
             self.swap,
             self.depth,
             self.raster,
+            self.raster_scissor,
             self.cursor_blend,
             self.blend,
             self.sampler,
@@ -932,6 +959,7 @@ impl Renderer {
             blend: 0,
             cursor_blend: 0,
             raster: 0,
+            raster_scissor: 0,
             depth: 0,
             display: Display::SDR,
             monitor: monitor_of(hwnd),
@@ -993,6 +1021,7 @@ impl Renderer {
         cursor_blend[9] = 0xf; // RenderTargetWriteMask ALL
         // D3D11_RASTERIZER_DESC: solid, no culling, depth clip on, scissor off.
         let raster: [u32; 10] = [3, 1, 0, 0, 0, 0, 1, 0, 0, 0];
+        let raster_scissor: [u32; 10] = [3, 1, 0, 0, 0, 0, 1, 1, 0, 0];
         // D3D11_DEPTH_STENCIL_DESC: depth and stencil off (valid comparison functions).
         let depth: [u32; 13] = [0, 0, 8, 0, 0xffff, 1, 1, 1, 8, 1, 1, 1, 8];
         // D3D11_SAMPLER_DESC: bilinear, clamped.
@@ -1008,6 +1037,7 @@ impl Renderer {
             || !ok(vcall!(self.dev, 20, fn(*const u32, *mut usize) -> i32, cursor_blend.as_ptr(), &mut self.cursor_blend))
             || !ok(vcall!(self.dev, 21, fn(*const u32, *mut usize) -> i32, depth.as_ptr(), &mut self.depth))
             || !ok(vcall!(self.dev, 22, fn(*const u32, *mut usize) -> i32, raster.as_ptr(), &mut self.raster))
+            || !ok(vcall!(self.dev, 22, fn(*const u32, *mut usize) -> i32, raster_scissor.as_ptr(), &mut self.raster_scissor))
             || !ok(vcall!(self.dev, 23, fn(*const u32, *mut usize) -> i32, sampler.as_ptr(), &mut self.sampler))
         {
             return false;
@@ -1366,6 +1396,7 @@ impl Renderer {
             vcall!(ctx, 48, fn(usize, u32, usize, *const PaneParams, u32, u32) -> (), self.cb, 0, 0, &cursor_params, 0, 0);
             self.params = Some(cursor_params);
         }
+        vcall!(ctx, 43, fn(usize) -> (), self.raster_scissor);
         for &i in order {
             let p = &mut panes[i];
             let d = p.draw.dest;
@@ -1400,11 +1431,15 @@ impl Renderer {
             let sx = d.x as f32 + rx * d.width as f32;
             let sy = d.y as f32 + ry * d.height as f32;
             let Some((srv, cw, ch, hx, hy)) = self.sync_cursor_tex(p) else { continue };
+            let scissor: [i32; 4] = [d.x, d.y, d.x.saturating_add(d.width as i32), d.y.saturating_add(d.height as i32)];
+            vcall!(ctx, 45, fn(u32, *const [i32; 4]) -> (), 1, &scissor);
             let vp: [f32; 6] = [sx - hx as f32, sy - hy as f32, cw as f32, ch as f32, 0.0, 1.0];
             vcall!(ctx, 44, fn(u32, *const [f32; 6]) -> (), 1, &vp);
             vcall!(ctx, 8, fn(u32, u32, *const usize) -> (), 0, 1, &srv);
             vcall!(ctx, 13, fn(u32, u32) -> (), 4, 0);
         }
+        vcall!(ctx, 43, fn(usize) -> (), self.raster);
+        vcall!(ctx, 45, fn(u32, usize) -> (), 0, 0);
     }
 
     /// A pixel pane's frame in `slot` (sequence `seq`) uploaded, unless it already is.

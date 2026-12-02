@@ -611,6 +611,26 @@ impl Pads {
         self.pins = pins;
     }
 
+    /// Remaps existing `seats` and `claim_press` according to `old_to_new` (`(old_flat, new_flat)`
+    /// pairs) when `seat_map` renumbers flat seats (e.g. transitioning between single-pad and
+    /// multi-pad layouts), so active players never have their controllers stolen.
+    pub fn remap_seats(&mut self, new_len: usize, old_to_new: &[(usize, usize)]) {
+        let mut new_seats = vec![None; new_len];
+        let mut new_claims = vec![None; new_len];
+        for &(old, new) in old_to_new {
+            if new < new_len {
+                if let Some(seat) = self.seats.get(old).cloned().flatten() {
+                    new_seats[new] = Some(seat);
+                }
+                if let Some(claim) = self.claim_press.get(old).copied().flatten() {
+                    new_claims[new] = Some(claim);
+                }
+            }
+        }
+        self.seats = new_seats;
+        self.claim_press = new_claims;
+    }
+
     /// Marks which seats are explicitly configured for a controller (`SlotInput::Controller`),
     /// allowing unambiguous pre-seating once the initial device scan completes.
     pub fn set_explicit_pads(&mut self, explicit: Vec<bool>) {

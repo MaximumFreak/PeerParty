@@ -502,25 +502,26 @@ pub(super) fn cached_path_for(key: u64) -> Option<Vec<u16>> {
 /// stable `kbm_device_key` (`u64`) for zero-overhead per-device KB/M filtering on the
 /// `WM_INPUT` hot path (zero mutex locks, zero allocations on hit).
 const KBM_CACHE_CAP: usize = 64;
-static KBM_CACHE_HDEV: [std::sync::atomic::AtomicIsize; KBM_CACHE_CAP] = [const { std::sync::atomic::AtomicIsize::new(0) }; KBM_CACHE_CAP];
-static KBM_CACHE_KEY: [std::sync::atomic::AtomicU64; KBM_CACHE_CAP] = [const { std::sync::atomic::AtomicU64::new(0) }; KBM_CACHE_CAP];
+static KBM_CACHE: Mutex<[(isize, u64); KBM_CACHE_CAP]> = Mutex::new([(0, 0); KBM_CACHE_CAP]);
 
 /// Stable `kbm_device_key` for Raw Input keyboard/mouse handle `dev`.
-/// Fast path is O(1) lock-free; miss calls `GetRawInputDeviceInfoW(RIDI_DEVICENAME)` once.
+/// Miss calls `GetRawInputDeviceInfoW(RIDI_DEVICENAME)` once outside the lock.
 pub(super) fn kbm_key_of_raw(dev: isize) -> u64 {
-    use std::sync::atomic::Ordering;
     if dev == 0 {
         return 0;
     }
     let start = ((dev as usize).wrapping_mul(0x9E37_79B9) >> 4) & (KBM_CACHE_CAP - 1);
-    for probe in 0..KBM_CACHE_CAP {
-        let idx = (start + probe) & (KBM_CACHE_CAP - 1);
-        let h = KBM_CACHE_HDEV[idx].load(Ordering::Acquire);
-        if h == dev {
-            return KBM_CACHE_KEY[idx].load(Ordering::Acquire);
-        }
-        if h == 0 {
-            break;
+    {
+        let cache = KBM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        for probe in 0..KBM_CACHE_CAP {
+            let idx = (start + probe) & (KBM_CACHE_CAP - 1);
+            let (h, k) = cache[idx];
+            if h == dev {
+                return k;
+            }
+            if h == 0 {
+                break;
+            }
         }
     }
     let key = raw_path(dev)
@@ -530,18 +531,13 @@ pub(super) fn kbm_key_of_raw(dev: isize) -> u64 {
         })
         .unwrap_or(0);
     let key = if key != 0 { key } else { dev as usize as u64 };
+    let mut cache = KBM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     for probe in 0..KBM_CACHE_CAP {
         let idx = (start + probe) & (KBM_CACHE_CAP - 1);
-        let h = KBM_CACHE_HDEV[idx].load(Ordering::Relaxed);
-        if h == dev {
-            KBM_CACHE_KEY[idx].store(key, Ordering::Release);
+        let (h, _) = cache[idx];
+        if h == dev || h == 0 {
+            cache[idx] = (dev, key);
             return key;
-        }
-        if h == 0 {
-            KBM_CACHE_KEY[idx].store(key, Ordering::Release);
-            if KBM_CACHE_HDEV[idx].compare_exchange(0, dev, Ordering::Release, Ordering::Relaxed).is_ok() {
-                return key;
-            }
         }
     }
     key
@@ -550,14 +546,10 @@ pub(super) fn kbm_key_of_raw(dev: isize) -> u64 {
 /// Controllers came or went (`HostMsg::DevicesChanged`): what was learnt of devices by
 /// Raw Input handle or path may be stale (a handle reused, a device in another port).
 pub(super) fn forget_devices() {
-    use std::sync::atomic::Ordering;
     RAW.lock().unwrap_or_else(|e| e.into_inner()).clear();
     PATHS.lock().unwrap_or_else(|e| e.into_inner()).clear();
     SIDES.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    for i in 0..KBM_CACHE_CAP {
-        KBM_CACHE_HDEV[i].store(0, Ordering::Release);
-        KBM_CACHE_KEY[i].store(0, Ordering::Release);
-    }
+    KBM_CACHE.lock().unwrap_or_else(|e| e.into_inner()).fill((0, 0));
 }
 
 /// The interface paths (NUL-terminated) of the HID devices present, from cfgmgr32.dll

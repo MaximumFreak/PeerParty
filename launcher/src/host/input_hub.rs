@@ -258,10 +258,24 @@ impl InputBlock {
         let pads_changed = prev.is_none_or(|p| p.pad_count != s.pad_count || p.pads != s.pads || p.pad != s.pad || p.pad_claim_mask != s.pad_claim_mask);
         let core_changed = prev.is_none_or(|p| p.mode != s.mode || p.flags != s.flags || p.wheel != s.wheel || p.pane != s.pane || p.pad != s.pad);
         if mouse_changed && let Some(fm) = self.mapping.fast_mouse() {
-            fm.write(&s.mouse);
+            let direct_mouse_owned = s.mode == InputMode::Virtual
+                && s.mouse.device_key != 0
+                && prev.is_some_and(|p| p.mode == InputMode::Virtual && p.mouse.device_key == s.mouse.device_key);
+            if direct_mouse_owned {
+                fm.write_meta(s.mouse.active, s.mouse.virtual_cursor, s.mouse.device_key);
+            } else {
+                fm.write(&s.mouse);
+            }
         }
         if kb_changed && let Some(fk) = self.mapping.fast_keyboard() {
-            fk.write(&s.keyboard);
+            let direct_kb_owned = s.mode == InputMode::Virtual
+                && s.keyboard.device_key != 0
+                && prev.is_some_and(|p| p.mode == InputMode::Virtual && p.keyboard.device_key == s.keyboard.device_key);
+            if direct_kb_owned {
+                fk.write_meta(s.keyboard.active, s.keyboard.device_key);
+            } else {
+                fk.write(&s.keyboard);
+            }
         }
         if pads_changed && let Some(mp) = self.mapping.multi_pads() {
             let count = s.effective_pad_count();
@@ -346,21 +360,41 @@ impl Devices {
     /// Combined state of every connected keyboard and mouse, for the focused pane of a
     /// split-screen session when it isn't bound to one specific device.
     pub fn combined_kbm(&self, cursor: Option<(i32, i32)>) -> (VirtualKeyboard, VirtualMouse) {
-        combined(&self.keyboards, &self.mice, cursor)
+        combined_excluding(&self.keyboards, &self.mice, cursor, &[], &[])
+    }
+
+    pub fn combined_kbm_excluding(
+        &self,
+        cursor: Option<(i32, i32)>,
+        exclude_kbs: &[u64],
+        exclude_mice: &[u64],
+    ) -> (VirtualKeyboard, VirtualMouse) {
+        combined_excluding(&self.keyboards, &self.mice, cursor, exclude_kbs, exclude_mice)
     }
 }
 
-/// Every keyboard and mouse as one (`Devices::combined_kbm`), from the tables as they are.
-fn combined(keyboards: &HashMap<u64, VirtualKeyboard>, mice: &HashMap<u64, VirtualMouse>, cursor: Option<(i32, i32)>) -> (VirtualKeyboard, VirtualMouse) {
+fn combined_excluding(
+    keyboards: &HashMap<u64, VirtualKeyboard>,
+    mice: &HashMap<u64, VirtualMouse>,
+    cursor: Option<(i32, i32)>,
+    exclude_kbs: &[u64],
+    exclude_mice: &[u64],
+) -> (VirtualKeyboard, VirtualMouse) {
     let mut kb = VirtualKeyboard { active: true, ..Default::default() };
-    for k in keyboards.values() {
+    for (&dev_key, k) in keyboards {
+        if exclude_kbs.contains(&dev_key) {
+            continue;
+        }
         for (dst, src) in kb.keys.iter_mut().zip(&k.keys) {
             *dst |= *src;
         }
     }
     let mut ms = VirtualMouse { active: true, ..Default::default() };
     let mut any_cursor = false;
-    for m in mice.values() {
+    for (&dev_key, m) in mice {
+        if exclude_mice.contains(&dev_key) {
+            continue;
+        }
         ms.buttons |= m.buttons;
         ms.delta_x = ms.delta_x.wrapping_add(m.delta_x);
         ms.delta_y = ms.delta_y.wrapping_add(m.delta_y);
@@ -421,8 +455,9 @@ pub struct DirectMouseTarget {
     pub client_w: u32,
     pub client_h: u32,
     pub virtual_cursor: bool,
-    /// Optional Win32 event handle (`gpu.rs` wake event) pulsed on virtual cursor move.
-    pub wake_event: usize,
+    /// Optional ref-counted Win32 event handle (`gpu.rs` wake event) pulsed on virtual cursor move.
+    #[cfg(windows)]
+    pub wake_event: Option<std::sync::Arc<super::gpu::WakeHandle>>,
     pub active: bool,
 }
 
@@ -449,6 +484,23 @@ pub fn route_profile(
     focus_pane: PaneProjection,
     idle_pane: PaneProjection,
     d: &Devices,
+) -> InputSnapshot {
+    route_profile_excluding(profile, flat_seats, overlay_open, is_focus, multi_mouse, focus_cursor, focus_pane, idle_pane, d, &[], &[])
+}
+
+#[allow(clippy::too_many_arguments)]
+fn route_profile_excluding(
+    profile: &InstanceInputs,
+    flat_seats: &[usize],
+    overlay_open: bool,
+    is_focus: bool,
+    multi_mouse: bool,
+    focus_cursor: Option<(i32, i32)>,
+    focus_pane: PaneProjection,
+    idle_pane: PaneProjection,
+    d: &Devices,
+    pinned_kbs: &[u64],
+    pinned_mice: &[u64],
 ) -> InputSnapshot {
     let mut s = InputSnapshot::default();
     if overlay_open || profile.mode == InstanceInputMode::WatchOnly {
@@ -486,7 +538,7 @@ pub fn route_profile(
         KbmDeviceBinding::None => {}
         KbmDeviceBinding::Shared => {
             if is_focus {
-                let (kb, _) = d.combined_kbm(focus_cursor);
+                let (kb, _) = d.combined_kbm_excluding(focus_cursor, pinned_kbs, pinned_mice);
                 s.keyboard = kb;
             }
         }
@@ -503,7 +555,7 @@ pub fn route_profile(
         KbmDeviceBinding::None => {}
         KbmDeviceBinding::Shared => {
             if is_focus {
-                let (_, mut ms) = d.combined_kbm(focus_cursor);
+                let (_, mut ms) = d.combined_kbm_excluding(focus_cursor, pinned_kbs, pinned_mice);
                 ms.virtual_cursor = multi_mouse;
                 s.mouse = ms;
                 if !multi_mouse {
@@ -753,9 +805,9 @@ pub struct InputHub {
     last_pads: Vec<(pad::State, u32)>,
     wheels: HashMap<u64, VirtualWheel>,
     pairs: HashMap<u64, u64>,
-    /// The keyboards and mice apart, while a copy has one (`RawInput`).
+    /// Whether this hub has ensured the process-wide Raw Input thread is running.
     #[cfg(windows)]
-    raw: Option<RawInput>,
+    raw_started: bool,
     /// Off Windows (and in tests) the keyboards and mice come in through `apply_raw`.
     #[cfg(not(windows))]
     kbm: Kbm,
@@ -771,7 +823,7 @@ impl InputHub {
             wheels: HashMap::new(),
             pairs: HashMap::new(),
             #[cfg(windows)]
-            raw: None,
+            raw_started: false,
             #[cfg(not(windows))]
             kbm: Kbm::default(),
             kbm_focus: None,
@@ -781,6 +833,17 @@ impl InputHub {
     /// The controllers, for the overlay (it reads them while open, and for its buttons).
     pub fn pads(&mut self) -> &mut pad::Pads {
         &mut self.pads
+    }
+
+    /// Remaps cached `last_pads` entries when `seat_map` renumbers flat seats.
+    pub fn remap_last_pads(&mut self, new_len: usize, old_to_new: &[(usize, usize)]) {
+        let mut next = vec![(pad::State::default(), 0u32); new_len];
+        for &(old, new) in old_to_new {
+            if new < new_len && let Some(prev) = self.last_pads.get(old) {
+                next[new] = prev.clone();
+            }
+        }
+        self.last_pads = next;
     }
 
     /// Mouse `mouse` goes with keyboard `keyboard` (`InputAssignment::KeyboardMouse`),
@@ -813,8 +876,11 @@ impl InputHub {
     /// messages), for copies given one.
     fn want_kbm(&mut self) {
         #[cfg(windows)]
-        if self.raw.is_none() {
-            self.raw = RawInput::start();
+        if !self.raw_started {
+            // Reuse the single process-wide Raw Input thread so session start/exit
+            // never clobbers or removes global `RegisterRawInputDevices` registration.
+            raw::ensure_global_monitor();
+            self.raw_started = true;
         }
     }
 
@@ -928,6 +994,18 @@ impl InputHub {
         focus_pane: PaneProjection,
     ) {
         self.kbm_focus = focus;
+        let pinned_kbs: Vec<u64> = profiles
+            .iter()
+            .enumerate()
+            .filter(|&(i, p)| p.mode != InstanceInputMode::WatchOnly && instances.get(i).is_some_and(|inst| !inst.gone))
+            .filter_map(|(_, p)| match p.keyboard { KbmDeviceBinding::Pinned(k) => Some(k), _ => None })
+            .collect();
+        let pinned_mice: Vec<u64> = profiles
+            .iter()
+            .enumerate()
+            .filter(|&(i, p)| p.mode != InstanceInputMode::WatchOnly && instances.get(i).is_some_and(|inst| !inst.gone))
+            .filter_map(|(_, p)| match p.mouse { KbmDeviceBinding::Pinned(m) => Some(m), _ => None })
+            .collect();
         let idle_pane = PaneProjection { compositor_hwnd: focus_pane.compositor_hwnd, ..Default::default() };
         self.with_kbm(|k| {
             for (idx, inst) in instances.iter_mut().enumerate() {
@@ -943,7 +1021,7 @@ impl InputHub {
                     KbmDeviceBinding::None => s.keyboard = VirtualKeyboard::default(),
                     KbmDeviceBinding::Shared => {
                         if is_focus {
-                            let (kb, _) = combined(&k.keyboards, &k.mice, focus_cursor);
+                            let (kb, _) = combined_excluding(&k.keyboards, &k.mice, focus_cursor, &pinned_kbs, &pinned_mice);
                             s.keyboard = kb;
                         } else {
                             s.keyboard = VirtualKeyboard::default();
@@ -960,7 +1038,7 @@ impl InputHub {
                     KbmDeviceBinding::None => s.mouse = VirtualMouse::default(),
                     KbmDeviceBinding::Shared => {
                         if is_focus {
-                            let (_, mut ms) = combined(&k.keyboards, &k.mice, focus_cursor);
+                            let (_, mut ms) = combined_excluding(&k.keyboards, &k.mice, focus_cursor, &pinned_kbs, &pinned_mice);
                             ms.virtual_cursor = multi_mouse;
                             s.mouse = ms;
                             if !multi_mouse {
@@ -1008,6 +1086,7 @@ impl InputHub {
         if any_kbm {
             self.want_kbm();
         }
+        let mut pinned_mice_bounds: Vec<u64> = Vec::new();
         for (idx, inst) in instances.iter().enumerate() {
             if inst.input.is_none() {
                 continue;
@@ -1016,18 +1095,43 @@ impl InputHub {
                 && let KbmDeviceBinding::Pinned(ms_key) = prof.mouse
                 && let Some((w, h)) = inst.screen_size()
             {
+                pinned_mice_bounds.push(ms_key);
                 self.with_kbm(|k| k.set_bounds(ms_key, w, h));
             }
+        }
+        if multi_mouse
+            && let Some(f) = focus
+            && profiles.get(f).is_some_and(|p| p.mouse == KbmDeviceBinding::Shared)
+            && let Some((w, h)) = instances.get(f).and_then(|inst| inst.screen_size())
+        {
+            self.with_kbm(|k| {
+                let unpinned: Vec<u64> = k.mice.keys().copied().filter(|id| !pinned_mice_bounds.contains(id)).collect();
+                for id in unpinned {
+                    k.set_bounds(id, w, h);
+                }
+            });
         }
         let devices = self.devices();
         let is_open = |i: usize| open.get(i).copied().unwrap_or(false);
         let is_held = |i: usize| pads_held.get(i).copied().unwrap_or(false);
         self.kbm_focus = focus.filter(|&f| !is_open(f));
+        let pinned_kbs: Vec<u64> = profiles
+            .iter()
+            .enumerate()
+            .filter(|&(i, p)| p.mode != InstanceInputMode::WatchOnly && instances.get(i).is_some_and(|inst| !inst.gone))
+            .filter_map(|(_, p)| match p.keyboard { KbmDeviceBinding::Pinned(k) => Some(k), _ => None })
+            .collect();
+        let pinned_mice: Vec<u64> = profiles
+            .iter()
+            .enumerate()
+            .filter(|&(i, p)| p.mode != InstanceInputMode::WatchOnly && instances.get(i).is_some_and(|inst| !inst.gone))
+            .filter_map(|(_, p)| match p.mouse { KbmDeviceBinding::Pinned(m) => Some(m), _ => None })
+            .collect();
         let idle_pane = PaneProjection { compositor_hwnd: focus_pane.compositor_hwnd, ..Default::default() };
         for (idx, inst) in instances.iter_mut().enumerate() {
             let prof = profiles.get(idx).cloned().unwrap_or_default();
             let flat_seats = seat_map.get(idx).map(Vec::as_slice).unwrap_or(&[]);
-            let mut snapshot = route_profile(
+            let mut snapshot = route_profile_excluding(
                 &prof,
                 flat_seats,
                 is_open(idx),
@@ -1037,6 +1141,8 @@ impl InputHub {
                 focus_pane,
                 idle_pane,
                 &devices,
+                &pinned_kbs,
+                &pinned_mice,
             );
             if is_held(idx) {
                 apply_pad_held(&mut snapshot);
@@ -1237,7 +1343,7 @@ mod raw {
     };
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
-    use windows_sys::Win32::System::Threading::SetEvent;
+    // Wake events are signaled via `gpu::WakeHandle::signal`.
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, MapVirtualKeyW, ToUnicodeEx};
     use windows_sys::Win32::UI::Input::{
         GetRawInputData, GetRawInputDeviceInfoW, GetRawInputDeviceList, HRAWINPUT, RAWINPUT, RAWINPUTDEVICELIST,
@@ -1564,10 +1670,57 @@ mod raw {
         key
     }
 
+    fn release_held_keys(st: &mut ThreadState, device: u64, target: &super::DirectKbTarget) {
+        let Some(state) = st.kb_states.get_mut(&device) else { return };
+        if let Some(fk) = target.mapping.fast_keyboard() {
+            fk.clear_keys();
+        }
+        let hwnd = target.hwnd as HWND;
+        let is_alt = state[0x12] != 0;
+        if !hwnd.is_null() {
+            for vk in 1u8..=254 {
+                if state[vk as usize] != 0 {
+                    let scan = unsafe { MapVirtualKeyW(u32::from(vk), 0) } as u16;
+                    let lp = make_key_lparam(scan, 0, false);
+                    let msg = if is_alt && vk != 0x12 { WM_SYSKEYUP } else { WM_KEYUP };
+                    unsafe { PostMessageW(hwnd, msg, vk as WPARAM, lp) };
+                }
+            }
+        }
+        *state = [0u8; 256];
+    }
+
     fn refresh_routing(st: &mut ThreadState) {
         let ver = ROUTING_VER.load(Ordering::Acquire);
         if st.routing_ver != ver {
-            st.routing = routing_store().lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let next = routing_store().lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let old_paused = st.routing.paused;
+            let old_routing = std::mem::replace(&mut st.routing, next);
+            for (&dev, old_target) in &old_routing.keyboards {
+                if !old_paused && old_target.active {
+                    let still_same = !st.routing.paused
+                        && st.routing.keyboards.get(&dev).is_some_and(|t| t.active && t.hwnd == old_target.hwnd);
+                    if !still_same {
+                        release_held_keys(st, dev, old_target);
+                    }
+                }
+            }
+            if !st.routing.paused {
+                for (&dev, target) in &st.routing.mice {
+                    let was_active = !old_paused && old_routing.mice.get(&dev).is_some_and(|t| t.active);
+                    if target.active && target.virtual_cursor && !was_active {
+                        let w = target.client_w.max(1) as i32;
+                        let h = target.client_h.max(1) as i32;
+                        let pos = *st.mouse_pos.entry(dev).or_insert((w / 2, h / 2));
+                        if let Some(fm) = target.mapping.fast_mouse() {
+                            fm.record_motion(0, 0, pos.0.clamp(0, w - 1), pos.1.clamp(0, h - 1));
+                        }
+                        if let Some(wake) = target.wake_event.as_ref() {
+                            wake.signal();
+                        }
+                    }
+                }
+            }
             st.routing_ver = ver;
         }
     }
@@ -1582,6 +1735,16 @@ mod raw {
     fn direct_keyboard(st: &mut ThreadState, device: u64, vk: u8, make: u16, flags: u16, down: bool) {
         let Some(target) = st.routing.keyboards.get(&device).cloned() else { return };
         if st.routing.paused || !target.active {
+            // Still apply key-up transitions to `kb_states` so modifiers/keys released
+            // while paused or while an overlay is open never stick when resuming.
+            if !down && let Some(state) = st.kb_states.get_mut(&device) {
+                state[vk as usize] = 0;
+                if let 0xA0..=0xA5 = vk {
+                    let left = (vk & !1) as usize;
+                    let generic = (0x10 + (vk - 0xA0) / 2) as usize;
+                    state[generic] = if state[left] != 0 || state[left + 1] != 0 { 0x80 } else { 0 };
+                }
+            }
             return;
         }
         // Per-keyboard Win32 modifier table so Keyboard #1's Shift never leaks into Keyboard #2's WM_CHAR!
@@ -1594,7 +1757,10 @@ mod raw {
         }
         // Per-keyboard Shift+Tab opens THAT keyboard's instance overlay without interrupting others.
         if down && vk == 0x09 && state[0x10] != 0 && state[0x11] == 0 && state[0x12] == 0 {
+            // Clear VK_TAB before releasing held keys so we don't post an unmatched WM_KEYUP for Tab.
+            state[0x09] = 0;
             OVERLAY_REQ.store(target.instance_idx as u32 + 1, Ordering::Release);
+            release_held_keys(st, device, &target);
             return;
         }
         // Lock-free direct SHM write (0 host-tick wait!).
@@ -1702,14 +1868,24 @@ mod raw {
         }
         if moved && target.virtual_cursor {
             // Wake GPU compositor immediately so the virtual cursor renders on the very next VBlank.
-            if target.wake_event != 0 {
-                unsafe { SetEvent(target.wake_event as _) };
+            if let Some(wake) = target.wake_event.as_ref() {
+                wake.signal();
             }
             if !hwnd.is_null() {
                 let (cx, cy) = *pos;
                 let lp = ((cx as u16 as u32) | ((cy as u16 as u32) << 16)) as LPARAM;
+                let mk = target.mapping.fast_mouse().map_or(0usize, |fm| {
+                    let b = fm.buttons.load(Ordering::Relaxed);
+                    let mut w = 0usize;
+                    if b & MOUSE_LEFT != 0 { w |= 0x0001; }
+                    if b & MOUSE_RIGHT != 0 { w |= 0x0002; }
+                    if b & MOUSE_MIDDLE != 0 { w |= 0x0010; }
+                    if b & MOUSE_X1 != 0 { w |= 0x0020; }
+                    if b & MOUSE_X2 != 0 { w |= 0x0040; }
+                    w
+                });
                 let post = if let Some(ch) = target.mapping.cursor_channel() {
-                    let seq = ch.record_move(0, cx, cy);
+                    let seq = ch.record_move(mk as u32, cx, cy);
                     let in_flight = st.mouse_move_posted.get(&device).is_some_and(|&(last, at)| {
                         ch.coalescing_active() && last != 0 && !ch.is_move_acked(last) && at.elapsed().as_millis() < 16
                     });
@@ -1723,7 +1899,7 @@ mod raw {
                     true
                 };
                 if post {
-                    unsafe { PostMessageW(hwnd, WM_MOUSEMOVE, 0, lp) };
+                    unsafe { PostMessageW(hwnd, WM_MOUSEMOVE, mk, lp) };
                 }
             }
         }

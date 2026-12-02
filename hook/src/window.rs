@@ -134,7 +134,9 @@ static REAL_CHILD_WINDOW_FROM_POINT: OnceLock<GenericDetour<ChildWindowFromPoint
 static SET_CAPTURE: OnceLock<GenericDetour<SetCaptureFn>> = OnceLock::new();
 static GET_CAPTURE: OnceLock<GenericDetour<GetCaptureFn>> = OnceLock::new();
 static RELEASE_CAPTURE: OnceLock<GenericDetour<ReleaseCaptureFn>> = OnceLock::new();
-static VIRTUAL_CAPTURE: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    static VIRTUAL_CAPTURE: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+}
 static CREATE_WINDOW_EX_A: OnceLock<GenericDetour<CreateWindowExAFn>> = OnceLock::new();
 static SET_WINDOW_POS: OnceLock<GenericDetour<SetWindowPosFn>> = OnceLock::new();
 static MOVE_WINDOW: OnceLock<GenericDetour<MoveWindowFn>> = OnceLock::new();
@@ -1571,14 +1573,14 @@ unsafe extern "system" fn detour_real_child_window_from_point(parent: isize, pt:
 }
 
 /// `SetCapture` fails silently for background windows when the compositor holds foreground,
-/// breaking click-and-hold movement and dragging. Track virtual capture per process while
-/// focus-spoofing is active.
+/// breaking click-and-hold movement and dragging. Track virtual capture per thread (matching
+/// Win32's thread-local capture semantics) while focus-spoofing is active.
 unsafe extern "system" fn detour_set_capture(hwnd: isize) -> isize {
     let real = SET_CAPTURE.get().map_or(0, |h| unsafe { h.call(hwnd) });
-    if !FOCUS_SPOOF.load(Ordering::Relaxed) {
+    if !FOCUS_SPOOF.load(Ordering::Relaxed) || hwnd == 0 {
         return real;
     }
-    let prev = VIRTUAL_CAPTURE.swap(hwnd as usize, Ordering::Relaxed) as isize;
+    let prev = VIRTUAL_CAPTURE.with(|c| c.replace(hwnd));
     if real != 0 { real } else { prev }
 }
 
@@ -1587,7 +1589,12 @@ unsafe extern "system" fn detour_get_capture() -> isize {
     if real != 0 || !FOCUS_SPOOF.load(Ordering::Relaxed) {
         return real;
     }
-    VIRTUAL_CAPTURE.load(Ordering::Relaxed) as isize
+    let h = VIRTUAL_CAPTURE.with(|c| c.get());
+    if h != 0 && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(h as HWND) } == 0 {
+        VIRTUAL_CAPTURE.with(|c| c.set(0));
+        return 0;
+    }
+    h
 }
 
 unsafe extern "system" fn detour_release_capture() -> i32 {
@@ -1595,7 +1602,7 @@ unsafe extern "system" fn detour_release_capture() -> i32 {
     if !FOCUS_SPOOF.load(Ordering::Relaxed) {
         return real;
     }
-    let had = VIRTUAL_CAPTURE.swap(0, Ordering::Relaxed) != 0;
+    let had = VIRTUAL_CAPTURE.with(|c| c.replace(0)) != 0;
     if real != 0 || had { 1 } else { 0 }
 }
 
@@ -2594,7 +2601,7 @@ unsafe extern "system" fn detour_show_window(h: isize, cmd: i32) -> i32 {
 
 unsafe extern "system" fn detour_destroy_window(h: isize) -> i32 {
     let Some(hook) = DESTROY_WINDOW.get() else { return 0 };
-    let _ = VIRTUAL_CAPTURE.compare_exchange(h as usize, 0, Ordering::Relaxed, Ordering::Relaxed);
+    VIRTUAL_CAPTURE.with(|c| if c.get() == h as isize { c.set(0); });
     hand_foreground_on_leaving(h, true);
     unsafe { hook.call(h) }
 }

@@ -391,6 +391,7 @@ pub fn hidden() {
 /// Controllers changed: the copy's own device is learnt again.
 pub(super) fn devices_changed() {
     *OWN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    OWN_EXTRA.lock().unwrap_or_else(|e| e.into_inner()).1.clear();
     if !DEVICE_RELAYS.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
         && !SEEN_DEVICES.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
     {
@@ -647,6 +648,31 @@ fn own_reading(reading: usize, snap: &InputSnapshot) -> bool {
     false
 }
 
+/// Whether `dev_id` is any of this copy's learned devices (port 0 or ports 1..7)
+/// for the current seat stamp.
+fn is_own_device(dev_id: usize) -> bool {
+    if own_for_seat() == Some(dev_id) {
+        return true;
+    }
+    let stamp = super::seat_stamp();
+    let extra = OWN_EXTRA.lock().unwrap_or_else(|e| e.into_inner());
+    extra.0 == stamp && extra.1.iter().any(|(_, d, _)| *d == dev_id)
+}
+
+/// Whether all assigned pad ports for `snap` have been learned for the current seat.
+fn all_own_known(snap: &InputSnapshot) -> bool {
+    if own_for_seat().is_none() {
+        return false;
+    }
+    let count = snap.effective_pad_count();
+    if count <= 1 {
+        return true;
+    }
+    let stamp = super::seat_stamp();
+    let extra = OWN_EXTRA.lock().unwrap_or_else(|e| e.into_inner());
+    extra.0 == stamp && extra.1.len() + 1 >= count
+}
+
 /// Whether the copy's own device is known for its seat.
 fn own_known() -> bool {
     own_for_seat().is_some()
@@ -705,8 +731,8 @@ fn current(i: usize, this: usize, kind: u32, device: usize, out: *mut usize) -> 
 /// Walks `GetPreviousReading` (slot 6 on v0..v3) when another device's reading is newer.
 fn own_current(h: &retour::GenericDetour<Current>, this: usize, kind: u32, device: usize, out: *mut usize, snap: &InputSnapshot) -> i32 {
     if device != 0
-        && let Some(own_id) = own_for_seat()
-        && identity(device) != Some(own_id)
+        && all_own_known(snap)
+        && identity(device).is_some_and(|id| !is_own_device(id))
     {
         unsafe { *out = 0 };
         return NOT_FOUND;
@@ -755,8 +781,8 @@ fn next(i: usize, this: usize, reference: usize, kind: u32, device: usize, out: 
     }
     if let Some(snap) = filtered(kind) {
         if device != 0
-            && let Some(own_id) = own_for_seat()
-            && identity(device) != Some(own_id)
+            && all_own_known(&snap)
+            && identity(device).is_some_and(|id| !is_own_device(id))
         {
             unsafe { *out = 0 };
             return NOT_FOUND;
@@ -971,31 +997,27 @@ unsafe extern "system" fn device_relay(token: u64, relay_ptr: usize, device: usi
     note_seen_device(dev_id, device, timestamp, current_status);
 
     let connected = current_status & DEVICE_CONNECTED != 0;
-    match own_for_seat() {
-        Some(own_id) if own_id == dev_id => {
-            if connected {
-                r.record_announced(dev_id, device, current_status);
-                unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
-            } else {
-                let removed = r.take_announced(dev_id);
-                unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
-                if let Some((dev_ref, _)) = removed {
-                    unsafe { release(dev_ref) };
-                }
-            }
-        }
-        other => {
-            if connected {
-                let why = if other.is_some() { "isn't this copy's controller" } else { "waiting to learn this copy's controller" };
-                log!("input: GameInput controller {dev_id:#x} held back from device callback ({why})");
-                if other.is_none() {
-                    wake_probe();
-                }
-            } else if let Some((dev_ref, _)) = r.take_announced(dev_id) {
-                unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
+    if is_own_device(dev_id) {
+        if connected {
+            r.record_announced(dev_id, device, current_status);
+            unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
+        } else {
+            let removed = r.take_announced(dev_id);
+            unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
+            if let Some((dev_ref, _)) = removed {
                 unsafe { release(dev_ref) };
             }
         }
+    } else if connected {
+        let known = own_for_seat().is_some();
+        let why = if known { "isn't this copy's controller" } else { "waiting to learn this copy's controller" };
+        log!("input: GameInput controller {dev_id:#x} held back from device callback ({why})");
+        if !known {
+            wake_probe();
+        }
+    } else if let Some((dev_ref, _)) = r.take_announced(dev_id) {
+        unsafe { f(token, r.context, device, timestamp, current_status, previous_status) };
+        unsafe { release(dev_ref) };
     }
 }
 
@@ -1031,7 +1053,7 @@ fn replay_device_callbacks(own_id: usize) {
             let mut out = Vec::new();
             let mut k = 0;
             while k < ann.len() {
-                if ann[k].0 != own_id {
+                if ann[k].0 != own_id && !is_own_device(ann[k].0) {
                     out.push(ann.swap_remove(k));
                 } else {
                     k += 1;
@@ -1326,7 +1348,7 @@ fn hook_rumble(dev: usize) {
 fn rumble(i: usize, this: usize, params: *const u8) {
     let Some(h) = RUMBLE.hooks[i].get() else { return };
     if matches!(super::topology(), Policy::Virtual(_)) {
-        let own = own_for_seat().is_some_and(|d| identity(this) == Some(d));
+        let own = identity(this).is_some_and(is_own_device);
         if !own {
             crate::log::throttled("input: gameinput rumble", 1, |_| {
                 log!("input: GameInput rumble on a device that isn't this copy's own controller: held back");

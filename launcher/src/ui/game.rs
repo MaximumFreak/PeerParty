@@ -465,9 +465,17 @@ impl App {
                 .inner_margin(egui::Margin::symmetric(10, 7))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
+                        let btn_w = 104.0;
+                        let text_w = (ui.available_width() - btn_w - 26.0).max(120.0);
                         Icon::Keyboard.paint(ui.painter(), pos2(ui.cursor().left() + 8.0, ui.cursor().top() + 10.0), 13.0, ACCENT_HI);
                         ui.add_space(18.0);
-                        ui.add(egui::Label::new(egui::RichText::new(t!("game.input_multi_banner")).size(11.5).color(TEXT2)).wrap());
+                        ui.allocate_ui_with_layout(
+                            vec2(text_w, 0.0),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                ui.add(egui::Label::new(egui::RichText::new(t!("game.input_multi_banner")).size(11.5).color(TEXT2)).wrap());
+                            },
+                        );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if widgets::button(ui, None, t!("game.input_configure"), widgets::Kind::Secondary).clicked() {
                                 open_stage = true;
@@ -639,8 +647,14 @@ impl App {
                         } else {
                             egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
                                 for dev in &devices {
-                                    let selected = cur == dev.id;
-                                    let other_owner = (0..count).find(|&j| j != k && o.split_input(j) == dev.id).map(|j| t!("game.input_assigned_to", n = j + 1));
+                                    let owns_dev = |slot: usize| {
+                                        o.split_input(slot) == dev.id
+                                            || o.split_profile(slot).pads.iter().any(|p| {
+                                                matches!(p, crate::launch::PadPortBinding::Pinned(pin) if pin.to_token() == dev.id)
+                                            })
+                                    };
+                                    let selected = owns_dev(k);
+                                    let other_owner = (0..count).find(|&j| j != k && owns_dev(j)).map(|j| t!("game.input_assigned_to", n = j + 1));
                                     let dot = if dev.active { theme::GOOD } else { theme::GOOD.gamma_multiply(0.55) };
                                     if device_menu_row(ui, None, Some(dot), &dev.label, &dev.badge, selected, other_owner.as_deref()).clicked() {
                                         o.set_split_device(k, &dev.id, Some(&dev.label));

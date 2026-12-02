@@ -1013,9 +1013,10 @@ fn dev_data(i: usize, this: usize, size: u32, data: *mut u8, count: *mut u32, fl
             if snap.mouse.device_key != 0 {
                 let cur = (snap.mouse.delta_x, snap.mouse.delta_y, snap.mouse.wheel_delta, snap.mouse.buttons);
                 let (px, py, pz, pbtn) = d.last_mouse.unwrap_or(cur);
+                let mut given = (px, py, pz, pbtn);
                 let at = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() };
                 let mut w = 0u32;
-                let mut emit = |ofs: u32, val: u32| {
+                let mut emit = |ofs: u32, val: u32| -> bool {
                     if w < room {
                         let e = unsafe { data.add(w as usize * sz) };
                         unsafe {
@@ -1026,28 +1027,31 @@ fn dev_data(i: usize, this: usize, size: u32, data: *mut u8, count: *mut u32, fl
                             *(e.add(12) as *mut u32) = SEQUENCE.fetch_add(1, Ordering::Relaxed);
                         }
                         w += 1;
+                        true
+                    } else {
+                        false
                     }
                 };
                 let dx = cur.0.wrapping_sub(px);
                 let dy = cur.1.wrapping_sub(py);
                 let dz = cur.2.wrapping_sub(pz);
-                if dx != 0 {
-                    emit(0, dx as u32);
+                if dx != 0 && emit(0, dx as u32) {
+                    given.0 = cur.0;
                 }
-                if dy != 0 {
-                    emit(4, dy as u32);
+                if dy != 0 && emit(4, dy as u32) {
+                    given.1 = cur.1;
                 }
-                if dz != 0 {
-                    emit(8, dz as u32);
+                if dz != 0 && emit(8, dz as u32) {
+                    given.2 = cur.2;
                 }
                 for b in 0..5u32 {
                     let bit = 1u32 << b;
-                    if (cur.3 & bit) != (pbtn & bit) {
-                        emit(12 + b, if cur.3 & bit != 0 { 0x80 } else { 0 });
+                    if (cur.3 & bit) != (pbtn & bit) && emit(12 + b, if cur.3 & bit != 0 { 0x80 } else { 0 }) {
+                        given.3 = (given.3 & !bit) | (cur.3 & bit);
                     }
                 }
                 if flags & 1 == 0 {
-                    update(this, |k| k.last_mouse = Some(cur));
+                    update(this, |k| k.last_mouse = Some(given));
                 }
                 unsafe { *count = w };
             }
