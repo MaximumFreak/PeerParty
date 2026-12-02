@@ -55,22 +55,54 @@ pub fn button(ui: &mut Ui, icon: Option<Icon>, label: &str, kind: Kind) -> Respo
     resp
 }
 
-/// A wide button that fills the width it's given. A label too long for it (a longer
-/// language in the sidebar) is set smaller, down to 11 points, rather than run past
-/// its edges.
-pub fn wide_button(ui: &mut Ui, icon: Option<Icon>, label: &str, kind: Kind, height: f32) -> Response {
-    let width = ui.available_width();
+fn fit_wide_label(ui: &Ui, icon: Option<Icon>, label: &str, width: f32) -> std::sync::Arc<egui::Galley> {
     let room = width - if icon.is_some() { 24.0 } else { 0.0 } - 20.0;
     let mut size = 14.0;
-    let galley = loop {
+    loop {
         let galley = ui.painter().layout_no_wrap(label.to_string(), theme::strong(size), TEXT);
         if galley.size().x <= room || size <= 11.0 {
             break galley;
         }
         size -= 0.5;
-    };
+    }
+}
+
+/// A wide button that fills the width it's given. A label too long for it (a longer
+/// language in the sidebar) is set smaller, down to 11 points, rather than run past
+/// its edges.
+pub fn wide_button(ui: &mut Ui, icon: Option<Icon>, label: &str, kind: Kind, height: f32) -> Response {
+    let width = ui.available_width();
+    let galley = fit_wide_label(ui, icon, label, width);
     let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     paint_button(ui, &resp, rect, icon, galley, kind, 10.0);
+    resp
+}
+
+/// A wide, unclickable status bar in the same shape as `wide_button` (e.g., while a game
+/// is running).
+pub fn wide_status(ui: &mut Ui, icon: Option<Icon>, label: &str, color: Color32, height: f32) -> Response {
+    let width = ui.available_width();
+    let galley = fit_wide_label(ui, icon, label, width);
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let r = 10.0;
+        let p = ui.painter();
+        fx::glow(p, rect, r, color.gamma_multiply(0.16), 10.0);
+        let a = theme::mix(color, theme::BG, 0.55);
+        let b = theme::mix(color, theme::BG, 0.66);
+        fx::gradient(p, rect, r, false, &[(0.0, a), (1.0, b)]);
+        fx::gradient(p, rect.shrink(1.0), r - 1.0, true, &[(0.0, Color32::from_white_alpha(32)), (0.5, Color32::TRANSPARENT)]);
+        p.rect_stroke(rect, r, Stroke::new(1.0, color.gamma_multiply(0.45)), StrokeKind::Inside);
+        let text = Color32::WHITE;
+        let total = galley.size().x + if icon.is_some() { if galley.size().x > 0.0 { 24.0 } else { 16.0 } } else { 0.0 };
+        let mut x = rect.center().x - total / 2.0;
+        let y = rect.center().y;
+        if let Some(i) = icon {
+            i.paint(p, pos2(x + 8.0, y), 15.0, text);
+            x += if galley.size().x > 0.0 { 24.0 } else { 16.0 };
+        }
+        p.galley(pos2(x, y - galley.size().y / 2.0), galley, text);
+    }
     resp
 }
 

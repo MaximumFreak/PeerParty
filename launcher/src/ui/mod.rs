@@ -917,9 +917,12 @@ impl App {
             return;
         }
         let running = self.sessions.running(key);
-        let first = running.last().map_or(1, |p| p + 1);
-        let split_players = if o.uses_split_screen() && running.is_empty() && g.source != Source::Xbox { o.players.clamp(2, 4) } else { 0 };
-        let plan = plan(self.command(&g, &o), o.players, o.split_screen, !running.is_empty(), g.source == Source::Xbox);
+        if !running.is_empty() {
+            return;
+        }
+        let first = 1;
+        let split_players = if o.uses_split_screen() && g.source != Source::Xbox { o.players.clamp(2, 4) } else { 0 };
+        let plan = plan(self.command(&g, &o), o.players, o.split_screen, false, g.source == Source::Xbox);
         if !self.spawn(key, &g.name, plan.now, first, split_players) {
             return;
         }
@@ -2436,10 +2439,10 @@ mod tests {
         app.play(&key);
         assert_eq!((app.sessions.sessions.len(), app.sessions.pending.len()), (2, 0));
         assert_eq!(app.sessions.sessions[1].player, 2);
-        // A copy running: Play adds exactly one, with nothing waiting after it.
+        // Copies running with nothing pending: Play does not start another instance.
         app.sessions.sessions[1].started = long_ago;
         app.play(&key);
-        assert_eq!((app.sessions.sessions.len(), app.sessions.pending.len()), (3, 0));
+        assert_eq!((app.sessions.sessions.len(), app.sessions.pending.len()), (2, 0));
         // Cancel drops a waiting copy.
         app.sessions.pending.push(PendingStart { at: Instant::now() + Duration::from_secs(30), key: key.clone(), name: "x".into(), args: vec![], player: 4 });
         app.cancel_pending(&key);

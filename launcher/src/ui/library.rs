@@ -294,7 +294,8 @@ impl App {
 
     fn menu(&self, ui: &mut egui::Ui, g: &Game, key: &str, actions: &mut Vec<Action>) {
         ui.set_min_width(220.0);
-        if ui.button(t!("game.play")).clicked() {
+        let can_play = self.sessions.running(key).is_empty() || self.sessions.pending.iter().any(|p| p.key == key);
+        if ui.add_enabled(can_play, egui::Button::new(t!("game.play"))).clicked() {
             actions.push(Action::Play(key.into()));
             ui.close();
         }

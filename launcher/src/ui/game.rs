@@ -63,13 +63,6 @@ impl App {
                 ui.add_space(18.0);
                 ui.add(egui::Label::new(egui::RichText::new(&g.name).font(theme::strong(23.0)).color(TEXT)).wrap());
                 let running = self.sessions.running(&key);
-                if !running.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        let label = if running.len() > 1 { t!("game.running_n", n = running.len()) } else { t!("game.running").to_string() };
-                        let (r, _) = ui.allocate_exact_size(vec2(ui.painter().layout_no_wrap(label.clone(), theme::strong(11.0), TEXT).size().x + 14.0, 20.0), Sense::hover());
-                        widgets::badge(ui.painter(), r.min, &label, theme::GOOD, false);
-                    });
-                }
                 ui.add_space(12.0);
                 network_switch(ui, &mut o);
                 ui.add_space(12.0);
@@ -95,10 +88,10 @@ impl App {
                         ui.add_space(4.0);
                         widgets::card(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            self.local_players(ui, &key, &mut o, &running);
+                            self.local_players(ui, &key, &mut o);
                         });
                     } else {
-                        self.local_players(ui, &key, &mut o, &running);
+                        self.local_players(ui, &key, &mut o);
                     }
                 } else {
                     widgets::note(ui, Icon::Info, TEXT3, t!("game.xbox_one_copy"));
@@ -254,7 +247,7 @@ impl App {
     /// Players on this PC: how many, and with two or more how they share it (split
     /// screen's layout, monitor and inputs, or when a second instance starts) and their
     /// names. One player sees the count alone.
-    fn local_players(&mut self, ui: &mut egui::Ui, key: &str, o: &mut GameOptions, running: &[u8]) {
+    fn local_players(&mut self, ui: &mut egui::Ui, key: &str, o: &mut GameOptions) {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(t!("game.players_here")).size(13.5).color(if o.players >= 2 { TEXT } else { TEXT2 }));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -373,20 +366,15 @@ impl App {
                 });
             }
         }
-        // Names: only where a second copy on this PC is in play (two players here, or
-        // Play adding one); most players never start two, and never see them.
-        if o.players >= 2 || !running.is_empty() {
-            if o.players >= 2 {
-                widgets::divider(ui);
-            } else {
-                ui.add_space(8.0);
-            }
+        // Names: only when more than one player is set on this PC.
+        if o.players >= 2 {
+            widgets::divider(ui);
             let main = match self.settings.prefs.name.trim() {
                 "" => crate::platform::user_name(),
                 n => n.to_string(),
             };
             // Players 3 and 4: split screen alone starts them.
-            let last = if o.uses_split_screen() && running.is_empty() { o.players.clamp(2, 4) } else { 2 };
+            let last = if o.uses_split_screen() { o.players.clamp(2, 4) } else { 2 };
             for n in 2..=last {
                 let saved = match n {
                     2 => &self.settings.prefs.other_name,
@@ -738,37 +726,32 @@ impl App {
     }
 
     fn play_button(&mut self, ui: &mut egui::Ui, g: &super::scan::Game, key: &str, o: &GameOptions, running: &[u8], actions: &mut Vec<Action>) {
-        // An Xbox app game runs one copy per PC: Windows won't start another while one
-        // runs, so the button says so instead.
         let xbox = g.source == Source::Xbox;
         let waiting = self.sessions.pending.iter().find(|p| p.key == key).map(|p| (p.player, p.at.saturating_duration_since(std::time::Instant::now()).as_secs() + 1));
-        let label: String = match (o.uses_split_screen() && !xbox, o.players >= 2 && !xbox, running.is_empty(), xbox) {
-            // The two-player start's second copy is waiting: Play starts it now.
-            _ if waiting.is_some() => {
-                let (player, left) = waiting.unwrap_or_default();
-                t!("game.start_now", player = player, n = left)
-            }
-            (_, _, false, true) => t!("game.already_running").to_string(),
-            (true, _, true, _) => t!("game.play_split", n = o.players.clamp(2, 4)),
-            (false, true, true, _) => t!("game.play_two").to_string(),
-            (false, false, true, _) if o.play_as >= 2 => t!("game.play_as", name = self.player_name(u32::from(o.play_as) - 1)),
-            (false, false, true, _) => t!("game.play").to_string(),
-            // With a copy running, Play adds one more, whatever the count says.
-            (_, _, false, _) => t!("game.play_another").to_string(),
-        };
-        let enabled = !(xbox && !running.is_empty());
-        let resp = ui.add_enabled_ui(enabled, |ui| widgets::wide_button(ui, Some(Icon::Play), &label, Kind::Primary, 54.0)).inner;
-        first_focus(&resp, &mut self.nav.focus_play);
-        let resp = if !enabled {
-            resp.on_disabled_hover_text(t!("game.xbox_running_tip"))
-        } else if !running.is_empty() {
-            resp.on_hover_text(t!("game.play_another_tip"))
+        let resp = if !running.is_empty() && waiting.is_none() {
+            self.nav.focus_play = false;
+            let label = if running.len() > 1 { t!("game.running_n", n = running.len()) } else { t!("game.running").to_string() };
+            let resp = widgets::wide_status(ui, None, &label, theme::GOOD, 54.0);
+            if xbox { resp.on_hover_text(t!("game.xbox_running_tip")) } else { resp }
         } else {
+            let label: String = match (o.uses_split_screen() && !xbox, o.players >= 2 && !xbox) {
+                // The two-player start's second copy is waiting: Play starts it now.
+                _ if waiting.is_some() => {
+                    let (player, left) = waiting.unwrap_or_default();
+                    t!("game.start_now", player = player, n = left)
+                }
+                (true, _) => t!("game.play_split", n = o.players.clamp(2, 4)),
+                (false, true) => t!("game.play_two").to_string(),
+                (false, false) if o.play_as >= 2 => t!("game.play_as", name = self.player_name(u32::from(o.play_as) - 1)),
+                (false, false) => t!("game.play").to_string(),
+            };
+            let resp = widgets::wide_button(ui, Some(Icon::Play), &label, Kind::Primary, 54.0);
+            first_focus(&resp, &mut self.nav.focus_play);
+            if resp.clicked() {
+                actions.push(Action::Play(key.to_string()));
+            }
             resp
         };
-        if resp.clicked() {
-            actions.push(Action::Play(key.to_string()));
-        }
         // The spark: electricity round the button, and a bolt off each end.
         if let Some((at, seed)) = self.sessions.spark {
             let e = at.elapsed();
