@@ -708,26 +708,30 @@ pub fn show_modal(
                                                         }
                                                         let pname = player_names.get(idx).cloned().unwrap_or_else(|| t!("game.input_player", n = idx + 1));
                                                         let wiz_focus = stage.wizard.as_ref().is_some_and(|w| w.slot == idx);
-                                                        if draw_instance_card(
-                                                            ui,
-                                                            idx,
-                                                            card_w,
-                                                            &pname,
-                                                            &mut profiles,
-                                                            stage.selected.as_ref(),
-                                                            wiz_focus,
-                                                            kbm,
-                                                            pads,
-                                                            &mut o.split_input_names,
-                                                        ) {
-                                                            if stage.selected.is_some() {
-                                                                stage.selected = None;
+                                                        ui.allocate_ui_with_layout(vec2(card_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                                                            ui.set_width(card_w);
+                                                            ui.set_max_width(card_w);
+                                                            if draw_instance_card(
+                                                                ui,
+                                                                idx,
+                                                                card_w,
+                                                                &pname,
+                                                                &mut profiles,
+                                                                stage.selected.as_ref(),
+                                                                wiz_focus,
+                                                                kbm,
+                                                                pads,
+                                                                &mut o.split_input_names,
+                                                            ) {
+                                                                if stage.selected.is_some() {
+                                                                    stage.selected = None;
+                                                                }
+                                                                changed = true;
                                                             }
-                                                            changed = true;
-                                                        }
+                                                        });
                                                     }
                                                 });
-                                                ui.add_space(2.0);
+                                                ui.add_space(gap);
                                                 row_start += cols;
                                             }
                                         });
@@ -1037,6 +1041,7 @@ fn draw_instance_card(
     let resp = card.show(ui, |ui| {
         let inner_w = (width - 20.0).max(160.0);
         ui.set_width(inner_w);
+        ui.set_max_width(inner_w);
         // Header row: player pill + name (constrained so right buttons never overflow) + mode / reset controls.
         let sx = ui.spacing().item_spacing.x;
         let show_reset = !profiles[idx].is_auto();
@@ -1212,6 +1217,8 @@ fn draw_instance_card(
     // Only capture clicks over the full card while click-to-assign (`selected.is_some()`)
     // is active; otherwise use `Sense::hover()` so child buttons/slots receive clicks.
     let card_rect = resp.response.rect;
+    #[cfg(test)]
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("stage-card-rect", idx)), card_rect));
     let drop_sense = if selected.is_some() { Sense::click() } else { Sense::hover() };
     let drop_resp = ui.interact(card_rect, ui.make_persistent_id(("stage-card-drop", idx)), drop_sense);
     if let Some(payload) = drop_resp.dnd_release_payload::<StageDevice>() {
@@ -1395,5 +1402,42 @@ mod tests {
         });
         assert!(!out.shapes.is_empty());
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn four_player_input_stage_keeps_all_four_cards_inside_modal() {
+        let ctx = egui::Context::default();
+        let mut stage = InputStage {
+            game_key: "test4".into(),
+            game_name: "Starlight Co-op".into(),
+            selected: None,
+            wizard: None,
+            show_monitor: false,
+            count: 4,
+        };
+        let mut o = GameOptions { players: 4, split_screen: true, ..Default::default() };
+        let names = vec!["Player 1".into(), "Player 2".into(), "Player 3".into(), "Player 4".into()];
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0));
+        let modal_w = (screen.width() - 32.0).min(1080.0).max(320.0);
+        let modal_h = (screen.height() - 32.0).min(720.0).max(320.0);
+        let modal_rect = Rect::from_center_size(screen.center(), vec2(modal_w, modal_h));
+        for _ in 0..2 {
+            let raw = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let mut out = ctx.run_ui(raw, |_ui| {
+                show_modal(&ctx, &mut stage, &mut o, &names, &[], None, &[]);
+            });
+            out.textures_delta.clear();
+        }
+        let rects: Vec<Rect> = (0..4)
+            .map(|i| ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("stage-card-rect", i)))).expect("card rect recorded"))
+            .collect();
+        for (i, r) in rects.iter().enumerate() {
+            assert!(r.min.x >= modal_rect.min.x, "P{} left edge clipped: {r:?} vs {modal_rect:?}", i + 1);
+            assert!(r.max.x <= modal_rect.max.x, "P{} right edge overflows modal: {r:?} vs {modal_rect:?}", i + 1);
+            assert!(r.width() >= 180.0 && r.width() <= 400.0, "P{} unexpected card width: {r:?}", i + 1);
+        }
+        assert!(rects[0].max.x < rects[1].min.x, "P1 and P2 should sit side-by-side without overlapping: {:?} vs {:?}", rects[0], rects[1]);
+        assert!(rects[2].max.x < rects[3].min.x, "P3 and P4 should sit side-by-side without overlapping: {:?} vs {:?}", rects[2], rects[3]);
+        assert!(rects[0].max.y < rects[2].min.y, "Row 2 should sit below Row 1: {:?} vs {:?}", rects[0], rects[2]);
     }
 }

@@ -1466,7 +1466,36 @@ mod raw {
         (!s.trim().is_empty()).then_some(s)
     }
 
-    /// Reads friendly HID product name from a device interface path (no read access needed).
+    /// Combines HID manufacturer and product strings into a clean display name without
+    /// duplicating the brand when the product string already includes it.
+    pub(super) fn combine_hid_name(mfg: &str, prod: &str, kind: KbmKind) -> Option<String> {
+        let mfg = mfg.trim();
+        let prod = prod.trim();
+        match (mfg.is_empty(), prod.is_empty()) {
+            (false, false) => {
+                let prod_low = prod.to_lowercase();
+                let mfg_low = mfg.to_lowercase();
+                let brand_word = mfg_low
+                    .split_whitespace()
+                    .next()
+                    .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
+                    .unwrap_or("");
+                if prod_low.contains(&mfg_low) || (brand_word.len() >= 3 && prod_low.contains(brand_word)) {
+                    Some(prod.to_string())
+                } else {
+                    Some(format!("{mfg} {prod}"))
+                }
+            }
+            (true, false) => Some(prod.to_string()),
+            (false, true) => Some(match kind {
+                KbmKind::Keyboard => format!("{mfg} Keyboard"),
+                KbmKind::Mouse => format!("{mfg} Mouse"),
+            }),
+            (true, true) => None,
+        }
+    }
+
+    /// Reads friendly HID manufacturer + product name from a device interface path (no read access needed).
     fn friendly_kbm_name(path: &str, kind: KbmKind, ordinal: usize) -> (String, String) {
         let lower = path.to_ascii_lowercase();
         let badge = if lower.contains("acpi") || lower.contains("i8042") || lower.contains("ps2") {
@@ -1480,21 +1509,31 @@ mod raw {
         }
         .to_string();
         if lower.contains("hid#") {
-            use windows_sys::Win32::Devices::HumanInterfaceDevice::HidD_GetProductString;
+            use windows_sys::Win32::Devices::HumanInterfaceDevice::{HidD_GetManufacturerString, HidD_GetProductString};
             use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
             use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
             let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
             let h = unsafe { CreateFileW(wide.as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut()) };
             if h != INVALID_HANDLE_VALUE {
-                let mut buf = [0u16; 128];
-                let ok = unsafe { HidD_GetProductString(h, buf.as_mut_ptr().cast(), (buf.len() * 2) as u32) };
+                let mut mfg_buf = [0u16; 128];
+                let mut prod_buf = [0u16; 128];
+                let mfg_ok = unsafe { HidD_GetManufacturerString(h, mfg_buf.as_mut_ptr().cast(), (mfg_buf.len() * 2) as u32) };
+                let prod_ok = unsafe { HidD_GetProductString(h, prod_buf.as_mut_ptr().cast(), (prod_buf.len() * 2) as u32) };
                 unsafe { CloseHandle(h) };
-                if ok {
-                    let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-                    let name = String::from_utf16_lossy(&buf[..n]).trim().to_string();
-                    if !name.is_empty() {
-                        return (name, badge);
-                    }
+                let mfg = if mfg_ok {
+                    let n = mfg_buf.iter().position(|&c| c == 0).unwrap_or(mfg_buf.len());
+                    String::from_utf16_lossy(&mfg_buf[..n])
+                } else {
+                    String::new()
+                };
+                let prod = if prod_ok {
+                    let n = prod_buf.iter().position(|&c| c == 0).unwrap_or(prod_buf.len());
+                    String::from_utf16_lossy(&prod_buf[..n])
+                } else {
+                    String::new()
+                };
+                if let Some(name) = combine_hid_name(&mfg, &prod, kind) {
+                    return (name, badge);
                 }
             }
         }
@@ -1505,10 +1544,23 @@ mod raw {
         (fallback, badge)
     }
 
-    /// Filters out RDP / Terminal Services / ghost virtual KBM devices.
-    fn is_virtual_ghost(path: &str) -> bool {
+    /// Filters out software/virtual KBM drivers (root-enumerated `ROOT\...`, software `SWD\...`,
+    /// RDP / Terminal Services, and virtual HID drivers) so only real hardware appears in Input Stage.
+    pub(super) fn is_virtual_ghost(path: &str) -> bool {
         let l = path.to_ascii_lowercase();
-        l.contains("rdp_kbd") || l.contains("rdp_mou") || l.contains("root#rdp") || l.contains("ts_mouse") || l.contains("ts_kbd")
+        let body = l.strip_prefix(r"\\?\").or_else(|| l.strip_prefix(r"\??\")).unwrap_or(&l);
+        if body.starts_with("root#") || body.starts_with("root\\") || body.starts_with("swd#") || body.starts_with("swd\\") {
+            return true;
+        }
+        l.contains("rdp_kbd")
+            || l.contains("rdp_mou")
+            || l.contains("ts_mouse")
+            || l.contains("ts_kbd")
+            || l.contains("virtual_keyboard")
+            || l.contains("virtual_mouse")
+            || l.contains("virtualkeyboard")
+            || l.contains("virtualmouse")
+            || l.contains("vmulti")
     }
 
     /// Enumerates all physical keyboards and mice with friendly names & Touch-to-Identify status.
@@ -2432,5 +2484,28 @@ mod tests {
         assert_eq!(s2.mouse.device_key, 0xbbbb_2222);
         assert!(s2.mouse.virtual_cursor);
         assert!(!s2.any_pad_connected());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn virtual_kbm_filter_and_hid_name_combining() {
+        // Real hardware paths are kept.
+        assert!(!raw::is_virtual_ghost(r"\\?\HID#VID_046D&PID_C548&MI_00#b&1478d915&0&0000#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}"));
+        assert!(!raw::is_virtual_ghost(r"\\?\HID#VID_046D&PID_C548&MI_01&Col01#b&2c3c655a&0&0000#{378de44c-56ef-11d1-bc8c-00a0c91405dd}"));
+        assert!(!raw::is_virtual_ghost(r"\\?\ACPI#PNP0303#4&1a2b3c&0#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}"));
+
+        // Root-enumerated, software, RDP, and virtual HID drivers are filtered out.
+        assert!(raw::is_virtual_ghost(r"\\?\ROOT#FEIZHI_VIRTUAL_KEYBOARD#0000#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}"));
+        assert!(raw::is_virtual_ghost(r"\??\ROOT#RDP_KBD#0000#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}"));
+        assert!(raw::is_virtual_ghost(r"\\?\SWD#VIRTUAL_INPUT#0000#{378de44c-56ef-11d1-bc8c-00a0c91405dd}"));
+        assert!(raw::is_virtual_ghost(r"\\?\HID#VMULTI_MOUSE#0000#{378de44c-56ef-11d1-bc8c-00a0c91405dd}"));
+
+        // Friendly HID manufacturer + product combining avoids brand duplication.
+        assert_eq!(raw::combine_hid_name("Logitech", "USB Receiver", KbmKind::Keyboard).as_deref(), Some("Logitech USB Receiver"));
+        assert_eq!(raw::combine_hid_name("Logitech", "Logitech G502 HERO", KbmKind::Mouse).as_deref(), Some("Logitech G502 HERO"));
+        assert_eq!(raw::combine_hid_name("Logitech, Inc.", "Logitech G502 HERO", KbmKind::Mouse).as_deref(), Some("Logitech G502 HERO"));
+        assert_eq!(raw::combine_hid_name("", "USB Receiver", KbmKind::Mouse).as_deref(), Some("USB Receiver"));
+        assert_eq!(raw::combine_hid_name("Corsair", "", KbmKind::Keyboard).as_deref(), Some("Corsair Keyboard"));
+        assert_eq!(raw::combine_hid_name("  ", "  ", KbmKind::Keyboard), None);
     }
 }
