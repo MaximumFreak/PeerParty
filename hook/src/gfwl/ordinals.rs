@@ -479,16 +479,170 @@ pub unsafe extern "system" fn xlive_on_reset_device(_pp: *mut c_void) -> i32 {
     0
 }
 
+#[repr(C)]
+struct XhvEngineVtbl {
+    add_ref: unsafe extern "system" fn(*mut XhvEngine) -> i32,
+    release: unsafe extern "system" fn(*mut XhvEngine) -> i32,
+    lock: unsafe extern "system" fn(*mut XhvEngine, u32) -> i32,
+    start_local_processing_modes: unsafe extern "system" fn(*mut XhvEngine, u32, *const c_void, u32) -> i32,
+    stop_local_processing_modes: unsafe extern "system" fn(*mut XhvEngine, u32, *const c_void, u32) -> i32,
+    start_remote_processing_modes: unsafe extern "system" fn(*mut XhvEngine, u64, *const c_void, u32) -> i32,
+    stop_remote_processing_modes: unsafe extern "system" fn(*mut XhvEngine, u64, *const c_void, u32) -> i32,
+    set_max_decode_packets: unsafe extern "system" fn(*mut XhvEngine, u32) -> i32,
+    register_local_talker: unsafe extern "system" fn(*mut XhvEngine, u32) -> i32,
+    unregister_local_talker: unsafe extern "system" fn(*mut XhvEngine, u32) -> i32,
+    register_remote_talker: unsafe extern "system" fn(*mut XhvEngine, u64, *mut c_void, *mut c_void, *mut c_void) -> i32,
+    unregister_remote_talker: unsafe extern "system" fn(*mut XhvEngine, u64) -> i32,
+    get_remote_talkers: unsafe extern "system" fn(*mut XhvEngine, *mut u32, *mut u64) -> i32,
+    is_local_talking: unsafe extern "system" fn(*mut XhvEngine, u32) -> i32,
+    is_remote_talking: unsafe extern "system" fn(*mut XhvEngine, u64) -> i32,
+    is_headset_present: unsafe extern "system" fn(*mut XhvEngine, u32) -> i32,
+    get_data_ready_flags: unsafe extern "system" fn(*mut XhvEngine) -> u32,
+    get_local_chat_data: unsafe extern "system" fn(*mut XhvEngine, u32, *mut u8, *mut u32, *mut u32) -> i32,
+    set_playback_priority: unsafe extern "system" fn(*mut XhvEngine, u64, u32, u32) -> i32,
+    submit_incoming_chat_data: unsafe extern "system" fn(*mut XhvEngine, u64, *const u8, *mut u32) -> i32,
+}
+
+#[repr(C)]
+struct XhvEngine {
+    vtbl: *const XhvEngineVtbl,
+    refs: std::sync::atomic::AtomicI32,
+}
+
+unsafe extern "system" fn xhv_add_ref(this: *mut XhvEngine) -> i32 {
+    if this.is_null() {
+        return 0;
+    }
+    unsafe { (*this).refs.fetch_add(1, std::sync::atomic::Ordering::AcqRel).saturating_add(1) }
+}
+
+unsafe extern "system" fn xhv_release(this: *mut XhvEngine) -> i32 {
+    if this.is_null() {
+        return 0;
+    }
+    let prev = unsafe { (*this).refs.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) };
+    if prev == 1 {
+        unsafe { drop(Box::from_raw(this)) };
+        0
+    } else {
+        prev.saturating_sub(1)
+    }
+}
+
+unsafe extern "system" fn xhv_ok_u32(_this: *mut XhvEngine, _a: u32) -> i32 {
+    0
+}
+
+unsafe extern "system" fn xhv_ok_local_modes(_this: *mut XhvEngine, _u: u32, _m: *const c_void, _n: u32) -> i32 {
+    0
+}
+
+unsafe extern "system" fn xhv_ok_remote_modes(_this: *mut XhvEngine, _x: u64, _m: *const c_void, _n: u32) -> i32 {
+    0
+}
+
+unsafe extern "system" fn xhv_ok_reg_remote(
+    _this: *mut XhvEngine,
+    _x: u64,
+    _r1: *mut c_void,
+    _r2: *mut c_void,
+    _r3: *mut c_void,
+) -> i32 {
+    0
+}
+
+unsafe extern "system" fn xhv_ok_u64(_this: *mut XhvEngine, _x: u64) -> i32 {
+    0
+}
+
+unsafe extern "system" fn xhv_get_remote_talkers(_this: *mut XhvEngine, count: *mut u32, _xuids: *mut u64) -> i32 {
+    if !count.is_null() {
+        unsafe { count.write_unaligned(0) };
+    }
+    0
+}
+
+unsafe extern "system" fn xhv_false_u32(_this: *mut XhvEngine, _a: u32) -> i32 {
+    0
+}
+
+unsafe extern "system" fn xhv_false_u64(_this: *mut XhvEngine, _x: u64) -> i32 {
+    0
+}
+
+unsafe extern "system" fn xhv_get_data_ready_flags(_this: *mut XhvEngine) -> u32 {
+    0
+}
+
+unsafe extern "system" fn xhv_get_local_chat_data(
+    _this: *mut XhvEngine,
+    _user: u32,
+    _data: *mut u8,
+    size: *mut u32,
+    packets: *mut u32,
+) -> i32 {
+    if !size.is_null() {
+        unsafe { size.write_unaligned(0) };
+    }
+    if !packets.is_null() {
+        unsafe { packets.write_unaligned(0) };
+    }
+    0
+}
+
+unsafe extern "system" fn xhv_set_playback_priority(_this: *mut XhvEngine, _x: u64, _u: u32, _p: u32) -> i32 {
+    0
+}
+
+unsafe extern "system" fn xhv_submit_incoming_chat_data(
+    _this: *mut XhvEngine,
+    _x: u64,
+    _data: *const u8,
+    _size: *mut u32,
+) -> i32 {
+    0
+}
+
+static XHV_VTBL: XhvEngineVtbl = XhvEngineVtbl {
+    add_ref: xhv_add_ref,
+    release: xhv_release,
+    lock: xhv_ok_u32,
+    start_local_processing_modes: xhv_ok_local_modes,
+    stop_local_processing_modes: xhv_ok_local_modes,
+    start_remote_processing_modes: xhv_ok_remote_modes,
+    stop_remote_processing_modes: xhv_ok_remote_modes,
+    set_max_decode_packets: xhv_ok_u32,
+    register_local_talker: xhv_ok_u32,
+    unregister_local_talker: xhv_ok_u32,
+    register_remote_talker: xhv_ok_reg_remote,
+    unregister_remote_talker: xhv_ok_u64,
+    get_remote_talkers: xhv_get_remote_talkers,
+    is_local_talking: xhv_false_u32,
+    is_remote_talking: xhv_false_u64,
+    is_headset_present: xhv_false_u32,
+    get_data_ready_flags: xhv_get_data_ready_flags,
+    get_local_chat_data: xhv_get_local_chat_data,
+    set_playback_priority: xhv_set_playback_priority,
+    submit_incoming_chat_data: xhv_submit_incoming_chat_data,
+};
+
 pub unsafe extern "system" fn xhv_create_engine(
     _params: *const c_void,
-    _thread: *mut usize,
+    thread: *mut usize,
     engine: *mut *mut c_void,
 ) -> i32 {
-    if !engine.is_null() {
-        unsafe { engine.write_unaligned(std::ptr::null_mut()) };
+    if engine.is_null() {
+        return 0x8007_0057u32 as i32; // E_INVALIDARG
     }
-    // E_NOTIMPL: voice handled by PeerParty's own voice layer.
-    0x8000_4001u32 as i32
+    if !thread.is_null() {
+        unsafe { thread.write_unaligned(0) };
+    }
+    let obj = Box::into_raw(Box::new(XhvEngine {
+        vtbl: &XHV_VTBL,
+        refs: std::sync::atomic::AtomicI32::new(1),
+    }));
+    unsafe { engine.write_unaligned(obj.cast()) };
+    0
 }
 
 pub unsafe extern "system" fn xlive_pbuffer_alloc(size: u32, out_buf: *mut *mut u8) -> u32 {
@@ -1749,4 +1903,39 @@ pub fn resolve_name(name: &str) -> Option<usize> {
         _ => return None,
     };
     resolve_ordinal(ord)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xhv_engine_vtable_and_refcount() {
+        assert_eq!(std::mem::size_of::<XhvEngineVtbl>(), 20 * std::mem::size_of::<usize>());
+        assert_eq!(unsafe { xhv_create_engine(std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut()) }, 0x8007_0057u32 as i32);
+
+        let mut thread = 0xDEADusize;
+        let mut raw: *mut c_void = std::ptr::null_mut();
+        assert_eq!(unsafe { xhv_create_engine(std::ptr::null(), &mut thread, &mut raw) }, 0);
+        assert_eq!(thread, 0);
+        assert!(!raw.is_null());
+
+        let eng = raw.cast::<XhvEngine>();
+        unsafe {
+            let vtbl = &*(*eng).vtbl;
+            assert_eq!((vtbl.add_ref)(eng), 2);
+            assert_eq!((vtbl.register_local_talker)(eng, 0), 0);
+            assert_eq!((vtbl.is_local_talking)(eng, 0), 0);
+            assert_eq!((vtbl.is_headset_present)(eng, 0), 0);
+            assert_eq!((vtbl.get_data_ready_flags)(eng), 0);
+            let mut count = 7u32;
+            assert_eq!((vtbl.get_remote_talkers)(eng, &mut count, std::ptr::null_mut()), 0);
+            assert_eq!(count, 0);
+            let (mut sz, mut pkts) = (16u32, 3u32);
+            assert_eq!((vtbl.get_local_chat_data)(eng, 0, std::ptr::null_mut(), &mut sz, &mut pkts), 0);
+            assert_eq!((sz, pkts), (0, 0));
+            assert_eq!((vtbl.release)(eng), 1);
+            assert_eq!((vtbl.release)(eng), 0);
+        }
+    }
 }
