@@ -251,6 +251,12 @@ pub fn start_session(t: Target, base_env: ChildEnv, split: &SplitScreen, prefs: 
         cpu_cores,
     };
 
+    let all_inputs: Vec<launch::SlotInput> = (0..count).map(|s| split.input(s)).collect();
+    // Run the initial controller scan synchronously before launching copy 0 so every
+    // pre-created InputBlock carries its real pre-seated pad (with correlated `&IG_`
+    // hid_key) or cloaked standby anchor before instruction 0.
+    let mut prewarmed_input = (count > 1).then(|| host::PrewarmedInput::prepare(&all_inputs));
+
     let simultaneous = count <= 1 || split.stagger == launch::StaggerMode::Fixed(0);
     let initial_count = if simultaneous { count } else { 1 };
     let copies = std::sync::Arc::new(std::sync::Mutex::new(Vec::<SessionCopy>::with_capacity(count as usize)));
@@ -267,7 +273,8 @@ pub fn start_session(t: Target, base_env: ChildEnv, split: &SplitScreen, prefs: 
             let (w, h) = slots.get(slot as usize)?.aspect.size_for(p, slots[slot as usize].fit, bounds.width, bounds.height);
             Some(peerparty_protocol::session::scale_dimensions(w, h, split.render_scale))
         });
-        match ctx.spawn_slot(slot, pane, virt) {
+        let initial_snap = prewarmed_input.as_mut().map(|p| p.initial_snapshot(slot as usize));
+        match ctx.spawn_slot(slot, pane, virt, initial_snap) {
             Ok((launch, copy)) => {
                 launches.push(launch);
                 copies.lock().unwrap_or_else(|e| e.into_inner()).push(copy);
@@ -291,8 +298,8 @@ pub fn start_session(t: Target, base_env: ChildEnv, split: &SplitScreen, prefs: 
 
     let spawner: Option<host::PendingSpawner> = (!simultaneous).then(|| {
         let copies = copies.clone();
-        Box::new(move |slot, pane, virt| {
-            let (launch, copy) = ctx.spawn_slot(slot, pane, virt).map_err(|e| e.to_string())?;
+        Box::new(move |slot, pane, virt, initial_snap| {
+            let (launch, copy) = ctx.spawn_slot(slot, pane, virt, initial_snap).map_err(|e| e.to_string())?;
             copies.lock().unwrap_or_else(|e| e.into_inner()).push(copy);
             Ok(launch)
         }) as host::PendingSpawner
@@ -315,7 +322,8 @@ pub fn start_session(t: Target, base_env: ChildEnv, split: &SplitScreen, prefs: 
             upscale: !split.no_upscale,
             fps: split.fps,
             total_count: count as usize,
-            all_inputs: (0..count).map(|s| split.input(s)).collect(),
+            all_inputs,
+            prewarmed_input,
         },
         spawner,
         &exe,
@@ -366,6 +374,7 @@ impl SpawnCtx {
         slot: u32,
         pane: Option<peerparty_protocol::session::PaneRect>,
         virt: Option<(u32, u32)>,
+        initial_snap: Option<peerparty_protocol::input_shm::InputSnapshot>,
     ) -> Result<(SessionLaunch, SessionCopy), LaunchError> {
         let mut env = self.base_env.clone();
         if slot == 0 {
@@ -400,8 +409,11 @@ impl SpawnCtx {
         // Create the virtual input block before launch so the hook attaches to it at
         // process start (`PEERPARTY_INPUT_SHM`), closing the startup window before IPC
         // connects and before starter processes hand off.
-        let input_block = (self.count > 1).then(|| host::create_input_block_for_slot(slot, &pipe)).flatten();
-        if let Some(b) = &input_block {
+        let mut input_block = (self.count > 1).then(|| host::create_input_block_for_slot(slot, &pipe)).flatten();
+        if let Some(b) = &mut input_block {
+            if let Some(snap) = &initial_snap {
+                b.publish(snap);
+            }
             env.set(penv::INPUT_SHM, b.name.clone());
         }
 

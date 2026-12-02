@@ -1838,11 +1838,53 @@ fn build_dev_broadcast_w(path: Option<&[u16]>) -> (Box<[u32]>, bool) {
 /// Timeout per `SendMessageTimeoutW` delivery of a pointer-carrying `WM_DEVICECHANGE`.
 const DEVICE_CHANGE_TIMEOUT_MS: u32 = 200;
 
+const WM_INPUT_DEVICE_CHANGE: u32 = 0x00FE;
+const GIDC_ARRIVAL: usize = 1;
+const GIDC_REMOVAL: usize = 2;
+const RIDEV_REMOVE_FLAG: u32 = 0x0000_0001;
+const RIDEV_PAGEONLY_FLAG: u32 = 0x0000_0020;
+const RIDEV_DEVNOTIFY_FLAG: u32 = 0x0000_2000;
+
+/// HWNDs that registered `RIDEV_DEVNOTIFY` for HID gamepads/joysticks via
+/// `RegisterRawInputDevices`, so `notify_devices_changed` can also synthesize
+/// `WM_INPUT_DEVICE_CHANGE` (`GIDC_ARRIVAL` / `GIDC_REMOVAL`).
+static RAW_DEVNOTIFY_HWNDS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+fn is_controller_raw_devnotify(d: &RawInputDevice) -> bool {
+    if d.flags & RIDEV_DEVNOTIFY_FLAG == 0 {
+        return false;
+    }
+    (d.usage_page == 1 && (matches!(d.usage, 4 | 5 | 8) || (d.usage == 0 && d.flags & RIDEV_PAGEONLY_FLAG != 0)))
+        || d.usage_page == 2
+}
+
+fn record_raw_devnotify(slice: &[RawInputDevice], fallback: isize) {
+    let mut hwnds = RAW_DEVNOTIFY_HWNDS.lock().unwrap_or_else(|e| e.into_inner());
+    for d in slice {
+        let target = if d.hwnd_target != 0 { d.hwnd_target as usize } else { fallback as usize };
+        if target == 0 {
+            continue;
+        }
+        let controller_usage = (d.usage_page == 1 && matches!(d.usage, 0 | 4 | 5 | 8)) || d.usage_page == 2;
+        if d.flags & RIDEV_REMOVE_FLAG != 0 && controller_usage {
+            hwnds.retain(|&h| h != target);
+        } else if is_controller_raw_devnotify(d) && !hwnds.contains(&target) {
+            if hwnds.len() >= 32 {
+                hwnds.remove(0);
+            }
+            hwnds.push(target);
+        }
+    }
+}
+
 struct DeviceNotifyJob {
     hwnds: Vec<usize>,
     message_only: usize,
     arrival: Option<(Box<[u32]>, bool)>,
     removal: Option<(Box<[u32]>, bool)>,
+    raw_notify_hwnds: Vec<usize>,
+    arrival_raw_handle: Option<isize>,
+    removal_raw_handle: Option<isize>,
 }
 
 /// Sends `WM_DEVICECHANGE` synchronously via `SendMessageTimeoutW` for pointer-carrying
@@ -1900,6 +1942,19 @@ fn deliver_device_change(job: &DeviceNotifyJob) -> (usize, usize, u32) {
             last_err = e;
         } else if ok {
             delivered += 1;
+        }
+    }
+    for &h in &job.raw_notify_hwnds {
+        let hwnd = h as HWND;
+        if let Some(dev) = job.removal_raw_handle
+            && dev != 0
+        {
+            let _ = unsafe { PostMessageW(hwnd, WM_INPUT_DEVICE_CHANGE, GIDC_REMOVAL, dev) };
+        }
+        if let Some(dev) = job.arrival_raw_handle
+            && dev != 0
+        {
+            let _ = unsafe { PostMessageW(hwnd, WM_INPUT_DEVICE_CHANGE, GIDC_ARRIVAL, dev) };
         }
     }
     (delivered, failed, last_err)
@@ -2002,11 +2057,15 @@ pub fn notify_devices_changed(change: &crate::input::DeviceChange) {
             hwnds.push(h);
         }
     }
+    let raw_notify_hwnds = RAW_DEVNOTIFY_HWNDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let job = DeviceNotifyJob {
         hwnds,
         message_only,
         arrival: change.arrived.then(|| build_dev_broadcast_w(change.arrival_path.as_deref())),
         removal: change.removed.then(|| build_dev_broadcast_w(change.removal_path.as_deref())),
+        raw_notify_hwnds,
+        arrival_raw_handle: change.arrived.then_some(change.arrival_raw_handle).flatten(),
+        removal_raw_handle: change.removed.then_some(change.removal_raw_handle).flatten(),
     };
     if let Some(tx) = device_notify_sender() {
         let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send(job);
@@ -2379,6 +2438,7 @@ unsafe extern "system" fn detour_register_raw_input(
     if upgraded > 0 {
         let rc = unsafe { hook.call(patched.as_ptr(), patched.len() as u32, cb_size) };
         if rc != 0 {
+            record_raw_devnotify(&patched, fallback);
             RAW_SINKS_UPGRADED.store(true, Ordering::Relaxed);
             crate::log::throttled("window: register raw input", 4, |_| {
                 let summary: Vec<String> = patched
@@ -2392,6 +2452,7 @@ unsafe extern "system" fn detour_register_raw_input(
     }
     let rc = unsafe { hook.call(devices, count, cb_size) };
     if rc != 0 {
+        record_raw_devnotify(slice, fallback);
         crate::log::throttled("window: register raw input passthrough", 4, |_| {
             let summary: Vec<String> = slice
                 .iter()
@@ -3730,6 +3791,9 @@ mod tests {
             message_only: 0,
             arrival: Some((real_buf, true)),
             removal: Some((synth_buf, false)),
+            raw_notify_hwnds: Vec::new(),
+            arrival_raw_handle: None,
+            removal_raw_handle: None,
         };
         let sender = std::thread::spawn(move || {
             let res = deliver_device_change(&job);

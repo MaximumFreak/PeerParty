@@ -6,11 +6,13 @@
 //! is called from a load notification.
 
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use peerparty_protocol::input_shm::VirtualPad;
+use peerparty_protocol::input_shm::{InputSnapshot, VirtualPad};
 use retour::GenericDetour;
 
 use super::{Policy, arm_once, module, proc_addr};
+use crate::log;
 
 type GetPosEx = unsafe extern "system" fn(u32, *mut u32) -> u32;
 type GetPos = unsafe extern "system" fn(u32, *mut u32) -> u32;
@@ -53,18 +55,31 @@ enum Joy {
     Absent,
 }
 
+fn which_for(id: u32, snap: &InputSnapshot, pol: &Policy) -> Joy {
+    match (snap.pad_at(id as usize).filter(|p| p.connected), pol) {
+        (Some(pad), Policy::Virtual(_)) => Joy::Pad(*pad),
+        // The overlay has the controllers: the copy's own at rest.
+        (Some(_), _) => Joy::Rest,
+        (None, _) if id == 0 && !snap.any_pad_connected() && snap.is_pad_standby() => Joy::Rest,
+        _ => Joy::Absent,
+    }
+}
+
 fn which(id: u32) -> Joy {
     match super::topology() {
         Policy::PassThrough => Joy::Real,
         Policy::BlockAll => Joy::Rest,
         Policy::Virtual(snap) => {
+            super::WINMM_PROBES.fetch_add(1, Ordering::Relaxed);
             super::first_use(&super::USED_WINMM, "winmm joysticks (this copy's assigned controllers, the others aren't there)");
-            match (snap.pad_at(id as usize).filter(|p| p.connected), super::policy()) {
-                (Some(pad), Policy::Virtual(_)) => Joy::Pad(*pad),
-                // The overlay has the controllers: the copy's own at rest.
-                (Some(_), _) => Joy::Rest,
-                _ => Joy::Absent,
+            let joy = which_for(id, &snap, &super::policy());
+            if joy == Joy::Rest && id == 0 && !snap.any_pad_connected() && snap.is_pad_standby() {
+                static TOLD: AtomicBool = AtomicBool::new(false);
+                if !TOLD.swap(true, Ordering::Relaxed) {
+                    log!("input: winmm joystick 0 serving cloaked standby pad at rest until a controller claims this seat");
+                }
             }
+            joy
         }
     }
 }
@@ -150,21 +165,79 @@ unsafe extern "system" fn get_pos(id: u32, info: *mut u32) -> u32 {
     }
 }
 
+/// Fills a minimal standard `JOYCAPSW` (728 B) or `JOYCAPSA` (404 B) structure for a
+/// standby gamepad when Windows currently has no physical joystick at slot 0.
+fn fill_standby_caps(out: *mut u8, size: u32, wide: bool) -> bool {
+    // JOYCAPSA: wMid(0), wPid(2), szPname[32](4..36), wXmin..wZmax(36..60), wNumButtons(60),
+    // wPeriodMin(64), wPeriodMax(68), wRmin..wVmax(72..96), wCaps(96), wMaxAxes(100),
+    // wNumAxes(104), wMaxButtons(108), ... (total 404).
+    // JOYCAPSW: szPname is [u16; 32] (4..68), so numeric fields shift by +32 (total 728).
+    let (min_size, base) = if wide { (728usize, 68usize) } else { (404usize, 36usize) };
+    if out.is_null() || (size as usize) < min_size {
+        return false;
+    }
+    let buf = unsafe { std::slice::from_raw_parts_mut(out, size as usize) };
+    buf.fill(0);
+    // Microsoft Xbox 360 Controller VID/PID.
+    buf[0..2].copy_from_slice(&0x045Eu16.to_le_bytes());
+    buf[2..4].copy_from_slice(&0x028Eu16.to_le_bytes());
+    let name = b"Controller (XBOX 360 For Windows)";
+    if wide {
+        for (i, &b) in name.iter().take(31).enumerate() {
+            buf[4 + i * 2..6 + i * 2].copy_from_slice(&u16::from(b).to_le_bytes());
+        }
+    } else {
+        for (i, &b) in name.iter().take(31).enumerate() {
+            buf[4 + i] = b;
+        }
+    }
+    let put = |buf: &mut [u8], off: usize, val: u32| {
+        buf[off..off + 4].copy_from_slice(&val.to_le_bytes());
+    };
+    // X, Y, Z min/max = 0..65535
+    for axis in 0..3 {
+        put(buf, base + axis * 8, 0);
+        put(buf, base + axis * 8 + 4, 65535);
+    }
+    put(buf, base + 24, 10); // wNumButtons
+    put(buf, base + 28, 10); // wPeriodMin
+    put(buf, base + 32, 1000); // wPeriodMax
+    // R, U, V min/max = 0..65535
+    for axis in 0..3 {
+        put(buf, base + 36 + axis * 8, 0);
+        put(buf, base + 36 + axis * 8 + 4, 65535);
+    }
+    // JOYCAPS_HASZ | JOYCAPS_HASR | JOYCAPS_HASU | JOYCAPS_HASPOV | JOYCAPS_POV4DIR
+    put(buf, base + 60, 0x01 | 0x02 | 0x04 | 0x10 | 0x20);
+    put(buf, base + 64, 6); // wMaxAxes
+    put(buf, base + 68, 5); // wNumAxes
+    put(buf, base + 72, 32); // wMaxButtons
+    true
+}
+
 /// `joyGetDevCaps`' first argument is a `UINT_PTR` id (`WAVE_MAPPER`-style -1 asks for
 /// the joystick control panel's: left alone).
-fn caps(h: &GenericDetour<GetDevCaps>, id: usize, caps: *mut u8, size: u32) -> u32 {
-    if id != usize::MAX && which(id as u32) == Joy::Absent {
-        return JOYERR_UNPLUGGED;
+fn caps(h: &GenericDetour<GetDevCaps>, id: usize, caps: *mut u8, size: u32, wide: bool) -> u32 {
+    if id != usize::MAX {
+        let joy = which(id as u32);
+        if joy == Joy::Absent {
+            return JOYERR_UNPLUGGED;
+        }
+        let rc = unsafe { h.call(id, caps, size) };
+        if rc != JOYERR_NOERROR && matches!(joy, Joy::Rest | Joy::Pad(_)) && fill_standby_caps(caps, size, wide) {
+            return JOYERR_NOERROR;
+        }
+        return rc;
     }
     unsafe { h.call(id, caps, size) }
 }
 
 unsafe extern "system" fn caps_w(id: usize, out: *mut u8, size: u32) -> u32 {
-    CAPS_W.get().map_or(JOYERR_UNPLUGGED, |h| caps(h, id, out, size))
+    CAPS_W.get().map_or(JOYERR_UNPLUGGED, |h| caps(h, id, out, size, true))
 }
 
 unsafe extern "system" fn caps_a(id: usize, out: *mut u8, size: u32) -> u32 {
-    CAPS_A.get().map_or(JOYERR_UNPLUGGED, |h| caps(h, id, out, size))
+    CAPS_A.get().map_or(JOYERR_UNPLUGGED, |h| caps(h, id, out, size, false))
 }
 
 #[cfg(test)]
@@ -178,5 +251,19 @@ mod tests {
         let w = pack_ex(Some(&pad));
         assert_eq!((w[0], w[1]), (65535, 0), "right, and up (Y grows down)");
         assert_eq!((w[6], w[7], w[8]), (0b11, 2, 9000), "A and B, the d-pad right");
+    }
+
+    #[test]
+    fn winmm_standby_reports_port_zero_at_rest() {
+        let standby = InputSnapshot {
+            mode: peerparty_protocol::input_shm::InputMode::Virtual,
+            flags: peerparty_protocol::input_shm::INPUT_FLAG_PAD_STANDBY,
+            ..Default::default()
+        };
+        let pol = Policy::Virtual(standby);
+        assert_eq!(which_for(0, &standby, &pol), Joy::Rest);
+        assert_eq!(which_for(1, &standby, &pol), Joy::Absent);
+        let plain = InputSnapshot { mode: peerparty_protocol::input_shm::InputMode::Virtual, ..Default::default() };
+        assert_eq!(which_for(0, &plain, &Policy::Virtual(plain)), Joy::Absent);
     }
 }

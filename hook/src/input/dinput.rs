@@ -657,6 +657,23 @@ fn dik_map() -> &'static [AtomicU8; 256] {
 /// `0..MAX_PADS_PER_INSTANCE`, plus whether the binding was learnt by live button match.
 static BOUND: Mutex<(u64, Vec<(usize, usize, bool)>)> = Mutex::new((0, Vec::new()));
 
+/// Cloaked standby DirectInput `&IG_` joystick anchor opened while unseated with
+/// `INPUT_FLAG_PAD_STANDBY`: stays at rest while unseated and carries `Joy::Pad(port 0)`
+/// once a controller claims the seat (unless the game opens the real HID pad natively).
+static STANDBY_DEV: AtomicUsize = AtomicUsize::new(0);
+static STANDBY_GUID: Mutex<Option<[u8; 16]>> = Mutex::new(None);
+
+fn allow_standby_guid(guid: &[u8; 16]) -> bool {
+    let mut guard = STANDBY_GUID.lock().unwrap_or_else(|e| e.into_inner());
+    match *guard {
+        Some(g) => g == *guid,
+        None => {
+            *guard = Some(*guid);
+            true
+        }
+    }
+}
+
 /// Assigns DirectInput joystick `this` to an eligible controller port in `ports`
 /// `(port_idx, VirtualPad, own_down_count)`, returning the bound `VirtualPad` if any.
 fn bound_port(this: usize, ports: &[(usize, VirtualPad, u32)], real_down: u32) -> Option<VirtualPad> {
@@ -743,7 +760,21 @@ fn joystick(d: &Dev, snap: &InputSnapshot, real_down: u32) -> Joy {
             return Joy::Own;
         }
     }
-    let others = d.hid.is_some_and(|h| device::is_others(&h, snap) && h.placed()) && (!d.xinput_side || xinput_isolated(snap));
+    let is_standby_carrier = d.this != 0 && d.this == STANDBY_DEV.load(Ordering::Relaxed);
+    if is_standby_carrier && snap.any_pad_connected() {
+        // Yield if the game already opened this copy's real own joystick on another handle.
+        let has_other_own = DEVS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|o| o.this != d.this && o.kind == Kind::Joystick && o.hid.is_some_and(|h| device::is_own(&h, snap)));
+        if has_other_own {
+            return Joy::Rest;
+        }
+    }
+    let others = !is_standby_carrier
+        && d.hid.is_some_and(|h| device::is_others(&h, snap) && h.placed())
+        && (!d.xinput_side || xinput_isolated(snap));
     if !snap.any_pad_connected() || others {
         return Joy::Rest;
     }
@@ -1149,6 +1180,14 @@ fn hidden_from_copy(ctx: &EnumCtx, guid: *const [u8; 16]) -> bool {
     }
     let info = dev(d);
     release(d);
+    if !snap.any_pad_connected()
+        && snap.is_pad_standby()
+        && info.xinput_side
+        && !guid.is_null()
+        && allow_standby_guid(unsafe { &*guid })
+    {
+        return false;
+    }
     info.hid.is_some_and(|h| device::is_others(&h, &snap) && h.placed()) && (!info.xinput_side || xinput_isolated(&snap))
 }
 
@@ -1180,6 +1219,29 @@ fn create_device(i: usize, this: usize, guid: *const [u8; 16], out: *mut usize, 
     if let Policy::Virtual(snap) = super::topology() {
         let d = dev(made);
         if d.kind == Kind::Joystick
+            && d.xinput_side
+            && !snap.any_pad_connected()
+            && snap.is_pad_standby()
+            && !guid.is_null()
+            && allow_standby_guid(unsafe { &*guid })
+        {
+            let _ = STANDBY_DEV.compare_exchange(0, made, Ordering::Relaxed, Ordering::Relaxed);
+            static TOLD: AtomicBool = AtomicBool::new(false);
+            if !TOLD.swap(true, Ordering::Relaxed) {
+                log!("input: DirectInput joystick {made:#x} serving cloaked standby anchor until a controller claims this seat");
+            }
+            return hr;
+        }
+        if d.kind == Kind::Joystick
+            && snap.any_pad_connected()
+            && d.hid.is_some_and(|h| device::is_own(&h, &snap))
+        {
+            let cur = STANDBY_DEV.load(Ordering::Relaxed);
+            if cur != 0 && cur != made {
+                let _ = STANDBY_DEV.compare_exchange(cur, 0, Ordering::Relaxed, Ordering::Relaxed);
+            }
+        }
+        if d.kind == Kind::Joystick
             && (!d.xinput_side || xinput_isolated(&snap))
             && let Some(hid) = d.hid.filter(|h| device::is_others(h, &snap) && h.placed())
         {
@@ -1196,6 +1258,7 @@ fn dev_release(i: usize, this: usize) -> u32 {
     let Some(h) = DEV_RELEASE.hooks[i].get() else { return 0 };
     let left = unsafe { h.call(this) };
     if left == 0 {
+        let _ = STANDBY_DEV.compare_exchange(this, 0, Ordering::Relaxed, Ordering::Relaxed);
         DEVS.lock().unwrap_or_else(|e| e.into_inner()).retain(|d| d.this != this);
         let mut b = BOUND.lock().unwrap_or_else(|e| e.into_inner());
         b.1.retain(|(d, _, _)| *d != this);
@@ -1337,6 +1400,9 @@ fn send_command(i: usize, this: usize, flags: u32) -> i32 {
 pub(super) fn devices_changed() {
     DEVS.lock().unwrap_or_else(|e| e.into_inner()).iter_mut().for_each(|d| d.ranges = None);
     BOUND.lock().unwrap_or_else(|e| e.into_inner()).1.clear();
+    if STANDBY_DEV.load(Ordering::Relaxed) == 0 {
+        *STANDBY_GUID.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
 }
 
 #[cfg(test)]
@@ -1535,6 +1601,38 @@ mod tests {
         assert_eq!(bound_port(0xA, &two, 0), Some(p0));
         assert_eq!(bound_port(0xB, &two, 0), Some(p1));
         assert_eq!(bound_port(0xC, &two, 0), None, "third joystick rests");
+        BOUND.lock().unwrap().1.clear();
+    }
+
+    #[test]
+    fn standby_carrier_rests_unseated_then_carries_claimed_pad() {
+        BOUND.lock().unwrap().1.clear();
+        let dev_ptr = 0xDEAD_BEEFusize;
+        STANDBY_DEV.store(dev_ptr, Ordering::Relaxed);
+        let d = Dev {
+            this: dev_ptr,
+            kind: Kind::Joystick,
+            hid: Some(device::Hid { vid: 0x045e, pid: 0x028e, key: 0, inst: 0x1111, controller: true }),
+            xinput_side: true,
+            format: None,
+            ranges: None,
+            last: None,
+            last_mouse: None,
+        };
+        let standby = InputSnapshot {
+            mode: peerparty_protocol::input_shm::InputMode::Virtual,
+            flags: peerparty_protocol::input_shm::INPUT_FLAG_PAD_STANDBY,
+            ..Default::default()
+        };
+        assert_eq!(joystick(&d, &standby, 0), Joy::Rest, "unseated standby carrier reads at rest");
+
+        // Once another controller (e.g. virtual/HID pad) claims the seat, the already-opened
+        // standby carrier binds as `Joy::Pad(port 0)`.
+        let pad = VirtualPad { connected: true, buttons: 0x1000, xinput_slot: None, hid_key: 0x2222, ..Default::default() };
+        let claimed = InputSnapshot { mode: peerparty_protocol::input_shm::InputMode::Virtual, ..Default::default() }.with_pads(&[pad]);
+        assert_eq!(joystick(&d, &claimed, 0), Joy::Pad(pad));
+
+        STANDBY_DEV.store(0, Ordering::Relaxed);
         BOUND.lock().unwrap().1.clear();
     }
 }

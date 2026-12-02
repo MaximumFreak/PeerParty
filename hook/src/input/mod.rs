@@ -590,6 +590,16 @@ static XINPUT_OK: AtomicU32 = AtomicU32::new(0);
 static XINPUT_ERR: AtomicU32 = AtomicU32::new(0);
 static XINPUT_ACTIVE: AtomicU32 = AtomicU32::new(0);
 static XINPUT_ABSENT: AtomicU32 = AtomicU32::new(0);
+static XINPUT_STANDBY: AtomicU32 = AtomicU32::new(0);
+/// Last `dwPacketNumber` returned to the game per XInput port `0..3`, kept frozen when
+/// transitioning from a tentative real pad into `Route::Standby` so HUD glyphs don't flip.
+static LAST_XINPUT_PKT: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+/// True once Standby served at least one probe, for logging the Standby -> Connected transition.
+static WAS_STANDBY: AtomicBool = AtomicBool::new(false);
+/// Cloaked Raw Input `&IG_` anchor handle exposed while in Standby (0 when none).
+static STANDBY_RAW_HANDLE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static RAW_LIST_PROBES: AtomicU32 = AtomicU32::new(0);
+pub(super) static WINMM_PROBES: AtomicU32 = AtomicU32::new(0);
 /// The absent answers by the controller number the game asked for (0 to 3, higher in 3).
 static XINPUT_ABSENT_BY_PAD: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 /// When the game last asked XInput for its controller 0 (`since_start_ms`; 0 never).
@@ -741,6 +751,10 @@ pub struct DeviceChange {
     /// Cached HID interface path (NUL-terminated UTF-16) of the departing controller
     /// when known; falls back to a synthetic HID path when `None`.
     pub removal_path: Option<Vec<u16>>,
+    /// Real Raw Input `hDevice` handle for `WM_INPUT_DEVICE_CHANGE` (`GIDC_ARRIVAL`).
+    pub arrival_raw_handle: Option<isize>,
+    /// Real Raw Input `hDevice` handle for `WM_INPUT_DEVICE_CHANGE` (`GIDC_REMOVAL`).
+    pub removal_raw_handle: Option<isize>,
 }
 
 /// Per-port seat state `(connected, slot_plus_one, hid_key)` as of the last `devices_changed`
@@ -794,6 +808,21 @@ pub fn devices_changed() -> DeviceChange {
         let mut removed = false;
         let mut arrival_path = None;
         let mut removal_path = None;
+        let mut arrival_raw_handle = None;
+        let mut removal_raw_handle = None;
+        let staying_in_standby = !now.iter().any(|p| p.0) && matches!(topology(), Policy::Virtual(s) if s.is_pad_standby());
+        let old_standby_raw = if !staying_in_standby {
+            STANDBY_RAW_HANDLE.swap(0, Ordering::Relaxed)
+        } else {
+            0
+        };
+        if now.iter().any(|p| p.0) {
+            if WAS_STANDBY.swap(false, Ordering::Relaxed) {
+                log!("input: seat transitioned from cloaked standby to connected controller (xinput_slot={:?}, hid_key={:#x})", now[0].1.checked_sub(1), now[0].2);
+            }
+        } else if !staying_in_standby {
+            WAS_STANDBY.store(false, Ordering::Relaxed);
+        }
         for i in 0..now.len() {
             if prev[i] == now[i] && !(i == 0 && !now[i].0 && prev.iter().all(|p| !p.0) && now.iter().all(|p| !p.0)) {
                 continue;
@@ -804,15 +833,27 @@ pub fn devices_changed() -> DeviceChange {
                 if arrival_path.is_none() {
                     arrival_path = device::cached_path_for(now[i].2);
                 }
+                if arrival_raw_handle.is_none() {
+                    arrival_raw_handle = device::raw_handle_for_hid(now[i].2);
+                }
             }
-            if r {
+            if r && !staying_in_standby {
                 removed = true;
                 if removal_path.is_none() {
                     removal_path = device::cached_path_for(prev[i].2);
                 }
+                if removal_raw_handle.is_none() {
+                    removal_raw_handle = device::raw_handle_for_hid(prev[i].2);
+                }
             }
         }
-        DeviceChange { arrived, removed, arrival_path, removal_path }
+        if old_standby_raw != 0 && Some(old_standby_raw) != arrival_raw_handle {
+            removed = true;
+            if removal_raw_handle.is_none() {
+                removal_raw_handle = Some(old_standby_raw);
+            }
+        }
+        DeviceChange { arrived, removed, arrival_path, removal_path, arrival_raw_handle, removal_raw_handle }
     } else {
         DeviceChange { arrived: true, ..Default::default() }
     };
@@ -842,16 +883,23 @@ pub fn log_summary() {
         wgi::install();
     }
     let take = |a: &AtomicU32| a.swap(0, Ordering::Relaxed);
-    let (calls, ok, err, active, absent, reent) = (
+    let (calls, ok, err, active, absent, standby, reent) = (
         take(&XINPUT_CALLS),
         take(&XINPUT_OK),
         take(&XINPUT_ERR),
         take(&XINPUT_ACTIVE),
         take(&XINPUT_ABSENT),
+        take(&XINPUT_STANDBY),
         take(&XINPUT_REENTRANT),
     );
     let absent_by_pad = XINPUT_ABSENT_BY_PAD.each_ref().map(take);
-    let (raw_kept, raw_drop, di) = (take(&RAW_HID_KEPT), take(&RAW_HID_DROPPED), take(&dinput::READS));
+    let (raw_kept, raw_drop, raw_list, winmm, di) = (
+        take(&RAW_HID_KEPT),
+        take(&RAW_HID_DROPPED),
+        take(&RAW_LIST_PROBES),
+        take(&WINMM_PROBES),
+        take(&dinput::READS),
+    );
     let (hid_own, hid_unplugged) = hid::take_counts();
     let hid_blocked = hid::take_blocked_writes();
     let wgi_reads = wgi::take_reads();
@@ -866,8 +914,9 @@ pub fn log_summary() {
     });
     let state = match policy {
         Policy::Virtual(s) => format!(
-            "Virtual(connected={}, xinput_slot={:?}, hid_key={:#x}, pkt={}, btns={:#06x})",
+            "Virtual(connected={}, standby={}, xinput_slot={:?}, hid_key={:#x}, pkt={}, btns={:#06x})",
             s.pad.connected,
+            s.is_pad_standby(),
             s.pad.xinput_slot,
             s.pad.hid_key,
             s.pad.packet_number,
@@ -878,8 +927,9 @@ pub fn log_summary() {
     };
     let real_pkt = XINPUT_REAL_PKT[0].load(Ordering::Relaxed);
     let shm_fb = if XINPUT_USE_SHM.iter().any(|b| b.load(Ordering::Relaxed)) { ", shm_fallback=true" } else { "" };
+    let standby_note = if standby > 0 { format!(", {standby} standby") } else { String::new() };
     log!(
-        "input: last 30 s: XInput {calls} calls ({ok} ok, {err} err, {active} active, {absent} absent [controllers 0-3: {}/{}/{}/{}], {reent} nested, real_pkt={real_pkt}{shm_fb}), HID {hid_own} own/{hid_unplugged} unplugged/{hid_blocked} writes held back,RawInput HID {raw_kept} kept/{raw_drop} dropped, DirectInput {di}, WGI {wgi_reads} ({}); state={state}, own_hid={own_hid:#x}{unasked}",
+        "input: last 30 s: XInput {calls} calls ({ok} ok, {err} err, {active} active, {absent} absent [controllers 0-3: {}/{}/{}/{}]{standby_note}, {reent} nested, real_pkt={real_pkt}{shm_fb}), HID {hid_own} own/{hid_unplugged} unplugged/{hid_blocked} writes held back, RawInput HID {raw_kept} kept/{raw_drop} dropped (list={raw_list}), WinMM {winmm}, DirectInput {di}, WGI {wgi_reads} ({}); state={state}, own_hid={own_hid:#x}{unasked}",
         absent_by_pad[0],
         absent_by_pad[1],
         absent_by_pad[2],
@@ -1290,6 +1340,16 @@ fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                 None => pad,
                 Some(Route::Real(k)) => k,
                 Some(Route::Absent) => return ERROR_DEVICE_NOT_CONNECTED,
+                Some(Route::Standby) => {
+                    if !out.is_null() {
+                        let mut buf = [0u8; 16];
+                        let pkt = LAST_XINPUT_PKT[0].load(Ordering::Relaxed);
+                        buf[0..4].copy_from_slice(&pkt.to_le_bytes());
+                        unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), out, 16) };
+                    }
+                    HELD_XINPUT.fetch_add(1, Ordering::Relaxed);
+                    return 0;
+                }
                 Some(Route::Virtual) => {
                     if !out.is_null() {
                         let mut buf = [0u8; 16];
@@ -1321,11 +1381,15 @@ fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                     let port = (pad as usize).min(3);
                     let vp = snap.pad_at(port).copied().unwrap_or(snap.pad);
                     let is_ex = STATES_IS_EX[i].load(Ordering::Relaxed);
+                    if port == 0 && WAS_STANDBY.swap(false, Ordering::Relaxed) {
+                        log!("input: XInput controller 0 transitioned from cloaked standby to real XInput slot {k}");
+                    }
                     if XINPUT_USE_SHM[port].load(Ordering::Acquire) {
                         if !out.is_null() {
                             let mut buf = [0u8; 16];
                             let off = XINPUT_SHM_PKT_OFFSET[port].load(Ordering::Relaxed);
                             pack_xinput_state_for_slot(&vp, is_ex, off, &mut buf);
+                            LAST_XINPUT_PKT[port].store(u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]), Ordering::Relaxed);
                             unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), out, 16) };
                             if port == 0 {
                                 replay_opening(out);
@@ -1344,6 +1408,7 @@ fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                         XINPUT_OK.fetch_add(1, Ordering::Relaxed);
                         if let Some((pkt, .., real_active)) = xinput_inspect(out) {
                             XINPUT_REAL_PKT[port].store(pkt, Ordering::Relaxed);
+                            LAST_XINPUT_PKT[port].store(pkt, Ordering::Relaxed);
                             if (port != 0 || OPENING.load(Ordering::Relaxed) == 0)
                                 && should_latch_shm_fallback(real_active, virtual_pad_active(&vp, is_ex), since_start_ms(), &XINPUT_DEAD_SINCE_MS[port])
                             {
@@ -1357,6 +1422,7 @@ fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                                 }
                                 let mut buf = [0u8; 16];
                                 pack_xinput_state_for_slot(&vp, is_ex, off, &mut buf);
+                                LAST_XINPUT_PKT[port].store(u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]), Ordering::Relaxed);
                                 unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), out, 16) };
                             }
                         }
@@ -1383,10 +1449,14 @@ fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                 Route::Virtual => {
                     let port = (pad as usize).min(3);
                     let vp = snap.pad_at(port).copied().unwrap_or(snap.pad);
+                    if port == 0 && WAS_STANDBY.swap(false, Ordering::Relaxed) {
+                        log!("input: XInput controller 0 transitioned from cloaked standby to virtual pad (wgi_id={:#x}, hid_key={:#x})", vp.wgi_id, vp.hid_key);
+                    }
                     first_use_with(&USED_XINPUT, || format!("XInput (hook slot {i}): controller {pad} is a virtual pad (wgi_id={:#x}, hid_key={:#x})", vp.wgi_id, vp.hid_key));
                     if !out.is_null() {
                         let mut buf = [0u8; 16];
                         pack_xinput_state_for_slot(&vp, STATES_IS_EX[i].load(Ordering::Relaxed), 0, &mut buf);
+                        LAST_XINPUT_PKT[port].store(u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]), Ordering::Relaxed);
                         unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), out, 16) };
                         if port == 0 {
                             replay_opening(out);
@@ -1394,6 +1464,22 @@ fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                     }
                     XINPUT_OK.fetch_add(1, Ordering::Relaxed);
                     note_xinput_active(out);
+                    0
+                }
+                Route::Standby => {
+                    WAS_STANDBY.store(true, Ordering::Relaxed);
+                    static STANDBY_TOLD: AtomicBool = AtomicBool::new(false);
+                    if !STANDBY_TOLD.swap(true, Ordering::Relaxed) {
+                        log!("input: XInput (hook slot {i}): controller 0 serving cloaked standby pad at rest (frozen pkt={})", LAST_XINPUT_PKT[0].load(Ordering::Relaxed));
+                    }
+                    if !out.is_null() {
+                        let mut buf = [0u8; 16];
+                        let pkt = LAST_XINPUT_PKT[0].load(Ordering::Relaxed);
+                        buf[0..4].copy_from_slice(&pkt.to_le_bytes());
+                        unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), out, 16) };
+                    }
+                    XINPUT_OK.fetch_add(1, Ordering::Relaxed);
+                    XINPUT_STANDBY.fetch_add(1, Ordering::Relaxed);
                     0
                 }
                 Route::Absent => {
@@ -1464,11 +1550,13 @@ pub(super) fn pad_of_xinput(slot: u8, s: &[u8; 16]) -> VirtualPad {
 
 /// Where a split-screen copy's XInput call for controller `pad` (`0..3`) goes:
 /// a real XInput slot (called as it is), a virtual pad (HID or >4 Xbox WGI overflow),
+/// a cloaked standby pad at rest (port 0 while unseated with `INPUT_FLAG_PAD_STANDBY`),
 /// or absent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Route {
     Real(u32),
     Virtual,
+    Standby,
     Absent,
 }
 
@@ -1503,7 +1591,11 @@ fn route(pad: u32, snap: &InputSnapshot) -> Route {
         return Route::Absent;
     }
     let Some(vp) = snap.pad_at(pad as usize) else {
-        return Route::Absent;
+        return if pad == 0 && !snap.any_pad_connected() && snap.is_pad_standby() {
+            Route::Standby
+        } else {
+            Route::Absent
+        };
     };
     let already_native = own_hid_read(vp.hid_key);
     let waiting = vp.connected
@@ -1544,6 +1636,9 @@ fn route_with(pad: u32, snap: &InputSnapshot, own_hid: u64) -> Route {
         return Route::Absent;
     }
     let Some(vp) = snap.pad_at(pad as usize).filter(|p| p.connected) else {
+        if pad == 0 && !snap.any_pad_connected() && snap.is_pad_standby() {
+            return Route::Standby;
+        }
         return Route::Absent;
     };
     match vp.xinput_slot {
@@ -1566,7 +1661,7 @@ fn set_state(i: usize, pad: u32, v: *mut u8) -> u32 {
                 let _g = XInputCall::enter();
                 unsafe { h.call(k, v) }
             }
-            Route::Virtual => 0,
+            Route::Virtual | Route::Standby => 0,
             Route::Absent => ERROR_DEVICE_NOT_CONNECTED,
         },
         _ => {
@@ -1596,6 +1691,7 @@ fn caps_log_tag(r: Route, rc: u32) -> u64 {
         Route::Absent => 0,
         Route::Real(k) => 1 + u32::from(k),
         Route::Virtual => 10,
+        Route::Standby => 11,
     };
     (u64::from(kind) << 32) | u64::from(rc)
 }
@@ -1613,7 +1709,10 @@ fn capabilities(i: usize, pad: u32, flags: u32, out: *mut u8) -> u32 {
                     let _g = XInputCall::enter();
                     unsafe { h.call(k, flags, out) }
                 }
-                Route::Virtual => {
+                Route::Virtual | Route::Standby => {
+                    if r == Route::Standby {
+                        WAS_STANDBY.store(true, Ordering::Relaxed);
+                    }
                     if !out.is_null() {
                         let mut caps = [0u8; 20];
                         virtual_capabilities(&mut caps);
@@ -1653,7 +1752,10 @@ fn capabilities_ex(i: usize, reserved: u32, pad: u32, flags: u32, out: *mut u8) 
                     let _g = XInputCall::enter();
                     unsafe { h.call(reserved, k, flags, out) }
                 }
-                Route::Virtual => {
+                Route::Virtual | Route::Standby => {
+                    if r == Route::Standby {
+                        WAS_STANDBY.store(true, Ordering::Relaxed);
+                    }
                     if !out.is_null() {
                         let mut caps_ex = [0u8; 32];
                         let mut caps = [0u8; 20];
@@ -1712,7 +1814,7 @@ fn battery(i: usize, pad: u32, kind: u8, out: *mut u8) -> u32 {
                 let _g = XInputCall::enter();
                 unsafe { h.call(k, kind, out) }
             }
-            Route::Virtual => {
+            Route::Virtual | Route::Standby => {
                 if !out.is_null() {
                     // XINPUT_BATTERY_INFORMATION: wired, full.
                     unsafe { std::ptr::copy_nonoverlapping([1u8, 3].as_ptr(), out, 2) };
@@ -1741,7 +1843,7 @@ fn audio_ids(i: usize, pad: u32, render: *mut u16, render_n: *mut u32, capture: 
                 let _g = XInputCall::enter();
                 unsafe { h.call(k, render, render_n, capture, capture_n) }
             }
-            Route::Virtual => {
+            Route::Virtual | Route::Standby => {
                 // No headset: empty ids, counts 0.
                 for (s, n) in [(render, render_n), (capture, capture_n)] {
                     if !s.is_null() && !n.is_null() && unsafe { *n } > 0 {
@@ -1775,7 +1877,7 @@ fn dsound_guids(i: usize, pad: u32, render: *mut [u8; 16], capture: *mut [u8; 16
                 let _g = XInputCall::enter();
                 unsafe { h.call(k, render, capture) }
             }
-            Route::Virtual => {
+            Route::Virtual | Route::Standby => {
                 for g in [render, capture] {
                     if !g.is_null() {
                         unsafe { *g = [0; 16] };
@@ -1841,7 +1943,7 @@ fn get_keystroke(i: usize, pad: u32, reserved: u32, out: *mut u8) -> u32 {
                         }
                         rc
                     }
-                    Route::Virtual => ERROR_EMPTY,
+                    Route::Virtual | Route::Standby => ERROR_EMPTY,
                     Route::Absent => ERROR_DEVICE_NOT_CONNECTED,
                 }
             }
@@ -1876,15 +1978,31 @@ pub(super) fn real_raw_device_info_w() -> Option<&'static GenericDetour<GetRawIn
     RAW_INFO_W.get()
 }
 
+/// Picks the best `&IG_` Raw Input anchor handle for Standby mode, preferring the lowest
+/// `&IG_NN` index (`&IG_00` first so engines map it to XInput slot 0).
+fn pick_standby_ig_anchor(candidates: &[(isize, Option<u8>)]) -> Option<isize> {
+    candidates
+        .iter()
+        .min_by_key(|&&(_, ig)| ig.unwrap_or(u8::MAX))
+        .map(|&(h, _)| h)
+}
+
 /// Raw Input's device information: another player's game controller isn't there for a
-/// split-screen copy (a handle kept from before the list left it out: not found).
+/// split-screen copy (a handle kept from before the list left it out: not found), except
+/// for the cloaked `&IG_` standby anchor while unseated with `INPUT_FLAG_PAD_STANDBY`.
 fn raw_device_info(real: &GenericDetour<GetRawInputDeviceInfo>, dev: isize, cmd: u32, data: *mut u8, size: *mut u32) -> u32 {
-    if let Policy::Virtual(snap) = topology()
-        && let Some(d) = device::of_raw(dev)
-        && device::is_others(&d, &snap)
-    {
-        unsafe { windows_sys::Win32::Foundation::SetLastError(windows_sys::Win32::Foundation::ERROR_INVALID_HANDLE) };
-        return u32::MAX;
+    if let Policy::Virtual(snap) = topology() {
+        let is_standby_anchor = !snap.any_pad_connected()
+            && snap.is_pad_standby()
+            && dev != 0
+            && dev == STANDBY_RAW_HANDLE.load(Ordering::Relaxed);
+        if !is_standby_anchor
+            && let Some(d) = device::of_raw(dev)
+            && device::is_others(&d, &snap)
+        {
+            unsafe { windows_sys::Win32::Foundation::SetLastError(windows_sys::Win32::Foundation::ERROR_INVALID_HANDLE) };
+            return u32::MAX;
+        }
     }
     unsafe { real.call(dev, cmd, data, size) }
 }
@@ -1929,6 +2047,7 @@ unsafe extern "system" fn raw_device_list(list: *mut RawDevice, count: *mut u32,
     }
     let _done = Done;
     let Policy::Virtual(snap) = topology() else { return unsafe { real.call(list, count, size) } };
+    RAW_LIST_PROBES.fetch_add(1, Ordering::Relaxed);
     if count.is_null() || size as usize != size_of::<RawDevice>() {
         return unsafe { real.call(list, count, size) };
     }
@@ -1948,10 +2067,40 @@ unsafe extern "system" fn raw_device_list(list: *mut RawDevice, count: *mut u32,
         }
         all.clear();
     }
+    let standby_anchor = if !snap.any_pad_connected() && snap.is_pad_standby() {
+        let ig_candidates: Vec<(isize, Option<u8>)> = all
+            .iter()
+            .filter(|d| d.kind == RIM_TYPEHID)
+            .filter_map(|d| {
+                let h = device::of_raw(d.handle)?;
+                if !h.controller {
+                    return None;
+                }
+                let ig = device::raw_ig_index(d.handle)?;
+                Some((d.handle, ig))
+            })
+            .collect();
+        let chosen = pick_standby_ig_anchor(&ig_candidates).unwrap_or(0);
+        STANDBY_RAW_HANDLE.store(chosen, Ordering::Relaxed);
+        if chosen != 0 {
+            WAS_STANDBY.store(true, Ordering::Relaxed);
+            static STANDBY_RAW_TOLD: AtomicBool = AtomicBool::new(false);
+            if !STANDBY_RAW_TOLD.swap(true, Ordering::Relaxed) {
+                log!("input: Raw Input's device list exposing cloaked &IG_ standby anchor (handle=0x{:x}) until a controller claims this seat", chosen as usize);
+            }
+        }
+        chosen
+    } else {
+        STANDBY_RAW_HANDLE.store(0, Ordering::Relaxed);
+        0
+    };
     let before = all.len();
     let mut dropped = Vec::new();
     all.retain(|d| match d.kind {
         RIM_TYPEHID => {
+            if standby_anchor != 0 && d.handle == standby_anchor {
+                return true;
+            }
             if let Some(h) = device::of_raw(d.handle)
                 && device::is_others(&h, &snap)
             {
@@ -3218,6 +3367,36 @@ mod tests {
         assert_ne!(caps_log_tag(Route::Absent, ERROR_DEVICE_NOT_CONNECTED), caps_log_tag(Route::Real(0), 0));
         assert_ne!(caps_log_tag(Route::Real(0), 0), caps_log_tag(Route::Real(1), 0));
         assert_ne!(caps_log_tag(Route::Real(0), 0), caps_log_tag(Route::Virtual, 0));
+        assert_ne!(caps_log_tag(Route::Virtual, 0), caps_log_tag(Route::Standby, 0));
+    }
+
+    #[test]
+    fn route_standby_transitions_and_ig_anchor_selection() {
+        let mut standby_snap = InputSnapshot {
+            mode: InputMode::Virtual,
+            flags: peerparty_protocol::input_shm::INPUT_FLAG_PAD_STANDBY,
+            ..Default::default()
+        };
+        assert_eq!(route_with(0, &standby_snap, 0), Route::Standby);
+        assert_eq!(route_with(1, &standby_snap, 0), Route::Absent, "Standby only anchors port 0");
+
+        // Transition Standby -> Real XInput slot 1.
+        standby_snap.pad = VirtualPad { connected: true, xinput_slot: Some(1), ..Default::default() };
+        assert_eq!(route_with(0, &standby_snap, 0), Route::Real(1));
+
+        // Transition Standby -> Native HID controller yields XInput once own_hid matches.
+        standby_snap.pad = VirtualPad { connected: true, xinput_slot: None, hid_key: 0x1234, ..Default::default() };
+        assert_eq!(route_with(0, &standby_snap, 0), Route::Virtual);
+        assert_eq!(route_with(0, &standby_snap, 0x1234), Route::Absent);
+
+        // Without standby flag, unseated port 0 is Absent.
+        let plain = InputSnapshot { mode: InputMode::Virtual, ..Default::default() };
+        assert_eq!(route_with(0, &plain, 0), Route::Absent);
+
+        // Anchor selection prefers `&IG_00` over `&IG_01` and unindexed `&IG_`.
+        assert_eq!(pick_standby_ig_anchor(&[(0x20, Some(1)), (0x10, Some(0)), (0x30, None)]), Some(0x10));
+        assert_eq!(pick_standby_ig_anchor(&[(0x30, None), (0x20, Some(2))]), Some(0x20));
+        assert_eq!(pick_standby_ig_anchor(&[]), None);
     }
 
     #[test]

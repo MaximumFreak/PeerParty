@@ -138,7 +138,108 @@ const SMART_STAGGER_MAX: Duration = Duration::from_secs(8);
 const SMART_STAGGER_ABORT_WINDOW: Duration = Duration::from_secs(5);
 
 /// Spawns copy `slot` (1..N) when the session host's launch stagger gate fires.
-pub type PendingSpawner = Box<dyn FnMut(u32, Option<PaneRect>, Option<(u32, u32)>) -> Result<SessionLaunch, String>>;
+pub type PendingSpawner = Box<
+    dyn FnMut(
+        u32,
+        Option<PaneRect>,
+        Option<(u32, u32)>,
+        Option<peerparty_protocol::input_shm::InputSnapshot>,
+    ) -> Result<SessionLaunch, String>,
+>;
+
+/// Pre-launch scanned controller hub and seat layout built before starting copy 0,
+/// so every pre-created `InputBlock` carries its real pre-seated pad (including its
+/// correlated `&IG_` `hid_key`) or cloaked standby anchor before instruction 0.
+pub struct PrewarmedInput {
+    input: InputHub,
+    profiles: Vec<InstanceInputs>,
+    seat_map: Vec<Vec<usize>>,
+}
+
+impl PrewarmedInput {
+    pub fn prepare(all_inputs: &[SlotInput]) -> PrewarmedInput {
+        let profiles: Vec<InstanceInputs> = all_inputs.iter().map(SlotInput::to_profile).collect();
+        let any_multi = profiles.iter().any(|p| p.pads.len() > 1);
+        let mut seat_map: Vec<Vec<usize>> = Vec::with_capacity(profiles.len());
+        let mut pins: Vec<Option<pad::DevicePin>> = Vec::new();
+        let mut explicit: Vec<bool> = Vec::new();
+        let mut open: Vec<pad::Open> = Vec::new();
+        if !any_multi {
+            for prof in &profiles {
+                let idx = pins.len();
+                let is_watch = prof.mode == InstanceInputMode::WatchOnly;
+                match prof.pads.first().copied() {
+                    Some(PadPortBinding::Auto) => {
+                        seat_map.push(vec![idx]);
+                        pins.push(None);
+                        explicit.push(false);
+                        open.push(if is_watch { pad::Open::No } else { pad::Open::Yes });
+                    }
+                    Some(PadPortBinding::AnyPad) => {
+                        seat_map.push(vec![idx]);
+                        pins.push(None);
+                        explicit.push(true);
+                        open.push(if is_watch { pad::Open::No } else { pad::Open::Yes });
+                    }
+                    Some(PadPortBinding::Pinned(pin)) => {
+                        seat_map.push(vec![idx]);
+                        pins.push(Some(pin));
+                        explicit.push(true);
+                        open.push(if is_watch { pad::Open::No } else { pad::Open::Yes });
+                    }
+                    None => {
+                        seat_map.push(Vec::new());
+                        pins.push(None);
+                        explicit.push(false);
+                        open.push(pad::Open::No);
+                    }
+                }
+            }
+        } else {
+            for prof in &profiles {
+                let is_watch = prof.mode == InstanceInputMode::WatchOnly;
+                let mut ports = Vec::with_capacity(prof.pads.len());
+                for binding in prof.pads.iter().take(peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE) {
+                    let flat = pins.len();
+                    ports.push(flat);
+                    match *binding {
+                        PadPortBinding::Auto => {
+                            pins.push(None);
+                            explicit.push(false);
+                            open.push(if is_watch { pad::Open::No } else { pad::Open::Yes });
+                        }
+                        PadPortBinding::AnyPad => {
+                            pins.push(None);
+                            explicit.push(true);
+                            open.push(if is_watch { pad::Open::No } else { pad::Open::Yes });
+                        }
+                        PadPortBinding::Pinned(pin) => {
+                            pins.push(Some(pin));
+                            explicit.push(true);
+                            open.push(if is_watch { pad::Open::No } else { pad::Open::Yes });
+                        }
+                    }
+                }
+                seat_map.push(ports);
+            }
+        }
+        let mut input = InputHub::new();
+        {
+            let pads = input.pads();
+            pads.set_pins(pins);
+            pads.set_explicit_pads(explicit);
+            if profiles.len() > 1 {
+                pads.set_open(open);
+            }
+            pads.scan_initial(Duration::from_millis(300));
+        }
+        PrewarmedInput { input, profiles, seat_map }
+    }
+
+    pub fn initial_snapshot(&mut self, slot: usize) -> peerparty_protocol::input_shm::InputSnapshot {
+        self.input.initial_snapshot_for_slot(slot, &self.profiles, &self.seat_map)
+    }
+}
 
 /// Which of the hotkeys that are on (`on`) open the overlay in a game with `foreign`
 /// store overlays loaded. A key a loaded store overlay opens on is left to it (a game
@@ -526,6 +627,8 @@ pub struct SessionLook {
     /// Configured input mode for every planned slot `0..total_count` so pre-seating and
     /// pins are known before staggered copies finish launching.
     pub all_inputs: Vec<SlotInput>,
+    /// Optional pre-launch scanned controller hub prepared before spawning copy 0.
+    pub prewarmed_input: Option<PrewarmedInput>,
 }
 
 /// Runs a split-screen session until every copy in it has ended: one window shows them
@@ -556,6 +659,9 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
     compositor.set_quality(look.render_scale, look.upscale);
     compositor.set_sync_interval(if look.sync { look.fps.sync_divisor() } else { 0 });
     let mut host = SessionHost::new(copies, Some(compositor), exe, prefs, packaged);
+    if let Some(pre) = look.prewarmed_input {
+        host.input = pre.input;
+    }
     host.total_count = total;
     host.kbm_player.resize(total, false);
     host.pixels = look.pixels;
@@ -1236,7 +1342,8 @@ impl SessionHost {
         let Some(slot) = self.pending_spawns.pop_front() else { return };
         let pane = self.compositor.as_ref().and_then(|c| c.screen_pane(slot as usize));
         let virt = self.compositor.as_ref().and_then(|c| c.virtual_size(slot as usize));
-        let result = self.spawner.as_mut().expect("checked")(slot, pane, virt);
+        let initial_snap = self.input.initial_snapshot_for_slot(slot as usize, &self.profiles, &self.seat_map);
+        let result = self.spawner.as_mut().expect("checked")(slot, pane, virt, Some(initial_snap));
         self.last_spawned_at = now;
         self.stagger_ready_at = None;
         match result {
@@ -1749,10 +1856,11 @@ impl SessionHost {
         }
         let all = pads.poll();
         let seated = std::mem::take(&mut pads.newly_seated);
+        let confirmed = std::mem::take(&mut pads.newly_confirmed);
         let notes = std::mem::take(&mut pads.notes);
         self.pads = PadFrame { all, per: pads.per.clone(), spare: pads.spare, homes: std::mem::take(&mut pads.homes) };
         let session = self.compositor.is_some() && self.total_count.max(self.instances.len()) > 1;
-        for (seat, name) in seated {
+        for (seat, name) in seated.into_iter().chain(confirmed) {
             let (inst_idx, port_idx) = self.instance_for_flat_seat(seat).unwrap_or((seat, 0));
             let to = if inst_idx < self.instances.len() { inst_idx } else { self.focus };
             // Its player is told which controller is theirs now, with more than one
@@ -1839,8 +1947,10 @@ impl SessionHost {
             self.kbm_seen.key_count = 0;
         }
         let info = self.input.pads().seat_info();
-        let has_seated_pad = self.seat_map.get(f).is_some_and(|ports| ports.iter().any(|&s| info.get(s).is_some_and(Option::is_some)));
-        if has_seated_pad {
+        let has_confirmed_pad = self.seat_map.get(f).is_some_and(|ports| {
+            ports.iter().any(|&s| info.get(s).is_some_and(Option::is_some) && !self.input.pads().is_tentative(s))
+        });
+        if has_confirmed_pad {
             return;
         }
         self.kbm_seen.count += new;
@@ -1854,6 +1964,21 @@ impl SessionHost {
                 self.kbm_seen.count
             );
             self.instances[f].send(&HostMsg::Note { text });
+            let flats: Vec<usize> = self.seat_map.get(f).cloned().unwrap_or_default();
+            for flat in flats {
+                if let Some((to_flat, pad_name)) = self.input.pads().migrate_tentative(flat) {
+                    let (to_inst, _) = self.instance_for_flat_seat(to_flat).unwrap_or((to_flat, 0));
+                    let msg = format!(
+                        "input: player {} started on keyboard and mouse; handed untouched controller {pad_name} to player {}",
+                        f + 1,
+                        to_inst + 1
+                    );
+                    self.instances[f].send(&HostMsg::Note { text: msg.clone() });
+                    if to_inst != f && to_inst < self.instances.len() {
+                        self.instances[to_inst].send(&HostMsg::Note { text: msg });
+                    }
+                }
+            }
         }
     }
 

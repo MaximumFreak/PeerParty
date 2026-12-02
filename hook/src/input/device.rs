@@ -178,8 +178,10 @@ pub(super) fn of_path(path: &[u16]) -> Option<Hid> {
     d
 }
 
-/// Devices already asked, by Raw Input device handle.
-static RAW: Mutex<Vec<(isize, Option<Hid>)>> = Mutex::new(Vec::new());
+/// Devices already asked, by Raw Input device handle: `(hDevice, Hid, xinput_ig_index)`.
+/// `xinput_ig_index` is `Some(Some(n))` for `&IG_0n`, `Some(None)` for `&IG_` without
+/// digits, and `None` for non-XInput paths.
+static RAW: Mutex<Vec<(isize, Option<Hid>, Option<Option<u8>>)>> = Mutex::new(Vec::new());
 
 thread_local! {
     /// Inside `of_raw` already on this thread: another program's hook of what it calls
@@ -187,10 +189,46 @@ thread_local! {
     static LOOKING: Cell<bool> = const { Cell::new(false) };
 }
 
+/// Extracts `&IG_NN` status from a wide HID interface path: `Some(Some(n))` for `&IG_0n`,
+/// `Some(None)` for `&IG_` without valid hex digits, `None` when not an `&IG_` path.
+pub(super) fn xinput_ig_index(path: &[u16]) -> Option<Option<u8>> {
+    for (i, w) in path.windows(4).enumerate() {
+        if w.iter().zip(b"&ig_").all(|(a, b)| u8::try_from(*a).is_ok_and(|c| c.to_ascii_lowercase() == *b)) {
+            let digits = path.get(i + 4..i + 6).and_then(|s| {
+                let b0 = u8::try_from(s[0]).ok()?;
+                let b1 = u8::try_from(s[1]).ok()?;
+                let text = [b0, b1];
+                u8::from_str_radix(std::str::from_utf8(&text).ok()?, 16).ok()
+            });
+            return Some(digits);
+        }
+    }
+    None
+}
+
+/// Records `(path, d)` into `PATHS` if not already present so `cached_path_for()` can
+/// supply real HID interface paths in `WM_DEVICECHANGE` for Raw Input games too.
+pub(super) fn record_path(path: Vec<u16>, d: Option<Hid>) {
+    if path.is_empty() {
+        return;
+    }
+    let mut paths = PATHS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(entry) = paths.iter_mut().find(|(p, _, _)| *p == path) {
+        if entry.1.is_none() {
+            entry.1 = d;
+        }
+        return;
+    }
+    if paths.len() >= 64 {
+        paths.remove(0);
+    }
+    paths.push((path, d, None));
+}
+
 /// Raw Input device `dev`, a HID one. None when asked again from inside its own lookup
 /// (not remembered, so the outer lookup decides).
 pub(super) fn of_raw(dev: isize) -> Option<Hid> {
-    if let Some(&(_, d)) = RAW.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(r, _)| *r == dev) {
+    if let Some(&(_, d, _)) = RAW.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(r, _, _)| *r == dev) {
         return d;
     }
     if LOOKING.with(|l| l.replace(true)) {
@@ -203,13 +241,43 @@ pub(super) fn of_raw(dev: isize) -> Option<Hid> {
         }
     }
     let _done = Done;
-    let d = raw_path(dev).and_then(|p| of_path(&p));
+    let path = raw_path(dev);
+    let ig = path.as_deref().and_then(xinput_ig_index);
+    let d = path.as_deref().and_then(of_path);
+    if let (Some(p), Some(hid)) = (path, d) {
+        record_path(p, Some(hid));
+    }
     let mut known = RAW.lock().unwrap_or_else(|e| e.into_inner());
     if known.len() >= 64 {
         known.remove(0);
     }
-    known.push((dev, d));
+    known.push((dev, d, ig));
     d
+}
+
+/// Whether Raw Input device `dev` is an `&IG_` XInput HID interface, returning its
+/// optional `&IG_NN` index (`Some(Some(0))` for `&IG_00`).
+pub(super) fn raw_ig_index(dev: isize) -> Option<Option<u8>> {
+    let _ = of_raw(dev);
+    RAW.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(r, _, _)| *r == dev)
+        .and_then(|(_, _, ig)| *ig)
+}
+
+/// Cached Raw Input `hDevice` handle matching `hid_key`, if seen by `of_raw` (prefers
+/// the newest entry so a replugged device never returns a stale handle).
+pub(super) fn raw_handle_for_hid(key: u64) -> Option<isize> {
+    if key == 0 {
+        return None;
+    }
+    RAW.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .rev()
+        .find(|(_, d, _)| d.is_some_and(|h| h.is(key)))
+        .map(|(h, _, _)| *h)
 }
 
 /// Raw Input device `dev`'s interface path, NUL-terminated.
@@ -733,5 +801,16 @@ mod tests {
         assert!(is_controller_usage(2, 1) && is_controller_usage(2, 2), "flight stick and racing wheel");
         assert!(!is_controller_usage(1, 6), "a keyboard");
         assert!(!is_controller_usage(0x0c, 5), "consumer controls");
+        assert_eq!(xinput_ig_index(&w("\\\\?\\HID#VID_045E&PID_028E&IG_00#4&fb85800&0&0000#{4d1e55b2}")), Some(Some(0)));
+        assert_eq!(xinput_ig_index(&w("\\\\?\\HID#VID_045E&PID_028E&IG_02#4&fb85800&0&0000#{4d1e55b2}")), Some(Some(2)));
+        assert_eq!(xinput_ig_index(&w("\\\\?\\HID#VID_054C&PID_0DF2#7&1&0000#{4d1e55b2}")), None);
+    }
+
+    #[test]
+    fn record_path_populates_cached_path_for() {
+        let p: Vec<u16> = "\\\\?\\HID#VID_045E&PID_028E&IG_00#test_raw_cache#{4d1e55b2}\0".encode_utf16().collect();
+        let h = Hid { vid: 0x045e, pid: 0x028e, key: 0, inst: 0x9988_7766, controller: true };
+        record_path(p.clone(), Some(h));
+        assert_eq!(cached_path_for(0x9988_7766), Some(p));
     }
 }

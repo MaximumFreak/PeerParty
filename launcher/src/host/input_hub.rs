@@ -24,8 +24,8 @@ use std::path::Path;
 
 use peerparty_protocol::input_shm::{
     CursorBitmapSlot, CursorChannel, FastKeyboardBlock, FastMouseBlock, INPUT_BLOCK_SIZE, INPUT_FLAG_CLAIM_PRESS,
-    INPUT_FLAG_PAD_HELD, INPUT_SHM_SIZE, InputHeader, InputMode, InputSnapshot, MAX_PADS_PER_INSTANCE,
-    MultiPadsBlock, PaneProjection, VirtualKeyboard, VirtualMouse, VirtualPad, VirtualWheel,
+    INPUT_FLAG_PAD_HELD, INPUT_FLAG_PAD_STANDBY, INPUT_SHM_SIZE, InputHeader, InputMode, InputSnapshot,
+    MAX_PADS_PER_INSTANCE, MultiPadsBlock, PaneProjection, VirtualKeyboard, VirtualMouse, VirtualPad, VirtualWheel,
 };
 use peerparty_protocol::session::{ANY_KEYBOARD, InputAssignment};
 use peerparty_protocol::transport::{FileShm, ShmBacking, token_from_bytes};
@@ -496,6 +496,44 @@ pub struct DirectRouting {
     pub paused: bool,
 }
 
+/// Whether `PEERPARTY_PAD_STANDBY` allows cloaked standby pads (default: true; off when
+/// explicitly set to `0` / `off` / `false`).
+pub fn pad_standby_env_enabled() -> bool {
+    peerparty_protocol::env::env_bool(peerparty_protocol::env::PAD_STANDBY).unwrap_or(true)
+}
+
+/// Computes whether an instance's `InputSnapshot` should carry `INPUT_FLAG_PAD_STANDBY`,
+/// and updates `latched` so a copy that started in Standby (or had a tentative pad
+/// migrate away while still having an open controller port) never unplugs mid-game.
+pub fn compute_pad_standby(
+    profile: &InstanceInputs,
+    any_pad_connected: bool,
+    has_any_physical_pad: bool,
+    standby_enabled: bool,
+    latched: &mut bool,
+) -> bool {
+    if !standby_enabled || profile.mode == InstanceInputMode::WatchOnly || profile.pads.is_empty() {
+        *latched = false;
+        return false;
+    }
+    let has_any_pad_binding = profile.pads.iter().any(|p| matches!(p, crate::launch::PadPortBinding::AnyPad));
+    let has_open_pad = profile
+        .pads
+        .iter()
+        .any(|p| matches!(p, crate::launch::PadPortBinding::Auto | crate::launch::PadPortBinding::AnyPad));
+    if any_pad_connected {
+        if has_open_pad {
+            *latched = true;
+        }
+        return false;
+    }
+    let active = *latched || has_any_pad_binding || (has_open_pad && has_any_physical_pad);
+    if active {
+        *latched = true;
+    }
+    active
+}
+
 /// Routes a composable `InstanceInputs` profile (independent keyboard, independent mouse,
 /// and `0..=8` ordered controller ports mapped via `flat_seats`) into an `InputSnapshot`.
 #[allow(clippy::too_many_arguments)]
@@ -838,6 +876,11 @@ pub struct InputHub {
     kbm: Kbm,
     /// The pane the last `publish_session` gave the combined keyboard and mouse.
     kbm_focus: Option<usize>,
+    /// Per-instance standby latch so copies that started in Standby (or had a tentative
+    /// pad migrate away) never unplug mid-game while their controller port remains open.
+    standby_latched: Vec<bool>,
+    /// Cached `PEERPARTY_PAD_STANDBY` setting (true unless explicitly disabled).
+    standby_enabled: bool,
 }
 
 impl InputHub {
@@ -852,7 +895,50 @@ impl InputHub {
             #[cfg(not(windows))]
             kbm: Kbm::default(),
             kbm_focus: None,
+            standby_latched: Vec::new(),
+            standby_enabled: pad_standby_env_enabled(),
         }
+    }
+
+    /// Builds the initial `InputSnapshot` for split-screen slot `slot` (including
+    /// pre-seated controllers or `INPUT_FLAG_PAD_STANDBY`) so its `InputBlock` can be
+    /// published before the game process executes its first instruction.
+    pub fn initial_snapshot_for_slot(
+        &mut self,
+        slot: usize,
+        profiles: &[InstanceInputs],
+        seat_map: &[Vec<usize>],
+    ) -> InputSnapshot {
+        let devices = self.devices();
+        let has_any_physical_pad = self.pads.has_any_physical_pad();
+        let prof = profiles.get(slot).cloned().unwrap_or_default();
+        let flat_seats = seat_map.get(slot).map(Vec::as_slice).unwrap_or(&[]);
+        let mut snapshot = route_profile_excluding(
+            &prof,
+            flat_seats,
+            false,
+            false,
+            false,
+            None,
+            PaneProjection::default(),
+            PaneProjection::default(),
+            &devices,
+            &[],
+            &[],
+        );
+        if self.standby_latched.len() <= slot {
+            self.standby_latched.resize(slot + 1, false);
+        }
+        if compute_pad_standby(
+            &prof,
+            snapshot.any_pad_connected(),
+            has_any_physical_pad,
+            self.standby_enabled,
+            &mut self.standby_latched[slot],
+        ) {
+            snapshot.flags |= INPUT_FLAG_PAD_STANDBY;
+        }
+        snapshot
     }
 
     /// The controllers, for the overlay (it reads them while open, and for its buttons).
@@ -1137,6 +1223,10 @@ impl InputHub {
             });
         }
         let devices = self.devices();
+        let has_any_physical_pad = self.pads.has_any_physical_pad();
+        if self.standby_latched.len() < instances.len() {
+            self.standby_latched.resize(instances.len(), false);
+        }
         let is_open = |i: usize| open.get(i).copied().unwrap_or(false);
         let is_held = |i: usize| pads_held.get(i).copied().unwrap_or(false);
         self.kbm_focus = focus.filter(|&f| !is_open(f));
@@ -1169,6 +1259,17 @@ impl InputHub {
                 &pinned_kbs,
                 &pinned_mice,
             );
+            if snapshot.mode == InputMode::Virtual
+                && compute_pad_standby(
+                    &prof,
+                    snapshot.any_pad_connected(),
+                    has_any_physical_pad,
+                    self.standby_enabled,
+                    &mut self.standby_latched[idx],
+                )
+            {
+                snapshot.flags |= INPUT_FLAG_PAD_STANDBY;
+            }
             if is_held(idx) {
                 apply_pad_held(&mut snapshot);
             }
@@ -1184,7 +1285,9 @@ impl InputHub {
                             Some(format!("port {port}={name} (xinput={:?}, hid={:#x}, wgi={:#x})", p.xinput_slot, p.hid_key, p.wgi_id))
                         })
                         .collect();
-                    let text = if names.is_empty() {
+                    let text = if names.is_empty() && snapshot.is_pad_standby() {
+                        "input: this copy's controller moved away; staying in cloaked standby at rest".into()
+                    } else if names.is_empty() {
                         "input: this copy's controller(s) went away".into()
                     } else {
                         format!("input: this copy's controller(s): {}", names.join(", "))
@@ -2604,5 +2707,38 @@ mod tests {
         let after_off = fm.read().unwrap();
         assert!(!after_off.active);
         assert_eq!(after_off.buttons, 0);
+    }
+
+    #[test]
+    fn compute_pad_standby_rules_and_latching() {
+        let auto = InstanceInputs::auto();
+        let kbm = crate::launch::SlotInput::KeyboardMouse.to_profile();
+        let any_pad = crate::launch::SlotInput::Controller.to_profile();
+        let watch = InstanceInputs { mode: InstanceInputMode::WatchOnly, ..InstanceInputs::auto() };
+
+        // 0 physical pads: Auto stays OFF, AnyPad turns ON, KB/M and WatchOnly stay OFF.
+        let (mut l_auto, mut l_any, mut l_kbm, mut l_watch) = (false, false, false, false);
+        assert!(!compute_pad_standby(&auto, false, false, true, &mut l_auto));
+        assert!(compute_pad_standby(&any_pad, false, false, true, &mut l_any));
+        assert!(!compute_pad_standby(&kbm, false, true, true, &mut l_kbm));
+        assert!(!compute_pad_standby(&watch, false, true, true, &mut l_watch));
+
+        // 1+ physical pads: unseated Auto turns ON and latches so it never unplugs later.
+        let mut l_seat1 = false;
+        assert!(compute_pad_standby(&auto, false, true, true, &mut l_seat1));
+        assert!(l_seat1);
+        assert!(compute_pad_standby(&auto, false, false, true, &mut l_seat1), "latched standby persists");
+
+        // Tentative Auto seat that had a pad connected latches so migrating the pad away
+        // transitions quietly to Standby instead of unplugging.
+        let mut l_seat0 = false;
+        assert!(!compute_pad_standby(&auto, true, true, true, &mut l_seat0));
+        assert!(l_seat0);
+        assert!(compute_pad_standby(&auto, false, true, true, &mut l_seat0));
+
+        // Escape hatch (`PEERPARTY_PAD_STANDBY=0`) disables Standby everywhere.
+        let mut l_off = true;
+        assert!(!compute_pad_standby(&any_pad, false, true, false, &mut l_off));
+        assert!(!l_off);
     }
 }

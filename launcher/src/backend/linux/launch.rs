@@ -308,6 +308,7 @@ mod run {
             fps: split.fps,
             total_count: launches.len(),
             all_inputs: (0..count).map(|s| split.input(s)).collect(),
+            prewarmed_input: None,
         };
         host::run_session(launches, look, None, &t.exe, prefs, false);
 

@@ -135,6 +135,9 @@ pub const STEAM_WEB: &str = "PEERPARTY_STEAM_WEB";
 /// Split screen's ways of fitting a game to its pane turned off, by id
 /// (`catalog::SCREEN_METHODS`; `all` for every one), to try one on its own. Unset: all on.
 pub const SCREEN_OFF: &str = "PEERPARTY_SCREEN_OFF";
+/// `0` / `off`: disable the cloaked standby controller anchor for unseated split-screen
+/// copies waiting on a physical controller. Unset: on.
+pub const PAD_STANDBY: &str = "PEERPARTY_PAD_STANDBY";
 
 // --- Read by the LAN core ----------------------------------------------------------------
 

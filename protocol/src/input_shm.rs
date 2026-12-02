@@ -90,6 +90,11 @@ pub const INPUT_FLAG_CLAIM_PRESS: u32 = 1 << 0;
 /// (closing or swapping seats) are still held, so the hook blocks input while keeping
 /// seat tracking up to date.
 pub const INPUT_FLAG_PAD_HELD: u32 = 1 << 1;
+/// `InputHeader::flags` / `InputSnapshot::flags`: this copy has an open controller port
+/// waiting on a physical controller, so legacy startup-probe APIs (XInput, WinMM, Raw
+/// Input device enumeration, DirectInput) report a cloaked standby controller at rest
+/// instead of unplugged.
+pub const INPUT_FLAG_PAD_STANDBY: u32 = 1 << 2;
 
 /// `PaneProjection::flags`: this copy is driven by the real OS pointer, so the hook can
 /// project the live hardware cursor directly in-process instead of waiting on host IPC.
@@ -529,6 +534,11 @@ impl InputSnapshot {
     /// Whether any controller port on this copy is currently connected.
     pub fn any_pad_connected(&self) -> bool {
         (0..self.effective_pad_count()).any(|i| self.pad_at(i).is_some_and(|p| p.connected))
+    }
+
+    /// Whether this copy's unseated controller port is in cloaked standby mode.
+    pub fn is_pad_standby(&self) -> bool {
+        self.flags & INPUT_FLAG_PAD_STANDBY != 0
     }
 
     /// Port index of the connected pad matching `hid_key`, if any.
@@ -2065,5 +2075,24 @@ mod tests {
         let got2 = fm.read().unwrap();
         assert_eq!((got2.cursor_x, got2.cursor_y), (400, 300));
         assert_eq!((got2.delta_x, got2.delta_y, got2.buttons, got2.wheel_delta), (17, -8, MOUSE_LEFT, 120));
+    }
+
+    #[test]
+    fn pad_standby_flag_round_trips_through_input_header() {
+        let mut backing = vec![0u64; INPUT_SHM_SIZE / 8];
+        let hdr = unsafe { InputHeader::from_raw(backing.as_mut_ptr().cast::<u8>(), INPUT_SHM_SIZE) }.unwrap();
+        hdr.init_mode(InputMode::Virtual);
+        let snap = InputSnapshot { mode: InputMode::Virtual, flags: INPUT_FLAG_PAD_STANDBY, ..Default::default() };
+        assert!(snap.is_pad_standby());
+        hdr.publish(&snap);
+        let got = hdr.read_stable().unwrap();
+        assert_eq!(got.mode, InputMode::Virtual);
+        assert_eq!(got.flags, INPUT_FLAG_PAD_STANDBY);
+        assert!(got.is_pad_standby());
+
+        let cleared = InputSnapshot { mode: InputMode::Virtual, flags: 0, ..Default::default() };
+        hdr.publish(&cleared);
+        let got2 = hdr.read_stable().unwrap();
+        assert!(!got2.is_pad_standby());
     }
 }
