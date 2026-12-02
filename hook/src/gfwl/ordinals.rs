@@ -1146,12 +1146,12 @@ pub unsafe extern "system" fn xstorage_enumerate(
     _path: *const u16,
     _start: u32,
     _max: u32,
-    cb_res: *mut u32,
-    _res: *mut c_void,
+    cb_res: u32,
+    res: *mut c_void,
     ov: *mut c_void,
 ) -> u32 {
-    if !cb_res.is_null() {
-        unsafe { cb_res.write_unaligned(0) };
+    if !res.is_null() && cb_res >= 12 {
+        unsafe { std::ptr::write_bytes(res.cast::<u8>(), 0, 12) };
     }
     unsafe { state::complete_overlapped(ov, ERROR_NO_MORE_FILES, 0) }
 }
@@ -1937,5 +1937,24 @@ mod tests {
             assert_eq!((vtbl.release)(eng), 1);
             assert_eq!((vtbl.release)(eng), 0);
         }
+    }
+
+    #[test]
+    fn xstorage_enumerate_takes_cb_results_by_value() {
+        let mut buf = [0xAAu8; 16];
+        let rc = unsafe {
+            xstorage_enumerate(
+                0,
+                std::ptr::null(),
+                0,
+                10,
+                buf.len() as u32,
+                buf.as_mut_ptr().cast(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(rc, ERROR_NO_MORE_FILES);
+        assert_eq!(&buf[..12], &[0u8; 12]);
+        assert_eq!(&buf[12..], &[0xAAu8; 4]);
     }
 }
