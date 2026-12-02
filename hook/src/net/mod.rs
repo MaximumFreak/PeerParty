@@ -40,11 +40,14 @@ pub enum Front {
     // Made by the 64-bit Vivox stand-in only (voice/vivox/).
     #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
     Vivox,
+    /// Games for Windows Live (gfwl/).
+    #[cfg_attr(not(target_arch = "x86"), allow(dead_code))]
+    Gfwl,
 }
 
 impl Front {
     #[cfg(test)]
-    pub const ALL: [Front; 9] = [Front::Eos, Front::Steam, Front::Party, Front::PlayFab, Front::PfLobby, Front::Galaxy, Front::Ugs, Front::RallyHere, Front::Vivox];
+    pub const ALL: [Front; 10] = [Front::Eos, Front::Steam, Front::Party, Front::PlayFab, Front::PfLobby, Front::Galaxy, Front::Ugs, Front::RallyHere, Front::Vivox, Front::Gfwl];
 
     /// Its name in the overlay state's `sdks` and in the catalog (`catalog::FRONTS`).
     pub fn name(self) -> &'static str {
@@ -58,6 +61,7 @@ impl Front {
             Front::Ugs => "Ugs",
             Front::RallyHere => "RallyHere",
             Front::Vivox => "Vivox",
+            Front::Gfwl => "Gfwl",
         }
     }
 

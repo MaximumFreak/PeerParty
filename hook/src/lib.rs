@@ -37,6 +37,7 @@ mod window;
 mod demonware;
 mod eos;
 mod galaxy;
+mod gfwl;
 mod photon;
 mod playfab;
 mod rallyhere;

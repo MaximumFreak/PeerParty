@@ -48,7 +48,7 @@ use super::{os_error, wide_bytes};
 /// How long the loader may take to reach the entry point (antivirus scans included).
 const LOADER_TIMEOUT: Duration = Duration::from_secs(60);
 
-pub unsafe fn inject(pi: &PROCESS_INFORMATION, dll: &Path) -> Result<(), String> {
+pub unsafe fn inject(pi: &PROCESS_INFORMATION, dll: &Path, hide_xlive: bool) -> Result<(), String> {
     unsafe {
         let h = pi.hProcess;
         // A new thread's ebx holds the PEB; PEB32.ImageBaseAddress is at +8.
@@ -65,14 +65,26 @@ pub unsafe fn inject(pi: &PROCESS_INFORMATION, dll: &Path) -> Result<(), String>
         // the CLR header is the 15th.
         let managed = read_u32(h, base + lfanew + 24 + 96 + 14 * 8)? != 0;
 
-        if managed {
+        // When xlive.dll is absent from disk, hide its static import descriptor while
+        // the loader maps the remaining imports so it doesn't abort with 0xC0000135,
+        // then restore the descriptor before loading the hook DLL.
+        let hidden = if hide_xlive { hide_import(h, base, lfanew, "xlive.dll")? } else { None };
+
+        let parked = if managed {
             eprintln!("peerparty: the game is a 32-bit .NET program: PeerParty attaches before its runtime starts");
-            park_on_stub(pi, &mut ctx, Start::Eip)?;
+            park_on_stub(pi, &mut ctx, Start::Eip)
         } else if ctx.Eax == entry {
-            park_on_stub(pi, &mut ctx, Start::Eax)?;
+            park_on_stub(pi, &mut ctx, Start::Eax)
         } else {
             eprintln!("peerparty: the game's start address ({:#x}) isn't its entry point ({entry:#x}): attaching at the entry point", ctx.Eax);
-            park_on_entry(pi, entry)?;
+            park_on_entry(pi, entry)
+        };
+        if let Some(h_imp) = hidden {
+            let restored = restore_import(h, &h_imp);
+            parked?;
+            restored?;
+        } else {
+            parked?;
         }
 
         let load_library = find_load_library(h)?;
@@ -326,9 +338,131 @@ unsafe fn read_u16(h: HANDLE, addr: u32) -> Result<u16, String> {
 }
 
 unsafe fn read_cstr(h: HANDLE, addr: u32) -> Result<String, String> {
-    let bytes = unsafe { read_bytes::<64>(h, addr)? };
-    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-    Ok(String::from_utf8_lossy(&bytes[..end]).into_owned())
+    let mut out = Vec::with_capacity(32);
+    for i in 0..260u32 {
+        let Some(p) = addr.checked_add(i) else { break };
+        let b = unsafe { read_bytes::<1>(h, p)? }[0];
+        if b == 0 {
+            break;
+        }
+        out.push(b);
+    }
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+struct HiddenImport {
+    addr: u32,
+    saved: Vec<u8>,
+    bound_dir: Option<(u32, [u8; 8])>,
+}
+
+/// Temporarily splices `dll_name` out of the suspended PE32 image's import descriptor
+/// array (shifting later descriptors down) so Windows' loader skips it.
+unsafe fn hide_import(h: HANDLE, base: u32, lfanew: u32, dll_name: &str) -> Result<Option<HiddenImport>, String> {
+    unsafe {
+        let opt = base.checked_add(lfanew).and_then(|a| a.checked_add(24)).ok_or("PE header overflow")?;
+        if read_u16(h, opt)? != 0x10b {
+            return Ok(None);
+        }
+        let num_dirs = read_u32(h, opt + 92)?;
+        if num_dirs <= 1 {
+            return Ok(None);
+        }
+        let imp_rva = read_u32(h, opt + 96 + 8)?;
+        if imp_rva == 0 {
+            return Ok(None);
+        }
+        let imp_base = base.checked_add(imp_rva).ok_or("import table overflow")?;
+        let mut matches = Vec::new();
+        let mut end = None;
+        for i in 0..256u32 {
+            let Some(desc) = imp_base.checked_add(i * 20) else { break };
+            let name_rva = read_u32(h, desc + 12)?;
+            if name_rva == 0 {
+                end = Some(i);
+                break;
+            }
+            if let Some(name_addr) = base.checked_add(name_rva) {
+                if read_cstr(h, name_addr)?.eq_ignore_ascii_case(dll_name) {
+                    matches.push(i);
+                }
+            }
+        }
+        let (Some(&first), Some(end)) = (matches.first(), end) else {
+            return Ok(None);
+        };
+        let addr = imp_base + first * 20;
+        let len = (end - first + 1) as usize * 20;
+        let mut saved = vec![0u8; len];
+        if ReadProcessMemory(h, addr as usize as *const c_void, saved.as_mut_ptr().cast(), len, ptr::null_mut()) == 0 {
+            return Err(os_error("ReadProcessMemory(import descriptor)"));
+        }
+        let mut patched = Vec::with_capacity(len);
+        for idx in first..=end {
+            if !matches.contains(&idx) {
+                let off = (idx - first) as usize * 20;
+                patched.extend_from_slice(&saved[off..off + 20]);
+            }
+        }
+        patched.resize(len, 0);
+        let mut old = 0u32;
+        if VirtualProtectEx(h, addr as usize as *const c_void, len, PAGE_READWRITE, &mut old) == 0 {
+            return Err(os_error("VirtualProtectEx(import descriptor)"));
+        }
+        let w = write_raw(h, addr, &patched);
+        let mut cur = 0u32;
+        VirtualProtectEx(h, addr as usize as *const c_void, len, old, &mut cur);
+        w?;
+
+        // Temporarily clear BOUND_IMPORT (directory 11) if present so stale bound timestamps
+        // don't interfere while the import array is shifted.
+        let mut bound_dir = None;
+        if num_dirs > 11 {
+            let b_addr = opt + 96 + 11 * 8;
+            let b_bytes = read_bytes::<8>(h, b_addr)?;
+            if b_bytes != [0u8; 8] {
+                let mut b_old = 0u32;
+                if VirtualProtectEx(h, b_addr as usize as *const c_void, 8, PAGE_READWRITE, &mut b_old) != 0 {
+                    let _ = write_raw(h, b_addr, &[0u8; 8]);
+                    let mut b_cur = 0u32;
+                    VirtualProtectEx(h, b_addr as usize as *const c_void, 8, b_old, &mut b_cur);
+                    bound_dir = Some((b_addr, b_bytes));
+                }
+            }
+        }
+        Ok(Some(HiddenImport { addr, saved, bound_dir }))
+    }
+}
+
+/// Restores the import descriptor array (and bound import directory) saved by `hide_import`.
+unsafe fn restore_import(h: HANDLE, hidden: &HiddenImport) -> Result<(), String> {
+    unsafe {
+        if let Some((b_addr, b_bytes)) = hidden.bound_dir {
+            let mut b_old = 0u32;
+            if VirtualProtectEx(h, b_addr as usize as *const c_void, 8, PAGE_READWRITE, &mut b_old) != 0 {
+                let _ = write_raw(h, b_addr, &b_bytes);
+                let mut b_cur = 0u32;
+                VirtualProtectEx(h, b_addr as usize as *const c_void, 8, b_old, &mut b_cur);
+            }
+        }
+        let mut old = 0u32;
+        if VirtualProtectEx(h, hidden.addr as usize as *const c_void, hidden.saved.len(), PAGE_READWRITE, &mut old) == 0 {
+            return Err(os_error("VirtualProtectEx(import descriptor restore)"));
+        }
+        let w = write_raw(h, hidden.addr, &hidden.saved);
+        let mut cur = 0u32;
+        VirtualProtectEx(h, hidden.addr as usize as *const c_void, hidden.saved.len(), old, &mut cur);
+        w
+    }
+}
+
+unsafe fn write_raw(h: HANDLE, addr: u32, bytes: &[u8]) -> Result<(), String> {
+    unsafe {
+        if WriteProcessMemory(h, addr as usize as *const c_void, bytes.as_ptr().cast(), bytes.len(), ptr::null_mut()) == 0 {
+            return Err(os_error("WriteProcessMemory(import descriptor)"));
+        }
+        Ok(())
+    }
 }
 
 unsafe fn write_code(h: HANDLE, addr: u32, bytes: &[u8]) -> Result<(), String> {

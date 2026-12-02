@@ -185,6 +185,7 @@ pub const LAYERS: &[LayerEntry] = &[
     general("dns"),
     // Not on the game page yet (no texts for it).
     LayerEntry { on_game_page: false, ..service("demonware", false) },
+    LayerEntry { on_game_page: false, ..service("gfwl", false) },
     // The game's own SteamID for this PC (hook/src/steamown.rs).
     LayerEntry { on_game_page: false, ..service("steamown", false) },
     // The call-logging hooks on SDK exports.
@@ -298,6 +299,7 @@ pub const FRONTS: &[FrontEntry] = &[
     FrontEntry { name: "Ugs", label: "Unity Gaming Services", layer: "ugs", invite_carrier: false },
     FrontEntry { name: "RallyHere", label: "RallyHere", layer: "rallyhere", invite_carrier: false },
     FrontEntry { name: "Vivox", label: "Vivox", layer: "vivox", invite_carrier: false },
+    FrontEntry { name: "Gfwl", label: "Games for Windows Live", layer: "gfwl", invite_carrier: false },
 ];
 
 /// A front end by its name.

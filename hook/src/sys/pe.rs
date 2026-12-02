@@ -243,6 +243,106 @@ pub struct Import {
     pub unbound: usize,
 }
 
+pub struct OrdinalImport {
+    pub ordinal: u16,
+    pub slot: *mut usize,
+}
+
+/// Imports of `dll_name` (case-insensitive) from a loaded image, including ordinal imports.
+pub unsafe fn ordinal_imports(base: *const u8, dll_name: &str) -> Vec<OrdinalImport> {
+    let mut out = Vec::new();
+    if base.is_null() {
+        return out;
+    }
+    unsafe {
+        let Ok(lfanew) = u32_at(base, 0x3c) else {
+            return out;
+        };
+        let lfanew = lfanew as usize;
+        if u16_at(base, 0).ok() != Some(0x5a4d)
+            || lfanew > 0x1000
+            || u32_at(base, lfanew).ok() != Some(0x4550)
+        {
+            return out;
+        }
+        let opt = lfanew + 24;
+        let (dirs, num_dirs_off, wide) = match u16_at(base, opt) {
+            Ok(0x20b) => (opt + 112, opt + 108, true),
+            Ok(0x10b) => (opt + 96, opt + 92, false),
+            _ => return out,
+        };
+        if wide != cfg!(target_pointer_width = "64") {
+            return out;
+        }
+        let Ok(size) = u32_at(base, opt + 56).map(|s| s as usize) else {
+            return out;
+        };
+        let inside = |rva: usize, len: usize| rva != 0 && rva.checked_add(len).is_some_and(|end| end <= size);
+        let Ok(num_dirs) = u32_at(base, num_dirs_off) else {
+            return out;
+        };
+        if num_dirs <= 1 || !inside(dirs, (num_dirs as usize).min(16) * 8) {
+            return out;
+        }
+        if num_dirs > 14 && u32_at(base, dirs + 14 * 8).is_ok_and(|r| r != 0) {
+            return out;
+        }
+        let Ok(rva) = u32_at(base, dirs + 8) else {
+            return out;
+        };
+        if !inside(rva as usize, 20) {
+            return out;
+        }
+        let entry = if wide { 8 } else { 4 };
+        let mut desc_rva = rva as usize;
+        for _ in 0..4096 {
+            if !inside(desc_rva, 20) {
+                break;
+            }
+            let desc = base.add(desc_rva);
+            let (Ok(oft), Ok(name_rva), Ok(ft)) =
+                (u32_at(desc, 0), u32_at(desc, 12), u32_at(desc, 16))
+            else {
+                break;
+            };
+            if name_rva == 0 {
+                break;
+            }
+            desc_rva += 20;
+            if !inside(name_rva as usize, 1) || !inside(ft as usize, entry) {
+                continue;
+            }
+            let dll = read_name(base, name_rva as usize, size);
+            if !dll.eq_ignore_ascii_case(dll_name) {
+                continue;
+            }
+            let lookup = if oft != 0 && inside(oft as usize, entry) { oft } else { ft };
+            for i in 0..65536usize {
+                let Some(off) = i.checked_mul(entry) else { break };
+                let (Some(l_rva), Some(f_rva)) = ((lookup as usize).checked_add(off), (ft as usize).checked_add(off)) else { break };
+                if !inside(l_rva, entry) || !inside(f_rva, entry) {
+                    break;
+                }
+                let thunk = base.add(l_rva);
+                let v = if wide {
+                    thunk.cast::<u64>().read_unaligned()
+                } else {
+                    thunk.cast::<u32>().read_unaligned() as u64
+                };
+                if v == 0 {
+                    break;
+                }
+                let by_ordinal = if wide { v >> 63 != 0 } else { v >> 31 != 0 };
+                let slot = base.add(f_rva) as *mut usize;
+                if by_ordinal {
+                    out.push(OrdinalImport { ordinal: (v & 0xffff) as u16, slot });
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Named imports of a loaded image. Ordinal imports and images without an import name
 /// table are skipped, and so are .NET images (a COM descriptor directory): their native
 /// imports are only mscoree's entry point, and while .NET loads one (from the loader's

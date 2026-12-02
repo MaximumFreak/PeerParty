@@ -532,6 +532,32 @@ pub unsafe fn run_time(process: HANDLE) -> Option<std::time::Duration> {
     Some(std::time::Duration::from_nanos(ticks * 100))
 }
 
+fn xlive_on_disk(exe: &Path, cwd: &Path, env: &ChildEnv) -> bool {
+    if exe.parent().is_some_and(|d| d.join("xlive.dll").is_file()) || cwd.join("xlive.dll").is_file() {
+        return true;
+    }
+    let sys_root = env.get("SystemRoot").unwrap_or_else(|| OsString::from(r"C:\Windows"));
+    let sys_root = Path::new(&sys_root);
+    if sys_root.join(r"SysWOW64\xlive.dll").is_file() || sys_root.join(r"System32\xlive.dll").is_file() {
+        return true;
+    }
+    env.get("PATH")
+        .is_some_and(|p| env::split_paths(&p).any(|d| d.join("xlive.dll").is_file()))
+}
+
+fn should_hide_xlive(exe: &Path, cwd: &Path, env: &ChildEnv) -> bool {
+    let active = env.is_set(penv::ACTIVE);
+    let official = env
+        .get(penv::NETWORK)
+        .is_some_and(|v| v.to_string_lossy().trim().eq_ignore_ascii_case("official"));
+    let skipped = env.get(penv::SKIP).is_some_and(|v| {
+        v.to_string_lossy()
+            .split([',', ';'])
+            .any(|s| s.trim().eq_ignore_ascii_case("gfwl"))
+    });
+    active && !official && !skipped && !xlive_on_disk(exe, cwd, env)
+}
+
 unsafe fn start_injected(
     exe: &Path,
     cmdline: &OsStr,
@@ -575,7 +601,7 @@ unsafe fn start_injected(
             err
         };
 
-        let injected = if x86 { wow64::inject(&pi, dll) } else { inject_x64(&pi, dll) };
+        let injected = if x86 { wow64::inject(&pi, dll, should_hide_xlive(exe, cwd, env)) } else { inject_x64(&pi, dll) };
         if let Err(what) = injected {
             return Err(fail(LaunchError::Inject(what)));
         }

@@ -1,0 +1,269 @@
+//! In-memory Games for Windows Live (`xlive.dll`) stand-in.
+//!
+//! When a 32-bit game statically imports `xlive.dll` and no `xlive.dll` exists on disk,
+//! the launcher temporarily hides the `xlive.dll` import descriptor while Windows'
+//! loader maps the remaining DLLs and restores it before loading this hook. This module
+//! binds every `xlive.dll` IAT slot directly to PeerParty's handlers and intercepts
+//! `GetModuleHandle*`, `LoadLibrary*`, and `GetProcAddress` for `xlive.dll` so nothing
+//! needs to be placed on disk.
+
+pub mod ordinals;
+pub mod state;
+
+use std::ffi::CStr;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::OnceLock;
+
+use retour::GenericDetour;
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
+
+use crate::log;
+use crate::net;
+use crate::sys::pe;
+use crate::sys::win::wide;
+
+static SYNTHETIC_ACTIVE: AtomicBool = AtomicBool::new(false);
+static SYNTHETIC_HANDLE: AtomicUsize = AtomicUsize::new(0);
+
+type GetModuleHandleAFn = unsafe extern "system" fn(*const u8) -> usize;
+type GetModuleHandleWFn = unsafe extern "system" fn(*const u16) -> usize;
+type GetModuleHandleExAFn = unsafe extern "system" fn(u32, *const u8, *mut usize) -> i32;
+type GetModuleHandleExWFn = unsafe extern "system" fn(u32, *const u16, *mut usize) -> i32;
+type LoadLibraryAFn = unsafe extern "system" fn(*const u8) -> usize;
+type LoadLibraryWFn = unsafe extern "system" fn(*const u16) -> usize;
+type LoadLibraryExAFn = unsafe extern "system" fn(*const u8, usize, u32) -> usize;
+type LoadLibraryExWFn = unsafe extern "system" fn(*const u16, usize, u32) -> usize;
+type GetProcAddressFn = unsafe extern "system" fn(usize, *const u8) -> usize;
+
+static DETOUR_GMHA: OnceLock<GenericDetour<GetModuleHandleAFn>> = OnceLock::new();
+static DETOUR_GMHW: OnceLock<GenericDetour<GetModuleHandleWFn>> = OnceLock::new();
+static DETOUR_GMHEXA: OnceLock<GenericDetour<GetModuleHandleExAFn>> = OnceLock::new();
+static DETOUR_GMHEXW: OnceLock<GenericDetour<GetModuleHandleExWFn>> = OnceLock::new();
+static DETOUR_LLA: OnceLock<GenericDetour<LoadLibraryAFn>> = OnceLock::new();
+static DETOUR_LLW: OnceLock<GenericDetour<LoadLibraryWFn>> = OnceLock::new();
+static DETOUR_LLEXA: OnceLock<GenericDetour<LoadLibraryExAFn>> = OnceLock::new();
+static DETOUR_LLEXW: OnceLock<GenericDetour<LoadLibraryExWFn>> = OnceLock::new();
+static DETOUR_GPA: OnceLock<GenericDetour<GetProcAddressFn>> = OnceLock::new();
+
+pub fn wanted() -> bool {
+    net::enabled() && !net::skip("gfwl")
+}
+
+pub fn init(loaded_mods: &[(usize, String)]) {
+    if !wanted() {
+        return;
+    }
+    let has_real_xlive = loaded_mods
+        .iter()
+        .any(|(_, p)| p.rsplit(['\\', '/']).next().unwrap_or(p).eq_ignore_ascii_case("xlive.dll"));
+    if has_real_xlive {
+        return;
+    }
+    let imports_xlive = loaded_mods
+        .iter()
+        .any(|(base, _)| !unsafe { pe::ordinal_imports(*base as *const u8, "xlive.dll") }.is_empty());
+    if !imports_xlive {
+        return;
+    }
+
+    let page = unsafe { VirtualAlloc(std::ptr::null(), 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) };
+    if page.is_null() {
+        log!("gfwl: failed to allocate synthetic module page");
+        return;
+    }
+    unsafe { page.cast::<u16>().write(0x5A4D) };
+    SYNTHETIC_HANDLE.store(page as usize, Ordering::Release);
+    SYNTHETIC_ACTIVE.store(true, Ordering::Release);
+    crate::child::sdk_loaded("xlive.dll");
+    log!("gfwl: synthetic xlive.dll active (handle={:#x})", page as usize);
+
+    for (base, full) in loaded_mods {
+        let bound = patch_module_imports(*base);
+        if bound > 0 {
+            log!("gfwl: bound {bound} xlive.dll IAT slots in {full}");
+        }
+    }
+    install_loader_hooks();
+}
+
+pub fn on_module_loaded(base: usize, full: &str) {
+    if !SYNTHETIC_ACTIVE.load(Ordering::Acquire) {
+        return;
+    }
+    let bound = patch_module_imports(base);
+    if bound > 0 {
+        log!("gfwl: bound {bound} xlive.dll IAT slots in {full}");
+    }
+}
+
+fn patch_module_imports(base: usize) -> usize {
+    let imps = unsafe { pe::ordinal_imports(base as *const u8, "xlive.dll") };
+    let mut bound = 0usize;
+    for imp in imps {
+        if imp.ordinal != 0 {
+            if let Some(addr) = ordinals::resolve_ordinal(imp.ordinal) {
+                if unsafe { pe::write_slot(imp.slot, addr) } {
+                    bound += 1;
+                }
+            } else {
+                ordinals::log_missing_ordinal(imp.ordinal);
+            }
+        }
+    }
+    bound
+}
+
+fn is_xlive_ansi(ptr: *const u8) -> bool {
+    if ptr.is_null() {
+        return false;
+    }
+    let Ok(s) = (unsafe { CStr::from_ptr(ptr.cast()) }).to_str() else {
+        return false;
+    };
+    let file = s.rsplit(['\\', '/']).next().unwrap_or(s);
+    file.eq_ignore_ascii_case("xlive.dll") || file.eq_ignore_ascii_case("xlive")
+}
+
+fn is_xlive_wide(ptr: *const u16) -> bool {
+    if ptr.is_null() {
+        return false;
+    }
+    let mut len = 0usize;
+    while len < 260 && unsafe { ptr.add(len).read() } != 0 {
+        len += 1;
+    }
+    let s = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(ptr, len) });
+    let file = s.rsplit(['\\', '/']).next().unwrap_or(&s);
+    file.eq_ignore_ascii_case("xlive.dll") || file.eq_ignore_ascii_case("xlive")
+}
+
+unsafe extern "system" fn detour_gmha(name: *const u8) -> usize {
+    if is_xlive_ansi(name) {
+        return SYNTHETIC_HANDLE.load(Ordering::Acquire);
+    }
+    unsafe { DETOUR_GMHA.get().unwrap().call(name) }
+}
+
+unsafe extern "system" fn detour_gmhw(name: *const u16) -> usize {
+    if is_xlive_wide(name) {
+        return SYNTHETIC_HANDLE.load(Ordering::Acquire);
+    }
+    unsafe { DETOUR_GMHW.get().unwrap().call(name) }
+}
+
+unsafe extern "system" fn detour_gmhexa(flags: u32, name: *const u8, out: *mut usize) -> i32 {
+    if flags & 0x4 == 0 && is_xlive_ansi(name) {
+        if !out.is_null() {
+            unsafe { out.write_unaligned(SYNTHETIC_HANDLE.load(Ordering::Acquire)) };
+        }
+        return 1;
+    }
+    unsafe { DETOUR_GMHEXA.get().unwrap().call(flags, name, out) }
+}
+
+unsafe extern "system" fn detour_gmhexw(flags: u32, name: *const u16, out: *mut usize) -> i32 {
+    if flags & 0x4 == 0 && is_xlive_wide(name) {
+        if !out.is_null() {
+            unsafe { out.write_unaligned(SYNTHETIC_HANDLE.load(Ordering::Acquire)) };
+        }
+        return 1;
+    }
+    unsafe { DETOUR_GMHEXW.get().unwrap().call(flags, name, out) }
+}
+
+unsafe extern "system" fn detour_lla(name: *const u8) -> usize {
+    if is_xlive_ansi(name) {
+        return SYNTHETIC_HANDLE.load(Ordering::Acquire);
+    }
+    unsafe { DETOUR_LLA.get().unwrap().call(name) }
+}
+
+unsafe extern "system" fn detour_llw(name: *const u16) -> usize {
+    if is_xlive_wide(name) {
+        return SYNTHETIC_HANDLE.load(Ordering::Acquire);
+    }
+    unsafe { DETOUR_LLW.get().unwrap().call(name) }
+}
+
+unsafe extern "system" fn detour_llexa(name: *const u8, file: usize, flags: u32) -> usize {
+    if is_xlive_ansi(name) {
+        return SYNTHETIC_HANDLE.load(Ordering::Acquire);
+    }
+    unsafe { DETOUR_LLEXA.get().unwrap().call(name, file, flags) }
+}
+
+unsafe extern "system" fn detour_llexw(name: *const u16, file: usize, flags: u32) -> usize {
+    if is_xlive_wide(name) {
+        return SYNTHETIC_HANDLE.load(Ordering::Acquire);
+    }
+    unsafe { DETOUR_LLEXW.get().unwrap().call(name, file, flags) }
+}
+
+unsafe extern "system" fn detour_gpa(module: usize, name: *const u8) -> usize {
+    let synth = SYNTHETIC_HANDLE.load(Ordering::Acquire);
+    if synth != 0 && module == synth {
+        let addr = name as usize;
+        if addr <= 0xFFFF {
+            let ord = addr as u16;
+            if let Some(f) = ordinals::resolve_ordinal(ord) {
+                return f;
+            }
+            ordinals::log_missing_ordinal(ord);
+            return 0;
+        }
+        return 0;
+    }
+    unsafe { DETOUR_GPA.get().unwrap().call(module, name) }
+}
+
+fn install_loader_hooks() {
+    let kb = unsafe { GetModuleHandleW(wide("kernelbase.dll").as_ptr()) };
+    let k32 = unsafe { GetModuleHandleW(wide("kernel32.dll").as_ptr()) };
+    let find = |sym: &CStr| -> Option<*const ()> {
+        for dll in [kb, k32] {
+            if !dll.is_null() {
+                if let Some(p) = unsafe { GetProcAddress(dll, sym.as_ptr().cast()) } {
+                    return Some(p as *const ());
+                }
+            }
+        }
+        None
+    };
+    if let Some(p) = find(c"GetModuleHandleA") {
+        let t: GetModuleHandleAFn = unsafe { std::mem::transmute(p) };
+        crate::sys::detour::arm(&DETOUR_GMHA, t, detour_gmha, "gfwl", "GetModuleHandleA");
+    }
+    if let Some(p) = find(c"GetModuleHandleW") {
+        let t: GetModuleHandleWFn = unsafe { std::mem::transmute(p) };
+        crate::sys::detour::arm(&DETOUR_GMHW, t, detour_gmhw, "gfwl", "GetModuleHandleW");
+    }
+    if let Some(p) = find(c"GetModuleHandleExA") {
+        let t: GetModuleHandleExAFn = unsafe { std::mem::transmute(p) };
+        crate::sys::detour::arm(&DETOUR_GMHEXA, t, detour_gmhexa, "gfwl", "GetModuleHandleExA");
+    }
+    if let Some(p) = find(c"GetModuleHandleExW") {
+        let t: GetModuleHandleExWFn = unsafe { std::mem::transmute(p) };
+        crate::sys::detour::arm(&DETOUR_GMHEXW, t, detour_gmhexw, "gfwl", "GetModuleHandleExW");
+    }
+    if let Some(p) = find(c"LoadLibraryA") {
+        let t: LoadLibraryAFn = unsafe { std::mem::transmute(p) };
+        crate::sys::detour::arm(&DETOUR_LLA, t, detour_lla, "gfwl", "LoadLibraryA");
+    }
+    if let Some(p) = find(c"LoadLibraryW") {
+        let t: LoadLibraryWFn = unsafe { std::mem::transmute(p) };
+        crate::sys::detour::arm(&DETOUR_LLW, t, detour_llw, "gfwl", "LoadLibraryW");
+    }
+    if let Some(p) = find(c"LoadLibraryExA") {
+        let t: LoadLibraryExAFn = unsafe { std::mem::transmute(p) };
+        crate::sys::detour::arm(&DETOUR_LLEXA, t, detour_llexa, "gfwl", "LoadLibraryExA");
+    }
+    if let Some(p) = find(c"LoadLibraryExW") {
+        let t: LoadLibraryExWFn = unsafe { std::mem::transmute(p) };
+        crate::sys::detour::arm(&DETOUR_LLEXW, t, detour_llexw, "gfwl", "LoadLibraryExW");
+    }
+    if let Some(p) = find(c"GetProcAddress") {
+        let t: GetProcAddressFn = unsafe { std::mem::transmute(p) };
+        crate::sys::detour::arm(&DETOUR_GPA, t, detour_gpa, "gfwl", "GetProcAddress");
+    }
+}

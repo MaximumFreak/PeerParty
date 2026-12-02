@@ -113,9 +113,11 @@ pub fn init(module: *mut core::ffi::c_void) {
     {
         refuse(m);
     }
+    let gfwl_mods: Vec<(usize, String)> = mods.iter().map(|m| (m.base as usize, m.full.clone())).collect();
     for m in mods {
         watch_module(m);
     }
+    crate::gfwl::init(&gfwl_mods);
     if !notified {
         poll_modules();
     }
@@ -269,6 +271,7 @@ fn consider(m: Mod) {
     // slots lead it to PeerParty's functions.
     crate::sys::swap::module_loaded();
     crate::sys::swap::patch_imports();
+    crate::gfwl::on_module_loaded(m.base as usize, &m.full);
     // A module with a hooks file entry for its build (config/hooks.rs): its curl is found
     // by its bytes, exports or not.
     let listed = if crate::curl::enabled() { crate::config::hooks::for_module(&m.name, m.base as usize, &m.full) } else { None };

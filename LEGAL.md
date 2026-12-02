@@ -47,7 +47,11 @@ players on one PC, directly with friends, and after its online services have clo
     when already cached on the player's own PC;
   - RallyHere sign-in succeeds as this copy's player, and the tokens handed back are
     PeerParty's own; inventory reads come back empty, an entitlement check grants
-    nothing, and store writes are refused.
+    nothing, and store writes are refused;
+  - Games for Windows Live (`xlive.dll`) sign-in reports signed in locally as the
+    PeerParty player with multiplayer privileges enabled, friends and sessions reflect
+    PeerParty's LAN players, and content and marketplace queries come back empty or
+    unavailable.
 - **No piracy.** PeerParty is for games you're licensed to run. Issues and pull requests
   about running unlicensed copies are closed.
 - **No cheating.** PeerParty stops a game in which EasyAntiCheat or BattlEye loads, or

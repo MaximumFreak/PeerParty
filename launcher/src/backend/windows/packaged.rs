@@ -290,7 +290,7 @@ pub fn attach(args: &[String]) -> Result<u32, String> {
     let x86 = machine == 0x014c;
     let pi = PROCESS_INFORMATION { hProcess: process, hThread: thread, dwProcessId: pid, dwThreadId: tid };
     let result = crate::hooks::extract(x86).and_then(|dll| unsafe {
-        if x86 { super::wow64::inject(&pi, &dll) } else { super::launch::inject_x64(&pi, &dll) }
+        if x86 { super::wow64::inject(&pi, &dll, false) } else { super::launch::inject_x64(&pi, &dll) }
     });
     // The hook's child following (hook/src/child.rs) asks for this when the program
     // that started the child wanted it suspended.
