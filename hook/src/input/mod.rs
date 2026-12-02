@@ -819,11 +819,14 @@ pub fn devices_changed() -> DeviceChange {
         };
         if now.iter().any(|p| p.0) {
             if WAS_STANDBY.swap(false, Ordering::Relaxed) {
+                let absent = XINPUT_ABSENT_BY_PAD.each_ref().map(|a| a.load(Ordering::Relaxed));
                 log!(
-                    "input: seat transitioned from cloaked standby to connected controller (xinput_slot={:?}, hid_key={:#x}, standby_xinput_calls={})",
+                    "input: seat transitioned from cloaked standby to connected controller (xinput_slot={:?}, hid_key={:#x}, standby_xinput_calls={}, total_xinput_calls={}, absent_by_pad={:?})",
                     now[0].1.checked_sub(1),
                     now[0].2,
                     XINPUT_STANDBY.load(Ordering::Relaxed),
+                    XINPUT_CALLS.load(Ordering::Relaxed),
+                    absent,
                 );
             }
         } else if !staying_in_standby {
@@ -1345,8 +1348,12 @@ fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
             let real = match seat().map(|snap| route(pad, &snap)) {
                 None => pad,
                 Some(Route::Real(k)) => k,
-                Some(Route::Absent) => return ERROR_DEVICE_NOT_CONNECTED,
+                Some(Route::Absent) => {
+                    prime_xinput14();
+                    return ERROR_DEVICE_NOT_CONNECTED;
+                }
                 Some(Route::Standby) => {
+                    prime_xinput14();
                     if !out.is_null() {
                         let mut buf = [0u8; 16];
                         let pkt = LAST_XINPUT_PKT[0].load(Ordering::Relaxed).max(1);
@@ -1357,6 +1364,7 @@ fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                     return 0;
                 }
                 Some(Route::Virtual) => {
+                    prime_xinput14();
                     if !out.is_null() {
                         let mut buf = [0u8; 16];
                         pack_xinput_state(&VirtualPad { connected: true, ..Default::default() }, &mut buf);
@@ -1453,6 +1461,7 @@ fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                     rc
                 }
                 Route::Virtual => {
+                    prime_xinput14();
                     let port = (pad as usize).min(3);
                     let vp = snap.pad_at(port).copied().unwrap_or(snap.pad);
                     if port == 0 && WAS_STANDBY.swap(false, Ordering::Relaxed) {
@@ -1473,6 +1482,7 @@ fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                     0
                 }
                 Route::Standby => {
+                    prime_xinput14();
                     WAS_STANDBY.store(true, Ordering::Relaxed);
                     let pkt = LAST_XINPUT_PKT[0].load(Ordering::Relaxed).max(1);
                     static STANDBY_TOLD: AtomicBool = AtomicBool::new(false);
@@ -1489,6 +1499,7 @@ fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                     0
                 }
                 Route::Absent => {
+                    prime_xinput14();
                     XINPUT_ABSENT.fetch_add(1, Ordering::Relaxed);
                     XINPUT_ABSENT_BY_PAD[(pad as usize).min(3)].fetch_add(1, Ordering::Relaxed);
                     if pad == 0 {
@@ -1509,6 +1520,38 @@ fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
             }
         }
     }
+}
+
+/// Ensures `xinput1_4.dll` is loaded and hooked before third-party overlay DLLs load.
+///
+/// Legacy XInput wrapper DLLs (`xinput1_3.dll`, `xinput9_1_0.dll`) normally load
+/// `xinput1_4.dll` lazily on their first real call. When our hook answers early (in
+/// `Route::Standby`, `Route::Absent`, or `Route::Virtual`) without calling into the
+/// wrapper, `xinput1_4.dll` stays unloaded; a third-party overlay DLL that hooks the
+/// highest-version loaded XInput DLL then patches `xinput1_3.dll` on top of our detour
+/// and can swallow subsequent `XInputGetState` / `XInputGetStateEx` calls. Loading and
+/// hooking `xinput1_4.dll` once outside the loader lock keeps the legacy wrapper's
+/// detours intact.
+fn prime_xinput14() {
+    static PRIMED: AtomicBool = AtomicBool::new(false);
+    if PRIMED.load(Ordering::Relaxed) || crate::watch::in_loader() {
+        return;
+    }
+    if PRIMED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    use windows_sys::Win32::Foundation::{GetLastError, SetLastError};
+    use windows_sys::Win32::System::LibraryLoader::{LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
+    let saved_err = unsafe { GetLastError() };
+    if module("xinput1_4.dll").is_none() {
+        let wide: Vec<u16> = "xinput1_4.dll".encode_utf16().chain(Some(0)).collect();
+        let m = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+        if !m.is_null() {
+            let n = hook_xinput("xinput1_4.dll");
+            log!("input: primed xinput1_4.dll (extra_hooked={n}) while serving early XInput calls");
+        }
+    }
+    unsafe { SetLastError(saved_err) };
 }
 
 /// XInput slot `slot`'s state as it is now, `XINPUT_STATE`'s 16 bytes (through the
@@ -1716,6 +1759,7 @@ fn capabilities(i: usize, pad: u32, flags: u32, out: *mut u8) -> u32 {
                     unsafe { h.call(k, flags, out) }
                 }
                 Route::Virtual | Route::Standby => {
+                    prime_xinput14();
                     if r == Route::Standby {
                         WAS_STANDBY.store(true, Ordering::Relaxed);
                     }
@@ -1726,7 +1770,10 @@ fn capabilities(i: usize, pad: u32, flags: u32, out: *mut u8) -> u32 {
                     }
                     0
                 }
-                Route::Absent => ERROR_DEVICE_NOT_CONNECTED,
+                Route::Absent => {
+                    prime_xinput14();
+                    ERROR_DEVICE_NOT_CONNECTED
+                }
             };
             static LAST_CAPS: AtomicU64 = AtomicU64::new(u64::MAX);
             let tag = caps_log_tag(r, rc);
