@@ -1538,52 +1538,85 @@ impl Overlay {
         let mark = Rect::from_min_size(inner.left_top() + Vec2::new(0.0, 2.0), Vec2::splat(38.0));
         brand(&painter, mark);
         painter.text(mark.right_top() + Vec2::new(12.0, 0.0), Align2::LEFT_TOP, "PeerParty", theme::strong(12.0), ACCENT_HI);
-        let title = painter.layout_no_wrap(self.game_name.clone(), theme::strong(20.0), TEXT);
-        let tw = (inner.width() - 250.0).max(100.0);
-        painter.with_clip_rect(Rect::from_min_size(mark.right_top() + Vec2::new(12.0, 14.0), Vec2::new(tw, 30.0))).galley(mark.right_top() + Vec2::new(12.0, 14.0), title, TEXT);
+        let mut me_reserve = 0.0f32;
         if !self.state.me.is_empty() {
-            let t = painter.text(inner.right_top() + Vec2::new(0.0, 12.0), Align2::RIGHT_CENTER, &self.state.me, theme::strong(13.5), TEXT2);
-            Icon::Person.paint(&painter, Pos2::new(t.left() - 14.0, t.center().y), 14.0, DIM);
+            let max_me_w = (inner.width() * 0.35).max(80.0);
+            let mut mjob = egui::text::LayoutJob::simple_singleline(self.state.me.clone(), theme::strong(13.5), TEXT2);
+            mjob.wrap = egui::text::TextWrapping::truncate_at_width(max_me_w);
+            let mg = painter.layout_job(mjob);
+            let mw = mg.size().x;
+            let mx = inner.right() - mw;
+            let my = inner.top() + 12.0;
+            painter.galley(Pos2::new(mx, my - mg.size().y / 2.0), mg, TEXT2);
+            Icon::Person.paint(&painter, Pos2::new(mx - 14.0, my), 14.0, DIM);
+            me_reserve = mw + 30.0;
         }
-        // Tabs, with LB / RB either side.
+        let title_x = mark.right() + 12.0;
+        let tw = (inner.right() - title_x - me_reserve - 8.0).max(80.0);
+        let mut tjob = egui::text::LayoutJob::simple_singleline(self.game_name.clone(), theme::strong(20.0), TEXT);
+        tjob.wrap = egui::text::TextWrapping::truncate_at_width(tw);
+        let title = painter.layout_job(tjob);
+        painter.with_clip_rect(Rect::from_min_size(Pos2::new(title_x, mark.top() + 14.0), Vec2::new(tw, 30.0))).galley(Pos2::new(title_x, mark.top() + 14.0), title, TEXT);
+        // Tabs, with LB / RB either side (tightened on narrow split-screen panes so tabs never clip).
         let style = self.glyph_style(prefs);
         let tabs_y = inner.top() + 58.0;
+        let tab_metas: Vec<(&str, Option<(String, Color32)>, f32)> = tabs
+            .iter()
+            .map(|page| {
+                let name = tab_name(page);
+                let badge = match page {
+                    Page::Players if !self.state.pending.is_empty() => Some((self.state.pending.len().to_string(), GOOD)),
+                    Page::Network if !self.problems().is_empty() => Some(("!".to_string(), theme::WARN)),
+                    _ => None,
+                };
+                let tw = painter.layout_no_wrap(name.to_string(), theme::strong(14.0), TEXT).size().x;
+                (name, badge, tw)
+            })
+            .collect();
+        let full_tabs_w: f32 = 68.0
+            + tab_metas
+                .iter()
+                .map(|(_, b, tw)| 44.0 + tw + if b.is_some() { 24.0 } else { 0.0 } + 6.0)
+                .sum::<f32>();
+        let tight_tabs = full_tabs_w > inner.width();
+        let tab_pad = if tight_tabs { 30.0 } else { 44.0 };
+        let tab_gap = if tight_tabs { 4.0 } else { 6.0 };
+        let tab_painter = painter.with_clip_rect(Rect::from_min_size(Pos2::new(inner.left() - LIST_ROOM, tabs_y - 14.0), Vec2::new(inner.width() + LIST_ROOM * 2.0, 60.0)));
         let mut x = inner.left();
-        icons::glyph(&painter, Pos2::new(x + 13.0, tabs_y + 16.0), Glyph::Lb, style);
-        x += 34.0;
-        for (i, page) in tabs.iter().enumerate() {
-            let name = tab_name(page);
-            let badge = match page {
-                Page::Players if !self.state.pending.is_empty() => Some((self.state.pending.len().to_string(), GOOD)),
-                Page::Network if !self.problems().is_empty() => Some(("!".to_string(), theme::WARN)),
-                _ => None,
-            };
-            let tw = painter.layout_no_wrap(name.to_string(), theme::strong(14.0), TEXT).size().x;
-            let w = 44.0 + tw + if badge.is_some() { 24.0 } else { 0.0 };
+        if !tight_tabs {
+            icons::glyph(&tab_painter, Pos2::new(x + 13.0, tabs_y + 16.0), Glyph::Lb, style);
+            x += 34.0;
+        }
+        for (i, (page, (name, badge, tw))) in tabs.iter().zip(tab_metas).enumerate() {
+            let w = tab_pad + tw + if badge.is_some() { 22.0 } else { 0.0 };
             let rr = Rect::from_min_size(Pos2::new(x, tabs_y), Vec2::new(w, 32.0));
             let current = i == tab_i;
-            let resp = ui.interact(rr, ui.scope_id().with(("tab", i)), egui::Sense::click());
+            let resp = ui.interact(rr.intersect(inner), ui.scope_id().with(("tab", i)), egui::Sense::click());
             if current {
-                fx::glow(&painter, rr, 16.0, ACCENT.gamma_multiply(0.35), 12.0);
-                fx::gradient(&painter, rr, 16.0, false, &[(0.0, ROW_SEL), (1.0, theme::mix(ROW_SEL, theme::VIOLET, 0.35))]);
-                fx::gradient(&painter, rr, 16.0, true, &[(0.0, Color32::from_white_alpha(30)), (0.6, Color32::TRANSPARENT)]);
+                fx::glow(&tab_painter, rr, 16.0, ACCENT.gamma_multiply(0.35), 12.0);
+                fx::gradient(&tab_painter, rr, 16.0, false, &[(0.0, ROW_SEL), (1.0, theme::mix(ROW_SEL, theme::VIOLET, 0.35))]);
+                fx::gradient(&tab_painter, rr, 16.0, true, &[(0.0, Color32::from_white_alpha(30)), (0.6, Color32::TRANSPARENT)]);
             } else if resp.hovered() {
-                painter.rect_filled(rr, 16.0, ROW);
+                tab_painter.rect_filled(rr, 16.0, ROW);
             }
             let col = if current { TEXT } else { DIM };
-            tab_icon(page).paint(&painter, Pos2::new(rr.left() + 20.0, rr.center().y), 14.0, col);
-            painter.text(Pos2::new(rr.left() + 34.0, rr.center().y), Align2::LEFT_CENTER, name, theme::strong(14.0), col);
+            let icon_x = if tight_tabs { rr.left() + 14.0 } else { rr.left() + 20.0 };
+            let label_x = if tight_tabs { rr.left() + 26.0 } else { rr.left() + 34.0 };
+            tab_icon(page).paint(&tab_painter, Pos2::new(icon_x, rr.center().y), 14.0, col);
+            tab_painter.text(Pos2::new(label_x, rr.center().y), Align2::LEFT_CENTER, name, theme::strong(14.0), col);
             if let Some((b, c)) = badge {
-                let bc = Pos2::new(rr.right() - 18.0, rr.center().y);
-                painter.circle_filled(bc, 9.0, c);
-                painter.text(bc, Align2::CENTER_CENTER, b, theme::strong(11.0), Color32::BLACK);
+                let bc = Pos2::new(rr.right() - 14.0, rr.center().y);
+                tab_painter.circle_filled(bc, 9.0, c);
+                tab_painter.text(bc, Align2::CENTER_CENTER, b, theme::strong(11.0), Color32::BLACK);
             }
             if resp.clicked() && !replay {
                 self.open(page.clone(), false);
             }
-            x += w + 6.0;
+            x += w + tab_gap;
         }
-        icons::glyph(&painter, Pos2::new(x + 13.0, tabs_y + 16.0), Glyph::Rb, style);
+        if !tight_tabs {
+            icons::glyph(&tab_painter, Pos2::new(x + 13.0, tabs_y + 16.0), Glyph::Rb, style);
+        }
         // A sub-page says where it is, and a click there goes back; Players says which
         // lobby the game is in.
         let mut top = tabs_y + 46.0;
@@ -1618,33 +1651,70 @@ impl Overlay {
             egui::Frame::new().inner_margin(egui::Margin { left: LIST_ROOM as i8, right: LIST_ROOM as i8, top: 6, bottom: 8 }).show(ui, |ui| {
                 for (i, row) in rows.iter().enumerate() {
                     if row.header {
-                        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), egui::Sense::hover());
-                        ui.painter().text(Pos2::new(rect.left() + 4.0, rect.bottom() - 8.0), Align2::LEFT_BOTTOM, row.title.to_uppercase(), theme::strong(11.5), theme::TEXT3);
+                        let hw = (ui.available_width() - 8.0).max(80.0);
+                        let hg = ui.painter().layout(row.title.to_uppercase(), theme::strong(11.5), theme::TEXT3, hw);
+                        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), (hg.size().y + 14.0).max(28.0)), egui::Sense::hover());
+                        ui.painter().galley(Pos2::new(rect.left() + 4.0, rect.bottom() - hg.size().y - 6.0), hg, theme::TEXT3);
                         continue;
                     }
                     if row.note {
-                        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), egui::Sense::hover());
-                        ui.painter().text(Pos2::new(rect.left() + 4.0, rect.center().y + 2.0), Align2::LEFT_CENTER, &row.title, theme::font(12.0), theme::TEXT3);
+                        let nw = (ui.available_width() - 8.0).max(80.0);
+                        let ng = ui.painter().layout(row.title.clone(), theme::font(12.0), theme::TEXT3, nw);
+                        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), (ng.size().y + 14.0).max(30.0)), egui::Sense::hover());
+                        ui.painter().galley(Pos2::new(rect.left() + 4.0, rect.center().y - ng.size().y / 2.0), ng, theme::TEXT3);
                         continue;
                     }
-                    // The detail wraps (up to three lines) in the room left of the buttons or
-                    // value on the right; a longer one makes the row taller.
+                    // Pre-measure the actual right-side controls (buttons, switch, or value)
+                    // so 1-button IP rows never get clipped early and 3-button rows never paint
+                    // over text (stacking buttons below the text on narrow split-screen panes).
                     let width = ui.available_width();
                     let text_x = if row.icon.is_some() { 57.0 } else { 16.0 };
-                    let right_w = if !row.value.is_empty() { 150.0 } else if row.selectable { 220.0 } else { 0.0 };
-                    let tw = (width - text_x - right_w - 8.0).max(80.0);
+                    let selected = row.selectable && i == self.sel;
+                    let mut btns: Vec<(Action, &str, Glyph, f32)> = Vec::new();
+                    let right_w = if !row.value.is_empty() {
+                        if row.is_on() || row.value == t!("common.off") {
+                            58.0 + if row.change.is_some() { 10.0 } else { 0.0 }
+                        } else {
+                            let vw = ui.painter().layout_no_wrap(row.value.clone(), theme::strong(14.5), TEXT).size().x;
+                            vw + 22.0 + if row.change.is_some() { 26.0 } else { 0.0 }
+                        }
+                    } else if row.selectable {
+                        let mut total = 0.0f32;
+                        for (action, label, g) in [(row.third, row.third_label, Glyph::North), (row.second, row.second_label, Glyph::West), (row.main, row.main_label, Glyph::South)] {
+                            if action == Action::None || label.is_empty() {
+                                continue;
+                            }
+                            let text_w = ui.painter().layout_no_wrap(label.to_string(), theme::strong(13.0), TEXT).size().x;
+                            let w = text_w + if selected { 42.0 } else { 26.0 };
+                            if total > 0.0 {
+                                total += 8.0;
+                            }
+                            total += w;
+                            btns.push((action, label, g, w));
+                        }
+                        if total > 0.0 { total + 18.0 } else { 0.0 }
+                    } else {
+                        0.0
+                    };
+                    let stack_btns = !btns.is_empty() && (width - text_x - right_w - 8.0) < 130.0;
+                    let tw = if stack_btns {
+                        (width - text_x - 16.0).max(80.0)
+                    } else {
+                        (width - text_x - right_w - 8.0).max(80.0)
+                    };
                     let detail = (!row.detail.is_empty()).then(|| {
                         let mut job = egui::text::LayoutJob::simple(row.detail.clone(), theme::font(12.5), DIM, tw);
-                        job.wrap.max_rows = 3;
+                        job.wrap.max_rows = 5;
+                        job.wrap.overflow_character = Some('…');
                         ui.painter().layout_job(job)
                     });
                     let line = 17.0;
-                    let h = match &detail {
+                    let base_h = match &detail {
                         None => 44.0,
-                        Some(d) => 58.0 + (d.size().y - line).max(0.0),
+                        Some(d) => 60.0 + (d.size().y - line).max(0.0),
                     };
+                    let h = if stack_btns { base_h + 36.0 } else { base_h };
                     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), if row.selectable { egui::Sense::click() } else { egui::Sense::hover() });
-                    let selected = row.selectable && i == self.sel;
                     if row.selectable && resp.hovered() && resp.ctx.input(|inp| inp.pointer.delta() != Vec2::ZERO) {
                         self.sel = i;
                     }
@@ -1670,20 +1740,24 @@ impl Overlay {
                     if row.tone == Tone::Warn {
                         p.rect_stroke(body, 11.0, Stroke::new(1.0, theme::WARN.gamma_multiply(0.45)), egui::StrokeKind::Inside);
                     }
+                    let text_center_y = rect.top() + base_h / 2.0;
                     let mut tx = rect.left() + 16.0;
                     if let Some(icon) = row.icon {
-                        let tile = Rect::from_center_size(Pos2::new(rect.left() + 30.0, rect.center().y), Vec2::splat(30.0));
+                        let tile = Rect::from_center_size(Pos2::new(rect.left() + 30.0, text_center_y), Vec2::splat(30.0));
                         let c = if row.tone == Tone::Plain && !selected { DIM } else { tone };
                         p.rect_filled(tile, 9.0, c.gamma_multiply(if selected { 0.32 } else { 0.16 }));
                         icon.paint(p, tile.center(), 15.0, theme::mix(c, Color32::WHITE, 0.3));
                         tx = tile.right() + 12.0;
                     }
-                    // The text stops short of the buttons or value on the right.
-                    let title_y = if row.detail.is_empty() { rect.center().y } else { rect.top() + 21.0 };
-                    let tg = p.layout_no_wrap(row.title.clone(), theme::strong(15.5), if row.selectable || row.tone != Tone::Plain { TEXT } else { TEXT2 });
-                    p.with_clip_rect(Rect::from_min_size(Pos2::new(tx, rect.top()), Vec2::new(tw, rect.height()))).galley(Pos2::new(tx, title_y - tg.size().y / 2.0), tg, TEXT);
+                    // The text stops short of the buttons or value on the right (with ellipsis if needed).
+                    let title_y = if row.detail.is_empty() { text_center_y } else { rect.top() + 21.0 };
+                    let tcol = if row.selectable || row.tone != Tone::Plain { TEXT } else { TEXT2 };
+                    let mut tjob = egui::text::LayoutJob::simple_singleline(row.title.clone(), theme::strong(15.5), tcol);
+                    tjob.wrap = egui::text::TextWrapping::truncate_at_width(tw);
+                    let tg = p.layout_job(tjob);
+                    p.with_clip_rect(Rect::from_min_size(Pos2::new(tx, rect.top()), Vec2::new(tw, base_h))).galley(Pos2::new(tx, title_y - tg.size().y / 2.0), tg, tcol);
                     if let Some(dg) = detail {
-                        p.galley(Pos2::new(tx, rect.top() + 31.0), dg, DIM);
+                        p.galley(Pos2::new(tx, rect.top() + 33.0), dg, DIM);
                     }
                     let mut rx = rect.right() - 14.0;
                     if !row.value.is_empty() {
@@ -1704,16 +1778,11 @@ impl Overlay {
                             }
                         }
                     } else if row.selectable {
-                        // Buttons on the right, A's leftmost: clickable, with their controller
-                        // glyph on the selected row only (elsewhere a glyph-sized gap reads as
-                        // an empty radio button).
-                        for (action, label, g) in [(row.third, row.third_label, Glyph::North), (row.second, row.second_label, Glyph::West), (row.main, row.main_label, Glyph::South)] {
-                            if action == Action::None || label.is_empty() {
-                                continue;
-                            }
-                            let text_w = ui.painter().layout_no_wrap(label.to_string(), theme::strong(13.0), TEXT).size().x;
-                            let w = text_w + if selected { 42.0 } else { 26.0 };
-                            let br = Rect::from_min_size(Pos2::new(rx - w, rect.center().y - 15.0), Vec2::new(w, 30.0));
+                        // Buttons on the right (or on a second row when narrow), A's leftmost:
+                        // clickable, with their controller glyph on the selected row only.
+                        let btn_cy = if stack_btns { rect.bottom() - 21.0 } else { rect.center().y };
+                        for (action, label, g, w) in btns {
+                            let br = Rect::from_min_size(Pos2::new(rx - w, btn_cy - 15.0), Vec2::new(w, 30.0));
                             let bresp = ui.interact(br, ui.scope_id().with(("btn", i, label)), egui::Sense::click());
                             let p = ui.painter();
                             let fill = if bresp.hovered() { Color32::from_rgb(76, 116, 200) } else if selected { Color32::from_white_alpha(30) } else { Color32::from_white_alpha(14) };
@@ -1759,28 +1828,54 @@ impl Overlay {
             }
         }
         hints.push((Glyph::East, if self.parent().is_some() { t!("hint.back") } else { t!("overlay.close") }));
-        icons::hints(&painter, Pos2::new(inner.left(), fy), &hints, style, DIM);
-        painter.text(Pos2::new(inner.right(), fy), Align2::RIGHT_CENTER, t!("overlay.to_close", keys = self.hotkey_hint), theme::font(12.0), DIM);
-        // Messages under the panel, each on a dark plate of its own so it reads over
-        // any game.
-        let mut below = panel.bottom() + 14.0;
-        let plate = |text: &str, size: f32, color: Color32, y: f32| -> f32 {
-            let galley = painter.layout(text.to_string(), theme::font(size), color, panel.width());
-            let pad = Vec2::new(16.0, 9.0);
-            let r = Rect::from_min_size(Pos2::new(panel.center().x - galley.size().x / 2.0 - pad.x, y), galley.size() + pad * 2.0);
-            fx::glow(&painter, r, 10.0, ACCENT.gamma_multiply(0.15), 12.0);
-            painter.rect_filled(r, CornerRadius::same(10), Color32::from_rgba_unmultiplied(24, 27, 34, 240));
-            painter.rect_stroke(r, CornerRadius::same(10), Stroke::new(1.0, theme::line_strong()), egui::StrokeKind::Inside);
-            painter.galley(r.min + pad, galley, color);
-            r.bottom() + 8.0
-        };
+        let close_txt = t!("overlay.to_close", keys = self.hotkey_hint);
+        let close_w = painter.layout_no_wrap(close_txt.clone(), theme::font(12.0), DIM).size().x;
+        let hints_w: f32 = hints
+            .iter()
+            .map(|(g, lbl)| icons::glyph_width(*g) + 6.0 + painter.layout_no_wrap((*lbl).to_string(), theme::font(12.5), DIM).size().x + 16.0)
+            .sum();
+        let show_close = hints_w + close_w + 12.0 <= inner.width();
+        let footer_clip = Rect::from_min_max(
+            Pos2::new(inner.left(), fy - 16.0),
+            Pos2::new(if show_close { inner.right() - close_w - 8.0 } else { inner.right() }, fy + 16.0),
+        );
+        icons::hints(&painter.with_clip_rect(footer_clip), Pos2::new(inner.left(), fy), &hints, style, DIM);
+        if show_close {
+            painter.text(Pos2::new(inner.right(), fy), Align2::RIGHT_CENTER, close_txt, theme::font(12.0), DIM);
+        }
+        // Messages under the panel (clamped inside the viewport on short split-screen panes),
+        // each on a dark plate of its own so it reads over any game.
+        let mut plates: Vec<(&str, f32, Color32)> = Vec::new();
         if let Some((text, until)) = &self.notice {
             if *until > Instant::now() {
-                below = plate(text, 15.0, TEXT, below);
+                plates.push((text.as_str(), 15.0, TEXT));
             }
         }
         if let Some(tip) = &self.tip {
-            plate(tip, 13.0, TEXT, below);
+            plates.push((tip.as_str(), 13.0, TEXT));
+        }
+        if !plates.is_empty() {
+            let pad = Vec2::new(16.0, 9.0);
+            let max_text_w = (panel.width() - pad.x * 2.0 - 8.0).max(120.0);
+            let laid: Vec<_> = plates
+                .iter()
+                .map(|(text, size, color)| {
+                    let g = painter.layout((*text).to_string(), theme::font(*size), *color, max_text_w);
+                    (g, *color)
+                })
+                .collect();
+            let total_h: f32 = laid.iter().map(|(g, _)| g.size().y + pad.y * 2.0).sum::<f32>()
+                + 8.0 * (laid.len().saturating_sub(1) as f32);
+            let mut y = (panel.bottom() + 14.0).min((screen.bottom() - total_h - 8.0).max(screen.top() + 8.0));
+            for (galley, color) in laid {
+                let sz = galley.size() + pad * 2.0;
+                let r = Rect::from_min_size(Pos2::new(panel.center().x - sz.x / 2.0, y), sz);
+                fx::glow(&painter, r, 10.0, ACCENT.gamma_multiply(0.15), 12.0);
+                painter.rect_filled(r, CornerRadius::same(10), Color32::from_rgba_unmultiplied(24, 27, 34, 240));
+                painter.rect_stroke(r, CornerRadius::same(10), Stroke::new(1.0, theme::line_strong()), egui::StrokeKind::Inside);
+                painter.galley(r.min + pad, galley, color);
+                y = r.bottom() + 8.0;
+            }
         }
         self.sel_key = rows.get(self.sel).filter(|r| r.selectable).map(Row::key);
         if pending_action != Action::None {
@@ -1834,7 +1929,11 @@ impl Overlay {
             painter.rect_stroke(r, 12.0, Stroke::new(1.0, theme::line_strong()), egui::StrokeKind::Inside);
             let tile = Rect::from_min_size(r.left_top() + Vec2::new(14.0, 14.0), Vec2::splat(28.0));
             crate::ui::shared::brand_mark(painter, tile);
-            painter.text(Pos2::new(tile.right() + 12.0, r.top() + 15.0), Align2::LEFT_TOP, &t.title, theme::strong(15.0), TEXT);
+            let tw = (w - 64.0).max(40.0);
+            let mut tjob = egui::text::LayoutJob::simple_singleline(t.title.clone(), theme::strong(15.0), TEXT);
+            tjob.wrap = egui::text::TextWrapping::truncate_at_width(tw);
+            let tg = painter.layout_job(tjob);
+            painter.with_clip_rect(Rect::from_min_size(Pos2::new(tile.right() + 12.0, r.top() + 12.0), Vec2::new(tw, 24.0))).galley(Pos2::new(tile.right() + 12.0, r.top() + 15.0), tg, TEXT);
             painter.galley(Pos2::new(tile.right() + 12.0, r.top() + 37.0), dg, DIM);
             area = area.union(r.expand(18.0));
             y += h + 10.0;

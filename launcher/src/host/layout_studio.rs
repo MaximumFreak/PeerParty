@@ -812,8 +812,10 @@ impl LayoutStudio {
         let bar_y = 14.0;
         let top_area = egui::Area::new(egui::Id::unique("studio-toolbar"))
             .order(egui::Order::Foreground)
+            .constrain(true)
             .anchor(Align2::CENTER_TOP, vec2(0.0, bar_y))
             .show(ui.ctx(), |ui| {
+                ui.set_max_width((screen.x - 24.0).max(320.0));
                 egui::Frame::new()
                     .fill(BAR_BG)
                     .stroke(Stroke::new(1.0, BORDER))
@@ -821,8 +823,8 @@ impl LayoutStudio {
                     .inner_margin(egui::Margin::symmetric(12, 6))
                     .show(ui, |ui| {
                         ui.set_min_height(bar_h - 12.0);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
                             ui.label(egui::RichText::new(t!("studio.title")).font(theme::strong(13.5)).color(TEXT));
                             ui.separator();
                             if pad_browse {
@@ -932,28 +934,31 @@ impl LayoutStudio {
                 pill_y = bar_rect.bottom() + 8.0;
             }
             let pill_x = (pr.left() + 10.0).min((pr.right() - 180.0).max(pr.left() + 6.0));
+            let max_pill_w = (pr.width() - 16.0).clamp(160.0, (screen.x - 24.0).max(160.0));
             let is_sel = i == self.selected;
             let show_pad = is_sel && pad_browse;
             let compact = pr.width() < if show_pad { 440.0 } else { 360.0 };
             let resp = egui::Area::new(egui::Id::unique(("studio-pill", i)))
                 .order(egui::Order::Middle)
+                .constrain(true)
                 .fixed_pos(pos2(pill_x, pill_y))
                 .show(ui.ctx(), |ui| {
+                    ui.set_max_width(max_pill_w);
                     egui::Frame::new()
                         .fill(PILL_BG)
                         .stroke(Stroke::new(if is_sel { 1.8 } else { 1.2 }, if is_sel { color } else { color.gamma_multiply(0.75) }))
                         .corner_radius(CornerRadius::same(9))
                         .inner_margin(egui::Margin::symmetric(8, 4))
                         .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 5.0;
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
                                 // Player badge dot + name + live resolution readout.
                                 let title = if compact || pname.is_empty() {
                                     format!("P{}", i + 1)
                                 } else {
                                     format!("P{} · {pname}", i + 1)
                                 };
-                                ui.label(egui::RichText::new(title).font(theme::strong(12.5)).color(color));
+                                ui.add(egui::Label::new(egui::RichText::new(title).font(theme::strong(12.5)).color(color)).truncate());
                                 if !compact {
                                     let fixed = fixed_res.iter().find(|&&(idx, _, _)| idx == i);
                                     let (res, res_col) = if gone {
@@ -967,10 +972,14 @@ impl LayoutStudio {
                                     };
                                     ui.label(egui::RichText::new(res).font(theme::font(11.5)).color(res_col));
                                     if let Some(inp) = p_info.map(|p| p.input_summary.as_str()).filter(|s| !s.is_empty()) {
-                                        let gal = ui.painter().layout_no_wrap(inp.to_string(), theme::strong(10.5), color);
-                                        let (ir, _) = ui.allocate_exact_size(vec2(gal.size().x + 10.0, 17.0), egui::Sense::hover());
+                                        let max_inp_w = (max_pill_w - 28.0).max(60.0);
+                                        let mut job = egui::text::LayoutJob::simple_singleline(inp.to_string(), theme::strong(10.5), color);
+                                        job.wrap = egui::text::TextWrapping::truncate_at_width(max_inp_w);
+                                        let gal = ui.painter().layout_job(job);
+                                        let (ir, iresp) = ui.allocate_exact_size(vec2((gal.size().x + 10.0).min(max_pill_w - 16.0), 17.0), egui::Sense::hover());
                                         ui.painter().rect_filled(ir, 5.0, color.gamma_multiply(0.16));
-                                        ui.painter().galley(pos2(ir.left() + 5.0, ir.center().y - gal.size().y / 2.0), gal, color);
+                                        ui.painter().with_clip_rect(ir.shrink2(vec2(3.0, 0.0))).galley(pos2(ir.left() + 5.0, ir.center().y - gal.size().y / 2.0), gal, color);
+                                        iresp.on_hover_text(inp);
                                     }
                                 }
                                 if show_pad && pill_button(ui, t!("studio.edit_pane"), false, true, Some(Glyph::South), style, None) {
@@ -1150,10 +1159,15 @@ impl LayoutStudio {
 
             if is_swap && let Some((src, dst)) = swap_target {
                 let msg = t!("studio.swap_hint", a = src + 1, b = dst + 1);
-                let pill = Rect::from_center_size(pr.center(), vec2(170.0, 38.0));
+                let gal = p.layout_no_wrap(msg, theme::strong(14.0), TEXT);
+                let size = vec2((gal.size().x + 28.0).min(screen.x - 12.0), 38.0);
+                let bounds = Rect::from_min_size(Pos2::ZERO, screen).shrink(6.0);
+                let cx = pr.center().x.clamp(bounds.left() + size.x / 2.0, (bounds.right() - size.x / 2.0).max(bounds.left() + size.x / 2.0));
+                let cy = pr.center().y.clamp(bounds.top() + size.y / 2.0, (bounds.bottom() - size.y / 2.0).max(bounds.top() + size.y / 2.0));
+                let pill = Rect::from_center_size(pos2(cx, cy), size);
                 p.rect_filled(pill, 10.0, BAR_BG);
                 p.rect_stroke(pill, 10.0, Stroke::new(1.5, GOOD), egui::StrokeKind::Inside);
-                p.text(pill.center(), Align2::CENTER_CENTER, msg, theme::strong(14.0), TEXT);
+                p.with_clip_rect(pill.shrink(4.0)).galley(pos2(pill.center().x - gal.size().x / 2.0, pill.center().y - gal.size().y / 2.0), gal, TEXT);
             }
         }
 
@@ -1168,9 +1182,11 @@ impl LayoutStudio {
             let center = pr.center();
             egui::Area::new(egui::Id::unique("studio-adjust-card"))
                 .order(egui::Order::Foreground)
+                .constrain(true)
                 .pivot(Align2::CENTER_CENTER)
                 .fixed_pos(center)
                 .show(ui.ctx(), |ui| {
+                    ui.set_max_width((screen.x - 24.0).max(260.0));
                     egui::Frame::new()
                         .fill(BAR_BG)
                         .stroke(Stroke::new(1.5, ACCENT_HI))
@@ -1181,13 +1197,13 @@ impl LayoutStudio {
                                 ui.spacing_mut().item_spacing.y = 6.0;
                                 let head = format!("{}  ·  {vw}×{vh} ({pw}% × {ph}%)", t!("studio.editing_pane", n = i + 1));
                                 ui.label(egui::RichText::new(head).font(theme::strong(13.5)).color(TEXT));
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     ui.spacing_mut().item_spacing.x = 12.0;
                                     pad_hint_item(ui, Glyph::Dpad, t!("studio.pad_resize"), style);
                                     pad_hint_item(ui, Glyph::RStick, t!("studio.pad_move"), style);
                                     pad_hint_item(ui, Glyph::West, t!("studio.pad_swap"), style);
                                 });
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     ui.spacing_mut().item_spacing.x = 12.0;
                                     pad_hint_item(ui, Glyph::Lt, t!("studio.pad_fine"), style);
                                     pad_hint_item(ui, Glyph::North, if self.snap { t!("studio.snap") } else { t!("studio.snap_off") }, style);
@@ -1224,36 +1240,25 @@ impl LayoutStudio {
             } else {
                 format!("{pct_a}%  |  {pct_b}%")
             };
-            let w = if self.alt_down && self.snap { 156.0 } else { 104.0 };
-            let badge = Rect::from_center_size(self.cursor + vec2(0.0, -26.0), vec2(w, 26.0));
+            let gal = p.layout_no_wrap(txt, theme::strong(12.5), TEXT);
+            let size = vec2((gal.size().x + 22.0).min(screen.x - 12.0), 26.0);
+            let bounds = Rect::from_min_size(Pos2::ZERO, screen).shrink(6.0);
+            let target = self.cursor + vec2(0.0, -26.0);
+            let cx = target.x.clamp(bounds.left() + size.x / 2.0, (bounds.right() - size.x / 2.0).max(bounds.left() + size.x / 2.0));
+            let cy = target.y.clamp(bounds.top() + size.y / 2.0, (bounds.bottom() - size.y / 2.0).max(bounds.top() + size.y / 2.0));
+            let badge = Rect::from_center_size(pos2(cx, cy), size);
             p.rect_filled(badge, 8.0, BAR_BG);
             p.rect_stroke(badge, 8.0, Stroke::new(1.0, if self.alt_down && self.snap { WARN } else { ACCENT_HI }), egui::StrokeKind::Inside);
-            p.text(badge.center(), Align2::CENTER_CENTER, txt, theme::strong(12.5), TEXT);
-        }
-
-        // Notice when any game kept its previous resolution after a pane resize settled.
-        if !fixed_res.is_empty() {
-            egui::Area::new(egui::Id::unique("studio-fixed-res"))
-                .interactable(false)
-                .order(egui::Order::Foreground)
-                .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -56.0))
-                .show(ui.ctx(), |ui| {
-                    egui::Frame::new()
-                        .fill(BAR_BG)
-                        .stroke(Stroke::new(1.0, WARN.gamma_multiply(0.85)))
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(egui::Margin::symmetric(14, 6))
-                        .show(ui, |ui| {
-                            ui.label(egui::RichText::new(t!("studio.fixed_res_notice")).font(theme::font(12.0)).color(WARN));
-                        });
-                });
+            p.with_clip_rect(badge.shrink(4.0)).galley(pos2(badge.center().x - gal.size().x / 2.0, badge.center().y - gal.size().y / 2.0), gal, TEXT);
         }
 
         // 5. Bottom prompt / hint bar (real controller button glyphs in pad mode, clear KBM hints in mouse mode).
-        egui::Area::new(egui::Id::unique("studio-hints"))
+        let hints_resp = egui::Area::new(egui::Id::unique("studio-hints"))
             .order(egui::Order::Foreground)
+            .constrain(true)
             .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -14.0))
             .show(ui.ctx(), |ui| {
+                ui.set_max_width((screen.x - 24.0).max(280.0));
                 egui::Frame::new()
                     .fill(BAR_BG)
                     .stroke(Stroke::new(1.0, BORDER))
@@ -1261,8 +1266,8 @@ impl LayoutStudio {
                     .inner_margin(egui::Margin::symmetric(14, 7))
                     .show(ui, |ui| {
                         if self.using_pad {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 12.0;
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(12.0, 4.0);
                                 match self.pad_mode {
                                     PadMode::Browse => {
                                         pad_hint_item(ui, Glyph::Dpad, t!("studio.pad_select"), style);
@@ -1286,8 +1291,8 @@ impl LayoutStudio {
                                 }
                             });
                         } else {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 10.0;
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(10.0, 4.0);
                                 ui.label(egui::RichText::new(t!("studio.hints")).font(theme::font(12.0)).color(TEXT2));
                                 if self.alt_down && self.snap {
                                     ui.label(egui::RichText::new(t!("studio.snap_alt_off")).font(theme::strong(12.0)).color(WARN));
@@ -1300,6 +1305,28 @@ impl LayoutStudio {
                         }
                     });
             });
+
+        // Notice when any game kept its previous resolution after a pane resize settled
+        // (anchored above the hint bar using its actual wrapped height so they never overlap).
+        if !fixed_res.is_empty() {
+            let notice_offset = -(14.0 + hints_resp.response.rect.height() + 8.0);
+            egui::Area::new(egui::Id::unique("studio-fixed-res"))
+                .interactable(false)
+                .order(egui::Order::Foreground)
+                .constrain(true)
+                .anchor(Align2::CENTER_BOTTOM, vec2(0.0, notice_offset))
+                .show(ui.ctx(), |ui| {
+                    ui.set_max_width((screen.x - 24.0).max(280.0));
+                    egui::Frame::new()
+                        .fill(BAR_BG)
+                        .stroke(Stroke::new(1.0, WARN.gamma_multiply(0.85)))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(egui::Margin::symmetric(14, 6))
+                        .show(ui, |ui| {
+                            ui.add(egui::Label::new(egui::RichText::new(t!("studio.fixed_res_notice")).font(theme::font(12.0)).color(WARN)).wrap());
+                        });
+                });
+        }
     }
 }
 

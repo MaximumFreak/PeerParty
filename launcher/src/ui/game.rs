@@ -401,57 +401,73 @@ impl App {
         let game_name = self.lib.game(key).map_or_else(|| key.to_string(), |g| g.name.clone());
         let mut open_stage = false;
 
-        // Header row: title + info tooltip on left, Configure… button + live hardware pill on right.
+        // Header row 1: title + info tooltip on left, Configure… button on right.
+        let cgal = ui.painter().layout_no_wrap(t!("game.input_configure").to_string(), theme::strong(11.5), ACCENT_HI);
+        let cfg_w = cgal.size().x + 28.0;
+        let title_max_w = (ui.available_width() - cfg_w - 18.0 - ui.spacing().item_spacing.x * 3.0).max(80.0);
+        let title_nat_w = ui.painter().layout_no_wrap(t!("game.player_inputs").to_string(), theme::font(13.5), TEXT).size().x + 2.0;
+        let title_w = title_nat_w.min(title_max_w);
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(t!("game.player_inputs")).size(13.5).color(TEXT));
+            ui.allocate_ui_with_layout(vec2(title_w, 22.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_max_width(title_w);
+                ui.add(egui::Label::new(egui::RichText::new(t!("game.player_inputs")).size(13.5).color(TEXT)).truncate());
+            });
             let (ir, iresp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
             Icon::Info.paint(ui.painter(), ir.center(), 13.0, if iresp.hovered() { TEXT2 } else { TEXT3 });
             iresp.on_hover_text(t!("game.inputs_note"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // "Configure…" opens the visual Input Stage (multi-KB/M, split pairs, multi-pad).
-                let cgal = ui.painter().layout_no_wrap(t!("game.input_configure").to_string(), theme::strong(11.5), ACCENT_HI);
-                let (cr, cresp) = ui.allocate_exact_size(vec2(cgal.size().x + 24.0, 22.0), Sense::click());
+                let (cr, cresp) = ui.allocate_exact_size(vec2(cfg_w, 22.0), Sense::click());
                 let chot = cresp.hovered() || cresp.has_focus();
                 ui.painter().rect_filled(cr, 7.0, if chot { ACCENT.gamma_multiply(0.24) } else { ACCENT.gamma_multiply(0.12) });
                 ui.painter().rect_stroke(cr, 7.0, egui::Stroke::new(1.0, ACCENT.gamma_multiply(if chot { 0.7 } else { 0.35 })), egui::StrokeKind::Inside);
                 Icon::Sliders.paint(ui.painter(), pos2(cr.left() + 11.0, cr.center().y), 11.0, ACCENT_HI);
-                ui.painter().galley(pos2(cr.left() + 19.0, cr.center().y - cgal.size().y / 2.0), cgal, ACCENT_HI);
+                ui.painter().galley(pos2(cr.left() + 20.0, cr.center().y - cgal.size().y / 2.0), cgal, ACCENT_HI);
                 widgets::ring(ui, &cresp, 7.0);
                 if cresp.clicked() {
                     open_stage = true;
                 }
-
-                // Compact live hardware pill (pads + KB + mice).
-                let any_act = devices.iter().any(|d| d.active) || kbm_devs.iter().any(|d| d.active);
-                let mut parts: Vec<String> = Vec::new();
-                if !devices.is_empty() {
-                    parts.push(t!("game.input_count", n = devices.len()));
-                }
-                if kb_count > 1 {
-                    parts.push(format!("{kb_count} KB"));
-                }
-                if mouse_count > 1 {
-                    parts.push(format!("{mouse_count} Mice"));
-                }
-                let (dot_col, pill_text, tip) = if parts.is_empty() {
-                    (TEXT3, t!("game.input_none_found").to_string(), String::new())
-                } else {
-                    let mut tip_lines: Vec<String> = devices.iter().map(|d| format!("{} ({})", d.label, d.badge)).collect();
-                    tip_lines.extend(kbm_devs.iter().map(|d| format!("{} ({})", d.label, d.badge)));
-                    (if any_act { theme::GOOD } else { theme::GOOD.gamma_multiply(0.75) }, parts.join(" · "), tip_lines.join("\n"))
-                };
-                let galley = ui.painter().layout_no_wrap(pill_text, theme::font(11.0), if parts.is_empty() { TEXT3 } else { TEXT2 });
-                let (pr, presp) = ui.allocate_exact_size(vec2(galley.size().x + 20.0, 20.0), Sense::hover());
-                let p = ui.painter();
-                p.rect_filled(pr, 10.0, theme::FIELD);
-                p.rect_stroke(pr, 10.0, egui::Stroke::new(1.0, theme::line()), egui::StrokeKind::Inside);
-                fx::dot(p, pos2(pr.left() + 8.0, pr.center().y), 3.0, dot_col);
-                p.galley(pos2(pr.left() + 15.0, pr.center().y - galley.size().y / 2.0), galley, if parts.is_empty() { TEXT3 } else { TEXT2 });
-                if !tip.is_empty() {
-                    presp.on_hover_text(tip);
-                }
             });
         });
+
+        // Header row 2: compact live hardware pill (pads + KB + mice) on its own row so it
+        // never collides with the title or clips the right edge of the narrow game panel.
+        ui.add_space(4.0);
+        {
+            let any_act = devices.iter().any(|d| d.active) || kbm_devs.iter().any(|d| d.active);
+            let mut parts: Vec<String> = Vec::new();
+            if !devices.is_empty() {
+                parts.push(t!("game.input_count", n = devices.len()));
+            }
+            if kb_count > 1 {
+                parts.push(format!("{kb_count} KB"));
+            }
+            if mouse_count > 1 {
+                parts.push(format!("{mouse_count} Mice"));
+            }
+            let (dot_col, pill_text, tip) = if parts.is_empty() {
+                (TEXT3, t!("game.input_none_found").to_string(), String::new())
+            } else {
+                let mut tip_lines: Vec<String> = devices.iter().map(|d| format!("{} ({})", d.label, d.badge)).collect();
+                tip_lines.extend(kbm_devs.iter().map(|d| format!("{} ({})", d.label, d.badge)));
+                (if any_act { theme::GOOD } else { theme::GOOD.gamma_multiply(0.75) }, parts.join(" · "), tip_lines.join("\n"))
+            };
+            let tcol = if parts.is_empty() { TEXT3 } else { TEXT2 };
+            let max_pill_w = ui.available_width();
+            let mut job = egui::text::LayoutJob::simple_singleline(pill_text, theme::font(11.0), tcol);
+            job.wrap = egui::text::TextWrapping::truncate_at_width((max_pill_w - 22.0).max(40.0));
+            let galley = ui.painter().layout_job(job);
+            let pw = (galley.size().x + 22.0).min(max_pill_w);
+            let (pr, presp) = ui.allocate_exact_size(vec2(pw, 20.0), Sense::hover());
+            let p = ui.painter();
+            p.rect_filled(pr, 10.0, theme::FIELD);
+            p.rect_stroke(pr, 10.0, egui::Stroke::new(1.0, theme::line()), egui::StrokeKind::Inside);
+            fx::dot(p, pos2(pr.left() + 8.0, pr.center().y), 3.0, dot_col);
+            p.with_clip_rect(pr.shrink2(vec2(4.0, 0.0))).galley(pos2(pr.left() + 15.0, pr.center().y - galley.size().y / 2.0), galley, tcol);
+            if !tip.is_empty() {
+                presp.on_hover_text(tip);
+            }
+        }
 
         // Smart Opt-In Suggestion Banner: only shown when every player is still on `Auto`
         // AND >= 2 physical keyboards or >= 2 physical mice are connected. Never auto-splits.
@@ -462,25 +478,19 @@ impl App {
                 .fill(ACCENT.gamma_multiply(0.10))
                 .stroke(egui::Stroke::new(1.0, ACCENT.gamma_multiply(0.32)))
                 .corner_radius(egui::CornerRadius::same(9))
-                .inner_margin(egui::Margin::symmetric(10, 7))
+                .inner_margin(egui::Margin::symmetric(10, 8))
                 .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        let btn_w = 104.0;
-                        let text_w = (ui.available_width() - btn_w - 26.0).max(120.0);
-                        Icon::Keyboard.paint(ui.painter(), pos2(ui.cursor().left() + 8.0, ui.cursor().top() + 10.0), 13.0, ACCENT_HI);
-                        ui.add_space(18.0);
-                        ui.allocate_ui_with_layout(
-                            vec2(text_w, 0.0),
-                            egui::Layout::top_down(egui::Align::LEFT),
-                            |ui| {
-                                ui.add(egui::Label::new(egui::RichText::new(t!("game.input_multi_banner")).size(11.5).color(TEXT2)).wrap());
-                            },
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if widgets::button(ui, None, t!("game.input_configure"), widgets::Kind::Secondary).clicked() {
-                                open_stage = true;
-                            }
-                        });
+                        let (ir, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                        Icon::Keyboard.paint(ui.painter(), ir.center(), 13.0, ACCENT_HI);
+                        ui.add(egui::Label::new(egui::RichText::new(t!("game.input_multi_banner")).size(11.5).color(TEXT2)).wrap());
+                    });
+                    ui.add_space(6.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if widgets::button(ui, None, t!("game.input_configure"), widgets::Kind::Secondary).clicked() {
+                            open_stage = true;
+                        }
                     });
                 });
         }
@@ -518,20 +528,22 @@ impl App {
                 }
                 ui.horizontal(|ui| {
                     ui.add_sized(vec2(64.0, 32.0), egui::Label::new(egui::RichText::new(t!("game.input_player", n = k + 1)).size(13.0).color(TEXT)));
-                    let cancel_w = 64.0;
-                    let pill_w = (ui.available_width() - cancel_w - 6.0).max(100.0);
-                    let (rect, _) = ui.allocate_exact_size(vec2(pill_w, 32.0), Sense::hover());
+                    let cancel_gal = ui.painter().layout_no_wrap(t!("game.input_cancel").to_string(), theme::font(12.0), TEXT2);
+                    let cancel_w = (cancel_gal.size().x + 20.0).max(56.0);
+                    let pill_w = (ui.available_width() - cancel_w - ui.spacing().item_spacing.x).max(80.0);
+                    let (rect, presp) = ui.allocate_exact_size(vec2(pill_w, 32.0), Sense::hover());
                     let p = ui.painter();
                     fx::glow(p, rect, 9.0, ACCENT.gamma_multiply(0.25), 8.0);
                     p.rect_filled(rect, 9.0, ACCENT.gamma_multiply(0.14));
                     p.rect_stroke(rect, 9.0, egui::Stroke::new(1.2, ACCENT), egui::StrokeKind::Inside);
                     let pulse = ((ui.ctx().input(|i| i.time) * 5.0).sin() as f32 * 0.5 + 0.5).clamp(0.35, 1.0);
                     fx::dot(p, pos2(rect.left() + 14.0, rect.center().y), 3.5, ACCENT_HI.gamma_multiply(pulse));
-                    let text_rect = Rect::from_min_max(pos2(rect.left() + 26.0, rect.top()), pos2(rect.right() - 8.0, rect.bottom()));
+                    let text_rect = Rect::from_min_max(pos2(rect.left() + 26.0, rect.top()), pos2((rect.right() - 8.0).max(rect.left() + 46.0), rect.bottom()));
                     let mut job = egui::text::LayoutJob::simple_singleline(t!("game.input_listening").to_string(), theme::strong(12.5), TEXT);
                     job.wrap = egui::text::TextWrapping::truncate_at_width(text_rect.width().max(20.0));
                     let g = p.layout_job(job);
                     p.with_clip_rect(text_rect).galley(pos2(text_rect.left(), rect.center().y - g.size().y / 2.0), g, TEXT);
+                    presp.on_hover_text(t!("game.input_listening"));
                     let (cr, cresp) = ui.allocate_exact_size(vec2(cancel_w, 32.0), Sense::click());
                     let chot = cresp.hovered() || cresp.has_focus();
                     let cp = ui.painter();
@@ -573,7 +585,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.add_sized(vec2(64.0, 32.0), egui::Label::new(egui::RichText::new(t!("game.input_player", n = k + 1)).size(13.0).color(TEXT2)));
                 let detect_w = 32.0;
-                let picker_w = (ui.available_width() - detect_w - 6.0).max(120.0);
+                let picker_w = (ui.available_width() - detect_w - ui.spacing().item_spacing.x).max(100.0);
                 let (rect, resp) = ui.allocate_exact_size(vec2(picker_w, 32.0), Sense::click());
                 let id = ui.make_persistent_id(("split-device-picker", key, k));
                 let popup_id = id.with("popup");
@@ -613,14 +625,17 @@ impl App {
                     }
                 }
                 let text_rect = Rect::from_min_max(pos2(left_x, rect.top()), pos2(right_x.max(left_x + 12.0), rect.bottom()));
-                let mut job = egui::text::LayoutJob::simple_singleline(display_label, theme::font(13.0), TEXT);
+                let mut job = egui::text::LayoutJob::simple_singleline(display_label.clone(), theme::font(13.0), TEXT);
                 job.wrap = egui::text::TextWrapping::truncate_at_width(text_rect.width());
                 let g = p.layout_job(job);
+                let truncated = g.elided || matches!(parsed, crate::launch::SlotInput::Custom(_));
                 p.with_clip_rect(text_rect).galley(pos2(text_rect.left(), rect.center().y - g.size().y / 2.0), g, TEXT);
                 widgets::ring(ui, &resp, 9.0);
+                let resp = if truncated { resp.on_hover_text(&display_label) } else { resp };
 
                 // Dropdown popup with quick modes, live connected devices, and Detect.
-                let pop_w = picker_w.max(264.0);
+                let max_pop_w = (ui.ctx().content_rect().right() - resp.rect.left() - 8.0).max(picker_w);
+                let pop_w = picker_w.max(264.0).min(max_pop_w);
                 egui::Popup::from_response(&resp)
                     .id(popup_id)
                     .open_memory(None)
@@ -1151,7 +1166,7 @@ fn network_switch(ui: &mut egui::Ui, o: &mut GameOptions) {
     ui.add_space(5.0);
     let sub = if o.official_servers { t!("game.net_official_sub") } else { t!("game.net_peerparty_sub") };
     ui.vertical_centered(|ui| {
-        ui.add(egui::Label::new(egui::RichText::new(sub).size(12.0).color(TEXT3)).truncate());
+        ui.add(egui::Label::new(egui::RichText::new(sub).size(12.0).color(TEXT3)).wrap());
     });
 }
 
@@ -1368,10 +1383,13 @@ pub(super) fn fold(ui: &mut egui::Ui, id: &str, icon: Icon, title: &str, sub: &s
     p.rect_filled(rect, 12.0, theme::mix(theme::CARD, theme::CARD_HI, hot.max(open * 0.4)));
     p.rect_stroke(rect, 12.0, egui::Stroke::new(1.0, theme::line()), egui::StrokeKind::Inside);
     icon.paint(p, pos2(rect.left() + 22.0, rect.center().y), 16.0, TEXT2);
-    p.text(pos2(rect.left() + 44.0, rect.center().y - 8.0), egui::Align2::LEFT_CENTER, title, theme::strong(14.0), TEXT);
-    let room = rect.width() - 44.0 - if changed { 52.0 } else { 36.0 };
+    let room = (rect.width() - 44.0 - if changed { 52.0 } else { 36.0 }).max(0.0);
+    let mut tjob = egui::text::LayoutJob::simple_singleline(title.to_string(), theme::strong(14.0), TEXT);
+    tjob.wrap = egui::text::TextWrapping::truncate_at_width(room);
+    let tg = p.layout_job(tjob);
+    p.galley(pos2(rect.left() + 44.0, rect.center().y - 8.0 - tg.size().y / 2.0), tg, TEXT);
     let mut job = egui::text::LayoutJob::simple_singleline(sub.to_string(), theme::font(12.0), TEXT3);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(room.max(0.0));
+    job.wrap = egui::text::TextWrapping::truncate_at_width(room);
     let g = p.layout_job(job);
     p.galley(pos2(rect.left() + 44.0, rect.center().y + 2.0), g, TEXT3);
     if changed {

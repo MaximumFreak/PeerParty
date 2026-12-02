@@ -234,7 +234,7 @@ pub fn segmented_wide<T: PartialEq + Clone>(ui: &mut Ui, id_salt: &str, value: &
         };
         let x = r.center().x - (22.0 + galley.size().x.min(room)) / 2.0;
         icon.paint(&p, pos2(x + 7.0, r.center().y), 14.0, color);
-        p.galley(pos2(x + 22.0, r.center().y - galley.size().y / 2.0), galley, color);
+        p.with_clip_rect(r).galley(pos2(x + 22.0, r.center().y - galley.size().y / 2.0), galley, color);
         ring(ui, &resp, R - PAD);
         if !tip.is_empty() {
             resp.on_hover_text(*tip);

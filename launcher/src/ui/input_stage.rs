@@ -330,32 +330,46 @@ pub fn show_modal(
         });
     let _ = backdrop;
 
-    let modal_w = (screen.width() - 64.0).clamp(740.0, 1080.0);
-    let modal_h = (screen.height() - 64.0).clamp(480.0, 720.0);
+    let modal_w = (screen.width() - 32.0).min(1080.0).max(320.0);
+    let modal_h = (screen.height() - 32.0).min(720.0).max(320.0);
     let modal_rect = Rect::from_center_size(screen.center(), vec2(modal_w, modal_h));
 
     egui::Area::new(egui::Id::unique("input-stage-modal"))
         .order(egui::Order::Foreground)
         .fixed_pos(modal_rect.min)
         .show(ctx, |ui| {
-            ui.set_clip_rect(modal_rect);
             let p = ui.painter();
             fx::shadow(p, modal_rect, 16.0, 36, 12, 160);
+            ui.set_clip_rect(modal_rect);
+            let p = ui.painter();
             p.rect_filled(modal_rect, 16.0, theme::SURFACE);
             p.rect_stroke(modal_rect, 16.0, Stroke::new(1.0, theme::line_strong()), egui::StrokeKind::Inside);
 
-            let frame = egui::Frame::new().inner_margin(Margin::same(20));
+            let frame = egui::Frame::new().inner_margin(Margin::same(18));
             ui.scope_builder(egui::UiBuilder::new().max_rect(modal_rect), |ui| {
                 frame.show(ui, |ui| {
                     // --- Header & Quick Presets ---
+                    let full_title = format!("{} — {}", t!("input_stage.title"), stage.game_name);
+                    let spacing_x = ui.spacing().item_spacing.x;
+                    let right_btns_w = button_width(ui, true, t!("input_stage.done"))
+                        + button_width(ui, true, t!("input_stage.monitor"))
+                        + spacing_x * 2.0
+                        + 8.0;
+                    let title_w = (ui.available_width() - 32.0 - 6.0 - spacing_x * 2.0 - right_btns_w).max(140.0);
                     ui.horizontal(|ui| {
                         let (ir, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
                         ui.painter().rect_filled(ir, 9.0, ACCENT.gamma_multiply(0.16));
                         Icon::Sliders.paint(ui.painter(), ir.center(), 16.0, ACCENT_HI);
                         ui.add_space(6.0);
                         ui.vertical(|ui| {
-                            ui.label(egui::RichText::new(format!("{} — {}", t!("input_stage.title"), stage.game_name)).font(theme::strong(17.0)).color(TEXT));
-                            ui.label(egui::RichText::new(t!("input_stage.sub")).size(12.0).color(TEXT2));
+                            ui.set_width(title_w);
+                            ui.set_max_width(title_w);
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(&full_title).font(theme::strong(17.0)).color(TEXT))
+                                    .truncate(),
+                            )
+                            .on_hover_text(&full_title);
+                            ui.add(egui::Label::new(egui::RichText::new(t!("input_stage.sub")).size(12.0).color(TEXT2)).wrap());
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if widgets::button(ui, Some(Icon::Check), t!("input_stage.done"), widgets::Kind::Primary).clicked() {
@@ -431,18 +445,35 @@ pub fn show_modal(
                             .inner_margin(Margin::symmetric(12, 8));
                         let mut advance = false;
                         let mut finish = false;
+                        let is_last = slot + 1 >= count;
+                        let next_lbl = if is_last { t!("input_stage.wizard_done") } else { t!("input_stage.wizard_next") };
                         let banner_resp = banner.show(ui, |ui| {
+                            let sx = ui.spacing().item_spacing.x;
+                            let btns_w = button_width(ui, false, t!("game.input_cancel"))
+                                + button_width(ui, false, next_lbl)
+                                + sx * 2.0
+                                + 8.0;
+                            let prompt_w = (ui.available_width() - 12.0 - sx - btns_w).max(120.0);
                             ui.horizontal(|ui| {
                                 let pulse = ((ctx.input(|i| i.time) * 5.0).sin() as f32 * 0.5 + 0.5).clamp(0.4, 1.0);
                                 let (dr, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
                                 fx::dot(ui.painter(), dr.center(), 4.5, col.gamma_multiply(pulse));
-                                ui.label(egui::RichText::new(t!("input_stage.wizard_prompt", n = slot + 1)).font(theme::strong(13.0)).color(TEXT));
+                                ui.vertical(|ui| {
+                                    ui.set_width(prompt_w);
+                                    ui.set_max_width(prompt_w);
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(t!("input_stage.wizard_prompt", n = slot + 1))
+                                                .font(theme::strong(13.0))
+                                                .color(TEXT),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     if widgets::button(ui, None, t!("game.input_cancel"), widgets::Kind::Ghost).clicked() {
                                         finish = true;
                                     }
-                                    let is_last = slot + 1 >= count;
-                                    let next_lbl = if is_last { t!("input_stage.wizard_done") } else { t!("input_stage.wizard_next") };
                                     if widgets::button(ui, None, next_lbl, widgets::Kind::Primary).clicked() {
                                         if is_last {
                                             finish = true;
@@ -464,29 +495,78 @@ pub fn show_modal(
                             wiz.last_pad_id = None;
                             wiz.pad_armed = false;
                         }
+                    } else if let Some(sel) = stage.selected.clone() {
+                        ui.add_space(6.0);
+                        let mut clear_sel = false;
+                        egui::Frame::new()
+                            .fill(ACCENT.gamma_multiply(0.14))
+                            .stroke(Stroke::new(1.0, ACCENT.gamma_multiply(0.6)))
+                            .corner_radius(CornerRadius::same(9))
+                            .inner_margin(Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                let cancel_w = mini_btn_width(ui, t!("game.input_cancel")) + ui.spacing().item_spacing.x + 8.0;
+                                let text_w = (ui.available_width() - cancel_w).max(120.0);
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.set_width(text_w);
+                                        ui.set_max_width(text_w);
+                                        let (_, lbl) = sel.name_entry();
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(format!("{lbl} — {}", t!("input_stage.select_hint")))
+                                                    .size(12.0)
+                                                    .color(TEXT),
+                                            )
+                                            .wrap(),
+                                        );
+                                    });
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if mini_btn(ui, t!("game.input_cancel"), TEXT2) {
+                                            clear_sel = true;
+                                        }
+                                    });
+                                });
+                            });
+                        if clear_sel {
+                            stage.selected = None;
+                        }
                     }
 
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
 
-                    // Reserve space for optional live monitor drawer at the bottom.
-                    let monitor_h = if stage.show_monitor { 108.0 } else { 0.0 };
-                    let body_h = (ui.available_height() - monitor_h - if stage.show_monitor { 10.0 } else { 0.0 }).max(200.0);
+                    // Reserve space for optional live monitor drawer at the bottom without
+                    // ever pushing the body or drawer past the modal's bottom edge.
+                    let avail_h = ui.available_height();
+                    let monitor_reserve = if stage.show_monitor { 114.0 } else { 0.0 };
+                    let body_h = (avail_h - monitor_reserve).max(120.0).min(avail_h);
 
                     ui.allocate_ui_with_layout(vec2(ui.available_width(), body_h), egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                        let gap_cols = 12.0;
+                        let total_w = ui.available_width();
                         // --- Left Column: Live Hardware Dock ---
-                        let dock_w = (ui.available_width() * 0.34).clamp(240.0, 320.0);
+                        let dock_w = (total_w * 0.34).clamp(160.0, 300.0).min(((total_w - gap_cols) * 0.45).max(120.0));
+                        let cards_w = (total_w - dock_w - gap_cols).max(120.0);
+                        ui.spacing_mut().item_spacing.x = 0.0;
                         ui.allocate_ui_with_layout(vec2(dock_w, body_h), egui::Layout::top_down(egui::Align::Min), |ui| {
                             egui::Frame::new()
                                 .fill(theme::BG)
                                 .stroke(Stroke::new(1.0, theme::line()))
                                 .corner_radius(CornerRadius::same(12))
-                                .inner_margin(Margin::same(12))
+                                .inner_margin(Margin::same(10))
                                 .show(ui, |ui| {
-                                    ui.set_min_height(body_h - 24.0);
+                                    ui.set_min_width((dock_w - 20.0).max(160.0));
+                                    ui.set_min_height((body_h - 20.0).max(80.0));
                                     ui.label(egui::RichText::new(t!("input_stage.dock_title")).font(theme::strong(13.5)).color(TEXT));
-                                    ui.label(egui::RichText::new(t!("input_stage.select_hint")).size(11.0).color(TEXT3));
+                                    ui.add(egui::Label::new(egui::RichText::new(t!("input_stage.select_hint")).size(11.0).color(TEXT3)).wrap());
                                     ui.add_space(6.0);
-                                    egui::ScrollArea::vertical().id_salt("input-stage-dock").show(ui, |ui| {
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("input-stage-dock")
+                                        .auto_shrink([false, false])
+                                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+                                        .show(ui, |ui| {
+                                            egui::Frame::new()
+                                                .inner_margin(Margin { left: 0, right: 6, top: 0, bottom: 0 })
+                                                .show(ui, |ui| {
                                         // Keyboards
                                         dock_section(ui, t!("input_stage.sec_keyboards"));
                                         let kbs: Vec<&KbmDeviceInfo> = kbm.iter().filter(|d| d.kind == KbmKind::Keyboard).collect();
@@ -596,55 +676,62 @@ pub fn show_modal(
                                                 }
                                             }
                                         }
+                                                });
                                     });
                                 });
                         });
 
-                        ui.add_space(12.0);
+                        ui.add_space(gap_cols);
 
                         // --- Right Column: Color-Coded Instance Cards ---
-                        let cards_w = ui.available_width();
                         ui.allocate_ui_with_layout(vec2(cards_w, body_h), egui::Layout::top_down(egui::Align::Min), |ui| {
-                            egui::ScrollArea::vertical().id_salt("input-stage-cards").show(ui, |ui| {
-                                let cols = if cards_w >= 540.0 { 2 } else { 1 };
-                                let gap = 10.0;
-                                let card_w = ((cards_w - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(240.0);
-                                let mut row_start = 0;
-                                while row_start < count {
-                                    ui.horizontal_top(|ui| {
-                                        for col_i in 0..cols {
-                                            let idx = row_start + col_i;
-                                            if idx >= count {
-                                                break;
+                            egui::ScrollArea::vertical()
+                                .id_salt("input-stage-cards")
+                                .auto_shrink([false, false])
+                                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+                                .show(ui, |ui| {
+                                    egui::Frame::new()
+                                        .inner_margin(Margin { left: 0, right: 8, top: 0, bottom: 2 })
+                                        .show(ui, |ui| {
+                                            let avail_w = ui.available_width();
+                                            let cols = if avail_w >= 480.0 { 2 } else { 1 };
+                                            let gap = 10.0;
+                                            let card_w = ((avail_w - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(200.0);
+                                            let mut row_start = 0;
+                                            while row_start < count {
+                                                ui.horizontal_top(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = gap;
+                                                    for col_i in 0..cols {
+                                                        let idx = row_start + col_i;
+                                                        if idx >= count {
+                                                            break;
+                                                        }
+                                                        let pname = player_names.get(idx).cloned().unwrap_or_else(|| t!("game.input_player", n = idx + 1));
+                                                        let wiz_focus = stage.wizard.as_ref().is_some_and(|w| w.slot == idx);
+                                                        if draw_instance_card(
+                                                            ui,
+                                                            idx,
+                                                            card_w,
+                                                            &pname,
+                                                            &mut profiles,
+                                                            stage.selected.as_ref(),
+                                                            wiz_focus,
+                                                            kbm,
+                                                            pads,
+                                                            &mut o.split_input_names,
+                                                        ) {
+                                                            if stage.selected.is_some() {
+                                                                stage.selected = None;
+                                                            }
+                                                            changed = true;
+                                                        }
+                                                    }
+                                                });
+                                                ui.add_space(2.0);
+                                                row_start += cols;
                                             }
-                                            if col_i > 0 {
-                                                ui.add_space(gap);
-                                            }
-                                            let pname = player_names.get(idx).cloned().unwrap_or_else(|| t!("game.input_player", n = idx + 1));
-                                            let wiz_focus = stage.wizard.as_ref().is_some_and(|w| w.slot == idx);
-                                            if draw_instance_card(
-                                                ui,
-                                                idx,
-                                                card_w,
-                                                &pname,
-                                                &mut profiles,
-                                                stage.selected.as_ref(),
-                                                wiz_focus,
-                                                kbm,
-                                                pads,
-                                                &mut o.split_input_names,
-                                            ) {
-                                                if stage.selected.is_some() {
-                                                    stage.selected = None;
-                                                }
-                                                changed = true;
-                                            }
-                                        }
-                                    });
-                                    ui.add_space(gap);
-                                    row_start += cols;
-                                }
-                            });
+                                        });
+                                });
                         });
                     });
 
@@ -663,7 +750,7 @@ pub fn show_modal(
                             .inner_margin(Margin::symmetric(12, 8))
                             .show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     ui.label(egui::RichText::new(t!("input_stage.monitor")).font(theme::strong(12.0)).color(TEXT));
                                     ui.separator();
                                     ui.label(egui::RichText::new(cursor_mode).size(11.5).color(ACCENT_HI));
@@ -673,18 +760,53 @@ pub fn show_modal(
                                     ui.label(egui::RichText::new(format!("{kb_n} KB · {ms_n} Mice · {} Pads", pads.len())).size(11.5).color(TEXT2));
                                 });
                                 ui.add_space(4.0);
-                                ui.horizontal_wrapped(|ui| {
-                                    for (i, prof) in profiles.iter().enumerate() {
-                                        let col = PLAYER_COLORS[i % PLAYER_COLORS.len()];
-                                        ui.label(egui::RichText::new(format!("P{}: {}", i + 1, prof.to_token())).size(11.0).color(col));
-                                        ui.add_space(8.0);
-                                    }
-                                });
+                                egui::ScrollArea::vertical()
+                                    .id_salt("input-stage-monitor-tokens")
+                                    .max_height(52.0)
+                                    .show(ui, |ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            for (i, prof) in profiles.iter().enumerate() {
+                                                let col = PLAYER_COLORS[i % PLAYER_COLORS.len()];
+                                                ui.label(egui::RichText::new(format!("P{}: {}", i + 1, prof.to_token())).size(11.0).color(col));
+                                                ui.add_space(8.0);
+                                            }
+                                        });
+                                    });
                             });
                     }
                 });
             });
         });
+
+    // Floating drag-and-drop ghost pill under the cursor while dragging a device.
+    if let Some(drag_dev) = egui::DragAndDrop::payload::<StageDevice>(ctx)
+        && let Some(pos) = ctx.pointer_hover_pos()
+    {
+        let (icon, label) = match drag_dev.as_ref() {
+            StageDevice::Keyboard { label, .. } => (Icon::Keyboard, label.as_str()),
+            StageDevice::Mouse { label, .. } => (Icon::Sliders, label.as_str()),
+            StageDevice::Pad { label, .. } => (Icon::Gamepad, label.as_str()),
+        };
+        egui::Area::new(egui::Id::unique("input-stage-drag-ghost"))
+            .order(egui::Order::Tooltip)
+            .constrain(true)
+            .interactable(false)
+            .fixed_pos(pos + vec2(14.0, 14.0))
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(theme::CARD_HI)
+                    .stroke(Stroke::new(1.2, ACCENT_HI))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(10, 5))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (ir, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                            icon.paint(ui.painter(), ir.center(), 13.0, ACCENT_HI);
+                            ui.label(egui::RichText::new(label).font(theme::strong(12.0)).color(TEXT));
+                        });
+                    });
+            });
+    }
 
     // Step the "Press to Assign All" guided wizard after modal controls so clicking
     // Next/Cancel or pressing Escape never accidentally pins that mouse/keyboard.
@@ -814,9 +936,15 @@ fn draw_dock_device(
 
     // Quick-assign P1..PN mini-buttons at bottom-right (compute left edge first so the
     // bottom sub-row truncates cleanly without overlapping the pills).
-    let pill_w = 22.0;
+    let (pill_w, pill_gap, pill_font) = if player_count <= 4 {
+        (22.0, 3.0, 9.5)
+    } else if player_count <= 6 {
+        (19.0, 2.0, 9.0)
+    } else {
+        (17.0, 2.0, 8.5)
+    };
     let pill_h = 16.0;
-    let pills_total_w = if player_count > 0 { player_count as f32 * pill_w + (player_count - 1) as f32 * 3.0 } else { 0.0 };
+    let pills_total_w = if player_count > 0 { player_count as f32 * pill_w + (player_count - 1) as f32 * pill_gap } else { 0.0 };
     let pills_left = rect.right() - 8.0 - pills_total_w;
 
     // Bottom sub-row: badge + active indicator on left, clipped before the P1..PN pills.
@@ -826,14 +954,17 @@ fn draw_dock_device(
         badge.to_string()
     };
     let sub_col = if active { GOOD } else { TEXT3 };
-    let sub_rect = Rect::from_min_max(
-        pos2(rect.left() + 34.0, rect.bottom() - 21.0),
-        pos2((pills_left - 6.0).max(rect.left() + 54.0), rect.bottom() - 3.0),
-    );
-    let mut sjob = egui::text::LayoutJob::simple_singleline(sub, theme::font(10.5), sub_col);
-    sjob.wrap = egui::text::TextWrapping::truncate_at_width(sub_rect.width());
-    let sgal = p.layout_job(sjob);
-    p.with_clip_rect(sub_rect).galley(pos2(sub_rect.left(), sub_rect.center().y - sgal.size().y / 2.0), sgal, sub_col);
+    let sub_right = (pills_left - 6.0).max(rect.left() + 34.0);
+    if sub_right > rect.left() + 44.0 {
+        let sub_rect = Rect::from_min_max(
+            pos2(rect.left() + 34.0, rect.bottom() - 21.0),
+            pos2(sub_right, rect.bottom() - 3.0),
+        );
+        let mut sjob = egui::text::LayoutJob::simple_singleline(sub, theme::font(10.5), sub_col);
+        sjob.wrap = egui::text::TextWrapping::truncate_at_width(sub_rect.width());
+        let sgal = p.layout_job(sjob);
+        p.with_clip_rect(sub_rect).galley(pos2(sub_rect.left(), sub_rect.center().y - sgal.size().y / 2.0), sgal, sub_col);
+    }
 
     let mut px = rect.right() - 8.0;
     let mut pill_clicked = false;
@@ -851,18 +982,20 @@ fn draw_dock_device(
             Color32::from_white_alpha(10)
         };
         ui.painter().rect_filled(pr, 4.0, fill);
-        ui.painter().text(pr.center(), Align2::CENTER_CENTER, format!("P{}", i + 1), theme::strong(9.5), if is_owner || presp.hovered() { pcol } else { TEXT3 });
+        ui.painter().text(pr.center(), Align2::CENTER_CENTER, format!("P{}", i + 1), theme::strong(pill_font), if is_owner || presp.hovered() { pcol } else { TEXT3 });
         if presp.clicked() {
             result = Some(Some(i));
             pill_clicked = true;
         }
-        px -= 3.0;
+        presp.on_hover_text(t!("game.input_player", n = i + 1));
+        px -= pill_gap;
     }
 
     if !pill_clicked && resp.clicked() {
         result = Some(None);
     }
-    ui.add_space(5.0);
+    resp.on_hover_text(if badge.is_empty() { label.to_string() } else { format!("{label}\n{badge}") });
+    ui.add_space(4.0);
     result
 }
 
@@ -899,18 +1032,28 @@ fn draw_instance_card(
         .fill(theme::CARD)
         .stroke(Stroke::new(if wizard_focus { 1.8 } else { 1.0 }, border_col))
         .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::same(12));
+        .inner_margin(Margin::same(10));
 
     let resp = card.show(ui, |ui| {
-        ui.set_width(width - 24.0);
-        // Header row: player pill + name + mode / reset controls.
+        let inner_w = (width - 20.0).max(160.0);
+        ui.set_width(inner_w);
+        // Header row: player pill + name (constrained so right buttons never overflow) + mode / reset controls.
+        let sx = ui.spacing().item_spacing.x;
+        let show_reset = !profiles[idx].is_auto();
+        let watch_w = mini_btn_width(ui, t!("input_stage.watch_only"));
+        let reset_w = if show_reset { mini_btn_width(ui, t!("input_stage.reset")) + sx } else { 0.0 };
+        let name_w = (inner_w - 28.0 - watch_w - reset_w - sx * 2.0 - 4.0).max(36.0);
         ui.horizontal(|ui| {
             let (pr, _) = ui.allocate_exact_size(vec2(28.0, 22.0), Sense::hover());
             ui.painter().rect_filled(pr, 6.0, accent.gamma_multiply(0.22));
             ui.painter().text(pr.center(), Align2::CENTER_CENTER, format!("P{}", idx + 1), theme::strong(11.5), accent);
-            ui.add(egui::Label::new(egui::RichText::new(player_name).font(theme::strong(13.5)).color(TEXT)).truncate());
+            ui.allocate_ui_with_layout(vec2(name_w, 22.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_max_width(name_w);
+                ui.add(egui::Label::new(egui::RichText::new(player_name).font(theme::strong(13.0)).color(TEXT)).truncate())
+                    .on_hover_text(player_name);
+            });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if !profiles[idx].is_auto() {
+                if show_reset {
                     if mini_btn(ui, t!("input_stage.reset"), TEXT3) {
                         profiles[idx] = InstanceInputs::auto();
                         changed = true;
@@ -924,7 +1067,7 @@ fn draw_instance_card(
             });
         });
 
-        ui.add_space(8.0);
+        ui.add_space(6.0);
 
         if profiles[idx].mode == InstanceInputMode::WatchOnly {
             ui.label(egui::RichText::new(t!("input_stage.watch_only")).size(12.0).color(TEXT3));
@@ -955,7 +1098,7 @@ fn draw_instance_card(
             }
         }
 
-        ui.add_space(4.0);
+        ui.add_space(3.0);
 
         // --- Independent Mouse Slot ---
         let (ms_text, ms_col, ms_pinned) = match profiles[idx].mouse {
@@ -981,7 +1124,7 @@ fn draw_instance_card(
             }
         }
 
-        ui.add_space(6.0);
+        ui.add_space(5.0);
 
         // --- Stacked Controller Ports (0..=8) ---
         let mut remove_port: Option<usize> = None;
@@ -1004,9 +1147,18 @@ fn draw_instance_card(
                 }
             };
             ui.horizontal(|ui| {
-                let btn_area = if pad_len > 1 { 62.0 } else { 24.0 };
-                let row_w = (ui.available_width() - btn_area).max(100.0);
-                let (r, _) = ui.allocate_exact_size(vec2(row_w, 26.0), Sense::hover());
+                let sx = ui.spacing().item_spacing.x;
+                let show_up = pad_len > 1 && port_i > 0;
+                let show_down = pad_len > 1 && port_i + 1 < pad_len;
+                let mut btn_area = mini_btn_width(ui, "×") + sx;
+                if show_up {
+                    btn_area += mini_btn_width(ui, "↑") + sx;
+                }
+                if show_down {
+                    btn_area += mini_btn_width(ui, "↓") + sx;
+                }
+                let row_w = (ui.available_width() - btn_area).max(60.0);
+                let (r, rresp) = ui.allocate_exact_size(vec2(row_w, 24.0), Sense::hover());
                 let p = ui.painter();
                 p.rect_filled(r, 7.0, theme::FIELD);
                 p.rect_stroke(r, 7.0, Stroke::new(1.0, theme::line()), egui::StrokeKind::Inside);
@@ -1018,25 +1170,24 @@ fn draw_instance_card(
                     Icon::Gamepad.paint(p, pos2(x + 5.0, r.center().y), 12.0, TEXT2);
                     x += 16.0;
                 }
-                let tr = Rect::from_min_max(pos2(x, r.top()), pos2(r.right() - 6.0, r.bottom()));
-                let mut job = egui::text::LayoutJob::simple_singleline(label, theme::font(11.5), col);
+                let tr = Rect::from_min_max(pos2(x, r.top()), pos2((r.right() - 6.0).max(x + 12.0), r.bottom()));
+                let mut job = egui::text::LayoutJob::simple_singleline(label.clone(), theme::font(11.5), col);
                 job.wrap = egui::text::TextWrapping::truncate_at_width(tr.width());
                 let g = p.layout_job(job);
                 p.with_clip_rect(tr).galley(pos2(tr.left(), r.center().y - g.size().y / 2.0), g, col);
+                rresp.on_hover_text(&label);
 
-                if pad_len > 1 {
-                    if port_i > 0 && mini_btn(ui, "↑", TEXT2) {
-                        swap_ports = Some((port_i, port_i - 1));
-                    }
-                    if port_i + 1 < pad_len && mini_btn(ui, "↓", TEXT2) {
-                        swap_ports = Some((port_i, port_i + 1));
-                    }
+                if show_up && mini_btn(ui, "↑", TEXT2) {
+                    swap_ports = Some((port_i, port_i - 1));
+                }
+                if show_down && mini_btn(ui, "↓", TEXT2) {
+                    swap_ports = Some((port_i, port_i + 1));
                 }
                 if mini_btn(ui, "×", TEXT3) {
                     remove_port = Some(port_i);
                 }
             });
-            ui.add_space(3.0);
+            ui.add_space(2.0);
         }
         if let Some((a, b)) = swap_ports {
             profiles[idx].pads.swap(a, b);
@@ -1091,14 +1242,14 @@ enum SlotAction {
 fn draw_slot_row(ui: &mut egui::Ui, icon: Icon, label: &str, color: Color32, show_clear: bool) -> Option<SlotAction> {
     let mut act = None;
     ui.horizontal(|ui| {
-        let clear_w = if show_clear { 24.0 } else { 0.0 };
-        let row_w = (ui.available_width() - clear_w).max(100.0);
-        let (r, resp) = ui.allocate_exact_size(vec2(row_w, 26.0), Sense::click());
+        let clear_w = if show_clear { mini_btn_width(ui, "×") + ui.spacing().item_spacing.x } else { 0.0 };
+        let row_w = (ui.available_width() - clear_w).max(60.0);
+        let (r, resp) = ui.allocate_exact_size(vec2(row_w, 24.0), Sense::click());
         let p = ui.painter();
         p.rect_filled(r, 7.0, if resp.hovered() { theme::CARD_HI } else { theme::FIELD });
         p.rect_stroke(r, 7.0, Stroke::new(1.0, if resp.hovered() { theme::line_strong() } else { theme::line() }), egui::StrokeKind::Inside);
         icon.paint(p, pos2(r.left() + 13.0, r.center().y), 12.5, color);
-        let tr = Rect::from_min_max(pos2(r.left() + 26.0, r.top()), pos2(r.right() - 6.0, r.bottom()));
+        let tr = Rect::from_min_max(pos2(r.left() + 26.0, r.top()), pos2((r.right() - 6.0).max(r.left() + 38.0), r.bottom()));
         let mut job = egui::text::LayoutJob::simple_singleline(label.to_string(), theme::font(11.5), color);
         job.wrap = egui::text::TextWrapping::truncate_at_width(tr.width());
         let g = p.layout_job(job);
@@ -1107,11 +1258,22 @@ fn draw_slot_row(ui: &mut egui::Ui, icon: Icon, label: &str, color: Color32, sho
         if resp.clicked() {
             act = Some(SlotAction::Click);
         }
+        resp.on_hover_text(label);
         if show_clear && mini_btn(ui, "×", TEXT3) {
             act = Some(SlotAction::Clear);
         }
     });
     act
+}
+
+fn button_width(ui: &egui::Ui, has_icon: bool, label: &str) -> f32 {
+    let galley = ui.painter().layout_no_wrap(label.to_string(), theme::strong(14.0), TEXT);
+    let icon_w = if has_icon { if label.is_empty() { 16.0 } else { 24.0 } } else { 0.0 };
+    galley.size().x + icon_w + if label.is_empty() { 18.0 } else { 30.0 }
+}
+
+fn mini_btn_width(ui: &egui::Ui, label: &str) -> f32 {
+    ui.painter().layout_no_wrap(label.to_string(), theme::strong(11.0), TEXT).size().x + 12.0
 }
 
 fn mini_btn(ui: &mut egui::Ui, label: &str, color: Color32) -> bool {
