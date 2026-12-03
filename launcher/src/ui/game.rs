@@ -775,25 +775,84 @@ impl App {
     /// The program, when this is a Steam game (a `steam_api` in its folder) whose app id
     /// can't be found (steamid.rs), so Steam won't know which game it is. Not for Epic's
     /// or GOG's copies, which can carry an unused `steam_api` from the Steam version.
-    /// The folder is looked through once; the id again every few seconds while the panel
-    /// shows, so adding a steam_appid.txt clears the note.
+    /// Runs off the UI thread so large game folders never stall opening the panel; the id
+    /// is rechecked every few seconds while the panel shows, so adding a steam_appid.txt
+    /// clears the note.
     fn steam_id_missing(&mut self, g: &super::scan::Game, key: &str) -> Option<std::path::PathBuf> {
         if matches!(g.source, Source::Xbox | Source::Epic | Source::Gog) {
             return None;
         }
         let exe = self.settings.options(key).exe.unwrap_or_else(|| g.exe.clone());
         let now = std::time::Instant::now();
-        let fresh = |at: std::time::Instant| now.duration_since(at) < Duration::from_secs(5);
-        let entry = self.checks.steam_ids.entry(exe.clone()).or_insert_with(|| {
-            let look = crate::steamid::Game::look(&exe, Some(&g.dir));
-            let missing = look.missing(&exe);
-            (look, missing, now)
-        });
-        if entry.0.uses_steam && !fresh(entry.2) {
-            entry.1 = entry.0.missing(&exe);
-            entry.2 = now;
+        let fresh = |at: std::time::Instant| at.elapsed() < Duration::from_secs(5);
+        if !self.checks.steam_ids.contains_key(&exe) {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let exe_bg = exe.clone();
+            let dir_bg = g.dir.clone();
+            let ctx = self.ctx.clone();
+            std::thread::spawn(move || {
+                // Skip walking the game folder when the Steam library manifest or an
+                // adjacent steam_appid.txt already supplies the app id.
+                let res = if crate::steamid::quick_app_id(&exe_bg).is_some() {
+                    (crate::steamid::Game::none(), false)
+                } else {
+                    let look = crate::steamid::Game::look(&exe_bg, Some(&dir_bg));
+                    let missing = look.missing(&exe_bg);
+                    (look, missing)
+                };
+                let _ = tx.send(res);
+                ctx.request_repaint();
+            });
+            self.checks.steam_ids.insert(exe, super::SteamIdState::Checking(rx));
+            return None;
         }
-        entry.1.then_some(exe)
+        let mut transition = None;
+        let result = match self.checks.steam_ids.get_mut(&exe) {
+            Some(super::SteamIdState::Checking(rx)) => match rx.try_recv() {
+                Ok((look, missing)) => {
+                    transition = Some((look, missing));
+                    missing.then_some(exe.clone())
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(_) => {
+                    transition = Some((crate::steamid::Game::none(), false));
+                    None
+                }
+            },
+            Some(super::SteamIdState::Ready { look, missing, at, recheck }) => {
+                if let Some(rx) = recheck {
+                    match rx.try_recv() {
+                        Ok(m) => {
+                            *missing = m;
+                            *at = now;
+                            *recheck = None;
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                        Err(_) => {
+                            *at = now;
+                            *recheck = None;
+                        }
+                    }
+                }
+                if look.uses_steam && !fresh(*at) && recheck.is_none() {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let look_bg = look.clone();
+                    let exe_bg = exe.clone();
+                    let ctx = self.ctx.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(look_bg.missing(&exe_bg));
+                        ctx.request_repaint();
+                    });
+                    *recheck = Some(rx);
+                }
+                (*missing).then_some(exe.clone())
+            }
+            None => None,
+        };
+        if let Some((look, missing)) = transition {
+            self.checks.steam_ids.insert(exe, super::SteamIdState::Ready { look, missing, at: now, recheck: None });
+        }
+        result
     }
 
     /// Who can play with you in this game: people on this network (unless the firewall

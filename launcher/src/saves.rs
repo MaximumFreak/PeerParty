@@ -771,7 +771,8 @@ impl GameSaves {
         }
         let account = found.iter().find_map(|d| if let Discovered::SteamId(id) = d { Some(*id as u32) } else { None })?;
         let exe = self.exe.as_deref()?;
-        let app = crate::steamid::Game::look(exe, self.roots.game_dir.as_deref().map(Path::new)).app_id(exe)?;
+        let app = crate::steamid::quick_app_id(exe)
+            .or_else(|| crate::steamid::Game::look(exe, self.roots.game_dir.as_deref().map(Path::new)).app_id(exe))?;
         let dir = reg::steam_path()?.join("userdata").join(account.to_string()).join(app).join("remote");
         dir.is_dir().then_some(dir)
     }
@@ -785,6 +786,17 @@ impl GameSaves {
     /// Whether any later player has saves of its own here.
     pub fn later_players_have_saves(&self) -> bool {
         (1..layout::MAX_PLAYERS).any(|s| self.player_dir(s).join("fs").exists() || self.player_dir(s).join(layout::STEAM_REMOTE).exists())
+    }
+
+    /// Fast check (no game-folder scan or shell-folder lookup) for whether any later
+    /// player has saves of its own for `key` (the listed exe, lowercase: `store::key_of`).
+    pub fn has_later_players(key: &str) -> bool {
+        let data = crate::platform::data_dir();
+        let id = layout::game_id(key);
+        (1..layout::MAX_PLAYERS).any(|s| {
+            let dir = layout::player_dir(&data, &id, s);
+            dir.join("fs").exists() || dir.join(layout::STEAM_REMOTE).exists()
+        })
     }
 }
 

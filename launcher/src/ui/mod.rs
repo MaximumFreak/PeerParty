@@ -596,6 +596,18 @@ impl InputNav {
     }
 }
 
+/// Async Steam app-id check for one program (steamid.rs), so opening a large game folder
+/// never blocks the UI thread.
+pub(super) enum SteamIdState {
+    Checking(Receiver<(crate::steamid::Game, bool)>),
+    Ready {
+        look: crate::steamid::Game,
+        missing: bool,
+        at: Instant,
+        recheck: Option<Receiver<bool>>,
+    },
+}
+
 /// Background system checks: Windows Firewall, Steam app ids, invites, and update notices.
 struct SystemChecks {
     /// Reads Windows Firewall's rules for the warnings.
@@ -606,9 +618,8 @@ struct SystemChecks {
     fixing: Option<Receiver<(String, bool)>>,
     /// The "Invite players at home" button's answer, while it is awaited.
     inviting: Option<Receiver<bool>>,
-    /// Per program: its game folder looked through, whether its Steam app id can't be
-    /// found, and when that was checked (steamid.rs).
-    steam_ids: HashMap<PathBuf, (crate::steamid::Game, bool, Instant)>,
+    /// Per program: async Steam app-id check state (steamid.rs).
+    steam_ids: HashMap<PathBuf, SteamIdState>,
     /// The real window, not a test's or a preview's: it may ask GitHub for updates.
     live: bool,
     /// The newer version already announced.
@@ -1153,7 +1164,9 @@ impl App {
             return None;
         }
         let exe = self.settings.options(key).exe.unwrap_or_else(|| g.exe.clone());
-        Some((self.checks.firewall.verdict(&exe), exe))
+        let ctx = self.ctx.clone();
+        let v = self.checks.firewall.verdict_nonblocking(&exe, move || ctx.request_repaint())?;
+        Some((v, exe))
     }
 
     fn make_bat(&mut self, key: &str) {
@@ -1526,7 +1539,8 @@ impl App {
                         if g.source == Source::Xbox {
                             continue;
                         }
-                        let v = self.checks.firewall.verdict(&exe);
+                        let ctx = self.ctx.clone();
+                        let Some(v) = self.checks.firewall.verdict_nonblocking(&exe, move || ctx.request_repaint()) else { continue };
                         if v.blocked() {
                             widgets::note(ui, Icon::Shield, theme::WARN, &t!("nav.firewall_blocks", game = g_name));
                             if widgets::button(ui, Some(Icon::Shield), t!("common.fix"), widgets::Kind::Secondary).clicked() {

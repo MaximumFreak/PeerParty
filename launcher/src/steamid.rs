@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use crate::ui::scan::{acf_value, steam_dir, steam_libraries};
 
 /// What a look through the game's folder found.
+#[derive(Clone)]
 pub struct Game {
     /// A `steam_api.dll` or `steam_api64.dll` is in it: the game uses Steam.
     pub uses_steam: bool,
@@ -82,6 +83,12 @@ impl Game {
     pub fn missing(&self, exe: &Path) -> bool {
         self.uses_steam && self.app_id(exe).is_none()
     }
+}
+
+/// Fast app id lookup that never walks the game's folder: checks the Steam library
+/// manifest the exe sits under, or a `steam_appid.txt` right beside the exe.
+pub fn quick_app_id(exe: &Path) -> Option<String> {
+    library(exe).or_else(|| exe.parent().and_then(txt))
 }
 
 /// The manifest of the Steam library the exe is installed in: the exe sits under
@@ -149,7 +156,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(library(&game.join("game.exe")).as_deref(), Some("42"));
+        assert_eq!(quick_app_id(&game.join("game.exe")).as_deref(), Some("42"));
         assert_eq!(library(&lib.join("elsewhere.exe")), None);
+        assert_eq!(quick_app_id(&lib.join("elsewhere.exe")), None);
         let _ = fs::remove_dir_all(&lib);
     }
 
@@ -175,9 +184,12 @@ mod tests {
 
         // Next to the program the starter starts.
         fs::write(shipping.join("steam_appid.txt"), "480\n").unwrap();
+        assert_eq!(quick_app_id(&starter), None);
+        assert_eq!(quick_app_id(&shipping.join("Game-Win64-Shipping.exe")).as_deref(), Some("480"));
         assert_eq!(Game::look(&starter, Some(&root)).app_id(&starter).as_deref(), Some("480"));
         // Next to the starter, which comes first.
         fs::write(root.join("steam_appid.txt"), "481").unwrap();
+        assert_eq!(quick_app_id(&starter).as_deref(), Some("481"));
         assert_eq!(Game::look(&starter, Some(&root)).app_id(&starter).as_deref(), Some("481"));
         let _ = fs::remove_dir_all(&root);
     }

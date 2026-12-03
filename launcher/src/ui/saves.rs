@@ -29,11 +29,12 @@ pub enum Op {
     PlaySolo(u32),
 }
 
-/// The card's state: the players' saves as last looked at (looking walks their folders,
-/// so not every frame), and the transfer's choice.
+/// The card's state: the players' saves as last looked at (looking walks their folders
+/// off the UI thread, so opening the panel never stalls), and the transfer's choice.
 #[derive(Default)]
 pub struct SavesView {
     seen: Option<(String, Instant, Vec<PlayerSaves>, bool)>,
+    loading: Option<(String, std::sync::mpsc::Receiver<(Vec<PlayerSaves>, bool)>)>,
     /// Whether a later player has saves, by game: looked at often (the panel asks each
     /// frame whether to show the card), so only whether their folders are there.
     later: Option<(String, Instant, bool)>,
@@ -87,23 +88,68 @@ impl App {
         if set.is_empty() { format!("{main} ({})", slot + 1) } else { set.to_string() }
     }
 
-    /// The players' saves for the card, looked at again every few seconds.
+    /// The players' saves for the card, inspected off the UI thread and refreshed every
+    /// few seconds without blocking.
     pub(super) fn saves_seen(&mut self, key: &str, g: &Game, o: &GameOptions) -> (Vec<PlayerSaves>, bool) {
-        let fresh = self.saves_view.seen.as_ref().is_some_and(|(k, at, ..)| k == key && at.elapsed() < LOOK_AGAIN);
-        if !fresh {
-            let saves = game_saves(g, o, &self.settings.folders);
-            let known = !saves.discovered().is_empty();
-            self.saves_view.seen = Some((key.to_string(), Instant::now(), saves.inspect(), known));
+        if let Some((lk, rx)) = &self.saves_view.loading {
+            match rx.try_recv() {
+                Ok((list, known)) => {
+                    if lk == key {
+                        self.saves_view.seen = Some((key.to_string(), Instant::now(), list, known));
+                    }
+                    self.saves_view.loading = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(_) => {
+                    if lk == key {
+                        // Back off for LOOK_AGAIN instead of respawning every frame if a worker fails.
+                        if let Some((k, at, ..)) = &mut self.saves_view.seen {
+                            if k == key {
+                                *at = Instant::now();
+                            } else {
+                                self.saves_view.seen = Some((key.to_string(), Instant::now(), Vec::new(), true));
+                            }
+                        } else {
+                            self.saves_view.seen = Some((key.to_string(), Instant::now(), Vec::new(), true));
+                        }
+                    }
+                    self.saves_view.loading = None;
+                }
+            }
         }
-        let (_, _, list, known) = self.saves_view.seen.as_ref().unwrap();
-        (list.clone(), *known)
+        let fresh = self.saves_view.seen.as_ref().is_some_and(|(k, at, ..)| k == key && at.elapsed() < LOOK_AGAIN);
+        let loading_this = self.saves_view.loading.as_ref().is_some_and(|(k, _)| k == key);
+        if !fresh && !loading_this {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let g = g.clone();
+            let o = o.clone();
+            let folders = self.settings.folders.clone();
+            let ctx = self.ctx.clone();
+            std::thread::spawn(move || {
+                let saves = game_saves(&g, &o, &folders);
+                let known = !saves.discovered().is_empty();
+                let list = saves.inspect();
+                let _ = tx.send((list, known));
+                ctx.request_repaint();
+            });
+            self.saves_view.loading = Some((key.to_string(), rx));
+        }
+        if let Some((k, _, list, known)) = &self.saves_view.seen {
+            if k == key {
+                return (list.clone(), *known);
+            }
+        }
+        // Still scanning on first open: suppress the "unknown saves" warning until ready.
+        (Vec::new(), true)
     }
 
     /// Whether a later player has saves of its own for the game.
     pub(super) fn later_saves(&mut self, key: &str, g: &Game, o: &GameOptions) -> bool {
         let fresh = self.saves_view.later.as_ref().is_some_and(|(k, at, _)| k == key && at.elapsed() < LATER_AGAIN);
         if !fresh {
-            let any = game_saves(g, o, &self.settings.folders).later_players_have_saves();
+            let exe = o.exe.clone().unwrap_or_else(|| g.exe.clone());
+            let listed = std::path::absolute(&exe).unwrap_or(exe);
+            let any = GameSaves::has_later_players(&store::key_of(&listed));
             self.saves_view.later = Some((key.to_string(), Instant::now(), any));
         }
         self.saves_view.later.as_ref().is_some_and(|l| l.2)
@@ -255,6 +301,7 @@ impl App {
         let o = self.settings.options(key);
         let saves = game_saves(&g, &o, &self.settings.folders);
         self.saves_view.seen = None;
+        self.saves_view.loading = None;
         self.saves_view.later = None;
         let result: Result<String, SaveError> = match op {
             Op::Copy(from, to) => saves.copy(from, to).map(|r| t!("saves.done_copy", from = from + 1, to = to + 1, n = r.files)),
