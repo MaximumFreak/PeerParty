@@ -395,6 +395,26 @@ pub fn pick_except(generation: u32, release_completed: u64, taken: impl Fn(usize
     with_ring(|r| r.pick_except(generation, |v| v <= release_completed, taken)).flatten()
 }
 
+/// `pick_except`, also protecting in-flight copies (`ready > content_completed`) and the
+/// newest completed frame so pipelined frames cannot starve the compositor.
+pub fn pick_ready(generation: u32, release_completed: u64, content_completed: u64) -> Option<usize> {
+    pick_ready_except(generation, release_completed, content_completed, |_| false)
+}
+
+pub fn pick_ready_except(
+    generation: u32,
+    release_completed: u64,
+    content_completed: u64,
+    taken: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    with_ring(|r| r.pick_ready(generation, |v| v <= release_completed, |v| v <= content_completed, taken)).flatten()
+}
+
+/// Read-only check whether a slot of `generation` is free without claiming it.
+pub fn has_free_slot(generation: u32, release_completed: u64, content_completed: u64) -> bool {
+    with_ring(|r| r.has_free_slot(generation, |v| v <= release_completed, |v| v <= content_completed)).unwrap_or(false)
+}
+
 /// The set the session draws: the last one reported (0: none yet this setup), and when a
 /// frame of it was last published (`now_ms`).
 static CURRENT: AtomicU32 = AtomicU32::new(0);
@@ -707,14 +727,25 @@ impl D3d11Ring {
         vcall!(self.release_fence, 8, fn() -> u64)
     }
 
+    /// How far this copy's GPU got through its own shared-texture copies (content fence).
+    pub fn content_done(&self) -> u64 {
+        // ID3D11Fence::GetCompletedValue is slot 8.
+        vcall!(self.content, 8, fn() -> u64)
+    }
+
+    /// Read-only check whether a slot is free without claiming it.
+    pub fn has_free_slot(&self) -> bool {
+        has_free_slot(self.generation, self.released(), self.content_done())
+    }
+
     /// A slot to copy the next frame into, or None to skip this one.
     pub fn pick(&self) -> Option<usize> {
-        pick(self.generation, self.released())
+        pick_ready(self.generation, self.released(), self.content_done())
     }
 
     /// `pick`, never a slot `taken` names.
     pub fn pick_except(&self, taken: impl Fn(usize) -> bool) -> Option<usize> {
-        pick_except(self.generation, self.released(), taken)
+        pick_ready_except(self.generation, self.released(), self.content_done(), taken)
     }
 
     /// The copy into `slot` was queued on this device's context: signal the content fence
@@ -1121,7 +1152,7 @@ impl D3d12Capture {
     pub(super) fn capture_and_signal(&mut self, buffer: usize) -> Option<u64> {
         let done = Self::completed(self.content);
         let li = self.lists.iter().position(|l| l.2 <= done)?;
-        let slot = pick(self.generation, Self::completed(self.release_fence))?;
+        let slot = pick_ready(self.generation, Self::completed(self.release_fence), done)?;
         let (alloc, list, _) = self.lists[li];
         // ID3D12CommandAllocator::Reset (8); ID3D12GraphicsCommandList::Reset (10).
         if vcall!(alloc, 8, fn() -> i32) < 0 || vcall!(list, 10, fn(usize, usize) -> i32, alloc, 0) < 0 {

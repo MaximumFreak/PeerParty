@@ -1883,42 +1883,35 @@ impl Pane {
     }
 }
 
-/// Non-blocking check whether `o.content` has completed `target`. Never stalls the
-/// compositor CPU thread (under Windows' 15.6 ms timer tick, per-pane waits starve all
-/// panes when GPU copies exceed a few ms); if the fence is still in flight, arms
-/// `wake_event` via `ID3D11Fence::SetEventOnCompletion` so `WaitForMultipleObjects` wakes
-/// as soon as the GPU finishes. Returns false immediately on device-removed (`u64::MAX`).
-fn content_ready_or_arm(o: &mut Opened, target: u64, wake_event: HANDLE) -> bool {
-    if target == 0 {
-        return true;
-    }
+/// Completed value of `o.content`, or `None` when missing / device-removed (`u64::MAX`).
+fn content_completed(o: &Opened) -> Option<u64> {
     if o.content == 0 {
-        return false;
+        return None;
     }
     // ID3D11Fence::GetCompletedValue is slot 8.
     let done = vcall!(o.content, 8, fn() -> u64);
-    if done == u64::MAX {
-        return false;
+    (done != u64::MAX).then_some(done)
+}
+
+/// Arms `wake_event` via `ID3D11Fence::SetEventOnCompletion` for `target > done` so
+/// `WaitForMultipleObjects` wakes as soon as the GPU finishes without piling up
+/// redundant kernel fence callbacks or stalling the compositor CPU thread.
+fn arm_content_fence(o: &mut Opened, done: u64, target: u64, wake_event: HANDLE) {
+    if target <= done || wake_event.is_null() {
+        return;
     }
-    if done >= target {
-        return true;
-    }
-    // Arm `wake_event` once per in-flight target (re-arming once an earlier armed target
-    // completes or if a lower target is requested) so the compositor wakes with sub-ms
-    // latency without piling up redundant kernel fence callbacks.
-    if !wake_event.is_null() && (o.armed_fence <= done || o.armed_fence > target) {
+    if o.armed_fence <= done || o.armed_fence > target {
         // ID3D11Fence::SetEventOnCompletion is slot 9.
         if vcall!(o.content, 9, fn(u64, HANDLE) -> i32, target, wake_event) >= 0 {
             o.armed_fence = target;
         }
     }
-    false
 }
 
 /// Whether `take_frames` would find something new to draw: a pane's copy has published a
-/// GPU-completed frame not drawn yet, a pane has moved on from its previous set, or a
-/// virtual cursor moved. Checks all visible panes without short-circuiting so any pane
-/// with an in-flight content fence arms `frames` for wake-up.
+/// GPU-completed frame not drawn yet (in any slot of its generation), a pane has moved on
+/// from its previous set, or a virtual cursor moved. Checks all visible panes without
+/// short-circuiting so any pane with an in-flight content fence arms `frames` for wake-up.
 fn any_fresh(panes: &mut [Pane], frames: HANDLE) -> bool {
     let mut fresh = false;
     for p in panes.iter_mut() {
@@ -1933,11 +1926,14 @@ fn any_fresh(panes: &mut [Pane], frames: HANDLE) -> bool {
                 if ring.header().peek(o.surface.generation).is_some_and(|f| o.last != Some(f)) {
                     fresh = true;
                 }
-            } else if let Some(pub_f) = ring.header().published().filter(|f| f.generation == o.surface.generation)
-                && o.last != Some((pub_f.slot, pub_f.seq))
-                && content_ready_or_arm(o, pub_f.ready, frames)
-            {
-                fresh = true;
+            } else if let Some(done) = content_completed(o) {
+                let (newest_ready, earliest_pending) = ring.header().inspect_slots(o.surface.generation, done);
+                if let Some(pending) = earliest_pending {
+                    arm_content_fence(o, done, pending, frames);
+                }
+                if newest_ready.is_some_and(|f| o.last != Some(f)) {
+                    fresh = true;
+                }
             }
         }
         if p.draw.input.as_ref().and_then(|m| m.fast_mouse()).is_some_and(|fm| fm.is_virtual_cursor() && fm.generation() != p.last_cursor_gen) {
@@ -1988,36 +1984,23 @@ fn take_frames(r: &mut Renderer, panes: &mut [Pane], dirty: &mut bool, frames: H
                     // A newer generation's surface hasn't come yet: the last frame again.
                     None => t = o.last.map(|(slot, _)| (slot, 0)),
                 }
-            } else {
+            } else if let Some(done) = content_completed(o) {
                 let generation = o.surface.generation;
-                match ring.header().published().filter(|f| f.generation == generation) {
-                    Some(pub_f) if o.last == Some((pub_f.slot, pub_f.seq)) => {
-                        // Same frame already verified ready and pinned in `reading`: keep
-                        // sampling it without racing `take` against a newer unready frame.
-                        if vcall!(o.content, 8, fn() -> u64) != u64::MAX {
-                            t = Some((pub_f.slot, 0));
-                            now = true;
-                        }
+                let (_, earliest_pending) = ring.header().inspect_slots(generation, done);
+                if let Some(pending) = earliest_pending {
+                    arm_content_fence(o, done, pending, frames);
+                }
+                if let Some(f) = ring.header().take_ready(generation, |ready| ready == 0 || ready <= done) {
+                    if o.last != Some((f.slot, f.seq)) {
+                        fresh = true;
                     }
-                    Some(_) => {
-                        // Atomically verify fence readiness before moving `reading` so an
-                        // unready or dying producer never stalls the compositor or unpins
-                        // the previously completed slot.
-                        if let Some(f) = ring.header().take_ready(generation, |ready| content_ready_or_arm(o, ready, frames)) {
-                            fresh = true;
-                            o.last = Some((f.slot, f.seq));
-                            t = Some((f.slot, 0));
-                            now = true;
-                        } else if vcall!(o.content, 8, fn() -> u64) != u64::MAX {
-                            t = o.last.map(|(slot, _)| (slot, 0));
-                        }
-                    }
-                    // A newer generation's surface hasn't come yet: the last frame again.
-                    None => {
-                        if vcall!(o.content, 8, fn() -> u64) != u64::MAX {
-                            t = o.last.map(|(slot, _)| (slot, 0));
-                        }
-                    }
+                    o.last = Some((f.slot, f.seq));
+                    t = Some((f.slot, 0));
+                    now = true;
+                } else if let Some((slot, _)) = o.last {
+                    t = Some((slot, 0));
+                    // Signal release only if this generation is still active in the ring.
+                    now = ring.header().published().is_some_and(|p| p.generation == generation);
                 }
             }
             if o.last.is_some() && p.previous.take().is_some() {
@@ -2952,19 +2935,23 @@ mod tests {
         assert_eq!(taken, vec![true]);
         assert_eq!(ring.header().reading.load(Ordering::SeqCst), 1 << 32, "reading pinned on slot 0");
 
-        // Frame 2 in slot 1: published with ready=2, NOT signalled -> returns immediately
-        // (zero CPU timer-tick stall), reports not fresh, arms `frames`, and keeps slot 0.
+        // Frame 2 in slot 1 (ready=2) AND Frame 3 in slot 2 (ready=3), both unready ->
+        // returns immediately (zero CPU timer-tick stall), reports not fresh, arms `frames`
+        // for the earliest pending fence (2), and keeps slot 0 pinned.
         ring.header().publish(1, 1, 2);
+        ring.header().publish(1, 2, 3);
         let t0 = std::time::Instant::now();
-        assert!(!any_fresh(std::slice::from_mut(&mut pane), frames), "unready fence does not trigger a stale present");
+        assert!(!any_fresh(std::slice::from_mut(&mut pane), frames), "unready fences do not trigger a stale present");
         let (fresh, take, taken) = take_frames(&mut r, std::slice::from_mut(&mut pane), &mut dirty, frames);
         assert!(t0.elapsed() < std::time::Duration::from_millis(50), "non-blocking fence check");
         assert!(!fresh);
         assert_eq!(take, vec![Some((0, 0))], "redraws previously completed slot 0");
-        assert_eq!(taken, vec![false]);
+        assert_eq!(taken, vec![true], "still releases redrawn active-generation slot 0");
         assert_eq!(ring.header().reading.load(Ordering::SeqCst), 1 << 32, "reading still protects slot 0");
 
-        // Once the producer signals content fence to 2, `frames` wakes immediately and slot 1 is taken.
+        // Once the producer signals content fence to 2 (while Frame 3 in slot 2 is STILL
+        // in flight!), `frames` wakes immediately and completed slot 1 is taken without
+        // being starved by pipelined slot 2.
         vcall!(ctx4, 147, fn(usize, u64) -> i32, content_fence, 2);
         vcall!(ctx, 111, fn() -> ());
         assert_eq!(unsafe { WaitForSingleObject(frames, 1000) }, WAIT_OBJECT_0, "SetEventOnCompletion must wake frames");
@@ -2974,6 +2961,17 @@ mod tests {
         assert_eq!(take, vec![Some((1, 0))]);
         assert_eq!(taken, vec![true]);
         assert_eq!(ring.header().reading.load(Ordering::SeqCst), (1 << 32) | 1);
+
+        // Now Frame 3 completes -> `frames` wakes and slot 2 is taken.
+        vcall!(ctx4, 147, fn(usize, u64) -> i32, content_fence, 3);
+        vcall!(ctx, 111, fn() -> ());
+        assert_eq!(unsafe { WaitForSingleObject(frames, 1000) }, WAIT_OBJECT_0, "SetEventOnCompletion must wake frames for pipelined slot 2");
+        assert!(any_fresh(std::slice::from_mut(&mut pane), frames));
+        let (fresh, take, taken) = take_frames(&mut r, std::slice::from_mut(&mut pane), &mut dirty, frames);
+        assert!(fresh);
+        assert_eq!(take, vec![Some((2, 0))]);
+        assert_eq!(taken, vec![true]);
+        assert_eq!(ring.header().reading.load(Ordering::SeqCst), (1 << 32) | 2);
         if system_proc("dcomp.dll", c"DCompositionCreateDevice").is_some() {
             assert_ne!(r.dcomp_dev, 0, "DirectComposition device bound when dcomp.dll is present");
             assert_ne!(r.dcomp_target, 0);

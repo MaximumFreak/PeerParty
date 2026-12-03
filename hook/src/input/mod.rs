@@ -196,7 +196,7 @@ fn virtual_policy(snap: InputSnapshot) -> Policy {
         SHM_PAD_HELD.store(true, Ordering::Relaxed);
         Policy::BlockAll
     } else {
-        if SHM_PAD_HELD.swap(false, Ordering::Relaxed) && INSTALLED.load(Ordering::Relaxed) {
+        if SHM_PAD_HELD.load(Ordering::Relaxed) && SHM_PAD_HELD.swap(false, Ordering::Relaxed) && INSTALLED.load(Ordering::Relaxed) {
             dinput::hidden();
             wgi::hidden();
             gameinput::hidden();
@@ -230,7 +230,7 @@ fn note_seat_snap(snap: &InputSnapshot, flags: u32) {
             hash = hash.rotate_left(7) ^ mix.wrapping_mul(0xbf58_476d_1ce4_e5b9);
         }
     }
-    let multi_changed = SEAT_MULTI_HASH.swap(hash, Ordering::Relaxed) != hash;
+    let multi_changed = SEAT_MULTI_HASH.load(Ordering::Relaxed) != hash && SEAT_MULTI_HASH.swap(hash, Ordering::Relaxed) != hash;
     if multi_changed {
         let mut resting = [VirtualPad::default(); peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE];
         for i in 0..count {
@@ -617,6 +617,7 @@ fn reset_xinput_shm_fallback() {
         XINPUT_PHYS_USE_SHM[i].store(false, Ordering::Release);
         XINPUT_SHM_PKT_OFFSET[i].store(0, Ordering::Relaxed);
         XINPUT_DEAD_SINCE_MS[i].store(0, Ordering::Relaxed);
+        REAL_XINPUT_CACHE[i].lock().unwrap_or_else(|e| e.into_inner()).at_us = 0;
     }
 }
 static XINPUT_DEAD_SINCE_MS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
@@ -1554,17 +1555,49 @@ fn prime_xinput14() {
     unsafe { SetLastError(saved_err) };
 }
 
+/// Short per-slot cache for `real_xinput` so 1000+ Hz WGI/DirectInput/GameInput polling
+/// threads across multiple split-screen copies don't hammer the XInput kernel driver.
+struct RealXInputCache {
+    at_us: u64,
+    state: Option<[u8; 16]>,
+}
+
+static REAL_XINPUT_CACHE: [Mutex<RealXInputCache>; 4] = [const { Mutex::new(RealXInputCache { at_us: 0, state: None }) }; 4];
+const REAL_XINPUT_TTL_US: u64 = 2_000;
+
+fn since_start_us() -> u64 {
+    static START: OnceLock<std::time::Instant> = OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_micros() as u64 + 1
+}
+
 /// XInput slot `slot`'s state as it is now, `XINPUT_STATE`'s 16 bytes (through the
 /// detour's own way to the real call: the hooked export would route it as the copy's).
 pub(super) fn real_xinput(slot: u32) -> Option<[u8; 16]> {
-    if (slot as usize) < 4 && XINPUT_PHYS_USE_SHM[slot as usize].load(Ordering::Acquire) {
+    let idx = slot as usize;
+    if idx < 4 && XINPUT_PHYS_USE_SHM[idx].load(Ordering::Acquire) {
         return None;
     }
+    let now_us = if idx < 4 {
+        let now = since_start_us();
+        let c = REAL_XINPUT_CACHE[idx].lock().unwrap_or_else(|e| e.into_inner());
+        if c.at_us != 0 && now.saturating_sub(c.at_us) < REAL_XINPUT_TTL_US {
+            return c.state;
+        }
+        now
+    } else {
+        0
+    };
     let h = STATES.hooks.iter().find_map(|h| h.get())?;
     // 20 bytes so calling through an `XInputGetStateEx` slot never overruns the stack.
     let mut s = [0u8; 20];
     let _g = XInputCall::enter();
-    (unsafe { h.call(slot, s.as_mut_ptr()) } == 0).then(|| s[..16].try_into().unwrap())
+    let res = (unsafe { h.call(slot, s.as_mut_ptr()) } == 0).then(|| s[..16].try_into().unwrap());
+    if idx < 4 {
+        let mut c = REAL_XINPUT_CACHE[idx].lock().unwrap_or_else(|e| e.into_inner());
+        c.at_us = now_us;
+        c.state = res;
+    }
+    res
 }
 
 /// Shakes XInput slot `slot`'s motors (`XINPUT_VIBRATION`), through the detour's own way

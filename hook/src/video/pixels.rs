@@ -253,8 +253,8 @@ impl CpuFrames {
             return false;
         }
         match &self.target {
-            Target::Textures(r) => r.pick().is_some(),
-            Target::File(f) => capture::pick(f.generation, u64::MAX).is_some(),
+            Target::Textures(r) => r.has_free_slot(),
+            Target::File(f) => capture::has_free_slot(f.generation, u64::MAX, u64::MAX),
             Target::None => false,
         }
     }

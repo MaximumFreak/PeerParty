@@ -15,7 +15,7 @@
 //!   (split screen seats gamepads) and read at rest. Vibration reaches the copy's own
 //!   controller alone: its gamepad once learnt, else its XInput slot.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use peerparty_protocol::input_shm::VirtualPad;
@@ -868,14 +868,30 @@ unsafe extern "system" fn gamepad_reading(this: usize, out: *mut u8) -> i32 {
                     None => VirtualPad::default(),
                 }
             } else {
-                let own = own_pad(&snap);
                 let real_buttons = u32::from_le_bytes(buf[8..12].try_into().unwrap());
-                GAMEPADS.learn(this, real_buttons, wgi_buttons(own.xinput_buttons()));
-                let one = match GAMEPADS.is(this) {
-                    Some(mine) => mine,
-                    None => the_one(this, std::time::Instant::now()),
-                };
-                if one { own } else { VirtualPad::default() }
+                match GAMEPADS.is(this) {
+                    Some(false) => VirtualPad::default(),
+                    Some(true) => {
+                        let own = own_pad(&snap);
+                        let own_btns = wgi_buttons(own.xinput_buttons());
+                        if real_buttons != 0 || own_btns != 0 {
+                            GAMEPADS.learn(this, real_buttons, own_btns);
+                        }
+                        own
+                    }
+                    None => {
+                        let one = the_one(this, std::time::Instant::now());
+                        if !one && real_buttons == 0 {
+                            VirtualPad::default()
+                        } else {
+                            let own = own_pad(&snap);
+                            if real_buttons != 0 {
+                                GAMEPADS.learn(this, real_buttons, wgi_buttons(own.xinput_buttons()));
+                            }
+                            if GAMEPADS.is(this).unwrap_or(one) { own } else { VirtualPad::default() }
+                        }
+                    }
+                }
             };
             let real_ts = u64::from_le_bytes(buf[0..8].try_into().unwrap());
             buf[0..8].copy_from_slice(&stamp(this, &pad, real_ts).to_le_bytes());
@@ -926,12 +942,29 @@ const LEARNER_DISAGREES: u32 = 15;
 /// verified against ongoing reads so a coincidence self-corrects.
 pub(super) struct Learner {
     what: &'static str,
+    /// Lock-free seqlock mirror of `learnt`: odd `cached_gen` while updating, `cached_this == 0` when unlearnt.
+    cached_gen: AtomicU32,
+    cached_stamp: AtomicU64,
+    cached_this: AtomicUsize,
     learnt: Mutex<Option<(u64, usize, u32)>>,
 }
 
 impl Learner {
     const fn new(what: &'static str) -> Self {
-        Learner { what, learnt: Mutex::new(None) }
+        Learner {
+            what,
+            cached_gen: AtomicU32::new(0),
+            cached_stamp: AtomicU64::new(0),
+            cached_this: AtomicUsize::new(0),
+            learnt: Mutex::new(None),
+        }
+    }
+
+    fn write_cache(&self, stamp: u64, this: usize) {
+        self.cached_gen.fetch_add(1, Ordering::AcqRel);
+        self.cached_stamp.store(stamp, Ordering::Relaxed);
+        self.cached_this.store(this, Ordering::Relaxed);
+        self.cached_gen.fetch_add(1, Ordering::Release);
     }
 
     /// Object `this` read `real` buttons while the copy's controller has `own` down.
@@ -947,6 +980,7 @@ impl Learner {
                     if *disagrees >= LEARNER_DISAGREES {
                         log!("input: Windows.Gaming.Input {} {this:#x} disagreed with this copy's controller ({LEARNER_DISAGREES} reads): forgetting and re-learning", self.what);
                         *l = None;
+                        self.write_cache(0, 0);
                     }
                 } else if own != 0 && real == own {
                     *disagrees = 0;
@@ -959,16 +993,29 @@ impl Learner {
         }
         log!("input: Windows.Gaming.Input {} {this:#x} is this copy's controller (its buttons went down with it)", self.what);
         *l = Some((stamp, this, 0));
+        self.write_cache(stamp, this);
     }
 
     /// Whether `this` is the copy's own, once one is learnt for its seat.
+    /// Lock-free on the hot path (WGI is polled at 1000+ Hz per controller).
     fn is(&self, this: usize) -> Option<bool> {
+        let g1 = self.cached_gen.load(Ordering::Acquire);
+        if g1 & 1 == 0 {
+            let d = self.cached_this.load(Ordering::Relaxed);
+            let s = self.cached_stamp.load(Ordering::Relaxed);
+            std::sync::atomic::fence(Ordering::Acquire);
+            if self.cached_gen.load(Ordering::Relaxed) == g1 {
+                return (d != 0 && s == super::seat_stamp()).then_some(d == this);
+            }
+        }
         let l = *self.learnt.lock().unwrap_or_else(|e| e.into_inner());
         l.filter(|(s, _, _)| *s == super::seat_stamp()).map(|(_, d, _)| d == this)
     }
 
     fn forget(&self) {
-        *self.learnt.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let mut l = self.learnt.lock().unwrap_or_else(|e| e.into_inner());
+        *l = None;
+        self.write_cache(0, 0);
     }
 }
 
@@ -1184,12 +1231,36 @@ unsafe extern "system" fn nav_reading(this: usize, out: *mut u8) -> i32 {
         Policy::BlockAll => unsafe { std::ptr::write_bytes(out.add(8), 0, 8) },
         Policy::Virtual(snap) => {
             let buf = unsafe { &mut *(out as *mut [u8; 16]) };
-            let own = nav_buttons(own_pad(&snap).xinput_buttons());
             let real_req = u32::from_le_bytes(buf[8..12].try_into().unwrap());
             let real_opt = u32::from_le_bytes(buf[12..16].try_into().unwrap());
-            NAVS.learn(this, (real_req & 0xffff) | (real_opt << 16), (own.0 & 0xffff) | (own.1 << 16));
-            let mine = snap.pad.connected && NAVS.is(this).unwrap_or_else(|| nav_one(this, std::time::Instant::now()));
-            let (req, opt) = if mine { own } else { (0, 0) };
+            let real_mask = (real_req & 0xffff) | (real_opt << 16);
+            let (req, opt) = if !snap.pad.connected {
+                (0, 0)
+            } else {
+                match NAVS.is(this) {
+                    Some(false) => (0, 0),
+                    Some(true) => {
+                        let own = nav_buttons(own_pad(&snap).xinput_buttons());
+                        let own_mask = (own.0 & 0xffff) | (own.1 << 16);
+                        if real_mask != 0 || own_mask != 0 {
+                            NAVS.learn(this, real_mask, own_mask);
+                        }
+                        own
+                    }
+                    None => {
+                        let one = nav_one(this, std::time::Instant::now());
+                        if !one && real_mask == 0 {
+                            (0, 0)
+                        } else {
+                            let own = nav_buttons(own_pad(&snap).xinput_buttons());
+                            if real_mask != 0 {
+                                NAVS.learn(this, real_mask, (own.0 & 0xffff) | (own.1 << 16));
+                            }
+                            if NAVS.is(this).unwrap_or(one) { own } else { (0, 0) }
+                        }
+                    }
+                }
+            };
             buf[8..12].copy_from_slice(&req.to_le_bytes());
             buf[12..16].copy_from_slice(&opt.to_le_bytes());
         }

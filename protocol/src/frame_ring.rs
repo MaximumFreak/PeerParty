@@ -24,7 +24,9 @@
 //! | 112 | flags: compositor frame-pacing bits (`FLAG_SYNC_WANTED`, `FLAG_COMPOSITOR_LIVE`, `FLAG_HIDDEN`) |
 //! | 116 | pace_us: minimum frame interval in microseconds (`0`: uncapped / VBlank only) |
 //! | 120 | sync_divisor: compositor VSync interval (`0` or `1`: full refresh, `2`: 1/2, `3`: 1/3) |
-//! | 124 | reserved, zero |
+//! | 124 | pad |
+//! | 128 | slot_frame: four packed `(generation << 32 \| sequence << 8 \| slot)` entries, one per slot |
+//! | 160 | reserved, zero |
 //!
 //! A generation is one set of textures (`HookMsg::Surface`): the hook makes a new one when
 //! the game's frames change size or format, and a slot only means something within its
@@ -112,7 +114,8 @@ pub struct RingHeader {
     pub pace_us: AtomicU32,
     pub sync_divisor: AtomicU32,
     pub _pad: AtomicU32,
-    pub reserved: [AtomicU64; 16],
+    pub slot_frame: [AtomicU64; 4],
+    pub reserved: [AtomicU64; 12],
 }
 
 const _: () = assert!(std::mem::size_of::<RingHeader>() == BLOCK_SIZE);
@@ -125,6 +128,7 @@ const _: () = assert!(std::mem::offset_of!(RingHeader, released_gen) == 96);
 const _: () = assert!(std::mem::offset_of!(RingHeader, flags) == 112);
 const _: () = assert!(std::mem::offset_of!(RingHeader, pace_us) == 116);
 const _: () = assert!(std::mem::offset_of!(RingHeader, sync_divisor) == 120);
+const _: () = assert!(std::mem::offset_of!(RingHeader, slot_frame) == 128);
 
 /// A frame the hook published: which generation and slot, its sequence number (24 bits,
 /// wrapping), and the content-fence value it is finished at.
@@ -144,6 +148,11 @@ fn unpack(v: u64) -> Option<(u32, u32, usize)> {
     let generation = (v >> 32) as u32;
     let slot = (v & 0xff) as usize;
     (generation != 0 && slot < SLOTS).then_some((generation, ((v >> 8) & 0xff_ffff) as u32, slot))
+}
+
+/// Whether 24-bit wrapping sequence number `a` is strictly newer than `b`.
+fn seq_newer(a: u32, b: u32) -> bool {
+    a != b && (a.wrapping_sub(b) & 0xff_ffff) < 0x80_0000
 }
 
 impl RingHeader {
@@ -166,6 +175,7 @@ impl RingHeader {
             self.ready[i].store(0, Ordering::SeqCst);
             self.released[i].store(0, Ordering::SeqCst);
             self.released_gen[i].store(0, Ordering::SeqCst);
+            self.slot_frame[i].store(0, Ordering::SeqCst);
         }
         self.presents.store(0, Ordering::SeqCst);
         self.flags.store(0, Ordering::SeqCst);
@@ -248,26 +258,103 @@ impl RingHeader {
     /// another generation (other fences) doesn't hold a slot of this one. None: skip this
     /// frame's copy (the compositor still shows the one before).
     pub fn pick(&self, generation: u32, released_done: impl Fn(u64) -> bool) -> Option<usize> {
-        self.pick_except(generation, released_done, |_| false)
+        self.pick_ready(generation, released_done, |_| true, |_| false)
     }
 
     /// `pick`, never a slot `taken` names: one the hook's copy into is still under way,
     /// though not published yet (a copy whose slot is published later, by another thread).
     pub fn pick_except(&self, generation: u32, released_done: impl Fn(u64) -> bool, taken: impl Fn(usize) -> bool) -> Option<usize> {
+        self.pick_ready(generation, released_done, |_| true, taken)
+    }
+
+    /// Read-only check whether a slot of `generation` is currently free without claiming
+    /// or invalidating `slot_frame`.
+    pub fn has_free_slot(
+        &self,
+        generation: u32,
+        released_done: impl Fn(u64) -> bool,
+        content_done: impl Fn(u64) -> bool,
+    ) -> bool {
+        self.find_free_slot(generation, &released_done, &content_done, &|_| false, 0).is_some()
+    }
+
+    /// `pick_except`, also protecting any slot whose GPU copy is still in flight
+    /// (`!content_done(ready[s])`) and the newest completed slot of `generation` (so an
+    /// unready newer frame cannot cause the hook to overwrite the completed frame waiting
+    /// for the compositor). Invalidates `slot_frame[s]` with Dekker re-check against
+    /// `reading` so `take_ready` can never race on a reused slot.
+    pub fn pick_ready(
+        &self,
+        generation: u32,
+        released_done: impl Fn(u64) -> bool,
+        content_done: impl Fn(u64) -> bool,
+        taken: impl Fn(usize) -> bool,
+    ) -> Option<usize> {
+        let mut skip_mask = 0u8;
+        loop {
+            let s = self.find_free_slot(generation, &released_done, &content_done, &taken, skip_mask)?;
+            if self.slot_frame[s].load(Ordering::SeqCst) != 0 {
+                self.slot_frame[s].store(0, Ordering::SeqCst);
+                let r = self.reading.load(Ordering::SeqCst);
+                if r != NONE && (r >> 32) as u32 == generation && (r & 0xff) as usize == s {
+                    skip_mask |= 1 << s;
+                    continue;
+                }
+            }
+            return Some(s);
+        }
+    }
+
+    fn find_free_slot(
+        &self,
+        generation: u32,
+        released_done: &dyn Fn(u64) -> bool,
+        content_done: &dyn Fn(u64) -> bool,
+        taken: &dyn Fn(usize) -> bool,
+        skip_mask: u8,
+    ) -> Option<usize> {
         let newest = unpack(self.published.load(Ordering::SeqCst)).filter(|p| p.0 == generation).map(|p| p.2);
         let reading = self.reading.load(Ordering::SeqCst);
         let sampled = (reading != NONE && (reading >> 32) as u32 == generation).then_some((reading & 0xff) as usize);
+        let mut in_flight = [false; SLOTS];
+        let mut newest_completed: Option<(usize, u32)> = None;
+        for s in 0..SLOTS {
+            let raw = self.slot_frame[s].load(Ordering::SeqCst);
+            let Some((_, seq, _)) = unpack(raw).filter(|p| p.0 == generation && p.2 == s) else {
+                continue;
+            };
+            let rdy = self.ready[s].load(Ordering::SeqCst);
+            if rdy > 0 && !content_done(rdy) {
+                in_flight[s] = true;
+            } else if newest_completed.is_none_or(|(_, bseq)| seq_newer(seq, bseq)) {
+                newest_completed = Some((s, seq));
+            }
+        }
+        let protected_completed = newest_completed.map(|(s, _)| s);
         let start = newest.map_or(0, |n| n + 1);
         let free = |s: usize| self.released_gen[s].load(Ordering::SeqCst) != generation || released_done(self.released[s].load(Ordering::SeqCst));
-        (0..SLOTS).map(|i| (start + i) % SLOTS).find(|&s| Some(s) != newest && Some(s) != sampled && !taken(s) && free(s))
+        (0..SLOTS)
+            .map(|i| (start + i) % SLOTS)
+            .find(|&s| {
+                (skip_mask & (1 << s)) == 0
+                    && Some(s) != newest
+                    && Some(s) != sampled
+                    && Some(s) != protected_completed
+                    && !in_flight[s]
+                    && !taken(s)
+                    && free(s)
+            })
     }
 
     /// The copy into `slot` of `generation` is submitted: finished when the content fence
     /// reaches `ready` (0: it already is). Returns the frame's sequence number.
     pub fn publish(&self, generation: u32, slot: usize, ready: u64) -> u32 {
+        let s = slot % SLOTS;
         let seq = unpack(self.published.load(Ordering::SeqCst)).map_or(0, |p| p.1.wrapping_add(1));
-        self.ready[slot % SLOTS].store(ready, Ordering::SeqCst);
-        self.published.store(pack(generation, seq, slot % SLOTS), Ordering::SeqCst);
+        let packed = pack(generation, seq, s);
+        self.ready[s].store(ready, Ordering::SeqCst);
+        self.slot_frame[s].store(packed, Ordering::SeqCst);
+        self.published.store(packed, Ordering::SeqCst);
         seq & 0xff_ffff
     }
 
@@ -282,35 +369,87 @@ impl RingHeader {
         unpack(self.published.load(Ordering::SeqCst)).filter(|p| p.0 == generation).map(|(_, seq, slot)| (slot, seq))
     }
 
+    /// Inspects all slots of `generation` (returning `(None, None)` once `published` has
+    /// moved to another generation): returns `(newest_ready, earliest_pending)` where
+    /// `newest_ready` is the newest `(slot, seq)` whose content fence is `<= content_done`,
+    /// and `earliest_pending` is the smallest content-fence value `> content_done` still
+    /// in flight across the slots (so the compositor can arm `SetEventOnCompletion` for
+    /// the next frame that will finish).
+    pub fn inspect_slots(&self, generation: u32, content_done: u64) -> (Option<(usize, u32)>, Option<u64>) {
+        if !unpack(self.published.load(Ordering::SeqCst)).is_some_and(|p| p.0 == generation) {
+            return (None, None);
+        }
+        let mut newest_ready: Option<(usize, u32)> = None;
+        let mut earliest_pending: Option<u64> = None;
+        for s in 0..SLOTS {
+            let raw = self.slot_frame[s].load(Ordering::SeqCst);
+            let Some((_, seq, slot)) = unpack(raw).filter(|p| p.0 == generation && p.2 == s) else {
+                continue;
+            };
+            let ready = self.ready[s].load(Ordering::SeqCst);
+            if self.slot_frame[s].load(Ordering::SeqCst) != raw {
+                continue;
+            }
+            if ready == 0 || ready <= content_done {
+                if newest_ready.is_none_or(|(_, bseq)| seq_newer(seq, bseq)) {
+                    newest_ready = Some((slot, seq));
+                }
+            } else {
+                earliest_pending = Some(earliest_pending.map_or(ready, |e| e.min(ready)));
+            }
+        }
+        (newest_ready, earliest_pending)
+    }
+
     pub fn take(&self, generation: u32) -> Option<Published> {
         self.take_ready(generation, |_| true)
     }
 
-    /// Like `take`, but only advances `reading` if `is_ready(ready)` returns `true` for the
-    /// candidate frame. If the newest frame isn't ready yet, `reading` stays pinned on the
-    /// previously taken slot and `None` is returned.
+    /// Like `take`, but scans all slots of `generation` and atomically claims the newest
+    /// slot for which `is_ready(ready)` returns `true` (so a pipelined in-flight newer
+    /// frame never starves an already-completed frame in another slot). If no slot is
+    /// ready, `reading` stays pinned on its previous slot and `None` is returned.
     pub fn take_ready(&self, generation: u32, mut is_ready: impl FnMut(u64) -> bool) -> Option<Published> {
         let prev = self.reading.load(Ordering::SeqCst);
         let mut touched = false;
         loop {
-            let raw = self.published.load(Ordering::SeqCst);
-            let Some((g, seq, slot)) = unpack(raw).filter(|p| p.0 == generation) else {
-                if touched {
-                    self.reading.store(prev, Ordering::SeqCst);
-                }
-                return None;
-            };
-            let ready = self.ready[slot].load(Ordering::SeqCst);
-            if !is_ready(ready) {
+            if !unpack(self.published.load(Ordering::SeqCst)).is_some_and(|p| p.0 == generation) {
                 if touched {
                     self.reading.store(prev, Ordering::SeqCst);
                 }
                 return None;
             }
-            self.reading.store(u64::from(g) << 32 | slot as u64, Ordering::SeqCst);
+            let mut best: Option<(u64, u32, usize, u64)> = None;
+            for s in 0..SLOTS {
+                let raw = self.slot_frame[s].load(Ordering::SeqCst);
+                let Some((_, seq, slot)) = unpack(raw).filter(|p| p.0 == generation && p.2 == s) else {
+                    continue;
+                };
+                let ready = self.ready[s].load(Ordering::SeqCst);
+                if self.slot_frame[s].load(Ordering::SeqCst) != raw {
+                    continue;
+                }
+                if !is_ready(ready) {
+                    continue;
+                }
+                if best.is_none_or(|(_, bseq, _, _)| seq_newer(seq, bseq)) {
+                    best = Some((raw, seq, slot, ready));
+                }
+            }
+            let Some((raw, seq, slot, ready)) = best else {
+                if touched {
+                    self.reading.store(prev, Ordering::SeqCst);
+                }
+                return None;
+            };
+            let want = u64::from(generation) << 32 | slot as u64;
+            if self.reading.load(Ordering::SeqCst) == want {
+                return Some(Published { generation, seq, slot, ready });
+            }
+            self.reading.store(want, Ordering::SeqCst);
             touched = true;
-            if self.published.load(Ordering::SeqCst) == raw {
-                return Some(Published { generation: g, seq, slot, ready });
+            if self.slot_frame[slot].load(Ordering::SeqCst) == raw {
+                return Some(Published { generation, seq, slot, ready });
             }
         }
     }
@@ -535,12 +674,48 @@ mod tests {
         assert_eq!(r.reading.load(Ordering::SeqCst), 1 << 32);
 
         r.publish(1, 1, 2);
-        assert_eq!(r.take_ready(1, |ready| ready <= 1), None);
+        let still = r.take_ready(1, |ready| ready <= 1).expect("keeps already-ready slot 0");
+        assert_eq!(still.slot, 0);
         assert_eq!(r.reading.load(Ordering::SeqCst), 1 << 32, "unready frame must not unpin slot 0");
         assert_ne!(r.pick(1, |_| true), Some(0), "hook must not overwrite still-pinned slot 0");
 
         let second = r.take_ready(1, |ready| ready <= 2).expect("now-ready frame taken");
         assert_eq!(second.slot, 1);
         assert_eq!(r.reading.load(Ordering::SeqCst), (1 << 32) | 1);
+    }
+
+    #[test]
+    fn pipelined_in_flight_frame_does_not_starve_completed_slot() {
+        let r = block();
+        // Frame 1 in slot 0 completes and is taken by the compositor.
+        assert_eq!(r.pick_ready(1, |_| true, |v| v <= 0, |_| false), Some(0));
+        r.publish(1, 0, 1);
+        let f1 = r.take_ready(1, |v| v <= 1).expect("frame 1");
+        assert_eq!((f1.slot, f1.seq), (0, 0));
+
+        // Frame 2 in slot 1 and Frame 3 in slot 2 are both pipelined in flight (done == 1).
+        assert_eq!(r.pick_ready(1, |_| true, |v| v <= 1, |_| false), Some(1));
+        r.publish(1, 1, 2);
+        assert_eq!(r.pick_ready(1, |_| true, |v| v <= 1, |_| false), Some(2));
+        r.publish(1, 2, 3);
+        // All 3 slots are busy (slot 0 displayed, slots 1 & 2 in flight).
+        assert_eq!(r.pick_ready(1, |_| true, |v| v <= 1, |_| false), None);
+        assert_eq!(r.inspect_slots(1, 1), (Some((0, 0)), Some(2)), "earliest pending is 2, not 3");
+
+        // Frame 2 finishes while Frame 3 is STILL in flight (done == 2):
+        // hook protects slot 1 until compositor takes it, and compositor takes slot 1!
+        assert_eq!(r.pick_ready(1, |_| true, |v| v <= 2, |_| false), None);
+        assert_eq!(r.inspect_slots(1, 2), (Some((1, 1)), Some(3)));
+        let f2 = r.take_ready(1, |v| v <= 2).expect("frame 2 taken despite frame 3 in flight");
+        assert_eq!((f2.slot, f2.seq, f2.ready), (1, 1, 2));
+        assert_eq!(r.reading.load(Ordering::SeqCst), (1 << 32) | 1);
+
+        // Old slot 0 is now free for Frame 4!
+        assert_eq!(r.pick_ready(1, |_| true, |v| v <= 2, |_| false), Some(0));
+
+        // Frame 3 finishes (done == 3) -> compositor takes slot 2.
+        assert_eq!(r.inspect_slots(1, 3), (Some((2, 2)), None));
+        let f3 = r.take_ready(1, |v| v <= 3).expect("frame 3 taken");
+        assert_eq!((f3.slot, f3.seq, f3.ready), (2, 2, 3));
     }
 }

@@ -267,14 +267,16 @@ const SPIN_FIRST: u32 = 16;
 pub(super) fn read_from(header: &InputHeader) -> Option<InputSnapshot> {
     let mode = header.mode();
     let mode_u = mode.as_u32();
-    let prev = LAST_MODE.swap(mode_u, Ordering::Relaxed);
-    if prev != mode_u {
-        let from = InputMode::from_u32(prev).map_or("Initial", |m| match m {
-            InputMode::PassThrough => "PassThrough",
-            InputMode::BlockAll => "BlockAll",
-            InputMode::Virtual => "Virtual",
-        });
-        log!("input: mode {from} -> {mode:?}");
+    if LAST_MODE.load(Ordering::Relaxed) != mode_u {
+        let prev = LAST_MODE.swap(mode_u, Ordering::Relaxed);
+        if prev != mode_u {
+            let from = InputMode::from_u32(prev).map_or("Initial", |m| match m {
+                InputMode::PassThrough => "PassThrough",
+                InputMode::BlockAll => "BlockAll",
+                InputMode::Virtual => "Virtual",
+            });
+            log!("input: mode {from} -> {mode:?}");
+        }
     }
     match mode {
         InputMode::PassThrough => Some(InputSnapshot { mode: InputMode::PassThrough, ..Default::default() }),
