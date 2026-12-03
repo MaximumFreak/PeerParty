@@ -1586,6 +1586,9 @@ mod tests {
 
     #[test]
     fn the_first_joystick_read_carries_the_pad_until_the_right_one_shows() {
+        // `BOUND` and `STANDBY_DEV` are process-wide and `bound_port` drops its bindings when
+        // the seat stamp moves, which the seat tests in `input` do: take turns with them.
+        let _turn = crate::overlay::test_turn();
         BOUND.lock().unwrap().1.clear();
         let one = |own_down| vec![(0, VirtualPad { connected: true, ..Default::default() }, own_down)];
         assert!(bound_port(0xA, &one(0), 0).is_some(), "the first one read");
@@ -1606,6 +1609,9 @@ mod tests {
 
     #[test]
     fn standby_carrier_rests_unseated_then_carries_claimed_pad() {
+        // `BOUND` and `STANDBY_DEV` are process-wide and `bound_port` drops its bindings when
+        // the seat stamp moves, which the seat tests in `input` do: take turns with them.
+        let _turn = crate::overlay::test_turn();
         BOUND.lock().unwrap().1.clear();
         let dev_ptr = 0xDEAD_BEEFusize;
         STANDBY_DEV.store(dev_ptr, Ordering::Relaxed);
