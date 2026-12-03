@@ -101,6 +101,11 @@ const SEND_SEQUENTIAL: u32 = 2;
 const SEND_DONT_COPY: u32 = 4;
 /// How long an endpoint message may wait for its sender's endpoint (or ours) to be shown.
 const EARLY_WAIT: Duration = Duration::from_secs(5);
+/// How long connecting to a network that's gone takes to fail. Party's service takes a
+/// while to say so; meanwhile the game that left it sees us in its lobby and can make
+/// a new one there. Failing at once, a game that leaves its lobby on the failure was
+/// in and out before the other noticed, and tried the gone network again.
+const GONE_WAIT: Duration = Duration::from_secs(5);
 /// Most endpoint messages waiting that way at once.
 const EARLY_MAX: usize = 4096;
 /// Most batches of state changes the game may hold (started, not all returned) before
@@ -502,6 +507,8 @@ struct State {
     /// Members of networks we own that aren't let in yet, since when (auth.rs).
     unadmitted: HashMap<(String, PeerId), Instant>,
     auth_ticked: Option<Instant>,
+    /// Connections to networks that are gone, failed once GONE_WAIT is over.
+    gone: Vec<(usize, Instant)>,
 }
 
 /// Endpoint message counts since PartyInitialize, for the log's traffic summaries.
@@ -1130,7 +1137,15 @@ impl State {
         if let Some(n) = self.networks.get_mut(&net) {
             n.connected = false;
         }
+        // The last one out: the network is gone, and so is its descriptor from our lobbies.
+        let alone = lan.lobby(&guid).is_none_or(|l| l.members.iter().all(|m| m.id == lan.me()));
         let _ = lan.leave(&guid);
+        if alone {
+            let n = crate::playfab::mp::forget_value(lan, &format!("{DESCRIPTOR_PREFIX}{guid}"));
+            if n > 0 {
+                log!("party-lan network {guid} is gone: its descriptor is off {n} lobby propert{} of ours", if n == 1 { "y" } else { "ies" });
+            }
+        }
         lan.close_socket(&format!("{SOCKET_PREFIX}{guid}"));
         log!("party-lan left network {guid}");
         self.log_traffic("left a network");
@@ -1224,14 +1239,12 @@ fn pump(s: &mut State) {
                     publish_endpoint(s, lan, h);
                     s.reconcile(lan, h);
                     s.chats_network_connected(lan, h);
-                } else {
+                } else if result == JoinResult::Full {
                     log!("party-lan could not join network {lobby}: {result:?}");
-                    let code = if result == JoinResult::Full {
-                        NETWORK_NOT_JOINABLE
-                    } else {
-                        NETWORK_NO_LONGER_EXISTS
-                    };
-                    connect_failed(s, lan, h, code);
+                    connect_failed(s, lan, h, NETWORK_NOT_JOINABLE);
+                } else {
+                    log!("party-lan could not join network {lobby}: {result:?}; the game is told in {}s", GONE_WAIT.as_secs());
+                    s.gone.push((h, Instant::now() + GONE_WAIT));
                 }
             }
             Event::MemberStatus {
@@ -1283,6 +1296,7 @@ fn pump(s: &mut State) {
         chat::pump_chat(s, lan);
     }
     s.auth_tick(lan);
+    s.gone_tick(lan, Instant::now());
     if s.traffic.last.is_none_or(|t| t.elapsed() >= TRAFFIC_EVERY) {
         s.log_traffic("so far");
     }
@@ -1387,6 +1401,20 @@ fn received_options(ordered: bool, requested: u8) -> u32 {
 
 /// Connected to a network: the game hears it, then gets its configuration.
 /// A connect that won't happen: its completion with `code`, then the network goes.
+impl State {
+    /// Fails the connections to gone networks whose wait is over, unless the game left
+    /// them meanwhile.
+    fn gone_tick(&mut self, lan: &Lan, now: Instant) {
+        let (due, wait): (Vec<_>, Vec<_>) = self.gone.drain(..).partition(|(_, at)| *at <= now);
+        self.gone = wait;
+        for (h, _) in due {
+            if self.networks.get(&h).is_some_and(|n| !n.connected) && !self.forgotten(h) {
+                connect_failed(self, lan, h, NETWORK_NO_LONGER_EXISTS);
+            }
+        }
+    }
+}
+
 fn connect_failed(s: &mut State, lan: &Lan, h: usize, code: u32) {
     let Some(n) = s.networks.get(&h) else { return };
     let (descriptor, async_id) = (n.descriptor, n.connect_async);
@@ -2796,6 +2824,77 @@ mod tests {
         let c = unsafe { &*(s.queue[0].ptr as *const CreateEndpointCompleted) };
         assert_eq!((c.result, c.async_id, c.endpoint), (auth::USER_NOT_AUTHORIZED, 7, LOCAL));
         assert!(s.networks[&NET].local_endpoint.is_none() && !s.endpoints.contains_key(&LOCAL));
+    }
+
+    /// Connecting to a gone network fails once GONE_WAIT is over, not at once, and not
+    /// for a network the game left meanwhile.
+    #[test]
+    fn a_gone_network_fails_after_the_wait() {
+        let lan = Lan::start(peerparty_core::Options {
+            game: format!("test:partygone:{}", std::process::id()),
+            identity: peerparty_core::Identity::ephemeral("a"),
+            discovery_port: peerparty_core::test_ports::claim(1),
+            extra_targets: Vec::new(),
+            log: |_| {},
+            internet: None,
+            public: None,
+            lan_discovery: true,
+            public_voice: None,
+        })
+        .expect("start");
+        let failed = |s: &State| -> Vec<(usize, u32)> {
+            s.queue
+                .iter()
+                .filter(|c| unsafe { *(c.ptr as *const u32) } == CONNECT_TO_NETWORK_COMPLETED)
+                .map(|c| {
+                    let x = unsafe { &*(c.ptr as *const ConnectCompleted) };
+                    (x.network, x.result)
+                })
+                .collect()
+        };
+        let mut s = with_network();
+        s.networks.get_mut(&NET).unwrap().connected = false;
+        let now = Instant::now();
+        s.gone.push((NET, now + GONE_WAIT));
+        s.gone_tick(&lan, now);
+        assert!(failed(&s).is_empty(), "not before the wait is over");
+        s.gone_tick(&lan, now + GONE_WAIT);
+        assert_eq!(failed(&s), vec![(NET, NETWORK_NO_LONGER_EXISTS)]);
+        assert!(s.gone.is_empty());
+
+        let mut s = with_network();
+        s.networks.get_mut(&NET).unwrap().connected = false;
+        s.gone.push((NET, now));
+        s.forget.push(NET);
+        s.gone_tick(&lan, now);
+        assert!(failed(&s).is_empty(), "a network the game left isn't failed");
+    }
+
+    /// A gone network's descriptor comes off the lobbies we own; other properties stay.
+    #[test]
+    fn a_gone_networks_descriptor_comes_off_our_lobbies() {
+        let lan = Lan::start(peerparty_core::Options {
+            game: format!("test:partyforget:{}", std::process::id()),
+            identity: peerparty_core::Identity::ephemeral("a"),
+            discovery_port: peerparty_core::test_ports::claim(1),
+            extra_targets: Vec::new(),
+            log: |_| {},
+            internet: None,
+            public: None,
+            lan_discovery: true,
+            public_voice: None,
+        })
+        .expect("start");
+        let prop = |k: &str, v: &str| Attr { key: format!("l:{k}"), value: Value::Str(v.into()), public: false };
+        let mut lobby = Lobby::new(crate::playfab::mp::NS);
+        lobby.id = new_guid();
+        lobby.members = vec![Member { id: lan.me(), attrs: Vec::new() }];
+        lobby.attrs = vec![prop("PartyNetwork", "PP1-gone"), prop("Other", "kept")];
+        lan.create_lobby(lobby.clone()).unwrap();
+        assert_eq!(crate::playfab::mp::forget_value(&lan, "PP1-gone"), 1);
+        let left: Vec<String> = lan.lobby(&lobby.id).unwrap().attrs.iter().map(|a| a.key.clone()).collect();
+        assert_eq!(left, vec!["l:Other".to_string()]);
+        assert_eq!(crate::playfab::mp::forget_value(&lan, "PP1-gone"), 0);
     }
 
     /// Before our user is in, the others aren't shown, whatever the lobby says.
