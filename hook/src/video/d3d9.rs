@@ -215,7 +215,7 @@ pub fn install() -> bool {
         };
     }
     if modes > 0 {
-        log!("video: Direct3D 9's display-mode calls hooked ({modes}): in a split-screen pane they answer the pane's size");
+        log!("video: Direct3D 9's display-mode and adapter calls hooked ({modes}): in a split-screen pane they answer the pane's size and single monitor");
     }
     d3d9capture::mark_early_done();
     n > 0

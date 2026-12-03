@@ -211,6 +211,13 @@ struct MonitorInfo {
     dw_flags: u32,
 }
 
+/// `MONITORINFOEXA` (`MONITORINFO` prefix plus `szDevice[32]`).
+#[repr(C)]
+struct MonitorInfoExA {
+    base: MonitorInfo,
+    sz_device: [u8; 32],
+}
+
 const SM_CXSCREEN: i32 = 0;
 const SM_CYSCREEN: i32 = 1;
 const SM_CXFULLSCREEN: i32 = 16;
@@ -2137,7 +2144,7 @@ fn is_our_window(hwnd: isize) -> bool {
     pid != 0 && pid == unsafe { GetCurrentProcessId() }
 }
 
-fn patch_monitor_info(mi: *mut MonitorInfo) {
+fn patch_monitor_info(mon: isize, mi: *mut MonitorInfo) {
     if mi.is_null() {
         return;
     }
@@ -2149,6 +2156,13 @@ fn patch_monitor_info(mi: *mut MonitorInfo) {
     let r = RECT { left: 0, top: 0, right: clamp_i32(w), bottom: clamp_i32(h) };
     mi.rc_monitor = r;
     mi.rc_work = r;
+    // In a pane, EnumDisplayMonitors lists only the pane's monitor: mark it primary so
+    // callers expecting MONITORINFOF_PRIMARY among enumerated monitors still find one
+    // when the pane sits on a secondary monitor.
+    const MONITORINFOF_PRIMARY: u32 = 1;
+    if pane_monitor() == Some(mon) {
+        mi.dw_flags |= MONITORINFOF_PRIMARY;
+    }
 }
 
 fn patch_devmode(mode: u32, dm: *mut u8, off_size: usize, off_w: usize, off_h: usize) {
@@ -2204,7 +2218,7 @@ unsafe extern "system" fn detour_get_monitor_info_w(mon: isize, mi: *mut Monitor
     let Some(h) = MONITOR_INFO_W.get() else { return 0 };
     let ok = unsafe { h.call(mon, mi) };
     if ok != 0 {
-        patch_monitor_info(mi);
+        patch_monitor_info(mon, mi);
     }
     ok
 }
@@ -2213,7 +2227,7 @@ unsafe extern "system" fn detour_get_monitor_info_a(mon: isize, mi: *mut Monitor
     let Some(h) = MONITOR_INFO_A.get() else { return 0 };
     let ok = unsafe { h.call(mon, mi) };
     if ok != 0 {
-        patch_monitor_info(mi);
+        patch_monitor_info(mon, mi);
     }
     ok
 }
@@ -3244,20 +3258,52 @@ unsafe extern "system" fn detour_get_system_metrics_for_dpi(index: i32, dpi: u32
 
 type MonitorEnumProc = unsafe extern "system" fn(isize, isize, *mut RECT, isize) -> i32;
 
+/// The monitor holding the current split-screen pane (the single monitor
+/// `detour_enum_display_monitors` exposes to the game), or `None` outside a pane.
+pub(crate) fn pane_monitor() -> Option<isize> {
+    let pane = current_pane()?;
+    let at = windows_sys::Win32::Foundation::POINT {
+        x: pane.x.saturating_add(clamp_i32(pane.width / 2)),
+        y: pane.y.saturating_add(clamp_i32(pane.height / 2)),
+    };
+    // MONITOR_DEFAULTTOPRIMARY.
+    let mon = unsafe { windows_sys::Win32::Graphics::Gdi::MonitorFromPoint(at, 1) } as isize;
+    (mon != 0).then_some(mon)
+}
+
+/// The Win32 display device name (such as `\\.\DISPLAY1`) of `mon`, read past
+/// PeerParty's `GetMonitorInfoA` detour.
+pub(crate) fn monitor_device_name(mon: isize) -> Option<[u8; 32]> {
+    if mon == 0 {
+        return None;
+    }
+    let mut info = MonitorInfoExA {
+        base: MonitorInfo {
+            cb_size: std::mem::size_of::<MonitorInfoExA>() as u32,
+            rc_monitor: RECT { left: 0, top: 0, right: 0, bottom: 0 },
+            rc_work: RECT { left: 0, top: 0, right: 0, bottom: 0 },
+            dw_flags: 0,
+        },
+        sz_device: [0u8; 32],
+    };
+    let ok = match MONITOR_INFO_A.get() {
+        Some(h) => unsafe { h.call(mon, &mut info.base) },
+        None => unsafe { windows_sys::Win32::Graphics::Gdi::GetMonitorInfoA(mon as _, (&mut info.base as *mut MonitorInfo).cast()) },
+    };
+    (ok != 0 && info.sz_device[0] != 0).then_some(info.sz_device)
+}
+
 /// `EnumDisplayMonitors` of the whole desktop in a pane: one monitor, the one the pane
 /// is on, the pane's size (as `GetMonitorInfo` says it). A game that lists monitors to
 /// pick the biggest, or to span them, finds only its pane.
 unsafe extern "system" fn detour_enum_display_monitors(hdc: isize, clip: *const RECT, f: Option<MonitorEnumProc>, data: isize) -> i32 {
     let Some(hook) = ENUM_MONITORS.get() else { return 0 };
-    let (Some(pane), Some((w, h)), Some(f)) = (current_pane(), screen_for_caller(), f) else {
+    let (Some(mon), Some((w, h)), Some(f)) = (pane_monitor(), screen_for_caller(), f) else {
         return unsafe { hook.call(hdc, clip, f, data) };
     };
     if hdc != 0 || !clip.is_null() {
         return unsafe { hook.call(hdc, clip, Some(f), data) };
     }
-    let at = windows_sys::Win32::Foundation::POINT { x: pane.x.saturating_add(clamp_i32(pane.width / 2)), y: pane.y.saturating_add(clamp_i32(pane.height / 2)) };
-    // MONITOR_DEFAULTTOPRIMARY.
-    let mon = unsafe { windows_sys::Win32::Graphics::Gdi::MonitorFromPoint(at, 1) } as isize;
     let mut r = RECT { left: 0, top: 0, right: clamp_i32(w), bottom: clamp_i32(h) };
     unsafe { f(mon, 0, &mut r, data) };
     1
@@ -3267,6 +3313,14 @@ unsafe extern "system" fn detour_enum_display_monitors(hdc: isize, clip: *const 
 mod tests {
     use super::*;
     use peerparty_protocol::session::InstanceId;
+
+    #[test]
+    fn monitor_info_ex_a_layout_matches_win32_abi() {
+        assert_eq!(std::mem::size_of::<MonitorInfo>(), 40);
+        assert_eq!(std::mem::size_of::<MonitorInfoExA>(), 72);
+        assert_eq!(std::mem::offset_of!(MonitorInfoExA, sz_device), 40);
+        assert_eq!(monitor_device_name(0), None);
+    }
 
     #[test]
     fn a_split_screen_copy_is_never_told_the_mouse_left() {
