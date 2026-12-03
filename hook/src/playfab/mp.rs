@@ -450,6 +450,28 @@ unsafe fn pairs(count: u32, keys: usize, values: usize) -> Vec<(String, Option<S
         .collect()
 }
 
+/// Removes the lobby properties holding `value` from the lobbies this copy owns: a
+/// network's descriptor once the network is gone (party/'s `end_network`). A game
+/// that leaves its network when the last other player goes may leave the descriptor in
+/// its lobby; a player coming back would read it, try the gone network and leave
+/// before the owner sees it. Without it, they wait for the owner's next one, as on
+/// their first join. The properties removed, for the log.
+pub(crate) fn forget_value(lan: &Lan, value: &str) -> usize {
+    let mut removed = 0;
+    for mut l in lan.my_lobbies(NS) {
+        if !lan.is_owner(&l.id) {
+            continue;
+        }
+        let before = l.attrs.len();
+        l.attrs.retain(|a| !(a.key.starts_with("l:") && a.value.text() == value));
+        let n = before - l.attrs.len();
+        if n > 0 && lan.update(&l.id, Some(&l), &[], &[]).is_ok() {
+            removed += n;
+        }
+    }
+    removed
+}
+
 fn str_attr(key: String, value: &str, public: bool) -> Attr {
     Attr {
         key,

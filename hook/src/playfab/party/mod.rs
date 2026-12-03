@@ -84,8 +84,10 @@ const INVITATION_DESTROYED: u32 = 54;
 
 // PARTY_STATE_CHANGE_RESULT
 const SUCCEEDED: u32 = 0;
+const CANCELED_BY_TITLE: u32 = 2;
 const NETWORK_NO_LONGER_EXISTS: u32 = 11;
 const NETWORK_NOT_JOINABLE: u32 = 12;
+const LEAVE_NETWORK_CALLED: u32 = 14;
 
 // PARTY_DESTROYED_REASON
 const REASON_REQUESTED: u32 = 0;
@@ -101,6 +103,11 @@ const SEND_SEQUENTIAL: u32 = 2;
 const SEND_DONT_COPY: u32 = 4;
 /// How long an endpoint message may wait for its sender's endpoint (or ours) to be shown.
 const EARLY_WAIT: Duration = Duration::from_secs(5);
+/// How long connecting to a network that's gone takes to fail. Party's service takes a
+/// while to say so; meanwhile the game that left it sees us in its lobby and can make
+/// a new one there. Failing at once, a game that leaves its lobby on the failure was
+/// in and out before the other noticed, and tried the gone network again.
+const GONE_WAIT: Duration = Duration::from_secs(5);
 /// Most endpoint messages waiting that way at once.
 const EARLY_MAX: usize = 4096;
 /// Most batches of state changes the game may hold (started, not all returned) before
@@ -383,6 +390,12 @@ struct Endpoint {
     user: usize,
 }
 
+/// Whether our user is in `n`: authenticated, not waiting on the owner's verdict. Party
+/// shows a device the network (its endpoint, the others') only from then on.
+fn signed_in(n: &Network) -> bool {
+    n.user != 0 && n.auth.is_none()
+}
+
 struct Invitation {
     network: usize,
     id: String,
@@ -415,6 +428,10 @@ struct Network {
     pending_chats: Vec<(usize, usize)>,
     /// Our user's authentication, waiting for the owner's verdict (auth.rs).
     auth: Option<auth::Pending>,
+    /// Our endpoint's creation, made before our user was in: Party queues an endpoint
+    /// until the device is authenticated, so its completion (the user and the async id)
+    /// is told once it is.
+    held_endpoint: Option<(usize, usize)>,
     /// The game's async identifier from PartyConnectToNetwork, for its completion.
     connect_async: usize,
 }
@@ -492,6 +509,8 @@ struct State {
     /// Members of networks we own that aren't let in yet, since when (auth.rs).
     unadmitted: HashMap<(String, PeerId), Instant>,
     auth_ticked: Option<Instant>,
+    /// Connections to networks that are gone, failed once GONE_WAIT is over.
+    gone: Vec<(usize, Instant)>,
 }
 
 /// Endpoint message counts since PartyInitialize, for the log's traffic summaries.
@@ -892,8 +911,9 @@ impl State {
         if !n.connected {
             return;
         }
-        let show_eps = n.local_endpoint.is_some();
-        let show_chats = self.chat_used && n.user != 0;
+        // Nothing of the others before our user is in, as Party shows them.
+        let show_eps = n.local_endpoint.is_some() && signed_in(n);
+        let show_chats = self.chat_used && signed_in(n);
         if !show_eps && !show_chats {
             return;
         }
@@ -1079,7 +1099,6 @@ impl State {
         let Some(n) = self.networks.get(&net) else { return };
         let guid = n.guid.clone();
         let devices = n.devices.clone();
-        let local = n.local_endpoint;
         for (device, peer) in devices {
             self.drop_peer(net, device, peer, reason);
         }
@@ -1087,7 +1106,12 @@ impl State {
         for ep in stray {
             self.drop_endpoint(net, ep, reason);
         }
-        if let Some(ep) = local {
+        // A held endpoint was never created: fail its creation instead of destroying it.
+        if self.networks[&net].held_endpoint.is_some() {
+            let code = if async_id.is_some() { LEAVE_NETWORK_CALLED } else { CANCELED_BY_TITLE };
+            self.release_endpoint(Some(lan), net, code);
+        }
+        if let Some(ep) = self.networks[&net].local_endpoint {
             self.push(EndpointDestroyed {
                 ty: ENDPOINT_DESTROYED,
                 network: net,
@@ -1119,7 +1143,15 @@ impl State {
         if let Some(n) = self.networks.get_mut(&net) {
             n.connected = false;
         }
+        // The last one out: the network is gone, and so is its descriptor from our lobbies.
+        let alone = lan.lobby(&guid).is_none_or(|l| l.members.iter().all(|m| m.id == lan.me()));
         let _ = lan.leave(&guid);
+        if alone {
+            let n = crate::playfab::mp::forget_value(lan, &format!("{DESCRIPTOR_PREFIX}{guid}"));
+            if n > 0 {
+                log!("party-lan network {guid} is gone: its descriptor is off {n} lobby propert{} of ours", if n == 1 { "y" } else { "ies" });
+            }
+        }
         lan.close_socket(&format!("{SOCKET_PREFIX}{guid}"));
         log!("party-lan left network {guid}");
         self.log_traffic("left a network");
@@ -1213,14 +1245,12 @@ fn pump(s: &mut State) {
                     publish_endpoint(s, lan, h);
                     s.reconcile(lan, h);
                     s.chats_network_connected(lan, h);
-                } else {
+                } else if result == JoinResult::Full {
                     log!("party-lan could not join network {lobby}: {result:?}");
-                    let code = if result == JoinResult::Full {
-                        NETWORK_NOT_JOINABLE
-                    } else {
-                        NETWORK_NO_LONGER_EXISTS
-                    };
-                    connect_failed(s, lan, h, code);
+                    connect_failed(s, lan, h, NETWORK_NOT_JOINABLE);
+                } else {
+                    log!("party-lan could not join network {lobby}: {result:?}; the game is told in {}s", GONE_WAIT.as_secs());
+                    s.gone.push((h, Instant::now() + GONE_WAIT));
                 }
             }
             Event::MemberStatus {
@@ -1244,6 +1274,11 @@ fn pump(s: &mut State) {
             }
             Event::LobbyUpdated { lobby } | Event::MemberUpdated { lobby, .. } => {
                 if let Some(h) = s.network_of_guid(&lobby) {
+                    // The owner's verdict on our user may be in it: judged this pump,
+                    // so messages held for it wait no longer than they must.
+                    if s.networks[&h].auth.is_some() {
+                        s.auth_ticked = None;
+                    }
                     s.reconcile(lan, h);
                 }
             }
@@ -1267,6 +1302,7 @@ fn pump(s: &mut State) {
         chat::pump_chat(s, lan);
     }
     s.auth_tick(lan);
+    s.gone_tick(lan, Instant::now());
     if s.traffic.last.is_none_or(|t| t.elapsed() >= TRAFFIC_EVERY) {
         s.log_traffic("so far");
     }
@@ -1306,7 +1342,8 @@ fn receive(
         reconcile(s, net);
         sender = find(s);
     }
-    let local = s.networks[&net].local_endpoint;
+    // Not before the game is told its user got in: a game can drop what comes before.
+    let local = s.networks[&net].local_endpoint.filter(|_| signed_in(&s.networks[&net]));
     let (Some(sender), Some(local)) = (sender, local) else {
         if came.elapsed() >= EARLY_WAIT {
             s.drop_message(&p, "no endpoint was shown for it in time");
@@ -1370,6 +1407,20 @@ fn received_options(ordered: bool, requested: u8) -> u32 {
 
 /// Connected to a network: the game hears it, then gets its configuration.
 /// A connect that won't happen: its completion with `code`, then the network goes.
+impl State {
+    /// Fails the connections to gone networks whose wait is over, unless the game left
+    /// them meanwhile.
+    fn gone_tick(&mut self, lan: &Lan, now: Instant) {
+        let (due, wait): (Vec<_>, Vec<_>) = self.gone.drain(..).partition(|(_, at)| *at <= now);
+        self.gone = wait;
+        for (h, _) in due {
+            if self.networks.get(&h).is_some_and(|n| !n.connected) && !self.forgotten(h) {
+                connect_failed(self, lan, h, NETWORK_NO_LONGER_EXISTS);
+            }
+        }
+    }
+}
+
 fn connect_failed(s: &mut State, lan: &Lan, h: usize, code: u32) {
     let Some(n) = s.networks.get(&h) else { return };
     let (descriptor, async_id) = (n.descriptor, n.connect_async);
@@ -1381,6 +1432,10 @@ fn connect_failed(s: &mut State, lan: &Lan, h: usize, code: u32) {
         async_id,
         network: h,
     });
+    s.release_endpoint(Some(lan), h, code);
+    if let Some(ep) = s.networks.get_mut(&h).and_then(|n| n.local_endpoint.take()) {
+        s.forget.push(ep);
+    }
     s.chats_network_ended(lan, h, REASON_CREATION_FAILED);
     s.push(NetworkDestroyed {
         ty: NETWORK_DESTROYED,
@@ -1463,18 +1518,18 @@ fn resolve(name: &str) -> Option<usize> {
         "PartyDeviceIsLocal" => party_device_is_local as *const () as usize,
         "PartyInvitationGetCreatorEntityId" => party_invitation_get_creator as *const () as usize,
         "PartyInvitationGetInvitationConfiguration" => party_invitation_get_configuration as *const () as usize,
-        "PartyDeviceGetSharedPropertyKeys" | "PartyEndpointGetSharedPropertyKeys"
-        | "PartyNetworkGetSharedPropertyKeys" | "PartyChatControlGetSharedPropertyKeys" => {
-            no_items as *const () as usize
-        }
-        "PartyDeviceGetSharedProperty" | "PartyEndpointGetSharedProperty"
-        | "PartyNetworkGetSharedProperty" | "PartyChatControlGetSharedProperty" => {
-            no_property as *const () as usize
-        }
-        "PartyDeviceSetSharedProperties" | "PartyEndpointSetSharedProperties"
-        | "PartyNetworkSetSharedProperties" | "PartyChatControlSetSharedProperties" => {
-            ok4 as *const () as usize
-        }
+        "PartyDeviceGetSharedPropertyKeys" => shared::device_keys as *const () as usize,
+        "PartyEndpointGetSharedPropertyKeys" => shared::endpoint_keys as *const () as usize,
+        "PartyNetworkGetSharedPropertyKeys" => shared::network_keys as *const () as usize,
+        "PartyChatControlGetSharedPropertyKeys" => shared::chat_keys as *const () as usize,
+        "PartyDeviceGetSharedProperty" => shared::device_get as *const () as usize,
+        "PartyEndpointGetSharedProperty" => shared::endpoint_get as *const () as usize,
+        "PartyNetworkGetSharedProperty" => shared::network_get as *const () as usize,
+        "PartyChatControlGetSharedProperty" => shared::chat_get as *const () as usize,
+        "PartyDeviceSetSharedProperties" => shared::device_set as *const () as usize,
+        "PartyEndpointSetSharedProperties" => shared::endpoint_set as *const () as usize,
+        "PartyNetworkSetSharedProperties" => shared::network_set as *const () as usize,
+        "PartyChatControlSetSharedProperties" => shared::chat_set as *const () as usize,
         "PartyDoWork" | "PartySetOption" | "PartySetWorkMode" | "PartySetThreadAffinityMask"
         | "PartySetMemoryCallbacks" | "PartySetProfilingCallbacksForMethodEntryExit" => {
             ok3 as *const () as usize
@@ -1516,8 +1571,41 @@ extern "system" fn ok3(_: usize, _: usize, _: usize) -> u32 {
     OK
 }
 
-extern "system" fn ok4(_: usize, _: usize, _: usize, _: usize) -> u32 {
-    OK
+/// Shared properties aren't carried on the LAN yet: each call is logged (its first ones)
+/// with the keys, so a game that relies on them shows it.
+mod shared {
+    use super::*;
+
+    macro_rules! carried_not {
+        ($keys:ident, $get:ident, $set:ident, $what:literal) => {
+            pub(super) unsafe extern "system" fn $keys(h: usize, count: *mut u32, items: *mut usize) -> u32 {
+                trace(concat!("Party", $what, "GetSharedPropertyKeys"), || format!("{h:#x}: none"));
+                unsafe { no_items(h, count, items) }
+            }
+            pub(super) unsafe extern "system" fn $get(h: usize, key: *const c_char, value: *mut DataBuffer) -> u32 {
+                trace(concat!("Party", $what, "GetSharedProperty"), || format!("{h:#x} key={:?}: none", unsafe { text(key) }));
+                unsafe { no_property(h, key, value) }
+            }
+            pub(super) unsafe extern "system" fn $set(h: usize, n: u32, keys: *const *const c_char, values: *const DataBuffer) -> u32 {
+                trace(concat!("Party", $what, "SetSharedProperties"), || {
+                    let set: Vec<String> = (0..n.min(16) as usize)
+                        .map(|i| unsafe {
+                            let k = if keys.is_null() { String::new() } else { text(*keys.add(i)) };
+                            let len = if values.is_null() { 0 } else { (*values.add(i)).len };
+                            format!("{k:?}={len}B")
+                        })
+                        .collect();
+                    format!("{h:#x} n={n} {} (not carried on the LAN)", set.join(" "))
+                });
+                OK
+            }
+        };
+    }
+
+    carried_not!(device_keys, device_get, device_set, "Device");
+    carried_not!(endpoint_keys, endpoint_get, endpoint_set, "Endpoint");
+    carried_not!(network_keys, network_get, network_set, "Network");
+    carried_not!(chat_keys, chat_get, chat_set, "ChatControl");
 }
 
 unsafe extern "system" fn no_items(_: usize, count: *mut u32, items: *mut usize) -> u32 {
@@ -1888,6 +1976,7 @@ unsafe extern "system" fn party_connect_to_network(
             local_chats: Vec::new(),
             pending_chats: Vec::new(),
             auth: None,
+            held_endpoint: None,
             connect_async: async_id,
         },
     );
@@ -1976,12 +2065,16 @@ extern "system" fn party_network_remove_local_user(net: usize, user: usize, asyn
         return E_BAD_HANDLE;
     };
     let guid = n.guid.clone();
-    if n.user == user || user == 0 {
+    let removed_user = n.user == user || user == 0;
+    if removed_user {
         n.user = 0;
     }
     let pending = n.auth.as_ref().is_some_and(|p| p.user == user || user == 0);
     if pending {
         n.auth = None;
+    }
+    if removed_user {
+        s.release_endpoint(net::lan(), net, CANCELED_BY_TITLE);
     }
     s.push(LocalUserRemoved {
         ty: LOCAL_USER_REMOVED,
@@ -2057,20 +2150,11 @@ unsafe extern "system" fn party_network_create_endpoint(
     );
     s.networks.get_mut(&net).unwrap().local_endpoint = Some(ep);
     unsafe { put(out, ep) };
-    s.push(CreateEndpointCompleted {
-        ty: CREATE_ENDPOINT_COMPLETED,
-        result: SUCCEEDED,
-        detail: 0,
-        network: net,
-        user,
-        async_id,
-        endpoint: ep,
-    });
-    s.push(EndpointCreated {
-        ty: ENDPOINT_CREATED,
-        network: net,
-        endpoint: ep,
-    });
+    if signed_in(&s.networks[&net]) {
+        s.endpoint_done(Some(lan), net, ep, user, async_id, SUCCEEDED);
+    } else {
+        s.networks.get_mut(&net).unwrap().held_endpoint = Some((user, async_id));
+    }
     // A game may create its endpoint right after asking to connect, before the join is
     // through: the others are told of it once it is (`JoinDone`).
     if s.networks[&net].connected {
@@ -2079,6 +2163,43 @@ unsafe extern "system" fn party_network_create_endpoint(
     log!("party-lan endpoint {entity} on network {guid}");
     s.reconcile(lan, net);
     OK
+}
+
+impl State {
+    /// Tells the game how creating our endpoint `ep` went. Failed, it's forgotten once
+    /// the game returns this batch and unpublished from the LAN lobby.
+    fn endpoint_done(&mut self, lan: Option<&Lan>, net: usize, ep: usize, user: usize, async_id: usize, result: u32) {
+        self.push(CreateEndpointCompleted {
+            ty: CREATE_ENDPOINT_COMPLETED,
+            result,
+            detail: 0,
+            network: net,
+            user,
+            async_id,
+            endpoint: ep,
+        });
+        if result == SUCCEEDED {
+            self.push(EndpointCreated { ty: ENDPOINT_CREATED, network: net, endpoint: ep });
+        } else {
+            self.forget.push(ep);
+            let guid = self.networks.get_mut(&net).map(|n| {
+                n.local_endpoint = None;
+                n.guid.clone()
+            });
+            if let (Some(lan), Some(guid)) = (lan, guid) {
+                let _ = lan.update(&guid, None, &[], &[ENTITY_KEY.to_string(), UID_KEY.to_string()]);
+            }
+        }
+    }
+
+    /// Our user's authentication in `net` is over (`result`): an endpoint made before it
+    /// is told now, after the authentication, as Party orders them.
+    pub(super) fn release_endpoint(&mut self, lan: Option<&Lan>, net: usize, result: u32) {
+        let Some(n) = self.networks.get_mut(&net) else { return };
+        let Some((user, async_id)) = n.held_endpoint.take() else { return };
+        let Some(ep) = n.local_endpoint else { return };
+        self.endpoint_done(lan, net, ep, user, async_id, result);
+    }
 }
 
 /// Shows the network's other members our endpoint: without it they drop what it sends.
@@ -2103,6 +2224,18 @@ extern "system" fn party_network_destroy_endpoint(net: usize, ep: usize, async_i
     };
     if n.local_endpoint != Some(ep) {
         return E_BAD_HANDLE;
+    }
+    if n.held_endpoint.is_some() {
+        s.release_endpoint(net::lan(), net, CANCELED_BY_TITLE);
+        s.push(DestroyEndpointCompleted {
+            ty: DESTROY_ENDPOINT_COMPLETED,
+            result: SUCCEEDED,
+            detail: 0,
+            network: net,
+            endpoint: ep,
+            async_id,
+        });
+        return OK;
     }
     n.local_endpoint = None;
     let guid = n.guid.clone();
@@ -2145,7 +2278,7 @@ unsafe extern "system" fn party_network_get_endpoints(net: usize, count: *mut u3
     let Some(n) = s.networks.get(&net) else {
         return E_BAD_HANDLE;
     };
-    let mut eps: Vec<usize> = n.local_endpoint.into_iter().collect();
+    let mut eps: Vec<usize> = n.local_endpoint.filter(|_| n.held_endpoint.is_none()).into_iter().collect();
     eps.extend(n.remote.iter().copied());
     let (c, p) = s.list("endpoints", eps);
     unsafe {
@@ -2601,7 +2734,7 @@ mod tests {
                 descriptor: descriptor_for("g"),
                 config: Box::default(),
                 connected: true,
-                user: 0,
+                user: 1,
                 local_endpoint: Some(LOCAL),
                 remote: Vec::new(),
                 invitations: Vec::new(),
@@ -2610,6 +2743,7 @@ mod tests {
                 local_chats: Vec::new(),
                 pending_chats: Vec::new(),
                 auth: None,
+                held_endpoint: None,
                 connect_async: 0,
             },
         );
@@ -2698,6 +2832,174 @@ mod tests {
         assert_eq!(s.traffic.dropped, 0);
     }
 
+    /// An endpoint made before our user is in is told once the authentication is over:
+    /// made then, or gone with it.
+    #[test]
+    fn an_endpoint_made_before_the_authentication_waits_for_it() {
+        let types = |s: &State| -> Vec<u32> { s.queue.iter().map(|c| unsafe { *(c.ptr as *const u32) }).collect() };
+        let mut s = with_network();
+        s.endpoints.insert(LOCAL, Endpoint { network: NET, peer: None, entity: cstring("e"), uid: 1, device: 0, user: 1 });
+        s.networks.get_mut(&NET).unwrap().held_endpoint = Some((1, 7));
+        s.release_endpoint(None, NET, SUCCEEDED);
+        assert_eq!(types(&s), vec![CREATE_ENDPOINT_COMPLETED, ENDPOINT_CREATED]);
+        assert_eq!(s.networks[&NET].local_endpoint, Some(LOCAL));
+        // Nothing held: nothing more to tell.
+        s.release_endpoint(None, NET, SUCCEEDED);
+        assert_eq!(types(&s).len(), 2);
+
+        let mut s = with_network();
+        s.endpoints.insert(LOCAL, Endpoint { network: NET, peer: None, entity: cstring("e"), uid: 1, device: 0, user: 1 });
+        s.networks.get_mut(&NET).unwrap().held_endpoint = Some((1, 7));
+        s.release_endpoint(None, NET, auth::USER_NOT_AUTHORIZED);
+        assert_eq!(types(&s), vec![CREATE_ENDPOINT_COMPLETED]);
+        let c = unsafe { &*(s.queue[0].ptr as *const CreateEndpointCompleted) };
+        assert_eq!((c.result, c.async_id, c.endpoint), (auth::USER_NOT_AUTHORIZED, 7, LOCAL));
+        // Handle stays readable for this batch and is forgotten when the batch returns.
+        assert!(s.networks[&NET].local_endpoint.is_none() && s.endpoints.contains_key(&LOCAL) && s.forgotten(LOCAL));
+    }
+
+    /// A held endpoint fails its creation and is forgotten if connecting fails or the
+    /// network ends before authentication finishes (no EndpointDestroyed for an uncreated one).
+    #[test]
+    fn a_held_endpoint_fails_when_connect_fails_or_network_ends() {
+        let lan = Lan::start(peerparty_core::Options {
+            game: format!("test:partyheld:{}", std::process::id()),
+            identity: peerparty_core::Identity::ephemeral("a"),
+            discovery_port: peerparty_core::test_ports::claim(1),
+            extra_targets: Vec::new(),
+            log: |_| {},
+            internet: None,
+            public: None,
+            lan_discovery: true,
+            public_voice: None,
+        })
+        .expect("start");
+        let types = |s: &State| -> Vec<u32> { s.queue.iter().map(|c| unsafe { *(c.ptr as *const u32) }).collect() };
+
+        let mut s = with_network();
+        s.endpoints.insert(LOCAL, Endpoint { network: NET, peer: None, entity: cstring("e"), uid: 1, device: 0, user: 1 });
+        s.networks.get_mut(&NET).unwrap().held_endpoint = Some((1, 7));
+        connect_failed(&mut s, &lan, NET, NETWORK_NO_LONGER_EXISTS);
+        assert_eq!(types(&s), vec![CONNECT_TO_NETWORK_COMPLETED, CREATE_ENDPOINT_COMPLETED, NETWORK_DESTROYED]);
+        let c = unsafe { &*(s.queue[1].ptr as *const CreateEndpointCompleted) };
+        assert_eq!((c.result, c.async_id, c.endpoint), (NETWORK_NO_LONGER_EXISTS, 7, LOCAL));
+        assert!(s.forgotten(LOCAL) && s.networks[&NET].local_endpoint.is_none());
+
+        let mut s = with_network();
+        s.endpoints.insert(LOCAL, Endpoint { network: NET, peer: None, entity: cstring("e"), uid: 1, device: 0, user: 1 });
+        s.networks.get_mut(&NET).unwrap().held_endpoint = Some((1, 9));
+        s.end_network(&lan, NET, REASON_REQUESTED, Some(11));
+        assert_eq!(types(&s), vec![CREATE_ENDPOINT_COMPLETED, LEAVE_NETWORK_COMPLETED, NETWORK_DESTROYED]);
+        let c = unsafe { &*(s.queue[0].ptr as *const CreateEndpointCompleted) };
+        assert_eq!((c.result, c.async_id, c.endpoint), (LEAVE_NETWORK_CALLED, 9, LOCAL));
+        assert!(s.forgotten(LOCAL) && s.networks[&NET].local_endpoint.is_none());
+    }
+
+    /// Connecting to a gone network fails once GONE_WAIT is over, not at once, and not
+    /// for a network the game left meanwhile.
+    #[test]
+    fn a_gone_network_fails_after_the_wait() {
+        let lan = Lan::start(peerparty_core::Options {
+            game: format!("test:partygone:{}", std::process::id()),
+            identity: peerparty_core::Identity::ephemeral("a"),
+            discovery_port: peerparty_core::test_ports::claim(1),
+            extra_targets: Vec::new(),
+            log: |_| {},
+            internet: None,
+            public: None,
+            lan_discovery: true,
+            public_voice: None,
+        })
+        .expect("start");
+        let failed = |s: &State| -> Vec<(usize, u32)> {
+            s.queue
+                .iter()
+                .filter(|c| unsafe { *(c.ptr as *const u32) } == CONNECT_TO_NETWORK_COMPLETED)
+                .map(|c| {
+                    let x = unsafe { &*(c.ptr as *const ConnectCompleted) };
+                    (x.network, x.result)
+                })
+                .collect()
+        };
+        let mut s = with_network();
+        s.networks.get_mut(&NET).unwrap().connected = false;
+        let now = Instant::now();
+        s.gone.push((NET, now + GONE_WAIT));
+        s.gone_tick(&lan, now);
+        assert!(failed(&s).is_empty(), "not before the wait is over");
+        s.gone_tick(&lan, now + GONE_WAIT);
+        assert_eq!(failed(&s), vec![(NET, NETWORK_NO_LONGER_EXISTS)]);
+        assert!(s.gone.is_empty());
+
+        let mut s = with_network();
+        s.networks.get_mut(&NET).unwrap().connected = false;
+        s.gone.push((NET, now));
+        s.forget.push(NET);
+        s.gone_tick(&lan, now);
+        assert!(failed(&s).is_empty(), "a network the game left isn't failed");
+    }
+
+    /// A gone network's descriptor comes off the lobbies we own; other properties stay.
+    #[test]
+    fn a_gone_networks_descriptor_comes_off_our_lobbies() {
+        let lan = Lan::start(peerparty_core::Options {
+            game: format!("test:partyforget:{}", std::process::id()),
+            identity: peerparty_core::Identity::ephemeral("a"),
+            discovery_port: peerparty_core::test_ports::claim(1),
+            extra_targets: Vec::new(),
+            log: |_| {},
+            internet: None,
+            public: None,
+            lan_discovery: true,
+            public_voice: None,
+        })
+        .expect("start");
+        let prop = |k: &str, v: &str| Attr { key: format!("l:{k}"), value: Value::Str(v.into()), public: false };
+        let mut lobby = Lobby::new(crate::playfab::mp::NS);
+        lobby.id = new_guid();
+        lobby.members = vec![Member { id: lan.me(), attrs: Vec::new() }];
+        lobby.attrs = vec![prop("PartyNetwork", "PP1-gone"), prop("Other", "kept")];
+        lan.create_lobby(lobby.clone()).unwrap();
+        assert_eq!(crate::playfab::mp::forget_value(&lan, "PP1-gone"), 1);
+        let left: Vec<String> = lan.lobby(&lobby.id).unwrap().attrs.iter().map(|a| a.key.clone()).collect();
+        assert_eq!(left, vec!["l:Other".to_string()]);
+        assert_eq!(crate::playfab::mp::forget_value(&lan, "PP1-gone"), 0);
+    }
+
+    /// Before our user is in, the others aren't shown, whatever the lobby says.
+    #[test]
+    fn nothing_of_the_others_shows_before_our_user_is_in() {
+        let mut n = with_network().networks.remove(&NET).unwrap();
+        assert!(signed_in(&n));
+        n.user = 0;
+        assert!(!signed_in(&n));
+        n.user = 1;
+        n.auth = Some(auth::Pending { user: 1, entity: "E".into(), invitation: "i".into(), async_id: 0, until: Instant::now(), published: true });
+        assert!(!signed_in(&n));
+    }
+
+    #[test]
+    fn messages_wait_until_our_user_is_authenticated() {
+        let mut s = with_network();
+        let a = show(&mut s, A);
+        s.networks.get_mut(&NET).unwrap().auth = Some(auth::Pending {
+            user: 1,
+            entity: "E".into(),
+            invitation: "i".into(),
+            async_id: 0,
+            until: Instant::now() + Duration::from_secs(10),
+            published: true,
+        });
+        let mut reconcile = |_: &mut State, _: usize| {};
+        let mut reconciled = Vec::new();
+        receive(&mut s, &mut reconcile, packet(A, 1, true), Instant::now(), false, &mut reconciled);
+        assert!(delivered(&s).is_empty());
+        assert_eq!(s.early.len(), 1);
+        s.networks.get_mut(&NET).unwrap().auth = None;
+        retry(&mut s, &mut reconcile);
+        assert_eq!(delivered(&s), vec![(a, 1, SEND_GUARANTEED | SEND_SEQUENTIAL)]);
+    }
+
     #[test]
     fn a_reconcile_that_shows_the_sender_delivers_at_once() {
         let mut s = with_network();
@@ -2709,6 +3011,64 @@ mod tests {
         // A datagram was neither guaranteed nor sequential.
         assert_eq!(delivered(&s), vec![(shown.unwrap(), 7, 0)]);
         assert_eq!(s.traffic.waited, 0);
+    }
+
+    /// The owner's verdict shows the member it lets in from that same tick: the owner's
+    /// own lobby edit raises no event that would reconcile later.
+    #[test]
+    fn a_member_the_owner_lets_in_shows_at_once() {
+        let start = |game: &str, port: u16, name: &str| {
+            Lan::start(peerparty_core::Options {
+                game: game.into(),
+                identity: peerparty_core::Identity::ephemeral(name),
+                discovery_port: port,
+                extra_targets: Vec::new(),
+                log: |_| {},
+                internet: None,
+                public: None,
+                lan_discovery: true,
+                public_voice: None,
+            })
+            .expect("start")
+        };
+        let until = |lans: &[&Lan], what: &str, done: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while !done() {
+                for l in lans {
+                    l.tick();
+                    let _ = l.poll();
+                }
+                assert!(Instant::now() < deadline, "timed out waiting for {what}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let port = peerparty_core::test_ports::claim(1);
+        let name = format!("test:partyadmit:{}", std::process::id());
+        let (game, other) = (start(&name, port, "a"), start(&name, port, "b"));
+        let o = other.me();
+        until(&[&game, &other], "the copies to meet", &|| game.peers().iter().any(|(p, _)| *p == o));
+        let guid = new_guid();
+        let mut lobby = Lobby::new(NS);
+        lobby.id = guid.clone();
+        lobby.max_members = 4;
+        lobby.join_by_id = true;
+        lobby.members = vec![Member { id: game.me(), attrs: vec![auth::invitation_attr("inv", &[], 0)] }];
+        game.create_lobby(lobby).unwrap();
+        until(&[&game, &other], "the lobby to show", &|| other.join_by_id(NS, &guid).is_ok());
+        until(&[&game, &other], "the member to join", &|| game.lobby(&guid).is_some_and(|l| l.member(o).is_some()));
+        let attr = |key: &str, v: &str| Attr { key: key.into(), value: Value::Str(v.into()), public: false };
+        other.update(&guid, None, &[attr(ENTITY_KEY, "E2"), attr(auth::AUTH_KEY, "E2\ninv")], &[]).unwrap();
+        until(&[&game, &other], "its attributes", &|| {
+            game.lobby(&guid).is_some_and(|l| l.member(o).is_some_and(|m| find_attr(&m.attrs, auth::AUTH_KEY).is_some()))
+        });
+        let mut s = with_network();
+        s.networks.get_mut(&NET).unwrap().guid = guid.clone();
+        s.reconcile(&game, NET);
+        assert!(s.networks[&NET].remote.is_empty(), "not shown before the owner lets it in");
+        s.auth_tick(&game);
+        let remote = &s.networks[&NET].remote;
+        assert_eq!(remote.len(), 1, "shown by the verdict's tick");
+        assert_eq!(s.endpoints[&remote[0]].peer, Some(o));
     }
 
     #[test]

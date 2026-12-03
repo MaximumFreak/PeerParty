@@ -385,16 +385,8 @@ pub fn handle(req: &Request) -> (u16, String) {
             ok(Json::obj(vec![("Groups", Json::Arr(vec![])), ("Invitations", Json::Arr(vec![])), ("Applications", Json::Arr(vec![]))]))
         }
         "/Client/WritePlayerEvent" | "/Client/WriteTitleEvent" => ok(Json::Obj(vec![])),
-        "/Profile/GetProfile" => ok(Json::obj(vec![(
-            "Profile",
-            Json::obj(vec![
-                ("Entity", entity_key(&entity_id())),
-                ("DisplayName", Json::str(display_name())),
-                ("Created", Json::str("2020-01-01T00:00:00.000Z")),
-                ("Lineage", Json::obj(vec![("TitlePlayerAccountId", Json::str(entity_id())), ("MasterPlayerAccountId", Json::str(playfab_id()))])),
-                ("VersionNumber", Json::Num(1.0)),
-            ]),
-        )])),
+        "/Profile/GetProfile" => ok(Json::obj(vec![("Profile", entity_profile(&entity_id(), &display_name(), &playfab_id()))])),
+        "/Profile/GetProfiles" => ok(Json::obj(vec![("Profiles", profiles(&body))])),
         "/Event/WriteTelemetryEvents" | "/Event/WriteEvents" => {
             ok(Json::obj(vec![("AssignedEventIds", Json::Arr(vec![]))]))
         }
@@ -521,7 +513,6 @@ fn empty_result(path: &str, body: &Json, now: &str) -> Json {
         },
         ("object", "getobjects") => Some(Json::obj(vec![("Objects", map()), ("ProfileVersion", Json::Num(0.0)), ("Entity", entity_key(&entity_id()))])),
         ("file", "getfiles") => Some(Json::obj(vec![("Metadata", map()), ("ProfileVersion", Json::Num(0.0)), ("Entity", entity_key(&entity_id()))])),
-        ("profile", "getprofiles") => Some(Json::obj(vec![("Profiles", arr())])),
         ("profile", "gettitleplayersfrommasterplayeraccountids") => Some(Json::obj(vec![("TitlePlayerAccounts", map())])),
         ("group", "listgroupmembers") => Some(Json::obj(vec![("Members", arr())])),
         ("group", "listgroupinvitations") => Some(Json::obj(vec![("Invitations", arr())])),
@@ -784,6 +775,34 @@ fn leaderboard(body: &Json, from_top: bool) -> (u16, String) {
         _ => Vec::new(),
     };
     ok(Json::obj(vec![("Leaderboard", Json::Arr(entries)), ("Version", Json::Num(0.0))]))
+}
+
+/// An entity's profile, as the Profile API gives it.
+fn entity_profile(entity: &str, name: &str, master: &str) -> Json {
+    Json::obj(vec![
+        ("Entity", entity_key(entity)),
+        ("DisplayName", Json::str(name)),
+        ("Created", Json::str("2020-01-01T00:00:00.000Z")),
+        ("Lineage", Json::obj(vec![("TitlePlayerAccountId", Json::str(entity)), ("MasterPlayerAccountId", Json::str(master))])),
+        ("VersionNumber", Json::Num(1.0)),
+    ])
+}
+
+/// The profiles of the asked `Entities` that are us or a LAN player; others aren't
+/// known, and PlayFab leaves unknown entities out of its answer.
+fn profiles(body: &Json) -> Json {
+    let lan = net::lan();
+    let peers = lan.map(|l| l.peers()).unwrap_or_default();
+    let mine = entity_id();
+    let found = body.get("Entities").as_arr().iter().filter_map(|e| {
+        let id = e.get("Id").as_str()?;
+        if !mine.is_empty() && id.eq_ignore_ascii_case(&mine) {
+            return Some(entity_profile(&mine, &display_name(), &playfab_id()));
+        }
+        let (p, name) = peers.iter().find(|(p, _)| entity_of(*p).eq_ignore_ascii_case(id))?;
+        Some(entity_profile(&entity_of(*p), name, &playfab_of(*p)))
+    });
+    Json::Arr(found.collect())
 }
 
 /// LAN players, as PlayFab friends.
