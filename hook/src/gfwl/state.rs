@@ -137,8 +137,26 @@ pub struct AcceptedInvite {
 
 static ACCEPTED_INVITE: LazyLock<Mutex<Option<AcceptedInvite>>> = LazyLock::new(Mutex::default);
 
+/// Resolves the IPv4 address a GFWL peer should be reached at, preferring its virtual
+/// LAN address when split-screen/multi-instance isolation is active so same-PC slots
+/// don't collide on `127.0.0.1` in `XNET_ADDRS`.
+fn peer_v4(peer: PeerId) -> Ipv4Addr {
+    if crate::net::vlan::active() {
+        if let Some(vip) = crate::net::vlan::vlan_ip_for_peer(peer) {
+            return vip;
+        }
+    }
+    net::lan()
+        .and_then(|l| l.peer_direct_ip(peer).or_else(|| l.peer_ip(peer)))
+        .and_then(|ip| match ip {
+            IpAddr::V4(v4) => Some(v4),
+            IpAddr::V6(_) => None,
+        })
+        .unwrap_or(Ipv4Addr::LOCALHOST)
+}
+
 pub fn poll_lan_events() {
-    let Some(lan) = net::lan() else {
+    let Some(_lan) = net::lan() else {
         return;
     };
     net::subscribe(net::Front::Gfwl);
@@ -148,14 +166,7 @@ pub fn poll_lan_events() {
         |e| matches!(e, Event::Invite { .. }),
         |e| keep(e) || matches!(e, Event::Invite { .. }),
     ) {
-        let host_ip = lan
-            .peer_direct_ip(from)
-            .or_else(|| lan.peer_ip(from))
-            .and_then(|ip| match ip {
-                IpAddr::V4(v4) => Some(v4),
-                IpAddr::V6(_) => None,
-            })
-            .unwrap_or(Ipv4Addr::LOCALHOST);
+        let host_ip = peer_v4(from);
         let session_id = u64::from_str_radix(connect.trim(), 16).unwrap_or_else(|_| peer_xuid(from));
         *crate::sys::lock(&ACCEPTED_INVITE) = Some(AcceptedInvite {
             inviter_xuid: peer_xuid(from),
@@ -561,13 +572,7 @@ pub unsafe fn session_search_filtered(
                 .attr("gfwl_sid")
                 .and_then(|a| u64::from_str_radix(a.value.text().trim(), 16).ok())
                 .unwrap_or_else(|| peer_xuid(lobby.owner));
-            let ip = net::lan()
-                .and_then(|l| l.peer_direct_ip(lobby.owner).or_else(|| l.peer_ip(lobby.owner)))
-                .and_then(|ip| match ip {
-                    IpAddr::V4(v4) => Some(v4),
-                    IpAddr::V6(_) => None,
-                })
-                .unwrap_or(Ipv4Addr::LOCALHOST);
+            let ip = peer_v4(lobby.owner);
             // XSESSION_INFO: +0 sessionID (8), +8 hostAddress XNADDR (36), +44 keyExchangeKey (16)
             std::ptr::copy_nonoverlapping(sid.to_le_bytes().as_ptr(), entry, 8);
             fill_xnaddr(entry.add(8), ip, peer_xuid(lobby.owner));
@@ -754,7 +759,8 @@ pub fn qos_release(qos: *mut c_void) -> i32 {
 }
 
 pub fn fill_title_xnaddr(dst: *mut u8) -> u32 {
-    fill_xnaddr(dst, Ipv4Addr::LOCALHOST, local_xuid())
+    let ip = crate::net::vlan::own_virtual_ip().unwrap_or(Ipv4Addr::LOCALHOST);
+    fill_xnaddr(dst, ip, local_xuid())
 }
 
 pub unsafe fn register_xnaddr(pxna: *const u8, pxnkid: *const u8, pina: *mut u32) -> i32 {

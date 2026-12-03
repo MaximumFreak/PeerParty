@@ -288,6 +288,10 @@ pub fn overlapped_sink_addr() -> Option<SocketAddrV4> {
 thread_local! {
     /// Re-entrancy and PeerParty-internal socket bypass depth on this thread.
     static BYPASS: Cell<u32> = const { Cell::new(0) };
+    /// Marks Winsock calls made on behalf of the game from an in-hook SDK stand-in
+    /// (such as GFWL's `XSocket*` wrappers) so `caller_is_peerparty()` treats them as
+    /// game traffic rather than PeerParty's own sockets.
+    static GAME_CALLER: Cell<u32> = const { Cell::new(0) };
 }
 
 pub struct BypassGuard;
@@ -307,6 +311,25 @@ impl Drop for BypassGuard {
 
 pub fn bypassed() -> bool {
     BYPASS.with(|b| b.get() > 0)
+}
+
+pub struct GameCallerGuard;
+
+impl GameCallerGuard {
+    pub fn enter() -> Self {
+        GAME_CALLER.with(|g| g.set(g.get().saturating_add(1)));
+        GameCallerGuard
+    }
+}
+
+impl Drop for GameCallerGuard {
+    fn drop(&mut self) {
+        GAME_CALLER.with(|g| g.set(g.get().saturating_sub(1)));
+    }
+}
+
+pub fn game_caller() -> bool {
+    GAME_CALLER.with(|g| g.get() > 0)
 }
 
 pub fn note_own_socket(s: usize) {
@@ -537,6 +560,9 @@ fn is_system_net_module(addr: usize) -> bool {
 pub fn caller_is_peerparty() -> bool {
     if bypassed() {
         return true;
+    }
+    if game_caller() {
+        return false;
     }
     let (base, end) = hook_image_range();
     if base == 0 {
@@ -2626,5 +2652,21 @@ mod tests {
         let b = st.board.as_ref().unwrap();
         unregister_from_board(b, 0);
         unregister_from_board(b, 1);
+    }
+
+    #[test]
+    fn game_caller_guard_marks_hook_wrappers_as_game_while_bypass_wins() {
+        assert!(!game_caller());
+        {
+            let _g = GameCallerGuard::enter();
+            assert!(game_caller());
+            assert!(!caller_is_peerparty());
+            {
+                let _b = BypassGuard::enter();
+                assert!(caller_is_peerparty(), "internal BypassGuard must override GameCallerGuard");
+            }
+            assert!(!caller_is_peerparty());
+        }
+        assert!(!game_caller());
     }
 }

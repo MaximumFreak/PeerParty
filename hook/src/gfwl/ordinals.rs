@@ -52,18 +52,22 @@ pub unsafe extern "system" fn xwsa_cleanup() -> i32 {
 }
 
 pub unsafe extern "system" fn xsocket_create(af: i32, ty: i32, proto: i32) -> SOCKET {
+    let _g = crate::net::vlan::GameCallerGuard::enter();
     unsafe { socket(af, ty, proto) }
 }
 
 pub unsafe extern "system" fn xsocket_close(s: SOCKET) -> i32 {
+    let _g = crate::net::vlan::GameCallerGuard::enter();
     unsafe { closesocket(s) }
 }
 
 pub unsafe extern "system" fn xsocket_ioctl(s: SOCKET, cmd: i32, argp: *mut u32) -> i32 {
+    let _g = crate::net::vlan::GameCallerGuard::enter();
     unsafe { ioctlsocket(s, cmd, argp) }
 }
 
 pub unsafe extern "system" fn xsocket_bind(s: SOCKET, name: *const SOCKADDR, namelen: i32) -> i32 {
+    let _g = crate::net::vlan::GameCallerGuard::enter();
     unsafe { bind(s, name, namelen) }
 }
 
@@ -74,6 +78,7 @@ pub unsafe extern "system" fn xwsa_get_overlapped_result(
     wait: i32,
     flags: *mut u32,
 ) -> i32 {
+    let _g = crate::net::vlan::GameCallerGuard::enter();
     unsafe { WSAGetOverlappedResult(s, ov.cast(), transferred, wait, flags) }
 }
 
@@ -88,6 +93,7 @@ pub unsafe extern "system" fn xwsa_recv_from(
     ov: *mut c_void,
     comp: *const c_void,
 ) -> i32 {
+    let _g = crate::net::vlan::GameCallerGuard::enter();
     unsafe {
         WSARecvFrom(
             s,
@@ -114,6 +120,7 @@ pub unsafe extern "system" fn xwsa_send_to(
     ov: *mut c_void,
     comp: *const c_void,
 ) -> i32 {
+    let _g = crate::net::vlan::GameCallerGuard::enter();
     unsafe {
         WSASendTo(
             s,
@@ -134,38 +141,47 @@ pub unsafe extern "system" fn xsocket_wsa_get_last_error() -> i32 {
 }
 
 pub unsafe extern "system" fn xsocket_shutdown(s: SOCKET, how: i32) -> i32 {
+    let _g = crate::net::vlan::GameCallerGuard::enter();
     unsafe { shutdown(s, how) }
 }
 
 pub unsafe extern "system" fn xsocket_set_sock_opt(s: SOCKET, level: i32, optname: i32, optval: *const u8, optlen: i32) -> i32 {
+    let _g = crate::net::vlan::GameCallerGuard::enter();
     unsafe { setsockopt(s, level, optname, optval, optlen) }
 }
 
 pub unsafe extern "system" fn xsocket_get_sock_opt(s: SOCKET, level: i32, optname: i32, optval: *mut u8, optlen: *mut i32) -> i32 {
+    let _g = crate::net::vlan::GameCallerGuard::enter();
     unsafe { getsockopt(s, level, optname, optval, optlen) }
 }
 
 pub unsafe extern "system" fn xsocket_get_sock_name(s: SOCKET, name: *mut SOCKADDR, namelen: *mut i32) -> i32 {
+    let _g = crate::net::vlan::GameCallerGuard::enter();
     unsafe { getsockname(s, name, namelen) }
 }
 
 pub unsafe extern "system" fn xsocket_get_peer_name(s: SOCKET, name: *mut SOCKADDR, namelen: *mut i32) -> i32 {
+    let _g = crate::net::vlan::GameCallerGuard::enter();
     unsafe { getpeername(s, name, namelen) }
 }
 
 pub unsafe extern "system" fn xsocket_connect(s: SOCKET, name: *const SOCKADDR, namelen: i32) -> i32 {
+    let _g = crate::net::vlan::GameCallerGuard::enter();
     unsafe { connect(s, name, namelen) }
 }
 
 pub unsafe extern "system" fn xsocket_listen(s: SOCKET, backlog: i32) -> i32 {
+    let _g = crate::net::vlan::GameCallerGuard::enter();
     unsafe { listen(s, backlog) }
 }
 
 pub unsafe extern "system" fn xsocket_accept(s: SOCKET, addr: *mut SOCKADDR, addrlen: *mut i32) -> SOCKET {
+    let _g = crate::net::vlan::GameCallerGuard::enter();
     unsafe { accept(s, addr, addrlen) }
 }
 
 pub unsafe extern "system" fn xsocket_select(nfds: i32, readfds: *mut FD_SET, writefds: *mut FD_SET, exceptfds: *mut FD_SET, timeout: *const TIMEVAL) -> i32 {
+    let _g = crate::net::vlan::GameCallerGuard::enter();
     unsafe { select(nfds, readfds, writefds, exceptfds, timeout) }
 }
 
@@ -174,26 +190,32 @@ pub unsafe extern "system" fn xwsa_cancel_overlapped_io(_s: SOCKET) -> i32 {
 }
 
 pub unsafe extern "system" fn xsocket_recv(s: SOCKET, buf: *mut u8, len: i32, flags: i32) -> i32 {
+    let _g = crate::net::vlan::GameCallerGuard::enter();
     unsafe { recv(s, buf, len, flags) }
 }
 
 pub unsafe extern "system" fn xwsa_recv(s: SOCKET, bufs: *mut WSABUF, count: u32, recvd: *mut u32, flags: *mut u32, ov: *mut c_void, comp: *const c_void) -> i32 {
+    let _g = crate::net::vlan::GameCallerGuard::enter();
     unsafe { WSARecv(s, bufs, count, recvd, flags, ov.cast(), std::mem::transmute(comp)) }
 }
 
 pub unsafe extern "system" fn xsocket_recv_from(s: SOCKET, buf: *mut u8, len: i32, flags: i32, from: *mut SOCKADDR, fromlen: *mut i32) -> i32 {
+    let _g = crate::net::vlan::GameCallerGuard::enter();
     unsafe { recvfrom(s, buf, len, flags, from, fromlen) }
 }
 
 pub unsafe extern "system" fn xsocket_send(s: SOCKET, buf: *const u8, len: i32, flags: i32) -> i32 {
+    let _g = crate::net::vlan::GameCallerGuard::enter();
     unsafe { send(s, buf, len, flags) }
 }
 
 pub unsafe extern "system" fn xwsa_send(s: SOCKET, bufs: *mut WSABUF, count: u32, sent: *mut u32, flags: u32, ov: *mut c_void, comp: *const c_void) -> i32 {
+    let _g = crate::net::vlan::GameCallerGuard::enter();
     unsafe { WSASend(s, bufs, count, sent, flags, ov.cast(), std::mem::transmute(comp)) }
 }
 
 pub unsafe extern "system" fn xsocket_send_to(s: SOCKET, buf: *const u8, len: i32, flags: i32, to: *const SOCKADDR, tolen: i32) -> i32 {
+    let _g = crate::net::vlan::GameCallerGuard::enter();
     unsafe { sendto(s, buf, len, flags, to, tolen) }
 }
 

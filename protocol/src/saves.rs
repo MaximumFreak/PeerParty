@@ -469,11 +469,22 @@ pub fn game_registry_key(subkey: &str) -> Option<&str> {
 
 /// The tokens one player's ids appear as in save paths, from its 16-byte peer id and its
 /// Steam id: the peer id's hex, the PlayFab entity id the hook gives it, the SteamID in
-/// decimal, 16-digit hex and unpadded hex, and its account id.
+/// decimal, 16-digit hex and unpadded hex, its account id, and its synthetic GFWL XUID.
 pub fn id_tokens(peer: &[u8; 16], steam: u64) -> Vec<String> {
     let hex: String = peer.iter().map(|b| format!("{b:02x}")).collect();
     let entity: String = peer[..8].iter().map(|b| format!("{b:02X}")).collect();
-    let mut v = vec![hex, entity, steam.to_string(), format!("{steam:016x}"), format!("{steam:x}"), (steam as u32).to_string()];
+    let xuid = lan_gfwl_xuid(peer);
+    let mut v = vec![
+        hex,
+        entity,
+        steam.to_string(),
+        format!("{steam:016x}"),
+        format!("{steam:x}"),
+        (steam as u32).to_string(),
+        format!("{xuid:016x}"),
+        format!("{xuid:x}"),
+        xuid.to_string(),
+    ];
     v.dedup();
     v
 }
@@ -482,6 +493,12 @@ pub fn id_tokens(peer: &[u8; 16], steam: u64) -> Vec<String> {
 pub fn lan_steam_id(peer: &[u8; 16]) -> u64 {
     let account = u32::from_le_bytes([peer[0], peer[1], peer[2], peer[3]]) | 0x8000_0000;
     (1u64 << 56) | (1u64 << 52) | (1u64 << 32) | u64::from(account)
+}
+
+/// The synthetic GFWL XUID the hook gives a LAN player with peer id `peer` (hook gfwl/state.rs).
+pub fn lan_gfwl_xuid(peer: &[u8; 16]) -> u64 {
+    let low = u32::from_le_bytes([peer[0], peer[1], peer[2], peer[3]]) as u64;
+    0x0009_0000_0000_0000 | low.max(1)
 }
 
 /// `name` with each of `from`'s tokens that stands as a whole token (no letter or digit
@@ -656,10 +673,13 @@ mod tests {
         let a = [0x11u8; 16];
         let b = [0x22u8; 16];
         let (sa, sb) = (lan_steam_id(&a), lan_steam_id(&b));
+        let (xa, xb) = (lan_gfwl_xuid(&a), lan_gfwl_xuid(&b));
         let (from, to) = (id_tokens(&a, sa), id_tokens(&b, sb));
         assert_eq!(from.len(), to.len());
         assert_eq!(remap_name(&format!("{sa}"), &from, &to), Some(sb.to_string()));
         assert_eq!(remap_name(&format!("profile_{}.sav", sa as u32), &from, &to), Some(format!("profile_{}.sav", sb as u32)));
+        assert_eq!(remap_name(&format!("{xa:016x}"), &from, &to), Some(format!("{xb:016x}")));
+        assert_eq!(remap_name(&format!("{xa:X}"), &from, &to), Some(format!("{xb:x}")));
         assert_eq!(remap_name(&"11".repeat(16).to_uppercase(), &from, &to), Some("22".repeat(16)), "any case");
         assert_eq!(remap_name(&format!("1{sa}"), &from, &to), None, "inside a longer number");
         assert_eq!(remap_name("savegame.dat", &from, &to), None);
