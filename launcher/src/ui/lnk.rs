@@ -414,7 +414,6 @@ fn shortcut_roots() -> Vec<PathBuf> {
     }
     if let Some(p) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
         candidates.push(p.join("Desktop"));
-        candidates.push(p.join("OneDrive").join("Desktop"));
     }
     if let Some(p) = std::env::var_os("PUBLIC").map(PathBuf::from) {
         candidates.push(p.join("Desktop"));
