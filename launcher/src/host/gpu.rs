@@ -33,7 +33,7 @@ use peerparty_protocol::frame_ring::{FLAG_COMPOSITOR_LIVE, FLAG_HIDDEN, SLOTS};
 use peerparty_protocol::ipc::SurfaceMsg;
 use peerparty_protocol::session::PaneRect;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND};
-use windows_sys::Win32::System::Threading::{CreateEventW, ResetEvent, SetEvent, WaitForMultipleObjects, WaitForSingleObject, WaitForSingleObjectEx};
+use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObjectEx};
 
 /// Calls method `slot` of COM object `obj` (stdcall, `this` first).
 macro_rules! vcall {
@@ -448,13 +448,18 @@ const DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING: u32 = 0x800;
 const OCCLUDED_RETRY: std::time::Duration = std::time::Duration::from_millis(250);
 /// Win32 `WAIT_OBJECT_0`.
 const WAIT_OBJECT_0: u32 = 0;
-/// Maximum CPU wait per pane for a copy's content fence before redrawing its last
-/// completed frame instead of blocking the compositor's GPU queue on a dying/hung copy.
-const CONTENT_WAIT_MS: u32 = 4;
 /// Consecutive frame-latency waitable timeouts before resetting the swap chain/device.
 const MAX_WAIT_TIMEOUTS: u32 = 5;
 /// Present duration above which a stall is logged to the session's hook logs.
 const PRESENT_STALL_MS: u128 = 200;
+
+/// Keeps DirectComposition whenever transparency is needed, VSync is active, tearing isn't
+/// supported, or the display is HDR scRGB (avoiding Independent Flip / MPO contention with
+/// background game swap chains). Only switches to an opaque HWND flip-model swap chain when
+/// unsynced tearing is actually requested on an SDR display.
+fn want_composition(need_transparency: bool, sync_interval: u32, allow_tearing: bool, hdr: bool) -> bool {
+    need_transparency || sync_interval > 0 || !allow_tearing || hdr
+}
 
 /// DXGI `Present(sync_interval, flags)` arguments: tearing is only legal when
 /// `sync_interval == 0` on an HWND flip-model swap chain created with `ALLOW_TEARING`.
@@ -627,6 +632,8 @@ struct Opened {
     tex: [usize; SLOTS],
     srv: [usize; SLOTS],
     content: usize,
+    /// Last `content` fence value armed with `SetEventOnCompletion` on the session's frame event.
+    armed_fence: u64,
     release: usize,
     released: u64,
     /// `cbuffer Pane`'s `input` for its frames.
@@ -661,13 +668,14 @@ struct Renderer {
     composition: bool,
     /// True when DXGI reports `DXGI_FEATURE_PRESENT_ALLOW_TEARING` support on this OS/GPU.
     allow_tearing: bool,
+    /// Set if switching to DirectComposition failed so it isn't retried every frame.
+    dcomp_failed: bool,
     /// Set if switching to an HWND flip-model swap chain failed so it isn't retried every frame.
     hwnd_flip_failed: bool,
     dcomp_dev: usize,
     dcomp_target: usize,
     dcomp_visual: usize,
     waitable: HANDLE,
-    fence_event: HANDLE,
     rtv: usize,
     size: (u32, u32),
     vs: usize,
@@ -729,9 +737,6 @@ impl Drop for Renderer {
     fn drop(&mut self) {
         if !self.waitable.is_null() {
             unsafe { CloseHandle(self.waitable) };
-        }
-        if !self.fence_event.is_null() {
-            unsafe { CloseHandle(self.fence_event) };
         }
         if self.dcomp_visual != 0 {
             vcall!(self.dcomp_visual, 15, fn(usize) -> i32, 0); // SetContent(NULL)
@@ -1007,12 +1012,12 @@ impl Renderer {
             swap: 0,
             composition: false,
             allow_tearing,
+            dcomp_failed: false,
             hwnd_flip_failed: false,
             dcomp_dev: 0,
             dcomp_target: 0,
             dcomp_visual: 0,
             waitable: std::ptr::null_mut(),
-            fence_event: std::ptr::null_mut(),
             rtv: 0,
             size: (0, 0),
             vs: 0,
@@ -1126,7 +1131,6 @@ impl Renderer {
             return false;
         }
         note_external_osd();
-        self.fence_event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
         if !self.attach_swap_chain(f2, use_composition) {
             return false;
         }
@@ -1144,12 +1148,16 @@ impl Renderer {
         let (w, h) = (w.max(1), h.max(1));
         let (format, space) = self.display.swap_format();
         if use_composition {
-            if !self.setup_composition(f2, w, h, format) && !self.setup_hwnd_flip(f2, w, h, format) {
-                return false;
+            if !self.setup_composition(f2, w, h, format) {
+                self.dcomp_failed = true;
+                if !self.setup_hwnd_flip(f2, w, h, format, true) {
+                    return false;
+                }
             }
-        } else if !self.setup_hwnd_flip(f2, w, h, format) {
+        } else if !self.setup_hwnd_flip(f2, w, h, format, false) {
             self.hwnd_flip_failed = true;
             if !self.setup_composition(f2, w, h, format) {
+                self.dcomp_failed = true;
                 return false;
             }
         }
@@ -1215,8 +1223,10 @@ impl Renderer {
     }
 
     /// Creates an opaque HWND flip-discard swap chain (3 buffers), enabling
-    /// `DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING` when supported.
-    fn setup_hwnd_flip(&mut self, f2: usize, w: u32, h: u32, format: u32) -> bool {
+    /// `DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING` when supported. When `allow_no_tearing_fallback`
+    /// is false (switching specifically for unsynced tearing), a tearing rejection fails so
+    /// the caller stays on DirectComposition instead of creating a throwaway swap chain.
+    fn setup_hwnd_flip(&mut self, f2: usize, w: u32, h: u32, format: u32, allow_no_tearing_fallback: bool) -> bool {
         let mut flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
         if self.allow_tearing {
             flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
@@ -1230,14 +1240,16 @@ impl Renderer {
             self.composition = false;
             return true;
         }
-        // Retry without ALLOW_TEARING if the driver rejected that flag on this output.
+        // Retry without ALLOW_TEARING only when HWND flip is the fallback for missing dcomp.
         if self.allow_tearing {
-            desc[11] = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
-            let hr = vcall!(f2, 15, fn(usize, HWND, *const u32, usize, usize, *mut usize) -> i32, self.dev, self.hwnd, desc.as_ptr(), 0, 0, &mut self.swap);
-            if hr >= 0 && self.swap != 0 {
-                self.allow_tearing = false;
-                self.composition = false;
-                return true;
+            self.allow_tearing = false;
+            if allow_no_tearing_fallback {
+                desc[11] = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+                let hr = vcall!(f2, 15, fn(usize, HWND, *const u32, usize, usize, *mut usize) -> i32, self.dev, self.hwnd, desc.as_ptr(), 0, 0, &mut self.swap);
+                if hr >= 0 && self.swap != 0 {
+                    self.composition = false;
+                    return true;
+                }
             }
         }
         self.swap = 0;
@@ -1299,32 +1311,6 @@ impl Renderer {
         self.dcomp_target = target;
         self.dcomp_visual = visual;
         true
-    }
-
-    /// Checks on the CPU whether shared content `fence` has reached `target`, waiting up
-    /// to `timeout_ms` ms via `SetEventOnCompletion` so a dying or stalled producer never
-    /// hangs the compositor's GPU queue.
-    fn content_ready(&self, fence: usize, target: u64, timeout_ms: u32) -> bool {
-        if fence == 0 {
-            return target == 0;
-        }
-        let ev = self.fence_event;
-        wait_fence_ready(
-            target,
-            || vcall!(fence, 8, fn() -> u64), // ID3D11Fence::GetCompletedValue
-            |val, rem| {
-                if ev.is_null() {
-                    return false;
-                }
-                unsafe { ResetEvent(ev) };
-                // ID3D11Fence::SetEventOnCompletion is slot 9.
-                if vcall!(fence, 9, fn(u64, HANDLE) -> i32, val, ev) < 0 {
-                    return false;
-                }
-                unsafe { WaitForSingleObject(ev, rem) == WAIT_OBJECT_0 }
-            },
-            timeout_ms,
-        )
     }
 
     /// IDXGISwapChain3::SetColorSpace1 (38), where the swap chain has it.
@@ -1635,7 +1621,7 @@ impl Renderer {
     fn open(&self, s: &Arc<SharedSurface>) -> Option<Opened> {
         let format = view_format(s.format);
         let input = input_of(format, s.color_space);
-        let mut o = Opened { surface: s.clone(), tex: [0; SLOTS], srv: [0; SLOTS], content: 0, release: 0, released: 0, input, pixels: false, uploaded: None, last: None };
+        let mut o = Opened { surface: s.clone(), tex: [0; SLOTS], srv: [0; SLOTS], content: 0, armed_fence: 0, release: 0, released: 0, input, pixels: false, uploaded: None, last: None };
         if let Some(p) = &s.pixels {
             // D3D11_TEXTURE2D_DESC: DYNAMIC, SHADER_RESOURCE, CPU_ACCESS_WRITE.
             let desc: [u32; 11] = [p.width, p.height, 1, 1, format, 1, 0, 2, 0x8, 0x10000, 0];
@@ -1897,64 +1883,68 @@ impl Pane {
     }
 }
 
-/// Each pane's newest frame (`RingHeader::take`), its pixels uploaded: whether any is new,
-/// what each pane draws (slot and content-fence value), and whether that's its current
-/// set's frame taken now (only those are released: an old set's fence means nothing to
-/// the copy now).
-/// Whether `take_frames` would find something new to draw: a pane's copy has published
-/// a frame not drawn yet, or a pane has moved on from its previous set. Takes and uploads
-/// nothing (that's done once, after the wait for room in the swap chain).
-fn any_fresh(panes: &[Pane]) -> bool {
-    panes.iter().any(|p| {
-        let visible = p.draw.dest.width > 0 && p.draw.dest.height > 0;
-        let frame_fresh = match (p.opened.as_ref(), p.draw.ring.as_ref(), visible) {
-            (Some(o), Some(ring), true) => {
-                ring.header().peek(o.surface.generation).is_some_and(|f| o.last != Some(f)) || (o.last.is_some() && p.previous.is_some())
-            }
-            _ => false,
-        };
-        let cursor_fresh = visible
-            && p.draw.input.as_ref().and_then(|m| m.fast_mouse()).is_some_and(|fm| fm.is_virtual_cursor() && fm.generation() != p.last_cursor_gen);
-        frame_fresh || cursor_fresh
-    })
-}
-
-/// Returns true once `completed()` reaches `target`, waiting in bounded steps via
-/// `wait_step(target, remaining_ms)` up to `timeout_ms` ms. Returns false immediately if
-/// `completed()` reports device-removed (`u64::MAX`) or `wait_step` fails / times out.
-fn wait_fence_ready(target: u64, mut completed: impl FnMut() -> u64, mut wait_step: impl FnMut(u64, u32) -> bool, timeout_ms: u32) -> bool {
+/// Non-blocking check whether `o.content` has completed `target`. Never stalls the
+/// compositor CPU thread (under Windows' 15.6 ms timer tick, per-pane waits starve all
+/// panes when GPU copies exceed a few ms); if the fence is still in flight, arms
+/// `wake_event` via `ID3D11Fence::SetEventOnCompletion` so `WaitForMultipleObjects` wakes
+/// as soon as the GPU finishes. Returns false immediately on device-removed (`u64::MAX`).
+fn content_ready_or_arm(o: &mut Opened, target: u64, wake_event: HANDLE) -> bool {
     if target == 0 {
         return true;
     }
-    let done = completed();
+    if o.content == 0 {
+        return false;
+    }
+    // ID3D11Fence::GetCompletedValue is slot 8.
+    let done = vcall!(o.content, 8, fn() -> u64);
     if done == u64::MAX {
         return false;
     }
     if done >= target {
         return true;
     }
-    if timeout_ms == 0 {
-        return false;
-    }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(u64::from(timeout_ms));
-    loop {
-        let rem = deadline.saturating_duration_since(std::time::Instant::now()).as_millis() as u32;
-        if rem == 0 {
-            let done = completed();
-            return done != u64::MAX && done >= target;
-        }
-        if !wait_step(target, rem) {
-            let done = completed();
-            return done != u64::MAX && done >= target;
-        }
-        let done = completed();
-        if done == u64::MAX {
-            return false;
-        }
-        if done >= target {
-            return true;
+    // Arm `wake_event` once per in-flight target (re-arming once an earlier armed target
+    // completes or if a lower target is requested) so the compositor wakes with sub-ms
+    // latency without piling up redundant kernel fence callbacks.
+    if !wake_event.is_null() && (o.armed_fence <= done || o.armed_fence > target) {
+        // ID3D11Fence::SetEventOnCompletion is slot 9.
+        if vcall!(o.content, 9, fn(u64, HANDLE) -> i32, target, wake_event) >= 0 {
+            o.armed_fence = target;
         }
     }
+    false
+}
+
+/// Whether `take_frames` would find something new to draw: a pane's copy has published a
+/// GPU-completed frame not drawn yet, a pane has moved on from its previous set, or a
+/// virtual cursor moved. Checks all visible panes without short-circuiting so any pane
+/// with an in-flight content fence arms `frames` for wake-up.
+fn any_fresh(panes: &mut [Pane], frames: HANDLE) -> bool {
+    let mut fresh = false;
+    for p in panes.iter_mut() {
+        let visible = p.draw.dest.width > 0 && p.draw.dest.height > 0;
+        if !visible {
+            continue;
+        }
+        if let (Some(o), Some(ring)) = (p.opened.as_mut(), p.draw.ring.as_ref()) {
+            if o.last.is_some() && p.previous.is_some() {
+                fresh = true;
+            } else if o.pixels {
+                if ring.header().peek(o.surface.generation).is_some_and(|f| o.last != Some(f)) {
+                    fresh = true;
+                }
+            } else if let Some(pub_f) = ring.header().published().filter(|f| f.generation == o.surface.generation)
+                && o.last != Some((pub_f.slot, pub_f.seq))
+                && content_ready_or_arm(o, pub_f.ready, frames)
+            {
+                fresh = true;
+            }
+        }
+        if p.draw.input.as_ref().and_then(|m| m.fast_mouse()).is_some_and(|fm| fm.is_virtual_cursor() && fm.generation() != p.last_cursor_gen) {
+            fresh = true;
+        }
+    }
+    fresh
 }
 
 /// Writes `line` into every active copy's hook log (once per unique PID).
@@ -1969,7 +1959,11 @@ fn note_all(panes: &[Pane], line: &str) {
     }
 }
 
-fn take_frames(r: &mut Renderer, panes: &mut [Pane], dirty: &mut bool) -> (bool, Vec<Option<(usize, u64)>>, Vec<bool>) {
+/// Each pane's newest GPU-completed frame (`RingHeader::take_ready`), its pixels uploaded:
+/// whether any is new, what each pane draws (slot and content-fence value), and whether
+/// that's its current set's frame taken now (only those are released: an old set's fence
+/// means nothing to the copy now).
+fn take_frames(r: &mut Renderer, panes: &mut [Pane], dirty: &mut bool, frames: HANDLE) -> (bool, Vec<Option<(usize, u64)>>, Vec<bool>) {
     let mut fresh = false;
     let mut take: Vec<Option<(usize, u64)>> = Vec::with_capacity(panes.len());
     let mut taken: Vec<bool> = Vec::with_capacity(panes.len());
@@ -1998,35 +1992,22 @@ fn take_frames(r: &mut Renderer, panes: &mut [Pane], dirty: &mut bool) -> (bool,
                 let generation = o.surface.generation;
                 match ring.header().published().filter(|f| f.generation == generation) {
                     Some(pub_f) if o.last == Some((pub_f.slot, pub_f.seq)) => {
-                        // Same frame already verified ready: keep `reading` pinned without
-                        // issuing a GPU-side content-fence wait.
-                        if vcall!(o.content, 8, fn() -> u64) != u64::MAX
-                            && let Some(f) = ring.header().take(generation)
-                        {
-                            if f.slot == pub_f.slot && f.seq == pub_f.seq {
-                                t = Some((f.slot, 0));
-                                now = true;
-                            } else if r.content_ready(o.content, f.ready, CONTENT_WAIT_MS) {
-                                fresh = true;
-                                o.last = Some((f.slot, f.seq));
-                                t = Some((f.slot, 0));
-                                now = true;
-                            }
+                        // Same frame already verified ready and pinned in `reading`: keep
+                        // sampling it without racing `take` against a newer unready frame.
+                        if vcall!(o.content, 8, fn() -> u64) != u64::MAX {
+                            t = Some((pub_f.slot, 0));
+                            now = true;
                         }
                     }
-                    Some(pub_f) => {
-                        // Verify CPU fence completion before moving `reading` so an
-                        // unready or dying producer never stalls the compositor's GPU
-                        // queue or unpins the previously completed slot.
-                        if r.content_ready(o.content, pub_f.ready, CONTENT_WAIT_MS) {
-                            if let Some(f) = ring.header().take(generation)
-                                && (f.ready <= pub_f.ready || r.content_ready(o.content, f.ready, CONTENT_WAIT_MS))
-                            {
-                                fresh = true;
-                                o.last = Some((f.slot, f.seq));
-                                t = Some((f.slot, 0));
-                                now = true;
-                            }
+                    Some(_) => {
+                        // Atomically verify fence readiness before moving `reading` so an
+                        // unready or dying producer never stalls the compositor or unpins
+                        // the previously completed slot.
+                        if let Some(f) = ring.header().take_ready(generation, |ready| content_ready_or_arm(o, ready, frames)) {
+                            fresh = true;
+                            o.last = Some((f.slot, f.seq));
+                            t = Some((f.slot, 0));
+                            now = true;
                         } else if vcall!(o.content, 8, fn() -> u64) != u64::MAX {
                             t = o.last.map(|(slot, _)| (slot, 0));
                         }
@@ -2119,8 +2100,9 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
             })
             && failed_luid != Some(luid)
         {
-            let want_comp = shared.need_transparency.load(Ordering::Acquire);
-            gpu = Renderer::new_with_mode(hwnd, luid, want_comp);
+            // Always start in DirectComposition; the check below switches to HWND flip
+            // only once the display HDR state and sync interval permit it.
+            gpu = Renderer::new_with_mode(hwnd, luid, true);
             wait_timeouts = 0;
             if let Some(r) = &gpu {
                 let mode = r.swap_mode_desc();
@@ -2134,8 +2116,17 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
             set_live(shared, &panes, false);
             continue;
         };
-        let want_comp = shared.need_transparency.load(Ordering::Acquire);
-        if r.composition != want_comp && (want_comp || !r.hwnd_flip_failed) {
+        if r.check_display() {
+            dirty = true;
+        }
+        let sync_interval = shared.sync_interval.load(Ordering::Acquire).min(4);
+        let want_comp = want_composition(
+            shared.need_transparency.load(Ordering::Acquire),
+            sync_interval,
+            r.allow_tearing,
+            r.display.hdr,
+        );
+        if r.composition != want_comp && if want_comp { !r.dcomp_failed } else { !r.hwnd_flip_failed } {
             if r.switch_swap_chain(want_comp) {
                 let mode = r.swap_mode_desc();
                 note_all(&panes, &format!("session: compositor swap chain switched to {mode}"));
@@ -2147,13 +2138,13 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
                 gpu = None;
                 failed_luid = None;
                 continue;
-            } else if !want_comp {
+            } else if want_comp {
+                r.dcomp_failed = true;
+                note_all(&panes, "session: compositor DirectComposition swap chain unavailable; staying on HWND flip");
+            } else {
                 r.hwnd_flip_failed = true;
                 note_all(&panes, "session: compositor HWND flip swap chain unavailable; staying on DirectComposition");
             }
-        }
-        if r.check_display() {
-            dirty = true;
         }
         for (i, p) in panes.iter_mut().enumerate() {
             if p.opened.is_none()
@@ -2217,12 +2208,11 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
             occluded = None;
             dirty = true;
         }
-        let fresh = any_fresh(&panes);
+        let fresh = any_fresh(&mut panes, frames);
         set_live(shared, &panes, true);
         if !fresh && !dirty {
             continue;
         }
-        let sync_interval = shared.sync_interval.load(Ordering::Acquire).min(4);
         if !r.waitable.is_null() {
             let rc = unsafe { WaitForSingleObjectEx(r.waitable, 100 * sync_interval.max(1), 1) };
             if rc != WAIT_OBJECT_0 {
@@ -2250,7 +2240,7 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
         // while waiting, is drawn now. Taken only before the wait, the copy that published
         // second each refresh had its frame drawn a refresh late, shown twice and skipped
         // as the games' timing drifted; taken both times, each frame was copied twice.
-        let (_, take, taken) = take_frames(r, &mut panes, &mut dirty);
+        let (_, take, taken) = take_frames(r, &mut panes, &mut dirty, frames);
         let Some(rtv) = r.target() else {
             lost += 1;
             if lost <= 5 {
@@ -2910,53 +2900,22 @@ mod tests {
     }
 
     #[test]
-    fn wait_fence_ready_handles_completed_removed_and_timed_out_fences() {
-        use std::cell::Cell;
-        // Target 0 is always ready without even polling.
-        assert!(wait_fence_ready(0, || panic!("not polled"), |_, _| panic!("not waited"), 10));
-        // Already completed skips waiting.
-        let waits = Cell::new(0u32);
-        assert!(wait_fence_ready(5, || 5, |_, _| { waits.set(waits.get() + 1); true }, 10));
-        assert_eq!(waits.get(), 0);
-        // Device-removed sentinel (`u64::MAX`) fails immediately without waiting.
-        assert!(!wait_fence_ready(5, || u64::MAX, |_, _| { waits.set(waits.get() + 1); true }, 10));
-        assert_eq!(waits.get(), 0);
-        // Completes after one wait step (including surviving a spurious wakeup first).
-        let val = Cell::new(3u64);
-        let step = Cell::new(0u32);
-        assert!(wait_fence_ready(
-            5,
-            || val.get(),
-            |_, _| {
-                let s = step.get() + 1;
-                step.set(s);
-                if s == 2 {
-                    val.set(5);
-                }
-                true
-            },
-            50,
-        ));
-        assert_eq!(step.get(), 2);
-        // Timed-out / failed wait returns false cleanly without looping forever.
-        let step = Cell::new(0u32);
-        assert!(!wait_fence_ready(
-            5,
-            || 4,
-            |_, _| {
-                step.set(step.get() + 1);
-                false
-            },
-            50,
-        ));
-        assert_eq!(step.get(), 1);
+    fn want_composition_stays_on_dcomp_for_vsync_and_hdr() {
+        assert!(want_composition(true, 0, true, false), "transparency needs DirectComposition");
+        assert!(want_composition(false, 1, true, false), "VSync on stays on DirectComposition");
+        assert!(want_composition(false, 2, true, false), "half-rate VSync stays on DirectComposition");
+        assert!(want_composition(false, 0, false, false), "no tearing support stays on DirectComposition");
+        assert!(want_composition(false, 0, true, true), "HDR scRGB stays on DirectComposition");
+        assert!(!want_composition(false, 0, true, false), "unsynced SDR with tearing uses HWND flip");
     }
 
-    /// An unsignalled content fence (a stalled or dying copy) must never stall the
-    /// compositor or unpin the previously completed slot: `take_frames` keeps redrawing
-    /// the last completed slot until the new frame's content fence completes.
+    /// An unsignalled content fence (an in-flight GPU copy or a stalled/dying copy) must
+    /// never block the compositor CPU thread or unpin the previously completed slot:
+    /// `any_fresh` and `take_frames` return immediately, arm the frame event via
+    /// `SetEventOnCompletion`, and take the new slot as soon as the fence completes.
     #[test]
     fn unready_content_fence_falls_back_to_previous_slot_without_stalling() {
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
         use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP};
         let class = wide("STATIC");
         let hwnd = unsafe { CreateWindowExW(0, class.as_ptr(), class.as_ptr(), WS_POPUP, 0, 0, 32, 32, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null()) };
@@ -2970,38 +2929,47 @@ mod tests {
 
         let surface = Arc::new(surface_again(&m));
         let ring = RingBlock::create(std::process::id()).expect("ring block");
+        let frames = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+        assert!(!frames.is_null());
         let mut r = Renderer::new(hwnd, luid_of(surface.textures[0]).unwrap()).expect("renderer");
         let mut pane = Pane::default();
         pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 32, height: 32 }, uv: FULL_UV, z: 0, sharpen: false, ring: Some(ring.clone()), surface: Some(surface.clone()), input: None, accent: [0xff; 4] };
         pane.opened = r.open(&surface);
         assert!(pane.opened.is_some());
 
-        // Frame 1 in slot 0: content fence signalled to 1 -> taken and drawn with ready=0.
+        // Frame 1 in slot 0: signal content fence to 1 and wait for completion via `frames`.
+        ring.header().publish(1, 0, 1);
         vcall!(ctx4, 147, fn(usize, u64) -> i32, content_fence, 1);
         vcall!(ctx, 111, fn() -> ());
-        ring.header().publish(1, 0, 1);
+        if !any_fresh(std::slice::from_mut(&mut pane), frames) {
+            assert_eq!(unsafe { WaitForSingleObject(frames, 1000) }, WAIT_OBJECT_0);
+        }
+        assert!(any_fresh(std::slice::from_mut(&mut pane), frames));
         let mut dirty = false;
-        let (fresh, take, taken) = take_frames(&mut r, std::slice::from_mut(&mut pane), &mut dirty);
+        let (fresh, take, taken) = take_frames(&mut r, std::slice::from_mut(&mut pane), &mut dirty, frames);
         assert!(fresh);
         assert_eq!(take, vec![Some((0, 0))], "CPU-verified frame passes ready=0 (no GPU wait)");
         assert_eq!(taken, vec![true]);
         assert_eq!(ring.header().reading.load(Ordering::SeqCst), 1 << 32, "reading pinned on slot 0");
 
-        // Frame 2 in slot 1: published with ready=2, NOT signalled -> falls back to slot 0
-        // within a few ms and leaves `reading` pinned on slot 0.
+        // Frame 2 in slot 1: published with ready=2, NOT signalled -> returns immediately
+        // (zero CPU timer-tick stall), reports not fresh, arms `frames`, and keeps slot 0.
         ring.header().publish(1, 1, 2);
         let t0 = std::time::Instant::now();
-        let (fresh, take, taken) = take_frames(&mut r, std::slice::from_mut(&mut pane), &mut dirty);
-        assert!(t0.elapsed() < std::time::Duration::from_millis(200), "bounded CPU wait");
+        assert!(!any_fresh(std::slice::from_mut(&mut pane), frames), "unready fence does not trigger a stale present");
+        let (fresh, take, taken) = take_frames(&mut r, std::slice::from_mut(&mut pane), &mut dirty, frames);
+        assert!(t0.elapsed() < std::time::Duration::from_millis(50), "non-blocking fence check");
         assert!(!fresh);
         assert_eq!(take, vec![Some((0, 0))], "redraws previously completed slot 0");
         assert_eq!(taken, vec![false]);
         assert_eq!(ring.header().reading.load(Ordering::SeqCst), 1 << 32, "reading still protects slot 0");
 
-        // Once the producer signals content fence to 2, slot 1 is taken right away.
+        // Once the producer signals content fence to 2, `frames` wakes immediately and slot 1 is taken.
         vcall!(ctx4, 147, fn(usize, u64) -> i32, content_fence, 2);
         vcall!(ctx, 111, fn() -> ());
-        let (fresh, take, taken) = take_frames(&mut r, std::slice::from_mut(&mut pane), &mut dirty);
+        assert_eq!(unsafe { WaitForSingleObject(frames, 1000) }, WAIT_OBJECT_0, "SetEventOnCompletion must wake frames");
+        assert!(any_fresh(std::slice::from_mut(&mut pane), frames));
+        let (fresh, take, taken) = take_frames(&mut r, std::slice::from_mut(&mut pane), &mut dirty, frames);
         assert!(fresh);
         assert_eq!(take, vec![Some((1, 0))]);
         assert_eq!(taken, vec![true]);
@@ -3015,6 +2983,7 @@ mod tests {
         drop(pane);
         drop(r);
         drop(surface);
+        unsafe { CloseHandle(frames) };
         for o in objects {
             release(o);
         }

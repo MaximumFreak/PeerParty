@@ -283,6 +283,13 @@ impl RingHeader {
     }
 
     pub fn take(&self, generation: u32) -> Option<Published> {
+        self.take_ready(generation, |_| true)
+    }
+
+    /// Like `take`, but only advances `reading` if `is_ready(ready)` returns `true` for the
+    /// candidate frame. If the newest frame isn't ready yet, `reading` stays pinned on the
+    /// previously taken slot and `None` is returned.
+    pub fn take_ready(&self, generation: u32, mut is_ready: impl FnMut(u64) -> bool) -> Option<Published> {
         let prev = self.reading.load(Ordering::SeqCst);
         let mut touched = false;
         loop {
@@ -293,10 +300,17 @@ impl RingHeader {
                 }
                 return None;
             };
+            let ready = self.ready[slot].load(Ordering::SeqCst);
+            if !is_ready(ready) {
+                if touched {
+                    self.reading.store(prev, Ordering::SeqCst);
+                }
+                return None;
+            }
             self.reading.store(u64::from(g) << 32 | slot as u64, Ordering::SeqCst);
             touched = true;
             if self.published.load(Ordering::SeqCst) == raw {
-                return Some(Published { generation: g, seq, slot, ready: self.ready[slot].load(Ordering::SeqCst) });
+                return Some(Published { generation: g, seq, slot, ready });
             }
         }
     }
@@ -510,5 +524,23 @@ mod tests {
         stop.store(true, Ordering::SeqCst);
         assert!(compositor.join().unwrap() > 0);
         assert!(written > 0);
+    }
+
+    #[test]
+    fn take_ready_keeps_previous_reading_slot_pinned_when_unready() {
+        let r = block();
+        r.publish(1, 0, 1);
+        let first = r.take_ready(1, |ready| ready <= 1).expect("ready frame taken");
+        assert_eq!(first.slot, 0);
+        assert_eq!(r.reading.load(Ordering::SeqCst), 1 << 32);
+
+        r.publish(1, 1, 2);
+        assert_eq!(r.take_ready(1, |ready| ready <= 1), None);
+        assert_eq!(r.reading.load(Ordering::SeqCst), 1 << 32, "unready frame must not unpin slot 0");
+        assert_ne!(r.pick(1, |_| true), Some(0), "hook must not overwrite still-pinned slot 0");
+
+        let second = r.take_ready(1, |ready| ready <= 2).expect("now-ready frame taken");
+        assert_eq!(second.slot, 1);
+        assert_eq!(r.reading.load(Ordering::SeqCst), (1 << 32) | 1);
     }
 }
