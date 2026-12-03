@@ -101,6 +101,10 @@ impl Drop for D3d9Capture {
         }
         match std::mem::replace(&mut self.way, Way::Readback { frames: CpuFrames::new(None, "d3d9") }) {
             Way::On12 { on12, queue, target, cap } => {
+                // 9On12 may still have the last StretchRect and its wait on our copy in
+                // flight: tearing down under it makes the device's own release crash
+                // inside d3d9on12.dll. Its GPU work ends first.
+                wait_idle(self.device);
                 drop(cap);
                 release(target);
                 release(queue);
@@ -115,6 +119,24 @@ impl Drop for D3d9Capture {
         }
         release(self.device);
     }
+}
+
+/// Waits (at most 2 s) until `device`'s GPU work so far is done, through an event query.
+fn wait_idle(device: usize) {
+    let mut q = 0usize;
+    // CreateQuery (118), D3DQUERYTYPE_EVENT.
+    if vcall!(device, 118, fn(u32, *mut usize) -> i32, 8, &mut q) < 0 || q == 0 {
+        return;
+    }
+    // IDirect3DQuery9::Issue (6) with D3DISSUE_END; GetData (7) with D3DGETDATA_FLUSH,
+    // S_FALSE (1) while the GPU hasn't reached it.
+    vcall!(q, 6, fn(u32) -> i32, 1);
+    let start = std::time::Instant::now();
+    let mut done = 0i32;
+    while vcall!(q, 7, fn(*mut i32, u32, u32) -> i32, &mut done, 4, 1) == 1 && start.elapsed() < std::time::Duration::from_secs(2) {
+        std::thread::yield_now();
+    }
+    release(q);
 }
 
 /// The adapter a 9Ex device renders on.
