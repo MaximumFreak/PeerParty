@@ -121,7 +121,8 @@ pub fn pads_held_back() -> bool {
     false
 }
 
-/// Tests that make the overlay "show" take turns (the switch is one per process).
+/// Tests that make the overlay "show" take turns (the switch is one per process), as do
+/// tests over the input seat and the DirectInput pad bindings, also one per process.
 #[cfg(test)]
 pub fn test_turn() -> std::sync::MutexGuard<'static, ()> {
     static TURN: Mutex<()> = Mutex::new(());
