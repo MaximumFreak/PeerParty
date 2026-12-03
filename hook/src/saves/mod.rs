@@ -120,6 +120,9 @@ struct Pair {
 /// A SteamID of its own for this PC (`adopt_steam`): the id, and the SteamIDs whose saves
 /// are never taken for an earlier one of its own (steam_api's, this PC's slots' now).
 static GUESS: Mutex<Option<(u64, Vec<u64>)>> = Mutex::new(None);
+/// A synthetic GFWL XUID for this PC (`adopt_earlier_ids`): the XUID, and other slots'
+/// XUIDs that are never taken as player 1's existing save.
+static GUESS_GFWL: Mutex<Option<(u64, Vec<u64>)>> = Mutex::new(None);
 
 static PAIRS: Mutex<Vec<Pair>> = Mutex::new(Vec::new());
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -140,7 +143,7 @@ fn add(ours: &str, from: &str, once: bool) -> bool {
 }
 
 fn add_pair(ours: &str, from: &str, once: bool, fallback: bool) -> bool {
-    if ours.is_empty() || from.is_empty() || ours.eq_ignore_ascii_case(from) {
+    if ours.is_empty() || (from.is_empty() && !(once && fallback)) || ours.eq_ignore_ascii_case(from) {
         return false;
     }
     let mut p = crate::sys::lock(&PAIRS);
@@ -211,20 +214,40 @@ pub fn adopt_steam(own: u64, game: u64, earlier: &[u64]) {
     }
 }
 
-/// The LAN came up as the first copy: saves keyed by its EOS id or PlayFab id start,
-/// once, from the ones under the ids the slot had before (module docs).
+/// The LAN came up as the first copy: saves keyed by its EOS id, PlayFab id, or GFWL
+/// XUID start, once, from the ones under the ids the slot had before (module docs), and
+/// when PeerParty's synthetic GFWL stand-in is active, also adopt from an existing
+/// sibling XUID save folder on this PC.
 pub fn adopt_earlier_ids(lan: &peerparty_core::Lan) {
-    if lan.slot() != 0 || lan.server() {
+    if lan.slot() != 0 || lan.server() || own_saves() {
         return;
     }
     let earlier = peerparty_core::Identity::previous_ids(&peerparty_core::Identity::default_dir(), 0);
+    let own_xuid = crate::gfwl::state::peer_xuid(lan.me());
     let mut n = 0;
     for old in earlier.iter().filter(|o| **o != lan.me()) {
         n += usize::from(add(&lan.me().hex(), &old.hex(), true));
         n += usize::from(add(&crate::playfab::entity_of(lan.me()), &crate::playfab::entity_of(*old), true));
+        for (ours, from) in xuid_names(own_xuid, crate::gfwl::state::peer_xuid(*old)) {
+            n += usize::from(add(&ours, &from, true));
+        }
+    }
+    let gfwl_guess = crate::gfwl::active() && adopt_on();
+    if gfwl_guess {
+        let mut never = other_slot_gfwl_xuids();
+        never.push(own_xuid);
+        *crate::sys::lock(&GUESS_GFWL) = Some((own_xuid, never));
+        for form in [format!("{own_xuid:016x}"), format!("{own_xuid:x}")] {
+            n += usize::from(add_pair(&form, "", true, true));
+        }
     }
     if n > 0 {
-        log!("saves: saves under this copy's ids start from a copy of the ones under its earlier ids ({}) the first time", earlier.iter().map(|i| i.hex()).collect::<Vec<_>>().join(", "));
+        if !earlier.is_empty() {
+            log!("saves: saves under this copy's ids start from a copy of the ones under its earlier ids ({}) the first time", earlier.iter().map(|i| i.hex()).collect::<Vec<_>>().join(", "));
+        }
+        if gfwl_guess {
+            log!("saves: saves under GFWL XUID {own_xuid:016x} will adopt from an existing sibling XUID save the first time; the originals are only read");
+        }
         // Called while the LAN is being set up: hooking takes the hook lock, which a
         // thread loading a module may hold while it waits for the LAN, so not from here.
         std::thread::spawn(arm_now);
@@ -245,6 +268,25 @@ fn other_slot_steam_ids() -> Vec<u64> {
             }
         } else if let Some(slot) = rest.strip_suffix(".previous").and_then(|n| n.parse::<u32>().ok()).filter(|n| *n != 0) {
             out.extend(peerparty_core::Identity::previous_ids(&dir, slot).into_iter().map(crate::steam::ids::lan_steam_id));
+        }
+    }
+    out
+}
+
+/// GFWL XUIDs of other slots on this PC (never taken as player 1's existing save).
+fn other_slot_gfwl_xuids() -> Vec<u64> {
+    let dir = peerparty_core::Identity::default_dir();
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+        let Some(rest) = name.strip_prefix("slot-") else { continue };
+        if let Some(slot) = rest.strip_suffix(".ed25519").and_then(|n| n.parse::<u32>().ok()).filter(|n| *n != 0) {
+            let _ = slot;
+            if let Some(id) = std::fs::read_to_string(e.path()).ok().and_then(|t| id_of_key_file(&t)) {
+                out.push(crate::gfwl::state::peer_xuid(id));
+            }
+        } else if let Some(slot) = rest.strip_suffix(".previous").and_then(|n| n.parse::<u32>().ok()).filter(|n| *n != 0) {
+            out.extend(peerparty_core::Identity::previous_ids(&dir, slot).into_iter().map(crate::gfwl::state::peer_xuid));
         }
     }
     out
@@ -360,6 +402,80 @@ fn guess_earlier(root: &Path) -> Option<PathBuf> {
     chosen
 }
 
+/// Sibling entries beside `root` (a GFWL save path carrying `own` as hex XUID) whose
+/// name has the same prefix/suffix around another 13..=16-digit hex XUID not in `never`.
+/// When `want_dir` is `Some(true)` only directories match; when `Some(false)` (or when
+/// `suffix` begins with `.`) only regular files match.
+fn gfwl_candidates(root: &Path, own: u64, never: &[u64], want_dir: Option<bool>) -> Vec<(PathBuf, Option<std::time::SystemTime>)> {
+    let (Some(parent), Some(name)) = (root.parent(), root.file_name().and_then(|n| n.to_str())) else { return Vec::new() };
+    let forms = [format!("{own:016x}"), format!("{own:x}")];
+    let Some((token, at)) = forms.iter().find_map(|t| find_token(name, t).map(|at| (t.as_str(), at))) else { return Vec::new() };
+    let (prefix, suffix) = (name[..at].to_ascii_lowercase(), name[at + token.len()..].to_ascii_lowercase());
+    let expect_dir = want_dir.or_else(|| suffix.starts_with('.').then_some(false));
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(parent).into_iter().flatten().flatten() {
+        let n = e.file_name().to_string_lossy().to_ascii_lowercase();
+        if n.len() <= prefix.len() + suffix.len() || !n.starts_with(&prefix) || !n.ends_with(&suffix) {
+            continue;
+        }
+        let mid = &n[prefix.len()..n.len() - suffix.len()];
+        if !(13..=16).contains(&mid.len()) || !mid.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        let Ok(id) = u64::from_str_radix(mid, 16) else { continue };
+        if id == 0 || id == own || never.contains(&id) {
+            continue;
+        }
+        if let Some(dir) = expect_dir {
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_dir() != dir {
+                continue;
+            }
+        }
+        out.push((e.path(), newest_in(&e.path())));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// For `root`, a synthetic GFWL XUID save with no earlier PeerParty save found: adopt
+/// from the newest existing sibling XUID save beside it (excluding other PeerParty slots).
+fn guess_gfwl(root: &Path, want_dir: Option<bool>) -> Option<PathBuf> {
+    let (own, never) = crate::sys::lock(&GUESS_GFWL).clone()?;
+    let candidates = gfwl_candidates(root, own, &never, want_dir);
+    if candidates.is_empty() {
+        return None;
+    }
+    let ago = |t: &Option<std::time::SystemTime>| match t {
+        Some(t) => format!("newest file {} s old", t.elapsed().map_or(0, |d| d.as_secs())),
+        None => "no files".to_string(),
+    };
+    for (p, t) in &candidates {
+        log!("saves: existing GFWL XUID save? candidate {} ({})", p.display(), ago(t));
+    }
+    let chosen = pick_newest(&candidates);
+    match &chosen {
+        Some(p) => {
+            let with_files = candidates.iter().filter(|c| c.1.is_some()).count();
+            let why = if with_files == 1 { "the only one with files".to_string() } else { format!("the newest files of {with_files}") };
+            log!("saves: {} adopted as existing GFWL save for {}: {why}", p.display(), root.display());
+        }
+        None => log!("saves: no GFWL candidate for {} holds files", root.display()),
+    }
+    chosen
+}
+
+/// How a GFWL XUID shows up in a path: 16-digit padded hex, unpadded hex, or decimal.
+fn xuid_names(own: u64, from: u64) -> Vec<(String, String)> {
+    let mut v = vec![(format!("{own:016x}"), format!("{from:016x}"))];
+    let (a, b) = (format!("{own:x}"), format!("{from:x}"));
+    if a != v[0].0 || b != v[0].1 {
+        v.push((a, b));
+    }
+    v.push((own.to_string(), from.to_string()));
+    v
+}
+
 /// The SteamIDs of its own this PC's first copy had before (its earlier peer ids').
 pub fn earlier_own_steam_ids() -> Vec<u64> {
     peerparty_core::Identity::previous_ids(&peerparty_core::Identity::default_dir(), 0).into_iter().map(crate::steam::ids::lan_steam_id).collect()
@@ -379,8 +495,8 @@ fn steam_names(own: u64, game: u64) -> Vec<(String, String)> {
     v
 }
 
-/// The LAN came up: a copy in a slot other than the first maps its ids (EOS and
-/// PlayFab, from its peer id) to the first slot's. A dedicated server keeps its own.
+/// The LAN came up: a copy in a slot other than the first maps its ids (EOS, PlayFab,
+/// and GFWL XUID, from its peer id) to the first slot's. A dedicated server keeps its own.
 pub fn learn_lan(lan: &peerparty_core::Lan) {
     if lan.slot() == 0 || lan.slot() == u32::MAX || lan.server() {
         return;
@@ -391,6 +507,9 @@ pub fn learn_lan(lan: &peerparty_core::Lan) {
     let Some(main) = first_slot() else { return };
     learn(&lan.me().hex(), &main.hex());
     learn(&crate::playfab::entity_of(lan.me()), &crate::playfab::entity_of(main));
+    for (ours, from) in xuid_names(crate::gfwl::state::peer_xuid(lan.me()), crate::gfwl::state::peer_xuid(main)) {
+        learn(&ours, &from);
+    }
 }
 
 /// The first copy's LAN identity on this PC: the id of the first slot's signing key
@@ -432,7 +551,11 @@ fn sources_of(path: &str, pairs: &[Pair]) -> Vec<(String, String, bool, bool)> {
                     stop = next(stop + 1);
                 }
                 let root = path[..stop].to_string();
-                let source = format!("{}{}{}", &path[..i], pair.from, &path[end..stop]);
+                let source = if pair.from.is_empty() {
+                    String::new()
+                } else {
+                    format!("{}{}{}", &path[..i], pair.from, &path[end..stop])
+                };
                 out.push((root, source, pair.once, pair.fallback));
                 break;
             }
@@ -655,12 +778,20 @@ fn seen(path: &str) {
     let tried: Vec<&(String, String, bool, bool)> = found.iter().filter(|f| f.0.eq_ignore_ascii_case(&root)).collect();
     // The order: the save under an id listed as an earlier one, one told from its
     // neighbours (a SteamID of its own only), then steam_api's.
+    let want_dir = if root.len() < path.len() || root_p.is_dir() {
+        Some(true)
+    } else if root_p.is_file() {
+        Some(false)
+    } else {
+        None
+    };
     let own_first = |p: &str| sandboxed(p).filter(|s| s.exists()).unwrap_or_else(|| PathBuf::from(p));
-    let source = tried.iter().map(|f| (own_first(&f.1), f.3)).find(|(p, fallback)| !fallback && p.exists()).map(|(p, _)| p);
-    let source = source.or_else(|| if once && tried.iter().any(|f| f.3) { guess_earlier(&root_p) } else { None });
-    let source = source.or_else(|| tried.iter().find(|f| f.3 && Path::new(&f.1).exists()).map(|f| PathBuf::from(&f.1)));
+    let source = tried.iter().filter(|f| !f.1.is_empty()).map(|f| (own_first(&f.1), f.3)).find(|(p, fallback)| !fallback && p.exists()).map(|(p, _)| p);
+    let source = source.or_else(|| if once && tried.iter().any(|f| f.3) { guess_earlier(&root_p).or_else(|| guess_gfwl(&root_p, want_dir)) } else { None });
+    let source = source.or_else(|| tried.iter().find(|f| f.3 && !f.1.is_empty() && Path::new(&f.1).exists()).map(|f| PathBuf::from(&f.1)));
     let Some(source_p) = source else {
-        log!("saves: {root} has nothing to start from ({})", found.iter().map(|f| f.1.as_str()).collect::<Vec<_>>().join(", "));
+        let listed: Vec<&str> = found.iter().map(|f| f.1.as_str()).filter(|s| !s.is_empty()).collect();
+        log!("saves: {root} has nothing to start from ({})", listed.join(", "));
         return;
     };
     let source = source_p.display().to_string();
@@ -1239,6 +1370,57 @@ mod tests {
         std::fs::write(base.join("d").join("b"), [0u8; 50]).unwrap();
         assert_eq!(size_of_tree(&base, 1000), 150);
         assert!(size_of_tree(&base, 10) > 10);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn gfwl_xuid_adoption_picks_newest_sibling_and_excludes_other_slots() {
+        use std::time::{Duration, SystemTime};
+        let base = std::env::temp_dir().join(format!("peerparty-gfwl-adopt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let own = 0x0009_0000_dc6d_45a1u64;
+        let slot1 = 0x0009_0000_2b90_5cc8u64;
+        let existing_old = 0xe000_0000_1111_2222u64;
+        let existing_new = 0x1000_1000_1000_1000u64;
+        let at = |days: u64| SystemTime::now() - Duration::from_secs(days * 86_400);
+        let make_dir = |name: &str, when: Option<SystemTime>| {
+            let d = base.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            if let Some(w) = when {
+                let f = std::fs::File::create(d.join("slot.sav")).unwrap();
+                f.set_modified(w).unwrap();
+            }
+        };
+        make_dir(&format!("{existing_old:016x}"), Some(at(10)));
+        make_dir(&format!("{existing_new:016x}"), Some(at(2)));
+        make_dir(&format!("{slot1:016x}"), Some(at(1))); // other slot: must be excluded
+        make_dir("Controls", Some(at(0))); // non-hex sibling: must be ignored
+        // A newer sibling file with a hex XUID name must not match when a directory is expected.
+        std::fs::write(base.join("2000200020002000"), b"file").unwrap();
+        std::fs::write(base.join("VideoOptions.xml"), b"<v/>").unwrap();
+        std::fs::write(base.join(format!("{existing_new:016x}.achieve")), b"ach").unwrap();
+        // A newer sibling directory with `.achieve` suffix must not match when a file is expected.
+        make_dir("3000300030003000.achieve", Some(at(0)));
+
+        let root_dir = base.join(format!("{own:016x}"));
+        let cands = gfwl_candidates(&root_dir, own, &[slot1, own], Some(true));
+        assert_eq!(cands.len(), 2);
+        assert_eq!(pick_newest(&cands), Some(base.join(format!("{existing_new:016x}"))));
+
+        let root_ach = base.join(format!("{own:016x}.achieve"));
+        let ach_cands = gfwl_candidates(&root_ach, own, &[slot1, own], None);
+        assert_eq!(ach_cands.len(), 1);
+        assert_eq!(pick_newest(&ach_cands), Some(base.join(format!("{existing_new:016x}.achieve"))));
+
+        // Empty-`from` fallback sentinel must produce empty source string, never the parent dir.
+        let pairs = [Pair { ours: format!("{own:016x}"), from: String::new(), once: true, fallback: true }];
+        let hits = sources_of(&root_dir.join("slot.sav").to_string_lossy(), &pairs);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].1, "");
+        assert!(hits[0].2 && hits[0].3);
+
         let _ = std::fs::remove_dir_all(&base);
     }
 }

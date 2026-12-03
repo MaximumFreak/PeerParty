@@ -50,6 +50,10 @@ pub fn wanted() -> bool {
     net::enabled() && !net::skip("gfwl")
 }
 
+pub fn active() -> bool {
+    SYNTHETIC_ACTIVE.load(Ordering::Acquire)
+}
+
 pub fn init(loaded_mods: &[(usize, String)]) {
     if !wanted() {
         return;
@@ -75,6 +79,9 @@ pub fn init(loaded_mods: &[(usize, String)]) {
     unsafe { page.cast::<u16>().write(0x5A4D) };
     SYNTHETIC_HANDLE.store(page as usize, Ordering::Release);
     SYNTHETIC_ACTIVE.store(true, Ordering::Release);
+    if crate::saves::adopt_on() && !crate::saves::own_saves() {
+        crate::saves::arm_now();
+    }
     crate::child::sdk_loaded("xlive.dll");
     log!("gfwl: synthetic xlive.dll active (handle={:#x})", page as usize);
 
