@@ -417,6 +417,8 @@ mod tests {
     #[test]
     fn pointer_on_renders_contextual_icons_and_skips_none() {
         let ctx = egui::Context::default();
+        crate::ui::theme::install_fonts(&ctx);
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
         let mut r = Renderer::default();
         r.resize(160, 120);
         let mut rects = Vec::new();

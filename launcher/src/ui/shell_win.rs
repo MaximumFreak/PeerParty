@@ -345,6 +345,7 @@ unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut MorphParams
         unsafe { ShowWindow(hwnd, SW_RESTORE) };
     }
 
+    set_dwm_transitions_disabled(hwnd, true);
     set_window_corner_preference(hwnd, 1); // DWMWCP_DONOTROUND
     extend_frame_for_shadow(hwnd, 0);
     let style = if params.hidden { COMPOSITOR_STYLE & !WS_VISIBLE } else { COMPOSITOR_STYLE };
@@ -395,12 +396,14 @@ unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut MorphParams
     let (w, h) = (i32::try_from(b.width).unwrap_or(i32::MAX), i32::try_from(b.height).unwrap_or(i32::MAX));
     unsafe {
         if params.hidden {
-            SetWindowPos(hwnd, HWND_TOP, b.x, b.y, w, h, SWP_FRAMECHANGED | SWP_HIDEWINDOW | SWP_NOACTIVATE);
+            SetWindowPos(hwnd, HWND_TOP, b.x, b.y, w, h, SWP_FRAMECHANGED | SWP_NOREDRAW | SWP_HIDEWINDOW | SWP_NOACTIVATE);
         } else {
-            SetWindowPos(hwnd, HWND_TOP, b.x, b.y, w, h, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+            SetWindowPos(hwnd, HWND_TOP, b.x, b.y, w, h, SWP_FRAMECHANGED | SWP_NOREDRAW | SWP_SHOWWINDOW);
             SetForegroundWindow(hwnd);
         }
     }
+    dwm_flush();
+    set_dwm_transitions_disabled(hwnd, false);
     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
     st.dpi.store(dpi, Ordering::Release);
     crate::launch::shell_note(&format!(
@@ -430,16 +433,57 @@ unsafe fn finish_window_restore(hwnd: HWND, st: &ShellState) {
         if wp.showCmd == SW_SHOWMINIMIZED as u32 {
             wp.showCmd = if want_max { SW_SHOWMAXIMIZED as u32 } else { SW_SHOWNORMAL as u32 };
         }
-        unsafe {
-            SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_OVERLAPPEDWINDOW | WS_VISIBLE) as isize);
-        }
-        if !couch {
-            extend_frame_for_shadow(hwnd, 1);
-        }
-        unsafe {
-            SetWindowPlacement(hwnd, &wp);
-            SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOREDRAW);
-            SetForegroundWindow(hwnd);
+        if want_max {
+            // Set WS_MAXIMIZE directly in GWL_STYLE and position to the monitor's maximized
+            // work-area rect with SWP_NOREDRAW so WM_NCCALCSIZE strips the title bar on the
+            // very first frame and Windows never flashes a non-maximized border/titlebar.
+            let mut mi: windows_sys::Win32::Graphics::Gdi::MONITORINFO = unsafe { std::mem::zeroed() };
+            mi.cbSize = std::mem::size_of::<windows_sys::Win32::Graphics::Gdi::MONITORINFO>() as u32;
+            let hmon = unsafe { windows_sys::Win32::Graphics::Gdi::MonitorFromWindow(hwnd, windows_sys::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST) };
+            let got_mi = !hmon.is_null() && unsafe { windows_sys::Win32::Graphics::Gdi::GetMonitorInfoW(hmon, &mut mi) } != 0;
+            unsafe {
+                SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_OVERLAPPEDWINDOW | WS_MAXIMIZE | WS_VISIBLE) as isize);
+            }
+            if !couch {
+                extend_frame_for_shadow(hwnd, 1);
+            }
+            if got_mi {
+                let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+                let pad = unsafe { windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) };
+                let fx = unsafe { windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) } + pad;
+                let fy = unsafe { windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) } + pad;
+                let wr = mi.rcWork;
+                unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        std::ptr::null_mut(),
+                        wr.left - fx,
+                        wr.top - fy,
+                        (wr.right - wr.left) + 2 * fx,
+                        (wr.bottom - wr.top) + 2 * fy,
+                        SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOREDRAW | SWP_NOACTIVATE,
+                    );
+                }
+            }
+            // Restore rcNormalPosition in-place while already maximized (zero un-maximize flash).
+            wp.showCmd = SW_SHOWMAXIMIZED as u32;
+            unsafe {
+                SetWindowPlacement(hwnd, &wp);
+                SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOREDRAW);
+                SetForegroundWindow(hwnd);
+            }
+        } else {
+            unsafe {
+                SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_OVERLAPPEDWINDOW | WS_VISIBLE) as isize);
+            }
+            if !couch {
+                extend_frame_for_shadow(hwnd, 1);
+            }
+            unsafe {
+                SetWindowPlacement(hwnd, &wp);
+                SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOREDRAW);
+                SetForegroundWindow(hwnd);
+            }
         }
     } else {
         unsafe {
@@ -1370,7 +1414,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
 
                 // Helper to paint one Library frame and optionally wait for DXGI Present()
                 // at the current client size.
-                let mut paint_library = |wait_timeout: Option<Duration>| {
+                let mut paint_library = |wait_timeout: Option<Duration>, maximized_override: Option<bool>| {
                     if unsafe { IsIconic(hwnd) } != 0 {
                         return;
                     }
@@ -1386,7 +1430,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                         ..Default::default()
                     };
                     raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
-                    app.set_window_chrome(!couch, unsafe { IsZoomed(hwnd) != 0 });
+                    app.set_window_chrome(!couch, maximized_override.unwrap_or_else(|| unsafe { IsZoomed(hwnd) != 0 }));
                     app.step_logic(&ctx);
                     let out = ctx.run_ui(raw, |ui| app.draw_frame(ui));
                     let shapes = ctx.tessellate(out.shapes, ppp);
@@ -1410,7 +1454,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                     if let Some(dst) = glide_target {
                         // Paint warmed-up Library first while still borderless fullscreen so the
                         // glide starts on a live Library frame with zero black/stale flash.
-                        paint_library(Some(Duration::from_millis(120)));
+                        paint_library(Some(Duration::from_millis(120)), Some(false));
                         let mut src: RECT = unsafe { std::mem::zeroed() };
                         if unsafe { GetWindowRect(hwnd, &mut src) } != 0
                             && (src.left != dst.left || src.top != dst.top || src.right != dst.right || src.bottom != dst.bottom)
@@ -1444,7 +1488,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                                 if state.close_requested.load(Ordering::Acquire) {
                                     break;
                                 }
-                                paint_library(Some(Duration::from_millis(20)));
+                                paint_library(Some(Duration::from_millis(20)), Some(false));
                                 if t >= 1.0 {
                                     break;
                                 }
@@ -1458,22 +1502,22 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                         }
                         set_dwm_transitions_disabled(hwnd, true);
                         unsafe { finish_window_restore(hwnd, &state) };
-                        paint_library(Some(Duration::from_millis(120)));
+                        paint_library(Some(Duration::from_millis(120)), None);
                         dwm_flush();
                         set_dwm_transitions_disabled(hwnd, false);
                     } else {
-                        // Restoring to maximized: paint warmed-up Library at fullscreen first so
-                        // DWM holds a live Library frame during the style/size swap, then restore
-                        // with DWM transitions disabled and flush before re-enabling transitions.
-                        paint_library(Some(Duration::from_millis(120)));
+                        // Restoring to maximized: paint warmed-up Library at fullscreen first with
+                        // the maximized chrome glyph so DWM holds a live Library frame during the
+                        // style/size swap, then restore atomically with DWM transitions disabled.
+                        paint_library(Some(Duration::from_millis(120)), Some(true));
                         set_dwm_transitions_disabled(hwnd, true);
                         unsafe { finish_window_restore(hwnd, &state) };
-                        paint_library(Some(Duration::from_millis(120)));
+                        paint_library(Some(Duration::from_millis(120)), Some(true));
                         dwm_flush();
                         set_dwm_transitions_disabled(hwnd, false);
                     }
                 } else {
-                    paint_library(Some(Duration::from_millis(120)));
+                    paint_library(Some(Duration::from_millis(120)), None);
                 }
 
                 state.session_restored.store(false, Ordering::Release);

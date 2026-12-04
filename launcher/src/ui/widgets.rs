@@ -559,15 +559,18 @@ pub fn card_with<R>(ui: &mut Ui, light: Option<Color32>, add: impl FnOnce(&mut U
 /// Trailing controls are allocated first via `right_to_left` so long labels or paths on
 /// the left never clip or push buttons off-screen.
 pub fn action_row<R>(ui: &mut Ui, right: impl FnOnce(&mut Ui) -> R, left: impl FnOnce(&mut Ui)) -> R {
-    let mut out = None;
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        out = Some(right(ui));
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.set_max_width(ui.available_width().max(0.0));
-            left(ui);
+    ui.horizontal(|ui| {
+        let mut out = None;
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            out = Some(right(ui));
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_max_width(ui.available_width().max(0.0));
+                left(ui);
+            });
         });
-    });
-    out.unwrap()
+        out.unwrap()
+    })
+    .inner
 }
 
 /// A setting: its name and what it does on the left, its control on the right.

@@ -270,30 +270,48 @@ impl App {
             ui.add_space(6.0);
             let max_p = peerparty_protocol::saves::MAX_PLAYERS as usize;
             let configured = 4usize.max(4 + p.extra_names.len()).min(max_p);
-            ui.horizontal_wrapped(|ui| {
-                for n in 2..=configured {
-                    let slot = (n - 1) as u32;
-                    let saved = p.local_name(slot).to_string();
-                    let mut val = saved.clone();
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(t!("game.input_player", n = n)).size(12.0).color(TEXT2));
-                        ui.push_id(("local-player", n), |ui| {
-                            widgets::text_field(ui, &mut val, &format!("{main} ({n})"), 180.0, 32);
-                        });
-                    });
-                    if val != saved {
-                        p.set_local_name(slot, val);
-                    }
+            let field_w = 180.0f32;
+            let cell_w = field_w + 8.0;
+            let gap = 10.0f32;
+            let cols = (((ui.available_width() + gap) / (cell_w + gap)).floor() as usize).max(1);
+            let total_items = (configured - 1) + usize::from(configured < max_p);
+            let mut add_player = false;
+            for row_start in (0..total_items).step_by(cols) {
+                if row_start > 0 {
+                    ui.add_space(6.0);
                 }
-                if configured < max_p {
-                    ui.vertical(|ui| {
-                        ui.add_space(18.0);
-                        if widgets::button(ui, None, &format!("+ P{}", configured + 1), Kind::Ghost).clicked() {
-                            p.extra_names.resize(configured - 3, String::new());
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for idx in row_start..(row_start + cols).min(total_items) {
+                        let n = idx + 2;
+                        if n <= configured {
+                            let slot = (n - 1) as u32;
+                            let saved = p.local_name(slot).to_string();
+                            let mut val = saved.clone();
+                            ui.allocate_ui_with_layout(egui::vec2(cell_w, 52.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                                ui.set_width(cell_w);
+                                ui.label(RichText::new(t!("game.input_player", n = n)).size(12.0).color(TEXT2));
+                                ui.push_id(("local-player", n), |ui| {
+                                    widgets::text_field(ui, &mut val, &format!("{main} ({n})"), field_w, 32);
+                                });
+                            });
+                            if val != saved {
+                                p.set_local_name(slot, val);
+                            }
+                        } else {
+                            ui.allocate_ui_with_layout(egui::vec2(cell_w, 52.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                                ui.add_space(18.0);
+                                if widgets::button(ui, None, &format!("+ P{}", configured + 1), Kind::Ghost).clicked() {
+                                    add_player = true;
+                                }
+                            });
                         }
-                    });
-                }
-            });
+                    }
+                });
+            }
+            if add_player {
+                p.extra_names.resize(configured - 3, String::new());
+            }
         });
     }
 
