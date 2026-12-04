@@ -113,6 +113,48 @@ const VK_TAB: u32 = 0x09;
 const VK_F1: u32 = 0x70;
 const VK_F2: u32 = 0x71;
 const VK_F3: u32 = 0x72;
+
+/// Current OS mouse pointer coordinates relative to `mon` (physical pixels), if available.
+fn current_cursor_rel_to(mon: MonitorBounds) -> Option<(i32, i32)> {
+    #[cfg(windows)]
+    {
+        let mut p = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+        if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) } != 0 {
+            return Some((p.x - mon.x, p.y - mon.y));
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = mon;
+        None
+    }
+}
+
+/// Whether `pid` belongs to Xbox Game Bar (which can momentarily take focus or overlay
+/// the screen when the Xbox Guide button is pressed).
+fn is_gamebar_pid(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    let Some(exe) = crate::platform::process_exe(pid) else { return false };
+    let Some(name) = exe.file_name().and_then(|n| n.to_str()) else { return false };
+    name.eq_ignore_ascii_case("gamebar.exe")
+        || name.eq_ignore_ascii_case("xboxgamebarwidgets.exe")
+        || name.eq_ignore_ascii_case("gamebarftserver.exe")
+}
+
+fn fg_process_label(pid: u32, none: bool) -> String {
+    if none || pid == 0 {
+        return "no foreground window".into();
+    }
+    if pid == std::process::id() {
+        return "PeerParty".into();
+    }
+    crate::platform::process_exe(pid)
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| format!("pid {pid}"))
+}
 pub(crate) const CHORD_HOLD: Duration = Duration::from_secs(1);
 /// Controller buttons (not the d-pad or the stick folded into it) still down when the
 /// overlay closes, the Start or B that closed it most often: the game's controllers stay
@@ -565,6 +607,9 @@ struct SessionHost {
     layout_studio: LayoutStudio,
     /// Unified Zoom-Out Top-Tab Shell (`Session` · `Layout` · `Inputs` · `Performance` · `Play Together` · `Settings`).
     shell_ui: shell_ui::ShellUi,
+    /// When the Unified Shell was last opened via Xbox / Guide button (used to detect
+    /// concurrent Xbox Game Bar popups and avoid transient focus-loss auto-closes).
+    shell_opened_by_guide_at: Option<Instant>,
     /// Live ~2 Hz performance telemetry & issue detector for the `Performance` tab.
     perf: perf::PerfMonitor,
     /// Per-copy WASAPI audio mute controller.
@@ -813,6 +858,7 @@ impl SessionHost {
             kbm_seen: KbmSeen::default(),
             layout_studio: LayoutStudio::new(),
             shell_ui: shell_ui::ShellUi::new(UNIFIED_SHELL_MODE.load(std::sync::atomic::Ordering::Acquire)),
+            shell_opened_by_guide_at: None,
             perf: perf::PerfMonitor::default(),
             audio: AudioMixer::new(),
             audio_refresh: Instant::now(),
@@ -1129,8 +1175,13 @@ impl SessionHost {
 
     /// Opens the Unified Zoom-Out Top-Tab Shell directly on `tab` (e.g., `Session` on
     /// `Shift+Tab` / Guide chord, or `Layout` on `Ctrl+Alt+E`).
-    fn open_shell(&mut self, tab: shell_ui::ShellTab) {
-        let Some(slots) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| c.slots().to_vec()) else {
+    /// When `allow_toggle` is `false` (Xbox / Guide button), pressing it while already open
+    /// keeps the shell open instead of closing it.
+    fn open_shell(&mut self, tab: shell_ui::ShellTab, why: &str, allow_toggle: bool, from_guide: bool) {
+        let Some((mon0, slots)) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| {
+            let mons = c.monitors();
+            (mons.first().copied().unwrap_or_else(|| c.bounds()), c.slots().to_vec())
+        }) else {
             return;
         };
         if slots.is_empty() {
@@ -1138,53 +1189,83 @@ impl SessionHost {
         }
         if self.shell_ui.active {
             if self.shell_ui.tab == tab {
-                self.close_shell();
+                if allow_toggle {
+                    self.close_shell(why);
+                } else {
+                    crate::launch::shell_note(&format!("shell: {why} pressed while already open on {} tab (kept open; Guide never closes shell)", tab.label()));
+                }
             } else {
+                crate::launch::shell_note(&format!("shell: switched tab {} -> {} via {why}", self.shell_ui.tab.label(), tab.label()));
                 self.shell_ui.tab = tab;
             }
             return;
         }
+        let cursor_rel = current_cursor_rel_to(mon0);
+        let init_pad = self.studio_pad().buttons;
         let animations = self.prefs.effects;
-        self.shell_ui.open(tab, slots, self.studio_sync(), animations);
+        self.shell_ui.open(
+            tab,
+            slots,
+            self.studio_sync(),
+            animations,
+            (mon0.width, mon0.height),
+            self.prefs.overlay_scale,
+            cursor_rel,
+            init_pad,
+            !from_guide,
+        );
+        self.shell_opened_by_guide_at = from_guide.then(Instant::now);
         for i in 0..self.panes.len() {
             if self.panes[i].visible {
                 self.hide(i);
             }
         }
         self.update_capture();
-        self.cur().send(&HostMsg::Note { text: format!("session: unified shell opened on {} tab (Esc/B or click Resume to zoom back in)", tab.label()) });
+        let line = format!(
+            "session: unified shell opened on {} tab via {why} (cursor_rel={cursor_rel:?} mon0={}x{} guide={from_guide})",
+            tab.label(),
+            mon0.width,
+            mon0.height
+        );
+        crate::launch::shell_note(&line);
+        self.cur().send(&HostMsg::Note { text: line });
     }
 
     /// Begins zooming back into the live game from the Unified Shell.
-    fn close_shell(&mut self) {
+    fn close_shell(&mut self, why: &str) {
         if !self.shell_ui.is_visible() {
             return;
         }
+        crate::launch::shell_note(&format!("session: unified shell begin_close ({why})"));
         let info = self.build_studio_info();
         let acts = self.shell_ui.begin_close(&info);
         self.apply_shell_actions(acts);
         if !self.shell_ui.is_visible() {
-            self.finish_shell_close();
+            self.finish_shell_close(why);
         }
     }
 
-    fn finish_shell_close(&mut self) {
+    fn finish_shell_close(&mut self, why: &str) {
         self.shell_ui.close_now();
         self.shell_ui.forget_cached_images();
+        self.shell_opened_by_guide_at = None;
         if let Some(c) = self.compositor.as_mut() {
             c.set_stage_transform(0, None);
             c.set_stage_monitor(None, &self.instances);
             c.clear_overlay_ui();
         }
         self.nav.keys_down = [true; 4];
+        let _ = input::take_hotkey();
         self.update_capture();
-        self.cur().send(&HostMsg::Note { text: "session: unified shell closed; resumed live play".into() });
+        let line = format!("session: unified shell closed ({why}); resumed live play");
+        crate::launch::shell_note(&line);
+        self.cur().send(&HostMsg::Note { text: line });
     }
 
     /// Opens the live Layout Studio inside the Unified Zoom-Out Shell (`Layout` tab).
     fn open_layout_studio(&mut self) {
         if self.compositor.as_ref().is_some_and(|c| c.hwnd() != 0) {
-            self.open_shell(shell_ui::ShellTab::Layout);
+            self.open_shell(shell_ui::ShellTab::Layout, "Ctrl+Alt+E", true, false);
             return;
         }
         if self.layout_studio.active {
@@ -1213,7 +1294,7 @@ impl SessionHost {
     /// Closes Layout Studio / Unified Shell and restores normal session input.
     fn close_layout_studio(&mut self) {
         if self.shell_ui.is_visible() {
-            self.finish_shell_close();
+            self.finish_shell_close("layout studio closed");
         }
         if !self.layout_studio.active {
             return;
@@ -1530,7 +1611,7 @@ impl SessionHost {
             let active = self.shell_ui.studio.active_monitor.min(mons.len().saturating_sub(1));
             (mons[0], mons.len().max(1), mons.get(active).copied().unwrap_or(mons[0]))
         }) else {
-            self.finish_shell_close();
+            self.finish_shell_close("compositor unavailable");
             return;
         };
         let target_hz = MonitorBounds::all_info().first().map_or(60, |m| m.refresh_hz.max(30));
@@ -1646,7 +1727,7 @@ impl SessionHost {
         }
         self.apply_shell_actions(actions);
         if !self.shell_ui.is_visible() {
-            self.finish_shell_close();
+            self.finish_shell_close("zoom-in animation finished");
         }
     }
 
@@ -1661,7 +1742,7 @@ impl SessionHost {
                         c.close_instances(&self.instances, "Close Session in Unified Shell");
                     }
                     self.closing_since = Some(Instant::now());
-                    self.finish_shell_close();
+                    self.finish_shell_close("Close Session clicked");
                 }
                 ShellAction::ToggleMute(i) => self.apply_studio_action(StudioAction::ToggleMute(i)),
                 ShellAction::ToggleZoom(i) => self.apply_studio_action(StudioAction::ToggleZoom(i)),
@@ -2913,13 +2994,37 @@ impl SessionHost {
         }
         let focus_just_closed = was_focus_open && !self.panes[self.focus].visible;
         if self.shell_ui.is_visible() {
-            if !front || gamebar {
-                self.finish_shell_close();
+            let fg = if !front { Some(desktop::foreground()) } else { None };
+            let fg_is_gamebar = fg.as_ref().is_some_and(|f| is_gamebar_pid(f.pid));
+            let guide_grace = self.shell_opened_by_guide_at.is_some_and(|t| t.elapsed() < Duration::from_millis(600));
+            if gamebar || fg_is_gamebar {
+                // Game Bar popped up (e.g. from the same Xbox Guide press): keep the shell
+                // open underneath and pause input until Game Bar closes.
+                let pad_btns = self.studio_pad().buttons;
+                self.shell_ui.sync_pad_held(pad_btns);
+                if fg_is_gamebar && !self.under_gamebar {
+                    self.under_gamebar = true;
+                    self.gamebar_changed(true);
+                }
+            } else if !front && guide_grace {
+                // Brief foreground blip right after pressing Xbox Guide (Game Bar activation):
+                // pause rather than instantly tearing down the shell.
+                let pad_btns = self.studio_pad().buttons;
+                self.shell_ui.sync_pad_held(pad_btns);
+            } else if !front {
+                let who = fg.map(|f| format!("{} (pid {})", fg_process_label(f.pid, f.none), f.pid)).unwrap_or_else(|| "unknown".into());
+                self.finish_shell_close(&format!("lost foreground to {who}"));
             } else {
+                if !self.pads.homes.is_empty() {
+                    crate::launch::shell_note("shell: Home/Guide pressed while open (ignored — Guide only opens, never closes)");
+                }
                 self.frame_shell();
             }
         } else if self.layout_studio.active {
-            if !front || gamebar {
+            let fg_is_gamebar = !front && is_gamebar_pid(desktop::foreground().pid);
+            if gamebar || fg_is_gamebar {
+                // Pause while Game Bar is over us.
+            } else if !front {
                 self.close_layout_studio();
             } else {
                 self.frame_studio();
@@ -3127,7 +3232,7 @@ impl SessionHost {
         if toggle_studio {
             if self.shell_ui.is_visible() {
                 if self.shell_ui.tab == shell_ui::ShellTab::Layout {
-                    self.close_shell();
+                    self.close_shell("Ctrl+Alt+E");
                 } else {
                     self.shell_ui.tab = shell_ui::ShellTab::Layout;
                 }
@@ -3594,7 +3699,7 @@ impl SessionHost {
             // Top-Tab Shell directly on the `Session` tab.
             if self.compositor.as_ref().is_some_and(|c| c.hwnd() != 0) {
                 if !self.shell_ui.is_visible() {
-                    self.open_shell(shell_ui::ShellTab::Session);
+                    self.open_shell(shell_ui::ShellTab::Session, &why, !home, home);
                 }
                 break;
             }
@@ -3613,16 +3718,24 @@ impl SessionHost {
     }
 
     /// Game Bar's overlay opened or closed over the game. While it's open the keyboard,
-    /// mouse and controller go to it; the overlays stay open underneath (also when the
-    /// same Guide press opened both) and take them back once Game Bar closes.
+    /// mouse and controller go to it; the overlays and Unified Shell stay open underneath
+    /// (also when the same Guide press opened both) and take them back once Game Bar closes.
     fn gamebar_changed(&mut self, open: bool) {
         let text = if open { "overlay: Game Bar opened over the game; input goes to it" } else { "overlay: Game Bar closed" };
+        crate::launch::shell_note(&format!("{text} (shell_visible={})", self.shell_ui.is_visible()));
         self.cur().send(&HostMsg::Note { text: text.into() });
-        if !self.any_open() {
+        if open && self.shell_ui.is_visible() && self.shell_opened_by_guide_at.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
+            self.shell_ui.show_gamebar_tip();
+        }
+        if !self.any_open() && !self.shell_active() {
             return;
         }
         self.update_capture();
         if !open {
+            if self.shell_ui.is_visible() {
+                let pad_btns = self.studio_pad().buttons;
+                self.shell_ui.sync_pad_held(pad_btns);
+            }
             for i in 0..self.panes.len() {
                 if self.panes[i].visible {
                     let pad = self.pane_pad(i);

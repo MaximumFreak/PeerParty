@@ -92,9 +92,54 @@ fn window_place(hwnd: HWND) -> Option<WindowPlace> {
     let r = wp.rcNormalPosition;
     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32;
     let scale = dpi / 96.0;
-    let w = ((r.right - r.left).max(MIN_W) as f32) / scale;
-    let h = ((r.bottom - r.top).max(MIN_H) as f32) / scale;
+    // Clamp in logical points AFTER dividing by DPI scale so high-DPI monitors never
+    // shrink saved dimensions below MIN_W x MIN_H logical points.
+    let w = ((r.right - r.left) as f32 / scale).max(MIN_W as f32);
+    let h = ((r.bottom - r.top) as f32 / scale).max(MIN_H as f32);
     Some(WindowPlace { x: r.left as f32 / scale, y: r.top as f32 / scale, w, h, maximized })
+}
+
+fn make_egui_context(hwnd: HWND) -> egui::Context {
+    let ctx = egui::Context::default();
+    covers::install(&ctx);
+    theme::install_fonts(&ctx);
+    theme::apply(&ctx);
+    let hwnd_raw = hwnd as usize;
+    ctx.set_request_repaint_callback(move |_| {
+        unsafe { PostMessageW(hwnd_raw as HWND, WM_APP_REPAINT, 0, 0) };
+    });
+    ctx
+}
+
+/// Computes initial physical window `(style, x, y, w, h, maximize)` from saved logical
+/// `WindowPlace` (or comfortable 1280x800 logical default scaled by monitor DPI).
+fn compute_initial_window(couch: bool, saved: Option<WindowPlace>, mon: crate::host::MonitorBounds, sys_scale: f32) -> (u32, i32, i32, i32, i32, bool) {
+    let mon_scale = (mon.dpi.max(96) as f32) / 96.0;
+    let scale = sys_scale.max(mon_scale).max(1.0);
+    if couch {
+        return (WS_POPUP | WS_CLIPCHILDREN, mon.x, mon.y, mon.width as i32, mon.height as i32, false);
+    }
+    let default_w = ((1280.0 * mon_scale).round() as i32).min((mon.width as i32 - 40).max(MIN_W));
+    let default_h = ((800.0 * mon_scale).round() as i32).min((mon.height as i32 - 60).max(MIN_H));
+    if let Some(wp) = saved {
+        // Saved dimensions are logical points (`window_place` / `platform::on_screen`).
+        // Guard against legacy tiny values (e.g. saved before DPI scaling was applied).
+        let logical_w = if wp.w < MIN_W as f32 { 1280.0 } else { wp.w };
+        let logical_h = if wp.h < MIN_H as f32 { 800.0 } else { wp.h };
+        let phys_w = (logical_w * scale).round().max(MIN_W as f32 * scale) as i32;
+        let phys_h = (logical_h * scale).round().max(MIN_H as f32 * scale) as i32;
+        let on = platform::on_screen(wp.x + logical_w / 2.0, wp.y + 12.0);
+        let (x, y) = if on {
+            ((wp.x * scale).round() as i32, (wp.y * scale).round() as i32)
+        } else {
+            (mon.x + (mon.width as i32 - phys_w) / 2, mon.y + (mon.height as i32 - phys_h) / 2)
+        };
+        (WS_OVERLAPPEDWINDOW, x, y, phys_w, phys_h, wp.maximized)
+    } else {
+        let wx = mon.x + (mon.width as i32 - default_w) / 2;
+        let wy = mon.y + (mon.height as i32 - default_h) / 2;
+        (WS_OVERLAPPEDWINDOW, wx, wy, default_w, default_h, false)
+    }
 }
 
 fn set_dark_titlebar(hwnd: HWND) {
@@ -518,22 +563,15 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
     });
 
     let couch = want_couch_fullscreen();
-    let (style, x, y, w, h, maximize) = if couch {
-        let mon = crate::host::primary_monitor_bounds();
-        (WS_POPUP | WS_CLIPCHILDREN, mon.x, mon.y, mon.width as i32, mon.height as i32, false)
-    } else if let Some(wp) = settings.window {
-        let on = platform::on_screen(wp.x + wp.w / 2.0, wp.y + 12.0);
-        let (x, y) = if on { (wp.x.round() as i32, wp.y.round() as i32) } else { (CW_USEDEFAULT, CW_USEDEFAULT) };
-        (WS_OVERLAPPEDWINDOW, x, y, wp.w.max(MIN_W as f32).round() as i32, wp.h.max(MIN_H as f32).round() as i32, wp.maximized)
-    } else {
-        let mon = crate::host::primary_monitor_bounds();
-        let scale = (mon.dpi.max(96) as f32) / 96.0;
-        let ww = (1280.0 * scale).round() as i32;
-        let wh = (800.0 * scale).round() as i32;
-        let wx = mon.x + (mon.width as i32 - ww) / 2;
-        let wy = mon.y + (mon.height as i32 - wh) / 2;
-        (WS_OVERLAPPEDWINDOW, wx, wy, ww, wh, false)
-    };
+    let mon = crate::host::primary_monitor_bounds();
+    let sys_dpi = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForSystem() }.max(96);
+    state.dpi.store(sys_dpi, Ordering::Release);
+    let sys_scale = sys_dpi as f32 / 96.0;
+    let (style, x, y, w, h, maximize) = compute_initial_window(couch, settings.window, mon, sys_scale);
+    crate::launch::shell_note(&format!(
+        "startup: couch={couch} primary={}x{} at ({},{}) mon_dpi={} sys_dpi={} saved={:?} -> create {}x{} at ({},{}) max={maximize}",
+        mon.width, mon.height, mon.x, mon.y, mon.dpi, sys_dpi, settings.window, w, h, x, y
+    ));
 
     let hwnd = unsafe {
         CreateWindowExW(
@@ -563,15 +601,10 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
     }
     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
     state.dpi.store(dpi, Ordering::Release);
+    let (cw0, ch0) = client_size(hwnd);
+    crate::launch::shell_note(&format!("window created: hwnd={:#x} dpi={dpi} client={cw0}x{ch0}", hwnd as usize));
 
-    let ctx = egui::Context::default();
-    covers::install(&ctx);
-    theme::install_fonts(&ctx);
-    theme::apply(&ctx);
-    let hwnd_raw = hwnd as usize;
-    ctx.set_request_repaint_callback(move |_| {
-        unsafe { PostMessageW(hwnd_raw as HWND, WM_APP_REPAINT, 0, 0) };
-    });
+    let mut ctx = make_egui_context(hwnd);
 
     let mut app = App::new(ctx.clone(), settings);
     app.enable_inprocess_split();
@@ -579,10 +612,14 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
         app.say(t!("settings.portable_moved", folder = platform::data_dir().display()), true);
     }
 
-    let mut gpu = Some(Gpu::start(hwnd).ok_or_else(|| "failed to initialize Direct3D 11 compositor shell".to_string())?);
+    let mut gpu = Some(Gpu::start(hwnd).ok_or_else(|| {
+        crate::launch::shell_note("error: Gpu::start failed at shell startup");
+        "failed to initialize Direct3D 11 compositor shell".to_string()
+    })?);
     if let Some(g) = gpu.as_ref() {
         g.set_transparency(false);
     }
+    crate::launch::shell_note("d3d11 shell swap chain ready");
 
     let started = Instant::now();
     let mut next_repaint: Option<Instant> = Some(Instant::now());
@@ -606,6 +643,8 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
 
         // Launch split-screen sessions IN-PROCESS with immediate cover-art RAM eviction!
         if let Some((key, name, args, split_players)) = app.take_inprocess_split() {
+            let was_maximized = unsafe { IsZoomed(hwnd) } != 0;
+            crate::launch::shell_note(&format!("in-process split-screen start: players={split_players} was_maximized={was_maximized}"));
             ctx.forget_all_images();
             app.save_window_place(window_place(hwnd));
             if let Some(g) = gpu.take() {
@@ -616,17 +655,28 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             crate::host::set_unified_shell_mode(true);
             let res = crate::cli::run_launch_in_process(&args);
             crate::host::set_unified_shell_mode(false);
+            crate::launch::shell_note(&format!("in-process split-screen ended: result={res:?}; recreating D3D11 shell and fresh egui font atlas"));
             unsafe {
-                ShowWindow(hwnd, if maximize { SW_SHOWMAXIMIZED } else { SW_SHOW });
+                ShowWindow(hwnd, if was_maximized { SW_SHOWMAXIMIZED } else { SW_SHOW });
                 SetForegroundWindow(hwnd);
             }
+            let dpi_now = unsafe { GetDpiForWindow(hwnd) }.max(96);
+            state.dpi.store(dpi_now, Ordering::Release);
+            // Recreate egui::Context alongside the new D3D11 device so Managed(0) font
+            // atlas and icons upload completely fresh (never partial deltas against an
+            // empty D3d11Egui texture table).
+            ctx = make_egui_context(hwnd);
+            app.reset_gpu_context(ctx.clone());
             if let Some(new_gpu) = Gpu::start(hwnd) {
                 new_gpu.set_transparency(false);
                 gpu = Some(new_gpu);
+                crate::launch::shell_note(&format!("d3d11 shell restored after session: dpi={dpi_now}"));
             } else {
+                crate::launch::shell_note("error: Gpu::start failed after session exit");
                 break;
             }
             app.on_inprocess_split_ended(&key, &name, split_players, res);
+            state.resized.store(true, Ordering::Release);
             state.repaint.store(true, Ordering::Release);
             next_repaint = Some(Instant::now());
             continue;
@@ -729,3 +779,27 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
 }
 
 struct PointCheck(#[allow(dead_code)] POINT);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initial_window_scales_logical_saved_place_for_high_dpi_and_fixes_tiny_values() {
+        let mon = crate::host::MonitorBounds { x: 0, y: 0, width: 3840, height: 2160, dpi: 192 };
+        // Fresh launch on 4K @ 200% DPI -> 2560x1600 physical pixels centered.
+        let (_, x, y, w, h, max) = compute_initial_window(false, None, mon, 2.0);
+        assert_eq!((w, h, max), (2560, 1600, false));
+        assert_eq!((x, y), (640, 280));
+
+        // Saved logical 1280x800 on 200% DPI restores to 2560x1600 physical pixels.
+        let saved = WindowPlace { x: 100.0, y: 80.0, w: 1280.0, h: 800.0, maximized: false };
+        let (_, _, _, sw, sh, _) = compute_initial_window(false, Some(saved), mon, 2.0);
+        assert_eq!((sw, sh), (2560, 1600));
+
+        // Corrupted tiny legacy value (< MIN_W) recovers to full default logical size scaled by DPI.
+        let tiny = WindowPlace { x: 50.0, y: 50.0, w: 450.0, h: 280.0, maximized: false };
+        let (_, _, _, tw, th, _) = compute_initial_window(false, Some(tiny), mon, 2.0);
+        assert_eq!((tw, th), (2560, 1600));
+    }
+}

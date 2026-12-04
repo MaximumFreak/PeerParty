@@ -1453,10 +1453,39 @@ pub fn log_exit(log_dir: &Path, exe: &Path, pid: u32, line: &str) {
 /// The folder the hooks write their logs in, once a launch said (`set_log_dir`).
 static LOG_DIR: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
 
+/// Process-wide launcher/shell log file (`peerparty-shell-<date>-<time>-<pid>.log`),
+/// created lazily on first `shell_note()` call so non-game issues (window sizing, GPU
+/// shell lifecycle, focus/Game Bar, input routing) always leave a clear diagnostic trail.
+static SHELL_LOG: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+
 /// Where the hooks' logs go, for `note`.
 pub fn set_log_dir(dir: &Path) {
     if let Ok(mut guard) = LOG_DIR.write() {
         *guard = Some(dir.to_path_buf());
+    }
+}
+
+/// Appends a timestamped diagnostic line to the launcher/shell log in `%TEMP%\peerparty\logs`
+/// (or `PEERPARTY_LOG_DIR`). Skipped during loopback unit tests unless `PEERPARTY_LOG_DIR`
+/// is explicitly set.
+pub fn shell_note(line: &str) {
+    use std::io::Write;
+    let path = SHELL_LOG.get_or_init(|| {
+        let explicit = env::var_os(penv::LOG_DIR).filter(|v| !v.is_empty()).map(PathBuf::from);
+        if explicit.is_none() && peerparty_core::loopback_only() {
+            return None;
+        }
+        let dir = explicit.unwrap_or_else(|| env::temp_dir().join("peerparty").join("logs"));
+        let _ = fs::create_dir_all(&dir);
+        let _ = prune_logs(&dir, MAX_KEPT_LOGS);
+        let [year, month, day, hour, minute, second] = platform::local_time();
+        let pid = std::process::id();
+        Some(dir.join(format!("peerparty-shell-{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}-{pid}.log")))
+    });
+    let Some(path) = path.as_ref() else { return };
+    let [_, _, _, hour, minute, second] = platform::local_time();
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = write!(f, "[shell {hour:02}:{minute:02}:{second:02}] {line}\r\n");
     }
 }
 

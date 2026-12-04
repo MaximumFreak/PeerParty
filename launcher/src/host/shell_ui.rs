@@ -240,10 +240,14 @@ pub struct ShellUi {
     fonts: bool,
     ppp: f32,
     cursor: Pos2,
+    pointer_visible: bool,
     pointer_down: bool,
+    shift_down: bool,
     alt_down: bool,
     esc_prev: bool,
     pad_prev: u32,
+    mouse_logged: bool,
+    gamebar_tip: bool,
     swap_from: Option<usize>,
     confirm_close: bool,
     pub last_frame: Instant,
@@ -272,10 +276,14 @@ impl ShellUi {
             fonts: false,
             ppp: 1.0,
             cursor: pos2(400.0, 300.0),
+            pointer_visible: true,
             pointer_down: false,
+            shift_down: false,
             alt_down: false,
             esc_prev: false,
             pad_prev: 0,
+            mouse_logged: false,
+            gamebar_tip: false,
             swap_from: None,
             confirm_close: false,
             last_frame: Instant::now() - Duration::from_secs(1),
@@ -299,7 +307,19 @@ impl ShellUi {
     }
 
     /// Opens the unified shell on `tab` and starts the zoom-out animation.
-    pub fn open(&mut self, tab: ShellTab, slots: Vec<PaneSlot>, sync: StudioSync, animations: bool) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn open(
+        &mut self,
+        tab: ShellTab,
+        slots: Vec<PaneSlot>,
+        sync: StudioSync,
+        animations: bool,
+        screen_px: (u32, u32),
+        overlay_scale: f32,
+        cursor_rel_px: Option<(i32, i32)>,
+        initial_pad: u32,
+        show_pointer: bool,
+    ) {
         self.tab = tab;
         self.active = true;
         self.opening = true;
@@ -308,11 +328,44 @@ impl ShellUi {
         if !animations {
             self.stage_t = 1.0;
         }
+        let w = screen_px.0.max(1);
+        let h = screen_px.1.max(1);
+        let ppp = ((h as f32 / 1080.0).clamp(0.75, 2.5) * overlay_scale.clamp(0.75, 1.5)).clamp(0.75, 3.0);
+        self.ppp = ppp;
+        let screen = vec2(w as f32 / ppp, h as f32 / ppp);
+        self.cursor = match cursor_rel_px {
+            Some((cx, cy)) if cx >= 0 && cy >= 0 && (cx as u32) < w && (cy as u32) < h => {
+                pos2((cx as f32 / ppp).clamp(0.0, (screen.x - 1.0).max(0.0)), (cy as f32 / ppp).clamp(0.0, (screen.y - 1.0).max(0.0)))
+            }
+            _ => pos2(screen.x * 0.5, screen.y * 0.5),
+        };
+        self.pointer_visible = show_pointer;
+        self.pointer_down = false;
+        self.shift_down = super::desktop::key_down(0x10);
+        self.alt_down = input::alt_down() || super::desktop::key_down(0x12);
+        self.pad_prev = initial_pad;
+        self.mouse_logged = false;
         self.confirm_close = false;
         self.swap_from = None;
         self.esc_prev = super::desktop::key_down(0x1B);
-        let dummy = super::desktop::Rect { left: 0, top: 0, right: 1920, bottom: 1080 };
-        self.studio.open(slots, 0, sync, dummy, 1.0, StudioPad::default());
+        let dummy = super::desktop::Rect { left: 0, top: 0, right: w as i32, bottom: h as i32 };
+        let init_pad = StudioPad { buttons: initial_pad, ..StudioPad::default() };
+        self.studio.open(slots, 0, sync, dummy, overlay_scale, init_pad);
+        self.dirty = true;
+    }
+
+    /// Syncs held controller buttons while Game Bar temporarily owns input so buttons
+    /// pressed inside Game Bar never fire on the shell once Game Bar closes.
+    pub fn sync_pad_held(&mut self, buttons: u32) {
+        self.pad_prev = buttons;
+        self.esc_prev = super::desktop::key_down(0x1B);
+        self.pointer_down = false;
+        self.dirty = true;
+    }
+
+    /// Shows a helpful dismissible tip when Xbox Game Bar popped up on the same Guide press.
+    pub fn show_gamebar_tip(&mut self) {
+        self.gamebar_tip = true;
         self.dirty = true;
     }
 
@@ -443,7 +496,8 @@ impl ShellUi {
         let mut events = Vec::new();
         let mut pressed_now = false;
         let mut released_now = false;
-        let mut close_asked = false;
+        let mut moved_now = false;
+        let mut close_reason: Option<&'static str> = None;
 
         let alt_now = input::alt_down() || super::desktop::key_down(0x12);
         if alt_now != self.alt_down {
@@ -452,11 +506,12 @@ impl ShellUi {
         }
         let esc_now = super::desktop::key_down(0x1B);
         if esc_now && !self.esc_prev {
-            close_asked = true;
+            close_reason = Some("Esc");
         }
         self.esc_prev = esc_now;
 
         // Controller LB / RB switch tabs cleanly across the top bar; B / Start resumes.
+        // Note: Xbox / Guide button NEVER closes the shell.
         let pressed_pad = pad.buttons & !self.pad_prev;
         self.pad_prev = pad.buttons;
         if self.opening {
@@ -470,14 +525,18 @@ impl ShellUi {
                 self.tab = tabs[(idx + 1) % tabs.len()];
                 self.dirty = true;
             } else if pressed_pad & (super::pad::EAST | super::pad::START) != 0 {
-                close_asked = true;
+                close_reason = Some("controller B/Start");
             }
         }
 
         for ev in input::take() {
             match ev {
+                input::Input::Key { vk: 0x10 | 0xA0 | 0xA1, down } => {
+                    self.shift_down = down;
+                }
                 input::Input::Key { vk, down } if down => match vk {
-                    0x1B => close_asked = true,
+                    0x1B => close_reason = Some("Esc"),
+                    0x09 if self.shift_down || super::desktop::key_down(0x10) => close_reason = Some("Shift+Tab"),
                     0x52 if self.tab == ShellTab::Layout => {
                         let mut sa = Vec::new();
                         self.studio.rotate_selected(&mut sa);
@@ -496,12 +555,23 @@ impl ShellUi {
                 input::Input::Move { dx, dy } => {
                     self.cursor.x = (self.cursor.x + dx as f32 / ppp).clamp(0.0, (screen.x - 1.0).max(0.0));
                     self.cursor.y = (self.cursor.y + dy as f32 / ppp).clamp(0.0, (screen.y - 1.0).max(0.0));
+                    self.pointer_visible = true;
+                    moved_now = true;
+                    if !self.mouse_logged {
+                        self.mouse_logged = true;
+                        crate::launch::shell_note(&format!("shell_ui: received mouse move dx={dx} dy={dy} -> cursor=({:.0},{:.0}) screen={:.0}x{:.0}", self.cursor.x, self.cursor.y, screen.x, screen.y));
+                    }
                     events.push(egui::Event::PointerMoved(self.cursor));
                     self.dirty = true;
                 }
                 input::Input::Button { left: true, down } => {
+                    self.pointer_visible = true;
                     if down && !self.pointer_down {
                         pressed_now = true;
+                        if !self.mouse_logged {
+                            self.mouse_logged = true;
+                            crate::launch::shell_note(&format!("shell_ui: received mouse left-down at ({:.0},{:.0})", self.cursor.x, self.cursor.y));
+                        }
                     } else if !down && self.pointer_down {
                         released_now = true;
                     }
@@ -515,6 +585,7 @@ impl ShellUi {
                     self.dirty = true;
                 }
                 input::Input::Button { left: false, down } => {
+                    self.pointer_visible = true;
                     events.push(egui::Event::PointerButton {
                         pos: self.cursor,
                         button: egui::PointerButton::Secondary,
@@ -524,19 +595,25 @@ impl ShellUi {
                     self.dirty = true;
                 }
                 input::Input::Wheel(delta) => {
+                    self.pointer_visible = true;
                     events.push(egui::Event::MouseWheel {
                         unit: egui::MouseWheelUnit::Point,
                         delta: vec2(0.0, delta * 0.4),
                         phase: egui::TouchPhase::Move,
-                        source: egui::MouseWheelSource::Unknown,
+                        source: egui::MouseWheelSource::Wheel,
                         modifiers: egui::Modifiers::NONE,
                     });
                     self.dirty = true;
                 }
             }
         }
+        // Keep egui's pointer position synced even on frames with clicks/hover but no delta move.
+        if !moved_now && self.pointer_visible {
+            events.insert(0, egui::Event::PointerMoved(self.cursor));
+        }
 
-        if close_asked && self.opening {
+        if let Some(why) = close_reason && self.opening {
+            crate::launch::shell_note(&format!("shell_ui: begin_close triggered by {why}"));
             actions.extend(self.begin_close(studio_info));
         }
 
@@ -549,6 +626,7 @@ impl ShellUi {
         raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
 
         let cursor = self.cursor;
+        let show_cursor = self.pointer_visible && self.opening;
         let pointer_down = self.pointer_down;
         let alt_down = self.alt_down;
         let mut studio_actions = Vec::new();
@@ -557,6 +635,7 @@ impl ShellUi {
         let mut ask_close_shell = false;
 
         let ctx = self.ctx.clone();
+        ctx.set_pixels_per_point(ppp);
         let out = ctx.run_ui(raw, |ui| {
             self.draw_shell(
                 ui,
@@ -574,6 +653,9 @@ impl ShellUi {
                 &mut actions,
                 &mut ask_close_shell,
             );
+            if gpu_mode && show_cursor {
+                draw_gpu_cursor(ui.ctx(), cursor);
+            }
         });
 
         for sa in studio_actions {
@@ -590,6 +672,7 @@ impl ShellUi {
             actions.push(ShellAction::SwitchStageMonitor(self.studio.active_monitor));
         }
         if ask_close_shell && self.opening {
+            crate::launch::shell_note("shell_ui: begin_close triggered by UI Resume / stage click");
             actions.extend(self.begin_close(studio_info));
         }
 
@@ -604,6 +687,9 @@ impl ShellUi {
             self.render.resize(w as usize, h as usize);
             let mut rects = Vec::new();
             self.render.draw(&self.ctx, out, |_| Vec::new(), &mut rects);
+            if show_cursor {
+                self.render.pointer_on(&self.ctx, self.cursor, self.ppp, &mut rects);
+            }
             (actions, None, stage_px)
         }
     }
@@ -802,6 +888,30 @@ impl ShellUi {
     fn draw_session_panel(&mut self, ui: &mut egui::Ui, view: &ShellSessionView, actions: &mut Vec<ShellAction>) {
         ui.label(egui::RichText::new("Session & Players").font(theme::strong(15.0)).color(TEXT));
         ui.add_space(6.0);
+
+        if self.gamebar_tip {
+            egui::Frame::new()
+                .fill(WARN.gamma_multiply(0.14))
+                .stroke(Stroke::new(1.0, WARN.gamma_multiply(0.65)))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(egui::Margin::same(8))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Xbox Game Bar opened too").font(theme::strong(12.0)).color(WARN));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if small_btn(ui, "Dismiss", false) {
+                                self.gamebar_tip = false;
+                            }
+                        });
+                    });
+                    ui.label(
+                        egui::RichText::new("Turn off \"Open Game Bar using this button on a controller\" in Windows Settings -> Gaming -> Game Bar so the Xbox button opens only PeerParty.")
+                            .font(theme::font(11.0))
+                            .color(TEXT2),
+                    );
+                });
+            ui.add_space(6.0);
+        }
 
         if !view.invites.is_empty() {
             section_card(ui, |ui| {
@@ -1191,6 +1301,19 @@ fn small_btn(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
     ui.add(btn).clicked()
 }
 
+fn draw_gpu_cursor(ctx: &egui::Context, tip: Pos2) {
+    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("shell-gpu-cursor")));
+    // Two convex parts so the arrow's notch stays sharp instead of being filled by a convex fan.
+    let head = vec![tip, tip + vec2(0.0, 17.5), tip + vec2(5.0, 13.0), tip + vec2(12.5, 12.2)];
+    let tail = vec![tip + vec2(4.4, 12.5), tip + vec2(7.6, 19.6), tip + vec2(10.3, 18.3), tip + vec2(7.1, 11.6)];
+    let shadow_off = vec2(1.2, 1.4);
+    let shadow = Color32::from_rgba_unmultiplied(0, 0, 0, 140);
+    p.add(egui::Shape::convex_polygon(head.iter().map(|&v| v + shadow_off).collect(), shadow, Stroke::NONE));
+    p.add(egui::Shape::convex_polygon(tail.iter().map(|&v| v + shadow_off).collect(), shadow, Stroke::NONE));
+    p.add(egui::Shape::convex_polygon(tail, Color32::WHITE, Stroke::new(1.2, Color32::BLACK)));
+    p.add(egui::Shape::convex_polygon(head, Color32::WHITE, Stroke::new(1.4, Color32::BLACK)));
+}
+
 fn meter_row(ui: &mut egui::Ui, label: &str, value: &str, frac: f32, color: Color32) {
     ui.add_space(3.0);
     ui.horizontal(|ui| {
@@ -1234,9 +1357,10 @@ mod tests {
     fn shell_ui_renders_all_tabs_and_animates_open_close() {
         let mut shell = ShellUi::new(true);
         let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
-        shell.open(ShellTab::Performance, slots, StudioSync::Full, false);
+        shell.open(ShellTab::Performance, slots, StudioSync::Full, false, (1920, 1080), 1.0, Some((600, 400)), 0, true);
         assert!(shell.is_visible());
         assert_eq!(shell.stage_t, 1.0);
+        assert_eq!(shell.cursor, pos2(600.0, 400.0));
 
         let info = StudioInfo {
             screen: (1920, 1080),

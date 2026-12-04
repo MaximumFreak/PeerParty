@@ -787,6 +787,12 @@ impl App {
     }
 
     #[cfg(windows)]
+    pub(super) fn reset_gpu_context(&mut self, ctx: egui::Context) {
+        self.ctx = ctx;
+        self.icons.icons.clear();
+    }
+
+    #[cfg(windows)]
     pub(super) fn take_inprocess_split(&mut self) -> Option<(String, String, Vec<String>, u8)> {
         self.pending_inprocess_split.take()
     }
