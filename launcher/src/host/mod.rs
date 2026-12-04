@@ -1348,7 +1348,7 @@ impl SessionHost {
 
     /// Begins zooming back into the live game from the Unified Shell.
     fn close_shell(&mut self, why: &str) {
-        if !self.shell_ui.is_visible() {
+        if !self.shell_ui.is_visible() || self.closing_since.is_some() {
             return;
         }
         crate::launch::shell_note(&format!("session: unified shell begin_close ({why})"));
@@ -1829,6 +1829,7 @@ impl SessionHost {
             monitor_count: mon_count,
             active_monitor: self.shell_ui.studio.active_monitor.min(mon_count - 1),
             pad_active_mask,
+            closing: self.closing_since.is_some(),
         };
         let pad = self.studio_pad();
         let use_gpu = self.compositor.as_ref().is_some_and(|c| c.supports_gpu_overlay(0));
@@ -1870,13 +1871,21 @@ impl SessionHost {
                 ShellAction::Studio(sa) => self.apply_studio_action(sa),
                 ShellAction::Resume => {}
                 ShellAction::CloseSession => {
+                    self.shell_ui.cancel_auto_zoom();
                     if let Some(c) = self.compositor.as_ref() {
-                        c.close_instances(&self.instances, "Close Session in Unified Shell");
+                        if self.closing_since.is_none() {
+                            c.close_instances(&self.instances, "Close Session in Unified Shell");
+                            self.closing_since = Some(Instant::now());
+                        } else if !self.ended_all {
+                            self.ended_all = true;
+                            c.terminate_instances(&self.instances, "Force Close in Unified Shell");
+                        }
+                    } else if self.closing_since.is_none() {
+                        self.closing_since = Some(Instant::now());
                     }
-                    self.closing_since = Some(Instant::now());
-                    self.finish_shell_close("Close Session clicked");
                 }
                 ShellAction::SwitchGame(req) => {
+                    self.shell_ui.cancel_auto_zoom();
                     if UNIFIED_SHELL_MODE.load(std::sync::atomic::Ordering::Acquire) {
                         *PENDING_SWITCH_GAME.lock().unwrap_or_else(|e| e.into_inner()) = Some(req);
                     } else if let Ok(exe) = std::env::current_exe() {
@@ -1885,8 +1894,9 @@ impl SessionHost {
                     if let Some(c) = self.compositor.as_ref() {
                         c.close_instances(&self.instances, "Switch Game from Unified Shell Library");
                     }
-                    self.closing_since = Some(Instant::now());
-                    self.finish_shell_close("Switch Game confirmed");
+                    if self.closing_since.is_none() {
+                        self.closing_since = Some(Instant::now());
+                    }
                 }
                 ShellAction::SyncPrefs(before, after) => {
                     // Diff only the fields edited in the embedded UI so per-game or CLI `--set`
@@ -3177,12 +3187,13 @@ impl SessionHost {
                     self.under_gamebar = true;
                     self.gamebar_changed(true);
                 }
-            } else if !front && (guide_grace || self.shell_ui.is_auto_zoom_pending()) {
-                // Brief foreground blip right after pressing Xbox Guide or while a booting
-                // game copy pops up a splash/window: keep the shell open smoothly.
+            } else if !front && (guide_grace || self.shell_ui.is_auto_zoom_pending() || self.closing_since.is_some()) {
+                // Brief foreground blip right after pressing Xbox Guide, while a booting
+                // game copy pops up a splash/window, or while the session is shutting down:
+                // keep the shell open smoothly.
                 let pad_btns = self.studio_pad().buttons;
                 self.shell_ui.sync_pad_held(pad_btns);
-                if self.shell_ui.is_auto_zoom_pending() {
+                if self.shell_ui.is_auto_zoom_pending() || self.closing_since.is_some() {
                     self.frame_shell();
                 }
             } else if !front {

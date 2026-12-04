@@ -126,6 +126,79 @@ pub fn status_pill(ui: &mut egui::Ui, text: &str, dot: Option<Color32>, clickabl
     resp
 }
 
+/// Actions emitted by the custom integrated title-bar window controls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowChromeAction {
+    Minimize,
+    ToggleMaximize,
+    Close,
+}
+
+/// Renders sleek native-style Minimize, Maximize/Restore, and Close controls inside a
+/// `right_to_left` top-bar layout (so Close sits at the far right edge).
+pub fn window_controls(ui: &mut egui::Ui, maximized: bool) -> Option<WindowChromeAction> {
+    let mut act = None;
+    let btn_size = vec2(36.0, 30.0);
+    let radius = CornerRadius::same(7);
+
+    // 1. Close (far right)
+    let (r, resp) = ui.allocate_exact_size(btn_size, Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Close");
+    let p = ui.painter();
+    if resp.hovered() {
+        p.rect_filled(r, radius, BAD.gamma_multiply(0.90));
+    }
+    let c = r.center();
+    let fg = if resp.hovered() { Color32::WHITE } else { TEXT2 };
+    let d = 4.5;
+    p.line_segment([pos2(c.x - d, c.y - d), pos2(c.x + d, c.y + d)], Stroke::new(1.4, fg));
+    p.line_segment([pos2(c.x + d, c.y - d), pos2(c.x - d, c.y + d)], Stroke::new(1.4, fg));
+    if resp.clicked() {
+        act = Some(WindowChromeAction::Close);
+    }
+
+    // 2. Maximize / Restore
+    let (r, resp) = ui.allocate_exact_size(btn_size, Sense::click());
+    let resp = resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(if maximized { "Restore" } else { "Maximize" });
+    let p = ui.painter();
+    if resp.hovered() {
+        p.rect_filled(r, radius, CARD_HI);
+    }
+    let c = r.center();
+    let fg = if resp.hovered() { TEXT } else { TEXT2 };
+    if maximized {
+        // Overlapping double-square restore glyph
+        let front = Rect::from_center_size(c + vec2(-1.2, 1.2), vec2(8.0, 8.0));
+        let back = Rect::from_center_size(c + vec2(1.2, -1.2), vec2(8.0, 8.0));
+        p.line_segment([pos2(back.left(), back.top()), pos2(back.right(), back.top())], Stroke::new(1.3, fg));
+        p.line_segment([pos2(back.right(), back.top()), pos2(back.right(), back.bottom())], Stroke::new(1.3, fg));
+        p.rect_stroke(front, 1.5, Stroke::new(1.3, fg), StrokeKind::Middle);
+    } else {
+        p.rect_stroke(Rect::from_center_size(c, vec2(9.0, 9.0)), 1.5, Stroke::new(1.3, fg), StrokeKind::Middle);
+    }
+    if resp.clicked() {
+        act = Some(WindowChromeAction::ToggleMaximize);
+    }
+
+    // 3. Minimize
+    let (r, resp) = ui.allocate_exact_size(btn_size, Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Minimize");
+    let p = ui.painter();
+    if resp.hovered() {
+        p.rect_filled(r, radius, CARD_HI);
+    }
+    let c = r.center();
+    let fg = if resp.hovered() { TEXT } else { TEXT2 };
+    p.line_segment([pos2(c.x - 5.0, c.y + 0.5), pos2(c.x + 5.0, c.y + 0.5)], Stroke::new(1.4, fg));
+    if resp.clicked() {
+        act = Some(WindowChromeAction::Minimize);
+    }
+
+    act
+}
+
 /// Renders the primary luminous `▶ Resume` CTA button in the in-game top bar.
 pub fn resume_button(ui: &mut egui::Ui, label: &str) -> Response {
     let gal = ui.painter().layout_no_wrap(label.to_string(), theme::strong(12.5), Color32::WHITE);
@@ -234,10 +307,22 @@ pub fn bottom_hint_bar(ui: &mut egui::Ui, hints: &[(Option<Glyph>, &str, &str)],
 /// Renders the seamless "Launching Session" view inside the desktop GPU shell window
 /// while split-screen hooks extract and game copies boot — matching `ShellUi`'s `Session`
 /// tab pixel-for-pixel so the transition into the live compositor has zero vanish or flash.
-/// Returns `true` if the user clicked Cancel.
+/// Returns `(cancelled, chrome_action, drag_started, double_clicked)`.
 #[cfg(windows)]
-pub fn draw_launching_shell(ui: &mut egui::Ui, screen: egui::Vec2, game_name: &str, player_count: usize, lib_count: usize, elapsed_secs: f32) -> bool {
+pub fn draw_launching_shell(
+    ui: &mut egui::Ui,
+    screen: egui::Vec2,
+    game_name: &str,
+    player_count: usize,
+    lib_count: usize,
+    maximized: bool,
+    couch: bool,
+    elapsed_secs: f32,
+) -> (bool, Option<WindowChromeAction>, bool, bool) {
     let mut cancelled = false;
+    let mut chrome_action = None;
+    let mut drag_started = false;
+    let mut double_clicked = false;
     let bg_p = ui.ctx().layer_painter(egui::LayerId::background());
     bg_p.rect_filled(Rect::from_min_size(egui::Pos2::ZERO, screen), 0.0, theme::BG);
     fx::light(&bg_p, pos2(screen.x * 0.30, screen.y * 0.45), vec2(screen.x * 0.55, screen.y * 0.65), ACCENT.gamma_multiply(0.08));
@@ -251,7 +336,8 @@ pub fn draw_launching_shell(ui: &mut egui::Ui, screen: egui::Vec2, game_name: &s
         .show(ui.ctx(), |ui| {
             ui.set_min_size(vec2(screen.x, TOP_BAR_H));
             ui.set_max_size(vec2(screen.x, TOP_BAR_H));
-            top_bar_backdrop(ui, Rect::from_min_size(egui::Pos2::ZERO, vec2(screen.x, TOP_BAR_H)), 255);
+            let bar_rect = Rect::from_min_size(egui::Pos2::ZERO, vec2(screen.x, TOP_BAR_H));
+            top_bar_backdrop(ui, bar_rect, 255);
             egui::Frame::new().inner_margin(Margin::symmetric(16, 0)).show(ui, |ui| {
                 ui.set_min_height(TOP_BAR_H);
                 ui.horizontal_centered(|ui| {
@@ -277,13 +363,30 @@ pub fn draw_launching_shell(ui: &mut egui::Ui, screen: egui::Vec2, game_name: &s
                         let _ = tab_pill(ui, Some(icon), label, badge, false, idx == 3);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        if !couch {
+                            chrome_action = window_controls(ui, maximized);
+                            ui.add_space(6.0);
+                        }
                         let pill = if game_name.is_empty() {
                             format!("{player_count}P · Starting…")
                         } else {
                             format!("{game_name} · {player_count}P · Starting…")
                         };
                         status_pill(ui, &pill, Some(theme::ACCENT_HI), false);
+                        if !couch {
+                            let mut drag_rect = ui.available_rect_before_wrap();
+                            drag_rect.min.y = bar_rect.min.y;
+                            drag_rect.max.y = bar_rect.max.y;
+                            if drag_rect.width() > 4.0 {
+                                let bar_resp = ui.interact(drag_rect, ui.scope_id().with("launch-titlebar-drag"), Sense::click_and_drag());
+                                if bar_resp.double_clicked() {
+                                    double_clicked = true;
+                                } else if bar_resp.drag_started_by(egui::PointerButton::Primary) {
+                                    drag_started = true;
+                                }
+                            }
+                        }
                     });
                 });
             });
@@ -382,5 +485,5 @@ pub fn draw_launching_shell(ui: &mut egui::Ui, screen: egui::Vec2, game_name: &s
             bottom_hint_bar(ui, &hints, Style::Xbox, &format!("PeerParty v{}", env!("CARGO_PKG_VERSION")));
         });
 
-    cancelled
+    (cancelled, chrome_action, drag_started, double_clicked)
 }

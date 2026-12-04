@@ -191,7 +191,9 @@ fn compute_initial_window(couch: bool, saved: Option<WindowPlace>, mon: crate::h
     } else {
         let wx = mon.x + (mon.width as i32 - default_w) / 2;
         let wy = mon.y + (mon.height as i32 - default_h) / 2;
-        (WS_OVERLAPPEDWINDOW, wx, wy, default_w, default_h, false)
+        // Default to maximized for new users so the custom title bar aligns seamlessly
+        // with borderless fullscreen gameplay (0px shift).
+        (WS_OVERLAPPEDWINDOW, wx, wy, default_w, default_h, true)
     }
 }
 
@@ -216,6 +218,35 @@ fn set_dark_titlebar(hwnd: HWND) {
         unsafe {
             let _ = f(hwnd, 20, &dark, 4);
             let _ = f(hwnd, 19, &dark, 4);
+        }
+    }
+}
+
+/// Extends the DWM frame by `top` pixels into the top of the client area (`1` so our
+/// custom-chrome borderless `WS_OVERLAPPEDWINDOW` keeps Windows' native drop shadow and
+/// crisp edges; `0` in fullscreen `WS_POPUP` session mode to preserve DirectFlip/MPO).
+fn extend_frame_for_shadow(hwnd: HWND, top: i32) {
+    #[repr(C)]
+    struct DwmMargins {
+        left: i32,
+        right: i32,
+        top: i32,
+        bottom: i32,
+    }
+    type ExtendFn = unsafe extern "system" fn(HWND, *const DwmMargins) -> i32;
+    static FN: std::sync::OnceLock<Option<ExtendFn>> = std::sync::OnceLock::new();
+    let f = *FN.get_or_init(|| {
+        let dll = wide("dwmapi.dll");
+        let h = unsafe { LoadLibraryExW(dll.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+        if h.is_null() {
+            return None;
+        }
+        unsafe { GetProcAddress(h, c"DwmExtendFrameIntoClientArea".as_ptr().cast()) }.map(|p| unsafe { std::mem::transmute(p) })
+    });
+    if let Some(f) = f {
+        let m = DwmMargins { left: 0, right: 0, top, bottom: 0 };
+        unsafe {
+            let _ = f(hwnd, &m);
         }
     }
 }
@@ -268,6 +299,7 @@ unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut MorphParams
     }
 
     set_window_corner_preference(hwnd, 1); // DWMWCP_DONOTROUND
+    extend_frame_for_shadow(hwnd, 0);
     let style = if params.hidden { COMPOSITOR_STYLE & !WS_VISIBLE } else { COMPOSITOR_STYLE };
     unsafe {
         SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
@@ -365,6 +397,9 @@ unsafe fn finish_window_restore(hwnd: HWND, st: &ShellState) {
             SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
             SetForegroundWindow(hwnd);
         }
+    }
+    if !st.couch.load(Ordering::Relaxed) {
+        extend_frame_for_shadow(hwnd, 1);
     }
     st.restoring_placement.store(false, Ordering::Release);
     if let Some(f) = dwm_set_window_attribute() {
@@ -696,6 +731,52 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
     };
 
     match msg {
+        WM_NCCALCSIZE if wp != 0 && !st.couch.load(Ordering::Relaxed) && !st.fullscreen_morphed.load(Ordering::Acquire) => {
+            // Remove the native Windows title bar so our unified 52px top bar IS the title
+            // bar, while keeping WS_OVERLAPPEDWINDOW's native Aero Snap, resize, and shadow.
+            let params = unsafe { &mut *(lp as *mut NCCALCSIZE_PARAMS) };
+            if unsafe { IsZoomed(hwnd) } != 0 {
+                let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+                let pad = unsafe { windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) };
+                let fx = unsafe { windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) } + pad;
+                let fy = unsafe { windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) } + pad;
+                params.rgrc[0].left += fx;
+                params.rgrc[0].top += fy;
+                params.rgrc[0].right -= fx;
+                params.rgrc[0].bottom -= fy;
+            }
+            0
+        }
+        WM_NCHITTEST if !st.couch.load(Ordering::Relaxed) && !st.fullscreen_morphed.load(Ordering::Acquire) => {
+            let hit = unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
+            if hit != HTCLIENT as isize {
+                return hit;
+            }
+            if unsafe { IsZoomed(hwnd) } == 0 {
+                let mut wr: RECT = unsafe { std::mem::zeroed() };
+                if unsafe { GetWindowRect(hwnd, &mut wr) } != 0 {
+                    let x = (lp & 0xffff) as i16 as i32;
+                    let y = ((lp >> 16) & 0xffff) as i16 as i32;
+                    let border = (6.0 * ppp).round() as i32;
+                    let left = x < wr.left + border;
+                    let right = x >= wr.right - border;
+                    let top = y < wr.top + border;
+                    let bottom = y >= wr.bottom - border;
+                    return match (left, right, top, bottom) {
+                        (true, _, true, _) => HTTOPLEFT as isize,
+                        (_, true, true, _) => HTTOPRIGHT as isize,
+                        (true, _, _, true) => HTBOTTOMLEFT as isize,
+                        (_, true, _, true) => HTBOTTOMRIGHT as isize,
+                        (true, _, _, _) => HTLEFT as isize,
+                        (_, true, _, _) => HTRIGHT as isize,
+                        (_, _, true, _) => HTTOP as isize,
+                        (_, _, _, true) => HTBOTTOM as isize,
+                        _ => HTCLIENT as isize,
+                    };
+                }
+            }
+            HTCLIENT as isize
+        }
         WM_CLOSE => {
             st.close_requested.store(true, Ordering::Release);
             st.repaint.store(true, Ordering::Release);
@@ -770,8 +851,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_MOUSEWHEEL => {
             let delta = ((wp >> 16) as u16 as i16) as f32 / 120.0;
             push(egui::Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Line,
-                delta: vec2(0.0, delta * 3.0),
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, delta * 120.0),
                 phase: egui::TouchPhase::Move,
                 source: egui::MouseWheelSource::Wheel,
                 modifiers: current_modifiers(),
@@ -781,8 +862,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_MOUSEHWHEEL => {
             let delta = ((wp >> 16) as u16 as i16) as f32 / 120.0;
             push(egui::Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Line,
-                delta: vec2(-delta * 3.0, 0.0),
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(-delta * 120.0, 0.0),
                 phase: egui::TouchPhase::Move,
                 source: egui::MouseWheelSource::Wheel,
                 modifiers: current_modifiers(),
@@ -929,9 +1010,16 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
         return Err("failed to create PeerParty D3D11 shell window".into());
     }
     set_dark_titlebar(hwnd);
+    if !couch {
+        extend_frame_for_shadow(hwnd, 1);
+    }
     unsafe {
         SendMessageW(hwnd, WM_SETICON, ICON_BIG as WPARAM, icon_big as LPARAM);
         SendMessageW(hwnd, WM_SETICON, ICON_SMALL as WPARAM, icon_small as LPARAM);
+        if !couch {
+            // Apply WM_NCCALCSIZE before showing so the native title bar never flashes.
+            SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+        }
         ShowWindow(hwnd, if maximize { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL });
         windows_sys::Win32::Graphics::Gdi::UpdateWindow(hwnd);
     }
@@ -1160,6 +1248,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                         ..Default::default()
                     };
                     raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+                    app.set_window_chrome(!couch, unsafe { IsZoomed(hwnd) != 0 });
                     app.step_logic(&ctx);
                     let out = ctx.run_ui(raw, |ui| app.draw_frame(ui));
                     let shapes = ctx.tessellate(out.shapes, ppp);
@@ -1272,13 +1361,40 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             };
             raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
             let elapsed = cur_started.elapsed().as_secs_f32();
+            let maximized = unsafe { IsZoomed(hwnd) != 0 };
             let mut cancel = false;
+            let mut chrome_act = None;
+            let mut drag_started = false;
+            let mut double_clicked = false;
             let out = ctx.run_ui(raw, |ui| {
-                cancel = crate::ui::shell_chrome::draw_launching_shell(ui, screen, &cur_name, usize::from(cur_players), sess.lib_count, elapsed);
+                (cancel, chrome_act, drag_started, double_clicked) =
+                    crate::ui::shell_chrome::draw_launching_shell(ui, screen, &cur_name, usize::from(cur_players), sess.lib_count, maximized, couch, elapsed);
             });
             *state.cursor.lock().unwrap_or_else(|e| e.into_inner()) = out.platform_output.cursor_icon;
             if cancel {
                 crate::host::close_session();
+            }
+            if let Some(act) = chrome_act {
+                match act {
+                    crate::ui::shell_chrome::WindowChromeAction::Minimize => {
+                        unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
+                    }
+                    crate::ui::shell_chrome::WindowChromeAction::ToggleMaximize => {
+                        unsafe { ShowWindow(hwnd, if maximized { SW_RESTORE } else { SW_MAXIMIZE }) };
+                    }
+                    crate::ui::shell_chrome::WindowChromeAction::Close => {
+                        state.close_requested.store(true, Ordering::Release);
+                    }
+                }
+            } else if double_clicked {
+                unsafe { ShowWindow(hwnd, if maximized { SW_RESTORE } else { SW_MAXIMIZE }) };
+            } else if drag_started {
+                unsafe {
+                    ReleaseCapture();
+                    SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, 0);
+                }
+                state.events.lock().unwrap_or_else(|e| e.into_inner()).push_back(egui::Event::PointerGone);
+                state.repaint.store(true, Ordering::Release);
             }
             let shapes = ctx.tessellate(out.shapes, ppp);
             if let Some(g) = state.gpu.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
@@ -1313,6 +1429,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             };
             raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
 
+            app.set_window_chrome(!couch, unsafe { IsZoomed(hwnd) != 0 });
             app.prepare_raw_input(&ctx, &mut raw);
             app.step_logic(&ctx);
             let out = ctx.run_ui(raw, |ui| app.draw_frame(ui));
@@ -1329,6 +1446,17 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             if let Some(vo) = out.viewport_output.get(&egui::ViewportId::ROOT) {
                 for vc in &vo.commands {
                     match vc {
+                        egui::ViewportCommand::StartDrag => {
+                            unsafe {
+                                ReleaseCapture();
+                                SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, 0);
+                            }
+                            state.events.lock().unwrap_or_else(|e| e.into_inner()).push_back(egui::Event::PointerGone);
+                            state.repaint.store(true, Ordering::Release);
+                        }
+                        egui::ViewportCommand::Maximized(want) => {
+                            unsafe { ShowWindow(hwnd, if *want { SW_MAXIMIZE } else { SW_RESTORE }) };
+                        }
                         egui::ViewportCommand::Minimized(true) => {
                             ctx.forget_all_images();
                             unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
@@ -1416,9 +1544,9 @@ mod tests {
     #[test]
     fn initial_window_scales_logical_saved_place_for_high_dpi_and_fixes_tiny_values() {
         let mon = crate::host::MonitorBounds { x: 0, y: 0, width: 3840, height: 2160, dpi: 192 };
-        // Fresh launch on 4K @ 200% DPI -> 2560x1600 physical pixels centered.
+        // Fresh launch on 4K @ 200% DPI -> 2560x1600 physical pixels centered, maximized by default.
         let (_, x, y, w, h, max) = compute_initial_window(false, None, mon, 2.0);
-        assert_eq!((w, h, max), (2560, 1600, false));
+        assert_eq!((w, h, max), (2560, 1600, true));
         assert_eq!((x, y), (640, 280));
 
         // Saved logical 1280x800 on 200% DPI restores to 2560x1600 physical pixels.

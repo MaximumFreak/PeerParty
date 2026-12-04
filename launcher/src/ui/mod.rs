@@ -729,6 +729,10 @@ pub(crate) struct App {
     /// Queued in-process split-screen launch `(key, name, cli_args, players)` picked up by
     /// the Unified GPU Shell loop after cover art has been evicted.
     pending_inprocess_split: Option<(String, String, Vec<String>, u8)>,
+    /// True when hosted inside `shell_win`'s borderless custom-chrome window (not couch fullscreen).
+    custom_chrome: bool,
+    /// Current OS maximized state (for custom title-bar Maximize/Restore glyph & toggle).
+    window_maximized: bool,
     /// True while this `App` is embedded inside a live in-game `ShellUi` session.
     embedded_live_session: bool,
     /// Whether `lib` has already kicked off a disk scan (embedded CLI launches defer it
@@ -805,6 +809,8 @@ impl App {
             window_settling: None,
             inprocess_split_enabled: false,
             pending_inprocess_split: None,
+            custom_chrome: false,
+            window_maximized: false,
             embedded_live_session: false,
             library_scan_started: scan,
             pending_switch_game: None,
@@ -1064,6 +1070,12 @@ impl App {
     #[cfg(windows)]
     pub(super) fn enable_inprocess_split(&mut self) {
         self.inprocess_split_enabled = true;
+    }
+
+    #[cfg(windows)]
+    pub(super) fn set_window_chrome(&mut self, custom_chrome: bool, maximized: bool) {
+        self.custom_chrome = custom_chrome;
+        self.window_maximized = maximized;
     }
 
     #[cfg(windows)]
@@ -1879,6 +1891,17 @@ impl App {
                 self.sessions.confirm_close = false;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if self.custom_chrome && !self.embedded_live_session {
+                    if let Some(act) = shell_chrome::window_controls(ui, self.window_maximized) {
+                        match act {
+                            shell_chrome::WindowChromeAction::Minimize => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+                            shell_chrome::WindowChromeAction::ToggleMaximize => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!self.window_maximized)),
+                            shell_chrome::WindowChromeAction::Close => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                        }
+                    }
+                    ui.add_space(6.0);
+                }
                 ui.spacing_mut().item_spacing.x = 6.0;
                 if !self.sessions.sessions.is_empty() || !self.sessions.pending.is_empty() {
                     if !self.sessions.sessions.is_empty() {
@@ -1926,6 +1949,19 @@ impl App {
                         };
                         if shell_chrome::status_pill(ui, &summary, dot, true).clicked() {
                             self.open_view(View::Together, false);
+                        }
+                    }
+                }
+                if self.custom_chrome && !self.embedded_live_session {
+                    let mut drag_rect = ui.available_rect_before_wrap();
+                    drag_rect.min.y = full.min.y;
+                    drag_rect.max.y = full.max.y;
+                    if drag_rect.width() > 4.0 {
+                        let bar_resp = ui.interact(drag_rect, ui.scope_id().with("titlebar-drag"), Sense::click_and_drag());
+                        if bar_resp.double_clicked() {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!self.window_maximized));
+                        } else if bar_resp.drag_started_by(egui::PointerButton::Primary) {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
                         }
                     }
                 }

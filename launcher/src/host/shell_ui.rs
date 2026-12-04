@@ -108,6 +108,7 @@ pub struct ShellSessionView {
     pub active_monitor: usize,
     #[allow(dead_code)]
     pub pad_active_mask: u32,
+    pub closing: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -507,6 +508,12 @@ impl ShellUi {
     /// True while the launch auto-zoom-in is still armed on the `Session` tab.
     pub fn is_auto_zoom_pending(&self) -> bool {
         self.auto_zoom_pending
+    }
+
+    /// Cancels any pending launch auto-zoom (e.g. when the user clicks Close Session).
+    pub fn cancel_auto_zoom(&mut self) {
+        self.auto_zoom_pending = false;
+        self.ready_since = None;
     }
 
     /// True while the zoom animation, tab-to-tab stage glide, or launch auto-zoom is active.
@@ -1031,7 +1038,7 @@ impl ShellUi {
                     self.pointer_visible = true;
                     events.push(egui::Event::MouseWheel {
                         unit: egui::MouseWheelUnit::Point,
-                        delta: vec2(0.0, delta * 0.4),
+                        delta: vec2(0.0, delta * 1.0),
                         phase: egui::TouchPhase::Move,
                         source: egui::MouseWheelSource::Wheel,
                         modifiers: self.current_modifiers(),
@@ -1068,7 +1075,7 @@ impl ShellUi {
             }
         }
 
-        if let Some(why) = close_reason && self.opening {
+        if let Some(why) = close_reason && self.opening && !view.closing {
             crate::launch::shell_note(&format!("shell_ui: begin_close triggered by {why}"));
             actions.extend(self.begin_close(studio_info));
         }
@@ -1152,7 +1159,7 @@ impl ShellUi {
         if self.studio.active_monitor != prev_mon {
             actions.push(ShellAction::SwitchStageMonitor(self.studio.active_monitor));
         }
-        if ask_close_shell && self.opening {
+        if ask_close_shell && self.opening && !view.closing {
             crate::launch::shell_note("shell_ui: begin_close triggered by UI Resume / stage click");
             actions.extend(self.begin_close(studio_info));
         }
@@ -1324,7 +1331,9 @@ impl ShellUi {
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
-                            if shell_chrome::resume_button(ui, "▶ Resume").clicked() {
+                            if view.closing {
+                                shell_chrome::status_pill(ui, "Closing session…", Some(WARN), false);
+                            } else if shell_chrome::resume_button(ui, "▶ Resume").clicked() {
                                 *ask_close_shell = true;
                             }
                             let status = if avg_fps >= 1.0 {
@@ -1623,13 +1632,19 @@ impl ShellUi {
                 actions.push(ShellAction::ToggleVoiceMute);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let lbl = if self.confirm_close { "Confirm Close All" } else { "Close Session" };
-                if shell_chrome::danger_button(ui, lbl, self.confirm_close) {
-                    if self.confirm_close {
+                if view.closing {
+                    if shell_chrome::danger_button(ui, "Force Close Now", true) {
                         actions.push(ShellAction::CloseSession);
-                        self.confirm_close = false;
-                    } else {
-                        self.confirm_close = true;
+                    }
+                } else {
+                    let lbl = if self.confirm_close { "Confirm Close All" } else { "Close Session" };
+                    if shell_chrome::danger_button(ui, lbl, self.confirm_close) {
+                        if self.confirm_close {
+                            actions.push(ShellAction::CloseSession);
+                            self.confirm_close = false;
+                        } else {
+                            self.confirm_close = true;
+                        }
                     }
                 }
             });
