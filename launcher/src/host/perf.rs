@@ -6,13 +6,14 @@
 //! strictly from System32 (`LOAD_LIBRARY_SEARCH_SYSTEM32`); Linux reads `/proc` and
 //! `/sys/class/drm`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use super::compositor::CompositorWindow;
 use super::instance::InstanceConn;
 
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(500);
+const HISTORY_LEN: usize = 60;
 
 /// How a copy's frames currently reach the compositor window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +52,8 @@ pub struct CopyPerf {
     pub api: String,
     pub viewport: (u32, u32),
     pub monitor: u8,
+    /// Recent FPS samples (up to 60 samples at ~2 Hz) for live sparkline visualization.
+    pub fps_history: Vec<f32>,
 }
 
 /// Host system & GPU memory telemetry.
@@ -100,6 +103,7 @@ struct PrevSample {
 pub struct PerfMonitor {
     last_at: Option<Instant>,
     prev: HashMap<usize, PrevSample>,
+    history: HashMap<usize, VecDeque<f32>>,
     snapshot: PerfSnapshot,
 }
 
@@ -162,11 +166,24 @@ impl PerfMonitor {
                     cpu_pct = (pct as f32).clamp(0.0, 100.0);
                 }
             }
+            let prev_pid = self.prev.get(&i).map(|p| p.pid);
             if !inst.gone && pid != 0 {
                 self.prev.insert(i, PrevSample { pid, at: now, generation, seq, cpu_100ns });
+                let hist = self.history.entry(i).or_default();
+                if prev_pid.is_some_and(|p| p != pid) {
+                    hist.clear();
+                }
+                if fps >= 0.5 || !hist.is_empty() {
+                    if hist.len() >= HISTORY_LEN {
+                        hist.pop_front();
+                    }
+                    hist.push_back(fps);
+                }
             } else {
                 self.prev.remove(&i);
+                self.history.remove(&i);
             }
+            let fps_history = self.history.get(&i).map(|h| h.iter().copied().collect()).unwrap_or_default();
 
             let capture = if inst.gone {
                 CaptureKind::Starting
@@ -206,6 +223,7 @@ impl PerfMonitor {
                 api,
                 viewport,
                 monitor,
+                fps_history,
             });
         }
 
@@ -538,6 +556,7 @@ mod tests {
             api: "d3d11".into(),
             viewport: (960, 1080),
             monitor: 0,
+            fps_history: Vec::new(),
         }
     }
 

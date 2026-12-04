@@ -14,12 +14,15 @@ use eframe::egui::{self, Color32, CornerRadius, Key, Modifiers, OutputCommand, P
 use peerparty_protocol::session::PaneSlot;
 
 use super::layout_studio::{LayoutStudio, PLAYER_COLORS, StudioAction, StudioInfo, StudioPad, StudioSync};
+use super::pad::Style;
 use super::perf::{IssueSeverity, PerfSnapshot};
 use super::render;
+use crate::t;
 use crate::ui::icons::{Glyph, Icon};
 use crate::ui::shell_chrome::{self, BOTTOM_BAR_H, TOP_BAR_H};
 use crate::ui::store::Prefs;
 use crate::ui::theme::{self, ACCENT, ACCENT_HI, BG, CARD, CARD_HI, GOOD, R_MD, SURFACE, TEXT, TEXT2, TEXT3, WARN};
+use crate::ui::widgets;
 use crate::ui::{App, SwitchGameRequest};
 
 #[cfg(windows)]
@@ -59,13 +62,13 @@ impl ShellTab {
 
     pub fn label(self) -> &'static str {
         match self {
-            ShellTab::Session => "Session",
-            ShellTab::Layout => "Layout",
-            ShellTab::Inputs => "Inputs",
-            ShellTab::Performance => "Performance",
-            ShellTab::Library => "Library",
-            ShellTab::Together => "Play Together",
-            ShellTab::Settings => "Settings",
+            ShellTab::Session => t!("shell.tab_session"),
+            ShellTab::Layout => t!("shell.tab_layout"),
+            ShellTab::Inputs => t!("shell.tab_inputs"),
+            ShellTab::Performance => t!("shell.tab_performance"),
+            ShellTab::Library => t!("nav.library"),
+            ShellTab::Together => t!("nav.together"),
+            ShellTab::Settings => t!("nav.settings"),
         }
     }
 
@@ -896,14 +899,38 @@ impl ShellUi {
         let pressed_pad = pad.buttons & !self.pad_prev;
         self.pad_prev = pad.buttons;
         if self.opening {
+            if pressed_pad != 0 {
+                widgets::set_nav_mode(true);
+                self.pointer_visible = false;
+            }
             let tabs = ShellTab::tabs(true);
             if !modal_or_popup && pressed_pad & super::pad::LB != 0 {
                 let idx = tabs.iter().position(|&t| t == self.tab).unwrap_or(0);
-                self.tab = tabs[(idx + tabs.len() - 1) % tabs.len()];
+                let next = tabs[(idx + tabs.len() - 1) % tabs.len()];
+                if self.tab != next {
+                    self.swap_from = None;
+                    self.confirm_close = false;
+                    self.ctx.memory_mut(|m| {
+                        if let Some(id) = m.focused() {
+                            m.surrender_focus(id);
+                        }
+                    });
+                }
+                self.tab = next;
                 self.dirty = true;
             } else if !modal_or_popup && pressed_pad & super::pad::RB != 0 {
                 let idx = tabs.iter().position(|&t| t == self.tab).unwrap_or(0);
-                self.tab = tabs[(idx + 1) % tabs.len()];
+                let next = tabs[(idx + 1) % tabs.len()];
+                if self.tab != next {
+                    self.swap_from = None;
+                    self.confirm_close = false;
+                    self.ctx.memory_mut(|m| {
+                        if let Some(id) = m.focused() {
+                            m.surrender_focus(id);
+                        }
+                    });
+                }
+                self.tab = next;
                 self.dirty = true;
             } else if pressed_pad & super::pad::START != 0 {
                 close_reason = Some("controller Start");
@@ -924,17 +951,26 @@ impl ShellUi {
                 }
             } else if self.tab != ShellTab::Layout {
                 // Forward D-pad / South to egui keyboard navigation on non-Layout tabs.
-                for (bit, key) in [
-                    (super::pad::UP, Key::ArrowUp),
-                    (super::pad::DOWN, Key::ArrowDown),
-                    (super::pad::LEFT, Key::ArrowLeft),
-                    (super::pad::RIGHT, Key::ArrowRight),
-                    (super::pad::SOUTH, Key::Enter),
-                ] {
-                    if pressed_pad & bit != 0 {
-                        events.push(egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: Modifiers::NONE });
-                        events.push(egui::Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers: Modifiers::NONE });
-                        self.dirty = true;
+                // When nothing is focused yet, a directional press emits Tab first so egui
+                // immediately lands on the first interactive control with a visible focus ring.
+                let dir_mask = super::pad::UP | super::pad::DOWN | super::pad::LEFT | super::pad::RIGHT;
+                if pressed_pad & dir_mask != 0 && self.ctx.memory(|m| m.focused()).is_none() {
+                    events.push(egui::Event::Key { key: Key::Tab, physical_key: Some(Key::Tab), pressed: true, repeat: false, modifiers: Modifiers::NONE });
+                    events.push(egui::Event::Key { key: Key::Tab, physical_key: Some(Key::Tab), pressed: false, repeat: false, modifiers: Modifiers::NONE });
+                    self.dirty = true;
+                } else {
+                    for (bit, key) in [
+                        (super::pad::UP, Key::ArrowUp),
+                        (super::pad::DOWN, Key::ArrowDown),
+                        (super::pad::LEFT, Key::ArrowLeft),
+                        (super::pad::RIGHT, Key::ArrowRight),
+                        (super::pad::SOUTH, Key::Enter),
+                    ] {
+                        if pressed_pad & bit != 0 {
+                            events.push(egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: Modifiers::NONE });
+                            events.push(egui::Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers: Modifiers::NONE });
+                            self.dirty = true;
+                        }
                     }
                 }
             }
@@ -1013,11 +1049,15 @@ impl ShellUi {
                         }
                     }
                     if let Some(key) = vk_to_key(vk) {
+                        if down && matches!(key, Key::Tab | Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight) {
+                            widgets::set_nav_mode(true);
+                        }
                         events.push(egui::Event::Key { key, physical_key: Some(key), pressed: down, repeat: false, modifiers: mods });
                     }
                     self.dirty = true;
                 }
                 input::Input::Move { dx, dy } => {
+                    widgets::set_nav_mode(false);
                     self.cursor.x = (self.cursor.x + dx as f32 / ppp).clamp(0.0, (screen.x - 1.0).max(0.0));
                     self.cursor.y = (self.cursor.y + dy as f32 / ppp).clamp(0.0, (screen.y - 1.0).max(0.0));
                     self.pointer_visible = true;
@@ -1033,6 +1073,7 @@ impl ShellUi {
                     self.dirty = true;
                 }
                 input::Input::Button { left: true, down } => {
+                    widgets::set_nav_mode(false);
                     self.pointer_visible = true;
                     if down && !self.pointer_down {
                         pressed_now = true;
@@ -1142,6 +1183,8 @@ impl ShellUi {
                 studio_info,
                 view,
                 perf,
+                pad.style,
+                pad.connected,
                 cursor,
                 pointer_down,
                 pressed_now,
@@ -1193,7 +1236,11 @@ impl ShellUi {
         }
 
         self.last_frame = Instant::now();
-        self.dirty = self.is_animating();
+        let egui_animating = out
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .is_some_and(|v| v.repaint_delay < Duration::from_secs(1));
+        self.dirty = self.is_animating() || egui_animating;
 
         if gpu_mode {
             let shapes = self.ctx.tessellate(out.shapes, ppp);
@@ -1219,6 +1266,8 @@ impl ShellUi {
         studio_info: &StudioInfo,
         view: &ShellSessionView,
         perf: &PerfSnapshot,
+        pad_style: Style,
+        pad_connected: bool,
         cursor: Pos2,
         pointer_down: bool,
         pressed_now: bool,
@@ -1271,10 +1320,10 @@ impl ShellUi {
                         bg_painter.rect_stroke(card, 6.0, Stroke::new(1.0, theme::line().gamma_multiply(ease)), StrokeKind::Inside);
                         let (lbl, col) = match visual {
                             PaneVisualState::GpuLive => continue,
-                            PaneVisualState::Starting => (format!("Player {} · Starting…", i + 1), TEXT2),
-                            PaneVisualState::Waiting => (format!("Player {} · Starting soon…", i + 1), TEXT3),
-                            PaneVisualState::FallbackLive => (format!("Player {} · Live (window capture)", i + 1), GOOD),
-                            PaneVisualState::Closed => (format!("Player {} · Game closed", i + 1), TEXT3),
+                            PaneVisualState::Starting => (t!("shell.pane_starting", n = i + 1), TEXT2),
+                            PaneVisualState::Waiting => (t!("shell.pane_waiting", n = i + 1), TEXT3),
+                            PaneVisualState::FallbackLive => (t!("shell.pane_fallback", n = i + 1), GOOD),
+                            PaneVisualState::Closed => (t!("shell.pane_closed", n = i + 1), TEXT3),
                         };
                         let max_w = (card.width() - 16.0).max(20.0);
                         let mut font_px = (card.height() * 0.065).clamp(10.0, 15.0);
@@ -1320,12 +1369,12 @@ impl ShellUi {
                         let lbl = if let Some(since) = self.ready_since {
                             let pct = (since.elapsed().as_secs_f32() / AUTO_ZOOM_READY_HOLD_SECS).clamp(0.0, 1.0);
                             if live >= target {
-                                format!("● All players ready — zooming in ({:.0}%) · Click to Enter Now", pct * 100.0)
+                                t!("shell.all_ready_zoom", pct = format!("{:.0}", pct * 100.0))
                             } else {
-                                format!("● Entering session ({live}/{target} live) — zooming in ({:.0}%) · Click to Enter Now", pct * 100.0)
+                                t!("shell.entering_session_zoom", live = live, total = target, pct = format!("{:.0}", pct * 100.0))
                             }
                         } else {
-                            format!("● Starting {}… ({live}/{target} players live) · Click to Enter Now", view.game_name)
+                            t!("shell.starting_players", game = view.game_name, live = live, total = target)
                         };
                         let gal = bg_painter.layout_no_wrap(lbl, theme::strong(12.5), TEXT);
                         let pr = Rect::from_center_size(pos2(sr.center().x, sr.bottom() - 28.0), gal.size() + vec2(28.0, 16.0));
@@ -1342,7 +1391,7 @@ impl ShellUi {
                         }
                     } else if hovered_stage {
                         let pill_bg = Color32::from_rgba_unmultiplied(18, 22, 32, (232.0 * ease) as u8);
-                        let lbl = "▶ Click to Resume";
+                        let lbl = t!("shell.click_to_resume");
                         let gal = bg_painter.layout_no_wrap(lbl.into(), theme::strong(13.0), TEXT);
                         let pr = Rect::from_center_size(pos2(sr.center().x, sr.bottom() - 26.0), gal.size() + vec2(26.0, 14.0));
                         bg_painter.rect_filled(pr, 10.0, pill_bg);
@@ -1368,8 +1417,10 @@ impl ShellUi {
         let top_y = (ease - 1.0) * TOP_BAR_H;
         egui::Area::new(egui::Id::unique("shell-top-bar"))
             .order(egui::Order::Foreground)
+            .interactable(self.opening)
             .fixed_pos(pos2(0.0, top_y))
             .show(ui.ctx(), |ui| {
+                ui.multiply_opacity(ease);
                 ui.set_min_size(vec2(screen.x, TOP_BAR_H));
                 ui.set_max_size(vec2(screen.x, TOP_BAR_H));
                 let full = Rect::from_min_size(pos2(0.0, top_y), vec2(screen.x, TOP_BAR_H));
@@ -1396,6 +1447,11 @@ impl ShellUi {
                                 if self.tab != tab {
                                     self.swap_from = None;
                                     self.confirm_close = false;
+                                    ui.ctx().memory_mut(|m| {
+                                        if let Some(id) = m.focused() {
+                                            m.surrender_focus(id);
+                                        }
+                                    });
                                 }
                                 self.tab = tab;
                                 self.dirty = true;
@@ -1405,8 +1461,8 @@ impl ShellUi {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
                             if view.closing {
-                                shell_chrome::status_pill(ui, "Closing session…", Some(WARN), false);
-                            } else if shell_chrome::resume_button(ui, "▶ Resume").clicked() {
+                                shell_chrome::status_pill(ui, t!("shell.closing_session"), Some(WARN), false);
+                            } else if shell_chrome::resume_button(ui, t!("shell.resume")).clicked() {
                                 *ask_close_shell = true;
                             }
                             let status = if avg_fps >= 1.0 {
@@ -1416,9 +1472,9 @@ impl ShellUi {
                                     format!("{} · {}P · {:.0} FPS", view.game_name, view.player_count, avg_fps)
                                 }
                             } else if view.game_name.is_empty() {
-                                format!("{}P Live", view.player_count)
+                                format!("{}P", view.player_count)
                             } else {
-                                format!("{} · {}P Live", view.game_name, view.player_count)
+                                format!("{} · {}P", view.game_name, view.player_count)
                             };
                             let perf_dot = if !perf.issues.is_empty() { WARN } else { GOOD };
                             if shell_chrome::status_pill(ui, &status, Some(perf_dot), true).clicked() {
@@ -1426,8 +1482,8 @@ impl ShellUi {
                                 self.dirty = true;
                             }
                             if let Some(code) = &view.room_code {
-                                if shell_chrome::status_pill(ui, &format!("Room {code}"), Some(ACCENT_HI), true)
-                                    .on_hover_text("Click to copy room code")
+                                if shell_chrome::status_pill(ui, &t!("shell.room_pill", code = code), Some(ACCENT_HI), true)
+                                    .on_hover_text(t!("shell.copy_room_tip"))
                                     .clicked()
                                 {
                                     ui.ctx().copy_text(code.clone());
@@ -1492,16 +1548,19 @@ impl ShellUi {
             ShellTab::Together | ShellTab::Settings => {
                 let pad = (screen.x * 0.022).clamp(16.0, 32.0);
                 let panel_w = (screen.x * 0.48).clamp(440.0, 680.0);
+                let slide_x = if self.animations { 28.0 * (1.0 - ease) } else { 0.0 };
                 let panel_rect = Rect::from_min_max(
-                    pos2(screen.x - panel_w - pad, TOP_BAR_H + 16.0),
-                    pos2(screen.x - pad, screen.y - BOTTOM_BAR_H - 14.0),
+                    pos2(screen.x - panel_w - pad + slide_x, TOP_BAR_H + 16.0),
+                    pos2(screen.x - pad + slide_x, screen.y - BOTTOM_BAR_H - 14.0),
                 );
                 let tab = self.tab;
                 let mut updated_prefs = None;
                 egui::Area::new(egui::Id::unique(("shell-embedded-panel", tab as u8)))
                     .order(egui::Order::Middle)
+                    .interactable(self.opening)
                     .fixed_pos(panel_rect.min)
                     .show(ui.ctx(), |ui| {
+                        ui.multiply_opacity(ease);
                         ui.set_min_size(panel_rect.size());
                         ui.set_max_size(panel_rect.size());
                         egui::Frame::new()
@@ -1517,7 +1576,7 @@ impl ShellUi {
                                 };
                             });
                     });
-                if let Some((before, after)) = updated_prefs {
+                if self.opening && let Some((before, after)) = updated_prefs {
                     self.animations = after.effects;
                     actions.push(ShellAction::SyncPrefs(before, after));
                 }
@@ -1525,14 +1584,17 @@ impl ShellUi {
             _ => {
                 let pad = (screen.x * 0.022).clamp(16.0, 32.0);
                 let panel_w = (screen.x * 0.36).clamp(350.0, 490.0);
+                let slide_x = if self.animations { 28.0 * (1.0 - ease) } else { 0.0 };
                 let panel_rect = Rect::from_min_max(
-                    pos2(screen.x - panel_w - pad, TOP_BAR_H + 16.0),
-                    pos2(screen.x - pad, screen.y - BOTTOM_BAR_H - 14.0),
+                    pos2(screen.x - panel_w - pad + slide_x, TOP_BAR_H + 16.0),
+                    pos2(screen.x - pad + slide_x, screen.y - BOTTOM_BAR_H - 14.0),
                 );
                 egui::Area::new(egui::Id::unique(("shell-side-panel", self.tab as u8)))
                     .order(egui::Order::Middle)
+                    .interactable(self.opening)
                     .fixed_pos(panel_rect.min)
                     .show(ui.ctx(), |ui| {
+                        ui.multiply_opacity(ease);
                         ui.set_min_size(panel_rect.size());
                         ui.set_max_size(panel_rect.size());
                         egui::Frame::new()
@@ -1556,36 +1618,40 @@ impl ShellUi {
         let bot_y = screen.y - BOTTOM_BAR_H * ease;
         egui::Area::new(egui::Id::unique("shell-bottom-bar"))
             .order(egui::Order::Foreground)
+            .interactable(false)
             .fixed_pos(pos2(0.0, bot_y))
             .show(ui.ctx(), |ui| {
+                ui.multiply_opacity(ease);
                 ui.set_min_size(vec2(screen.x, BOTTOM_BAR_H));
                 ui.set_max_size(vec2(screen.x, BOTTOM_BAR_H));
-                let hints: &[(Option<Glyph>, &str, &str)] = match self.tab {
-                    ShellTab::Layout => &[
-                        (Some(Glyph::Lb), "", "Switch tab"),
-                        (None, "R", "Rotate pane"),
-                        (None, "M", "Move monitor"),
-                        (Some(Glyph::East), "Esc", "Resume"),
+                let lb = pad_connected.then_some(Glyph::Lb);
+                let east = pad_connected.then_some(Glyph::East);
+                let hints: Vec<(Option<Glyph>, &str, &str)> = match self.tab {
+                    ShellTab::Layout => vec![
+                        (lb, if pad_connected { "" } else { "Tab" }, t!("shell.hint_switch_tab")),
+                        (None, "R", t!("shell.hint_rotate")),
+                        (None, "M", t!("shell.hint_monitor")),
+                        (east, "Esc", t!("shell.hint_resume")),
                     ],
-                    ShellTab::Library => &[
-                        (Some(Glyph::Lb), "", "Switch tab"),
-                        (None, "Click", "Inspect or switch game"),
-                        (Some(Glyph::East), "Esc", "Return to game"),
+                    ShellTab::Library => vec![
+                        (lb, if pad_connected { "" } else { "Tab" }, t!("shell.hint_switch_tab")),
+                        (None, "Click", t!("shell.hint_inspect")),
+                        (east, "Esc", t!("shell.hint_return")),
                     ],
-                    _ => &[
-                        (Some(Glyph::Lb), "", "Switch tab"),
-                        (None, "Shift+Tab", "Resume"),
-                        (Some(Glyph::East), "Esc", "Resume"),
+                    _ => vec![
+                        (lb, if pad_connected { "" } else { "Tab" }, t!("shell.hint_switch_tab")),
+                        (None, "Shift+Tab", t!("shell.hint_resume")),
+                        (east, "Esc", t!("shell.hint_resume")),
                     ],
                 };
                 let right = format!("PeerParty v{}", env!("CARGO_PKG_VERSION"));
-                shell_chrome::bottom_hint_bar(ui, hints, crate::host::pad::Style::Xbox, &right);
+                shell_chrome::bottom_hint_bar(ui, &hints, pad_style, &right);
             });
     }
 
     fn draw_session_panel(&mut self, ui: &mut egui::Ui, view: &ShellSessionView, perf: &PerfSnapshot, actions: &mut Vec<ShellAction>) {
-        ui.label(RichText::new("Session & Players").font(theme::strong(16.0)).color(TEXT));
-        ui.label(RichText::new("Manage local copies, audio, invites, and connected peers.").font(theme::font(11.5)).color(TEXT3));
+        ui.label(RichText::new(t!("shell.session_title")).font(theme::strong(16.0)).color(TEXT));
+        ui.label(RichText::new(t!("shell.session_sub")).font(theme::font(11.5)).color(TEXT3));
         ui.add_space(10.0);
 
         if self.gamebar_tip {
@@ -1595,43 +1661,46 @@ impl ShellUi {
                 .corner_radius(CornerRadius::same(R_MD))
                 .inner_margin(egui::Margin::same(10))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Xbox Game Bar opened too").font(theme::strong(12.0)).color(WARN));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if shell_chrome::pill_button(ui, "Dismiss", false) {
+                    widgets::action_row(
+                        ui,
+                        |ui| {
+                            if shell_chrome::pill_button(ui, t!("shell.dismiss"), false) {
                                 self.gamebar_tip = false;
                             }
-                        });
-                    });
-                    ui.label(
-                        RichText::new("Turn off \"Open Game Bar using this button on a controller\" in Windows Settings -> Gaming -> Game Bar so the Xbox button opens only PeerParty.")
-                            .font(theme::font(11.0))
-                            .color(TEXT2),
+                        },
+                        |ui| {
+                            ui.add(egui::Label::new(RichText::new(t!("shell.gamebar_title")).font(theme::strong(12.0)).color(WARN)).wrap());
+                        },
                     );
+                    ui.add(egui::Label::new(RichText::new(t!("shell.gamebar_body")).font(theme::font(11.0)).color(TEXT2)).wrap());
                 });
             ui.add_space(8.0);
         }
 
         if !view.invites.is_empty() {
-            shell_chrome::section_card(ui, Some("Pending Invites"), Some(Icon::Bell), |ui| {
+            shell_chrome::section_card(ui, Some(t!("shell.pending_invites")), Some(Icon::Bell), |ui| {
                 for inv in &view.invites {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("{} → P{}", inv.from, inv.copy_idx + 1)).font(theme::strong(12.5)).color(TEXT));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if shell_chrome::pill_button(ui, "Decline", false) {
+                    widgets::action_row(
+                        ui,
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if shell_chrome::pill_button(ui, t!("shell.decline"), false) {
                                 actions.push(ShellAction::DeclineInvite(inv.copy_idx, inv.seq));
                             }
-                            if shell_chrome::pill_button(ui, "Accept", true) {
+                            if shell_chrome::pill_button(ui, t!("shell.accept"), true) {
                                 actions.push(ShellAction::AcceptInvite(inv.copy_idx, inv.seq));
                             }
-                        });
-                    });
+                        },
+                        |ui| {
+                            ui.add(egui::Label::new(RichText::new(format!("{} → P{}", inv.from, inv.copy_idx + 1)).font(theme::strong(12.5)).color(TEXT)).truncate());
+                        },
+                    );
                 }
             });
             ui.add_space(8.0);
         }
 
-        shell_chrome::section_card(ui, Some("Local Players"), Some(Icon::People), |ui| {
+        shell_chrome::section_card(ui, Some(t!("shell.local_players")), Some(Icon::People), |ui| {
             for p in &view.players {
                 let col = PLAYER_COLORS[p.index % PLAYER_COLORS.len()];
                 let fps = perf.copies.iter().find(|c| c.index == p.index).map_or(0.0, |c| c.fps);
@@ -1640,80 +1709,89 @@ impl ShellUi {
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(egui::Margin::symmetric(10, 7))
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let (bar, _) = ui.allocate_exact_size(vec2(3.5, 22.0), egui::Sense::hover());
-                            ui.painter().rect_filled(bar, 2.0, col);
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 1.0;
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 5.0;
-                                    ui.label(RichText::new(format!("P{}", p.index + 1)).font(theme::strong(12.5)).color(col));
-                                    let name = if p.gone { format!("{} (closed)", p.name) } else { p.name.clone() };
-                                    ui.add(egui::Label::new(RichText::new(name).font(theme::strong(12.5)).color(if p.gone { TEXT3 } else { TEXT })).truncate());
-                                });
-                                let (st_txt, st_col) = if p.gone {
-                                    ("Closed".to_string(), TEXT3)
-                                } else if fps >= 0.5 {
-                                    (format!("● Live · {:.0} FPS · {}", fps, p.input_label), GOOD)
-                                } else {
-                                    (format!("Starting… · {}", p.input_label), ACCENT_HI)
-                                };
-                                ui.add(egui::Label::new(RichText::new(st_txt).font(theme::font(10.5)).color(st_col)).truncate());
-                            });
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        widgets::action_row(
+                            ui,
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
                                 if !p.gone {
-                                    if shell_chrome::pill_button(ui, if p.zoomed { "Unzoom" } else { "Zoom" }, p.zoomed) {
+                                    if shell_chrome::pill_button(ui, if p.zoomed { t!("shell.unzoom") } else { t!("shell.zoom") }, p.zoomed) {
                                         actions.push(ShellAction::ToggleZoom(p.index));
                                     }
-                                    if shell_chrome::pill_button(ui, if p.muted { "Muted" } else { "Sound" }, p.muted) {
+                                    if shell_chrome::pill_button(ui, if p.muted { t!("studio.muted") } else { t!("studio.sound") }, p.muted) {
                                         actions.push(ShellAction::ToggleMute(p.index));
                                     }
                                 }
-                            });
-                        });
+                            },
+                            |ui| {
+                                let (bar, _) = ui.allocate_exact_size(vec2(3.5, 22.0), egui::Sense::hover());
+                                ui.painter().rect_filled(bar, 2.0, col);
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 1.0;
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 5.0;
+                                        ui.label(RichText::new(format!("P{}", p.index + 1)).font(theme::strong(12.5)).color(col));
+                                        let name = if p.gone { t!("shell.player_closed", name = p.name) } else { p.name.clone() };
+                                        ui.add(egui::Label::new(RichText::new(name).font(theme::strong(12.5)).color(if p.gone { TEXT3 } else { TEXT })).truncate());
+                                    });
+                                    let (st_txt, st_col) = if p.gone {
+                                        (t!("shell.closed").to_string(), TEXT3)
+                                    } else if fps >= 0.5 {
+                                        (format!("● {:.0} FPS · {}", fps, p.input_label), GOOD)
+                                    } else {
+                                        (format!("{} · {}", t!("studio.starting"), p.input_label), ACCENT_HI)
+                                    };
+                                    ui.add(egui::Label::new(RichText::new(st_txt).font(theme::font(10.5)).color(st_col)).truncate());
+                                });
+                            },
+                        );
                     });
                 ui.add_space(4.0);
             }
         });
 
         ui.add_space(8.0);
-        shell_chrome::section_card(ui, Some("Network Peers"), Some(Icon::Wifi), |ui| {
+        shell_chrome::section_card(ui, Some(t!("shell.network_peers")), Some(Icon::Wifi), |ui| {
             if view.peers.is_empty() {
-                ui.label(RichText::new("No other PCs found on LAN or room yet.").font(theme::font(11.5)).color(TEXT3));
+                ui.add(egui::Label::new(RichText::new(t!("shell.no_peers")).font(theme::font(11.5)).color(TEXT3)).wrap());
                 ui.add_space(4.0);
-                if shell_chrome::pill_button(ui, "Open Play Together →", false) {
+                if shell_chrome::pill_button(ui, t!("shell.open_together"), false) {
                     self.tab = ShellTab::Together;
                 }
             } else {
                 for peer in &view.peers {
-                    ui.horizontal(|ui| {
-                        let tag = if peer.remote { "Online" } else { "LAN" };
-                        ui.label(RichText::new(format!("{} · {tag}", peer.name)).font(theme::strong(12.0)).color(TEXT));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if peer.in_lobby && shell_chrome::pill_button(ui, "Join", true) {
+                    widgets::action_row(
+                        ui,
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if peer.in_lobby && shell_chrome::pill_button(ui, t!("shell.join"), true) {
                                 actions.push(ShellAction::JoinPeer(peer.id.clone()));
                             }
-                            if shell_chrome::pill_button(ui, "Invite", false) {
+                            if shell_chrome::pill_button(ui, t!("shell.invite"), false) {
                                 actions.push(ShellAction::InvitePeer(peer.id.clone()));
                             }
-                        });
-                    });
+                        },
+                        |ui| {
+                            let tag = if peer.remote { t!("shell.peer_online") } else { t!("shell.peer_lan") };
+                            ui.add(egui::Label::new(RichText::new(format!("{} · {tag}", peer.name)).font(theme::strong(12.0)).color(TEXT)).truncate());
+                        },
+                    );
                 }
             }
         });
 
         ui.add_space(12.0);
         ui.horizontal(|ui| {
-            if shell_chrome::pill_button(ui, if view.voice_muted { "Voice: Muted" } else { "Voice: Live" }, !view.voice_muted) {
+            if shell_chrome::pill_button(ui, if view.voice_muted { t!("shell.voice_muted") } else { t!("shell.voice_live") }, !view.voice_muted) {
                 actions.push(ShellAction::ToggleVoiceMute);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
                 if view.closing {
-                    if shell_chrome::danger_button(ui, "Force Close Now", true) {
+                    if shell_chrome::danger_button(ui, t!("shell.force_close"), true) {
                         actions.push(ShellAction::CloseSession);
                     }
                 } else {
-                    let lbl = if self.confirm_close { "Confirm Close All" } else { "Close Session" };
+                    let lbl = if self.confirm_close { t!("shell.confirm_close_all") } else { t!("shell.close_session") };
                     if shell_chrome::danger_button(ui, lbl, self.confirm_close) {
                         if self.confirm_close {
                             actions.push(ShellAction::CloseSession);
@@ -1722,19 +1800,44 @@ impl ShellUi {
                             self.confirm_close = true;
                         }
                     }
+                    if self.confirm_close && shell_chrome::pill_button(ui, t!("common.cancel"), false) {
+                        self.confirm_close = false;
+                    }
                 }
             });
         });
     }
 
     fn draw_inputs_panel(&mut self, ui: &mut egui::Ui, view: &ShellSessionView, actions: &mut Vec<ShellAction>) {
-        ui.label(RichText::new("Live Input Seats").font(theme::strong(16.0)).color(TEXT));
-        ui.label(RichText::new("Press any button on a controller to light up its seat beside the live screens.").font(theme::font(11.5)).color(TEXT3));
+        ui.label(RichText::new(t!("shell.inputs_title")).font(theme::strong(16.0)).color(TEXT));
+        ui.label(RichText::new(t!("shell.inputs_sub")).font(theme::font(11.5)).color(TEXT3));
         ui.add_space(10.0);
 
-        shell_chrome::section_card(ui, Some("Keyboard & Mouse Routing"), Some(Icon::Keyboard), |ui| {
+        if let Some(src) = self.swap_from {
+            egui::Frame::new()
+                .fill(WARN.gamma_multiply(0.14))
+                .stroke(Stroke::new(1.0, WARN.gamma_multiply(0.65)))
+                .corner_radius(CornerRadius::same(R_MD))
+                .inner_margin(egui::Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    widgets::action_row(
+                        ui,
+                        |ui| {
+                            if shell_chrome::pill_button(ui, t!("common.cancel"), false) {
+                                self.swap_from = None;
+                            }
+                        },
+                        |ui| {
+                            ui.add(egui::Label::new(RichText::new(t!("shell.swap_banner", n = src + 1)).font(theme::strong(12.0)).color(WARN)).wrap());
+                        },
+                    );
+                });
+            ui.add_space(8.0);
+        }
+
+        shell_chrome::section_card(ui, Some(t!("shell.kbm_routing")), Some(Icon::Keyboard), |ui| {
             ui.horizontal_wrapped(|ui| {
-                if shell_chrome::pill_button(ui, if view.kbm_off { "KB+M in Games: Off" } else { "KB+M in Games: On" }, !view.kbm_off) {
+                if shell_chrome::pill_button(ui, if view.kbm_off { t!("shell.kbm_off") } else { t!("shell.kbm_on") }, !view.kbm_off) {
                     actions.push(ShellAction::ToggleKbmOff);
                 }
                 if !view.kbm_off {
@@ -1743,8 +1846,8 @@ impl ShellUi {
                         _ => Some(0),
                     };
                     let lbl = match view.kbm_player {
-                        Some(k) => format!("KB+M: P{} (Next)", k + 1),
-                        None => "KB+M: Assign P1".into(),
+                        Some(k) => t!("shell.kbm_player_next", n = k + 1),
+                        None => t!("shell.kbm_assign_p1").to_string(),
                     };
                     if shell_chrome::pill_button(ui, &lbl, view.kbm_player.is_some()) {
                         actions.push(ShellAction::HandKbm(next_kbm));
@@ -1764,22 +1867,17 @@ impl ShellUi {
                 .corner_radius(CornerRadius::same(R_MD))
                 .inner_margin(egui::Margin::symmetric(12, 9))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let (bar, _) = ui.allocate_exact_size(vec2(3.5, 20.0), egui::Sense::hover());
-                        ui.painter().rect_filled(bar, 2.0, col);
-                        ui.label(RichText::new(format!("P{}", p.index + 1)).font(theme::strong(13.0)).color(col));
-                        ui.label(RichText::new(&p.name).font(theme::strong(12.5)).color(TEXT));
-                        if lit {
-                            ui.label(RichText::new("● ACTIVE").font(theme::strong(10.5)).color(GOOD));
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if p.has_pad && shell_chrome::pill_button(ui, "Free", false) {
+                    widgets::action_row(
+                        ui,
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if p.has_pad && shell_chrome::pill_button(ui, t!("shell.free"), false) {
                                 actions.push(ShellAction::FreeSeat(p.index));
                             }
                             let swap_lbl = match self.swap_from {
-                                Some(a) if a == p.index => "Cancel",
-                                Some(_) => "Swap Here",
-                                None => "Swap",
+                                Some(a) if a == p.index => t!("common.cancel"),
+                                Some(_) => t!("shell.swap_here"),
+                                None => t!("shell.swap"),
                             };
                             if shell_chrome::pill_button(ui, swap_lbl, swap_sel) {
                                 match self.swap_from.take() {
@@ -1788,18 +1886,27 @@ impl ShellUi {
                                     None => self.swap_from = Some(p.index),
                                 }
                             }
-                        });
-                    });
+                        },
+                        |ui| {
+                            let (bar, _) = ui.allocate_exact_size(vec2(3.5, 20.0), egui::Sense::hover());
+                            ui.painter().rect_filled(bar, 2.0, col);
+                            ui.label(RichText::new(format!("P{}", p.index + 1)).font(theme::strong(13.0)).color(col));
+                            if lit {
+                                ui.label(RichText::new(t!("shell.active_badge")).font(theme::strong(10.5)).color(GOOD));
+                            }
+                            ui.add(egui::Label::new(RichText::new(&p.name).font(theme::strong(12.5)).color(TEXT)).truncate());
+                        },
+                    );
                     ui.add_space(2.0);
-                    ui.label(RichText::new(&p.input_label).font(theme::font(11.5)).color(TEXT2));
+                    ui.add(egui::Label::new(RichText::new(&p.input_label).font(theme::font(11.5)).color(TEXT2)).truncate());
                 });
             ui.add_space(5.0);
         }
     }
 
     fn draw_performance_panel(&mut self, ui: &mut egui::Ui, view: &ShellSessionView, perf: &PerfSnapshot, actions: &mut Vec<ShellAction>) {
-        ui.label(RichText::new("Live Performance").font(theme::strong(16.0)).color(TEXT));
-        ui.label(RichText::new("Real-time frame pacing, telemetry, and live quality tuning.").font(theme::font(11.5)).color(TEXT3));
+        ui.label(RichText::new(t!("shell.perf_title")).font(theme::strong(16.0)).color(TEXT));
+        ui.label(RichText::new(t!("shell.perf_sub")).font(theme::font(11.5)).color(TEXT3));
         ui.add_space(10.0);
 
         // 1. Diagnostic Issue Callouts.
@@ -1816,7 +1923,7 @@ impl ShellUi {
                     .inner_margin(egui::Margin::same(10))
                     .show(ui, |ui| {
                         ui.label(RichText::new(&issue.title).font(theme::strong(12.5)).color(col));
-                        ui.label(RichText::new(&issue.detail).font(theme::font(11.5)).color(TEXT));
+                        ui.add(egui::Label::new(RichText::new(&issue.detail).font(theme::font(11.5)).color(TEXT)).wrap());
                     });
                 ui.add_space(5.0);
             }
@@ -1827,65 +1934,86 @@ impl ShellUi {
                 .corner_radius(CornerRadius::same(R_MD))
                 .inner_margin(egui::Margin::symmetric(12, 8))
                 .show(ui, |ui| {
-                    ui.label(RichText::new("✓ All copies pacing evenly — no bottlenecks detected").font(theme::strong(12.0)).color(GOOD));
+                    ui.add(egui::Label::new(RichText::new(t!("shell.perf_all_good")).font(theme::strong(12.0)).color(GOOD)).wrap());
                 });
             ui.add_space(8.0);
         }
 
         // 2. System & GPU memory summary.
         let sys = &perf.system;
-        let sys_hdr = format!("System · {} cores · {} Hz", sys.logical_cores, sys.target_hz);
+        let sys_hdr = t!("shell.sys_header", cores = sys.logical_cores, hz = sys.target_hz);
         shell_chrome::section_card(ui, Some(&sys_hdr), Some(Icon::Bolt), |ui| {
             if sys.vram_budget_mib > 0 {
                 let frac = (sys.vram_used_mib as f32 / sys.vram_budget_mib as f32).clamp(0.0, 1.0);
                 let col = if frac > 0.92 { theme::BAD } else if frac > 0.82 { WARN } else { ACCENT };
-                shell_chrome::meter_bar(ui, "GPU VRAM", &format!("{} / {} MiB", sys.vram_used_mib, sys.vram_budget_mib), frac, col);
+                shell_chrome::meter_bar(ui, t!("shell.gpu_vram"), &format!("{} / {} MiB", sys.vram_used_mib, sys.vram_budget_mib), frac, col);
             }
             if sys.ram_total_mib > 0 {
                 let frac = (sys.ram_used_mib as f32 / sys.ram_total_mib as f32).clamp(0.0, 1.0);
                 let col = if frac > 0.92 { theme::BAD } else if frac > 0.82 { WARN } else { ACCENT_HI };
-                shell_chrome::meter_bar(ui, "System RAM", &format!("{} / {} MiB", sys.ram_used_mib, sys.ram_total_mib), frac, col);
+                shell_chrome::meter_bar(ui, t!("shell.sys_ram"), &format!("{} / {} MiB", sys.ram_used_mib, sys.ram_total_mib), frac, col);
             }
         });
         ui.add_space(8.0);
 
-        // 3. Per-copy live FPS, frame time, CPU, threads, RAM, and capture mode.
-        shell_chrome::section_card(ui, Some("Per-Player Telemetry"), Some(Icon::Sliders), |ui| {
+        // 3. Per-copy live FPS, frame time, sparkline, CPU, threads, RAM, and capture mode.
+        let target_fps = if view.fps_cap > 0 {
+            f32::from(view.fps_cap)
+        } else {
+            let hz = sys.target_hz.max(30) as f32;
+            match view.sync {
+                StudioSync::Half => hz * 0.5,
+                StudioSync::Third => hz / 3.0,
+                _ => hz,
+            }
+        };
+        shell_chrome::section_card(ui, Some(t!("shell.per_player_telemetry")), Some(Icon::Sliders), |ui| {
             for c in &perf.copies {
                 let col = PLAYER_COLORS[c.index % PLAYER_COLORS.len()];
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("P{}", c.index + 1)).font(theme::strong(12.5)).color(col));
-                    let fps_str = if c.gone {
-                        "Closed".into()
-                    } else if c.fps >= 0.5 {
-                        format!("{:.0} FPS ({:.1} ms)", c.fps, c.frame_ms)
-                    } else {
-                        "Starting…".into()
-                    };
-                    ui.label(RichText::new(fps_str).font(theme::strong(12.0)).color(TEXT));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                widgets::action_row(
+                    ui,
+                    |ui| {
                         ui.label(RichText::new(c.capture.label()).font(theme::font(11.0)).color(TEXT3));
-                    });
-                });
+                    },
+                    |ui| {
+                        ui.label(RichText::new(format!("P{}", c.index + 1)).font(theme::strong(12.5)).color(col));
+                        let fps_str = if c.gone {
+                            t!("shell.closed").to_string()
+                        } else if c.fps >= 0.5 {
+                            format!("{:.0} FPS ({:.1} ms)", c.fps, c.frame_ms)
+                        } else {
+                            t!("studio.starting").to_string()
+                        };
+                        ui.label(RichText::new(fps_str).font(theme::strong(12.0)).color(TEXT));
+                    },
+                );
                 if !c.gone {
+                    if c.fps_history.len() >= 2 {
+                        ui.add_space(2.0);
+                        shell_chrome::sparkline(ui, &c.fps_history, target_fps, col, 30.0);
+                        ui.add_space(2.0);
+                    }
                     let api_str = if c.api.is_empty() { String::new() } else { format!(" · {}", c.api.to_uppercase()) };
                     let vp_str = if c.viewport.0 > 0 { format!(" · {}×{}", c.viewport.0, c.viewport.1) } else { String::new() };
-                    ui.label(
-                        RichText::new(format!("CPU {:.1}% · {} threads · {} MiB RAM · M{}{api_str}{vp_str}", c.cpu_pct, c.threads, c.ram_mib, c.monitor + 1))
-                            .font(theme::font(11.0))
-                            .color(TEXT2),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("CPU {:.1}% · {} threads · {} MiB RAM · M{}{api_str}{vp_str}", c.cpu_pct, c.threads, c.ram_mib, c.monitor + 1))
+                                .font(theme::font(11.0))
+                                .color(TEXT2),
+                        )
+                        .truncate(),
                     );
                 }
-                ui.add_space(4.0);
+                ui.add_space(6.0);
             }
         });
         ui.add_space(8.0);
 
         // 4. Live Pacing & Quality Controls.
-        shell_chrome::section_card(ui, Some("Live Pacing & Quality"), Some(Icon::Brush), |ui| {
+        shell_chrome::section_card(ui, Some(t!("shell.live_pacing")), Some(Icon::Brush), |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("VSync:").font(theme::font(11.5)).color(TEXT2));
-                for (lbl, mode) in [("Full", StudioSync::Full), ("1/2", StudioSync::Half), ("1/3", StudioSync::Third), ("Off", StudioSync::Off)] {
+                ui.label(RichText::new(t!("shell.vsync")).font(theme::font(11.5)).color(TEXT2));
+                for (lbl, mode) in [(t!("shell.vsync_full"), StudioSync::Full), ("1/2", StudioSync::Half), ("1/3", StudioSync::Third), (t!("common.off"), StudioSync::Off)] {
                     if shell_chrome::pill_button(ui, lbl, view.sync == mode) {
                         actions.push(ShellAction::SetSync(mode));
                     }
@@ -1893,8 +2021,8 @@ impl ShellUi {
             });
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("FPS Cap:").font(theme::font(11.5)).color(TEXT2));
-                for (lbl, cap) in [("Auto", 0u16), ("30", 30), ("45", 45), ("60", 60), ("120", 120)] {
+                ui.label(RichText::new(t!("shell.fps_cap")).font(theme::font(11.5)).color(TEXT2));
+                for (lbl, cap) in [(t!("shell.fps_auto"), 0u16), ("30", 30), ("45", 45), ("60", 60), ("120", 120)] {
                     if shell_chrome::pill_button(ui, lbl, view.fps_cap == cap) {
                         actions.push(ShellAction::SetFpsCap(cap));
                     }
@@ -1902,13 +2030,13 @@ impl ShellUi {
             });
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Scale:").font(theme::font(11.5)).color(TEXT2));
+                ui.label(RichText::new(t!("shell.scale")).font(theme::font(11.5)).color(TEXT2));
                 for pct in [100u8, 85, 75, 65] {
                     if shell_chrome::pill_button(ui, &format!("{pct}%"), view.render_scale == pct) {
                         actions.push(ShellAction::SetRenderScale(pct));
                     }
                 }
-                if shell_chrome::pill_button(ui, if view.upscale { "Sharp CAS: On" } else { "Sharp CAS: Off" }, view.upscale) {
+                if shell_chrome::pill_button(ui, if view.upscale { t!("shell.cas_on") } else { t!("shell.cas_off") }, view.upscale) {
                     actions.push(ShellAction::SetUpscale(!view.upscale));
                 }
             });

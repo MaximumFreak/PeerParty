@@ -288,19 +288,31 @@ impl App {
         let galley = p.layout_job(job);
         let cut = galley.elided;
         p.galley(pos2(rect.left() + 12.0, rect.bottom() - 12.0 - galley.size().y), galley, TEXT);
-        let origin_rect = widgets::badge(&p, rect.left_top() + vec2(10.0, 10.0), self.origin(g, &key), TEXT, true);
         let running = !self.sessions.running(&key).is_empty();
         let players = self.settings.options(&key).players;
+        let right_badge_w = if running {
+            p.layout_no_wrap("LIVE".into(), theme::strong(10.5), theme::GOOD).size().x + 22.0
+        } else if players > 1 {
+            p.layout_no_wrap(format!("{players}P"), theme::strong(11.0), Color32::WHITE).size().x + 14.0
+        } else {
+            0.0
+        };
+        let origin_max_w = (rect.width() - 20.0 - if right_badge_w > 0.0 { right_badge_w + 6.0 } else { 0.0 }).max(48.0);
+        widgets::badge_capped(&p, rect.left_top() + vec2(10.0, 10.0), self.origin(g, &key), TEXT, true, origin_max_w);
         if players > 1 && !running {
-            widgets::badge(&p, pos2(origin_rect.right() + 5.0, origin_rect.top()), &format!("{players}P"), ACCENT, false);
+            widgets::badge(&p, pos2(rect.right() - 10.0 - right_badge_w, rect.top() + 10.0), &format!("{players}P"), ACCENT, false);
         }
         if running {
-            let live_w = p.layout_no_wrap("LIVE".into(), theme::strong(10.5), theme::GOOD).size().x + 22.0;
-            let lr = Rect::from_min_size(pos2(rect.right() - 10.0 - live_w, rect.top() + 10.0), vec2(live_w, 20.0));
+            let lr = Rect::from_min_size(pos2(rect.right() - 10.0 - right_badge_w, rect.top() + 10.0), vec2(right_badge_w, 20.0));
             p.rect_filled(lr, 10.0, Color32::from_black_alpha(185));
             p.rect_stroke(lr, 10.0, Stroke::new(1.0, theme::GOOD.gamma_multiply(0.6)), StrokeKind::Inside);
             fx::dot(&p, pos2(lr.left() + 9.5, lr.center().y), 3.2, theme::GOOD);
             p.text(pos2(lr.left() + 16.5, lr.center().y), Align2::LEFT_CENTER, "LIVE", theme::strong(10.5), theme::GOOD);
+        }
+        if hot > 0.01 || sel > 0.01 {
+            let hi_a = (26.0 * hot.max(sel)) as u8;
+            let top_hi = Rect::from_min_size(rect.min + vec2(r, 1.0), vec2((rect.width() - 2.0 * r).max(0.0), 1.0));
+            p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(hi_a));
         }
         if let Some(at) = hover_in(ui, rect).filter(|_| self.welcome.is_none()) {
             fx::spotlight(&p, rect, r, at, 150.0, Color32::from_white_alpha((30.0 * hot) as u8));
@@ -427,7 +439,14 @@ impl App {
                     let origin = self.origin(g, &key);
                     let bw = p.layout_no_wrap(origin.to_string(), theme::strong(11.0), TEXT).size().x + 14.0;
                     let running = !self.sessions.running(&key).is_empty();
-                    let badge_left = rect.right() - 14.0 - bw - if running { 24.0 } else { 0.0 };
+                    let players = self.settings.options(&key).players;
+                    let pw = if players > 1 && !running {
+                        p.layout_no_wrap(format!("{players}P"), theme::strong(11.0), Color32::WHITE).size().x + 14.0
+                    } else {
+                        0.0
+                    };
+                    let extra_right = if running { 24.0 } else if pw > 0.0 { pw + 6.0 } else { 0.0 };
+                    let badge_left = rect.right() - 14.0 - bw - extra_right;
                     let tx = icon.right() + 12.0;
                     let text_w = (badge_left - tx - 12.0).max(40.0);
                     let clip = Rect::from_min_max(pos2(tx, rect.top()), pos2(badge_left - 8.0, rect.bottom()));
@@ -442,6 +461,8 @@ impl App {
                     widgets::badge(&p, pos2(rect.right() - 14.0 - bw, rect.center().y - 10.0), origin, TEXT2, false);
                     if running {
                         fx::dot(&p, pos2(rect.right() - 30.0 - bw, rect.center().y), 4.5, theme::GOOD);
+                    } else if pw > 0.0 {
+                        widgets::badge(&p, pos2(rect.right() - 14.0 - bw - 6.0 - pw, rect.center().y - 10.0), &format!("{players}P"), ACCENT, false);
                     }
                     if resp.clicked() {
                         actions.push(Action::Select(key.clone()));

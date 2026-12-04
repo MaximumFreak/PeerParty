@@ -455,6 +455,21 @@ pub fn card_with<R>(ui: &mut Ui, light: Option<Color32>, add: impl FnOnce(&mut U
     out.inner
 }
 
+/// A row with trailing controls on the right and truncating/wrapping content on the left.
+/// Trailing controls are allocated first via `right_to_left` so long labels or paths on
+/// the left never clip or push buttons off-screen.
+pub fn action_row<R>(ui: &mut Ui, right: impl FnOnce(&mut Ui) -> R, left: impl FnOnce(&mut Ui)) -> R {
+    let mut out = None;
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        out = Some(right(ui));
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.set_max_width(ui.available_width().max(0.0));
+            left(ui);
+        });
+    });
+    out.unwrap()
+}
+
 /// A setting: its name and what it does on the left, its control on the right.
 pub fn setting<R>(ui: &mut Ui, title: &str, detail: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
     let mut out = None;
@@ -564,8 +579,19 @@ pub fn chip(ui: &mut Ui, label: &str, count: Option<usize>, selected: bool) -> R
 
 /// A small coloured label ("Steam", "Running").
 pub fn badge(p: &egui::Painter, at: Pos2, text: &str, color: Color32, solid: bool) -> Rect {
-    let g = p.layout_no_wrap(text.to_string(), theme::strong(11.0), Color32::WHITE);
-    let r = Rect::from_min_size(at, vec2(g.size().x + 14.0, 20.0));
+    badge_capped(p, at, text, color, solid, f32::INFINITY)
+}
+
+/// Like `badge`, truncating the label cleanly if it would exceed `max_w` points.
+pub fn badge_capped(p: &egui::Painter, at: Pos2, text: &str, color: Color32, solid: bool, max_w: f32) -> Rect {
+    let g = if max_w.is_finite() {
+        let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), theme::strong(11.0), Color32::WHITE);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((max_w - 14.0).max(20.0));
+        p.layout_job(job)
+    } else {
+        p.layout_no_wrap(text.to_string(), theme::strong(11.0), Color32::WHITE)
+    };
+    let r = Rect::from_min_size(at, vec2((g.size().x + 14.0).min(max_w), 20.0));
     if solid {
         p.rect_filled(r, 10.0, Color32::from_black_alpha(170));
         p.rect_stroke(r, 10.0, Stroke::new(1.0, Color32::from_white_alpha(22)), StrokeKind::Inside);
@@ -573,7 +599,11 @@ pub fn badge(p: &egui::Painter, at: Pos2, text: &str, color: Color32, solid: boo
         p.rect_filled(r, 10.0, color.gamma_multiply(0.18));
         p.rect_stroke(r, 10.0, Stroke::new(1.0, color.gamma_multiply(0.45)), StrokeKind::Inside);
     }
-    p.galley(pos2(r.left() + 7.0, r.center().y - g.size().y / 2.0), g, if solid { theme::TEXT } else { theme::mix(color, Color32::WHITE, 0.35) });
+    p.with_clip_rect(r.shrink2(vec2(6.0, 0.0))).galley(
+        pos2(r.left() + 7.0, r.center().y - g.size().y / 2.0),
+        g,
+        if solid { theme::TEXT } else { theme::mix(color, Color32::WHITE, 0.35) },
+    );
     r
 }
 

@@ -4,10 +4,11 @@
 use eframe::egui::{self, Color32, CornerRadius, Margin, Rect, Response, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
 
 use crate::host::pad::Style;
+use crate::t;
 use crate::ui::fx;
 use crate::ui::icons::{self, Glyph, Icon};
 use crate::ui::shared;
-use crate::ui::theme::{self, ACCENT, ACCENT_HI, BAD, CARD, CARD_HI, GOOD, R_MD, SIDEBAR, TEXT, TEXT2, TEXT3, VIOLET, WARN};
+use crate::ui::theme::{self, ACCENT, ACCENT_HI, BAD, CARD, CARD_HI, FIELD, GOOD, R_MD, SIDEBAR, TEXT, TEXT2, TEXT3, VIOLET, WARN};
 use crate::ui::widgets;
 
 pub const TOP_BAR_H: f32 = 52.0;
@@ -181,7 +182,7 @@ pub fn window_controls(ui: &mut egui::Ui, maximized: bool) -> Option<WindowChrom
 
     // 1. Close (far right)
     let (r, resp) = ui.allocate_exact_size(btn_size, Sense::click());
-    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Close");
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(t!("shell.win_close"));
     let hov = theme::anim(ui.ctx(), resp.id.with("h"), resp.hovered() || widgets::is_focused(&resp));
     let down = resp.is_pointer_button_down_on();
     let p = ui.painter();
@@ -203,7 +204,7 @@ pub fn window_controls(ui: &mut egui::Ui, maximized: bool) -> Option<WindowChrom
     let (r, resp) = ui.allocate_exact_size(btn_size, Sense::click());
     let resp = resp
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(if maximized { "Restore" } else { "Maximize" });
+        .on_hover_text(if maximized { t!("shell.win_restore") } else { t!("shell.win_maximize") });
     let hov = theme::anim(ui.ctx(), resp.id.with("h"), resp.hovered() || widgets::is_focused(&resp));
     let down = resp.is_pointer_button_down_on();
     let p = ui.painter();
@@ -229,7 +230,7 @@ pub fn window_controls(ui: &mut egui::Ui, maximized: bool) -> Option<WindowChrom
 
     // 3. Minimize
     let (r, resp) = ui.allocate_exact_size(btn_size, Sense::click());
-    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Minimize");
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(t!("shell.win_minimize"));
     let hov = theme::anim(ui.ctx(), resp.id.with("h"), resp.hovered() || widgets::is_focused(&resp));
     let down = resp.is_pointer_button_down_on();
     let p = ui.painter();
@@ -266,11 +267,11 @@ pub fn resume_button(ui: &mut egui::Ui, label: &str) -> Response {
     resp
 }
 
-/// Renders a refined elevated card with an optional icon + section title header.
+/// Renders a refined elevated card with an optional icon + section title header,
+/// matching `widgets::card_with`'s glass sheen, subtle shadow, and specular top hairline.
 pub fn section_card(ui: &mut egui::Ui, title: Option<&str>, icon: Option<Icon>, body: impl FnOnce(&mut egui::Ui)) {
+    let bg = ui.painter().add(egui::Shape::Noop);
     let out = egui::Frame::new()
-        .fill(CARD)
-        .stroke(Stroke::new(1.0, theme::line()))
         .corner_radius(CornerRadius::same(R_MD))
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
@@ -291,28 +292,94 @@ pub fn section_card(ui: &mut egui::Ui, title: Option<&str>, icon: Option<Icon>, 
     let rect = out.response.rect;
     let r = R_MD as f32;
     let top_hi = Rect::from_min_size(rect.min + vec2(r, 1.0), vec2((rect.width() - 2.0 * r).max(0.0), 1.0));
-    ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(18));
+    let shapes = vec![
+        egui::Shadow { offset: [0, 3], blur: 12, spread: 0, color: Color32::from_black_alpha(46) }.as_shape(rect, r).into(),
+        egui::Shape::rect_filled(rect, r, CARD),
+        fx::gradient_shape(rect, r, true, &[(0.0, Color32::from_white_alpha(12)), (0.28, Color32::TRANSPARENT)]),
+        egui::Shape::rect_filled(top_hi, 0.5, Color32::from_white_alpha(20)),
+        egui::Shape::rect_stroke(rect, r, Stroke::new(1.0, theme::line()), StrokeKind::Inside),
+    ];
+    ui.painter().set(bg, egui::Shape::Vec(shapes));
 }
 
-/// Compact pill toggle button matching PeerParty's unified design language.
+/// Compact pill toggle button unified with `widgets.rs` hover/press physics, specular
+/// highlights, disabled states, and keyboard/gamepad focus rings.
 pub fn pill_button(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
-    let btn = egui::Button::new(RichText::new(label).font(theme::strong(11.5)).color(if active { Color32::WHITE } else { TEXT }))
-        .fill(if active { ACCENT } else { CARD_HI })
-        .stroke(if active { Stroke::NONE } else { Stroke::new(1.0, theme::line_strong()) })
-        .corner_radius(CornerRadius::same(7));
-    ui.add(btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    let enabled = ui.is_enabled();
+    let gal = ui.painter().layout_no_wrap(label.to_string(), theme::strong(11.5), TEXT);
+    let (rect, resp) = ui.allocate_exact_size(vec2(gal.size().x + 18.0, 26.0), if enabled { Sense::click() } else { Sense::hover() });
+    let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+    if ui.is_rect_visible(rect) {
+        let hot = theme::anim(ui.ctx(), resp.id.with("h"), enabled && (resp.hovered() || widgets::is_focused(&resp)));
+        let press = theme::anim(ui.ctx(), resp.id.with("d"), enabled && resp.is_pointer_button_down_on());
+        let p = ui.painter();
+        let r = 7.0;
+        let fg = if !enabled {
+            p.rect_filled(rect, r, CARD_HI);
+            p.rect_stroke(rect, r, Stroke::new(1.0, theme::line()), StrokeKind::Inside);
+            TEXT3
+        } else if active {
+            fx::glow(p, rect, r, ACCENT.gamma_multiply((0.18 + 0.22 * hot) * (1.0 - 0.35 * press)), 7.0 + 4.0 * hot);
+            let a = theme::mix(theme::mix(ACCENT, ACCENT_HI, 0.30 * hot), theme::BG, 0.14 * press);
+            let b = theme::mix(theme::mix(theme::mix(ACCENT, VIOLET, 0.40), ACCENT_HI, 0.18 * hot), theme::BG, 0.14 * press);
+            fx::gradient(p, rect, r, false, &[(0.0, a), (1.0, b)]);
+            let top_hi = Rect::from_min_size(rect.min + vec2(4.0, 1.0), vec2((rect.width() - 8.0).max(0.0), 1.0));
+            p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((58.0 * (1.0 - 0.45 * press)) as u8));
+            Color32::WHITE
+        } else {
+            let base = theme::mix(CARD_HI, theme::CARD_HOVER, hot);
+            p.rect_filled(rect, r, theme::mix(base, CARD, 0.35 * press));
+            let top_hi = Rect::from_min_size(rect.min + vec2(4.0, 1.0), vec2((rect.width() - 8.0).max(0.0), 1.0));
+            p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((14.0 + 10.0 * hot) as u8));
+            p.rect_stroke(rect, r, Stroke::new(1.0, theme::mix(theme::line(), theme::line_strong(), hot)), StrokeKind::Inside);
+            theme::mix(TEXT2, TEXT, hot.max(0.65))
+        };
+        let gal = if fg == TEXT { gal } else { p.layout_no_wrap(label.to_string(), theme::strong(11.5), fg) };
+        p.galley(rect.center() - gal.size() * 0.5 + vec2(0.0, 0.6 * press), gal, fg);
+        if enabled {
+            widgets::ring(ui, &resp, r);
+        }
+    }
+    enabled && resp.clicked()
 }
 
-/// Guarded danger button (e.g. Close Session / Confirm Close All).
+/// Guarded danger button (e.g. Close Session / Confirm Close All) unified with `widgets.rs`
+/// hover/press physics, glow, disabled states, and keyboard/gamepad focus rings.
 pub fn danger_button(ui: &mut egui::Ui, label: &str, armed: bool) -> bool {
-    let btn = egui::Button::new(RichText::new(label).font(theme::strong(12.0)).color(if armed { Color32::WHITE } else { BAD }))
-        .fill(if armed { BAD } else { BAD.gamma_multiply(0.14) })
-        .stroke(Stroke::new(1.0, BAD.gamma_multiply(if armed { 1.0 } else { 0.45 })))
-        .corner_radius(CornerRadius::same(7));
-    ui.add(btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    let enabled = ui.is_enabled();
+    let gal = ui.painter().layout_no_wrap(label.to_string(), theme::strong(12.0), TEXT);
+    let (rect, resp) = ui.allocate_exact_size(vec2(gal.size().x + 20.0, 28.0), if enabled { Sense::click() } else { Sense::hover() });
+    let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+    if ui.is_rect_visible(rect) {
+        let hot = theme::anim(ui.ctx(), resp.id.with("h"), enabled && (resp.hovered() || widgets::is_focused(&resp)));
+        let press = theme::anim(ui.ctx(), resp.id.with("d"), enabled && resp.is_pointer_button_down_on());
+        let p = ui.painter();
+        let r = 7.0;
+        let fg = if !enabled {
+            p.rect_stroke(rect, r, Stroke::new(1.0, theme::line()), StrokeKind::Inside);
+            TEXT3
+        } else if armed {
+            fx::glow(p, rect, r, BAD.gamma_multiply((0.24 + 0.24 * hot) * (1.0 - 0.35 * press)), 8.0 + 4.0 * hot);
+            let fill = theme::mix(theme::mix(BAD, Color32::WHITE, 0.12 * hot), theme::BG, 0.16 * press);
+            p.rect_filled(rect, r, fill);
+            let top_hi = Rect::from_min_size(rect.min + vec2(4.0, 1.0), vec2((rect.width() - 8.0).max(0.0), 1.0));
+            p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((64.0 * (1.0 - 0.45 * press)) as u8));
+            Color32::WHITE
+        } else {
+            p.rect_filled(rect, r, BAD.gamma_multiply(0.12 + 0.12 * hot + 0.12 * press));
+            p.rect_stroke(rect, r, Stroke::new(1.0, BAD.gamma_multiply(0.45 + 0.38 * hot)), StrokeKind::Inside);
+            theme::mix(BAD, Color32::WHITE, 0.15 * hot)
+        };
+        let gal = if fg == TEXT { gal } else { p.layout_no_wrap(label.to_string(), theme::strong(12.0), fg) };
+        p.galley(rect.center() - gal.size() * 0.5 + vec2(0.0, 0.6 * press), gal, fg);
+        if enabled {
+            widgets::ring(ui, &resp, r);
+        }
+    }
+    enabled && resp.clicked()
 }
 
-/// Sleek rounded telemetry meter bar.
+/// Sleek rounded telemetry meter bar with smooth animated fill and specular highlight.
 pub fn meter_bar(ui: &mut egui::Ui, label: &str, value: &str, frac: f32, color: Color32) {
     ui.add_space(4.0);
     ui.horizontal(|ui| {
@@ -321,10 +388,85 @@ pub fn meter_bar(ui: &mut egui::Ui, label: &str, value: &str, frac: f32, color: 
             ui.label(RichText::new(value).font(theme::strong(11.5)).color(TEXT));
         });
     });
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 7.0), Sense::hover());
-    ui.painter().rect_filled(r, 3.5, CARD_HI);
-    let fill = Rect::from_min_size(r.min, vec2(r.width() * frac.clamp(0.0, 1.0), r.height()));
-    ui.painter().rect_filled(fill, 3.5, color);
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 7.0), Sense::hover());
+    let anim_frac = ui.ctx().animate_value_with_time(resp.id.with(label), frac.clamp(0.0, 1.0), if theme::effects() { 0.22 } else { 0.0 });
+    let p = ui.painter();
+    p.rect_filled(r, 3.5, FIELD);
+    p.rect_stroke(r, 3.5, Stroke::new(1.0, theme::line()), StrokeKind::Inside);
+    let fill_w = (r.width() * anim_frac).max(0.0);
+    if fill_w > 1.0 {
+        let fill = Rect::from_min_size(r.min, vec2(fill_w, r.height()));
+        if color == WARN || color == BAD {
+            fx::glow(p, fill, 3.5, color.gamma_multiply(0.28), 6.0);
+        }
+        p.rect_filled(fill, 3.5, color);
+        let hi = Rect::from_min_size(fill.min + vec2(2.0, 1.0), vec2((fill.width() - 4.0).max(0.0), 1.0));
+        p.rect_filled(hi, 0.5, Color32::from_white_alpha(52));
+    }
+}
+
+/// Compact 60-sample FPS sparkline with target reference hairline, smooth filled area,
+/// and live endpoint indicator for instant frame-pacing diagnosis.
+pub fn sparkline(ui: &mut egui::Ui, samples: &[f32], target_fps: f32, color: Color32, height: f32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let p = ui.painter();
+    p.rect_filled(rect, 6.0, FIELD);
+    p.rect_stroke(rect, 6.0, Stroke::new(1.0, theme::line()), StrokeKind::Inside);
+
+    if samples.len() < 2 {
+        return;
+    }
+    let target = target_fps.max(30.0);
+    let max_sample = samples.iter().copied().fold(0.0f32, f32::max);
+    let min_sample = samples.iter().copied().fold(f32::INFINITY, f32::min);
+    let y_max = (max_sample * 1.12).max(target * 1.08).max(30.0);
+    let inner = rect.shrink2(vec2(4.0, 4.0));
+    let n = samples.len();
+    let dx = inner.width() / (n.saturating_sub(1).max(1) as f32);
+
+    // Subtle target-FPS reference hairline.
+    let target_y = (inner.bottom() - (target / y_max).clamp(0.0, 1.0) * inner.height()).clamp(inner.top(), inner.bottom());
+    p.line_segment([pos2(inner.left(), target_y), pos2(inner.right(), target_y)], Stroke::new(1.0, Color32::from_white_alpha(20)));
+
+    let mut pts = Vec::with_capacity(n);
+    for (i, &fps) in samples.iter().enumerate() {
+        let x = inner.left() + i as f32 * dx;
+        let y = (inner.bottom() - (fps / y_max).clamp(0.0, 1.0) * inner.height()).clamp(inner.top(), inner.bottom());
+        pts.push(pos2(x, y));
+    }
+
+    // Translucent area fill rendered as convex trapezoids per segment (zero concave artifacts).
+    let fill_col = color.gamma_multiply(0.18);
+    for w in pts.windows(2) {
+        let quad = vec![w[0], w[1], pos2(w[1].x, inner.bottom()), pos2(w[0].x, inner.bottom())];
+        p.add(egui::Shape::convex_polygon(quad, fill_col, Stroke::NONE));
+    }
+    let last_pt = pts.last().copied();
+    p.add(egui::epaint::PathShape::line(pts, Stroke::new(1.6, color)));
+
+    if let Some(last_pt) = last_pt {
+        let last_fps = *samples.last().unwrap_or(&0.0);
+        let dot_col = if last_fps < target * 0.65 {
+            BAD
+        } else if last_fps < target * 0.85 {
+            WARN
+        } else {
+            color
+        };
+        p.circle_filled(last_pt, 4.5, dot_col.gamma_multiply(0.28));
+        p.circle_filled(last_pt, 2.5, dot_col);
+    }
+
+    if min_sample.is_finite() {
+        let stat = format!("{min_sample:.0}–{max_sample:.0}");
+        let gal = p.layout_no_wrap(stat, theme::font(9.5), TEXT2);
+        let pill = Rect::from_min_size(pos2(inner.right() - gal.size().x - 8.0, inner.top()), vec2(gal.size().x + 6.0, gal.size().y + 2.0));
+        p.rect_filled(pill, 3.0, Color32::from_rgba_unmultiplied(FIELD.r(), FIELD.g(), FIELD.b(), 200));
+        p.galley(pill.center() - gal.size() * 0.5, gal, TEXT2);
+    }
 }
 
 /// Unified 34px bottom hint bar showing keycaps / controller glyphs on the left and a subtle
@@ -419,13 +561,13 @@ pub fn draw_launching_shell(
                     brand_header(ui, "PeerParty", true);
                     ui.add_space(10.0);
                     for (idx, (icon, label)) in [
-                        (Icon::Library, "Library"),
-                        (Icon::Globe, "Play Together"),
-                        (Icon::Settings, "Settings"),
-                        (Icon::People, "Session"),
-                        (Icon::Grid, "Layout"),
-                        (Icon::Gamepad, "Inputs"),
-                        (Icon::Bolt, "Performance"),
+                        (Icon::Library, t!("nav.library")),
+                        (Icon::Globe, t!("nav.together")),
+                        (Icon::Settings, t!("nav.settings")),
+                        (Icon::People, t!("shell.tab_session")),
+                        (Icon::Grid, t!("shell.tab_layout")),
+                        (Icon::Gamepad, t!("shell.tab_inputs")),
+                        (Icon::Bolt, t!("shell.tab_performance")),
                     ]
                     .into_iter()
                     .enumerate()
@@ -444,10 +586,11 @@ pub fn draw_launching_shell(
                             chrome_action = window_controls(ui, maximized);
                             ui.add_space(6.0);
                         }
+                        let starting = t!("studio.starting");
                         let pill = if game_name.is_empty() {
-                            format!("{player_count}P · Starting…")
+                            format!("{player_count}P · {starting}")
                         } else {
-                            format!("{game_name} · {player_count}P · Starting…")
+                            format!("{game_name} · {player_count}P · {starting}")
                         };
                         status_pill(ui, &pill, Some(theme::ACCENT_HI), false);
                         if !couch {
@@ -487,11 +630,11 @@ pub fn draw_launching_shell(
 
     let wrap_w = (stage.width() - 48.0).max(120.0);
     let stage_p = bg_p.with_clip_rect(stage.shrink(12.0));
-    let title_gal = stage_p.layout(format!("Launching {game_name}"), theme::strong(18.0), TEXT, wrap_w);
+    let title_gal = stage_p.layout(t!("shell.launching_title", game = game_name), theme::strong(18.0), TEXT, wrap_w);
     let title_y = center.y + 22.0;
     stage_p.galley(pos2(center.x - title_gal.size().x * 0.5, title_y), title_gal.clone(), TEXT);
     let sub_gal = stage_p.layout(
-        format!("Preparing {player_count}-player split-screen session — will zoom in once ready"),
+        t!("shell.launching_sub", n = player_count),
         theme::font(12.5),
         TEXT2,
         wrap_w,
@@ -515,12 +658,12 @@ pub fn draw_launching_shell(
                 .corner_radius(CornerRadius::same(14))
                 .inner_margin(Margin::same(16))
                 .show(ui, |ui| {
-                    ui.label(RichText::new("Session & Players").font(theme::strong(16.0)).color(TEXT));
-                    ui.label(RichText::new("Starting game instances and connecting live panes…").font(theme::font(11.5)).color(TEXT3));
+                    ui.label(RichText::new(t!("shell.session_title")).font(theme::strong(16.0)).color(TEXT));
+                    ui.label(RichText::new(t!("shell.launching_panel_sub")).font(theme::font(11.5)).color(TEXT3));
                     ui.add_space(12.0);
                     let list_h = (panel_rect.height() - 156.0).max(120.0);
                     egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
-                        section_card(ui, Some("Local Players"), Some(Icon::People), |ui| {
+                        section_card(ui, Some(t!("shell.local_players")), Some(Icon::People), |ui| {
                             let colors = crate::host::layout_studio::PLAYER_COLORS;
                             for i in 0..player_count.max(1) {
                                 let col = colors[i % colors.len()];
@@ -533,9 +676,9 @@ pub fn draw_launching_shell(
                                             let (bar, _) = ui.allocate_exact_size(vec2(3.5, 18.0), Sense::hover());
                                             ui.painter().rect_filled(bar, 2.0, col);
                                             ui.label(RichText::new(format!("P{}", i + 1)).font(theme::strong(12.5)).color(col));
-                                            ui.label(RichText::new(format!("Player {}", i + 1)).font(theme::strong(12.5)).color(TEXT));
+                                            ui.label(RichText::new(t!("overlay.player_n", n = i + 1)).font(theme::strong(12.5)).color(TEXT));
                                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                ui.label(RichText::new("Starting…").font(theme::font(11.5)).color(theme::ACCENT_HI));
+                                                ui.label(RichText::new(t!("studio.starting")).font(theme::font(11.5)).color(theme::ACCENT_HI));
                                             });
                                         });
                                     });
@@ -545,7 +688,7 @@ pub fn draw_launching_shell(
                     });
                     ui.add_space(10.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if danger_button(ui, "Cancel Launch", false) {
+                        if danger_button(ui, t!("shell.cancel_launch"), false) {
                             cancelled = true;
                         }
                     });
@@ -559,7 +702,7 @@ pub fn draw_launching_shell(
         .show(ui.ctx(), |ui| {
             ui.set_min_size(vec2(screen.x, BOTTOM_BAR_H));
             ui.set_max_size(vec2(screen.x, BOTTOM_BAR_H));
-            let hints = [(None, "Starting", "Preparing split-screen session…")];
+            let hints = [(None, t!("shell.starting_short"), t!("shell.preparing_session"))];
             bottom_hint_bar(ui, &hints, Style::Xbox, &format!("PeerParty v{}", env!("CARGO_PKG_VERSION")));
         });
 

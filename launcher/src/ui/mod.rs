@@ -41,7 +41,7 @@ pub mod theme;
 mod together;
 mod updates;
 mod welcome;
-mod widgets;
+pub(crate) mod widgets;
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -959,8 +959,8 @@ impl App {
                     let (dr, _) = ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover());
                     ui.painter().circle_filled(dr.center(), 4.2, theme::GOOD);
                     ui.painter().circle_filled(dr.center(), 7.5, theme::GOOD.gamma_multiply(0.22));
-                    let title = if live_game_name.is_empty() { "Live Session" } else { live_game_name };
-                    ui.label(egui::RichText::new(format!("{title} is live")).font(theme::strong(13.5)).color(TEXT));
+                    let title = if live_game_name.is_empty() { t!("shell.live_session") } else { live_game_name };
+                    ui.label(egui::RichText::new(t!("shell.is_live", game = title)).font(theme::strong(13.5)).color(TEXT));
                     let stat = if live_fps >= 1.0 {
                         format!("{live_players}P · {:.0} FPS", live_fps)
                     } else {
@@ -970,10 +970,10 @@ impl App {
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        if shell_chrome::resume_button(ui, "▶ Return to Game").clicked() {
+                        if shell_chrome::resume_button(ui, t!("shell.return_to_game")).clicked() {
                             outcome.resume = true;
                         }
-                        let close_lbl = if *confirm_close { "Confirm Close Session" } else { "Close Session" };
+                        let close_lbl = if *confirm_close { t!("shell.confirm_close_all") } else { t!("shell.close_session") };
                         if shell_chrome::danger_button(ui, close_lbl, *confirm_close) {
                             if *confirm_close {
                                 outcome.close_session = true;
@@ -981,6 +981,9 @@ impl App {
                             } else {
                                 *confirm_close = true;
                             }
+                        }
+                        if *confirm_close && shell_chrome::pill_button(ui, t!("common.cancel"), false) {
+                            *confirm_close = false;
                         }
                     });
                 });
@@ -995,21 +998,28 @@ impl App {
                 .corner_radius(egui::CornerRadius::same(theme::R_MD))
                 .inner_margin(Margin::symmetric(14, 10))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(format!("Switch to {}? This will close {} and launch {}.", req.name, live_game_name, req.name))
-                                .font(theme::strong(13.0))
-                                .color(TEXT),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if shell_chrome::pill_button(ui, "Cancel", false) {
+                    widgets::action_row(
+                        ui,
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if shell_chrome::pill_button(ui, t!("common.cancel"), false) {
                                 self.pending_switch_game = None;
                             }
-                            if shell_chrome::resume_button(ui, "Switch Game").clicked() {
+                            if shell_chrome::resume_button(ui, t!("shell.switch_game")).clicked() {
                                 outcome.switch_game = self.pending_switch_game.take();
                             }
-                        });
-                    });
+                        },
+                        |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(t!("shell.switch_confirm", next = req.name, current = live_game_name))
+                                        .font(theme::strong(13.0))
+                                        .color(TEXT),
+                                )
+                                .wrap(),
+                            );
+                        },
+                    );
                 });
         }
 
