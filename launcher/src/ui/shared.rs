@@ -10,7 +10,7 @@ use eframe::egui::{self, Color32, Rect, Stroke, StrokeKind, TextureHandle, Textu
 use crate::firewall;
 use crate::t;
 use crate::ui::fx;
-use crate::ui::theme::{self, ACCENT, FIELD, VIOLET};
+use crate::ui::theme::{self, ACCENT, CARD_HI, FIELD, TEXT3, VIOLET};
 
 /// Controller glyph style values, in display/cycle order.
 pub const GLYPH_VALUES: [&str; 4] = ["auto", "xbox", "playstation", "nintendo"];
@@ -36,21 +36,34 @@ pub const HOTKEY_LABELS: [(&str, &str); 4] = [
     ("Shift+F2", "settings.key_ubisoft"),
 ];
 
-/// Paints PeerParty's toggle switch pill at `rect` (`t` in `0.0..=1.0`, `hot` highlighted).
-pub fn paint_switch(p: &egui::Painter, rect: Rect, t: f32, hot: bool) {
+/// Paints PeerParty's toggle switch pill at `rect` (`t` in `0.0..=1.0`, `hot` highlighted,
+/// `enabled` controls active vs. muted disabled rendering).
+pub fn paint_switch(p: &egui::Painter, rect: Rect, t: f32, hot: bool, enabled: bool) {
     let r = rect.height() / 2.0;
-    if t > 0.0 {
-        fx::glow(p, rect, r, ACCENT.gamma_multiply(0.30 * t), 8.0);
+    if enabled {
+        if t > 0.0 {
+            fx::glow(p, rect, r, ACCENT.gamma_multiply(0.30 * t), 8.0);
+        }
+        p.rect_filled(rect, r, theme::mix(FIELD, ACCENT, t));
+        if t > 0.0 {
+            fx::gradient(p, rect, r, false, &[(0.0, ACCENT.gamma_multiply(t)), (1.0, theme::mix(ACCENT, VIOLET, 0.5).gamma_multiply(t))]);
+            let hi = Rect::from_min_size(rect.min + vec2(r * 0.75, 1.0), vec2((rect.width() - r * 1.5).max(0.0), 1.0));
+            p.rect_filled(hi, 0.5, Color32::from_white_alpha((44.0 * t) as u8));
+        }
+        p.rect_stroke(rect, r, Stroke::new(1.0, if hot { theme::line_strong() } else { theme::line() }), StrokeKind::Inside);
+    } else {
+        p.rect_filled(rect, r, theme::mix(FIELD, CARD_HI, 0.5 + 0.35 * t));
+        p.rect_stroke(rect, r, Stroke::new(1.0, theme::line()), StrokeKind::Inside);
     }
-    p.rect_filled(rect, r, theme::mix(FIELD, ACCENT, t));
-    if t > 0.0 {
-        fx::gradient(p, rect, r, false, &[(0.0, ACCENT.gamma_multiply(t)), (1.0, theme::mix(ACCENT, VIOLET, 0.5).gamma_multiply(t))]);
-    }
-    p.rect_stroke(rect, r, Stroke::new(1.0, if hot { theme::line_strong() } else { theme::line() }), StrokeKind::Inside);
     let x = egui::lerp(rect.left() + r..=rect.right() - r, t);
     let knob = pos2(x, rect.center().y);
-    p.circle_filled(knob + vec2(0.0, 1.0), r - 3.0, Color32::from_black_alpha(70));
-    p.circle_filled(knob, r - 3.5, theme::mix(Color32::from_gray(200), Color32::WHITE, t));
+    let kr = r - 3.5;
+    p.circle_filled(knob + vec2(0.0, 1.0), r - 3.0, Color32::from_black_alpha(if enabled { 70 } else { 40 }));
+    let knob_col = if enabled { theme::mix(Color32::from_gray(200), Color32::WHITE, t) } else { TEXT3 };
+    p.circle_filled(knob, kr, knob_col);
+    if enabled {
+        p.circle_filled(knob - vec2(kr * 0.25, kr * 0.28), kr * 0.35, Color32::from_white_alpha(90));
+    }
 }
 
 /// PeerParty's 3-node brand mark (`icon_art`), rendered crisp at `r`'s pixel size and

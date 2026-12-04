@@ -1043,7 +1043,7 @@ impl LayoutStudio {
                             }
                             if mon_count > 1 {
                                 if !embedded {
-                                    ui.separator();
+                                    crate::ui::shell_chrome::top_bar_divider(ui);
                                 }
                                 for m in 0..mon_count {
                                     let n_here = self.slots.iter().filter(|s| slot_monitor(s, mon_count) == m).count();
@@ -1058,7 +1058,7 @@ impl LayoutStudio {
                                     }
                                 }
                             }
-                            ui.separator();
+                            crate::ui::shell_chrome::top_bar_divider(ui);
                             if pad_browse {
                                 inline_glyph(ui, Glyph::Lb, style);
                             }
@@ -1083,7 +1083,7 @@ impl LayoutStudio {
                                 actions.push(StudioAction::Commit(self.slots.clone()));
                                 self.dirty = true;
                             }
-                            ui.separator();
+                            crate::ui::shell_chrome::top_bar_divider(ui);
                             let kbm_label = match info.keyboard {
                                 Some(k) => format!("KBM: P{}", k + 1),
                                 None => format!("KBM: {}", t!("common.off")),
@@ -1110,7 +1110,7 @@ impl LayoutStudio {
                                 self.snap = !self.snap;
                                 self.dirty = true;
                             }
-                            ui.separator();
+                            crate::ui::shell_chrome::top_bar_divider(ui);
                             let layout_changed = self.slots != self.initial;
                             let sync_changed = info.sync != self.initial_sync;
                             if (layout_changed || sync_changed)
@@ -1627,7 +1627,7 @@ impl LayoutStudio {
                                         ui.label(egui::RichText::new(t!("studio.snap_alt_off")).font(theme::strong(12.0)).color(WARN));
                                     }
                                     if self.pad_connected {
-                                        ui.separator();
+                                        crate::ui::shell_chrome::top_bar_divider_h(ui, 14.0);
                                         pad_hint_item(ui, Glyph::Dpad, t!("studio.pad_available"), style);
                                     }
                                 });

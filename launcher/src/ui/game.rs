@@ -793,7 +793,7 @@ impl App {
                         quick("auto", Icon::Bolt, t!("game.input_auto"), t!("game.input_auto_sub"));
                         quick("kbm", Icon::Keyboard, t!("game.input_kbm"), t!("game.input_kbm_sub"));
                         quick("pad", Icon::Gamepad, t!("game.input_any_pad"), t!("game.input_any_pad_sub"));
-                        ui.separator();
+                        widgets::divider(ui);
                         ui.label(egui::RichText::new(t!("game.input_connected")).size(11.5).color(TEXT3));
                         if devices.is_empty() {
                             ui.add_space(2.0);
@@ -818,7 +818,7 @@ impl App {
                                 }
                             });
                         }
-                        ui.separator();
+                        widgets::divider(ui);
                         if device_menu_row(ui, Some(Icon::Search), None, t!("game.input_detect"), "", false, None).clicked() {
                             self.nav.binding_input = Some((key.to_string(), k, false));
                             ui.close();
@@ -1373,8 +1373,12 @@ fn official_card(ui: &mut egui::Ui) {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
-            ui.painter().rect_filled(r, 8.0, ACCENT.gamma_multiply(0.16));
-            Icon::Globe.paint(ui.painter(), r.center(), 14.0, ACCENT_HI);
+            let p = ui.painter();
+            p.rect_filled(r, 8.0, ACCENT.gamma_multiply(0.16));
+            let hi = Rect::from_min_size(r.min + vec2(7.0, 1.0), vec2((r.width() - 14.0).max(0.0), 1.0));
+            p.rect_filled(hi, 0.5, Color32::from_white_alpha(28));
+            p.rect_stroke(r, 8.0, egui::Stroke::new(1.0, ACCENT.gamma_multiply(0.32)), egui::StrokeKind::Inside);
+            Icon::Globe.paint(p, r.center(), 14.0, ACCENT_HI);
             ui.vertical(|ui| {
                 ui.add_space(-1.0);
                 ui.label(egui::RichText::new(t!("game.net_official")).size(13.5).color(TEXT));
@@ -1444,29 +1448,35 @@ fn device_menu_row(
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let hot = theme::anim(ui.ctx(), resp.id.with("hot"), resp.hovered() || widgets::is_focused(&resp));
+    let sel = theme::anim(ui.ctx(), resp.id.with("sel"), selected);
+    let press = theme::anim(ui.ctx(), resp.id.with("down"), resp.is_pointer_button_down_on());
     let p = ui.painter();
-    if selected {
-        p.rect_filled(rect, 7.0, ACCENT.gamma_multiply(0.20 + 0.06 * hot));
-    } else if hot > 0.0 {
-        p.rect_filled(rect, 7.0, Color32::from_white_alpha((14.0 * hot) as u8));
+    if sel > 0.01 {
+        p.rect_filled(rect, 7.0, ACCENT.gamma_multiply((0.18 + 0.08 * hot + 0.06 * press) * sel));
+        let top_hi = Rect::from_min_size(rect.min + vec2(7.0, 1.0), vec2((rect.width() - 14.0).max(0.0), 1.0));
+        p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((26.0 * sel) as u8));
+        p.rect_stroke(rect, 7.0, egui::Stroke::new(1.0, ACCENT_HI.gamma_multiply((0.36 + 0.20 * hot) * sel)), egui::StrokeKind::Inside);
+    } else if hot > 0.01 || press > 0.01 {
+        p.rect_filled(rect, 7.0, Color32::from_white_alpha((14.0 * hot + 10.0 * press) as u8));
     }
+    let cy = rect.center().y + 0.6 * press;
     let mut left_x = rect.left() + 8.0;
     if let Some(ic) = icon {
-        ic.paint(p, pos2(left_x + 6.0, rect.center().y), 13.5, if selected { ACCENT_HI } else { TEXT2 });
+        ic.paint(p, pos2(left_x + 6.0, cy), 13.5, if selected { ACCENT_HI } else { theme::mix(TEXT2, TEXT, hot) });
         left_x += 20.0;
     } else if let Some(col) = dot {
-        fx::dot(p, pos2(left_x + 5.0, rect.center().y), 3.5, col);
+        fx::dot(p, pos2(left_x + 5.0, cy), 3.5, col);
         left_x += 16.0;
     }
     let mut right_x = rect.right() - 8.0;
     if selected {
-        Icon::Check.paint(p, pos2(right_x - 6.0, rect.center().y), 13.0, ACCENT_HI);
+        Icon::Check.paint(p, pos2(right_x - 6.0, cy), 13.0, ACCENT_HI);
         right_x -= 18.0;
     }
     if let Some(own) = owner {
         let g = p.layout_no_wrap(own.to_string(), theme::strong(10.5), ACCENT_HI);
         let bw = g.size().x + 10.0;
-        let br = Rect::from_min_size(pos2(right_x - bw, rect.center().y - 8.5), vec2(bw, 17.0));
+        let br = Rect::from_min_size(pos2(right_x - bw, cy - 8.5), vec2(bw, 17.0));
         p.rect_filled(br, 5.0, ACCENT.gamma_multiply(0.18));
         p.galley(pos2(br.left() + 5.0, br.center().y - g.size().y / 2.0), g, ACCENT_HI);
         right_x -= bw + 5.0;
@@ -1475,19 +1485,22 @@ fn device_menu_row(
         let g = p.layout_no_wrap(badge.to_string(), theme::font(11.0), TEXT3);
         let bw = g.size().x + 10.0;
         if right_x - bw > left_x + 48.0 {
-            let br = Rect::from_min_size(pos2(right_x - bw, rect.center().y - 8.5), vec2(bw, 17.0));
+            let br = Rect::from_min_size(pos2(right_x - bw, cy - 8.5), vec2(bw, 17.0));
             p.rect_filled(br, 5.0, Color32::from_white_alpha(10));
             p.galley(pos2(br.left() + 5.0, br.center().y - g.size().y / 2.0), g, TEXT3);
             right_x -= bw + 5.0;
         }
     }
+    let fg = theme::mix(theme::mix(TEXT2, TEXT, hot.max(0.75)), Color32::WHITE, sel);
     let text_rect = Rect::from_min_max(pos2(left_x, rect.top()), pos2(right_x.max(left_x + 16.0), rect.bottom()));
-    let mut job = egui::text::LayoutJob::simple_singleline(label.to_string(), theme::font(13.0), if selected { Color32::WHITE } else { TEXT });
+    let font = if selected { theme::strong(13.0) } else { theme::font(13.0) };
+    let mut job = egui::text::LayoutJob::simple_singleline(label.to_string(), font, fg);
     job.wrap = egui::text::TextWrapping::truncate_at_width(text_rect.width());
     let g = p.layout_job(job);
-    p.with_clip_rect(text_rect).galley(pos2(text_rect.left(), rect.center().y - g.size().y / 2.0), g, if selected { Color32::WHITE } else { TEXT });
+    let elided = g.elided;
+    p.with_clip_rect(text_rect).galley(pos2(text_rect.left(), cy - g.size().y / 2.0), g, fg);
     widgets::ring(ui, &resp, 7.0);
-    resp
+    if elided { resp.on_hover_text(label) } else { resp }
 }
 
 /// A line of "who can join": an icon, who, and how it stands.
@@ -1496,6 +1509,9 @@ fn join_row(ui: &mut egui::Ui, icon: Icon, who: &str, status: &str, color: Color
         let (r, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
         let p = ui.painter();
         p.rect_filled(r, 8.0, color.gamma_multiply(0.14));
+        let hi = Rect::from_min_size(r.min + vec2(7.0, 1.0), vec2((r.width() - 14.0).max(0.0), 1.0));
+        p.rect_filled(hi, 0.5, Color32::from_white_alpha(24));
+        p.rect_stroke(r, 8.0, egui::Stroke::new(1.0, color.gamma_multiply(0.28)), egui::StrokeKind::Inside);
         icon.paint(p, r.center(), 14.0, theme::mix(color, Color32::WHITE, 0.25));
         ui.vertical(|ui| {
             ui.add_space(-1.0);
@@ -1512,7 +1528,8 @@ fn label_tip(ui: &mut egui::Ui, text: &str, tip: &str) {
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(text).size(13.5).color(TEXT));
         let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-        Icon::Info.paint(ui.painter(), r.center(), 13.0, if resp.hovered() { TEXT2 } else { TEXT3 });
+        let hot = theme::anim(ui.ctx(), resp.id.with("hot"), resp.hovered());
+        Icon::Info.paint(ui.painter(), r.center(), 13.0, theme::mix(TEXT3, ACCENT_HI, hot));
         resp.on_hover_text(tip);
     });
 }

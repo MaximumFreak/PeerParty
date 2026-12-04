@@ -195,8 +195,13 @@ fn tab_pill_inner(
 /// Renders a vertical subtle separator inside the top bar (separating session tabs from
 /// global launcher tabs).
 pub fn top_bar_divider(ui: &mut egui::Ui) {
-    let (r, _) = ui.allocate_exact_size(vec2(9.0, 22.0), Sense::hover());
-    ui.painter().rect_filled(Rect::from_center_size(r.center(), vec2(1.0, 18.0)), 0.0, theme::line_strong());
+    top_bar_divider_h(ui, 22.0);
+}
+
+/// Renders a vertical subtle separator of height `h` for compact horizontal toolbars or text bars.
+pub fn top_bar_divider_h(ui: &mut egui::Ui, h: f32) {
+    let (r, _) = ui.allocate_exact_size(vec2(9.0, h), Sense::hover());
+    ui.painter().rect_filled(Rect::from_center_size(r.center(), vec2(1.0, (h - 4.0).max(8.0))), 0.0, theme::line_strong());
 }
 
 /// Renders a sleek capsule status pill on the right of the top bar (e.g. `2P · 60 FPS`,
@@ -682,7 +687,10 @@ pub fn bottom_hint_bar(ui: &mut egui::Ui, hints: &[(Option<Glyph>, &str, &str)],
         } else if !keycap.is_empty() {
             let kg = p.layout_no_wrap(keycap.to_string(), theme::strong(10.5), TEXT);
             let kr = Rect::from_min_size(pos2(x, y - 9.0), vec2(kg.size().x + 10.0, 18.0));
+            p.rect_filled(kr.translate(vec2(0.0, 1.0)), CornerRadius::same(4), Color32::from_black_alpha(70));
             p.rect_filled(kr, CornerRadius::same(4), CARD_HI);
+            let khi = Rect::from_min_size(kr.min + vec2(3.0, 1.0), vec2((kr.width() - 6.0).max(0.0), 1.0));
+            p.rect_filled(khi, 0.5, Color32::from_white_alpha(26));
             p.rect_stroke(kr, CornerRadius::same(4), Stroke::new(1.0, theme::line_strong()), StrokeKind::Inside);
             p.galley(kr.center() - kg.size() * 0.5, kg, TEXT);
             x = kr.right() + 6.0;
@@ -829,10 +837,11 @@ pub fn draw_launching_shell(
         .show(ui.ctx(), |ui| {
             ui.set_min_size(panel_rect.size());
             ui.set_max_size(panel_rect.size());
-            egui::Frame::new()
+            let panel_out = egui::Frame::new()
                 .fill(Color32::from_rgba_unmultiplied(theme::SURFACE.r(), theme::SURFACE.g(), theme::SURFACE.b(), 246))
                 .stroke(Stroke::new(1.0, theme::line_strong()))
                 .corner_radius(CornerRadius::same(14))
+                .shadow(egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(110) })
                 .inner_margin(Margin::same(16))
                 .show(ui, |ui| {
                     ui.label(RichText::new(t!("shell.session_title")).font(theme::strong(16.0)).color(TEXT));
@@ -844,8 +853,9 @@ pub fn draw_launching_shell(
                             let colors = crate::host::layout_studio::PLAYER_COLORS;
                             for i in 0..player_count.max(1) {
                                 let col = colors[i % colors.len()];
-                                egui::Frame::new()
+                                let row_out = egui::Frame::new()
                                     .fill(CARD_HI.gamma_multiply(0.55))
+                                    .stroke(Stroke::new(1.0, theme::line()))
                                     .corner_radius(CornerRadius::same(8))
                                     .inner_margin(Margin::symmetric(10, 8))
                                     .show(ui, |ui| {
@@ -859,6 +869,9 @@ pub fn draw_launching_shell(
                                             });
                                         });
                                     });
+                                let rr = row_out.response.rect;
+                                let rhi = Rect::from_min_size(rr.min + vec2(8.0, 1.0), vec2((rr.width() - 16.0).max(0.0), 1.0));
+                                ui.painter().rect_filled(rhi, 0.5, Color32::from_white_alpha(16));
                                 ui.add_space(4.0);
                             }
                         });
@@ -870,6 +883,9 @@ pub fn draw_launching_shell(
                         }
                     });
                 });
+            let pr = panel_out.response.rect;
+            let phi = Rect::from_min_size(pr.min + vec2(14.0, 1.0), vec2((pr.width() - 28.0).max(0.0), 1.0));
+            ui.painter().rect_filled(phi, 0.5, Color32::from_white_alpha(26));
         });
 
     // 4. Identical 34px bottom hint bar.

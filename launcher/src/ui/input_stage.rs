@@ -800,7 +800,7 @@ pub fn show_modal(
                         } else {
                             t!("input_stage.cursor_hw")
                         };
-                        egui::Frame::new()
+                        let mon_out = egui::Frame::new()
                             .fill(theme::FIELD)
                             .stroke(Stroke::new(1.0, theme::line()))
                             .corner_radius(CornerRadius::same(10))
@@ -809,9 +809,9 @@ pub fn show_modal(
                                 ui.set_min_width(ui.available_width());
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(egui::RichText::new(t!("input_stage.monitor")).font(theme::strong(12.0)).color(TEXT));
-                                    ui.separator();
+                                    super::shell_chrome::top_bar_divider_h(ui, 14.0);
                                     ui.label(egui::RichText::new(cursor_mode).size(11.5).color(ACCENT_HI));
-                                    ui.separator();
+                                    super::shell_chrome::top_bar_divider_h(ui, 14.0);
                                     let kb_n = kbm.iter().filter(|d| d.kind == KbmKind::Keyboard).count();
                                     let ms_n = kbm.iter().filter(|d| d.kind == KbmKind::Mouse).count();
                                     let counts = format!(
@@ -836,6 +836,9 @@ pub fn show_modal(
                                         });
                                     });
                             });
+                        let mr = mon_out.response.rect;
+                        let mhi = Rect::from_min_size(mr.min + vec2(10.0, 1.0), vec2((mr.width() - 20.0).max(0.0), 1.0));
+                        ui.painter().rect_filled(mhi, 0.5, Color32::from_white_alpha(16));
                     }
                 });
             });

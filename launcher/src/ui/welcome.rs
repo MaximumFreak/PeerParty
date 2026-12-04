@@ -543,8 +543,12 @@ impl App {
                     }
                 } else {
                     ui.label(RichText::new(room).font(theme::strong(16.0)).color(TEXT));
-                    ui.label(RichText::new(super::together::masked(&code)).monospace().size(13.0).color(TEXT2));
-                    ui.add_space(4.0);
+                    ui.add_space(2.0);
+                    if super::together::room_code_box(ui, "welcome-room-code", &super::together::masked(&code), 13.0).clicked() {
+                        ui.ctx().copy_text(code.clone());
+                        self.say(t!("together.copied"), true);
+                    }
+                    ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
                         if widgets::button(ui, Some(Icon::Copy), t!("together.copy_code"), Kind::Secondary).clicked() {
                             ui.ctx().copy_text(code.clone());

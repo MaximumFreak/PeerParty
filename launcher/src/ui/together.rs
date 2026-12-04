@@ -9,7 +9,7 @@ use peerparty_core::inet::public::Blocklist;
 
 use super::icons::Icon;
 use super::store::Prefs;
-use super::theme::{self, ACCENT, GOOD, TEXT, TEXT2, TEXT3, VIOLET};
+use super::theme::{self, ACCENT, ACCENT_HI, GOOD, TEXT, TEXT2, TEXT3, VIOLET};
 use super::widgets::{self, Kind};
 use super::{App, first_focus};
 use crate::t;
@@ -37,6 +37,7 @@ pub struct State {
     confirm_unblock_focus: bool,
     /// "Leave" room was pressed and waits for a yes.
     confirm_leave: bool,
+    confirm_leave_focus: bool,
     /// Public sessions were switched on and wait for a yes; the yes takes the focus once.
     confirm_public: bool,
     confirm_focus: bool,
@@ -56,6 +57,7 @@ impl State {
     /// Clears transient two-step confirmations when leaving Play Together.
     pub(super) fn clear_confirmations(&mut self) {
         self.confirm_leave = false;
+        self.confirm_leave_focus = false;
         self.confirm_unblock = false;
         self.confirm_unblock_focus = false;
         self.confirm_public = false;
@@ -140,6 +142,41 @@ pub(super) fn masked(code: &str) -> String {
     }
     let last = parts.len() - 1;
     parts.iter().enumerate().map(|(i, p)| if i <= 1 || i == last { p.to_string() } else { "•".repeat(p.chars().count()) }).collect::<Vec<_>>().join("-")
+}
+
+/// Interactive click-to-copy monospace room code pill shared by Play Together and Welcome.
+pub(super) fn room_code_box(ui: &mut egui::Ui, id_salt: &str, shown: &str, font_size: f32) -> egui::Response {
+    let code_bg = ui.painter().add(egui::Shape::Noop);
+    let code_out = egui::Frame::new()
+        .corner_radius(10)
+        .inner_margin(egui::Margin::symmetric(12, 9))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add(egui::Label::new(RichText::new(shown).monospace().size(font_size).color(TEXT2)).wrap().selectable(false));
+        });
+    let cr = code_out.response.rect;
+    let resp = ui
+        .interact(cr, ui.make_persistent_id(id_salt), egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(t!("together.copy_code"));
+    let hot = theme::anim(ui.ctx(), resp.id.with("hot"), resp.hovered() || widgets::is_focused(&resp));
+    let press = theme::anim(ui.ctx(), resp.id.with("down"), resp.is_pointer_button_down_on());
+    let top_hi = egui::Rect::from_min_size(cr.min + egui::vec2(10.0, 1.0), egui::vec2((cr.width() - 20.0).max(0.0), 1.0));
+    ui.painter().set(
+        code_bg,
+        egui::Shape::Vec(vec![
+            egui::Shape::rect_filled(cr, 10.0, theme::mix(theme::FIELD, theme::CARD_HI, (0.35 * hot + 0.15 * press).min(1.0))),
+            egui::Shape::rect_filled(top_hi, 0.5, Color32::from_white_alpha((16.0 + 12.0 * hot) as u8)),
+            egui::Shape::rect_stroke(
+                cr,
+                10.0,
+                egui::Stroke::new(1.0, theme::mix(theme::line(), ACCENT_HI.gamma_multiply(0.55), hot.max(press))),
+                egui::StrokeKind::Inside,
+            ),
+        ]),
+    );
+    widgets::ring(ui, &resp, 10.0);
+    resp
 }
 
 impl App {
@@ -331,13 +368,10 @@ impl App {
                             ui.label(RichText::new(t!("together.room_name", room = code.fingerprint())).font(theme::strong(22.0)).color(TEXT));
                         });
                         let shown = if st.show_code { room.clone() } else { masked(&room) };
-                        let code_out = egui::Frame::new().fill(theme::FIELD).corner_radius(10).inner_margin(egui::Margin::symmetric(12, 9)).stroke(egui::Stroke::new(1.0, theme::line())).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.add(egui::Label::new(RichText::new(shown).monospace().size(13.5).color(TEXT2)).wrap());
-                        });
-                        let cr = code_out.response.rect;
-                        let top_hi = egui::Rect::from_min_size(cr.min + egui::vec2(10.0, 1.0), egui::vec2((cr.width() - 20.0).max(0.0), 1.0));
-                        ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(16));
+                        if room_code_box(ui, "together-room-code", &shown, 13.5).clicked() {
+                            ui.ctx().copy_text(room.clone());
+                            say = Some(t!("together.copied").to_string());
+                        }
                         ui.add_space(4.0);
                         ui.horizontal_wrapped(|ui| {
                             let r = widgets::button(ui, Some(Icon::Copy), t!("together.copy_code"), Kind::Primary);
@@ -353,21 +387,46 @@ impl App {
                             if widgets::button(ui, Some(Icon::Link), t!("together.join"), Kind::Secondary).clicked() {
                                 st.join = Some(String::new());
                                 st.join_focus = true;
+                                st.confirm_leave = false;
+                                st.confirm_leave_focus = false;
                             }
-                            if st.confirm_leave {
-                                if widgets::button(ui, Some(Icon::Leave), t!("together.leave"), Kind::Danger).clicked() {
-                                    st.left = Some(room.clone());
-                                    p.room.clear();
-                                    st.show_code = false;
-                                    st.confirm_leave = false;
-                                }
-                                if widgets::button(ui, None, t!("common.cancel"), Kind::Ghost).clicked() {
-                                    st.confirm_leave = false;
-                                }
-                            } else if widgets::button(ui, Some(Icon::Leave), t!("together.leave"), Kind::Danger).on_hover_text(t!("together.leave_tip")).clicked() {
+                            if !st.confirm_leave
+                                && widgets::button(ui, Some(Icon::Leave), t!("together.leave"), Kind::Danger).on_hover_text(t!("together.leave_tip")).clicked()
+                            {
                                 st.confirm_leave = true;
+                                st.confirm_leave_focus = true;
                             }
                         });
+                        if st.confirm_leave {
+                            ui.add_space(6.0);
+                            let conf_out = egui::Frame::new()
+                                .fill(theme::BAD.gamma_multiply(0.11))
+                                .stroke(egui::Stroke::new(1.0, theme::BAD.gamma_multiply(0.45)))
+                                .corner_radius(egui::CornerRadius::same(10))
+                                .inner_margin(egui::Margin::symmetric(12, 8))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(RichText::new(t!("together.leave_tip")).color(TEXT));
+                                        if widgets::button(ui, Some(Icon::Leave), t!("together.leave"), Kind::Danger).clicked() {
+                                            st.left = Some(room.clone());
+                                            p.room.clear();
+                                            st.show_code = false;
+                                            st.confirm_leave = false;
+                                        }
+                                        let cancel = widgets::button(ui, None, t!("common.cancel"), Kind::Ghost);
+                                        if std::mem::take(&mut st.confirm_leave_focus) {
+                                            cancel.request_focus();
+                                        }
+                                        if cancel.clicked() {
+                                            st.confirm_leave = false;
+                                        }
+                                    });
+                                });
+                            let lr = conf_out.response.rect;
+                            let lhi = egui::Rect::from_min_size(lr.min + egui::vec2(10.0, 1.0), egui::vec2((lr.width() - 20.0).max(0.0), 1.0));
+                            ui.painter().rect_filled(lhi, 0.5, Color32::from_white_alpha(20));
+                        }
                         ui.add_space(4.0);
                         widgets::note(ui, Icon::Lock, TEXT3, t!("together.room_private"));
                     }

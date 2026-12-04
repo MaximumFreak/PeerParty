@@ -225,7 +225,7 @@ pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
     }
     let t = theme::anim(ui.ctx(), resp.id, *on);
     let hot = enabled && (resp.hovered() || focused(&resp));
-    super::shared::paint_switch(ui.painter(), rect, t, hot);
+    super::shared::paint_switch(ui.painter(), rect, t, hot, enabled);
     ring(ui, &resp, rect.height() / 2.0);
     resp
 }
@@ -391,27 +391,39 @@ pub fn stepper(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, lab
         }
     }
     let hot = theme::anim(ui.ctx(), id.with("hot"), enabled && (resp.hovered() || focused(&resp)));
+    let press = theme::anim(ui.ctx(), id.with("down"), enabled && resp.is_pointer_button_down_on());
+    let ph = resp.hover_pos();
+    let l_hot = theme::anim(ui.ctx(), id.with("lh"), enabled && ph.is_some_and(|q| left.contains(q)));
+    let r_hot = theme::anim(ui.ctx(), id.with("rh"), enabled && ph.is_some_and(|q| right.contains(q)));
     let p = ui.painter();
     p.rect_filled(rect, 9.0, if enabled { theme::mix(FIELD, CARD_HI, hot) } else { FIELD });
     if enabled {
+        if l_hot > 0.01 {
+            p.rect_filled(left.shrink(2.0), 7.0, Color32::from_white_alpha((16.0 * l_hot) as u8));
+        }
+        if r_hot > 0.01 {
+            p.rect_filled(right.shrink(2.0), 7.0, Color32::from_white_alpha((16.0 * r_hot) as u8));
+        }
         let top_hi = Rect::from_min_size(rect.min + vec2(9.0, 1.0), vec2((rect.width() - 18.0).max(0.0), 1.0));
         p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((10.0 + 12.0 * hot) as u8));
     }
     p.rect_stroke(rect, 9.0, Stroke::new(1.0, if enabled { theme::mix(theme::line(), theme::line_strong(), hot) } else { theme::line() }), StrokeKind::Inside);
-    let arrow = |c: Pos2, dir: f32, lit: bool| {
+    let arrow = |c: Pos2, dir: f32, lit: f32| {
         let s = 4.0;
-        let col = if !enabled { TEXT3 } else if lit { TEXT } else { TEXT3 };
+        let col = if !enabled { TEXT3 } else { theme::mix(TEXT3, TEXT, lit) };
         p.line_segment([c + vec2(dir * -s * 0.5, -s), c + vec2(dir * s * 0.5, 0.0)], Stroke::new(1.6, col));
         p.line_segment([c + vec2(dir * s * 0.5, 0.0), c + vec2(dir * -s * 0.5, s)], Stroke::new(1.6, col));
     };
-    let ph = resp.hover_pos();
-    arrow(left.center(), -1.0, enabled && (ph.is_some_and(|q| left.contains(q)) || focused(&resp)));
-    arrow(right.center(), 1.0, enabled && (ph.is_some_and(|q| right.contains(q)) || focused(&resp)));
+    let y_off = 0.6 * press;
+    let l_lit = if focused(&resp) { 1.0 } else { l_hot };
+    let r_lit = if focused(&resp) { 1.0 } else { r_hot };
+    arrow(left.center() + vec2(0.0, if l_hot > 0.5 { y_off } else { 0.0 }), -1.0, l_lit);
+    arrow(right.center() + vec2(0.0, if r_hot > 0.5 { y_off } else { 0.0 }), 1.0, r_lit);
     let label = labels.get(*index).map(String::as_str).unwrap_or("");
     let text_col = if enabled { TEXT } else { TEXT3 };
     let text_rect = rect.shrink2(vec2(32.0, 0.0));
     let galley = p.layout(label.to_string(), theme::font(13.5), text_col, text_rect.width());
-    let at = pos2(text_rect.center().x - galley.size().x / 2.0, rect.center().y - galley.size().y / 2.0);
+    let at = pos2(text_rect.center().x - galley.size().x / 2.0, rect.center().y - galley.size().y / 2.0 + if l_hot < 0.5 && r_hot < 0.5 { y_off } else { 0.0 });
     p.with_clip_rect(text_rect).galley(at, galley, text_col);
     ring(ui, &resp, 9.0);
     let popup_id = id.with("list");

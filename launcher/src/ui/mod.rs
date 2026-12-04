@@ -1095,15 +1095,19 @@ impl App {
                 .resizable(false)
                 .show_separator_line(false)
                 .exact_size(if wide { 424.0 } else { 392.0 })
-                .frame(
-                    egui::Frame::new()
+                .frame(egui::Frame::new().fill(Color32::TRANSPARENT).inner_margin(Margin { left: 8, right: 20, top: 6, bottom: 14 }))
+                .show(ui, |ui| {
+                    let card_out = egui::Frame::new()
                         .fill(Color32::from_rgba_unmultiplied(theme::SURFACE.r(), theme::SURFACE.g(), theme::SURFACE.b(), 248))
                         .stroke(egui::Stroke::new(1.0, theme::line_strong()))
                         .corner_radius(egui::CornerRadius::same(14))
-                        .outer_margin(Margin { left: 8, right: 20, top: 6, bottom: 14 })
-                        .inner_margin(Margin::ZERO),
-                )
-                .show(ui, |ui| self.details(ui, key));
+                        .shadow(egui::Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(76) })
+                        .inner_margin(Margin::ZERO)
+                        .show(ui, |ui| self.details(ui, key));
+                    let pr = card_out.response.rect;
+                    let phi = Rect::from_min_size(pr.min + vec2(14.0, 1.0), vec2((pr.width() - 28.0).max(0.0), 1.0));
+                    ui.painter().rect_filled(phi, 0.5, Color32::from_white_alpha(26));
+                });
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(Color32::TRANSPARENT).inner_margin(Margin { left: 0, right: 16, top: 0, bottom: 0 }))
@@ -2518,17 +2522,21 @@ impl App {
                 .resizable(false)
                 .show_separator_line(false)
                 .exact_size(if wide { 436.0 } else { 412.0 })
-                .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin { left: 0, right: 18, top: 14, bottom: 14 }))
+                .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin { left: 6, right: 18, top: 14, bottom: 14 }))
                 .show(ui, |ui| {
                     if view_ease < 1.0 {
                         ui.multiply_opacity(view_ease);
                     }
-                    egui::Frame::new()
+                    let card_out = egui::Frame::new()
                         .fill(Color32::from_rgba_unmultiplied(theme::SURFACE.r(), theme::SURFACE.g(), theme::SURFACE.b(), 248))
                         .stroke(egui::Stroke::new(1.0, theme::line_strong()))
                         .corner_radius(egui::CornerRadius::same(14))
+                        .shadow(egui::Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(76) })
                         .inner_margin(Margin::ZERO)
                         .show(ui, |ui| self.details(ui, key));
+                    let pr = card_out.response.rect;
+                    let phi = Rect::from_min_size(pr.min + vec2(14.0, 1.0), vec2((pr.width() - 28.0).max(0.0), 1.0));
+                    ui.painter().rect_filled(phi, 0.5, Color32::from_white_alpha(26));
                 });
         }
         let mut content = Rect::NOTHING;

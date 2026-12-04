@@ -95,8 +95,11 @@ impl App {
                 let p = ui.painter();
                 let kg = p.layout_no_wrap("Ctrl+F".into(), theme::strong(10.0), TEXT3);
                 let kr = Rect::from_center_size(pos2(search.rect.right() - kg.size().x * 0.5 - 12.0, search.rect.center().y), vec2(kg.size().x + 10.0, 18.0));
+                p.rect_filled(kr.translate(vec2(0.0, 1.0)), CornerRadius::same(4), Color32::from_black_alpha(70));
                 p.rect_filled(kr, CornerRadius::same(4), theme::CARD_HI);
-                p.rect_stroke(kr, CornerRadius::same(4), Stroke::new(1.0, theme::line()), StrokeKind::Inside);
+                let khi = Rect::from_min_size(kr.min + vec2(3.0, 1.0), vec2((kr.width() - 6.0).max(0.0), 1.0));
+                p.rect_filled(khi, 0.5, Color32::from_white_alpha(24));
+                p.rect_stroke(kr, CornerRadius::same(4), Stroke::new(1.0, theme::line_strong()), StrokeKind::Inside);
                 p.galley(kr.center() - kg.size() * 0.5, kg, TEXT3);
             }
             self.lib.top_bar_ids.insert(search.id);

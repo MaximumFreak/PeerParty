@@ -1799,7 +1799,7 @@ impl Overlay {
                             // A switch, drawn as one (shared with launcher/src/ui/widgets.rs).
                             let on = row.is_on();
                             let sw = Rect::from_min_size(Pos2::new(rx - 40.0, rect.center().y - 11.0), Vec2::new(40.0, 22.0));
-                            crate::ui::shared::paint_switch(p, sw, if on { 1.0 } else { 0.0 }, selected);
+                            crate::ui::shared::paint_switch(p, sw, if on { 1.0 } else { 0.0 }, selected, true);
                         } else {
                             let g = p.text(Pos2::new(rx, rect.center().y), Align2::RIGHT_CENTER, &row.value, theme::strong(14.5), TEXT);
                             if selected && row.change.is_some() {
