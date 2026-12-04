@@ -669,9 +669,10 @@ compositor with automatic Proton/SLR launch) share the same session host and pro
   Zoom-Out Shell (`Session`, `Layout` with single-screen `M1`/`M2` multi-monitor stage
   mirroring, `Inputs`, `Performance` with ~2 Hz CPU/RAM/VRAM/threads/FPS telemetry and
   mismatch diagnostics, `Library`, `Play Together`, `Settings`), and Layer 3 virtual
-  cursors. A pane whose copy can't share frames (another graphics card, before its first
-  frame) shows the copy's own window through a DWM thumbnail instead;
-  `PEERPARTY_COMPOSITOR=dwm` does that for every pane. On Linux / SteamOS, each output
+  cursors. DWM thumbnails are only used when GPU frame capture fails for a pane (another
+  graphics adapter, handle duplication, or device failure) or when the user explicitly
+  picks `PEERPARTY_COMPOSITOR=dwm`; panes waiting for their first GPU frame stay in the
+  starting state instead of registering temporary thumbnails. On Linux / SteamOS, each output
   opens an X11 borderless window placed via `libXrandr` (`backend/linux/display.rs`) and
   presents shared pixel frames through Vulkan (`vkblit.rs`) with UV cropping, rotation,
   stage zoom, Z-order sorting, and alpha-composited Unified Shell overlays.

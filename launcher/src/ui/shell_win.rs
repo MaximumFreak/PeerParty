@@ -75,6 +75,9 @@ struct ShellState {
     close_requested: AtomicBool,
     cursor: Mutex<CursorIcon>,
     dpi: std::sync::atomic::AtomicU32,
+    /// Non-zero IEEE-754 bits of `launching_ppp` while `draw_launching_shell` is active so
+    /// Win32 pointer coordinates match `egui`'s scaled coordinate space.
+    launching_ppp_bits: std::sync::atomic::AtomicU32,
     surrogate: Mutex<Option<u16>>,
     mode: AtomicU8,
     session_wdata: AtomicPtr<WindowData>,
@@ -102,6 +105,7 @@ impl Default for ShellState {
             close_requested: AtomicBool::new(false),
             cursor: Mutex::new(CursorIcon::Default),
             dpi: std::sync::atomic::AtomicU32::new(96),
+            launching_ppp_bits: std::sync::atomic::AtomicU32::new(0),
             surrogate: Mutex::new(None),
             mode: AtomicU8::new(MODE_LAUNCHER),
             session_wdata: AtomicPtr::new(std::ptr::null_mut()),
@@ -308,6 +312,72 @@ fn dwm_flush() {
     }
 }
 
+/// Flushes DWM and re-enables DWM transition animations once the first fullscreen
+/// `ShellUi` frame has presented after `morph_to_session`.
+pub(crate) fn finish_session_morph_transition(hwnd: HWND) {
+    if hwnd.is_null() {
+        return;
+    }
+    dwm_flush();
+    set_dwm_transitions_disabled(hwnd, false);
+}
+
+fn launching_ppp(dpi: u32, overlay_scale: f32) -> f32 {
+    ((dpi.max(96) as f32 / 96.0).clamp(0.75, 3.0) * overlay_scale.clamp(0.75, 1.5)).clamp(0.75, 3.0)
+}
+
+fn target_monitor_from_args(args: &[String]) -> crate::host::MonitorBounds {
+    let mon_num = args
+        .windows(2)
+        .find(|w| w[0] == "--monitor")
+        .and_then(|w| w[1].parse::<u32>().ok())
+        .or_else(|| args.iter().find_map(|a| a.strip_prefix("--monitor=").and_then(|v| v.parse::<u32>().ok())));
+    crate::host::initial_session_bounds(mon_num)
+}
+
+/// Saves the windowed/maximized placement only on the first morph so split->split
+/// switches or early launch morphs never overwrite the user's normal desktop position.
+fn save_window_placement_if_needed(hwnd: HWND, st: &ShellState) {
+    if st.couch.load(Ordering::Relaxed) {
+        return;
+    }
+    let mut wp_guard = st.saved_wp.lock().unwrap_or_else(|e| e.into_inner());
+    if wp_guard.is_none() {
+        let mut wp: WINDOWPLACEMENT = unsafe { std::mem::zeroed() };
+        wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+        if unsafe { GetWindowPlacement(hwnd, &mut wp) } != 0 {
+            *wp_guard = Some(wp);
+        }
+        if unsafe { IsZoomed(hwnd) == 0 && IsIconic(hwnd) == 0 } {
+            let mut wr: RECT = unsafe { std::mem::zeroed() };
+            if unsafe { GetWindowRect(hwnd, &mut wr) } != 0 {
+                *st.saved_screen_rect.lock().unwrap_or_else(|e| e.into_inner()) = Some(wr);
+            }
+        } else {
+            *st.saved_screen_rect.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+}
+
+fn already_at_fullscreen_bounds(hwnd: HWND, st: &ShellState, b: crate::host::MonitorBounds) -> bool {
+    if !st.fullscreen_morphed.load(Ordering::Acquire) {
+        return false;
+    }
+    if unsafe { IsIconic(hwnd) != 0 || IsWindowVisible(hwnd) == 0 } {
+        return false;
+    }
+    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+    if style & WS_CAPTION != 0 {
+        return false;
+    }
+    let mut wr: RECT = unsafe { std::mem::zeroed() };
+    if unsafe { GetWindowRect(hwnd, &mut wr) } == 0 {
+        return false;
+    }
+    let (w, h) = (i32::try_from(b.width).unwrap_or(i32::MAX), i32::try_from(b.height).unwrap_or(i32::MAX));
+    wr.left == b.x && wr.top == b.y && (wr.right - wr.left) == w && (wr.bottom - wr.top) == h
+}
+
 /// Morphs the single persistent `hwnd` in-place from windowed/maximized Launcher mode to
 /// borderless fullscreen Session mode (zero non-client border, game title/icon, live `Gpu`
 /// handoff). Runs synchronously on `hwnd`'s owning thread via `WM_APP_MORPH_TO_SESSION`.
@@ -320,44 +390,32 @@ unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut MorphParams
     st.events.lock().unwrap_or_else(|e| e.into_inner()).clear();
     *st.surrogate.lock().unwrap_or_else(|e| e.into_inner()) = None;
 
-    // Save the windowed/maximized placement only on the first morph so split->split
-    // switches never overwrite the user's normal desktop position with fullscreen bounds.
-    if !st.couch.load(Ordering::Relaxed) {
-        let mut wp_guard = st.saved_wp.lock().unwrap_or_else(|e| e.into_inner());
-        if wp_guard.is_none() {
-            let mut wp: WINDOWPLACEMENT = unsafe { std::mem::zeroed() };
-            wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
-            if unsafe { GetWindowPlacement(hwnd, &mut wp) } != 0 {
-                *wp_guard = Some(wp);
-            }
-            if unsafe { IsZoomed(hwnd) == 0 && IsIconic(hwnd) == 0 } {
-                let mut wr: RECT = unsafe { std::mem::zeroed() };
-                if unsafe { GetWindowRect(hwnd, &mut wr) } != 0 {
-                    *st.saved_screen_rect.lock().unwrap_or_else(|e| e.into_inner()) = Some(wr);
-                }
-            } else {
-                *st.saved_screen_rect.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            }
-        }
-    }
+    save_window_placement_if_needed(hwnd, st);
 
-    if unsafe { IsIconic(hwnd) } != 0 {
-        unsafe { ShowWindow(hwnd, SW_RESTORE) };
-    }
+    let b = params.bounds;
+    let already_fullscreen = !params.hidden && already_at_fullscreen_bounds(hwnd, st, b);
 
-    set_dwm_transitions_disabled(hwnd, true);
     // Freeze the last presented Launching frame on DWM and keep DirectComposition active
-    // across SetWindowPos + set_sync_interval until `open_shell_launching` presents the
+    // across any SetWindowPos + set_sync_interval until `open_shell_launching` presents the
     // first fullscreen ShellUi frame atomically.
     if let Some(g) = st.gpu.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         g.set_hold_frame(true);
         g.set_transparency(true);
     }
-    set_window_corner_preference(hwnd, 1); // DWMWCP_DONOTROUND
-    extend_frame_for_shadow(hwnd, 0);
-    let style = if params.hidden { COMPOSITOR_STYLE & !WS_VISIBLE } else { COMPOSITOR_STYLE };
+
+    if !already_fullscreen {
+        if unsafe { IsIconic(hwnd) } != 0 {
+            unsafe { ShowWindow(hwnd, SW_RESTORE) };
+        }
+        set_dwm_transitions_disabled(hwnd, true);
+        set_window_corner_preference(hwnd, 1); // DWMWCP_DONOTROUND
+        extend_frame_for_shadow(hwnd, 0);
+        let style = if params.hidden { COMPOSITOR_STYLE & !WS_VISIBLE } else { COMPOSITOR_STYLE };
+        unsafe {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
+        }
+    }
     unsafe {
-        SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
         if !params.title.is_empty() {
             SetWindowTextW(hwnd, params.title.as_ptr());
         }
@@ -392,6 +450,7 @@ unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut MorphParams
 
     st.session_wdata.store(params.wdata, Ordering::Release);
     st.mode.store(MODE_SESSION, Ordering::Release);
+    st.launching_ppp_bits.store(0, Ordering::Release);
     st.fullscreen_morphed.store(true, Ordering::Release);
     st.underlay_evicted.store(true, Ordering::Release);
     st.session_restored.store(false, Ordering::Release);
@@ -399,21 +458,26 @@ unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut MorphParams
     params.out_gpu = st.gpu.lock().unwrap_or_else(|e| e.into_inner()).take();
     params.accepted = true;
 
-    let b = params.bounds;
-    let (w, h) = (i32::try_from(b.width).unwrap_or(i32::MAX), i32::try_from(b.height).unwrap_or(i32::MAX));
-    unsafe {
-        if params.hidden {
-            SetWindowPos(hwnd, HWND_TOP, b.x, b.y, w, h, SWP_FRAMECHANGED | SWP_NOREDRAW | SWP_HIDEWINDOW | SWP_NOACTIVATE);
-        } else {
-            SetWindowPos(hwnd, HWND_TOP, b.x, b.y, w, h, SWP_FRAMECHANGED | SWP_NOREDRAW | SWP_SHOWWINDOW);
-            SetForegroundWindow(hwnd);
+    if !already_fullscreen {
+        let (w, h) = (i32::try_from(b.width).unwrap_or(i32::MAX), i32::try_from(b.height).unwrap_or(i32::MAX));
+        unsafe {
+            if params.hidden {
+                SetWindowPos(hwnd, HWND_TOP, b.x, b.y, w, h, SWP_FRAMECHANGED | SWP_NOREDRAW | SWP_HIDEWINDOW | SWP_NOACTIVATE);
+                set_dwm_transitions_disabled(hwnd, false);
+            } else {
+                SetWindowPos(hwnd, HWND_TOP, b.x, b.y, w, h, SWP_FRAMECHANGED | SWP_NOREDRAW | SWP_SHOWWINDOW);
+                SetForegroundWindow(hwnd);
+                // Keep DWM transitions disabled until `open_shell_launching()` presents
+                // the first fullscreen `ShellUi` frame and flushes DWM.
+            }
         }
+    } else if unsafe { GetForegroundWindow() != hwnd } {
+        unsafe { SetForegroundWindow(hwnd) };
     }
-    set_dwm_transitions_disabled(hwnd, false);
     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
     st.dpi.store(dpi, Ordering::Release);
     crate::launch::shell_note(&format!(
-        "persistent window morphed to session: hwnd={:#x} bounds={}x{} at ({},{}) dpi={dpi} gpu_reused={}",
+        "persistent window morphed to session: hwnd={:#x} bounds={}x{} at ({},{}) dpi={dpi} already_fs={already_fullscreen} gpu_reused={}",
         hwnd as usize,
         b.width,
         b.height,
@@ -553,8 +617,11 @@ unsafe fn restore_to_launcher(hwnd: HWND, st: &ShellState, keep_fullscreen: bool
         set_dwm_transitions_disabled(hwnd, true);
         unsafe { finish_window_restore(hwnd, st) };
         set_dwm_transitions_disabled(hwnd, false);
+    } else if keep_fullscreen || st.couch.load(Ordering::Relaxed) {
+        set_dwm_transitions_disabled(hwnd, false);
     }
 
+    st.launching_ppp_bits.store(0, Ordering::Release);
     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
     st.dpi.store(dpi, Ordering::Release);
     let fg = unsafe { GetForegroundWindow() == hwnd };
@@ -824,7 +891,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         return unsafe { crate::host::compositor::win::handle_session_msg(hwnd, msg, wp, lp, wd) };
     }
 
-    let ppp = (st.dpi.load(Ordering::Relaxed).max(96) as f32) / 96.0;
+    let ppp_bits = st.launching_ppp_bits.load(Ordering::Acquire);
+    let ppp = if ppp_bits != 0 { f32::from_bits(ppp_bits) } else { (st.dpi.load(Ordering::Relaxed).max(96) as f32) / 96.0 };
     let push = |ev: egui::Event| {
         st.events.lock().unwrap_or_else(|e| e.into_inner()).push_back(ev);
         st.repaint.store(true, Ordering::Release);
@@ -924,7 +992,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             if new_dpi >= 96 {
                 st.dpi.store(new_dpi, Ordering::Release);
             }
-            if !st.restoring_placement.load(Ordering::Acquire) {
+            if !st.restoring_placement.load(Ordering::Acquire) && !st.fullscreen_morphed.load(Ordering::Acquire) {
                 let r = unsafe { &*(lp as *const RECT) };
                 unsafe {
                     SetWindowPos(hwnd, std::ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -1199,6 +1267,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
     struct ActiveSession {
         launch_meta: Arc<Mutex<(String, u8, Instant)>>,
         lib_count: usize,
+        overlay_scale: f32,
         done_rx: std::sync::mpsc::Receiver<(String, String, u8, Result<u32, String>, Option<crate::ui::SwitchGameRequest>)>,
         join: Option<std::thread::JoinHandle<()>>,
     }
@@ -1233,6 +1302,8 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             && let Some((key, name, args, split_players)) = app_slot.as_mut().and_then(|a| a.take_inprocess_split())
         {
             let lib_count = app_slot.as_ref().map_or(0, |a| a.library_count());
+            let overlay_scale = app_slot.as_ref().map_or(1.0, |a| a.overlay_scale());
+            let target_bounds = target_monitor_from_args(&args);
             state.session_restored.store(false, Ordering::Release);
             crate::launch::shell_note(&format!("in-process split-screen start: players={split_players}"));
             ctx.forget_all_images();
@@ -1240,6 +1311,63 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 app.save_window_place(window_place(hwnd));
                 app.clear_cached_textures();
                 crate::host::stash_launcher_app(app);
+            }
+            // Morph to borderless fullscreen *once* immediately on launch start so the
+            // window never jumps or flickers when `morph_to_session` attaches.
+            if !couch && !state.fullscreen_morphed.load(Ordering::Acquire) {
+                save_window_placement_if_needed(hwnd, &state);
+                if unsafe { IsIconic(hwnd) } != 0 {
+                    unsafe { ShowWindow(hwnd, SW_RESTORE) };
+                }
+                set_dwm_transitions_disabled(hwnd, true);
+                set_window_corner_preference(hwnd, 1); // DWMWCP_DONOTROUND
+                extend_frame_for_shadow(hwnd, 0);
+                let (bw, bh) = (
+                    i32::try_from(target_bounds.width).unwrap_or(i32::MAX),
+                    i32::try_from(target_bounds.height).unwrap_or(i32::MAX),
+                );
+                state.fullscreen_morphed.store(true, Ordering::Release);
+                *state.drag_rect_px.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                unsafe {
+                    SetWindowLongPtrW(hwnd, GWL_STYLE, COMPOSITOR_STYLE as isize);
+                    SetWindowPos(
+                        hwnd,
+                        HWND_TOP,
+                        target_bounds.x,
+                        target_bounds.y,
+                        bw,
+                        bh,
+                        SWP_FRAMECHANGED | SWP_NOREDRAW | SWP_SHOWWINDOW,
+                    );
+                }
+                let dpi_now = unsafe { GetDpiForWindow(hwnd) }.max(96);
+                state.dpi.store(dpi_now, Ordering::Release);
+                let (cw, ch) = client_size(hwnd);
+                let ppp = launching_ppp(dpi_now, overlay_scale);
+                state.launching_ppp_bits.store(ppp.to_bits(), Ordering::Release);
+                let screen = vec2(cw as f32 / ppp, ch as f32 / ppp);
+                let mut raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
+                    time: Some(started.elapsed().as_secs_f64()),
+                    focused: state.focused.load(Ordering::Acquire),
+                    ..Default::default()
+                };
+                raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+                let out = ctx.run_ui(raw, |ui| {
+                    let _ = crate::ui::shell_chrome::draw_launching_shell(ui, screen, &name, usize::from(split_players), lib_count, false, false);
+                });
+                let shapes = ctx.tessellate(out.shapes, ppp);
+                let guard = state.gpu.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(g) = guard.as_ref() {
+                    let before = g.present_seq();
+                    g.set_underlay(Some(EguiLayer { shapes, pixels_per_point: ppp }), out.textures_delta);
+                    g.wait_for_present_size(hwnd, before, (cw, ch), Duration::from_millis(120));
+                } else {
+                    let mut td = out.textures_delta;
+                    td.clear();
+                }
+                dwm_flush();
+                set_dwm_transitions_disabled(hwnd, false);
             }
             crate::host::set_unified_shell_mode(true);
             crate::host::register_persistent_shell(hwnd as usize);
@@ -1282,6 +1410,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                     active_session = Some(ActiveSession {
                         launch_meta,
                         lib_count,
+                        overlay_scale,
                         done_rx: rx,
                         join: Some(handle),
                     });
@@ -1289,6 +1418,12 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 Err(e) => {
                     crate::host::set_unified_shell_mode(false);
                     crate::host::clear_persistent_shell();
+                    if !couch && state.fullscreen_morphed.load(Ordering::Acquire) {
+                        set_dwm_transitions_disabled(hwnd, true);
+                        unsafe { finish_window_restore(hwnd, &state) };
+                        dwm_flush();
+                        set_dwm_transitions_disabled(hwnd, false);
+                    }
                     let mut app = crate::host::take_returned_launcher_app().unwrap_or_else(|| {
                         let mut fresh = Box::new(App::new(ctx.clone(), Settings::load()));
                         fresh.enable_inprocess_split();
@@ -1366,6 +1501,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 }
                 let dpi_now = unsafe { GetDpiForWindow(hwnd) }.max(96);
                 state.dpi.store(dpi_now, Ordering::Release);
+                state.launching_ppp_bits.store(0, Ordering::Release);
                 if evicted {
                     // Underlay texture cache was evicted during gameplay: start a clean
                     // `egui::Context` so the font atlas and covers upload cleanly to the
@@ -1550,15 +1686,16 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             if state.underlay_evicted.swap(false, Ordering::AcqRel) {
                 ctx = make_egui_context(hwnd);
             }
-            let (cur_name, cur_players, cur_started) = {
+            let (cur_name, cur_players) = {
                 let g = sess.launch_meta.lock().unwrap_or_else(|e| e.into_inner());
-                (g.0.clone(), g.1, g.2)
+                (g.0.clone(), g.1)
             };
 
             // Still booting before `HostWindow::attach_persistent` morphs this window: render
             // the animated Launching `Session` tab at 60 FPS on our live `Gpu`.
             let (cw, ch) = client_size(hwnd);
-            let ppp = (state.dpi.load(Ordering::Relaxed).max(96) as f32) / 96.0;
+            let ppp = launching_ppp(state.dpi.load(Ordering::Relaxed), sess.overlay_scale);
+            state.launching_ppp_bits.store(ppp.to_bits(), Ordering::Release);
             let screen = vec2(cw as f32 / ppp, ch as f32 / ppp);
             let events: Vec<egui::Event> = state.events.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
             let mut raw = egui::RawInput {
@@ -1569,14 +1706,14 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 ..Default::default()
             };
             raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
-            let elapsed = cur_started.elapsed().as_secs_f32();
             let maximized = unsafe { IsZoomed(hwnd) != 0 };
+            let show_controls = !couch && !state.fullscreen_morphed.load(Ordering::Acquire);
             let mut cancel = false;
             let mut chrome_act = None;
             let mut drag_rect = None;
             let out = ctx.run_ui(raw, |ui| {
                 (cancel, chrome_act, drag_rect) =
-                    crate::ui::shell_chrome::draw_launching_shell(ui, screen, &cur_name, usize::from(cur_players), sess.lib_count, maximized, couch, elapsed);
+                    crate::ui::shell_chrome::draw_launching_shell(ui, screen, &cur_name, usize::from(cur_players), sess.lib_count, maximized, show_controls);
             });
             let popup_open = egui::Popup::is_any_open(&ctx);
             *state.drag_rect_px.lock().unwrap_or_else(|e| e.into_inner()) =

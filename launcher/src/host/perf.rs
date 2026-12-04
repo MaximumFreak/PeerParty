@@ -187,17 +187,13 @@ impl PerfMonitor {
             }
             let fps_history = self.history.get(&i).map(|h| h.iter().copied().collect()).unwrap_or_default();
 
-            let capture = if inst.gone {
-                CaptureKind::Starting
-            } else if compositor.is_some_and(|c| c.is_gpu_live(i)) {
-                if cfg!(unix) { CaptureKind::PixelCopy } else { CaptureKind::GpuShared }
-            } else if inst.surface.is_some() {
-                CaptureKind::GpuShared
-            } else if inst.viewport.is_some() {
-                CaptureKind::DwmFallback
-            } else {
-                CaptureKind::Starting
-            };
+            let capture = classify_capture(
+                inst.gone,
+                compositor.is_some_and(|c| c.is_gpu_live(i)),
+                compositor.is_some_and(|c| c.is_dwm_fallback(i)),
+                inst.surface.is_some(),
+                cfg!(unix),
+            );
             let api = inst
                 .surface
                 .as_ref()
@@ -232,6 +228,22 @@ impl PerfMonitor {
         let issues = diagnose_issues(&copies, &system);
         self.snapshot = PerfSnapshot { copies, system, issues };
         &self.snapshot
+    }
+}
+
+/// Classifies a copy's active capture path without falsely flagging loading panes as
+/// `DwmFallback` just because their window/viewport exists.
+fn classify_capture(gone: bool, gpu_live: bool, dwm_fallback: bool, has_surface: bool, is_unix: bool) -> CaptureKind {
+    if gone {
+        CaptureKind::Starting
+    } else if gpu_live {
+        if is_unix { CaptureKind::PixelCopy } else { CaptureKind::GpuShared }
+    } else if dwm_fallback {
+        CaptureKind::DwmFallback
+    } else if has_surface {
+        CaptureKind::GpuShared
+    } else {
+        CaptureKind::Starting
     }
 }
 
@@ -585,5 +597,16 @@ mod tests {
         assert_eq!(parse_proc_meminfo("MemTotal:       16384000 kB\nMemAvailable:    8192000 kB\n"), (8000, 16000));
         assert_eq!(parse_proc_stat_ticks("123 (My Game) R 1 2 3 4 5 6 7 8 9 10 250 150 0 0"), Some(400));
         assert_eq!(parse_proc_status_rss_mib("Name:\tgame\nThreads:\t32\nVmRSS:\t  524288 kB\n"), (512, 32));
+    }
+
+    #[test]
+    fn capture_classification_keeps_loading_panes_starting_and_flags_real_dwm_fallback() {
+        assert_eq!(classify_capture(false, false, false, false, false), CaptureKind::Starting);
+        assert_eq!(classify_capture(false, false, false, true, false), CaptureKind::GpuShared);
+        assert_eq!(classify_capture(false, false, true, false, false), CaptureKind::DwmFallback);
+        assert_eq!(classify_capture(false, false, true, true, false), CaptureKind::DwmFallback);
+        assert_eq!(classify_capture(false, true, true, true, false), CaptureKind::GpuShared);
+        assert_eq!(classify_capture(false, true, false, true, true), CaptureKind::PixelCopy);
+        assert_eq!(classify_capture(true, true, true, true, false), CaptureKind::Starting);
     }
 }

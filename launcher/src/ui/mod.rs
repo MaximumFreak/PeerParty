@@ -979,6 +979,13 @@ impl App {
         self.lib.entries.len()
     }
 
+    /// Current user overlay UI scale factor (`0.75..=1.5`), shared between `shell_win`'s
+    /// launching bridge and `ShellUi` so text and chrome never rescale on handoff.
+    #[cfg(windows)]
+    pub(crate) fn overlay_scale(&self) -> f32 {
+        self.settings.prefs.overlay_scale
+    }
+
     /// Syncs preference changes initiated by `SessionHost` (e.g. room code or toggles) into `App`.
     pub(crate) fn sync_prefs_from_host(&mut self, prefs: &store::Prefs) {
         if self.settings.prefs != *prefs {
@@ -2071,7 +2078,7 @@ impl App {
             ui.spacing_mut().item_spacing.x = 6.0;
             shell_chrome::brand_header(ui, "PeerParty", false);
             ui.add_space(10.0);
-            let mut tab_strip = shell_chrome::TabStrip::begin(ui, "launcher-top-tabs");
+            let mut tab_strip = shell_chrome::TabStrip::begin(ui, "shell-top-tabs");
             for v in View::ALL {
                 let active = self.view == v;
                 let badge = match v {

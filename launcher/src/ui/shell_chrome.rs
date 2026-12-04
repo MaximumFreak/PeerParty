@@ -718,15 +718,13 @@ pub fn draw_launching_shell(
     player_count: usize,
     lib_count: usize,
     maximized: bool,
-    couch: bool,
-    elapsed_secs: f32,
+    show_window_controls: bool,
 ) -> (bool, Option<WindowChromeAction>, Option<Rect>) {
     let mut cancelled = false;
     let mut chrome_action = None;
     let mut titlebar_drag_rect = None;
     let bg_p = ui.ctx().layer_painter(egui::LayerId::background());
     bg_p.rect_filled(Rect::from_min_size(egui::Pos2::ZERO, screen), 0.0, theme::BG);
-    fx::light(&bg_p, pos2(screen.x * 0.30, screen.y * 0.45), vec2(screen.x * 0.55, screen.y * 0.65), ACCENT.gamma_multiply(0.08));
 
     // 1. Identical 52px unified top bar with Library / Play Together / Settings pinned
     // on the left in their exact idle positions and live Session tabs to their right.
@@ -738,14 +736,14 @@ pub fn draw_launching_shell(
             ui.set_min_size(vec2(screen.x, TOP_BAR_H));
             ui.set_max_size(vec2(screen.x, TOP_BAR_H));
             let bar_rect = Rect::from_min_size(egui::Pos2::ZERO, vec2(screen.x, TOP_BAR_H));
-            top_bar_backdrop(ui, bar_rect, 255);
+            top_bar_backdrop(ui, bar_rect, 248);
             egui::Frame::new().inner_margin(Margin::symmetric(16, 0)).show(ui, |ui| {
                 ui.set_min_height(TOP_BAR_H);
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     brand_header(ui, "PeerParty", true);
                     ui.add_space(10.0);
-                    let mut tab_strip = TabStrip::begin(ui, "launching-top-tabs");
+                    let mut tab_strip = TabStrip::begin(ui, "shell-top-tabs");
                     for (idx, (icon, label)) in [
                         (Icon::Library, t!("nav.library")),
                         (Icon::Globe, t!("nav.together")),
@@ -769,7 +767,7 @@ pub fn draw_launching_shell(
                     tab_strip.finish(ui);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        if !couch {
+                        if show_window_controls {
                             chrome_action = window_controls(ui, maximized);
                             ui.add_space(6.0);
                         }
@@ -780,7 +778,7 @@ pub fn draw_launching_shell(
                             format!("{game_name} · {player_count}P · {starting}")
                         };
                         status_pill(ui, &pill, Some(theme::ACCENT_HI), false);
-                        if !couch {
+                        if show_window_controls {
                             let mut drag_rect = ui.available_rect_before_wrap();
                             drag_rect.min.y = bar_rect.min.y;
                             drag_rect.max.y = bar_rect.max.y;
@@ -793,45 +791,57 @@ pub fn draw_launching_shell(
             });
         });
 
-    // 2. Framed Live Stage preview on the left (matching `compute_stage_rect(..., Session, 1.0)`).
-    let pad = (screen.x * 0.022).clamp(16.0, 32.0);
-    let top = TOP_BAR_H + 16.0;
-    let bottom = BOTTOM_BAR_H + 14.0;
-    let panel_w = (screen.x * 0.36).clamp(350.0, 490.0);
-    let avail_w = (screen.x - panel_w - pad * 3.0).max(240.0);
-    let avail_h = (screen.y - top - bottom).max(160.0);
-    let aspect = (screen.x / screen.y.max(1.0)).max(0.5);
-    let (sw, sh) = if avail_w / avail_h > aspect { (avail_h * aspect, avail_h) } else { (avail_w, avail_w / aspect) };
-    let stage = Rect::from_min_size(pos2(pad + (avail_w - sw) * 0.5, top + (avail_h - sh) * 0.5), vec2(sw, sh));
-
-    let pulse = if theme::effects() { (elapsed_secs * 2.6).sin() * 0.5 + 0.5 } else { 0.0 };
-    bg_p.rect_filled(stage, CornerRadius::same(10), theme::SURFACE);
-    let stage_hi = Rect::from_min_size(stage.min + vec2(10.0, 1.0), vec2((stage.width() - 20.0).max(0.0), 1.0));
-    bg_p.rect_filled(stage_hi, 0.5, Color32::from_white_alpha(24));
-    bg_p.rect_stroke(stage.expand(4.0), CornerRadius::same(13), Stroke::new(3.0, ACCENT.gamma_multiply(0.16 + 0.10 * pulse)), StrokeKind::Outside);
-    bg_p.rect_stroke(stage.expand(1.5), CornerRadius::same(10), Stroke::new(1.8, ACCENT.gamma_multiply(0.58)), StrokeKind::Outside);
-
-    // Pulsing PeerParty centerpiece + status inside the framed stage.
-    let center = stage.center();
-    fx::light(&bg_p, center - vec2(0.0, 26.0), vec2(96.0 + pulse * 18.0, 96.0 + pulse * 18.0), ACCENT.gamma_multiply(0.16 + 0.06 * pulse));
-    bg_p.circle_filled(center - vec2(0.0, 26.0), 42.0 + pulse * 10.0, ACCENT.gamma_multiply(0.10 * (1.0 - pulse * 0.4)));
-    bg_p.circle_stroke(center - vec2(0.0, 26.0), 30.0 + pulse * 6.0, Stroke::new(1.6, ACCENT.gamma_multiply(0.45)), );
-    shared::brand_mark(&bg_p, Rect::from_center_size(center - vec2(0.0, 26.0), vec2(36.0, 36.0)));
-
-    let wrap_w = (stage.width() - 48.0).max(120.0);
-    let stage_p = bg_p.with_clip_rect(stage.shrink(12.0));
-    let title_gal = stage_p.layout(t!("shell.launching_title", game = game_name), theme::strong(18.0), TEXT, wrap_w);
-    let title_y = center.y + 22.0;
-    stage_p.galley(pos2(center.x - title_gal.size().x * 0.5, title_y), title_gal.clone(), TEXT);
-    let sub_gal = stage_p.layout(
-        t!("shell.launching_sub", n = player_count),
-        theme::font(12.5),
-        TEXT2,
-        wrap_w,
-    );
-    stage_p.galley(pos2(center.x - sub_gal.size().x * 0.5, title_y + title_gal.size().y + 6.0), sub_gal, TEXT2);
+    // 2. Framed Live Stage preview on the left (exact `compute_stage_rect` + dark split-screen
+    // placeholder panes + bottom status pill matching `ShellUi`'s `Session` tab).
+    let stage = crate::host::shell_ui::compute_stage_rect(screen, crate::host::shell_ui::ShellTab::Session, 1.0);
+    let count = player_count.max(1);
+    let preset = match count {
+        1 => peerparty_protocol::session::LayoutPreset::Single,
+        2 => peerparty_protocol::session::LayoutPreset::Horizontal,
+        3 => peerparty_protocol::session::LayoutPreset::TopTwo,
+        _ => peerparty_protocol::session::LayoutPreset::Grid2x2,
+    };
+    let slots = preset.to_slots_for(count, 1);
+    if stage.width() > 60.0 && stage.height() > 40.0 {
+        for (i, slot) in slots.iter().enumerate() {
+            let mapped = crate::host::shell_ui::map_slot_to_stage(slot, stage);
+            if mapped.width() < 24.0 || mapped.height() < 16.0 {
+                continue;
+            }
+            let card = mapped.shrink(2.0);
+            let fill = Color32::from_rgba_unmultiplied(16, 20, 30, 238);
+            bg_p.rect_filled(card, 6.0, fill);
+            bg_p.rect_stroke(card, 6.0, Stroke::new(1.0, theme::line()), StrokeKind::Inside);
+            let lbl = t!("shell.pane_starting", n = i + 1);
+            let max_w = (card.width() - 16.0).max(20.0);
+            let mut font_px = (card.height() * 0.065).clamp(10.0, 15.0);
+            let mut gal = bg_p.layout_no_wrap(lbl.clone(), theme::strong(font_px), TEXT2);
+            if gal.size().x > max_w {
+                font_px = (font_px * (max_w / gal.size().x.max(1.0))).clamp(9.0, 15.0);
+                gal = bg_p.layout(lbl, theme::strong(font_px), TEXT2, max_w);
+            }
+            let clipped = bg_p.with_clip_rect(card);
+            clipped.galley(card.center() - gal.size() * 0.5, gal, TEXT2);
+        }
+    }
+    bg_p.rect_stroke(stage.expand(4.0), CornerRadius::same(13), Stroke::new(3.0, ACCENT.gamma_multiply(0.18)), StrokeKind::Outside);
+    bg_p.rect_stroke(stage.expand(1.5), CornerRadius::same(10), Stroke::new(1.8, ACCENT.gamma_multiply(0.62)), StrokeKind::Outside);
+    if stage.width() > 180.0 {
+        let pill_bg = Color32::from_rgba_unmultiplied(18, 22, 32, 238);
+        let lbl = t!("shell.starting_players", game = game_name, live = 0, total = count);
+        let gal = bg_p.layout_no_wrap(lbl, theme::strong(12.5), TEXT);
+        let pr = Rect::from_center_size(pos2(stage.center().x, stage.bottom() - 28.0), gal.size() + vec2(28.0, 16.0));
+        fx::shadow(&bg_p, pr, 10.0, 18, 6, 110);
+        bg_p.rect_filled(pr, 10.0, pill_bg);
+        let top_hi = Rect::from_min_size(pr.min + vec2(10.0, 1.0), vec2((pr.width() - 20.0).max(0.0), 1.0));
+        bg_p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(26));
+        bg_p.rect_stroke(pr, 10.0, Stroke::new(1.2, ACCENT), StrokeKind::Inside);
+        bg_p.galley(pr.center() - gal.size() * 0.5, gal, TEXT);
+    }
 
     // 3. Matching right-side Session panel.
+    let pad = (screen.x * 0.022).clamp(16.0, 32.0);
+    let panel_w = (screen.x * 0.36).clamp(350.0, 490.0);
     let panel_rect = Rect::from_min_max(
         pos2(screen.x - panel_w - pad, TOP_BAR_H + 16.0),
         pos2(screen.x - pad, screen.y - BOTTOM_BAR_H - 14.0),

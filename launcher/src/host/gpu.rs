@@ -10,9 +10,9 @@
 //! with vsync, and signals each copy's release fence after. The CPU never waits for a
 //! copy, and a copy never waits for it.
 //!
-//! A pane whose copy has no frame here yet (another adapter, a graphics API that doesn't
-//! share textures, or before its first frame) keeps its DWM thumbnail: `live` says which
-//! panes this draws, and the window hides only those thumbnails.
+//! A pane whose copy's shared textures fail to open here (another adapter or a graphics
+//! device failure) reports its failure through `failed` so the window can fall back to a
+//! DWM thumbnail for that pane alone; `live` says which panes this draws.
 //!
 //! Colour: each copy's frames come with the colour space its game set (`SurfaceMsg::
 //! color_space`): sRGB, scRGB (linear float) or HDR10 (PQ-encoded BT.2020). On a monitor
@@ -329,6 +329,10 @@ struct Shared {
     want: Mutex<(u64, Vec<PaneDraw>)>,
     /// Which panes the thread draws.
     live: Mutex<Vec<bool>>,
+    /// Which panes failed to open their shared surface on this GPU device.
+    failed: Mutex<Vec<bool>>,
+    /// Whether the GPU device itself failed to initialize for the copies' adapter.
+    device_failed: AtomicBool,
     /// GPU `egui` UI layers: Layer 0 (underlay / shell) and Layer 2 (overlay / Layout Studio).
     ui: Mutex<UiLayers>,
     /// Optional GPU stage zoom transform (zoom-out shell frame without resizing games).
@@ -423,6 +427,8 @@ impl Gpu {
         let shared = Arc::new(Shared {
             want: Mutex::new((0, Vec::new())),
             live: Mutex::new(Vec::new()),
+            failed: Mutex::new(Vec::new()),
+            device_failed: AtomicBool::new(false),
             ui: Mutex::new(UiLayers::default()),
             stage: Mutex::new((0, None)),
             sync_interval: AtomicU32::new(1),
@@ -482,6 +488,12 @@ impl Gpu {
         self.shared.live.lock().unwrap_or_else(|e| e.into_inner()).get(i).copied().unwrap_or(false)
     }
 
+    /// Whether pane `i` (or the GPU device itself) failed to open/draw its frames.
+    pub fn failed(&self, i: usize) -> bool {
+        self.shared.device_failed.load(Ordering::Acquire)
+            || self.shared.failed.lock().unwrap_or_else(|e| e.into_inner()).get(i).copied().unwrap_or(false)
+    }
+
     /// Queues an `egui` underlay texture delta in-order without waking the render thread
     /// (used by offscreen warm-up passes prior to submitting the first `set_underlay`).
     pub fn queue_underlay_delta(&self, delta: eframe::egui::TexturesDelta) {
@@ -502,13 +514,13 @@ impl Gpu {
     /// Updates GPU Layer 0 (underlay / launcher shell) and queues any `egui` texture deltas.
     #[allow(dead_code)]
     pub fn set_underlay(&self, layer: Option<super::gpu_egui::EguiLayer>, delta: eframe::egui::TexturesDelta) {
-        self.shared.hold_frame.store(false, Ordering::Release);
         let mut ui = self.shared.ui.lock().unwrap_or_else(|e| e.into_inner());
         ui.underlay = layer;
         if !delta.is_empty() {
             ui.underlay_deltas.push(delta);
         }
         ui.rev = ui.rev.wrapping_add(1);
+        self.shared.hold_frame.store(false, Ordering::Release);
         drop(ui);
         unsafe { SetEvent(self.wake.0) };
     }
@@ -516,13 +528,45 @@ impl Gpu {
     /// Updates GPU Layer 2 (live overlay / Layout Studio / Input Stage) and queues any
     /// `egui` texture deltas.
     pub fn set_overlay(&self, layer: Option<super::gpu_egui::EguiLayer>, delta: eframe::egui::TexturesDelta) {
-        self.shared.hold_frame.store(false, Ordering::Release);
         let mut ui = self.shared.ui.lock().unwrap_or_else(|e| e.into_inner());
         ui.overlay = layer;
         if !delta.is_empty() {
             ui.overlay_deltas.push(delta);
         }
         ui.rev = ui.rev.wrapping_add(1);
+        self.shared.hold_frame.store(false, Ordering::Release);
+        drop(ui);
+        unsafe { SetEvent(self.wake.0) };
+    }
+
+    /// Atomically clears Layer 0 (underlay) and evicts its texture cache while installing
+    /// Layer 2 (overlay) and `stage`, releasing `hold_frame` and waking the render thread
+    /// once so the handoff completes in a single `Present()` with zero empty/black frame.
+    pub fn swap_underlay_to_overlay(
+        &self,
+        layer: Option<super::gpu_egui::EguiLayer>,
+        delta: eframe::egui::TexturesDelta,
+        stage: Option<StageTransform>,
+    ) {
+        {
+            let mut s = self.shared.stage.lock().unwrap_or_else(|e| e.into_inner());
+            if s.1 != stage {
+                s.0 = s.0.wrapping_add(1);
+                s.1 = stage;
+            }
+        }
+        let mut ui = self.shared.ui.lock().unwrap_or_else(|e| e.into_inner());
+        ui.underlay = None;
+        for mut d in ui.underlay_deltas.drain(..) {
+            d.clear();
+        }
+        ui.evict_underlay = true;
+        ui.overlay = layer;
+        if !delta.is_empty() {
+            ui.overlay_deltas.push(delta);
+        }
+        ui.rev = ui.rev.wrapping_add(1);
+        self.shared.hold_frame.store(false, Ordering::Release);
         drop(ui);
         unsafe { SetEvent(self.wake.0) };
     }
@@ -2508,6 +2552,7 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
         }
         let Some(r) = gpu.as_mut() else {
             set_live(shared, &panes, false);
+            set_failed_with_uninit(shared, &panes, failed_luid.is_some(), true);
             continue;
         };
         if shared.hold_frame.load(Ordering::Acquire) && panes.is_empty() {
@@ -2536,6 +2581,7 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
                 reset_gpu(&mut panes);
                 gpu = None;
                 failed_luid = None;
+                set_failed(shared, &panes, false);
                 continue;
             } else if want_comp {
                 r.dcomp_failed = true;
@@ -2585,8 +2631,10 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
             gpu = None;
             prefer = Some(other);
             set_live(shared, &panes, false);
+            set_failed(shared, &panes, false);
             continue;
         }
+        set_failed(shared, &panes, false);
         // Minimized: nothing is shown, so nothing is taken, uploaded or presented.
         if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(hwnd) } != 0 {
             set_live(shared, &panes, false);
@@ -2628,6 +2676,7 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
                     reset_gpu(&mut panes);
                     gpu = None;
                     failed_luid = None;
+                    set_failed(shared, &panes, false);
                     wait_timeouts = 0;
                 }
                 continue;
@@ -2651,6 +2700,7 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
             reset_gpu(&mut panes);
             gpu = None;
             failed_luid = None;
+            set_failed(shared, &panes, false);
             continue;
         };
         let _drawn = r.draw_layered(rtv, &mut panes, &take, underlay.as_ref(), &underlay_cache, overlay.as_ref(), &overlay_cache, stage);
@@ -2724,6 +2774,7 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
             reset_gpu(&mut panes);
             gpu = None;
             failed_luid = None;
+            set_failed(shared, &panes, false);
         }
     }
     for p in &panes {
@@ -2760,6 +2811,26 @@ fn set_live(shared: &Shared, panes: &[Pane], presenting: bool) {
     let mut l = shared.live.lock().unwrap_or_else(|e| e.into_inner());
     if l.len() != panes.len() || l.iter().zip(panes).any(|(&was, p)| was != has_frame(p)) {
         *l = panes.iter().map(has_frame).collect();
+    }
+}
+
+fn set_failed(shared: &Shared, panes: &[Pane], device_failed: bool) {
+    set_failed_with_uninit(shared, panes, device_failed, false);
+}
+
+fn set_failed_with_uninit(shared: &Shared, panes: &[Pane], device_failed: bool, uninit_gpu: bool) {
+    if shared.device_failed.load(Ordering::Acquire) != device_failed {
+        shared.device_failed.store(device_failed, Ordering::Release);
+    }
+    let is_failed = |p: &Pane| {
+        p.opened.is_none()
+            && p.previous.is_none()
+            && (p.failed.is_some()
+                || (uninit_gpu && p.draw.surface.as_ref().is_some_and(|s| s.pixels.is_none() && luid_of(s.textures[0]).is_none())))
+    };
+    let mut f = shared.failed.lock().unwrap_or_else(|e| e.into_inner());
+    if f.len() != panes.len() || f.iter().zip(panes).any(|(&was, p)| was != is_failed(p)) {
+        *f = panes.iter().map(is_failed).collect();
     }
 }
 
@@ -3482,6 +3553,53 @@ mod tests {
         assert_eq!(p.sharpen, 0.0, "1080x960 rotated 90° into 960x1080 is 1:1, not upscaled");
         let p_up = Display::SDR.params(0, FULL_UV, (540, 480), PaneRect { x: 0, y: 0, width: 960, height: 1080 }, true, 1);
         assert!(p_up.sharpen > 0.0, "half-res rotated pane should trigger CAS sharpening");
+    }
+
+    #[test]
+    fn set_failed_tracks_per_pane_and_device_failure_states() {
+        let shared = Shared {
+            want: Mutex::new((0, Vec::new())),
+            live: Mutex::new(Vec::new()),
+            failed: Mutex::new(Vec::new()),
+            device_failed: AtomicBool::new(false),
+            ui: Mutex::new(UiLayers::default()),
+            stage: Mutex::new((0, None)),
+            sync_interval: AtomicU32::new(1),
+            need_transparency: AtomicBool::new(true),
+            session_any_visible: AtomicBool::new(false),
+            presented_rev: std::sync::atomic::AtomicU64::new(0),
+            presented_size: std::sync::atomic::AtomicU64::new(0),
+            hold_frame: AtomicBool::new(false),
+            quit: AtomicBool::new(false),
+        };
+        let dummy = Arc::new(SharedSurface {
+            generation: 1,
+            pid: 1,
+            textures: [std::ptr::null_mut(); SLOTS],
+            content: std::ptr::null_mut(),
+            release: std::ptr::null_mut(),
+            format: 87,
+            color_space: 0,
+            size: (64, 64),
+            pixels: None,
+        });
+        let mut panes = vec![Pane::default(), Pane::default()];
+        set_failed(&shared, &panes, false);
+        assert!(!shared.device_failed.load(Ordering::Acquire));
+        assert_eq!(*shared.failed.lock().unwrap(), vec![false, false]);
+
+        panes[1].failed = Some(dummy);
+        set_failed(&shared, &panes, false);
+        assert_eq!(*shared.failed.lock().unwrap(), vec![false, true]);
+
+        set_failed(&shared, &panes, true);
+        assert!(shared.device_failed.load(Ordering::Acquire));
+        assert_eq!(*shared.failed.lock().unwrap(), vec![false, true]);
+
+        reset_gpu(&mut panes);
+        set_failed(&shared, &panes, false);
+        assert!(!shared.device_failed.load(Ordering::Acquire));
+        assert_eq!(*shared.failed.lock().unwrap(), vec![false, false]);
     }
 }
 

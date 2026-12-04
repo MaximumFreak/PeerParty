@@ -329,6 +329,7 @@ pub fn start_session(t: Target, base_env: ChildEnv, split: &SplitScreen, prefs: 
             layout: split.layout.clone(),
             bounds,
             monitors,
+            dwm,
             pixels,
             no_kbm: split.no_kbm,
             stagger: split.stagger,

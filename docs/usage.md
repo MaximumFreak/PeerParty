@@ -934,10 +934,11 @@ crashed.
 How the window shows the copies (the game panel's Advanced > Split screen):
 
 - `PEERPARTY_COMPOSITOR`: unset (**Frames**, recommended) draws each copy's frames on
-  the graphics card, from textures the copy shares with the window, and shows a copy's
-  own window in its pane where its frames can't be shared (another graphics card, or a
-  graphics API that can't share them). `dwm` (**Game windows**) always shows the copies'
-  own windows, for a game whose pane stays black. `pixels` (**Pixels**) copies the
+  the graphics card, from textures the copy shares with the window, and only falls back
+  to a DWM thumbnail for a pane if GPU frame capture fails (another graphics adapter or
+  device failure); loading panes stay on the starting placeholder until their first GPU
+  frame arrives. `dwm` (**Game windows**) always shows the copies' own windows through
+  DWM thumbnails, for a game whose pane stays black. `pixels` (**Pixels**) copies the
   frames through memory instead: slower, for trying that path.
 - `PEERPARTY_DXVK=<folder>` (environment only): the folder of a DXVK release you
   downloaded (`1`: `%LOCALAPPDATA%\peerparty\dxvk`). A Direct3D 9 game's split-screen

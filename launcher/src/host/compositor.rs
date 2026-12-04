@@ -10,10 +10,11 @@
 //! - On Windows, drawn by the window itself (gpu.rs) from the shared textures the copy's
 //!   hook copies each frame into (`HookMsg::Surface`, `set_surface`): Direct3D 11 and 12,
 //!   Vulkan and OpenGL games on the same graphics card as the window.
-//! - Otherwise (Direct3D 9, another graphics card, before the first frame), through a DWM
-//!   thumbnail of the copy's window (`DwmRegisterThumbnail`, from dwmapi.dll in System32
-//!   only), which needs nothing from the game's graphics. Each pane switches on its own:
-//!   its thumbnail hides once the window draws its frames.
+//! - Only when GPU frame capture fails for a pane (another adapter, handle duplication
+//!   or device failure) or when the user explicitly selects `PEERPARTY_COMPOSITOR=dwm`,
+//!   through a DWM thumbnail of the copy's window (`DwmRegisterThumbnail`, from dwmapi.dll
+//!   in System32 only), which needs nothing from the game's graphics. Panes waiting for
+//!   their first GPU frame never register a DWM thumbnail.
 //! - Elsewhere, the layout alone, with the same API: under Gamescope the copies' frames
 //!   come to this window through their hooks (not yet), since nothing shows over a game
 //!   there.
@@ -356,6 +357,9 @@ pub struct CompositorWindow {
     upscale: bool,
     /// Current VSync interval propagated to all outputs (including newly opened ones).
     sync_interval: u8,
+    /// Explicit DWM thumbnail mode (`PEERPARTY_COMPOSITOR=dwm`): skips GPU frame capture
+    /// while keeping `HostWindow.gpu` available for Layer 2 `ShellUi`.
+    dwm_mode: bool,
     /// Window metadata for lazily opening secondary monitor outputs when panes move there.
     title: String,
     exe: PathBuf,
@@ -400,6 +404,7 @@ impl CompositorWindow {
             render_scale: 100,
             upscale: true,
             sync_interval: 1,
+            dwm_mode: false,
             title: String::new(),
             exe: PathBuf::new(),
             open_windows: false,
@@ -452,8 +457,8 @@ impl CompositorWindow {
         }
     }
 
-    /// True if pane `i` has an attached game window (used to distinguish window-capture
-    /// fallback from a copy that is still starting).
+    /// True if pane `i` has an attached game window.
+    #[allow(dead_code)]
     pub fn has_window(&self, i: usize) -> bool {
         #[cfg(windows)]
         {
@@ -464,6 +469,31 @@ impl CompositorWindow {
         {
             let _ = i;
             false
+        }
+    }
+
+    /// True if pane `i` is actively showing through DWM thumbnail fallback (either explicit
+    /// `PEERPARTY_COMPOSITOR=dwm` or after GPU capture failed for that pane).
+    pub fn is_dwm_fallback(&self, i: usize) -> bool {
+        #[cfg(windows)]
+        {
+            let m = self.pane_monitor(i);
+            return self.outputs.get(m).and_then(Option::as_ref).is_some_and(|w| w.is_dwm_fallback(i));
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = i;
+            false
+        }
+    }
+
+    /// Enables or disables explicit DWM thumbnail mode (`PEERPARTY_COMPOSITOR=dwm`) across
+    /// all active outputs (and any secondary outputs opened later).
+    pub fn set_dwm_mode(&mut self, dwm: bool) {
+        self.dwm_mode = dwm;
+        #[cfg(windows)]
+        for w in self.outputs.iter_mut().flatten() {
+            w.set_dwm_mode(dwm);
         }
     }
 
@@ -559,6 +589,7 @@ impl CompositorWindow {
                     if let Some(win) = w.as_mut() {
                         win.set_upscale(self.upscale);
                         win.set_sync_interval(self.sync_interval);
+                        win.set_dwm_mode(self.dwm_mode);
                         if let Some(b) = win.client_bounds()
                             && b != self.monitors[m]
                         {
@@ -847,7 +878,12 @@ impl CompositorWindow {
             if !self.outputs.iter().any(Option::is_some) {
                 return true;
             }
-            let Some(s) = super::gpu::SharedSurface::duplicate(m) else { return false };
+            let Some(s) = super::gpu::SharedSurface::duplicate(m) else {
+                if let Some(w) = self.outputs.get_mut(mon).and_then(Option::as_mut) {
+                    w.mark_surface_failed(i);
+                }
+                return false;
+            };
             let surface = Arc::new(s);
             if self.cached_surfaces.len() <= i {
                 self.cached_surfaces.resize(i + 1, (None, None));
@@ -948,6 +984,9 @@ impl CompositorWindow {
 
     /// Whether any output window draws the copies' frames itself (so they should be shared).
     pub fn draws_frames(&self) -> bool {
+        if self.dwm_mode {
+            return false;
+        }
         #[cfg(windows)]
         return self.outputs.iter().flatten().any(|w| w.gpu.is_some());
         #[cfg(unix)]
@@ -1067,20 +1106,68 @@ impl CompositorWindow {
         let _ = (target_m, shown, instances);
     }
 
-    /// Blocks until monitor `m`'s GPU compositor has presented at least one
-    /// frame after this call begins (or until `timeout` elapses).
-    pub fn wait_for_present(&self, m: usize, timeout: std::time::Duration) {
+    /// Current DXGI `Present()` sequence number for monitor `m`.
+    pub fn present_seq(&self, m: usize) -> u64 {
         #[cfg(windows)]
         if let Some(gpu) = self.outputs.get(m).and_then(|o| o.as_ref()).and_then(|o| o.gpu.as_ref()) {
-            let before = gpu.present_seq();
-            gpu.wait_for_present(before, timeout);
+            return gpu.present_seq();
         }
         #[cfg(not(windows))]
-        let _ = (m, timeout);
+        let _ = m;
+        0
+    }
+
+    /// Blocks until monitor `m`'s GPU compositor has presented at least one
+    /// frame past `after` (or until `timeout` elapses).
+    pub fn wait_for_present_since(&self, m: usize, after: u64, timeout: std::time::Duration) {
+        #[cfg(windows)]
+        if let Some(gpu) = self.outputs.get(m).and_then(|o| o.as_ref()).and_then(|o| o.gpu.as_ref()) {
+            gpu.wait_for_present(after, timeout);
+        }
+        #[cfg(not(windows))]
+        let _ = (m, after, timeout);
+    }
+
+    /// Atomically swaps Layer 0 (launcher underlay) out and installs Layer 2 (overlay) plus
+    /// `stage` on monitor `m` in a single `Present()` with zero empty/black frame.
+    pub fn swap_underlay_to_overlay(
+        &mut self,
+        m: usize,
+        layer: Option<super::gpu_egui::EguiLayer>,
+        mut delta: eframe::egui::TexturesDelta,
+        stage: Option<([u32; 2], [f32; 4])>,
+    ) {
+        #[cfg(windows)]
+        {
+            let mut delivered = false;
+            for (idx, out) in self.outputs.iter_mut().enumerate() {
+                let Some(w) = out.as_mut() else { continue };
+                if idx == m {
+                    let st = stage.map(|(src, dest_rect)| super::gpu::StageTransform { source_size: (src[0], src[1]), dest_rect });
+                    w.apply_stage_local(st);
+                    if let Some(gpu) = w.gpu.as_ref() {
+                        let d = std::mem::take(&mut delta);
+                        gpu.swap_underlay_to_overlay(layer.clone(), d, st);
+                        delivered = true;
+                    }
+                } else if let Some(gpu) = w.gpu.as_ref() {
+                    gpu.clear_overlay();
+                }
+            }
+            if !delivered {
+                delta.clear();
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (m, layer, stage);
+            delta.clear();
+        }
     }
 
     /// Clears GPU Layer 0 (underlay / launcher shell) and evicts its texture cache across
     /// all monitor outputs once Layer 2 (`ShellUi`) is live.
+    #[allow(dead_code)]
     pub fn clear_underlay_and_evict(&self) {
         #[cfg(windows)]
         for out in self.outputs.iter().flatten() {
@@ -1659,13 +1746,13 @@ impl CompositorWindow {
 
 }
 
-/// True when a DWM fallback thumbnail should be visible. DWM thumbnails always composite
-/// above DirectComposition (`IDCompositionTarget`), so they are suppressed whenever
-/// `stage_transform` is active (zoomed-out shell) to avoid slicing off shell pills,
-/// cursors, Layout Studio handles, and popups.
+/// True when a DWM fallback thumbnail should be visible. DWM thumbnails are only allowed
+/// when explicitly selected (`PEERPARTY_COMPOSITOR=dwm`) or after GPU capture fails for
+/// that pane, and are suppressed whenever `stage_transform` is active (zoomed-out shell)
+/// because DWM thumbnails composite above DirectComposition (`IDCompositionTarget`).
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
-fn dwm_thumbnail_visible(stage_active: bool, dest: PaneRect) -> bool {
-    !stage_active && dest.width > 0 && dest.height > 0
+fn dwm_thumbnail_visible(allow_dwm: bool, stage_active: bool, dest: PaneRect) -> bool {
+    allow_dwm && !stage_active && dest.width > 0 && dest.height > 0
 }
 
 #[cfg(windows)]
@@ -2233,8 +2320,13 @@ pub(crate) mod win {
                     return 0;
                 }
             }
+            WM_ERASEBKGND => return 1,
             WM_PAINT => {
-                paint_labels(h, wd);
+                if wd.is_some_and(|d| d.stage_active.load(Ordering::Acquire)) {
+                    unsafe { windows_sys::Win32::Graphics::Gdi::ValidateRect(h, std::ptr::null()) };
+                } else {
+                    paint_labels(h, wd);
+                }
                 return 0;
             }
             // Ask the running game copies to close cleanly; the session ends with them.
@@ -2591,6 +2683,8 @@ pub(crate) mod win {
         grace_retried: bool,
         /// The window draws its frames itself: its thumbnail is hidden.
         drawn: bool,
+        /// Whether this pane is currently allowed to show a DWM fallback thumbnail.
+        dwm_allowed: bool,
         /// Its window's style and extended style before it was put in its pane, given
         /// back when the session's window goes while it's still there.
         style: (u32, u32),
@@ -2607,6 +2701,10 @@ pub(crate) mod win {
         shown: Vec<Option<Shown>>,
         /// Draws the copies' frames from their shared textures (gpu.rs).
         pub gpu: Option<Gpu>,
+        /// Explicit DWM thumbnail mode (`PEERPARTY_COMPOSITOR=dwm`).
+        dwm_mode: bool,
+        /// Per copy: `SharedSurface::duplicate` failed so DWM fallback is allowed.
+        surface_failed: Vec<bool>,
         /// Per copy: its ring block and textures, once its hook reported them.
         surfaces: Vec<(Option<Arc<RingBlock>>, Option<Arc<SharedSurface>>)>,
         /// Per copy: shared input mapping for GPU multi-mouse virtual cursor rendering.
@@ -2681,7 +2779,11 @@ pub(crate) mod win {
             let title_text = if title.trim().is_empty() { "PeerParty" } else { title.trim() };
             let title_w: Vec<u16> = title_text.encode_utf16().chain(Some(0)).collect();
             let hidden = std::env::var(peerparty_protocol::env::SESSION_HIDDEN).is_ok_and(|v| v.trim() == "1");
-            let wdata = Box::into_raw(Box::new(WindowData::new(monitor)));
+            let wdata_val = WindowData::new(monitor);
+            if crate::host::is_unified_shell_mode() {
+                wdata_val.stage_active.store(true, Ordering::Release);
+            }
+            let wdata = Box::into_raw(Box::new(wdata_val));
             if let Ok(mut list) = compositor_hwnds().lock() {
                 list.push(hwnd as usize);
             }
@@ -2727,6 +2829,8 @@ pub(crate) mod win {
                 wdata,
                 shown: Vec::new(),
                 gpu,
+                dwm_mode: false,
+                surface_failed: Vec::new(),
                 surfaces: Vec::new(),
                 pane_inputs: Vec::new(),
                 hidden_for_minimize: false,
@@ -2832,6 +2936,8 @@ pub(crate) mod win {
                 wdata,
                 shown: Vec::new(),
                 gpu,
+                dwm_mode: false,
+                surface_failed: Vec::new(),
                 surfaces: Vec::new(),
                 pane_inputs: Vec::new(),
                 hidden_for_minimize: false,
@@ -2882,6 +2988,9 @@ pub(crate) mod win {
             if let Some(slot) = self.surfaces.get_mut(i) {
                 *slot = (None, None);
             }
+            if let Some(f) = self.surface_failed.get_mut(i) {
+                *f = false;
+            }
             if let Some(d) = self.display.get_mut(i) {
                 d.0 = super::HIDDEN;
             }
@@ -2890,6 +2999,51 @@ pub(crate) mod win {
                 unsafe { ClipCursor(std::ptr::null()) };
             }
             self.push_panes();
+        }
+
+        pub fn set_dwm_mode(&mut self, dwm: bool) {
+            if self.dwm_mode != dwm {
+                self.dwm_mode = dwm;
+                for i in 0..self.shown.len() {
+                    let allow = self.pane_allows_dwm(i);
+                    if let Some(s) = self.shown[i].as_mut()
+                        && s.dwm_allowed != allow
+                    {
+                        s.dwm_allowed = allow;
+                        let (pane, src) = (s.display_pane, s.src_size);
+                        self.update(i, pane, Some(src).filter(|s| s.0 > 0), true, true);
+                    }
+                }
+                self.sync_transparency();
+            }
+        }
+
+        fn pane_gpu_failed(&self, i: usize) -> bool {
+            self.gpu.is_none()
+                || self.surface_failed.get(i).copied().unwrap_or(false)
+                || self.gpu.as_ref().is_some_and(|g| g.failed(i))
+        }
+
+        fn pane_allows_dwm(&self, i: usize) -> bool {
+            self.dwm_mode || self.pane_gpu_failed(i)
+        }
+
+        pub fn is_dwm_fallback(&self, i: usize) -> bool {
+            self.shown.get(i).and_then(Option::as_ref).is_some_and(|s| !s.drawn && self.pane_allows_dwm(i))
+        }
+
+        pub fn mark_surface_failed(&mut self, i: usize) {
+            if self.surface_failed.len() <= i {
+                self.surface_failed.resize(i + 1, false);
+            }
+            self.surface_failed[i] = true;
+            let allow = self.pane_allows_dwm(i);
+            if let Some(s) = self.shown.get_mut(i).and_then(Option::as_mut) {
+                s.dwm_allowed = allow;
+                let (pane, src) = (s.display_pane, s.src_size);
+                self.update(i, pane, Some(src).filter(|s| s.0 > 0), true, true);
+            }
+            self.sync_transparency();
         }
 
         pub fn set_upscale(&mut self, on: bool) {
@@ -3149,28 +3303,14 @@ pub(crate) mod win {
                 if !contain_window(self.hwnd, src, layout_pane, bounds, minimized) {
                     self.notes.push((i, format!("session: the game's window 0x{source:x} isn't answering (busy or hung): put in its pane once it does")));
                 }
-                // A copy that made a new window (a mode switch, a device reset) may still
-                // be handing over frames this window draws: skip registering a thumbnail
-                // while GPU capture is already live so no hidden DWM thumbnail sits on
-                // the compositor HWND.
                 let drawn = self.gpu.as_ref().is_some_and(|g| g.live(i));
-                let mut thumbnail: Thumbnail = 0;
                 if drawn {
                     self.notes.push((i, format!("session: the game's window is now 0x{source:x}; its pane keeps drawing the frames it hands over")));
-                } else {
-                    // The thumbnail is only the fallback for frames the window can't draw
-                    // itself: without one, the pane and its input still work.
-                    match dwm() {
-                        Some(dwm) if unsafe { (dwm.register)(self.hwnd, src, &mut thumbnail) } >= 0 => {}
-                        _ => {
-                            thumbnail = 0;
-                            self.notes.push((i, format!("session: no DWM thumbnail of the game's window 0x{source:x}: its pane shows only the frames it hands over")));
-                        }
-                    }
                 }
+                let dwm_allowed = self.pane_allows_dwm(i);
                 self.shown[i] = Some(Shown {
                     source,
-                    thumbnail,
+                    thumbnail: 0,
                     layout_pane,
                     bounds,
                     display_pane,
@@ -3183,6 +3323,7 @@ pub(crate) mod win {
                     adopted_at: Instant::now(),
                     grace_retried: false,
                     drawn,
+                    dwm_allowed,
                     style,
                 });
                 self.update(i, display_pane, viewport, true, true);
@@ -3207,6 +3348,11 @@ pub(crate) mod win {
         pub fn set_surface(&mut self, i: usize, surface: Option<Arc<SharedSurface>>, ring: Option<Arc<RingBlock>>) {
             if self.surfaces.len() <= i {
                 self.surfaces.resize(i + 1, (None, None));
+            }
+            if surface.is_some()
+                && let Some(f) = self.surface_failed.get_mut(i)
+            {
+                *f = false;
             }
             self.surfaces[i] = (ring, surface);
             // Fitted to the new frames' size before the drawing thread hears of them.
@@ -3242,12 +3388,13 @@ pub(crate) mod win {
                 })
                 .collect();
             gpu.set(panes);
-            let live: Vec<bool> = (0..self.shown.len()).map(|i| gpu.live(i)).collect();
-            for (i, drawn) in live.into_iter().enumerate() {
+            let states: Vec<(bool, bool)> = (0..self.shown.len()).map(|i| (gpu.live(i), self.pane_allows_dwm(i))).collect();
+            for (i, (drawn, allow)) in states.into_iter().enumerate() {
                 if let Some(s) = self.shown[i].as_mut()
-                    && s.drawn != drawn
+                    && (s.drawn != drawn || s.dwm_allowed != allow)
                 {
                     s.drawn = drawn;
+                    s.dwm_allowed = allow;
                     let (pane, src) = (s.display_pane, s.src_size);
                     self.update(i, pane, Some(src).filter(|s| s.0 > 0), true, true);
                 }
@@ -3265,14 +3412,14 @@ pub(crate) mod win {
             let has_labels = self.data().labels.lock().is_ok_and(|l| !l.is_empty());
             let mut any_drawn = false;
             let mut need_fallback = false;
-            for slot in &self.shown {
+            for (i, slot) in self.shown.iter().enumerate() {
                 let Some(s) = slot.as_ref() else { continue };
                 let visible = s.display_pane.width > 0 && s.display_pane.height > 0;
                 if s.drawn {
                     if visible {
                         any_drawn = true;
                     }
-                } else if visible || s.thumbnail != 0 {
+                } else if s.thumbnail != 0 || (visible && self.pane_allows_dwm(i)) {
                     need_fallback = true;
                 }
             }
@@ -3522,14 +3669,15 @@ pub(crate) mod win {
             let mut state: Vec<(PaneRect, PaneState)> = (0..instances.len())
                 .map(|i| {
                     let pane = self.display.get(i).map(|d| d.0).unwrap_or(super::HIDDEN);
-                    let window = self.shown.get(i).is_some_and(|s| s.is_some());
-                    let frames = self.surfaces.get(i).is_some_and(|s| s.1.is_some());
+                    let shown = self.shown.get(i).and_then(Option::as_ref);
+                    let window = shown.is_some();
+                    let drawn = shown.is_some_and(|s| s.drawn) || self.gpu.as_ref().is_some_and(|g| g.live(i));
                     let what = if instances[i].gone {
                         PaneState::Closed
-                    } else if !window && !frames {
-                        PaneState::Starting
-                    } else {
+                    } else if drawn || (self.pane_allows_dwm(i) && window) {
                         PaneState::Game
+                    } else {
+                        PaneState::Starting
                     };
                     (pane, what)
                 })
@@ -3716,15 +3864,16 @@ pub(crate) mod win {
                     ),
                 ));
             }
+            let allow_dwm = self.pane_allows_dwm(i);
             let Some(s) = self.shown[i].as_mut() else { return };
             s.display_pane = display_pane;
             s.dest = dest;
             s.uv = uv;
             s.src_size = src_size;
-            // Unregister DWM thumbnails once GPU capture is live so hidden thumbnails
-            // aren't left attached to the compositor HWND; re-register only if this pane
-            // falls back to thumbnail mode.
-            if s.drawn {
+            s.dwm_allowed = allow_dwm;
+            // Register DWM thumbnails only when explicitly requested (`PEERPARTY_COMPOSITOR=dwm`)
+            // or after GPU capture fails for this pane; otherwise unregister any lingering handle.
+            if s.drawn || !allow_dwm {
                 if s.thumbnail != 0 {
                     if let Some(dwm) = dwm {
                         unsafe { (dwm.unregister)(s.thumbnail) };
@@ -3733,7 +3882,7 @@ pub(crate) mod win {
                 }
                 return;
             }
-            let visible = super::dwm_thumbnail_visible(self.stage_transform.is_some(), dest);
+            let visible = super::dwm_thumbnail_visible(allow_dwm, self.stage_transform.is_some(), dest);
             if visible && s.thumbnail == 0
                 && let Some(dwm) = dwm
             {
@@ -3756,30 +3905,36 @@ pub(crate) mod win {
             }
         }
 
+        #[allow(dead_code)]
         pub fn has_window(&self, i: usize) -> bool {
             self.shown.get(i).is_some_and(Option::is_some)
         }
 
-        /// Updates the stage zoom transform for GPU panes, suppressing DWM fallback
-        /// thumbnails while zoomed out so they cannot composite above DirectComposition.
-        pub fn set_stage_transform(&mut self, stage: Option<crate::host::gpu::StageTransform>) {
-            if let Some(gpu) = self.gpu.as_ref() {
-                gpu.set_stage_transform(stage);
-            }
-            if self.stage_transform == stage {
-                return;
-            }
+        /// Updates local stage state and DWM thumbnail suppression without waking `Gpu`
+        /// separately (used by `swap_underlay_to_overlay` for an atomic single-Present handoff).
+        pub fn apply_stage_local(&mut self, stage: Option<crate::host::gpu::StageTransform>) {
+            let changed = self.stage_transform != stage;
             self.stage_transform = stage;
             self.data().stage_active.store(stage.is_some(), Ordering::Release);
+            if !changed {
+                return;
+            }
             if stage.is_none() {
                 unsafe { windows_sys::Win32::Graphics::Gdi::InvalidateRect(self.hwnd, std::ptr::null(), 1) };
             }
             let Some(dwm) = dwm() else { return };
-            for s in self.shown.iter_mut().flatten() {
-                if s.drawn {
+            for i in 0..self.shown.len() {
+                let allow_dwm = self.pane_allows_dwm(i);
+                let Some(s) = self.shown[i].as_mut() else { continue };
+                s.dwm_allowed = allow_dwm;
+                if s.drawn || !allow_dwm {
+                    if s.thumbnail != 0 {
+                        unsafe { (dwm.unregister)(s.thumbnail) };
+                        s.thumbnail = 0;
+                    }
                     continue;
                 }
-                let visible = super::dwm_thumbnail_visible(stage.is_some(), s.dest);
+                let visible = super::dwm_thumbnail_visible(allow_dwm, stage.is_some(), s.dest);
                 if visible && s.thumbnail == 0 {
                     let mut thumb: Thumbnail = 0;
                     if unsafe { (dwm.register)(self.hwnd, s.source as HWND, &mut thumb) } >= 0 {
@@ -3799,6 +3954,15 @@ pub(crate) mod win {
                     unsafe { (dwm.update)(s.thumbnail, &props) };
                 }
             }
+        }
+
+        /// Updates the stage zoom transform for GPU panes, suppressing DWM fallback
+        /// thumbnails while zoomed out so they cannot composite above DirectComposition.
+        pub fn set_stage_transform(&mut self, stage: Option<crate::host::gpu::StageTransform>) {
+            if let Some(gpu) = self.gpu.as_ref() {
+                gpu.set_stage_transform(stage);
+            }
+            self.apply_stage_local(stage);
         }
     }
 
@@ -4240,15 +4404,25 @@ mod tests {
     }
 
     #[test]
-    fn dwm_thumbnails_suppressed_while_stage_transform_active() {
+    fn dwm_thumbnails_require_explicit_or_failure_allowance_and_hide_during_stage() {
         let pane = r(0, 0, 960, 1080);
         let empty = r(0, 0, 0, 0);
-        // Fullscreen gameplay (`stage_transform == None`): visible iff dest has area.
-        assert!(dwm_thumbnail_visible(false, pane));
-        assert!(!dwm_thumbnail_visible(false, empty));
+        // Default loading pane (`allow_dwm == false`): never shows a DWM thumbnail.
+        assert!(!dwm_thumbnail_visible(false, false, pane));
+        assert!(!dwm_thumbnail_visible(false, true, pane));
+        // Explicit `PEERPARTY_COMPOSITOR=dwm` or GPU failure (`allow_dwm == true`):
+        // visible in fullscreen gameplay iff dest has area.
+        assert!(dwm_thumbnail_visible(true, false, pane));
+        assert!(!dwm_thumbnail_visible(true, false, empty));
         // Zoomed-out shell (`stage_transform == Some(_)`): always suppressed so DWM
         // thumbnails never composite above DirectComposition shell UI.
-        assert!(!dwm_thumbnail_visible(true, pane));
-        assert!(!dwm_thumbnail_visible(true, empty));
+        assert!(!dwm_thumbnail_visible(true, true, pane));
+        assert!(!dwm_thumbnail_visible(true, true, empty));
+
+        // Explicit DWM mode skips GPU frame capture (`draws_frames == false`).
+        let mut c = CompositorWindow::new(LayoutPreset::Horizontal, HD, 2);
+        c.set_dwm_mode(true);
+        assert!(!c.draws_frames());
+        assert!(!c.is_dwm_fallback(0));
     }
 }

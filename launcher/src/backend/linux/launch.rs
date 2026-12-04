@@ -404,6 +404,7 @@ mod run {
             layout: split.layout.clone(),
             bounds,
             monitors,
+            dwm: compositor.as_deref().is_some_and(|v| v.trim().eq_ignore_ascii_case("dwm")),
             pixels: host::pixel_frames(compositor.as_deref()),
             no_kbm: split.no_kbm,
             stagger: split.stagger,

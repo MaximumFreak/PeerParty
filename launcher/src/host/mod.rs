@@ -658,6 +658,11 @@ pub fn set_unified_shell_mode(on: bool) {
     UNIFIED_SHELL_MODE.store(on, std::sync::atomic::Ordering::Release);
 }
 
+#[cfg(windows)]
+pub(crate) fn is_unified_shell_mode() -> bool {
+    UNIFIED_SHELL_MODE.load(std::sync::atomic::Ordering::Acquire)
+}
+
 /// Registers the main thread's persistent shell `HWND` so `CompositorWindow` adopts it
 /// for monitor 0 (morphing it in-place to borderless fullscreen and reusing its live
 /// `Gpu`) instead of creating a second window. Resets `CLOSE_ASKED` up front so an early
@@ -775,6 +780,7 @@ pub struct SessionLook {
     pub bounds: MonitorBounds,
     /// Ordered monitors available to the compositor (index 0 is the primary/chosen one).
     pub monitors: Vec<MonitorBounds>,
+    pub dwm: bool,
     pub pixels: bool,
     pub no_kbm: bool,
     pub stagger: StaggerMode,
@@ -827,6 +833,7 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
     // The window(s) are made on this thread, which hands them their messages (desktop::wait).
     let monitors = if look.monitors.is_empty() { vec![look.bounds] } else { look.monitors };
     let mut compositor = CompositorWindow::open_multi(look.layout, monitors, total, &title, exe);
+    compositor.set_dwm_mode(look.dwm);
     compositor.set_quality(look.render_scale, look.upscale);
     compositor.set_sync_interval(if look.sync { look.fps.sync_divisor() } else { 0 });
     let mut host = SessionHost::new(copies, Some(compositor), exe, prefs, packaged);
@@ -1336,16 +1343,17 @@ impl SessionHost {
             init_pad,
         );
         self.shell_unfocused = !desktop::in_front(std::process::id());
+        // Capture present sequence BEFORE pushing the first ShellUi frame, atomically swap
+        // underlay -> overlay+stage in a single Present(), flush DWM, and ONLY THEN call
+        // `update_capture()` (which hides the OS cursor) so the cursor never blinks out.
+        let before = self.compositor.as_ref().map_or(0, |c| c.present_seq(0));
+        self.frame_shell_inner(!self.shell_unfocused, true);
+        if let Some(c) = self.compositor.as_ref() {
+            c.wait_for_present_since(0, before, Duration::from_millis(150));
+            #[cfg(windows)]
+            crate::ui::shell_win::finish_session_morph_transition(c.hwnd() as windows_sys::Win32::Foundation::HWND);
+        }
         self.update_capture();
-        // Clear the launcher underlay while `hold_frame` is still active so `frame_shell()`
-        // atomically swaps straight into the fullscreen Session tab in a single Present().
-        if let Some(c) = self.compositor.as_ref() {
-            c.clear_underlay_and_evict();
-        }
-        self.frame_shell(!self.shell_unfocused);
-        if let Some(c) = self.compositor.as_ref() {
-            c.wait_for_present(0, Duration::from_millis(150));
-        }
     }
 
     /// Opens the Unified Zoom-Out Top-Tab Shell directly on `tab` (e.g., `Session` on
@@ -1788,6 +1796,10 @@ impl SessionHost {
     /// Runs one tick of the Unified Zoom-Out Top-Tab Shell (`Session` · `Layout` · `Inputs` ·
     /// `Performance` · `Play Together` · `Settings`) on Monitor 0's Layer 2 GPU swap chain.
     fn frame_shell(&mut self, accept_input: bool) {
+        self.frame_shell_inner(accept_input, false);
+    }
+
+    fn frame_shell_inner(&mut self, accept_input: bool, atomic_handoff: bool) {
         let Some((mon0, mon_count, active_mon_bounds)) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| {
             let mons = c.monitors();
             let active = self.shell_ui.studio.active_monitor.min(mons.len().saturating_sub(1));
@@ -1829,7 +1841,7 @@ impl SessionHost {
                 shell_ui::PaneVisualState::Closed
             } else if self.compositor.as_ref().is_some_and(|c| c.is_gpu_live(i)) {
                 shell_ui::PaneVisualState::GpuLive
-            } else if self.compositor.as_ref().is_some_and(|c| c.has_window(i)) {
+            } else if self.compositor.as_ref().is_some_and(|c| c.is_dwm_fallback(i)) {
                 shell_ui::PaneVisualState::FallbackLive
             } else {
                 shell_ui::PaneVisualState::Starting
@@ -1924,15 +1936,24 @@ impl SessionHost {
             accept_input,
         );
         if let Some(c) = self.compositor.as_mut() {
-            c.set_stage_transform(0, stage_px.map(|r| ([active_mon_bounds.width, active_mon_bounds.height], r)));
-            if use_gpu {
+            let stage_arg = stage_px.map(|r| ([active_mon_bounds.width, active_mon_bounds.height], r));
+            if atomic_handoff && use_gpu {
                 if let Some((layer, delta)) = frame {
-                    c.set_overlay_ui(0, Some(layer), delta);
+                    c.swap_underlay_to_overlay(0, Some(layer), delta, stage_arg);
+                } else {
+                    c.swap_underlay_to_overlay(0, None, eframe::egui::TexturesDelta::default(), stage_arg);
                 }
             } else {
-                #[cfg(unix)]
-                if let Some(ov) = self.shell_ui.canvas_overlay_rgba() {
-                    c.set_overlay_pixels(0, Some(ov));
+                c.set_stage_transform(0, stage_arg);
+                if use_gpu {
+                    if let Some((layer, delta)) = frame {
+                        c.set_overlay_ui(0, Some(layer), delta);
+                    }
+                } else {
+                    #[cfg(unix)]
+                    if let Some(ov) = self.shell_ui.canvas_overlay_rgba() {
+                        c.set_overlay_pixels(0, Some(ov));
+                    }
                 }
             }
         }
