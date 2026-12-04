@@ -24,7 +24,7 @@ pub mod icons;
 mod input_stage;
 mod library;
 mod lnk;
-mod covers;
+pub(crate) mod covers;
 pub mod mainexe;
 mod pattern;
 mod padgate;
@@ -32,8 +32,9 @@ mod pads;
 pub mod scan;
 pub mod settings;
 pub mod shared;
+pub(crate) mod shell_chrome;
 #[cfg(windows)]
-mod shell_win;
+pub(crate) mod shell_win;
 mod saves;
 pub mod store;
 pub mod theme;
@@ -671,7 +672,28 @@ impl SystemChecks {
     }
 }
 
-struct App {
+/// A game launch requested from the embedded in-game Library tab that should close the
+/// current split-screen session and launch the newly selected game cleanly.
+#[derive(Clone, Debug)]
+pub(crate) struct SwitchGameRequest {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub key: String,
+    pub name: String,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub args: Vec<String>,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub split_players: u8,
+}
+
+/// Outcome returned by `App::draw_library_embedded` each frame inside `ShellUi`.
+#[derive(Default)]
+pub(crate) struct EmbeddedLibraryOutcome {
+    pub resume: bool,
+    pub close_session: bool,
+    pub switch_game: Option<SwitchGameRequest>,
+}
+
+pub(crate) struct App {
     ctx: egui::Context,
     settings: Settings,
     /// The settings as last loaded or saved here, for 3-way locked merging (`save_over`).
@@ -707,6 +729,13 @@ struct App {
     /// Queued in-process split-screen launch `(key, name, cli_args, players)` picked up by
     /// the Unified GPU Shell loop after cover art has been evicted.
     pending_inprocess_split: Option<(String, String, Vec<String>, u8)>,
+    /// True while this `App` is embedded inside a live in-game `ShellUi` session.
+    embedded_live_session: bool,
+    /// Whether `lib` has already kicked off a disk scan (embedded CLI launches defer it
+    /// until the user actually opens the Library tab).
+    library_scan_started: bool,
+    /// Pending confirmation to close the current live session and launch another game.
+    pending_switch_game: Option<SwitchGameRequest>,
 }
 
 /// The window's place to remember now, from its viewport: None while minimized or not
@@ -776,9 +805,248 @@ impl App {
             window_settling: None,
             inprocess_split_enabled: false,
             pending_inprocess_split: None,
+            embedded_live_session: false,
+            library_scan_started: scan,
+            pending_switch_game: None,
         };
         app.rebuild();
         app
+    }
+
+    /// Creates a lightweight embedded `App` for CLI-launched split-screen sessions (skips the
+    /// welcome modal and defers library disk scanning until the user opens the Library tab).
+    pub(crate) fn new_embedded(ctx: egui::Context) -> App {
+        let settings = Settings::load();
+        let mut app = Self::with(ctx, settings, false);
+        app.welcome = None;
+        app.embedded_live_session = true;
+        app.library_scan_started = false;
+        app
+    }
+
+    /// Rebinds this `App` to `ShellUi`'s `egui::Context` when entering an in-game session.
+    pub(crate) fn attach_embedded(&mut self, ctx: egui::Context, live_session: bool) {
+        self.ctx = ctx;
+        self.icons.icons.clear();
+        // Pause launcher's PadThread while SessionHost's InputHub owns controller polling.
+        self.nav.pads.set_front(false);
+        self.embedded_live_session = live_session;
+        self.pending_switch_game = None;
+        let loaded = Settings::load();
+        if !loaded.unread {
+            self.settings = loaded.clone();
+            self.settings_base = loaded;
+            self.settings_seen = store::Settings::modified();
+        }
+        self.lib.reload_recent();
+        self.lib.rebuild(&self.settings);
+    }
+
+    /// True if an embedded modal (such as Input Stage) or Switch Game confirmation is open.
+    pub(crate) fn has_embedded_modal(&self) -> bool {
+        self.input_stage.is_some() || self.pending_switch_game.is_some()
+    }
+
+    /// Closes an active embedded modal on Esc/B; returns true if one was closed.
+    pub(crate) fn dismiss_embedded_modal(&mut self) -> bool {
+        if self.input_stage.take().is_some() {
+            return true;
+        }
+        if self.pending_switch_game.take().is_some() {
+            return true;
+        }
+        false
+    }
+
+    /// Detaches from an in-game session so the `App` can cleanly return to the desktop shell.
+    pub(crate) fn detach_embedded(&mut self) {
+        self.embedded_live_session = false;
+        self.pending_switch_game = None;
+        self.icons.icons.clear();
+    }
+
+    /// Evicts cached game icon textures (paired with `ctx.forget_all_images()`).
+    pub(crate) fn clear_cached_textures(&mut self) {
+        self.icons.icons.clear();
+    }
+
+    /// Advances background scan/icon/update/firewall/snackbar state while embedded in `ShellUi`.
+    pub(crate) fn step_embedded(&mut self, ctx: &egui::Context) {
+        if self.lib.poll_scan(&self.settings) {
+            self.rekey_moved_games();
+        }
+        self.icons.poll(ctx);
+        self.updates_tick(ctx);
+        self.tick();
+    }
+
+    /// Number of games currently in the library (for the top-bar badge).
+    pub(crate) fn library_count(&self) -> usize {
+        self.lib.entries.len()
+    }
+
+    /// Syncs preference changes initiated by `SessionHost` (e.g. room code or toggles) into `App`.
+    pub(crate) fn sync_prefs_from_host(&mut self, prefs: &store::Prefs) {
+        if self.settings.prefs != *prefs {
+            self.settings.prefs = prefs.clone();
+            self.settings_base.prefs = prefs.clone();
+            self.settings_seen = store::Settings::modified();
+        }
+    }
+
+    /// Queues a game switch requested from the in-game Library so the desktop shell launches it
+    /// with full 1P, 2P non-split, or split-screen handling after the previous session exits.
+    #[cfg(windows)]
+    pub(crate) fn queue_inprocess_switch(&mut self, req: SwitchGameRequest) {
+        self.lib.selected = Some(req.key.clone());
+        self.play(&req.key);
+    }
+
+    /// Draws the complete PeerParty Library (grid, covers, search, categories, game detail
+    /// drawer, Input Stage modal, Saves, and Switch Game confirmation) inside `ShellUi`.
+    pub(crate) fn draw_library_embedded(
+        &mut self,
+        ui: &mut egui::Ui,
+        live_game_name: &str,
+        live_players: usize,
+        live_fps: f32,
+        confirm_close: &mut bool,
+    ) -> EmbeddedLibraryOutcome {
+        if !self.library_scan_started {
+            self.library_scan_started = true;
+            self.lib.rescan(ui.ctx(), &self.settings);
+        }
+        let mut outcome = EmbeddedLibraryOutcome::default();
+        let ctx = ui.ctx().clone();
+
+        // Compact "Now Playing" live session strip at the top of the embedded Library.
+        egui::Frame::new()
+            .fill(theme::CARD)
+            .stroke(egui::Stroke::new(1.0, theme::line()))
+            .corner_radius(egui::CornerRadius::same(theme::R_MD))
+            .inner_margin(Margin::symmetric(14, 9))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    let (dr, _) = ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover());
+                    ui.painter().circle_filled(dr.center(), 4.2, theme::GOOD);
+                    ui.painter().circle_filled(dr.center(), 7.5, theme::GOOD.gamma_multiply(0.22));
+                    let title = if live_game_name.is_empty() { "Live Session" } else { live_game_name };
+                    ui.label(egui::RichText::new(format!("{title} is live")).font(theme::strong(13.5)).color(TEXT));
+                    let stat = if live_fps >= 1.0 {
+                        format!("{live_players}P · {:.0} FPS", live_fps)
+                    } else {
+                        format!("{live_players}P")
+                    };
+                    shell_chrome::status_pill(ui, &stat, Some(theme::GOOD), false);
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if shell_chrome::resume_button(ui, "▶ Return to Game").clicked() {
+                            outcome.resume = true;
+                        }
+                        let close_lbl = if *confirm_close { "Confirm Close Session" } else { "Close Session" };
+                        if shell_chrome::danger_button(ui, close_lbl, *confirm_close) {
+                            if *confirm_close {
+                                outcome.close_session = true;
+                                *confirm_close = false;
+                            } else {
+                                *confirm_close = true;
+                            }
+                        }
+                    });
+                });
+            });
+
+        // Inline Switch Game confirmation bar when the player clicked Play on another game.
+        if let Some(req) = self.pending_switch_game.clone() {
+            ui.add_space(8.0);
+            egui::Frame::new()
+                .fill(ACCENT.gamma_multiply(0.14))
+                .stroke(egui::Stroke::new(1.2, ACCENT.gamma_multiply(0.65)))
+                .corner_radius(egui::CornerRadius::same(theme::R_MD))
+                .inner_margin(Margin::symmetric(14, 10))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!("Switch to {}? This will close {} and launch {}.", req.name, live_game_name, req.name))
+                                .font(theme::strong(13.0))
+                                .color(TEXT),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if shell_chrome::pill_button(ui, "Cancel", false) {
+                                self.pending_switch_game = None;
+                            }
+                            if shell_chrome::resume_button(ui, "Switch Game").clicked() {
+                                outcome.switch_game = self.pending_switch_game.take();
+                            }
+                        });
+                    });
+                });
+        }
+
+        ui.add_space(6.0);
+
+        // Full Library grid + right-side Game Details drawer inside the remaining space.
+        let mut content = ui.available_rect_before_wrap();
+        if let Some(key) = self.lib.selected.clone() {
+            let wide = ui.available_width() >= 1120.0;
+            egui::Panel::right("embedded-game-details")
+                .resizable(false)
+                .show_separator_line(false)
+                .exact_size(if wide { 404.0 } else { 372.0 })
+                .frame(egui::Frame::new().fill(theme::SURFACE).corner_radius(egui::CornerRadius::same(theme::R_MD)).inner_margin(Margin::ZERO))
+                .show(ui, |ui| self.details(ui, key));
+        }
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(Color32::TRANSPARENT).inner_margin(Margin { left: 4, right: 12, top: 0, bottom: 0 }))
+            .show(ui, |ui| {
+                content = ui.max_rect();
+                let p = ui.painter();
+                let full = ui.clip_rect();
+                fx::light(p, pos2(full.left() + full.width() * 0.3, full.top() - 40.0), vec2(full.width() * 0.6, 260.0), ACCENT.gamma_multiply(0.06));
+                self.library(ui);
+            });
+
+        if let Some(mut stage) = self.input_stage.take() {
+            let key = stage.game_key.clone();
+            let mut o = self.settings.options(&key);
+            let count = usize::from(o.players.clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8));
+            let names: Vec<String> = (0..count).map(|i| self.player_name(i as u32)).collect();
+            let pads = self.nav.pads.devices();
+            let active_pad = self.nav.pads.active_device();
+            let kbm = crate::host::input_hub::list_kbm_devices();
+            let (closed, changed) = input_stage::show_modal(&ctx, &mut stage, &mut o, &names, &pads, active_pad.as_ref(), &kbm);
+            if changed {
+                self.settings.games.insert(key, o);
+                self.save_settings();
+            }
+            if !closed {
+                self.input_stage = Some(stage);
+            }
+        }
+        self.snackbar(&ctx, content);
+        outcome
+    }
+
+    /// Draws the complete Play Together page inside `ShellUi`; returns `(before, after)` `Prefs`
+    /// whenever any setting changed so the live session diffs only the edited fields.
+    pub(crate) fn draw_together_embedded(&mut self, ui: &mut egui::Ui) -> Option<(store::Prefs, store::Prefs)> {
+        let before = self.settings.prefs.clone();
+        let content = ui.available_rect_before_wrap();
+        self.together_page(ui);
+        self.snackbar(ui.ctx(), content);
+        (self.settings.prefs != before).then(|| (before, self.settings.prefs.clone()))
+    }
+
+    /// Draws the complete Settings page inside `ShellUi`; returns `(before, after)` `Prefs`
+    /// whenever any preference changed so the live session diffs only the edited fields.
+    pub(crate) fn draw_settings_embedded(&mut self, ui: &mut egui::Ui) -> Option<(store::Prefs, store::Prefs)> {
+        let before = self.settings.prefs.clone();
+        let content = ui.available_rect_before_wrap();
+        self.settings_page(ui);
+        self.snackbar(ui.ctx(), content);
+        (self.settings.prefs != before).then(|| (before, self.settings.prefs.clone()))
     }
 
     #[cfg(windows)]
@@ -1018,6 +1286,15 @@ impl App {
         let first = 1;
         let split_players = if o.uses_split_screen() && g.source != Source::Xbox { o.players.clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8) } else { 0 };
         let plan = plan(self.command(&g, &o), o.players, o.split_screen, false, g.source == Source::Xbox);
+        if self.embedded_live_session {
+            self.pending_switch_game = Some(SwitchGameRequest {
+                key: key.into(),
+                name: g.name.clone(),
+                args: plan.now,
+                split_players,
+            });
+            return;
+        }
         // Evict all decoded library cover art immediately before launching so game RAM/VRAM stays clean.
         self.ctx.forget_all_images();
         if self.inprocess_split_enabled && split_players >= 2 {
@@ -1274,6 +1551,10 @@ impl App {
             format!("{safe}.bat")
         };
         let dir = self.sessions.peerparty.parent().map(Path::to_path_buf).unwrap_or_default();
+        if self.embedded_live_session {
+            self.say("File dialogs are available from the desktop launcher when no game is running.", false);
+            return;
+        }
         let Some(path) = rfd::FileDialog::new().set_title(t!("dialog.save_bat")).set_directory(&dir).set_file_name(&file).add_filter("Batch file", &["bat"]).save_file() else {
             return;
         };
@@ -1288,6 +1569,10 @@ impl App {
     }
 
     fn add_game(&mut self) {
+        if self.embedded_live_session {
+            self.say("File dialogs are available from the desktop launcher when no game is running.", false);
+            return;
+        }
         let Some(exe) = rfd::FileDialog::new().set_title(t!("dialog.add_game")).add_filter("Programs", &["exe"]).pick_file() else {
             return;
         };
@@ -1307,6 +1592,10 @@ impl App {
     }
 
     fn add_folder(&mut self) {
+        if self.embedded_live_session {
+            self.say("File dialogs are available from the desktop launcher when no game is running.", false);
+            return;
+        }
         let Some(dir) = rfd::FileDialog::new().set_title(t!("dialog.add_folder")).pick_folder() else {
             return;
         };
@@ -1551,23 +1840,18 @@ impl App {
     // ---- drawing ----
 
     /// Unified top navigation bar shared across Desktop and Couch / Steam Deck modes
-    /// (matching the in-session zoom-out top tab bar so out-of-game and in-game feel like
-    /// one continuous shell).
+    /// (matching the in-session zoom-out top tab bar via `shell_chrome` so out-of-game and
+    /// in-game are literally one continuous shell).
     fn unified_top_bar(&mut self, ui: &mut egui::Ui) {
         let full = ui.max_rect();
-        let p = ui.painter().clone();
-        p.rect_filled(full, 0.0, SIDEBAR);
-        fx::light(&p, full.left_top() + vec2(80.0, 26.0), vec2(320.0, 90.0), ACCENT.gamma_multiply(0.10));
-        p.rect_filled(Rect::from_min_max(pos2(full.left(), full.bottom() - 1.0), full.right_bottom()), 0.0, theme::line());
+        shell_chrome::top_bar_backdrop(ui, full, 255);
         let mut start_now: Option<String> = None;
         let mut cancel_pending: Option<String> = None;
         let mut invite = false;
         let mut close_all = false;
         ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let (mr, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
-            brand_mark(ui.painter(), mr);
-            ui.label(egui::RichText::new("PeerParty").font(theme::strong(17.5)).color(TEXT));
+            ui.spacing_mut().item_spacing.x = 6.0;
+            shell_chrome::brand_header(ui, "PeerParty", false);
             ui.add_space(10.0);
             if self.nav.pad_mode {
                 let (r, _) = ui.allocate_exact_size(vec2(icons::glyph_width(Glyph::Lb), 22.0), Sense::hover());
@@ -1575,12 +1859,11 @@ impl App {
             }
             for v in View::ALL {
                 let active = self.view == v;
-                let kind = if active { widgets::Kind::Primary } else { widgets::Kind::Ghost };
-                let label = match v {
-                    View::Library if !self.lib.entries.is_empty() => format!("{} ({})", v.name(), self.lib.entries.len()),
-                    _ => v.name().to_string(),
+                let badge = match v {
+                    View::Library if !self.lib.entries.is_empty() => Some(self.lib.entries.len().to_string()),
+                    _ => None,
                 };
-                if widgets::button(ui, Some(v.icon()), &label, kind).clicked() {
+                if shell_chrome::tab_pill(ui, Some(v.icon()), v.name(), badge.as_deref(), false, active).clicked() {
                     self.open_view(v, false);
                 }
             }
@@ -1626,13 +1909,20 @@ impl App {
                         ui.label(egui::RichText::new(t!("nav.instance_in", game = pend.name, player = pend.player, n = left)).size(12.0).color(TEXT2));
                     } else {
                         let count = self.sessions.sessions.len();
-                        ui.label(egui::RichText::new(format!("● {count} running")).font(theme::strong(12.5)).color(theme::GOOD));
+                        shell_chrome::status_pill(ui, &format!("{count} running"), Some(theme::GOOD), false);
                     }
                 } else {
-                    ui.label(egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).size(11.5).color(TEXT3));
+                    shell_chrome::status_pill(ui, &format!("v{}", env!("CARGO_PKG_VERSION")), None, false);
                     let summary = together::summary(&self.settings.prefs);
                     if !summary.is_empty() {
-                        ui.label(egui::RichText::new(summary).size(12.0).color(TEXT2));
+                        let dot = if !self.settings.prefs.room.is_empty() || self.settings.prefs.public {
+                            Some(if self.settings.prefs.internet { theme::GOOD } else { theme::WARN })
+                        } else {
+                            Some(ACCENT)
+                        };
+                        if shell_chrome::status_pill(ui, &summary, dot, true).clicked() {
+                            self.open_view(View::Together, false);
+                        }
                     }
                 }
             });

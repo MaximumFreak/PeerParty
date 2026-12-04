@@ -633,13 +633,43 @@ struct SessionHost {
     game_title: String,
 }
 
-static UNIFIED_SHELL_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+impl Drop for SessionHost {
+    fn drop(&mut self) {
+        if UNIFIED_SHELL_MODE.load(std::sync::atomic::Ordering::Acquire)
+            && let Some(app) = self.shell_ui.take_app()
+        {
+            *STASHED_APP.lock().unwrap_or_else(|e| e.into_inner()) = Some(app);
+        }
+    }
+}
 
-/// Marks whether `SessionHost` is running inside the unified GPU shell process (enabling
-/// the `Library` tab in the zoom-out top bar).
+static UNIFIED_SHELL_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static STASHED_APP: std::sync::Mutex<Option<Box<crate::ui::App>>> = std::sync::Mutex::new(None);
+static PENDING_SWITCH_GAME: std::sync::Mutex<Option<crate::ui::SwitchGameRequest>> = std::sync::Mutex::new(None);
+
+/// Marks whether `SessionHost` is running inside the unified GPU shell process.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn set_unified_shell_mode(on: bool) {
     UNIFIED_SHELL_MODE.store(on, std::sync::atomic::Ordering::Release);
+}
+
+/// Hands the desktop shell's live `App` into the in-process split-screen session so the
+/// in-game Unified Shell reuses the exact same scanned Library, Play Together, and Settings.
+#[cfg(windows)]
+pub(crate) fn stash_launcher_app(app: Box<crate::ui::App>) {
+    *STASHED_APP.lock().unwrap_or_else(|e| e.into_inner()) = Some(app);
+}
+
+/// Reclaims the live `App` after an in-process split-screen session ends.
+#[cfg(windows)]
+pub(crate) fn take_returned_launcher_app() -> Option<Box<crate::ui::App>> {
+    STASHED_APP.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+/// Takes any "Switch Game" launch queued from the in-game Library tab before the session closed.
+#[cfg(windows)]
+pub(crate) fn take_pending_switch_game() -> Option<crate::ui::SwitchGameRequest> {
+    PENDING_SWITCH_GAME.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -878,6 +908,10 @@ impl SessionHost {
         host.profiles = vec![InstanceInputs::auto(); host.instances.len()];
         host.seat_map = (0..host.instances.len()).map(|i| vec![i]).collect();
         host.kbm_player = vec![false; host.instances.len()];
+        if let Some(app) = STASHED_APP.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            host.shell_ui.set_app(app);
+            host.shell_ui.sync_prefs(&host.prefs);
+        }
         host.refresh_hints();
         host
     }
@@ -1247,9 +1281,12 @@ impl SessionHost {
 
     fn finish_shell_close(&mut self, why: &str) {
         self.shell_ui.close_now();
-        self.shell_ui.forget_cached_images();
+        let eviction = self.shell_ui.drain_eviction_delta();
         self.shell_opened_by_guide_at = None;
         if let Some(c) = self.compositor.as_mut() {
+            if let Some(delta) = eviction {
+                c.set_overlay_ui(0, None, delta);
+            }
             c.set_stage_transform(0, None);
             c.set_stage_monitor(None, &self.instances);
             c.clear_overlay_ui();
@@ -1685,8 +1722,6 @@ impl SessionHost {
             peers,
             invites,
             room_code: (!self.prefs.room.is_empty()).then(|| self.prefs.room.clone()),
-            public_on: self.prefs.public,
-            internet_paused: !self.cur().state.internet_on && self.cur().state.internet_configured,
             voice_muted: !self.cur().state.mic_on,
             kbm_off: self.kbm_off,
             kbm_player: (!self.kbm_off).then_some(self.focus),
@@ -1694,14 +1729,13 @@ impl SessionHost {
             fps_cap: fps_cap_u16,
             upscale: self.compositor.as_ref().is_none_or(CompositorWindow::upscale),
             render_scale: self.compositor.as_ref().map_or(100, CompositorWindow::render_scale),
-            animations: self.prefs.effects,
-            auto_accept: self.prefs.auto_accept,
             monitor_count: mon_count,
             active_monitor: self.shell_ui.studio.active_monitor.min(mon_count - 1),
             pad_active_mask,
         };
         let pad = self.studio_pad();
         let use_gpu = self.compositor.as_ref().is_some_and(|c| c.supports_gpu_overlay(0));
+        let comp_hwnd = self.compositor.as_ref().map_or(0usize, |c| c.hwnd() as usize);
         let (actions, frame, stage_px) = self.shell_ui.tick(
             (mon0.width, mon0.height),
             self.prefs.overlay_scale,
@@ -1711,6 +1745,7 @@ impl SessionHost {
             &view,
             &perf_snap,
             use_gpu,
+            comp_hwnd,
         );
         if let Some(c) = self.compositor.as_mut() {
             c.set_stage_transform(0, stage_px.map(|r| ([active_mon_bounds.width, active_mon_bounds.height], r)));
@@ -1743,6 +1778,89 @@ impl SessionHost {
                     }
                     self.closing_since = Some(Instant::now());
                     self.finish_shell_close("Close Session clicked");
+                }
+                ShellAction::SwitchGame(req) => {
+                    if UNIFIED_SHELL_MODE.load(std::sync::atomic::Ordering::Acquire) {
+                        *PENDING_SWITCH_GAME.lock().unwrap_or_else(|e| e.into_inner()) = Some(req);
+                    } else if let Ok(exe) = std::env::current_exe() {
+                        let _ = std::process::Command::new(exe).args(&req.args).spawn();
+                    }
+                    if let Some(c) = self.compositor.as_ref() {
+                        c.close_instances(&self.instances, "Switch Game from Unified Shell Library");
+                    }
+                    self.closing_since = Some(Instant::now());
+                    self.finish_shell_close("Switch Game confirmed");
+                }
+                ShellAction::SyncPrefs(before, after) => {
+                    // Diff only the fields edited in the embedded UI so per-game or CLI `--set`
+                    // overrides active for this session are never clobbered.
+                    macro_rules! sync_field {
+                        ($f:ident) => {
+                            if after.$f != before.$f {
+                                self.prefs.$f = after.$f.clone();
+                            }
+                        };
+                    }
+                    sync_field!(name);
+                    sync_field!(room);
+                    sync_field!(public);
+                    sync_field!(internet);
+                    sync_field!(auto_accept);
+                    sync_field!(voice);
+                    sync_field!(effects);
+                    sync_field!(language);
+                    sync_field!(overlay);
+                    sync_field!(overlay_scale);
+                    sync_field!(glyphs);
+                    sync_field!(hotkeys);
+                    sync_field!(toasts);
+
+                    self.file_seen = crate::ui::store::Settings::modified();
+                    self.file_prefs = after.clone();
+
+                    if after.effects != before.effects {
+                        crate::ui::theme::set_effects(self.prefs.effects);
+                    }
+                    if after.language != before.language {
+                        crate::i18n::set(&self.prefs.language);
+                    }
+                    if after.room != before.room {
+                        let val = self.prefs.room.clone();
+                        for inst in self.instances.iter().filter(|c| !c.gone) {
+                            inst.send(&HostMsg::Set { key: "room".into(), value: val.clone() });
+                        }
+                    }
+                    if after.public != before.public {
+                        let val = if self.prefs.public { "1" } else { "0" };
+                        for inst in self.instances.iter().filter(|c| !c.gone) {
+                            inst.send(&HostMsg::Set { key: "public".into(), value: val.into() });
+                        }
+                    }
+                    if after.internet != before.internet {
+                        let val = if self.prefs.internet { "1" } else { "0" };
+                        for inst in self.instances.iter().filter(|c| !c.gone) {
+                            inst.send(&HostMsg::Set { key: "internet".into(), value: val.into() });
+                        }
+                    }
+                    if after.auto_accept != before.auto_accept {
+                        let val = if self.prefs.auto_accept { "auto" } else { "ask" };
+                        for inst in self.instances.iter().filter(|c| !c.gone) {
+                            inst.send(&HostMsg::Set { key: "auto_accept".into(), value: val.into() });
+                        }
+                    }
+                    if after.name != before.name && !self.prefs.name.trim().is_empty() {
+                        let val = self.prefs.name.clone();
+                        if let Some(inst) = self.instances.first().filter(|c| !c.gone) {
+                            inst.send(&HostMsg::Set { key: "name".into(), value: val });
+                        }
+                    }
+                    if after.voice != before.voice {
+                        let val = if self.prefs.voice { "on" } else { "off" };
+                        for inst in self.instances.iter().filter(|c| !c.gone) {
+                            inst.send(&HostMsg::Set { key: "voice".into(), value: val.into() });
+                        }
+                    }
+                    self.refresh_hints();
                 }
                 ShellAction::ToggleMute(i) => self.apply_studio_action(StudioAction::ToggleMute(i)),
                 ShellAction::ToggleZoom(i) => self.apply_studio_action(StudioAction::ToggleZoom(i)),
@@ -1815,58 +1933,14 @@ impl SessionHost {
                     }
                     self.panes_stale = true;
                 }
-                ShellAction::CreateRoom => {
-                    let code = peerparty_core::inet::code::RoomCode::generate().to_string();
-                    self.prefs.room = code.clone();
-                    self.save_prefs();
-                    for inst in self.instances.iter().filter(|c| !c.gone) {
-                        inst.send(&HostMsg::Set { key: "room".into(), value: code.clone() });
-                    }
-                }
-                ShellAction::LeaveRoom => {
-                    self.prefs.room.clear();
-                    self.save_prefs();
-                    for inst in self.instances.iter().filter(|c| !c.gone) {
-                        inst.send(&HostMsg::Set { key: "room".into(), value: String::new() });
-                    }
-                }
                 ShellAction::CopyRoomCode(code) => {
                     self.cur().send(&HostMsg::Copy { text: code });
-                }
-                ShellAction::ToggleInternetPause => {
-                    let next = !self.cur().state.internet_on;
-                    let val = if next { "1" } else { "0" };
-                    for inst in self.instances.iter().filter(|c| !c.gone) {
-                        inst.send(&HostMsg::Set { key: "internet".into(), value: val.into() });
-                    }
-                }
-                ShellAction::TogglePublic => {
-                    self.prefs.public = !self.prefs.public;
-                    self.save_prefs();
-                    let val = if self.prefs.public { "1" } else { "0" };
-                    for inst in self.instances.iter().filter(|c| !c.gone) {
-                        inst.send(&HostMsg::Set { key: "public".into(), value: val.into() });
-                    }
-                }
-                ShellAction::ToggleAnimations => {
-                    self.prefs.effects = !self.prefs.effects;
-                    crate::ui::theme::set_effects(self.prefs.effects);
-                    self.save_prefs();
-                }
-                ShellAction::ToggleAutoAccept => {
-                    self.prefs.auto_accept = !self.prefs.auto_accept;
-                    self.save_prefs();
-                    let val = if self.prefs.auto_accept { "1" } else { "0" };
-                    for inst in self.instances.iter().filter(|c| !c.gone) {
-                        inst.send(&HostMsg::Set { key: "auto_accept".into(), value: val.into() });
-                    }
                 }
                 ShellAction::SwitchStageMonitor(m) => {
                     if let Some(c) = self.compositor.as_mut() {
                         c.set_stage_monitor((m > 0).then_some(m), &self.instances);
                     }
                 }
-                ShellAction::OpenLibrary => {}
             }
         }
     }
@@ -3799,6 +3873,7 @@ impl SessionHost {
             }
         }
         // The footers name the hotkeys; the size and pictures show at once.
+        self.shell_ui.sync_prefs(&self.prefs);
         self.refresh_hints();
         self.redraw_all();
     }
@@ -3878,6 +3953,7 @@ impl SessionHost {
 
     fn save_prefs(&mut self) {
         self.saver.save(&self.key, &self.prefs);
+        self.shell_ui.sync_prefs(&self.prefs);
     }
 
     /// The overlay's settings the hook in copy `i` acts on.

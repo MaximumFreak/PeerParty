@@ -181,7 +181,7 @@ fn create_icon(size: usize) -> HICON {
     }
 }
 
-fn read_clipboard_text(hwnd: HWND) -> Option<String> {
+pub(crate) fn read_clipboard_text(hwnd: HWND) -> Option<String> {
     if unsafe { OpenClipboard(hwnd) } == 0 {
         return None;
     }
@@ -208,7 +208,7 @@ fn read_clipboard_text(hwnd: HWND) -> Option<String> {
     out
 }
 
-fn write_clipboard_text(hwnd: HWND, text: &str) {
+pub(crate) fn write_clipboard_text(hwnd: HWND, text: &str) {
     let w: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
     if unsafe { OpenClipboard(hwnd) } == 0 {
         return;
@@ -229,7 +229,7 @@ fn write_clipboard_text(hwnd: HWND, text: &str) {
     }
 }
 
-fn open_url(url: &str) {
+pub(crate) fn open_url(url: &str) {
     let dll = wide("shell32.dll");
     let h = unsafe { LoadLibraryExW(dll.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
     if h.is_null() {
@@ -260,7 +260,7 @@ fn win32_cursor(icon: CursorIcon) -> *const u16 {
     }
 }
 
-fn vk_to_egui_key(vk: u32) -> Option<Key> {
+pub(crate) fn vk_to_egui_key(vk: u32) -> Option<Key> {
     Some(match vk {
         0x08 => Key::Backspace,
         0x09 => Key::Tab,
@@ -606,10 +606,12 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
 
     let mut ctx = make_egui_context(hwnd);
 
-    let mut app = App::new(ctx.clone(), settings);
-    app.enable_inprocess_split();
-    if moved {
-        app.say(t!("settings.portable_moved", folder = platform::data_dir().display()), true);
+    let mut app_slot = Some(Box::new(App::new(ctx.clone(), settings)));
+    if let Some(app) = app_slot.as_mut() {
+        app.enable_inprocess_split();
+        if moved {
+            app.say(t!("settings.portable_moved", folder = platform::data_dir().display()), true);
+        }
     }
 
     let mut gpu = Some(Gpu::start(hwnd).ok_or_else(|| {
@@ -641,21 +643,52 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             break;
         }
 
-        // Launch split-screen sessions IN-PROCESS with immediate cover-art RAM eviction!
-        if let Some((key, name, args, split_players)) = app.take_inprocess_split() {
+        // Launch split-screen sessions IN-PROCESS, handing the live `App` straight into the
+        // in-game Unified Shell so Library, Play Together, and Settings are 100% unified!
+        let next_split = app_slot.as_mut().and_then(|a| a.take_inprocess_split());
+        if let Some((mut key, mut name, mut args, mut split_players)) = next_split {
             let was_maximized = unsafe { IsZoomed(hwnd) } != 0;
             crate::launch::shell_note(&format!("in-process split-screen start: players={split_players} was_maximized={was_maximized}"));
             ctx.forget_all_images();
-            app.save_window_place(window_place(hwnd));
+            if let Some(mut app) = app_slot.take() {
+                app.save_window_place(window_place(hwnd));
+                app.clear_cached_textures();
+                crate::host::stash_launcher_app(app);
+            }
             if let Some(g) = gpu.take() {
                 g.set_underlay(None, egui::TexturesDelta::default());
                 drop(g);
             }
             unsafe { ShowWindow(hwnd, SW_HIDE) };
             crate::host::set_unified_shell_mode(true);
-            let res = crate::cli::run_launch_in_process(&args);
+            let mut res;
+            let mut pending_non_split_switch = None;
+            loop {
+                res = crate::cli::run_launch_in_process(&args);
+                if let Some(req) = crate::host::take_pending_switch_game() {
+                    if req.split_players >= 2 {
+                        crate::launch::shell_note(&format!("in-process split->split switch: launching {} ({}P) directly without showing desktop window", req.name, req.split_players));
+                        key = req.key;
+                        name = req.name;
+                        args = req.args;
+                        split_players = req.split_players;
+                        continue;
+                    }
+                    pending_non_split_switch = Some(req);
+                }
+                break;
+            }
             crate::host::set_unified_shell_mode(false);
-            crate::launch::shell_note(&format!("in-process split-screen ended: result={res:?}; recreating D3D11 shell and fresh egui font atlas"));
+            let mut app = crate::host::take_returned_launcher_app().unwrap_or_else(|| {
+                let mut fresh = Box::new(App::new(ctx.clone(), Settings::load()));
+                fresh.enable_inprocess_split();
+                fresh
+            });
+            app.detach_embedded();
+            crate::launch::shell_note(&format!(
+                "in-process split-screen ended: result={res:?} switch={}; recreating D3D11 shell and fresh egui font atlas",
+                pending_non_split_switch.as_ref().map_or("none", |r| r.name.as_str())
+            ));
             unsafe {
                 ShowWindow(hwnd, if was_maximized { SW_SHOWMAXIMIZED } else { SW_SHOW });
                 SetForegroundWindow(hwnd);
@@ -673,14 +706,23 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 crate::launch::shell_note(&format!("d3d11 shell restored after session: dpi={dpi_now}"));
             } else {
                 crate::launch::shell_note("error: Gpu::start failed after session exit");
+                app_slot = Some(app);
                 break;
             }
             app.on_inprocess_split_ended(&key, &name, split_players, res);
+            if let Some(req) = pending_non_split_switch {
+                app.queue_inprocess_switch(req);
+            }
+            app_slot = Some(app);
             state.resized.store(true, Ordering::Release);
             state.repaint.store(true, Ordering::Release);
             next_repaint = Some(Instant::now());
             continue;
         }
+
+        let Some(app) = app_slot.as_mut() else {
+            break;
+        };
 
         let due = next_repaint.is_some_and(|t| Instant::now() >= t);
         let need_paint = state.repaint.swap(false, Ordering::AcqRel) || state.resized.swap(false, Ordering::AcqRel) || due;
@@ -760,7 +802,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
         }
     }
 
-    if !couch {
+    if !couch && let Some(app) = app_slot.as_mut() {
         app.save_window_place(window_place(hwnd));
     }
     drop(gpu.take());

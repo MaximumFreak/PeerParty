@@ -237,7 +237,9 @@ impl App {
             });
             ui.separator();
             if ui.button(t!("game.program_other")).clicked() {
-                if let Some(p) = rfd::FileDialog::new().set_directory(&g.dir).add_filter("Programs", &["exe"]).pick_file() {
+                if self.embedded_live_session {
+                    self.say("File dialogs are available from the desktop launcher when no game is running.", false);
+                } else if let Some(p) = rfd::FileDialog::new().set_directory(&g.dir).add_filter("Programs", &["exe"]).pick_file() {
                     o.exe = (store::key_of(&p) != key).then_some(p);
                 }
                 ui.close();
