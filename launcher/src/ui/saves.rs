@@ -370,7 +370,7 @@ impl App {
 /// Compact glassmorphic folding header for secondary tools inside a card (`saves.transfer`,
 /// `saves.backups`), matching `game::fold`'s hover, press depression, rotating chevron, and
 /// focus ring without adding a full 50px sub-card.
-fn compact_fold(ui: &mut egui::Ui, id_salt: impl std::hash::Hash, icon: Icon, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+fn compact_fold(ui: &mut egui::Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, icon: Icon, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     let id = ui.make_persistent_id(id_salt);
     let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), egui::Sense::click());

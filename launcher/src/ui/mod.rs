@@ -60,7 +60,7 @@ use crate::t;
 use icons::{Glyph, Icon};
 use scan::{Found, Game, Source};
 use store::{GameOptions, Settings};
-use theme::{ACCENT, SIDEBAR, TEXT, TEXT2, TEXT3};
+use theme::{ACCENT, SIDEBAR, TEXT, TEXT2};
 
 /// `after_update`: started by an update (`--updated`), or after PeerParty's files moved
 /// (`moved`, `--moved`), while the window before closes.

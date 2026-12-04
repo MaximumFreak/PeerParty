@@ -1147,7 +1147,7 @@ impl LayoutStudio {
                         });
                     });
                 let tr = out.response.rect;
-                ui.painter().set(shadow_slot, egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(115) }.as_shape(tr, 12.0).into());
+                ui.painter().set(shadow_slot, egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(115) }.as_shape(tr, 12.0));
                 paint_specular_top(ui.painter(), tr, 12.0, 28);
             });
         let bar_rect = top_area.response.rect;
@@ -1634,7 +1634,7 @@ impl LayoutStudio {
                             }
                         });
                     let hr = out.response.rect;
-                    ui.painter().set(shadow_slot, egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(115) }.as_shape(hr, 10.0).into());
+                    ui.painter().set(shadow_slot, egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(115) }.as_shape(hr, 10.0));
                     paint_specular_top(ui.painter(), hr, 10.0, 26);
                 });
             14.0 + hints_resp.response.rect.height() + 8.0
@@ -1663,7 +1663,7 @@ impl LayoutStudio {
                             ui.add(egui::Label::new(egui::RichText::new(t!("studio.fixed_res_notice")).font(theme::font(12.0)).color(WARN)).wrap());
                         });
                     let nr = out.response.rect;
-                    ui.painter().set(shadow_slot, egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(115) }.as_shape(nr, 10.0).into());
+                    ui.painter().set(shadow_slot, egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(115) }.as_shape(nr, 10.0));
                     paint_specular_top(ui.painter(), nr, 10.0, 26);
                 });
         }

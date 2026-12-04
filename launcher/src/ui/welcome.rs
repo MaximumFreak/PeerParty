@@ -306,7 +306,7 @@ impl App {
                     let dt = theme::anim_time();
                     for i in 0..3 {
                         let target_w = if i == w.step { 26.0 } else { 8.0 };
-                        let cur_w = ui.ctx().animate_value_with_time(egui::Id::new(("welcome-dot", i)), target_w, dt);
+                        let cur_w = ui.ctx().animate_value_with_time(egui::Id::unique(("welcome-dot", i)), target_w, dt);
                         let (r, _) = ui.allocate_exact_size(vec2(cur_w, 8.0), Sense::hover());
                         let c = if i <= w.step { ACCENT_HI } else { Color32::from_white_alpha(40) };
                         if i == w.step {

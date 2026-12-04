@@ -52,7 +52,7 @@ pub struct TabStrip {
 
 impl TabStrip {
     /// Reserves a background painter slot before laying out `tab_pill_in_strip` items.
-    pub fn begin(ui: &mut egui::Ui, id_salt: impl std::hash::Hash) -> Self {
+    pub fn begin(ui: &mut egui::Ui, id_salt: impl std::hash::Hash + std::fmt::Debug) -> Self {
         Self {
             id: ui.make_persistent_id(id_salt),
             bg_slot: ui.painter().add(egui::Shape::Noop),

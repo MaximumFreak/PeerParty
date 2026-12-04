@@ -1608,7 +1608,7 @@ impl ShellUi {
                             if hov_m {
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                             }
-                            let hot = theme::anim(ui.ctx(), egui::Id::new(("stage-mon-pill", m)), hov_m);
+                            let hot = theme::anim(ui.ctx(), egui::Id::unique(("stage-mon-pill", m)), hov_m);
                             let fill = if active_m {
                                 ACCENT
                             } else {
@@ -1632,7 +1632,7 @@ impl ShellUi {
                     if hovered_stage {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
-                    let resume_t = theme::anim(ui.ctx(), egui::Id::new("stage-resume-pill"), hovered_stage && !self.auto_zoom_pending);
+                    let resume_t = theme::anim(ui.ctx(), egui::Id::unique("stage-resume-pill"), hovered_stage && !self.auto_zoom_pending);
                     if self.auto_zoom_pending && self.tab == ShellTab::Session {
                         let target = view.total_players.max(view.player_count).max(1);
                         let live = perf.copies.iter().filter(|c| !c.gone && c.fps >= 0.5).count();
