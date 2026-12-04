@@ -481,6 +481,7 @@ pub struct ShellUi {
     last_view: Option<ShellSessionView>,
     last_studio_info: Option<StudioInfo>,
     last_perf: Option<PerfSnapshot>,
+    last_accept_input: bool,
 }
 
 impl Default for ShellUi {
@@ -544,6 +545,7 @@ impl ShellUi {
             last_view: None,
             last_studio_info: None,
             last_perf: None,
+            last_accept_input: true,
         }
     }
 
@@ -780,8 +782,8 @@ impl ShellUi {
         self.dirty = true;
     }
 
-    /// Syncs held controller buttons while Game Bar temporarily owns input so buttons
-    /// pressed inside Game Bar never fire on the shell once Game Bar closes.
+    /// Syncs held controller buttons while Game Bar or a popup temporarily owns input so
+    /// buttons pressed there never fire on the shell once focus returns.
     pub fn sync_pad_held(&mut self, buttons: u32) {
         self.pad_prev = buttons;
         self.pad_repeat.reset();
@@ -790,6 +792,23 @@ impl ShellUi {
         self.shift_down = super::desktop::key_down(0x10);
         self.ctrl_down = super::desktop::key_down(0x11);
         self.alt_down = input::alt_down() || super::desktop::key_down(0x12);
+        self.dirty = true;
+    }
+
+    /// Re-syncs the shell's software cursor to the real OS cursor position (relative to
+    /// monitor 0 in physical pixels) when foreground returns after a popup closes.
+    pub fn sync_cursor_rel(&mut self, screen_px: (u32, u32), cursor_rel_px: Option<(i32, i32)>) {
+        let Some((cx, cy)) = cursor_rel_px else {
+            return;
+        };
+        let w = screen_px.0.max(1);
+        let h = screen_px.1.max(1);
+        if cx < 0 || cy < 0 || (cx as u32) >= w || (cy as u32) >= h {
+            return;
+        }
+        let ppp = self.ppp.max(0.75);
+        let screen = vec2(w as f32 / ppp, h as f32 / ppp);
+        self.cursor = pos2((cx as f32 / ppp).clamp(0.0, (screen.x - 1.0).max(0.0)), (cy as f32 / ppp).clamp(0.0, (screen.y - 1.0).max(0.0)));
         self.dirty = true;
     }
 
@@ -1002,6 +1021,7 @@ impl ShellUi {
         perf: &PerfSnapshot,
         gpu_mode: bool,
         hwnd: usize,
+        accept_input: bool,
     ) -> (Vec<ShellAction>, Option<(super::gpu_egui::EguiLayer, egui::TexturesDelta)>, Option<[f32; 4]>) {
         if !self.is_visible() {
             return (Vec::new(), None, None);
@@ -1011,25 +1031,31 @@ impl ShellUi {
         let h = screen_px.1.max(1);
         let ppp = (dpi_scale.clamp(0.75, 3.0) * overlay_scale.clamp(0.75, 1.5)).clamp(0.75, 3.0);
         self.ppp = ppp;
-        let raw_inputs = input::take();
+        let raw_inputs = if accept_input {
+            input::take()
+        } else {
+            let _ = input::take();
+            Vec::new()
+        };
         let embedded_changed = if matches!(self.tab, ShellTab::Library | ShellTab::Together | ShellTab::Settings) {
             let ctx_step = self.ctx.clone();
             self.ensure_app().step_embedded(&ctx_step)
         } else {
             false
         };
-        let alt_now = input::alt_down() || super::desktop::key_down(0x12);
-        let esc_now = super::desktop::key_down(0x1B);
+        let alt_now = if accept_input { input::alt_down() || super::desktop::key_down(0x12) } else { false };
+        let esc_now = if accept_input { super::desktop::key_down(0x1B) } else { false };
         let wakeup_due = self.next_wakeup().is_some_and(|at| Instant::now() >= at);
-        let stick_active = self.tab == ShellTab::Layout && (pad.rx.abs() > 0.15 || pad.ry.abs() > 0.15);
+        let stick_active = accept_input && self.tab == ShellTab::Layout && (pad.rx.abs() > 0.15 || pad.ry.abs() > 0.15);
         let needs_redraw = !self.has_rendered_frame
             || self.dirty
             || self.is_animating()
             || self.tab != self.last_tab
+            || accept_input != self.last_accept_input
             || !raw_inputs.is_empty()
             || alt_now != self.alt_down
             || (esc_now && !self.esc_prev)
-            || pad != self.last_pad
+            || (accept_input && pad != self.last_pad)
             || stick_active
             || screen_px != self.last_screen_px
             || ppp.to_bits() != self.last_ppp_bits
@@ -1089,17 +1115,17 @@ impl ShellUi {
         // D-pad and left stick (already folded into UP/DOWN/LEFT/RIGHT by `Pads::poll`)
         // drive panel-first navigation with hold-to-repeat. Xbox / Guide NEVER closes the shell.
         let dir_mask = super::pad::UP | super::pad::DOWN | super::pad::LEFT | super::pad::RIGHT;
-        let pressed_pad = pad.buttons & !self.pad_prev;
+        let pressed_pad = if accept_input { pad.buttons & !self.pad_prev } else { 0 };
         self.pad_prev = pad.buttons;
-        let held_dirs = pad.buttons & dir_mask;
-        let repeat_pad = if self.opening && self.tab != ShellTab::Layout {
+        let held_dirs = if accept_input { pad.buttons & dir_mask } else { 0 };
+        let repeat_pad = if accept_input && self.opening && self.tab != ShellTab::Layout {
             self.pad_repeat.step(held_dirs, Instant::now())
         } else {
             self.pad_repeat.reset();
             0
         };
         let nav_fire = pressed_pad | repeat_pad;
-        if self.opening {
+        if accept_input && self.opening {
             if nav_fire != 0 {
                 widgets::set_nav_mode(true);
                 self.last_nav_was_pad = true;
@@ -1361,7 +1387,7 @@ impl ShellUi {
             }
         }
         // Keep egui's pointer position synced even on frames with clicks/hover but no delta move.
-        if !moved_now && self.pointer_visible {
+        if accept_input && !moved_now && self.pointer_visible {
             events.insert(0, egui::Event::PointerMoved(self.cursor));
         }
 
@@ -1396,16 +1422,16 @@ impl ShellUi {
         let mut raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
             time: Some(time),
-            focused: true,
+            focused: accept_input,
             events,
             ..Default::default()
         };
         raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
 
         let cursor = self.cursor;
-        let show_cursor = self.pointer_visible && self.opening;
-        let pointer_down = self.pointer_down;
-        let alt_down = self.alt_down;
+        let show_cursor = accept_input && self.pointer_visible && self.opening;
+        let pointer_down = accept_input && self.pointer_down;
+        let alt_down = accept_input && self.alt_down;
         let mut studio_actions = Vec::new();
         let prev_tab = self.tab;
         let prev_mon = self.studio.active_monitor;
@@ -1492,6 +1518,7 @@ impl ShellUi {
         self.last_view = Some(view.clone());
         self.last_studio_info = Some(studio_info.clone());
         self.last_perf = Some(perf.clone());
+        self.last_accept_input = accept_input;
 
         if gpu_mode {
             let shapes = self.ctx.tessellate(out.shapes, ppp);
@@ -2645,7 +2672,7 @@ mod tests {
         assert_eq!(ShellTab::tabs(true).len(), 7);
         for &tab in ShellTab::tabs(true) {
             shell.tab = tab;
-            let (_, layer, stage_px) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0);
+            let (_, layer, stage_px) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0, true);
             assert!(layer.is_some(), "tab {tab:?} should emit a GPU layer");
             assert!(stage_px.is_some(), "tab {tab:?} should emit a stage rect");
             if let Some((_, mut td)) = layer {
@@ -2689,11 +2716,49 @@ mod tests {
         let perf = PerfSnapshot::default();
         // Switching away from Session cancels auto-zoom so user stays in the shell uninterrupted.
         shell.tab = ShellTab::Layout;
-        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0);
+        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0, true);
         assert!(!shell.auto_zoom_pending);
         if let Some((_, mut td)) = layer {
             td.clear();
         }
+    }
+
+    #[test]
+    fn unfocused_shell_ignores_input_and_syncs_cursor_on_return() {
+        let mut shell = ShellUi::new(true);
+        let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
+        shell.open_launching(slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, Some((200, 150)), 0);
+        let info = StudioInfo {
+            screen: (1920, 1080),
+            monitor_count: 1,
+            players: vec![],
+            keyboard: Some(0),
+            zoomed: None,
+            sync: StudioSync::Full,
+            pictures: vec![None],
+        };
+        let view = ShellSessionView {
+            game_name: "Test Co-op".into(),
+            player_count: 2,
+            total_players: 2,
+            monitor_count: 1,
+            render_scale: 100,
+            upscale: true,
+            ..Default::default()
+        };
+        let perf = PerfSnapshot::default();
+        // While unfocused (a startup dialog owns foreground), gamepad Back/B must not close the shell.
+        let b_pad = StudioPad { buttons: super::super::pad::BACK, ..StudioPad::default() };
+        let (acts, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, b_pad, &info, &view, &perf, true, 0, false);
+        assert!(acts.is_empty());
+        assert!(shell.is_visible());
+        assert!(shell.opening);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        // Returning focus re-syncs the software cursor to the real cursor position.
+        shell.sync_cursor_rel((1920, 1080), Some((960, 540)));
+        assert_eq!(shell.cursor, pos2(960.0, 540.0));
     }
 
     #[test]

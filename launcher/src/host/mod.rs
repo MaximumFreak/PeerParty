@@ -610,6 +610,9 @@ struct SessionHost {
     /// When the Unified Shell was last opened via Xbox / Guide button (used to detect
     /// concurrent Xbox Game Bar popups and avoid transient focus-loss auto-closes).
     shell_opened_by_guide_at: Option<Instant>,
+    /// True while the Unified Shell stays visible underneath a foreground popup (such as a
+    /// startup dialog or splash screen): keyboard/mouse capture is released to that window.
+    shell_unfocused: bool,
     /// Live ~2 Hz performance telemetry & issue detector for the `Performance` tab.
     perf: perf::PerfMonitor,
     /// Per-copy WASAPI audio mute controller.
@@ -938,6 +941,7 @@ impl SessionHost {
             layout_studio: LayoutStudio::new(),
             shell_ui: shell_ui::ShellUi::new(UNIFIED_SHELL_MODE.load(std::sync::atomic::Ordering::Acquire)),
             shell_opened_by_guide_at: None,
+            shell_unfocused: false,
             perf: perf::PerfMonitor::default(),
             audio: AudioMixer::new(),
             audio_refresh: Instant::now(),
@@ -1226,10 +1230,30 @@ impl SessionHost {
     }
 
     /// The keyboard and mouse are taken from the games while the focused copy's overlay
-    /// or Layout Studio is open (and Game Bar isn't over it); another copy's open overlay
-    /// is worked with its player's controller alone.
+    /// or Layout Studio is open (and neither Game Bar nor a foreground popup is over it);
+    /// another copy's open overlay is worked with its player's controller alone.
     fn update_capture(&self) {
-        input::capture((self.panes[self.focus].visible || self.shell_active()) && !self.under_gamebar);
+        let overlay = self.panes[self.focus].visible;
+        let shell = self.shell_active() && !self.shell_unfocused;
+        input::capture((overlay || shell) && !self.under_gamebar);
+    }
+
+    /// Releases or restores low-level input capture while the Unified Shell stays visible
+    /// underneath a foreground popup (e.g. a startup dialog during launch).
+    fn set_shell_unfocused(&mut self, unfocused: bool) {
+        if self.shell_unfocused == unfocused {
+            return;
+        }
+        self.shell_unfocused = unfocused;
+        if !unfocused {
+            let _ = input::take();
+            let pad_btns = self.studio_pad().buttons;
+            self.shell_ui.sync_pad_held(pad_btns);
+            if let Some(mon0) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| c.monitors().first().copied().unwrap_or_else(|| c.bounds())) {
+                self.shell_ui.sync_cursor_rel((mon0.width, mon0.height), current_cursor_rel_to(mon0));
+            }
+        }
+        self.update_capture();
     }
 
     /// Controller button glyph style for Layout Studio (honors the user's glyph setting).
@@ -1311,10 +1335,15 @@ impl SessionHost {
             cursor_rel,
             init_pad,
         );
+        self.shell_unfocused = !desktop::in_front(std::process::id());
         self.update_capture();
-        self.frame_shell();
+        // Clear the launcher underlay while `hold_frame` is still active so `frame_shell()`
+        // atomically swaps straight into the fullscreen Session tab in a single Present().
         if let Some(c) = self.compositor.as_ref() {
             c.clear_underlay_and_evict();
+        }
+        self.frame_shell(!self.shell_unfocused);
+        if let Some(c) = self.compositor.as_ref() {
             c.wait_for_present(0, Duration::from_millis(150));
         }
     }
@@ -1363,6 +1392,7 @@ impl SessionHost {
             !from_guide,
         );
         self.shell_opened_by_guide_at = from_guide.then(Instant::now);
+        self.shell_unfocused = false;
         for i in 0..self.panes.len() {
             if self.panes[i].visible {
                 self.hide(i);
@@ -1397,6 +1427,7 @@ impl SessionHost {
         self.shell_ui.close_now();
         let eviction = self.shell_ui.drain_eviction_delta();
         self.shell_opened_by_guide_at = None;
+        self.shell_unfocused = false;
         if let Some(c) = self.compositor.as_mut() {
             if let Some(delta) = eviction {
                 c.set_overlay_ui(0, None, delta);
@@ -1756,7 +1787,7 @@ impl SessionHost {
 
     /// Runs one tick of the Unified Zoom-Out Top-Tab Shell (`Session` · `Layout` · `Inputs` ·
     /// `Performance` · `Play Together` · `Settings`) on Monitor 0's Layer 2 GPU swap chain.
-    fn frame_shell(&mut self) {
+    fn frame_shell(&mut self, accept_input: bool) {
         let Some((mon0, mon_count, active_mon_bounds)) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| {
             let mons = c.monitors();
             let active = self.shell_ui.studio.active_monitor.min(mons.len().saturating_sub(1));
@@ -1890,6 +1921,7 @@ impl SessionHost {
             &perf_snap,
             use_gpu,
             comp_hwnd,
+            accept_input,
         );
         if let Some(c) = self.compositor.as_mut() {
             c.set_stage_transform(0, stage_px.map(|r| ([active_mon_bounds.width, active_mon_bounds.height], r)));
@@ -3220,8 +3252,9 @@ impl SessionHost {
             }
         }
         let focus_just_closed = was_focus_open && !self.panes[self.focus].visible;
+        let shell_front = front && desktop::in_front(std::process::id());
         if self.shell_ui.is_visible() {
-            let fg = if !front { Some(desktop::foreground()) } else { None };
+            let fg = if !shell_front { Some(desktop::foreground()) } else { None };
             let fg_is_gamebar = fg.as_ref().is_some_and(|f| is_gamebar_pid(f.pid));
             let guide_grace = self.shell_opened_by_guide_at.is_some_and(|t| t.elapsed() < Duration::from_millis(600));
             if gamebar || fg_is_gamebar {
@@ -3233,29 +3266,32 @@ impl SessionHost {
                     self.under_gamebar = true;
                     self.gamebar_changed(true);
                 }
-            } else if !front && (guide_grace || self.shell_ui.is_auto_zoom_pending() || self.closing_since.is_some()) {
+            } else if !shell_front && (guide_grace || self.shell_ui.is_auto_zoom_pending() || self.closing_since.is_some()) {
                 // Brief foreground blip right after pressing Xbox Guide, while a booting
-                // game copy pops up a splash/window, or while the session is shutting down:
-                // keep the shell open smoothly.
+                // game copy pops up a startup dialog/splash, or while the session is shutting
+                // down: keep the shell visible underneath, but release low-level input capture
+                // so the foreground popup gets the real mouse and keyboard immediately.
+                self.set_shell_unfocused(true);
                 let pad_btns = self.studio_pad().buttons;
                 self.shell_ui.sync_pad_held(pad_btns);
                 if self.shell_ui.is_auto_zoom_pending() || self.closing_since.is_some() {
-                    self.frame_shell();
+                    self.frame_shell(false);
                 }
-            } else if !front {
+            } else if !shell_front {
                 let who = fg.map(|f| format!("{} (pid {})", fg_process_label(f.pid, f.none), f.pid)).unwrap_or_else(|| "unknown".into());
                 self.finish_shell_close(&format!("lost foreground to {who}"));
             } else {
+                self.set_shell_unfocused(false);
                 if !self.pads.homes.is_empty() {
                     crate::launch::shell_note("shell: Home/Guide pressed while open (ignored — Guide only opens, never closes)");
                 }
-                self.frame_shell();
+                self.frame_shell(true);
             }
         } else if self.layout_studio.active {
-            let fg_is_gamebar = !front && is_gamebar_pid(desktop::foreground().pid);
+            let fg_is_gamebar = !shell_front && is_gamebar_pid(desktop::foreground().pid);
             if gamebar || fg_is_gamebar {
                 // Pause while Game Bar is over us.
-            } else if !front {
+            } else if !shell_front {
                 self.close_layout_studio();
             } else {
                 self.frame_studio();
