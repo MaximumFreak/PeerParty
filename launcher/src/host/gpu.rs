@@ -345,6 +345,9 @@ struct Shared {
     session_any_visible: AtomicBool,
     /// Monotonic counter incremented after each successful DXGI `Present()`.
     presented_rev: std::sync::atomic::AtomicU64,
+    /// When true (during `reset_for_launcher`), hold the last presented frame instead of
+    /// clearing to black when `panes.is_empty() && !has_ui`.
+    hold_frame: AtomicBool,
     quit: AtomicBool,
 }
 
@@ -424,6 +427,7 @@ impl Gpu {
             need_transparency: AtomicBool::new(true),
             session_any_visible: AtomicBool::new(false),
             presented_rev: std::sync::atomic::AtomicU64::new(0),
+            hold_frame: AtomicBool::new(false),
             quit: AtomicBool::new(false),
         });
         let (frames, wake) = (Arc::new(Handle(frames)), Arc::new(WakeHandle(wake)));
@@ -442,6 +446,7 @@ impl Gpu {
 
     /// The panes to draw, by copy.
     pub fn set(&self, panes: Vec<PaneDraw>) {
+        self.shared.hold_frame.store(false, Ordering::Release);
         let mut w = self.shared.want.lock().unwrap_or_else(|e| e.into_inner());
         if w.1 != panes {
             w.0 += 1;
@@ -477,6 +482,7 @@ impl Gpu {
     /// Updates GPU Layer 0 (underlay / launcher shell) and queues any `egui` texture deltas.
     #[allow(dead_code)]
     pub fn set_underlay(&self, layer: Option<super::gpu_egui::EguiLayer>, delta: eframe::egui::TexturesDelta) {
+        self.shared.hold_frame.store(false, Ordering::Release);
         let mut ui = self.shared.ui.lock().unwrap_or_else(|e| e.into_inner());
         ui.underlay = layer;
         if !delta.is_empty() {
@@ -490,6 +496,7 @@ impl Gpu {
     /// Updates GPU Layer 2 (live overlay / Layout Studio / Input Stage) and queues any
     /// `egui` texture deltas.
     pub fn set_overlay(&self, layer: Option<super::gpu_egui::EguiLayer>, delta: eframe::egui::TexturesDelta) {
+        self.shared.hold_frame.store(false, Ordering::Release);
         let mut ui = self.shared.ui.lock().unwrap_or_else(|e| e.into_inner());
         ui.overlay = layer;
         if !delta.is_empty() {
@@ -532,7 +539,7 @@ impl Gpu {
                 s.0 = s.0.wrapping_add(1);
             }
         }
-        {
+        let has_underlay = {
             let mut ui = self.shared.ui.lock().unwrap_or_else(|e| e.into_inner());
             ui.overlay = None;
             for mut d in ui.overlay_deltas.drain(..) {
@@ -540,10 +547,17 @@ impl Gpu {
             }
             ui.evict_overlay = true;
             ui.rev = ui.rev.wrapping_add(1);
-        }
+            ui.underlay.is_some()
+        };
         self.shared.sync_interval.store(1, Ordering::Release);
         self.shared.need_transparency.store(false, Ordering::Release);
-        unsafe { SetEvent(self.wake.0) };
+        self.shared.hold_frame.store(true, Ordering::Release);
+        // Do not wake the render thread to present an empty black frame while `underlay` is
+        // `None`; the reset and overlay eviction will apply atomically when `shell_win` submits
+        // the first Library `set_underlay` frame.
+        if has_underlay {
+            unsafe { SetEvent(self.wake.0) };
+        }
     }
 
     /// Clears GPU Layer 2 (overlay / Layout Studio) immediately.
@@ -2528,6 +2542,11 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
             dirty = true;
         }
         let fresh = any_fresh(&mut panes, frames);
+        if shared.hold_frame.load(Ordering::Acquire) && panes.is_empty() && !has_ui {
+            set_live(shared, &panes, false);
+            dirty = false;
+            continue;
+        }
         set_live(shared, &panes, true);
         if !fresh && !dirty {
             continue;

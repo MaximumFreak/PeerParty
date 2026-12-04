@@ -534,11 +534,12 @@ impl ShellUi {
         sync: StudioSync,
         animations: bool,
         screen_px: (u32, u32),
+        dpi_scale: f32,
         overlay_scale: f32,
         cursor_rel_px: Option<(i32, i32)>,
         initial_pad: u32,
     ) {
-        self.open(ShellTab::Session, slots, sync, animations, screen_px, overlay_scale, cursor_rel_px, initial_pad, true);
+        self.open(ShellTab::Session, slots, sync, animations, screen_px, dpi_scale, overlay_scale, cursor_rel_px, initial_pad, true);
         self.stage_t = 1.0;
         let w = screen_px.0.max(1);
         let h = screen_px.1.max(1);
@@ -559,6 +560,7 @@ impl ShellUi {
         sync: StudioSync,
         animations: bool,
         screen_px: (u32, u32),
+        dpi_scale: f32,
         overlay_scale: f32,
         cursor_rel_px: Option<(i32, i32)>,
         initial_pad: u32,
@@ -580,7 +582,7 @@ impl ShellUi {
         }
         let w = screen_px.0.max(1);
         let h = screen_px.1.max(1);
-        let ppp = ((h as f32 / 1080.0).clamp(0.75, 2.5) * overlay_scale.clamp(0.75, 1.5)).clamp(0.75, 3.0);
+        let ppp = (dpi_scale.clamp(0.75, 3.0) * overlay_scale.clamp(0.75, 1.5)).clamp(0.75, 3.0);
         self.ppp = ppp;
         let screen = vec2(w as f32 / ppp, h as f32 / ppp);
         self.cursor = match cursor_rel_px {
@@ -804,6 +806,7 @@ impl ShellUi {
     pub fn tick(
         &mut self,
         screen_px: (u32, u32),
+        dpi_scale: f32,
         overlay_scale: f32,
         time: f64,
         pad: StudioPad,
@@ -819,7 +822,7 @@ impl ShellUi {
         self.ensure_fonts();
         let w = screen_px.0.max(1);
         let h = screen_px.1.max(1);
-        let ppp = ((h as f32 / 1080.0).clamp(0.75, 2.5) * overlay_scale.clamp(0.75, 1.5)).clamp(0.75, 3.0);
+        let ppp = (dpi_scale.clamp(0.75, 3.0) * overlay_scale.clamp(0.75, 1.5)).clamp(0.75, 3.0);
         self.ppp = ppp;
         let screen = vec2(w as f32 / ppp, h as f32 / ppp);
         let Some((stage_rect, stage_px)) = self.advance_stage((w, h), ppp) else {
@@ -1201,14 +1204,14 @@ impl ShellUi {
         ask_close_shell: &mut bool,
     ) {
         let ease = 1.0 - (1.0 - self.stage_t.clamp(0.0, 1.0)).powi(3);
-        let bg_a = (232.0 * ease).round() as u8;
+        let bg_a = if self.stage_t >= 0.99 { 255 } else { (255.0 * ease).round() as u8 };
         let backdrop = Color32::from_rgba_unmultiplied(BG.r(), BG.g(), BG.b(), bg_a);
 
         // 1. Paint 4 ambient backdrop quads AROUND `stage_rect` so Layer 1 live game panes
         // inside `stage_rect` remain 100% crisp, un-dimmed, and native HDR/SDR.
         let bg_painter = ui.ctx().layer_painter(egui::LayerId::background());
         if self.tab == ShellTab::Library {
-            bg_painter.rect_filled(Rect::from_min_size(Pos2::ZERO, screen), 0.0, Color32::from_rgba_unmultiplied(BG.r(), BG.g(), BG.b(), (248.0 * ease) as u8));
+            bg_painter.rect_filled(Rect::from_min_size(Pos2::ZERO, screen), 0.0, backdrop);
         } else {
             let sr = stage_rect;
             bg_painter.rect_filled(Rect::from_min_max(pos2(0.0, 0.0), pos2(screen.x, sr.top().max(0.0))), 0.0, backdrop);
@@ -1895,7 +1898,7 @@ mod tests {
     fn shell_ui_renders_all_seven_unified_tabs_and_animates_open_close() {
         let mut shell = ShellUi::new(true);
         let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
-        shell.open(ShellTab::Performance, slots, StudioSync::Full, false, (1920, 1080), 1.0, Some((600, 400)), 0, true);
+        shell.open(ShellTab::Performance, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, Some((600, 400)), 0, true);
         assert!(shell.is_visible());
         assert_eq!(shell.stage_t, 1.0);
         assert_eq!(shell.cursor, pos2(600.0, 400.0));
@@ -1921,7 +1924,7 @@ mod tests {
         assert_eq!(ShellTab::tabs(true).len(), 7);
         for &tab in ShellTab::tabs(true) {
             shell.tab = tab;
-            let (_, layer, stage_px) = shell.tick((1920, 1080), 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0);
+            let (_, layer, stage_px) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0);
             assert!(layer.is_some(), "tab {tab:?} should emit a GPU layer");
             assert!(stage_px.is_some(), "tab {tab:?} should emit a stage rect");
             if let Some((_, mut td)) = layer {
@@ -1937,7 +1940,7 @@ mod tests {
     fn launch_mode_starts_framed_on_session_tab_and_cancels_auto_zoom_on_tab_switch() {
         let mut shell = ShellUi::new(true);
         let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
-        shell.open_launching(slots, StudioSync::Full, true, (1920, 1080), 1.0, Some((600, 400)), 0);
+        shell.open_launching(slots, StudioSync::Full, true, (1920, 1080), 1.0, 1.0, Some((600, 400)), 0);
         assert!(shell.is_visible());
         assert_eq!(shell.tab, ShellTab::Session);
         assert_eq!(shell.stage_t, 1.0);
@@ -1965,7 +1968,7 @@ mod tests {
         let perf = PerfSnapshot::default();
         // Switching away from Session cancels auto-zoom so user stays in the shell uninterrupted.
         shell.tab = ShellTab::Layout;
-        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0);
+        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0);
         assert!(!shell.auto_zoom_pending);
         if let Some((_, mut td)) = layer {
             td.clear();

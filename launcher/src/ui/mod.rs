@@ -740,6 +740,9 @@ pub(crate) struct App {
     library_scan_started: bool,
     /// Pending confirmation to close the current live session and launch another game.
     pending_switch_game: Option<SwitchGameRequest>,
+    /// Empty top-bar spacer rect (logical points) exposed to `shell_win` for native `HTCAPTION` drag.
+    #[cfg(windows)]
+    titlebar_drag_rect: Option<Rect>,
 }
 
 /// The window's place to remember now, from its viewport: None while minimized or not
@@ -814,6 +817,8 @@ impl App {
             embedded_live_session: false,
             library_scan_started: scan,
             pending_switch_game: None,
+            #[cfg(windows)]
+            titlebar_drag_rect: None,
         };
         app.rebuild();
         app
@@ -851,6 +856,18 @@ impl App {
     /// True if an embedded modal (such as Input Stage) or Switch Game confirmation is open.
     pub(crate) fn has_embedded_modal(&self) -> bool {
         self.input_stage.is_some() || self.pending_switch_game.is_some()
+    }
+
+    /// True if any full-window modal dialog (welcome, Input Stage, Switch Game) is open.
+    #[cfg(windows)]
+    pub(crate) fn has_modal(&self) -> bool {
+        self.welcome.is_some() || self.has_embedded_modal()
+    }
+
+    /// Logical-point rect of the empty middle top-bar spacer for native Win32 `HTCAPTION` hit-testing.
+    #[cfg(windows)]
+    pub(crate) fn titlebar_drag_rect(&self) -> Option<Rect> {
+        self.titlebar_drag_rect
     }
 
     /// Closes an active embedded modal on Esc/B; returns true if one was closed.
@@ -1868,6 +1885,10 @@ impl App {
     /// in-game are literally one continuous shell).
     fn unified_top_bar(&mut self, ui: &mut egui::Ui) {
         let full = ui.max_rect();
+        #[cfg(windows)]
+        {
+            self.titlebar_drag_rect = None;
+        }
         shell_chrome::top_bar_backdrop(ui, full, 255);
         let mut start_now: Option<String> = None;
         let mut cancel_pending: Option<String> = None;
@@ -1957,11 +1978,18 @@ impl App {
                     drag_rect.min.y = full.min.y;
                     drag_rect.max.y = full.max.y;
                     if drag_rect.width() > 4.0 {
-                        let bar_resp = ui.interact(drag_rect, ui.scope_id().with("titlebar-drag"), Sense::click_and_drag());
-                        if bar_resp.double_clicked() {
-                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!self.window_maximized));
-                        } else if bar_resp.drag_started_by(egui::PointerButton::Primary) {
-                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                        #[cfg(windows)]
+                        {
+                            self.titlebar_drag_rect = Some(drag_rect);
+                        }
+                        #[cfg(not(windows))]
+                        {
+                            let bar_resp = ui.interact(drag_rect, ui.scope_id().with("titlebar-drag"), Sense::click_and_drag());
+                            if bar_resp.double_clicked() {
+                                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!self.window_maximized));
+                            } else if bar_resp.drag_started_by(egui::PointerButton::Primary) {
+                                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                            }
                         }
                     }
                 }

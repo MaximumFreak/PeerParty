@@ -1256,6 +1256,26 @@ impl SessionHost {
         self.shell_ui.is_visible() || self.layout_studio.active
     }
 
+    /// Computes monitor DPI scale matching `shell_win.rs` (`dpi / 96.0`) so launching and
+    /// closing a session have zero UI scale jump.
+    fn shell_dpi_scale(&self, mon: MonitorBounds) -> f32 {
+        #[cfg(windows)]
+        {
+            let hwnd = self.compositor.as_ref().map_or(0usize, |c| c.hwnd() as usize);
+            let dpi = if hwnd != 0 {
+                let d = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd as windows_sys::Win32::Foundation::HWND) };
+                if d >= 96 { d } else { mon.dpi }
+            } else {
+                mon.dpi
+            };
+            (dpi.max(96) as f32) / 96.0
+        }
+        #[cfg(not(windows))]
+        {
+            (mon.dpi.max(96) as f32) / 96.0
+        }
+    }
+
     /// Immediately opens `ShellUi` on the `Session` tab at `stage_t = 1.0` when launching
     /// from the desktop Unified Shell, renders the first GPU frame before hiding the launcher
     /// window, and arms automatic zoom-in once live game panes appear.
@@ -1271,11 +1291,13 @@ impl SessionHost {
         }
         let cursor_rel = current_cursor_rel_to(mon0);
         let init_pad = self.studio_pad().buttons;
+        let dpi_scale = self.shell_dpi_scale(mon0);
         self.shell_ui.open_launching(
             slots,
             self.studio_sync(),
             self.prefs.effects,
             (mon0.width, mon0.height),
+            dpi_scale,
             self.prefs.overlay_scale,
             cursor_rel,
             init_pad,
@@ -1318,12 +1340,14 @@ impl SessionHost {
         let cursor_rel = current_cursor_rel_to(mon0);
         let init_pad = self.studio_pad().buttons;
         let animations = self.prefs.effects;
+        let dpi_scale = self.shell_dpi_scale(mon0);
         self.shell_ui.open(
             tab,
             slots,
             self.studio_sync(),
             animations,
             (mon0.width, mon0.height),
+            dpi_scale,
             self.prefs.overlay_scale,
             cursor_rel,
             init_pad,
@@ -1834,8 +1858,10 @@ impl SessionHost {
         let pad = self.studio_pad();
         let use_gpu = self.compositor.as_ref().is_some_and(|c| c.supports_gpu_overlay(0));
         let comp_hwnd = self.compositor.as_ref().map_or(0usize, |c| c.hwnd() as usize);
+        let dpi_scale = self.shell_dpi_scale(mon0);
         let (actions, frame, stage_px) = self.shell_ui.tick(
             (mon0.width, mon0.height),
+            dpi_scale,
             self.prefs.overlay_scale,
             self.started.elapsed().as_secs_f64(),
             pad,

@@ -979,10 +979,10 @@ impl CompositorWindow {
 
     /// Sets or clears the GPU stage zoom transform on monitor `m` (mapping Layer 1 panes
     /// into the zoomed-out live stage frame without resizing the running games).
-    pub fn set_stage_transform(&self, m: usize, stage: Option<([u32; 2], [f32; 4])>) {
+    pub fn set_stage_transform(&mut self, m: usize, stage: Option<([u32; 2], [f32; 4])>) {
         #[cfg(windows)]
-        if let Some(gpu) = self.outputs.get(m).and_then(Option::as_ref).and_then(|w| w.gpu.as_ref()) {
-            gpu.set_stage_transform(stage.map(|(src, dest_rect)| super::gpu::StageTransform { source_size: (src[0], src[1]), dest_rect }));
+        if let Some(w) = self.outputs.get_mut(m).and_then(Option::as_mut) {
+            w.set_stage_transform(stage.map(|(src, dest_rect)| super::gpu::StageTransform { source_size: (src[0], src[1]), dest_rect }));
         }
         #[cfg(unix)]
         if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
@@ -2524,6 +2524,18 @@ pub(crate) mod win {
             let clamped_y = wr.top.clamp(bounds.y, max_y);
             let needs_move = have_rect && (clamped_x != wr.left || clamped_y != wr.top);
             let above = is_above(src, compositor);
+            if above {
+                let fg = GetForegroundWindow();
+                if fg == compositor || fg == src {
+                    let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+                    if GetWindowThreadProcessId(compositor, std::ptr::null_mut())
+                        != windows_sys::Win32::System::Threading::GetCurrentThreadId()
+                    {
+                        flags |= SWP_ASYNCWINDOWPOS;
+                    }
+                    SetWindowPos(compositor, HWND_TOP, 0, 0, 0, 0, flags);
+                }
+            }
             if needs_move {
                 SetWindowPos(src, compositor, clamped_x, clamped_y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
             } else if above {
@@ -2603,6 +2615,8 @@ pub(crate) mod win {
         /// How often it went under one, and took the foreground back (the first few logged).
         docked: u32,
         reclaimed: u32,
+        /// Current stage zoom transform applied to DWM fallback thumbnails as well as GPU panes.
+        stage_transform: Option<crate::host::gpu::StageTransform>,
     }
 
     fn reset_session_pointer_statics() {
@@ -2705,6 +2719,7 @@ pub(crate) mod win {
                 docked_at: None,
                 docked: 0,
                 reclaimed: 0,
+                stage_transform: None,
             })
         }
 
@@ -2807,6 +2822,7 @@ pub(crate) mod win {
                 docked_at: None,
                 docked: 0,
                 reclaimed: 0,
+                stage_transform: None,
             })
         }
 
@@ -3687,7 +3703,8 @@ pub(crate) mod win {
                 }
                 return;
             }
-            let visible = dest.width > 0 && dest.height > 0;
+            let mapped = self.stage_transform.map_or(dest, |st| st.map_rect(dest));
+            let visible = dest.width > 0 && dest.height > 0 && mapped.width > 2 && mapped.height > 2;
             if visible && s.thumbnail == 0
                 && let Some(dwm) = dwm
             {
@@ -3696,10 +3713,10 @@ pub(crate) mod win {
                     s.thumbnail = thumb;
                 }
             }
-            let (w, h) = (i32::try_from(dest.width).unwrap_or(i32::MAX), i32::try_from(dest.height).unwrap_or(i32::MAX));
+            let (w, h) = (i32::try_from(mapped.width).unwrap_or(i32::MAX), i32::try_from(mapped.height).unwrap_or(i32::MAX));
             let props = ThumbnailProperties {
                 flags: DWM_TNP_RECTDESTINATION | DWM_TNP_OPACITY | DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY,
-                destination: RECT { left: dest.x, top: dest.y, right: dest.x.saturating_add(w), bottom: dest.y.saturating_add(h) },
+                destination: RECT { left: mapped.x, top: mapped.y, right: mapped.x.saturating_add(w), bottom: mapped.y.saturating_add(h) },
                 source: RECT { left: 0, top: 0, right: 0, bottom: 0 },
                 opacity: 255,
                 visible: BOOL::from(visible),
@@ -3707,6 +3724,43 @@ pub(crate) mod win {
             };
             if let Some(dwm) = dwm.filter(|_| s.thumbnail != 0) {
                 unsafe { (dwm.update)(s.thumbnail, &props) };
+            }
+        }
+
+        /// Updates the stage zoom transform for both GPU panes and DWM fallback thumbnails.
+        pub fn set_stage_transform(&mut self, stage: Option<crate::host::gpu::StageTransform>) {
+            if let Some(gpu) = self.gpu.as_ref() {
+                gpu.set_stage_transform(stage);
+            }
+            if self.stage_transform == stage {
+                return;
+            }
+            self.stage_transform = stage;
+            let Some(dwm) = dwm() else { return };
+            for s in self.shown.iter_mut().flatten() {
+                if s.drawn {
+                    continue;
+                }
+                let mapped = stage.map_or(s.dest, |st| st.map_rect(s.dest));
+                let visible = s.dest.width > 0 && s.dest.height > 0 && mapped.width > 2 && mapped.height > 2;
+                if visible && s.thumbnail == 0 {
+                    let mut thumb: Thumbnail = 0;
+                    if unsafe { (dwm.register)(self.hwnd, s.source as HWND, &mut thumb) } >= 0 {
+                        s.thumbnail = thumb;
+                    }
+                }
+                if s.thumbnail != 0 {
+                    let (w, h) = (i32::try_from(mapped.width).unwrap_or(i32::MAX), i32::try_from(mapped.height).unwrap_or(i32::MAX));
+                    let props = ThumbnailProperties {
+                        flags: DWM_TNP_RECTDESTINATION | DWM_TNP_OPACITY | DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY,
+                        destination: RECT { left: mapped.x, top: mapped.y, right: mapped.x.saturating_add(w), bottom: mapped.y.saturating_add(h) },
+                        source: RECT { left: 0, top: 0, right: 0, bottom: 0 },
+                        opacity: 255,
+                        visible: BOOL::from(visible),
+                        client_area_only: 1,
+                    };
+                    unsafe { (dwm.update)(s.thumbnail, &props) };
+                }
             }
         }
     }

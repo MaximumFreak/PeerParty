@@ -39,6 +39,7 @@ pub(crate) const WM_APP_UPDATE_CURSOR: u32 = WM_APP + 104;
 const MODE_LAUNCHER: u8 = 0;
 const MODE_SESSION: u8 = 1;
 const CF_UNICODETEXT: u32 = 13;
+const WM_MOUSELEAVE: u32 = 0x02A3;
 const MIN_W: i32 = 900;
 const MIN_H: i32 = 560;
 
@@ -84,6 +85,9 @@ struct ShellState {
     fullscreen_morphed: AtomicBool,
     underlay_evicted: AtomicBool,
     restoring_placement: AtomicBool,
+    session_restored: AtomicBool,
+    pointer_in_client: AtomicBool,
+    drag_rect_px: Mutex<Option<RECT>>,
     peerparty_icons: Mutex<(usize, usize)>,
     game_icons: Mutex<(usize, usize)>,
 }
@@ -108,9 +112,21 @@ impl Default for ShellState {
             fullscreen_morphed: AtomicBool::new(false),
             underlay_evicted: AtomicBool::new(false),
             restoring_placement: AtomicBool::new(false),
+            session_restored: AtomicBool::new(false),
+            pointer_in_client: AtomicBool::new(false),
+            drag_rect_px: Mutex::new(None),
             peerparty_icons: Mutex::new((0, 0)),
             game_icons: Mutex::new((0, 0)),
         }
+    }
+}
+
+fn rect_to_px(r: Rect, ppp: f32) -> RECT {
+    RECT {
+        left: (r.min.x * ppp).round() as i32,
+        top: (r.min.y * ppp).round() as i32,
+        right: (r.max.x * ppp).round() as i32,
+        bottom: (r.max.y * ppp).round() as i32,
     }
 }
 
@@ -339,6 +355,8 @@ unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut MorphParams
     st.mode.store(MODE_SESSION, Ordering::Release);
     st.fullscreen_morphed.store(true, Ordering::Release);
     st.underlay_evicted.store(true, Ordering::Release);
+    st.session_restored.store(false, Ordering::Release);
+    *st.drag_rect_px.lock().unwrap_or_else(|e| e.into_inner()) = None;
     params.out_gpu = st.gpu.lock().unwrap_or_else(|e| e.into_inner()).take();
     params.accepted = true;
 
@@ -420,6 +438,8 @@ unsafe fn finish_window_restore(hwnd: HWND, st: &ShellState) {
 unsafe fn restore_to_launcher(hwnd: HWND, st: &ShellState, keep_fullscreen: bool, defer_geometry: bool, returned_gpu: Option<Gpu>) {
     st.session_wdata.store(std::ptr::null_mut(), Ordering::Release);
     st.mode.store(MODE_LAUNCHER, Ordering::Release);
+    st.session_restored.store(!keep_fullscreen, Ordering::Release);
+    *st.drag_rect_px.lock().unwrap_or_else(|e| e.into_inner()) = None;
     if let Some(g) = returned_gpu {
         *st.gpu.lock().unwrap_or_else(|e| e.into_inner()) = Some(g);
     }
@@ -747,32 +767,47 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             }
             0
         }
+        WM_ERASEBKGND => 1,
         WM_NCHITTEST if !st.couch.load(Ordering::Relaxed) && !st.fullscreen_morphed.load(Ordering::Acquire) => {
             let hit = unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
             if hit != HTCLIENT as isize {
                 return hit;
             }
+            let x = (lp & 0xffff) as i16 as i32;
+            let y = ((lp >> 16) & 0xffff) as i16 as i32;
             if unsafe { IsZoomed(hwnd) } == 0 {
                 let mut wr: RECT = unsafe { std::mem::zeroed() };
                 if unsafe { GetWindowRect(hwnd, &mut wr) } != 0 {
-                    let x = (lp & 0xffff) as i16 as i32;
-                    let y = ((lp >> 16) & 0xffff) as i16 as i32;
                     let border = (6.0 * ppp).round() as i32;
                     let left = x < wr.left + border;
                     let right = x >= wr.right - border;
                     let top = y < wr.top + border;
                     let bottom = y >= wr.bottom - border;
-                    return match (left, right, top, bottom) {
-                        (true, _, true, _) => HTTOPLEFT as isize,
-                        (_, true, true, _) => HTTOPRIGHT as isize,
-                        (true, _, _, true) => HTBOTTOMLEFT as isize,
-                        (_, true, _, true) => HTBOTTOMRIGHT as isize,
-                        (true, _, _, _) => HTLEFT as isize,
-                        (_, true, _, _) => HTRIGHT as isize,
-                        (_, _, true, _) => HTTOP as isize,
-                        (_, _, _, true) => HTBOTTOM as isize,
-                        _ => HTCLIENT as isize,
+                    let edge = match (left, right, top, bottom) {
+                        (true, _, true, _) => Some(HTTOPLEFT as isize),
+                        (_, true, true, _) => Some(HTTOPRIGHT as isize),
+                        (true, _, _, true) => Some(HTBOTTOMLEFT as isize),
+                        (_, true, _, true) => Some(HTBOTTOMRIGHT as isize),
+                        (true, _, _, _) => Some(HTLEFT as isize),
+                        (_, true, _, _) => Some(HTRIGHT as isize),
+                        (_, _, true, _) => Some(HTTOP as isize),
+                        (_, _, _, true) => Some(HTBOTTOM as isize),
+                        _ => None,
                     };
+                    if let Some(res) = edge {
+                        return res;
+                    }
+                }
+            }
+            if let Some(dr) = *st.drag_rect_px.lock().unwrap_or_else(|e| e.into_inner()) {
+                let mut pt = POINT { x, y };
+                if unsafe { ScreenToClient(hwnd, &mut pt) } != 0
+                    && pt.x >= dr.left
+                    && pt.x < dr.right
+                    && pt.y >= dr.top
+                    && pt.y < dr.bottom
+                {
+                    return HTCAPTION as isize;
                 }
             }
             HTCLIENT as isize
@@ -819,8 +854,20 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             0
         }
         WM_MOUSEMOVE => {
+            st.pointer_in_client.store(true, Ordering::Release);
             push(egui::Event::PointerMoved(lparam_pos(lp, ppp)));
             0
+        }
+        WM_MOUSELEAVE => {
+            st.pointer_in_client.store(false, Ordering::Release);
+            push(egui::Event::PointerGone);
+            0
+        }
+        WM_NCMOUSEMOVE => {
+            if st.pointer_in_client.swap(false, Ordering::AcqRel) {
+                push(egui::Event::PointerGone);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::SetCapture(hwnd) };
@@ -1087,6 +1134,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             && let Some((key, name, args, split_players)) = app_slot.as_mut().and_then(|a| a.take_inprocess_split())
         {
             let lib_count = app_slot.as_ref().map_or(0, |a| a.library_count());
+            state.session_restored.store(false, Ordering::Release);
             crate::launch::shell_note(&format!("in-process split-screen start: players={split_players}"));
             ctx.forget_all_images();
             if let Some(mut app) = app_slot.take() {
@@ -1262,14 +1310,14 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                     }
                 };
 
-                // 1. Paint and present the Library FIRST while still borderless fullscreen so
-                // the user sees their Library immediately with zero black/stale frame.
-                paint_library(true);
-
-                // 2. Elegantly restore desktop window chrome & placement (if morphed and not couch).
+                // Restore desktop window chrome & placement (if morphed and not couch) without
+                // double-painting or bouncing when returning to a maximized window.
                 if !couch && state.fullscreen_morphed.load(Ordering::Acquire) {
                     let glide_target = *state.saved_screen_rect.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(dst) = glide_target {
+                        // Paint Library first while still borderless fullscreen so the glide
+                        // starts on a live Library frame with zero black/stale flash.
+                        paint_library(true);
                         let mut src: RECT = unsafe { std::mem::zeroed() };
                         if unsafe { GetWindowRect(hwnd, &mut src) } != 0
                             && (src.left != dst.left || src.top != dst.top || src.right != dst.right || src.bottom != dst.bottom)
@@ -1311,15 +1359,23 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                             }
                             state.restoring_placement.store(false, Ordering::Release);
                         }
+                        if state.close_requested.load(Ordering::Acquire) {
+                            app_slot = Some(app);
+                            break;
+                        }
+                        unsafe { finish_window_restore(hwnd, &state) };
+                        paint_library(true);
+                    } else {
+                        // Restoring to maximized (no floating glide): apply placement first with
+                        // DWM transitions disabled so Library paints once at its final maximized size.
+                        unsafe { finish_window_restore(hwnd, &state) };
+                        paint_library(true);
                     }
-                    if state.close_requested.load(Ordering::Acquire) {
-                        app_slot = Some(app);
-                        break;
-                    }
-                    unsafe { finish_window_restore(hwnd, &state) };
+                } else {
                     paint_library(true);
                 }
 
+                state.session_restored.store(false, Ordering::Release);
                 app_slot = Some(app);
                 state.resized.store(true, Ordering::Release);
                 state.repaint.store(true, Ordering::Release);
@@ -1327,11 +1383,13 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 continue;
             }
 
-            if in_session || unsafe { IsIconic(hwnd) } != 0 {
+            if in_session || state.session_restored.load(Ordering::Acquire) || unsafe { IsIconic(hwnd) } != 0 {
                 // `HostWindow` owns `Gpu` and renders live gameplay on the compositor thread,
-                // or the window is minimized: pump Win32 messages with 0% UI overhead.
+                // the session is draining after `WM_APP_RESTORE_TO_LAUNCHER` (do not flash
+                // `draw_launching_shell`), or the window is minimized.
+                let wait_ms = if in_session { 100 } else { 16 };
                 unsafe {
-                    MsgWaitForMultipleObjects(0, std::ptr::null(), 0, 100, QS_ALLINPUT);
+                    MsgWaitForMultipleObjects(0, std::ptr::null(), 0, wait_ms, QS_ALLINPUT);
                 }
                 continue;
             }
@@ -1364,12 +1422,18 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             let maximized = unsafe { IsZoomed(hwnd) != 0 };
             let mut cancel = false;
             let mut chrome_act = None;
-            let mut drag_started = false;
-            let mut double_clicked = false;
+            let mut drag_rect = None;
             let out = ctx.run_ui(raw, |ui| {
-                (cancel, chrome_act, drag_started, double_clicked) =
+                (cancel, chrome_act, drag_rect) =
                     crate::ui::shell_chrome::draw_launching_shell(ui, screen, &cur_name, usize::from(cur_players), sess.lib_count, maximized, couch, elapsed);
             });
+            let popup_open = egui::Popup::is_any_open(&ctx);
+            *state.drag_rect_px.lock().unwrap_or_else(|e| e.into_inner()) =
+                if !couch && !state.fullscreen_morphed.load(Ordering::Acquire) && !popup_open {
+                    drag_rect.map(|r| rect_to_px(r, ppp))
+                } else {
+                    None
+                };
             *state.cursor.lock().unwrap_or_else(|e| e.into_inner()) = out.platform_output.cursor_icon;
             if cancel {
                 crate::host::close_session();
@@ -1386,15 +1450,6 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                         state.close_requested.store(true, Ordering::Release);
                     }
                 }
-            } else if double_clicked {
-                unsafe { ShowWindow(hwnd, if maximized { SW_RESTORE } else { SW_MAXIMIZE }) };
-            } else if drag_started {
-                unsafe {
-                    ReleaseCapture();
-                    SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, 0);
-                }
-                state.events.lock().unwrap_or_else(|e| e.into_inner()).push_back(egui::Event::PointerGone);
-                state.repaint.store(true, Ordering::Release);
             }
             let shapes = ctx.tessellate(out.shapes, ppp);
             if let Some(g) = state.gpu.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
@@ -1433,6 +1488,13 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             app.prepare_raw_input(&ctx, &mut raw);
             app.step_logic(&ctx);
             let out = ctx.run_ui(raw, |ui| app.draw_frame(ui));
+            let popup_open = egui::Popup::is_any_open(&ctx);
+            *state.drag_rect_px.lock().unwrap_or_else(|e| e.into_inner()) =
+                if !couch && !state.fullscreen_morphed.load(Ordering::Acquire) && !popup_open && !app.has_modal() {
+                    app.titlebar_drag_rect().map(|r| rect_to_px(r, ppp))
+                } else {
+                    None
+                };
 
             // Apply cursor, clipboard copy, open URL, and viewport commands.
             *state.cursor.lock().unwrap_or_else(|e| e.into_inner()) = out.platform_output.cursor_icon;
@@ -1451,7 +1513,14 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                                 ReleaseCapture();
                                 SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, 0);
                             }
-                            state.events.lock().unwrap_or_else(|e| e.into_inner()).push_back(egui::Event::PointerGone);
+                            let mut ev = state.events.lock().unwrap_or_else(|e| e.into_inner());
+                            ev.push_back(egui::Event::PointerButton {
+                                pos: Pos2::ZERO,
+                                button: PointerButton::Primary,
+                                pressed: false,
+                                modifiers: Modifiers::NONE,
+                            });
+                            ev.push_back(egui::Event::PointerGone);
                             state.repaint.store(true, Ordering::Release);
                         }
                         egui::ViewportCommand::Maximized(want) => {

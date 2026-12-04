@@ -2905,28 +2905,40 @@ unsafe extern "system" fn detour_show_window(h: isize, cmd: i32) -> i32 {
     if !leaving {
         maybe_promote_contained(h);
     }
-    let cmd = match contained(h) {
-        Some(_) => {
-            let kept = kept_show(cmd);
-            if kept != cmd {
-                static TOLD: AtomicUsize = AtomicUsize::new(0);
-                if TOLD.fetch_add(1, Ordering::Relaxed) < 3 {
-                    log!("window: the game's ShowWindow({cmd}) on its window is shown without minimizing, maximizing or taking the foreground ({kept})");
-                }
+    let is_contained = contained(h).is_some();
+    let cmd = if is_contained {
+        let kept = kept_show(cmd);
+        if kept != cmd {
+            static TOLD: AtomicUsize = AtomicUsize::new(0);
+            if TOLD.fetch_add(1, Ordering::Relaxed) < 3 {
+                log!("window: the game's ShowWindow({cmd}) on its window is shown without minimizing, maximizing or taking the foreground ({kept})");
             }
-            kept
         }
-        None => {
-            if !leaving {
-                place_other_window_now(h);
-            }
-            cmd
+        kept
+    } else {
+        if !leaving {
+            place_other_window_now(h);
         }
+        cmd
     };
     if show_leaves_front(cmd) {
         hand_foreground_on_leaving(h, false);
     }
-    unsafe { hook.call(h, cmd) }
+    let rc = unsafe { hook.call(h, cmd) };
+    if is_contained && !show_leaves_front(cmd) {
+        let comp = crate::input::compositor_hwnd() as usize as isize;
+        if comp != 0 && comp != h && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(comp as HWND) } != 0 {
+            const SWP_NOACTIVATE_FLAG: u32 = 0x0010;
+            // Place the game window strictly behind the compositor synchronously (bypassing
+            // our SetWindowPos detour) so ShowWindow never pops it over the PeerParty UI.
+            if let Some(swp) = SET_WINDOW_POS.get() {
+                unsafe { swp.call(h, comp, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE_FLAG) };
+            } else {
+                unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetWindowPos(h as HWND, comp as HWND, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE_FLAG) };
+            }
+        }
+    }
+    rc
 }
 
 unsafe extern "system" fn detour_destroy_window(h: isize) -> i32 {

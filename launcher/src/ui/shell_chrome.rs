@@ -307,7 +307,7 @@ pub fn bottom_hint_bar(ui: &mut egui::Ui, hints: &[(Option<Glyph>, &str, &str)],
 /// Renders the seamless "Launching Session" view inside the desktop GPU shell window
 /// while split-screen hooks extract and game copies boot — matching `ShellUi`'s `Session`
 /// tab pixel-for-pixel so the transition into the live compositor has zero vanish or flash.
-/// Returns `(cancelled, chrome_action, drag_started, double_clicked)`.
+/// Returns `(cancelled, chrome_action, drag_rect)`.
 #[cfg(windows)]
 pub fn draw_launching_shell(
     ui: &mut egui::Ui,
@@ -318,11 +318,10 @@ pub fn draw_launching_shell(
     maximized: bool,
     couch: bool,
     elapsed_secs: f32,
-) -> (bool, Option<WindowChromeAction>, bool, bool) {
+) -> (bool, Option<WindowChromeAction>, Option<Rect>) {
     let mut cancelled = false;
     let mut chrome_action = None;
-    let mut drag_started = false;
-    let mut double_clicked = false;
+    let mut titlebar_drag_rect = None;
     let bg_p = ui.ctx().layer_painter(egui::LayerId::background());
     bg_p.rect_filled(Rect::from_min_size(egui::Pos2::ZERO, screen), 0.0, theme::BG);
     fx::light(&bg_p, pos2(screen.x * 0.30, screen.y * 0.45), vec2(screen.x * 0.55, screen.y * 0.65), ACCENT.gamma_multiply(0.08));
@@ -379,12 +378,7 @@ pub fn draw_launching_shell(
                             drag_rect.min.y = bar_rect.min.y;
                             drag_rect.max.y = bar_rect.max.y;
                             if drag_rect.width() > 4.0 {
-                                let bar_resp = ui.interact(drag_rect, ui.scope_id().with("launch-titlebar-drag"), Sense::click_and_drag());
-                                if bar_resp.double_clicked() {
-                                    double_clicked = true;
-                                } else if bar_resp.drag_started_by(egui::PointerButton::Primary) {
-                                    drag_started = true;
-                                }
+                                titlebar_drag_rect = Some(drag_rect);
                             }
                         }
                     });
@@ -485,5 +479,5 @@ pub fn draw_launching_shell(
             bottom_hint_bar(ui, &hints, Style::Xbox, &format!("PeerParty v{}", env!("CARGO_PKG_VERSION")));
         });
 
-    (cancelled, chrome_action, drag_started, double_clicked)
+    (cancelled, chrome_action, titlebar_drag_rect)
 }
