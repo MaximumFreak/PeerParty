@@ -1768,7 +1768,7 @@ impl SessionHost {
             let name = if !inst.state.me.is_empty() {
                 inst.state.me.clone()
             } else {
-                inst.spec.identity_override.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| format!("Player {}", i + 1))
+                inst.spec.identity_override.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| crate::t!("overlay.player_n", n = i + 1))
             };
             let has_pad = self.seat_map.get(i).is_some_and(|ports| ports.iter().any(|&f| seats.get(f).and_then(|s| s.as_ref()).is_some()));
             let pad_pressed = self.pane_pad(i) != 0;
@@ -1779,11 +1779,11 @@ impl SessionHost {
                 self.seat_map
                     .get(i)
                     .and_then(|ports| ports.iter().find_map(|&f| seats.get(f).and_then(|s| s.as_ref())))
-                    .map_or_else(|| "Controller".into(), |s| s.name.clone())
+                    .map_or_else(|| crate::t!("shell.input_controller").into(), |s| s.name.clone())
             } else if !self.kbm_off && self.focus == i {
-                "Keyboard + Mouse".into()
+                crate::t!("shell.input_kbm").into()
             } else {
-                "Waiting for controller…".into()
+                crate::t!("shell.input_waiting").into()
             };
             let visual_state = if inst.gone {
                 shell_ui::PaneVisualState::Closed
@@ -1812,13 +1812,13 @@ impl SessionHost {
         for i in self.instances.len()..self.total_count {
             players.push(shell_ui::ShellPlayerRow {
                 index: i,
-                name: format!("Player {}", i + 1),
+                name: crate::t!("overlay.player_n", n = i + 1),
                 gone: false,
                 visual_state: shell_ui::PaneVisualState::Waiting,
                 muted: false,
                 zoomed: false,
                 monitor: self.compositor.as_ref().map_or(0, |c| c.pane_monitor(i) as u8),
-                input_label: "Queued to start…".into(),
+                input_label: crate::t!("shell.input_queued").into(),
                 has_pad: false,
                 pad_pressed: false,
             });

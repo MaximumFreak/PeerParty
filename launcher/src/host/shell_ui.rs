@@ -33,9 +33,19 @@ use super::unix::input;
 const ZOOM_OUT_MS: f32 = 190.0;
 const ZOOM_IN_MS: f32 = 155.0;
 const TAB_TRANSITION_SECS: f32 = 0.13;
+const SEAT_PULSE_SECS: f32 = 0.28;
+const TOAST_SHOW_SECS: f32 = 2.0;
+const TOAST_IN_SECS: f32 = 0.16;
+const TOAST_OUT_SECS: f32 = 0.24;
 /// How long to hold on the framed `Session` tab once all players are live before
 /// smoothly zooming into fullscreen gameplay (user can still click to enter immediately).
 const AUTO_ZOOM_READY_HOLD_SECS: f32 = 2.0;
+
+struct ShellToast {
+    text: String,
+    color: Color32,
+    at: Instant,
+}
 
 /// Unified top-level tabs in the in-game shell: global launcher tabs stay pinned on the
 /// left in their exact idle positions, with live session tabs appearing to their right.
@@ -450,7 +460,8 @@ pub struct ShellUi {
     focus_panel: bool,
     tab_anim_at: Option<Instant>,
     tab_slide_dir: f32,
-    room_copied_at: Option<Instant>,
+    seat_pulse_at: [Option<Instant>; 8],
+    toast: Option<ShellToast>,
     sparkline_focused: bool,
     last_nav_was_pad: bool,
     mouse_logged: bool,
@@ -501,7 +512,8 @@ impl ShellUi {
             focus_panel: false,
             tab_anim_at: None,
             tab_slide_dir: 0.0,
-            room_copied_at: None,
+            seat_pulse_at: [None; 8],
+            toast: None,
             sparkline_focused: false,
             last_nav_was_pad: false,
             mouse_logged: false,
@@ -560,7 +572,8 @@ impl ShellUi {
         self.ready_since = None;
     }
 
-    /// True while the zoom animation, tab-to-tab stage glide, tab transition, or launch auto-zoom is active.
+    /// True while the zoom animation, tab-to-tab stage glide, tab transition, decaying seat
+    /// pulse, micro-toast fade, or launch auto-zoom is active.
     pub fn is_animating(&self) -> bool {
         (self.opening && self.stage_t < 0.999)
             || (!self.opening && self.stage_t > 0.001)
@@ -569,6 +582,21 @@ impl ShellUi {
             || (self.animations
                 && self.opening
                 && self.tab_anim_at.is_some_and(|t| t.elapsed() < Duration::from_secs_f32(TAB_TRANSITION_SECS + 0.015)))
+            || (self.animations
+                && self.opening
+                && self.tab == ShellTab::Inputs
+                && self.seat_pulse_at.iter().any(|t| t.is_some_and(|at| at.elapsed() < Duration::from_secs_f32(SEAT_PULSE_SECS + 0.015))))
+            || (self.animations
+                && self.opening
+                && self.toast.as_ref().is_some_and(|t| {
+                    let age = t.at.elapsed().as_secs_f32();
+                    age < TOAST_IN_SECS + 0.015 || (age >= TOAST_SHOW_SECS - TOAST_OUT_SECS - 0.015 && age < TOAST_SHOW_SECS + 0.015)
+                }))
+    }
+
+    fn show_toast(&mut self, text: impl Into<String>, color: Color32) {
+        self.toast = Some(ShellToast { text: text.into(), color, at: Instant::now() });
+        self.dirty = true;
     }
 
     /// Switches the active top-level tab with directional cross-fade/slide choreography and
@@ -583,6 +611,7 @@ impl ShellUi {
         self.tab_slide_dir = if new_idx >= old_idx { 1.0 } else { -1.0 };
         self.tab_anim_at = Some(Instant::now());
         self.tab = next;
+        self.seat_pulse_at = [None; 8];
         self.swap_from = None;
         self.confirm_close = false;
         self.ctx.memory_mut(|m| {
@@ -687,7 +716,8 @@ impl ShellUi {
         self.pad_repeat.reset();
         self.tab_anim_at = None;
         self.tab_slide_dir = 0.0;
-        self.room_copied_at = None;
+        self.seat_pulse_at = [None; 8];
+        self.toast = None;
         self.sparkline_focused = false;
         self.last_nav_was_pad = !show_pointer;
         if !show_pointer {
@@ -764,7 +794,8 @@ impl ShellUi {
         self.confirm_close = false;
         self.swap_from = None;
         self.focus_panel = false;
-        self.room_copied_at = None;
+        self.seat_pulse_at = [None; 8];
+        self.toast = None;
         self.sparkline_focused = false;
         self.last_nav_was_pad = false;
         self.pad_repeat.reset();
@@ -1316,7 +1347,9 @@ impl ShellUi {
             self.forget_cached_images();
         }
         if self.studio.active_monitor != prev_mon {
-            actions.push(ShellAction::SwitchStageMonitor(self.studio.active_monitor));
+            let mon = self.studio.active_monitor;
+            actions.push(ShellAction::SwitchStageMonitor(mon));
+            self.show_toast(t!("shell.toast_monitor", n = mon + 1), ACCENT_HI);
         }
         if ask_close_shell && self.opening && !view.closing {
             crate::launch::shell_note("shell_ui: begin_close triggered by UI Resume / stage click");
@@ -1562,29 +1595,12 @@ impl ShellUi {
                                 self.switch_tab(ShellTab::Performance, false);
                             }
                             if let Some(code) = &view.room_code {
-                                let just_copied = self.room_copied_at.is_some_and(|t| t.elapsed() < Duration::from_millis(1800));
-                                if let Some(t) = self.room_copied_at {
-                                    if just_copied {
-                                        let rem = Duration::from_millis(1800).saturating_sub(t.elapsed());
-                                        if !rem.is_zero() {
-                                            ui.ctx().request_repaint_after(rem);
-                                        }
-                                    } else {
-                                        self.room_copied_at = None;
-                                    }
-                                }
-                                let (pill_txt, dot_col) = if just_copied {
-                                    (t!("shell.room_copied", code = code), GOOD)
-                                } else {
-                                    (t!("shell.room_pill", code = code), ACCENT_HI)
-                                };
-                                if shell_chrome::status_pill(ui, &pill_txt, Some(dot_col), true)
+                                if shell_chrome::status_pill(ui, &t!("shell.room_pill", code = code), Some(ACCENT_HI), true)
                                     .on_hover_text(t!("shell.copy_room_tip"))
                                     .clicked()
                                 {
                                     ui.ctx().copy_text(code.clone());
-                                    self.room_copied_at = Some(Instant::now());
-                                    ui.ctx().request_repaint_after(Duration::from_millis(1800));
+                                    self.show_toast(t!("shell.room_copied", code = code), GOOD);
                                 }
                             }
                         });
@@ -1810,6 +1826,50 @@ impl ShellUi {
                 let right = format!("PeerParty v{}", env!("CARGO_PKG_VERSION"));
                 shell_chrome::bottom_hint_bar(ui, &hints, pad_style, &right);
             });
+
+        // 5. Lightweight transient action feedback micro-toast above the bottom bar.
+        self.draw_toast(ui.ctx(), screen, ease);
+    }
+
+    fn draw_toast(&mut self, ctx: &egui::Context, screen: Vec2, shell_ease: f32) {
+        let Some(toast) = &self.toast else { return };
+        let age = toast.at.elapsed().as_secs_f32();
+        if age >= TOAST_SHOW_SECS {
+            self.toast = None;
+            return;
+        }
+        let fade = if self.animations {
+            let in_f = (age / TOAST_IN_SECS).clamp(0.0, 1.0);
+            let out_f = ((TOAST_SHOW_SECS - age) / TOAST_OUT_SECS).clamp(0.0, 1.0);
+            let raw = in_f.min(out_f);
+            (1.0 - (1.0 - raw).powi(3)) * shell_ease
+        } else {
+            shell_ease
+        };
+        if self.animations {
+            let fade_out_at = TOAST_SHOW_SECS - TOAST_OUT_SECS;
+            if age >= TOAST_IN_SECS && age < fade_out_at {
+                ctx.request_repaint_after(Duration::from_secs_f32((fade_out_at - age).max(0.01)));
+            }
+        } else {
+            ctx.request_repaint_after(Duration::from_secs_f32((TOAST_SHOW_SECS - age).max(0.01)));
+        }
+        let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("shell-toast"));
+        let p = ctx.layer_painter(layer);
+        let text_col = TEXT.gamma_multiply(fade);
+        let gal = p.layout(toast.text.clone(), theme::strong(12.0), text_col, (screen.x - 120.0).max(180.0));
+        let w = gal.size().x + 42.0;
+        let h = gal.size().y + 16.0;
+        let y_off = if self.animations { (1.0 - fade) * 8.0 } else { 0.0 };
+        let rect = Rect::from_center_size(pos2(screen.x * 0.5, screen.y - BOTTOM_BAR_H - 28.0 + y_off), vec2(w, h));
+        crate::ui::fx::shadow(&p, rect, 10.0, 20, 6, (125.0 * fade) as u8);
+        crate::ui::fx::glow(&p, rect, 10.0, toast.color.gamma_multiply(0.18 * fade), 12.0);
+        p.rect_filled(rect, 10.0, CARD_HI.gamma_multiply(fade));
+        let top_hi = Rect::from_min_size(rect.min + vec2(10.0, 1.0), vec2((rect.width() - 20.0).max(0.0), 1.0));
+        p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((28.0 * fade) as u8));
+        p.rect_stroke(rect, 10.0, Stroke::new(1.0, toast.color.gamma_multiply(0.50 * fade)), StrokeKind::Inside);
+        Icon::Check.paint(&p, pos2(rect.left() + 16.0, rect.center().y), 13.0, toast.color.gamma_multiply(fade));
+        p.galley(pos2(rect.left() + 30.0, rect.center().y - gal.size().y * 0.5), gal, text_col);
     }
 
     fn draw_session_panel(&mut self, ui: &mut egui::Ui, view: &ShellSessionView, perf: &PerfSnapshot, actions: &mut Vec<ShellAction>) {
@@ -1939,6 +1999,7 @@ impl ShellUi {
                             }
                             if shell_chrome::pill_button(ui, t!("shell.invite"), false) {
                                 actions.push(ShellAction::InvitePeer(peer.id.clone()));
+                                self.show_toast(t!("shell.toast_invited", name = peer.name), GOOD);
                             }
                         },
                         |ui| {
@@ -2032,13 +2093,38 @@ impl ShellUi {
         });
 
         ui.add_space(8.0);
+        let now = Instant::now();
         for p in &view.players {
             let col = PLAYER_COLORS[p.index % PLAYER_COLORS.len()];
-            let lit = p.pad_pressed;
+            let slot = p.index;
+            if p.pad_pressed && self.animations && slot < self.seat_pulse_at.len() {
+                self.seat_pulse_at[slot] = Some(now);
+            }
+            let pulse = if p.pad_pressed {
+                1.0
+            } else if self.animations && slot < self.seat_pulse_at.len() {
+                match self.seat_pulse_at[slot] {
+                    Some(at) => {
+                        let elapsed = at.elapsed().as_secs_f32();
+                        if elapsed < SEAT_PULSE_SECS {
+                            (1.0 - elapsed / SEAT_PULSE_SECS).powi(2)
+                        } else {
+                            self.seat_pulse_at[slot] = None;
+                            0.0
+                        }
+                    }
+                    None => 0.0,
+                }
+            } else {
+                0.0
+            };
             let swap_sel = self.swap_from == Some(p.index);
+            let fill = theme::mix(CARD, col.gamma_multiply(0.22), pulse);
+            let stroke_w = if swap_sel { 1.8 } else { 1.0 + 0.8 * pulse };
+            let stroke_col = if swap_sel { WARN } else { theme::mix(theme::line(), col, pulse) };
             egui::Frame::new()
-                .fill(if lit { col.gamma_multiply(0.20) } else { CARD })
-                .stroke(Stroke::new(if lit || swap_sel { 1.8 } else { 1.0 }, if swap_sel { WARN } else if lit { col } else { theme::line() }))
+                .fill(fill)
+                .stroke(Stroke::new(stroke_w, stroke_col))
                 .corner_radius(CornerRadius::same(R_MD))
                 .inner_margin(egui::Margin::symmetric(12, 9))
                 .show(ui, |ui| {
@@ -2048,6 +2134,7 @@ impl ShellUi {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             if p.has_pad && shell_chrome::pill_button(ui, t!("shell.free"), false) {
                                 actions.push(ShellAction::FreeSeat(p.index));
+                                self.show_toast(t!("shell.toast_seat_freed", n = p.index + 1), ACCENT_HI);
                             }
                             let swap_lbl = match self.swap_from {
                                 Some(a) if a == p.index => t!("common.cancel"),
@@ -2057,7 +2144,10 @@ impl ShellUi {
                             if shell_chrome::pill_button(ui, swap_lbl, swap_sel) {
                                 match self.swap_from.take() {
                                     Some(a) if a == p.index => {}
-                                    Some(a) => actions.push(ShellAction::SwapSeats(a, p.index)),
+                                    Some(a) => {
+                                        actions.push(ShellAction::SwapSeats(a, p.index));
+                                        self.show_toast(t!("shell.toast_swapped", a = a + 1, b = p.index + 1), GOOD);
+                                    }
                                     None => self.swap_from = Some(p.index),
                                 }
                             }
@@ -2066,8 +2156,8 @@ impl ShellUi {
                             let (bar, _) = ui.allocate_exact_size(vec2(3.5, 20.0), egui::Sense::hover());
                             ui.painter().rect_filled(bar, 2.0, col);
                             ui.label(RichText::new(format!("P{}", p.index + 1)).font(theme::strong(13.0)).color(col));
-                            if lit {
-                                ui.label(RichText::new(t!("shell.active_badge")).font(theme::strong(10.5)).color(GOOD));
+                            if pulse > 0.06 {
+                                ui.label(RichText::new(t!("shell.active_badge")).font(theme::strong(10.5)).color(GOOD.gamma_multiply(pulse)));
                             }
                             ui.add(egui::Label::new(RichText::new(&p.name).font(theme::strong(12.5)).color(TEXT)).truncate());
                         },

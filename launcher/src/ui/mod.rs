@@ -707,6 +707,7 @@ pub(crate) struct App {
     checks: SystemChecks,
     view: View,
     view_anim_at: Option<Instant>,
+    view_slide_dir: f32,
     snack: Option<Snack>,
     /// The settings "Reset to recommended" replaced, offered back until one of them
     /// changes again or the window closes.
@@ -804,6 +805,7 @@ impl App {
             settings_seen: store::Settings::modified(),
             view: View::Library,
             view_anim_at: None,
+            view_slide_dir: 0.0,
             snack: None,
             reset_undo: None,
             welcome,
@@ -1888,6 +1890,9 @@ impl App {
 
     fn open_view(&mut self, v: View, focus: bool) {
         if self.view != v {
+            let old_idx = View::ALL.iter().position(|x| *x == self.view).unwrap_or(0);
+            let new_idx = View::ALL.iter().position(|x| *x == v).unwrap_or(0);
+            self.view_slide_dir = if new_idx >= old_idx { 1.0 } else { -1.0 };
             self.view_anim_at = Some(Instant::now());
             self.ctx.memory_mut(|m| {
                 if let Some(id) = m.focused() {
@@ -2110,7 +2115,8 @@ impl App {
         }
         let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("snack"));
         let p = ctx.layer_painter(layer);
-        let g = p.layout(s.text.clone(), theme::font(13.5), TEXT, (area.width() - 120.0).max(200.0));
+        let text_col = TEXT.gamma_multiply(fade);
+        let g = p.layout(s.text.clone(), theme::font(13.5), text_col, (area.width() - 120.0).max(200.0));
         // A problem's snack has a close mark: it stays until it's clicked (or B).
         let w = g.size().x + if s.ok { 54.0 } else { 80.0 };
         let rect = Rect::from_center_size(pos2(area.center().x, area.bottom() - 34.0 + (1.0 - fade) * 10.0), vec2(w, g.size().y + 22.0));
@@ -2118,10 +2124,12 @@ impl App {
         fx::shadow(&p, rect, 12.0, 24, 8, (120.0 * fade) as u8);
         fx::glow(&p, rect, 12.0, color.gamma_multiply(0.18 * fade), 14.0);
         p.rect_filled(rect, 12.0, theme::CARD_HI.gamma_multiply(fade));
+        let top_hi = Rect::from_min_size(rect.min + vec2(12.0, 1.0), vec2((rect.width() - 24.0).max(0.0), 1.0));
+        p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((26.0 * fade) as u8));
         p.rect_stroke(rect, 12.0, egui::Stroke::new(1.0, color.gamma_multiply(0.45 * fade)), egui::StrokeKind::Inside);
         let icon = if s.ok { Icon::Check } else { Icon::Warning };
         icon.paint(&p, pos2(rect.left() + 20.0, rect.center().y), 15.0, color.gamma_multiply(fade));
-        p.galley(pos2(rect.left() + 38.0, rect.center().y - g.size().y / 2.0), g, TEXT.gamma_multiply(fade));
+        p.galley(pos2(rect.left() + 38.0, rect.center().y - g.size().y / 2.0), g, text_col);
         if s.ok {
             return;
         }
@@ -2416,6 +2424,11 @@ impl App {
             self.view_anim_at = None;
             1.0
         };
+        let view_slide = if view_ease < 1.0 {
+            self.view_slide_dir * 10.0 * (1.0 - view_ease)
+        } else {
+            0.0
+        };
         if let Some(key) = self.lib.selected.clone().filter(|_| self.view == View::Library) {
             let wide = ui.ctx().content_rect().width() >= 1180.0;
             egui::Panel::right("game")
@@ -2436,10 +2449,11 @@ impl App {
                 });
         }
         let mut content = Rect::NOTHING;
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin { left: 26, right: 26, top: 0, bottom: 0 })).show(ui, |ui| {
-            content = ui.max_rect();
+        let slide_px = view_slide.round() as i8;
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin { left: (26 + slide_px).max(0), right: (26 - slide_px).max(0), top: 0, bottom: 0 })).show(ui, |ui| {
             let p = ui.painter();
             let full = ui.clip_rect();
+            content = full;
             fx::light(p, pos2(full.left() + full.width() * 0.3, full.top() - 40.0), vec2(full.width() * 0.6, 280.0), ACCENT.gamma_multiply(0.07));
             fx::light(p, pos2(full.right() + 40.0, full.top() + full.height() * 0.35), vec2(320.0, full.height() * 0.5), theme::VIOLET.gamma_multiply(0.05));
             if view_ease < 1.0 {
