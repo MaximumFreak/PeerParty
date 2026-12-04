@@ -597,10 +597,14 @@ impl ShellUi {
     }
 
     /// Next scheduled wakeup (e.g. a toast hold expiry >1s away) so long-delay wakeups
-    /// never stall if frame-skipping is enabled.
-    #[allow(dead_code)]
+    /// never stall when the host sleeps between idle shell frames.
     pub fn next_wakeup(&self) -> Option<Instant> {
         self.next_wakeup
+    }
+
+    /// True when the shell has pending animations, egui tweens, or held directional repeat.
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
     }
 
     fn show_toast(&mut self, text: impl Into<String>, color: Color32) {

@@ -1074,6 +1074,15 @@ impl SessionHost {
         if open && input::pending() {
             // Input waits: the next frame as soon as the last one is far enough behind.
             FRAME_GAP.saturating_sub(last_frame.elapsed()).as_millis() as u32
+        } else if self.shell_ui.is_visible() && !self.shell_ui.is_dirty() && !self.any_open() {
+            // Settled in-game shell: halve idle polling to ~30 Hz (keeping gamepad response
+            // snappy) while honoring any earlier scheduled wakeup (e.g. toast fade-out).
+            let cap = Duration::from_millis(33);
+            let wait = match self.shell_ui.next_wakeup() {
+                Some(at) => at.saturating_duration_since(Instant::now()).min(cap),
+                None => cap,
+            };
+            wait.as_millis().clamp(1, 33) as u32
         } else if open || self.panes.iter().any(|p| p.overlay.has_toasts()) {
             16
         } else if self.compositor.is_some() && self.in_front() {

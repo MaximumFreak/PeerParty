@@ -408,7 +408,7 @@ impl App {
                             p.text(pr.center(), egui::Align2::CENTER_CENTER, format!("P{}", idx + 1), theme::strong(11.5), TEXT);
                             widgets::ring(ui, &resp, 4.0);
                             if mon_count > 1 {
-                                let tip = format!("P{} — click to move to M{}", idx + 1, (m + 1) % mon_count + 1);
+                                let tip = t!("game.layout_move_tip", p = idx + 1, m = (m + 1) % mon_count + 1);
                                 if resp.on_hover_text(tip).clicked() {
                                     clicked_move = Some(idx);
                                 }
@@ -555,6 +555,9 @@ impl App {
                 ui.painter().rect_stroke(cr, 7.0, egui::Stroke::new(1.0, ACCENT.gamma_multiply(0.35 + 0.35 * chot)), egui::StrokeKind::Inside);
                 Icon::Sliders.paint(ui.painter(), pos2(cr.left() + 11.0, cr.center().y), 11.0, ACCENT_HI);
                 ui.painter().galley(pos2(cr.left() + 20.0, cr.center().y - cgal.size().y / 2.0), cgal, ACCENT_HI);
+                if std::mem::take(&mut self.nav.focus_configure) && widgets::nav_mode() {
+                    cresp.request_focus();
+                }
                 widgets::ring(ui, &cresp, 7.0);
                 if cresp.clicked() {
                     open_stage = true;
@@ -572,10 +575,10 @@ impl App {
                 parts.push(t!("game.input_count", n = devices.len()));
             }
             if kb_count > 1 {
-                parts.push(format!("{kb_count} KB"));
+                parts.push(t!("game.input_kb_count", n = kb_count));
             }
             if mouse_count > 1 {
-                parts.push(format!("{mouse_count} Mice"));
+                parts.push(t!("game.input_mouse_count", n = mouse_count));
             }
             let (dot_col, pill_text, tip) = if parts.is_empty() {
                 (TEXT3, t!("game.input_none_found").to_string(), String::new())

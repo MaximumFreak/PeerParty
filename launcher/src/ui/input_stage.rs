@@ -57,6 +57,7 @@ pub struct InputStage {
     /// Snapshot of player count when opened.
     count: usize,
     opened_at: Instant,
+    closing_at: Option<Instant>,
 }
 
 impl InputStage {
@@ -70,9 +71,29 @@ impl InputStage {
             show_monitor: false,
             count: count.clamp(2, SplitScreen::MAX_INSTANCES as usize),
             opened_at: Instant::now(),
+            closing_at: None,
         }
     }
 
+    pub fn begin_close(&mut self) {
+        self.closing_at.get_or_insert_with(Instant::now);
+    }
+
+    pub fn is_closing(&self) -> bool {
+        self.closing_at.is_some()
+    }
+
+    /// Steps through the modal's staged Esc/B hierarchy (wizard -> selected device -> close).
+    /// Returns `true` when the modal itself should begin closing.
+    pub fn dismiss_step(&mut self) -> bool {
+        if self.wizard.take().is_some() {
+            return false;
+        }
+        if self.selected.take().is_some() {
+            return false;
+        }
+        true
+    }
 }
 
 /// Pure helper: assigns `dev` to instance `target`, deduplicating it from all other
@@ -305,7 +326,8 @@ pub fn show_modal(
     // Poll smoothly while modal is open so Touch-to-Identify activity glows in real time.
     ctx.request_repaint_after(Duration::from_millis(50));
 
-    let esc_pressed = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    let closing = stage.is_closing();
+    let esc_pressed = !closing && ctx.input(|i| i.key_pressed(egui::Key::Escape));
     if esc_pressed {
         if stage.wizard.is_some() {
             stage.wizard = None;
@@ -318,7 +340,20 @@ pub fn show_modal(
     let mut wizard_ui_acted = esc_pressed;
     let mut wizard_banner_hovered = false;
 
-    let open_ease = if theme::effects() {
+    let ease = if let Some(at) = stage.closing_at {
+        if theme::effects() {
+            let t = (at.elapsed().as_secs_f32() / 0.11).clamp(0.0, 1.0);
+            if t >= 1.0 {
+                ctx.request_repaint();
+                return (true, false);
+            }
+            ctx.request_repaint();
+            (1.0 - t).powi(3)
+        } else {
+            ctx.request_repaint();
+            return (true, false);
+        }
+    } else if theme::effects() {
         let t = (stage.opened_at.elapsed().as_secs_f32() / 0.14).clamp(0.0, 1.0);
         if t < 1.0 {
             ctx.request_repaint();
@@ -332,10 +367,11 @@ pub fn show_modal(
     // Dimmed backdrop covering the launcher window.
     let backdrop = egui::Area::new(egui::Id::unique("input-stage-backdrop"))
         .order(egui::Order::Middle)
+        .interactable(!closing)
         .fixed_pos(screen.min)
         .show(ctx, |ui| {
             let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter().rect_filled(rect, 0.0, Color32::from_black_alpha((175.0 * open_ease) as u8));
+            ui.painter().rect_filled(rect, 0.0, Color32::from_black_alpha((175.0 * ease) as u8));
             if resp.clicked() {
                 closed = true;
             }
@@ -344,14 +380,15 @@ pub fn show_modal(
 
     let modal_w = (screen.width() - 32.0).min(1080.0).max(320.0);
     let modal_h = (screen.height() - 32.0).min(720.0).max(320.0);
-    let y_glide = if theme::effects() { (1.0 - open_ease) * 8.0 } else { 0.0 };
+    let y_glide = if theme::effects() { (1.0 - ease) * if closing { 6.0 } else { 8.0 } } else { 0.0 };
     let modal_rect = Rect::from_center_size(screen.center() + vec2(0.0, y_glide), vec2(modal_w, modal_h));
 
     egui::Area::new(egui::Id::unique("input-stage-modal"))
         .order(egui::Order::Foreground)
+        .interactable(!closing)
         .fixed_pos(modal_rect.min)
         .show(ctx, |ui| {
-            ui.multiply_opacity(open_ease);
+            ui.multiply_opacity(ease);
             let p = ui.painter();
             fx::shadow(p, modal_rect, 16.0, 36, 12, 160);
             ui.set_clip_rect(modal_rect);
@@ -777,7 +814,13 @@ pub fn show_modal(
                                     ui.separator();
                                     let kb_n = kbm.iter().filter(|d| d.kind == KbmKind::Keyboard).count();
                                     let ms_n = kbm.iter().filter(|d| d.kind == KbmKind::Mouse).count();
-                                    ui.label(egui::RichText::new(format!("{kb_n} KB · {ms_n} Mice · {} Pads", pads.len())).size(11.5).color(TEXT2));
+                                    let counts = format!(
+                                        "{} · {} · {}",
+                                        t!("game.input_kb_count", n = kb_n),
+                                        t!("game.input_mouse_count", n = ms_n),
+                                        t!("game.input_pad_count", n = pads.len()),
+                                    );
+                                    ui.label(egui::RichText::new(counts).size(11.5).color(TEXT2));
                                 });
                                 ui.add_space(4.0);
                                 egui::ScrollArea::vertical()
@@ -830,7 +873,7 @@ pub fn show_modal(
 
     // Step the "Press to Assign All" guided wizard after modal controls so clicking
     // Next/Cancel or pressing Escape never accidentally pins that mouse/keyboard.
-    if let Some(wiz) = stage.wizard.as_mut() {
+    if !closing && let Some(wiz) = stage.wizard.as_mut() {
         for dev in kbm {
             let was = wiz.kbm_seen_active.insert(dev.key, dev.active).unwrap_or(false);
             let skip = wizard_ui_acted
@@ -871,6 +914,11 @@ pub fn show_modal(
             o.set_split_profile(i, prof);
         }
     }
+    if closed && !closing && theme::effects() {
+        stage.begin_close();
+        ctx.request_repaint();
+        return (false, changed);
+    }
     (closed, changed)
 }
 
@@ -900,10 +948,11 @@ fn draw_dock_device(
     let row_h = 48.0;
     let id = ui.make_persistent_id(("stage-dev", payload.name_entry().0));
     let (rect, resp) = ui.allocate_exact_size(vec2(w, row_h), Sense::click_and_drag());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     if resp.dragged() {
         egui::DragAndDrop::set_payload(ui.ctx(), payload.clone());
     }
-    let hot = resp.hovered() || selected;
+    let hot = theme::anim(ui.ctx(), id.with("hot"), resp.hovered() || widgets::is_focused(&resp) || selected);
     let p = ui.painter();
     if active {
         fx::glow(p, rect, 9.0, GOOD.gamma_multiply(0.26), 10.0);
@@ -912,21 +961,19 @@ fn draw_dock_device(
     }
     let bg = if selected {
         ACCENT.gamma_multiply(0.18)
-    } else if hot {
-        theme::CARD_HI
     } else {
-        theme::CARD
+        theme::mix(theme::CARD, theme::CARD_HI, hot)
     };
     let border = if active {
         GOOD
     } else if selected {
         ACCENT_HI
-    } else if hot {
-        theme::line_strong()
     } else {
-        theme::line()
+        theme::mix(theme::line(), theme::line_strong(), hot)
     };
     p.rect_filled(rect, 9.0, bg);
+    let top_hi = Rect::from_min_size(rect.min + vec2(9.0, 1.0), vec2((rect.width() - 18.0).max(0.0), 1.0));
+    p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((10.0 + 12.0 * hot) as u8));
     p.rect_stroke(rect, 9.0, Stroke::new(if active || selected { 1.4 } else { 1.0 }, border), egui::StrokeKind::Inside);
 
     // Left icon + Touch-to-Identify status dot.
@@ -997,18 +1044,18 @@ fn draw_dock_device(
         for i in (row_start..row_end).rev() {
             px -= pill_w;
             let pr = Rect::from_min_size(pos2(px, row_y), vec2(pill_w, pill_h));
-            let presp = ui.interact(pr, id.with(("p", i)), Sense::click());
+            let presp = ui.interact(pr, id.with(("p", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             let pcol = PLAYER_COLORS[i % PLAYER_COLORS.len()];
             let is_owner = owner.is_some_and(|(o, _)| o == i);
+            let phot = theme::anim(ui.ctx(), id.with(("phot", i)), presp.hovered() || widgets::is_focused(&presp));
             let fill = if is_owner {
-                pcol.gamma_multiply(0.32)
-            } else if presp.hovered() {
-                pcol.gamma_multiply(0.22)
+                pcol.gamma_multiply(0.32 + 0.10 * phot)
             } else {
-                Color32::from_white_alpha(10)
+                theme::mix(Color32::from_white_alpha(10), pcol.gamma_multiply(0.24), phot)
             };
             ui.painter().rect_filled(pr, 4.0, fill);
-            ui.painter().text(pr.center(), Align2::CENTER_CENTER, format!("P{}", i + 1), theme::strong(pill_font), if is_owner || presp.hovered() { pcol } else { TEXT3 });
+            ui.painter().text(pr.center(), Align2::CENTER_CENTER, format!("P{}", i + 1), theme::strong(pill_font), if is_owner { pcol } else { theme::mix(TEXT3, pcol, phot) });
+            widgets::ring(ui, &presp, 4.0);
             if presp.clicked() {
                 result = Some(Some(i));
                 pill_clicked = true;
@@ -1018,6 +1065,7 @@ fn draw_dock_device(
         }
     }
 
+    widgets::ring(ui, &resp, 9.0);
     if !pill_clicked && resp.clicked() {
         result = Some(None);
     }
@@ -1240,10 +1288,15 @@ fn draw_instance_card(
     // Only capture clicks over the full card while click-to-assign (`selected.is_some()`)
     // is active; otherwise use `Sense::hover()` so child buttons/slots receive clicks.
     let card_rect = resp.response.rect;
+    let top_hi = Rect::from_min_size(card_rect.min + vec2(12.0, 1.0), vec2((card_rect.width() - 24.0).max(0.0), 1.0));
+    ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(18));
     #[cfg(test)]
     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("stage-card-rect", idx)), card_rect));
     let drop_sense = if selected.is_some() { Sense::click() } else { Sense::hover() };
-    let drop_resp = ui.interact(card_rect, ui.make_persistent_id(("stage-card-drop", idx)), drop_sense);
+    let mut drop_resp = ui.interact(card_rect, ui.make_persistent_id(("stage-card-drop", idx)), drop_sense);
+    if selected.is_some() {
+        drop_resp = drop_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
     if let Some(payload) = drop_resp.dnd_release_payload::<StageDevice>() {
         assign_device_to_instance(profiles, idx, &payload);
         let (tok, lbl) = payload.name_entry();
@@ -1279,6 +1332,8 @@ fn draw_slot_row(ui: &mut egui::Ui, icon: Icon, label: &str, color: Color32, sho
         let hot = theme::anim(ui.ctx(), resp.id.with("hot"), resp.hovered() || widgets::is_focused(&resp));
         let p = ui.painter();
         p.rect_filled(r, 7.0, theme::mix(theme::FIELD, theme::CARD_HI, hot));
+        let top_hi = Rect::from_min_size(r.min + vec2(7.0, 1.0), vec2((r.width() - 14.0).max(0.0), 1.0));
+        p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((8.0 + 12.0 * hot) as u8));
         p.rect_stroke(r, 7.0, Stroke::new(1.0, theme::mix(theme::line(), theme::line_strong(), hot)), egui::StrokeKind::Inside);
         icon.paint(p, pos2(r.left() + 13.0, r.center().y), 12.5, color);
         let tr = Rect::from_min_max(pos2(r.left() + 26.0, r.top()), pos2((r.right() - 6.0).max(r.left() + 38.0), r.bottom()));
@@ -1389,6 +1444,7 @@ mod tests {
             show_monitor: true,
             count: 2,
             opened_at: Instant::now(),
+            closing_at: None,
         };
         let mut o = GameOptions { players: 2, split_screen: true, ..Default::default() };
         o.set_split_profile(
@@ -1442,6 +1498,7 @@ mod tests {
             show_monitor: false,
             count: 4,
             opened_at: Instant::now(),
+            closing_at: None,
         };
         let mut o = GameOptions { players: 4, split_screen: true, ..Default::default() };
         let names = vec!["Player 1".into(), "Player 2".into(), "Player 3".into(), "Player 4".into()];

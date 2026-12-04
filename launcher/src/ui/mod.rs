@@ -604,6 +604,8 @@ struct InputNav {
     focus_first: bool,
     /// The game panel's Play button takes the focus.
     focus_play: bool,
+    /// Returns focus to `Configure…` in the game drawer after closing `InputStage`.
+    focus_configure: bool,
     /// Recording the overlay's controller chord (Settings > Overlay): when it began, the
     /// buttons held, and since when. The controller doesn't navigate meanwhile.
     recording: Option<(Instant, u32, Instant)>,
@@ -622,6 +624,7 @@ impl InputNav {
             pad_mode: false,
             focus_first: false,
             focus_play: false,
+            focus_configure: false,
             recording: None,
             binding_input: None,
         }
@@ -874,9 +877,17 @@ impl App {
         self.titlebar_drag_rect
     }
 
-    /// Closes an active embedded modal on Esc/B; returns true if one was closed.
+    /// Closes an active embedded modal on Esc/B; returns true if one was handled.
     pub(crate) fn dismiss_embedded_modal(&mut self) -> bool {
-        if self.input_stage.take().is_some() {
+        if let Some(stage) = self.input_stage.as_mut() {
+            if !stage.is_closing() && stage.dismiss_step() {
+                if theme::effects() {
+                    stage.begin_close();
+                } else {
+                    self.input_stage = None;
+                    self.nav.focus_configure = true;
+                }
+            }
             return true;
         }
         if self.pending_switch_game.take().is_some() {
@@ -894,6 +905,7 @@ impl App {
     pub(crate) fn detach_embedded(&mut self) {
         self.embedded_live_session = false;
         self.pending_switch_game = None;
+        self.nav.focus_configure = false;
         self.icons.icons.clear();
     }
 
@@ -1072,7 +1084,10 @@ impl App {
                 self.settings.games.insert(key, o);
                 self.save_settings();
             }
-            if !closed {
+            if closed {
+                self.nav.focus_configure = true;
+                ctx.request_repaint();
+            } else {
                 self.input_stage = Some(stage);
             }
         }
@@ -2481,7 +2496,10 @@ impl App {
                 self.settings.games.insert(key, o);
                 self.save_settings();
             }
-            if !closed {
+            if closed {
+                self.nav.focus_configure = true;
+                ctx.request_repaint();
+            } else {
                 self.input_stage = Some(stage);
             }
         }

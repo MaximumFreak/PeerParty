@@ -4,6 +4,8 @@
 //! Nothing is written until Start; Back never writes. Every step works with a
 //! controller.
 
+use std::time::Instant;
+
 use eframe::egui::{self, Color32, RichText, Sense, Vec2, pos2, vec2};
 
 use peerparty_core::inet::RoomCode;
@@ -42,6 +44,7 @@ pub struct Welcome {
     /// Run again from Settings: it starts from the settings as they are, and changes
     /// only what is answered differently.
     again: bool,
+    opened_at: Instant,
 }
 
 impl Welcome {
@@ -66,6 +69,7 @@ impl Welcome {
             // hook's invite.rs never takes one by itself).
             auto_accept: true,
             again: false,
+            opened_at: Instant::now(),
         }
     }
 
@@ -191,8 +195,18 @@ impl App {
         let Some(mut w) = self.welcome.take() else { return };
         let mut done: Option<bool> = None;
         let screen = ctx.content_rect();
+        let open_ease = if theme::effects() {
+            let t = (w.opened_at.elapsed().as_secs_f32() / 0.14).clamp(0.0, 1.0);
+            if t < 1.0 {
+                ctx.request_repaint();
+            }
+            1.0 - (1.0 - t).powi(3)
+        } else {
+            1.0
+        };
         let frame = egui::Frame::new().fill(theme::SURFACE).corner_radius(18).inner_margin(egui::Margin::same(30)).stroke(egui::Stroke::new(1.0, theme::line_strong()));
-        let modal = egui::Modal::new(egui::Id::unique("welcome")).frame(egui::Frame::NONE).backdrop_color(Color32::from_black_alpha(175)).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("welcome")).frame(egui::Frame::NONE).backdrop_color(Color32::from_black_alpha((175.0 * open_ease) as u8)).show(ctx, |ui| {
+            ui.multiply_opacity(open_ease);
             let width = (screen.width() - 80.0).clamp(420.0, 640.0);
             let shell = ui.painter().add(egui::Shape::Noop);
             let out = frame.show(ui, |ui| {
@@ -275,6 +289,8 @@ impl App {
             );
             let p = ui.painter();
             fx::spotlight(p, r, 18.0, pos2(r.center().x, r.top() + 2.0), r.width() * 0.6, ACCENT.gamma_multiply(0.12));
+            let top_hi = egui::Rect::from_min_size(r.min + vec2(18.0, 1.0), vec2((r.width() - 36.0).max(0.0), 1.0));
+            p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(28));
             #[cfg(test)]
             ui.ctx().data_mut(|d| d.insert_temp(tests::card_id(), r));
         });
