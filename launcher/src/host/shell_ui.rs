@@ -1383,7 +1383,8 @@ impl ShellUi {
                 &mut ask_close_shell,
             );
             if gpu_mode && show_cursor {
-                draw_gpu_cursor(ui.ctx(), cursor);
+                let icon = ui.ctx().output(|o| o.cursor_icon);
+                draw_gpu_cursor(ui.ctx(), cursor, icon);
             }
         });
 
@@ -1541,7 +1542,7 @@ impl ShellUi {
                 let border_col = ACCENT.gamma_multiply(0.62 * ease);
                 bg_painter.rect_stroke(sr.expand(4.0), CornerRadius::same(13), Stroke::new(3.0, outer_glow), StrokeKind::Outside);
                 bg_painter.rect_stroke(sr.expand(1.5), CornerRadius::same(10), Stroke::new(1.8, border_col), StrokeKind::Outside);
-                if self.tab != ShellTab::Layout && sr.width() > 180.0 {
+                if !view.closing && self.tab != ShellTab::Layout && sr.width() > 180.0 {
                     let mut clicked_mon_pill = false;
                     if view.monitor_count > 1 {
                         let mut mx = sr.left() + 10.0;
@@ -1551,7 +1552,10 @@ impl ShellUi {
                             let lbl = format!("M{}", m + 1);
                             let gal = bg_painter.layout_no_wrap(lbl, theme::strong(11.0), if active_m { Color32::WHITE } else { TEXT2 });
                             let mr = Rect::from_min_size(pos2(mx, my), gal.size() + vec2(14.0, 8.0));
-                            let hov_m = mr.contains(cursor) && self.pointer_visible && !egui::Popup::is_any_open(ui.ctx());
+                            let hov_m = mr.contains(cursor) && self.pointer_visible && !egui::Popup::is_any_open(ui.ctx()) && !ui.ctx().is_pointer_over_egui();
+                            if hov_m {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
                             let hot = theme::anim(ui.ctx(), egui::Id::new(("stage-mon-pill", m)), hov_m);
                             let fill = if active_m {
                                 ACCENT
@@ -1565,7 +1569,7 @@ impl ShellUi {
                             }
                             bg_painter.rect_stroke(mr, 6.0, Stroke::new(1.0, if active_m { ACCENT_HI } else { theme::mix(theme::line_strong(), ACCENT_HI, hot * 0.6) }), StrokeKind::Inside);
                             bg_painter.galley(mr.center() - gal.size() * 0.5, gal, Color32::WHITE);
-                            if pressed_now && mr.contains(cursor) {
+                            if pressed_now && hov_m {
                                 self.studio.active_monitor = m;
                                 clicked_mon_pill = true;
                             }
@@ -1573,6 +1577,9 @@ impl ShellUi {
                         }
                     }
                     let hovered_stage = sr.contains(cursor) && self.pointer_visible && !clicked_mon_pill && !egui::Popup::is_any_open(ui.ctx()) && !ui.ctx().is_pointer_over_egui();
+                    if hovered_stage {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
                     let resume_t = theme::anim(ui.ctx(), egui::Id::new("stage-resume-pill"), hovered_stage && !self.auto_zoom_pending);
                     if self.auto_zoom_pending && self.tab == ShellTab::Session {
                         let target = view.total_players.max(view.player_count).max(1);
@@ -1590,7 +1597,10 @@ impl ShellUi {
                         };
                         let gal = bg_painter.layout_no_wrap(lbl, theme::strong(12.5), TEXT);
                         let pr = Rect::from_center_size(pos2(sr.center().x, sr.bottom() - 28.0), gal.size() + vec2(28.0, 16.0));
+                        crate::ui::fx::shadow(&bg_painter, pr, 10.0, 18, 6, (110.0 * ease) as u8);
                         bg_painter.rect_filled(pr, 10.0, pill_bg);
+                        let top_hi = Rect::from_min_size(pr.min + vec2(10.0, 1.0), vec2((pr.width() - 20.0).max(0.0), 1.0));
+                        bg_painter.rect_filled(top_hi, 0.5, Color32::from_white_alpha((26.0 * ease) as u8));
                         bg_painter.rect_stroke(pr, 10.0, Stroke::new(1.2, if self.ready_since.is_some() { GOOD } else { ACCENT }), StrokeKind::Inside);
                         bg_painter.galley(pr.center() - gal.size() * 0.5, gal, TEXT);
                         if let Some(since) = self.ready_since {
@@ -1985,7 +1995,7 @@ impl ShellUi {
         ui.add_space(10.0);
 
         if self.gamebar_tip {
-            egui::Frame::new()
+            let gb_out = egui::Frame::new()
                 .fill(WARN.gamma_multiply(0.14))
                 .stroke(Stroke::new(1.0, WARN.gamma_multiply(0.65)))
                 .corner_radius(CornerRadius::same(R_MD))
@@ -2006,6 +2016,9 @@ impl ShellUi {
                     );
                     ui.add(egui::Label::new(RichText::new(t!("shell.gamebar_body")).font(theme::font(11.0)).color(TEXT2)).wrap());
                 });
+            let gr = gb_out.response.rect;
+            let top_hi = Rect::from_min_size(gr.min + vec2(R_MD as f32, 1.0), vec2((gr.width() - 2.0 * R_MD as f32).max(0.0), 1.0));
+            ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(20));
             ui.add_space(8.0);
         }
 
@@ -2038,8 +2051,9 @@ impl ShellUi {
             for p in &view.players {
                 let col = PLAYER_COLORS[p.index % PLAYER_COLORS.len()];
                 let fps = perf.copies.iter().find(|c| c.index == p.index).map_or(0.0, |c| c.fps);
-                egui::Frame::new()
-                    .fill(CARD_HI.gamma_multiply(0.55))
+                let row_out = egui::Frame::new()
+                    .fill(if p.zoomed { ACCENT.gamma_multiply(0.14) } else { CARD_HI.gamma_multiply(0.58) })
+                    .stroke(Stroke::new(1.0, if p.zoomed { ACCENT.gamma_multiply(0.65) } else { theme::line() }))
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(egui::Margin::symmetric(10, 7))
                     .show(ui, |ui| {
@@ -2081,6 +2095,9 @@ impl ShellUi {
                             },
                         );
                     });
+                let rr = row_out.response.rect;
+                let top_hi = Rect::from_min_size(rr.min + vec2(8.0, 1.0), vec2((rr.width() - 16.0).max(0.0), 1.0));
+                ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(if p.zoomed { 26 } else { 14 }));
                 ui.add_space(4.0);
             }
         });
@@ -2467,17 +2484,126 @@ fn average_live_fps(perf: &PerfSnapshot) -> f32 {
     if n == 0 { 0.0 } else { sum / n as f32 }
 }
 
-fn draw_gpu_cursor(ctx: &egui::Context, tip: Pos2) {
-    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("shell-gpu-cursor")));
-    // Two convex parts so the arrow's notch stays sharp instead of being filled by a convex fan.
-    let head = vec![tip, tip + vec2(0.0, 17.5), tip + vec2(5.0, 13.0), tip + vec2(12.5, 12.2)];
-    let tail = vec![tip + vec2(4.4, 12.5), tip + vec2(7.6, 19.6), tip + vec2(10.3, 18.3), tip + vec2(7.1, 11.6)];
+fn paint_double_arrows(p: &egui::Painter, center: Pos2, dirs: &[Vec2], half_len: f32, fill: Color32) {
+    let shadow_off = vec2(1.1, 1.3);
+    let shadow = Color32::from_rgba_unmultiplied(0, 0, 0, 140);
+    let head_len = 4.6;
+    let head_w = 3.6;
+    let shaft_end = (half_len - head_len + 1.0).max(1.0);
+    let tri = |dir: Vec2, sign: f32, off: Vec2| {
+        let perp = vec2(-dir.y, dir.x);
+        let tip = center + dir * (half_len * sign) + off;
+        let base = center + dir * ((half_len - head_len) * sign) + off;
+        vec![tip, base + perp * head_w, base - perp * head_w]
+    };
+    // Pass 1: all drop shadows so crossed axes never cast shadows over each other's fills.
+    for &dir in dirs {
+        let (a, b) = (center - dir * shaft_end, center + dir * shaft_end);
+        p.line_segment([a + shadow_off, b + shadow_off], Stroke::new(3.8, shadow));
+        p.add(egui::Shape::convex_polygon(tri(dir, 1.0, shadow_off), shadow, Stroke::NONE));
+        p.add(egui::Shape::convex_polygon(tri(dir, -1.0, shadow_off), shadow, Stroke::NONE));
+    }
+    // Pass 2: all black outlines and stroked arrowheads.
+    for &dir in dirs {
+        let (a, b) = (center - dir * shaft_end, center + dir * shaft_end);
+        p.line_segment([a, b], Stroke::new(3.8, Color32::BLACK));
+        p.add(egui::Shape::convex_polygon(tri(dir, 1.0, Vec2::ZERO), fill, Stroke::new(1.2, Color32::BLACK)));
+        p.add(egui::Shape::convex_polygon(tri(dir, -1.0, Vec2::ZERO), fill, Stroke::new(1.2, Color32::BLACK)));
+    }
+    // Pass 3: all inner shaft fills cleanly on top of the black outlines.
+    for &dir in dirs {
+        let (a, b) = (center - dir * shaft_end, center + dir * shaft_end);
+        p.line_segment([a, b], Stroke::new(1.8, fill));
+    }
+}
+
+fn draw_gpu_cursor(ctx: &egui::Context, tip: Pos2, icon: egui::CursorIcon) {
+    if matches!(icon, egui::CursorIcon::None) {
+        return;
+    }
+    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Debug, egui::Id::unique("shell-gpu-cursor")));
     let shadow_off = vec2(1.2, 1.4);
     let shadow = Color32::from_rgba_unmultiplied(0, 0, 0, 140);
-    p.add(egui::Shape::convex_polygon(head.iter().map(|&v| v + shadow_off).collect(), shadow, Stroke::NONE));
-    p.add(egui::Shape::convex_polygon(tail.iter().map(|&v| v + shadow_off).collect(), shadow, Stroke::NONE));
-    p.add(egui::Shape::convex_polygon(tail, Color32::WHITE, Stroke::new(1.2, Color32::BLACK)));
-    p.add(egui::Shape::convex_polygon(head, Color32::WHITE, Stroke::new(1.4, Color32::BLACK)));
+    match icon {
+        egui::CursorIcon::PointingHand => {
+            // Precision pointing hand with hotspot at the index fingertip (`tip`).
+            let paint_hand = |off: Vec2, col: Color32, pad: f32| {
+                let o = tip + off;
+                // Index finger
+                p.line_segment([o + vec2(0.0, 1.5), o + vec2(0.0, 10.5)], Stroke::new(3.6 + pad * 2.0, col));
+                p.circle_filled(o + vec2(0.0, 1.5), 1.8 + pad, col);
+                // Curled fingers (middle, ring, pinky)
+                p.circle_filled(o + vec2(3.1, 7.2), 1.65 + pad, col);
+                p.circle_filled(o + vec2(5.8, 7.9), 1.55 + pad, col);
+                p.circle_filled(o + vec2(8.1, 9.0), 1.4 + pad, col);
+                // Palm
+                let palm = Rect::from_min_max(o + vec2(-1.8 - pad, 7.4 - pad), o + vec2(9.4 + pad, 16.0 + pad));
+                p.rect_filled(palm, 3.6 + pad, col);
+                // Thumb
+                p.line_segment([o + vec2(-1.4, 12.2), o + vec2(-4.4, 9.4)], Stroke::new(3.0 + pad * 2.0, col));
+                p.circle_filled(o + vec2(-4.4, 9.4), 1.5 + pad, col);
+            };
+            paint_hand(shadow_off, shadow, 1.2);
+            paint_hand(Vec2::ZERO, Color32::BLACK, 1.2);
+            paint_hand(Vec2::ZERO, Color32::WHITE, 0.0);
+        }
+        egui::CursorIcon::Text => {
+            let paint_ibeam = |off: Vec2, col: Color32, w: f32, ext: f32| {
+                let c = tip + off;
+                p.line_segment([c + vec2(0.0, -7.5 - ext), c + vec2(0.0, 7.5 + ext)], Stroke::new(w, col));
+                p.line_segment([c + vec2(-3.5 - ext, -7.5), c + vec2(3.5 + ext, -7.5)], Stroke::new(w, col));
+                p.line_segment([c + vec2(-3.5 - ext, 7.5), c + vec2(3.5 + ext, 7.5)], Stroke::new(w, col));
+            };
+            paint_ibeam(shadow_off, shadow, 3.4, 1.0);
+            paint_ibeam(Vec2::ZERO, Color32::BLACK, 3.4, 1.0);
+            paint_ibeam(Vec2::ZERO, Color32::WHITE, 1.4, 0.0);
+        }
+        egui::CursorIcon::Crosshair => {
+            let paint_cross = |off: Vec2, col: Color32, w: f32, ext: f32| {
+                let c = tip + off;
+                for d in [vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0)] {
+                    p.line_segment([c + d * (3.5 - ext), c + d * (9.5 + ext)], Stroke::new(w, col));
+                }
+            };
+            paint_cross(shadow_off, shadow, 3.4, 1.0);
+            paint_cross(Vec2::ZERO, Color32::BLACK, 3.4, 1.0);
+            paint_cross(Vec2::ZERO, Color32::WHITE, 1.4, 0.0);
+            p.circle_filled(tip, 2.2, Color32::BLACK);
+            p.circle_filled(tip, 1.4, ACCENT_HI);
+        }
+        egui::CursorIcon::ResizeHorizontal | egui::CursorIcon::ResizeEast | egui::CursorIcon::ResizeWest | egui::CursorIcon::ResizeColumn => {
+            paint_double_arrows(&p, tip, &[vec2(1.0, 0.0)], 9.5, Color32::WHITE);
+        }
+        egui::CursorIcon::ResizeVertical | egui::CursorIcon::ResizeNorth | egui::CursorIcon::ResizeSouth | egui::CursorIcon::ResizeRow => {
+            paint_double_arrows(&p, tip, &[vec2(0.0, 1.0)], 9.5, Color32::WHITE);
+        }
+        egui::CursorIcon::ResizeNwSe | egui::CursorIcon::ResizeNorthWest | egui::CursorIcon::ResizeSouthEast => {
+            let d = std::f32::consts::FRAC_1_SQRT_2;
+            paint_double_arrows(&p, tip, &[vec2(d, d)], 9.5, Color32::WHITE);
+        }
+        egui::CursorIcon::ResizeNeSw | egui::CursorIcon::ResizeNorthEast | egui::CursorIcon::ResizeSouthWest => {
+            let d = std::f32::consts::FRAC_1_SQRT_2;
+            paint_double_arrows(&p, tip, &[vec2(d, -d)], 9.5, Color32::WHITE);
+        }
+        egui::CursorIcon::Grab | egui::CursorIcon::Move | egui::CursorIcon::AllScroll => {
+            paint_double_arrows(&p, tip, &[vec2(1.0, 0.0), vec2(0.0, 1.0)], 9.0, Color32::WHITE);
+            p.circle_filled(tip, 2.0, Color32::WHITE);
+        }
+        egui::CursorIcon::Grabbing => {
+            paint_double_arrows(&p, tip, &[vec2(1.0, 0.0), vec2(0.0, 1.0)], 8.0, Color32::WHITE);
+            p.circle_filled(tip, 3.2, Color32::BLACK);
+            p.circle_filled(tip, 2.2, ACCENT_HI);
+        }
+        _ => {
+            // Two convex parts so the arrow's notch stays sharp instead of being filled by a convex fan.
+            let head = vec![tip, tip + vec2(0.0, 17.5), tip + vec2(5.0, 13.0), tip + vec2(12.5, 12.2)];
+            let tail = vec![tip + vec2(4.4, 12.5), tip + vec2(7.6, 19.6), tip + vec2(10.3, 18.3), tip + vec2(7.1, 11.6)];
+            p.add(egui::Shape::convex_polygon(head.iter().map(|&v| v + shadow_off).collect(), shadow, Stroke::NONE));
+            p.add(egui::Shape::convex_polygon(tail.iter().map(|&v| v + shadow_off).collect(), shadow, Stroke::NONE));
+            p.add(egui::Shape::convex_polygon(tail, Color32::WHITE, Stroke::new(1.2, Color32::BLACK)));
+            p.add(egui::Shape::convex_polygon(head, Color32::WHITE, Stroke::new(1.4, Color32::BLACK)));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2606,5 +2732,42 @@ mod tests {
         assert!((left.width() + right.width() - stage.width()).abs() < 0.5);
         assert!((left.height() - stage.height()).abs() < 0.5);
         assert!((right.height() - stage.height()).abs() < 0.5);
+    }
+
+    #[test]
+    fn gpu_cursor_renders_all_contextual_icons() {
+        let ctx = egui::Context::default();
+        let icons = [
+            egui::CursorIcon::Default,
+            egui::CursorIcon::PointingHand,
+            egui::CursorIcon::Text,
+            egui::CursorIcon::Crosshair,
+            egui::CursorIcon::ResizeHorizontal,
+            egui::CursorIcon::ResizeVertical,
+            egui::CursorIcon::ResizeNwSe,
+            egui::CursorIcon::ResizeNeSw,
+            egui::CursorIcon::Grab,
+            egui::CursorIcon::Grabbing,
+        ];
+        for icon in icons {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                draw_gpu_cursor(ui.ctx(), pos2(120.0, 80.0), icon);
+            });
+            assert!(!out.shapes.is_empty(), "icon {icon:?} should emit cursor shapes");
+            out.textures_delta.clear();
+        }
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            draw_gpu_cursor(ui.ctx(), pos2(120.0, 80.0), egui::CursorIcon::None);
+        });
+        assert!(out.shapes.is_empty(), "CursorIcon::None should emit no cursor shapes");
+        out.textures_delta.clear();
     }
 }

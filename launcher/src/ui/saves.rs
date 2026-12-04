@@ -180,7 +180,7 @@ impl App {
             for p in players.iter().take(shown) {
                 let accent = crate::host::layout_studio::PLAYER_COLORS[p.slot as usize % crate::host::layout_studio::PLAYER_COLORS.len()];
                 let armed_reset = self.saves_view.confirm_reset.as_ref().is_some_and(|(k, s)| k == key && *s == p.slot);
-                egui::Frame::new()
+                let row_out = egui::Frame::new()
                     .fill(theme::FIELD)
                     .stroke(egui::Stroke::new(1.0, if armed_reset { theme::BAD.gamma_multiply(0.55) } else { theme::line() }))
                     .corner_radius(egui::CornerRadius::same(10))
@@ -231,6 +231,9 @@ impl App {
                             }
                         });
                     });
+                let rr = row_out.response.rect;
+                let top_hi = egui::Rect::from_min_size(rr.min + egui::vec2(10.0, 1.0), egui::vec2((rr.width() - 20.0).max(0.0), 1.0));
+                ui.painter().rect_filled(top_hi, 0.5, egui::Color32::from_white_alpha(14));
                 ui.add_space(6.0);
             }
             ui.add_space(6.0);
@@ -241,7 +244,7 @@ impl App {
             if self.saves_view.from == self.saves_view.to {
                 self.saves_view.to = (self.saves_view.from + 1) % shown;
             }
-            egui::CollapsingHeader::new(egui::RichText::new(t!("saves.transfer")).size(13.5).color(TEXT)).id_salt(("saves-transfer", key)).show(ui, |ui| {
+            compact_fold(ui, ("saves-transfer", key), Icon::Refresh, t!("saves.transfer"), |ui| {
                 let w = (ui.available_width() / 2.0 - 16.0).max(120.0);
                 ui.horizontal(|ui| {
                     let mut from = self.saves_view.from;
@@ -284,7 +287,8 @@ impl App {
             // Backups, newest first, by player.
             let any_backups = players.iter().any(|p| !p.backups.is_empty());
             if any_backups {
-                egui::CollapsingHeader::new(egui::RichText::new(t!("saves.backups")).size(13.5).color(TEXT)).id_salt(("saves-backups", key)).show(ui, |ui| {
+                ui.add_space(4.0);
+                compact_fold(ui, ("saves-backups", key), Icon::Folder, t!("saves.backups"), |ui| {
                     for p in players.iter().filter(|p| !p.backups.is_empty()) {
                         ui.label(egui::RichText::new(t!("saves.player", n = p.slot + 1, name = self.player_name(p.slot))).size(12.5).color(TEXT2));
                         for b in &p.backups {
@@ -361,4 +365,44 @@ impl App {
             Err(e) => self.say(t!("saves.failed", error = e), false),
         }
     }
+}
+
+/// Compact glassmorphic folding header for secondary tools inside a card (`saves.transfer`,
+/// `saves.backups`), matching `game::fold`'s hover, press depression, rotating chevron, and
+/// focus ring without adding a full 50px sub-card.
+fn compact_fold(ui: &mut egui::Ui, id_salt: impl std::hash::Hash, icon: Icon, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+    let id = ui.make_persistent_id(id_salt);
+    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), egui::Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.clicked() {
+        state.toggle(ui);
+    }
+    let open = state.openness(ui.ctx());
+    let hot = theme::anim(ui.ctx(), id.with("hot"), resp.hovered() || widgets::is_focused(&resp));
+    let press = theme::anim(ui.ctx(), id.with("down"), resp.is_pointer_button_down_on());
+    let p = ui.painter();
+    let fill = theme::mix(theme::mix(theme::FIELD, theme::CARD_HI, hot.max(open * 0.45)), theme::FIELD, 0.35 * press);
+    p.rect_filled(rect, 9.0, fill);
+    let top_hi = egui::Rect::from_min_size(rect.min + egui::vec2(9.0, 1.0), egui::vec2((rect.width() - 18.0).max(0.0), 1.0));
+    p.rect_filled(top_hi, 0.5, egui::Color32::from_white_alpha((14.0 + 12.0 * hot.max(open * 0.5)) as u8));
+    p.rect_stroke(rect, 9.0, egui::Stroke::new(1.0, theme::mix(theme::line(), theme::line_strong(), hot)), egui::StrokeKind::Inside);
+    let dy = 0.6 * press;
+    icon.paint(p, egui::pos2(rect.left() + 16.0, rect.center().y + dy), 13.5, theme::mix(TEXT2, TEXT, hot));
+    let room = (rect.width() - 56.0).max(0.0);
+    let mut job = egui::text::LayoutJob::simple_singleline(title.to_string(), theme::strong(13.0), theme::mix(TEXT2, TEXT, hot.max(open * 0.5).max(0.75)));
+    job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+    let gal = p.layout_job(job);
+    p.galley(egui::pos2(rect.left() + 32.0, rect.center().y - gal.size().y * 0.5 + dy), gal, TEXT);
+    let c = egui::pos2(rect.right() - 15.0, rect.center().y + dy);
+    let a = open * std::f32::consts::FRAC_PI_2;
+    let rot = |v: egui::Vec2| egui::vec2(v.x * a.cos() - v.y * a.sin(), v.x * a.sin() + v.y * a.cos());
+    let st = egui::Stroke::new(1.5, theme::mix(TEXT2, TEXT, hot));
+    p.line_segment([c + rot(egui::vec2(-2.2, -4.4)), c + rot(egui::vec2(2.2, 0.0))], st);
+    p.line_segment([c + rot(egui::vec2(2.2, 0.0)), c + rot(egui::vec2(-2.2, 4.4))], st);
+    widgets::ring(ui, &resp, 9.0);
+    state.show_body_unindented(ui, |ui| {
+        ui.add_space(6.0);
+        egui::Frame::new().inner_margin(egui::Margin { left: 4, right: 4, top: 0, bottom: 4 }).show(ui, add);
+    });
 }

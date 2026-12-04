@@ -246,14 +246,14 @@ pub fn window_controls(ui: &mut egui::Ui, maximized: bool) -> Option<WindowChrom
     let (r, resp) = ui.allocate_exact_size(btn_size, Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(t!("shell.win_close"));
     let hov = theme::anim(ui.ctx(), resp.id.with("h"), resp.hovered() || widgets::is_focused(&resp));
-    let down = resp.is_pointer_button_down_on();
+    let press = theme::anim(ui.ctx(), resp.id.with("d"), resp.is_pointer_button_down_on());
     let p = ui.painter();
-    if hov > 0.01 {
-        let fill = if down { BAD } else { BAD.gamma_multiply(0.88 * hov) };
+    if hov > 0.01 || press > 0.01 {
+        let fill = theme::mix(BAD.gamma_multiply(0.88 * hov), BAD, press);
         p.rect_filled(r, radius, fill);
     }
-    let c = r.center();
-    let fg = theme::mix(TEXT2, Color32::WHITE, hov);
+    let c = r.center() + vec2(0.0, 0.6 * press);
+    let fg = theme::mix(TEXT2, Color32::WHITE, hov.max(press));
     let d = 4.5;
     p.line_segment([pos2(c.x - d, c.y - d), pos2(c.x + d, c.y + d)], Stroke::new(1.4, fg));
     p.line_segment([pos2(c.x + d, c.y - d), pos2(c.x - d, c.y + d)], Stroke::new(1.4, fg));
@@ -268,13 +268,13 @@ pub fn window_controls(ui: &mut egui::Ui, maximized: bool) -> Option<WindowChrom
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(if maximized { t!("shell.win_restore") } else { t!("shell.win_maximize") });
     let hov = theme::anim(ui.ctx(), resp.id.with("h"), resp.hovered() || widgets::is_focused(&resp));
-    let down = resp.is_pointer_button_down_on();
+    let press = theme::anim(ui.ctx(), resp.id.with("d"), resp.is_pointer_button_down_on());
     let p = ui.painter();
-    if hov > 0.01 {
-        p.rect_filled(r, radius, (if down { theme::CARD_HOVER } else { CARD_HI }).gamma_multiply(hov));
+    if hov > 0.01 || press > 0.01 {
+        p.rect_filled(r, radius, theme::mix(CARD_HI, theme::CARD_HOVER, press).gamma_multiply(hov.max(press)));
     }
-    let c = r.center();
-    let fg = theme::mix(TEXT2, TEXT, hov);
+    let c = r.center() + vec2(0.0, 0.6 * press);
+    let fg = theme::mix(TEXT2, TEXT, hov.max(press));
     if maximized {
         // Overlapping double-square restore glyph
         let front = Rect::from_center_size(c + vec2(-1.2, 1.2), vec2(8.0, 8.0));
@@ -294,13 +294,13 @@ pub fn window_controls(ui: &mut egui::Ui, maximized: bool) -> Option<WindowChrom
     let (r, resp) = ui.allocate_exact_size(btn_size, Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(t!("shell.win_minimize"));
     let hov = theme::anim(ui.ctx(), resp.id.with("h"), resp.hovered() || widgets::is_focused(&resp));
-    let down = resp.is_pointer_button_down_on();
+    let press = theme::anim(ui.ctx(), resp.id.with("d"), resp.is_pointer_button_down_on());
     let p = ui.painter();
-    if hov > 0.01 {
-        p.rect_filled(r, radius, (if down { theme::CARD_HOVER } else { CARD_HI }).gamma_multiply(hov));
+    if hov > 0.01 || press > 0.01 {
+        p.rect_filled(r, radius, theme::mix(CARD_HI, theme::CARD_HOVER, press).gamma_multiply(hov.max(press)));
     }
-    let c = r.center();
-    let fg = theme::mix(TEXT2, TEXT, hov);
+    let c = r.center() + vec2(0.0, 0.6 * press);
+    let fg = theme::mix(TEXT2, TEXT, hov.max(press));
     p.line_segment([pos2(c.x - 5.0, c.y + 0.5), pos2(c.x + 5.0, c.y + 0.5)], Stroke::new(1.4, fg));
     widgets::ring(ui, &resp, 7.0);
     if resp.clicked() {

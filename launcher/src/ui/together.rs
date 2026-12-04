@@ -145,7 +145,7 @@ impl App {
             widgets::page_title(ui, t!("together.title"), t!("together.sub"));
             let has_online = RoomCode::parse(self.settings.prefs.room.trim()).is_some() || self.settings.prefs.public;
             if has_online && !self.settings.prefs.internet {
-                egui::Frame::new()
+                let warn_out = egui::Frame::new()
                     .fill(theme::WARN.gamma_multiply(0.14))
                     .stroke(egui::Stroke::new(1.0, theme::WARN.gamma_multiply(0.55)))
                     .corner_radius(egui::CornerRadius::same(12))
@@ -163,6 +163,9 @@ impl App {
                             },
                         );
                     });
+                let wr = warn_out.response.rect;
+                let top_hi = egui::Rect::from_min_size(wr.min + egui::vec2(12.0, 1.0), egui::vec2((wr.width() - 24.0).max(0.0), 1.0));
+                ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(20));
                 ui.add_space(12.0);
             }
             self.name_card(ui);
