@@ -462,6 +462,7 @@ pub struct ShellUi {
     tab_slide_dir: f32,
     seat_pulse_at: [Option<Instant>; 8],
     toast: Option<ShellToast>,
+    next_wakeup: Option<Instant>,
     sparkline_focused: bool,
     last_nav_was_pad: bool,
     mouse_logged: bool,
@@ -514,6 +515,7 @@ impl ShellUi {
             tab_slide_dir: 0.0,
             seat_pulse_at: [None; 8],
             toast: None,
+            next_wakeup: None,
             sparkline_focused: false,
             last_nav_was_pad: false,
             mouse_logged: false,
@@ -592,6 +594,13 @@ impl ShellUi {
                     let age = t.at.elapsed().as_secs_f32();
                     age < TOAST_IN_SECS + 0.015 || (age >= TOAST_SHOW_SECS - TOAST_OUT_SECS - 0.015 && age < TOAST_SHOW_SECS + 0.015)
                 }))
+    }
+
+    /// Next scheduled wakeup (e.g. a toast hold expiry >1s away) so long-delay wakeups
+    /// never stall if frame-skipping is enabled.
+    #[allow(dead_code)]
+    pub fn next_wakeup(&self) -> Option<Instant> {
+        self.next_wakeup
     }
 
     fn show_toast(&mut self, text: impl Into<String>, color: Color32) {
@@ -718,6 +727,7 @@ impl ShellUi {
         self.tab_slide_dir = 0.0;
         self.seat_pulse_at = [None; 8];
         self.toast = None;
+        self.next_wakeup = None;
         self.sparkline_focused = false;
         self.last_nav_was_pad = !show_pointer;
         if !show_pointer {
@@ -796,6 +806,7 @@ impl ShellUi {
         self.focus_panel = false;
         self.seat_pulse_at = [None; 8];
         self.toast = None;
+        self.next_wakeup = None;
         self.sparkline_focused = false;
         self.last_nav_was_pad = false;
         self.pad_repeat.reset();
@@ -1361,7 +1372,8 @@ impl ShellUi {
             .viewport_output
             .get(&egui::ViewportId::ROOT)
             .is_some_and(|v| v.repaint_delay < Duration::from_secs(1));
-        self.dirty = self.is_animating() || egui_animating || (self.opening && self.tab != ShellTab::Layout && held_dirs != 0);
+        let wakeup_due = self.next_wakeup.is_some_and(|at| self.last_frame >= at);
+        self.dirty = self.is_animating() || egui_animating || wakeup_due || (self.opening && self.tab != ShellTab::Layout && held_dirs != 0);
 
         if gpu_mode {
             let shapes = self.ctx.tessellate(out.shapes, ppp);
@@ -1686,12 +1698,16 @@ impl ShellUi {
                         ui.multiply_opacity(panel_alpha);
                         ui.set_min_size(panel_rect.size());
                         ui.set_max_size(panel_rect.size());
+                        let p = ui.painter();
+                        crate::ui::fx::shadow(p, panel_rect, 14.0, 24, 8, 110);
                         egui::Frame::new()
                             .fill(Color32::from_rgba_unmultiplied(SURFACE.r(), SURFACE.g(), SURFACE.b(), 248))
                             .stroke(Stroke::new(1.0, theme::line_strong()))
                             .corner_radius(CornerRadius::same(14))
                             .inner_margin(egui::Margin::symmetric(16, 10))
                             .show(ui, |ui| {
+                                let top_hi = Rect::from_min_size(panel_rect.min + vec2(14.0, 1.0), vec2((panel_rect.width() - 28.0).max(0.0), 1.0));
+                                ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(26));
                                 updated_prefs = match tab {
                                     ShellTab::Together => self.ensure_app().draw_together_embedded(ui),
                                     ShellTab::Settings => self.ensure_app().draw_settings_embedded(ui),
@@ -1720,12 +1736,16 @@ impl ShellUi {
                         ui.multiply_opacity(panel_alpha);
                         ui.set_min_size(panel_rect.size());
                         ui.set_max_size(panel_rect.size());
+                        let p = ui.painter();
+                        crate::ui::fx::shadow(p, panel_rect, 14.0, 24, 8, 110);
                         egui::Frame::new()
                             .fill(Color32::from_rgba_unmultiplied(SURFACE.r(), SURFACE.g(), SURFACE.b(), 246))
                             .stroke(Stroke::new(1.0, theme::line_strong()))
                             .corner_radius(CornerRadius::same(14))
                             .inner_margin(egui::Margin::same(16))
                             .show(ui, |ui| {
+                                let top_hi = Rect::from_min_size(panel_rect.min + vec2(14.0, 1.0), vec2((panel_rect.width() - 28.0).max(0.0), 1.0));
+                                ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(26));
                                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.tab {
                                     ShellTab::Session => self.draw_session_panel(ui, view, perf, actions),
                                     ShellTab::Inputs => self.draw_inputs_panel(ui, view, actions),
@@ -1832,6 +1852,7 @@ impl ShellUi {
     }
 
     fn draw_toast(&mut self, ctx: &egui::Context, screen: Vec2, shell_ease: f32) {
+        self.next_wakeup = None;
         let Some(toast) = &self.toast else { return };
         let age = toast.at.elapsed().as_secs_f32();
         if age >= TOAST_SHOW_SECS {
@@ -1846,13 +1867,15 @@ impl ShellUi {
         } else {
             shell_ease
         };
-        if self.animations {
+        let wakeup_wait = if self.animations {
             let fade_out_at = TOAST_SHOW_SECS - TOAST_OUT_SECS;
-            if age >= TOAST_IN_SECS && age < fade_out_at {
-                ctx.request_repaint_after(Duration::from_secs_f32((fade_out_at - age).max(0.01)));
-            }
+            (age >= TOAST_IN_SECS && age < fade_out_at).then(|| Duration::from_secs_f32((fade_out_at - age).max(0.01)))
         } else {
-            ctx.request_repaint_after(Duration::from_secs_f32((TOAST_SHOW_SECS - age).max(0.01)));
+            Some(Duration::from_secs_f32((TOAST_SHOW_SECS - age).max(0.01)))
+        };
+        if let Some(wait) = wakeup_wait {
+            ctx.request_repaint_after(wait);
+            self.next_wakeup = Some(Instant::now() + wait);
         }
         let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("shell-toast"));
         let p = ctx.layer_painter(layer);
@@ -2156,14 +2179,21 @@ impl ShellUi {
                             let (bar, _) = ui.allocate_exact_size(vec2(3.5, 20.0), egui::Sense::hover());
                             ui.painter().rect_filled(bar, 2.0, col);
                             ui.label(RichText::new(format!("P{}", p.index + 1)).font(theme::strong(13.0)).color(col));
-                            if pulse > 0.06 {
-                                ui.label(RichText::new(t!("shell.active_badge")).font(theme::strong(10.5)).color(GOOD.gamma_multiply(pulse)));
-                            }
                             ui.add(egui::Label::new(RichText::new(&p.name).font(theme::strong(12.5)).color(TEXT)).truncate());
                         },
                     );
                     ui.add_space(2.0);
-                    ui.add(egui::Label::new(RichText::new(&p.input_label).font(theme::font(11.5)).color(TEXT2)).truncate());
+                    widgets::action_row(
+                        ui,
+                        |ui| {
+                            if pulse > 0.06 {
+                                ui.label(RichText::new(t!("shell.active_badge")).font(theme::strong(10.5)).color(GOOD.gamma_multiply(pulse)));
+                            }
+                        },
+                        |ui| {
+                            ui.add(egui::Label::new(RichText::new(&p.input_label).font(theme::font(11.5)).color(TEXT2)).truncate());
+                        },
+                    );
                 });
             ui.add_space(5.0);
         }

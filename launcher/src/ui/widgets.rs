@@ -89,7 +89,8 @@ pub fn wide_button(ui: &mut Ui, icon: Option<Icon>, label: &str, kind: Kind, hei
 /// is running).
 pub fn wide_status(ui: &mut Ui, icon: Option<Icon>, label: &str, color: Color32, height: f32) -> Response {
     let width = ui.available_width();
-    let galley = fit_wide_label(ui, icon, label, width);
+    let fit_w = if icon.is_none() && !label.is_empty() { (width - 16.0).max(40.0) } else { width };
+    let galley = fit_wide_label(ui, icon, label, fit_w);
     let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     if ui.is_rect_visible(rect) {
         let r = 10.0;
@@ -99,16 +100,29 @@ pub fn wide_status(ui: &mut Ui, icon: Option<Icon>, label: &str, color: Color32,
         let b = theme::mix(color, theme::BG, 0.66);
         fx::gradient(p, rect, r, false, &[(0.0, a), (1.0, b)]);
         fx::gradient(p, rect.shrink(1.0), r - 1.0, true, &[(0.0, Color32::from_white_alpha(32)), (0.5, Color32::TRANSPARENT)]);
+        let top_hi = Rect::from_min_size(rect.min + vec2(r, 1.0), vec2((rect.width() - 2.0 * r).max(0.0), 1.0));
+        p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(40));
         p.rect_stroke(rect, r, Stroke::new(1.0, color.gamma_multiply(0.45)), StrokeKind::Inside);
         let text = Color32::WHITE;
-        let total = galley.size().x + if icon.is_some() { if galley.size().x > 0.0 { 24.0 } else { 16.0 } } else { 0.0 };
+        let show_dot = icon.is_none() && galley.size().x > 0.0;
+        let lead_w = if icon.is_some() {
+            if galley.size().x > 0.0 { 24.0 } else { 16.0 }
+        } else if show_dot {
+            16.0
+        } else {
+            0.0
+        };
+        let total = galley.size().x + lead_w;
         let mut x = rect.center().x - total / 2.0;
         let y = rect.center().y;
         if let Some(i) = icon {
             i.paint(p, pos2(x + 8.0, y), 15.0, text);
-            x += if galley.size().x > 0.0 { 24.0 } else { 16.0 };
+            x += lead_w;
+        } else if show_dot {
+            fx::dot(p, pos2(x + 4.0, y), 3.6, color);
+            x += lead_w;
         }
-        p.galley(pos2(x, y - galley.size().y / 2.0), galley, text);
+        p.with_clip_rect(rect.shrink2(vec2(8.0, 0.0))).galley(pos2(x, y - galley.size().y / 2.0), galley, text);
     }
     resp
 }
@@ -369,24 +383,29 @@ pub fn stepper(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, lab
             None => *index = (*index + 1) % n,
         }
     }
-    let hot = resp.hovered() || focused(&resp);
+    let hot = theme::anim(ui.ctx(), id.with("hot"), enabled && (resp.hovered() || focused(&resp)));
     let p = ui.painter();
-    p.rect_filled(rect, 9.0, if hot { CARD_HI } else { FIELD });
-    p.rect_stroke(rect, 9.0, Stroke::new(1.0, if hot { theme::line_strong() } else { theme::line() }), StrokeKind::Inside);
+    p.rect_filled(rect, 9.0, if enabled { theme::mix(FIELD, CARD_HI, hot) } else { FIELD });
+    if enabled {
+        let top_hi = Rect::from_min_size(rect.min + vec2(9.0, 1.0), vec2((rect.width() - 18.0).max(0.0), 1.0));
+        p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((10.0 + 12.0 * hot) as u8));
+    }
+    p.rect_stroke(rect, 9.0, Stroke::new(1.0, if enabled { theme::mix(theme::line(), theme::line_strong(), hot) } else { theme::line() }), StrokeKind::Inside);
     let arrow = |c: Pos2, dir: f32, lit: bool| {
         let s = 4.0;
-        let col = if lit { TEXT } else { TEXT3 };
+        let col = if !enabled { TEXT3 } else if lit { TEXT } else { TEXT3 };
         p.line_segment([c + vec2(dir * -s * 0.5, -s), c + vec2(dir * s * 0.5, 0.0)], Stroke::new(1.6, col));
         p.line_segment([c + vec2(dir * s * 0.5, 0.0), c + vec2(dir * -s * 0.5, s)], Stroke::new(1.6, col));
     };
     let ph = resp.hover_pos();
-    arrow(left.center(), -1.0, ph.is_some_and(|q| left.contains(q)) || focused(&resp));
-    arrow(right.center(), 1.0, ph.is_some_and(|q| right.contains(q)) || focused(&resp));
+    arrow(left.center(), -1.0, enabled && (ph.is_some_and(|q| left.contains(q)) || focused(&resp)));
+    arrow(right.center(), 1.0, enabled && (ph.is_some_and(|q| right.contains(q)) || focused(&resp)));
     let label = labels.get(*index).map(String::as_str).unwrap_or("");
+    let text_col = if enabled { TEXT } else { TEXT3 };
     let text_rect = rect.shrink2(vec2(32.0, 0.0));
-    let galley = p.layout(label.to_string(), theme::font(13.5), TEXT, text_rect.width());
+    let galley = p.layout(label.to_string(), theme::font(13.5), text_col, text_rect.width());
     let at = pos2(text_rect.center().x - galley.size().x / 2.0, rect.center().y - galley.size().y / 2.0);
-    p.with_clip_rect(text_rect).galley(at, galley, TEXT);
+    p.with_clip_rect(text_rect).galley(at, galley, text_col);
     ring(ui, &resp, 9.0);
     let popup_id = id.with("list");
     if open_list {

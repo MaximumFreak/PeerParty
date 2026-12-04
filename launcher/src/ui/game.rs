@@ -49,7 +49,11 @@ impl App {
                     fx::glow(p, rect, 14.0, glow.gamma_multiply(0.30), 34.0);
                     let mut need = Vec::new();
                     self.paint_picture(ui, &g, &key, rect, CornerRadius::same(14), &mut need);
-                    ui.painter().rect_stroke(rect, 14.0, egui::Stroke::new(1.0, Color32::from_white_alpha(22)), egui::StrokeKind::Inside);
+                    let p = ui.painter();
+                    fx::gradient(p, rect, 14.0, true, &[(0.0, Color32::from_white_alpha(18)), (0.24, Color32::TRANSPARENT)]);
+                    let top_hi = Rect::from_min_size(rect.min + vec2(14.0, 1.0), vec2((rect.width() - 28.0).max(0.0), 1.0));
+                    p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(38));
+                    p.rect_stroke(rect, 14.0, egui::Stroke::new(1.0, Color32::from_white_alpha(26)), egui::StrokeKind::Inside);
                     self.request_icons(need);
                 });
                 // Drawn over the poster's row, taking no room of its own.
@@ -236,7 +240,7 @@ impl App {
             ui.separator();
             if ui.button(t!("game.program_other")).clicked() {
                 if self.embedded_live_session {
-                    self.say("File dialogs are available from the desktop launcher when no game is running.", false);
+                    self.say(t!("shell.file_dialogs_desktop"), false);
                 } else if let Some(p) = rfd::FileDialog::new().set_directory(&g.dir).add_filter("Programs", &["exe"]).pick_file() {
                     o.exe = (store::key_of(&p) != key).then_some(p);
                 }
@@ -367,6 +371,8 @@ impl App {
                         let screen_r = Rect::from_min_size(mrect.min, vec2(mon_w, mon_h));
                         let p = ui.painter();
                         p.rect_filled(screen_r, 6.0, theme::FIELD);
+                        let top_hi = Rect::from_min_size(screen_r.min + vec2(6.0, 1.0), vec2((screen_r.width() - 12.0).max(0.0), 1.0));
+                        p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(18));
                         p.rect_stroke(screen_r, 6.0, egui::Stroke::new(1.0, theme::line()), egui::StrokeKind::Inside);
                         let cap = if let Some(mi) = monitors.get(m) {
                             format!("M{} · {}×{}", m + 1, mi.bounds.width, mi.bounds.height)
@@ -391,11 +397,16 @@ impl App {
                             ).shrink(2.0);
                             let col = crate::host::layout_studio::PLAYER_COLORS[idx % crate::host::layout_studio::PLAYER_COLORS.len()];
                             let id = ui.make_persistent_id(("layout-prev", m, idx));
-                            let resp = ui.interact(pr, id, if mon_count > 1 { Sense::click() } else { Sense::hover() });
-                            let fill = col.gamma_multiply(if resp.hovered() && mon_count > 1 { 0.34 } else { 0.22 });
+                            let mut resp = ui.interact(pr, id, if mon_count > 1 { Sense::click() } else { Sense::hover() });
+                            if mon_count > 1 {
+                                resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                            }
+                            let hot = theme::anim(ui.ctx(), id.with("hot"), mon_count > 1 && (resp.hovered() || widgets::is_focused(&resp)));
+                            let fill = col.gamma_multiply(0.22 + 0.16 * hot);
                             p.rect_filled(pr, 4.0, fill);
-                            p.rect_stroke(pr, 4.0, egui::Stroke::new(1.2, col), egui::StrokeKind::Inside);
+                            p.rect_stroke(pr, 4.0, egui::Stroke::new(1.2 + 0.4 * hot, col), egui::StrokeKind::Inside);
                             p.text(pr.center(), egui::Align2::CENTER_CENTER, format!("P{}", idx + 1), theme::strong(11.5), TEXT);
+                            widgets::ring(ui, &resp, 4.0);
                             if mon_count > 1 {
                                 let tip = format!("P{} — click to move to M{}", idx + 1, (m + 1) % mon_count + 1);
                                 if resp.on_hover_text(tip).clicked() {
@@ -538,9 +549,10 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // "Configure…" opens the visual Input Stage (multi-KB/M, split pairs, multi-pad).
                 let (cr, cresp) = ui.allocate_exact_size(vec2(cfg_w, 22.0), Sense::click());
-                let chot = cresp.hovered() || cresp.has_focus();
-                ui.painter().rect_filled(cr, 7.0, if chot { ACCENT.gamma_multiply(0.24) } else { ACCENT.gamma_multiply(0.12) });
-                ui.painter().rect_stroke(cr, 7.0, egui::Stroke::new(1.0, ACCENT.gamma_multiply(if chot { 0.7 } else { 0.35 })), egui::StrokeKind::Inside);
+                let cresp = cresp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                let chot = theme::anim(ui.ctx(), cresp.id.with("hot"), cresp.hovered() || widgets::is_focused(&cresp));
+                ui.painter().rect_filled(cr, 7.0, ACCENT.gamma_multiply(0.12 + 0.14 * chot));
+                ui.painter().rect_stroke(cr, 7.0, egui::Stroke::new(1.0, ACCENT.gamma_multiply(0.35 + 0.35 * chot)), egui::StrokeKind::Inside);
                 Icon::Sliders.paint(ui.painter(), pos2(cr.left() + 11.0, cr.center().y), 11.0, ACCENT_HI);
                 ui.painter().galley(pos2(cr.left() + 20.0, cr.center().y - cgal.size().y / 2.0), cgal, ACCENT_HI);
                 widgets::ring(ui, &cresp, 7.0);
@@ -665,11 +677,12 @@ impl App {
                     p.with_clip_rect(text_rect).galley(pos2(text_rect.left(), rect.center().y - g.size().y / 2.0), g, TEXT);
                     presp.on_hover_text(t!("game.input_listening"));
                     let (cr, cresp) = ui.allocate_exact_size(vec2(cancel_w, 32.0), Sense::click());
-                    let chot = cresp.hovered() || cresp.has_focus();
+                    let cresp = cresp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let chot = theme::anim(ui.ctx(), cresp.id.with("hot"), cresp.hovered() || widgets::is_focused(&cresp));
                     let cp = ui.painter();
-                    cp.rect_filled(cr, 9.0, if chot { theme::CARD_HI } else { theme::FIELD });
-                    cp.rect_stroke(cr, 9.0, egui::Stroke::new(1.0, if chot { theme::line_strong() } else { theme::line() }), egui::StrokeKind::Inside);
-                    cp.text(cr.center(), egui::Align2::CENTER_CENTER, t!("game.input_cancel"), theme::font(12.0), if chot { TEXT } else { TEXT2 });
+                    cp.rect_filled(cr, 9.0, theme::mix(theme::FIELD, theme::CARD_HI, chot));
+                    cp.rect_stroke(cr, 9.0, egui::Stroke::new(1.0, theme::mix(theme::line(), theme::line_strong(), chot)), egui::StrokeKind::Inside);
+                    cp.text(cr.center(), egui::Align2::CENTER_CENTER, t!("game.input_cancel"), theme::font(12.0), theme::mix(TEXT2, TEXT, chot));
                     widgets::ring(ui, &cresp, 9.0);
                     if cresp.clicked() {
                         self.nav.binding_input = None;
@@ -707,15 +720,19 @@ impl App {
                 let detect_w = 32.0;
                 let picker_w = (ui.available_width() - detect_w - ui.spacing().item_spacing.x).max(100.0);
                 let (rect, resp) = ui.allocate_exact_size(vec2(picker_w, 32.0), Sense::click());
+                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                 let id = ui.make_persistent_id(("split-device-picker", key, k));
                 let popup_id = id.with("popup");
                 if resp.clicked() {
                     egui::Popup::toggle_id(ui.ctx(), popup_id);
                 }
-                let hot = resp.hovered() || resp.has_focus() || egui::Popup::is_id_open(ui.ctx(), popup_id);
+                let hot_bool = resp.hovered() || widgets::is_focused(&resp) || egui::Popup::is_id_open(ui.ctx(), popup_id);
+                let hot = theme::anim(ui.ctx(), id.with("hot"), hot_bool);
                 let p = ui.painter();
-                p.rect_filled(rect, 9.0, if hot { theme::CARD_HI } else { theme::FIELD });
-                let border = if is_offline { theme::WARN.gamma_multiply(0.45) } else if hot { theme::line_strong() } else { theme::line() };
+                p.rect_filled(rect, 9.0, theme::mix(theme::FIELD, theme::CARD_HI, hot));
+                let top_hi = Rect::from_min_size(rect.min + vec2(9.0, 1.0), vec2((rect.width() - 18.0).max(0.0), 1.0));
+                p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((10.0 + 12.0 * hot) as u8));
+                let border = if is_offline { theme::WARN.gamma_multiply(0.45 + 0.25 * hot) } else { theme::mix(theme::line(), theme::line_strong(), hot) };
                 p.rect_stroke(rect, 9.0, egui::Stroke::new(1.0, border), egui::StrokeKind::Inside);
                 let mut left_x = rect.left() + 10.0;
                 if let Some(ic) = icon_opt {
@@ -729,7 +746,7 @@ impl App {
                 // Right side: down chevron + optional mini badge.
                 let mut right_x = rect.right() - 14.0;
                 let cv = pos2(right_x, rect.center().y);
-                let st = egui::Stroke::new(1.5, if hot { TEXT } else { TEXT3 });
+                let st = egui::Stroke::new(1.5, theme::mix(TEXT3, TEXT, hot));
                 p.line_segment([cv + vec2(-3.5, -1.5), cv + vec2(0.0, 2.0)], st);
                 p.line_segment([cv + vec2(0.0, 2.0), cv + vec2(3.5, -1.5)], st);
                 right_x -= 12.0;
@@ -807,11 +824,14 @@ impl App {
 
                 // Compact live-detect target button beside the dropdown.
                 let (dr, dresp) = ui.allocate_exact_size(vec2(detect_w, 32.0), Sense::click());
-                let dhot = dresp.hovered() || dresp.has_focus();
+                let dresp = dresp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                let dhot = theme::anim(ui.ctx(), dresp.id.with("hot"), dresp.hovered() || widgets::is_focused(&dresp));
                 let dp = ui.painter();
-                dp.rect_filled(dr, 9.0, if dhot { theme::CARD_HI } else { theme::FIELD });
-                dp.rect_stroke(dr, 9.0, egui::Stroke::new(1.0, if dhot { ACCENT.gamma_multiply(0.65) } else { theme::line() }), egui::StrokeKind::Inside);
-                let col = if dhot { ACCENT_HI } else { TEXT2 };
+                dp.rect_filled(dr, 9.0, theme::mix(theme::FIELD, theme::CARD_HI, dhot));
+                let top_hi = Rect::from_min_size(dr.min + vec2(9.0, 1.0), vec2((dr.width() - 18.0).max(0.0), 1.0));
+                dp.rect_filled(top_hi, 0.5, Color32::from_white_alpha((10.0 + 12.0 * dhot) as u8));
+                dp.rect_stroke(dr, 9.0, egui::Stroke::new(1.0, theme::mix(theme::line(), ACCENT.gamma_multiply(0.65), dhot)), egui::StrokeKind::Inside);
+                let col = theme::mix(TEXT2, ACCENT_HI, dhot);
                 let c = dr.center();
                 dp.circle_stroke(c, 5.5, egui::Stroke::new(1.4, col));
                 dp.circle_filled(c, 2.0, col);
@@ -1419,12 +1439,13 @@ fn device_menu_row(
 ) -> egui::Response {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
-    let hot = resp.hovered() || resp.has_focus();
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hot = theme::anim(ui.ctx(), resp.id.with("hot"), resp.hovered() || widgets::is_focused(&resp));
     let p = ui.painter();
     if selected {
-        p.rect_filled(rect, 7.0, ACCENT.gamma_multiply(0.20));
-    } else if hot {
-        p.rect_filled(rect, 7.0, Color32::from_white_alpha(14));
+        p.rect_filled(rect, 7.0, ACCENT.gamma_multiply(0.20 + 0.06 * hot));
+    } else if hot > 0.0 {
+        p.rect_filled(rect, 7.0, Color32::from_white_alpha((14.0 * hot) as u8));
     }
     let mut left_x = rect.left() + 8.0;
     if let Some(ic) = icon {
@@ -1548,33 +1569,40 @@ pub(super) fn fold(ui: &mut egui::Ui, id: &str, icon: Icon, title: &str, sub: &s
     let id = ui.make_persistent_id(id);
     let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     if resp.clicked() {
         state.toggle(ui);
     }
     let open = state.openness(ui.ctx());
-    let hot = theme::anim(ui.ctx(), id.with("hot"), resp.hovered());
+    let hot = theme::anim(ui.ctx(), id.with("hot"), resp.hovered() || widgets::is_focused(&resp));
+    let press = theme::anim(ui.ctx(), id.with("down"), resp.is_pointer_button_down_on());
     let p = ui.painter();
-    p.rect_filled(rect, 12.0, theme::mix(theme::CARD, theme::CARD_HI, hot.max(open * 0.4)));
-    p.rect_stroke(rect, 12.0, egui::Stroke::new(1.0, theme::line()), egui::StrokeKind::Inside);
-    icon.paint(p, pos2(rect.left() + 22.0, rect.center().y), 16.0, TEXT2);
+    let fill = theme::mix(theme::mix(theme::CARD, theme::CARD_HI, hot.max(open * 0.45)), theme::CARD, 0.35 * press);
+    p.rect_filled(rect, 12.0, fill);
+    let top_hi = Rect::from_min_size(rect.min + vec2(12.0, 1.0), vec2((rect.width() - 24.0).max(0.0), 1.0));
+    p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((16.0 + 12.0 * hot.max(open * 0.5)) as u8));
+    p.rect_stroke(rect, 12.0, egui::Stroke::new(1.0, theme::mix(theme::line(), theme::line_strong(), hot)), egui::StrokeKind::Inside);
+    let dy = 0.8 * press;
+    icon.paint(p, pos2(rect.left() + 22.0, rect.center().y + dy), 16.0, theme::mix(TEXT2, TEXT, hot));
     let room = (rect.width() - 44.0 - if changed { 52.0 } else { 36.0 }).max(0.0);
     let mut tjob = egui::text::LayoutJob::simple_singleline(title.to_string(), theme::strong(14.0), TEXT);
     tjob.wrap = egui::text::TextWrapping::truncate_at_width(room);
     let tg = p.layout_job(tjob);
-    p.galley(pos2(rect.left() + 44.0, rect.center().y - 8.0 - tg.size().y / 2.0), tg, TEXT);
+    p.galley(pos2(rect.left() + 44.0, rect.center().y - 8.0 - tg.size().y / 2.0 + dy), tg, TEXT);
     let mut job = egui::text::LayoutJob::simple_singleline(sub.to_string(), theme::font(12.0), TEXT3);
     job.wrap = egui::text::TextWrapping::truncate_at_width(room);
     let g = p.layout_job(job);
-    p.galley(pos2(rect.left() + 44.0, rect.center().y + 2.0), g, TEXT3);
+    p.galley(pos2(rect.left() + 44.0, rect.center().y + 2.0 + dy), g, TEXT3);
     if changed {
-        let c = pos2(rect.right() - 40.0, rect.center().y);
-        fx::dot(p, c, 3.5, ACCENT);
+        let c = pos2(rect.right() - 40.0, rect.center().y + dy);
+        p.circle_filled(c, 7.0, ACCENT.gamma_multiply(0.22));
+        fx::dot(p, c, 3.5, ACCENT_HI);
     }
     // The chevron turns down as it opens.
-    let c = pos2(rect.right() - 20.0, rect.center().y);
+    let c = pos2(rect.right() - 20.0, rect.center().y + dy);
     let a = open * std::f32::consts::FRAC_PI_2;
     let rot = |v: Vec2| vec2(v.x * a.cos() - v.y * a.sin(), v.x * a.sin() + v.y * a.cos());
-    let st = egui::Stroke::new(1.6, TEXT2);
+    let st = egui::Stroke::new(1.6, theme::mix(TEXT2, TEXT, hot));
     p.line_segment([c + rot(vec2(-2.5, -5.0)), c + rot(vec2(2.5, 0.0))], st);
     p.line_segment([c + rot(vec2(2.5, 0.0)), c + rot(vec2(-2.5, 5.0))], st);
     widgets::ring(ui, &resp, 12.0);

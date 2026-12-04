@@ -5,7 +5,7 @@
 //! "Press to Assign All" guided wizard, and an expandable Live Input Monitor.
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, CornerRadius, Margin, Rect, Sense, Stroke, pos2, vec2};
 use peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE;
@@ -56,6 +56,7 @@ pub struct InputStage {
     show_monitor: bool,
     /// Snapshot of player count when opened.
     count: usize,
+    opened_at: Instant,
 }
 
 impl InputStage {
@@ -68,6 +69,7 @@ impl InputStage {
             wizard: None,
             show_monitor: false,
             count: count.clamp(2, SplitScreen::MAX_INSTANCES as usize),
+            opened_at: Instant::now(),
         }
     }
 
@@ -316,6 +318,16 @@ pub fn show_modal(
     let mut wizard_ui_acted = esc_pressed;
     let mut wizard_banner_hovered = false;
 
+    let open_ease = if theme::effects() {
+        let t = (stage.opened_at.elapsed().as_secs_f32() / 0.14).clamp(0.0, 1.0);
+        if t < 1.0 {
+            ctx.request_repaint();
+        }
+        1.0 - (1.0 - t).powi(3)
+    } else {
+        1.0
+    };
+
     let screen = ctx.content_rect();
     // Dimmed backdrop covering the launcher window.
     let backdrop = egui::Area::new(egui::Id::unique("input-stage-backdrop"))
@@ -323,7 +335,7 @@ pub fn show_modal(
         .fixed_pos(screen.min)
         .show(ctx, |ui| {
             let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter().rect_filled(rect, 0.0, Color32::from_black_alpha(175));
+            ui.painter().rect_filled(rect, 0.0, Color32::from_black_alpha((175.0 * open_ease) as u8));
             if resp.clicked() {
                 closed = true;
             }
@@ -332,17 +344,21 @@ pub fn show_modal(
 
     let modal_w = (screen.width() - 32.0).min(1080.0).max(320.0);
     let modal_h = (screen.height() - 32.0).min(720.0).max(320.0);
-    let modal_rect = Rect::from_center_size(screen.center(), vec2(modal_w, modal_h));
+    let y_glide = if theme::effects() { (1.0 - open_ease) * 8.0 } else { 0.0 };
+    let modal_rect = Rect::from_center_size(screen.center() + vec2(0.0, y_glide), vec2(modal_w, modal_h));
 
     egui::Area::new(egui::Id::unique("input-stage-modal"))
         .order(egui::Order::Foreground)
         .fixed_pos(modal_rect.min)
         .show(ctx, |ui| {
+            ui.multiply_opacity(open_ease);
             let p = ui.painter();
             fx::shadow(p, modal_rect, 16.0, 36, 12, 160);
             ui.set_clip_rect(modal_rect);
             let p = ui.painter();
             p.rect_filled(modal_rect, 16.0, theme::SURFACE);
+            let top_hi = Rect::from_min_size(modal_rect.min + vec2(16.0, 1.0), vec2((modal_rect.width() - 32.0).max(0.0), 1.0));
+            p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(28));
             p.rect_stroke(modal_rect, 16.0, Stroke::new(1.0, theme::line_strong()), egui::StrokeKind::Inside);
 
             let frame = egui::Frame::new().inner_margin(Margin::same(18));
@@ -1259,9 +1275,11 @@ fn draw_slot_row(ui: &mut egui::Ui, icon: Icon, label: &str, color: Color32, sho
         let clear_w = if show_clear { mini_btn_width(ui, "×") + ui.spacing().item_spacing.x } else { 0.0 };
         let row_w = (ui.available_width() - clear_w).max(60.0);
         let (r, resp) = ui.allocate_exact_size(vec2(row_w, 24.0), Sense::click());
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        let hot = theme::anim(ui.ctx(), resp.id.with("hot"), resp.hovered() || widgets::is_focused(&resp));
         let p = ui.painter();
-        p.rect_filled(r, 7.0, if resp.hovered() { theme::CARD_HI } else { theme::FIELD });
-        p.rect_stroke(r, 7.0, Stroke::new(1.0, if resp.hovered() { theme::line_strong() } else { theme::line() }), egui::StrokeKind::Inside);
+        p.rect_filled(r, 7.0, theme::mix(theme::FIELD, theme::CARD_HI, hot));
+        p.rect_stroke(r, 7.0, Stroke::new(1.0, theme::mix(theme::line(), theme::line_strong(), hot)), egui::StrokeKind::Inside);
         icon.paint(p, pos2(r.left() + 13.0, r.center().y), 12.5, color);
         let tr = Rect::from_min_max(pos2(r.left() + 26.0, r.top()), pos2((r.right() - 6.0).max(r.left() + 38.0), r.bottom()));
         let mut job = egui::text::LayoutJob::simple_singleline(label.to_string(), theme::font(11.5), color);
@@ -1291,11 +1309,12 @@ fn mini_btn_width(ui: &egui::Ui, label: &str) -> f32 {
 }
 
 fn mini_btn(ui: &mut egui::Ui, label: &str, color: Color32) -> bool {
-    let gal = ui.painter().layout_no_wrap(label.to_string(), theme::strong(11.0), color);
+    let gal = ui.painter().layout_no_wrap(label.to_string(), theme::strong(11.0), Color32::PLACEHOLDER);
     let (r, resp) = ui.allocate_exact_size(vec2(gal.size().x + 12.0, 22.0), Sense::click());
-    let hot = resp.hovered() || resp.has_focus();
-    ui.painter().rect_filled(r, 6.0, if hot { Color32::from_white_alpha(18) } else { Color32::from_white_alpha(8) });
-    ui.painter().galley(pos2(r.center().x - gal.size().x / 2.0, r.center().y - gal.size().y / 2.0), gal, if hot { TEXT } else { color });
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hot = theme::anim(ui.ctx(), resp.id.with("hot"), resp.hovered() || widgets::is_focused(&resp));
+    ui.painter().rect_filled(r, 6.0, Color32::from_white_alpha((8.0 + 12.0 * hot) as u8));
+    ui.painter().galley(pos2(r.center().x - gal.size().x / 2.0, r.center().y - gal.size().y / 2.0), gal, theme::mix(color, TEXT, hot));
     widgets::ring(ui, &resp, 6.0);
     resp.clicked()
 }
@@ -1369,6 +1388,7 @@ mod tests {
             wizard: None,
             show_monitor: true,
             count: 2,
+            opened_at: Instant::now(),
         };
         let mut o = GameOptions { players: 2, split_screen: true, ..Default::default() };
         o.set_split_profile(
@@ -1421,6 +1441,7 @@ mod tests {
             wizard: None,
             show_monitor: false,
             count: 4,
+            opened_at: Instant::now(),
         };
         let mut o = GameOptions { players: 4, split_screen: true, ..Default::default() };
         let names = vec!["Player 1".into(), "Player 2".into(), "Player 3".into(), "Player 4".into()];
