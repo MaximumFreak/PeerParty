@@ -68,17 +68,26 @@ impl App {
                     .margin(Margin { left: 36, right: 36, top: 9, bottom: 9 })
                     .background_color(theme::FIELD),
             );
-            if search.has_focus() {
-                fx::glow(ui.painter(), search.rect, 6.0, ACCENT.gamma_multiply(0.25), 8.0);
+            let foc = theme::anim(ui.ctx(), search.id.with("foc"), search.has_focus());
+            let shot = theme::anim(ui.ctx(), search.id.with("hot"), search.hovered());
+            if shot > 0.01 {
+                ui.painter().rect_stroke(search.rect, 6.0, Stroke::new(1.0, theme::mix(theme::line(), theme::line_strong(), shot)), StrokeKind::Inside);
             }
-            Icon::Search.paint(ui.painter(), search.rect.left_center() + vec2(18.0, 0.0), 15.0, if search.has_focus() { ACCENT_HI } else { TEXT3 });
+            if foc > 0.01 {
+                fx::glow(ui.painter(), search.rect, 6.0, ACCENT.gamma_multiply(0.26 * foc), 8.0);
+                ui.painter().rect_stroke(search.rect, 6.0, Stroke::new(1.0, ACCENT_HI.gamma_multiply(0.62 * foc)), StrokeKind::Inside);
+            }
+            Icon::Search.paint(ui.painter(), search.rect.left_center() + vec2(18.0, 0.0), 15.0, theme::mix(TEXT3, ACCENT_HI, foc));
             if !self.lib.search.is_empty() {
                 let cr = Rect::from_center_size(pos2(search.rect.right() - 17.0, search.rect.center().y), Vec2::splat(22.0));
                 let cresp = ui.interact(cr, search.id.with("clear"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(t!("common.clear"));
-                if cresp.hovered() {
-                    ui.painter().circle_filled(cr.center(), 10.0, Color32::from_white_alpha(22));
+                let chot = theme::anim(ui.ctx(), cresp.id.with("hot"), cresp.hovered() || widgets::is_focused(&cresp));
+                let cpress = theme::anim(ui.ctx(), cresp.id.with("down"), cresp.is_pointer_button_down_on());
+                if chot > 0.01 {
+                    ui.painter().circle_filled(cr.center(), 10.0, Color32::from_white_alpha((22.0 * chot) as u8));
                 }
-                Icon::Close.paint(ui.painter(), cr.center(), 11.5, if cresp.hovered() { TEXT } else { TEXT2 });
+                Icon::Close.paint(ui.painter(), cr.center() + vec2(0.0, 0.6 * cpress), 11.5, theme::mix(TEXT2, TEXT, chot));
+                widgets::ring(ui, &cresp, 10.0);
                 if cresp.clicked() {
                     self.lib.search.clear();
                 }
@@ -363,21 +372,23 @@ impl App {
 
     fn menu(&self, ui: &mut egui::Ui, g: &Game, key: &str, actions: &mut Vec<Action>) {
         ui.set_min_width(220.0);
+        ui.spacing_mut().item_spacing.y = 2.0;
         let can_play = self.sessions.running(key).is_empty() || self.sessions.pending.iter().any(|p| p.key == key);
-        if ui.add_enabled(can_play, egui::Button::new(t!("game.play"))).clicked() {
+        if ui.add_enabled_ui(can_play, |ui| widgets::menu_item(ui, Some(Icon::Play), t!("game.play"), false)).inner.clicked() {
             actions.push(Action::Play(key.into()));
             ui.close();
         }
-        if ui.button(t!("game.show_in_folder")).clicked() {
+        widgets::divider(ui);
+        if widgets::menu_item(ui, Some(Icon::Folder), t!("game.show_in_folder"), false).clicked() {
             actions.push(Action::Reveal(g.exe.clone()));
             ui.close();
         }
-        if ui.button(t!("game.save_bat")).clicked() {
+        if widgets::menu_item(ui, Some(Icon::Code), t!("game.save_bat"), false).clicked() {
             actions.push(Action::MakeBat(key.into()));
             ui.close();
         }
         let hidden = self.hidden(key);
-        if ui.button(if hidden { t!("game.unhide") } else { t!("game.hide") }).clicked() {
+        if widgets::menu_item(ui, Some(Icon::Hidden), if hidden { t!("game.unhide") } else { t!("game.hide") }, false).clicked() {
             actions.push(Action::Hide(key.into(), !hidden));
             ui.close();
         }
@@ -563,13 +574,17 @@ impl App {
                 }
             } else if !self.lib.scanning && self.lib.search.is_empty() && self.lib.shown() != Category::Recent {
                 ui.add_space(10.0);
+                let l1 = t!("library.add_game");
+                let l2 = t!("library.add_folder");
+                let w1 = ui.painter().layout_no_wrap(l1.to_string(), theme::strong(14.0), TEXT).size().x + 54.0;
+                let w2 = ui.painter().layout_no_wrap(l2.to_string(), theme::strong(14.0), TEXT).size().x + 54.0;
+                let total_w = w1 + w2 + ui.spacing().item_spacing.x;
                 ui.horizontal(|ui| {
-                    let w = 2.0 * 160.0 + 8.0;
-                    ui.add_space((ui.available_width() - w).max(0.0) / 2.0);
-                    if widgets::button(ui, Some(Icon::Add), t!("library.add_game"), widgets::Kind::Primary).clicked() {
+                    ui.add_space((ui.available_width() - total_w).max(0.0) / 2.0);
+                    if widgets::button(ui, Some(Icon::Add), l1, widgets::Kind::Primary).clicked() {
                         self.add_game();
                     }
-                    if widgets::button(ui, Some(Icon::Folder), t!("library.add_folder"), widgets::Kind::Secondary).clicked() {
+                    if widgets::button(ui, Some(Icon::Folder), l2, widgets::Kind::Secondary).clicked() {
                         self.add_folder();
                     }
                 });

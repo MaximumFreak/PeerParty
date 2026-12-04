@@ -1002,7 +1002,7 @@ impl App {
         let ctx = ui.ctx().clone();
 
         // Compact "Now Playing" live session strip at the top of the embedded Library.
-        egui::Frame::new()
+        let live_out = egui::Frame::new()
             .fill(theme::CARD)
             .stroke(egui::Stroke::new(1.0, theme::line()))
             .corner_radius(egui::CornerRadius::same(theme::R_MD))
@@ -1044,11 +1044,14 @@ impl App {
                     },
                 );
             });
+        let lr = live_out.response.rect;
+        let lhi = Rect::from_min_size(lr.min + vec2(theme::R_MD as f32, 1.0), vec2((lr.width() - 2.0 * theme::R_MD as f32).max(0.0), 1.0));
+        ui.painter().rect_filled(lhi, 0.5, Color32::from_white_alpha(20));
 
         // Inline Switch Game confirmation bar when the player clicked Play on another game.
         if let Some(req) = self.pending_switch_game.clone() {
             ui.add_space(8.0);
-            egui::Frame::new()
+            let sw_out = egui::Frame::new()
                 .fill(ACCENT.gamma_multiply(0.14))
                 .stroke(egui::Stroke::new(1.2, ACCENT.gamma_multiply(0.65)))
                 .corner_radius(egui::CornerRadius::same(theme::R_MD))
@@ -1077,6 +1080,9 @@ impl App {
                         },
                     );
                 });
+            let sr = sw_out.response.rect;
+            let shi = Rect::from_min_size(sr.min + vec2(theme::R_MD as f32, 1.0), vec2((sr.width() - 2.0 * theme::R_MD as f32).max(0.0), 1.0));
+            ui.painter().rect_filled(shi, 0.5, Color32::from_white_alpha(24));
         }
 
         ui.add_space(6.0);

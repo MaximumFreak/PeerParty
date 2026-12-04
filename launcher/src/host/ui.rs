@@ -27,11 +27,11 @@ use crate::ui::settings::{layer_name, layer_off_effect};
 use crate::ui::store::Prefs;
 use crate::ui::theme::{self, ACCENT, ACCENT_HI, GOOD, TEXT, TEXT2};
 
-const PANEL: Color32 = Color32::from_rgb(19, 21, 28);
-const PANEL_TOP: Color32 = Color32::from_rgb(30, 33, 44);
-const ROW: Color32 = Color32::from_rgb(30, 34, 44);
-const ROW_SEL: Color32 = Color32::from_rgb(52, 88, 172);
-const DIM: Color32 = Color32::from_rgb(150, 158, 175);
+const PANEL: Color32 = theme::SURFACE;
+const PANEL_TOP: Color32 = theme::CARD_HI;
+const ROW: Color32 = theme::CARD;
+const ROW_SEL: Color32 = Color32::from_rgb(56, 94, 184);
+const DIM: Color32 = theme::TEXT2;
 
 /// The game's side, from the hook's `state` messages.
 #[derive(Default, Clone)]
@@ -1591,15 +1591,25 @@ impl Overlay {
             let w = tab_pad + tw + if badge.is_some() { 22.0 } else { 0.0 };
             let rr = Rect::from_min_size(Pos2::new(x, tabs_y), Vec2::new(w, 32.0));
             let current = i == tab_i;
-            let resp = ui.interact(rr.intersect(inner), ui.scope_id().with(("tab", i)), egui::Sense::click());
+            let resp = ui.interact(rr.intersect(inner), ui.scope_id().with(("tab", i)), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let press = if resp.is_pointer_button_down_on() { 0.6 } else { 0.0 };
+            let rr = rr.translate(Vec2::new(0.0, press));
             if current {
-                fx::glow(&tab_painter, rr, 16.0, ACCENT.gamma_multiply(0.35), 12.0);
-                fx::gradient(&tab_painter, rr, 16.0, false, &[(0.0, ROW_SEL), (1.0, theme::mix(ROW_SEL, theme::VIOLET, 0.35))]);
-                fx::gradient(&tab_painter, rr, 16.0, true, &[(0.0, Color32::from_white_alpha(30)), (0.6, Color32::TRANSPARENT)]);
+                fx::glow(&tab_painter, rr, 16.0, ACCENT.gamma_multiply(0.32), 12.0);
+                fx::gradient(&tab_painter, rr, 16.0, false, &[(0.0, ROW_SEL), (1.0, theme::mix(ROW_SEL, theme::VIOLET, 0.32))]);
+                fx::gradient(&tab_painter, rr, 16.0, true, &[(0.0, Color32::from_white_alpha(28)), (0.55, Color32::TRANSPARENT)]);
+                let top_hi = Rect::from_min_size(rr.min + Vec2::new(14.0, 1.0), Vec2::new((rr.width() - 28.0).max(0.0), 1.0));
+                tab_painter.rect_filled(top_hi, 0.5, Color32::from_white_alpha(46));
+                tab_painter.rect_stroke(rr, 16.0, Stroke::new(1.0, ACCENT_HI.gamma_multiply(0.55)), egui::StrokeKind::Inside);
+                let bar_w = (rr.width() - 28.0).clamp(16.0, 44.0);
+                let bar = Rect::from_center_size(Pos2::new(rr.center().x, rr.bottom() - 2.0), Vec2::new(bar_w, 2.5));
+                fx::glow(&tab_painter, bar, 1.25, ACCENT_HI.gamma_multiply(0.65), 6.0);
+                tab_painter.rect_filled(bar, 1.25, Color32::WHITE.gamma_multiply(0.9));
             } else if resp.hovered() {
-                tab_painter.rect_filled(rr, 16.0, ROW);
+                tab_painter.rect_filled(rr, 16.0, theme::CARD_HI);
+                tab_painter.rect_stroke(rr, 16.0, Stroke::new(1.0, theme::line_strong()), egui::StrokeKind::Inside);
             }
-            let col = if current { TEXT } else { DIM };
+            let col = if current || resp.hovered() { TEXT } else { DIM };
             let icon_x = if tight_tabs { rr.left() + 14.0 } else { rr.left() + 20.0 };
             let label_x = if tight_tabs { rr.left() + 26.0 } else { rr.left() + 34.0 };
             tab_icon(page).paint(&tab_painter, Pos2::new(icon_x, rr.center().y), 14.0, col);
@@ -1626,10 +1636,16 @@ impl Overlay {
             _ => None,
         };
         if let Some(c) = crumb {
-            Icon::Back.paint(&painter, Pos2::new(inner.left() + 8.0, top + 9.0), 12.0, DIM);
-            let t = painter.text(Pos2::new(inner.left() + 22.0, top + 9.0), Align2::LEFT_CENTER, c, theme::strong(13.0), TEXT2);
-            let hit = Rect::from_min_max(Pos2::new(inner.left(), top - 2.0), Pos2::new(t.right() + 8.0, top + 20.0));
-            if ui.interact(hit, ui.scope_id().with("crumb"), egui::Sense::click()).clicked() && !replay {
+            let cw = painter.layout_no_wrap(c.to_string(), theme::strong(13.0), TEXT2).size().x;
+            let hit = Rect::from_min_max(Pos2::new(inner.left() - 4.0, top - 2.0), Pos2::new((inner.left() + 22.0 + cw + 10.0).min(inner.right()), top + 20.0));
+            let cresp = ui.interact(hit, ui.scope_id().with("crumb"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            if cresp.hovered() {
+                painter.rect_filled(hit, 6.0, theme::CARD_HI);
+                painter.rect_stroke(hit, 6.0, Stroke::new(1.0, theme::line_strong()), egui::StrokeKind::Inside);
+            }
+            Icon::Back.paint(&painter, Pos2::new(inner.left() + 8.0, top + 9.0), 12.0, if cresp.hovered() { TEXT } else { DIM });
+            painter.text(Pos2::new(inner.left() + 22.0, top + 9.0), Align2::LEFT_CENTER, c, theme::strong(13.0), if cresp.hovered() { TEXT } else { TEXT2 });
+            if cresp.clicked() && !replay {
                 if let Some(parent) = self.parent() {
                     self.open(parent, false);
                     ui.ctx().request_discard("the overlay went back");
@@ -1715,6 +1731,7 @@ impl Overlay {
                     };
                     let h = if stack_btns { base_h + 36.0 } else { base_h };
                     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), if row.selectable { egui::Sense::click() } else { egui::Sense::hover() });
+                    let resp = if row.selectable { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
                     if row.selectable && resp.hovered() && resp.ctx.input(|inp| inp.pointer.delta() != Vec2::ZERO) {
                         self.sel = i;
                     }
@@ -1729,13 +1746,23 @@ impl Overlay {
                         fx::glow(p, body, 11.0, ACCENT.gamma_multiply(0.30), 12.0);
                         fx::gradient(p, body, 11.0, false, &[(0.0, ROW_SEL), (1.0, theme::mix(ROW, ROW_SEL, 0.45))]);
                         fx::gradient(p, body, 11.0, true, &[(0.0, Color32::from_white_alpha(22)), (0.5, Color32::TRANSPARENT)]);
+                        let top_hi = Rect::from_min_size(body.min + Vec2::new(11.0, 1.0), Vec2::new((body.width() - 22.0).max(0.0), 1.0));
+                        p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(38));
+                        if row.tone != Tone::Warn {
+                            p.rect_stroke(body, 11.0, Stroke::new(1.0, ACCENT_HI.gamma_multiply(0.5)), egui::StrokeKind::Inside);
+                        }
                         let bar = Rect::from_min_size(Pos2::new(body.left() + 1.0, body.center().y - 12.0), Vec2::new(3.0, 24.0));
                         fx::glow(p, bar, 1.5, ACCENT_HI.gamma_multiply(0.8), 8.0);
                         p.rect_filled(bar, 1.5, Color32::WHITE);
                     } else if row.selectable {
-                        p.rect_filled(body, 11.0, ROW);
+                        p.rect_filled(body, 11.0, if resp.hovered() { theme::CARD_HI } else { ROW });
+                        if row.tone != Tone::Warn {
+                            p.rect_stroke(body, 11.0, Stroke::new(1.0, if resp.hovered() { theme::line_strong() } else { theme::line() }), egui::StrokeKind::Inside);
+                        }
                     } else if row.tone == Tone::Warn {
-                        p.rect_filled(body, 11.0, theme::WARN.gamma_multiply(0.07));
+                        p.rect_filled(body, 11.0, theme::WARN.gamma_multiply(0.08));
+                        let top_hi = Rect::from_min_size(body.min + Vec2::new(11.0, 1.0), Vec2::new((body.width() - 22.0).max(0.0), 1.0));
+                        p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(20));
                     }
                     if row.tone == Tone::Warn {
                         p.rect_stroke(body, 11.0, Stroke::new(1.0, theme::WARN.gamma_multiply(0.45)), egui::StrokeKind::Inside);
@@ -1746,6 +1773,9 @@ impl Overlay {
                         let tile = Rect::from_center_size(Pos2::new(rect.left() + 30.0, text_center_y), Vec2::splat(30.0));
                         let c = if row.tone == Tone::Plain && !selected { DIM } else { tone };
                         p.rect_filled(tile, 9.0, c.gamma_multiply(if selected { 0.32 } else { 0.16 }));
+                        let tile_hi = Rect::from_min_size(tile.min + Vec2::new(8.0, 1.0), Vec2::new((tile.width() - 16.0).max(0.0), 1.0));
+                        p.rect_filled(tile_hi, 0.5, Color32::from_white_alpha(if selected { 44 } else { 22 }));
+                        p.rect_stroke(tile, 9.0, Stroke::new(1.0, c.gamma_multiply(if selected { 0.55 } else { 0.28 })), egui::StrokeKind::Inside);
                         icon.paint(p, tile.center(), 15.0, theme::mix(c, Color32::WHITE, 0.3));
                         tx = tile.right() + 12.0;
                     }
@@ -1783,15 +1813,33 @@ impl Overlay {
                         let btn_cy = if stack_btns { rect.bottom() - 21.0 } else { rect.center().y };
                         for (action, label, g, w) in btns {
                             let br = Rect::from_min_size(Pos2::new(rx - w, btn_cy - 15.0), Vec2::new(w, 30.0));
-                            let bresp = ui.interact(br, ui.scope_id().with(("btn", i, label)), egui::Sense::click());
+                            let bresp = ui.interact(br, ui.scope_id().with(("btn", i, label)), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                            let bpress = if bresp.is_pointer_button_down_on() { 0.6 } else { 0.0 };
+                            let br = br.translate(Vec2::new(0.0, bpress));
                             let p = ui.painter();
-                            let fill = if bresp.hovered() { Color32::from_rgb(76, 116, 200) } else if selected { Color32::from_white_alpha(30) } else { Color32::from_white_alpha(14) };
+                            let fill = if bresp.hovered() {
+                                theme::mix(ACCENT, ACCENT_HI, 0.25)
+                            } else if selected {
+                                Color32::from_white_alpha(30)
+                            } else {
+                                Color32::from_white_alpha(14)
+                            };
                             p.rect_filled(br, 15.0, fill);
+                            let b_hi = Rect::from_min_size(br.min + Vec2::new(12.0, 1.0), Vec2::new((br.width() - 24.0).max(0.0), 1.0));
+                            p.rect_filled(b_hi, 0.5, Color32::from_white_alpha(if bresp.hovered() { 54 } else if selected { 30 } else { 14 }));
+                            let b_stroke = if bresp.hovered() {
+                                ACCENT_HI.gamma_multiply(0.75)
+                            } else if selected {
+                                Color32::from_white_alpha(36)
+                            } else {
+                                theme::line()
+                            };
+                            p.rect_stroke(br, 15.0, Stroke::new(1.0, b_stroke), egui::StrokeKind::Inside);
                             if selected {
                                 icons::glyph(p, Pos2::new(br.left() + 16.0, br.center().y), g, style);
                                 p.text(Pos2::new(br.left() + 30.0, br.center().y), Align2::LEFT_CENTER, label, theme::strong(13.0), TEXT);
                             } else {
-                                p.text(br.center(), Align2::CENTER_CENTER, label, theme::strong(13.0), TEXT2);
+                                p.text(br.center(), Align2::CENTER_CENTER, label, theme::strong(13.0), if bresp.hovered() { TEXT } else { TEXT2 });
                             }
                             if bresp.clicked() && !replay {
                                 pending_action = action;
@@ -1845,35 +1893,42 @@ impl Overlay {
         }
         // Messages under the panel (clamped inside the viewport on short split-screen panes),
         // each on a dark plate of its own so it reads over any game.
-        let mut plates: Vec<(&str, f32, Color32)> = Vec::new();
+        let mut plates: Vec<(&str, f32, Color32, Color32)> = Vec::new();
         if let Some((text, until)) = &self.notice {
             if *until > Instant::now() {
-                plates.push((text.as_str(), 15.0, TEXT));
+                plates.push((text.as_str(), 15.0, TEXT, ACCENT_HI));
             }
         }
         if let Some(tip) = &self.tip {
-            plates.push((tip.as_str(), 13.0, TEXT));
+            plates.push((tip.as_str(), 13.0, TEXT, theme::WARN));
         }
         if !plates.is_empty() {
-            let pad = Vec2::new(16.0, 9.0);
-            let max_text_w = (panel.width() - pad.x * 2.0 - 8.0).max(120.0);
+            let pad_l = 18.0;
+            let pad_r = 16.0;
+            let pad_y = 9.0;
+            let max_text_w = (panel.width() - pad_l - pad_r - 8.0).max(120.0);
             let laid: Vec<_> = plates
                 .iter()
-                .map(|(text, size, color)| {
+                .map(|(text, size, color, bar)| {
                     let g = painter.layout((*text).to_string(), theme::font(*size), *color, max_text_w);
-                    (g, *color)
+                    (g, *color, *bar)
                 })
                 .collect();
-            let total_h: f32 = laid.iter().map(|(g, _)| g.size().y + pad.y * 2.0).sum::<f32>()
+            let total_h: f32 = laid.iter().map(|(g, _, _)| g.size().y + pad_y * 2.0).sum::<f32>()
                 + 8.0 * (laid.len().saturating_sub(1) as f32);
             let mut y = (panel.bottom() + 14.0).min((screen.bottom() - total_h - 8.0).max(screen.top() + 8.0));
-            for (galley, color) in laid {
-                let sz = galley.size() + pad * 2.0;
+            for (galley, color, bar) in laid {
+                let sz = Vec2::new(galley.size().x + pad_l + pad_r, galley.size().y + pad_y * 2.0);
                 let r = Rect::from_min_size(Pos2::new(panel.center().x - sz.x / 2.0, y), sz);
-                fx::glow(&painter, r, 10.0, ACCENT.gamma_multiply(0.15), 12.0);
-                painter.rect_filled(r, CornerRadius::same(10), Color32::from_rgba_unmultiplied(24, 27, 34, 240));
+                fx::shadow(&painter, r, 10.0, 18, 6, 120);
+                fx::glow(&painter, r, 10.0, bar.gamma_multiply(0.16), 12.0);
+                painter.rect_filled(r, CornerRadius::same(10), Color32::from_rgba_unmultiplied(24, 27, 34, 242));
+                let accent_bar = Rect::from_min_size(r.left_top() + Vec2::new(1.0, 8.0), Vec2::new(3.0, (r.height() - 16.0).max(8.0)));
+                painter.rect_filled(accent_bar, 1.5, bar);
+                let top_hi = Rect::from_min_size(r.left_top() + Vec2::new(10.0, 1.0), Vec2::new((r.width() - 20.0).max(0.0), 1.0));
+                painter.rect_filled(top_hi, 0.5, Color32::from_white_alpha(26));
                 painter.rect_stroke(r, CornerRadius::same(10), Stroke::new(1.0, theme::line_strong()), egui::StrokeKind::Inside);
-                painter.galley(r.min + pad, galley, color);
+                painter.galley(r.min + Vec2::new(pad_l, pad_y), galley, color);
                 y = r.bottom() + 8.0;
             }
         }
@@ -1890,7 +1945,8 @@ impl Overlay {
 
     /// The panel's last rectangle in pixels (x, y, w, h).
     pub fn panel_px(&self, ppp: f32) -> Option<[u32; 4]> {
-        let r = self.panel?.expand(30.0);
+        let p = self.panel?;
+        let r = Rect::from_min_max(Pos2::new(p.min.x - 30.0, p.min.y - 30.0), Pos2::new(p.max.x + 30.0, p.max.y + 38.0));
         Some([(r.min.x * ppp).max(0.0) as u32, (r.min.y * ppp).max(0.0) as u32, (r.width() * ppp) as u32, (r.height() * ppp) as u32])
     }
 
@@ -1961,10 +2017,13 @@ pub fn panel_rect(screen: Rect) -> Rect {
 /// host draws it once and keeps it (its lights alone would cost most of a frame).
 pub fn background(panel: Rect) -> Vec<egui::Shape> {
     let r = 16.0;
+    let top_hi = Rect::from_min_size(panel.min + Vec2::new(r, 1.0), Vec2::new((panel.width() - 2.0 * r).max(0.0), 1.0));
     vec![
+        egui::Shadow { offset: [0, 10], blur: 24, spread: 0, color: Color32::from_black_alpha(130) }.as_shape(panel, r).into(),
         fx::glow_shape(panel, r, ACCENT.gamma_multiply(0.14), 28.0),
         fx::gradient_shape(panel, r, true, &[(0.0, PANEL_TOP), (1.0, PANEL)]),
         fx::spotlight_shape(panel, r, Pos2::new(panel.left() + panel.width() * 0.3, panel.top() + 2.0), panel.width() * 0.7, ACCENT.gamma_multiply(0.10)),
+        egui::Shape::rect_filled(top_hi, 0.5, Color32::from_white_alpha(28)),
         egui::Shape::rect_stroke(panel, r, Stroke::new(1.0, theme::line_strong()), egui::StrokeKind::Inside),
     ]
 }
