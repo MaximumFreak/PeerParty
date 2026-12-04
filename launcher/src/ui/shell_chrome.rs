@@ -228,3 +228,149 @@ pub fn bottom_hint_bar(ui: &mut egui::Ui, hints: &[(Option<Glyph>, &str, &str)],
         p.galley(pos2(r.right() - 18.0 - rg.size().x, y - rg.size().y * 0.5), rg, TEXT3);
     }
 }
+
+/// Renders the seamless "Launching Session" view inside the desktop GPU shell window
+/// while split-screen hooks extract and game copies boot — matching `ShellUi`'s `Session`
+/// tab pixel-for-pixel so the transition into the live compositor has zero vanish or flash.
+/// Returns `true` if the user clicked Cancel.
+#[cfg(windows)]
+pub fn draw_launching_shell(ui: &mut egui::Ui, screen: egui::Vec2, game_name: &str, player_count: usize, elapsed_secs: f32) -> bool {
+    let mut cancelled = false;
+    let bg_p = ui.ctx().layer_painter(egui::LayerId::background());
+    bg_p.rect_filled(Rect::from_min_size(egui::Pos2::ZERO, screen), 0.0, theme::BG);
+    fx::light(&bg_p, pos2(screen.x * 0.30, screen.y * 0.45), vec2(screen.x * 0.55, screen.y * 0.65), ACCENT.gamma_multiply(0.08));
+
+    // 1. Identical 52px unified top bar with `Session` active.
+    egui::Area::new(egui::Id::unique("launching-top-bar"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(egui::Pos2::ZERO)
+        .show(ui.ctx(), |ui| {
+            ui.set_min_size(vec2(screen.x, TOP_BAR_H));
+            ui.set_max_size(vec2(screen.x, TOP_BAR_H));
+            top_bar_backdrop(ui, Rect::from_min_size(egui::Pos2::ZERO, vec2(screen.x, TOP_BAR_H)), 255);
+            egui::Frame::new().inner_margin(Margin::symmetric(16, 0)).show(ui, |ui| {
+                ui.set_min_height(TOP_BAR_H);
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    brand_header(ui, game_name, true);
+                    ui.add_space(6.0);
+                    for (idx, (icon, label)) in [
+                        (Icon::People, "Session"),
+                        (Icon::Grid, "Layout"),
+                        (Icon::Gamepad, "Inputs"),
+                        (Icon::Bolt, "Performance"),
+                        (Icon::Library, "Library"),
+                        (Icon::Globe, "Play Together"),
+                        (Icon::Settings, "Settings"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        if idx == 4 {
+                            top_bar_divider(ui);
+                        }
+                        let _ = tab_pill(ui, Some(icon), label, None, false, idx == 0);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        status_pill(ui, &format!("{player_count}P · Starting…"), Some(theme::ACCENT_HI), false);
+                    });
+                });
+            });
+        });
+
+    // 2. Framed Live Stage preview on the left (matching `compute_stage_rect(..., Session, 1.0)`).
+    let pad = (screen.x * 0.022).clamp(16.0, 32.0);
+    let top = TOP_BAR_H + 16.0;
+    let bottom = BOTTOM_BAR_H + 14.0;
+    let panel_w = (screen.x * 0.36).clamp(350.0, 490.0);
+    let avail_w = (screen.x - panel_w - pad * 3.0).max(240.0);
+    let avail_h = (screen.y - top - bottom).max(160.0);
+    let aspect = (screen.x / screen.y.max(1.0)).max(0.5);
+    let (sw, sh) = if avail_w / avail_h > aspect { (avail_h * aspect, avail_h) } else { (avail_w, avail_w / aspect) };
+    let stage = Rect::from_min_size(pos2(pad + (avail_w - sw) * 0.5, top + (avail_h - sh) * 0.5), vec2(sw, sh));
+
+    let pulse = (elapsed_secs * 2.6).sin() * 0.5 + 0.5;
+    bg_p.rect_filled(stage, CornerRadius::same(10), theme::SURFACE);
+    bg_p.rect_stroke(stage.expand(4.0), CornerRadius::same(13), Stroke::new(3.0, ACCENT.gamma_multiply(0.16 + 0.10 * pulse)), StrokeKind::Outside);
+    bg_p.rect_stroke(stage.expand(1.5), CornerRadius::same(10), Stroke::new(1.8, ACCENT.gamma_multiply(0.58)), StrokeKind::Outside);
+
+    // Pulsing PeerParty centerpiece + status inside the framed stage.
+    let center = stage.center();
+    bg_p.circle_filled(center - vec2(0.0, 26.0), 42.0 + pulse * 10.0, ACCENT.gamma_multiply(0.10 * (1.0 - pulse * 0.4)));
+    bg_p.circle_stroke(center - vec2(0.0, 26.0), 30.0 + pulse * 6.0, Stroke::new(1.6, ACCENT.gamma_multiply(0.45)), );
+    shared::brand_mark(&bg_p, Rect::from_center_size(center - vec2(0.0, 26.0), vec2(36.0, 36.0)));
+
+    let title_gal = bg_p.layout_no_wrap(format!("Launching {game_name}"), theme::strong(18.0), TEXT);
+    bg_p.galley(pos2(center.x - title_gal.size().x * 0.5, center.y + 22.0), title_gal, TEXT);
+    let sub_gal = bg_p.layout_no_wrap(
+        format!("Preparing {player_count}-player split-screen session — will zoom in once ready"),
+        theme::font(12.5),
+        TEXT2,
+    );
+    bg_p.galley(pos2(center.x - sub_gal.size().x * 0.5, center.y + 48.0), sub_gal, TEXT2);
+
+    // 3. Matching right-side Session panel.
+    let panel_rect = Rect::from_min_max(
+        pos2(screen.x - panel_w - pad, TOP_BAR_H + 16.0),
+        pos2(screen.x - pad, screen.y - BOTTOM_BAR_H - 14.0),
+    );
+    egui::Area::new(egui::Id::unique("launching-side-panel"))
+        .order(egui::Order::Middle)
+        .fixed_pos(panel_rect.min)
+        .show(ui.ctx(), |ui| {
+            ui.set_min_size(panel_rect.size());
+            ui.set_max_size(panel_rect.size());
+            egui::Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(theme::SURFACE.r(), theme::SURFACE.g(), theme::SURFACE.b(), 246))
+                .stroke(Stroke::new(1.0, theme::line_strong()))
+                .corner_radius(CornerRadius::same(14))
+                .inner_margin(Margin::same(16))
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Session & Players").font(theme::strong(16.0)).color(TEXT));
+                    ui.label(RichText::new("Starting game instances and connecting live panes…").font(theme::font(11.5)).color(TEXT3));
+                    ui.add_space(12.0);
+                    section_card(ui, Some("Local Players"), Some(Icon::People), |ui| {
+                        let colors = crate::host::layout_studio::PLAYER_COLORS;
+                        for i in 0..player_count.max(1) {
+                            let col = colors[i % colors.len()];
+                            egui::Frame::new()
+                                .fill(CARD_HI.gamma_multiply(0.55))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(Margin::symmetric(10, 8))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let (bar, _) = ui.allocate_exact_size(vec2(3.5, 18.0), Sense::hover());
+                                        ui.painter().rect_filled(bar, 2.0, col);
+                                        ui.label(RichText::new(format!("P{}", i + 1)).font(theme::strong(12.5)).color(col));
+                                        ui.label(RichText::new(format!("Player {}", i + 1)).font(theme::strong(12.5)).color(TEXT));
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            ui.label(RichText::new("Starting…").font(theme::font(11.5)).color(theme::ACCENT_HI));
+                                        });
+                                    });
+                                });
+                            ui.add_space(4.0);
+                        }
+                    });
+                    ui.add_space(12.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if danger_button(ui, "Cancel Launch", false) {
+                            cancelled = true;
+                        }
+                    });
+                });
+        });
+
+    // 4. Identical 34px bottom hint bar.
+    egui::Area::new(egui::Id::unique("launching-bottom-bar"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pos2(0.0, screen.y - BOTTOM_BAR_H))
+        .show(ui.ctx(), |ui| {
+            ui.set_min_size(vec2(screen.x, BOTTOM_BAR_H));
+            ui.set_max_size(vec2(screen.x, BOTTOM_BAR_H));
+            let hints = [(None, "Starting", "Preparing split-screen session…")];
+            bottom_hint_bar(ui, &hints, Style::Xbox, &format!("PeerParty v{}", env!("CARGO_PKG_VERSION")));
+        });
+
+    cancelled
+}

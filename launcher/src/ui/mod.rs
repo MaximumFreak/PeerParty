@@ -858,6 +858,11 @@ impl App {
         false
     }
 
+    /// Requests keyboard focus on the Library search input (e.g. on `Ctrl+F` inside `ShellUi`).
+    pub(crate) fn focus_library_search(&mut self) {
+        self.lib.focus_search = true;
+    }
+
     /// Detaches from an in-game session so the `App` can cleanly return to the desktop shell.
     pub(crate) fn detach_embedded(&mut self) {
         self.embedded_live_session = false;
@@ -2266,9 +2271,13 @@ impl App {
                 .show(ui, |ui| self.details(ui, key));
         }
         egui::Panel::bottom("hints")
-            .exact_size(34.0)
-            .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(22, 0)))
-            .show(ui, |ui| self.bottom_bar(ui));
+            .exact_size(shell_chrome::BOTTOM_BAR_H)
+            .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin::symmetric(22, 0)))
+            .show(ui, |ui| {
+                let r = ui.max_rect();
+                ui.painter().rect_filled(Rect::from_min_max(r.left_top(), pos2(r.right(), r.top() + 1.0)), 0.0, theme::line());
+                self.bottom_bar(ui);
+            });
         let mut content = Rect::NOTHING;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin { left: 26, right: 26, top: 0, bottom: 0 })).show(ui, |ui| {
             content = ui.max_rect();

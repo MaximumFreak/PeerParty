@@ -644,6 +644,10 @@ impl Drop for SessionHost {
 }
 
 static UNIFIED_SHELL_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(windows)]
+static COMPOSITOR_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(windows)]
+static LAUNCHER_NOTIFY_HWND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static STASHED_APP: std::sync::Mutex<Option<Box<crate::ui::App>>> = std::sync::Mutex::new(None);
 static PENDING_SWITCH_GAME: std::sync::Mutex<Option<crate::ui::SwitchGameRequest>> = std::sync::Mutex::new(None);
 
@@ -651,6 +655,48 @@ static PENDING_SWITCH_GAME: std::sync::Mutex<Option<crate::ui::SwitchGameRequest
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn set_unified_shell_mode(on: bool) {
     UNIFIED_SHELL_MODE.store(on, std::sync::atomic::Ordering::Release);
+}
+
+/// Arms the zero-vanish launch handoff: `shell_win.rs` stays visible showing the Launching
+/// `Session` tab until `SessionHost` presents its first `CompositorWindow` frame and calls
+/// `notify_compositor_ready()`. Resets `CLOSE_ASKED` up front so an early Cancel Launch is
+/// preserved rather than wiped out when `run_session()` starts.
+#[cfg(windows)]
+pub(crate) fn arm_compositor_handoff(launcher_hwnd: usize) {
+    CLOSE_ASKED.store(false, std::sync::atomic::Ordering::Release);
+    COMPOSITOR_READY.store(false, std::sync::atomic::Ordering::Release);
+    LAUNCHER_NOTIFY_HWND.store(launcher_hwnd, std::sync::atomic::Ordering::Release);
+}
+
+/// Clears the launcher notify HWND once handed off or before destroying `hwnd`.
+#[cfg(windows)]
+pub(crate) fn clear_compositor_handoff() {
+    LAUNCHER_NOTIFY_HWND.store(0, std::sync::atomic::Ordering::Release);
+}
+
+/// True once `CompositorWindow` has presented its first `Session` tab frame and `shell_win`
+/// can hide its window cleanly behind it with zero vanish or flicker.
+#[cfg(windows)]
+pub(crate) fn is_compositor_ready() -> bool {
+    COMPOSITOR_READY.load(std::sync::atomic::Ordering::Acquire)
+}
+
+fn notify_compositor_ready() {
+    #[cfg(windows)]
+    {
+        COMPOSITOR_READY.store(true, std::sync::atomic::Ordering::Release);
+        let raw = LAUNCHER_NOTIFY_HWND.load(std::sync::atomic::Ordering::Acquire);
+        if raw != 0 {
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    raw as windows_sys::Win32::Foundation::HWND,
+                    crate::ui::shell_win::WM_APP_REPAINT,
+                    0,
+                    0,
+                );
+            }
+        }
+    }
 }
 
 /// Hands the desktop shell's live `App` into the in-process split-screen session so the
@@ -772,7 +818,18 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
         })
         .collect();
     let total = look.total_count.max(copies.len());
-    CLOSE_ASKED.store(false, std::sync::atomic::Ordering::Release);
+    if !UNIFIED_SHELL_MODE.load(std::sync::atomic::Ordering::Acquire) {
+        CLOSE_ASKED.store(false, std::sync::atomic::Ordering::Release);
+    } else if CLOSE_ASKED.load(std::sync::atomic::Ordering::Acquire) {
+        // User clicked Cancel Launch while hooks/copy 0 were preparing: tear down cleanly
+        // without opening a compositor window.
+        for c in &copies {
+            if let Some(stop) = &c.stop {
+                stop.force();
+            }
+        }
+        return;
+    }
     let name = exe.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let title = game_title(exe, &name);
     // The window(s) are made on this thread, which hands them their messages (desktop::wait).
@@ -833,6 +890,10 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
         None,
         peerparty_protocol::input_shm::PaneProjection::default(),
     );
+    if UNIFIED_SHELL_MODE.load(std::sync::atomic::Ordering::Acquire) {
+        host.open_shell_launching();
+    }
+    notify_compositor_ready();
     host.run();
 }
 
@@ -1205,6 +1266,37 @@ impl SessionHost {
 
     fn shell_active(&self) -> bool {
         self.shell_ui.is_visible() || self.layout_studio.active
+    }
+
+    /// Immediately opens `ShellUi` on the `Session` tab at `stage_t = 1.0` when launching
+    /// from the desktop Unified Shell, renders the first GPU frame before hiding the launcher
+    /// window, and arms automatic zoom-in once live game panes appear.
+    fn open_shell_launching(&mut self) {
+        let Some((mon0, slots)) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| {
+            let mons = c.monitors();
+            (mons.first().copied().unwrap_or_else(|| c.bounds()), c.slots().to_vec())
+        }) else {
+            return;
+        };
+        if slots.is_empty() {
+            return;
+        }
+        let cursor_rel = current_cursor_rel_to(mon0);
+        let init_pad = self.studio_pad().buttons;
+        self.shell_ui.open_launching(
+            slots,
+            self.studio_sync(),
+            self.prefs.effects,
+            (mon0.width, mon0.height),
+            self.prefs.overlay_scale,
+            cursor_rel,
+            init_pad,
+        );
+        self.update_capture();
+        self.frame_shell();
+        if let Some(c) = self.compositor.as_ref() {
+            c.wait_for_present(0, Duration::from_millis(150));
+        }
     }
 
     /// Opens the Unified Zoom-Out Top-Tab Shell directly on `tab` (e.g., `Session` on
@@ -1692,6 +1784,21 @@ impl SessionHost {
                 pad_pressed,
             });
         }
+        // Keep staggered copies visible as "Starting…" rows in the Local Players card
+        // until `stagger_tick()` spawns them.
+        for i in self.instances.len()..self.total_count {
+            players.push(shell_ui::ShellPlayerRow {
+                index: i,
+                name: format!("Player {}", i + 1),
+                gone: false,
+                muted: false,
+                zoomed: false,
+                monitor: self.compositor.as_ref().map_or(0, |c| c.pane_monitor(i) as u8),
+                input_label: "Queued to start…".into(),
+                has_pad: false,
+                pad_pressed: false,
+            });
+        }
         let mut invites = Vec::new();
         for (ci, inst) in self.instances.iter().enumerate() {
             for inv in &inst.state.pending {
@@ -1718,6 +1825,7 @@ impl SessionHost {
         let view = shell_ui::ShellSessionView {
             game_name: self.game_title.clone(),
             player_count: self.instances.iter().filter(|i| !i.gone).count().max(1),
+            total_players: self.total_count.max(self.instances.len()).max(1),
             players,
             peers,
             invites,
@@ -3080,11 +3188,14 @@ impl SessionHost {
                     self.under_gamebar = true;
                     self.gamebar_changed(true);
                 }
-            } else if !front && guide_grace {
-                // Brief foreground blip right after pressing Xbox Guide (Game Bar activation):
-                // pause rather than instantly tearing down the shell.
+            } else if !front && (guide_grace || self.shell_ui.is_auto_zoom_pending()) {
+                // Brief foreground blip right after pressing Xbox Guide or while a booting
+                // game copy pops up a splash/window: keep the shell open smoothly.
                 let pad_btns = self.studio_pad().buttons;
                 self.shell_ui.sync_pad_held(pad_btns);
+                if self.shell_ui.is_auto_zoom_pending() {
+                    self.frame_shell();
+                }
             } else if !front {
                 let who = fg.map(|f| format!("{} (pid {})", fg_process_label(f.pid, f.none), f.pid)).unwrap_or_else(|| "unknown".into());
                 self.finish_shell_close(&format!("lost foreground to {who}"));

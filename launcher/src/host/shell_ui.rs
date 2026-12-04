@@ -87,6 +87,7 @@ impl ShellTab {
 pub struct ShellSessionView {
     pub game_name: String,
     pub player_count: usize,
+    pub total_players: usize,
     pub players: Vec<ShellPlayerRow>,
     pub peers: Vec<ShellPeerRow>,
     pub invites: Vec<ShellInviteRow>,
@@ -379,6 +380,19 @@ pub struct ShellUi {
     /// True while zooming out or open; false while zooming back in toward `stage_t == 0`.
     opening: bool,
     pub stage_t: f32,
+    /// Smoothed logical stage rect so switching between tabs glides the live game panes
+    /// fluidly on the GPU instead of snapping in one frame.
+    visual_stage: Option<Rect>,
+    /// Stage rect captured at the moment `begin_close` starts so zoom-in never snaps
+    /// (even mid-glide or when closing from the full-screen `Library` tab).
+    close_from: Option<Rect>,
+    stage_gliding: bool,
+    /// True right after a launch from the Unified Shell: stays on `Session` watching copies
+    /// come alive in the framed stage, then automatically zooms in once ready (unless the
+    /// user switches tabs to browse/configure).
+    auto_zoom_pending: bool,
+    launch_started: Option<Instant>,
+    ready_since: Option<Instant>,
     anim_at: Instant,
     animations: bool,
     pub studio: LayoutStudio,
@@ -419,6 +433,12 @@ impl ShellUi {
             tab: ShellTab::Session,
             opening: false,
             stage_t: 0.0,
+            visual_stage: None,
+            close_from: None,
+            stage_gliding: false,
+            auto_zoom_pending: false,
+            launch_started: None,
+            ready_since: None,
             anim_at: Instant::now(),
             animations: true,
             studio: LayoutStudio::new(),
@@ -480,9 +500,43 @@ impl ShellUi {
         self.active || self.stage_t > 0.001
     }
 
-    /// True while the zoom animation is actively easing.
+    /// True while the launch auto-zoom-in is still armed on the `Session` tab.
+    pub fn is_auto_zoom_pending(&self) -> bool {
+        self.auto_zoom_pending
+    }
+
+    /// True while the zoom animation, tab-to-tab stage glide, or launch auto-zoom is active.
     pub fn is_animating(&self) -> bool {
-        (self.opening && self.stage_t < 0.999) || (!self.opening && self.stage_t > 0.001)
+        (self.opening && self.stage_t < 0.999)
+            || (!self.opening && self.stage_t > 0.001)
+            || self.stage_gliding
+            || self.auto_zoom_pending
+    }
+
+    /// Opens the unified shell immediately in framed `Session` launch mode (`stage_t = 1.0`,
+    /// zero jump from the desktop launching bridge) and arms automatic zoom-in once the
+    /// live game panes start rendering.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_launching(
+        &mut self,
+        slots: Vec<PaneSlot>,
+        sync: StudioSync,
+        animations: bool,
+        screen_px: (u32, u32),
+        overlay_scale: f32,
+        cursor_rel_px: Option<(i32, i32)>,
+        initial_pad: u32,
+    ) {
+        self.open(ShellTab::Session, slots, sync, animations, screen_px, overlay_scale, cursor_rel_px, initial_pad, true);
+        self.stage_t = 1.0;
+        let w = screen_px.0.max(1);
+        let h = screen_px.1.max(1);
+        let screen = vec2(w as f32 / self.ppp, h as f32 / self.ppp);
+        self.visual_stage = Some(compute_stage_rect(screen, ShellTab::Session, 1.0));
+        self.stage_gliding = false;
+        self.auto_zoom_pending = true;
+        self.launch_started = Some(Instant::now());
+        self.ready_since = None;
     }
 
     /// Opens the unified shell on `tab` and starts the zoom-out animation.
@@ -503,6 +557,12 @@ impl ShellUi {
         self.active = true;
         self.opening = true;
         self.animations = animations;
+        self.visual_stage = None;
+        self.close_from = None;
+        self.stage_gliding = false;
+        self.auto_zoom_pending = false;
+        self.launch_started = None;
+        self.ready_since = None;
         self.anim_at = Instant::now();
         if !animations {
             self.stage_t = 1.0;
@@ -555,12 +615,18 @@ impl ShellUi {
     /// Begins zooming back into fullscreen; returns any pending Layout Studio save actions.
     pub fn begin_close(&mut self, info: &StudioInfo) -> Vec<ShellAction> {
         let mut out: Vec<ShellAction> = self.studio.save_actions(info).into_iter().map(ShellAction::Studio).collect();
+        self.close_from = self.visual_stage;
         self.opening = false;
+        self.auto_zoom_pending = false;
+        self.ready_since = None;
         self.confirm_close = false;
         self.swap_from = None;
         self.anim_at = Instant::now();
         if !self.animations {
             self.stage_t = 0.0;
+            self.visual_stage = None;
+            self.close_from = None;
+            self.stage_gliding = false;
             self.active = false;
             self.studio.close();
         }
@@ -574,6 +640,12 @@ impl ShellUi {
         self.active = false;
         self.opening = false;
         self.stage_t = 0.0;
+        self.visual_stage = None;
+        self.close_from = None;
+        self.stage_gliding = false;
+        self.auto_zoom_pending = false;
+        self.launch_started = None;
+        self.ready_since = None;
         self.confirm_close = false;
         self.swap_from = None;
         self.studio.close();
@@ -599,12 +671,13 @@ impl ShellUi {
         }
     }
 
-    /// Advances the zoom animation clock and returns the current stage rectangle in
-    /// **physical pixels** `[x, y, w, h]` for `CompositorWindow::set_stage_transform`,
+    /// Advances the zoom animation clock and smooth tab-to-tab stage glide, returning
+    /// `(stage_rect_pt, stage_rect_px)` for `CompositorWindow::set_stage_transform`,
     /// or `None` once fully zoomed back in.
-    pub fn advance_stage_px(&mut self, screen_px: (u32, u32), ppp: f32) -> Option<[f32; 4]> {
+    fn advance_stage(&mut self, screen_px: (u32, u32), ppp: f32) -> Option<(Rect, [f32; 4])> {
         let now = Instant::now();
-        let dt_ms = now.saturating_duration_since(self.anim_at).as_secs_f32() * 1000.0;
+        let dt_s = now.saturating_duration_since(self.anim_at).as_secs_f32().min(0.1);
+        let dt_ms = dt_s * 1000.0;
         self.anim_at = now;
         if self.opening {
             if self.animations {
@@ -620,14 +693,60 @@ impl ShellUi {
             }
             if self.stage_t <= 0.001 {
                 self.stage_t = 0.0;
+                self.visual_stage = None;
+                self.stage_gliding = false;
                 self.active = false;
                 self.studio.close();
                 return None;
             }
         }
         let screen_pt = vec2(screen_px.0.max(1) as f32 / ppp, screen_px.1.max(1) as f32 / ppp);
-        let r = compute_stage_rect(screen_pt, self.tab, self.stage_t);
-        Some([r.left() * ppp, r.top() * ppp, r.width() * ppp, r.height() * ppp])
+        let full = Rect::from_min_size(Pos2::ZERO, screen_pt);
+        let r = if !self.opening {
+            // Interpolate directly from the captured `close_from` stage rect to fullscreen
+            // so closing mid-glide or from the Library tab never snaps or expands from 1x1.
+            self.stage_gliding = false;
+            let from = self.close_from.unwrap_or_else(|| compute_stage_rect(screen_pt, ShellTab::Session, 1.0));
+            let ease = 1.0 - (1.0 - self.stage_t.clamp(0.0, 1.0)).powi(3);
+            let lerp = |a: f32, b: f32| a + (b - a) * ease;
+            Rect::from_min_max(
+                pos2(lerp(full.left(), from.left()), lerp(full.top(), from.top())),
+                pos2(lerp(full.right(), from.right()), lerp(full.bottom(), from.bottom())),
+            )
+        } else {
+            let target = compute_stage_rect(screen_pt, self.tab, self.stage_t);
+            if self.animations && self.stage_t >= 0.999 && self.tab != ShellTab::Library {
+                if let Some(cur) = self.visual_stage {
+                    let alpha = 1.0 - (-dt_s * 18.0).exp();
+                    let lerp = |a: f32, b: f32| a + (b - a) * alpha;
+                    let next = Rect::from_min_max(
+                        pos2(lerp(cur.left(), target.left()), lerp(cur.top(), target.top())),
+                        pos2(lerp(cur.right(), target.right()), lerp(cur.bottom(), target.bottom())),
+                    );
+                    let delta = (next.left() - target.left()).abs()
+                        .max((next.top() - target.top()).abs())
+                        .max((next.right() - target.right()).abs())
+                        .max((next.bottom() - target.bottom()).abs());
+                    if delta < 0.75 {
+                        self.stage_gliding = false;
+                        target
+                    } else {
+                        self.stage_gliding = true;
+                        next
+                    }
+                } else {
+                    self.stage_gliding = false;
+                    target
+                }
+            } else {
+                self.stage_gliding = false;
+                target
+            }
+        };
+        if self.opening && self.tab != ShellTab::Library {
+            self.visual_stage = Some(r);
+        }
+        Some((r, [r.left() * ppp, r.top() * ppp, r.width() * ppp, r.height() * ppp]))
     }
 
     /// Premultiplied RGBA8 pixels from the software fallback canvas (Linux Vulkan overlay).
@@ -692,11 +811,10 @@ impl ShellUi {
         let ppp = ((h as f32 / 1080.0).clamp(0.75, 2.5) * overlay_scale.clamp(0.75, 1.5)).clamp(0.75, 3.0);
         self.ppp = ppp;
         let screen = vec2(w as f32 / ppp, h as f32 / ppp);
-        let stage_px = self.advance_stage_px((w, h), ppp);
-        if !self.is_visible() {
+        let Some((stage_rect, stage_px)) = self.advance_stage((w, h), ppp) else {
             return (Vec::new(), None, None);
-        }
-        let stage_rect = compute_stage_rect(screen, self.tab, self.stage_t);
+        };
+        let stage_px = Some(stage_px);
 
         let mut actions = Vec::new();
         let mut events = Vec::new();
@@ -837,6 +955,9 @@ impl ShellUi {
                             match vk {
                                 0x43 => events.push(egui::Event::Copy),
                                 0x58 => events.push(egui::Event::Cut),
+                                0x46 if self.tab == ShellTab::Library => {
+                                    self.ensure_app().focus_library_search();
+                                }
                                 0x56 => {
                                     #[cfg(windows)]
                                     if let Some(txt) = crate::ui::shell_win::read_clipboard_text(hwnd as windows_sys::Win32::Foundation::HWND) {
@@ -918,6 +1039,29 @@ impl ShellUi {
         // Keep egui's pointer position synced even on frames with clicks/hover but no delta move.
         if !moved_now && self.pointer_visible {
             events.insert(0, egui::Event::PointerMoved(self.cursor));
+        }
+
+        // Auto-zoom from the framed Session launch view into fullscreen gameplay once the
+        // live game copies are rendering (cancelled immediately if the user switches tabs).
+        if self.auto_zoom_pending && self.opening {
+            if self.tab != ShellTab::Session {
+                self.auto_zoom_pending = false;
+                self.ready_since = None;
+            } else {
+                let target = view.total_players.max(view.player_count).max(1);
+                let live = perf.copies.iter().filter(|c| !c.gone && c.fps >= 0.5).count();
+                let elapsed = self.launch_started.map_or(Duration::ZERO, |t| t.elapsed());
+                let all_live = live >= target;
+                let fallback_ready = (live >= 1 && elapsed >= Duration::from_secs(5)) || elapsed >= Duration::from_secs(12);
+                if all_live || fallback_ready {
+                    let since = *self.ready_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= Duration::from_millis(650) {
+                        close_reason.get_or_insert("launch ready auto-zoom");
+                    }
+                } else {
+                    self.ready_since = None;
+                }
+            }
         }
 
         if let Some(why) = close_reason && self.opening {
@@ -1089,7 +1233,34 @@ impl ShellUi {
                         }
                     }
                     let hovered_stage = sr.contains(cursor) && !clicked_mon_pill && !egui::Popup::is_any_open(ui.ctx()) && !ui.ctx().is_pointer_over_egui();
-                    if hovered_stage {
+                    if self.auto_zoom_pending && self.tab == ShellTab::Session {
+                        let target = view.total_players.max(view.player_count).max(1);
+                        let live = perf.copies.iter().filter(|c| !c.gone && c.fps >= 0.5).count();
+                        let pill_bg = Color32::from_rgba_unmultiplied(18, 22, 32, (238.0 * ease) as u8);
+                        let lbl = if let Some(since) = self.ready_since {
+                            let pct = (since.elapsed().as_secs_f32() / 0.65).clamp(0.0, 1.0);
+                            if live >= target {
+                                format!("● All players ready — zooming in ({:.0}%) · Click to Enter Now", pct * 100.0)
+                            } else {
+                                format!("● Entering session ({live}/{target} live) — zooming in ({:.0}%) · Click to Enter Now", pct * 100.0)
+                            }
+                        } else {
+                            format!("● Starting {}… ({live}/{target} players live) · Click to Enter Now", view.game_name)
+                        };
+                        let gal = bg_painter.layout_no_wrap(lbl, theme::strong(12.5), TEXT);
+                        let pr = Rect::from_center_size(pos2(sr.center().x, sr.bottom() - 28.0), gal.size() + vec2(28.0, 16.0));
+                        bg_painter.rect_filled(pr, 10.0, pill_bg);
+                        bg_painter.rect_stroke(pr, 10.0, Stroke::new(1.2, if self.ready_since.is_some() { GOOD } else { ACCENT }), StrokeKind::Inside);
+                        bg_painter.galley(pr.center() - gal.size() * 0.5, gal, TEXT);
+                        if let Some(since) = self.ready_since {
+                            let pct = (since.elapsed().as_secs_f32() / 0.65).clamp(0.0, 1.0);
+                            let bar = Rect::from_min_size(pos2(pr.left() + 8.0, pr.bottom() - 3.5), vec2((pr.width() - 16.0) * pct, 2.5));
+                            bg_painter.rect_filled(bar, 1.5, GOOD);
+                        }
+                        if pressed_now && (pr.contains(cursor) || hovered_stage) {
+                            *ask_close_shell = true;
+                        }
+                    } else if hovered_stage {
                         let pill_bg = Color32::from_rgba_unmultiplied(18, 22, 32, (232.0 * ease) as u8);
                         let lbl = "▶ Click to Resume";
                         let gal = bg_painter.layout_no_wrap(lbl.into(), theme::strong(13.0), TEXT);
@@ -1282,7 +1453,7 @@ impl ShellUi {
                             .inner_margin(egui::Margin::same(16))
                             .show(ui, |ui| {
                                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.tab {
-                                    ShellTab::Session => self.draw_session_panel(ui, view, actions),
+                                    ShellTab::Session => self.draw_session_panel(ui, view, perf, actions),
                                     ShellTab::Inputs => self.draw_inputs_panel(ui, view, actions),
                                     ShellTab::Performance => self.draw_performance_panel(ui, view, perf, actions),
                                     _ => {}
@@ -1323,7 +1494,7 @@ impl ShellUi {
             });
     }
 
-    fn draw_session_panel(&mut self, ui: &mut egui::Ui, view: &ShellSessionView, actions: &mut Vec<ShellAction>) {
+    fn draw_session_panel(&mut self, ui: &mut egui::Ui, view: &ShellSessionView, perf: &PerfSnapshot, actions: &mut Vec<ShellAction>) {
         ui.label(RichText::new("Session & Players").font(theme::strong(16.0)).color(TEXT));
         ui.label(RichText::new("Manage local copies, audio, invites, and connected peers.").font(theme::font(11.5)).color(TEXT3));
         ui.add_space(10.0);
@@ -1374,17 +1545,32 @@ impl ShellUi {
         shell_chrome::section_card(ui, Some("Local Players"), Some(Icon::People), |ui| {
             for p in &view.players {
                 let col = PLAYER_COLORS[p.index % PLAYER_COLORS.len()];
+                let fps = perf.copies.iter().find(|c| c.index == p.index).map_or(0.0, |c| c.fps);
                 egui::Frame::new()
                     .fill(CARD_HI.gamma_multiply(0.55))
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(egui::Margin::symmetric(10, 7))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            let (bar, _) = ui.allocate_exact_size(vec2(3.5, 18.0), egui::Sense::hover());
+                            let (bar, _) = ui.allocate_exact_size(vec2(3.5, 22.0), egui::Sense::hover());
                             ui.painter().rect_filled(bar, 2.0, col);
-                            ui.label(RichText::new(format!("P{}", p.index + 1)).font(theme::strong(12.5)).color(col));
-                            let name = if p.gone { format!("{} (closed)", p.name) } else { p.name.clone() };
-                            ui.add(egui::Label::new(RichText::new(name).font(theme::strong(12.5)).color(if p.gone { TEXT3 } else { TEXT })).truncate());
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                    ui.label(RichText::new(format!("P{}", p.index + 1)).font(theme::strong(12.5)).color(col));
+                                    let name = if p.gone { format!("{} (closed)", p.name) } else { p.name.clone() };
+                                    ui.add(egui::Label::new(RichText::new(name).font(theme::strong(12.5)).color(if p.gone { TEXT3 } else { TEXT })).truncate());
+                                });
+                                let (st_txt, st_col) = if p.gone {
+                                    ("Closed".to_string(), TEXT3)
+                                } else if fps >= 0.5 {
+                                    (format!("● Live · {:.0} FPS · {}", fps, p.input_label), GOOD)
+                                } else {
+                                    (format!("Starting… · {}", p.input_label), ACCENT_HI)
+                                };
+                                ui.add(egui::Label::new(RichText::new(st_txt).font(theme::font(10.5)).color(st_col)).truncate());
+                            });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if !p.gone {
                                     if shell_chrome::pill_button(ui, if p.zoomed { "Unzoom" } else { "Zoom" }, p.zoomed) {
@@ -1726,5 +1912,44 @@ mod tests {
         let close_actions = shell.begin_close(&info);
         assert!(close_actions.iter().any(|a| matches!(a, ShellAction::Resume)));
         assert!(!shell.is_visible());
+    }
+
+    #[test]
+    fn launch_mode_starts_framed_on_session_tab_and_cancels_auto_zoom_on_tab_switch() {
+        let mut shell = ShellUi::new(true);
+        let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
+        shell.open_launching(slots, StudioSync::Full, true, (1920, 1080), 1.0, Some((600, 400)), 0);
+        assert!(shell.is_visible());
+        assert_eq!(shell.tab, ShellTab::Session);
+        assert_eq!(shell.stage_t, 1.0);
+        assert!(shell.auto_zoom_pending);
+        assert!(shell.is_animating());
+
+        let info = StudioInfo {
+            screen: (1920, 1080),
+            monitor_count: 1,
+            players: vec![],
+            keyboard: Some(0),
+            zoomed: None,
+            sync: StudioSync::Full,
+            pictures: vec![None],
+        };
+        let view = ShellSessionView {
+            game_name: "Test Co-op".into(),
+            player_count: 2,
+            total_players: 2,
+            monitor_count: 1,
+            render_scale: 100,
+            upscale: true,
+            ..Default::default()
+        };
+        let perf = PerfSnapshot::default();
+        // Switching away from Session cancels auto-zoom so user stays in the shell uninterrupted.
+        shell.tab = ShellTab::Layout;
+        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0);
+        assert!(!shell.auto_zoom_pending);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
     }
 }

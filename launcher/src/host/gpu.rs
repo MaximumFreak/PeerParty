@@ -339,6 +339,8 @@ struct Shared {
     /// Whether ANY monitor in the session currently has a visible pane (used so zooming a
     /// pane on Monitor 1 still marks Monitor 2's hidden panes `FLAG_HIDDEN`).
     session_any_visible: AtomicBool,
+    /// Monotonic counter incremented after each successful DXGI `Present()`.
+    presented_rev: std::sync::atomic::AtomicU64,
     quit: AtomicBool,
 }
 
@@ -417,6 +419,7 @@ impl Gpu {
             sync_interval: AtomicU32::new(1),
             need_transparency: AtomicBool::new(true),
             session_any_visible: AtomicBool::new(false),
+            presented_rev: std::sync::atomic::AtomicU64::new(0),
             quit: AtomicBool::new(false),
         });
         let (frames, wake) = (Arc::new(Handle(frames)), Arc::new(WakeHandle(wake)));
@@ -519,6 +522,20 @@ impl Gpu {
     /// when a dedicated Raw Input mouse moves a GPU virtual cursor on a static frame).
     pub fn wake_handle(&self) -> Arc<WakeHandle> {
         self.wake.clone()
+    }
+
+    /// Current DXGI `Present()` sequence number.
+    pub fn present_seq(&self) -> u64 {
+        self.shared.presented_rev.load(Ordering::Acquire)
+    }
+
+    /// Waits up to `timeout` for the render thread to complete at least one `Present()`
+    /// past `after`, ensuring seamless zero-flash window handoffs.
+    pub fn wait_for_present(&self, after: u64, timeout: std::time::Duration) {
+        let deadline = std::time::Instant::now() + timeout;
+        while self.shared.presented_rev.load(Ordering::Acquire) <= after && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
     }
 }
 
@@ -2485,6 +2502,9 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
         let (interval, flags) = present_args(sync_interval, r.composition, r.allow_tearing);
         let present_at = std::time::Instant::now();
         let hr = vcall!(r.swap, 8, fn(u32, u32) -> i32, interval, flags);
+        if hr >= 0 {
+            shared.presented_rev.fetch_add(1, Ordering::Release);
+        }
         let present_ms = present_at.elapsed().as_millis();
         if present_ms >= PRESENT_STALL_MS {
             stall_logs += 1;

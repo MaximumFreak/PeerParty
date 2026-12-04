@@ -1036,6 +1036,18 @@ impl CompositorWindow {
         let _ = (target_m, shown, instances);
     }
 
+    /// Blocks until monitor `m`'s GPU compositor has presented at least one
+    /// frame after this call begins (or until `timeout` elapses).
+    pub fn wait_for_present(&self, m: usize, timeout: std::time::Duration) {
+        #[cfg(windows)]
+        if let Some(gpu) = self.outputs.get(m).and_then(|o| o.as_ref()).and_then(|o| o.gpu.as_ref()) {
+            let before = gpu.present_seq();
+            gpu.wait_for_present(before, timeout);
+        }
+        #[cfg(not(windows))]
+        let _ = (m, timeout);
+    }
+
     /// Clears GPU Layer 2 (overlay / Layout Studio) across all monitor outputs.
     pub fn clear_overlay_ui(&self) {
         #[cfg(windows)]
