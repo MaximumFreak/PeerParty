@@ -1128,6 +1128,21 @@ impl CompositorWindow {
         let _ = (m, after, timeout);
     }
 
+    /// Queues an `egui` overlay texture delta in-order on monitor `m` without waking the
+    /// render thread (used by offscreen warm-up passes prior to `swap_underlay_to_overlay`).
+    pub fn queue_overlay_delta(&mut self, m: usize, mut delta: eframe::egui::TexturesDelta) {
+        #[cfg(windows)]
+        {
+            if let Some(gpu) = self.outputs.get(m).and_then(|o| o.as_ref()).and_then(|o| o.gpu.as_ref()) {
+                gpu.queue_overlay_delta(std::mem::take(&mut delta));
+                return;
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = m;
+        delta.clear();
+    }
+
     /// Atomically swaps Layer 0 (launcher underlay) out and installs Layer 2 (overlay) plus
     /// `stage` on monitor `m` in a single `Present()` with zero empty/black frame.
     pub fn swap_underlay_to_overlay(
@@ -2597,12 +2612,9 @@ pub(crate) mod win {
                 ShowWindowAsync(src, SW_HIDE);
                 return true;
             }
-            if IsIconic(src) != 0 || IsWindowVisible(src) == 0 || had_taskbar {
-                ShowWindowAsync(src, SW_SHOWNOACTIVATE);
-                if IsIconic(src) != 0 {
-                    ShowWindowAsync(src, SW_RESTORE);
-                    SetForegroundWindow(compositor);
-                }
+            let iconic = IsIconic(src) != 0;
+            if iconic {
+                ShowWindowAsync(src, SW_RESTORE);
             }
             let (w, h) = (i32::try_from(pane.width).unwrap_or(i32::MAX), i32::try_from(pane.height).unwrap_or(i32::MAX));
             if w > 0 && h > 0 {
@@ -2613,10 +2625,21 @@ pub(crate) mod win {
                     bounds.y.saturating_add(pane.y),
                     w,
                     h,
-                    SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS,
+                    SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS,
                 );
             } else {
-                SetWindowPos(src, compositor, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS);
+                SetWindowPos(
+                    src,
+                    compositor,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS,
+                );
+            }
+            if iconic {
+                SetForegroundWindow(compositor);
             }
         }
         notify_active(src as u64);

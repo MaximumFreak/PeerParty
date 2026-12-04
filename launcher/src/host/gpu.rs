@@ -504,6 +504,16 @@ impl Gpu {
         ui.underlay_deltas.push(delta);
     }
 
+    /// Queues an `egui` overlay texture delta in-order without waking the render thread
+    /// (used by offscreen warm-up passes prior to `swap_underlay_to_overlay` or `set_overlay`).
+    pub fn queue_overlay_delta(&self, delta: eframe::egui::TexturesDelta) {
+        if delta.is_empty() {
+            return;
+        }
+        let mut ui = self.shared.ui.lock().unwrap_or_else(|e| e.into_inner());
+        ui.overlay_deltas.push(delta);
+    }
+
     /// Holds the last presented swap-chain frame without presenting or switching swap chains
     /// while `panes` is empty (used across `morph_to_session` and `reset_for_launcher`
     /// handoffs so `SetWindowPos` never races with a half-resized or empty frame).

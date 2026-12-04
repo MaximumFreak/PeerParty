@@ -1791,6 +1791,9 @@ fn note_created_window(hwnd: usize) {
         }
         set_primary_window(hwnd, false);
     }
+    if cand_visible {
+        sink_behind_compositor(hwnd as isize);
+    }
 }
 
 const WM_DEVICECHANGE: u32 = 0x0219;
@@ -2899,6 +2902,39 @@ unsafe extern "system" fn detour_get_window_long_ptr_a(h: isize, index: i32) -> 
     unsafe { hook.call(h, index) }
 }
 
+/// Places `h` strictly behind the fullscreen compositor window synchronously (bypassing
+/// our `SetWindowPos` detour) whenever a compositor HWND is known and live.
+fn sink_behind_compositor(h: isize) {
+    thread_local! {
+        static IN_SINK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if IN_SINK.with(|f| f.replace(true)) {
+        return;
+    }
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            IN_SINK.with(|f| f.set(false));
+        }
+    }
+    let _guard = Guard;
+    let comp = crate::input::compositor_hwnd() as usize as isize;
+    if comp == 0 || comp == h {
+        return;
+    }
+    if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(comp as HWND) } == 0 {
+        return;
+    }
+    const SWP_NOACTIVATE_FLAG: u32 = 0x0010;
+    const SWP_NOSENDCHANGING_FLAG: u32 = 0x0400;
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE_FLAG | SWP_NOSENDCHANGING_FLAG;
+    if let Some(swp) = SET_WINDOW_POS.get() {
+        unsafe { swp.call(h, comp, 0, 0, 0, 0, flags) };
+    } else {
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetWindowPos(h as HWND, comp as HWND, 0, 0, 0, 0, flags) };
+    }
+}
+
 unsafe extern "system" fn detour_show_window(h: isize, cmd: i32) -> i32 {
     let Some(hook) = SHOW_WINDOW.get() else { return 0 };
     let leaving = show_leaves_front(cmd);
@@ -2923,20 +2959,14 @@ unsafe extern "system" fn detour_show_window(h: isize, cmd: i32) -> i32 {
     };
     if show_leaves_front(cmd) {
         hand_foreground_on_leaving(h, false);
+    } else if is_contained {
+        // Sink behind the compositor BEFORE showing so `ShowWindow(SW_SHOWNOACTIVATE)`
+        // never surfaces a newly created game window above the fullscreen compositor.
+        sink_behind_compositor(h);
     }
     let rc = unsafe { hook.call(h, cmd) };
     if is_contained && !show_leaves_front(cmd) {
-        let comp = crate::input::compositor_hwnd() as usize as isize;
-        if comp != 0 && comp != h && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(comp as HWND) } != 0 {
-            const SWP_NOACTIVATE_FLAG: u32 = 0x0010;
-            // Place the game window strictly behind the compositor synchronously (bypassing
-            // our SetWindowPos detour) so ShowWindow never pops it over the PeerParty UI.
-            if let Some(swp) = SET_WINDOW_POS.get() {
-                unsafe { swp.call(h, comp, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE_FLAG) };
-            } else {
-                unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetWindowPos(h as HWND, comp as HWND, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE_FLAG) };
-            }
-        }
+        sink_behind_compositor(h);
     }
     rc
 }

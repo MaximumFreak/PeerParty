@@ -907,6 +907,13 @@ fn prepare(prefs: &Prefs) {
     crate::ui::theme::set_effects(prefs.effects);
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShellPresentMode {
+    Normal,
+    WarmupOnly,
+    AtomicHandoff,
+}
+
 impl SessionHost {
     fn new(instances: Vec<InstanceConn>, compositor: Option<CompositorWindow>, exe: &Path, prefs: Prefs, packaged: bool) -> SessionHost {
         let name = exe.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1348,11 +1355,17 @@ impl SessionHost {
             init_pad,
         );
         self.shell_unfocused = !desktop::in_front(std::process::id());
-        // Capture present sequence BEFORE pushing the first ShellUi frame, atomically swap
+        // 2-pass offscreen warm-up (mirroring `shell_win.rs` on close) so `right_to_left`
+        // top-bar controls, `ScrollArea::vertical`, and `widgets::action_row` have settled
+        // cached sizes on Frame 0 before the atomic underlay -> overlay swap.
+        for _ in 0..2 {
+            self.frame_shell_inner(false, ShellPresentMode::WarmupOnly);
+        }
+        // Capture present sequence BEFORE pushing the settled ShellUi frame, atomically swap
         // underlay -> overlay+stage in a single Present(), flush DWM, and ONLY THEN call
         // `update_capture()` (which hides the OS cursor) so the cursor never blinks out.
         let before = self.compositor.as_ref().map_or(0, |c| c.present_seq(0));
-        self.frame_shell_inner(!self.shell_unfocused, true);
+        self.frame_shell_inner(!self.shell_unfocused, ShellPresentMode::AtomicHandoff);
         if let Some(c) = self.compositor.as_ref() {
             c.wait_for_present_since(0, before, Duration::from_millis(150));
             #[cfg(windows)]
@@ -1801,10 +1814,10 @@ impl SessionHost {
     /// Runs one tick of the Unified Zoom-Out Top-Tab Shell (`Session` · `Layout` · `Inputs` ·
     /// `Performance` · `Play Together` · `Settings`) on Monitor 0's Layer 2 GPU swap chain.
     fn frame_shell(&mut self, accept_input: bool) {
-        self.frame_shell_inner(accept_input, false);
+        self.frame_shell_inner(accept_input, ShellPresentMode::Normal);
     }
 
-    fn frame_shell_inner(&mut self, accept_input: bool, atomic_handoff: bool) {
+    fn frame_shell_inner(&mut self, accept_input: bool, mode: ShellPresentMode) {
         let Some((mon0, mon_count, active_mon_bounds)) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| {
             let mons = c.monitors();
             let active = self.shell_ui.studio.active_monitor.min(mons.len().saturating_sub(1));
@@ -1956,6 +1969,9 @@ impl SessionHost {
         let use_gpu = self.compositor.as_ref().is_some_and(|c| c.supports_gpu_overlay(0));
         let comp_hwnd = self.compositor.as_ref().map_or(0usize, |c| c.hwnd() as usize);
         let dpi_scale = self.shell_dpi_scale(mon0);
+        if mode != ShellPresentMode::Normal {
+            self.shell_ui.mark_dirty();
+        }
         let (actions, frame, stage_px) = self.shell_ui.tick(
             (mon0.width, mon0.height),
             dpi_scale,
@@ -1969,9 +1985,20 @@ impl SessionHost {
             comp_hwnd,
             accept_input,
         );
+        if mode == ShellPresentMode::WarmupOnly {
+            if use_gpu && let Some((_layer, delta)) = frame {
+                if let Some(c) = self.compositor.as_mut() {
+                    c.queue_overlay_delta(0, delta);
+                } else {
+                    let mut td = delta;
+                    td.clear();
+                }
+            }
+            return;
+        }
         if let Some(c) = self.compositor.as_mut() {
             let stage_arg = stage_px.map(|r| ([active_mon_bounds.width, active_mon_bounds.height], r));
-            if atomic_handoff && use_gpu {
+            if mode == ShellPresentMode::AtomicHandoff && use_gpu {
                 if let Some((layer, delta)) = frame {
                     c.swap_underlay_to_overlay(0, Some(layer), delta, stage_arg);
                 } else {

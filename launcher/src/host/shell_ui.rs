@@ -902,6 +902,12 @@ impl ShellUi {
         self.ready_since = None;
     }
 
+    /// Forces the next `tick()` to redraw even if inputs/view state have not changed
+    /// (used by offscreen warm-up passes and the final atomic underlay -> overlay swap).
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
     /// Opens the unified shell on `tab` and starts the zoom-out animation.
     #[allow(clippy::too_many_arguments)]
     pub fn open(
@@ -1285,10 +1291,12 @@ impl ShellUi {
             self.dirty = true;
         }
         let mut esc_handled = false;
-        if esc_now && !self.esc_prev {
-            self.handle_esc_dismiss(&mut esc_handled, modal_open, popup_open, wants_kb, true, &mut events, &mut close_reason);
+        if accept_input {
+            if esc_now && !self.esc_prev {
+                self.handle_esc_dismiss(&mut esc_handled, modal_open, popup_open, wants_kb, true, &mut events, &mut close_reason);
+            }
+            self.esc_prev = esc_now;
         }
-        self.esc_prev = esc_now;
 
         // Controller LB / RB switch tabs cleanly across the top bar; B / Start resumes.
         // D-pad and left stick (already folded into UP/DOWN/LEFT/RIGHT by `Pads::poll`)
@@ -4454,5 +4462,39 @@ mod tests {
         let kb = StageDevice::Keyboard { key: 0x1111, label: "KB".into() };
         let profiles = vec![InstanceInputs::auto(); 4];
         assert_eq!(next_unassigned_pane(&profiles, &kb, 4, &only_p2), 1);
+    }
+
+    #[test]
+    fn open_launching_warmup_passes_produce_deltas_and_final_layer() {
+        let mut shell = ShellUi::new(true);
+        let (slots, info, view) = sample_inputs_view();
+        shell.open_launching(slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, None, 0);
+        let perf = PerfSnapshot::default();
+        let mut saw_font_delta = false;
+        for pass in 0..3 {
+            shell.mark_dirty();
+            let (actions, frame, stage_px) = shell.tick(
+                (1920, 1080),
+                1.0,
+                1.0,
+                1.0 + pass as f64 * 0.016,
+                StudioPad::default(),
+                &info,
+                &view,
+                &perf,
+                true,
+                0,
+                pass == 2,
+            );
+            assert!(actions.is_empty());
+            assert!(stage_px.is_some());
+            let (layer, mut delta) = frame.expect("marked-dirty launching pass must emit a GPU layer");
+            assert!(!layer.shapes.is_empty());
+            if !delta.set.is_empty() {
+                saw_font_delta = true;
+            }
+            delta.clear();
+        }
+        assert!(saw_font_delta, "offscreen warm-up passes should emit initial font/texture deltas");
     }
 }

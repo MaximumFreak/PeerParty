@@ -1265,7 +1265,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
     let mut last_place_check = Instant::now();
 
     struct ActiveSession {
-        launch_meta: Arc<Mutex<(String, u8, Instant)>>,
+        launch_meta: Arc<Mutex<(String, u8, Vec<peerparty_protocol::session::PaneSlot>, Instant)>>,
         lib_count: usize,
         overlay_scale: f32,
         done_rx: std::sync::mpsc::Receiver<(String, String, u8, Result<u32, String>, Option<crate::ui::SwitchGameRequest>)>,
@@ -1304,6 +1304,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             let lib_count = app_slot.as_ref().map_or(0, |a| a.library_count());
             let overlay_scale = app_slot.as_ref().map_or(1.0, |a| a.overlay_scale());
             let target_bounds = target_monitor_from_args(&args);
+            let launching_slots = crate::ui::shell_chrome::launching_slots_from_args(&args, usize::from(split_players));
             state.session_restored.store(false, Ordering::Release);
             crate::launch::shell_note(&format!("in-process split-screen start: players={split_players}"));
             ctx.forget_all_images();
@@ -1319,6 +1320,55 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 if unsafe { IsIconic(hwnd) } != 0 {
                     unsafe { ShowWindow(hwnd, SW_RESTORE) };
                 }
+                let paint_launching = |warm_only: bool| {
+                    if unsafe { IsIconic(hwnd) } != 0 {
+                        return;
+                    }
+                    let dpi_now = unsafe { GetDpiForWindow(hwnd) }.max(96);
+                    state.dpi.store(dpi_now, Ordering::Release);
+                    let (cw, ch) = client_size(hwnd);
+                    let ppp = launching_ppp(dpi_now, overlay_scale);
+                    state.launching_ppp_bits.store(ppp.to_bits(), Ordering::Release);
+                    let screen = vec2(cw as f32 / ppp, ch as f32 / ppp);
+                    let mut raw = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
+                        time: Some(started.elapsed().as_secs_f64()),
+                        focused: state.focused.load(Ordering::Acquire),
+                        ..Default::default()
+                    };
+                    raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+                    let out = ctx.run_ui(raw, |ui| {
+                        let _ = crate::ui::shell_chrome::draw_launching_shell(
+                            ui,
+                            screen,
+                            &name,
+                            usize::from(split_players),
+                            &launching_slots,
+                            lib_count,
+                            false,
+                            false,
+                        );
+                    });
+                    let guard = state.gpu.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(g) = guard.as_ref() {
+                        if warm_only {
+                            g.queue_underlay_delta(out.textures_delta);
+                        } else {
+                            let shapes = ctx.tessellate(out.shapes, ppp);
+                            let before = g.present_seq();
+                            g.set_underlay(Some(EguiLayer { shapes, pixels_per_point: ppp }), out.textures_delta);
+                            g.wait_for_present_size(hwnd, before, (cw, ch), Duration::from_millis(120));
+                        }
+                    } else {
+                        let mut td = out.textures_delta;
+                        td.clear();
+                    }
+                };
+                // Pre-morph paint FIRST (mirroring `paint_library` before `finish_window_restore`
+                // on close) so DWM already holds the dark Session-tab launching frame across the
+                // style/size transition instead of stretching/flashing the Library frame.
+                paint_launching(true);
+                paint_launching(false);
                 set_dwm_transitions_disabled(hwnd, true);
                 set_window_corner_preference(hwnd, 1); // DWMWCP_DONOTROUND
                 extend_frame_for_shadow(hwnd, 0);
@@ -1340,32 +1390,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                         SWP_FRAMECHANGED | SWP_NOREDRAW | SWP_SHOWWINDOW,
                     );
                 }
-                let dpi_now = unsafe { GetDpiForWindow(hwnd) }.max(96);
-                state.dpi.store(dpi_now, Ordering::Release);
-                let (cw, ch) = client_size(hwnd);
-                let ppp = launching_ppp(dpi_now, overlay_scale);
-                state.launching_ppp_bits.store(ppp.to_bits(), Ordering::Release);
-                let screen = vec2(cw as f32 / ppp, ch as f32 / ppp);
-                let mut raw = egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
-                    time: Some(started.elapsed().as_secs_f64()),
-                    focused: state.focused.load(Ordering::Acquire),
-                    ..Default::default()
-                };
-                raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
-                let out = ctx.run_ui(raw, |ui| {
-                    let _ = crate::ui::shell_chrome::draw_launching_shell(ui, screen, &name, usize::from(split_players), lib_count, false, false);
-                });
-                let shapes = ctx.tessellate(out.shapes, ppp);
-                let guard = state.gpu.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(g) = guard.as_ref() {
-                    let before = g.present_seq();
-                    g.set_underlay(Some(EguiLayer { shapes, pixels_per_point: ppp }), out.textures_delta);
-                    g.wait_for_present_size(hwnd, before, (cw, ch), Duration::from_millis(120));
-                } else {
-                    let mut td = out.textures_delta;
-                    td.clear();
-                }
+                paint_launching(false);
                 dwm_flush();
                 set_dwm_transitions_disabled(hwnd, false);
             }
@@ -1373,7 +1398,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             crate::host::register_persistent_shell(hwnd as usize);
             let (tx, rx) = std::sync::mpsc::channel();
             let hwnd_raw = hwnd as usize;
-            let launch_meta = Arc::new(Mutex::new((name.clone(), split_players, Instant::now())));
+            let launch_meta = Arc::new(Mutex::new((name.clone(), split_players, launching_slots, Instant::now())));
             let t_meta = launch_meta.clone();
             let t_name = name;
             match std::thread::Builder::new().name("peerparty-session".into()).spawn(move || {
@@ -1391,7 +1416,8 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                                 "in-process split->split switch: launching {} ({}P) directly in the same window",
                                 req.name, req.split_players
                             ));
-                            *t_meta.lock().unwrap_or_else(|e| e.into_inner()) = (req.name.clone(), req.split_players, Instant::now());
+                            let next_slots = crate::ui::shell_chrome::launching_slots_from_args(&req.args, usize::from(req.split_players));
+                            *t_meta.lock().unwrap_or_else(|e| e.into_inner()) = (req.name.clone(), req.split_players, next_slots, Instant::now());
                             cur_key = req.key;
                             cur_name = req.name;
                             cur_args = req.args;
@@ -1418,6 +1444,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 Err(e) => {
                     crate::host::set_unified_shell_mode(false);
                     crate::host::clear_persistent_shell();
+                    state.launching_ppp_bits.store(0, Ordering::Release);
                     if !couch && state.fullscreen_morphed.load(Ordering::Acquire) {
                         set_dwm_transitions_disabled(hwnd, true);
                         unsafe { finish_window_restore(hwnd, &state) };
@@ -1686,9 +1713,9 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             if state.underlay_evicted.swap(false, Ordering::AcqRel) {
                 ctx = make_egui_context(hwnd);
             }
-            let (cur_name, cur_players) = {
+            let (cur_name, cur_players, cur_slots) = {
                 let g = sess.launch_meta.lock().unwrap_or_else(|e| e.into_inner());
-                (g.0.clone(), g.1)
+                (g.0.clone(), g.1, g.2.clone())
             };
 
             // Still booting before `HostWindow::attach_persistent` morphs this window: render
@@ -1712,8 +1739,16 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             let mut chrome_act = None;
             let mut drag_rect = None;
             let out = ctx.run_ui(raw, |ui| {
-                (cancel, chrome_act, drag_rect) =
-                    crate::ui::shell_chrome::draw_launching_shell(ui, screen, &cur_name, usize::from(cur_players), sess.lib_count, maximized, show_controls);
+                (cancel, chrome_act, drag_rect) = crate::ui::shell_chrome::draw_launching_shell(
+                    ui,
+                    screen,
+                    &cur_name,
+                    usize::from(cur_players),
+                    &cur_slots,
+                    sess.lib_count,
+                    maximized,
+                    show_controls,
+                );
             });
             let popup_open = egui::Popup::is_any_open(&ctx);
             *state.drag_rect_px.lock().unwrap_or_else(|e| e.into_inner()) =

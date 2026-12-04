@@ -706,16 +706,45 @@ pub fn bottom_hint_bar(ui: &mut egui::Ui, hints: &[(Option<Glyph>, &str, &str)],
     }
 }
 
+/// Resolves the launching stage preview slots from `--layout` in `args`, falling back
+/// to the default split-screen preset for `player_count`.
+pub fn launching_slots_from_args(args: &[String], player_count: usize) -> Vec<peerparty_protocol::session::PaneSlot> {
+    let count = player_count.max(1);
+    let layout_arg = args
+        .windows(2)
+        .find(|w| w[0] == "--layout")
+        .map(|w| w[1].as_str())
+        .or_else(|| args.iter().find_map(|a| a.strip_prefix("--layout=")));
+    let preset = layout_arg
+        .and_then(crate::launch::SplitScreen::layout_named)
+        .unwrap_or_else(|| match count {
+            1 => peerparty_protocol::session::LayoutPreset::Single,
+            2 => peerparty_protocol::session::LayoutPreset::Horizontal,
+            3 => peerparty_protocol::session::LayoutPreset::TopTwo,
+            _ => peerparty_protocol::session::LayoutPreset::Grid2x2,
+        });
+    let monitors = match &preset {
+        peerparty_protocol::session::LayoutPreset::MultiMonitor => count,
+        peerparty_protocol::session::LayoutPreset::Slots(s) => {
+            s.iter().map(|slot| usize::from(slot.monitor) + 1).max().unwrap_or(1)
+        }
+        _ => 1,
+    };
+    preset.to_slots_for(count, monitors)
+}
+
 /// Renders the seamless "Launching Session" view inside the desktop GPU shell window
 /// while split-screen hooks extract and game copies boot — matching `ShellUi`'s `Session`
 /// tab pixel-for-pixel so the transition into the live compositor has zero vanish or flash.
 /// Returns `(cancelled, chrome_action, drag_rect)`.
 #[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
 pub fn draw_launching_shell(
     ui: &mut egui::Ui,
     screen: egui::Vec2,
     game_name: &str,
     player_count: usize,
+    slots: &[peerparty_protocol::session::PaneSlot],
     lib_count: usize,
     maximized: bool,
     show_window_controls: bool,
@@ -766,18 +795,24 @@ pub fn draw_launching_shell(
                     }
                     tab_strip.finish(ui);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
                         if show_window_controls {
+                            ui.spacing_mut().item_spacing.x = 4.0;
                             chrome_action = window_controls(ui, maximized);
                             ui.add_space(6.0);
-                        }
-                        let starting = t!("studio.starting");
-                        let pill = if game_name.is_empty() {
-                            format!("{player_count}P · {starting}")
                         } else {
-                            format!("{game_name} · {player_count}P · {starting}")
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            // Mirror `ShellUi`'s right-side Resume CTA slot so the status pill
+                            // never jumps horizontally when `ShellUi` takes over.
+                            ui.add_enabled_ui(false, |ui| {
+                                let _ = resume_button(ui, t!("shell.resume"));
+                            });
+                        }
+                        let pill = if game_name.is_empty() {
+                            format!("{player_count}P")
+                        } else {
+                            format!("{game_name} · {player_count}P")
                         };
-                        status_pill(ui, &pill, Some(theme::ACCENT_HI), false);
+                        status_pill(ui, &pill, Some(GOOD), false);
                         if show_window_controls {
                             let mut drag_rect = ui.available_rect_before_wrap();
                             drag_rect.min.y = bar_rect.min.y;
@@ -795,15 +830,18 @@ pub fn draw_launching_shell(
     // placeholder panes + bottom status pill matching `ShellUi`'s `Session` tab).
     let stage = crate::host::shell_ui::compute_stage_rect(screen, crate::host::shell_ui::ShellTab::Session, 1.0);
     let count = player_count.max(1);
-    let preset = match count {
-        1 => peerparty_protocol::session::LayoutPreset::Single,
-        2 => peerparty_protocol::session::LayoutPreset::Horizontal,
-        3 => peerparty_protocol::session::LayoutPreset::TopTwo,
-        _ => peerparty_protocol::session::LayoutPreset::Grid2x2,
+    let fallback_slots;
+    let preview_slots = if slots.is_empty() {
+        fallback_slots = launching_slots_from_args(&[], count);
+        fallback_slots.as_slice()
+    } else {
+        slots
     };
-    let slots = preset.to_slots_for(count, 1);
     if stage.width() > 60.0 && stage.height() > 40.0 {
-        for (i, slot) in slots.iter().enumerate() {
+        for (i, slot) in preview_slots.iter().enumerate() {
+            if slot.monitor != 0 {
+                continue;
+            }
             let mapped = crate::host::shell_ui::map_slot_to_stage(slot, stage);
             if mapped.width() < 24.0 || mapped.height() < 16.0 {
                 continue;
@@ -839,7 +877,8 @@ pub fn draw_launching_shell(
         bg_p.galley(pr.center() - gal.size() * 0.5, gal, TEXT);
     }
 
-    // 3. Matching right-side Session panel.
+    // 3. Matching right-side Session panel (identical outer ScrollArea, spacing, 2-line player
+    // rows, Network & Peers card, and bottom action row as `ShellUi::draw_session_panel`).
     let pad = (screen.x * 0.022).clamp(16.0, 32.0);
     let panel_w = (screen.x * 0.36).clamp(350.0, 490.0);
     let panel_rect = Rect::from_min_max(
@@ -852,57 +891,71 @@ pub fn draw_launching_shell(
         .show(ui.ctx(), |ui| {
             ui.set_min_size(panel_rect.size());
             ui.set_max_size(panel_rect.size());
-            let panel_out = egui::Frame::new()
+            fx::shadow(ui.painter(), panel_rect, 14.0, 24, 8, 110);
+            egui::Frame::new()
                 .fill(Color32::from_rgba_unmultiplied(theme::SURFACE.r(), theme::SURFACE.g(), theme::SURFACE.b(), 246))
                 .stroke(Stroke::new(1.0, theme::line_strong()))
                 .corner_radius(CornerRadius::same(14))
-                .shadow(egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(110) })
                 .inner_margin(Margin::same(16))
                 .show(ui, |ui| {
-                    ui.label(RichText::new(t!("shell.session_title")).font(theme::strong(16.0)).color(TEXT));
-                    ui.label(RichText::new(t!("shell.launching_panel_sub")).font(theme::font(11.5)).color(TEXT3));
-                    ui.add_space(12.0);
-                    let list_h = (panel_rect.height() - 156.0).max(120.0);
-                    egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
+                    let top_hi = Rect::from_min_size(panel_rect.min + vec2(14.0, 1.0), vec2((panel_rect.width() - 28.0).max(0.0), 1.0));
+                    ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(26));
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                        ui.label(RichText::new(t!("shell.session_title")).font(theme::strong(16.0)).color(TEXT));
+                        ui.label(RichText::new(t!("shell.launching_panel_sub")).font(theme::font(11.5)).color(TEXT3));
+                        ui.add_space(10.0);
                         section_card(ui, Some(t!("shell.local_players")), Some(Icon::People), |ui| {
                             let colors = crate::host::layout_studio::PLAYER_COLORS;
-                            for i in 0..player_count.max(1) {
+                            for i in 0..count {
                                 let col = colors[i % colors.len()];
                                 let row_out = egui::Frame::new()
-                                    .fill(CARD_HI.gamma_multiply(0.55))
+                                    .fill(CARD_HI.gamma_multiply(0.58))
                                     .stroke(Stroke::new(1.0, theme::line()))
                                     .corner_radius(CornerRadius::same(8))
-                                    .inner_margin(Margin::symmetric(10, 8))
+                                    .inner_margin(Margin::symmetric(10, 7))
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
-                                            let (bar, _) = ui.allocate_exact_size(vec2(3.5, 18.0), Sense::hover());
+                                            let (bar, _) = ui.allocate_exact_size(vec2(3.5, 22.0), Sense::hover());
                                             ui.painter().rect_filled(bar, 2.0, col);
-                                            ui.label(RichText::new(format!("P{}", i + 1)).font(theme::strong(12.5)).color(col));
-                                            ui.label(RichText::new(t!("overlay.player_n", n = i + 1)).font(theme::strong(12.5)).color(TEXT));
-                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                ui.spacing_mut().item_spacing.x = 6.0;
-                                                widgets::spinner(ui, 12.5, col);
-                                                ui.label(RichText::new(t!("studio.starting")).font(theme::font(11.5)).color(theme::ACCENT_HI));
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing.y = 1.0;
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                                    ui.label(RichText::new(format!("P{}", i + 1)).font(theme::strong(12.5)).color(col));
+                                                    ui.add(egui::Label::new(RichText::new(t!("overlay.player_n", n = i + 1)).font(theme::strong(12.5)).color(TEXT)).truncate());
+                                                });
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                                    widgets::spinner(ui, 10.5, col);
+                                                    ui.add(egui::Label::new(RichText::new(t!("studio.starting")).font(theme::font(10.5)).color(ACCENT_HI)).truncate());
+                                                });
                                             });
                                         });
                                     });
                                 let rr = row_out.response.rect;
                                 let rhi = Rect::from_min_size(rr.min + vec2(8.0, 1.0), vec2((rr.width() - 16.0).max(0.0), 1.0));
-                                ui.painter().rect_filled(rhi, 0.5, Color32::from_white_alpha(16));
+                                ui.painter().rect_filled(rhi, 0.5, Color32::from_white_alpha(14));
                                 ui.add_space(4.0);
                             }
                         });
-                    });
-                    ui.add_space(10.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if danger_button(ui, t!("shell.cancel_launch"), false) {
-                            cancelled = true;
-                        }
+                        ui.add_space(8.0);
+                        section_card(ui, Some(t!("shell.network_peers")), Some(Icon::Wifi), |ui| {
+                            ui.add(egui::Label::new(RichText::new(t!("shell.no_peers")).font(theme::font(11.5)).color(TEXT3)).wrap());
+                            ui.add_space(4.0);
+                            ui.add_enabled_ui(false, |ui| {
+                                let _ = pill_button(ui, t!("shell.open_together"), false);
+                            });
+                        });
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if danger_button(ui, t!("shell.cancel_launch"), false) {
+                                    cancelled = true;
+                                }
+                            });
+                        });
                     });
                 });
-            let pr = panel_out.response.rect;
-            let phi = Rect::from_min_size(pr.min + vec2(14.0, 1.0), vec2((pr.width() - 28.0).max(0.0), 1.0));
-            ui.painter().rect_filled(phi, 0.5, Color32::from_white_alpha(26));
         });
 
     // 4. Identical 34px bottom hint bar.
@@ -917,4 +970,33 @@ pub fn draw_launching_shell(
         });
 
     (cancelled, chrome_action, titlebar_drag_rect)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use peerparty_protocol::session::LayoutPreset;
+
+    #[test]
+    fn launching_slots_from_args_uses_configured_layout_and_fallbacks() {
+        let vertical = launching_slots_from_args(&["--layout".into(), "vertical".into()], 2);
+        assert_eq!(vertical, LayoutPreset::Vertical.to_slots_for(2, 1));
+
+        let eq_form = launching_slots_from_args(&["--layout=bottom2".into()], 3);
+        assert_eq!(eq_form, LayoutPreset::BottomTwo.to_slots_for(3, 1));
+
+        let expected_custom = LayoutPreset::Vertical.to_slots_for(2, 1);
+        let formatted = LayoutPreset::format_slots(&expected_custom);
+        let custom = launching_slots_from_args(&["--layout".into(), formatted], 2);
+        assert_eq!(custom, expected_custom);
+
+        let multi = launching_slots_from_args(&["--layout".into(), "monitors".into()], 2);
+        assert_eq!(multi, LayoutPreset::MultiMonitor.to_slots_for(2, 2));
+
+        let fallback_2p = launching_slots_from_args(&[], 2);
+        assert_eq!(fallback_2p, LayoutPreset::Horizontal.to_slots_for(2, 1));
+
+        let fallback_4p = launching_slots_from_args(&["--layout".into(), "unknown".into()], 4);
+        assert_eq!(fallback_4p, LayoutPreset::Grid2x2.to_slots_for(4, 1));
+    }
 }
