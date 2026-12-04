@@ -777,6 +777,10 @@ studio.pad_back = Volver
 studio.pad_sync = VSync
 studio.pad_available = Mando
 studio.fixed_res_notice = El juego mantuvo su resolución actual — elige el nuevo tamaño en sus ajustes de vídeo o reinicia para aplicarlo (el diseño se guardará)
+studio.tip_monitor = Editar este monitor aquí mismo en tu pantalla principal
+studio.tip_rotate = Girar este panel 90° en sentido horario (R) — ideal para portátiles de lado o juego en mesa
+studio.tip_move_monitor = Mover a este jugador al siguiente monitor (M)
+studio.tip_multi_monitor = Repartir a los jugadores entre los monitores conectados
 
 game.adv_fps = Límite de fotogramas
 game.adv_fps_display = Igualar pantalla

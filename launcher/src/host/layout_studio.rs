@@ -18,8 +18,10 @@ use super::desktop::{self, Rect as ScreenRect};
 use super::overlay_render::{FRAME_GAP, scale_for};
 use super::{input, pad, render, window};
 use crate::t;
+use crate::ui::fx;
 use crate::ui::icons::{self, Glyph};
 use crate::ui::theme::{self, ACCENT, ACCENT_HI, GOOD, TEXT, TEXT2, WARN};
+use crate::ui::widgets;
 
 const BAR_BG: Color32 = Color32::from_rgba_premultiplied(16, 18, 25, 232);
 const PILL_BG: Color32 = Color32::from_rgba_premultiplied(16, 18, 25, 220);
@@ -1022,7 +1024,8 @@ impl LayoutStudio {
             .anchor(Align2::CENTER_TOP, vec2(0.0, bar_y))
             .show(ui.ctx(), |ui| {
                 ui.set_max_width((screen.x - 24.0).max(320.0));
-                egui::Frame::new()
+                let shadow_slot = ui.painter().add(egui::Shape::Noop);
+                let out = egui::Frame::new()
                     .fill(BAR_BG)
                     .stroke(Stroke::new(1.0, BORDER))
                     .corner_radius(CornerRadius::same(12))
@@ -1041,7 +1044,7 @@ impl LayoutStudio {
                                 for m in 0..mon_count {
                                     let n_here = self.slots.iter().filter(|s| slot_monitor(s, mon_count) == m).count();
                                     let lbl = format!("M{} ({n_here})", m + 1);
-                                    if pill_button(ui, &lbl, m == active_mon, false, None, style, Some("Edit this monitor right here on your main screen")) {
+                                    if pill_button(ui, &lbl, m == active_mon, false, None, style, Some(t!("studio.tip_monitor"))) {
                                         self.active_monitor = m;
                                         if let Some(first_on) = self.slots.iter().position(|s| slot_monitor(s, mon_count) == m) {
                                             self.selected = first_on;
@@ -1139,6 +1142,9 @@ impl LayoutStudio {
                             }
                         });
                     });
+                let tr = out.response.rect;
+                ui.painter().set(shadow_slot, egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(115) }.as_shape(tr, 12.0).into());
+                paint_specular_top(ui.painter(), tr, 12.0, 28);
             });
         let bar_rect = top_area.response.rect;
         ui_blocked.push(bar_rect.expand(4.0));
@@ -1173,7 +1179,8 @@ impl LayoutStudio {
                 .fixed_pos(pos2(pill_x, pill_y))
                 .show(ui.ctx(), |ui| {
                     ui.set_max_width(max_pill_w);
-                    egui::Frame::new()
+                    let bg_slot = ui.painter().add(egui::Shape::Noop);
+                    let out = egui::Frame::new()
                         .fill(PILL_BG)
                         .stroke(Stroke::new(if is_sel { 1.8 } else { 1.2 }, if is_sel { color } else { color.gamma_multiply(0.75) }))
                         .corner_radius(CornerRadius::same(9))
@@ -1249,7 +1256,7 @@ impl LayoutStudio {
                                 }
                                 let rot_deg = self.slots[i].rotation_degrees();
                                 let rot_lbl = if rot_deg == 0 { "↻ 0°".to_string() } else { format!("↻ {rot_deg}°") };
-                                if pill_button(ui, &rot_lbl, rot_deg != 0, false, None, style, Some("Rotate this pane 90° clockwise (R) — great for sideways laptops or tabletop play")) {
+                                if pill_button(ui, &rot_lbl, rot_deg != 0, false, None, style, Some(t!("studio.tip_rotate"))) {
                                     self.slots[i].rotate_cw();
                                     self.selected = i;
                                     actions.push(StudioAction::Commit(self.slots.clone()));
@@ -1265,7 +1272,7 @@ impl LayoutStudio {
                                     let cur_m = slot_monitor(&self.slots[i], mon_count);
                                     let next_m = (cur_m + 1) % mon_count;
                                     let move_lbl = format!("→ M{}", next_m + 1);
-                                    if pill_button(ui, &move_lbl, false, false, None, style, Some("Move this player to the next monitor (M)")) {
+                                    if pill_button(ui, &move_lbl, false, false, None, style, Some(t!("studio.tip_move_monitor"))) {
                                         move_pane_to_monitor(&mut self.slots, i, next_m, mon_count);
                                         self.selected = i;
                                         actions.push(StudioAction::Commit(self.slots.clone()));
@@ -1280,6 +1287,13 @@ impl LayoutStudio {
                                 }
                             });
                         });
+                    let pr_card = out.response.rect;
+                    let mut bg = vec![egui::Shadow { offset: [0, 5], blur: 16, spread: 0, color: Color32::from_black_alpha(95) }.as_shape(pr_card, 9.0).into()];
+                    if is_sel {
+                        bg.push(fx::glow_shape(pr_card, 9.0, color.gamma_multiply(0.24), 12.0));
+                    }
+                    ui.painter().set(bg_slot, egui::Shape::Vec(bg));
+                    paint_specular_top(ui.painter(), pr_card, 9.0, if is_sel { 32 } else { 20 });
                 });
             ui_blocked.push(resp.response.rect.expand(2.0));
         }
@@ -1292,6 +1306,32 @@ impl LayoutStudio {
         } else {
             None
         };
+        if !self.using_pad {
+            let cursor_icon = match &self.drag {
+                Some(DragMode::Divider { divider, .. }) => Some(match divider.axis {
+                    Axis::Vertical => egui::CursorIcon::ResizeHorizontal,
+                    Axis::Horizontal => egui::CursorIcon::ResizeVertical,
+                }),
+                Some(DragMode::Resize { edges, .. }) => Some(edges_cursor(*edges)),
+                Some(DragMode::Move { .. }) => Some(egui::CursorIcon::Grabbing),
+                None if !over_ui && canvas.contains(self.cursor) => {
+                    if let Some(di) = hovered_divider {
+                        Some(match dividers[di].axis {
+                            Axis::Vertical => egui::CursorIcon::ResizeHorizontal,
+                            Axis::Horizontal => egui::CursorIcon::ResizeVertical,
+                        })
+                    } else if let Some((_, edges)) = hit_pane_edges_on(&shown_slots(&self.slots, &shown), active_mon, mon_count, local_cursor, canvas_size) {
+                        Some(if edges.any() { edges_cursor(edges) } else { egui::CursorIcon::Grab })
+                    } else {
+                        None
+                    }
+                }
+                None => None,
+            };
+            if let Some(icon) = cursor_icon {
+                ui.ctx().set_cursor_icon(icon);
+            }
+        }
 
         if pressed_now && !over_ui && in_canvas {
             if let Some(di) = hovered_divider {
@@ -1414,10 +1454,18 @@ impl LayoutStudio {
                 let cx = pr.center().x.clamp(bounds.left() + size.x / 2.0, (bounds.right() - size.x / 2.0).max(bounds.left() + size.x / 2.0));
                 let cy = pr.center().y.clamp(bounds.top() + size.y / 2.0, (bounds.bottom() - size.y / 2.0).max(bounds.top() + size.y / 2.0));
                 let pill = Rect::from_center_size(pos2(cx, cy), size);
+                fx::shadow(p, pill, 10.0, 18, 6, 120);
+                fx::glow(p, pill, 10.0, GOOD.gamma_multiply(0.32), 12.0);
                 p.rect_filled(pill, 10.0, BAR_BG);
                 p.rect_stroke(pill, 10.0, Stroke::new(1.5, GOOD), egui::StrokeKind::Inside);
+                paint_specular_top(p, pill, 10.0, 34);
                 p.with_clip_rect(pill.shrink(4.0)).galley(pos2(pill.center().x - gal.size().x / 2.0, pill.center().y - gal.size().y / 2.0), gal, TEXT);
             }
+        }
+
+        // Magnetic snap alignment guides during active drag (when snap is engaged).
+        if snap_on {
+            paint_snap_guides(p, &self.slots, &self.drag, canvas, active_mon, mon_count);
         }
 
         // Controller Adjust Mode card centered on the selected pane.
@@ -1436,7 +1484,8 @@ impl LayoutStudio {
                 .fixed_pos(center)
                 .show(ui.ctx(), |ui| {
                     ui.set_max_width((screen.x - 24.0).max(260.0));
-                    egui::Frame::new()
+                    let bg_slot = ui.painter().add(egui::Shape::Noop);
+                    let out = egui::Frame::new()
                         .fill(BAR_BG)
                         .stroke(Stroke::new(1.5, ACCENT_HI))
                         .corner_radius(CornerRadius::same(12))
@@ -1460,10 +1509,19 @@ impl LayoutStudio {
                                 });
                             });
                         });
+                    let ar = out.response.rect;
+                    ui.painter().set(
+                        bg_slot,
+                        egui::Shape::Vec(vec![
+                            fx::glow_shape(ar, 12.0, ACCENT.gamma_multiply(0.28), 18.0),
+                            egui::Shadow { offset: [0, 10], blur: 28, spread: 0, color: Color32::from_black_alpha(135) }.as_shape(ar, 12.0).into(),
+                        ]),
+                    );
+                    paint_specular_top(ui.painter(), ar, 12.0, 34);
                 });
         }
 
-        // Shared divider bars + live percentage split readout.
+        // Shared divider bars + centered grip capsule + live percentage split readout.
         let active_div = match &self.drag {
             Some(DragMode::Divider { divider, .. }) => Some(divider.clone()),
             _ => hovered_divider.and_then(|di| dividers.get(di).cloned()),
@@ -1471,9 +1529,22 @@ impl LayoutStudio {
         for (di, d) in dividers.iter().enumerate() {
             let is_hot = hovered_divider == Some(di)
                 || matches!(&self.drag, Some(DragMode::Divider { divider, .. }) if divider.axis == d.axis && divider.neg == d.neg && divider.pos_panes == d.pos_panes);
-            let rect = divider_egui_rect(d, canvas_size, if is_hot { 6.0 } else { 2.0 }).translate(origin);
-            let col = if is_hot { ACCENT_HI } else { Color32::from_rgba_premultiplied(255, 255, 255, 70) };
-            p.rect_filled(rect, 3.0, col);
+            let rect = divider_egui_rect(d, canvas_size, if is_hot { 5.0 } else { 2.0 }).translate(origin);
+            let col = if is_hot { ACCENT_HI } else { Color32::from_rgba_premultiplied(255, 255, 255, 76) };
+            if is_hot {
+                fx::glow(p, rect, 2.5, ACCENT.gamma_multiply(0.45), 10.0);
+            }
+            p.rect_filled(rect, 2.5, col);
+            let grip_size = match d.axis {
+                Axis::Vertical => vec2(if is_hot { 10.0 } else { 6.0 }, (rect.height() * 0.16).clamp(24.0, 44.0)),
+                Axis::Horizontal => vec2((rect.width() * 0.16).clamp(24.0, 44.0), if is_hot { 10.0 } else { 6.0 }),
+            };
+            let grip = Rect::from_center_size(rect.center(), grip_size);
+            if is_hot {
+                fx::glow(p, grip, 5.0, ACCENT.gamma_multiply(0.55), 8.0);
+            }
+            p.rect_filled(grip, 5.0, if is_hot { ACCENT_HI } else { BAR_BG });
+            p.rect_stroke(grip, 5.0, Stroke::new(1.0, if is_hot { Color32::WHITE } else { Color32::from_white_alpha(110) }), egui::StrokeKind::Inside);
         }
         if let Some(d) = active_div
             && matches!(self.drag, Some(DragMode::Divider { .. }))
@@ -1496,8 +1567,11 @@ impl LayoutStudio {
             let cx = target.x.clamp(bounds.left() + size.x / 2.0, (bounds.right() - size.x / 2.0).max(bounds.left() + size.x / 2.0));
             let cy = target.y.clamp(bounds.top() + size.y / 2.0, (bounds.bottom() - size.y / 2.0).max(bounds.top() + size.y / 2.0));
             let badge = Rect::from_center_size(pos2(cx, cy), size);
+            let accent = if self.alt_down && self.snap { WARN } else { ACCENT_HI };
+            fx::shadow(p, badge, 8.0, 14, 4, 110);
             p.rect_filled(badge, 8.0, BAR_BG);
-            p.rect_stroke(badge, 8.0, Stroke::new(1.0, if self.alt_down && self.snap { WARN } else { ACCENT_HI }), egui::StrokeKind::Inside);
+            p.rect_stroke(badge, 8.0, Stroke::new(1.0, accent), egui::StrokeKind::Inside);
+            paint_specular_top(p, badge, 8.0, 30);
             p.with_clip_rect(badge.shrink(4.0)).galley(pos2(badge.center().x - gal.size().x / 2.0, badge.center().y - gal.size().y / 2.0), gal, TEXT);
         }
 
@@ -1509,7 +1583,8 @@ impl LayoutStudio {
                 .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -14.0))
                 .show(ui.ctx(), |ui| {
                     ui.set_max_width((screen.x - 24.0).max(280.0));
-                    egui::Frame::new()
+                    let shadow_slot = ui.painter().add(egui::Shape::Noop);
+                    let out = egui::Frame::new()
                         .fill(BAR_BG)
                         .stroke(Stroke::new(1.0, BORDER))
                         .corner_radius(CornerRadius::same(10))
@@ -1554,6 +1629,9 @@ impl LayoutStudio {
                                 });
                             }
                         });
+                    let hr = out.response.rect;
+                    ui.painter().set(shadow_slot, egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(115) }.as_shape(hr, 10.0).into());
+                    paint_specular_top(ui.painter(), hr, 10.0, 26);
                 });
             14.0 + hints_resp.response.rect.height() + 8.0
         } else {
@@ -1571,7 +1649,8 @@ impl LayoutStudio {
                 .anchor(Align2::CENTER_BOTTOM, vec2(0.0, notice_offset))
                 .show(ui.ctx(), |ui| {
                     ui.set_max_width((screen.x - 24.0).max(280.0));
-                    egui::Frame::new()
+                    let shadow_slot = ui.painter().add(egui::Shape::Noop);
+                    let out = egui::Frame::new()
                         .fill(BAR_BG)
                         .stroke(Stroke::new(1.0, WARN.gamma_multiply(0.85)))
                         .corner_radius(CornerRadius::same(10))
@@ -1579,6 +1658,9 @@ impl LayoutStudio {
                         .show(ui, |ui| {
                             ui.add(egui::Label::new(egui::RichText::new(t!("studio.fixed_res_notice")).font(theme::font(12.0)).color(WARN)).wrap());
                         });
+                    let nr = out.response.rect;
+                    ui.painter().set(shadow_slot, egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(115) }.as_shape(nr, 10.0).into());
+                    paint_specular_top(ui.painter(), nr, 10.0, 26);
                 });
         }
     }
@@ -1630,31 +1712,148 @@ fn pill_button_inner(
     style: pad::Style,
     tip: Option<&str>,
 ) -> bool {
-    let fill = if primary { ACCENT } else if active { BTN_ACTIVE } else { BTN_BG };
-    let text_col = if warn { WARN } else if primary || active { TEXT } else { TEXT2 };
-    let g = ui.painter().layout_no_wrap(label.to_string(), theme::strong(12.0), text_col);
+    let base_fill = if primary { ACCENT } else if active { BTN_ACTIVE } else { BTN_BG };
+    let hover_fill = if primary { ACCENT_HI } else if active { theme::mix(BTN_ACTIVE, ACCENT_HI, 0.25) } else { BTN_HOV };
+    let base_fg = if warn { WARN } else if primary || active { TEXT } else { TEXT2 };
+    let gal = ui.painter().layout_no_wrap(label.to_string(), theme::strong(12.0), Color32::PLACEHOLDER);
     let gw = glyph.map(|gl| icons::glyph_width(gl) + 5.0).unwrap_or(0.0);
-    let size = vec2(g.size().x + gw + 16.0, 24.0);
+    let size = vec2(gal.size().x + gw + 16.0, 24.0);
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
-    let bg = if resp.hovered() && !primary { BTN_HOV } else { fill };
-    ui.painter().rect_filled(rect, 7.0, bg);
-    if warn {
-        ui.painter().rect_stroke(rect, 7.0, Stroke::new(1.0, WARN.gamma_multiply(0.8)), egui::StrokeKind::Inside);
-    } else if active || primary {
-        ui.painter().rect_stroke(rect, 7.0, Stroke::new(1.0, ACCENT_HI.gamma_multiply(0.55)), egui::StrokeKind::Inside);
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hov = theme::anim(ui.ctx(), resp.id.with("h"), resp.hovered() || widgets::is_focused(&resp));
+    let press = theme::anim(ui.ctx(), resp.id.with("d"), resp.is_pointer_button_down_on());
+    let draw_rect = rect.translate(vec2(0.0, 0.6 * press));
+    let bg = theme::mix(base_fill, hover_fill, hov);
+    let p = ui.painter();
+    if primary || warn || (active && hov > 0.01) {
+        let glow_col = if warn { WARN } else { ACCENT };
+        let glow_a = if primary { 0.26 + 0.14 * hov } else if warn { 0.22 } else { 0.22 * hov };
+        fx::glow(p, draw_rect, 7.0, glow_col.gamma_multiply(glow_a), 8.0);
     }
-    let mut x = rect.left() + 8.0;
+    p.rect_filled(draw_rect, 7.0, bg);
+    if primary || active || hov > 0.05 {
+        let hi_a = if primary { 48.0 } else if active { 32.0 } else { 22.0 * hov } as u8;
+        paint_specular_top(p, draw_rect, 7.0, hi_a);
+    }
+    if warn {
+        p.rect_stroke(draw_rect, 7.0, Stroke::new(1.0, WARN.gamma_multiply(0.85)), egui::StrokeKind::Inside);
+    } else if active || primary {
+        p.rect_stroke(draw_rect, 7.0, Stroke::new(1.0, ACCENT_HI.gamma_multiply(0.6 + 0.25 * hov)), egui::StrokeKind::Inside);
+    } else if hov > 0.01 {
+        p.rect_stroke(draw_rect, 7.0, Stroke::new(1.0, theme::line_strong().gamma_multiply(hov)), egui::StrokeKind::Inside);
+    }
+    let fg = if !primary && !active && !warn && hov > 0.01 { theme::mix(base_fg, TEXT, hov) } else { base_fg };
+    let mut x = draw_rect.left() + 8.0;
     if let Some(gl) = glyph {
         let w = icons::glyph_width(gl);
-        icons::glyph(ui.painter(), pos2(x + w * 0.5, rect.center().y), gl, style);
+        icons::glyph(p, pos2(x + w * 0.5, draw_rect.center().y), gl, style);
         x += w + 5.0;
     }
-    ui.painter().galley(pos2(x, rect.center().y - g.size().y / 2.0), g, text_col);
+    p.galley(pos2(x, draw_rect.center().y - gal.size().y / 2.0), gal, fg);
+    widgets::ring(ui, &resp, 7.0);
     let resp = match tip {
         Some(text) => resp.on_hover_text(text),
         None => resp,
     };
     resp.clicked()
+}
+
+fn paint_specular_top(p: &egui::Painter, r: Rect, radius: f32, alpha: u8) {
+    if alpha == 0 || r.width() <= radius * 2.0 {
+        return;
+    }
+    let inset = radius.min(r.width() * 0.25);
+    let top_hi = Rect::from_min_size(r.min + vec2(inset, 1.0), vec2((r.width() - inset * 2.0).max(0.0), 1.0));
+    p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(alpha));
+}
+
+fn edges_cursor(e: Edges) -> egui::CursorIcon {
+    match (e.left, e.right, e.top, e.bottom) {
+        (true, false, true, false) | (false, true, false, true) => egui::CursorIcon::ResizeNwSe,
+        (false, true, true, false) | (true, false, false, true) => egui::CursorIcon::ResizeNeSw,
+        (true, _, _, _) | (_, true, _, _) => egui::CursorIcon::ResizeHorizontal,
+        (_, _, true, _) | (_, _, _, true) => egui::CursorIcon::ResizeVertical,
+        _ => egui::CursorIcon::Grab,
+    }
+}
+
+/// Draws subtle glowing magnetic snap guide lines across `canvas` whenever an active
+/// divider, resize, or move drag aligns with a `SNAP_STOPS` landmark (`25%`, `33%`,
+/// `50%`, `67%`, `75%`) or another pane's edge on the same monitor.
+fn paint_snap_guides(p: &egui::Painter, slots: &[PaneSlot], drag: &Option<DragMode>, canvas: Rect, active_mon: usize, mon_count: usize) {
+    let mut xs: Vec<u16> = Vec::new();
+    let mut ys: Vec<u16> = Vec::new();
+    let push_if_snapped = |val: u16, peers: &[u16], out: &mut Vec<u16>| {
+        if val == 0 || val == NORM_SCALE {
+            return;
+        }
+        if (SNAP_STOPS.contains(&val) || peers.contains(&val)) && !out.contains(&val) {
+            out.push(val);
+        }
+    };
+    match drag {
+        Some(DragMode::Divider { divider, .. }) => {
+            if let Some(&i) = divider.neg.first() && i < slots.len() {
+                match divider.axis {
+                    Axis::Vertical => push_if_snapped(slots[i].rect.right(), &[], &mut xs),
+                    Axis::Horizontal => push_if_snapped(slots[i].rect.bottom(), &[], &mut ys),
+                }
+            }
+        }
+        Some(DragMode::Resize { pane, edges, .. }) => {
+            if let Some(s) = slots.get(*pane) && slot_monitor(s, mon_count) == active_mon {
+                if edges.left || edges.right {
+                    let vx = peer_edges(slots, *pane, Axis::Vertical);
+                    if edges.left {
+                        push_if_snapped(s.rect.x, &vx, &mut xs);
+                    }
+                    if edges.right {
+                        push_if_snapped(s.rect.right(), &vx, &mut xs);
+                    }
+                }
+                if edges.top || edges.bottom {
+                    let vy = peer_edges(slots, *pane, Axis::Horizontal);
+                    if edges.top {
+                        push_if_snapped(s.rect.y, &vy, &mut ys);
+                    }
+                    if edges.bottom {
+                        push_if_snapped(s.rect.bottom(), &vy, &mut ys);
+                    }
+                }
+            }
+        }
+        Some(DragMode::Move { pane, .. }) => {
+            if let Some(s) = slots.get(*pane) && slot_monitor(s, mon_count) == active_mon {
+                let vx = peer_edges(slots, *pane, Axis::Vertical);
+                let vy = peer_edges(slots, *pane, Axis::Horizontal);
+                push_if_snapped(s.rect.x, &vx, &mut xs);
+                push_if_snapped(s.rect.right(), &vx, &mut xs);
+                push_if_snapped(s.rect.y, &vy, &mut ys);
+                push_if_snapped(s.rect.bottom(), &vy, &mut ys);
+            }
+        }
+        None => return,
+    }
+    let s = f32::from(NORM_SCALE);
+    let show_glow = theme::effects();
+    let glow_stroke = Stroke::new(3.0, ACCENT.gamma_multiply(0.28));
+    let line_stroke = Stroke::new(1.0, ACCENT_HI.gamma_multiply(0.85));
+    for x in xs {
+        let px = canvas.left() + f32::from(x) / s * canvas.width();
+        let pts = [pos2(px, canvas.top()), pos2(px, canvas.bottom())];
+        if show_glow {
+            p.line_segment(pts, glow_stroke);
+        }
+        p.extend(egui::Shape::dashed_line(&pts, line_stroke, 6.0, 4.0));
+    }
+    for y in ys {
+        let py = canvas.top() + f32::from(y) / s * canvas.height();
+        let pts = [pos2(canvas.left(), py), pos2(canvas.right(), py)];
+        if show_glow {
+            p.line_segment(pts, glow_stroke);
+        }
+        p.extend(egui::Shape::dashed_line(&pts, line_stroke, 6.0, 4.0));
+    }
 }
 
 fn paint_corner_handles(p: &egui::Painter, r: Rect, color: Color32, len: f32) {
@@ -1678,7 +1877,7 @@ fn paint_corner_handles(p: &egui::Painter, r: Rect, color: Color32, len: f32) {
 fn preset_list(count: usize, monitors: usize) -> Vec<(&'static str, LayoutPreset, Option<&'static str>)> {
     let mut list = Vec::new();
     if monitors >= 2 && count >= 2 {
-        list.push((t!("game.layout_monitors"), LayoutPreset::MultiMonitor, Some("Spread players across your connected monitors")));
+        list.push((t!("game.layout_monitors"), LayoutPreset::MultiMonitor, Some(t!("studio.tip_multi_monitor"))));
     }
     if count == 3 {
         list.push((t!("game.layout_top2"), LayoutPreset::TopTwo, None));

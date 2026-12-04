@@ -777,6 +777,10 @@ studio.pad_back = Terug
 studio.pad_sync = VSync
 studio.pad_available = Controller
 studio.fixed_res_notice = Het spel behield de huidige resolutie — kies het nieuwe formaat in de video-instellingen of herstart om toe te passen (indeling is opgeslagen)
+studio.tip_monitor = Bewerk dit scherm direct hier op je hoofdscherm
+studio.tip_rotate = Draai dit vak 90° met de klok mee (R) — handig voor gekantelde laptops of tafelmodus
+studio.tip_move_monitor = Verplaats deze speler naar het volgende scherm (M)
+studio.tip_multi_monitor = Verdeel spelers over je aangesloten schermen
 
 game.adv_fps = Framerate-limiet
 game.adv_fps_display = Scherm volgen

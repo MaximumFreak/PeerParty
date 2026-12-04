@@ -763,6 +763,10 @@ studio.pad_back = 戻る
 studio.pad_sync = VSync
 studio.pad_available = コントローラー
 studio.fixed_res_notice = ゲームが現在の解像度を維持しました — ビデオ設定で新しいサイズを選ぶか、再起動すると適用されます（レイアウトは保存されます）
+studio.tip_monitor = このモニターをメイン画面上でそのまま編集します
+studio.tip_rotate = このペインを時計回りに90°回転 (R) — 横置きノートPCやテーブルプレイに最適
+studio.tip_move_monitor = このプレイヤーを次のモニターへ移動 (M)
+studio.tip_multi_monitor = 接続されているモニターにプレイヤーを振り分けます
 
 game.adv_fps = フレームレート上限
 game.adv_fps_display = 画面に合わせる

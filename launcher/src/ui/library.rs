@@ -415,18 +415,44 @@ impl App {
                         .inner;
                     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                     let selected = self.lib.selected.as_deref() == Some(key.as_str());
-                    let hot = theme::anim(ui.ctx(), resp.id.with("hot"), resp.hovered());
+                    let running = !self.sessions.running(&key).is_empty();
+                    let can_play = !running || self.sessions.pending.iter().any(|pend| pend.key == key);
+                    let qp_rect = Rect::from_center_size(pos2(rect.right() - 26.0, rect.center().y), Vec2::splat(28.0));
+                    let qp_hovered = can_play && self.welcome.is_none() && hover_in(ui, qp_rect).is_some();
+                    let hot = theme::anim(ui.ctx(), resp.id.with("hot"), resp.hovered() || qp_hovered);
+                    let sel = theme::anim(ui.ctx(), resp.id.with("sel"), selected);
                     let p = ui.painter().clone();
-                    if selected {
-                        fx::glow(&p, rect, 10.0, ACCENT.gamma_multiply(0.3), 10.0);
-                        fx::gradient(&p, rect, 10.0, false, &[(0.0, theme::mix(theme::CARD, ACCENT, 0.35)), (1.0, theme::CARD)]);
+                    if sel > 0.01 {
+                        fx::glow(&p, rect, 10.0, ACCENT.gamma_multiply(0.3 * sel), 10.0);
+                        fx::gradient(
+                            &p,
+                            rect,
+                            10.0,
+                            false,
+                            &[(0.0, theme::mix(theme::mix(theme::CARD, theme::CARD_HI, hot), ACCENT, 0.35 * sel)), (1.0, theme::mix(theme::CARD, theme::CARD_HI, hot * 0.5))],
+                        );
                     } else {
                         p.rect_filled(rect, 10.0, theme::mix(theme::CARD, theme::CARD_HI, hot));
                     }
-                    if let Some(at) = hover_in(ui, rect) {
+                    if hot > 0.01 || sel > 0.01 {
+                        let top_hi = Rect::from_min_size(rect.min + vec2(10.0, 1.0), vec2((rect.width() - 20.0).max(0.0), 1.0));
+                        p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((24.0 * hot.max(sel)) as u8));
+                    }
+                    if let Some(at) = hover_in(ui, rect).filter(|_| self.welcome.is_none()) {
                         fx::spotlight(&p, rect, 10.0, at, 220.0, Color32::from_white_alpha((14.0 * hot) as u8));
                     }
-                    p.rect_stroke(rect, 10.0, Stroke::new(1.0, if selected { ACCENT_HI.gamma_multiply(0.6) } else { theme::line() }), StrokeKind::Inside);
+                    let list_focused = widgets::nav_mode() && ui.ctx().memory(|m| m.focused()).is_none();
+                    if selected && list_focused {
+                        fx::focus_ring(&p, rect, 10.0);
+                    } else {
+                        let stroke_col = if sel > 0.01 {
+                            let alpha = if widgets::nav_mode() { 0.45 * sel } else { 0.65 * sel };
+                            theme::mix(theme::line(), ACCENT_HI, alpha)
+                        } else {
+                            theme::mix(theme::line(), theme::line_strong(), hot)
+                        };
+                        p.rect_stroke(rect, 10.0, Stroke::new(1.0, stroke_col), StrokeKind::Inside);
+                    }
                     let icon = Rect::from_min_size(rect.min + vec2(10.0, 7.0), Vec2::splat(rect.height() - 14.0));
                     match self.icons.icons.get(&key) {
                         Some(IconSlot::Ready(tex)) => {
@@ -437,20 +463,24 @@ impl App {
                             p.rect_filled(icon, 6.0, theme::tint_for(&g.name));
                         }
                     }
+                    let show_qp = hot > 0.05 && can_play && self.welcome.is_none();
+                    let qp_reserve = if can_play && self.welcome.is_none() { 36.0 * hot } else { 0.0 };
                     let origin = self.origin(g, &key);
-                    let bw = p.layout_no_wrap(origin.to_string(), theme::strong(11.0), TEXT).size().x + 14.0;
-                    let running = !self.sessions.running(&key).is_empty();
+                    let bw = (p.layout_no_wrap(origin.to_string(), theme::strong(11.0), TEXT).size().x + 14.0).min(110.0);
                     let players = self.settings.options(&key).players;
+                    let live_lbl = t!("library.live");
+                    let live_w = if running { p.layout_no_wrap(live_lbl.into(), theme::strong(10.5), theme::GOOD).size().x + 22.0 } else { 0.0 };
                     let pw = if players > 1 && !running {
                         p.layout_no_wrap(format!("{players}P"), theme::strong(11.0), Color32::WHITE).size().x + 14.0
                     } else {
                         0.0
                     };
-                    let extra_right = if running { 24.0 } else if pw > 0.0 { pw + 6.0 } else { 0.0 };
-                    let badge_left = rect.right() - 14.0 - bw - extra_right;
+                    let extra_right = if running { live_w + 6.0 } else if pw > 0.0 { pw + 6.0 } else { 0.0 };
+                    let right_anchor = rect.right() - 14.0 - qp_reserve;
+                    let badge_left = right_anchor - bw - extra_right;
                     let tx = icon.right() + 12.0;
                     let text_w = (badge_left - tx - 12.0).max(40.0);
-                    let clip = Rect::from_min_max(pos2(tx, rect.top()), pos2(badge_left - 8.0, rect.bottom()));
+                    let clip = Rect::from_min_max(pos2(tx, rect.top()), pos2((badge_left - 8.0).max(tx), rect.bottom()));
                     let mut name_job = egui::text::LayoutJob::simple_singleline(g.name.clone(), theme::strong(14.5), TEXT);
                     name_job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
                     let name_gal = p.layout_job(name_job);
@@ -459,16 +489,36 @@ impl App {
                     path_job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
                     let path_gal = p.layout_job(path_job);
                     p.with_clip_rect(clip).galley(pos2(tx, rect.center().y + 3.0), path_gal, TEXT3);
-                    widgets::badge(&p, pos2(rect.right() - 14.0 - bw, rect.center().y - 10.0), origin, TEXT2, false);
+                    widgets::badge_capped(&p, pos2(right_anchor - bw, rect.center().y - 10.0), origin, TEXT2, false, 110.0);
                     if running {
-                        fx::dot(&p, pos2(rect.right() - 30.0 - bw, rect.center().y), 4.5, theme::GOOD);
+                        let lr = Rect::from_min_size(pos2(right_anchor - bw - 6.0 - live_w, rect.center().y - 10.0), vec2(live_w, 20.0));
+                        p.rect_filled(lr, 10.0, Color32::from_black_alpha(185));
+                        p.rect_stroke(lr, 10.0, Stroke::new(1.0, theme::GOOD.gamma_multiply(0.6)), StrokeKind::Inside);
+                        fx::dot(&p, pos2(lr.left() + 9.5, lr.center().y), 3.2, theme::GOOD);
+                        p.text(pos2(lr.left() + 16.5, lr.center().y), Align2::LEFT_CENTER, live_lbl, theme::strong(10.5), theme::GOOD);
                     } else if pw > 0.0 {
-                        widgets::badge(&p, pos2(rect.right() - 14.0 - bw - 6.0 - pw, rect.center().y - 10.0), &format!("{players}P"), ACCENT, false);
+                        widgets::badge(&p, pos2(right_anchor - bw - 6.0 - pw, rect.center().y - 10.0), &format!("{players}P"), ACCENT, false);
                     }
-                    if resp.clicked() {
+                    let mut quick_played = false;
+                    if show_qp {
+                        let qp_resp = ui
+                            .interact(qp_rect, resp.id.with("quick-play"), Sense::click())
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(t!("game.play"));
+                        let qhot = theme::anim(ui.ctx(), resp.id.with("qhot"), qp_resp.hovered());
+                        fx::glow(&p, qp_rect, 14.0, ACCENT.gamma_multiply((0.32 + 0.25 * qhot) * hot), 8.0);
+                        p.circle_filled(qp_rect.center(), 14.0, theme::mix(ACCENT, ACCENT_HI, 0.35 * qhot).gamma_multiply(hot));
+                        p.circle_stroke(qp_rect.center(), 14.0, Stroke::new(1.0, Color32::from_white_alpha((90.0 * hot) as u8)));
+                        Icon::Play.paint(&p, qp_rect.center() + vec2(1.0, 0.0), 12.5, Color32::WHITE.gamma_multiply(hot));
+                        if qp_resp.clicked() {
+                            actions.push(Action::Play(key.clone()));
+                            quick_played = true;
+                        }
+                    }
+                    if !quick_played && resp.clicked() {
                         actions.push(Action::Select(key.clone()));
                     }
-                    if resp.double_clicked() {
+                    if !quick_played && resp.double_clicked() {
                         actions.push(Action::Play(key.clone()));
                     }
                     resp.context_menu(|ui| self.menu(ui, g, &key, &mut actions));

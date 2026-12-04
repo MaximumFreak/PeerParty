@@ -763,6 +763,10 @@ studio.pad_back = 뒤로
 studio.pad_sync = VSync
 studio.pad_available = 컨트롤러
 studio.fixed_res_notice = 게임이 현재 해상도를 유지했습니다 — 비디오 설정에서 새 크기를 선택하거나 다시 시작하면 적용됩니다 (레이아웃은 저장됩니다)
+studio.tip_monitor = 이 모니터를 기본 화면에서 바로 편집합니다
+studio.tip_rotate = 이 창을 시계 방향으로 90° 회전 (R) — 세로 노트북이나 테이블 플레이에 유용
+studio.tip_move_monitor = 이 플레이어를 다음 모니터로 이동 (M)
+studio.tip_multi_monitor = 연결된 모니터에 플레이어를 나눠 배치합니다
 
 game.adv_fps = 프레임 속도 제한
 game.adv_fps_display = 화면에 맞춤

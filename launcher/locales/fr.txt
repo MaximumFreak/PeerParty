@@ -777,6 +777,10 @@ studio.pad_back = Retour
 studio.pad_sync = VSync
 studio.pad_available = Manette
 studio.fixed_res_notice = Le jeu a conservé sa résolution actuelle — choisissez la nouvelle taille dans ses paramètres vidéo ou redémarrez pour l'appliquer (disposition enregistrée)
+studio.tip_monitor = Modifier cet écran directement ici sur votre écran principal
+studio.tip_rotate = Pivoter ce panneau de 90° dans le sens horaire (R) — idéal pour un portable sur le côté ou en mode table
+studio.tip_move_monitor = Déplacer ce joueur vers l'écran suivant (M)
+studio.tip_multi_monitor = Répartir les joueurs sur vos écrans connectés
 
 game.adv_fps = Limite d’images par seconde
 game.adv_fps_display = Fréquence de l’écran

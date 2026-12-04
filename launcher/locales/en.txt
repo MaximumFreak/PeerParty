@@ -794,6 +794,10 @@ studio.pad_back = Back
 studio.pad_sync = VSync
 studio.pad_available = Controller
 studio.fixed_res_notice = Game kept its current resolution — pick the new size in its video settings or restart to apply (layout is saved)
+studio.tip_monitor = Edit this monitor right here on your main screen
+studio.tip_rotate = Rotate this pane 90° clockwise (R) — great for sideways laptops or tabletop play
+studio.tip_move_monitor = Move this player to the next monitor (M)
+studio.tip_multi_monitor = Spread players across your connected monitors
 
 game.adv_fps = Frame rate cap
 game.adv_fps_display = Match display

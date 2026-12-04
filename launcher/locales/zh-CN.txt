@@ -763,6 +763,10 @@ studio.pad_back = 返回
 studio.pad_sync = VSync
 studio.pad_available = 手柄
 studio.fixed_res_notice = 游戏保持了当前分辨率 — 请在视频设置中选择新尺寸或重启游戏生效（布局已保存）
+studio.tip_monitor = 直接在主屏幕上编辑此显示器的布局
+studio.tip_rotate = 将此窗格顺时针旋转 90° (R) — 适合侧放笔记本或桌面对坐游玩
+studio.tip_move_monitor = 将此玩家移至下一台显示器 (M)
+studio.tip_multi_monitor = 将玩家分配到已连接的多台显示器上
 
 game.adv_fps = 帧率上限
 game.adv_fps_display = 与显示器一致
