@@ -10,15 +10,18 @@
 
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Color32, CornerRadius, Key, Modifiers, OutputCommand, Pos2, Rect, RichText, Stroke, StrokeKind, Vec2, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, CornerRadius, Key, Modifiers, OutputCommand, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 use peerparty_protocol::session::PaneSlot;
 
+use super::input_hub::{KbmDeviceInfo, KbmKind};
 use super::layout_studio::{LayoutStudio, PLAYER_COLORS, StudioAction, StudioInfo, StudioPad, StudioSync};
-use super::pad::Style;
+use super::pad::{DeviceInfo, DevicePin, Style};
 use super::perf::{IssueSeverity, PerfSnapshot};
 use super::render;
+use crate::launch::{InstanceInputMode, InstanceInputs, KbmDeviceBinding, PadPortBinding};
 use crate::t;
 use crate::ui::icons::{Glyph, Icon};
+use crate::ui::input_stage::{StageDevice, apply_preset_pads_only, apply_preset_split_kbm, multi_mouse_in};
 use crate::ui::shell_chrome::{self, BOTTOM_BAR_H, TOP_BAR_H};
 use crate::ui::store::Prefs;
 use crate::ui::theme::{self, ACCENT, ACCENT_HI, BG, CARD, CARD_HI, GOOD, R_MD, SURFACE, TEXT, TEXT2, TEXT3, WARN};
@@ -33,10 +36,13 @@ use super::unix::input;
 const ZOOM_OUT_MS: f32 = 190.0;
 const ZOOM_IN_MS: f32 = 155.0;
 const TAB_TRANSITION_SECS: f32 = 0.13;
-const SEAT_PULSE_SECS: f32 = 0.28;
 const TOAST_SHOW_SECS: f32 = 2.0;
 const TOAST_IN_SECS: f32 = 0.16;
 const TOAST_OUT_SECS: f32 = 0.24;
+const INPUT_DRAG_THRESHOLD: f32 = 4.0;
+const INPUT_DRAG_PICKUP_SECS: f32 = 0.12;
+const INPUT_DROP_RIPPLE_SECS: f32 = 0.32;
+const INPUT_SNAP_BACK_SECS: f32 = 0.18;
 /// How long to hold on the framed `Session` tab once all players are live before
 /// smoothly zooming into fullscreen gameplay (user can still click to enter immediately).
 const AUTO_ZOOM_READY_HOLD_SECS: f32 = 2.0;
@@ -45,6 +51,30 @@ struct ShellToast {
     text: String,
     color: Color32,
     at: Instant,
+}
+
+struct InputDrag {
+    device: StageDevice,
+    from_pane: Option<usize>,
+    origin: Pos2,
+    start_pos: Pos2,
+    ghost_pos: Pos2,
+    picked_at: Option<Instant>,
+    active: bool,
+}
+
+struct DropRipple {
+    pane: usize,
+    center: Pos2,
+    color: Color32,
+    started_at: Instant,
+}
+
+struct SnapBack {
+    device: StageDevice,
+    from: Pos2,
+    to: Pos2,
+    started_at: Instant,
 }
 
 /// Unified top-level tabs in the in-game shell: global launcher tabs stay pinned on the
@@ -123,6 +153,11 @@ pub struct ShellSessionView {
     #[allow(dead_code)]
     pub pad_active_mask: u32,
     pub closing: bool,
+    pub inputs_ready: bool,
+    pub profiles: Vec<InstanceInputs>,
+    pub kbm_devices: Vec<KbmDeviceInfo>,
+    pub pad_devices: Vec<DeviceInfo>,
+    pub seated_pads: Vec<Vec<String>>,
 }
 
 /// Per-pane visual rendering state used by the zoomed-out shell to draw crisp dark
@@ -182,10 +217,17 @@ pub enum ShellAction {
     DeclineInvite(usize, u64),
     InvitePeer(String),
     JoinPeer(String),
+    #[allow(dead_code)]
     SwapSeats(usize, usize),
+    #[allow(dead_code)]
     FreeSeat(usize),
+    #[allow(dead_code)]
     HandKbm(Option<usize>),
     ToggleKbmOff,
+    AssignInputDevice { target: usize, device: StageDevice },
+    UnassignInputDevice { target: usize, device: StageDevice },
+    SetLiveProfile { target: usize, profile: InstanceInputs },
+    ApplyLivePreset(Vec<InstanceInputs>),
     SetSync(StudioSync),
     SetFpsCap(u16),
     SetUpscale(bool),
@@ -460,14 +502,21 @@ pub struct ShellUi {
     focus_panel: bool,
     tab_anim_at: Option<Instant>,
     tab_slide_dir: f32,
-    seat_pulse_at: [Option<Instant>; 8],
     toast: Option<ShellToast>,
     next_wakeup: Option<Instant>,
     sparkline_focused: bool,
     last_nav_was_pad: bool,
     mouse_logged: bool,
     gamebar_tip: bool,
-    swap_from: Option<usize>,
+    selected_device: Option<StageDevice>,
+    pad_target_pane: Option<usize>,
+    focused_device: Option<StageDevice>,
+    input_drag: Option<InputDrag>,
+    drop_ripples: Vec<DropRipple>,
+    snap_backs: Vec<SnapBack>,
+    pane_rects: Vec<(usize, Rect)>,
+    inputs_last_tick: Instant,
+    inputs_any_active: bool,
     confirm_close: bool,
     confirm_close_focus: bool,
     pub last_frame: Instant,
@@ -524,14 +573,21 @@ impl ShellUi {
             focus_panel: false,
             tab_anim_at: None,
             tab_slide_dir: 0.0,
-            seat_pulse_at: [None; 8],
             toast: None,
             next_wakeup: None,
             sparkline_focused: false,
             last_nav_was_pad: false,
             mouse_logged: false,
             gamebar_tip: false,
-            swap_from: None,
+            selected_device: None,
+            pad_target_pane: None,
+            focused_device: None,
+            input_drag: None,
+            drop_ripples: Vec::new(),
+            snap_backs: Vec::new(),
+            pane_rects: Vec::new(),
+            inputs_last_tick: now,
+            inputs_any_active: false,
             confirm_close: false,
             confirm_close_focus: false,
             last_frame: now.checked_sub(Duration::from_secs(1)).unwrap_or(now),
@@ -608,10 +664,15 @@ impl ShellUi {
             || (self.animations
                 && self.opening
                 && self.tab_anim_at.is_some_and(|t| t.elapsed() < Duration::from_secs_f32(TAB_TRANSITION_SECS + 0.015)))
-            || (self.animations
-                && self.opening
+            || (self.opening
                 && self.tab == ShellTab::Inputs
-                && self.seat_pulse_at.iter().any(|t| t.is_some_and(|at| at.elapsed() < Duration::from_secs_f32(SEAT_PULSE_SECS + 0.015))))
+                && (self.input_drag.as_ref().is_some_and(|d| d.active)
+                    || (self.animations
+                        && (self.pad_target_pane.is_some()
+                            || self.selected_device.is_some()
+                            || self.inputs_any_active
+                            || !self.drop_ripples.is_empty()
+                            || !self.snap_backs.is_empty()))))
             || (self.animations
                 && self.opening
                 && self.toast.as_ref().is_some_and(|t| {
@@ -640,6 +701,139 @@ impl ShellUi {
         self.dirty = true;
     }
 
+    fn clear_inputs_interaction(&mut self) {
+        self.selected_device = None;
+        self.pad_target_pane = None;
+        self.focused_device = None;
+        self.input_drag = None;
+        self.drop_ripples.clear();
+        self.snap_backs.clear();
+        self.pane_rects.clear();
+        self.inputs_any_active = false;
+    }
+
+    fn spawn_drop_ripple(&mut self, pane: usize, center: Option<Pos2>) {
+        if !self.animations {
+            return;
+        }
+        let c = center
+            .or_else(|| self.pane_rects.iter().find(|(i, _)| *i == pane).map(|(_, r)| r.center()))
+            .unwrap_or(self.cursor);
+        let color = PLAYER_COLORS[pane % PLAYER_COLORS.len()];
+        self.drop_ripples.push(DropRipple { pane, center: c, color, started_at: Instant::now() });
+        self.dirty = true;
+    }
+
+    fn commit_target_pane_assign(&mut self, target: usize, view: &ShellSessionView, actions: &mut Vec<ShellAction>) {
+        if let Some(dev) = self.selected_device.take() {
+            let (_, label) = dev.name_entry();
+            let prev_owner = owner_of_device(&view.profiles, &dev).map(|(p, _)| p);
+            actions.push(ShellAction::AssignInputDevice { target, device: dev });
+            self.spawn_drop_ripple(target, None);
+            let msg = if prev_owner.is_some_and(|p| p != target) {
+                t!("shell.inputs_toast_moved", dev = label, n = target + 1)
+            } else {
+                t!("shell.inputs_toast_assigned", dev = label, n = target + 1)
+            };
+            self.show_toast(msg, PLAYER_COLORS[target % PLAYER_COLORS.len()]);
+        }
+        self.pad_target_pane = None;
+        self.arm_panel_focus();
+        self.dirty = true;
+    }
+
+    fn handle_esc_dismiss(
+        &mut self,
+        esc_handled: &mut bool,
+        modal_open: bool,
+        popup_open: bool,
+        wants_kb: bool,
+        push_release: bool,
+        events: &mut Vec<egui::Event>,
+        close_reason: &mut Option<&'static str>,
+    ) {
+        if *esc_handled {
+            return;
+        }
+        *esc_handled = true;
+        if modal_open {
+            if let Some(app) = self.app.as_mut() {
+                app.dismiss_embedded_modal();
+            }
+        } else if popup_open {
+            events.push(egui::Event::Key { key: Key::Escape, physical_key: Some(Key::Escape), pressed: true, repeat: false, modifiers: Modifiers::NONE });
+            if push_release {
+                events.push(egui::Event::Key { key: Key::Escape, physical_key: Some(Key::Escape), pressed: false, repeat: false, modifiers: Modifiers::NONE });
+            }
+        } else if wants_kb {
+            if let Some(id) = self.ctx.memory(|m| m.focused()) {
+                self.ctx.memory_mut(|m| m.surrender_focus(id));
+            }
+        } else if self.input_drag.take().is_some() {
+            self.dirty = true;
+        } else if self.pad_target_pane.is_some() || self.selected_device.is_some() {
+            self.pad_target_pane = None;
+            self.selected_device = None;
+            self.arm_panel_focus();
+            self.dirty = true;
+        } else if self.confirm_close {
+            self.confirm_close = false;
+            self.confirm_close_focus = false;
+            self.dirty = true;
+        } else {
+            *close_reason = Some("Esc");
+        }
+    }
+
+    fn handle_inputs_targeting_key(&mut self, vk: u32, view: &ShellSessionView, actions: &mut Vec<ShellAction>) -> bool {
+        if self.tab != ShellTab::Inputs || self.pad_target_pane.is_none() || self.selected_device.is_none() {
+            return false;
+        }
+        let total_players = view.total_players.max(view.player_count).max(1);
+        let mut cur_pane = self.pad_target_pane.unwrap_or(0).min(total_players - 1);
+        if !self.pane_rects.is_empty() && !self.pane_rects.iter().any(|(i, _)| *i == cur_pane) {
+            cur_pane = self.pane_rects[0].0;
+            self.pad_target_pane = Some(cur_pane);
+        }
+        let dir = match vk {
+            0x25 => Some(super::pad::LEFT),
+            0x26 => Some(super::pad::UP),
+            0x27 => Some(super::pad::RIGHT),
+            0x28 => Some(super::pad::DOWN),
+            _ => None,
+        };
+        if let Some(d) = dir {
+            widgets::set_nav_mode(true);
+            let next = step_target_pane(cur_pane, d, &self.pane_rects, total_players);
+            self.pad_target_pane = Some(next);
+            self.dirty = true;
+            return true;
+        }
+        if vk == 0x0D || vk == 0x20 {
+            self.commit_target_pane_assign(cur_pane, view, actions);
+            return true;
+        }
+        if vk == 0x2E || vk == 0x08 {
+            self.commit_target_pane_unassign(view, actions);
+            return true;
+        }
+        false
+    }
+
+    fn commit_target_pane_unassign(&mut self, view: &ShellSessionView, actions: &mut Vec<ShellAction>) {
+        if let Some(dev) = self.selected_device.clone()
+            && let Some((owner, _)) = owner_of_device(&view.profiles, &dev)
+        {
+            let (_, label) = dev.name_entry();
+            actions.push(ShellAction::UnassignInputDevice { target: owner, device: dev });
+            self.show_toast(t!("shell.inputs_toast_unassigned", dev = label, n = owner + 1), ACCENT_HI);
+            self.selected_device = None;
+            self.pad_target_pane = None;
+            self.arm_panel_focus();
+            self.dirty = true;
+        }
+    }
+
     /// Switches the active top-level tab with directional cross-fade/slide choreography and
     /// optional panel-first focus (used for gamepad navigation).
     fn switch_tab(&mut self, next: ShellTab, focus_panel: bool) {
@@ -652,8 +846,7 @@ impl ShellUi {
         self.tab_slide_dir = if new_idx >= old_idx { 1.0 } else { -1.0 };
         self.tab_anim_at = Some(Instant::now());
         self.tab = next;
-        self.seat_pulse_at = [None; 8];
-        self.swap_from = None;
+        self.clear_inputs_interaction();
         self.confirm_close = false;
         self.confirm_close_focus = false;
         self.ctx.memory_mut(|m| {
@@ -758,7 +951,6 @@ impl ShellUi {
         self.pad_repeat.reset();
         self.tab_anim_at = None;
         self.tab_slide_dir = 0.0;
-        self.seat_pulse_at = [None; 8];
         self.toast = None;
         self.next_wakeup = None;
         self.sparkline_focused = false;
@@ -772,7 +964,7 @@ impl ShellUi {
         self.mouse_logged = false;
         self.confirm_close = false;
         self.confirm_close_focus = false;
-        self.swap_from = None;
+        self.clear_inputs_interaction();
         self.esc_prev = super::desktop::key_down(0x1B);
         let dummy = super::desktop::Rect { left: 0, top: 0, right: w as i32, bottom: h as i32 };
         let init_pad = StudioPad { buttons: initial_pad, ..StudioPad::default() };
@@ -827,7 +1019,7 @@ impl ShellUi {
         self.ready_since = None;
         self.confirm_close = false;
         self.confirm_close_focus = false;
-        self.swap_from = None;
+        self.clear_inputs_interaction();
         self.focus_panel = false;
         self.pad_repeat.reset();
         self.anim_at = Instant::now();
@@ -857,9 +1049,8 @@ impl ShellUi {
         self.ready_since = None;
         self.confirm_close = false;
         self.confirm_close_focus = false;
-        self.swap_from = None;
+        self.clear_inputs_interaction();
         self.focus_panel = false;
-        self.seat_pulse_at = [None; 8];
         self.toast = None;
         self.next_wakeup = None;
         self.sparkline_focused = false;
@@ -1093,21 +1284,9 @@ impl ShellUi {
             self.alt_down = alt_now;
             self.dirty = true;
         }
+        let mut esc_handled = false;
         if esc_now && !self.esc_prev {
-            if modal_open {
-                if let Some(app) = self.app.as_mut() {
-                    app.dismiss_embedded_modal();
-                }
-            } else if popup_open {
-                events.push(egui::Event::Key { key: Key::Escape, physical_key: Some(Key::Escape), pressed: true, repeat: false, modifiers: Modifiers::NONE });
-                events.push(egui::Event::Key { key: Key::Escape, physical_key: Some(Key::Escape), pressed: false, repeat: false, modifiers: Modifiers::NONE });
-            } else if wants_kb {
-                if let Some(id) = self.ctx.memory(|m| m.focused()) {
-                    self.ctx.memory_mut(|m| m.surrender_focus(id));
-                }
-            } else {
-                close_reason = Some("Esc");
-            }
+            self.handle_esc_dismiss(&mut esc_handled, modal_open, popup_open, wants_kb, true, &mut events, &mut close_reason);
         }
         self.esc_prev = esc_now;
 
@@ -1154,15 +1333,47 @@ impl ShellUi {
                     if let Some(id) = self.ctx.memory(|m| m.focused()) {
                         self.ctx.memory_mut(|m| m.surrender_focus(id));
                     }
+                } else if self.input_drag.take().is_some() {
+                    self.dirty = true;
+                } else if self.pad_target_pane.is_some() || self.selected_device.is_some() {
+                    self.pad_target_pane = None;
+                    self.selected_device = None;
+                    self.arm_panel_focus();
+                    self.dirty = true;
                 } else if self.confirm_close {
                     self.confirm_close = false;
                     self.confirm_close_focus = false;
                     self.dirty = true;
-                } else if self.swap_from.is_some() {
-                    self.swap_from = None;
-                    self.dirty = true;
                 } else {
                     close_reason = Some("controller B");
+                }
+            } else if self.tab == ShellTab::Inputs && self.pad_target_pane.is_some() && self.selected_device.is_some() {
+                // Controller pane-targeting mode: D-pad moves the glowing target halo between
+                // dimmed live panes, South (A) assigns + ripples, West (X) unassigns if owned.
+                let total_players = view.total_players.max(view.player_count).max(1);
+                let mut cur_pane = self.pad_target_pane.unwrap_or(0).min(total_players - 1);
+                if !self.pane_rects.is_empty() && !self.pane_rects.iter().any(|(i, _)| *i == cur_pane) {
+                    cur_pane = self.pane_rects[0].0;
+                    self.pad_target_pane = Some(cur_pane);
+                }
+                if nav_fire & dir_mask != 0 {
+                    let next = step_target_pane(cur_pane, nav_fire & dir_mask, &self.pane_rects, total_players);
+                    self.pad_target_pane = Some(next);
+                    self.dirty = true;
+                } else if pressed_pad & super::pad::SOUTH != 0 {
+                    self.commit_target_pane_assign(cur_pane, view, &mut actions);
+                } else if pressed_pad & super::pad::WEST != 0 {
+                    self.commit_target_pane_unassign(view, &mut actions);
+                }
+            } else if self.tab == ShellTab::Inputs && pressed_pad & super::pad::WEST != 0 {
+                // Pressing X (West) on a focused device card in the sidebar unassigns it cleanly.
+                if let Some(dev) = self.focused_device.clone().or_else(|| self.selected_device.clone())
+                    && let Some((owner, _)) = owner_of_device(&view.profiles, &dev)
+                {
+                    let (_, label) = dev.name_entry();
+                    actions.push(ShellAction::UnassignInputDevice { target: owner, device: dev });
+                    self.show_toast(t!("shell.inputs_toast_unassigned", dev = label, n = owner + 1), ACCENT_HI);
+                    self.dirty = true;
                 }
             } else if self.tab != ShellTab::Layout && nav_fire != 0 {
                 // When nothing is focused yet, arm panel-first focus so the focus ring lands
@@ -1206,26 +1417,10 @@ impl ShellUi {
                     if down {
                         self.last_nav_was_pad = false;
                         if vk == 0x1B {
-                            if modal_open {
-                                if let Some(app) = self.app.as_mut() {
-                                    app.dismiss_embedded_modal();
-                                }
-                            } else if popup_open {
-                                events.push(egui::Event::Key { key: Key::Escape, physical_key: Some(Key::Escape), pressed: true, repeat: false, modifiers: Modifiers::NONE });
-                            } else if wants_kb {
-                                if let Some(id) = self.ctx.memory(|m| m.focused()) {
-                                    self.ctx.memory_mut(|m| m.surrender_focus(id));
-                                }
-                            } else if self.confirm_close {
-                                self.confirm_close = false;
-                                self.confirm_close_focus = false;
-                                self.dirty = true;
-                            } else if self.swap_from.is_some() {
-                                self.swap_from = None;
-                                self.dirty = true;
-                            } else {
-                                close_reason = Some("Esc");
-                            }
+                            self.handle_esc_dismiss(&mut esc_handled, modal_open, popup_open, wants_kb, false, &mut events, &mut close_reason);
+                            continue;
+                        }
+                        if !modal_or_popup && self.handle_inputs_targeting_key(vk, view, &mut actions) {
                             continue;
                         }
                         if vk == 0x09 && mods.ctrl && !mods.alt {
@@ -1494,6 +1689,7 @@ impl ShellUi {
         }
         if self.studio.active_monitor != prev_mon {
             let mon = self.studio.active_monitor;
+            self.pad_target_pane = None;
             actions.push(ShellAction::SwitchStageMonitor(mon));
             self.show_toast(t!("shell.toast_monitor", n = mon + 1), ACCENT_HI);
         }
@@ -1564,6 +1760,7 @@ impl ShellUi {
 
         // 1. Paint 4 ambient backdrop quads AROUND `stage_rect` so Layer 1 live game panes
         // inside `stage_rect` remain 100% crisp, un-dimmed, and native HDR/SDR.
+        let mut clicked_mon_pill = false;
         let bg_painter = ui.ctx().layer_painter(egui::LayerId::background());
         if self.tab == ShellTab::Library {
             bg_painter.rect_filled(Rect::from_min_size(Pos2::ZERO, screen), 0.0, backdrop);
@@ -1622,14 +1819,20 @@ impl ShellUi {
                 bg_painter.rect_stroke(sr.expand(4.0), CornerRadius::same(13), Stroke::new(3.0, outer_glow), StrokeKind::Outside);
                 bg_painter.rect_stroke(sr.expand(1.5), CornerRadius::same(10), Stroke::new(1.8, border_col), StrokeKind::Outside);
                 if !view.closing && self.tab != ShellTab::Layout && sr.width() > 180.0 {
-                    let mut clicked_mon_pill = false;
                     if view.monitor_count > 1 {
+                        // Paint monitor pills above the dimmed Inputs pane overlay so they stay
+                        // legible and never get covered by the glass scrim.
+                        let mon_painter = if self.tab == ShellTab::Inputs {
+                            ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("shell-stage-mon-pills")))
+                        } else {
+                            bg_painter.clone()
+                        };
                         let mut mx = sr.left() + 10.0;
                         let my = sr.top() + 10.0;
                         for m in 0..view.monitor_count {
                             let active_m = self.studio.active_monitor == m;
                             let lbl = format!("M{}", m + 1);
-                            let gal = bg_painter.layout_no_wrap(lbl, theme::strong(11.0), if active_m { Color32::WHITE } else { TEXT2 });
+                            let gal = mon_painter.layout_no_wrap(lbl, theme::strong(11.0), if active_m { Color32::WHITE } else { TEXT2 });
                             let mr = Rect::from_min_size(pos2(mx, my), gal.size() + vec2(14.0, 8.0));
                             let hov_m = mr.contains(cursor) && self.pointer_visible && !egui::Popup::is_any_open(ui.ctx()) && !ui.ctx().is_pointer_over_egui();
                             if hov_m {
@@ -1641,13 +1844,13 @@ impl ShellUi {
                             } else {
                                 theme::mix(Color32::from_rgba_unmultiplied(18, 22, 32, 215), CARD_HI, hot * 0.7)
                             };
-                            bg_painter.rect_filled(mr, 6.0, fill);
+                            mon_painter.rect_filled(mr, 6.0, fill);
                             if active_m || hot > 0.05 {
                                 let top_hi = Rect::from_min_size(mr.min + vec2(6.0, 1.0), vec2((mr.width() - 12.0).max(0.0), 1.0));
-                                bg_painter.rect_filled(top_hi, 0.5, Color32::from_white_alpha(if active_m { 44 } else { (24.0 * hot) as u8 }));
+                                mon_painter.rect_filled(top_hi, 0.5, Color32::from_white_alpha(if active_m { 44 } else { (24.0 * hot) as u8 }));
                             }
-                            bg_painter.rect_stroke(mr, 6.0, Stroke::new(1.0, if active_m { ACCENT_HI } else { theme::mix(theme::line_strong(), ACCENT_HI, hot * 0.6) }), StrokeKind::Inside);
-                            bg_painter.galley(mr.center() - gal.size() * 0.5, gal, Color32::WHITE);
+                            mon_painter.rect_stroke(mr, 6.0, Stroke::new(1.0, if active_m { ACCENT_HI } else { theme::mix(theme::line_strong(), ACCENT_HI, hot * 0.6) }), StrokeKind::Inside);
+                            mon_painter.galley(mr.center() - gal.size() * 0.5, gal, Color32::WHITE);
                             if pressed_now && hov_m {
                                 self.studio.active_monitor = m;
                                 clicked_mon_pill = true;
@@ -1655,7 +1858,14 @@ impl ShellUi {
                             mx = mr.right() + 6.0;
                         }
                     }
-                    let hovered_stage = sr.contains(cursor) && self.pointer_visible && !clicked_mon_pill && !egui::Popup::is_any_open(ui.ctx()) && !ui.ctx().is_pointer_over_egui();
+                    // On `ShellTab::Inputs` the stage is an interactive drop/target canvas, so
+                    // clicking panes assigns devices instead of resuming gameplay.
+                    let hovered_stage = self.tab != ShellTab::Inputs
+                        && sr.contains(cursor)
+                        && self.pointer_visible
+                        && !clicked_mon_pill
+                        && !egui::Popup::is_any_open(ui.ctx())
+                        && !ui.ctx().is_pointer_over_egui();
                     if hovered_stage {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
@@ -1919,15 +2129,41 @@ impl ShellUi {
                             .show(ui, |ui| {
                                 let top_hi = Rect::from_min_size(panel_rect.min + vec2(14.0, 1.0), vec2((panel_rect.width() - 28.0).max(0.0), 1.0));
                                 ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(26));
-                                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.tab {
+                                let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+                                if self.tab == ShellTab::Inputs {
+                                    // Disable drag-to-scroll on Inputs so dragging device cards vertically
+                                    // never fights the list scroll.
+                                    scroll = scroll.scroll_source(egui::scroll_area::ScrollSource {
+                                        drag: egui::scroll_area::ScrollSource::SCROLL_BAR.drag,
+                                        ..egui::scroll_area::ScrollSource::ALL
+                                    });
+                                }
+                                scroll.show(ui, |ui| match self.tab {
                                     ShellTab::Session => self.draw_session_panel(ui, view, perf, actions),
-                                    ShellTab::Inputs => self.draw_inputs_panel(ui, view, actions),
+                                    ShellTab::Inputs => self.draw_inputs_panel(ui, view, cursor, pressed_now, actions),
                                     ShellTab::Performance => self.draw_performance_panel(ui, view, perf, actions),
                                     _ => {}
                                 });
                             });
                     });
             }
+        }
+
+        // 3b. Dimmed Live View Panes & Fluid Drag-and-Drop Overlay for `ShellTab::Inputs`.
+        if self.tab == ShellTab::Inputs && !view.closing && ease > 0.05 && stage_rect.width() > 60.0 && stage_rect.height() > 40.0 {
+            self.draw_inputs_stage_overlay(
+                ui.ctx(),
+                stage_rect,
+                ease,
+                studio_info,
+                view,
+                cursor,
+                pointer_down,
+                pressed_now,
+                released_now,
+                clicked_mon_pill,
+                actions,
+            );
         }
 
         // 4. Unified 34px Contextual Bottom Hint Bar.
@@ -1961,6 +2197,18 @@ impl ShellUi {
                             (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
                             (Some(Glyph::East), "", t!("shell.hint_resume")),
                         ],
+                        ShellTab::Inputs if self.pad_target_pane.is_some() => vec![
+                            (Some(Glyph::Dpad), "", t!("shell.hint_choose_screen")),
+                            (Some(Glyph::South), "", t!("shell.hint_assign")),
+                            (Some(Glyph::East), "", t!("common.cancel")),
+                        ],
+                        ShellTab::Inputs => vec![
+                            (Some(Glyph::Dpad), "", t!("shell.hint_navigate")),
+                            (Some(Glyph::South), "", t!("shell.hint_pick_assign")),
+                            (Some(Glyph::West), "", t!("shell.hint_unassign")),
+                            (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
+                            (Some(Glyph::East), "", t!("shell.hint_resume")),
+                        ],
                         _ => vec![
                             (Some(Glyph::Dpad), "", t!("shell.hint_navigate")),
                             (Some(Glyph::South), "", t!("hint.select")),
@@ -1988,6 +2236,17 @@ impl ShellUi {
                             (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
                             (None, "Esc", t!("shell.hint_resume")),
                         ],
+                        ShellTab::Inputs if self.selected_device.is_some() => vec![
+                            (None, "←→", t!("shell.hint_choose_screen")),
+                            (None, "Enter", t!("shell.hint_assign")),
+                            (None, "Esc", t!("common.cancel")),
+                        ],
+                        ShellTab::Inputs => vec![
+                            (None, "↑↓", t!("shell.hint_navigate")),
+                            (None, "Enter", t!("shell.hint_pick_assign")),
+                            (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
+                            (None, "Esc", t!("shell.hint_resume")),
+                        ],
                         _ => vec![
                             (None, "↑↓", t!("shell.hint_navigate")),
                             (None, "Enter", t!("hint.select")),
@@ -2008,6 +2267,11 @@ impl ShellUi {
                             (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
                             (None, t!("shell.key_click"), t!("shell.hint_inspect")),
                             (None, "Esc", t!("shell.hint_return")),
+                        ],
+                        ShellTab::Inputs => vec![
+                            (None, t!("shell.key_drag"), t!("shell.hint_drag_assign")),
+                            (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
+                            (None, "Esc", t!("shell.hint_resume")),
                         ],
                         _ => vec![
                             (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
@@ -2258,152 +2522,934 @@ impl ShellUi {
         });
     }
 
-    fn draw_inputs_panel(&mut self, ui: &mut egui::Ui, view: &ShellSessionView, actions: &mut Vec<ShellAction>) {
-        ui.label(RichText::new(t!("shell.inputs_title")).font(theme::strong(16.0)).color(TEXT));
-        ui.label(RichText::new(t!("shell.inputs_sub")).font(theme::font(11.5)).color(TEXT3));
-        ui.add_space(10.0);
+    fn draw_inputs_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &ShellSessionView,
+        cursor: Pos2,
+        pressed_now: bool,
+        actions: &mut Vec<ShellAction>,
+    ) {
+        let count = view.total_players.max(view.player_count).max(1);
+        let profiles = effective_profiles(view, count);
+        let kbs: Vec<&KbmDeviceInfo> = view.kbm_devices.iter().filter(|d| d.kind == KbmKind::Keyboard).collect();
+        let mice: Vec<&KbmDeviceInfo> = view.kbm_devices.iter().filter(|d| d.kind == KbmKind::Mouse).collect();
+        let has_any_device = !kbs.is_empty() || !mice.is_empty() || !view.pad_devices.is_empty();
+        self.inputs_any_active = view.kbm_devices.iter().any(|d| d.active)
+            || view.pad_devices.iter().any(|d| d.active)
+            || view.players.iter().any(|p| p.pad_pressed);
+        self.focused_device = None;
 
-        if let Some(src) = self.swap_from {
-            let sw_out = egui::Frame::new()
-                .fill(WARN.gamma_multiply(0.14))
-                .stroke(Stroke::new(1.0, WARN.gamma_multiply(0.65)))
+        ui.label(RichText::new(t!("shell.inputs_title")).font(theme::strong(16.0)).color(TEXT));
+        ui.add(egui::Label::new(RichText::new(t!("shell.inputs_sub")).font(theme::font(11.5)).color(TEXT3)).wrap());
+        ui.add_space(8.0);
+
+        // Compact quick-action toolbar: Auto, Split KB/M, Pads Only, KB/M On/Off + multi-cursor badge.
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+            let auto_r = shell_chrome::pill_button_resp(ui, t!("input_stage.preset_auto"), false);
+            if view.inputs_ready && !has_any_device {
+                take_panel_focus(&auto_r, &mut self.focus_panel, true);
+            }
+            if auto_r.clicked() {
+                actions.push(ShellAction::ApplyLivePreset(vec![InstanceInputs::auto(); count]));
+                self.show_toast(t!("shell.inputs_toast_preset", preset = t!("input_stage.preset_auto")), ACCENT_HI);
+            }
+            if shell_chrome::pill_button(ui, t!("input_stage.preset_split_kbm"), false) {
+                actions.push(ShellAction::ApplyLivePreset(apply_preset_split_kbm(count, &view.kbm_devices)));
+                self.show_toast(t!("shell.inputs_toast_preset", preset = t!("input_stage.preset_split_kbm")), ACCENT_HI);
+            }
+            if shell_chrome::pill_button(ui, t!("input_stage.preset_pads_only"), false) {
+                actions.push(ShellAction::ApplyLivePreset(apply_preset_pads_only(count)));
+                self.show_toast(t!("shell.inputs_toast_preset", preset = t!("input_stage.preset_pads_only")), ACCENT_HI);
+            }
+            if shell_chrome::pill_button(ui, if view.kbm_off { t!("shell.kbm_off") } else { t!("shell.kbm_on") }, !view.kbm_off) {
+                actions.push(ShellAction::ToggleKbmOff);
+            }
+            if multi_mouse_in(&profiles) {
+                let lbl = t!("input_stage.cursor_multi");
+                let gal = ui.painter().layout_no_wrap(lbl.to_string(), theme::strong(10.5), ACCENT_HI);
+                let (r, _) = ui.allocate_exact_size(gal.size() + vec2(12.0, 8.0), Sense::hover());
+                ui.painter().rect_filled(r, 6.0, ACCENT.gamma_multiply(0.16));
+                ui.painter().rect_stroke(r, 6.0, Stroke::new(1.0, ACCENT.gamma_multiply(0.45)), StrokeKind::Inside);
+                ui.painter().galley(r.center() - gal.size() * 0.5, gal, ACCENT_HI);
+            }
+        });
+
+        // Selected / controller-picked device banner.
+        if let Some(sel) = self.selected_device.clone() {
+            ui.add_space(8.0);
+            let (_, dev_lbl) = sel.name_entry();
+            let banner_txt = if self.pad_target_pane.is_some() {
+                t!("shell.inputs_pad_banner", dev = dev_lbl)
+            } else {
+                t!("shell.inputs_select_banner", dev = dev_lbl)
+            };
+            let mut cancel = false;
+            egui::Frame::new()
+                .fill(ACCENT.gamma_multiply(0.14))
+                .stroke(Stroke::new(1.0, ACCENT.gamma_multiply(0.65)))
                 .corner_radius(CornerRadius::same(R_MD))
-                .inner_margin(egui::Margin::symmetric(10, 8))
+                .inner_margin(egui::Margin::symmetric(10, 7))
                 .show(ui, |ui| {
                     widgets::action_row(
                         ui,
                         |ui| {
                             if shell_chrome::pill_button(ui, t!("common.cancel"), false) {
-                                self.swap_from = None;
+                                cancel = true;
                             }
                         },
                         |ui| {
-                            ui.add(egui::Label::new(RichText::new(t!("shell.swap_banner", n = src + 1)).font(theme::strong(12.0)).color(WARN)).wrap());
+                            ui.add(egui::Label::new(RichText::new(banner_txt).font(theme::strong(11.5)).color(TEXT)).wrap());
                         },
                     );
                 });
-            let sr = sw_out.response.rect;
-            let shi = Rect::from_min_size(sr.min + vec2(R_MD as f32, 1.0), vec2((sr.width() - 2.0 * R_MD as f32).max(0.0), 1.0));
-            ui.painter().rect_filled(shi, 0.5, Color32::from_white_alpha(20));
-            ui.add_space(8.0);
+            if cancel {
+                self.selected_device = None;
+                self.pad_target_pane = None;
+                self.dirty = true;
+            }
         }
 
-        shell_chrome::section_card(ui, Some(t!("shell.kbm_routing")), Some(Icon::Keyboard), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                let kr = shell_chrome::pill_button_resp(ui, if view.kbm_off { t!("shell.kbm_off") } else { t!("shell.kbm_on") }, !view.kbm_off);
-                take_panel_focus(&kr, &mut self.focus_panel, true);
-                if kr.clicked() {
-                    actions.push(ShellAction::ToggleKbmOff);
-                }
-                if !view.kbm_off {
-                    let next_kbm = match view.kbm_player {
-                        Some(k) if k + 1 < view.player_count => Some(k + 1),
-                        _ => Some(0),
-                    };
-                    let lbl = match view.kbm_player {
-                        Some(k) => t!("shell.kbm_player_next", n = k + 1),
-                        None => t!("shell.kbm_assign_p1").to_string(),
-                    };
-                    if shell_chrome::pill_button(ui, &lbl, view.kbm_player.is_some()) {
-                        actions.push(ShellAction::HandKbm(next_kbm));
-                    }
-                }
-            });
-        });
+        ui.add_space(10.0);
+
+        // --- Keyboards ---
+        draw_inputs_section_header(ui, Icon::Keyboard, t!("input_stage.sec_keyboards"), kbs.len());
+        if kbs.is_empty() {
+            ui.label(RichText::new(t!("input_stage.none")).font(theme::font(11.5)).color(TEXT3));
+        } else {
+            for dev in &kbs {
+                let sd = StageDevice::Keyboard { key: dev.key, label: dev.label.clone() };
+                let owner = owner_of_device(&profiles, &sd);
+                let sub = if dev.active && !dev.last_activity.is_empty() {
+                    format!("{} · {}", dev.last_activity, dev.badge)
+                } else {
+                    dev.badge.clone()
+                };
+                self.draw_sidebar_device_card(ui, Icon::Keyboard, &dev.label, &sub, dev.active, owner, count, &profiles, &sd, cursor, pressed_now, actions);
+            }
+        }
 
         ui.add_space(8.0);
-        let now = Instant::now();
-        for p in &view.players {
-            let col = PLAYER_COLORS[p.index % PLAYER_COLORS.len()];
-            let slot = p.index;
-            if p.pad_pressed && self.animations && slot < self.seat_pulse_at.len() {
-                self.seat_pulse_at[slot] = Some(now);
+
+        // --- Mice ---
+        draw_inputs_section_header(ui, Icon::Mouse, t!("input_stage.sec_mice"), mice.len());
+        if mice.is_empty() {
+            ui.label(RichText::new(t!("input_stage.none")).font(theme::font(11.5)).color(TEXT3));
+        } else {
+            for dev in &mice {
+                let sd = StageDevice::Mouse { key: dev.key, label: dev.label.clone() };
+                let owner = owner_of_device(&profiles, &sd);
+                let sub = if dev.active && !dev.last_activity.is_empty() {
+                    format!("{} · {}", dev.last_activity, dev.badge)
+                } else {
+                    dev.badge.clone()
+                };
+                self.draw_sidebar_device_card(ui, Icon::Mouse, &dev.label, &sub, dev.active, owner, count, &profiles, &sd, cursor, pressed_now, actions);
             }
-            let pulse = if p.pad_pressed {
-                1.0
-            } else if self.animations && slot < self.seat_pulse_at.len() {
-                match self.seat_pulse_at[slot] {
-                    Some(at) => {
-                        let elapsed = at.elapsed().as_secs_f32();
-                        if elapsed < SEAT_PULSE_SECS {
-                            (1.0 - elapsed / SEAT_PULSE_SECS).powi(2)
-                        } else {
-                            self.seat_pulse_at[slot] = None;
-                            0.0
-                        }
-                    }
-                    None => 0.0,
+        }
+
+        ui.add_space(8.0);
+
+        // --- Controllers ---
+        draw_inputs_section_header(ui, Icon::Gamepad, t!("input_stage.sec_controllers"), view.pad_devices.len());
+        if view.pad_devices.is_empty() {
+            ui.label(RichText::new(t!("input_stage.none")).font(theme::font(11.5)).color(TEXT3));
+        } else {
+            for dev in &view.pad_devices {
+                let Some(pin) = DevicePin::parse(&dev.id) else {
+                    continue;
+                };
+                let sd = StageDevice::Pad { pin, token: dev.id.clone(), label: dev.label.clone() };
+                let owner = owner_of_device(&profiles, &sd);
+                self.draw_sidebar_device_card(ui, Icon::Gamepad, &dev.label, &dev.badge, dev.active, owner, count, &profiles, &sd, cursor, pressed_now, actions);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_sidebar_device_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        icon: Icon,
+        label: &str,
+        badge: &str,
+        active: bool,
+        owner: Option<(usize, Option<usize>)>,
+        player_count: usize,
+        profiles: &[InstanceInputs],
+        dev: &StageDevice,
+        cursor: Pos2,
+        pressed_now: bool,
+        actions: &mut Vec<ShellAction>,
+    ) {
+        let w = ui.available_width();
+        let rows = if player_count > 8 { 2 } else { 1 };
+        let row_h = if rows > 1 { 64.0 } else { 52.0 };
+        let (tok, _) = dev.name_entry();
+        let id = ui.make_persistent_id(("shell-inputs-dev", &tok));
+        let (rect, _) = ui.allocate_exact_size(vec2(w, row_h), Sense::hover());
+
+        // Compute quick-assign P1..PN mini-button geometry up front so card-body clicks never
+        // overlap or compete with the P1..PN pills under the pointer.
+        let (pill_w, pill_gap, pill_font) = if player_count <= 4 {
+            (24.0, 3.0, 9.5)
+        } else if player_count <= 6 {
+            (21.0, 2.5, 9.0)
+        } else {
+            (20.0, 2.0, 8.5)
+        };
+        let pill_h = 16.0;
+        let per_row = player_count.div_ceil(rows).max(1);
+        let pills_total_w = per_row as f32 * pill_w + (per_row.saturating_sub(1)) as f32 * pill_gap;
+        let pills_left = rect.right() - 8.0 - pills_total_w;
+        let mut pill_rects: Vec<(usize, Rect)> = Vec::with_capacity(player_count);
+        let mut pointer_over_pill = false;
+        for r in 0..rows {
+            let row_start = r * per_row;
+            let row_end = (row_start + per_row).min(player_count);
+            let row_y = rect.bottom() - pill_h - 5.0 - ((rows - 1 - r) as f32) * (pill_h + 2.0);
+            let mut px = rect.right() - 8.0;
+            for i in (row_start..row_end).rev() {
+                px -= pill_w;
+                let pr = Rect::from_min_size(pos2(px, row_y), vec2(pill_w, pill_h));
+                if pr.contains(cursor) && self.pointer_visible {
+                    pointer_over_pill = true;
                 }
+                pill_rects.push((i, pr));
+                px -= pill_gap;
+            }
+        }
+
+        let card_sense = if pointer_over_pill { Sense::hover() } else { Sense::click() };
+        let resp = ui.interact(rect, id, card_sense);
+        take_panel_focus(&resp, &mut self.focus_panel, true);
+        let resp = if pointer_over_pill { resp } else { resp.on_hover_cursor(egui::CursorIcon::Grab) };
+        let focused = widgets::is_focused(&resp);
+        if focused {
+            self.focused_device = Some(dev.clone());
+        }
+        let selected = self.selected_device.as_ref() == Some(dev);
+        let dragging_this = self.input_drag.as_ref().is_some_and(|d| d.active && d.device == *dev);
+        let hot = theme::anim(ui.ctx(), id.with("hot"), resp.hovered() || focused || selected);
+
+        let p = ui.painter();
+        if active {
+            crate::ui::fx::glow(p, rect, 9.0, GOOD.gamma_multiply(0.28), 10.0);
+        } else if selected {
+            crate::ui::fx::glow(p, rect, 9.0, ACCENT.gamma_multiply(0.26), 9.0);
+        }
+        let bg = if dragging_this {
+            CARD.gamma_multiply(0.55)
+        } else if selected {
+            ACCENT.gamma_multiply(0.20)
+        } else {
+            theme::mix(CARD, CARD_HI, hot)
+        };
+        let border = if active {
+            GOOD
+        } else if selected {
+            ACCENT_HI
+        } else {
+            theme::mix(theme::line(), theme::line_strong(), hot)
+        };
+        p.rect_filled(rect, 9.0, bg);
+        let top_hi = Rect::from_min_size(rect.min + vec2(9.0, 1.0), vec2((rect.width() - 18.0).max(0.0), 1.0));
+        p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((10.0 + 14.0 * hot) as u8));
+        p.rect_stroke(rect, 9.0, Stroke::new(if active || selected { 1.5 } else { 1.0 }, border), StrokeKind::Inside);
+
+        // Subtle 6-dot drag grip on the far left that brightens on hover.
+        let grip_col = theme::mix(TEXT3.gamma_multiply(0.55), TEXT, hot);
+        draw_drag_grip(p, pos2(rect.left() + 10.0, rect.center().y), grip_col);
+
+        // Device icon + Touch-to-Identify live green pulse dot.
+        let icon_c = pos2(rect.left() + 28.0, rect.top() + 17.0);
+        icon.paint(p, icon_c, 14.0, if active { GOOD } else if selected { ACCENT_HI } else { TEXT2 });
+        if active {
+            let pulse = ((ui.ctx().input(|i| i.time) * 7.0).sin() as f32 * 0.25 + 0.75).clamp(0.45, 1.0);
+            crate::ui::fx::dot(p, pos2(rect.left() + 36.0, rect.top() + 10.0), 3.2 * pulse, GOOD);
+        }
+
+        // Color-coded owner pill on top-right (`P1`, `P1·2`, or `Free`).
+        let (owner_text, owner_col) = match owner {
+            Some((idx, Some(port))) => (format!("P{}·{}", idx + 1, port + 1), PLAYER_COLORS[idx % PLAYER_COLORS.len()]),
+            Some((idx, None)) => (format!("P{}", idx + 1), PLAYER_COLORS[idx % PLAYER_COLORS.len()]),
+            None => (t!("input_stage.free").to_string(), TEXT3),
+        };
+        let ogal = p.layout_no_wrap(owner_text, theme::strong(10.5), owner_col);
+        let ow = ogal.size().x + 10.0;
+        let orect = Rect::from_min_size(pos2(rect.right() - ow - 8.0, rect.top() + 7.0), vec2(ow, 17.0));
+        p.rect_filled(orect, 5.0, owner_col.gamma_multiply(0.16));
+        p.galley(pos2(orect.left() + 5.0, orect.center().y - ogal.size().y * 0.5), ogal, owner_col);
+
+        // Actual hardware device name (truncated cleanly).
+        let name_rect = Rect::from_min_max(
+            pos2(rect.left() + 44.0, rect.top() + 5.0),
+            pos2((orect.left() - 6.0).max(rect.left() + 64.0), rect.top() + 25.0),
+        );
+        let mut njob = egui::text::LayoutJob::simple_singleline(label.to_string(), theme::strong(12.0), TEXT);
+        njob.wrap = egui::text::TextWrapping::truncate_at_width(name_rect.width());
+        let ngal = p.layout_job(njob);
+        p.with_clip_rect(name_rect).galley(pos2(name_rect.left(), name_rect.center().y - ngal.size().y * 0.5), ngal, TEXT);
+
+        // Bottom-left badge + live activity readout.
+        let sub_text = if active {
+            if badge.is_empty() {
+                format!("● {}", t!("input_stage.active"))
+            } else {
+                format!("● {badge}")
+            }
+        } else {
+            badge.to_string()
+        };
+        let sub_col = if active { GOOD } else { TEXT3 };
+        let sub_right = (pills_left - 6.0).max(rect.left() + 44.0);
+        if sub_right > rect.left() + 54.0 {
+            let sub_rect = Rect::from_min_max(
+                pos2(rect.left() + 44.0, rect.bottom() - 22.0),
+                pos2(sub_right, rect.bottom() - 4.0),
+            );
+            let mut sjob = egui::text::LayoutJob::simple_singleline(sub_text, theme::font(10.5), sub_col);
+            sjob.wrap = egui::text::TextWrapping::truncate_at_width(sub_rect.width());
+            let sgal = p.layout_job(sjob);
+            p.with_clip_rect(sub_rect).galley(pos2(sub_rect.left(), sub_rect.center().y - sgal.size().y * 0.5), sgal, sub_col);
+        }
+
+        let mut pill_hit = false;
+        for (i, pr) in pill_rects {
+            #[cfg(test)]
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("shell-inputs-pill", &tok, i)), pr));
+            let presp = ui.interact(pr, id.with(("p", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            if widgets::is_focused(&presp) {
+                self.focused_device = Some(dev.clone());
+            }
+            let pcol = PLAYER_COLORS[i % PLAYER_COLORS.len()];
+            let is_owner = owner.is_some_and(|(o, _)| o == i);
+            let phot = theme::anim(ui.ctx(), id.with(("phot", i)), presp.hovered() || widgets::is_focused(&presp));
+            let fill = if is_owner {
+                pcol.gamma_multiply(0.36 + 0.12 * phot)
+            } else {
+                theme::mix(Color32::from_white_alpha(12), pcol.gamma_multiply(0.26), phot)
+            };
+            ui.painter().rect_filled(pr, 4.5, fill);
+            if is_owner {
+                ui.painter().rect_stroke(pr, 4.5, Stroke::new(1.0, pcol.gamma_multiply(0.75)), StrokeKind::Inside);
+            }
+            ui.painter().text(
+                pr.center(),
+                Align2::CENTER_CENTER,
+                format!("P{}", i + 1),
+                theme::strong(pill_font),
+                if is_owner { pcol } else { theme::mix(TEXT3, pcol, phot) },
+            );
+            widgets::ring(ui, &presp, 4.5);
+            if presp.clicked() {
+                pill_hit = true;
+                self.selected_device = None;
+                self.pad_target_pane = None;
+                if is_owner {
+                    actions.push(ShellAction::UnassignInputDevice { target: i, device: dev.clone() });
+                    self.show_toast(t!("shell.inputs_toast_unassigned", dev = label, n = i + 1), ACCENT_HI);
+                } else {
+                    let moved = owner.is_some_and(|(o, _)| o != i);
+                    actions.push(ShellAction::AssignInputDevice { target: i, device: dev.clone() });
+                    self.spawn_drop_ripple(i, None);
+                    let msg = if moved {
+                        t!("shell.inputs_toast_moved", dev = label, n = i + 1)
+                    } else {
+                        t!("shell.inputs_toast_assigned", dev = label, n = i + 1)
+                    };
+                    self.show_toast(msg, pcol);
+                }
+            }
+            presp.on_hover_text(t!("game.input_player", n = i + 1));
+        }
+
+        // Arm smooth drag-and-drop when pressing on the visible card body (outside P1..PN pills).
+        if pressed_now
+            && self.pointer_visible
+            && !egui::Popup::is_any_open(ui.ctx())
+            && ui.clip_rect().intersect(rect).contains(cursor)
+            && !pointer_over_pill
+            && self.input_drag.is_none()
+        {
+            self.input_drag = Some(InputDrag {
+                device: dev.clone(),
+                from_pane: None,
+                origin: rect.center(),
+                start_pos: cursor,
+                ghost_pos: rect.center(),
+                picked_at: None,
+                active: false,
+            });
+            self.dirty = true;
+        }
+
+        // Card body click / controller A: pick up device.
+        if !pill_hit && resp.clicked() && !dragging_this {
+            if self.last_nav_was_pad || widgets::nav_mode() {
+                let target = next_unassigned_pane(profiles, dev, player_count, &self.pane_rects);
+                self.selected_device = Some(dev.clone());
+                self.pad_target_pane = Some(target);
+                ui.ctx().memory_mut(|m| {
+                    if let Some(fid) = m.focused() {
+                        m.surrender_focus(fid);
+                    }
+                });
+            } else {
+                self.pad_target_pane = None;
+                self.selected_device = if selected { None } else { Some(dev.clone()) };
+            }
+            self.dirty = true;
+        }
+
+        widgets::ring(ui, &resp, 9.0);
+        resp.on_hover_text(if badge.is_empty() { label.to_string() } else { format!("{label}\n{badge}") });
+        ui.add_space(5.0);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_inputs_stage_overlay(
+        &mut self,
+        ctx: &egui::Context,
+        stage_rect: Rect,
+        ease: f32,
+        studio_info: &StudioInfo,
+        view: &ShellSessionView,
+        cursor: Pos2,
+        pointer_down: bool,
+        pressed_now: bool,
+        released_now: bool,
+        clicked_mon_pill: bool,
+        actions: &mut Vec<ShellAction>,
+    ) {
+        let now = Instant::now();
+        let dt_s = now.saturating_duration_since(self.inputs_last_tick).as_secs_f32().clamp(0.001, 0.05);
+        self.inputs_last_tick = now;
+
+        let count = view.total_players.max(view.player_count).max(self.studio.slots.len()).max(1);
+        let profiles = effective_profiles(view, count);
+
+        // 1. Collect active-monitor pane rects.
+        self.pane_rects.clear();
+        for (i, slot) in self.studio.slots.iter().enumerate() {
+            if i >= count {
+                break;
+            }
+            if usize::from(slot.monitor) != self.studio.active_monitor {
+                continue;
+            }
+            if let Some(z) = studio_info.zoomed && z != i {
+                continue;
+            }
+            let mapped = if studio_info.zoomed == Some(i) { stage_rect } else { map_slot_to_stage(slot, stage_rect) };
+            if mapped.width() >= 28.0 && mapped.height() >= 20.0 {
+                self.pane_rects.push((i, mapped));
+            }
+        }
+
+        // 2. Step active drag-and-drop state machine (pickup threshold, spring-lerp, release).
+        if let Some(drag) = self.input_drag.as_mut() {
+            if pointer_down {
+                if !drag.active && cursor.distance(drag.start_pos) > INPUT_DRAG_THRESHOLD {
+                    drag.active = true;
+                    drag.picked_at = Some(now);
+                    drag.ghost_pos = drag.origin;
+                    self.selected_device = None;
+                    self.pad_target_pane = None;
+                }
+                if drag.active {
+                    if self.animations {
+                        let alpha = 1.0 - (-dt_s * 24.0).exp();
+                        drag.ghost_pos = pos2(
+                            drag.ghost_pos.x + (cursor.x - drag.ghost_pos.x) * alpha,
+                            drag.ghost_pos.y + (cursor.y - drag.ghost_pos.y) * alpha,
+                        );
+                    } else {
+                        drag.ghost_pos = cursor;
+                    }
+                    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                    self.dirty = true;
+                }
+            }
+            if released_now || !pointer_down {
+                let finished = self.input_drag.take().expect("drag present");
+                if finished.active {
+                    let hit = self.pane_rects.iter().find(|(_, r)| r.contains(cursor)).copied();
+                    let (_, label) = finished.device.name_entry();
+                    if let Some((target, rect)) = hit {
+                        if finished.from_pane != Some(target) {
+                            let moved = finished.from_pane.is_some()
+                                || owner_of_device(&profiles, &finished.device).is_some_and(|(o, _)| o != target);
+                            actions.push(ShellAction::AssignInputDevice { target, device: finished.device });
+                            let clamped = pos2(cursor.x.clamp(rect.left(), rect.right()), cursor.y.clamp(rect.top(), rect.bottom()));
+                            self.spawn_drop_ripple(target, Some(clamped));
+                            let msg = if moved {
+                                t!("shell.inputs_toast_moved", dev = label, n = target + 1)
+                            } else {
+                                t!("shell.inputs_toast_assigned", dev = label, n = target + 1)
+                            };
+                            self.show_toast(msg, PLAYER_COLORS[target % PLAYER_COLORS.len()]);
+                        }
+                    } else if let Some(src) = finished.from_pane {
+                        // Dragging a pinned chip off its pane into empty space unassigns it.
+                        actions.push(ShellAction::UnassignInputDevice { target: src, device: finished.device });
+                        self.show_toast(t!("shell.inputs_toast_unassigned", dev = label, n = src + 1), ACCENT_HI);
+                    } else if self.animations {
+                        // Sidebar drag missed all panes -> smooth snap-back to origin.
+                        self.snap_backs.push(SnapBack {
+                            device: finished.device,
+                            from: finished.ghost_pos,
+                            to: finished.origin,
+                            started_at: now,
+                        });
+                    }
+                    self.dirty = true;
+                }
+            }
+        }
+
+        // Prune expired ripples and snap-backs.
+        self.drop_ripples.retain(|r| r.started_at.elapsed().as_secs_f32() < INPUT_DROP_RIPPLE_SECS);
+        self.snap_backs.retain(|s| s.started_at.elapsed().as_secs_f32() < INPUT_SNAP_BACK_SECS);
+
+        let has_active_drag = self.input_drag.as_ref().is_some_and(|d| d.active);
+        let drag_dev_clone: Option<StageDevice> = self
+            .input_drag
+            .as_ref()
+            .filter(|d| d.active)
+            .map(|d| d.device.clone())
+            .or_else(|| self.selected_device.clone());
+        let is_targeting = has_active_drag || self.pad_target_pane.is_some() || self.selected_device.is_some();
+        let pointer_free = self.pointer_visible && !clicked_mon_pill && !egui::Popup::is_any_open(ctx) && !ctx.is_pointer_over_egui();
+        let hovered_drag_pane = if has_active_drag {
+            self.pane_rects.iter().find(|(_, r)| r.contains(cursor)).map(|(i, _)| *i)
+        } else {
+            None
+        };
+        let hovered_select_pane = if !has_active_drag && self.selected_device.is_some() && pointer_free {
+            self.pane_rects.iter().find(|(_, r)| r.contains(cursor)).map(|(i, _)| *i)
+        } else {
+            None
+        };
+
+        let pane_layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("shell-inputs-stage"));
+        let p = ctx.layer_painter(pane_layer);
+        let pulse_wave = ((ctx.input(|i| i.time) * 5.0).sin() as f32 * 0.5 + 0.5).clamp(0.0, 1.0);
+        let panes_snapshot = self.pane_rects.clone();
+
+        // 3. Draw each dimmed live view pane as an interactive drop target & device overlay.
+        for (i, mapped) in panes_snapshot {
+            let card = mapped.shrink(4.0);
+            if card.width() < 24.0 || card.height() < 20.0 {
+                continue;
+            }
+            let col = PLAYER_COLORS[i % PLAYER_COLORS.len()];
+            let prof = profiles.get(i).cloned().unwrap_or_else(InstanceInputs::auto);
+            let pname = view.players.get(i).map_or_else(|| t!("game.input_player", n = i + 1), |pl| pl.name.clone());
+            let is_target_pane = hovered_drag_pane == Some(i)
+                || self.pad_target_pane == Some(i)
+                || hovered_select_pane == Some(i);
+            let ripple_boost = self
+                .drop_ripples
+                .iter()
+                .filter(|r| r.pane == i)
+                .map(|r| (1.0 - (r.started_at.elapsed().as_secs_f32() / INPUT_DROP_RIPPLE_SECS).clamp(0.0, 1.0)).powi(2))
+                .fold(0.0f32, f32::max);
+
+            // Dark glass scrim: ~112 on hovered target, ~180 on non-hovered during drag/target, ~150 normally.
+            let base_alpha = if is_target_pane {
+                112.0
+            } else if is_targeting {
+                180.0
+            } else {
+                150.0
+            };
+            let scrim = Color32::from_rgba_unmultiplied(12, 16, 24, (base_alpha * ease).round() as u8);
+            p.rect_filled(card, 10.0, scrim);
+
+            // Animated pulsing halo when targeted or right after drop.
+            if is_target_pane {
+                let halo_a = (0.28 + 0.16 * pulse_wave) * ease;
+                crate::ui::fx::glow(&p, card, 10.0, col.gamma_multiply(halo_a), 14.0);
+            } else if ripple_boost > 0.02 {
+                crate::ui::fx::glow(&p, card, 10.0, col.gamma_multiply(0.36 * ripple_boost * ease), 14.0);
+            }
+            let border_w = if is_target_pane { 2.4 } else if ripple_boost > 0.05 { 2.0 } else { 1.4 };
+            let border_col = if is_target_pane {
+                col.gamma_multiply(ease)
+            } else {
+                col.gamma_multiply((0.58 + 0.35 * ripple_boost) * ease)
+            };
+            p.rect_stroke(card, 10.0, Stroke::new(border_w, border_col), StrokeKind::Inside);
+
+            let clip = p.with_clip_rect(card);
+            let pad_in = 10.0;
+            // Offset the top-left pane header below the multi-monitor M1/M2 pills when present.
+            let mon_pills_right = stage_rect.left() + view.monitor_count as f32 * 38.0 + 16.0;
+            let mon_header_offset = if view.monitor_count > 1 && card.top() < stage_rect.top() + 34.0 && card.left() < mon_pills_right {
+                28.0
             } else {
                 0.0
             };
-            let swap_sel = self.swap_from == Some(p.index);
-            let fill = theme::mix(CARD, col.gamma_multiply(0.22), pulse);
-            let stroke_w = if swap_sel { 1.8 } else { 1.0 + 0.8 * pulse };
-            let stroke_col = if swap_sel { WARN } else { theme::mix(theme::line(), col, pulse) };
-            let seat_bg = ui.painter().add(egui::Shape::Noop);
-            let seat_out = egui::Frame::new()
-                .corner_radius(CornerRadius::same(R_MD))
-                .inner_margin(egui::Margin::symmetric(12, 9))
-                .show(ui, |ui| {
-                    widgets::action_row(
-                        ui,
-                        |ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            if p.has_pad && shell_chrome::pill_button(ui, t!("shell.free"), false) {
-                                actions.push(ShellAction::FreeSeat(p.index));
-                                self.show_toast(t!("shell.toast_seat_freed", n = p.index + 1), ACCENT_HI);
-                            }
-                            let swap_lbl = match self.swap_from {
-                                Some(a) if a == p.index => t!("common.cancel"),
-                                Some(_) => t!("shell.swap_here"),
-                                None => t!("shell.swap"),
-                            };
-                            if shell_chrome::pill_button(ui, swap_lbl, swap_sel) {
-                                match self.swap_from.take() {
-                                    Some(a) if a == p.index => {}
-                                    Some(a) => {
-                                        actions.push(ShellAction::SwapSeats(a, p.index));
-                                        self.show_toast(t!("shell.toast_swapped", a = a + 1, b = p.index + 1), GOOD);
-                                    }
-                                    None => self.swap_from = Some(p.index),
-                                }
-                            }
-                        },
-                        |ui| {
-                            let (bar, _) = ui.allocate_exact_size(vec2(3.5, 20.0), egui::Sense::hover());
-                            ui.painter().rect_filled(bar, 2.0, col);
-                            ui.label(RichText::new(format!("P{}", p.index + 1)).font(theme::strong(13.0)).color(col));
-                            ui.add(egui::Label::new(RichText::new(&p.name).font(theme::strong(12.5)).color(TEXT)).truncate());
-                        },
-                    );
-                    ui.add_space(2.0);
-                    widgets::action_row(
-                        ui,
-                        |ui| {
-                            if pulse > 0.06 {
-                                ui.label(RichText::new(t!("shell.active_badge")).font(theme::strong(10.5)).color(GOOD.gamma_multiply(pulse)));
-                            }
-                        },
-                        |ui| {
-                            ui.add(egui::Label::new(RichText::new(&p.input_label).font(theme::font(11.5)).color(TEXT2)).truncate());
-                        },
-                    );
-                });
-            let sr = seat_out.response.rect;
-            let r = R_MD as f32;
-            let top_hi = Rect::from_min_size(sr.min + vec2(r, 1.0), vec2((sr.width() - 2.0 * r).max(0.0), 1.0));
-            let mut shapes = vec![
-                egui::Shadow { offset: [0, 2], blur: 8, spread: 0, color: Color32::from_black_alpha(42) }.as_shape(sr, r).into(),
-            ];
-            if pulse > 0.05 {
-                shapes.push(crate::ui::fx::glow_shape(sr, r, col.gamma_multiply(0.26 * pulse), 7.0));
+            let header_y = card.top() + pad_in + mon_header_offset;
+            let mut interactive_hit = false;
+
+            // --- Pane Header: P{n} pill + player name + status pill + right-aligned Auto / Watch mini-pills ---
+            let watch_on = prof.mode == InstanceInputMode::WatchOnly;
+            let show_reset = !prof.is_auto();
+            let mut right_x = card.right() - pad_in;
+
+            // Watch toggle mini-pill.
+            let w_lbl = t!("shell.inputs_watch_short");
+            let w_col = if watch_on { WARN } else { TEXT2 };
+            let w_gal = clip.layout_no_wrap(w_lbl.to_string(), theme::strong(10.5), w_col);
+            let w_rect = Rect::from_min_size(pos2(right_x - w_gal.size().x - 12.0, header_y), vec2(w_gal.size().x + 12.0, 20.0));
+            let w_hov = !has_active_drag && w_rect.contains(cursor) && pointer_free;
+            if w_hov {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
             }
-            shapes.push(egui::Shape::rect_filled(sr, r, fill));
-            shapes.push(egui::Shape::rect_filled(top_hi, 0.5, Color32::from_white_alpha((18.0 + 18.0 * pulse) as u8)));
-            shapes.push(egui::Shape::rect_stroke(sr, r, Stroke::new(stroke_w, stroke_col), StrokeKind::Inside));
-            ui.painter().set(seat_bg, egui::Shape::Vec(shapes));
-            ui.add_space(5.0);
+            clip.rect_filled(w_rect, 5.0, if watch_on { WARN.gamma_multiply(0.24) } else if w_hov { CARD_HI } else { Color32::from_white_alpha(14) });
+            if watch_on {
+                clip.rect_stroke(w_rect, 5.0, Stroke::new(1.0, WARN.gamma_multiply(0.65)), StrokeKind::Inside);
+            }
+            clip.galley(w_rect.center() - w_gal.size() * 0.5, w_gal, w_col);
+            if pressed_now && w_hov {
+                interactive_hit = true;
+                let mut next_prof = prof.clone();
+                next_prof.mode = if watch_on { InstanceInputMode::Custom } else { InstanceInputMode::WatchOnly };
+                actions.push(ShellAction::SetLiveProfile { target: i, profile: next_prof });
+                if !watch_on {
+                    self.show_toast(t!("shell.inputs_toast_watch", n = i + 1), WARN);
+                }
+            }
+            right_x = w_rect.left() - 5.0;
+
+            // Reset to Auto mini-pill (shown when customized).
+            if show_reset {
+                let a_lbl = t!("input_stage.preset_auto");
+                let a_gal = clip.layout_no_wrap(a_lbl.to_string(), theme::strong(10.5), TEXT2);
+                let a_rect = Rect::from_min_size(pos2(right_x - a_gal.size().x - 12.0, header_y), vec2(a_gal.size().x + 12.0, 20.0));
+                let a_hov = !has_active_drag && a_rect.contains(cursor) && pointer_free;
+                if a_hov {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                clip.rect_filled(a_rect, 5.0, if a_hov { CARD_HI } else { Color32::from_white_alpha(14) });
+                clip.galley(a_rect.center() - a_gal.size() * 0.5, a_gal, if a_hov { TEXT } else { TEXT2 });
+                if pressed_now && a_hov {
+                    interactive_hit = true;
+                    actions.push(ShellAction::SetLiveProfile { target: i, profile: InstanceInputs::auto() });
+                    self.show_toast(t!("shell.inputs_toast_reset", n = i + 1), ACCENT_HI);
+                }
+                right_x = a_rect.left() - 6.0;
+            }
+
+            // Left side of header: P{n} pill + player name + status pill.
+            let p_tag = format!("P{}", i + 1);
+            let p_gal = clip.layout_no_wrap(p_tag, theme::strong(11.5), Color32::WHITE);
+            let p_rect = Rect::from_min_size(pos2(card.left() + pad_in, header_y), vec2(p_gal.size().x + 12.0, 20.0));
+            clip.rect_filled(p_rect, 6.0, col);
+            clip.galley(p_rect.center() - p_gal.size() * 0.5, p_gal, Color32::WHITE);
+
+            let mut hx = p_rect.right() + 7.0;
+            if watch_on || prof.is_auto() {
+                let (st_txt, st_col) = if watch_on {
+                    (t!("input_stage.watch_only"), WARN)
+                } else {
+                    (t!("input_stage.preset_auto"), ACCENT_HI)
+                };
+                let st_gal = clip.layout_no_wrap(st_txt.to_string(), theme::strong(10.0), st_col);
+                let st_w = st_gal.size().x + 10.0;
+                if right_x - hx > st_w + 46.0 {
+                    let name_max = (right_x - hx - st_w - 8.0).max(20.0);
+                    let mut nj = egui::text::LayoutJob::simple_singleline(pname, theme::strong(12.5), TEXT);
+                    nj.wrap = egui::text::TextWrapping::truncate_at_width(name_max);
+                    let ng = clip.layout_job(nj);
+                    let nw = ng.size().x.min(name_max);
+                    clip.galley(pos2(hx, header_y + (20.0 - ng.size().y) * 0.5), ng, TEXT);
+                    hx += nw + 6.0;
+                    let st_r = Rect::from_min_size(pos2(hx, header_y + 1.5), vec2(st_w, 17.0));
+                    clip.rect_filled(st_r, 5.0, st_col.gamma_multiply(0.18));
+                    clip.galley(st_r.center() - st_gal.size() * 0.5, st_gal, st_col);
+                }
+            } else if right_x > hx + 20.0 {
+                let mut nj = egui::text::LayoutJob::simple_singleline(pname, theme::strong(12.5), TEXT);
+                nj.wrap = egui::text::TextWrapping::truncate_at_width(right_x - hx);
+                let ng = clip.layout_job(nj);
+                clip.galley(pos2(hx, header_y + (20.0 - ng.size().y) * 0.5), ng, TEXT);
+            }
+
+            // --- Assigned Device Chips inside the dimmed pane ---
+            let mut chips: Vec<PaneChip> = Vec::new();
+            if !watch_on {
+                // Keyboard chip
+                match prof.keyboard {
+                    KbmDeviceBinding::Pinned(key) => {
+                        let (lbl, active) = kbm_info_for(key, KbmKind::Keyboard, &view.kbm_devices);
+                        chips.push(PaneChip {
+                            icon: Icon::Keyboard,
+                            label: lbl.clone(),
+                            active,
+                            accent: col,
+                            pinned_dev: Some(StageDevice::Keyboard { key, label: lbl }),
+                        });
+                    }
+                    KbmDeviceBinding::Shared if !view.kbm_off && view.kbm_player == Some(i) => {
+                        chips.push(PaneChip {
+                            icon: Icon::Keyboard,
+                            label: t!("input_stage.kb_shared").to_string(),
+                            active: view.kbm_devices.iter().any(|d| d.kind == KbmKind::Keyboard && d.active),
+                            accent: TEXT2,
+                            pinned_dev: None,
+                        });
+                    }
+                    _ => {}
+                }
+                // Mouse chip
+                match prof.mouse {
+                    KbmDeviceBinding::Pinned(key) => {
+                        let (lbl, active) = kbm_info_for(key, KbmKind::Mouse, &view.kbm_devices);
+                        chips.push(PaneChip {
+                            icon: Icon::Mouse,
+                            label: lbl.clone(),
+                            active,
+                            accent: col,
+                            pinned_dev: Some(StageDevice::Mouse { key, label: lbl }),
+                        });
+                    }
+                    KbmDeviceBinding::Shared if !view.kbm_off && view.kbm_player == Some(i) => {
+                        chips.push(PaneChip {
+                            icon: Icon::Mouse,
+                            label: t!("input_stage.mouse_shared").to_string(),
+                            active: view.kbm_devices.iter().any(|d| d.kind == KbmKind::Mouse && d.active),
+                            accent: TEXT2,
+                            pinned_dev: None,
+                        });
+                    }
+                    _ => {}
+                }
+                // Controller chip(s)
+                let multi_pad = prof.pads.len() > 1;
+                let pad_pressed = view.players.get(i).is_some_and(|pl| pl.pad_pressed);
+                for (port_idx, binding) in prof.pads.iter().enumerate() {
+                    match binding {
+                        PadPortBinding::Pinned(pin) => {
+                            let tok = pin.to_token();
+                            let (raw_lbl, active) = match view.pad_devices.iter().find(|d| d.id == tok) {
+                                Some(dev) => (dev.label.clone(), dev.active || pad_pressed),
+                                None => (tok.clone(), pad_pressed),
+                            };
+                            let lbl = if multi_pad {
+                                format!("{} · {raw_lbl}", t!("input_stage.port", n = port_idx + 1))
+                            } else {
+                                raw_lbl.clone()
+                            };
+                            chips.push(PaneChip {
+                                icon: Icon::Gamepad,
+                                label: lbl,
+                                active,
+                                accent: col,
+                                pinned_dev: Some(StageDevice::Pad { pin: *pin, token: tok, label: raw_lbl }),
+                            });
+                        }
+                        PadPortBinding::Auto | PadPortBinding::AnyPad => {
+                            if let Some(name) = view.seated_pads.get(i).and_then(|v| v.get(port_idx)).filter(|s| !s.is_empty()) {
+                                let lbl = if multi_pad {
+                                    format!("{} · {name}", t!("input_stage.port", n = port_idx + 1))
+                                } else {
+                                    name.clone()
+                                };
+                                chips.push(PaneChip {
+                                    icon: Icon::Gamepad,
+                                    label: lbl,
+                                    active: pad_pressed,
+                                    accent: GOOD,
+                                    pinned_dev: None,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+
+            let chips_top = header_y + 28.0;
+            let chips_bottom = card.bottom() - if is_target_pane { 42.0 } else { 12.0 };
+            let chips_max_w = (card.width() - pad_in * 2.0).max(40.0);
+
+            if watch_on {
+                let w_gal = clip.layout_no_wrap(t!("input_stage.watch_only").to_string(), theme::font(12.0), TEXT3);
+                clip.galley(pos2(card.left() + pad_in, chips_top + 6.0), w_gal, TEXT3);
+            } else if chips.is_empty() {
+                let drop_h = 28.0;
+                let drop_w = (chips_max_w).min(190.0);
+                let drop_r = Rect::from_center_size(pos2(card.center().x, ((chips_top + chips_bottom) * 0.5).max(chips_top + 14.0)), vec2(drop_w, drop_h));
+                draw_dashed_pill(&clip, drop_r, 8.0, if is_target_pane { col } else { TEXT3.gamma_multiply(0.65) });
+                clip.text(drop_r.center(), Align2::CENTER_CENTER, t!("shell.inputs_drop_here"), theme::font(11.5), if is_target_pane { TEXT } else { TEXT2 });
+            } else {
+                let mut cx = card.left() + pad_in;
+                let mut cy = chips_top;
+                let chip_h = 26.0;
+                for chip in &chips {
+                    if cy + chip_h > chips_bottom {
+                        break;
+                    }
+                    let removable = chip.pinned_dev.is_some();
+                    let extra_w = 30.0 + if chip.active { 10.0 } else { 0.0 } + if removable { 20.0 } else { 0.0 };
+                    let text_max = (chips_max_w - extra_w).max(28.0);
+                    let mut cjob = egui::text::LayoutJob::simple_singleline(chip.label.clone(), theme::strong(11.5), TEXT);
+                    cjob.wrap = egui::text::TextWrapping::truncate_at_width(text_max);
+                    let cgal = clip.layout_job(cjob);
+                    let cw = (cgal.size().x + extra_w).min(chips_max_w);
+                    if cx + cw > card.right() - pad_in && cx > card.left() + pad_in {
+                        cx = card.left() + pad_in;
+                        cy += chip_h + 6.0;
+                        if cy + chip_h > chips_bottom {
+                            break;
+                        }
+                    }
+                    let cr = Rect::from_min_size(pos2(cx, cy), vec2(cw, chip_h));
+                    let x_rect = removable.then(|| Rect::from_min_size(pos2(cr.right() - 20.0, cr.top() + 3.0), vec2(17.0, 20.0)));
+                    let x_hov = x_rect.is_some_and(|xr| !has_active_drag && xr.contains(cursor) && pointer_free);
+                    let chip_hov = removable && !x_hov && !has_active_drag && cr.contains(cursor) && pointer_free;
+                    if x_hov {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    } else if chip_hov {
+                        ctx.set_cursor_icon(egui::CursorIcon::Grab);
+                    }
+                    let fill = Color32::from_rgba_unmultiplied(24, 30, 44, (228.0 * ease).round() as u8);
+                    let stroke = if chip.active {
+                        GOOD.gamma_multiply(0.85)
+                    } else if chip_hov {
+                        col
+                    } else if removable {
+                        chip.accent.gamma_multiply(0.55)
+                    } else {
+                        theme::line_strong()
+                    };
+                    clip.rect_filled(cr, 7.0, fill);
+                    clip.rect_stroke(cr, 7.0, Stroke::new(1.0, stroke), StrokeKind::Inside);
+
+                    let mut tx = cr.left() + 13.0;
+                    chip.icon.paint(&clip, pos2(tx, cr.center().y), 12.5, if chip.active { GOOD } else { chip.accent });
+                    tx += 11.0;
+                    if chip.active {
+                        crate::ui::fx::dot(&clip, pos2(tx + 2.0, cr.center().y), 2.8, GOOD);
+                        tx += 10.0;
+                    }
+                    clip.galley(pos2(tx, cr.center().y - cgal.size().y * 0.5), cgal, TEXT);
+
+                    if let Some(xr) = x_rect {
+                        if x_hov {
+                            clip.rect_filled(xr, 4.0, Color32::from_white_alpha(24));
+                        }
+                        clip.text(xr.center(), Align2::CENTER_CENTER, "×", theme::strong(12.0), if x_hov { TEXT } else { TEXT3 });
+                        if pressed_now && x_hov {
+                            interactive_hit = true;
+                            if let Some(ref pdev) = chip.pinned_dev {
+                                let (_, dlabel) = pdev.name_entry();
+                                actions.push(ShellAction::UnassignInputDevice { target: i, device: pdev.clone() });
+                                self.show_toast(t!("shell.inputs_toast_unassigned", dev = dlabel, n = i + 1), ACCENT_HI);
+                            }
+                        }
+                    }
+                    if pressed_now && chip_hov && self.input_drag.is_none() {
+                        interactive_hit = true;
+                        if let Some(ref pdev) = chip.pinned_dev {
+                            self.input_drag = Some(InputDrag {
+                                device: pdev.clone(),
+                                from_pane: Some(i),
+                                origin: cr.center(),
+                                start_pos: cursor,
+                                ghost_pos: cr.center(),
+                                picked_at: None,
+                                active: false,
+                            });
+                            self.dirty = true;
+                        }
+                    }
+
+                    cx += cw + 6.0;
+                }
+                if prof.is_auto() && cy + chip_h + 22.0 <= chips_bottom {
+                    let tag = t!("shell.inputs_auto_pin");
+                    let tgal = clip.layout_no_wrap(tag.to_string(), theme::font(10.5), TEXT3);
+                    clip.galley(pos2(card.left() + pad_in, cy + chip_h + 6.0), tgal, TEXT3);
+                }
+            }
+
+            // --- Bottom floating target callout ("+ Assign to P{n}" / "⇄ Move to P{n}") ---
+            if is_target_pane && let Some(ref dev) = drag_dev_clone {
+                let is_move = owner_of_device(&profiles, dev).is_some_and(|(o, _)| o != i);
+                let callout = if is_move {
+                    t!("shell.inputs_move_to", n = i + 1)
+                } else {
+                    t!("shell.inputs_assign_to", n = i + 1)
+                };
+                let cgal = clip.layout_no_wrap(callout, theme::strong(12.0), Color32::WHITE);
+                let cr = Rect::from_center_size(pos2(card.center().x, card.bottom() - 22.0), cgal.size() + vec2(22.0, 12.0));
+                crate::ui::fx::shadow(&clip, cr, 8.0, 16, 4, (110.0 * ease) as u8);
+                clip.rect_filled(cr, 8.0, col);
+                clip.galley(cr.center() - cgal.size() * 0.5, cgal, Color32::WHITE);
+            }
+
+            // Click-to-assign on pane body when a device is selected.
+            if pressed_now && !interactive_hit && !has_active_drag && card.contains(cursor) && pointer_free {
+                if let Some(dev) = self.selected_device.take() {
+                    let (_, label) = dev.name_entry();
+                    let moved = owner_of_device(&profiles, &dev).is_some_and(|(o, _)| o != i);
+                    actions.push(ShellAction::AssignInputDevice { target: i, device: dev });
+                    self.spawn_drop_ripple(i, Some(cursor));
+                    let msg = if moved {
+                        t!("shell.inputs_toast_moved", dev = label, n = i + 1)
+                    } else {
+                        t!("shell.inputs_toast_assigned", dev = label, n = i + 1)
+                    };
+                    self.show_toast(msg, col);
+                    self.pad_target_pane = None;
+                    self.dirty = true;
+                }
+            }
+        }
+
+        // 4. Foreground FX layer: expanding drop ripples, snap-back ghosts, and active drag ghost card.
+        let fx_layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("shell-inputs-fx"));
+        let fx_p = ctx.layer_painter(fx_layer);
+
+        for rip in &self.drop_ripples {
+            let t = (rip.started_at.elapsed().as_secs_f32() / INPUT_DROP_RIPPLE_SECS).clamp(0.0, 1.0);
+            let rease = 1.0 - (1.0 - t).powi(3);
+            let radius = 14.0 + 72.0 * rease;
+            let alpha = (1.0 - t).powi(2) * ease;
+            fx_p.circle_stroke(rip.center, radius, Stroke::new(2.5 * (1.0 - t * 0.5), rip.color.gamma_multiply(alpha)));
+            fx_p.circle_filled(rip.center, radius * 0.45, rip.color.gamma_multiply(0.16 * alpha));
+        }
+
+        for sb in &self.snap_backs {
+            let t = (sb.started_at.elapsed().as_secs_f32() / INPUT_SNAP_BACK_SECS).clamp(0.0, 1.0);
+            let sease = 1.0 - (1.0 - t).powi(3);
+            let pos = pos2(sb.from.x + (sb.to.x - sb.from.x) * sease, sb.from.y + (sb.to.y - sb.from.y) * sease);
+            let fade = (1.0 - t) * ease;
+            draw_drag_ghost_card(&fx_p, pos, &sb.device, None, false, 1.0 - 0.08 * t, fade);
+        }
+
+        if let Some(drag) = self.input_drag.as_ref().filter(|d| d.active) {
+            let pick_t = if self.animations {
+                drag.picked_at.map_or(1.0, |at| (at.elapsed().as_secs_f32() / INPUT_DRAG_PICKUP_SECS).clamp(0.0, 1.0))
+            } else {
+                1.0
+            };
+            let pick_scale = 0.92 + 0.08 * (1.0 - (1.0 - pick_t).powi(3));
+            let is_move = drag.from_pane.is_some()
+                || hovered_drag_pane.is_some_and(|h| owner_of_device(&profiles, &drag.device).is_some_and(|(o, _)| o != h));
+            let badge = match hovered_drag_pane {
+                Some(h) if drag.from_pane != Some(h) => {
+                    let prefix = if is_move { "⇄" } else { "→" };
+                    Some((format!("{prefix} P{}", h + 1), PLAYER_COLORS[h % PLAYER_COLORS.len()]))
+                }
+                None if drag.from_pane.is_some() => Some((t!("shell.inputs_unassign").to_string(), WARN)),
+                _ => None,
+            };
+            draw_drag_ghost_card(&fx_p, drag.ghost_pos, &drag.device, badge.as_ref().map(|(s, c)| (s.as_str(), *c)), true, pick_scale, ease);
         }
     }
 
@@ -2614,6 +3660,234 @@ fn draw_gpu_cursor(ctx: &egui::Context, tip: Pos2, icon: egui::CursorIcon) {
     p.extend(shapes);
 }
 
+struct PaneChip {
+    icon: Icon,
+    label: String,
+    active: bool,
+    accent: Color32,
+    pinned_dev: Option<StageDevice>,
+}
+
+fn effective_profiles(view: &ShellSessionView, count: usize) -> Vec<InstanceInputs> {
+    let mut out = view.profiles.clone();
+    out.resize_with(count, InstanceInputs::auto);
+    out
+}
+
+fn owner_of_device(profiles: &[InstanceInputs], dev: &StageDevice) -> Option<(usize, Option<usize>)> {
+    match dev {
+        StageDevice::Keyboard { key, .. } => profiles
+            .iter()
+            .position(|p| p.keyboard == KbmDeviceBinding::Pinned(*key))
+            .map(|i| (i, None)),
+        StageDevice::Mouse { key, .. } => profiles
+            .iter()
+            .position(|p| p.mouse == KbmDeviceBinding::Pinned(*key))
+            .map(|i| (i, None)),
+        StageDevice::Pad { pin, .. } => {
+            for (i, p) in profiles.iter().enumerate() {
+                if let Some(port) = p.pads.iter().position(|b| *b == PadPortBinding::Pinned(*pin)) {
+                    return Some((i, Some(port)));
+                }
+            }
+            None
+        }
+    }
+}
+
+fn next_unassigned_pane(profiles: &[InstanceInputs], dev: &StageDevice, count: usize, pane_rects: &[(usize, Rect)]) -> usize {
+    let total = count.max(1);
+    let cur_owner = owner_of_device(profiles, dev).map(|(i, _)| i);
+    let candidates: Vec<usize> = if !pane_rects.is_empty() {
+        pane_rects.iter().map(|&(i, _)| i).collect()
+    } else {
+        (0..total).collect()
+    };
+    for &i in &candidates {
+        if cur_owner == Some(i) {
+            continue;
+        }
+        let Some(p) = profiles.get(i) else { return i };
+        if p.mode == InstanceInputMode::WatchOnly {
+            continue;
+        }
+        let free_for_kind = match dev {
+            StageDevice::Keyboard { .. } => !matches!(p.keyboard, KbmDeviceBinding::Pinned(_)),
+            StageDevice::Mouse { .. } => !matches!(p.mouse, KbmDeviceBinding::Pinned(_)),
+            StageDevice::Pad { .. } => !p.pads.iter().any(|b| matches!(b, PadPortBinding::Pinned(_))),
+        };
+        if free_for_kind {
+            return i;
+        }
+    }
+    if let Some(o) = cur_owner
+        && let Some(pos) = candidates.iter().position(|&i| i == o)
+    {
+        return candidates[(pos + 1) % candidates.len()];
+    }
+    candidates.first().copied().unwrap_or(0)
+}
+
+fn step_target_pane(current: usize, dir: u32, pane_rects: &[(usize, Rect)], count: usize) -> usize {
+    let total = count.max(1);
+    if pane_rects.len() == 1 {
+        return pane_rects[0].0;
+    }
+    if pane_rects.len() >= 2 {
+        let cur_idx = if pane_rects.iter().any(|(i, _)| *i == current) {
+            current
+        } else {
+            pane_rects[0].0
+        };
+        if let Some((_, cur_r)) = pane_rects.iter().find(|(i, _)| *i == cur_idx) {
+            let c = cur_r.center();
+            let want_vec = if dir & super::pad::RIGHT != 0 {
+                vec2(1.0, 0.0)
+            } else if dir & super::pad::LEFT != 0 {
+                vec2(-1.0, 0.0)
+            } else if dir & super::pad::DOWN != 0 {
+                vec2(0.0, 1.0)
+            } else {
+                vec2(0.0, -1.0)
+            };
+            let mut best: Option<(usize, f32)> = None;
+            for &(idx, r) in pane_rects {
+                if idx == cur_idx {
+                    continue;
+                }
+                let d = r.center() - c;
+                let primary = d.x * want_vec.x + d.y * want_vec.y;
+                if primary <= 4.0 {
+                    continue;
+                }
+                let cross = (d.x * want_vec.y - d.y * want_vec.x).abs();
+                let score = primary + cross * 2.2;
+                if best.is_none_or(|(_, b)| score < b) {
+                    best = Some((idx, score));
+                }
+            }
+            if let Some((idx, _)) = best {
+                return idx;
+            }
+            if let Some(pos) = pane_rects.iter().position(|(i, _)| *i == cur_idx) {
+                let next_pos = if dir & (super::pad::RIGHT | super::pad::DOWN) != 0 {
+                    (pos + 1) % pane_rects.len()
+                } else {
+                    (pos + pane_rects.len() - 1) % pane_rects.len()
+                };
+                return pane_rects[next_pos].0;
+            }
+        }
+    }
+    if dir & (super::pad::RIGHT | super::pad::DOWN) != 0 {
+        (current + 1) % total
+    } else {
+        (current + total - 1) % total
+    }
+}
+
+fn kbm_info_for(key: u64, kind: KbmKind, kbm: &[KbmDeviceInfo]) -> (String, bool) {
+    if let Some(dev) = kbm.iter().find(|d| d.key == key && d.kind == kind) {
+        return (dev.label.clone(), dev.active);
+    }
+    let short = &format!("{key:016x}")[..4];
+    let fallback = match kind {
+        KbmKind::Keyboard => format!("Keyboard #{short}"),
+        KbmKind::Mouse => format!("Mouse #{short}"),
+    };
+    (fallback, false)
+}
+
+fn draw_inputs_section_header(ui: &mut egui::Ui, icon: Icon, label: &str, count: usize) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let (ir, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+        icon.paint(ui.painter(), ir.center(), 12.5, TEXT3);
+        ui.label(RichText::new(label.to_uppercase()).font(theme::strong(10.5)).color(TEXT3));
+        let badge = format!("{count}");
+        let gal = ui.painter().layout_no_wrap(badge, theme::strong(9.5), TEXT2);
+        let (br, _) = ui.allocate_exact_size(vec2(gal.size().x + 8.0, 15.0), Sense::hover());
+        ui.painter().rect_filled(br, 4.0, Color32::from_white_alpha(12));
+        ui.painter().galley(br.center() - gal.size() * 0.5, gal, TEXT2);
+    });
+    ui.add_space(4.0);
+}
+
+fn draw_drag_grip(p: &egui::Painter, center: Pos2, color: Color32) {
+    let dx = 2.4;
+    let dy = 3.8;
+    for row in [-1.0, 0.0, 1.0] {
+        for col in [-0.5, 0.5] {
+            p.circle_filled(center + vec2(col * dx * 2.0, row * dy), 1.15, color);
+        }
+    }
+}
+
+fn draw_dashed_pill(p: &egui::Painter, rect: Rect, radius: f32, color: Color32) {
+    let bg = Color32::from_rgba_unmultiplied(18, 24, 36, 120);
+    p.rect_filled(rect, radius, bg);
+    let st = Stroke::new(1.1, color);
+    let dash = 6.0;
+    let gap = 4.0;
+    let step = dash + gap;
+    let mut x = rect.left() + radius;
+    while x < rect.right() - radius {
+        let x2 = (x + dash).min(rect.right() - radius);
+        p.line_segment([pos2(x, rect.top()), pos2(x2, rect.top())], st);
+        p.line_segment([pos2(x, rect.bottom()), pos2(x2, rect.bottom())], st);
+        x += step;
+    }
+    let mut y = rect.top() + radius;
+    while y < rect.bottom() - radius {
+        let y2 = (y + dash).min(rect.bottom() - radius);
+        p.line_segment([pos2(rect.left(), y), pos2(rect.left(), y2)], st);
+        p.line_segment([pos2(rect.right(), y), pos2(rect.right(), y2)], st);
+        y += step;
+    }
+}
+
+fn draw_drag_ghost_card(
+    p: &egui::Painter,
+    center: Pos2,
+    dev: &StageDevice,
+    badge: Option<(&str, Color32)>,
+    show_glow: bool,
+    scale: f32,
+    alpha: f32,
+) {
+    let (icon, label) = match dev {
+        StageDevice::Keyboard { label, .. } => (Icon::Keyboard, label.as_str()),
+        StageDevice::Mouse { label, .. } => (Icon::Mouse, label.as_str()),
+        StageDevice::Pad { label, .. } => (Icon::Gamepad, label.as_str()),
+    };
+    let accent = badge.map_or(ACCENT_HI, |(_, c)| c);
+    let text_col = TEXT.gamma_multiply(alpha);
+    let ngal = p.layout_no_wrap(label.to_string(), theme::strong(12.0), text_col);
+    let badge_gal = badge.map(|(txt, c)| (p.layout_no_wrap(txt.to_string(), theme::strong(11.0), Color32::WHITE.gamma_multiply(alpha)), c));
+    let badge_w = badge_gal.as_ref().map_or(0.0, |(g, _)| g.size().x + 18.0);
+    let w = (36.0 + ngal.size().x.min(180.0) + badge_w + 14.0) * scale;
+    let h = 34.0 * scale;
+    let rect = Rect::from_center_size(center, vec2(w, h));
+    if show_glow {
+        crate::ui::fx::shadow(p, rect, 10.0, 26, 8, (150.0 * alpha) as u8);
+        crate::ui::fx::glow(p, rect, 10.0, accent.gamma_multiply(0.28 * alpha), 12.0);
+    }
+    p.rect_filled(rect, 10.0, CARD_HI.gamma_multiply(alpha));
+    p.rect_stroke(rect, 10.0, Stroke::new(1.5, accent.gamma_multiply(0.9 * alpha)), StrokeKind::Inside);
+    icon.paint(p, pos2(rect.left() + 18.0 * scale, rect.center().y), 14.0 * scale, accent.gamma_multiply(alpha));
+    let text_clip = Rect::from_min_max(
+        pos2(rect.left() + 32.0 * scale, rect.top()),
+        pos2((rect.right() - badge_w - 8.0).max(rect.left() + 48.0), rect.bottom()),
+    );
+    p.with_clip_rect(text_clip).galley(pos2(text_clip.left(), rect.center().y - ngal.size().y * 0.5), ngal, text_col);
+    if let Some((bgal, bcol)) = badge_gal {
+        let bw = bgal.size().x + 12.0;
+        let br = Rect::from_min_size(pos2(rect.right() - bw - 6.0, rect.center().y - 10.0), vec2(bw, 20.0));
+        p.rect_filled(br, 6.0, bcol.gamma_multiply(alpha));
+        p.galley(br.center() - bgal.size() * 0.5, bgal, Color32::WHITE.gamma_multiply(alpha));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2815,5 +4089,370 @@ mod tests {
         });
         assert!(out.shapes.is_empty(), "CursorIcon::None should emit no cursor shapes");
         out.textures_delta.clear();
+    }
+
+    fn sample_inputs_view() -> (Vec<PaneSlot>, StudioInfo, ShellSessionView) {
+        let slots = vec![
+            PaneSlot::new(peerparty_protocol::session::NormRect::from_f32(0.0, 0.0, 0.5, 1.0)),
+            PaneSlot::new(peerparty_protocol::session::NormRect::from_f32(0.5, 0.0, 0.5, 1.0)),
+        ];
+        let info = StudioInfo {
+            screen: (1920, 1080),
+            monitor_count: 1,
+            players: vec![],
+            keyboard: Some(0),
+            zoomed: None,
+            sync: StudioSync::Full,
+            pictures: vec![None, None],
+        };
+        let view = ShellSessionView {
+            game_name: "Starlight Co-op".into(),
+            player_count: 2,
+            total_players: 2,
+            monitor_count: 1,
+            render_scale: 100,
+            upscale: true,
+            inputs_ready: true,
+            players: vec![
+                ShellPlayerRow {
+                    index: 0,
+                    name: "Alice".into(),
+                    gone: false,
+                    visual_state: PaneVisualState::GpuLive,
+                    muted: false,
+                    zoomed: false,
+                    monitor: 0,
+                    input_label: "Keyboard + Mouse".into(),
+                    has_pad: false,
+                    pad_pressed: false,
+                },
+                ShellPlayerRow {
+                    index: 1,
+                    name: "Bob".into(),
+                    gone: false,
+                    visual_state: PaneVisualState::GpuLive,
+                    muted: false,
+                    zoomed: false,
+                    monitor: 0,
+                    input_label: "Xbox Controller".into(),
+                    has_pad: true,
+                    pad_pressed: false,
+                },
+            ],
+            profiles: vec![InstanceInputs::auto(), InstanceInputs::auto()],
+            kbm_devices: vec![
+                KbmDeviceInfo {
+                    key: 0x1111,
+                    token: "kb:0000000000001111".into(),
+                    kind: KbmKind::Keyboard,
+                    label: "Mechanical Keyboard".into(),
+                    badge: "USB".into(),
+                    active: true,
+                    last_activity: "W".into(),
+                },
+                KbmDeviceInfo {
+                    key: 0x2222,
+                    token: "mouse:0000000000002222".into(),
+                    kind: KbmKind::Mouse,
+                    label: "Optical Mouse".into(),
+                    badge: "USB".into(),
+                    active: false,
+                    last_activity: String::new(),
+                },
+            ],
+            pad_devices: vec![DeviceInfo {
+                id: "xinput:0".into(),
+                label: "Wireless Gamepad #1".into(),
+                badge: "XInput #1".into(),
+                kind: super::super::pad::DeviceKind::Gamepad,
+                style: Style::Xbox,
+                active: false,
+            }],
+            seated_pads: vec![vec![], vec!["Wireless Gamepad #1".into()]],
+            ..Default::default()
+        };
+        (slots, info, view)
+    }
+
+    #[test]
+    fn inputs_tab_renders_categorized_devices_and_dimmed_live_panes() {
+        let mut shell = ShellUi::new(true);
+        let (slots, info, view) = sample_inputs_view();
+        shell.open(ShellTab::Inputs, slots, StudioSync::Full, true, (1920, 1080), 1.0, 1.0, Some((200, 200)), 0, true);
+        shell.stage_t = 1.0;
+
+        let perf = PerfSnapshot::default();
+        let (acts, layer, stage_px) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        assert!(acts.is_empty());
+        assert!(layer.is_some());
+        assert!(stage_px.is_some());
+        assert_eq!(shell.pane_rects.len(), 2, "both dimmed live panes should be registered");
+        assert!(shell.pane_rects[0].1.max.x <= shell.pane_rects[1].1.min.x + 1.0);
+        assert!(shell.inputs_any_active, "active keyboard should keep Touch-to-Identify pulse alive");
+        assert!(shell.is_animating());
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+    }
+
+    #[test]
+    fn inputs_tab_drag_drop_assigns_to_pane_and_snaps_back_on_miss() {
+        let mut shell = ShellUi::new(true);
+        let (slots, info, view) = sample_inputs_view();
+        shell.open(ShellTab::Inputs, slots, StudioSync::Full, true, (1920, 1080), 1.0, 1.0, Some((1500, 300)), 0, true);
+        shell.stage_t = 1.0;
+        let perf = PerfSnapshot::default();
+        // Initial frame populates `pane_rects`.
+        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        let p2_center = shell.pane_rects[1].1.center();
+        let kb = StageDevice::Keyboard { key: 0x1111, label: "Mechanical Keyboard".into() };
+
+        // Simulate active sidebar drag released directly onto P2's dimmed live pane.
+        shell.input_drag = Some(InputDrag {
+            device: kb.clone(),
+            from_pane: None,
+            origin: pos2(1500.0, 300.0),
+            start_pos: pos2(1500.0, 300.0),
+            ghost_pos: p2_center,
+            picked_at: Some(Instant::now()),
+            active: true,
+        });
+        shell.cursor = p2_center;
+        shell.pointer_down = false;
+        let mut actions = Vec::new();
+        let stage_rect = compute_stage_rect(vec2(1920.0, 1080.0), ShellTab::Inputs, 1.0);
+        shell.draw_inputs_stage_overlay(&shell.ctx.clone(), stage_rect, 1.0, &info, &view, p2_center, false, false, true, false, &mut actions);
+        assert!(
+            actions.iter().any(|a| matches!(a, ShellAction::AssignInputDevice { target: 1, device } if device == &kb)),
+            "dropping onto P2 should emit AssignInputDevice"
+        );
+        assert_eq!(shell.drop_ripples.len(), 1, "drop should spawn an expanding ripple");
+
+        // Simulate active sidebar drag released outside all panes -> snap-back animation.
+        shell.input_drag = Some(InputDrag {
+            device: kb.clone(),
+            from_pane: None,
+            origin: pos2(1500.0, 300.0),
+            start_pos: pos2(1500.0, 300.0),
+            ghost_pos: pos2(1600.0, 900.0),
+            picked_at: Some(Instant::now()),
+            active: true,
+        });
+        actions.clear();
+        shell.draw_inputs_stage_overlay(&shell.ctx.clone(), stage_rect, 1.0, &info, &view, pos2(1600.0, 900.0), false, false, true, false, &mut actions);
+        assert!(actions.is_empty(), "missing all panes from sidebar should not assign");
+        assert_eq!(shell.snap_backs.len(), 1, "miss should trigger smooth snap-back");
+    }
+
+    #[test]
+    fn inputs_tab_controller_pick_step_assign_and_cancel_flow() {
+        let mut shell = ShellUi::new(true);
+        let (slots, info, view) = sample_inputs_view();
+        shell.open(ShellTab::Inputs, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, None, 0, false);
+        let perf = PerfSnapshot::default();
+        // Frame 1: focus lands on first device card (Mechanical Keyboard).
+        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        // Frame 2: press South (A) on focused device card -> enters pane-targeting mode on P1 (0).
+        let pad_a = StudioPad { buttons: super::super::pad::SOUTH, connected: true, ..StudioPad::default() };
+        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.1, pad_a, &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        assert!(shell.selected_device.is_some(), "pressing A on device card should pick it up");
+        assert_eq!(shell.pad_target_pane, Some(0), "initial target should be unassigned P1");
+
+        // Release A, then press Right on D-pad -> target moves to P2 (1).
+        let pad_idle = StudioPad { connected: true, ..StudioPad::default() };
+        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.2, pad_idle, &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        let pad_right = StudioPad { buttons: super::super::pad::RIGHT, connected: true, ..StudioPad::default() };
+        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.3, pad_right, &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        assert_eq!(shell.pad_target_pane, Some(1), "D-pad Right should move halo to P2");
+
+        // Press B (East) -> cancels pane-targeting mode WITHOUT closing the shell!
+        let pad_b = StudioPad { buttons: super::super::pad::EAST, connected: true, ..StudioPad::default() };
+        let (acts, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.4, pad_b, &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        assert!(acts.is_empty());
+        assert!(shell.opening, "B while targeting must cancel targeting, not close shell");
+        assert!(shell.pad_target_pane.is_none());
+        assert!(shell.selected_device.is_none());
+
+        // Pick again and press A -> assigns to P2!
+        let kb = StageDevice::Keyboard { key: 0x1111, label: "Mechanical Keyboard".into() };
+        shell.selected_device = Some(kb.clone());
+        shell.pad_target_pane = Some(1);
+        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.5, pad_idle, &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        let (acts, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.6, pad_a, &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        assert!(
+            acts.iter().any(|a| matches!(a, ShellAction::AssignInputDevice { target: 1, device } if device == &kb)),
+            "pressing A in pane-targeting mode should assign device to targeted pane"
+        );
+        assert!(shell.pad_target_pane.is_none());
+        assert!(shell.selected_device.is_none());
+    }
+
+    #[test]
+    fn inputs_tab_quick_assign_pills_toggle_assign_and_unassign() {
+        let mut shell = ShellUi::new(true);
+        let (slots, info, mut view) = sample_inputs_view();
+        shell.open(ShellTab::Inputs, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, Some((200, 200)), 0, true);
+        let perf = PerfSnapshot::default();
+        let kb = StageDevice::Keyboard { key: 0x1111, label: "Mechanical Keyboard".into() };
+        let (tok, _) = kb.name_entry();
+
+        // Render twice so egui ScrollArea / Area layout settles before reading P1 pill rect.
+        for t in [1.0, 1.05] {
+            shell.dirty = true;
+            let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, t, StudioPad::default(), &info, &view, &perf, true, 0, true);
+            if let Some((_, mut td)) = layer {
+                td.clear();
+            }
+        }
+        let p1_rect = shell
+            .ctx
+            .data(|d| d.get_temp::<Rect>(egui::Id::unique(("shell-inputs-pill", &tok, 0usize))))
+            .expect("P1 quick-assign pill rect recorded");
+
+        // Click P1 pill when unassigned -> emits AssignInputDevice { target: 0 }.
+        let mut actions = Vec::new();
+        let click_at = |shell: &mut ShellUi, view: &ShellSessionView, pos: Pos2, t0: f64, actions: &mut Vec<ShellAction>| {
+            let stage_rect = compute_stage_rect(vec2(1920.0, 1080.0), ShellTab::Inputs, 1.0);
+            for (dt, down, pressed, released) in [(0.0, false, false, false), (0.05, true, true, false), (0.10, false, false, true)] {
+                let mut evs = vec![egui::Event::PointerMoved(pos)];
+                if pressed || released {
+                    evs.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: down,
+                        modifiers: Modifiers::NONE,
+                    });
+                }
+                let raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0))),
+                    time: Some(t0 + dt),
+                    focused: true,
+                    events: evs,
+                    ..Default::default()
+                };
+                let mut out = shell.ctx.clone().run_ui(raw, |ui| {
+                    let mut sa = Vec::new();
+                    let mut ask_close = false;
+                    shell.draw_shell(ui, vec2(1920.0, 1080.0), stage_rect, &info, view, &perf, Style::Xbox, false, pos, down, pressed, released, false, &mut sa, actions, &mut ask_close);
+                });
+                out.textures_delta.clear();
+            }
+        };
+        click_at(&mut shell, &view, p1_rect.center(), 1.2, &mut actions);
+        assert!(
+            actions.iter().any(|a| matches!(a, ShellAction::AssignInputDevice { target: 0, device } if device == &kb)),
+            "clicking unassigned P1 pill should emit AssignInputDevice"
+        );
+
+        // Apply assignment to view and click P1 pill again -> emits UnassignInputDevice { target: 0 }.
+        crate::ui::input_stage::assign_device_to_instance(&mut view.profiles, 0, &kb);
+        actions.clear();
+        click_at(&mut shell, &view, p1_rect.center(), 1.6, &mut actions);
+        assert!(
+            actions.iter().any(|a| matches!(a, ShellAction::UnassignInputDevice { target: 0, device } if device == &kb)),
+            "clicking already-assigned P1 pill should toggle/unassign it"
+        );
+    }
+
+    #[test]
+    fn inputs_tab_single_esc_cancels_drag_or_selection_without_closing_shell() {
+        let mut shell = ShellUi::new(true);
+        let (slots, _, _) = sample_inputs_view();
+        shell.open(ShellTab::Inputs, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, Some((200, 200)), 0, true);
+        let kb = StageDevice::Keyboard { key: 0x1111, label: "Mechanical Keyboard".into() };
+
+        // Active drag: calling handle_esc_dismiss twice with the same `esc_handled` guard
+        // (simulating both `esc_now` polling and `Input::Key { vk: 0x1B }` arriving on one tick)
+        // must cancel only the drag and leave the shell open.
+        shell.input_drag = Some(InputDrag {
+            device: kb.clone(),
+            from_pane: None,
+            origin: pos2(1500.0, 300.0),
+            start_pos: pos2(1500.0, 300.0),
+            ghost_pos: pos2(900.0, 400.0),
+            picked_at: Some(Instant::now()),
+            active: true,
+        });
+        let mut esc_handled = false;
+        let mut events = Vec::new();
+        let mut close_reason = None;
+        shell.handle_esc_dismiss(&mut esc_handled, false, false, false, true, &mut events, &mut close_reason);
+        shell.handle_esc_dismiss(&mut esc_handled, false, false, false, false, &mut events, &mut close_reason);
+        assert!(shell.input_drag.is_none(), "Esc should cancel active drag");
+        assert!(close_reason.is_none(), "single Esc press must not cascade into closing shell");
+
+        // Selected device + pane targeting: same single-Esc guard cancels only targeting.
+        shell.selected_device = Some(kb);
+        shell.pad_target_pane = Some(0);
+        esc_handled = false;
+        shell.handle_esc_dismiss(&mut esc_handled, false, false, false, true, &mut events, &mut close_reason);
+        shell.handle_esc_dismiss(&mut esc_handled, false, false, false, false, &mut events, &mut close_reason);
+        assert!(shell.selected_device.is_none());
+        assert!(shell.pad_target_pane.is_none());
+        assert!(close_reason.is_none(), "single Esc press must not close shell while clearing selection");
+    }
+
+    #[test]
+    fn inputs_tab_keyboard_pane_targeting_arrows_and_enter() {
+        let mut shell = ShellUi::new(true);
+        let (slots, info, view) = sample_inputs_view();
+        shell.open(ShellTab::Inputs, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, None, 0, false);
+        let perf = PerfSnapshot::default();
+        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        let kb = StageDevice::Keyboard { key: 0x1111, label: "Mechanical Keyboard".into() };
+        shell.selected_device = Some(kb.clone());
+        shell.pad_target_pane = Some(0);
+
+        let mut actions = Vec::new();
+        // Right arrow (0x27) steps from P1 (0) to P2 (1).
+        assert!(shell.handle_inputs_targeting_key(0x27, &view, &mut actions));
+        assert_eq!(shell.pad_target_pane, Some(1));
+        assert!(actions.is_empty());
+
+        // Enter (0x0D) commits assignment to P2 (1) and clears targeting.
+        assert!(shell.handle_inputs_targeting_key(0x0D, &view, &mut actions));
+        assert!(
+            actions.iter().any(|a| matches!(a, ShellAction::AssignInputDevice { target: 1, device } if device == &kb)),
+            "Enter in keyboard pane-targeting mode should assign device to targeted pane"
+        );
+        assert!(shell.pad_target_pane.is_none());
+        assert!(shell.selected_device.is_none());
+    }
+
+    #[test]
+    fn step_target_pane_stays_on_single_visible_pane() {
+        let only_p2 = vec![(1usize, Rect::from_min_size(pos2(20.0, 60.0), vec2(800.0, 450.0)))];
+        assert_eq!(step_target_pane(1, super::super::pad::RIGHT, &only_p2, 4), 1);
+        assert_eq!(step_target_pane(0, super::super::pad::LEFT, &only_p2, 4), 1);
+        let kb = StageDevice::Keyboard { key: 0x1111, label: "KB".into() };
+        let profiles = vec![InstanceInputs::auto(); 4];
+        assert_eq!(next_unassigned_pane(&profiles, &kb, 4, &only_p2), 1);
     }
 }

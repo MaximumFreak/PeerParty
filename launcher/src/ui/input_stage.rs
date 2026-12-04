@@ -107,7 +107,7 @@ pub fn assign_device_to_instance(profiles: &mut [InstanceInputs], target: usize,
             for (i, p) in profiles.iter_mut().enumerate() {
                 if i != target && p.keyboard == KbmDeviceBinding::Pinned(*key) {
                     p.keyboard = KbmDeviceBinding::None;
-                    if p.mouse == KbmDeviceBinding::None && p.pads.is_empty() {
+                    if p.mode != InstanceInputMode::WatchOnly && p.mouse == KbmDeviceBinding::None && p.pads.is_empty() {
                         *p = InstanceInputs::auto();
                     }
                 }
@@ -119,7 +119,7 @@ pub fn assign_device_to_instance(profiles: &mut [InstanceInputs], target: usize,
             for (i, p) in profiles.iter_mut().enumerate() {
                 if i != target && p.mouse == KbmDeviceBinding::Pinned(*key) {
                     p.mouse = KbmDeviceBinding::None;
-                    if p.keyboard == KbmDeviceBinding::None && p.pads.is_empty() {
+                    if p.mode != InstanceInputMode::WatchOnly && p.keyboard == KbmDeviceBinding::None && p.pads.is_empty() {
                         *p = InstanceInputs::auto();
                     }
                 }
@@ -135,7 +135,9 @@ pub fn assign_device_to_instance(profiles: &mut [InstanceInputs], target: usize,
                         && p.mouse == KbmDeviceBinding::Shared;
                     let before = p.pads.len();
                     p.pads.retain(|b| !matches!(b, PadPortBinding::Pinned(existing) if existing == pin));
-                    if p.pads.len() != before && p.pads.is_empty()
+                    if p.pads.len() != before
+                        && p.pads.is_empty()
+                        && p.mode != InstanceInputMode::WatchOnly
                         && (was_single_pad_only || (p.keyboard == KbmDeviceBinding::None && p.mouse == KbmDeviceBinding::None))
                     {
                         *p = InstanceInputs::auto();
@@ -151,6 +153,62 @@ pub fn assign_device_to_instance(profiles: &mut [InstanceInputs], target: usize,
                 *slot = PadPortBinding::Pinned(*pin);
             } else if dest.pads.len() < MAX_PADS_PER_INSTANCE {
                 dest.pads.push(PadPortBinding::Pinned(*pin));
+            }
+        }
+    }
+}
+
+/// Pure helper: removes `dev` from instance `target` without disturbing its other slots.
+/// When clearing `dev` leaves no explicit bindings (and not `WatchOnly`), resets the slot
+/// cleanly to `InstanceInputs::auto()`.
+pub fn unassign_device_from_instance(profiles: &mut [InstanceInputs], target: usize, dev: &StageDevice) {
+    let Some(p) = profiles.get_mut(target) else {
+        return;
+    };
+    let pads_default = p.pads.is_empty() || p.pads == [PadPortBinding::Auto];
+    match dev {
+        StageDevice::Keyboard { key, .. } => {
+            if p.keyboard == KbmDeviceBinding::Pinned(*key) {
+                p.keyboard = KbmDeviceBinding::None;
+                if p.mode != InstanceInputMode::WatchOnly {
+                    if (p.mouse == KbmDeviceBinding::None && p.pads.is_empty())
+                        || (p.mouse == KbmDeviceBinding::Shared && pads_default)
+                    {
+                        *p = InstanceInputs::auto();
+                    } else {
+                        p.mode = InstanceInputMode::Custom;
+                    }
+                }
+            }
+        }
+        StageDevice::Mouse { key, .. } => {
+            if p.mouse == KbmDeviceBinding::Pinned(*key) {
+                p.mouse = KbmDeviceBinding::None;
+                if p.mode != InstanceInputMode::WatchOnly {
+                    if (p.keyboard == KbmDeviceBinding::None && p.pads.is_empty())
+                        || (p.keyboard == KbmDeviceBinding::Shared && pads_default)
+                    {
+                        *p = InstanceInputs::auto();
+                    } else {
+                        p.mode = InstanceInputMode::Custom;
+                    }
+                }
+            }
+        }
+        StageDevice::Pad { pin, .. } => {
+            let before = p.pads.len();
+            let was_single_pad_only = p.pads.len() == 1
+                && p.keyboard == KbmDeviceBinding::Shared
+                && p.mouse == KbmDeviceBinding::Shared;
+            p.pads.retain(|b| !matches!(b, PadPortBinding::Pinned(existing) if existing == pin));
+            if p.pads.len() != before && p.mode != InstanceInputMode::WatchOnly {
+                if p.pads.is_empty()
+                    && (was_single_pad_only || (p.keyboard == KbmDeviceBinding::None && p.mouse == KbmDeviceBinding::None))
+                {
+                    *p = InstanceInputs::auto();
+                } else {
+                    p.mode = InstanceInputMode::Custom;
+                }
             }
         }
     }
@@ -225,10 +283,10 @@ pub fn profile_chips(profile: &InstanceInputs, names: &HashMap<String, String>, 
     match profile.mouse {
         KbmDeviceBinding::Pinned(key) => {
             let label = kbm_label(key, KbmKind::Mouse, kbm, names);
-            chips.push((Icon::Sliders, label, ACCENT_HI));
+            chips.push((Icon::Mouse, label, ACCENT_HI));
         }
         KbmDeviceBinding::Shared => {
-            chips.push((Icon::Sliders, t!("input_stage.mouse_shared").to_string(), TEXT2));
+            chips.push((Icon::Mouse, t!("input_stage.mouse_shared").to_string(), TEXT2));
         }
         KbmDeviceBinding::None => {}
     }
@@ -287,7 +345,7 @@ fn owner_of_pad(profiles: &[InstanceInputs], token: &str) -> Option<(usize, usiz
     None
 }
 
-fn multi_mouse_in(profiles: &[InstanceInputs]) -> bool {
+pub fn multi_mouse_in(profiles: &[InstanceInputs]) -> bool {
     let mut mice = Vec::new();
     let mut has_shared = false;
     for p in profiles {
@@ -675,7 +733,7 @@ pub fn show_modal(
                                                 };
                                                 if let Some(assign_to) = draw_dock_device(
                                                     ui,
-                                                    Icon::Sliders,
+                                                    Icon::Mouse,
                                                     &dev.label,
                                                     &sub_badge,
                                                     dev.active,
@@ -850,7 +908,7 @@ pub fn show_modal(
     {
         let (icon, label) = match drag_dev.as_ref() {
             StageDevice::Keyboard { label, .. } => (Icon::Keyboard, label.as_str()),
-            StageDevice::Mouse { label, .. } => (Icon::Sliders, label.as_str()),
+            StageDevice::Mouse { label, .. } => (Icon::Mouse, label.as_str()),
             StageDevice::Pad { label, .. } => (Icon::Gamepad, label.as_str()),
         };
         egui::Area::new(egui::Id::unique("input-stage-drag-ghost"))
@@ -1185,7 +1243,7 @@ fn draw_instance_card(
             KbmDeviceBinding::Shared => (t!("input_stage.mouse_shared").to_string(), TEXT2, false),
             KbmDeviceBinding::None => (t!("input_stage.mouse_none").to_string(), TEXT3, false),
         };
-        if let Some(act) = draw_slot_row(ui, Icon::Sliders, &ms_text, ms_col, ms_pinned) {
+        if let Some(act) = draw_slot_row(ui, Icon::Mouse, &ms_text, ms_col, ms_pinned) {
             match act {
                 SlotAction::Click => {
                     profiles[idx].mouse = match profiles[idx].mouse {
@@ -1408,6 +1466,77 @@ mod tests {
         assert_eq!(profiles[0].keyboard, KbmDeviceBinding::None);
         assert_eq!(profiles[1].keyboard, KbmDeviceBinding::Pinned(0x1111));
         assert_eq!(profiles[0].pads.len(), 2);
+    }
+
+    #[test]
+    fn unassign_device_removes_target_without_touching_other_slots() {
+        let mut profiles = vec![InstanceInputs::auto(), InstanceInputs::auto()];
+        let kb1 = StageDevice::Keyboard { key: 0x1111, label: "KB 1".into() };
+        let ms1 = StageDevice::Mouse { key: 0x2222, label: "Mouse 1".into() };
+        let pad1 = StageDevice::Pad { pin: DevicePin::XInput(0), token: "xinput:0".into(), label: "Xbox #1".into() };
+        let pad2 = StageDevice::Pad { pin: DevicePin::XInput(1), token: "xinput:1".into(), label: "Xbox #2".into() };
+
+        // Assign KB + Mouse + 2 pads to P1, then unassign each one cleanly.
+        assign_device_to_instance(&mut profiles, 0, &kb1);
+        assign_device_to_instance(&mut profiles, 0, &ms1);
+        assign_device_to_instance(&mut profiles, 0, &pad1);
+        assign_device_to_instance(&mut profiles, 0, &pad2);
+
+        unassign_device_from_instance(&mut profiles, 0, &kb1);
+        assert_eq!(profiles[0].keyboard, KbmDeviceBinding::None);
+        assert_eq!(profiles[0].mouse, KbmDeviceBinding::Pinned(0x2222));
+        assert_eq!(profiles[0].pads.len(), 2);
+
+        unassign_device_from_instance(&mut profiles, 0, &ms1);
+        assert_eq!(profiles[0].mouse, KbmDeviceBinding::None);
+        assert_eq!(profiles[0].pads.len(), 2);
+
+        unassign_device_from_instance(&mut profiles, 0, &pad1);
+        assert_eq!(profiles[0].pads, vec![PadPortBinding::Pinned(DevicePin::XInput(1))]);
+
+        // Removing the last pinned device resets P1 back to Auto cleanly.
+        unassign_device_from_instance(&mut profiles, 0, &pad2);
+        assert!(profiles[0].is_auto());
+
+        // Single pad on a fresh Auto slot also resets to Auto when unassigned.
+        assign_device_to_instance(&mut profiles, 1, &pad1);
+        assert_eq!(profiles[1].pads, vec![PadPortBinding::Pinned(DevicePin::XInput(0))]);
+        unassign_device_from_instance(&mut profiles, 1, &pad1);
+        assert!(profiles[1].is_auto());
+
+        // Out-of-bounds target is a safe no-op.
+        unassign_device_from_instance(&mut profiles, 99, &kb1);
+    }
+
+    #[test]
+    fn unassign_device_preserves_watch_only_and_restores_auto_for_kbm() {
+        let kb1 = StageDevice::Keyboard { key: 0x1111, label: "KB 1".into() };
+        let ms1 = StageDevice::Mouse { key: 0x2222, label: "Mouse 1".into() };
+
+        // Pinning then unpinning a keyboard or mouse on a fresh Auto slot restores Auto cleanly.
+        let mut profiles = vec![InstanceInputs::auto(), InstanceInputs::auto()];
+        assign_device_to_instance(&mut profiles, 0, &kb1);
+        unassign_device_from_instance(&mut profiles, 0, &kb1);
+        assert!(profiles[0].is_auto(), "unpinning sole keyboard on Auto slot should restore Auto");
+
+        assign_device_to_instance(&mut profiles, 1, &ms1);
+        unassign_device_from_instance(&mut profiles, 1, &ms1);
+        assert!(profiles[1].is_auto(), "unpinning sole mouse on Auto slot should restore Auto");
+
+        // WatchOnly mode must be preserved when unassigning or deduplicating a pinned device.
+        profiles[0] = InstanceInputs {
+            keyboard: KbmDeviceBinding::Pinned(0x1111),
+            mouse: KbmDeviceBinding::Pinned(0x2222),
+            pads: Vec::new(),
+            mode: InstanceInputMode::WatchOnly,
+        };
+        unassign_device_from_instance(&mut profiles, 0, &kb1);
+        assert_eq!(profiles[0].mode, InstanceInputMode::WatchOnly);
+        assert_eq!(profiles[0].keyboard, KbmDeviceBinding::None);
+
+        assign_device_to_instance(&mut profiles, 1, &ms1);
+        assert_eq!(profiles[0].mode, InstanceInputMode::WatchOnly, "deduplicating from WatchOnly must not reset it to Auto");
+        assert_eq!(profiles[0].mouse, KbmDeviceBinding::None);
     }
 
     #[test]

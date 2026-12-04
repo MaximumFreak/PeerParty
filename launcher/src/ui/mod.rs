@@ -21,7 +21,7 @@
 pub mod fx;
 mod game;
 pub mod icons;
-mod input_stage;
+pub(crate) mod input_stage;
 mod library;
 mod lnk;
 pub(crate) mod covers;

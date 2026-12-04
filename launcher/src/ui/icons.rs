@@ -39,6 +39,7 @@ pub enum Icon {
     Hidden,
     Bolt,
     Keyboard,
+    Mouse,
     Brush,
     Sliders,
     Bell,
@@ -81,6 +82,7 @@ impl Icon {
             Icon::Hidden => 0xED1A,
             Icon::Bolt => 0xE945,
             Icon::Keyboard => 0xE765,
+            Icon::Mouse => 0xE962,
             Icon::Brush => 0xE771,
             Icon::Sliders => 0xE9E9,
             Icon::Bell => 0xEA8F,
@@ -127,6 +129,11 @@ impl Icon {
             Icon::Warning => {
                 let pts = vec![c + vec2(0.0, -s), c + vec2(s, s), c + vec2(-s, s), c + vec2(0.0, -s)];
                 p.add(eframe::egui::Shape::line(pts, st));
+            }
+            Icon::Mouse => {
+                let r = Rect::from_center_size(c, vec2(s * 1.35, s * 1.95));
+                p.rect_stroke(r, CornerRadius::same((s * 0.65).max(3.0) as u8), st, eframe::egui::StrokeKind::Middle);
+                p.line_segment([c + vec2(0.0, -s * 0.65), c + vec2(0.0, -s * 0.1)], st);
             }
             _ => {
                 p.circle_stroke(c, s * 0.8, st);

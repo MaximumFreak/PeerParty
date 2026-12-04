@@ -593,6 +593,9 @@ struct SessionHost {
     /// Fingerprint of the last pushed `DirectRouting` table to avoid redundant RCU swaps.
     direct_routing_sig: u64,
     direct_routing_active: bool,
+    /// Lightweight ~80ms cache of Raw Input keyboards & mice for `ShellTab::Inputs`.
+    kbm_devices_cache: Vec<input_hub::KbmDeviceInfo>,
+    kbm_devices_at: Option<Instant>,
     /// Keyboard and mouse are kept from reaching the games (controllers only); overlay
     /// and session hotkeys still work.
     kbm_off: bool,
@@ -941,6 +944,8 @@ impl SessionHost {
             seat_map: Vec::new(),
             direct_routing_sig: 0,
             direct_routing_active: false,
+            kbm_devices_cache: Vec::new(),
+            kbm_devices_at: None,
             kbm_off: false,
             pointer_to_focus: false,
             kbm_player: Vec::new(),
@@ -1898,6 +1903,30 @@ impl SessionHost {
             crate::launch::FpsCap::Fixed(n) => n,
             _ => 0,
         };
+        let (inputs_ready, profiles, kbm_devices, pad_devices, seated_pads) = if self.shell_ui.tab == shell_ui::ShellTab::Inputs {
+            input_hub::ensure_kbm_monitor();
+            if self.kbm_devices_at.is_none_or(|at| at.elapsed() >= Duration::from_millis(80)) {
+                self.kbm_devices_cache = input_hub::list_kbm_devices();
+                self.kbm_devices_at = Some(Instant::now());
+            }
+            let total_slots = self.total_count.max(self.instances.len());
+            let seated = (0..total_slots)
+                .map(|i| {
+                    self.seat_map
+                        .get(i)
+                        .map(|ports| {
+                            ports
+                                .iter()
+                                .map(|&f| seats.get(f).and_then(|s| s.as_ref()).map_or_else(String::new, |s| s.name.clone()))
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                })
+                .collect();
+            (true, self.profiles.clone(), self.kbm_devices_cache.clone(), self.input.pads().device_list(), seated)
+        } else {
+            (false, Vec::new(), Vec::new(), Vec::new(), Vec::new())
+        };
         let view = shell_ui::ShellSessionView {
             game_name: self.game_title.clone(),
             player_count: self.instances.iter().filter(|i| !i.gone).count().max(1),
@@ -1917,6 +1946,11 @@ impl SessionHost {
             active_monitor: self.shell_ui.studio.active_monitor.min(mon_count - 1),
             pad_active_mask,
             closing: self.closing_since.is_some(),
+            inputs_ready,
+            profiles,
+            kbm_devices,
+            pad_devices,
+            seated_pads,
         };
         let pad = self.studio_pad();
         let use_gpu = self.compositor.as_ref().is_some_and(|c| c.supports_gpu_overlay(0));
@@ -2106,8 +2140,63 @@ impl SessionHost {
                 }
                 ShellAction::ToggleKbmOff => {
                     self.kbm_off = !self.kbm_off;
+                    self.direct_routing_sig = 0;
+                    self.sync_direct_routing(true);
                     self.cur().send(&HostMsg::Note {
                         text: format!("input: keyboard and mouse in games turned {}", if self.kbm_off { "off" } else { "on" }),
+                    });
+                }
+                ShellAction::AssignInputDevice { target, device } => {
+                    let total = self.total_count.max(self.instances.len()).max(target + 1);
+                    let mut profiles: Vec<InstanceInputs> = self.inputs.iter().map(SlotInput::to_profile).collect();
+                    profiles.resize_with(total, InstanceInputs::auto);
+                    crate::ui::input_stage::assign_device_to_instance(&mut profiles, target, &device);
+                    self.inputs = profiles.into_iter().map(InstanceInputs::into_slot_input).collect();
+                    if matches!(
+                        device,
+                        crate::ui::input_stage::StageDevice::Keyboard { .. } | crate::ui::input_stage::StageDevice::Mouse { .. }
+                    ) {
+                        self.kbm_off = false;
+                    }
+                    self.rebuild_seat_map();
+                    self.sync_direct_routing(true);
+                    let (_, label) = device.name_entry();
+                    self.cur().send(&HostMsg::Note {
+                        text: format!("input: assigned {label} to player {}", target + 1),
+                    });
+                }
+                ShellAction::UnassignInputDevice { target, device } => {
+                    let total = self.total_count.max(self.instances.len());
+                    let mut profiles: Vec<InstanceInputs> = self.inputs.iter().map(SlotInput::to_profile).collect();
+                    profiles.resize_with(total, InstanceInputs::auto);
+                    crate::ui::input_stage::unassign_device_from_instance(&mut profiles, target, &device);
+                    self.inputs = profiles.into_iter().map(InstanceInputs::into_slot_input).collect();
+                    self.rebuild_seat_map();
+                    self.sync_direct_routing(true);
+                    let (_, label) = device.name_entry();
+                    self.cur().send(&HostMsg::Note {
+                        text: format!("input: unassigned {label} from player {}", target + 1),
+                    });
+                }
+                ShellAction::SetLiveProfile { target, profile } => {
+                    if matches!(profile.keyboard, KbmDeviceBinding::Pinned(_)) || matches!(profile.mouse, KbmDeviceBinding::Pinned(_)) {
+                        self.kbm_off = false;
+                    }
+                    self.apply_live_profile(target, profile);
+                    self.sync_direct_routing(true);
+                }
+                ShellAction::ApplyLivePreset(preset) => {
+                    let total = self.total_count.max(self.instances.len());
+                    let mut next = preset;
+                    next.resize_with(total, InstanceInputs::auto);
+                    if next.iter().any(|p| matches!(p.keyboard, KbmDeviceBinding::Pinned(_)) || matches!(p.mouse, KbmDeviceBinding::Pinned(_))) {
+                        self.kbm_off = false;
+                    }
+                    self.inputs = next.into_iter().map(InstanceInputs::into_slot_input).collect();
+                    self.rebuild_seat_map();
+                    self.sync_direct_routing(true);
+                    self.cur().send(&HostMsg::Note {
+                        text: "input: applied live input preset".into(),
                     });
                 }
                 ShellAction::SetSync(mode) => self.apply_studio_action(StudioAction::SetSync(mode)),
