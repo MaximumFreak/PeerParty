@@ -2043,6 +2043,7 @@ fn scan_hid(list: &Arc<Mutex<Vec<Hid>>>, x_ig: &Arc<Mutex<Vec<IgHid>>>, threads:
 
 /// Extracts the two-digit `&IG_XX` index from an XInput HID interface path (`0..4`).
 #[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
 fn ig_index_in_path(path: &str) -> Option<u8> {
     let lower = path.to_ascii_lowercase();
     let at = lower.find("&ig_")? + 4;

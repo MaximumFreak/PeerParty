@@ -461,6 +461,7 @@ pub struct KbmDeviceInfo {
 
 /// Direct lock-free target for a pinned physical keyboard on the dedicated Raw Input thread.
 #[derive(Clone)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub struct DirectKbTarget {
     pub instance_idx: usize,
     pub mapping: std::sync::Arc<InputMapping>,
@@ -470,6 +471,7 @@ pub struct DirectKbTarget {
 
 /// Direct lock-free target for a pinned physical mouse on the dedicated Raw Input thread.
 #[derive(Clone)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub struct DirectMouseTarget {
     pub mapping: std::sync::Arc<InputMapping>,
     pub hwnd: isize,
@@ -485,6 +487,7 @@ pub struct DirectMouseTarget {
 /// Snapshot of pinned and active shared KB/M routing read lock-free (via version check)
 /// by the dedicated Raw Input thread on every `WM_INPUT` packet.
 #[derive(Clone, Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub struct DirectRouting {
     pub keyboards: HashMap<u64, DirectKbTarget>,
     pub mice: HashMap<u64, DirectMouseTarget>,
@@ -536,6 +539,7 @@ pub fn compute_pad_standby(
 
 /// Routes a composable `InstanceInputs` profile (independent keyboard, independent mouse,
 /// and `0..=8` ordered controller ports mapped via `flat_seats`) into an `InputSnapshot`.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn route_profile(
     profile: &InstanceInputs,

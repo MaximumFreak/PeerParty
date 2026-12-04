@@ -266,6 +266,20 @@ pub fn execute(args: Vec<OsString>) -> ExitCode {
     }
 }
 
+/// Runs a game or split-screen launch in-process (used by the Unified GPU Shell so
+/// split-screen sessions share one process and return smoothly to the Library on exit).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn run_launch_in_process(args: &[String]) -> Result<u32, String> {
+    let os: Vec<OsString> = args.iter().map(OsString::from).collect();
+    match parse(os)? {
+        Command::Launch { launch, .. } => match launch::start(launch) {
+            Ok(exited) => Ok(exited.code()),
+            Err(e) => Err(e.to_string()),
+        },
+        _ => Err("expected a game launch command".into()),
+    }
+}
+
 fn run_utility(cmd: Command) -> Result<u32, LaunchError> {
     match cmd {
         Command::Help => {

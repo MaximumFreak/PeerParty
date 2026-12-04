@@ -208,9 +208,37 @@ impl Drop for SharedSurface {
 /// Full-texture UV rectangle `[u0, v0, u1, v1]`.
 pub const FULL_UV: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
-/// What a pane shows: where, its source UV crop, draw Z-order, whether CAS sharpening
-/// applies when upscaled, from which ring, which textures, and optional input SHM for
-/// multi-mouse GPU virtual cursor rendering.
+/// Maps Layer 1 game panes from full-monitor coordinates `[0..source_size]` into a
+/// zoomed-out stage rectangle `dest_rect` (`[x, y, w, h]` in swap-chain pixels) without
+/// ever resizing or sending `WM_SIZE` to running games.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StageTransform {
+    pub source_size: (u32, u32),
+    pub dest_rect: [f32; 4],
+}
+
+impl StageTransform {
+    /// Maps a pane's full-monitor destination rect into the zoomed stage viewport.
+    pub fn map_rect(&self, d: PaneRect) -> PaneRect {
+        let (sw, sh) = (self.source_size.0.max(1) as f32, self.source_size.1.max(1) as f32);
+        let sx = self.dest_rect[2].max(1.0) / sw;
+        let sy = self.dest_rect[3].max(1.0) / sh;
+        let x0 = (self.dest_rect[0] + d.x as f32 * sx).round();
+        let y0 = (self.dest_rect[1] + d.y as f32 * sy).round();
+        let x1 = (self.dest_rect[0] + (d.x as f32 + d.width as f32) * sx).round();
+        let y1 = (self.dest_rect[1] + (d.y as f32 + d.height as f32) * sy).round();
+        PaneRect {
+            x: x0 as i32,
+            y: y0 as i32,
+            width: (x1 - x0).max(0.0) as u32,
+            height: (y1 - y0).max(0.0) as u32,
+        }
+    }
+}
+
+/// What a pane shows: where, its source UV crop, draw Z-order, clockwise 90° rotation,
+/// whether CAS sharpening applies when upscaled, from which ring, which textures, and
+/// optional input SHM for multi-mouse GPU virtual cursor rendering.
 #[derive(Clone)]
 pub struct PaneDraw {
     pub dest: PaneRect,
@@ -219,6 +247,8 @@ pub struct PaneDraw {
     pub uv: [f32; 4],
     /// Draw order (higher draws on top, for Picture-in-Picture overlays).
     pub z: u8,
+    /// Clockwise 90-degree rotation (`0` = 0°, `1` = 90° CW, `2` = 180°, `3` = 270° CW).
+    pub rotation: u8,
     /// Apply single-pass Contrast Adaptive Sharpening (CAS) when scaling the source up.
     pub sharpen: bool,
     pub ring: Option<Arc<RingBlock>>,
@@ -250,6 +280,7 @@ impl PartialEq for PaneDraw {
         self.dest == o.dest
             && self.uv == o.uv
             && self.z == o.z
+            && self.rotation == o.rotation
             && self.sharpen == o.sharpen
             && self.accent == o.accent
             && same(&self.ring, &o.ring)
@@ -296,6 +327,8 @@ struct Shared {
     live: Mutex<Vec<bool>>,
     /// GPU `egui` UI layers: Layer 0 (underlay / shell) and Layer 2 (overlay / Layout Studio).
     ui: Mutex<UiLayers>,
+    /// Optional GPU stage zoom transform (zoom-out shell frame without resizing games).
+    stage: Mutex<(u64, Option<StageTransform>)>,
     /// DXGI `Present` sync interval (`0` = unsynced / tearing when supported, `1` = full
     /// refresh, `2` = 1/2, `3` = 1/3).
     sync_interval: AtomicU32,
@@ -380,6 +413,7 @@ impl Gpu {
             want: Mutex::new((0, Vec::new())),
             live: Mutex::new(Vec::new()),
             ui: Mutex::new(UiLayers::default()),
+            stage: Mutex::new((0, None)),
             sync_interval: AtomicU32::new(1),
             need_transparency: AtomicBool::new(true),
             session_any_visible: AtomicBool::new(false),
@@ -465,6 +499,18 @@ impl Gpu {
         if ui.overlay.take().is_some() {
             ui.rev = ui.rev.wrapping_add(1);
             drop(ui);
+            unsafe { SetEvent(self.wake.0) };
+        }
+    }
+
+    /// Sets (or clears) the GPU stage zoom transform mapping Layer 1 game panes into a
+    /// zoomed-out frame without resizing the running games.
+    pub fn set_stage_transform(&self, stage: Option<StageTransform>) {
+        let mut s = self.shared.stage.lock().unwrap_or_else(|e| e.into_inner());
+        if s.1 != stage {
+            s.0 = s.0.wrapping_add(1);
+            s.1 = stage;
+            drop(s);
             unsafe { SetEvent(self.wake.0) };
         }
     }
@@ -574,7 +620,7 @@ cbuffer Pane : register(b0) {
     float4 uv_rect;  // (u0, v0, u1 - u0, v1 - v0) source sub-rectangle
     float2 src_inv;  // (1 / src_w, 1 / src_h) texel step for contrast-adaptive sharpening
     float sharpen;   // 0 = plain bilinear, >0 = CAS sharpening strength when upscaling
-    float _pad;
+    uint rotation;   // 0 = 0°, 1 = 90° CW, 2 = 180°, 3 = 270° CW
 };
 float3 srgb_decode(float3 e) {
     e = saturate(e);
@@ -629,7 +675,11 @@ float3 sample_cas(float2 uv) {
     return clamp((e + (b + d + f + h) * w) / (1.0 + 4.0 * w), mn, mx);
 }
 float4 ps(V i) : SV_Target {
-    float2 uv = uv_rect.xy + i.uv * uv_rect.zw;
+    float2 q = i.uv;
+    if (rotation == 1) q = float2(i.uv.y, 1.0 - i.uv.x);
+    else if (rotation == 2) q = float2(1.0 - i.uv.x, 1.0 - i.uv.y);
+    else if (rotation == 3) q = float2(1.0 - i.uv.y, i.uv.x);
+    float2 uv = uv_rect.xy + q * uv_rect.zw;
     float3 c = sample_cas(uv);
     if (input == 0) return float4(output == 1 ? srgb_decode(c) * sdr_white : c, 1);
     float3 nits = input == 2 ? mul(BT2020_TO_709, pq_nits(c)) : c * 80.0;
@@ -654,7 +704,7 @@ struct PaneParams {
     uv_rect: [f32; 4],
     src_inv: [f32; 2],
     sharpen: f32,
-    _pad: f32,
+    rotation: u32,
 }
 
 /// Default CAS sharpening strength when a pane is scaled up and Sharp upscaling is on.
@@ -886,12 +936,14 @@ impl Display {
     /// `cbuffer Pane` for a pane of frames encoded as `input` with source UV `[u0, v0, u1, v1]`,
     /// source texture dimensions `src_size`, destination pixel rect `dest`, and whether
     /// Contrast Adaptive Sharpening is enabled when upscaling.
-    fn params(&self, input: u32, uv: [f32; 4], src_size: (u32, u32), dest: PaneRect, sharpen_on: bool) -> PaneParams {
+    fn params(&self, input: u32, uv: [f32; 4], src_size: (u32, u32), dest: PaneRect, sharpen_on: bool, rotation: u8) -> PaneParams {
+        let rot = u32::from(rotation & 3);
         let uv_w = (uv[2] - uv[0]).abs();
         let uv_h = (uv[3] - uv[1]).abs();
         let eff_w = (src_size.0 as f32 * uv_w).round() as u32;
         let eff_h = (src_size.1 as f32 * uv_h).round() as u32;
-        let upscaling = sharpen_on && src_size.0 > 0 && src_size.1 > 0 && (dest.width > eff_w || dest.height > eff_h);
+        let (cmp_w, cmp_h) = if rot % 2 == 1 { (eff_h, eff_w) } else { (eff_w, eff_h) };
+        let upscaling = sharpen_on && src_size.0 > 0 && src_size.1 > 0 && (dest.width > cmp_w || dest.height > cmp_h);
         PaneParams {
             input,
             output: u32::from(self.hdr),
@@ -900,7 +952,7 @@ impl Display {
             uv_rect: [uv[0], uv[1], uv[2] - uv[0], uv[3] - uv[1]],
             src_inv: [if src_size.0 > 0 { 1.0 / src_size.0 as f32 } else { 0.0 }, if src_size.1 > 0 { 1.0 / src_size.1 as f32 } else { 0.0 }],
             sharpen: if upscaling { CAS_STRENGTH } else { 0.0 },
-            _pad: 0.0,
+            rotation: rot,
         }
     }
 }
@@ -1475,7 +1527,7 @@ impl Renderer {
     #[cfg(test)]
     fn draw(&mut self, rtv: usize, panes: &mut [Pane], take: &[Option<(usize, u64)>]) -> Vec<(usize, usize)> {
         let empty = super::gpu_egui::EguiTextureCache::default();
-        self.draw_layered(rtv, panes, take, None, &empty, None, &empty)
+        self.draw_layered(rtv, panes, take, None, &empty, None, &empty, None)
     }
 
     /// Draws Layer 0 (underlay), Layer 1 (game panes), Layer 2 (overlay / Layout Studio),
@@ -1491,6 +1543,7 @@ impl Renderer {
         underlay_cache: &super::gpu_egui::EguiTextureCache,
         overlay: Option<&super::gpu_egui::EguiLayer>,
         overlay_cache: &super::gpu_egui::EguiTextureCache,
+        stage: Option<StageTransform>,
     ) -> Vec<(usize, usize)> {
         let ctx = self.ctx;
         // DirectComposition sits above the window's black GDI background and any fallback
@@ -1538,7 +1591,10 @@ impl Renderer {
         for &i in &order {
             let p = &panes[i];
             let (Some(o), Some(&Some((slot, ready)))) = (p.shown(), take.get(i)) else { continue };
-            let d = p.draw.dest;
+            let d = match stage {
+                Some(st) => st.map_rect(p.draw.dest),
+                None => p.draw.dest,
+            };
             if d.width == 0 || d.height == 0 {
                 continue;
             }
@@ -1548,7 +1604,7 @@ impl Renderer {
             }
             let vp: [f32; 6] = [d.x as f32, d.y as f32, d.width as f32, d.height as f32, 0.0, 1.0];
             vcall!(ctx, 44, fn(u32, *const [f32; 6]) -> (), 1, &vp);
-            let params = self.display.params(o.input, p.draw.uv, o.surface.size, d, p.draw.sharpen);
+            let params = self.display.params(o.input, p.draw.uv, o.surface.size, d, p.draw.sharpen, p.draw.rotation);
             if self.params != Some(params) {
                 // ID3D11DeviceContext::UpdateSubresource is slot 48.
                 vcall!(ctx, 48, fn(usize, u32, usize, *const PaneParams, u32, u32) -> (), self.cb, 0, 0, &params, 0, 0);
@@ -1580,8 +1636,10 @@ impl Renderer {
             vcall!(ctx, 11, fn(usize, usize, u32) -> (), self.vs, 0, 0);
             vcall!(ctx, 16, fn(u32, u32, *const usize) -> (), 0, 1, &self.cb);
         }
-        // Layer 3: Multi-mouse GPU virtual cursor quads.
-        self.draw_cursors(panes, &order);
+        // Layer 3: Multi-mouse GPU virtual cursor quads (paused while the zoom-out shell owns input).
+        if stage.is_none() {
+            self.draw_cursors(panes, &order);
+        }
         let null = 0usize;
         vcall!(ctx, 8, fn(u32, u32, *const usize) -> (), 0, 1, &null);
         drawn
@@ -1692,7 +1750,7 @@ impl Renderer {
             uv_rect: [0.0, 0.0, 1.0, 1.0],
             src_inv: [0.0, 0.0],
             sharpen: 0.0,
-            _pad: 0.0,
+            rotation: 0,
         };
         if self.params != Some(cursor_params) {
             vcall!(ctx, 48, fn(usize, u32, usize, *const PaneParams, u32, u32) -> (), self.cb, 0, 0, &cursor_params, 0, 0);
@@ -1933,6 +1991,7 @@ impl Default for Pane {
                 dest: PaneRect { x: 0, y: 0, width: 0, height: 0 },
                 uv: FULL_UV,
                 z: 0,
+                rotation: 0,
                 sharpen: false,
                 ring: None,
                 surface: None,
@@ -2170,6 +2229,8 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
     let mut panes: Vec<Pane> = Vec::new();
     let mut seen = u64::MAX;
     let mut ui_seen = 0u64;
+    let mut stage_seen = 0u64;
+    let mut stage: Option<StageTransform> = None;
     let mut underlay: Option<super::gpu_egui::EguiLayer> = None;
     let mut overlay: Option<super::gpu_egui::EguiLayer> = None;
     let mut underlay_cache = super::gpu_egui::EguiTextureCache::default();
@@ -2239,6 +2300,15 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
                 for d in ui.overlay_deltas.drain(..) {
                     overlay_cache.apply_delta(d);
                 }
+                dirty = true;
+            }
+        }
+        // Optional GPU stage zoom transform (zoom-out shell frame).
+        {
+            let s = shared.stage.lock().unwrap_or_else(|e| e.into_inner());
+            if s.0 != stage_seen {
+                stage_seen = s.0;
+                stage = s.1;
                 dirty = true;
             }
         }
@@ -2410,7 +2480,7 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
             failed_luid = None;
             continue;
         };
-        let drawn = r.draw_layered(rtv, &mut panes, &take, underlay.as_ref(), &underlay_cache, overlay.as_ref(), &overlay_cache);
+        let drawn = r.draw_layered(rtv, &mut panes, &take, underlay.as_ref(), &underlay_cache, overlay.as_ref(), &overlay_cache, stage);
         // IDXGISwapChain::Present (8): 0 = immediate/tearing, 1 = full, 2 = 1/2, 3 = 1/3.
         let (interval, flags) = present_args(sync_interval, r.composition, r.allow_tearing);
         let present_at = std::time::Instant::now();
@@ -2641,7 +2711,7 @@ mod tests {
         // Test window isn't shown on an interactive desktop (and may run on an isolated
         // non-input desktop where Present returns DXGI_STATUS_OCCLUDED).
         let gpu = Gpu::start_for_test(hwnd).expect("the drawing thread");
-        gpu.set(vec![PaneDraw { dest: PaneRect { x: 0, y: 0, width: 128, height: 64 }, uv: FULL_UV, z: 0, sharpen: true, ring: Some(ring.clone()), surface: Some(surface), input: None, accent: [0xff; 4] }]);
+        gpu.set(vec![PaneDraw { dest: PaneRect { x: 0, y: 0, width: 128, height: 64 }, uv: FULL_UV, z: 0, rotation: 0, sharpen: true, ring: Some(ring.clone()), surface: Some(surface), input: None, accent: [0xff; 4] }]);
         let start = std::time::Instant::now();
         while !(gpu.live(0) && ring.header().presents.load(Ordering::SeqCst) > 0) {
             assert!(start.elapsed().as_secs() < 10, "drawn within 10 s");
@@ -2675,7 +2745,7 @@ mod tests {
         r.display = Display::SDR;
         let s2 = Arc::new(surface_again(&m));
         let mut pane = Pane::default();
-        pane.draw = PaneDraw { dest: PaneRect { x: 32, y: 16, width: 64, height: 32 }, uv: FULL_UV, z: 0, sharpen: true, ring: None, surface: Some(s2.clone()), input: None, accent: [0xff; 4] };
+        pane.draw = PaneDraw { dest: PaneRect { x: 32, y: 16, width: 64, height: 32 }, uv: FULL_UV, z: 0, rotation: 0, sharpen: true, ring: None, surface: Some(s2.clone()), input: None, accent: [0xff; 4] };
         pane.opened = r.open(&s2);
         assert!(pane.opened.is_some(), "the textures open on the window's device");
         let target_desc = TexDesc { width: 128, height: 64, mips: 1, array: 1, format: 87, samples: 1, quality: 0, usage: 0, bind: 0x20, cpu: 0, misc: 0 };
@@ -2791,7 +2861,7 @@ mod tests {
         r.params = None;
         let s = Arc::new(surface_again(&sets[set].0));
         let mut pane = Pane::default();
-        pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 16, height: 16 }, uv: FULL_UV, z: 0, sharpen: false, ring: None, surface: Some(s.clone()), input: None, accent: [0xff; 4] };
+        pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 16, height: 16 }, uv: FULL_UV, z: 0, rotation: 0, sharpen: false, ring: None, surface: Some(s.clone()), input: None, accent: [0xff; 4] };
         pane.opened = r.open(&s);
         assert!(pane.opened.is_some(), "set {set} opens");
         let desc = TexDesc { width: 16, height: 16, mips: 1, array: 1, format, samples: 1, quality: 0, usage: 0, bind: 0x20, cpu: 0, misc: 0 };
@@ -2916,7 +2986,7 @@ mod tests {
         let mut r = Renderer::new(hwnd, default_luid().expect("an adapter")).expect("a renderer");
         r.display = Display::SDR;
         let mut pane = Pane::default();
-        pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 16, height: 16 }, uv: FULL_UV, z: 0, sharpen: false, ring: None, surface: Some(s.clone()), input: None, accent: [0xff; 4] };
+        pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 16, height: 16 }, uv: FULL_UV, z: 0, rotation: 0, sharpen: false, ring: None, surface: Some(s.clone()), input: None, accent: [0xff; 4] };
         pane.opened = r.open(&s);
         let o = pane.opened.as_mut().expect("its texture");
         assert!(o.pixels);
@@ -2964,11 +3034,11 @@ mod tests {
         assert_eq!(Display::SDR.swap_format(), (87, 0));
         assert_eq!(Display { hdr: true, sdr_white: 3.0 }.swap_format(), (10, 10));
         // CAS sharpening activates only when enabled AND upscaling.
-        let p_up = Display::SDR.params(0, FULL_UV, (640, 360), PaneRect { x: 0, y: 0, width: 960, height: 540 }, true);
+        let p_up = Display::SDR.params(0, FULL_UV, (640, 360), PaneRect { x: 0, y: 0, width: 960, height: 540 }, true, 0);
         assert!(p_up.sharpen > 0.0);
-        let p_off = Display::SDR.params(0, FULL_UV, (640, 360), PaneRect { x: 0, y: 0, width: 960, height: 540 }, false);
+        let p_off = Display::SDR.params(0, FULL_UV, (640, 360), PaneRect { x: 0, y: 0, width: 960, height: 540 }, false, 0);
         assert_eq!(p_off.sharpen, 0.0);
-        let p_native = Display::SDR.params(0, FULL_UV, (960, 540), PaneRect { x: 0, y: 0, width: 960, height: 540 }, true);
+        let p_native = Display::SDR.params(0, FULL_UV, (960, 540), PaneRect { x: 0, y: 0, width: 960, height: 540 }, true, 0);
         assert_eq!(p_native.sharpen, 0.0, "1:1 native pane skips CAS");
     }
 
@@ -3026,7 +3096,7 @@ mod tests {
         r.upload(pane.opened.as_mut().unwrap(), 0, 1);
 
         // Draw with CAS OFF (plain bilinear).
-        pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 32, height: 32 }, uv: FULL_UV, z: 0, sharpen: false, ring: None, surface: Some(s.clone()), input: None, accent: [0xff; 4] };
+        pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 32, height: 32 }, uv: FULL_UV, z: 0, rotation: 0, sharpen: false, ring: None, surface: Some(s.clone()), input: None, accent: [0xff; 4] };
         r.draw(rtv, std::slice::from_mut(&mut pane), &[Some((0, 0))]);
         let plain = read(&r, target, 32, 32);
 
@@ -3089,7 +3159,7 @@ mod tests {
         assert!(!frames.is_null());
         let mut r = Renderer::new(hwnd, luid_of(surface.textures[0]).unwrap()).expect("renderer");
         let mut pane = Pane::default();
-        pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 32, height: 32 }, uv: FULL_UV, z: 0, sharpen: false, ring: Some(ring.clone()), surface: Some(surface.clone()), input: None, accent: [0xff; 4] };
+        pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 32, height: 32 }, uv: FULL_UV, z: 0, rotation: 0, sharpen: false, ring: Some(ring.clone()), surface: Some(surface.clone()), input: None, accent: [0xff; 4] };
         pane.opened = r.open(&surface);
         assert!(pane.opened.is_some());
 
@@ -3211,6 +3281,19 @@ mod tests {
         }
         drop(r);
         unsafe { DestroyWindow(hwnd) };
+    }
+
+    #[test]
+    fn stage_transform_maps_rects_and_params_encodes_rotation() {
+        let st = StageTransform { source_size: (1920, 1080), dest_rect: [96.0, 108.0, 960.0, 540.0] };
+        let mapped = st.map_rect(PaneRect { x: 960, y: 0, width: 960, height: 1080 });
+        assert_eq!(mapped, PaneRect { x: 576, y: 108, width: 480, height: 540 });
+        // 90° CW swaps effective width/height when evaluating CAS upscaling.
+        let p = Display::SDR.params(0, FULL_UV, (1080, 960), PaneRect { x: 0, y: 0, width: 960, height: 1080 }, true, 1);
+        assert_eq!(p.rotation, 1);
+        assert_eq!(p.sharpen, 0.0, "1080x960 rotated 90° into 960x1080 is 1:1, not upscaled");
+        let p_up = Display::SDR.params(0, FULL_UV, (540, 480), PaneRect { x: 0, y: 0, width: 960, height: 1080 }, true, 1);
+        assert!(p_up.sharpen > 0.0, "half-res rotated pane should trigger CAS sharpening");
     }
 }
 

@@ -291,20 +291,41 @@ pub fn compute_fit(pane: PaneRect, src_w: u32, src_h: u32, fit: PaneFit) -> (Pan
     }
 }
 
+/// Computes `(dest_rect, uv_rect)` for a `src_w x src_h` frame inside `pane` with
+/// clockwise 90° `rotation` (`0..=3`), swapping effective source dimensions and UV crop
+/// axes on 90°/270° turns so Fill/Fit behave naturally on rotated panes.
+pub fn compute_fit_rotated(pane: PaneRect, src_w: u32, src_h: u32, fit: PaneFit, rotation: u8) -> (PaneRect, [f32; 4]) {
+    if (rotation & 3) % 2 == 1 {
+        let (dest, uv) = compute_fit(pane, src_h, src_w, fit);
+        (dest, [uv[1], uv[0], uv[3], uv[2]])
+    } else {
+        compute_fit(pane, src_w, src_h, fit)
+    }
+}
+
 /// Maps a point `(cx, cy)` in compositor client coordinates inside fitted rect `dest`
-/// (sampling source UV rectangle `uv = [u0, v0, u1, v1]`) to target window client
-/// coordinates `(gx, gy)` in `0..src_w` × `0..src_h`.
-pub fn map_point_to_source_uv(cx: i32, cy: i32, dest: PaneRect, uv: [f32; 4], src_w: u32, src_h: u32) -> Option<(i32, i32)> {
+/// (sampling source UV rectangle `uv = [u0, v0, u1, v1]` with clockwise 90° `rotation`)
+/// to target window client coordinates `(gx, gy)` in `0..src_w` × `0..src_h`.
+pub fn map_point_to_source_uv_rotated(cx: i32, cy: i32, dest: PaneRect, uv: [f32; 4], src_w: u32, src_h: u32, rotation: u8) -> Option<(i32, i32)> {
     if dest.width == 0 || dest.height == 0 || src_w == 0 || src_h == 0 {
         return None;
     }
-    let rx = ((f64::from(cx) - f64::from(dest.x)) / f64::from(dest.width)).clamp(0.0, 1.0);
-    let ry = ((f64::from(cy) - f64::from(dest.y)) / f64::from(dest.height)).clamp(0.0, 1.0);
-    let u = f64::from(uv[0]) + rx * f64::from(uv[2] - uv[0]);
-    let v = f64::from(uv[1]) + ry * f64::from(uv[3] - uv[1]);
+    let rx = ((f64::from(cx) - f64::from(dest.x)) / f64::from(dest.width)).clamp(0.0, 1.0) as f32;
+    let ry = ((f64::from(cy) - f64::from(dest.y)) / f64::from(dest.height)).clamp(0.0, 1.0) as f32;
+    let (ru, rv) = PaneSlot::rotate_uv(rx, ry, rotation);
+    let u = f64::from(uv[0]) + f64::from(ru) * f64::from(uv[2] - uv[0]);
+    let v = f64::from(uv[1]) + f64::from(rv) * f64::from(uv[3] - uv[1]);
     let gx = (u * f64::from(src_w)).floor().clamp(0.0, f64::from(src_w - 1)) as i32;
     let gy = (v * f64::from(src_h)).floor().clamp(0.0, f64::from(src_h - 1)) as i32;
     Some((gx, gy))
+}
+
+/// Maps a point `(cx, cy)` in compositor client coordinates inside fitted rect `dest`
+/// (sampling source UV rectangle `uv = [u0, v0, u1, v1]`) to target window client
+/// coordinates `(gx, gy)` in `0..src_w` × `0..src_h`.
+#[allow(dead_code)]
+pub fn map_point_to_source_uv(cx: i32, cy: i32, dest: PaneRect, uv: [f32; 4], src_w: u32, src_h: u32) -> Option<(i32, i32)> {
+    map_point_to_source_uv_rotated(cx, cy, dest, uv, src_w, src_h, 0)
 }
 
 /// Maps a point `(cx, cy)` in compositor client coordinates inside fitted thumbnail rect
@@ -341,6 +362,9 @@ pub struct CompositorWindow {
     open_windows: bool,
     /// Which output monitor currently owns copy `i`'s adopted window / surface.
     pane_owner: Vec<Option<usize>>,
+    /// When the zoom-out shell on monitor 0 previews/edits another monitor `m != 0`,
+    /// monitor 0 temporarily composites `m`'s live panes into its stage viewport.
+    stage_monitor: Option<usize>,
     #[cfg(windows)]
     outputs: Vec<Option<win::HostWindow>>,
     #[cfg(windows)]
@@ -380,6 +404,7 @@ impl CompositorWindow {
             exe: PathBuf::new(),
             open_windows: false,
             pane_owner: Vec::new(),
+            stage_monitor: None,
             #[cfg(windows)]
             outputs: (0..n_mon).map(|_| None).collect(),
             #[cfg(windows)]
@@ -391,6 +416,40 @@ impl CompositorWindow {
         };
         c.recompute();
         c
+    }
+
+    /// Current quality & pacing getters (used by the live Performance tab).
+    pub fn render_scale(&self) -> u8 {
+        self.render_scale
+    }
+
+    pub fn upscale(&self) -> bool {
+        self.upscale
+    }
+
+    #[allow(dead_code)]
+    pub fn sync_interval(&self) -> u8 {
+        self.sync_interval
+    }
+
+    /// True if pane `i` is currently drawn directly by the GPU compositor (zero-copy
+    /// shared texture on Windows or Vulkan pixel ring on Linux).
+    pub fn is_gpu_live(&self, i: usize) -> bool {
+        #[cfg(windows)]
+        {
+            let m = self.pane_monitor(i);
+            return self.outputs.get(m).and_then(Option::as_ref).and_then(|w| w.gpu.as_ref()).is_some_and(|g| g.live(i));
+        }
+        #[cfg(unix)]
+        {
+            let m = self.pane_monitor(i);
+            return self.outputs.get(m).and_then(Option::as_ref).is_some_and(|w| w.live(i));
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = i;
+            false
+        }
     }
 
     /// Sets the virtual render scale percentage (`50..=100`) and whether CAS sharpening
@@ -544,15 +603,17 @@ impl CompositorWindow {
         &self.slots
     }
 
-    /// The virtual render size `(width, height)` copy `i` is told for its pane (with
-    /// `render_scale` applied when below 100%).
+    /// The virtual render size `(width, height)` copy `i` is told for its pane (swapping
+    /// dimensions when rotated 90°/270°, and applying `render_scale` when below 100%).
     pub fn virtual_size(&self, i: usize) -> Option<(u32, u32)> {
         let pane = self.told_panes().get(i).copied()?;
         let mb = self.pane_bounds(i);
+        let slot = self.slots.get(i).copied().unwrap_or_else(|| PaneSlot::new(peerparty_protocol::session::NormRect::FULL));
         let (w, h) = if self.zoomed && i == self.focus {
-            (pane.width, pane.height)
+            if slot.is_quarter_turn() { (pane.height, pane.width) } else { (pane.width, pane.height) }
+        } else if slot.is_quarter_turn() {
+            slot.virtual_size_for(pane.width, pane.height, mb.width, mb.height)
         } else {
-            let slot = self.slots.get(i).copied().unwrap_or_else(|| PaneSlot::new(peerparty_protocol::session::NormRect::FULL));
             slot.aspect.size_for(pane, slot.fit, mb.width, mb.height)
         };
         Some(peerparty_protocol::session::scale_dimensions(w, h, self.render_scale))
@@ -640,14 +701,19 @@ impl CompositorWindow {
         #[cfg(windows)]
         {
             let shown = self.display_panes();
-            let slot_meta: Vec<(PaneFit, u8, usize)> = self.slots.iter().map(|s| (s.fit, s.z, usize::from(s.monitor).min(self.monitors.len().saturating_sub(1)))).collect();
+            let slot_meta: Vec<(PaneFit, u8, u8, usize)> = self
+                .slots
+                .iter()
+                .map(|s| (s.fit, s.z, s.rotation, usize::from(s.monitor).min(self.monitors.len().saturating_sub(1))))
+                .collect();
             for m in 0..self.outputs.len() {
                 let Some(w) = self.outputs[m].as_mut() else { continue };
+                let target_m = if m == 0 { self.stage_monitor.unwrap_or(0) } else { m };
                 for (i, inst) in instances.iter().enumerate() {
-                    let (fit, z, mon) = slot_meta.get(i).copied().unwrap_or((PaneFit::Fit, 0, 0));
-                    let display_pane = if mon == m { shown.get(i).copied().unwrap_or(HIDDEN) } else { HIDDEN };
+                    let (fit, z, rot, mon) = slot_meta.get(i).copied().unwrap_or((PaneFit::Fit, 0, 0, 0));
+                    let display_pane = if mon == target_m { shown.get(i).copied().unwrap_or(HIDDEN) } else { HIDDEN };
                     let vp = inst.viewport.as_ref().map(|v| (v.width, v.height));
-                    w.preview_pane(i, display_pane, fit, z, vp);
+                    w.preview_pane(i, display_pane, fit, z, rot, vp);
                 }
                 w.push_panes();
             }
@@ -655,14 +721,19 @@ impl CompositorWindow {
         #[cfg(unix)]
         {
             let shown = self.display_panes();
-            let slot_meta: Vec<(PaneFit, u8, usize)> = self.slots.iter().map(|s| (s.fit, s.z, usize::from(s.monitor).min(self.monitors.len().saturating_sub(1)))).collect();
+            let slot_meta: Vec<(PaneFit, u8, u8, usize)> = self
+                .slots
+                .iter()
+                .map(|s| (s.fit, s.z, s.rotation, usize::from(s.monitor).min(self.monitors.len().saturating_sub(1))))
+                .collect();
             for m in 0..self.outputs.len() {
                 let Some(w) = self.outputs[m].as_mut() else { continue };
-                let mon_panes: Vec<(PaneRect, [f32; 4], u8)> = (0..shown.len())
+                let target_m = if m == 0 { self.stage_monitor.unwrap_or(0) } else { m };
+                let mon_panes: Vec<(PaneRect, [f32; 4], u8, u8)> = (0..shown.len())
                     .map(|i| {
-                        let (fit, z, mon) = slot_meta.get(i).copied().unwrap_or((PaneFit::Fit, 0, 0));
-                        if mon != m {
-                            return (HIDDEN, [0.0, 0.0, 1.0, 1.0], z);
+                        let (fit, z, rot, mon) = slot_meta.get(i).copied().unwrap_or((PaneFit::Fit, 0, 0, 0));
+                        if mon != target_m {
+                            return (HIDDEN, [0.0, 0.0, 1.0, 1.0], z, rot);
                         }
                         let p = shown[i];
                         let (sw, sh) = self
@@ -672,8 +743,8 @@ impl CompositorWindow {
                             .map(|f| (f.width, f.height))
                             .or_else(|| instances.get(i).and_then(|inst| inst.viewport.as_ref()).map(|v| (v.width, v.height)))
                             .unwrap_or((0, 0));
-                        let (dest, uv) = compute_fit(p, sw, sh, fit);
-                        (dest, uv, z)
+                        let (dest, uv) = compute_fit_rotated(p, sw, sh, fit, rot);
+                        (dest, uv, z, rot)
                     })
                     .collect();
                 w.show_panes(mon_panes);
@@ -888,6 +959,81 @@ impl CompositorWindow {
             let _ = (m, layer);
             delta.clear();
         }
+    }
+
+    /// Sets or clears the GPU stage zoom transform on monitor `m` (mapping Layer 1 panes
+    /// into the zoomed-out live stage frame without resizing the running games).
+    pub fn set_stage_transform(&self, m: usize, stage: Option<([u32; 2], [f32; 4])>) {
+        #[cfg(windows)]
+        if let Some(gpu) = self.outputs.get(m).and_then(Option::as_ref).and_then(|w| w.gpu.as_ref()) {
+            gpu.set_stage_transform(stage.map(|(src, dest_rect)| super::gpu::StageTransform { source_size: (src[0], src[1]), dest_rect }));
+        }
+        #[cfg(unix)]
+        if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
+            w.set_stage_transform(stage.map(|(src, dest_rect)| ((src[0], src[1]), dest_rect)));
+        }
+        #[cfg(not(any(windows, unix)))]
+        let _ = (m, stage);
+    }
+
+    /// Switches which monitor's live panes are previewed inside monitor 0's zoomed-out
+    /// Live Stage (`None` or `Some(0)` restores monitor 0's own panes; `Some(m)` with
+    /// `m > 0` mirrors monitor `m`'s live GPU/pixel panes onto monitor 0 for single-screen
+    /// multi-monitor editing).
+    pub fn set_stage_monitor(&mut self, preview_mon: Option<usize>, instances: &[InstanceConn]) {
+        let clamped = preview_mon.filter(|&m| m > 0 && m < self.monitors.len());
+        if self.stage_monitor == clamped {
+            return;
+        }
+        self.stage_monitor = clamped;
+        let target_m = clamped.unwrap_or(0);
+        let shown = self.display_panes();
+        let pane_mons: Vec<usize> = (0..instances.len().max(shown.len())).map(|i| self.pane_monitor(i)).collect();
+        #[cfg(windows)]
+        if let Some(w0) = self.outputs.first_mut().and_then(Option::as_mut) {
+            for (i, inst) in instances.iter().enumerate() {
+                let on_target = pane_mons.get(i).copied().unwrap_or(0) == target_m;
+                let (ring, surf) = if on_target {
+                    self.cached_surfaces.get(i).cloned().unwrap_or((None, None))
+                } else {
+                    (None, None)
+                };
+                w0.set_surface(i, surf, ring);
+                let slot = self.slots.get(i).copied().unwrap_or_else(|| PaneSlot::new(peerparty_protocol::session::NormRect::FULL));
+                let display_pane = if on_target { shown.get(i).copied().unwrap_or(HIDDEN) } else { HIDDEN };
+                let vp = inst.viewport.as_ref().map(|v| (v.width, v.height));
+                w0.preview_pane(i, display_pane, slot.fit, slot.z, slot.rotation, vp);
+            }
+            w0.push_panes();
+        }
+        #[cfg(unix)]
+        if let Some(w0) = self.outputs.first_mut().and_then(Option::as_mut) {
+            let mut mon_panes = Vec::with_capacity(shown.len());
+            for (i, &p) in shown.iter().enumerate() {
+                let on_target = pane_mons.get(i).copied().unwrap_or(0) == target_m;
+                let (ring, frames) = if on_target {
+                    self.cached_pixels.get(i).cloned().unwrap_or((None, None))
+                } else {
+                    (None, None)
+                };
+                w0.set_pixels(i, frames.clone(), ring);
+                let slot = self.slots.get(i).copied().unwrap_or_else(|| PaneSlot::new(peerparty_protocol::session::NormRect::FULL));
+                if !on_target {
+                    mon_panes.push((HIDDEN, [0.0, 0.0, 1.0, 1.0], slot.z, slot.rotation));
+                    continue;
+                }
+                let (sw, sh) = frames
+                    .as_ref()
+                    .map(|f| (f.width, f.height))
+                    .or_else(|| instances.get(i).and_then(|inst| inst.viewport.as_ref()).map(|v| (v.width, v.height)))
+                    .unwrap_or((0, 0));
+                let (dest, uv) = compute_fit_rotated(p, sw, sh, slot.fit, slot.rotation);
+                mon_panes.push((dest, uv, slot.z, slot.rotation));
+            }
+            w0.show_panes(mon_panes);
+        }
+        #[cfg(not(any(windows, unix)))]
+        let _ = (target_m, shown, instances);
     }
 
     /// Clears GPU Layer 2 (overlay / Layout Studio) across all monitor outputs.
@@ -1355,7 +1501,7 @@ impl CompositorWindow {
         let any_visible = shown.iter().any(|p| p.width > 0 && p.height > 0);
         #[cfg(windows)]
         {
-            let slot_meta: Vec<(PaneFit, u8)> = self.slots.iter().map(|s| (s.fit, s.z)).collect();
+            let slot_meta: Vec<(PaneFit, u8, u8)> = self.slots.iter().map(|s| (s.fit, s.z, s.rotation)).collect();
             for (i, &mon) in target_mons.iter().enumerate() {
                 if let Some(prev) = self.pane_owner[i]
                     && prev != mon
@@ -1377,16 +1523,29 @@ impl CompositorWindow {
                 if let Some(gpu) = &w.gpu {
                     gpu.set_session_any_visible(any_visible);
                 }
+                let previewing_other = m == 0 && self.stage_monitor.is_some_and(|sm| sm != 0);
+                let display_mon = if previewing_other { self.stage_monitor.unwrap() } else { m };
                 for (i, inst) in instances.iter().enumerate() {
                     let on_this = target_mons.get(i).copied().unwrap_or(0) == m;
+                    let on_display = target_mons.get(i).copied().unwrap_or(0) == display_mon;
                     let source = if on_this && !inst.gone { inst.best_hwnd() } else { 0 };
                     let layout_pane = if on_this { layout_sizes.get(i).copied().unwrap_or(HIDDEN) } else { HIDDEN };
-                    let display_pane = if on_this { shown.get(i).copied().unwrap_or(HIDDEN) } else { HIDDEN };
-                    let (fit, z) = slot_meta.get(i).copied().unwrap_or((PaneFit::Fit, 0));
+                    let display_pane = if on_display { shown.get(i).copied().unwrap_or(HIDDEN) } else { HIDDEN };
+                    let (fit, z, rot) = slot_meta.get(i).copied().unwrap_or((PaneFit::Fit, 0, 0));
                     let vp = inst.viewport.as_ref().map(|v| (v.width, v.height));
-                    w.show(i, source, layout_pane, display_pane, fit, z, bounds, vp);
-                    if inst.gone {
-                        w.set_surface(i, None, None);
+                    if previewing_other {
+                        let (ring, surf) = if on_display && !inst.gone {
+                            self.cached_surfaces.get(i).cloned().unwrap_or((None, None))
+                        } else {
+                            (None, None)
+                        };
+                        w.set_surface(i, surf, ring);
+                        w.preview_pane(i, display_pane, fit, z, rot, vp);
+                    } else {
+                        w.show(i, source, layout_pane, display_pane, fit, z, rot, bounds, vp);
+                        if inst.gone {
+                            w.set_surface(i, None, None);
+                        }
                     }
                 }
                 w.push_panes();
@@ -1395,7 +1554,7 @@ impl CompositorWindow {
         #[cfg(unix)]
         {
             let _ = any_visible;
-            let slot_meta: Vec<(PaneFit, u8)> = self.slots.iter().map(|s| (s.fit, s.z)).collect();
+            let slot_meta: Vec<(PaneFit, u8, u8)> = self.slots.iter().map(|s| (s.fit, s.z, s.rotation)).collect();
             for (i, &mon) in target_mons.iter().enumerate() {
                 if let Some(prev) = self.pane_owner[i]
                     && prev != mon
@@ -1413,13 +1572,14 @@ impl CompositorWindow {
             }
             for m in 0..self.outputs.len() {
                 let Some(w) = self.outputs[m].as_mut() else { continue };
-                let mon_panes: Vec<(PaneRect, [f32; 4], u8)> = shown
+                let display_mon = if m == 0 { self.stage_monitor.unwrap_or(0) } else { m };
+                let mon_panes: Vec<(PaneRect, [f32; 4], u8, u8)> = shown
                     .iter()
                     .enumerate()
                     .map(|(i, &p)| {
-                        let (fit, z) = slot_meta.get(i).copied().unwrap_or((PaneFit::Fit, 0));
-                        if target_mons.get(i).copied().unwrap_or(0) != m {
-                            return (HIDDEN, [0.0, 0.0, 1.0, 1.0], z);
+                        let (fit, z, rot) = slot_meta.get(i).copied().unwrap_or((PaneFit::Fit, 0, 0));
+                        if target_mons.get(i).copied().unwrap_or(0) != display_mon {
+                            return (HIDDEN, [0.0, 0.0, 1.0, 1.0], z, rot);
                         }
                         let (sw, sh) = self
                             .cached_pixels
@@ -1428,8 +1588,8 @@ impl CompositorWindow {
                             .map(|f| (f.width, f.height))
                             .or_else(|| instances.get(i).and_then(|inst| inst.viewport.as_ref()).map(|v| (v.width, v.height)))
                             .unwrap_or((0, 0));
-                        let (dest, uv) = compute_fit(p, sw, sh, fit);
-                        (dest, uv, z)
+                        let (dest, uv) = compute_fit_rotated(p, sw, sh, fit, rot);
+                        (dest, uv, z, rot)
                     })
                     .collect();
                 for (i, inst) in instances.iter().enumerate() {
@@ -1462,7 +1622,7 @@ mod win {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     use super::super::gpu::{FULL_UV, Gpu, PaneDraw, RingBlock, SharedSurface};
-    use super::{InstanceConn, MonitorBounds, PaneFit, PaneRect, compute_fit, effective_source_size, map_point_to_source_uv};
+    use super::{InstanceConn, MonitorBounds, PaneFit, PaneRect, compute_fit_rotated, effective_source_size, map_point_to_source_uv_rotated};
     use std::sync::Arc;
 
     type Thumbnail = isize;
@@ -2338,6 +2498,7 @@ mod win {
         uv: [f32; 4],
         fit: PaneFit,
         z: u8,
+        rotation: u8,
         src_size: (u32, u32),
         adopted_at: Instant,
         grace_retried: bool,
@@ -2370,9 +2531,9 @@ mod win {
         last_move_at: Vec<Instant>,
         /// The real cursor is kept inside this copy's pane (`confine`).
         confined: Option<usize>,
-        /// Each copy's display pane, fit, and z, as `show`/`preview_pane` last saw them
-        /// (whether or not its window is known yet).
-        display: Vec<(PaneRect, PaneFit, u8)>,
+        /// Each copy's display pane, fit, z, and rotation, as `show`/`preview_pane` last
+        /// saw them (whether or not its window is known yet).
+        display: Vec<(PaneRect, PaneFit, u8, u8)>,
         /// Keys and buttons down in a game window, where (and how) they went.
         pressed: Vec<(Held, isize, LPARAM)>,
         /// What changed in each copy's pane, for its log (`take_notes`).
@@ -2751,16 +2912,17 @@ mod win {
             self.data().close_requested.swap(false, Ordering::AcqRel)
         }
 
-        /// Updates pane `i`'s visual destination, fit mode, and Z-order immediately for
-        /// live Layout Studio dragging without touching the game window's Win32 bounds.
-        pub fn preview_pane(&mut self, i: usize, display_pane: PaneRect, fit: PaneFit, z: u8, viewport: Option<(u32, u32)>) {
+        /// Updates pane `i`'s visual destination, fit mode, Z-order, and rotation
+        /// immediately for live Layout Studio dragging without touching the game window's Win32 bounds.
+        pub fn preview_pane(&mut self, i: usize, display_pane: PaneRect, fit: PaneFit, z: u8, rotation: u8, viewport: Option<(u32, u32)>) {
             if self.display.len() <= i {
-                self.display.resize(i + 1, (super::HIDDEN, PaneFit::Fit, 0));
+                self.display.resize(i + 1, (super::HIDDEN, PaneFit::Fit, 0, 0));
             }
-            self.display[i] = (display_pane, fit, z);
+            self.display[i] = (display_pane, fit, z, rotation);
             if let Some(Some(s)) = self.shown.get_mut(i) {
                 s.fit = fit;
                 s.z = z;
+                s.rotation = rotation;
                 self.update(i, display_pane, viewport, false, false);
             }
         }
@@ -2768,14 +2930,14 @@ mod win {
         /// Shows window `source` (0: none) in pane `i` of the client area; a display pane
         /// of no size hides its thumbnail.
         #[allow(clippy::too_many_arguments)]
-        pub fn show(&mut self, i: usize, source: u64, layout_pane: PaneRect, display_pane: PaneRect, fit: PaneFit, z: u8, bounds: MonitorBounds, viewport: Option<(u32, u32)>) {
+        pub fn show(&mut self, i: usize, source: u64, layout_pane: PaneRect, display_pane: PaneRect, fit: PaneFit, z: u8, rotation: u8, bounds: MonitorBounds, viewport: Option<(u32, u32)>) {
             if self.shown.len() <= i {
                 self.shown.resize_with(i + 1, || None);
             }
             if self.display.len() <= i {
-                self.display.resize(i + 1, (super::HIDDEN, PaneFit::Fit, 0));
+                self.display.resize(i + 1, (super::HIDDEN, PaneFit::Fit, 0, 0));
             }
-            self.display[i] = (display_pane, fit, z);
+            self.display[i] = (display_pane, fit, z, rotation);
             if self.shown[i].as_ref().is_some_and(|s| s.source != source) {
                 let old = self.shown[i].take().expect("checked");
                 if old.thumbnail != 0
@@ -2823,6 +2985,7 @@ mod win {
                     uv: FULL_UV,
                     fit,
                     z,
+                    rotation,
                     src_size: (0, 0),
                     adopted_at: Instant::now(),
                     grace_retried: false,
@@ -2835,6 +2998,7 @@ mod win {
             if let Some(s) = self.shown[i].as_mut() {
                 s.fit = fit;
                 s.z = z;
+                s.rotation = rotation;
             }
             if self.shown[i].as_ref().is_some_and(|s| s.layout_pane != layout_pane || s.bounds != bounds) {
                 if let Some(s) = self.shown[i].as_mut() {
@@ -2869,19 +3033,19 @@ mod win {
                     let (ring, surface) = self.surfaces.get(i).cloned().unwrap_or((None, None));
                     // Frames before the copy's window is known go in its pane too, fitted
                     // by their own size.
-                    let (dest, uv, z) = match self.shown.get(i).and_then(|s| s.as_ref()) {
-                        Some(s) => (s.dest, s.uv, s.z),
+                    let (dest, uv, z, rotation) = match self.shown.get(i).and_then(|s| s.as_ref()) {
+                        Some(s) => (s.dest, s.uv, s.z, s.rotation),
                         None => match (surface.as_ref().map(|s| s.size), self.display.get(i)) {
-                            (Some((w, h)), Some(&(p, fit, z))) if w > 0 && h > 0 => {
-                                let (d, uv) = compute_fit(p, w, h, fit);
-                                (d, uv, z)
+                            (Some((w, h)), Some(&(p, fit, z, rot))) if w > 0 && h > 0 => {
+                                let (d, uv) = compute_fit_rotated(p, w, h, fit, rot);
+                                (d, uv, z, rot)
                             }
-                            _ => (super::HIDDEN, FULL_UV, 0),
+                            _ => (super::HIDDEN, FULL_UV, 0, 0),
                         },
                     };
                     let input = self.pane_inputs.get(i).cloned().flatten();
                     let accent = crate::host::layout_studio::player_accent_rgba(i);
-                    PaneDraw { dest, uv, z, sharpen: self.upscale, ring, surface, input, accent }
+                    PaneDraw { dest, uv, z, rotation, sharpen: self.upscale, ring, surface, input, accent }
                 })
                 .collect();
             gpu.set(panes);
@@ -3256,9 +3420,10 @@ mod win {
                     }
                     let dest = s.dest;
                     let uv = s.uv;
+                    let rot = s.rotation;
                     let Some((gx, gy, sx, sy)) = in_dpi_of(src, || {
                         let (cw, ch) = client_size(src);
-                        let (gx, gy) = map_point_to_source_uv(cx, cy, dest, uv, cw, ch)?;
+                        let (gx, gy) = map_point_to_source_uv_rotated(cx, cy, dest, uv, cw, ch, rot)?;
                         let mut screen_pt = POINT { x: gx, y: gy };
                         unsafe { ClientToScreen(src, &mut screen_pt) };
                         Some((gx, gy, screen_pt.x, screen_pt.y))
@@ -3339,7 +3504,7 @@ mod win {
                 _ => (0, 0),
             };
             let src_size = frames.unwrap_or_else(|| effective_source_size(client, dwm_src, viewport));
-            let (dest, uv) = compute_fit(display_pane, src_size.0, src_size.1, s.fit);
+            let (dest, uv) = compute_fit_rotated(display_pane, src_size.0, src_size.1, s.fit, s.rotation);
             if !force && s.display_pane == display_pane && s.dest == dest && s.uv == uv && s.src_size == src_size {
                 return;
             }

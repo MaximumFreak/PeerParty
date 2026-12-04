@@ -251,11 +251,12 @@ pub struct OverlayPixels {
     pub rgba: Vec<u8>,
 }
 
-/// A pane to draw: where, its source UV crop, Z-order, and frames with slot/sequence.
+/// A pane to draw: where, its source UV crop, Z-order, clockwise 90° rotation, and frames with slot/sequence.
 pub struct BlitPane {
     pub dest: PaneRect,
     pub uv: [f32; 4],
     pub z: u8,
+    pub rotation: u8,
     pub frames: Option<Arc<PixelFrames>>,
     pub take: Option<(usize, u32)>,
 }
@@ -603,17 +604,12 @@ impl Blitter {
         // Sort panes by Z-order so PiP insets draw cleanly on top of background panes.
         drawn.sort_by_key(|&i| (panes[i].z, i));
 
-        // When an alpha-blended UI overlay is active (Layout Studio / Overlay), composite
-        // panes + premultiplied RGBA overlay into a single BGRA staging buffer and upload
-        // directly into `target` (zero Vulkan render-pass/shader driver quirks).
-        if let Some(ov) = overlay
-            && size.0 > 0
-            && size.1 > 0
-            && ov.width > 0
-            && ov.height > 0
-            && ov.rgba.len() >= (ov.width as usize * ov.height as usize * 4)
-            && self.ensure_overlay_stage(size)
-        {
+        // When an alpha-blended UI overlay or any rotated pane is active, composite
+        // panes + optional premultiplied RGBA overlay into a single BGRA staging buffer
+        // and upload directly into `target` (zero Vulkan render-pass/shader driver quirks).
+        let any_rotated = drawn.iter().any(|&i| (panes[i].rotation & 3) != 0);
+        let valid_ov = overlay.filter(|ov| ov.width > 0 && ov.height > 0 && ov.rgba.len() >= (ov.width as usize * ov.height as usize * 4));
+        if (valid_ov.is_some() || any_rotated) && size.0 > 0 && size.1 > 0 && self.ensure_overlay_stage(size) {
             let stage_ptr = self.overlay_stage.as_ref().expect("ensured").mapped;
             let stage_buf = self.overlay_stage.as_ref().expect("ensured").buffer;
             let out_len = size.0 as usize * size.1 as usize * 4;
@@ -626,9 +622,11 @@ impl Blitter {
                 let sw = p.frames.width as usize;
                 let sh = p.frames.height as usize;
                 let src = unsafe { std::slice::from_raw_parts(p.mapped, sw * sh * 4) };
-                blit_bgra_cpu(src, sw, sh, panes[i].uv, dst, size.0 as usize, size.1 as usize, panes[i].dest);
+                blit_bgra_cpu(src, sw, sh, panes[i].uv, panes[i].rotation, dst, size.0 as usize, size.1 as usize, panes[i].dest);
             }
-            blend_overlay_rgba_over_bgra(ov, dst, size.0 as usize, size.1 as usize);
+            if let Some(ov) = valid_ov {
+                blend_overlay_rgba_over_bgra(ov, dst, size.0 as usize, size.1 as usize);
+            }
 
             let fx = &self.fx;
             let cmd = self.cmd;
@@ -808,7 +806,7 @@ impl Drop for Blitter {
     }
 }
 
-fn blit_bgra_cpu(src: &[u8], sw: usize, sh: usize, uv: [f32; 4], dst: &mut [u8], dw: usize, dh: usize, dest: PaneRect) {
+fn blit_bgra_cpu(src: &[u8], sw: usize, sh: usize, uv: [f32; 4], rotation: u8, dst: &mut [u8], dw: usize, dh: usize, dest: PaneRect) {
     let x0 = dest.x.clamp(0, dw as i32) as usize;
     let y0 = dest.y.clamp(0, dh as i32) as usize;
     let x1 = dest.x.saturating_add(dest.width as i32).clamp(x0 as i32, dw as i32) as usize;
@@ -816,19 +814,22 @@ fn blit_bgra_cpu(src: &[u8], sw: usize, sh: usize, uv: [f32; 4], dst: &mut [u8],
     if x1 <= x0 || y1 <= y0 || sw == 0 || sh == 0 {
         return;
     }
-    let sx0 = uv[0].clamp(0.0, 1.0) * sw as f32;
-    let sy0 = uv[1].clamp(0.0, 1.0) * sh as f32;
-    let sx_span = ((uv[2] - uv[0]).clamp(0.0, 1.0) * sw as f32).max(1.0);
-    let sy_span = ((uv[3] - uv[1]).clamp(0.0, 1.0) * sh as f32).max(1.0);
+    let u0 = uv[0].clamp(0.0, 1.0);
+    let v0 = uv[1].clamp(0.0, 1.0);
+    let u_span = (uv[2] - uv[0]).clamp(0.0, 1.0);
+    let v_span = (uv[3] - uv[1]).clamp(0.0, 1.0);
     let rw = (x1 - x0) as f32;
     let rh = (y1 - y0) as f32;
+    let rot = rotation & 3;
     for y in y0..y1 {
-        let sy = ((sy0 + ((y - y0) as f32 + 0.5) / rh * sy_span) as usize).min(sh - 1);
-        let src_row = sy * sw * 4;
+        let ny = ((y - y0) as f32 + 0.5) / rh;
         let dst_row = y * dw * 4;
         for x in x0..x1 {
-            let sx = ((sx0 + ((x - x0) as f32 + 0.5) / rw * sx_span) as usize).min(sw - 1);
-            let s = src_row + sx * 4;
+            let nx = ((x - x0) as f32 + 0.5) / rw;
+            let (ru, rv) = peerparty_protocol::session::PaneSlot::rotate_uv(nx, ny, rot);
+            let sx = (((u0 + ru * u_span) * sw as f32) as usize).min(sw - 1);
+            let sy = (((v0 + rv * v_span) * sh as f32) as usize).min(sh - 1);
+            let s = (sy * sw + sx) * 4;
             let d = dst_row + x * 4;
             dst[d..d + 4].copy_from_slice(&src[s..s + 4]);
         }
@@ -917,9 +918,9 @@ mod tests {
         let (w, h) = (64u32, 32u32);
         let (target, target_mem) = b.image(w, h, 0x1 | 0x2).expect("a target");
         let panes = [
-            BlitPane { dest: PaneRect { x: 0, y: 0, width: 32, height: 32 }, uv: [0.0, 0.0, 1.0, 1.0], z: 0, frames: Some(red.clone()), take: Some((2, 7)) },
-            BlitPane { dest: PaneRect { x: 40, y: 8, width: 16, height: 16 }, uv: [0.0, 0.0, 1.0, 1.0], z: 1, frames: Some(hdr.clone()), take: Some((2, 1)) },
-            BlitPane { dest: PaneRect { x: 0, y: 0, width: 0, height: 0 }, uv: [0.0, 0.0, 1.0, 1.0], z: 0, frames: None, take: None },
+            BlitPane { dest: PaneRect { x: 0, y: 0, width: 32, height: 32 }, uv: [0.0, 0.0, 1.0, 1.0], z: 0, rotation: 0, frames: Some(red.clone()), take: Some((2, 7)) },
+            BlitPane { dest: PaneRect { x: 40, y: 8, width: 16, height: 16 }, uv: [0.0, 0.0, 1.0, 1.0], z: 1, rotation: 0, frames: Some(hdr.clone()), take: Some((2, 1)) },
+            BlitPane { dest: PaneRect { x: 0, y: 0, width: 0, height: 0 }, uv: [0.0, 0.0, 1.0, 1.0], z: 0, rotation: 0, frames: None, take: None },
         ];
         b.wait();
         assert_eq!(b.record(target, (w, h), UNDEFINED, TRANSFER_SRC, &panes), vec![0, 1]);

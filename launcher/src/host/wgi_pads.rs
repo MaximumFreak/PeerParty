@@ -16,6 +16,7 @@ use std::thread::JoinHandle;
 use super::pad::{BACK, DOWN, EAST, LB, LEFT, LSTICK, NORTH, RB, RIGHT, RSTICK, SOUTH, START, State, UP, WEST};
 
 /// Maximum number of WGI gamepads read at once (matches `MAX_PANES`).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const MAX_WGI_PADS: usize = 16;
 
 /// One controller reported by `Windows.Gaming.Input.Gamepad`.

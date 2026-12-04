@@ -32,6 +32,8 @@ mod pads;
 pub mod scan;
 pub mod settings;
 pub mod shared;
+#[cfg(windows)]
+mod shell_win;
 mod saves;
 pub mod store;
 pub mod theme;
@@ -61,7 +63,15 @@ use theme::{ACCENT, SIDEBAR, TEXT, TEXT2, TEXT3};
 
 /// `after_update`: started by an update (`--updated`), or after PeerParty's files moved
 /// (`moved`, `--moved`), while the window before closes.
-pub fn run(after_update: bool, moved: bool) -> eframe::Result {
+#[cfg(windows)]
+pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
+    shell_win::run(after_update, moved)
+}
+
+/// `after_update`: started by an update (`--updated`), or after PeerParty's files moved
+/// (`moved`, `--moved`), while the window before closes.
+#[cfg(not(windows))]
+pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
     if !platform::first_launcher(after_update) {
         return Ok(());
     }
@@ -99,10 +109,12 @@ pub fn run(after_update: bool, moved: bool) -> eframe::Result {
             Ok(Box::new(app))
         }),
     )
+    .map_err(|e| e.to_string())
 }
 
 /// Three linked nodes on a rounded tile: a party of peers (`icon_art`, which the exe's
 /// icon is drawn from too).
+#[cfg(not(windows))]
 fn window_icon() -> egui::IconData {
     let n = 128;
     egui::IconData { rgba: crate::icon_art::icon_rgba(n), width: n as u32, height: n as u32 }
@@ -670,6 +682,12 @@ struct App {
     /// The window's new place and since when it's been there, saved once it settles
     /// (not on every step of a drag).
     window_settling: Option<(store::WindowPlace, Instant)>,
+    /// True inside the native Unified GPU Shell: split-screen launches run in-process
+    /// rather than spawning a separate window/process.
+    inprocess_split_enabled: bool,
+    /// Queued in-process split-screen launch `(key, name, cli_args, players)` picked up by
+    /// the Unified GPU Shell loop after cover art has been evicted.
+    pending_inprocess_split: Option<(String, String, Vec<String>, u8)>,
 }
 
 /// The window's place to remember now, from its viewport: None while minimized or not
@@ -737,9 +755,50 @@ impl App {
             settings_tab: settings::Tab::General,
             saves_view: saves::SavesView::default(),
             window_settling: None,
+            inprocess_split_enabled: false,
+            pending_inprocess_split: None,
         };
         app.rebuild();
         app
+    }
+
+    #[cfg(windows)]
+    pub(super) fn enable_inprocess_split(&mut self) {
+        self.inprocess_split_enabled = true;
+    }
+
+    #[cfg(windows)]
+    pub(super) fn take_inprocess_split(&mut self) -> Option<(String, String, Vec<String>, u8)> {
+        self.pending_inprocess_split.take()
+    }
+
+    #[cfg(windows)]
+    pub(super) fn on_inprocess_split_ended(&mut self, key: &str, name: &str, split_players: u8, result: Result<u32, String>) {
+        self.lib.selected = Some(key.to_string());
+        self.lib.reload_recent();
+        let loaded = Settings::load();
+        if !loaded.unread {
+            self.settings = loaded.clone();
+            self.settings_base = loaded;
+            self.settings_seen = store::Settings::modified();
+        }
+        self.lib.rebuild(&self.settings);
+        if let Err(err) = result {
+            self.say(t!("snack.didnt_start_split", game = name, why = err), false);
+        } else if let Ok(code) = result
+            && code != 0
+        {
+            self.say(format!("{name} ({split_players}P) exited with code {code}"), false);
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn save_window_place(&mut self, place: Option<store::WindowPlace>) {
+        let Some(place) = place else { return };
+        if self.settings.window != Some(place) {
+            self.settings.window = Some(place);
+            self.save_settings();
+        }
     }
 
     fn rebuild(&mut self) {
@@ -934,6 +993,14 @@ impl App {
         let first = 1;
         let split_players = if o.uses_split_screen() && g.source != Source::Xbox { o.players.clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8) } else { 0 };
         let plan = plan(self.command(&g, &o), o.players, o.split_screen, false, g.source == Source::Xbox);
+        // Evict all decoded library cover art immediately before launching so game RAM/VRAM stays clean.
+        self.ctx.forget_all_images();
+        if self.inprocess_split_enabled && split_players >= 2 {
+            self.sessions.spark = Some((Instant::now(), self.sessions.next_session.wrapping_mul(7919)));
+            self.say(t!("snack.started_split", game = g.name, n = split_players), true);
+            self.pending_inprocess_split = Some((key.into(), g.name.clone(), plan.now, split_players));
+            return;
+        }
         if !self.spawn(key, &g.name, plan.now, first, split_players) {
             return;
         }
@@ -1445,6 +1512,10 @@ impl App {
     }
 
     fn open_view(&mut self, v: View, focus: bool) {
+        if self.view == View::Library && v != View::Library {
+            // Free decoded library cover art whenever the Library tab isn't in view.
+            self.ctx.forget_all_images();
+        }
         self.view = v;
         self.nav.focus_first = focus && v != View::Library;
         if v == View::Together {
@@ -1454,35 +1525,24 @@ impl App {
 
     // ---- drawing ----
 
-    /// Couch / Big Picture responsive mode: auto-enabled on Steam Deck / Gamescope /
-    /// Steam GamepadUI, via `PEERPARTY_COUCH=1`, or when the viewport is compact (< 1040 px).
-    fn couch_mode(&self, ctx: &egui::Context) -> bool {
-        if let Ok(v) = std::env::var("PEERPARTY_COUCH") {
-            let v = v.trim();
-            if v == "1" || v.eq_ignore_ascii_case("true") {
-                return true;
-            }
-            if v == "0" || v.eq_ignore_ascii_case("false") {
-                return false;
-            }
-        }
-        let handheld_env = std::env::var_os("SteamDeck").is_some_and(|v| v == "1")
-            || std::env::var_os("SteamGamepadUI").is_some_and(|v| v == "1")
-            || std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some();
-        handheld_env || ctx.content_rect().width() < 1040.0
-    }
-
-    /// Compact controller-first top navigation bar for Couch / Steam Deck Big Picture mode.
-    fn couch_top_bar(&mut self, ui: &mut egui::Ui) {
+    /// Unified top navigation bar shared across Desktop and Couch / Steam Deck modes
+    /// (matching the in-session zoom-out top tab bar so out-of-game and in-game feel like
+    /// one continuous shell).
+    fn unified_top_bar(&mut self, ui: &mut egui::Ui) {
         let full = ui.max_rect();
         let p = ui.painter().clone();
         p.rect_filled(full, 0.0, SIDEBAR);
+        fx::light(&p, full.left_top() + vec2(80.0, 26.0), vec2(320.0, 90.0), ACCENT.gamma_multiply(0.10));
         p.rect_filled(Rect::from_min_max(pos2(full.left(), full.bottom() - 1.0), full.right_bottom()), 0.0, theme::line());
+        let mut start_now: Option<String> = None;
+        let mut cancel_pending: Option<String> = None;
+        let mut invite = false;
+        let mut close_all = false;
         ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
+            ui.spacing_mut().item_spacing.x = 8.0;
             let (mr, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
             brand_mark(ui.painter(), mr);
-            ui.label(egui::RichText::new("PeerParty").font(theme::strong(17.0)).color(TEXT));
+            ui.label(egui::RichText::new("PeerParty").font(theme::strong(17.5)).color(TEXT));
             ui.add_space(10.0);
             if self.nav.pad_mode {
                 let (r, _) = ui.allocate_exact_size(vec2(icons::glyph_width(Glyph::Lb), 22.0), Sense::hover());
@@ -1491,7 +1551,11 @@ impl App {
             for v in View::ALL {
                 let active = self.view == v;
                 let kind = if active { widgets::Kind::Primary } else { widgets::Kind::Ghost };
-                if widgets::button(ui, Some(v.icon()), v.name(), kind).clicked() {
+                let label = match v {
+                    View::Library if !self.lib.entries.is_empty() => format!("{} ({})", v.name(), self.lib.entries.len()),
+                    _ => v.name().to_string(),
+                };
+                if widgets::button(ui, Some(v.icon()), &label, kind).clicked() {
                     self.open_view(v, false);
                 }
             }
@@ -1499,170 +1563,67 @@ impl App {
                 let (r, _) = ui.allocate_exact_size(vec2(icons::glyph_width(Glyph::Rb), 22.0), Sense::hover());
                 icons::glyph(ui.painter(), r.center(), Glyph::Rb, self.nav.pads.style);
             }
+            if self.sessions.sessions.is_empty() {
+                self.sessions.confirm_close = false;
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if !self.sessions.sessions.is_empty() {
-                    if widgets::button(ui, Some(Icon::Close), t!("nav.close_all"), widgets::Kind::Secondary).clicked() {
-                        for s in &self.sessions.sessions {
-                            platform::close_game(s.pid);
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if !self.sessions.sessions.is_empty() || !self.sessions.pending.is_empty() {
+                    if !self.sessions.sessions.is_empty() {
+                        if !self.sessions.confirm_close {
+                            if widgets::button(ui, Some(Icon::Close), t!("nav.close_all"), widgets::Kind::Secondary).clicked() {
+                                self.sessions.confirm_close = true;
+                            }
+                        } else {
+                            if widgets::button(ui, Some(Icon::Close), t!("nav.close_all_confirm"), widgets::Kind::Danger).clicked() {
+                                close_all = true;
+                                self.sessions.confirm_close = false;
+                            }
+                            if widgets::icon_button(ui, Icon::Close, t!("common.cancel")).clicked() {
+                                self.sessions.confirm_close = false;
+                            }
+                        }
+                        if widgets::button(ui, Some(Icon::People), t!("nav.invite_everyone"), widgets::Kind::Secondary)
+                            .on_hover_text(t!("nav.invite_everyone_tip"))
+                            .clicked()
+                        {
+                            invite = true;
                         }
                     }
-                    let count = self.sessions.sessions.len();
-                    ui.label(egui::RichText::new(format!("● {count} running")).font(theme::strong(12.5)).color(theme::GOOD));
+                    if let Some(pend) = self.sessions.pending.first() {
+                        let left = pend.at.saturating_duration_since(Instant::now()).as_secs() + 1;
+                        if widgets::icon_button(ui, Icon::Close, t!("common.cancel")).clicked() {
+                            cancel_pending = Some(pend.key.clone());
+                        }
+                        if widgets::button(ui, None, t!("nav.start_now"), widgets::Kind::Primary).clicked() {
+                            start_now = Some(pend.key.clone());
+                        }
+                        ui.label(egui::RichText::new(t!("nav.instance_in", game = pend.name, player = pend.player, n = left)).size(12.0).color(TEXT2));
+                    } else {
+                        let count = self.sessions.sessions.len();
+                        ui.label(egui::RichText::new(format!("● {count} running")).font(theme::strong(12.5)).color(theme::GOOD));
+                    }
                 } else {
                     ui.label(egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).size(11.5).color(TEXT3));
+                    let summary = together::summary(&self.settings.prefs);
+                    if !summary.is_empty() {
+                        ui.label(egui::RichText::new(summary).size(12.0).color(TEXT2));
+                    }
                 }
             });
         });
-    }
-
-    fn sidebar(&mut self, ui: &mut egui::Ui) {
-        let full = ui.max_rect();
-        let p = ui.painter().clone();
-        p.rect_filled(full, 0.0, SIDEBAR);
-        fx::light(&p, full.left_top() + vec2(40.0, 30.0), vec2(260.0, 220.0), ACCENT.gamma_multiply(0.10));
-        p.rect_filled(Rect::from_min_max(pos2(full.right() - 1.0, full.top()), full.right_bottom()), 0.0, theme::line());
-        ui.add_space(22.0);
-        let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
-        let mark = Rect::from_center_size(pos2(head.left() + 24.0, head.center().y), vec2(32.0, 32.0));
-        brand_mark(ui.painter(), mark);
-        ui.painter().text(pos2(head.left() + 46.0, head.center().y), egui::Align2::LEFT_CENTER, "PeerParty", theme::strong(20.0), TEXT);
-        ui.add_space(22.0);
-        for v in View::ALL {
-            let sub = match v {
-                View::Library => Some(t!("nav.games", n = self.lib.entries.len())),
-                View::Together => Some(together::summary(&self.settings.prefs)),
-                View::Settings => None,
-            };
-            let r = nav_item(ui, v.icon(), v.name(), sub.as_deref(), self.view == v);
-            if r.clicked() {
-                self.open_view(v, false);
-            }
+        if invite {
+            self.invite_everyone();
         }
-        if self.sessions.sessions.is_empty() {
-            self.sessions.confirm_close = false;
+        if close_all {
+            self.close_all();
         }
-        let mut keys: Vec<String> = Vec::new();
-        for s in &self.sessions.sessions {
-            if !keys.contains(&s.key) {
-                keys.push(s.key.clone());
-            }
+        if let Some(k) = start_now {
+            self.start_pending_now(&k);
         }
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-            ui.add_space(14.0);
-            ui.label(egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).size(11.0).color(TEXT3));
-            if self.sessions.sessions.is_empty() && self.sessions.pending.is_empty() {
-                return;
-            }
-            ui.add_space(8.0);
-            let mut invite = false;
-            let mut close_all = false;
-            let mut confirm_close = self.sessions.confirm_close;
-            let mut fix = None;
-            let (mut start_now, mut cancel) = (None, None);
-            // The card reads top to bottom although the sidebar's foot stacks bottom up: it
-            // gets a top-down area as tall as it measured last time, measured again now.
-            let tall_id = ui.make_persistent_id("now_playing_height");
-            let tall = ui.ctx().data(|d| d.get_temp::<f32>(tall_id)).unwrap_or(0.0);
-            let area = vec2(ui.available_width(), tall);
-            let drawn = ui.allocate_ui_with_layout(area, egui::Layout::top_down(egui::Align::Min), |ui| {
-                widgets::card(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(egui::RichText::new(t!("nav.now_playing").to_uppercase()).font(theme::strong(11.0)).color(TEXT3));
-                    for s in &self.sessions.sessions {
-                        ui.horizontal(|ui| {
-                            let (d, _) = ui.allocate_exact_size(vec2(12.0, 18.0), Sense::hover());
-                            fx::dot(ui.painter(), d.center(), 4.0, theme::GOOD);
-                            let name = if s.split_players >= 2 {
-                                t!("nav.split_session", game = s.name, n = s.split_players)
-                            } else if s.player > 1 {
-                                t!("nav.instance", game = s.name, n = s.player)
-                            } else {
-                                s.name.clone()
-                            };
-                            ui.add(egui::Label::new(egui::RichText::new(name).size(13.0).color(TEXT)).truncate());
-                        });
-                    }
-                    for p in &self.sessions.pending {
-                        let left = p.at.saturating_duration_since(Instant::now()).as_secs() + 1;
-                        ui.label(egui::RichText::new(t!("nav.instance_in", game = p.name, player = p.player, n = left)).size(12.0).color(TEXT2));
-                        ui.horizontal(|ui| {
-                            if widgets::button(ui, None, t!("nav.start_now"), widgets::Kind::Secondary).clicked() {
-                                start_now = Some(p.key.clone());
-                            }
-                            if widgets::icon_button(ui, Icon::Close, t!("common.cancel")).clicked() {
-                                cancel = Some(p.key.clone());
-                            }
-                        });
-                    }
-                    for key in &keys {
-                        let Some(g) = self.lib.game(key) else { continue };
-                        let (g_name, exe) = (g.name.clone(), self.settings.options(key).exe.unwrap_or_else(|| g.exe.clone()));
-                        if g.source == Source::Xbox {
-                            continue;
-                        }
-                        let ctx = self.ctx.clone();
-                        let Some(v) = self.checks.firewall.verdict_nonblocking(&exe, move || ctx.request_repaint()) else { continue };
-                        if v.blocked() {
-                            widgets::note(ui, Icon::Shield, theme::WARN, &t!("nav.firewall_blocks", game = g_name));
-                            if widgets::button(ui, Some(Icon::Shield), t!("common.fix"), widgets::Kind::Secondary).clicked() {
-                                fix = Some(exe);
-                            }
-                        }
-                    }
-                    ui.add_space(2.0);
-                    if widgets::wide_button(ui, Some(Icon::People), t!("nav.invite_everyone"), widgets::Kind::Secondary, 32.0)
-                        .on_hover_text(t!("nav.invite_everyone_tip"))
-                        .clicked()
-                    {
-                        invite = true;
-                    }
-                    if !self.sessions.sessions.is_empty() {
-                        if !confirm_close {
-                            if widgets::wide_button(ui, Some(Icon::Close), t!("nav.close_all"), widgets::Kind::Ghost, 28.0)
-                                .on_hover_text(t!("nav.close_all_tip"))
-                                .clicked()
-                            {
-                                confirm_close = true;
-                            }
-                        } else {
-                            ui.add(egui::Label::new(egui::RichText::new(t!("nav.close_all_confirm")).size(12.0).color(TEXT)).wrap());
-                            ui.horizontal(|ui| {
-                                if widgets::button(ui, None, t!("nav.close_all"), widgets::Kind::Danger).clicked() {
-                                    close_all = true;
-                                    confirm_close = false;
-                                }
-                                if widgets::icon_button(ui, Icon::Close, t!("common.cancel")).clicked() {
-                                    confirm_close = false;
-                                }
-                            });
-                        }
-                    }
-                });
-            });
-            let h = drawn.response.rect.height();
-            if (h - tall).abs() > 0.5 {
-                ui.ctx().data_mut(|d| d.insert_temp(tall_id, h));
-                // Not `request_discard`: a pass run again sees the same click, and "Close
-                // all" turns into its confirm button where the click was.
-                ui.ctx().request_repaint();
-            }
-            if invite {
-                self.invite_everyone();
-            }
-            self.sessions.confirm_close = confirm_close;
-            if close_all {
-                self.close_all();
-            }
-            if let Some(key) = start_now {
-                self.start_pending_now(&key);
-            }
-            if let Some(key) = cancel {
-                self.cancel_pending(&key);
-            }
-            if let Some(exe) = fix {
-                self.fix_firewall(exe, self.checks.fw_public);
-            }
-        });
+        if let Some(k) = cancel_pending {
+            self.cancel_pending(&k);
+        }
     }
 
     /// The bottom line: controller hints while a controller is in use, else a count.
@@ -1866,40 +1827,6 @@ fn brand_mark(p: &egui::Painter, r: Rect) {
     shared::brand_mark(p, r);
 }
 
-/// One place in the sidebar: an icon, a name, a line under it, lit when it's the one
-/// showing.
-fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, sub: Option<&str>, selected: bool) -> egui::Response {
-    let h = if sub.is_some() { 52.0 } else { 42.0 };
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
-    let t = theme::anim(ui.ctx(), resp.id.with("sel"), selected);
-    let hot = theme::anim(ui.ctx(), resp.id.with("hot"), resp.hovered());
-    let p = ui.painter();
-    if t > 0.0 {
-        fx::gradient(p, rect, 10.0, false, &[(0.0, ACCENT.gamma_multiply(0.30 * t)), (1.0, ACCENT.gamma_multiply(0.04 * t))]);
-        let pill = Rect::from_min_size(pos2(rect.left() + 1.0, rect.center().y - 11.0), vec2(3.0, 22.0));
-        fx::glow(p, pill, 1.5, ACCENT.gamma_multiply(0.7 * t), 10.0);
-        p.rect_filled(pill, 1.5, theme::mix(ACCENT, theme::ACCENT_HI, 0.4).gamma_multiply(t));
-    }
-    if hot > 0.0 && !selected {
-        p.rect_filled(rect, 10.0, Color32::from_white_alpha((10.0 * hot) as u8));
-    }
-    let ic = theme::mix(TEXT2, theme::ACCENT_HI, t);
-    icon.paint(p, pos2(rect.left() + 24.0, rect.center().y), 17.0, ic);
-    let tx = rect.left() + 46.0;
-    match sub {
-        Some(s) => {
-            p.text(pos2(tx, rect.center().y - 9.0), egui::Align2::LEFT_CENTER, label, theme::strong(14.5), theme::mix(TEXT2, TEXT, t.max(hot)));
-            let g = p.layout_no_wrap(s.to_string(), theme::font(12.0), TEXT3);
-            p.with_clip_rect(Rect::from_min_max(pos2(tx, rect.top()), pos2(rect.right() - 8.0, rect.bottom()))).galley(pos2(tx, rect.center().y + 3.0), g, TEXT3);
-        }
-        None => {
-            p.text(pos2(tx, rect.center().y), egui::Align2::LEFT_CENTER, label, theme::strong(14.5), theme::mix(TEXT2, TEXT, t.max(hot)));
-        }
-    }
-    widgets::ring(ui, &resp, 10.0);
-    resp
-}
-
 /// egui's file loader wants `file:///C:/...` on Windows.
 fn file_uri(p: &Path) -> String {
     format!("file:///{}", p.display().to_string().replace('\\', "/"))
@@ -1951,8 +1878,8 @@ fn icon_worker(ctx: egui::Context) -> (Sender<IconJob>, Receiver<IconDone>) {
     (req_tx, res_rx)
 }
 
-impl eframe::App for App {
-    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+impl App {
+    pub(super) fn prepare_raw_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         // The pointer hides the focus ring; the keyboard and controller show it.
         for e in &raw.events {
             match e {
@@ -1970,7 +1897,7 @@ impl eframe::App for App {
         self.controller(ctx, raw);
     }
 
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    pub(super) fn step_logic(&mut self, ctx: &egui::Context) {
         if self.lib.poll_scan(&self.settings) {
             self.rekey_moved_games();
         }
@@ -1980,17 +1907,17 @@ impl eframe::App for App {
         self.remember_window(ctx);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    pub(super) fn draw_frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
-            self.view = View::Library;
+            self.open_view(View::Library, false);
             self.lib.focus_search = true;
         }
         let modal_open = self.welcome.is_some() || self.input_stage.is_some();
         let typing = ctx.egui_wants_keyboard_input();
         if !modal_open && ctx.input(|i| i.key_pressed(Key::Escape)) && ctx.memory(|m| m.focused()).is_none() && !egui::Popup::is_any_open(&ctx) {
             if self.view != View::Library {
-                self.view = View::Library;
+                self.open_view(View::Library, false);
             } else if self.lib.selected.is_some() {
                 self.lib.selected = None;
             } else {
@@ -2009,22 +1936,12 @@ impl eframe::App for App {
             self.grid_pad(&ctx);
         }
 
-        if self.couch_mode(&ctx) {
-            egui::Panel::top("couch-nav")
-                .resizable(false)
-                .exact_size(52.0)
-                .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin::symmetric(16, 0)))
-                .show(ui, |ui| self.couch_top_bar(ui));
-        } else {
-            egui::Panel::left("nav")
-                .resizable(false)
-                .exact_size(232.0)
-                .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin::symmetric(14, 0)))
-                .show(ui, |ui| self.sidebar(ui));
-        }
+        egui::Panel::top("unified-nav")
+            .resizable(false)
+            .exact_size(52.0)
+            .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin::symmetric(16, 0)))
+            .show(ui, |ui| self.unified_top_bar(ui));
         if let Some(key) = self.lib.selected.clone().filter(|_| self.view == View::Library) {
-            // A little wider where the window has room; 384 keeps the library's top bar
-            // whole in the narrowest window.
             let wide = ui.ctx().content_rect().width() >= 1180.0;
             egui::Panel::right("game")
                 .resizable(false)
@@ -2076,6 +1993,20 @@ impl eframe::App for App {
                 self.play(&k);
             }
         }
+    }
+}
+
+impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.prepare_raw_input(ctx, raw);
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.step_logic(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.draw_frame(ui);
     }
 }
 

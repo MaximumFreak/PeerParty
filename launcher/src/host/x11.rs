@@ -156,12 +156,13 @@ fn keysym_to_vk(sym: KeySym) -> Option<u32> {
     })
 }
 
-/// A pane the window draws: where, its UV crop, Z-order, and the copy's frames and ring.
+/// A pane the window draws: where, its UV crop, Z-order, clockwise 90° rotation, and the copy's frames and ring.
 #[derive(Clone)]
 struct Want {
     dest: PaneRect,
     uv: [f32; 4],
     z: u8,
+    rotation: u8,
     ring: Option<Arc<RingBlock>>,
     frames: Option<Arc<PixelFrames>>,
 }
@@ -170,6 +171,7 @@ struct Shared {
     want: Mutex<(u64, Vec<Want>)>,
     live: Mutex<Vec<bool>>,
     overlay: Mutex<(u64, Option<Arc<OverlayPixels>>)>,
+    stage: Mutex<(u64, Option<((u32, u32), [f32; 4])>)>,
     bounds: Mutex<MonitorBounds>,
     xid: AtomicU64,
     click: Mutex<Option<(i32, i32)>>,
@@ -183,7 +185,7 @@ pub struct LinuxWindow {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
     surfaces: Vec<(Option<Arc<RingBlock>>, Option<Arc<PixelFrames>>)>,
-    panes: Vec<(PaneRect, [f32; 4], u8)>,
+    panes: Vec<(PaneRect, [f32; 4], u8, u8)>,
 }
 
 impl LinuxWindow {
@@ -194,6 +196,7 @@ impl LinuxWindow {
             want: Mutex::new((0, Vec::new())),
             live: Mutex::new(Vec::new()),
             overlay: Mutex::new((0, None)),
+            stage: Mutex::new((0, None)),
             bounds: Mutex::new(bounds),
             xid: AtomicU64::new(0),
             click: Mutex::new(None),
@@ -246,6 +249,16 @@ impl LinuxWindow {
         ov.1 = overlay;
     }
 
+    /// Sets or clears the zoomed-out stage viewport transform for Layer 1 panes without
+    /// resizing the running games.
+    pub fn set_stage_transform(&self, stage: Option<((u32, u32), [f32; 4])>) {
+        let mut s = lock(&self.shared.stage);
+        if s.1 != stage {
+            s.0 = s.0.wrapping_add(1);
+            s.1 = stage;
+        }
+    }
+
     /// Copy `i`'s frames (None: it has none to show), and its ring block.
     pub fn set_pixels(&mut self, i: usize, frames: Option<Arc<PixelFrames>>, ring: Option<Arc<RingBlock>>) {
         if self.surfaces.len() <= i {
@@ -255,18 +268,18 @@ impl LinuxWindow {
         self.push();
     }
 
-    /// Where each copy is shown (in the window), with full UV crop and Z-order.
-    pub fn show_panes(&mut self, panes: Vec<(PaneRect, [f32; 4], u8)>) {
+    /// Where each copy is shown (in the window), with full UV crop, Z-order, and rotation.
+    pub fn show_panes(&mut self, panes: Vec<(PaneRect, [f32; 4], u8, u8)>) {
         if panes != self.panes {
             self.panes = panes;
             self.push();
         }
     }
 
-    /// Backward-compatible helper showing panes with default UV and Z=0.
+    /// Backward-compatible helper showing panes with default UV, Z=0, and rotation=0.
     #[allow(dead_code)]
     pub fn show(&mut self, dests: Vec<PaneRect>) {
-        let panes = dests.into_iter().map(|d| (d, [0.0, 0.0, 1.0, 1.0], 0)).collect();
+        let panes = dests.into_iter().map(|d| (d, [0.0, 0.0, 1.0, 1.0], 0, 0)).collect();
         self.show_panes(panes);
     }
 
@@ -275,8 +288,8 @@ impl LinuxWindow {
         let wants: Vec<Want> = (0..n)
             .map(|i| {
                 let (ring, frames) = self.surfaces.get(i).cloned().unwrap_or((None, None));
-                let (dest, uv, z) = self.panes.get(i).copied().unwrap_or((PaneRect { x: 0, y: 0, width: 0, height: 0 }, [0.0, 0.0, 1.0, 1.0], 0));
-                Want { dest, uv, z, ring, frames }
+                let (dest, uv, z, rotation) = self.panes.get(i).copied().unwrap_or((PaneRect { x: 0, y: 0, width: 0, height: 0 }, [0.0, 0.0, 1.0, 1.0], 0, 0));
+                Want { dest, uv, z, rotation, ring, frames }
             })
             .collect();
         let mut w = lock(&self.shared.want);
@@ -582,7 +595,9 @@ fn run(shared: &Shared, target_bounds: MonitorBounds, title: &CStr, ready: &mpsc
     let mut wants: Vec<Want> = Vec::new();
     let mut seen = u64::MAX;
     let mut ov_seen = 0u64;
+    let mut stage_seen = 0u64;
     let mut cur_overlay: Option<Arc<OverlayPixels>> = None;
+    let mut cur_stage: Option<((u32, u32), [f32; 4])> = None;
     let mut takes: Vec<Option<(usize, u32)>> = Vec::new();
     let mut dirty = true;
     let mut last_ptr: Option<(i32, i32)> = None;
@@ -660,12 +675,20 @@ fn run(shared: &Shared, target_bounds: MonitorBounds, title: &CStr, ready: &mpsc
             shared.resized.store(true, Ordering::Release);
             dirty = true;
         }
-        // Check for updated Layout Studio / Overlay pixels.
+        // Check for updated Layout Studio / Overlay pixels and stage zoom transform.
         {
             let ov = lock(&shared.overlay);
             if ov.0 != ov_seen {
                 ov_seen = ov.0;
                 cur_overlay = ov.1.clone();
+                dirty = true;
+            }
+        }
+        {
+            let st = lock(&shared.stage);
+            if st.0 != stage_seen {
+                stage_seen = st.0;
+                cur_stage = st.1;
                 dirty = true;
             }
         }
@@ -741,7 +764,20 @@ fn run(shared: &Shared, target_bounds: MonitorBounds, title: &CStr, ready: &mpsc
         let panes: Vec<BlitPane> = wants
             .iter()
             .zip(&takes)
-            .map(|(w, t)| BlitPane { dest: w.dest, uv: w.uv, z: w.z, frames: w.frames.clone(), take: *t })
+            .map(|(w, t)| {
+                let dest = if let Some(((sw, sh), r)) = cur_stage {
+                    let sx = r[2].max(1.0) / sw.max(1) as f32;
+                    let sy = r[3].max(1.0) / sh.max(1) as f32;
+                    let x0 = (r[0] + w.dest.x as f32 * sx).round();
+                    let y0 = (r[1] + w.dest.y as f32 * sy).round();
+                    let x1 = (r[0] + (w.dest.x as f32 + w.dest.width as f32) * sx).round();
+                    let y1 = (r[1] + (w.dest.y as f32 + w.dest.height as f32) * sy).round();
+                    PaneRect { x: x0 as i32, y: y0 as i32, width: (x1 - x0).max(0.0) as u32, height: (y1 - y0).max(0.0) as u32 }
+                } else {
+                    w.dest
+                };
+                BlitPane { dest, uv: w.uv, z: w.z, rotation: w.rotation, frames: w.frames.clone(), take: *t }
+            })
             .collect();
         let target = s.images[index as usize];
         let drawn = b.record_with_overlay(target, s.size, UNDEFINED, PRESENT_SRC, &panes, cur_overlay.as_deref());

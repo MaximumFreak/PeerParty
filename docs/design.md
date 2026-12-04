@@ -654,21 +654,27 @@ output windows (one per active monitor), the controllers, the keyboard and mouse
 layout. Both Windows (Direct3D 11 GPU compositor) and Linux / SteamOS (X11 + Vulkan
 compositor with automatic Proton/SLR launch) share the same session host and protocol.
 
-- **Per-monitor windows, drawn on the GPU** (`compositor.rs`, `gpu.rs`, `gpu_egui.rs`,
-  `x11.rs`, `vkblit.rs`). Each active monitor gets its own borderless output window and
-  independent GPU thread so monitors with mixed resolutions, DPI scaling, refresh rates
-  and SDR/HDR modes never throttle one another. On Windows, each output owns a Direct3D 11
-  device on the copies' graphics card and a flip-model swap chain rendering four layers in
-  one pass: optional Layer 0 `egui` underlay, Layer 1 game panes (scaled with source UV
-  crop and Z-order, keeping HDR scRGB vs SDR tone mapping per monitor), Layer 2 GPU-drawn
-  `egui` overlay and Layout Studio (rendered straight into the swap chain in SDR or HDR
-  scRGB without a CPU-rasterized Win32 layered window), and Layer 3 virtual cursors. A
-  pane whose copy can't share frames (another graphics card, before its first frame) shows
-  the copy's own window through a DWM thumbnail instead; `PEERPARTY_COMPOSITOR=dwm` does
-  that for every pane. On Linux / SteamOS, each output opens an X11 borderless window
-  placed via `libXrandr` (`backend/linux/display.rs`) and presents shared pixel frames
-  through Vulkan (`vkblit.rs`) with UV cropping, Z-order sorting, and alpha-composited
-  Layout Studio overlays.
+- **Unified GPU shell & per-monitor compositor** (`ui/shell_win.rs`, `host/shell_ui.rs`,
+  `host/perf.rs`, `compositor.rs`, `gpu.rs`, `gpu_egui.rs`, `x11.rs`, `vkblit.rs`). On
+  Windows, PeerParty's own window runs natively on Win32 + Direct3D 11 (`gpu_egui.rs`)
+  with a single top-tab shell out-of-game and in-game; launching split screen evicts
+  decoded library cover art (`forget_all_images`) and runs `SessionHost` in-process. Each
+  active monitor gets its own borderless output window and independent GPU thread so
+  monitors with mixed resolutions, DPI scaling, refresh rates and SDR/HDR modes never
+  throttle one another. Each output renders four layers in one pass: Layer 0 `egui`
+  underlay, Layer 1 game panes (with UV crop, Z-order, clockwise `0°/90°/180°/270°`
+  shader UV rotation + swapped virtual render resolution + inverse mouse rotation, HDR
+  scRGB vs SDR tone mapping, and a GPU `StageTransform` that smoothly zooms the live
+  stage out into a framed viewport without ever resizing the games), Layer 2 Unified
+  Zoom-Out Shell (`Session`, `Layout` with single-screen `M1`/`M2` multi-monitor stage
+  mirroring, `Inputs`, `Performance` with ~2 Hz CPU/RAM/VRAM/threads/FPS telemetry and
+  mismatch diagnostics, `Library`, `Play Together`, `Settings`), and Layer 3 virtual
+  cursors. A pane whose copy can't share frames (another graphics card, before its first
+  frame) shows the copy's own window through a DWM thumbnail instead;
+  `PEERPARTY_COMPOSITOR=dwm` does that for every pane. On Linux / SteamOS, each output
+  opens an X11 borderless window placed via `libXrandr` (`backend/linux/display.rs`) and
+  presents shared pixel frames through Vulkan (`vkblit.rs`) with UV cropping, rotation,
+  stage zoom, Z-order sorting, and alpha-composited Unified Shell overlays.
 - **Frames** (`protocol/src/frame_ring.rs`, `hook/src/video/capture.rs`). At each
   present, after the overlay is drawn, the hook copies the back buffer on the GPU into
   one of three shared textures and publishes the slot in a small shared-memory ring.

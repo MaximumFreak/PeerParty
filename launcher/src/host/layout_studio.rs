@@ -49,6 +49,7 @@ pub const PLAYER_COLORS: [Color32; 16] = [
 ];
 
 /// Accent RGBA bytes `[r, g, b, a]` for player `i`.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn player_accent_rgba(i: usize) -> [u8; 4] {
     let c = PLAYER_COLORS[i % PLAYER_COLORS.len()];
     [c.r(), c.g(), c.b(), 255]
@@ -76,9 +77,10 @@ pub struct PlayerInfo {
 }
 
 /// Compositor VSync pacing mode controlled live in Layout Studio.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StudioSync {
     /// Lock copies to the full display refresh (`Present(1, 0)`).
+    #[default]
     Full,
     /// Lock copies to half the display refresh (`Present(2, 0)`).
     Half,
@@ -530,6 +532,12 @@ impl LayoutStudio {
                             actions.push(StudioAction::Commit(self.slots.clone()));
                             self.dirty = true;
                         }
+                        0x52 if self.selected < self.slots.len() => {
+                            // 'R': rotate selected pane 90° clockwise.
+                            self.slots[self.selected].rotate_cw();
+                            actions.push(StudioAction::Commit(self.slots.clone()));
+                            self.dirty = true;
+                        }
                         _ => {}
                     }
                 }
@@ -893,6 +901,64 @@ impl LayoutStudio {
         false
     }
 
+    /// Rotates the currently selected pane 90° clockwise and returns a commit action.
+    pub fn rotate_selected(&mut self, actions: &mut Vec<StudioAction>) {
+        if let Some(slot) = self.slots.get_mut(self.selected) {
+            slot.rotate_cw();
+            actions.push(StudioAction::Commit(self.slots.clone()));
+            self.dirty = true;
+        }
+    }
+
+    /// Moves the currently selected pane to the next monitor (when 2+ monitors exist).
+    pub fn move_selected_monitor(&mut self, monitor_count: usize, actions: &mut Vec<StudioAction>) {
+        let mon_count = monitor_count.max(1);
+        if mon_count > 1 && self.selected < self.slots.len() {
+            let cur_m = slot_monitor(&self.slots[self.selected], mon_count);
+            let next_m = (cur_m + 1) % mon_count;
+            move_pane_to_monitor(&mut self.slots, self.selected, next_m, mon_count);
+            self.active_monitor = next_m;
+            actions.push(StudioAction::Commit(self.slots.clone()));
+            self.dirty = true;
+        }
+    }
+
+    /// Saves modified slots/sync state and returns the persistence actions (used when
+    /// closing the unified shell's Layout tab).
+    pub fn save_actions(&self, info: &StudioInfo) -> Vec<StudioAction> {
+        let mut out = Vec::new();
+        if self.slots != self.initial {
+            out.push(StudioAction::Save(self.slots.clone()));
+        }
+        if info.sync != self.initial_sync {
+            out.push(StudioAction::SaveSync(info.sync));
+        }
+        out
+    }
+
+    /// Embedded interactive Layout Studio canvas inside the unified zoom-out shell's
+    /// `stage_rect` (with floating toolbar docked at `toolbar_y` below the shell tab bar).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_embedded(
+        &mut self,
+        ui: &mut egui::Ui,
+        screen: Vec2,
+        stage_rect: Rect,
+        toolbar_y: f32,
+        info: &StudioInfo,
+        cursor: Pos2,
+        pointer_down: bool,
+        pressed_now: bool,
+        released_now: bool,
+        alt_down: bool,
+        actions: &mut Vec<StudioAction>,
+    ) {
+        self.cursor = cursor;
+        self.pointer_down = pointer_down;
+        self.alt_down = alt_down;
+        self.draw_ui_in_canvas(ui, screen, stage_rect, toolbar_y, info, pressed_now, released_now, true, actions);
+    }
+
     fn draw_ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -902,6 +968,27 @@ impl LayoutStudio {
         released_now: bool,
         actions: &mut Vec<StudioAction>,
     ) {
+        let canvas = Rect::from_min_size(Pos2::ZERO, screen);
+        self.draw_ui_in_canvas(ui, screen, canvas, 14.0, info, pressed_now, released_now, false, actions);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_ui_in_canvas(
+        &mut self,
+        ui: &mut egui::Ui,
+        screen: Vec2,
+        canvas: Rect,
+        bar_y: f32,
+        info: &StudioInfo,
+        pressed_now: bool,
+        released_now: bool,
+        embedded: bool,
+        actions: &mut Vec<StudioAction>,
+    ) {
+        let canvas_size = canvas.size();
+        let origin = canvas.min.to_vec2();
+        let local_cursor = pos2(self.cursor.x - origin.x, self.cursor.y - origin.y);
+        let to_canvas = |n: NormRect| norm_to_egui(n, canvas_size).translate(origin);
         let count = self.slots.len();
         let mon_count = info.monitor_count.max(1);
         self.active_monitor = self.active_monitor.min(mon_count - 1);
@@ -922,9 +1009,8 @@ impl LayoutStudio {
         // Track interactive button rects so direct pane drags don't steal button clicks.
         let mut ui_blocked: Vec<Rect> = Vec::new();
 
-        // 1. Top floating toolbar.
+        // 1. Top floating toolbar (docked below the shell tab bar when embedded).
         let bar_h = 42.0;
-        let bar_y = 14.0;
         let top_area = egui::Area::new(egui::Id::unique("studio-toolbar"))
             .order(egui::Order::Foreground)
             .constrain(true)
@@ -940,13 +1026,17 @@ impl LayoutStudio {
                         ui.set_min_height(bar_h - 12.0);
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-                            ui.label(egui::RichText::new(t!("studio.title")).font(theme::strong(13.5)).color(TEXT));
+                            if !embedded {
+                                ui.label(egui::RichText::new(t!("studio.title")).font(theme::strong(13.5)).color(TEXT));
+                            }
                             if mon_count > 1 {
-                                ui.separator();
+                                if !embedded {
+                                    ui.separator();
+                                }
                                 for m in 0..mon_count {
                                     let n_here = self.slots.iter().filter(|s| slot_monitor(s, mon_count) == m).count();
                                     let lbl = format!("M{} ({n_here})", m + 1);
-                                    if pill_button(ui, &lbl, m == active_mon, false, None, style, Some("Switch monitor canvas")) {
+                                    if pill_button(ui, &lbl, m == active_mon, false, None, style, Some("Edit this monitor right here on your main screen")) {
                                         self.active_monitor = m;
                                         if let Some(first_on) = self.slots.iter().position(|s| slot_monitor(s, mon_count) == m) {
                                             self.selected = first_on;
@@ -1052,7 +1142,7 @@ impl LayoutStudio {
         order.sort_by_key(|&i| (self.slots[i].z, i));
 
         for &i in &order {
-            let pr = norm_to_egui(shown[i], screen);
+            let pr = to_canvas(shown[i]);
             let p_info = info.players.get(i);
             let pname = p_info.map(|p| p.name.as_str()).filter(|s| !s.is_empty()).unwrap_or("");
             let muted = p_info.is_some_and(|p| p.muted);
@@ -1060,7 +1150,7 @@ impl LayoutStudio {
             let gone = p_info.is_some_and(|p| p.gone);
             let color = if gone { TEXT2 } else { PLAYER_COLORS[i % PLAYER_COLORS.len()] };
             let phys = self.slots[i].rect.to_pane_rect(info.screen.0, info.screen.1);
-            let (vw, vh) = self.slots[i].aspect.size_for(phys, self.slots[i].fit, info.screen.0, info.screen.1);
+            let (vw, vh) = self.slots[i].virtual_size_for(phys.width, phys.height, info.screen.0, info.screen.1);
             let mut pill_y = pr.top() + 10.0;
             if pr.intersects(bar_rect.expand(6.0)) && pill_y < bar_rect.bottom() + 8.0 {
                 pill_y = bar_rect.bottom() + 8.0;
@@ -1150,6 +1240,14 @@ impl LayoutStudio {
                                     actions.push(StudioAction::Commit(self.slots.clone()));
                                     self.dirty = true;
                                 }
+                                let rot_deg = self.slots[i].rotation_degrees();
+                                let rot_lbl = if rot_deg == 0 { "↻ 0°".to_string() } else { format!("↻ {rot_deg}°") };
+                                if pill_button(ui, &rot_lbl, rot_deg != 0, false, None, style, Some("Rotate this pane 90° clockwise (R) — great for sideways laptops or tabletop play")) {
+                                    self.slots[i].rotate_cw();
+                                    self.selected = i;
+                                    actions.push(StudioAction::Commit(self.slots.clone()));
+                                    self.dirty = true;
+                                }
                                 let mute_txt = if muted { t!("studio.muted") } else { t!("studio.sound") };
                                 if pill_button(ui, mute_txt, muted, false, show_pad.then_some(Glyph::Lt), style, Some(t!("studio.tip_mute"))) {
                                     self.selected = i;
@@ -1179,22 +1277,23 @@ impl LayoutStudio {
             ui_blocked.push(resp.response.rect.expand(2.0));
         }
 
-        // 3. Direct manipulation (dividers, corners/edges, move/swap).
+        // 3. Direct manipulation (dividers, corners/edges, move/swap) inside `canvas`.
         let over_ui = ui_blocked.iter().any(|r| r.contains(self.cursor));
-        let hovered_divider = if !over_ui && !self.using_pad && self.drag.is_none() {
-            hit_divider(&dividers, self.cursor, screen)
+        let in_canvas = canvas.expand(12.0).contains(self.cursor);
+        let hovered_divider = if !over_ui && in_canvas && !self.using_pad && self.drag.is_none() {
+            hit_divider(&dividers, local_cursor, canvas_size)
         } else {
             None
         };
 
-        if pressed_now && !over_ui {
+        if pressed_now && !over_ui && in_canvas {
             if let Some(di) = hovered_divider {
                 self.drag = Some(DragMode::Divider {
                     divider: dividers[di].clone(),
                     start_slots: self.slots.clone(),
                 });
                 self.dirty = true;
-            } else if let Some((pane, edges)) = hit_pane_edges_on(&shown_slots(&self.slots, &shown), active_mon, mon_count, self.cursor, screen) {
+            } else if let Some((pane, edges)) = hit_pane_edges_on(&shown_slots(&self.slots, &shown), active_mon, mon_count, local_cursor, canvas_size) {
                 self.selected = pane;
                 // A pane with black bars is grabbed by its picture: dragged, it becomes
                 // the picture's size, and the bars' room is free.
@@ -1203,9 +1302,9 @@ impl LayoutStudio {
                 if edges.any() {
                     let locked = pictures[pane].is_some() || self.slots[pane].keep_picture;
                     let aspect = (locked && !self.alt_down).then(|| picture(pane)).flatten().map(|(w, h)| w as f32 / h as f32);
-                    self.drag = Some(DragMode::Resize { pane, edges, start_rect, anchor: self.cursor, aspect });
+                    self.drag = Some(DragMode::Resize { pane, edges, start_rect, anchor: local_cursor, aspect });
                 } else {
-                    self.drag = Some(DragMode::Move { pane, start_rect, anchor: self.cursor, swap_target: None, pane_rect: self.slots[pane].rect });
+                    self.drag = Some(DragMode::Move { pane, start_rect, anchor: local_cursor, swap_target: None, pane_rect: self.slots[pane].rect });
                 }
                 self.dirty = true;
             }
@@ -1215,15 +1314,15 @@ impl LayoutStudio {
             let mut preview_changed = false;
             match self.drag.clone() {
                 Some(DragMode::Divider { divider, start_slots }) => {
-                    let mut next = apply_divider_drag(&start_slots, &divider, self.cursor, screen, snap_on);
+                    let mut next = apply_divider_drag(&start_slots, &divider, local_cursor, canvas_size, snap_on);
                     relock_divider(&start_slots, &mut next, &divider, &info.pictures, info.screen);
                     if next != self.slots {
                         self.slots = next;
                         preview_changed = true;
                     }
                 }
-                Some(DragMode::Resize { pane, edges, start_rect, anchor, aspect }) if self.cursor != anchor => {
-                    let mut next_rect = apply_resize_drag(&self.slots, pane, start_rect, edges, self.cursor - anchor, screen, snap_on);
+                Some(DragMode::Resize { pane, edges, start_rect, anchor, aspect }) if local_cursor != anchor => {
+                    let mut next_rect = apply_resize_drag(&self.slots, pane, start_rect, edges, local_cursor - anchor, canvas_size, snap_on);
                     if let Some(a) = aspect {
                         next_rect = keep_aspect(start_rect, next_rect, edges, a, info.screen);
                     }
@@ -1234,10 +1333,10 @@ impl LayoutStudio {
                         preview_changed = true;
                     }
                 }
-                Some(DragMode::Move { pane, start_rect, anchor, pane_rect, .. }) if self.cursor != anchor => {
-                    let next_rect = apply_move_drag(&self.slots, pane, start_rect, self.cursor - anchor, screen, snap_on);
+                Some(DragMode::Move { pane, start_rect, anchor, pane_rect, .. }) if local_cursor != anchor => {
+                    let next_rect = apply_move_drag(&self.slots, pane, start_rect, local_cursor - anchor, canvas_size, snap_on);
                     self.slots[pane].keep_picture |= start_rect != pane_rect;
-                    let swap_target = find_swap_target(&self.slots, pane, start_rect, self.cursor, screen);
+                    let swap_target = find_swap_target(&self.slots, pane, start_rect, local_cursor, canvas_size);
                     if let Some(DragMode::Move { swap_target: st, .. }) = self.drag.as_mut() {
                         *st = swap_target;
                     }
@@ -1277,12 +1376,12 @@ impl LayoutStudio {
         };
 
         for &i in &order {
-            let pr = norm_to_egui(shown[i], screen);
+            let pr = to_canvas(shown[i]);
             let color = PLAYER_COLORS[i % PLAYER_COLORS.len()];
             let is_sel = i == self.selected;
             let is_swap = swap_target.is_some_and(|(_, t)| t == i);
             if pictures[i].is_some() {
-                paint_bars(p, norm_to_egui(self.slots[i].rect, screen), pr, color);
+                paint_bars(p, to_canvas(self.slots[i].rect), pr, color);
             }
 
             if pad_adjust && !is_sel {
@@ -1317,9 +1416,9 @@ impl LayoutStudio {
         // Controller Adjust Mode card centered on the selected pane.
         if pad_adjust && self.selected < self.slots.len() {
             let i = self.selected;
-            let pr = norm_to_egui(self.slots[i].rect, screen);
+            let pr = to_canvas(self.slots[i].rect);
             let phys = self.slots[i].rect.to_pane_rect(info.screen.0, info.screen.1);
-            let (vw, vh) = self.slots[i].aspect.size_for(phys, self.slots[i].fit, info.screen.0, info.screen.1);
+            let (vw, vh) = self.slots[i].virtual_size_for(phys.width, phys.height, info.screen.0, info.screen.1);
             let pw = (f32::from(self.slots[i].rect.w) / f32::from(NORM_SCALE) * 100.0).round() as u32;
             let ph = (f32::from(self.slots[i].rect.h) / f32::from(NORM_SCALE) * 100.0).round() as u32;
             let center = pr.center();
@@ -1365,7 +1464,7 @@ impl LayoutStudio {
         for (di, d) in dividers.iter().enumerate() {
             let is_hot = hovered_divider == Some(di)
                 || matches!(&self.drag, Some(DragMode::Divider { divider, .. }) if divider.axis == d.axis && divider.neg == d.neg && divider.pos_panes == d.pos_panes);
-            let rect = divider_egui_rect(d, screen, if is_hot { 6.0 } else { 2.0 });
+            let rect = divider_egui_rect(d, canvas_size, if is_hot { 6.0 } else { 2.0 }).translate(origin);
             let col = if is_hot { ACCENT_HI } else { Color32::from_rgba_premultiplied(255, 255, 255, 70) };
             p.rect_filled(rect, 3.0, col);
         }

@@ -273,16 +273,70 @@ pub struct PaneSlot {
     /// 0-based output monitor index in the session's monitor list (`0` = primary/session
     /// monitor, `1` = second monitor, etc.).
     pub monitor: u8,
+    /// Clockwise 90-degree rotation inside the pane (`0` = 0°, `1` = 90° CW, `2` = 180°,
+    /// `3` = 270° CW), for sideways laptops, tablets, and tabletop play without rotating
+    /// the OS display.
+    pub rotation: u8,
 }
 
 impl PaneSlot {
     pub fn new(rect: NormRect) -> PaneSlot {
-        PaneSlot { rect, fit: PaneFit::Fit, aspect: VirtualAspect::MatchPane, z: 0, keep_picture: false, monitor: 0 }
+        PaneSlot { rect, fit: PaneFit::Fit, aspect: VirtualAspect::MatchPane, z: 0, keep_picture: false, monitor: 0, rotation: 0 }
     }
 
     /// A pane on a specific 0-based monitor index.
     pub fn on_monitor(rect: NormRect, monitor: u8) -> PaneSlot {
         PaneSlot { monitor, ..Self::new(rect) }
+    }
+
+    /// True when rotated 90° or 270° (virtual width and height swap so the game renders
+    /// natively in the rotated orientation without stretching).
+    pub fn is_quarter_turn(self) -> bool {
+        (self.rotation & 3) % 2 == 1
+    }
+
+    /// Rotation in clockwise degrees (`0`, `90`, `180`, or `270`).
+    pub fn rotation_degrees(self) -> u16 {
+        u16::from(self.rotation & 3) * 90
+    }
+
+    /// Advances clockwise by 90° (`0 -> 1 -> 2 -> 3 -> 0`).
+    pub fn rotate_cw(&mut self) {
+        self.rotation = (self.rotation + 1) & 3;
+    }
+
+    /// Maps normalized screen-space pane coordinates `(u, v)` in `0..=1` to source game
+    /// UV coordinates under `rotation` (`0..=3` clockwise 90° turns).
+    pub fn rotate_uv(u: f32, v: f32, rotation: u8) -> (f32, f32) {
+        match rotation & 3 {
+            1 => (v, 1.0 - u),
+            2 => (1.0 - u, 1.0 - v),
+            3 => (1.0 - v, u),
+            _ => (u, v),
+        }
+    }
+
+    /// Maps screen-space relative mouse delta `(dx, dy)` into game-space delta under
+    /// `rotation` (`0..=3` clockwise 90° turns).
+    pub fn rotate_delta(dx: i32, dy: i32, rotation: u8) -> (i32, i32) {
+        match rotation & 3 {
+            1 => (dy, -dx),
+            2 => (-dx, -dy),
+            3 => (-dy, dx),
+            _ => (dx, dy),
+        }
+    }
+
+    /// Virtual `(width, height)` the game renders at for physical pane `(pane_w, pane_h)`
+    /// inside monitor `(mon_w, mon_h)`, swapping dimensions when rotated 90° or 270°.
+    pub fn virtual_size_for(self, pane_w: u32, pane_h: u32, mon_w: u32, mon_h: u32) -> (u32, u32) {
+        if self.is_quarter_turn() {
+            let p = PaneRect { x: 0, y: 0, width: pane_h, height: pane_w };
+            self.aspect.size_for(p, self.fit, mon_h.max(mon_w), mon_w.max(mon_h))
+        } else {
+            let p = PaneRect { x: 0, y: 0, width: pane_w, height: pane_h };
+            self.aspect.size_for(p, self.fit, mon_w, mon_h)
+        }
     }
 
     pub fn to_json(&self) -> Json {
@@ -298,6 +352,9 @@ impl PaneSlot {
         if self.monitor > 0 {
             fields.push(("monitor", Json::u64(self.monitor.into())));
         }
+        if (self.rotation & 3) != 0 {
+            fields.push(("rotation", Json::u64(u64::from(self.rotation & 3))));
+        }
         Json::obj(fields)
     }
 
@@ -309,11 +366,12 @@ impl PaneSlot {
             z: v.get("z").as_u64().and_then(|n| u8::try_from(n).ok()).unwrap_or(0),
             keep_picture: v.get("keep_picture").as_bool().unwrap_or(false),
             monitor: v.get("monitor").as_u64().and_then(|n| u8::try_from(n).ok()).unwrap_or(0),
+            rotation: v.get("rotation").as_u64().map(|n| (n & 3) as u8).unwrap_or(0),
         })
     }
 
     /// Compact shell-safe wire encoding (`x,y,w,h,fit,aspect,z`, with optional `,p` for
-    /// keep-picture and `,m<N>` when placed on a secondary monitor `N > 0`).
+    /// keep-picture, `,m<N>` when on monitor `N > 0`, and `,r90`/`,r180`/`,r270` when rotated).
     pub fn encode(&self) -> String {
         let mut s = format!("{},{},{},{},{},{},{}", self.rect.x, self.rect.y, self.rect.w, self.rect.h, self.fit.as_str(), self.aspect.label(), self.z);
         if self.keep_picture {
@@ -322,12 +380,18 @@ impl PaneSlot {
         if self.monitor > 0 {
             s.push_str(&format!(",m{}", self.monitor));
         }
+        match self.rotation & 3 {
+            1 => s.push_str(",r90"),
+            2 => s.push_str(",r180"),
+            3 => s.push_str(",r270"),
+            _ => {}
+        }
         s
     }
 
     pub fn decode(s: &str) -> Option<PaneSlot> {
         let parts: Vec<&str> = s.split(',').collect();
-        if parts.len() < 4 || parts.len() > 9 {
+        if parts.len() < 4 || parts.len() > 10 {
             return None;
         }
         let x: u16 = parts[0].parse().ok()?;
@@ -348,16 +412,25 @@ impl PaneSlot {
         };
         let mut keep_picture = false;
         let mut monitor = 0u8;
+        let mut rotation = 0u8;
         for &flag in parts.get(7..).unwrap_or(&[]) {
             if flag == "p" {
                 keep_picture = true;
             } else if let Some(m) = flag.strip_prefix('m') {
                 monitor = m.parse::<u8>().ok()?;
+            } else if let Some(r) = flag.strip_prefix('r') {
+                rotation = match r {
+                    "0" => 0,
+                    "90" | "1" => 1,
+                    "180" | "2" => 2,
+                    "270" | "3" => 3,
+                    _ => return None,
+                };
             } else {
                 return None;
             }
         }
-        Some(PaneSlot { rect: NormRect::clamped(x, y, w, h), fit, aspect, z, keep_picture, monitor })
+        Some(PaneSlot { rect: NormRect::clamped(x, y, w, h), fit, aspect, z, keep_picture, monitor, rotation })
     }
 }
 
@@ -500,7 +573,7 @@ impl LayoutPreset {
                 // Anchor bottom-to-top along the right edge so the top-left stays clear.
                 NORM_SCALE.saturating_sub(pad + inset_h).saturating_sub(row.saturating_mul(inset_h + pad))
             };
-            out.push(PaneSlot { rect: NormRect::clamped(x, y, inset_w, inset_h), fit: PaneFit::Fit, aspect: VirtualAspect::MatchPane, z: i.min(255) as u8, keep_picture: false, monitor: 0 });
+            out.push(PaneSlot { rect: NormRect::clamped(x, y, inset_w, inset_h), fit: PaneFit::Fit, aspect: VirtualAspect::MatchPane, z: i.min(255) as u8, keep_picture: false, monitor: 0, rotation: 0 });
         }
         out
     }
@@ -866,8 +939,8 @@ mod tests {
 
         // Normalized slots: resolution-independent, zero-seam edge rounding, fit/aspect/z.
         let slots = vec![
-            PaneSlot { rect: NormRect::clamped(0, 0, 6000, 10_000), fit: PaneFit::Fill, aspect: VirtualAspect::Ratio { num: 16, den: 9 }, z: 0, keep_picture: false, monitor: 0 },
-            PaneSlot { rect: NormRect::clamped(6000, 0, 4000, 10_000), fit: PaneFit::Fit, aspect: VirtualAspect::MatchPane, z: 1, keep_picture: true, monitor: 0 },
+            PaneSlot { rect: NormRect::clamped(0, 0, 6000, 10_000), fit: PaneFit::Fill, aspect: VirtualAspect::Ratio { num: 16, den: 9 }, z: 0, keep_picture: false, monitor: 0, rotation: 0 },
+            PaneSlot { rect: NormRect::clamped(6000, 0, 4000, 10_000), fit: PaneFit::Fit, aspect: VirtualAspect::MatchPane, z: 1, keep_picture: true, monitor: 0, rotation: 0 },
         ];
         let preset = LayoutPreset::Slots(slots.clone());
         let p = preset.compute_panes(1920, 1080, 2);
@@ -945,7 +1018,7 @@ mod tests {
         assert!(!legacy[0].encode().ends_with(",m0"), "monitor 0 omits ,m0 suffix for backward compatibility");
 
         // Secondary monitor round-trips through both compact wire format and JSON.
-        let s1 = PaneSlot { rect: NormRect::FULL, fit: PaneFit::Fill, aspect: VirtualAspect::Ratio { num: 16, den: 9 }, z: 2, keep_picture: true, monitor: 1 };
+        let s1 = PaneSlot { rect: NormRect::FULL, fit: PaneFit::Fill, aspect: VirtualAspect::Ratio { num: 16, den: 9 }, z: 2, keep_picture: true, monitor: 1, rotation: 0 };
         let s2 = PaneSlot::on_monitor(NormRect::clamped(0, 0, 5000, 10_000), 2);
         let wire = LayoutPreset::format_slots(&[s1, s2]);
         assert!(wire.contains(",p,m1") && wire.contains(",m2"), "{wire}");
@@ -976,5 +1049,45 @@ mod tests {
         assert_eq!(pip16[0].rect, NormRect::FULL);
         let uniq: std::collections::HashSet<(u16, u16)> = pip16[1..].iter().map(|s| (s.rect.x, s.rect.y)).collect();
         assert_eq!(uniq.len(), 15, "all 15 PiP insets should have distinct coordinates");
+    }
+
+    #[test]
+    fn pane_rotation_wire_json_virtual_size_and_input_mapping() {
+        let mut s = PaneSlot::on_monitor(NormRect::clamped(0, 0, 5000, 10_000), 1);
+        assert_eq!(s.rotation, 0);
+        assert!(!s.is_quarter_turn());
+        assert_eq!(s.virtual_size_for(960, 1080, 1920, 1080), (960, 1080));
+        s.rotate_cw();
+        assert_eq!((s.rotation, s.rotation_degrees(), s.is_quarter_turn()), (1, 90, true));
+        assert_eq!(s.virtual_size_for(960, 1080, 1920, 1080), (1080, 960));
+        let wire = s.encode();
+        assert!(wire.ends_with(",m1,r90"), "{wire}");
+        assert_eq!(PaneSlot::decode(&wire), Some(s));
+        assert_eq!(PaneSlot::from_json(&s.to_json()), Some(s));
+
+        s.rotate_cw();
+        assert_eq!(s.rotation_degrees(), 180);
+        assert!(!s.is_quarter_turn());
+        assert!(s.encode().ends_with(",m1,r180"));
+        assert_eq!(PaneSlot::decode(&s.encode()), Some(s));
+
+        s.rotate_cw();
+        assert_eq!(s.rotation_degrees(), 270);
+        assert!(s.is_quarter_turn());
+        assert!(s.encode().ends_with(",m1,r270"));
+        assert_eq!(PaneSlot::decode(&s.encode()), Some(s));
+
+        s.rotate_cw();
+        assert_eq!(s.rotation, 0);
+        assert!(!s.encode().contains(",r"));
+
+        // Screen top-right (1, 0) maps to source top-left (0, 0) under 90° CW rotation.
+        assert_eq!(PaneSlot::rotate_uv(1.0, 0.0, 1), (0.0, 0.0));
+        assert_eq!(PaneSlot::rotate_uv(0.0, 1.0, 3), (0.0, 0.0));
+        assert_eq!(PaneSlot::rotate_uv(1.0, 1.0, 2), (0.0, 0.0));
+        // Relative mouse deltas rotate consistently with UV Jacobian.
+        assert_eq!(PaneSlot::rotate_delta(10, 4, 1), (4, -10));
+        assert_eq!(PaneSlot::rotate_delta(10, 4, 2), (-10, -4));
+        assert_eq!(PaneSlot::rotate_delta(10, 4, 3), (-4, 10));
     }
 }

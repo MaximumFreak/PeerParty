@@ -47,7 +47,7 @@ mod frame;
 #[cfg(windows)]
 mod gamebar;
 #[cfg(windows)]
-mod gpu;
+pub(crate) mod gpu;
 pub(crate) mod gpu_egui;
 #[cfg(windows)]
 mod input;
@@ -56,6 +56,8 @@ mod instance;
 pub(crate) mod layout_studio;
 mod overlay_render;
 pub(crate) mod pad;
+pub(crate) mod perf;
+pub(crate) mod shell_ui;
 pub(crate) mod wgi_pads;
 pub mod pipe;
 mod prefs_sync;
@@ -561,6 +563,10 @@ struct SessionHost {
     kbm_seen: KbmSeen,
     /// Interactive Layout Studio canvas drawn live over the compositor panes.
     layout_studio: LayoutStudio,
+    /// Unified Zoom-Out Top-Tab Shell (`Session` · `Layout` · `Inputs` · `Performance` · `Play Together` · `Settings`).
+    shell_ui: shell_ui::ShellUi,
+    /// Live ~2 Hz performance telemetry & issue detector for the `Performance` tab.
+    perf: perf::PerfMonitor,
     /// Per-copy WASAPI audio mute controller.
     audio: AudioMixer,
     audio_refresh: Instant,
@@ -580,6 +586,25 @@ struct SessionHost {
     /// Per-copy frame rate cap (`Display`, `Divisor(2|3)`, or `Fixed(15..=240)`).
     fps_cap: crate::launch::FpsCap,
     game_title: String,
+}
+
+static UNIFIED_SHELL_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Marks whether `SessionHost` is running inside the unified GPU shell process (enabling
+/// the `Library` tab in the zoom-out top bar).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn set_unified_shell_mode(on: bool) {
+    UNIFIED_SHELL_MODE.store(on, std::sync::atomic::Ordering::Release);
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn desktop_dpi_aware() {
+    desktop::dpi_aware();
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn primary_monitor_bounds() -> MonitorBounds {
+    MonitorBounds::primary()
 }
 
 /// Runs until the game has ended: `process` says so then (on Windows the game's process,
@@ -787,6 +812,8 @@ impl SessionHost {
             kbm_player: Vec::new(),
             kbm_seen: KbmSeen::default(),
             layout_studio: LayoutStudio::new(),
+            shell_ui: shell_ui::ShellUi::new(UNIFIED_SHELL_MODE.load(std::sync::atomic::Ordering::Acquire)),
+            perf: perf::PerfMonitor::default(),
             audio: AudioMixer::new(),
             audio_refresh: Instant::now(),
             total_count,
@@ -822,7 +849,7 @@ impl SessionHost {
     /// Runs one non-blocking/bounded-wait step of the session host loop. Returns `false`
     /// once every game copy in the session has exited.
     pub(crate) fn step(&mut self, due: &mut Instant, others: &mut u64) -> bool {
-        let open = self.any_open() || self.layout_studio.active;
+        let open = self.any_open() || self.shell_active();
         let now = Instant::now();
         if open || now >= *due {
             *due = now + Duration::from_millis(self.tick_wait(open).into());
@@ -869,7 +896,7 @@ impl SessionHost {
         let Some(c) = self.compositor.as_ref() else {
             return peerparty_protocol::input_shm::PaneProjection::default();
         };
-        let overlay_open = self.panes.get(self.focus).is_some_and(|p| p.visible) || self.layout_studio.active;
+        let overlay_open = self.panes.get(self.focus).is_some_and(|p| p.visible) || self.shell_active();
         let hwnd = focus.map_or_else(|| c.hwnd(), |f| c.hwnd_for_pane(f));
         let comp_front = front && !overlay_open && !self.kbm_off && hwnd != 0 && desktop::in_front(std::process::id());
         match focus {
@@ -885,7 +912,7 @@ impl SessionHost {
     fn kbm_tick(&mut self) {
         self.forward_queued_input();
         let front = self.in_front();
-        let focus = self.compositor.as_ref().map(|_| self.focus).filter(|_| front && !self.kbm_off && !self.layout_studio.active && !self.panes[self.focus].visible);
+        let focus = self.compositor.as_ref().map(|_| self.focus).filter(|_| front && !self.kbm_off && !self.shell_active() && !self.panes[self.focus].visible);
         let multi_mouse = self.multi_mouse_active();
         // When `multi_mouse` is active, OS mouse forwarding is disabled so `combined_excluding`
         // uses unpinned Raw Input mouse client coordinates instead of `cursor_screen`.
@@ -904,11 +931,17 @@ impl SessionHost {
 
     /// How long the loop waits before its next tick (ms).
     fn tick_wait(&self, open: bool) -> u32 {
-        let last_frame = if self.layout_studio.active {
+        let last_frame = if self.shell_ui.is_visible() {
+            self.shell_ui.last_frame
+        } else if self.layout_studio.active {
             self.layout_studio.last_frame
         } else {
             self.panes[self.focus].render.last_frame
         };
+        if self.shell_ui.is_animating() {
+            // Smooth 60+ fps zoom-out / zoom-in easing curve.
+            return 8;
+        }
         if open && input::pending() {
             // Input waits: the next frame as soon as the last one is far enough behind.
             FRAME_GAP.saturating_sub(last_frame.elapsed()).as_millis() as u32
@@ -1058,7 +1091,7 @@ impl SessionHost {
     /// or Layout Studio is open (and Game Bar isn't over it); another copy's open overlay
     /// is worked with its player's controller alone.
     fn update_capture(&self) {
-        input::capture((self.panes[self.focus].visible || self.layout_studio.active) && !self.under_gamebar);
+        input::capture((self.panes[self.focus].visible || self.shell_active()) && !self.under_gamebar);
     }
 
     /// Controller button glyph style for Layout Studio (honors the user's glyph setting).
@@ -1090,8 +1123,70 @@ impl SessionHost {
         }
     }
 
-    /// Opens the live Layout Studio canvas over the split-screen panes.
+    fn shell_active(&self) -> bool {
+        self.shell_ui.is_visible() || self.layout_studio.active
+    }
+
+    /// Opens the Unified Zoom-Out Top-Tab Shell directly on `tab` (e.g., `Session` on
+    /// `Shift+Tab` / Guide chord, or `Layout` on `Ctrl+Alt+E`).
+    fn open_shell(&mut self, tab: shell_ui::ShellTab) {
+        let Some(slots) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| c.slots().to_vec()) else {
+            return;
+        };
+        if slots.is_empty() {
+            return;
+        }
+        if self.shell_ui.active {
+            if self.shell_ui.tab == tab {
+                self.close_shell();
+            } else {
+                self.shell_ui.tab = tab;
+            }
+            return;
+        }
+        let animations = self.prefs.effects;
+        self.shell_ui.open(tab, slots, self.studio_sync(), animations);
+        for i in 0..self.panes.len() {
+            if self.panes[i].visible {
+                self.hide(i);
+            }
+        }
+        self.update_capture();
+        self.cur().send(&HostMsg::Note { text: format!("session: unified shell opened on {} tab (Esc/B or click Resume to zoom back in)", tab.label()) });
+    }
+
+    /// Begins zooming back into the live game from the Unified Shell.
+    fn close_shell(&mut self) {
+        if !self.shell_ui.is_visible() {
+            return;
+        }
+        let info = self.build_studio_info();
+        let acts = self.shell_ui.begin_close(&info);
+        self.apply_shell_actions(acts);
+        if !self.shell_ui.is_visible() {
+            self.finish_shell_close();
+        }
+    }
+
+    fn finish_shell_close(&mut self) {
+        self.shell_ui.close_now();
+        self.shell_ui.forget_cached_images();
+        if let Some(c) = self.compositor.as_mut() {
+            c.set_stage_transform(0, None);
+            c.set_stage_monitor(None, &self.instances);
+            c.clear_overlay_ui();
+        }
+        self.nav.keys_down = [true; 4];
+        self.update_capture();
+        self.cur().send(&HostMsg::Note { text: "session: unified shell closed; resumed live play".into() });
+    }
+
+    /// Opens the live Layout Studio inside the Unified Zoom-Out Shell (`Layout` tab).
     fn open_layout_studio(&mut self) {
+        if self.compositor.as_ref().is_some_and(|c| c.hwnd() != 0) {
+            self.open_shell(shell_ui::ShellTab::Layout);
+            return;
+        }
         if self.layout_studio.active {
             return;
         }
@@ -1105,8 +1200,6 @@ impl SessionHost {
         let (w, h) = (i32::try_from(bounds.width).unwrap_or(i32::MAX), i32::try_from(bounds.height).unwrap_or(i32::MAX));
         let rect = Rect { left: bounds.x, top: bounds.y, right: bounds.x.saturating_add(w), bottom: bounds.y.saturating_add(h) };
         let pad = self.studio_pad();
-        // Activate Studio before hiding any open overlay so input capture stays on seamlessly
-        // without tearing down and reinstalling the low-level keyboard/mouse hooks.
         self.layout_studio.open(slots, self.focus, self.studio_sync(), rect, self.prefs.overlay_scale, pad);
         for i in 0..self.panes.len() {
             if self.panes[i].visible {
@@ -1117,8 +1210,11 @@ impl SessionHost {
         self.cur().send(&HostMsg::Note { text: "session: Layout Studio opened (drag dividers/corners to resize, drag panes to move or swap, Esc/B to finish)".into() });
     }
 
-    /// Closes Layout Studio and restores normal session input.
+    /// Closes Layout Studio / Unified Shell and restores normal session input.
     fn close_layout_studio(&mut self) {
+        if self.shell_ui.is_visible() {
+            self.finish_shell_close();
+        }
         if !self.layout_studio.active {
             return;
         }
@@ -1370,6 +1466,456 @@ impl SessionHost {
         }
     }
 
+    /// Builds the `StudioInfo` snapshot shared by `LayoutStudio` and the Unified Zoom-Out Shell.
+    fn build_studio_info(&self) -> StudioInfo {
+        let (bounds, monitor_count, zoomed) = self.compositor.as_ref().map_or((MonitorBounds::primary(), 1, None), |c| {
+            let mons = c.monitors();
+            let active = self.shell_ui.studio.active_monitor.min(mons.len().saturating_sub(1));
+            (mons.get(active).copied().unwrap_or_else(|| c.bounds()), mons.len().max(1), c.zoomed().then_some(c.focused()))
+        });
+        let total = self.shell_ui.studio.slots.len().max(self.layout_studio.slots.len()).max(self.instances.len());
+        let players: Vec<PlayerInfo> = (0..total)
+            .map(|i| {
+                let input_summary = self.profiles.get(i).map_or_else(String::new, |p| {
+                    if p.mode == InstanceInputMode::WatchOnly {
+                        "Watch".into()
+                    } else if p.is_auto() {
+                        "Auto".into()
+                    } else {
+                        let mut parts = Vec::new();
+                        if matches!(p.keyboard, KbmDeviceBinding::Pinned(_)) {
+                            parts.push("KB".into());
+                        }
+                        if matches!(p.mouse, KbmDeviceBinding::Pinned(_)) {
+                            parts.push("Mouse".into());
+                        }
+                        if parts.is_empty() && p.keyboard == KbmDeviceBinding::Shared && p.mouse == KbmDeviceBinding::Shared && p.pads.is_empty() {
+                            parts.push("KB/M".into());
+                        }
+                        if !p.pads.is_empty() {
+                            parts.push(if p.pads.len() == 1 { "1 Pad".into() } else { format!("{} Pads", p.pads.len()) });
+                        }
+                        parts.join(" + ")
+                    }
+                });
+                match self.instances.get(i) {
+                    Some(inst) => {
+                        let name = if !inst.state.me.is_empty() {
+                            inst.state.me.clone()
+                        } else {
+                            inst.spec.identity_override.clone().unwrap_or_default()
+                        };
+                        PlayerInfo { name, muted: self.audio.is_muted(inst.pid), starting: false, gone: inst.gone, input_summary }
+                    }
+                    None => PlayerInfo { name: String::new(), muted: false, starting: true, gone: false, input_summary },
+                }
+            })
+            .collect();
+        StudioInfo {
+            players,
+            screen: (bounds.width, bounds.height),
+            monitor_count,
+            keyboard: (!self.kbm_off).then_some(self.focus),
+            zoomed,
+            sync: self.studio_sync(),
+            pictures: (0..total).map(|i| self.instances.get(i).and_then(|inst| inst.viewport.as_ref()).map(|v| (v.width, v.height)).filter(|&(w, h)| w > 0 && h > 0)).collect(),
+        }
+    }
+
+    /// Runs one tick of the Unified Zoom-Out Top-Tab Shell (`Session` · `Layout` · `Inputs` ·
+    /// `Performance` · `Play Together` · `Settings`) on Monitor 0's Layer 2 GPU swap chain.
+    fn frame_shell(&mut self) {
+        let Some((mon0, mon_count, active_mon_bounds)) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| {
+            let mons = c.monitors();
+            let active = self.shell_ui.studio.active_monitor.min(mons.len().saturating_sub(1));
+            (mons[0], mons.len().max(1), mons.get(active).copied().unwrap_or(mons[0]))
+        }) else {
+            self.finish_shell_close();
+            return;
+        };
+        let target_hz = MonitorBounds::all_info().first().map_or(60, |m| m.refresh_hz.max(30));
+        // Sample telemetry when on the Performance tab or every ~500ms while shell is open
+        // so the Performance badge and top-bar FPS readout stay live with negligible cost.
+        let perf_snap = self.perf.sample(&self.instances, self.compositor.as_ref(), target_hz).clone();
+        let studio_info = self.build_studio_info();
+        let seats = self.input.pads().seat_info();
+        let mut players = Vec::with_capacity(self.instances.len());
+        let mut pad_active_mask = 0u32;
+        for (i, inst) in self.instances.iter().enumerate() {
+            let name = if !inst.state.me.is_empty() {
+                inst.state.me.clone()
+            } else {
+                inst.spec.identity_override.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| format!("Player {}", i + 1))
+            };
+            let has_pad = self.seat_map.get(i).is_some_and(|ports| ports.iter().any(|&f| seats.get(f).and_then(|s| s.as_ref()).is_some()));
+            let pad_pressed = self.pane_pad(i) != 0;
+            if pad_pressed && i < 32 {
+                pad_active_mask |= 1u32 << i;
+            }
+            let input_label = if has_pad {
+                self.seat_map
+                    .get(i)
+                    .and_then(|ports| ports.iter().find_map(|&f| seats.get(f).and_then(|s| s.as_ref())))
+                    .map_or_else(|| "Controller".into(), |s| s.name.clone())
+            } else if !self.kbm_off && self.focus == i {
+                "Keyboard + Mouse".into()
+            } else {
+                "Waiting for controller…".into()
+            };
+            players.push(shell_ui::ShellPlayerRow {
+                index: i,
+                name,
+                gone: inst.gone,
+                muted: self.audio.is_muted(inst.pid),
+                zoomed: self.compositor.as_ref().is_some_and(|c| c.zoomed() && c.focused() == i),
+                monitor: self.compositor.as_ref().map_or(0, |c| c.pane_monitor(i) as u8),
+                input_label,
+                has_pad,
+                pad_pressed,
+            });
+        }
+        let mut invites = Vec::new();
+        for (ci, inst) in self.instances.iter().enumerate() {
+            for inv in &inst.state.pending {
+                invites.push(shell_ui::ShellInviteRow { copy_idx: ci, seq: inv.id, from: inv.from.clone() });
+            }
+        }
+        let peers: Vec<shell_ui::ShellPeerRow> = self
+            .cur()
+            .state
+            .peers
+            .iter()
+            .filter(|p| !p.this_pc)
+            .map(|p| shell_ui::ShellPeerRow {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                remote: !p.via.is_empty() && p.via != "lan",
+                in_lobby: !p.status.is_empty(),
+            })
+            .collect();
+        let fps_cap_u16 = match self.fps_cap {
+            crate::launch::FpsCap::Fixed(n) => n,
+            _ => 0,
+        };
+        let view = shell_ui::ShellSessionView {
+            game_name: self.game_title.clone(),
+            player_count: self.instances.iter().filter(|i| !i.gone).count().max(1),
+            players,
+            peers,
+            invites,
+            room_code: (!self.prefs.room.is_empty()).then(|| self.prefs.room.clone()),
+            public_on: self.prefs.public,
+            internet_paused: !self.cur().state.internet_on && self.cur().state.internet_configured,
+            voice_muted: !self.cur().state.mic_on,
+            kbm_off: self.kbm_off,
+            kbm_player: (!self.kbm_off).then_some(self.focus),
+            sync: self.studio_sync(),
+            fps_cap: fps_cap_u16,
+            upscale: self.compositor.as_ref().is_none_or(CompositorWindow::upscale),
+            render_scale: self.compositor.as_ref().map_or(100, CompositorWindow::render_scale),
+            animations: self.prefs.effects,
+            auto_accept: self.prefs.auto_accept,
+            monitor_count: mon_count,
+            active_monitor: self.shell_ui.studio.active_monitor.min(mon_count - 1),
+            pad_active_mask,
+        };
+        let pad = self.studio_pad();
+        let use_gpu = self.compositor.as_ref().is_some_and(|c| c.supports_gpu_overlay(0));
+        let (actions, frame, stage_px) = self.shell_ui.tick(
+            (mon0.width, mon0.height),
+            self.prefs.overlay_scale,
+            self.started.elapsed().as_secs_f64(),
+            pad,
+            &studio_info,
+            &view,
+            &perf_snap,
+            use_gpu,
+        );
+        if let Some(c) = self.compositor.as_mut() {
+            c.set_stage_transform(0, stage_px.map(|r| ([active_mon_bounds.width, active_mon_bounds.height], r)));
+            if use_gpu {
+                if let Some((layer, delta)) = frame {
+                    c.set_overlay_ui(0, Some(layer), delta);
+                }
+            } else {
+                #[cfg(unix)]
+                if let Some(ov) = self.shell_ui.canvas_overlay_rgba() {
+                    c.set_overlay_pixels(0, Some(ov));
+                }
+            }
+        }
+        self.apply_shell_actions(actions);
+        if !self.shell_ui.is_visible() {
+            self.finish_shell_close();
+        }
+    }
+
+    fn apply_shell_actions(&mut self, actions: Vec<shell_ui::ShellAction>) {
+        use shell_ui::ShellAction;
+        for act in actions {
+            match act {
+                ShellAction::Studio(sa) => self.apply_studio_action(sa),
+                ShellAction::Resume => {}
+                ShellAction::CloseSession => {
+                    if let Some(c) = self.compositor.as_ref() {
+                        c.close_instances(&self.instances, "Close Session in Unified Shell");
+                    }
+                    self.closing_since = Some(Instant::now());
+                    self.finish_shell_close();
+                }
+                ShellAction::ToggleMute(i) => self.apply_studio_action(StudioAction::ToggleMute(i)),
+                ShellAction::ToggleZoom(i) => self.apply_studio_action(StudioAction::ToggleZoom(i)),
+                ShellAction::ToggleVoiceMute => {
+                    let on = !self.cur().state.mic_on;
+                    self.cur().send(&HostMsg::Mic { on });
+                }
+                ShellAction::AcceptInvite(ci, id) => {
+                    if let Some(inst) = self.instances.get(ci) {
+                        inst.send(&HostMsg::Accept { id });
+                    }
+                }
+                ShellAction::DeclineInvite(ci, id) => {
+                    if let Some(inst) = self.instances.get(ci) {
+                        inst.send(&HostMsg::Decline { id });
+                    }
+                }
+                ShellAction::InvitePeer(peer) => {
+                    self.cur().send(&HostMsg::Invite { to: Some(peer) });
+                }
+                ShellAction::JoinPeer(peer) => {
+                    self.cur().send(&HostMsg::Join { peer });
+                }
+                ShellAction::SwapSeats(a, b) => {
+                    self.swap_seat(b, a);
+                }
+                ShellAction::FreeSeat(k) => {
+                    self.free_seat(k, self.focus);
+                }
+                ShellAction::HandKbm(target) => {
+                    if let Some(t) = target
+                        && t < self.instances.len()
+                    {
+                        self.kbm_off = false;
+                        self.set_focus(t);
+                    }
+                }
+                ShellAction::ToggleKbmOff => {
+                    self.kbm_off = !self.kbm_off;
+                    self.cur().send(&HostMsg::Note {
+                        text: format!("input: keyboard and mouse in games turned {}", if self.kbm_off { "off" } else { "on" }),
+                    });
+                }
+                ShellAction::SetSync(mode) => self.apply_studio_action(StudioAction::SetSync(mode)),
+                ShellAction::SetFpsCap(cap) => {
+                    self.fps_cap = if cap == 0 {
+                        crate::launch::FpsCap::Display
+                    } else {
+                        crate::launch::FpsCap::Fixed(cap.clamp(15, 240))
+                    };
+                    let interval = if self.sync_frames { self.fps_cap.sync_divisor() } else { 0 };
+                    if let Some(c) = self.compositor.as_mut() {
+                        c.set_sync_interval(interval);
+                    }
+                    for inst in &self.instances {
+                        inst.set_fps_cap(self.fps_cap, self.sync_frames);
+                    }
+                    self.cur().send(&HostMsg::Note { text: format!("session: FPS cap updated to {}", if cap == 0 { "Auto".into() } else { format!("{cap} FPS") }) });
+                }
+                ShellAction::SetUpscale(on) => {
+                    if let Some(c) = self.compositor.as_mut() {
+                        let rs = c.render_scale();
+                        c.set_quality(rs, on);
+                    }
+                }
+                ShellAction::SetRenderScale(pct) => {
+                    if let Some(c) = self.compositor.as_mut() {
+                        let up = c.upscale();
+                        c.set_quality(pct, up);
+                    }
+                    self.panes_stale = true;
+                }
+                ShellAction::CreateRoom => {
+                    let code = peerparty_core::inet::code::RoomCode::generate().to_string();
+                    self.prefs.room = code.clone();
+                    self.save_prefs();
+                    for inst in self.instances.iter().filter(|c| !c.gone) {
+                        inst.send(&HostMsg::Set { key: "room".into(), value: code.clone() });
+                    }
+                }
+                ShellAction::LeaveRoom => {
+                    self.prefs.room.clear();
+                    self.save_prefs();
+                    for inst in self.instances.iter().filter(|c| !c.gone) {
+                        inst.send(&HostMsg::Set { key: "room".into(), value: String::new() });
+                    }
+                }
+                ShellAction::CopyRoomCode(code) => {
+                    self.cur().send(&HostMsg::Copy { text: code });
+                }
+                ShellAction::ToggleInternetPause => {
+                    let next = !self.cur().state.internet_on;
+                    let val = if next { "1" } else { "0" };
+                    for inst in self.instances.iter().filter(|c| !c.gone) {
+                        inst.send(&HostMsg::Set { key: "internet".into(), value: val.into() });
+                    }
+                }
+                ShellAction::TogglePublic => {
+                    self.prefs.public = !self.prefs.public;
+                    self.save_prefs();
+                    let val = if self.prefs.public { "1" } else { "0" };
+                    for inst in self.instances.iter().filter(|c| !c.gone) {
+                        inst.send(&HostMsg::Set { key: "public".into(), value: val.into() });
+                    }
+                }
+                ShellAction::ToggleAnimations => {
+                    self.prefs.effects = !self.prefs.effects;
+                    crate::ui::theme::set_effects(self.prefs.effects);
+                    self.save_prefs();
+                }
+                ShellAction::ToggleAutoAccept => {
+                    self.prefs.auto_accept = !self.prefs.auto_accept;
+                    self.save_prefs();
+                    let val = if self.prefs.auto_accept { "1" } else { "0" };
+                    for inst in self.instances.iter().filter(|c| !c.gone) {
+                        inst.send(&HostMsg::Set { key: "auto_accept".into(), value: val.into() });
+                    }
+                }
+                ShellAction::SwitchStageMonitor(m) => {
+                    if let Some(c) = self.compositor.as_mut() {
+                        c.set_stage_monitor((m > 0).then_some(m), &self.instances);
+                    }
+                }
+                ShellAction::OpenLibrary => {}
+            }
+        }
+    }
+
+    fn apply_studio_action(&mut self, action: StudioAction) {
+        match action {
+            StudioAction::Preview(slots) => {
+                if let Some(c) = self.compositor.as_mut() {
+                    c.preview_slots(slots, &self.instances);
+                }
+            }
+            StudioAction::Commit(slots) => {
+                if let Some(c) = self.compositor.as_mut() {
+                    c.set_zoomed(false);
+                    c.set_layout(LayoutPreset::Slots(slots));
+                }
+                self.panes_stale = true;
+            }
+            StudioAction::Preset(preset) => {
+                if let Some(c) = self.compositor.as_mut() {
+                    c.set_zoomed(false);
+                    c.set_layout(preset);
+                }
+                self.panes_stale = true;
+            }
+            StudioAction::ToggleMute(i) => {
+                if let Some(inst) = self.instances.get(i) {
+                    let muted = self.audio.toggle(inst.pid);
+                    let msg = if muted {
+                        format!("session: muted player {}'s game audio", i + 1)
+                    } else {
+                        format!("session: unmuted player {}'s game audio", i + 1)
+                    };
+                    inst.send(&HostMsg::Note { text: msg });
+                    self.layout_studio.dirty = true;
+                }
+            }
+            StudioAction::ToggleZoom(i) => {
+                if i < self.instances.len() && !self.instances[i].gone {
+                    self.set_focus(i);
+                    if let Some(c) = self.compositor.as_mut() {
+                        let same = c.zoomed() && c.focused() == i;
+                        c.focus_pane(i);
+                        c.set_zoomed(!same);
+                    }
+                    self.panes_stale = true;
+                    self.close_layout_studio();
+                }
+            }
+            StudioAction::KeyboardStep(d) => {
+                self.keyboard_step(d);
+                self.layout_studio.dirty = true;
+            }
+            StudioAction::SetSync(mode) => {
+                let on = mode.is_on();
+                self.sync_frames = on;
+                match mode {
+                    StudioSync::Full => {
+                        if self.fps_cap.sync_divisor() > 1 {
+                            self.fps_cap = crate::launch::FpsCap::Display;
+                        }
+                    }
+                    StudioSync::Half => self.fps_cap = crate::launch::FpsCap::Divisor(2),
+                    StudioSync::Third => self.fps_cap = crate::launch::FpsCap::Divisor(3),
+                    StudioSync::Off => {}
+                }
+                let interval = if on { self.fps_cap.sync_divisor() } else { 0 };
+                if let Some(c) = self.compositor.as_mut() {
+                    c.set_sync_interval(interval);
+                }
+                for inst in &self.instances {
+                    inst.set_sync(on);
+                    inst.set_fps_cap(self.fps_cap, on);
+                }
+                let msg = match mode {
+                    StudioSync::Full => "session: VSync set to full display refresh",
+                    StudioSync::Half => "session: VSync set to 1/2 display refresh",
+                    StudioSync::Third => "session: VSync set to 1/3 display refresh",
+                    StudioSync::Off => "session: VSync turned off (copies render at their own frame rate)",
+                };
+                self.cur().send(&HostMsg::Note { text: msg.into() });
+                self.layout_studio.dirty = true;
+            }
+            StudioAction::Save(slots) => {
+                if let Some(c) = self.compositor.as_mut() {
+                    c.set_zoomed(false);
+                    c.set_layout(LayoutPreset::Slots(slots.clone()));
+                }
+                self.save_custom_layout(&slots);
+                self.panes_stale = true;
+            }
+            StudioAction::SaveSync(mode) => {
+                let what = match mode {
+                    StudioSync::Full => "full display refresh",
+                    StudioSync::Half => "1/2 display refresh",
+                    StudioSync::Third => "1/3 display refresh",
+                    StudioSync::Off => "off",
+                };
+                self.cur().send(&HostMsg::Note { text: format!("session: VSync saved as this game's setting ({what}); the next start uses it") });
+                let key = self.key.clone();
+                crate::ui::store::Settings::update(|s| {
+                    let g = s.games.entry(key).or_default();
+                    match mode {
+                        StudioSync::Full => {
+                            g.split_no_sync = false;
+                            if g.split_fps.sync_divisor() > 1 {
+                                g.split_fps = crate::launch::FpsCap::Display;
+                            }
+                        }
+                        StudioSync::Half => {
+                            g.split_no_sync = false;
+                            g.split_fps = crate::launch::FpsCap::Divisor(2);
+                        }
+                        StudioSync::Third => {
+                            g.split_no_sync = false;
+                            g.split_fps = crate::launch::FpsCap::Divisor(3);
+                        }
+                        StudioSync::Off => {
+                            g.split_no_sync = true;
+                            if g.split_fps.sync_divisor() > 1 {
+                                g.split_fps = crate::launch::FpsCap::Display;
+                            }
+                        }
+                    }
+                });
+            }
+            StudioAction::Close => self.close_layout_studio(),
+        }
+    }
+
     /// Smart ready-gate launch staggering: spawns the next queued split-screen copy once
     /// the latest running copy is ready (first frame / viewport + short settle floor, or
     /// fallback timeout), or drops the queue immediately if the session is closing.
@@ -1489,7 +2035,7 @@ impl SessionHost {
         if self.pointer_to_focus
             && front
             && !self.panes[f].visible
-            && !self.layout_studio.active
+            && !self.shell_active()
             && let Some(c) = self.compositor.as_ref()
         {
             self.pointer_to_focus = false;
@@ -1504,10 +2050,11 @@ impl SessionHost {
         let fb = self.instances.get(f).and_then(|i| i.input.as_ref()).and_then(|b| b.cursor_channel()).and_then(|ch| ch.read_feedback());
         let cursor_bmp = self.instances.get(f).and_then(|i| i.input.as_ref()).and_then(|b| b.cursor_bitmap());
         let multi_mouse = self.multi_mouse_active();
+        let shell_on = self.shell_active();
         let Some(c) = self.compositor.as_mut() else { return };
         let ours = front && c.hwnd() != 0 && desktop::in_front(std::process::id());
-        let overlay_owns = ours && (self.panes[f].visible || self.layout_studio.active) && !self.under_gamebar;
-        let active = ours && !self.panes[f].visible && !self.layout_studio.active && self.instances.get(f).is_some_and(|i| !i.gone);
+        let overlay_owns = ours && (self.panes[f].visible || shell_on) && !self.under_gamebar;
+        let active = ours && !self.panes[f].visible && !shell_on && self.instances.get(f).is_some_and(|i| !i.gone);
         let (clipped, recentering, hidden_show, hidden_shape, shape, shape_gen, clip_norm) = match fb {
             Some((fb, sgen)) => (
                 fb.clipped(),
@@ -1691,7 +2238,7 @@ impl SessionHost {
     fn sync_direct_routing(&mut self, front: bool) {
         // Per-instance `active` already blocks only instances whose overlay is open or WatchOnly;
         // global `paused` applies when the session leaves foreground, Layout Studio is open, or KB/M is off.
-        let paused = !front || self.layout_studio.active || self.kbm_off;
+        let paused = !front || self.shell_active() || self.kbm_off;
         let multi_mouse = self.multi_mouse_active();
         let has_session = self.compositor.is_some();
         let mut sig = u64::from(paused) | (u64::from(multi_mouse) << 1);
@@ -2000,7 +2547,7 @@ impl SessionHost {
             || fg.dialog
             || !comp_front
             || self.kbm_off
-            || self.layout_studio.active
+            || self.shell_active()
             || self.any_open()
             || self.kbm_player.get(f) != Some(&false)
             || self.inputs.get(f) != Some(&SlotInput::Auto)
@@ -2292,7 +2839,7 @@ impl SessionHost {
         input::heartbeat();
         // Forward queued mouse/key messages and publish KBM immediately before controller
         // polling and window maintenance so clicks and moves never stall behind a full tick.
-        if !self.any_open() && !self.layout_studio.active {
+        if !self.any_open() && !self.shell_active() {
             self.kbm_tick();
         }
         // Poll controllers before handling hook messages: when the game opens the
@@ -2365,14 +2912,20 @@ impl SessionHost {
             }
         }
         let focus_just_closed = was_focus_open && !self.panes[self.focus].visible;
-        if self.layout_studio.active {
+        if self.shell_ui.is_visible() {
+            if !front || gamebar {
+                self.finish_shell_close();
+            } else {
+                self.frame_shell();
+            }
+        } else if self.layout_studio.active {
             if !front || gamebar {
                 self.close_layout_studio();
             } else {
                 self.frame_studio();
             }
         }
-        if front && self.prefs.overlay && !gamebar && !self.layout_studio.active {
+        if front && self.prefs.overlay && !gamebar && !self.shell_active() {
             // The game doesn't get the opening hotkeys (input.rs `watch_hotkeys`).
             let vks: Vec<u32> = self.hotkeys().iter().filter(|(on, _)| *on).map(|(_, vk)| *vk).collect();
             input::watch_hotkeys(&vks);
@@ -2384,7 +2937,7 @@ impl SessionHost {
             }
         } else {
             input::watch_hotkeys(&[]);
-            if !self.layout_studio.active {
+            if !self.shell_active() {
                 self.why_not_open(front, gamebar);
             }
             // A Home or hotkey still down when the game comes back to the front (Guide
@@ -2396,11 +2949,11 @@ impl SessionHost {
             self.release_pads(i);
         }
         self.frame_toasts();
-        let open: Vec<bool> = self.panes.iter().map(|p| p.visible || self.layout_studio.active).collect();
+        let open: Vec<bool> = self.panes.iter().map(|p| p.visible || self.shell_active()).collect();
         let pads_held: Vec<bool> = self.panes.iter().map(|p| !p.visible && p.nav.pads_held.is_some()).collect();
         // The keyboard and mouse are the focused player's only while the session is in
-        // front, Layout Studio is closed, and keyboard/mouse input to games is enabled.
-        let focus = self.compositor.as_ref().map(|_| self.focus).filter(|_| front && !self.kbm_off && !self.layout_studio.active);
+        // front, Unified Shell / Layout Studio is closed, and keyboard/mouse input to games is enabled.
+        let focus = self.compositor.as_ref().map(|_| self.focus).filter(|_| front && !self.kbm_off && !self.shell_active());
         let virtual_cursors = self.multi_mouse_active();
         let focus_cursor = if virtual_cursors {
             None
@@ -2437,6 +2990,7 @@ impl SessionHost {
     /// switch the layout, zoom and focus, and the copies are told their panes when they
     /// changed.
     fn session_tick(&mut self) {
+        let shell_on = self.shell_active();
         let Some(c) = self.compositor.as_mut() else { return };
         if c.tick() {
             self.panes_stale = true;
@@ -2458,7 +3012,7 @@ impl SessionHost {
             c.terminate_instances(&self.instances, &format!("still running {} s after being asked to close", CLOSE_WAIT.as_secs()));
         }
         let click = c.take_click_with_monitor();
-        let clicked_pane = if self.kbm_off || self.layout_studio.active { None } else { click.and_then(|(m, x, y)| c.pane_at_on(m, x, y)) };
+        let clicked_pane = if self.kbm_off || shell_on { None } else { click.and_then(|(m, x, y)| c.pane_at_on(m, x, y)) };
         let has_kbm = self.profiles.iter().any(InstanceInputs::wants_shared_kbm_focus);
         let mut focus = clicked_pane.filter(|&i| !(has_kbm && self.inputs.get(i).is_some_and(SlotInput::is_controller)));
         // A focus asked for by Ctrl+Alt+1–9: said in that pane (outside a zoom nothing on
@@ -2476,6 +3030,9 @@ impl SessionHost {
                         c.cycle_layout();
                         let text = format!("session: the {} layout", c.layout().as_str());
                         self.instances[self.focus].send(&HostMsg::Note { text });
+                        if self.shell_ui.is_visible() {
+                            self.shell_ui.studio.set_slots(c.slots().to_vec());
+                        }
                         if self.layout_studio.active {
                             self.layout_studio.set_slots(c.slots().to_vec());
                         }
@@ -2568,7 +3125,13 @@ impl SessionHost {
             self.close_hidden_overlays();
         }
         if toggle_studio {
-            if self.layout_studio.active {
+            if self.shell_ui.is_visible() {
+                if self.shell_ui.tab == shell_ui::ShellTab::Layout {
+                    self.close_shell();
+                } else {
+                    self.shell_ui.tab = shell_ui::ShellTab::Layout;
+                }
+            } else if self.layout_studio.active {
                 self.close_layout_studio();
             } else {
                 self.open_layout_studio();
@@ -2593,7 +3156,7 @@ impl SessionHost {
     /// its cursor by its window's mouse messages got them only every tick (33 ms), in
     /// bursts, and its cursor lagged and stepped behind the mouse.
     fn forward_queued_input(&mut self) {
-        let overlay_open = self.panes[self.focus].visible || self.layout_studio.active;
+        let overlay_open = self.panes[self.focus].visible || self.shell_active();
         let any_pinned_kb = self.profiles.iter().enumerate().any(|(i, p)| {
             !self.instances.get(i).is_some_and(|inst| inst.gone)
                 && p.mode != InstanceInputMode::WatchOnly
@@ -3027,6 +3590,14 @@ impl SessionHost {
             }
         }
         for (i, why, home) in opens {
+            // In split-screen sessions, summoning the overlay opens the Unified Zoom-Out
+            // Top-Tab Shell directly on the `Session` tab.
+            if self.compositor.as_ref().is_some_and(|c| c.hwnd() != 0) {
+                if !self.shell_ui.is_visible() {
+                    self.open_shell(shell_ui::ShellTab::Session);
+                }
+                break;
+            }
             // Already open (Home only opens it), or opened by another way this tick.
             if self.panes[i].visible {
                 continue;

@@ -811,10 +811,11 @@ peerparty --split-screen [--instances 1..16] [--layout L] [--monitor N] [--input
   and bottom, two on top and one wide below (`top2`, the default at 3 players), one on top
   and two below (`bottom2`), a grid (`grid`, 2×2 at 4 and adaptive rows/columns up to 16),
   or `monitors` (**Across monitors**, which deals players evenly across all connected
-  monitors and tiles each monitor on its own). `slots:x,y,w,h,fit,ratio,z[,mM];...` is a
-  layout of your own, one pane per player, in ten-thousandths of its monitor
+  monitors and tiles each monitor on its own). `slots:x,y,w,h,fit,ratio,z[,p][,mM][,rDEG];...`
+  is a layout of your own, one pane per player, in ten-thousandths of its monitor
   (`slots:0,0,5000,10000,fit,match,0;5000,0,5000,10000,fit,match,0` is side by side on
-  monitor 0, and `,m1` places a pane on the second monitor): Layout Studio and the game
+  monitor 0, `,m1` places a pane on the second monitor, and `,r90` / `,r180` / `,r270`
+  rotates a pane clockwise without rotating the OS display): Layout Studio and the game
   panel's visual preview write one when you keep a layout, and the game's panel then shows
   it as Custom.
 - `--monitor N`: the primary monitor the session opens on (1 the main one, 2.. the others,
@@ -892,43 +893,34 @@ Keys, with the session's window or a copy in front:
   / next player across all 1–16 panes): moves the keyboard and mouse to that player's
   pane, which says so.
 
-**Layout Studio** arranges the panes over the running games (`Ctrl+Alt+E`, or the
-overlay's Split screen tab > **Arrange panes**). Every change shows at once:
+**Unified Zoom-Out Shell** (`Shift+Tab`, controller Guide/chord, or `Ctrl+Alt+E` directly
+into **Layout**): summoning the UI during a split-screen session smoothly zooms the live
+games out into a framed **Live Stage** without resizing the running games, revealing one
+top tab bar shared with the main window (`LB` / `RB` or click):
 
-- Drag a divider between panes to resize every pane along it; edges snap to halves,
-  thirds, quarters and the other panes (**Snap** turns it off, `Alt` held drags freely).
-  Drag a pane's corner or edge to resize it alone, for a picture in a picture.
-- Drag a pane onto another to swap the two players. The pane you pick up comes to the
-  front, so in a picture-in-picture layout a small pane can sit over a large one.
-- A game that draws one shape whatever its pane's (black bars above and below, or at
-  the sides) is outlined by its picture, and its bars are hatched as the empty room they
-  are. Grabbing it moves or resizes the picture alone: the pane becomes the picture's
-  size, its bars go, and its corners keep the picture's shape (`Alt` held resizes
-  freely, and the pane is a shape of its own again). **Trim bars** on a pane does the
-  same without moving it, and **Fit pictures** on the bar (left stick click on a
-  controller) arranges every pane for the biggest pictures with no bars. A pane kept as
-  its picture stays one, also in the saved layout: the divider between two such panes
-  resizes both pictures, flush against it, and the controller's Resize mode grows or
-  shrinks it as a picture (the other way from its middle, or from one side when another
-  pane is in the way).
-- Each pane: **Scale** `Fit` (the whole picture, with black bars), `Crop` (fills the
-  pane, cutting the edges) or `Stretch`; **Ratio** `Auto` (the pane's own shape),
-  `16:9`, `16:10`, `4:3` or `21:9`, the shape the game is told to render at, for a HUD
-  that crowds in a narrow pane; **Sound** / **Muted** for that copy's audio; **Full
-  Screen**; and, when more than one monitor is connected, **→ M2** (or pressing `M`) to
-  move that player to the next monitor and rebalance both monitors automatically.
-- The bar: monitor tabs (`M1`, `M2`, …) when more than one monitor is connected, the
-  layouts for this many players (including **Across monitors** and **PiP** — player 1 on
-  the whole window, the others in corners), **KBM** (which player has the keyboard and
-  mouse, or Off), **Sync: On / Off** (turns **Sync games to screen** on or off live),
-  **Snap**, **Reset** (back to the layout and sync state Layout Studio opened with) and
-  **Done** (or Esc), which keeps them for this game's next sessions.
-- With a controller: live button prompts match your controller (Xbox, PlayStation or
-  Nintendo). The left stick or d-pad selects a pane, LB / RB switch layout preset, Y
-  changes Scale, X changes Ratio, LT mutes, RT toggles Full Screen, View / Share toggles
-  Sync, and A enters Resize / Swap mode for the selected pane (left stick / d-pad resizes
-  with LT for fine steps, right stick moves, X swaps slots, Y toggles Snap, A or B
-  returns). B or Start is Done.
+- **Session**: local players (mute, zoom), pending invites, LAN / online peers, voice
+  mute, and **Close Session**. Click the Live Stage (or press `Esc` / `B` / **▶ Resume**)
+  to zoom smoothly back into fullscreen.
+- **Layout** (live Layout Studio inside the hero stage): drag dividers/corners to resize,
+  drag panes to swap, **Scale** (`Fit`/`Crop`/`Stretch`), **Ratio** (`Auto`/`16:9`/`16:10`/
+  `4:3`/`21:9`), **↻ 0°/90°/180°/270°** (or `R`) to rotate a game inside its pane
+  (swapping virtual render width/height on 90°/270° and rotating mouse coordinates, ideal
+  for sideways laptops, tablets, or face-to-face tabletop play without rotating the OS
+  display), **Trim bars** / **Fit pictures**, **Sound / Muted**, **Full Screen**, and
+  single-screen multi-monitor editing (**`M1`** / **`M2`** previews and edits every monitor
+  right on Monitor 1, plus **`→ M2`** / `M` to move a player across monitors).
+- **Inputs**: live controller seats (`P1–P16`) that highlight in real time as buttons are
+  pressed beside the running screens, seat swap/free, KB+M hand-off, and controllers-only
+  toggle.
+- **Performance**: real-time per-copy FPS & frame time, CPU %, OS threads, RAM working
+  set, GPU VRAM vs. OS budget, capture path (`GPU Shared` / `DWM Window` / `Pixel Copy`),
+  automatic diagnostic callouts (such as mismatched framerates across players, high VRAM
+  usage, CPU load, or window fallback), and live VSync (`Full`/`1/2`/`1/3`/`Off`), FPS
+  cap, Render Scale, and Sharp CAS upscaling controls.
+- **Library**, **Play Together**, and **Settings**: live room code creation/copy/leave,
+  public sessions, internet pause, and instant settings. Decoded library cover art is
+  evicted automatically whenever you leave the Library tab or play so game RAM/VRAM stays
+  free.
 
 A game with a starter program (one that starts the real game and ends) stays in its
 pane: each copy is all the programs it started from the game's folder. Players 2 to 16
