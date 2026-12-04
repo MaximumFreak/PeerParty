@@ -469,6 +469,7 @@ pub struct ShellUi {
     gamebar_tip: bool,
     swap_from: Option<usize>,
     confirm_close: bool,
+    confirm_close_focus: bool,
     pub last_frame: Instant,
     dirty: bool,
     has_rendered_frame: bool,
@@ -531,6 +532,7 @@ impl ShellUi {
             gamebar_tip: false,
             swap_from: None,
             confirm_close: false,
+            confirm_close_focus: false,
             last_frame: now.checked_sub(Duration::from_secs(1)).unwrap_or(now),
             dirty: false,
             has_rendered_frame: false,
@@ -651,6 +653,7 @@ impl ShellUi {
         self.seat_pulse_at = [None; 8];
         self.swap_from = None;
         self.confirm_close = false;
+        self.confirm_close_focus = false;
         self.ctx.memory_mut(|m| {
             if let Some(id) = m.focused() {
                 m.surrender_focus(id);
@@ -766,6 +769,7 @@ impl ShellUi {
         }
         self.mouse_logged = false;
         self.confirm_close = false;
+        self.confirm_close_focus = false;
         self.swap_from = None;
         self.esc_prev = super::desktop::key_down(0x1B);
         let dummy = super::desktop::Rect { left: 0, top: 0, right: w as i32, bottom: h as i32 };
@@ -803,6 +807,7 @@ impl ShellUi {
         self.auto_zoom_pending = false;
         self.ready_since = None;
         self.confirm_close = false;
+        self.confirm_close_focus = false;
         self.swap_from = None;
         self.focus_panel = false;
         self.pad_repeat.reset();
@@ -832,6 +837,7 @@ impl ShellUi {
         self.launch_started = None;
         self.ready_since = None;
         self.confirm_close = false;
+        self.confirm_close_focus = false;
         self.swap_from = None;
         self.focus_panel = false;
         self.seat_pulse_at = [None; 8];
@@ -1122,6 +1128,13 @@ impl ShellUi {
                     if let Some(id) = self.ctx.memory(|m| m.focused()) {
                         self.ctx.memory_mut(|m| m.surrender_focus(id));
                     }
+                } else if self.confirm_close {
+                    self.confirm_close = false;
+                    self.confirm_close_focus = false;
+                    self.dirty = true;
+                } else if self.swap_from.is_some() {
+                    self.swap_from = None;
+                    self.dirty = true;
                 } else {
                     close_reason = Some("controller B");
                 }
@@ -1177,6 +1190,13 @@ impl ShellUi {
                                 if let Some(id) = self.ctx.memory(|m| m.focused()) {
                                     self.ctx.memory_mut(|m| m.surrender_focus(id));
                                 }
+                            } else if self.confirm_close {
+                                self.confirm_close = false;
+                                self.confirm_close_focus = false;
+                                self.dirty = true;
+                            } else if self.swap_from.is_some() {
+                                self.swap_from = None;
+                                self.dirty = true;
                             } else {
                                 close_reason = Some("Esc");
                             }
@@ -2115,14 +2135,19 @@ impl ShellUi {
                                         let name = if p.gone { t!("shell.player_closed", name = p.name) } else { p.name.clone() };
                                         ui.add(egui::Label::new(RichText::new(name).font(theme::strong(12.5)).color(if p.gone { TEXT3 } else { TEXT })).truncate());
                                     });
-                                    let (st_txt, st_col) = if p.gone {
-                                        (t!("shell.closed").to_string(), TEXT3)
-                                    } else if fps >= 0.5 {
-                                        (format!("● {:.0} FPS · {}", fps, p.input_label), GOOD)
-                                    } else {
-                                        (format!("{} · {}", t!("studio.starting"), p.input_label), ACCENT_HI)
-                                    };
-                                    ui.add(egui::Label::new(RichText::new(st_txt).font(theme::font(10.5)).color(st_col)).truncate());
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 5.0;
+                                        if p.gone {
+                                            ui.add(egui::Label::new(RichText::new(t!("shell.closed")).font(theme::font(10.5)).color(TEXT3)).truncate());
+                                        } else if fps >= 0.5 {
+                                            let (dr, _) = ui.allocate_exact_size(vec2(8.0, 12.0), egui::Sense::hover());
+                                            crate::ui::fx::dot(ui.painter(), dr.center(), 2.8, GOOD);
+                                            ui.add(egui::Label::new(RichText::new(format!("{:.0} FPS · {}", fps, p.input_label)).font(theme::font(10.5)).color(GOOD)).truncate());
+                                        } else {
+                                            widgets::spinner(ui, 10.5, col);
+                                            ui.add(egui::Label::new(RichText::new(format!("{} · {}", t!("studio.starting"), p.input_label)).font(theme::font(10.5)).color(ACCENT_HI)).truncate());
+                                        }
+                                    });
                                 });
                             },
                         );
@@ -2186,12 +2211,20 @@ impl ShellUi {
                         if self.confirm_close {
                             actions.push(ShellAction::CloseSession);
                             self.confirm_close = false;
+                            self.confirm_close_focus = false;
                         } else {
                             self.confirm_close = true;
+                            self.confirm_close_focus = widgets::nav_mode();
                         }
                     }
-                    if self.confirm_close && shell_chrome::pill_button(ui, t!("common.cancel"), false) {
-                        self.confirm_close = false;
+                    if self.confirm_close {
+                        let cancel = shell_chrome::pill_button_resp(ui, t!("common.cancel"), false);
+                        if std::mem::take(&mut self.confirm_close_focus) {
+                            cancel.request_focus();
+                        }
+                        if cancel.clicked() {
+                            self.confirm_close = false;
+                        }
                     }
                 }
             });
@@ -2204,7 +2237,7 @@ impl ShellUi {
         ui.add_space(10.0);
 
         if let Some(src) = self.swap_from {
-            egui::Frame::new()
+            let sw_out = egui::Frame::new()
                 .fill(WARN.gamma_multiply(0.14))
                 .stroke(Stroke::new(1.0, WARN.gamma_multiply(0.65)))
                 .corner_radius(CornerRadius::same(R_MD))
@@ -2222,6 +2255,9 @@ impl ShellUi {
                         },
                     );
                 });
+            let sr = sw_out.response.rect;
+            let shi = Rect::from_min_size(sr.min + vec2(R_MD as f32, 1.0), vec2((sr.width() - 2.0 * R_MD as f32).max(0.0), 1.0));
+            ui.painter().rect_filled(shi, 0.5, Color32::from_white_alpha(20));
             ui.add_space(8.0);
         }
 
@@ -2278,9 +2314,8 @@ impl ShellUi {
             let fill = theme::mix(CARD, col.gamma_multiply(0.22), pulse);
             let stroke_w = if swap_sel { 1.8 } else { 1.0 + 0.8 * pulse };
             let stroke_col = if swap_sel { WARN } else { theme::mix(theme::line(), col, pulse) };
-            egui::Frame::new()
-                .fill(fill)
-                .stroke(Stroke::new(stroke_w, stroke_col))
+            let seat_bg = ui.painter().add(egui::Shape::Noop);
+            let seat_out = egui::Frame::new()
                 .corner_radius(CornerRadius::same(R_MD))
                 .inner_margin(egui::Margin::symmetric(12, 9))
                 .show(ui, |ui| {
@@ -2328,6 +2363,19 @@ impl ShellUi {
                         },
                     );
                 });
+            let sr = seat_out.response.rect;
+            let r = R_MD as f32;
+            let top_hi = Rect::from_min_size(sr.min + vec2(r, 1.0), vec2((sr.width() - 2.0 * r).max(0.0), 1.0));
+            let mut shapes = vec![
+                egui::Shadow { offset: [0, 2], blur: 8, spread: 0, color: Color32::from_black_alpha(42) }.as_shape(sr, r).into(),
+            ];
+            if pulse > 0.05 {
+                shapes.push(crate::ui::fx::glow_shape(sr, r, col.gamma_multiply(0.26 * pulse), 7.0));
+            }
+            shapes.push(egui::Shape::rect_filled(sr, r, fill));
+            shapes.push(egui::Shape::rect_filled(top_hi, 0.5, Color32::from_white_alpha((18.0 + 18.0 * pulse) as u8)));
+            shapes.push(egui::Shape::rect_stroke(sr, r, Stroke::new(stroke_w, stroke_col), StrokeKind::Inside));
+            ui.painter().set(seat_bg, egui::Shape::Vec(shapes));
             ui.add_space(5.0);
         }
     }
@@ -2344,26 +2392,40 @@ impl ShellUi {
                     IssueSeverity::Warning => WARN,
                     IssueSeverity::Info => ACCENT_HI,
                 };
-                egui::Frame::new()
+                let is_out = egui::Frame::new()
                     .fill(col.gamma_multiply(0.14))
-                    .stroke(Stroke::new(1.2, col))
+                    .stroke(Stroke::new(1.0, col.gamma_multiply(0.65)))
                     .corner_radius(CornerRadius::same(R_MD))
-                    .inner_margin(egui::Margin::same(10))
+                    .inner_margin(egui::Margin { left: 14, right: 10, top: 10, bottom: 10 })
                     .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
                         ui.label(RichText::new(&issue.title).font(theme::strong(12.5)).color(col));
                         ui.add(egui::Label::new(RichText::new(&issue.detail).font(theme::font(11.5)).color(TEXT)).wrap());
                     });
+                let ir = is_out.response.rect;
+                let p = ui.painter();
+                let bar = Rect::from_min_size(ir.min + vec2(1.0, 6.0), vec2(3.0, (ir.height() - 12.0).max(4.0)));
+                p.rect_filled(bar, 1.5, col);
+                let ihi = Rect::from_min_size(ir.min + vec2(R_MD as f32, 1.0), vec2((ir.width() - 2.0 * R_MD as f32).max(0.0), 1.0));
+                p.rect_filled(ihi, 0.5, Color32::from_white_alpha(20));
                 ui.add_space(5.0);
             }
         } else {
-            egui::Frame::new()
+            let ok_out = egui::Frame::new()
                 .fill(GOOD.gamma_multiply(0.12))
                 .stroke(Stroke::new(1.0, GOOD.gamma_multiply(0.45)))
                 .corner_radius(CornerRadius::same(R_MD))
-                .inner_margin(egui::Margin::symmetric(12, 8))
+                .inner_margin(egui::Margin { left: 14, right: 12, top: 8, bottom: 8 })
                 .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
                     ui.add(egui::Label::new(RichText::new(t!("shell.perf_all_good")).font(theme::strong(12.0)).color(GOOD)).wrap());
                 });
+            let okr = ok_out.response.rect;
+            let p = ui.painter();
+            let bar = Rect::from_min_size(okr.min + vec2(1.0, 6.0), vec2(3.0, (okr.height() - 12.0).max(4.0)));
+            p.rect_filled(bar, 1.5, GOOD);
+            let okhi = Rect::from_min_size(okr.min + vec2(R_MD as f32, 1.0), vec2((okr.width() - 2.0 * R_MD as f32).max(0.0), 1.0));
+            p.rect_filled(okhi, 0.5, Color32::from_white_alpha(20));
             ui.add_space(8.0);
         }
 

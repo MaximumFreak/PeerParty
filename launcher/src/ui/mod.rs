@@ -477,6 +477,7 @@ struct SessionManager {
     pending: Vec<PendingStart>,
     /// Close all on the Now playing card asked first: Close all again closes everything.
     confirm_close: bool,
+    confirm_close_focus: bool,
     peerparty: PathBuf,
     /// The Play button's spark: when it was pressed, and a seed for its arcs.
     spark: Option<(Instant, u64)>,
@@ -495,6 +496,7 @@ impl SessionManager {
             ended_rx,
             pending: Vec::new(),
             confirm_close: false,
+            confirm_close_focus: false,
             peerparty,
             spark: None,
             background: false,
@@ -1026,16 +1028,24 @@ impl App {
                             outcome.resume = true;
                         }
                         let close_lbl = if *confirm_close { t!("shell.confirm_close_all") } else { t!("shell.close_session") };
+                        let mut armed_now = false;
                         if shell_chrome::danger_button(ui, close_lbl, *confirm_close) {
                             if *confirm_close {
                                 outcome.close_session = true;
                                 *confirm_close = false;
                             } else {
                                 *confirm_close = true;
+                                armed_now = widgets::nav_mode();
                             }
                         }
-                        if *confirm_close && shell_chrome::pill_button(ui, t!("common.cancel"), false) {
-                            *confirm_close = false;
+                        if *confirm_close {
+                            let cancel = shell_chrome::pill_button_resp(ui, t!("common.cancel"), false);
+                            if armed_now {
+                                cancel.request_focus();
+                            }
+                            if cancel.clicked() {
+                                *confirm_close = false;
+                            }
                         }
                     },
                     |ui| {
@@ -2075,6 +2085,7 @@ impl App {
             tab_strip.finish(ui);
             if self.sessions.sessions.is_empty() {
                 self.sessions.confirm_close = false;
+                self.sessions.confirm_close_focus = false;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -2094,13 +2105,19 @@ impl App {
                         if !self.sessions.confirm_close {
                             if widgets::button(ui, Some(Icon::Close), t!("nav.close_all"), widgets::Kind::Secondary).clicked() {
                                 self.sessions.confirm_close = true;
+                                self.sessions.confirm_close_focus = widgets::nav_mode();
                             }
                         } else {
                             if widgets::button(ui, Some(Icon::Close), t!("nav.close_all_confirm"), widgets::Kind::Danger).clicked() {
                                 close_all = true;
                                 self.sessions.confirm_close = false;
+                                self.sessions.confirm_close_focus = false;
                             }
-                            if widgets::icon_button(ui, Icon::Close, t!("common.cancel")).clicked() {
+                            let cancel = widgets::button(ui, None, t!("common.cancel"), widgets::Kind::Ghost);
+                            if std::mem::take(&mut self.sessions.confirm_close_focus) {
+                                cancel.request_focus();
+                            }
+                            if cancel.clicked() {
                                 self.sessions.confirm_close = false;
                             }
                         }
@@ -2264,13 +2281,23 @@ impl App {
         let hit = egui::Area::new(egui::Id::unique("snack-close"))
             .order(egui::Order::Foreground)
             .fixed_pos(rect.min)
-            .show(ctx, |ui| ui.allocate_rect(rect, Sense::click()))
+            .show(ctx, |ui| {
+                let r = ui.allocate_rect(rect, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                widgets::ring(ui, &r, 12.0);
+                r
+            })
             .inner;
-        let x = if hit.hovered() { TEXT } else { TEXT2 };
-        Icon::Close.paint(&p, pos2(rect.right() - 20.0, rect.center().y), 12.0, x.gamma_multiply(fade));
+        let xhot = theme::anim(ctx, hit.id.with("hot"), hit.hovered() || widgets::is_focused(&hit));
+        let xpress = theme::anim(ctx, hit.id.with("down"), hit.is_pointer_button_down_on());
+        let xc = pos2(rect.right() - 20.0, rect.center().y);
+        if xhot > 0.01 {
+            p.circle_filled(xc, 11.0, Color32::from_white_alpha((22.0 * xhot * fade) as u8));
+        }
+        let x = theme::mix(TEXT2, TEXT, xhot);
+        Icon::Close.paint(&p, xc + vec2(0.0, 0.6 * xpress), 12.0, x.gamma_multiply(fade));
         #[cfg(test)]
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique("snack-rect"), rect));
-        if hit.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        if hit.clicked() {
             self.snack = None;
         }
     }

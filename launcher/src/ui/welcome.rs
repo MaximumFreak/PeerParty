@@ -189,6 +189,8 @@ fn choice(ui: &mut egui::Ui, icon: Icon, color: Color32, title: &str, sub: &str,
     let p = ui.painter();
     if fixed.is_some() {
         p.rect_filled(rect, 14.0, theme::SURFACE);
+        let top_hi = egui::Rect::from_min_size(rect.min + vec2(14.0, 1.0), vec2((rect.width() - 28.0).max(0.0), 1.0));
+        p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(14));
         p.rect_stroke(rect, 14.0, egui::Stroke::new(1.0, theme::line()), egui::StrokeKind::Inside);
     } else {
         if t > 0.0 {
@@ -204,6 +206,9 @@ fn choice(ui: &mut egui::Ui, icon: Icon, color: Color32, title: &str, sub: &str,
     }
     let tile = egui::Rect::from_center_size(pos2(rect.left() + 38.0, rect.center().y), Vec2::splat(40.0));
     fx::gradient(p, tile, 11.0, true, &[(0.0, color.gamma_multiply(0.45)), (1.0, color.gamma_multiply(0.2))]);
+    let tile_hi = egui::Rect::from_min_size(tile.min + vec2(10.0, 1.0), vec2((tile.width() - 20.0).max(0.0), 1.0));
+    p.rect_filled(tile_hi, 0.5, Color32::from_white_alpha(40));
+    p.rect_stroke(tile, 11.0, egui::Stroke::new(1.0, color.gamma_multiply(0.45)), egui::StrokeKind::Inside);
     icon.paint(p, tile.center(), 19.0, Color32::WHITE);
     p.text(pos2(rect.left() + 72.0, rect.top() + 24.0), egui::Align2::LEFT_CENTER, title, theme::strong(15.5), TEXT);
     p.galley(pos2(rect.left() + 72.0, rect.top() + 38.0), galley, TEXT2);
@@ -212,11 +217,15 @@ fn choice(ui: &mut egui::Ui, icon: Icon, color: Color32, title: &str, sub: &str,
     if let Some(badge) = fixed {
         let bw = p.layout_no_wrap(badge.to_string(), theme::strong(11.0), TEXT).size().x + 14.0;
         widgets::badge(p, pos2(rect.right() - 18.0 - bw, rect.center().y - 10.0), badge, color, false);
-    } else if t > 0.0 {
-        p.circle_filled(c, 12.0, color.gamma_multiply(t));
-        Icon::Check.paint(p, c, 12.0, Color32::WHITE.gamma_multiply(t));
     } else {
-        p.circle_stroke(c, 11.0, egui::Stroke::new(1.5, Color32::from_white_alpha(60)));
+        if t < 0.99 {
+            p.circle_stroke(c, 11.0, egui::Stroke::new(1.5, Color32::from_white_alpha(((60.0 + 30.0 * hot) * (1.0 - t)) as u8)));
+        }
+        if t > 0.01 {
+            fx::light(p, c, Vec2::splat(20.0), color.gamma_multiply(0.32 * t));
+            p.circle_filled(c, 9.0 + 3.0 * t, color.gamma_multiply(t));
+            Icon::Check.paint(p, c, 12.0, Color32::WHITE.gamma_multiply(t));
+        }
     }
     widgets::ring(ui, &resp, 14.0);
     resp

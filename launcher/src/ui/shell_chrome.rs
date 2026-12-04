@@ -35,7 +35,7 @@ pub fn brand_header(ui: &mut egui::Ui, title: &str, live_session: bool) {
     if live_session {
         let dot = mr.right_bottom() - vec2(3.5, 3.5);
         ui.painter().circle_filled(dot, 5.2, SIDEBAR);
-        ui.painter().circle_filled(dot, 3.6, GOOD);
+        fx::dot(ui.painter(), dot, 3.6, GOOD);
     }
     let display = if title.is_empty() { "PeerParty" } else { title };
     ui.add(egui::Label::new(RichText::new(display).font(theme::strong(15.5)).color(TEXT)).truncate());
@@ -212,20 +212,22 @@ pub fn status_pill(ui: &mut egui::Ui, text: &str, dot: Option<Color32>, clickabl
     let (rect, resp) = ui.allocate_exact_size(vec2(gal.size().x + dot_w + 18.0, 26.0), if clickable { Sense::click() } else { Sense::hover() });
     let resp = if clickable { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
     let hot = if clickable { theme::anim(ui.ctx(), resp.id.with("h"), resp.hovered() || widgets::is_focused(&resp)) } else { 0.0 };
-    let fill = theme::mix(CARD, CARD_HI, hot);
+    let press = if clickable { theme::anim(ui.ctx(), resp.id.with("d"), resp.is_pointer_button_down_on()) } else { 0.0 };
+    let fill = theme::mix(theme::mix(CARD, CARD_HI, hot), CARD, 0.35 * press);
     let base_border = if clickable && dot == Some(GOOD) { GOOD.gamma_multiply(0.55) } else { theme::line() };
     let border = theme::mix(base_border, theme::line_strong(), hot);
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::same(13), fill);
     let top_hi = Rect::from_min_size(rect.min + vec2(10.0, 1.0), vec2((rect.width() - 20.0).max(0.0), 1.0));
-    p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((14.0 + 10.0 * hot) as u8));
+    p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((14.0 + 10.0 * hot * (1.0 - 0.4 * press)) as u8));
     p.rect_stroke(rect, CornerRadius::same(13), Stroke::new(1.0, border), StrokeKind::Inside);
     let mut x = rect.left() + 9.0;
+    let y = rect.center().y + 0.6 * press;
     if let Some(col) = dot {
-        p.circle_filled(pos2(x + 3.0, rect.center().y), 3.2, col);
+        fx::dot(p, pos2(x + 3.0, y), 3.2, col);
         x += dot_w;
     }
-    p.galley(pos2(x, rect.center().y - gal.size().y * 0.5), gal, TEXT);
+    p.galley(pos2(x, y - gal.size().y * 0.5), gal, TEXT);
     if clickable {
         widgets::ring(ui, &resp, 13.0);
     }
@@ -804,11 +806,14 @@ pub fn draw_launching_shell(
 
     let pulse = if theme::effects() { (elapsed_secs * 2.6).sin() * 0.5 + 0.5 } else { 0.0 };
     bg_p.rect_filled(stage, CornerRadius::same(10), theme::SURFACE);
+    let stage_hi = Rect::from_min_size(stage.min + vec2(10.0, 1.0), vec2((stage.width() - 20.0).max(0.0), 1.0));
+    bg_p.rect_filled(stage_hi, 0.5, Color32::from_white_alpha(24));
     bg_p.rect_stroke(stage.expand(4.0), CornerRadius::same(13), Stroke::new(3.0, ACCENT.gamma_multiply(0.16 + 0.10 * pulse)), StrokeKind::Outside);
     bg_p.rect_stroke(stage.expand(1.5), CornerRadius::same(10), Stroke::new(1.8, ACCENT.gamma_multiply(0.58)), StrokeKind::Outside);
 
     // Pulsing PeerParty centerpiece + status inside the framed stage.
     let center = stage.center();
+    fx::light(&bg_p, center - vec2(0.0, 26.0), vec2(96.0 + pulse * 18.0, 96.0 + pulse * 18.0), ACCENT.gamma_multiply(0.16 + 0.06 * pulse));
     bg_p.circle_filled(center - vec2(0.0, 26.0), 42.0 + pulse * 10.0, ACCENT.gamma_multiply(0.10 * (1.0 - pulse * 0.4)));
     bg_p.circle_stroke(center - vec2(0.0, 26.0), 30.0 + pulse * 6.0, Stroke::new(1.6, ACCENT.gamma_multiply(0.45)), );
     shared::brand_mark(&bg_p, Rect::from_center_size(center - vec2(0.0, 26.0), vec2(36.0, 36.0)));
@@ -865,6 +870,8 @@ pub fn draw_launching_shell(
                                             ui.label(RichText::new(format!("P{}", i + 1)).font(theme::strong(12.5)).color(col));
                                             ui.label(RichText::new(t!("overlay.player_n", n = i + 1)).font(theme::strong(12.5)).color(TEXT));
                                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                ui.spacing_mut().item_spacing.x = 6.0;
+                                                widgets::spinner(ui, 12.5, col);
                                                 ui.label(RichText::new(t!("studio.starting")).font(theme::font(11.5)).color(theme::ACCENT_HI));
                                             });
                                         });

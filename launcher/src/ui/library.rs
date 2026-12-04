@@ -478,7 +478,12 @@ impl App {
                         }
                         None => need.push(key.clone()),
                         _ => {
-                            p.rect_filled(icon, 6.0, theme::tint_for(&g.name));
+                            let base = theme::tint_for(&g.name);
+                            let glow = self.icons.glow_of(g, &key);
+                            fx::gradient(&p, icon, 7.0, true, &[(0.0, theme::mix(base, glow, 0.16)), (1.0, theme::mix(base, Color32::BLACK, 0.45))]);
+                            p.rect_stroke(icon, 7.0, Stroke::new(1.0, Color32::from_white_alpha(22)), StrokeKind::Inside);
+                            let letter = g.name.chars().next().unwrap_or('?').to_uppercase().to_string();
+                            p.text(icon.center(), Align2::CENTER_CENTER, letter, theme::strong(18.0), Color32::from_white_alpha(200));
                         }
                     }
                     let show_qp = hot > 0.05 && can_play && self.welcome.is_none();
@@ -556,11 +561,18 @@ impl App {
     fn empty_state(&mut self, ui: &mut egui::Ui) {
         ui.add_space(90.0);
         ui.vertical_centered(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(84.0, 84.0), Sense::hover());
-            let p = ui.painter();
-            fx::light(p, r.center(), Vec2::splat(90.0), ACCENT.gamma_multiply(0.16));
-            let icon = if self.lib.scanning { Icon::Refresh } else if self.lib.search.is_empty() { Icon::Library } else { Icon::Search };
-            icon.paint(p, r.center(), 38.0, TEXT2);
+            if self.lib.scanning {
+                let (r, _) = ui.allocate_exact_size(vec2(84.0, 84.0), Sense::hover());
+                fx::light(ui.painter(), r.center(), Vec2::splat(90.0), ACCENT.gamma_multiply(0.18));
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_center_size(r.center(), Vec2::splat(40.0))));
+                widgets::spinner(&mut child, 40.0, ACCENT_HI);
+            } else {
+                let (r, _) = ui.allocate_exact_size(vec2(84.0, 84.0), Sense::hover());
+                let p = ui.painter();
+                fx::light(p, r.center(), Vec2::splat(90.0), ACCENT.gamma_multiply(0.16));
+                let icon = if self.lib.search.is_empty() { Icon::Library } else { Icon::Search };
+                icon.paint(p, r.center(), 38.0, TEXT2);
+            }
             ui.add_space(8.0);
             let (title, sub) = if self.lib.scanning {
                 (t!("library.scanning").to_string(), String::new())

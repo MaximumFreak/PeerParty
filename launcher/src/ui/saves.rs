@@ -189,7 +189,7 @@ impl App {
                         ui.set_width(ui.available_width());
                         ui.horizontal_wrapped(|ui| {
                             let (dr, _) = ui.allocate_exact_size(egui::vec2(8.0, 14.0), egui::Sense::hover());
-                            ui.painter().circle_filled(dr.center(), 3.6, accent);
+                            super::fx::dot(ui.painter(), dr.center(), 3.6, accent);
                             ui.label(egui::RichText::new(t!("saves.player", n = p.slot + 1, name = self.player_name(p.slot))).font(theme::strong(13.5)).color(TEXT));
                             let status = match p.newest {
                                 // Player 1's saves are wherever the game keeps them: unknown isn't none.

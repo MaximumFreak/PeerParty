@@ -544,17 +544,23 @@ impl App {
                 ui.add(egui::Label::new(egui::RichText::new(t!("game.player_inputs")).size(13.5).color(TEXT)).truncate());
             });
             let (ir, iresp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-            Icon::Info.paint(ui.painter(), ir.center(), 13.0, if iresp.hovered() { TEXT2 } else { TEXT3 });
+            let ihot = theme::anim(ui.ctx(), iresp.id.with("hot"), iresp.hovered());
+            Icon::Info.paint(ui.painter(), ir.center(), 13.0, theme::mix(TEXT3, ACCENT_HI, ihot));
             iresp.on_hover_text(t!("game.inputs_note"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // "Configure…" opens the visual Input Stage (multi-KB/M, split pairs, multi-pad).
                 let (cr, cresp) = ui.allocate_exact_size(vec2(cfg_w, 22.0), Sense::click());
                 let cresp = cresp.on_hover_cursor(egui::CursorIcon::PointingHand);
                 let chot = theme::anim(ui.ctx(), cresp.id.with("hot"), cresp.hovered() || widgets::is_focused(&cresp));
-                ui.painter().rect_filled(cr, 7.0, ACCENT.gamma_multiply(0.12 + 0.14 * chot));
-                ui.painter().rect_stroke(cr, 7.0, egui::Stroke::new(1.0, ACCENT.gamma_multiply(0.35 + 0.35 * chot)), egui::StrokeKind::Inside);
-                Icon::Sliders.paint(ui.painter(), pos2(cr.left() + 11.0, cr.center().y), 11.0, ACCENT_HI);
-                ui.painter().galley(pos2(cr.left() + 20.0, cr.center().y - cgal.size().y / 2.0), cgal, ACCENT_HI);
+                let cpress = theme::anim(ui.ctx(), cresp.id.with("down"), cresp.is_pointer_button_down_on());
+                let p = ui.painter();
+                p.rect_filled(cr, 7.0, ACCENT.gamma_multiply(0.12 + 0.14 * chot + 0.08 * cpress));
+                let chi = Rect::from_min_size(cr.min + vec2(7.0, 1.0), vec2((cr.width() - 14.0).max(0.0), 1.0));
+                p.rect_filled(chi, 0.5, Color32::from_white_alpha((22.0 + 18.0 * chot) as u8));
+                p.rect_stroke(cr, 7.0, egui::Stroke::new(1.0, ACCENT.gamma_multiply(0.35 + 0.35 * chot)), egui::StrokeKind::Inside);
+                let cy = cr.center().y + 0.5 * cpress;
+                Icon::Sliders.paint(p, pos2(cr.left() + 11.0, cy), 11.0, ACCENT_HI);
+                p.galley(pos2(cr.left() + 20.0, cy - cgal.size().y / 2.0), cgal, ACCENT_HI);
                 if std::mem::take(&mut self.nav.focus_configure) && widgets::nav_mode() {
                     cresp.request_focus();
                 }
@@ -596,6 +602,8 @@ impl App {
             let (pr, presp) = ui.allocate_exact_size(vec2(pw, 20.0), Sense::hover());
             let p = ui.painter();
             p.rect_filled(pr, 10.0, theme::FIELD);
+            let phi = Rect::from_min_size(pr.min + vec2(8.0, 1.0), vec2((pr.width() - 16.0).max(0.0), 1.0));
+            p.rect_filled(phi, 0.5, Color32::from_white_alpha(14));
             p.rect_stroke(pr, 10.0, egui::Stroke::new(1.0, theme::line()), egui::StrokeKind::Inside);
             fx::dot(p, pos2(pr.left() + 8.0, pr.center().y), 3.0, dot_col);
             p.with_clip_rect(pr.shrink2(vec2(4.0, 0.0))).galley(pos2(pr.left() + 15.0, pr.center().y - galley.size().y / 2.0), galley, tcol);
@@ -609,7 +617,7 @@ impl App {
         let all_auto = (0..count).all(|k| o.split_profile(k).is_auto());
         if all_auto && (kb_count >= 2 || mouse_count >= 2) {
             ui.add_space(6.0);
-            egui::Frame::new()
+            let ban_out = egui::Frame::new()
                 .fill(ACCENT.gamma_multiply(0.10))
                 .stroke(egui::Stroke::new(1.0, ACCENT.gamma_multiply(0.32)))
                 .corner_radius(egui::CornerRadius::same(9))
@@ -628,6 +636,9 @@ impl App {
                         }
                     });
                 });
+            let br = ban_out.response.rect;
+            let bhi = Rect::from_min_size(br.min + vec2(9.0, 1.0), vec2((br.width() - 18.0).max(0.0), 1.0));
+            ui.painter().rect_filled(bhi, 0.5, Color32::from_white_alpha(20));
         }
         if open_stage {
             self.nav.binding_input = None;
@@ -991,8 +1002,12 @@ impl App {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
-                    ui.painter().rect_filled(r, 8.0, theme::GOOD.gamma_multiply(0.14));
-                    Icon::People.paint(ui.painter(), r.center(), 14.0, theme::mix(theme::GOOD, Color32::WHITE, 0.25));
+                    let p = ui.painter();
+                    p.rect_filled(r, 8.0, theme::GOOD.gamma_multiply(0.14));
+                    let hi = Rect::from_min_size(r.min + vec2(7.0, 1.0), vec2((r.width() - 14.0).max(0.0), 1.0));
+                    p.rect_filled(hi, 0.5, Color32::from_white_alpha(24));
+                    p.rect_stroke(r, 8.0, egui::Stroke::new(1.0, theme::GOOD.gamma_multiply(0.28)), egui::StrokeKind::Inside);
+                    Icon::People.paint(p, r.center(), 14.0, theme::mix(theme::GOOD, Color32::WHITE, 0.25));
                     ui.vertical(|ui| {
                         ui.set_width((ui.available_width() - 44.0).max(60.0));
                         ui.add_space(-1.0);
