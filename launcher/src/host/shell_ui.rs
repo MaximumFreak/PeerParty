@@ -32,6 +32,7 @@ use super::unix::input;
 
 const ZOOM_OUT_MS: f32 = 190.0;
 const ZOOM_IN_MS: f32 = 155.0;
+const TAB_TRANSITION_SECS: f32 = 0.13;
 /// How long to hold on the framed `Session` tab once all players are live before
 /// smoothly zooming into fullscreen gameplay (user can still click to enter immediately).
 const AUTO_ZOOM_READY_HOLD_SECS: f32 = 2.0;
@@ -445,6 +446,10 @@ pub struct ShellUi {
     alt_down: bool,
     esc_prev: bool,
     pad_prev: u32,
+    pad_repeat: crate::ui::shared::RepeatTimer,
+    focus_panel: bool,
+    tab_anim_at: Instant,
+    tab_slide_dir: f32,
     mouse_logged: bool,
     gamebar_tip: bool,
     swap_from: Option<usize>,
@@ -461,6 +466,7 @@ impl Default for ShellUi {
 
 impl ShellUi {
     pub fn new(_has_library: bool) -> ShellUi {
+        let now = Instant::now();
         ShellUi {
             active: false,
             tab: ShellTab::Session,
@@ -472,7 +478,7 @@ impl ShellUi {
             auto_zoom_pending: false,
             launch_started: None,
             ready_since: None,
-            anim_at: Instant::now(),
+            anim_at: now,
             animations: true,
             studio: LayoutStudio::new(),
             app: None,
@@ -488,11 +494,15 @@ impl ShellUi {
             alt_down: false,
             esc_prev: false,
             pad_prev: 0,
+            pad_repeat: crate::ui::shared::RepeatTimer::default(),
+            focus_panel: false,
+            tab_anim_at: now - Duration::from_secs(1),
+            tab_slide_dir: 0.0,
             mouse_logged: false,
             gamebar_tip: false,
             swap_from: None,
             confirm_close: false,
-            last_frame: Instant::now() - Duration::from_secs(1),
+            last_frame: now - Duration::from_secs(1),
             dirty: false,
         }
     }
@@ -544,12 +554,53 @@ impl ShellUi {
         self.ready_since = None;
     }
 
-    /// True while the zoom animation, tab-to-tab stage glide, or launch auto-zoom is active.
+    /// True while the zoom animation, tab-to-tab stage glide, tab transition, or launch auto-zoom is active.
     pub fn is_animating(&self) -> bool {
         (self.opening && self.stage_t < 0.999)
             || (!self.opening && self.stage_t > 0.001)
             || self.stage_gliding
             || self.auto_zoom_pending
+            || (self.animations && self.opening && self.tab_anim_at.elapsed() < Duration::from_secs_f32(TAB_TRANSITION_SECS + 0.015))
+    }
+
+    /// Switches the active top-level tab with directional cross-fade/slide choreography and
+    /// optional panel-first focus (used for gamepad navigation).
+    fn switch_tab(&mut self, next: ShellTab, focus_panel: bool) {
+        if self.tab == next {
+            return;
+        }
+        let tabs = ShellTab::tabs(true);
+        let old_idx = tabs.iter().position(|&t| t == self.tab).unwrap_or(0);
+        let new_idx = tabs.iter().position(|&t| t == next).unwrap_or(0);
+        self.tab_slide_dir = if new_idx >= old_idx { 1.0 } else { -1.0 };
+        self.tab_anim_at = Instant::now();
+        self.tab = next;
+        self.swap_from = None;
+        self.confirm_close = false;
+        self.ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        if focus_panel {
+            self.arm_panel_focus();
+        } else {
+            self.focus_panel = false;
+        }
+        self.dirty = true;
+    }
+
+    /// Arms panel-first focus on the next frame so gamepad navigation lands directly on the
+    /// first interactive control inside the active side panel rather than the top bar.
+    fn arm_panel_focus(&mut self) {
+        if matches!(self.tab, ShellTab::Library | ShellTab::Together | ShellTab::Settings) {
+            self.ensure_app().request_embedded_focus();
+            self.focus_panel = false;
+        } else if self.tab == ShellTab::Layout {
+            self.focus_panel = false;
+        } else {
+            self.focus_panel = true;
+        }
     }
 
     /// Opens the unified shell immediately in framed `Session` launch mode (`stage_t = 1.0`,
@@ -625,6 +676,15 @@ impl ShellUi {
         self.ctrl_down = super::desktop::key_down(0x11);
         self.alt_down = input::alt_down() || super::desktop::key_down(0x12);
         self.pad_prev = initial_pad;
+        self.pad_repeat.reset();
+        self.tab_anim_at = Instant::now() - Duration::from_secs(1);
+        self.tab_slide_dir = 0.0;
+        if !show_pointer {
+            widgets::set_nav_mode(true);
+            self.arm_panel_focus();
+        } else {
+            self.focus_panel = false;
+        }
         self.mouse_logged = false;
         self.confirm_close = false;
         self.swap_from = None;
@@ -639,6 +699,7 @@ impl ShellUi {
     /// pressed inside Game Bar never fire on the shell once Game Bar closes.
     pub fn sync_pad_held(&mut self, buttons: u32) {
         self.pad_prev = buttons;
+        self.pad_repeat.reset();
         self.esc_prev = super::desktop::key_down(0x1B);
         self.pointer_down = false;
         self.shift_down = super::desktop::key_down(0x10);
@@ -662,6 +723,8 @@ impl ShellUi {
         self.ready_since = None;
         self.confirm_close = false;
         self.swap_from = None;
+        self.focus_panel = false;
+        self.pad_repeat.reset();
         self.anim_at = Instant::now();
         if !self.animations {
             self.stage_t = 0.0;
@@ -689,6 +752,8 @@ impl ShellUi {
         self.ready_since = None;
         self.confirm_close = false;
         self.swap_from = None;
+        self.focus_panel = false;
+        self.pad_repeat.reset();
         self.studio.close();
     }
 
@@ -895,11 +960,21 @@ impl ShellUi {
         self.esc_prev = esc_now;
 
         // Controller LB / RB switch tabs cleanly across the top bar; B / Start resumes.
-        // Note: Xbox / Guide button NEVER closes the shell.
+        // D-pad and left stick (already folded into UP/DOWN/LEFT/RIGHT by `Pads::poll`)
+        // drive panel-first navigation with hold-to-repeat. Xbox / Guide NEVER closes the shell.
+        let dir_mask = super::pad::UP | super::pad::DOWN | super::pad::LEFT | super::pad::RIGHT;
         let pressed_pad = pad.buttons & !self.pad_prev;
         self.pad_prev = pad.buttons;
+        let held_dirs = pad.buttons & dir_mask;
+        let repeat_pad = if self.opening && self.tab != ShellTab::Layout {
+            self.pad_repeat.step(held_dirs, Instant::now())
+        } else {
+            self.pad_repeat.reset();
+            0
+        };
+        let nav_fire = pressed_pad | repeat_pad;
         if self.opening {
-            if pressed_pad != 0 {
+            if nav_fire != 0 {
                 widgets::set_nav_mode(true);
                 self.pointer_visible = false;
             }
@@ -907,31 +982,11 @@ impl ShellUi {
             if !modal_or_popup && pressed_pad & super::pad::LB != 0 {
                 let idx = tabs.iter().position(|&t| t == self.tab).unwrap_or(0);
                 let next = tabs[(idx + tabs.len() - 1) % tabs.len()];
-                if self.tab != next {
-                    self.swap_from = None;
-                    self.confirm_close = false;
-                    self.ctx.memory_mut(|m| {
-                        if let Some(id) = m.focused() {
-                            m.surrender_focus(id);
-                        }
-                    });
-                }
-                self.tab = next;
-                self.dirty = true;
+                self.switch_tab(next, true);
             } else if !modal_or_popup && pressed_pad & super::pad::RB != 0 {
                 let idx = tabs.iter().position(|&t| t == self.tab).unwrap_or(0);
                 let next = tabs[(idx + 1) % tabs.len()];
-                if self.tab != next {
-                    self.swap_from = None;
-                    self.confirm_close = false;
-                    self.ctx.memory_mut(|m| {
-                        if let Some(id) = m.focused() {
-                            m.surrender_focus(id);
-                        }
-                    });
-                }
-                self.tab = next;
-                self.dirty = true;
+                self.switch_tab(next, true);
             } else if pressed_pad & super::pad::START != 0 {
                 close_reason = Some("controller Start");
             } else if pressed_pad & super::pad::EAST != 0 {
@@ -949,14 +1004,13 @@ impl ShellUi {
                 } else {
                     close_reason = Some("controller B");
                 }
-            } else if self.tab != ShellTab::Layout {
-                // Forward D-pad / South to egui keyboard navigation on non-Layout tabs.
-                // When nothing is focused yet, a directional press emits Tab first so egui
-                // immediately lands on the first interactive control with a visible focus ring.
-                let dir_mask = super::pad::UP | super::pad::DOWN | super::pad::LEFT | super::pad::RIGHT;
-                if pressed_pad & dir_mask != 0 && self.ctx.memory(|m| m.focused()).is_none() {
-                    events.push(egui::Event::Key { key: Key::Tab, physical_key: Some(Key::Tab), pressed: true, repeat: false, modifiers: Modifiers::NONE });
-                    events.push(egui::Event::Key { key: Key::Tab, physical_key: Some(Key::Tab), pressed: false, repeat: false, modifiers: Modifiers::NONE });
+            } else if self.tab != ShellTab::Layout && nav_fire != 0 {
+                // When nothing is focused yet, arm panel-first focus so the focus ring lands
+                // directly on the active side panel's first interactive control instead of the
+                // top bar. Once focused, forward D-pad / left stick (with hold-to-repeat) and
+                // South (Enter) directly to egui.
+                if nav_fire & dir_mask != 0 && self.ctx.memory(|m| m.focused()).is_none() {
+                    self.arm_panel_focus();
                     self.dirty = true;
                 } else {
                     for (bit, key) in [
@@ -966,7 +1020,7 @@ impl ShellUi {
                         (super::pad::RIGHT, Key::ArrowRight),
                         (super::pad::SOUTH, Key::Enter),
                     ] {
-                        if pressed_pad & bit != 0 {
+                        if nav_fire & bit != 0 {
                             events.push(egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: Modifiers::NONE });
                             events.push(egui::Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers: Modifiers::NONE });
                             self.dirty = true;
@@ -1240,7 +1294,7 @@ impl ShellUi {
             .viewport_output
             .get(&egui::ViewportId::ROOT)
             .is_some_and(|v| v.repaint_delay < Duration::from_secs(1));
-        self.dirty = self.is_animating() || egui_animating;
+        self.dirty = self.is_animating() || egui_animating || (self.opening && self.tab != ShellTab::Layout && held_dirs != 0);
 
         if gpu_mode {
             let shapes = self.ctx.tessellate(out.shapes, ppp);
@@ -1444,17 +1498,7 @@ impl ShellUi {
                                 _ => (None, false),
                             };
                             if shell_chrome::tab_pill(ui, Some(tab.icon()), tab.label(), badge.as_deref(), warn_badge, active).clicked() {
-                                if self.tab != tab {
-                                    self.swap_from = None;
-                                    self.confirm_close = false;
-                                    ui.ctx().memory_mut(|m| {
-                                        if let Some(id) = m.focused() {
-                                            m.surrender_focus(id);
-                                        }
-                                    });
-                                }
-                                self.tab = tab;
-                                self.dirty = true;
+                                self.switch_tab(tab, false);
                             }
                         }
 
@@ -1478,8 +1522,7 @@ impl ShellUi {
                             };
                             let perf_dot = if !perf.issues.is_empty() { WARN } else { GOOD };
                             if shell_chrome::status_pill(ui, &status, Some(perf_dot), true).clicked() {
-                                self.tab = ShellTab::Performance;
-                                self.dirty = true;
+                                self.switch_tab(ShellTab::Performance, false);
                             }
                             if let Some(code) = &view.room_code {
                                 if shell_chrome::status_pill(ui, &t!("shell.room_pill", code = code), Some(ACCENT_HI), true)
@@ -1494,7 +1537,16 @@ impl ShellUi {
                 });
             });
 
-        // 3. Tab body content.
+        // 3. Tab body content with subtle 130ms tab-switch cross-fade & directional micro-slide.
+        let tab_t = if self.animations {
+            (self.tab_anim_at.elapsed().as_secs_f32() / TAB_TRANSITION_SECS).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let tab_ease = 1.0 - (1.0 - tab_t).powi(3);
+        let panel_alpha = ease * tab_ease;
+        let tab_slide_x = if self.animations { self.tab_slide_dir * 14.0 * (1.0 - tab_ease) } else { 0.0 };
+
         match self.tab {
             ShellTab::Layout => {
                 self.studio.draw_embedded(
@@ -1520,7 +1572,7 @@ impl ShellUi {
                     .interactable(self.opening)
                     .fixed_pos(rect.min)
                     .show(ui.ctx(), |ui| {
-                        ui.multiply_opacity(ease);
+                        ui.multiply_opacity(panel_alpha);
                         ui.set_min_size(rect.size());
                         ui.set_max_size(rect.size());
                         egui::Frame::new()
@@ -1548,7 +1600,7 @@ impl ShellUi {
             ShellTab::Together | ShellTab::Settings => {
                 let pad = (screen.x * 0.022).clamp(16.0, 32.0);
                 let panel_w = (screen.x * 0.48).clamp(440.0, 680.0);
-                let slide_x = if self.animations { 28.0 * (1.0 - ease) } else { 0.0 };
+                let slide_x = if self.animations { 28.0 * (1.0 - ease) + tab_slide_x } else { 0.0 };
                 let panel_rect = Rect::from_min_max(
                     pos2(screen.x - panel_w - pad + slide_x, TOP_BAR_H + 16.0),
                     pos2(screen.x - pad + slide_x, screen.y - BOTTOM_BAR_H - 14.0),
@@ -1560,7 +1612,7 @@ impl ShellUi {
                     .interactable(self.opening)
                     .fixed_pos(panel_rect.min)
                     .show(ui.ctx(), |ui| {
-                        ui.multiply_opacity(ease);
+                        ui.multiply_opacity(panel_alpha);
                         ui.set_min_size(panel_rect.size());
                         ui.set_max_size(panel_rect.size());
                         egui::Frame::new()
@@ -1584,7 +1636,7 @@ impl ShellUi {
             _ => {
                 let pad = (screen.x * 0.022).clamp(16.0, 32.0);
                 let panel_w = (screen.x * 0.36).clamp(350.0, 490.0);
-                let slide_x = if self.animations { 28.0 * (1.0 - ease) } else { 0.0 };
+                let slide_x = if self.animations { 28.0 * (1.0 - ease) + tab_slide_x } else { 0.0 };
                 let panel_rect = Rect::from_min_max(
                     pos2(screen.x - panel_w - pad + slide_x, TOP_BAR_H + 16.0),
                     pos2(screen.x - pad + slide_x, screen.y - BOTTOM_BAR_H - 14.0),
@@ -1594,7 +1646,7 @@ impl ShellUi {
                     .interactable(self.opening)
                     .fixed_pos(panel_rect.min)
                     .show(ui.ctx(), |ui| {
-                        ui.multiply_opacity(ease);
+                        ui.multiply_opacity(panel_alpha);
                         ui.set_min_size(panel_rect.size());
                         ui.set_max_size(panel_rect.size());
                         egui::Frame::new()
@@ -1635,7 +1687,7 @@ impl ShellUi {
                     ],
                     ShellTab::Library => vec![
                         (lb, if pad_connected { "" } else { "Tab" }, t!("shell.hint_switch_tab")),
-                        (None, "Click", t!("shell.hint_inspect")),
+                        (None, t!("shell.key_click"), t!("shell.hint_inspect")),
                         (east, "Esc", t!("shell.hint_return")),
                     ],
                     _ => vec![
@@ -1664,7 +1716,9 @@ impl ShellUi {
                     widgets::action_row(
                         ui,
                         |ui| {
-                            if shell_chrome::pill_button(ui, t!("shell.dismiss"), false) {
+                            let dr = shell_chrome::pill_button_resp(ui, t!("shell.dismiss"), false);
+                            take_panel_focus(&dr, &mut self.focus_panel, true);
+                            if dr.clicked() {
                                 self.gamebar_tip = false;
                             }
                         },
@@ -1687,7 +1741,9 @@ impl ShellUi {
                             if shell_chrome::pill_button(ui, t!("shell.decline"), false) {
                                 actions.push(ShellAction::DeclineInvite(inv.copy_idx, inv.seq));
                             }
-                            if shell_chrome::pill_button(ui, t!("shell.accept"), true) {
+                            let ar = shell_chrome::pill_button_resp(ui, t!("shell.accept"), true);
+                            take_panel_focus(&ar, &mut self.focus_panel, true);
+                            if ar.clicked() {
                                 actions.push(ShellAction::AcceptInvite(inv.copy_idx, inv.seq));
                             }
                         },
@@ -1714,7 +1770,9 @@ impl ShellUi {
                             |ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 if !p.gone {
-                                    if shell_chrome::pill_button(ui, if p.zoomed { t!("shell.unzoom") } else { t!("shell.zoom") }, p.zoomed) {
+                                    let zr = shell_chrome::pill_button_resp(ui, if p.zoomed { t!("shell.unzoom") } else { t!("shell.zoom") }, p.zoomed);
+                                    take_panel_focus(&zr, &mut self.focus_panel, true);
+                                    if zr.clicked() {
                                         actions.push(ShellAction::ToggleZoom(p.index));
                                     }
                                     if shell_chrome::pill_button(ui, if p.muted { t!("studio.muted") } else { t!("studio.sound") }, p.muted) {
@@ -1754,8 +1812,10 @@ impl ShellUi {
             if view.peers.is_empty() {
                 ui.add(egui::Label::new(RichText::new(t!("shell.no_peers")).font(theme::font(11.5)).color(TEXT3)).wrap());
                 ui.add_space(4.0);
-                if shell_chrome::pill_button(ui, t!("shell.open_together"), false) {
-                    self.tab = ShellTab::Together;
+                let tr = shell_chrome::pill_button_resp(ui, t!("shell.open_together"), false);
+                take_panel_focus(&tr, &mut self.focus_panel, true);
+                if tr.clicked() {
+                    self.switch_tab(ShellTab::Together, widgets::nav_mode());
                 }
             } else {
                 for peer in &view.peers {
@@ -1781,7 +1841,9 @@ impl ShellUi {
 
         ui.add_space(12.0);
         ui.horizontal(|ui| {
-            if shell_chrome::pill_button(ui, if view.voice_muted { t!("shell.voice_muted") } else { t!("shell.voice_live") }, !view.voice_muted) {
+            let vr = shell_chrome::pill_button_resp(ui, if view.voice_muted { t!("shell.voice_muted") } else { t!("shell.voice_live") }, !view.voice_muted);
+            take_panel_focus(&vr, &mut self.focus_panel, true);
+            if vr.clicked() {
                 actions.push(ShellAction::ToggleVoiceMute);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1837,7 +1899,9 @@ impl ShellUi {
 
         shell_chrome::section_card(ui, Some(t!("shell.kbm_routing")), Some(Icon::Keyboard), |ui| {
             ui.horizontal_wrapped(|ui| {
-                if shell_chrome::pill_button(ui, if view.kbm_off { t!("shell.kbm_off") } else { t!("shell.kbm_on") }, !view.kbm_off) {
+                let kr = shell_chrome::pill_button_resp(ui, if view.kbm_off { t!("shell.kbm_off") } else { t!("shell.kbm_on") }, !view.kbm_off);
+                take_panel_focus(&kr, &mut self.focus_panel, true);
+                if kr.clicked() {
                     actions.push(ShellAction::ToggleKbmOff);
                 }
                 if !view.kbm_off {
@@ -1995,9 +2059,16 @@ impl ShellUi {
                     }
                     let api_str = if c.api.is_empty() { String::new() } else { format!(" · {}", c.api.to_uppercase()) };
                     let vp_str = if c.viewport.0 > 0 { format!(" · {}×{}", c.viewport.0, c.viewport.1) } else { String::new() };
+                    let tel = t!(
+                        "shell.copy_telemetry",
+                        cpu = format!("{:.1}", c.cpu_pct),
+                        threads = c.threads,
+                        ram = c.ram_mib,
+                        mon = c.monitor + 1
+                    );
                     ui.add(
                         egui::Label::new(
-                            RichText::new(format!("CPU {:.1}% · {} threads · {} MiB RAM · M{}{api_str}{vp_str}", c.cpu_pct, c.threads, c.ram_mib, c.monitor + 1))
+                            RichText::new(format!("{tel}{api_str}{vp_str}"))
                                 .font(theme::font(11.0))
                                 .color(TEXT2),
                         )
@@ -2014,7 +2085,10 @@ impl ShellUi {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(t!("shell.vsync")).font(theme::font(11.5)).color(TEXT2));
                 for (lbl, mode) in [(t!("shell.vsync_full"), StudioSync::Full), ("1/2", StudioSync::Half), ("1/3", StudioSync::Third), (t!("common.off"), StudioSync::Off)] {
-                    if shell_chrome::pill_button(ui, lbl, view.sync == mode) {
+                    let r = shell_chrome::pill_button_resp(ui, lbl, view.sync == mode);
+                    // Don't auto-scroll to Section 4 on tab entry so diagnostics and sparklines stay visible.
+                    take_panel_focus(&r, &mut self.focus_panel, false);
+                    if r.clicked() {
                         actions.push(ShellAction::SetSync(mode));
                     }
                 }
@@ -2041,6 +2115,15 @@ impl ShellUi {
                 }
             });
         });
+    }
+}
+
+fn take_panel_focus(resp: &egui::Response, flag: &mut bool, scroll: bool) {
+    if std::mem::take(flag) {
+        resp.request_focus();
+        if scroll {
+            resp.scroll_to_me(Some(egui::Align::Center));
+        }
     }
 }
 

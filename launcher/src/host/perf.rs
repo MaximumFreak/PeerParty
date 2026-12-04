@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use super::compositor::CompositorWindow;
 use super::instance::InstanceConn;
+use crate::t;
 
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(500);
 const HISTORY_LEN: usize = 60;
@@ -27,10 +28,10 @@ pub enum CaptureKind {
 impl CaptureKind {
     pub fn label(self) -> &'static str {
         match self {
-            CaptureKind::GpuShared => "GPU Shared",
-            CaptureKind::DwmFallback => "DWM Window",
-            CaptureKind::PixelCopy => "Pixel Copy",
-            CaptureKind::Starting => "Starting",
+            CaptureKind::GpuShared => t!("perf.capture_gpu"),
+            CaptureKind::DwmFallback => t!("perf.capture_dwm"),
+            CaptureKind::PixelCopy => t!("perf.capture_pixel"),
+            CaptureKind::Starting => t!("studio.starting"),
         }
     }
 }
@@ -248,15 +249,15 @@ pub fn diagnose_issues(copies: &[CopyPerf], system: &SystemPerf) -> Vec<PerfIssu
         if diff >= 10.0 && min_c.fps < max_c.fps * 0.80 {
             issues.push(PerfIssue {
                 severity: IssueSeverity::Warning,
-                title: "Uneven framerates across players".into(),
-                detail: format!(
-                    "P{} ({}) is at {:.0} FPS while P{} ({}) is at {:.0} FPS — check in-game VSync/FPS limits or set a shared FPS cap below.",
-                    max_c.index + 1,
-                    max_c.name,
-                    max_c.fps,
-                    min_c.index + 1,
-                    min_c.name,
-                    min_c.fps,
+                title: t!("perf.issue_uneven_title").to_string(),
+                detail: t!(
+                    "perf.issue_uneven_detail",
+                    p1 = max_c.index + 1,
+                    n1 = max_c.name,
+                    fps1 = format!("{:.0}", max_c.fps),
+                    p2 = min_c.index + 1,
+                    n2 = min_c.name,
+                    fps2 = format!("{:.0}", min_c.fps)
                 ),
             });
         }
@@ -267,11 +268,8 @@ pub fn diagnose_issues(copies: &[CopyPerf], system: &SystemPerf) -> Vec<PerfIssu
         let pct = ((u64::from(system.vram_used_mib) * 100) / u64::from(system.vram_budget_mib)).min(100);
         issues.push(PerfIssue {
             severity: IssueSeverity::Warning,
-            title: format!("High GPU memory usage ({pct}%)"),
-            detail: format!(
-                "{} / {} MiB VRAM in use — lower Render Scale or keep Share GPU Memory Budget enabled to avoid streaming stutters.",
-                system.vram_used_mib, system.vram_budget_mib
-            ),
+            title: t!("perf.issue_vram_title", pct = pct),
+            detail: t!("perf.issue_vram_detail", used = system.vram_used_mib, budget = system.vram_budget_mib),
         });
     }
 
@@ -281,11 +279,8 @@ pub fn diagnose_issues(copies: &[CopyPerf], system: &SystemPerf) -> Vec<PerfIssu
     if total_cpu >= 90.0 {
         issues.push(PerfIssue {
             severity: IssueSeverity::Warning,
-            title: format!("High CPU load ({total_cpu:.0}%)"),
-            detail: format!(
-                "{total_threads} threads across {} logical cores — capping FPS (e.g. 1/2 refresh) or keeping CPU core balancing on can smooth frame pacing.",
-                system.logical_cores
-            ),
+            title: t!("perf.issue_cpu_title", pct = format!("{total_cpu:.0}")),
+            detail: t!("perf.issue_cpu_detail", threads = total_threads, cores = system.logical_cores),
         });
     }
 
@@ -298,8 +293,8 @@ pub fn diagnose_issues(copies: &[CopyPerf], system: &SystemPerf) -> Vec<PerfIssu
     if !dwm_copies.is_empty() {
         issues.push(PerfIssue {
             severity: IssueSeverity::Info,
-            title: format!("Window fallback active ({})", dwm_copies.join(", ")),
-            detail: "Using DWM thumbnails instead of zero-copy GPU frames — rotation and CAS sharpening apply only to GPU-shared panes.".into(),
+            title: t!("perf.issue_dwm_title", players = dwm_copies.join(", ")),
+            detail: t!("perf.issue_dwm_detail").to_string(),
         });
     }
 

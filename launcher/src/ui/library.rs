@@ -290,8 +290,9 @@ impl App {
         p.galley(pos2(rect.left() + 12.0, rect.bottom() - 12.0 - galley.size().y), galley, TEXT);
         let running = !self.sessions.running(&key).is_empty();
         let players = self.settings.options(&key).players;
+        let live_lbl = t!("library.live");
         let right_badge_w = if running {
-            p.layout_no_wrap("LIVE".into(), theme::strong(10.5), theme::GOOD).size().x + 22.0
+            p.layout_no_wrap(live_lbl.into(), theme::strong(10.5), theme::GOOD).size().x + 22.0
         } else if players > 1 {
             p.layout_no_wrap(format!("{players}P"), theme::strong(11.0), Color32::WHITE).size().x + 14.0
         } else {
@@ -307,7 +308,7 @@ impl App {
             p.rect_filled(lr, 10.0, Color32::from_black_alpha(185));
             p.rect_stroke(lr, 10.0, Stroke::new(1.0, theme::GOOD.gamma_multiply(0.6)), StrokeKind::Inside);
             fx::dot(&p, pos2(lr.left() + 9.5, lr.center().y), 3.2, theme::GOOD);
-            p.text(pos2(lr.left() + 16.5, lr.center().y), Align2::LEFT_CENTER, "LIVE", theme::strong(10.5), theme::GOOD);
+            p.text(pos2(lr.left() + 16.5, lr.center().y), Align2::LEFT_CENTER, live_lbl, theme::strong(10.5), theme::GOOD);
         }
         if hot > 0.01 || sel > 0.01 {
             let hi_a = (26.0 * hot.max(sel)) as u8;

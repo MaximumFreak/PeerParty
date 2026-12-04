@@ -169,16 +169,19 @@ impl App {
                     .corner_radius(egui::CornerRadius::same(8))
                     .inner_margin(egui::Margin::symmetric(10, 4))
                     .show(ui, |ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if widgets::icon_button(ui, Icon::Close, t!("settings.folder_remove")).clicked() {
-                                remove = Some(i);
-                            }
-                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        widgets::action_row(
+                            ui,
+                            |ui| {
+                                if widgets::icon_button(ui, Icon::Close, t!("settings.folder_remove")).clicked() {
+                                    remove = Some(i);
+                                }
+                            },
+                            |ui| {
                                 let (ir, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
                                 Icon::Folder.paint(ui.painter(), ir.center(), 14.0, theme::ACCENT_HI);
                                 ui.add(egui::Label::new(RichText::new(f.display().to_string()).color(TEXT)).truncate());
-                            });
-                        });
+                            },
+                        );
                     });
                 ui.add_space(4.0);
             }

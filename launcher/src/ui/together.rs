@@ -143,14 +143,17 @@ impl App {
                     .corner_radius(egui::CornerRadius::same(12))
                     .inner_margin(egui::Margin::symmetric(14, 10))
                     .show(ui, |ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if widgets::button(ui, Some(Icon::Wifi), t!("common.on"), Kind::Primary).clicked() {
-                                self.settings.prefs.internet = true;
-                            }
-                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        widgets::action_row(
+                            ui,
+                            |ui| {
+                                if widgets::button(ui, Some(Icon::Wifi), t!("common.on"), Kind::Primary).clicked() {
+                                    self.settings.prefs.internet = true;
+                                }
+                            },
+                            |ui| {
                                 widgets::note(ui, Icon::Warning, theme::WARN, t!("together.internet_sub"));
-                            });
-                        });
+                            },
+                        );
                     });
                 ui.add_space(12.0);
             }

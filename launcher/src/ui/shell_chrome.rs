@@ -305,6 +305,12 @@ pub fn section_card(ui: &mut egui::Ui, title: Option<&str>, icon: Option<Icon>, 
 /// Compact pill toggle button unified with `widgets.rs` hover/press physics, specular
 /// highlights, disabled states, and keyboard/gamepad focus rings.
 pub fn pill_button(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
+    let resp = pill_button_resp(ui, label, active);
+    ui.is_enabled() && resp.clicked()
+}
+
+/// Like `pill_button`, returning the full `Response` so callers can request focus or attach tooltips.
+pub fn pill_button_resp(ui: &mut egui::Ui, label: &str, active: bool) -> Response {
     let enabled = ui.is_enabled();
     let gal = ui.painter().layout_no_wrap(label.to_string(), theme::strong(11.5), TEXT);
     let (rect, resp) = ui.allocate_exact_size(vec2(gal.size().x + 18.0, 26.0), if enabled { Sense::click() } else { Sense::hover() });
@@ -340,12 +346,18 @@ pub fn pill_button(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
             widgets::ring(ui, &resp, r);
         }
     }
-    enabled && resp.clicked()
+    resp
 }
 
 /// Guarded danger button (e.g. Close Session / Confirm Close All) unified with `widgets.rs`
 /// hover/press physics, glow, disabled states, and keyboard/gamepad focus rings.
 pub fn danger_button(ui: &mut egui::Ui, label: &str, armed: bool) -> bool {
+    let resp = danger_button_resp(ui, label, armed);
+    ui.is_enabled() && resp.clicked()
+}
+
+/// Like `danger_button`, returning the full `Response` for focus management.
+pub fn danger_button_resp(ui: &mut egui::Ui, label: &str, armed: bool) -> Response {
     let enabled = ui.is_enabled();
     let gal = ui.painter().layout_no_wrap(label.to_string(), theme::strong(12.0), TEXT);
     let (rect, resp) = ui.allocate_exact_size(vec2(gal.size().x + 20.0, 28.0), if enabled { Sense::click() } else { Sense::hover() });
@@ -376,7 +388,7 @@ pub fn danger_button(ui: &mut egui::Ui, label: &str, armed: bool) -> bool {
             widgets::ring(ui, &resp, r);
         }
     }
-    enabled && resp.clicked()
+    resp
 }
 
 /// Sleek rounded telemetry meter bar with smooth animated fill and specular highlight.
@@ -406,15 +418,15 @@ pub fn meter_bar(ui: &mut egui::Ui, label: &str, value: &str, frac: f32, color: 
 }
 
 /// Compact 60-sample FPS sparkline with target reference hairline, smooth filled area,
-/// and live endpoint indicator for instant frame-pacing diagnosis.
+/// live endpoint indicator, and interactive pointer-hover crosshair + exact readout.
 pub fn sparkline(ui: &mut egui::Ui, samples: &[f32], target_fps: f32, color: Color32, height: f32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     if !ui.is_rect_visible(rect) {
         return;
     }
     let p = ui.painter();
     p.rect_filled(rect, 6.0, FIELD);
-    p.rect_stroke(rect, 6.0, Stroke::new(1.0, theme::line()), StrokeKind::Inside);
+    p.rect_stroke(rect, 6.0, Stroke::new(1.0, if resp.hovered() { theme::line_strong() } else { theme::line() }), StrokeKind::Inside);
 
     if samples.len() < 2 {
         return;
@@ -444,23 +456,70 @@ pub fn sparkline(ui: &mut egui::Ui, samples: &[f32], target_fps: f32, color: Col
         let quad = vec![w[0], w[1], pos2(w[1].x, inner.bottom()), pos2(w[0].x, inner.bottom())];
         p.add(egui::Shape::convex_polygon(quad, fill_col, Stroke::NONE));
     }
+    let hover_idx = resp
+        .hover_pos()
+        .filter(|pos| rect.contains(*pos))
+        .map(|pos| (((pos.x - inner.left()) / dx.max(0.001)).round() as isize).clamp(0, (n - 1) as isize) as usize);
+    let hover_pt = hover_idx.map(|idx| pts[idx]);
     let last_pt = pts.last().copied();
     p.add(egui::epaint::PathShape::line(pts, Stroke::new(1.6, color)));
 
-    if let Some(last_pt) = last_pt {
-        let last_fps = *samples.last().unwrap_or(&0.0);
-        let dot_col = if last_fps < target * 0.65 {
+    let dot_color_for = |fps: f32| {
+        if fps < target * 0.65 {
             BAD
-        } else if last_fps < target * 0.85 {
+        } else if fps < target * 0.85 {
             WARN
         } else {
             color
-        };
+        }
+    };
+
+    if let Some(last_pt) = last_pt {
+        let last_fps = *samples.last().unwrap_or(&0.0);
+        let dot_col = dot_color_for(last_fps);
         p.circle_filled(last_pt, 4.5, dot_col.gamma_multiply(0.28));
         p.circle_filled(last_pt, 2.5, dot_col);
     }
 
-    if min_sample.is_finite() {
+    if let (Some(idx), Some(pt)) = (hover_idx, hover_pt) {
+        let fps = samples[idx];
+        let dot_col = dot_color_for(fps);
+        p.line_segment([pos2(pt.x, inner.top()), pos2(pt.x, inner.bottom())], Stroke::new(1.0, Color32::from_white_alpha(72)));
+        p.circle_filled(pt, 5.5, dot_col.gamma_multiply(0.32));
+        p.circle_filled(pt, 3.0, dot_col);
+        p.circle_stroke(pt, 3.0, Stroke::new(1.0, Color32::WHITE));
+
+        // Floating tooltip on the Tooltip layer so it never clips outside the 30px sparkline.
+        // Gate on `ui.opacity()` so the tooltip doesn't pop in at 100% alpha during panel fades.
+        if ui.opacity() > 0.85 {
+            let ago = if idx + 1 >= n {
+                t!("shell.now").to_string()
+            } else {
+                format!("-{:.1}s", (n - 1 - idx) as f32 * 0.5)
+            };
+            let label = if fps >= 0.5 {
+                format!("{fps:.0} FPS · {:.1} ms · {ago}", 1000.0 / fps)
+            } else {
+                format!("0 FPS · {ago}")
+            };
+            let tp = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, resp.id.with("spark-tip")));
+            let gal = tp.layout_no_wrap(label, theme::strong(10.5), TEXT);
+            let screen = ui.ctx().content_rect();
+            let tip_w = gal.size().x + 14.0;
+            let tip_h = gal.size().y + 8.0;
+            let tx = (pt.x - tip_w * 0.5).clamp(screen.left() + 6.0, (screen.right() - tip_w - 6.0).max(screen.left() + 6.0));
+            let ty = if rect.top() - tip_h - 6.0 >= screen.top() + 4.0 {
+                rect.top() - tip_h - 6.0
+            } else {
+                rect.bottom() + 6.0
+            };
+            let tr = Rect::from_min_size(pos2(tx, ty), vec2(tip_w, tip_h));
+            tp.add(egui::Shadow { offset: [0, 3], blur: 10, spread: 0, color: Color32::from_black_alpha(120) }.as_shape(tr, 6.0));
+            tp.rect_filled(tr, 6.0, CARD);
+            tp.rect_stroke(tr, 6.0, Stroke::new(1.0, dot_col.gamma_multiply(0.75)), StrokeKind::Inside);
+            tp.galley(tr.center() - gal.size() * 0.5, gal, TEXT);
+        }
+    } else if min_sample.is_finite() {
         let stat = format!("{min_sample:.0}–{max_sample:.0}");
         let gal = p.layout_no_wrap(stat, theme::font(9.5), TEXT2);
         let pill = Rect::from_min_size(pos2(inner.right() - gal.size().x - 8.0, inner.top()), vec2(gal.size().x + 6.0, gal.size().y + 2.0));

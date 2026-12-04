@@ -954,21 +954,9 @@ impl App {
             .corner_radius(egui::CornerRadius::same(theme::R_MD))
             .inner_margin(Margin::symmetric(14, 9))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    let (dr, _) = ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover());
-                    ui.painter().circle_filled(dr.center(), 4.2, theme::GOOD);
-                    ui.painter().circle_filled(dr.center(), 7.5, theme::GOOD.gamma_multiply(0.22));
-                    let title = if live_game_name.is_empty() { t!("shell.live_session") } else { live_game_name };
-                    ui.label(egui::RichText::new(t!("shell.is_live", game = title)).font(theme::strong(13.5)).color(TEXT));
-                    let stat = if live_fps >= 1.0 {
-                        format!("{live_players}P · {:.0} FPS", live_fps)
-                    } else {
-                        format!("{live_players}P")
-                    };
-                    shell_chrome::status_pill(ui, &stat, Some(theme::GOOD), false);
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                widgets::action_row(
+                    ui,
+                    |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         if shell_chrome::resume_button(ui, t!("shell.return_to_game")).clicked() {
                             outcome.resume = true;
@@ -985,8 +973,22 @@ impl App {
                         if *confirm_close && shell_chrome::pill_button(ui, t!("common.cancel"), false) {
                             *confirm_close = false;
                         }
-                    });
-                });
+                    },
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        let (dr, _) = ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover());
+                        ui.painter().circle_filled(dr.center(), 4.2, theme::GOOD);
+                        ui.painter().circle_filled(dr.center(), 7.5, theme::GOOD.gamma_multiply(0.22));
+                        let stat = if live_fps >= 1.0 {
+                            format!("{live_players}P · {:.0} FPS", live_fps)
+                        } else {
+                            format!("{live_players}P")
+                        };
+                        shell_chrome::status_pill(ui, &stat, Some(theme::GOOD), false);
+                        let title = if live_game_name.is_empty() { t!("shell.live_session") } else { live_game_name };
+                        ui.add(egui::Label::new(egui::RichText::new(t!("shell.is_live", game = title)).font(theme::strong(13.5)).color(TEXT)).truncate());
+                    },
+                );
             });
 
         // Inline Switch Game confirmation bar when the player clicked Play on another game.
@@ -1092,6 +1094,12 @@ impl App {
         self.settings_page(ui);
         self.snackbar(ui.ctx(), content);
         (self.settings.prefs != before).then(|| (before, self.settings.prefs.clone()))
+    }
+
+    /// Arms `first_focus` on the next embedded Play Together / Settings frame so gamepad
+    /// navigation lands directly inside the panel rather than the top bar.
+    pub(crate) fn request_embedded_focus(&mut self) {
+        self.nav.focus_first = true;
     }
 
     #[cfg(windows)]
