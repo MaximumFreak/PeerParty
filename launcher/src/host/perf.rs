@@ -13,7 +13,8 @@ use super::compositor::CompositorWindow;
 use super::instance::InstanceConn;
 use crate::t;
 
-const SAMPLE_INTERVAL: Duration = Duration::from_millis(500);
+pub const SAMPLE_INTERVAL: Duration = Duration::from_millis(500);
+pub const SAMPLE_SECS: f32 = 0.5;
 const HISTORY_LEN: usize = 60;
 
 /// How a copy's frames currently reach the compositor window.

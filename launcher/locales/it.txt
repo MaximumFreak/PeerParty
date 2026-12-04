@@ -961,3 +961,7 @@ perf.issue_cpu_title = Carico CPU elevato ({pct}%)
 perf.issue_cpu_detail = {threads} thread su {cores} core logici — limitare gli FPS (es. 1/2 refresh) o mantenere il bilanciamento dei core CPU può rendere più fluido il pacing.
 perf.issue_dwm_title = Fallback finestra attivo ({players})
 perf.issue_dwm_detail = Uso di miniature DWM anziché frame GPU zero-copy — rotazione e nitidezza CAS si applicano solo ai riquadri GPU condivisi.
+shell.hint_navigate = Naviga
+shell.hint_scrub = Ispeziona grafico
+shell.room_copied = {code} copiato
+shell.n_running = {n} in esecuzione

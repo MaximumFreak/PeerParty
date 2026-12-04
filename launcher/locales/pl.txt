@@ -977,3 +977,7 @@ perf.issue_cpu_title = Wysokie obciążenie CPU ({pct}%)
 perf.issue_cpu_detail = {threads} wątków na {cores} rdzeniach logicznych — ograniczenie FPS (np. 1/2 odświeżania) lub równoważenie rdzeni CPU poprawi płynność klatek.
 perf.issue_dwm_title = Aktywny tryb awaryjny okna ({players})
 perf.issue_dwm_detail = Używane są miniatury DWM zamiast ramek GPU bez kopiowania — obrót i wyostrzanie CAS działają tylko dla paneli współdzielonych przez GPU.
+shell.hint_navigate = Nawiguj
+shell.hint_scrub = Sprawdź wykres
+shell.room_copied = Skopiowano {code}
+shell.n_running = {n} uruchomiono

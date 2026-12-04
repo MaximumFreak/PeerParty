@@ -41,9 +41,87 @@ pub fn brand_header(ui: &mut egui::Ui, title: &str, live_session: bool) {
     ui.add(egui::Label::new(RichText::new(display).font(theme::strong(15.5)).color(TEXT)).truncate());
 }
 
+/// Tracks a horizontal row of top-bar tabs so the active glassmorphic pill and glowing
+/// bottom accent bar glide smoothly between tabs on switch (matching `widgets::segmented`).
+pub struct TabStrip {
+    id: egui::Id,
+    bg_slot: egui::layers::ShapeIdx,
+    origin_x: Option<f32>,
+    active_rect: Option<Rect>,
+}
+
+impl TabStrip {
+    /// Reserves a background painter slot before laying out `tab_pill_in_strip` items.
+    pub fn begin(ui: &mut egui::Ui, id_salt: impl std::hash::Hash) -> Self {
+        Self {
+            id: ui.make_persistent_id(id_salt),
+            bg_slot: ui.painter().add(egui::Shape::Noop),
+            origin_x: None,
+            active_rect: None,
+        }
+    }
+
+    /// Paints the smoothly sliding active tab pill behind the tab labels and its glowing
+    /// bottom accent bar in front.
+    pub fn finish(self, ui: &mut egui::Ui) {
+        let (Some(origin_x), Some(target)) = (self.origin_x, self.active_rect) else {
+            return;
+        };
+        let dt = if theme::effects() { 0.16 } else { 0.0 };
+        let rel_x = ui.ctx().animate_value_with_time(self.id.with("x"), target.min.x - origin_x, dt);
+        let pw = ui.ctx().animate_value_with_time(self.id.with("w"), target.width(), dt);
+        let pill = Rect::from_min_size(pos2(origin_x + rel_x, target.min.y), vec2(pw.max(0.0), target.height()));
+        let radius = CornerRadius::same(8);
+        let top_hi = Rect::from_min_size(pill.min + vec2(6.0, 1.0), vec2((pill.width() - 12.0).max(0.0), 1.0));
+        let bg_shapes = vec![
+            egui::Shape::rect_filled(pill, radius, ACCENT.gamma_multiply(0.24)),
+            egui::Shape::rect_stroke(pill, radius, Stroke::new(1.0, ACCENT_HI.gamma_multiply(0.55)), StrokeKind::Inside),
+            egui::Shape::rect_filled(top_hi, 0.5, Color32::from_white_alpha(44)),
+        ];
+        ui.painter().set(self.bg_slot, egui::Shape::Vec(bg_shapes));
+
+        let p = ui.painter();
+        let ind_w = (pill.width() - 18.0).clamp(12.0, 28.0);
+        let ind = Rect::from_center_size(pos2(pill.center().x, pill.bottom() - 2.0), vec2(ind_w, 2.5));
+        fx::glow(p, ind, 1.25, ACCENT.gamma_multiply(0.55), 6.0);
+        p.rect_filled(ind, 1.25, ACCENT_HI);
+    }
+}
+
+/// Renders a unified top-bar navigation tab pill inside a [`TabStrip`] whose active
+/// glassmorphic highlight glides smoothly between tabs.
+pub fn tab_pill_in_strip(
+    ui: &mut egui::Ui,
+    strip: &mut TabStrip,
+    icon: Option<Icon>,
+    label: &str,
+    badge: Option<&str>,
+    warn_badge: bool,
+    active: bool,
+) -> Response {
+    let resp = tab_pill_inner(ui, icon, label, badge, warn_badge, active, false);
+    strip.origin_x.get_or_insert(resp.rect.min.x);
+    if active {
+        strip.active_rect = Some(resp.rect);
+    }
+    resp
+}
+
 /// Renders a unified top-bar navigation tab pill with icon, label, optional badge, and smooth
 /// active/hover transitions.
 pub fn tab_pill(ui: &mut egui::Ui, icon: Option<Icon>, label: &str, badge: Option<&str>, warn_badge: bool, active: bool) -> Response {
+    tab_pill_inner(ui, icon, label, badge, warn_badge, active, true)
+}
+
+fn tab_pill_inner(
+    ui: &mut egui::Ui,
+    icon: Option<Icon>,
+    label: &str,
+    badge: Option<&str>,
+    warn_badge: bool,
+    active: bool,
+    draw_active_bg: bool,
+) -> Response {
     let id = ui.make_persistent_id(("shell-tab-pill", label));
     let enabled = ui.is_enabled();
     let preliminary_fg = if !enabled && !active {
@@ -76,12 +154,12 @@ pub fn tab_pill(ui: &mut egui::Ui, icon: Option<Icon>, label: &str, badge: Optio
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), sense);
     let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
     let hov = theme::anim(ui.ctx(), id.with("h"), enabled && (resp.hovered() || widgets::is_focused(&resp)));
-    let act = theme::anim(ui.ctx(), id.with("a"), active);
+    let act = if draw_active_bg { theme::anim(ui.ctx(), id.with("a"), active) } else { 0.0 };
     let press = theme::anim(ui.ctx(), id.with("d"), enabled && resp.is_pointer_button_down_on());
 
     let p = ui.painter();
     let radius = CornerRadius::same(8);
-    if act > 0.01 {
+    if draw_active_bg && act > 0.01 {
         let fill = ACCENT.gamma_multiply((0.24 - 0.04 * press) * act);
         p.rect_filled(rect, radius, fill);
         p.rect_stroke(rect, radius, Stroke::new(1.0, ACCENT_HI.gamma_multiply(0.55 * act)), StrokeKind::Inside);
@@ -92,7 +170,7 @@ pub fn tab_pill(ui: &mut egui::Ui, icon: Option<Icon>, label: &str, badge: Optio
         let ind = Rect::from_center_size(pos2(rect.center().x, rect.bottom() - 2.0), vec2(ind_w, 2.5));
         fx::glow(p, ind, 1.25, ACCENT.gamma_multiply(0.55 * act), 6.0);
         p.rect_filled(ind, 1.25, ACCENT_HI.gamma_multiply(act));
-    } else if hov > 0.01 || press > 0.01 {
+    } else if !active && (hov > 0.01 || press > 0.01) {
         p.rect_filled(rect, radius, CARD_HI.gamma_multiply((hov * 0.85 + press * 0.15).min(1.0)));
         p.rect_stroke(rect, radius, Stroke::new(1.0, theme::line_strong().gamma_multiply(hov)), StrokeKind::Inside);
     }
@@ -418,25 +496,51 @@ pub fn meter_bar(ui: &mut egui::Ui, label: &str, value: &str, frac: f32, color: 
 }
 
 /// Compact 60-sample FPS sparkline with target reference hairline, smooth filled area,
-/// live endpoint indicator, and interactive pointer-hover crosshair + exact readout.
-pub fn sparkline(ui: &mut egui::Ui, samples: &[f32], target_fps: f32, color: Color32, height: f32) {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+/// live endpoint indicator, and interactive pointer-hover OR gamepad/keyboard Left/Right
+/// sample scrubbing. `sample_secs` is the interval between consecutive samples.
+pub fn sparkline(ui: &mut egui::Ui, samples: &[f32], target_fps: f32, sample_secs: f32, color: Color32, height: f32) -> Response {
+    let sense = if samples.len() >= 2 { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), sense);
+    let resp = if samples.len() >= 2 { resp.on_hover_cursor(egui::CursorIcon::Crosshair) } else { resp };
     if !ui.is_rect_visible(rect) {
-        return;
+        return resp;
     }
+    let focused = widgets::is_focused(&resp);
     let p = ui.painter();
     p.rect_filled(rect, 6.0, FIELD);
-    p.rect_stroke(rect, 6.0, Stroke::new(1.0, if resp.hovered() { theme::line_strong() } else { theme::line() }), StrokeKind::Inside);
+    p.rect_stroke(
+        rect,
+        6.0,
+        Stroke::new(1.0, if resp.hovered() || focused { theme::line_strong() } else { theme::line() }),
+        StrokeKind::Inside,
+    );
 
     if samples.len() < 2 {
-        return;
+        let mid_y = rect.center().y;
+        p.line_segment([pos2(rect.left() + 8.0, mid_y), pos2(rect.right() - 8.0, mid_y)], Stroke::new(1.0, Color32::from_white_alpha(16)));
+        return resp;
     }
+
+    let n = samples.len();
+    let scrub_id = resp.id.with("scrub");
+    if resp.has_focus() {
+        ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, egui::EventFilter { horizontal_arrows: true, ..Default::default() }));
+        let (left, right) = ui.input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));
+        let mut ago = ui.ctx().data(|d| d.get_temp::<usize>(scrub_id)).unwrap_or(0).min(n - 1);
+        if left {
+            ago = (ago + 1).min(n - 1);
+        }
+        if right {
+            ago = ago.saturating_sub(1);
+        }
+        ui.ctx().data_mut(|d| d.insert_temp(scrub_id, ago));
+    }
+
     let target = target_fps.max(30.0);
     let max_sample = samples.iter().copied().fold(0.0f32, f32::max);
     let min_sample = samples.iter().copied().fold(f32::INFINITY, f32::min);
     let y_max = (max_sample * 1.12).max(target * 1.08).max(30.0);
     let inner = rect.shrink2(vec2(4.0, 4.0));
-    let n = samples.len();
     let dx = inner.width() / (n.saturating_sub(1).max(1) as f32);
 
     // Subtle target-FPS reference hairline.
@@ -460,7 +564,13 @@ pub fn sparkline(ui: &mut egui::Ui, samples: &[f32], target_fps: f32, color: Col
         .hover_pos()
         .filter(|pos| rect.contains(*pos))
         .map(|pos| (((pos.x - inner.left()) / dx.max(0.001)).round() as isize).clamp(0, (n - 1) as isize) as usize);
-    let hover_pt = hover_idx.map(|idx| pts[idx]);
+    let inspect_idx = hover_idx.or_else(|| {
+        focused.then(|| {
+            let ago = ui.ctx().data(|d| d.get_temp::<usize>(scrub_id)).unwrap_or(0).min(n - 1);
+            n - 1 - ago
+        })
+    });
+    let inspect_pt = inspect_idx.map(|idx| pts[idx]);
     let last_pt = pts.last().copied();
     p.add(egui::epaint::PathShape::line(pts, Stroke::new(1.6, color)));
 
@@ -481,7 +591,7 @@ pub fn sparkline(ui: &mut egui::Ui, samples: &[f32], target_fps: f32, color: Col
         p.circle_filled(last_pt, 2.5, dot_col);
     }
 
-    if let (Some(idx), Some(pt)) = (hover_idx, hover_pt) {
+    if let (Some(idx), Some(pt)) = (inspect_idx, inspect_pt) {
         let fps = samples[idx];
         let dot_col = dot_color_for(fps);
         p.line_segment([pos2(pt.x, inner.top()), pos2(pt.x, inner.bottom())], Stroke::new(1.0, Color32::from_white_alpha(72)));
@@ -492,10 +602,11 @@ pub fn sparkline(ui: &mut egui::Ui, samples: &[f32], target_fps: f32, color: Col
         // Floating tooltip on the Tooltip layer so it never clips outside the 30px sparkline.
         // Gate on `ui.opacity()` so the tooltip doesn't pop in at 100% alpha during panel fades.
         if ui.opacity() > 0.85 {
+            let step = sample_secs.max(0.05);
             let ago = if idx + 1 >= n {
                 t!("shell.now").to_string()
             } else {
-                format!("-{:.1}s", (n - 1 - idx) as f32 * 0.5)
+                format!("-{:.1}s", (n - 1 - idx) as f32 * step)
             };
             let label = if fps >= 0.5 {
                 format!("{fps:.0} FPS · {:.1} ms · {ago}", 1000.0 / fps)
@@ -526,6 +637,9 @@ pub fn sparkline(ui: &mut egui::Ui, samples: &[f32], target_fps: f32, color: Col
         p.rect_filled(pill, 3.0, Color32::from_rgba_unmultiplied(FIELD.r(), FIELD.g(), FIELD.b(), 200));
         p.galley(pill.center() - gal.size() * 0.5, gal, TEXT2);
     }
+
+    widgets::ring(ui, &resp, 6.0);
+    resp
 }
 
 /// Unified 34px bottom hint bar showing keycaps / controller glyphs on the left and a subtle

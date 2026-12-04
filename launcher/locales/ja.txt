@@ -947,3 +947,7 @@ perf.issue_cpu_title = CPU負荷が高い ({pct}%)
 perf.issue_cpu_detail = {cores} 論理コアで {threads} スレッド稼働中 — FPS上限（例: 1/2リフレッシュ）やCPUコア分散の有効化でフレーム間隔が安定します。
 perf.issue_dwm_title = ウィンドウフォールバック稼働中 ({players})
 perf.issue_dwm_detail = ゼロコピーGPUフレームの代わりにDWMサムネイルを使用しています — 回転とCASシャープ化はGPU共有ペインのみに適用されます。
+shell.hint_navigate = 移動
+shell.hint_scrub = グラフを確認
+shell.room_copied = {code} をコピーしました
+shell.n_running = {n} 件実行中

@@ -961,3 +961,7 @@ perf.issue_cpu_title = Alta carga de CPU ({pct}%)
 perf.issue_cpu_detail = {threads} hilos en {cores} núcleos lógicos — limitar FPS (p. ej. 1/2 refresco) o mantener el reparto de núcleos puede suavizar el ritmo de fotogramas.
 perf.issue_dwm_title = Modo ventana alternativo activo ({players})
 perf.issue_dwm_detail = Usando miniaturas DWM en lugar de fotogramas GPU sin copia — la rotación y el enfoque CAS solo se aplican a paneles GPU compartidos.
+shell.hint_navigate = Navegar
+shell.hint_scrub = Inspeccionar gráfico
+shell.room_copied = {code} copiado
+shell.n_running = {n} en ejecución

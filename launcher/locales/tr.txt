@@ -961,3 +961,7 @@ perf.issue_cpu_title = Yüksek CPU yükü (%{pct})
 perf.issue_cpu_detail = {cores} mantıksal çekirdekte {threads} iş parçacığı — FPS sınırlamak (örn. 1/2 yenileme) veya CPU çekirdek dengelemeyi açık tutmak kare akışını yumuşatır.
 perf.issue_dwm_title = Pencere yedeği etkin ({players})
 perf.issue_dwm_detail = Sıfır kopyalı GPU kareleri yerine DWM küçük resimleri kullanılıyor — döndürme ve CAS keskinleştirme yalnızca GPU paylaşımlı bölmelerde çalışır.
+shell.hint_navigate = Gezin
+shell.hint_scrub = Grafiği incele
+shell.room_copied = {code} kopyalandı
+shell.n_running = {n} çalışıyor

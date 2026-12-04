@@ -961,3 +961,7 @@ perf.issue_cpu_title = Charge CPU élevée ({pct}%)
 perf.issue_cpu_detail = {threads} threads sur {cores} cœurs logiques — limiter les FPS (ex. 1/2 rafraîchissement) ou garder l’équilibrage CPU actif peut lisser l’affichage.
 perf.issue_dwm_title = Capture fenêtre de secours active ({players})
 perf.issue_dwm_detail = Utilise des miniatures DWM au lieu de trames GPU zéro-copie — la rotation et la netteté CAS ne s’appliquent qu’aux volets GPU partagés.
+shell.hint_navigate = Naviguer
+shell.hint_scrub = Inspecter le graphe
+shell.room_copied = {code} copié
+shell.n_running = {n} en cours

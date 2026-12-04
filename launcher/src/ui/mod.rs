@@ -1918,16 +1918,18 @@ impl App {
             ui.spacing_mut().item_spacing.x = 6.0;
             shell_chrome::brand_header(ui, "PeerParty", false);
             ui.add_space(10.0);
+            let mut tab_strip = shell_chrome::TabStrip::begin(ui, "launcher-top-tabs");
             for v in View::ALL {
                 let active = self.view == v;
                 let badge = match v {
                     View::Library if !self.lib.entries.is_empty() => Some(self.lib.entries.len().to_string()),
                     _ => None,
                 };
-                if shell_chrome::tab_pill(ui, Some(v.icon()), v.name(), badge.as_deref(), false, active).clicked() {
+                if shell_chrome::tab_pill_in_strip(ui, &mut tab_strip, Some(v.icon()), v.name(), badge.as_deref(), false, active).clicked() {
                     self.open_view(v, false);
                 }
             }
+            tab_strip.finish(ui);
             if self.sessions.sessions.is_empty() {
                 self.sessions.confirm_close = false;
             }
@@ -1977,7 +1979,7 @@ impl App {
                         ui.label(egui::RichText::new(t!("nav.instance_in", game = pend.name, player = pend.player, n = left)).size(12.0).color(TEXT2));
                     } else {
                         let count = self.sessions.sessions.len();
-                        shell_chrome::status_pill(ui, &format!("{count} running"), Some(theme::GOOD), false);
+                        shell_chrome::status_pill(ui, &t!("shell.n_running", n = count), Some(theme::GOOD), false);
                     }
                 } else {
                     shell_chrome::status_pill(ui, &format!("v{}", env!("CARGO_PKG_VERSION")), None, false);

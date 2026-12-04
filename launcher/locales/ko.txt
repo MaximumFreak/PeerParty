@@ -947,3 +947,7 @@ perf.issue_cpu_title = 높은 CPU 부하 ({pct}%)
 perf.issue_cpu_detail = {cores} 논리 코어에서 {threads} 스레드 실행 중 — FPS 제한(예: 1/2 주사율)이나 CPU 코어 분산 유지로 프레임 페이싱을 부드럽게 할 수 있습니다.
 perf.issue_dwm_title = 창 대체 캡처 활성화 ({players})
 perf.issue_dwm_detail = 제로카피 GPU 프레임 대신 DWM 썸네일을 사용 중입니다 — 회전과 CAS 선명화는 GPU 공유 창에만 적용됩니다.
+shell.hint_navigate = 탐색
+shell.hint_scrub = 그래프 확인
+shell.room_copied = {code} 복사됨
+shell.n_running = {n}개 실행 중

@@ -977,3 +977,7 @@ perf.issue_cpu_title = Высокая нагрузка на CPU ({pct}%)
 perf.issue_cpu_detail = {threads} потоков на {cores} логических ядрах — ограничение FPS (например, 1/2 частоты) или балансировка ядер выровняют время кадра.
 perf.issue_dwm_title = Активен резервный захват окна ({players})
 perf.issue_dwm_detail = Используются миниатюры DWM вместо прямых GPU-кадров — поворот и резкость CAS работают только для общих GPU-областей.
+shell.hint_navigate = Навигация
+shell.hint_scrub = Осмотр графика
+shell.room_copied = Скопировано: {code}
+shell.n_running = Запущено: {n}

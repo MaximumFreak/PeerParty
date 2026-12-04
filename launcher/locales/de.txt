@@ -961,3 +961,7 @@ perf.issue_cpu_title = Hohe CPU-Auslastung ({pct}%)
 perf.issue_cpu_detail = {threads} Threads auf {cores} logischen Kernen — ein FPS-Limit (z. B. 1/2 Bildrate) oder aktive CPU-Kernverteilung kann das Frame-Pacing glätten.
 perf.issue_dwm_title = Fenster-Fallback aktiv ({players})
 perf.issue_dwm_detail = Nutzt DWM-Vorschauen statt Zero-Copy-GPU-Frames — Drehung und CAS-Schärfen gelten nur für GPU-geteilte Felder.
+shell.hint_navigate = Navigieren
+shell.hint_scrub = Diagramm prüfen
+shell.room_copied = {code} kopiert
+shell.n_running = {n} aktiv

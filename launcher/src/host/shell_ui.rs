@@ -448,8 +448,10 @@ pub struct ShellUi {
     pad_prev: u32,
     pad_repeat: crate::ui::shared::RepeatTimer,
     focus_panel: bool,
-    tab_anim_at: Instant,
+    tab_anim_at: Option<Instant>,
     tab_slide_dir: f32,
+    room_copied_at: Option<Instant>,
+    sparkline_focused: bool,
     mouse_logged: bool,
     gamebar_tip: bool,
     swap_from: Option<usize>,
@@ -496,13 +498,15 @@ impl ShellUi {
             pad_prev: 0,
             pad_repeat: crate::ui::shared::RepeatTimer::default(),
             focus_panel: false,
-            tab_anim_at: now - Duration::from_secs(1),
+            tab_anim_at: None,
             tab_slide_dir: 0.0,
+            room_copied_at: None,
+            sparkline_focused: false,
             mouse_logged: false,
             gamebar_tip: false,
             swap_from: None,
             confirm_close: false,
-            last_frame: now - Duration::from_secs(1),
+            last_frame: now.checked_sub(Duration::from_secs(1)).unwrap_or(now),
             dirty: false,
         }
     }
@@ -560,7 +564,10 @@ impl ShellUi {
             || (!self.opening && self.stage_t > 0.001)
             || self.stage_gliding
             || self.auto_zoom_pending
-            || (self.animations && self.opening && self.tab_anim_at.elapsed() < Duration::from_secs_f32(TAB_TRANSITION_SECS + 0.015))
+            || (self.animations
+                && self.opening
+                && self.tab_anim_at.is_some_and(|t| t.elapsed() < Duration::from_secs_f32(TAB_TRANSITION_SECS + 0.015)))
+            || self.room_copied_at.is_some_and(|t| t.elapsed() < Duration::from_millis(1850))
     }
 
     /// Switches the active top-level tab with directional cross-fade/slide choreography and
@@ -573,7 +580,7 @@ impl ShellUi {
         let old_idx = tabs.iter().position(|&t| t == self.tab).unwrap_or(0);
         let new_idx = tabs.iter().position(|&t| t == next).unwrap_or(0);
         self.tab_slide_dir = if new_idx >= old_idx { 1.0 } else { -1.0 };
-        self.tab_anim_at = Instant::now();
+        self.tab_anim_at = Some(Instant::now());
         self.tab = next;
         self.swap_from = None;
         self.confirm_close = false;
@@ -677,8 +684,10 @@ impl ShellUi {
         self.alt_down = input::alt_down() || super::desktop::key_down(0x12);
         self.pad_prev = initial_pad;
         self.pad_repeat.reset();
-        self.tab_anim_at = Instant::now() - Duration::from_secs(1);
+        self.tab_anim_at = None;
         self.tab_slide_dir = 0.0;
+        self.room_copied_at = None;
+        self.sparkline_focused = false;
         if !show_pointer {
             widgets::set_nav_mode(true);
             self.arm_panel_focus();
@@ -753,6 +762,8 @@ impl ShellUi {
         self.confirm_close = false;
         self.swap_from = None;
         self.focus_panel = false;
+        self.room_copied_at = None;
+        self.sparkline_focused = false;
         self.pad_repeat.reset();
         self.studio.close();
     }
@@ -1331,6 +1342,7 @@ impl ShellUi {
         actions: &mut Vec<ShellAction>,
         ask_close_shell: &mut bool,
     ) {
+        self.sparkline_focused = false;
         let ease = 1.0 - (1.0 - self.stage_t.clamp(0.0, 1.0)).powi(3);
         let bg_a = if self.stage_t >= 0.99 { 255 } else { (255.0 * ease).round() as u8 };
         let backdrop = Color32::from_rgba_unmultiplied(BG.r(), BG.g(), BG.b(), bg_a);
@@ -1486,6 +1498,7 @@ impl ShellUi {
                         shell_chrome::brand_header(ui, "PeerParty", true);
                         ui.add_space(10.0);
 
+                        let mut tab_strip = shell_chrome::TabStrip::begin(ui, "shell-top-tabs");
                         for &tab in ShellTab::tabs(true) {
                             if tab == ShellTab::Session {
                                 shell_chrome::top_bar_divider(ui);
@@ -1497,10 +1510,11 @@ impl ShellUi {
                                 ShellTab::Library if lib_count > 0 => (Some(lib_count.to_string()), false),
                                 _ => (None, false),
                             };
-                            if shell_chrome::tab_pill(ui, Some(tab.icon()), tab.label(), badge.as_deref(), warn_badge, active).clicked() {
+                            if shell_chrome::tab_pill_in_strip(ui, &mut tab_strip, Some(tab.icon()), tab.label(), badge.as_deref(), warn_badge, active).clicked() {
                                 self.switch_tab(tab, false);
                             }
                         }
+                        tab_strip.finish(ui);
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
@@ -1525,11 +1539,18 @@ impl ShellUi {
                                 self.switch_tab(ShellTab::Performance, false);
                             }
                             if let Some(code) = &view.room_code {
-                                if shell_chrome::status_pill(ui, &t!("shell.room_pill", code = code), Some(ACCENT_HI), true)
+                                let just_copied = self.room_copied_at.is_some_and(|t| t.elapsed() < Duration::from_millis(1800));
+                                let (pill_txt, dot_col) = if just_copied {
+                                    (t!("shell.room_copied", code = code), GOOD)
+                                } else {
+                                    (t!("shell.room_pill", code = code), ACCENT_HI)
+                                };
+                                if shell_chrome::status_pill(ui, &pill_txt, Some(dot_col), true)
                                     .on_hover_text(t!("shell.copy_room_tip"))
                                     .clicked()
                                 {
                                     ui.ctx().copy_text(code.clone());
+                                    self.room_copied_at = Some(Instant::now());
                                 }
                             }
                         });
@@ -1539,7 +1560,7 @@ impl ShellUi {
 
         // 3. Tab body content with subtle 130ms tab-switch cross-fade & directional micro-slide.
         let tab_t = if self.animations {
-            (self.tab_anim_at.elapsed().as_secs_f32() / TAB_TRANSITION_SECS).clamp(0.0, 1.0)
+            self.tab_anim_at.map_or(1.0, |t| (t.elapsed().as_secs_f32() / TAB_TRANSITION_SECS).clamp(0.0, 1.0))
         } else {
             1.0
         };
@@ -1666,8 +1687,10 @@ impl ShellUi {
             }
         }
 
-        // 4. Unified 34px Bottom Hint Bar.
+        // 4. Unified 34px Contextual Bottom Hint Bar.
         let bot_y = screen.y - BOTTOM_BAR_H * ease;
+        let nav_active = widgets::nav_mode();
+        let spark_focused = self.sparkline_focused;
         egui::Area::new(egui::Id::unique("shell-bottom-bar"))
             .order(egui::Order::Foreground)
             .interactable(false)
@@ -1676,25 +1699,78 @@ impl ShellUi {
                 ui.multiply_opacity(ease);
                 ui.set_min_size(vec2(screen.x, BOTTOM_BAR_H));
                 ui.set_max_size(vec2(screen.x, BOTTOM_BAR_H));
-                let lb = pad_connected.then_some(Glyph::Lb);
-                let east = pad_connected.then_some(Glyph::East);
-                let hints: Vec<(Option<Glyph>, &str, &str)> = match self.tab {
-                    ShellTab::Layout => vec![
-                        (lb, if pad_connected { "" } else { "Tab" }, t!("shell.hint_switch_tab")),
-                        (None, "R", t!("shell.hint_rotate")),
-                        (None, "M", t!("shell.hint_monitor")),
-                        (east, "Esc", t!("shell.hint_resume")),
-                    ],
-                    ShellTab::Library => vec![
-                        (lb, if pad_connected { "" } else { "Tab" }, t!("shell.hint_switch_tab")),
-                        (None, t!("shell.key_click"), t!("shell.hint_inspect")),
-                        (east, "Esc", t!("shell.hint_return")),
-                    ],
-                    _ => vec![
-                        (lb, if pad_connected { "" } else { "Tab" }, t!("shell.hint_switch_tab")),
-                        (None, "Shift+Tab", t!("shell.hint_resume")),
-                        (east, "Esc", t!("shell.hint_resume")),
-                    ],
+                let hints: Vec<(Option<Glyph>, &str, &str)> = if pad_connected && nav_active {
+                    match self.tab {
+                        ShellTab::Layout => vec![
+                            (Some(Glyph::Dpad), "", t!("studio.pad_select")),
+                            (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
+                            (Some(Glyph::East), "", t!("shell.hint_resume")),
+                        ],
+                        ShellTab::Library => vec![
+                            (Some(Glyph::Dpad), "", t!("shell.hint_navigate")),
+                            (Some(Glyph::South), "", t!("hint.select")),
+                            (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
+                            (Some(Glyph::East), "", t!("shell.hint_return")),
+                        ],
+                        ShellTab::Performance if spark_focused => vec![
+                            (Some(Glyph::Dpad), "", t!("shell.hint_scrub")),
+                            (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
+                            (Some(Glyph::East), "", t!("shell.hint_resume")),
+                        ],
+                        _ => vec![
+                            (Some(Glyph::Dpad), "", t!("shell.hint_navigate")),
+                            (Some(Glyph::South), "", t!("hint.select")),
+                            (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
+                            (Some(Glyph::East), "", t!("shell.hint_resume")),
+                        ],
+                    }
+                } else if nav_active {
+                    match self.tab {
+                        ShellTab::Layout => vec![
+                            (None, "Tab", t!("shell.hint_switch_tab")),
+                            (None, "R", t!("shell.hint_rotate")),
+                            (None, "M", t!("shell.hint_monitor")),
+                            (None, "Esc", t!("shell.hint_resume")),
+                        ],
+                        ShellTab::Library => vec![
+                            (None, "↑↓", t!("shell.hint_navigate")),
+                            (None, "Enter", t!("hint.select")),
+                            (None, "Tab", t!("shell.hint_switch_tab")),
+                            (None, "Esc", t!("shell.hint_return")),
+                        ],
+                        ShellTab::Performance if spark_focused => vec![
+                            (None, "◀▶", t!("shell.hint_scrub")),
+                            (None, "Tab", t!("shell.hint_switch_tab")),
+                            (None, "Esc", t!("shell.hint_resume")),
+                        ],
+                        _ => vec![
+                            (None, "↑↓", t!("shell.hint_navigate")),
+                            (None, "Enter", t!("hint.select")),
+                            (None, "Tab", t!("shell.hint_switch_tab")),
+                            (None, "Esc", t!("shell.hint_resume")),
+                        ],
+                    }
+                } else {
+                    let lb = pad_connected.then_some(Glyph::Lb);
+                    let east = pad_connected.then_some(Glyph::East);
+                    match self.tab {
+                        ShellTab::Layout => vec![
+                            (lb, if pad_connected { "" } else { "Tab" }, t!("shell.hint_switch_tab")),
+                            (None, "R", t!("shell.hint_rotate")),
+                            (None, "M", t!("shell.hint_monitor")),
+                            (east, "Esc", t!("shell.hint_resume")),
+                        ],
+                        ShellTab::Library => vec![
+                            (lb, if pad_connected { "" } else { "Tab" }, t!("shell.hint_switch_tab")),
+                            (None, t!("shell.key_click"), t!("shell.hint_inspect")),
+                            (east, "Esc", t!("shell.hint_return")),
+                        ],
+                        _ => vec![
+                            (lb, if pad_connected { "" } else { "Tab" }, t!("shell.hint_switch_tab")),
+                            (None, "Shift+Tab", t!("shell.hint_resume")),
+                            (east, "Esc", t!("shell.hint_resume")),
+                        ],
+                    }
                 };
                 let right = format!("PeerParty v{}", env!("CARGO_PKG_VERSION"));
                 shell_chrome::bottom_hint_bar(ui, &hints, pad_style, &right);
@@ -2041,22 +2117,32 @@ impl ShellUi {
                     },
                     |ui| {
                         ui.label(RichText::new(format!("P{}", c.index + 1)).font(theme::strong(12.5)).color(col));
-                        let fps_str = if c.gone {
-                            t!("shell.closed").to_string()
+                        let (fps_str, fps_col) = if c.gone {
+                            (t!("shell.closed").to_string(), TEXT3)
                         } else if c.fps >= 0.5 {
-                            format!("{:.0} FPS ({:.1} ms)", c.fps, c.frame_ms)
+                            let fc = if c.fps < target_fps * 0.65 {
+                                theme::BAD
+                            } else if c.fps < target_fps * 0.85 {
+                                WARN
+                            } else if c.fps >= target_fps * 0.90 {
+                                GOOD
+                            } else {
+                                TEXT
+                            };
+                            (format!("{:.0} FPS ({:.1} ms)", c.fps, c.frame_ms), fc)
                         } else {
-                            t!("studio.starting").to_string()
+                            (t!("studio.starting").to_string(), ACCENT_HI)
                         };
-                        ui.label(RichText::new(fps_str).font(theme::strong(12.0)).color(TEXT));
+                        ui.label(RichText::new(fps_str).font(theme::strong(12.0)).color(fps_col));
                     },
                 );
                 if !c.gone {
-                    if c.fps_history.len() >= 2 {
-                        ui.add_space(2.0);
-                        shell_chrome::sparkline(ui, &c.fps_history, target_fps, col, 30.0);
-                        ui.add_space(2.0);
+                    ui.add_space(2.0);
+                    let sr = shell_chrome::sparkline(ui, &c.fps_history, target_fps, super::perf::SAMPLE_SECS, col, 30.0);
+                    if widgets::is_focused(&sr) {
+                        self.sparkline_focused = true;
                     }
+                    ui.add_space(2.0);
                     let api_str = if c.api.is_empty() { String::new() } else { format!(" · {}", c.api.to_uppercase()) };
                     let vp_str = if c.viewport.0 > 0 { format!(" · {}×{}", c.viewport.0, c.viewport.1) } else { String::new() };
                     let tel = t!(

@@ -961,3 +961,7 @@ perf.issue_cpu_title = High CPU load ({pct}%)
 perf.issue_cpu_detail = {threads} threads across {cores} logical cores — capping FPS (e.g. 1/2 refresh) or keeping CPU core balancing on can smooth frame pacing.
 perf.issue_dwm_title = Window fallback active ({players})
 perf.issue_dwm_detail = Using DWM thumbnails instead of zero-copy GPU frames — rotation and CAS sharpening apply only to GPU-shared panes.
+shell.hint_navigate = Navigate
+shell.hint_scrub = Inspect graph
+shell.room_copied = Copied {code}
+shell.n_running = {n} running

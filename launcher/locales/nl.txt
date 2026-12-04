@@ -961,3 +961,7 @@ perf.issue_cpu_title = Hoge CPU-belasting ({pct}%)
 perf.issue_cpu_detail = {threads} threads over {cores} logische kernen — FPS begrenzen (bijv. 1/2 verversing) of CPU-kernbalancering aan laten kan de frame-pacing vloeiender maken.
 perf.issue_dwm_title = Venster-terugval actief ({players})
 perf.issue_dwm_detail = Gebruikt DWM-miniaturen in plaats van zero-copy GPU-frames — rotatie en CAS-verscherping werken alleen op GPU-gedeelde vakken.
+shell.hint_navigate = Navigeren
+shell.hint_scrub = Grafiek bekijken
+shell.room_copied = {code} gekopieerd
+shell.n_running = {n} actief

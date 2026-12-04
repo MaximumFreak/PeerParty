@@ -947,3 +947,7 @@ perf.issue_cpu_title = CPU 负载过高 ({pct}%)
 perf.issue_cpu_detail = {cores} 个逻辑核心上运行 {threads} 个线程 — 限制帧率（如 1/2 刷新率）或保持开启 CPU 核心均衡可平滑帧节奏。
 perf.issue_dwm_title = 窗口回退捕获已启用 ({players})
 perf.issue_dwm_detail = 正在使用 DWM 缩略图而非零拷贝 GPU 帧 — 旋转和 CAS 锐化仅适用于 GPU 共享画面。
+shell.hint_navigate = 导航
+shell.hint_scrub = 查看图表
+shell.room_copied = 已复制 {code}
+shell.n_running = {n} 个运行中
