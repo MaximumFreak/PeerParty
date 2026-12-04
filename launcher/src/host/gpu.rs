@@ -492,6 +492,13 @@ impl Gpu {
         ui.underlay_deltas.push(delta);
     }
 
+    /// Holds the last presented swap-chain frame without presenting or switching swap chains
+    /// while `panes` is empty (used across `morph_to_session` and `reset_for_launcher`
+    /// handoffs so `SetWindowPos` never races with a half-resized or empty frame).
+    pub fn set_hold_frame(&self, hold: bool) {
+        self.shared.hold_frame.store(hold, Ordering::Release);
+    }
+
     /// Updates GPU Layer 0 (underlay / launcher shell) and queues any `egui` texture deltas.
     #[allow(dead_code)]
     pub fn set_underlay(&self, layer: Option<super::gpu_egui::EguiLayer>, delta: eframe::egui::TexturesDelta) {
@@ -2503,7 +2510,7 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
             set_live(shared, &panes, false);
             continue;
         };
-        if shared.hold_frame.load(Ordering::Acquire) && panes.is_empty() && !has_ui {
+        if shared.hold_frame.load(Ordering::Acquire) && panes.is_empty() {
             set_live(shared, &panes, false);
             dirty = false;
             continue;
@@ -2646,7 +2653,7 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
             failed_luid = None;
             continue;
         };
-        let drawn = r.draw_layered(rtv, &mut panes, &take, underlay.as_ref(), &underlay_cache, overlay.as_ref(), &overlay_cache, stage);
+        let _drawn = r.draw_layered(rtv, &mut panes, &take, underlay.as_ref(), &underlay_cache, overlay.as_ref(), &overlay_cache, stage);
         // IDXGISwapChain::Present (8): 0 = immediate/tearing, 1 = full, 2 = 1/2, 3 = 1/3.
         let (interval, flags) = present_args(sync_interval, r.composition, r.allow_tearing);
         let present_at = std::time::Instant::now();
@@ -2678,8 +2685,15 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
             occluded = Some(std::time::Instant::now());
             set_live(shared, &panes, false);
         }
-        for (i, slot) in drawn {
+        // Signal pace and release fences for every visible pane that produced a frame —
+        // including panes occluded by full-screen shell tabs (such as Library's 1x1 stage)
+        // whose quads were skipped — so running games keep their exact native framerate.
+        for (i, slot_opt) in take.iter().enumerate() {
+            let Some(&(slot, _)) = slot_opt.as_ref() else { continue };
             let p = &mut panes[i];
+            if p.draw.dest.width == 0 || p.draw.dest.height == 0 {
+                continue;
+            }
             let Some(ring) = p.draw.ring.as_ref() else { continue };
             ring.header().presented();
             ring.signal_pace();

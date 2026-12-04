@@ -346,6 +346,13 @@ unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut MorphParams
     }
 
     set_dwm_transitions_disabled(hwnd, true);
+    // Freeze the last presented Launching frame on DWM and keep DirectComposition active
+    // across SetWindowPos + set_sync_interval until `open_shell_launching` presents the
+    // first fullscreen ShellUi frame atomically.
+    if let Some(g) = st.gpu.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        g.set_hold_frame(true);
+        g.set_transparency(true);
+    }
     set_window_corner_preference(hwnd, 1); // DWMWCP_DONOTROUND
     extend_frame_for_shadow(hwnd, 0);
     let style = if params.hidden { COMPOSITOR_STYLE & !WS_VISIBLE } else { COMPOSITOR_STYLE };
@@ -402,7 +409,6 @@ unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut MorphParams
             SetForegroundWindow(hwnd);
         }
     }
-    dwm_flush();
     set_dwm_transitions_disabled(hwnd, false);
     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
     st.dpi.store(dpi, Ordering::Release);
