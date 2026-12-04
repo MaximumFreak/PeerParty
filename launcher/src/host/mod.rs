@@ -1785,10 +1785,20 @@ impl SessionHost {
             } else {
                 "Waiting for controller…".into()
             };
+            let visual_state = if inst.gone {
+                shell_ui::PaneVisualState::Closed
+            } else if self.compositor.as_ref().is_some_and(|c| c.is_gpu_live(i)) {
+                shell_ui::PaneVisualState::GpuLive
+            } else if self.compositor.as_ref().is_some_and(|c| c.has_window(i)) {
+                shell_ui::PaneVisualState::FallbackLive
+            } else {
+                shell_ui::PaneVisualState::Starting
+            };
             players.push(shell_ui::ShellPlayerRow {
                 index: i,
                 name,
                 gone: inst.gone,
+                visual_state,
                 muted: self.audio.is_muted(inst.pid),
                 zoomed: self.compositor.as_ref().is_some_and(|c| c.zoomed() && c.focused() == i),
                 monitor: self.compositor.as_ref().map_or(0, |c| c.pane_monitor(i) as u8),
@@ -1804,6 +1814,7 @@ impl SessionHost {
                 index: i,
                 name: format!("Player {}", i + 1),
                 gone: false,
+                visual_state: shell_ui::PaneVisualState::Waiting,
                 muted: false,
                 zoomed: false,
                 monitor: self.compositor.as_ref().map_or(0, |c| c.pane_monitor(i) as u8),

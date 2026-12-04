@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, CursorIcon, Key, Modifiers, OutputCommand, PointerButton, Pos2, Rect, pos2, vec2};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{BLACK_BRUSH, GetStockObject, HBRUSH, ScreenToClient};
+use windows_sys::Win32::Graphics::Gdi::{BLACK_BRUSH, GetStockObject, HBRUSH, ScreenToClient, ValidateRect};
 use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
@@ -277,6 +277,37 @@ fn set_window_corner_preference(hwnd: HWND, pref: i32) {
     }
 }
 
+/// Enables or disables DWM window transition animations (`DWMWA_TRANSITIONS_FORCEDISABLED`)
+/// so restoring desktop chrome does not play a jarring bounce animation.
+fn set_dwm_transitions_disabled(hwnd: HWND, disabled: bool) {
+    if let Some(f) = dwm_set_window_attribute() {
+        let val = i32::from(disabled);
+        unsafe {
+            let _ = f(hwnd, 3, &val, 4);
+        }
+    }
+}
+
+/// Waits for DWM to complete the current composition pass so the newly presented frame is
+/// visible before re-enabling DWM transition animations.
+fn dwm_flush() {
+    type FlushFn = unsafe extern "system" fn() -> i32;
+    static FN: std::sync::OnceLock<Option<FlushFn>> = std::sync::OnceLock::new();
+    let f = *FN.get_or_init(|| {
+        let dll = wide("dwmapi.dll");
+        let h = unsafe { LoadLibraryExW(dll.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+        if h.is_null() {
+            return None;
+        }
+        unsafe { GetProcAddress(h, c"DwmFlush".as_ptr().cast()) }.map(|p| unsafe { std::mem::transmute(p) })
+    });
+    if let Some(f) = f {
+        unsafe {
+            let _ = f();
+        }
+    }
+}
+
 /// Morphs the single persistent `hwnd` in-place from windowed/maximized Launcher mode to
 /// borderless fullscreen Session mode (zero non-client border, game title/icon, live `Gpu`
 /// handoff). Runs synchronously on `hwnd`'s owning thread via `WM_APP_MORPH_TO_SESSION`.
@@ -384,19 +415,15 @@ unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut MorphParams
 }
 
 /// Applies the saved desktop window style and `WINDOWPLACEMENT` (called either immediately
-/// or after painting the Library frame and gliding smoothly from fullscreen).
+/// or after painting the Library frame and gliding smoothly from fullscreen). Callers keep
+/// `DWMWA_TRANSITIONS_FORCEDISABLED` active until after the restored frame presents and
+/// `dwm_flush()` completes.
 unsafe fn finish_window_restore(hwnd: HWND, st: &ShellState) {
     st.fullscreen_morphed.store(false, Ordering::Release);
     *st.saved_screen_rect.lock().unwrap_or_else(|e| e.into_inner()) = None;
     set_window_corner_preference(hwnd, 0); // DWMWCP_DEFAULT
-    // Suppress DWM's jarring maximize/restore bounce animation while swapping chrome back on.
-    if let Some(f) = dwm_set_window_attribute() {
-        let disable = 1i32;
-        unsafe {
-            let _ = f(hwnd, 3, &disable, 4); // DWMWA_TRANSITIONS_FORCEDISABLED
-        }
-    }
     st.restoring_placement.store(true, Ordering::Release);
+    let couch = st.couch.load(Ordering::Relaxed);
     if let Some(mut wp) = st.saved_wp.lock().unwrap_or_else(|e| e.into_inner()).take() {
         let want_max = wp.showCmd == SW_SHOWMAXIMIZED as u32
             || (wp.showCmd == SW_SHOWMINIMIZED as u32 && (wp.flags & WPF_RESTORETOMAXIMIZED) != 0);
@@ -405,27 +432,28 @@ unsafe fn finish_window_restore(hwnd: HWND, st: &ShellState) {
         }
         unsafe {
             SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_OVERLAPPEDWINDOW | WS_VISIBLE) as isize);
+        }
+        if !couch {
+            extend_frame_for_shadow(hwnd, 1);
+        }
+        unsafe {
             SetWindowPlacement(hwnd, &wp);
-            SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+            SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOREDRAW);
             SetForegroundWindow(hwnd);
         }
     } else {
         unsafe {
             SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_OVERLAPPEDWINDOW | WS_VISIBLE) as isize);
-            SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        }
+        if !couch {
+            extend_frame_for_shadow(hwnd, 1);
+        }
+        unsafe {
+            SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOREDRAW | SWP_SHOWWINDOW);
             SetForegroundWindow(hwnd);
         }
     }
-    if !st.couch.load(Ordering::Relaxed) {
-        extend_frame_for_shadow(hwnd, 1);
-    }
     st.restoring_placement.store(false, Ordering::Release);
-    if let Some(f) = dwm_set_window_attribute() {
-        let enable = 0i32;
-        unsafe {
-            let _ = f(hwnd, 3, &enable, 4);
-        }
-    }
     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
     st.dpi.store(dpi, Ordering::Release);
     st.resized.store(true, Ordering::Release);
@@ -472,7 +500,9 @@ unsafe fn restore_to_launcher(hwnd: HWND, st: &ShellState, keep_fullscreen: bool
     }
 
     if !keep_fullscreen && !defer_geometry && !st.couch.load(Ordering::Relaxed) {
+        set_dwm_transitions_disabled(hwnd, true);
         unsafe { finish_window_restore(hwnd, st) };
+        set_dwm_transitions_disabled(hwnd, false);
     }
 
     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
@@ -768,6 +798,17 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             0
         }
         WM_ERASEBKGND => 1,
+        WM_PAINT => {
+            // D3D11/DComp owns the entire surface; validate immediately so DefWindowProcW
+            // never paints BLACK_BRUSH over the live swap chain.
+            unsafe { ValidateRect(hwnd, std::ptr::null()) };
+            0
+        }
+        WM_NCACTIVATE if !st.couch.load(Ordering::Relaxed) && !st.fullscreen_morphed.load(Ordering::Acquire) => {
+            // Pass lParam = -1 so Win32 updates activation state without painting default
+            // non-client titlebar/border chrome over our custom D3D11 top bar.
+            unsafe { DefWindowProcW(hwnd, msg, wp, -1) }
+        }
         WM_NCHITTEST if !st.couch.load(Ordering::Relaxed) && !st.fullscreen_morphed.load(Ordering::Acquire) => {
             let hit = unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
             if hit != HTCLIENT as isize {
@@ -1279,8 +1320,49 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                     app.queue_inprocess_switch(req);
                 }
 
-                // Helper to paint one Library frame and optionally wait for DXGI Present().
-                let mut paint_library = |wait_present: bool| {
+                // Queue `TexturesDelta` directly into `Gpu` in pass order during offscreen
+                // warm-up so font-atlas and decoded cover textures are never lost if the
+                // window minimizes or closes before the first `set_underlay`.
+                if evicted && unsafe { IsIconic(hwnd) } == 0 {
+                    let (cw, ch) = client_size(hwnd);
+                    let dpi_cur = unsafe { GetDpiForWindow(hwnd) }.max(96);
+                    state.dpi.store(dpi_cur, Ordering::Release);
+                    let ppp = dpi_cur as f32 / 96.0;
+                    let screen = vec2(cw as f32 / ppp, ch as f32 / ppp);
+                    let warm_start = Instant::now();
+                    for pass in 0..2 {
+                        let mut raw = egui::RawInput {
+                            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
+                            time: Some(started.elapsed().as_secs_f64()),
+                            focused: state.focused.load(Ordering::Acquire),
+                            ..Default::default()
+                        };
+                        raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+                        app.set_window_chrome(!couch, unsafe { IsZoomed(hwnd) != 0 });
+                        app.step_logic(&ctx);
+                        let out = ctx.run_ui(raw, |ui| app.draw_frame(ui));
+                        if let Some(g) = state.gpu.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                            g.queue_underlay_delta(out.textures_delta);
+                        } else {
+                            let mut td = out.textures_delta;
+                            td.clear();
+                        }
+                        if pass == 0 {
+                            // Give background cover-art decoders up to ~45 ms to finish
+                            // visible thumbnails before pass 1 settles Frame 0 layout.
+                            while warm_start.elapsed() < Duration::from_millis(45) {
+                                if !ctx.has_requested_repaint() && !state.repaint.swap(false, Ordering::AcqRel) {
+                                    break;
+                                }
+                                std::thread::sleep(Duration::from_millis(6));
+                            }
+                        }
+                    }
+                }
+
+                // Helper to paint one Library frame and optionally wait for DXGI Present()
+                // at the current client size.
+                let mut paint_library = |wait_timeout: Option<Duration>| {
                     if unsafe { IsIconic(hwnd) } != 0 {
                         return;
                     }
@@ -1304,20 +1386,23 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                     if let Some(g) = guard.as_ref() {
                         let before = g.present_seq();
                         g.set_underlay(Some(EguiLayer { shapes, pixels_per_point: ppp }), out.textures_delta);
-                        if wait_present {
-                            g.wait_for_present(before, Duration::from_millis(120));
+                        if let Some(timeout) = wait_timeout {
+                            g.wait_for_present_size(hwnd, before, (cw, ch), timeout);
                         }
+                    } else {
+                        let mut td = out.textures_delta;
+                        td.clear();
                     }
                 };
 
                 // Restore desktop window chrome & placement (if morphed and not couch) without
-                // double-painting or bouncing when returning to a maximized window.
+                // black flashes or DWM bounce animations.
                 if !couch && state.fullscreen_morphed.load(Ordering::Acquire) {
                     let glide_target = *state.saved_screen_rect.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(dst) = glide_target {
-                        // Paint Library first while still borderless fullscreen so the glide
-                        // starts on a live Library frame with zero black/stale flash.
-                        paint_library(true);
+                        // Paint warmed-up Library first while still borderless fullscreen so the
+                        // glide starts on a live Library frame with zero black/stale flash.
+                        paint_library(Some(Duration::from_millis(120)));
                         let mut src: RECT = unsafe { std::mem::zeroed() };
                         if unsafe { GetWindowRect(hwnd, &mut src) } != 0
                             && (src.left != dst.left || src.top != dst.top || src.right != dst.right || src.bottom != dst.bottom)
@@ -1351,11 +1436,11 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                                 if state.close_requested.load(Ordering::Acquire) {
                                     break;
                                 }
-                                paint_library(false);
+                                paint_library(Some(Duration::from_millis(20)));
                                 if t >= 1.0 {
                                     break;
                                 }
-                                std::thread::sleep(Duration::from_millis(12));
+                                std::thread::sleep(Duration::from_millis(4));
                             }
                             state.restoring_placement.store(false, Ordering::Release);
                         }
@@ -1363,16 +1448,24 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                             app_slot = Some(app);
                             break;
                         }
+                        set_dwm_transitions_disabled(hwnd, true);
                         unsafe { finish_window_restore(hwnd, &state) };
-                        paint_library(true);
+                        paint_library(Some(Duration::from_millis(120)));
+                        dwm_flush();
+                        set_dwm_transitions_disabled(hwnd, false);
                     } else {
-                        // Restoring to maximized (no floating glide): apply placement first with
-                        // DWM transitions disabled so Library paints once at its final maximized size.
+                        // Restoring to maximized: paint warmed-up Library at fullscreen first so
+                        // DWM holds a live Library frame during the style/size swap, then restore
+                        // with DWM transitions disabled and flush before re-enabling transitions.
+                        paint_library(Some(Duration::from_millis(120)));
+                        set_dwm_transitions_disabled(hwnd, true);
                         unsafe { finish_window_restore(hwnd, &state) };
-                        paint_library(true);
+                        paint_library(Some(Duration::from_millis(120)));
+                        dwm_flush();
+                        set_dwm_transitions_disabled(hwnd, false);
                     }
                 } else {
-                    paint_library(true);
+                    paint_library(Some(Duration::from_millis(120)));
                 }
 
                 state.session_restored.store(false, Ordering::Release);

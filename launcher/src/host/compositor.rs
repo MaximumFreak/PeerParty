@@ -452,6 +452,21 @@ impl CompositorWindow {
         }
     }
 
+    /// True if pane `i` has an attached game window (used to distinguish window-capture
+    /// fallback from a copy that is still starting).
+    pub fn has_window(&self, i: usize) -> bool {
+        #[cfg(windows)]
+        {
+            let m = self.pane_monitor(i);
+            return self.outputs.get(m).and_then(Option::as_ref).is_some_and(|w| w.has_window(i));
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = i;
+            false
+        }
+    }
+
     /// Sets the virtual render scale percentage (`50..=100`) and whether CAS sharpening
     /// runs on upscaled panes.
     pub fn set_quality(&mut self, render_scale: u8, upscale: bool) {
@@ -1644,6 +1659,15 @@ impl CompositorWindow {
 
 }
 
+/// True when a DWM fallback thumbnail should be visible. DWM thumbnails always composite
+/// above DirectComposition (`IDCompositionTarget`), so they are suppressed whenever
+/// `stage_transform` is active (zoomed-out shell) to avoid slicing off shell pills,
+/// cursors, Layout Studio handles, and popups.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn dwm_thumbnail_visible(stage_active: bool, dest: PaneRect) -> bool {
+    !stage_active && dest.width > 0 && dest.height > 0
+}
+
 #[cfg(windows)]
 pub(crate) mod win {
     use std::path::Path;
@@ -1809,6 +1833,7 @@ pub(crate) mod win {
         cursor_dirty: AtomicBool,
         focused_dest: [AtomicI32; 4],
         last_move: AtomicU64,
+        stage_active: AtomicBool,
         labels: Mutex<Vec<(usize, PaneRect, String)>>,
     }
 
@@ -1822,6 +1847,7 @@ pub(crate) mod win {
                 cursor_dirty: AtomicBool::new(false),
                 focused_dest: [const { AtomicI32::new(0) }; 4],
                 last_move: AtomicU64::new(NO_CLICK),
+                stage_active: AtomicBool::new(false),
                 labels: Mutex::new(Vec::new()),
             }
         }
@@ -2235,6 +2261,10 @@ pub(crate) mod win {
             return;
         }
         unsafe { FillRect(dc, &ps.rcPaint, GetStockObject(BLACK_BRUSH) as HBRUSH) };
+        if wd.is_some_and(|d| d.stage_active.load(Ordering::Acquire)) {
+            unsafe { EndPaint(h, &ps) };
+            return;
+        }
         let labels = wd.and_then(|d| d.labels.lock().ok().map(|l| l.clone())).unwrap_or_default();
         unsafe {
             SetBkMode(dc, TRANSPARENT as i32);
@@ -3703,8 +3733,7 @@ pub(crate) mod win {
                 }
                 return;
             }
-            let mapped = self.stage_transform.map_or(dest, |st| st.map_rect(dest));
-            let visible = dest.width > 0 && dest.height > 0 && mapped.width > 2 && mapped.height > 2;
+            let visible = super::dwm_thumbnail_visible(self.stage_transform.is_some(), dest);
             if visible && s.thumbnail == 0
                 && let Some(dwm) = dwm
             {
@@ -3713,10 +3742,10 @@ pub(crate) mod win {
                     s.thumbnail = thumb;
                 }
             }
-            let (w, h) = (i32::try_from(mapped.width).unwrap_or(i32::MAX), i32::try_from(mapped.height).unwrap_or(i32::MAX));
+            let (w, h) = (i32::try_from(dest.width).unwrap_or(i32::MAX), i32::try_from(dest.height).unwrap_or(i32::MAX));
             let props = ThumbnailProperties {
                 flags: DWM_TNP_RECTDESTINATION | DWM_TNP_OPACITY | DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY,
-                destination: RECT { left: mapped.x, top: mapped.y, right: mapped.x.saturating_add(w), bottom: mapped.y.saturating_add(h) },
+                destination: RECT { left: dest.x, top: dest.y, right: dest.x.saturating_add(w), bottom: dest.y.saturating_add(h) },
                 source: RECT { left: 0, top: 0, right: 0, bottom: 0 },
                 opacity: 255,
                 visible: BOOL::from(visible),
@@ -3727,7 +3756,12 @@ pub(crate) mod win {
             }
         }
 
-        /// Updates the stage zoom transform for both GPU panes and DWM fallback thumbnails.
+        pub fn has_window(&self, i: usize) -> bool {
+            self.shown.get(i).is_some_and(Option::is_some)
+        }
+
+        /// Updates the stage zoom transform for GPU panes, suppressing DWM fallback
+        /// thumbnails while zoomed out so they cannot composite above DirectComposition.
         pub fn set_stage_transform(&mut self, stage: Option<crate::host::gpu::StageTransform>) {
             if let Some(gpu) = self.gpu.as_ref() {
                 gpu.set_stage_transform(stage);
@@ -3736,13 +3770,16 @@ pub(crate) mod win {
                 return;
             }
             self.stage_transform = stage;
+            self.data().stage_active.store(stage.is_some(), Ordering::Release);
+            if stage.is_none() {
+                unsafe { windows_sys::Win32::Graphics::Gdi::InvalidateRect(self.hwnd, std::ptr::null(), 1) };
+            }
             let Some(dwm) = dwm() else { return };
             for s in self.shown.iter_mut().flatten() {
                 if s.drawn {
                     continue;
                 }
-                let mapped = stage.map_or(s.dest, |st| st.map_rect(s.dest));
-                let visible = s.dest.width > 0 && s.dest.height > 0 && mapped.width > 2 && mapped.height > 2;
+                let visible = super::dwm_thumbnail_visible(stage.is_some(), s.dest);
                 if visible && s.thumbnail == 0 {
                     let mut thumb: Thumbnail = 0;
                     if unsafe { (dwm.register)(self.hwnd, s.source as HWND, &mut thumb) } >= 0 {
@@ -3750,10 +3787,10 @@ pub(crate) mod win {
                     }
                 }
                 if s.thumbnail != 0 {
-                    let (w, h) = (i32::try_from(mapped.width).unwrap_or(i32::MAX), i32::try_from(mapped.height).unwrap_or(i32::MAX));
+                    let (w, h) = (i32::try_from(s.dest.width).unwrap_or(i32::MAX), i32::try_from(s.dest.height).unwrap_or(i32::MAX));
                     let props = ThumbnailProperties {
                         flags: DWM_TNP_RECTDESTINATION | DWM_TNP_OPACITY | DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY,
-                        destination: RECT { left: mapped.x, top: mapped.y, right: mapped.x.saturating_add(w), bottom: mapped.y.saturating_add(h) },
+                        destination: RECT { left: s.dest.x, top: s.dest.y, right: s.dest.x.saturating_add(w), bottom: s.dest.y.saturating_add(h) },
                         source: RECT { left: 0, top: 0, right: 0, bottom: 0 },
                         opacity: 255,
                         visible: BOOL::from(visible),
@@ -4200,5 +4237,18 @@ mod tests {
         assert_eq!(c.cycle_layout(), &LayoutPreset::TopTwo);
         assert_eq!(c.cycle_layout(), &LayoutPreset::BottomTwo);
         assert_eq!(c.cycle_layout(), &LayoutPreset::Horizontal);
+    }
+
+    #[test]
+    fn dwm_thumbnails_suppressed_while_stage_transform_active() {
+        let pane = r(0, 0, 960, 1080);
+        let empty = r(0, 0, 0, 0);
+        // Fullscreen gameplay (`stage_transform == None`): visible iff dest has area.
+        assert!(dwm_thumbnail_visible(false, pane));
+        assert!(!dwm_thumbnail_visible(false, empty));
+        // Zoomed-out shell (`stage_transform == Some(_)`): always suppressed so DWM
+        // thumbnails never composite above DirectComposition shell UI.
+        assert!(!dwm_thumbnail_visible(true, pane));
+        assert!(!dwm_thumbnail_visible(true, empty));
     }
 }

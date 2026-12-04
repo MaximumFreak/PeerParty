@@ -111,11 +111,24 @@ pub struct ShellSessionView {
     pub closing: bool,
 }
 
+/// Per-pane visual rendering state used by the zoomed-out shell to draw crisp dark
+/// placeholder cards for panes not yet composited live on the GPU.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PaneVisualState {
+    GpuLive,
+    #[default]
+    Starting,
+    Waiting,
+    FallbackLive,
+    Closed,
+}
+
 #[derive(Clone, Debug)]
 pub struct ShellPlayerRow {
     pub index: usize,
     pub name: String,
     pub gone: bool,
+    pub visual_state: PaneVisualState,
     pub muted: bool,
     pub zoomed: bool,
     #[allow(dead_code)]
@@ -236,6 +249,18 @@ fn fit_in(avail_w: f32, avail_h: f32, aspect: f32) -> (f32, f32) {
         let w = avail_w;
         (w, w / aspect.max(0.1))
     }
+}
+
+/// Maps a normalized `PaneSlot` rectangle (`0..=NORM_SCALE`) into `stage_rect` logical
+/// points, clamped strictly inside `stage_rect`.
+pub(crate) fn map_slot_to_stage(slot: &PaneSlot, stage_rect: Rect) -> Rect {
+    let scale = f32::from(peerparty_protocol::session::NORM_SCALE);
+    let r = slot.rect;
+    let x0 = stage_rect.left() + (f32::from(r.x) / scale) * stage_rect.width();
+    let y0 = stage_rect.top() + (f32::from(r.y) / scale) * stage_rect.height();
+    let w = ((f32::from(r.w) / scale) * stage_rect.width()).max(0.0);
+    let h = ((f32::from(r.h) / scale) * stage_rect.height()).max(0.0);
+    Rect::from_min_size(pos2(x0, y0), vec2(w, h)).intersect(stage_rect)
 }
 
 /// Translates a Win32/X11 virtual key into an `egui::Key` for full text & keyboard navigation
@@ -1219,8 +1244,49 @@ impl ShellUi {
             bg_painter.rect_filled(Rect::from_min_max(pos2(0.0, sr.top()), pos2(sr.left().max(0.0), sr.bottom())), 0.0, backdrop);
             bg_painter.rect_filled(Rect::from_min_max(pos2(sr.right().min(screen.x), sr.top()), pos2(screen.x, sr.bottom())), 0.0, backdrop);
 
-            // Crisp stage frame bezel + hover Resume pill + multi-monitor quick switcher.
+            // Crisp stage frame bezel + non-GPU pane placeholders + hover Resume pill + multi-monitor quick switcher.
             if ease > 0.05 {
+                if view.closing {
+                    let scrim = Color32::from_rgba_unmultiplied(BG.r(), BG.g(), BG.b(), (245.0 * ease).round() as u8);
+                    bg_painter.rect_filled(sr, 0.0, scrim);
+                } else if self.tab != ShellTab::Layout && sr.width() > 60.0 && sr.height() > 40.0 {
+                    for (i, slot) in self.studio.slots.iter().enumerate() {
+                        if usize::from(slot.monitor) != self.studio.active_monitor {
+                            continue;
+                        }
+                        if let Some(z) = studio_info.zoomed && z != i {
+                            continue;
+                        }
+                        let visual = view.players.get(i).map_or(PaneVisualState::Waiting, |p| p.visual_state);
+                        if visual == PaneVisualState::GpuLive {
+                            continue;
+                        }
+                        let mapped = if studio_info.zoomed == Some(i) { sr } else { map_slot_to_stage(slot, sr) };
+                        if mapped.width() < 24.0 || mapped.height() < 16.0 {
+                            continue;
+                        }
+                        let card = mapped.shrink(2.0);
+                        let fill = Color32::from_rgba_unmultiplied(16, 20, 30, (238.0 * ease).round() as u8);
+                        bg_painter.rect_filled(card, 6.0, fill);
+                        bg_painter.rect_stroke(card, 6.0, Stroke::new(1.0, theme::line().gamma_multiply(ease)), StrokeKind::Inside);
+                        let (lbl, col) = match visual {
+                            PaneVisualState::GpuLive => continue,
+                            PaneVisualState::Starting => (format!("Player {} · Starting…", i + 1), TEXT2),
+                            PaneVisualState::Waiting => (format!("Player {} · Starting soon…", i + 1), TEXT3),
+                            PaneVisualState::FallbackLive => (format!("Player {} · Live (window capture)", i + 1), GOOD),
+                            PaneVisualState::Closed => (format!("Player {} · Game closed", i + 1), TEXT3),
+                        };
+                        let max_w = (card.width() - 16.0).max(20.0);
+                        let mut font_px = (card.height() * 0.065).clamp(10.0, 15.0);
+                        let mut gal = bg_painter.layout_no_wrap(lbl.clone(), theme::strong(font_px), col.gamma_multiply(ease));
+                        if gal.size().x > max_w {
+                            font_px = (font_px * (max_w / gal.size().x.max(1.0))).clamp(9.0, 15.0);
+                            gal = bg_painter.layout(lbl, theme::strong(font_px), col.gamma_multiply(ease), max_w);
+                        }
+                        let clipped = bg_painter.with_clip_rect(card);
+                        clipped.galley(card.center() - gal.size() * 0.5, gal, col.gamma_multiply(ease));
+                    }
+                }
                 let outer_glow = ACCENT.gamma_multiply(0.18 * ease);
                 let border_col = ACCENT.gamma_multiply(0.62 * ease);
                 bg_painter.rect_stroke(sr.expand(4.0), CornerRadius::same(13), Stroke::new(3.0, outer_glow), StrokeKind::Outside);
@@ -1973,5 +2039,24 @@ mod tests {
         if let Some((_, mut td)) = layer {
             td.clear();
         }
+    }
+
+    #[test]
+    fn pane_placeholders_map_strictly_inside_stage_rect_at_125_dpi() {
+        let ppp = 1.25f32;
+        let screen_pt = vec2(3440.0 / ppp, 1440.0 / ppp);
+        let stage = compute_stage_rect(screen_pt, ShellTab::Session, 1.0);
+        let left_slot = PaneSlot::new(peerparty_protocol::session::NormRect::from_f32(0.0, 0.0, 0.5, 1.0));
+        let right_slot = PaneSlot::new(peerparty_protocol::session::NormRect::from_f32(0.5, 0.0, 0.5, 1.0));
+
+        let left = map_slot_to_stage(&left_slot, stage);
+        let right = map_slot_to_stage(&right_slot, stage);
+
+        assert!(stage.contains_rect(left), "left={left:?} stage={stage:?}");
+        assert!(stage.contains_rect(right), "right={right:?} stage={stage:?}");
+        assert!((left.right() - right.left()).abs() < 0.01);
+        assert!((left.width() + right.width() - stage.width()).abs() < 0.5);
+        assert!((left.height() - stage.height()).abs() < 0.5);
+        assert!((right.height() - stage.height()).abs() < 0.5);
     }
 }

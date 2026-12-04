@@ -345,6 +345,8 @@ struct Shared {
     session_any_visible: AtomicBool,
     /// Monotonic counter incremented after each successful DXGI `Present()`.
     presented_rev: std::sync::atomic::AtomicU64,
+    /// Packed `(width << 32) | height` of the swap chain at the latest `Present()`.
+    presented_size: std::sync::atomic::AtomicU64,
     /// When true (during `reset_for_launcher`), hold the last presented frame instead of
     /// clearing to black when `panes.is_empty() && !has_ui`.
     hold_frame: AtomicBool,
@@ -427,6 +429,7 @@ impl Gpu {
             need_transparency: AtomicBool::new(true),
             session_any_visible: AtomicBool::new(false),
             presented_rev: std::sync::atomic::AtomicU64::new(0),
+            presented_size: std::sync::atomic::AtomicU64::new(0),
             hold_frame: AtomicBool::new(false),
             quit: AtomicBool::new(false),
         });
@@ -477,6 +480,16 @@ impl Gpu {
     /// Whether pane `i` is drawn here (its thumbnail hidden).
     pub fn live(&self, i: usize) -> bool {
         self.shared.live.lock().unwrap_or_else(|e| e.into_inner()).get(i).copied().unwrap_or(false)
+    }
+
+    /// Queues an `egui` underlay texture delta in-order without waking the render thread
+    /// (used by offscreen warm-up passes prior to submitting the first `set_underlay`).
+    pub fn queue_underlay_delta(&self, delta: eframe::egui::TexturesDelta) {
+        if delta.is_empty() {
+            return;
+        }
+        let mut ui = self.shared.ui.lock().unwrap_or_else(|e| e.into_inner());
+        ui.underlay_deltas.push(delta);
     }
 
     /// Updates GPU Layer 0 (underlay / launcher shell) and queues any `egui` texture deltas.
@@ -595,9 +608,44 @@ impl Gpu {
 
     /// Waits up to `timeout` for the render thread to complete at least one `Present()`
     /// past `after`, ensuring seamless zero-flash window handoffs.
+    #[allow(dead_code)]
     pub fn wait_for_present(&self, after: u64, timeout: std::time::Duration) {
         let deadline = std::time::Instant::now() + timeout;
         while self.shared.presented_rev.load(Ordering::Acquire) <= after && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    /// Waits up to `timeout` for the render thread to complete a `Present()` past `after`
+    /// at `size` (when non-zero), pumping inter-thread sent messages so DXGI calls on the
+    /// render thread never stall the window thread, and returning early if minimized or
+    /// resized again mid-wait.
+    pub fn wait_for_present_size(&self, hwnd: HWND, after: u64, size: (u32, u32), timeout: std::time::Duration) {
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, IsIconic, MSG, PM_NOREMOVE, PeekMessageW};
+        let want = if size.0 > 0 && size.1 > 0 { ((size.0 as u64) << 32) | (size.1 as u64) } else { 0 };
+        let deadline = std::time::Instant::now() + timeout;
+        while std::time::Instant::now() < deadline {
+            if unsafe { IsIconic(hwnd) } != 0 {
+                break;
+            }
+            let mut msg: MSG = unsafe { std::mem::zeroed() };
+            unsafe {
+                let _ = PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
+            }
+            let rev = self.shared.presented_rev.load(Ordering::Acquire);
+            if rev > after {
+                if want == 0 || self.shared.presented_size.load(Ordering::Acquire) == want {
+                    break;
+                }
+                let mut r: RECT = unsafe { std::mem::zeroed() };
+                if unsafe { GetClientRect(hwnd, &mut r) } != 0 {
+                    let cur = (((r.right - r.left).max(1) as u64) << 32) | ((r.bottom - r.top).max(1) as u64);
+                    if cur != want {
+                        break;
+                    }
+                }
+            }
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
     }
@@ -892,6 +940,9 @@ struct Renderer {
     dcomp_dev: usize,
     dcomp_target: usize,
     dcomp_visual: usize,
+    /// Deferred `IDCompositionDevice::Commit()` so freshly created or resized swap chains
+    /// are only committed immediately after `Present()` renders a valid frame.
+    needs_dcomp_commit: bool,
     waitable: HANDLE,
     rtv: usize,
     size: (u32, u32),
@@ -1238,6 +1289,7 @@ impl Renderer {
             dcomp_dev: 0,
             dcomp_target: 0,
             dcomp_visual: 0,
+            needs_dcomp_commit: false,
             waitable: std::ptr::null_mut(),
             rtv: 0,
             size: (0, 0),
@@ -1423,6 +1475,7 @@ impl Renderer {
             *o = 0;
         }
         self.composition = false;
+        self.needs_dcomp_commit = false;
         self.size = (0, 0);
     }
 
@@ -1504,8 +1557,8 @@ impl Renderer {
         let mut visual = 0usize;
         // IDXGIFactory2::CreateSwapChainForComposition (24),
         // IDCompositionDevice::CreateTargetForHwnd (6, topmost=TRUE) & CreateVisual (7),
-        // IDCompositionVisual::SetContent (15), IDCompositionTarget::SetRoot (3),
-        // IDCompositionDevice::Commit (3).
+        // IDCompositionVisual::SetContent (15), IDCompositionTarget::SetRoot (3).
+        // `Commit()` is deferred until immediately after `Present()` draws a valid frame.
         let ok = vcall!(f2, 24, fn(usize, *const u32, usize, *mut usize) -> i32, self.dev, desc.as_ptr(), 0, &mut swap) >= 0
             && swap != 0
             && vcall!(dcomp_dev, 6, fn(HWND, i32, *mut usize) -> i32, self.hwnd, 1, &mut target) >= 0
@@ -1513,8 +1566,7 @@ impl Renderer {
             && vcall!(dcomp_dev, 7, fn(*mut usize) -> i32, &mut visual) >= 0
             && visual != 0
             && vcall!(visual, 15, fn(usize) -> i32, swap) >= 0
-            && vcall!(target, 3, fn(usize) -> i32, visual) >= 0
-            && vcall!(dcomp_dev, 3, fn() -> i32) >= 0;
+            && vcall!(target, 3, fn(usize) -> i32, visual) >= 0;
         if !ok {
             if visual != 0 {
                 vcall!(visual, 15, fn(usize) -> i32, 0);
@@ -1533,6 +1585,7 @@ impl Renderer {
         self.dcomp_dev = dcomp_dev;
         self.dcomp_target = target;
         self.dcomp_visual = visual;
+        self.needs_dcomp_commit = true;
         true
     }
 
@@ -1590,7 +1643,7 @@ impl Renderer {
             }
             self.set_color_space(space);
             if self.dcomp_dev != 0 {
-                vcall!(self.dcomp_dev, 3, fn() -> i32); // Commit
+                self.needs_dcomp_commit = true;
             }
             self.size = (w, h);
         }
@@ -1628,9 +1681,10 @@ impl Renderer {
     ) -> Vec<(usize, usize)> {
         let ctx = self.ctx;
         // DirectComposition sits above the window's black GDI background and any fallback
-        // DWM thumbnails: clear transparent outside drawn GPU panes so thumbnails show
-        // through while drawn panes output opaque alpha = 1.0.
-        let clear = if self.dcomp_dev != 0 && underlay.is_none() { [0.0f32, 0.0, 0.0, 0.0] } else { [0.0f32, 0.0, 0.0, 1.0] };
+        // DWM thumbnails: clear transparent outside drawn GPU panes during fullscreen play
+        // so thumbnails and GDI labels show through, and clear opaque black when `stage` is
+        // active so Win32 GDI `paint_labels` can never bleed through `stage_rect`.
+        let clear = if self.dcomp_dev != 0 && underlay.is_none() && stage.is_none() { [0.0f32, 0.0, 0.0, 0.0] } else { [0.0f32, 0.0, 0.0, 1.0] };
         vcall!(ctx, 50, fn(usize, *const f32) -> (), rtv, clear.as_ptr());
         vcall!(ctx, 33, fn(u32, *const usize, usize) -> (), 1, &rtv, 0);
         // Layer 0: GPU `egui` underlay / launcher shell.
@@ -2449,6 +2503,11 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
             set_live(shared, &panes, false);
             continue;
         };
+        if shared.hold_frame.load(Ordering::Acquire) && panes.is_empty() && !has_ui {
+            set_live(shared, &panes, false);
+            dirty = false;
+            continue;
+        }
         if r.check_display() {
             dirty = true;
         }
@@ -2542,11 +2601,6 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
             dirty = true;
         }
         let fresh = any_fresh(&mut panes, frames);
-        if shared.hold_frame.load(Ordering::Acquire) && panes.is_empty() && !has_ui {
-            set_live(shared, &panes, false);
-            dirty = false;
-            continue;
-        }
         set_live(shared, &panes, true);
         if !fresh && !dirty {
             continue;
@@ -2598,6 +2652,11 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
         let present_at = std::time::Instant::now();
         let hr = vcall!(r.swap, 8, fn(u32, u32) -> i32, interval, flags);
         if hr >= 0 {
+            if r.needs_dcomp_commit && r.dcomp_dev != 0 {
+                vcall!(r.dcomp_dev, 3, fn() -> i32); // Commit
+                r.needs_dcomp_commit = false;
+            }
+            shared.presented_size.store(((r.size.0 as u64) << 32) | (r.size.1 as u64), Ordering::Release);
             shared.presented_rev.fetch_add(1, Ordering::Release);
         }
         let present_ms = present_at.elapsed().as_millis();
