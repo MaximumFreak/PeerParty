@@ -264,6 +264,8 @@ pub struct LayoutStudio {
     last_info: Option<StudioInfo>,
     /// Tracks whether the GPU-drawn Layout Studio cursor was visible on the last frame.
     gpu_pointer_shown: bool,
+    /// Last contextual cursor icon requested by egui for software-rendered Studio mode.
+    cursor_icon: egui::CursorIcon,
     /// Settle deadline after a layout commit/preset before showing the fixed-resolution notice.
     notice_due: Option<Instant>,
     pub last_frame: Instant,
@@ -331,6 +333,7 @@ impl LayoutStudio {
             ppp: 1.0,
             last_info: None,
             gpu_pointer_shown: false,
+            cursor_icon: egui::CursorIcon::Default,
             notice_due: None,
             last_frame: now,
             dirty: true,
@@ -690,6 +693,7 @@ impl LayoutStudio {
             let out = ctx.run_ui(raw, |ui| {
                 self.draw_ui(ui, screen, info, pressed_now, released_now, &mut actions);
             });
+            self.cursor_icon = out.platform_output.cursor_icon;
             if out.viewport_output.values().any(|v| v.repaint_delay < Duration::from_millis(100)) {
                 self.dirty = true;
             }
@@ -700,7 +704,7 @@ impl LayoutStudio {
         }
 
         if want_pointer {
-            self.render.pointer_on(&self.ctx, self.cursor, self.ppp, &mut rects);
+            self.render.pointer_on(&self.ctx, self.cursor, self.ppp, self.cursor_icon, &mut rects);
         }
         if !rects.is_empty() {
             if self.window.is_none() {

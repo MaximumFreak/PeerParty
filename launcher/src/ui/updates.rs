@@ -51,8 +51,14 @@ impl App {
                 toggled = widgets::switch(ui, on).changed();
             });
             widgets::divider(ui);
-            let line = |ui: &mut egui::Ui, text: &str, color| {
-                ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
+            let status_row = |ui: &mut egui::Ui, dot: Option<egui::Color32>, text: &str, color| {
+                ui.horizontal(|ui| {
+                    if let Some(c) = dot {
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 16.0), egui::Sense::hover());
+                        super::fx::dot(ui.painter(), r.center(), 3.6, c);
+                    }
+                    ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
+                });
             };
             let note = |ui: &mut egui::Ui, text: &str| {
                 ui.add(egui::Label::new(RichText::new(text).size(12.0).color(TEXT3)).wrap());
@@ -60,9 +66,9 @@ impl App {
             match &status {
                 None | Some(Status::UpToDate) | Some(Status::Failed(_)) => {
                     match &status {
-                        Some(Status::UpToDate) => line(ui, &t!("update.up_to_date", version = env!("CARGO_PKG_VERSION")), TEXT),
-                        Some(Status::Failed(why)) => line(ui, why, theme::WARN),
-                        _ => line(ui, t!("update.never"), TEXT2),
+                        Some(Status::UpToDate) => status_row(ui, Some(theme::GOOD), &t!("update.up_to_date", version = env!("CARGO_PKG_VERSION")), TEXT),
+                        Some(Status::Failed(why)) => widgets::note(ui, Icon::Warning, theme::WARN, why),
+                        _ => status_row(ui, None, t!("update.never"), TEXT2),
                     }
                     ui.add_space(6.0);
                     check = widgets::button(ui, Some(Icon::Refresh), t!("update.check"), Kind::Secondary).clicked();
@@ -70,11 +76,11 @@ impl App {
                 Some(Status::Checking) => {
                     ui.horizontal(|ui| {
                         ui.add(egui::Spinner::new().size(14.0).color(theme::ACCENT_HI));
-                        line(ui, t!("update.checking"), TEXT2);
+                        ui.add(egui::Label::new(RichText::new(t!("update.checking")).color(TEXT2)).wrap());
                     });
                 }
                 Some(Status::Available(r)) => {
-                    line(ui, &t!("update.available", version = r.version), TEXT);
+                    status_row(ui, Some(theme::ACCENT_HI), &t!("update.available", version = r.version), TEXT);
                     if addon {
                         note(ui, &t!("update.addon"));
                     } else if !r.installable() {
@@ -93,7 +99,7 @@ impl App {
                     });
                 }
                 Some(Status::Waiting(r)) => {
-                    line(ui, &t!("update.available", version = r.version), TEXT);
+                    status_row(ui, Some(theme::ACCENT_HI), &t!("update.available", version = r.version), TEXT);
                     note(ui, t!("update.waiting"));
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
@@ -104,7 +110,7 @@ impl App {
                     });
                 }
                 Some(Status::Ready(r, file)) => {
-                    line(ui, &t!("update.ready", version = r.version), TEXT);
+                    status_row(ui, Some(theme::GOOD), &t!("update.ready", version = r.version), TEXT);
                     if games {
                         note(ui, t!("update.games_running"));
                     }
@@ -121,7 +127,7 @@ impl App {
                 Some(Status::Restarting) => {
                     ui.horizontal(|ui| {
                         ui.add(egui::Spinner::new().size(14.0).color(theme::ACCENT_HI));
-                        line(ui, t!("update.restarting"), TEXT2);
+                        ui.add(egui::Label::new(RichText::new(t!("update.restarting")).color(TEXT2)).wrap());
                     });
                 }
             }

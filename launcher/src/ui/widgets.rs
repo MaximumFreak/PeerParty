@@ -296,6 +296,7 @@ pub fn segmented_wide<T: PartialEq + Clone>(ui: &mut Ui, id_salt: &str, value: &
     const HEIGHT: f32 = 40.0;
     const PAD: f32 = 3.0;
     const R: f32 = 12.0;
+    let enabled = ui.is_enabled();
     let n = options.len().max(1);
     let id = ui.make_persistent_id(id_salt);
     let (track, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
@@ -308,14 +309,20 @@ pub fn segmented_wide<T: PartialEq + Clone>(ui: &mut Ui, id_salt: &str, value: &
     let picked = options.iter().position(|(v, ..)| *v == *value).unwrap_or(0);
     let at = ui.ctx().animate_value_with_time(id.with("pill"), picked as f32, if theme::effects() { 0.2 } else { 0.0 });
     let pill = slot(at);
-    fx::glow(&p, pill, R - PAD, ACCENT.gamma_multiply(0.22), 9.0);
-    fx::gradient(&p, pill, R - PAD, false, &[(0.0, theme::mix(CARD_HI, ACCENT, 0.6)), (1.0, theme::mix(CARD_HI, VIOLET, 0.55))]);
-    fx::gradient(&p, pill.shrink(1.0), R - PAD - 1.0, true, &[(0.0, Color32::from_white_alpha(34)), (0.6, Color32::TRANSPARENT)]);
+    if enabled {
+        fx::glow(&p, pill, R - PAD, ACCENT.gamma_multiply(0.22), 9.0);
+        fx::gradient(&p, pill, R - PAD, false, &[(0.0, theme::mix(CARD_HI, ACCENT, 0.6)), (1.0, theme::mix(CARD_HI, VIOLET, 0.55))]);
+        fx::gradient(&p, pill.shrink(1.0), R - PAD - 1.0, true, &[(0.0, Color32::from_white_alpha(34)), (0.6, Color32::TRANSPARENT)]);
+        let hi = Rect::from_min_size(pill.min + vec2(R - PAD, 1.0), vec2((pill.width() - 2.0 * (R - PAD)).max(0.0), 1.0));
+        p.rect_filled(hi, 0.5, Color32::from_white_alpha(48));
+    } else {
+        p.rect_filled(pill, R - PAD, CARD_HI);
+    }
     let mut changed = false;
     for (i, (v, icon, label, tip)) in options.iter().enumerate() {
         let r = slot(i as f32);
         let mut resp = ui.interact(r, id.with(i), Sense::click());
-        if ui.is_enabled() {
+        if enabled {
             resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         }
         if resp.clicked() && *value != *v {
@@ -323,11 +330,11 @@ pub fn segmented_wide<T: PartialEq + Clone>(ui: &mut Ui, id_salt: &str, value: &
             changed = true;
         }
         let lit = theme::anim(ui.ctx(), id.with(("lit", i)), *value == *v);
-        let hot = theme::anim(ui.ctx(), id.with(("hot", i)), resp.hovered() || focused(&resp));
-        if hot > 0.0 && lit < 1.0 {
+        let hot = theme::anim(ui.ctx(), id.with(("hot", i)), enabled && (resp.hovered() || focused(&resp)));
+        if enabled && hot > 0.0 && lit < 1.0 {
             p.rect_filled(r, R - PAD, Color32::from_white_alpha((12.0 * hot * (1.0 - lit)) as u8));
         }
-        let color = theme::mix(theme::mix(TEXT2, TEXT, hot), Color32::WHITE, lit);
+        let color = if enabled { theme::mix(theme::mix(TEXT2, TEXT, hot), Color32::WHITE, lit) } else { TEXT3 };
         // A long label (a longer language) is set smaller, down to 11 points.
         let room = w - 22.0 - 16.0;
         let mut size = 13.5;
@@ -418,9 +425,11 @@ pub fn stepper(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, lab
         .width(width)
         .show(|ui| {
             egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
                 for (i, l) in labels.iter().enumerate() {
-                    if ui.selectable_label(i == *index, l).clicked() {
+                    if menu_item(ui, None, l, i == *index).clicked() {
                         *index = i;
+                        ui.close();
                     }
                 }
             });
@@ -429,6 +438,59 @@ pub fn stepper(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, lab
         resp.mark_changed();
     }
     resp
+}
+
+/// A bespoke glassmorphic popup/dropdown menu item with optional leading icon, active
+/// checkmark, smooth hover/selection transitions, focus ring, and clean truncation.
+pub fn menu_item(ui: &mut Ui, icon: Option<Icon>, label: &str, selected: bool) -> Response {
+    let enabled = ui.is_enabled();
+    let w = ui.available_width().max(80.0);
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
+    if enabled {
+        resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    let mut elided = false;
+    if ui.is_rect_visible(rect) {
+        let hot = theme::anim(ui.ctx(), resp.id.with("hot"), enabled && (resp.hovered() || focused(&resp)));
+        let sel = theme::anim(ui.ctx(), resp.id.with("sel"), selected);
+        let press = theme::anim(ui.ctx(), resp.id.with("down"), enabled && resp.is_pointer_button_down_on());
+        let p = ui.painter();
+        let r = 7.0;
+        if sel > 0.01 {
+            p.rect_filled(rect, r, ACCENT.gamma_multiply((0.18 + 0.08 * hot) * sel));
+            let top_hi = Rect::from_min_size(rect.min + vec2(r, 1.0), vec2((rect.width() - 2.0 * r).max(0.0), 1.0));
+            p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((26.0 * sel) as u8));
+            p.rect_stroke(rect, r, Stroke::new(1.0, ACCENT_HI.gamma_multiply((0.36 + 0.20 * hot) * sel)), StrokeKind::Inside);
+        } else if hot > 0.01 || press > 0.01 {
+            p.rect_filled(rect, r, Color32::from_white_alpha((14.0 * hot + 10.0 * press) as u8));
+        }
+        let y = rect.center().y + 0.6 * press;
+        let mut x = rect.left() + 10.0;
+        let fg = if !enabled {
+            TEXT3
+        } else {
+            theme::mix(theme::mix(TEXT2, TEXT, hot), Color32::WHITE, sel)
+        };
+        if let Some(ic) = icon {
+            let ic_col = if !enabled { TEXT3 } else if selected { ACCENT_HI } else { fg };
+            ic.paint(p, pos2(x + 7.0, y), 14.0, ic_col);
+            x += 22.0;
+        }
+        let right_pad = if selected { 26.0 } else { 10.0 };
+        let text_w = (rect.right() - right_pad - x).max(12.0);
+        let font = if selected { theme::strong(13.5) } else { theme::font(13.5) };
+        let mut job = egui::text::LayoutJob::simple_singleline(label.to_string(), font, fg);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
+        let g = p.layout_job(job);
+        elided = g.elided;
+        let text_clip = Rect::from_min_max(pos2(x, rect.top()), pos2((rect.right() - right_pad).max(x), rect.bottom()));
+        p.with_clip_rect(text_clip).galley(pos2(x, y - g.size().y / 2.0), g, fg);
+        if selected {
+            Icon::Check.paint(p, pos2(rect.right() - 14.0, y), 13.0, if enabled { ACCENT_HI } else { TEXT3 });
+        }
+        ring(ui, &resp, r);
+    }
+    if elided { resp.on_hover_text(label) } else { resp }
 }
 
 /// A one-line text field in the window's look.
@@ -441,8 +503,15 @@ pub fn text_field(ui: &mut Ui, value: &mut String, hint: &str, width: f32, limit
             .margin(Margin::symmetric(10, 7))
             .background_color(FIELD),
     );
-    if r.has_focus() {
-        fx::glow(ui.painter(), r.rect, 6.0, ACCENT.gamma_multiply(0.25), 8.0);
+    let enabled = ui.is_enabled();
+    let foc = theme::anim(ui.ctx(), r.id.with("foc"), enabled && r.has_focus());
+    let hot = theme::anim(ui.ctx(), r.id.with("hot"), enabled && r.hovered());
+    if hot > 0.01 {
+        ui.painter().rect_stroke(r.rect, 6.0, Stroke::new(1.0, theme::mix(theme::line(), theme::line_strong(), hot)), StrokeKind::Inside);
+    }
+    if foc > 0.01 {
+        fx::glow(ui.painter(), r.rect, 6.0, ACCENT.gamma_multiply(0.26 * foc), 8.0);
+        ui.painter().rect_stroke(r.rect, 6.0, Stroke::new(1.0, ACCENT_HI.gamma_multiply(0.62 * foc)), StrokeKind::Inside);
     }
     r
 }
@@ -534,6 +603,8 @@ pub fn card_title(ui: &mut Ui, icon: Icon, color: Color32, title: &str, sub: &st
         let p = ui.painter();
         fx::glow(p, tile, 11.0, color.gamma_multiply(0.22), 12.0);
         fx::gradient(p, tile, 11.0, true, &[(0.0, color.gamma_multiply(0.42)), (1.0, color.gamma_multiply(0.18))]);
+        let hi = Rect::from_min_size(tile.min + vec2(10.0, 1.0), vec2((tile.width() - 20.0).max(0.0), 1.0));
+        p.rect_filled(hi, 0.5, Color32::from_white_alpha(44));
         p.rect_stroke(tile, 11.0, Stroke::new(1.0, color.gamma_multiply(0.5)), StrokeKind::Inside);
         icon.paint(p, tile.center(), 18.0, Color32::WHITE);
         ui.add_space(4.0);
@@ -568,29 +639,45 @@ pub fn page_title(ui: &mut Ui, title: &str, sub: &str) {
 
 /// A filter pill with an optional count.
 pub fn chip(ui: &mut Ui, label: &str, count: Option<usize>, selected: bool) -> Response {
+    let enabled = ui.is_enabled();
     let font = theme::strong(13.0);
-    let g = ui.painter().layout_no_wrap(label.to_string(), font.clone(), TEXT);
-    let cg = count.map(|n| ui.painter().layout_no_wrap(n.to_string(), theme::font(12.0), TEXT3));
+    let g = ui.painter().layout_no_wrap(label.to_string(), font, Color32::PLACEHOLDER);
+    let cg = count.map(|n| ui.painter().layout_no_wrap(n.to_string(), theme::font(12.0), Color32::PLACEHOLDER));
     let w = g.size().x + 26.0 + cg.as_ref().map_or(0.0, |c| c.size().x + 8.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
-    let resp = if ui.is_enabled() { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+    let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
     let t = theme::anim(ui.ctx(), resp.id.with("sel"), selected);
-    let hot = ui.is_enabled() && (resp.hovered() || focused(&resp));
-    let press = theme::anim(ui.ctx(), resp.id.with("down"), ui.is_enabled() && resp.is_pointer_button_down_on());
+    let hot = theme::anim(ui.ctx(), resp.id.with("hot"), enabled && (resp.hovered() || focused(&resp)));
+    let press = theme::anim(ui.ctx(), resp.id.with("down"), enabled && resp.is_pointer_button_down_on());
     let p = ui.painter();
     let r = rect.height() / 2.0;
-    if t > 0.0 {
-        fx::glow(p, rect, r, ACCENT.gamma_multiply(0.22 * t * (1.0 - 0.35 * press)), 9.0);
-        fx::gradient(p, rect, r, true, &[(0.0, theme::mix(CARD_HI, ACCENT, 0.5).gamma_multiply(t)), (1.0, theme::mix(CARD_HI, ACCENT, 0.3).gamma_multiply(t))]);
-        p.rect_stroke(rect, r, Stroke::new(1.0, ACCENT_HI.gamma_multiply(0.5 * t)), StrokeKind::Inside);
+    if t > 0.01 {
+        if enabled {
+            fx::glow(p, rect, r, ACCENT.gamma_multiply(0.22 * t * (1.0 - 0.35 * press)), 9.0);
+            fx::gradient(p, rect, r, true, &[(0.0, theme::mix(CARD_HI, ACCENT, 0.5).gamma_multiply(t)), (1.0, theme::mix(CARD_HI, ACCENT, 0.3).gamma_multiply(t))]);
+            let hi = Rect::from_min_size(rect.min + vec2(r * 0.85, 1.0), vec2((rect.width() - r * 1.7).max(0.0), 1.0));
+            p.rect_filled(hi, 0.5, Color32::from_white_alpha((38.0 * t * (1.0 - 0.4 * press)) as u8));
+            p.rect_stroke(rect, r, Stroke::new(1.0, ACCENT_HI.gamma_multiply(0.5 * t)), StrokeKind::Inside);
+        } else {
+            p.rect_filled(rect, r, CARD_HI);
+            p.rect_stroke(rect, r, Stroke::new(1.0, theme::line()), StrokeKind::Inside);
+        }
     } else {
-        p.rect_filled(rect, r, if press > 0.0 { theme::mix(CARD_HI, CARD, 0.4 * press) } else if hot { CARD_HI } else { CARD });
-        p.rect_stroke(rect, r, Stroke::new(1.0, if hot { theme::line_strong() } else { theme::line() }), StrokeKind::Inside);
+        let base = theme::mix(CARD, CARD_HI, hot);
+        p.rect_filled(rect, r, theme::mix(base, CARD, 0.4 * press));
+        if enabled && hot > 0.01 {
+            let hi = Rect::from_min_size(rect.min + vec2(r * 0.85, 1.0), vec2((rect.width() - r * 1.7).max(0.0), 1.0));
+            p.rect_filled(hi, 0.5, Color32::from_white_alpha((18.0 * hot) as u8));
+        }
+        p.rect_stroke(rect, r, Stroke::new(1.0, theme::mix(theme::line(), theme::line_strong(), hot)), StrokeKind::Inside);
     }
+    let y_off = 0.6 * press;
     let x = rect.left() + 13.0;
-    p.galley(pos2(x, rect.center().y - g.size().y / 2.0), g.clone(), theme::mix(TEXT2, Color32::WHITE, t.max(if hot { 0.5 } else { 0.0 })));
+    let gw = g.size().x;
+    let fg = if enabled { theme::mix(TEXT2, Color32::WHITE, t.max(0.55 * hot)) } else { TEXT3 };
+    p.galley(pos2(x, rect.center().y - g.size().y / 2.0 + y_off), g, fg);
     if let Some(c) = cg {
-        p.galley(pos2(x + g.size().x + 8.0, rect.center().y - c.size().y / 2.0), c, theme::mix(TEXT3, TEXT2, t));
+        p.galley(pos2(x + gw + 8.0, rect.center().y - c.size().y / 2.0 + y_off), c, if enabled { theme::mix(TEXT3, TEXT2, t.max(0.4 * hot)) } else { TEXT3 });
     }
     ring(ui, &resp, r);
     resp

@@ -4308,7 +4308,8 @@ impl SessionHost {
         if nav.any() || !events.is_empty() {
             p.render.dirty = true;
         }
-        let pointer_changed = moved || p.nav.pointer != p.render.render.pointer_shown();
+        let want_pointer = p.nav.pointer && !matches!(p.render.cursor_icon, egui::CursorIcon::None);
+        let pointer_changed = moved || want_pointer != p.render.render.pointer_shown();
         if !p.render.dirty && !pointer_changed {
             return;
         }
@@ -4328,13 +4329,14 @@ impl SessionHost {
             draw.ctx.set_pixels_per_point(draw.ppp);
             overlay.paints_background = false;
             let out = draw.ctx.run_ui(input, |ui| overlay.frame(ui, nav, &mut prefs, &mut cmds));
+            draw.cursor_icon = out.platform_output.cursor_icon;
             if out.viewport_output.values().any(|v| v.repaint_delay < Duration::from_millis(100)) {
                 draw.dirty = true;
             }
             draw.render.draw(&draw.ctx, out, |screen| ui::background(ui::panel_rect(screen)), &mut rects);
         }
         if pnav.pointer {
-            draw.render.pointer_on(&draw.ctx, pnav.cursor, draw.ppp, &mut rects);
+            draw.render.pointer_on(&draw.ctx, pnav.cursor, draw.ppp, draw.cursor_icon, &mut rects);
         }
         if !rects.is_empty() {
             let ingame = self.use_ingame_for(i);

@@ -103,10 +103,12 @@ impl App {
                 self.lib.top_bar_ids.insert(add.id);
                 egui::Popup::menu(&add).show(|ui| {
                     ui.set_min_width(240.0);
-                    if ui.button(t!("library.add_game")).clicked() {
+                    if widgets::menu_item(ui, Some(Icon::Add), t!("library.add_game"), false).clicked() {
+                        ui.close();
                         self.add_game();
                     }
-                    if ui.button(t!("library.add_folder")).clicked() {
+                    if widgets::menu_item(ui, Some(Icon::Folder), t!("library.add_folder"), false).clicked() {
+                        ui.close();
                         self.add_folder();
                     }
                 });

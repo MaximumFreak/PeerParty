@@ -184,7 +184,7 @@ impl App {
             ui.set_width(ui.available_width());
             widgets::card_title(ui, Icon::Folder, theme::ACCENT, t!("settings.folders"), t!("settings.folders_sub"));
             for (i, f) in self.settings.folders.iter().enumerate() {
-                egui::Frame::new()
+                let row_out = egui::Frame::new()
                     .fill(theme::FIELD)
                     .stroke(egui::Stroke::new(1.0, theme::line()))
                     .corner_radius(egui::CornerRadius::same(8))
@@ -204,6 +204,9 @@ impl App {
                             },
                         );
                     });
+                let rr = row_out.response.rect;
+                let top_hi = egui::Rect::from_min_size(rr.min + egui::vec2(8.0, 1.0), egui::vec2((rr.width() - 16.0).max(0.0), 1.0));
+                ui.painter().rect_filled(top_hi, 0.5, egui::Color32::from_white_alpha(14));
                 ui.add_space(4.0);
             }
             if self.settings.folders.is_empty() {

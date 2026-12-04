@@ -37,6 +37,8 @@ pub struct OverlayRenderer {
     pub last_frame: Instant,
     /// Something changed: the next tick draws a frame.
     pub dirty: bool,
+    /// Last contextual cursor icon requested by egui for this pane's overlay.
+    pub cursor_icon: egui::CursorIcon,
     /// What the notifications last drawn showed, and where: drawn again only when it
     /// changes (or they were hidden meanwhile), not every tick.
     toast_key: Option<ToastKey>,
@@ -65,6 +67,7 @@ impl OverlayRenderer {
             ppp: 1.0,
             last_frame: Instant::now(),
             dirty: true,
+            cursor_icon: egui::CursorIcon::Default,
             toast_key: None,
         }
     }

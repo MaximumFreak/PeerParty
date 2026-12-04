@@ -34,6 +34,7 @@ pub struct State {
     unblocked: Vec<(String, String)>,
     /// "Unblock all" was pressed and waits for a yes.
     confirm_unblock: bool,
+    confirm_unblock_focus: bool,
     /// "Leave" room was pressed and waits for a yes.
     confirm_leave: bool,
     /// Public sessions were switched on and wait for a yes; the yes takes the focus once.
@@ -56,6 +57,7 @@ impl State {
     pub(super) fn clear_confirmations(&mut self) {
         self.confirm_leave = false;
         self.confirm_unblock = false;
+        self.confirm_unblock_focus = false;
         self.confirm_public = false;
         self.confirm_focus = false;
     }
@@ -98,24 +100,35 @@ fn public_switch(ui: &mut egui::Ui, p: &mut Prefs, st: &mut State) {
     }
     if st.confirm_public && !p.public {
         ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(t!("together.public_confirm")).color(TEXT));
-            let yes = widgets::button(ui, Some(Icon::Globe), t!("together.public_confirm_go"), Kind::Primary);
-            if std::mem::take(&mut st.confirm_focus) {
-                yes.request_focus();
-            }
-            if yes.clicked() {
-                p.public = true;
-                // Public sessions are on the internet: turned on, they turn it on.
-                p.internet = true;
-                st.confirm_public = false;
-            }
-            if widgets::button(ui, None, t!("common.cancel"), Kind::Ghost).clicked() {
-                st.confirm_public = false;
-            }
-            #[cfg(test)]
-            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("public-yes"), yes.rect));
-        });
+        let conf_out = egui::Frame::new()
+            .fill(ACCENT.gamma_multiply(0.12))
+            .stroke(egui::Stroke::new(1.0, ACCENT.gamma_multiply(0.45)))
+            .corner_radius(egui::CornerRadius::same(10))
+            .inner_margin(egui::Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(t!("together.public_confirm")).color(TEXT));
+                    let yes = widgets::button(ui, Some(Icon::Globe), t!("together.public_confirm_go"), Kind::Primary);
+                    if std::mem::take(&mut st.confirm_focus) {
+                        yes.request_focus();
+                    }
+                    if yes.clicked() {
+                        p.public = true;
+                        // Public sessions are on the internet: turned on, they turn it on.
+                        p.internet = true;
+                        st.confirm_public = false;
+                    }
+                    if widgets::button(ui, None, t!("common.cancel"), Kind::Ghost).clicked() {
+                        st.confirm_public = false;
+                    }
+                    #[cfg(test)]
+                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("public-yes"), yes.rect));
+                });
+            });
+        let cr = conf_out.response.rect;
+        let top_hi = egui::Rect::from_min_size(cr.min + egui::vec2(10.0, 1.0), egui::vec2((cr.width() - 20.0).max(0.0), 1.0));
+        ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(20));
     }
 }
 
@@ -423,6 +436,7 @@ impl App {
                 widgets::setting(ui, &t!("together.blocked", n = n), t!("together.blocked_sub"), |ui| {
                     if n > 0 && !self.together.confirm_unblock && widgets::button(ui, None, t!("together.unblock_all"), Kind::Secondary).clicked() {
                         self.together.confirm_unblock = true;
+                        self.together.confirm_unblock_focus = true;
                     }
                     if n == 0 && !self.together.unblocked.is_empty() && widgets::button(ui, None, t!("together.block_again"), Kind::Ghost).clicked() {
                         reblock = true;
@@ -430,16 +444,32 @@ impl App {
                 });
                 // Each was blocked one at a time, for a reason: a yes first.
                 if self.together.confirm_unblock && n > 0 {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(t!("together.unblock_confirm")).color(TEXT));
-                        if widgets::button(ui, None, t!("together.unblock_all"), Kind::Danger).clicked() {
-                            unblock = true;
-                            self.together.confirm_unblock = false;
-                        }
-                        if widgets::button(ui, None, t!("common.cancel"), Kind::Ghost).clicked() {
-                            self.together.confirm_unblock = false;
-                        }
-                    });
+                    ui.add_space(4.0);
+                    let conf_out = egui::Frame::new()
+                        .fill(theme::BAD.gamma_multiply(0.11))
+                        .stroke(egui::Stroke::new(1.0, theme::BAD.gamma_multiply(0.45)))
+                        .corner_radius(egui::CornerRadius::same(10))
+                        .inner_margin(egui::Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(t!("together.unblock_confirm")).color(TEXT));
+                                if widgets::button(ui, None, t!("together.unblock_all"), Kind::Danger).clicked() {
+                                    unblock = true;
+                                    self.together.confirm_unblock = false;
+                                }
+                                let cancel = widgets::button(ui, None, t!("common.cancel"), Kind::Ghost);
+                                if std::mem::take(&mut self.together.confirm_unblock_focus) {
+                                    cancel.request_focus();
+                                }
+                                if cancel.clicked() {
+                                    self.together.confirm_unblock = false;
+                                }
+                            });
+                        });
+                    let cr = conf_out.response.rect;
+                    let top_hi = egui::Rect::from_min_size(cr.min + egui::vec2(10.0, 1.0), egui::vec2((cr.width() - 20.0).max(0.0), 1.0));
+                    ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(20));
                 }
             }
         });

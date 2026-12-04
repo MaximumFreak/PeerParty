@@ -1450,9 +1450,11 @@ impl ShellUi {
         } else {
             self.render.resize(w as usize, h as usize);
             let mut rects = Vec::new();
+            self.render.pointer_off(&mut rects);
+            let cursor_icon = out.platform_output.cursor_icon;
             self.render.draw(&self.ctx, out, |_| Vec::new(), &mut rects);
             if show_cursor {
-                self.render.pointer_on(&self.ctx, self.cursor, self.ppp, &mut rects);
+                self.render.pointer_on(&self.ctx, self.cursor, self.ppp, cursor_icon, &mut rects);
             }
             (actions, None, stage_px)
         }
@@ -2484,126 +2486,13 @@ fn average_live_fps(perf: &PerfSnapshot) -> f32 {
     if n == 0 { 0.0 } else { sum / n as f32 }
 }
 
-fn paint_double_arrows(p: &egui::Painter, center: Pos2, dirs: &[Vec2], half_len: f32, fill: Color32) {
-    let shadow_off = vec2(1.1, 1.3);
-    let shadow = Color32::from_rgba_unmultiplied(0, 0, 0, 140);
-    let head_len = 4.6;
-    let head_w = 3.6;
-    let shaft_end = (half_len - head_len + 1.0).max(1.0);
-    let tri = |dir: Vec2, sign: f32, off: Vec2| {
-        let perp = vec2(-dir.y, dir.x);
-        let tip = center + dir * (half_len * sign) + off;
-        let base = center + dir * ((half_len - head_len) * sign) + off;
-        vec![tip, base + perp * head_w, base - perp * head_w]
-    };
-    // Pass 1: all drop shadows so crossed axes never cast shadows over each other's fills.
-    for &dir in dirs {
-        let (a, b) = (center - dir * shaft_end, center + dir * shaft_end);
-        p.line_segment([a + shadow_off, b + shadow_off], Stroke::new(3.8, shadow));
-        p.add(egui::Shape::convex_polygon(tri(dir, 1.0, shadow_off), shadow, Stroke::NONE));
-        p.add(egui::Shape::convex_polygon(tri(dir, -1.0, shadow_off), shadow, Stroke::NONE));
-    }
-    // Pass 2: all black outlines and stroked arrowheads.
-    for &dir in dirs {
-        let (a, b) = (center - dir * shaft_end, center + dir * shaft_end);
-        p.line_segment([a, b], Stroke::new(3.8, Color32::BLACK));
-        p.add(egui::Shape::convex_polygon(tri(dir, 1.0, Vec2::ZERO), fill, Stroke::new(1.2, Color32::BLACK)));
-        p.add(egui::Shape::convex_polygon(tri(dir, -1.0, Vec2::ZERO), fill, Stroke::new(1.2, Color32::BLACK)));
-    }
-    // Pass 3: all inner shaft fills cleanly on top of the black outlines.
-    for &dir in dirs {
-        let (a, b) = (center - dir * shaft_end, center + dir * shaft_end);
-        p.line_segment([a, b], Stroke::new(1.8, fill));
-    }
-}
-
 fn draw_gpu_cursor(ctx: &egui::Context, tip: Pos2, icon: egui::CursorIcon) {
-    if matches!(icon, egui::CursorIcon::None) {
+    let shapes = super::render::cursor_shapes(tip, icon);
+    if shapes.is_empty() {
         return;
     }
     let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Debug, egui::Id::unique("shell-gpu-cursor")));
-    let shadow_off = vec2(1.2, 1.4);
-    let shadow = Color32::from_rgba_unmultiplied(0, 0, 0, 140);
-    match icon {
-        egui::CursorIcon::PointingHand => {
-            // Precision pointing hand with hotspot at the index fingertip (`tip`).
-            let paint_hand = |off: Vec2, col: Color32, pad: f32| {
-                let o = tip + off;
-                // Index finger
-                p.line_segment([o + vec2(0.0, 1.5), o + vec2(0.0, 10.5)], Stroke::new(3.6 + pad * 2.0, col));
-                p.circle_filled(o + vec2(0.0, 1.5), 1.8 + pad, col);
-                // Curled fingers (middle, ring, pinky)
-                p.circle_filled(o + vec2(3.1, 7.2), 1.65 + pad, col);
-                p.circle_filled(o + vec2(5.8, 7.9), 1.55 + pad, col);
-                p.circle_filled(o + vec2(8.1, 9.0), 1.4 + pad, col);
-                // Palm
-                let palm = Rect::from_min_max(o + vec2(-1.8 - pad, 7.4 - pad), o + vec2(9.4 + pad, 16.0 + pad));
-                p.rect_filled(palm, 3.6 + pad, col);
-                // Thumb
-                p.line_segment([o + vec2(-1.4, 12.2), o + vec2(-4.4, 9.4)], Stroke::new(3.0 + pad * 2.0, col));
-                p.circle_filled(o + vec2(-4.4, 9.4), 1.5 + pad, col);
-            };
-            paint_hand(shadow_off, shadow, 1.2);
-            paint_hand(Vec2::ZERO, Color32::BLACK, 1.2);
-            paint_hand(Vec2::ZERO, Color32::WHITE, 0.0);
-        }
-        egui::CursorIcon::Text => {
-            let paint_ibeam = |off: Vec2, col: Color32, w: f32, ext: f32| {
-                let c = tip + off;
-                p.line_segment([c + vec2(0.0, -7.5 - ext), c + vec2(0.0, 7.5 + ext)], Stroke::new(w, col));
-                p.line_segment([c + vec2(-3.5 - ext, -7.5), c + vec2(3.5 + ext, -7.5)], Stroke::new(w, col));
-                p.line_segment([c + vec2(-3.5 - ext, 7.5), c + vec2(3.5 + ext, 7.5)], Stroke::new(w, col));
-            };
-            paint_ibeam(shadow_off, shadow, 3.4, 1.0);
-            paint_ibeam(Vec2::ZERO, Color32::BLACK, 3.4, 1.0);
-            paint_ibeam(Vec2::ZERO, Color32::WHITE, 1.4, 0.0);
-        }
-        egui::CursorIcon::Crosshair => {
-            let paint_cross = |off: Vec2, col: Color32, w: f32, ext: f32| {
-                let c = tip + off;
-                for d in [vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0)] {
-                    p.line_segment([c + d * (3.5 - ext), c + d * (9.5 + ext)], Stroke::new(w, col));
-                }
-            };
-            paint_cross(shadow_off, shadow, 3.4, 1.0);
-            paint_cross(Vec2::ZERO, Color32::BLACK, 3.4, 1.0);
-            paint_cross(Vec2::ZERO, Color32::WHITE, 1.4, 0.0);
-            p.circle_filled(tip, 2.2, Color32::BLACK);
-            p.circle_filled(tip, 1.4, ACCENT_HI);
-        }
-        egui::CursorIcon::ResizeHorizontal | egui::CursorIcon::ResizeEast | egui::CursorIcon::ResizeWest | egui::CursorIcon::ResizeColumn => {
-            paint_double_arrows(&p, tip, &[vec2(1.0, 0.0)], 9.5, Color32::WHITE);
-        }
-        egui::CursorIcon::ResizeVertical | egui::CursorIcon::ResizeNorth | egui::CursorIcon::ResizeSouth | egui::CursorIcon::ResizeRow => {
-            paint_double_arrows(&p, tip, &[vec2(0.0, 1.0)], 9.5, Color32::WHITE);
-        }
-        egui::CursorIcon::ResizeNwSe | egui::CursorIcon::ResizeNorthWest | egui::CursorIcon::ResizeSouthEast => {
-            let d = std::f32::consts::FRAC_1_SQRT_2;
-            paint_double_arrows(&p, tip, &[vec2(d, d)], 9.5, Color32::WHITE);
-        }
-        egui::CursorIcon::ResizeNeSw | egui::CursorIcon::ResizeNorthEast | egui::CursorIcon::ResizeSouthWest => {
-            let d = std::f32::consts::FRAC_1_SQRT_2;
-            paint_double_arrows(&p, tip, &[vec2(d, -d)], 9.5, Color32::WHITE);
-        }
-        egui::CursorIcon::Grab | egui::CursorIcon::Move | egui::CursorIcon::AllScroll => {
-            paint_double_arrows(&p, tip, &[vec2(1.0, 0.0), vec2(0.0, 1.0)], 9.0, Color32::WHITE);
-            p.circle_filled(tip, 2.0, Color32::WHITE);
-        }
-        egui::CursorIcon::Grabbing => {
-            paint_double_arrows(&p, tip, &[vec2(1.0, 0.0), vec2(0.0, 1.0)], 8.0, Color32::WHITE);
-            p.circle_filled(tip, 3.2, Color32::BLACK);
-            p.circle_filled(tip, 2.2, ACCENT_HI);
-        }
-        _ => {
-            // Two convex parts so the arrow's notch stays sharp instead of being filled by a convex fan.
-            let head = vec![tip, tip + vec2(0.0, 17.5), tip + vec2(5.0, 13.0), tip + vec2(12.5, 12.2)];
-            let tail = vec![tip + vec2(4.4, 12.5), tip + vec2(7.6, 19.6), tip + vec2(10.3, 18.3), tip + vec2(7.1, 11.6)];
-            p.add(egui::Shape::convex_polygon(head.iter().map(|&v| v + shadow_off).collect(), shadow, Stroke::NONE));
-            p.add(egui::Shape::convex_polygon(tail.iter().map(|&v| v + shadow_off).collect(), shadow, Stroke::NONE));
-            p.add(egui::Shape::convex_polygon(tail, Color32::WHITE, Stroke::new(1.2, Color32::BLACK)));
-            p.add(egui::Shape::convex_polygon(head, Color32::WHITE, Stroke::new(1.4, Color32::BLACK)));
-        }
-    }
+    p.extend(shapes);
 }
 
 #[cfg(test)]

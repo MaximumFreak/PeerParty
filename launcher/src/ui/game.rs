@@ -231,14 +231,14 @@ impl App {
                     let rel = p.strip_prefix(&g.dir).unwrap_or(p).display().to_string();
                     let found = store::key_of(p) == key;
                     let label = if found { t!("game.program_found", name = rel) } else { rel };
-                    if ui.selectable_label(store::key_of(p) == store::key_of(&exe), label).clicked() {
+                    if widgets::menu_item(ui, None, &label, store::key_of(p) == store::key_of(&exe)).clicked() {
                         o.exe = (!found).then(|| p.clone());
                         ui.close();
                     }
                 }
             });
-            ui.separator();
-            if ui.button(t!("game.program_other")).clicked() {
+            widgets::divider(ui);
+            if widgets::menu_item(ui, Some(Icon::Folder), t!("game.program_other"), false).clicked() {
                 if self.embedded_live_session {
                     self.say(t!("shell.file_dialogs_desktop"), false);
                 } else if let Some(p) = rfd::FileDialog::new().set_directory(&g.dir).add_filter("Programs", &["exe"]).pick_file() {
