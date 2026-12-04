@@ -68,6 +68,22 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
     shell_win::run(after_update, moved)
 }
 
+#[cfg(not(windows))]
+fn want_couch_fullscreen() -> bool {
+    if let Ok(v) = std::env::var("PEERPARTY_COUCH") {
+        let t = v.trim();
+        if t == "1" || t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("yes") || t.eq_ignore_ascii_case("on") {
+            return true;
+        }
+        if t == "0" || t.eq_ignore_ascii_case("false") || t.eq_ignore_ascii_case("no") || t.eq_ignore_ascii_case("off") {
+            return false;
+        }
+    }
+    std::env::var_os("SteamDeck").is_some_and(|v| v == "1")
+        || std::env::var_os("SteamGamepadUI").is_some_and(|v| v == "1")
+        || std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some()
+}
+
 /// `after_update`: started by an update (`--updated`), or after PeerParty's files moved
 /// (`moved`, `--moved`), while the window before closes.
 #[cfg(not(windows))]
@@ -78,13 +94,16 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
     let settings = Settings::load();
     crate::i18n::set(&settings.prefs.language);
     theme::set_effects(settings.prefs.effects);
+    let couch = want_couch_fullscreen();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("PeerParty")
         .with_inner_size([1280.0, 800.0])
         .with_min_inner_size([900.0, 560.0])
         .with_icon(window_icon());
     let mut centered = true;
-    if let Some(w) = settings.window {
+    if couch {
+        viewport = viewport.with_fullscreen(true).with_decorations(false);
+    } else if let Some(w) = settings.window {
         viewport = viewport.with_inner_size([w.w.max(900.0), w.h.max(560.0)]).with_maximized(w.maximized);
         // Its title bar has to be reachable: a monitor it was on may be gone.
         if platform::on_screen(w.x + w.w / 2.0, w.y + 12.0) {
