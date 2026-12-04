@@ -9,20 +9,21 @@
 #![cfg(windows)]
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, CursorIcon, Key, Modifiers, OutputCommand, PointerButton, Pos2, Rect, pos2, vec2};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{BLACK_BRUSH, GetStockObject, HBRUSH};
+use windows_sys::Win32::Graphics::Gdi::{BLACK_BRUSH, GetStockObject, HBRUSH, ScreenToClient};
 use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetCapture, GetKeyState, ReleaseCapture, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+use crate::host::compositor::win::{COMPOSITOR_STYLE, WindowData};
 use crate::host::gpu::Gpu;
 use crate::host::gpu_egui::EguiLayer;
 use crate::platform;
@@ -31,9 +32,35 @@ use crate::ui::store::{Settings, WindowPlace};
 use crate::ui::{App, covers, theme};
 
 pub(crate) const WM_APP_REPAINT: u32 = WM_APP + 101;
+pub(crate) const WM_APP_MORPH_TO_SESSION: u32 = WM_APP + 102;
+pub(crate) const WM_APP_RESTORE_TO_LAUNCHER: u32 = WM_APP + 103;
+pub(crate) const WM_APP_UPDATE_CURSOR: u32 = WM_APP + 104;
+
+const MODE_LAUNCHER: u8 = 0;
+const MODE_SESSION: u8 = 1;
 const CF_UNICODETEXT: u32 = 13;
 const MIN_W: i32 = 900;
 const MIN_H: i32 = 560;
+
+/// Parameters passed synchronously via `SendMessageW(WM_APP_MORPH_TO_SESSION)` from
+/// `HostWindow::attach_persistent` on the session thread to `shell_win`'s owning thread.
+pub(crate) struct MorphParams {
+    pub bounds: crate::host::MonitorBounds,
+    pub title: Vec<u16>,
+    pub icon_big: HICON,
+    pub icon_small: HICON,
+    pub wdata: *mut WindowData,
+    pub hidden: bool,
+    pub out_gpu: Option<Gpu>,
+    pub accepted: bool,
+}
+
+/// Parameters passed synchronously via `SendMessageW(WM_APP_RESTORE_TO_LAUNCHER)` from
+/// `HostWindow::drop` to return the live `Gpu` and restore the persistent window.
+pub(crate) struct RestoreParams {
+    pub gpu: Option<Gpu>,
+    pub keep_fullscreen: bool,
+}
 
 struct ShellState {
     events: Mutex<VecDeque<egui::Event>>,
@@ -44,6 +71,16 @@ struct ShellState {
     cursor: Mutex<CursorIcon>,
     dpi: std::sync::atomic::AtomicU32,
     surrogate: Mutex<Option<u16>>,
+    mode: AtomicU8,
+    session_wdata: AtomicPtr<WindowData>,
+    gpu: Mutex<Option<Gpu>>,
+    saved_wp: Mutex<Option<WINDOWPLACEMENT>>,
+    couch: AtomicBool,
+    fullscreen_morphed: AtomicBool,
+    underlay_evicted: AtomicBool,
+    restoring_placement: AtomicBool,
+    peerparty_icons: Mutex<(usize, usize)>,
+    game_icons: Mutex<(usize, usize)>,
 }
 
 impl Default for ShellState {
@@ -57,6 +94,16 @@ impl Default for ShellState {
             cursor: Mutex::new(CursorIcon::Default),
             dpi: std::sync::atomic::AtomicU32::new(96),
             surrogate: Mutex::new(None),
+            mode: AtomicU8::new(MODE_LAUNCHER),
+            session_wdata: AtomicPtr::new(std::ptr::null_mut()),
+            gpu: Mutex::new(None),
+            saved_wp: Mutex::new(None),
+            couch: AtomicBool::new(false),
+            fullscreen_morphed: AtomicBool::new(false),
+            underlay_evicted: AtomicBool::new(false),
+            restoring_placement: AtomicBool::new(false),
+            peerparty_icons: Mutex::new((0, 0)),
+            game_icons: Mutex::new((0, 0)),
         }
     }
 }
@@ -142,15 +189,22 @@ fn compute_initial_window(couch: bool, saved: Option<WindowPlace>, mon: crate::h
     }
 }
 
+type DwmSetAttrFn = unsafe extern "system" fn(HWND, u32, *const i32, u32) -> i32;
+
+fn dwm_set_window_attribute() -> Option<DwmSetAttrFn> {
+    static FN: std::sync::OnceLock<Option<DwmSetAttrFn>> = std::sync::OnceLock::new();
+    *FN.get_or_init(|| {
+        let dll = wide("dwmapi.dll");
+        let h = unsafe { LoadLibraryExW(dll.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+        if h.is_null() {
+            return None;
+        }
+        unsafe { GetProcAddress(h, c"DwmSetWindowAttribute".as_ptr().cast()) }.map(|p| unsafe { std::mem::transmute(p) })
+    })
+}
+
 fn set_dark_titlebar(hwnd: HWND) {
-    let dll = wide("dwmapi.dll");
-    let h = unsafe { LoadLibraryExW(dll.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
-    if h.is_null() {
-        return;
-    }
-    type SetAttr = unsafe extern "system" fn(HWND, u32, *const i32, u32) -> i32;
-    if let Some(p) = unsafe { GetProcAddress(h, c"DwmSetWindowAttribute".as_ptr().cast()) } {
-        let f: SetAttr = unsafe { std::mem::transmute(p) };
+    if let Some(f) = dwm_set_window_attribute() {
         let dark = 1i32;
         // DWMWA_USE_IMMERSIVE_DARK_MODE (20 on Win10 2004+/Win11, 19 on older Win10).
         unsafe {
@@ -158,6 +212,195 @@ fn set_dark_titlebar(hwnd: HWND) {
             let _ = f(hwnd, 19, &dark, 4);
         }
     }
+}
+
+/// Sets Windows 11 `DWMWA_WINDOW_CORNER_PREFERENCE` (`1` = `DWMWCP_DONOTROUND` for
+/// borderless DirectFlip/MPO promotion, `0` = `DWMWCP_DEFAULT` when restored).
+fn set_window_corner_preference(hwnd: HWND, pref: i32) {
+    if let Some(f) = dwm_set_window_attribute() {
+        unsafe {
+            let _ = f(hwnd, 33, &pref, 4);
+        }
+    }
+}
+
+/// Morphs the single persistent `hwnd` in-place from windowed/maximized Launcher mode to
+/// borderless fullscreen Session mode (zero non-client border, game title/icon, live `Gpu`
+/// handoff). Runs synchronously on `hwnd`'s owning thread via `WM_APP_MORPH_TO_SESSION`.
+unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut MorphParams) {
+    unsafe {
+        if GetCapture() == hwnd {
+            ReleaseCapture();
+        }
+    }
+    st.events.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    *st.surrogate.lock().unwrap_or_else(|e| e.into_inner()) = None;
+
+    // Save the windowed/maximized placement only on the first morph so split->split
+    // switches never overwrite the user's normal desktop position with fullscreen bounds.
+    if !st.couch.load(Ordering::Relaxed) {
+        let mut wp_guard = st.saved_wp.lock().unwrap_or_else(|e| e.into_inner());
+        if wp_guard.is_none() {
+            let mut wp: WINDOWPLACEMENT = unsafe { std::mem::zeroed() };
+            wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+            if unsafe { GetWindowPlacement(hwnd, &mut wp) } != 0 {
+                *wp_guard = Some(wp);
+            }
+        }
+    }
+
+    if unsafe { IsIconic(hwnd) } != 0 {
+        unsafe { ShowWindow(hwnd, SW_RESTORE) };
+    }
+
+    set_window_corner_preference(hwnd, 1); // DWMWCP_DONOTROUND
+    let style = if params.hidden { COMPOSITOR_STYLE & !WS_VISIBLE } else { COMPOSITOR_STYLE };
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
+        if !params.title.is_empty() {
+            SetWindowTextW(hwnd, params.title.as_ptr());
+        }
+    }
+
+    // Apply game icons (falling back to PeerParty's own icons) and destroy any prior game icons.
+    let (pp_big, pp_small) = *st.peerparty_icons.lock().unwrap_or_else(|e| e.into_inner());
+    let new_big = if !params.icon_big.is_null() { params.icon_big } else { pp_big as HICON };
+    let new_small = if !params.icon_small.is_null() { params.icon_small } else { pp_small as HICON };
+    unsafe {
+        if !new_big.is_null() {
+            SendMessageW(hwnd, WM_SETICON, ICON_BIG as WPARAM, new_big as LPARAM);
+        }
+        if !new_small.is_null() {
+            SendMessageW(hwnd, WM_SETICON, ICON_SMALL as WPARAM, new_small as LPARAM);
+        }
+    }
+    let (old_big, old_small) = {
+        let mut gi = st.game_icons.lock().unwrap_or_else(|e| e.into_inner());
+        let old = *gi;
+        *gi = (params.icon_big as usize, params.icon_small as usize);
+        old
+    };
+    unsafe {
+        if old_big != 0 && old_big != params.icon_big as usize {
+            DestroyIcon(old_big as HICON);
+        }
+        if old_small != 0 && old_small != params.icon_small as usize {
+            DestroyIcon(old_small as HICON);
+        }
+    }
+
+    st.session_wdata.store(params.wdata, Ordering::Release);
+    st.mode.store(MODE_SESSION, Ordering::Release);
+    st.fullscreen_morphed.store(true, Ordering::Release);
+    st.underlay_evicted.store(true, Ordering::Release);
+    params.out_gpu = st.gpu.lock().unwrap_or_else(|e| e.into_inner()).take();
+    params.accepted = true;
+
+    let b = params.bounds;
+    let (w, h) = (i32::try_from(b.width).unwrap_or(i32::MAX), i32::try_from(b.height).unwrap_or(i32::MAX));
+    unsafe {
+        if params.hidden {
+            SetWindowPos(hwnd, HWND_TOP, b.x, b.y, w, h, SWP_FRAMECHANGED | SWP_HIDEWINDOW | SWP_NOACTIVATE);
+        } else {
+            SetWindowPos(hwnd, HWND_TOP, b.x, b.y, w, h, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+            SetForegroundWindow(hwnd);
+        }
+    }
+    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+    st.dpi.store(dpi, Ordering::Release);
+    crate::launch::shell_note(&format!(
+        "persistent window morphed to session: hwnd={:#x} bounds={}x{} at ({},{}) dpi={dpi} gpu_reused={}",
+        hwnd as usize,
+        b.width,
+        b.height,
+        b.x,
+        b.y,
+        params.out_gpu.is_some()
+    ));
+}
+
+/// Restores the single persistent `hwnd` from borderless Session mode back to idle
+/// Launcher mode, reclaiming the live `Gpu` and restoring title, icons, style, and
+/// saved `WINDOWPLACEMENT`.
+unsafe fn restore_to_launcher(hwnd: HWND, st: &ShellState, keep_fullscreen: bool, returned_gpu: Option<Gpu>) {
+    st.session_wdata.store(std::ptr::null_mut(), Ordering::Release);
+    st.mode.store(MODE_LAUNCHER, Ordering::Release);
+    if let Some(g) = returned_gpu {
+        *st.gpu.lock().unwrap_or_else(|e| e.into_inner()) = Some(g);
+    }
+
+    let title = wide("PeerParty");
+    let (pp_big, pp_small) = *st.peerparty_icons.lock().unwrap_or_else(|e| e.into_inner());
+    unsafe {
+        SetWindowTextW(hwnd, title.as_ptr());
+        if pp_big != 0 {
+            SendMessageW(hwnd, WM_SETICON, ICON_BIG as WPARAM, pp_big as LPARAM);
+        }
+        if pp_small != 0 {
+            SendMessageW(hwnd, WM_SETICON, ICON_SMALL as WPARAM, pp_small as LPARAM);
+        }
+    }
+    let (old_big, old_small) = {
+        let mut gi = st.game_icons.lock().unwrap_or_else(|e| e.into_inner());
+        let old = *gi;
+        *gi = (0, 0);
+        old
+    };
+    unsafe {
+        if old_big != 0 {
+            DestroyIcon(old_big as HICON);
+        }
+        if old_small != 0 {
+            DestroyIcon(old_small as HICON);
+        }
+        SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_ARROW));
+    }
+
+    if !keep_fullscreen && !st.couch.load(Ordering::Relaxed) {
+        st.fullscreen_morphed.store(false, Ordering::Release);
+        set_window_corner_preference(hwnd, 0); // DWMWCP_DEFAULT
+        unsafe {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_OVERLAPPEDWINDOW | WS_VISIBLE) as isize);
+        }
+        st.restoring_placement.store(true, Ordering::Release);
+        if let Some(mut wp) = st.saved_wp.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            if wp.showCmd == SW_SHOWMINIMIZED as u32 {
+                wp.showCmd = if (wp.flags & WPF_RESTORETOMAXIMIZED) != 0 {
+                    SW_SHOWMAXIMIZED as u32
+                } else {
+                    SW_SHOWNORMAL as u32
+                };
+            }
+            unsafe {
+                SetWindowPlacement(hwnd, &wp);
+                SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+                SetForegroundWindow(hwnd);
+            }
+        } else {
+            unsafe {
+                SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+                SetForegroundWindow(hwnd);
+            }
+        }
+        st.restoring_placement.store(false, Ordering::Release);
+    }
+
+    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+    st.dpi.store(dpi, Ordering::Release);
+    let fg = unsafe { GetForegroundWindow() == hwnd };
+    st.focused.store(fg, Ordering::Release);
+    {
+        let mut ev = st.events.lock().unwrap_or_else(|e| e.into_inner());
+        ev.clear();
+        ev.push_back(egui::Event::WindowFocused(fg));
+    }
+    *st.surrogate.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    st.resized.store(true, Ordering::Release);
+    st.repaint.store(true, Ordering::Release);
+    crate::launch::shell_note(&format!(
+        "persistent window restored to launcher: hwnd={:#x} keep_fullscreen={keep_fullscreen} dpi={dpi}",
+        hwnd as usize
+    ));
 }
 
 fn create_icon(size: usize) -> HICON {
@@ -353,6 +596,64 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
     }
     let st = unsafe { &*ptr };
+
+    match msg {
+        WM_APP_MORPH_TO_SESSION => {
+            if lp != 0 {
+                let params = unsafe { &mut *(lp as *mut MorphParams) };
+                unsafe { morph_to_session(hwnd, st, params) };
+            }
+            return 0;
+        }
+        WM_APP_RESTORE_TO_LAUNCHER => {
+            if lp != 0 {
+                let params = unsafe { &mut *(lp as *mut RestoreParams) };
+                let gpu = params.gpu.take();
+                unsafe { restore_to_launcher(hwnd, st, params.keep_fullscreen, gpu) };
+            }
+            return 0;
+        }
+        WM_APP_UPDATE_CURSOR => {
+            if st.mode.load(Ordering::Acquire) == MODE_SESSION {
+                let wd_ptr = st.session_wdata.load(Ordering::Acquire);
+                let wd = (!wd_ptr.is_null()).then(|| unsafe { &*wd_ptr });
+                let overlay_owns = wp != 0;
+                let mut pt = POINT { x: 0, y: 0 };
+                let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                unsafe {
+                    if GetCursorPos(&mut pt) != 0 && ScreenToClient(hwnd, &mut pt) != 0 && GetClientRect(hwnd, &mut rc) != 0 {
+                        let inside = pt.x >= rc.left && pt.y >= rc.top && pt.x < rc.right && pt.y < rc.bottom;
+                        if inside || overlay_owns {
+                            SetCursor(crate::host::compositor::win::desired_cursor_at(hwnd, wd));
+                        }
+                    }
+                }
+            }
+            return 0;
+        }
+        WM_APP_REPAINT => {
+            st.repaint.store(true, Ordering::Release);
+            return 0;
+        }
+        _ => {}
+    }
+
+    if st.mode.load(Ordering::Acquire) == MODE_SESSION {
+        let wd_ptr = st.session_wdata.load(Ordering::Acquire);
+        let wd = (!wd_ptr.is_null()).then(|| unsafe { &*wd_ptr });
+        if msg == WM_DPICHANGED {
+            let new_dpi = (wp & 0xffff) as u32;
+            if new_dpi >= 96 {
+                st.dpi.store(new_dpi, Ordering::Release);
+            }
+            return unsafe { crate::host::compositor::win::handle_session_msg(hwnd, msg, wp, lp, wd) };
+        }
+        if msg == WM_GETMINMAXINFO {
+            return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
+        }
+        return unsafe { crate::host::compositor::win::handle_session_msg(hwnd, msg, wp, lp, wd) };
+    }
+
     let ppp = (st.dpi.load(Ordering::Relaxed).max(96) as f32) / 96.0;
     let push = |ev: egui::Event| {
         st.events.lock().unwrap_or_else(|e| e.into_inner()).push_back(ev);
@@ -360,10 +661,6 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
     };
 
     match msg {
-        WM_APP_REPAINT => {
-            st.repaint.store(true, Ordering::Release);
-            0
-        }
         WM_CLOSE => {
             st.close_requested.store(true, Ordering::Release);
             st.repaint.store(true, Ordering::Release);
@@ -385,9 +682,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             if new_dpi >= 96 {
                 st.dpi.store(new_dpi, Ordering::Release);
             }
-            let r = unsafe { &*(lp as *const RECT) };
-            unsafe {
-                SetWindowPos(hwnd, std::ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            if !st.restoring_placement.load(Ordering::Acquire) {
+                let r = unsafe { &*(lp as *const RECT) };
+                unsafe {
+                    SetWindowPos(hwnd, std::ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                }
             }
             st.resized.store(true, Ordering::Release);
             st.repaint.store(true, Ordering::Release);
@@ -563,6 +862,8 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
     });
 
     let couch = want_couch_fullscreen();
+    state.couch.store(couch, Ordering::Release);
+    *state.peerparty_icons.lock().unwrap_or_else(|e| e.into_inner()) = (icon_big as usize, icon_small as usize);
     let mon = crate::host::primary_monitor_bounds();
     let sys_dpi = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForSystem() }.max(96);
     state.dpi.store(sys_dpi, Ordering::Release);
@@ -614,13 +915,12 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
         }
     }
 
-    let mut gpu = Some(Gpu::start(hwnd).ok_or_else(|| {
+    let initial_gpu = Gpu::start(hwnd).ok_or_else(|| {
         crate::launch::shell_note("error: Gpu::start failed at shell startup");
         "failed to initialize Direct3D 11 compositor shell".to_string()
-    })?);
-    if let Some(g) = gpu.as_ref() {
-        g.set_transparency(false);
-    }
+    })?;
+    initial_gpu.set_transparency(false);
+    *state.gpu.lock().unwrap_or_else(|e| e.into_inner()) = Some(initial_gpu);
     crate::launch::shell_note("d3d11 shell swap chain ready");
 
     let started = Instant::now();
@@ -628,11 +928,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
     let mut last_place_check = Instant::now();
 
     struct ActiveSession {
-        name: String,
-        split_players: u8,
-        was_maximized: bool,
-        started: Instant,
-        hidden: bool,
+        launch_meta: Arc<Mutex<(String, u8, Instant)>>,
         done_rx: std::sync::mpsc::Receiver<(String, String, u8, Result<u32, String>, Option<crate::ui::SwitchGameRequest>)>,
         join: Option<std::thread::JoinHandle<()>>,
     }
@@ -660,13 +956,13 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             }
         }
 
-        // Start a split-screen session on a dedicated thread so this window stays visible
-        // and smoothly transitions straight into the Launching `Session` tab with zero vanish.
+        // Start a split-screen session on a dedicated thread so this single persistent
+        // window stays visible, renders the Launching `Session` tab, and morphs in-place
+        // into the live GPU compositor with zero vanish or D3D11 teardown.
         if active_session.is_none()
             && let Some((key, name, args, split_players)) = app_slot.as_mut().and_then(|a| a.take_inprocess_split())
         {
-            let was_maximized = unsafe { IsZoomed(hwnd) } != 0;
-            crate::launch::shell_note(&format!("in-process split-screen start: players={split_players} was_maximized={was_maximized}"));
+            crate::launch::shell_note(&format!("in-process split-screen start: players={split_players}"));
             ctx.forget_all_images();
             if let Some(mut app) = app_slot.take() {
                 app.save_window_place(window_place(hwnd));
@@ -674,10 +970,12 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 crate::host::stash_launcher_app(app);
             }
             crate::host::set_unified_shell_mode(true);
-            crate::host::arm_compositor_handoff(hwnd as usize);
+            crate::host::register_persistent_shell(hwnd as usize);
             let (tx, rx) = std::sync::mpsc::channel();
             let hwnd_raw = hwnd as usize;
-            let t_name = name.clone();
+            let launch_meta = Arc::new(Mutex::new((name.clone(), split_players, Instant::now())));
+            let t_meta = launch_meta.clone();
+            let t_name = name;
             match std::thread::Builder::new().name("peerparty-session".into()).spawn(move || {
                 let mut cur_key = key;
                 let mut cur_name = t_name;
@@ -690,13 +988,15 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                     if let Some(req) = crate::host::take_pending_switch_game() {
                         if req.split_players >= 2 {
                             crate::launch::shell_note(&format!(
-                                "in-process split->split switch: launching {} ({}P) directly without showing desktop window",
+                                "in-process split->split switch: launching {} ({}P) directly in the same window",
                                 req.name, req.split_players
                             ));
+                            *t_meta.lock().unwrap_or_else(|e| e.into_inner()) = (req.name.clone(), req.split_players, Instant::now());
                             cur_key = req.key;
                             cur_name = req.name;
                             cur_args = req.args;
                             cur_players = req.split_players;
+                            unsafe { PostMessageW(hwnd_raw as HWND, WM_APP_REPAINT, 0, 0) };
                             continue;
                         }
                         pending_non_split_switch = Some(req);
@@ -708,18 +1008,14 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             }) {
                 Ok(handle) => {
                     active_session = Some(ActiveSession {
-                        name,
-                        split_players,
-                        was_maximized,
-                        started: Instant::now(),
-                        hidden: false,
+                        launch_meta,
                         done_rx: rx,
                         join: Some(handle),
                     });
                 }
                 Err(e) => {
                     crate::host::set_unified_shell_mode(false);
-                    crate::host::clear_compositor_handoff();
+                    crate::host::clear_persistent_shell();
                     let mut app = crate::host::take_returned_launcher_app().unwrap_or_else(|| {
                         let mut fresh = Box::new(App::new(ctx.clone(), Settings::load()));
                         fresh.enable_inprocess_split();
@@ -734,20 +1030,9 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             next_repaint = Some(Instant::now());
         }
 
-        // Advance active in-process split-screen session handoff & completion.
+        // Advance active in-process split-screen session lifecycle on this single window.
         if let Some(sess) = active_session.as_mut() {
-            // Once CompositorWindow has presented its first Session tab frame on top, drop
-            // our D3D11 device and hide this window cleanly behind it (zero vanish/flash).
-            if !sess.hidden && crate::host::is_compositor_ready() {
-                crate::host::clear_compositor_handoff();
-                if let Some(g) = gpu.take() {
-                    g.set_underlay(None, egui::TexturesDelta::default());
-                    drop(g);
-                }
-                unsafe { ShowWindow(hwnd, SW_HIDE) };
-                sess.hidden = true;
-                crate::launch::shell_note("compositor handoff complete: launcher window hidden seamlessly behind live Session tab");
-            }
+            let in_session = state.mode.load(Ordering::Acquire) == MODE_SESSION;
 
             let finished = match sess.done_rx.try_recv() {
                 Ok(v) => Some(Ok(v)),
@@ -760,7 +1045,12 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                     let _ = j.join();
                 }
                 crate::host::set_unified_shell_mode(false);
-                crate::host::clear_compositor_handoff();
+                crate::host::clear_persistent_shell();
+                // Safety net: restore the window back to Launcher mode if the session thread
+                // panicked while morphed OR if a split->split second game failed before morphing.
+                if state.mode.load(Ordering::Acquire) == MODE_SESSION || state.fullscreen_morphed.load(Ordering::Acquire) {
+                    unsafe { restore_to_launcher(hwnd, &state, false, None) };
+                }
                 let mut app = crate::host::take_returned_launcher_app().unwrap_or_else(|| {
                     let mut fresh = Box::new(App::new(ctx.clone(), Settings::load()));
                     fresh.enable_inprocess_split();
@@ -771,61 +1061,66 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                     app_slot = Some(app);
                     break;
                 }
+                let (fallback_name, fallback_players) = {
+                    let g = sess.launch_meta.lock().unwrap_or_else(|e| e.into_inner());
+                    (g.0.clone(), g.1)
+                };
                 let (key, name, split_players, res, pending_non_split_switch) = match outcome {
                     Ok(v) => v,
-                    Err(()) => (String::new(), sess.name.clone(), sess.split_players, Err("session thread exited unexpectedly".into()), None),
+                    Err(()) => (String::new(), fallback_name, fallback_players, Err("session thread exited unexpectedly".into()), None),
                 };
+                let evicted = state.underlay_evicted.swap(false, Ordering::AcqRel);
                 crate::launch::shell_note(&format!(
-                    "in-process split-screen ended: result={res:?} hidden={} switch={}",
-                    sess.hidden,
+                    "in-process split-screen ended: result={res:?} evicted={evicted} switch={}",
                     pending_non_split_switch.as_ref().map_or("none", |r| r.name.as_str())
                 ));
-                if sess.hidden {
-                    let dpi_now = unsafe { GetDpiForWindow(hwnd) }.max(96);
-                    state.dpi.store(dpi_now, Ordering::Release);
-                    ctx = make_egui_context(hwnd);
-                    app.reset_gpu_context(ctx.clone());
-                    if let Some(new_gpu) = Gpu::start(hwnd) {
-                        new_gpu.set_transparency(false);
-                        // Pre-render one complete Library frame and wait for Present() BEFORE
-                        // showing hwnd so the restored window appears painted with zero flash.
-                        app.on_inprocess_split_ended(&key, &name, split_players, res);
-                        if let Some(req) = pending_non_split_switch {
-                            app.queue_inprocess_switch(req);
-                        }
-                        let (cw, ch) = client_size(hwnd);
-                        let ppp = dpi_now as f32 / 96.0;
-                        let screen = vec2(cw as f32 / ppp, ch as f32 / ppp);
-                        let mut raw = egui::RawInput {
-                            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
-                            time: Some(started.elapsed().as_secs_f64()),
-                            focused: true,
-                            ..Default::default()
-                        };
-                        raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
-                        app.step_logic(&ctx);
-                        let out = ctx.run_ui(raw, |ui| app.draw_frame(ui));
-                        let shapes = ctx.tessellate(out.shapes, ppp);
-                        let before_present = new_gpu.present_seq();
-                        new_gpu.set_underlay(Some(EguiLayer { shapes, pixels_per_point: ppp }), out.textures_delta);
-                        new_gpu.wait_for_present(before_present, Duration::from_millis(150));
-                        gpu = Some(new_gpu);
-                        unsafe {
-                            ShowWindow(hwnd, if sess.was_maximized { SW_SHOWMAXIMIZED } else { SW_SHOW });
-                            SetForegroundWindow(hwnd);
-                        }
-                        crate::launch::shell_note(&format!("d3d11 shell restored seamlessly after session: dpi={dpi_now}"));
-                    } else {
-                        crate::launch::shell_note("error: Gpu::start failed after session exit");
-                        app_slot = Some(app);
-                        break;
+                // Ensure the persistent `Gpu` is present (it was returned by `HostWindow::drop`;
+                // only fall back to recreating it if the session thread panicked without returning it).
+                {
+                    let mut gg = state.gpu.lock().unwrap_or_else(|e| e.into_inner());
+                    if gg.is_none() {
+                        *gg = Gpu::start(hwnd);
                     }
-                } else {
-                    // Launch failed or was cancelled before compositor opened: window never hid.
-                    app.reset_gpu_context(ctx.clone());
-                    app.on_inprocess_split_ended(&key, &name, split_players, res);
-                    if let Some(req) = pending_non_split_switch {
-                        app.queue_inprocess_switch(req);
+                    if let Some(g) = gg.as_ref() {
+                        g.set_transparency(false);
+                    }
+                }
+                if state.gpu.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+                    crate::launch::shell_note("error: Gpu::start failed after session exit");
+                    app_slot = Some(app);
+                    break;
+                }
+                let dpi_now = unsafe { GetDpiForWindow(hwnd) }.max(96);
+                state.dpi.store(dpi_now, Ordering::Release);
+                if evicted {
+                    // Underlay texture cache was evicted during gameplay: start a clean
+                    // `egui::Context` so the font atlas and covers upload cleanly to the
+                    // reused `Gpu` with zero partial-patch misses.
+                    ctx = make_egui_context(hwnd);
+                }
+                app.reset_gpu_context(ctx.clone());
+                app.on_inprocess_split_ended(&key, &name, split_players, res);
+                if let Some(req) = pending_non_split_switch {
+                    app.queue_inprocess_switch(req);
+                }
+                // Immediately push the first Library frame to the reused `Gpu` so there is
+                // zero blank frame on return.
+                if unsafe { IsIconic(hwnd) } == 0 {
+                    let (cw, ch) = client_size(hwnd);
+                    let ppp = dpi_now as f32 / 96.0;
+                    let screen = vec2(cw as f32 / ppp, ch as f32 / ppp);
+                    let mut raw = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
+                        time: Some(started.elapsed().as_secs_f64()),
+                        focused: state.focused.load(Ordering::Acquire),
+                        ..Default::default()
+                    };
+                    raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+                    app.step_logic(&ctx);
+                    let out = ctx.run_ui(raw, |ui| app.draw_frame(ui));
+                    let shapes = ctx.tessellate(out.shapes, ppp);
+                    if let Some(g) = state.gpu.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                        g.set_underlay(Some(EguiLayer { shapes, pixels_per_point: ppp }), out.textures_delta);
                     }
                 }
                 app_slot = Some(app);
@@ -835,16 +1130,27 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 continue;
             }
 
-            if sess.hidden || unsafe { IsIconic(hwnd) } != 0 {
-                // Compositor is live or window is minimized: sleep with 0% CPU.
+            if in_session || unsafe { IsIconic(hwnd) } != 0 {
+                // `HostWindow` owns `Gpu` and renders live gameplay on the compositor thread,
+                // or the window is minimized: pump Win32 messages with 0% UI overhead.
                 unsafe {
                     MsgWaitForMultipleObjects(0, std::ptr::null(), 0, 100, QS_ALLINPUT);
                 }
                 continue;
             }
 
-            // Still booting before compositor's first frame: render the animated Launching
-            // `Session` tab at 60 FPS so the window feels alive and unified!
+            // If returning from a split->split game whose underlay textures were evicted,
+            // recreate `ctx` before drawing the Launching `Session` tab for the next game.
+            if state.underlay_evicted.swap(false, Ordering::AcqRel) {
+                ctx = make_egui_context(hwnd);
+            }
+            let (cur_name, cur_players, cur_started) = {
+                let g = sess.launch_meta.lock().unwrap_or_else(|e| e.into_inner());
+                (g.0.clone(), g.1, g.2)
+            };
+
+            // Still booting before `HostWindow::attach_persistent` morphs this window: render
+            // the animated Launching `Session` tab at 60 FPS on our live `Gpu`.
             let (cw, ch) = client_size(hwnd);
             let ppp = (state.dpi.load(Ordering::Relaxed).max(96) as f32) / 96.0;
             let screen = vec2(cw as f32 / ppp, ch as f32 / ppp);
@@ -857,17 +1163,17 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 ..Default::default()
             };
             raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
-            let elapsed = sess.started.elapsed().as_secs_f32();
+            let elapsed = cur_started.elapsed().as_secs_f32();
             let mut cancel = false;
             let out = ctx.run_ui(raw, |ui| {
-                cancel = crate::ui::shell_chrome::draw_launching_shell(ui, screen, &sess.name, usize::from(sess.split_players), elapsed);
+                cancel = crate::ui::shell_chrome::draw_launching_shell(ui, screen, &cur_name, usize::from(cur_players), elapsed);
             });
             *state.cursor.lock().unwrap_or_else(|e| e.into_inner()) = out.platform_output.cursor_icon;
             if cancel {
                 crate::host::close_session();
             }
             let shapes = ctx.tessellate(out.shapes, ppp);
-            if let Some(g) = gpu.as_ref() {
+            if let Some(g) = state.gpu.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                 g.set_underlay(Some(EguiLayer { shapes, pixels_per_point: ppp }), out.textures_delta);
             } else {
                 let mut td = out.textures_delta;
@@ -937,7 +1243,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             }
 
             let shapes = ctx.tessellate(out.shapes, ppp);
-            if let Some(g) = gpu.as_ref() {
+            if let Some(g) = state.gpu.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                 g.set_underlay(Some(EguiLayer { shapes, pixels_per_point: ppp }), out.textures_delta);
             } else {
                 let mut td = out.textures_delta;
@@ -961,14 +1267,27 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
         }
     }
 
-    crate::host::clear_compositor_handoff();
+    crate::host::clear_persistent_shell();
     if !couch && let Some(app) = app_slot.as_mut() {
         app.save_window_place(window_place(hwnd));
     }
-    drop(gpu.take());
+    let shutdown_gpu = state.gpu.lock().unwrap_or_else(|e| e.into_inner()).take();
+    drop(shutdown_gpu);
+    let (old_big, old_small) = {
+        let mut gi = state.game_icons.lock().unwrap_or_else(|e| e.into_inner());
+        let old = *gi;
+        *gi = (0, 0);
+        old
+    };
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         DestroyWindow(hwnd);
+        if old_big != 0 {
+            DestroyIcon(old_big as HICON);
+        }
+        if old_small != 0 {
+            DestroyIcon(old_small as HICON);
+        }
         if !icon_big.is_null() {
             DestroyIcon(icon_big);
         }
@@ -1003,5 +1322,83 @@ mod tests {
         let tiny = WindowPlace { x: 50.0, y: 50.0, w: 450.0, h: 280.0, maximized: false };
         let (_, _, _, tw, th, _) = compute_initial_window(false, Some(tiny), mon, 2.0);
         assert_eq!((tw, th), (2560, 1600));
+    }
+
+    #[test]
+    fn persistent_window_morphs_to_session_routes_close_and_restores_cleanly() {
+        let state = Arc::new(ShellState::default());
+        let class = wide("peerparty-shell-test");
+        let title = wide("PeerParty");
+        let module = unsafe { GetModuleHandleW(std::ptr::null()) };
+        static REG: std::sync::Once = std::sync::Once::new();
+        REG.call_once(|| {
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(wnd_proc),
+                hInstance: module,
+                lpszClassName: class.as_ptr(),
+                ..unsafe { std::mem::zeroed() }
+            };
+            unsafe { RegisterClassW(&wc) };
+        });
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_APPWINDOW,
+                class.as_ptr(),
+                title.as_ptr(),
+                WS_OVERLAPPEDWINDOW,
+                100,
+                100,
+                1000,
+                640,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                module,
+                Arc::as_ptr(&state) as *const _,
+            )
+        };
+        assert!(!hwnd.is_null());
+
+        let wdata = Box::into_raw(Box::new(WindowData::new(0)));
+        let mut morph = MorphParams {
+            bounds: crate::host::MonitorBounds { x: 0, y: 0, width: 1280, height: 720, dpi: 96 },
+            title: wide("Co-op Adventure"),
+            icon_big: std::ptr::null_mut(),
+            icon_small: std::ptr::null_mut(),
+            wdata,
+            hidden: true,
+            out_gpu: None,
+            accepted: false,
+        };
+        unsafe {
+            SendMessageW(hwnd, WM_APP_MORPH_TO_SESSION, 0, &mut morph as *mut MorphParams as LPARAM);
+        }
+        assert!(morph.accepted);
+        assert_eq!(state.mode.load(Ordering::Acquire), MODE_SESSION);
+        let style_in_session = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+        assert_eq!(style_in_session & WS_CAPTION, 0, "borderless session style strips caption");
+        let mut buf = [0u16; 64];
+        let n = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) } as usize;
+        assert_eq!(String::from_utf16_lossy(&buf[..n]), "Co-op Adventure");
+
+        // WM_CLOSE in Session mode routes to WindowData (ending only the game session),
+        // NOT to ShellState::close_requested (which would exit PeerParty).
+        unsafe { SendMessageW(hwnd, WM_CLOSE, 0, 0) };
+        assert!(!state.close_requested.load(Ordering::Acquire));
+
+        let mut restore = RestoreParams { gpu: None, keep_fullscreen: false };
+        unsafe {
+            SendMessageW(hwnd, WM_APP_RESTORE_TO_LAUNCHER, 0, &mut restore as *mut RestoreParams as LPARAM);
+            drop(Box::from_raw(wdata));
+        }
+        assert_eq!(state.mode.load(Ordering::Acquire), MODE_LAUNCHER);
+        let style_restored = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+        assert_ne!(style_restored & WS_CAPTION, 0, "launcher style restores caption");
+        let n2 = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) } as usize;
+        assert_eq!(String::from_utf16_lossy(&buf[..n2]), "PeerParty");
+
+        unsafe {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            DestroyWindow(hwnd);
+        }
     }
 }

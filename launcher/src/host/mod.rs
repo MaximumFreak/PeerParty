@@ -40,7 +40,7 @@
 //! hooks, the window over the game and Game Bar are stand-ins (unix.rs).
 
 mod audio;
-mod compositor;
+pub(crate) mod compositor;
 mod desktop;
 mod firewall_watch;
 mod frame;
@@ -645,9 +645,7 @@ impl Drop for SessionHost {
 
 static UNIFIED_SHELL_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 #[cfg(windows)]
-static COMPOSITOR_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-#[cfg(windows)]
-static LAUNCHER_NOTIFY_HWND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static PERSISTENT_SHELL_HWND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static STASHED_APP: std::sync::Mutex<Option<Box<crate::ui::App>>> = std::sync::Mutex::new(None);
 static PENDING_SWITCH_GAME: std::sync::Mutex<Option<crate::ui::SwitchGameRequest>> = std::sync::Mutex::new(None);
 
@@ -657,46 +655,37 @@ pub fn set_unified_shell_mode(on: bool) {
     UNIFIED_SHELL_MODE.store(on, std::sync::atomic::Ordering::Release);
 }
 
-/// Arms the zero-vanish launch handoff: `shell_win.rs` stays visible showing the Launching
-/// `Session` tab until `SessionHost` presents its first `CompositorWindow` frame and calls
-/// `notify_compositor_ready()`. Resets `CLOSE_ASKED` up front so an early Cancel Launch is
-/// preserved rather than wiped out when `run_session()` starts.
+/// Registers the main thread's persistent shell `HWND` so `CompositorWindow` adopts it
+/// for monitor 0 (morphing it in-place to borderless fullscreen and reusing its live
+/// `Gpu`) instead of creating a second window. Resets `CLOSE_ASKED` up front so an early
+/// Cancel Launch is preserved rather than wiped when `run_session()` starts.
 #[cfg(windows)]
-pub(crate) fn arm_compositor_handoff(launcher_hwnd: usize) {
+pub(crate) fn register_persistent_shell(hwnd: usize) {
     CLOSE_ASKED.store(false, std::sync::atomic::Ordering::Release);
-    COMPOSITOR_READY.store(false, std::sync::atomic::Ordering::Release);
-    LAUNCHER_NOTIFY_HWND.store(launcher_hwnd, std::sync::atomic::Ordering::Release);
+    PERSISTENT_SHELL_HWND.store(hwnd, std::sync::atomic::Ordering::Release);
 }
 
-/// Clears the launcher notify HWND once handed off or before destroying `hwnd`.
+/// Unregisters the persistent shell `HWND` before `shell_win` exits.
 #[cfg(windows)]
-pub(crate) fn clear_compositor_handoff() {
-    LAUNCHER_NOTIFY_HWND.store(0, std::sync::atomic::Ordering::Release);
+pub(crate) fn clear_persistent_shell() {
+    PERSISTENT_SHELL_HWND.store(0, std::sync::atomic::Ordering::Release);
 }
 
-/// True once `CompositorWindow` has presented its first `Session` tab frame and `shell_win`
-/// can hide its window cleanly behind it with zero vanish or flicker.
+/// Returns the registered persistent shell `HWND` (or `0` for headless / CLI sessions).
 #[cfg(windows)]
-pub(crate) fn is_compositor_ready() -> bool {
-    COMPOSITOR_READY.load(std::sync::atomic::Ordering::Acquire)
+pub(crate) fn persistent_shell_hwnd() -> usize {
+    PERSISTENT_SHELL_HWND.load(std::sync::atomic::Ordering::Acquire)
 }
 
-fn notify_compositor_ready() {
-    #[cfg(windows)]
-    {
-        COMPOSITOR_READY.store(true, std::sync::atomic::Ordering::Release);
-        let raw = LAUNCHER_NOTIFY_HWND.load(std::sync::atomic::Ordering::Acquire);
-        if raw != 0 {
-            unsafe {
-                windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
-                    raw as windows_sys::Win32::Foundation::HWND,
-                    crate::ui::shell_win::WM_APP_REPAINT,
-                    0,
-                    0,
-                );
-            }
-        }
-    }
+/// True when a split-to-split game switch is queued, so dropping the current session's
+/// `HostWindow` keeps the persistent window in borderless fullscreen with zero desktop flash.
+#[cfg(windows)]
+pub(crate) fn has_pending_split_switch() -> bool {
+    PENDING_SWITCH_GAME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|r| r.split_players >= 2)
 }
 
 /// Hands the desktop shell's live `App` into the in-process split-screen session so the
@@ -893,7 +882,6 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
     if UNIFIED_SHELL_MODE.load(std::sync::atomic::Ordering::Acquire) {
         host.open_shell_launching();
     }
-    notify_compositor_ready();
     host.run();
 }
 
@@ -1295,6 +1283,7 @@ impl SessionHost {
         self.update_capture();
         self.frame_shell();
         if let Some(c) = self.compositor.as_ref() {
+            c.clear_underlay_and_evict();
             c.wait_for_present(0, Duration::from_millis(150));
         }
     }

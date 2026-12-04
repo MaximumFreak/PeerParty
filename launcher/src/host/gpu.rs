@@ -293,8 +293,10 @@ struct UiLayers {
     rev: u64,
     underlay: Option<super::gpu_egui::EguiLayer>,
     underlay_deltas: Vec<eframe::egui::TexturesDelta>,
+    evict_underlay: bool,
     overlay: Option<super::gpu_egui::EguiLayer>,
     overlay_deltas: Vec<eframe::egui::TexturesDelta>,
+    evict_overlay: bool,
 }
 
 impl Default for UiLayers {
@@ -303,8 +305,10 @@ impl Default for UiLayers {
             rev: 0,
             underlay: None,
             underlay_deltas: Vec::new(),
+            evict_underlay: false,
             overlay: None,
             overlay_deltas: Vec::new(),
+            evict_overlay: false,
         }
     }
 }
@@ -493,6 +497,52 @@ impl Gpu {
         }
         ui.rev = ui.rev.wrapping_add(1);
         drop(ui);
+        unsafe { SetEvent(self.wake.0) };
+    }
+
+    /// Clears GPU Layer 0 (underlay / launcher shell) and evicts its CPU/GPU texture caches
+    /// so launcher cover art does not consume RAM/VRAM during gameplay and DWM/GDI fallbacks
+    /// can show through once the overlay closes.
+    pub fn clear_underlay_and_evict(&self) {
+        let mut ui = self.shared.ui.lock().unwrap_or_else(|e| e.into_inner());
+        ui.underlay = None;
+        for mut d in ui.underlay_deltas.drain(..) {
+            d.clear();
+        }
+        ui.evict_underlay = true;
+        ui.rev = ui.rev.wrapping_add(1);
+        drop(ui);
+        unsafe { SetEvent(self.wake.0) };
+    }
+
+    /// Resets session panes, stage zoom, overlay textures, and sync/transparency flags so
+    /// the same persistent `Gpu` and D3D11 device seamlessly return to idle launcher mode.
+    pub fn reset_for_launcher(&self) {
+        {
+            let mut w = self.shared.want.lock().unwrap_or_else(|e| e.into_inner());
+            if !w.1.is_empty() {
+                w.0 = w.0.wrapping_add(1);
+                w.1.clear();
+            }
+        }
+        self.shared.session_any_visible.store(false, Ordering::Release);
+        {
+            let mut s = self.shared.stage.lock().unwrap_or_else(|e| e.into_inner());
+            if s.1.take().is_some() {
+                s.0 = s.0.wrapping_add(1);
+            }
+        }
+        {
+            let mut ui = self.shared.ui.lock().unwrap_or_else(|e| e.into_inner());
+            ui.overlay = None;
+            for mut d in ui.overlay_deltas.drain(..) {
+                d.clear();
+            }
+            ui.evict_overlay = true;
+            ui.rev = ui.rev.wrapping_add(1);
+        }
+        self.shared.sync_interval.store(1, Ordering::Release);
+        self.shared.need_transparency.store(false, Ordering::Release);
         unsafe { SetEvent(self.wake.0) };
     }
 
@@ -2277,6 +2327,18 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
             let w = shared.want.lock().unwrap_or_else(|e| e.into_inner());
             if w.0 != seen {
                 seen = w.0;
+                if w.1.len() < panes.len() {
+                    for p in panes.drain(w.1.len()..) {
+                        if let Some(r) = &p.draw.ring {
+                            let wake_copy = r.header().set_flag(FLAG_COMPOSITOR_LIVE, false)
+                                | r.header().set_flag(FLAG_HIDDEN, false);
+                            if wake_copy {
+                                r.signal_pace();
+                            }
+                            r.header().stop_reading();
+                        }
+                    }
+                }
                 panes.resize_with(w.1.len(), Pane::default);
                 for (p, d) in panes.iter_mut().zip(w.1.iter()) {
                     let same_surface = match (&p.draw.surface, &d.surface) {
@@ -2309,6 +2371,20 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
             let mut ui = shared.ui.lock().unwrap_or_else(|e| e.into_inner());
             if ui.rev != ui_seen {
                 ui_seen = ui.rev;
+                if ui.evict_underlay {
+                    ui.evict_underlay = false;
+                    underlay_cache.clear();
+                    if let Some(e) = gpu.as_mut().and_then(|r| r.egui.as_mut()) {
+                        e.evict_slot(0);
+                    }
+                }
+                if ui.evict_overlay {
+                    ui.evict_overlay = false;
+                    overlay_cache.clear();
+                    if let Some(e) = gpu.as_mut().and_then(|r| r.egui.as_mut()) {
+                        e.evict_slot(1);
+                    }
+                }
                 underlay = ui.underlay.clone();
                 overlay = ui.overlay.clone();
                 for d in ui.underlay_deltas.drain(..) {

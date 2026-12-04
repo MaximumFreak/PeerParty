@@ -524,7 +524,23 @@ impl CompositorWindow {
             if needed[m] && self.outputs[m].is_none() {
                 #[cfg(windows)]
                 {
-                    let mut w = win::HostWindow::create_for_monitor(m, self.monitors[m], &self.title, &self.exe, m > 0);
+                    let mut w = if m == 0 {
+                        let persistent = crate::host::persistent_shell_hwnd();
+                        if persistent != 0 {
+                            win::HostWindow::attach_persistent(
+                                m,
+                                persistent as windows_sys::Win32::Foundation::HWND,
+                                self.monitors[m],
+                                &self.title,
+                                &self.exe,
+                            )
+                            .or_else(|| win::HostWindow::create_for_monitor(m, self.monitors[m], &self.title, &self.exe, false))
+                        } else {
+                            win::HostWindow::create_for_monitor(m, self.monitors[m], &self.title, &self.exe, false)
+                        }
+                    } else {
+                        win::HostWindow::create_for_monitor(m, self.monitors[m], &self.title, &self.exe, true)
+                    };
                     if let Some(win) = w.as_mut() {
                         win.set_upscale(self.upscale);
                         win.set_sync_interval(self.sync_interval);
@@ -1046,6 +1062,17 @@ impl CompositorWindow {
         }
         #[cfg(not(windows))]
         let _ = (m, timeout);
+    }
+
+    /// Clears GPU Layer 0 (underlay / launcher shell) and evicts its texture cache across
+    /// all monitor outputs once Layer 2 (`ShellUi`) is live.
+    pub fn clear_underlay_and_evict(&self) {
+        #[cfg(windows)]
+        for out in self.outputs.iter().flatten() {
+            if let Some(gpu) = out.gpu.as_ref() {
+                gpu.clear_underlay_and_evict();
+            }
+        }
     }
 
     /// Clears GPU Layer 2 (overlay / Layout Studio) across all monitor outputs.
@@ -1618,7 +1645,7 @@ impl CompositorWindow {
 }
 
 #[cfg(windows)]
-mod win {
+pub(crate) mod win {
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicU8, Ordering};
     use std::sync::{Mutex, OnceLock};
@@ -1656,7 +1683,7 @@ mod win {
     const DWM_TNP_SOURCECLIENTAREAONLY: u32 = 0x10;
 
     /// Borderless fullscreen style for the compositor window: zero non-client border.
-    pub(super) const COMPOSITOR_STYLE: u32 = WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
+    pub(crate) const COMPOSITOR_STYLE: u32 = WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
 
     /// Chrome flags stripped from contained split-screen game windows.
     const GAME_CHROME: u32 = WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX | WS_SYSMENU;
@@ -1771,9 +1798,10 @@ mod win {
         out
     }
 
-    /// Per-window state attached to each compositor HWND via `GWLP_USERDATA`, eliminating
+    /// Per-window state attached to each compositor HWND via `GWLP_USERDATA` (or borrowed
+    /// in `shell_win::ShellState` for the persistent primary window), eliminating
     /// single-window globals so multiple monitor outputs coexist cleanly.
-    struct WindowData {
+    pub(crate) struct WindowData {
         monitor: usize,
         resized: AtomicBool,
         close_requested: AtomicBool,
@@ -1785,7 +1813,7 @@ mod win {
     }
 
     impl WindowData {
-        fn new(monitor: usize) -> WindowData {
+        pub(crate) fn new(monitor: usize) -> WindowData {
             WindowData {
                 monitor,
                 resized: AtomicBool::new(false),
@@ -1855,8 +1883,8 @@ mod win {
     }
 
     /// Whether the real pointer is currently over `hwnd`'s focused pane frames (or confined).
-    fn pointer_over_focused(hwnd: HWND) -> bool {
-        let Some(d) = window_data(hwnd) else { return false };
+    fn pointer_over_focused(hwnd: HWND, wd: Option<&WindowData>) -> bool {
+        let Some(d) = wd else { return false };
         let (x, y, w, h) = (
             d.focused_dest[0].load(Ordering::Relaxed),
             d.focused_dest[1].load(Ordering::Relaxed),
@@ -1880,11 +1908,11 @@ mod win {
     /// The cursor to show over `hwnd`'s client area right now: hidden for overlay/idle,
     /// focused game's cursor/hide state over its drawn frames, and the standard arrow
     /// over other panes or letterbox bars.
-    fn desired_cursor_at(hwnd: HWND) -> HCURSOR {
+    pub(crate) fn desired_cursor_at(hwnd: HWND, wd: Option<&WindowData>) -> HCURSOR {
         if OVERLAY_OWNS_POINTER.load(Ordering::Relaxed) || IDLE_HIDE_POINTER.load(Ordering::Relaxed) {
             return std::ptr::null_mut();
         }
-        if pointer_over_focused(hwnd) {
+        if pointer_over_focused(hwnd, wd) {
             if HIDE_POINTER.load(Ordering::Relaxed) { std::ptr::null_mut() } else { shown_cursor() }
         } else {
             arrow_cursor()
@@ -2091,7 +2119,12 @@ mod win {
     }
 
     unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-        let wd = window_data(h);
+        unsafe { handle_session_msg(h, m, w, l, window_data(h)) }
+    }
+
+    /// Handles a compositor session Win32 message for either a standalone `HostWindow` or
+    /// the persistent `shell_win` HWND while in `ShellMode::Session`.
+    pub(crate) unsafe fn handle_session_msg(h: HWND, m: u32, w: WPARAM, l: LPARAM, wd: Option<&WindowData>) -> LRESULT {
         match m {
             WM_SIZE => {
                 if w != SIZE_MINIMIZED as usize
@@ -2123,7 +2156,7 @@ mod win {
                 return 0;
             }
             WM_SETCURSOR if (l & 0xffff) as u32 == HTCLIENT => {
-                unsafe { SetCursor(desired_cursor_at(h)) };
+                unsafe { SetCursor(desired_cursor_at(h, wd)) };
                 return 1;
             }
             WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_RBUTTONDBLCLK | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_XBUTTONDOWN | WM_XBUTTONUP => {
@@ -2140,7 +2173,7 @@ mod win {
                     LAST_MOUSE_MS.store(mono_ms(), Ordering::Relaxed);
                     if !FORCE_HIDE_POINTER.load(Ordering::Relaxed) && IDLE_HIDE_POINTER.swap(false, Ordering::Relaxed) {
                         POINTER_CHANGED.store(2, Ordering::Relaxed);
-                        unsafe { SetCursor(desired_cursor_at(h)) };
+                        unsafe { SetCursor(desired_cursor_at(h, wd)) };
                     }
                 }
                 let monitor = wd.map_or(0, |d| d.monitor);
@@ -2175,7 +2208,7 @@ mod win {
                 }
             }
             WM_PAINT => {
-                paint_labels(h);
+                paint_labels(h, wd);
                 return 0;
             }
             // Ask the running game copies to close cleanly; the session ends with them.
@@ -2191,7 +2224,7 @@ mod win {
     }
 
     /// Paints the window's black background and each empty pane's label, centred in it.
-    fn paint_labels(h: HWND) {
+    fn paint_labels(h: HWND, wd: Option<&WindowData>) {
         use windows_sys::Win32::Graphics::Gdi::{
             BeginPaint, CreateFontW, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FillRect, PAINTSTRUCT, SelectObject,
             SetBkMode, SetTextColor, TRANSPARENT,
@@ -2202,7 +2235,7 @@ mod win {
             return;
         }
         unsafe { FillRect(dc, &ps.rcPaint, GetStockObject(BLACK_BRUSH) as HBRUSH) };
-        let labels = window_data(h).and_then(|d| d.labels.lock().ok().map(|l| l.clone())).unwrap_or_default();
+        let labels = wd.and_then(|d| d.labels.lock().ok().map(|l| l.clone())).unwrap_or_default();
         unsafe {
             SetBkMode(dc, TRANSPARENT as i32);
             SetTextColor(dc, 0x00a0_a0a0);
@@ -2523,7 +2556,11 @@ mod win {
 
     pub struct HostWindow {
         pub hwnd: HWND,
-        /// Heap-allocated per-window state stored in `GWLP_USERDATA` and freed in `Drop`.
+        /// True when `hwnd` and `gpu` are borrowed from `shell_win`'s single persistent
+        /// window rather than owned/created by `create_for_monitor`.
+        borrowed: bool,
+        /// Heap-allocated per-window state stored in `GWLP_USERDATA` (or in `ShellState`
+        /// when `borrowed == true`) and freed in `Drop`.
         wdata: *mut WindowData,
         shown: Vec<Option<Shown>>,
         /// Draws the copies' frames from their shared textures (gpu.rs).
@@ -2568,7 +2605,109 @@ mod win {
         reclaimed: u32,
     }
 
+    fn reset_session_pointer_statics() {
+        HIDE_POINTER.store(false, Ordering::Relaxed);
+        OVERLAY_OWNS_POINTER.store(false, Ordering::Relaxed);
+        IDLE_HIDE_POINTER.store(false, Ordering::Relaxed);
+        CONFINED_POINTER.store(false, Ordering::Relaxed);
+        FORCE_HIDE_POINTER.store(false, Ordering::Relaxed);
+        if let Some(old) = take_game_cursor(0, 0, None) {
+            drop_game_cursor(old);
+        }
+        LAST_MOUSE_MS.store(0, Ordering::Relaxed);
+        STILL_MOVES.store(0, Ordering::Relaxed);
+        POINTER_CHANGED.store(0, Ordering::Relaxed);
+        if let Ok(mut q) = input_queue().lock() {
+            q.clear();
+        }
+    }
+
     impl HostWindow {
+        /// Borrows the main thread's persistent `shell_win` window and its live `Gpu` for
+        /// monitor 0, morphing it in-place to borderless fullscreen with the game's title
+        /// and icon — zero window hide/recreate and zero D3D11 teardown.
+        pub fn attach_persistent(monitor: usize, hwnd: HWND, bounds: MonitorBounds, title: &str, exe: &Path) -> Option<HostWindow> {
+            if hwnd.is_null() || unsafe { IsWindow(hwnd) } == 0 {
+                return None;
+            }
+            let first_output = compositor_hwnds().lock().is_ok_and(|l| l.is_empty());
+            if first_output {
+                reset_session_pointer_statics();
+            }
+            let title_text = if title.trim().is_empty() { "PeerParty" } else { title.trim() };
+            let title_w: Vec<u16> = title_text.encode_utf16().chain(Some(0)).collect();
+            let hidden = std::env::var(peerparty_protocol::env::SESSION_HIDDEN).is_ok_and(|v| v.trim() == "1");
+            let wdata = Box::into_raw(Box::new(WindowData::new(monitor)));
+            if let Ok(mut list) = compositor_hwnds().lock() {
+                list.push(hwnd as usize);
+            }
+            let icon_big = extract_icon(exe, 32);
+            let icon_small = extract_icon(exe, 16);
+            let mut params = crate::ui::shell_win::MorphParams {
+                bounds,
+                title: title_w,
+                icon_big,
+                icon_small,
+                wdata,
+                hidden,
+                out_gpu: None,
+                accepted: false,
+            };
+            unsafe {
+                SendMessageW(
+                    hwnd,
+                    crate::ui::shell_win::WM_APP_MORPH_TO_SESSION,
+                    0,
+                    &mut params as *mut crate::ui::shell_win::MorphParams as LPARAM,
+                );
+            }
+            if !params.accepted {
+                if let Ok(mut list) = compositor_hwnds().lock() {
+                    list.retain(|&h| h != hwnd as usize);
+                }
+                unsafe {
+                    drop(Box::from_raw(wdata));
+                    if !icon_big.is_null() {
+                        DestroyIcon(icon_big);
+                    }
+                    if !icon_small.is_null() {
+                        DestroyIcon(icon_small);
+                    }
+                }
+                return None;
+            }
+            let gpu = params.out_gpu.take().or_else(|| Gpu::start(hwnd));
+            Some(HostWindow {
+                hwnd,
+                borrowed: true,
+                wdata,
+                shown: Vec::new(),
+                gpu,
+                surfaces: Vec::new(),
+                pane_inputs: Vec::new(),
+                hidden_for_minimize: false,
+                // Ownership of game icons transferred to `shell_win` so they are destroyed
+                // safely only after PeerParty's own icons are restored.
+                icon_big: std::ptr::null_mut(),
+                icon_small: std::ptr::null_mut(),
+                cursor_screen: Vec::new(),
+                last_move_posted: Vec::new(),
+                last_move_at: Vec::new(),
+                confined: None,
+                display: Vec::new(),
+                pressed: Vec::new(),
+                notes: Vec::new(),
+                upscale: true,
+                dialogs_checked: None,
+                dialogs: Vec::new(),
+                dialogs_sunk: 0,
+                copy_front: None,
+                docked_at: None,
+                docked: 0,
+                reclaimed: 0,
+            })
+        }
+
         /// A borderless fullscreen top-level window over `bounds` for `monitor` (secondary
         /// outputs use `WS_EX_TOOLWINDOW` so only the primary output shows on the taskbar).
         pub fn create_for_monitor(monitor: usize, bounds: MonitorBounds, title: &str, exe: &Path, secondary: bool) -> Option<HostWindow> {
@@ -2590,20 +2729,7 @@ mod win {
             });
             let first_output = compositor_hwnds().lock().is_ok_and(|l| l.is_empty());
             if first_output {
-                HIDE_POINTER.store(false, Ordering::Relaxed);
-                OVERLAY_OWNS_POINTER.store(false, Ordering::Relaxed);
-                IDLE_HIDE_POINTER.store(false, Ordering::Relaxed);
-                CONFINED_POINTER.store(false, Ordering::Relaxed);
-                FORCE_HIDE_POINTER.store(false, Ordering::Relaxed);
-                if let Some(old) = take_game_cursor(0, 0, None) {
-                    drop_game_cursor(old);
-                }
-                LAST_MOUSE_MS.store(0, Ordering::Relaxed);
-                STILL_MOVES.store(0, Ordering::Relaxed);
-                POINTER_CHANGED.store(0, Ordering::Relaxed);
-                if let Ok(mut q) = input_queue().lock() {
-                    q.clear();
-                }
+                reset_session_pointer_statics();
             }
             let (w, h) = (i32::try_from(bounds.width).unwrap_or(i32::MAX), i32::try_from(bounds.height).unwrap_or(i32::MAX));
             // A test's session stays out of sight (PEERPARTY_SESSION_HIDDEN).
@@ -2657,6 +2783,7 @@ mod win {
             let gpu = Gpu::start(hwnd);
             Some(HostWindow {
                 hwnd,
+                borrowed: false,
                 wdata,
                 shown: Vec::new(),
                 gpu,
@@ -2866,15 +2993,23 @@ mod win {
             }
             let visual_changed = dest_changed || prev_overlay != overlay_owns || prev_hide != game_hide || prev_idle != want_idle || (replaced.is_some() && !game_hide && !overlay_owns);
             if visual_changed {
-                // Apply immediately on the compositor's thread without calling SetCursorPos
-                // (which nudges the live mouse and injects synthetic WM_MOUSEMOVE).
-                let mut pt = POINT { x: 0, y: 0 };
-                let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-                unsafe {
-                    if GetCursorPos(&mut pt) != 0 && ScreenToClient(self.hwnd, &mut pt) != 0 && GetClientRect(self.hwnd, &mut rc) != 0 {
-                        let inside = pt.x >= rc.left && pt.y >= rc.top && pt.x < rc.right && pt.y < rc.bottom;
-                        if inside || overlay_owns {
-                            SetCursor(desired_cursor_at(self.hwnd));
+                if self.borrowed {
+                    // `SetCursor` has Win32 thread affinity: post to the owning main thread
+                    // so cursor changes take effect immediately without waiting for mouse move.
+                    unsafe {
+                        PostMessageW(self.hwnd, crate::ui::shell_win::WM_APP_UPDATE_CURSOR, usize::from(overlay_owns), 0);
+                    }
+                } else {
+                    // Apply immediately on the compositor's thread without calling SetCursorPos
+                    // (which nudges the live mouse and injects synthetic WM_MOUSEMOVE).
+                    let mut pt = POINT { x: 0, y: 0 };
+                    let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                    unsafe {
+                        if GetCursorPos(&mut pt) != 0 && ScreenToClient(self.hwnd, &mut pt) != 0 && GetClientRect(self.hwnd, &mut rc) != 0 {
+                            let inside = pt.x >= rc.left && pt.y >= rc.top && pt.x < rc.right && pt.y < rc.bottom;
+                            if inside || overlay_owns {
+                                SetCursor(desired_cursor_at(self.hwnd, Some(self.data())));
+                            }
                         }
                     }
                 }
@@ -3384,13 +3519,13 @@ mod win {
             }
         }
 
-        pub fn has_pressed(&self, held: Held) -> bool {
+        pub(super) fn has_pressed(&self, held: Held) -> bool {
             self.pressed.iter().any(|(h, _, _)| *h == held)
         }
 
         /// Delivers a key/button release to whichever game window on this output got the press.
         #[allow(clippy::too_many_arguments)]
-        pub fn handle_release(&mut self, ev: ForwardedInput, held: Held, focus: usize, is_focus_out: bool, forward_kb: bool, forward_mouse: bool, instances: &[InstanceConn]) {
+        pub(super) fn handle_release(&mut self, ev: ForwardedInput, held: Held, focus: usize, is_focus_out: bool, forward_kb: bool, forward_mouse: bool, instances: &[InstanceConn]) {
             let Some(i) = self.pressed.iter().position(|(h, _, _)| *h == held) else { return };
             let (_, hwnd, lp) = self.pressed.swap_remove(i);
             let here = self.shown.get(focus).and_then(|s| s.as_ref()).map(|s| s.source as isize);
@@ -3412,7 +3547,7 @@ mod win {
 
         /// Forwards a single keyboard or mouse event to pane `focus` hosted on this output.
         /// Returns false when nothing received the event.
-        pub fn forward_event(&mut self, ev: ForwardedInput, focus: usize, instances: &[InstanceConn]) -> bool {
+        pub(super) fn forward_event(&mut self, ev: ForwardedInput, focus: usize, instances: &[InstanceConn]) -> bool {
             match ev {
                 ForwardedInput::Mouse { msg, w, cx, cy, is_wheel, is_button_down, .. } => {
                     let Some(Some(s)) = self.shown.get(focus) else { return false };
@@ -3594,9 +3729,61 @@ mod win {
                 CONFINED_POINTER.store(false, Ordering::Relaxed);
                 FORCE_HIDE_POINTER.store(false, Ordering::Relaxed);
                 if let Some(old) = take_game_cursor(0, 0, None) {
-                    unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_ARROW)) };
+                    if !self.borrowed {
+                        unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_ARROW)) };
+                    }
                     drop_game_cursor(old);
                 }
+            }
+            if self.borrowed {
+                // Keep the persistent window and its live `Gpu` alive: reset session panes
+                // and overlay state, restore surviving game windows, and hand `Gpu` back to
+                // `shell_win` synchronously before freeing `self.wdata`.
+                if let Some(g) = self.gpu.as_ref() {
+                    g.reset_for_launcher();
+                }
+                for s in self.shown.drain(..).flatten() {
+                    if s.thumbnail != 0
+                        && let Some(dwm) = dwm()
+                    {
+                        unsafe { (dwm.unregister)(s.thumbnail) };
+                    }
+                    let src = s.source as HWND;
+                    if unsafe { IsWindow(src) } != 0 && unsafe { IsHungAppWindow(src) } == 0 {
+                        unsafe {
+                            let want_ex = (s.style.1 & !(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) | WS_EX_APPWINDOW;
+                            let visible = IsWindowVisible(src) != 0;
+                            if visible {
+                                ShowWindowAsync(src, SW_HIDE);
+                            }
+                            SetWindowLongW(src, GWL_STYLE, s.style.0 as i32);
+                            SetWindowLongW(src, GWL_EXSTYLE, want_ex as i32);
+                            SetWindowPos(src, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS);
+                            ShowWindowAsync(src, SW_SHOWNOACTIVATE);
+                        }
+                    }
+                }
+                let mut params = crate::ui::shell_win::RestoreParams {
+                    gpu: self.gpu.take(),
+                    keep_fullscreen: crate::host::has_pending_split_switch(),
+                };
+                unsafe {
+                    SendMessageW(
+                        self.hwnd,
+                        crate::ui::shell_win::WM_APP_RESTORE_TO_LAUNCHER,
+                        0,
+                        &mut params as *mut crate::ui::shell_win::RestoreParams as LPARAM,
+                    );
+                }
+                // If `SendMessageW` couldn't deliver (window already gone), drop `params.gpu` cleanly.
+                drop(params.gpu.take());
+                unsafe {
+                    if !self.wdata.is_null() {
+                        drop(Box::from_raw(self.wdata));
+                        self.wdata = std::ptr::null_mut();
+                    }
+                }
+                return;
             }
             // The drawing thread goes before the window it draws in; one that won't stop
             // keeps the window (hidden), rather than presenting to a destroyed one.

@@ -86,6 +86,12 @@ impl EguiTextureCache {
         self.textures.get(id)
     }
 
+    /// Evicts all CPU-mirrored textures for this layer (e.g., freeing launcher cover art
+    /// when transitioning the persistent window into gameplay, or overlay textures on exit).
+    pub fn clear(&mut self) {
+        self.textures.clear();
+    }
+
     #[allow(dead_code)]
     pub fn iter(&self) -> impl Iterator<Item = (&egui::TextureId, &CachedTexture)> {
         self.textures.iter()
@@ -302,6 +308,13 @@ float4 egui_ps(VsOut i) : SV_Target {
                 ib_cap: 0,
                 textures: [HashMap::new(), HashMap::new()],
             })
+        }
+
+        /// Releases all D3D11 GPU textures & SRVs for layer namespace `ns` (`0` = underlay, `1` = overlay).
+        pub fn evict_slot(&mut self, ns: usize) {
+            if let Some(map) = self.textures.get_mut(ns) {
+                map.clear();
+            }
         }
 
         fn ensure_buffers(&mut self, dev: usize, verts: usize, idxs: usize) -> bool {
