@@ -1216,12 +1216,42 @@ impl ShellUi {
                                 continue;
                             }
                         }
+                        if !modal_or_popup && self.tab == ShellTab::Library {
+                            if !wants_kb && !mods.ctrl && !mods.alt && !mods.shift && vk == 0xBF {
+                                self.ensure_app().focus_library_search();
+                                self.dirty = true;
+                                continue;
+                            }
+                            if !mods.ctrl && !mods.alt && !mods.shift && vk == 0x74 {
+                                self.ensure_app().rescan_embedded();
+                                self.dirty = true;
+                                continue;
+                            }
+                        }
                         if mods.ctrl && !mods.alt {
                             match vk {
                                 0x43 => events.push(egui::Event::Copy),
                                 0x58 => events.push(egui::Event::Cut),
-                                0x46 if self.tab == ShellTab::Library => {
+                                0x46 if !mods.shift && !modal_or_popup => {
+                                    if self.tab != ShellTab::Library {
+                                        self.switch_tab(ShellTab::Library, false);
+                                    }
                                     self.ensure_app().focus_library_search();
+                                    self.dirty = true;
+                                    continue;
+                                }
+                                0x52 if !mods.shift && !modal_or_popup && self.tab == ShellTab::Library => {
+                                    self.ensure_app().rescan_embedded();
+                                    self.dirty = true;
+                                    continue;
+                                }
+                                0x31..=0x37 if !mods.shift && !modal_or_popup => {
+                                    let tabs = ShellTab::tabs(true);
+                                    if let Some(&target) = tabs.get((vk - 0x31) as usize) {
+                                        widgets::set_nav_mode(true);
+                                        self.switch_tab(target, true);
+                                    }
+                                    continue;
                                 }
                                 0x56 => {
                                     #[cfg(windows)]

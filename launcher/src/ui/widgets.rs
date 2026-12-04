@@ -733,3 +733,42 @@ pub fn note(ui: &mut Ui, icon: Icon, color: Color32, text: &str) {
         ui.add(egui::Label::new(egui::RichText::new(text).size(13.0).color(if color == TEXT3 { TEXT2 } else { theme::mix(color, TEXT, 0.4) })).wrap());
     });
 }
+
+/// A glassmorphic loading spinner with a subtle track and tapered comet arc when
+/// animations are enabled, falling back to a calm static 3-dot indicator (zero
+/// continuous repaints) when `theme::effects()` is off.
+pub fn spinner(ui: &mut Ui, size: f32, color: Color32) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+    let p = ui.painter();
+    let c = rect.center();
+    let r = (size * 0.5 - 1.5).max(2.0);
+    let sw = (size * 0.125).clamp(1.6, 2.4);
+    p.circle_stroke(c, r, Stroke::new(sw, Color32::from_white_alpha(20)));
+    if theme::effects() {
+        let t = ui.input(|i| i.time) as f32;
+        let head = t * 5.2;
+        let sweep = std::f32::consts::TAU * 0.68;
+        const SEGS: usize = 20;
+        let mut prev = c + vec2((head - sweep).cos(), (head - sweep).sin()) * r;
+        for k in 1..=SEGS {
+            let frac = k as f32 / SEGS as f32;
+            let a = head - sweep * (1.0 - frac);
+            let cur = c + vec2(a.cos(), a.sin()) * r;
+            p.line_segment([prev, cur], Stroke::new(sw, color.gamma_multiply(frac.powf(1.6))));
+            prev = cur;
+        }
+        let tip = c + vec2(head.cos(), head.sin()) * r;
+        fx::light(p, tip, Vec2::splat(sw * 3.0), color.gamma_multiply(0.45));
+        p.circle_filled(tip, sw * 0.55, theme::mix(color, Color32::WHITE, 0.35));
+        ui.ctx().request_repaint();
+    } else {
+        for deg in [-90.0f32, 30.0, 150.0] {
+            let a = deg.to_radians();
+            p.circle_filled(c + vec2(a.cos(), a.sin()) * r, sw * 0.65, color);
+        }
+    }
+    resp
+}

@@ -75,7 +75,7 @@ impl App {
                 }
                 Some(Status::Checking) => {
                     ui.horizontal(|ui| {
-                        ui.add(egui::Spinner::new().size(14.0).color(theme::ACCENT_HI));
+                        widgets::spinner(ui, 14.0, theme::ACCENT_HI);
                         ui.add(egui::Label::new(RichText::new(t!("update.checking")).color(TEXT2)).wrap());
                     });
                 }
@@ -126,7 +126,7 @@ impl App {
                 }
                 Some(Status::Restarting) => {
                     ui.horizontal(|ui| {
-                        ui.add(egui::Spinner::new().size(14.0).color(theme::ACCENT_HI));
+                        widgets::spinner(ui, 14.0, theme::ACCENT_HI);
                         ui.add(egui::Label::new(RichText::new(t!("update.restarting")).color(TEXT2)).wrap());
                     });
                 }

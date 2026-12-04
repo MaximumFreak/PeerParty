@@ -718,6 +718,7 @@ pub(crate) struct App {
     view: View,
     view_anim_at: Option<Instant>,
     view_slide_dir: f32,
+    details_anim_at: Option<Instant>,
     snack: Option<Snack>,
     /// The settings "Reset to recommended" replaced, offered back until one of them
     /// changes again or the window closes.
@@ -818,6 +819,7 @@ impl App {
             view: View::Library,
             view_anim_at: None,
             view_slide_dir: 0.0,
+            details_anim_at: None,
             snack: None,
             reset_undo: None,
             welcome,
@@ -913,6 +915,13 @@ impl App {
         self.lib.focus_search = true;
     }
 
+    /// Triggers a library rescan when not already scanning (e.g. on `F5` / `Ctrl+R` inside `ShellUi`).
+    pub(crate) fn rescan_embedded(&mut self) {
+        if !self.lib.scanning {
+            self.rescan();
+        }
+    }
+
     /// Detaches from an in-game session so the `App` can cleanly return to the desktop shell.
     pub(crate) fn detach_embedded(&mut self) {
         self.embedded_live_session = false;
@@ -950,6 +959,7 @@ impl App {
             || steam_id_pending
             || self.saves_view.is_loading()
             || self.settings_tab_anim_at.is_some()
+            || self.details_anim_at.is_some()
             || self.lib.entries.len() != before_entries
             || self.lib.scanning != before_scanning
             || self.lib.scanning
@@ -1030,9 +1040,8 @@ impl App {
                     },
                     |ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
-                        let (dr, _) = ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover());
-                        ui.painter().circle_filled(dr.center(), 4.2, theme::GOOD);
-                        ui.painter().circle_filled(dr.center(), 7.5, theme::GOOD.gamma_multiply(0.22));
+                        let (dr, _) = ui.allocate_exact_size(vec2(12.0, 14.0), Sense::hover());
+                        fx::dot(ui.painter(), dr.center(), 4.2, theme::GOOD);
                         let stat = if live_fps >= 1.0 {
                             format!("{live_players}P · {:.0} FPS", live_fps)
                         } else {
@@ -1090,13 +1099,17 @@ impl App {
         // Full Library grid + elevated right-side Game Details card matching the other tabs.
         let mut content = ui.available_rect_before_wrap();
         if let Some(key) = self.lib.selected.clone() {
+            let (det_ease, det_slide) = self.details_anim(&ctx);
             let wide = ui.available_width() >= 1120.0;
             egui::Panel::right("embedded-game-details")
                 .resizable(false)
                 .show_separator_line(false)
                 .exact_size(if wide { 424.0 } else { 392.0 })
-                .frame(egui::Frame::new().fill(Color32::TRANSPARENT).inner_margin(Margin { left: 8, right: 20, top: 6, bottom: 14 }))
+                .frame(egui::Frame::new().fill(Color32::TRANSPARENT).inner_margin(Margin { left: (8 + det_slide).max(0), right: (20 - det_slide).max(0), top: 6, bottom: 14 }))
                 .show(ui, |ui| {
+                    if det_ease < 1.0 {
+                        ui.multiply_opacity(det_ease);
+                    }
                     let card_out = egui::Frame::new()
                         .fill(Color32::from_rgba_unmultiplied(theme::SURFACE.r(), theme::SURFACE.g(), theme::SURFACE.b(), 248))
                         .stroke(egui::Stroke::new(1.0, theme::line_strong()))
@@ -1108,6 +1121,8 @@ impl App {
                     let phi = Rect::from_min_size(pr.min + vec2(14.0, 1.0), vec2((pr.width() - 28.0).max(0.0), 1.0));
                     ui.painter().rect_filled(phi, 0.5, Color32::from_white_alpha(26));
                 });
+        } else {
+            self.details_anim_at = None;
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(Color32::TRANSPARENT).inner_margin(Margin { left: 0, right: 16, top: 0, bottom: 0 }))
@@ -1614,9 +1629,9 @@ impl App {
     fn apply(&mut self, actions: Vec<Action>) {
         for a in actions {
             match a {
-                Action::Select(k) => self.lib.selected = Some(k),
+                Action::Select(k) => self.select_game(Some(k)),
                 Action::Play(k) => {
-                    self.lib.selected = Some(k.clone());
+                    self.select_game(Some(k.clone()));
                     self.play(&k);
                 }
                 Action::Hide(k, hide) => {
@@ -1626,7 +1641,7 @@ impl App {
                             self.say(t!("snack.hidden", game = name, list = t!("filter.hidden")), true);
                         }
                         if self.lib.category != Category::Hidden && self.lib.selected.as_deref() == Some(k.as_str()) {
-                            self.lib.selected = None;
+                            self.select_game(None);
                         }
                         self.settings.hidden.push(k);
                     }
@@ -1709,7 +1724,7 @@ impl App {
         }
         self.rebuild();
         self.view = View::Library;
-        self.lib.selected = Some(key);
+        self.select_game(Some(key));
         self.lib.search.clear();
         let added = self.added_keys();
         if !self.lib.entries.iter().any(|g| self.in_category(g, &store::key_of(&g.exe), self.lib.category, &added)) {
@@ -1943,7 +1958,7 @@ impl App {
             None
         };
         if let Some(n) = next {
-            self.lib.selected = Some(keys[n].clone());
+            self.select_game(Some(keys[n].clone()));
             self.lib.scroll_to_selected = true;
         }
         if fire & pad::SOUTH != 0 {
@@ -1953,8 +1968,34 @@ impl App {
                     self.nav.pad_gate.played(Instant::now());
                     self.play(&k);
                 }
-                None => self.lib.selected = Some(keys[0].clone()),
+                None => self.select_game(Some(keys[0].clone())),
             }
+        }
+    }
+
+    fn select_game(&mut self, key: Option<String>) {
+        if self.lib.selected != key {
+            self.details_anim_at = if key.is_some() && theme::effects() { Some(Instant::now()) } else { None };
+            self.lib.selected = key;
+        }
+    }
+
+    fn details_anim(&mut self, ctx: &egui::Context) -> (f32, i8) {
+        if !theme::effects() {
+            self.details_anim_at = None;
+            return (1.0, 0);
+        }
+        let Some(at) = self.details_anim_at else {
+            return (1.0, 0);
+        };
+        let t = (at.elapsed().as_secs_f32() / 0.12).clamp(0.0, 1.0);
+        if t < 1.0 {
+            ctx.request_repaint();
+            let ease = 1.0 - (1.0 - t).powi(3);
+            (ease, ((1.0 - ease) * 8.0).round() as i8)
+        } else {
+            self.details_anim_at = None;
+            (1.0, 0)
         }
     }
 
@@ -2444,12 +2485,13 @@ impl App {
 
     pub(super) fn draw_frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
-            self.open_view(View::Library, false);
-            self.lib.focus_search = true;
-        }
         let modal_open = self.welcome.is_some() || self.input_stage.is_some();
-        if !modal_open && !egui::Popup::is_any_open(&ctx) {
+        let popup_open = egui::Popup::is_any_open(&ctx);
+        if !modal_open && !popup_open {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
+                self.open_view(View::Library, false);
+                self.lib.focus_search = true;
+            }
             let prev_tab = ctx.input_mut(|i| i.consume_key(egui::Modifiers { command: true, shift: true, ..egui::Modifiers::NONE }, Key::Tab));
             let next_tab = !prev_tab && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Tab));
             if prev_tab || next_tab {
@@ -2463,25 +2505,53 @@ impl App {
                 self.nav.pad_mode = false;
                 self.open_view(next, true);
             }
+            for (k, v) in [(Key::Num1, View::Library), (Key::Num2, View::Together), (Key::Num3, View::Settings)] {
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, k)) {
+                    widgets::set_nav_mode(true);
+                    self.nav.pad_mode = false;
+                    self.open_view(v, true);
+                    break;
+                }
+            }
+            if self.view == View::Library
+                && !self.lib.scanning
+                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::F5) || i.consume_key(egui::Modifiers::COMMAND, Key::R))
+            {
+                self.rescan();
+            }
         }
         let typing = ctx.egui_wants_keyboard_input();
-        if !modal_open && ctx.input(|i| i.key_pressed(Key::Escape)) && !egui::Popup::is_any_open(&ctx) {
+        if !modal_open && !typing && !popup_open && self.view == View::Library && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Slash)) {
+            self.lib.focus_search = true;
+        }
+        if !modal_open && ctx.input(|i| i.key_pressed(Key::Escape)) && !popup_open {
             if let Some(focused) = ctx.memory(|m| m.focused()) {
                 ctx.memory_mut(|m| m.surrender_focus(focused));
             } else if self.view != View::Library {
                 self.open_view(View::Library, false);
             } else if self.lib.selected.is_some() {
-                self.lib.selected = None;
+                self.select_game(None);
             } else {
                 self.lib.search.clear();
             }
         }
         let enter = !modal_open && !typing && self.view == View::Library && ctx.memory(|m| m.focused()).is_none() && ctx.input(|i| i.key_pressed(Key::Enter));
         if self.view == View::Library && !modal_open {
-            if !typing && ctx.memory(|m| m.focused()).is_none() && !egui::Popup::is_any_open(&ctx) {
+            if !typing && ctx.memory(|m| m.focused()).is_none() && !popup_open {
                 for (k, bit) in [(Key::ArrowUp, pad::UP), (Key::ArrowDown, pad::DOWN), (Key::ArrowLeft, pad::LEFT), (Key::ArrowRight, pad::RIGHT)] {
                     if ctx.input(|i| i.key_pressed(k)) {
                         self.nav.pad_fire |= bit;
+                    }
+                }
+                let home = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Home));
+                let end = !home && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::End));
+                if home || end {
+                    let visible = self.visible();
+                    if let Some(&idx) = if home { visible.first() } else { visible.last() } {
+                        widgets::set_nav_mode(true);
+                        self.nav.pad_mode = false;
+                        self.select_game(Some(store::key_of(&self.lib.entries[idx].exe)));
+                        self.lib.scroll_to_selected = true;
                     }
                 }
             }
@@ -2517,15 +2587,17 @@ impl App {
             0.0
         };
         if let Some(key) = self.lib.selected.clone().filter(|_| self.view == View::Library) {
+            let (det_ease, det_slide) = self.details_anim(&ctx);
+            let panel_ease = view_ease * det_ease;
             let wide = ui.ctx().content_rect().width() >= 1180.0;
             egui::Panel::right("game")
                 .resizable(false)
                 .show_separator_line(false)
                 .exact_size(if wide { 436.0 } else { 412.0 })
-                .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin { left: 6, right: 18, top: 14, bottom: 14 }))
+                .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin { left: (6 + det_slide).max(0), right: (18 - det_slide).max(0), top: 14, bottom: 14 }))
                 .show(ui, |ui| {
-                    if view_ease < 1.0 {
-                        ui.multiply_opacity(view_ease);
+                    if panel_ease < 1.0 {
+                        ui.multiply_opacity(panel_ease);
                     }
                     let card_out = egui::Frame::new()
                         .fill(Color32::from_rgba_unmultiplied(theme::SURFACE.r(), theme::SURFACE.g(), theme::SURFACE.b(), 248))
@@ -2538,6 +2610,8 @@ impl App {
                     let phi = Rect::from_min_size(pr.min + vec2(14.0, 1.0), vec2((pr.width() - 28.0).max(0.0), 1.0));
                     ui.painter().rect_filled(phi, 0.5, Color32::from_white_alpha(26));
                 });
+        } else {
+            self.details_anim_at = None;
         }
         let mut content = Rect::NOTHING;
         let slide_px = view_slide.round() as i8;

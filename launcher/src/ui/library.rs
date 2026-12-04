@@ -107,7 +107,7 @@ impl App {
                 search.request_focus();
             }
             if self.lib.scanning {
-                ui.add(egui::Spinner::new().size(16.0).color(TEXT3));
+                widgets::spinner(ui, 16.0, TEXT3);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let add = widgets::button(ui, Some(Icon::Add), if compact { "" } else { t!("library.add") }, widgets::Kind::Primary);
@@ -284,7 +284,8 @@ impl App {
         let qp_hovered = self.welcome.is_none() && hover_in(ui, qp_rect).is_some();
         let hot = theme::anim(ui.ctx(), resp.id.with("hot"), resp.hovered() || qp_hovered);
         let sel = theme::anim(ui.ctx(), resp.id.with("sel"), selected);
-        let rect = rect.expand(2.5 * hot.max(sel));
+        let press = theme::anim(ui.ctx(), resp.id.with("down"), resp.is_pointer_button_down_on());
+        let rect = rect.expand(2.5 * hot.max(sel) - 1.0 * press);
         let r = 12.0;
         let p = ui.painter().clone();
         let glow = self.icons.glow_of(g, &key);
@@ -352,10 +353,13 @@ impl App {
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text(t!("game.play"));
             let qhot = theme::anim(ui.ctx(), resp.id.with("qhot"), qp_resp.hovered());
-            fx::glow(&p, qp, 16.0, ACCENT.gamma_multiply((0.35 + 0.25 * qhot) * hot), 10.0);
-            p.circle_filled(qp.center(), 16.0, theme::mix(ACCENT, ACCENT_HI, 0.35 * qhot).gamma_multiply(hot));
-            p.circle_stroke(qp.center(), 16.0, Stroke::new(1.0, Color32::from_white_alpha((90.0 * hot) as u8)));
-            Icon::Play.paint(&p, qp.center() + vec2(1.0, 0.0), 14.0, Color32::WHITE.gamma_multiply(hot));
+            let qpress = theme::anim(ui.ctx(), resp.id.with("qdown"), qp_resp.is_pointer_button_down_on());
+            let qr = 16.0 - 0.6 * qpress;
+            let fill = theme::mix(theme::mix(ACCENT, ACCENT_HI, 0.35 * qhot), theme::BG, 0.16 * qpress);
+            fx::glow(&p, qp, 16.0, ACCENT.gamma_multiply((0.35 + 0.25 * qhot) * (1.0 - 0.35 * qpress) * hot), 10.0 * (1.0 - 0.3 * qpress));
+            p.circle_filled(qp.center(), qr, fill.gamma_multiply(hot));
+            p.circle_stroke(qp.center(), qr, Stroke::new(1.0, Color32::from_white_alpha((95.0 * (1.0 - 0.35 * qpress) * hot) as u8)));
+            Icon::Play.paint(&p, qp.center() + vec2(1.0, 0.6 * qpress), 14.0, Color32::WHITE.gamma_multiply(hot));
             if qp_resp.clicked() {
                 actions.push(Action::Play(key.clone()));
                 quick_played = true;
@@ -437,18 +441,16 @@ impl App {
                     let qp_hovered = can_play && self.welcome.is_none() && hover_in(ui, qp_rect).is_some();
                     let hot = theme::anim(ui.ctx(), resp.id.with("hot"), resp.hovered() || qp_hovered);
                     let sel = theme::anim(ui.ctx(), resp.id.with("sel"), selected);
+                    let press = theme::anim(ui.ctx(), resp.id.with("down"), resp.is_pointer_button_down_on());
                     let p = ui.painter().clone();
                     if sel > 0.01 {
-                        fx::glow(&p, rect, 10.0, ACCENT.gamma_multiply(0.3 * sel), 10.0);
-                        fx::gradient(
-                            &p,
-                            rect,
-                            10.0,
-                            false,
-                            &[(0.0, theme::mix(theme::mix(theme::CARD, theme::CARD_HI, hot), ACCENT, 0.35 * sel)), (1.0, theme::mix(theme::CARD, theme::CARD_HI, hot * 0.5))],
-                        );
+                        fx::glow(&p, rect, 10.0, ACCENT.gamma_multiply(0.3 * sel * (1.0 - 0.25 * press)), 10.0);
+                        let left_col = theme::mix(theme::mix(theme::mix(theme::CARD, theme::CARD_HI, hot), ACCENT, 0.35 * sel), theme::CARD, 0.22 * press);
+                        let right_col = theme::mix(theme::mix(theme::CARD, theme::CARD_HI, hot * 0.5), theme::CARD, 0.22 * press);
+                        fx::gradient(&p, rect, 10.0, false, &[(0.0, left_col), (1.0, right_col)]);
                     } else {
-                        p.rect_filled(rect, 10.0, theme::mix(theme::CARD, theme::CARD_HI, hot));
+                        let base = theme::mix(theme::CARD, theme::CARD_HI, hot);
+                        p.rect_filled(rect, 10.0, theme::mix(base, theme::CARD, 0.35 * press));
                     }
                     if hot > 0.01 || sel > 0.01 {
                         let top_hi = Rect::from_min_size(rect.min + vec2(10.0, 1.0), vec2((rect.width() - 20.0).max(0.0), 1.0));
@@ -522,10 +524,13 @@ impl App {
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .on_hover_text(t!("game.play"));
                         let qhot = theme::anim(ui.ctx(), resp.id.with("qhot"), qp_resp.hovered());
-                        fx::glow(&p, qp_rect, 14.0, ACCENT.gamma_multiply((0.32 + 0.25 * qhot) * hot), 8.0);
-                        p.circle_filled(qp_rect.center(), 14.0, theme::mix(ACCENT, ACCENT_HI, 0.35 * qhot).gamma_multiply(hot));
-                        p.circle_stroke(qp_rect.center(), 14.0, Stroke::new(1.0, Color32::from_white_alpha((90.0 * hot) as u8)));
-                        Icon::Play.paint(&p, qp_rect.center() + vec2(1.0, 0.0), 12.5, Color32::WHITE.gamma_multiply(hot));
+                        let qpress = theme::anim(ui.ctx(), resp.id.with("qdown"), qp_resp.is_pointer_button_down_on());
+                        let qr = 14.0 - 0.5 * qpress;
+                        let fill = theme::mix(theme::mix(ACCENT, ACCENT_HI, 0.35 * qhot), theme::BG, 0.16 * qpress);
+                        fx::glow(&p, qp_rect, 14.0, ACCENT.gamma_multiply((0.32 + 0.25 * qhot) * (1.0 - 0.35 * qpress) * hot), 8.0 * (1.0 - 0.3 * qpress));
+                        p.circle_filled(qp_rect.center(), qr, fill.gamma_multiply(hot));
+                        p.circle_stroke(qp_rect.center(), qr, Stroke::new(1.0, Color32::from_white_alpha((95.0 * (1.0 - 0.35 * qpress) * hot) as u8)));
+                        Icon::Play.paint(&p, qp_rect.center() + vec2(1.0, 0.5 * qpress), 12.5, Color32::WHITE.gamma_multiply(hot));
                         if qp_resp.clicked() {
                             actions.push(Action::Play(key.clone()));
                             quick_played = true;
