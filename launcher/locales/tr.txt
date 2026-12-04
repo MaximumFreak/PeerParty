@@ -965,3 +965,5 @@ shell.hint_navigate = Gezin
 shell.hint_scrub = Grafiği incele
 shell.room_copied = {code} kopyalandı
 shell.n_running = {n} çalışıyor
+shell.hint_search = Ara
+shell.file_dialogs_desktop = Dosya iletişim kutuları, hiçbir oyun çalışmıyorken masaüstü başlatıcısından kullanılabilir.

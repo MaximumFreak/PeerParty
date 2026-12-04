@@ -951,3 +951,5 @@ shell.hint_navigate = 移動
 shell.hint_scrub = グラフを確認
 shell.room_copied = {code} をコピーしました
 shell.n_running = {n} 件実行中
+shell.hint_search = 検索
+shell.file_dialogs_desktop = ファイルダイアログは、ゲームが実行されていないときにデスクトップランチャーから利用できます。

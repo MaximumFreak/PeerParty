@@ -452,6 +452,7 @@ pub struct ShellUi {
     tab_slide_dir: f32,
     room_copied_at: Option<Instant>,
     sparkline_focused: bool,
+    last_nav_was_pad: bool,
     mouse_logged: bool,
     gamebar_tip: bool,
     swap_from: Option<usize>,
@@ -502,6 +503,7 @@ impl ShellUi {
             tab_slide_dir: 0.0,
             room_copied_at: None,
             sparkline_focused: false,
+            last_nav_was_pad: false,
             mouse_logged: false,
             gamebar_tip: false,
             swap_from: None,
@@ -567,7 +569,6 @@ impl ShellUi {
             || (self.animations
                 && self.opening
                 && self.tab_anim_at.is_some_and(|t| t.elapsed() < Duration::from_secs_f32(TAB_TRANSITION_SECS + 0.015)))
-            || self.room_copied_at.is_some_and(|t| t.elapsed() < Duration::from_millis(1850))
     }
 
     /// Switches the active top-level tab with directional cross-fade/slide choreography and
@@ -688,6 +689,7 @@ impl ShellUi {
         self.tab_slide_dir = 0.0;
         self.room_copied_at = None;
         self.sparkline_focused = false;
+        self.last_nav_was_pad = !show_pointer;
         if !show_pointer {
             widgets::set_nav_mode(true);
             self.arm_panel_focus();
@@ -764,6 +766,7 @@ impl ShellUi {
         self.focus_panel = false;
         self.room_copied_at = None;
         self.sparkline_focused = false;
+        self.last_nav_was_pad = false;
         self.pad_repeat.reset();
         self.studio.close();
     }
@@ -987,6 +990,7 @@ impl ShellUi {
         if self.opening {
             if nav_fire != 0 {
                 widgets::set_nav_mode(true);
+                self.last_nav_was_pad = true;
                 self.pointer_visible = false;
             }
             let tabs = ShellTab::tabs(true);
@@ -1055,6 +1059,7 @@ impl ShellUi {
                 input::Input::Key { vk, down } => {
                     let mods = self.current_modifiers();
                     if down {
+                        self.last_nav_was_pad = false;
                         if vk == 0x1B {
                             if modal_open {
                                 if let Some(app) = self.app.as_mut() {
@@ -1068,6 +1073,20 @@ impl ShellUi {
                                 }
                             } else {
                                 close_reason = Some("Esc");
+                            }
+                            continue;
+                        }
+                        if vk == 0x09 && mods.ctrl && !mods.alt {
+                            if !modal_or_popup {
+                                let tabs = ShellTab::tabs(true);
+                                let idx = tabs.iter().position(|&t| t == self.tab).unwrap_or(0);
+                                let next = if mods.shift {
+                                    tabs[(idx + tabs.len() - 1) % tabs.len()]
+                                } else {
+                                    tabs[(idx + 1) % tabs.len()]
+                                };
+                                widgets::set_nav_mode(true);
+                                self.switch_tab(next, true);
                             }
                             continue;
                         }
@@ -1123,6 +1142,7 @@ impl ShellUi {
                 }
                 input::Input::Move { dx, dy } => {
                     widgets::set_nav_mode(false);
+                    self.last_nav_was_pad = false;
                     self.cursor.x = (self.cursor.x + dx as f32 / ppp).clamp(0.0, (screen.x - 1.0).max(0.0));
                     self.cursor.y = (self.cursor.y + dy as f32 / ppp).clamp(0.0, (screen.y - 1.0).max(0.0));
                     self.pointer_visible = true;
@@ -1139,6 +1159,7 @@ impl ShellUi {
                 }
                 input::Input::Button { left: true, down } => {
                     widgets::set_nav_mode(false);
+                    self.last_nav_was_pad = false;
                     self.pointer_visible = true;
                     if down && !self.pointer_down {
                         pressed_now = true;
@@ -1159,6 +1180,7 @@ impl ShellUi {
                     self.dirty = true;
                 }
                 input::Input::Button { left: false, down } => {
+                    self.last_nav_was_pad = false;
                     self.pointer_visible = true;
                     events.push(egui::Event::PointerButton {
                         pos: self.cursor,
@@ -1169,6 +1191,7 @@ impl ShellUi {
                     self.dirty = true;
                 }
                 input::Input::Wheel(delta) => {
+                    self.last_nav_was_pad = false;
                     self.pointer_visible = true;
                     events.push(egui::Event::MouseWheel {
                         unit: egui::MouseWheelUnit::Point,
@@ -1540,6 +1563,16 @@ impl ShellUi {
                             }
                             if let Some(code) = &view.room_code {
                                 let just_copied = self.room_copied_at.is_some_and(|t| t.elapsed() < Duration::from_millis(1800));
+                                if let Some(t) = self.room_copied_at {
+                                    if just_copied {
+                                        let rem = Duration::from_millis(1800).saturating_sub(t.elapsed());
+                                        if !rem.is_zero() {
+                                            ui.ctx().request_repaint_after(rem);
+                                        }
+                                    } else {
+                                        self.room_copied_at = None;
+                                    }
+                                }
                                 let (pill_txt, dot_col) = if just_copied {
                                     (t!("shell.room_copied", code = code), GOOD)
                                 } else {
@@ -1551,6 +1584,7 @@ impl ShellUi {
                                 {
                                     ui.ctx().copy_text(code.clone());
                                     self.room_copied_at = Some(Instant::now());
+                                    ui.ctx().request_repaint_after(Duration::from_millis(1800));
                                 }
                             }
                         });
@@ -1690,6 +1724,7 @@ impl ShellUi {
         // 4. Unified 34px Contextual Bottom Hint Bar.
         let bot_y = screen.y - BOTTOM_BAR_H * ease;
         let nav_active = widgets::nav_mode();
+        let pad_hints = self.last_nav_was_pad && pad_connected;
         let spark_focused = self.sparkline_focused;
         egui::Area::new(egui::Id::unique("shell-bottom-bar"))
             .order(egui::Order::Foreground)
@@ -1699,7 +1734,7 @@ impl ShellUi {
                 ui.multiply_opacity(ease);
                 ui.set_min_size(vec2(screen.x, BOTTOM_BAR_H));
                 ui.set_max_size(vec2(screen.x, BOTTOM_BAR_H));
-                let hints: Vec<(Option<Glyph>, &str, &str)> = if pad_connected && nav_active {
+                let hints: Vec<(Option<Glyph>, &str, &str)> = if pad_hints && nav_active {
                     match self.tab {
                         ShellTab::Layout => vec![
                             (Some(Glyph::Dpad), "", t!("studio.pad_select")),
@@ -1727,7 +1762,7 @@ impl ShellUi {
                 } else if nav_active {
                     match self.tab {
                         ShellTab::Layout => vec![
-                            (None, "Tab", t!("shell.hint_switch_tab")),
+                            (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
                             (None, "R", t!("shell.hint_rotate")),
                             (None, "M", t!("shell.hint_monitor")),
                             (None, "Esc", t!("shell.hint_resume")),
@@ -1735,40 +1770,40 @@ impl ShellUi {
                         ShellTab::Library => vec![
                             (None, "↑↓", t!("shell.hint_navigate")),
                             (None, "Enter", t!("hint.select")),
-                            (None, "Tab", t!("shell.hint_switch_tab")),
+                            (None, "Ctrl+F", t!("shell.hint_search")),
+                            (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
                             (None, "Esc", t!("shell.hint_return")),
                         ],
                         ShellTab::Performance if spark_focused => vec![
-                            (None, "◀▶", t!("shell.hint_scrub")),
-                            (None, "Tab", t!("shell.hint_switch_tab")),
+                            (None, "←→", t!("shell.hint_scrub")),
+                            (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
                             (None, "Esc", t!("shell.hint_resume")),
                         ],
                         _ => vec![
                             (None, "↑↓", t!("shell.hint_navigate")),
                             (None, "Enter", t!("hint.select")),
-                            (None, "Tab", t!("shell.hint_switch_tab")),
+                            (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
                             (None, "Esc", t!("shell.hint_resume")),
                         ],
                     }
                 } else {
-                    let lb = pad_connected.then_some(Glyph::Lb);
-                    let east = pad_connected.then_some(Glyph::East);
                     match self.tab {
                         ShellTab::Layout => vec![
-                            (lb, if pad_connected { "" } else { "Tab" }, t!("shell.hint_switch_tab")),
+                            (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
                             (None, "R", t!("shell.hint_rotate")),
                             (None, "M", t!("shell.hint_monitor")),
-                            (east, "Esc", t!("shell.hint_resume")),
+                            (None, "Esc", t!("shell.hint_resume")),
                         ],
                         ShellTab::Library => vec![
-                            (lb, if pad_connected { "" } else { "Tab" }, t!("shell.hint_switch_tab")),
+                            (None, "Ctrl+F", t!("shell.hint_search")),
+                            (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
                             (None, t!("shell.key_click"), t!("shell.hint_inspect")),
-                            (east, "Esc", t!("shell.hint_return")),
+                            (None, "Esc", t!("shell.hint_return")),
                         ],
                         _ => vec![
-                            (lb, if pad_connected { "" } else { "Tab" }, t!("shell.hint_switch_tab")),
+                            (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
                             (None, "Shift+Tab", t!("shell.hint_resume")),
-                            (east, "Esc", t!("shell.hint_resume")),
+                            (None, "Esc", t!("shell.hint_resume")),
                         ],
                     }
                 };
@@ -2139,6 +2174,9 @@ impl ShellUi {
                 if !c.gone {
                     ui.add_space(2.0);
                     let sr = shell_chrome::sparkline(ui, &c.fps_history, target_fps, super::perf::SAMPLE_SECS, col, 30.0);
+                    if c.fps_history.len() >= 2 {
+                        take_panel_focus(&sr, &mut self.focus_panel, false);
+                    }
                     if widgets::is_focused(&sr) {
                         self.sparkline_focused = true;
                     }

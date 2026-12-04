@@ -965,3 +965,5 @@ shell.hint_navigate = Naviguer
 shell.hint_scrub = Inspecter le graphe
 shell.room_copied = {code} copié
 shell.n_running = {n} en cours
+shell.hint_search = Rechercher
+shell.file_dialogs_desktop = Les boîtes de dialogue de fichiers sont disponibles dans le lanceur de bureau lorsqu'aucun jeu n'est en cours.

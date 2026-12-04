@@ -981,3 +981,5 @@ shell.hint_navigate = Nawiguj
 shell.hint_scrub = Sprawdź wykres
 shell.room_copied = Skopiowano {code}
 shell.n_running = {n} uruchomiono
+shell.hint_search = Szukaj
+shell.file_dialogs_desktop = Okna wyboru plików są dostępne w programie uruchamiającym na pulpicie, gdy żadna gra nie działa.

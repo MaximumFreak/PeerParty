@@ -981,3 +981,5 @@ shell.hint_navigate = Навигация
 shell.hint_scrub = Осмотр графика
 shell.room_copied = Скопировано: {code}
 shell.n_running = Запущено: {n}
+shell.hint_search = Поиск
+shell.file_dialogs_desktop = Диалоги выбора файлов доступны в лаунчере на рабочем столе, когда игра не запущена.

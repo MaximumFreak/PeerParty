@@ -965,3 +965,5 @@ shell.hint_navigate = Navigate
 shell.hint_scrub = Inspect graph
 shell.room_copied = Copied {code}
 shell.n_running = {n} running
+shell.hint_search = Search
+shell.file_dialogs_desktop = File dialogs are available from the desktop launcher when no game is running.

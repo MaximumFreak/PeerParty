@@ -965,3 +965,5 @@ shell.hint_navigate = Navegar
 shell.hint_scrub = Inspecionar gráfico
 shell.room_copied = {code} copiado
 shell.n_running = {n} em execução
+shell.hint_search = Buscar
+shell.file_dialogs_desktop = As caixas de diálogo de arquivos estão disponíveis no iniciador da área de trabalho quando nenhum jogo estiver em execução.

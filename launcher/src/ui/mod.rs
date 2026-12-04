@@ -706,6 +706,7 @@ pub(crate) struct App {
     nav: InputNav,
     checks: SystemChecks,
     view: View,
+    view_anim_at: Option<Instant>,
     snack: Option<Snack>,
     /// The settings "Reset to recommended" replaced, offered back until one of them
     /// changes again or the window closes.
@@ -802,6 +803,7 @@ impl App {
             settings_base,
             settings_seen: store::Settings::modified(),
             view: View::Library,
+            view_anim_at: None,
             snack: None,
             reset_undo: None,
             welcome,
@@ -1611,7 +1613,7 @@ impl App {
         };
         let dir = self.sessions.peerparty.parent().map(Path::to_path_buf).unwrap_or_default();
         if self.embedded_live_session {
-            self.say("File dialogs are available from the desktop launcher when no game is running.", false);
+            self.say(t!("shell.file_dialogs_desktop"), false);
             return;
         }
         let Some(path) = rfd::FileDialog::new().set_title(t!("dialog.save_bat")).set_directory(&dir).set_file_name(&file).add_filter("Batch file", &["bat"]).save_file() else {
@@ -1629,7 +1631,7 @@ impl App {
 
     fn add_game(&mut self) {
         if self.embedded_live_session {
-            self.say("File dialogs are available from the desktop launcher when no game is running.", false);
+            self.say(t!("shell.file_dialogs_desktop"), false);
             return;
         }
         let Some(exe) = rfd::FileDialog::new().set_title(t!("dialog.add_game")).add_filter("Programs", &["exe"]).pick_file() else {
@@ -1652,7 +1654,7 @@ impl App {
 
     fn add_folder(&mut self) {
         if self.embedded_live_session {
-            self.say("File dialogs are available from the desktop launcher when no game is running.", false);
+            self.say(t!("shell.file_dialogs_desktop"), false);
             return;
         }
         let Some(dir) = rfd::FileDialog::new().set_title(t!("dialog.add_folder")).pick_folder() else {
@@ -1885,6 +1887,14 @@ impl App {
     }
 
     fn open_view(&mut self, v: View, focus: bool) {
+        if self.view != v {
+            self.view_anim_at = Some(Instant::now());
+            self.ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+        }
         if self.view == View::Library && v != View::Library {
             // Free decoded library cover art whenever the Library tab isn't in view.
             self.ctx.forget_all_images();
@@ -2032,36 +2042,60 @@ impl App {
         }
     }
 
-    /// The bottom line: controller hints while a controller is in use, else a count.
+    /// Unified 34px bottom hint bar shared with `draw_launching_shell` and `ShellUi`:
+    /// controller glyphs while a controller is active, keyboard shortcuts on desktop,
+    /// and the library game count or version on the right.
     fn bottom_bar(&mut self, ui: &mut egui::Ui) {
-        let r = ui.max_rect();
-        let p = ui.painter();
-        let y = r.center().y;
+        let style = self.nav.pads.style;
+        let right = if self.view == View::Library {
+            if self.lib.scanning {
+                t!("library.scanning").to_string()
+            } else {
+                t!("library.count", n = self.visible().len())
+            }
+        } else {
+            format!("PeerParty v{}", env!("CARGO_PKG_VERSION"))
+        };
         if self.nav.pad_mode {
-            let style = self.nav.pads.style;
             let grid = self.view == View::Library && ui.ctx().memory(|m| m.focused()).is_none() && self.welcome.is_none();
             let next = View::ALL[(View::ALL.iter().position(|v| *v == self.view).unwrap_or(0) + 1) % 3].name();
-            let mut items: Vec<(Glyph, &str)> = Vec::new();
+            let mut hints: Vec<(Option<Glyph>, &str, &str)> = Vec::new();
             if grid {
-                items.push((Glyph::South, t!("hint.play")));
+                hints.push((Some(Glyph::South), "", t!("hint.play")));
                 if self.lib.selected.is_some() {
-                    items.push((Glyph::West, t!("hint.options")));
+                    hints.push((Some(Glyph::West), "", t!("hint.options")));
                 }
-                items.push((Glyph::Lb, t!("hint.filter")));
+                hints.push((Some(Glyph::Lb), "", t!("hint.filter")));
             } else {
-                items.push((Glyph::South, t!("hint.select")));
+                hints.push((Some(Glyph::South), "", t!("hint.select")));
                 if self.view == View::Settings {
-                    items.push((Glyph::Lb, t!("hint.section")));
+                    hints.push((Some(Glyph::Lb), "", t!("hint.section")));
                 }
             }
-            items.push((Glyph::East, t!("hint.back")));
+            hints.push((Some(Glyph::East), "", t!("hint.back")));
             if self.welcome.is_none() {
-                items.push((Glyph::North, next));
+                hints.push((Some(Glyph::North), "", next));
             }
-            icons::hints(p, pos2(r.left() + 4.0, y), &items, style, TEXT2);
-        } else if self.view == View::Library {
-            let text = if self.lib.scanning { t!("library.scanning").to_string() } else { t!("library.count", n = self.visible().len()) };
-            p.text(pos2(r.left() + 4.0, y), egui::Align2::LEFT_CENTER, text, theme::font(12.5), TEXT3);
+            shell_chrome::bottom_hint_bar(ui, &hints, style, &right);
+        } else {
+            let mut hints: Vec<(Option<Glyph>, &str, &str)> = Vec::new();
+            match self.view {
+                View::Library => {
+                    hints.push((None, "Ctrl+F", t!("shell.hint_search")));
+                    hints.push((None, "Ctrl+Tab", t!("shell.hint_switch_tab")));
+                    if self.lib.selected.is_some() {
+                        if ui.ctx().memory(|m| m.focused()).is_none() {
+                            hints.push((None, "Enter", t!("hint.play")));
+                        }
+                        hints.push((None, "Esc", t!("shell.win_close")));
+                    }
+                }
+                View::Together | View::Settings => {
+                    hints.push((None, "Ctrl+Tab", t!("shell.hint_switch_tab")));
+                    hints.push((None, "Esc", t!("hint.back")));
+                }
+            }
+            shell_chrome::bottom_hint_bar(ui, &hints, style, &right);
         }
     }
 
@@ -2320,6 +2354,21 @@ impl App {
             self.lib.focus_search = true;
         }
         let modal_open = self.welcome.is_some() || self.input_stage.is_some();
+        if !modal_open && !egui::Popup::is_any_open(&ctx) {
+            let prev_tab = ctx.input_mut(|i| i.consume_key(egui::Modifiers { command: true, shift: true, ..egui::Modifiers::NONE }, Key::Tab));
+            let next_tab = !prev_tab && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Tab));
+            if prev_tab || next_tab {
+                let idx = View::ALL.iter().position(|v| *v == self.view).unwrap_or(0);
+                let next = if prev_tab {
+                    View::ALL[(idx + View::ALL.len() - 1) % View::ALL.len()]
+                } else {
+                    View::ALL[(idx + 1) % View::ALL.len()]
+                };
+                widgets::set_nav_mode(true);
+                self.nav.pad_mode = false;
+                self.open_view(next, true);
+            }
+        }
         let typing = ctx.egui_wants_keyboard_input();
         if !modal_open && ctx.input(|i| i.key_pressed(Key::Escape)) && !egui::Popup::is_any_open(&ctx) {
             if let Some(focused) = ctx.memory(|m| m.focused()) {
@@ -2351,12 +2400,22 @@ impl App {
             .show(ui, |ui| self.unified_top_bar(ui));
         egui::Panel::bottom("hints")
             .exact_size(shell_chrome::BOTTOM_BAR_H)
-            .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin::symmetric(22, 0)))
+            .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin::ZERO))
             .show(ui, |ui| {
-                let r = ui.max_rect();
-                ui.painter().rect_filled(Rect::from_min_max(r.left_top(), pos2(r.right(), r.top() + 1.0)), 0.0, theme::line());
                 self.bottom_bar(ui);
             });
+        let view_t = if theme::effects() {
+            self.view_anim_at.map_or(1.0, |t| (t.elapsed().as_secs_f32() / 0.12).clamp(0.0, 1.0))
+        } else {
+            1.0
+        };
+        let view_ease = if view_t < 1.0 {
+            ctx.request_repaint();
+            1.0 - (1.0 - view_t).powi(3)
+        } else {
+            self.view_anim_at = None;
+            1.0
+        };
         if let Some(key) = self.lib.selected.clone().filter(|_| self.view == View::Library) {
             let wide = ui.ctx().content_rect().width() >= 1180.0;
             egui::Panel::right("game")
@@ -2365,6 +2424,9 @@ impl App {
                 .exact_size(if wide { 436.0 } else { 412.0 })
                 .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin { left: 0, right: 18, top: 14, bottom: 14 }))
                 .show(ui, |ui| {
+                    if view_ease < 1.0 {
+                        ui.multiply_opacity(view_ease);
+                    }
                     egui::Frame::new()
                         .fill(Color32::from_rgba_unmultiplied(theme::SURFACE.r(), theme::SURFACE.g(), theme::SURFACE.b(), 248))
                         .stroke(egui::Stroke::new(1.0, theme::line_strong()))
@@ -2380,6 +2442,9 @@ impl App {
             let full = ui.clip_rect();
             fx::light(p, pos2(full.left() + full.width() * 0.3, full.top() - 40.0), vec2(full.width() * 0.6, 280.0), ACCENT.gamma_multiply(0.07));
             fx::light(p, pos2(full.right() + 40.0, full.top() + full.height() * 0.35), vec2(320.0, full.height() * 0.5), theme::VIOLET.gamma_multiply(0.05));
+            if view_ease < 1.0 {
+                ui.multiply_opacity(view_ease);
+            }
             match self.view {
                 View::Library => self.library(ui),
                 View::Together => self.together_page(ui),

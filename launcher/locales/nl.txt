@@ -965,3 +965,5 @@ shell.hint_navigate = Navigeren
 shell.hint_scrub = Grafiek bekijken
 shell.room_copied = {code} gekopieerd
 shell.n_running = {n} actief
+shell.hint_search = Zoeken
+shell.file_dialogs_desktop = Bestandsdialogen zijn beschikbaar vanuit de desktop-launcher wanneer er geen spel draait.

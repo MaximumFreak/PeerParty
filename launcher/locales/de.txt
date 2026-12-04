@@ -965,3 +965,5 @@ shell.hint_navigate = Navigieren
 shell.hint_scrub = Diagramm prüfen
 shell.room_copied = {code} kopiert
 shell.n_running = {n} aktiv
+shell.hint_search = Suchen
+shell.file_dialogs_desktop = Dateidialoge sind im Desktop-Launcher verfügbar, wenn kein Spiel läuft.

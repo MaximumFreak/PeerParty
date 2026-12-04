@@ -99,18 +99,12 @@ pub fn tab_pill_in_strip(
     warn_badge: bool,
     active: bool,
 ) -> Response {
-    let resp = tab_pill_inner(ui, icon, label, badge, warn_badge, active, false);
+    let resp = tab_pill_inner(ui, icon, label, badge, warn_badge, active);
     strip.origin_x.get_or_insert(resp.rect.min.x);
     if active {
         strip.active_rect = Some(resp.rect);
     }
     resp
-}
-
-/// Renders a unified top-bar navigation tab pill with icon, label, optional badge, and smooth
-/// active/hover transitions.
-pub fn tab_pill(ui: &mut egui::Ui, icon: Option<Icon>, label: &str, badge: Option<&str>, warn_badge: bool, active: bool) -> Response {
-    tab_pill_inner(ui, icon, label, badge, warn_badge, active, true)
 }
 
 fn tab_pill_inner(
@@ -120,7 +114,6 @@ fn tab_pill_inner(
     badge: Option<&str>,
     warn_badge: bool,
     active: bool,
-    draw_active_bg: bool,
 ) -> Response {
     let id = ui.make_persistent_id(("shell-tab-pill", label));
     let enabled = ui.is_enabled();
@@ -154,23 +147,11 @@ fn tab_pill_inner(
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), sense);
     let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
     let hov = theme::anim(ui.ctx(), id.with("h"), enabled && (resp.hovered() || widgets::is_focused(&resp)));
-    let act = if draw_active_bg { theme::anim(ui.ctx(), id.with("a"), active) } else { 0.0 };
     let press = theme::anim(ui.ctx(), id.with("d"), enabled && resp.is_pointer_button_down_on());
 
     let p = ui.painter();
     let radius = CornerRadius::same(8);
-    if draw_active_bg && act > 0.01 {
-        let fill = ACCENT.gamma_multiply((0.24 - 0.04 * press) * act);
-        p.rect_filled(rect, radius, fill);
-        p.rect_stroke(rect, radius, Stroke::new(1.0, ACCENT_HI.gamma_multiply(0.55 * act)), StrokeKind::Inside);
-        let top_hi = Rect::from_min_size(rect.min + vec2(6.0, 1.0), vec2((rect.width() - 12.0).max(0.0), 1.0));
-        p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((44.0 * act) as u8));
-        // Luminous bottom accent indicator bar.
-        let ind_w = (rect.width() - 18.0).clamp(12.0, 28.0) * act;
-        let ind = Rect::from_center_size(pos2(rect.center().x, rect.bottom() - 2.0), vec2(ind_w, 2.5));
-        fx::glow(p, ind, 1.25, ACCENT.gamma_multiply(0.55 * act), 6.0);
-        p.rect_filled(ind, 1.25, ACCENT_HI.gamma_multiply(act));
-    } else if !active && (hov > 0.01 || press > 0.01) {
+    if !active && (hov > 0.01 || press > 0.01) {
         p.rect_filled(rect, radius, CARD_HI.gamma_multiply((hov * 0.85 + press * 0.15).min(1.0)));
         p.rect_stroke(rect, radius, Stroke::new(1.0, theme::line_strong().gamma_multiply(hov)), StrokeKind::Inside);
     }
@@ -227,9 +208,12 @@ pub fn status_pill(ui: &mut egui::Ui, text: &str, dot: Option<Color32>, clickabl
     let resp = if clickable { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
     let hot = if clickable { theme::anim(ui.ctx(), resp.id.with("h"), resp.hovered() || widgets::is_focused(&resp)) } else { 0.0 };
     let fill = theme::mix(CARD, CARD_HI, hot);
-    let border = theme::mix(theme::line(), theme::line_strong(), hot);
+    let base_border = if clickable && dot == Some(GOOD) { GOOD.gamma_multiply(0.55) } else { theme::line() };
+    let border = theme::mix(base_border, theme::line_strong(), hot);
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::same(13), fill);
+    let top_hi = Rect::from_min_size(rect.min + vec2(10.0, 1.0), vec2((rect.width() - 20.0).max(0.0), 1.0));
+    p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((14.0 + 10.0 * hot) as u8));
     p.rect_stroke(rect, CornerRadius::same(13), Stroke::new(1.0, border), StrokeKind::Inside);
     let mut x = rect.left() + 9.0;
     if let Some(col) = dot {
@@ -523,15 +507,33 @@ pub fn sparkline(ui: &mut egui::Ui, samples: &[f32], target_fps: f32, sample_sec
 
     let n = samples.len();
     let scrub_id = resp.id.with("scrub");
+    if resp.gained_focus() {
+        ui.ctx().data_mut(|d| d.insert_temp(scrub_id, 0usize));
+    } else if resp.lost_focus() {
+        ui.ctx().data_mut(|d| d.remove_temp::<usize>(scrub_id));
+    }
     if resp.has_focus() {
         ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, egui::EventFilter { horizontal_arrows: true, ..Default::default() }));
-        let (left, right) = ui.input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));
+        let (left, right, home, end) = ui.input(|i| {
+            (
+                i.key_pressed(egui::Key::ArrowLeft),
+                i.key_pressed(egui::Key::ArrowRight),
+                i.key_pressed(egui::Key::Home),
+                i.key_pressed(egui::Key::End),
+            )
+        });
         let mut ago = ui.ctx().data(|d| d.get_temp::<usize>(scrub_id)).unwrap_or(0).min(n - 1);
-        if left {
-            ago = (ago + 1).min(n - 1);
-        }
-        if right {
-            ago = ago.saturating_sub(1);
+        if home {
+            ago = n - 1;
+        } else if end {
+            ago = 0;
+        } else {
+            if left {
+                ago = (ago + 1).min(n - 1);
+            }
+            if right {
+                ago = ago.saturating_sub(1);
+            }
         }
         ui.ctx().data_mut(|d| d.insert_temp(scrub_id, ago));
     }
@@ -733,6 +735,7 @@ pub fn draw_launching_shell(
                     ui.spacing_mut().item_spacing.x = 6.0;
                     brand_header(ui, "PeerParty", true);
                     ui.add_space(10.0);
+                    let mut tab_strip = TabStrip::begin(ui, "launching-top-tabs");
                     for (idx, (icon, label)) in [
                         (Icon::Library, t!("nav.library")),
                         (Icon::Globe, t!("nav.together")),
@@ -750,9 +753,10 @@ pub fn draw_launching_shell(
                         }
                         let badge = if idx == 0 { lib_badge.as_deref() } else { None };
                         ui.add_enabled_ui(idx == 3, |ui| {
-                            let _ = tab_pill(ui, Some(icon), label, badge, false, idx == 3);
+                            let _ = tab_pill_in_strip(ui, &mut tab_strip, Some(icon), label, badge, false, idx == 3);
                         });
                     }
+                    tab_strip.finish(ui);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         if !couch {

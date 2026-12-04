@@ -965,3 +965,5 @@ shell.hint_navigate = Naviga
 shell.hint_scrub = Ispeziona grafico
 shell.room_copied = {code} copiato
 shell.n_running = {n} in esecuzione
+shell.hint_search = Cerca
+shell.file_dialogs_desktop = Le finestre di selezione file sono disponibili dal launcher desktop quando nessun gioco è in esecuzione.

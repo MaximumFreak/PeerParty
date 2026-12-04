@@ -951,3 +951,5 @@ shell.hint_navigate = 導覽
 shell.hint_scrub = 檢視圖表
 shell.room_copied = 已複製 {code}
 shell.n_running = {n} 個執行中
+shell.hint_search = 搜尋
+shell.file_dialogs_desktop = 未執行遊戲時，可在桌面啟動器中使用檔案對話方塊。
