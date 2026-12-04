@@ -641,6 +641,7 @@ game.split_layout = Layout
 game.layout_horizontal = Nebeneinander
 game.layout_vertical = Übereinander
 game.layout_grid = Raster
+game.layout_monitors = Über Monitore
 game.split_screen_note = Öffnet alle Spieler zusammen in einem Splitscreen-Fenster, jeden mit eigenem Controller. Strg+Alt+L wechselt das Layout, Strg+Alt+Z zoomt, Strg+Alt+1–4 fokussiert ein Feld.
 game.player_inputs = Womit jeder Spieler spielt
 game.input_player = Spieler {n}

@@ -79,12 +79,7 @@ impl App {
             "" => crate::platform::user_name(),
             n => n.to_string(),
         };
-        let set = match slot {
-            0 => main.as_str(),
-            1 => p.other_name.trim(),
-            2 => p.third_name.trim(),
-            _ => p.fourth_name.trim(),
-        };
+        let set = if slot == 0 { main.as_str() } else { p.local_name(slot).trim() };
         if set.is_empty() { format!("{main} ({})", slot + 1) } else { set.to_string() }
     }
 
@@ -159,7 +154,8 @@ impl App {
         let (players, known) = self.saves_seen(key, g, o);
         let busy = !running.is_empty() || players.iter().any(|p| p.running);
         let shared = o.save_mode.eq_ignore_ascii_case("shared");
-        let shown = usize::from(o.players.clamp(2, 4)).max(players.iter().rposition(PlayerSaves::has_saves).map_or(0, |i| i + 1));
+        let shown = usize::from(o.players.clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8))
+            .max(players.iter().rposition(PlayerSaves::has_saves).map_or(0, |i| i + 1));
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(egui::RichText::new(t!("saves.title")).font(theme::strong(15.0)).color(TEXT));

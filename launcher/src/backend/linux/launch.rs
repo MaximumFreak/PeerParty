@@ -145,12 +145,17 @@ mod run {
 
     /// Windows' peerparty.exe, which starts the game with the hook inside Proton.
     fn windows_exe() -> Option<PathBuf> {
-        let named = env::var_os(WINDOWS_EXE_VAR).map(PathBuf::from);
-        let beside = env::current_exe().ok().map(|me| me.with_file_name("peerparty.exe"));
-        named.into_iter().chain(beside).find(|p| p.is_file())
+        crate::backend::linux::proton::find_windows_exe(
+            env::var_os(WINDOWS_EXE_VAR).map(PathBuf::from),
+            env::current_exe().ok(),
+            &crate::platform::data_dir(),
+        )
     }
 
-    /// Translates paths in `env` for Wine and chooses the command to spawn.
+    /// Translates paths in `env` for Wine and chooses the command to spawn. When the user
+    /// launched a plain Windows `.exe` directly (not wrapped in Steam's `%command%`),
+    /// resolves the game's Proton + Steam Linux Runtime + compatdata (or Heroic/Lutris)
+    /// automatically before falling back to `PEERPARTY_WINE` / `wine`.
     fn prepare_command(t: &Target, env: &mut ChildEnv) -> Vec<OsString> {
         // PeerParty's folder too when it was named (portable.rs: `peerparty-data` beside
         // this program, so the hook keeps its saves there as well).
@@ -163,6 +168,30 @@ mod run {
         match (t.game, windows_exe()) {
             (Some(game), Some(pp)) => {
                 env.set(penv::EXE, linux_to_wine_path(&pp));
+                // Plain `.exe` launch (`game == 0`) with no explicit `PEERPARTY_WINE`: auto-resolve
+                // Proton + Steam Linux Runtime + compatdata (or Heroic/Lutris) so SteamOS/Linux
+                // GUI launches work out of the box without bare `wine`.
+                if game == 0 && env.get(WINE_VAR).is_none() {
+                    let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+                    let steam_roots = crate::backend::linux::proton::default_steam_roots(&home);
+                    if let Some(runner) = crate::backend::linux::proton::resolve_for_exe(
+                        &t.exe,
+                        &home,
+                        &crate::platform::data_dir(),
+                        &steam_roots,
+                    ) {
+                        eprintln!("peerparty: auto-resolved runner: {}", runner.label);
+                        for (k, v) in runner.env {
+                            env.set_default(&k, v);
+                        }
+                        let mut out = runner.prefix_args;
+                        out.push(pp.as_os_str().to_os_string());
+                        out.push("--hosted".into());
+                        out.push(linux_to_wine_path(&t.exe).into());
+                        out.extend(t.command[1..].iter().cloned());
+                        return out;
+                    }
+                }
                 inject_via(&t.command, game, &pp, env.get(WINE_VAR).as_deref())
             }
             (game, _) => {
@@ -216,103 +245,180 @@ mod run {
         Ok(launch::report_exit(log_dir, &t.exe, pid, code, Some(started.elapsed())))
     }
 
-    /// Runs `split.instances` copies in one `SessionHost` (`run_session`).
+    /// Applies fair-share Linux CPU affinity (`sched_setaffinity`) for copy `slot` of
+    /// `count` copies when the host has >= 4 logical CPUs and CPU balancing is enabled.
+    fn apply_cpu_affinity(pid: u32, slot: u32, count: u32) {
+        let total = std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(0);
+        if total < 4 || count < 2 {
+            return;
+        }
+        let per = (total / count).max(2).min(total);
+        let start = (slot * per) % total;
+        #[cfg(target_os = "linux")]
+        unsafe {
+            let mut set: libc::cpu_set_t = std::mem::zeroed();
+            libc::CPU_ZERO(&mut set);
+            for offset in 0..per {
+                libc::CPU_SET(((start + offset) % total) as usize, &mut set);
+            }
+            let _ = libc::sched_setaffinity(pid as libc::pid_t, std::mem::size_of::<libc::cpu_set_t>(), &set);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (pid, start);
+    }
+
+    /// Runs `split.instances` copies in one `SessionHost` (`run_session`), with prewarmed
+    /// controller seating, smart ready-gate launch staggering, multi-monitor pane sizing,
+    /// and fair-share CPU affinity matching the Windows launcher.
     pub fn start_session(t: Target, mut base_env: ChildEnv, split: &SplitScreen, prefs: Prefs, log_dir: &Path, _root: Option<&Path>) -> Result<Exited, LaunchError> {
         launch::set_log_dir(log_dir);
         let count = split.instances.clamp(1, SplitScreen::MAX_INSTANCES);
         let command = prepare_command(&t, &mut base_env);
-        let mut launches = Vec::with_capacity(count as usize);
-        let mut waiters = Vec::with_capacity(count as usize);
-        let mut pids = Vec::with_capacity(count as usize);
 
-        let bounds = host::initial_session_bounds(split.monitor);
+        let monitors = host::initial_session_monitors(split.monitor);
+        let bounds = monitors[0];
         let compositor = base_env.get(penv::COMPOSITOR).map(|v| v.to_string_lossy().into_owned());
-        let panes = split.layout.compute_panes(bounds.width, bounds.height, count as usize);
+        let slots = split.layout.to_slots_for(count as usize, monitors.len());
+        let panes: Vec<(host::MonitorBounds, peerparty_protocol::session::PaneRect)> = slots
+            .iter()
+            .map(|sl| {
+                let b = monitors[usize::from(sl.monitor).min(monitors.len().saturating_sub(1))];
+                (b, sl.rect.to_pane_rect(b.width, b.height))
+            })
+            .collect();
 
-        for slot in 0..count {
-            let mut env = base_env.clone();
-            if slot == 0 {
-                env.remove(penv::COPY_SAVES);
-            }
-            let pipe = host::pipe::Pipe::for_game(env.get(penv::IPC).as_deref())
-                .ok_or_else(|| LaunchError::Other(format!("couldn't create IPC socket for player {}", slot + 1)));
-            let pipe = match pipe {
-                Ok(p) => p,
-                Err(e) => return Err(abandon(&pids, waiters, e)),
-            };
-            launch::connect(&mut env, &pipe);
-            let mut spec = InstanceSpec::solo(InstanceId(slot), slot);
-            spec.focus_spoof = count > 1;
-            // The session's window draws the copy's frames itself (host/x11.rs), read back
-            // into a file by its hook, unless told to leave the copies' windows be.
-            spec.compositor_capture = !compositor.as_deref().is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "dwm" | "off" | "none"));
-            spec.input_assignment = split.input(slot).assignment(slot);
-            spec.identity_override = split.name(slot);
-            env.set(penv::PLAYER_SLOT, slot.to_string());
-            if !split.no_vram_budget && count >= 2 {
-                env.set_default(penv::VRAM_SHARE, count.to_string());
-            }
-            if let Some(&pane) = panes.get(slot as usize) {
-                let (vw, vh) = peerparty_protocol::session::scale_dimensions(pane.width, pane.height, split.render_scale);
-                spec.pane = Some(peerparty_protocol::session::PaneRect {
-                    x: bounds.x.saturating_add(pane.x),
-                    y: bounds.y.saturating_add(pane.y),
-                    width: vw,
-                    height: vh,
+        let all_inputs: Vec<launch::SlotInput> = (0..count).map(|s| split.input(s)).collect();
+        let mut prewarmed_input = (count > 1).then(|| host::PrewarmedInput::prepare(&all_inputs));
+        let simultaneous = count <= 1 || split.stagger == launch::StaggerMode::Fixed(0);
+        let initial_count = if simultaneous { count } else { 1 };
+
+        let shared_waiters: Arc<std::sync::Mutex<Vec<(u32, Waiter)>>> = Arc::new(std::sync::Mutex::new(Vec::with_capacity(count as usize)));
+        let shared_pids: Arc<std::sync::Mutex<Vec<(u32, Arc<AtomicBool>)>>> = Arc::new(std::sync::Mutex::new(Vec::with_capacity(count as usize)));
+
+        let spawn_slot = {
+            let command = command.clone();
+            let base_env = base_env.clone();
+            let split = split.clone();
+            let compositor = compositor.clone();
+            let monitors = monitors.clone();
+            let slots = slots.clone();
+            let shared_waiters = shared_waiters.clone();
+            let shared_pids = shared_pids.clone();
+            move |slot: u32,
+                  pane: Option<peerparty_protocol::session::PaneRect>,
+                  virt: Option<(u32, u32)>,
+                  initial_snap: Option<peerparty_protocol::input_shm::InputSnapshot>|
+                  -> Result<SessionLaunch, LaunchError> {
+                let mut env = base_env.clone();
+                if slot == 0 {
+                    env.remove(penv::COPY_SAVES);
+                }
+                let pipe = host::pipe::Pipe::for_game(env.get(penv::IPC).as_deref())
+                    .ok_or_else(|| LaunchError::Other(format!("couldn't create IPC socket for player {}", slot + 1)))?;
+                launch::connect(&mut env, &pipe);
+                let mut spec = InstanceSpec::solo(InstanceId(slot), slot);
+                spec.focus_spoof = count > 1;
+                // The session's window draws the copy's frames itself (host/x11.rs), read back
+                // into a file by its hook, unless told to leave the copies' windows be.
+                spec.compositor_capture = !compositor.as_deref().is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "dwm" | "off" | "none"));
+                spec.input_assignment = split.input(slot).assignment(slot);
+                spec.identity_override = split.name(slot);
+                env.set(penv::PLAYER_SLOT, slot.to_string());
+                if !split.no_vram_budget && count >= 2 {
+                    env.set_default(penv::VRAM_SHARE, count.to_string());
+                }
+                if let Some(pane) = pane {
+                    let (vw, vh) = virt.unwrap_or_else(|| peerparty_protocol::session::scale_dimensions(pane.width, pane.height, split.render_scale));
+                    let mon = slots.get(slot as usize).map_or(0, |s| usize::from(s.monitor)).min(monitors.len().saturating_sub(1));
+                    let dpi = monitors.get(mon).map_or(96, |b| b.dpi);
+                    spec.pane = Some(peerparty_protocol::session::PaneRect { x: pane.x, y: pane.y, width: vw, height: vh });
+                    spec.virtual_width = Some(vw);
+                    spec.virtual_height = Some(vh);
+                    spec.dpi = Some(dpi);
+                }
+                env.set(penv::INSTANCE, spec.to_json().to_string());
+                let mut input_block = (count > 1).then(|| host::create_input_block_for_slot(slot, &pipe)).flatten();
+                if let Some(b) = &mut input_block {
+                    if let Some(snap) = &initial_snap {
+                        b.publish(snap);
+                    }
+                    env.set(penv::INPUT_SHM, b.name.clone());
+                }
+
+                let mut cmd = std::process::Command::new(&command[0]);
+                cmd.args(&command[1..]);
+                env.apply(&mut cmd);
+                cmd.process_group(0);
+                let mut child = cmd.spawn().map_err(|e| LaunchError::os(format!("{}: {e}", Path::new(&command[0]).display()), &e))?;
+                let pid = child.id();
+                if !split.no_cpu_balance && count >= 2 {
+                    apply_cpu_affinity(pid, slot, count);
+                }
+                let started = Instant::now();
+                let ended = Arc::new(AtomicBool::new(false));
+                let done = ended.clone();
+                // How long this copy ran, its own clock.
+                let waiter = std::thread::spawn(move || {
+                    let status = child.wait();
+                    done.store(true, Ordering::SeqCst);
+                    (status, started.elapsed())
                 });
-                spec.virtual_width = Some(vw);
-                spec.virtual_height = Some(vh);
-                spec.dpi = Some(bounds.dpi);
+                shared_pids.lock().unwrap_or_else(|e| e.into_inner()).push((pid, ended.clone()));
+                shared_waiters.lock().unwrap_or_else(|e| e.into_inner()).push((pid, waiter));
+                let stop = GroupStop { pid, ended: ended.clone() };
+                Ok(SessionLaunch { process: ended, pid, pipe, spec, input: split.input(slot), input_block, stop: Some(Box::new(stop)) })
             }
-            env.set(penv::INSTANCE, spec.to_json().to_string());
-            let input_block = (count > 1).then(|| host::create_input_block_for_slot(slot, &pipe)).flatten();
-            if let Some(b) = &input_block {
-                env.set(penv::INPUT_SHM, b.name.clone());
-            }
+        };
 
-            let mut cmd = std::process::Command::new(&command[0]);
-            cmd.args(&command[1..]);
-            env.apply(&mut cmd);
-            cmd.process_group(0);
-            let mut child = match cmd.spawn() {
-                Ok(c) => c,
-                Err(e) => return Err(abandon(&pids, waiters, LaunchError::os(format!("{}: {e}", Path::new(&command[0]).display()), &e))),
-            };
-            let pid = child.id();
-            let started = Instant::now();
-            let ended = Arc::new(AtomicBool::new(false));
-            let done = ended.clone();
-            // How long this copy ran, its own clock.
-            let waiter = std::thread::spawn(move || {
-                let status = child.wait();
-                done.store(true, Ordering::SeqCst);
-                (status, started.elapsed())
+        let mut launches = Vec::with_capacity(initial_count as usize);
+        for slot in 0..initial_count {
+            let pane = panes.get(slot as usize).map(|&(b, p)| peerparty_protocol::session::PaneRect {
+                x: b.x.saturating_add(p.x),
+                y: b.y.saturating_add(p.y),
+                width: p.width,
+                height: p.height,
             });
-            pids.push((pid, ended.clone()));
-            waiters.push((pid, waiter));
-            let stop = GroupStop { pid, ended: ended.clone() };
-            launches.push(SessionLaunch { process: ended, pid, pipe, spec, input: split.input(slot), input_block, stop: Some(Box::new(stop)) });
+            let virt = pane.and_then(|p| {
+                let b = panes.get(slot as usize)?.0;
+                let (w, h) = slots.get(slot as usize)?.aspect.size_for(p, slots[slot as usize].fit, b.width, b.height);
+                Some(peerparty_protocol::session::scale_dimensions(w, h, split.render_scale))
+            });
+            let initial_snap = prewarmed_input.as_mut().map(|p| p.initial_snapshot(slot as usize));
+            match spawn_slot(slot, pane, virt, initial_snap) {
+                Ok(l) => launches.push(l),
+                Err(e) => {
+                    let pids = std::mem::take(&mut *shared_pids.lock().unwrap_or_else(|e| e.into_inner()));
+                    let waiters = std::mem::take(&mut *shared_waiters.lock().unwrap_or_else(|e| e.into_inner()));
+                    return Err(abandon(&pids, waiters, e));
+                }
+            }
         }
+
+        let spawner: Option<host::PendingSpawner> = (!simultaneous).then(|| {
+            Box::new(move |slot, pane, virt, initial_snap| spawn_slot(slot, pane, virt, initial_snap).map_err(|e| e.to_string())) as host::PendingSpawner
+        });
 
         launch::remember(&t.listed);
         let _control = control::listen(|| false, host::close_session);
         let look = host::SessionLook {
             layout: split.layout.clone(),
             bounds,
+            monitors,
             pixels: host::pixel_frames(compositor.as_deref()),
             no_kbm: split.no_kbm,
-            stagger: launch::StaggerMode::Fixed(0),
+            stagger: split.stagger,
             sync: !split.no_sync,
             render_scale: split.render_scale,
             upscale: !split.no_upscale,
             fps: split.fps,
-            total_count: launches.len(),
-            all_inputs: (0..count).map(|s| split.input(s)).collect(),
-            prewarmed_input: None,
+            total_count: count as usize,
+            all_inputs,
+            prewarmed_input,
         };
-        host::run_session(launches, look, None, &t.exe, prefs, false);
+        host::run_session(launches, look, spawner, &t.exe, prefs, false);
 
         // The first player's exit, unless another player's game ended with an error.
+        let waiters = std::mem::take(&mut *shared_waiters.lock().unwrap_or_else(|e| e.into_inner()));
         let mut exits = Vec::with_capacity(waiters.len());
         for (i, (pid, waiter)) in waiters.into_iter().enumerate() {
             let (status, ran) = waiter.join().map_err(|_| LaunchError::Other("waiting for the game failed".into()))?;

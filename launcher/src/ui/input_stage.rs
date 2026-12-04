@@ -938,17 +938,19 @@ fn draw_dock_device(
     let ngal = p.layout_job(job);
     p.with_clip_rect(name_rect).galley(pos2(name_rect.left(), name_rect.center().y - ngal.size().y / 2.0), ngal, TEXT);
 
-    // Quick-assign P1..PN mini-buttons at bottom-right (compute left edge first so the
-    // bottom sub-row truncates cleanly without overlapping the pills).
+    // Quick-assign P1..PN mini-buttons at bottom-right (wrap into 2 rows when >8 players so
+    // 9–16 player sessions stay legible and never crowd out the device badge).
     let (pill_w, pill_gap, pill_font) = if player_count <= 4 {
         (22.0, 3.0, 9.5)
     } else if player_count <= 6 {
         (19.0, 2.0, 9.0)
     } else {
-        (17.0, 2.0, 8.5)
+        (20.0, 2.0, 8.5)
     };
-    let pill_h = 16.0;
-    let pills_total_w = if player_count > 0 { player_count as f32 * pill_w + (player_count - 1) as f32 * pill_gap } else { 0.0 };
+    let pill_h = 15.0;
+    let rows = if player_count > 8 { 2 } else { 1 };
+    let per_row = player_count.div_ceil(rows).max(1);
+    let pills_total_w = if player_count > 0 { per_row as f32 * pill_w + (per_row - 1) as f32 * pill_gap } else { 0.0 };
     let pills_left = rect.right() - 8.0 - pills_total_w;
 
     // Bottom sub-row: badge + active indicator on left, clipped before the P1..PN pills.
@@ -970,29 +972,34 @@ fn draw_dock_device(
         p.with_clip_rect(sub_rect).galley(pos2(sub_rect.left(), sub_rect.center().y - sgal.size().y / 2.0), sgal, sub_col);
     }
 
-    let mut px = rect.right() - 8.0;
     let mut pill_clicked = false;
-    for i in (0..player_count).rev() {
-        px -= pill_w;
-        let pr = Rect::from_min_size(pos2(px, rect.bottom() - pill_h - 5.0), vec2(pill_w, pill_h));
-        let presp = ui.interact(pr, id.with(("p", i)), Sense::click());
-        let pcol = PLAYER_COLORS[i % PLAYER_COLORS.len()];
-        let is_owner = owner.is_some_and(|(o, _)| o == i);
-        let fill = if is_owner {
-            pcol.gamma_multiply(0.32)
-        } else if presp.hovered() {
-            pcol.gamma_multiply(0.22)
-        } else {
-            Color32::from_white_alpha(10)
-        };
-        ui.painter().rect_filled(pr, 4.0, fill);
-        ui.painter().text(pr.center(), Align2::CENTER_CENTER, format!("P{}", i + 1), theme::strong(pill_font), if is_owner || presp.hovered() { pcol } else { TEXT3 });
-        if presp.clicked() {
-            result = Some(Some(i));
-            pill_clicked = true;
+    for r in 0..rows {
+        let row_start = r * per_row;
+        let row_end = (row_start + per_row).min(player_count);
+        let row_y = rect.bottom() - pill_h - 4.0 - ((rows - 1 - r) as f32) * (pill_h + 2.0);
+        let mut px = rect.right() - 8.0;
+        for i in (row_start..row_end).rev() {
+            px -= pill_w;
+            let pr = Rect::from_min_size(pos2(px, row_y), vec2(pill_w, pill_h));
+            let presp = ui.interact(pr, id.with(("p", i)), Sense::click());
+            let pcol = PLAYER_COLORS[i % PLAYER_COLORS.len()];
+            let is_owner = owner.is_some_and(|(o, _)| o == i);
+            let fill = if is_owner {
+                pcol.gamma_multiply(0.32)
+            } else if presp.hovered() {
+                pcol.gamma_multiply(0.22)
+            } else {
+                Color32::from_white_alpha(10)
+            };
+            ui.painter().rect_filled(pr, 4.0, fill);
+            ui.painter().text(pr.center(), Align2::CENTER_CENTER, format!("P{}", i + 1), theme::strong(pill_font), if is_owner || presp.hovered() { pcol } else { TEXT3 });
+            if presp.clicked() {
+                result = Some(Some(i));
+                pill_clicked = true;
+            }
+            presp.on_hover_text(t!("game.input_player", n = i + 1));
+            px -= pill_gap;
         }
-        presp.on_hover_text(t!("game.input_player", n = i + 1));
-        px -= pill_gap;
     }
 
     if !pill_clicked && resp.clicked() {

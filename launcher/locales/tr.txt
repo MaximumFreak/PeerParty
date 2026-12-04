@@ -641,6 +641,7 @@ game.split_layout = Düzen
 game.layout_horizontal = Yan yana
 game.layout_vertical = Üst / alt
 game.layout_grid = Izgara
+game.layout_monitors = Birden fazla ekranda
 game.split_screen_note = Tüm oyuncuları kendi oyun kollarıyla tek bir bölünmüş ekran penceresinde açar. Ctrl+Alt+L düzeni değiştirir, Ctrl+Alt+Z yakınlaştırır, Ctrl+Alt+1–4 bir bölmeye odaklanır.
 game.player_inputs = Her oyuncu ne ile oynuyor
 game.input_player = Oyuncu {n}

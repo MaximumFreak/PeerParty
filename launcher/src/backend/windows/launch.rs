@@ -197,9 +197,10 @@ pub fn start_session(t: Target, base_env: ChildEnv, split: &SplitScreen, prefs: 
         format!("{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}")
     };
 
-    // Enable DPI awareness before measuring the monitor so every game starts with the
-    // exact physical pane dimensions in `PEERPARTY_INSTANCE` before creating its window.
-    let bounds = host::initial_session_bounds(split.monitor);
+    // Enable DPI awareness before measuring the monitors so every game starts with the
+    // exact physical pane dimensions and DPI of its hosting monitor in `PEERPARTY_INSTANCE`.
+    let monitors = host::initial_session_monitors(split.monitor);
+    let bounds = monitors[0];
     // How the session's window shows the copies: the environment's or the game's setting
     // (`settings_env` put the game's in the environment unless one was there).
     let compositor = base_env.get(penv::COMPOSITOR).map(|v| v.to_string_lossy().into_owned());
@@ -209,8 +210,19 @@ pub fn start_session(t: Target, base_env: ChildEnv, split: &SplitScreen, prefs: 
         "peerparty: the session's window shows {}",
         if dwm { "the copies' windows (PEERPARTY_COMPOSITOR=dwm)" } else if pixels { "the copies' frames, read back as pixels (PEERPARTY_COMPOSITOR=pixels)" } else { "the copies' frames, drawn on the GPU" }
     );
-    let panes = split.layout.compute_panes(bounds.width, bounds.height, count as usize);
-    let slots = split.layout.to_slots(count as usize);
+    let slots = split.layout.to_slots_for(count as usize, monitors.len());
+    let slot_bounds = |s: usize| -> host::MonitorBounds {
+        let m = slots.get(s).map_or(0, |sl| usize::from(sl.monitor)).min(monitors.len().saturating_sub(1));
+        monitors[m]
+    };
+    let panes: Vec<peerparty_protocol::session::PaneRect> = slots
+        .iter()
+        .enumerate()
+        .map(|(i, sl)| {
+            let b = slot_bounds(i);
+            sl.rect.to_pane_rect(b.width, b.height)
+        })
+        .collect();
 
     // Fair-share CPU core partitioning (soft Windows CPU Sets + reported logical core cap)
     // and GPU VRAM budget sharing, unless turned off in settings.
@@ -244,7 +256,8 @@ pub fn start_session(t: Target, base_env: ChildEnv, split: &SplitScreen, prefs: 
         log_dir: log_dir.to_path_buf(),
         root: root.map(Path::to_path_buf),
         stamp,
-        bounds,
+        monitors: monitors.clone(),
+        slots: slots.clone(),
         dwm,
         count,
         cpu_sets,
@@ -263,14 +276,15 @@ pub fn start_session(t: Target, base_env: ChildEnv, split: &SplitScreen, prefs: 
     let mut launches: Vec<SessionLaunch> = Vec::with_capacity(initial_count as usize);
 
     for slot in 0..initial_count {
+        let b = slot_bounds(slot as usize);
         let pane = panes.get(slot as usize).map(|p| peerparty_protocol::session::PaneRect {
-            x: bounds.x.saturating_add(p.x),
-            y: bounds.y.saturating_add(p.y),
+            x: b.x.saturating_add(p.x),
+            y: b.y.saturating_add(p.y),
             width: p.width,
             height: p.height,
         });
         let virt = pane.and_then(|p| {
-            let (w, h) = slots.get(slot as usize)?.aspect.size_for(p, slots[slot as usize].fit, bounds.width, bounds.height);
+            let (w, h) = slots.get(slot as usize)?.aspect.size_for(p, slots[slot as usize].fit, b.width, b.height);
             Some(peerparty_protocol::session::scale_dimensions(w, h, split.render_scale))
         });
         let initial_snap = prewarmed_input.as_mut().map(|p| p.initial_snapshot(slot as usize));
@@ -314,6 +328,7 @@ pub fn start_session(t: Target, base_env: ChildEnv, split: &SplitScreen, prefs: 
         host::SessionLook {
             layout: split.layout.clone(),
             bounds,
+            monitors,
             pixels,
             no_kbm: split.no_kbm,
             stagger: split.stagger,
@@ -361,7 +376,8 @@ struct SpawnCtx {
     log_dir: PathBuf,
     root: Option<PathBuf>,
     stamp: String,
-    bounds: host::MonitorBounds,
+    monitors: Vec<host::MonitorBounds>,
+    slots: Vec<peerparty_protocol::session::PaneSlot>,
     dwm: bool,
     count: u32,
     cpu_sets: Vec<Vec<u32>>,
@@ -400,10 +416,12 @@ impl SpawnCtx {
         }
         if let Some(pane) = pane {
             let (vw, vh) = virt.unwrap_or((pane.width, pane.height));
+            let mon = self.slots.get(slot as usize).map_or(0, |s| usize::from(s.monitor)).min(self.monitors.len().saturating_sub(1));
+            let dpi = self.monitors.get(mon).map_or(96, |b| b.dpi);
             spec.pane = Some(peerparty_protocol::session::PaneRect { x: pane.x, y: pane.y, width: vw, height: vh });
             spec.virtual_width = Some(vw);
             spec.virtual_height = Some(vh);
-            spec.dpi = Some(self.bounds.dpi);
+            spec.dpi = Some(dpi);
         }
         env.set(penv::INSTANCE, spec.to_json().to_string());
         // Create the virtual input block before launch so the hook attaches to it at

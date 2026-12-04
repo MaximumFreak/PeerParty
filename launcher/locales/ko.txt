@@ -627,6 +627,7 @@ game.split_layout = 레이아웃
 game.layout_horizontal = 좌우
 game.layout_vertical = 상하
 game.layout_grid = 격자
+game.layout_monitors = 다중 모니터
 game.split_screen_note = 모든 플레이어를 각자의 컨트롤러와 함께 하나의 분할 화면 창에서 실행합니다. Ctrl+Alt+L로 레이아웃 전환, Ctrl+Alt+Z로 확대, Ctrl+Alt+1–4로 화면을 선택합니다.
 game.player_inputs = 플레이어별 입력 장치
 game.input_player = 플레이어 {n}

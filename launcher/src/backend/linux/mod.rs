@@ -24,12 +24,14 @@
 pub mod console;
 #[cfg(unix)]
 pub mod control;
+pub mod display;
 #[cfg(unix)]
 pub mod http;
 pub mod launch;
 #[cfg(unix)]
 pub mod overlay;
 pub mod pads;
+pub mod proton;
 pub mod scan;
 
 use std::path::{Path, PathBuf};
@@ -44,7 +46,7 @@ pub fn xdg_dir(var: &str, fallback: &str) -> Option<PathBuf> {
     std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| home().map(|h| h.join(fallback)))
 }
 
-/// Where this run's private files go (the overlay's frames, the control sockets):
+/// Where this run's private files go (control sockets, launcher lock):
 /// `$XDG_RUNTIME_DIR/peerparty`, only this user's (mode 0700), made if need be. Without
 /// a runtime folder, a folder of this user's own in the temp folder.
 pub fn runtime_dir() -> PathBuf {
@@ -53,6 +55,22 @@ pub fn runtime_dir() -> PathBuf {
         Some(b) => b.join("peerparty"),
         None => std::env::temp_dir().join(format!("peerparty-{}", user_id())),
     };
+    make_private_dir(&dir);
+    dir
+}
+
+/// Container-safe runtime directory for `FileMmap` files shared between the native Linux
+/// host and Windows hooks running inside Proton's `SteamLinuxRuntime_sniper` /
+/// `pressure-vessel` sandbox (`overlay`, `input_shm`, `frame_ring`, `pixels`).
+///
+/// `pressure-vessel` selectively filters `/run/user/$UID` (`$XDG_RUNTIME_DIR`) and often
+/// hides arbitrary subdirectories from Wine's `Z:\` drive, whereas `/tmp` (and `$HOME`)
+/// are consistently visible. `PEERPARTY_RUNTIME_DIR` overrides this path if set.
+pub fn shared_frame_dir() -> PathBuf {
+    let dir = std::env::var_os("PEERPARTY_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| std::env::temp_dir().join(format!("peerparty-{}", user_id())));
     make_private_dir(&dir);
     dir
 }

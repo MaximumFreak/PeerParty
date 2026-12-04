@@ -183,13 +183,29 @@ impl App {
             ui.add_space(-2.0);
             ui.add(egui::Label::new(RichText::new(t!("together.local_players_sub")).size(12.0).color(TEXT3)).wrap());
             ui.add_space(6.0);
+            let max_p = peerparty_protocol::saves::MAX_PLAYERS as usize;
+            let configured = 4usize.max(4 + p.extra_names.len()).min(max_p);
             ui.horizontal_wrapped(|ui| {
-                for (n, field) in [(2u8, &mut p.other_name), (3, &mut p.third_name), (4, &mut p.fourth_name)] {
+                for n in 2..=configured {
+                    let slot = (n - 1) as u32;
+                    let saved = p.local_name(slot).to_string();
+                    let mut val = saved.clone();
                     ui.vertical(|ui| {
                         ui.label(RichText::new(t!("game.input_player", n = n)).size(12.0).color(TEXT2));
                         ui.push_id(("local-player", n), |ui| {
-                            widgets::text_field(ui, field, &format!("{main} ({n})"), 180.0, 32);
+                            widgets::text_field(ui, &mut val, &format!("{main} ({n})"), 180.0, 32);
                         });
+                    });
+                    if val != saved {
+                        p.set_local_name(slot, val);
+                    }
+                }
+                if configured < max_p {
+                    ui.vertical(|ui| {
+                        ui.add_space(18.0);
+                        if widgets::button(ui, None, &format!("+ P{}", configured + 1), Kind::Ghost).clicked() {
+                            p.extra_names.resize(configured - 3, String::new());
+                        }
                     });
                 }
             });

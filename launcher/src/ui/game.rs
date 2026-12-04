@@ -74,8 +74,9 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new(t!("game.play_as_label")).size(13.0).color(TEXT2));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let labels: Vec<String> = (0..4u32).map(|s| t!("saves.player", n = s + 1, name = self.player_name(s))).collect();
-                            let mut i = usize::from(o.play_as.max(1) - 1).min(3);
+                            let max_p = peerparty_protocol::saves::MAX_PLAYERS;
+                            let labels: Vec<String> = (0..max_p).map(|s| t!("saves.player", n = s + 1, name = self.player_name(s))).collect();
+                            let mut i = usize::from(o.play_as.max(1) - 1).min(labels.len().saturating_sub(1));
                             if widgets::stepper(ui, "play-as", &labels, &mut i, 220.0).changed() {
                                 o.play_as = if i == 0 { 0 } else { (i + 1) as u8 };
                             }
@@ -251,8 +252,30 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(t!("game.players_here")).size(13.5).color(if o.players >= 2 { TEXT } else { TEXT2 }));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let mut n = o.players.clamp(1, 4);
-                if widgets::segmented(ui, &mut n, &[(1u8, "1"), (2u8, "2"), (3u8, "3"), (4u8, "4")]) {
+                let max_n = crate::launch::SplitScreen::MAX_INSTANCES as u8;
+                let mut n = o.players.clamp(1, max_n);
+                let mut changed = false;
+                if n > 4 {
+                    // Compact stepper for 5..16 players with quick return to 1..4.
+                    if widgets::button(ui, None, "+", Kind::Secondary).clicked() && n < max_n {
+                        n += 1;
+                        changed = true;
+                    }
+                    ui.label(egui::RichText::new(format!("{n}")).font(theme::strong(13.5)).color(ACCENT_HI));
+                    if widgets::button(ui, None, "−", Kind::Secondary).clicked() && n > 1 {
+                        n -= 1;
+                        changed = true;
+                    }
+                } else {
+                    if widgets::button(ui, None, "+", Kind::Ghost).on_hover_text("5–16").clicked() {
+                        n = 5;
+                        changed = true;
+                    }
+                    if widgets::segmented(ui, &mut n, &[(1u8, "1"), (2u8, "2"), (3u8, "3"), (4u8, "4")]) {
+                        changed = true;
+                    }
+                }
+                if changed {
                     let was = o.players;
                     o.players = n;
                     if n == 1 {
@@ -303,22 +326,103 @@ impl App {
                         ("grid", t!("game.layout_grid")),
                     ]
                 };
+                let monitors = monitors();
+                if monitors.len() >= 2 || layout == "monitors" {
+                    layout_opts.push(("monitors", t!("game.layout_monitors")));
+                }
                 if o.has_custom_layout() {
                     layout_opts.push(("custom", t!("game.layout_custom")));
                 }
                 if choice(ui, "split-layout", &mut layout, &layout_opts, ui.available_width()) {
                     o.split_layout = layout.to_string();
                 }
-                // Which monitor, once there's more than one.
-                let monitors = monitors();
-                if monitors.len() >= 2 || o.split_monitor >= 2 {
+                // Live Visual Layout & Multi-Monitor Preview: shows every player's pane across
+                // connected monitor(s) before launch; when >= 2 monitors exist, clicking any
+                // player tile moves them to the next monitor and saves the arrangement.
+                let player_count = usize::from(o.players.clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8));
+                let mon_count = monitors.len().max(1);
+                let preview_preset = if o.effective_split_layout() == "custom" {
+                    peerparty_protocol::session::LayoutPreset::parse_slots(&o.split_custom_layout)
+                        .map(peerparty_protocol::session::LayoutPreset::Slots)
+                        .unwrap_or_else(|| crate::launch::SplitScreen::layout_named(o.effective_split_layout()).unwrap_or(peerparty_protocol::session::LayoutPreset::Horizontal))
+                } else {
+                    crate::launch::SplitScreen::layout_named(o.effective_split_layout()).unwrap_or(peerparty_protocol::session::LayoutPreset::Horizontal)
+                };
+                let mut preview_slots = preview_preset.to_slots_for(player_count, mon_count);
+                let show_mon_count = if preview_slots.iter().any(|s| s.monitor > 0) || layout == "monitors" {
+                    mon_count
+                } else {
+                    1
+                };
+                ui.add_space(6.0);
+                let avail_w = ui.available_width();
+                let gap = 8.0;
+                let mon_w = ((avail_w - gap * (show_mon_count.saturating_sub(1) as f32)) / show_mon_count as f32).max(96.0);
+                let mon_h = (mon_w * 9.0 / 16.0).clamp(58.0, 108.0);
+                let mut clicked_move: Option<usize> = None;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for m in 0..show_mon_count {
+                        let (mrect, _) = ui.allocate_exact_size(vec2(mon_w, mon_h + 16.0), Sense::hover());
+                        let screen_r = Rect::from_min_size(mrect.min, vec2(mon_w, mon_h));
+                        let p = ui.painter();
+                        p.rect_filled(screen_r, 6.0, theme::FIELD);
+                        p.rect_stroke(screen_r, 6.0, egui::Stroke::new(1.0, theme::line()), egui::StrokeKind::Inside);
+                        let cap = if let Some(mi) = monitors.get(m) {
+                            format!("M{} · {}×{}", m + 1, mi.bounds.width, mi.bounds.height)
+                        } else {
+                            format!("M{}", m + 1)
+                        };
+                        p.text(
+                            pos2(screen_r.center().x, screen_r.bottom() + 9.0),
+                            egui::Align2::CENTER_CENTER,
+                            cap,
+                            theme::font(10.5),
+                            TEXT3,
+                        );
+                        let norm = f32::from(peerparty_protocol::session::NORM_SCALE);
+                        for (idx, s) in preview_slots.iter().enumerate() {
+                            if usize::from(s.monitor).min(mon_count - 1) != m {
+                                continue;
+                            }
+                            let pr = Rect::from_min_max(
+                                pos2(screen_r.left() + f32::from(s.rect.x) / norm * screen_r.width(), screen_r.top() + f32::from(s.rect.y) / norm * screen_r.height()),
+                                pos2(screen_r.left() + f32::from(s.rect.right()) / norm * screen_r.width(), screen_r.top() + f32::from(s.rect.bottom()) / norm * screen_r.height()),
+                            ).shrink(2.0);
+                            let col = crate::host::layout_studio::PLAYER_COLORS[idx % crate::host::layout_studio::PLAYER_COLORS.len()];
+                            let id = ui.make_persistent_id(("layout-prev", m, idx));
+                            let resp = ui.interact(pr, id, if mon_count > 1 { Sense::click() } else { Sense::hover() });
+                            let fill = col.gamma_multiply(if resp.hovered() && mon_count > 1 { 0.34 } else { 0.22 });
+                            p.rect_filled(pr, 4.0, fill);
+                            p.rect_stroke(pr, 4.0, egui::Stroke::new(1.2, col), egui::StrokeKind::Inside);
+                            p.text(pr.center(), egui::Align2::CENTER_CENTER, format!("P{}", idx + 1), theme::strong(11.5), TEXT);
+                            if mon_count > 1 {
+                                let tip = format!("P{} — click to move to M{}", idx + 1, (m + 1) % mon_count + 1);
+                                if resp.on_hover_text(tip).clicked() {
+                                    clicked_move = Some(idx);
+                                }
+                            }
+                        }
+                    }
+                });
+                if let Some(idx) = clicked_move {
+                    let cur_m = usize::from(preview_slots[idx].monitor).min(mon_count - 1);
+                    let next_m = (cur_m + 1) % mon_count;
+                    crate::host::layout_studio::move_pane_to_monitor(&mut preview_slots, idx, next_m, mon_count);
+                    o.split_custom_layout = peerparty_protocol::session::LayoutPreset::format_slots(&preview_slots);
+                    o.split_layout = "custom".into();
+                }
+                // Which monitor (primary anchor), once there's more than one.
+                if (monitors.len() >= 2 || o.split_monitor >= 2) && layout != "monitors" {
                     ui.add_space(8.0);
                     ui.label(egui::RichText::new(t!("game.monitor")).size(13.5).color(TEXT));
                     let mut labels: Vec<String> = monitors
                         .iter()
                         .enumerate()
-                        .map(|(i, b)| {
-                            let size = format!("{}×{}", b.width, b.height);
+                        .map(|(i, m)| {
+                            let b = m.bounds;
+                            let hz = if m.refresh_hz > 0 { format!(" {}Hz", m.refresh_hz) } else { String::new() };
+                            let size = format!("{}×{}{hz}", b.width, b.height);
                             if i == 0 { t!("game.monitor_main", size = size) } else { t!("game.monitor_n", n = i + 1, size = size) }
                         })
                         .collect();
@@ -373,14 +477,12 @@ impl App {
                 "" => crate::platform::user_name(),
                 n => n.to_string(),
             };
-            // Players 3 and 4: split screen alone starts them.
-            let last = if o.uses_split_screen() { o.players.clamp(2, 4) } else { 2 };
+            // Players 3..N: split screen alone starts them.
+            let max_n = crate::launch::SplitScreen::MAX_INSTANCES as u8;
+            let last = if o.uses_split_screen() { o.players.clamp(2, max_n) } else { 2 };
             for n in 2..=last {
-                let saved = match n {
-                    2 => &self.settings.prefs.other_name,
-                    3 => &self.settings.prefs.third_name,
-                    _ => &self.settings.prefs.fourth_name,
-                };
+                let slot = u32::from(n - 1);
+                let saved = self.settings.prefs.local_name(slot).to_string();
                 let mut name = saved.clone();
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(t!("game.player_name", n = n)).size(13.0).color(TEXT2));
@@ -393,12 +495,8 @@ impl App {
                         }
                     });
                 });
-                if name != *saved {
-                    match n {
-                        2 => self.settings.prefs.other_name = name,
-                        3 => self.settings.prefs.third_name = name,
-                        _ => self.settings.prefs.fourth_name = name,
-                    }
+                if name != saved {
+                    self.settings.prefs.set_local_name(slot, name);
                     self.save_settings();
                 }
             }
@@ -740,7 +838,7 @@ impl App {
                     let (player, left) = waiting.unwrap_or_default();
                     t!("game.start_now", player = player, n = left)
                 }
-                (true, _) => t!("game.play_split", n = o.players.clamp(2, 4)),
+                (true, _) => t!("game.play_split", n = o.players.clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8)),
                 (false, true) => t!("game.play_two").to_string(),
                 (false, false) if o.play_as >= 2 => t!("game.play_as", name = self.player_name(u32::from(o.play_as) - 1)),
                 (false, false) => t!("game.play").to_string(),
@@ -1294,14 +1392,14 @@ fn advanced_changed(o: &GameOptions) -> bool {
 
 /// This PC's monitors, as `--monitor` numbers them, looked at every few seconds (one
 /// plugged in while the page shows is listed soon after).
-fn monitors() -> Vec<crate::host::MonitorBounds> {
-    type Seen = Option<(std::time::Instant, Vec<crate::host::MonitorBounds>)>;
+fn monitors() -> Vec<crate::host::MonitorInfo> {
+    type Seen = Option<(std::time::Instant, Vec<crate::host::MonitorInfo>)>;
     static SEEN: std::sync::Mutex<Seen> = std::sync::Mutex::new(None);
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     match seen.as_ref() {
         Some((at, v)) if at.elapsed() < Duration::from_secs(3) => v.clone(),
         _ => {
-            let v = crate::host::MonitorBounds::all();
+            let v = crate::host::MonitorBounds::all_info();
             *seen = Some((std::time::Instant::now(), v.clone()));
             v
         }

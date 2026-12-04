@@ -880,7 +880,38 @@ pub fn known_roots() -> Roots {
     }
     #[cfg(not(windows))]
     {
-        Roots::default()
+        wine_prefix_roots(
+            std::env::var_os("STEAM_COMPAT_DATA_PATH").map(PathBuf::from).as_deref(),
+            std::env::var_os("WINEPREFIX").map(PathBuf::from).as_deref(),
+            std::env::var("USER").ok().as_deref(),
+        )
+    }
+}
+
+/// Resolves Windows user-profile save folders inside a Proton `compatdata` or Wine prefix
+/// (`drive_c/users/steamuser` or `drive_c/users/<USER>`) so save isolation & backup work
+/// natively on Linux and SteamOS.
+#[cfg_attr(windows, allow(dead_code))]
+fn wine_prefix_roots(compat_data: Option<&Path>, wineprefix: Option<&Path>, user: Option<&str>) -> Roots {
+    let pfx = wineprefix
+        .map(PathBuf::from)
+        .or_else(|| compat_data.map(|d| d.join("pfx")));
+    let Some(pfx) = pfx else { return Roots::default() };
+    let users = pfx.join("drive_c").join("users");
+    let mut cands = vec![users.join("steamuser")];
+    if let Some(u) = user.filter(|u| !u.is_empty()) {
+        cands.push(users.join(u));
+    }
+    cands.push(users.join("Public"));
+    let Some(home) = cands.into_iter().find(|p| p.is_dir()) else { return Roots::default() };
+    let dir = |p: PathBuf| p.is_dir().then(|| p.to_string_lossy().into_owned());
+    Roots {
+        local_low: dir(home.join("AppData/LocalLow")),
+        local: dir(home.join("AppData/Local")),
+        roaming: dir(home.join("AppData/Roaming")),
+        documents: dir(home.join("Documents")),
+        saved_games: dir(home.join("Saved Games")),
+        ..Roots::default()
     }
 }
 
@@ -1320,7 +1351,7 @@ mod tests {
         let mut budget = 1;
         assert!(matches!(copy_tree(&real, &b.join("x"), &mut budget, "x"), Err(SaveError::TooBig { .. })));
         assert_eq!(g.copy(1, 1), Err(SaveError::Same));
-        assert_eq!(g.copy(0, 4), Err(SaveError::BadPlayer(5)));
+        assert_eq!(g.copy(0, layout::MAX_PLAYERS), Err(SaveError::BadPlayer(layout::MAX_PLAYERS + 1)));
         assert_eq!(read(&mine.join("a.sav")), "p2");
         assert!(g.restore(1, r"..\x").is_err());
         let _ = std::fs::remove_dir_all(&b);
@@ -1442,6 +1473,26 @@ mod tests {
         assert_eq!(reg::import(&file, "Software\\", true).unwrap(), 2);
         assert!(reg::exists(&format!(r"{key}\Sub")));
         reg::delete(&key.rsplit_once('\\').unwrap().0.to_string());
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    #[test]
+    fn wine_prefix_roots_resolves_proton_steamuser_folders() {
+        let b = base("wine-saves");
+        let _ = std::fs::remove_dir_all(&b);
+        let cd = b.join("compatdata/48000");
+        let user = cd.join("pfx/drive_c/users/steamuser");
+        std::fs::create_dir_all(user.join("AppData/LocalLow")).unwrap();
+        std::fs::create_dir_all(user.join("AppData/Local")).unwrap();
+        std::fs::create_dir_all(user.join("AppData/Roaming")).unwrap();
+        std::fs::create_dir_all(user.join("Documents")).unwrap();
+        std::fs::create_dir_all(user.join("Saved Games")).unwrap();
+        let r = wine_prefix_roots(Some(&cd), None, Some("deck"));
+        assert!(r.local_low.as_deref().is_some_and(|p| p.ends_with("LocalLow")));
+        assert!(r.local.as_deref().is_some_and(|p| p.ends_with("Local")));
+        assert!(r.roaming.as_deref().is_some_and(|p| p.ends_with("Roaming")));
+        assert!(r.documents.as_deref().is_some_and(|p| p.ends_with("Documents")));
+        assert!(r.saved_games.as_deref().is_some_and(|p| p.ends_with("Saved Games")));
         let _ = std::fs::remove_dir_all(&b);
     }
 }

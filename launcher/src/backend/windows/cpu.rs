@@ -148,13 +148,15 @@ pub fn apply_cpu_sets(process: HANDLE, ids: &[u32]) -> bool {
 }
 
 /// Logical core count reported to each copy (`PEERPARTY_CPU_CORES`) so engines don't spawn
-/// `instances * total_logical` worker threads. Keeps at least 4 logical cores per copy, and
-/// returns `None` when the machine is already at or below that floor.
+/// `instances * total_logical` worker threads. Keeps at least 4 logical cores per copy up to
+/// 4 copies, and relaxes the floor to 2 cores for 5+ copies so 8-16 copies don't oversubscribe
+/// typical CPUs. Returns `None` when the machine is already at or below that floor.
 pub fn recommended_worker_cores(total_logical: u32, instances: u32) -> Option<u32> {
-    if instances < 2 || total_logical <= 4 {
+    let floor = if instances > 4 { 2 } else { 4 };
+    if instances < 2 || total_logical <= floor {
         return None;
     }
-    let per = (total_logical / instances).max(4);
+    let per = (total_logical / instances).max(floor);
     (per < total_logical).then_some(per)
 }
 

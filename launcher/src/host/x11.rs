@@ -1,35 +1,29 @@
-//! The Linux session's window (compositor.rs): an X11 window, full screen, that draws its
-//! copies' frames itself, as the Windows one does (gpu.rs). Under Gamescope (SteamOS's
-//! game mode) and on a Wayland desktop it's an XWayland window, as the games' are.
+//! The Linux session's window (compositor.rs): an X11 borderless/fullscreen window per
+//! active monitor that draws its copies' frames itself via Vulkan (vkblit.rs), supporting
+//! multi-monitor placement, Fit/Fill UV crops, Picture-in-Picture Z-order, RingHeader
+//! frame pacing, alpha-composited Layout Studio overlays, and X11 keyboard/mouse events.
 //!
-//! Each copy's hook reads its frames back into a pixel file (`HostMsg::Capture`'s
-//! `pixels`); a thread of its own owns the X connection, the window and a Vulkan device
-//! (vkblit.rs), and once a refresh takes each copy's newest frame from its ring block,
-//! stages it, blits it into its pane and presents with vsync (FIFO). There is no frame
-//! event across Wine: a ring is looked at each time round.
-//!
-//! libX11 and Vulkan are loaded at run time: without an X display (or Vulkan) there's no
-//! window, and the session runs without one as before.
-//!
-//! Under Gamescope the window is marked an external overlay (`GAMESCOPE_EXTERNAL_OVERLAY`)
-//! so it shows over the games' own windows, and carries the game's Steam app id
-//! (`STEAM_GAME`). Neither has been tried on a Steam Deck yet.
+//! Under Gamescope (SteamOS Game Mode) and Wayland desktops (KDE Plasma / GNOME), it runs
+//! via XWayland cleanly alongside Proton games. libX11 and libvulkan are loaded dynamically
+//! at run time.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_long, c_ulong, c_void};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use peerparty_protocol::frame_ring::{FLAG_COMPOSITOR_LIVE, FLAG_HIDDEN};
 use peerparty_protocol::session::PaneRect;
 
 use super::compositor::MonitorBounds;
 use super::ring::{PixelFrames, RingBlock};
-use super::vkblit::{BlitPane, Blitter, PRESENT_SRC, Pfn, UNDEFINED, vkfn};
+use super::vkblit::{BlitPane, Blitter, OverlayPixels, PRESENT_SRC, Pfn, UNDEFINED, vkfn};
 
 type Display = c_void;
 type Window = c_ulong;
 type Atom = c_ulong;
+type KeySym = c_ulong;
 
 /// The libX11 functions the window uses.
 struct X {
@@ -41,6 +35,7 @@ struct X {
     height: unsafe extern "C" fn(*mut Display, c_int) -> c_int,
     black: unsafe extern "C" fn(*mut Display, c_int) -> c_ulong,
     create: unsafe extern "C" fn(*mut Display, Window, c_int, c_int, u32, u32, u32, c_ulong, c_ulong) -> Window,
+    move_resize: unsafe extern "C" fn(*mut Display, Window, c_int, c_int, u32, u32) -> c_int,
     destroy: unsafe extern "C" fn(*mut Display, Window) -> c_int,
     store_name: unsafe extern "C" fn(*mut Display, Window, *const c_char) -> c_int,
     select_input: unsafe extern "C" fn(*mut Display, Window, c_long) -> c_int,
@@ -51,6 +46,7 @@ struct X {
     flush: unsafe extern "C" fn(*mut Display) -> c_int,
     pending: unsafe extern "C" fn(*mut Display) -> c_int,
     next_event: unsafe extern "C" fn(*mut Display, *mut [c_long; 24]) -> c_int,
+    lookup_keysym: Option<unsafe extern "C" fn(*mut [c_long; 24], c_int) -> KeySym>,
     _lib: Lib,
 }
 
@@ -75,6 +71,8 @@ impl X {
                 unsafe { std::mem::transmute::<*mut c_void, _>(p) }
             }};
         }
+        let lookup_p = unsafe { libc::dlsym(lib.0, c"XLookupKeysym".as_ptr()) };
+        let lookup_keysym = (!lookup_p.is_null()).then(|| unsafe { std::mem::transmute(lookup_p) });
         Some(X {
             open: f!(c"XOpenDisplay"),
             close: f!(c"XCloseDisplay"),
@@ -84,6 +82,7 @@ impl X {
             height: f!(c"XDisplayHeight"),
             black: f!(c"XBlackPixel"),
             create: f!(c"XCreateSimpleWindow"),
+            move_resize: f!(c"XMoveResizeWindow"),
             destroy: f!(c"XDestroyWindow"),
             store_name: f!(c"XStoreName"),
             select_input: f!(c"XSelectInput"),
@@ -94,6 +93,7 @@ impl X {
             flush: f!(c"XFlush"),
             pending: f!(c"XPending"),
             next_event: f!(c"XNextEvent"),
+            lookup_keysym,
             _lib: lib,
         })
     }
@@ -103,16 +103,65 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+const KEY_PRESS_MASK: c_long = 1 << 0;
+const KEY_RELEASE_MASK: c_long = 1 << 1;
+const BUTTON_PRESS_MASK: c_long = 1 << 2;
+const BUTTON_RELEASE_MASK: c_long = 1 << 3;
+const POINTER_MOTION_MASK: c_long = 1 << 6;
 const STRUCTURE_NOTIFY: c_long = 1 << 17;
+const FOCUS_CHANGE_MASK: c_long = 1 << 21;
+
+const KEY_PRESS: c_int = 2;
+const KEY_RELEASE: c_int = 3;
+const BUTTON_PRESS: c_int = 4;
+const BUTTON_RELEASE: c_int = 5;
+const MOTION_NOTIFY: c_int = 6;
+const FOCUS_OUT: c_int = 10;
 const CONFIGURE_NOTIFY: c_int = 22;
 const CLIENT_MESSAGE: c_int = 33;
 const XA_ATOM: Atom = 4;
 const XA_CARDINAL: Atom = 6;
 
-/// A pane the window draws: where, and the copy's frames and ring.
+/// Translates an X11 keysym to a Windows Virtual-Key code (`VK_*`) understood by `host/mod.rs`
+/// and `layout_studio.rs`.
+fn keysym_to_vk(sym: KeySym) -> Option<u32> {
+    let s = sym as u32;
+    Some(match s {
+        0xFF1B => 0x1B, // Escape
+        0xFF09 => 0x09, // Tab
+        0xFF08 => 0x08, // BackSpace
+        0xFF0D | 0xFF8D => 0x0D, // Return / KP_Enter
+        0x0020 => 0x20, // Space
+        0xFFFF => 0x2E, // Delete
+        0xFF51 => 0x25, // Left
+        0xFF52 => 0x26, // Up
+        0xFF53 => 0x27, // Right
+        0xFF54 => 0x28, // Down
+        0xFF55 => 0x21, // Page_Up
+        0xFF56 => 0x22, // Page_Down
+        0xFFE1 => 0xA0, // Shift_L
+        0xFFE2 => 0xA1, // Shift_R
+        0xFFE3 => 0xA2, // Control_L
+        0xFFE4 => 0xA3, // Control_R
+        0xFFE9 => 0xA4, // Alt_L
+        0xFFEA => 0xA5, // Alt_R
+        0xFFBE..=0xFFC9 => 0x70 + (s - 0xFFBE), // F1..F12
+        0x0030..=0x0039 => s, // '0'..'9'
+        0xFFB0..=0xFFB9 => 0x60 + (s - 0xFFB0), // KP_0..KP_9
+        0x0041..=0x005A => s, // 'A'..'Z'
+        0x0061..=0x007A => s - 0x20, // 'a'..'z' -> 'A'..'Z'
+        0x005B => 0xDB, // '['
+        0x005D => 0xDD, // ']'
+        _ => return None,
+    })
+}
+
+/// A pane the window draws: where, its UV crop, Z-order, and the copy's frames and ring.
 #[derive(Clone)]
 struct Want {
     dest: PaneRect,
+    uv: [f32; 4],
+    z: u8,
     ring: Option<Arc<RingBlock>>,
     frames: Option<Arc<PixelFrames>>,
 }
@@ -120,7 +169,10 @@ struct Want {
 struct Shared {
     want: Mutex<(u64, Vec<Want>)>,
     live: Mutex<Vec<bool>>,
-    size: Mutex<(u32, u32)>,
+    overlay: Mutex<(u64, Option<Arc<OverlayPixels>>)>,
+    bounds: Mutex<MonitorBounds>,
+    xid: AtomicU64,
+    click: Mutex<Option<(i32, i32)>>,
     resized: AtomicBool,
     close: AtomicBool,
     quit: AtomicBool,
@@ -131,17 +183,20 @@ pub struct LinuxWindow {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
     surfaces: Vec<(Option<Arc<RingBlock>>, Option<Arc<PixelFrames>>)>,
-    dests: Vec<PaneRect>,
+    panes: Vec<(PaneRect, [f32; 4], u8)>,
 }
 
 impl LinuxWindow {
-    /// A full-screen window titled `title` and its thread, or None without an X display
-    /// or a Vulkan device that can present to it.
+    /// A borderless/fullscreen window placed on `bounds` titled `title`, or None without
+    /// an X display or a Vulkan device that can present to it.
     pub fn open(bounds: MonitorBounds, title: &str) -> Option<LinuxWindow> {
         let shared = Arc::new(Shared {
             want: Mutex::new((0, Vec::new())),
             live: Mutex::new(Vec::new()),
-            size: Mutex::new((bounds.width, bounds.height)),
+            overlay: Mutex::new((0, None)),
+            bounds: Mutex::new(bounds),
+            xid: AtomicU64::new(0),
+            click: Mutex::new(None),
             resized: AtomicBool::new(false),
             close: AtomicBool::new(false),
             quit: AtomicBool::new(false),
@@ -149,20 +204,24 @@ impl LinuxWindow {
         let (tx, rx) = mpsc::channel::<bool>();
         let s = shared.clone();
         let title = CString::new(title.replace('\0', "")).unwrap_or_default();
-        let thread = std::thread::Builder::new().name("peerparty-compositor".into()).spawn(move || run(&s, &title, &tx)).ok()?;
+        let thread = std::thread::Builder::new().name("peerparty-compositor".into()).spawn(move || run(&s, bounds, &title, &tx)).ok()?;
         if !rx.recv_timeout(Duration::from_secs(10)).unwrap_or(false) {
             shared.quit.store(true, Ordering::Release);
             let _ = thread.join();
             eprintln!("peerparty: session: no window of its own (no X display, or no Vulkan device that can show one); the copies show themselves");
             return None;
         }
-        Some(LinuxWindow { shared, thread: Some(thread), surfaces: Vec::new(), dests: Vec::new() })
+        Some(LinuxWindow { shared, thread: Some(thread), surfaces: Vec::new(), panes: Vec::new() })
     }
 
-    /// The window's size now, as a monitor's bounds.
+    /// X11 Window ID (0 if closed).
+    pub fn xid(&self) -> u64 {
+        self.shared.xid.load(Ordering::Acquire)
+    }
+
+    /// The window's bounds now (preserving its monitor's origin and DPI).
     pub fn client_bounds(&self) -> MonitorBounds {
-        let (width, height) = *lock(&self.shared.size);
-        MonitorBounds { x: 0, y: 0, width, height, dpi: 96 }
+        *lock(&self.shared.bounds)
     }
 
     /// Whether it was resized since the last look.
@@ -170,8 +229,21 @@ impl LinuxWindow {
         self.shared.resized.swap(false, Ordering::AcqRel)
     }
 
+    /// Last primary mouse click in client coordinates on this window (if any).
+    pub fn take_click(&self) -> Option<(i32, i32)> {
+        lock(&self.shared.click).take()
+    }
+
     pub fn take_close_requested(&self) -> bool {
         self.shared.close.swap(false, Ordering::AcqRel)
+    }
+
+    /// Sets or clears the alpha-blended UI overlay (Layout Studio / Overlay) drawn on top
+    /// of all panes on this window's Vulkan swap chain.
+    pub fn set_overlay_pixels(&self, overlay: Option<Arc<OverlayPixels>>) {
+        let mut ov = lock(&self.shared.overlay);
+        ov.0 = ov.0.wrapping_add(1);
+        ov.1 = overlay;
     }
 
     /// Copy `i`'s frames (None: it has none to show), and its ring block.
@@ -183,20 +255,28 @@ impl LinuxWindow {
         self.push();
     }
 
-    /// Where each copy is shown (in the window).
-    pub fn show(&mut self, dests: Vec<PaneRect>) {
-        if dests != self.dests {
-            self.dests = dests;
+    /// Where each copy is shown (in the window), with full UV crop and Z-order.
+    pub fn show_panes(&mut self, panes: Vec<(PaneRect, [f32; 4], u8)>) {
+        if panes != self.panes {
+            self.panes = panes;
             self.push();
         }
     }
 
+    /// Backward-compatible helper showing panes with default UV and Z=0.
+    #[allow(dead_code)]
+    pub fn show(&mut self, dests: Vec<PaneRect>) {
+        let panes = dests.into_iter().map(|d| (d, [0.0, 0.0, 1.0, 1.0], 0)).collect();
+        self.show_panes(panes);
+    }
+
     fn push(&self) {
-        let n = self.dests.len().max(self.surfaces.len());
+        let n = self.panes.len().max(self.surfaces.len());
         let wants: Vec<Want> = (0..n)
             .map(|i| {
                 let (ring, frames) = self.surfaces.get(i).cloned().unwrap_or((None, None));
-                Want { dest: self.dests.get(i).copied().unwrap_or(PaneRect { x: 0, y: 0, width: 0, height: 0 }), ring, frames }
+                let (dest, uv, z) = self.panes.get(i).copied().unwrap_or((PaneRect { x: 0, y: 0, width: 0, height: 0 }, [0.0, 0.0, 1.0, 1.0], 0));
+                Want { dest, uv, z, ring, frames }
             })
             .collect();
         let mut w = lock(&self.shared.want);
@@ -356,9 +436,9 @@ fn drop_swap(b: &Blitter, f: &SwapFns, s: Swap) {
     }
 }
 
-/// The window's thread: the window, its device and swap chain, and the drawing loop.
-/// `ready` says whether the window could be made.
-fn run(shared: &Shared, title: &CStr, ready: &mpsc::Sender<bool>) {
+/// The window's thread: creates the X11 window at `target_bounds`, sets up Vulkan
+/// presentation, pumps X11 input/configure/close events, and blits panes + overlay.
+fn run(shared: &Shared, target_bounds: MonitorBounds, title: &CStr, ready: &mpsc::Sender<bool>) {
     let Some(x) = X::load() else {
         let _ = ready.send(false);
         return;
@@ -369,27 +449,61 @@ fn run(shared: &Shared, title: &CStr, ready: &mpsc::Sender<bool>) {
         return;
     }
     let screen = unsafe { (x.default_screen)(dpy) };
-    let (w, h) = unsafe { ((x.width)(dpy, screen).max(1) as u32, (x.height)(dpy, screen).max(1) as u32) };
-    let win = unsafe { (x.create)(dpy, (x.root)(dpy, screen), 0, 0, w, h, 0, 0, (x.black)(dpy, screen)) };
+    let dpy_w = unsafe { (x.width)(dpy, screen).max(1) as u32 };
+    let dpy_h = unsafe { (x.height)(dpy, screen).max(1) as u32 };
+    let w = if target_bounds.width > 0 { target_bounds.width } else { dpy_w };
+    let h = if target_bounds.height > 0 { target_bounds.height } else { dpy_h };
+    let win = unsafe { (x.create)(dpy, (x.root)(dpy, screen), target_bounds.x, target_bounds.y, w, h, 0, 0, (x.black)(dpy, screen)) };
     let atom = |n: &CStr| unsafe { (x.intern)(dpy, n.as_ptr(), 0) };
     let mut delete = atom(c"WM_DELETE_WINDOW");
     unsafe {
         (x.store_name)(dpy, win, title.as_ptr());
         (x.set_protocols)(dpy, win, &mut delete, 1);
-        let fullscreen = atom(c"_NET_WM_STATE_FULLSCREEN");
-        (x.change_property)(dpy, win, atom(c"_NET_WM_STATE"), XA_ATOM, 32, 0, (&fullscreen as *const Atom).cast(), 1);
-        if std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some() {
+        // Strip window borders via _MOTIF_WM_HINTS so multi-monitor windows sit cleanly
+        // borderless on their exact target monitor even before EWMH fullscreen applies.
+        let motif_hints: [c_ulong; 5] = [2, 0, 0, 0, 0]; // flags = MWM_HINTS_DECORATIONS (2), decorations = 0
+        let motif_atom = atom(c"_MOTIF_WM_HINTS");
+        (x.change_property)(dpy, win, motif_atom, motif_atom, 32, 0, motif_hints.as_ptr().cast(), 5);
+        // Fullscreen hint on single-monitor or Gamescope; on multi-monitor, move-resize
+        // pins the borderless window to its target monitor's exact origin and extent.
+        if w >= dpy_w && h >= dpy_h {
+            let fullscreen = atom(c"_NET_WM_STATE_FULLSCREEN");
+            (x.change_property)(dpy, win, atom(c"_NET_WM_STATE"), XA_ATOM, 32, 0, (&fullscreen as *const Atom).cast(), 1);
+        }
+        if crate::backend::linux::display::in_gamescope() {
             let one: c_ulong = 1;
             (x.change_property)(dpy, win, atom(c"GAMESCOPE_EXTERNAL_OVERLAY"), XA_CARDINAL, 32, 0, (&one as *const c_ulong).cast(), 1);
+            let drm_n = crate::backend::linux::display::connected_drm_count();
+            if drm_n >= 2 {
+                eprintln!("peerparty: session: Gamescope exposes 1 virtual output ({drm_n} physical displays detected); switch to SteamOS Desktop Mode for multi-monitor split screen");
+            }
         }
-        if let Some(app) = ["SteamGameId", "SteamAppId"].iter().find_map(|k| std::env::var(k).ok()?.trim().parse::<c_ulong>().ok()).filter(|a| *a != 0) {
-            (x.change_property)(dpy, win, atom(c"STEAM_GAME"), XA_CARDINAL, 32, 0, (&app as *const c_ulong).cast(), 1);
+        // Handle both 32-bit Steam AppIDs and 64-bit non-Steam shortcut GameIDs cleanly.
+        if let Some(app64) = ["SteamAppId", "SteamGameId"]
+            .iter()
+            .find_map(|k| std::env::var(k).ok()?.trim().parse::<u64>().ok())
+            .filter(|&a| a != 0)
+        {
+            let app = (app64 & 0xffff_ffff) as c_ulong;
+            if app != 0 {
+                (x.change_property)(dpy, win, atom(c"STEAM_GAME"), XA_CARDINAL, 32, 0, (&app as *const c_ulong).cast(), 1);
+            }
         }
-        (x.select_input)(dpy, win, STRUCTURE_NOTIFY);
+        (x.select_input)(
+            dpy,
+            win,
+            STRUCTURE_NOTIFY | KEY_PRESS_MASK | KEY_RELEASE_MASK | BUTTON_PRESS_MASK | BUTTON_RELEASE_MASK | POINTER_MOTION_MASK | FOCUS_CHANGE_MASK,
+        );
         (x.map)(dpy, win);
+        (x.move_resize)(dpy, win, target_bounds.x, target_bounds.y, w, h);
         (x.flush)(dpy);
     }
-    *lock(&shared.size) = (w, h);
+    shared.xid.store(win as u64, Ordering::Release);
+    {
+        let mut b = lock(&shared.bounds);
+        b.width = w;
+        b.height = h;
+    }
 
     // Vulkan, presenting to the window.
     type CreateXlib = unsafe extern "system" fn(usize, *const [usize; 5], usize, *mut u64) -> i32;
@@ -412,6 +526,7 @@ fn run(shared: &Shared, title: &CStr, ready: &mpsc::Sender<bool>) {
         },
     );
     let Some((mut b, surface)) = made else {
+        shared.xid.store(0, Ordering::Release);
         unsafe {
             (x.destroy)(dpy, win);
             (x.close)(dpy);
@@ -438,6 +553,7 @@ fn run(shared: &Shared, title: &CStr, ready: &mpsc::Sender<bool>) {
     })();
     let Some(f) = fns else {
         drop(b);
+        shared.xid.store(0, Ordering::Release);
         unsafe {
             (x.destroy)(dpy, win);
             (x.close)(dpy);
@@ -450,6 +566,7 @@ fn run(shared: &Shared, title: &CStr, ready: &mpsc::Sender<bool>) {
     if swap.is_none() {
         unsafe { (f.destroy_surface)(b.instance, surface, 0) };
         drop(b);
+        shared.xid.store(0, Ordering::Release);
         unsafe {
             (x.destroy)(dpy, win);
             (x.close)(dpy);
@@ -457,27 +574,76 @@ fn run(shared: &Shared, title: &CStr, ready: &mpsc::Sender<bool>) {
         return;
     }
     if let Some(s) = &swap {
-        *lock(&shared.size) = s.size;
+        let mut bnd = lock(&shared.bounds);
+        bnd.width = s.size.0;
+        bnd.height = s.size.1;
     }
 
     let mut wants: Vec<Want> = Vec::new();
     let mut seen = u64::MAX;
+    let mut ov_seen = 0u64;
+    let mut cur_overlay: Option<Arc<OverlayPixels>> = None;
     let mut takes: Vec<Option<(usize, u32)>> = Vec::new();
     let mut dirty = true;
+    let mut last_ptr: Option<(i32, i32)> = None;
     let mut event = [0 as c_long; 24];
     while !shared.quit.load(Ordering::Acquire) {
-        // The window's events.
+        // Pump X11 window, keyboard, mouse, and close events.
         let mut resize = None;
         while unsafe { (x.pending)(dpy) } > 0 {
             unsafe { (x.next_event)(dpy, &mut event) };
             let kind = event[0] as c_int;
-            if kind == CONFIGURE_NOTIFY {
-                // XConfigureEvent: width and height are the ints at bytes 56 and 60.
-                let words = unsafe { std::slice::from_raw_parts(event.as_ptr().cast::<c_int>(), 48) };
-                resize = Some((words[14].max(1) as u32, words[15].max(1) as u32));
-            } else if kind == CLIENT_MESSAGE && event[7] as Atom == delete {
-                // XClientMessageEvent: data.l[0], the protocol, is the long at byte 56.
-                shared.close.store(true, Ordering::Release);
+            match kind {
+                CONFIGURE_NOTIFY => {
+                    // XConfigureEvent: x, y, width, height are c_ints at bytes 48, 52, 56, 60.
+                    let words = unsafe { std::slice::from_raw_parts(event.as_ptr().cast::<c_int>(), 48) };
+                    resize = Some((words[14].max(1) as u32, words[15].max(1) as u32));
+                }
+                CLIENT_MESSAGE if event[7] as Atom == delete => {
+                    shared.close.store(true, Ordering::Release);
+                }
+                KEY_PRESS | KEY_RELEASE => {
+                    if let Some(lookup) = x.lookup_keysym {
+                        let sym = unsafe { lookup(&mut event, 0) };
+                        if let Some(vk) = keysym_to_vk(sym) {
+                            super::unix::input::push_key(vk, kind == KEY_PRESS);
+                        }
+                    }
+                }
+                BUTTON_PRESS | BUTTON_RELEASE => {
+                    // XButtonEvent (64-bit): x at int[16] (byte 64), y at int[17] (byte 68),
+                    // button at uint[21] (byte 84).
+                    let words = unsafe { std::slice::from_raw_parts(event.as_ptr().cast::<c_int>(), 48) };
+                    let (cx, cy) = (words[16], words[17]);
+                    let btn = words[21] as u32;
+                    let down = kind == BUTTON_PRESS;
+                    match btn {
+                        1 => {
+                            if down && !super::unix::input::is_captured() {
+                                *lock(&shared.click) = Some((cx, cy));
+                            }
+                            super::unix::input::push_button(true, down);
+                        }
+                        3 => super::unix::input::push_button(false, down),
+                        4 if down => super::unix::input::push_wheel(1.0),
+                        5 if down => super::unix::input::push_wheel(-1.0),
+                        _ => {}
+                    }
+                }
+                MOTION_NOTIFY => {
+                    // XMotionEvent (64-bit): x at int[16] (byte 64), y at int[17] (byte 68).
+                    let words = unsafe { std::slice::from_raw_parts(event.as_ptr().cast::<c_int>(), 48) };
+                    let (cx, cy) = (words[16], words[17]);
+                    if let Some((px, py)) = last_ptr {
+                        super::unix::input::push_move(cx - px, cy - py);
+                    }
+                    last_ptr = Some((cx, cy));
+                }
+                FOCUS_OUT => {
+                    super::unix::input::clear_keys();
+                    last_ptr = None;
+                }
+                _ => {}
             }
         }
         if let Some(size) = resize
@@ -485,9 +651,23 @@ fn run(shared: &Shared, title: &CStr, ready: &mpsc::Sender<bool>) {
         {
             b.wait();
             swap = make_swap(&b, &f, surface, size, swap.take());
-            *lock(&shared.size) = swap.as_ref().map_or(size, |s| s.size);
+            let new_size = swap.as_ref().map_or(size, |s| s.size);
+            {
+                let mut bnd = lock(&shared.bounds);
+                bnd.width = new_size.0;
+                bnd.height = new_size.1;
+            }
             shared.resized.store(true, Ordering::Release);
             dirty = true;
+        }
+        // Check for updated Layout Studio / Overlay pixels.
+        {
+            let ov = lock(&shared.overlay);
+            if ov.0 != ov_seen {
+                ov_seen = ov.0;
+                cur_overlay = ov.1.clone();
+                dirty = true;
+            }
         }
         // What the session wants.
         {
@@ -506,6 +686,7 @@ fn run(shared: &Shared, title: &CStr, ready: &mpsc::Sender<bool>) {
                         if new.frames.is_none()
                             && let Some(r) = &old.ring
                         {
+                            r.header().set_flag(FLAG_COMPOSITOR_LIVE, false);
                             r.header().stop_reading();
                         }
                     }
@@ -515,11 +696,19 @@ fn run(shared: &Shared, title: &CStr, ready: &mpsc::Sender<bool>) {
                 dirty = true;
             }
         }
-        // Each copy's newest frame.
+        // Each copy's newest frame & RingHeader pacing flags.
         let mut fresh = false;
+        let any_visible = wants.iter().any(|w| w.dest.width > 0 && w.dest.height > 0);
         for (i, want) in wants.iter().enumerate() {
+            let visible = want.dest.width > 0 && want.dest.height > 0;
+            if let Some(ring) = &want.ring {
+                ring.header().set_flag(FLAG_COMPOSITOR_LIVE, want.frames.is_some());
+                ring.header().set_flag(FLAG_HIDDEN, any_visible && !visible);
+            }
             let (Some(frames), Some(ring)) = (&want.frames, &want.ring) else { continue };
-            if let Some(p) = ring.header().take(frames.generation) {
+            if visible
+                && let Some(p) = ring.header().take(frames.generation)
+            {
                 if takes[i] != Some((p.slot, p.seq)) {
                     fresh = true;
                 }
@@ -549,9 +738,13 @@ fn run(shared: &Shared, title: &CStr, ready: &mpsc::Sender<bool>) {
         if r != 0 && r != SUBOPTIMAL {
             continue;
         }
-        let panes: Vec<BlitPane> = wants.iter().zip(&takes).map(|(w, t)| BlitPane { dest: w.dest, frames: w.frames.clone(), take: *t }).collect();
+        let panes: Vec<BlitPane> = wants
+            .iter()
+            .zip(&takes)
+            .map(|(w, t)| BlitPane { dest: w.dest, uv: w.uv, z: w.z, frames: w.frames.clone(), take: *t })
+            .collect();
         let target = s.images[index as usize];
-        let drawn = b.record(target, s.size, UNDEFINED, PRESENT_SRC, &panes);
+        let drawn = b.record_with_overlay(target, s.size, UNDEFINED, PRESENT_SRC, &panes, cur_overlay.as_deref());
         let rendered = s.rendered[index as usize];
         if !b.submit(s.acquired, rendered) {
             continue;
@@ -566,12 +759,14 @@ fn run(shared: &Shared, title: &CStr, ready: &mpsc::Sender<bool>) {
         dirty = false;
         if r == OUT_OF_DATE || r == SUBOPTIMAL {
             b.wait();
-            let size = *lock(&shared.size);
-            swap = make_swap(&b, &f, surface, size, swap.take());
+            let bnd = *lock(&shared.bounds);
+            swap = make_swap(&b, &f, surface, (bnd.width, bnd.height), swap.take());
         }
     }
     for w in &wants {
         if let Some(r) = &w.ring {
+            r.header().set_flag(FLAG_COMPOSITOR_LIVE, false);
+            r.header().set_flag(FLAG_HIDDEN, false);
             r.header().stop_reading();
         }
     }
@@ -581,6 +776,7 @@ fn run(shared: &Shared, title: &CStr, ready: &mpsc::Sender<bool>) {
     }
     unsafe { (f.destroy_surface)(b.instance, surface, 0) };
     drop(b);
+    shared.xid.store(0, Ordering::Release);
     unsafe {
         (x.destroy)(dpy, win);
         (x.close)(dpy);

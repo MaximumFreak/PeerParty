@@ -24,11 +24,22 @@
 //! pane (and so its resolution) is the whole window until the zoom ends, as a layout
 //! change would; the others keep theirs, hidden.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use peerparty_protocol::session::{LayoutPreset, PaneFit, PaneRect, PaneSlot};
 
 use super::instance::InstanceConn;
+
+/// Enriched display descriptor for monitor pickers, Layout Studio, and multi-monitor
+/// sessions: physical pixel bounds, friendly display name, refresh rate, and primary flag.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MonitorInfo {
+    pub bounds: MonitorBounds,
+    pub name: String,
+    pub refresh_hz: u32,
+    pub primary: bool,
+}
 
 /// Where the window's client area is on screen, in physical pixels, and its monitor's
 /// DPI (96 is 100%).
@@ -103,7 +114,73 @@ impl MonitorBounds {
 
     #[cfg(unix)]
     pub fn all() -> Vec<MonitorBounds> {
-        vec![MonitorBounds::primary()]
+        let info = MonitorBounds::all_info();
+        if info.is_empty() { vec![MonitorBounds::primary()] } else { info.into_iter().map(|m| m.bounds).collect() }
+    }
+
+    /// Every connected monitor with friendly display name, refresh rate, and primary flag.
+    #[cfg(windows)]
+    pub fn all_info() -> Vec<MonitorInfo> {
+        use windows_sys::Win32::Foundation::{LPARAM, RECT};
+        use windows_sys::Win32::Graphics::Gdi::{
+            DEVMODEW, DISPLAY_DEVICEW, ENUM_CURRENT_SETTINGS, EnumDisplayDevicesW, EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW, HDC, HMONITOR,
+            MONITORINFOEXW,
+        };
+        use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+        unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> i32 {
+            let out = unsafe { &mut *(out as *mut Vec<MonitorInfo>) };
+            let mut info: MONITORINFOEXW = unsafe { std::mem::zeroed() };
+            info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+            if unsafe { GetMonitorInfoW(m, &mut info.monitorInfo) } == 0 {
+                return 1;
+            }
+            let (mut dx, mut dy) = (0u32, 0u32);
+            let dpi = if unsafe { GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) } == 0 && dx != 0 { dx } else { 96 };
+            let r = info.monitorInfo.rcMonitor;
+            let bounds = MonitorBounds { x: r.left, y: r.top, width: (r.right - r.left).max(1) as u32, height: (r.bottom - r.top).max(1) as u32, dpi };
+            let primary = info.monitorInfo.dwFlags & 1 != 0;
+            let mut dm: DEVMODEW = unsafe { std::mem::zeroed() };
+            dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+            let refresh_hz = if unsafe { EnumDisplaySettingsW(info.szDevice.as_ptr(), ENUM_CURRENT_SETTINGS, &mut dm) } != 0 && dm.dmDisplayFrequency > 1 {
+                dm.dmDisplayFrequency
+            } else {
+                60
+            };
+            let mut dd: DISPLAY_DEVICEW = unsafe { std::mem::zeroed() };
+            dd.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as u32;
+            let mut name = if unsafe { EnumDisplayDevicesW(info.szDevice.as_ptr(), 0, &mut dd, 0) } != 0 {
+                let len = dd.DeviceString.iter().position(|&c| c == 0).unwrap_or(dd.DeviceString.len());
+                String::from_utf16_lossy(&dd.DeviceString[..len]).trim().to_string()
+            } else {
+                String::new()
+            };
+            if name.is_empty() || name.eq_ignore_ascii_case("Generic PnP Monitor") {
+                let len = info.szDevice.iter().position(|&c| c == 0).unwrap_or(info.szDevice.len());
+                name = String::from_utf16_lossy(&info.szDevice[..len]).trim_start_matches(r"\\.\").to_string();
+            }
+            out.push(MonitorInfo { bounds, name, refresh_hz, primary });
+            1
+        }
+        let mut found: Vec<MonitorInfo> = Vec::new();
+        unsafe { EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), Some(each), &mut found as *mut _ as LPARAM) };
+        found.sort_by_key(|m| (!m.primary, m.bounds.x, m.bounds.y));
+        if found.is_empty() {
+            let b = MonitorBounds::primary();
+            vec![MonitorInfo { bounds: b, name: "Display 1".into(), refresh_hz: 60, primary: true }]
+        } else {
+            found
+        }
+    }
+
+    #[cfg(unix)]
+    pub fn all_info() -> Vec<MonitorInfo> {
+        let found = crate::backend::linux::display::enumerate_monitors();
+        if found.is_empty() {
+            let b = MonitorBounds::primary();
+            vec![MonitorInfo { bounds: b, name: "Display 1".into(), refresh_hz: 60, primary: true }]
+        } else {
+            found
+        }
     }
 
     /// Monitor `n` (from 1, as `all` numbers them), else the main one, with why when `n`
@@ -128,9 +205,12 @@ fn in_order(mut found: Vec<(bool, MonitorBounds)>) -> Vec<MonitorBounds> {
 }
 
 /// The presets `cycle_layout` goes through, in order (for 3 copies, the 2+1 and 1+2
-/// layouts come first so no quarter sits empty).
+/// layouts come first so no quarter sits empty). When 2+ monitors are active, `MultiMonitor`
+/// joins the cycle so `Ctrl+Alt+L` flips seamlessly between split-screen and one-per-screen.
 const CYCLE: [LayoutPreset; 3] = [LayoutPreset::Horizontal, LayoutPreset::Vertical, LayoutPreset::Grid2x2];
+const CYCLE_MULTI: [LayoutPreset; 4] = [LayoutPreset::Horizontal, LayoutPreset::Vertical, LayoutPreset::Grid2x2, LayoutPreset::MultiMonitor];
 const CYCLE_3: [LayoutPreset; 5] = [LayoutPreset::TopTwo, LayoutPreset::BottomTwo, LayoutPreset::Horizontal, LayoutPreset::Vertical, LayoutPreset::Grid2x2];
+const CYCLE_3_MULTI: [LayoutPreset; 6] = [LayoutPreset::TopTwo, LayoutPreset::BottomTwo, LayoutPreset::Horizontal, LayoutPreset::Vertical, LayoutPreset::Grid2x2, LayoutPreset::MultiMonitor];
 
 /// An empty pane: a copy not shown.
 const HIDDEN: PaneRect = PaneRect { x: 0, y: 0, width: 0, height: 0 };
@@ -236,34 +316,58 @@ pub fn map_point_to_source(cx: i32, cy: i32, dest: PaneRect, src_w: u32, src_h: 
 
 pub struct CompositorWindow {
     layout: LayoutPreset,
-    bounds: MonitorBounds,
+    /// Active session monitors (`monitors[0]` is the session's anchor/primary monitor;
+    /// `monitors[1..]` are any additional connected displays).
+    monitors: Vec<MonitorBounds>,
     /// How many copies there are (one pane each).
     count: usize,
     /// The pane with the focus: the one the overlay serves and the keyboard goes to.
     focus: usize,
     /// The focused pane shown on the whole window.
     zoomed: bool,
-    /// Each copy's pane, in the client area.
+    /// Each copy's pane, in its hosting monitor's client area.
     panes: Vec<PaneRect>,
-    /// Each copy's normalized slot (fit, virtual aspect, Z-order).
+    /// Each copy's normalized slot (fit, virtual aspect, monitor, Z-order).
     slots: Vec<PaneSlot>,
     /// Virtual render resolution percentage (`50..=100`; `100` = native pane size).
     render_scale: u8,
     /// Apply CAS sharpening in the GPU compositor when scaling a pane up.
     upscale: bool,
+    /// Current VSync interval propagated to all outputs (including newly opened ones).
+    sync_interval: u8,
+    /// Window metadata for lazily opening secondary monitor outputs when panes move there.
+    title: String,
+    exe: PathBuf,
+    open_windows: bool,
+    /// Which output monitor currently owns copy `i`'s adopted window / surface.
+    pane_owner: Vec<Option<usize>>,
     #[cfg(windows)]
-    window: Option<win::HostWindow>,
+    outputs: Vec<Option<win::HostWindow>>,
+    #[cfg(windows)]
+    cached_surfaces: Vec<(Option<Arc<super::gpu::RingBlock>>, Option<Arc<super::gpu::SharedSurface>>)>,
     #[cfg(unix)]
-    window: Option<super::x11::LinuxWindow>,
+    outputs: Vec<Option<super::x11::LinuxWindow>>,
+    #[cfg(unix)]
+    cached_pixels: Vec<(Option<Arc<super::ring::RingBlock>>, Option<Arc<super::ring::PixelFrames>>)>,
 }
 
 impl CompositorWindow {
-    /// The layout alone, for `count` copies on `bounds` (no window: tests, and where
-    /// there's none to make).
+    /// The layout alone, for `count` copies on a single monitor `bounds` (no windows:
+    /// tests, and where there's none to make).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn new(layout: LayoutPreset, bounds: MonitorBounds, count: usize) -> CompositorWindow {
+        Self::new_multi(layout, vec![bounds], count)
+    }
+
+    /// The layout alone across `monitors` (non-empty; `monitors[0]` is the anchor monitor).
+    pub fn new_multi(layout: LayoutPreset, mut monitors: Vec<MonitorBounds>, count: usize) -> CompositorWindow {
+        if monitors.is_empty() {
+            monitors.push(MonitorBounds::primary());
+        }
+        let n_mon = monitors.len();
         let mut c = CompositorWindow {
             layout,
-            bounds,
+            monitors,
             count,
             focus: 0,
             zoomed: false,
@@ -271,10 +375,19 @@ impl CompositorWindow {
             slots: Vec::new(),
             render_scale: 100,
             upscale: true,
+            sync_interval: 1,
+            title: String::new(),
+            exe: PathBuf::new(),
+            open_windows: false,
+            pane_owner: Vec::new(),
             #[cfg(windows)]
-            window: None,
+            outputs: (0..n_mon).map(|_| None).collect(),
+            #[cfg(windows)]
+            cached_surfaces: Vec::new(),
             #[cfg(unix)]
-            window: None,
+            outputs: (0..n_mon).map(|_| None).collect(),
+            #[cfg(unix)]
+            cached_pixels: Vec::new(),
         };
         c.recompute();
         c
@@ -286,62 +399,147 @@ impl CompositorWindow {
         self.render_scale = if render_scale == 0 || render_scale >= 100 { 100 } else { render_scale.clamp(50, 100) };
         self.upscale = upscale;
         #[cfg(windows)]
-        if let Some(w) = self.window.as_mut() {
+        for w in self.outputs.iter_mut().flatten() {
             w.set_upscale(upscale);
         }
     }
 
     /// Sets the compositor's VSync interval (`0` = unsynced / tearing when supported,
-    /// `1` = full refresh, `2` = 1/2, `3` = 1/3).
+    /// `1` = full refresh, `2` = 1/2, `3` = 1/3) across all active monitor outputs.
     pub fn set_sync_interval(&mut self, interval: u8) {
         let interval = interval.min(4);
+        self.sync_interval = interval;
         #[cfg(windows)]
-        if let Some(w) = self.window.as_mut() {
+        for w in self.outputs.iter_mut().flatten() {
             w.set_sync_interval(interval);
         }
         #[cfg(not(windows))]
         let _ = interval;
     }
 
-    /// The layout and, on Windows, its window, shown on `bounds` with `title` and `exe`'s icon.
+    /// The layout and its output window(s), anchored on `bounds` with any additional
+    /// connected monitors available for multi-monitor layouts (`PaneSlot::monitor > 0`).
+    #[allow(dead_code)]
     pub fn open(layout: LayoutPreset, bounds: MonitorBounds, count: usize, title: &str, exe: &Path) -> CompositorWindow {
-        #[allow(unused_mut)]
-        let mut c = CompositorWindow::new(layout, bounds, count);
-        #[cfg(windows)]
-        {
-            c.window = win::HostWindow::create(bounds, title, exe);
-            if let Some(b) = c.window.as_ref().and_then(|w| w.client_bounds()) {
-                c.bounds = b;
-                c.recompute();
+        let mut monitors = vec![bounds];
+        for m in MonitorBounds::all() {
+            if !monitors.contains(&m) {
+                monitors.push(m);
             }
         }
-        #[cfg(unix)]
-        {
-            c.window = super::x11::LinuxWindow::open(bounds, title);
-            if let Some(w) = &c.window {
-                c.bounds = w.client_bounds();
-                c.recompute();
-            }
-            let _ = exe;
-        }
+        CompositorWindow::open_multi(layout, monitors, count, title, exe)
+    }
+
+    /// Opens the compositor with an explicit ordered monitor list (`monitors[0]` is primary).
+    pub fn open_multi(layout: LayoutPreset, monitors: Vec<MonitorBounds>, count: usize, title: &str, exe: &Path) -> CompositorWindow {
+        let mut c = CompositorWindow::new_multi(layout, monitors, count);
+        c.title = title.to_string();
+        c.exe = exe.to_path_buf();
+        c.open_windows = true;
+        c.sync_outputs();
         c
+    }
+
+    /// Opens an output window for monitor `0` and any secondary monitor currently hosting
+    /// ≥1 pane; closes secondary outputs (`m > 0`) that no longer host any pane.
+    fn sync_outputs(&mut self) {
+        if !self.open_windows {
+            return;
+        }
+        let n_mon = self.monitors.len();
+        if self.outputs.len() < n_mon {
+            self.outputs.resize_with(n_mon, || None);
+        }
+        let mut needed = vec![false; n_mon];
+        if n_mon > 0 {
+            needed[0] = true;
+        }
+        for s in &self.slots {
+            let m = usize::from(s.monitor);
+            if m < n_mon {
+                needed[m] = true;
+            }
+        }
+        let mut bounds_changed = false;
+        for m in 0..n_mon {
+            if needed[m] && self.outputs[m].is_none() {
+                #[cfg(windows)]
+                {
+                    let mut w = win::HostWindow::create_for_monitor(m, self.monitors[m], &self.title, &self.exe, m > 0);
+                    if let Some(win) = w.as_mut() {
+                        win.set_upscale(self.upscale);
+                        win.set_sync_interval(self.sync_interval);
+                        if let Some(b) = win.client_bounds()
+                            && b != self.monitors[m]
+                        {
+                            self.monitors[m] = b;
+                            bounds_changed = true;
+                        }
+                    }
+                    self.outputs[m] = w;
+                }
+                #[cfg(unix)]
+                {
+                    let w = super::x11::LinuxWindow::open(self.monitors[m], &self.title);
+                    if let Some(win) = &w {
+                        let b = win.client_bounds();
+                        if b != self.monitors[m] {
+                            self.monitors[m] = b;
+                            bounds_changed = true;
+                        }
+                    }
+                    self.outputs[m] = w;
+                }
+            } else if !needed[m] && m > 0 && self.outputs[m].is_some() {
+                self.outputs[m] = None;
+                for owner in &mut self.pane_owner {
+                    if *owner == Some(m) {
+                        *owner = None;
+                    }
+                }
+            }
+        }
+        if bounds_changed {
+            self.recompute();
+        }
     }
 
     pub fn layout(&self) -> &LayoutPreset {
         &self.layout
     }
 
+    /// Anchor (primary) monitor bounds.
     pub fn bounds(&self) -> MonitorBounds {
-        self.bounds
+        self.monitors[0]
     }
 
-    /// Each copy's pane in the client area (what the games are told the size of).
+    /// All monitors known to this session (`monitors[0]` is the anchor monitor).
+    pub fn monitors(&self) -> &[MonitorBounds] {
+        &self.monitors
+    }
+
+    /// Bounds of monitor `m` (clamped to `monitors[0]` if out of range).
+    pub fn monitor_bounds(&self, m: usize) -> MonitorBounds {
+        self.monitors.get(m).copied().unwrap_or(self.monitors[0])
+    }
+
+    /// 0-based monitor index hosting copy `i`.
+    pub fn pane_monitor(&self, i: usize) -> usize {
+        self.slots.get(i).map_or(0, |s| usize::from(s.monitor).min(self.monitors.len().saturating_sub(1)))
+    }
+
+    /// Bounds of the monitor hosting copy `i`.
+    pub fn pane_bounds(&self, i: usize) -> MonitorBounds {
+        self.monitor_bounds(self.pane_monitor(i))
+    }
+
+    /// Each copy's pane in its hosting monitor's client area (what the games are told the size of).
     #[allow(dead_code)]
     pub fn panes(&self) -> &[PaneRect] {
         &self.panes
     }
 
-    /// Each copy's normalized slot (fit, virtual aspect, Z-order).
+    /// Each copy's normalized slot (fit, virtual aspect, monitor, Z-order).
     pub fn slots(&self) -> &[PaneSlot] {
         &self.slots
     }
@@ -350,40 +548,44 @@ impl CompositorWindow {
     /// `render_scale` applied when below 100%).
     pub fn virtual_size(&self, i: usize) -> Option<(u32, u32)> {
         let pane = self.told_panes().get(i).copied()?;
+        let mb = self.pane_bounds(i);
         let (w, h) = if self.zoomed && i == self.focus {
             (pane.width, pane.height)
         } else {
             let slot = self.slots.get(i).copied().unwrap_or_else(|| PaneSlot::new(peerparty_protocol::session::NormRect::FULL));
-            slot.aspect.size_for(pane, slot.fit, self.bounds.width, self.bounds.height)
+            slot.aspect.size_for(pane, slot.fit, mb.width, mb.height)
         };
         Some(peerparty_protocol::session::scale_dimensions(w, h, self.render_scale))
     }
 
-    /// Pane `i` on screen, as its copy is told it (`told_panes`).
+    /// Pane `i` on the virtual desktop, as its copy is told it (`told_panes`).
     pub fn screen_pane(&self, i: usize) -> Option<PaneRect> {
-        self.told_panes().get(i).map(|p| PaneRect { x: p.x.saturating_add(self.bounds.x), y: p.y.saturating_add(self.bounds.y), ..*p })
+        let mb = self.pane_bounds(i);
+        self.told_panes().get(i).map(|p| PaneRect { x: p.x.saturating_add(mb.x), y: p.y.saturating_add(mb.y), ..*p })
     }
 
-    /// The pane each copy is told (its window and resolution follow it): its layout pane,
-    /// or zoomed, the whole window for the focused one. Zoom used to leave the zoomed
-    /// game at its pane's resolution, drawn with bars on the whole window.
+    /// The pane each copy is told (its window and resolution follow it): its layout pane
+    /// in its hosting monitor's coordinates, or zoomed, the whole hosting monitor for the
+    /// focused one.
     pub fn told_panes(&self) -> Vec<PaneRect> {
         let mut panes = self.panes.clone();
         if self.zoomed
             && let Some(p) = panes.get_mut(self.focus)
         {
-            *p = PaneRect { x: 0, y: 0, width: self.bounds.width, height: self.bounds.height };
+            let mb = self.pane_bounds(self.focus);
+            *p = PaneRect { x: 0, y: 0, width: mb.width, height: mb.height };
         }
         panes
     }
 
-    /// Where each copy is shown in the client area: its pane, or zoomed, the focused one
-    /// on the whole window and the others hidden.
+    /// Where each copy is shown in its hosting monitor's client area: its pane, or zoomed,
+    /// the focused one on its whole monitor and every other copy hidden.
     pub fn display_panes(&self) -> Vec<PaneRect> {
         if !self.zoomed {
             return self.panes.clone();
         }
-        let whole = PaneRect { x: 0, y: 0, width: self.bounds.width, height: self.bounds.height };
+        let mb = self.pane_bounds(self.focus);
+        let whole = PaneRect { x: 0, y: 0, width: mb.width, height: mb.height };
         (0..self.panes.len()).map(|i| if i == self.focus { whole } else { HIDDEN }).collect()
     }
 
@@ -395,43 +597,89 @@ impl CompositorWindow {
         self.zoomed
     }
 
-    /// The pane under a point of the client area (highest Z-order wins for overlapping
-    /// Picture-in-Picture panes).
-    pub fn pane_at(&self, x: i32, y: i32) -> Option<usize> {
+    /// The pane under client point `(x, y)` on `monitor` (highest Z-order wins for
+    /// overlapping Picture-in-Picture panes).
+    pub fn pane_at_on(&self, monitor: usize, x: i32, y: i32) -> Option<usize> {
         let inside = |p: &PaneRect| x >= p.x && y >= p.y && i64::from(x) < i64::from(p.x) + i64::from(p.width) && i64::from(y) < i64::from(p.y) + i64::from(p.height);
         let panes = self.display_panes();
-        let mut order: Vec<usize> = (0..panes.len()).collect();
+        let mut order: Vec<usize> = (0..panes.len()).filter(|&i| self.pane_monitor(i) == monitor).collect();
         order.sort_by_key(|&i| (self.slots.get(i).map_or(0, |s| s.z), i));
         order.into_iter().rev().find(|&i| inside(&panes[i]))
     }
 
+    /// The pane under a point of monitor 0's client area.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn pane_at(&self, x: i32, y: i32) -> Option<usize> {
+        self.pane_at_on(0, x, y)
+    }
+
     fn recompute(&mut self) {
-        self.panes = self.layout.compute_panes(self.bounds.width, self.bounds.height, self.count);
-        self.slots = self.layout.to_slots(self.count);
+        self.slots = self.layout.to_slots_for(self.count, self.monitors.len());
+        self.panes = match &self.layout {
+            LayoutPreset::Custom(_) => self.layout.compute_panes(self.monitors[0].width, self.monitors[0].height, self.count),
+            _ => self
+                .slots
+                .iter()
+                .map(|s| {
+                    let mb = self.monitor_bounds(usize::from(s.monitor));
+                    s.rect.to_pane_rect(mb.width, mb.height)
+                })
+                .collect(),
+        };
         self.focus = self.focus.min(self.panes.len().saturating_sub(1));
     }
 
-    /// Live preview during interactive drag in Layout Studio: updates the GPU compositor's
-    /// displayed rectangles, crop UVs, and Z-order immediately at 60+ fps without telling
-    /// the game processes to rebuild swap chains mid-drag. Call `sync_instances` to commit.
+    /// Live preview during interactive drag in Layout Studio: updates every GPU
+    /// compositor output's displayed rectangles, crop UVs, and Z-order immediately at
+    /// 60+ fps without telling the game processes to rebuild swap chains mid-drag.
     pub fn preview_slots(&mut self, slots: Vec<PaneSlot>, instances: &[InstanceConn]) {
         self.zoomed = false;
         self.layout = LayoutPreset::Slots(slots);
         self.recompute();
+        self.sync_outputs();
         #[cfg(windows)]
-        if self.window.is_some() {
+        {
             let shown = self.display_panes();
-            let slot_meta: Vec<(PaneFit, u8)> = self.slots.iter().map(|s| (s.fit, s.z)).collect();
-            let w = self.window.as_mut().expect("checked");
-            for (i, inst) in instances.iter().enumerate() {
-                let display_pane = shown.get(i).copied().unwrap_or(HIDDEN);
-                let (fit, z) = slot_meta.get(i).copied().unwrap_or((PaneFit::Fit, 0));
-                let vp = inst.viewport.as_ref().map(|v| (v.width, v.height));
-                w.preview_pane(i, display_pane, fit, z, vp);
+            let slot_meta: Vec<(PaneFit, u8, usize)> = self.slots.iter().map(|s| (s.fit, s.z, usize::from(s.monitor).min(self.monitors.len().saturating_sub(1)))).collect();
+            for m in 0..self.outputs.len() {
+                let Some(w) = self.outputs[m].as_mut() else { continue };
+                for (i, inst) in instances.iter().enumerate() {
+                    let (fit, z, mon) = slot_meta.get(i).copied().unwrap_or((PaneFit::Fit, 0, 0));
+                    let display_pane = if mon == m { shown.get(i).copied().unwrap_or(HIDDEN) } else { HIDDEN };
+                    let vp = inst.viewport.as_ref().map(|v| (v.width, v.height));
+                    w.preview_pane(i, display_pane, fit, z, vp);
+                }
+                w.push_panes();
             }
-            w.push_panes();
         }
-        #[cfg(not(windows))]
+        #[cfg(unix)]
+        {
+            let shown = self.display_panes();
+            let slot_meta: Vec<(PaneFit, u8, usize)> = self.slots.iter().map(|s| (s.fit, s.z, usize::from(s.monitor).min(self.monitors.len().saturating_sub(1)))).collect();
+            for m in 0..self.outputs.len() {
+                let Some(w) = self.outputs[m].as_mut() else { continue };
+                let mon_panes: Vec<(PaneRect, [f32; 4], u8)> = (0..shown.len())
+                    .map(|i| {
+                        let (fit, z, mon) = slot_meta.get(i).copied().unwrap_or((PaneFit::Fit, 0, 0));
+                        if mon != m {
+                            return (HIDDEN, [0.0, 0.0, 1.0, 1.0], z);
+                        }
+                        let p = shown[i];
+                        let (sw, sh) = self
+                            .cached_pixels
+                            .get(i)
+                            .and_then(|(_, f)| f.as_ref())
+                            .map(|f| (f.width, f.height))
+                            .or_else(|| instances.get(i).and_then(|inst| inst.viewport.as_ref()).map(|v| (v.width, v.height)))
+                            .unwrap_or((0, 0));
+                        let (dest, uv) = compute_fit(p, sw, sh, fit);
+                        (dest, uv, z)
+                    })
+                    .collect();
+                w.show_panes(mon_panes);
+            }
+        }
+        #[cfg(not(any(windows, unix)))]
         let _ = instances;
     }
 
@@ -439,12 +687,19 @@ impl CompositorWindow {
     pub fn set_layout(&mut self, layout: LayoutPreset) {
         self.layout = layout;
         self.recompute();
+        self.sync_outputs();
     }
 
-    /// The next preset: side by side, one above the other, quarters, and round again (for
-    /// three copies, 2+1 and 1+2 too; a custom or single layout goes on to the first).
+    /// The next preset: side by side, one above the other, quarters, and when 2+ monitors
+    /// are connected, across monitors too.
     pub fn cycle_layout(&mut self) -> &LayoutPreset {
-        let list: &[LayoutPreset] = if self.count == 3 { &CYCLE_3 } else { &CYCLE };
+        let multi = self.monitors.len() >= 2;
+        let list: &[LayoutPreset] = match (self.count == 3, multi) {
+            (true, true) => &CYCLE_3_MULTI,
+            (true, false) => &CYCLE_3,
+            (false, true) => &CYCLE_MULTI,
+            (false, false) => &CYCLE,
+        };
         let next = list.iter().position(|l| *l == self.layout).map_or(0, |i| (i + 1) % list.len());
         self.set_layout(list[next].clone());
         &self.layout
@@ -464,11 +719,11 @@ impl CompositorWindow {
         self.zoomed = on;
     }
 
-    /// The window moved, was resized or went to another monitor.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    /// The anchor window moved, was resized or went to another monitor.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn set_bounds(&mut self, bounds: MonitorBounds) {
-        if bounds != self.bounds {
-            self.bounds = bounds;
+        if bounds != self.monitors[0] {
+            self.monitors[0] = bounds;
             self.recompute();
         }
     }
@@ -477,173 +732,435 @@ impl CompositorWindow {
     pub fn set_count(&mut self, count: usize) {
         self.count = count;
         self.recompute();
+        self.sync_outputs();
     }
 
-    /// Copy `i`'s new set of frames (`HookMsg::Surface`), and its ring block: the window
-    /// draws its pane from them. On Windows its shared textures (duplicated out of the
-    /// copy's process) or its pixel file; elsewhere its pixel file. Whether they could be
-    /// opened (false with no window: nothing to do).
-    pub fn set_frames(&mut self, i: usize, m: &peerparty_protocol::SurfaceMsg, ring: Option<std::sync::Arc<super::ring::RingBlock>>) -> bool {
+    /// Copy `i`'s new set of frames (`HookMsg::Surface`), and its ring block: cached on
+    /// `CompositorWindow` so moving copy `i` across monitors hands the exact same textures
+    /// to the destination monitor's GPU with zero restart.
+    pub fn set_frames(&mut self, i: usize, m: &peerparty_protocol::SurfaceMsg, ring: Option<Arc<super::ring::RingBlock>>) -> bool {
+        let mon = self.pane_monitor(i);
         #[cfg(windows)]
-        if let Some(w) = self.window.as_mut() {
+        {
+            if !self.outputs.iter().any(Option::is_some) {
+                return true;
+            }
             let Some(s) = super::gpu::SharedSurface::duplicate(m) else { return false };
-            w.set_surface(i, Some(std::sync::Arc::new(s)), ring);
+            let surface = Arc::new(s);
+            if self.cached_surfaces.len() <= i {
+                self.cached_surfaces.resize(i + 1, (None, None));
+            }
+            self.cached_surfaces[i] = (ring.clone(), Some(surface.clone()));
+            if let Some(w) = self.outputs.get_mut(mon).and_then(Option::as_mut) {
+                w.set_surface(i, Some(surface), ring);
+            }
             return true;
         }
         #[cfg(unix)]
-        if let Some(w) = self.window.as_mut() {
+        {
+            if !self.outputs.iter().any(Option::is_some) {
+                return true;
+            }
             let Some(p) = super::ring::PixelFrames::open(m) else { return false };
-            w.set_pixels(i, Some(std::sync::Arc::new(p)), ring);
+            let frames = Arc::new(p);
+            if self.cached_pixels.len() <= i {
+                self.cached_pixels.resize(i + 1, (None, None));
+            }
+            self.cached_pixels[i] = (ring.clone(), Some(frames.clone()));
+            if let Some(w) = self.outputs.get_mut(mon).and_then(Option::as_mut) {
+                w.set_pixels(i, Some(frames), ring);
+            }
             return true;
         }
-        let _ = (i, m, ring);
-        true
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = (i, m, ring, mon);
+            true
+        }
     }
 
-    /// Drops copy `i`'s shared frame surface (its window was destroyed or stopped sharing).
+    /// Drops copy `i`'s shared frame surface across all outputs.
     pub fn clear_frames(&mut self, i: usize) {
         #[cfg(windows)]
-        if let Some(w) = self.window.as_mut() {
-            w.set_surface(i, None, None);
+        {
+            if let Some(slot) = self.cached_surfaces.get_mut(i) {
+                *slot = (None, None);
+            }
+            for w in self.outputs.iter_mut().flatten() {
+                w.set_surface(i, None, None);
+            }
         }
         #[cfg(unix)]
-        if let Some(w) = self.window.as_mut() {
-            w.set_pixels(i, None, None);
+        {
+            if let Some(slot) = self.cached_pixels.get_mut(i) {
+                *slot = (None, None);
+            }
+            for w in self.outputs.iter_mut().flatten() {
+                w.set_pixels(i, None, None);
+            }
         }
         #[cfg(not(any(windows, unix)))]
         let _ = i;
     }
 
-    /// The name of the event the copies' hooks set after each frame (None: no window
-    /// drawing them, or one that looks at their rings once a refresh instead).
-    pub fn frame_event(&self) -> Option<String> {
+    /// The name of the event copy `i`'s hook sets after each frame (its hosting monitor's
+    /// GPU event, falling back to monitor 0's).
+    pub fn frame_event_for(&self, i: usize) -> Option<String> {
         #[cfg(windows)]
-        return self.window.as_ref().and_then(|w| w.gpu.as_ref()).map(|g| g.event_name.clone());
+        {
+            let m = self.pane_monitor(i);
+            return self
+                .outputs
+                .get(m)
+                .and_then(Option::as_ref)
+                .or_else(|| self.outputs.first().and_then(Option::as_ref))
+                .and_then(|w| w.gpu.as_ref())
+                .map(|g| g.event_name.clone());
+        }
         #[cfg(not(windows))]
-        None
+        {
+            let _ = i;
+            None
+        }
+    }
+
+    /// The name of the primary monitor's frame event (backward-compatible helper).
+    #[allow(dead_code)]
+    pub fn frame_event(&self) -> Option<String> {
+        self.frame_event_for(0)
     }
 
     /// What changed in each copy's pane since last asked (for the copies' logs).
     pub fn take_notes(&mut self) -> Vec<(usize, String)> {
         #[cfg(windows)]
-        if let Some(w) = self.window.as_mut() {
-            return std::mem::take(&mut w.notes);
+        {
+            let mut out = Vec::new();
+            for w in self.outputs.iter_mut().flatten() {
+                out.append(&mut w.notes);
+            }
+            out
         }
+        #[cfg(not(windows))]
         Vec::new()
     }
 
-    /// Whether the window draws the copies' frames itself (so they should be shared).
+    /// Whether any output window draws the copies' frames itself (so they should be shared).
     pub fn draws_frames(&self) -> bool {
         #[cfg(windows)]
-        return self.window.as_ref().is_some_and(|w| w.gpu.is_some());
+        return self.outputs.iter().flatten().any(|w| w.gpu.is_some());
         #[cfg(unix)]
-        return self.window.is_some();
+        return self.outputs.iter().any(Option::is_some);
     }
 
-    /// The window's handle (0: none).
+    /// Whether monitor `m`'s output can composite GPU `egui` UI layers directly on its swap chain.
+    pub fn supports_gpu_overlay(&self, m: usize) -> bool {
+        #[cfg(windows)]
+        return self.outputs.get(m).and_then(Option::as_ref).is_some_and(|w| w.gpu.is_some());
+        #[cfg(not(windows))]
+        {
+            let _ = m;
+            false
+        }
+    }
+
+    /// Pushes GPU Layer 2 (overlay / Layout Studio) to monitor `m` and clears it on all
+    /// other monitors so only the active studio canvas displays overlays.
+    pub fn set_overlay_ui(&self, m: usize, layer: Option<super::gpu_egui::EguiLayer>, mut delta: eframe::egui::TexturesDelta) {
+        #[cfg(windows)]
+        {
+            let mut delivered = false;
+            for (idx, out) in self.outputs.iter().enumerate() {
+                let Some(gpu) = out.as_ref().and_then(|w| w.gpu.as_ref()) else { continue };
+                if idx == m {
+                    let d = std::mem::take(&mut delta);
+                    gpu.set_overlay(layer.clone(), d);
+                    delivered = true;
+                } else {
+                    gpu.clear_overlay();
+                }
+            }
+            if !delivered {
+                delta.clear();
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (m, layer);
+            delta.clear();
+        }
+    }
+
+    /// Clears GPU Layer 2 (overlay / Layout Studio) across all monitor outputs.
+    pub fn clear_overlay_ui(&self) {
+        #[cfg(windows)]
+        for out in self.outputs.iter().flatten() {
+            if let Some(gpu) = out.gpu.as_ref() {
+                gpu.clear_overlay();
+            }
+        }
+        #[cfg(unix)]
+        for out in self.outputs.iter().flatten() {
+            out.set_overlay_pixels(None);
+        }
+    }
+
+    /// Sets premultiplied RGBA8 overlay pixels on monitor `m` (Linux Vulkan compositor).
+    #[cfg(unix)]
+    pub fn set_overlay_pixels(&self, m: usize, overlay: Option<Arc<super::vkblit::OverlayPixels>>) {
+        for (idx, out) in self.outputs.iter().enumerate() {
+            let Some(w) = out.as_ref() else { continue };
+            if idx == m {
+                w.set_overlay_pixels(overlay.clone());
+            } else {
+                w.set_overlay_pixels(None);
+            }
+        }
+    }
+
+    /// Primary output window handle (0: none).
     pub fn hwnd(&self) -> u64 {
         #[cfg(windows)]
-        if let Some(w) = &self.window {
+        if let Some(w) = self.outputs.first().and_then(Option::as_ref) {
             return w.hwnd as u64;
         }
+        #[cfg(unix)]
+        if let Some(w) = self.outputs.first().and_then(Option::as_ref) {
+            return w.xid();
+        }
         0
+    }
+
+    /// Output window handle hosting copy `i` (falling back to primary output).
+    pub fn hwnd_for_pane(&self, i: usize) -> u64 {
+        #[cfg(windows)]
+        {
+            let m = self.pane_monitor(i);
+            if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
+                return w.hwnd as u64;
+            }
+            return self.hwnd();
+        }
+        #[cfg(unix)]
+        {
+            let m = self.pane_monitor(i);
+            if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
+                return w.xid();
+            }
+            return self.hwnd();
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = i;
+            0
+        }
     }
 
     /// Game window HWND currently adopted into pane `i` (if any).
     pub fn source_hwnd(&self, i: usize) -> Option<isize> {
         #[cfg(windows)]
-        if let Some(w) = &self.window {
-            return w.source_hwnd(i);
+        {
+            let m = self.pane_monitor(i);
+            if let Some(h) = self.outputs.get(m).and_then(Option::as_ref).and_then(|w| w.source_hwnd(i)) {
+                return Some(h);
+            }
+            return self.outputs.iter().flatten().find_map(|w| w.source_hwnd(i));
         }
         #[cfg(not(windows))]
-        let _ = i;
-        None
-    }
-
-    /// Ref-counted Win32 event handle waking the GPU compositor thread (`None` if unavailable).
-    #[cfg(windows)]
-    pub fn gpu_wake_handle(&self) -> Option<std::sync::Arc<super::gpu::WakeHandle>> {
-        self.window.as_ref().and_then(|w| w.gpu.as_ref()).map(super::gpu::Gpu::wake_handle)
-    }
-
-    /// Where the player last clicked in the window's client area, once.
-    pub fn take_click(&mut self) -> Option<(i32, i32)> {
-        #[cfg(windows)]
-        if let Some(w) = self.window.as_mut() {
-            return w.take_click();
+        {
+            let _ = i;
+            None
         }
-        None
     }
 
-    /// Picks up the window's own changes (the player resized or moved it). Whether the
-    /// panes changed.
-    pub fn tick(&mut self) -> bool {
+    /// Ref-counted Win32 event handle waking the GPU compositor thread hosting pane `i`.
+    #[cfg(windows)]
+    pub fn gpu_wake_handle_for(&self, i: usize) -> Option<Arc<super::gpu::WakeHandle>> {
+        let m = self.pane_monitor(i);
+        self.outputs
+            .get(m)
+            .and_then(Option::as_ref)
+            .or_else(|| self.outputs.first().and_then(Option::as_ref))
+            .and_then(|w| w.gpu.as_ref())
+            .map(super::gpu::Gpu::wake_handle)
+    }
+
+    /// Ref-counted Win32 event handle waking monitor 0's GPU compositor thread.
+    #[cfg(windows)]
+    #[allow(dead_code)]
+    pub fn gpu_wake_handle(&self) -> Option<Arc<super::gpu::WakeHandle>> {
+        self.gpu_wake_handle_for(0)
+    }
+
+    /// Where the player last clicked across any output: `(monitor_idx, client_x, client_y)`.
+    pub fn take_click_with_monitor(&mut self) -> Option<(usize, i32, i32)> {
         #[cfg(windows)]
-        if let Some(b) = self.window.as_mut().and_then(|w| w.take_resized()).and_then(|_| self.window.as_ref()?.client_bounds()) {
-            // Moved to a monitor of the same size, or its DPI changed: the panes are the
-            // same in the window, not on screen, and the copies are told.
-            let before = (self.panes.clone(), self.bounds);
-            self.set_bounds(b);
-            return (self.panes.clone(), self.bounds) != before;
+        for (m, w) in self.outputs.iter_mut().enumerate() {
+            if let Some((x, y)) = w.as_mut().and_then(|w| w.take_click()) {
+                return Some((m, x, y));
+            }
         }
         #[cfg(unix)]
-        if let Some(b) = self.window.as_ref().filter(|w| w.take_resized()).map(|w| w.client_bounds()) {
-            let before = self.panes.clone();
-            self.set_bounds(b);
-            return self.panes != before;
+        for (m, w) in self.outputs.iter().enumerate() {
+            if let Some((x, y)) = w.as_ref().and_then(|w| w.take_click()) {
+                return Some((m, x, y));
+            }
         }
-        false
+        None
     }
 
-    /// Keeps adopted game windows tucked behind the compositor, hidden when the
-    /// compositor is minimized, restored after Win+D/minimize, and refreshes their
-    /// aspect-fitted DWM thumbnails when a game resizes its own window or backbuffer.
+    /// Where the player last clicked on monitor 0 (backward-compatible helper).
+    #[allow(dead_code)]
+    pub fn take_click(&mut self) -> Option<(i32, i32)> {
+        self.take_click_with_monitor().map(|(_, x, y)| (x, y))
+    }
+
+    /// Picks up any output window's resize/move/DPI changes. Returns whether panes changed.
+    pub fn tick(&mut self) -> bool {
+        let mut changed = false;
+        #[cfg(windows)]
+        for m in 0..self.outputs.len() {
+            let resized = self.outputs[m].as_mut().and_then(|w| w.take_resized()).is_some();
+            if resized
+                && let Some(b) = self.outputs[m].as_ref().and_then(|w| w.client_bounds())
+                && b != self.monitors[m]
+            {
+                self.monitors[m] = b;
+                changed = true;
+            }
+        }
+        #[cfg(unix)]
+        for m in 0..self.outputs.len() {
+            if let Some(b) = self.outputs[m].as_ref().filter(|w| w.take_resized()).map(|w| w.client_bounds())
+                && b != self.monitors[m]
+            {
+                self.monitors[m] = b;
+                changed = true;
+            }
+        }
+        if changed {
+            self.recompute();
+        }
+        changed
+    }
+
+    /// Keeps adopted game windows tucked behind their hosting compositor output, syncs
+    /// minimize/restore across monitors, and refreshes aspect-fitted DWM thumbnails.
     pub fn maintain(&mut self, instances: &[InstanceConn], pending: &[u32]) {
         #[cfg(windows)]
-        if self.window.is_some() {
-            // The panes of players a staggered start hasn't started yet (`pending`, the
-            // slots still to start), after the copies'.
-            let waiting: Vec<PaneRect> = self
-                .display_panes()
-                .into_iter()
-                .enumerate()
-                .skip(instances.len())
-                .map(|(i, p)| if pending.contains(&(i as u32)) { p } else { HIDDEN })
-                .collect();
-            let w = self.window.as_mut().expect("checked");
-            w.maintain(self.bounds, instances, &waiting);
+        {
+            let shown = self.display_panes();
+            let any_visible = shown.iter().any(|p| p.width > 0 && p.height > 0);
+            for m in 0..self.outputs.len() {
+                if self.outputs[m].is_none() {
+                    continue;
+                }
+                let waiting: Vec<PaneRect> = shown
+                    .iter()
+                    .enumerate()
+                    .skip(instances.len())
+                    .map(|(i, &p)| if pending.contains(&(i as u32)) && self.pane_monitor(i) == m { p } else { HIDDEN })
+                    .collect();
+                let bounds = self.monitors[m];
+                let w = self.outputs[m].as_mut().expect("checked");
+                if let Some(gpu) = &w.gpu {
+                    gpu.set_session_any_visible(any_visible);
+                }
+                w.maintain(bounds, instances, &waiting);
+            }
         }
         #[cfg(not(windows))]
         let _ = (instances, pending);
     }
 
-    /// Forwards queued keyboard and mouse messages from the compositor window to the
-    /// focused pane (or switches focus to the clicked pane first, when `can_click_focus`
-    /// allows it). Returns the newly focused pane if a mouse click changed focus. While
-    /// `overlay_open` or `kbm_off`, only releases for already-held keys and buttons are
-    /// delivered.
+    /// Forwards queued keyboard and mouse messages from any compositor output window to
+    /// the focused pane (or switches focus to the clicked pane first on any monitor).
     pub fn forward_input(&mut self, focus: usize, forward_kb: bool, forward_mouse: bool, can_click_focus: &[bool], instances: &[InstanceConn]) -> Option<usize> {
         #[cfg(windows)]
-        if self.window.is_some() {
+        {
+            let events = win::drain_input();
+            if events.is_empty() {
+                return None;
+            }
             let panes = self.display_panes();
-            let zs: Vec<u8> = self.slots.iter().map(|s| s.z).collect();
-            let w = self.window.as_mut().expect("checked");
-            return w.forward_input(focus, forward_kb, forward_mouse, &panes, &zs, can_click_focus, instances);
+            let mons: Vec<usize> = (0..panes.len()).map(|i| self.pane_monitor(i)).collect();
+            let mut cur_focus = focus;
+            let mut switched = None;
+            for ev in events {
+                if let win::ForwardedInput::ReleaseAll = ev {
+                    for w in self.outputs.iter_mut().flatten() {
+                        w.release_all_pressed(cur_focus);
+                    }
+                    continue;
+                }
+                let hit_mon = match ev {
+                    win::ForwardedInput::Mouse { monitor, .. } => Some(monitor),
+                    _ => None,
+                };
+                if let win::ForwardedInput::Mouse { monitor, cx, cy, is_button_down: true, .. } = ev
+                    && forward_mouse
+                    && let Some(hit) = self.pane_at_on(monitor, cx, cy)
+                    && hit < instances.len()
+                    && !instances[hit].gone
+                    && hit != cur_focus
+                    && can_click_focus.get(hit).copied().unwrap_or(true)
+                {
+                    cur_focus = hit;
+                    switched = Some(hit);
+                    if let Some(w) = self.outputs.get(monitor).and_then(Option::as_ref) {
+                        if let Some(h) = w.source_hwnd(hit) {
+                            win::notify_active(h as u64);
+                        }
+                    }
+                }
+                if let Some(held) = win::released(&ev) {
+                    let mut handled = false;
+                    for (m, w) in self.outputs.iter_mut().enumerate() {
+                        let Some(w) = w.as_mut() else { continue };
+                        if w.has_pressed(held) {
+                            let is_focus_out = mons.get(cur_focus).copied().unwrap_or(0) == m && hit_mon.is_none_or(|hm| hm == m);
+                            w.handle_release(ev, held, cur_focus, is_focus_out, forward_kb, forward_mouse, instances);
+                            handled = true;
+                            break;
+                        }
+                    }
+                    if handled {
+                        continue;
+                    }
+                }
+                let target_mon = mons.get(cur_focus).copied().unwrap_or(0);
+                if let Some(hm) = hit_mon
+                    && hm != target_mon
+                {
+                    continue;
+                }
+                let allow = match ev {
+                    win::ForwardedInput::Key { .. } => forward_kb,
+                    win::ForwardedInput::Mouse { .. } => forward_mouse,
+                    win::ForwardedInput::ReleaseAll => false,
+                };
+                if allow
+                    && let Some(w) = self.outputs.get_mut(target_mon).and_then(Option::as_mut)
+                {
+                    w.forward_event(ev, cur_focus, instances);
+                }
+            }
+            return switched;
         }
         #[cfg(not(windows))]
-        let _ = (focus, forward_kb, forward_mouse, can_click_focus, instances);
-        None
+        {
+            let _ = (focus, forward_kb, forward_mouse, can_click_focus, instances);
+            None
+        }
     }
 
-    /// Where the mouse is in copy `i`'s window, on screen as the game counts it (for
-    /// `GetCursorPos` through its input block): where the session's mouse last was over
-    /// its pane, else the middle of its window.
-    /// Puts the real pointer in the middle of pane `i` when it's elsewhere. Whether it
-    /// moved.
+    /// Puts the real pointer in the middle of pane `i` (on its hosting monitor) when it's elsewhere.
     pub fn pointer_into(&self, i: usize) -> bool {
         #[cfg(windows)]
-        if let Some(w) = &self.window {
-            return w.pointer_into(i);
+        {
+            let m = self.pane_monitor(i);
+            if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
+                return w.pointer_into(i);
+            }
         }
         let _ = i;
         false
@@ -651,38 +1168,47 @@ impl CompositorWindow {
 
     pub fn cursor_screen(&self, i: usize) -> Option<(i32, i32)> {
         #[cfg(windows)]
-        if let Some(w) = &self.window {
-            return w.cursor_for(i);
+        {
+            let m = self.pane_monitor(i);
+            if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
+                return w.cursor_for(i);
+            }
         }
         let _ = i;
         None
     }
 
-    /// Physical screen rect and UV crop of pane `i`'s drawn frames, for in-process
-    /// hardware cursor projection (`PaneProjection`).
+    /// Physical screen rect and UV crop of pane `i`'s drawn frames on its hosting monitor.
     pub fn pane_projection(&self, i: usize, live_os: bool, front: bool) -> peerparty_protocol::input_shm::PaneProjection {
         #[cfg(windows)]
-        if let Some(w) = &self.window {
-            return w.pane_projection(i, live_os, front);
+        {
+            let m = self.pane_monitor(i);
+            if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
+                return w.pane_projection(i, live_os, front);
+            }
         }
         let _ = (i, live_os, front);
         peerparty_protocol::input_shm::PaneProjection::default()
     }
 
-    /// Whether a copy posted `WM_APP_CURSOR` to wake cursor state updates since the last look.
+    /// Whether any output received `WM_APP_CURSOR` since the last look.
     pub fn take_cursor_dirty(&self) -> bool {
         #[cfg(windows)]
-        if let Some(w) = &self.window {
-            return w.take_cursor_dirty();
+        {
+            let mut dirty = false;
+            for w in self.outputs.iter().flatten() {
+                if w.take_cursor_dirty() {
+                    dirty = true;
+                }
+            }
+            return dirty;
         }
+        #[cfg(not(windows))]
         false
     }
 
-    /// Keeps the real mouse inside pane `confine` (mapped to `clip_norm` when provided),
-    /// and updates the hardware pointer over the focused pane's drawn frames (hiding when
-    /// `overlay_owns`, `game_hide`, or idle; showing the game's cursor shape otherwise,
-    /// and the normal arrow over other panes or letterbox bars when unconfined). Returns
-    /// whether confinement changed.
+    /// Keeps the real mouse inside pane `confine`'s frames (on its hosting monitor), and
+    /// updates hardware pointer state across all active outputs.
     #[allow(clippy::too_many_arguments)]
     pub fn update_pointer(
         &mut self,
@@ -697,25 +1223,34 @@ impl CompositorWindow {
         cursor_bmp: Option<&peerparty_protocol::input_shm::CursorBitmapSlot>,
     ) -> bool {
         #[cfg(windows)]
-        if let Some(w) = self.window.as_mut() {
-            return w.update_pointer(focus, confine, clip_norm, overlay_owns, game_hide, idle_hide, shape, shape_gen, cursor_bmp);
+        {
+            let fm = self.pane_monitor(focus);
+            for (m, w) in self.outputs.iter_mut().enumerate() {
+                if m != fm
+                    && let Some(w) = w.as_mut()
+                {
+                    w.clear_focused_dest();
+                }
+            }
+            let confine_here = confine.filter(|&c| self.pane_monitor(c) == fm);
+            if let Some(w) = self.outputs.get_mut(fm).and_then(Option::as_mut) {
+                return w.update_pointer(focus, confine_here, clip_norm, overlay_owns, game_hide, idle_hide, shape, shape_gen, cursor_bmp);
+            }
         }
         let _ = (focus, confine, clip_norm, overlay_owns, game_hide, idle_hide, shape, shape_gen, cursor_bmp);
         false
     }
 
-    /// Whether the pointer hid (true) or showed (false) for the mouse sitting idle or
-    /// moving since the last look, and the mouse moves that didn't move it, left out.
+    /// Whether the pointer hid (true) or showed (false) for idle/motion since the last look.
     pub fn take_pointer_change(&mut self) -> Option<(bool, u64)> {
         #[cfg(windows)]
-        if let Some(w) = self.window.as_mut() {
+        if let Some(w) = self.outputs.first_mut().and_then(Option::as_mut) {
             return w.take_pointer_change();
         }
         None
     }
 
-    /// Notifies copy `i`'s window that it is active/focused so engines like Unity accept
-    /// forwarded keyboard & mouse input without stealing Win32 foreground from us.
+    /// Notifies copy `i`'s window that it is active/focused without stealing Win32 foreground.
     pub fn activate_pane(&self, i: usize, instances: &[InstanceConn]) {
         #[cfg(windows)]
         if let Some(inst) = instances.get(i).filter(|inst| !inst.gone) {
@@ -728,21 +1263,24 @@ impl CompositorWindow {
         let _ = (i, instances);
     }
 
-    /// Whether the user asked to close the compositor window (Alt+F4 or taskbar Close).
+    /// Whether the user asked to close ANY compositor window (Alt+F4 or taskbar Close).
     pub fn take_close_requested(&mut self) -> bool {
         #[cfg(windows)]
-        if let Some(w) = self.window.as_mut() {
-            return w.take_close_requested();
+        for w in self.outputs.iter_mut().flatten() {
+            if w.take_close_requested() {
+                return true;
+            }
         }
         #[cfg(unix)]
-        if let Some(w) = self.window.as_ref() {
-            return w.take_close_requested();
+        for w in self.outputs.iter().flatten() {
+            if w.take_close_requested() {
+                return true;
+            }
         }
         false
     }
 
-    /// Asks each running copy to close as its close button would (every window of it,
-    /// its hidden one too), `why` said in its log.
+    /// Asks each running copy to close as its close button would.
     pub fn close_instances(&self, instances: &[InstanceConn], why: &str) {
         for (i, inst) in instances.iter().enumerate().filter(|(_, inst)| !inst.gone) {
             let known = inst.best_hwnd();
@@ -773,30 +1311,34 @@ impl CompositorWindow {
         }
     }
 
-    /// Each copy's spec as its pane says: where it is on screen, the virtual screen the
-    /// size of its pane at the monitor's DPI, the focus spoofed while there's more than
-    /// one; a copy whose spec changed is told. On Windows each copy whose window is
-    /// known is shown in its pane. The number of copies told.
+    /// Each copy's spec as its pane and hosting monitor say: virtual-desktop position,
+    /// virtual screen size, hosting monitor DPI, and focus spoofing. Also moves adopted
+    /// windows and cached GPU surfaces seamlessly whenever a copy switches monitors.
     pub fn sync_instances(&mut self, instances: &mut [InstanceConn]) -> usize {
         if instances.len() > self.count {
             self.set_count(instances.len());
         }
+        self.sync_outputs();
         let many = self.count > 1 || instances.len() > 1;
         let mut told = 0;
         let mut layout_sizes: Vec<PaneRect> = Vec::with_capacity(instances.len());
+        let mut target_mons: Vec<usize> = Vec::with_capacity(instances.len());
         for (i, inst) in instances.iter_mut().enumerate() {
+            let mon = self.pane_monitor(i);
+            target_mons.push(mon);
+            let mb = self.monitor_bounds(mon);
             let Some(pane) = self.screen_pane(i) else {
                 layout_sizes.push(HIDDEN);
                 continue;
             };
             let (vw, vh) = self.virtual_size(i).unwrap_or((pane.width, pane.height));
             let told_pane = PaneRect { x: pane.x, y: pane.y, width: vw, height: vh };
-            layout_sizes.push(PaneRect { x: pane.x.saturating_sub(self.bounds.x), y: pane.y.saturating_sub(self.bounds.y), width: vw, height: vh });
+            layout_sizes.push(PaneRect { x: pane.x.saturating_sub(mb.x), y: pane.y.saturating_sub(mb.y), width: vw, height: vh });
             let mut spec = inst.spec.clone();
             spec.pane = Some(told_pane);
             spec.virtual_width = Some(vw);
             spec.virtual_height = Some(vh);
-            spec.dpi = Some(self.bounds.dpi);
+            spec.dpi = Some(mb.dpi);
             spec.focus_spoof = many;
             if spec != inst.spec {
                 inst.spec = spec;
@@ -806,35 +1348,97 @@ impl CompositorWindow {
                 }
             }
         }
+        if self.pane_owner.len() < instances.len() {
+            self.pane_owner.resize(instances.len(), None);
+        }
+        let shown = self.display_panes();
+        let any_visible = shown.iter().any(|p| p.width > 0 && p.height > 0);
         #[cfg(windows)]
-        if self.window.is_some() {
-            let shown = self.display_panes();
+        {
             let slot_meta: Vec<(PaneFit, u8)> = self.slots.iter().map(|s| (s.fit, s.z)).collect();
-            let bounds = self.bounds;
-            let w = self.window.as_mut().expect("checked");
-            for (i, inst) in instances.iter().enumerate() {
-                let source = inst.best_hwnd();
-                let layout_pane = layout_sizes.get(i).copied().unwrap_or(HIDDEN);
-                let display_pane = shown.get(i).copied().unwrap_or(HIDDEN);
-                let (fit, z) = slot_meta.get(i).copied().unwrap_or((PaneFit::Fit, 0));
-                let vp = inst.viewport.as_ref().map(|v| (v.width, v.height));
-                w.show(i, if inst.gone { 0 } else { source }, layout_pane, display_pane, fit, z, bounds, vp);
-                if inst.gone {
-                    w.set_surface(i, None, None);
+            for (i, &mon) in target_mons.iter().enumerate() {
+                if let Some(prev) = self.pane_owner[i]
+                    && prev != mon
+                {
+                    if let Some(old_w) = self.outputs.get_mut(prev).and_then(Option::as_mut) {
+                        old_w.release_pane(i);
+                    }
+                    if let Some((ring, surf)) = self.cached_surfaces.get(i).cloned()
+                        && let Some(new_w) = self.outputs.get_mut(mon).and_then(Option::as_mut)
+                    {
+                        new_w.set_surface(i, surf, ring);
+                    }
                 }
+                self.pane_owner[i] = Some(mon);
             }
-            w.push_panes();
+            for m in 0..self.outputs.len() {
+                let Some(w) = self.outputs[m].as_mut() else { continue };
+                let bounds = self.monitors[m];
+                if let Some(gpu) = &w.gpu {
+                    gpu.set_session_any_visible(any_visible);
+                }
+                for (i, inst) in instances.iter().enumerate() {
+                    let on_this = target_mons.get(i).copied().unwrap_or(0) == m;
+                    let source = if on_this && !inst.gone { inst.best_hwnd() } else { 0 };
+                    let layout_pane = if on_this { layout_sizes.get(i).copied().unwrap_or(HIDDEN) } else { HIDDEN };
+                    let display_pane = if on_this { shown.get(i).copied().unwrap_or(HIDDEN) } else { HIDDEN };
+                    let (fit, z) = slot_meta.get(i).copied().unwrap_or((PaneFit::Fit, 0));
+                    let vp = inst.viewport.as_ref().map(|v| (v.width, v.height));
+                    w.show(i, source, layout_pane, display_pane, fit, z, bounds, vp);
+                    if inst.gone {
+                        w.set_surface(i, None, None);
+                    }
+                }
+                w.push_panes();
+            }
         }
         #[cfg(unix)]
-        if self.window.is_some() {
-            let shown = self.display_panes();
-            let w = self.window.as_mut().expect("checked");
-            for (i, inst) in instances.iter().enumerate() {
-                if inst.gone {
-                    w.set_pixels(i, None, None);
+        {
+            let _ = any_visible;
+            let slot_meta: Vec<(PaneFit, u8)> = self.slots.iter().map(|s| (s.fit, s.z)).collect();
+            for (i, &mon) in target_mons.iter().enumerate() {
+                if let Some(prev) = self.pane_owner[i]
+                    && prev != mon
+                {
+                    if let Some(old_w) = self.outputs.get_mut(prev).and_then(Option::as_mut) {
+                        old_w.set_pixels(i, None, None);
+                    }
+                    if let Some((ring, frames)) = self.cached_pixels.get(i).cloned()
+                        && let Some(new_w) = self.outputs.get_mut(mon).and_then(Option::as_mut)
+                    {
+                        new_w.set_pixels(i, frames, ring);
+                    }
                 }
+                self.pane_owner[i] = Some(mon);
             }
-            w.show(shown);
+            for m in 0..self.outputs.len() {
+                let Some(w) = self.outputs[m].as_mut() else { continue };
+                let mon_panes: Vec<(PaneRect, [f32; 4], u8)> = shown
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &p)| {
+                        let (fit, z) = slot_meta.get(i).copied().unwrap_or((PaneFit::Fit, 0));
+                        if target_mons.get(i).copied().unwrap_or(0) != m {
+                            return (HIDDEN, [0.0, 0.0, 1.0, 1.0], z);
+                        }
+                        let (sw, sh) = self
+                            .cached_pixels
+                            .get(i)
+                            .and_then(|(_, f)| f.as_ref())
+                            .map(|f| (f.width, f.height))
+                            .or_else(|| instances.get(i).and_then(|inst| inst.viewport.as_ref()).map(|v| (v.width, v.height)))
+                            .unwrap_or((0, 0));
+                        let (dest, uv) = compute_fit(p, sw, sh, fit);
+                        (dest, uv, z)
+                    })
+                    .collect();
+                for (i, inst) in instances.iter().enumerate() {
+                    if inst.gone {
+                        w.set_pixels(i, None, None);
+                    }
+                }
+                w.show_panes(mon_panes);
+            }
         }
         told
     }
@@ -954,8 +1558,8 @@ mod win {
     }
 
     #[derive(Clone, Copy)]
-    enum ForwardedInput {
-        Mouse { msg: u32, w: WPARAM, cx: i32, cy: i32, is_wheel: bool, is_button_down: bool },
+    pub(super) enum ForwardedInput {
+        Mouse { monitor: usize, msg: u32, w: WPARAM, cx: i32, cy: i32, is_wheel: bool, is_button_down: bool },
         Key { msg: u32, w: WPARAM, l: LPARAM },
         /// The session's window lost the keyboard (Alt+Tab, a menu, a dialog): what's
         /// down in the games is let go, as its releases go elsewhere now.
@@ -995,6 +1599,50 @@ mod win {
         out
     }
 
+    /// Per-window state attached to each compositor HWND via `GWLP_USERDATA`, eliminating
+    /// single-window globals so multiple monitor outputs coexist cleanly.
+    struct WindowData {
+        monitor: usize,
+        resized: AtomicBool,
+        close_requested: AtomicBool,
+        click: AtomicU64,
+        cursor_dirty: AtomicBool,
+        focused_dest: [AtomicI32; 4],
+        last_move: AtomicU64,
+        labels: Mutex<Vec<(usize, PaneRect, String)>>,
+    }
+
+    impl WindowData {
+        fn new(monitor: usize) -> WindowData {
+            WindowData {
+                monitor,
+                resized: AtomicBool::new(false),
+                close_requested: AtomicBool::new(false),
+                click: AtomicU64::new(NO_CLICK),
+                cursor_dirty: AtomicBool::new(false),
+                focused_dest: [const { AtomicI32::new(0) }; 4],
+                last_move: AtomicU64::new(NO_CLICK),
+                labels: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    fn window_data<'a>(h: HWND) -> Option<&'a WindowData> {
+        let p = unsafe { GetWindowLongPtrW(h, GWLP_USERDATA) } as *const WindowData;
+        (!p.is_null()).then(|| unsafe { &*p })
+    }
+
+    /// Registry of active PeerParty compositor HWNDs so switching focus between Monitor 1
+    /// and Monitor 2's compositor windows never emits `ReleaseAll`.
+    fn compositor_hwnds() -> &'static Mutex<Vec<usize>> {
+        static HWNDS: OnceLock<Mutex<Vec<usize>>> = OnceLock::new();
+        HWNDS.get_or_init(|| Mutex::new(Vec::new()))
+    }
+
+    fn is_peer_compositor(hwnd: usize) -> bool {
+        hwnd != 0 && compositor_hwnds().lock().is_ok_and(|list| list.contains(&hwnd))
+    }
+
     /// The focused game hid its cursor (`ShowCursor < 0`, `SetCursor(NULL)`, or
     /// recentering): hidden over the focused pane's drawn frames (other panes still get
     /// the normal arrow unless confined).
@@ -1007,21 +1655,10 @@ mod win {
     static CONFINED_POINTER: AtomicBool = AtomicBool::new(false);
     /// The game itself hid the cursor (or the overlay owns it), so moving the mouse doesn't unhide it.
     static FORCE_HIDE_POINTER: AtomicBool = AtomicBool::new(false);
-    /// A split-screen copy posted `WM_APP_CURSOR` to signal a cursor state change in SHM.
-    static CURSOR_DIRTY: AtomicBool = AtomicBool::new(false);
-    /// Focused pane's drawn frame rect in client coordinates `[x, y, w, h]`, for per-pane
-    /// `WM_SETCURSOR` decisions inside `proc`.
-    static FOCUSED_DEST: [AtomicI32; 4] = [const { AtomicI32::new(0) }; 4];
-    /// When the mouse last moved or clicked over the session's window (`mono_ms`; 0: never).
+    /// When the mouse last moved or clicked over any session window (`mono_ms`; 0: never).
     static LAST_MOUSE_MS: AtomicU64 = AtomicU64::new(0);
     /// How long the mouse sits still before auto-hiding in controller/idle mode.
     const IDLE_HIDE_MS: u64 = 1500;
-    /// Where the last mouse move over the session's window was (`pack`; `NO_CLICK`: none).
-    /// Windows also sends a move when the mouse didn't move (`SetCursorPos` to where it
-    /// is, which showing a hidden pointer at once does, and windows changing under it):
-    /// those aren't the player using the mouse, so they neither show the pointer nor
-    /// reach the game (a menu would take them for the mouse and show its own cursor).
-    static LAST_MOVE: AtomicU64 = AtomicU64::new(NO_CLICK);
     /// Moves left out as not moving, since the pointer last showed or hid.
     static STILL_MOVES: AtomicU64 = AtomicU64::new(0);
     /// The pointer hid (1) or showed (2) for the mouse sitting idle or moving, since the
@@ -1029,8 +1666,6 @@ mod win {
     static POINTER_CHANGED: AtomicU8 = AtomicU8::new(0);
     /// The cursor the focused pane's game set (`update_pointer`'s `shape`), copied for
     /// this window (`CopyIcon`; 0: the arrow), and the `(handle, shape_gen)` it came from.
-    /// The game's window is under this one, so its cursor would never show; this window's
-    /// real pointer takes it, and moves with the mouse like any hardware cursor.
     static GAME_CURSOR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     static GAME_CURSOR_FROM: AtomicU64 = AtomicU64::new(0);
     static GAME_CURSOR_GEN: AtomicU32 = AtomicU32::new(0);
@@ -1047,20 +1682,20 @@ mod win {
         unsafe { LoadCursorW(std::ptr::null_mut(), IDC_ARROW) }
     }
 
-    /// Whether the real pointer is currently over the focused pane's drawn frames (or
-    /// confined to it).
+    /// Whether the real pointer is currently over `hwnd`'s focused pane frames (or confined).
     fn pointer_over_focused(hwnd: HWND) -> bool {
-        if CONFINED_POINTER.load(Ordering::Relaxed) {
-            return true;
-        }
+        let Some(d) = window_data(hwnd) else { return false };
         let (x, y, w, h) = (
-            FOCUSED_DEST[0].load(Ordering::Relaxed),
-            FOCUSED_DEST[1].load(Ordering::Relaxed),
-            FOCUSED_DEST[2].load(Ordering::Relaxed),
-            FOCUSED_DEST[3].load(Ordering::Relaxed),
+            d.focused_dest[0].load(Ordering::Relaxed),
+            d.focused_dest[1].load(Ordering::Relaxed),
+            d.focused_dest[2].load(Ordering::Relaxed),
+            d.focused_dest[3].load(Ordering::Relaxed),
         );
         if w <= 0 || h <= 0 {
             return false;
+        }
+        if CONFINED_POINTER.load(Ordering::Relaxed) {
+            return true;
         }
         let mut pt = POINT { x: 0, y: 0 };
         unsafe {
@@ -1190,7 +1825,7 @@ mod win {
 
     /// A key or mouse button down in a game window, until it's let go.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    enum Held {
+    pub(super) enum Held {
         Key(usize),
         /// A mouse button, by the message that lets it go (and which X button).
         Button(u32, u16),
@@ -1219,7 +1854,7 @@ mod win {
     }
 
     /// What `ev` lets go, if anything.
-    fn released(ev: &ForwardedInput) -> Option<Held> {
+    pub(super) fn released(ev: &ForwardedInput) -> Option<Held> {
         match *ev {
             ForwardedInput::Key { msg: WM_KEYUP | WM_SYSKEYUP, w, .. } => Some(Held::Key(w)),
             ForwardedInput::Mouse { msg: msg @ (WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP), w, .. } => button(msg, w),
@@ -1240,14 +1875,33 @@ mod win {
         }
     }
 
-    /// The window was resized or moved since the last `take_resized` (its procedure
-    /// sets it).
-    static RESIZED: AtomicBool = AtomicBool::new(false);
-    /// The user asked to close the compositor window (`WM_CLOSE`).
-    static CLOSE_REQUESTED: AtomicBool = AtomicBool::new(false);
-    /// The last click in the client area (its procedure sets it): x and y in the low and
-    /// high halves, `NO_CLICK` when taken.
-    static CLICK: AtomicU64 = AtomicU64::new(NO_CLICK);
+    /// Drains and coalesces back-to-back `WM_MOUSEMOVE` events from all compositor outputs.
+    pub(super) fn drain_input() -> Vec<ForwardedInput> {
+        let events: Vec<ForwardedInput> = match input_queue().lock() {
+            Ok(mut q) => std::mem::take(&mut *q),
+            Err(_) => return Vec::new(),
+        };
+        if events.is_empty() {
+            return events;
+        }
+        let mut coalesced: Vec<ForwardedInput> = Vec::with_capacity(events.len());
+        for ev in events {
+            if let (
+                Some(ForwardedInput::Mouse { monitor: pm, msg: prev_msg, w: prev_w, .. }),
+                ForwardedInput::Mouse { monitor, msg: WM_MOUSEMOVE, w, .. },
+            ) = (coalesced.last_mut(), ev)
+                && *pm == monitor
+                && *prev_msg == WM_MOUSEMOVE
+                && *prev_w == w
+            {
+                *coalesced.last_mut().unwrap() = ev;
+                continue;
+            }
+            coalesced.push(ev);
+        }
+        coalesced
+    }
+
     const NO_CLICK: u64 = u64::MAX;
 
     /// A click's position packed into `CLICK`, and back.
@@ -1260,21 +1914,40 @@ mod win {
     }
 
     fn is_session_chord(vk: usize) -> bool {
-        crate::host::ctrl_alt(|k| unsafe { GetKeyState(k) } < 0) && matches!(vk as u32, 0x45 | 0x4C | 0x5A | 0x31..=0x39 | 0x61..=0x69)
+        crate::host::ctrl_alt(|k| unsafe { GetKeyState(k) } < 0)
+            && matches!(vk as u32, 0x45 | 0x4C | 0x5A | 0x30..=0x39 | 0x60..=0x69 | 0xDB | 0xDD)
     }
 
     unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        let wd = window_data(h);
         match m {
             WM_SIZE => {
-                if w != SIZE_MINIMIZED as usize {
-                    RESIZED.store(true, Ordering::Release);
+                if w != SIZE_MINIMIZED as usize
+                    && let Some(d) = wd
+                {
+                    d.resized.store(true, Ordering::Release);
                 }
             }
-            WM_MOVE | WM_DPICHANGED | WM_DISPLAYCHANGE => RESIZED.store(true, Ordering::Release),
-            WM_KILLFOCUS | WM_CANCELMODE => push_input(ForwardedInput::ReleaseAll),
-            WM_ACTIVATE if w & 0xffff == WA_INACTIVE as usize => push_input(ForwardedInput::ReleaseAll),
+            WM_MOVE | WM_DPICHANGED | WM_DISPLAYCHANGE => {
+                if let Some(d) = wd {
+                    d.resized.store(true, Ordering::Release);
+                }
+            }
+            WM_KILLFOCUS => {
+                if !is_peer_compositor(w) {
+                    push_input(ForwardedInput::ReleaseAll);
+                }
+            }
+            WM_CANCELMODE => push_input(ForwardedInput::ReleaseAll),
+            WM_ACTIVATE if w & 0xffff == WA_INACTIVE as usize => {
+                if !is_peer_compositor(l as usize) {
+                    push_input(ForwardedInput::ReleaseAll);
+                }
+            }
             m if m == WM_APP_CURSOR => {
-                CURSOR_DIRTY.store(true, Ordering::Release);
+                if let Some(d) = wd {
+                    d.cursor_dirty.store(true, Ordering::Release);
+                }
                 return 0;
             }
             WM_SETCURSOR if (l & 0xffff) as u32 == HTCLIENT => {
@@ -1284,7 +1957,10 @@ mod win {
             WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_RBUTTONDBLCLK | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_XBUTTONDOWN | WM_XBUTTONUP => {
                 let (x, y) = (i32::from(l as u16 as i16), i32::from((l >> 16) as u16 as i16));
                 let is_button_down = matches!(m, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN);
-                if m == WM_MOUSEMOVE && !moved(&LAST_MOVE, x, y) {
+                if m == WM_MOUSEMOVE
+                    && let Some(d) = wd
+                    && !moved(&d.last_move, x, y)
+                {
                     STILL_MOVES.fetch_add(1, Ordering::Relaxed);
                     return 0;
                 }
@@ -1295,16 +1971,20 @@ mod win {
                         unsafe { SetCursor(desired_cursor_at(h)) };
                     }
                 }
-                if m == WM_LBUTTONDOWN {
-                    CLICK.store(pack(x, y), Ordering::Release);
+                let monitor = wd.map_or(0, |d| d.monitor);
+                if m == WM_LBUTTONDOWN
+                    && let Some(d) = wd
+                {
+                    d.click.store(pack(x, y), Ordering::Release);
                 }
-                push_input(ForwardedInput::Mouse { msg: m, w, cx: x, cy: y, is_wheel: false, is_button_down });
+                push_input(ForwardedInput::Mouse { monitor, msg: m, w, cx: x, cy: y, is_wheel: false, is_button_down });
                 return 0;
             }
             WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
                 let mut pt = POINT { x: i32::from(l as u16 as i16), y: i32::from((l >> 16) as u16 as i16) };
                 unsafe { ScreenToClient(h, &mut pt) };
-                push_input(ForwardedInput::Mouse { msg: m, w, cx: pt.x, cy: pt.y, is_wheel: true, is_button_down: false });
+                let monitor = wd.map_or(0, |d| d.monitor);
+                push_input(ForwardedInput::Mouse { monitor, msg: m, w, cx: pt.x, cy: pt.y, is_wheel: true, is_button_down: false });
                 return 0;
             }
             WM_KEYDOWN | WM_KEYUP | WM_CHAR => {
@@ -1328,17 +2008,15 @@ mod win {
             }
             // Ask the running game copies to close cleanly; the session ends with them.
             WM_CLOSE => {
-                CLOSE_REQUESTED.store(true, Ordering::Release);
+                if let Some(d) = wd {
+                    d.close_requested.store(true, Ordering::Release);
+                }
                 return 0;
             }
             _ => {}
         }
         unsafe { DefWindowProcW(h, m, w, l) }
     }
-
-    /// What an empty pane says, where (`HostWindow::label_panes`). The window's own
-    /// background shows wherever no frames or thumbnail are drawn, so it's painted there.
-    static LABELS: Mutex<Vec<(usize, PaneRect, String)>> = Mutex::new(Vec::new());
 
     /// Paints the window's black background and each empty pane's label, centred in it.
     fn paint_labels(h: HWND) {
@@ -1352,7 +2030,7 @@ mod win {
             return;
         }
         unsafe { FillRect(dc, &ps.rcPaint, GetStockObject(BLACK_BRUSH) as HBRUSH) };
-        let labels = LABELS.lock().map(|l| l.clone()).unwrap_or_default();
+        let labels = window_data(h).and_then(|d| d.labels.lock().ok().map(|l| l.clone())).unwrap_or_default();
         unsafe {
             SetBkMode(dc, TRANSPARENT as i32);
             SetTextColor(dc, 0x00a0_a0a0);
@@ -1649,11 +2327,12 @@ mod win {
         }
     }
 
-    /// A copy shown in a pane: its window, thumbnail, layout pane, and fitted rect.
+    /// A copy shown in a pane: its window, thumbnail, layout pane, monitor bounds, and fitted rect.
     struct Shown {
         source: u64,
         thumbnail: Thumbnail,
         layout_pane: PaneRect,
+        bounds: MonitorBounds,
         display_pane: PaneRect,
         dest: PaneRect,
         uv: [f32; 4],
@@ -1671,6 +2350,8 @@ mod win {
 
     pub struct HostWindow {
         pub hwnd: HWND,
+        /// Heap-allocated per-window state stored in `GWLP_USERDATA` and freed in `Drop`.
+        wdata: *mut WindowData,
         shown: Vec<Option<Shown>>,
         /// Draws the copies' frames from their shared textures (gpu.rs).
         pub gpu: Option<Gpu>,
@@ -1715,8 +2396,9 @@ mod win {
     }
 
     impl HostWindow {
-        /// A borderless fullscreen top-level window over `bounds`, with `title` and `exe`'s icon.
-        pub fn create(bounds: MonitorBounds, title: &str, exe: &Path) -> Option<HostWindow> {
+        /// A borderless fullscreen top-level window over `bounds` for `monitor` (secondary
+        /// outputs use `WS_EX_TOOLWINDOW` so only the primary output shows on the taskbar).
+        pub fn create_for_monitor(monitor: usize, bounds: MonitorBounds, title: &str, exe: &Path, secondary: bool) -> Option<HostWindow> {
             static CLASS: std::sync::Once = std::sync::Once::new();
             let class: Vec<u16> = "peerparty-compositor".encode_utf16().chain(Some(0)).collect();
             let title_text = if title.trim().is_empty() { "PeerParty" } else { title.trim() };
@@ -1733,35 +2415,30 @@ mod win {
                 };
                 unsafe { RegisterClassW(&wc) };
             });
-            CLOSE_REQUESTED.store(false, Ordering::Release);
-            // A session before this one may have left these set.
-            RESIZED.store(false, Ordering::Release);
-            CLICK.store(NO_CLICK, Ordering::Release);
-            HIDE_POINTER.store(false, Ordering::Relaxed);
-            OVERLAY_OWNS_POINTER.store(false, Ordering::Relaxed);
-            IDLE_HIDE_POINTER.store(false, Ordering::Relaxed);
-            CONFINED_POINTER.store(false, Ordering::Relaxed);
-            FORCE_HIDE_POINTER.store(false, Ordering::Relaxed);
-            CURSOR_DIRTY.store(false, Ordering::Relaxed);
-            for slot in &FOCUSED_DEST {
-                slot.store(0, Ordering::Relaxed);
-            }
-            if let Some(old) = take_game_cursor(0, 0, None) {
-                drop_game_cursor(old);
-            }
-            LAST_MOUSE_MS.store(0, Ordering::Relaxed);
-            LAST_MOVE.store(NO_CLICK, Ordering::Relaxed);
-            STILL_MOVES.store(0, Ordering::Relaxed);
-            POINTER_CHANGED.store(0, Ordering::Relaxed);
-            if let Ok(mut q) = input_queue().lock() {
-                q.clear();
+            let first_output = compositor_hwnds().lock().is_ok_and(|l| l.is_empty());
+            if first_output {
+                HIDE_POINTER.store(false, Ordering::Relaxed);
+                OVERLAY_OWNS_POINTER.store(false, Ordering::Relaxed);
+                IDLE_HIDE_POINTER.store(false, Ordering::Relaxed);
+                CONFINED_POINTER.store(false, Ordering::Relaxed);
+                FORCE_HIDE_POINTER.store(false, Ordering::Relaxed);
+                if let Some(old) = take_game_cursor(0, 0, None) {
+                    drop_game_cursor(old);
+                }
+                LAST_MOUSE_MS.store(0, Ordering::Relaxed);
+                STILL_MOVES.store(0, Ordering::Relaxed);
+                POINTER_CHANGED.store(0, Ordering::Relaxed);
+                if let Ok(mut q) = input_queue().lock() {
+                    q.clear();
+                }
             }
             let (w, h) = (i32::try_from(bounds.width).unwrap_or(i32::MAX), i32::try_from(bounds.height).unwrap_or(i32::MAX));
             // A test's session stays out of sight (PEERPARTY_SESSION_HIDDEN).
             let hidden = std::env::var(peerparty_protocol::env::SESSION_HIDDEN).is_ok_and(|v| v.trim() == "1");
+            let ex_style = if secondary { WS_EX_TOOLWINDOW } else { WS_EX_APPWINDOW };
             let hwnd = unsafe {
                 CreateWindowExW(
-                    WS_EX_APPWINDOW,
+                    ex_style,
                     class.as_ptr(),
                     title_w.as_ptr(),
                     if hidden { COMPOSITOR_STYLE & !WS_VISIBLE } else { COMPOSITOR_STYLE },
@@ -1778,6 +2455,11 @@ mod win {
             if hwnd.is_null() {
                 return None;
             }
+            let wdata = Box::into_raw(Box::new(WindowData::new(monitor)));
+            unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, wdata as isize) };
+            if let Ok(mut list) = compositor_hwnds().lock() {
+                list.push(hwnd as usize);
+            }
             let icon_big = extract_icon(exe, 32);
             let icon_small = extract_icon(exe, 16);
             unsafe {
@@ -1789,7 +2471,11 @@ mod win {
                 }
                 if hidden {
                     SetWindowPos(hwnd, HWND_TOP, bounds.x, bounds.y, w, h, SWP_FRAMECHANGED | SWP_NOACTIVATE);
-                    eprintln!("peerparty: session: its window is hidden (PEERPARTY_SESSION_HIDDEN=1)");
+                    if !secondary {
+                        eprintln!("peerparty: session: its window is hidden (PEERPARTY_SESSION_HIDDEN=1)");
+                    }
+                } else if secondary {
+                    SetWindowPos(hwnd, HWND_TOP, bounds.x, bounds.y, w, h, SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOACTIVATE);
                 } else {
                     SetWindowPos(hwnd, HWND_TOP, bounds.x, bounds.y, w, h, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
                     SetForegroundWindow(hwnd);
@@ -1798,6 +2484,7 @@ mod win {
             let gpu = Gpu::start(hwnd);
             Some(HostWindow {
                 hwnd,
+                wdata,
                 shown: Vec::new(),
                 gpu,
                 surfaces: Vec::new(),
@@ -1821,6 +2508,42 @@ mod win {
                 docked: 0,
                 reclaimed: 0,
             })
+        }
+
+        fn data(&self) -> &WindowData {
+            unsafe { &*self.wdata }
+        }
+
+        /// Clears this output's `focused_dest` when focus is on another monitor.
+        pub fn clear_focused_dest(&mut self) {
+            for slot in &self.data().focused_dest {
+                slot.store(0, Ordering::Relaxed);
+            }
+            if self.confined.take().is_some() {
+                unsafe { ClipCursor(std::ptr::null()) };
+            }
+        }
+
+        /// Releases pane `i` from this monitor's output without restoring game chrome
+        /// (used when pane `i` is moving seamlessly to another monitor's output).
+        pub fn release_pane(&mut self, i: usize) {
+            if let Some(old) = self.shown.get_mut(i).and_then(Option::take)
+                && old.thumbnail != 0
+                && let Some(dwm) = dwm()
+            {
+                unsafe { (dwm.unregister)(old.thumbnail) };
+            }
+            if let Some(slot) = self.surfaces.get_mut(i) {
+                *slot = (None, None);
+            }
+            if let Some(d) = self.display.get_mut(i) {
+                d.0 = super::HIDDEN;
+            }
+            if self.confined == Some(i) {
+                self.confined = None;
+                unsafe { ClipCursor(std::ptr::null()) };
+            }
+            self.push_panes();
         }
 
         pub fn set_upscale(&mut self, on: bool) {
@@ -1896,7 +2619,7 @@ mod win {
         }
 
         pub fn take_cursor_dirty(&self) -> bool {
-            CURSOR_DIRTY.swap(false, Ordering::AcqRel)
+            self.data().cursor_dirty.swap(false, Ordering::AcqRel)
         }
 
         /// Keeps the real cursor inside copy `confine`'s frames (mapped to `clip_norm` when
@@ -1917,10 +2640,11 @@ mod win {
             cursor_bmp: Option<&peerparty_protocol::input_shm::CursorBitmapSlot>,
         ) -> bool {
             let focus_dest = self.shown.get(focus).and_then(|s| s.as_ref()).map(|s| s.dest).unwrap_or(super::HIDDEN);
-            let dest_changed = FOCUSED_DEST[0].swap(focus_dest.x, Ordering::Relaxed) != focus_dest.x
-                || FOCUSED_DEST[1].swap(focus_dest.y, Ordering::Relaxed) != focus_dest.y
-                || FOCUSED_DEST[2].swap(focus_dest.width as i32, Ordering::Relaxed) != focus_dest.width as i32
-                || FOCUSED_DEST[3].swap(focus_dest.height as i32, Ordering::Relaxed) != focus_dest.height as i32;
+            let d = self.data();
+            let dest_changed = d.focused_dest[0].swap(focus_dest.x, Ordering::Relaxed) != focus_dest.x
+                || d.focused_dest[1].swap(focus_dest.y, Ordering::Relaxed) != focus_dest.y
+                || d.focused_dest[2].swap(focus_dest.width as i32, Ordering::Relaxed) != focus_dest.width as i32
+                || d.focused_dest[3].swap(focus_dest.height as i32, Ordering::Relaxed) != focus_dest.height as i32;
 
             let replaced = take_game_cursor(shape, shape_gen, cursor_bmp);
             let confine_shown = confine.and_then(|i| self.shown.get(i)?.as_ref()).filter(|s| s.dest.width > 0 && s.dest.height > 0);
@@ -2015,16 +2739,16 @@ mod win {
 
         /// Whether it was resized or moved since the last look.
         pub fn take_resized(&mut self) -> Option<()> {
-            RESIZED.swap(false, Ordering::AcqRel).then_some(())
+            self.data().resized.swap(false, Ordering::AcqRel).then_some(())
         }
 
         /// The last click since the last look.
         pub fn take_click(&mut self) -> Option<(i32, i32)> {
-            unpack(CLICK.swap(NO_CLICK, Ordering::AcqRel))
+            unpack(self.data().click.swap(NO_CLICK, Ordering::AcqRel))
         }
 
         pub fn take_close_requested(&mut self) -> bool {
-            CLOSE_REQUESTED.swap(false, Ordering::AcqRel)
+            self.data().close_requested.swap(false, Ordering::AcqRel)
         }
 
         /// Updates pane `i`'s visual destination, fit mode, and Z-order immediately for
@@ -2093,6 +2817,7 @@ mod win {
                     source,
                     thumbnail,
                     layout_pane,
+                    bounds,
                     display_pane,
                     dest: super::HIDDEN,
                     uv: FULL_UV,
@@ -2111,9 +2836,10 @@ mod win {
                 s.fit = fit;
                 s.z = z;
             }
-            if self.shown[i].as_ref().is_some_and(|s| s.layout_pane != layout_pane) {
+            if self.shown[i].as_ref().is_some_and(|s| s.layout_pane != layout_pane || s.bounds != bounds) {
                 if let Some(s) = self.shown[i].as_mut() {
                     s.layout_pane = layout_pane;
+                    s.bounds = bounds;
                 }
                 contain_window(self.hwnd, source as HWND, layout_pane, bounds, minimized);
             }
@@ -2179,7 +2905,7 @@ mod win {
         /// opaque HWND flip-model swap chain enables Independent Flip and tearing.
         fn sync_transparency(&self) {
             let Some(gpu) = self.gpu.as_ref() else { return };
-            let has_labels = LABELS.lock().is_ok_and(|l| !l.is_empty());
+            let has_labels = self.data().labels.lock().is_ok_and(|l| !l.is_empty());
             let mut any_drawn = false;
             let mut need_fallback = false;
             for slot in &self.shown {
@@ -2453,126 +3179,67 @@ mod win {
                 .collect();
             state.extend(waiting.iter().map(|&p| (p, PaneState::Waiting)));
             let labels = pane_labels(&state);
-            let Ok(mut held) = LABELS.lock() else { return };
-            if *held == labels {
-                return;
-            }
-            for (i, _, text) in &labels {
-                if !held.iter().any(|(j, _, t)| j == i && t == text) {
-                    self.notes.push((*i, format!("session: player {}'s pane shows no game; it says {text:?}", i + 1)));
+            let mut new_notes = Vec::new();
+            {
+                let Ok(mut held) = self.data().labels.lock() else { return };
+                if *held == labels {
+                    return;
                 }
+                for (i, _, text) in &labels {
+                    if !held.iter().any(|(j, _, t)| j == i && t == text) {
+                        new_notes.push((*i, format!("session: player {}'s pane shows no game; it says {text:?}", i + 1)));
+                    }
+                }
+                *held = labels;
             }
-            *held = labels;
-            drop(held);
+            self.notes.extend(new_notes);
             unsafe { windows_sys::Win32::Graphics::Gdi::InvalidateRect(self.hwnd, std::ptr::null(), 1) };
             self.sync_transparency();
         }
 
-        /// Drains keyboard/mouse messages received by the compositor window and forwards
-        /// them to the focused pane's game window with mapped coordinates.
-        pub fn forward_input(&mut self, mut focus: usize, forward_kb: bool, forward_mouse: bool, panes: &[PaneRect], zs: &[u8], can_click_focus: &[bool], instances: &[InstanceConn]) -> Option<usize> {
-            let events: Vec<ForwardedInput> = match input_queue().lock() {
-                Ok(mut q) => std::mem::take(&mut *q),
-                Err(_) => return None,
-            };
-            if events.is_empty() {
-                return None;
+        /// Releases every key and mouse button currently held in game windows on this output.
+        pub fn release_all_pressed(&mut self, focus: usize) {
+            if !self.pressed.is_empty() {
+                self.notes.push((focus, format!("session: the session's window lost the keyboard: {} key(s) and button(s) still down in the games let go", self.pressed.len())));
             }
-            // Collapse back-to-back WM_MOUSEMOVE events with the same button mask so a
-            // high-polling mouse never queues redundant moves before a click or frame.
-            let mut coalesced: Vec<ForwardedInput> = Vec::with_capacity(events.len());
-            for ev in events {
-                if let (
-                    Some(ForwardedInput::Mouse { msg: prev_msg, w: prev_w, .. }),
-                    ForwardedInput::Mouse { msg: WM_MOUSEMOVE, w, .. },
-                ) = (coalesced.last_mut(), ev)
-                    && *prev_msg == WM_MOUSEMOVE
-                    && *prev_w == w
-                {
-                    *coalesced.last_mut().unwrap() = ev;
-                    continue;
-                }
-                coalesced.push(ev);
+            for (held, hwnd, lp) in self.pressed.drain(..) {
+                let (msg, w, l) = release_of(held, lp);
+                unsafe { PostMessageW(hwnd as HWND, msg, w, l) };
             }
-            let events = coalesced;
-            let mut switched = None;
-            let mut order: Vec<usize> = (0..panes.len()).collect();
-            order.sort_by_key(|&i| (zs.get(i).copied().unwrap_or(0), i));
-            order.reverse();
-            let pane_at = |x: i32, y: i32| {
-                order.iter().copied().find(|&i| {
-                    let p = panes[i];
-                    x >= p.x && y >= p.y && i64::from(x) < i64::from(p.x) + i64::from(p.width) && i64::from(y) < i64::from(p.y) + i64::from(p.height)
-                })
-            };
-            for ev in events {
-                if let ForwardedInput::ReleaseAll = ev {
-                    if !self.pressed.is_empty() {
-                        self.notes.push((focus, format!("session: the session's window lost the keyboard: {} key(s) and button(s) still down in the games let go", self.pressed.len())));
-                    }
-                    for (held, hwnd, lp) in self.pressed.drain(..) {
-                        let (msg, w, l) = release_of(held, lp);
-                        unsafe { PostMessageW(hwnd as HWND, msg, w, l) };
-                    }
-                    continue;
-                }
-                // A key or button let go goes to the copy that got it pressed, wherever the
-                // focus is now and even while an overlay has the keyboard: else it stays
-                // down in that copy for good.
-                if let Some(held) = released(&ev)
-                    && let Some(i) = self.pressed.iter().position(|(h, _, _)| *h == held)
-                {
-                    let (_, hwnd, lp) = self.pressed.swap_remove(i);
-                    let here = self.shown.get(focus).and_then(|s| s.as_ref()).map(|s| s.source as isize);
-                    let allow = match ev {
-                        ForwardedInput::Key { .. } => forward_kb,
-                        ForwardedInput::Mouse { .. } => forward_mouse,
-                        ForwardedInput::ReleaseAll => false,
-                    };
-                    // Let go where it went down: as any other message, where the mouse is now.
-                    if allow && here == Some(hwnd) && self.forward_one(ev, &mut focus, &mut switched, &pane_at, can_click_focus, instances) {
-                        continue;
-                    }
-                    let (msg, w, lp) = match ev {
-                        ForwardedInput::Mouse { msg, w, .. } => (msg, w, lp),
-                        ForwardedInput::Key { msg, w, l } => (msg, w, l | peerparty_protocol::session::FORWARDED_KEY),
-                        ForwardedInput::ReleaseAll => continue,
-                    };
-                    unsafe { PostMessageW(hwnd as HWND, msg, w, lp) };
-                    continue;
-                }
-                let allow = match ev {
-                    ForwardedInput::Key { .. } => forward_kb,
-                    ForwardedInput::Mouse { .. } => forward_mouse,
-                    ForwardedInput::ReleaseAll => false,
-                };
-                if allow {
-                    self.forward_one(ev, &mut focus, &mut switched, &pane_at, can_click_focus, instances);
-                }
-            }
-            switched
         }
 
-        /// Forwards `ev` to the focused pane's game window (a click on another pane
-        /// focuses it first when `can_click_focus` permits: `focus`, `switched`). False
-        /// when it went nowhere.
-        fn forward_one(&mut self, ev: ForwardedInput, focus: &mut usize, switched: &mut Option<usize>, pane_at: &dyn Fn(i32, i32) -> Option<usize>, can_click_focus: &[bool], instances: &[InstanceConn]) -> bool {
+        pub fn has_pressed(&self, held: Held) -> bool {
+            self.pressed.iter().any(|(h, _, _)| *h == held)
+        }
+
+        /// Delivers a key/button release to whichever game window on this output got the press.
+        #[allow(clippy::too_many_arguments)]
+        pub fn handle_release(&mut self, ev: ForwardedInput, held: Held, focus: usize, is_focus_out: bool, forward_kb: bool, forward_mouse: bool, instances: &[InstanceConn]) {
+            let Some(i) = self.pressed.iter().position(|(h, _, _)| *h == held) else { return };
+            let (_, hwnd, lp) = self.pressed.swap_remove(i);
+            let here = self.shown.get(focus).and_then(|s| s.as_ref()).map(|s| s.source as isize);
+            let allow = match ev {
+                ForwardedInput::Key { .. } => forward_kb,
+                ForwardedInput::Mouse { .. } => forward_mouse,
+                ForwardedInput::ReleaseAll => false,
+            };
+            if allow && is_focus_out && here == Some(hwnd) && self.forward_event(ev, focus, instances) {
+                return;
+            }
+            let (msg, w, lp) = match ev {
+                ForwardedInput::Mouse { msg, w, .. } => (msg, w, lp),
+                ForwardedInput::Key { msg, w, l } => (msg, w, l | peerparty_protocol::session::FORWARDED_KEY),
+                ForwardedInput::ReleaseAll => return,
+            };
+            unsafe { PostMessageW(hwnd as HWND, msg, w, lp) };
+        }
+
+        /// Forwards a single keyboard or mouse event to pane `focus` hosted on this output.
+        /// Returns false when nothing received the event.
+        pub fn forward_event(&mut self, ev: ForwardedInput, focus: usize, instances: &[InstanceConn]) -> bool {
             match ev {
-                ForwardedInput::Mouse { msg, w, cx, cy, is_wheel, is_button_down } => {
-                    if is_button_down
-                        && let Some(hit) = pane_at(cx, cy)
-                        && hit < instances.len()
-                        && !instances[hit].gone
-                        && hit != *focus
-                        && can_click_focus.get(hit).copied().unwrap_or(true)
-                    {
-                        *focus = hit;
-                        *switched = Some(hit);
-                        if let Some(Some(s)) = self.shown.get(hit) {
-                            notify_active(s.source);
-                        }
-                    }
-                    let Some(Some(s)) = self.shown.get(*focus) else { return false };
+                ForwardedInput::Mouse { msg, w, cx, cy, is_wheel, is_button_down, .. } => {
+                    let Some(Some(s)) = self.shown.get(focus) else { return false };
                     let src = s.source as HWND;
                     // A click or wheel turn on the bars beside the frames, or on an empty
                     // grid cell, is on nothing of the game's: dropped, not moved onto the
@@ -2583,7 +3250,7 @@ mod win {
                         static TOLD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                         if TOLD.fetch_add(1, Ordering::Relaxed) < 3 {
                             let d = s.dest;
-                            self.notes.push((*focus, format!("session: a click at ({cx}, {cy}) beside the frames (drawn at {}x{} at ({}, {})) went to no game", d.width, d.height, d.x, d.y)));
+                            self.notes.push((focus, format!("session: a click at ({cx}, {cy}) beside the frames (drawn at {}x{} at ({}, {})) went to no game", d.width, d.height, d.x, d.y)));
                         }
                         return false;
                     }
@@ -2599,10 +3266,10 @@ mod win {
                         return false;
                     };
                     let screen_pt = POINT { x: sx, y: sy };
-                    if self.cursor_screen.len() <= *focus {
-                        self.cursor_screen.resize(*focus + 1, None);
+                    if self.cursor_screen.len() <= focus {
+                        self.cursor_screen.resize(focus + 1, None);
                     }
-                    self.cursor_screen[*focus] = Some((screen_pt.x, screen_pt.y));
+                    self.cursor_screen[focus] = Some((screen_pt.x, screen_pt.y));
                     let lp = if is_wheel {
                         ((screen_pt.x as u16 as u32) | ((screen_pt.y as u16 as u32) << 16)) as LPARAM
                     } else {
@@ -2615,28 +3282,28 @@ mod win {
                     // flight in the game's posted queue once its hook acknowledges moves;
                     // the hook refreshes lparam from the live hardware cursor on delivery.
                     if msg == WM_MOUSEMOVE
-                        && let Some(ch) = instances.get(*focus).and_then(|inst| inst.input.as_ref()).and_then(|b| b.cursor_channel())
+                        && let Some(ch) = instances.get(focus).and_then(|inst| inst.input.as_ref()).and_then(|b| b.cursor_channel())
                     {
                         let seq = ch.record_move(w as u32, gx, gy);
-                        if self.last_move_posted.len() <= *focus {
-                            self.last_move_posted.resize(*focus + 1, 0);
-                            self.last_move_at.resize(*focus + 1, Instant::now());
+                        if self.last_move_posted.len() <= focus {
+                            self.last_move_posted.resize(focus + 1, 0);
+                            self.last_move_at.resize(focus + 1, Instant::now());
                         }
-                        let last = self.last_move_posted[*focus];
+                        let last = self.last_move_posted[focus];
                         let in_flight = ch.coalescing_active()
                             && last != 0
                             && !ch.is_move_acked(last)
-                            && self.last_move_at[*focus].elapsed() < Duration::from_millis(16);
+                            && self.last_move_at[focus].elapsed() < Duration::from_millis(16);
                         if in_flight {
                             return true;
                         }
-                        self.last_move_posted[*focus] = seq;
-                        self.last_move_at[*focus] = Instant::now();
+                        self.last_move_posted[focus] = seq;
+                        self.last_move_at[focus] = Instant::now();
                     }
                     unsafe { PostMessageW(src, msg, w, lp) };
                 }
                 ForwardedInput::Key { msg, w, l } => {
-                    let Some(Some(s)) = self.shown.get(*focus) else { return false };
+                    let Some(Some(s)) = self.shown.get(focus) else { return false };
                     let src = s.source as isize;
                     // This window's message loop already made the key's WM_CHAR, posted
                     // next: the mark keeps the game's TranslateMessage from making it
@@ -2737,15 +3404,22 @@ mod win {
             if self.confined.is_some() {
                 unsafe { ClipCursor(std::ptr::null()) };
             }
-            HIDE_POINTER.store(false, Ordering::Relaxed);
-            OVERLAY_OWNS_POINTER.store(false, Ordering::Relaxed);
-            IDLE_HIDE_POINTER.store(false, Ordering::Relaxed);
-            CONFINED_POINTER.store(false, Ordering::Relaxed);
-            FORCE_HIDE_POINTER.store(false, Ordering::Relaxed);
-            CURSOR_DIRTY.store(false, Ordering::Relaxed);
-            if let Some(old) = take_game_cursor(0, 0, None) {
-                unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_ARROW)) };
-                drop_game_cursor(old);
+            let last_output = if let Ok(mut list) = compositor_hwnds().lock() {
+                list.retain(|&h| h != self.hwnd as usize);
+                list.is_empty()
+            } else {
+                true
+            };
+            if last_output {
+                HIDE_POINTER.store(false, Ordering::Relaxed);
+                OVERLAY_OWNS_POINTER.store(false, Ordering::Relaxed);
+                IDLE_HIDE_POINTER.store(false, Ordering::Relaxed);
+                CONFINED_POINTER.store(false, Ordering::Relaxed);
+                FORCE_HIDE_POINTER.store(false, Ordering::Relaxed);
+                if let Some(old) = take_game_cursor(0, 0, None) {
+                    unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_ARROW)) };
+                    drop_game_cursor(old);
+                }
             }
             // The drawing thread goes before the window it draws in; one that won't stop
             // keeps the window (hidden), rather than presenting to a destroyed one.
@@ -2779,10 +3453,15 @@ mod win {
                 }
             }
             unsafe {
+                SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
                 if stopped {
                     DestroyWindow(self.hwnd);
                 } else {
                     ShowWindow(self.hwnd, SW_HIDE);
+                }
+                if !self.wdata.is_null() {
+                    drop(Box::from_raw(self.wdata));
+                    self.wdata = std::ptr::null_mut();
                 }
                 if !self.icon_big.is_null() {
                     DestroyIcon(self.icon_big);
@@ -2836,7 +3515,7 @@ mod win {
         #[test]
         fn presses_and_releases_pair_up() {
             let key = |msg, w| ForwardedInput::Key { msg, w, l: 0 };
-            let mouse = |msg, w, down| ForwardedInput::Mouse { msg, w, cx: 0, cy: 0, is_wheel: false, is_button_down: down };
+            let mouse = |msg, w, down| ForwardedInput::Mouse { monitor: 0, msg, w, cx: 0, cy: 0, is_wheel: false, is_button_down: down };
             assert_eq!(pressed(&key(WM_KEYDOWN, 0x57)), Some(Held::Key(0x57)));
             assert_eq!(released(&key(WM_KEYUP, 0x57)), Some(Held::Key(0x57)));
             assert_eq!(pressed(&key(WM_SYSKEYDOWN, 0x12)), released(&key(WM_SYSKEYUP, 0x12)));
@@ -3063,5 +3742,44 @@ mod tests {
         slots[0].aspect = peerparty_protocol::session::VirtualAspect::Ratio { num: 4, den: 3 };
         pip.set_layout(LayoutPreset::Slots(slots));
         assert_eq!(pip.virtual_size(0), Some((1440, 1080)));
+    }
+
+    #[test]
+    fn multi_monitor_splits_panes_across_monitors_with_independent_bounds_and_dpi() {
+        let tv = MonitorBounds { x: 0, y: 0, width: 3840, height: 2160, dpi: 192 };
+        let deck = MonitorBounds { x: 3840, y: 400, width: 1280, height: 800, dpi: 96 };
+        let mut c = CompositorWindow::new_multi(LayoutPreset::MultiMonitor, vec![tv, deck], 3);
+        assert_eq!(c.monitors().len(), 2);
+        // 3 players across 2 monitors: 2 on TV (side by side), 1 full-screen on Deck.
+        assert_eq!(c.pane_monitor(0), 0);
+        assert_eq!(c.pane_monitor(1), 0);
+        assert_eq!(c.pane_monitor(2), 1);
+        assert_eq!(c.panes()[0], r(0, 0, 1920, 2160));
+        assert_eq!(c.panes()[1], r(1920, 0, 1920, 2160));
+        assert_eq!(c.panes()[2], r(0, 0, 1280, 800));
+        assert_eq!(c.screen_pane(2), Some(r(3840, 400, 1280, 800)));
+        assert_eq!(c.pane_at_on(0, 2000, 500), Some(1));
+        assert_eq!(c.pane_at_on(1, 500, 500), Some(2));
+        assert_eq!(c.pane_at_on(1, 2000, 500), None);
+        // Syncing instances sends each copy its hosting monitor's screen rect and DPI.
+        let mut instances: Vec<InstanceConn> = (0..3).map(|i| InstanceConn::detached(InstanceSpec::solo(InstanceId(i), i))).collect();
+        assert_eq!(c.sync_instances(&mut instances), 3);
+        assert_eq!(instances[0].spec.dpi, Some(192));
+        assert_eq!(instances[2].spec.dpi, Some(96));
+        assert_eq!(instances[2].spec.pane, Some(r(3840, 400, 1280, 800)));
+        // Zooming pane 2 fills monitor 1 and hides panes on monitor 0.
+        c.focus_pane(2);
+        c.set_zoomed(true);
+        assert_eq!(c.display_panes(), [HIDDEN, HIDDEN, r(0, 0, 1280, 800)]);
+        assert_eq!(c.pane_at_on(0, 500, 500), None);
+        assert_eq!(c.pane_at_on(1, 500, 500), Some(2));
+        // Cycling layouts includes MultiMonitor when >= 2 monitors are present.
+        c.set_zoomed(false);
+        c.set_layout(LayoutPreset::Vertical);
+        assert_eq!(c.cycle_layout(), &LayoutPreset::Grid2x2);
+        assert_eq!(c.cycle_layout(), &LayoutPreset::MultiMonitor);
+        assert_eq!(c.cycle_layout(), &LayoutPreset::TopTwo);
+        assert_eq!(c.cycle_layout(), &LayoutPreset::BottomTwo);
+        assert_eq!(c.cycle_layout(), &LayoutPreset::Horizontal);
     }
 }

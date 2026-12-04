@@ -10,8 +10,10 @@
 
 use crate::host::pad::{BACK, DOWN, EAST, HOME, LB, LEFT, LSTICK, NORTH, RB, RIGHT, RSTICK, SOUTH, START, State, UP, WEST};
 
-/// `struct input_event` on 64-bit Linux: a `timeval` (two 64-bit words), then type,
-/// code and value.
+/// `struct input_event`: `timeval` (two `c_long` words), then type (u16), code (u16), value (i32).
+#[cfg(unix)]
+pub const EVENT_SIZE: usize = std::mem::size_of::<libc::input_event>();
+#[cfg(not(unix))]
 pub const EVENT_SIZE: usize = 24;
 
 pub const EV_SYN: u16 = 0x00;
@@ -227,7 +229,17 @@ impl Translate {
 }
 
 #[cfg(unix)]
-pub use device::scan;
+pub use device::{list_kbm_devices, scan};
+
+/// Stable 64-bit FNV-1a hash for `EVIOCGUNIQ` / `EVIOCGPHYS` device pinning keys.
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
 
 /// Finding and reading the devices.
 #[cfg(unix)]
@@ -237,8 +249,9 @@ mod device {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
-    use super::{AbsRange, BTN_SOUTH, EVENT_SIZE, Ranges, Translate, events};
-    use crate::host::pad::{DeviceKind, Hid, State, Threads, style_of};
+    use super::{AbsRange, BTN_SOUTH, EVENT_SIZE, Ranges, Translate, events, fnv1a64};
+    use crate::host::input_hub::{KbmDeviceInfo, KbmKind};
+    use crate::host::pad::{DeviceKind, Hid, Threads, style_of};
 
     /// How long a reader waits for its device before looking at `Threads::stopping`.
     const POLL_MS: i32 = 100;
@@ -250,14 +263,108 @@ mod device {
 
     /// `EVIOCGID`: bus, vendor, product, version.
     const EVIOCGID: libc::c_ulong = ior(0x02, 8);
+    /// `EVIOCGNAME(128)`: the device's name.
+    const EVIOCGNAME: libc::c_ulong = ior(0x06, 128);
+    /// `EVIOCGPHYS(128)`: physical USB/Bluetooth topology path (for `inst_key`).
+    const EVIOCGPHYS: libc::c_ulong = ior(0x07, 128);
+    /// `EVIOCGUNIQ(128)`: unique hardware serial / MAC address (for `serial_key`).
+    const EVIOCGUNIQ: libc::c_ulong = ior(0x08, 128);
+    /// `EVIOCGKEY(96)`: current live key/button state bitmap on open.
+    const EVIOCGKEY: libc::c_ulong = ior(0x18, 96);
+    /// `EVIOCGBIT(0, 4)`: supported event types (`EV_KEY`, `EV_REL`, `EV_ABS`).
+    const EVIOCGBIT_EV: libc::c_ulong = ior(0x20, 4);
     /// `EVIOCGBIT(EV_KEY, 96)`: which keys and buttons it has (KEY_MAX is 0x2ff).
     const EVIOCGBIT_KEY: libc::c_ulong = ior(0x21, 96);
     /// `EVIOCGABS(axis)`: an axis's value, minimum, maximum, fuzz, flat, resolution.
     const fn eviocgabs(axis: u16) -> libc::c_ulong {
         ior(0x40 + axis as u32, 24)
     }
-    /// `EVIOCGNAME(128)`: the device's name.
-    const EVIOCGNAME: libc::c_ulong = ior(0x06, 128);
+
+    fn read_ioctl_str(fd: libc::c_int, req: libc::c_ulong) -> String {
+        let mut buf = [0u8; 128];
+        if unsafe { libc::ioctl(fd, req, buf.as_mut_ptr()) } > 0 {
+            let n = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+            String::from_utf8_lossy(&buf[..n]).trim().to_string()
+        } else {
+            String::new()
+        }
+    }
+
+    fn classify_kind(product: &str, keys: &[u8; 96]) -> DeviceKind {
+        let lower = product.to_ascii_lowercase();
+        let has = |code: u16| keys[usize::from(code / 8)] & (1 << (code % 8)) != 0;
+        // BTN_GEAR_DOWN (0x150) / BTN_GEAR_UP (0x151) or steering-wheel product names.
+        if has(0x150) || has(0x151) || lower.contains("wheel") || lower.contains("driving force") || lower.contains("fanatec") {
+            return DeviceKind::Wheel;
+        }
+        if lower.contains("hotas") || lower.contains("flight") || lower.contains("joystick") {
+            return DeviceKind::FlightStick;
+        }
+        DeviceKind::Gamepad
+    }
+
+    /// Enumerates physical keyboards and mice visible in `/dev/input/event*` for Input Stage.
+    pub fn list_kbm_devices() -> Vec<KbmDeviceInfo> {
+        let Ok(dir) = std::fs::read_dir("/dev/input") else { return Vec::new() };
+        let mut paths: Vec<String> = dir
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("event"))
+            .map(|e| e.path().to_string_lossy().into_owned())
+            .collect();
+        paths.sort();
+        let mut out = Vec::new();
+        for path in paths {
+            let Ok(file) = std::fs::File::open(&path) else { continue };
+            let fd = file.as_raw_fd();
+            let mut ev_bits = [0u8; 4];
+            let mut keys = [0u8; 96];
+            if unsafe { libc::ioctl(fd, EVIOCGBIT_EV, ev_bits.as_mut_ptr()) } < 0
+                || unsafe { libc::ioctl(fd, EVIOCGBIT_KEY, keys.as_mut_ptr()) } < 0
+            {
+                continue;
+            }
+            let has_ev = |ev: u8| ev_bits[usize::from(ev / 8)] & (1 << (ev % 8)) != 0;
+            let has_key = |code: u16| keys[usize::from(code / 8)] & (1 << (code % 8)) != 0;
+            // Skip gamepads (BTN_SOUTH).
+            if has_key(BTN_SOUTH) {
+                continue;
+            }
+            let is_kb = has_ev(1) && has_key(30) && has_key(28); // KEY_A (30) + KEY_ENTER (28)
+            let is_mouse = has_ev(2) && has_key(0x110); // EV_REL (2) + BTN_LEFT (0x110)
+            if !is_kb && !is_mouse {
+                continue;
+            }
+            let label = read_ioctl_str(fd, EVIOCGNAME);
+            let phys = read_ioctl_str(fd, EVIOCGPHYS);
+            let uniq = read_ioctl_str(fd, EVIOCGUNIQ);
+            let key_seed = if !uniq.is_empty() { uniq.as_str() } else if !phys.is_empty() { phys.as_str() } else { path.as_str() };
+            let key = fnv1a64(key_seed.as_bytes()).max(1);
+            if is_kb {
+                out.push(KbmDeviceInfo {
+                    key,
+                    token: format!("kb:{key:016x}"),
+                    kind: KbmKind::Keyboard,
+                    label: if label.is_empty() { format!("Keyboard ({path})") } else { label.clone() },
+                    badge: if phys.contains("usb") { "USB".into() } else { "evdev".into() },
+                    active: false,
+                    last_activity: String::new(),
+                });
+            }
+            if is_mouse {
+                let mkey = if is_kb { key.wrapping_mul(0x9e37_79b9_7f4a_7c15).max(1) } else { key };
+                out.push(KbmDeviceInfo {
+                    key: mkey,
+                    token: format!("mouse:{mkey:016x}"),
+                    kind: KbmKind::Mouse,
+                    label: if label.is_empty() { format!("Mouse ({path})") } else { label },
+                    badge: if phys.contains("usb") { "USB".into() } else { "evdev".into() },
+                    active: false,
+                    last_activity: String::new(),
+                });
+            }
+        }
+        out
+    }
 
     /// Opens every gamepad in `/dev/input` not read yet, each read on one of `threads`.
     pub fn scan(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>) {
@@ -295,34 +402,70 @@ mod device {
         if unsafe { libc::ioctl(fd, EVIOCGID, id.as_mut_ptr()) } < 0 {
             return;
         }
+        let (bus, vid, pid) = (id[0], id[1], id[2]);
+        let product = read_ioctl_str(fd, EVIOCGNAME);
+        let phys = read_ioctl_str(fd, EVIOCGPHYS);
+        let uniq = read_ioctl_str(fd, EVIOCGUNIQ);
+        // Deduplicate Steam Input virtual uinput pads (BUS_VIRTUAL = 0x06) when a physical
+        // controller with the same vendor/product is already tracked, preventing double-seating.
+        if bus == 0x06
+            && product.to_ascii_lowercase().contains("microsoft x-box")
+            && list.lock().unwrap().iter().any(|h| h.alive.load(Ordering::Relaxed) && h.inst_key != 0)
+        {
+            return;
+        }
+        let serial_key = if !uniq.is_empty() { fnv1a64(uniq.as_bytes()) } else { 0 };
+        let inst_key = if !phys.is_empty() { fnv1a64(phys.as_bytes()) } else { fnv1a64(path.as_bytes()) };
+        let kind = classify_kind(&product, &keys);
+
         let range = |axis: u16| {
             let mut info = [0i32; 6];
-            (unsafe { libc::ioctl(fd, eviocgabs(axis), info.as_mut_ptr()) } >= 0 && info[2] > info[1]).then_some(AbsRange { min: info[1], max: info[2] })
+            (unsafe { libc::ioctl(fd, eviocgabs(axis), info.as_mut_ptr()) } >= 0 && info[2] > info[1]).then_some((AbsRange { min: info[1], max: info[2] }, info[0]))
         };
         let default = Ranges::default();
+        let ax_x = range(super::ABS_X);
+        let ax_y = range(super::ABS_Y);
+        let ax_rx = range(super::ABS_RX);
+        let ax_ry = range(super::ABS_RY);
+        let ax_z = range(super::ABS_Z);
+        let ax_rz = range(super::ABS_RZ);
         let ranges = Ranges {
-            x: range(super::ABS_X).unwrap_or(default.x),
-            y: range(super::ABS_Y).unwrap_or(default.y),
-            rx: range(super::ABS_RX).unwrap_or(default.rx),
-            ry: range(super::ABS_RY).unwrap_or(default.ry),
-            z: range(super::ABS_Z).unwrap_or(default.z),
-            rz: range(super::ABS_RZ).unwrap_or(default.rz),
+            x: ax_x.map_or(default.x, |r| r.0),
+            y: ax_y.map_or(default.y, |r| r.0),
+            rx: ax_rx.map_or(default.rx, |r| r.0),
+            ry: ax_ry.map_or(default.ry, |r| r.0),
+            z: ax_z.map_or(default.z, |r| r.0),
+            rz: ax_rz.map_or(default.rz, |r| r.0),
         };
-        let (vid, pid) = (id[1], id[2]);
-        let mut name = [0u8; 128];
-        let product = if unsafe { libc::ioctl(fd, EVIOCGNAME, name.as_mut_ptr()) } > 0 {
-            let n = name.iter().position(|&b| b == 0).unwrap_or(name.len());
-            String::from_utf8_lossy(&name[..n]).trim().to_string()
-        } else {
-            String::new()
-        };
-        let state = Arc::new(Mutex::new(State::default()));
+        // Seed initial translator state from live EVIOCGKEY + EVIOCGABS values.
+        let mut init_t = Translate::new(ranges);
+        let mut live_keys = [0u8; 96];
+        if unsafe { libc::ioctl(fd, EVIOCGKEY, live_keys.as_mut_ptr()) } >= 0 {
+            for code in 0x130u16..=0x13e {
+                if live_keys[usize::from(code / 8)] & (1 << (code % 8)) != 0 {
+                    init_t.apply(super::Event { kind: super::EV_KEY, code, value: 1 });
+                }
+            }
+        }
+        for (code, val) in [
+            (super::ABS_X, ax_x.map(|r| r.1)),
+            (super::ABS_Y, ax_y.map(|r| r.1)),
+            (super::ABS_RX, ax_rx.map(|r| r.1)),
+            (super::ABS_RY, ax_ry.map(|r| r.1)),
+            (super::ABS_Z, ax_z.map(|r| r.1)),
+            (super::ABS_RZ, ax_rz.map(|r| r.1)),
+        ] {
+            if let Some(v) = val {
+                init_t.apply(super::Event { kind: super::EV_ABS, code, value: v });
+            }
+        }
+        let state = Arc::new(Mutex::new(init_t.state()));
         let alive = Arc::new(AtomicBool::new(true));
-        list.lock().unwrap().push(Hid { path, vid, pid, product, style: style_of(vid), kind: DeviceKind::Gamepad, state: state.clone(), alive: alive.clone(), home: true, stick: 0, serial_key: 0, inst_key: 0 });
+        list.lock().unwrap().push(Hid { path, vid, pid, product, style: style_of(vid), kind, state: state.clone(), alive: alive.clone(), home: true, stick: 0, serial_key, inst_key });
         let (stop, reader_alive) = (threads.clone(), alive.clone());
         let read = move || {
             let alive = reader_alive;
-            let mut t = Translate::new(ranges);
+            let mut t = init_t;
             let mut buf = [0u8; EVENT_SIZE * 64];
             // Reads end when the device goes (unplugged, or its access taken away), or
             // when the pads are dropped: a quiet device is waited on in short `poll`s.

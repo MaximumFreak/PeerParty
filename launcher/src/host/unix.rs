@@ -1,16 +1,16 @@
-//! The overlay host's Windows-only parts, as they are off Windows: there the game is a
-//! Windows program under Wine, usually inside Gamescope, so the overlay is drawn inside
-//! the game's frames (frame.rs) and worked with controllers (pad.rs, from evdev). Nothing
-//! here is needed for that:
+//! The overlay host's Unix/Linux input, window, and Game Bar shims.
 //!
-//! - `input`: Windows' low-level keyboard and mouse hooks. None here: no keys or mouse
-//!   come in, and the opening hotkeys are left to the game.
-//! - `window`: the layered window over the game. None can show over a game in Gamescope.
-//! - `gamebar`: Windows' Game Bar. There's none.
+//! - `input`: thread-safe event queue and live key-state bitmap fed by the Linux X11
+//!   compositor window (`x11.rs`), powering `Shift+Tab`, `Ctrl+Alt+*`, `Esc`, and
+//!   mouse/keyboard editing inside Layout Studio and overlays on Linux/SteamOS.
+//! - `window`: layered overlay window placeholder (on Linux/SteamOS, overlays go inside
+//!   the game's frames via `frame.rs` or onto the Vulkan compositor swap chain).
+//! - `gamebar`: Windows Game Bar stub (not present on Linux).
 
 pub mod input {
-    /// What the host takes from the hooks on Windows; matched there, never made here.
-    #[allow(dead_code)]
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub enum Input {
         Key { vk: u32, down: bool },
@@ -19,35 +19,131 @@ pub mod input {
         Wheel(f32),
     }
 
+    static CAPTURED: AtomicBool = AtomicBool::new(false);
+    static KEYS_DOWN: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
+    static HOTKEY_HIT: AtomicU32 = AtomicU32::new(0);
+    static WATCHED_HOTKEYS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+    static QUEUE: Mutex<Vec<Input>> = Mutex::new(Vec::new());
+
     pub fn heartbeat() {}
 
     pub fn start() {}
 
-    pub fn capture(_on: bool) {}
+    pub fn capture(on: bool) {
+        let was = CAPTURED.swap(on, Ordering::AcqRel);
+        if was && !on {
+            if let Ok(mut q) = QUEUE.lock() {
+                q.clear();
+            }
+        }
+    }
 
-    pub fn watch_hotkeys(_vks: &[u32]) {}
+    pub fn is_captured() -> bool {
+        CAPTURED.load(Ordering::Acquire)
+    }
+
+    pub fn watch_hotkeys(vks: &[u32]) {
+        if let Ok(mut w) = WATCHED_HOTKEYS.lock() {
+            w.clear();
+            w.extend_from_slice(vks);
+        }
+    }
 
     pub fn take_hotkey() -> Option<u32> {
-        None
+        let v = HOTKEY_HIT.swap(0, Ordering::AcqRel);
+        (v != 0).then_some(v)
     }
 
     pub fn take() -> Vec<Input> {
-        Vec::new()
+        QUEUE.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default()
     }
 
     pub fn pending() -> bool {
-        false
+        QUEUE.lock().is_ok_and(|q| !q.is_empty())
+    }
+
+    pub fn key_down(vk: i32) -> bool {
+        usize::try_from(vk).ok().and_then(|i| KEYS_DOWN.get(i)).is_some_and(|b| b.load(Ordering::Acquire))
     }
 
     pub fn alt_down() -> bool {
-        false
+        key_down(0x12) || key_down(0xA4) || key_down(0xA5)
+    }
+
+    pub fn push_key(vk: u32, down: bool) {
+        if let Some(slot) = KEYS_DOWN.get(vk as usize) {
+            slot.store(down, Ordering::Release);
+        }
+        // Mirror L/R modifiers onto generic Shift/Ctrl/Alt VKs expected by `host/mod.rs`.
+        match vk {
+            0xA0 | 0xA1 => KEYS_DOWN[0x10].store(key_down(0xA0) || key_down(0xA1), Ordering::Release),
+            0xA2 | 0xA3 => KEYS_DOWN[0x11].store(key_down(0xA2) || key_down(0xA3), Ordering::Release),
+            0xA4 | 0xA5 => KEYS_DOWN[0x12].store(key_down(0xA4) || key_down(0xA5), Ordering::Release),
+            _ => {}
+        }
+        if is_captured() {
+            if let Ok(mut q) = QUEUE.lock() {
+                if q.len() < 512 {
+                    q.push(Input::Key { vk, down });
+                }
+            }
+        } else if down && key_down(0x10) && !alt_down() {
+            if WATCHED_HOTKEYS.lock().is_ok_and(|w| w.contains(&vk)) {
+                HOTKEY_HIT.store(vk, Ordering::Release);
+            }
+        }
+    }
+
+    pub fn push_move(dx: i32, dy: i32) {
+        if !is_captured() || (dx == 0 && dy == 0) {
+            return;
+        }
+        if let Ok(mut q) = QUEUE.lock() {
+            if let Some(Input::Move { dx: px, dy: py }) = q.last_mut() {
+                *px = px.saturating_add(dx);
+                *py = py.saturating_add(dy);
+                return;
+            }
+            if q.len() < 512 {
+                q.push(Input::Move { dx, dy });
+            }
+        }
+    }
+
+    pub fn push_button(left: bool, down: bool) {
+        if !is_captured() {
+            return;
+        }
+        if let Ok(mut q) = QUEUE.lock() {
+            if q.len() < 512 {
+                q.push(Input::Button { left, down });
+            }
+        }
+    }
+
+    pub fn push_wheel(delta: f32) {
+        if !is_captured() || delta == 0.0 {
+            return;
+        }
+        if let Ok(mut q) = QUEUE.lock() {
+            if q.len() < 512 {
+                q.push(Input::Wheel(delta));
+            }
+        }
+    }
+
+    pub fn clear_keys() {
+        for b in &KEYS_DOWN {
+            b.store(false, Ordering::Release);
+        }
     }
 }
 
 pub mod window {
     use crate::host::raster::Canvas;
 
-    /// Never made (`new` is None): the overlay goes into the game's frames instead.
+    /// Never made (`new` is None): on Linux, overlays go into the game's frames or the
+    /// Vulkan compositor swap chain instead.
     #[allow(dead_code)]
     pub struct Layered(());
 

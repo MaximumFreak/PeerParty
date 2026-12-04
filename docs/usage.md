@@ -40,18 +40,18 @@ The sidebar has three places:
 - **Library**: the games, as covers or a list, with filters (All, Recent, each store,
   Games folder, Added, Hidden) and a search (Ctrl+F) that looks through All whichever
   filter is picked (from Hidden, through the hidden games). A game's panel has its
-  poster, Play, the number of players on this PC (at 2–4 a card with **Split screen** to
-  keep every player in one shared window, its layout, monitor and what each player plays
-  with, or separate windows at 2 players with **Second instance starts after**, and the
-  players' names), **Copy Player
-  1's saves to Player N** (or to the other players in split screen; shown at 2–4 players, or at 1 once an instance runs and Play
+  poster, Play, the number of players on this PC (at 2–16 a card with **Split screen** to
+  keep every player in one shared window or across multiple monitors, its layout, monitor
+  preview and what each player plays with, or separate windows at 2 players with **Second
+  instance starts after**, and the players' names), **Copy Player
+  1's saves to Player N** (or to the other players in split screen; shown at 2–16 players, or at 1 once an instance runs and Play
   has become **Start another instance**, and not while an instance counts down; for
   the next instance only: it turns itself
   off once used, when no instance is left at 1 player, and every time the launcher
   starts, and warns that a save the new instance already has is replaced, with a
   backup kept), and **Player 2's name** (shown at 2 players, or once an instance runs;
   the name the second instance on this PC goes by, `PEERPARTY_OTHER_NAME`; players 3
-  and 4 in split screen). While the
+  to 16 in split screen). While the
   second instance waits, Play reads **Start instance 2 now** and the Now playing card has
   Start now and Cancel. The Now playing card's **Close all** (after a yes) closes every
   game the window started, each instance: their windows are asked to close, and what
@@ -64,7 +64,7 @@ The sidebar has three places:
   `peerparty` command and a .bat shortcut). A dot on a folded section says something in
   it differs from the recommended. Double-click or Enter plays; right-click for Hide
   and the shortcut.
-- **Play together**: player names (yours, and players 2–4 on this PC) and who can join
+- **Play together**: player names (yours, and players 2–16 on this PC) and who can join
   you in every game. People on your network always can; **Friends online** makes or
   joins a room code (copy, show, leave); **Anyone online** turns on public sessions
   (with the name strangers see, voice with them, and the blocked players; what
@@ -95,7 +95,10 @@ Settings), and LB / RB also switch Settings' sections. The bottom line shows the
 buttons while a controller is in use. A button held or pressed as the window comes to
 the front (or in its first 0.4 s there) needs a fresh press, and A doesn't start
 another game for 5 s after the controller started one. Keyboard: Tab and the arrow keys
-move, Enter presses, Esc goes back.
+move, Enter presses, Esc goes back. On handhelds, Big Picture / Gamescope sessions,
+narrow windows, or when `PEERPARTY_COUCH=1` is set, the window switches to a
+controller-first Couch layout with a top `LB`/`RB` navigation bar (`PEERPARTY_COUCH=0`
+keeps the desktop sidebar).
 
 The window speaks the Windows display language (English, German, Spanish, French,
 Italian, Dutch, Polish, Brazilian Portuguese, Russian, Ukrainian, Turkish, Japanese,
@@ -249,11 +252,13 @@ both.
   as a single-instance check (Unity's, or one whose name says "instance" or holds the
   game's program name; stores' and Windows' own are left alone) is made per copy, and
   FindWindow doesn't find the other copy's windows.
-- `--split-screen`: start two to four copies on this PC in one shared split-screen
-  window. Its options, keys and Layout Studio are under **Split screen**, below.
+- `--split-screen`: start up to 16 copies on this PC in one shared split-screen
+  window or spread across multiple monitors. Its options, keys and Layout Studio are under
+  **Split screen**, below.
 - **Players' saves.** Player 1 plays with the game's saves where the game keeps them,
-  as it does alone. Players 2 to 4 each have their own, in PeerParty's folder
-  (`%LOCALAPPDATA%\peerparty\saves\<game>\player-N`): files the game keeps in
+  as it does alone. Players 2 to 16 each have their own, in PeerParty's folder
+  (`%LOCALAPPDATA%\peerparty\saves\<game>\player-N` on Windows, or under the Proton/Wine
+  prefix's `drive_c/users/` folders on Linux): files the game keeps in
   `AppData\LocalLow`, `AppData\Local`, `AppData\Roaming`, Documents, Saved Games and
   Steam's `userdata`, its registry settings under `HKCU\Software\<company>` (Unity's
   PlayerPrefs), and its Steam Cloud files. A new player starts with none (the game
@@ -272,7 +277,7 @@ both.
   be playing once at a time. When where player 1's saves are isn't known yet (the game
   hasn't run with two players), **Pick save folder…** says so. The same on the command
   line: `--saves`, `--copy-save FROM TO`, `--swap-saves A B`, `--reset-save N` and
-  `--restore-save N BACKUP`, players numbered 1 to 4. Saves made by an older PeerParty
+  `--restore-save N BACKUP`, players numbered 1 to 16. Saves made by an older PeerParty
   beside player 1's (`<save>.peerparty-2`) are taken over the first time the game uses
   that folder.
 - `--copy-saves`: later players start from a copy of player 1's saves, for games that
@@ -306,7 +311,7 @@ both.
 - `PEERPARTY_VIVOX=0` / `=1`: never / always answer Vivox voice chat on the LAN
   (default: whenever Unity Gaming Services are answered locally, since Vivox would
   refuse that sign-in).
-- `PEERPARTY_SEPARATE_SAVES=0` (the Saves card's "Shared with Player 1"): players 2 to 4
+- `PEERPARTY_SEPARATE_SAVES=0` (the Saves card's "Shared with Player 1"): players 2 to 16
   play with player 1's saves, as one player would.
 - `PEERPARTY_SAVE_PATHS=dir;dir`: more folders that are the game's saves (each player
   gets its own copy of them); `PEERPARTY_SHARED_SAVE_PATHS=dir;dir`: folders every
@@ -791,24 +796,32 @@ When a player drops out of a match, the game's logs say whose side gave up:
 
 ### Split screen
 
-Two to four copies of a game on this PC share one window, one pane per player. Start
-them from a game's panel (Players 2–4 with **Split screen** on, a layout and a monitor)
-or from a prompt:
+Two to sixteen copies of a game on this PC share one borderless window, or spread across
+multiple connected monitors, with one pane per player. Start them from a game's panel
+(Players 2–16 with **Split screen** on, a layout, optional multi-monitor placement preview
+where clicking a player tile moves them to the next monitor, and a primary monitor) or
+from a prompt:
 
 ```
-peerparty --split-screen [--instances 1..4] [--layout L] [--monitor N] [--inputs auto|kbm|pad,...] [--no-kbm] [--stagger smart|0..60] [--no-sync] [--fps 0|1/2|1/3|15..240] [--render-scale 50..100] [--no-upscale] [--no-vram-budget] [--no-cpu-balance] [--names A,B,...] <game.exe> [args...]
+peerparty --split-screen [--instances 1..16] [--layout L] [--monitor N] [--inputs auto|kbm|pad,...] [--no-kbm] [--stagger smart|0..60] [--no-sync] [--fps 0|1/2|1/3|15..240] [--render-scale 50..100] [--no-upscale] [--no-vram-budget] [--no-cpu-balance] [--names A,B,...] <game.exe> [args...]
 ```
 
-- `--instances N`: how many copies (default 2).
-- `--layout horizontal|vertical|top2|bottom2|grid|slots:...`: side by side, top and
-  bottom, two on top and one wide below (`top2`, the default at 3 players), one on top
-  and two below (`bottom2`), a 2×2 grid (the default at 4). `slots:x,y,w,h,fit,ratio,z;...`
-  is a layout of your own, one pane per player, in ten-thousandths of the window
-  (`slots:0,0,5000,10000,fit,match,0;5000,0,5000,10000,fit,match,0` is side by side):
-  Layout Studio writes one when you keep a layout, and the game's panel then shows it
-  as Custom.
-- `--monitor N`: the monitor the window opens on (1 the main one, 2.. the others, left
-  to right).
+- `--instances N`: how many copies (1–16, default 2).
+- `--layout horizontal|vertical|top2|bottom2|grid|monitors|slots:...`: side by side, top
+  and bottom, two on top and one wide below (`top2`, the default at 3 players), one on top
+  and two below (`bottom2`), a grid (`grid`, 2×2 at 4 and adaptive rows/columns up to 16),
+  or `monitors` (**Across monitors**, which deals players evenly across all connected
+  monitors and tiles each monitor on its own). `slots:x,y,w,h,fit,ratio,z[,mM];...` is a
+  layout of your own, one pane per player, in ten-thousandths of its monitor
+  (`slots:0,0,5000,10000,fit,match,0;5000,0,5000,10000,fit,match,0` is side by side on
+  monitor 0, and `,m1` places a pane on the second monitor): Layout Studio and the game
+  panel's visual preview write one when you keep a layout, and the game's panel then shows
+  it as Custom.
+- `--monitor N`: the primary monitor the session opens on (1 the main one, 2.. the others,
+  left to right). When a layout puts panes on more than one monitor (`--layout monitors`,
+  or panes moved in the preview or Layout Studio), each used monitor gets its own
+  borderless output window and independent GPU compositor thread matching that monitor's
+  resolution, DPI, refresh rate and HDR mode.
 - `--inputs auto|kbm|pad,...`: what each player plays with, in player order. `kbm` the
   keyboard and mouse and never a controller (the session starts with that pane
   focused), `pad` a controller, `auto` (the default) a controller, passing over a player
@@ -827,7 +840,7 @@ peerparty --split-screen [--instances 1..4] [--layout L] [--monitor N] [--inputs
 - `--fps 0|1/2|1/3|15..240`: caps each copy's frame rate (`0` matches the display
   refresh; `1/2` / `half` and `1/3` / `third` use hardware fractional VSync on the
   compositor for judder-free pacing on fixed-refresh displays; `15..240` sets a fixed FPS
-  cap). Useful on high-refresh or non-VRR monitors so two to four copies pace evenly
+  cap). Useful on high-refresh or non-VRR monitors so multiple copies pace evenly
   instead of fighting for full refresh rate.
 - `--render-scale 50..100`: renders each copy below its pane's pixel size (`100`, the
   default, renders native) to cut GPU load and render-target VRAM, then scales it up in
@@ -842,7 +855,7 @@ peerparty --split-screen [--instances 1..4] [--layout L] [--monitor N] [--inputs
   reported worker core counts to reduce thread contention.
 - `--names A,B,...`: names of their own, in player order (a blank one keeps the usual:
   player 1 `PEERPARTY_NAME`, player 2 `PEERPARTY_OTHER_NAME`, then "name (3)").
-- `--player N` is for one copy: it plays alone as player N (1–4), with that player's
+- `--player N` is for one copy: it plays alone as player N (1–16), with that player's
   saves and name (**Players' saves**, above). It can't be given with `--split-screen`,
   which gives each copy its player.
 
@@ -863,18 +876,20 @@ controller plays with the keyboard and mouse: the next controller used goes to a
 player first, and to them only once the others have one.
 
 The keyboard and mouse start with player 1 (or the player given them with `--inputs`)
-and move when a player clicks a pane, presses `Ctrl+Alt+1`–`4` or uses the overlay, or
-switches to a copy's window: not when a copy's window comes to the front by itself as it
-opens. A pane whose copy hasn't started yet (copies start one after another) says it's
-starting soon; once its copy runs and until its picture shows, that it's starting.
+and move when a player clicks a pane, presses `Ctrl+Alt+1`–`9` / `0` or `Ctrl+Alt+[`/`]`,
+uses the overlay, or switches to a copy's window: not when a copy's window comes to the
+front by itself as it opens. A pane whose copy hasn't started yet (copies start one after
+another) says it's starting soon; once its copy runs and until its picture shows, that it's
+starting.
 
 Keys, with the session's window or a copy in front:
 
 - `Ctrl+Alt+E`: opens or closes Layout Studio.
 - `Ctrl+Alt+L`: the next layout.
-- `Ctrl+Alt+Z`: the focused pane on the whole window, and back. Its game is told the
-  window's size, as a layout change does, and goes back to its pane after.
-- `Ctrl+Alt+1`–`4` (number row or number pad): the keyboard and mouse to that player's
+- `Ctrl+Alt+Z`: the focused pane on the whole monitor, and back. Its game is told the
+  monitor's size, as a layout change does, and goes back to its pane after.
+- `Ctrl+Alt+1`–`9` and `Ctrl+Alt+0` (player 10), or `Ctrl+Alt+[` / `Ctrl+Alt+]` (previous
+  / next player across all 1–16 panes): moves the keyboard and mouse to that player's
   pane, which says so.
 
 **Layout Studio** arranges the panes over the running games (`Ctrl+Alt+E`, or the
@@ -899,12 +914,15 @@ overlay's Split screen tab > **Arrange panes**). Every change shows at once:
 - Each pane: **Scale** `Fit` (the whole picture, with black bars), `Crop` (fills the
   pane, cutting the edges) or `Stretch`; **Ratio** `Auto` (the pane's own shape),
   `16:9`, `16:10`, `4:3` or `21:9`, the shape the game is told to render at, for a HUD
-  that crowds in a narrow pane; **Sound** / **Muted** for that copy's audio; **Full Screen**.
-- The bar: the layouts for this many players and **PiP** (player 1 on the whole window,
-  the others in corners), **KBM** (which player has the keyboard and mouse, or Off),
-  **Sync: On / Off** (turns **Sync games to screen** on or off live), **Snap**, **Reset**
-  (back to the layout and sync state Layout Studio opened with) and **Done** (or Esc),
-  which keeps them for this game's next sessions.
+  that crowds in a narrow pane; **Sound** / **Muted** for that copy's audio; **Full
+  Screen**; and, when more than one monitor is connected, **→ M2** (or pressing `M`) to
+  move that player to the next monitor and rebalance both monitors automatically.
+- The bar: monitor tabs (`M1`, `M2`, …) when more than one monitor is connected, the
+  layouts for this many players (including **Across monitors** and **PiP** — player 1 on
+  the whole window, the others in corners), **KBM** (which player has the keyboard and
+  mouse, or Off), **Sync: On / Off** (turns **Sync games to screen** on or off live),
+  **Snap**, **Reset** (back to the layout and sync state Layout Studio opened with) and
+  **Done** (or Esc), which keeps them for this game's next sessions.
 - With a controller: live button prompts match your controller (Xbox, PlayStation or
   Nintendo). The left stick or d-pad selects a pane, LB / RB switch layout preset, Y
   changes Scale, X changes Ratio, LT mutes, RT toggles Full Screen, View / Share toggles
@@ -913,7 +931,7 @@ overlay's Split screen tab > **Arrange panes**). Every change shows at once:
   returns). B or Start is Done.
 
 A game with a starter program (one that starts the real game and ends) stays in its
-pane: each copy is all the programs it started from the game's folder. Players 2 to 4
+pane: each copy is all the programs it started from the game's folder. Players 2 to 16
 have saves of their own from the game's first look at them (**Players' saves**,
 above). Voice chat uses the PC's microphone and speakers once, through player 1's copy:
 the other copies send and play no voice. Closing the session's window (or Close all)
@@ -936,9 +954,37 @@ How the window shows the copies (the game panel's Advanced > Split screen):
   the game's folder. A `d3d9.dll` from DXVK already in the game's folder works the same
   with nothing set.
 
-What split screen does for now: it runs on Windows; one keyboard and mouse is shared
-between the players, plus a controller each, for up to four players. Racing wheels and
-a keyboard and mouse per player are planned.
+Split screen runs on both Windows and Linux / SteamOS (including Steam Deck and
+Gamescope) for up to 16 local players, with per-player controllers (plus wheels/flightsticks
+and multiple keyboards/mice on Windows, or `evdev` controllers plus shared keyboard/mouse
+on Linux).
+
+### SteamOS and Linux
+
+On Linux and SteamOS, the native `peerparty` binary runs Windows games automatically
+through Proton (or Wine) alongside the Windows `peerparty.exe` and hook DLLs inside the
+prefix:
+
+- **Automatic Proton & container discovery**: for Steam library games, PeerParty reads
+  `libraryfolders.vdf`, `appmanifest_*.acf`, `config/config.vdf` (`CompatToolMapping`),
+  installed Proton / `compatibilitytools.d` runtimes, `SteamLinuxRuntime_sniper` /
+  `soldier`, and `compatdata/<appid>`. For non-Steam games it also checks Heroic
+  (`GamesConfig/*.json`) and Lutris (`games/*.yml`) before falling back to a persistent
+  per-game prefix under `$XDG_DATA_HOME/peerparty/prefixes/<game>`. Override manually with
+  `PEERPARTY_PROTON`, `PEERPARTY_WINE`, `STEAM_COMPAT_DATA_PATH`, or `WINEPREFIX`.
+- **Container-safe shared files**: shared frame rings, input blocks and overlay buffers
+  live under `/tmp/peerparty-<uid>` (or `PEERPARTY_RUNTIME_DIR`) so Proton's
+  `pressure-vessel` sandbox always reaches them.
+- **Multi-monitor & Gamescope**: on X11 / Desktop Mode, `libXrandr` discovers every
+  connected display and opens one borderless Vulkan compositor window per active monitor
+  with UV-cropped `Fit`/`Crop`/`Stretch`, PiP Z-order, X11 keyboard/mouse routing and
+  live Layout Studio compositing. In SteamOS Game Mode, Gamescope exposes a single virtual
+  display to the session; switch to Desktop Mode to span split-screen panes across
+  multiple physical monitors.
+- **Input, audio & saves**: `evdev` controllers are pinned by hardware serial (`EVIOCGUNIQ`)
+  or physical topology (`EVIOCGPHYS`) with Steam Input virtual-pad deduplication; per-copy
+  muting uses PipeWire/PulseAudio (`pactl`) across each copy's process tree; and
+  Players 2–16 save isolation resolves Proton/Wine `drive_c/users/` folders automatically.
 
 ### A game's own libcurl
 

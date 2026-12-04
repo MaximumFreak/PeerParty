@@ -627,6 +627,7 @@ game.split_layout = レイアウト
 game.layout_horizontal = 左右
 game.layout_vertical = 上下
 game.layout_grid = グリッド
+game.layout_monitors = マルチモニター
 game.split_screen_note = 全員を 1 つの画面分割ウィンドウで同時に起動し、各自のコントローラーを割り当てます。Ctrl+Alt+L でレイアウト切替、Ctrl+Alt+Z で拡大、Ctrl+Alt+1–4 で枠を選択します。
 game.player_inputs = 各プレイヤーの操作方法
 game.input_player = プレイヤー {n}

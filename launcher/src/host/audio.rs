@@ -43,14 +43,20 @@ impl AudioMixer {
         }
         #[cfg(windows)]
         win::apply_pid_mute(pid, mute);
+        #[cfg(unix)]
+        unix_audio::apply_pid_mute(pid, mute);
     }
 
     /// Re-applies active mutes (a game that starts audio lazily after launch opens its
-    /// WASAPI session after the user may already have muted it).
+    /// audio session after the user may already have muted it).
     pub fn refresh(&self) {
         #[cfg(windows)]
         for &pid in &self.muted {
             win::apply_pid_mute(pid, true);
+        }
+        #[cfg(unix)]
+        for &pid in &self.muted {
+            unix_audio::apply_pid_mute(pid, true);
         }
     }
 
@@ -60,6 +66,8 @@ impl AudioMixer {
             self.muted.insert(new);
             #[cfg(windows)]
             win::apply_pid_mute(new, true);
+            #[cfg(unix)]
+            unix_audio::apply_pid_mute(new, true);
         }
     }
 }
@@ -70,6 +78,96 @@ impl Drop for AudioMixer {
         for &pid in &self.muted {
             win::apply_pid_mute(pid, false);
         }
+        #[cfg(unix)]
+        for &pid in &self.muted {
+            unix_audio::apply_pid_mute_sync(pid, false);
+        }
+    }
+}
+
+/// Parses `pactl list sink-inputs` output and returns every sink-input index whose
+/// `application.process.id` matches any PID in `pids`.
+#[cfg(any(unix, test))]
+fn parse_pactl_sink_inputs(output: &str, pids: &HashSet<u32>) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut cur_id: Option<u32> = None;
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Sink Input #") {
+            cur_id = rest.trim().parse::<u32>().ok();
+        } else if let Some(id) = cur_id
+            && let Some(rest) = trimmed.strip_prefix("application.process.id =")
+        {
+            if let Ok(p) = rest.trim().trim_matches('"').parse::<u32>()
+                && pids.contains(&p)
+                && !out.contains(&id)
+            {
+                out.push(id);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(unix)]
+mod unix_audio {
+    use std::collections::HashSet;
+    use std::process::{Command, Stdio};
+
+    /// Collects `root_pid` and all descendant PIDs from `/proc/<pid>/task/*/children`
+    /// (essential for Proton where the audio stream belongs to a child wine/game process).
+    fn process_tree(root_pid: u32) -> HashSet<u32> {
+        let mut seen = HashSet::new();
+        let mut stack = vec![root_pid];
+        while let Some(pid) = stack.pop() {
+            if !seen.insert(pid) || seen.len() > 256 {
+                continue;
+            }
+            let tasks = format!("/proc/{pid}/task");
+            let Ok(rd) = std::fs::read_dir(&tasks) else { continue };
+            for entry in rd.flatten() {
+                let children = entry.path().join("children");
+                if let Ok(text) = std::fs::read_to_string(&children) {
+                    for tok in text.split_whitespace() {
+                        if let Ok(child) = tok.parse::<u32>() {
+                            stack.push(child);
+                        }
+                    }
+                }
+            }
+        }
+        seen
+    }
+
+    pub(super) fn apply_pid_mute_sync(pid: u32, mute: bool) {
+        let pids = process_tree(pid);
+        let Ok(out) = Command::new("pactl")
+            .args(["list", "sink-inputs"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+        else {
+            return;
+        };
+        if !out.status.success() {
+            return;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let flag = if mute { "1" } else { "0" };
+        for id in super::parse_pactl_sink_inputs(&text, &pids) {
+            let _ = Command::new("pactl")
+                .args(["set-sink-input-mute", &id.to_string(), flag])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+
+    pub(super) fn apply_pid_mute(pid: u32, mute: bool) {
+        let _ = std::thread::Builder::new().name("peerparty-audio-mute".into()).spawn(move || {
+            apply_pid_mute_sync(pid, mute);
+        });
     }
 }
 
@@ -213,5 +311,12 @@ mod tests {
         assert!(m.is_muted(dummy - 1));
         assert!(!m.toggle(dummy - 1));
         assert!(!m.is_muted(dummy - 1));
+    }
+
+    #[test]
+    fn pactl_parser_matches_sink_inputs_by_process_tree_pid() {
+        let sample = "Sink Input #42\n\tDriver: PipeWire\n\tProperties:\n\t\tapplication.process.id = \"1024\"\nSink Input #43\n\tProperties:\n\t\tapplication.process.id = \"2048\"\n";
+        let pids: HashSet<u32> = [1000, 1024].into_iter().collect();
+        assert_eq!(parse_pactl_sink_inputs(sample, &pids), vec![42]);
     }
 }

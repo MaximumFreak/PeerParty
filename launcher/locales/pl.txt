@@ -657,6 +657,7 @@ game.split_layout = Układ
 game.layout_horizontal = Obok siebie
 game.layout_vertical = Góra / dół
 game.layout_grid = Siatka
+game.layout_monitors = Na wielu monitorach
 game.split_screen_note = Otwiera wszystkich graczy razem w jednym oknie podzielonego ekranu, każdego z własnym kontrolerem. Ctrl+Alt+L zmienia układ, Ctrl+Alt+Z powiększa, Ctrl+Alt+1–4 przełącza panel.
 game.player_inputs = Czym gra każdy gracz
 game.input_player = Gracz {n}

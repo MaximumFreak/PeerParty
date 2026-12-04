@@ -771,8 +771,8 @@ impl SlotInput {
 }
 
 impl SplitScreen {
-    /// Copies in one split-screen session.
-    pub const MAX_INSTANCES: u32 = 4;
+    /// Copies in one split-screen session (matches `protocol::session::MAX_PANES` / `saves::MAX_PLAYERS`).
+    pub const MAX_INSTANCES: u32 = peerparty_protocol::saves::MAX_PLAYERS;
 
     /// A layout's name on the command line (or `slots:...` for a saved custom layout).
     pub fn layout_named(name: &str) -> Option<LayoutPreset> {
@@ -785,6 +785,7 @@ impl SplitScreen {
             "top2" | "2+1" | "two_top" => LayoutPreset::TopTwo,
             "bottom2" | "1+2" | "two_bottom" => LayoutPreset::BottomTwo,
             "grid" | "grid2x2" => LayoutPreset::Grid2x2,
+            "monitors" | "multi" | "screens" => LayoutPreset::MultiMonitor,
             _ => return None,
         })
     }
@@ -811,13 +812,14 @@ impl SplitScreen {
         self.names.get(slot as usize).filter(|n| !n.trim().is_empty()).cloned()
     }
 
-    /// Players 3 and 4 with no `--names` of their own get the ones in Settings
-    /// (`Prefs::third_name`, `fourth_name`); players 1 and 2 have theirs from the
-    /// environment (`PEERPARTY_NAME`, `PEERPARTY_OTHER_NAME`).
+    /// Players 3..N with no `--names` of their own get the ones in Settings
+    /// (`Prefs::local_name`); players 1 and 2 have theirs from the environment
+    /// (`PEERPARTY_NAME`, `PEERPARTY_OTHER_NAME`).
     pub fn fill_names(&mut self, prefs: &Prefs) {
-        for (slot, saved) in [(2u32, &prefs.third_name), (3, &prefs.fourth_name)] {
-            let saved = saved.trim();
-            if slot >= self.instances || saved.is_empty() || self.name(slot).is_some() {
+        let cap = self.instances.min(Self::MAX_INSTANCES);
+        for slot in 2..cap {
+            let saved = prefs.local_name(slot).trim();
+            if saved.is_empty() || self.name(slot).is_some() {
                 continue;
             }
             if self.names.len() <= slot as usize {
@@ -939,10 +941,12 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
     for (k, v) in l.sets.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("network") && !k.to_ascii_lowercase().starts_with("screen.")) {
         apply_set(&mut prefs, k, v);
     }
-    settings_env(&mut env, &prefs, &game).map_err(|e| log_failure(&log_dir, &exe, e))?;
+    if !l.hosted {
+        settings_env(&mut env, &prefs, &game).map_err(|e| log_failure(&log_dir, &exe, e))?;
+    }
     env.set(penv::LOG_DIR, &log_dir);
     // The hook tells its LAN peers which PeerParty it is, commit included (net.rs).
-    env.set(penv::VERSION, format!("{} ({})", env!("CARGO_PKG_VERSION"), option_env!("PEERPARTY_DESCRIBE").unwrap_or("no git")));
+    env.set_default(penv::VERSION, format!("{} ({})", env!("CARGO_PKG_VERSION"), option_env!("PEERPARTY_DESCRIBE").unwrap_or("no git")));
     // For the hook's child following, which needs us for a child of the other bitness.
     if let Ok(me) = env::current_exe() {
         env.set(penv::EXE, me);
@@ -952,21 +956,29 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
     }
     // Tells the hook it is in a game started by peerparty (the hook's own tests run without it).
     env.set(penv::ACTIVE, "1");
-    // Only a start given `--copy-saves` copies: one left in the environment is cleared.
-    if l.copy_saves {
-        env.set(penv::COPY_SAVES, "1");
+    // Hosted runs (`peerparty.exe --hosted` invoked inside Proton by Linux `peerparty`)
+    // inherit the outer host's save slot, seed, copy-saves, instance, and input-shm
+    // variables intact — never clobber them from the Wine prefix's missing settings.
+    let _held = if l.hosted {
+        None
     } else {
-        env.remove(penv::COPY_SAVES);
-    }
+        // Only a start given `--copy-saves` copies: one left in the environment is cleared.
+        if l.copy_saves {
+            env.set(penv::COPY_SAVES, "1");
+        } else {
+            env.remove(penv::COPY_SAVES);
+        }
 
-    // Players' saves (saves.rs): which player this run is, its saves set up before the
-    // game starts, held while it runs.
-    let (_held, lone) = players_saves(Want { split: l.split.as_ref(), player: l.player, multi: l.multi_instance, copy_saves: l.copy_saves }, &listed, &exe, root.as_deref(), &game, &prefs, &mut env).map_err(|e| log_failure(&log_dir, &exe, e))?;
-    if let Some(slot) = lone {
-        env.set(penv::PLAYER_SLOT, slot.to_string());
-    } else {
-        env.remove(penv::PLAYER_SLOT);
-    }
+        // Players' saves (saves.rs): which player this run is, its saves set up before the
+        // game starts, held while it runs.
+        let (held, lone) = players_saves(Want { split: l.split.as_ref(), player: l.player, multi: l.multi_instance, copy_saves: l.copy_saves }, &listed, &exe, root.as_deref(), &game, &prefs, &mut env).map_err(|e| log_failure(&log_dir, &exe, e))?;
+        if let Some(slot) = lone {
+            env.set(penv::PLAYER_SLOT, slot.to_string());
+        } else {
+            env.remove(penv::PLAYER_SLOT);
+        }
+        Some(held)
+    };
 
     if let Some(split) = &l.split {
         // The first player's id is on disk before any copy looks for it (core's
@@ -1081,12 +1093,7 @@ fn players_saves(
     if let Some(p) = l.player {
         let lock = saves.lock_player(p).map_err(|_| LaunchError::Other(format!("player {} is already playing this game; start another player (--player)", p + 1)))?;
         // Its name: the one set for that player, else the PC's numbering of copies.
-        let name = match p {
-            1 => prefs.other_name.trim(),
-            2 => prefs.third_name.trim(),
-            3 => prefs.fourth_name.trim(),
-            _ => "",
-        };
+        let name = if p == 0 { "" } else { prefs.local_name(p).trim() };
         let mut spec = peerparty_protocol::session::InstanceSpec::solo(peerparty_protocol::session::InstanceId(0), p);
         spec.identity_override = (!name.is_empty()).then(|| name.to_string());
         env.set(penv::INSTANCE, spec.to_json().to_string());
@@ -1344,6 +1351,16 @@ pub fn apply_set(p: &mut Prefs, k: &str, v: &str) {
         "other_name" => p.other_name = v.to_string(),
         "third_name" => p.third_name = v.to_string(),
         "fourth_name" => p.fourth_name = v.to_string(),
+        k if k.starts_with("player_name.") || k.starts_with("name.") => {
+            let suffix = k.split_once('.').map_or("", |(_, s)| s);
+            if let Ok(n) = suffix.parse::<u32>()
+                && (1..=peerparty_protocol::saves::MAX_PLAYERS).contains(&n)
+            {
+                p.set_local_name(n - 1, v.to_string());
+            } else {
+                eprintln!("peerparty: unknown setting {k}");
+            }
+        }
         "auto_accept" | "invites" => p.auto_accept = on,
         "overlay" => p.overlay = on,
         "voice" => p.voice = on,
@@ -1434,11 +1451,13 @@ pub fn log_exit(log_dir: &Path, exe: &Path, pid: u32, line: &str) {
 }
 
 /// The folder the hooks write their logs in, once a launch said (`set_log_dir`).
-static LOG_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+static LOG_DIR: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
 
 /// Where the hooks' logs go, for `note`.
 pub fn set_log_dir(dir: &Path) {
-    let _ = LOG_DIR.set(dir.to_path_buf());
+    if let Ok(mut guard) = LOG_DIR.write() {
+        *guard = Some(dir.to_path_buf());
+    }
 }
 
 /// A line from the launcher (the session's view of a copy: its panes, its frames) into
@@ -1446,7 +1465,8 @@ pub fn set_log_dir(dir: &Path) {
 /// out when that log isn't there yet.
 pub fn note(pid: u32, line: &str) {
     use std::io::Write;
-    let Some(path) = LOG_DIR.get().and_then(|d| find_log(d, pid)) else { return };
+    let dir = LOG_DIR.read().ok().and_then(|g| g.clone());
+    let Some(path) = dir.and_then(|d| find_log(&d, pid)) else { return };
     let [_, _, _, hour, minute, second] = platform::local_time();
     if let Ok(mut f) = fs::OpenOptions::new().append(true).open(&path) {
         let _ = write!(f, "[launcher {hour:02}:{minute:02}:{second:02}] {line}\r\n");
@@ -1801,21 +1821,29 @@ mod tests {
     fn split_screen_inputs_by_name() {
         assert_eq!(SplitScreen::inputs_named("kbm,PAD,auto"), Some(vec![SlotInput::KeyboardMouse, SlotInput::Controller, SlotInput::Auto]));
         assert_eq!(SplitScreen::inputs_named("kbm,wheel"), None);
-        assert_eq!(SplitScreen::inputs_named("pad,pad,pad,pad,pad"), None, "more than a session has");
+        let max_pads = vec!["pad"; SplitScreen::MAX_INSTANCES as usize].join(",");
+        assert_eq!(SplitScreen::inputs_named(&max_pads).map(|v| v.len()), Some(SplitScreen::MAX_INSTANCES as usize));
+        let too_many = vec!["pad"; SplitScreen::MAX_INSTANCES as usize + 1].join(",");
+        assert_eq!(SplitScreen::inputs_named(&too_many), None, "more than a session has");
         let split = SplitScreen { inputs: vec![SlotInput::KeyboardMouse], ..SplitScreen::default() };
         assert_eq!((split.input(0), split.input(1)), (SlotInput::KeyboardMouse, SlotInput::Auto));
         assert_eq!(SlotInput::KeyboardMouse.assignment(0), InputAssignment::KeyboardMouse { device_id: ANY_KEYBOARD });
         assert_eq!(SlotInput::Auto.assignment(2), InputAssignment::Controller { index: 2 });
     }
 
-    /// Players 3 and 4 take their names from Settings unless `--names` gave them one;
+    /// Players 3..N take their names from Settings unless `--names` gave them one;
     /// players 1 and 2 never do (theirs come through the environment).
     #[test]
     fn players_three_and_four_get_their_saved_names() {
-        let prefs = Prefs { third_name: " Robin ".into(), fourth_name: "Kim".into(), ..Prefs::default() };
-        let mut split = SplitScreen { instances: 4, names: vec!["".into(), "".into(), "".into(), "Lee".into()], ..SplitScreen::default() };
+        let mut prefs = Prefs { third_name: " Robin ".into(), fourth_name: "Kim".into(), ..Prefs::default() };
+        prefs.set_local_name(4, "Sam".into());
+        prefs.set_local_name(7, "Alex".into());
+        let mut split = SplitScreen { instances: 8, names: vec!["".into(), "".into(), "".into(), "Lee".into()], ..SplitScreen::default() };
         split.fill_names(&prefs);
-        assert_eq!((split.name(0), split.name(1), split.name(2), split.name(3)), (None, None, Some("Robin".into()), Some("Lee".into())));
+        assert_eq!(
+            (split.name(0), split.name(1), split.name(2), split.name(3), split.name(4), split.name(7)),
+            (None, None, Some("Robin".into()), Some("Lee".into()), Some("Sam".into()), Some("Alex".into()))
+        );
         let mut three = SplitScreen { instances: 3, ..SplitScreen::default() };
         three.fill_names(&prefs);
         assert_eq!(three.names, ["", "", "Robin"], "no fourth player, no fourth name");

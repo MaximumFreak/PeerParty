@@ -850,7 +850,7 @@ impl App {
         if o.uses_split_screen() && g.source != Source::Xbox {
             args.push("--split-screen".into());
             args.push("--instances".into());
-            args.push(o.players.clamp(2, 4).to_string());
+            args.push(o.players.clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8).to_string());
             args.push("--layout".into());
             args.push(o.split_layout_arg());
             if let Some(inputs) = o.split_inputs_arg() {
@@ -894,7 +894,7 @@ impl App {
         } else if o.play_as >= 2 && g.source != Source::Xbox {
             // Alone, as another player: that player's saves and name.
             args.push("--player".into());
-            args.push(o.play_as.min(4).to_string());
+            args.push(o.play_as.min(peerparty_protocol::saves::MAX_PLAYERS as u8).to_string());
         }
         // The game page's network switch, said on the command line too, so a .bat or a
         // copied command keeps it even where ui.json says otherwise.
@@ -932,7 +932,7 @@ impl App {
             return;
         }
         let first = 1;
-        let split_players = if o.uses_split_screen() && g.source != Source::Xbox { o.players.clamp(2, 4) } else { 0 };
+        let split_players = if o.uses_split_screen() && g.source != Source::Xbox { o.players.clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8) } else { 0 };
         let plan = plan(self.command(&g, &o), o.players, o.split_screen, false, g.source == Source::Xbox);
         if !self.spawn(key, &g.name, plan.now, first, split_players) {
             return;
@@ -1175,7 +1175,7 @@ impl App {
         let safe: String = g.name.chars().filter(|c| !r#"\/:*?"<>|"#.contains(*c)).collect();
         let split = o.uses_split_screen() && g.source != Source::Xbox;
         let file = if split {
-            format!("{safe} ({}p split screen).bat", o.players.clamp(2, 4))
+            format!("{safe} ({}p split screen).bat", o.players.clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8))
         } else if o.players >= 2 && g.source != Source::Xbox {
             format!("{safe} (2 players).bat")
         } else {
@@ -1453,6 +1453,67 @@ impl App {
     }
 
     // ---- drawing ----
+
+    /// Couch / Big Picture responsive mode: auto-enabled on Steam Deck / Gamescope /
+    /// Steam GamepadUI, via `PEERPARTY_COUCH=1`, or when the viewport is compact (< 1040 px).
+    fn couch_mode(&self, ctx: &egui::Context) -> bool {
+        if let Ok(v) = std::env::var("PEERPARTY_COUCH") {
+            let v = v.trim();
+            if v == "1" || v.eq_ignore_ascii_case("true") {
+                return true;
+            }
+            if v == "0" || v.eq_ignore_ascii_case("false") {
+                return false;
+            }
+        }
+        let handheld_env = std::env::var_os("SteamDeck").is_some_and(|v| v == "1")
+            || std::env::var_os("SteamGamepadUI").is_some_and(|v| v == "1")
+            || std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some();
+        handheld_env || ctx.content_rect().width() < 1040.0
+    }
+
+    /// Compact controller-first top navigation bar for Couch / Steam Deck Big Picture mode.
+    fn couch_top_bar(&mut self, ui: &mut egui::Ui) {
+        let full = ui.max_rect();
+        let p = ui.painter().clone();
+        p.rect_filled(full, 0.0, SIDEBAR);
+        p.rect_filled(Rect::from_min_max(pos2(full.left(), full.bottom() - 1.0), full.right_bottom()), 0.0, theme::line());
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            let (mr, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+            brand_mark(ui.painter(), mr);
+            ui.label(egui::RichText::new("PeerParty").font(theme::strong(17.0)).color(TEXT));
+            ui.add_space(10.0);
+            if self.nav.pad_mode {
+                let (r, _) = ui.allocate_exact_size(vec2(icons::glyph_width(Glyph::Lb), 22.0), Sense::hover());
+                icons::glyph(ui.painter(), r.center(), Glyph::Lb, self.nav.pads.style);
+            }
+            for v in View::ALL {
+                let active = self.view == v;
+                let kind = if active { widgets::Kind::Primary } else { widgets::Kind::Ghost };
+                if widgets::button(ui, Some(v.icon()), v.name(), kind).clicked() {
+                    self.open_view(v, false);
+                }
+            }
+            if self.nav.pad_mode {
+                let (r, _) = ui.allocate_exact_size(vec2(icons::glyph_width(Glyph::Rb), 22.0), Sense::hover());
+                icons::glyph(ui.painter(), r.center(), Glyph::Rb, self.nav.pads.style);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if !self.sessions.sessions.is_empty() {
+                    if widgets::button(ui, Some(Icon::Close), t!("nav.close_all"), widgets::Kind::Secondary).clicked() {
+                        for s in &self.sessions.sessions {
+                            platform::close_game(s.pid);
+                        }
+                    }
+                    let count = self.sessions.sessions.len();
+                    ui.label(egui::RichText::new(format!("● {count} running")).font(theme::strong(12.5)).color(theme::GOOD));
+                } else {
+                    ui.label(egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).size(11.5).color(TEXT3));
+                }
+            });
+        });
+    }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         let full = ui.max_rect();
@@ -1948,11 +2009,19 @@ impl eframe::App for App {
             self.grid_pad(&ctx);
         }
 
-        egui::Panel::left("nav")
-            .resizable(false)
-            .exact_size(232.0)
-            .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin::symmetric(14, 0)))
-            .show(ui, |ui| self.sidebar(ui));
+        if self.couch_mode(&ctx) {
+            egui::Panel::top("couch-nav")
+                .resizable(false)
+                .exact_size(52.0)
+                .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin::symmetric(16, 0)))
+                .show(ui, |ui| self.couch_top_bar(ui));
+        } else {
+            egui::Panel::left("nav")
+                .resizable(false)
+                .exact_size(232.0)
+                .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin::symmetric(14, 0)))
+                .show(ui, |ui| self.sidebar(ui));
+        }
         if let Some(key) = self.lib.selected.clone().filter(|_| self.view == View::Library) {
             // A little wider where the window has room; 384 keeps the library's top bar
             // whole in the narrowest window.

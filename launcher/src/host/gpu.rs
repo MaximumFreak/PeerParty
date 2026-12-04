@@ -77,6 +77,10 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
+pub(crate) fn system_proc_pub(dll: &str, name: &std::ffi::CStr) -> Option<usize> {
+    system_proc(dll, name)
+}
+
 /// A function of a DLL in System32 (main.rs `only_system_dlls`). Each DLL is loaded once
 /// and stays (the display is looked at every second; loading it each time added a
 /// reference every time).
@@ -254,11 +258,44 @@ impl PartialEq for PaneDraw {
     }
 }
 
+struct UiLayers {
+    rev: u64,
+    underlay: Option<super::gpu_egui::EguiLayer>,
+    underlay_deltas: Vec<eframe::egui::TexturesDelta>,
+    overlay: Option<super::gpu_egui::EguiLayer>,
+    overlay_deltas: Vec<eframe::egui::TexturesDelta>,
+}
+
+impl Default for UiLayers {
+    fn default() -> UiLayers {
+        UiLayers {
+            rev: 0,
+            underlay: None,
+            underlay_deltas: Vec::new(),
+            overlay: None,
+            overlay_deltas: Vec::new(),
+        }
+    }
+}
+
+impl Drop for UiLayers {
+    fn drop(&mut self) {
+        for mut d in self.underlay_deltas.drain(..) {
+            d.clear();
+        }
+        for mut d in self.overlay_deltas.drain(..) {
+            d.clear();
+        }
+    }
+}
+
 struct Shared {
     /// The panes wanted, and a count of changes.
     want: Mutex<(u64, Vec<PaneDraw>)>,
     /// Which panes the thread draws.
     live: Mutex<Vec<bool>>,
+    /// GPU `egui` UI layers: Layer 0 (underlay / shell) and Layer 2 (overlay / Layout Studio).
+    ui: Mutex<UiLayers>,
     /// DXGI `Present` sync interval (`0` = unsynced / tearing when supported, `1` = full
     /// refresh, `2` = 1/2, `3` = 1/3).
     sync_interval: AtomicU32,
@@ -266,6 +303,9 @@ struct Shared {
     /// DWM thumbnails underneath the swap chain remain visible. False switches to an
     /// opaque HWND flip-model swap chain for Independent Flip and tearing support.
     need_transparency: AtomicBool,
+    /// Whether ANY monitor in the session currently has a visible pane (used so zooming a
+    /// pane on Monitor 1 still marks Monitor 2's hidden panes `FLAG_HIDDEN`).
+    session_any_visible: AtomicBool,
     quit: AtomicBool,
 }
 
@@ -339,14 +379,24 @@ impl Gpu {
         let shared = Arc::new(Shared {
             want: Mutex::new((0, Vec::new())),
             live: Mutex::new(Vec::new()),
+            ui: Mutex::new(UiLayers::default()),
             sync_interval: AtomicU32::new(1),
             need_transparency: AtomicBool::new(true),
+            session_any_visible: AtomicBool::new(false),
             quit: AtomicBool::new(false),
         });
         let (frames, wake) = (Arc::new(Handle(frames)), Arc::new(WakeHandle(wake)));
         let (s, f, w, h) = (shared.clone(), frames.clone(), wake.clone(), hwnd as usize);
         let thread = std::thread::Builder::new().name("peerparty-compositor".into()).spawn(move || run(h, &s, f.0, w.0, pause_on_occluded)).ok()?;
         Some(Gpu { shared, wake, frames, event_name, thread: Some(thread), left_running: false })
+    }
+
+    /// Sets whether any monitor in the session currently shows a visible pane (so hidden
+    /// panes on other monitors still receive `FLAG_HIDDEN` during zoom).
+    pub fn set_session_any_visible(&self, any: bool) {
+        if self.shared.session_any_visible.swap(any, Ordering::Release) != any {
+            unsafe { SetEvent(self.wake.0) };
+        }
     }
 
     /// The panes to draw, by copy.
@@ -381,6 +431,42 @@ impl Gpu {
     /// Whether pane `i` is drawn here (its thumbnail hidden).
     pub fn live(&self, i: usize) -> bool {
         self.shared.live.lock().unwrap_or_else(|e| e.into_inner()).get(i).copied().unwrap_or(false)
+    }
+
+    /// Updates GPU Layer 0 (underlay / launcher shell) and queues any `egui` texture deltas.
+    #[allow(dead_code)]
+    pub fn set_underlay(&self, layer: Option<super::gpu_egui::EguiLayer>, delta: eframe::egui::TexturesDelta) {
+        let mut ui = self.shared.ui.lock().unwrap_or_else(|e| e.into_inner());
+        ui.underlay = layer;
+        if !delta.is_empty() {
+            ui.underlay_deltas.push(delta);
+        }
+        ui.rev = ui.rev.wrapping_add(1);
+        drop(ui);
+        unsafe { SetEvent(self.wake.0) };
+    }
+
+    /// Updates GPU Layer 2 (live overlay / Layout Studio / Input Stage) and queues any
+    /// `egui` texture deltas.
+    pub fn set_overlay(&self, layer: Option<super::gpu_egui::EguiLayer>, delta: eframe::egui::TexturesDelta) {
+        let mut ui = self.shared.ui.lock().unwrap_or_else(|e| e.into_inner());
+        ui.overlay = layer;
+        if !delta.is_empty() {
+            ui.overlay_deltas.push(delta);
+        }
+        ui.rev = ui.rev.wrapping_add(1);
+        drop(ui);
+        unsafe { SetEvent(self.wake.0) };
+    }
+
+    /// Clears GPU Layer 2 (overlay / Layout Studio) immediately.
+    pub fn clear_overlay(&self) {
+        let mut ui = self.shared.ui.lock().unwrap_or_else(|e| e.into_inner());
+        if ui.overlay.take().is_some() {
+            ui.rev = ui.rev.wrapping_add(1);
+            drop(ui);
+            unsafe { SetEvent(self.wake.0) };
+        }
     }
 
     /// Ref-counted Win32 event handle that wakes the compositor thread immediately (e.g.
@@ -698,6 +784,8 @@ struct Renderer {
     display: Display,
     monitor: usize,
     probe: Arc<DisplayProbe>,
+    /// GPU `egui` mesh/texture painter for Layer 0 (underlay) and Layer 2 (overlay).
+    egui: Option<super::gpu_egui::D3d11Egui>,
 }
 
 /// What a monitor shows, looked at again once a second on a thread of its own: building
@@ -1034,6 +1122,7 @@ impl Renderer {
             display: Display::SDR,
             monitor: monitor_of(hwnd),
             probe: DisplayProbe::start(monitor_of(hwnd)),
+            egui: None,
         };
         r.display = display_of(r.monitor);
         let mut fl = 0u32;
@@ -1131,6 +1220,7 @@ impl Renderer {
             return false;
         }
         note_external_osd();
+        self.egui = super::gpu_egui::D3d11Egui::new(self.dev);
         if !self.attach_swap_chain(f2, use_composition) {
             return false;
         }
@@ -1382,18 +1472,51 @@ impl Renderer {
         (self.rtv != 0).then_some(self.rtv)
     }
 
-    /// Draws the frames `take` says (slot and content-fence value, by pane) into `rtv`:
-    /// black, then each pane's frame scaled into its destination, then any active
-    /// multi-mouse GPU virtual cursor quads. The panes drawn, with their slots.
+    #[cfg(test)]
     fn draw(&mut self, rtv: usize, panes: &mut [Pane], take: &[Option<(usize, u64)>]) -> Vec<(usize, usize)> {
+        let empty = super::gpu_egui::EguiTextureCache::default();
+        self.draw_layered(rtv, panes, take, None, &empty, None, &empty)
+    }
+
+    /// Draws Layer 0 (underlay), Layer 1 (game panes), Layer 2 (overlay / Layout Studio),
+    /// and Layer 3 (multi-mouse GPU virtual cursors) into `rtv`. Returns the panes drawn
+    /// with their slots.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_layered(
+        &mut self,
+        rtv: usize,
+        panes: &mut [Pane],
+        take: &[Option<(usize, u64)>],
+        underlay: Option<&super::gpu_egui::EguiLayer>,
+        underlay_cache: &super::gpu_egui::EguiTextureCache,
+        overlay: Option<&super::gpu_egui::EguiLayer>,
+        overlay_cache: &super::gpu_egui::EguiTextureCache,
+    ) -> Vec<(usize, usize)> {
         let ctx = self.ctx;
         // DirectComposition sits above the window's black GDI background and any fallback
         // DWM thumbnails: clear transparent outside drawn GPU panes so thumbnails show
         // through while drawn panes output opaque alpha = 1.0.
-        let clear = if self.dcomp_dev != 0 { [0.0f32, 0.0, 0.0, 0.0] } else { [0.0f32, 0.0, 0.0, 1.0] };
+        let clear = if self.dcomp_dev != 0 && underlay.is_none() { [0.0f32, 0.0, 0.0, 0.0] } else { [0.0f32, 0.0, 0.0, 1.0] };
         vcall!(ctx, 50, fn(usize, *const f32) -> (), rtv, clear.as_ptr());
         vcall!(ctx, 33, fn(u32, *const usize, usize) -> (), 1, &rtv, 0);
-        // Bind our own blend, depth-stencil, rasterizer, scissor and empty GS/HS/DS on
+        // Layer 0: GPU `egui` underlay / launcher shell.
+        if let (Some(egui), Some(layer)) = (self.egui.as_mut(), underlay) {
+            egui.draw(
+                self.dev,
+                ctx,
+                0,
+                underlay_cache,
+                layer,
+                self.size,
+                self.display.hdr,
+                self.display.sdr_white,
+                self.cursor_blend,
+                self.raster_scissor,
+                self.depth,
+                self.sampler,
+            );
+        }
+        // Layer 1: Bind our own blend, depth-stencil, rasterizer, scissor and empty GS/HS/DS on
         // every draw so injected OSD hooks (such as RTSS) that leave D3D11 state dirty
         // after Present cannot cull, scissor, or mask out the panes.
         vcall!(ctx, 35, fn(usize, *const f32, u32) -> (), self.blend, [0f32; 4].as_ptr(), 0xffff_ffff);
@@ -1435,6 +1558,29 @@ impl Renderer {
             vcall!(ctx, 13, fn(u32, u32) -> (), 4, 0);
             drawn.push((i, slot));
         }
+        // Layer 2: GPU `egui` overlay / Layout Studio / Input Stage (native HDR-aware).
+        if let (Some(egui), Some(layer)) = (self.egui.as_mut(), overlay) {
+            egui.draw(
+                self.dev,
+                ctx,
+                1,
+                overlay_cache,
+                layer,
+                self.size,
+                self.display.hdr,
+                self.display.sdr_white,
+                self.cursor_blend,
+                self.raster_scissor,
+                self.depth,
+                self.sampler,
+            );
+            // Restore quad VS/topology/layout before cursor pass.
+            vcall!(ctx, 17, fn(usize) -> (), 0);
+            vcall!(ctx, 24, fn(u32) -> (), 5);
+            vcall!(ctx, 11, fn(usize, usize, u32) -> (), self.vs, 0, 0);
+            vcall!(ctx, 16, fn(u32, u32, *const usize) -> (), 0, 1, &self.cb);
+        }
+        // Layer 3: Multi-mouse GPU virtual cursor quads.
         self.draw_cursors(panes, &order);
         let null = 0usize;
         vcall!(ctx, 8, fn(u32, u32, *const usize) -> (), 0, 1, &null);
@@ -2023,6 +2169,11 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
     let hwnd = hwnd as HWND;
     let mut panes: Vec<Pane> = Vec::new();
     let mut seen = u64::MAX;
+    let mut ui_seen = 0u64;
+    let mut underlay: Option<super::gpu_egui::EguiLayer> = None;
+    let mut overlay: Option<super::gpu_egui::EguiLayer> = None;
+    let mut underlay_cache = super::gpu_egui::EguiTextureCache::default();
+    let mut overlay_cache = super::gpu_egui::EguiTextureCache::default();
     let mut gpu: Option<Renderer> = None;
     // The adapter no device could be made on, so it isn't retried every frame.
     let mut failed_luid: Option<Luid> = None;
@@ -2075,11 +2226,33 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
                 dirty = true;
             }
         }
-        // A device on the copies' adapter, once there's something to draw.
+        // GPU `egui` UI layers (underlay + overlay) and accumulated texture deltas.
+        {
+            let mut ui = shared.ui.lock().unwrap_or_else(|e| e.into_inner());
+            if ui.rev != ui_seen {
+                ui_seen = ui.rev;
+                underlay = ui.underlay.clone();
+                overlay = ui.overlay.clone();
+                for d in ui.underlay_deltas.drain(..) {
+                    underlay_cache.apply_delta(d);
+                }
+                for d in ui.overlay_deltas.drain(..) {
+                    overlay_cache.apply_delta(d);
+                }
+                dirty = true;
+            }
+        }
+        let has_ui = underlay.is_some() || overlay.is_some();
+        // A device on the copies' adapter (or default adapter when GPU UI is active).
         if gpu.is_none()
             && let Some(luid) = prefer.take().or_else(|| {
-                let s = panes.iter().find_map(|p| p.draw.surface.clone())?;
-                if s.pixels.is_some() { default_luid() } else { luid_of(s.textures[0]) }
+                if let Some(s) = panes.iter().find_map(|p| p.draw.surface.clone()) {
+                    if s.pixels.is_some() { default_luid() } else { luid_of(s.textures[0]) }
+                } else if has_ui {
+                    default_luid()
+                } else {
+                    None
+                }
             })
             && failed_luid != Some(luid)
         {
@@ -2237,7 +2410,7 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
             failed_luid = None;
             continue;
         };
-        let drawn = r.draw(rtv, &mut panes, &take);
+        let drawn = r.draw_layered(rtv, &mut panes, &take, underlay.as_ref(), &underlay_cache, overlay.as_ref(), &overlay_cache);
         // IDXGISwapChain::Present (8): 0 = immediate/tearing, 1 = full, 2 = 1/2, 3 = 1/3.
         let (interval, flags) = present_args(sync_interval, r.composition, r.allow_tearing);
         let present_at = std::time::Instant::now();
@@ -2309,7 +2482,7 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
 
 fn set_live(shared: &Shared, panes: &[Pane], presenting: bool) {
     let has_frame = |p: &Pane| p.shown().is_some_and(|o| o.last.is_some());
-    let any_visible = panes.iter().any(|p| p.draw.dest.width > 0 && p.draw.dest.height > 0);
+    let any_visible = shared.session_any_visible.load(Ordering::Acquire) || panes.iter().any(|p| p.draw.dest.width > 0 && p.draw.dest.height > 0);
     for p in panes {
         let has_frame = has_frame(p);
         if let Some(ring) = &p.draw.ring {

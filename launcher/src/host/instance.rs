@@ -123,6 +123,8 @@ pub struct InstanceConn {
     pub front: Front,
     /// What closes it, every program of it (a session's copies).
     pub stop: Option<Box<dyn super::StopCopy>>,
+    /// Last compositor frame-wake event name sent via `HostMsg::Capture`.
+    capture_event: Option<String>,
 }
 
 /// How a copy's window has come to the front. Windows puts a window in front as it
@@ -186,6 +188,7 @@ impl InstanceConn {
             focus_seen: false,
             front: Front::Never,
             stop: None,
+            capture_event: None,
         }
     }
 
@@ -215,14 +218,22 @@ impl InstanceConn {
     /// block, setting the window's frame event `event` after each, where there is one),
     /// when the copy's spec says so and the block is there: as pixels when the block is
     /// a file (`ring::pixel_frames`).
-    pub fn send_capture(&self, event: Option<&str>) {
+    pub fn send_capture(&mut self, event: Option<&str>) {
         let Some(ring) = self.ring.as_ref().filter(|_| self.spec.compositor_capture) else { return };
         let pixels = ring.is_file();
         if event.is_none() && !pixels {
             return;
         }
         let pace = ring.pace_event_name().map(str::to_string);
+        self.capture_event = event.map(str::to_string);
         self.send(&HostMsg::Capture { enabled: true, ring: Some(ring.name.clone()), event: event.map(str::to_string), pace, pixels });
+    }
+
+    /// Re-sends `HostMsg::Capture` when this copy moved to a monitor with a different GPU wake event.
+    pub fn sync_capture_event(&mut self, event: Option<&str>) {
+        if self.capture_event.as_deref() != event {
+            self.send_capture(event);
+        }
     }
 
     /// Turns compositor-locked frame pacing on or off for this copy, waking it at once

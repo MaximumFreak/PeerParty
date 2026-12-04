@@ -268,9 +268,9 @@ mod unix {
         ended.load(Ordering::SeqCst)
     }
 
-    /// The keyboard isn't read off Windows (controllers open the overlay).
-    pub fn key_down(_vk: i32) -> bool {
-        false
+    /// Reads live keyboard state captured by the Linux X11 compositor window (`unix::input`).
+    pub fn key_down(vk: i32) -> bool {
+        crate::host::unix::input::key_down(vk)
     }
 
     pub fn foreground() -> Foreground {
@@ -291,9 +291,10 @@ mod unix {
         false
     }
 
-    /// The frame file goes in this user's runtime folder.
+    /// The frame/input/overlay shared files go in the container-visible shared directory
+    /// (`/tmp/peerparty-<uid>`) so Proton's `pressure-vessel` sandbox always reaches them.
     pub fn frame_dir() -> std::path::PathBuf {
-        crate::backend::linux::runtime_dir()
+        crate::backend::linux::shared_frame_dir()
     }
 
     /// The screen the game is on: `PEERPARTY_SCREEN` (`1280x800`), else the first

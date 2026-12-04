@@ -641,6 +641,7 @@ game.split_layout = Disposition
 game.layout_horizontal = Côte à côte
 game.layout_vertical = Haut / bas
 game.layout_grid = Grille
+game.layout_monitors = Sur plusieurs écrans
 game.split_screen_note = Ouvre tous les joueurs ensemble dans une fenêtre en écran partagé, chacun avec sa propre manette. Ctrl+Alt+L change la disposition, Ctrl+Alt+Z zoome, Ctrl+Alt+1–4 sélectionne un panneau.
 game.player_inputs = Avec quoi joue chaque joueur
 game.input_player = Joueur {n}

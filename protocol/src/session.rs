@@ -270,11 +270,19 @@ pub struct PaneSlot {
     /// game draws one shape whatever its pane's (Layout Studio's Trim bars and Fit
     /// pictures), so a pane of another shape only gets black bars.
     pub keep_picture: bool,
+    /// 0-based output monitor index in the session's monitor list (`0` = primary/session
+    /// monitor, `1` = second monitor, etc.).
+    pub monitor: u8,
 }
 
 impl PaneSlot {
     pub fn new(rect: NormRect) -> PaneSlot {
-        PaneSlot { rect, fit: PaneFit::Fit, aspect: VirtualAspect::MatchPane, z: 0, keep_picture: false }
+        PaneSlot { rect, fit: PaneFit::Fit, aspect: VirtualAspect::MatchPane, z: 0, keep_picture: false, monitor: 0 }
+    }
+
+    /// A pane on a specific 0-based monitor index.
+    pub fn on_monitor(rect: NormRect, monitor: u8) -> PaneSlot {
+        PaneSlot { monitor, ..Self::new(rect) }
     }
 
     pub fn to_json(&self) -> Json {
@@ -287,6 +295,9 @@ impl PaneSlot {
         if self.keep_picture {
             fields.push(("keep_picture", Json::Bool(true)));
         }
+        if self.monitor > 0 {
+            fields.push(("monitor", Json::u64(self.monitor.into())));
+        }
         Json::obj(fields)
     }
 
@@ -297,19 +308,26 @@ impl PaneSlot {
             aspect: v.get("aspect").as_str().and_then(VirtualAspect::parse).unwrap_or_default(),
             z: v.get("z").as_u64().and_then(|n| u8::try_from(n).ok()).unwrap_or(0),
             keep_picture: v.get("keep_picture").as_bool().unwrap_or(false),
+            monitor: v.get("monitor").as_u64().and_then(|n| u8::try_from(n).ok()).unwrap_or(0),
         })
     }
 
-    /// Compact shell-safe wire encoding (`x,y,w,h,fit,aspect,z`, then `,p` for a pane that
-    /// keeps its picture's shape).
+    /// Compact shell-safe wire encoding (`x,y,w,h,fit,aspect,z`, with optional `,p` for
+    /// keep-picture and `,m<N>` when placed on a secondary monitor `N > 0`).
     pub fn encode(&self) -> String {
-        let keep = if self.keep_picture { ",p" } else { "" };
-        format!("{},{},{},{},{},{},{}{keep}", self.rect.x, self.rect.y, self.rect.w, self.rect.h, self.fit.as_str(), self.aspect.label(), self.z)
+        let mut s = format!("{},{},{},{},{},{},{}", self.rect.x, self.rect.y, self.rect.w, self.rect.h, self.fit.as_str(), self.aspect.label(), self.z);
+        if self.keep_picture {
+            s.push_str(",p");
+        }
+        if self.monitor > 0 {
+            s.push_str(&format!(",m{}", self.monitor));
+        }
+        s
     }
 
     pub fn decode(s: &str) -> Option<PaneSlot> {
         let parts: Vec<&str> = s.split(',').collect();
-        if parts.len() < 4 || parts.len() > 8 {
+        if parts.len() < 4 || parts.len() > 9 {
             return None;
         }
         let x: u16 = parts[0].parse().ok()?;
@@ -328,12 +346,18 @@ impl PaneSlot {
             Some(s) => s.parse::<u8>().ok()?,
             None => 0,
         };
-        let keep_picture = match parts.get(7) {
-            Some(&"p") => true,
-            Some(_) => return None,
-            None => false,
-        };
-        Some(PaneSlot { rect: NormRect::clamped(x, y, w, h), fit, aspect, z, keep_picture })
+        let mut keep_picture = false;
+        let mut monitor = 0u8;
+        for &flag in parts.get(7..).unwrap_or(&[]) {
+            if flag == "p" {
+                keep_picture = true;
+            } else if let Some(m) = flag.strip_prefix('m') {
+                monitor = m.parse::<u8>().ok()?;
+            } else {
+                return None;
+            }
+        }
+        Some(PaneSlot { rect: NormRect::clamped(x, y, w, h), fit, aspect, z, keep_picture, monitor })
     }
 }
 
@@ -352,7 +376,10 @@ pub enum LayoutPreset {
     TopTwo,
     /// One wide above, the rest side by side underneath (3 copies: 1 + 2).
     BottomTwo,
-    /// Resolution-independent custom pane slots (with fit, virtual aspect, and Z-order).
+    /// Spread players evenly across all connected monitors (one full screen per monitor
+    /// when `count <= monitors`, splitting each monitor cleanly when `count > monitors`).
+    MultiMonitor,
+    /// Resolution-independent custom pane slots (with fit, virtual aspect, monitor, and Z-order).
     Slots(Vec<PaneSlot>),
     /// Legacy raw-pixel custom panes, in order.
     Custom(Vec<PaneRect>),
@@ -443,34 +470,78 @@ fn two_rows_slots(top_n: u32, count: usize) -> Vec<PaneSlot> {
 
 impl LayoutPreset {
     /// Picture-in-Picture slots: player 1 full screen (`z = 0`), players 2+ stacked in
-    /// neat corner inset windows (`z = 1+`).
+    /// neat corner inset windows (`z = 1+`). Adapts inset dimensions when more than 6
+    /// insets are present so up to `MAX_PANES` players remain distinct and legible.
     pub fn pip_slots(count: usize) -> Vec<PaneSlot> {
         let count = count.min(MAX_PANES);
         if count == 0 {
             return Vec::new();
         }
         let mut out = vec![PaneSlot::new(NormRect::FULL)];
-        let inset_w: u16 = 3_200;
-        let inset_h: u16 = 3_200;
-        let pad: u16 = 250;
+        let extras = count - 1;
+        if extras == 0 {
+            return out;
+        }
+        let pad: u16 = if extras <= 6 { 250 } else { 150 };
+        let rows: u16 = if extras <= 6 { 2 } else if extras <= 9 { 3 } else { 4 };
+        let cols: u16 = (extras as u16).div_ceil(rows).max(1);
+        let max_w = (NORM_SCALE.saturating_sub(pad * (cols + 1)) / cols).max(NORM_MIN);
+        let max_h = (NORM_SCALE.saturating_sub(pad * (rows + 1)) / rows).max(NORM_MIN);
+        let inset_w: u16 = if extras <= 6 { 3_200u16.min(max_w) } else { 2_400u16.min(max_w) };
+        let inset_h: u16 = if extras <= 6 { 3_200u16.min(max_h) } else { 2_200u16.min(max_h) };
         for i in 1..count {
-            let col = ((i - 1) / 2) as u16;
-            let row = ((i - 1) % 2) as u16;
-            let x = NORM_SCALE.saturating_sub(pad + inset_w).saturating_sub(col * (inset_w + pad));
-            let y = if row == 0 {
-                NORM_SCALE.saturating_sub(pad + inset_h)
+            let idx = (i - 1) as u16;
+            let col = idx / rows;
+            let row = idx % rows;
+            let x = NORM_SCALE.saturating_sub(pad + inset_w).saturating_sub(col.saturating_mul(inset_w + pad));
+            let y = if rows == 2 {
+                if row == 0 { NORM_SCALE.saturating_sub(pad + inset_h) } else { pad }
             } else {
-                pad
+                // Anchor bottom-to-top along the right edge so the top-left stays clear.
+                NORM_SCALE.saturating_sub(pad + inset_h).saturating_sub(row.saturating_mul(inset_h + pad))
             };
-            out.push(PaneSlot { rect: NormRect::clamped(x, y, inset_w, inset_h), fit: PaneFit::Fit, aspect: VirtualAspect::MatchPane, z: i.min(255) as u8, keep_picture: false });
+            out.push(PaneSlot { rect: NormRect::clamped(x, y, inset_w, inset_h), fit: PaneFit::Fit, aspect: VirtualAspect::MatchPane, z: i.min(255) as u8, keep_picture: false, monitor: 0 });
         }
         out
     }
 
-    /// Converts this layout into `count` normalized `PaneSlot`s (for live editing, fit,
-    /// virtual aspect, and Z-order).
-    pub fn to_slots(&self, count: usize) -> Vec<PaneSlot> {
+    /// Distributes `count` copies evenly across `monitors` displays: each monitor hosts
+    /// `count / m` (plus 1 for the first `count % m` monitors), tiling cleanly within
+    /// each display (1 = Full, 2 = Horizontal, 3 = TopTwo, 4+ = Grid).
+    pub fn per_monitor_slots(count: usize, monitors: usize) -> Vec<PaneSlot> {
         let count = count.min(MAX_PANES);
+        if count == 0 {
+            return Vec::new();
+        }
+        let m = monitors.clamp(1, count).min(u8::MAX as usize);
+        let base = count / m;
+        let extra = count % m;
+        let mut out = Vec::with_capacity(count);
+        for mon in 0..m {
+            let group = base + usize::from(mon < extra);
+            let local = match group {
+                1 => vec![PaneSlot::new(NormRect::FULL)],
+                2 => grid_slots(2, 1, 2),
+                3 => two_rows_slots(2, 3),
+                g => {
+                    let cols = if g <= 4 { 2 } else { (1..).find(|c: &u32| c * c >= g as u32).unwrap_or(1) };
+                    let rows = if g <= 4 { 2 } else { (g as u32).div_ceil(cols) };
+                    grid_slots(cols, rows, g)
+                }
+            };
+            for mut slot in local {
+                slot.monitor = mon as u8;
+                out.push(slot);
+            }
+        }
+        out
+    }
+
+    /// Converts this layout into `count` normalized `PaneSlot`s across `monitors` active
+    /// displays (clamping any out-of-range slot monitor indices into `0..monitors`).
+    pub fn to_slots_for(&self, count: usize, monitors: usize) -> Vec<PaneSlot> {
+        let count = count.min(MAX_PANES);
+        let max_mon = monitors.max(1).min(u8::MAX as usize) as u8;
         let n = count as u32;
         match self {
             LayoutPreset::Single => vec![PaneSlot::new(NormRect::FULL); count],
@@ -483,9 +554,23 @@ impl LayoutPreset {
             }
             LayoutPreset::TopTwo => two_rows_slots(2, count),
             LayoutPreset::BottomTwo => two_rows_slots(1, count),
-            LayoutPreset::Slots(slots) => (0..count).map(|i| slots.get(i).copied().unwrap_or_else(|| PaneSlot::new(NormRect::FULL))).collect(),
+            LayoutPreset::MultiMonitor => Self::per_monitor_slots(count, monitors),
+            LayoutPreset::Slots(slots) => (0..count)
+                .map(|i| {
+                    let mut s = slots.get(i).copied().unwrap_or_else(|| PaneSlot::new(NormRect::FULL));
+                    if s.monitor >= max_mon {
+                        s.monitor = 0;
+                    }
+                    s
+                })
+                .collect(),
             LayoutPreset::Custom(_) => vec![PaneSlot::new(NormRect::FULL); count],
         }
+    }
+
+    /// Converts this layout into `count` normalized `PaneSlot`s on a single monitor.
+    pub fn to_slots(&self, count: usize) -> Vec<PaneSlot> {
+        self.to_slots_for(count, 1)
     }
 
     /// Compact shell-safe string encoding for `LayoutPreset::Slots`:
@@ -535,6 +620,7 @@ impl LayoutPreset {
             }
             LayoutPreset::TopTwo => two_rows(screen_w, screen_h, 2, count),
             LayoutPreset::BottomTwo => two_rows(screen_w, screen_h, 1, count),
+            LayoutPreset::MultiMonitor => Self::per_monitor_slots(count, 1).into_iter().map(|s| s.rect.to_pane_rect(screen_w, screen_h)).collect(),
             LayoutPreset::Slots(slots) => (0..count).map(|i| slots.get(i).map_or(whole, |s| s.rect.to_pane_rect(screen_w, screen_h))).collect(),
             LayoutPreset::Custom(panes) => (0..count).map(|i| panes.get(i).copied().unwrap_or(whole)).collect(),
         }
@@ -548,6 +634,7 @@ impl LayoutPreset {
             LayoutPreset::Grid2x2 => "grid2x2",
             LayoutPreset::TopTwo => "top2",
             LayoutPreset::BottomTwo => "bottom2",
+            LayoutPreset::MultiMonitor => "monitors",
             LayoutPreset::Slots(_) => "slots",
             LayoutPreset::Custom(_) => "custom",
         }
@@ -571,6 +658,7 @@ impl LayoutPreset {
             "grid2x2" => LayoutPreset::Grid2x2,
             "top2" => LayoutPreset::TopTwo,
             "bottom2" => LayoutPreset::BottomTwo,
+            "monitors" | "multi" | "screens" => LayoutPreset::MultiMonitor,
             "slots" => LayoutPreset::Slots(v.get("slots").as_arr().iter().take(MAX_PANES).map(PaneSlot::from_json).collect::<Option<_>>()?),
             "custom" => LayoutPreset::Custom(v.get("panes").as_arr().iter().take(MAX_PANES).map(PaneRect::from_json).collect::<Option<_>>()?),
             _ => return None,
@@ -778,8 +866,8 @@ mod tests {
 
         // Normalized slots: resolution-independent, zero-seam edge rounding, fit/aspect/z.
         let slots = vec![
-            PaneSlot { rect: NormRect::clamped(0, 0, 6000, 10_000), fit: PaneFit::Fill, aspect: VirtualAspect::Ratio { num: 16, den: 9 }, z: 0, keep_picture: false },
-            PaneSlot { rect: NormRect::clamped(6000, 0, 4000, 10_000), fit: PaneFit::Fit, aspect: VirtualAspect::MatchPane, z: 1, keep_picture: true },
+            PaneSlot { rect: NormRect::clamped(0, 0, 6000, 10_000), fit: PaneFit::Fill, aspect: VirtualAspect::Ratio { num: 16, den: 9 }, z: 0, keep_picture: false, monitor: 0 },
+            PaneSlot { rect: NormRect::clamped(6000, 0, 4000, 10_000), fit: PaneFit::Fit, aspect: VirtualAspect::MatchPane, z: 1, keep_picture: true, monitor: 0 },
         ];
         let preset = LayoutPreset::Slots(slots.clone());
         let p = preset.compute_panes(1920, 1080, 2);
@@ -845,5 +933,48 @@ mod tests {
         assert_eq!(scale_dimensions(1, 1080, 75), (1, 810));
         assert_eq!(scale_dimensions(1920, 1, 75), (1440, 1));
         assert_eq!(scale_dimensions(1, 1, 50), (1, 1));
+    }
+
+    #[test]
+    fn multi_monitor_slots_and_wire_format_round_trip() {
+        // Legacy slot strings (no ,mN) default to monitor 0.
+        let legacy = LayoutPreset::parse_slots("slots:0,0,5000,10000,fit,match,0;5000,0,5000,10000,fill,16:9,1,p").unwrap();
+        assert_eq!(legacy[0].monitor, 0);
+        assert_eq!(legacy[1].monitor, 0);
+        assert!(legacy[1].keep_picture);
+        assert!(!legacy[0].encode().ends_with(",m0"), "monitor 0 omits ,m0 suffix for backward compatibility");
+
+        // Secondary monitor round-trips through both compact wire format and JSON.
+        let s1 = PaneSlot { rect: NormRect::FULL, fit: PaneFit::Fill, aspect: VirtualAspect::Ratio { num: 16, den: 9 }, z: 2, keep_picture: true, monitor: 1 };
+        let s2 = PaneSlot::on_monitor(NormRect::clamped(0, 0, 5000, 10_000), 2);
+        let wire = LayoutPreset::format_slots(&[s1, s2]);
+        assert!(wire.contains(",p,m1") && wire.contains(",m2"), "{wire}");
+        assert_eq!(LayoutPreset::parse_slots(&wire), Some(vec![s1, s2]));
+        let preset = LayoutPreset::Slots(vec![s1, s2]);
+        assert_eq!(LayoutPreset::from_json(&preset.to_json()), Some(preset));
+        assert_eq!(LayoutPreset::from_json(&LayoutPreset::MultiMonitor.to_json()), Some(LayoutPreset::MultiMonitor));
+
+        // Per-monitor distribution: 2p/2m -> 1 full each; 3p/2m -> 2 on m0 + 1 full on m1; 4p/2m -> 2+2.
+        let two_two = LayoutPreset::per_monitor_slots(2, 2);
+        assert_eq!((two_two[0].monitor, two_two[0].rect), (0, NormRect::FULL));
+        assert_eq!((two_two[1].monitor, two_two[1].rect), (1, NormRect::FULL));
+
+        let three_two = LayoutPreset::per_monitor_slots(3, 2);
+        assert_eq!(three_two.iter().map(|s| s.monitor).collect::<Vec<_>>(), vec![0, 0, 1]);
+        assert_eq!(three_two[2].rect, NormRect::FULL);
+
+        let four_two = LayoutPreset::per_monitor_slots(4, 2);
+        assert_eq!(four_two.iter().map(|s| s.monitor).collect::<Vec<_>>(), vec![0, 0, 1, 1]);
+
+        // Clamping when fewer monitors are connected than saved slots reference.
+        let clamped = LayoutPreset::Slots(vec![s1, s2]).to_slots_for(2, 2);
+        assert_eq!((clamped[0].monitor, clamped[1].monitor), (1, 0));
+
+        // 16-player PiP produces distinct non-colliding inset positions.
+        let pip16 = LayoutPreset::pip_slots(16);
+        assert_eq!(pip16.len(), 16);
+        assert_eq!(pip16[0].rect, NormRect::FULL);
+        let uniq: std::collections::HashSet<(u16, u16)> = pip16[1..].iter().map(|s| (s.rect.x, s.rect.y)).collect();
+        assert_eq!(uniq.len(), 15, "all 15 PiP insets should have distinct coordinates");
     }
 }

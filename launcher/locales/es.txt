@@ -641,6 +641,7 @@ game.split_layout = Diseño
 game.layout_horizontal = Lado a lado
 game.layout_vertical = Arriba / abajo
 game.layout_grid = Cuadrícula
+game.layout_monitors = En varios monitores
 game.split_screen_note = Abre a todos los jugadores juntos en una ventana de pantalla dividida, cada uno con su propio mando. Ctrl+Alt+L cambia el diseño, Ctrl+Alt+Z hace zoom y Ctrl+Alt+1–4 enfoca un panel.
 game.player_inputs = Con qué juega cada jugador
 game.input_player = Jugador {n}

@@ -657,6 +657,7 @@ game.split_layout = Розташування
 game.layout_horizontal = Поруч
 game.layout_vertical = Зверху / знизу
 game.layout_grid = Сітка
+game.layout_monitors = На кількох екранах
 game.split_screen_note = Відкриває всіх гравців разом в одному вікні з розділеним екраном, кожному — свій контролер. Ctrl+Alt+L змінює розташування, Ctrl+Alt+Z збільшує, Ctrl+Alt+1–4 фокусує панель.
 game.player_inputs = Чим грає кожен гравець
 game.input_player = Гравець {n}

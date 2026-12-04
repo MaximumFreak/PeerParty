@@ -1424,7 +1424,11 @@ pub fn list_kbm_devices() -> Vec<KbmDeviceInfo> {
     {
         raw::list_devices()
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        crate::backend::linux::pads::list_kbm_devices()
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         Vec::new()
     }

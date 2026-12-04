@@ -627,6 +627,7 @@ game.split_layout = 布局
 game.layout_horizontal = 左右
 game.layout_vertical = 上下
 game.layout_grid = 网格
+game.layout_monitors = 跨显示器
 game.split_screen_note = 在同一个分屏窗口中同时启动所有玩家，每人使用各自的手柄。Ctrl+Alt+L 切换布局，Ctrl+Alt+Z 缩放，Ctrl+Alt+1–4 切换焦点画面。
 game.player_inputs = 每位玩家用什么玩
 game.input_player = 玩家 {n}

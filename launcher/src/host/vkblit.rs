@@ -243,11 +243,29 @@ struct PaneImage {
     layout: u32,
 }
 
-/// A pane to draw: where, and its frames with the slot and sequence to show.
+/// Premultiplied RGBA8 UI overlay (Layout Studio / Overlay) composited over all panes.
+pub struct OverlayPixels {
+    pub width: u32,
+    pub height: u32,
+    /// Premultiplied RGBA8 bytes (`width * height * 4`).
+    pub rgba: Vec<u8>,
+}
+
+/// A pane to draw: where, its source UV crop, Z-order, and frames with slot/sequence.
 pub struct BlitPane {
     pub dest: PaneRect,
+    pub uv: [f32; 4],
+    pub z: u8,
     pub frames: Option<Arc<PixelFrames>>,
     pub take: Option<(usize, u32)>,
+}
+
+/// Host-visible staging buffer used only while an alpha-blended UI overlay is active.
+struct OverlayStage {
+    size: (u32, u32),
+    buffer: u64,
+    memory: u64,
+    mapped: *mut u8,
 }
 
 /// The device, its queue, and the panes' images.
@@ -267,6 +285,7 @@ pub struct Blitter {
     in_flight: bool,
     mem_types: Vec<u32>,
     panes: Vec<Option<PaneImage>>,
+    overlay_stage: Option<OverlayStage>,
     destroy_instance: unsafe extern "system" fn(usize, usize),
 }
 
@@ -435,7 +454,7 @@ impl Blitter {
         unsafe { mem_props(phys, props.as_mut_ptr()) };
         let count = u32::from_le_bytes(props[0..4].try_into().ok()?).min(32);
         let mem_types = (0..count as usize).map(|i| u32::from_le_bytes(props[4 + i * 8..8 + i * 8].try_into().unwrap())).collect();
-        let mut b = Blitter { vk, instance, phys, dev, queue, family, fx, pool: 0, cmd: 0, fence: 0, in_flight: false, mem_types, panes: Vec::new(), destroy_instance };
+        let mut b = Blitter { vk, instance, phys, dev, queue, family, fx, pool: 0, cmd: 0, fence: 0, in_flight: false, mem_types, panes: Vec::new(), overlay_stage: None, destroy_instance };
         // VkCommandPoolCreateInfo (64-bit layout: sType, pNext, flags and family in one
         // word): RESET_COMMAND_BUFFER. A fence made signalled so the first wait passes.
         let pool_info: [usize; 3] = [39, 0, 0x2 | (family as usize) << 32];
@@ -554,9 +573,23 @@ impl Blitter {
     }
 
     /// Records into `cmd`: `target` (an image of `size`, in `layout`) cleared black, each
-    /// pane's staged frame copied into its image and blitted into its destination, and
-    /// the target left in `final_layout`. The panes drawn.
+    /// pane's staged frame copied into its image and blitted (with UV crop and Z-order)
+    /// into its destination, and the target left in `final_layout`. Returns the panes drawn.
     pub fn record(&mut self, target: u64, size: (u32, u32), layout: u32, final_layout: u32, panes: &[BlitPane]) -> Vec<usize> {
+        self.record_with_overlay(target, size, layout, final_layout, panes, None)
+    }
+
+    /// Same as `record`, plus optional premultiplied RGBA8 UI overlay (`OverlayPixels`)
+    /// alpha-composited on top of all panes (enabling Layout Studio & Overlay on Linux/SteamOS).
+    pub fn record_with_overlay(
+        &mut self,
+        target: u64,
+        size: (u32, u32),
+        layout: u32,
+        final_layout: u32,
+        panes: &[BlitPane],
+        overlay: Option<&OverlayPixels>,
+    ) -> Vec<usize> {
         let mut drawn = Vec::new();
         for (i, pane) in panes.iter().enumerate() {
             if let (Some(f), Some(t)) = (&pane.frames, pane.take)
@@ -567,6 +600,67 @@ impl Blitter {
                 drawn.push(i);
             }
         }
+        // Sort panes by Z-order so PiP insets draw cleanly on top of background panes.
+        drawn.sort_by_key(|&i| (panes[i].z, i));
+
+        // When an alpha-blended UI overlay is active (Layout Studio / Overlay), composite
+        // panes + premultiplied RGBA overlay into a single BGRA staging buffer and upload
+        // directly into `target` (zero Vulkan render-pass/shader driver quirks).
+        if let Some(ov) = overlay
+            && size.0 > 0
+            && size.1 > 0
+            && ov.width > 0
+            && ov.height > 0
+            && ov.rgba.len() >= (ov.width as usize * ov.height as usize * 4)
+            && self.ensure_overlay_stage(size)
+        {
+            let stage_ptr = self.overlay_stage.as_ref().expect("ensured").mapped;
+            let stage_buf = self.overlay_stage.as_ref().expect("ensured").buffer;
+            let out_len = size.0 as usize * size.1 as usize * 4;
+            let dst = unsafe { std::slice::from_raw_parts_mut(stage_ptr, out_len) };
+            for px in dst.chunks_exact_mut(4) {
+                px.copy_from_slice(&[0, 0, 0, 255]);
+            }
+            for &i in &drawn {
+                let Some(p) = self.panes[i].as_ref() else { continue };
+                let sw = p.frames.width as usize;
+                let sh = p.frames.height as usize;
+                let src = unsafe { std::slice::from_raw_parts(p.mapped, sw * sh * 4) };
+                blit_bgra_cpu(src, sw, sh, panes[i].uv, dst, size.0 as usize, size.1 as usize, panes[i].dest);
+            }
+            blend_overlay_rgba_over_bgra(ov, dst, size.0 as usize, size.1 as usize);
+
+            let fx = &self.fx;
+            let cmd = self.cmd;
+            let bar = |image, old, new, src, dst_acc| ImageBarrier {
+                s_type: 45,
+                next: 0,
+                src_access: src,
+                dst_access: dst_acc,
+                old_layout: old,
+                new_layout: new,
+                src_family: IGNORED,
+                dst_family: IGNORED,
+                image,
+                aspect: 1,
+                base_mip: 0,
+                mips: 1,
+                base_layer: 0,
+                layers: 1,
+            };
+            unsafe {
+                (fx.reset_cmd)(cmd, 0);
+                let begin: [usize; 4] = [42, 0, 0x1, 0];
+                (fx.begin)(cmd, &begin);
+                (fx.barrier)(cmd, 0x1000, 0x1000, 0, 0, 0, 0, 0, 1, &bar(target, layout, TRANSFER_DST, 0, 0x1000));
+                let region = BufferImageCopy { offset: 0, row_length: 0, image_height: 0, sub: [1, 0, 0, 1], offset3: [0; 3], extent: [size.0, size.1, 1] };
+                (fx.copy_to_image)(cmd, stage_buf, target, TRANSFER_DST, 1, &region);
+                let to = if final_layout == PRESENT_SRC { 0 } else { 0x800 };
+                (fx.barrier)(cmd, 0x1000, 0x1000 | 0x2000, 0, 0, 0, 0, 0, 1, &bar(target, TRANSFER_DST, final_layout, 0x1000, to));
+            }
+            return drawn;
+        }
+
         let fx = &self.fx;
         let cmd = self.cmd;
         let bar = |image, old, new, src, dst| ImageBarrier {
@@ -615,8 +709,13 @@ impl Blitter {
                 if x1 <= x0 || y1 <= y0 {
                     continue;
                 }
-                // VkImageBlit: source layer, its whole extent; destination layer, the pane.
-                let blit: [i32; 20] = [1, 0, 0, 1, 0, 0, 0, w as i32, h as i32, 1, 1, 0, 0, 1, x0, y0, 0, x1, y1, 1];
+                let uv = panes[i].uv;
+                let sx0 = (uv[0].clamp(0.0, 1.0) * w as f32).round() as i32;
+                let sy0 = (uv[1].clamp(0.0, 1.0) * h as f32).round() as i32;
+                let sx1 = ((uv[2].clamp(0.0, 1.0) * w as f32).round() as i32).max(sx0 + 1).min(w as i32);
+                let sy1 = ((uv[3].clamp(0.0, 1.0) * h as f32).round() as i32).max(sy0 + 1).min(h as i32);
+                // VkImageBlit: source sub-rect from UV crop; destination layer, the pane.
+                let blit: [i32; 20] = [1, 0, 0, 1, sx0, sy0, 0, sx1, sy1, 1, 1, 0, 0, 1, x0, y0, 0, x1, y1, 1];
                 (fx.blit)(cmd, p.image, TRANSFER_SRC, target, TRANSFER_DST, 1, &blit, 1); // LINEAR
             }
         }
@@ -625,6 +724,22 @@ impl Blitter {
             (fx.barrier)(cmd, 0x1000, 0x1000 | 0x2000, 0, 0, 0, 0, 0, 1, &bar(target, TRANSFER_DST, final_layout, 0x1000, to));
         }
         drawn
+    }
+
+    fn ensure_overlay_stage(&mut self, size: (u32, u32)) -> bool {
+        if self.overlay_stage.as_ref().is_some_and(|s| s.size == size) {
+            return true;
+        }
+        if let Some(old) = self.overlay_stage.take() {
+            unsafe {
+                (self.fx.destroy_buffer)(self.dev, old.buffer, 0);
+                (self.fx.free_mem)(self.dev, old.memory, 0);
+            }
+        }
+        let bytes = size.0 as usize * size.1 as usize * 4;
+        let Some((buffer, memory, mapped)) = self.buffer(bytes, 0x1) else { return false };
+        self.overlay_stage = Some(OverlayStage { size, buffer, memory, mapped });
+        true
     }
 
     /// Ends `cmd` and submits it, after `wait` (0: nothing) and signalling `signal`.
@@ -678,11 +793,75 @@ impl Drop for Blitter {
         for p in std::mem::take(&mut self.panes).into_iter().flatten() {
             self.drop_pane(p);
         }
+        if let Some(old) = self.overlay_stage.take() {
+            unsafe {
+                (self.fx.destroy_buffer)(self.dev, old.buffer, 0);
+                (self.fx.free_mem)(self.dev, old.memory, 0);
+            }
+        }
         unsafe {
             (self.fx.destroy_fence)(self.dev, self.fence, 0);
             (self.fx.destroy_pool)(self.dev, self.pool, 0);
             (self.fx.destroy_device)(self.dev, 0);
             (self.destroy_instance)(self.instance, 0);
+        }
+    }
+}
+
+fn blit_bgra_cpu(src: &[u8], sw: usize, sh: usize, uv: [f32; 4], dst: &mut [u8], dw: usize, dh: usize, dest: PaneRect) {
+    let x0 = dest.x.clamp(0, dw as i32) as usize;
+    let y0 = dest.y.clamp(0, dh as i32) as usize;
+    let x1 = dest.x.saturating_add(dest.width as i32).clamp(x0 as i32, dw as i32) as usize;
+    let y1 = dest.y.saturating_add(dest.height as i32).clamp(y0 as i32, dh as i32) as usize;
+    if x1 <= x0 || y1 <= y0 || sw == 0 || sh == 0 {
+        return;
+    }
+    let sx0 = uv[0].clamp(0.0, 1.0) * sw as f32;
+    let sy0 = uv[1].clamp(0.0, 1.0) * sh as f32;
+    let sx_span = ((uv[2] - uv[0]).clamp(0.0, 1.0) * sw as f32).max(1.0);
+    let sy_span = ((uv[3] - uv[1]).clamp(0.0, 1.0) * sh as f32).max(1.0);
+    let rw = (x1 - x0) as f32;
+    let rh = (y1 - y0) as f32;
+    for y in y0..y1 {
+        let sy = ((sy0 + ((y - y0) as f32 + 0.5) / rh * sy_span) as usize).min(sh - 1);
+        let src_row = sy * sw * 4;
+        let dst_row = y * dw * 4;
+        for x in x0..x1 {
+            let sx = ((sx0 + ((x - x0) as f32 + 0.5) / rw * sx_span) as usize).min(sw - 1);
+            let s = src_row + sx * 4;
+            let d = dst_row + x * 4;
+            dst[d..d + 4].copy_from_slice(&src[s..s + 4]);
+        }
+    }
+}
+
+fn blend_overlay_rgba_over_bgra(ov: &OverlayPixels, dst: &mut [u8], dw: usize, dh: usize) {
+    let ow = ov.width as usize;
+    let oh = ov.height as usize;
+    let w = dw.min(ow);
+    let h = dh.min(oh);
+    for y in 0..h {
+        let srow = y * ow * 4;
+        let drow = y * dw * 4;
+        for x in 0..w {
+            let s = srow + x * 4;
+            let sa = ov.rgba[s + 3];
+            if sa == 0 {
+                continue;
+            }
+            let d = drow + x * 4;
+            if sa == 255 {
+                dst[d] = ov.rgba[s + 2];
+                dst[d + 1] = ov.rgba[s + 1];
+                dst[d + 2] = ov.rgba[s];
+                dst[d + 3] = 255;
+            } else {
+                let inv = 255u16 - u16::from(sa);
+                dst[d] = u16::from(ov.rgba[s + 2]).saturating_add((u16::from(dst[d]) * inv + 127) / 255).min(255) as u8;
+                dst[d + 1] = u16::from(ov.rgba[s + 1]).saturating_add((u16::from(dst[d + 1]) * inv + 127) / 255).min(255) as u8;
+                dst[d + 2] = u16::from(ov.rgba[s]).saturating_add((u16::from(dst[d + 2]) * inv + 127) / 255).min(255) as u8;
+                dst[d + 3] = 255;
+            }
         }
     }
 }
@@ -738,9 +917,9 @@ mod tests {
         let (w, h) = (64u32, 32u32);
         let (target, target_mem) = b.image(w, h, 0x1 | 0x2).expect("a target");
         let panes = [
-            BlitPane { dest: PaneRect { x: 0, y: 0, width: 32, height: 32 }, frames: Some(red.clone()), take: Some((2, 7)) },
-            BlitPane { dest: PaneRect { x: 40, y: 8, width: 16, height: 16 }, frames: Some(hdr.clone()), take: Some((2, 1)) },
-            BlitPane { dest: PaneRect { x: 0, y: 0, width: 0, height: 0 }, frames: None, take: None },
+            BlitPane { dest: PaneRect { x: 0, y: 0, width: 32, height: 32 }, uv: [0.0, 0.0, 1.0, 1.0], z: 0, frames: Some(red.clone()), take: Some((2, 7)) },
+            BlitPane { dest: PaneRect { x: 40, y: 8, width: 16, height: 16 }, uv: [0.0, 0.0, 1.0, 1.0], z: 1, frames: Some(hdr.clone()), take: Some((2, 1)) },
+            BlitPane { dest: PaneRect { x: 0, y: 0, width: 0, height: 0 }, uv: [0.0, 0.0, 1.0, 1.0], z: 0, frames: None, take: None },
         ];
         b.wait();
         assert_eq!(b.record(target, (w, h), UNDEFINED, TRANSFER_SRC, &panes), vec![0, 1]);

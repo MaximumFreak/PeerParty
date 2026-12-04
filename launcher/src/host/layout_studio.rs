@@ -108,6 +108,8 @@ impl StudioSync {
 pub struct StudioInfo {
     pub players: Vec<PlayerInfo>,
     pub screen: (u32, u32),
+    /// Number of monitors available in this session (>= 1).
+    pub monitor_count: usize,
     pub keyboard: Option<usize>,
     pub zoomed: Option<usize>,
     pub sync: StudioSync,
@@ -226,6 +228,8 @@ enum DragMode {
 pub struct LayoutStudio {
     pub active: bool,
     pub slots: Vec<PaneSlot>,
+    /// Monitor currently shown and edited in Layout Studio (0-based).
+    pub active_monitor: usize,
     /// Initial slots and sync setting when Studio opened (for Reset and Done auto-save).
     initial: Vec<PaneSlot>,
     initial_sync: StudioSync,
@@ -254,6 +258,8 @@ pub struct LayoutStudio {
     fonts: bool,
     ppp: f32,
     last_info: Option<StudioInfo>,
+    /// Tracks whether the GPU-drawn Layout Studio cursor was visible on the last frame.
+    gpu_pointer_shown: bool,
     /// Settle deadline after a layout commit/preset before showing the fixed-resolution notice.
     notice_due: Option<Instant>,
     pub last_frame: Instant,
@@ -294,6 +300,7 @@ impl LayoutStudio {
         LayoutStudio {
             active: false,
             slots: Vec::new(),
+            active_monitor: 0,
             initial: Vec::new(),
             initial_sync: StudioSync::Full,
             selected: 0,
@@ -319,6 +326,7 @@ impl LayoutStudio {
             fonts: false,
             ppp: 1.0,
             last_info: None,
+            gpu_pointer_shown: false,
             notice_due: None,
             last_frame: now,
             dirty: true,
@@ -333,6 +341,7 @@ impl LayoutStudio {
         self.initial = slots;
         self.initial_sync = sync;
         self.selected = focus.min(self.slots.len().saturating_sub(1));
+        self.active_monitor = self.slots.get(self.selected).map_or(0, |s| usize::from(s.monitor));
         self.drag = None;
         self.pointer_down = false;
         self.alt_down = input::alt_down() || desktop::key_down(0x12);
@@ -350,6 +359,7 @@ impl LayoutStudio {
         self.pad_moving = false;
         self.last_move_tick = Instant::now();
         self.last_info = None;
+        self.gpu_pointer_shown = false;
         self.notice_due = None;
         self.repeat.reset();
         let w = (bounds.right - bounds.left).max(1) as usize;
@@ -406,9 +416,29 @@ impl LayoutStudio {
         vec2(self.render.canvas.w as f32 / self.ppp, self.render.canvas.h as f32 / self.ppp)
     }
 
-    /// Runs one interactive tick of Layout Studio: reads captured keyboard/mouse and
-    /// controller input, updates drags/buttons, redraws the translucent layered canvas,
-    /// and returns actions for `SessionHost`.
+    /// Software-rasterized premultiplied RGBA8 snapshot of the studio canvas (used by
+    /// the Linux Vulkan compositor to composite Layout Studio directly onto the swap chain).
+    #[cfg(unix)]
+    pub fn canvas_overlay_rgba(&self) -> Option<std::sync::Arc<super::vkblit::OverlayPixels>> {
+        let c = &self.render.canvas;
+        if c.w == 0 || c.h == 0 || c.px.len() != c.w * c.h {
+            return None;
+        }
+        let mut rgba = Vec::with_capacity(c.px.len() * 4);
+        for &px in &c.px {
+            let b = (px & 0xff) as u8;
+            let g = ((px >> 8) & 0xff) as u8;
+            let r = ((px >> 16) & 0xff) as u8;
+            let a = ((px >> 24) & 0xff) as u8;
+            rgba.extend_from_slice(&[r, g, b, a]);
+        }
+        Some(std::sync::Arc::new(super::vkblit::OverlayPixels { width: c.w as u32, height: c.h as u32, rgba }))
+    }
+
+    /// Runs one interactive tick of Layout Studio. When `gpu_layer` is `Some`, skips CPU
+    /// software rasterization and returns the tessellated `EguiLayer` + `TexturesDelta`
+    /// for native GPU compositing on the swap chain (Layer 2); when `None`, presents via
+    /// the Win32 layered overlay window fallback.
     pub fn tick(
         &mut self,
         bounds: ScreenRect,
@@ -417,11 +447,37 @@ impl LayoutStudio {
         pad: StudioPad,
         info: &StudioInfo,
     ) -> Vec<StudioAction> {
+        let (actions, _) = self.tick_inner(bounds, overlay_scale, time, pad, info, false);
+        actions
+    }
+
+    /// GPU-composited Layout Studio tick: tessellates directly to `(EguiLayer, TexturesDelta)`
+    /// for zero-copy HDR-aware rendering on the compositor swap chain.
+    pub fn tick_gpu(
+        &mut self,
+        bounds: ScreenRect,
+        overlay_scale: f32,
+        time: f64,
+        pad: StudioPad,
+        info: &StudioInfo,
+    ) -> (Vec<StudioAction>, Option<(super::gpu_egui::EguiLayer, egui::TexturesDelta)>) {
+        self.tick_inner(bounds, overlay_scale, time, pad, info, true)
+    }
+
+    fn tick_inner(
+        &mut self,
+        bounds: ScreenRect,
+        overlay_scale: f32,
+        time: f64,
+        pad: StudioPad,
+        info: &StudioInfo,
+        gpu_mode: bool,
+    ) -> (Vec<StudioAction>, Option<(super::gpu_egui::EguiLayer, egui::TexturesDelta)>) {
         if !self.active {
-            return Vec::new();
+            return (Vec::new(), None);
         }
         if input::pending() && self.last_frame.elapsed() < FRAME_GAP {
-            return Vec::new();
+            return (Vec::new(), None);
         }
         self.ensure_fonts();
         let w = (bounds.right - bounds.left).max(1) as usize;
@@ -464,6 +520,16 @@ impl LayoutStudio {
                         0x26 => self.select_dir(0, -1),
                         0x27 => self.select_dir(1, 0),
                         0x28 => self.select_dir(0, 1),
+                        0x4D if info.monitor_count > 1 && self.selected < self.slots.len() => {
+                            // 'M': move selected pane to the next monitor.
+                            let mon_count = info.monitor_count.max(1);
+                            let cur_m = slot_monitor(&self.slots[self.selected], mon_count);
+                            let next_m = (cur_m + 1) % mon_count;
+                            move_pane_to_monitor(&mut self.slots, self.selected, next_m, mon_count);
+                            self.active_monitor = next_m;
+                            actions.push(StudioAction::Commit(self.slots.clone()));
+                            self.dirty = true;
+                        }
                         _ => {}
                     }
                 }
@@ -527,7 +593,7 @@ impl LayoutStudio {
                 actions.push(StudioAction::SaveSync(info.sync));
             }
             actions.push(StudioAction::Close);
-            return actions;
+            return (actions, None);
         }
 
         if self.last_info.as_ref() != Some(info) {
@@ -539,15 +605,59 @@ impl LayoutStudio {
         }
 
         let want_pointer = !self.using_pad;
-        let pointer_changed = moved || want_pointer != self.render.pointer_shown();
+        let was_pointer = if gpu_mode { self.gpu_pointer_shown } else { self.render.pointer_shown() };
+        let pointer_changed = moved || want_pointer != was_pointer;
         if !self.dirty && !pointer_changed {
             if actions.iter().any(|a| matches!(a, StudioAction::Commit(_) | StudioAction::Preset(_))) {
                 self.notice_due = Some(Instant::now() + FIXED_RES_SETTLE);
             }
-            return actions;
+            return (actions, None);
         }
 
         self.last_frame = Instant::now();
+        if gpu_mode {
+            // In GPU Layer 2 mode, re-tessellate on any UI or pointer movement and draw a
+            // crisp vector arrow cursor directly in `egui` on top of all studio widgets.
+            self.dirty = false;
+            self.gpu_pointer_shown = want_pointer;
+            self.last_info = Some(info.clone());
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let ctx = self.ctx.clone();
+            ctx.set_pixels_per_point(self.ppp);
+            let cursor_pos = self.cursor;
+            let out = ctx.run_ui(raw, |ui| {
+                self.draw_ui(ui, screen, info, pressed_now, released_now, &mut actions);
+                if want_pointer {
+                    let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("studio-gpu-cursor")));
+                    let tip = cursor_pos;
+                    let arrow = vec![
+                        tip,
+                        tip + vec2(0.0, 17.0),
+                        tip + vec2(4.5, 13.0),
+                        tip + vec2(8.0, 19.5),
+                        tip + vec2(10.5, 18.2),
+                        tip + vec2(7.0, 11.8),
+                        tip + vec2(12.5, 11.8),
+                    ];
+                    p.add(egui::Shape::convex_polygon(arrow, Color32::WHITE, Stroke::new(1.5, Color32::BLACK)));
+                }
+            });
+            if out.viewport_output.values().any(|v| v.repaint_delay < Duration::from_millis(100)) {
+                self.dirty = true;
+            }
+            if actions.iter().any(|a| matches!(a, StudioAction::Commit(_) | StudioAction::Preset(_))) {
+                self.notice_due = Some(Instant::now() + FIXED_RES_SETTLE);
+            }
+            let shapes = ctx.tessellate(out.shapes, self.ppp);
+            let layer = super::gpu_egui::EguiLayer { shapes, pixels_per_point: self.ppp };
+            return (actions, Some((layer, out.textures_delta)));
+        }
+
         let mut rects: Vec<[i32; 4]> = Vec::new();
         self.render.pointer_off(&mut rects);
 
@@ -585,7 +695,7 @@ impl LayoutStudio {
                 win.present(&self.render.canvas, bounds.left, bounds.top, &rects);
             }
         }
-        actions
+        (actions, None)
     }
 
     fn leave_pad_mode(&mut self, actions: &mut Vec<StudioAction>) {
@@ -697,12 +807,14 @@ impl LayoutStudio {
                         self.dirty = true;
                     }
                     if pressed_pad & (pad::LB | pad::RB) != 0 {
-                        let presets = preset_list(self.slots.len());
+                        let mon_count = info.monitor_count.max(1);
+                        let presets = preset_list(self.slots.len(), mon_count);
                         let cur_slots = self.slots.clone();
-                        let cur_idx = presets.iter().position(|(_, p, _)| p.to_slots(self.slots.len()) == cur_slots).unwrap_or(0) as i32;
+                        let cur_idx = presets.iter().position(|(_, p, _)| p.to_slots_for(self.slots.len(), mon_count) == cur_slots).unwrap_or(0) as i32;
                         let step = if pressed_pad & pad::RB != 0 { 1 } else { -1 };
                         let next = presets[(cur_idx + step).rem_euclid(presets.len() as i32) as usize].1.clone();
-                        self.slots = next.to_slots(self.slots.len());
+                        self.slots = next.to_slots_for(self.slots.len(), mon_count);
+                        self.active_monitor = self.slots.get(self.selected).map_or(0, |s| slot_monitor(s, mon_count));
                         actions.push(StudioAction::Preset(next));
                         self.dirty = true;
                     }
@@ -791,14 +903,17 @@ impl LayoutStudio {
         actions: &mut Vec<StudioAction>,
     ) {
         let count = self.slots.len();
+        let mon_count = info.monitor_count.max(1);
+        self.active_monitor = self.active_monitor.min(mon_count - 1);
+        let active_mon = self.active_monitor;
         let snap_on = self.snap && !self.alt_down;
-        let dividers = find_shared_dividers(&self.slots);
+        let dividers = find_shared_dividers_on(&self.slots, active_mon, mon_count);
         // Where each pane's picture is when it leaves black bars: the box, the handles
         // and the grab are the picture's, and the bars are empty room.
         let picture = |i: usize| info.pictures.get(i).copied().flatten();
         let pictures: Vec<Option<NormRect>> = (0..count).map(|i| picture_rect(&self.slots[i], picture(i), info.screen)).collect();
         let shown: Vec<NormRect> = (0..count).map(|i| pictures[i].unwrap_or(self.slots[i].rect)).collect();
-        let fitted = fit_pictures(&self.slots, &info.pictures, info.screen).filter(|f| *f != self.slots);
+        let fitted = (mon_count == 1).then(|| fit_pictures(&self.slots, &info.pictures, info.screen).filter(|f| *f != self.slots)).flatten();
         let fixed_res = fixed_res_panes(&self.slots, info, self.drag.is_none() && self.notice_due.is_none());
         let style = self.pad_style;
         let pad_browse = self.using_pad && self.pad_mode == PadMode::Browse;
@@ -826,14 +941,30 @@ impl LayoutStudio {
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
                             ui.label(egui::RichText::new(t!("studio.title")).font(theme::strong(13.5)).color(TEXT));
+                            if mon_count > 1 {
+                                ui.separator();
+                                for m in 0..mon_count {
+                                    let n_here = self.slots.iter().filter(|s| slot_monitor(s, mon_count) == m).count();
+                                    let lbl = format!("M{} ({n_here})", m + 1);
+                                    if pill_button(ui, &lbl, m == active_mon, false, None, style, Some("Switch monitor canvas")) {
+                                        self.active_monitor = m;
+                                        if let Some(first_on) = self.slots.iter().position(|s| slot_monitor(s, mon_count) == m) {
+                                            self.selected = first_on;
+                                        }
+                                        self.drag = None;
+                                        self.dirty = true;
+                                    }
+                                }
+                            }
                             ui.separator();
                             if pad_browse {
                                 inline_glyph(ui, Glyph::Lb, style);
                             }
-                            for (label, preset, tip) in preset_list(count) {
-                                let is_cur = preset.to_slots(count) == self.slots;
+                            for (label, preset, tip) in preset_list(count, mon_count) {
+                                let is_cur = preset.to_slots_for(count, mon_count) == self.slots;
                                 if pill_button(ui, label, is_cur, false, None, style, tip) {
-                                    self.slots = preset.to_slots(count);
+                                    self.slots = preset.to_slots_for(count, mon_count);
+                                    self.active_monitor = self.slots.get(self.selected).map_or(0, |s| slot_monitor(s, mon_count));
                                     self.drag = None;
                                     actions.push(StudioAction::Preset(preset));
                                     self.dirty = true;
@@ -915,8 +1046,9 @@ impl LayoutStudio {
         let bar_rect = top_area.response.rect;
         ui_blocked.push(bar_rect.expand(4.0));
 
-        // 2. Per-pane control pills (top of each pane, avoiding overlap with top toolbar).
-        let mut order: Vec<usize> = (0..count).collect();
+        // 2. Per-pane control pills on the active monitor (avoiding overlap with top toolbar).
+        let active_mon = self.active_monitor.min(mon_count - 1);
+        let mut order: Vec<usize> = (0..count).filter(|&i| self.slots.get(i).is_some_and(|s| slot_monitor(s, mon_count) == active_mon)).collect();
         order.sort_by_key(|&i| (self.slots[i].z, i));
 
         for &i in &order {
@@ -1024,6 +1156,17 @@ impl LayoutStudio {
                                     actions.push(StudioAction::ToggleMute(i));
                                     self.dirty = true;
                                 }
+                                if mon_count > 1 {
+                                    let cur_m = slot_monitor(&self.slots[i], mon_count);
+                                    let next_m = (cur_m + 1) % mon_count;
+                                    let move_lbl = format!("→ M{}", next_m + 1);
+                                    if pill_button(ui, &move_lbl, false, false, None, style, Some("Move this player to the next monitor (M)")) {
+                                        move_pane_to_monitor(&mut self.slots, i, next_m, mon_count);
+                                        self.selected = i;
+                                        actions.push(StudioAction::Commit(self.slots.clone()));
+                                        self.dirty = true;
+                                    }
+                                }
                                 if (!compact || show_pad) && pr.width() >= 220.0
                                     && pill_button(ui, t!("studio.zoom"), info.zoomed == Some(i), false, show_pad.then_some(Glyph::Rt), style, Some(t!("studio.tip_zoom")))
                                 {
@@ -1051,7 +1194,7 @@ impl LayoutStudio {
                     start_slots: self.slots.clone(),
                 });
                 self.dirty = true;
-            } else if let Some((pane, edges)) = hit_pane_edges(&shown_slots(&self.slots, &shown), self.cursor, screen) {
+            } else if let Some((pane, edges)) = hit_pane_edges_on(&shown_slots(&self.slots, &shown), active_mon, mon_count, self.cursor, screen) {
                 self.selected = pane;
                 // A pane with black bars is grabbed by its picture: dragged, it becomes
                 // the picture's size, and the bars' room is free.
@@ -1421,8 +1564,11 @@ fn paint_corner_handles(p: &egui::Painter, r: Rect, color: Color32, len: f32) {
     p.line_segment([r.right_bottom(), pos2(r.right(), r.bottom() - len)], s);
 }
 
-fn preset_list(count: usize) -> Vec<(&'static str, LayoutPreset, Option<&'static str>)> {
+fn preset_list(count: usize, monitors: usize) -> Vec<(&'static str, LayoutPreset, Option<&'static str>)> {
     let mut list = Vec::new();
+    if monitors >= 2 && count >= 2 {
+        list.push((t!("game.layout_monitors"), LayoutPreset::MultiMonitor, Some("Spread players across your connected monitors")));
+    }
     if count == 3 {
         list.push((t!("game.layout_top2"), LayoutPreset::TopTwo, None));
         list.push((t!("game.layout_bottom2"), LayoutPreset::BottomTwo, None));
@@ -1434,6 +1580,40 @@ fn preset_list(count: usize) -> Vec<(&'static str, LayoutPreset, Option<&'static
     }
     list.push((t!("studio.preset_pip"), LayoutPreset::Slots(LayoutPreset::pip_slots(count)), Some(t!("studio.tip_pip"))));
     list
+}
+
+fn slot_monitor(slot: &PaneSlot, mon_count: usize) -> usize {
+    usize::from(slot.monitor).min(mon_count.max(1) - 1)
+}
+
+/// Moves `pane` to `target_mon` and cleanly re-tiles panes on both the source and
+/// destination monitors so neither is left with an orphan half-screen gap.
+pub(crate) fn move_pane_to_monitor(slots: &mut [PaneSlot], pane: usize, target_mon: usize, mon_count: usize) {
+    if pane >= slots.len() || mon_count <= 1 {
+        return;
+    }
+    let old_mon = slot_monitor(&slots[pane], mon_count);
+    let target_mon = target_mon.min(mon_count - 1);
+    if old_mon == target_mon {
+        return;
+    }
+    slots[pane].monitor = target_mon as u8;
+    for mon in [old_mon, target_mon] {
+        let idxs: Vec<usize> = (0..slots.len()).filter(|&i| slot_monitor(&slots[i], mon_count) == mon).collect();
+        if idxs.is_empty() {
+            continue;
+        }
+        let tiled = match idxs.len() {
+            1 => vec![PaneSlot::new(NormRect::FULL)],
+            2 => LayoutPreset::Horizontal.to_slots(2),
+            n => LayoutPreset::Grid2x2.to_slots(n),
+        };
+        for (slot_idx, cell) in idxs.into_iter().zip(tiled) {
+            slots[slot_idx].rect = cell.rect;
+            slots[slot_idx].z = cell.z;
+            slots[slot_idx].keep_picture = false;
+        }
+    }
 }
 
 /// Spatial pane navigation: picks the nearest pane in direction `(dx, dy)` (where `dx` or `dy`
@@ -1772,7 +1952,7 @@ fn fit_pictures(slots: &[PaneSlot], pictures: &[Option<(u32, u32)>], screen: (u3
         return None;
     }
     let mut best: Option<(u64, Vec<PaneSlot>)> = None;
-    for (_, preset, _) in preset_list(n) {
+    for (_, preset, _) in preset_list(n, 1) {
         let cells = preset.to_slots(n);
         if cells.len() != n || (0..n).any(|i| (i + 1..n).any(|j| rects_overlap(cells[i].rect, cells[j].rect))) {
             continue;
@@ -1852,13 +2032,13 @@ fn hit_divider(dividers: &[SharedDivider], pt: Pos2, screen: Vec2) -> Option<usi
     dividers.iter().position(|d| divider_egui_rect(d, screen, 18.0).contains(pt))
 }
 
-/// Finds shared interior vertical & horizontal seams between panes so dragging a divider
-/// resizes both sides simultaneously with zero gaps.
-fn find_shared_dividers(slots: &[PaneSlot]) -> Vec<SharedDivider> {
+/// Finds shared interior vertical & horizontal seams between panes on `monitor`.
+fn find_shared_dividers_on(slots: &[PaneSlot], monitor: usize, mon_count: usize) -> Vec<SharedDivider> {
     let mut out = Vec::new();
     let mut v_candidates: Vec<u16> = Vec::new();
     let mut h_candidates: Vec<u16> = Vec::new();
-    for s in slots {
+    let here = |s: &PaneSlot| slot_monitor(s, mon_count) == monitor;
+    for s in slots.iter().filter(|s| here(s)) {
         let r = s.rect.right();
         let b = s.rect.bottom();
         if r > SEAM_TOL && r < NORM_SCALE - SEAM_TOL && !v_candidates.iter().any(|&c| c.abs_diff(r) <= SEAM_TOL) {
@@ -1869,8 +2049,8 @@ fn find_shared_dividers(slots: &[PaneSlot]) -> Vec<SharedDivider> {
         }
     }
     for pos in v_candidates {
-        let neg: Vec<usize> = slots.iter().enumerate().filter(|(_, s)| s.rect.right().abs_diff(pos) <= SEAM_TOL).map(|(i, _)| i).collect();
-        let pos_panes: Vec<usize> = slots.iter().enumerate().filter(|(_, s)| s.rect.x.abs_diff(pos) <= SEAM_TOL).map(|(i, _)| i).collect();
+        let neg: Vec<usize> = slots.iter().enumerate().filter(|(_, s)| here(s) && s.rect.right().abs_diff(pos) <= SEAM_TOL).map(|(i, _)| i).collect();
+        let pos_panes: Vec<usize> = slots.iter().enumerate().filter(|(_, s)| here(s) && s.rect.x.abs_diff(pos) <= SEAM_TOL).map(|(i, _)| i).collect();
         if !neg.is_empty() && !pos_panes.is_empty() {
             let (mut y0, mut y1) = (NORM_SCALE, 0u16);
             for &i in neg.iter().chain(&pos_panes) {
@@ -1883,8 +2063,8 @@ fn find_shared_dividers(slots: &[PaneSlot]) -> Vec<SharedDivider> {
         }
     }
     for pos in h_candidates {
-        let neg: Vec<usize> = slots.iter().enumerate().filter(|(_, s)| s.rect.bottom().abs_diff(pos) <= SEAM_TOL).map(|(i, _)| i).collect();
-        let pos_panes: Vec<usize> = slots.iter().enumerate().filter(|(_, s)| s.rect.y.abs_diff(pos) <= SEAM_TOL).map(|(i, _)| i).collect();
+        let neg: Vec<usize> = slots.iter().enumerate().filter(|(_, s)| here(s) && s.rect.bottom().abs_diff(pos) <= SEAM_TOL).map(|(i, _)| i).collect();
+        let pos_panes: Vec<usize> = slots.iter().enumerate().filter(|(_, s)| here(s) && s.rect.y.abs_diff(pos) <= SEAM_TOL).map(|(i, _)| i).collect();
         if !neg.is_empty() && !pos_panes.is_empty() {
             let (mut x0, mut x1) = (NORM_SCALE, 0u16);
             for &i in neg.iter().chain(&pos_panes) {
@@ -1897,6 +2077,12 @@ fn find_shared_dividers(slots: &[PaneSlot]) -> Vec<SharedDivider> {
         }
     }
     out
+}
+
+/// Finds shared interior vertical & horizontal seams between panes so dragging a divider
+/// resizes both sides simultaneously with zero gaps.
+fn find_shared_dividers(slots: &[PaneSlot]) -> Vec<SharedDivider> {
+    find_shared_dividers_on(slots, 0, 1)
 }
 
 fn snap_value(v: u16, extra: &[u16], enabled: bool) -> u16 {
@@ -1964,8 +2150,8 @@ fn apply_divider_drag(start_slots: &[PaneSlot], d: &SharedDivider, pt: Pos2, scr
     next
 }
 
-fn hit_pane_edges(slots: &[PaneSlot], pt: Pos2, screen: Vec2) -> Option<(usize, Edges)> {
-    let mut order: Vec<usize> = (0..slots.len()).collect();
+fn hit_pane_edges_on(slots: &[PaneSlot], monitor: usize, mon_count: usize, pt: Pos2, screen: Vec2) -> Option<(usize, Edges)> {
+    let mut order: Vec<usize> = (0..slots.len()).filter(|&i| slot_monitor(&slots[i], mon_count) == monitor).collect();
     order.sort_by_key(|&i| (slots[i].z, i));
     for i in order.into_iter().rev() {
         let r = norm_to_egui(slots[i].rect, screen);
@@ -1996,9 +2182,10 @@ fn hit_pane_edges(slots: &[PaneSlot], pt: Pos2, screen: Vec2) -> Option<(usize, 
 }
 
 fn peer_edges(slots: &[PaneSlot], skip: usize, axis: Axis) -> Vec<u16> {
+    let skip_mon = slots.get(skip).map_or(0, |s| s.monitor);
     let mut out = Vec::new();
     for (i, s) in slots.iter().enumerate() {
-        if i == skip {
+        if i == skip || s.monitor != skip_mon {
             continue;
         }
         match axis {
@@ -2078,8 +2265,9 @@ fn apply_move_drag(slots: &[PaneSlot], pane: usize, start: NormRect, delta: Vec2
 }
 
 fn find_swap_target(slots: &[PaneSlot], dragging: usize, start_rect: NormRect, pt: Pos2, screen: Vec2) -> Option<usize> {
+    let drag_mon = slots.get(dragging).map_or(0, |s| s.monitor);
     let drag_area = rect_area(start_rect);
-    let mut order: Vec<usize> = (0..slots.len()).filter(|&i| i != dragging).collect();
+    let mut order: Vec<usize> = (0..slots.len()).filter(|&i| i != dragging && slots[i].monitor == drag_mon).collect();
     order.sort_by_key(|&i| (slots[i].z, i));
     order.into_iter().rev().find(|&i| {
         // A floating PiP pane dragged over the larger background pane it already sat on top
@@ -2143,6 +2331,7 @@ mod tests {
                 .map(|i| PlayerInfo { name: format!("Player{}", i + 1), muted: false, starting: false, gone: false, input_summary: String::new() })
                 .collect(),
             screen: (1280, 720),
+            monitor_count: 1,
             keyboard: Some(0),
             zoomed: None,
             sync: StudioSync::Full,
@@ -2474,5 +2663,18 @@ mod tests {
         info.players[0].starting = true;
         info.players[1].gone = true;
         assert!(fixed_res_panes(&resized, &info, true).is_empty());
+    }
+
+    #[test]
+    fn move_pane_to_monitor_rebalances_source_and_destination() {
+        let mut slots = LayoutPreset::Horizontal.to_slots(2);
+        move_pane_to_monitor(&mut slots, 1, 1, 2);
+        assert_eq!(slots[0].monitor, 0);
+        assert_eq!(slots[0].rect, NormRect::FULL, "remaining pane expands to full monitor 0");
+        assert_eq!(slots[1].monitor, 1);
+        assert_eq!(slots[1].rect, NormRect::FULL, "moved pane fills monitor 1");
+        // Dividers are isolated per monitor.
+        assert!(find_shared_dividers_on(&slots, 0, 2).is_empty());
+        assert!(find_shared_dividers_on(&slots, 1, 2).is_empty());
     }
 }

@@ -641,6 +641,7 @@ game.split_layout = Disposizione
 game.layout_horizontal = Fianco a fianco
 game.layout_vertical = Sopra / sotto
 game.layout_grid = Griglia
+game.layout_monitors = Su più monitor
 game.split_screen_note = Apre tutti i giocatori insieme in un'unica finestra a schermo condiviso, ciascuno con il proprio controller. Ctrl+Alt+L cambia disposizione, Ctrl+Alt+Z fa zoom, Ctrl+Alt+1–4 attiva un riquadro.
 game.player_inputs = Con cosa gioca ogni giocatore
 game.input_player = Giocatore {n}

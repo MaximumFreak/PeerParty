@@ -163,7 +163,7 @@ has no game or SDK code in it.
   else steam_api's; `hook/src/saves/mod.rs`); a later copy gets a LAN one. Its saves are
   its own (**Players' saves**, below).
 - **Players' saves** (`protocol/src/saves.rs`, `hook/src/saves/`, `launcher/src/saves.rs`).
-  Player 1 keeps the real folders, registry and Steam Cloud. Players 2–4 each have a
+  Player 1 keeps the real folders, registry and Steam Cloud. Players 2–16 each have a
   folder of their own, `%LOCALAPPDATA%\peerparty\saves\<game>-<hash>\player-N`, and the
   hook sends their game there from its first file call (the launcher says which player a
   copy is: `PEERPARTY_PLAYER_SLOT`). A path falls in a zone (`classify`): Windows' data
@@ -648,21 +648,27 @@ connection is drained before the new one delivers, so nothing is lost or reorder
 ## Split screen (`launcher/src/host/`, `hook/src/video/`, `hook/src/input/`, `hook/src/saves/`)
 
 A split-screen session is one peerparty.exe (the session host, `host/mod.rs`) running two
-to four copies of the game, each a normal PeerParty copy with its own identity, that
-meet over the LAN core as copies on two PCs would. The host owns the session's window,
-the controllers, the keyboard and mouse, and the layout. What follows is the Windows
-session; a Linux one (frames read back as pixels) isn't at the same level yet.
+to sixteen copies of the game, each a normal PeerParty copy with its own identity, that
+meet over the LAN core as copies on separate PCs would. The host owns the session's
+output windows (one per active monitor), the controllers, the keyboard and mouse, and the
+layout. Both Windows (Direct3D 11 GPU compositor) and Linux / SteamOS (X11 + Vulkan
+compositor with automatic Proton/SLR launch) share the same session host and protocol.
 
-- **One window, drawn on the GPU** (`compositor.rs`, `gpu.rs`). A thread of the host
-  owns a Direct3D 11 device on the copies' graphics card and a flip-model swap chain on
-  the window. Each pane is drawn from its copy's newest finished frame, scaled into the
-  pane with a source crop (`Crop` fills the pane by cutting the frame's edges) and in
-  the panes' Z order, so a picture-in-picture pane draws over the one behind it. Frames
-  keep their colour space: on an HDR monitor the swap chain is scRGB and SDR panes are
-  brought up to Windows' SDR white level, on an SDR one HDR panes are tone-mapped down.
-  A pane whose copy can't share frames (another graphics card, before its first frame)
-  shows the copy's own window through a DWM thumbnail instead; `PEERPARTY_COMPOSITOR=dwm`
-  does that for every pane.
+- **Per-monitor windows, drawn on the GPU** (`compositor.rs`, `gpu.rs`, `gpu_egui.rs`,
+  `x11.rs`, `vkblit.rs`). Each active monitor gets its own borderless output window and
+  independent GPU thread so monitors with mixed resolutions, DPI scaling, refresh rates
+  and SDR/HDR modes never throttle one another. On Windows, each output owns a Direct3D 11
+  device on the copies' graphics card and a flip-model swap chain rendering four layers in
+  one pass: optional Layer 0 `egui` underlay, Layer 1 game panes (scaled with source UV
+  crop and Z-order, keeping HDR scRGB vs SDR tone mapping per monitor), Layer 2 GPU-drawn
+  `egui` overlay and Layout Studio (rendered straight into the swap chain in SDR or HDR
+  scRGB without a CPU-rasterized Win32 layered window), and Layer 3 virtual cursors. A
+  pane whose copy can't share frames (another graphics card, before its first frame) shows
+  the copy's own window through a DWM thumbnail instead; `PEERPARTY_COMPOSITOR=dwm` does
+  that for every pane. On Linux / SteamOS, each output opens an X11 borderless window
+  placed via `libXrandr` (`backend/linux/display.rs`) and presents shared pixel frames
+  through Vulkan (`vkblit.rs`) with UV cropping, Z-order sorting, and alpha-composited
+  Layout Studio overlays.
 - **Frames** (`protocol/src/frame_ring.rs`, `hook/src/video/capture.rs`). At each
   present, after the overlay is drawn, the hook copies the back buffer on the GPU into
   one of three shared textures and publishes the slot in a small shared-memory ring.
@@ -705,8 +711,9 @@ session; a Linux one (frames read back as pixels) isn't at the same level yet.
   - **CPU balancing** (`PEERPARTY_CPU_CORES`, on by default; `--no-cpu-balance` turns it
     off): assigns topology-aware soft Windows CPU Sets (`SetProcessDefaultCpuSets`, keeping
     L3 cache domains separate on multi-CCD CPUs and balancing P/E cores fairly on hybrid
-    CPUs) and scales reported logical core counts (`GetSystemInfo`, `GetNativeSystemInfo`,
-    `GetActiveProcessorCount`) so N copies don't oversubscribe worker threads.
+    CPUs) or Linux `sched_setaffinity` masks and scales reported logical core counts
+    (`GetSystemInfo`, `GetNativeSystemInfo`, `GetActiveProcessorCount`) so N copies don't
+    oversubscribe worker threads.
 - **The pane is the game's screen** (`hook/src/window.rs`). Each copy is told its pane:
   its window, display modes and screen size read as the pane's (or the aspect Layout
   Studio set), so the game renders at the pane's own size. A zoomed pane is told the
@@ -780,16 +787,17 @@ session; a Linux one (frames read back as pixels) isn't at the same level yet.
   forwarded (`hook/src/msghook.rs`).
 - **Players' saves** (`hook/src/saves/`, `launcher/src/saves.rs`). Player 1's copy uses
   the game's own saves, untouched and the same ones it has when played alone. In players
-  2–4's copies, the file calls for a save folder (Windows' data folders, Documents,
-  Saved Games, Steam's userdata) go to the player's own folder under
-  `<data>\saves\<game>\player-N`; the game's own folder is read through, and a file the
-  game writes there is copied into the player's folder first, so the game's files are
-  never written. Keys under `HKCU\Software\<vendor>` go to
+  2–16's copies, the file calls for a save folder (Windows' data folders, Documents,
+  Saved Games, Steam's userdata, or Proton/Wine `drive_c/users/` folders on Linux) go to
+  the player's own folder under `<data>\saves\<game>\player-N`; the game's own folder is
+  read through, and a file the game writes there is copied into the player's folder first,
+  so the game's files are never written. Keys under `HKCU\Software\<vendor>` go to
   `HKCU\Software\PeerParty\Saves\<game>\p<N>`, and Steam Cloud files to the player's
   folder.
 - **Sound** (`host/audio.rs`). Muting a pane mutes every WASAPI audio session of that
-  copy's process (`IAudioSessionManager2`), again when a game opens its audio late, and
-  everything muted is unmuted when the host exits.
+  copy's process (`IAudioSessionManager2`) on Windows, or every PipeWire/PulseAudio sink
+  input belonging to that copy's process tree via `pactl` on Linux, again when a game
+  opens its audio late, and everything muted is unmuted when the host exits.
 - **Per-copy virtual LAN** (`hook/src/net/vlan.rs`, `core/src/fwd.rs`). When several
   copies run on one PC (`PEERPARTY_MULTI_INSTANCE`, including in Official Servers mode;
   `PEERPARTY_SKIP=vlan` turns it off), each copy gets its own synthetic RFC1918 address in
@@ -935,7 +943,7 @@ hand, attaching `peerparty.exe` (that exact name) is enough.
   back empty or offline; sign-in is answered locally (LEGAL.md).
 - Game files are never changed; PeerParty's own files live under
   `%LOCALAPPDATA%\peerparty`, or a `peerparty-data` folder beside peerparty.exe when it is
-  portable (launcher/src/portable.rs; logs under `%TEMP%\peerparty\logs`). Players 2–4's
+  portable (launcher/src/portable.rs; logs under `%TEMP%\peerparty\logs`). Players 2–16's
   saves are in its `saves` folder and their registry under `HKCU\Software\PeerParty\Saves`.
   Elsewhere it writes only save copies under a PeerParty identity (originals only read),
   player 1's saves when the player copies, swaps, resets or restores them (backed up

@@ -97,7 +97,7 @@ pub struct GameOptions {
     pub official_servers: bool,
     /// The key players meet under (`PEERPARTY_GAME`); empty is the exe's name.
     pub game_key: String,
-    /// Players 2–4's saves: "" (each player's own, the default) or "shared" (player
+    /// Players 2–16's saves: "" (each player's own, the default) or "shared" (player
     /// 1's, `PEERPARTY_SEPARATE_SAVES=0`).
     pub save_mode: String,
     /// A later player with no saves yet starts from a copy of player 1's.
@@ -105,7 +105,7 @@ pub struct GameOptions {
     /// More folders of the game's saves, and folders every player shares.
     pub save_paths: Vec<String>,
     pub shared_save_paths: Vec<String>,
-    /// The player a lone copy plays as (1–4; 0 is player 1).
+    /// The player a lone copy plays as (1–16; 0 is player 1).
     pub play_as: u8,
 }
 
@@ -117,7 +117,7 @@ impl GameOptions {
 
     /// Whether a saved Layout Studio custom layout exists for the current player count.
     pub fn has_custom_layout(&self) -> bool {
-        let want = usize::from(self.players.clamp(2, 4));
+        let want = usize::from(self.players.clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8));
         peerparty_protocol::session::LayoutPreset::parse_slots(&self.split_custom_layout).is_some_and(|s| s.len() == want)
     }
 
@@ -130,6 +130,7 @@ impl GameOptions {
             "top2" => "top2",
             "bottom2" => "bottom2",
             "grid" => "grid",
+            "monitors" => "monitors",
             _ if self.players == 3 => "top2",
             _ if self.players >= 4 => "grid",
             _ => "horizontal",
@@ -148,7 +149,7 @@ impl GameOptions {
     /// Whether any active split-screen player is explicitly assigned keyboard and mouse
     /// (shared or pinned).
     pub fn has_kbm_player(&self) -> bool {
-        let n = usize::from(self.players.clamp(2, 4));
+        let n = usize::from(self.players.clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8));
         (0..n).any(|k| {
             let p = self.split_profile(k);
             p.is_kbm_only() || p.has_pinned_kbm()
@@ -255,7 +256,7 @@ impl GameOptions {
 
     /// `--inputs`' value for the players there are, or None when they're all "auto".
     pub fn split_inputs_arg(&self) -> Option<String> {
-        let n = usize::from(self.players.clamp(2, 4));
+        let n = usize::from(self.players.clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8));
         let v: Vec<String> = (0..n).map(|k| self.split_input(k)).collect();
         v.iter().any(|i| i != "auto").then(|| v.join(","))
     }
@@ -353,9 +354,12 @@ pub struct Prefs {
     /// to two players, or with a copy running.
     pub other_name: String,
     /// The names split screen's players 3 and 4 go by (`--names` over them). Empty:
-    /// `name` with "(3)", "(4)". Shown on a game page set to three or four players.
+    /// `name` with "(3)", "(4)". Kept as top-level fields for `ui.json` compatibility.
     pub third_name: String,
     pub fourth_name: String,
+    /// Names for players 5..16 (index 0 is player 5). Empty entries fall back to `name (N)`.
+    #[serde(default)]
+    pub extra_names: Vec<String>,
     /// Invites from other players are accepted without asking. Off: the overlay asks.
     pub auto_accept: bool,
     pub overlay: bool,
@@ -409,6 +413,7 @@ impl Default for Prefs {
             other_name: String::new(),
             third_name: String::new(),
             fourth_name: String::new(),
+            extra_names: Vec::new(),
             auto_accept: false,
             overlay: true,
             hotkeys: Hotkeys::default(),
@@ -458,6 +463,45 @@ impl Prefs {
             .or_else(|| self.modes.get(sdk))
             .cloned()
             .unwrap_or_else(|| sdk_modes().find(|m| m.0 == sdk).map_or("lan", |m| m.2).to_string())
+    }
+
+    /// Configured name for local player `slot` (0 = player 1, 1 = player 2, ... up to 15).
+    /// Returns `""` when unset so callers fall back to `name (slot + 1)`.
+    pub fn local_name(&self, slot: u32) -> &str {
+        match slot {
+            0 => self.name.as_str(),
+            1 => self.other_name.as_str(),
+            2 => self.third_name.as_str(),
+            3 => self.fourth_name.as_str(),
+            s => self.extra_names.get((s - 4) as usize).map_or("", String::as_str),
+        }
+    }
+
+    /// Sets the configured name for local player `slot` (0..MAX_PLAYERS), trimming trailing
+    /// empty entries from `extra_names` so `ui.json` stays compact.
+    pub fn set_local_name(&mut self, slot: u32, value: String) {
+        if slot >= peerparty_protocol::saves::MAX_PLAYERS {
+            return;
+        }
+        match slot {
+            0 => self.name = value,
+            1 => self.other_name = value,
+            2 => self.third_name = value,
+            3 => self.fourth_name = value,
+            s => {
+                let idx = (s - 4) as usize;
+                if value.is_empty() && idx >= self.extra_names.len() {
+                    return;
+                }
+                if self.extra_names.len() <= idx {
+                    self.extra_names.resize(idx + 1, String::new());
+                }
+                self.extra_names[idx] = value;
+                while self.extra_names.last().is_some_and(|n| n.is_empty()) {
+                    self.extra_names.pop();
+                }
+            }
+        }
     }
 }
 

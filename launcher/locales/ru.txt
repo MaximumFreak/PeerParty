@@ -657,6 +657,7 @@ game.split_layout = Раскладка
 game.layout_horizontal = Рядом
 game.layout_vertical = Сверху / снизу
 game.layout_grid = Сетка
+game.layout_monitors = На нескольких экранах
 game.split_screen_note = Запускает всех игроков вместе в одном окне с разделённым экраном, каждому — свой геймпад. Ctrl+Alt+L меняет раскладку, Ctrl+Alt+Z приближает, Ctrl+Alt+1–4 выбирает область.
 game.player_inputs = Чем играет каждый игрок
 game.input_player = Игрок {n}

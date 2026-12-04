@@ -641,6 +641,7 @@ game.split_layout = Layout
 game.layout_horizontal = Lado a lado
 game.layout_vertical = Cima / baixo
 game.layout_grid = Grade
+game.layout_monitors = Em vários monitores
 game.split_screen_note = Abre todos os jogadores juntos em uma janela de tela dividida, cada um com seu próprio controle. Ctrl+Alt+L alterna o layout, Ctrl+Alt+Z dá zoom e Ctrl+Alt+1–4 foca um painel.
 game.player_inputs = Com o que cada jogador joga
 game.input_player = Jogador {n}

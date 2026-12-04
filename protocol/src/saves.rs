@@ -1,4 +1,4 @@
-//! Where players 2–4 keep their saves on this PC, as the launcher (which copies, backs up
+//! Where players 2–16 keep their saves on this PC, as the launcher (which copies, backs up
 //! and lists them) and the hook (which sends the game there) both see it.
 //!
 //! Player 1 keeps the real folders, registry and Steam Cloud, so playing alone and
@@ -29,7 +29,7 @@
 use std::path::{Path, PathBuf};
 
 /// The most players a game's saves are kept for (player 1 included).
-pub const MAX_PLAYERS: u32 = 4;
+pub const MAX_PLAYERS: u32 = 16;
 /// The folder of every game's saves, in PeerParty's data folder.
 pub const SAVES_DIR: &str = "saves";
 /// In a game's folder: what the launcher knows of the game.

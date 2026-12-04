@@ -48,6 +48,7 @@ mod frame;
 mod gamebar;
 #[cfg(windows)]
 mod gpu;
+pub(crate) mod gpu_egui;
 #[cfg(windows)]
 mod input;
 pub(crate) mod input_hub;
@@ -84,7 +85,7 @@ use eframe::egui;
 use peerparty_protocol::ipc::{HookMsg, HostMsg};
 use peerparty_protocol::session::{InputAssignment, InstanceId, InstanceSpec, PaneRect, PaneSlot};
 
-pub use compositor::{CompositorWindow, MonitorBounds};
+pub use compositor::{CompositorWindow, MonitorBounds, MonitorInfo};
 pub use input_hub::InputBlock;
 pub use ring::pixel_frames;
 pub use desktop::Ended;
@@ -122,13 +123,16 @@ const HOTKEY_NAMES: [&str; 4] = ["Shift+Tab", "Shift+F3", "Shift+F1", "Shift+F2"
 /// `foreign` names), and its name for a player.
 const HOTKEY_OWNERS: [(&str, &str); 4] = [("steam", "Steam"), ("epic", "Epic"), ("ea", "EA"), ("ubisoft", "Ubisoft")];
 /// A split-screen session's keys, with Ctrl+Alt held while its window or a copy is in
-/// front: L the next layout, Z the focused copy on the whole window, 1 to 9 (the number
-/// row's, then the number pad's) the focus to that copy, E the live Layout Studio.
-const SESSION_KEYS: [i32; 21] = [
+/// front: L the next layout, Z the focused copy on the whole window, 1 to 9 and 0 (the
+/// number row's, then the number pad's) the focus to copies 1–10, E the live Layout
+/// Studio, and `[` / `]` to step focus across all copies (including 11–16).
+const SESSION_KEYS: [i32; 25] = [
     0x4C, 0x5A,
     0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39,
     0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69,
     0x45,
+    0x30, 0x60,
+    0xDB, 0xDD,
 ];
 
 /// Smart ready-gate launch staggering timings: wait for the previous copy to create its
@@ -588,34 +592,51 @@ pub fn run(process: Ended, pid: u32, pipe: pipe::Pipe, exe: &Path, prefs: Prefs,
     host.run();
 }
 
-/// Enables DPI awareness and measures the monitor a split-screen session opens on
-/// (`--monitor`'s number, else the main one) before the copies start, so each is told
-/// its pane in real pixels.
-pub fn initial_session_bounds(monitor: Option<u32>) -> MonitorBounds {
+/// Enables DPI awareness and measures all connected monitors for a split-screen session,
+/// placing the requested `--monitor` (1-based, else primary) at index 0 while keeping the
+/// rest available for multi-monitor layouts and live Layout Studio monitor moves.
+pub fn initial_session_monitors(monitor: Option<u32>) -> Vec<MonitorBounds> {
     desktop::dpi_aware();
-    let (b, why) = MonitorBounds::numbered(monitor);
+    let all = MonitorBounds::all();
+    let (chosen, why) = MonitorBounds::numbered(monitor);
     let n = if why.is_some() { 1 } else { monitor.unwrap_or(1) };
     if let Some(why) = why {
         eprintln!("peerparty: {why}");
     }
     eprintln!(
         "peerparty: split screen on monitor {n} of {}: {}x{} at ({}, {}), {}% scale",
-        MonitorBounds::all().len(),
-        b.width,
-        b.height,
-        b.x,
-        b.y,
-        b.dpi * 100 / 96
+        all.len(),
+        chosen.width,
+        chosen.height,
+        chosen.x,
+        chosen.y,
+        chosen.dpi * 100 / 96
     );
-    b
+    let mut ordered = Vec::with_capacity(all.len().max(1));
+    ordered.push(chosen);
+    for b in all {
+        if b != chosen {
+            ordered.push(b);
+        }
+    }
+    ordered
+}
+
+/// Enables DPI awareness and measures the primary monitor a split-screen session opens on
+/// (`--monitor`'s number, else the main one) before the copies start.
+#[allow(dead_code)]
+pub fn initial_session_bounds(monitor: Option<u32>) -> MonitorBounds {
+    initial_session_monitors(monitor).into_iter().next().unwrap_or(MonitorBounds { x: 0, y: 0, width: 1920, height: 1080, dpi: 96 })
 }
 
 /// How a split-screen session's window looks: its layout, where it opens (the bounds
-/// `initial_session_bounds` gave the copies' panes), whether the copies' frames come
+/// `initial_session_monitors` gave the copies' panes), whether the copies' frames come
 /// as pixels (`ring::pixel_frames`), KBM lockout, launch staggering, and total copy count.
 pub struct SessionLook {
     pub layout: LayoutPreset,
     pub bounds: MonitorBounds,
+    /// Ordered monitors available to the compositor (index 0 is the primary/chosen one).
+    pub monitors: Vec<MonitorBounds>,
     pub pixels: bool,
     pub no_kbm: bool,
     pub stagger: StaggerMode,
@@ -654,8 +675,9 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
     CLOSE_ASKED.store(false, std::sync::atomic::Ordering::Release);
     let name = exe.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let title = game_title(exe, &name);
-    // The window is made on this thread, which hands it its messages (desktop::wait).
-    let mut compositor = CompositorWindow::open(look.layout, look.bounds, total, &title, exe);
+    // The window(s) are made on this thread, which hands them their messages (desktop::wait).
+    let monitors = if look.monitors.is_empty() { vec![look.bounds] } else { look.monitors };
+    let mut compositor = CompositorWindow::open_multi(look.layout, monitors, total, &title, exe);
     compositor.set_quality(look.render_scale, look.upscale);
     compositor.set_sync_interval(if look.sync { look.fps.sync_divisor() } else { 0 });
     let mut host = SessionHost::new(copies, Some(compositor), exe, prefs, packaged);
@@ -679,9 +701,10 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
     let all_inputs = if look.all_inputs.is_empty() { inputs } else { look.all_inputs };
     host.set_inputs(all_inputs);
     host.set_kbm_off(look.no_kbm);
-    let event = host.compositor.as_ref().and_then(|c| c.frame_event());
     let draws = host.compositor.as_ref().is_some_and(|c| c.draws_frames());
-    for inst in &mut host.instances {
+    for i in 0..host.instances.len() {
+        let event = host.compositor.as_ref().and_then(|c| c.frame_event_for(i));
+        let inst = &mut host.instances[i];
         inst.make_input_block();
         // A copy whose frames the session's window draws itself (not through its window's
         // thumbnail) copies them into shared textures, or pixels in a file, said in its
@@ -792,29 +815,39 @@ impl SessionHost {
         // or button changed, only the keyboards and mice are published (`kbm_tick`).
         let mut due = Instant::now();
         let mut others = self.input.kbm_others();
-        loop {
-            let open = self.any_open() || self.layout_studio.active;
-            let now = Instant::now();
-            if open || now >= due {
-                due = now + Duration::from_millis(self.tick_wait(open).into());
-            }
-            if self.wait(due.saturating_duration_since(now).as_millis() as u32) {
-                break;
-            }
-            let o = self.input.kbm_others();
-            if !open && o == others && Instant::now() < due {
-                if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.kbm_tick())) {
-                    self.tick_failed(e);
-                }
-                continue;
-            }
-            others = o;
-            // The next wait starts over from its full length, as after any tick.
-            due = Instant::now();
-            if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.tick())) {
+        while self.step(&mut due, &mut others) {}
+        self.finish();
+    }
+
+    /// Runs one non-blocking/bounded-wait step of the session host loop. Returns `false`
+    /// once every game copy in the session has exited.
+    pub(crate) fn step(&mut self, due: &mut Instant, others: &mut u64) -> bool {
+        let open = self.any_open() || self.layout_studio.active;
+        let now = Instant::now();
+        if open || now >= *due {
+            *due = now + Duration::from_millis(self.tick_wait(open).into());
+        }
+        if self.wait(due.saturating_duration_since(now).as_millis() as u32) {
+            return false;
+        }
+        let o = self.input.kbm_others();
+        if !open && o == *others && Instant::now() < *due {
+            if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.kbm_tick())) {
                 self.tick_failed(e);
             }
+            return true;
         }
+        *others = o;
+        // The next wait starts over from its full length, as after any tick.
+        *due = Instant::now();
+        if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.tick())) {
+            self.tick_failed(e);
+        }
+        true
+    }
+
+    /// Tears down input capture, direct routing, and flushes saved preferences after a session ends.
+    pub(crate) fn finish(mut self) {
         self.input.set_direct_routing(input_hub::DirectRouting::default());
         input::capture(false);
         input::watch_hotkeys(&[]);
@@ -837,10 +870,11 @@ impl SessionHost {
             return peerparty_protocol::input_shm::PaneProjection::default();
         };
         let overlay_open = self.panes.get(self.focus).is_some_and(|p| p.visible) || self.layout_studio.active;
-        let comp_front = front && !overlay_open && !self.kbm_off && c.hwnd() != 0 && desktop::in_front(std::process::id());
+        let hwnd = focus.map_or_else(|| c.hwnd(), |f| c.hwnd_for_pane(f));
+        let comp_front = front && !overlay_open && !self.kbm_off && hwnd != 0 && desktop::in_front(std::process::id());
         match focus {
             Some(f) => c.pane_projection(f, true, comp_front),
-            None => peerparty_protocol::input_shm::PaneProjection { compositor_hwnd: c.hwnd(), ..Default::default() },
+            None => peerparty_protocol::input_shm::PaneProjection { compositor_hwnd: hwnd, ..Default::default() },
         }
     }
 
@@ -941,15 +975,18 @@ impl SessionHost {
         self.panes.iter().any(|p| p.visible)
     }
 
-    /// The copy in front: the one whose window is, or while a session's window is, the
-    /// copy in its focused pane.
+    /// The copy in front: while a session's window is in front, the copy in its focused
+    /// pane; otherwise the copy whose own window is in front.
     fn front_copy(&self) -> Option<usize> {
-        if let Some(i) = self.instances.iter().position(|i| i.in_front()) {
-            return Some(i);
+        if let Some(c) = self.compositor.as_ref().filter(|c| c.hwnd() != 0)
+            && desktop::in_front(std::process::id())
+        {
+            let i = c.focused();
+            if self.instances.get(i).is_some_and(|i| !i.gone) {
+                return Some(i);
+            }
         }
-        let c = self.compositor.as_ref().filter(|c| c.hwnd() != 0)?;
-        let i = c.focused();
-        (desktop::in_front(std::process::id()) && self.instances.get(i).is_some_and(|i| !i.gone)).then_some(i)
+        self.instances.iter().position(|i| i.in_front())
     }
 
     /// Whether the game is on screen: the focused copy is the one in front (a session's
@@ -1058,7 +1095,7 @@ impl SessionHost {
         if self.layout_studio.active {
             return;
         }
-        let Some(bounds) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| c.bounds()) else {
+        let Some(bounds) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| c.pane_bounds(self.focus)) else {
             return;
         };
         let slots = self.compositor.as_ref().map(|c| c.slots().to_vec()).unwrap_or_default();
@@ -1086,6 +1123,9 @@ impl SessionHost {
             return;
         }
         self.layout_studio.close();
+        if let Some(c) = self.compositor.as_ref() {
+            c.clear_overlay_ui();
+        }
         self.nav.keys_down = [true; 4];
         self.update_capture();
         self.cur().send(&HostMsg::Note { text: "session: Layout Studio closed".into() });
@@ -1095,7 +1135,9 @@ impl SessionHost {
     /// preset name when it matches a built-in preset, else `"custom"` + `slots:...`).
     fn save_custom_layout(&self, slots: &[PaneSlot]) {
         let count = slots.len();
+        let monitors = self.compositor.as_ref().map_or(1, |c| c.monitors().len());
         let named = [
+            ("monitors", LayoutPreset::MultiMonitor, monitors >= 2 && count >= 2),
             ("horizontal", LayoutPreset::Horizontal, true),
             ("vertical", LayoutPreset::Vertical, true),
             ("grid", LayoutPreset::Grid2x2, count >= 3),
@@ -1103,7 +1145,7 @@ impl SessionHost {
             ("bottom2", LayoutPreset::BottomTwo, count == 3),
         ]
         .into_iter()
-        .find(|(_, p, ok)| *ok && p.to_slots(count) == slots)
+        .find(|(_, p, ok)| *ok && p.to_slots_for(count, monitors) == slots)
         .map(|(name, _, _)| name.to_string());
         let encoded = LayoutPreset::format_slots(slots);
         let key = self.key.clone();
@@ -1123,7 +1165,11 @@ impl SessionHost {
 
     /// Runs one tick of Layout Studio while it is open.
     fn frame_studio(&mut self) {
-        let Some((bounds, zoomed)) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| (c.bounds(), c.zoomed().then_some(c.focused()))) else {
+        let Some((bounds, monitor_count, zoomed)) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| {
+            let mons = c.monitors();
+            let active = self.layout_studio.active_monitor.min(mons.len().saturating_sub(1));
+            (mons.get(active).copied().unwrap_or_else(|| c.bounds()), mons.len().max(1), c.zoomed().then_some(c.focused()))
+        }) else {
             self.close_layout_studio();
             return;
         };
@@ -1170,13 +1216,33 @@ impl SessionHost {
         let info = StudioInfo {
             players,
             screen: (bounds.width, bounds.height),
+            monitor_count,
             keyboard: (!self.kbm_off).then_some(self.focus),
             zoomed,
             sync: self.studio_sync(),
             pictures: (0..total).map(|i| self.instances.get(i).and_then(|inst| inst.viewport.as_ref()).map(|v| (v.width, v.height)).filter(|&(w, h)| w > 0 && h > 0)).collect(),
         };
         let pad = self.studio_pad();
-        let actions = self.layout_studio.tick(rect, self.prefs.overlay_scale, self.started.elapsed().as_secs_f64(), pad, &info);
+        let active_mon = self.layout_studio.active_monitor.min(monitor_count.saturating_sub(1));
+        let use_gpu = self.compositor.as_ref().is_some_and(|c| c.supports_gpu_overlay(active_mon));
+        let actions = if use_gpu {
+            let (actions, frame) = self.layout_studio.tick_gpu(rect, self.prefs.overlay_scale, self.started.elapsed().as_secs_f64(), pad, &info);
+            if let Some((layer, delta)) = frame
+                && let Some(c) = self.compositor.as_ref()
+            {
+                c.set_overlay_ui(active_mon, Some(layer), delta);
+            }
+            actions
+        } else {
+            let acts = self.layout_studio.tick(rect, self.prefs.overlay_scale, self.started.elapsed().as_secs_f64(), pad, &info);
+            #[cfg(unix)]
+            if let Some(ov) = self.layout_studio.canvas_overlay_rgba()
+                && let Some(c) = self.compositor.as_ref()
+            {
+                c.set_overlay_pixels(active_mon, Some(ov));
+            }
+            acts
+        };
         for action in actions {
             match action {
                 StudioAction::Preview(slots) => {
@@ -1353,7 +1419,7 @@ impl SessionHost {
                 conn.input = launch.input_block;
                 conn.stop = launch.stop;
                 conn.make_input_block();
-                let event = self.compositor.as_ref().and_then(|c| c.frame_event());
+                let event = self.compositor.as_ref().and_then(|c| c.frame_event_for(slot as usize));
                 let draws = self.compositor.as_ref().is_some_and(|c| c.draws_frames());
                 if draws {
                     conn.make_ring(self.pixels);
@@ -1628,13 +1694,7 @@ impl SessionHost {
         let paused = !front || self.layout_studio.active || self.kbm_off;
         let multi_mouse = self.multi_mouse_active();
         let has_session = self.compositor.is_some();
-        #[cfg(windows)]
-        let wake_event = self.compositor.as_ref().and_then(|c| c.gpu_wake_handle());
-        #[cfg(windows)]
-        let wake_raw = wake_event.as_ref().map_or(0usize, |w| w.raw());
-        #[cfg(not(windows))]
-        let wake_raw = 0usize;
-        let mut sig = u64::from(paused) | (u64::from(multi_mouse) << 1) | ((wake_raw as u64).rotate_left(7));
+        let mut sig = u64::from(paused) | (u64::from(multi_mouse) << 1);
         let mut any_routing = false;
         let mut shared_mouse_idx: Option<usize> = None;
         for (i, prof) in self.profiles.iter().enumerate() {
@@ -1643,6 +1703,10 @@ impl SessionHost {
                 continue;
             }
             let hwnd = self.compositor.as_ref().and_then(|c| c.source_hwnd(i)).unwrap_or(0);
+            #[cfg(windows)]
+            let wake_raw = self.compositor.as_ref().and_then(|c| c.gpu_wake_handle_for(i)).map_or(0usize, |w| w.raw());
+            #[cfg(not(windows))]
+            let wake_raw = 0usize;
             let (cw, ch) = self.instances.get(i).and_then(|inst| inst.screen_size()).unwrap_or((1280, 720));
             let active = prof.mode != InstanceInputMode::WatchOnly
                 && self.instances.get(i).is_some_and(|inst| !inst.gone)
@@ -1654,12 +1718,12 @@ impl SessionHost {
             }
             if let KbmDeviceBinding::Pinned(m) = prof.mouse {
                 any_routing = true;
-                let h = m.rotate_left(5) ^ ((i as u64).rotate_left(31)) ^ ((hwnd as u64).rotate_left(19)) ^ (u64::from(cw) << 16) ^ u64::from(ch) ^ (u64::from(active) << 4);
+                let h = m.rotate_left(5) ^ ((i as u64).rotate_left(31)) ^ ((hwnd as u64).rotate_left(19)) ^ ((wake_raw as u64).rotate_left(7)) ^ (u64::from(cw) << 16) ^ u64::from(ch) ^ (u64::from(active) << 4);
                 sig = sig.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(h ^ 2);
             } else if has_session && i == self.focus && prof.mouse == KbmDeviceBinding::Shared {
                 any_routing = true;
                 shared_mouse_idx = Some(i);
-                let h = ((i as u64).rotate_left(33)) ^ ((hwnd as u64).rotate_left(21)) ^ (u64::from(cw) << 16) ^ u64::from(ch) ^ (u64::from(active) << 5);
+                let h = ((i as u64).rotate_left(33)) ^ ((hwnd as u64).rotate_left(21)) ^ ((wake_raw as u64).rotate_left(7)) ^ (u64::from(cw) << 16) ^ u64::from(ch) ^ (u64::from(active) << 5);
                 sig = sig.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(h ^ 3);
             }
         }
@@ -1679,6 +1743,8 @@ impl SessionHost {
             let Some(block) = inst.input.as_mut() else { continue };
             let prof = &self.profiles[i];
             let hwnd = self.compositor.as_ref().and_then(|c| c.source_hwnd(i)).unwrap_or(0);
+            #[cfg(windows)]
+            let wake_event = self.compositor.as_ref().and_then(|c| c.gpu_wake_handle_for(i));
             let active = prof.mode != InstanceInputMode::WatchOnly
                 && !gone
                 && !self.panes.get(i).is_some_and(|p| p.visible);
@@ -2208,7 +2274,7 @@ impl SessionHost {
     /// window, else copy `i`'s own window.
     fn pane_rect(&mut self, i: usize) -> Option<Rect> {
         if let Some(c) = self.compositor.as_ref().filter(|c| c.hwnd() != 0) {
-            let b = c.bounds();
+            let b = c.pane_bounds(i);
             let p = c.display_panes().get(i).copied().filter(|p| p.width > 100 && p.height > 100)?;
             let (w, h) = (i32::try_from(p.width).unwrap_or(i32::MAX), i32::try_from(p.height).unwrap_or(i32::MAX));
             let (left, top) = (b.x.saturating_add(p.x), b.y.saturating_add(p.y));
@@ -2255,17 +2321,20 @@ impl SessionHost {
         let front = self.in_front();
         self.track_focus(front);
         self.watch_keyboard(front);
-        // Game Bar opens over the whole screen: a session's whole window is looked at, so
-        // one over another pane than the focused one's counts too.
-        let rect = if !front {
-            None
-        } else if let Some(b) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| c.bounds()) {
-            let (w, h) = (i32::try_from(b.width).unwrap_or(i32::MAX), i32::try_from(b.height).unwrap_or(i32::MAX));
-            Some(Rect { left: b.x, top: b.y, right: b.x.saturating_add(w), bottom: b.y.saturating_add(h) })
+        // Game Bar opens over the whole screen: check every active session monitor so
+        // Game Bar over any pane on any monitor counts too.
+        let gamebar = if !front {
+            false
+        } else if let Some(c) = self.compositor.as_ref().filter(|c| c.hwnd() != 0) {
+            let rects: Vec<Rect> = c.monitors().iter().map(|b| {
+                let (w, h) = (i32::try_from(b.width).unwrap_or(i32::MAX), i32::try_from(b.height).unwrap_or(i32::MAX));
+                Rect { left: b.x, top: b.y, right: b.x.saturating_add(w), bottom: b.y.saturating_add(h) }
+            }).collect();
+            rects.into_iter().any(|r| self.gamebar.open(Some(r)))
         } else {
-            self.game_rect()
+            let rect = self.game_rect();
+            self.gamebar.open(rect)
         };
-        let gamebar = front && self.gamebar.open(rect);
         if gamebar != self.under_gamebar {
             self.under_gamebar = gamebar;
             self.gamebar_changed(gamebar);
@@ -2388,8 +2457,8 @@ impl SessionHost {
             self.ended_all = true;
             c.terminate_instances(&self.instances, &format!("still running {} s after being asked to close", CLOSE_WAIT.as_secs()));
         }
-        let click = c.take_click();
-        let clicked_pane = if self.kbm_off || self.layout_studio.active { None } else { click.and_then(|(x, y)| c.pane_at(x, y)) };
+        let click = c.take_click_with_monitor();
+        let clicked_pane = if self.kbm_off || self.layout_studio.active { None } else { click.and_then(|(m, x, y)| c.pane_at_on(m, x, y)) };
         let has_kbm = self.profiles.iter().any(InstanceInputs::wants_shared_kbm_focus);
         let mut focus = clicked_pane.filter(|&i| !(has_kbm && self.inputs.get(i).is_some_and(SlotInput::is_controller)));
         // A focus asked for by Ctrl+Alt+1–9: said in that pane (outside a zoom nothing on
@@ -2424,6 +2493,24 @@ impl SessionHost {
                     }
                     20 => {
                         toggle_studio = true;
+                    }
+                    21 | 22 => {
+                        focus = Some(9);
+                        keyed = Some(9);
+                    }
+                    23 | 24 => {
+                        let len = self.instances.len();
+                        if len > 1 {
+                            let step = if k == 24 { 1 } else { len - 1 };
+                            for offset in 1..=len {
+                                let cand = (self.focus + offset * step) % len;
+                                if !self.instances[cand].gone {
+                                    focus = Some(cand);
+                                    keyed = Some(cand);
+                                    break;
+                                }
+                            }
+                        }
                     }
                     n => {
                         let i = (n - 2) % 9;
@@ -2470,6 +2557,12 @@ impl SessionHost {
         if std::mem::take(&mut self.panes_stale) {
             if let Some(c) = self.compositor.as_mut() {
                 c.sync_instances(&mut self.instances);
+                for (i, inst) in self.instances.iter_mut().enumerate() {
+                    if !inst.gone {
+                        let ev = c.frame_event_for(i);
+                        inst.sync_capture_event(ev.as_deref());
+                    }
+                }
             }
             self.redraw_all();
             self.close_hidden_overlays();
@@ -2696,10 +2789,11 @@ impl SessionHost {
         // are dropped while no client is attached, so send the copy's session setup now
         // that its hook is talking.
         if connected && self.compositor.is_some() {
-            let inst = &self.instances[i];
+            let ev = self.compositor.as_ref().and_then(|c| c.frame_event_for(i));
+            let inst = &mut self.instances[i];
             inst.send_instance();
             inst.send_input_shm();
-            inst.send_capture(self.compositor.as_ref().and_then(|c| c.frame_event()).as_deref());
+            inst.send_capture(ev.as_deref());
 
             self.panes_stale = true;
         }

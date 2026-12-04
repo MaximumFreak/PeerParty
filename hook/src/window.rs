@@ -2165,6 +2165,10 @@ fn patch_monitor_info(mon: isize, mi: *mut MonitorInfo) {
     }
 }
 
+/// Offset of `dmPosition` (`POINTL`: `x: i32`, `y: i32`) in `DEVMODEW` (76) and `DEVMODEA` (44).
+const DEVMODEW_POSITION: usize = 76;
+const DEVMODEA_POSITION: usize = 44;
+
 fn patch_devmode(mode: u32, dm: *mut u8, off_size: usize, off_w: usize, off_h: usize) {
     if dm.is_null() || (mode != ENUM_CURRENT_SETTINGS && mode != ENUM_REGISTRY_SETTINGS && mode != 0) {
         return;
@@ -2178,6 +2182,15 @@ fn patch_devmode(mode: u32, dm: *mut u8, off_size: usize, off_w: usize, off_h: u
     unsafe {
         (dm.add(off_w) as *mut u32).write_unaligned(w);
         (dm.add(off_h) as *mut u32).write_unaligned(h);
+        // Zero `dmPosition` on ENUM_CURRENT_SETTINGS so copies on secondary monitors (e.g.
+        // x = 1920) see virtual origin (0, 0) matching GetMonitorInfo's rcMonitor.
+        if mode == ENUM_CURRENT_SETTINGS {
+            let off_pos = if off_size == DEVMODEW_SIZE { DEVMODEW_POSITION } else { DEVMODEA_POSITION };
+            if dm_size >= off_pos + 8 {
+                (dm.add(off_pos) as *mut i32).write_unaligned(0);
+                (dm.add(off_pos + 4) as *mut i32).write_unaligned(0);
+            }
+        }
     }
 }
 
@@ -2239,6 +2252,8 @@ const DEVMODEA_FULL: u16 = 156;
 /// The real numbered modes kept for `pane_mode`, per display (and A or W): the
 /// monitor's modes at its current resolution and colour depth, by their real numbers.
 static MODE_LISTS: Mutex<Vec<(String, Vec<u32>)>> = Mutex::new(Vec::new());
+/// Monitor handle `MODE_LISTS` was built for; invalidated whenever a copy moves across monitors.
+static MODE_LISTS_MONITOR: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
 /// `EnumDisplaySettings*`'s numbered modes (`mode` 0, 1, ...) in a pane (`modes`): the
 /// pane's size at each refresh rate the monitor has at its current resolution, and no
@@ -2248,6 +2263,12 @@ static MODE_LISTS: Mutex<Vec<(String, Vec<u32>)>> = Mutex::new(Vec::new());
 fn pane_mode(key: String, wide: bool, mode: u32, dm: *mut u8, call: impl Fn(u32, *mut u8) -> i32) -> Option<i32> {
     if dm.is_null() || mode == ENUM_CURRENT_SETTINGS || mode == ENUM_REGISTRY_SETTINGS {
         return None;
+    }
+    let cur_mon = pane_monitor().unwrap_or(0);
+    if MODE_LISTS_MONITOR.swap(cur_mon, Ordering::AcqRel) != cur_mon {
+        if let Ok(mut lists) = MODE_LISTS.lock() {
+            lists.clear();
+        }
     }
     let (w, h) = modes_for_caller()?;
     let (off_size, off_w, off_h, full) = if wide {
