@@ -65,13 +65,31 @@ impl App {
                 egui::TextEdit::singleline(&mut self.lib.search)
                     .hint_text(egui::RichText::new(hint).color(TEXT3))
                     .desired_width(w)
-                    .margin(Margin { left: 36, right: 12, top: 9, bottom: 9 })
+                    .margin(Margin { left: 36, right: 36, top: 9, bottom: 9 })
                     .background_color(theme::FIELD),
             );
             if search.has_focus() {
                 fx::glow(ui.painter(), search.rect, 6.0, ACCENT.gamma_multiply(0.25), 8.0);
             }
             Icon::Search.paint(ui.painter(), search.rect.left_center() + vec2(18.0, 0.0), 15.0, if search.has_focus() { ACCENT_HI } else { TEXT3 });
+            if !self.lib.search.is_empty() {
+                let cr = Rect::from_center_size(pos2(search.rect.right() - 17.0, search.rect.center().y), Vec2::splat(22.0));
+                let cresp = ui.interact(cr, search.id.with("clear"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(t!("common.clear"));
+                if cresp.hovered() {
+                    ui.painter().circle_filled(cr.center(), 10.0, Color32::from_white_alpha(22));
+                }
+                Icon::Close.paint(ui.painter(), cr.center(), 11.5, if cresp.hovered() { TEXT } else { TEXT2 });
+                if cresp.clicked() {
+                    self.lib.search.clear();
+                }
+            } else if !search.has_focus() && w >= SEARCH_HINT_MIN {
+                let p = ui.painter();
+                let kg = p.layout_no_wrap("Ctrl+F".into(), theme::strong(10.0), TEXT3);
+                let kr = Rect::from_center_size(pos2(search.rect.right() - kg.size().x * 0.5 - 12.0, search.rect.center().y), vec2(kg.size().x + 10.0, 18.0));
+                p.rect_filled(kr, CornerRadius::same(4), theme::CARD_HI);
+                p.rect_stroke(kr, CornerRadius::same(4), Stroke::new(1.0, theme::line()), StrokeKind::Inside);
+                p.galley(kr.center() - kg.size() * 0.5, kg, TEXT3);
+            }
             self.lib.top_bar_ids.insert(search.id);
             if std::mem::take(&mut self.lib.focus_search) {
                 search.request_focus();
@@ -238,6 +256,7 @@ impl App {
         let g = &self.lib.entries[i];
         let key = store::key_of(&g.exe);
         let (rect, resp) = ui.allocate_exact_size(vec2(CARD_W, CARD_H), Sense::click());
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         if !ui.is_rect_visible(rect) {
             return;
         }
@@ -247,7 +266,9 @@ impl App {
             need.push(key.clone());
         }
         let selected = self.lib.selected.as_deref() == Some(key.as_str());
-        let hot = theme::anim(ui.ctx(), resp.id.with("hot"), resp.hovered());
+        let qp_rect = Rect::from_center_size(pos2(rect.right() - 24.0, rect.bottom() - 66.0), Vec2::splat(32.0));
+        let qp_hovered = self.welcome.is_none() && hover_in(ui, qp_rect).is_some();
+        let hot = theme::anim(ui.ctx(), resp.id.with("hot"), resp.hovered() || qp_hovered);
         let sel = theme::anim(ui.ctx(), resp.id.with("sel"), selected);
         let rect = rect.expand(2.5 * hot.max(sel));
         let r = 12.0;
@@ -267,9 +288,19 @@ impl App {
         let galley = p.layout_job(job);
         let cut = galley.elided;
         p.galley(pos2(rect.left() + 12.0, rect.bottom() - 12.0 - galley.size().y), galley, TEXT);
-        widgets::badge(&p, rect.left_top() + vec2(10.0, 10.0), self.origin(g, &key), TEXT, true);
-        if !self.sessions.running(&key).is_empty() {
-            fx::dot(&p, rect.right_top() + vec2(-16.0, 20.0), 5.0, theme::GOOD);
+        let origin_rect = widgets::badge(&p, rect.left_top() + vec2(10.0, 10.0), self.origin(g, &key), TEXT, true);
+        let running = !self.sessions.running(&key).is_empty();
+        let players = self.settings.options(&key).players;
+        if players > 1 && !running {
+            widgets::badge(&p, pos2(origin_rect.right() + 5.0, origin_rect.top()), &format!("{players}P"), ACCENT, false);
+        }
+        if running {
+            let live_w = p.layout_no_wrap("LIVE".into(), theme::strong(10.5), theme::GOOD).size().x + 22.0;
+            let lr = Rect::from_min_size(pos2(rect.right() - 10.0 - live_w, rect.top() + 10.0), vec2(live_w, 20.0));
+            p.rect_filled(lr, 10.0, Color32::from_black_alpha(185));
+            p.rect_stroke(lr, 10.0, Stroke::new(1.0, theme::GOOD.gamma_multiply(0.6)), StrokeKind::Inside);
+            fx::dot(&p, pos2(lr.left() + 9.5, lr.center().y), 3.2, theme::GOOD);
+            p.text(pos2(lr.left() + 16.5, lr.center().y), Align2::LEFT_CENTER, "LIVE", theme::strong(10.5), theme::GOOD);
         }
         if let Some(at) = hover_in(ui, rect).filter(|_| self.welcome.is_none()) {
             fx::spotlight(&p, rect, r, at, 150.0, Color32::from_white_alpha((30.0 * hot) as u8));
@@ -277,13 +308,36 @@ impl App {
         } else {
             p.rect_stroke(rect, r, Stroke::new(1.0, Color32::from_white_alpha(16)), StrokeKind::Inside);
         }
-        if sel > 0.0 {
-            p.rect_stroke(rect, r, Stroke::new(2.0, ACCENT_HI.gamma_multiply(sel)), StrokeKind::Inside);
+        let grid_focused = widgets::nav_mode() && ui.ctx().memory(|m| m.focused()).is_none();
+        if selected && grid_focused {
+            fx::focus_ring(&p, rect, r);
+        } else if sel > 0.0 {
+            let alpha = if widgets::nav_mode() { 0.55 * sel } else { sel };
+            p.rect_stroke(rect, r, Stroke::new(2.0, ACCENT_HI.gamma_multiply(alpha)), StrokeKind::Inside);
         }
-        if resp.clicked() {
+        let mut quick_played = false;
+        let can_play = !running || self.sessions.pending.iter().any(|pend| pend.key == key);
+        if hot > 0.05 && can_play && self.welcome.is_none() {
+            let qp_center = pos2(rect.right() - 24.0, rect.bottom() - 66.0);
+            let qp = Rect::from_center_size(qp_center, Vec2::splat(32.0));
+            let qp_resp = ui
+                .interact(qp, resp.id.with("quick-play"), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(t!("game.play"));
+            let qhot = theme::anim(ui.ctx(), resp.id.with("qhot"), qp_resp.hovered());
+            fx::glow(&p, qp, 16.0, ACCENT.gamma_multiply((0.35 + 0.25 * qhot) * hot), 10.0);
+            p.circle_filled(qp.center(), 16.0, theme::mix(ACCENT, ACCENT_HI, 0.35 * qhot).gamma_multiply(hot));
+            p.circle_stroke(qp.center(), 16.0, Stroke::new(1.0, Color32::from_white_alpha((90.0 * hot) as u8)));
+            Icon::Play.paint(&p, qp.center() + vec2(1.0, 0.0), 14.0, Color32::WHITE.gamma_multiply(hot));
+            if qp_resp.clicked() {
+                actions.push(Action::Play(key.clone()));
+                quick_played = true;
+            }
+        }
+        if !quick_played && resp.clicked() {
             actions.push(Action::Select(key.clone()));
         }
-        if resp.double_clicked() {
+        if !quick_played && resp.double_clicked() {
             actions.push(Action::Play(key.clone()));
         }
         // Only a name cut short has a tooltip (the whole name); the program's path is in
@@ -346,6 +400,7 @@ impl App {
                             ui.allocate_exact_size(vec2(width, ROW_H - 6.0), Sense::click())
                         })
                         .inner;
+                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                     let selected = self.lib.selected.as_deref() == Some(key.as_str());
                     let hot = theme::anim(ui.ctx(), resp.id.with("hot"), resp.hovered());
                     let p = ui.painter().clone();
@@ -369,14 +424,23 @@ impl App {
                             p.rect_filled(icon, 6.0, theme::tint_for(&g.name));
                         }
                     }
-                    let tx = icon.right() + 12.0;
-                    p.text(pos2(tx, rect.center().y - 8.0), Align2::LEFT_CENTER, &g.name, theme::strong(14.5), TEXT);
-                    let path = p.layout_no_wrap(g.exe.display().to_string(), theme::font(11.5), TEXT3);
-                    p.with_clip_rect(Rect::from_min_max(pos2(tx, rect.top()), pos2(rect.right() - 150.0, rect.bottom()))).galley(pos2(tx, rect.center().y + 3.0), path, TEXT3);
                     let origin = self.origin(g, &key);
                     let bw = p.layout_no_wrap(origin.to_string(), theme::strong(11.0), TEXT).size().x + 14.0;
+                    let running = !self.sessions.running(&key).is_empty();
+                    let badge_left = rect.right() - 14.0 - bw - if running { 24.0 } else { 0.0 };
+                    let tx = icon.right() + 12.0;
+                    let text_w = (badge_left - tx - 12.0).max(40.0);
+                    let clip = Rect::from_min_max(pos2(tx, rect.top()), pos2(badge_left - 8.0, rect.bottom()));
+                    let mut name_job = egui::text::LayoutJob::simple_singleline(g.name.clone(), theme::strong(14.5), TEXT);
+                    name_job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
+                    let name_gal = p.layout_job(name_job);
+                    p.with_clip_rect(clip).galley(pos2(tx, rect.center().y - 8.0 - name_gal.size().y * 0.5), name_gal, TEXT);
+                    let mut path_job = egui::text::LayoutJob::simple_singleline(g.exe.display().to_string(), theme::font(11.5), TEXT3);
+                    path_job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
+                    let path_gal = p.layout_job(path_job);
+                    p.with_clip_rect(clip).galley(pos2(tx, rect.center().y + 3.0), path_gal, TEXT3);
                     widgets::badge(&p, pos2(rect.right() - 14.0 - bw, rect.center().y - 10.0), origin, TEXT2, false);
-                    if !self.sessions.running(&key).is_empty() {
+                    if running {
                         fx::dot(&p, pos2(rect.right() - 30.0 - bw, rect.center().y), 4.5, theme::GOOD);
                     }
                     if resp.clicked() {
@@ -418,7 +482,12 @@ impl App {
             if !sub.is_empty() {
                 ui.label(egui::RichText::new(sub).color(TEXT2));
             }
-            if !self.lib.scanning && self.lib.search.is_empty() && self.lib.shown() != Category::Recent {
+            if !self.lib.scanning && !self.lib.search.is_empty() {
+                ui.add_space(10.0);
+                if widgets::button(ui, Some(Icon::Close), t!("common.clear"), widgets::Kind::Secondary).clicked() {
+                    self.lib.search.clear();
+                }
+            } else if !self.lib.scanning && self.lib.search.is_empty() && self.lib.shown() != Category::Recent {
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     let w = 2.0 * 160.0 + 8.0;

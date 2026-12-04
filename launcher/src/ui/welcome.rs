@@ -149,17 +149,23 @@ fn choice(ui: &mut egui::Ui, icon: Icon, color: Color32, title: &str, sub: &str,
     let galley = ui.painter().layout(sub.to_string(), theme::font(12.5), TEXT2, w - 120.0);
     let h = (galley.size().y + 46.0).max(70.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, h), if fixed.is_some() { Sense::hover() } else { Sense::click() });
+    let resp = if fixed.is_none() { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
     let t = theme::anim(ui.ctx(), resp.id.with("on"), on);
     let hot = theme::anim(ui.ctx(), resp.id.with("hot"), resp.hovered() && fixed.is_none());
     let p = ui.painter();
-    if t > 0.0 {
-        fx::glow(p, rect, 14.0, color.gamma_multiply(0.28 * t), 16.0);
+    if fixed.is_some() {
+        p.rect_filled(rect, 14.0, theme::SURFACE);
+        p.rect_stroke(rect, 14.0, egui::Stroke::new(1.0, theme::line()), egui::StrokeKind::Inside);
+    } else {
+        if t > 0.0 {
+            fx::glow(p, rect, 14.0, color.gamma_multiply(0.28 * t), 16.0);
+        }
+        fx::gradient(p, rect, 14.0, false, &[(0.0, theme::mix(theme::CARD_HI, color, 0.16 * t + 0.04 * hot)), (1.0, theme::CARD)]);
+        if let Some(at) = super::hover_in(ui, rect) {
+            fx::spotlight(p, rect, 14.0, at, 260.0, Color32::from_white_alpha((14.0 * hot) as u8));
+        }
+        p.rect_stroke(rect, 14.0, egui::Stroke::new(1.0 + t, theme::mix(Color32::from_white_alpha(18), color, t * 0.8)), egui::StrokeKind::Inside);
     }
-    fx::gradient(p, rect, 14.0, false, &[(0.0, theme::mix(theme::CARD_HI, color, 0.16 * t + 0.04 * hot)), (1.0, theme::CARD)]);
-    if let Some(at) = super::hover_in(ui, rect) {
-        fx::spotlight(p, rect, 14.0, at, 260.0, Color32::from_white_alpha((14.0 * hot) as u8));
-    }
-    p.rect_stroke(rect, 14.0, egui::Stroke::new(1.0 + t, theme::mix(Color32::from_white_alpha(18), color, t * 0.8)), egui::StrokeKind::Inside);
     let tile = egui::Rect::from_center_size(pos2(rect.left() + 38.0, rect.center().y), Vec2::splat(40.0));
     fx::gradient(p, tile, 11.0, true, &[(0.0, color.gamma_multiply(0.45)), (1.0, color.gamma_multiply(0.2))]);
     icon.paint(p, tile.center(), 19.0, Color32::WHITE);
@@ -191,17 +197,26 @@ impl App {
             let shell = ui.painter().add(egui::Shape::Noop);
             let out = frame.show(ui, |ui| {
                 ui.set_width(width);
-                // Where you are in the setup: three dots.
+                // Where you are in the setup: animated step pills + step counter.
                 ui.horizontal(|ui| {
+                    let dt = theme::anim_time();
                     for i in 0..3 {
-                        let (r, _) = ui.allocate_exact_size(vec2(if i == w.step { 26.0 } else { 8.0 }, 8.0), Sense::hover());
+                        let target_w = if i == w.step { 26.0 } else { 8.0 };
+                        let cur_w = ui.ctx().animate_value_with_time(egui::Id::new(("welcome-dot", i)), target_w, dt);
+                        let (r, _) = ui.allocate_exact_size(vec2(cur_w, 8.0), Sense::hover());
                         let c = if i <= w.step { ACCENT_HI } else { Color32::from_white_alpha(40) };
                         if i == w.step {
                             fx::glow(ui.painter(), r, 4.0, ACCENT.gamma_multiply(0.6), 8.0);
                         }
                         ui.painter().rect_filled(r, 4.0, c);
                     }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(format!("{} / 3", w.step + 1)).font(theme::strong(11.5)).color(TEXT3));
+                    });
                 });
+                if w.again && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    done = Some(false);
+                }
                 ui.add_space(16.0);
                 // The step scrolls when the window is too short for it (the smallest
                 // window, a large font, a long language); the dots and the buttons stay

@@ -1121,7 +1121,9 @@ impl LayoutStudio {
                             } else {
                                 None
                             };
-                            if pill_button(ui, t!("studio.done"), false, true, done_glyph, style, Some(t!("studio.tip_done"))) {
+                            if !embedded
+                                && pill_button(ui, t!("studio.done"), false, true, done_glyph, style, Some(t!("studio.tip_done")))
+                            {
                                 if layout_changed {
                                     actions.push(StudioAction::Save(self.slots.clone()));
                                 }
@@ -1494,64 +1496,69 @@ impl LayoutStudio {
             p.with_clip_rect(badge.shrink(4.0)).galley(pos2(badge.center().x - gal.size().x / 2.0, badge.center().y - gal.size().y / 2.0), gal, TEXT);
         }
 
-        // 5. Bottom prompt / hint bar (real controller button glyphs in pad mode, clear KBM hints in mouse mode).
-        let hints_resp = egui::Area::new(egui::Id::unique("studio-hints"))
-            .order(egui::Order::Foreground)
-            .constrain(true)
-            .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -14.0))
-            .show(ui.ctx(), |ui| {
-                ui.set_max_width((screen.x - 24.0).max(280.0));
-                egui::Frame::new()
-                    .fill(BAR_BG)
-                    .stroke(Stroke::new(1.0, BORDER))
-                    .corner_radius(CornerRadius::same(10))
-                    .inner_margin(egui::Margin::symmetric(14, 7))
-                    .show(ui, |ui| {
-                        if self.using_pad {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = vec2(12.0, 4.0);
-                                match self.pad_mode {
-                                    PadMode::Browse => {
-                                        pad_hint_item(ui, Glyph::Dpad, t!("studio.pad_select"), style);
-                                        pad_hint_item(ui, Glyph::South, t!("studio.pad_edit"), style);
-                                        pad_hint_pair(ui, Glyph::Lb, Glyph::Rb, t!("studio.pad_preset"), style);
-                                        pad_hint_item(ui, Glyph::North, t!("studio.scale_prefix"), style);
-                                        pad_hint_item(ui, Glyph::West, t!("studio.ratio_prefix"), style);
-                                        pad_hint_item(ui, Glyph::Lt, t!("studio.sound"), style);
-                                        pad_hint_item(ui, Glyph::Rt, t!("studio.zoom"), style);
-                                        pad_hint_item(ui, Glyph::Back, t!("studio.pad_sync"), style);
-                                        pad_hint_item(ui, Glyph::East, t!("studio.done"), style);
+        // 5. Bottom prompt / hint bar (standalone mode only — embedded mode uses `ShellUi`'s unified bottom bar).
+        let hints_h = if !embedded {
+            let hints_resp = egui::Area::new(egui::Id::unique("studio-hints"))
+                .order(egui::Order::Foreground)
+                .constrain(true)
+                .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -14.0))
+                .show(ui.ctx(), |ui| {
+                    ui.set_max_width((screen.x - 24.0).max(280.0));
+                    egui::Frame::new()
+                        .fill(BAR_BG)
+                        .stroke(Stroke::new(1.0, BORDER))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(egui::Margin::symmetric(14, 7))
+                        .show(ui, |ui| {
+                            if self.using_pad {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(12.0, 4.0);
+                                    match self.pad_mode {
+                                        PadMode::Browse => {
+                                            pad_hint_item(ui, Glyph::Dpad, t!("studio.pad_select"), style);
+                                            pad_hint_item(ui, Glyph::South, t!("studio.pad_edit"), style);
+                                            pad_hint_pair(ui, Glyph::Lb, Glyph::Rb, t!("studio.pad_preset"), style);
+                                            pad_hint_item(ui, Glyph::North, t!("studio.scale_prefix"), style);
+                                            pad_hint_item(ui, Glyph::West, t!("studio.ratio_prefix"), style);
+                                            pad_hint_item(ui, Glyph::Lt, t!("studio.sound"), style);
+                                            pad_hint_item(ui, Glyph::Rt, t!("studio.zoom"), style);
+                                            pad_hint_item(ui, Glyph::Back, t!("studio.pad_sync"), style);
+                                            pad_hint_item(ui, Glyph::East, t!("studio.done"), style);
+                                        }
+                                        PadMode::Adjust => {
+                                            pad_hint_item(ui, Glyph::Dpad, t!("studio.pad_resize"), style);
+                                            pad_hint_item(ui, Glyph::Lt, t!("studio.pad_fine"), style);
+                                            pad_hint_item(ui, Glyph::RStick, t!("studio.pad_move"), style);
+                                            pad_hint_item(ui, Glyph::West, t!("studio.pad_swap"), style);
+                                            pad_hint_item(ui, Glyph::North, t!("studio.snap"), style);
+                                            pad_hint_item(ui, Glyph::South, t!("studio.pad_back"), style);
+                                        }
                                     }
-                                    PadMode::Adjust => {
-                                        pad_hint_item(ui, Glyph::Dpad, t!("studio.pad_resize"), style);
-                                        pad_hint_item(ui, Glyph::Lt, t!("studio.pad_fine"), style);
-                                        pad_hint_item(ui, Glyph::RStick, t!("studio.pad_move"), style);
-                                        pad_hint_item(ui, Glyph::West, t!("studio.pad_swap"), style);
-                                        pad_hint_item(ui, Glyph::North, t!("studio.snap"), style);
-                                        pad_hint_item(ui, Glyph::South, t!("studio.pad_back"), style);
+                                });
+                            } else {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(10.0, 4.0);
+                                    ui.label(egui::RichText::new(t!("studio.hints")).font(theme::font(12.0)).color(TEXT2));
+                                    if self.alt_down && self.snap {
+                                        ui.label(egui::RichText::new(t!("studio.snap_alt_off")).font(theme::strong(12.0)).color(WARN));
                                     }
-                                }
-                            });
-                        } else {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = vec2(10.0, 4.0);
-                                ui.label(egui::RichText::new(t!("studio.hints")).font(theme::font(12.0)).color(TEXT2));
-                                if self.alt_down && self.snap {
-                                    ui.label(egui::RichText::new(t!("studio.snap_alt_off")).font(theme::strong(12.0)).color(WARN));
-                                }
-                                if self.pad_connected {
-                                    ui.separator();
-                                    pad_hint_item(ui, Glyph::Dpad, t!("studio.pad_available"), style);
-                                }
-                            });
-                        }
-                    });
-            });
+                                    if self.pad_connected {
+                                        ui.separator();
+                                        pad_hint_item(ui, Glyph::Dpad, t!("studio.pad_available"), style);
+                                    }
+                                });
+                            }
+                        });
+                });
+            14.0 + hints_resp.response.rect.height() + 8.0
+        } else {
+            crate::ui::shell_chrome::BOTTOM_BAR_H + 10.0
+        };
 
         // Notice when any game kept its previous resolution after a pane resize settled
         // (anchored above the hint bar using its actual wrapped height so they never overlap).
         if !fixed_res.is_empty() {
-            let notice_offset = -(14.0 + hints_resp.response.rect.height() + 8.0);
+            let notice_offset = -hints_h;
             egui::Area::new(egui::Id::unique("studio-fixed-res"))
                 .interactable(false)
                 .order(egui::Order::Foreground)

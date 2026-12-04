@@ -1894,6 +1894,8 @@ impl App {
         let mut cancel_pending: Option<String> = None;
         let mut invite = false;
         let mut close_all = false;
+        egui::Frame::new().inner_margin(Margin::symmetric(16, 0)).show(ui, |ui| {
+        ui.set_min_height(shell_chrome::TOP_BAR_H);
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             shell_chrome::brand_header(ui, "PeerParty", false);
@@ -1994,6 +1996,7 @@ impl App {
                     }
                 }
             });
+        });
         });
         if invite {
             self.invite_everyone();
@@ -2298,8 +2301,10 @@ impl App {
         }
         let modal_open = self.welcome.is_some() || self.input_stage.is_some();
         let typing = ctx.egui_wants_keyboard_input();
-        if !modal_open && ctx.input(|i| i.key_pressed(Key::Escape)) && ctx.memory(|m| m.focused()).is_none() && !egui::Popup::is_any_open(&ctx) {
-            if self.view != View::Library {
+        if !modal_open && ctx.input(|i| i.key_pressed(Key::Escape)) && !egui::Popup::is_any_open(&ctx) {
+            if let Some(focused) = ctx.memory(|m| m.focused()) {
+                ctx.memory_mut(|m| m.surrender_focus(focused));
+            } else if self.view != View::Library {
                 self.open_view(View::Library, false);
             } else if self.lib.selected.is_some() {
                 self.lib.selected = None;
@@ -2322,7 +2327,7 @@ impl App {
         egui::Panel::top("unified-nav")
             .resizable(false)
             .exact_size(52.0)
-            .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin::symmetric(16, 0)))
+            .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin::ZERO))
             .show(ui, |ui| self.unified_top_bar(ui));
         egui::Panel::bottom("hints")
             .exact_size(shell_chrome::BOTTOM_BAR_H)

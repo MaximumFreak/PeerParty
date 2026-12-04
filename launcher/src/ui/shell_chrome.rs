@@ -7,7 +7,8 @@ use crate::host::pad::Style;
 use crate::ui::fx;
 use crate::ui::icons::{self, Glyph, Icon};
 use crate::ui::shared;
-use crate::ui::theme::{self, ACCENT, BAD, CARD, CARD_HI, GOOD, R_MD, SIDEBAR, TEXT, TEXT2, TEXT3, WARN};
+use crate::ui::theme::{self, ACCENT, ACCENT_HI, BAD, CARD, CARD_HI, GOOD, R_MD, SIDEBAR, TEXT, TEXT2, TEXT3, VIOLET, WARN};
+use crate::ui::widgets;
 
 pub const TOP_BAR_H: f32 = 52.0;
 pub const BOTTOM_BAR_H: f32 = 34.0;
@@ -43,37 +44,67 @@ pub fn brand_header(ui: &mut egui::Ui, title: &str, live_session: bool) {
 /// active/hover transitions.
 pub fn tab_pill(ui: &mut egui::Ui, icon: Option<Icon>, label: &str, badge: Option<&str>, warn_badge: bool, active: bool) -> Response {
     let id = ui.make_persistent_id(("shell-tab-pill", label));
-    let preliminary_fg = if active { Color32::WHITE } else if warn_badge && badge.is_some() { WARN } else { TEXT2 };
+    let enabled = ui.is_enabled();
+    let preliminary_fg = if !enabled && !active {
+        TEXT3
+    } else if active {
+        Color32::WHITE
+    } else if warn_badge && badge.is_some() {
+        WARN
+    } else {
+        TEXT2
+    };
     let label_gal = ui.painter().layout_no_wrap(label.to_string(), theme::strong(12.5), preliminary_fg);
     let badge_gal = badge.map(|b| {
-        let col = if active { Color32::WHITE } else if warn_badge { WARN } else { TEXT2 };
+        let col = if !enabled && !active {
+            TEXT3
+        } else if active {
+            Color32::WHITE
+        } else if warn_badge {
+            WARN
+        } else {
+            TEXT2
+        };
         ui.painter().layout_no_wrap(b.to_string(), theme::strong(10.5), col)
     });
     let icon_w = if icon.is_some() { 18.0 } else { 0.0 };
     let badge_w = badge_gal.as_ref().map_or(0.0, |g| g.size().x + 14.0);
     let pad_x = 11.0;
     let w = pad_x * 2.0 + icon_w + label_gal.size().x + badge_w;
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
-    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let hov = theme::anim(ui.ctx(), id.with("h"), resp.hovered());
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), sense);
+    let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+    let hov = theme::anim(ui.ctx(), id.with("h"), enabled && (resp.hovered() || widgets::is_focused(&resp)));
     let act = theme::anim(ui.ctx(), id.with("a"), active);
+    let press = theme::anim(ui.ctx(), id.with("d"), enabled && resp.is_pointer_button_down_on());
 
     let p = ui.painter();
     let radius = CornerRadius::same(8);
     if act > 0.01 {
-        let fill = ACCENT.gamma_multiply(0.92 * act + 0.08);
+        let fill = ACCENT.gamma_multiply((0.24 - 0.04 * press) * act);
         p.rect_filled(rect, radius, fill);
-        let top_hi = Rect::from_min_size(rect.min + vec2(4.0, 1.0), vec2((rect.width() - 8.0).max(0.0), 1.0));
-        p.rect_filled(top_hi, 1.0, Color32::from_white_alpha((70.0 * act) as u8));
-    } else if hov > 0.01 {
-        p.rect_filled(rect, radius, CARD_HI.gamma_multiply(hov));
+        p.rect_stroke(rect, radius, Stroke::new(1.0, ACCENT_HI.gamma_multiply(0.55 * act)), StrokeKind::Inside);
+        let top_hi = Rect::from_min_size(rect.min + vec2(6.0, 1.0), vec2((rect.width() - 12.0).max(0.0), 1.0));
+        p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((44.0 * act) as u8));
+        // Luminous bottom accent indicator bar.
+        let ind_w = (rect.width() - 18.0).clamp(12.0, 28.0) * act;
+        let ind = Rect::from_center_size(pos2(rect.center().x, rect.bottom() - 2.0), vec2(ind_w, 2.5));
+        fx::glow(p, ind, 1.25, ACCENT.gamma_multiply(0.55 * act), 6.0);
+        p.rect_filled(ind, 1.25, ACCENT_HI.gamma_multiply(act));
+    } else if hov > 0.01 || press > 0.01 {
+        p.rect_filled(rect, radius, CARD_HI.gamma_multiply((hov * 0.85 + press * 0.15).min(1.0)));
         p.rect_stroke(rect, radius, Stroke::new(1.0, theme::line_strong().gamma_multiply(hov)), StrokeKind::Inside);
     }
 
     let mut x = rect.left() + pad_x;
-    let fg = if !active && resp.hovered() && !(warn_badge && badge.is_some()) { TEXT } else { preliminary_fg };
+    let y = rect.center().y + 0.6 * press;
+    let fg = if enabled && !active && hov > 0.01 && !(warn_badge && badge.is_some()) {
+        theme::mix(preliminary_fg, TEXT, hov)
+    } else {
+        preliminary_fg
+    };
     if let Some(ic) = icon {
-        ic.paint(p, pos2(x + 6.5, rect.center().y), 13.5, fg);
+        ic.paint(p, pos2(x + 6.5, y), 13.5, if active { ACCENT_HI } else { fg });
         x += icon_w;
     }
     let label_gal = if fg == preliminary_fg {
@@ -81,12 +112,12 @@ pub fn tab_pill(ui: &mut egui::Ui, icon: Option<Icon>, label: &str, badge: Optio
     } else {
         ui.painter().layout_no_wrap(label.to_string(), theme::strong(12.5), fg)
     };
-    p.galley(pos2(x, rect.center().y - label_gal.size().y * 0.5), label_gal, fg);
+    p.galley(pos2(x, y - label_gal.size().y * 0.5), label_gal, fg);
     if let Some(bg) = badge_gal {
         let bx = rect.right() - pad_x - bg.size().x - 8.0;
-        let br = Rect::from_min_size(pos2(bx, rect.center().y - 8.5), vec2(bg.size().x + 8.0, 17.0));
+        let br = Rect::from_min_size(pos2(bx, y - 8.5), vec2(bg.size().x + 8.0, 17.0));
         let bfill = if active {
-            Color32::from_white_alpha(38)
+            ACCENT.gamma_multiply(0.35)
         } else if warn_badge {
             WARN.gamma_multiply(0.18)
         } else {
@@ -94,6 +125,9 @@ pub fn tab_pill(ui: &mut egui::Ui, icon: Option<Icon>, label: &str, badge: Optio
         };
         p.rect_filled(br, CornerRadius::same(6), bfill);
         p.galley(br.center() - bg.size() * 0.5, bg, Color32::WHITE);
+    }
+    if enabled {
+        widgets::ring(ui, &resp, 8.0);
     }
     resp
 }
@@ -112,8 +146,9 @@ pub fn status_pill(ui: &mut egui::Ui, text: &str, dot: Option<Color32>, clickabl
     let dot_w = if dot.is_some() { 12.0 } else { 0.0 };
     let (rect, resp) = ui.allocate_exact_size(vec2(gal.size().x + dot_w + 18.0, 26.0), if clickable { Sense::click() } else { Sense::hover() });
     let resp = if clickable { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
-    let fill = if clickable && resp.hovered() { CARD_HI } else { CARD };
-    let border = if clickable && resp.hovered() { theme::line_strong() } else { theme::line() };
+    let hot = if clickable { theme::anim(ui.ctx(), resp.id.with("h"), resp.hovered() || widgets::is_focused(&resp)) } else { 0.0 };
+    let fill = theme::mix(CARD, CARD_HI, hot);
+    let border = theme::mix(theme::line(), theme::line_strong(), hot);
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::same(13), fill);
     p.rect_stroke(rect, CornerRadius::same(13), Stroke::new(1.0, border), StrokeKind::Inside);
@@ -123,6 +158,9 @@ pub fn status_pill(ui: &mut egui::Ui, text: &str, dot: Option<Color32>, clickabl
         x += dot_w;
     }
     p.galley(pos2(x, rect.center().y - gal.size().y * 0.5), gal, TEXT);
+    if clickable {
+        widgets::ring(ui, &resp, 13.0);
+    }
     resp
 }
 
@@ -144,15 +182,19 @@ pub fn window_controls(ui: &mut egui::Ui, maximized: bool) -> Option<WindowChrom
     // 1. Close (far right)
     let (r, resp) = ui.allocate_exact_size(btn_size, Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Close");
+    let hov = theme::anim(ui.ctx(), resp.id.with("h"), resp.hovered() || widgets::is_focused(&resp));
+    let down = resp.is_pointer_button_down_on();
     let p = ui.painter();
-    if resp.hovered() {
-        p.rect_filled(r, radius, BAD.gamma_multiply(0.90));
+    if hov > 0.01 {
+        let fill = if down { BAD } else { BAD.gamma_multiply(0.88 * hov) };
+        p.rect_filled(r, radius, fill);
     }
     let c = r.center();
-    let fg = if resp.hovered() { Color32::WHITE } else { TEXT2 };
+    let fg = theme::mix(TEXT2, Color32::WHITE, hov);
     let d = 4.5;
     p.line_segment([pos2(c.x - d, c.y - d), pos2(c.x + d, c.y + d)], Stroke::new(1.4, fg));
     p.line_segment([pos2(c.x + d, c.y - d), pos2(c.x - d, c.y + d)], Stroke::new(1.4, fg));
+    widgets::ring(ui, &resp, 7.0);
     if resp.clicked() {
         act = Some(WindowChromeAction::Close);
     }
@@ -162,12 +204,14 @@ pub fn window_controls(ui: &mut egui::Ui, maximized: bool) -> Option<WindowChrom
     let resp = resp
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(if maximized { "Restore" } else { "Maximize" });
+    let hov = theme::anim(ui.ctx(), resp.id.with("h"), resp.hovered() || widgets::is_focused(&resp));
+    let down = resp.is_pointer_button_down_on();
     let p = ui.painter();
-    if resp.hovered() {
-        p.rect_filled(r, radius, CARD_HI);
+    if hov > 0.01 {
+        p.rect_filled(r, radius, (if down { theme::CARD_HOVER } else { CARD_HI }).gamma_multiply(hov));
     }
     let c = r.center();
-    let fg = if resp.hovered() { TEXT } else { TEXT2 };
+    let fg = theme::mix(TEXT2, TEXT, hov);
     if maximized {
         // Overlapping double-square restore glyph
         let front = Rect::from_center_size(c + vec2(-1.2, 1.2), vec2(8.0, 8.0));
@@ -178,6 +222,7 @@ pub fn window_controls(ui: &mut egui::Ui, maximized: bool) -> Option<WindowChrom
     } else {
         p.rect_stroke(Rect::from_center_size(c, vec2(9.0, 9.0)), 1.5, Stroke::new(1.3, fg), StrokeKind::Middle);
     }
+    widgets::ring(ui, &resp, 7.0);
     if resp.clicked() {
         act = Some(WindowChromeAction::ToggleMaximize);
     }
@@ -185,13 +230,16 @@ pub fn window_controls(ui: &mut egui::Ui, maximized: bool) -> Option<WindowChrom
     // 3. Minimize
     let (r, resp) = ui.allocate_exact_size(btn_size, Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Minimize");
+    let hov = theme::anim(ui.ctx(), resp.id.with("h"), resp.hovered() || widgets::is_focused(&resp));
+    let down = resp.is_pointer_button_down_on();
     let p = ui.painter();
-    if resp.hovered() {
-        p.rect_filled(r, radius, CARD_HI);
+    if hov > 0.01 {
+        p.rect_filled(r, radius, (if down { theme::CARD_HOVER } else { CARD_HI }).gamma_multiply(hov));
     }
     let c = r.center();
-    let fg = if resp.hovered() { TEXT } else { TEXT2 };
+    let fg = theme::mix(TEXT2, TEXT, hov);
     p.line_segment([pos2(c.x - 5.0, c.y + 0.5), pos2(c.x + 5.0, c.y + 0.5)], Stroke::new(1.4, fg));
+    widgets::ring(ui, &resp, 7.0);
     if resp.clicked() {
         act = Some(WindowChromeAction::Minimize);
     }
@@ -204,18 +252,23 @@ pub fn resume_button(ui: &mut egui::Ui, label: &str) -> Response {
     let gal = ui.painter().layout_no_wrap(label.to_string(), theme::strong(12.5), Color32::WHITE);
     let (rect, resp) = ui.allocate_exact_size(vec2(gal.size().x + 24.0, 32.0), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hot = theme::anim(ui.ctx(), resp.id.with("h"), resp.hovered() || widgets::is_focused(&resp));
+    let press = theme::anim(ui.ctx(), resp.id.with("d"), resp.is_pointer_button_down_on());
     let p = ui.painter();
-    let fill = if resp.hovered() { theme::ACCENT_HI } else { ACCENT };
-    p.rect_filled(rect, CornerRadius::same(8), fill);
+    fx::glow(p, rect, 8.0, ACCENT.gamma_multiply((0.20 + 0.25 * hot) * (1.0 - 0.35 * press)), (9.0 + 6.0 * hot) * (1.0 - 0.4 * press));
+    let a = theme::mix(theme::mix(ACCENT, ACCENT_HI, 0.32 * hot), theme::BG, 0.14 * press);
+    let b = theme::mix(theme::mix(theme::mix(ACCENT, VIOLET, 0.45), ACCENT_HI, 0.2 * hot), theme::BG, 0.14 * press);
+    fx::gradient(p, rect, 8.0, false, &[(0.0, a), (1.0, b)]);
     let top_hi = Rect::from_min_size(rect.min + vec2(4.0, 1.0), vec2((rect.width() - 8.0).max(0.0), 1.0));
-    p.rect_filled(top_hi, 1.0, Color32::from_white_alpha(80));
-    p.galley(rect.center() - gal.size() * 0.5, gal, Color32::WHITE);
+    p.rect_filled(top_hi, 1.0, Color32::from_white_alpha((76.0 * (1.0 - 0.45 * press)) as u8));
+    p.galley(rect.center() - gal.size() * 0.5 + vec2(0.0, 0.8 * press), gal, Color32::WHITE);
+    widgets::ring(ui, &resp, 8.0);
     resp
 }
 
 /// Renders a refined elevated card with an optional icon + section title header.
 pub fn section_card(ui: &mut egui::Ui, title: Option<&str>, icon: Option<Icon>, body: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new()
+    let out = egui::Frame::new()
         .fill(CARD)
         .stroke(Stroke::new(1.0, theme::line()))
         .corner_radius(CornerRadius::same(R_MD))
@@ -235,6 +288,10 @@ pub fn section_card(ui: &mut egui::Ui, title: Option<&str>, icon: Option<Icon>, 
             }
             body(ui);
         });
+    let rect = out.response.rect;
+    let r = R_MD as f32;
+    let top_hi = Rect::from_min_size(rect.min + vec2(r, 1.0), vec2((rect.width() - 2.0 * r).max(0.0), 1.0));
+    ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(18));
 }
 
 /// Compact pill toggle button matching PeerParty's unified design language.
@@ -279,8 +336,28 @@ pub fn bottom_hint_bar(ui: &mut egui::Ui, hints: &[(Option<Glyph>, &str, &str)],
     p.rect_filled(Rect::from_min_max(r.left_top(), pos2(r.right(), r.top() + 1.0)), 0.0, theme::line());
 
     let y = r.center().y;
+    let right_gal = if !right.is_empty() && r.width() >= 540.0 {
+        Some(p.layout_no_wrap(right.to_string(), theme::font(11.5), TEXT3))
+    } else {
+        None
+    };
+    let right_edge = match &right_gal {
+        Some(rg) => r.right() - 18.0 - rg.size().x - 20.0,
+        None => r.right() - 18.0,
+    };
     let mut x = r.left() + 18.0;
     for &(glyph, keycap, label) in hints {
+        let lg = p.layout_no_wrap(label.to_string(), theme::font(11.5), TEXT2);
+        let key_w = if let Some(g) = glyph {
+            icons::glyph_width(g) + 6.0
+        } else if !keycap.is_empty() {
+            p.layout_no_wrap(keycap.to_string(), theme::strong(10.5), TEXT).size().x + 16.0
+        } else {
+            0.0
+        };
+        if x + key_w + lg.size().x > right_edge {
+            break;
+        }
         if let Some(g) = glyph {
             let w = icons::glyph_width(g);
             icons::glyph(p, pos2(x + w * 0.5, y), g, style);
@@ -293,13 +370,11 @@ pub fn bottom_hint_bar(ui: &mut egui::Ui, hints: &[(Option<Glyph>, &str, &str)],
             p.galley(kr.center() - kg.size() * 0.5, kg, TEXT);
             x = kr.right() + 6.0;
         }
-        let lg = p.layout_no_wrap(label.to_string(), theme::font(11.5), TEXT2);
         p.galley(pos2(x, y - lg.size().y * 0.5), lg.clone(), TEXT2);
         x += lg.size().x + 18.0;
     }
 
-    if !right.is_empty() {
-        let rg = p.layout_no_wrap(right.to_string(), theme::font(11.5), TEXT3);
+    if let Some(rg) = right_gal {
         p.galley(pos2(r.right() - 18.0 - rg.size().x, y - rg.size().y * 0.5), rg, TEXT3);
     }
 }
@@ -359,7 +434,9 @@ pub fn draw_launching_shell(
                             top_bar_divider(ui);
                         }
                         let badge = if idx == 0 { lib_badge.as_deref() } else { None };
-                        let _ = tab_pill(ui, Some(icon), label, badge, false, idx == 3);
+                        ui.add_enabled_ui(idx == 3, |ui| {
+                            let _ = tab_pill(ui, Some(icon), label, badge, false, idx == 3);
+                        });
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
@@ -397,7 +474,7 @@ pub fn draw_launching_shell(
     let (sw, sh) = if avail_w / avail_h > aspect { (avail_h * aspect, avail_h) } else { (avail_w, avail_w / aspect) };
     let stage = Rect::from_min_size(pos2(pad + (avail_w - sw) * 0.5, top + (avail_h - sh) * 0.5), vec2(sw, sh));
 
-    let pulse = (elapsed_secs * 2.6).sin() * 0.5 + 0.5;
+    let pulse = if theme::effects() { (elapsed_secs * 2.6).sin() * 0.5 + 0.5 } else { 0.0 };
     bg_p.rect_filled(stage, CornerRadius::same(10), theme::SURFACE);
     bg_p.rect_stroke(stage.expand(4.0), CornerRadius::same(13), Stroke::new(3.0, ACCENT.gamma_multiply(0.16 + 0.10 * pulse)), StrokeKind::Outside);
     bg_p.rect_stroke(stage.expand(1.5), CornerRadius::same(10), Stroke::new(1.8, ACCENT.gamma_multiply(0.58)), StrokeKind::Outside);
@@ -408,14 +485,18 @@ pub fn draw_launching_shell(
     bg_p.circle_stroke(center - vec2(0.0, 26.0), 30.0 + pulse * 6.0, Stroke::new(1.6, ACCENT.gamma_multiply(0.45)), );
     shared::brand_mark(&bg_p, Rect::from_center_size(center - vec2(0.0, 26.0), vec2(36.0, 36.0)));
 
-    let title_gal = bg_p.layout_no_wrap(format!("Launching {game_name}"), theme::strong(18.0), TEXT);
-    bg_p.galley(pos2(center.x - title_gal.size().x * 0.5, center.y + 22.0), title_gal, TEXT);
-    let sub_gal = bg_p.layout_no_wrap(
+    let wrap_w = (stage.width() - 48.0).max(120.0);
+    let stage_p = bg_p.with_clip_rect(stage.shrink(12.0));
+    let title_gal = stage_p.layout(format!("Launching {game_name}"), theme::strong(18.0), TEXT, wrap_w);
+    let title_y = center.y + 22.0;
+    stage_p.galley(pos2(center.x - title_gal.size().x * 0.5, title_y), title_gal.clone(), TEXT);
+    let sub_gal = stage_p.layout(
         format!("Preparing {player_count}-player split-screen session — will zoom in once ready"),
         theme::font(12.5),
         TEXT2,
+        wrap_w,
     );
-    bg_p.galley(pos2(center.x - sub_gal.size().x * 0.5, center.y + 48.0), sub_gal, TEXT2);
+    stage_p.galley(pos2(center.x - sub_gal.size().x * 0.5, title_y + title_gal.size().y + 6.0), sub_gal, TEXT2);
 
     // 3. Matching right-side Session panel.
     let panel_rect = Rect::from_min_max(
@@ -437,29 +518,32 @@ pub fn draw_launching_shell(
                     ui.label(RichText::new("Session & Players").font(theme::strong(16.0)).color(TEXT));
                     ui.label(RichText::new("Starting game instances and connecting live panes…").font(theme::font(11.5)).color(TEXT3));
                     ui.add_space(12.0);
-                    section_card(ui, Some("Local Players"), Some(Icon::People), |ui| {
-                        let colors = crate::host::layout_studio::PLAYER_COLORS;
-                        for i in 0..player_count.max(1) {
-                            let col = colors[i % colors.len()];
-                            egui::Frame::new()
-                                .fill(CARD_HI.gamma_multiply(0.55))
-                                .corner_radius(CornerRadius::same(8))
-                                .inner_margin(Margin::symmetric(10, 8))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        let (bar, _) = ui.allocate_exact_size(vec2(3.5, 18.0), Sense::hover());
-                                        ui.painter().rect_filled(bar, 2.0, col);
-                                        ui.label(RichText::new(format!("P{}", i + 1)).font(theme::strong(12.5)).color(col));
-                                        ui.label(RichText::new(format!("Player {}", i + 1)).font(theme::strong(12.5)).color(TEXT));
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            ui.label(RichText::new("Starting…").font(theme::font(11.5)).color(theme::ACCENT_HI));
+                    let list_h = (panel_rect.height() - 156.0).max(120.0);
+                    egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
+                        section_card(ui, Some("Local Players"), Some(Icon::People), |ui| {
+                            let colors = crate::host::layout_studio::PLAYER_COLORS;
+                            for i in 0..player_count.max(1) {
+                                let col = colors[i % colors.len()];
+                                egui::Frame::new()
+                                    .fill(CARD_HI.gamma_multiply(0.55))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(10, 8))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            let (bar, _) = ui.allocate_exact_size(vec2(3.5, 18.0), Sense::hover());
+                                            ui.painter().rect_filled(bar, 2.0, col);
+                                            ui.label(RichText::new(format!("P{}", i + 1)).font(theme::strong(12.5)).color(col));
+                                            ui.label(RichText::new(format!("Player {}", i + 1)).font(theme::strong(12.5)).color(TEXT));
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                ui.label(RichText::new("Starting…").font(theme::font(11.5)).color(theme::ACCENT_HI));
+                                            });
                                         });
                                     });
-                                });
-                            ui.add_space(4.0);
-                        }
+                                ui.add_space(4.0);
+                            }
+                        });
                     });
-                    ui.add_space(12.0);
+                    ui.add_space(10.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if danger_button(ui, "Cancel Launch", false) {
                             cancelled = true;

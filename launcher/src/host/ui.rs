@@ -1921,15 +1921,22 @@ impl Overlay {
             if y > screen.bottom() - 60.0 {
                 break;
             }
-            let dg = painter.layout(t.detail.clone(), theme::font(12.5), DIM, w - 64.0);
-            let h = 44.0 + dg.size().y;
+            let mut djob = egui::text::LayoutJob::simple(t.detail.clone(), theme::font(12.5), DIM, w - 68.0);
+            djob.wrap.max_rows = 3;
+            let dg = painter.layout_job(djob);
+            let h = 46.0 + dg.size().y;
             let r = Rect::from_min_size(Pos2::new(screen.right() - w - right, y), Vec2::new(w, h));
             fx::glow(painter, r, 12.0, ACCENT.gamma_multiply(0.22), 16.0);
             fx::gradient(painter, r, 12.0, true, &[(0.0, Color32::from_rgba_unmultiplied(32, 36, 47, 246)), (1.0, Color32::from_rgba_unmultiplied(22, 24, 31, 246))]);
+            // Crisp left accent bar + subtle top specular highlight.
+            let accent_bar = Rect::from_min_size(r.left_top() + Vec2::new(1.0, 10.0), Vec2::new(3.0, (h - 20.0).max(8.0)));
+            painter.rect_filled(accent_bar, 1.5, ACCENT_HI);
+            let top_hi = Rect::from_min_size(r.left_top() + Vec2::new(12.0, 1.0), Vec2::new((w - 24.0).max(0.0), 1.0));
+            painter.rect_filled(top_hi, 0.5, Color32::from_white_alpha(26));
             painter.rect_stroke(r, 12.0, Stroke::new(1.0, theme::line_strong()), egui::StrokeKind::Inside);
-            let tile = Rect::from_min_size(r.left_top() + Vec2::new(14.0, 14.0), Vec2::splat(28.0));
+            let tile = Rect::from_min_size(r.left_top() + Vec2::new(16.0, 14.0), Vec2::splat(28.0));
             crate::ui::shared::brand_mark(painter, tile);
-            let tw = (w - 64.0).max(40.0);
+            let tw = (w - 68.0).max(40.0);
             let mut tjob = egui::text::LayoutJob::simple_singleline(t.title.clone(), theme::strong(15.0), TEXT);
             tjob.wrap = egui::text::TextWrapping::truncate_at_width(tw);
             let tg = painter.layout_job(tjob);

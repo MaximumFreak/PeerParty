@@ -1393,6 +1393,10 @@ impl ShellUi {
                                 _ => (None, false),
                             };
                             if shell_chrome::tab_pill(ui, Some(tab.icon()), tab.label(), badge.as_deref(), warn_badge, active).clicked() {
+                                if self.tab != tab {
+                                    self.swap_from = None;
+                                    self.confirm_close = false;
+                                }
                                 self.tab = tab;
                                 self.dirty = true;
                             }
@@ -1451,14 +1455,16 @@ impl ShellUi {
                     studio_actions,
                 );
             }
-            ShellTab::Library if self.opening => {
+            ShellTab::Library => {
                 let rect = Rect::from_min_max(pos2(16.0, TOP_BAR_H + 10.0), pos2(screen.x - 16.0, screen.y - BOTTOM_BAR_H - 8.0));
                 let mut confirm_close = self.confirm_close;
                 let mut outcome = crate::ui::EmbeddedLibraryOutcome::default();
                 egui::Area::new(egui::Id::unique("shell-library-embedded"))
                     .order(egui::Order::Middle)
+                    .interactable(self.opening)
                     .fixed_pos(rect.min)
                     .show(ui.ctx(), |ui| {
+                        ui.multiply_opacity(ease);
                         ui.set_min_size(rect.size());
                         ui.set_max_size(rect.size());
                         egui::Frame::new()
@@ -1470,18 +1476,19 @@ impl ShellUi {
                                 outcome = self.ensure_app().draw_library_embedded(ui, &view.game_name, view.player_count, avg_fps, &mut confirm_close);
                             });
                     });
-                self.confirm_close = confirm_close;
-                if outcome.resume {
-                    *ask_close_shell = true;
-                }
-                if outcome.close_session {
-                    actions.push(ShellAction::CloseSession);
-                }
-                if let Some(req) = outcome.switch_game {
-                    actions.push(ShellAction::SwitchGame(req));
+                if self.opening {
+                    self.confirm_close = confirm_close;
+                    if outcome.resume {
+                        *ask_close_shell = true;
+                    }
+                    if outcome.close_session {
+                        actions.push(ShellAction::CloseSession);
+                    }
+                    if let Some(req) = outcome.switch_game {
+                        actions.push(ShellAction::SwitchGame(req));
+                    }
                 }
             }
-            ShellTab::Library => {}
             ShellTab::Together | ShellTab::Settings => {
                 let pad = (screen.x * 0.022).clamp(16.0, 32.0);
                 let panel_w = (screen.x * 0.48).clamp(440.0, 680.0);
@@ -1831,11 +1838,13 @@ impl ShellUi {
         shell_chrome::section_card(ui, Some(&sys_hdr), Some(Icon::Bolt), |ui| {
             if sys.vram_budget_mib > 0 {
                 let frac = (sys.vram_used_mib as f32 / sys.vram_budget_mib as f32).clamp(0.0, 1.0);
-                shell_chrome::meter_bar(ui, "GPU VRAM", &format!("{} / {} MiB", sys.vram_used_mib, sys.vram_budget_mib), frac, if frac > 0.88 { WARN } else { ACCENT });
+                let col = if frac > 0.92 { theme::BAD } else if frac > 0.82 { WARN } else { ACCENT };
+                shell_chrome::meter_bar(ui, "GPU VRAM", &format!("{} / {} MiB", sys.vram_used_mib, sys.vram_budget_mib), frac, col);
             }
             if sys.ram_total_mib > 0 {
                 let frac = (sys.ram_used_mib as f32 / sys.ram_total_mib as f32).clamp(0.0, 1.0);
-                shell_chrome::meter_bar(ui, "System RAM", &format!("{} / {} MiB", sys.ram_used_mib, sys.ram_total_mib), frac, ACCENT_HI);
+                let col = if frac > 0.92 { theme::BAD } else if frac > 0.82 { WARN } else { ACCENT_HI };
+                shell_chrome::meter_bar(ui, "System RAM", &format!("{} / {} MiB", sys.ram_used_mib, sys.ram_total_mib), frac, col);
             }
         });
         ui.add_space(8.0);

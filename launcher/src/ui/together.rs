@@ -34,6 +34,8 @@ pub struct State {
     unblocked: Vec<(String, String)>,
     /// "Unblock all" was pressed and waits for a yes.
     confirm_unblock: bool,
+    /// "Leave" room was pressed and waits for a yes.
+    confirm_leave: bool,
     /// Public sessions were switched on and wait for a yes; the yes takes the focus once.
     confirm_public: bool,
     confirm_focus: bool,
@@ -133,6 +135,25 @@ impl App {
             // Never wider than the window (set_max_width can widen a Ui), with a gutter for the scroll bar.
             ui.set_max_width((ui.available_width() - 26.0).min(1040.0));
             widgets::page_title(ui, t!("together.title"), t!("together.sub"));
+            let has_online = RoomCode::parse(self.settings.prefs.room.trim()).is_some() || self.settings.prefs.public;
+            if has_online && !self.settings.prefs.internet {
+                egui::Frame::new()
+                    .fill(theme::WARN.gamma_multiply(0.14))
+                    .stroke(egui::Stroke::new(1.0, theme::WARN.gamma_multiply(0.55)))
+                    .corner_radius(egui::CornerRadius::same(12))
+                    .inner_margin(egui::Margin::symmetric(14, 10))
+                    .show(ui, |ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if widgets::button(ui, Some(Icon::Wifi), t!("common.on"), Kind::Primary).clicked() {
+                                self.settings.prefs.internet = true;
+                            }
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                widgets::note(ui, Icon::Warning, theme::WARN, t!("together.internet_sub"));
+                            });
+                        });
+                    });
+                ui.add_space(12.0);
+            }
             self.name_card(ui);
             ui.add_space(14.0);
             let two = ui.available_width() > 880.0;
@@ -303,10 +324,18 @@ impl App {
                                 st.join = Some(String::new());
                                 st.join_focus = true;
                             }
-                            if widgets::button(ui, Some(Icon::Leave), t!("together.leave"), Kind::Danger).on_hover_text(t!("together.leave_tip")).clicked() {
-                                st.left = Some(room.clone());
-                                p.room.clear();
-                                st.show_code = false;
+                            if st.confirm_leave {
+                                if widgets::button(ui, Some(Icon::Leave), t!("together.leave"), Kind::Danger).clicked() {
+                                    st.left = Some(room.clone());
+                                    p.room.clear();
+                                    st.show_code = false;
+                                    st.confirm_leave = false;
+                                }
+                                if widgets::button(ui, None, t!("common.cancel"), Kind::Ghost).clicked() {
+                                    st.confirm_leave = false;
+                                }
+                            } else if widgets::button(ui, Some(Icon::Leave), t!("together.leave"), Kind::Danger).on_hover_text(t!("together.leave_tip")).clicked() {
+                                st.confirm_leave = true;
                             }
                         });
                         ui.add_space(4.0);
@@ -451,7 +480,7 @@ impl App {
                 widgets::switch(ui, &mut p.internet);
             });
             ui.add_space(2.0);
-            widgets::note(ui, Icon::Info, Color32::from_gray(120), t!("together.internet_how"));
+            widgets::note(ui, Icon::Info, TEXT3, t!("together.internet_how"));
         });
     }
 }

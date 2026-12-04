@@ -163,16 +163,24 @@ impl App {
             ui.set_width(ui.available_width());
             widgets::card_title(ui, Icon::Folder, theme::ACCENT, t!("settings.folders"), t!("settings.folders_sub"));
             for (i, f) in self.settings.folders.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    let r = widgets::icon_button(ui, Icon::Close, t!("settings.folder_remove"));
-                    if i == 0 {
-                        first_focus(&r, &mut self.nav.focus_first);
-                    }
-                    if r.clicked() {
-                        remove = Some(i);
-                    }
-                    ui.add(egui::Label::new(RichText::new(f.display().to_string()).color(TEXT)).truncate());
-                });
+                egui::Frame::new()
+                    .fill(theme::FIELD)
+                    .stroke(egui::Stroke::new(1.0, theme::line()))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(10, 4))
+                    .show(ui, |ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if widgets::icon_button(ui, Icon::Close, t!("settings.folder_remove")).clicked() {
+                                remove = Some(i);
+                            }
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                let (ir, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                                Icon::Folder.paint(ui.painter(), ir.center(), 14.0, theme::ACCENT_HI);
+                                ui.add(egui::Label::new(RichText::new(f.display().to_string()).color(TEXT)).truncate());
+                            });
+                        });
+                    });
+                ui.add_space(4.0);
             }
             if self.settings.folders.is_empty() {
                 ui.label(RichText::new(t!("settings.no_folders")).color(TEXT3));
