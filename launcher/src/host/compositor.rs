@@ -3766,6 +3766,7 @@ pub(crate) mod win {
                 let mut params = crate::ui::shell_win::RestoreParams {
                     gpu: self.gpu.take(),
                     keep_fullscreen: crate::host::has_pending_split_switch(),
+                    defer_geometry: true,
                 };
                 unsafe {
                     SendMessageW(

@@ -161,7 +161,7 @@ impl View {
     fn icon(self) -> Icon {
         match self {
             View::Library => Icon::Library,
-            View::Together => Icon::People,
+            View::Together => Icon::Globe,
             View::Settings => Icon::Settings,
         }
     }
@@ -992,19 +992,26 @@ impl App {
 
         ui.add_space(6.0);
 
-        // Full Library grid + right-side Game Details drawer inside the remaining space.
+        // Full Library grid + elevated right-side Game Details card matching the other tabs.
         let mut content = ui.available_rect_before_wrap();
         if let Some(key) = self.lib.selected.clone() {
             let wide = ui.available_width() >= 1120.0;
             egui::Panel::right("embedded-game-details")
                 .resizable(false)
                 .show_separator_line(false)
-                .exact_size(if wide { 404.0 } else { 372.0 })
-                .frame(egui::Frame::new().fill(theme::SURFACE).corner_radius(egui::CornerRadius::same(theme::R_MD)).inner_margin(Margin::ZERO))
+                .exact_size(if wide { 424.0 } else { 392.0 })
+                .frame(
+                    egui::Frame::new()
+                        .fill(Color32::from_rgba_unmultiplied(theme::SURFACE.r(), theme::SURFACE.g(), theme::SURFACE.b(), 248))
+                        .stroke(egui::Stroke::new(1.0, theme::line_strong()))
+                        .corner_radius(egui::CornerRadius::same(14))
+                        .outer_margin(Margin { left: 8, right: 20, top: 6, bottom: 14 })
+                        .inner_margin(Margin::ZERO),
+                )
                 .show(ui, |ui| self.details(ui, key));
         }
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(Color32::TRANSPARENT).inner_margin(Margin { left: 4, right: 12, top: 0, bottom: 0 }))
+            .frame(egui::Frame::new().fill(Color32::TRANSPARENT).inner_margin(Margin { left: 0, right: 16, top: 0, bottom: 0 }))
             .show(ui, |ui| {
                 content = ui.max_rect();
                 let p = ui.painter();
@@ -1858,10 +1865,6 @@ impl App {
             ui.spacing_mut().item_spacing.x = 6.0;
             shell_chrome::brand_header(ui, "PeerParty", false);
             ui.add_space(10.0);
-            if self.nav.pad_mode {
-                let (r, _) = ui.allocate_exact_size(vec2(icons::glyph_width(Glyph::Lb), 22.0), Sense::hover());
-                icons::glyph(ui.painter(), r.center(), Glyph::Lb, self.nav.pads.style);
-            }
             for v in View::ALL {
                 let active = self.view == v;
                 let badge = match v {
@@ -1871,10 +1874,6 @@ impl App {
                 if shell_chrome::tab_pill(ui, Some(v.icon()), v.name(), badge.as_deref(), false, active).clicked() {
                     self.open_view(v, false);
                 }
-            }
-            if self.nav.pad_mode {
-                let (r, _) = ui.allocate_exact_size(vec2(icons::glyph_width(Glyph::Rb), 22.0), Sense::hover());
-                icons::glyph(ui.painter(), r.center(), Glyph::Rb, self.nav.pads.style);
             }
             if self.sessions.sessions.is_empty() {
                 self.sessions.confirm_close = false;
@@ -2261,15 +2260,6 @@ impl App {
             .exact_size(52.0)
             .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin::symmetric(16, 0)))
             .show(ui, |ui| self.unified_top_bar(ui));
-        if let Some(key) = self.lib.selected.clone().filter(|_| self.view == View::Library) {
-            let wide = ui.ctx().content_rect().width() >= 1180.0;
-            egui::Panel::right("game")
-                .resizable(false)
-                .show_separator_line(false)
-                .exact_size(if wide { 408.0 } else { 384.0 })
-                .frame(egui::Frame::new().fill(theme::SURFACE).inner_margin(Margin::ZERO))
-                .show(ui, |ui| self.details(ui, key));
-        }
         egui::Panel::bottom("hints")
             .exact_size(shell_chrome::BOTTOM_BAR_H)
             .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin::symmetric(22, 0)))
@@ -2278,6 +2268,22 @@ impl App {
                 ui.painter().rect_filled(Rect::from_min_max(r.left_top(), pos2(r.right(), r.top() + 1.0)), 0.0, theme::line());
                 self.bottom_bar(ui);
             });
+        if let Some(key) = self.lib.selected.clone().filter(|_| self.view == View::Library) {
+            let wide = ui.ctx().content_rect().width() >= 1180.0;
+            egui::Panel::right("game")
+                .resizable(false)
+                .show_separator_line(false)
+                .exact_size(if wide { 436.0 } else { 412.0 })
+                .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin { left: 0, right: 18, top: 14, bottom: 14 }))
+                .show(ui, |ui| {
+                    egui::Frame::new()
+                        .fill(Color32::from_rgba_unmultiplied(theme::SURFACE.r(), theme::SURFACE.g(), theme::SURFACE.b(), 248))
+                        .stroke(egui::Stroke::new(1.0, theme::line_strong()))
+                        .corner_radius(egui::CornerRadius::same(14))
+                        .inner_margin(Margin::ZERO)
+                        .show(ui, |ui| self.details(ui, key));
+                });
+        }
         let mut content = Rect::NOTHING;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin { left: 26, right: 26, top: 0, bottom: 0 })).show(ui, |ui| {
             content = ui.max_rect();

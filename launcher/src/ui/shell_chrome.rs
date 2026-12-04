@@ -24,14 +24,16 @@ pub fn top_bar_backdrop(ui: &egui::Ui, rect: Rect, alpha: u8) {
     p.rect_filled(Rect::from_min_max(pos2(rect.left(), rect.bottom() - 1.0), rect.right_bottom()), 0.0, theme::line());
 }
 
-/// Renders the left-side PeerParty brand mark + title (with a live green indicator when in-session).
+/// Renders the left-side PeerParty brand mark + title (with a live green indicator
+/// badged onto the mark when in-session so its width stays pixel-identical between idle
+/// and active sessions and navigation tabs never shift).
 pub fn brand_header(ui: &mut egui::Ui, title: &str, live_session: bool) {
     let (mr, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
     shared::brand_mark(ui.painter(), mr);
     if live_session {
-        let (dr, _) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
-        ui.painter().circle_filled(dr.center(), 4.0, GOOD);
-        ui.painter().circle_filled(dr.center(), 7.0, GOOD.gamma_multiply(0.22));
+        let dot = mr.right_bottom() - vec2(3.5, 3.5);
+        ui.painter().circle_filled(dot, 5.2, SIDEBAR);
+        ui.painter().circle_filled(dot, 3.6, GOOD);
     }
     let display = if title.is_empty() { "PeerParty" } else { title };
     ui.add(egui::Label::new(RichText::new(display).font(theme::strong(15.5)).color(TEXT)).truncate());
@@ -234,13 +236,15 @@ pub fn bottom_hint_bar(ui: &mut egui::Ui, hints: &[(Option<Glyph>, &str, &str)],
 /// tab pixel-for-pixel so the transition into the live compositor has zero vanish or flash.
 /// Returns `true` if the user clicked Cancel.
 #[cfg(windows)]
-pub fn draw_launching_shell(ui: &mut egui::Ui, screen: egui::Vec2, game_name: &str, player_count: usize, elapsed_secs: f32) -> bool {
+pub fn draw_launching_shell(ui: &mut egui::Ui, screen: egui::Vec2, game_name: &str, player_count: usize, lib_count: usize, elapsed_secs: f32) -> bool {
     let mut cancelled = false;
     let bg_p = ui.ctx().layer_painter(egui::LayerId::background());
     bg_p.rect_filled(Rect::from_min_size(egui::Pos2::ZERO, screen), 0.0, theme::BG);
     fx::light(&bg_p, pos2(screen.x * 0.30, screen.y * 0.45), vec2(screen.x * 0.55, screen.y * 0.65), ACCENT.gamma_multiply(0.08));
 
-    // 1. Identical 52px unified top bar with `Session` active.
+    // 1. Identical 52px unified top bar with Library / Play Together / Settings pinned
+    // on the left in their exact idle positions and live Session tabs to their right.
+    let lib_badge = (lib_count > 0).then(|| lib_count.to_string());
     egui::Area::new(egui::Id::unique("launching-top-bar"))
         .order(egui::Order::Foreground)
         .fixed_pos(egui::Pos2::ZERO)
@@ -251,29 +255,35 @@ pub fn draw_launching_shell(ui: &mut egui::Ui, screen: egui::Vec2, game_name: &s
             egui::Frame::new().inner_margin(Margin::symmetric(16, 0)).show(ui, |ui| {
                 ui.set_min_height(TOP_BAR_H);
                 ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    brand_header(ui, game_name, true);
-                    ui.add_space(6.0);
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    brand_header(ui, "PeerParty", true);
+                    ui.add_space(10.0);
                     for (idx, (icon, label)) in [
+                        (Icon::Library, "Library"),
+                        (Icon::Globe, "Play Together"),
+                        (Icon::Settings, "Settings"),
                         (Icon::People, "Session"),
                         (Icon::Grid, "Layout"),
                         (Icon::Gamepad, "Inputs"),
                         (Icon::Bolt, "Performance"),
-                        (Icon::Library, "Library"),
-                        (Icon::Globe, "Play Together"),
-                        (Icon::Settings, "Settings"),
                     ]
                     .into_iter()
                     .enumerate()
                     {
-                        if idx == 4 {
+                        if idx == 3 {
                             top_bar_divider(ui);
                         }
-                        let _ = tab_pill(ui, Some(icon), label, None, false, idx == 0);
+                        let badge = if idx == 0 { lib_badge.as_deref() } else { None };
+                        let _ = tab_pill(ui, Some(icon), label, badge, false, idx == 3);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        status_pill(ui, &format!("{player_count}P · Starting…"), Some(theme::ACCENT_HI), false);
+                        let pill = if game_name.is_empty() {
+                            format!("{player_count}P · Starting…")
+                        } else {
+                            format!("{game_name} · {player_count}P · Starting…")
+                        };
+                        status_pill(ui, &pill, Some(theme::ACCENT_HI), false);
                     });
                 });
             });

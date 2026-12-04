@@ -32,10 +32,8 @@ impl App {
         let full = ui.max_rect();
         let glow = self.icons.glow_of(&g, &key);
         {
-            // The panel's one divider (the panel draws none of its own).
             let p = ui.painter();
-            fx::light(p, pos2(full.center().x, full.top() + 160.0), vec2(full.width() * 0.85, 340.0), glow.gamma_multiply(0.20));
-            p.rect_filled(Rect::from_min_max(full.left_top(), pos2(full.left() + 1.0, full.bottom())), 0.0, theme::line());
+            fx::light(p, pos2(full.center().x, full.top() + 160.0), vec2(full.width() * 0.85, 340.0), glow.gamma_multiply(0.18));
         }
         egui::ScrollArea::vertical().id_salt("game").auto_shrink([false, false]).show(ui, |ui| {
             egui::Frame::new().inner_margin(egui::Margin { left: 26, right: 26, top: 22, bottom: 26 }).show(ui, |ui| {

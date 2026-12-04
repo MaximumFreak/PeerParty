@@ -16,7 +16,7 @@ use peerparty_protocol::session::PaneSlot;
 use super::layout_studio::{LayoutStudio, PLAYER_COLORS, StudioAction, StudioInfo, StudioPad, StudioSync};
 use super::perf::{IssueSeverity, PerfSnapshot};
 use super::render;
-use crate::ui::icons::{self, Glyph, Icon};
+use crate::ui::icons::{Glyph, Icon};
 use crate::ui::shell_chrome::{self, BOTTOM_BAR_H, TOP_BAR_H};
 use crate::ui::store::Prefs;
 use crate::ui::theme::{self, ACCENT, ACCENT_HI, BG, CARD, CARD_HI, GOOD, R_MD, SURFACE, TEXT, TEXT2, TEXT3, WARN};
@@ -29,28 +29,32 @@ use super::unix::input;
 
 const ZOOM_OUT_MS: f32 = 190.0;
 const ZOOM_IN_MS: f32 = 155.0;
+/// How long to hold on the framed `Session` tab once all players are live before
+/// smoothly zooming into fullscreen gameplay (user can still click to enter immediately).
+const AUTO_ZOOM_READY_HOLD_SECS: f32 = 2.0;
 
-/// Unified top-level tabs in the in-game shell (live session tabs + full launcher tabs).
+/// Unified top-level tabs in the in-game shell: global launcher tabs stay pinned on the
+/// left in their exact idle positions, with live session tabs appearing to their right.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellTab {
+    Library,
+    Together,
+    Settings,
     Session,
     Layout,
     Inputs,
     Performance,
-    Library,
-    Together,
-    Settings,
 }
 
 impl ShellTab {
     pub const ALL: [ShellTab; 7] = [
+        ShellTab::Library,
+        ShellTab::Together,
+        ShellTab::Settings,
         ShellTab::Session,
         ShellTab::Layout,
         ShellTab::Inputs,
         ShellTab::Performance,
-        ShellTab::Library,
-        ShellTab::Together,
-        ShellTab::Settings,
     ];
 
     pub fn label(self) -> &'static str {
@@ -1055,7 +1059,7 @@ impl ShellUi {
                 let fallback_ready = (live >= 1 && elapsed >= Duration::from_secs(5)) || elapsed >= Duration::from_secs(12);
                 if all_live || fallback_ready {
                     let since = *self.ready_since.get_or_insert_with(Instant::now);
-                    if since.elapsed() >= Duration::from_millis(650) {
+                    if since.elapsed() >= Duration::from_secs_f32(AUTO_ZOOM_READY_HOLD_SECS) {
                         close_reason.get_or_insert("launch ready auto-zoom");
                     }
                 } else {
@@ -1238,7 +1242,7 @@ impl ShellUi {
                         let live = perf.copies.iter().filter(|c| !c.gone && c.fps >= 0.5).count();
                         let pill_bg = Color32::from_rgba_unmultiplied(18, 22, 32, (238.0 * ease) as u8);
                         let lbl = if let Some(since) = self.ready_since {
-                            let pct = (since.elapsed().as_secs_f32() / 0.65).clamp(0.0, 1.0);
+                            let pct = (since.elapsed().as_secs_f32() / AUTO_ZOOM_READY_HOLD_SECS).clamp(0.0, 1.0);
                             if live >= target {
                                 format!("● All players ready — zooming in ({:.0}%) · Click to Enter Now", pct * 100.0)
                             } else {
@@ -1253,7 +1257,7 @@ impl ShellUi {
                         bg_painter.rect_stroke(pr, 10.0, Stroke::new(1.2, if self.ready_since.is_some() { GOOD } else { ACCENT }), StrokeKind::Inside);
                         bg_painter.galley(pr.center() - gal.size() * 0.5, gal, TEXT);
                         if let Some(since) = self.ready_since {
-                            let pct = (since.elapsed().as_secs_f32() / 0.65).clamp(0.0, 1.0);
+                            let pct = (since.elapsed().as_secs_f32() / AUTO_ZOOM_READY_HOLD_SECS).clamp(0.0, 1.0);
                             let bar = Rect::from_min_size(pos2(pr.left() + 8.0, pr.bottom() - 3.5), vec2((pr.width() - 16.0) * pct, 2.5));
                             bg_painter.rect_filled(bar, 1.5, GOOD);
                         }
@@ -1297,15 +1301,12 @@ impl ShellUi {
                 egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 0)).show(ui, |ui| {
                     ui.set_min_height(TOP_BAR_H);
                     ui.horizontal_centered(|ui| {
-                        ui.spacing_mut().item_spacing.x = 5.0;
-                        shell_chrome::brand_header(ui, &view.game_name, true);
-                        ui.add_space(6.0);
-
-                        let (lb_r, _) = ui.allocate_exact_size(vec2(icons::glyph_width(Glyph::Lb), 20.0), egui::Sense::hover());
-                        icons::glyph(ui.painter(), lb_r.center(), Glyph::Lb, crate::host::pad::Style::Xbox);
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        shell_chrome::brand_header(ui, "PeerParty", true);
+                        ui.add_space(10.0);
 
                         for &tab in ShellTab::tabs(true) {
-                            if tab == ShellTab::Library {
+                            if tab == ShellTab::Session {
                                 shell_chrome::top_bar_divider(ui);
                             }
                             let active = self.tab == tab;
@@ -1321,18 +1322,21 @@ impl ShellUi {
                             }
                         }
 
-                        let (rb_r, _) = ui.allocate_exact_size(vec2(icons::glyph_width(Glyph::Rb), 20.0), egui::Sense::hover());
-                        icons::glyph(ui.painter(), rb_r.center(), Glyph::Rb, crate::host::pad::Style::Xbox);
-
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
                             if shell_chrome::resume_button(ui, "▶ Resume").clicked() {
                                 *ask_close_shell = true;
                             }
                             let status = if avg_fps >= 1.0 {
-                                format!("{}P · {:.0} FPS", view.player_count, avg_fps)
-                            } else {
+                                if view.game_name.is_empty() {
+                                    format!("{}P · {:.0} FPS", view.player_count, avg_fps)
+                                } else {
+                                    format!("{} · {}P · {:.0} FPS", view.game_name, view.player_count, avg_fps)
+                                }
+                            } else if view.game_name.is_empty() {
                                 format!("{}P Live", view.player_count)
+                            } else {
+                                format!("{} · {}P Live", view.game_name, view.player_count)
                             };
                             let perf_dot = if !perf.issues.is_empty() { WARN } else { GOOD };
                             if shell_chrome::status_pill(ui, &status, Some(perf_dot), true).clicked() {
