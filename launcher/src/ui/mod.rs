@@ -567,8 +567,10 @@ impl IconLoader {
         IconLoader { tx, rx, icons: HashMap::new(), glows: HashMap::new() }
     }
 
-    fn poll(&mut self, ctx: &egui::Context) {
+    fn poll(&mut self, ctx: &egui::Context) -> bool {
+        let mut any = false;
         while let Ok(done) = self.rx.try_recv() {
+            any = true;
             let slot = match done.icon {
                 Some(rgba) => {
                     let img = egui::ColorImage::from_rgba_unmultiplied([rgba.width, rgba.height], &rgba.pixels);
@@ -581,6 +583,7 @@ impl IconLoader {
             }
             self.icons.insert(done.key, slot);
         }
+        any
     }
 
     /// The colour a game's light takes: its picture's, else one from its name.
@@ -659,6 +662,9 @@ struct SystemChecks {
     live: bool,
     /// The newer version already announced.
     update_told: Option<String>,
+    /// Tracks whether an async update check/wait was running on the previous embedded step
+    /// so the completion frame always triggers a redraw.
+    update_was_busy: bool,
 }
 
 impl SystemChecks {
@@ -671,6 +677,7 @@ impl SystemChecks {
             steam_ids: HashMap::new(),
             live,
             update_told: None,
+            update_was_busy: false,
         }
     }
 }
@@ -723,6 +730,8 @@ pub(crate) struct App {
     together: together::State,
     /// Settings' open section.
     settings_tab: settings::Tab,
+    settings_tab_anim_at: Option<Instant>,
+    settings_tab_slide_dir: f32,
     /// The Saves card's state.
     saves_view: saves::SavesView,
     /// The window's new place and since when it's been there, saved once it settles
@@ -815,6 +824,8 @@ impl App {
             input_stage: None,
             together: together::State::default(),
             settings_tab: settings::Tab::General,
+            settings_tab_anim_at: None,
+            settings_tab_slide_dir: 0.0,
             saves_view: saves::SavesView::default(),
             window_settling: None,
             inprocess_split_enabled: false,
@@ -850,6 +861,7 @@ impl App {
         self.nav.pads.set_front(false);
         self.embedded_live_session = live_session;
         self.pending_switch_game = None;
+        self.nav.focus_configure = false;
         let loaded = Settings::load();
         if !loaded.unread {
             self.settings = loaded.clone();
@@ -915,13 +927,39 @@ impl App {
     }
 
     /// Advances background scan/icon/update/firewall/snackbar state while embedded in `ShellUi`.
-    pub(crate) fn step_embedded(&mut self, ctx: &egui::Context) {
-        if self.lib.poll_scan(&self.settings) {
+    /// Returns `true` when any embedded state changed or an active animation/spinner needs a redraw.
+    pub(crate) fn step_embedded(&mut self, ctx: &egui::Context) -> bool {
+        let before_entries = self.lib.entries.len();
+        let before_scanning = self.lib.scanning;
+        let before_snack = self.snack.as_ref().map(|s| s.at);
+        let done = self.lib.poll_scan(&self.settings);
+        if done {
             self.rekey_moved_games();
         }
-        self.icons.poll(ctx);
+        let icons_arrived = self.icons.poll(ctx);
         self.updates_tick(ctx);
         self.tick();
+        let update_busy = crate::update::busy();
+        let update_changed = update_busy || self.checks.update_was_busy;
+        self.checks.update_was_busy = update_busy;
+        let steam_id_pending = self.checks.steam_ids.values().any(|s| matches!(s, SteamIdState::Checking(_) | SteamIdState::Ready { recheck: Some(_), .. }));
+        let after_snack = self.snack.as_ref().map(|s| s.at);
+        done
+            || icons_arrived
+            || update_changed
+            || steam_id_pending
+            || self.saves_view.is_loading()
+            || self.settings_tab_anim_at.is_some()
+            || self.lib.entries.len() != before_entries
+            || self.lib.scanning != before_scanning
+            || self.lib.scanning
+            || after_snack != before_snack
+            || self.snack.is_some()
+            || self.input_stage.is_some()
+            || self.checks.fixing.is_some()
+            || self.checks.inviting.is_some()
+            || self.nav.recording.is_some()
+            || self.nav.binding_input.is_some()
     }
 
     /// Number of games currently in the library (for the top-bar badge).
@@ -1760,8 +1798,16 @@ impl App {
             return;
         }
         if self.welcome.is_some() {
+            if self.welcome.as_ref().is_some_and(|w| w.is_closing()) {
+                return;
+            }
             if fire & pad::EAST != 0 {
                 if let Some(w) = self.welcome.as_mut() {
+                    if w.step == 0 && w.again_mode() {
+                        w.begin_close(false);
+                        ctx.request_repaint();
+                        return;
+                    }
                     w.back();
                 }
             }
@@ -1786,8 +1832,7 @@ impl App {
                     self.lib.pick_category(cats[(i + d).rem_euclid(cats.len() as i32) as usize].0);
                 }
                 View::Settings => {
-                    self.settings_tab = self.settings_tab.step(d);
-                    self.nav.focus_first = true;
+                    self.set_settings_tab(self.settings_tab.step(d), true);
                 }
                 View::Together => {}
             }
@@ -1798,10 +1843,10 @@ impl App {
             } else if let Some(id) = focused {
                 ctx.memory_mut(|m| m.surrender_focus(id));
                 if self.view != View::Library {
-                    self.view = View::Library;
+                    self.open_view(View::Library, false);
                 }
             } else if self.view != View::Library {
-                self.view = View::Library;
+                self.open_view(View::Library, false);
             } else if !self.lib.search.is_empty() {
                 self.lib.search.clear();
             } else {
@@ -1903,12 +1948,29 @@ impl App {
         }
     }
 
+    pub(super) fn set_settings_tab(&mut self, next: settings::Tab, focus: bool) {
+        if self.settings_tab != next {
+            let old_idx = settings::Tab::ALL.iter().position(|t| *t == self.settings_tab).unwrap_or(0);
+            let new_idx = settings::Tab::ALL.iter().position(|t| *t == next).unwrap_or(0);
+            self.settings_tab_slide_dir = if new_idx >= old_idx { 1.0 } else { -1.0 };
+            self.settings_tab_anim_at = Some(Instant::now());
+            self.settings_tab = next;
+        }
+        if focus {
+            self.nav.focus_first = true;
+        }
+    }
+
     fn open_view(&mut self, v: View, focus: bool) {
         if self.view != v {
             let old_idx = View::ALL.iter().position(|x| *x == self.view).unwrap_or(0);
             let new_idx = View::ALL.iter().position(|x| *x == v).unwrap_or(0);
             self.view_slide_dir = if new_idx >= old_idx { 1.0 } else { -1.0 };
             self.view_anim_at = Some(Instant::now());
+            self.nav.focus_configure = false;
+            if self.view == View::Together {
+                self.together.clear_confirmations();
+            }
             self.ctx.memory_mut(|m| {
                 if let Some(id) = m.focused() {
                     m.surrender_focus(id);

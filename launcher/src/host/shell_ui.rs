@@ -101,7 +101,7 @@ impl ShellTab {
 }
 
 /// Snapshot of live session state displayed across the unified shell tabs.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ShellSessionView {
     pub game_name: String,
     pub player_count: usize,
@@ -137,7 +137,7 @@ pub enum PaneVisualState {
     Closed,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ShellPlayerRow {
     pub index: usize,
     pub name: String,
@@ -152,7 +152,7 @@ pub struct ShellPlayerRow {
     pub pad_pressed: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ShellPeerRow {
     pub id: String,
     pub name: String,
@@ -160,7 +160,7 @@ pub struct ShellPeerRow {
     pub in_lobby: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ShellInviteRow {
     pub copy_idx: usize,
     pub seq: u64,
@@ -471,6 +471,15 @@ pub struct ShellUi {
     confirm_close: bool,
     pub last_frame: Instant,
     dirty: bool,
+    has_rendered_frame: bool,
+    last_tab: ShellTab,
+    last_stage_px: Option<[f32; 4]>,
+    last_screen_px: (u32, u32),
+    last_ppp_bits: u32,
+    last_pad: StudioPad,
+    last_view: Option<ShellSessionView>,
+    last_studio_info: Option<StudioInfo>,
+    last_perf: Option<PerfSnapshot>,
 }
 
 impl Default for ShellUi {
@@ -524,6 +533,15 @@ impl ShellUi {
             confirm_close: false,
             last_frame: now.checked_sub(Duration::from_secs(1)).unwrap_or(now),
             dirty: false,
+            has_rendered_frame: false,
+            last_tab: ShellTab::Session,
+            last_stage_px: None,
+            last_screen_px: (0, 0),
+            last_ppp_bits: 0,
+            last_pad: StudioPad::default(),
+            last_view: None,
+            last_studio_info: None,
+            last_perf: None,
         }
     }
 
@@ -532,6 +550,7 @@ impl ShellUi {
         self.ensure_fonts();
         app.attach_embedded(self.ctx.clone(), true);
         self.app = Some(app);
+        self.has_rendered_frame = false;
     }
 
     /// Takes back the embedded `App` when the session ends so the desktop shell resumes with
@@ -548,6 +567,7 @@ impl ShellUi {
         if let Some(app) = self.app.as_mut() {
             app.sync_prefs_from_host(prefs);
         }
+        self.dirty = true;
     }
 
     fn ensure_app(&mut self) -> &mut App {
@@ -596,10 +616,14 @@ impl ShellUi {
                 }))
     }
 
-    /// Next scheduled wakeup (e.g. a toast hold expiry >1s away) so long-delay wakeups
-    /// never stall when the host sleeps between idle shell frames.
+    /// Next scheduled wakeup (e.g. a toast hold expiry or Layout Studio settle timer) so
+    /// long-delay wakeups never stall when the host sleeps between idle shell frames.
     pub fn next_wakeup(&self) -> Option<Instant> {
-        self.next_wakeup
+        let studio = (self.tab == ShellTab::Layout).then(|| self.studio.notice_due()).flatten();
+        match (self.next_wakeup, studio) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     /// True when the shell has pending animations, egui tweens, or held directional repeat.
@@ -747,6 +771,8 @@ impl ShellUi {
         let dummy = super::desktop::Rect { left: 0, top: 0, right: w as i32, bottom: h as i32 };
         let init_pad = StudioPad { buttons: initial_pad, ..StudioPad::default() };
         self.studio.open(slots, 0, sync, dummy, overlay_scale, init_pad);
+        self.has_rendered_frame = false;
+        self.last_stage_px = None;
         self.dirty = true;
     }
 
@@ -813,6 +839,8 @@ impl ShellUi {
         self.next_wakeup = None;
         self.sparkline_focused = false;
         self.last_nav_was_pad = false;
+        self.has_rendered_frame = false;
+        self.last_stage_px = None;
         self.pad_repeat.reset();
         self.studio.close();
     }
@@ -977,8 +1005,42 @@ impl ShellUi {
         let h = screen_px.1.max(1);
         let ppp = (dpi_scale.clamp(0.75, 3.0) * overlay_scale.clamp(0.75, 1.5)).clamp(0.75, 3.0);
         self.ppp = ppp;
+        let raw_inputs = input::take();
+        let embedded_changed = if matches!(self.tab, ShellTab::Library | ShellTab::Together | ShellTab::Settings) {
+            let ctx_step = self.ctx.clone();
+            self.ensure_app().step_embedded(&ctx_step)
+        } else {
+            false
+        };
+        let alt_now = input::alt_down() || super::desktop::key_down(0x12);
+        let esc_now = super::desktop::key_down(0x1B);
+        let wakeup_due = self.next_wakeup().is_some_and(|at| Instant::now() >= at);
+        let stick_active = self.tab == ShellTab::Layout && (pad.rx.abs() > 0.15 || pad.ry.abs() > 0.15);
+        let needs_redraw = !self.has_rendered_frame
+            || self.dirty
+            || self.is_animating()
+            || self.tab != self.last_tab
+            || !raw_inputs.is_empty()
+            || alt_now != self.alt_down
+            || (esc_now && !self.esc_prev)
+            || pad != self.last_pad
+            || stick_active
+            || screen_px != self.last_screen_px
+            || ppp.to_bits() != self.last_ppp_bits
+            || wakeup_due
+            || embedded_changed
+            || self.last_view.as_ref() != Some(view)
+            || self.last_studio_info.as_ref() != Some(studio_info)
+            || self.last_perf.as_ref() != Some(perf);
+        if !needs_redraw {
+            self.esc_prev = esc_now;
+            return (Vec::new(), None, self.last_stage_px);
+        }
+
         let screen = vec2(w as f32 / ppp, h as f32 / ppp);
         let Some((stage_rect, stage_px)) = self.advance_stage((w, h), ppp) else {
+            self.has_rendered_frame = false;
+            self.last_stage_px = None;
             return (Vec::new(), None, None);
         };
         let stage_px = Some(stage_px);
@@ -995,12 +1057,10 @@ impl ShellUi {
         let modal_open = self.app.as_ref().is_some_and(|a| a.has_embedded_modal());
         let modal_or_popup = popup_open || modal_open;
 
-        let alt_now = input::alt_down() || super::desktop::key_down(0x12);
         if alt_now != self.alt_down {
             self.alt_down = alt_now;
             self.dirty = true;
         }
-        let esc_now = super::desktop::key_down(0x1B);
         if esc_now && !self.esc_prev {
             if modal_open {
                 if let Some(app) = self.app.as_mut() {
@@ -1091,7 +1151,7 @@ impl ShellUi {
             }
         }
 
-        for ev in input::take() {
+        for ev in raw_inputs {
             match ev {
                 input::Input::Key { vk: 0x10 | 0xA0 | 0xA1, down } => {
                     self.shift_down = down;
@@ -1283,12 +1343,6 @@ impl ShellUi {
             actions.extend(self.begin_close(studio_info));
         }
 
-        // Advance background library/icon/update ticks when the embedded App is active.
-        if matches!(self.tab, ShellTab::Library | ShellTab::Together | ShellTab::Settings) {
-            let ctx_step = self.ctx.clone();
-            self.ensure_app().step_embedded(&ctx_step);
-        }
-
         let mut raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
             time: Some(time),
@@ -1378,6 +1432,15 @@ impl ShellUi {
             .is_some_and(|v| v.repaint_delay < Duration::from_secs(1));
         let wakeup_due = self.next_wakeup.is_some_and(|at| self.last_frame >= at);
         self.dirty = self.is_animating() || egui_animating || wakeup_due || (self.opening && self.tab != ShellTab::Layout && held_dirs != 0);
+        self.has_rendered_frame = true;
+        self.last_tab = self.tab;
+        self.last_stage_px = stage_px;
+        self.last_screen_px = screen_px;
+        self.last_ppp_bits = ppp.to_bits();
+        self.last_pad = pad;
+        self.last_view = Some(view.clone());
+        self.last_studio_info = Some(studio_info.clone());
+        self.last_perf = Some(perf.clone());
 
         if gpu_mode {
             let shapes = self.ctx.tessellate(out.shapes, ppp);
@@ -1488,9 +1551,19 @@ impl ShellUi {
                             let lbl = format!("M{}", m + 1);
                             let gal = bg_painter.layout_no_wrap(lbl, theme::strong(11.0), if active_m { Color32::WHITE } else { TEXT2 });
                             let mr = Rect::from_min_size(pos2(mx, my), gal.size() + vec2(14.0, 8.0));
-                            let fill = if active_m { ACCENT } else { Color32::from_rgba_unmultiplied(18, 22, 32, 215) };
+                            let hov_m = mr.contains(cursor) && self.pointer_visible && !egui::Popup::is_any_open(ui.ctx());
+                            let hot = theme::anim(ui.ctx(), egui::Id::new(("stage-mon-pill", m)), hov_m);
+                            let fill = if active_m {
+                                ACCENT
+                            } else {
+                                theme::mix(Color32::from_rgba_unmultiplied(18, 22, 32, 215), CARD_HI, hot * 0.7)
+                            };
                             bg_painter.rect_filled(mr, 6.0, fill);
-                            bg_painter.rect_stroke(mr, 6.0, Stroke::new(1.0, if active_m { ACCENT_HI } else { theme::line_strong() }), StrokeKind::Inside);
+                            if active_m || hot > 0.05 {
+                                let top_hi = Rect::from_min_size(mr.min + vec2(6.0, 1.0), vec2((mr.width() - 12.0).max(0.0), 1.0));
+                                bg_painter.rect_filled(top_hi, 0.5, Color32::from_white_alpha(if active_m { 44 } else { (24.0 * hot) as u8 }));
+                            }
+                            bg_painter.rect_stroke(mr, 6.0, Stroke::new(1.0, if active_m { ACCENT_HI } else { theme::mix(theme::line_strong(), ACCENT_HI, hot * 0.6) }), StrokeKind::Inside);
                             bg_painter.galley(mr.center() - gal.size() * 0.5, gal, Color32::WHITE);
                             if pressed_now && mr.contains(cursor) {
                                 self.studio.active_monitor = m;
@@ -1499,7 +1572,8 @@ impl ShellUi {
                             mx = mr.right() + 6.0;
                         }
                     }
-                    let hovered_stage = sr.contains(cursor) && !clicked_mon_pill && !egui::Popup::is_any_open(ui.ctx()) && !ui.ctx().is_pointer_over_egui();
+                    let hovered_stage = sr.contains(cursor) && self.pointer_visible && !clicked_mon_pill && !egui::Popup::is_any_open(ui.ctx()) && !ui.ctx().is_pointer_over_egui();
+                    let resume_t = theme::anim(ui.ctx(), egui::Id::new("stage-resume-pill"), hovered_stage && !self.auto_zoom_pending);
                     if self.auto_zoom_pending && self.tab == ShellTab::Session {
                         let target = view.total_players.max(view.player_count).max(1);
                         let live = perf.copies.iter().filter(|c| !c.gone && c.fps >= 0.5).count();
@@ -1527,15 +1601,21 @@ impl ShellUi {
                         if pressed_now && (pr.contains(cursor) || hovered_stage) {
                             *ask_close_shell = true;
                         }
-                    } else if hovered_stage {
-                        let pill_bg = Color32::from_rgba_unmultiplied(18, 22, 32, (232.0 * ease) as u8);
+                    } else if resume_t > 0.01 {
+                        let a = ease * resume_t;
+                        let pill_bg = Color32::from_rgba_unmultiplied(18, 22, 32, (232.0 * a) as u8);
                         let lbl = t!("shell.click_to_resume");
-                        let gal = bg_painter.layout_no_wrap(lbl.into(), theme::strong(13.0), TEXT);
-                        let pr = Rect::from_center_size(pos2(sr.center().x, sr.bottom() - 26.0), gal.size() + vec2(26.0, 14.0));
+                        let text_col = TEXT.gamma_multiply(a);
+                        let gal = bg_painter.layout_no_wrap(lbl.into(), theme::strong(13.0), text_col);
+                        let y_off = (1.0 - resume_t) * 6.0;
+                        let pr = Rect::from_center_size(pos2(sr.center().x, sr.bottom() - 26.0 + y_off), gal.size() + vec2(26.0, 14.0));
+                        crate::ui::fx::shadow(&bg_painter, pr, 10.0, 18, 6, (110.0 * a) as u8);
                         bg_painter.rect_filled(pr, 10.0, pill_bg);
-                        bg_painter.rect_stroke(pr, 10.0, Stroke::new(1.2, ACCENT), StrokeKind::Inside);
-                        bg_painter.galley(pr.center() - gal.size() * 0.5, gal, TEXT);
-                        if pressed_now {
+                        let top_hi = Rect::from_min_size(pr.min + vec2(10.0, 1.0), vec2((pr.width() - 20.0).max(0.0), 1.0));
+                        bg_painter.rect_filled(top_hi, 0.5, Color32::from_white_alpha((28.0 * a) as u8));
+                        bg_painter.rect_stroke(pr, 10.0, Stroke::new(1.2, ACCENT.gamma_multiply(a)), StrokeKind::Inside);
+                        bg_painter.galley(pr.center() - gal.size() * 0.5, gal, text_col);
+                        if pressed_now && hovered_stage {
                             *ask_close_shell = true;
                         }
                     }

@@ -398,6 +398,11 @@ impl LayoutStudio {
         self.dirty = true;
     }
 
+    /// Pending settle deadline for the fixed-resolution notice (used by `ShellUi` idle wakeups).
+    pub fn notice_due(&self) -> Option<Instant> {
+        self.notice_due
+    }
+
     fn ensure_fonts(&mut self) {
         if !self.fonts {
             self.fonts = true;

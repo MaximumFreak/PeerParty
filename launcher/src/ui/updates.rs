@@ -67,7 +67,12 @@ impl App {
                     ui.add_space(6.0);
                     check = widgets::button(ui, Some(Icon::Refresh), t!("update.check"), Kind::Secondary).clicked();
                 }
-                Some(Status::Checking) => line(ui, t!("update.checking"), TEXT2),
+                Some(Status::Checking) => {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().size(14.0).color(theme::ACCENT_HI));
+                        line(ui, t!("update.checking"), TEXT2);
+                    });
+                }
                 Some(Status::Available(r)) => {
                     line(ui, &t!("update.available", version = r.version), TEXT);
                     if addon {
@@ -113,7 +118,12 @@ impl App {
                         cancel = widgets::button(ui, Some(Icon::Close), t!("update.cancel"), Kind::Secondary).clicked();
                     });
                 }
-                Some(Status::Restarting) => line(ui, t!("update.restarting"), TEXT2),
+                Some(Status::Restarting) => {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().size(14.0).color(theme::ACCENT_HI));
+                        line(ui, t!("update.restarting"), TEXT2);
+                    });
+                }
             }
         });
         if toggled {
@@ -133,11 +143,15 @@ impl App {
             update::download(r, crate::platform::open_url, move || c.request_repaint());
         }
         if let Some(r) = elsewhere {
-            let picked = rfd::FileDialog::new().set_title(t!("update.elsewhere")).add_filter("Programs", &["exe"]).pick_file();
-            if let Some(file) = picked
-                && update::use_file(r, file).is_err()
-            {
-                self.say(t!("update.wrong_file"), false);
+            if self.embedded_live_session {
+                self.say(t!("shell.file_dialogs_desktop"), false);
+            } else {
+                let picked = rfd::FileDialog::new().set_title(t!("update.elsewhere")).add_filter("Programs", &["exe"]).pick_file();
+                if let Some(file) = picked
+                    && update::use_file(r, file).is_err()
+                {
+                    self.say(t!("update.wrong_file"), false);
+                }
             }
         }
         if cancel {

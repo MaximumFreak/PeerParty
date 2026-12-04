@@ -51,6 +51,14 @@ impl State {
     pub(super) fn left_room(&mut self, room: String) {
         self.left = Some(room);
     }
+
+    /// Clears transient two-step confirmations when leaving Play Together.
+    pub(super) fn clear_confirmations(&mut self) {
+        self.confirm_leave = false;
+        self.confirm_unblock = false;
+        self.confirm_public = false;
+        self.confirm_focus = false;
+    }
 }
 
 /// The sidebar's line under Play together.
@@ -307,10 +315,13 @@ impl App {
                             ui.label(RichText::new(t!("together.room_name", room = code.fingerprint())).font(theme::strong(22.0)).color(TEXT));
                         });
                         let shown = if st.show_code { room.clone() } else { masked(&room) };
-                        egui::Frame::new().fill(theme::FIELD).corner_radius(10).inner_margin(egui::Margin::symmetric(12, 9)).stroke(egui::Stroke::new(1.0, theme::line())).show(ui, |ui| {
+                        let code_out = egui::Frame::new().fill(theme::FIELD).corner_radius(10).inner_margin(egui::Margin::symmetric(12, 9)).stroke(egui::Stroke::new(1.0, theme::line())).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.add(egui::Label::new(RichText::new(shown).monospace().size(13.5).color(TEXT2)).wrap());
                         });
+                        let cr = code_out.response.rect;
+                        let top_hi = egui::Rect::from_min_size(cr.min + egui::vec2(10.0, 1.0), egui::vec2((cr.width() - 20.0).max(0.0), 1.0));
+                        ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(16));
                         ui.add_space(4.0);
                         ui.horizontal_wrapped(|ui| {
                             let r = widgets::button(ui, Some(Icon::Copy), t!("together.copy_code"), Kind::Primary);

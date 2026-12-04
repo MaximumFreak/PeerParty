@@ -38,7 +38,7 @@ impl CaptureKind {
 }
 
 /// Live telemetry for one running game copy.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CopyPerf {
     pub index: usize,
     pub name: String,
@@ -59,7 +59,7 @@ pub struct CopyPerf {
 }
 
 /// Host system & GPU memory telemetry.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SystemPerf {
     pub logical_cores: u32,
     pub ram_used_mib: u32,
@@ -84,7 +84,7 @@ pub struct PerfIssue {
 }
 
 /// Complete telemetry snapshot rendered by the `Performance` tab.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PerfSnapshot {
     pub copies: Vec<CopyPerf>,
     pub system: SystemPerf,

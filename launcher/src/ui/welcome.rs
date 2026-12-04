@@ -45,6 +45,9 @@ pub struct Welcome {
     /// only what is answered differently.
     again: bool,
     opened_at: Instant,
+    closing_at: Option<(Instant, bool)>,
+    step_anim_at: Option<Instant>,
+    step_slide_dir: f32,
 }
 
 impl Welcome {
@@ -70,6 +73,9 @@ impl Welcome {
             auto_accept: true,
             again: false,
             opened_at: Instant::now(),
+            closing_at: None,
+            step_anim_at: None,
+            step_slide_dir: 0.0,
         }
     }
 
@@ -86,8 +92,30 @@ impl Welcome {
         (self.split, self.friends, self.public) = (split, friends, public);
     }
 
+    pub(super) fn again_mode(&self) -> bool {
+        self.again
+    }
+
+    pub(super) fn is_closing(&self) -> bool {
+        self.closing_at.is_some()
+    }
+
+    pub(super) fn begin_close(&mut self, apply: bool) {
+        if self.closing_at.is_none() {
+            self.closing_at = Some((Instant::now(), apply));
+        }
+    }
+
+    fn set_step(&mut self, next: usize) {
+        if next != self.step {
+            self.step_slide_dir = if next > self.step { 1.0 } else { -1.0 };
+            self.step_anim_at = Some(Instant::now());
+            self.step = next;
+        }
+    }
+
     pub fn back(&mut self) {
-        self.step = self.step.saturating_sub(1);
+        self.set_step(self.step.saturating_sub(1));
     }
 
     /// The answers, as settings. The room code it cleared, if it did (it may be nowhere
@@ -156,6 +184,8 @@ fn choice(ui: &mut egui::Ui, icon: Icon, color: Color32, title: &str, sub: &str,
     let resp = if fixed.is_none() { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
     let t = theme::anim(ui.ctx(), resp.id.with("on"), on);
     let hot = theme::anim(ui.ctx(), resp.id.with("hot"), resp.hovered() && fixed.is_none());
+    let press = if fixed.is_none() && resp.is_pointer_button_down_on() { 0.8 } else { 0.0 };
+    let rect = rect.translate(vec2(0.0, press));
     let p = ui.painter();
     if fixed.is_some() {
         p.rect_filled(rect, 14.0, theme::SURFACE);
@@ -168,7 +198,9 @@ fn choice(ui: &mut egui::Ui, icon: Icon, color: Color32, title: &str, sub: &str,
         if let Some(at) = super::hover_in(ui, rect) {
             fx::spotlight(p, rect, 14.0, at, 260.0, Color32::from_white_alpha((14.0 * hot) as u8));
         }
-        p.rect_stroke(rect, 14.0, egui::Stroke::new(1.0 + t, theme::mix(Color32::from_white_alpha(18), color, t * 0.8)), egui::StrokeKind::Inside);
+        let top_hi = egui::Rect::from_min_size(rect.min + vec2(14.0, 1.0), vec2((rect.width() - 28.0).max(0.0), 1.0));
+        p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((16.0 + 16.0 * t.max(hot)) as u8));
+        p.rect_stroke(rect, 14.0, egui::Stroke::new(1.0 + t, theme::mix(theme::mix(Color32::from_white_alpha(18), theme::line_strong(), hot), color, t * 0.8)), egui::StrokeKind::Inside);
     }
     let tile = egui::Rect::from_center_size(pos2(rect.left() + 38.0, rect.center().y), Vec2::splat(40.0));
     fx::gradient(p, tile, 11.0, true, &[(0.0, color.gamma_multiply(0.45)), (1.0, color.gamma_multiply(0.2))]);
@@ -195,7 +227,24 @@ impl App {
         let Some(mut w) = self.welcome.take() else { return };
         let mut done: Option<bool> = None;
         let screen = ctx.content_rect();
-        let open_ease = if theme::effects() {
+        let closing = w.is_closing();
+        let modal_ease = if let Some((at, apply)) = w.closing_at {
+            if theme::effects() {
+                let t = (at.elapsed().as_secs_f32() / 0.11).clamp(0.0, 1.0);
+                if t >= 1.0 {
+                    done = Some(apply);
+                    ctx.request_repaint();
+                    0.0
+                } else {
+                    ctx.request_repaint();
+                    (1.0 - t).powi(3)
+                }
+            } else {
+                done = Some(apply);
+                ctx.request_repaint();
+                0.0
+            }
+        } else if theme::effects() {
             let t = (w.opened_at.elapsed().as_secs_f32() / 0.14).clamp(0.0, 1.0);
             if t < 1.0 {
                 ctx.request_repaint();
@@ -204,9 +253,41 @@ impl App {
         } else {
             1.0
         };
+        if let Some(apply) = done {
+            if apply {
+                if let Some(room) = w.apply(&mut self.settings.prefs) {
+                    self.together.left_room(room);
+                }
+                crate::i18n::set(&self.settings.prefs.language);
+            }
+            self.settings.onboarded = true;
+            self.save_settings();
+            return;
+        }
+        let (step_ease, step_slide) = if theme::effects() {
+            if let Some(at) = w.step_anim_at {
+                let t = (at.elapsed().as_secs_f32() / 0.12).clamp(0.0, 1.0);
+                if t < 1.0 {
+                    ctx.request_repaint();
+                } else {
+                    w.step_anim_at = None;
+                }
+                let ease = 1.0 - (1.0 - t).powi(3);
+                (ease, ((1.0 - ease) * 10.0 * w.step_slide_dir).round() as i8)
+            } else {
+                (1.0, 0)
+            }
+        } else {
+            w.step_anim_at = None;
+            (1.0, 0)
+        };
+        let mut request_close: Option<bool> = None;
         let frame = egui::Frame::new().fill(theme::SURFACE).corner_radius(18).inner_margin(egui::Margin::same(30)).stroke(egui::Stroke::new(1.0, theme::line_strong()));
-        let modal = egui::Modal::new(egui::Id::unique("welcome")).frame(egui::Frame::NONE).backdrop_color(Color32::from_black_alpha((175.0 * open_ease) as u8)).show(ctx, |ui| {
-            ui.multiply_opacity(open_ease);
+        let modal = egui::Modal::new(egui::Id::unique("welcome")).frame(egui::Frame::NONE).backdrop_color(Color32::from_black_alpha((175.0 * modal_ease) as u8)).show(ctx, |ui| {
+            ui.multiply_opacity(modal_ease);
+            if closing {
+                ui.disable();
+            }
             let width = (screen.width() - 80.0).clamp(420.0, 640.0);
             let shell = ui.painter().add(egui::Shape::Noop);
             let out = frame.show(ui, |ui| {
@@ -228,26 +309,37 @@ impl App {
                         ui.label(RichText::new(format!("{} / 3", w.step + 1)).font(theme::strong(11.5)).color(TEXT3));
                     });
                 });
-                if w.again && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    done = Some(false);
+                if !closing && w.again && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    request_close = Some(false);
                 }
                 ui.add_space(16.0);
                 // The step scrolls when the window is too short for it (the smallest
                 // window, a large font, a long language); the dots and the buttons stay
                 // where they are. 190 is the card's margins, the dots, the buttons and a
                 // little air round the card. Each step starts at its top, with a gutter on
-                // the right for the scroll bar.
-                egui::ScrollArea::vertical()
-                    .id_salt(("welcome-step", w.step))
-                    .max_height((screen.height() - 190.0).max(160.0))
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        egui::Frame::new().inner_margin(egui::Margin { left: 0, right: STEP_GUTTER, top: 0, bottom: 0 }).show(ui, |ui| match w.step {
-                            0 => self.welcome_hello(ui, &mut w, &mut done),
-                            1 => self.welcome_who(ui, &mut w),
-                            _ => self.welcome_done(ui, &mut w),
+                // the right for the scroll bar. Constant-sum margins keep content width
+                // identical in both forward and backward step transitions.
+                let slide_pad: i8 = 10;
+                let left_m = (slide_pad + step_slide).max(0);
+                let right_m = (STEP_GUTTER + slide_pad - step_slide).max(0);
+                widgets::bleed(ui, slide_pad as f32, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt(("welcome-step", w.step))
+                        .max_height((screen.height() - 190.0).max(160.0))
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            egui::Frame::new().inner_margin(egui::Margin { left: left_m, right: right_m, top: 0, bottom: 0 }).show(ui, |ui| {
+                                if step_ease < 0.999 {
+                                    ui.multiply_opacity(step_ease);
+                                }
+                                match w.step {
+                                    0 => self.welcome_hello(ui, &mut w, &mut request_close),
+                                    1 => self.welcome_who(ui, &mut w),
+                                    _ => self.welcome_done(ui, &mut w),
+                                }
+                            });
                         });
-                    });
+                });
                 ui.add_space(20.0);
                 ui.horizontal(|ui| {
                     if w.step == 0 {
@@ -255,7 +347,7 @@ impl App {
                         // with nothing changed would save (and the name and language
                         // given here). Run again from Settings, Skip changes nothing.
                         if widgets::button(ui, None, t!("welcome.skip"), Kind::Ghost).clicked() {
-                            done = Some(!w.again);
+                            request_close = Some(!w.again);
                         }
                     } else if widgets::button(ui, Some(Icon::Back), t!("common.back"), Kind::Ghost).clicked() {
                         w.back();
@@ -269,9 +361,9 @@ impl App {
                         }
                         if r.clicked() {
                             if last {
-                                done = Some(true);
+                                request_close = Some(true);
                             } else {
-                                w.step += 1;
+                                w.set_step(w.step + 1);
                                 self.nav.focus_first = true;
                             }
                         }
@@ -295,9 +387,12 @@ impl App {
             ui.ctx().data_mut(|d| d.insert_temp(tests::card_id(), r));
         });
         let _ = modal;
-        match done {
-            Some(apply) => {
-                // The library stays in front: the room's code was on the last step to copy.
+        if let Some(apply) = request_close {
+            if theme::effects() {
+                w.begin_close(apply);
+                ctx.request_repaint();
+                self.welcome = Some(w);
+            } else {
                 if apply {
                     if let Some(room) = w.apply(&mut self.settings.prefs) {
                         self.together.left_room(room);
@@ -307,7 +402,8 @@ impl App {
                 self.settings.onboarded = true;
                 self.save_settings();
             }
-            None => self.welcome = Some(w),
+        } else {
+            self.welcome = Some(w);
         }
     }
 

@@ -21,7 +21,7 @@ pub enum Tab {
 }
 
 impl Tab {
-    const ALL: [Tab; 5] = [Tab::General, Tab::Overlay, Tab::Library, Tab::Advanced, Tab::About];
+    pub(super) const ALL: [Tab; 5] = [Tab::General, Tab::Overlay, Tab::Library, Tab::Advanced, Tab::About];
 
     pub fn step(self, d: i32) -> Tab {
         let i = Self::ALL.iter().position(|t| *t == self).unwrap_or(0) as i32;
@@ -89,16 +89,37 @@ impl App {
             for tab in Tab::ALL {
                 let r = widgets::chip(ui, tab.name(), None, self.settings_tab == tab);
                 if r.clicked() {
-                    self.settings_tab = tab;
+                    self.set_settings_tab(tab, false);
                 }
             }
         });
         ui.add_space(14.0);
+        let (tab_ease, tab_slide) = if theme::effects() {
+            if let Some(at) = self.settings_tab_anim_at {
+                let t = (at.elapsed().as_secs_f32() / 0.11).clamp(0.0, 1.0);
+                if t < 1.0 {
+                    ui.ctx().request_repaint();
+                } else {
+                    self.settings_tab_anim_at = None;
+                }
+                let ease = 1.0 - (1.0 - t).powi(3);
+                (ease, ((1.0 - ease) * 8.0 * self.settings_tab_slide_dir).round() as i8)
+            } else {
+                (1.0, 0)
+            }
+        } else {
+            self.settings_tab_anim_at = None;
+            (1.0, 0)
+        };
         // Room at the sides for the cards' shadows.
         let room = super::together::CARD_ROOM;
+        let base_m = room as i8;
         widgets::bleed(ui, room, |ui| {
         egui::ScrollArea::vertical().id_salt(("settings", self.settings_tab as u8)).auto_shrink([false, false]).show(ui, |ui| {
-        egui::Frame::new().inner_margin(egui::Margin::symmetric(room as i8, 0)).show(ui, |ui| {
+        egui::Frame::new().inner_margin(egui::Margin { left: (base_m + tab_slide).max(0), right: (base_m - tab_slide).max(0), top: 0, bottom: 0 }).show(ui, |ui| {
+            if tab_ease < 0.999 {
+                ui.multiply_opacity(tab_ease);
+            }
             // Never wider than the window (set_max_width can widen a Ui), with a gutter for the scroll bar.
             ui.set_max_width((ui.available_width() - 26.0).min(860.0));
             match self.settings_tab {
@@ -219,8 +240,8 @@ impl App {
             self.say(t!("settings.rescanning"), true);
         }
         if show_hidden {
-            self.view = View::Library;
             self.lib.category = Category::Hidden;
+            self.open_view(View::Library, false);
         }
     }
 
@@ -271,7 +292,9 @@ impl App {
             });
             widgets::divider(ui);
             widgets::setting(ui, t!("settings.setup_again"), t!("settings.setup_again_sub"), |ui| {
-                setup = widgets::button(ui, Some(Icon::Bolt), t!("settings.setup_again_go"), Kind::Secondary).clicked();
+                ui.add_enabled_ui(!self.embedded_live_session, |ui| {
+                    setup = widgets::button(ui, Some(Icon::Bolt), t!("settings.setup_again_go"), Kind::Secondary).clicked();
+                });
             });
             widgets::divider(ui);
             let changed = differs_from_recommended(&self.settings.prefs);
