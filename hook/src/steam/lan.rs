@@ -138,6 +138,7 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) {
                 || STEAM_INPUT_READS.contains(&e.name.as_str())
                 || e.name == "SteamAPI_ISteamUser_GetAuthSessionTicket"
                 || e.name == "SteamAPI_ISteamUser_GetAuthTicketForWebApi"
+                || e.name == "SteamAPI_ISteamUser_CancelAuthTicket"
                 || e.name == "SteamAPI_ISteamUser_GetSteamID"
                 || e.name == "SteamAPI_ISteamUser_RequestEncryptedAppTicket"
                 || e.name == "SteamAPI_ISteamUser_GetEncryptedAppTicket"
@@ -262,6 +263,7 @@ fn resolve(name: &str) -> Option<usize> {
         "SteamAPI_ISteamUser_GetAuthTicketForWebApi" => {
             get_auth_ticket_for_web_api as *const () as usize
         }
+        "SteamAPI_ISteamUser_CancelAuthTicket" => cancel_auth_ticket as *const () as usize,
         "SteamAPI_ISteamUser_BLoggedOn" => logged_on as *const () as usize,
         "SteamAPI_ISteamUser_RequestEncryptedAppTicket" => {
             request_encrypted_app_ticket as *const () as usize
@@ -799,6 +801,13 @@ pub(crate) fn real_steam_client() -> bool {
     })
 }
 
+const SYNTH_AUTH_TICKET: u32 = 0x5050_0001;
+const SYNTH_WEB_TICKET: u32 = 0x5050_0002;
+
+pub fn is_synthetic_auth_ticket(ticket: u32) -> bool {
+    ticket == SYNTH_AUTH_TICKET || ticket == SYNTH_WEB_TICKET
+}
+
 /// A game asked for an auth ticket. Steam answers with
 /// `GetAuthSessionTicketResponse_t`; when no steamclient module is in the process,
 /// PeerParty does, since some games wait for it before signing in to their services.
@@ -809,7 +818,7 @@ pub fn auth_ticket_issued(ticket: u32) -> u32 {
     if real_steam_client() {
         return ticket;
     }
-    let ticket = if ticket == 0 { 0x5050_0001 } else { ticket };
+    let ticket = if ticket == 0 { SYNTH_AUTH_TICKET } else { ticket };
     log!("steam-lan auth ticket {ticket:#x}: nothing else answers it, answering GetAuthSessionTicketResponse_t");
     crate::steam::inject(GET_AUTH_SESSION_TICKET_RESPONSE, bytes(&TicketResponse { ticket, result: RESULT_OK }));
     ticket
@@ -874,7 +883,7 @@ pub fn web_ticket_issued(ticket: u32) -> u32 {
     if real_steam_client() {
         return ticket;
     }
-    let ticket = if ticket == 0 { 0x5050_0002 } else { ticket };
+    let ticket = if ticket == 0 { SYNTH_WEB_TICKET } else { ticket };
     log!("steam-lan web API ticket {ticket:#x}: nothing else answers it, answering GetTicketForWebApiResponse_t");
     let mut r = Box::new(WebTicketResponse { ticket, result: RESULT_OK, len: 16, data: [0; 2560] });
     r.data[..8].copy_from_slice(&my_steam_id().to_le_bytes());
@@ -921,6 +930,19 @@ unsafe extern "C" fn get_auth_session_ticket(
         unsafe { add_ticket_proof(ticket, max, len) };
     }
     auth_ticket_issued(h)
+}
+
+unsafe extern "C" fn cancel_auth_ticket(this: usize, ticket: u32) {
+    if is_synthetic_auth_ticket(ticket) {
+        return;
+    }
+    real_call!(
+        "SteamAPI_ISteamUser_CancelAuthTicket",
+        fn(usize, u32) -> (),
+        (),
+        this,
+        ticket
+    );
 }
 
 /// `EncryptedAppTicketResponse_t` (k_iSteamUserCallbacks + 54): its EResult.
