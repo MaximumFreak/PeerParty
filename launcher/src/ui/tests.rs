@@ -834,4 +834,29 @@ fn library_controller_page_jump_and_search_selection_flow() {
     app.lib.search = "NoSuchGameTitle".into();
     app.ensure_visible_selection(None);
     assert!(app.lib.selected.is_none());
+
+    // Category switch clears stale pre_search_selected and syncs visible selection.
+    app.lib.search.clear();
+    app.lib.pre_search_selected = Some(k8.clone());
+    app.lib.pick_category(Category::Recent);
+    assert!(app.lib.pre_search_selected.is_none());
+    app.ensure_visible_selection(None);
+    assert!(app.lib.selected.is_none(), "empty Recent category clears selection");
+    app.lib.pick_category(Category::All);
+    app.ensure_visible_selection(None);
+    assert_eq!(app.lib.selected.as_deref(), Some(k0.as_str()));
+
+    // SnackTone lifetimes & error classification for controller connect/disconnect toasts.
+    app.say_tone("Connected", SnackTone::PadConnected);
+    assert_eq!(app.snack.as_ref().unwrap().lasts(), Some(Duration::from_secs(4)));
+    assert!(!app.snack.as_ref().unwrap().tone.is_error());
+    app.say_tone("Disconnected", SnackTone::PadDisconnected);
+    assert_eq!(app.snack.as_ref().unwrap().lasts(), Some(Duration::from_secs(4)));
+    assert!(!app.snack.as_ref().unwrap().tone.is_error());
+    app.say("Error", false);
+    assert_eq!(app.snack.as_ref().unwrap().lasts(), None);
+    assert!(app.snack.as_ref().unwrap().tone.is_error());
+    app.say("Saved", true);
+    assert_eq!(app.snack.as_ref().unwrap().lasts(), Some(Duration::from_secs(5)));
+    assert!(!app.snack.as_ref().unwrap().tone.is_error());
 }

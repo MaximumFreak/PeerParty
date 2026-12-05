@@ -7,6 +7,7 @@ use super::*;
 
 impl Pads {
     pub fn poll(&mut self) -> u32 {
+        self.tick_rumble();
         self.polls += 1;
         self.homes.clear();
         self.newly_seated.clear();
