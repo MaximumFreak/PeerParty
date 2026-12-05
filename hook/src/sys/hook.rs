@@ -147,7 +147,9 @@ fn inside(thread: windows_sys::Win32::Foundation::HANDLE, at: usize) -> bool {
 static ARENA: Mutex<Arena> = Mutex::new(Arena { chunks: Vec::new() });
 
 #[cfg(test)]
-pub static LAST_ARGS: Mutex<[usize; 7]> = Mutex::new([0; 7]);
+thread_local! {
+    static LAST_ARGS: std::cell::Cell<[usize; 7]> = const { std::cell::Cell::new([0; 7]) };
+}
 
 struct Arena {
     /// (where it's written, where it runs, capacity, used) for each slab (`wx_block`).
@@ -479,11 +481,7 @@ unsafe extern "C" fn on_enter(
         let text = unsafe { CStr::from_ptr(name.cast()) }.to_string_lossy();
         crate::steam::note_call(&text);
         #[cfg(test)]
-        {
-            if let Ok(mut slot) = LAST_ARGS.lock() {
-                *slot = args;
-            }
-        }
+        LAST_ARGS.set(args);
         let extra = if wants_detail(&text) {
             detail(&text, args)
         } else {
@@ -799,7 +797,7 @@ mod tests {
             sum7 as unsafe extern "C" fn(usize, usize, usize, usize, usize, usize, usize) -> usize,
         );
         assert_eq!(unsafe { sum7(1, 2, 3, 4, 5, 6, 7) }, 28);
-        assert_eq!(*crate::sys::lock(&LAST_ARGS), [1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(LAST_ARGS.get(), [1, 2, 3, 4, 5, 6, 7]);
 
         let mix = black_box(mix as unsafe extern "C" fn(u64, f64) -> f64);
         let got = unsafe { mix(4, 1.5) };
