@@ -333,6 +333,11 @@ impl ShellUi {
         self.app.as_ref().is_some_and(|a| a.has_input_stage_open())
     }
 
+    /// True while the embedded Library's Input Stage modal is open and allows right-stick scrolling.
+    pub(super) fn input_stage_allows_scroll(&self) -> bool {
+        self.tab == ShellTab::Library && self.app.as_ref().is_some_and(|a| a.input_stage_allows_scroll())
+    }
+
     /// Configures whether the OS hardware cursor is driving the shell pointer on Windows,
     /// and the virtual-desktop origin `(x, y)` of monitor 0 for `Input::Pos` conversion.
     pub fn set_hardware_cursor(&mut self, hw_cursor: bool, mon_origin: (i32, i32)) {

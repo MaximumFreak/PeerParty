@@ -541,6 +541,9 @@ impl App {
                         st.show_code = false;
                     }
                     st.join = None;
+                    if widgets::nav_mode() {
+                        st.focus_target = Some(CardFocus::Room);
+                    }
                 }
             } else {
                 match RoomCode::parse(&room) {

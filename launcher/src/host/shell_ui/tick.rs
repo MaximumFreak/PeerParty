@@ -150,7 +150,7 @@ impl ShellUi {
         };
         let mut nav_fire = pressed_pad | repeat_pad;
         let layout_adjusting = self.tab == ShellTab::Layout && self.studio.is_pad_adjusting();
-        let can_pad_scroll = pad_scrolling && !modal_or_popup && !wants_kb;
+        let can_pad_scroll = pad_scrolling && !wants_kb && (!modal_or_popup || (!popup_open && self.input_stage_allows_scroll()));
         self.pad_scroll_y = if can_pad_scroll {
             let norm = ((pad.ry.abs() - 0.25) / 0.75).clamp(0.0, 1.0);
             pad.ry.signum() * norm.powf(1.5) * 1400.0

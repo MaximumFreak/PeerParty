@@ -289,7 +289,7 @@ impl App {
                 }
             }
             area.show_rows(ui, CARD_H + GAP, rows, |ui, range| {
-                if self.nav.pad_scroll_y.abs() > 1.0 && ui.ctx().memory(|m| m.focused()).is_none() {
+                if self.nav.pad_scroll_y.abs() > 1.0 && self.input_stage.is_none() && ui.ctx().memory(|m| m.focused()).is_none() {
                     let dy = self.nav.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
                     ui.scroll_with_delta_animation(vec2(0.0, dy), egui::style::ScrollAnimation::none());
                 }
@@ -549,7 +549,7 @@ impl App {
                 }
             }
             area.show_rows(ui, ROW_H, visible.len(), |ui, range| {
-                if self.nav.pad_scroll_y.abs() > 1.0 && ui.ctx().memory(|m| m.focused()).is_none() {
+                if self.nav.pad_scroll_y.abs() > 1.0 && self.input_stage.is_none() && ui.ctx().memory(|m| m.focused()).is_none() {
                     let dy = self.nav.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
                     ui.scroll_with_delta_animation(vec2(0.0, dy), egui::style::ScrollAnimation::none());
                 }

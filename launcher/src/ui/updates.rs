@@ -51,17 +51,26 @@ impl App {
             widgets::setting(ui, t!("update.auto"), t!("update.auto_sub"), |ui| {
                 toggled = widgets::switch(ui, on).changed();
             });
-            widgets::setting(ui, t!("update.channel"), t!("update.channel_sub"), |ui| {
-                channel_changed = widgets::segmented(
-                    ui,
-                    &mut self.settings.update_channel,
-                    &[
-                        (Channel::Stable, t!("update.channel_stable")),
-                        (Channel::Beta, t!("update.channel_beta")),
-                        (Channel::Nightly, t!("update.channel_nightly")),
-                    ],
-                );
-            });
+            let restarting = matches!(status, Some(Status::Restarting));
+            let channels = [
+                (Channel::Stable, t!("update.channel_stable")),
+                (Channel::Beta, t!("update.channel_beta")),
+                (Channel::Nightly, t!("update.channel_nightly")),
+            ];
+            if ui.available_width() < 520.0 {
+                // Stack on narrow side panels (e.g. ShellUi Settings at 1280x800 handheld zoom)
+                // so verbose locales don't crowd the 3-segment channel selector against the label.
+                ui.add_space(4.0);
+                ui.label(RichText::new(t!("update.channel")).size(13.5).color(TEXT));
+                ui.add(egui::Label::new(RichText::new(t!("update.channel_sub")).size(12.0).color(TEXT3)).wrap());
+                ui.add_space(6.0);
+                channel_changed = ui.add_enabled_ui(!restarting, |ui| widgets::segmented(ui, &mut self.settings.update_channel, &channels)).inner;
+                ui.add_space(4.0);
+            } else {
+                widgets::setting(ui, t!("update.channel"), t!("update.channel_sub"), |ui| {
+                    channel_changed = ui.add_enabled_ui(!restarting, |ui| widgets::segmented(ui, &mut self.settings.update_channel, &channels)).inner;
+                });
+            }
             widgets::divider(ui);
             let status_row = |ui: &mut egui::Ui, dot: Option<egui::Color32>, text: &str, color| {
                 ui.horizontal(|ui| {

@@ -204,7 +204,7 @@ impl App {
         if fire & pad::START != 0
             && !popup
             && self.view == View::Library
-            && !focused.is_some_and(|id| self.lib.top_bar_ids.contains(&id))
+            && !focused.is_some_and(|id| self.lib.top_bar_ids.contains(&id) || self.nav.shell_bar_ids.contains(&id))
         {
             if let Some(k) = self.lib.selected.clone() {
                 self.nav.pad_gate.played(now);

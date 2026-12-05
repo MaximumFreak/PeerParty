@@ -1215,6 +1215,8 @@ fn embedded_library_input_stage_accepts_live_hub_devices() {
     app.library_scan_started = true;
     app.input_stage = Some(super::input_stage::InputStage::open("demo-game".into(), "Demo Game".into(), 2));
     assert!(app.has_input_stage_open(), "embedded App should report open InputStage to ShellUi");
+    assert!(app.input_stage_allows_scroll(), "idle InputStage should allow right-stick smooth scrolling");
+    app.set_embedded_pad_scroll(420.0);
 
     let live_pads = vec![crate::host::pad::DeviceInfo {
         id: "hid:deck-live".into(),
@@ -1231,4 +1233,5 @@ fn embedded_library_input_stage_accepts_live_hub_devices() {
         });
     });
     assert!(app.has_input_stage_open(), "InputStage should remain open while rendering live pads");
+    assert_eq!(app.input_stage.as_ref().map(|s| s.pad_scroll_vel), Some(420.0), "embedded InputStage should receive forwarded right-stick scroll velocity");
 }
