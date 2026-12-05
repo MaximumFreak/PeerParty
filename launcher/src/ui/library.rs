@@ -366,7 +366,8 @@ impl App {
         let glow = self.icons.glow_of(g, &key);
         fx::shadow(&p, rect, r, 16 + (8.0 * hot) as u8, 6, 110);
         if sel > 0.0 {
-            fx::glow(&p, rect, r, ACCENT.gamma_multiply(0.5 * sel), 14.0);
+            let aura = theme::mix(ACCENT, glow, 0.40);
+            fx::glow(&p, rect, r, aura.gamma_multiply(0.55 * sel), 16.0);
         } else if hot > 0.0 {
             fx::glow(&p, rect, r, glow.gamma_multiply(0.22 * hot), 14.0);
         }
@@ -556,8 +557,9 @@ impl App {
                     let press = theme::anim(ui.ctx(), resp.id.with("down"), resp.is_pointer_button_down_on());
                     let p = ui.painter().clone();
                     if sel > 0.01 {
-                        fx::glow(&p, rect, 10.0, ACCENT.gamma_multiply(0.3 * sel * (1.0 - 0.25 * press)), 10.0);
-                        let left_col = theme::mix(theme::mix(theme::mix(theme::CARD, theme::CARD_HI, hot), ACCENT, 0.35 * sel), theme::CARD, 0.22 * press);
+                        let aura = theme::mix(ACCENT, self.icons.glow_of(g, &key), 0.35);
+                        fx::glow(&p, rect, 10.0, aura.gamma_multiply(0.34 * sel * (1.0 - 0.25 * press)), 12.0);
+                        let left_col = theme::mix(theme::mix(theme::mix(theme::CARD, theme::CARD_HI, hot), aura, 0.35 * sel), theme::CARD, 0.22 * press);
                         let right_col = theme::mix(theme::mix(theme::CARD, theme::CARD_HI, hot * 0.5), theme::CARD, 0.22 * press);
                         fx::gradient(&p, rect, 10.0, false, &[(0.0, left_col), (1.0, right_col)]);
                     } else {

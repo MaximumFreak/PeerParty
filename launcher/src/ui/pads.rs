@@ -74,8 +74,8 @@ impl PadThread {
                     ctx.request_repaint();
                 } else if devs_changed {
                     ctx.request_repaint();
-                } else if dirs != 0 {
-                    // A held direction repeats in the window: keep it ticking.
+                } else if dirs != 0 || trig != 0 {
+                    // A held direction or trigger repeats in the window: keep it ticking.
                     ctx.request_repaint_after(Duration::from_millis(40));
                 }
                 std::thread::sleep(Duration::from_millis(16));
