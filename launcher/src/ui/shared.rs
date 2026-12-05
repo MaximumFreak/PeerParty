@@ -158,10 +158,14 @@ impl HoldConfirm {
     }
 
     pub fn progress(&self, now: Instant) -> f32 {
+        self.progress_with_effects(now, theme::effects())
+    }
+
+    fn progress_with_effects(&self, now: Instant, effects: bool) -> f32 {
         if let Some(start) = self.started && !self.fired {
             return (now.saturating_duration_since(start).as_secs_f32() / Self::DURATION_SECS).clamp(0.0, 1.0);
         }
-        if let Some((from, at)) = self.decay && theme::effects() {
+        if let Some((from, at)) = self.decay && effects {
             let t = (now.saturating_duration_since(at).as_secs_f32() / Self::DECAY_SECS).clamp(0.0, 1.0);
             return (from * (1.0 - t)).clamp(0.0, 1.0);
         }
@@ -195,7 +199,7 @@ impl HoldConfirm {
         if !active {
             if let Some(start) = self.started.take() && !self.fired {
                 let prev = (now.saturating_duration_since(start).as_secs_f32() / Self::DURATION_SECS).clamp(0.0, 1.0);
-                self.decay = (prev > 0.01 && theme::effects()).then_some((prev, now));
+                self.decay = (prev > 0.01).then_some((prev, now));
             } else if self.decay.is_some_and(|(_, at)| now.saturating_duration_since(at).as_secs_f32() >= Self::DECAY_SECS) {
                 self.decay = None;
             }
@@ -278,12 +282,13 @@ mod tests {
         // First press emits initial tick at progress 0.
         assert_eq!(h.step_target(Some(btn_a), true, t0), HoldStep::Holding(Some(pad::Haptic::Tick)));
 
-        // Releasing early triggers smooth cancel-decay retraction instead of an abrupt snap.
+        // Releasing early triggers smooth cancel-decay retraction when effects are on,
+        // and snaps to 0 immediately when reduced motion disables effects.
         assert_eq!(h.step_target(Some(btn_a), false, t0 + Duration::from_millis(120)), HoldStep::Idle);
-        let decay_mid = h.progress(t0 + Duration::from_millis(160));
+        let decay_mid = h.progress_with_effects(t0 + Duration::from_millis(160), true);
         assert!(decay_mid > 0.0 && decay_mid < 0.25, "expected smooth cancel-decay, got {decay_mid}");
-        assert!(h.is_animating(t0 + Duration::from_millis(160)));
-        assert_eq!(h.progress(t0 + Duration::from_millis(300)), 0.0);
+        assert_eq!(h.progress_with_effects(t0 + Duration::from_millis(160), false), 0.0);
+        assert_eq!(h.progress_with_effects(t0 + Duration::from_millis(300), true), 0.0);
         assert!(!h.is_animating(t0 + Duration::from_millis(300)));
 
         // Full hold emits start tick -> midpoint tick at >=50% -> Completed once at >=550ms.

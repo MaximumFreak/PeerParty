@@ -1524,9 +1524,10 @@ fn public_vlan_forwarder_isolates_loopback_and_relays_in_virtual_subnet() {
     use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 
     let game = format!("test:public-vlan:{}", std::process::id());
-    let (pa, pb) = (base_port(50), base_port(51));
-    let a = start(&game, "a", base_port(52), public_cfg("Ann", pa, None, vec![format!("127.0.0.1:{pb}")]));
-    let b = start(&game, "b", base_port(53), public_cfg("Ben", pb, None, vec![format!("127.0.0.1:{pa}")]));
+    let base = peerparty_core::test_ports::claim(4);
+    let (pa, pb) = (base, base + 1);
+    let a = start(&game, "a", base + 2, public_cfg("Ann", pa, None, vec![format!("127.0.0.1:{pb}")]));
+    let b = start(&game, "b", base + 3, public_cfg("Ben", pb, None, vec![format!("127.0.0.1:{pa}")]));
     let lans = [&a, &b];
     let mut seen = vec![Vec::new(), Vec::new()];
     let (ida, idb) = (a.me(), b.me());
