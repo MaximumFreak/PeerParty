@@ -1,0 +1,758 @@
+use std::time::Instant;
+
+use eframe::egui::{self, Color32, Key, Margin, Pos2, Rect, Sense, pos2, vec2};
+
+use super::*;
+use crate::host::pad;
+use super::icons::Glyph;
+use super::theme::{SIDEBAR, TEXT2};
+
+impl App {
+    pub(super) fn controller(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let front = raw.focused && platform::in_front();
+        self.nav.pads.set_front(front);
+        let now = Instant::now();
+        let held = if front { self.nav.pads.held() } else { 0 };
+        if self.nav.recording.is_some() {
+            if front {
+                self.record_chord(held, now);
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            return;
+        }
+        if self.nav.binding_input.is_some() || self.input_stage.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(40));
+            return;
+        }
+        let (b, pressed) = self.nav.pad_gate.filter(front, held, now);
+        if !front {
+            self.nav.repeat.reset();
+            return;
+        }
+        let dirs = b & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT);
+        let fire = pressed | self.nav.repeat.step(dirs, now);
+        if fire == 0 {
+            return;
+        }
+        self.nav.pad_mode = true;
+        widgets::set_nav_mode(true);
+        let focused = ctx.memory(|m| m.focused());
+        let popup = egui::Popup::is_any_open(ctx);
+        let key = |raw: &mut egui::RawInput, k: Key| {
+            for pressed in [true, false] {
+                raw.events.push(egui::Event::Key { key: k, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE });
+            }
+        };
+        // B dismisses a problem's snack first.
+        if fire & pad::EAST != 0 && !popup && self.welcome.is_none() && self.snack.as_ref().is_some_and(|s| !s.ok) {
+            self.snack = None;
+            return;
+        }
+        if self.welcome.is_some() {
+            if self.welcome.as_ref().is_some_and(|w| w.is_closing()) {
+                return;
+            }
+            if fire & pad::EAST != 0 {
+                if let Some(w) = self.welcome.as_mut() {
+                    if w.step == 0 && w.again_mode() {
+                        w.begin_close(false);
+                        ctx.request_repaint();
+                        return;
+                    }
+                    w.back();
+                }
+            }
+            if focused.is_none() && fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0 {
+                self.nav.focus_first = true;
+                return;
+            }
+            self.keys_for(raw, fire, &key);
+            return;
+        }
+        if fire & pad::NORTH != 0 && !popup {
+            let i = View::ALL.iter().position(|v| *v == self.view).unwrap_or(0);
+            self.open_view(View::ALL[(i + 1) % View::ALL.len()], true);
+            return;
+        }
+        if fire & (pad::LB | pad::RB) != 0 && !popup {
+            let d = if fire & pad::RB != 0 { 1 } else { -1 };
+            match self.view {
+                View::Library => {
+                    let cats = self.categories();
+                    let i = cats.iter().position(|(c, _)| *c == self.lib.shown()).unwrap_or(0) as i32;
+                    self.lib.pick_category(cats[(i + d).rem_euclid(cats.len() as i32) as usize].0);
+                }
+                View::Settings => {
+                    self.set_settings_tab(self.settings_tab.step(d), true);
+                }
+                View::Together => {}
+            }
+        }
+        if fire & pad::EAST != 0 {
+            if popup {
+                key(raw, Key::Escape);
+            } else if let Some(id) = focused {
+                ctx.memory_mut(|m| m.surrender_focus(id));
+                if self.view != View::Library {
+                    self.open_view(View::Library, false);
+                }
+            } else if self.view != View::Library {
+                self.open_view(View::Library, false);
+            } else if !self.lib.search.is_empty() {
+                self.lib.search.clear();
+            } else {
+                self.lib.selected = None;
+            }
+            return;
+        }
+        let in_grid = self.view == View::Library && focused.is_none();
+        if in_grid {
+            if fire & pad::WEST != 0 && self.lib.selected.is_some() {
+                self.nav.focus_play = true;
+                return;
+            }
+            self.nav.pad_fire |= fire;
+            return;
+        }
+        // Down from the library's top bar goes back to the grid.
+        if self.view == View::Library && fire & pad::DOWN != 0 && focused.is_some_and(|f| self.lib.top_bar_ids.contains(&f)) {
+            if let Some(id) = focused {
+                ctx.memory_mut(|m| m.surrender_focus(id));
+            }
+            return;
+        }
+        self.keys_for(raw, fire, &key);
+    }
+
+    /// Recording the chord: two or more buttons (Home aside) held unchanged for a second
+    /// become it, as in the overlay; nothing held for a while gives up.
+    pub(super) fn record_chord(&mut self, pad: u32, now: Instant) {
+        let Some((started, held, since)) = self.nav.recording else { return };
+        let buttons = pad & !pad::HOME;
+        if buttons != held {
+            self.nav.recording = Some((started, buttons, now));
+        } else if buttons.count_ones() >= 2 && now - since >= crate::host::CHORD_HOLD {
+            self.settings.prefs.hotkeys.chord = buttons;
+            self.save_settings();
+            self.nav.recording = None;
+            // The buttons still held don't press anything here once it's done.
+            self.nav.pad_gate = padgate::PadGate::default();
+            eprintln!("peerparty: overlay chord recorded: {}", pad::names(buttons));
+            self.say(t!("toast.chord_set", buttons = pad::names(buttons)), true);
+        } else if buttons.count_ones() < 2 && now - started >= crate::host::RECORD_FOR {
+            self.nav.recording = None;
+            self.say(t!("toast.chord_none"), false);
+        }
+    }
+
+    pub(super) fn keys_for(&self, raw: &mut egui::RawInput, fire: u32, key: &dyn Fn(&mut egui::RawInput, Key)) {
+        for (bit, k) in [(pad::UP, Key::ArrowUp), (pad::DOWN, Key::ArrowDown), (pad::LEFT, Key::ArrowLeft), (pad::RIGHT, Key::ArrowRight), (pad::SOUTH, Key::Enter)] {
+            if fire & bit != 0 {
+                key(raw, k);
+            }
+        }
+    }
+
+    /// The grid's own controller handling: the d-pad moves through the games, A plays.
+    pub(super) fn grid_pad(&mut self, ctx: &egui::Context) {
+        let fire = std::mem::take(&mut self.nav.pad_fire);
+        if fire == 0 {
+            return;
+        }
+        let visible = self.visible();
+        if visible.is_empty() {
+            return;
+        }
+        let keys: Vec<String> = visible.iter().map(|&i| store::key_of(&self.lib.entries[i].exe)).collect();
+        let at = self.lib.selected.as_ref().and_then(|k| keys.iter().position(|x| x == k));
+        let step = if self.settings.list_view { 1 } else { self.lib.grid_cols.max(1) as i32 };
+        if fire & pad::UP != 0 && at.is_some_and(|a| (a as i32) < step) {
+            self.nav.focus_first = true;
+            ctx.request_repaint();
+            return;
+        }
+        let mv = |d: i32| at.map_or(0, |a| (a as i32 + d).clamp(0, keys.len() as i32 - 1) as usize);
+        let next = if fire & pad::RIGHT != 0 {
+            Some(mv(1))
+        } else if fire & pad::LEFT != 0 {
+            Some(mv(-1))
+        } else if fire & pad::DOWN != 0 {
+            Some(mv(step))
+        } else if fire & pad::UP != 0 {
+            Some(mv(-step))
+        } else {
+            None
+        };
+        if let Some(n) = next {
+            self.select_game(Some(keys[n].clone()));
+            self.lib.scroll_to_selected = true;
+        }
+        if fire & pad::SOUTH != 0 {
+            match &self.lib.selected {
+                Some(k) => {
+                    let k = k.clone();
+                    self.nav.pad_gate.played(Instant::now());
+                    self.play(&k);
+                }
+                None => self.select_game(Some(keys[0].clone())),
+            }
+        }
+    }
+
+    pub(super) fn select_game(&mut self, key: Option<String>) {
+        if self.lib.selected != key {
+            self.details_anim_at = if key.is_some() && theme::effects() { Some(Instant::now()) } else { None };
+            self.lib.selected = key;
+        }
+    }
+
+    pub(super) fn details_anim(&mut self, ctx: &egui::Context) -> (f32, i8) {
+        if !theme::effects() {
+            self.details_anim_at = None;
+            return (1.0, 0);
+        }
+        let Some(at) = self.details_anim_at else {
+            return (1.0, 0);
+        };
+        let t = (at.elapsed().as_secs_f32() / 0.12).clamp(0.0, 1.0);
+        if t < 1.0 {
+            ctx.request_repaint();
+            let ease = 1.0 - (1.0 - t).powi(3);
+            (ease, ((1.0 - ease) * 8.0).round() as i8)
+        } else {
+            self.details_anim_at = None;
+            (1.0, 0)
+        }
+    }
+
+    pub(super) fn set_settings_tab(&mut self, next: settings::Tab, focus: bool) {
+        if self.settings_tab != next {
+            let old_idx = settings::Tab::ALL.iter().position(|t| *t == self.settings_tab).unwrap_or(0);
+            let new_idx = settings::Tab::ALL.iter().position(|t| *t == next).unwrap_or(0);
+            self.settings_tab_slide_dir = if new_idx >= old_idx { 1.0 } else { -1.0 };
+            self.settings_tab_anim_at = Some(Instant::now());
+            self.settings_tab = next;
+        }
+        if focus {
+            self.nav.focus_first = true;
+        }
+    }
+
+    pub(super) fn open_view(&mut self, v: View, focus: bool) {
+        if self.view != v {
+            let old_idx = View::ALL.iter().position(|x| *x == self.view).unwrap_or(0);
+            let new_idx = View::ALL.iter().position(|x| *x == v).unwrap_or(0);
+            self.view_slide_dir = if new_idx >= old_idx { 1.0 } else { -1.0 };
+            self.view_anim_at = Some(Instant::now());
+            self.nav.focus_configure = false;
+            if self.view == View::Together {
+                self.together.clear_confirmations();
+            }
+            self.ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+        }
+        if self.view == View::Library && v != View::Library {
+            // Free decoded library cover art whenever the Library tab isn't in view.
+            self.ctx.forget_all_images();
+        }
+        self.view = v;
+        self.nav.focus_first = focus && v != View::Library;
+        if v == View::Together {
+            self.together.refresh();
+        }
+    }
+
+    // ---- drawing ----
+
+    /// Unified top navigation bar shared across Desktop and Couch / Steam Deck modes
+    /// (matching the in-session zoom-out top tab bar via `shell_chrome` so out-of-game and
+    /// in-game are literally one continuous shell).
+    pub(super) fn unified_top_bar(&mut self, ui: &mut egui::Ui) {
+        let full = ui.max_rect();
+        #[cfg(windows)]
+        {
+            self.titlebar_drag_rect = None;
+        }
+        shell_chrome::top_bar_backdrop(ui, full, 255);
+        let mut start_now: Option<String> = None;
+        let mut cancel_pending: Option<String> = None;
+        let mut invite = false;
+        let mut close_all = false;
+        egui::Frame::new().inner_margin(Margin::symmetric(16, 0)).show(ui, |ui| {
+        ui.set_min_height(shell_chrome::TOP_BAR_H);
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            shell_chrome::brand_header(ui, "PeerParty", false);
+            ui.add_space(10.0);
+            let mut tab_strip = shell_chrome::TabStrip::begin(ui, "shell-top-tabs");
+            for v in View::ALL {
+                let active = self.view == v;
+                let badge = match v {
+                    View::Library if !self.lib.entries.is_empty() => Some(self.lib.entries.len().to_string()),
+                    _ => None,
+                };
+                if shell_chrome::tab_pill_in_strip(ui, &mut tab_strip, Some(v.icon()), v.name(), badge.as_deref(), false, active).clicked() {
+                    self.open_view(v, false);
+                }
+            }
+            tab_strip.finish(ui);
+            if self.sessions.sessions.is_empty() {
+                self.sessions.confirm_close = false;
+                self.sessions.confirm_close_focus = false;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if self.custom_chrome && !self.embedded_live_session {
+                    if let Some(act) = shell_chrome::window_controls(ui, self.window_maximized) {
+                        match act {
+                            shell_chrome::WindowChromeAction::Minimize => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+                            shell_chrome::WindowChromeAction::ToggleMaximize => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!self.window_maximized)),
+                            shell_chrome::WindowChromeAction::Close => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                        }
+                    }
+                    ui.add_space(6.0);
+                }
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if !self.sessions.sessions.is_empty() || !self.sessions.pending.is_empty() {
+                    if !self.sessions.sessions.is_empty() {
+                        if !self.sessions.confirm_close {
+                            if widgets::button(ui, Some(Icon::Close), t!("nav.close_all"), widgets::Kind::Secondary).clicked() {
+                                self.sessions.confirm_close = true;
+                                self.sessions.confirm_close_focus = widgets::nav_mode();
+                            }
+                        } else {
+                            if widgets::button(ui, Some(Icon::Close), t!("nav.close_all_confirm"), widgets::Kind::Danger).clicked() {
+                                close_all = true;
+                                self.sessions.confirm_close = false;
+                                self.sessions.confirm_close_focus = false;
+                            }
+                            let cancel = widgets::button(ui, None, t!("common.cancel"), widgets::Kind::Ghost);
+                            if std::mem::take(&mut self.sessions.confirm_close_focus) {
+                                cancel.request_focus();
+                            }
+                            if cancel.clicked() {
+                                self.sessions.confirm_close = false;
+                            }
+                        }
+                        if widgets::button(ui, Some(Icon::People), t!("nav.invite_everyone"), widgets::Kind::Secondary)
+                            .on_hover_text(t!("nav.invite_everyone_tip"))
+                            .clicked()
+                        {
+                            invite = true;
+                        }
+                    }
+                    if let Some(pend) = self.sessions.pending.first() {
+                        let left = pend.at.saturating_duration_since(Instant::now()).as_secs() + 1;
+                        if widgets::icon_button(ui, Icon::Close, t!("common.cancel")).clicked() {
+                            cancel_pending = Some(pend.key.clone());
+                        }
+                        if widgets::button(ui, None, t!("nav.start_now"), widgets::Kind::Primary).clicked() {
+                            start_now = Some(pend.key.clone());
+                        }
+                        ui.label(egui::RichText::new(t!("nav.instance_in", game = pend.name, player = pend.player, n = left)).size(12.0).color(TEXT2));
+                    } else {
+                        let count = self.sessions.sessions.len();
+                        shell_chrome::status_pill(ui, &t!("shell.n_running", n = count), Some(theme::GOOD), false);
+                    }
+                } else {
+                    shell_chrome::status_pill(ui, &format!("v{}", env!("CARGO_PKG_VERSION")), None, false);
+                    let summary = together::summary(&self.settings.prefs);
+                    if !summary.is_empty() {
+                        let dot = if !self.settings.prefs.room.is_empty() || self.settings.prefs.public {
+                            Some(if self.settings.prefs.internet { theme::GOOD } else { theme::WARN })
+                        } else {
+                            Some(ACCENT)
+                        };
+                        if shell_chrome::status_pill(ui, &summary, dot, true).clicked() {
+                            self.open_view(View::Together, false);
+                        }
+                    }
+                }
+                if self.custom_chrome && !self.embedded_live_session {
+                    let mut drag_rect = ui.available_rect_before_wrap();
+                    drag_rect.min.y = full.min.y;
+                    drag_rect.max.y = full.max.y;
+                    if drag_rect.width() > 4.0 {
+                        #[cfg(windows)]
+                        {
+                            self.titlebar_drag_rect = Some(drag_rect);
+                        }
+                        #[cfg(not(windows))]
+                        {
+                            let bar_resp = ui.interact(drag_rect, ui.scope_id().with("titlebar-drag"), Sense::click_and_drag());
+                            if bar_resp.double_clicked() {
+                                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!self.window_maximized));
+                            } else if bar_resp.drag_started_by(egui::PointerButton::Primary) {
+                                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                            }
+                        }
+                    }
+                }
+            });
+        });
+        });
+        if invite {
+            self.invite_everyone();
+        }
+        if close_all {
+            self.close_all();
+        }
+        if let Some(k) = start_now {
+            self.start_pending_now(&k);
+        }
+        if let Some(k) = cancel_pending {
+            self.cancel_pending(&k);
+        }
+    }
+
+    /// Unified 34px bottom hint bar shared with `draw_launching_shell` and `ShellUi`:
+    /// controller glyphs while a controller is active, keyboard shortcuts on desktop,
+    /// and the library game count or version on the right.
+    pub(super) fn bottom_bar(&mut self, ui: &mut egui::Ui) {
+        let style = self.nav.pads.style;
+        let right = if self.view == View::Library {
+            if self.lib.scanning {
+                t!("library.scanning").to_string()
+            } else {
+                t!("library.count", n = self.visible().len())
+            }
+        } else {
+            format!("PeerParty v{}", env!("CARGO_PKG_VERSION"))
+        };
+        if self.nav.pad_mode {
+            let grid = self.view == View::Library && ui.ctx().memory(|m| m.focused()).is_none() && self.welcome.is_none();
+            let next = View::ALL[(View::ALL.iter().position(|v| *v == self.view).unwrap_or(0) + 1) % 3].name();
+            let mut hints: Vec<(Option<Glyph>, &str, &str)> = Vec::new();
+            if grid {
+                hints.push((Some(Glyph::South), "", t!("hint.play")));
+                if self.lib.selected.is_some() {
+                    hints.push((Some(Glyph::West), "", t!("hint.options")));
+                }
+                hints.push((Some(Glyph::Lb), "", t!("hint.filter")));
+            } else {
+                hints.push((Some(Glyph::South), "", t!("hint.select")));
+                if self.view == View::Settings {
+                    hints.push((Some(Glyph::Lb), "", t!("hint.section")));
+                }
+            }
+            hints.push((Some(Glyph::East), "", t!("hint.back")));
+            if self.welcome.is_none() {
+                hints.push((Some(Glyph::North), "", next));
+            }
+            shell_chrome::bottom_hint_bar(ui, &hints, style, &right);
+        } else {
+            let mut hints: Vec<(Option<Glyph>, &str, &str)> = Vec::new();
+            match self.view {
+                View::Library => {
+                    hints.push((None, "Ctrl+F", t!("shell.hint_search")));
+                    hints.push((None, "Ctrl+Tab", t!("shell.hint_switch_tab")));
+                    if self.lib.selected.is_some() {
+                        if ui.ctx().memory(|m| m.focused()).is_none() {
+                            hints.push((None, "Enter", t!("hint.play")));
+                        }
+                        hints.push((None, "Esc", t!("shell.win_close")));
+                    }
+                }
+                View::Together | View::Settings => {
+                    hints.push((None, "Ctrl+Tab", t!("shell.hint_switch_tab")));
+                    hints.push((None, "Esc", t!("hint.back")));
+                }
+            }
+            shell_chrome::bottom_hint_bar(ui, &hints, style, &right);
+        }
+    }
+
+    /// The message of the moment, floating over the bottom of the content.
+    pub(super) fn snackbar(&mut self, ctx: &egui::Context, area: Rect) {
+        let Some(s) = &self.snack else { return };
+        let age = s.at.elapsed().as_secs_f32();
+        let left = s.lasts().map_or(f32::MAX, |l| l.as_secs_f32() - age);
+        let fade = (age / 0.18).min(1.0).min(left / 0.3).clamp(0.0, 1.0);
+        if fade < 1.0 && theme::effects() {
+            ctx.request_repaint();
+        }
+        let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("snack"));
+        let p = ctx.layer_painter(layer);
+        let text_col = TEXT.gamma_multiply(fade);
+        let g = p.layout(s.text.clone(), theme::font(13.5), text_col, (area.width() - 120.0).max(200.0));
+        // A problem's snack has a close mark: it stays until it's clicked (or B).
+        let w = g.size().x + if s.ok { 54.0 } else { 80.0 };
+        let rect = Rect::from_center_size(pos2(area.center().x, area.bottom() - 34.0 + (1.0 - fade) * 10.0), vec2(w, g.size().y + 22.0));
+        let color = if s.ok { theme::GOOD } else { theme::BAD };
+        fx::shadow(&p, rect, 12.0, 24, 8, (120.0 * fade) as u8);
+        fx::glow(&p, rect, 12.0, color.gamma_multiply(0.18 * fade), 14.0);
+        p.rect_filled(rect, 12.0, theme::CARD_HI.gamma_multiply(fade));
+        let top_hi = Rect::from_min_size(rect.min + vec2(12.0, 1.0), vec2((rect.width() - 24.0).max(0.0), 1.0));
+        p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((26.0 * fade) as u8));
+        p.rect_stroke(rect, 12.0, egui::Stroke::new(1.0, color.gamma_multiply(0.45 * fade)), egui::StrokeKind::Inside);
+        let icon = if s.ok { Icon::Check } else { Icon::Warning };
+        icon.paint(&p, pos2(rect.left() + 20.0, rect.center().y), 15.0, color.gamma_multiply(fade));
+        p.galley(pos2(rect.left() + 38.0, rect.center().y - g.size().y / 2.0), g, text_col);
+        if s.ok {
+            return;
+        }
+        let hit = egui::Area::new(egui::Id::unique("snack-close"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(rect.min)
+            .show(ctx, |ui| {
+                let r = ui.allocate_rect(rect, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                widgets::ring(ui, &r, 12.0);
+                r
+            })
+            .inner;
+        let xhot = theme::anim(ctx, hit.id.with("hot"), hit.hovered() || widgets::is_focused(&hit));
+        let xpress = theme::anim(ctx, hit.id.with("down"), hit.is_pointer_button_down_on());
+        let xc = pos2(rect.right() - 20.0, rect.center().y);
+        if xhot > 0.01 {
+            p.circle_filled(xc, 11.0, Color32::from_white_alpha((22.0 * xhot * fade) as u8));
+        }
+        let x = theme::mix(TEXT2, TEXT, xhot);
+        Icon::Close.paint(&p, xc + vec2(0.0, 0.6 * xpress), 12.0, x.gamma_multiply(fade));
+        #[cfg(test)]
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("snack-rect"), rect));
+        if hit.clicked() {
+            self.snack = None;
+        }
+    }
+}
+
+/// Text inside a .bat file's line: cmd reads `%` as the start of a variable, even inside
+/// quotes, so one that's meant is written twice.
+
+impl App {
+    pub(super) fn prepare_raw_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // The pointer hides the focus ring; the keyboard and controller show it.
+        for e in &raw.events {
+            match e {
+                egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. } | egui::Event::MouseWheel { .. } => {
+                    widgets::set_nav_mode(false);
+                    self.nav.pad_mode = false;
+                }
+                egui::Event::Key { key: Key::Tab | Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight, pressed: true, .. } => {
+                    widgets::set_nav_mode(true);
+                    self.nav.pad_mode = false;
+                }
+                _ => {}
+            }
+        }
+        self.controller(ctx, raw);
+    }
+
+    pub(super) fn step_logic(&mut self, ctx: &egui::Context) {
+        if self.lib.poll_scan(&self.settings) {
+            self.rekey_moved_games();
+        }
+        self.icons.poll(ctx);
+        self.updates_tick(ctx);
+        self.tick();
+        self.remember_window(ctx);
+    }
+
+    pub(super) fn draw_frame(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let modal_open = self.welcome.is_some() || self.input_stage.is_some();
+        let popup_open = egui::Popup::is_any_open(&ctx);
+        if !modal_open && !popup_open {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
+                self.open_view(View::Library, false);
+                self.lib.focus_search = true;
+            }
+            let prev_tab = ctx.input_mut(|i| i.consume_key(egui::Modifiers { command: true, shift: true, ..egui::Modifiers::NONE }, Key::Tab));
+            let next_tab = !prev_tab && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Tab));
+            if prev_tab || next_tab {
+                let idx = View::ALL.iter().position(|v| *v == self.view).unwrap_or(0);
+                let next = if prev_tab {
+                    View::ALL[(idx + View::ALL.len() - 1) % View::ALL.len()]
+                } else {
+                    View::ALL[(idx + 1) % View::ALL.len()]
+                };
+                widgets::set_nav_mode(true);
+                self.nav.pad_mode = false;
+                self.open_view(next, true);
+            }
+            for (k, v) in [(Key::Num1, View::Library), (Key::Num2, View::Together), (Key::Num3, View::Settings)] {
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, k)) {
+                    widgets::set_nav_mode(true);
+                    self.nav.pad_mode = false;
+                    self.open_view(v, true);
+                    break;
+                }
+            }
+            if self.view == View::Library
+                && !self.lib.scanning
+                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::F5) || i.consume_key(egui::Modifiers::COMMAND, Key::R))
+            {
+                self.rescan();
+            }
+        }
+        let typing = ctx.egui_wants_keyboard_input();
+        if !modal_open && !typing && !popup_open && self.view == View::Library && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Slash)) {
+            self.lib.focus_search = true;
+        }
+        if !modal_open && ctx.input(|i| i.key_pressed(Key::Escape)) && !popup_open {
+            if let Some(focused) = ctx.memory(|m| m.focused()) {
+                ctx.memory_mut(|m| m.surrender_focus(focused));
+            } else if self.view != View::Library {
+                self.open_view(View::Library, false);
+            } else if self.lib.selected.is_some() {
+                self.select_game(None);
+            } else {
+                self.lib.search.clear();
+            }
+        }
+        let enter = !modal_open && !typing && self.view == View::Library && ctx.memory(|m| m.focused()).is_none() && ctx.input(|i| i.key_pressed(Key::Enter));
+        if self.view == View::Library && !modal_open {
+            if !typing && ctx.memory(|m| m.focused()).is_none() && !popup_open {
+                for (k, bit) in [(Key::ArrowUp, pad::UP), (Key::ArrowDown, pad::DOWN), (Key::ArrowLeft, pad::LEFT), (Key::ArrowRight, pad::RIGHT)] {
+                    if ctx.input(|i| i.key_pressed(k)) {
+                        self.nav.pad_fire |= bit;
+                    }
+                }
+                let home = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Home));
+                let end = !home && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::End));
+                if home || end {
+                    let visible = self.visible();
+                    if let Some(&idx) = if home { visible.first() } else { visible.last() } {
+                        widgets::set_nav_mode(true);
+                        self.nav.pad_mode = false;
+                        self.select_game(Some(store::key_of(&self.lib.entries[idx].exe)));
+                        self.lib.scroll_to_selected = true;
+                    }
+                }
+            }
+            self.grid_pad(&ctx);
+        }
+
+        egui::Panel::top("unified-nav")
+            .resizable(false)
+            .exact_size(52.0)
+            .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin::ZERO))
+            .show(ui, |ui| self.unified_top_bar(ui));
+        egui::Panel::bottom("hints")
+            .exact_size(shell_chrome::BOTTOM_BAR_H)
+            .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin::ZERO))
+            .show(ui, |ui| {
+                self.bottom_bar(ui);
+            });
+        let view_t = if theme::effects() {
+            self.view_anim_at.map_or(1.0, |t| (t.elapsed().as_secs_f32() / 0.12).clamp(0.0, 1.0))
+        } else {
+            1.0
+        };
+        let view_ease = if view_t < 1.0 {
+            ctx.request_repaint();
+            1.0 - (1.0 - view_t).powi(3)
+        } else {
+            self.view_anim_at = None;
+            1.0
+        };
+        let view_slide = if view_ease < 1.0 {
+            self.view_slide_dir * 10.0 * (1.0 - view_ease)
+        } else {
+            0.0
+        };
+        if let Some(key) = self.lib.selected.clone().filter(|_| self.view == View::Library) {
+            let (det_ease, det_slide) = self.details_anim(&ctx);
+            let panel_ease = view_ease * det_ease;
+            let wide = ui.ctx().content_rect().width() >= 1180.0;
+            egui::Panel::right("game")
+                .resizable(false)
+                .show_separator_line(false)
+                .exact_size(if wide { 436.0 } else { 412.0 })
+                .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin { left: (6 + det_slide).max(0), right: (18 - det_slide).max(0), top: 14, bottom: 14 }))
+                .show(ui, |ui| {
+                    if panel_ease < 1.0 {
+                        ui.multiply_opacity(panel_ease);
+                    }
+                    let card_out = egui::Frame::new()
+                        .fill(Color32::from_rgba_unmultiplied(theme::SURFACE.r(), theme::SURFACE.g(), theme::SURFACE.b(), 248))
+                        .stroke(egui::Stroke::new(1.0, theme::line_strong()))
+                        .corner_radius(egui::CornerRadius::same(14))
+                        .shadow(egui::Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(76) })
+                        .inner_margin(Margin::ZERO)
+                        .show(ui, |ui| self.details(ui, key));
+                    let pr = card_out.response.rect;
+                    let phi = Rect::from_min_size(pr.min + vec2(14.0, 1.0), vec2((pr.width() - 28.0).max(0.0), 1.0));
+                    ui.painter().rect_filled(phi, 0.5, Color32::from_white_alpha(26));
+                });
+        } else {
+            self.details_anim_at = None;
+        }
+        let mut content = Rect::NOTHING;
+        let slide_px = view_slide.round() as i8;
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin { left: (26 + slide_px).max(0), right: (26 - slide_px).max(0), top: 0, bottom: 0 })).show(ui, |ui| {
+            let p = ui.painter();
+            let full = ui.clip_rect();
+            content = full;
+            fx::light(p, pos2(full.left() + full.width() * 0.3, full.top() - 40.0), vec2(full.width() * 0.6, 280.0), ACCENT.gamma_multiply(0.07));
+            fx::light(p, pos2(full.right() + 40.0, full.top() + full.height() * 0.35), vec2(320.0, full.height() * 0.5), theme::VIOLET.gamma_multiply(0.05));
+            if view_ease < 1.0 {
+                ui.multiply_opacity(view_ease);
+            }
+            match self.view {
+                View::Library => self.library(ui),
+                View::Together => self.together_page(ui),
+                View::Settings => self.settings_page(ui),
+            }
+        });
+        if self.welcome.is_some() {
+            self.welcome_modal(&ctx);
+        }
+        if let Some(mut stage) = self.input_stage.take() {
+            let key = stage.game_key.clone();
+            let mut o = self.settings.options(&key);
+            let count = usize::from(o.players.clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8));
+            let names: Vec<String> = (0..count).map(|i| self.player_name(i as u32)).collect();
+            let pads = self.nav.pads.devices();
+            let active_pad = self.nav.pads.active_device();
+            let kbm = crate::host::input_hub::list_kbm_devices();
+            let (closed, changed) = input_stage::show_modal(&ctx, &mut stage, &mut o, &names, &pads, active_pad.as_ref(), &kbm);
+            if changed {
+                self.settings.games.insert(key, o);
+                self.save_settings();
+            }
+            if closed {
+                self.nav.focus_configure = true;
+                ctx.request_repaint();
+            } else {
+                self.input_stage = Some(stage);
+            }
+        }
+        self.snackbar(&ctx, content);
+        if enter {
+            if let Some(k) = self.lib.selected.clone() {
+                self.play(&k);
+            }
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.prepare_raw_input(ctx, raw);
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.step_logic(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.draw_frame(ui);
+    }
+}
+
+/// Takes the focus for the first control of a page when asked.
+pub(super) fn first_focus(r: &egui::Response, flag: &mut bool) {
+    if std::mem::take(flag) {
+        r.request_focus();
+        r.scroll_to_me(Some(egui::Align::Center));
+    }
+}
+
+/// The pointer, if it's over `rect`.
+pub(super) fn hover_in(ui: &egui::Ui, rect: Rect) -> Option<Pos2> {
+    ui.ctx().pointer_hover_pos().filter(|p| rect.contains(*p))
+}

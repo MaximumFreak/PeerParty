@@ -1,0 +1,605 @@
+use std::time::{Duration, Instant};
+
+use super::hid::*;
+use super::*;
+
+impl Pads {
+    pub fn hold_home(&mut self) {
+        self.x_home = [true; 4];
+        for h in self.hid.lock().unwrap().iter_mut() {
+            h.home = true;
+        }
+    }
+
+    /// Clears the 2-second disconnect backoff on empty XInput slots (called when Windows
+    /// reports `WM_DEVICECHANGE` so waking wireless controllers appear immediately).
+    pub fn wake_xinput(&mut self) {
+        self.tried = [None; 4];
+    }
+
+    pub(super) fn clear_claim_press(&mut self, k: usize) {
+        if let Some(c) = self.claim_press.get_mut(k) {
+            *c = None;
+        }
+    }
+
+    /// A split-screen session's seats, one per pane: which of them a controller used for
+    /// the first time may take. A seat that turns `No` lets its controller go (it takes
+    /// another seat at its next use, if one is open).
+    pub fn set_open(&mut self, open: Vec<Open>) {
+        if self.seats.len() < open.len() {
+            self.seats.resize(open.len(), None);
+        }
+        self.claim_press.resize(self.seats.len(), None);
+        self.tentative.resize(self.seats.len(), false);
+        for (k, o) in open.iter().enumerate() {
+            if *o == Open::No && self.seats[k].is_some() {
+                let name = self.name_of(self.seats[k].as_ref());
+                self.seats[k] = None;
+                self.tentative[k] = false;
+                self.clear_claim_press(k);
+                self.notes.push(format!("input: {name} let go of seat {k}: that player takes no controller now"));
+            }
+        }
+        self.open = open;
+    }
+
+    /// Specific physical controllers pinned per seat (`--inputs xinput:0,wgi:...,hid:...`).
+    pub fn set_pins(&mut self, pins: Vec<Option<DevicePin>>) {
+        if self.seats.len() < pins.len() {
+            self.seats.resize(pins.len(), None);
+        }
+        self.claim_press.resize(self.seats.len(), None);
+        self.tentative.resize(self.seats.len(), false);
+        self.pins = pins;
+    }
+
+    /// Remaps existing `seats`, `claim_press`, and `tentative` according to `old_to_new`
+    /// (`(old_flat, new_flat)` pairs) when `seat_map` renumbers flat seats (e.g.
+    /// transitioning between single-pad and multi-pad layouts), so active players never
+    /// have their controllers stolen.
+    pub fn remap_seats(&mut self, new_len: usize, old_to_new: &[(usize, usize)]) {
+        let mut new_seats = vec![None; new_len];
+        let mut new_claims = vec![None; new_len];
+        let mut new_tentative = vec![false; new_len];
+        for &(old, new) in old_to_new {
+            if new < new_len {
+                if let Some(seat) = self.seats.get(old).cloned().flatten() {
+                    new_seats[new] = Some(seat);
+                }
+                if let Some(claim) = self.claim_press.get(old).copied().flatten() {
+                    new_claims[new] = Some(claim);
+                }
+                if let Some(&t) = self.tentative.get(old) {
+                    new_tentative[new] = t;
+                }
+            }
+        }
+        self.seats = new_seats;
+        self.claim_press = new_claims;
+        self.tentative = new_tentative;
+    }
+
+    /// Marks which seats are explicitly configured for a controller (`SlotInput::Controller`),
+    /// allowing unambiguous pre-seating once the initial device scan completes.
+    pub fn set_explicit_pads(&mut self, explicit: Vec<bool>) {
+        self.explicit_pads = explicit;
+    }
+
+    /// Whether seat `k` currently holds a tentative boot-placed Auto controller that has
+    /// not yet received real input.
+    pub fn is_tentative(&self, k: usize) -> bool {
+        self.tentative.get(k).copied().unwrap_or(false) && self.seats.get(k).is_some_and(Option::is_some)
+    }
+
+    /// Whether at least one physical controller is currently connected on this PC.
+    pub fn has_any_physical_pad(&self) -> bool {
+        self.last_live_count > 0
+            || self.connected.iter().any(|&c| c)
+            || !self.wgi_snap.is_empty()
+            || self.hid.lock().unwrap().iter().any(|h| h.alive.load(Ordering::Relaxed))
+    }
+
+    /// Runs/waits for the initial HID + `&IG_` device scan synchronously (bounded to
+    /// `timeout`), then performs an immediate poll so pinned, explicit, and tentative Auto
+    /// seats (including correlated `&IG_` `hid_key`s) are ready before launching copy 0.
+    pub fn scan_initial(&mut self, timeout: Duration) {
+        let start = Instant::now();
+        if !self.scanned() && self.scan.is_none() {
+            self.last_scan = Some(start);
+            let (hid, scanned, threads) = (self.hid.clone(), self.scanned.clone(), self.threads.clone());
+            #[cfg(windows)]
+            let x_ig = self.x_ig.clone();
+            self.scan = std::thread::Builder::new()
+                .name("peerparty-pad-scan".into())
+                .spawn(move || {
+                    #[cfg(windows)]
+                    scan_hid(&hid, &x_ig, &threads);
+                    #[cfg(not(windows))]
+                    scan_hid(&hid, &threads);
+                    scanned.store(true, Ordering::Release);
+                })
+                .ok();
+        }
+        while !self.scanned() && start.elapsed() < timeout {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if self.scan.as_ref().is_some_and(|t| t.is_finished())
+            && let Some(t) = self.scan.take()
+        {
+            let _ = t.join();
+        }
+        self.poll();
+        let x_count = self.connected.iter().filter(|&&c| c).count();
+        let hid_count = self.hid.lock().unwrap().iter().filter(|h| h.alive.load(Ordering::Relaxed)).count();
+        let wgi_count = self.wgi_snap.len();
+        self.notes.push(format!(
+            "input: pre-launch controller scan finished in {} ms (scanned={}, xinput={x_count}, hid={hid_count}, wgi={wgi_count})",
+            start.elapsed().as_millis(),
+            self.scanned()
+        ));
+    }
+
+    /// Migrates an untouched tentative Auto pad from `from_seat` to the next open
+    /// `Open::Yes` unpinned empty seat (e.g. when Player 1 starts playing on KB/M).
+    /// Returns `Some((to_seat, controller_name))` on migration.
+    pub fn migrate_tentative(&mut self, from_seat: usize) -> Option<(usize, String)> {
+        if !self.is_tentative(from_seat) {
+            return None;
+        }
+        let to = (0..self.seats.len()).find(|&k| {
+            k != from_seat
+                && self.open.get(k) == Some(&Open::Yes)
+                && self.pins.get(k).is_none_or(Option::is_none)
+                && self.seats[k].is_none()
+        })?;
+        let seat = self.seats[from_seat].take()?;
+        let name = self.name_of(Some(&seat));
+        self.tentative[from_seat] = false;
+        self.clear_claim_press(from_seat);
+        self.seats[to] = Some(seat);
+        self.tentative[to] = true;
+        self.clear_claim_press(to);
+        self.notes.push(format!("input: migrated untouched tentative controller {name} from seat {from_seat} to seat {to}"));
+        Some((to, name))
+    }
+
+    /// Swaps the controllers of seats `a` and `b` (a player's overlay asked).
+    pub fn swap(&mut self, a: usize, b: usize) {
+        let n = self.seats.len().max(a + 1).max(b + 1);
+        self.seats.resize(n, None);
+        self.claim_press.resize(n, None);
+        self.tentative.resize(n, false);
+        self.seats.swap(a, b);
+        self.claim_press[a] = None;
+        self.claim_press[b] = None;
+        self.tentative[a] = false;
+        self.tentative[b] = false;
+        if self.pins.len() < n && self.pins.iter().any(Option::is_some) {
+            self.pins.resize(n, None);
+        }
+        if a < self.pins.len() && b < self.pins.len() {
+            self.pins.swap(a, b);
+        }
+    }
+
+    /// Seat `k` lets its controller go: the next controller used takes it (that one
+    /// included).
+    pub fn free(&mut self, k: usize) {
+        if let Some(s) = self.seats.get_mut(k) {
+            *s = None;
+        }
+        self.clear_claim_press(k);
+        if let Some(t) = self.tentative.get_mut(k) {
+            *t = false;
+        }
+        if let Some(p) = self.pins.get_mut(k) {
+            *p = None;
+        }
+        if let Some(e) = self.explicit_pads.get_mut(k) {
+            *e = false;
+        }
+    }
+
+    /// What each seat holds now (None: no controller).
+    pub fn seat_info(&self) -> Vec<Option<SeatInfo>> {
+        let hid = self.hid.lock().unwrap();
+        self.seats
+            .iter()
+            .map(|s| {
+                let s = s.as_ref()?;
+                let k = self.known.iter().find(|k| k.id.same(s))?;
+                let here = match s {
+                    Seat::XInput(slot) => self.connected.get(*slot as usize).copied().unwrap_or(false),
+                    Seat::Wgi(id) => self.wgi_snap.iter().any(|w| w.id == *id),
+                    Seat::Device { .. } => hid.iter().any(|h| h.alive.load(Ordering::Relaxed) && device_seat(h, &hid).same(s)),
+                };
+                Some(SeatInfo { style: k.style, name: k.name.clone(), here })
+            })
+            .collect()
+    }
+
+    /// Canonical `DevicePin::to_token()` for whatever controller currently holds `flat_seat`.
+    pub fn seat_pin_token(&self, flat_seat: usize) -> Option<String> {
+        let s = self.seats.get(flat_seat)?.as_ref()?;
+        let pin = match s {
+            Seat::XInput(slot) => DevicePin::XInput(*slot),
+            Seat::Wgi(id) => DevicePin::Wgi(*id),
+            Seat::Device { .. } => {
+                let hid = self.hid.lock().unwrap();
+                let h = hid.iter().find(|h| h.alive.load(Ordering::Relaxed) && device_seat(h, &hid).same(s))?;
+                DevicePin::Hid(hid_pin_key(h, &hid))
+            }
+        };
+        Some(pin.to_token())
+    }
+
+    /// Product name for XInput slot `slot`: prefers the exact paired `&IG_` HID device's
+    /// product string (`x_hid_keys[slot]`) so two controllers sharing VID/PID (such as
+    /// Xbox 360 and third-party XInput pads using `045e:028e`) keep their own names.
+    #[cfg(windows)]
+    pub(super) fn xinput_slot_product(&self, slot: u32) -> String {
+        let key = self.x_hid_keys.get(slot as usize).copied().unwrap_or(0);
+        if key != 0
+            && let Some(p) = self.x_ig.lock().unwrap().iter().find(|h| h.inst_key == key && !h.product.is_empty()).map(|h| h.product.clone())
+        {
+            return p;
+        }
+        xinput_ids(slot).and_then(|(vid, pid)| xinput_product(vid, pid)).unwrap_or_default()
+    }
+
+    /// Seat `k`'s controller's name for its player ("XBOX 360 For Windows"): the
+    /// device's product name, else one for its kind (`friendly_name_for`). Asked once per
+    /// seating: an XInput controller's means a look through the HID devices.
+    pub fn product_name(&self, k: usize) -> Option<String> {
+        let s = self.seats.get(k)?.as_ref()?;
+        let style = self.known.iter().find(|c| c.id.same(s)).map_or(Style::Xbox, |c| c.style);
+        let (product, kind) = match s {
+            #[cfg(windows)]
+            Seat::XInput(slot) => (self.xinput_slot_product(*slot), DeviceKind::Gamepad),
+            #[cfg(not(windows))]
+            Seat::XInput(_) => (String::new(), DeviceKind::Gamepad),
+            Seat::Wgi(id) => (self.wgi_snap.iter().find(|w| w.id == *id).map(|w| w.product.clone()).unwrap_or_default(), DeviceKind::Gamepad),
+            Seat::Device { .. } => {
+                let hid = self.hid.lock().unwrap();
+                hid.iter()
+                    .find(|h| device_seat(h, &hid).same(s))
+                    .map(|h| (h.product.clone(), h.kind))
+                    .unwrap_or_else(|| (String::new(), DeviceKind::Gamepad))
+            }
+        };
+        Some(friendly_name_for(&product, style, kind))
+    }
+
+    /// A seat's controller's name for the log.
+    pub(super) fn name_of(&self, s: Option<&Seat>) -> String {
+        s.and_then(|s| self.known.iter().find(|k| k.id.same(s))).map_or_else(|| "a controller".to_string(), |k| k.name.clone())
+    }
+
+    /// Every pad's buttons together, the stick folded into the d-pad.
+
+    pub(super) fn seat_of(&self, id: &Seat) -> Option<usize> {
+        self.seats.iter().position(|s| s.as_ref().is_some_and(|s| s.same(id)))
+    }
+
+    /// The seat a controller used for the first time takes: the first open one free, then
+    /// the first open one whose controller is away, `Yes` ones before `Later` ones. Pinned
+    /// seats are reserved for their pinned device while unpinned seats are available; if
+    /// all unpinned seats are taken and a pinned seat's device is offline, an unseated
+    /// controller of the same kind can claim it so a shifted wireless slot never bricks
+    /// the session.
+    pub(super) fn free_seat(&mut self, live: &[Live], pin: DevicePin) -> Option<usize> {
+        let away = |s: &Option<Seat>| s.as_ref().is_some_and(|s| !live.iter().any(|l| l.id.same(s)));
+        let pinned = |k: usize| self.pins.get(k).is_some_and(Option::is_some);
+        if self.open.is_empty() {
+            if let Some(k) = self.seats.iter().enumerate().position(|(k, s)| s.is_none() && !pinned(k)) {
+                return Some(k);
+            }
+            self.seats.push(None);
+            self.claim_press.push(None);
+            self.tentative.push(false);
+            return Some(self.seats.len() - 1);
+        }
+        for want in [Open::Yes, Open::Later] {
+            let open = |k: usize| self.open.get(k) == Some(&want) && !pinned(k);
+            if let Some(k) = (0..self.seats.len()).find(|&k| open(k) && self.seats[k].is_none()) {
+                return Some(k);
+            }
+            if let Some(k) = (0..self.seats.len()).find(|&k| open(k) && away(&self.seats[k])) {
+                return Some(k);
+            }
+        }
+        let same_kind = |a: DevicePin, b: DevicePin| {
+            matches!(
+                (a, b),
+                (DevicePin::XInput(_), DevicePin::XInput(_)) | (DevicePin::Wgi(_), DevicePin::Wgi(_)) | (DevicePin::Hid(_), DevicePin::Hid(_))
+            )
+        };
+        for k in 0..self.seats.len() {
+            if self.open.get(k) == Some(&Open::No) {
+                continue;
+            }
+            let Some(seat_pin) = self.pins.get(k).copied().flatten() else { continue };
+            let pin_online = live.iter().any(|l| l.pin == seat_pin);
+            if !pin_online && same_kind(pin, seat_pin) && (self.seats[k].is_none() || away(&self.seats[k])) {
+                self.notes.push(format!("input: pinned device {} for seat {k} is offline; allowing {} to claim it", seat_pin.to_token(), pin.to_token()));
+                return Some(k);
+            }
+        }
+        None
+    }
+
+    /// Whether `pin` is reserved for a currently open seat (`self.open[k] != Open::No`).
+    /// Pins on closed or exited seats do not block a controller from claiming another
+    /// player's open seat or an offline-pinned seat.
+    pub(super) fn pinned_to_open_seat(&self, pin: DevicePin) -> bool {
+        self.pins.iter().enumerate().any(|(k, p)| *p == Some(pin) && self.open.get(k) != Some(&Open::No))
+    }
+
+    /// Seats pinned controllers immediately, pre-seats unambiguous explicit `Controller`
+    /// seats and `Auto` seats (`0 < M <= N` gamepads, tentative when `M < N`) at boot,
+    /// seats remaining controllers when first used, and keeps track of twins.
+    pub(super) fn place(&mut self, live: &[Live]) {
+        self.last_live_count = live.len();
+        self.tentative.resize(self.seats.len(), false);
+        // Known ones follow their device to its path now.
+        for l in live {
+            match self.known.iter_mut().find(|k| k.id.same(&l.id)) {
+                Some(k) => k.id = l.id.clone(),
+                None => self.known.push(Known { id: l.id.clone(), name: l.name.clone(), style: l.style, used: false, buttons: 0, active_at: 0, twin_of: None, disagrees: 0 }),
+            }
+        }
+        for s in self.seats.iter_mut().flatten() {
+            if let Some(l) = live.iter().find(|l| l.id.same(s)) {
+                *s = l.id.clone();
+            }
+        }
+        // 1. Pinned devices bind immediately as soon as they are connected (no button press needed).
+        for seat_idx in 0..self.pins.len() {
+            let Some(pin) = self.pins[seat_idx] else { continue };
+            if self.open.get(seat_idx) == Some(&Open::No) {
+                continue;
+            }
+            let Some(l) = live.iter().find(|l| l.pin == pin) else { continue };
+            if self.seats.len() <= seat_idx {
+                self.seats.resize(seat_idx + 1, None);
+            }
+            self.claim_press.resize(self.seats.len(), None);
+            self.tentative.resize(self.seats.len(), false);
+            let already = self.seats[seat_idx].as_ref().is_some_and(|s| s.same(&l.id));
+            if !already {
+                if let Some(other) = self.seat_of(&l.id) {
+                    self.seats[other] = None;
+                    self.tentative[other] = false;
+                    self.clear_claim_press(other);
+                }
+                self.seats[seat_idx] = Some(l.id.clone());
+                self.tentative[seat_idx] = false;
+                self.clear_claim_press(seat_idx);
+                self.newly_seated.push((seat_idx, l.name.clone()));
+            }
+        }
+        // 2. Unambiguous boot pre-seating once initial device scan finishes:
+        //    (a) Explicit `Controller` seats: whenever unseated live devices <= empty explicit seats.
+        //    (b) `Auto` (`Open::Yes`) seats: whenever 0 < unseated live gamepads <= empty open seats
+        //        (filtering to `DeviceKind::Gamepad` and skipping ambiguous XInput+HID twin
+        //        pairs). When fewer gamepads than seats exist (`M < N`), seats are marked
+        //        `tentative` so typing on KB/M first migrates the untouched pad to the next
+        //        open seat without a misleading boot toast.
+        if !self.open.is_empty() && self.scanned() {
+            let empty_explicit: Vec<usize> = (0..self.seats.len())
+                .filter(|&k| {
+                    self.explicit_pads.get(k) == Some(&true)
+                        && self.open.get(k) == Some(&Open::Yes)
+                        && self.pins.get(k).is_none_or(Option::is_none)
+                        && self.seats[k].is_none()
+                })
+                .collect();
+            if !empty_explicit.is_empty() {
+                let unseated: Vec<&Live> = live
+                    .iter()
+                    .filter(|l| {
+                        self.seat_of(&l.id).is_none()
+                            && !self.pinned_to_open_seat(l.pin)
+                            && !self.known.iter().any(|k| k.id.same(&l.id) && k.twin_of.is_some())
+                    })
+                    .collect();
+                if !unseated.is_empty() && unseated.len() <= empty_explicit.len() {
+                    let count = unseated.len();
+                    for (seat_idx, l) in empty_explicit.into_iter().zip(unseated) {
+                        self.seats[seat_idx] = Some(l.id.clone());
+                        self.tentative[seat_idx] = false;
+                        self.clear_claim_press(seat_idx);
+                        self.newly_seated.push((seat_idx, l.name.clone()));
+                    }
+                    self.notes.push(format!("input: pre-seated {count} controller(s) into explicit controller seat(s) at boot"));
+                } else if !unseated.is_empty() && !self.preseat_defer_logged {
+                    self.preseat_defer_logged = true;
+                    self.notes.push(format!(
+                        "input: boot pre-seating deferred ({} unseated controllers > {} explicit seats; press a button to claim)",
+                        unseated.len(),
+                        empty_explicit.len()
+                    ));
+                }
+            }
+            let empty_auto: Vec<usize> = (0..self.seats.len())
+                .filter(|&k| {
+                    self.explicit_pads.get(k) != Some(&true)
+                        && self.open.get(k) == Some(&Open::Yes)
+                        && self.pins.get(k).is_none_or(Option::is_none)
+                        && self.seats[k].is_none()
+                })
+                .collect();
+            if !empty_auto.is_empty() {
+                let unseated: Vec<&Live> = live
+                    .iter()
+                    .filter(|l| {
+                        l.kind == DeviceKind::Gamepad
+                            && self.seat_of(&l.id).is_none()
+                            && !self.pinned_to_open_seat(l.pin)
+                            && !self.known.iter().any(|k| k.id.same(&l.id) && k.twin_of.is_some())
+                    })
+                    .collect();
+                let has_xinput = unseated.iter().any(|l| matches!(l.id, Seat::XInput(_) | Seat::Wgi(_)));
+                let has_non_xbox_hid = unseated.iter().any(|l| matches!(l.id, Seat::Device { .. }) && l.style != Style::Xbox);
+                let ambiguous_twin_pair = has_xinput && has_non_xbox_hid;
+                if !unseated.is_empty() && unseated.len() <= empty_auto.len() && !ambiguous_twin_pair {
+                    let count = unseated.len();
+                    let empty_len = empty_auto.len();
+                    let is_tentative = count < empty_len;
+                    for (seat_idx, l) in empty_auto.into_iter().zip(unseated) {
+                        self.seats[seat_idx] = Some(l.id.clone());
+                        self.tentative[seat_idx] = is_tentative;
+                        self.clear_claim_press(seat_idx);
+                        if !is_tentative {
+                            self.newly_seated.push((seat_idx, l.name.clone()));
+                        }
+                    }
+                    if is_tentative {
+                        self.notes.push(format!(
+                            "input: tentatively pre-seated {count} gamepad(s) into {empty_len} open Auto seat(s) at boot (deferring confirmation until first input)"
+                        ));
+                    } else {
+                        self.notes.push(format!("input: pre-seated {count} controller(s) at boot (matches {count} open seat(s))"));
+                    }
+                }
+            }
+        }
+        // When a button went down or a stick/trigger crossed into use on each, before
+        // anything is decided: a pad and its twin move in the same poll, or one poll apart.
+        let polls = self.polls;
+        for l in live {
+            if let Some(k) = self.known.iter_mut().find(|k| k.id.same(&l.id))
+                && ((l.state.buttons & !k.buttons != 0) || (l.state.in_use() && !k.used))
+            {
+                k.active_at = polls;
+            }
+        }
+        let known = |me: &Pads, id: &Seat| me.known.iter().position(|k| k.id.same(id)).expect("every live controller is known");
+        for l in live {
+            let i = known(self, &l.id);
+            let fresh_button = l.state.buttons & !self.known[i].buttons != 0;
+            if let Some(of) = self.known[i].twin_of.clone() {
+                self.twin(i, l, &of, live);
+            } else if ((l.state.in_use() && !self.known[i].used) || fresh_button) && self.seat_of(&l.id).is_none() && !self.pinned_to_open_seat(l.pin) {
+                self.first_use(i, l, live);
+            } else if l.state.in_use()
+                && let Some(seat_idx) = self.seat_of(&l.id)
+                && self.tentative.get(seat_idx) == Some(&true)
+            {
+                self.tentative[seat_idx] = false;
+                self.newly_confirmed.push((seat_idx, l.name.clone()));
+                self.notes.push(format!("input: {} confirmed tentative seat {seat_idx} on first input", l.name));
+            }
+            let k = &mut self.known[i];
+            k.used = l.state.in_use();
+            k.buttons = l.state.buttons;
+        }
+    }
+
+    /// Controller `known[i]` (`l`) started being used and holds no seat: it's another
+    /// controller's twin, or it takes a seat if one is open.
+    pub(super) fn first_use(&mut self, i: usize, l: &Live, live: &[Live]) {
+        let polls = self.polls;
+        // The same pad seen twice (a remapper's virtual pad beside the real one, or a WGI
+        // mirror beside an XInput slot): moved with a controller that holds a seat, with
+        // matching buttons or sticks/triggers. Two distinct XInput slots are separate
+        // controllers and are never twinned with each other.
+        let partner = live.iter().find(|o| {
+            !o.id.same(&l.id)
+                && !matches!((&l.id, &o.id), (Seat::XInput(_), Seat::XInput(_)))
+                && self.seat_of(&o.id).is_some()
+                && state_alike(o.state, l.state)
+                && self.known.iter().any(|k| k.id.same(&o.id) && k.twin_of.is_none() && k.active_at + 1 >= polls)
+        });
+        if let Some(o) = partner {
+            self.known[i].twin_of = Some(o.id.clone());
+            self.known[i].disagrees = 0;
+            self.notes.push(format!(
+                "input: {} went down with {} (matching input at the same moment): one pad seen twice (a controller app's virtual pad beside the real one), so it takes no seat of its own",
+                l.name, o.name
+            ));
+            return;
+        }
+        let Some(k) = self.free_seat(live, l.pin) else {
+            if !self.open.is_empty() {
+                self.notes.push(format!("input: {} was used, but no player's seat is open for a controller: it works the focused player's overlay only", l.name));
+            }
+            return;
+        };
+        if let Some(old) = self.seats[k].take() {
+            let name = self.name_of(Some(&old));
+            self.notes.push(format!("input: seat {k}'s controller ({name}) is away, so {} takes it", l.name));
+        }
+        self.seats[k] = Some(l.id.clone());
+        if self.claim_press.len() <= k {
+            self.claim_press.resize(k + 1, None);
+        }
+        if self.tentative.len() <= k {
+            self.tentative.resize(k + 1, false);
+        }
+        self.tentative[k] = false;
+        self.claim_press[k] = (l.state.buttons != 0).then(Instant::now);
+        self.newly_seated.push((k, l.name.clone()));
+    }
+
+    /// Twin `known[i]` (`l`) of controller `of`: it takes `of`'s seat when `of` goes
+    /// (the remapper closed), and is a controller of its own again once it has
+    /// disagreed with `of` for a while.
+    pub(super) fn twin(&mut self, i: usize, l: &Live, of: &Seat, live: &[Live]) {
+        let Some(o) = live.iter().find(|o| o.id.same(of)) else {
+            self.known[i].twin_of = None;
+            if let Some(k) = self.seat_of(of) {
+                self.seats[k] = Some(l.id.clone());
+                self.clear_claim_press(k);
+                self.notes.push(format!("input: {} went away; {}, the same pad seen twice, keeps its seat {k}", self.name_of(Some(of)), l.name));
+            }
+            return;
+        };
+        let k = &mut self.known[i];
+        if l.state.in_use() && !state_alike(l.state, o.state) {
+            k.disagrees += 1;
+        } else if l.state.in_use() {
+            k.disagrees = 0;
+        }
+        if k.disagrees >= TWIN_DISAGREES {
+            k.twin_of = None;
+            k.disagrees = 0;
+            self.notes.push(format!("input: {} isn't {} seen twice after all (their inputs differ): it takes a seat of its own at its next use", l.name, o.name));
+    }
+}
+
+}
+
+pub(super) fn clear_claim_press_for_slot(seats: &[Option<Seat>], claim_press: &mut [Option<Instant>], slot: u32) {
+    for (k, s) in seats.iter().enumerate() {
+        if matches!(s, Some(Seat::XInput(x)) if *x == slot)
+            && let Some(c) = claim_press.get_mut(k)
+        {
+            *c = None;
+        }
+    }
+}
+
+/// Stable non-zero pin key for a HID / evdev device: its unique `Hid::key`, else a
+/// 64-bit FNV-1a hash of its vendor, product, and path.
+pub(super) fn hid_pin_key(h: &Hid, all: &[Hid]) -> u64 {
+    let k = h.key(all);
+    if k != 0 {
+        return k;
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in format!("hid-path:{:04x}:{:04x}:{}", h.vid, h.pid, h.path).bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash.max(1)
+}
+
+/// A HID (evdev) device's seat: its path, and its serial's key unless another device
+/// that's there has the same one (identical pads with one serial number).
+pub(super) fn device_seat(h: &Hid, all: &[Hid]) -> Seat {
+    let shared = all.iter().any(|o| !Arc::ptr_eq(&o.alive, &h.alive) && o.alive.load(Ordering::Relaxed) && o.serial_key == h.serial_key);
+    Seat::Device { path: h.path.clone(), serial: if shared { 0 } else { h.serial_key } }
+}
+

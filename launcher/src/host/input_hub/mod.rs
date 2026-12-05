@@ -1,0 +1,645 @@
+//! A session's input, read once for every copy of the game in it: the controllers
+//! (pad.rs, every API there is), the keyboards and mice apart (Windows' raw input, by
+//! device handle: `RawInput`), and wheels as readers for them come. Each copy that has a
+//! virtual input block (`InputBlock`, `peerparty_protocol::input_shm`) gets what its
+//! `InputAssignment` names written into it (`publish`), and the hook in that copy answers
+//! the game's input calls from it:
+//!
+//! | assignment | the copy's block |
+//! |---|---|
+//! | `All` | `PassThrough`: the game reads the real devices |
+//! | `None` | `BlockAll` |
+//! | `Controller { index }` | `Virtual`: that controller (`Pads::readings`' seat) as its only pad |
+//! | `KeyboardMouse { device_id }` | `Virtual`: that keyboard, and the mouse paired with it (`pair_mouse`; the mouse of the same id unpaired) |
+//! | `KeyboardMouse { ANY_KEYBOARD }` | `Virtual`, no controller: every keyboard and mouse together while its pane has the focus |
+//! | `Wheel { device_id }` | `Virtual`: that wheel |
+//!
+//! While the overlay is open every block says `BlockAll`: the overlay has the input.
+//!
+//! A copy alone (`host::run`) has no block: its hook holds the controllers back while
+//! the overlay shows, as before (`HostMsg::Overlay`).
+
+
+mod raw;
+mod routing;
+mod shm;
+#[cfg(test)]
+mod tests;
+
+#[allow(unused_imports)]
+pub use raw::RawInput;
+#[allow(unused_imports)]
+pub use routing::{
+    Devices, DirectKbTarget, DirectMouseTarget, DirectRouting, Kbm, KbmDeviceInfo, KbmKind,
+    RawEvent, compute_pad_standby, pad_standby_env_enabled, reading_pad, reading_wheel, route,
+    virtual_pad, xinput_buttons,
+};
+#[cfg(test)]
+#[allow(unused_imports)]
+pub use routing::route_profile;
+pub use shm::{InputBlock, InputMapping};
+
+use std::collections::HashMap;
+
+use peerparty_protocol::input_shm::{
+    INPUT_FLAG_CLAIM_PRESS, INPUT_FLAG_PAD_HELD, INPUT_FLAG_PAD_STANDBY, InputMode, InputSnapshot,
+    PaneProjection, VirtualKeyboard, VirtualMouse, VirtualPad, VirtualWheel,
+};
+use peerparty_protocol::session::{ANY_KEYBOARD, InputAssignment};
+
+use super::instance::InstanceConn;
+use super::pad;
+use crate::launch::{InstanceInputMode, InstanceInputs, KbmDeviceBinding};
+
+use routing::{combined_excluding, route_profile_excluding};
+
+/// The session's devices and every copy's block.
+pub struct InputHub {
+    pads: pad::Pads,
+    /// The controllers as last published, and their packet numbers (which change when a
+    /// controller's state does).
+    last_pads: Vec<(pad::State, u32)>,
+    wheels: HashMap<u64, VirtualWheel>,
+    pairs: HashMap<u64, u64>,
+    /// Whether this hub has ensured the process-wide Raw Input thread is running.
+    #[cfg(windows)]
+    raw_started: bool,
+    /// Off Windows (and in tests) the keyboards and mice come in through `apply_raw`.
+    #[cfg(not(windows))]
+    kbm: Kbm,
+    /// The pane the last `publish_session` gave the combined keyboard and mouse.
+    kbm_focus: Option<usize>,
+    /// Per-instance standby latch so copies that started in Standby (or had a tentative
+    /// pad migrate away) never unplug mid-game while their controller port remains open.
+    standby_latched: Vec<bool>,
+    /// Cached `PEERPARTY_PAD_STANDBY` setting (true unless explicitly disabled).
+    standby_enabled: bool,
+}
+
+impl InputHub {
+    pub fn new() -> InputHub {
+        InputHub {
+            pads: pad::Pads::new(),
+            last_pads: Vec::new(),
+            wheels: HashMap::new(),
+            pairs: HashMap::new(),
+            #[cfg(windows)]
+            raw_started: false,
+            #[cfg(not(windows))]
+            kbm: Kbm::default(),
+            kbm_focus: None,
+            standby_latched: Vec::new(),
+            standby_enabled: pad_standby_env_enabled(),
+        }
+    }
+
+    /// Builds the initial `InputSnapshot` for split-screen slot `slot` (including
+    /// pre-seated controllers or `INPUT_FLAG_PAD_STANDBY`) so its `InputBlock` can be
+    /// published before the game process executes its first instruction.
+    pub fn initial_snapshot_for_slot(
+        &mut self,
+        slot: usize,
+        profiles: &[InstanceInputs],
+        seat_map: &[Vec<usize>],
+    ) -> InputSnapshot {
+        let devices = self.devices();
+        let has_any_physical_pad = self.pads.has_any_physical_pad();
+        let prof = profiles.get(slot).cloned().unwrap_or_default();
+        let flat_seats = seat_map.get(slot).map(Vec::as_slice).unwrap_or(&[]);
+        let mut snapshot = route_profile_excluding(
+            &prof,
+            flat_seats,
+            false,
+            false,
+            false,
+            None,
+            PaneProjection::default(),
+            PaneProjection::default(),
+            &devices,
+            &[],
+            &[],
+        );
+        if self.standby_latched.len() <= slot {
+            self.standby_latched.resize(slot + 1, false);
+        }
+        if compute_pad_standby(
+            &prof,
+            snapshot.any_pad_connected(),
+            has_any_physical_pad,
+            self.standby_enabled,
+            &mut self.standby_latched[slot],
+        ) {
+            snapshot.flags |= INPUT_FLAG_PAD_STANDBY;
+        }
+        snapshot
+    }
+
+    /// The controllers, for the overlay (it reads them while open, and for its buttons).
+    pub fn pads(&mut self) -> &mut pad::Pads {
+        &mut self.pads
+    }
+
+    /// Remaps cached `last_pads` entries when `seat_map` renumbers flat seats.
+    pub fn remap_last_pads(&mut self, new_len: usize, old_to_new: &[(usize, usize)]) {
+        let mut next = vec![(pad::State::default(), 0u32); new_len];
+        for &(old, new) in old_to_new {
+            if new < new_len && let Some(prev) = self.last_pads.get(old) {
+                next[new] = prev.clone();
+            }
+        }
+        self.last_pads = next;
+    }
+
+    /// Mouse `mouse` goes with keyboard `keyboard` (`InputAssignment::KeyboardMouse`),
+    /// as the session's player picks them.
+    #[allow(dead_code)]
+    pub fn pair_mouse(&mut self, keyboard: u64, mouse: u64) {
+        self.pairs.insert(keyboard, mouse);
+    }
+
+    /// A wheel's state, from its reader.
+    #[allow(dead_code)]
+    pub fn set_wheel(&mut self, device: u64, wheel: VirtualWheel) {
+        self.wheels.insert(device, wheel);
+    }
+
+    /// Whether Windows reported a device arrival/removal (`WM_DEVICECHANGE`) since the last
+    /// check, used to wake XInput polling immediately when a wireless controller turns on.
+    pub fn take_device_changed(&self) -> bool {
+        #[cfg(windows)]
+        {
+            raw::DEVICE_CHANGED.swap(false, std::sync::atomic::Ordering::AcqRel)
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    /// Starts telling keyboards and mice apart (raw input, on this thread's window
+    /// messages), for copies given one.
+    fn want_kbm(&mut self) {
+        #[cfg(windows)]
+        if !self.raw_started {
+            // Reuse the single process-wide Raw Input thread so session start/exit
+            // never clobbers or removes global `RegisterRawInputDevices` registration.
+            raw::ensure_global_monitor();
+            self.raw_started = true;
+        }
+    }
+
+    /// A keyboard or mouse event from a reader other than Windows' raw input.
+    #[cfg(not(windows))]
+    #[allow(dead_code)]
+    pub fn apply_raw(&mut self, e: RawEvent) {
+        self.kbm.apply(e);
+    }
+
+    fn with_kbm<T>(&mut self, f: impl FnOnce(&mut Kbm) -> T) -> T {
+        #[cfg(windows)]
+        {
+            let mut kbm = raw_kbm().lock().unwrap_or_else(|e| e.into_inner());
+            f(&mut kbm)
+        }
+        #[cfg(not(windows))]
+        {
+            f(&mut self.kbm)
+        }
+    }
+
+    /// Keys and mouse buttons pressed so far (`Kbm::presses`).
+    pub fn kbm_presses(&mut self) -> u64 {
+        self.with_kbm(|k| k.presses)
+    }
+
+    /// Non-modifier keyboard keys pressed so far (`Kbm::key_presses`).
+    pub fn kbm_key_presses(&mut self) -> u64 {
+        self.with_kbm(|k| k.key_presses)
+    }
+
+    /// Key and button events so far (`Kbm::others`).
+    pub fn kbm_others(&mut self) -> u64 {
+        self.with_kbm(|k| k.others)
+    }
+
+    /// The pane the last whole publish gave the combined keyboard and mouse, if any.
+    #[allow(dead_code)]
+    pub fn kbm_focus(&self) -> Option<usize> {
+        self.kbm_focus
+    }
+
+    /// The devices now: the controllers as the last poll read them (a packet number
+    /// moves on for each one whose state changed), the keyboards and mice, the wheels.
+    pub fn devices(&mut self) -> Devices {
+        let readings = self.pads.readings();
+        self.last_pads.resize(readings.len(), (pad::State::default(), 0));
+        let mut pads = Vec::with_capacity(readings.len());
+        let mut pad_wheels = Vec::with_capacity(readings.len());
+        let mut pad_names = Vec::with_capacity(readings.len());
+        let mut pad_claim_press = Vec::with_capacity(readings.len());
+        for (r, (last, packet)) in readings.iter().zip(self.last_pads.iter_mut()) {
+            // A seat whose controller is away: its copy has no controller meanwhile.
+            let Some(r) = r else {
+                pads.push(VirtualPad::default());
+                pad_wheels.push(None);
+                pad_names.push(None);
+                pad_claim_press.push(false);
+                continue;
+            };
+            if r.state != *last {
+                *last = r.state;
+                *packet = packet.wrapping_add(1);
+            }
+            pads.push(reading_pad(r, *packet));
+            pad_wheels.push(reading_wheel(r));
+            pad_names.push(Some(r.name.clone()));
+            pad_claim_press.push(r.claim_press);
+        }
+        let (keyboards, mice) = self.with_kbm(|k| (k.keyboards.clone(), k.mice.clone()));
+        Devices { pads, pad_wheels, pad_names, pad_claim_press, keyboards, mice, wheels: self.wheels.clone(), pairs: self.pairs.clone() }
+    }
+
+    /// Updates the lock-free direct routing table used by the dedicated high-priority
+    /// Raw Input thread so pinned keyboards and mice write straight into SHM and post
+    /// directly to their target game windows with zero host-tick wait.
+    pub fn set_direct_routing(&mut self, routing: DirectRouting) {
+        if !routing.keyboards.is_empty() || !routing.mice.is_empty() || routing.shared_mouse.is_some() {
+            self.want_kbm();
+        }
+        #[cfg(windows)]
+        raw::set_routing(routing);
+        #[cfg(not(windows))]
+        let _ = routing;
+    }
+
+    /// Consumes a pending per-keyboard overlay open request (e.g. `Shift+Tab` pressed on
+    /// Keyboard #2 opens Keyboard #2's instance overlay while other copies keep playing).
+    pub fn take_overlay_hotkey_instance(&self) -> Option<usize> {
+        #[cfg(windows)]
+        {
+            raw::take_overlay_instance()
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+
+    /// Fast mouse/keyboard publish for composable `InstanceInputs` profiles (runs between
+    /// full ticks when only mouse/keyboard moved).
+    #[allow(clippy::too_many_arguments)]
+    pub fn publish_kbm_profiles(
+        &mut self,
+        instances: &mut [InstanceConn],
+        profiles: &[InstanceInputs],
+        focus: Option<usize>,
+        multi_mouse: bool,
+        focus_cursor: Option<(i32, i32)>,
+        focus_pane: PaneProjection,
+    ) {
+        self.kbm_focus = focus;
+        let pinned_kbs: Vec<u64> = profiles
+            .iter()
+            .enumerate()
+            .filter(|&(i, p)| p.mode != InstanceInputMode::WatchOnly && instances.get(i).is_some_and(|inst| !inst.gone))
+            .filter_map(|(_, p)| match p.keyboard { KbmDeviceBinding::Pinned(k) => Some(k), _ => None })
+            .collect();
+        let pinned_mice: Vec<u64> = profiles
+            .iter()
+            .enumerate()
+            .filter(|&(i, p)| p.mode != InstanceInputMode::WatchOnly && instances.get(i).is_some_and(|inst| !inst.gone))
+            .filter_map(|(_, p)| match p.mouse { KbmDeviceBinding::Pinned(m) => Some(m), _ => None })
+            .collect();
+        let idle_pane = PaneProjection { compositor_hwnd: focus_pane.compositor_hwnd, ..Default::default() };
+        self.with_kbm(|k| {
+            for (idx, inst) in instances.iter_mut().enumerate() {
+                let Some(block) = inst.input.as_mut() else { continue };
+                let Some(mut s) = block.last.filter(|s| s.mode == InputMode::Virtual) else { continue };
+                let Some(prof) = profiles.get(idx) else { continue };
+                if prof.mode == InstanceInputMode::WatchOnly {
+                    continue;
+                }
+                let is_focus = focus == Some(idx);
+                s.pane = idle_pane;
+                match prof.keyboard {
+                    KbmDeviceBinding::None => s.keyboard = VirtualKeyboard::default(),
+                    KbmDeviceBinding::Shared => {
+                        if is_focus {
+                            let (kb, _) = combined_excluding(&k.keyboards, &k.mice, focus_cursor, &pinned_kbs, &pinned_mice);
+                            s.keyboard = kb;
+                        } else {
+                            s.keyboard = VirtualKeyboard::default();
+                        }
+                    }
+                    KbmDeviceBinding::Pinned(kb_key) => {
+                        let mut kb = k.keyboards.get(&kb_key).copied().unwrap_or_default();
+                        kb.active = true;
+                        kb.device_key = kb_key;
+                        s.keyboard = kb;
+                    }
+                }
+                match prof.mouse {
+                    KbmDeviceBinding::None => s.mouse = VirtualMouse::default(),
+                    KbmDeviceBinding::Shared => {
+                        if is_focus {
+                            let (_, mut ms) = combined_excluding(&k.keyboards, &k.mice, focus_cursor, &pinned_kbs, &pinned_mice);
+                            ms.virtual_cursor = multi_mouse;
+                            s.mouse = ms;
+                            if !multi_mouse {
+                                s.pane = focus_pane;
+                            }
+                        } else {
+                            s.mouse = VirtualMouse::default();
+                        }
+                    }
+                    KbmDeviceBinding::Pinned(ms_key) => {
+                        let mut ms = k.mice.get(&ms_key).copied().unwrap_or_default();
+                        ms.active = true;
+                        ms.device_key = ms_key;
+                        ms.virtual_cursor = multi_mouse;
+                        s.mouse = ms;
+                        if !multi_mouse && is_focus {
+                            s.pane = focus_pane;
+                        }
+                    }
+                }
+                block.publish(&s);
+            }
+        });
+    }
+
+    /// Full session publish using composable `InstanceInputs` profiles and per-instance
+    /// `seat_map` (`0..=8` flat controller seats per instance).
+    #[allow(clippy::too_many_arguments)]
+    pub fn publish_session_profiles(
+        &mut self,
+        instances: &mut [InstanceConn],
+        profiles: &[InstanceInputs],
+        seat_map: &[Vec<usize>],
+        open: &[bool],
+        pads_held: &[bool],
+        focus: Option<usize>,
+        multi_mouse: bool,
+        focus_cursor: Option<(i32, i32)>,
+        focus_pane: PaneProjection,
+    ) {
+        if !instances.iter().any(|i| i.input.is_some()) {
+            return;
+        }
+        let any_kbm = focus.is_some() || profiles.iter().any(InstanceInputs::has_pinned_kbm);
+        if any_kbm {
+            self.want_kbm();
+        }
+        let mut pinned_mice_bounds: Vec<u64> = Vec::new();
+        for (idx, inst) in instances.iter().enumerate() {
+            if inst.input.is_none() {
+                continue;
+            }
+            if let Some(prof) = profiles.get(idx)
+                && let KbmDeviceBinding::Pinned(ms_key) = prof.mouse
+                && let Some((w, h)) = inst.screen_size()
+            {
+                pinned_mice_bounds.push(ms_key);
+                self.with_kbm(|k| k.set_bounds(ms_key, w, h));
+            }
+        }
+        if multi_mouse
+            && let Some(f) = focus
+            && profiles.get(f).is_some_and(|p| p.mouse == KbmDeviceBinding::Shared)
+            && let Some((w, h)) = instances.get(f).and_then(|inst| inst.screen_size())
+        {
+            self.with_kbm(|k| {
+                let unpinned: Vec<u64> = k.mice.keys().copied().filter(|id| !pinned_mice_bounds.contains(id)).collect();
+                for id in unpinned {
+                    k.set_bounds(id, w, h);
+                }
+            });
+        }
+        let devices = self.devices();
+        let has_any_physical_pad = self.pads.has_any_physical_pad();
+        if self.standby_latched.len() < instances.len() {
+            self.standby_latched.resize(instances.len(), false);
+        }
+        let is_open = |i: usize| open.get(i).copied().unwrap_or(false);
+        let is_held = |i: usize| pads_held.get(i).copied().unwrap_or(false);
+        self.kbm_focus = focus.filter(|&f| !is_open(f));
+        let pinned_kbs: Vec<u64> = profiles
+            .iter()
+            .enumerate()
+            .filter(|&(i, p)| p.mode != InstanceInputMode::WatchOnly && instances.get(i).is_some_and(|inst| !inst.gone))
+            .filter_map(|(_, p)| match p.keyboard { KbmDeviceBinding::Pinned(k) => Some(k), _ => None })
+            .collect();
+        let pinned_mice: Vec<u64> = profiles
+            .iter()
+            .enumerate()
+            .filter(|&(i, p)| p.mode != InstanceInputMode::WatchOnly && instances.get(i).is_some_and(|inst| !inst.gone))
+            .filter_map(|(_, p)| match p.mouse { KbmDeviceBinding::Pinned(m) => Some(m), _ => None })
+            .collect();
+        let idle_pane = PaneProjection { compositor_hwnd: focus_pane.compositor_hwnd, ..Default::default() };
+        for (idx, inst) in instances.iter_mut().enumerate() {
+            let prof = profiles.get(idx).cloned().unwrap_or_default();
+            let flat_seats = seat_map.get(idx).map(Vec::as_slice).unwrap_or(&[]);
+            let mut snapshot = route_profile_excluding(
+                &prof,
+                flat_seats,
+                is_open(idx),
+                self.kbm_focus == Some(idx),
+                multi_mouse,
+                focus_cursor,
+                focus_pane,
+                idle_pane,
+                &devices,
+                &pinned_kbs,
+                &pinned_mice,
+            );
+            if snapshot.mode == InputMode::Virtual
+                && compute_pad_standby(
+                    &prof,
+                    snapshot.any_pad_connected(),
+                    has_any_physical_pad,
+                    self.standby_enabled,
+                    &mut self.standby_latched[idx],
+                )
+            {
+                snapshot.flags |= INPUT_FLAG_PAD_STANDBY;
+            }
+            if is_held(idx) {
+                apply_pad_held(&mut snapshot);
+            }
+            if let Some(block) = inst.input.as_mut() {
+                block.publish(&snapshot);
+                if block.note_pad(&snapshot) {
+                    let names: Vec<String> = flat_seats
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(port, &flat)| {
+                            let p = snapshot.pad_at(port).filter(|p| p.connected)?;
+                            let name = devices.pad_names.get(flat).and_then(|n| n.as_deref()).unwrap_or("pad");
+                            Some(format!("port {port}={name} (xinput={:?}, hid={:#x}, wgi={:#x})", p.xinput_slot, p.hid_key, p.wgi_id))
+                        })
+                        .collect();
+                    let text = if names.is_empty() && snapshot.is_pad_standby() {
+                        "input: this copy's controller moved away; staying in cloaked standby at rest".into()
+                    } else if names.is_empty() {
+                        "input: this copy's controller(s) went away".into()
+                    } else {
+                        format!("input: this copy's controller(s): {}", names.join(", "))
+                    };
+                    inst.send(&peerparty_protocol::ipc::HostMsg::Note { text });
+                    inst.send(&peerparty_protocol::ipc::HostMsg::DevicesChanged);
+                }
+            }
+        }
+    }
+
+    /// Writes each copy's block from its assignment (`route`). A copy given a keyboard
+    /// and mouse starts the raw input reader; its mouse's cursor is kept inside the
+    /// copy's screen.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn publish(&mut self, instances: &mut [InstanceConn], overlay_open: bool) {
+        let open = vec![overlay_open; instances.len()];
+        let held = vec![false; instances.len()];
+        self.publish_session(instances, &open, &held, None, None, PaneProjection::default());
+    }
+
+    /// Writes each copy's block from its assignment (`route`; `open[i]`: copy `i`'s
+    /// overlay is open, and has its input; `pads_held[i]`: buttons from an overlay close
+    /// or seat swap are still held), and in a split-screen session (`focus: Some(i)`) also
+    /// routes combined keyboard and mouse state to the focused pane (a controller player's,
+    /// or the keyboard player's: `ANY_KEYBOARD`) while keeping unfocused panes isolated.
+    pub fn publish_session(
+        &mut self,
+        instances: &mut [InstanceConn],
+        open: &[bool],
+        pads_held: &[bool],
+        focus: Option<usize>,
+        focus_cursor: Option<(i32, i32)>,
+        focus_pane: PaneProjection,
+    ) {
+        if !instances.iter().any(|i| i.input.is_some()) {
+            return;
+        }
+        if focus.is_some() {
+            self.want_kbm();
+        }
+        for inst in instances.iter().filter(|i| i.input.is_some()) {
+            if let InputAssignment::KeyboardMouse { device_id } = inst.spec.input_assignment
+                && device_id != ANY_KEYBOARD
+            {
+                self.want_kbm();
+                let mouse = self.pairs.get(&device_id).copied().unwrap_or(device_id);
+                if let Some((w, h)) = inst.screen_size() {
+                    self.with_kbm(|k| k.set_bounds(mouse, w, h));
+                }
+            }
+        }
+        let devices = self.devices();
+        let is_open = |i: usize| open.get(i).copied().unwrap_or(false);
+        let is_held = |i: usize| pads_held.get(i).copied().unwrap_or(false);
+        self.kbm_focus = focus.filter(|&f| !is_open(f));
+        let focused_kbm = self.kbm_focus.map(|_| devices.combined_kbm(focus_cursor));
+        let idle_pane = PaneProjection { compositor_hwnd: focus_pane.compositor_hwnd, ..Default::default() };
+        for (idx, inst) in instances.iter_mut().enumerate() {
+            let mut snapshot = route(&inst.spec.input_assignment, is_open(idx), &devices);
+            if is_held(idx) {
+                apply_pad_held(&mut snapshot);
+            }
+            snapshot.pane = idle_pane;
+            if let Some((kb, ms)) = focused_kbm
+                && focus == Some(idx)
+                && matches!(inst.spec.input_assignment, InputAssignment::Controller { .. } | InputAssignment::KeyboardMouse { device_id: ANY_KEYBOARD })
+            {
+                snapshot.keyboard = kb;
+                snapshot.mouse = ms;
+                snapshot.pane = focus_pane;
+            }
+            if let Some(block) = inst.input.as_mut() {
+                block.publish(&snapshot);
+                if block.note_pad(&snapshot) {
+                    let (seat_idx, seat_name) = match inst.spec.input_assignment {
+                        InputAssignment::Controller { index } => (
+                            Some(index),
+                            usize::try_from(index)
+                                .ok()
+                                .and_then(|i| devices.pad_names.get(i))
+                                .and_then(|n| n.as_deref()),
+                        ),
+                        _ => (None, None),
+                    };
+                    let text = match (snapshot.pad.connected, seat_idx, seat_name) {
+                        (true, Some(seat), Some(name)) => format!(
+                            "input: this copy's controller (seat {seat}) is {name} (xinput_slot={:?}, hid_key={:#x})",
+                            snapshot.pad.xinput_slot, snapshot.pad.hid_key
+                        ),
+                        (true, _, _) => format!(
+                            "input: this copy's controller connected (xinput_slot={:?}, hid_key={:#x})",
+                            snapshot.pad.xinput_slot, snapshot.pad.hid_key
+                        ),
+                        (false, Some(seat), _) => format!("input: this copy's controller (seat {seat}) went away"),
+                        (false, None, _) => "input: this copy's controller went away".into(),
+                    };
+                    inst.send(&peerparty_protocol::ipc::HostMsg::Note { text });
+                    inst.send(&peerparty_protocol::ipc::HostMsg::DevicesChanged);
+                }
+            }
+        }
+    }
+}
+
+/// Holds all controller ports at rest after an overlay close or seat swap while keeping
+/// `connected`, `xinput_slot`, `hid_key`, and `wgi_id` intact for seat tracking.
+fn apply_pad_held(snapshot: &mut InputSnapshot) {
+    if snapshot.mode != InputMode::Virtual {
+        return;
+    }
+    snapshot.flags |= INPUT_FLAG_PAD_HELD;
+    snapshot.flags &= !INPUT_FLAG_CLAIM_PRESS;
+    snapshot.pad_claim_mask = 0;
+    let zero = |p: &mut VirtualPad| {
+        p.buttons = 0;
+        p.left_trigger = 0;
+        p.right_trigger = 0;
+        p.thumb_lx = 0;
+        p.thumb_ly = 0;
+        p.thumb_rx = 0;
+        p.thumb_ry = 0;
+    };
+    zero(&mut snapshot.pad);
+    for p in &mut snapshot.pads {
+        zero(p);
+    }
+}
+
+/// Enumerates all connected physical keyboards and mice with friendly product names and
+/// live Touch-to-Identify activity readouts (safe to call from the launcher UI or overlay).
+pub fn list_kbm_devices() -> Vec<KbmDeviceInfo> {
+    #[cfg(windows)]
+    {
+        raw::list_devices()
+    }
+    #[cfg(unix)]
+    {
+        crate::backend::linux::pads::list_kbm_devices()
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        Vec::new()
+    }
+}
+
+/// Starts the background Raw Input listener for Touch-to-Identify in the launcher UI
+/// (idempotent; shares the same dedicated thread).
+#[cfg(windows)]
+pub fn ensure_kbm_monitor() {
+    raw::ensure_global_monitor();
+}
+
+#[cfg(not(windows))]
+pub fn ensure_kbm_monitor() {}
+
+/// The keyboards and mice raw input has seen, written by `RawInput`'s dedicated thread.
+#[cfg(windows)]
+fn raw_kbm() -> &'static std::sync::Mutex<Kbm> {
+    static KBM: std::sync::OnceLock<std::sync::Mutex<Kbm>> = std::sync::OnceLock::new();
+    KBM.get_or_init(Default::default)
+}
