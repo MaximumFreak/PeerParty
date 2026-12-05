@@ -52,11 +52,14 @@ pub fn is_steamos_os_release(content: &str) -> bool {
         let Some((k, v)) = line.split_once('=') else { continue };
         let key = k.trim();
         let val = v.trim().trim_matches('"').trim_matches('\'').trim();
-        if key == "ID" && val.eq_ignore_ascii_case("steamos") {
+        if key == "ID" && (val.eq_ignore_ascii_case("steamos") || val.eq_ignore_ascii_case("chimeraos")) {
             return true;
         }
-        if key == "VARIANT_ID" && val.eq_ignore_ascii_case("steamdeck") {
-            return true;
+        if key == "VARIANT_ID" {
+            let lower = val.to_ascii_lowercase();
+            if lower == "steamdeck" || lower.contains("deck") || lower.contains("handheld") {
+                return true;
+            }
         }
         if key == "ID_LIKE" && val.split_whitespace().any(|tok| tok.eq_ignore_ascii_case("steamos")) {
             return true;
@@ -80,6 +83,37 @@ pub fn is_steamos_env(os_release: Option<&str>, steam_deck_env: Option<&str>, dm
         }
     }
     false
+}
+
+/// Whether focusing a text input should invoke Steam's native On-Screen Keyboard (OSK).
+pub fn should_open_steam_keyboard(pad_mode: bool, in_gamescope: bool, on_steamos: bool, wants_kb: bool) -> bool {
+    wants_kb && pad_mode && (in_gamescope || on_steamos)
+}
+
+/// Invokes Steam's native on-screen keyboard (`steam://open/keyboard`) on a short-lived
+/// worker thread so the UI never blocks and the child process is always reaped (no zombies).
+/// Only falls back to `xdg-open` inside Gamescope so desktop sessions never cold-launch Steam.
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+pub fn open_steam_keyboard(in_gamescope: bool) {
+    #[cfg(target_os = "linux")]
+    let _ = std::thread::Builder::new().name("peerparty-osk".into()).spawn(move || {
+        use std::process::{Command, Stdio};
+        let ok = Command::new("steam")
+            .args(["-ifrunning", "steam://open/keyboard"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ok && in_gamescope {
+            let _ = Command::new("xdg-open")
+                .arg("steam://open/keyboard")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    });
 }
 
 /// Returns true when running on SteamOS (e.g. Steam Deck Desktop or Gaming Mode).
@@ -440,6 +474,9 @@ fn render_grid_art(w: u32, h: u32, icon_size: usize) -> Vec<u8> {
             px[idx + 3] = 255;
         }
     }
+    if icon_size == 0 {
+        return px;
+    }
     let emblem = icon_art::icon_rgba(icon_size);
     let ox = (w as usize).saturating_sub(icon_size) / 2;
     let oy = (h as usize).saturating_sub(icon_size) / 2;
@@ -462,6 +499,30 @@ fn render_grid_art(w: u32, h: u32, icon_size: usize) -> Vec<u8> {
                 let fg = f32::from(emblem[s + c]);
                 px[d + c] = (fg * a + bg * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
             }
+        }
+    }
+    px
+}
+
+/// Renders a transparent Steam hero logo (`w` x `h` RGBA) with the PeerParty emblem
+/// centred on a clear background so SteamOS Gaming Mode composites it cleanly over
+/// `grid-hero.png` without colliding with plain-text fallback titles.
+fn render_logo_art(w: u32, h: u32, icon_size: usize) -> Vec<u8> {
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    let emblem = icon_art::icon_rgba(icon_size);
+    let ox = (w as usize).saturating_sub(icon_size) / 2;
+    let oy = (h as usize).saturating_sub(icon_size) / 2;
+    for y in 0..icon_size {
+        if oy + y >= h as usize {
+            break;
+        }
+        for x in 0..icon_size {
+            if ox + x >= w as usize {
+                break;
+            }
+            let s = (y * icon_size + x) * 4;
+            let d = ((oy + y) * w as usize + (ox + x)) * 4;
+            px[d..d + 4].copy_from_slice(&emblem[s..s + 4]);
         }
     }
     px
@@ -491,8 +552,12 @@ fn write_artwork(install_dir: &Path, icon_dir: &Path) -> Result<(), String> {
     let wide = render_grid_art(920, 430, 220);
     write_png(&install_dir.join("grid-wide.png"), &wide, 920, 430)?;
 
-    let hero = render_grid_art(1920, 620, 320);
+    // Hero backdrop omits the center emblem so `{appid}_logo.png` floats cleanly on top.
+    let hero = render_grid_art(1920, 620, 0);
     write_png(&install_dir.join("grid-hero.png"), &hero, 1920, 620)?;
+
+    let logo = render_logo_art(512, 256, 200);
+    write_png(&install_dir.join("grid-logo.png"), &logo, 512, 256)?;
     Ok(())
 }
 
@@ -643,6 +708,7 @@ pub fn install_to(paths: &InstallPaths) -> Result<InstallReport, String> {
                 ("grid-capsule.png", format!("{appid}p.png")),
                 ("grid-wide.png", format!("{appid}.png")),
                 ("grid-hero.png", format!("{appid}_hero.png")),
+                ("grid-logo.png", format!("{appid}_logo.png")),
                 ("peerparty.png", format!("{appid}_icon.png")),
             ];
             for (src_name, dst_name) in art_map {
@@ -702,6 +768,8 @@ mod tests {
         assert!(is_steamos_os_release("NAME=\"SteamOS\"\nID=steamos\nVERSION_ID=3.6\n"));
         assert!(is_steamos_os_release("ID=\"steamos\"\n"));
         assert!(is_steamos_os_release("ID=arch\nVARIANT_ID=steamdeck\n"));
+        assert!(is_steamos_os_release("ID=bazzite\nVARIANT_ID=bazzite-deck\n"));
+        assert!(is_steamos_os_release("ID=chimeraos\n"));
         assert!(is_steamos_os_release("ID=holo\nID_LIKE=\"arch steamos\"\n"));
         assert!(!is_steamos_os_release("NAME=\"Ubuntu\"\nID=ubuntu\n"));
         assert!(!is_steamos_os_release("# ID=steamos\nID=fedora\n"));
@@ -858,6 +926,7 @@ mod tests {
         assert!(paths.install_dir.join("grid-capsule.png").is_file());
         assert!(paths.install_dir.join("grid-wide.png").is_file());
         assert!(paths.install_dir.join("grid-hero.png").is_file());
+        assert!(paths.install_dir.join("grid-logo.png").is_file());
 
         let desktop = fs::read_to_string(paths.apps_dir.join("peerparty.desktop")).unwrap();
         assert!(desktop.contains("Name=PeerParty"));
@@ -871,6 +940,7 @@ mod tests {
         assert!(grid.join(format!("{appid}p.png")).is_file());
         assert!(grid.join(format!("{appid}.png")).is_file());
         assert!(grid.join(format!("{appid}_hero.png")).is_file());
+        assert!(grid.join(format!("{appid}_logo.png")).is_file());
         assert!(grid.join(format!("{appid}_icon.png")).is_file());
 
         // Re-running when already executing from install_dir must succeed without self-truncation.

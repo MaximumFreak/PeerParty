@@ -13,6 +13,8 @@ impl App {
         self.nav.pads.set_front(front);
         let now = Instant::now();
         let held = if front { self.nav.pads.held() } else { 0 };
+        let ry = if front { self.nav.pads.right_stick_y() } else { 0.0 };
+        self.nav.pad_scroll_y = 0.0;
         if self.nav.recording.is_some() {
             if front {
                 self.record_chord(held, now);
@@ -20,14 +22,26 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
             return;
         }
-        if self.nav.binding_input.is_some() || self.input_stage.is_some() {
+        if self.nav.binding_input.is_some() || self.input_stage.as_ref().is_some_and(|s| s.wizard_active()) {
             ctx.request_repaint_after(std::time::Duration::from_millis(40));
             return;
         }
         let (b, pressed) = self.nav.pad_gate.filter(front, held, now);
+        let ry_gated = self.nav.pad_gate.filter_axis(front, ry, 0.25, now);
         if !front {
             self.nav.repeat.reset();
             return;
+        }
+        let stage_scrolling = self.input_stage.as_ref().is_none_or(|s| !s.wizard_active() && !s.is_closing());
+        if ry_gated.abs() > 0.25 && self.welcome.is_none() && stage_scrolling {
+            let norm = ((ry_gated.abs() - 0.25) / 0.75).clamp(0.0, 1.0);
+            self.nav.pad_scroll_y = ry_gated.signum() * norm.powf(1.5) * 1400.0;
+            self.nav.pad_mode = true;
+            widgets::set_nav_mode(true);
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
+        if let Some(stage) = self.input_stage.as_mut() {
+            stage.pad_scroll_vel = self.nav.pad_scroll_y;
         }
         let dirs = b & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT);
         let fire = pressed | self.nav.repeat.step(dirs, now);
@@ -43,6 +57,39 @@ impl App {
                 raw.events.push(egui::Event::Key { key: k, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE });
             }
         };
+        // Full controller navigation inside the Input Stage modal (when not running the
+        // press-to-assign wizard): B steps through dismiss_step (selected -> close), and
+        // D-pad / Left Stick / A drive all presets, dock devices, and instance cards.
+        if let Some(stage) = self.input_stage.as_mut() {
+            if stage.is_closing() {
+                return;
+            }
+            if fire & pad::EAST != 0 {
+                if popup {
+                    key(raw, Key::Escape);
+                } else if stage.dismiss_step() {
+                    if theme::effects() {
+                        stage.begin_close();
+                    } else {
+                        self.input_stage = None;
+                        if let Some(prev) = self.nav.saved_focus.take() {
+                            ctx.memory_mut(|m| m.request_focus(prev));
+                        } else {
+                            self.nav.focus_configure = true;
+                        }
+                    }
+                    ctx.request_repaint();
+                }
+                return;
+            }
+            if focused.is_none() && fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0 {
+                stage.request_focus_first();
+                ctx.request_repaint();
+                return;
+            }
+            self.keys_for(raw, fire, &key);
+            return;
+        }
         // B dismisses a problem's snack first.
         if fire & pad::EAST != 0 && !popup && self.welcome.is_none() && self.snack.as_ref().is_some_and(|s| !s.ok) {
             self.snack = None;
@@ -74,6 +121,17 @@ impl App {
             self.open_view(View::ALL[(i + 1) % View::ALL.len()], true);
             return;
         }
+        if fire & pad::START != 0
+            && !popup
+            && self.view == View::Library
+            && !focused.is_some_and(|id| self.lib.top_bar_ids.contains(&id))
+        {
+            if let Some(k) = self.lib.selected.clone() {
+                self.nav.pad_gate.played(now);
+                self.play(&k);
+                return;
+            }
+        }
         if fire & (pad::LB | pad::RB) != 0 && !popup {
             let d = if fire & pad::RB != 0 { 1 } else { -1 };
             match self.view {
@@ -92,8 +150,13 @@ impl App {
             if popup {
                 key(raw, Key::Escape);
             } else if let Some(id) = focused {
+                let typing = ctx.egui_wants_keyboard_input();
                 ctx.memory_mut(|m| m.surrender_focus(id));
-                if self.view != View::Library {
+                if typing {
+                    if self.view != View::Library {
+                        self.nav.focus_first = true;
+                    }
+                } else if self.view != View::Library {
                     self.open_view(View::Library, false);
                 }
             } else if self.view != View::Library {
@@ -105,6 +168,9 @@ impl App {
             }
             return;
         }
+        if fire & pad::SOUTH != 0 && !popup && ctx.egui_wants_keyboard_input() {
+            self.trigger_osk_now(ctx);
+        }
         let in_grid = self.view == View::Library && focused.is_none();
         if in_grid {
             if fire & pad::WEST != 0 && self.lib.selected.is_some() {
@@ -112,6 +178,12 @@ impl App {
                 return;
             }
             self.nav.pad_fire |= fire;
+            return;
+        }
+        // If Play Together or Settings lost focus (e.g. after switching back from a popup),
+        // any directional or confirm press lands focus cleanly on the page's first control.
+        if self.view != View::Library && focused.is_none() && fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0 {
+            self.nav.focus_first = true;
             return;
         }
         // Down from the library's top bar goes back to the grid.
@@ -271,6 +343,7 @@ impl App {
     /// (matching the in-session zoom-out top tab bar via `shell_chrome` so out-of-game and
     /// in-game are literally one continuous shell).
     pub(super) fn unified_top_bar(&mut self, ui: &mut egui::Ui) {
+        self.nav.shell_bar_ids.clear();
         let full = ui.max_rect();
         #[cfg(windows)]
         {
@@ -294,7 +367,9 @@ impl App {
                     View::Library if !self.lib.entries.is_empty() => Some(self.lib.entries.len().to_string()),
                     _ => None,
                 };
-                if shell_chrome::tab_pill_in_strip(ui, &mut tab_strip, Some(v.icon()), v.name(), badge.as_deref(), false, active).clicked() {
+                let tab_r = shell_chrome::tab_pill_in_strip(ui, &mut tab_strip, Some(v.icon()), v.name(), badge.as_deref(), false, active);
+                self.nav.shell_bar_ids.insert(tab_r.id);
+                if tab_r.clicked() {
                     self.open_view(v, false);
                 }
             }
@@ -319,17 +394,22 @@ impl App {
                 if !self.sessions.sessions.is_empty() || !self.sessions.pending.is_empty() {
                     if !self.sessions.sessions.is_empty() {
                         if !self.sessions.confirm_close {
-                            if widgets::button(ui, Some(Icon::Close), t!("nav.close_all"), widgets::Kind::Secondary).clicked() {
+                            let r = widgets::button(ui, Some(Icon::Close), t!("nav.close_all"), widgets::Kind::Secondary);
+                            self.nav.shell_bar_ids.insert(r.id);
+                            if r.clicked() {
                                 self.sessions.confirm_close = true;
                                 self.sessions.confirm_close_focus = widgets::nav_mode();
                             }
                         } else {
-                            if widgets::button(ui, Some(Icon::Close), t!("nav.close_all_confirm"), widgets::Kind::Danger).clicked() {
+                            let r = widgets::button(ui, Some(Icon::Close), t!("nav.close_all_confirm"), widgets::Kind::Danger);
+                            self.nav.shell_bar_ids.insert(r.id);
+                            if r.clicked() {
                                 close_all = true;
                                 self.sessions.confirm_close = false;
                                 self.sessions.confirm_close_focus = false;
                             }
                             let cancel = widgets::button(ui, None, t!("common.cancel"), widgets::Kind::Ghost);
+                            self.nav.shell_bar_ids.insert(cancel.id);
                             if std::mem::take(&mut self.sessions.confirm_close_focus) {
                                 cancel.request_focus();
                             }
@@ -337,19 +417,23 @@ impl App {
                                 self.sessions.confirm_close = false;
                             }
                         }
-                        if widgets::button(ui, Some(Icon::People), t!("nav.invite_everyone"), widgets::Kind::Secondary)
-                            .on_hover_text(t!("nav.invite_everyone_tip"))
-                            .clicked()
-                        {
+                        let inv_r = widgets::button(ui, Some(Icon::People), t!("nav.invite_everyone"), widgets::Kind::Secondary)
+                            .on_hover_text(t!("nav.invite_everyone_tip"));
+                        self.nav.shell_bar_ids.insert(inv_r.id);
+                        if inv_r.clicked() {
                             invite = true;
                         }
                     }
                     if let Some(pend) = self.sessions.pending.first() {
                         let left = pend.at.saturating_duration_since(Instant::now()).as_secs() + 1;
-                        if widgets::icon_button(ui, Icon::Close, t!("common.cancel")).clicked() {
+                        let r_cancel = widgets::icon_button(ui, Icon::Close, t!("common.cancel"));
+                        self.nav.shell_bar_ids.insert(r_cancel.id);
+                        if r_cancel.clicked() {
                             cancel_pending = Some(pend.key.clone());
                         }
-                        if widgets::button(ui, None, t!("nav.start_now"), widgets::Kind::Primary).clicked() {
+                        let r_start = widgets::button(ui, None, t!("nav.start_now"), widgets::Kind::Primary);
+                        self.nav.shell_bar_ids.insert(r_start.id);
+                        if r_start.clicked() {
                             start_now = Some(pend.key.clone());
                         }
                         ui.label(egui::RichText::new(t!("nav.instance_in", game = pend.name, player = pend.player, n = left)).size(12.0).color(TEXT2));
@@ -366,7 +450,9 @@ impl App {
                         } else {
                             Some(ACCENT)
                         };
-                        if shell_chrome::status_pill(ui, &summary, dot, true).clicked() {
+                        let pill_r = shell_chrome::status_pill(ui, &summary, dot, true);
+                        self.nav.shell_bar_ids.insert(pill_r.id);
+                        if pill_r.clicked() {
                             self.open_view(View::Together, false);
                         }
                     }
@@ -408,11 +494,23 @@ impl App {
         }
     }
 
+    /// Resolves the controller glyph style for the launcher's bottom hint bar, honoring
+    /// the user's `Settings > Overlay > Button icons` override before falling back to
+    /// the auto-detected controller style.
+    pub(super) fn glyph_style(&self) -> pad::Style {
+        match self.settings.prefs.glyphs.as_str() {
+            "xbox" => pad::Style::Xbox,
+            "playstation" => pad::Style::PlayStation,
+            "nintendo" => pad::Style::Nintendo,
+            _ => self.nav.pads.style,
+        }
+    }
+
     /// Unified 34px bottom hint bar shared with `draw_launching_shell` and `ShellUi`:
     /// controller glyphs while a controller is active, keyboard shortcuts on desktop,
     /// and the library game count or version on the right.
     pub(super) fn bottom_bar(&mut self, ui: &mut egui::Ui) {
-        let style = self.nav.pads.style;
+        let style = self.glyph_style();
         let right = if self.view == View::Library {
             if self.lib.scanning {
                 t!("library.scanning").to_string()
@@ -423,24 +521,43 @@ impl App {
             format!("PeerParty v{}", env!("CARGO_PKG_VERSION"))
         };
         if self.nav.pad_mode {
-            let grid = self.view == View::Library && ui.ctx().memory(|m| m.focused()).is_none() && self.welcome.is_none();
+            let focused = ui.ctx().memory(|m| m.focused());
+            let typing = ui.ctx().egui_wants_keyboard_input();
+            let grid = self.view == View::Library && focused.is_none() && self.welcome.is_none() && self.input_stage.is_none();
             let next = View::ALL[(View::ALL.iter().position(|v| *v == self.view).unwrap_or(0) + 1) % 3].name();
             let mut hints: Vec<(Option<Glyph>, &str, &str)> = Vec::new();
-            if grid {
+            if self.input_stage.is_some() {
+                hints.push((Some(Glyph::South), "", t!("hint.select")));
+                hints.push((Some(Glyph::RStick), "", t!("hint.scroll")));
+                hints.push((Some(Glyph::East), "", t!("hint.back")));
+            } else if typing {
+                hints.push((Some(Glyph::East), "", t!("hint.back")));
+            } else if grid {
                 hints.push((Some(Glyph::South), "", t!("hint.play")));
                 if self.lib.selected.is_some() {
                     hints.push((Some(Glyph::West), "", t!("hint.options")));
                 }
                 hints.push((Some(Glyph::Lb), "", t!("hint.filter")));
+                hints.push((Some(Glyph::RStick), "", t!("hint.scroll")));
+                hints.push((Some(Glyph::North), "", next));
             } else {
                 hints.push((Some(Glyph::South), "", t!("hint.select")));
+                if self.view == View::Library
+                    && self.lib.selected.is_some()
+                    && !focused.is_some_and(|id| self.lib.top_bar_ids.contains(&id) || self.nav.shell_bar_ids.contains(&id))
+                {
+                    hints.push((Some(Glyph::Start), "", t!("hint.play")));
+                }
                 if self.view == View::Settings {
                     hints.push((Some(Glyph::Lb), "", t!("hint.section")));
                 }
-            }
-            hints.push((Some(Glyph::East), "", t!("hint.back")));
-            if self.welcome.is_none() {
-                hints.push((Some(Glyph::North), "", next));
+                if self.welcome.is_none() {
+                    hints.push((Some(Glyph::RStick), "", t!("hint.scroll")));
+                }
+                hints.push((Some(Glyph::East), "", t!("hint.back")));
+                if self.welcome.is_none() {
+                    hints.push((Some(Glyph::North), "", next));
+                }
             }
             shell_chrome::bottom_hint_bar(ui, &hints, style, &right);
         } else {
@@ -658,11 +775,11 @@ impl App {
         if let Some(key) = self.lib.selected.clone().filter(|_| self.view == View::Library) {
             let (det_ease, det_slide) = self.details_anim(&ctx);
             let panel_ease = view_ease * det_ease;
-            let wide = ui.ctx().content_rect().width() >= 1180.0;
+            let wide = ui.ctx().content_rect().width() >= 1220.0;
             egui::Panel::right("game")
                 .resizable(false)
                 .show_separator_line(false)
-                .exact_size(if wide { 436.0 } else { 412.0 })
+                .exact_size(if wide { 436.0 } else { 392.0 })
                 .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin { left: (6 + det_slide).max(0), right: (18 - det_slide).max(0), top: 14, bottom: 14 }))
                 .show(ui, |ui| {
                     if panel_ease < 1.0 {
@@ -716,16 +833,66 @@ impl App {
                 self.save_settings();
             }
             if closed {
-                self.nav.focus_configure = true;
+                if let Some(prev) = self.nav.saved_focus.take() {
+                    ctx.memory_mut(|m| m.request_focus(prev));
+                } else if self.nav.pad_mode || widgets::nav_mode() {
+                    self.nav.focus_configure = true;
+                }
                 ctx.request_repaint();
             } else {
                 self.input_stage = Some(stage);
             }
         }
+        self.maybe_open_osk(&ctx);
         self.snackbar(&ctx, content);
         if enter {
             if let Some(k) = self.lib.selected.clone() {
                 self.play(&k);
+            }
+        }
+    }
+
+    /// Re-invokes Steam's OSK when the user taps `A` on an already-focused text field
+    /// (for instance after dismissing the Deck OSK without leaving the input).
+    fn trigger_osk_now(&mut self, ctx: &egui::Context) {
+        #[cfg(unix)]
+        let in_gamescope = crate::backend::linux::display::in_gamescope();
+        #[cfg(not(unix))]
+        let in_gamescope = false;
+        if !crate::steamos::should_open_steam_keyboard(self.nav.pad_mode, in_gamescope, self.steamos.on_steamos, true) {
+            return;
+        }
+        let now = Instant::now();
+        if self.nav.osk_last_at.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(1200)) {
+            self.nav.osk_focused = ctx.memory(|m| m.focused());
+            self.nav.osk_last_at = Some(now);
+            crate::steamos::open_steam_keyboard(in_gamescope);
+        }
+    }
+
+    /// Automatically summons Steam's native on-screen keyboard on Steam Deck / Gamescope
+    /// whenever a text field gains focus while navigating with a controller.
+    fn maybe_open_osk(&mut self, ctx: &egui::Context) {
+        let wants_kb = ctx.egui_wants_keyboard_input();
+        let focused = ctx.memory(|m| m.focused());
+        if !wants_kb {
+            self.nav.osk_focused = None;
+            return;
+        }
+        #[cfg(unix)]
+        let in_gamescope = crate::backend::linux::display::in_gamescope();
+        #[cfg(not(unix))]
+        let in_gamescope = false;
+        if !crate::steamos::should_open_steam_keyboard(self.nav.pad_mode, in_gamescope, self.steamos.on_steamos, wants_kb) {
+            return;
+        }
+        if focused.is_some() && focused != self.nav.osk_focused {
+            let now = Instant::now();
+            let cooled = self.nav.osk_last_at.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(1200));
+            if cooled {
+                self.nav.osk_focused = focused;
+                self.nav.osk_last_at = Some(now);
+                crate::steamos::open_steam_keyboard(in_gamescope);
             }
         }
     }

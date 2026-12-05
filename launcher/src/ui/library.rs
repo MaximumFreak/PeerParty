@@ -89,13 +89,19 @@ impl App {
                 } else {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        if widgets::button(ui, Some(Icon::Add), t!("steamos.add_button"), widgets::Kind::Primary).clicked() {
+                        let r_add = widgets::button(ui, Some(Icon::Add), t!("steamos.add_button"), widgets::Kind::Primary);
+                        self.lib.top_bar_ids.insert(r_add.id);
+                        if r_add.clicked() {
                             accept = true;
                         }
-                        if widgets::button(ui, None, t!("steamos.not_now"), widgets::Kind::Secondary).clicked() {
+                        let r_later = widgets::button(ui, None, t!("steamos.not_now"), widgets::Kind::Secondary);
+                        self.lib.top_bar_ids.insert(r_later.id);
+                        if r_later.clicked() {
                             not_now = true;
                         }
-                        if widgets::button(ui, None, t!("steamos.dont_ask"), widgets::Kind::Ghost).clicked() {
+                        let r_never = widgets::button(ui, None, t!("steamos.dont_ask"), widgets::Kind::Ghost);
+                        self.lib.top_bar_ids.insert(r_never.id);
+                        if r_never.clicked() {
                             dont_ask = true;
                         }
                     });
@@ -151,7 +157,7 @@ impl App {
                 if cresp.clicked() {
                     self.lib.search.clear();
                 }
-            } else if !search.has_focus() && w >= SEARCH_HINT_MIN {
+            } else if !search.has_focus() && !self.nav.pad_mode && w >= SEARCH_HINT_MIN {
                 let p = ui.painter();
                 let kg = p.layout_no_wrap("Ctrl+F".into(), theme::strong(10.0), TEXT3);
                 let kr = Rect::from_center_size(pos2(search.rect.right() - kg.size().x * 0.5 - 12.0, search.rect.center().y), vec2(kg.size().x + 10.0, 18.0));
@@ -266,6 +272,10 @@ impl App {
                 }
             }
             area.show_rows(ui, CARD_H + GAP, rows, |ui, range| {
+                if self.nav.pad_scroll_y.abs() > 1.0 && ui.ctx().memory(|m| m.focused()).is_none() {
+                    let dy = self.nav.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
+                    ui.scroll_with_delta_animation(vec2(0.0, dy), egui::style::ScrollAnimation::none());
+                }
                 ui.spacing_mut().item_spacing.y = 0.0;
                 // Every pass adds the top room, so a row's place doesn't depend on which
                 // rows are drawn.
@@ -405,7 +415,24 @@ impl App {
         }
         let mut quick_played = false;
         let can_play = !running || self.sessions.pending.iter().any(|pend| pend.key == key);
-        if hot > 0.05 && can_play && self.welcome.is_none() {
+        if self.nav.pad_mode && selected && grid_focused && can_play && self.welcome.is_none() {
+            // Flagship console-style "[A] Play" floating action pill on the controller-focused card.
+            let play_lbl = t!("hint.play");
+            let g_style = self.glyph_style();
+            let glyph_w = super::icons::glyph_width(super::icons::Glyph::South);
+            let lg = p.layout_no_wrap(play_lbl.into(), theme::strong(11.5), Color32::WHITE);
+            let pw = glyph_w + lg.size().x + 20.0;
+            let pill = Rect::from_min_size(pos2(rect.right() - 10.0 - pw, rect.bottom() - 78.0), vec2(pw, 26.0));
+            fx::shadow(&p, pill, 13.0, 12, 3, 120);
+            fx::glow(&p, pill, 13.0, ACCENT.gamma_multiply(0.32), 8.0);
+            p.rect_filled(pill, 13.0, Color32::from_rgba_unmultiplied(16, 20, 32, 232));
+            let phi = Rect::from_min_size(pill.min + vec2(10.0, 1.0), vec2((pill.width() - 20.0).max(0.0), 1.0));
+            p.rect_filled(phi, 0.5, Color32::from_white_alpha(44));
+            p.rect_stroke(pill, 13.0, Stroke::new(1.0, ACCENT_HI.gamma_multiply(0.65)), StrokeKind::Inside);
+            super::icons::glyph(&p, pos2(pill.left() + 8.0 + glyph_w * 0.5, pill.center().y), super::icons::Glyph::South, g_style);
+            p.galley(pos2(pill.left() + 8.0 + glyph_w + 5.0, pill.center().y - lg.size().y * 0.5), lg, Color32::WHITE);
+        }
+        if !self.nav.pad_mode && hot > 0.05 && can_play && self.welcome.is_none() {
             let qp_center = pos2(rect.right() - 24.0, rect.bottom() - 66.0);
             let qp = Rect::from_center_size(qp_center, Vec2::splat(32.0));
             let qp_resp = ui
@@ -480,6 +507,10 @@ impl App {
                 }
             }
             area.show_rows(ui, ROW_H, visible.len(), |ui, range| {
+                if self.nav.pad_scroll_y.abs() > 1.0 && ui.ctx().memory(|m| m.focused()).is_none() {
+                    let dy = self.nav.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
+                    ui.scroll_with_delta_animation(vec2(0.0, dy), egui::style::ScrollAnimation::none());
+                }
                 // Room at the top in every pass, so a row's place doesn't depend on which rows
                 // are drawn; and at the left, where the scroll area starts before the column.
                 ui.add_space(LIST_PAD);
