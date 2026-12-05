@@ -1,0 +1,902 @@
+//! Unified Zoom-Out Top-Tab Shell rendered directly on GPU Layer 2 (Windows D3D11)
+//! or Vulkan overlay (Linux/SteamOS).
+//!
+//! When summoned during a split-screen session (`Shift+Tab`, Guide chord, or `Ctrl+Alt+E`),
+//! the live Layer 1 game panes smoothly zoom out into a framed **Live Stage** via
+//! `StageTransform` (zero `WM_SIZE` sent to games!) while the unified PeerParty shell glides
+//! in with the exact same chrome, Library, Players, and Settings UI as out-of-game:
+//! `Library` ? `Players` ? `Settings` | `Layout` ? `Inputs` ? `Performance`
+//! plus live status pills, bottom hint bar, and `? Resume`.
+
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Color32, Key, Modifiers, Pos2, Rect, pos2, vec2};
+use peerparty_protocol::session::PaneSlot;
+
+use crate::host::input_hub::{KbmDeviceInfo, KbmKind};
+use crate::host::layout_studio::{LayoutStudio, PLAYER_COLORS, StudioInfo, StudioPad, StudioSync};
+use crate::host::pad::{DeviceInfo, Style};
+use crate::host::perf::PerfSnapshot;
+use crate::host::render;
+use crate::launch::InstanceInputs;
+use crate::t;
+use crate::ui::input_stage::StageDevice;
+use crate::ui::shell_chrome::TOP_BAR_H;
+use crate::ui::store::Prefs;
+use crate::ui::theme::{self, ACCENT_HI};
+use crate::ui::widgets;
+use crate::ui::App;
+
+#[cfg(windows)]
+use crate::host::input;
+#[cfg(unix)]
+use crate::host::unix::input;
+
+const ZOOM_OUT_MS: f32 = 190.0;
+const ZOOM_IN_MS: f32 = 155.0;
+const TAB_TRANSITION_SECS: f32 = 0.13;
+const TOAST_SHOW_SECS: f32 = 2.0;
+const TOAST_IN_SECS: f32 = 0.16;
+const TOAST_OUT_SECS: f32 = 0.24;
+const INPUT_DRAG_THRESHOLD: f32 = 4.0;
+const INPUT_DRAG_PICKUP_SECS: f32 = 0.12;
+const INPUT_DROP_RIPPLE_SECS: f32 = 0.32;
+const INPUT_SNAP_BACK_SECS: f32 = 0.18;
+/// How long to hold on the framed `Session` tab once all players are live before
+/// smoothly zooming into fullscreen gameplay (user can still click to enter immediately).
+const AUTO_ZOOM_READY_HOLD_SECS: f32 = 2.0;
+
+struct ShellToast {
+    text: String,
+    color: Color32,
+    at: Instant,
+}
+
+struct InputDrag {
+    device: StageDevice,
+    from_pane: Option<usize>,
+    origin: Pos2,
+    start_pos: Pos2,
+    ghost_pos: Pos2,
+    picked_at: Option<Instant>,
+    active: bool,
+}
+
+struct DropRipple {
+    pane: usize,
+    center: Pos2,
+    color: Color32,
+    started_at: Instant,
+}
+
+struct SnapBack {
+    device: StageDevice,
+    from: Pos2,
+    to: Pos2,
+    started_at: Instant,
+}
+
+
+mod chrome;
+mod geometry;
+mod inputs;
+mod inputs_stage;
+mod perf;
+mod players;
+mod players_rows;
+mod tick;
+mod types;
+#[cfg(test)]
+mod tests;
+
+pub use geometry::compute_stage_rect;
+pub(crate) use geometry::map_slot_to_stage;
+pub use types::{PaneVisualState, ShellAction, ShellInviteRow, ShellPlayerRow, ShellSessionView, ShellTab};
+
+use inputs::{owner_of_device, step_target_pane};
+
+/// Interactive Unified Zoom-Out Shell state driving Layer 2 GPU rendering + zoom animation
+/// + the full embedded PeerParty `App` (Library, Play Together, Settings).
+pub struct ShellUi {
+    pub active: bool,
+    pub tab: ShellTab,
+    /// True while zooming out or open; false while zooming back in toward `stage_t == 0`.
+    opening: bool,
+    pub stage_t: f32,
+    /// Smoothed logical stage rect so switching between tabs glides the live game panes
+    /// fluidly on the GPU instead of snapping in one frame.
+    visual_stage: Option<Rect>,
+    /// Stage rect captured at the moment `begin_close` starts so zoom-in never snaps
+    /// (even mid-glide or when closing from the full-screen `Library` tab).
+    close_from: Option<Rect>,
+    stage_gliding: bool,
+    /// True right after a launch from the Unified Shell: stays on `Session` watching copies
+    /// come alive in the framed stage, then automatically zooms in once ready (unless the
+    /// user switches tabs to browse/configure).
+    auto_zoom_pending: bool,
+    launch_started: Option<Instant>,
+    ready_since: Option<Instant>,
+    anim_at: Instant,
+    animations: bool,
+    pub studio: LayoutStudio,
+    /// The unified PeerParty launcher `App` (handed in from `shell_win.rs` or lazily
+    /// constructed for CLI launches) providing the full Library, Play Together, and Settings.
+    app: Option<Box<App>>,
+    ctx: egui::Context,
+    #[cfg_attr(windows, allow(dead_code))]
+    render: render::Renderer,
+    fonts: bool,
+    ppp: f32,
+    cursor: Pos2,
+    pointer_visible: bool,
+    pointer_down: bool,
+    hw_cursor: bool,
+    mon_origin: (i32, i32),
+    last_cursor_icon: egui::CursorIcon,
+    shift_down: bool,
+    ctrl_down: bool,
+    alt_down: bool,
+    tab_armed: bool,
+    esc_prev: bool,
+    pad_prev: u32,
+    pad_repeat: crate::ui::shared::RepeatTimer,
+    focus_panel: bool,
+    tab_anim_at: Option<Instant>,
+    tab_slide_dir: f32,
+    toast: Option<ShellToast>,
+    next_wakeup: Option<Instant>,
+    sparkline_focused: bool,
+    last_nav_was_pad: bool,
+    mouse_logged: bool,
+    gamebar_tip: bool,
+    selected_device: Option<StageDevice>,
+    pad_target_pane: Option<usize>,
+    focused_device: Option<StageDevice>,
+    input_drag: Option<InputDrag>,
+    drop_ripples: Vec<DropRipple>,
+    snap_backs: Vec<SnapBack>,
+    pane_rects: Vec<(usize, Rect)>,
+    inputs_last_tick: Instant,
+    inputs_any_active: bool,
+    confirm_close: bool,
+    confirm_close_focus: bool,
+    expanded_peer: Option<String>,
+    block_armed: Option<(String, Instant)>,
+    blocked_undo: Option<(usize, String, String, Instant)>,
+    active_copy: usize,
+    active_copy_synced: bool,
+    pub last_frame: Instant,
+    dirty: bool,
+    has_rendered_frame: bool,
+    last_tab: ShellTab,
+    last_stage_px: Option<[f32; 4]>,
+    last_screen_px: (u32, u32),
+    last_ppp_bits: u32,
+    last_pad: StudioPad,
+    last_view: Option<ShellSessionView>,
+    last_studio_info: Option<StudioInfo>,
+    last_perf: Option<PerfSnapshot>,
+    last_accept_input: bool,
+}
+
+impl Default for ShellUi {
+    fn default() -> ShellUi {
+        ShellUi::new(true)
+    }
+}
+
+impl ShellUi {
+    pub fn new(_has_library: bool) -> ShellUi {
+        let now = Instant::now();
+        ShellUi {
+            active: false,
+            tab: ShellTab::Players,
+            opening: false,
+            stage_t: 0.0,
+            visual_stage: None,
+            close_from: None,
+            stage_gliding: false,
+            auto_zoom_pending: false,
+            launch_started: None,
+            ready_since: None,
+            anim_at: now,
+            animations: true,
+            studio: LayoutStudio::new(),
+            app: None,
+            ctx: egui::Context::default(),
+            render: render::Renderer::default(),
+            fonts: false,
+            ppp: 1.0,
+            cursor: pos2(400.0, 300.0),
+            pointer_visible: true,
+            pointer_down: false,
+            hw_cursor: false,
+            mon_origin: (0, 0),
+            last_cursor_icon: egui::CursorIcon::Default,
+            shift_down: false,
+            ctrl_down: false,
+            alt_down: false,
+            tab_armed: true,
+            esc_prev: false,
+            pad_prev: 0,
+            pad_repeat: crate::ui::shared::RepeatTimer::default(),
+            focus_panel: false,
+            tab_anim_at: None,
+            tab_slide_dir: 0.0,
+            toast: None,
+            next_wakeup: None,
+            sparkline_focused: false,
+            last_nav_was_pad: false,
+            mouse_logged: false,
+            gamebar_tip: false,
+            selected_device: None,
+            pad_target_pane: None,
+            focused_device: None,
+            input_drag: None,
+            drop_ripples: Vec::new(),
+            snap_backs: Vec::new(),
+            pane_rects: Vec::new(),
+            inputs_last_tick: now,
+            inputs_any_active: false,
+            confirm_close: false,
+            confirm_close_focus: false,
+            expanded_peer: None,
+            block_armed: None,
+            blocked_undo: None,
+            active_copy: 0,
+            active_copy_synced: false,
+            last_frame: now.checked_sub(Duration::from_secs(1)).unwrap_or(now),
+            dirty: false,
+            has_rendered_frame: false,
+            last_tab: ShellTab::Players,
+            last_stage_px: None,
+            last_screen_px: (0, 0),
+            last_ppp_bits: 0,
+            last_pad: StudioPad::default(),
+            last_view: None,
+            last_studio_info: None,
+            last_perf: None,
+            last_accept_input: true,
+        }
+    }
+
+    /// Attaches the live launcher `App` handed in from the desktop GPU shell.
+    pub fn set_app(&mut self, mut app: Box<App>) {
+        self.ensure_fonts();
+        app.attach_embedded(self.ctx.clone(), true);
+        self.app = Some(app);
+        self.has_rendered_frame = false;
+    }
+
+    /// Takes back the embedded `App` when the session ends so the desktop shell resumes with
+    /// the exact same library, settings, and selection.
+    pub fn take_app(&mut self) -> Option<Box<App>> {
+        let mut app = self.app.take()?;
+        app.detach_embedded();
+        Some(app)
+    }
+
+    /// Keeps embedded `App` preferences synchronized when `SessionHost` updates `Prefs`.
+    pub fn sync_prefs(&mut self, prefs: &Prefs) {
+        self.animations = prefs.effects;
+        if let Some(app) = self.app.as_mut() {
+            app.sync_prefs_from_host(prefs);
+        }
+        self.dirty = true;
+    }
+
+    fn ensure_app(&mut self) -> &mut App {
+        self.ensure_fonts();
+        if self.app.is_none() {
+            self.app = Some(Box::new(App::new_embedded(self.ctx.clone())));
+        }
+        self.app.as_mut().expect("embedded app initialized")
+    }
+
+    /// True whenever the shell is open OR still animating back into fullscreen.
+    pub fn is_visible(&self) -> bool {
+        self.active || self.stage_t > 0.001
+    }
+
+    /// Configures whether the OS hardware cursor is driving the shell pointer on Windows,
+    /// and the virtual-desktop origin `(x, y)` of monitor 0 for `Input::Pos` conversion.
+    pub fn set_hardware_cursor(&mut self, hw_cursor: bool, mon_origin: (i32, i32)) {
+        self.hw_cursor = hw_cursor;
+        self.mon_origin = mon_origin;
+    }
+
+    /// Whether the shell pointer should be shown (hidden while navigating by controller).
+    pub fn pointer_visible(&self) -> bool {
+        self.pointer_visible
+    }
+
+    /// Last egui cursor shape requested by the shell UI (mapped to native Win32 cursor).
+    pub fn cursor_icon(&self) -> egui::CursorIcon {
+        self.last_cursor_icon
+    }
+
+    /// True while the launch auto-zoom-in is still armed on the `Players` tab.
+    pub fn is_auto_zoom_pending(&self) -> bool {
+        self.auto_zoom_pending
+    }
+
+    /// Cancels any pending launch auto-zoom (e.g. when the user clicks Close Session).
+    pub fn cancel_auto_zoom(&mut self) {
+        self.auto_zoom_pending = false;
+        self.ready_since = None;
+    }
+
+    /// True while the zoom animation, tab-to-tab stage glide, tab transition, decaying seat
+    /// pulse, micro-toast fade, or launch auto-zoom is active.
+    pub fn is_animating(&self) -> bool {
+        (self.opening && self.stage_t < 0.999)
+            || (!self.opening && self.stage_t > 0.001)
+            || self.stage_gliding
+            || self.auto_zoom_pending
+            || (self.animations
+                && self.opening
+                && self.tab_anim_at.is_some_and(|t| t.elapsed() < Duration::from_secs_f32(TAB_TRANSITION_SECS + 0.015)))
+            || (self.opening
+                && self.tab == ShellTab::Inputs
+                && (self.input_drag.as_ref().is_some_and(|d| d.active)
+                    || (self.animations
+                        && (self.pad_target_pane.is_some()
+                            || self.selected_device.is_some()
+                            || self.inputs_any_active
+                            || !self.drop_ripples.is_empty()
+                            || !self.snap_backs.is_empty()))))
+            || (self.animations
+                && self.opening
+                && self.toast.as_ref().is_some_and(|t| {
+                    let age = t.at.elapsed().as_secs_f32();
+                    age < TOAST_IN_SECS + 0.015 || (age >= TOAST_SHOW_SECS - TOAST_OUT_SECS - 0.015 && age < TOAST_SHOW_SECS + 0.015)
+                }))
+    }
+
+    /// Next scheduled wakeup (e.g. a toast hold expiry, Players timer, or Layout Studio settle
+    /// timer) so long-delay wakeups never stall when the host sleeps between idle shell frames.
+    pub fn next_wakeup(&self) -> Option<Instant> {
+        let mut due = self.next_wakeup;
+        let mut fold = |t: Option<Instant>| {
+            if let Some(at) = t {
+                due = Some(due.map_or(at, |d| d.min(at)));
+            }
+        };
+        if self.tab == ShellTab::Layout {
+            fold(self.studio.notice_due());
+        }
+        if self.opening && self.tab == ShellTab::Players {
+            fold(self.block_armed.as_ref().map(|(_, at)| *at + Duration::from_secs(5)));
+            fold(self.blocked_undo.as_ref().map(|(_, _, _, at)| *at + Duration::from_secs(30)));
+        }
+        due
+    }
+
+    /// True when the shell has pending animations, egui tweens, or held directional repeat.
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    pub fn show_toast(&mut self, text: impl Into<String>, color: Color32) {
+        self.toast = Some(ShellToast { text: text.into(), color, at: Instant::now() });
+        self.dirty = true;
+    }
+
+    fn clear_inputs_interaction(&mut self) {
+        self.selected_device = None;
+        self.pad_target_pane = None;
+        self.focused_device = None;
+        self.input_drag = None;
+        self.drop_ripples.clear();
+        self.snap_backs.clear();
+        self.pane_rects.clear();
+        self.inputs_any_active = false;
+    }
+
+    fn spawn_drop_ripple(&mut self, pane: usize, center: Option<Pos2>) {
+        if !self.animations {
+            return;
+        }
+        let c = center
+            .or_else(|| self.pane_rects.iter().find(|(i, _)| *i == pane).map(|(_, r)| r.center()))
+            .unwrap_or(self.cursor);
+        let color = PLAYER_COLORS[pane % PLAYER_COLORS.len()];
+        self.drop_ripples.push(DropRipple { pane, center: c, color, started_at: Instant::now() });
+        self.dirty = true;
+    }
+
+    fn commit_target_pane_assign(&mut self, target: usize, view: &ShellSessionView, actions: &mut Vec<ShellAction>) {
+        if let Some(dev) = self.selected_device.take() {
+            let (_, label) = dev.name_entry();
+            let prev_owner = owner_of_device(&view.profiles, &dev).map(|(p, _)| p);
+            actions.push(ShellAction::AssignInputDevice { target, device: dev });
+            self.spawn_drop_ripple(target, None);
+            let msg = if prev_owner.is_some_and(|p| p != target) {
+                t!("shell.inputs_toast_moved", dev = label, n = target + 1)
+            } else {
+                t!("shell.inputs_toast_assigned", dev = label, n = target + 1)
+            };
+            self.show_toast(msg, PLAYER_COLORS[target % PLAYER_COLORS.len()]);
+        }
+        self.pad_target_pane = None;
+        self.arm_panel_focus();
+        self.dirty = true;
+    }
+
+    fn handle_esc_dismiss(
+        &mut self,
+        esc_handled: &mut bool,
+        modal_open: bool,
+        popup_open: bool,
+        wants_kb: bool,
+        push_release: bool,
+        events: &mut Vec<egui::Event>,
+        close_reason: &mut Option<&'static str>,
+    ) {
+        if *esc_handled {
+            return;
+        }
+        *esc_handled = true;
+        if modal_open {
+            if let Some(app) = self.app.as_mut() {
+                app.dismiss_embedded_modal();
+            }
+        } else if popup_open {
+            events.push(egui::Event::Key { key: Key::Escape, physical_key: Some(Key::Escape), pressed: true, repeat: false, modifiers: Modifiers::NONE });
+            if push_release {
+                events.push(egui::Event::Key { key: Key::Escape, physical_key: Some(Key::Escape), pressed: false, repeat: false, modifiers: Modifiers::NONE });
+            }
+        } else if wants_kb {
+            if let Some(id) = self.ctx.memory(|m| m.focused()) {
+                self.ctx.memory_mut(|m| m.surrender_focus(id));
+            }
+        } else if self.input_drag.take().is_some() {
+            self.dirty = true;
+        } else if self.pad_target_pane.is_some() || self.selected_device.is_some() {
+            self.pad_target_pane = None;
+            self.selected_device = None;
+            self.arm_panel_focus();
+            self.dirty = true;
+        } else if self.confirm_close {
+            self.confirm_close = false;
+            self.confirm_close_focus = false;
+            self.dirty = true;
+        } else if self.block_armed.take().is_some() || self.expanded_peer.take().is_some() {
+            self.dirty = true;
+        } else {
+            *close_reason = Some("Esc");
+        }
+    }
+
+    fn handle_inputs_targeting_key(&mut self, vk: u32, view: &ShellSessionView, actions: &mut Vec<ShellAction>) -> bool {
+        if self.tab != ShellTab::Inputs || self.pad_target_pane.is_none() || self.selected_device.is_none() {
+            return false;
+        }
+        let total_players = view.total_players.max(view.player_count).max(1);
+        let mut cur_pane = self.pad_target_pane.unwrap_or(0).min(total_players - 1);
+        if !self.pane_rects.is_empty() && !self.pane_rects.iter().any(|(i, _)| *i == cur_pane) {
+            cur_pane = self.pane_rects[0].0;
+            self.pad_target_pane = Some(cur_pane);
+        }
+        let dir = match vk {
+            0x25 => Some(super::pad::LEFT),
+            0x26 => Some(super::pad::UP),
+            0x27 => Some(super::pad::RIGHT),
+            0x28 => Some(super::pad::DOWN),
+            _ => None,
+        };
+        if let Some(d) = dir {
+            widgets::set_nav_mode(true);
+            let next = step_target_pane(cur_pane, d, &self.pane_rects, total_players);
+            self.pad_target_pane = Some(next);
+            self.dirty = true;
+            return true;
+        }
+        if vk == 0x0D || vk == 0x20 {
+            self.commit_target_pane_assign(cur_pane, view, actions);
+            return true;
+        }
+        if vk == 0x2E || vk == 0x08 {
+            self.commit_target_pane_unassign(view, actions);
+            return true;
+        }
+        false
+    }
+
+    fn commit_target_pane_unassign(&mut self, view: &ShellSessionView, actions: &mut Vec<ShellAction>) {
+        if let Some(dev) = self.selected_device.clone()
+            && let Some((owner, _)) = owner_of_device(&view.profiles, &dev)
+        {
+            let (_, label) = dev.name_entry();
+            actions.push(ShellAction::UnassignInputDevice { target: owner, device: dev });
+            self.show_toast(t!("shell.inputs_toast_unassigned", dev = label, n = owner + 1), ACCENT_HI);
+            self.selected_device = None;
+            self.pad_target_pane = None;
+            self.arm_panel_focus();
+            self.dirty = true;
+        }
+    }
+
+    /// Switches the active top-level tab with directional cross-fade/slide choreography and
+    /// optional panel-first focus (used for gamepad navigation).
+    fn switch_tab(&mut self, next: ShellTab, focus_panel: bool) {
+        if self.tab == next {
+            return;
+        }
+        let tabs = ShellTab::tabs(true);
+        let old_idx = tabs.iter().position(|&t| t == self.tab).unwrap_or(0);
+        let new_idx = tabs.iter().position(|&t| t == next).unwrap_or(0);
+        self.tab_slide_dir = if new_idx >= old_idx { 1.0 } else { -1.0 };
+        self.tab_anim_at = Some(Instant::now());
+        self.tab = next;
+        self.clear_inputs_interaction();
+        self.confirm_close = false;
+        self.confirm_close_focus = false;
+        self.expanded_peer = None;
+        self.block_armed = None;
+        self.ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        if focus_panel {
+            self.arm_panel_focus();
+        } else {
+            self.focus_panel = false;
+        }
+        self.dirty = true;
+    }
+
+    /// Arms panel-first focus on the next frame so gamepad navigation lands directly on the
+    /// first interactive control inside the active side panel rather than the top bar.
+    fn arm_panel_focus(&mut self) {
+        if matches!(self.tab, ShellTab::Library | ShellTab::Settings) {
+            self.ensure_app().request_embedded_focus();
+            self.focus_panel = false;
+        } else if self.tab == ShellTab::Layout {
+            self.focus_panel = false;
+        } else {
+            self.focus_panel = true;
+        }
+    }
+
+    /// Opens the unified shell immediately in framed `Players` launch mode (`stage_t = 1.0`,
+    /// zero jump from the desktop launching bridge) and arms automatic zoom-in once the
+    /// live game panes start rendering.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_launching(
+        &mut self,
+        slots: Vec<PaneSlot>,
+        sync: StudioSync,
+        animations: bool,
+        screen_px: (u32, u32),
+        dpi_scale: f32,
+        overlay_scale: f32,
+        cursor_rel_px: Option<(i32, i32)>,
+        initial_pad: u32,
+    ) {
+        self.open(ShellTab::Players, slots, sync, animations, screen_px, dpi_scale, overlay_scale, cursor_rel_px, initial_pad, true);
+        self.stage_t = 1.0;
+        let w = screen_px.0.max(1);
+        let h = screen_px.1.max(1);
+        let screen = vec2(w as f32 / self.ppp, h as f32 / self.ppp);
+        self.visual_stage = Some(compute_stage_rect(screen, ShellTab::Players, 1.0));
+        self.stage_gliding = false;
+        self.auto_zoom_pending = true;
+        self.launch_started = Some(Instant::now());
+        self.ready_since = None;
+    }
+
+    /// Forces the next `tick()` to redraw even if inputs/view state have not changed
+    /// (used by offscreen warm-up passes and the final atomic underlay -> overlay swap).
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    /// Opens the unified shell on `tab` and starts the zoom-out animation.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open(
+        &mut self,
+        tab: ShellTab,
+        slots: Vec<PaneSlot>,
+        sync: StudioSync,
+        animations: bool,
+        screen_px: (u32, u32),
+        dpi_scale: f32,
+        overlay_scale: f32,
+        cursor_rel_px: Option<(i32, i32)>,
+        initial_pad: u32,
+        show_pointer: bool,
+    ) {
+        self.tab = tab;
+        self.active = true;
+        self.opening = true;
+        self.animations = animations;
+        self.visual_stage = None;
+        self.close_from = None;
+        self.stage_gliding = false;
+        self.auto_zoom_pending = false;
+        self.launch_started = None;
+        self.ready_since = None;
+        self.anim_at = Instant::now();
+        if !animations {
+            self.stage_t = 1.0;
+        }
+        let w = screen_px.0.max(1);
+        let h = screen_px.1.max(1);
+        let ppp = (dpi_scale.clamp(0.75, 3.0) * overlay_scale.clamp(0.75, 1.5)).clamp(0.75, 3.0);
+        self.ppp = ppp;
+        let screen = vec2(w as f32 / ppp, h as f32 / ppp);
+        self.cursor = match cursor_rel_px {
+            Some((cx, cy)) if cx >= 0 && cy >= 0 && (cx as u32) < w && (cy as u32) < h => {
+                pos2((cx as f32 / ppp).clamp(0.0, (screen.x - 1.0).max(0.0)), (cy as f32 / ppp).clamp(0.0, (screen.y - 1.0).max(0.0)))
+            }
+            _ => pos2(screen.x * 0.5, screen.y * 0.5),
+        };
+        self.pointer_visible = show_pointer;
+        self.pointer_down = false;
+        self.shift_down = super::desktop::key_down(0x10);
+        self.ctrl_down = super::desktop::key_down(0x11);
+        self.alt_down = input::alt_down() || super::desktop::key_down(0x12);
+        self.tab_armed = !super::desktop::key_down(0x09);
+        self.pad_prev = initial_pad;
+        self.pad_repeat.reset();
+        self.tab_anim_at = None;
+        self.tab_slide_dir = 0.0;
+        self.toast = None;
+        self.next_wakeup = None;
+        self.sparkline_focused = false;
+        self.last_nav_was_pad = !show_pointer;
+        if !show_pointer {
+            widgets::set_nav_mode(true);
+            self.arm_panel_focus();
+        } else {
+            self.focus_panel = false;
+        }
+        self.mouse_logged = false;
+        self.confirm_close = false;
+        self.confirm_close_focus = false;
+        self.active_copy_synced = false;
+        self.clear_inputs_interaction();
+        self.esc_prev = super::desktop::key_down(0x1B);
+        let dummy = super::desktop::Rect { left: 0, top: 0, right: w as i32, bottom: h as i32 };
+        let init_pad = StudioPad { buttons: initial_pad, ..StudioPad::default() };
+        self.studio.open(slots, 0, sync, dummy, overlay_scale, init_pad);
+        self.has_rendered_frame = false;
+        self.last_stage_px = None;
+        self.dirty = true;
+    }
+
+    /// Syncs held controller buttons while Game Bar or a popup temporarily owns input so
+    /// buttons pressed there never fire on the shell once focus returns.
+    pub fn sync_pad_held(&mut self, buttons: u32) {
+        self.pad_prev = buttons;
+        self.pad_repeat.reset();
+        self.esc_prev = super::desktop::key_down(0x1B);
+        self.pointer_down = false;
+        self.sync_modifiers();
+        self.dirty = true;
+    }
+
+    /// Re-syncs tracked modifier/Tab states from OS key state (called after input capture
+    /// installs so modifiers released during launch handoff never stick `true`).
+    pub fn sync_modifiers(&mut self) {
+        self.shift_down = super::desktop::key_down(0x10);
+        self.ctrl_down = super::desktop::key_down(0x11);
+        self.alt_down = input::alt_down() || super::desktop::key_down(0x12);
+        self.tab_armed = !super::desktop::key_down(0x09);
+    }
+
+    /// Re-syncs the shell's software cursor to the real OS cursor position (relative to
+    /// monitor 0 in physical pixels) when foreground returns after a popup closes.
+    pub fn sync_cursor_rel(&mut self, screen_px: (u32, u32), cursor_rel_px: Option<(i32, i32)>) {
+        let Some((cx, cy)) = cursor_rel_px else {
+            return;
+        };
+        let w = screen_px.0.max(1);
+        let h = screen_px.1.max(1);
+        if cx < 0 || cy < 0 || (cx as u32) >= w || (cy as u32) >= h {
+            return;
+        }
+        let ppp = self.ppp.max(0.75);
+        let screen = vec2(w as f32 / ppp, h as f32 / ppp);
+        self.cursor = pos2((cx as f32 / ppp).clamp(0.0, (screen.x - 1.0).max(0.0)), (cy as f32 / ppp).clamp(0.0, (screen.y - 1.0).max(0.0)));
+        self.dirty = true;
+    }
+
+    /// Shows a helpful dismissible tip when Xbox Game Bar popped up on the same Guide press.
+    pub fn show_gamebar_tip(&mut self) {
+        self.gamebar_tip = true;
+        self.dirty = true;
+    }
+
+    /// Begins zooming back into fullscreen; returns any pending Layout Studio save actions.
+    pub fn begin_close(&mut self, info: &StudioInfo) -> Vec<ShellAction> {
+        let mut out: Vec<ShellAction> = self.studio.save_actions(info).into_iter().map(ShellAction::Studio).collect();
+        self.close_from = self.visual_stage;
+        self.opening = false;
+        self.auto_zoom_pending = false;
+        self.ready_since = None;
+        self.confirm_close = false;
+        self.confirm_close_focus = false;
+        self.expanded_peer = None;
+        self.block_armed = None;
+        self.clear_inputs_interaction();
+        self.focus_panel = false;
+        self.pad_repeat.reset();
+        self.anim_at = Instant::now();
+        if !self.animations {
+            self.stage_t = 0.0;
+            self.visual_stage = None;
+            self.close_from = None;
+            self.stage_gliding = false;
+            self.active = false;
+            self.studio.close();
+        }
+        self.dirty = true;
+        out.push(ShellAction::Resume);
+        out
+    }
+
+    /// Immediately shuts down the shell without animation (e.g. session ending).
+    pub fn close_now(&mut self) {
+        self.active = false;
+        self.opening = false;
+        self.stage_t = 0.0;
+        self.visual_stage = None;
+        self.close_from = None;
+        self.stage_gliding = false;
+        self.auto_zoom_pending = false;
+        self.launch_started = None;
+        self.ready_since = None;
+        self.confirm_close = false;
+        self.confirm_close_focus = false;
+        self.expanded_peer = None;
+        self.block_armed = None;
+        self.blocked_undo = None;
+        self.clear_inputs_interaction();
+        self.focus_panel = false;
+        self.toast = None;
+        self.next_wakeup = None;
+        self.sparkline_focused = false;
+        self.last_nav_was_pad = false;
+        self.has_rendered_frame = false;
+        self.last_stage_px = None;
+        self.pad_repeat.reset();
+        self.studio.close();
+    }
+
+    /// Evicts cached images/textures and runs one empty egui pass so `textures_delta.free`
+    /// is returned to flush GPU VRAM and CPU mirror RAM in `D3d11Egui` / `EguiTextureCache`.
+    pub fn drain_eviction_delta(&mut self) -> Option<egui::TexturesDelta> {
+        self.forget_cached_images();
+        if !self.fonts {
+            return None;
+        }
+        let out = self.ctx.run_ui(egui::RawInput::default(), |_| {});
+        (!out.textures_delta.is_empty()).then_some(out.textures_delta)
+    }
+
+    /// Evicts any cached images/textures inside this shell's `egui::Context` so RAM/VRAM
+    /// returns to zero the instant gameplay resumes or the user leaves Library.
+    pub fn forget_cached_images(&mut self) {
+        self.ctx.forget_all_images();
+        if let Some(app) = self.app.as_mut() {
+            app.clear_cached_textures();
+        }
+    }
+
+    /// Advances the zoom animation clock and smooth tab-to-tab stage glide, returning
+    /// `(stage_rect_pt, stage_rect_px)` for `CompositorWindow::set_stage_transform`,
+    /// or `None` once fully zoomed back in.
+    fn advance_stage(&mut self, screen_px: (u32, u32), ppp: f32) -> Option<(Rect, [f32; 4])> {
+        let now = Instant::now();
+        let dt_s = now.saturating_duration_since(self.anim_at).as_secs_f32().min(0.1);
+        let dt_ms = dt_s * 1000.0;
+        self.anim_at = now;
+        if self.opening {
+            if self.animations {
+                self.stage_t = (self.stage_t + dt_ms / ZOOM_OUT_MS).min(1.0);
+            } else {
+                self.stage_t = 1.0;
+            }
+        } else {
+            if self.animations {
+                self.stage_t = (self.stage_t - dt_ms / ZOOM_IN_MS).max(0.0);
+            } else {
+                self.stage_t = 0.0;
+            }
+            if self.stage_t <= 0.001 {
+                self.stage_t = 0.0;
+                self.visual_stage = None;
+                self.stage_gliding = false;
+                self.active = false;
+                self.studio.close();
+                return None;
+            }
+        }
+        let screen_pt = vec2(screen_px.0.max(1) as f32 / ppp, screen_px.1.max(1) as f32 / ppp);
+        let full = Rect::from_min_size(Pos2::ZERO, screen_pt);
+        let r = if !self.opening {
+            // Interpolate directly from the captured `close_from` stage rect to fullscreen
+            // so closing mid-glide or from the Library tab never snaps or expands from 1x1.
+            self.stage_gliding = false;
+            let from = self.close_from.unwrap_or_else(|| compute_stage_rect(screen_pt, ShellTab::Players, 1.0));
+            let ease = 1.0 - (1.0 - self.stage_t.clamp(0.0, 1.0)).powi(3);
+            let lerp = |a: f32, b: f32| a + (b - a) * ease;
+            Rect::from_min_max(
+                pos2(lerp(full.left(), from.left()), lerp(full.top(), from.top())),
+                pos2(lerp(full.right(), from.right()), lerp(full.bottom(), from.bottom())),
+            )
+        } else {
+            let target = compute_stage_rect(screen_pt, self.tab, self.stage_t);
+            if self.animations && self.stage_t >= 0.999 && self.tab != ShellTab::Library {
+                if let Some(cur) = self.visual_stage {
+                    let alpha = 1.0 - (-dt_s * 18.0).exp();
+                    let lerp = |a: f32, b: f32| a + (b - a) * alpha;
+                    let next = Rect::from_min_max(
+                        pos2(lerp(cur.left(), target.left()), lerp(cur.top(), target.top())),
+                        pos2(lerp(cur.right(), target.right()), lerp(cur.bottom(), target.bottom())),
+                    );
+                    let delta = (next.left() - target.left()).abs()
+                        .max((next.top() - target.top()).abs())
+                        .max((next.right() - target.right()).abs())
+                        .max((next.bottom() - target.bottom()).abs());
+                    if delta < 0.75 {
+                        self.stage_gliding = false;
+                        target
+                    } else {
+                        self.stage_gliding = true;
+                        next
+                    }
+                } else {
+                    self.stage_gliding = false;
+                    target
+                }
+            } else {
+                self.stage_gliding = false;
+                target
+            }
+        };
+        if self.opening && self.tab != ShellTab::Library {
+            self.visual_stage = Some(r);
+        }
+        Some((r, [r.left() * ppp, r.top() * ppp, r.width() * ppp, r.height() * ppp]))
+    }
+
+    /// Premultiplied RGBA8 pixels from the software fallback canvas (Linux Vulkan overlay).
+    #[cfg(unix)]
+    pub fn canvas_overlay_rgba(&self) -> Option<std::sync::Arc<super::vkblit::OverlayPixels>> {
+        let c = &self.render.canvas;
+        if c.w == 0 || c.h == 0 || c.px.len() != c.w * c.h {
+            return None;
+        }
+        let mut rgba = Vec::with_capacity(c.px.len() * 4);
+        for &px in &c.px {
+            let b = (px & 0xff) as u8;
+            let g = ((px >> 8) & 0xff) as u8;
+            let r = ((px >> 16) & 0xff) as u8;
+            let a = ((px >> 24) & 0xff) as u8;
+            rgba.extend_from_slice(&[r, g, b, a]);
+        }
+        Some(std::sync::Arc::new(super::vkblit::OverlayPixels { width: c.w as u32, height: c.h as u32, rgba }))
+    }
+
+    fn ensure_fonts(&mut self) {
+        if self.fonts {
+            return;
+        }
+        crate::ui::covers::install(&self.ctx);
+        theme::install_fonts(&self.ctx);
+        theme::apply(&self.ctx);
+        self.fonts = true;
+    }
+
+    fn current_modifiers(&self) -> Modifiers {
+        let ctrl = self.ctrl_down || super::desktop::key_down(0x11);
+        let shift = self.shift_down || super::desktop::key_down(0x10);
+        let alt = self.alt_down || input::alt_down() || super::desktop::key_down(0x12);
+        Modifiers { alt, ctrl, shift, mac_cmd: false, command: ctrl }
+    }
+
+}

@@ -1,0 +1,362 @@
+use std::sync::Arc;
+
+use peerparty_protocol::session::PaneSlot;
+
+use super::{CompositorWindow, HIDDEN};
+use crate::host::instance::InstanceConn;
+
+impl CompositorWindow {
+    /// Copy `i`'s new set of frames (`HookMsg::Surface`), and its ring block: cached on
+    /// `CompositorWindow` so moving copy `i` across monitors hands the exact same textures
+    /// to the destination monitor's GPU with zero restart.
+    pub fn set_frames(&mut self, i: usize, m: &peerparty_protocol::SurfaceMsg, ring: Option<Arc<crate::host::ring::RingBlock>>) -> bool {
+        let mon = self.pane_monitor(i);
+        #[cfg(windows)]
+        {
+            if !self.outputs.iter().any(Option::is_some) {
+                return true;
+            }
+            let Some(s) = crate::host::gpu::SharedSurface::duplicate(m) else {
+                if let Some(w) = self.outputs.get_mut(mon).and_then(Option::as_mut) {
+                    w.mark_surface_failed(i);
+                }
+                return false;
+            };
+            let surface = Arc::new(s);
+            if self.cached_surfaces.len() <= i {
+                self.cached_surfaces.resize(i + 1, (None, None));
+            }
+            self.cached_surfaces[i] = (ring.clone(), Some(surface.clone()));
+            if let Some(w) = self.outputs.get_mut(mon).and_then(Option::as_mut) {
+                w.set_surface(i, Some(surface), ring);
+            }
+            return true;
+        }
+        #[cfg(unix)]
+        {
+            if !self.outputs.iter().any(Option::is_some) {
+                return true;
+            }
+            let Some(p) = crate::host::ring::PixelFrames::open(m) else { return false };
+            let frames = Arc::new(p);
+            if self.cached_pixels.len() <= i {
+                self.cached_pixels.resize(i + 1, (None, None));
+            }
+            self.cached_pixels[i] = (ring.clone(), Some(frames.clone()));
+            if let Some(w) = self.outputs.get_mut(mon).and_then(Option::as_mut) {
+                w.set_pixels(i, Some(frames), ring);
+            }
+            return true;
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = (i, m, ring, mon);
+            true
+        }
+    }
+
+    /// Drops copy `i`'s shared frame surface across all outputs.
+    pub fn clear_frames(&mut self, i: usize) {
+        #[cfg(windows)]
+        {
+            if let Some(slot) = self.cached_surfaces.get_mut(i) {
+                *slot = (None, None);
+            }
+            for w in self.outputs.iter_mut().flatten() {
+                w.set_surface(i, None, None);
+            }
+        }
+        #[cfg(unix)]
+        {
+            if let Some(slot) = self.cached_pixels.get_mut(i) {
+                *slot = (None, None);
+            }
+            for w in self.outputs.iter_mut().flatten() {
+                w.set_pixels(i, None, None);
+            }
+        }
+        #[cfg(not(any(windows, unix)))]
+        let _ = i;
+    }
+
+    /// The name of the event copy `i`'s hook sets after each frame (its hosting monitor's
+    /// GPU event, falling back to monitor 0's).
+    pub fn frame_event_for(&self, i: usize) -> Option<String> {
+        #[cfg(windows)]
+        {
+            let m = self.pane_monitor(i);
+            return self
+                .outputs
+                .get(m)
+                .and_then(Option::as_ref)
+                .or_else(|| self.outputs.first().and_then(Option::as_ref))
+                .and_then(|w| w.gpu.as_ref())
+                .map(|g| g.event_name.clone());
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = i;
+            None
+        }
+    }
+
+    /// The name of the primary monitor's frame event (backward-compatible helper).
+    #[allow(dead_code)]
+    pub fn frame_event(&self) -> Option<String> {
+        self.frame_event_for(0)
+    }
+
+    /// What changed in each copy's pane since last asked (for the copies' logs).
+    pub fn take_notes(&mut self) -> Vec<(usize, String)> {
+        #[cfg(windows)]
+        {
+            let mut out = Vec::new();
+            for w in self.outputs.iter_mut().flatten() {
+                out.append(&mut w.notes);
+            }
+            out
+        }
+        #[cfg(not(windows))]
+        Vec::new()
+    }
+
+    /// Whether any output window draws the copies' frames itself (so they should be shared).
+    pub fn draws_frames(&self) -> bool {
+        if self.dwm_mode {
+            return false;
+        }
+        #[cfg(windows)]
+        return self.outputs.iter().flatten().any(|w| w.gpu.is_some());
+        #[cfg(unix)]
+        return self.outputs.iter().any(Option::is_some);
+    }
+
+    /// Whether monitor `m`'s output can composite GPU `egui` UI layers directly on its swap chain.
+    pub fn supports_gpu_overlay(&self, m: usize) -> bool {
+        #[cfg(windows)]
+        return self.outputs.get(m).and_then(Option::as_ref).is_some_and(|w| w.gpu.is_some());
+        #[cfg(not(windows))]
+        {
+            let _ = m;
+            false
+        }
+    }
+
+    /// Pushes GPU Layer 2 (overlay / Layout Studio) to monitor `m` and clears it on all
+    /// other monitors so only the active studio canvas displays overlays.
+    pub fn set_overlay_ui(&self, m: usize, layer: Option<crate::host::gpu_egui::EguiLayer>, mut delta: eframe::egui::TexturesDelta) {
+        #[cfg(windows)]
+        {
+            let mut delivered = false;
+            for (idx, out) in self.outputs.iter().enumerate() {
+                let Some(gpu) = out.as_ref().and_then(|w| w.gpu.as_ref()) else { continue };
+                if idx == m {
+                    let d = std::mem::take(&mut delta);
+                    gpu.set_overlay(layer.clone(), d);
+                    delivered = true;
+                } else {
+                    gpu.clear_overlay();
+                }
+            }
+            if !delivered {
+                delta.clear();
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (m, layer);
+            delta.clear();
+        }
+    }
+
+    /// Sets or clears the GPU stage zoom transform on monitor `m` (mapping Layer 1 panes
+    /// into the zoomed-out live stage frame without resizing the running games).
+    pub fn set_stage_transform(&mut self, m: usize, stage: Option<([u32; 2], [f32; 4])>) {
+        #[cfg(windows)]
+        if let Some(w) = self.outputs.get_mut(m).and_then(Option::as_mut) {
+            w.set_stage_transform(stage.map(|(src, dest_rect)| crate::host::gpu::StageTransform { source_size: (src[0], src[1]), dest_rect }));
+        }
+        #[cfg(unix)]
+        if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
+            w.set_stage_transform(stage.map(|(src, dest_rect)| ((src[0], src[1]), dest_rect)));
+        }
+        #[cfg(not(any(windows, unix)))]
+        let _ = (m, stage);
+    }
+
+    /// Switches which monitor's live panes are previewed inside monitor 0's zoomed-out
+    /// Live Stage (`None` or `Some(0)` restores monitor 0's own panes; `Some(m)` with
+    /// `m > 0` mirrors monitor `m`'s live GPU/pixel panes onto monitor 0 for single-screen
+    /// multi-monitor editing).
+    pub fn set_stage_monitor(&mut self, preview_mon: Option<usize>, instances: &[InstanceConn]) {
+        let clamped = preview_mon.filter(|&m| m > 0 && m < self.monitors.len());
+        if self.stage_monitor == clamped {
+            return;
+        }
+        self.stage_monitor = clamped;
+        let target_m = clamped.unwrap_or(0);
+        let shown = self.display_panes();
+        let pane_mons: Vec<usize> = (0..instances.len().max(shown.len())).map(|i| self.pane_monitor(i)).collect();
+        #[cfg(windows)]
+        if let Some(w0) = self.outputs.first_mut().and_then(Option::as_mut) {
+            for (i, inst) in instances.iter().enumerate() {
+                let on_target = pane_mons.get(i).copied().unwrap_or(0) == target_m;
+                let (ring, surf) = if on_target {
+                    self.cached_surfaces.get(i).cloned().unwrap_or((None, None))
+                } else {
+                    (None, None)
+                };
+                w0.set_surface(i, surf, ring);
+                let toast = if on_target && !inst.gone { self.pane_toasts.get(i).cloned().flatten() } else { None };
+                w0.set_pane_toast(i, toast);
+                let slot = self.slots.get(i).copied().unwrap_or_else(|| PaneSlot::new(peerparty_protocol::session::NormRect::FULL));
+                let display_pane = if on_target { shown.get(i).copied().unwrap_or(HIDDEN) } else { HIDDEN };
+                let vp = inst.viewport.as_ref().map(|v| (v.width, v.height));
+                w0.preview_pane(i, display_pane, slot.fit, slot.z, slot.rotation, vp);
+            }
+            w0.push_panes();
+        }
+        #[cfg(unix)]
+        if let Some(w0) = self.outputs.first_mut().and_then(Option::as_mut) {
+            let mut mon_panes = Vec::with_capacity(shown.len());
+            for (i, &p) in shown.iter().enumerate() {
+                let on_target = pane_mons.get(i).copied().unwrap_or(0) == target_m;
+                let (ring, frames) = if on_target {
+                    self.cached_pixels.get(i).cloned().unwrap_or((None, None))
+                } else {
+                    (None, None)
+                };
+                w0.set_pixels(i, frames.clone(), ring);
+                let slot = self.slots.get(i).copied().unwrap_or_else(|| PaneSlot::new(peerparty_protocol::session::NormRect::FULL));
+                if !on_target {
+                    mon_panes.push((HIDDEN, [0.0, 0.0, 1.0, 1.0], slot.z, slot.rotation));
+                    continue;
+                }
+                let (sw, sh) = frames
+                    .as_ref()
+                    .map(|f| (f.width, f.height))
+                    .or_else(|| instances.get(i).and_then(|inst| inst.viewport.as_ref()).map(|v| (v.width, v.height)))
+                    .unwrap_or((0, 0));
+                let (dest, uv) = compute_fit_rotated(p, sw, sh, slot.fit, slot.rotation);
+                mon_panes.push((dest, uv, slot.z, slot.rotation));
+            }
+            w0.show_panes(mon_panes);
+        }
+        #[cfg(not(any(windows, unix)))]
+        let _ = (target_m, shown, instances);
+    }
+
+    /// Current DXGI `Present()` sequence number for monitor `m`.
+    pub fn present_seq(&self, m: usize) -> u64 {
+        #[cfg(windows)]
+        if let Some(gpu) = self.outputs.get(m).and_then(|o| o.as_ref()).and_then(|o| o.gpu.as_ref()) {
+            return gpu.present_seq();
+        }
+        #[cfg(not(windows))]
+        let _ = m;
+        0
+    }
+
+    /// Blocks until monitor `m`'s GPU compositor has presented at least one
+    /// frame past `after` (or until `timeout` elapses).
+    pub fn wait_for_present_since(&self, m: usize, after: u64, timeout: std::time::Duration) {
+        #[cfg(windows)]
+        if let Some(gpu) = self.outputs.get(m).and_then(|o| o.as_ref()).and_then(|o| o.gpu.as_ref()) {
+            gpu.wait_for_present(after, timeout);
+        }
+        #[cfg(not(windows))]
+        let _ = (m, after, timeout);
+    }
+
+    /// Queues an `egui` overlay texture delta in-order on monitor `m` without waking the
+    /// render thread (used by offscreen warm-up passes prior to `swap_underlay_to_overlay`).
+    pub fn queue_overlay_delta(&mut self, m: usize, mut delta: eframe::egui::TexturesDelta) {
+        #[cfg(windows)]
+        {
+            if let Some(gpu) = self.outputs.get(m).and_then(|o| o.as_ref()).and_then(|o| o.gpu.as_ref()) {
+                gpu.queue_overlay_delta(std::mem::take(&mut delta));
+                return;
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = m;
+        delta.clear();
+    }
+
+    /// Atomically swaps Layer 0 (launcher underlay) out and installs Layer 2 (overlay) plus
+    /// `stage` on monitor `m` in a single `Present()` with zero empty/black frame.
+    pub fn swap_underlay_to_overlay(
+        &mut self,
+        m: usize,
+        layer: Option<crate::host::gpu_egui::EguiLayer>,
+        mut delta: eframe::egui::TexturesDelta,
+        stage: Option<([u32; 2], [f32; 4])>,
+    ) {
+        #[cfg(windows)]
+        {
+            let mut delivered = false;
+            for (idx, out) in self.outputs.iter_mut().enumerate() {
+                let Some(w) = out.as_mut() else { continue };
+                if idx == m {
+                    let st = stage.map(|(src, dest_rect)| crate::host::gpu::StageTransform { source_size: (src[0], src[1]), dest_rect });
+                    w.apply_stage_local(st);
+                    if let Some(gpu) = w.gpu.as_ref() {
+                        let d = std::mem::take(&mut delta);
+                        gpu.swap_underlay_to_overlay(layer.clone(), d, st);
+                        delivered = true;
+                    }
+                } else if let Some(gpu) = w.gpu.as_ref() {
+                    gpu.clear_overlay();
+                }
+            }
+            if !delivered {
+                delta.clear();
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (m, layer, stage);
+            delta.clear();
+        }
+    }
+
+    /// Clears GPU Layer 0 (underlay / launcher shell) and evicts its texture cache across
+    /// all monitor outputs once Layer 2 (`ShellUi`) is live.
+    #[allow(dead_code)]
+    pub fn clear_underlay_and_evict(&self) {
+        #[cfg(windows)]
+        for out in self.outputs.iter().flatten() {
+            if let Some(gpu) = out.gpu.as_ref() {
+                gpu.clear_underlay_and_evict();
+            }
+        }
+    }
+
+    /// Clears GPU Layer 2 (overlay / Layout Studio) across all monitor outputs.
+    pub fn clear_overlay_ui(&self) {
+        #[cfg(windows)]
+        for out in self.outputs.iter().flatten() {
+            if let Some(gpu) = out.gpu.as_ref() {
+                gpu.clear_overlay();
+            }
+        }
+        #[cfg(unix)]
+        for out in self.outputs.iter().flatten() {
+            out.set_overlay_pixels(None);
+        }
+    }
+
+    /// Sets premultiplied RGBA8 overlay pixels on monitor `m` (Linux Vulkan compositor).
+    #[cfg(unix)]
+    pub fn set_overlay_pixels(&self, m: usize, overlay: Option<Arc<crate::host::vkblit::OverlayPixels>>) {
+        for (idx, out) in self.outputs.iter().enumerate() {
+            let Some(w) = out.as_ref() else { continue };
+            if idx == m {
+                w.set_overlay_pixels(overlay.clone());
+            } else {
+                w.set_overlay_pixels(None);
+            }
+        }
+    }
+
+}

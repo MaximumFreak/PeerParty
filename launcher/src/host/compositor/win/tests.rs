@@ -1,0 +1,57 @@
+use std::sync::atomic::AtomicU64;
+
+use super::*;
+use super::dwm::ThumbnailProperties;
+use super::input::{pack, pressed, released, unpack};
+
+#[test]
+fn a_mouse_move_that_doesnt_move_is_left_out() {
+    let last = AtomicU64::new(NO_CLICK);
+    assert!(moved(&last, 1146, 816), "the first move moves");
+    assert!(!moved(&last, 1146, 816), "Windows' move to where it is");
+    assert!(moved(&last, 1147, 816));
+    assert!(moved(&last, -3, 816), "a move left of the window");
+    assert!(!moved(&last, -3, 816));
+}
+
+#[test]
+fn the_thumbnail_properties_are_dwms() {
+    assert_eq!(std::mem::size_of::<ThumbnailProperties>(), 45);
+    assert_eq!(std::mem::offset_of!(ThumbnailProperties, opacity), 36);
+    assert_eq!(std::mem::offset_of!(ThumbnailProperties, visible), 37);
+    assert_eq!(std::mem::offset_of!(ThumbnailProperties, client_area_only), 41);
+    assert!(dwm().is_some(), "dwmapi.dll's thumbnail calls, from System32");
+}
+
+#[test]
+fn compositor_style_has_zero_border() {
+    let mut r = RECT { left: 0, top: 0, right: 3440, bottom: 1440 };
+    assert_ne!(unsafe { AdjustWindowRectEx(&mut r, COMPOSITOR_STYLE, 0, WS_EX_APPWINDOW) }, 0);
+    assert_eq!((r.left, r.top, r.right, r.bottom), (0, 0, 3440, 1440));
+}
+
+#[test]
+fn clicks_pack_with_their_sign() {
+    for (x, y) in [(0, 0), (1919, 1079), (-5, 7), (32767, -32768)] {
+        assert_eq!(unpack(pack(x, y)), Some((x, y)));
+    }
+    assert_eq!(unpack(NO_CLICK), None);
+}
+
+/// A release is paired with its press: the same key, the same mouse button.
+#[test]
+fn presses_and_releases_pair_up() {
+    let key = |msg, w| ForwardedInput::Key { msg, w, l: 0 };
+    let mouse = |msg, w, down| ForwardedInput::Mouse { monitor: 0, msg, w, cx: 0, cy: 0, is_wheel: false, is_button_down: down };
+    assert_eq!(pressed(&key(WM_KEYDOWN, 0x57)), Some(Held::Key(0x57)));
+    assert_eq!(released(&key(WM_KEYUP, 0x57)), Some(Held::Key(0x57)));
+    assert_eq!(pressed(&key(WM_SYSKEYDOWN, 0x12)), released(&key(WM_SYSKEYUP, 0x12)));
+    assert_eq!(pressed(&key(WM_CHAR, 0x61)), None);
+    assert_eq!(released(&key(WM_KEYDOWN, 0x57)), None);
+    assert_eq!(pressed(&mouse(WM_LBUTTONDOWN, 0, true)), released(&mouse(WM_LBUTTONUP, 0, false)));
+    assert_eq!(pressed(&mouse(WM_RBUTTONDBLCLK, 0, false)), released(&mouse(WM_RBUTTONUP, 0, false)), "a double click presses too");
+    assert_ne!(pressed(&mouse(WM_XBUTTONDOWN, 1 << 16, true)), released(&mouse(WM_XBUTTONUP, 2 << 16, false)), "X1 isn't X2");
+    assert_eq!(pressed(&mouse(WM_MOUSEMOVE, 0, false)), None);
+    assert_eq!(released(&mouse(WM_MOUSEMOVE, 0, false)), None);
+}
+

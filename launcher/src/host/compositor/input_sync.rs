@@ -1,0 +1,491 @@
+use peerparty_protocol::session::{PaneFit, PaneRect};
+
+#[cfg(windows)]
+use super::win;
+use super::{CompositorWindow, HIDDEN};
+use crate::host::instance::InstanceConn;
+
+impl CompositorWindow {
+    /// Where the player last clicked across any output: `(monitor_idx, client_x, client_y)`.
+    pub fn take_click_with_monitor(&mut self) -> Option<(usize, i32, i32)> {
+        #[cfg(windows)]
+        for (m, w) in self.outputs.iter_mut().enumerate() {
+            if let Some((x, y)) = w.as_mut().and_then(|w| w.take_click()) {
+                return Some((m, x, y));
+            }
+        }
+        #[cfg(unix)]
+        for (m, w) in self.outputs.iter().enumerate() {
+            if let Some((x, y)) = w.as_ref().and_then(|w| w.take_click()) {
+                return Some((m, x, y));
+            }
+        }
+        None
+    }
+
+    /// Where the player last clicked on monitor 0 (backward-compatible helper).
+    #[allow(dead_code)]
+    pub fn take_click(&mut self) -> Option<(i32, i32)> {
+        self.take_click_with_monitor().map(|(_, x, y)| (x, y))
+    }
+
+    /// Picks up any output window's resize/move/DPI changes. Returns whether panes changed.
+    pub fn tick(&mut self) -> bool {
+        let mut changed = false;
+        #[cfg(windows)]
+        for m in 0..self.outputs.len() {
+            let resized = self.outputs[m].as_mut().and_then(|w| w.take_resized()).is_some();
+            if resized
+                && let Some(b) = self.outputs[m].as_ref().and_then(|w| w.client_bounds())
+                && b != self.monitors[m]
+            {
+                self.monitors[m] = b;
+                changed = true;
+            }
+        }
+        #[cfg(unix)]
+        for m in 0..self.outputs.len() {
+            if let Some(b) = self.outputs[m].as_ref().filter(|w| w.take_resized()).map(|w| w.client_bounds())
+                && b != self.monitors[m]
+            {
+                self.monitors[m] = b;
+                changed = true;
+            }
+        }
+        if changed {
+            self.recompute();
+        }
+        changed
+    }
+
+    /// Keeps adopted game windows tucked behind their hosting compositor output, syncs
+    /// minimize/restore across monitors, and refreshes aspect-fitted DWM thumbnails.
+    pub fn maintain(&mut self, instances: &[InstanceConn], pending: &[u32]) {
+        #[cfg(windows)]
+        {
+            let shown = self.display_panes();
+            let any_visible = shown.iter().any(|p| p.width > 0 && p.height > 0);
+            for m in 0..self.outputs.len() {
+                if self.outputs[m].is_none() {
+                    continue;
+                }
+                let waiting: Vec<PaneRect> = shown
+                    .iter()
+                    .enumerate()
+                    .skip(instances.len())
+                    .map(|(i, &p)| if pending.contains(&(i as u32)) && self.pane_monitor(i) == m { p } else { HIDDEN })
+                    .collect();
+                let bounds = self.monitors[m];
+                let w = self.outputs[m].as_mut().expect("checked");
+                if let Some(gpu) = &w.gpu {
+                    gpu.set_session_any_visible(any_visible);
+                }
+                w.maintain(bounds, instances, &waiting);
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = (instances, pending);
+    }
+
+    /// Forwards queued keyboard and mouse messages from any compositor output window to
+    /// the focused pane (or switches focus to the clicked pane first on any monitor).
+    pub fn forward_input(&mut self, focus: usize, forward_kb: bool, forward_mouse: bool, can_click_focus: &[bool], instances: &[InstanceConn]) -> Option<usize> {
+        #[cfg(windows)]
+        {
+            let events = win::drain_input();
+            if events.is_empty() {
+                return None;
+            }
+            let panes = self.display_panes();
+            let mons: Vec<usize> = (0..panes.len()).map(|i| self.pane_monitor(i)).collect();
+            let mut cur_focus = focus;
+            let mut switched = None;
+            for ev in events {
+                if let win::ForwardedInput::ReleaseAll = ev {
+                    for w in self.outputs.iter_mut().flatten() {
+                        w.release_all_pressed(cur_focus);
+                    }
+                    continue;
+                }
+                let hit_mon = match ev {
+                    win::ForwardedInput::Mouse { monitor, .. } => Some(monitor),
+                    _ => None,
+                };
+                if let win::ForwardedInput::Mouse { monitor, cx, cy, is_button_down: true, .. } = ev
+                    && forward_mouse
+                    && let Some(hit) = self.pane_at_on(monitor, cx, cy)
+                    && hit < instances.len()
+                    && !instances[hit].gone
+                    && hit != cur_focus
+                    && can_click_focus.get(hit).copied().unwrap_or(true)
+                {
+                    cur_focus = hit;
+                    switched = Some(hit);
+                    if let Some(w) = self.outputs.get(monitor).and_then(Option::as_ref) {
+                        if let Some(h) = w.source_hwnd(hit) {
+                            win::notify_active(h as u64);
+                        }
+                    }
+                }
+                if let Some(held) = win::released(&ev) {
+                    let mut handled = false;
+                    for (m, w) in self.outputs.iter_mut().enumerate() {
+                        let Some(w) = w.as_mut() else { continue };
+                        if w.has_pressed(held) {
+                            let is_focus_out = mons.get(cur_focus).copied().unwrap_or(0) == m && hit_mon.is_none_or(|hm| hm == m);
+                            w.handle_release(ev, held, cur_focus, is_focus_out, forward_kb, forward_mouse, instances);
+                            handled = true;
+                            break;
+                        }
+                    }
+                    if handled {
+                        continue;
+                    }
+                }
+                let target_mon = mons.get(cur_focus).copied().unwrap_or(0);
+                if let Some(hm) = hit_mon
+                    && hm != target_mon
+                {
+                    continue;
+                }
+                let allow = match ev {
+                    win::ForwardedInput::Key { .. } => forward_kb,
+                    win::ForwardedInput::Mouse { .. } => forward_mouse,
+                    win::ForwardedInput::ReleaseAll => false,
+                };
+                if allow
+                    && let Some(w) = self.outputs.get_mut(target_mon).and_then(Option::as_mut)
+                {
+                    w.forward_event(ev, cur_focus, instances);
+                }
+            }
+            return switched;
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (focus, forward_kb, forward_mouse, can_click_focus, instances);
+            None
+        }
+    }
+
+    /// Puts the real pointer in the middle of pane `i` (on its hosting monitor) when it's elsewhere.
+    pub fn pointer_into(&self, i: usize) -> bool {
+        #[cfg(windows)]
+        {
+            let m = self.pane_monitor(i);
+            if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
+                return w.pointer_into(i);
+            }
+        }
+        let _ = i;
+        false
+    }
+
+    pub fn cursor_screen(&self, i: usize) -> Option<(i32, i32)> {
+        #[cfg(windows)]
+        {
+            let m = self.pane_monitor(i);
+            if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
+                return w.cursor_for(i);
+            }
+        }
+        let _ = i;
+        None
+    }
+
+    /// Physical screen rect and UV crop of pane `i`'s drawn frames on its hosting monitor.
+    pub fn pane_projection(&self, i: usize, live_os: bool, front: bool) -> peerparty_protocol::input_shm::PaneProjection {
+        #[cfg(windows)]
+        {
+            let m = self.pane_monitor(i);
+            if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
+                return w.pane_projection(i, live_os, front);
+            }
+        }
+        let _ = (i, live_os, front);
+        peerparty_protocol::input_shm::PaneProjection::default()
+    }
+
+    /// Whether any output received `WM_APP_CURSOR` since the last look.
+    pub fn take_cursor_dirty(&self) -> bool {
+        #[cfg(windows)]
+        {
+            let mut dirty = false;
+            for w in self.outputs.iter().flatten() {
+                if w.take_cursor_dirty() {
+                    dirty = true;
+                }
+            }
+            return dirty;
+        }
+        #[cfg(not(windows))]
+        false
+    }
+
+    /// Keeps the real mouse inside pane `confine`'s frames (on its hosting monitor), and
+    /// updates hardware pointer state across all active outputs.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_pointer(
+        &mut self,
+        focus: usize,
+        confine: Option<usize>,
+        clip_norm: Option<[f32; 4]>,
+        overlay_owns: bool,
+        game_hide: bool,
+        idle_hide: bool,
+        shape: u64,
+        shape_gen: u32,
+        cursor_bmp: Option<&peerparty_protocol::input_shm::CursorBitmapSlot>,
+    ) -> bool {
+        #[cfg(windows)]
+        {
+            let fm = self.pane_monitor(focus);
+            for (m, w) in self.outputs.iter_mut().enumerate() {
+                if m != fm
+                    && let Some(w) = w.as_mut()
+                {
+                    w.clear_focused_dest();
+                }
+            }
+            let confine_here = confine.filter(|&c| self.pane_monitor(c) == fm);
+            if let Some(w) = self.outputs.get_mut(fm).and_then(Option::as_mut) {
+                return w.update_pointer(focus, confine_here, clip_norm, overlay_owns, game_hide, idle_hide, shape, shape_gen, cursor_bmp);
+            }
+        }
+        let _ = (focus, confine, clip_norm, overlay_owns, game_hide, idle_hide, shape, shape_gen, cursor_bmp);
+        false
+    }
+
+    /// Sets (or clears) the native OS hardware cursor shape used while the Unified Shell
+    /// overlay is active on monitor 0.
+    pub fn set_shell_cursor(&mut self, icon: Option<eframe::egui::CursorIcon>) {
+        #[cfg(windows)]
+        if let Some(w) = self.outputs.first_mut().and_then(Option::as_mut) {
+            w.set_shell_cursor(icon);
+        }
+        #[cfg(not(windows))]
+        let _ = icon;
+    }
+
+    /// Whether the pointer hid (true) or showed (false) for idle/motion since the last look.
+    pub fn take_pointer_change(&mut self) -> Option<(bool, u64)> {
+        #[cfg(windows)]
+        if let Some(w) = self.outputs.first_mut().and_then(Option::as_mut) {
+            return w.take_pointer_change();
+        }
+        None
+    }
+
+    /// Notifies copy `i`'s window that it is active/focused without stealing Win32 foreground.
+    pub fn activate_pane(&self, i: usize, instances: &[InstanceConn]) {
+        #[cfg(windows)]
+        if let Some(inst) = instances.get(i).filter(|inst| !inst.gone) {
+            let h = inst.best_hwnd();
+            if h != 0 {
+                win::notify_active(h);
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = (i, instances);
+    }
+
+    /// Whether the user asked to close ANY compositor window (Alt+F4 or taskbar Close).
+    pub fn take_close_requested(&mut self) -> bool {
+        #[cfg(windows)]
+        for w in self.outputs.iter_mut().flatten() {
+            if w.take_close_requested() {
+                return true;
+            }
+        }
+        #[cfg(unix)]
+        for w in self.outputs.iter().flatten() {
+            if w.take_close_requested() {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Asks each running copy to close as its close button would.
+    pub fn close_instances(&self, instances: &[InstanceConn], why: &str) {
+        for (i, inst) in instances.iter().enumerate().filter(|(_, inst)| !inst.gone) {
+            let known = inst.best_hwnd();
+            let asked = match inst.stop.as_ref() {
+                Some(s) => s.ask(known),
+                None => {
+                    #[cfg(windows)]
+                    win::post_close(known);
+                    usize::from(known != 0)
+                }
+            };
+            crate::launch::note(inst.pid, &format!("session: closing ({why}): player {}'s game was asked to close ({asked} window(s))", i + 1));
+        }
+    }
+
+    /// Ends every copy still running, all of its programs, `why` said in its log.
+    pub fn terminate_instances(&self, instances: &[InstanceConn], why: &str) {
+        for (i, inst) in instances.iter().enumerate().filter(|(_, inst)| !inst.gone) {
+            crate::launch::note(inst.pid, &format!("session: player {}'s game is ended ({why})", i + 1));
+            eprintln!("peerparty: session: player {}'s game is ended ({why})", i + 1);
+            match inst.stop.as_ref() {
+                Some(s) => s.force(),
+                None => {
+                    #[cfg(windows)]
+                    win::terminate(inst.pid);
+                }
+            }
+        }
+    }
+
+    /// Each copy's spec as its pane and hosting monitor say: virtual-desktop position,
+    /// virtual screen size, hosting monitor DPI, and focus spoofing. Also moves adopted
+    /// windows and cached GPU surfaces seamlessly whenever a copy switches monitors.
+    pub fn sync_instances(&mut self, instances: &mut [InstanceConn]) -> usize {
+        if instances.len() > self.count {
+            self.set_count(instances.len());
+        }
+        self.sync_outputs();
+        let many = self.count > 1 || instances.len() > 1;
+        let mut told = 0;
+        let mut layout_sizes: Vec<PaneRect> = Vec::with_capacity(instances.len());
+        let mut target_mons: Vec<usize> = Vec::with_capacity(instances.len());
+        for (i, inst) in instances.iter_mut().enumerate() {
+            let mon = self.pane_monitor(i);
+            target_mons.push(mon);
+            let mb = self.monitor_bounds(mon);
+            let Some(pane) = self.screen_pane(i) else {
+                layout_sizes.push(HIDDEN);
+                continue;
+            };
+            let (vw, vh) = self.virtual_size(i).unwrap_or((pane.width, pane.height));
+            let told_pane = PaneRect { x: pane.x, y: pane.y, width: vw, height: vh };
+            layout_sizes.push(PaneRect { x: pane.x.saturating_sub(mb.x), y: pane.y.saturating_sub(mb.y), width: vw, height: vh });
+            let mut spec = inst.spec.clone();
+            spec.pane = Some(told_pane);
+            spec.virtual_width = Some(vw);
+            spec.virtual_height = Some(vh);
+            spec.dpi = Some(mb.dpi);
+            spec.focus_spoof = many;
+            if spec != inst.spec {
+                inst.spec = spec;
+                if !inst.gone {
+                    inst.send_instance();
+                    told += 1;
+                }
+            }
+        }
+        if self.pane_owner.len() < instances.len() {
+            self.pane_owner.resize(instances.len(), None);
+        }
+        let shown = self.display_panes();
+        let any_visible = shown.iter().any(|p| p.width > 0 && p.height > 0);
+        #[cfg(windows)]
+        {
+            let slot_meta: Vec<(PaneFit, u8, u8)> = self.slots.iter().map(|s| (s.fit, s.z, s.rotation)).collect();
+            for (i, &mon) in target_mons.iter().enumerate() {
+                if let Some(prev) = self.pane_owner[i]
+                    && prev != mon
+                {
+                    if let Some(old_w) = self.outputs.get_mut(prev).and_then(Option::as_mut) {
+                        old_w.release_pane(i);
+                    }
+                    if let Some(new_w) = self.outputs.get_mut(mon).and_then(Option::as_mut) {
+                        if let Some((ring, surf)) = self.cached_surfaces.get(i).cloned() {
+                            new_w.set_surface(i, surf, ring);
+                        }
+                        new_w.set_pane_toast(i, self.pane_toasts.get(i).cloned().flatten());
+                    }
+                }
+                self.pane_owner[i] = Some(mon);
+            }
+            for m in 0..self.outputs.len() {
+                let Some(w) = self.outputs[m].as_mut() else { continue };
+                let bounds = self.monitors[m];
+                if let Some(gpu) = &w.gpu {
+                    gpu.set_session_any_visible(any_visible);
+                }
+                let previewing_other = m == 0 && self.stage_monitor.is_some_and(|sm| sm != 0);
+                let display_mon = if previewing_other { self.stage_monitor.unwrap() } else { m };
+                for (i, inst) in instances.iter().enumerate() {
+                    let on_this = target_mons.get(i).copied().unwrap_or(0) == m;
+                    let on_display = target_mons.get(i).copied().unwrap_or(0) == display_mon;
+                    let source = if on_this && !inst.gone { inst.best_hwnd() } else { 0 };
+                    let layout_pane = if on_this { layout_sizes.get(i).copied().unwrap_or(HIDDEN) } else { HIDDEN };
+                    let display_pane = if on_display { shown.get(i).copied().unwrap_or(HIDDEN) } else { HIDDEN };
+                    let (fit, z, rot) = slot_meta.get(i).copied().unwrap_or((PaneFit::Fit, 0, 0));
+                    let vp = inst.viewport.as_ref().map(|v| (v.width, v.height));
+                    if previewing_other {
+                        let (ring, surf) = if on_display && !inst.gone {
+                            self.cached_surfaces.get(i).cloned().unwrap_or((None, None))
+                        } else {
+                            (None, None)
+                        };
+                        w.set_surface(i, surf, ring);
+                        let toast = if on_display && !inst.gone { self.pane_toasts.get(i).cloned().flatten() } else { None };
+                        w.set_pane_toast(i, toast);
+                        w.preview_pane(i, display_pane, fit, z, rot, vp);
+                    } else {
+                        let toast = if on_this && !inst.gone { self.pane_toasts.get(i).cloned().flatten() } else { None };
+                        w.set_pane_toast(i, toast);
+                        w.show(i, source, layout_pane, display_pane, fit, z, rot, bounds, vp);
+                        if inst.gone {
+                            w.set_surface(i, None, None);
+                        }
+                    }
+                }
+                w.push_panes();
+            }
+        }
+        #[cfg(unix)]
+        {
+            let _ = any_visible;
+            let slot_meta: Vec<(PaneFit, u8, u8)> = self.slots.iter().map(|s| (s.fit, s.z, s.rotation)).collect();
+            for (i, &mon) in target_mons.iter().enumerate() {
+                if let Some(prev) = self.pane_owner[i]
+                    && prev != mon
+                {
+                    if let Some(old_w) = self.outputs.get_mut(prev).and_then(Option::as_mut) {
+                        old_w.set_pixels(i, None, None);
+                    }
+                    if let Some((ring, frames)) = self.cached_pixels.get(i).cloned()
+                        && let Some(new_w) = self.outputs.get_mut(mon).and_then(Option::as_mut)
+                    {
+                        new_w.set_pixels(i, frames, ring);
+                    }
+                }
+                self.pane_owner[i] = Some(mon);
+            }
+            for m in 0..self.outputs.len() {
+                let Some(w) = self.outputs[m].as_mut() else { continue };
+                let display_mon = if m == 0 { self.stage_monitor.unwrap_or(0) } else { m };
+                let mon_panes: Vec<(PaneRect, [f32; 4], u8, u8)> = shown
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &p)| {
+                        let (fit, z, rot) = slot_meta.get(i).copied().unwrap_or((PaneFit::Fit, 0, 0));
+                        if target_mons.get(i).copied().unwrap_or(0) != display_mon {
+                            return (HIDDEN, [0.0, 0.0, 1.0, 1.0], z, rot);
+                        }
+                        let (sw, sh) = self
+                            .cached_pixels
+                            .get(i)
+                            .and_then(|(_, f)| f.as_ref())
+                            .map(|f| (f.width, f.height))
+                            .or_else(|| instances.get(i).and_then(|inst| inst.viewport.as_ref()).map(|v| (v.width, v.height)))
+                            .unwrap_or((0, 0));
+                        let (dest, uv) = compute_fit_rotated(p, sw, sh, fit, rot);
+                        (dest, uv, z, rot)
+                    })
+                    .collect();
+                for (i, inst) in instances.iter().enumerate() {
+                    if inst.gone {
+                        w.set_pixels(i, None, None);
+                    }
+                }
+                w.show_panes(mon_panes);
+            }
+        }
+        told
+    }
+
+}

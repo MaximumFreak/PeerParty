@@ -1,0 +1,598 @@
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Key, Modifiers, OutputCommand, Pos2, Rect, vec2};
+
+use super::chrome::draw_gpu_cursor;
+use super::geometry::{vk_to_key, vk_to_text};
+use super::inputs::{owner_of_device, step_target_pane};
+use super::{AUTO_ZOOM_READY_HOLD_SECS, ShellAction, ShellSessionView, ShellTab, ShellUi};
+use crate::host::desktop;
+use crate::host::gpu_egui;
+use crate::host::layout_studio::{StudioAction, StudioInfo, StudioPad};
+use crate::host::pad;
+use crate::host::perf::PerfSnapshot;
+use crate::t;
+use crate::ui::theme::ACCENT_HI;
+use crate::ui::widgets;
+
+#[cfg(windows)]
+use crate::host::input;
+#[cfg(unix)]
+use crate::host::unix::input;
+
+impl ShellUi {
+    /// Runs one interactive frame of the Unified Zoom-Out Shell.
+    ///
+    /// Returns `(actions, gpu_layer_and_delta, stage_rect_px)`. On Windows (`gpu_mode == true`),
+    /// returns the tessellated `(EguiLayer, TexturesDelta)` for zero-copy HDR/SDR D3D11 Layer 2;
+    /// on Linux (`gpu_mode == false`), renders into `self.render.canvas` for `canvas_overlay_rgba()`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tick(
+        &mut self,
+        screen_px: (u32, u32),
+        dpi_scale: f32,
+        overlay_scale: f32,
+        time: f64,
+        pad: StudioPad,
+        studio_info: &StudioInfo,
+        view: &ShellSessionView,
+        perf: &PerfSnapshot,
+        gpu_mode: bool,
+        hwnd: usize,
+        accept_input: bool,
+    ) -> (Vec<ShellAction>, Option<(gpu_egui::EguiLayer, egui::TexturesDelta)>, Option<[f32; 4]>) {
+        if !self.is_visible() {
+            return (Vec::new(), None, None);
+        }
+        self.ensure_fonts();
+        let w = screen_px.0.max(1);
+        let h = screen_px.1.max(1);
+        let ppp = (dpi_scale.clamp(0.75, 3.0) * overlay_scale.clamp(0.75, 1.5)).clamp(0.75, 3.0);
+        self.ppp = ppp;
+        let raw_inputs = if accept_input {
+            input::take()
+        } else {
+            let _ = input::take();
+            Vec::new()
+        };
+        let embedded_changed = if matches!(self.tab, ShellTab::Library | ShellTab::Players | ShellTab::Settings) {
+            let ctx_step = self.ctx.clone();
+            self.ensure_app().step_embedded(&ctx_step)
+        } else {
+            false
+        };
+        let alt_now = if accept_input { input::alt_down() || desktop::key_down(0x12) } else { false };
+        let esc_now = if accept_input { desktop::key_down(0x1B) } else { false };
+        let wakeup_due = self.next_wakeup().is_some_and(|at| Instant::now() >= at);
+        let stick_active = accept_input && self.tab == ShellTab::Layout && (pad.rx.abs() > 0.15 || pad.ry.abs() > 0.15);
+        let needs_redraw = !self.has_rendered_frame
+            || self.dirty
+            || self.is_animating()
+            || self.tab != self.last_tab
+            || accept_input != self.last_accept_input
+            || !raw_inputs.is_empty()
+            || alt_now != self.alt_down
+            || (esc_now && !self.esc_prev)
+            || (accept_input && pad != self.last_pad)
+            || stick_active
+            || screen_px != self.last_screen_px
+            || ppp.to_bits() != self.last_ppp_bits
+            || wakeup_due
+            || embedded_changed
+            || self.last_view.as_ref() != Some(view)
+            || self.last_studio_info.as_ref() != Some(studio_info)
+            || self.last_perf.as_ref() != Some(perf);
+        if !needs_redraw {
+            self.esc_prev = esc_now;
+            return (Vec::new(), None, self.last_stage_px);
+        }
+
+        let screen = vec2(w as f32 / ppp, h as f32 / ppp);
+        let Some((stage_rect, stage_px)) = self.advance_stage((w, h), ppp) else {
+            self.has_rendered_frame = false;
+            self.last_stage_px = None;
+            return (Vec::new(), None, None);
+        };
+        let stage_px = Some(stage_px);
+
+        let mut actions = Vec::new();
+        let mut events = Vec::new();
+        let mut pressed_now = false;
+        let mut released_now = false;
+        let mut moved_now = false;
+        let mut close_reason: Option<&'static str> = None;
+
+        let wants_kb = self.ctx.egui_wants_keyboard_input();
+        let popup_open = egui::Popup::is_any_open(&self.ctx);
+        let modal_open = self.app.as_ref().is_some_and(|a| a.has_embedded_modal());
+        let modal_or_popup = popup_open || modal_open;
+
+        if !accept_input {
+            self.shift_down = false;
+            self.ctrl_down = false;
+            self.tab_armed = true;
+        } else if !self.tab_armed && !desktop::key_down(0x09) {
+            self.tab_armed = true;
+        }
+        if alt_now != self.alt_down {
+            self.alt_down = alt_now;
+            self.dirty = true;
+        }
+        let mut esc_handled = false;
+        if accept_input {
+            if esc_now && !self.esc_prev {
+                self.handle_esc_dismiss(&mut esc_handled, modal_open, popup_open, wants_kb, true, &mut events, &mut close_reason);
+            }
+            self.esc_prev = esc_now;
+        }
+
+        // Controller LB / RB switch tabs cleanly across the top bar; B / Start resumes.
+        // D-pad and left stick (already folded into UP/DOWN/LEFT/RIGHT by `Pads::poll`)
+        // drive panel-first navigation with hold-to-repeat. Xbox / Guide NEVER closes the shell.
+        let dir_mask = pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT;
+        let pressed_pad = if accept_input { pad.buttons & !self.pad_prev } else { 0 };
+        self.pad_prev = pad.buttons;
+        let held_dirs = if accept_input { pad.buttons & dir_mask } else { 0 };
+        let repeat_pad = if accept_input && self.opening && self.tab != ShellTab::Layout {
+            self.pad_repeat.step(held_dirs, Instant::now())
+        } else {
+            self.pad_repeat.reset();
+            0
+        };
+        let nav_fire = pressed_pad | repeat_pad;
+        if accept_input && self.opening {
+            if nav_fire != 0 {
+                widgets::set_nav_mode(true);
+                self.last_nav_was_pad = true;
+                self.pointer_visible = false;
+            }
+            let tabs = ShellTab::tabs(true);
+            if !modal_or_popup && pressed_pad & pad::LB != 0 {
+                let idx = tabs.iter().position(|&t| t == self.tab).unwrap_or(0);
+                let next = tabs[(idx + tabs.len() - 1) % tabs.len()];
+                self.switch_tab(next, true);
+            } else if !modal_or_popup && pressed_pad & pad::RB != 0 {
+                let idx = tabs.iter().position(|&t| t == self.tab).unwrap_or(0);
+                let next = tabs[(idx + 1) % tabs.len()];
+                self.switch_tab(next, true);
+            } else if pressed_pad & pad::START != 0 {
+                close_reason = Some("controller Start");
+            } else if pressed_pad & pad::EAST != 0 {
+                if modal_open {
+                    if let Some(app) = self.app.as_mut() {
+                        app.dismiss_embedded_modal();
+                    }
+                } else if popup_open {
+                    events.push(egui::Event::Key { key: Key::Escape, physical_key: Some(Key::Escape), pressed: true, repeat: false, modifiers: Modifiers::NONE });
+                    events.push(egui::Event::Key { key: Key::Escape, physical_key: Some(Key::Escape), pressed: false, repeat: false, modifiers: Modifiers::NONE });
+                } else if wants_kb {
+                    if let Some(id) = self.ctx.memory(|m| m.focused()) {
+                        self.ctx.memory_mut(|m| m.surrender_focus(id));
+                    }
+                } else if self.input_drag.take().is_some() {
+                    self.dirty = true;
+                } else if self.pad_target_pane.is_some() || self.selected_device.is_some() {
+                    self.pad_target_pane = None;
+                    self.selected_device = None;
+                    self.arm_panel_focus();
+                    self.dirty = true;
+                } else if self.confirm_close {
+                    self.confirm_close = false;
+                    self.confirm_close_focus = false;
+                    self.dirty = true;
+                } else if self.block_armed.take().is_some() || self.expanded_peer.take().is_some() {
+                    self.dirty = true;
+                } else {
+                    close_reason = Some("controller B");
+                }
+            } else if self.tab == ShellTab::Inputs && self.pad_target_pane.is_some() && self.selected_device.is_some() {
+                // Controller pane-targeting mode: D-pad moves the glowing target halo between
+                // dimmed live panes, South (A) assigns + ripples, West (X) unassigns if owned.
+                let total_players = view.total_players.max(view.player_count).max(1);
+                let mut cur_pane = self.pad_target_pane.unwrap_or(0).min(total_players - 1);
+                if !self.pane_rects.is_empty() && !self.pane_rects.iter().any(|(i, _)| *i == cur_pane) {
+                    cur_pane = self.pane_rects[0].0;
+                    self.pad_target_pane = Some(cur_pane);
+                }
+                if nav_fire & dir_mask != 0 {
+                    let next = step_target_pane(cur_pane, nav_fire & dir_mask, &self.pane_rects, total_players);
+                    self.pad_target_pane = Some(next);
+                    self.dirty = true;
+                } else if pressed_pad & pad::SOUTH != 0 {
+                    self.commit_target_pane_assign(cur_pane, view, &mut actions);
+                } else if pressed_pad & pad::WEST != 0 {
+                    self.commit_target_pane_unassign(view, &mut actions);
+                }
+            } else if self.tab == ShellTab::Inputs && pressed_pad & pad::WEST != 0 {
+                // Pressing X (West) on a focused device card in the sidebar unassigns it cleanly.
+                if let Some(dev) = self.focused_device.clone().or_else(|| self.selected_device.clone())
+                    && let Some((owner, _)) = owner_of_device(&view.profiles, &dev)
+                {
+                    let (_, label) = dev.name_entry();
+                    actions.push(ShellAction::UnassignInputDevice { target: owner, device: dev });
+                    self.show_toast(t!("shell.inputs_toast_unassigned", dev = label, n = owner + 1), ACCENT_HI);
+                    self.dirty = true;
+                }
+            } else if self.tab != ShellTab::Layout && nav_fire != 0 {
+                // When nothing is focused yet, arm panel-first focus so the focus ring lands
+                // directly on the active side panel's first interactive control instead of the
+                // top bar. Once focused, forward D-pad / left stick (with hold-to-repeat) and
+                // South (Enter) directly to egui.
+                if nav_fire & dir_mask != 0 && self.ctx.memory(|m| m.focused()).is_none() {
+                    self.arm_panel_focus();
+                    self.dirty = true;
+                } else {
+                    for (bit, key) in [
+                        (pad::UP, Key::ArrowUp),
+                        (pad::DOWN, Key::ArrowDown),
+                        (pad::LEFT, Key::ArrowLeft),
+                        (pad::RIGHT, Key::ArrowRight),
+                        (pad::SOUTH, Key::Enter),
+                    ] {
+                        if nav_fire & bit != 0 {
+                            events.push(egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: Modifiers::NONE });
+                            events.push(egui::Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers: Modifiers::NONE });
+                            self.dirty = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        for ev in raw_inputs {
+            match ev {
+                input::Input::Key { vk: 0x10 | 0xA0 | 0xA1, down } => {
+                    self.shift_down = down;
+                }
+                input::Input::Key { vk: 0x11 | 0xA2 | 0xA3, down } => {
+                    self.ctrl_down = down;
+                }
+                input::Input::Key { vk: 0x12 | 0xA4 | 0xA5, down } => {
+                    self.alt_down = down;
+                }
+                input::Input::Key { vk, down } => {
+                    if !down && vk == 0x09 {
+                        self.tab_armed = true;
+                    }
+                    let mods = self.current_modifiers();
+                    if down {
+                        self.last_nav_was_pad = false;
+                        if vk == 0x1B {
+                            self.handle_esc_dismiss(&mut esc_handled, modal_open, popup_open, wants_kb, false, &mut events, &mut close_reason);
+                            continue;
+                        }
+                        if !modal_or_popup && self.handle_inputs_targeting_key(vk, view, &mut actions) {
+                            continue;
+                        }
+                        if vk == 0x09 && mods.ctrl && !mods.alt {
+                            if !modal_or_popup {
+                                let tabs = ShellTab::tabs(true);
+                                let idx = tabs.iter().position(|&t| t == self.tab).unwrap_or(0);
+                                let next = if mods.shift {
+                                    tabs[(idx + tabs.len() - 1) % tabs.len()]
+                                } else {
+                                    tabs[(idx + 1) % tabs.len()]
+                                };
+                                widgets::set_nav_mode(true);
+                                self.switch_tab(next, true);
+                            }
+                            continue;
+                        }
+                        if vk == 0x09 && mods.shift {
+                            if self.tab_armed {
+                                close_reason = Some("Shift+Tab");
+                            }
+                            continue;
+                        }
+                        if !wants_kb && self.tab == ShellTab::Layout {
+                            if vk == 0x52 {
+                                let mut sa = Vec::new();
+                                self.studio.rotate_selected(&mut sa);
+                                actions.extend(sa.into_iter().map(ShellAction::Studio));
+                                self.dirty = true;
+                                continue;
+                            }
+                            if vk == 0x4D {
+                                let mut sa = Vec::new();
+                                self.studio.move_selected_monitor(studio_info.monitor_count, &mut sa);
+                                actions.extend(sa.into_iter().map(ShellAction::Studio));
+                                self.dirty = true;
+                                continue;
+                            }
+                        }
+                        if !modal_or_popup && self.tab == ShellTab::Library {
+                            if !wants_kb && !mods.ctrl && !mods.alt && !mods.shift && vk == 0xBF {
+                                self.ensure_app().focus_library_search();
+                                self.dirty = true;
+                                continue;
+                            }
+                            if !mods.ctrl && !mods.alt && !mods.shift && vk == 0x74 {
+                                self.ensure_app().rescan_embedded();
+                                self.dirty = true;
+                                continue;
+                            }
+                        }
+                        if mods.ctrl && !mods.alt {
+                            match vk {
+                                0x43 => events.push(egui::Event::Copy),
+                                0x58 => events.push(egui::Event::Cut),
+                                0x46 if !mods.shift && !modal_or_popup => {
+                                    if self.tab != ShellTab::Library {
+                                        self.switch_tab(ShellTab::Library, false);
+                                    }
+                                    self.ensure_app().focus_library_search();
+                                    self.dirty = true;
+                                    continue;
+                                }
+                                0x52 if !mods.shift && !modal_or_popup && self.tab == ShellTab::Library => {
+                                    self.ensure_app().rescan_embedded();
+                                    self.dirty = true;
+                                    continue;
+                                }
+                                0x31..=0x36 if !mods.shift && !modal_or_popup => {
+                                    let tabs = ShellTab::tabs(true);
+                                    if let Some(&target) = tabs.get((vk - 0x31) as usize) {
+                                        widgets::set_nav_mode(true);
+                                        self.switch_tab(target, true);
+                                    }
+                                    continue;
+                                }
+                                0x56 => {
+                                    #[cfg(windows)]
+                                    if let Some(txt) = crate::ui::shell_win::read_clipboard_text(hwnd as windows_sys::Win32::Foundation::HWND) {
+                                        events.push(egui::Event::Paste(txt));
+                                    }
+                                    #[cfg(not(windows))]
+                                    let _ = hwnd;
+                                }
+                                _ => {}
+                            }
+                        }
+                        if let Some(text) = vk_to_text(vk, mods.shift, mods.ctrl, mods.alt) {
+                            events.push(egui::Event::Text(text));
+                        }
+                    }
+                    if let Some(key) = vk_to_key(vk) {
+                        if down && matches!(key, Key::Tab | Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight) {
+                            widgets::set_nav_mode(true);
+                        }
+                        events.push(egui::Event::Key { key, physical_key: Some(key), pressed: down, repeat: false, modifiers: mods });
+                    }
+                    self.dirty = true;
+                }
+                input::Input::Move { dx, dy } => {
+                    widgets::set_nav_mode(false);
+                    self.last_nav_was_pad = false;
+                    self.cursor.x = (self.cursor.x + dx as f32 / ppp).clamp(0.0, (screen.x - 1.0).max(0.0));
+                    self.cursor.y = (self.cursor.y + dy as f32 / ppp).clamp(0.0, (screen.y - 1.0).max(0.0));
+                    self.pointer_visible = true;
+                    moved_now = true;
+                    if !self.mouse_logged {
+                        self.mouse_logged = true;
+                        crate::launch::shell_note(&format!(
+                            "shell_ui: received mouse move dx={dx} dy={dy} -> cursor=({:.0},{:.0}) screen={:.0}x{:.0}",
+                            self.cursor.x, self.cursor.y, screen.x, screen.y
+                        ));
+                    }
+                    events.push(egui::Event::PointerMoved(self.cursor));
+                    self.dirty = true;
+                }
+                input::Input::Pos { x, y } => {
+                    widgets::set_nav_mode(false);
+                    self.last_nav_was_pad = false;
+                    let lx = (x - self.mon_origin.0) as f32 / ppp;
+                    let ly = (y - self.mon_origin.1) as f32 / ppp;
+                    self.cursor.x = lx.clamp(0.0, (screen.x - 1.0).max(0.0));
+                    self.cursor.y = ly.clamp(0.0, (screen.y - 1.0).max(0.0));
+                    self.pointer_visible = true;
+                    moved_now = true;
+                    if !self.mouse_logged {
+                        self.mouse_logged = true;
+                        crate::launch::shell_note(&format!(
+                            "shell_ui: received hardware mouse pos ({x},{y}) -> cursor=({:.0},{:.0}) screen={:.0}x{:.0}",
+                            self.cursor.x, self.cursor.y, screen.x, screen.y
+                        ));
+                    }
+                    events.push(egui::Event::PointerMoved(self.cursor));
+                    self.dirty = true;
+                }
+                input::Input::Button { left: true, down } => {
+                    widgets::set_nav_mode(false);
+                    self.last_nav_was_pad = false;
+                    self.pointer_visible = true;
+                    if down && !self.pointer_down {
+                        pressed_now = true;
+                        if !self.mouse_logged {
+                            self.mouse_logged = true;
+                            crate::launch::shell_note(&format!("shell_ui: received mouse left-down at ({:.0},{:.0})", self.cursor.x, self.cursor.y));
+                        }
+                    } else if !down && self.pointer_down {
+                        released_now = true;
+                    }
+                    self.pointer_down = down;
+                    events.push(egui::Event::PointerButton {
+                        pos: self.cursor,
+                        button: egui::PointerButton::Primary,
+                        pressed: down,
+                        modifiers: self.current_modifiers(),
+                    });
+                    self.dirty = true;
+                }
+                input::Input::Button { left: false, down } => {
+                    self.last_nav_was_pad = false;
+                    self.pointer_visible = true;
+                    events.push(egui::Event::PointerButton {
+                        pos: self.cursor,
+                        button: egui::PointerButton::Secondary,
+                        pressed: down,
+                        modifiers: self.current_modifiers(),
+                    });
+                    self.dirty = true;
+                }
+                input::Input::Wheel(delta) => {
+                    self.last_nav_was_pad = false;
+                    self.pointer_visible = true;
+                    events.push(egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, delta * 1.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                        modifiers: self.current_modifiers(),
+                    });
+                    self.dirty = true;
+                }
+            }
+        }
+        // Keep egui's pointer position synced even on frames with clicks/hover but no delta move.
+        if accept_input && !moved_now && self.pointer_visible {
+            events.insert(0, egui::Event::PointerMoved(self.cursor));
+        }
+
+        // Auto-zoom from the framed Players launch view into fullscreen gameplay once the
+        // live game copies are rendering (cancelled immediately if the user switches tabs).
+        if self.auto_zoom_pending && self.opening {
+            if self.tab != ShellTab::Players {
+                self.auto_zoom_pending = false;
+                self.ready_since = None;
+            } else {
+                let target = view.total_players.max(view.player_count).max(1);
+                let live = perf.copies.iter().filter(|c| !c.gone && c.fps >= 0.5).count();
+                let elapsed = self.launch_started.map_or(Duration::ZERO, |t| t.elapsed());
+                let all_live = live >= target;
+                let fallback_ready = (live >= 1 && elapsed >= Duration::from_secs(5)) || elapsed >= Duration::from_secs(12);
+                if all_live || fallback_ready {
+                    let since = *self.ready_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= Duration::from_secs_f32(AUTO_ZOOM_READY_HOLD_SECS) {
+                        close_reason.get_or_insert("launch ready auto-zoom");
+                    }
+                } else {
+                    self.ready_since = None;
+                }
+            }
+        }
+
+        if let Some(why) = close_reason && self.opening && !view.closing {
+            crate::launch::shell_note(&format!("shell_ui: begin_close triggered by {why}"));
+            actions.extend(self.begin_close(studio_info));
+        }
+
+        let mut raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
+            time: Some(time),
+            focused: accept_input,
+            events,
+            ..Default::default()
+        };
+        raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+
+        let cursor = self.cursor;
+        let show_cursor = accept_input && self.pointer_visible && self.opening;
+        let pointer_down = accept_input && self.pointer_down;
+        let alt_down = accept_input && self.alt_down;
+        let mut studio_actions = Vec::new();
+        let prev_tab = self.tab;
+        let prev_mon = self.studio.active_monitor;
+        let mut ask_close_shell = false;
+
+        let ctx = self.ctx.clone();
+        ctx.set_pixels_per_point(ppp);
+        let out = ctx.run_ui(raw, |ui| {
+            self.draw_shell(
+                ui,
+                screen,
+                stage_rect,
+                studio_info,
+                view,
+                perf,
+                pad.style,
+                pad.connected,
+                cursor,
+                pointer_down,
+                pressed_now,
+                released_now,
+                alt_down,
+                &mut studio_actions,
+                &mut actions,
+                &mut ask_close_shell,
+            );
+            if gpu_mode && show_cursor && !self.hw_cursor {
+                let icon = ui.ctx().output(|o| o.cursor_icon);
+                draw_gpu_cursor(ui.ctx(), cursor, icon);
+            }
+        });
+        self.last_cursor_icon = out.platform_output.cursor_icon;
+
+        // Handle clipboard copy and external links emitted by embedded Library / Together / Settings.
+        for cmd in &out.platform_output.commands {
+            match cmd {
+                OutputCommand::CopyText(s) if !s.is_empty() => {
+                    #[cfg(windows)]
+                    crate::ui::shell_win::write_clipboard_text(hwnd as windows_sys::Win32::Foundation::HWND, s);
+                    actions.push(ShellAction::CopyRoomCode(s.clone()));
+                }
+                OutputCommand::OpenUrl(u) => {
+                    #[cfg(windows)]
+                    crate::ui::shell_win::open_url(&u.url);
+                    #[cfg(not(windows))]
+                    let _ = &u.url;
+                }
+                _ => {}
+            }
+        }
+
+        for sa in studio_actions {
+            if matches!(sa, StudioAction::Close) {
+                ask_close_shell = true;
+            } else {
+                actions.push(ShellAction::Studio(sa));
+            }
+        }
+        if self.tab != prev_tab && prev_tab == ShellTab::Library {
+            self.forget_cached_images();
+        }
+        if self.studio.active_monitor != prev_mon {
+            let mon = self.studio.active_monitor;
+            self.pad_target_pane = None;
+            actions.push(ShellAction::SwitchStageMonitor(mon));
+            self.show_toast(t!("shell.toast_monitor", n = mon + 1), ACCENT_HI);
+        }
+        if ask_close_shell && self.opening && !view.closing {
+            crate::launch::shell_note("shell_ui: begin_close triggered by UI Resume / stage click");
+            actions.extend(self.begin_close(studio_info));
+        }
+
+        self.last_frame = Instant::now();
+        let egui_animating = out
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .is_some_and(|v| v.repaint_delay < Duration::from_secs(1));
+        let wakeup_due = self.next_wakeup.is_some_and(|at| self.last_frame >= at);
+        self.dirty = self.is_animating() || egui_animating || wakeup_due || (self.opening && self.tab != ShellTab::Layout && held_dirs != 0);
+        self.has_rendered_frame = true;
+        self.last_tab = self.tab;
+        self.last_stage_px = stage_px;
+        self.last_screen_px = screen_px;
+        self.last_ppp_bits = ppp.to_bits();
+        self.last_pad = pad;
+        self.last_view = Some(view.clone());
+        self.last_studio_info = Some(studio_info.clone());
+        self.last_perf = Some(perf.clone());
+        self.last_accept_input = accept_input;
+
+        if gpu_mode {
+            let shapes = self.ctx.tessellate(out.shapes, ppp);
+            let layer = gpu_egui::EguiLayer { shapes, pixels_per_point: ppp };
+            (actions, Some((layer, out.textures_delta)), stage_px)
+        } else {
+            self.render.resize(w as usize, h as usize);
+            let mut rects = Vec::new();
+            self.render.pointer_off(&mut rects);
+            let cursor_icon = out.platform_output.cursor_icon;
+            self.render.draw(&self.ctx, out, |_| Vec::new(), &mut rects);
+            if show_cursor {
+                self.render.pointer_on(&self.ctx, self.cursor, self.ppp, cursor_icon, &mut rects);
+            }
+            (actions, None, stage_px)
+        }
+    }
+}

@@ -1,0 +1,275 @@
+    use super::*;
+    use super::geometry::dwm_thumbnail_visible;
+    use super::monitors::in_order;
+    use peerparty_protocol::ipc::HostMsg;
+    use peerparty_protocol::session::{InstanceId, InstanceSpec};
+
+    fn r(x: i32, y: i32, width: u32, height: u32) -> PaneRect {
+        PaneRect { x, y, width, height }
+    }
+
+    const HD: MonitorBounds = MonitorBounds { x: 0, y: 0, width: 1920, height: 1080, dpi: 96 };
+
+    /// `--monitor`'s numbers: the main monitor 1, the rest left to right, then top down.
+    #[test]
+    fn monitors_numbered_main_first_then_left_to_right() {
+        let at = |x: i32, y: i32| MonitorBounds { x, y, ..HD };
+        let found = vec![(false, at(1920, 0)), (false, at(-1920, 0)), (true, at(0, 0)), (false, at(0, -1080))];
+        let v = in_order(found);
+        assert_eq!(v.iter().map(|b| (b.x, b.y)).collect::<Vec<_>>(), [(0, 0), (-1920, 0), (0, -1080), (1920, 0)]);
+        assert!(!MonitorBounds::all().is_empty(), "always one, the main one at least");
+        let (main, why) = MonitorBounds::numbered(Some(99));
+        assert_eq!(main, MonitorBounds::all()[0]);
+        assert!(why.is_some_and(|w| w.contains("monitor 99")));
+        assert_eq!(MonitorBounds::numbered(None), (MonitorBounds::all()[0], None));
+    }
+
+    #[test]
+    fn layouts_switch_live() {
+        let mut c = CompositorWindow::new(LayoutPreset::Horizontal, HD, 2);
+        assert_eq!(c.panes(), [r(0, 0, 960, 1080), r(960, 0, 960, 1080)]);
+        c.set_layout(LayoutPreset::Vertical);
+        assert_eq!(c.panes(), [r(0, 0, 1920, 540), r(0, 540, 1920, 540)]);
+        assert_eq!(c.cycle_layout(), &LayoutPreset::Grid2x2);
+        assert_eq!(c.panes(), [r(0, 0, 960, 540), r(960, 0, 960, 540)]);
+        assert_eq!(c.cycle_layout(), &LayoutPreset::Horizontal, "round again");
+        assert_eq!(c.cycle_layout(), &LayoutPreset::Vertical);
+        c.set_layout(LayoutPreset::Custom(vec![r(0, 0, 1280, 1080), r(1280, 0, 640, 360)]));
+        assert_eq!(c.panes()[1], r(1280, 0, 640, 360));
+        assert_eq!(c.cycle_layout(), &LayoutPreset::Horizontal, "a custom layout goes on to side by side");
+        c.set_layout(LayoutPreset::Single);
+        assert_eq!(c.panes(), [r(0, 0, 1920, 1080); 2]);
+        c.set_count(3);
+        c.set_layout(LayoutPreset::TopTwo);
+        assert_eq!(c.panes(), [r(0, 0, 960, 540), r(960, 0, 960, 540), r(0, 540, 1920, 540)]);
+        assert_eq!(c.cycle_layout(), &LayoutPreset::BottomTwo);
+        assert_eq!(c.panes(), [r(0, 0, 1920, 540), r(0, 540, 960, 540), r(960, 540, 960, 540)]);
+        assert_eq!(c.cycle_layout(), &LayoutPreset::Horizontal);
+        c.set_count(4);
+        c.set_layout(LayoutPreset::Grid2x2);
+        assert_eq!(c.panes().len(), 4);
+        assert_eq!(c.panes()[3], r(960, 540, 960, 540));
+    }
+
+    /// The focused pane: chosen, kept within the panes, zoomed onto the whole window, and
+    /// told the whole window while zoomed (the others keep their panes).
+    #[test]
+    fn focus_and_zoom() {
+        let mut c = CompositorWindow::new(LayoutPreset::Grid2x2, HD, 4);
+        assert_eq!(c.focused(), 0);
+        assert!(c.focus_pane(3));
+        assert!(!c.focus_pane(4), "no fifth pane");
+        assert_eq!(c.focused(), 3);
+        assert_eq!(c.pane_at(1000, 600), Some(3));
+        assert_eq!(c.pane_at(10, 10), Some(0));
+        assert_eq!(c.pane_at(1920, 10), None, "right of the window");
+        c.set_zoomed(true);
+        assert!(c.zoomed());
+        assert_eq!(c.display_panes(), [HIDDEN, HIDDEN, HIDDEN, r(0, 0, 1920, 1080)]);
+        assert_eq!(c.panes()[3], r(960, 540, 960, 540), "the layout stays");
+        assert_eq!(c.told_panes()[3], r(0, 0, 1920, 1080), "the zoomed game is told the whole window");
+        assert_eq!(c.told_panes()[0], c.panes()[0], "the others keep theirs");
+        assert_eq!(c.pane_at(10, 10), Some(3), "zoomed, the whole window is its");
+        c.set_zoomed(false);
+        assert_eq!(c.display_panes(), c.panes());
+        assert_eq!(c.told_panes(), c.panes());
+        c.set_count(2);
+        assert_eq!(c.focused(), 1, "the focus stays on a pane there is");
+    }
+
+    /// Panes are physical pixels: a 4K monitor at 200% has twice the 1080p one's, and
+    /// a monitor left of the main one puts them at negative x on screen.
+    #[test]
+    fn panes_follow_the_monitor_and_its_scale() {
+        let uhd = MonitorBounds { x: -3840, y: 0, width: 3840, height: 2160, dpi: 192 };
+        assert_eq!((uhd.scale(), uhd.logical_size()), (2.0, (1920, 1080)));
+        let qhd = MonitorBounds { x: 0, y: 0, width: 2560, height: 1440, dpi: 144 };
+        assert_eq!((qhd.scale(), qhd.logical_size()), (1.5, (1707, 960)));
+        assert_eq!(HD.scale(), 1.0);
+        let mut c = CompositorWindow::new(LayoutPreset::Horizontal, HD, 2);
+        c.set_bounds(uhd);
+        assert_eq!(c.panes(), [r(0, 0, 1920, 2160), r(1920, 0, 1920, 2160)]);
+        assert_eq!(c.screen_pane(1), Some(r(-1920, 0, 1920, 2160)));
+        assert_eq!(c.screen_pane(2), None);
+        c.set_bounds(qhd);
+        c.set_layout(LayoutPreset::Grid2x2);
+        assert_eq!(c.panes()[1], r(1280, 0, 1280, 720));
+        assert!(!c.tick(), "no window, nothing of its own changed");
+        assert_eq!(c.hwnd(), 0);
+    }
+
+    /// Each copy is told its pane and a virtual screen its size, once; a layout change
+    /// tells them again, and a copy that ended isn't sent anything.
+    #[test]
+    fn copies_are_told_their_panes() {
+        let mut instances: Vec<InstanceConn> = (0..2).map(|i| InstanceConn::detached(InstanceSpec::solo(InstanceId(i), i))).collect();
+        let mut c = CompositorWindow::new(LayoutPreset::Horizontal, MonitorBounds { x: 100, y: 0, width: 1920, height: 1080, dpi: 120 }, 2);
+        assert_eq!(c.sync_instances(&mut instances), 2);
+        let s = &instances[1].spec;
+        assert_eq!((s.pane, s.virtual_width, s.virtual_height, s.dpi, s.focus_spoof), (Some(r(1060, 0, 960, 1080)), Some(960), Some(1080), Some(120), true));
+        assert_eq!(c.sync_instances(&mut instances), 0, "nothing changed");
+        c.set_layout(LayoutPreset::Vertical);
+        instances[0].end();
+        assert_eq!(c.sync_instances(&mut instances), 1, "the copy still running");
+        assert_eq!(instances[0].spec.pane, Some(r(100, 0, 1920, 540)), "the ended one's spec follows anyway");
+        assert_eq!(HostMsg::Instance(instances[1].spec.clone()).to_json().get("spec").get("virtual_height").as_u64(), Some(540));
+        // A copy alone has no one to hide its focus from.
+        let mut one = vec![InstanceConn::detached(InstanceSpec::solo(InstanceId(0), 0))];
+        let mut c = CompositorWindow::new(LayoutPreset::Single, HD, 1);
+        c.sync_instances(&mut one);
+        assert!(!one[0].spec.focus_spoof);
+        assert_eq!(one[0].spec.pane, Some(r(0, 0, 1920, 1080)));
+        // Instances added: a pane each.
+        one.push(InstanceConn::detached(InstanceSpec::solo(InstanceId(1), 1)));
+        c.set_layout(LayoutPreset::Horizontal);
+        c.sync_instances(&mut one);
+        assert_eq!(c.panes().len(), 2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_dialog_box_sits_in_the_middle_of_its_pane() {
+        // The right half of a 3440x1440 window, a 300x130 prompt.
+        assert_eq!(win::dialog_spot(r(1720, 0, 1720, 1440), (300, 130)), (1720 + 710, 655));
+        // Bigger than its pane: from the pane's top left, never outside it to the left.
+        assert_eq!(win::dialog_spot(r(100, 50, 200, 100), (300, 130)), (100, 50));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn closing_a_dialog_focuses_next_dialog_or_restores_compositor() {
+        const COMP: usize = 0x9999;
+        // No dialog closed -> no focus change.
+        assert_eq!(win::dialog_closed_focus(&[0x10], &[(0, 0x10)], 0, true, COMP), None);
+        // Pane 0's dialog closed while pane 1 still has a dialog open -> focus pane 1's dialog.
+        assert_eq!(win::dialog_closed_focus(&[0x10, 0x20], &[(1, 0x20)], 0, true, COMP), Some((0x20, Some(1))));
+        assert_eq!(win::dialog_closed_focus(&[0x10, 0x20], &[(1, 0x20)], COMP, false, COMP), Some((0x20, Some(1))));
+        // Remaining dialog already focused -> no redundant change.
+        assert_eq!(win::dialog_closed_focus(&[0x10, 0x20], &[(1, 0x20)], 0x20, false, COMP), None);
+        // Last dialog closed with orphaned foreground (NULL / desktop / hidden game) -> compositor.
+        assert_eq!(win::dialog_closed_focus(&[0x20], &[], 0, true, COMP), Some((COMP, None)));
+        // User deliberately Alt+Tabbed to another app -> never steal focus.
+        assert_eq!(win::dialog_closed_focus(&[0x20], &[], 0xBEEF, false, COMP), None);
+        assert_eq!(win::dialog_closed_focus(&[0x10, 0x20], &[(1, 0x20)], 0xBEEF, false, COMP), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn empty_panes_say_why() {
+        let p = r(0, 0, 100, 100);
+        let q = r(100, 0, 100, 100);
+        let hidden = r(0, 0, 0, 0);
+        use win::PaneState::*;
+        // Showing a game, ended, starting, ended while another pane is zoomed, and not
+        // started yet.
+        let got = win::pane_labels(&[(p, Game), (q, Closed), (p, Starting), (hidden, Closed), (q, Waiting)]);
+        assert_eq!(got.iter().map(|(i, rect, _)| (*i, *rect)).collect::<Vec<_>>(), vec![(1, q), (2, p), (4, q)]);
+        assert!(got[0].2.contains('2') && got[1].2.contains('3') && got[2].2.contains('5'), "{got:?}");
+        assert_ne!(got[0].2, got[1].2);
+        assert_ne!(got[1].2, got[2].2);
+    }
+
+    #[test]
+    fn thumbnails_preserve_aspect_without_stretching() {
+        // Matching aspect fills edge-to-edge.
+        let half = r(0, 0, 1720, 1440);
+        assert_eq!(fit_aspect(half, 1720, 1440), half);
+        // 16:9 inside a tall side-by-side pane: letterboxed vertically, centered.
+        let fitted = fit_aspect(r(0, 0, 960, 1080), 1920, 1080);
+        assert_eq!(fitted, r(0, 270, 960, 540));
+        // 16:9 inside a super-wide top/bottom ultrawide pane (3440x720): pillarboxed horizontally, centered.
+        let fitted = fit_aspect(r(0, 720, 3440, 720), 1920, 1080);
+        assert_eq!(fitted, r(1080, 720, 1280, 720));
+        // Unknown source size falls back to filling the pane.
+        assert_eq!(fit_aspect(half, 0, 0), half);
+        // Effective source size prefers reported backbuffer viewport, then client, then DWM.
+        assert_eq!(effective_source_size((1720, 1440), (1720, 1440), Some((1280, 720))), (1280, 720));
+        assert_eq!(effective_source_size((1698, 1097), (1720, 1440), None), (1698, 1097));
+        assert_eq!(effective_source_size((0, 0), (1280, 720), None), (1280, 720));
+        // Point mapping maps compositor client coords inside a letterboxed thumbnail back to game client coords.
+        let letterboxed = r(1720, 236, 1720, 968);
+        assert_eq!(map_point_to_source(1720, 236, letterboxed, 1280, 720), Some((0, 0)));
+        assert_eq!(map_point_to_source(2580, 720, letterboxed, 1280, 720), Some((640, 360)));
+        assert_eq!(map_point_to_source(1720, 0, letterboxed, 1280, 720), Some((0, 0)), "clamped from top bar");
+
+        // Fill mode crops evenly without distortion, and inverse UV mapping lands in the visible middle.
+        let (dest, uv) = compute_fit(r(0, 0, 960, 1080), 1920, 1080, PaneFit::Fill);
+        assert_eq!(dest, r(0, 0, 960, 1080));
+        assert!((uv[0] - 0.25).abs() < 0.001 && (uv[2] - 0.75).abs() < 0.001);
+        assert_eq!(uv[1], 0.0);
+        assert_eq!(uv[3], 1.0);
+        assert_eq!(map_point_to_source_uv(0, 0, dest, uv, 1920, 1080), Some((480, 0)));
+        assert_eq!(map_point_to_source_uv(480, 540, dest, uv, 1920, 1080), Some((960, 540)));
+
+        // Z-ordered hit-testing: PiP inset on top of full-screen pane wins hits inside it.
+        let mut pip = CompositorWindow::new(LayoutPreset::Slots(LayoutPreset::pip_slots(2)), HD, 2);
+        assert_eq!(pip.pane_at(100, 100), Some(0));
+        assert_eq!(pip.pane_at(1600, 900), Some(1), "PiP pane on top wins click");
+        // Virtual aspect override changes what virtual size the copy is told.
+        let mut slots = pip.slots().to_vec();
+        slots[0].aspect = peerparty_protocol::session::VirtualAspect::Ratio { num: 4, den: 3 };
+        pip.set_layout(LayoutPreset::Slots(slots));
+        assert_eq!(pip.virtual_size(0), Some((1440, 1080)));
+    }
+
+    #[test]
+    fn multi_monitor_splits_panes_across_monitors_with_independent_bounds_and_dpi() {
+        let tv = MonitorBounds { x: 0, y: 0, width: 3840, height: 2160, dpi: 192 };
+        let deck = MonitorBounds { x: 3840, y: 400, width: 1280, height: 800, dpi: 96 };
+        let mut c = CompositorWindow::new_multi(LayoutPreset::MultiMonitor, vec![tv, deck], 3);
+        assert_eq!(c.monitors().len(), 2);
+        // 3 players across 2 monitors: 2 on TV (side by side), 1 full-screen on Deck.
+        assert_eq!(c.pane_monitor(0), 0);
+        assert_eq!(c.pane_monitor(1), 0);
+        assert_eq!(c.pane_monitor(2), 1);
+        assert_eq!(c.panes()[0], r(0, 0, 1920, 2160));
+        assert_eq!(c.panes()[1], r(1920, 0, 1920, 2160));
+        assert_eq!(c.panes()[2], r(0, 0, 1280, 800));
+        assert_eq!(c.screen_pane(2), Some(r(3840, 400, 1280, 800)));
+        assert_eq!(c.pane_at_on(0, 2000, 500), Some(1));
+        assert_eq!(c.pane_at_on(1, 500, 500), Some(2));
+        assert_eq!(c.pane_at_on(1, 2000, 500), None);
+        // Syncing instances sends each copy its hosting monitor's screen rect and DPI.
+        let mut instances: Vec<InstanceConn> = (0..3).map(|i| InstanceConn::detached(InstanceSpec::solo(InstanceId(i), i))).collect();
+        assert_eq!(c.sync_instances(&mut instances), 3);
+        assert_eq!(instances[0].spec.dpi, Some(192));
+        assert_eq!(instances[2].spec.dpi, Some(96));
+        assert_eq!(instances[2].spec.pane, Some(r(3840, 400, 1280, 800)));
+        // Zooming pane 2 fills monitor 1 and hides panes on monitor 0.
+        c.focus_pane(2);
+        c.set_zoomed(true);
+        assert_eq!(c.display_panes(), [HIDDEN, HIDDEN, r(0, 0, 1280, 800)]);
+        assert_eq!(c.pane_at_on(0, 500, 500), None);
+        assert_eq!(c.pane_at_on(1, 500, 500), Some(2));
+        // Cycling layouts includes MultiMonitor when >= 2 monitors are present.
+        c.set_zoomed(false);
+        c.set_layout(LayoutPreset::Vertical);
+        assert_eq!(c.cycle_layout(), &LayoutPreset::Grid2x2);
+        assert_eq!(c.cycle_layout(), &LayoutPreset::MultiMonitor);
+        assert_eq!(c.cycle_layout(), &LayoutPreset::TopTwo);
+        assert_eq!(c.cycle_layout(), &LayoutPreset::BottomTwo);
+        assert_eq!(c.cycle_layout(), &LayoutPreset::Horizontal);
+    }
+
+    #[test]
+    fn dwm_thumbnails_require_explicit_or_failure_allowance_and_hide_during_stage() {
+        let pane = r(0, 0, 960, 1080);
+        let empty = r(0, 0, 0, 0);
+        // Default loading pane (`allow_dwm == false`): never shows a DWM thumbnail.
+        assert!(!dwm_thumbnail_visible(false, false, pane));
+        assert!(!dwm_thumbnail_visible(false, true, pane));
+        // Explicit `PEERPARTY_COMPOSITOR=dwm` or GPU failure (`allow_dwm == true`):
+        // visible in fullscreen gameplay iff dest has area.
+        assert!(dwm_thumbnail_visible(true, false, pane));
+        assert!(!dwm_thumbnail_visible(true, false, empty));
+        // Zoomed-out shell (`stage_transform == Some(_)`): always suppressed so DWM
+        // thumbnails never composite above DirectComposition shell UI.
+        assert!(!dwm_thumbnail_visible(true, true, pane));
+        assert!(!dwm_thumbnail_visible(true, true, empty));
+
+        // Explicit DWM mode skips GPU frame capture (`draws_frames == false`).
+        let mut c = CompositorWindow::new(LayoutPreset::Horizontal, HD, 2);
+        c.set_dwm_mode(true);
+        assert!(!c.draws_frames());
+        assert!(!c.is_dwm_fallback(0));
+    }
