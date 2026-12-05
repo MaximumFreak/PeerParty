@@ -1,0 +1,514 @@
+#[allow(unused_imports)]
+use super::*;
+use super::seat::*;
+use super::xinput::*;
+
+/// A raw-input keyboard or mouse report kept for the game while the overlay showed: a
+/// press or a motion, not a key or button let go.
+pub(super) fn note_raw_reached(kind: u32, report: &[u8], header: usize) {
+    if !overlay::visible() {
+        return;
+    }
+    match kind {
+        RIM_TYPEKEYBOARD if report.len() >= header + 4 && u16::from_le_bytes([report[header + 2], report[header + 3]]) & RI_KEY_BREAK == 0 => {
+            REACHED_RAW_KEYS.fetch_add(1, Ordering::Relaxed);
+        }
+        RIM_TYPEMOUSE if raw_mouse_input(report, header) => {
+            REACHED_RAW_MOUSE.fetch_add(1, Ordering::Relaxed);
+        }
+        _ => {}
+    }
+}
+
+/// Whether a raw mouse report (its header `header` bytes) carries motion, a wheel turn or a
+/// button press, not only buttons let go. RAWMOUSE as `releases_only_at` has it:
+/// usButtonFlags at 4, lLastX at 12, lLastY at 16.
+pub(super) fn raw_mouse_input(report: &[u8], header: usize) -> bool {
+    if report.len() < header + 20 {
+        return false;
+    }
+    let m = header;
+    u16::from_le_bytes([report[m + 4], report[m + 5]]) & !MOUSE_UPS != 0
+        || i32::from_le_bytes(report[m + 12..m + 16].try_into().unwrap()) != 0
+        || i32::from_le_bytes(report[m + 16..m + 20].try_into().unwrap()) != 0
+}
+
+pub(super) fn hook_raw_input() -> usize {
+    let Some(m) = module("user32.dll") else { return 0 };
+    let mut n = 0;
+    if let Some(a) = proc_addr(m, c"GetRawInputData".as_ptr().cast()) {
+        n += arm_once(&RAW, a, raw_input_data as GetRawInputData, "GetRawInputData");
+    }
+    if let Some(a) = proc_addr(m, c"GetRawInputBuffer".as_ptr().cast()) {
+        n += arm_once(&RAW_BUFFER, a, raw_input_buffer as GetRawInputBuffer, "GetRawInputBuffer");
+    }
+    if let Some(a) = proc_addr(m, c"GetRawInputDeviceList".as_ptr().cast()) {
+        n += arm_once(&RAW_LIST, a, raw_device_list as GetRawInputDeviceList, "GetRawInputDeviceList");
+    }
+    if let Some(a) = proc_addr(m, c"GetRawInputDeviceInfoW".as_ptr().cast()) {
+        n += arm_once(&RAW_INFO_W, a, raw_device_info_w as GetRawInputDeviceInfo, "GetRawInputDeviceInfoW");
+    }
+    if let Some(a) = proc_addr(m, c"GetRawInputDeviceInfoA".as_ptr().cast()) {
+        n += arm_once(&RAW_INFO_A, a, raw_device_info_a as GetRawInputDeviceInfo, "GetRawInputDeviceInfoA");
+    }
+    n
+}
+
+/// The hook of `GetRawInputDeviceInfoW` (its `call` is the real one), once hooked:
+/// device.rs asks devices' paths, which the hook itself would ask again.
+pub(super) fn real_raw_device_info_w() -> Option<&'static GenericDetour<GetRawInputDeviceInfo>> {
+    RAW_INFO_W.get()
+}
+
+/// Picks the best `&IG_` Raw Input anchor handle for Standby mode, preferring the lowest
+/// `&IG_NN` index (`&IG_00` first so engines map it to XInput slot 0).
+pub(super) fn pick_standby_ig_anchor(candidates: &[(isize, Option<u8>)]) -> Option<isize> {
+    candidates
+        .iter()
+        .min_by_key(|&&(_, ig)| ig.unwrap_or(u8::MAX))
+        .map(|&(h, _)| h)
+}
+
+/// Raw Input's device information: another player's game controller isn't there for a
+/// split-screen copy (a handle kept from before the list left it out: not found), except
+/// for the cloaked `&IG_` standby anchor while unseated with `INPUT_FLAG_PAD_STANDBY`.
+pub(super) fn raw_device_info(real: &GenericDetour<GetRawInputDeviceInfo>, dev: isize, cmd: u32, data: *mut u8, size: *mut u32) -> u32 {
+    if let Policy::Virtual(snap) = topology() {
+        let is_standby_anchor = !snap.any_pad_connected()
+            && snap.is_pad_standby()
+            && dev != 0
+            && dev == STANDBY_RAW_HANDLE.load(Ordering::Relaxed);
+        if !is_standby_anchor
+            && let Some(d) = device::of_raw(dev)
+            && device::is_others(&d, &snap)
+        {
+            unsafe { windows_sys::Win32::Foundation::SetLastError(windows_sys::Win32::Foundation::ERROR_INVALID_HANDLE) };
+            return u32::MAX;
+        }
+    }
+    unsafe { real.call(dev, cmd, data, size) }
+}
+
+pub(super) unsafe extern "system" fn raw_device_info_w(dev: isize, cmd: u32, data: *mut u8, size: *mut u32) -> u32 {
+    RAW_INFO_W.get().map_or(u32::MAX, |h| raw_device_info(h, dev, cmd, data, size))
+}
+
+pub(super) unsafe extern "system" fn raw_device_info_a(dev: isize, cmd: u32, data: *mut u8, size: *mut u32) -> u32 {
+    RAW_INFO_A.get().map_or(u32::MAX, |h| raw_device_info(h, dev, cmd, data, size))
+}
+
+/// `RAWINPUTDEVICELIST`: the device's handle and its type.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct RawDevice {
+    pub(super) handle: isize,
+    pub(super) kind: u32,
+}
+
+pub(super) const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+
+thread_local! {
+    /// Inside `raw_device_list` on this thread: a hook of another program's on what the
+    /// filter calls (an overlay's, of the HID functions) asked for the list again. That
+    /// call gets the real list, or the two would call each other until the stack ran out.
+    static LISTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Raw Input's devices, without other players' game controllers in a split-screen copy
+/// (`device::is_others`): the copy never learns they're there.
+pub(super) unsafe extern "system" fn raw_device_list(list: *mut RawDevice, count: *mut u32, size: u32) -> u32 {
+    let Some(real) = RAW_LIST.get() else { return u32::MAX };
+    if LISTING.with(|l| l.replace(true)) {
+        return unsafe { real.call(list, count, size) };
+    }
+    struct Done;
+    impl Drop for Done {
+        fn drop(&mut self) {
+            LISTING.with(|l| l.set(false));
+        }
+    }
+    let _done = Done;
+    let Policy::Virtual(snap) = topology() else { return unsafe { real.call(list, count, size) } };
+    RAW_LIST_PROBES.fetch_add(1, Ordering::Relaxed);
+    if count.is_null() || size as usize != size_of::<RawDevice>() {
+        return unsafe { real.call(list, count, size) };
+    }
+    // Every device there is, then the ones this copy may see.
+    let mut all: Vec<RawDevice> = Vec::new();
+    for _ in 0..4 {
+        let mut n = 0u32;
+        if unsafe { real.call(std::ptr::null_mut(), &mut n, size) } == u32::MAX {
+            return unsafe { real.call(list, count, size) };
+        }
+        all = vec![RawDevice { handle: 0, kind: 0 }; n as usize + 4];
+        let mut room = all.len() as u32;
+        let got = unsafe { real.call(all.as_mut_ptr(), &mut room, size) };
+        if got != u32::MAX {
+            all.truncate(got as usize);
+            break;
+        }
+        all.clear();
+    }
+    let standby_anchor = if !snap.any_pad_connected() && snap.is_pad_standby() {
+        let ig_candidates: Vec<(isize, Option<u8>)> = all
+            .iter()
+            .filter(|d| d.kind == RIM_TYPEHID)
+            .filter_map(|d| {
+                let h = device::of_raw(d.handle)?;
+                if !h.controller {
+                    return None;
+                }
+                let ig = device::raw_ig_index(d.handle)?;
+                Some((d.handle, ig))
+            })
+            .collect();
+        let latched = device::standby_anchor();
+        let chosen = latched
+            .and_then(|a| {
+                ig_candidates.iter().find_map(|&(h, _)| {
+                    device::of_raw(h)
+                        .filter(|d| (a.inst != 0 && d.inst == a.inst) || (a.key != 0 && d.key == a.key))
+                        .map(|_| h)
+                })
+            })
+            .or_else(|| pick_standby_ig_anchor(&ig_candidates))
+            .unwrap_or(0);
+        STANDBY_RAW_HANDLE.store(chosen, Ordering::Relaxed);
+        if let Some(h) = (chosen != 0).then(|| device::of_raw(chosen)).flatten() {
+            let _ = device::latch_standby_anchor(h);
+        }
+        if chosen != 0 {
+            WAS_STANDBY.store(true, Ordering::Relaxed);
+            static STANDBY_RAW_TOLD: AtomicBool = AtomicBool::new(false);
+            if !STANDBY_RAW_TOLD.swap(true, Ordering::Relaxed) {
+                log!("input: Raw Input's device list exposing cloaked &IG_ standby anchor (handle=0x{:x}) until a controller claims this seat", chosen as usize);
+            }
+        }
+        chosen
+    } else {
+        STANDBY_RAW_HANDLE.store(0, Ordering::Relaxed);
+        device::set_standby_anchor(None);
+        0
+    };
+    let before = all.len();
+    let mut dropped = Vec::new();
+    all.retain(|d| match d.kind {
+        RIM_TYPEHID => {
+            if standby_anchor != 0 && d.handle == standby_anchor {
+                return true;
+            }
+            if let Some(h) = device::of_raw(d.handle)
+                && device::is_others(&h, &snap)
+            {
+                dropped.push(format!("{:04x}:{:04x}", h.vid, h.pid));
+                return false;
+            }
+            true
+        }
+        RIM_TYPEKEYBOARD if snap.keyboard.device_key != 0 => {
+            device::kbm_key_of_raw(d.handle) == snap.keyboard.device_key
+        }
+        RIM_TYPEMOUSE if snap.mouse.device_key != 0 => {
+            device::kbm_key_of_raw(d.handle) == snap.mouse.device_key
+        }
+        _ => true,
+    });
+    static TOLD: AtomicBool = AtomicBool::new(false);
+    if before != all.len() && !TOLD.swap(true, Ordering::Relaxed) {
+        log!("input: Raw Input's device list leaves out {} other players' controllers ({})", before - all.len(), dropped.join(", "));
+    }
+    let n = all.len() as u32;
+    if list.is_null() {
+        unsafe { *count = n };
+        return 0;
+    }
+    if unsafe { *count } < n {
+        unsafe { *count = n };
+        unsafe { windows_sys::Win32::Foundation::SetLastError(ERROR_INSUFFICIENT_BUFFER) };
+        return u32::MAX;
+    }
+    unsafe { std::ptr::copy_nonoverlapping(all.as_ptr(), list, all.len()) };
+    n
+}
+
+
+pub(super) const RID_INPUT: u32 = 0x1000_0003;
+pub(super) const RIM_TYPEMOUSE: u32 = 0;
+pub(super) const RIM_TYPEKEYBOARD: u32 = 1;
+pub(super) const RIM_TYPEHID: u32 = 2;
+
+pub(super) unsafe extern "system" fn raw_input_data(h: isize, cmd: u32, data: *mut u8, size: *mut u32, header: u32) -> u32 {
+    let Some(d) = RAW.get() else { return u32::MAX };
+    let rc = unsafe { d.call(h, cmd, data, size, header) };
+    if cmd != RID_INPUT || data.is_null() || rc == u32::MAX || (rc as usize) < 4 {
+        return rc;
+    }
+    // `rc`: the bytes written to `data` (the process's own layout, whatever Windows'
+    // is: `GetRawInputData` converts it).
+    let report = unsafe { std::slice::from_raw_parts_mut(data, rc as usize) };
+    if keep_raw(report, RAW_HEADER) { rc } else { u32::MAX }
+}
+
+/// Whether one raw input report (`RAWINPUT`, a `header`-byte header first) reaches the
+/// game now, as it is or rewritten (`releases_only`). Only game controllers are held
+/// back from a copy: another HID device (a headset's buttons, a touchpad) is no
+/// player's. While the overlay shows, a mouse's and a keyboard's reports are held too, in
+/// a copy not in split screen as well: the launcher's low-level mouse hook stops the clicks
+/// but not the relative motion Windows hands to raw input, so the camera would still turn;
+/// its keyboard hook takes the keys, but Windows silently removes a low-level hook that
+/// exceeds its timeout, so this is a second barrier. Counts the reports it holds back,
+/// whole or not (`HELD_RAW`, `HELD_RAW_KEYS`, `HELD_RAW_MOUSE`).
+/// Pure helper: rewrites `RAWINPUTHEADER.wParam` from `RIM_INPUTSINK` (1) to `RIM_INPUT`
+/// (0) in a `header`-byte header (16 bytes for 32-bit, 24 bytes for 64-bit / WOW64) so
+/// split-screen copies treat kept Raw Input reports as foreground input. Returns true if
+/// the header was modified.
+pub(crate) fn spoof_raw_foreground(report: &mut [u8], header: usize) -> bool {
+    if header < 16 || !(header - 8).is_multiple_of(2) || report.len() < header {
+        return false;
+    }
+    let wparam_off = 8 + (header - 8) / 2;
+    if report[wparam_off] == 1 {
+        report[wparam_off] = 0;
+        true
+    } else {
+        false
+    }
+}
+
+pub(super) fn keep_raw(report: &mut [u8], header: usize) -> bool {
+    if report.len() < header {
+        return true;
+    }
+    let kind = u32::from_le_bytes([report[0], report[1], report[2], report[3]]);
+    // RAWINPUTHEADER: type, size, then the device's handle (its low bytes first in a
+    // 64-bit header too).
+    let dev = || isize::from_le_bytes(report[8..8 + size_of::<isize>()].try_into().unwrap());
+    let mut overlay_held = false;
+    let mut other_kbm_dev = false;
+    let pol = policy();
+    let block = match pol {
+        Policy::PassThrough => false,
+        Policy::BlockAll => match kind {
+            RIM_TYPEHID => device::of_raw(dev()).is_none_or(|d| d.controller),
+            // Not `BlockAll` alone: a controller button held when the overlay closed keeps
+            // it on, and the keyboard and mouse are back at once.
+            RIM_TYPEKEYBOARD | RIM_TYPEMOUSE => {
+                overlay_held = !shm::attached() && overlay::visible();
+                shm::attached() || overlay_held
+            }
+            _ => false,
+        },
+        Policy::Virtual(snap) => match kind {
+            RIM_TYPEHID => {
+                first_use(&USED_RAW_HID, "Raw Input reports from HID controllers (only its own reach it)");
+                match device::of_raw(dev()) {
+                    Some(d) if device::is_own(&d, &snap) => {
+                        note_own_hid_read(device::own_hid_key(&d, &snap));
+                        RAW_HID_KEPT.fetch_add(1, Ordering::Relaxed);
+                        false
+                    }
+                    Some(d) if !d.controller => false,
+                    other => {
+                        if RAW_HID_DROPPED.fetch_add(1, Ordering::Relaxed) == 0 {
+                            match other {
+                                Some(d) => log!(
+                                    "input: Raw Input HID dropped report from {:04x}:{:04x} (inst={:#x}, key={:#x}; seat connected={}, xinput_slot={:?}, hid_key={:#x})",
+                                    d.vid, d.pid, d.inst, d.key, snap.pad.connected, snap.pad.xinput_slot, snap.pad.hid_key
+                                ),
+                                None => log!(
+                                    "input: Raw Input HID dropped report from unknown device (seat connected={}, xinput_slot={:?}, hid_key={:#x})",
+                                    snap.pad.connected, snap.pad.xinput_slot, snap.pad.hid_key
+                                ),
+                            }
+                        }
+                        true
+                    }
+                }
+            }
+            RIM_TYPEKEYBOARD => {
+                static TOLD: AtomicBool = AtomicBool::new(false);
+                if !TOLD.swap(true, Ordering::Relaxed) {
+                    log!(
+                        "input: the game reads Raw Input keyboard (active={}, device_key={:#x})",
+                        snap.keyboard.active,
+                        snap.keyboard.device_key
+                    );
+                }
+                if snap.keyboard.device_key != 0 {
+                    let match_dev = device::kbm_key_of_raw(dev()) == snap.keyboard.device_key;
+                    if !match_dev {
+                        other_kbm_dev = true;
+                    }
+                    !snap.keyboard.active || !match_dev
+                } else {
+                    !snap.keyboard.active
+                }
+            }
+            RIM_TYPEMOUSE => {
+                static TOLD: AtomicBool = AtomicBool::new(false);
+                if !TOLD.swap(true, Ordering::Relaxed) {
+                    log!(
+                        "input: the game reads Raw Input mouse (active={}, device_key={:#x})",
+                        snap.mouse.active,
+                        snap.mouse.device_key
+                    );
+                }
+                if snap.mouse.device_key != 0 {
+                    let match_dev = device::kbm_key_of_raw(dev()) == snap.mouse.device_key;
+                    if !match_dev {
+                        other_kbm_dev = true;
+                    }
+                    !snap.mouse.active || !match_dev
+                } else {
+                    !snap.mouse.active
+                }
+            }
+            _ => false,
+        },
+    };
+    // A key or button let go still reaches a copy that doesn't have the keyboard and
+    // mouse now (the focus moved to another pane, or its overlay opened while it was
+    // held): it was pressed while the copy had them, and would stay down there for good.
+    // Never rewrite releases from ANOTHER player's dedicated keyboard/mouse (`other_kbm_dev`).
+    // The motion counts before the rewrite takes it out.
+    let held_input = overlay_held && kind == RIM_TYPEMOUSE && raw_mouse_input(report, header);
+    let kept = !block
+        || (!other_kbm_dev
+            && (shm::attached() || overlay_held)
+            && matches!(kind, RIM_TYPEKEYBOARD | RIM_TYPEMOUSE)
+            && releases_only_at(kind, report, header));
+    if kept && matches!(pol, Policy::Virtual(_)) && spoof_raw_foreground(report, header) {
+        crate::log::throttled("input: raw foreground", 1, |_| {
+            log!("input: rewrote RAWINPUTHEADER.wParam from RIM_INPUTSINK to RIM_INPUT");
+        });
+    }
+    if overlay_held && kept {
+        // What reaches the game now: releases only, so this stays 0.
+        note_raw_reached(kind, report, header);
+    }
+    // An absolute mouse report is held whole, whatever it carries.
+    if !kept || held_input {
+        let count = match (overlay_held, kind) {
+            (false, _) => &HELD_RAW,
+            (true, RIM_TYPEKEYBOARD) => &HELD_RAW_KEYS,
+            (true, _) => &HELD_RAW_MOUSE,
+        };
+        count.fetch_add(1, Ordering::Relaxed);
+    }
+    kept
+}
+
+/// Whether this is a 32-bit process on 64-bit Windows (WOW64, on x64 or Arm).
+pub(super) fn wow64() -> bool {
+    static WOW: OnceLock<bool> = OnceLock::new();
+    *WOW.get_or_init(|| {
+        if size_of::<usize>() == 8 {
+            return false;
+        }
+        let mut wow = 0i32;
+        let ok = unsafe { windows_sys::Win32::System::Threading::IsWow64Process(windows_sys::Win32::System::Threading::GetCurrentProcess(), &mut wow) };
+        ok != 0 && wow != 0
+    })
+}
+
+/// `GetRawInputBuffer`'s reports' header size and alignment in this process: a 32-bit
+/// game on 64-bit Windows gets 64-bit headers (24 bytes, the handle and WPARAM 8 bytes
+/// each) on 8-byte boundaries, which the 32-bit headers' own sizes don't say.
+pub(super) fn batch_layout() -> (usize, usize) {
+    if size_of::<usize>() == 8 || wow64() { (24, 8) } else { (16, 4) }
+}
+
+/// Raw input read in batches: the reports a copy shouldn't get (`keep_raw`) are taken
+/// out and the rest moved up, each where the next block starts (aligned in memory, as
+/// `NEXTRAWINPUTBLOCK` finds it).
+pub(super) unsafe extern "system" fn raw_input_buffer(data: *mut u8, size: *mut u32, header: u32) -> u32 {
+    let Some(d) = RAW_BUFFER.get() else { return u32::MAX };
+    let n = unsafe { d.call(data, size, header) };
+    if data.is_null() || n == 0 || n == u32::MAX || matches!(policy(), Policy::PassThrough) {
+        return n;
+    }
+    first_use_with(&USED_RAW_BUFFER, || format!("Raw Input in batches (GetRawInputBuffer, {}-byte headers)", batch_layout().0));
+    // `size`: the buffer's size in bytes (the reports are inside it).
+    let room = unsafe { size.as_ref() }.map_or(0, |s| *s as usize);
+    unsafe { filter_batch(data, room, n, batch_layout(), keep_raw) }
+}
+
+/// Keeps the `n` reports in the `room` bytes at `data` that `keep` takes (`layout`: the
+/// header's size and the blocks' alignment), moved up; how many are kept.
+///
+/// # Safety
+/// `data` holds `room` bytes.
+pub(super) unsafe fn filter_batch(data: *mut u8, room: usize, n: u32, (header, align): (usize, usize), keep: impl Fn(&mut [u8], usize) -> bool) -> u32 {
+    let base = data as usize;
+    // The next block's offset: the end of this one, aligned as an address.
+    let next = |o: usize| ((base + o + align - 1) & !(align - 1)) - base;
+    let (mut read, mut write, mut kept) = (0usize, 0usize, 0u32);
+    for _ in 0..n {
+        if read.checked_add(header).is_none_or(|end| end > room) {
+            break;
+        }
+        let len = u32::from_le_bytes(unsafe { std::slice::from_raw_parts(data.add(read + 4), 4) }.try_into().unwrap()) as usize;
+        let Some(read_end) = read.checked_add(len) else { break };
+        if len < header || read_end > room {
+            break;
+        }
+        let report = unsafe { std::slice::from_raw_parts_mut(data.add(read), len) };
+        if keep(report, header) {
+            if write != read {
+                unsafe { std::ptr::copy(data.add(read), data.add(write), len) };
+            }
+            write = next(write + len);
+            kept += 1;
+        }
+        read = next(read_end);
+    }
+    kept
+}
+
+/// `RAWINPUTHEADER`'s size: type, size, then the device's handle and a WPARAM.
+pub(super) const RAW_HEADER: usize = 8 + 2 * size_of::<usize>();
+/// `RI_KEY_BREAK`: the key went up.
+pub(super) const RI_KEY_BREAK: u16 = 0x01;
+/// `RI_MOUSE_*_BUTTON_UP`, left, right, middle, 4 and 5.
+pub(super) const MOUSE_UPS: u16 = 0x0002 | 0x0008 | 0x0020 | 0x0080 | 0x0200;
+pub(super) const MOUSE_MOVE_ABSOLUTE: u16 = 0x01;
+
+/// `releases_only_at` for a report of the process's own layout.
+#[cfg(test)]
+pub(super) fn releases_only(kind: u32, report: &mut [u8]) -> bool {
+    releases_only_at(kind, report, RAW_HEADER)
+}
+
+/// Pure helper: whether a raw keyboard or mouse report (its header `header` bytes) for a
+/// copy without the keyboard and mouse goes through, rewritten to its releases alone: a
+/// key up as it is; a mouse report as the buttons that went up (none, often), without its
+/// motion, wheel or presses. False (the report is held back) for a key down or an
+/// absolute mouse.
+pub(super) fn releases_only_at(kind: u32, report: &mut [u8], header: usize) -> bool {
+    let u16_at = |r: &[u8], at: usize| u16::from_le_bytes([r[at], r[at + 1]]);
+    match kind {
+        // RAWKEYBOARD: MakeCode, Flags, Reserved, VKey, Message, ExtraInformation.
+        RIM_TYPEKEYBOARD => report.len() >= header + 4 && u16_at(report, header + 2) & RI_KEY_BREAK != 0,
+        // RAWMOUSE: usFlags, 2 bytes, usButtonFlags, usButtonData, ulRawButtons,
+        // lLastX, lLastY, ulExtraInformation.
+        RIM_TYPEMOUSE => {
+            let m = header;
+            if report.len() < m + 20 {
+                return false;
+            }
+            let ups = u16_at(report, m + 4) & MOUSE_UPS;
+            // An absolute mouse's position can't be taken out: it would jump. Any
+            // other report goes as its releases alone, or as nothing at all: a report
+            // held back is an error the game may log every time (Unity does).
+            if u16_at(report, m) & MOUSE_MOVE_ABSOLUTE != 0 {
+                return false;
+            }
+            report[m + 4..m + 6].copy_from_slice(&ups.to_le_bytes());
+            report[m + 6..m + 8].fill(0);
+            report[m + 8..m + 20].fill(0);
+            true
+        }
+        _ => false,
+    }
+}
+

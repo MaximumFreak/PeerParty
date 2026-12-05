@@ -1,0 +1,696 @@
+#[allow(unused_imports)]
+use super::*;
+
+pub(super) fn new_server_id(host: PeerId, anonymous: bool) -> u64 {
+    let account = u32::from_le_bytes(host.0[4..8].try_into().unwrap()) | 1;
+    let kind = if anonymous { 4u64 } else { 3 };
+    (1u64 << 56) | (kind << 52) | (1u64 << 32) | account as u64
+}
+
+/// Whether `id` is the game server SteamID `host` would have, anonymous or not.
+pub(super) fn hosted_by(id: u64, host: PeerId) -> bool {
+    id == new_server_id(host, false) || id == new_server_id(host, true)
+}
+
+pub(super) fn log_on(anonymous: bool) {
+    SERVER_STARTED.store(true, Ordering::Relaxed);
+    let id = {
+        let mut st = crate::sys::lock(&S);
+        let st = &mut *st;
+        let server = st.server.get_or_insert_with(Server::default);
+        let me = lan().map_or_else(PeerId::random, |l| l.me());
+        server.id = new_server_id(me, anonymous);
+        server.logged_on = true;
+        st.dirty = true;
+        server.id
+    };
+    let server = crate::sys::lock(&S).server.clone().unwrap_or_default();
+    publish(&server, listed(&server));
+    log!("steam-lan game server logged on as {id} (LAN)");
+    crate::steam::inject_server(STEAM_SERVERS_CONNECTED, vec![0]);
+    crate::steam::inject_server(GS_POLICY_RESPONSE, bytes(&PolicyResponse { secure: 0 }));
+}
+
+pub(super) fn log_off() {
+    let advert = {
+        let mut st = crate::sys::lock(&S);
+        let was = st.server.as_ref().is_some_and(|s| s.logged_on);
+        if let Some(server) = st.server.as_mut() {
+            server.logged_on = false;
+        }
+        if !was {
+            return;
+        }
+        st.advert.take()
+    };
+    if let (Some(id), Some(lan)) = (advert, lan()) {
+        let _ = lan.destroy(&id);
+    }
+    *crate::sys::lock(&PUBLISHED) = None;
+    net::set_presence("steamgs", Vec::new());
+    log!("steam-lan game server logged off");
+    // k_EResultOK: the game asked for it.
+    crate::steam::inject_server(STEAM_SERVERS_DISCONNECTED, bytes(&Disconnected { result: 1 }));
+}
+
+/// Whether our server is listed: logged on, and the game asked for it, or never said
+/// either way and has named it (module docs).
+pub(super) fn listed(s: &Server) -> bool {
+    s.logged_on && s.advertise.unwrap_or(!s.name.trim().is_empty())
+}
+
+/// What our presence last said about our server (id, port, name, listed).
+pub(super) static PUBLISHED: Mutex<Option<(u64, u16, String, bool)>> = Mutex::new(None);
+
+/// Our server in our presence: its SteamID, game port, name and whether it's listed,
+/// when they change.
+pub(super) fn publish(s: &Server, listed: bool) {
+    if !s.logged_on || s.id == 0 {
+        return;
+    }
+    let now = (s.id, s.game_port, s.name.clone(), listed);
+    {
+        let mut last = crate::sys::lock(&PUBLISHED);
+        if last.as_ref() == Some(&now) {
+            return;
+        }
+        *last = Some(now);
+    }
+    let mut kv = vec![(KEY_GS.into(), s.id.to_string())];
+    if s.game_port != 0 {
+        kv.push((KEY_GS_PORT.into(), s.game_port.to_string()));
+    }
+    if !s.name.is_empty() {
+        kv.push((net::SERVER_NAME_KEY.into(), s.name.clone()));
+    }
+    if listed {
+        kv.push((KEY_GS_LISTED.into(), "1".into()));
+    }
+    net::set_presence("steamgs", kv);
+}
+
+/// The overlay's Join on a player who hosts a game server (and accepting their invite
+/// to it): the game is asked to join the server's address the way it listens for that
+/// (`hand_server`). False when the game doesn't use Steam, the peer hosts no server, or
+/// it is joined through its lobby or rich presence (the invite path takes it then).
+pub fn join_server(peer: PeerId) -> bool {
+    let Some(address) = server_address(peer) else { return false };
+    hand_server(peer, &address);
+    true
+}
+
+/// Where `peer`'s game server is, for a game that joins it through Steam. Also checks
+/// any companion server child spawned by `peer`.
+pub(super) fn server_address(peer: PeerId) -> Option<String> {
+    if !net::fronts().contains(&net::Front::Steam) {
+        return None;
+    }
+    let lan = lan()?;
+    server_address_of(lan, peer).or_else(|| {
+        net::companions_of(peer)
+            .into_iter()
+            .find_map(|c| server_address_of(lan, c))
+    })
+}
+
+pub(super) fn server_address_of(lan: &Lan, peer: PeerId) -> Option<String> {
+    let presence = lan.presence(peer);
+    let get = |key: &str| presence.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
+    let (Some(_), Some(port)) = (get(KEY_GS), get(KEY_GS_PORT).and_then(|p| p.parse::<u16>().ok())) else {
+        return None;
+    };
+    // A listen server's game lets friends in through its lobby (or rich presence): a
+    // "join this server" request to it may take the dedicated-server path instead.
+    if crate::steam::lan::joined_by_lobby_or_connect(&presence) {
+        log!("steam-lan join: {peer} hosts a game server but is in a Steam lobby or gives a connect: asking them to invite us there instead");
+        return None;
+    }
+    if get(KEY_GS_LISTED).as_deref() == Some("1") {
+        match lan.game_address(peer) {
+            Some(std::net::IpAddr::V4(v4)) => Some(format!("{v4}:{port}")),
+            _ => None,
+        }
+    } else {
+        // Not listed on Steam: reached through another service, at the address its
+        // lobby there advertises.
+        let a = crate::playfab::api::lobby_address(peer, port);
+        if a.is_none() {
+            log!("steam-lan join: {peer}'s game server isn't listed on Steam and advertises no address elsewhere");
+        }
+        a
+    }
+}
+
+/// How a game is asked to join a server, by the callbacks it listens for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ServerJoin {
+    /// Steam's "join this server" (`GameServerChangeRequested_t`), as its friends list
+    /// sends for a friend on a server.
+    ChangeServer,
+    /// A rich presence join (`GameRichPresenceJoinRequested_t`) with `+connect address`,
+    /// what Steam passes a game it starts to join a server.
+    Connect,
+    /// Neither: the game joins a server only from its own server list (or at launch,
+    /// from its command line). The player is told to find it there.
+    OwnList,
+}
+
+pub(super) fn server_join(change_server: bool, connect: bool) -> ServerJoin {
+    if change_server {
+        ServerJoin::ChangeServer
+    } else if connect {
+        ServerJoin::Connect
+    } else {
+        ServerJoin::OwnList
+    }
+}
+
+/// How long we wait after delivering a synthesized `+connect` rich presence join before
+/// concluding the game's callback ignored it and telling the player to use the server list.
+pub(super) const CONNECT_JOIN_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// A synthesized `+connect` server join awaiting confirmation that the game acted on it.
+pub(super) struct PendingJoin {
+    pub(super) name: String,
+    pub(super) ip: Option<std::net::Ipv4Addr>,
+    pub(super) port: u16,
+    /// Set on the first game-thread tick after arming so a paused/loading game that hasn't
+    /// pumped callbacks yet doesn't time out before receiving the callback.
+    pub(super) started: Option<std::time::Instant>,
+}
+
+impl PendingJoin {
+    pub(super) fn new(name: String, address: &str) -> Self {
+        let (ip, port) = parse_ipv4_port(address);
+        Self { name, ip, port, started: None }
+    }
+
+    /// Whether an outbound Winsock destination matches this pending server join.
+    /// When the server port is known, requires a port match so PeerParty's own mesh traffic
+    /// to the same host IP (on its mesh/discovery ports) never falsely clears the watch.
+    pub(super) fn matches_socket(&self, ip: std::net::Ipv4Addr, port: u16) -> bool {
+        if self.port != 0 {
+            port == self.port
+        } else {
+            self.ip == Some(ip)
+        }
+    }
+
+    pub(super) fn expired_at(&mut self, now: std::time::Instant) -> bool {
+        let started = *self.started.get_or_insert(now);
+        now.saturating_duration_since(started) >= CONNECT_JOIN_WAIT
+    }
+}
+
+pub(super) static PENDING_JOIN: Mutex<Option<PendingJoin>> = Mutex::new(None);
+pub(super) static HAS_PENDING_JOIN: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn parse_ipv4_port(address: &str) -> (Option<std::net::Ipv4Addr>, u16) {
+    if let Ok(a) = address.parse::<std::net::SocketAddrV4>() {
+        return (Some(*a.ip()), a.port());
+    }
+    let port = address.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok()).unwrap_or(0);
+    (None, port)
+}
+
+pub(super) fn arm_pending_join(peer: PeerId, address: &str) {
+    // Only arm when Winsock hooks are active; otherwise raw-socket games that act on
+    // `+connect` can't be observed and would falsely trigger the browser notice.
+    if !crate::net::ipfwd::hooks_connect() {
+        return;
+    }
+    let name = lan().and_then(|l| l.peer_name(peer)).unwrap_or_else(|| peer.to_string());
+    let mut g = crate::sys::lock(&PENDING_JOIN);
+    *g = Some(PendingJoin::new(name, address));
+    HAS_PENDING_JOIN.store(true, Ordering::Release);
+}
+
+/// Notes Steam-layer join or server-query activity (GNS, P2P, lobby join, or server browser)
+/// so a pending synthesized `+connect` watch is cleared as handled.
+pub(crate) fn note_join_activity() {
+    if !HAS_PENDING_JOIN.load(Ordering::Acquire) {
+        return;
+    }
+    let mut g = crate::sys::lock(&PENDING_JOIN);
+    if g.take().is_some() {
+        HAS_PENDING_JOIN.store(false, Ordering::Release);
+    }
+}
+
+/// Notes an outbound Winsock connect/send; clears a pending synthesized `+connect` watch
+/// when the destination matches the target server.
+pub(crate) fn note_join_socket(ip: std::net::Ipv4Addr, port: u16) {
+    if !HAS_PENDING_JOIN.load(Ordering::Acquire) {
+        return;
+    }
+    let mut g = crate::sys::lock(&PENDING_JOIN);
+    if g.as_ref().is_some_and(|p| p.matches_socket(ip, port)) {
+        g.take();
+        HAS_PENDING_JOIN.store(false, Ordering::Release);
+    }
+}
+
+/// Checks whether a pending synthesized `+connect` join has timed out with no activity,
+/// and if so tells the player to join from the game's server list.
+pub(super) fn check_pending_join() {
+    if !HAS_PENDING_JOIN.load(Ordering::Acquire) {
+        return;
+    }
+    let expired = {
+        let mut g = crate::sys::lock(&PENDING_JOIN);
+        let Some(p) = g.as_mut() else {
+            HAS_PENDING_JOIN.store(false, Ordering::Release);
+            return;
+        };
+        if p.expired_at(std::time::Instant::now()) {
+            HAS_PENDING_JOIN.store(false, Ordering::Release);
+            g.take()
+        } else {
+            None
+        }
+    };
+    if let Some(p) = expired {
+        let target = p
+            .ip
+            .map(|ip| peerparty_core::inet::redact::lan(std::net::SocketAddr::from((ip, p.port))))
+            .unwrap_or_else(|| format!("port {}", p.port));
+        log!(
+            "steam-lan join: the game ignored the rich presence join (+connect to {target}) for {}s: telling the player to join from the game's server list",
+            CONNECT_JOIN_WAIT.as_secs()
+        );
+        crate::ipc::note_notice(peerparty_protocol::ipc::Notice::join_in_browser(&p.name));
+    }
+}
+
+/// Asks the game to join `peer`'s server at `address`.
+pub(super) fn hand_server(peer: PeerId, address: &str) {
+    match server_join(crate::steam::delivers(GAME_SERVER_CHANGE_REQUESTED), crate::steam::lan::takes_joins()) {
+        ServerJoin::ChangeServer => {
+            log!("steam-lan join: the game is asked to join {peer}'s game server at {address}");
+            crate::steam::inject(GAME_SERVER_CHANGE_REQUESTED, change_server(address));
+        }
+        ServerJoin::Connect => {
+            let connect = format!("+connect {address}");
+            log!("steam-lan join: the game doesn't listen for \"join this server\": it is handed {peer}'s game server as a rich presence join ({connect})");
+            arm_pending_join(peer, address);
+            crate::steam::lan::rich_presence_join(peer, &connect);
+        }
+        ServerJoin::OwnList => {
+            log!(
+                "steam-lan join: the game listens for neither \"join this server\" nor a rich presence join: it joins {peer}'s game server at {address} only from its own server list (or when started with +connect)"
+            );
+            let name = lan().and_then(|l| l.peer_name(peer)).unwrap_or_else(|| peer.to_string());
+            crate::ipc::note_notice(peerparty_protocol::ipc::Notice::join_in_browser(&name));
+        }
+    }
+}
+
+/// What an invite to our game server carries, before its SteamID: the player it reaches
+/// joins the server as the overlay's Join would (`join_server`). A game whose friends
+/// join a server, with no lobby or `connect` of its own, has this to invite to.
+pub const SERVER_INVITE: &str = "peerparty:server:";
+
+/// The invite to the game server we host (or that our companion server child hosts),
+/// for the Steam carrier's `my_connect` when the game gives no `connect`; None when none.
+pub fn server_invite() -> Option<String> {
+    if let Some(published) = crate::sys::lock(&PUBLISHED).clone()
+        && published.1 != 0
+    {
+        return Some(format!("{SERVER_INVITE}{}", published.0));
+    }
+    let lan = net::lan_if_started()?;
+    for c in net::my_companions() {
+        let presence = lan.presence(c);
+        if crate::steam::lan::joined_by_lobby_or_connect(&presence) {
+            continue;
+        }
+        let gs = presence.iter().find(|(k, _)| k == KEY_GS).map(|(_, v)| v.as_str());
+        let port = presence
+            .iter()
+            .find(|(k, _)| k == KEY_GS_PORT)
+            .and_then(|(_, v)| v.parse::<u16>().ok())
+            .unwrap_or(0);
+        if let Some(gs) = gs
+            && !gs.is_empty()
+            && port != 0
+        {
+            return Some(format!("{SERVER_INVITE}{gs}"));
+        }
+    }
+    None
+}
+
+/// Whether `connect` is an invite to the sender's game server (`server_invite`).
+pub fn is_server_invite(connect: &str) -> bool {
+    connect.strip_prefix(SERVER_INVITE).is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+}
+
+pub(super) fn change_server(address: &str) -> Vec<u8> {
+    let mut c = ChangeServer { server: [0; 64], password: [0; 64] };
+    copy(&mut c.server, address);
+    bytes(&c)
+}
+
+pub(super) fn add_player(user: u64) {
+    let name = peer_of(user)
+        .and_then(|p| lan().and_then(|l| l.peer_name(p)))
+        .unwrap_or_default();
+    with_server(|s| {
+        s.players.entry(user).or_insert((name, 0));
+    });
+}
+
+// ---- the advert ----
+
+pub(super) fn attr(key: &str, value: impl ToString) -> Attr {
+    Attr {
+        key: key.into(),
+        value: Value::Str(value.to_string()),
+        public: true,
+    }
+}
+
+pub(super) fn advert_attrs(s: &Server) -> Vec<Attr> {
+    let mut a = vec![
+        attr("sid", s.id),
+        attr("ip", s.ip),
+        attr("port", s.game_port),
+        attr("qport", s.query_port),
+        attr("sport", s.spectator_port),
+        attr("version", &s.version),
+        attr("product", &s.product),
+        attr("desc", &s.description),
+        attr("gamedir", &s.mod_dir),
+        attr("dedicated", s.dedicated as u8),
+        attr("max", s.max_players),
+        attr("bots", s.bots),
+        attr("name", &s.name),
+        attr("map", &s.map),
+        attr("password", s.password as u8),
+        attr("sname", &s.spectator_name),
+        attr("region", &s.region),
+        attr("tags", &s.tags),
+        attr("gamedata", &s.game_data),
+        attr("appid", crate::steam::lan::app_id()),
+    ];
+    let players: Vec<String> = s
+        .players
+        .iter()
+        .map(|(id, (name, score))| format!("{id}\t{score}\t{}", name.replace(['\t', '\n'], " ")))
+        .collect();
+    a.push(attr("players", players.join("\n")));
+    for (k, v) in &s.rules {
+        a.push(attr(&format!("r:{k}"), v));
+    }
+    a
+}
+
+/// Puts up, updates or takes down the advert. Runs from the game's dispatch.
+pub fn tick() {
+    check_pending_join();
+    let Some(lan) = lan() else { return };
+    let (want, server, advert) = {
+        let mut st = crate::sys::lock(&S);
+        let Some(server) = st.server.as_ref() else { return };
+        let want = listed(server);
+        let due = st.last_advert.is_none_or(|t| t.elapsed() >= ADVERT_EVERY);
+        if want && st.advert.is_some() && !(st.dirty && due) {
+            return;
+        }
+        if !want && st.advert.is_none() && !st.dirty {
+            return;
+        }
+        // Copied only when the advert changes (this runs on every dispatch).
+        let server = server.clone();
+        st.dirty = false;
+        if want || st.advert.is_some() {
+            st.last_advert = Some(std::time::Instant::now());
+        }
+        (want, server, st.advert.clone())
+    };
+    publish(&server, want);
+    match (want, advert) {
+        (true, None) => {
+            let mut l = Lobby::new(NS);
+            l.id = format!("steamgs:{}", server.id);
+            l.max_members = 1;
+            l.permission = Permission::Public;
+            l.attrs = advert_attrs(&server);
+            match lan.create_lobby(l) {
+                Ok(l) => {
+                    log!(
+                        "steam-lan game server advertised: \"{}\" gamedir={} map={} port={} players={}/{} password={} tags=\"{}\"",
+                        server.name,
+                        server.mod_dir,
+                        server.map,
+                        server.game_port,
+                        server.players.len(),
+                        server.max_players,
+                        server.password,
+                        server.tags
+                    );
+                    crate::sys::lock(&S).advert = Some(l.id);
+                }
+                Err(e) => log!("steam-lan game server advert failed: {e:?}"),
+            }
+        }
+        (true, Some(id)) => {
+            if let Some(mut l) = lan.lobby(&id) {
+                l.attrs = advert_attrs(&server);
+                let _ = lan.update(&id, Some(&l), &[], &[]);
+                crate::log::throttled("steam-lan game server advert updated", 6, |n| {
+                    log!(
+                        "steam-lan game server advert updated: \"{}\" gamedir={} map={} port={} players={}/{} password={} tags=\"{}\" (n={n})",
+                        server.name,
+                        server.mod_dir,
+                        server.map,
+                        server.game_port,
+                        server.players.len(),
+                        server.max_players,
+                        server.password,
+                        server.tags
+                    );
+                });
+            }
+        }
+        (false, Some(id)) => {
+            let _ = lan.destroy(&id);
+            crate::sys::lock(&S).advert = None;
+            log!("steam-lan game server no longer advertised");
+        }
+        (false, None) => {}
+    }
+}
+
+pub(super) fn text(l: &Lobby, key: &str) -> String {
+    l.attrs
+        .iter()
+        .find(|a| a.key == key)
+        .map(|a| a.value.text())
+        .unwrap_or_default()
+}
+
+pub(super) fn num<T: std::str::FromStr + Default>(l: &Lobby, key: &str) -> T {
+    text(l, key).trim().parse().unwrap_or_default()
+}
+
+pub(super) fn copy(dst: &mut [u8], src: &str) {
+    let n = src.len().min(dst.len() - 1);
+    dst[..n].copy_from_slice(&src.as_bytes()[..n]);
+    dst[n] = 0;
+}
+
+pub(super) fn players_of(l: &Lobby) -> Vec<(u64, u32, String)> {
+    text(l, "players")
+        .lines()
+        .filter_map(|line| {
+            let mut it = line.splitn(3, '\t');
+            Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?, it.next().unwrap_or("").to_string()))
+        })
+        .collect()
+}
+
+/// The address a client reaches an advertised server at: its host's LAN address.
+pub(super) fn address_of(l: &Lobby) -> u32 {
+    if crate::net::vlan::active()
+        && let Some(vip) = crate::net::vlan::vlan_ip_for_peer(l.owner)
+    {
+        return u32::from(vip);
+    }
+    let advertised: u32 = num(l, "ip");
+    let host = lan().and_then(|lan| {
+        if l.owner == lan.me() {
+            return None;
+        }
+        lan.game_address(l.owner)
+    });
+    match host {
+        Some(std::net::IpAddr::V4(v4)) => u32::from(v4),
+        _ if advertised != 0 => advertised,
+        _ => u32::from(std::net::Ipv4Addr::LOCALHOST),
+    }
+}
+
+pub(super) fn item_of(l: &Lobby) -> ServerItem {
+    let players = players_of(l);
+    let bots: i32 = num(l, "bots");
+    // A listing can only name its owner's server (`hosted_by`).
+    let sid = Some(num::<u64>(l, "sid")).filter(|sid| hosted_by(*sid, l.owner)).unwrap_or_else(|| new_server_id(l.owner, false));
+    let mut item = ServerItem {
+        connection_port: num(l, "port"),
+        query_port: num(l, "qport"),
+        ip: address_of(l),
+        ping: 1,
+        had_response: true,
+        do_not_refresh: false,
+        game_dir: [0; 32],
+        map: [0; 32],
+        description: [0; 64],
+        app_id: num(l, "appid"),
+        players: players.len() as i32 + bots,
+        max_players: num(l, "max"),
+        bots,
+        password: text(l, "password") == "1",
+        secure: false,
+        last_played: 0,
+        version: version_number(&text(l, "version")),
+        name: [0; 64],
+        tags: [0; 128],
+        steam_id: sid.to_le_bytes(),
+        friends_now: 0,
+        friends_total: 0,
+    };
+    copy(&mut item.game_dir, &text(l, "gamedir"));
+    copy(&mut item.map, &text(l, "map"));
+    copy(&mut item.description, &text(l, "desc"));
+    let name = text(l, "name");
+    copy(&mut item.name, if name.is_empty() { &l.id } else { &name });
+    copy(&mut item.tags, &text(l, "tags"));
+    if item.query_port == 0 {
+        item.query_port = item.connection_port;
+    }
+    item
+}
+
+/// Steam reports a version string "1.2.3.4" as the number 1234.
+pub(super) fn version_number(v: &str) -> i32 {
+    v.chars().filter(char::is_ascii_digit).collect::<String>().parse().unwrap_or(0)
+}
+
+/// Steam's `*` wildcards, case-insensitive.
+pub(super) fn wildcard(pattern: &str, text: &str) -> bool {
+    let p = pattern.to_ascii_lowercase();
+    let t = text.to_ascii_lowercase();
+    let parts: Vec<&str> = p.split('*').collect();
+    if parts.len() == 1 {
+        return p == t;
+    }
+    let mut rest = t.as_str();
+    for (i, part) in parts.iter().enumerate() {
+        if part.is_empty() {
+            continue;
+        }
+        if i == 0 {
+            let Some(r) = rest.strip_prefix(part) else { return false };
+            rest = r;
+        } else if i == parts.len() - 1 {
+            return rest.ends_with(part);
+        } else {
+            let Some(at) = rest.find(part) else { return false };
+            rest = &rest[at + part.len()..];
+        }
+    }
+    true
+}
+
+pub(super) fn tag_list(v: &str) -> Vec<String> {
+    v.split(',').map(|t| t.trim().to_ascii_lowercase()).filter(|t| !t.is_empty()).collect()
+}
+
+/// Whether a server passes a request's filters: each in turn, all of them; "and",
+/// "or", "nand" and "nor" take the next N filters (groups within groups too), as Steam's
+/// master server reads them.
+pub(super) fn passes(l: &Lobby, filters: &[(String, String)]) -> bool {
+    rejecting_filter(l, filters).is_none()
+}
+
+/// The first filter (as `"key=value"`) that rejects `l`, or `None` if all pass.
+pub(super) fn rejecting_filter(l: &Lobby, filters: &[(String, String)]) -> Option<String> {
+    let item = item_of(l);
+    let mut at = 0;
+    while at < filters.len() {
+        let start = at;
+        if !one_filter(l, &item, filters, &mut at, 0) {
+            let (k, v) = &filters[start];
+            return Some(format!("{k}={v:?}"));
+        }
+    }
+    None
+}
+
+/// The filter at `*at` (with a group's members), moving `*at` past what it took.
+pub(super) fn one_filter(l: &Lobby, item: &ServerItem, filters: &[(String, String)], at: &mut usize, depth: u32) -> bool {
+    let Some((k, v)) = filters.get(*at) else { return true };
+    *at += 1;
+    let key = k.to_ascii_lowercase();
+    if let "and" | "or" | "nand" | "nor" = key.as_str() {
+        let n: usize = v.trim().parse().unwrap_or(0);
+        // A group past its depth or the list's end can't be evaluated: it hides nothing.
+        if depth > 16 {
+            *at = filters.len();
+            return true;
+        }
+        let mut results = Vec::with_capacity(n.min(64));
+        for _ in 0..n {
+            if *at >= filters.len() {
+                break;
+            }
+            results.push(one_filter(l, item, filters, at, depth + 1));
+        }
+        return match key.as_str() {
+            "and" => results.iter().all(|r| *r),
+            "or" => results.is_empty() || results.iter().any(|r| *r),
+            "nand" => !results.iter().all(|r| *r),
+            _ => !results.iter().any(|r| *r),
+        };
+    }
+    {
+        let ok = match key.as_str() {
+            "gamedir" => text(l, "gamedir").eq_ignore_ascii_case(v),
+            "map" => text(l, "map").eq_ignore_ascii_case(v),
+            "dedicated" => text(l, "dedicated") == "1",
+            // Steam's "full" and "empty": servers that aren't.
+            "notfull" | "full" => item.max_players == 0 || item.players < item.max_players,
+            "hasplayers" | "empty" => item.players > 0,
+            "noplayers" => item.players == 0,
+            "gameaddr" => {
+                let ip = std::net::Ipv4Addr::from(item.ip).to_string();
+                v.split_once(':').map_or(v.trim() == ip, |(a, p)| a == ip && p.parse() == Ok(item.connection_port))
+            }
+            "password" => (text(l, "password") == "1") == (v.trim() == "1"),
+            "name_match" => wildcard(v, &text(l, "name")),
+            "version_match" => wildcard(v, &text(l, "version")),
+            "gametagsand" => {
+                let have = tag_list(&text(l, "tags"));
+                tag_list(v).iter().all(|t| have.contains(t))
+            }
+            "gametagsnor" => {
+                let have = tag_list(&text(l, "tags"));
+                !tag_list(v).iter().any(|t| have.contains(t))
+            }
+            "gamedataand" => {
+                let have = tag_list(&text(l, "gamedata"));
+                tag_list(v).iter().all(|t| have.contains(t))
+            }
+            "gamedataor" => {
+                let have = tag_list(&text(l, "gamedata"));
+                tag_list(v).iter().any(|t| have.contains(t))
+            }
+            // Secure (VAC), region, app id, white/black lists and the rest don't apply
+            // to LAN servers.
+            _ => true,
+        };
+        ok
+    }
+}
+

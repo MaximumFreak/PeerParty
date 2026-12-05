@@ -1,0 +1,395 @@
+#[allow(unused_imports)]
+use super::*;
+#[allow(unused_imports)]
+use super::advert::*;
+
+// ---- ISteamMatchmakingServers ----
+
+pub fn browser() -> Vec<(&'static str, usize)> {
+    vec![
+        ("RequestInternetServerList", request_internet as *const () as usize),
+        ("RequestLANServerList", request_lan as *const () as usize),
+        ("RequestFriendsServerList", request_friends as *const () as usize),
+        ("RequestFavoritesServerList", request_favorites as *const () as usize),
+        ("RequestHistoryServerList", request_history as *const () as usize),
+        ("RequestSpectatorServerList", request_spectator as *const () as usize),
+        ("ReleaseRequest", release_request as *const () as usize),
+        ("GetServerDetails", get_server_details as *const () as usize),
+        ("CancelQuery", cancel_query as *const () as usize),
+        ("RefreshQuery", refresh_query as *const () as usize),
+        ("IsRefreshing", is_refreshing as *const () as usize),
+        ("GetServerCount", get_server_count as *const () as usize),
+        ("RefreshServer", refresh_server as *const () as usize),
+        ("PingServer", ping_server as *const () as usize),
+        ("PlayerDetails", player_details as *const () as usize),
+        ("ServerRules", server_rules as *const () as usize),
+        ("CancelServerQuery", cancel_server_query as *const () as usize),
+    ]
+}
+
+pub(super) unsafe fn read_filters(filters: *const *const KeyValue, n: u32) -> Vec<(String, String)> {
+    if filters.is_null() {
+        return Vec::new();
+    }
+    let cut = |b: &[u8]| String::from_utf8_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(b.len())]).into_owned();
+    (0..n.min(64) as usize)
+        .filter_map(|i| {
+            // Steam's own headers pass a pointer to one array of pairs.
+            let base = unsafe { *filters };
+            if base.is_null() {
+                return None;
+            }
+            let kv = unsafe { &*base.add(i) };
+            Some((cut(&kv.key), cut(&kv.value)))
+        })
+        .collect()
+}
+
+pub(super) fn start_list(kind: ListKind, filters: Vec<(String, String)>, response: usize) -> usize {
+    note_join_activity();
+    let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
+    let search = searches(kind).then(|| lan().map(|l| l.search(Query::new(NS)))).flatten();
+    log!("steam-lan server list {kind:?} request={handle:#x} filters={filters:?}");
+    crate::sys::lock(&S).lists.insert(
+        handle,
+        List {
+            kind,
+            filters,
+            response,
+            search,
+            items: Vec::new(),
+            refreshing: true,
+        },
+    );
+    if search.is_none() {
+        // Nothing to look for: complete on the next dispatch.
+        crate::sys::lock(&PENDING_EMPTY).push(handle);
+    }
+    handle
+}
+
+/// Which lists hold LAN servers.
+pub(super) fn searches(kind: ListKind) -> bool {
+    matches!(kind, ListKind::Internet | ListKind::Lan | ListKind::Friends)
+}
+
+pub(super) static PENDING_EMPTY: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+vmethod! {
+    fn request_internet(_this: usize, _app: u32, filters: *const *const KeyValue, n: u32, response: usize) -> usize {
+        start_list(ListKind::Internet, unsafe { read_filters(filters, n) }, response)
+    }
+}
+vmethod! {
+    fn request_lan(_this: usize, _app: u32, response: usize) -> usize {
+        start_list(ListKind::Lan, Vec::new(), response)
+    }
+}
+vmethod! {
+    fn request_friends(_this: usize, _app: u32, filters: *const *const KeyValue, n: u32, response: usize) -> usize {
+        start_list(ListKind::Friends, unsafe { read_filters(filters, n) }, response)
+    }
+}
+vmethod! {
+    fn request_favorites(_this: usize, _app: u32, filters: *const *const KeyValue, n: u32, response: usize) -> usize {
+        start_list(ListKind::Favorites, unsafe { read_filters(filters, n) }, response)
+    }
+}
+vmethod! {
+    fn request_history(_this: usize, _app: u32, filters: *const *const KeyValue, n: u32, response: usize) -> usize {
+        start_list(ListKind::History, unsafe { read_filters(filters, n) }, response)
+    }
+}
+vmethod! {
+    fn request_spectator(_this: usize, _app: u32, filters: *const *const KeyValue, n: u32, response: usize) -> usize {
+        start_list(ListKind::Spectator, unsafe { read_filters(filters, n) }, response)
+    }
+}
+
+vmethod! {
+    fn release_request(_this: usize, handle: usize) {
+        crate::sys::lock(&S).lists.remove(&handle);
+    }
+}
+
+vmethod! {
+    fn get_server_details(_this: usize, handle: usize, index: i32) -> *mut ServerItem {
+        let mut st = crate::sys::lock(&S);
+        st.lists
+            .get_mut(&handle)
+            .and_then(|l| l.items.get_mut(index.max(0) as usize))
+            .map_or(std::ptr::null_mut(), |b| &mut **b as *mut ServerItem)
+    }
+}
+
+vmethod! {
+    fn cancel_query(_this: usize, handle: usize) {
+        if let Some(l) = crate::sys::lock(&S).lists.get_mut(&handle) {
+            l.search = None;
+            l.refreshing = false;
+            l.response = 0;
+        }
+    }
+}
+
+vmethod! {
+    fn refresh_query(_this: usize, handle: usize) {
+        let mut st = crate::sys::lock(&S);
+        let Some(l) = st.lists.get_mut(&handle) else { return };
+        l.items.clear();
+        l.refreshing = true;
+        l.search = searches(l.kind).then(|| lan().map(|lan| lan.search(Query::new(NS)))).flatten();
+        if l.search.is_none() {
+            crate::sys::lock(&PENDING_EMPTY).push(handle);
+        }
+    }
+}
+
+vmethod! {
+    fn is_refreshing(_this: usize, handle: usize) -> bool {
+        crate::sys::lock(&S).lists.get(&handle).is_some_and(|l| l.refreshing)
+    }
+}
+
+vmethod! {
+    fn get_server_count(_this: usize, handle: usize) -> i32 {
+        crate::sys::lock(&S).lists.get(&handle).map_or(0, |l| l.items.len() as i32)
+    }
+}
+
+vmethod! { fn refresh_server(_this: usize, _handle: usize, _index: i32) {} }
+
+pub(super) fn start_query(kind: QueryKind, ip: u32, port: u16, response: usize) -> i32 {
+    // No object to answer: nothing to start (HSERVERQUERY_INVALID).
+    if response == 0 {
+        return -1;
+    }
+    let Some(lan) = lan() else { return 0 };
+    let id = NEXT_QUERY.fetch_add(1, Ordering::Relaxed) as i32;
+    let search = lan.search(Query::new(NS));
+    crate::sys::lock(&S).queries.insert(id, ServerQuery { kind, ip, port, response, search });
+    id
+}
+
+vmethod! {
+    fn ping_server(_this: usize, ip: u32, port: u16, response: usize) -> i32 {
+        note_join_activity();
+        start_query(QueryKind::Ping, ip, port, response)
+    }
+}
+vmethod! {
+    fn player_details(_this: usize, ip: u32, port: u16, response: usize) -> i32 {
+        note_join_activity();
+        start_query(QueryKind::Players, ip, port, response)
+    }
+}
+vmethod! {
+    fn server_rules(_this: usize, ip: u32, port: u16, response: usize) -> i32 {
+        note_join_activity();
+        start_query(QueryKind::Rules, ip, port, response)
+    }
+}
+vmethod! {
+    fn cancel_server_query(_this: usize, query: i32) {
+        crate::sys::lock(&S).queries.remove(&query);
+        // Cancelled from inside one of its own answers: the rest of them don't go.
+        crate::sys::lock(&DELIVERING).retain(|q| *q != query);
+    }
+}
+
+// ---- calling the game's response objects ----
+
+/// Calls virtual method `slot` of a game object (thiscall on x86).
+macro_rules! virt {
+    ($obj:expr, $slot:expr, fn($($t:ty),*) $(, $arg:expr)*) => {{
+        let obj: usize = $obj;
+        unsafe {
+            let f = *(*(obj as *const *const usize)).add($slot);
+            #[cfg(target_arch = "x86")]
+            let f: unsafe extern "thiscall" fn(usize $(, $t)*) = std::mem::transmute(f);
+            #[cfg(not(target_arch = "x86"))]
+            let f: unsafe extern "C" fn(usize $(, $t)*) = std::mem::transmute(f);
+            f(obj $(, $arg)*)
+        }
+    }};
+}
+
+pub(super) enum Call {
+    Responded(usize, usize, i32),
+    Complete(usize, usize, i32),
+    Ping(usize, Option<Box<ServerItem>>),
+    Player(usize, String, i32),
+    PlayersDone(usize, bool),
+    Rule(usize, String, String),
+    RulesDone(usize, bool),
+}
+
+/// Server queries whose answers are being called right now (`run`), by id: one the game
+/// cancels from inside an answer is taken out, and gets no more.
+pub(super) static DELIVERING: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+
+/// What must still hold for a call to go: the list request still there with that
+/// response object (not released or cancelled meanwhile), or the query not cancelled.
+pub(super) enum Guard {
+    List(usize, usize),
+    Query(i32),
+}
+
+impl Guard {
+    fn holds(&self) -> bool {
+        match *self {
+            Guard::List(h, resp) => crate::sys::lock(&S).lists.get(&h).is_some_and(|l| l.response == resp),
+            Guard::Query(id) => crate::sys::lock(&DELIVERING).contains(&id),
+        }
+    }
+}
+
+/// Calls the game's response objects in turn. Each answer can release or cancel what
+/// the next ones are for (and free their object): each is checked just before it goes.
+pub(super) fn run(calls: Vec<(Guard, Call)>) {
+    for (guard, c) in calls {
+        if !guard.holds() {
+            continue;
+        }
+        let query = match guard {
+            Guard::Query(id) => Some(id),
+            Guard::List(..) => None,
+        };
+        let last = matches!(c, Call::Ping(..) | Call::PlayersDone(..) | Call::RulesDone(..));
+        match c {
+            Call::Responded(resp, h, i) => virt!(resp, 0, fn(usize, i32), h, i),
+            Call::Complete(resp, h, r) => virt!(resp, 2, fn(usize, i32), h, r),
+            Call::Ping(resp, Some(mut item)) => virt!(resp, 0, fn(*mut ServerItem), &mut *item as *mut ServerItem),
+            Call::Ping(resp, None) => virt!(resp, 1, fn()),
+            Call::Player(resp, name, score) => {
+                let name = std::ffi::CString::new(name).unwrap_or_default();
+                virt!(resp, 0, fn(*const c_char, i32, f32), name.as_ptr(), score, 0.0f32)
+            }
+            Call::PlayersDone(resp, true) => virt!(resp, 2, fn()),
+            Call::PlayersDone(resp, false) => virt!(resp, 1, fn()),
+            Call::Rule(resp, k, v) => {
+                let k = std::ffi::CString::new(k).unwrap_or_default();
+                let v = std::ffi::CString::new(v).unwrap_or_default();
+                virt!(resp, 0, fn(*const c_char, *const c_char), k.as_ptr(), v.as_ptr())
+            }
+            Call::RulesDone(resp, true) => virt!(resp, 2, fn()),
+            Call::RulesDone(resp, false) => virt!(resp, 1, fn()),
+        }
+        // A query's last answer: it's done.
+        if let Some(id) = query.filter(|_| last) {
+            crate::sys::lock(&DELIVERING).retain(|q| *q != id);
+        }
+    }
+}
+
+pub(super) fn matches_address(l: &Lobby, ip: u32, port: u16) -> bool {
+    let item = item_of(l);
+    let port_ok = port == item.connection_port || port == item.query_port;
+    let ip_ok = ip == item.ip || ip == num::<u32>(l, "ip") || std::net::Ipv4Addr::from(ip).is_loopback();
+    port_ok && ip_ok
+}
+
+/// Answers browser requests whose LAN search finished, and empty lists.
+pub fn on_event(ev: &Event) {
+    let Event::SearchDone { search, results } = ev else { return };
+    {
+        let mut st = crate::sys::lock(&S);
+        for l in results {
+            // Only the id the lobby's owner would have: a listing can't take over
+            // another player's server.
+            let sid: u64 = num(l, "sid");
+            if sid != 0 && hosted_by(sid, l.owner) {
+                st.hosts.insert(sid, l.owner);
+            }
+        }
+    }
+    let mut calls = Vec::new();
+    {
+        let mut st = crate::sys::lock(&S);
+        for (h, list) in st.lists.iter_mut().filter(|(_, l)| l.search == Some(*search)) {
+            list.search = None;
+            list.refreshing = false;
+            list.items = results
+                .iter()
+                .filter(|l| {
+                    if l.namespace != NS {
+                        return false;
+                    }
+                    if let Some(why) = rejecting_filter(l, &list.filters) {
+                        crate::log::throttled(&format!("steam-lan server filter {why}"), 4, |n| {
+                            log!(
+                                "steam-lan server list {:?} filtered out \"{}\" (gamedir={} map={} tags=\"{}\" players={}/{}): failed {why} (n={n})",
+                                list.kind,
+                                text(l, "name"),
+                                text(l, "gamedir"),
+                                text(l, "map"),
+                                text(l, "tags"),
+                                players_of(l).len(),
+                                text(l, "max"),
+                            );
+                        });
+                        return false;
+                    }
+                    true
+                })
+                .map(|l| Box::new(item_of(l)))
+                .collect();
+            log!("steam-lan server list {:?} request={h:#x}: {} servers", list.kind, list.items.len());
+            if list.response == 0 {
+                continue;
+            }
+            for i in 0..list.items.len() {
+                calls.push((Guard::List(*h, list.response), Call::Responded(list.response, *h, i as i32)));
+            }
+            // eServerResponded, or eNoServersListedOnMasterServer.
+            let r = if list.items.is_empty() { 2 } else { 0 };
+            calls.push((Guard::List(*h, list.response), Call::Complete(list.response, *h, r)));
+        }
+        let done: Vec<i32> = st.queries.iter().filter(|(_, q)| q.search == *search).map(|(id, _)| *id).collect();
+        for id in done {
+            let q = st.queries.remove(&id).unwrap();
+            crate::sys::lock(&DELIVERING).push(id);
+            let found = results.iter().find(|l| l.namespace == NS && matches_address(l, q.ip, q.port));
+            let g = || Guard::Query(id);
+            match q.kind {
+                QueryKind::Ping => calls.push((g(), Call::Ping(q.response, found.map(|l| Box::new(item_of(l)))))),
+                QueryKind::Players => {
+                    if let Some(l) = found {
+                        for (_, score, name) in players_of(l) {
+                            calls.push((g(), Call::Player(q.response, name, score as i32)));
+                        }
+                    }
+                    calls.push((g(), Call::PlayersDone(q.response, found.is_some())));
+                }
+                QueryKind::Rules => {
+                    if let Some(l) = found {
+                        for a in l.attrs.iter().filter(|a| a.key.starts_with("r:")) {
+                            calls.push((g(), Call::Rule(q.response, a.key[2..].to_string(), a.value.text())));
+                        }
+                    }
+                    calls.push((g(), Call::RulesDone(q.response, found.is_some())));
+                }
+            }
+        }
+    }
+    run(calls);
+}
+
+/// Completes lists that have nothing to search. Runs from the game's dispatch.
+pub fn finish_empty() {
+    let handles: Vec<usize> = std::mem::take(&mut *crate::sys::lock(&PENDING_EMPTY));
+    let mut calls = Vec::new();
+    {
+        let mut st = crate::sys::lock(&S);
+        for h in handles {
+            if let Some(l) = st.lists.get_mut(&h) {
+                l.refreshing = false;
+                if l.response != 0 {
+                    calls.push((Guard::List(h, l.response), Call::Complete(l.response, h, 2)));
+                }
+            }
+        }
+    }
+    run(calls);
+}
+

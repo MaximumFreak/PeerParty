@@ -1,0 +1,748 @@
+#[allow(unused_imports)]
+use super::*;
+
+pub(super) fn current_pane() -> Option<PaneRect> {
+    if !VIEWPORT_ACTIVE.load(Ordering::Relaxed) {
+        return None;
+    }
+    let guard = crate::sys::lock(&SPEC);
+    guard.as_ref().and_then(|s| s.pane).filter(|p| p.width > 0 && p.height > 0)
+}
+
+/// Finds this process's biggest visible unowned top-level window when `PRIMARY_HWND`
+/// hasn't been reported by graphics hooks yet.
+/// A standard dialog box (Windows' dialog class: a message box, a start-up prompt): the
+/// session puts it over the pane at its own size; it's never the game's window.
+pub(super) fn is_dialog(h: HWND) -> bool {
+    let mut class = [0u16; 16];
+    let n = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW(h, class.as_mut_ptr(), class.len() as i32) }.max(0) as usize;
+    class[..n] == *wide("#32770").strip_suffix(&[0]).unwrap_or_default()
+}
+
+pub(super) fn find_own_window() -> usize {
+    struct Find {
+        pid: u32,
+        best: HWND,
+        area: i64,
+    }
+    unsafe extern "system" fn each(h: HWND, l: isize) -> i32 {
+        let f = unsafe { &mut *(l as *mut Find) };
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(h, &mut pid) };
+        if pid != f.pid || unsafe { IsWindowVisible(h) } == 0 || !unsafe { GetWindow(h, GW_OWNER) }.is_null() || is_dialog(h) {
+            return 1;
+        }
+        let mut r: RECT = unsafe { std::mem::zeroed() };
+        if unsafe { GetClientRect(h, &mut r) } == 0 {
+            return 1;
+        }
+        let (w, h_px) = (i64::from(r.right) - i64::from(r.left), i64::from(r.bottom) - i64::from(r.top));
+        if w <= 100 || h_px <= 100 {
+            return 1;
+        }
+        let area = w.saturating_mul(h_px);
+        if area > f.area {
+            f.area = area;
+            f.best = h;
+        }
+        1
+    }
+    let mut f = Find { pid: unsafe { GetCurrentProcessId() }, best: std::ptr::null_mut(), area: 0 };
+    unsafe { EnumWindows(Some(each), &mut f as *mut Find as isize) };
+    f.best as usize
+}
+
+/// The pane the game's window is to be put in next (`reposition_window`), whether a live
+/// pane resize should also bracket `SetWindowPos` with `WM_ENTERSIZEMOVE`/`WM_EXITSIZEMOVE`,
+/// and whether a thread is doing it.
+pub(super) static PENDING_PANE: Mutex<Option<(PaneRect, bool)>> = Mutex::new(None);
+pub(super) static REPOSITIONING: AtomicBool = AtomicBool::new(false);
+
+/// Puts the game's window in `pane`, on a thread of its own: the calls wait on the
+/// game's window thread, and the one asking (the session's connection) mustn't wait on
+/// a game busy loading or holding a lock its window thread wants. Panes asked for while
+/// one is being done: the last one is done next.
+pub(super) fn reposition_window(pane: PaneRect) {
+    reposition_window_with(pane, false);
+}
+
+pub(super) fn reposition_window_with(pane: PaneRect, notify_resize: bool) {
+    if pane.width == 0 || pane.height == 0 {
+        return;
+    }
+    {
+        let mut g = crate::sys::lock(&PENDING_PANE);
+        let keep_notify = g.is_some_and(|(_, n)| n);
+        *g = Some((pane, notify_resize || keep_notify));
+    }
+    if REPOSITIONING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("peerparty-pane".into()).spawn(|| {
+        loop {
+            loop {
+                let Some((p, notify)) = crate::sys::lock(&PENDING_PANE).take() else { break };
+                put_in_pane(p, notify);
+            }
+            REPOSITIONING.store(false, Ordering::Release);
+            // One asked for between the last look and the flag going down.
+            if crate::sys::lock(&PENDING_PANE).is_none() || REPOSITIONING.swap(true, Ordering::AcqRel) {
+                break;
+            }
+        }
+    });
+    if spawned.is_err() {
+        REPOSITIONING.store(false, Ordering::Release);
+        let pending = crate::sys::lock(&PENDING_PANE).take();
+        if let Some((p, notify)) = pending {
+            put_in_pane(p, notify);
+        }
+    }
+}
+
+/// Restores a contained split-screen game window to the taskbar if the session's
+/// compositor process goes away while the game is still running (otherwise the game
+/// stays trapped as a `WS_EX_TOOLWINDOW` with no taskbar button or Alt+Tab entry).
+pub fn restore_from_compositor() {
+    if !VIEWPORT_ACTIVE.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    FOCUS_SPOOF.store(false, Ordering::Release);
+    let mut hwnd = live_primary() as usize;
+    if hwnd == 0 {
+        hwnd = find_own_window();
+    }
+    if hwnd == 0 {
+        return;
+    }
+    let h = hwnd as HWND;
+    unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SWP_ASYNCWINDOWPOS, SWP_NOMOVE, SWP_NOSIZE, ShowWindowAsync};
+        let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+        let want_ex = (ex & !(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) | WS_EX_APPWINDOW;
+        let toggle = IsWindowVisible(h) != 0 && ((ex & WS_EX_TOOLWINDOW) != 0 || (ex & WS_EX_APPWINDOW) == 0);
+        if toggle {
+            ShowWindowAsync(h, SW_HIDE);
+        }
+        if want_ex != ex {
+            SetWindowLongW(h, GWL_EXSTYLE, want_ex as i32);
+        }
+        SetWindowPos(h, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS);
+        if toggle {
+            ShowWindowAsync(h, SW_SHOWNOACTIVATE);
+        }
+    }
+    log!("window: the session's window went away: restored taskbar visibility for game window 0x{hwnd:x}");
+}
+
+/// Re-applies the game window's pane placement and size asynchronously on the pane thread
+/// (for example when an exclusive-fullscreen swap chain adopts a non-pane backbuffer size
+/// or returns to the pane's size).
+pub(crate) fn sync_window_size() {
+    if let Some(pane) = current_pane() {
+        reposition_window(pane);
+    }
+}
+
+/// A size as Win32 takes it: past i32's range, its largest.
+pub(super) fn clamp_i32(v: u32) -> i32 {
+    i32::try_from(v).unwrap_or(i32::MAX)
+}
+
+/// Pure helper: the client size a contained window should keep inside `pane`. Normally
+/// the pane itself; if the game draws frames of another size `exclusive` (an
+/// exclusive-fullscreen backbuffer, or a borderless window's stretched frames,
+/// video/fullscreen.rs `frame_window_size`), keeping the window at that size keeps
+/// `GetClientRect`, `WM_MOUSEMOVE` and `GetCursorPos` 1:1 with the game's render/UI
+/// coordinates instead of stretching them apart.
+pub(crate) fn target_window_size(pane: PaneRect, exclusive: Option<(u32, u32)>) -> (i32, i32) {
+    match exclusive {
+        Some((w, h)) if w >= 320 && h >= 200 => (clamp_i32(w), clamp_i32(h)),
+        _ => (clamp_i32(pane.width), clamp_i32(pane.height)),
+    }
+}
+
+pub(super) fn put_in_pane(pane: PaneRect, notify_resize: bool) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        HWND_NOTOPMOST, PostMessageW, SWP_ASYNCWINDOWPOS, SWP_NOMOVE, SWP_NOSIZE,
+        SendNotifyMessageW, ShowWindowAsync, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WS_EX_TOPMOST,
+    };
+    let mut hwnd = live_primary() as usize;
+    if hwnd == 0 {
+        hwnd = find_own_window();
+        if hwnd != 0 {
+            // Made too small to be contained (a window sized to its resolution after it's
+            // made): not seen being made, so taken up as the game's window here, focus
+            // wrapper included, or it's told of every focus loss and never asked for its
+            // cursor (WM_SETCURSOR), and the session's pointer shows over its own.
+            log!("window: the game's window 0x{hwnd:x} was found in the process's windows (it wasn't contained as it was made): it's the game's window now");
+            set_primary_window(hwnd, false);
+        }
+    }
+    if hwnd == 0 {
+        return;
+    }
+    let h = hwnd as HWND;
+    let (tw, th) = target_window_size(pane, crate::video::fullscreen::frame_window_size());
+    unsafe {
+        let mut cur: RECT = std::mem::zeroed();
+        let (cur_w, cur_h) = if GetClientRect(h, &mut cur) != 0 {
+            (cur.right.saturating_sub(cur.left), cur.bottom.saturating_sub(cur.top))
+        } else {
+            (0, 0)
+        };
+        let send_sizemove = notify_resize && cur_w > 0 && cur_h > 0 && (cur_w != tw || cur_h != th);
+        let style = GetWindowLongW(h, GWL_STYLE) as u32;
+        let want_style = (style & !CHROME_STYLES) | WS_POPUP;
+        let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+        let want_ex = (ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) & !WS_EX_APPWINDOW;
+        let toggle = IsWindowVisible(h) != 0 && ((ex & WS_EX_TOOLWINDOW) == 0 || (ex & WS_EX_APPWINDOW) != 0);
+        if toggle {
+            ShowWindowAsync(h, SW_HIDE);
+        }
+        if want_style != style {
+            SetWindowLongW(h, GWL_STYLE, want_style as i32);
+        }
+        if want_ex != ex {
+            SetWindowLongW(h, GWL_EXSTYLE, want_ex as i32);
+        }
+        // Topmost isn't a style SetWindowLong changes.
+        if ex & WS_EX_TOPMOST != 0 {
+            SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+        }
+        if toggle {
+            ShowWindowAsync(h, SW_SHOWNOACTIVATE);
+        }
+        // Engines that defer back-buffer resets until a drag finishes ignore plain
+        // WM_SIZE and wait for WM_EXITSIZEMOVE; bracket the resize asynchronously
+        // (SendNotifyMessageW queues before SWP_ASYNCWINDOWPOS's WM_SIZE, and
+        // PostMessageW dispatches after it).
+        if send_sizemove {
+            SendNotifyMessageW(h, WM_ENTERSIZEMOVE, 0, 0);
+        }
+        SetWindowPos(
+            h,
+            std::ptr::null_mut(),
+            pane.x,
+            pane.y,
+            tw,
+            th,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS,
+        );
+        if send_sizemove {
+            PostMessageW(h, WM_EXITSIZEMOVE, 0, 0);
+            log!("window: resized game window 0x{hwnd:x} from {cur_w}x{cur_h} to {tw}x{th} (with WM_ENTERSIZEMOVE/WM_EXITSIZEMOVE)");
+        }
+    }
+}
+
+/// Makes a split-screen game process Per-Monitor V2 DPI-aware before it creates its
+/// windows (falls back to `SetProcessDPIAware` on older Windows). Without this, a
+/// DPI-unaware game on a scaled monitor gets a DPI-virtualized window (`GetClientRect`
+/// smaller than the physical pane by the DPI scale) while its graphics device renders at
+/// the physical pane size, offsetting both the image in the pane and mouse projection.
+/// A game that already declared DPI awareness gets `ERROR_ACCESS_DENIED` (harmless no-op).
+
+pub fn should_contain_created_window(ex_style: u32, style: u32, w: i32, h: i32, parent: isize) -> bool {
+    if parent != 0 {
+        return false;
+    }
+    if style & WS_CHILD != 0 || ex_style & WS_EX_TOOLWINDOW != 0 {
+        return false;
+    }
+    const CW_USEDEFAULT: i32 = i32::MIN;
+    if w == CW_USEDEFAULT || h == CW_USEDEFAULT {
+        return (style & (WS_CAPTION | WS_OVERLAPPEDWINDOW | WS_POPUP)) != 0;
+    }
+    w >= 320 && h >= 200
+}
+
+/// Pure helper: maps `GetSystemMetrics(index)` to the spoofed viewport when applicable.
+
+pub(super) const DIALOG_CLASS_ATOM: usize = 32770;
+
+/// Whether a `CreateWindowExW` `lpClassName` names the standard Win32 dialog class
+/// (`MAKEINTATOM(32770)` or `"#32770"`). Values below `0x10000` are atoms, never pointers.
+pub(super) fn is_dialog_class_w(class_name: *const u16) -> bool {
+    let addr = class_name as usize;
+    if addr == 0 {
+        return false;
+    }
+    if addr < 0x10000 {
+        return addr == DIALOG_CLASS_ATOM;
+    }
+    const WANT: [u16; 7] = [b'#' as u16, b'3' as u16, b'2' as u16, b'7' as u16, b'7' as u16, b'0' as u16, 0];
+    for (i, &w) in WANT.iter().enumerate() {
+        if unsafe { *class_name.add(i) } != w {
+            return false;
+        }
+    }
+    true
+}
+
+/// ANSI form of `is_dialog_class_w`.
+pub(super) fn is_dialog_class_a(class_name: *const u8) -> bool {
+    let addr = class_name as usize;
+    if addr == 0 {
+        return false;
+    }
+    if addr < 0x10000 {
+        return addr == DIALOG_CLASS_ATOM;
+    }
+    const WANT: [u8; 7] = *b"#32770\0";
+    for (i, &w) in WANT.iter().enumerate() {
+        if unsafe { *class_name.add(i) } != w {
+            return false;
+        }
+    }
+    true
+}
+
+/// Pure helper: whether `CreateWindowEx` should strip `WS_VISIBLE` so a newly created
+/// top-level window does not surface at `HWND_TOP` above the fullscreen compositor before
+/// being shown atomically behind it.
+pub fn should_defer_create_visible(is_contained_create: bool, style: u32, has_live_compositor: bool) -> bool {
+    is_contained_create && (style & WS_VISIBLE) != 0 && (style & WS_CHILD) == 0 && has_live_compositor
+}
+
+/// Pure helper: whether a non-contained, non-dialog, non-child top-level helper/splash
+/// window should be sunk behind the fullscreen compositor while split-screen containment
+/// is active.
+pub fn should_sink_helper_window(is_contained: bool, is_dialog: bool, style: u32, containment_active: bool, has_live_compositor: bool) -> bool {
+    !is_contained && !is_dialog && (style & WS_CHILD) == 0 && containment_active && has_live_compositor
+}
+
+/// Restores visibility for a top-level window whose `WS_VISIBLE` was stripped during
+/// `CreateWindowEx`, showing it atomically behind the compositor and falling back to
+/// `ShowWindow` only if the compositor vanished.
+pub(super) fn show_deferred_created_window(hwnd: isize) {
+    if show_behind_compositor(hwnd) {
+        return;
+    }
+    if let Some(show) = SHOW_WINDOW.get() {
+        unsafe { show.call(hwnd, SW_SHOWNOACTIVATE) };
+    } else {
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd as HWND, SW_SHOWNOACTIVATE) };
+    }
+}
+
+pub(super) unsafe extern "system" fn detour_create_window_ex_w(
+    mut ex_style: u32,
+    class_name: *const u16,
+    window_name: *const u16,
+    mut style: u32,
+    mut x: i32,
+    mut y: i32,
+    mut w: i32,
+    mut h: i32,
+    parent: isize,
+    menu: isize,
+    instance: isize,
+    param: *const core::ffi::c_void,
+) -> isize {
+    let Some(hook) = CREATE_WINDOW_EX_W.get() else { return 0 };
+    let is_dlg = is_dialog_class_w(class_name);
+    let is_contained = !is_dlg && contain_created(&mut ex_style, &mut style, &mut x, &mut y, &mut w, &mut h, parent);
+    let asked = (x, y);
+    if !is_contained {
+        place_other_created(style, is_dlg, &mut x, &mut y, w, h, parent);
+    }
+    const HWND_MESSAGE: isize = -3;
+    let has_comp = live_compositor_hwnd() != 0;
+    let defer_visible = should_defer_create_visible(is_contained, style, has_comp)
+        || ((style & WS_VISIBLE) != 0
+            && parent != HWND_MESSAGE
+            && should_sink_helper_window(is_contained, is_dlg, style, current_pane().is_some(), has_comp));
+    if defer_visible {
+        style &= !WS_VISIBLE;
+    }
+    let hwnd = unsafe { hook.call(ex_style, class_name, window_name, style, x, y, w, h, parent, menu, instance, param) };
+    if is_contained && hwnd != 0 {
+        note_created_window(hwnd as usize, defer_visible);
+    } else if hwnd != 0 {
+        if asked != (x, y) {
+            told_other_placed(hwnd, asked, (x, y), is_dlg);
+        } else if is_dlg {
+            place_other_window_now(hwnd);
+        }
+    }
+    if defer_visible && hwnd != 0 {
+        show_deferred_created_window(hwnd);
+    }
+    hwnd
+}
+
+/// A window the game is making goes straight into its pane, as `reposition_window`
+/// puts one already there (the pane's size: the window is the pane). Whether it did.
+pub(super) fn contain_created(ex_style: &mut u32, style: &mut u32, x: &mut i32, y: &mut i32, w: &mut i32, h: &mut i32, parent: isize) -> bool {
+    let Some(pane) = current_pane() else { return false };
+    if !should_contain_created_window(*ex_style, *style, *w, *h, parent) {
+        return false;
+    }
+    *style = (*style & !CHROME_STYLES) | WS_POPUP;
+    *ex_style = (*ex_style | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) & !(WS_EX_APPWINDOW | WS_EX_TOPMOST);
+    (*x, *y, *w, *h) = (pane.x, pane.y, clamp_i32(pane.width), clamp_i32(pane.height));
+    true
+}
+
+/// The ANSI form, for games built without Unicode.
+pub(super) unsafe extern "system" fn detour_create_window_ex_a(
+    mut ex_style: u32,
+    class_name: *const u8,
+    window_name: *const u8,
+    mut style: u32,
+    mut x: i32,
+    mut y: i32,
+    mut w: i32,
+    mut h: i32,
+    parent: isize,
+    menu: isize,
+    instance: isize,
+    param: *const core::ffi::c_void,
+) -> isize {
+    let Some(hook) = CREATE_WINDOW_EX_A.get() else { return 0 };
+    let is_dlg = is_dialog_class_a(class_name);
+    let is_contained = !is_dlg && contain_created(&mut ex_style, &mut style, &mut x, &mut y, &mut w, &mut h, parent);
+    let asked = (x, y);
+    if !is_contained {
+        place_other_created(style, is_dlg, &mut x, &mut y, w, h, parent);
+    }
+    const HWND_MESSAGE: isize = -3;
+    let has_comp = live_compositor_hwnd() != 0;
+    let defer_visible = should_defer_create_visible(is_contained, style, has_comp)
+        || ((style & WS_VISIBLE) != 0
+            && parent != HWND_MESSAGE
+            && should_sink_helper_window(is_contained, is_dlg, style, current_pane().is_some(), has_comp));
+    if defer_visible {
+        style &= !WS_VISIBLE;
+    }
+    let hwnd = unsafe { hook.call(ex_style, class_name, window_name, style, x, y, w, h, parent, menu, instance, param) };
+    if is_contained && hwnd != 0 {
+        note_created_window(hwnd as usize, defer_visible);
+    } else if hwnd != 0 {
+        if asked != (x, y) {
+            told_other_placed(hwnd, asked, (x, y), is_dlg);
+        } else if is_dlg {
+            place_other_window_now(hwnd);
+        }
+    }
+    if defer_visible && hwnd != 0 {
+        show_deferred_created_window(hwnd);
+    }
+    hwnd
+}
+
+/// The pane the game's own window is kept in, when `h` is that window.
+pub(super) fn contained(h: isize) -> Option<PaneRect> {
+    if h == 0 || h as usize != PRIMARY_HWND.load(Ordering::Relaxed) {
+        return None;
+    }
+    current_pane()
+}
+
+/// The `WM_MOVE`s `tell_true_place` posts: one not yet handled (`owed`, when posted)
+/// and how many in the second since `since`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct MoveTell {
+    pub(super) owed: Option<Instant>,
+    pub(super) since: Option<Instant>,
+    pub(super) told: u32,
+}
+
+pub(super) static MOVE_TELL: Mutex<MoveTell> = Mutex::new(MoveTell { owed: None, since: None, told: 0 });
+
+/// A posted `WM_MOVE` not handled in this long (a window procedure PeerParty doesn't
+/// wrap) no longer holds the next one back.
+pub(super) const MOVE_OWED_FOR: Duration = Duration::from_millis(500);
+/// At most this many a second: a game that answers `WM_MOVE` by moving its window again
+/// would otherwise go round for good.
+pub(super) const MOVE_TELLS_PER_SECOND: u32 = 8;
+
+/// Pure helper: whether another `WM_MOVE` is posted at `now` (and notes it). Several
+/// moves before the first is handled share it; it says where the window is when handled.
+pub(super) fn move_tell_due(t: &mut MoveTell, now: Instant) -> bool {
+    if t.owed.is_some_and(|at| now.saturating_duration_since(at) < MOVE_OWED_FOR) {
+        return false;
+    }
+    match t.since {
+        Some(s) if now.saturating_duration_since(s) < Duration::from_secs(1) => {
+            if t.told >= MOVE_TELLS_PER_SECOND {
+                return false;
+            }
+            t.told += 1;
+        }
+        _ => {
+            t.since = Some(now);
+            t.told = 1;
+        }
+    }
+    t.owed = Some(now);
+    true
+}
+
+/// Pure helper: `WM_MOVE`'s lParam for a client area at `(x, y)` on the screen.
+pub(super) fn move_lparam((x, y): (i32, i32)) -> isize {
+    ((x as u16 as u32) | ((y as u16 as u32) << 16)) as i32 as isize
+}
+
+/// Where window `h`'s client area starts on the screen.
+pub(super) fn client_origin(h: isize) -> Option<(i32, i32)> {
+    let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+    (unsafe { windows_sys::Win32::Graphics::Gdi::ClientToScreen(h as HWND, &mut pt) } != 0).then_some((pt.x, pt.y))
+}
+
+/// The game moved its window to `asked` and it was kept in its pane instead: if it was
+/// already there Windows says nothing, and an engine that keeps the place it asked for
+/// as its window's (from its own call, not Windows' answer) places the cursor, its
+/// clicks and its `ClipCursor` rect by a window somewhere else, so the mouse misses
+/// everything (a pane not at the screen's top left; one there happens to match). A
+/// posted `WM_MOVE` says where the window is, after the game's call has returned, just
+/// as Windows would have had the window moved. It only says what is true, so a game
+/// that already knows changes nothing.
+pub(super) fn tell_true_place(h: isize, asked: (i32, i32)) {
+    if !crate::config::screen_on("windowed") {
+        return;
+    }
+    let due = move_tell_due(&mut crate::sys::lock(&MOVE_TELL), Instant::now());
+    if !due {
+        return;
+    }
+    let Some(o) = client_origin(h) else { return };
+    let ok = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(h as HWND, WM_MOVE, 0, move_lparam(o)) } != 0;
+    static TOLD: AtomicUsize = AtomicUsize::new(0);
+    if ok && TOLD.fetch_add(1, Ordering::Relaxed) < 3 {
+        log!(
+            "window: the game asked for its window at ({}, {}); kept in its pane, it's told it's at ({}, {}) (WM_MOVE), so its mouse and cursor clip are worked out from where it is",
+            asked.0, asked.1, o.0, o.1
+        );
+    }
+}
+
+/// Says once in the log that the game tried to move its window out of its pane.
+pub(super) fn told_kept(what: &str) {
+    static TOLD: AtomicUsize = AtomicUsize::new(0);
+    if TOLD.fetch_add(1, Ordering::Relaxed) < 3 {
+        log!("window: the game's {what} would take its window out of its pane: kept there");
+    }
+}
+
+pub(super) const SWP_NOSIZE: u32 = 0x0001;
+pub(super) const SWP_NOMOVE: u32 = 0x0002;
+pub(super) const SWP_NOZORDER_FLAG: u32 = 0x0004;
+pub(super) const SWP_NOACTIVATE_FLAG: u32 = 0x0010;
+pub(super) const SWP_SHOWWINDOW_FLAG: u32 = 0x0040;
+pub(super) const SWP_HIDEWINDOW_FLAG: u32 = 0x0080;
+pub(super) const SWP_NOSENDCHANGING_FLAG: u32 = 0x0400;
+
+/// Pure helper: a `SetWindowPos` on the game's window in pane `p`: its place and size
+/// are the pane's, and it isn't put in front of anything (it stays behind the session's
+/// window). Returns the call's x, y, width, height and flags.
+pub fn kept_window_pos(p: PaneRect, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> (i32, i32, i32, i32, u32) {
+    let (x, y) = if flags & SWP_NOMOVE == 0 { (p.x, p.y) } else { (x, y) };
+    let (cx, cy) = if flags & SWP_NOSIZE == 0 { (clamp_i32(p.width), clamp_i32(p.height)) } else { (cx, cy) };
+    (x, y, cx, cy, flags | SWP_NOZORDER_FLAG)
+}
+
+/// Pure helper: resolves `(hwnd_insert_after, flags)` for a contained window's
+/// `SetWindowPos`. When `SWP_SHOWWINDOW` is set and a live compositor HWND exists
+/// (different from `h`), places `h` directly behind `comp` atomically instead of
+/// keeping `SWP_NOZORDER` (which leaves a newly created hidden window at `HWND_TOP`).
+pub fn kept_window_pos_zorder(h: isize, nflags: u32, comp: isize) -> (isize, u32) {
+    if (nflags & SWP_SHOWWINDOW_FLAG) != 0 && comp != 0 && comp != h {
+        (comp, (nflags & !SWP_NOZORDER_FLAG) | SWP_NOACTIVATE_FLAG | SWP_NOSENDCHANGING_FLAG)
+    } else {
+        (0, nflags)
+    }
+}
+
+/// Pure helper: resolves `(hwnd_insert_after, flags)` for a non-contained, non-dialog
+/// top-level helper window's `SetWindowPos` so showing or raising it places it behind
+/// the live fullscreen compositor instead of flashing above it.
+pub fn helper_window_pos_zorder(h: isize, after: isize, flags: u32, comp: isize) -> (isize, u32) {
+    const HWND_NOTOPMOST: isize = -2;
+    const HWND_BOTTOM: isize = 1;
+    let showing = (flags & SWP_SHOWWINDOW_FLAG) != 0;
+    let raising = (flags & SWP_HIDEWINDOW_FLAG) == 0 && (flags & SWP_NOZORDER_FLAG) == 0 && after != HWND_NOTOPMOST && after != HWND_BOTTOM;
+    if (showing || raising) && comp != 0 && comp != h {
+        (comp, (flags & !SWP_NOZORDER_FLAG) | SWP_NOACTIVATE_FLAG | SWP_NOSENDCHANGING_FLAG)
+    } else {
+        (after, flags)
+    }
+}
+
+/// Pure helper: a style the game sets on its window in a pane: no frame, no topmost,
+/// no taskbar button.
+pub fn kept_style(index: i32, v: u32) -> u32 {
+    match index {
+        GWL_STYLE => (v & !CHROME_STYLES) | WS_POPUP,
+        GWL_EXSTYLE => (v | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) & !(WS_EX_APPWINDOW | WS_EX_TOPMOST),
+        _ => v,
+    }
+}
+
+/// Pure helper: a `ShowWindow` command on the game's window in a pane: never minimized
+/// or maximized (its frames would stop, or it would cover the screen), never activated
+/// (it would take the foreground from the session's window).
+pub fn kept_show(cmd: i32) -> i32 {
+    const SW_SHOWNOACTIVATE_CMD: i32 = 4;
+    match cmd {
+        // SHOWNORMAL, SHOWMINIMIZED, MAXIMIZE, SHOW, MINIMIZE, SHOWMINNOACTIVE, RESTORE,
+        // SHOWDEFAULT, FORCEMINIMIZE.
+        1 | 2 | 3 | 5 | 6 | 7 | 9 | 10 | 11 => SW_SHOWNOACTIVATE_CMD,
+        c => c,
+    }
+}
+
+pub(super) unsafe extern "system" fn detour_set_window_pos(h: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32 {
+    let Some(hook) = SET_WINDOW_POS.get() else { return 0 };
+    if flags & SWP_HIDEWINDOW_FLAG != 0 {
+        hand_foreground_on_leaving(h, false);
+    } else {
+        maybe_promote_contained(h);
+    }
+    let Some(mut p) = contained(h) else {
+        let (nafter, nflags) = if is_sinkable_helper_window(h) {
+            helper_window_pos_zorder(h, after, flags, live_compositor_hwnd())
+        } else {
+            (after, flags)
+        };
+        if nflags & SWP_NOMOVE == 0 {
+            if let Some((nx, ny, is_dlg)) = other_window_place(h, x, y, cx, cy, nflags & SWP_NOSIZE != 0) {
+                told_other_placed(h, (x, y), (nx, ny), is_dlg);
+                return unsafe { hook.call(h, nafter, nx, ny, cx, cy, nflags) };
+            }
+        } else if nflags & SWP_SHOWWINDOW_FLAG != 0
+            && let Some((from, to, is_dlg)) = current_other_window_place(h)
+        {
+            told_other_placed(h, from, to, is_dlg);
+            return unsafe { hook.call(h, nafter, to.0, to.1, cx, cy, nflags & !SWP_NOMOVE) };
+        }
+        return unsafe { hook.call(h, nafter, x, y, cx, cy, nflags) };
+    };
+    let (tw, th) = target_window_size(p, crate::video::fullscreen::frame_window_size());
+    (p.width, p.height) = (tw as u32, th as u32);
+    let (nx, ny, ncx, ncy, nflags) = kept_window_pos(p, x, y, cx, cy, flags);
+    // HWND_NOTOPMOST only takes it down: that one goes through (unless also showing).
+    const HWND_NOTOPMOST: isize = -2;
+    if after == HWND_NOTOPMOST && (flags & SWP_SHOWWINDOW_FLAG) == 0 {
+        return unsafe { hook.call(h, after, nx, ny, ncx, ncy, flags) };
+    }
+    if (nx, ny, ncx, ncy) != (x, y, cx, cy) || (flags & SWP_NOZORDER_FLAG == 0 && after != 0) {
+        told_kept("SetWindowPos");
+    }
+    let (nafter, nflags) = kept_window_pos_zorder(h, nflags, live_compositor_hwnd());
+    let rc = unsafe { hook.call(h, nafter, nx, ny, ncx, ncy, nflags) };
+    if flags & SWP_NOMOVE == 0 && (nx, ny) != (x, y) {
+        tell_true_place(h, (x, y));
+    }
+    rc
+}
+
+pub(super) unsafe extern "system" fn detour_move_window(h: isize, x: i32, y: i32, w: i32, ht: i32, repaint: i32) -> i32 {
+    let Some(hook) = MOVE_WINDOW.get() else { return 0 };
+    maybe_promote_contained(h);
+    match contained(h) {
+        Some(p) => {
+            let (tw, th) = target_window_size(p, crate::video::fullscreen::frame_window_size());
+            if (x, y, w, ht) != (p.x, p.y, tw, th) {
+                told_kept("MoveWindow");
+            }
+            let rc = unsafe { hook.call(h, p.x, p.y, tw, th, repaint) };
+            if (x, y) != (p.x, p.y) {
+                tell_true_place(h, (x, y));
+            }
+            rc
+        }
+        None => {
+            let (nx, ny) = match other_window_place(h, x, y, w, ht, false) {
+                Some((nx, ny, is_dlg)) => {
+                    told_other_placed(h, (x, y), (nx, ny), is_dlg);
+                    (nx, ny)
+                }
+                None => (x, y),
+            };
+            unsafe { hook.call(h, nx, ny, w, ht, repaint) }
+        }
+    }
+}
+
+pub(super) unsafe extern "system" fn detour_set_window_long_w(h: isize, index: i32, v: i32) -> i32 {
+    let Some(hook) = SET_LONG_W.get() else { return 0 };
+    // x86's SetWindowLongW is its SetWindowLongPtrW (on x64 it refuses GWL_WNDPROC).
+    if cfg!(target_pointer_width = "32")
+        && index == GWLP_WNDPROC
+        && let Some(prev) = proc_set_by_game(h, true, v as isize)
+    {
+        return prev as i32;
+    }
+    if matches!(index, GWL_STYLE | GWL_EXSTYLE) {
+        maybe_promote_contained(h);
+    }
+    let v = if contained(h).is_some() { kept_style(index, v as u32) as i32 } else { v };
+    unsafe { hook.call(h, index, v) }
+}
+
+pub(super) unsafe extern "system" fn detour_set_window_long_a(h: isize, index: i32, v: i32) -> i32 {
+    let Some(hook) = SET_LONG_A.get() else { return 0 };
+    if cfg!(target_pointer_width = "32")
+        && index == GWLP_WNDPROC
+        && let Some(prev) = proc_set_by_game(h, false, v as isize)
+    {
+        return prev as i32;
+    }
+    if matches!(index, GWL_STYLE | GWL_EXSTYLE) {
+        maybe_promote_contained(h);
+    }
+    let v = if contained(h).is_some() { kept_style(index, v as u32) as i32 } else { v };
+    unsafe { hook.call(h, index, v) }
+}
+
+pub(super) unsafe extern "system" fn detour_set_window_long_ptr_w(h: isize, index: i32, v: isize) -> isize {
+    let Some(hook) = SET_LONG_PTR_W.get() else { return 0 };
+    if index == GWLP_WNDPROC
+        && let Some(prev) = proc_set_by_game(h, true, v)
+    {
+        return prev;
+    }
+    if matches!(index, GWL_STYLE | GWL_EXSTYLE) {
+        maybe_promote_contained(h);
+    }
+    let v = if contained(h).is_some() && matches!(index, GWL_STYLE | GWL_EXSTYLE) { kept_style(index, v as u32) as isize } else { v };
+    unsafe { hook.call(h, index, v) }
+}
+
+pub(super) unsafe extern "system" fn detour_set_window_long_ptr_a(h: isize, index: i32, v: isize) -> isize {
+    let Some(hook) = SET_LONG_PTR_A.get() else { return 0 };
+    if index == GWLP_WNDPROC
+        && let Some(prev) = proc_set_by_game(h, false, v)
+    {
+        return prev;
+    }
+    if matches!(index, GWL_STYLE | GWL_EXSTYLE) {
+        maybe_promote_contained(h);
+    }
+    let v = if contained(h).is_some() && matches!(index, GWL_STYLE | GWL_EXSTYLE) { kept_style(index, v as u32) as isize } else { v };
+    unsafe { hook.call(h, index, v) }
+}
+
+pub(super) unsafe extern "system" fn detour_get_window_long_ptr_w(h: isize, index: i32) -> isize {
+    let Some(hook) = GET_LONG_PTR_W.get() else { return 0 };
+    if index == GWLP_WNDPROC
+        && let Some(p) = proc_seen_by_game(h, true)
+    {
+        return p;
+    }
+    unsafe { hook.call(h, index) }
+}
+
+pub(super) unsafe extern "system" fn detour_get_window_long_ptr_a(h: isize, index: i32) -> isize {
+    let Some(hook) = GET_LONG_PTR_A.get() else { return 0 };
+    if index == GWLP_WNDPROC
+        && let Some(p) = proc_seen_by_game(h, false)
+    {
+        return p;
+    }
+    unsafe { hook.call(h, index) }
+}
+
+
