@@ -834,4 +834,95 @@ fn library_controller_page_jump_and_search_selection_flow() {
     app.lib.search = "NoSuchGameTitle".into();
     app.ensure_visible_selection(None);
     assert!(app.lib.selected.is_none());
+
+    // Category switch clears stale pre_search_selected and syncs visible selection.
+    app.lib.search.clear();
+    app.lib.pre_search_selected = Some(k8.clone());
+    app.lib.pick_category(Category::Recent);
+    assert!(app.lib.pre_search_selected.is_none());
+    app.ensure_visible_selection(None);
+    assert!(app.lib.selected.is_none(), "empty Recent category clears selection");
+    app.lib.pick_category(Category::All);
+    app.ensure_visible_selection(None);
+    assert_eq!(app.lib.selected.as_deref(), Some(k0.as_str()));
+
+    // SnackTone lifetimes & error classification for controller connect/disconnect toasts.
+    app.say_tone("Connected", SnackTone::PadConnected);
+    assert_eq!(app.snack.as_ref().unwrap().lasts(), Some(Duration::from_secs(4)));
+    assert!(!app.snack.as_ref().unwrap().tone.is_error());
+    app.say_tone("Disconnected", SnackTone::PadDisconnected);
+    assert_eq!(app.snack.as_ref().unwrap().lasts(), Some(Duration::from_secs(4)));
+    assert!(!app.snack.as_ref().unwrap().tone.is_error());
+    app.say("Error", false);
+    assert_eq!(app.snack.as_ref().unwrap().lasts(), None);
+    assert!(app.snack.as_ref().unwrap().tone.is_error());
+    app.say("Saved", true);
+    assert_eq!(app.snack.as_ref().unwrap().lasts(), Some(Duration::from_secs(5)));
+    assert!(!app.snack.as_ref().unwrap().tone.is_error());
+}
+
+#[test]
+fn focused_is_text_edit_distinguishes_buttons_from_text_inputs() {
+    let ctx = egui::Context::default();
+    let mut text = String::from("hello");
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 320.0))),
+        ..Default::default()
+    };
+    // Frame 1: render a button and a TextEdit, then focus the button.
+    let _ = ctx.run_ui(raw.clone(), |ui| {
+        let b = ui.button("Play");
+        let _ = ui.text_edit_singleline(&mut text);
+        b.request_focus();
+    });
+    // Frame 2: button holds focus -> focused_is_text_edit MUST be false.
+    let mut on_button = true;
+    let _ = ctx.run_ui(raw.clone(), |ui| {
+        let _ = ui.button("Play");
+        let e = ui.text_edit_singleline(&mut text);
+        on_button = widgets::focused_is_text_edit(ui.ctx());
+        e.request_focus();
+    });
+    assert!(!on_button, "focused button must not be treated as a TextEdit");
+    // Frame 3: TextEdit holds focus -> focused_is_text_edit MUST be true.
+    let mut on_edit = false;
+    let _ = ctx.run_ui(raw, |ui| {
+        let _ = ui.button("Play");
+        let _ = ui.text_edit_singleline(&mut text);
+        on_edit = widgets::focused_is_text_edit(ui.ctx());
+    });
+    assert!(on_edit, "focused TextEdit must be detected as a text input");
+}
+
+#[test]
+fn top_bar_fits_within_viewport_at_1280x800_couch_zoom_and_1080p() {
+    for (w, h, zoom) in [(1280.0f32, 800.0f32, 1.08f32), (1280.0, 800.0, 1.15), (1920.0, 1080.0, 1.0)] {
+        let ctx = egui::Context::default();
+        ctx.set_zoom_factor(zoom);
+        let mut settings = Settings { onboarded: true, ..Settings::default() };
+        settings.prefs.room = "ABCD1234".into();
+        let mut app = App::with(ctx.clone(), settings, false);
+        app.nav.pad_mode = true;
+        let logical = egui::vec2(w / zoom, h / zoom);
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, logical)),
+            ..Default::default()
+        };
+        let mut bar_rect = egui::Rect::NOTHING;
+        let _ = ctx.run_ui(raw, |ui| {
+            egui::Panel::top("unified-nav-test")
+                .resizable(false)
+                .exact_size(shell_chrome::TOP_BAR_H)
+                .show(ui, |ui| {
+                    app.unified_top_bar(ui);
+                    bar_rect = ui.min_rect();
+                });
+        });
+        assert!(
+            bar_rect.width() <= logical.x + 1.0,
+            "top bar overflowed at {w}x{h} @ {zoom}x: bar={} > logical={}",
+            bar_rect.width(),
+            logical.x
+        );
+    }
 }

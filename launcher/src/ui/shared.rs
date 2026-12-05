@@ -84,29 +84,39 @@ pub fn brand_mark(p: &egui::Painter, r: Rect) {
     p.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
 }
 
-/// D-pad / stick direction repeat timer: fires once after 400 ms, then every 110 ms while
-/// the exact same direction mask stays held.
-#[derive(Default)]
-pub struct RepeatTimer(Option<(u32, Instant)>);
+/// D-pad / stick / trigger repeat timer: fires once after `initial`, then every `period`
+/// while the exact same bitmask stays held.
+pub struct RepeatTimer {
+    held: Option<(u32, Instant)>,
+    initial: Duration,
+    period: Duration,
+}
+
+impl Default for RepeatTimer {
+    fn default() -> Self {
+        Self::with_cadence(Duration::from_millis(400), Duration::from_millis(110))
+    }
+}
 
 impl RepeatTimer {
-    const INITIAL: Duration = Duration::from_millis(400);
-    const PERIOD: Duration = Duration::from_millis(110);
+    pub fn with_cadence(initial: Duration, period: Duration) -> Self {
+        Self { held: None, initial, period }
+    }
 
     pub fn reset(&mut self) {
-        self.0 = None;
+        self.held = None;
     }
 
     /// Returns any repeated direction bits due at `now` for the currently held `dirs`.
     pub fn step(&mut self, dirs: u32, now: Instant) -> u32 {
-        match self.0 {
-            Some((d, t)) if d == dirs && dirs != 0 && now.saturating_duration_since(t) > Self::INITIAL => {
-                self.0 = Some((d, t + Self::PERIOD));
+        match self.held {
+            Some((d, t)) if d == dirs && dirs != 0 && now.saturating_duration_since(t) > self.initial => {
+                self.held = Some((d, t + self.period));
                 dirs
             }
             Some((d, _)) if d == dirs => 0,
             _ => {
-                self.0 = (dirs != 0).then_some((dirs, now));
+                self.held = (dirs != 0).then_some((dirs, now));
                 0
             }
         }
@@ -141,5 +151,13 @@ mod tests {
         assert_eq!(r.step(2, t0 + Duration::from_millis(700)), 0);
         r.reset();
         assert_eq!(r.step(0, t0 + Duration::from_millis(800)), 0);
+
+        // Custom slower cadence for LT/RT page jumps.
+        let mut page = RepeatTimer::with_cadence(Duration::from_millis(360), Duration::from_millis(240));
+        assert_eq!(page.step(2, t0), 0);
+        assert_eq!(page.step(2, t0 + Duration::from_millis(300)), 0);
+        assert_eq!(page.step(2, t0 + Duration::from_millis(361)), 2);
+        assert_eq!(page.step(2, t0 + Duration::from_millis(550)), 0);
+        assert_eq!(page.step(2, t0 + Duration::from_millis(605)), 2);
     }
 }

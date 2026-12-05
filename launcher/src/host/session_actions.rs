@@ -29,8 +29,11 @@ impl SessionHost {
         for act in actions {
             match act {
                 ShellAction::Studio(sa) => self.apply_studio_action(sa),
-                ShellAction::Resume => {}
+                ShellAction::Resume => {
+                    self.input.stop_rumble();
+                }
                 ShellAction::CloseSession => {
+                    self.input.stop_rumble();
                     self.shell_ui.cancel_auto_zoom();
                     if let Some(c) = self.compositor.as_ref() {
                         if self.closing_since.is_none() {
@@ -45,6 +48,7 @@ impl SessionHost {
                     }
                 }
                 ShellAction::SwitchGame(req) => {
+                    self.input.stop_rumble();
                     self.shell_ui.cancel_auto_zoom();
                     if UNIFIED_SHELL_MODE.load(std::sync::atomic::Ordering::Acquire) {
                         *PENDING_SWITCH_GAME.lock().unwrap_or_else(|e| e.into_inner()) = Some(req);
@@ -331,6 +335,9 @@ impl SessionHost {
                     if let Some(c) = self.compositor.as_mut() {
                         c.set_stage_monitor_on(host_mon, (m != host_mon).then_some(m), &self.instances);
                     }
+                }
+                ShellAction::Haptic(h) => {
+                    self.input.rumble(h);
                 }
             }
         }
