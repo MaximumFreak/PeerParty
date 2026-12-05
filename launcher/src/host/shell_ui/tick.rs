@@ -101,6 +101,7 @@ impl ShellUi {
         let mut released_now = false;
         let mut moved_now = false;
         let mut close_reason: Option<&'static str> = None;
+        let prev_mon = self.studio.active_monitor;
 
         let wants_kb = self.ctx.egui_wants_keyboard_input();
         let popup_open = egui::Popup::is_any_open(&self.ctx);
@@ -140,21 +141,53 @@ impl ShellUi {
             0
         };
         let nav_fire = pressed_pad | repeat_pad;
+        let layout_adjusting = self.tab == ShellTab::Layout && self.studio.is_pad_adjusting();
         if accept_input && self.opening {
-            if nav_fire != 0 {
+            let layout_pad_active = self.tab == ShellTab::Layout && (pad.lt || pad.rt || stick_active);
+            if nav_fire != 0 || layout_pad_active {
                 widgets::set_nav_mode(true);
                 self.last_nav_was_pad = true;
                 self.pointer_visible = false;
             }
             let tabs = ShellTab::tabs(true);
-            if !modal_or_popup && pressed_pad & pad::LB != 0 {
+            let allow_tab_switch = !modal_or_popup && !layout_adjusting;
+            if allow_tab_switch && pressed_pad & pad::LB != 0 {
                 let idx = tabs.iter().position(|&t| t == self.tab).unwrap_or(0);
                 let next = tabs[(idx + tabs.len() - 1) % tabs.len()];
+                self.studio.exit_pad_adjust();
                 self.switch_tab(next, true);
-            } else if !modal_or_popup && pressed_pad & pad::RB != 0 {
+            } else if allow_tab_switch && pressed_pad & pad::RB != 0 {
                 let idx = tabs.iter().position(|&t| t == self.tab).unwrap_or(0);
                 let next = tabs[(idx + 1) % tabs.len()];
+                self.studio.exit_pad_adjust();
                 self.switch_tab(next, true);
+            } else if !modal_or_popup && self.tab == ShellTab::Layout {
+                if layout_adjusting && studio_info.monitor_count > 1 && pressed_pad & (pad::LB | pad::RB) != 0 {
+                    let mut sa = Vec::new();
+                    self.studio.move_selected_monitor(studio_info.monitor_count, &mut sa);
+                    actions.extend(sa.into_iter().map(ShellAction::Studio));
+                    self.dirty = true;
+                } else {
+                    let mut studio_pad = pad;
+                    // LB / RB are reserved for top-level tab switching (Browse) or monitor moves (Adjust).
+                    studio_pad.buttons &= !(pad::LB | pad::RB);
+                    let mut sa = Vec::new();
+                    let studio_close = self.studio.handle_pad(studio_pad, studio_info, &mut sa);
+                    actions.extend(sa.into_iter().map(ShellAction::Studio));
+                    if pressed_pad & pad::START != 0 {
+                        self.studio.exit_pad_adjust();
+                        close_reason = Some("controller Start");
+                    } else if studio_close {
+                        self.studio.exit_pad_adjust();
+                        close_reason = Some("controller B");
+                    }
+                    if self.studio.dirty {
+                        self.dirty = true;
+                    }
+                }
+            } else if !modal_or_popup && view.monitor_count > 1 && pressed_pad & pad::BACK != 0 {
+                self.studio.active_monitor = (self.studio.active_monitor + 1) % view.monitor_count;
+                self.dirty = true;
             } else if pressed_pad & pad::START != 0 {
                 close_reason = Some("controller Start");
             } else if pressed_pad & pad::EAST != 0 {
@@ -443,6 +476,9 @@ impl ShellUi {
                 }
             }
         }
+        if (moved_now || pressed_now) && self.studio.is_pad_adjusting() {
+            self.studio.exit_pad_adjust();
+        }
         // Keep egui's pointer position synced even on frames with clicks/hover but no delta move.
         if accept_input && !moved_now && self.pointer_visible {
             events.insert(0, egui::Event::PointerMoved(self.cursor));
@@ -491,7 +527,6 @@ impl ShellUi {
         let alt_down = accept_input && self.alt_down;
         let mut studio_actions = Vec::new();
         let prev_tab = self.tab;
-        let prev_mon = self.studio.active_monitor;
         let mut ask_close_shell = false;
 
         let ctx = self.ctx.clone();
@@ -567,7 +602,7 @@ impl ShellUi {
             .get(&egui::ViewportId::ROOT)
             .is_some_and(|v| v.repaint_delay < Duration::from_secs(1));
         let wakeup_due = self.next_wakeup.is_some_and(|at| self.last_frame >= at);
-        self.dirty = self.is_animating() || egui_animating || wakeup_due || (self.opening && self.tab != ShellTab::Layout && held_dirs != 0);
+        self.dirty = self.is_animating() || egui_animating || wakeup_due || (self.opening && (held_dirs != 0 || stick_active));
         self.has_rendered_frame = true;
         self.last_tab = self.tab;
         self.last_stage_px = stage_px;

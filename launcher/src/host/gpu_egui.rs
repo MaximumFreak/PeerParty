@@ -27,6 +27,8 @@ pub struct CachedTexture {
     pub height: u32,
     /// Premultiplied sRGBA8 pixels (`width * height * 4` bytes).
     pub rgba: Vec<u8>,
+    /// Filtering and wrap options supplied with the latest `ImageDelta`.
+    pub options: egui::TextureOptions,
     /// Monotonic revision incremented on every create/sub-rect update.
     pub rev: u64,
 }
@@ -65,6 +67,7 @@ impl EguiTextureCache {
                             let src_off = row * w * 4;
                             existing.rgba[dst_off..dst_off + copy_w * 4].copy_from_slice(&src[src_off..src_off + copy_w * 4]);
                         }
+                        existing.options = img_delta.options;
                         existing.rev = rev;
                         continue;
                     }
@@ -73,7 +76,7 @@ impl EguiTextureCache {
                         pos[0], pos[1]
                     ));
                 }
-                self.textures.insert(*id, CachedTexture { width: w as u32, height: h as u32, rgba: src, rev });
+                self.textures.insert(*id, CachedTexture { width: w as u32, height: h as u32, rgba: src, options: img_delta.options, rev });
             }
         }
         for id in &delta.free {
@@ -95,6 +98,22 @@ impl EguiTextureCache {
     #[allow(dead_code)]
     pub fn iter(&self) -> impl Iterator<Item = (&egui::TextureId, &CachedTexture)> {
         self.textures.iter()
+    }
+
+    /// Builds a full `TexturesDelta` containing every live texture in this cache,
+    /// suitable for seeding another monitor's GPU overlay cache without asking `egui`
+    /// to re-emit its font atlas or cover textures.
+    pub fn snapshot_delta(&self) -> egui::TexturesDelta {
+        let mut delta = egui::TexturesDelta::default();
+        for (&id, c) in &self.textures {
+            let expected = (c.width as usize).saturating_mul(c.height as usize).saturating_mul(4);
+            if c.width == 0 || c.height == 0 || c.rgba.len() != expected {
+                continue;
+            }
+            let img = egui::ColorImage::from_rgba_premultiplied([c.width as usize, c.height as usize], &c.rgba);
+            delta.push(id, egui::epaint::ImageDelta::full(egui::ImageData::Color(std::sync::Arc::new(img)), c.options));
+        }
+        delta
     }
 }
 

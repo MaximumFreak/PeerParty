@@ -80,8 +80,10 @@ pub struct CompositorWindow {
     open_windows: bool,
     /// Which output monitor currently owns copy `i`'s adopted window / surface.
     pane_owner: Vec<Option<usize>>,
-    /// When the zoom-out shell on monitor 0 previews/edits another monitor `m != 0`,
-    /// monitor 0 temporarily composites `m`'s live panes into its stage viewport.
+    /// Which monitor currently hosts a mirrored `stage_monitor` preview (if any).
+    stage_host_monitor: Option<usize>,
+    /// When the zoom-out shell on `stage_host_monitor` previews/edits another monitor `m`,
+    /// `stage_host_monitor` temporarily composites `m`'s live panes into its stage viewport.
     stage_monitor: Option<usize>,
     #[cfg(windows)]
     outputs: Vec<Option<win::HostWindow>>,
@@ -125,6 +127,7 @@ impl CompositorWindow {
             exe: PathBuf::new(),
             open_windows: false,
             pane_owner: Vec::new(),
+            stage_host_monitor: None,
             stage_monitor: None,
             #[cfg(windows)]
             outputs: (0..n_mon).map(|_| None).collect(),
@@ -179,18 +182,20 @@ impl CompositorWindow {
         }
         self.pane_toasts[i] = toast.clone();
         let m = self.pane_monitor(i);
-        if !(m == 0 && self.stage_monitor.is_some_and(|sm| sm != 0))
+        let hosting_other = self.stage_host_monitor == Some(m) && self.stage_monitor.is_some_and(|sm| sm != m);
+        if !hosting_other
             && let Some(w) = self.outputs.get_mut(m).and_then(Option::as_mut)
             && w.set_pane_toast(i, toast.clone())
         {
             w.push_panes();
         }
-        if m != 0
+        if let Some(hm) = self.stage_host_monitor
+            && hm != m
             && self.stage_monitor == Some(m)
-            && let Some(w0) = self.outputs.first_mut().and_then(Option::as_mut)
-            && w0.set_pane_toast(i, toast)
+            && let Some(wh) = self.outputs.get_mut(hm).and_then(Option::as_mut)
+            && wh.set_pane_toast(i, toast)
         {
-            w0.push_panes();
+            wh.push_panes();
         }
     }
 
@@ -527,7 +532,7 @@ impl CompositorWindow {
                 .collect();
             for m in 0..self.outputs.len() {
                 let Some(w) = self.outputs[m].as_mut() else { continue };
-                let target_m = if m == 0 { self.stage_monitor.unwrap_or(0) } else { m };
+                let target_m = if self.stage_host_monitor == Some(m) { self.stage_monitor.unwrap_or(m) } else { m };
                 for (i, inst) in instances.iter().enumerate() {
                     let (fit, z, rot, mon) = slot_meta.get(i).copied().unwrap_or((PaneFit::Fit, 0, 0, 0));
                     let display_pane = if mon == target_m { shown.get(i).copied().unwrap_or(HIDDEN) } else { HIDDEN };
@@ -547,7 +552,7 @@ impl CompositorWindow {
                 .collect();
             for m in 0..self.outputs.len() {
                 let Some(w) = self.outputs[m].as_mut() else { continue };
-                let target_m = if m == 0 { self.stage_monitor.unwrap_or(0) } else { m };
+                let target_m = if self.stage_host_monitor == Some(m) { self.stage_monitor.unwrap_or(m) } else { m };
                 let mon_panes: Vec<(PaneRect, [f32; 4], u8, u8)> = (0..shown.len())
                     .map(|i| {
                         let (fit, z, rot, mon) = slot_meta.get(i).copied().unwrap_or((PaneFit::Fit, 0, 0, 0));
@@ -637,6 +642,22 @@ impl CompositorWindow {
             return w.xid();
         }
         0
+    }
+
+    /// Output window HWND for monitor `m` on Windows (falling back to primary output), or `0` elsewhere.
+    pub fn hwnd_for_monitor(&self, m: usize) -> u64 {
+        #[cfg(windows)]
+        {
+            if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
+                return w.hwnd as u64;
+            }
+            return self.hwnd();
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = m;
+            0
+        }
     }
 
     /// Output window handle hosting copy `i` (falling back to primary output).

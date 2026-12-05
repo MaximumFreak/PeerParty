@@ -22,6 +22,66 @@ impl SessionHost {
         StudioPad { buttons: self.pads.all, lt, rt, rx, ry, style, connected }
     }
 
+    /// Flat controller seats belonging to running panes hosted on `target_mon`.
+    pub(super) fn seats_on_monitor(&self, target_mon: usize) -> Vec<usize> {
+        let mut seats = Vec::new();
+        for i in 0..self.instances.len() {
+            if self.instances[i].gone {
+                continue;
+            }
+            let on_mon = self.compositor.as_ref().is_none_or(|c| c.pane_monitor(i) == target_mon);
+            if !on_mon {
+                continue;
+            }
+            if let Some(ports) = self.seat_map.get(i) {
+                seats.extend_from_slice(ports);
+            } else if let InputAssignment::Controller { index } = self.instances[i].spec.input_assignment
+                && let Ok(k) = usize::try_from(index)
+            {
+                seats.push(k);
+            }
+        }
+        seats
+    }
+
+    /// Monitor-scoped snapshot of controller buttons, triggers, right stick and style for
+    /// `ShellUi` on `target_mon`, isolating gamepads on other monitors.
+    pub(super) fn shell_pad(&mut self, target_mon: usize) -> StudioPad {
+        let seats = self.seats_on_monitor(target_mon);
+        let mut buttons = 0u32;
+        for i in 0..self.instances.len() {
+            if self.instances[i].gone {
+                continue;
+            }
+            let on_mon = self.compositor.as_ref().is_none_or(|c| c.pane_monitor(i) == target_mon);
+            if on_mon {
+                buttons |= self.pane_pad(i);
+            }
+        }
+        let seat_info = self.input.pads().seat_info();
+        let has_seated = seats.iter().any(|&flat| seat_info.get(flat).is_some_and(Option::is_some));
+        let invoker_unseated = self.shell_invoker.is_none_or(|inv| {
+            self.seat_map
+                .get(inv)
+                .is_none_or(|ports| !ports.iter().any(|&flat| seat_info.get(flat).is_some_and(Option::is_some)))
+        });
+        if !has_seated || invoker_unseated {
+            buttons |= self.pads.spare;
+        }
+        let (lt_val, rt_val, rx, ry) = self.input.pads().studio_analog_for(&seats);
+        let connected = has_seated || self.pads.spare != 0 || self.input.pads().has_any_physical_pad();
+        let style = self.studio_glyph_style();
+        StudioPad {
+            buttons,
+            lt: lt_val > 0.5,
+            rt: rt_val > 0.5,
+            rx,
+            ry,
+            style,
+            connected,
+        }
+    }
+
     pub(super) fn studio_sync(&self) -> StudioSync {
         if !self.sync_frames {
             StudioSync::Off
@@ -38,12 +98,12 @@ impl SessionHost {
         self.shell_ui.is_visible() || self.layout_studio.active
     }
 
-    /// Computes monitor DPI scale matching `shell_win.rs` (`dpi / 96.0`) so launching and
-    /// closing a session have zero UI scale jump.
-    pub(super) fn shell_dpi_scale(&self, mon: MonitorBounds) -> f32 {
+    /// Computes monitor DPI scale for `mon_idx` matching `shell_win.rs` (`dpi / 96.0`) so
+    /// launching, retargeting across monitors, and closing a session have zero UI scale jump.
+    pub(super) fn shell_dpi_scale(&self, mon_idx: usize, mon: MonitorBounds) -> f32 {
         #[cfg(windows)]
         {
-            let hwnd = self.compositor.as_ref().map_or(0usize, |c| c.hwnd() as usize);
+            let hwnd = self.compositor.as_ref().map_or(0usize, |c| c.hwnd_for_monitor(mon_idx) as usize);
             let dpi = if hwnd != 0 {
                 let d = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd as windows_sys::Win32::Foundation::HWND) };
                 if d >= 96 { d } else { mon.dpi }
@@ -54,6 +114,7 @@ impl SessionHost {
         }
         #[cfg(not(windows))]
         {
+            let _ = mon_idx;
             (mon.dpi.max(96) as f32) / 96.0
         }
     }
@@ -71,9 +132,11 @@ impl SessionHost {
         if slots.is_empty() {
             return;
         }
+        self.shell_monitor = Some(0);
+        self.shell_invoker = None;
         let cursor_rel = current_cursor_rel_to(mon0);
-        let init_pad = self.studio_pad().buttons;
-        let dpi_scale = self.shell_dpi_scale(mon0);
+        let init_pad = self.shell_pad(0).buttons;
+        let dpi_scale = self.shell_dpi_scale(0, mon0);
         self.shell_ui.open_launching(
             slots,
             self.studio_sync(),
@@ -105,14 +168,28 @@ impl SessionHost {
         self.shell_ui.sync_modifiers();
     }
 
-    /// Opens the Unified Zoom-Out Top-Tab Shell directly on `tab` (e.g., `Session` on
-    /// `Shift+Tab` / Guide chord, or `Layout` on `Ctrl+Alt+E`).
+    /// Opens the Unified Zoom-Out Top-Tab Shell on Monitor 0.
+    pub(super) fn open_shell(&mut self, tab: shell_ui::ShellTab, why: &str, allow_toggle: bool, from_guide: bool) {
+        self.open_shell_on(0, None, tab, why, allow_toggle, from_guide);
+    }
+
+    /// Opens the Unified Zoom-Out Top-Tab Shell on `target_mon` directly on `tab` (e.g.,
+    /// `Players` on `Shift+Tab` / Guide chord, or `Layout` on `Ctrl+Alt+E`).
     /// When `allow_toggle` is `false` (Xbox / Guide button), pressing it while already open
     /// keeps the shell open instead of closing it.
-    pub(super) fn open_shell(&mut self, tab: shell_ui::ShellTab, why: &str, allow_toggle: bool, from_guide: bool) {
-        let Some((mon0, slots)) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| {
+    pub(super) fn open_shell_on(
+        &mut self,
+        target_mon: usize,
+        invoker: Option<usize>,
+        tab: shell_ui::ShellTab,
+        why: &str,
+        allow_toggle: bool,
+        from_guide: bool,
+    ) {
+        let Some((target_mon, mon_bounds, slots)) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| {
             let mons = c.monitors();
-            (mons.first().copied().unwrap_or_else(|| c.bounds()), c.slots().to_vec())
+            let clamped = target_mon.min(mons.len().saturating_sub(1));
+            (clamped, mons.get(clamped).copied().unwrap_or_else(|| c.bounds()), c.slots().to_vec())
         }) else {
             return;
         };
@@ -132,36 +209,44 @@ impl SessionHost {
             }
             return;
         }
-        let cursor_rel = current_cursor_rel_to(mon0);
-        let init_pad = self.studio_pad().buttons;
+        self.shell_monitor = Some(target_mon);
+        self.shell_invoker = invoker;
+        let cursor_rel = current_cursor_rel_to(mon_bounds);
+        let init_pad = self.shell_pad(target_mon).buttons;
         let animations = self.prefs.effects;
-        let dpi_scale = self.shell_dpi_scale(mon0);
+        let dpi_scale = self.shell_dpi_scale(target_mon, mon_bounds);
         self.shell_ui.open(
             tab,
             slots,
             self.studio_sync(),
             animations,
-            (mon0.width, mon0.height),
+            (mon_bounds.width, mon_bounds.height),
             dpi_scale,
             self.prefs.overlay_scale,
             cursor_rel,
             init_pad,
             !from_guide,
         );
+        self.shell_ui.studio.active_monitor = target_mon;
+        if let Some(inv) = invoker {
+            self.shell_ui.studio.selected = inv.min(self.shell_ui.studio.slots.len().saturating_sub(1));
+        }
         self.shell_opened_by_guide_at = from_guide.then(Instant::now);
         self.shell_unfocused = false;
+        // Close any compact overlay on `target_mon` while leaving other monitors' overlays alone.
         for i in 0..self.panes.len() {
-            if self.panes[i].visible {
+            let on_target = self.compositor.as_ref().is_none_or(|c| c.pane_monitor(i) == target_mon);
+            if self.panes[i].visible && on_target {
                 self.hide(i);
             }
         }
         self.update_capture();
         self.shell_ui.sync_modifiers();
         let line = format!(
-            "session: unified shell opened on {} tab via {why} (cursor_rel={cursor_rel:?} mon0={}x{} guide={from_guide})",
+            "session: unified shell opened on {} tab via {why} (mon={target_mon} cursor_rel={cursor_rel:?} {}x{} guide={from_guide})",
             tab.label(),
-            mon0.width,
-            mon0.height
+            mon_bounds.width,
+            mon_bounds.height
         );
         crate::launch::shell_note(&line);
         self.cur().send(&HostMsg::Note { text: line });
@@ -182,17 +267,41 @@ impl SessionHost {
     }
 
     pub(super) fn finish_shell_close(&mut self, why: &str) {
+        let shell_mon = self.shell_monitor.unwrap_or(0);
         self.shell_ui.close_now();
         let eviction = self.shell_ui.drain_eviction_delta();
         self.shell_opened_by_guide_at = None;
         self.shell_unfocused = false;
+        self.shell_monitor = None;
+        self.shell_invoker = None;
+        self.shell_last_gpu_mon = None;
+        if let Some(delta) = eviction.clone() {
+            self.shell_tex_cache.apply_delta(delta);
+        }
         if let Some(c) = self.compositor.as_mut() {
             if let Some(delta) = eviction {
-                c.set_overlay_ui(0, None, delta);
+                c.set_overlay_ui(shell_mon, None, delta);
             }
-            c.set_stage_transform(0, None);
-            c.set_stage_monitor(None, &self.instances);
-            c.clear_overlay_ui();
+            c.set_stage_transform(shell_mon, None);
+            c.set_stage_monitor_on(shell_mon, None, &self.instances);
+            c.clear_overlay_ui(shell_mon);
+            c.set_shell_cursor_on(shell_mon, None);
+        } else if let Some(mut delta) = eviction {
+            delta.clear();
+        }
+        self.set_monitor_overlay_owner(shell_mon, None);
+        // Hold back controller buttons still pressed on `shell_mon` (e.g. the B or Start
+        // that closed the shell) without touching panes on other monitors.
+        let now = Instant::now();
+        for i in 0..self.panes.len() {
+            let on_mon = self.compositor.as_ref().is_none_or(|c| c.pane_monitor(i) == shell_mon);
+            if on_mon && !self.panes[i].visible {
+                let pad = self.pane_pad(i);
+                if pad & PAD_BUTTONS != 0 {
+                    self.panes[i].nav.pads_held = Some(now);
+                    self.instances[i].send(&HostMsg::PadsHeld { on: true });
+                }
+            }
         }
         self.nav.keys_down = [true; 4];
         let _ = input::take_hotkey();
@@ -251,7 +360,8 @@ impl SessionHost {
         }
         self.layout_studio.close();
         if let Some(c) = self.compositor.as_ref() {
-            c.clear_overlay_ui();
+            let active_mon = self.layout_studio.active_monitor.min(c.monitors().len().saturating_sub(1));
+            c.clear_overlay_ui(active_mon);
         }
         self.nav.keys_down = [true; 4];
         self.update_capture();
@@ -560,10 +670,12 @@ impl SessionHost {
     }
 
     pub(super) fn frame_shell_inner(&mut self, accept_input: bool, mode: ShellPresentMode) {
-        let Some((mon0, mon_count, active_mon_bounds)) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| {
+        let shell_mon = self.shell_monitor.unwrap_or(0);
+        let Some((shell_mon, mon_bounds, mon_count, active_mon_bounds)) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| {
             let mons = c.monitors();
+            let clamped = shell_mon.min(mons.len().saturating_sub(1));
             let active = self.shell_ui.studio.active_monitor.min(mons.len().saturating_sub(1));
-            (mons[0], mons.len().max(1), mons.get(active).copied().unwrap_or(mons[0]))
+            (clamped, mons[clamped], mons.len().max(1), mons.get(active).copied().unwrap_or(mons[clamped]))
         }) else {
             self.finish_shell_close("compositor unavailable");
             return;
@@ -716,19 +828,19 @@ impl SessionHost {
             pad_devices,
             seated_pads,
         };
-        let pad = self.studio_pad();
-        let use_gpu = self.compositor.as_ref().is_some_and(|c| c.supports_gpu_overlay(0));
-        let comp_hwnd = self.compositor.as_ref().map_or(0usize, |c| c.hwnd() as usize);
-        let dpi_scale = self.shell_dpi_scale(mon0);
+        let pad = self.shell_pad(shell_mon);
+        let use_gpu = self.compositor.as_ref().is_some_and(|c| c.supports_gpu_overlay(shell_mon));
+        let comp_hwnd = self.compositor.as_ref().map_or(0usize, |c| c.hwnd_for_monitor(shell_mon) as usize);
+        let dpi_scale = self.shell_dpi_scale(shell_mon, mon_bounds);
         if mode != ShellPresentMode::Normal {
             self.shell_ui.mark_dirty();
         }
-        let hw_cursor = cfg!(windows) && use_gpu && !self.panes[self.focus].visible && !self.under_gamebar;
-        self.shell_ui.set_hardware_cursor(hw_cursor, (mon0.x, mon0.y));
+        let hw_cursor = cfg!(windows) && use_gpu && !self.under_gamebar;
+        self.shell_ui.set_hardware_cursor(hw_cursor, (mon_bounds.x, mon_bounds.y));
         let prev_cursor_vis = self.shell_ui.pointer_visible();
         let prev_cursor_icon = self.shell_ui.cursor_icon();
         let (actions, frame, stage_px) = self.shell_ui.tick(
-            (mon0.width, mon0.height),
+            (mon_bounds.width, mon_bounds.height),
             dpi_scale,
             self.prefs.overlay_scale,
             self.started.elapsed().as_secs_f64(),
@@ -746,34 +858,68 @@ impl SessionHost {
             self.update_pointer(desktop::in_front(std::process::id()));
         }
         if mode == ShellPresentMode::WarmupOnly {
-            if use_gpu && let Some((_layer, delta)) = frame {
+            if use_gpu && let Some((_layer, mut delta)) = frame {
+                self.shell_tex_cache.apply_delta(delta.clone());
                 if let Some(c) = self.compositor.as_mut() {
-                    c.queue_overlay_delta(0, delta);
+                    c.queue_overlay_delta(shell_mon, delta);
+                    self.shell_last_gpu_mon = Some(shell_mon);
+                    self.set_monitor_overlay_owner(shell_mon, Some(OverlayOwner::Shell));
                 } else {
-                    let mut td = delta;
-                    td.clear();
+                    delta.clear();
                 }
             }
             return;
         }
+        let prev_gpu_mon = self.shell_last_gpu_mon;
+        let need_snapshot = self.monitor_overlay_owner.get(shell_mon).copied().flatten() != Some(OverlayOwner::Shell);
+        let clear_old_mon = prev_gpu_mon.filter(|&old| {
+            old != shell_mon
+                && !self
+                    .panes
+                    .iter()
+                    .enumerate()
+                    .any(|(i, p)| p.visible && self.compositor.as_ref().is_some_and(|c| c.pane_monitor(i) == old))
+        });
+        let gpu_frame = if use_gpu {
+            frame.map(|(layer, delta)| {
+                let mut out_delta = if need_snapshot {
+                    self.shell_tex_cache.snapshot_delta()
+                } else {
+                    eframe::egui::TexturesDelta::default()
+                };
+                self.shell_tex_cache.apply_delta(delta.clone());
+                out_delta.append(delta);
+                self.shell_last_gpu_mon = Some(shell_mon);
+                self.set_monitor_overlay_owner(shell_mon, Some(OverlayOwner::Shell));
+                (layer, out_delta)
+            })
+        } else {
+            None
+        };
+        if let Some(old_mon) = clear_old_mon {
+            self.set_monitor_overlay_owner(old_mon, None);
+        }
         if let Some(c) = self.compositor.as_mut() {
+            if let Some(old_mon) = clear_old_mon {
+                c.clear_overlay_ui(old_mon);
+            }
             let stage_arg = stage_px.map(|r| ([active_mon_bounds.width, active_mon_bounds.height], r));
             if mode == ShellPresentMode::AtomicHandoff && use_gpu {
-                if let Some((layer, delta)) = frame {
-                    c.swap_underlay_to_overlay(0, Some(layer), delta, stage_arg);
+                if let Some((layer, delta)) = gpu_frame {
+                    c.swap_underlay_to_overlay(shell_mon, Some(layer), delta, stage_arg);
                 } else {
-                    c.swap_underlay_to_overlay(0, None, eframe::egui::TexturesDelta::default(), stage_arg);
+                    c.swap_underlay_to_overlay(shell_mon, None, eframe::egui::TexturesDelta::default(), stage_arg);
                 }
             } else {
-                c.set_stage_transform(0, stage_arg);
+                c.set_stage_transform(shell_mon, stage_arg);
                 if use_gpu {
-                    if let Some((layer, delta)) = frame {
-                        c.set_overlay_ui(0, Some(layer), delta);
+                    if let Some((layer, delta)) = gpu_frame {
+                        c.set_overlay_ui(shell_mon, Some(layer), delta);
                     }
                 } else {
                     #[cfg(unix)]
                     if let Some(ov) = self.shell_ui.canvas_overlay_rgba() {
-                        c.set_overlay_pixels(0, Some(ov));
+                        c.set_overlay_pixels(shell_mon, Some(ov));
                     }
                 }
             }

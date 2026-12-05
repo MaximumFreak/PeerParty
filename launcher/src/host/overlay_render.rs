@@ -8,7 +8,8 @@ use eframe::egui;
 
 use super::desktop::Rect;
 use super::instance::InstanceConn;
-use super::ui::Overlay;
+use super::gpu_egui::EguiLayer;
+use super::ui::{Cmd, Nav, Overlay};
 use super::{raster, render, window};
 
 /// The shortest time between two overlay frames (a mouse reports hundreds of moves a
@@ -42,6 +43,9 @@ pub struct OverlayRenderer {
     /// What the notifications last drawn showed, and where: drawn again only when it
     /// changes (or they were hidden meanwhile), not every tick.
     toast_key: Option<ToastKey>,
+    /// Canonical CPU texture cache for GPU Layer 2 compositing so switching between
+    /// Compact Overlay, Full Shell, or monitors always syncs the font atlas cleanly.
+    pub(crate) gpu_tex_cache: super::gpu_egui::EguiTextureCache,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +81,7 @@ impl OverlayRenderer {
             dirty: true,
             cursor_icon: egui::CursorIcon::Default,
             toast_key: None,
+            gpu_tex_cache: super::gpu_egui::EguiTextureCache::default(),
         }
     }
 
@@ -267,6 +272,83 @@ impl OverlayRenderer {
             bgra,
         })))
     }
+
+    /// Renders `overlay` directly for GPU Layer 2 compositing (zero CPU rasterization,
+    /// zero `window::Layered`), strictly scoped to `pane_rect` (`[x, y, w, h]` in physical
+    /// pixels relative to the monitor of `monitor_size = [mon_w, mon_h]`).
+    ///
+    /// Paints a subtle localized scrim *only* over `pane_rect` so other panes on the same
+    /// monitor stay completely un-dimmed, centers and clamps the compact overlay panel
+    /// inside `pane_rect`, and returns `(EguiLayer, TexturesDelta)` for `D3d11Egui`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_gpu(
+        &mut self,
+        overlay: &mut Overlay,
+        pane_rect: [f32; 4],
+        monitor_size: [u32; 2],
+        scale: f32,
+        time: f64,
+        nav: Nav,
+        events: Vec<egui::Event>,
+        cursor: Option<egui::Pos2>,
+        prefs: &mut crate::ui::store::Prefs,
+        cmds: &mut Vec<Cmd>,
+    ) -> Option<(EguiLayer, egui::TexturesDelta)> {
+        if monitor_size[0] == 0 || monitor_size[1] == 0 || pane_rect[2] <= 0.0 || pane_rect[3] <= 0.0 {
+            return None;
+        }
+        self.fonts();
+        self.hide_window();
+        let ppp = scale.clamp(0.5, 4.0);
+        self.ppp = ppp;
+        self.last_frame = Instant::now();
+        let mon_rect = egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(monitor_size[0] as f32 / ppp, monitor_size[1] as f32 / ppp),
+        );
+        let pane_pt = egui::Rect::from_min_size(
+            egui::pos2(pane_rect[0] / ppp, pane_rect[1] / ppp),
+            egui::vec2(pane_rect[2] / ppp, pane_rect[3] / ppp),
+        )
+        .intersect(mon_rect);
+        if !pane_pt.is_positive() {
+            return None;
+        }
+        let mut raw = egui::RawInput {
+            screen_rect: Some(mon_rect),
+            time: Some(time),
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+        self.ctx.set_pixels_per_point(ppp);
+        overlay.paints_background = true;
+        let out = self.ctx.run_ui(raw, |ui| {
+            // Localized scrim strictly inside this pane (never dimming neighbouring panes).
+            let scrim_painter = ui.painter().with_clip_rect(pane_pt);
+            scrim_painter.rect_filled(pane_pt, 0.0, egui::Color32::from_black_alpha(145));
+            let mut pane_ui = ui.new_child(egui::UiBuilder::new().max_rect(pane_pt));
+            pane_ui.set_clip_rect(pane_pt);
+            overlay.frame(&mut pane_ui, nav, prefs, cmds);
+            if let Some(tip) = cursor {
+                let icon = ui.ctx().output(|o| o.cursor_icon);
+                let shapes = render::cursor_shapes(tip, icon);
+                if !shapes.is_empty() {
+                    let p = ui
+                        .ctx()
+                        .layer_painter(egui::LayerId::new(egui::Order::Debug, egui::Id::unique("overlay-gpu-cursor")))
+                        .with_clip_rect(pane_pt);
+                    p.extend(shapes);
+                }
+            }
+        });
+        self.cursor_icon = out.platform_output.cursor_icon;
+        self.dirty = out.viewport_output.values().any(|v| v.repaint_delay < Duration::from_millis(100));
+        let shapes = self.ctx.tessellate(out.shapes, ppp);
+        let layer = EguiLayer { shapes, pixels_per_point: ppp };
+        Some((layer, out.textures_delta))
+    }
 }
 
 #[cfg(test)]
@@ -313,5 +395,32 @@ mod tests {
         ov.toasts.clear();
         let cleared = r.toasts_compositor(&mut ov, rect, 1.0, 1.2);
         assert!(matches!(cleared, Some(None)), "clearing toasts emits Some(None)");
+    }
+
+    #[test]
+    fn draw_gpu_renders_localized_layer_strictly_inside_pane_rect() {
+        let mut r = OverlayRenderer::new();
+        let mut ov = Overlay::new("Sample Game".into());
+        ov.can_open_full_menu = true;
+        ov.monitor_label = Some("M2".into());
+        ov.fps = Some(60.0);
+        ov.frame_ms = Some(16.6);
+        let mut prefs = crate::ui::store::Prefs::default();
+        let mut cmds = Vec::new();
+        let pane_rect = [960.0, 0.0, 960.0, 1080.0];
+        let (layer, mut delta) = r
+            .draw_gpu(&mut ov, pane_rect, [1920, 1080], 1.0, 1.0, Nav::default(), Vec::new(), None, &mut prefs, &mut cmds)
+            .expect("valid pane produces GPU EguiLayer");
+        delta.clear();
+        assert!(!layer.shapes.is_empty(), "GPU layer contains tessellated shapes");
+        assert!((layer.pixels_per_point - 1.0).abs() < 0.001);
+        for clipped in &layer.shapes {
+            assert!(clipped.clip_rect.min.x >= 959.5, "clip rect must not bleed left of pane: {:?}", clipped.clip_rect);
+            assert!(clipped.clip_rect.max.x <= 1920.5, "clip rect must not bleed right of pane: {:?}", clipped.clip_rect);
+        }
+        assert!(
+            r.draw_gpu(&mut ov, [0.0, 0.0, 0.0, 1080.0], [1920, 1080], 1.0, 1.0, Nav::default(), Vec::new(), None, &mut prefs, &mut cmds).is_none(),
+            "empty pane returns None"
+        );
     }
 }

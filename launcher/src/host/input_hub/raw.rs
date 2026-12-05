@@ -562,6 +562,17 @@ pub(crate) mod raw_win {
             },
         };
         if st.routing.paused || !target.active {
+            // Apply button-up transitions while paused or blocked by an overlay so mouse
+            // buttons released while the overlay is open never stick when resuming.
+            if let Some(fm) = target.mapping.fast_mouse() {
+                for &ev in events {
+                    if let RawEvent::Buttons { up, .. } = ev
+                        && up != 0
+                    {
+                        fm.record_buttons(0, up);
+                    }
+                }
+            }
             return;
         }
         let w = target.client_w.max(1);
@@ -812,4 +823,3 @@ impl Drop for RawInput {
         }
     }
 }
-

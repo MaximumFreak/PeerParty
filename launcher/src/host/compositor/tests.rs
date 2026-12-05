@@ -273,3 +273,128 @@
         assert!(!c.draws_frames());
         assert!(!c.is_dwm_fallback(0));
     }
+
+    #[test]
+    fn egui_texture_cache_snapshot_delta_round_trips_live_textures() {
+        use std::sync::Arc;
+        use eframe::egui;
+        use crate::host::gpu_egui::EguiTextureCache;
+
+        let mut cache = EguiTextureCache::default();
+        let mut delta = egui::TexturesDelta::default();
+        let id_atlas = egui::TextureId::Managed(0);
+        let id_cover = egui::TextureId::User(7);
+        let id_freed = egui::TextureId::User(9);
+
+        let atlas_px = [10, 20, 30, 255, 40, 50, 60, 128, 70, 80, 90, 255, 100, 110, 120, 255];
+        let cover_px = [200, 100, 50, 255, 10, 20, 30, 64];
+        let freed_px = [1, 2, 3, 255];
+
+        delta.push(
+            id_atlas,
+            egui::epaint::ImageDelta::full(
+                egui::ImageData::Color(Arc::new(egui::ColorImage::from_rgba_premultiplied([2, 2], &atlas_px))),
+                egui::TextureOptions::LINEAR,
+            ),
+        );
+        delta.push(
+            id_cover,
+            egui::epaint::ImageDelta::full(
+                egui::ImageData::Color(Arc::new(egui::ColorImage::from_rgba_premultiplied([1, 2], &cover_px))),
+                egui::TextureOptions::NEAREST,
+            ),
+        );
+        delta.push(
+            id_freed,
+            egui::epaint::ImageDelta::full(
+                egui::ImageData::Color(Arc::new(egui::ColorImage::from_rgba_premultiplied([1, 1], &freed_px))),
+                egui::TextureOptions::LINEAR,
+            ),
+        );
+        cache.apply_delta(delta);
+
+        // Apply a partial update to `id_atlas` and free `id_freed`.
+        let mut patch = egui::TexturesDelta::default();
+        let patch_px = [99, 88, 77, 255];
+        patch.push(
+            id_atlas,
+            egui::epaint::ImageDelta::partial(
+                [1, 0],
+                egui::ImageData::Color(Arc::new(egui::ColorImage::from_rgba_premultiplied([1, 1], &patch_px))),
+                egui::TextureOptions::LINEAR,
+            ),
+        );
+        patch.free(id_freed);
+        cache.apply_delta(patch);
+
+        let snap = cache.snapshot_delta();
+        assert!(snap.free.is_empty());
+        assert_eq!(snap.set.len(), 2);
+
+        let mut restored = EguiTextureCache::default();
+        restored.apply_delta(snap);
+
+        let a = restored.get(&id_atlas).expect("atlas texture restored");
+        assert_eq!((a.width, a.height), (2, 2));
+        assert_eq!(a.options, egui::TextureOptions::LINEAR);
+        assert_eq!(a.rgba, vec![10, 20, 30, 255, 99, 88, 77, 255, 70, 80, 90, 255, 100, 110, 120, 255]);
+
+        let b = restored.get(&id_cover).expect("cover texture restored");
+        assert_eq!((b.width, b.height), (1, 2));
+        assert_eq!(b.options, egui::TextureOptions::NEAREST);
+        assert_eq!(b.rgba, cover_px.to_vec());
+
+        assert!(restored.get(&id_freed).is_none(), "freed texture omitted from snapshot");
+    }
+
+    #[test]
+    fn stage_monitor_on_transitions_across_multiple_monitors() {
+        let m0 = MonitorBounds { x: 0, y: 0, width: 1920, height: 1080, dpi: 96 };
+        let m1 = MonitorBounds { x: 1920, y: 0, width: 2560, height: 1440, dpi: 144 };
+        let m2 = MonitorBounds { x: 4480, y: 0, width: 1280, height: 800, dpi: 96 };
+        let mut c = CompositorWindow::new_multi(LayoutPreset::MultiMonitor, vec![m0, m1, m2], 3);
+        let instances: Vec<InstanceConn> = (0..3).map(|i| InstanceConn::detached(InstanceSpec::solo(InstanceId(i), i))).collect();
+
+        assert_eq!((c.stage_host_monitor, c.stage_monitor), (None, None));
+
+        // Mirror monitor 1 onto monitor 0.
+        c.set_stage_monitor_on(0, Some(1), &instances);
+        assert_eq!((c.stage_host_monitor, c.stage_monitor), (Some(0), Some(1)));
+
+        // Out-of-range host monitor is a no-op.
+        c.set_stage_monitor_on(99, Some(2), &instances);
+        assert_eq!((c.stage_host_monitor, c.stage_monitor), (Some(0), Some(1)));
+
+        // Switching host monitor from 0 to 2 restores 0 and mirrors monitor 0 onto monitor 2.
+        c.set_stage_monitor_on(2, Some(0), &instances);
+        assert_eq!((c.stage_host_monitor, c.stage_monitor), (Some(2), Some(0)));
+
+        // Switching preview on the same host monitor updates preview_mon cleanly.
+        c.set_stage_monitor_on(2, Some(1), &instances);
+        assert_eq!((c.stage_host_monitor, c.stage_monitor), (Some(2), Some(1)));
+
+        // Passing `Some(host_mon)` clears mirroring and restores host monitor 2.
+        c.set_stage_monitor_on(2, Some(2), &instances);
+        assert_eq!((c.stage_host_monitor, c.stage_monitor), (None, None));
+
+        // Legacy wrapper routes through monitor 0 and clears on `None`.
+        c.set_stage_monitor(Some(2), &instances);
+        assert_eq!((c.stage_host_monitor, c.stage_monitor), (Some(0), Some(2)));
+        c.set_stage_monitor(None, &instances);
+        assert_eq!((c.stage_host_monitor, c.stage_monitor), (None, None));
+    }
+
+    #[test]
+    fn hwnd_for_monitor_returns_zero_without_outputs() {
+        let m0 = MonitorBounds { x: 0, y: 0, width: 1920, height: 1080, dpi: 96 };
+        let m1 = MonitorBounds { x: 1920, y: 0, width: 1920, height: 1080, dpi: 96 };
+        let mut c = CompositorWindow::new_multi(LayoutPreset::MultiMonitor, vec![m0, m1], 2);
+
+        assert_eq!(c.hwnd_for_monitor(0), 0);
+        assert_eq!(c.hwnd_for_monitor(1), 0);
+        assert_eq!(c.hwnd_for_monitor(99), 0);
+
+        // Per-monitor cursor and overlay clear helpers are safe no-ops without live windows.
+        c.set_shell_cursor_on(1, None);
+        c.clear_overlay_ui(1);
+    }

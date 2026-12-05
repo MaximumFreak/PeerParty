@@ -484,6 +484,49 @@ impl Pads {
         (lt, rt, rx, ry, any)
     }
 
+    /// Combined triggers (`lt`, `rt`) and strongest right-stick deflection `(rx, ry)`
+    /// restricted to controllers seated in `flat_seats` (for monitor-scoped `ShellUi`).
+    pub fn studio_analog_for(&self, flat_seats: &[usize]) -> (f32, f32, f32, f32) {
+        let mut lt = 0.0f32;
+        let mut rt = 0.0f32;
+        let mut rx = 0.0f32;
+        let mut ry = 0.0f32;
+        let mut merge = |s: State| {
+            lt = lt.max(s.lt);
+            rt = rt.max(s.rt);
+            if s.rx.hypot(s.ry) > rx.hypot(ry) {
+                rx = s.rx;
+                ry = s.ry;
+            }
+        };
+        let hid = self.hid.lock().unwrap();
+        for &seat_idx in flat_seats {
+            let Some(seat) = self.seats.get(seat_idx).and_then(Option::as_ref) else { continue };
+            match seat {
+                Seat::XInput(slot) => {
+                    let i = *slot as usize;
+                    if self.xinput.is_some() && i < 4 && self.connected[i] {
+                        merge(self.x_state[i]);
+                    }
+                }
+                Seat::Wgi(id) => {
+                    if let Some(w) = self.wgi_snap.iter().find(|w| w.id == *id) {
+                        merge(w.state);
+                    }
+                }
+                s @ Seat::Device { .. } => {
+                    if let Some(h) = hid.iter().find(|h| h.alive.load(Ordering::Relaxed) && device_seat(h, &hid).same(s)) {
+                        merge(*h.state.lock().unwrap());
+                    }
+                }
+            }
+        }
+        if rx.hypot(ry) < 0.22 {
+            (rx, ry) = (0.0, 0.0);
+        }
+        (lt, rt, rx, ry)
+    }
+
     /// Each controller read, with its buttons now (`peerparty --pads`).
     pub fn describe(&mut self) -> Vec<(String, u32)> {
         let mut out = Vec::new();
@@ -520,4 +563,3 @@ pub(super) fn unique_keys(readings: &mut [Option<Reading>]) {
         }
     }
 }
-
