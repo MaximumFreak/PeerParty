@@ -1,0 +1,650 @@
+//! Controllers, read in the launcher's process (the game's own reads are held back by
+//! the hook's padblock.rs while the overlay shows):
+//!
+//! - XInput (Xbox controllers, and anything Steam Input or DS4Windows presents as one),
+//!   through `XInputGetStateEx` (ordinal 100) for the Guide button.
+//! - HID, one reader thread per device: DualShock 4, DualSense, Switch Pro (Bluetooth's
+//!   simple 0x3F report, and the full 0x30 report when something else has turned it on)
+//!   and any other HID gamepad through the HID parser (buttons, hat, X/Y). Devices that
+//!   are also XInput devices (`IG_` in their path) are skipped so they don't count twice.
+//!
+//! Every pad maps to one logical layout: south / east / west / north face buttons, the
+//! shoulders, back / start / home, the stick clicks, the d-pad, both sticks and the
+//! triggers. The overlay works with the buttons, the d-pad and the left stick; a
+//! split-screen copy's virtual controller gets all of it (host/input_hub.rs). `Style` says which
+//! glyphs to show for the pad that was used last. A Home press is noticed per pad
+//! (`home_pressed`), so any connected controller opens the overlay, whatever the others
+//! are holding. It counts only after that pad's Home was seen up: a pad that appears
+//! with Home down (Steam Input swapping its own pad in as a Steam game starts), or Home
+//! still down from closing Game Bar outside the game (`hold_home`), opens nothing.
+//!
+//! On Linux there's no XInput: every controller is an evdev device, read by
+//! backend/linux/pads.rs into the same per-device entries (`Hid`) the HID readers fill.
+//!
+//! The scan and the readers are threads `Pads` owns (`Threads`): dropping it stops them
+//! and waits for them (a reader blocked on a quiet device is woken), so none outlives it.
+//! `readings` gives each controller apart, by seat, for a session that hands controllers
+//! out by index (host/input_hub.rs); in a split-screen session seat `k` is player `k`'s,
+//! and the session says which seats a controller may take (`set_open`: not a keyboard
+//! player's). A controller takes a seat the first time it's used (a button, or a stick
+//! or trigger pushed past half way), not when it's first seen: a controller app that
+//! swaps its virtual pad as a game starts (a virtual Xbox pad for a virtual DualSense,
+//! Steam Input's pad for the real one) can leave the old one plugged in and idle, and
+//! that one mustn't take a player's seat. One pad read twice (a remapper's virtual pad
+//! and the real one under it, both pressed at once with the same buttons) takes one
+//! seat: the other is its twin, and takes the seat over if the first goes. A controller
+//! keeps its seat while it's away (asleep, out of battery, a wireless drop), found again
+//! by its slot, path or serial number, so the next player's controller isn't handed to
+//! its copy; a seat whose controller is away goes to a new controller only when no
+//! other seat is free.
+
+
+mod hid;
+mod polling;
+mod seats;
+#[cfg(test)]
+mod tests;
+
+#[allow(unused_imports)]
+pub use hid::friendly_name_for;
+use hid::xinput;
+#[allow(unused_imports)]
+pub(crate) use hid::style_of;
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use super::wgi_pads::{WgiPad, WgiPads};
+
+pub const SOUTH: u32 = 1 << 0;
+pub const EAST: u32 = 1 << 1;
+pub const WEST: u32 = 1 << 2;
+pub const NORTH: u32 = 1 << 3;
+pub const LB: u32 = 1 << 4;
+pub const RB: u32 = 1 << 5;
+pub const BACK: u32 = 1 << 6;
+pub const START: u32 = 1 << 7;
+pub const HOME: u32 = 1 << 8;
+pub const UP: u32 = 1 << 9;
+pub const DOWN: u32 = 1 << 10;
+pub const LEFT: u32 = 1 << 11;
+pub const RIGHT: u32 = 1 << 12;
+/// The stick clicks (L3 / R3).
+pub const LSTICK: u32 = 1 << 13;
+pub const RSTICK: u32 = 1 << 14;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Style {
+    #[default]
+    Xbox,
+    PlayStation,
+    Nintendo,
+}
+
+/// What kind of physical controller a device is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum DeviceKind {
+    #[default]
+    Gamepad,
+    Wheel,
+    FlightStick,
+    Joystick,
+}
+
+/// A specific physical controller pinned to a player (`--inputs xinput:0,wgi:...,hid:...`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DevicePin {
+    XInput(u32),
+    Wgi(u64),
+    Hid(u64),
+}
+
+impl DevicePin {
+    /// Parses a pin token: `xinput:0..3`, `wgi:<hex>`, or `hid:<hex>`.
+    pub fn parse(raw: &str) -> Option<DevicePin> {
+        let s = raw.trim().to_ascii_lowercase();
+        let (kind, val) = s.split_once(':')?;
+        match kind {
+            "xinput" | "xi" => {
+                let slot: u32 = val.parse().ok()?;
+                (slot < 4).then_some(DevicePin::XInput(slot))
+            }
+            "wgi" => {
+                let id = u64::from_str_radix(val, 16).ok()?;
+                (id != 0).then_some(DevicePin::Wgi(id))
+            }
+            "hid" => {
+                let key = u64::from_str_radix(val, 16).ok()?;
+                (key != 0).then_some(DevicePin::Hid(key))
+            }
+            _ => None,
+        }
+    }
+
+    /// Canonical token for `--inputs` and `ui.json`.
+    pub fn to_token(self) -> String {
+        match self {
+            DevicePin::XInput(slot) => format!("xinput:{slot}"),
+            DevicePin::Wgi(id) => format!("wgi:{id:016x}"),
+            DevicePin::Hid(key) => format!("hid:{key:016x}"),
+        }
+    }
+}
+
+/// A live connected controller, wheel, or flight stick for the launcher UI device picker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceInfo {
+    /// Canonical pin token (`DevicePin::to_token`).
+    pub id: String,
+    /// Friendly name ("Xbox Wireless Controller", "Racing wheel", ...).
+    pub label: String,
+    /// Short badge ("XInput 1", "Extended #5", "PlayStation", "Wheel", "Flight", ...).
+    pub badge: String,
+    pub kind: DeviceKind,
+    pub style: Style,
+    /// Currently receiving input (button down, stick/wheel deflected, or trigger/pedal pressed).
+    pub active: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct State {
+    pub buttons: u32,
+    /// Left stick, -1..1, up positive.
+    pub lx: f32,
+    pub ly: f32,
+    /// Right stick, the same way.
+    pub rx: f32,
+    pub ry: f32,
+    /// Triggers, 0 (released) to 1.
+    pub lt: f32,
+    pub rt: f32,
+}
+
+impl State {
+    /// Whether a player is using the controller: a button down, or a stick or trigger
+    /// pushed past half way (a resting stick's drift doesn't count).
+    pub fn in_use(self) -> bool {
+        self.buttons != 0 || [self.lx, self.ly, self.rx, self.ry].iter().any(|v| v.abs() > 0.5) || self.lt > 0.5 || self.rt > 0.5
+    }
+
+    /// Like `in_use`, but ignores D-pad directions and Left Stick movement so
+    /// navigating overlay/shell UI with a controller doesn't light it up as active.
+    pub fn in_use_non_nav(self) -> bool {
+        let non_dir = self.buttons & !(UP | DOWN | LEFT | RIGHT);
+        non_dir != 0 || self.rx.abs() > 0.5 || self.ry.abs() > 0.5 || self.lt > 0.5 || self.rt > 0.5
+    }
+
+    /// The buttons, with the stick as the d-pad (`stick`, from rest).
+    pub fn with_stick(self) -> u32 {
+        self.buttons | self.stick(0)
+    }
+
+    /// The stick as one d-pad direction: the axis pushed further, so a diagonal push
+    /// doesn't press two (and switch a tab while moving down a list). It presses past
+    /// half way and lets go under 0.35, so a stick resting near the line doesn't flicker
+    /// between pressed and not. `held`: the direction it gave at the last poll.
+    pub fn stick(self, held: u32) -> u32 {
+        let along = |d: u32| match d {
+            UP => self.ly,
+            DOWN => -self.ly,
+            LEFT => -self.lx,
+            RIGHT => self.lx,
+            _ => 0.0,
+        };
+        if held != 0 && along(held) > 0.35 {
+            return held;
+        }
+        let (x, y) = if self.lx.abs() >= self.ly.abs() { (self.lx, 0.0) } else { (0.0, self.ly) };
+        match () {
+            _ if x > 0.5 => RIGHT,
+            _ if x < -0.5 => LEFT,
+            _ if y > 0.5 => UP,
+            _ if y < -0.5 => DOWN,
+            _ => 0,
+        }
+    }
+}
+
+/// Appends `" #1"`, `" #2"`, ... to any controllers that share an identical display
+/// label so multiple identical gamepads are distinguishable in the sidebar and live panes.
+fn disambiguate_device_labels(devs: &mut [DeviceInfo]) {
+    let mut counts = std::collections::HashMap::<String, usize>::new();
+    for d in devs.iter() {
+        *counts.entry(d.label.clone()).or_insert(0) += 1;
+    }
+    let mut seen = std::collections::HashMap::<String, usize>::new();
+    for d in devs.iter_mut() {
+        if counts.get(&d.label).copied().unwrap_or(0) > 1 {
+            let n = seen.entry(d.label.clone()).or_insert(0);
+            *n += 1;
+            d.label = format!("{} #{}", d.label, *n);
+        }
+    }
+}
+
+/// `XInputGetStateEx`'s state: `XINPUT_STATE` and a DWORD of padding (20 bytes; a 16-byte
+/// `XINPUT_STATE` buffer is overrun).
+const STATE_LEN: usize = 20;
+
+type GetStateFn = unsafe extern "system" fn(u32, *mut [u8; STATE_LEN]) -> u32;
+
+/// One controller read on a thread of its own: a HID device on Windows, an evdev one on
+/// Linux. The thread writes `state` and clears `alive` when the device goes.
+pub(crate) struct Hid {
+    pub(crate) path: String,
+    pub(crate) vid: u16,
+    pub(crate) pid: u16,
+    /// Its product name, as the device gives it ("" for none).
+    pub(crate) product: String,
+    pub(crate) style: Style,
+    pub(crate) kind: DeviceKind,
+    pub(crate) state: Arc<Mutex<State>>,
+    pub(crate) alive: Arc<AtomicBool>,
+    /// Home was down at the last poll, or hasn't been seen up yet.
+    pub(crate) home: bool,
+    /// The direction its stick gave at the last poll (`State::stick`).
+    pub(crate) stick: u32,
+    /// Its keys for the game's hook: by its serial number (`input_shm::hid_key`, 0 when
+    /// it has none) and by where it's plugged in (`input_shm::hid_instance_key`, 0 when
+    /// its path isn't a HID one). `key` picks one.
+    pub(crate) serial_key: u64,
+    pub(crate) inst_key: u64,
+}
+
+impl Hid {
+    /// The key the game's hook knows this device by: its serial's, unless it has none
+    /// or another device in `all` has the same (two identical pads with one serial
+    /// number), then where it's plugged in. 0 when neither can be had.
+    pub(crate) fn key(&self, all: &[Hid]) -> u64 {
+        let shared = all.iter().any(|o| !Arc::ptr_eq(&o.alive, &self.alive) && o.alive.load(Ordering::Relaxed) && o.serial_key == self.serial_key);
+        if self.serial_key != 0 && !shared { self.serial_key } else { self.inst_key }
+    }
+}
+
+/// One controller as the last poll read it (`Pads::readings`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reading {
+    /// "XInput slot 0", "HID 054c:0ce6": the log's name for it.
+    pub name: String,
+    pub style: Style,
+    pub kind: DeviceKind,
+    /// Its buttons (the stick not folded in), sticks and triggers.
+    pub state: State,
+    /// An XInput pad: its slot and its `XINPUT_GAMEPAD` as XInput gave it.
+    pub xinput: Option<(u32, [u8; 12])>,
+    /// A HID pad's key (`input_shm::hid_key`); 0 for none, or when another pad read has
+    /// the same one (two pads of a model without serial numbers can't be told apart).
+    pub hid_key: u64,
+    /// Stable `Windows.Gaming.Input` device identifier (`wgi_stable_id`, 0 when none).
+    pub wgi_id: u64,
+    /// True only while this seat's initial first-use claim button press is still active
+    /// (cleared on release, after 2 s, or on swap/pre-seat/HID re-correlation).
+    pub claim_press: bool,
+}
+
+/// How long `Threads::stop_all` waits for its threads before leaving the rest to end by
+/// themselves (each checks `stop` after its next read).
+const STOP_WAIT: Duration = Duration::from_millis(500);
+/// Matches `OPENING_WITHIN_MS` in the hook: how long a first-use claim press stays eligible.
+const CLAIM_PRESS_WINDOW: Duration = Duration::from_secs(2);
+
+/// The threads reading controllers: a flag that asks them to end, and their handles,
+/// joined by `stop_all` (which `Pads` calls when it's dropped).
+pub(crate) struct Threads {
+    stop: AtomicBool,
+    handles: Mutex<Vec<JoinHandle<()>>>,
+}
+
+impl Threads {
+    pub(crate) fn new() -> Arc<Threads> {
+        Arc::new(Threads { stop: AtomicBool::new(false), handles: Mutex::new(Vec::new()) })
+    }
+
+    /// Whether the threads have been asked to end.
+    pub(crate) fn stopping(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+
+    /// Runs `f` on a thread of its own, kept to be joined; false (nothing started) once
+    /// stopping, or when the thread can't start.
+    pub(crate) fn spawn(&self, name: &str, f: impl FnOnce() + Send + 'static) -> bool {
+        if self.stopping() {
+            return false;
+        }
+        let Ok(t) = std::thread::Builder::new().name(name.into()).spawn(f) else { return false };
+        let mut handles = self.handles.lock().unwrap_or_else(|e| e.into_inner());
+        // The ones that ended (their device went) are joined as new ones start.
+        let (done, running): (Vec<_>, Vec<_>) = std::mem::take(&mut *handles).into_iter().partition(|t| t.is_finished());
+        *handles = running;
+        handles.push(t);
+        drop(handles);
+        for t in done {
+            let _ = t.join();
+        }
+        true
+    }
+
+    /// Asks every thread to end, wakes the ones blocked reading a quiet device, and
+    /// waits for them (at most `wait`). Whether all of them ended.
+    pub(crate) fn stop_all(&self, wait: Duration) -> bool {
+        self.stop.store(true, Ordering::Release);
+        let until = Instant::now() + wait;
+        let mut handles = std::mem::take(&mut *self.handles.lock().unwrap_or_else(|e| e.into_inner()));
+        loop {
+            let (done, running): (Vec<_>, Vec<_>) = handles.into_iter().partition(|t| t.is_finished());
+            for t in done {
+                let _ = t.join();
+            }
+            handles = running;
+            if handles.is_empty() {
+                return true;
+            }
+            if Instant::now() >= until {
+                // Left to end by themselves at their next read.
+                return false;
+            }
+            for t in &handles {
+                wake(t);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+/// Ends a reader's blocked `ReadFile` (it then sees `stop`). One between reads isn't
+/// blocked: it sees `stop` itself, and this is tried again until it has ended.
+#[cfg(windows)]
+fn wake(t: &JoinHandle<()>) {
+    use std::os::windows::io::AsRawHandle;
+    unsafe { windows_sys::Win32::System::IO::CancelSynchronousIo(t.as_raw_handle() as _) };
+}
+
+/// Linux's readers wait in `poll` with a timeout, and see `stop` by themselves.
+#[cfg(not(windows))]
+fn wake(_t: &JoinHandle<()>) {}
+
+/// Which controller a seat holds (`Pads::readings`): an XInput slot, or a HID (evdev)
+/// device by where it's plugged in and, when it has one no other device shares, its
+/// serial number's key (`input_shm::hid_key`). The serial finds a pad again after it
+/// was plugged back in elsewhere, or came back over Bluetooth on another path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Seat {
+    XInput(u32),
+    Wgi(u64),
+    Device { path: String, serial: u64 },
+}
+
+impl Seat {
+    /// Whether `other` is the same controller: the same slot, WGI id, path, or serial.
+    fn same(&self, other: &Seat) -> bool {
+        match (self, other) {
+            (Seat::XInput(a), Seat::XInput(b)) => a == b,
+            (Seat::Wgi(a), Seat::Wgi(b)) => a == b,
+            (Seat::Device { path: p, serial: s }, Seat::Device { path: q, serial: t }) => p == q || (*s != 0 && s == t),
+            _ => false,
+        }
+    }
+}
+
+/// Whether a seat may be given to a controller used for the first time (`Pads::set_open`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Open {
+    /// Yes: a player who plays with a controller, or may.
+    Yes,
+    /// Only when no `Yes` seat is free: a player who may use a controller but has been
+    /// playing with the keyboard and mouse.
+    Later,
+    /// Never: a player on the keyboard and mouse, or a copy that ended.
+    No,
+}
+
+/// Whether two controllers' states read as one pad's seen twice: either matching non-zero
+/// buttons, or matching decisive analog stick/trigger deflection when no buttons are down.
+fn state_alike(a: State, b: State) -> bool {
+    if a.buttons != 0 || b.buttons != 0 {
+        return a.buttons != 0 && a.buttons == b.buttons;
+    }
+    const TOL: f32 = 0.2;
+    a.in_use()
+        && b.in_use()
+        && (a.lx - b.lx).abs() <= TOL
+        && (a.ly - b.ly).abs() <= TOL
+        && (a.rx - b.rx).abs() <= TOL
+        && (a.ry - b.ry).abs() <= TOL
+        && (a.lt - b.lt).abs() <= TOL
+        && (a.rt - b.rt).abs() <= TOL
+}
+
+/// Polls a twin may disagree with its pad in a row before it counts as a controller of
+/// its own (about half a second): a second player who pressed the same button at the
+/// same moment as the first, and was taken for the first's pad seen twice.
+const TWIN_DISAGREES: u32 = 15;
+
+/// A controller seen since `Pads` started, and what the last poll read of it.
+#[derive(Clone, Debug)]
+struct Known {
+    id: Seat,
+    /// "XInput slot 0", "HID 054c:0ce6": the log's name for it.
+    name: String,
+    style: Style,
+    /// In use at the last poll (`State::in_use`).
+    used: bool,
+    buttons: u32,
+    /// The poll at which a button went down or a stick/trigger crossed into use (`Pads::polls`).
+    active_at: u64,
+    /// Another controller this one is the same pad as (a remapper's virtual pad for a
+    /// real one, or the real one under a remapper's): it takes no seat of its own.
+    twin_of: Option<Seat>,
+    /// Polls in a row it disagreed with that pad (`TWIN_DISAGREES`).
+    disagrees: u32,
+}
+
+/// An XInput controller's HID side (`&IG_` in its path), read only to correlate each
+/// XInput slot `0..3` with its exact `hid_instance_key` (never exposed as a separate seat).
+#[cfg(windows)]
+struct IgHid {
+    path: String,
+    vid: u16,
+    pid: u16,
+    product: String,
+    ig_index: Option<u8>,
+    inst_key: u64,
+    state: Arc<Mutex<State>>,
+    alive: Arc<AtomicBool>,
+}
+
+/// One controller as this poll read it.
+struct Live {
+    id: Seat,
+    pin: DevicePin,
+    name: String,
+    style: Style,
+    kind: DeviceKind,
+    state: State,
+    /// Its stick as a d-pad direction (`State::stick`).
+    dir: u32,
+    /// Home went down (after it was seen up).
+    home: bool,
+}
+
+/// What one seat holds now, for the overlay's list of this PC's players.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SeatInfo {
+    pub style: Style,
+    /// "XInput slot 0", "HID 054c:0ce6".
+    pub name: String,
+    /// Connected now (a seat keeps a controller that went away, for its return).
+    pub here: bool,
+}
+
+pub struct Pads {
+    xinput: Option<GetStateFn>,
+    /// Each seat's controller, None for a seat no controller holds: a controller's index
+    /// in `per` and `readings` is its seat. In a split-screen session seat `k` is pane
+    /// `k`'s (`set_open`); a copy alone hands seats out in the order controllers are
+    /// first used.
+    seats: Vec<Option<Seat>>,
+    /// When each seat was claimed by an in-game button press (`first_use`), cleared once
+    /// buttons return to rest, after `CLAIM_PRESS_WINDOW`, or on non-claim seat changes.
+    claim_press: Vec<Option<Instant>>,
+    /// Boot-placed `Auto` seats waiting on first real input (`tentative[k] == true`):
+    /// still eligible to migrate to another open seat if their pane plays KB/M first.
+    tentative: Vec<bool>,
+    /// Live connected controller count observed on the last `place()` call.
+    last_live_count: usize,
+    /// Which seats a controller used for the first time may take (`set_open`); empty:
+    /// any, a new one at the end when they're all held.
+    open: Vec<Open>,
+    /// Specific physical devices pinned per seat (`set_pins`).
+    pins: Vec<Option<DevicePin>>,
+    /// Seats explicitly configured for a controller (`set_explicit_pads`): pre-seated
+    /// once the device scan finishes if unambiguous.
+    explicit_pads: Vec<bool>,
+    /// Every controller seen, seated or not.
+    known: Vec<Known>,
+    /// Polls so far (`Known::pressed_at`).
+    polls: u64,
+    /// When each XInput slot was last tried while disconnected (a call on an empty slot
+    /// is slow, so those are tried every two seconds).
+    tried: [Option<Instant>; 4],
+    connected: [bool; 4],
+    /// Cached product names for connected XInput slots (resolved lazily on connect).
+    x_products: [Option<String>; 4],
+    /// Cached `(vid, pid)` from `XInputGetCapabilitiesEx` per XInput slot.
+    x_ids: [Option<(u16, u16)>; 4],
+    /// Correlated `&IG_` HID instance key per XInput slot (0 when unknown), and whether
+    /// it was verified uniquely or via live input rather than assigned tentatively.
+    x_hid_keys: [u64; 4],
+    x_hid_locked: [bool; 4],
+    /// Background readers for `&IG_` HID sides used only to pair XInput slots with their
+    /// Raw Input / HID device identity.
+    #[cfg(windows)]
+    x_ig: Arc<Mutex<Vec<IgHid>>>,
+    /// Logged once when WGI overflow activates or boot pre-seating defers to first use.
+    wgi_overflow_logged: bool,
+    preseat_defer_logged: bool,
+    /// Extended Xbox / GIP controllers via `Windows.Gaming.Input` (for 5+ controllers).
+    wgi: WgiPads,
+    wgi_snap: Vec<WgiPad>,
+    wgi_stick: HashMap<u64, u32>,
+    hid: Arc<Mutex<Vec<Hid>>>,
+    last_scan: Option<Instant>,
+    /// The scan running now, if one is (one at a time).
+    scan: Option<JoinHandle<()>>,
+    /// The scan's and the readers' threads, stopped and joined when this is dropped.
+    threads: Arc<Threads>,
+    /// What each XInput slot read at the last poll (`readings`), decoded and as it came.
+    x_state: [State; 4],
+    x_raw: [[u8; 12]; 4],
+    /// The first HID scan has finished (until then `found` may be missing HID pads).
+    scanned: Arc<AtomicBool>,
+    pub style: Style,
+    last_buttons: u32,
+    /// Home was down at the last poll, or hasn't been seen up yet, per XInput slot.
+    x_home: [bool; 4],
+    /// The direction each XInput pad's stick gave at the last poll (`State::stick`).
+    x_stick: [u32; 4],
+    /// Each seat's controller's buttons at the last poll, the stick folded into the
+    /// d-pad (0 for one away now): a split-screen player's overlay reads their own.
+    pub per: Vec<u32>,
+    /// The buttons of the controllers in use that hold no seat (more controllers than
+    /// players, or none of the seats open): the focused player's overlay reads them.
+    pub spare: u32,
+    /// Every controller whose Home went down since the last poll: its seat (None for one
+    /// without) and its name for the log (two players can press at once).
+    pub homes: Vec<(Option<usize>, String)>,
+    /// Controllers that took a seat during the last poll: `(seat, name)`.
+    pub newly_seated: Vec<(usize, String)>,
+    /// Tentative boot-placed Auto seats confirmed by first real input during the last poll.
+    pub newly_confirmed: Vec<(usize, String)>,
+    /// What the last poll decided about seats besides that, for the game's log: a
+    /// controller taken for another one seen twice, a seat handed on.
+    pub notes: Vec<String>,
+}
+
+impl Pads {
+    pub fn new() -> Pads {
+        Pads {
+            xinput: xinput(),
+            seats: Vec::new(),
+            claim_press: Vec::new(),
+            tentative: Vec::new(),
+            last_live_count: 0,
+            open: Vec::new(),
+            pins: Vec::new(),
+            explicit_pads: Vec::new(),
+            known: Vec::new(),
+            polls: 0,
+            tried: [None; 4],
+            connected: [false; 4],
+            x_products: Default::default(),
+            x_ids: [None; 4],
+            x_hid_keys: [0; 4],
+            x_hid_locked: [false; 4],
+            #[cfg(windows)]
+            x_ig: Arc::new(Mutex::new(Vec::new())),
+            wgi_overflow_logged: false,
+            preseat_defer_logged: false,
+            wgi: WgiPads::start(),
+            wgi_snap: Vec::new(),
+            wgi_stick: HashMap::new(),
+            hid: Arc::new(Mutex::new(Vec::new())),
+            last_scan: None,
+            scan: None,
+            threads: Threads::new(),
+            x_state: [State::default(); 4],
+            x_raw: [[0; 12]; 4],
+            scanned: Arc::new(AtomicBool::new(false)),
+            style: Style::Xbox,
+            last_buttons: 0,
+            x_home: [true; 4],
+            x_stick: [0; 4],
+            per: Vec::new(),
+            spare: 0,
+            homes: Vec::new(),
+            newly_seated: Vec::new(),
+            newly_confirmed: Vec::new(),
+            notes: Vec::new(),
+        }
+    }
+
+
+}
+
+impl Drop for Pads {
+    /// Stops the scan and the readers, and waits for them.
+    fn drop(&mut self) {
+        self.threads.stop.store(true, Ordering::Release);
+        if let Some(t) = self.scan.take() {
+            let _ = t.join();
+        }
+        self.threads.stop_all(STOP_WAIT);
+    }
+}
+
+
+/// The buttons in `b`, by name.
+pub fn names(b: u32) -> String {
+    let all = [
+        (SOUTH, "A/Cross"),
+        (EAST, "B/Circle"),
+        (WEST, "X/Square"),
+        (NORTH, "Y/Triangle"),
+        (LB, "LB"),
+        (RB, "RB"),
+        (BACK, "View/Create"),
+        (START, "Menu/Options"),
+        (HOME, "Home/Guide/PS"),
+        (LSTICK, "L3"),
+        (RSTICK, "R3"),
+        (UP, "Up"),
+        (DOWN, "Down"),
+        (LEFT, "Left"),
+        (RIGHT, "Right"),
+    ];
+    let v: Vec<&str> = all.iter().filter(|(x, _)| b & x != 0).map(|(_, n)| *n).collect();
+    if v.is_empty() { "-".into() } else { v.join(" + ") }
+}

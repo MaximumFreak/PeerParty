@@ -1,0 +1,656 @@
+use super::app_actions::*;
+use super::*;
+use crate::host::raster::{Canvas, Textures};
+
+fn game(name: &str, source: Source) -> Game {
+    let exe = PathBuf::from(format!(r"C:\Games\{name}\{}.exe", name.replace(' ', "")));
+    Game { name: name.into(), dir: exe.parent().unwrap().to_path_buf(), exe, source, cover: None, art: None }
+}
+
+#[test]
+fn the_window_remembers_its_place_and_keeps_it_through_maximize_and_minimize() {
+    let mut info = egui::ViewportInfo::default();
+    assert_eq!(window_place(None, &info), None, "not known yet");
+    info.outer_rect = Some(Rect::from_min_size(pos2(100.4, 50.0), vec2(1408.0, 900.0)));
+    info.inner_rect = Some(Rect::from_min_size(pos2(108.0, 81.0), vec2(1392.0, 861.0)));
+    info.maximized = Some(false);
+    let placed = window_place(None, &info).unwrap();
+    assert_eq!(placed, store::WindowPlace { x: 100.0, y: 50.0, w: 1392.0, h: 861.0, maximized: false });
+
+    info.maximized = Some(true);
+    info.outer_rect = Some(Rect::from_min_size(pos2(-8.0, -8.0), vec2(2768.0, 1120.0)));
+    assert_eq!(window_place(Some(placed), &info), Some(store::WindowPlace { maximized: true, ..placed }), "the size to go back to stays");
+
+    info.minimized = Some(true);
+    assert_eq!(window_place(Some(placed), &info), None, "a minimized window's place says nothing");
+}
+
+#[test]
+fn a_reason_line_is_said_in_words_and_anything_else_is_shown_as_it_is() {
+    let said = why_text("peerparty: C:\\x.exe: The system cannot find the file specified. (os error 2)\npeerparty-why: missing\tC:\\x.exe\n");
+    assert_eq!(said.as_deref(), Some(t!("why.missing", path = "C:\\x.exe").as_str()));
+    let said = why_text("peerparty: game exited after 0.2 s with exit code 1 (0x00000001)\npeerparty-why: exit\t0x00000001\n");
+    assert_eq!(said.as_deref(), Some(t!("why.exit", code = "0x00000001").as_str()));
+    // A reason this window doesn't know: the English line.
+    assert_eq!(why_text("peerparty: something new\npeerparty-why: later\t\n").as_deref(), Some("something new"));
+    assert_eq!(why_text("\n"), None);
+}
+
+/// A game whose found program changed (a tool beside it was taken for it before)
+/// keeps its options and Hide; a game added by hand owns no folder.
+#[test]
+fn options_follow_a_better_pick() {
+    let found = PathBuf::from(r"C:\Games\Mallet Keep II\MK2.exe");
+    let games = vec![
+        Game { name: "Mallet Keep II".into(), dir: found.parent().unwrap().to_path_buf(), exe: found.clone(), source: Source::Folder, cover: None, art: None },
+        scan::loose(Path::new(r"C:\Loose\Thing.exe"), Source::Added),
+    ];
+    let old = store::key_of(Path::new(r"C:\Games\Mallet Keep II\EDITOR.exe"));
+    let loose_tool = store::key_of(Path::new(r"C:\Loose\sub\Tool.exe"));
+    let mut s = Settings::default();
+    s.games.insert(old.clone(), GameOptions { players: 2, exe: Some(found.clone()), ..GameOptions::default() });
+    s.games.insert(loose_tool.clone(), GameOptions { players: 3, ..GameOptions::default() });
+    s.hidden.push(old.clone());
+    assert_eq!(owner(&games, &old), Some(store::key_of(&found)));
+    assert_eq!(owner(&games, &store::key_of(&found)), None, "a game's own program is its own");
+    assert_eq!(owner(&games, &loose_tool), None);
+    assert!(rekey_moved(&mut s, &games));
+    let o = &s.games[&store::key_of(&found)];
+    assert_eq!((o.players, o.exe.clone()), (2, None), "the pick by hand is now the one found");
+    assert!(!s.games.contains_key(&old));
+    assert_eq!(s.games[&loose_tool].players, 3);
+    assert_eq!(s.hidden, [store::key_of(&found)]);
+    assert!(!rekey_moved(&mut s, &games), "once");
+}
+
+fn sample() -> Vec<Game> {
+    [
+        ("Lantern Keep", Source::Steam),
+        ("Orbit Couriers", Source::Epic),
+        ("Moss and Mortar", Source::Gog),
+        ("Tidewatch", Source::Folder),
+        ("Paper Comets", Source::Steam),
+        ("Glasshouse Derby", Source::Xbox),
+        ("Night Market Heist", Source::Folder),
+        ("Cinder Valley", Source::Steam),
+        ("Quiet Harbor", Source::Folder),
+        ("Starfall Arcade", Source::Epic),
+        ("Foxglove Rally", Source::Steam),
+        ("Brick Signal", Source::Folder),
+    ]
+    .into_iter()
+    .map(|(n, s)| game(n, s))
+    .collect()
+}
+
+/// A search looks through All whatever filter is picked (Hidden searches the hidden
+/// games), and picking another filter clears it.
+#[test]
+fn a_search_looks_through_all() {
+    let ctx = egui::Context::default();
+    let mut app = App::with(ctx, Settings { onboarded: true, ..Settings::default() }, false);
+    app.lib.scanned = sample();
+    app.rebuild();
+    let names = |a: &App| a.visible().into_iter().map(|i| a.lib.entries[i].name.clone()).collect::<Vec<_>>();
+    let tide = store::key_of(&app.lib.entries.iter().find(|g| g.name == "Tidewatch").unwrap().exe);
+    app.lib.recent = HashMap::from([(tide.clone(), 1)]);
+    app.lib.category = Category::Recent;
+    assert_eq!(names(&app), ["Tidewatch"]);
+    app.lib.search = "lantern".into();
+    assert_eq!(app.lib.shown(), Category::All);
+    assert_eq!(names(&app), ["Lantern Keep"], "found outside Recent");
+    app.lib.category = Category::Source(Source::Epic);
+    assert_eq!(names(&app), ["Lantern Keep"], "found outside Epic");
+    app.lib.pick_category(Category::All);
+    assert_eq!(app.lib.search, "lantern", "All keeps the search");
+    app.lib.pick_category(Category::Recent);
+    assert!(app.lib.search.is_empty(), "another filter clears it");
+    assert_eq!(names(&app), ["Tidewatch"]);
+    // Hidden: the search stays among the hidden games.
+    app.settings.hidden.push(tide);
+    app.lib.pick_category(Category::Hidden);
+    app.lib.search = "tide".into();
+    assert_eq!(names(&app), ["Tidewatch"]);
+    app.lib.search = "lantern".into();
+    assert!(names(&app).is_empty());
+}
+
+#[test]
+fn bat_args_are_quoted_for_cmd_and_the_c_runtime() {
+    assert_eq!(bat_arg("-windowed"), "-windowed");
+    assert_eq!(bat_arg(""), r#""""#);
+    assert_eq!(bat_arg(r"C:\Games\Rock & Stone\x.exe"), r#""C:\Games\Rock & Stone\x.exe""#);
+    // A backslash before the closing quote is doubled; one not before a quote isn't.
+    assert_eq!(bat_arg(r"-dir=C:\My Saves\"), r#""-dir=C:\My Saves\\""#);
+    assert_eq!(bat_arg(r"C:\Saves\"), r"C:\Saves\");
+    assert_eq!(bat_arg("100%"), "100%%");
+    // A quote inside: escaped for the C runtime, and everything cmd would act on
+    // (the quotes too) carries a caret.
+    assert_eq!(bat_arg(r#"a"&x&"b"#), r#"^"a\^"^&x^&\^"b^""#);
+    assert_eq!(bat_arg(r#"say \"hi\""#), r#"^"say \\\^"hi\\\^"^""#);
+    // A line break would end the command; it is left out.
+    assert_eq!(bat_arg("one\r\ntwo"), "onetwo");
+    assert_eq!(bat_arg("a\tb"), "\"a\tb\"");
+}
+
+/// The test binary stands in for peerparty.exe in `a_bat_passes_its_arguments_intact`:
+/// started with PEERPARTY_TEST_ARGV naming a folder, it writes the arguments it was
+/// given there and exits, before the test harness would read them as test names.
+#[cfg(windows)]
+#[used]
+#[unsafe(link_section = ".CRT$XCU")]
+static ARGV_ECHO: extern "C" fn() = argv_echo;
+
+#[cfg(windows)]
+extern "C" fn argv_echo() {
+    let Some(dir) = std::env::var_os("PEERPARTY_TEST_ARGV") else { return };
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let path = Path::new(&dir).join(format!("{}.json", std::process::id()));
+    let tmp = path.with_extension("tmp");
+    let _ = std::fs::write(&tmp, serde_json::to_string(&args).unwrap_or_default()).and_then(|_| std::fs::rename(&tmp, &path));
+    std::process::exit(0);
+}
+
+/// The .bat files the launcher writes, run by cmd: every argument arrives as it was
+/// meant, in one start and in two (`start`), and nothing in a name or an argument
+/// runs as a command of its own.
+#[cfg(windows)]
+#[test]
+fn a_bat_passes_its_arguments_intact() {
+    use std::os::windows::process::CommandExt;
+    let dir = std::env::temp_dir().join(format!("peerparty-bat-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let marker = dir.join("ran.txt");
+    let inject = format!("echo x>{}", marker.display());
+    assert!(!marker.display().to_string().contains(' '), "the test folder has a space in it: {}", marker.display());
+    let exe = std::env::current_exe().unwrap();
+    let cases: Vec<Vec<String>> = vec![
+        vec![r"C:\Games\Lantern Keep\LanternKeep.exe".into()],
+        vec![r"C:\Games\Rock & Stone\x.exe".into(), "-windowed".into()],
+        vec![r"C:\Games\x.exe".into(), r"-savedir=C:\My Saves\".into(), "-next".into()],
+        vec![r"C:\Games\x.exe".into(), r"C:\Saves\".into(), r"\\server\share\".into()],
+        vec![r"C:\Games\x.exe".into(), format!(r#"a"&{inject}&"b"#)],
+        vec![r"C:\Games\x.exe".into(), format!(r#"-name="a" & {inject} & rem ""#)],
+        vec![r"C:\Games\x.exe".into(), r#"say \"hi\" \\"#.into(), r#"end\""#.into(), "\"".into()],
+        vec![r"C:\Games\x.exe".into(), "%USERNAME%".into(), "100%".into(), "%".into(), "".into()],
+        vec![r"C:\Games\x.exe".into(), "^caret^".into(), "(paren)".into(), "<in>|out".into(), "!bang!".into(), "a,b;c=d".into()],
+        vec![r"C:\Games\Nachtmarkt Größe\名前.exe".into(), "tab\there".into()],
+    ];
+    let bat = dir.join("start.bat");
+    for (i, args) in cases.iter().enumerate() {
+        for second in [None, Some(0)] {
+            std::fs::write(&bat, bat_file(&format!("Rock & {inject} ^ 100%"), &bat_text(&exe.display().to_string()), args, second)).unwrap();
+            // Copies made with `start` run on their own: wait for both.
+            let want = if second.is_some() { 2 } else { 1 };
+            // Windows now and then fails to start a process while the other tests
+            // start theirs (0xC0000142, a DLL's start-up failed): that copy is
+            // missing, not wrong, and the case is run again. A wrong argument or a
+            // command that ran fails at once.
+            for attempt in 1..=3 {
+                let out = dir.join(format!("out-{i}-{}-{attempt}", second.is_some()));
+                std::fs::create_dir_all(&out).unwrap();
+                // With no console of its own: a console made for each run costs
+                // seconds on some PCs.
+                let status = Command::new("cmd")
+                    .creation_flags(0x0800_0000)
+                    .args(["/d", "/c"])
+                    .arg(&bat)
+                    .env("PEERPARTY_TEST_ARGV", &out)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .unwrap();
+                let until = Instant::now() + Duration::from_secs(10);
+                let got = loop {
+                    let got: Vec<PathBuf> = std::fs::read_dir(&out).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+                    if got.len() >= want || Instant::now() > until {
+                        break got;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                };
+                for p in &got {
+                    let seen: Vec<String> = serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
+                    assert_eq!(&seen, args, "case {i} ({second:?})");
+                }
+                assert!(!marker.exists(), "case {i} ({second:?}): an argument ran as a command");
+                if status.success() && got.len() == want {
+                    break;
+                }
+                assert!(attempt < 3, "case {i} ({second:?}): cmd exited with {status}, {} of {want} copies started", got.len());
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Draws the window in a few states to PNGs (in PEERPARTY_PREVIEW_DIR, when set),
+/// through the overlay's software renderer, and checks each draws something.
+/// A problem's snack stays until it's clicked; a good one goes by itself.
+#[test]
+fn a_problem_stays_until_dismissed() {
+    crate::i18n::set("en");
+    let ctx = egui::Context::default();
+    theme::install_fonts(&ctx);
+    let mut app = App::with(ctx.clone(), Settings { onboarded: true, ..Settings::default() }, false);
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut t = 0.0;
+    let mut run = |app: &mut App, events: Vec<egui::Event>| {
+        t += 0.5;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
+            time: Some(t),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            eframe::App::logic(app, &ui.ctx().clone(), &mut frame);
+            eframe::App::ui(app, ui, &mut frame);
+        });
+        out.textures_delta.clear();
+    };
+    let long_ago = Instant::now().checked_sub(Duration::from_secs(120)).unwrap();
+    app.say("saved", true);
+    app.snack.as_mut().unwrap().at = long_ago;
+    run(&mut app, vec![]);
+    assert!(app.snack.is_none(), "a good snack goes after a while");
+    app.say("couldn't fix the firewall", false);
+    app.snack.as_mut().unwrap().at = long_ago;
+    run(&mut app, vec![]);
+    run(&mut app, vec![]);
+    assert!(app.snack.is_some(), "a problem stays");
+    let rect: Rect = ctx.data(|d| d.get_temp(egui::Id::unique("snack-rect"))).unwrap();
+    let at = rect.right_center() - vec2(20.0, 0.0);
+    let click = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    run(&mut app, vec![egui::Event::PointerMoved(at), click(true)]);
+    run(&mut app, vec![click(false)]);
+    assert!(app.snack.is_none(), "a click dismisses it");
+}
+
+/// Every card in the grid answers the pointer: hovered and clicked at its middle, it's
+/// the one selected, with no game selected yet and with one (its page open) beside.
+#[test]
+fn every_card_in_the_grid_takes_a_click() {
+    crate::i18n::set("en");
+    let ctx = egui::Context::default();
+    theme::install_fonts(&ctx);
+    let mut app = App::with(ctx.clone(), Settings { onboarded: true, ..Settings::default() }, false);
+    let names = ["Lantern Keep", "Orbit Couriers", "Moss and Mortar", "Tidewatch", "Paper Comets", "Glasshouse Derby", "Night Market Heist", "Cinder Valley", "Quiet Harbor", "Starfall Arcade", "Foxglove Rally", "Copper Lagoon", "Hollow Pines", "Sundial Run", "Velvet Circuit"];
+    app.lib.scanned = names.iter().map(|n| game(n, Source::Steam)).collect();
+    app.lib.scanning = false;
+    app.rebuild();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut t = 0.0;
+    for size in [vec2(1280.0, 800.0), vec2(2048.0, 1100.0)] {
+        for start_selected in [false, true] {
+            app.lib.selected = start_selected.then(|| store::key_of(&app.lib.scanned[0].exe));
+            let mut run = |app: &mut App, events: Vec<egui::Event>| {
+                t += 0.2;
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), time: Some(t), events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    eframe::App::logic(app, &ui.ctx().clone(), &mut frame);
+                    eframe::App::ui(app, ui, &mut frame);
+                });
+                out.textures_delta.clear();
+            };
+            for _ in 0..3 {
+                run(&mut app, vec![]);
+            }
+            let mut missed = Vec::new();
+            for g in app.lib.scanned.clone() {
+                let key = store::key_of(&g.exe);
+                if !start_selected {
+                    app.lib.selected = None;
+                }
+                // Where it is now: a card not drawn this frame keeps an old place.
+                let id = egui::Id::unique(("card-rect", key.as_str()));
+                ctx.data_mut(|d| d.remove::<Rect>(id));
+                run(&mut app, vec![]);
+                let Some(rect) = ctx.data(|d| d.get_temp::<Rect>(id)) else { continue };
+                if rect.bottom() > size.y - 60.0 {
+                    continue;
+                }
+                let at = rect.center();
+                let click = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+                run(&mut app, vec![egui::Event::PointerMoved(at)]);
+                let over = format!("{:?}", ctx.layer_id_at(at));
+                run(&mut app, vec![click(true)]);
+                run(&mut app, vec![click(false)]);
+                run(&mut app, vec![egui::Event::PointerMoved(pos2(1.0, size.y - 1.0))]);
+                if app.lib.selected.as_deref() != Some(key.as_str()) {
+                    missed.push(format!("{} at {:?}: {over}", g.name, rect));
+                }
+            }
+            assert!(missed.is_empty(), "{size:?}, selected first {start_selected}: no answer from {missed:#?}");
+        }
+    }
+}
+
+/// Play's plan: with a copy running, exactly one copy more, with --multi-instance;
+/// with nothing running and two players, the second copy later. The command a .bat
+/// or the game's page shows has no --copy-saves.
+#[test]
+fn play_starts_one_copy_more() {
+    let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let one = s(&[r"C:\g\a.exe"]);
+    let two = s(&["--multi-instance", r"C:\g\a.exe"]);
+    assert_eq!(plan(one.clone(), 1, false, false, false), Plan { now: one.clone(), later: None });
+    assert_eq!(plan(two.clone(), 2, false, false, false), Plan { now: two.clone(), later: Some(two.clone()) });
+    for (cmd, players) in [(one.clone(), 1), (two.clone(), 2)] {
+        assert_eq!(plan(cmd, players, false, true, false), Plan { now: two.clone(), later: None }, "{players}");
+    }
+    assert_eq!(plan(one.clone(), 1, false, true, true), Plan { now: one, later: None }, "an Xbox app game: one copy");
+    // Split screen: one peerparty.exe runs all copies. Adding another copy while
+    // running strips the split flags and launches one --multi-instance copy.
+    let split = s(&["--split-screen", "--instances", "3", "--layout", "top2", "--no-kbm", "--no-sync", "--render-scale", "75", "--no-upscale", "--fps", "60", "--no-vram-budget", "--no-cpu-balance", "--monitor", "2", r"C:\g\a.exe"]);
+    assert_eq!(plan(split.clone(), 3, true, false, false), Plan { now: split.clone(), later: None });
+    assert_eq!(plan(split, 3, true, true, false), Plan { now: two, later: None });
+    let ctx = egui::Context::default();
+    let mut app = App::with(ctx, Settings { onboarded: true, ..Settings::default() }, false);
+    app.lib.scanned = sample();
+    app.rebuild();
+    let g = app.lib.entries[0].clone();
+    let o = GameOptions { players: 2, ..GameOptions::default() };
+    assert!(!app.command(&g, &o).iter().any(|a| a == "--copy-saves"));
+    let o_split = GameOptions { players: 4, split_screen: true, split_layout: "vertical".into(), ..GameOptions::default() };
+    let mut o_inputs = o_split.clone();
+    o_inputs.set_split_input(1, "kbm");
+    assert_eq!(o_inputs.split_inputs_arg().as_deref(), Some("auto,kbm,auto,auto"));
+    assert_eq!(o_split.split_inputs_arg(), None, "all auto: no --inputs");
+    o_inputs.players = 2;
+    o_inputs.set_split_input(3, "pad");
+    assert_eq!(o_inputs.split_inputs_arg().as_deref(), Some("auto,kbm"), "only the players there are");
+    let cmd = app.command(&g, &o_split);
+    assert_eq!(&cmd[..5], ["--split-screen", "--instances", "4", "--layout", "vertical"]);
+    assert!(!cmd.iter().any(|a| a == "--copy-saves"));
+    // 3 players default to the 2+1 layout; --no-kbm is emitted only when no player
+    // explicitly chose Keyboard and mouse.
+    let o3 = GameOptions { players: 3, split_screen: true, split_no_kbm: true, ..GameOptions::default() };
+    let cmd3 = app.command(&g, &o3);
+    assert_eq!(&cmd3[..6], ["--split-screen", "--instances", "3", "--layout", "top2", "--no-kbm"]);
+    let mut o3_kbm = o3.clone();
+    o3_kbm.set_split_input(0, "kbm");
+    assert!(!app.command(&g, &o3_kbm).iter().any(|a| a == "--no-kbm"));
+}
+
+/// Play with copy 2 waiting starts it now; Cancel drops it; and when the game's last
+/// copy closes first, it isn't started on its own.
+#[test]
+fn a_waiting_copy_can_go_now_or_not() {
+    crate::i18n::set("en");
+    let ctx = egui::Context::default();
+    let mut settings = Settings { onboarded: true, after_launch: "keep".into(), ..Settings::default() };
+    let mut app = App::with(ctx.clone(), settings.clone(), false);
+    app.lib.scanned = sample();
+    app.rebuild();
+    // Something harmless in peerparty.exe's place: it exits at once.
+    app.sessions.peerparty = PathBuf::from(r"C:\Windows\System32\where.exe");
+    let key = store::key_of(&app.lib.entries[0].exe);
+    settings.games.insert(key.clone(), GameOptions { players: 2, ..GameOptions::default() });
+    app.settings.games = settings.games.clone();
+    app.play(&key);
+    assert_eq!(app.sessions.sessions.len(), 1);
+    assert_eq!(app.sessions.pending.len(), 1);
+    assert!(!app.sessions.pending[0].args.iter().any(|a| a == "--copy-saves"));
+    // Too soon after the first: turned away. Then Play starts the waiting copy now.
+    app.play(&key);
+    assert_eq!((app.sessions.sessions.len(), app.sessions.pending.len()), (1, 1));
+    let long_ago = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
+    app.sessions.sessions[0].started = long_ago;
+    app.play(&key);
+    assert_eq!((app.sessions.sessions.len(), app.sessions.pending.len()), (2, 0));
+    assert_eq!(app.sessions.sessions[1].player, 2);
+    // Copies running with nothing pending: Play does not start another instance.
+    app.sessions.sessions[1].started = long_ago;
+    app.play(&key);
+    assert_eq!((app.sessions.sessions.len(), app.sessions.pending.len()), (2, 0));
+    // Cancel drops a waiting copy.
+    app.sessions.pending.push(PendingStart { at: Instant::now() + Duration::from_secs(30), key: key.clone(), name: "x".into(), args: vec![], player: 4 });
+    app.cancel_pending(&key);
+    assert!(app.sessions.pending.is_empty());
+    // The game's copies all close before copy 2's turn: it isn't started after.
+    app.sessions.pending.push(PendingStart { at: Instant::now() + Duration::from_secs(30), key: key.clone(), name: "x".into(), args: vec![], player: 4 });
+    for s in &app.sessions.sessions {
+        app.sessions.ended_tx.send((s.id, Some(0))).unwrap();
+    }
+    app.tick();
+    assert!(app.sessions.sessions.is_empty());
+    assert!(app.sessions.pending.is_empty(), "nothing starts on its own after everything closed");
+}
+
+/// A split-screen session counts all its players as running.
+#[test]
+fn a_sessions_players_are_all_running() {
+    let ctx = egui::Context::default();
+    let mut app = App::with(ctx, Settings { onboarded: true, ..Settings::default() }, false);
+    let at = Instant::now();
+    app.sessions.sessions.push(Session { id: 3, key: "k".into(), name: "x".into(), player: 1, split_players: 3, started: at, stderr: Arc::default(), pid: 0 });
+    assert_eq!(app.sessions.running("k"), vec![1, 2, 3]);
+}
+
+#[test]
+fn window_renders() {
+    let dir = std::env::var_os("PEERPARTY_PREVIEW_DIR");
+    crate::i18n::set(&std::env::var("PEERPARTY_LANG").unwrap_or_else(|_| "en".into()));
+    let ctx = egui::Context::default();
+    theme::install_fonts(&ctx);
+    theme::apply(&ctx);
+    let mut settings = Settings { onboarded: true, ..Settings::default() };
+    settings.prefs.room = peerparty_core::inet::RoomCode::generate().to_string();
+    let mut app = App::with(ctx.clone(), settings, false);
+    app.checks.firewall = crate::firewall::Checker::letting_everything_in();
+    app.lib.scanned = sample();
+    app.rebuild();
+    app.lib.category = Category::All;
+    let (w, h) = std::env::var("PEERPARTY_PREVIEW_SIZE")
+        .ok()
+        .and_then(|s| s.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))))
+        .unwrap_or((1440usize, 900usize));
+    let mut tex = Textures::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut t = 0.0;
+    let scenes: [(&str, &dyn Fn(&mut App)); 16] = [
+        ("library", &|a: &mut App| a.lib.selected = None),
+        ("game", &|a: &mut App| a.lib.selected = Some(store::key_of(&a.lib.entries[3].exe))),
+        ("together", &|a: &mut App| a.open_view(View::Together, false)),
+        ("settings", &|a: &mut App| a.open_view(View::Settings, false)),
+        ("settings-overlay", &|a: &mut App| a.settings_tab = settings::Tab::Overlay),
+        ("welcome", &|a: &mut App| {
+            a.view = View::Library;
+            a.welcome = Some(welcome::Welcome::new(&a.settings.prefs));
+        }),
+        ("welcome-who", &|a: &mut App| {
+            let w = a.welcome.as_mut().unwrap();
+            w.step = 1;
+            w.preview_choices(true, true, false);
+        }),
+        ("welcome-done", &|a: &mut App| a.welcome.as_mut().unwrap().step = 2),
+        ("list", &|a: &mut App| {
+            a.welcome = None;
+            a.settings.list_view = true;
+            a.nav.pad_mode = true;
+        }),
+        ("game-two", &|a: &mut App| {
+            a.settings.list_view = false;
+            a.nav.pad_mode = false;
+            let key = store::key_of(&a.lib.entries[3].exe);
+            a.settings.games.insert(key.clone(), GameOptions { players: 2, ..GameOptions::default() });
+            a.lib.selected = Some(key);
+        }),
+        ("game-saves", &|a: &mut App| {
+            // A game that isn't an Xbox app's, two players: its Saves card.
+            let key = store::key_of(&a.lib.entries[0].exe);
+            a.settings.games.insert(key.clone(), GameOptions { players: 2, split_screen: true, seed_saves: true, ..GameOptions::default() });
+            a.lib.selected = Some(key);
+        }),
+        ("game-split", &|a: &mut App| {
+            // Three players (their layouts don't fit a row) in a game that isn't an
+            // Xbox app's.
+            let key = store::key_of(&a.lib.entries[1].exe);
+            a.settings.games.insert(key.clone(), GameOptions { players: 3, split_screen: true, split_layout: "top2".into(), ..GameOptions::default() });
+            a.lib.selected = Some(key);
+        }),
+        ("game-official", &|a: &mut App| {
+            // Official Servers picked: the network switch on its second option, and
+            // where online play goes in place of who can join.
+            let key = store::key_of(&a.lib.entries[3].exe);
+            a.settings.games.insert(key.clone(), GameOptions { official_servers: true, ..GameOptions::default() });
+            a.lib.selected = Some(key);
+        }),
+        ("game-waiting", &|a: &mut App| {
+            let key = store::key_of(&a.lib.entries[3].exe);
+            a.settings.games.remove(&key);
+            let name = a.lib.entries[3].name.clone();
+            a.sessions.sessions.push(Session { id: 9_999, key: key.clone(), name: name.clone(), player: 1, split_players: 0, started: Instant::now(), stderr: Arc::default(), pid: 0 });
+            a.sessions.pending.push(PendingStart { at: Instant::now() + Duration::from_secs(9), key, name, args: vec![], player: 2 });
+        }),
+        ("game-another", &|a: &mut App| {
+            a.sessions.pending.clear();
+            let key = store::key_of(&a.lib.entries[3].exe);
+            a.settings.games.insert(key, GameOptions { players: 1, ..GameOptions::default() });
+        }),
+        ("settings-update", &|a: &mut App| {
+            a.sessions.sessions.clear();
+            a.lib.selected = None;
+            a.open_view(View::Settings, false);
+            a.settings_tab = settings::Tab::About;
+            crate::update::preview();
+        }),
+    ];
+    for (name, set) in scenes {
+        set(&mut app);
+        let mut canvas = Canvas::new(w, h);
+        for i in 0..4 {
+            t += 0.4;
+            let mut events = Vec::new();
+            if name == "library" || name == "game" {
+                // The pointer over the second card, for its light.
+                events.push(egui::Event::PointerMoved(pos2(520.0, 230.0)));
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(w as f32, h as f32))),
+                time: Some(t),
+                focused: i == 0,
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| {
+                eframe::App::logic(&mut app, &ui.ctx().clone(), &mut frame);
+                eframe::App::ui(&mut app, ui, &mut frame);
+            });
+            tex.apply(out.textures_delta);
+            // The frames before the last settle layout and animations; only the last
+            // is looked at, so only it is drawn (drawing all four took most of the
+            // test's time, unoptimized).
+            if i < 3 {
+                continue;
+            }
+            let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
+            canvas.clear(theme::BG);
+            tex.draw(&mut canvas, &prims, out.pixels_per_point, (0.0, 0.0));
+        }
+        let lit = canvas.px.iter().filter(|p| (**p & 0xff_ffff) != 0).count();
+        assert!(lit > 100_000, "{name} drew {lit} pixels");
+        if let Some(d) = &dir {
+            let rgba: Vec<u8> = canvas.px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, 255]).collect();
+            image::RgbaImage::from_raw(w as u32, h as u32, rgba).unwrap().save(std::path::Path::new(d).join(format!("window-{name}.png"))).unwrap();
+        }
+    }
+}
+
+/// An abstract cover for a made-up game, drawn in code: a sky, a sun, stars at night
+/// and layered hills, `seed` picking the colours and shapes.
+fn cover_art(seed: u32) -> image::RgbaImage {
+    let (w, h) = (600u32, 900u32);
+    let palettes: [([u8; 3], [u8; 3], [u8; 3], bool); 6] = [
+        ([20, 24, 60], [240, 140, 80], [60, 30, 70], false),
+        ([8, 10, 30], [40, 50, 110], [20, 24, 50], true),
+        ([120, 190, 230], [250, 230, 200], [70, 130, 80], false),
+        ([60, 20, 80], [240, 90, 130], [40, 15, 50], true),
+        ([30, 70, 90], [200, 240, 230], [20, 60, 70], false),
+        ([90, 40, 20], [250, 200, 120], [70, 35, 25], false),
+    ];
+    let (top, horizon, ground, stars) = palettes[(seed % 6) as usize];
+    let mix = |a: [u8; 3], b: [u8; 3], t: f32| -> [u8; 3] { [0, 1, 2].map(|i| (f32::from(a[i]) + (f32::from(b[i]) - f32::from(a[i])) * t.clamp(0.0, 1.0)) as u8) };
+    let sun = (150.0 + (seed * 97 % 300) as f32, 230.0 + (seed * 53 % 200) as f32, 50.0 + (seed * 31 % 50) as f32);
+    let mut img = image::RgbaImage::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let (fx, fy) = (x as f32, y as f32 / h as f32);
+            let mut c = mix(top, horizon, fy / 0.65);
+            let d = ((fx - sun.0).powi(2) + (y as f32 - sun.1).powi(2)).sqrt();
+            c = if d < sun.2 { mix(c, [255, 245, 220], 0.9) } else { mix(c, horizon, (1.0 - (d - sun.2) / 220.0).max(0.0) * 0.5) };
+            if stars && fy < 0.5 && (x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663) ^ seed.wrapping_mul(83_492_791)) % 1000 < 2 {
+                c = [230, 230, 255];
+            }
+            for layer in 0..3 {
+                let l = layer as f32;
+                let (base, amp, freq, phase) = (0.55 + l * 0.12, 0.06 - l * 0.012, 0.008 + l * 0.005 + (seed % 5) as f32 * 0.001, seed as f32 * 1.7 + l);
+                let hill = (base + amp * (fx * freq + phase).sin() + amp * 0.5 * (fx * freq * 2.3 + phase * 0.7).sin()) * h as f32;
+                if y as f32 > hill {
+                    c = mix(ground, [5, 5, 10], l * 0.3 + (fy - 0.55).max(0.0));
+                }
+            }
+            img.put_pixel(x, y, image::Rgba([c[0], c[1], c[2], 255]));
+        }
+    }
+    img
+}
+
+/// A screenshot of the launcher for docs and reviews (launcher.png): made-up games with
+/// covers drawn in code, a made-up player, one game selected. Run by hand:
+/// `PEERPARTY_PREVIEW_DIR=<dir> cargo test -p peerparty readme_ -- --ignored`.
+#[test]
+#[ignore = "makes the README's screenshots; run by hand with PEERPARTY_PREVIEW_DIR"]
+fn readme_launcher_screenshot() {
+    let Some(dir) = std::env::var_os("PEERPARTY_PREVIEW_DIR") else { return };
+    crate::i18n::set("en");
+    let ctx = egui::Context::default();
+    covers::install(&ctx);
+    theme::install_fonts(&ctx);
+    theme::apply(&ctx);
+    let covers = std::env::temp_dir().join("peerparty-readme-covers");
+    std::fs::create_dir_all(&covers).unwrap();
+    let mut games = sample();
+    for (i, g) in games.iter_mut().enumerate() {
+        let p = covers.join(format!("{i}.png"));
+        cover_art(i as u32).save(&p).unwrap();
+        g.cover = Some(p);
+    }
+    let mut settings = Settings { onboarded: true, ..Settings::default() };
+    settings.prefs.name = "Robin".into();
+    settings.prefs.room = peerparty_core::inet::RoomCode::generate().to_string();
+    settings.prefs.public = true;
+    let mut app = App::with(ctx.clone(), settings, false);
+    app.checks.firewall = crate::firewall::Checker::letting_everything_in();
+    app.lib.scanned = games;
+    app.rebuild();
+    app.lib.category = Category::All;
+    app.lib.selected = app.lib.entries.iter().find(|g| g.name == "Cinder Valley").map(|g| store::key_of(&g.exe));
+    let (w, h) = (1440usize, 900usize);
+    let (mut tex, mut frame) = (Textures::default(), eframe::Frame::_new_kittest());
+    let mut canvas = Canvas::new(w, h);
+    // The covers load on a thread of their own: frames until they're in.
+    for i in 0..60 {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(w as f32, h as f32))),
+            time: Some(f64::from(i) * 0.4),
+            ..Default::default()
+        };
+        let out = ctx.run_ui(input, |ui| {
+            eframe::App::logic(&mut app, &ui.ctx().clone(), &mut frame);
+            eframe::App::ui(&mut app, ui, &mut frame);
+        });
+        tex.apply(out.textures_delta);
+        if i == 59 {
+            let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
+            canvas.clear(theme::BG);
+            tex.draw(&mut canvas, &prims, out.pixels_per_point, (0.0, 0.0));
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    }
+    let rgb: Vec<u8> = canvas.px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();
+    image::RgbImage::from_raw(w as u32, h as u32, rgb).unwrap().save(std::path::Path::new(&dir).join("launcher.png")).unwrap();
+}
