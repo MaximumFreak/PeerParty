@@ -45,7 +45,7 @@ impl MonitorBounds {
     /// The screen: `PEERPARTY_SCREEN` (`1280x800`), else the Steam Deck's.
     #[cfg(unix)]
     pub fn primary() -> MonitorBounds {
-        let (w, h) = std::env::var("PEERPARTY_SCREEN").ok().as_deref().and_then(super::desktop::landscape_mode).unwrap_or((1280, 800));
+        let (w, h) = std::env::var("PEERPARTY_SCREEN").ok().as_deref().and_then(super::super::desktop::landscape_mode).unwrap_or((1280, 800));
         MonitorBounds { x: 0, y: 0, width: w as u32, height: h as u32, dpi: 96 }
     }
 

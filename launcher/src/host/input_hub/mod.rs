@@ -27,6 +27,7 @@ mod shm;
 mod tests;
 
 #[allow(unused_imports)]
+#[cfg(windows)]
 pub use raw::RawInput;
 #[allow(unused_imports)]
 pub use routing::{
