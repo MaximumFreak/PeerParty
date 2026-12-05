@@ -359,7 +359,22 @@ fn set_x(slot: usize, buttons: u32) {
 /// A HID device on the list, as the scan adds one: its state and liveness to set.
 fn add_hid(pads: &Pads, path: &str, serial_key: u64) -> (Arc<Mutex<State>>, Arc<AtomicBool>) {
     let (state, alive) = (Arc::new(Mutex::new(State::default())), Arc::new(AtomicBool::new(true)));
-    let h = Hid { path: path.into(), vid: 0x054c, pid: 0x09cc, product: String::new(), style: Style::PlayStation, kind: DeviceKind::Gamepad, state: state.clone(), alive: alive.clone(), home: true, stick: 0, serial_key, inst_key: 0 };
+    let h = Hid {
+        path: path.into(),
+        #[cfg(unix)]
+        bus: 0x03,
+        vid: 0x054c,
+        pid: 0x09cc,
+        product: String::new(),
+        style: Style::PlayStation,
+        kind: DeviceKind::Gamepad,
+        state: state.clone(),
+        alive: alive.clone(),
+        home: true,
+        stick: 0,
+        serial_key,
+        inst_key: 0,
+    };
     pads.hid.lock().unwrap().push(h);
     (state, alive)
 }

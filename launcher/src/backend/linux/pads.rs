@@ -56,15 +56,19 @@ pub fn events(buf: &[u8]) -> impl Iterator<Item = Event> + '_ {
     })
 }
 
-/// A key or button code as the logical layout's button. The face buttons go by their
-/// position (`BTN_SOUTH` is the bottom one, `BTN_NORTH` the top), as the kernel's gamepad
-/// layout defines them; the d-pad may come as buttons as well as a hat.
-pub fn button(code: u16) -> Option<u32> {
+/// A key or button code as the logical layout's button.
+///
+/// When `xbox_labels` is false (Linux gamepad spec: `hid-playstation`, `hid-nintendo`),
+/// `0x133` (`BTN_NORTH`) maps to `NORTH` and `0x134` (`BTN_WEST`) maps to `WEST`.
+/// When `xbox_labels` is true (`xpad`, `xpadneo`, Steam Input virtual Xbox 360 pads on
+/// Steam Deck), the driver maps by label: `0x133` (`BTN_X`) is physical `WEST` (X) and
+/// `0x134` (`BTN_Y`) is physical `NORTH` (Y).
+pub fn button_for(code: u16, xbox_labels: bool) -> Option<u32> {
     Some(match code {
         0x130 => SOUTH,
         0x131 => EAST,
-        0x133 => NORTH,
-        0x134 => WEST,
+        0x133 => if xbox_labels { WEST } else { NORTH },
+        0x134 => if xbox_labels { NORTH } else { WEST },
         0x136 => LB,
         0x137 => RB,
         0x13a => BACK,
@@ -78,6 +82,30 @@ pub fn button(code: u16) -> Option<u32> {
         0x223 => RIGHT,
         _ => return None,
     })
+}
+
+/// A key or button code as the logical layout's button (kernel positional mapping).
+pub fn button(code: u16) -> Option<u32> {
+    button_for(code, false)
+}
+
+/// Returns true for Linux drivers that map `0x133` (`BTN_X`) to physical `WEST` and
+/// `0x134` (`BTN_Y`) to physical `NORTH` (`xpad`, `xpadneo`, `xone`, and Steam Input's
+/// virtual Xbox 360 `uinput` pad). Spec-compliant drivers (`hid-playstation`,
+/// `hid-nintendo`, raw `hid-steam`, and generic HID pads) return false so they keep
+/// the Linux kernel's positional mapping.
+pub fn uses_xbox_labels(bus: u16, vid: u16, product: &str) -> bool {
+    if matches!(vid, 0x054c | 0x057e) {
+        return false;
+    }
+    if vid == 0x045e {
+        return true;
+    }
+    let lower = product.to_ascii_lowercase();
+    if bus == 0x06 && (lower.contains("x-box") || lower.contains("xbox")) {
+        return true;
+    }
+    lower.contains("x-box") || lower.contains("xbox") || lower.contains("xinput") || lower.contains("x-input")
 }
 
 /// An absolute axis's range (`EVIOCGABS`).
@@ -131,6 +159,9 @@ impl AbsRange {
 #[derive(Clone, Debug, Default)]
 pub struct Translate {
     pub ranges: Ranges,
+    /// True for `xpad` / `xpadneo` / Steam Input virtual Xbox 360 pads where `0x133`
+    /// (`BTN_X`) is physical `WEST` and `0x134` (`BTN_Y`) is physical `NORTH`.
+    pub xbox_labels: bool,
     buttons: u32,
     hat_x: i32,
     hat_y: i32,
@@ -149,6 +180,10 @@ impl Translate {
         Translate { ranges, ..Default::default() }
     }
 
+    pub fn with_xbox_labels(ranges: Ranges, xbox_labels: bool) -> Translate {
+        Translate { ranges, xbox_labels, ..Default::default() }
+    }
+
     /// Takes one event; at the end of a packet, the state it leaves.
     pub fn apply(&mut self, e: Event) -> Option<State> {
         match (e.kind, e.code) {
@@ -160,7 +195,7 @@ impl Translate {
                 if std::mem::take(&mut self.dropped) {
                     // The buffer overflowed: start again from rest rather than keep a
                     // button down whose release was lost.
-                    *self = Translate::new(self.ranges);
+                    *self = Translate::with_xbox_labels(self.ranges, self.xbox_labels);
                 }
                 Some(self.state())
             }
@@ -171,7 +206,7 @@ impl Translate {
                 None
             }
             (EV_KEY, code) => {
-                if let Some(b) = button(code) {
+                if let Some(b) = button_for(code, self.xbox_labels) {
                     // 1 down, 2 autorepeat (still down), 0 up.
                     if e.value != 0 { self.buttons |= b } else { self.buttons &= !b }
                 }
@@ -230,6 +265,13 @@ impl Translate {
 
 #[cfg(unix)]
 pub use device::{list_kbm_devices, scan};
+#[cfg(target_os = "linux")]
+pub use device::watch_hotplug;
+
+/// True if a `/dev/input` entry name is an evdev event node (`event0`, `event12`, ...).
+pub fn is_event_node_name(name: &str) -> bool {
+    name.strip_prefix("event").is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+}
 
 /// Stable 64-bit FNV-1a hash for `EVIOCGUNIQ` / `EVIOCGPHYS` device pinning keys.
 fn fnv1a64(bytes: &[u8]) -> u64 {
@@ -386,6 +428,89 @@ mod device {
         }
     }
 
+    /// Watches `/dev/input` with Linux `inotify` (`IN_CREATE | IN_ATTRIB | IN_MOVED_TO`)
+    /// so USB and Bluetooth controllers waking from sleep trigger an immediate rescan
+    /// instead of waiting for the periodic 3-second fallback timer.
+    #[cfg(target_os = "linux")]
+    pub fn watch_hotplug(dirty: Arc<AtomicBool>, threads: &Arc<Threads>) {
+        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        if fd < 0 {
+            return;
+        }
+        let wd = unsafe {
+            libc::inotify_add_watch(
+                fd,
+                c"/dev/input".as_ptr(),
+                libc::IN_CREATE | libc::IN_ATTRIB | libc::IN_MOVED_TO,
+            )
+        };
+        if wd < 0 {
+            unsafe { libc::close(fd) };
+            return;
+        }
+        let stop = threads.clone();
+        let started = threads.spawn("peerparty-pad-hotplug", move || {
+            let mut buf = [0u8; 4096];
+            let hdr_size = std::mem::size_of::<libc::inotify_event>();
+            let mut watch_removed = false;
+            while !stop.stopping() && !watch_removed {
+                let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+                match unsafe { libc::poll(&mut pfd, 1, POLL_MS) } {
+                    0 => continue,
+                    n if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => continue,
+                    n if n < 0 => break,
+                    _ => {}
+                }
+                if pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                    break;
+                }
+                let mut saw_event_node = false;
+                loop {
+                    let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+                    if n <= 0 {
+                        break;
+                    }
+                    let mut off = 0usize;
+                    let total = n as usize;
+                    while off + hdr_size <= total {
+                        let ev = unsafe { std::ptr::read_unaligned(buf.as_ptr().add(off).cast::<libc::inotify_event>()) };
+                        let name_len = ev.len as usize;
+                        let next = off.saturating_add(hdr_size).saturating_add(name_len);
+                        if next > total {
+                            break;
+                        }
+                        if ev.mask & libc::IN_Q_OVERFLOW != 0 {
+                            saw_event_node = true;
+                        }
+                        if ev.mask & libc::IN_IGNORED != 0 {
+                            watch_removed = true;
+                            break;
+                        }
+                        if name_len > 0 {
+                            let raw = &buf[off + hdr_size..off + hdr_size + name_len];
+                            let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+                            if let Ok(name) = std::str::from_utf8(&raw[..end])
+                                && super::is_event_node_name(name)
+                            {
+                                saw_event_node = true;
+                            }
+                        }
+                        off = next;
+                    }
+                }
+                if saw_event_node {
+                    // Brief settle so udev/logind finishes applying session ACLs on the node.
+                    std::thread::sleep(std::time::Duration::from_millis(35));
+                    dirty.store(true, Ordering::Release);
+                }
+            }
+            unsafe { libc::close(fd) };
+        });
+        if !started {
+            unsafe { libc::close(fd) };
+        }
+    }
+
     fn open(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, path: String) {
         let Ok(mut file) = std::fs::File::open(&path) else { return };
         let fd = file.as_raw_fd();
@@ -406,17 +531,21 @@ mod device {
         let product = read_ioctl_str(fd, EVIOCGNAME);
         let phys = read_ioctl_str(fd, EVIOCGPHYS);
         let uniq = read_ioctl_str(fd, EVIOCGUNIQ);
-        // Deduplicate Steam Input virtual uinput pads (BUS_VIRTUAL = 0x06) when a physical
-        // controller with the same vendor/product is already tracked, preventing double-seating.
+        // Only suppress a Steam Input virtual Xbox 360 pad (`BUS_VIRTUAL = 0x06`) when a
+        // physical (non-virtual) pad with the exact same VID/PID is already tracked; never
+        // drop a second Steam Input virtual controller (e.g. P2 in SteamOS Gaming Mode) or
+        // Steam Deck's own virtual controller when another physical controller is connected.
         if bus == 0x06
             && product.to_ascii_lowercase().contains("microsoft x-box")
-            && list.lock().unwrap().iter().any(|h| h.alive.load(Ordering::Relaxed) && h.inst_key != 0)
+            && list.lock().unwrap().iter().any(|h| h.alive.load(Ordering::Relaxed) && h.bus != 0x06 && h.vid == vid && h.pid == pid)
         {
             return;
         }
         let serial_key = if !uniq.is_empty() { fnv1a64(uniq.as_bytes()) } else { 0 };
         let inst_key = if !phys.is_empty() { fnv1a64(phys.as_bytes()) } else { fnv1a64(path.as_bytes()) };
         let kind = classify_kind(&product, &keys);
+        let style = style_of(vid);
+        let xbox_labels = super::uses_xbox_labels(bus, vid, &product);
 
         let range = |axis: u16| {
             let mut info = [0i32; 6];
@@ -429,6 +558,8 @@ mod device {
         let ax_ry = range(super::ABS_RY);
         let ax_z = range(super::ABS_Z);
         let ax_rz = range(super::ABS_RZ);
+        let ax_hatx = range(super::ABS_HAT0X);
+        let ax_haty = range(super::ABS_HAT0Y);
         let ranges = Ranges {
             x: ax_x.map_or(default.x, |r| r.0),
             y: ax_y.map_or(default.y, |r| r.0),
@@ -437,11 +568,12 @@ mod device {
             z: ax_z.map_or(default.z, |r| r.0),
             rz: ax_rz.map_or(default.rz, |r| r.0),
         };
-        // Seed initial translator state from live EVIOCGKEY + EVIOCGABS values.
-        let mut init_t = Translate::new(ranges);
+        // Seed initial translator state from live EVIOCGKEY + EVIOCGABS values (including
+        // digital D-pad buttons 0x220..=0x223 and HAT0 axes).
+        let mut init_t = Translate::with_xbox_labels(ranges, xbox_labels);
         let mut live_keys = [0u8; 96];
         if unsafe { libc::ioctl(fd, EVIOCGKEY, live_keys.as_mut_ptr()) } >= 0 {
-            for code in 0x130u16..=0x13e {
+            for code in (0x130u16..=0x13e).chain(0x220u16..=0x223) {
                 if live_keys[usize::from(code / 8)] & (1 << (code % 8)) != 0 {
                     init_t.apply(super::Event { kind: super::EV_KEY, code, value: 1 });
                 }
@@ -454,6 +586,8 @@ mod device {
             (super::ABS_RY, ax_ry.map(|r| r.1)),
             (super::ABS_Z, ax_z.map(|r| r.1)),
             (super::ABS_RZ, ax_rz.map(|r| r.1)),
+            (super::ABS_HAT0X, ax_hatx.map(|r| r.1)),
+            (super::ABS_HAT0Y, ax_haty.map(|r| r.1)),
         ] {
             if let Some(v) = val {
                 init_t.apply(super::Event { kind: super::EV_ABS, code, value: v });
@@ -461,7 +595,7 @@ mod device {
         }
         let state = Arc::new(Mutex::new(init_t.state()));
         let alive = Arc::new(AtomicBool::new(true));
-        list.lock().unwrap().push(Hid { path, vid, pid, product, style: style_of(vid), kind, state: state.clone(), alive: alive.clone(), home: true, stick: 0, serial_key, inst_key });
+        list.lock().unwrap().push(Hid { path, bus, vid, pid, product, style, kind, state: state.clone(), alive: alive.clone(), home: true, stick: 0, serial_key, inst_key });
         let (stop, reader_alive) = (threads.clone(), alive.clone());
         let read = move || {
             let alive = reader_alive;
@@ -574,5 +708,24 @@ mod tests {
         assert!(near(s16.unit(0), 0.0) && near(s16.unit(-32768), -1.0) && near(s16.unit(99_999), 1.0));
         assert_eq!(AbsRange { min: 5, max: 5 }.unit(5), 0.0);
         assert_eq!((button(0x134), button(0x133), button(0x13b), button(0x999)), (Some(WEST), Some(NORTH), Some(START), None));
+        assert_eq!((button_for(0x133, true), button_for(0x134, true)), (Some(WEST), Some(NORTH)));
+        let mut xt = Translate::with_xbox_labels(Ranges::default(), true);
+        xt.apply(Event { kind: EV_KEY, code: 0x133, value: 1 });
+        assert_eq!(xt.apply(Event { kind: EV_SYN, code: SYN_REPORT, value: 0 }).unwrap().buttons, WEST);
+        xt.apply(Event { kind: EV_KEY, code: 0x133, value: 0 });
+        xt.apply(Event { kind: EV_KEY, code: 0x134, value: 1 });
+        assert_eq!(xt.apply(Event { kind: EV_SYN, code: SYN_REPORT, value: 0 }).unwrap().buttons, NORTH);
+        assert!(uses_xbox_labels(0x06, 0x28de, "Microsoft X-Box 360 pad 0"));
+        assert!(uses_xbox_labels(0x03, 0x045e, "Microsoft X-Box Series X pad"));
+        assert!(!uses_xbox_labels(0x03, 0x28de, "Valve Software Steam Deck Controller"));
+        assert!(!uses_xbox_labels(0x05, 0x054c, "DualSense Wireless Controller"));
+        assert!(!uses_xbox_labels(0x05, 0x057e, "Pro Controller"));
+        assert!(!uses_xbox_labels(0x03, 0x2dc8, "8BitDo Pro 2"));
+        assert!(is_event_node_name("event0"));
+        assert!(is_event_node_name("event24"));
+        assert!(!is_event_node_name("event"));
+        assert!(!is_event_node_name("js0"));
+        assert!(!is_event_node_name("mice"));
+        assert!(!is_event_node_name("event0a"));
     }
 }

@@ -266,7 +266,13 @@ impl App {
     }
 
     /// "After launch: minimize": out of the game's way, once the spark has shown.
+    /// Skipped under Gamescope (SteamOS Gaming Mode) where the single fullscreen window
+    /// should not be minimized.
     pub(super) fn minimize_after_start(&self) {
+        #[cfg(unix)]
+        if crate::backend::linux::display::in_gamescope() {
+            return;
+        }
         if self.settings.after_launch == "minimize" {
             let ctx = self.ctx.clone();
             std::thread::spawn(move || {

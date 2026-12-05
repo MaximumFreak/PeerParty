@@ -188,6 +188,10 @@ impl App {
         // Room at the sides for the cards' shadows.
         widgets::bleed(ui, CARD_ROOM, |ui| {
         egui::ScrollArea::vertical().id_salt("together").auto_shrink([false, false]).show(ui, |ui| {
+        if self.nav.pad_scroll_y.abs() > 1.0 {
+            let dy = self.nav.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
+            ui.scroll_with_delta_animation(egui::vec2(0.0, dy), egui::style::ScrollAnimation::none());
+        }
         egui::Frame::new().inner_margin(egui::Margin::symmetric(CARD_ROOM as i8, 0)).show(ui, |ui| {
             ui.add_space(24.0);
             // Never wider than the window (set_max_width can widen a Ui), with a gutter for the scroll bar.

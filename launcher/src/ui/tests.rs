@@ -740,3 +740,37 @@ fn steamos_prompt_state_and_ui_renders() {
     }
     let _ = &mut settings;
 }
+
+#[test]
+fn glyph_style_respects_user_override_and_falls_back_to_detected_pad() {
+    let ctx = egui::Context::default();
+    let mut app = App::with(ctx, Settings { onboarded: true, ..Settings::default() }, false);
+    app.nav.pads.style = crate::host::pad::Style::PlayStation;
+    app.settings.prefs.glyphs = "auto".into();
+    assert_eq!(app.glyph_style(), crate::host::pad::Style::PlayStation);
+    app.settings.prefs.glyphs = "nintendo".into();
+    assert_eq!(app.glyph_style(), crate::host::pad::Style::Nintendo);
+    app.settings.prefs.glyphs = "xbox".into();
+    assert_eq!(app.glyph_style(), crate::host::pad::Style::Xbox);
+    app.settings.prefs.glyphs = "playstation".into();
+    assert_eq!(app.glyph_style(), crate::host::pad::Style::PlayStation);
+}
+
+#[test]
+fn handheld_zoom_and_steam_osk_rules() {
+    assert_eq!(handheld_zoom_for(false, 1920.0, None), 1.0);
+    assert_eq!(handheld_zoom_for(true, 1280.0, None), 1.08);
+    assert_eq!(handheld_zoom_for(true, 1920.0, None), 1.15);
+    assert_eq!(handheld_zoom_for(true, 2560.0, None), 1.25);
+    assert_eq!(handheld_zoom_for(true, 3840.0, None), 1.5);
+    assert_eq!(handheld_zoom_for(false, 1280.0, Some("1.25")), 1.25);
+    assert_eq!(handheld_zoom_for(true, 1280.0, Some("0.2")), 0.75);
+    assert_eq!(handheld_zoom_for(true, 1280.0, Some("5.0")), 2.0);
+    assert_eq!(handheld_zoom_for(true, 1280.0, Some("bad")), 1.08);
+
+    assert!(crate::steamos::should_open_steam_keyboard(true, true, false, true));
+    assert!(crate::steamos::should_open_steam_keyboard(true, false, true, true));
+    assert!(!crate::steamos::should_open_steam_keyboard(false, true, true, true));
+    assert!(!crate::steamos::should_open_steam_keyboard(true, false, false, true));
+    assert!(!crate::steamos::should_open_steam_keyboard(true, true, true, false));
+}

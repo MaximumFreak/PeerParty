@@ -77,6 +77,32 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
     shell_win::run(after_update, moved)
 }
 
+/// Computes the UI scale factor for handheld / 10-foot couch sessions. Honors an
+/// explicit `PEERPARTY_UI_SCALE` override (clamped to `0.75..=2.0`), otherwise scales
+/// Steam Deck / 1280×800 handhelds to `1.08`, 1080p TVs to `1.15`, 1440p TVs to `1.25`,
+/// and 4K living-room displays to `1.5`.
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn handheld_zoom_for(couch: bool, physical_w: f32, env_override: Option<&str>) -> f32 {
+    if let Some(raw) = env_override
+        && let Ok(v) = raw.trim().parse::<f32>()
+        && v.is_finite()
+    {
+        return v.clamp(0.75, 2.0);
+    }
+    if !couch {
+        return 1.0;
+    }
+    if physical_w >= 3200.0 {
+        1.5
+    } else if physical_w >= 2400.0 {
+        1.25
+    } else if physical_w >= 1800.0 {
+        1.15
+    } else {
+        1.08
+    }
+}
+
 #[cfg(not(windows))]
 fn want_couch_fullscreen() -> bool {
     if let Ok(v) = std::env::var("PEERPARTY_COUCH") {
@@ -88,9 +114,16 @@ fn want_couch_fullscreen() -> bool {
             return false;
         }
     }
-    std::env::var_os("SteamDeck").is_some_and(|v| v == "1")
+    if std::env::var_os("SteamDeck").is_some_and(|v| v == "1")
         || std::env::var_os("SteamGamepadUI").is_some_and(|v| v == "1")
-        || std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some()
+    {
+        return true;
+    }
+    #[cfg(unix)]
+    if crate::backend::linux::display::in_gamescope() {
+        return true;
+    }
+    false
 }
 
 /// `after_update`: started by an update (`--updated`), or after PeerParty's files moved
@@ -130,7 +163,21 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             covers::install(&cc.egui_ctx);
             theme::install_fonts(&cc.egui_ctx);
             theme::apply(&cc.egui_ctx);
+            #[cfg(unix)]
+            let screen_w = crate::backend::linux::display::enumerate_monitors()
+                .first()
+                .map_or(1280.0, |m| m.bounds.width as f32);
+            #[cfg(not(unix))]
+            let screen_w = 1280.0;
+            let zoom = handheld_zoom_for(couch, screen_w, std::env::var("PEERPARTY_UI_SCALE").ok().as_deref());
+            if (zoom - 1.0).abs() > 0.001 {
+                cc.egui_ctx.set_zoom_factor(zoom);
+            }
             let mut app = App::new(cc.egui_ctx.clone(), settings);
+            if couch {
+                app.nav.pad_mode = true;
+                widgets::set_nav_mode(true);
+            }
             if moved {
                 app.say(t!("settings.portable_moved", folder = platform::data_dir().display()), true);
             }
@@ -611,6 +658,8 @@ struct InputNav {
     repeat: shared::RepeatTimer,
     /// Controller presses for the game grid, from the input hook.
     pad_fire: u32,
+    /// Smooth vertical scroll delta (egui points/frame) from right-stick deflection.
+    pad_scroll_y: f32,
     /// The controller was the last thing used (its hints show).
     pad_mode: bool,
     /// The first control of the page just opened takes the focus (controller, keyboard).
@@ -619,6 +668,13 @@ struct InputNav {
     focus_play: bool,
     /// Returns focus to `Configure…` in the game drawer after closing `InputStage`.
     focus_configure: bool,
+    /// Focus saved before opening a modal (e.g. `InputStage`) so dismissal restores it.
+    saved_focus: Option<egui::Id>,
+    /// Interactive control IDs inside `unified_top_bar` this frame.
+    shell_bar_ids: HashSet<egui::Id>,
+    /// Last text field ID and timestamp for which Steam's OSK was triggered (prevents spam).
+    osk_focused: Option<egui::Id>,
+    osk_last_at: Option<Instant>,
     /// Recording the overlay's controller chord (Settings > Overlay): when it began, the
     /// buttons held, and since when. The controller doesn't navigate meanwhile.
     recording: Option<(Instant, u32, Instant)>,
@@ -634,10 +690,15 @@ impl InputNav {
             pad_gate: padgate::PadGate::default(),
             repeat: shared::RepeatTimer::default(),
             pad_fire: 0,
+            pad_scroll_y: 0.0,
             pad_mode: false,
             focus_first: false,
             focus_play: false,
             focus_configure: false,
+            saved_focus: None,
+            shell_bar_ids: HashSet::new(),
+            osk_focused: None,
+            osk_last_at: None,
             recording: None,
             binding_input: None,
         }
