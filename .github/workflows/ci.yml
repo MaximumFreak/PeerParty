@@ -76,6 +76,12 @@ jobs:
         shell: pwsh
         run: cargo test --workspace --locked
 
+      - name: Check non-test launcher warnings (dead_code, unused_imports)
+        shell: pwsh
+        env:
+          PEERPARTY_HOOKS: none
+        run: cargo rustc --locked -p peerparty --bin peerparty -- -D dead_code -D unused_imports
+
       - name: Build launcher and embedded x64/x86 hooks
         shell: pwsh
         run: cargo build --profile testexe --locked -p peerparty
@@ -129,6 +135,11 @@ jobs:
         env:
           PEERPARTY_HOOKS: none
         run: cargo test --locked -p peerparty_core -p peerparty_protocol -p peerparty
+
+      - name: Check non-test Linux launcher warnings (dead_code, unused_imports)
+        env:
+          PEERPARTY_HOOKS: none
+        run: cargo rustc --locked -p peerparty --bin peerparty -- -D dead_code -D unused_imports
 
       - name: Build Linux / SteamOS launcher
         env:

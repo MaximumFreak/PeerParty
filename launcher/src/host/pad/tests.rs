@@ -370,6 +370,8 @@ fn add_hid(pads: &Pads, path: &str, serial_key: u64) -> (Arc<Mutex<State>>, Arc<
         kind: DeviceKind::Gamepad,
         state: state.clone(),
         alive: alive.clone(),
+        #[cfg(target_os = "linux")]
+        ff: None,
         home: true,
         stick: 0,
         serial_key,
@@ -787,4 +789,53 @@ fn disambiguate_device_labels_numbers_duplicates_only() {
     assert_eq!(devs[0].label, "Xbox Controller #1");
     assert_eq!(devs[1].label, "DualSense");
     assert_eq!(devs[2].label, "Xbox Controller #2");
+}
+
+#[test]
+fn haptic_params_and_roundtrip() {
+    assert_eq!(Haptic::from_u8(Haptic::Tick as u8), Some(Haptic::Tick));
+    assert_eq!(Haptic::from_u8(Haptic::Launch as u8), Some(Haptic::Launch));
+    assert_eq!(Haptic::from_u8(0), None);
+    let (tick_ms, tick_strong, tick_weak) = Haptic::Tick.params();
+    let (launch_ms, launch_strong, launch_weak) = Haptic::Launch.params();
+    assert!(tick_ms > 0 && tick_weak > 0 && tick_strong == 0);
+    assert!(launch_ms > tick_ms && launch_strong > 0 && launch_weak >= tick_weak);
+}
+
+#[cfg(windows)]
+#[test]
+fn xinput_rumble_starts_rate_limits_and_stops_cleanly() {
+    use std::sync::Mutex as StdMutex;
+    static CALLS: StdMutex<Vec<(u32, u16, u16)>> = StdMutex::new(Vec::new());
+    unsafe extern "system" fn fake_set(slot: u32, vib: *const XInputVibration) -> u32 {
+        let v = unsafe { *vib };
+        CALLS.lock().unwrap().push((slot, v.left, v.right));
+        0
+    }
+    CALLS.lock().unwrap().clear();
+    let mut pads = Pads::new();
+    pads.xinput_set = Some(fake_set);
+    pads.connected[1] = true;
+    pads.x_state[1] = State { buttons: SOUTH, ..State::default() };
+    pads.rumble(Haptic::Tick);
+    // Immediate second Tick within 40 ms is rate-limited.
+    pads.rumble(Haptic::Tick);
+    // Launch is never rate-limited by Tick.
+    pads.rumble(Haptic::Launch);
+    // Switching active slot zeroes the previous slot before starting the new slot.
+    pads.x_state[1] = State::default();
+    pads.connected[2] = true;
+    pads.x_state[2] = State { buttons: SOUTH, ..State::default() };
+    pads.rumble(Haptic::Launch);
+    // Expiring deadline via tick_rumble() zeroes the active motor.
+    pads.x_rumble_until = Some((2, Instant::now() - Duration::from_millis(1)));
+    pads.tick_rumble();
+    let calls = CALLS.lock().unwrap().clone();
+    assert_eq!(calls.len(), 5, "expected Tick(1), Launch(1), Stop(1), Launch(2), TickStop(2): {calls:?}");
+    assert_eq!(calls[0], (1, 0, 0x2600));
+    assert_eq!(calls[1], (1, 0x1600, 0x3600));
+    assert_eq!(calls[2], (1, 0, 0));
+    assert_eq!(calls[3], (2, 0x1600, 0x3600));
+    assert_eq!(calls[4], (2, 0, 0));
+    assert!(pads.x_rumble_until.is_none());
 }

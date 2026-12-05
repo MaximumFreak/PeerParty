@@ -10,7 +10,7 @@ pub(super) fn xinput() -> Option<GetStateFn> {
 }
 
 #[cfg(windows)]
-pub(super) fn xinput() -> Option<GetStateFn> {
+pub(super) fn xinput_pair() -> (Option<GetStateFn>, Option<SetStateFn>) {
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
     for dll in ["xinput1_4.dll", "xinput1_3.dll"] {
         let wide: Vec<u16> = dll.encode_utf16().chain(Some(0)).collect();
@@ -19,13 +19,15 @@ pub(super) fn xinput() -> Option<GetStateFn> {
         if m.is_null() {
             continue;
         }
-        let f = unsafe { GetProcAddress(m, 100 as *const u8) }
+        let get = unsafe { GetProcAddress(m, 100 as *const u8) }
             .or_else(|| unsafe { GetProcAddress(m, c"XInputGetState".as_ptr().cast()) });
-        if let Some(f) = f {
-            return Some(unsafe { std::mem::transmute::<_, GetStateFn>(f) });
+        if let Some(f) = get {
+            let set = unsafe { GetProcAddress(m, c"XInputSetState".as_ptr().cast()) }
+                .map(|s| unsafe { std::mem::transmute::<_, SetStateFn>(s) });
+            return (Some(unsafe { std::mem::transmute::<_, GetStateFn>(f) }), set);
         }
     }
-    None
+    (None, None)
 }
 
 pub(super) fn from_xinput(s: &[u8; STATE_LEN]) -> State {

@@ -234,6 +234,66 @@ pub fn status_pill(ui: &mut egui::Ui, text: &str, dot: Option<Color32>, clickabl
     resp
 }
 
+/// Decides which right-side idle top-bar pills fit in `avail_w` (after window controls)
+/// without crowding the navigation tabs on 1280×800 handhelds or verbose locales.
+/// Priority: interactive Room pill > Gamepad count pill > informational Version pill.
+/// Returns `(show_version, show_gamepad, show_room)`.
+pub fn idle_top_bar_pills(avail_w: f32, has_pads: bool, has_room: bool) -> (bool, bool, bool) {
+    let mut rem = avail_w;
+    let show_room = has_room && rem >= 104.0;
+    if show_room {
+        rem -= 120.0;
+    }
+    let show_gamepad = has_pads && rem >= 64.0;
+    if show_gamepad {
+        rem -= 64.0;
+    }
+    let show_version = rem >= 80.0;
+    (show_version, show_gamepad, show_room)
+}
+
+/// Formats the in-session top-bar status pill (`"{game} · 2P · 60 FPS"` or compact
+/// `"2P · 60 FPS"` when remaining width is tight, e.g. 1280×800 Steam Deck couch zoom),
+/// clamping long game titles to 22 Unicode chars so they never crowd the session tabs.
+pub fn compact_session_status(game_name: &str, player_count: usize, avg_fps: f32, avail_w: f32) -> String {
+    let core = if avg_fps >= 1.0 {
+        format!("{player_count}P · {avg_fps:.0} FPS")
+    } else {
+        format!("{player_count}P")
+    };
+    let trimmed = game_name.trim();
+    if trimmed.is_empty() || avail_w < 300.0 {
+        return core;
+    }
+    let mut chars = trimmed.chars();
+    let short: String = chars.by_ref().take(22).collect();
+    if chars.next().is_some() {
+        format!("{}… · {core}", short.trim_end())
+    } else {
+        format!("{trimmed} · {core}")
+    }
+}
+
+/// Renders a compact capsule showing the number of connected controllers in the top bar.
+pub fn gamepad_pill(ui: &mut egui::Ui, count: usize, pad_active: bool) -> Response {
+    let label = count.to_string();
+    let fg = if pad_active { TEXT } else { TEXT2 };
+    let gal = ui.painter().layout_no_wrap(label, theme::strong(11.5), fg);
+    let icon_w = 15.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(icon_w + gal.size().x + 18.0, 26.0), Sense::hover());
+    let p = ui.painter();
+    let fill = if pad_active { theme::mix(CARD, ACCENT, 0.14) } else { CARD };
+    let border = if pad_active { ACCENT_HI.gamma_multiply(0.45) } else { theme::line() };
+    p.rect_filled(rect, CornerRadius::same(13), fill);
+    let top_hi = Rect::from_min_size(rect.min + vec2(10.0, 1.0), vec2((rect.width() - 20.0).max(0.0), 1.0));
+    p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(if pad_active { 24 } else { 14 }));
+    p.rect_stroke(rect, CornerRadius::same(13), Stroke::new(1.0, border), StrokeKind::Inside);
+    let icon_col = if pad_active { ACCENT_HI } else { TEXT2 };
+    Icon::Gamepad.paint(p, pos2(rect.left() + 14.0, rect.center().y), 12.5, icon_col);
+    p.galley(pos2(rect.left() + 24.0, rect.center().y - gal.size().y * 0.5), gal, fg);
+    resp
+}
+
 /// Actions emitted by the custom integrated title-bar window controls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowChromeAction {
@@ -806,12 +866,10 @@ pub fn draw_launching_shell(
                                 let _ = resume_button(ui, t!("shell.resume"));
                             });
                         }
-                        let pill = if game_name.is_empty() {
-                            format!("{player_count}P")
-                        } else {
-                            format!("{game_name} · {player_count}P")
-                        };
-                        status_pill(ui, &pill, Some(GOOD), false);
+                        let pill = compact_session_status(game_name, player_count, 0.0, ui.available_width());
+                        if ui.available_width() >= 64.0 {
+                            status_pill(ui, &pill, Some(GOOD), false);
+                        }
                         if show_window_controls {
                             let mut drag_rect = ui.available_rect_before_wrap();
                             drag_rect.min.y = bar_rect.min.y;
@@ -989,5 +1047,33 @@ mod tests {
 
         let fallback_4p = launching_slots_from_args(&["--layout".into(), "unknown".into()], 4);
         assert_eq!(fallback_4p, LayoutPreset::Grid2x2.to_slots_for(4, 1));
+    }
+
+    #[test]
+    fn idle_top_bar_pills_prioritize_room_and_gamepad_on_narrow_viewports() {
+        // Wide desktop: all three fit.
+        assert_eq!(idle_top_bar_pills(360.0, true, true), (true, true, true));
+        // 1280×800 couch zoom in verbose locale: drop version first, keep gamepad + room.
+        assert_eq!(idle_top_bar_pills(220.0, true, true), (false, true, true));
+        // Very cramped: keep only the interactive room pill.
+        assert_eq!(idle_top_bar_pills(120.0, true, true), (false, false, true));
+        // No room, pads connected: keep gamepad + version when moderate, drop version when tight.
+        assert_eq!(idle_top_bar_pills(160.0, true, false), (true, true, false));
+        assert_eq!(idle_top_bar_pills(100.0, true, false), (false, true, false));
+        // Ultra-cramped (< 64px): drop all right-side pills rather than overlapping tabs.
+        assert_eq!(idle_top_bar_pills(50.0, true, true), (false, false, false));
+    }
+
+    #[test]
+    fn compact_session_status_adapts_to_width_and_truncates_long_titles() {
+        assert_eq!(compact_session_status("Short", 2, 60.0, 400.0), "Short · 2P · 60 FPS");
+        assert_eq!(compact_session_status("Short", 2, 0.0, 400.0), "Short · 2P");
+        // Narrow viewport drops game title so 6 session tabs + bumpers never collide.
+        assert_eq!(compact_session_status("Short", 2, 60.0, 240.0), "2P · 60 FPS");
+        assert_eq!(compact_session_status("Short", 2, 0.0, 240.0), "2P");
+        // Long Unicode title is clamped cleanly to 22 chars + ellipsis.
+        let long = "Super Long Split-Screen Adventure Edition";
+        let out = compact_session_status(long, 4, 59.6, 500.0);
+        assert!(out.starts_with("Super Long Split-Scree… · 4P · 60 FPS"), "got {out}");
     }
 }
