@@ -310,6 +310,14 @@ fn fixed_res_panes(slots: &[PaneSlot], info: &StudioInfo, settled: bool) -> Vec<
 }
 
 impl LayoutStudio {
+    pub(crate) fn is_pad_adjusting(&self) -> bool {
+        self.pad_mode == PadMode::Adjust
+    }
+
+    pub(crate) fn exit_pad_adjust(&mut self) {
+        self.pad_mode = PadMode::Browse;
+    }
+
     pub fn new() -> LayoutStudio {
         let now = Instant::now();
         LayoutStudio {

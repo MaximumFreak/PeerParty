@@ -26,7 +26,7 @@ impl LayoutStudio {
 
     /// Processes controller buttons, sticks and triggers for Layout Studio.
     /// Returns `true` if the controller asked to save and close Studio.
-    pub(super) fn handle_pad(&mut self, pad: StudioPad, info: &StudioInfo, actions: &mut Vec<StudioAction>) -> bool {
+    pub(crate) fn handle_pad(&mut self, pad: StudioPad, info: &StudioInfo, actions: &mut Vec<StudioAction>) -> bool {
         let now = Instant::now();
         let dt = now.saturating_duration_since(self.last_move_tick).as_secs_f32().clamp(0.0, 0.05);
         self.last_move_tick = now;
