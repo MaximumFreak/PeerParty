@@ -219,6 +219,12 @@ impl Overlay {
         let st = &self.state;
         let in_real_lobby = st.lobby.as_ref().is_some_and(|l| l.kind != "photon.room");
         let mut rows: Vec<Row> = self.alert().into_iter().collect();
+        if !self.split() && (self.can_open_full_menu || self.monitor_label.is_some()) {
+            if self.can_open_full_menu {
+                rows.push(self.full_menu_row());
+            }
+            rows.push(self.audio_row());
+        }
         if self.friend_add {
             rows.push(Row::info(t!("overlay.friend_add"), t!("overlay.friend_add_detail")).icon(Icon::People, Tone::Good));
         }
@@ -285,14 +291,41 @@ impl Overlay {
         rows
     }
 
-    /// A split-screen session's players on this PC: Layout Studio, each player's
-    /// controller (Swap, Free), and who has the keyboard and mouse.
+    /// One-press toggle for this pane's game audio (WASAPI mute via `AudioMixer`).
+    pub(super) fn audio_row(&self) -> Row {
+        let state = if self.audio_muted { t!("studio.muted") } else { t!("common.on") };
+        let title = format!("{}: {state}", t!("studio.sound"));
+        let tone = if self.audio_muted { Tone::Warn } else { Tone::Good };
+        Row {
+            id: "game_audio".into(),
+            value: state.into(),
+            main: Action::ToggleGameAudioMute,
+            main_label: t!("overlay.change"),
+            selectable: true,
+            ..Row::info(title, t!("studio.tip_mute")).icon(Icon::Bell, tone)
+        }
+    }
+
+    /// One-press escape hatch to the full Unified Shell (`ShellUi`) in composited sessions.
+    pub(super) fn full_menu_row(&self) -> Row {
+        Row {
+            id: "full_menu".into(),
+            ..Row::action("Full Menu", "Layout · Perf · Library · Settings", Action::OpenFullMenu, t!("overlay.open"))
+                .icon(Icon::Grid, Tone::Plain)
+        }
+    }
+
+    /// A split-screen session's players on this PC: Full Menu, Game Audio, Layout Studio,
+    /// each player's controller (Swap, Free), and who has the keyboard and mouse.
     pub(super) fn split_rows(&self) -> Vec<Row> {
         let Some(s) = self.seats.as_ref().filter(|s| s.players.len() > 1) else { return Vec::new() };
-        let mut rows = vec![
-            Row::action(t!("overlay.arrange_panes"), t!("overlay.arrange_panes_detail"), Action::ArrangePanes, t!("overlay.open")).icon(Icon::Sliders, Tone::Plain),
-            Row::header(t!("overlay.sec_controllers")),
-        ];
+        let mut rows = Vec::new();
+        if self.can_open_full_menu {
+            rows.push(self.full_menu_row());
+        }
+        rows.push(self.audio_row());
+        rows.push(Row::action(t!("overlay.arrange_panes"), t!("overlay.arrange_panes_detail"), Action::ArrangePanes, t!("overlay.open")).icon(Icon::Sliders, Tone::Plain));
+        rows.push(Row::header(t!("overlay.sec_controllers")));
         for (k, p) in s.players.iter().enumerate() {
             let title = if k == s.me { t!("overlay.player_you", n = k + 1) } else { t!("overlay.player_n", n = k + 1) };
             let mut row = if p.can_swap {
@@ -588,6 +621,11 @@ impl Overlay {
             Action::AddPadSlot(k) => out.push(Cmd::AddPadSlot(k)),
             Action::KeyboardStep(d) => out.push(Cmd::KeyboardStep(d)),
             Action::ArrangePanes => out.push(Cmd::OpenLayoutStudio),
+            Action::ToggleGameAudioMute => {
+                self.audio_muted = !self.audio_muted;
+                out.push(Cmd::ToggleGameAudioMute);
+            }
+            Action::OpenFullMenu => out.push(Cmd::OpenFullMenu),
             Action::FixFirewall(public) => out.push(Cmd::FixFirewall(public)),
             Action::None => {}
         }
