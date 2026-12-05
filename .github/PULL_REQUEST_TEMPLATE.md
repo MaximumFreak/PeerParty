@@ -1,0 +1,16 @@
+## Summary
+
+<!-- Describe what this change does and why. Link an issue with `Closes #<number>` when applicable. -->
+
+## Testing
+
+- [ ] `cargo test --workspace --locked` passes with no new compiler warnings
+- [ ] Manual verification (if applicable — note SDK, version, and setup such as two PCs, two local copies, or internet; game names are fine here for review but must stay out of code/comments/tests/docs)
+
+## Checklist
+
+- [ ] Focused on one logical change without unrelated edits or whole-file reformatting
+- [ ] No game names in code, comments, tests, or docs
+- [ ] No game/SDK binaries, headers, DLLs, or local paths committed
+- [ ] New dependencies (if any) use a permissive licence and `THIRD-PARTY-NOTICES.md` is updated
+- [ ] Internet addresses go through `core/src/inet/redact.rs`, own sockets register with `core/src/own.rs`, and untrusted public-session inputs are bounded

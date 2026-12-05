@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Build & Test
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        run: rustup show
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Repository hygiene checks
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $required = @(
+            "LICENSE",
+            "LEGAL.md",
+            "README.md",
+            "SECURITY.md",
+            "AGENTS.md",
+            "THIRD-PARTY-NOTICES.md",
+            "hook/src/photon/LICENSE-Luxon",
+            "vendor/retour/LICENSE"
+          )
+          foreach ($f in $required) {
+            if (-not (Test-Path $f)) { throw "Missing required file: $f" }
+          }
+
+          # Refuse committed binaries, archives, or non-distributable SDK DLLs.
+          $banned = @(
+            ".exe", ".dll", ".pdb", ".lib", ".exp", ".sys", ".bin", ".dat", ".pak",
+            ".zip", ".7z", ".rar", ".tar", ".gz", ".cab", ".msi", ".so", ".dylib",
+            ".obj", ".o", ".a"
+          )
+          $tracked = @(git ls-files)
+          $badFiles = @()
+          foreach ($path in $tracked) {
+            $ext = [IO.Path]::GetExtension($path).ToLowerInvariant()
+            if ($ext -in $banned) { $badFiles += $path }
+          }
+          if ($badFiles.Count -gt 0) {
+            throw "Banned binary or archive files tracked in git:`n$($badFiles -join "`n")"
+          }
+
+          # Every workspace crate manifest must declare a license.
+          foreach ($manifest in @("core/Cargo.toml", "protocol/Cargo.toml", "hook/Cargo.toml", "launcher/Cargo.toml")) {
+            $text = Get-Content -Raw $manifest
+            if ($text -notmatch '(?m)^license(\.workspace)?\s*=') {
+              throw "${manifest}: missing license field"
+            }
+          }
+
+      - name: Run workspace tests (loopback only, no external SDK DLLs)
+        shell: pwsh
+        run: |
+          # Skip 3 tests that rely on GameInputRedist v1+, hardware GPU D3D9On12, or
+          # isolated DXGI test ordering on headless WARP runners (tracked for follow-up).
+          cargo test --workspace --locked -- `
+            --skip input::gameinput::tests::versions_and_callbacks `
+            --skip video::d3d9::d3d9capture::tests::d3d9on12_frames_are_shared_same_frame `
+            --skip video::dxgi::tests::present_hook_draws_the_shared_frame
+
+      - name: Build launcher and embedded x64/x86 hooks
+        shell: pwsh
+        run: cargo build --profile testexe --locked -p peerparty
+
+      - name: Verify static CRT and DLL search safety
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $exe = "target/testexe/peerparty.exe"
+          if (-not (Test-Path $exe)) { throw "Expected binary not found at $exe" }
+
+          $bytes = [IO.File]::ReadAllBytes((Resolve-Path $exe))
+          $ascii = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
+          if ($ascii -match "vcruntime140\.dll") {
+            throw "peerparty.exe imports vcruntime140.dll; static CRT flag did not apply"
+          }
+
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/dll-search-check.ps1 -Exe $exe -NoWindow
+          if ($LASTEXITCODE -ne 0) { throw "dll-search-check.ps1 failed" }
