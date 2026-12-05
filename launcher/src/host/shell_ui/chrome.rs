@@ -344,7 +344,15 @@ impl ShellUi {
                             .corner_radius(CornerRadius::same(12))
                             .inner_margin(egui::Margin::same(14))
                             .show(ui, |ui| {
-                                outcome = self.ensure_app().draw_library_embedded(ui, &view.game_name, view.player_count, avg_fps, &mut confirm_close);
+                                outcome = self.ensure_app().draw_library_embedded(
+                                    ui,
+                                    &view.game_name,
+                                    view.player_count,
+                                    avg_fps,
+                                    &mut confirm_close,
+                                    &view.pad_devices,
+                                    &view.kbm_devices,
+                                );
                             });
                     });
                 if self.opening {

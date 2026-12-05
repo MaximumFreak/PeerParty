@@ -548,17 +548,17 @@ pub fn glyph_alpha(p: &Painter, c: Pos2, g: Glyph, style: Style, alpha: f32) {
                     let fill = Color32::from_rgb(56, 62, 78);
                     pill_box(28.0, fill);
                     // Overlapping double-window View icon (Xbox / Steam Deck).
-                    let st = Stroke::new(1.25, theme::TEXT);
+                    let st = Stroke::new(1.25, mul(theme::TEXT));
                     let back = Rect::from_center_size(c + vec2(-1.8, -1.3), vec2(6.5, 5.2));
                     let front = Rect::from_center_size(c + vec2(1.8, 1.5), vec2(6.5, 5.2));
                     p.rect_stroke(back, 1.0, st, eframe::egui::StrokeKind::Middle);
-                    p.rect_filled(front, 1.0, fill);
+                    p.rect_filled(front, 1.0, mul(fill));
                     p.rect_stroke(front, 1.0, st, eframe::egui::StrokeKind::Middle);
                 }
                 Style::PlayStation => {
                     // DualSense Create pill: 3-ray sunburst icon on dark-slate capsule.
                     pill_box(28.0, Color32::from_rgb(44, 48, 60));
-                    let st = Stroke::new(1.35, theme::TEXT);
+                    let st = Stroke::new(1.35, mul(theme::TEXT));
                     let base = c + vec2(0.0, 2.8);
                     p.line_segment([base + vec2(-4.4, -1.0), base + vec2(-5.8, -4.4)], st);
                     p.line_segment([base + vec2(0.0, -1.8), base + vec2(0.0, -5.8)], st);
@@ -567,7 +567,7 @@ pub fn glyph_alpha(p: &Painter, c: Pos2, g: Glyph, style: Style, alpha: f32) {
                 Style::Nintendo => {
                     // Switch Minus (−) geometric vector pill.
                     pill_box(28.0, Color32::from_rgb(56, 62, 78));
-                    p.line_segment([c + vec2(-4.5, 0.0), c + vec2(4.5, 0.0)], Stroke::new(1.8, theme::TEXT));
+                    p.line_segment([c + vec2(-4.5, 0.0), c + vec2(4.5, 0.0)], Stroke::new(1.8, mul(theme::TEXT)));
                 }
             }
         }
@@ -576,7 +576,7 @@ pub fn glyph_alpha(p: &Painter, c: Pos2, g: Glyph, style: Style, alpha: f32) {
                 Style::Xbox => {
                     pill_box(28.0, Color32::from_rgb(56, 62, 78));
                     // Triple-bar Menu icon (Xbox / Steam Deck).
-                    let st = Stroke::new(1.35, theme::TEXT);
+                    let st = Stroke::new(1.35, mul(theme::TEXT));
                     for dy in [-3.0f32, 0.0, 3.0] {
                         p.line_segment([c + vec2(-4.5, dy), c + vec2(4.5, dy)], st);
                     }
@@ -584,7 +584,7 @@ pub fn glyph_alpha(p: &Painter, c: Pos2, g: Glyph, style: Style, alpha: f32) {
                 Style::PlayStation => {
                     // DualSense Options pill: crisp triple-bar icon on dark-slate capsule.
                     pill_box(28.0, Color32::from_rgb(44, 48, 60));
-                    let st = Stroke::new(1.35, theme::TEXT);
+                    let st = Stroke::new(1.35, mul(theme::TEXT));
                     for dy in [-3.0f32, 0.0, 3.0] {
                         p.line_segment([c + vec2(-4.2, dy), c + vec2(4.2, dy)], st);
                     }
@@ -592,19 +592,20 @@ pub fn glyph_alpha(p: &Painter, c: Pos2, g: Glyph, style: Style, alpha: f32) {
                 Style::Nintendo => {
                     // Switch Plus (+) geometric vector pill.
                     pill_box(28.0, Color32::from_rgb(56, 62, 78));
-                    let st = Stroke::new(1.8, theme::TEXT);
+                    let st = Stroke::new(1.8, mul(theme::TEXT));
                     p.line_segment([c + vec2(-4.5, 0.0), c + vec2(4.5, 0.0)], st);
                     p.line_segment([c + vec2(0.0, -4.5), c + vec2(0.0, 4.5)], st);
                 }
             }
         }
         Glyph::Dpad => {
-            let col = Color32::from_rgb(180, 188, 206);
-            p.rect_filled(Rect::from_center_size(c + vec2(0.0, 0.8), Vec2::new(14.0, 5.0)), CornerRadius::same(1), Color32::from_black_alpha(65));
-            p.rect_filled(Rect::from_center_size(c + vec2(0.0, 0.8), Vec2::new(5.0, 14.0)), CornerRadius::same(1), Color32::from_black_alpha(65));
+            let col = mul(Color32::from_rgb(180, 188, 206));
+            let sh = mul(Color32::from_black_alpha(65));
+            p.rect_filled(Rect::from_center_size(c + vec2(0.0, 0.8), Vec2::new(14.0, 5.0)), CornerRadius::same(1), sh);
+            p.rect_filled(Rect::from_center_size(c + vec2(0.0, 0.8), Vec2::new(5.0, 14.0)), CornerRadius::same(1), sh);
             p.rect_filled(Rect::from_center_size(c, Vec2::new(14.0, 5.0)), CornerRadius::same(1), col);
             p.rect_filled(Rect::from_center_size(c, Vec2::new(5.0, 14.0)), CornerRadius::same(1), col);
-            p.circle_filled(c, 1.6, Color32::from_rgb(36, 40, 50));
+            p.circle_filled(c, 1.6, mul(Color32::from_rgb(36, 40, 50)));
         }
         Glyph::LStick | Glyph::RStick => {
             let label = match (style, g) {
@@ -613,10 +614,10 @@ pub fn glyph_alpha(p: &Painter, c: Pos2, g: Glyph, style: Style, alpha: f32) {
                 (_, Glyph::LStick) => "LS",
                 _ => "RS",
             };
-            p.circle_filled(c + vec2(0.0, 0.8), 9.5, Color32::from_black_alpha(65));
-            p.circle_filled(c, 9.5, Color32::from_rgb(56, 62, 78));
-            p.circle_stroke(c, 9.5, Stroke::new(1.2, Color32::from_rgb(142, 152, 178)));
-            p.text(c, Align2::CENTER_CENTER, label, theme::strong(9.5), theme::TEXT);
+            p.circle_filled(c + vec2(0.0, 0.8), 9.5, mul(Color32::from_black_alpha(65)));
+            p.circle_filled(c, 9.5, mul(Color32::from_rgb(56, 62, 78)));
+            p.circle_stroke(c, 9.5, Stroke::new(1.2, mul(Color32::from_rgb(142, 152, 178))));
+            p.text(c, Align2::CENTER_CENTER, label, theme::strong(9.5), mul(theme::TEXT));
         }
         _ => match style {
             Style::Xbox => match g {
@@ -674,4 +675,89 @@ pub fn hints(p: &Painter, at: Pos2, items: &[(Glyph, &str)], style: Style, color
         x = t.right() + 18.0;
     }
     x
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{self, epaint::Shape};
+
+    fn assert_shape_alpha_zero(shape: &Shape, ctx: &str) {
+        match shape {
+            Shape::Noop => {}
+            Shape::Vec(v) => {
+                for s in v {
+                    assert_shape_alpha_zero(s, ctx);
+                }
+            }
+            Shape::Circle(c) => {
+                assert_eq!(c.fill.a(), 0, "{ctx}: circle fill alpha non-zero");
+                assert_eq!(c.stroke.color.a(), 0, "{ctx}: circle stroke alpha non-zero");
+            }
+            Shape::Rect(r) => {
+                assert_eq!(r.fill.a(), 0, "{ctx}: rect fill alpha non-zero");
+                assert_eq!(r.stroke.color.a(), 0, "{ctx}: rect stroke alpha non-zero");
+            }
+            Shape::LineSegment { stroke, .. } => {
+                assert_eq!(stroke.color.a(), 0, "{ctx}: line segment stroke alpha non-zero");
+            }
+            Shape::Path(p) => {
+                assert_eq!(p.fill.a(), 0, "{ctx}: path fill alpha non-zero");
+                if let egui::epaint::ColorMode::Solid(c) = p.stroke.color {
+                    assert_eq!(c.a(), 0, "{ctx}: path stroke alpha non-zero");
+                }
+            }
+            Shape::Text(t) => {
+                assert_eq!(t.override_text_color.map_or(0, |c| c.a()), 0, "{ctx}: text override alpha non-zero");
+                for row in &t.galley.rows {
+                    for g in &row.glyphs {
+                        assert_eq!(g.uv_rect.size.x.is_nan(), false);
+                    }
+                }
+                for sec in &t.galley.job.sections {
+                    assert_eq!(sec.format.color.a(), 0, "{ctx}: text section color alpha non-zero");
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn glyph_alpha_zero_fades_every_glyph_and_style_uniformly() {
+        let styles = [Style::Xbox, Style::PlayStation, Style::Nintendo];
+        let glyphs = [
+            Glyph::South,
+            Glyph::East,
+            Glyph::West,
+            Glyph::North,
+            Glyph::Lb,
+            Glyph::Rb,
+            Glyph::Lt,
+            Glyph::Rt,
+            Glyph::Back,
+            Glyph::Start,
+            Glyph::Dpad,
+            Glyph::LStick,
+            Glyph::RStick,
+        ];
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(200.0, 200.0))),
+            ..Default::default()
+        };
+        for style in styles {
+            for g in glyphs {
+                let mut out = ctx.run_ui(raw.clone(), |ui| {
+                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+                        glyph_alpha(ui.painter(), Pos2::new(64.0, 64.0), g, style, 0.0);
+                    });
+                });
+                out.textures_delta.clear();
+                let label = format!("{style:?}/{g:?}");
+                for clipped in &out.shapes {
+                    assert_shape_alpha_zero(&clipped.shape, &label);
+                }
+            }
+        }
+    }
 }

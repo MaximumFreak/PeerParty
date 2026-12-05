@@ -39,6 +39,11 @@ impl App {
         self.input_stage.is_some() || self.pending_switch_game.is_some()
     }
 
+    /// True while the Input Stage modal is open inside the embedded Library.
+    pub(crate) fn has_input_stage_open(&self) -> bool {
+        self.input_stage.is_some()
+    }
+
     /// True if any full-window modal dialog (welcome, Input Stage, Switch Game) is open.
     #[cfg(windows)]
     pub(crate) fn has_modal(&self) -> bool {
@@ -163,6 +168,7 @@ impl App {
 
     /// Draws the complete PeerParty Library (grid, covers, search, categories, game detail
     /// drawer, Input Stage modal, Saves, and Switch Game confirmation) inside `ShellUi`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn draw_library_embedded(
         &mut self,
         ui: &mut egui::Ui,
@@ -170,6 +176,8 @@ impl App {
         live_players: usize,
         live_fps: f32,
         confirm_close: &mut bool,
+        live_pads: &[crate::host::pad::DeviceInfo],
+        live_kbm: &[crate::host::input_hub::KbmDeviceInfo],
     ) -> EmbeddedLibraryOutcome {
         if !self.library_scan_started {
             self.library_scan_started = true;
@@ -272,6 +280,7 @@ impl App {
         ui.add_space(6.0);
 
         // Full Library grid + elevated right-side Game Details card matching the other tabs.
+        let had_stage = self.input_stage.is_some();
         let mut content = ui.available_rect_before_wrap();
         if let Some(key) = self.lib.selected.clone() {
             let (det_ease, det_slide) = self.details_anim(&ctx);
@@ -310,20 +319,23 @@ impl App {
             });
 
         if let Some(mut stage) = self.input_stage.take() {
+            if !had_stage {
+                ctx.request_repaint();
+            }
             let key = stage.game_key.clone();
             let mut o = self.settings.options(&key);
             let count = usize::from(o.players.clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8));
             let names: Vec<String> = (0..count).map(|i| self.player_name(i as u32)).collect();
-            let pads = self.nav.pads.devices();
-            let active_pad = self.nav.pads.active_device();
-            let kbm = crate::host::input_hub::list_kbm_devices();
-            let (closed, changed) = input_stage::show_modal(&ctx, &mut stage, &mut o, &names, &pads, active_pad.as_ref(), &kbm);
+            let active_pad = live_pads.iter().find(|d| d.active);
+            let (closed, changed) = input_stage::show_modal(&ctx, &mut stage, &mut o, &names, live_pads, active_pad, live_kbm);
             if changed {
                 self.settings.games.insert(key, o);
                 self.save_settings();
             }
             if closed {
-                self.nav.focus_configure = true;
+                if self.nav.pad_mode || widgets::nav_mode() {
+                    self.nav.focus_configure = true;
+                }
                 ctx.request_repaint();
             } else {
                 self.input_stage = Some(stage);
