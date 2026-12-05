@@ -120,16 +120,27 @@ pub fn exe_icon(_exe: &Path, _size: i32) -> Option<Rgba> {
     None
 }
 
+fn spawn_xdg_open(target: std::ffi::OsString) {
+    let _ = std::thread::Builder::new().name("peerparty-xdg".into()).spawn(move || {
+        let _ = std::process::Command::new("xdg-open")
+            .arg(target)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    });
+}
+
 /// Opens a folder (a file's folder) in the desktop's file manager.
 pub fn reveal(path: &Path) {
     let dir = if path.is_file() { path.parent().unwrap_or(path) } else { path };
-    let _ = std::process::Command::new("xdg-open").arg(dir).stdin(std::process::Stdio::null()).spawn();
+    spawn_xdg_open(dir.as_os_str().to_os_string());
 }
 
 /// Opens a web page (an https link only) in the desktop's browser.
 pub fn open_url(url: &str) {
     if url.starts_with("https://") {
-        let _ = std::process::Command::new("xdg-open").arg(url).stdin(std::process::Stdio::null()).spawn();
+        spawn_xdg_open(std::ffi::OsString::from(url));
     }
 }
 

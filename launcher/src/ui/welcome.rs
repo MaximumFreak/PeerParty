@@ -118,6 +118,15 @@ impl Welcome {
         self.set_step(self.step.saturating_sub(1));
     }
 
+    pub(super) fn dismiss_join(&mut self) -> bool {
+        if self.join.take().is_some() {
+            self.join_focus = false;
+            true
+        } else {
+            false
+        }
+    }
+
     /// The answers, as settings. The room code it cleared, if it did (it may be nowhere
     /// else on this PC; Play together offers it back).
     pub fn apply(&self, p: &mut Prefs) -> Option<String> {

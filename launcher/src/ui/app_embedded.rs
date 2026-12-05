@@ -312,6 +312,7 @@ impl App {
                     ui.painter().rect_filled(phi, 0.5, Color32::from_white_alpha(26));
                 });
         } else {
+            self.lib.details_rect = None;
             self.details_anim_at = None;
         }
         egui::CentralPanel::default()
@@ -375,6 +376,11 @@ impl App {
     /// Library / Settings scroll areas.
     pub(crate) fn set_embedded_pad_scroll(&mut self, vel: f32) {
         self.nav.pad_scroll_y = vel;
+    }
+
+    /// Syncs `ShellUi`'s active controller-vs-pointer navigation mode into the embedded `App`.
+    pub(crate) fn set_embedded_pad_mode(&mut self, pad_mode: bool) {
+        self.nav.pad_mode = pad_mode;
     }
 
     /// Draws the complete Settings page inside `ShellUi`; returns `(before, after)` `Prefs`

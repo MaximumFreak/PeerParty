@@ -164,13 +164,28 @@ impl App {
                 return;
             }
             if fire & pad::EAST != 0 {
-                if let Some(w) = self.welcome.as_mut() {
-                    if w.step == 0 && w.again_mode() {
+                if popup {
+                    key(raw, Key::Escape);
+                } else if let Some(id) = focused.filter(|_| widgets::focused_is_text_edit(ctx)) {
+                    ctx.memory_mut(|m| m.surrender_focus(id));
+                    self.nav.focus_first = true;
+                } else if let Some(w) = self.welcome.as_mut() {
+                    if w.dismiss_join() {
+                        self.nav.focus_first = true;
+                    } else if w.step == 0 && w.again_mode() {
                         w.begin_close(false);
-                        ctx.request_repaint();
-                        return;
+                    } else if w.step > 0 {
+                        w.back();
+                        self.nav.focus_first = true;
                     }
-                    w.back();
+                }
+                ctx.request_repaint();
+                return;
+            }
+            if fire & pad::SOUTH != 0 && !popup && widgets::focused_is_text_edit(ctx) && self.trigger_osk_now(ctx) {
+                fire &= !pad::SOUTH;
+                if fire == 0 {
+                    return;
                 }
             }
             if focused.is_none() && fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0 {
@@ -204,7 +219,7 @@ impl App {
         if fire & pad::START != 0
             && !popup
             && self.view == View::Library
-            && !focused.is_some_and(|id| self.lib.top_bar_ids.contains(&id) || self.nav.shell_bar_ids.contains(&id))
+            && !focused.is_some_and(|id| self.lib.is_header_id(id) || self.nav.shell_bar_ids.contains(&id))
         {
             if let Some(k) = self.lib.selected.clone() {
                 self.nav.pad_gate.played(now);
@@ -292,6 +307,25 @@ impl App {
         }
         let in_grid = self.view == View::Library && focused.is_none();
         if in_grid {
+            if self.visible().is_empty() {
+                if fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0 {
+                    if fire & pad::UP != 0 {
+                        if let Some(bid) = self.lib.steamos_banner_first {
+                            ctx.memory_mut(|m| m.request_focus(bid));
+                        } else {
+                            self.nav.focus_first = true;
+                        }
+                    } else if let Some(eid) = self.lib.empty_state_first {
+                        ctx.memory_mut(|m| m.request_focus(eid));
+                    } else if let Some(bid) = self.lib.steamos_banner_first {
+                        ctx.memory_mut(|m| m.request_focus(bid));
+                    } else {
+                        self.nav.focus_first = true;
+                    }
+                    ctx.request_repaint();
+                }
+                return;
+            }
             if fire & pad::WEST != 0 && self.lib.selected.is_some() {
                 self.nav.focus_play = true;
                 return;
@@ -305,17 +339,85 @@ impl App {
             self.nav.focus_first = true;
             return;
         }
-        // Down from the library's top bar (including search) drops straight onto a visible
-        // game card so filtered results are immediately highlighted and playable.
-        if self.view == View::Library && fire & pad::DOWN != 0 && focused.is_some_and(|f| self.lib.top_bar_ids.contains(&f)) {
-            if let Some(id) = focused {
+        // Down from Library header rows steps cleanly through search -> chips -> SteamOS banner
+        // -> visible game cards (or empty-state actions), never trapping focus on an empty grid.
+        if self.view == View::Library && fire & pad::DOWN != 0
+            && let Some(id) = focused
+        {
+            if self.lib.search_id == Some(id) {
                 ctx.memory_mut(|m| m.surrender_focus(id));
+                self.lib.pre_search_selected = None;
+                if !self.lib.search.is_empty() {
+                    if !self.visible().is_empty() {
+                        self.ensure_visible_selection(None);
+                    } else if let Some(eid) = self.lib.empty_state_first {
+                        ctx.memory_mut(|m| m.request_focus(eid));
+                    } else if let Some(bid) = self.lib.steamos_banner_first {
+                        ctx.memory_mut(|m| m.request_focus(bid));
+                    } else {
+                        self.nav.focus_first = true;
+                    }
+                } else {
+                    self.nav.focus_first = true;
+                }
+                ctx.request_repaint();
+                return;
             }
-            self.lib.pre_search_selected = None;
-            self.ensure_visible_selection(None);
-            return;
+            if self.lib.top_bar_ids.contains(&id) {
+                self.nav.focus_first = true;
+                ctx.request_repaint();
+                return;
+            }
+            if self.lib.chip_ids.contains(&id) {
+                if let Some(bid) = self.lib.steamos_banner_first {
+                    ctx.memory_mut(|m| m.request_focus(bid));
+                } else if !self.visible().is_empty() {
+                    ctx.memory_mut(|m| m.surrender_focus(id));
+                    self.lib.pre_search_selected = None;
+                    self.ensure_visible_selection(None);
+                } else if let Some(eid) = self.lib.empty_state_first {
+                    ctx.memory_mut(|m| m.request_focus(eid));
+                }
+                ctx.request_repaint();
+                return;
+            }
+            if self.lib.steamos_banner_ids.contains(&id) {
+                if !self.visible().is_empty() {
+                    ctx.memory_mut(|m| m.surrender_focus(id));
+                    self.lib.pre_search_selected = None;
+                    self.ensure_visible_selection(None);
+                } else if let Some(eid) = self.lib.empty_state_first {
+                    ctx.memory_mut(|m| m.request_focus(eid));
+                }
+                ctx.request_repaint();
+                return;
+            }
         }
         self.keys_for(raw, fire, &key);
+    }
+
+    /// True when keyboard/controller focus sits inside the right-side Game Details drawer.
+    pub(super) fn focus_in_details(&self, ctx: &egui::Context) -> bool {
+        let Some(id) = ctx.memory(|m| m.focused()) else {
+            return false;
+        };
+        if self.lib.is_header_id(id) || self.nav.shell_bar_ids.contains(&id) {
+            return false;
+        }
+        let Some(dr) = self.lib.details_rect else {
+            return false;
+        };
+        ctx.read_response(id).is_some_and(|r| r.rect.center().x >= dr.left())
+    }
+
+    /// True when right-stick scrolling should drive the Library grid/list rather than the
+    /// Game Details drawer (standalone focusless grid, or embedded `ShellUi` focused on a card/row).
+    pub(super) fn should_scroll_library(&self, ctx: &egui::Context) -> bool {
+        let focused = ctx.memory(|m| m.focused());
+        focused.is_none()
+            || (self.embedded_live_session
+                && !self.focus_in_details(ctx)
+                && focused.is_some_and(|id| !self.lib.is_header_id(id) && !self.nav.shell_bar_ids.contains(&id)))
     }
 
     /// Ensures `self.lib.selected` points to a currently visible game after leaving the
@@ -393,7 +495,11 @@ impl App {
         let at = self.lib.selected.as_ref().and_then(|k| keys.iter().position(|x| x == k));
         let step = if self.settings.list_view { 1 } else { self.lib.grid_cols.max(1) as i32 };
         if fire & pad::UP != 0 && at.is_some_and(|a| (a as i32) < step) {
-            self.nav.focus_first = true;
+            if let Some(bid) = self.lib.steamos_banner_first {
+                ctx.memory_mut(|m| m.request_focus(bid));
+            } else {
+                self.nav.focus_first = true;
+            }
             ctx.request_repaint();
             return;
         }
@@ -774,7 +880,7 @@ impl App {
                 hints.push((Some(Glyph::East), "", t!("hint.back")));
                 if self.view == View::Library
                     && self.lib.selected.is_some()
-                    && !focused.is_some_and(|id| self.lib.top_bar_ids.contains(&id) || self.nav.shell_bar_ids.contains(&id))
+                    && !focused.is_some_and(|id| self.lib.is_header_id(id) || self.nav.shell_bar_ids.contains(&id))
                 {
                     hints.push((Some(Glyph::Start), "", t!("hint.play")));
                 }
@@ -1113,6 +1219,7 @@ impl App {
                     ui.painter().rect_filled(phi, 0.5, Color32::from_white_alpha(26));
                 });
         } else {
+            self.lib.details_rect = None;
             self.details_anim_at = None;
         }
         let selected_glow = (self.view == View::Library)
