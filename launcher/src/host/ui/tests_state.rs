@@ -599,3 +599,49 @@ fn hybrid_lobby_hides_paste_and_code_keeps_sender_listed() {
     assert!(code_pos < paste_pos, "received code comes before clipboard paste");
     assert!(rows.iter().any(|r| r.id == format!("peer {peer_id}")), "sender stays in peer list");
 }
+
+/// Game Audio mute toggle and Full Menu escalation rows appear in SplitScreen (and at the
+/// top of Players when solo on a secondary/composited monitor) and emit the right commands.
+#[test]
+fn audio_mute_and_full_menu_rows_emit_commands() {
+    crate::i18n::set("en");
+    let mut o = Overlay::new("Game".into());
+    o.state = sample_state();
+    // Default solo non-composited mode: neither row is added to Players.
+    o.open(Page::Players, false);
+    assert!(!o.rows().iter().any(|r| matches!(r.main, Action::ToggleGameAudioMute | Action::OpenFullMenu)));
+
+    // Solo on a secondary composited monitor: Full Menu and Sound appear at the top of Players.
+    o.can_open_full_menu = true;
+    o.monitor_label = Some("M2".into());
+    let rows = o.rows();
+    let full = rows.iter().find(|r| r.main == Action::OpenFullMenu).expect("Full Menu row");
+    assert_eq!(full.title, "Full Menu");
+    assert_eq!(full.detail, "Layout · Perf · Library · Settings");
+    let audio = rows.iter().find(|r| r.main == Action::ToggleGameAudioMute).expect("Game Audio row");
+    assert_eq!(audio.title, "Sound: On");
+    assert_eq!(audio.value, "On");
+
+    // Acting toggles audio_muted and emits Cmd::ToggleGameAudioMute; Full Menu emits Cmd::OpenFullMenu.
+    let mut prefs = Prefs::default();
+    let mut out = Vec::new();
+    o.act(Action::ToggleGameAudioMute, &mut prefs, &mut out);
+    assert!(o.audio_muted);
+    assert!(matches!(&out[..], [Cmd::ToggleGameAudioMute]));
+    let audio_muted = o.rows().into_iter().find(|r| r.main == Action::ToggleGameAudioMute).expect("muted row");
+    assert_eq!(audio_muted.title, "Sound: Muted");
+    assert_eq!(audio_muted.value, "Muted");
+
+    out.clear();
+    o.act(Action::OpenFullMenu, &mut prefs, &mut out);
+    assert!(matches!(&out[..], [Cmd::OpenFullMenu]));
+
+    // In split-screen mode, both rows live at the top of SplitScreen (not duplicated on Players).
+    o.seats = Some(two_seats());
+    o.open(Page::SplitScreen, false);
+    let split = o.rows();
+    assert!(split.iter().any(|r| r.main == Action::OpenFullMenu));
+    assert!(split.iter().any(|r| r.main == Action::ToggleGameAudioMute));
+    o.open(Page::Players, false);
+    assert!(!o.rows().iter().any(|r| matches!(r.main, Action::ToggleGameAudioMute | Action::OpenFullMenu)));
+}

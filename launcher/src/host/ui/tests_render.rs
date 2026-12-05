@@ -357,3 +357,49 @@ fn readme_overlay_screenshot() {
         .collect();
     image::RgbImage::from_raw(c.w as u32, c.h as u32, rgb).unwrap().save(std::path::Path::new(&dir).join("overlay.png")).unwrap();
 }
+
+/// Live telemetry header pill formats FPS / frame-time cleanly, maps health colors accurately,
+/// and renders cleanly across both standard and narrow split-screen panes.
+#[test]
+fn telemetry_header_pill_colors_and_renders() {
+    crate::i18n::set("en");
+    assert_eq!(render::telemetry_health_color(Some(60.0), Some(16.6)), theme::GOOD);
+    assert_eq!(render::telemetry_health_color(Some(55.0), Some(18.1)), theme::GOOD);
+    assert_eq!(render::telemetry_health_color(Some(42.0), Some(23.8)), theme::WARN);
+    assert_eq!(render::telemetry_health_color(Some(24.0), Some(41.6)), theme::BAD);
+    assert_eq!(render::telemetry_health_color(None, Some(16.0)), theme::GOOD);
+    assert_eq!(render::telemetry_health_color(None, Some(25.0)), theme::WARN);
+    assert_eq!(render::telemetry_health_color(None, Some(40.0)), theme::BAD);
+    assert_eq!(render::telemetry_text(Some(60.0), Some(16.6)).as_deref(), Some("60 FPS · 16.6 ms"));
+    assert_eq!(render::telemetry_text(Some(59.6), None).as_deref(), Some("60 FPS"));
+    assert_eq!(render::telemetry_text(None, Some(16.64)).as_deref(), Some("16.6 ms"));
+    assert_eq!(render::telemetry_text(None, None), None);
+
+    let ctx = egui::Context::default();
+    theme::install_fonts(&ctx);
+    let (mut tex, mut prefs) = (Textures::default(), Prefs::default());
+    let mut o = Overlay::new("Sample Game".into());
+    o.state = sample_state();
+    o.seats = Some(two_seats());
+    o.audio_muted = false;
+    o.fps = Some(60.0);
+    o.frame_ms = Some(16.6);
+    o.can_open_full_menu = true;
+    o.monitor_label = Some("M2".into());
+    o.open(Page::SplitScreen, false);
+
+    // Render on a standard pane and verify Select on Full Menu emits Cmd::OpenFullMenu.
+    let cmds = press(&ctx, &mut tex, &mut o, &mut prefs, Nav { select: true, ..Nav::default() });
+    assert!(cmds.iter().any(|c| matches!(c, Cmd::OpenFullMenu)));
+
+    // Render on a narrow pane (two players sharing a secondary monitor) without panicking.
+    let narrow_input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(420.0, 540.0))),
+        ..Default::default()
+    };
+    let mut cmds = Vec::new();
+    let out = ctx.run_ui(narrow_input, |ui| o.frame(ui, Nav::default(), &mut prefs, &mut cmds));
+    tex.apply(out.textures_delta);
+    assert!(!out.shapes.is_empty());
+    assert!(o.panel.is_some_and(|p| p.width() <= 420.0 && p.height() <= 540.0));
+}
