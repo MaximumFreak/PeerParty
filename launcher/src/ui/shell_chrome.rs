@@ -1118,7 +1118,7 @@ mod tests {
             screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))),
             ..Default::default()
         };
-        let _ = ctx.run_ui(raw, |ui| {
+        let mut out = ctx.run_ui(raw, |ui| {
             // Wide budget keeps full short title.
             let full = fit_session_status(ui, "Short", 2, 60.0, 400.0).unwrap();
             assert_eq!(full, "Short · 2P · 60 FPS");
@@ -1143,5 +1143,6 @@ mod tests {
             assert_eq!(fit_session_status(ui, long, 2, 60.0, core_w + 4.0).as_deref(), Some("2P · 60 FPS"));
             assert_eq!(fit_session_status(ui, long, 2, 60.0, core_w - 10.0), None);
         });
+        out.textures_delta.clear();
     }
 }

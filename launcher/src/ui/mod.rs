@@ -929,6 +929,10 @@ pub(crate) struct App {
     /// Last applied couch zoom factor (avoids redundant `set_zoom_factor` calls).
     #[cfg(not(windows))]
     last_couch_zoom: f32,
+    /// Last observed Linux kernel suspend offset (`CLOCK_BOOTTIME - CLOCK_MONOTONIC`)
+    /// so waking a Steam Deck from sleep forces a Gamescope viewport zoom resync.
+    #[cfg(target_os = "linux")]
+    last_suspend_secs: u64,
 }
 
 /// The window's place to remember now, from its viewport: None while minimized or not
@@ -1017,6 +1021,8 @@ impl App {
             last_couch_phys_w: 0,
             #[cfg(not(windows))]
             last_couch_zoom: 1.0,
+            #[cfg(target_os = "linux")]
+            last_suspend_secs: crate::backend::linux::pads::suspend_secs(),
         };
         app.rebuild();
         app

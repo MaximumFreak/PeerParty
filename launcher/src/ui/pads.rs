@@ -45,8 +45,23 @@ impl PadThread {
             let mut last_ry = 0.0f32;
             let mut last_trig = 0u8;
             let mut last_devs: Vec<DeviceInfo> = Vec::new();
+            let mut was_front = false;
+            #[cfg(target_os = "linux")]
+            let mut last_suspend_secs = crate::backend::linux::pads::suspend_secs();
+            #[cfg(target_os = "linux")]
+            let mut post_wake_rescan: Option<std::time::Instant> = None;
             loop {
+                #[cfg(target_os = "linux")]
+                let woke_from_sleep = {
+                    let cur = crate::backend::linux::pads::suspend_secs();
+                    let woke = cur > last_suspend_secs;
+                    last_suspend_secs = cur;
+                    woke
+                };
+                #[cfg(not(target_os = "linux"))]
+                let woke_from_sleep = false;
                 if !f.load(Ordering::Relaxed) {
+                    was_front = false;
                     haptic_tx.store(0, Ordering::Relaxed);
                     pads.stop_rumble();
                     if last != 0 || last_ry != 0.0 || last_trig != 0 {
@@ -59,6 +74,20 @@ impl PadThread {
                     }
                     std::thread::sleep(Duration::from_millis(200));
                     continue;
+                }
+                if !was_front || woke_from_sleep {
+                    was_front = true;
+                    pads.request_rescan();
+                    #[cfg(target_os = "linux")]
+                    if woke_from_sleep {
+                        // Bluetooth controllers often reconnect 1–2s after Steam Deck wake.
+                        post_wake_rescan = Some(std::time::Instant::now() + Duration::from_millis(1500));
+                    }
+                }
+                #[cfg(target_os = "linux")]
+                if post_wake_rescan.is_some_and(|at| std::time::Instant::now() >= at) {
+                    post_wake_rescan = None;
+                    pads.request_rescan();
                 }
                 if let Some(h) = Haptic::from_u8(haptic_tx.swap(0, Ordering::AcqRel)) {
                     pads.rumble(h);

@@ -39,6 +39,25 @@ pub const BTN_TR2: u16 = 0x139;
 pub const ABS_HAT0X: u16 = 0x10;
 pub const ABS_HAT0Y: u16 = 0x11;
 
+/// Returns cumulative system suspend time in seconds (`CLOCK_BOOTTIME - CLOCK_MONOTONIC`)
+/// on Linux, or `0` on non-Linux targets. When this value jumps by `>= 1` between ticks,
+/// the host (e.g. Steam Deck) has just woken from real kernel sleep — with zero false
+/// positives during reactive UI idle pauses.
+#[cfg(any(target_os = "linux", test))]
+pub fn suspend_secs() -> u64 {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        let mut mono: libc::timespec = std::mem::zeroed();
+        let mut boot: libc::timespec = std::mem::zeroed();
+        if libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut mono) == 0
+            && libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut boot) == 0
+        {
+            return (boot.tv_sec - mono.tv_sec).max(0) as u64;
+        }
+    }
+    0
+}
+
 /// `BTN_SOUTH`: the button every gamepad has (`BTN_GAMEPAD`).
 pub const BTN_SOUTH: u16 = 0x130;
 

@@ -202,27 +202,46 @@ impl App {
         if fire & pad::EAST != 0 {
             if popup {
                 key(raw, Key::Escape);
-            } else if let Some(id) = focused {
-                let typing = widgets::focused_is_text_edit(ctx);
-                let in_search = self.view == View::Library && self.lib.search_id == Some(id);
-                ctx.memory_mut(|m| m.surrender_focus(id));
-                if in_search {
-                    let prev = self.lib.pre_search_selected.take();
-                    self.ensure_visible_selection(prev);
-                } else if typing {
-                    if self.view != View::Library {
-                        self.nav.focus_first = true;
-                    }
-                } else if self.view != View::Library {
-                    self.open_view(View::Library, false);
+            } else if self.sessions.confirm_close {
+                self.sessions.confirm_close = false;
+                self.sessions.confirm_close_focus = false;
+                if let Some(id) = focused {
+                    ctx.memory_mut(|m| m.surrender_focus(id));
                 }
-            } else if self.view != View::Library {
-                self.open_view(View::Library, false);
-            } else if !self.lib.search.is_empty() {
-                self.lib.search.clear();
-                self.lib.pre_search_selected = None;
+                if self.view != View::Library {
+                    self.nav.focus_first = true;
+                }
             } else {
-                self.lib.selected = None;
+                let mut handled_focus = false;
+                if let Some(id) = focused {
+                    let typing = widgets::focused_is_text_edit(ctx);
+                    let in_search = self.view == View::Library && self.lib.search_id == Some(id);
+                    ctx.memory_mut(|m| m.surrender_focus(id));
+                    if in_search {
+                        let prev = self.lib.pre_search_selected.take();
+                        self.ensure_visible_selection(prev);
+                        handled_focus = true;
+                    } else if typing {
+                        if self.view != View::Library {
+                            self.nav.focus_first = true;
+                        }
+                        handled_focus = true;
+                    }
+                }
+                if !handled_focus {
+                    if self.view == View::Together && self.together.dismiss_transient() {
+                        self.nav.focus_first = true;
+                    } else if self.view != View::Library {
+                        self.open_view(View::Library, false);
+                    } else if focused.is_none() {
+                        if !self.lib.search.is_empty() {
+                            self.lib.search.clear();
+                            self.lib.pre_search_selected = None;
+                        } else {
+                            self.lib.selected = None;
+                        }
+                    }
+                }
             }
             return;
         }
@@ -306,6 +325,12 @@ impl App {
     }
 
     pub(super) fn keys_for(&self, raw: &mut egui::RawInput, fire: u32, key: &dyn Fn(&mut egui::RawInput, Key)) {
+        if fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT) != 0
+            && self.settings.prefs.haptics
+            && !widgets::focused_is_text_edit(&self.ctx)
+        {
+            self.nav.pads.pulse(pad::Haptic::Tick);
+        }
         for (bit, k) in [(pad::UP, Key::ArrowUp), (pad::DOWN, Key::ArrowDown), (pad::LEFT, Key::ArrowLeft), (pad::RIGHT, Key::ArrowRight), (pad::SOUTH, Key::Enter)] {
             if fire & bit != 0 {
                 key(raw, k);
@@ -812,6 +837,14 @@ impl App {
         self.poll_steamos_install();
         self.poll_pad_toasts();
         self.tick();
+        #[cfg(target_os = "linux")]
+        {
+            let cur = crate::backend::linux::pads::suspend_secs();
+            if cur > self.last_suspend_secs {
+                self.last_suspend_secs = cur;
+                self.last_couch_phys_w = 0;
+            }
+        }
         #[cfg(not(windows))]
         self.sync_couch_zoom(ctx);
         self.remember_window(ctx);

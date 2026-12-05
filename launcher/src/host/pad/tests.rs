@@ -848,3 +848,36 @@ fn xinput_rumble_starts_rate_limits_and_stops_cleanly() {
     pads.stop_rumble();
     assert!(pads.x_rumble_until.is_none());
 }
+
+#[test]
+fn style_switches_on_stick_and_trigger_activity_and_rescan_clears_last_scan() {
+    let (_g, mut pads) = fake_session();
+    let ps = add_hid(&pads, "dev/ps", 0x054c, 0x0ce6, Style::PlayStation);
+    let nin = add_hid(&pads, "dev/nin", 0x057e, 0x2009, Style::Nintendo);
+    let xb = add_hid(&pads, "dev/xb", 0x045e, 0x028e, Style::Xbox);
+    pads.poll();
+
+    // Left stick deflection on PlayStation switches UI glyphs immediately.
+    ps.lock().unwrap().ly = 0.85;
+    pads.poll();
+    assert_eq!(pads.style, Style::PlayStation);
+    ps.lock().unwrap().ly = 0.0;
+    pads.poll();
+
+    // Right stick scroll on Nintendo switches UI glyphs immediately.
+    nin.lock().unwrap().ry = -0.75;
+    pads.poll();
+    assert_eq!(pads.style, Style::Nintendo);
+    nin.lock().unwrap().ry = 0.0;
+    pads.poll();
+
+    // Trigger press on Xbox switches UI glyphs back immediately.
+    xb.lock().unwrap().rt = 0.80;
+    pads.poll();
+    assert_eq!(pads.style, Style::Xbox);
+
+    // request_rescan clears last_scan so the next poll immediately re-enumerates devices.
+    pads.last_scan = Some(Instant::now());
+    pads.request_rescan();
+    assert!(pads.last_scan.is_none());
+}

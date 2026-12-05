@@ -42,9 +42,13 @@ pub fn focused_is_text_edit(ctx: &egui::Context) -> bool {
     ctx.memory(|m| m.focused()).is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some())
 }
 
-/// The ring for a focused control.
+/// The ring for a focused control. Automatically scrolls newly focused controls into
+/// view with generous bloom margin while navigating by controller or keyboard.
 pub fn ring(ui: &Ui, r: &Response, radius: f32) {
     if focused(r) {
+        if r.gained_focus() {
+            ui.scroll_to_rect(r.rect.expand(18.0), None);
+        }
         fx::focus_ring(ui.painter(), r.rect, radius);
     }
 }
@@ -416,17 +420,24 @@ pub fn stepper(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, lab
         p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((10.0 + 12.0 * hot) as u8));
     }
     p.rect_stroke(rect, 9.0, Stroke::new(1.0, if enabled { theme::mix(theme::line(), theme::line_strong(), hot) } else { theme::line() }), StrokeKind::Inside);
-    let arrow = |c: Pos2, dir: f32, lit: f32| {
+    let arrow = |c: Pos2, dir: f32, lit: f32, accent: bool| {
         let s = 4.0;
-        let col = if !enabled { TEXT3 } else { theme::mix(TEXT3, TEXT, lit) };
+        let col = if !enabled {
+            TEXT3
+        } else if accent {
+            ACCENT_HI
+        } else {
+            theme::mix(TEXT3, TEXT, lit)
+        };
         p.line_segment([c + vec2(dir * -s * 0.5, -s), c + vec2(dir * s * 0.5, 0.0)], Stroke::new(1.6, col));
         p.line_segment([c + vec2(dir * s * 0.5, 0.0), c + vec2(dir * -s * 0.5, s)], Stroke::new(1.6, col));
     };
     let y_off = 0.6 * press;
-    let l_lit = if focused(&resp) { 1.0 } else { l_hot };
-    let r_lit = if focused(&resp) { 1.0 } else { r_hot };
-    arrow(left.center() + vec2(0.0, if l_hot > 0.5 { y_off } else { 0.0 }), -1.0, l_lit);
-    arrow(right.center() + vec2(0.0, if r_hot > 0.5 { y_off } else { 0.0 }), 1.0, r_lit);
+    let nav_focused = focused(&resp);
+    let l_lit = if nav_focused { 1.0 } else { l_hot };
+    let r_lit = if nav_focused { 1.0 } else { r_hot };
+    arrow(left.center() + vec2(0.0, if l_hot > 0.5 { y_off } else { 0.0 }), -1.0, l_lit, nav_focused);
+    arrow(right.center() + vec2(0.0, if r_hot > 0.5 { y_off } else { 0.0 }), 1.0, r_lit, nav_focused);
     let label = labels.get(*index).map(String::as_str).unwrap_or("");
     let text_col = if enabled { TEXT } else { TEXT3 };
     let text_rect = rect.shrink2(vec2(32.0, 0.0));
@@ -435,6 +446,7 @@ pub fn stepper(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, lab
     p.with_clip_rect(text_rect).galley(at, galley, text_col);
     ring(ui, &resp, 9.0);
     let popup_id = id.with("list");
+    let focus_selected_on_open = open_list && nav_mode();
     if open_list {
         egui::Popup::open_id(ui.ctx(), popup_id);
     }
@@ -447,7 +459,12 @@ pub fn stepper(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, lab
             egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for (i, l) in labels.iter().enumerate() {
-                    if menu_item(ui, None, l, i == *index).clicked() {
+                    let item = menu_item(ui, None, l, i == *index);
+                    if focus_selected_on_open && i == *index {
+                        item.request_focus();
+                        item.scroll_to_me(Some(egui::Align::Center));
+                    }
+                    if item.clicked() {
                         *index = i;
                         ui.close();
                     }
@@ -532,6 +549,9 @@ pub fn text_field(ui: &mut Ui, value: &mut String, hint: &str, width: f32, limit
     if foc > 0.01 {
         fx::glow(ui.painter(), r.rect, 6.0, ACCENT.gamma_multiply(0.26 * foc), 8.0);
         ui.painter().rect_stroke(r.rect, 6.0, Stroke::new(1.0, ACCENT_HI.gamma_multiply(0.62 * foc)), StrokeKind::Inside);
+    }
+    if r.gained_focus() && nav_mode() {
+        ui.scroll_to_rect(r.rect.expand(18.0), None);
     }
     r
 }

@@ -70,9 +70,19 @@ impl Pads {
             let hid = self.hid.clone();
             let mut hid = hid.lock().unwrap();
             hid.retain(|h| h.alive.load(Ordering::Acquire));
+            #[cfg(target_os = "linux")]
+            if let Some(ref last_path) = self.hid_last_active
+                && !hid.iter().any(|h| h.path == *last_path)
+            {
+                self.hid_last_active = None;
+            }
             let meta: Vec<(Seat, u64)> = hid.iter().map(|h| (device_seat(h, &hid), hid_pin_key(h, &hid))).collect();
             for (h, (id, pin_key)) in hid.iter_mut().zip(meta) {
-                let s = *h.state.lock().unwrap();
+                let s = *h.state.lock().unwrap_or_else(|e| e.into_inner());
+                #[cfg(target_os = "linux")]
+                if h.ff.is_some() && s.in_use() && self.hid_last_active.as_deref() != Some(h.path.as_str()) {
+                    self.hid_last_active = Some(h.path.clone());
+                }
                 let home = s.buttons & HOME != 0;
                 let pressed = home && !h.home;
                 h.home = home;
@@ -131,6 +141,10 @@ impl Pads {
         let mut ry_peak = 0.0f32;
         let mut lt_max = 0.0f32;
         let mut rt_max = 0.0f32;
+        let prev_dirs = self.last_buttons & (UP | DOWN | LEFT | RIGHT);
+        let prev_ry_active = self.right_stick_y.abs() > 0.35;
+        let prev_lt = self.triggers & TRIG_LT != 0;
+        let prev_rt = self.triggers & TRIG_RT != 0;
         for l in &live {
             let b = l.state.buttons | l.dir;
             all |= b;
@@ -139,7 +153,12 @@ impl Pads {
             }
             lt_max = lt_max.max(l.state.lt);
             rt_max = rt_max.max(l.state.rt);
-            if l.state.buttons != 0 && l.state.buttons != self.last_buttons {
+            let fresh_input = (l.state.buttons & !self.last_buttons) != 0
+                || (l.dir & !prev_dirs) != 0
+                || (l.state.ry.abs() > 0.35 && !prev_ry_active)
+                || (l.state.lt > 0.55 && !prev_lt)
+                || (l.state.rt > 0.55 && !prev_rt);
+            if fresh_input {
                 self.style = l.style;
             }
             let twin = self.known.iter().any(|k| k.id.same(&l.id) && k.twin_of.is_some());

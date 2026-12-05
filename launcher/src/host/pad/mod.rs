@@ -596,6 +596,8 @@ pub struct Pads {
     wgi_stick: HashMap<u64, u32>,
     hid: Arc<Mutex<Vec<Hid>>>,
     #[cfg(target_os = "linux")]
+    hid_last_active: Option<String>,
+    #[cfg(target_os = "linux")]
     hotplug_dirty: Arc<AtomicBool>,
     last_scan: Option<Instant>,
     /// The scan running now, if one is (one at a time).
@@ -684,6 +686,8 @@ impl Pads {
             wgi_stick: HashMap::new(),
             hid: Arc::new(Mutex::new(Vec::new())),
             #[cfg(target_os = "linux")]
+            hid_last_active: None,
+            #[cfg(target_os = "linux")]
             hotplug_dirty,
             last_scan: None,
             scan: None,
@@ -720,7 +724,11 @@ impl Pads {
                         && h.ff.is_some()
                         && h.state.lock().unwrap_or_else(|e| e.into_inner()).in_use()
                 });
+                let last_active = self.hid_last_active.as_deref().and_then(|path| {
+                    hid.iter().find(|h| h.alive.load(Ordering::Acquire) && h.ff.is_some() && h.path == path)
+                });
                 active
+                    .or(last_active)
                     .or_else(|| hid.iter().find(|h| h.alive.load(Ordering::Acquire) && h.ff.is_some()))
                     .and_then(|h| h.ff.clone())
             };
@@ -789,6 +797,15 @@ impl Pads {
             let zero = XInputVibration::default();
             unsafe { set(slot, &zero) };
         }
+    }
+
+    /// Schedules an immediate controller rescan on the next `poll()` and clears any
+    /// stale rumble state (used after OS sleep/wake or returning to the foreground).
+    pub fn request_rescan(&mut self) {
+        self.stop_rumble();
+        self.last_scan = None;
+        #[cfg(target_os = "linux")]
+        self.hotplug_dirty.store(true, Ordering::Release);
     }
 }
 

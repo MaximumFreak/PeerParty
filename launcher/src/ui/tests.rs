@@ -870,33 +870,42 @@ fn focused_is_text_edit_distinguishes_buttons_from_text_inputs() {
         ..Default::default()
     };
     // Frame 1: render a button and a TextEdit, then focus the button.
-    let _ = ctx.run_ui(raw.clone(), |ui| {
+    let mut out = ctx.run_ui(raw.clone(), |ui| {
         let b = ui.button("Play");
         let _ = ui.text_edit_singleline(&mut text);
         b.request_focus();
     });
+    out.textures_delta.clear();
     // Frame 2: button holds focus -> focused_is_text_edit MUST be false.
     let mut on_button = true;
-    let _ = ctx.run_ui(raw.clone(), |ui| {
+    let mut out = ctx.run_ui(raw.clone(), |ui| {
         let _ = ui.button("Play");
         let e = ui.text_edit_singleline(&mut text);
         on_button = widgets::focused_is_text_edit(ui.ctx());
         e.request_focus();
     });
+    out.textures_delta.clear();
     assert!(!on_button, "focused button must not be treated as a TextEdit");
     // Frame 3: TextEdit holds focus -> focused_is_text_edit MUST be true.
     let mut on_edit = false;
-    let _ = ctx.run_ui(raw, |ui| {
+    let mut out = ctx.run_ui(raw, |ui| {
         let _ = ui.button("Play");
         let _ = ui.text_edit_singleline(&mut text);
         on_edit = widgets::focused_is_text_edit(ui.ctx());
     });
+    out.textures_delta.clear();
     assert!(on_edit, "focused TextEdit must be detected as a text input");
 }
 
 #[test]
 fn top_bar_fits_within_viewport_at_1280x800_couch_zoom_and_1080p() {
-    for (w, h, zoom) in [(1280.0f32, 800.0f32, 1.08f32), (1280.0, 800.0, 1.15), (1920.0, 1080.0, 1.0)] {
+    for (w, h, zoom) in [
+        (1280.0f32, 800.0f32, 1.08f32),
+        (1280.0, 800.0, 1.15),
+        (1280.0, 800.0, 1.25),
+        (1920.0, 1080.0, 1.0),
+        (3840.0, 2160.0, 1.5),
+    ] {
         let ctx = egui::Context::default();
         ctx.set_zoom_factor(zoom);
         let mut settings = Settings { onboarded: true, ..Settings::default() };
@@ -909,7 +918,7 @@ fn top_bar_fits_within_viewport_at_1280x800_couch_zoom_and_1080p() {
             ..Default::default()
         };
         let mut bar_rect = egui::Rect::NOTHING;
-        let _ = ctx.run_ui(raw, |ui| {
+        let mut out = ctx.run_ui(raw, |ui| {
             egui::Panel::top("unified-nav-test")
                 .resizable(false)
                 .exact_size(shell_chrome::TOP_BAR_H)
@@ -918,6 +927,7 @@ fn top_bar_fits_within_viewport_at_1280x800_couch_zoom_and_1080p() {
                     bar_rect = ui.min_rect();
                 });
         });
+        out.textures_delta.clear();
         assert!(
             bar_rect.width() <= logical.x + 1.0,
             "top bar overflowed at {w}x{h} @ {zoom}x: bar={} > logical={}",

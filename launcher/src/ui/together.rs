@@ -63,6 +63,20 @@ impl State {
         self.confirm_public = false;
         self.confirm_focus = false;
     }
+
+    /// Dismisses any open join-room input or two-step confirmation on controller `B`,
+    /// returning `true` if something was dismissed so the caller stays on Play Together.
+    pub(super) fn dismiss_transient(&mut self) -> bool {
+        if self.join.take().is_some() {
+            self.join_focus = false;
+            return true;
+        }
+        if self.confirm_leave || self.confirm_unblock || self.confirm_public {
+            self.clear_confirmations();
+            return true;
+        }
+        false
+    }
 }
 
 /// The sidebar's line under Play together.
@@ -734,5 +748,24 @@ mod tests {
         assert!(app.settings.prefs.internet);
         assert_eq!(app.together.left.as_deref(), Some(first.as_str()));
         assert!(app.together.join.is_none());
+    }
+
+    #[test]
+    fn dismiss_transient_cancels_join_and_confirmations_before_leaving() {
+        let mut st = State::default();
+        assert!(!st.dismiss_transient());
+
+        st.join = Some("PP1-TEST".into());
+        st.join_focus = true;
+        assert!(st.dismiss_transient());
+        assert!(st.join.is_none());
+        assert!(!st.join_focus);
+
+        st.confirm_leave = true;
+        st.confirm_public = true;
+        st.confirm_unblock = true;
+        assert!(st.dismiss_transient());
+        assert!(!st.confirm_leave && !st.confirm_public && !st.confirm_unblock);
+        assert!(!st.dismiss_transient());
     }
 }
