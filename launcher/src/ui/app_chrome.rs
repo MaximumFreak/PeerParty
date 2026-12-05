@@ -13,6 +13,8 @@ impl App {
         self.nav.pads.set_front(front);
         let now = Instant::now();
         let held = if front { self.nav.pads.held() } else { 0 };
+        let ry = if front { self.nav.pads.right_stick_y() } else { 0.0 };
+        self.nav.pad_scroll_y = 0.0;
         if self.nav.recording.is_some() {
             if front {
                 self.record_chord(held, now);
@@ -20,14 +22,26 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
             return;
         }
-        if self.nav.binding_input.is_some() || self.input_stage.is_some() {
+        if self.nav.binding_input.is_some() || self.input_stage.as_ref().is_some_and(|s| s.wizard_active()) {
             ctx.request_repaint_after(std::time::Duration::from_millis(40));
             return;
         }
         let (b, pressed) = self.nav.pad_gate.filter(front, held, now);
+        let ry_gated = self.nav.pad_gate.filter_axis(front, ry, 0.25, now);
         if !front {
             self.nav.repeat.reset();
             return;
+        }
+        let stage_scrolling = self.input_stage.as_ref().is_none_or(|s| !s.wizard_active() && !s.is_closing());
+        if ry_gated.abs() > 0.25 && self.welcome.is_none() && stage_scrolling {
+            let norm = ((ry_gated.abs() - 0.25) / 0.75).clamp(0.0, 1.0);
+            self.nav.pad_scroll_y = ry_gated.signum() * norm.powf(1.5) * 1400.0;
+            self.nav.pad_mode = true;
+            widgets::set_nav_mode(true);
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
+        if let Some(stage) = self.input_stage.as_mut() {
+            stage.pad_scroll_vel = self.nav.pad_scroll_y;
         }
         let dirs = b & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT);
         let fire = pressed | self.nav.repeat.step(dirs, now);
@@ -43,6 +57,35 @@ impl App {
                 raw.events.push(egui::Event::Key { key: k, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE });
             }
         };
+        // Full controller navigation inside the Input Stage modal (when not running the
+        // press-to-assign wizard): B steps through dismiss_step (selected -> close), and
+        // D-pad / Left Stick / A drive all presets, dock devices, and instance cards.
+        if let Some(stage) = self.input_stage.as_mut() {
+            if stage.is_closing() {
+                return;
+            }
+            if fire & pad::EAST != 0 {
+                if popup {
+                    key(raw, Key::Escape);
+                } else if stage.dismiss_step() {
+                    if theme::effects() {
+                        stage.begin_close();
+                    } else {
+                        self.input_stage = None;
+                        self.nav.focus_configure = true;
+                    }
+                    ctx.request_repaint();
+                }
+                return;
+            }
+            if focused.is_none() && fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0 {
+                stage.request_focus_first();
+                ctx.request_repaint();
+                return;
+            }
+            self.keys_for(raw, fire, &key);
+            return;
+        }
         // B dismisses a problem's snack first.
         if fire & pad::EAST != 0 && !popup && self.welcome.is_none() && self.snack.as_ref().is_some_and(|s| !s.ok) {
             self.snack = None;
@@ -73,6 +116,17 @@ impl App {
             let i = View::ALL.iter().position(|v| *v == self.view).unwrap_or(0);
             self.open_view(View::ALL[(i + 1) % View::ALL.len()], true);
             return;
+        }
+        if fire & pad::START != 0
+            && !popup
+            && self.view == View::Library
+            && !focused.is_some_and(|id| self.lib.top_bar_ids.contains(&id))
+        {
+            if let Some(k) = self.lib.selected.clone() {
+                self.nav.pad_gate.played(now);
+                self.play(&k);
+                return;
+            }
         }
         if fire & (pad::LB | pad::RB) != 0 && !popup {
             let d = if fire & pad::RB != 0 { 1 } else { -1 };
@@ -112,6 +166,12 @@ impl App {
                 return;
             }
             self.nav.pad_fire |= fire;
+            return;
+        }
+        // If Play Together or Settings lost focus (e.g. after switching back from a popup),
+        // any directional or confirm press lands focus cleanly on the page's first control.
+        if self.view != View::Library && focused.is_none() && fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0 {
+            self.nav.focus_first = true;
             return;
         }
         // Down from the library's top bar goes back to the grid.
@@ -408,11 +468,23 @@ impl App {
         }
     }
 
+    /// Resolves the controller glyph style for the launcher's bottom hint bar, honoring
+    /// the user's `Settings > Overlay > Button icons` override before falling back to
+    /// the auto-detected controller style.
+    pub(super) fn glyph_style(&self) -> pad::Style {
+        match self.settings.prefs.glyphs.as_str() {
+            "xbox" => pad::Style::Xbox,
+            "playstation" => pad::Style::PlayStation,
+            "nintendo" => pad::Style::Nintendo,
+            _ => self.nav.pads.style,
+        }
+    }
+
     /// Unified 34px bottom hint bar shared with `draw_launching_shell` and `ShellUi`:
     /// controller glyphs while a controller is active, keyboard shortcuts on desktop,
     /// and the library game count or version on the right.
     pub(super) fn bottom_bar(&mut self, ui: &mut egui::Ui) {
-        let style = self.nav.pads.style;
+        let style = self.glyph_style();
         let right = if self.view == View::Library {
             if self.lib.scanning {
                 t!("library.scanning").to_string()

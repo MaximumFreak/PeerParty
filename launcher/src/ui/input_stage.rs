@@ -58,6 +58,10 @@ pub struct InputStage {
     count: usize,
     opened_at: Instant,
     closing_at: Option<Instant>,
+    /// Moves controller/keyboard focus into the modal's primary control on open or recovery.
+    focus_first: bool,
+    /// Frame-rate-independent vertical scroll velocity (points/sec) from right stick.
+    pub pad_scroll_vel: f32,
 }
 
 impl InputStage {
@@ -72,7 +76,13 @@ impl InputStage {
             count: count.clamp(2, SplitScreen::MAX_INSTANCES as usize),
             opened_at: Instant::now(),
             closing_at: None,
+            focus_first: true,
+            pad_scroll_vel: 0.0,
         }
+    }
+
+    pub fn request_focus_first(&mut self) {
+        self.focus_first = true;
     }
 
     pub fn begin_close(&mut self) {
@@ -81,6 +91,10 @@ impl InputStage {
 
     pub fn is_closing(&self) -> bool {
         self.closing_at.is_some()
+    }
+
+    pub fn wizard_active(&self) -> bool {
+        self.wizard.is_some()
     }
 
     /// Steps through the modal's staged Esc/B hierarchy (wizard -> selected device -> close).
@@ -483,7 +497,11 @@ pub fn show_modal(
                             ui.add(egui::Label::new(egui::RichText::new(t!("input_stage.sub")).size(12.0).color(TEXT2)).wrap());
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if widgets::button(ui, Some(Icon::Check), t!("input_stage.done"), widgets::Kind::Primary).clicked() {
+                            let done_resp = widgets::button(ui, Some(Icon::Check), t!("input_stage.done"), widgets::Kind::Primary);
+                            if std::mem::take(&mut stage.focus_first) && widgets::nav_mode() {
+                                done_resp.request_focus();
+                            }
+                            if done_resp.clicked() {
                                 closed = true;
                             }
                             if widgets::button(
@@ -801,6 +819,10 @@ pub fn show_modal(
                                 .auto_shrink([false, false])
                                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                                 .show(ui, |ui| {
+                                    if stage.pad_scroll_vel.abs() > 1.0 && stage.wizard.is_none() {
+                                        let dy = stage.pad_scroll_vel * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
+                                        ui.scroll_with_delta_animation(vec2(0.0, dy), egui::style::ScrollAnimation::none());
+                                    }
                                     egui::Frame::new()
                                         .inner_margin(Margin { left: 0, right: 8, top: 0, bottom: 2 })
                                         .show(ui, |ui| {

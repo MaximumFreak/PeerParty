@@ -88,9 +88,16 @@ fn want_couch_fullscreen() -> bool {
             return false;
         }
     }
-    std::env::var_os("SteamDeck").is_some_and(|v| v == "1")
+    if std::env::var_os("SteamDeck").is_some_and(|v| v == "1")
         || std::env::var_os("SteamGamepadUI").is_some_and(|v| v == "1")
-        || std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some()
+    {
+        return true;
+    }
+    #[cfg(unix)]
+    if crate::backend::linux::display::in_gamescope() {
+        return true;
+    }
+    false
 }
 
 /// `after_update`: started by an update (`--updated`), or after PeerParty's files moved
@@ -131,6 +138,10 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             theme::install_fonts(&cc.egui_ctx);
             theme::apply(&cc.egui_ctx);
             let mut app = App::new(cc.egui_ctx.clone(), settings);
+            if couch {
+                app.nav.pad_mode = true;
+                widgets::set_nav_mode(true);
+            }
             if moved {
                 app.say(t!("settings.portable_moved", folder = platform::data_dir().display()), true);
             }
@@ -611,6 +622,8 @@ struct InputNav {
     repeat: shared::RepeatTimer,
     /// Controller presses for the game grid, from the input hook.
     pad_fire: u32,
+    /// Smooth vertical scroll delta (egui points/frame) from right-stick deflection.
+    pad_scroll_y: f32,
     /// The controller was the last thing used (its hints show).
     pad_mode: bool,
     /// The first control of the page just opened takes the focus (controller, keyboard).
@@ -634,6 +647,7 @@ impl InputNav {
             pad_gate: padgate::PadGate::default(),
             repeat: shared::RepeatTimer::default(),
             pad_fire: 0,
+            pad_scroll_y: 0.0,
             pad_mode: false,
             focus_first: false,
             focus_play: false,

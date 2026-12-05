@@ -740,3 +740,18 @@ fn steamos_prompt_state_and_ui_renders() {
     }
     let _ = &mut settings;
 }
+
+#[test]
+fn glyph_style_respects_user_override_and_falls_back_to_detected_pad() {
+    let ctx = egui::Context::default();
+    let mut app = App::with(ctx, Settings { onboarded: true, ..Settings::default() }, false);
+    app.nav.pads.style = crate::host::pad::Style::PlayStation;
+    app.settings.prefs.glyphs = "auto".into();
+    assert_eq!(app.glyph_style(), crate::host::pad::Style::PlayStation);
+    app.settings.prefs.glyphs = "nintendo".into();
+    assert_eq!(app.glyph_style(), crate::host::pad::Style::Nintendo);
+    app.settings.prefs.glyphs = "xbox".into();
+    assert_eq!(app.glyph_style(), crate::host::pad::Style::Xbox);
+    app.settings.prefs.glyphs = "playstation".into();
+    assert_eq!(app.glyph_style(), crate::host::pad::Style::PlayStation);
+}

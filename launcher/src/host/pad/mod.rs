@@ -235,6 +235,8 @@ type GetStateFn = unsafe extern "system" fn(u32, *mut [u8; STATE_LEN]) -> u32;
 /// Linux. The thread writes `state` and clears `alive` when the device goes.
 pub(crate) struct Hid {
     pub(crate) path: String,
+    #[cfg(unix)]
+    pub(crate) bus: u16,
     pub(crate) vid: u16,
     pub(crate) pid: u16,
     /// Its product name, as the device gives it ("" for none).
@@ -550,6 +552,9 @@ pub struct Pads {
     /// Each seat's controller's buttons at the last poll, the stick folded into the
     /// d-pad (0 for one away now): a split-screen player's overlay reads their own.
     pub per: Vec<u32>,
+    /// Strongest deflected right-stick vertical axis across connected pads (`-1.0..=1.0`,
+    /// up positive, `0.0` within deadzone) for smooth controller page scrolling in the UI.
+    pub right_stick_y: f32,
     /// The buttons of the controllers in use that hold no seat (more controllers than
     /// players, or none of the seats open): the focused player's overlay reads them.
     pub spare: u32,
@@ -603,6 +608,7 @@ impl Pads {
             x_home: [true; 4],
             x_stick: [0; 4],
             per: Vec::new(),
+            right_stick_y: 0.0,
             spare: 0,
             homes: Vec::new(),
             newly_seated: Vec::new(),
