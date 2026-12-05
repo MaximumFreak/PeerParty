@@ -257,14 +257,21 @@ impl CompositorWindow {
     }
 
     /// Sets (or clears) the native OS hardware cursor shape used while the Unified Shell
-    /// overlay is active on monitor 0.
-    pub fn set_shell_cursor(&mut self, icon: Option<eframe::egui::CursorIcon>) {
+    /// overlay is active on monitor `m`.
+    pub fn set_shell_cursor_on(&mut self, m: usize, icon: Option<eframe::egui::CursorIcon>) {
         #[cfg(windows)]
-        if let Some(w) = self.outputs.first_mut().and_then(Option::as_mut) {
+        if let Some(w) = self.outputs.get_mut(m).and_then(Option::as_mut) {
             w.set_shell_cursor(icon);
         }
         #[cfg(not(windows))]
-        let _ = icon;
+        let _ = (m, icon);
+    }
+
+    /// Sets (or clears) the native OS hardware cursor shape used while the Unified Shell
+    /// overlay is active on monitor 0.
+    #[allow(dead_code)]
+    pub fn set_shell_cursor(&mut self, icon: Option<eframe::egui::CursorIcon>) {
+        self.set_shell_cursor_on(0, icon);
     }
 
     /// Whether the pointer hid (true) or showed (false) for idle/motion since the last look.
@@ -404,7 +411,7 @@ impl CompositorWindow {
                 if let Some(gpu) = &w.gpu {
                     gpu.set_session_any_visible(any_visible);
                 }
-                let previewing_other = m == 0 && self.stage_monitor.is_some_and(|sm| sm != 0);
+                let previewing_other = self.stage_host_monitor == Some(m) && self.stage_monitor.is_some_and(|sm| sm != m);
                 let display_mon = if previewing_other { self.stage_monitor.unwrap() } else { m };
                 for (i, inst) in instances.iter().enumerate() {
                     let on_this = target_mons.get(i).copied().unwrap_or(0) == m;
@@ -457,7 +464,7 @@ impl CompositorWindow {
             }
             for m in 0..self.outputs.len() {
                 let Some(w) = self.outputs[m].as_mut() else { continue };
-                let display_mon = if m == 0 { self.stage_monitor.unwrap_or(0) } else { m };
+                let display_mon = if self.stage_host_monitor == Some(m) { self.stage_monitor.unwrap_or(m) } else { m };
                 let mon_panes: Vec<(PaneRect, [f32; 4], u8, u8)> = shown
                     .iter()
                     .enumerate()
@@ -473,7 +480,7 @@ impl CompositorWindow {
                             .map(|f| (f.width, f.height))
                             .or_else(|| instances.get(i).and_then(|inst| inst.viewport.as_ref()).map(|v| (v.width, v.height)))
                             .unwrap_or((0, 0));
-                        let (dest, uv) = super::compute_fit_rotated(p, sw, sh, fit, rot);
+                        let (dest, uv) = compute_fit_rotated(p, sw, sh, fit, rot);
                         (dest, uv, z, rot)
                     })
                     .collect();

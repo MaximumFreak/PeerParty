@@ -142,23 +142,15 @@ impl CompositorWindow {
         }
     }
 
-    /// Pushes GPU Layer 2 (overlay / Layout Studio) to monitor `m` and clears it on all
-    /// other monitors so only the active studio canvas displays overlays.
+    /// Pushes GPU Layer 2 (overlay / Layout Studio) to monitor `m` only, leaving other
+    /// monitors' independent overlays intact.
     pub fn set_overlay_ui(&self, m: usize, layer: Option<crate::host::gpu_egui::EguiLayer>, mut delta: eframe::egui::TexturesDelta) {
         #[cfg(windows)]
         {
-            let mut delivered = false;
-            for (idx, out) in self.outputs.iter().enumerate() {
-                let Some(gpu) = out.as_ref().and_then(|w| w.gpu.as_ref()) else { continue };
-                if idx == m {
-                    let d = std::mem::take(&mut delta);
-                    gpu.set_overlay(layer.clone(), d);
-                    delivered = true;
-                } else {
-                    gpu.clear_overlay();
-                }
-            }
-            if !delivered {
+            if let Some(gpu) = self.outputs.get(m).and_then(Option::as_ref).and_then(|w| w.gpu.as_ref()) {
+                let d = std::mem::take(&mut delta);
+                gpu.set_overlay(layer, d);
+            } else {
                 delta.clear();
             }
         }
@@ -184,21 +176,12 @@ impl CompositorWindow {
         let _ = (m, stage);
     }
 
-    /// Switches which monitor's live panes are previewed inside monitor 0's zoomed-out
-    /// Live Stage (`None` or `Some(0)` restores monitor 0's own panes; `Some(m)` with
-    /// `m > 0` mirrors monitor `m`'s live GPU/pixel panes onto monitor 0 for single-screen
-    /// multi-monitor editing).
-    pub fn set_stage_monitor(&mut self, preview_mon: Option<usize>, instances: &[InstanceConn]) {
-        let clamped = preview_mon.filter(|&m| m > 0 && m < self.monitors.len());
-        if self.stage_monitor == clamped {
-            return;
-        }
-        self.stage_monitor = clamped;
-        let target_m = clamped.unwrap_or(0);
+    /// Pushes `target_m`'s live panes/surfaces onto `host_mon`'s output window.
+    fn apply_stage_output(&mut self, host_mon: usize, target_m: usize, instances: &[InstanceConn]) {
         let shown = self.display_panes();
         let pane_mons: Vec<usize> = (0..instances.len().max(shown.len())).map(|i| self.pane_monitor(i)).collect();
         #[cfg(windows)]
-        if let Some(w0) = self.outputs.first_mut().and_then(Option::as_mut) {
+        if let Some(wh) = self.outputs.get_mut(host_mon).and_then(Option::as_mut) {
             for (i, inst) in instances.iter().enumerate() {
                 let on_target = pane_mons.get(i).copied().unwrap_or(0) == target_m;
                 let (ring, surf) = if on_target {
@@ -206,18 +189,18 @@ impl CompositorWindow {
                 } else {
                     (None, None)
                 };
-                w0.set_surface(i, surf, ring);
+                wh.set_surface(i, surf, ring);
                 let toast = if on_target && !inst.gone { self.pane_toasts.get(i).cloned().flatten() } else { None };
-                w0.set_pane_toast(i, toast);
+                wh.set_pane_toast(i, toast);
                 let slot = self.slots.get(i).copied().unwrap_or_else(|| PaneSlot::new(peerparty_protocol::session::NormRect::FULL));
                 let display_pane = if on_target { shown.get(i).copied().unwrap_or(HIDDEN) } else { HIDDEN };
                 let vp = inst.viewport.as_ref().map(|v| (v.width, v.height));
-                w0.preview_pane(i, display_pane, slot.fit, slot.z, slot.rotation, vp);
+                wh.preview_pane(i, display_pane, slot.fit, slot.z, slot.rotation, vp);
             }
-            w0.push_panes();
+            wh.push_panes();
         }
         #[cfg(unix)]
-        if let Some(w0) = self.outputs.first_mut().and_then(Option::as_mut) {
+        if let Some(wh) = self.outputs.get_mut(host_mon).and_then(Option::as_mut) {
             let mut mon_panes = Vec::with_capacity(shown.len());
             for (i, &p) in shown.iter().enumerate() {
                 let on_target = pane_mons.get(i).copied().unwrap_or(0) == target_m;
@@ -226,7 +209,7 @@ impl CompositorWindow {
                 } else {
                     (None, None)
                 };
-                w0.set_pixels(i, frames.clone(), ring);
+                wh.set_pixels(i, frames.clone(), ring);
                 let slot = self.slots.get(i).copied().unwrap_or_else(|| PaneSlot::new(peerparty_protocol::session::NormRect::FULL));
                 if !on_target {
                     mon_panes.push((HIDDEN, [0.0, 0.0, 1.0, 1.0], slot.z, slot.rotation));
@@ -240,10 +223,56 @@ impl CompositorWindow {
                 let (dest, uv) = super::compute_fit_rotated(p, sw, sh, slot.fit, slot.rotation);
                 mon_panes.push((dest, uv, slot.z, slot.rotation));
             }
-            w0.show_panes(mon_panes);
+            wh.show_panes(mon_panes);
         }
         #[cfg(not(any(windows, unix)))]
-        let _ = (target_m, shown, instances);
+        let _ = (host_mon, target_m, shown, pane_mons, instances);
+    }
+
+    /// Switches which monitor's live panes are previewed inside `host_mon`'s zoomed-out
+    /// Live Stage (`None` or `Some(host_mon)` restores `host_mon`'s own panes; `Some(p)`
+    /// with `p != host_mon` mirrors monitor `p`'s live GPU/pixel panes onto `host_mon`).
+    pub fn set_stage_monitor_on(&mut self, host_mon: usize, preview_mon: Option<usize>, instances: &[InstanceConn]) {
+        if host_mon >= self.monitors.len() {
+            return;
+        }
+        let clamped = preview_mon.filter(|&p| p != host_mon && p < self.monitors.len());
+        let new_state = clamped.map(|p| (host_mon, p));
+        let cur_state = match (self.stage_host_monitor, self.stage_monitor) {
+            (Some(hm), Some(pm)) => Some((hm, pm)),
+            _ => None,
+        };
+        if cur_state == new_state {
+            return;
+        }
+        let prev_host = self.stage_host_monitor;
+        match new_state {
+            Some((hm, pm)) => {
+                self.stage_host_monitor = Some(hm);
+                self.stage_monitor = Some(pm);
+                if let Some(prev) = prev_host
+                    && prev != hm
+                {
+                    self.apply_stage_output(prev, prev, instances);
+                }
+                self.apply_stage_output(hm, pm, instances);
+            }
+            None => {
+                self.stage_host_monitor = None;
+                self.stage_monitor = None;
+                let restore_mon = prev_host.unwrap_or(host_mon);
+                self.apply_stage_output(restore_mon, restore_mon, instances);
+            }
+        }
+    }
+
+    /// Switches which monitor's live panes are previewed inside monitor 0's zoomed-out
+    /// Live Stage (`None` or `Some(0)` restores monitor 0's own panes; `Some(m)` with
+    /// `m > 0` mirrors monitor `m`'s live GPU/pixel panes onto monitor 0 for single-screen
+    /// multi-monitor editing).
+    #[allow(dead_code)]
+    pub fn set_stage_monitor(&mut self, preview_mon: Option<usize>, instances: &[InstanceConn]) {
+        self.set_stage_monitor_on(0, preview_mon, instances);
     }
 
     /// Current DXGI `Present()` sequence number for monitor `m`.
@@ -332,31 +361,33 @@ impl CompositorWindow {
         }
     }
 
-    /// Clears GPU Layer 2 (overlay / Layout Studio) across all monitor outputs.
-    pub fn clear_overlay_ui(&self) {
+    /// Clears GPU Layer 2 (overlay / Layout Studio) on monitor `m` only.
+    pub fn clear_overlay_ui(&self, m: usize) {
         #[cfg(windows)]
-        for out in self.outputs.iter().flatten() {
-            if let Some(gpu) = out.gpu.as_ref() {
-                gpu.clear_overlay();
-            }
+        if let Some(gpu) = self.outputs.get(m).and_then(Option::as_ref).and_then(|w| w.gpu.as_ref()) {
+            gpu.clear_overlay();
         }
         #[cfg(unix)]
-        for out in self.outputs.iter().flatten() {
+        if let Some(out) = self.outputs.get(m).and_then(Option::as_ref) {
             out.set_overlay_pixels(None);
+        }
+        #[cfg(not(any(windows, unix)))]
+        let _ = m;
+    }
+
+    /// Sets premultiplied RGBA8 overlay pixels on monitor `m` only (Linux Vulkan compositor).
+    #[cfg(unix)]
+    pub fn set_overlay_pixels(&self, m: usize, overlay: Option<Arc<crate::host::vkblit::OverlayPixels>>) {
+        if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
+            w.set_overlay_pixels(overlay);
         }
     }
 
-    /// Sets premultiplied RGBA8 overlay pixels on monitor `m` (Linux Vulkan compositor).
+    /// Clears premultiplied RGBA8 overlay pixels on monitor `m` only (Linux Vulkan compositor).
     #[cfg(unix)]
-    pub fn set_overlay_pixels(&self, m: usize, overlay: Option<Arc<crate::host::vkblit::OverlayPixels>>) {
-        for (idx, out) in self.outputs.iter().enumerate() {
-            let Some(w) = out.as_ref() else { continue };
-            if idx == m {
-                w.set_overlay_pixels(overlay.clone());
-            } else {
-                w.set_overlay_pixels(None);
-            }
-        }
+    #[allow(dead_code)]
+    pub fn clear_overlay_pixels(&self, m: usize) {
+        self.set_overlay_pixels(m, None);
     }
 
 }
