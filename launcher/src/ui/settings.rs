@@ -85,12 +85,24 @@ impl App {
         let (folders_before, after_before) = (self.settings.folders.clone(), self.settings.after_launch.clone());
         ui.add_space(24.0);
         widgets::page_title(ui, t!("settings.title"), t!("settings.sub"));
+        let show_bumpers = self.nav.pad_mode && !self.embedded_live_session;
+        let g_style = self.glyph_style();
         ui.horizontal_wrapped(|ui| {
+            if show_bumpers {
+                let gw = super::icons::glyph_width(super::icons::Glyph::Lb);
+                let (gr, _) = ui.allocate_exact_size(egui::vec2(gw, 28.0), egui::Sense::hover());
+                super::icons::glyph_alpha(ui.painter(), gr.center(), super::icons::Glyph::Lb, g_style, 0.85);
+            }
             for tab in Tab::ALL {
                 let r = widgets::chip(ui, tab.name(), None, self.settings_tab == tab);
                 if r.clicked() {
                     self.set_settings_tab(tab, false);
                 }
+            }
+            if show_bumpers {
+                let gw = super::icons::glyph_width(super::icons::Glyph::Rb);
+                let (gr, _) = ui.allocate_exact_size(egui::vec2(gw, 28.0), egui::Sense::hover());
+                super::icons::glyph_alpha(ui.painter(), gr.center(), super::icons::Glyph::Rb, g_style, 0.85);
             }
         });
         ui.add_space(14.0);

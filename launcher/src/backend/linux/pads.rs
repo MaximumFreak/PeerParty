@@ -19,6 +19,10 @@ pub const EVENT_SIZE: usize = 24;
 pub const EV_SYN: u16 = 0x00;
 pub const EV_KEY: u16 = 0x01;
 pub const EV_ABS: u16 = 0x03;
+#[cfg(any(target_os = "linux", test))]
+pub const EV_FF: u16 = 0x15;
+#[cfg(any(target_os = "linux", test))]
+pub const FF_RUMBLE: u16 = 0x50;
 pub const SYN_REPORT: u16 = 0;
 pub const SYN_DROPPED: u16 = 3;
 
@@ -266,7 +270,76 @@ impl Translate {
 #[cfg(unix)]
 pub use device::{list_kbm_devices, scan};
 #[cfg(target_os = "linux")]
-pub use device::watch_hotplug;
+pub use device::{FfHandle, watch_hotplug};
+
+/// Linux UAPI `<linux/input.h>` force-feedback structs for `EVIOCSFF` (`FF_RUMBLE`).
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct FfTrigger {
+    pub button: u16,
+    pub interval: u16,
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct FfReplay {
+    pub length: u16,
+    pub delay: u16,
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct FfRumbleEffect {
+    pub strong_magnitude: u16,
+    pub weak_magnitude: u16,
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub union FfUnion {
+    pub rumble: FfRumbleEffect,
+    /// Matches `sizeof(struct ff_periodic_effect)` (32 bytes on 64-bit, 28 bytes on 32-bit).
+    #[cfg(target_pointer_width = "64")]
+    _pad: [usize; 4],
+    #[cfg(not(target_pointer_width = "64"))]
+    _pad: [u32; 7],
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct FfEffect {
+    pub kind: u16,
+    pub id: i16,
+    pub direction: u16,
+    pub trigger: FfTrigger,
+    pub replay: FfReplay,
+    pub u: FfUnion,
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl FfEffect {
+    pub fn rumble(id: i16, duration_ms: u16, strong_magnitude: u16, weak_magnitude: u16) -> FfEffect {
+        // Zero-initialize all struct padding and unused union tail bytes before handing
+        // the buffer to `ioctl(EVIOCSFF)`.
+        let mut eff: FfEffect = unsafe { std::mem::zeroed() };
+        eff.kind = FF_RUMBLE;
+        eff.id = id;
+        eff.replay = FfReplay { length: duration_ms, delay: 0 };
+        eff.u = FfUnion { rumble: FfRumbleEffect { strong_magnitude, weak_magnitude } };
+        eff
+    }
+}
+
+/// `_IOC(_IOC_WRITE, 'E', 0x80, sizeof(struct ff_effect))` (`EVIOCSFF`).
+#[cfg(any(target_os = "linux", test))]
+pub const fn eviocsff_ioctl() -> u32 {
+    (1u32 << 30) | ((std::mem::size_of::<FfEffect>() as u32) << 16) | (0x45 << 8) | 0x80
+}
 
 /// True if a `/dev/input` entry name is an evdev event node (`event0`, `event12`, ...).
 pub fn is_event_node_name(name: &str) -> bool {
@@ -317,9 +390,63 @@ mod device {
     const EVIOCGBIT_EV: libc::c_ulong = ior(0x20, 4);
     /// `EVIOCGBIT(EV_KEY, 96)`: which keys and buttons it has (KEY_MAX is 0x2ff).
     const EVIOCGBIT_KEY: libc::c_ulong = ior(0x21, 96);
+    /// `EVIOCGBIT(EV_FF, 16)`: supported force-feedback effects (`FF_RUMBLE` = 0x50).
+    #[cfg(target_os = "linux")]
+    const EVIOCGBIT_FF: libc::c_ulong = ior(0x35, 16);
+    /// `EVIOCSFF`: upload or update a force-feedback effect.
+    #[cfg(target_os = "linux")]
+    const EVIOCSFF: libc::c_ulong = super::eviocsff_ioctl() as libc::c_ulong;
     /// `EVIOCGABS(axis)`: an axis's value, minimum, maximum, fuzz, flat, resolution.
     const fn eviocgabs(axis: u16) -> libc::c_ulong {
         ior(0x40 + axis as u32, 24)
+    }
+
+    /// Owns a read-write evdev fd for uploading and triggering subtle `FF_RUMBLE` UI pulses.
+    #[cfg(target_os = "linux")]
+    pub struct FfHandle {
+        file: std::fs::File,
+        effect_id: i16,
+        last_at: Option<std::time::Instant>,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl FfHandle {
+        pub(crate) fn pulse(&mut self, haptic: crate::host::pad::Haptic) {
+            use std::io::Write;
+            let now = std::time::Instant::now();
+            if haptic == crate::host::pad::Haptic::Tick
+                && self.last_at.is_some_and(|t| now.saturating_duration_since(t) < std::time::Duration::from_millis(40))
+            {
+                return;
+            }
+            let (ms, strong, weak) = haptic.params();
+            let mut effect = super::FfEffect::rumble(self.effect_id, ms, strong, weak);
+            if unsafe { libc::ioctl(self.file.as_raw_fd(), EVIOCSFF, &mut effect) } < 0 {
+                // If the driver evicted our FF slot across suspend/resume, reset to `-1` and retry once.
+                if self.effect_id >= 0 {
+                    self.effect_id = -1;
+                    effect = super::FfEffect::rumble(-1, ms, strong, weak);
+                    if unsafe { libc::ioctl(self.file.as_raw_fd(), EVIOCSFF, &mut effect) } < 0 {
+                        return;
+                    }
+                } else {
+                    return;
+                }
+            }
+            self.effect_id = effect.id;
+            self.last_at = Some(now);
+            let mut ev: libc::input_event = unsafe { std::mem::zeroed() };
+            ev.type_ = super::EV_FF;
+            ev.code = effect.id as u16;
+            ev.value = 1;
+            let bytes = unsafe {
+                std::slice::from_raw_parts(
+                    (&ev as *const libc::input_event).cast::<u8>(),
+                    std::mem::size_of::<libc::input_event>(),
+                )
+            };
+            let _ = self.file.write_all(bytes);
+        }
     }
 
     fn read_ioctl_str(fd: libc::c_int, req: libc::c_ulong) -> String {
@@ -528,7 +655,15 @@ mod device {
     }
 
     fn open(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, path: String) {
-        let Ok(mut file) = std::fs::File::open(&path) else { return };
+        let (mut file, rw) = match std::fs::OpenOptions::new().read(true).write(true).open(&path) {
+            Ok(f) => (f, true),
+            Err(_) => match std::fs::File::open(&path) {
+                Ok(f) => (f, false),
+                Err(_) => return,
+            },
+        };
+        #[cfg(not(target_os = "linux"))]
+        let _ = rw;
         let fd = file.as_raw_fd();
         let mut keys = [0u8; 96];
         if unsafe { libc::ioctl(fd, EVIOCGBIT_KEY, keys.as_mut_ptr()) } < 0 {
@@ -611,7 +746,40 @@ mod device {
         }
         let state = Arc::new(Mutex::new(init_t.state()));
         let alive = Arc::new(AtomicBool::new(true));
-        list.lock().unwrap().push(Hid { path, bus, vid, pid, product, style, kind, state: state.clone(), alive: alive.clone(), home: true, stick: 0, serial_key, inst_key });
+        #[cfg(target_os = "linux")]
+        let ff = if rw {
+            let mut ev_bits = [0u8; 4];
+            let has_ev_ff = unsafe { libc::ioctl(fd, EVIOCGBIT_EV, ev_bits.as_mut_ptr()) } >= 0
+                && ev_bits[usize::from(super::EV_FF / 8)] & (1 << (super::EV_FF % 8)) != 0;
+            let mut ff_bits = [0u8; 16];
+            let has_rumble = has_ev_ff
+                && unsafe { libc::ioctl(fd, EVIOCGBIT_FF, ff_bits.as_mut_ptr()) } >= 0
+                && ff_bits[usize::from(super::FF_RUMBLE / 8)] & (1 << (super::FF_RUMBLE % 8)) != 0;
+            if has_rumble {
+                file.try_clone().ok().map(|f| Arc::new(Mutex::new(FfHandle { file: f, effect_id: -1, last_at: None })))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        list.lock().unwrap().push(Hid {
+            path,
+            bus,
+            vid,
+            pid,
+            product,
+            style,
+            kind,
+            state: state.clone(),
+            alive: alive.clone(),
+            #[cfg(target_os = "linux")]
+            ff,
+            home: true,
+            stick: 0,
+            serial_key,
+            inst_key,
+        });
         let (stop, reader_alive) = (threads.clone(), alive.clone());
         let read = move || {
             let alive = reader_alive;
@@ -749,5 +917,22 @@ mod tests {
         assert!(!is_event_node_name("js0"));
         assert!(!is_event_node_name("mice"));
         assert!(!is_event_node_name("event0a"));
+    }
+
+    #[test]
+    fn ff_rumble_abi_matches_linux_uapi() {
+        #[cfg(target_pointer_width = "64")]
+        {
+            assert_eq!(std::mem::size_of::<FfEffect>(), 48);
+            assert_eq!(eviocsff_ioctl(), 0x4030_4580);
+        }
+        let eff = FfEffect::rumble(-1, 16, 0, 0x1800);
+        assert_eq!(eff.kind, FF_RUMBLE);
+        assert_eq!(eff.id, -1);
+        assert_eq!(eff.replay.length, 16);
+        assert_eq!(unsafe { eff.u.rumble.weak_magnitude }, 0x1800);
+        assert_eq!(crate::host::pad::Haptic::from_u8(1), Some(crate::host::pad::Haptic::Tick));
+        assert_eq!(crate::host::pad::Haptic::from_u8(2), Some(crate::host::pad::Haptic::Launch));
+        assert_eq!(crate::host::pad::Haptic::from_u8(0), None);
     }
 }

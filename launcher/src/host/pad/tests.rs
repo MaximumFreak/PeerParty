@@ -370,6 +370,8 @@ fn add_hid(pads: &Pads, path: &str, serial_key: u64) -> (Arc<Mutex<State>>, Arc<
         kind: DeviceKind::Gamepad,
         state: state.clone(),
         alive: alive.clone(),
+        #[cfg(target_os = "linux")]
+        ff: None,
         home: true,
         stick: 0,
         serial_key,

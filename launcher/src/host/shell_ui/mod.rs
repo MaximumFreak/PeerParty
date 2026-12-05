@@ -49,6 +49,7 @@ const AUTO_ZOOM_READY_HOLD_SECS: f32 = 2.0;
 struct ShellToast {
     text: String,
     color: Color32,
+    icon: crate::ui::icons::Icon,
     at: Instant,
 }
 
@@ -140,6 +141,10 @@ pub struct ShellUi {
     esc_prev: bool,
     pad_prev: u32,
     pad_repeat: crate::ui::shared::RepeatTimer,
+    pad_scroll_y: f32,
+    osk_focused: Option<egui::Id>,
+    osk_last_at: Option<Instant>,
+    on_steamos: bool,
     focus_panel: bool,
     tab_anim_at: Option<Instant>,
     tab_slide_dir: f32,
@@ -220,6 +225,10 @@ impl ShellUi {
             esc_prev: false,
             pad_prev: 0,
             pad_repeat: crate::ui::shared::RepeatTimer::default(),
+            pad_scroll_y: 0.0,
+            osk_focused: None,
+            osk_last_at: None,
+            on_steamos: crate::steamos::is_steamos(),
             focus_panel: false,
             tab_anim_at: None,
             tab_slide_dir: 0.0,
@@ -378,8 +387,55 @@ impl ShellUi {
     }
 
     pub fn show_toast(&mut self, text: impl Into<String>, color: Color32) {
-        self.toast = Some(ShellToast { text: text.into(), color, at: Instant::now() });
+        self.show_toast_with_icon(text, color, crate::ui::icons::Icon::Check);
+    }
+
+    pub fn show_toast_with_icon(&mut self, text: impl Into<String>, color: Color32, icon: crate::ui::icons::Icon) {
+        self.toast = Some(ShellToast { text: text.into(), color, icon, at: Instant::now() });
         self.dirty = true;
+    }
+
+    /// Automatically summons Steam's native on-screen keyboard on Steam Deck / Gamescope
+    /// when a text field gains focus inside `ShellUi` while navigating by controller.
+    fn maybe_open_osk(&mut self) {
+        let wants_kb = self.ctx.egui_wants_keyboard_input();
+        let focused = self.ctx.memory(|m| m.focused());
+        if !wants_kb {
+            self.osk_focused = None;
+            return;
+        }
+        #[cfg(unix)]
+        let in_gamescope = crate::backend::linux::display::in_gamescope();
+        #[cfg(not(unix))]
+        let in_gamescope = false;
+        if !crate::steamos::should_open_steam_keyboard(self.last_nav_was_pad, in_gamescope, self.on_steamos, wants_kb) {
+            return;
+        }
+        if focused.is_some() && focused != self.osk_focused {
+            let now = Instant::now();
+            if self.osk_last_at.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(1200)) {
+                self.osk_focused = focused;
+                self.osk_last_at = Some(now);
+                crate::steamos::open_steam_keyboard(in_gamescope);
+            }
+        }
+    }
+
+    /// Re-invokes Steam's OSK when tapping `A` on an already-focused text field inside `ShellUi`.
+    fn trigger_osk_now(&mut self) {
+        #[cfg(unix)]
+        let in_gamescope = crate::backend::linux::display::in_gamescope();
+        #[cfg(not(unix))]
+        let in_gamescope = false;
+        if !crate::steamos::should_open_steam_keyboard(self.last_nav_was_pad, in_gamescope, self.on_steamos, true) {
+            return;
+        }
+        let now = Instant::now();
+        if self.osk_last_at.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(1200)) {
+            self.osk_focused = self.ctx.memory(|m| m.focused());
+            self.osk_last_at = Some(now);
+            crate::steamos::open_steam_keyboard(in_gamescope);
+        }
     }
 
     fn clear_inputs_interaction(&mut self) {
@@ -724,6 +780,11 @@ impl ShellUi {
         self.clear_inputs_interaction();
         self.focus_panel = false;
         self.pad_repeat.reset();
+        self.pad_scroll_y = 0.0;
+        self.osk_focused = None;
+        if let Some(app) = self.app.as_mut() {
+            app.set_embedded_pad_scroll(0.0);
+        }
         self.anim_at = Instant::now();
         if !self.animations {
             self.stage_t = 0.0;
@@ -763,6 +824,11 @@ impl ShellUi {
         self.has_rendered_frame = false;
         self.last_stage_px = None;
         self.pad_repeat.reset();
+        self.pad_scroll_y = 0.0;
+        self.osk_focused = None;
+        if let Some(app) = self.app.as_mut() {
+            app.set_embedded_pad_scroll(0.0);
+        }
         self.studio.close();
     }
 
