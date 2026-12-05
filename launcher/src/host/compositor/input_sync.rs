@@ -480,7 +480,7 @@ impl CompositorWindow {
                             .map(|f| (f.width, f.height))
                             .or_else(|| instances.get(i).and_then(|inst| inst.viewport.as_ref()).map(|v| (v.width, v.height)))
                             .unwrap_or((0, 0));
-                        let (dest, uv) = compute_fit_rotated(p, sw, sh, fit, rot);
+                        let (dest, uv) = super::compute_fit_rotated(p, sw, sh, fit, rot);
                         (dest, uv, z, rot)
                     })
                     .collect();

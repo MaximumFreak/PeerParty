@@ -246,7 +246,7 @@ pub struct LayoutStudio {
     /// Initial slots and sync setting when Studio opened (for Reset and Done auto-save).
     initial: Vec<PaneSlot>,
     initial_sync: StudioSync,
-    selected: usize,
+    pub(crate) selected: usize,
     snap: bool,
     drag: Option<DragMode>,
     /// Pointer position in points.

@@ -286,7 +286,7 @@
         let mut k = input_hub::Kbm::default();
         k.apply(Buttons { device: 1, down: 1, up: 0 });
         assert_eq!((k.presses, k.key_presses), (1, 0), "mouse clicks don't count as key presses");
-        assert!(k.key_presses < KBM_PLAYER_KEY_PRESSES && k.presses < KBM_PLAYER_PRESSES, "a click focusing a pane isn't playing");
+        assert!(k.key_presses < KBM_PLAYER_KEY_PRESSES && k.presses < KBM_PLAYER_KEY_PRESSES, "a click focusing a pane isn't playing");
         // Ctrl+Alt+2 (focus player 2's pane) and Win+D aren't playing.
         for (vk, down) in [(0x11, true), (0x12, true), (0x32, true), (0x32, false), (0x12, false), (0x11, false), (0x5B, true), (0x44, true), (0x44, false), (0x5B, false)] {
             k.apply(Key { device: 2, vk, down });
@@ -315,9 +315,9 @@
         let mon1 = MonitorBounds { x: 1920, y: 0, width: 1920, height: 1080, dpi: 96 };
         let mut s0 = PaneSlot::new(NormRect::FULL);
         s0.monitor = 0;
-        let mut s1 = PaneSlot::new(NormRect { x: 0, y: 0, width: 5_000, height: 10_000 });
+        let mut s1 = PaneSlot::new(NormRect { x: 0, y: 0, w: 5_000, h: 10_000 });
         s1.monitor = 1;
-        let mut s2 = PaneSlot::new(NormRect { x: 5_000, y: 0, width: 5_000, height: 10_000 });
+        let mut s2 = PaneSlot::new(NormRect { x: 5_000, y: 0, w: 5_000, h: 10_000 });
         s2.monitor = 1;
         let compositor = CompositorWindow::new_multi(LayoutPreset::Slots(vec![s0, s1, s2]), vec![mon0, mon1], 3);
         SessionHost::new(copies, Some(compositor), Path::new(r"C:\Games\Some Game\game.exe"), Prefs::default(), false)
