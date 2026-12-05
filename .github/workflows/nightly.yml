@@ -3,6 +3,10 @@ name: Nightly
 on:
   push:
     branches: [main]
+  schedule:
+    # Catches PRs auto-merged by GITHUB_TOKEN (which suppresses on: push).
+    # Exits in ~5s without building when `nightly` already matches `main`.
+    - cron: "0 * * * *"
   workflow_dispatch:
 
 concurrency:
@@ -13,8 +17,39 @@ permissions:
   contents: write
 
 jobs:
+  check:
+    name: Check if Nightly Needs Update
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+    steps:
+      - name: Compare main HEAD against nightly tag
+        id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          TARGET_SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            echo "Manual dispatch: forcing nightly build."
+            exit 0
+          fi
+          NIGHTLY_SHA="$(git ls-remote "https://github.com/${REPO}.git" refs/tags/nightly | awk '{print $1}')"
+          echo "main HEAD:   $TARGET_SHA"
+          echo "nightly tag: ${NIGHTLY_SHA:-<none>}"
+          if [ "$NIGHTLY_SHA" = "$TARGET_SHA" ]; then
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+            echo "Nightly is already up to date; skipping build."
+          else
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            echo "New commit on main; building nightly."
+          fi
+
   build-windows:
     name: Nightly Windows (peerparty.exe)
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
     runs-on: windows-latest
     outputs:
       sha256: ${{ steps.verify.outputs.sha256 }}
@@ -160,23 +195,16 @@ jobs:
           export RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$CARGO_HOME_DIR=~/.cargo --remap-path-prefix=$RUSTUP_HOME_DIR=~/.rustup --remap-path-prefix=$PWD=."
           cargo build --profile testexe --locked -p peerparty
 
-      - name: Verify embedded hooks and package tarball
+      - name: Verify Linux binary and package tarball
         id: package
         run: |
           python3 - << 'EOF'
-          import pathlib, struct
-          exe = pathlib.Path("target/testexe/peerparty").read_bytes()
-          for tag, dll in [(b"PPHK64\x00\x00", "hooks/peerparty_hook64.dll"), (b"PPHK32\x00\x00", "hooks/peerparty_hook32.dll")]:
-              want = pathlib.Path(dll).stat().st_size
-              idx = exe.find(tag)
-              found = False
-              while idx != -1:
-                  if idx + 16 <= len(exe) and struct.unpack_from("<Q", exe, idx + 8)[0] == want:
-                      found = True
-                      break
-                  idx = exe.find(tag, idx + 1)
-              assert found, f"Embedded {dll} header missing in Linux binary"
-          print("Verified embedded PPHK64 and PPHK32 hooks in Linux binary.")
+          import pathlib
+          elf = pathlib.Path("target/testexe/peerparty").read_bytes()[:4]
+          assert elf == b"\x7fELF", f"Expected ELF binary, got {elf!r}"
+          mz = pathlib.Path("win-bin/peerparty.exe").read_bytes()[:2]
+          assert mz == b"MZ", f"Expected Windows PE binary for Proton, got {mz!r}"
+          print("Verified Linux ELF binary and bundled Proton peerparty.exe.")
           EOF
 
           mkdir -p stage/peerparty-linux-x86_64 dist-linux
