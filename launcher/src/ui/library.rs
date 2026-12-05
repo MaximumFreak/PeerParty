@@ -216,8 +216,15 @@ impl App {
         if !cats.iter().any(|(c, _)| *c == self.lib.category) {
             self.lib.category = Category::All;
         }
+        let show_bumpers = self.nav.pad_mode && !self.embedded_live_session && cats.len() > 1;
+        let g_style = self.glyph_style();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
+            if show_bumpers {
+                let gw = super::icons::glyph_width(super::icons::Glyph::Lb);
+                let (gr, _) = ui.allocate_exact_size(vec2(gw, 28.0), Sense::hover());
+                super::icons::glyph_alpha(ui.painter(), gr.center(), super::icons::Glyph::Lb, g_style, 0.85);
+            }
             for (c, n) in cats {
                 let label = match c {
                     Category::All => t!("filter.all"),
@@ -234,6 +241,11 @@ impl App {
                 if r.clicked() {
                     self.lib.pick_category(c);
                 }
+            }
+            if show_bumpers {
+                let gw = super::icons::glyph_width(super::icons::Glyph::Rb);
+                let (gr, _) = ui.allocate_exact_size(vec2(gw, 28.0), Sense::hover());
+                super::icons::glyph_alpha(ui.painter(), gr.center(), super::icons::Glyph::Rb, g_style, 0.85);
             }
         });
     }

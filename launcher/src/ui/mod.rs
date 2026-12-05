@@ -286,7 +286,7 @@ enum Action {
 
 /// Visual tone and lifetime for a floating snackbar message.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum SnackTone {
+pub(crate) enum SnackTone {
     Ok,
     Error,
     PadConnected,
@@ -294,7 +294,7 @@ pub(super) enum SnackTone {
 }
 
 impl SnackTone {
-    pub(super) fn is_error(self) -> bool {
+    pub(crate) fn is_error(self) -> bool {
         matches!(self, SnackTone::Error)
     }
 }

@@ -79,6 +79,35 @@ pub const RSTICK: u32 = 1 << 14;
 pub const TRIG_LT: u8 = 1 << 0;
 pub const TRIG_RT: u8 = 1 << 1;
 
+/// Subtle UI haptic feedback presets for Linux / Steam Deck evdev force-feedback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Haptic {
+    /// Crisp micro-tick on tile focus, page-jump, category, or tab change.
+    Tick = 1,
+    /// Slightly firmer pulse when launching a game from the controller.
+    Launch = 2,
+}
+
+impl Haptic {
+    pub fn from_u8(v: u8) -> Option<Haptic> {
+        match v {
+            1 => Some(Haptic::Tick),
+            2 => Some(Haptic::Launch),
+            _ => None,
+        }
+    }
+
+    /// Returns `(duration_ms, strong_magnitude, weak_magnitude)` for `FF_RUMBLE`.
+    #[cfg(any(target_os = "linux", test))]
+    pub const fn params(self) -> (u16, u16, u16) {
+        match self {
+            Haptic::Tick => (24, 0, 0x2600),
+            Haptic::Launch => (42, 0x1600, 0x3600),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Style {
     #[default]
@@ -248,6 +277,8 @@ pub(crate) struct Hid {
     pub(crate) kind: DeviceKind,
     pub(crate) state: Arc<Mutex<State>>,
     pub(crate) alive: Arc<AtomicBool>,
+    #[cfg(target_os = "linux")]
+    pub(crate) ff: Option<Arc<Mutex<crate::backend::linux::pads::FfHandle>>>,
     /// Home was down at the last poll, or hasn't been seen up yet.
     pub(crate) home: bool,
     /// The direction its stick gave at the last poll (`State::stick`).
@@ -636,6 +667,28 @@ impl Pads {
     }
 
 
+    /// Fires a subtle force-feedback haptic pulse on the active Linux / Steam Deck
+    /// controller when supported (no-op on platforms or devices without `FF_RUMBLE`).
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+    pub fn rumble(&self, haptic: Haptic) {
+        #[cfg(target_os = "linux")]
+        {
+            let target = {
+                let hid = self.hid.lock().unwrap_or_else(|e| e.into_inner());
+                let active = hid.iter().find(|h| {
+                    h.alive.load(Ordering::Acquire)
+                        && h.ff.is_some()
+                        && h.state.lock().unwrap_or_else(|e| e.into_inner()).in_use()
+                });
+                active
+                    .or_else(|| hid.iter().find(|h| h.alive.load(Ordering::Acquire) && h.ff.is_some()))
+                    .and_then(|h| h.ff.clone())
+            };
+            if let Some(ff) = target {
+                ff.lock().unwrap_or_else(|e| e.into_inner()).pulse(haptic);
+            }
+        }
+    }
 }
 
 impl Drop for Pads {

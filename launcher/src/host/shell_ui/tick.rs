@@ -64,7 +64,8 @@ impl ShellUi {
         let alt_now = if accept_input { input::alt_down() || desktop::key_down(0x12) } else { false };
         let esc_now = if accept_input { desktop::key_down(0x1B) } else { false };
         let wakeup_due = self.next_wakeup().is_some_and(|at| Instant::now() >= at);
-        let stick_active = accept_input && self.tab == ShellTab::Layout && (pad.rx.abs() > 0.15 || pad.ry.abs() > 0.15);
+        let pad_scrolling = accept_input && self.opening && self.tab != ShellTab::Layout && pad.ry.abs() > 0.25;
+        let stick_active = (accept_input && self.tab == ShellTab::Layout && (pad.rx.abs() > 0.15 || pad.ry.abs() > 0.15)) || pad_scrolling;
         let needs_redraw = !self.has_rendered_frame
             || self.dirty
             || self.is_animating()
@@ -140,14 +141,29 @@ impl ShellUi {
             self.pad_repeat.reset();
             0
         };
-        let nav_fire = pressed_pad | repeat_pad;
+        let mut nav_fire = pressed_pad | repeat_pad;
         let layout_adjusting = self.tab == ShellTab::Layout && self.studio.is_pad_adjusting();
+        let can_pad_scroll = pad_scrolling && !modal_or_popup && !wants_kb;
+        self.pad_scroll_y = if can_pad_scroll {
+            let norm = ((pad.ry.abs() - 0.25) / 0.75).clamp(0.0, 1.0);
+            pad.ry.signum() * norm.powf(1.5) * 1400.0
+        } else {
+            0.0
+        };
+        if let Some(app) = self.app.as_mut() {
+            app.set_embedded_pad_scroll(self.pad_scroll_y);
+        }
         if accept_input && self.opening {
             let layout_pad_active = self.tab == ShellTab::Layout && (pad.lt || pad.rt || stick_active);
-            if nav_fire != 0 || layout_pad_active {
+            if nav_fire != 0 || layout_pad_active || can_pad_scroll {
                 widgets::set_nav_mode(true);
                 self.last_nav_was_pad = true;
                 self.pointer_visible = false;
+            }
+            if pressed_pad & pad::SOUTH != 0 && !modal_or_popup && wants_kb {
+                self.trigger_osk_now();
+                // Consume SOUTH so egui doesn't also see Key::Enter and unfocus the TextEdit.
+                nav_fire &= !pad::SOUTH;
             }
             let tabs = ShellTab::tabs(true);
             let allow_tab_switch = !modal_or_popup && !layout_adjusting;
@@ -556,6 +572,9 @@ impl ShellUi {
             }
         });
         self.last_cursor_icon = out.platform_output.cursor_icon;
+        if accept_input && self.opening {
+            self.maybe_open_osk();
+        }
 
         // Handle clipboard copy and external links emitted by embedded Library / Together / Settings.
         for cmd in &out.platform_output.commands {
@@ -569,7 +588,7 @@ impl ShellUi {
                     #[cfg(windows)]
                     crate::ui::shell_win::open_url(&u.url);
                     #[cfg(not(windows))]
-                    let _ = &u.url;
+                    crate::platform::open_url(&u.url);
                 }
                 _ => {}
             }

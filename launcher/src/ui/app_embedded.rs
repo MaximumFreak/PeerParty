@@ -343,9 +343,15 @@ impl App {
     }
 
     /// Takes any transient snackbar message emitted by embedded `Players` cards so `ShellUi`
-    /// can present it with its unified toast pill.
-    pub(crate) fn take_embedded_snack(&mut self) -> Option<(String, bool)> {
-        self.snack.take().map(|s| (s.text, !s.tone.is_error()))
+    /// can present it with its unified toast pill (preserving full tone & icon semantics).
+    pub(crate) fn take_embedded_snack(&mut self) -> Option<(String, SnackTone)> {
+        self.snack.take().map(|s| (s.text, s.tone))
+    }
+
+    /// Forwards right-stick smooth scroll velocity (`px/s`) from `ShellUi` into the embedded
+    /// Library / Settings scroll areas.
+    pub(crate) fn set_embedded_pad_scroll(&mut self, vel: f32) {
+        self.nav.pad_scroll_y = vel;
     }
 
     /// Draws the complete Settings page inside `ShellUi`; returns `(before, after)` `Prefs`

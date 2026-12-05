@@ -67,6 +67,7 @@ impl App {
             }
         } else {
             self.nav.trig_repeat.reset();
+            self.nav.pad_gate.latch_triggers(triggers);
         }
         let dirs = b & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT);
         let fire = pressed | self.nav.repeat.step(dirs, now);
@@ -144,6 +145,9 @@ impl App {
         if fire & pad::NORTH != 0 && !popup {
             let i = View::ALL.iter().position(|v| *v == self.view).unwrap_or(0);
             self.open_view(View::ALL[(i + 1) % View::ALL.len()], true);
+            if theme::effects() {
+                self.nav.pads.pulse(pad::Haptic::Tick);
+            }
             return;
         }
         if fire & pad::BACK != 0
@@ -163,6 +167,9 @@ impl App {
         {
             if let Some(k) = self.lib.selected.clone() {
                 self.nav.pad_gate.played(now);
+                if theme::effects() {
+                    self.nav.pads.pulse(pad::Haptic::Launch);
+                }
                 self.play(&k);
                 return;
             }
@@ -173,11 +180,18 @@ impl App {
                 View::Library => {
                     let cats = self.categories();
                     let i = cats.iter().position(|(c, _)| *c == self.lib.shown()).unwrap_or(0) as i32;
-                    self.lib.pick_category(cats[(i + d).rem_euclid(cats.len() as i32) as usize].0);
+                    let next_cat = cats[(i + d).rem_euclid(cats.len() as i32) as usize].0;
+                    if next_cat != self.lib.shown() && theme::effects() {
+                        self.nav.pads.pulse(pad::Haptic::Tick);
+                    }
+                    self.lib.pick_category(next_cat);
                     self.ensure_visible_selection(None);
                 }
                 View::Settings => {
                     self.set_settings_tab(self.settings_tab.step(d), true);
+                    if theme::effects() {
+                        self.nav.pads.pulse(pad::Haptic::Tick);
+                    }
                 }
                 View::Together => {}
             }
@@ -328,7 +342,11 @@ impl App {
             None
         };
         if let Some(n) = next {
-            self.select_game(Some(keys[n].clone()));
+            let next_key = keys[n].clone();
+            if self.lib.selected.as_deref() != Some(next_key.as_str()) && self.nav.pad_mode && theme::effects() {
+                self.nav.pads.pulse(pad::Haptic::Tick);
+            }
+            self.select_game(Some(next_key));
             self.lib.scroll_to_selected = true;
         }
         if fire & pad::SOUTH != 0 {
@@ -336,6 +354,9 @@ impl App {
                 Some(k) => {
                     let k = k.clone();
                     self.nav.pad_gate.played(Instant::now());
+                    if self.nav.pad_mode && theme::effects() {
+                        self.nav.pads.pulse(pad::Haptic::Launch);
+                    }
                     self.play(&k);
                 }
                 None => self.select_game(Some(keys[0].clone())),
@@ -447,6 +468,11 @@ impl App {
                 }
             }
             tab_strip.finish(ui);
+            if self.nav.pad_mode {
+                let gw = icons::glyph_width(Glyph::North);
+                let (gr, _) = ui.allocate_exact_size(vec2(gw + 4.0, 20.0), Sense::hover());
+                icons::glyph_alpha(ui.painter(), gr.center(), Glyph::North, self.glyph_style(), 0.85);
+            }
             if self.sessions.sessions.is_empty() {
                 self.sessions.confirm_close = false;
                 self.sessions.confirm_close_focus = false;
