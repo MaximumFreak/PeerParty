@@ -48,6 +48,7 @@ hint.filter = Filtr
 hint.select = Wybierz
 hint.section = Sekcja
 hint.scroll = Przewiń
+hint.page = Strona
 hint.back = Wstecz
 hint.chord_held = {buttons} przytrzymane
 hint.games_own_button = przycisk nakładki samej gry
@@ -191,6 +192,8 @@ snack.cant_save = Nie udało się zapisać {path}: {error}
 snack.invite_sent = Gra zaprasza wszystkich z twojej sieci
 snack.invite_none = Żadna gra nie przyjęła zaproszenia. Przełącz się raz na grę i spróbuj ponownie
 snack.copied = Skopiowano
+snack.pad_connected = Połączono: {name}
+snack.pad_disconnected = Rozłączono: {name}
 
 together.title = Gracze
 together.names_title = Gracze i nazwy

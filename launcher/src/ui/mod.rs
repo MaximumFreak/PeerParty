@@ -332,6 +332,10 @@ struct LibraryState {
     /// Scroll the grid to the selected game.
     scroll_to_selected: bool,
     focus_search: bool,
+    /// Widget ID of the Library search input this frame (for search-to-results controller flow).
+    search_id: Option<egui::Id>,
+    /// Selection active right before focusing search via controller, restored on B cancel.
+    pre_search_selected: Option<String>,
     /// The top bar's controls this frame: down from one goes back to the grid.
     top_bar_ids: HashSet<egui::Id>,
     /// The programs in a game's folder (its key, `mainexe::programs`), read when its
@@ -361,6 +365,8 @@ impl LibraryState {
             grid_cols: 1,
             scroll_to_selected: false,
             focus_search: false,
+            search_id: None,
+            pre_search_selected: None,
             top_bar_ids: HashSet::new(),
             programs: None,
             root_exes: None,
@@ -670,6 +676,8 @@ struct InputNav {
     repeat: shared::RepeatTimer,
     /// Controller presses for the game grid, from the input hook.
     pad_fire: u32,
+    /// Page-jump delta (`-1` LT, `+1` RT) queued for the Library grid/list.
+    pad_page_jump: i32,
     /// Smooth vertical scroll delta (egui points/frame) from right-stick deflection.
     pad_scroll_y: f32,
     /// The controller was the last thing used (its hints show).
@@ -687,6 +695,11 @@ struct InputNav {
     /// Last text field ID and timestamp for which Steam's OSK was triggered (prevents spam).
     osk_focused: Option<egui::Id>,
     osk_last_at: Option<Instant>,
+    /// Snapshot of connected controllers (`(id, label)`) and generation counter for toasts.
+    known_pads: Vec<(String, String)>,
+    known_pads_gen: u64,
+    /// Startup timestamp so initial controller enumeration never triggers a connect toast.
+    started_at: Instant,
     /// Recording the overlay's controller chord (Settings > Overlay): when it began, the
     /// buttons held, and since when. The controller doesn't navigate meanwhile.
     recording: Option<(Instant, u32, Instant)>,
@@ -702,6 +715,7 @@ impl InputNav {
             pad_gate: padgate::PadGate::default(),
             repeat: shared::RepeatTimer::default(),
             pad_fire: 0,
+            pad_page_jump: 0,
             pad_scroll_y: 0.0,
             pad_mode: false,
             focus_first: false,
@@ -711,6 +725,9 @@ impl InputNav {
             shell_bar_ids: HashSet::new(),
             osk_focused: None,
             osk_last_at: None,
+            known_pads: Vec::new(),
+            known_pads_gen: 0,
+            started_at: Instant::now(),
             recording: None,
             binding_input: None,
         }

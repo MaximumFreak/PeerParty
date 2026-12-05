@@ -172,6 +172,7 @@ impl App {
                     p.galley(kr.center() - kg.size() * 0.5, kg, TEXT3);
                 }
             }
+            self.lib.search_id = Some(search.id);
             self.lib.top_bar_ids.insert(search.id);
             if std::mem::take(&mut self.lib.focus_search) {
                 search.request_focus();
@@ -410,7 +411,10 @@ impl App {
         } else {
             p.rect_stroke(rect, r, Stroke::new(1.0, Color32::from_white_alpha(16)), StrokeKind::Inside);
         }
-        let grid_focused = widgets::nav_mode() && ui.ctx().memory(|m| m.focused()).is_none();
+        let grid_focused = widgets::nav_mode()
+            && ui.ctx().memory(|m| m.focused()).is_none()
+            && self.input_stage.is_none()
+            && !egui::Popup::is_any_open(ui.ctx());
         if selected && grid_focused {
             fx::focus_ring(&p, rect, r);
         } else if sel > 0.0 {
@@ -419,21 +423,22 @@ impl App {
         }
         let mut quick_played = false;
         let can_play = !running || self.sessions.pending.iter().any(|pend| pend.key == key);
-        if self.nav.pad_mode && selected && grid_focused && can_play && self.welcome.is_none() {
-            // Flagship console-style "[A] Play" floating action pill on the controller-focused card.
+        if self.nav.pad_mode && sel > 0.02 && grid_focused && can_play && self.welcome.is_none() {
+            // Flagship console-style "[A] Play" floating action pill with smooth spring-in.
             let play_lbl = t!("hint.play");
             let g_style = self.glyph_style();
             let glyph_w = super::icons::glyph_width(super::icons::Glyph::South);
-            let lg = p.layout_no_wrap(play_lbl.into(), theme::strong(11.5), Color32::WHITE);
+            let lg = p.layout_no_wrap(play_lbl.into(), theme::strong(11.5), Color32::WHITE.gamma_multiply(sel));
             let pw = glyph_w + lg.size().x + 20.0;
-            let pill = Rect::from_min_size(pos2(rect.right() - 10.0 - pw, rect.bottom() - 78.0), vec2(pw, 26.0));
-            fx::shadow(&p, pill, 13.0, 12, 3, 120);
-            fx::glow(&p, pill, 13.0, ACCENT.gamma_multiply(0.32), 8.0);
-            p.rect_filled(pill, 13.0, Color32::from_rgba_unmultiplied(16, 20, 32, 232));
+            let slide_y = (1.0 - sel) * 4.0;
+            let pill = Rect::from_min_size(pos2(rect.right() - 10.0 - pw, rect.bottom() - 78.0 + slide_y), vec2(pw, 26.0));
+            fx::shadow(&p, pill, 13.0, 12, 3, (120.0 * sel) as u8);
+            fx::glow(&p, pill, 13.0, ACCENT.gamma_multiply(0.32 * sel), 8.0);
+            p.rect_filled(pill, 13.0, Color32::from_rgba_unmultiplied(16, 20, 32, (232.0 * sel) as u8));
             let phi = Rect::from_min_size(pill.min + vec2(10.0, 1.0), vec2((pill.width() - 20.0).max(0.0), 1.0));
-            p.rect_filled(phi, 0.5, Color32::from_white_alpha(44));
-            p.rect_stroke(pill, 13.0, Stroke::new(1.0, ACCENT_HI.gamma_multiply(0.65)), StrokeKind::Inside);
-            super::icons::glyph(&p, pos2(pill.left() + 8.0 + glyph_w * 0.5, pill.center().y), super::icons::Glyph::South, g_style);
+            p.rect_filled(phi, 0.5, Color32::from_white_alpha((44.0 * sel) as u8));
+            p.rect_stroke(pill, 13.0, Stroke::new(1.0, ACCENT_HI.gamma_multiply(0.65 * sel)), StrokeKind::Inside);
+            super::icons::glyph_alpha(&p, pos2(pill.left() + 8.0 + glyph_w * 0.5, pill.center().y), super::icons::Glyph::South, g_style, sel);
             p.galley(pos2(pill.left() + 8.0 + glyph_w + 5.0, pill.center().y - lg.size().y * 0.5), lg, Color32::WHITE);
         }
         if !self.nav.pad_mode && hot > 0.05 && can_play && self.welcome.is_none() {
@@ -502,6 +507,18 @@ impl App {
         let mut need = Vec::new();
         let scroll_to = std::mem::take(&mut self.lib.scroll_to_selected);
         let width = ui.available_width();
+        let list_focused = widgets::nav_mode()
+            && ui.ctx().memory(|m| m.focused()).is_none()
+            && self.input_stage.is_none()
+            && !egui::Popup::is_any_open(ui.ctx());
+        let pad_play_lbl = t!("hint.play");
+        let pad_glyph_w = super::icons::glyph_width(super::icons::Glyph::South);
+        let uniform_pad_pill_w = if self.nav.pad_mode && list_focused && self.welcome.is_none() {
+            let w = ui.painter().layout_no_wrap(pad_play_lbl.into(), theme::strong(11.5), Color32::WHITE).size().x;
+            pad_glyph_w + w + 20.0
+        } else {
+            0.0
+        };
         widgets::bleed(ui, LIST_PAD, |ui| {
             let mut area = egui::ScrollArea::vertical().id_salt("list").auto_shrink([false, false]);
             if scroll_to {
@@ -554,7 +571,6 @@ impl App {
                     if let Some(at) = hover_in(ui, rect).filter(|_| self.welcome.is_none()) {
                         fx::spotlight(&p, rect, 10.0, at, 220.0, Color32::from_white_alpha((14.0 * hot) as u8));
                     }
-                    let list_focused = widgets::nav_mode() && ui.ctx().memory(|m| m.focused()).is_none();
                     if selected && list_focused {
                         fx::focus_ring(&p, rect, 10.0);
                     } else {
@@ -581,18 +597,15 @@ impl App {
                             p.text(icon.center(), Align2::CENTER_CENTER, letter, theme::strong(18.0), Color32::from_white_alpha(200));
                         }
                     }
-                    let show_pad_play = self.nav.pad_mode && selected && list_focused && can_play && self.welcome.is_none();
+                    let show_pad_play = self.nav.pad_mode && sel > 0.02 && list_focused && can_play && self.welcome.is_none();
                     let show_qp = !self.nav.pad_mode && hot > 0.05 && can_play && self.welcome.is_none();
-                    let pad_play_lbl = t!("hint.play");
-                    let pad_glyph_w = super::icons::glyph_width(super::icons::Glyph::South);
                     let pad_lg = if show_pad_play {
-                        Some(p.layout_no_wrap(pad_play_lbl.into(), theme::strong(11.5), Color32::WHITE))
+                        Some(p.layout_no_wrap(pad_play_lbl.into(), theme::strong(11.5), Color32::WHITE.gamma_multiply(sel)))
                     } else {
                         None
                     };
-                    let pad_pill_w = pad_lg.as_ref().map_or(0.0, |lg| pad_glyph_w + lg.size().x + 20.0);
-                    let qp_reserve = if show_pad_play {
-                        pad_pill_w + 10.0
+                    let qp_reserve = if uniform_pad_pill_w > 0.0 {
+                        uniform_pad_pill_w + 10.0
                     } else if !self.nav.pad_mode && can_play && self.welcome.is_none() {
                         36.0 * hot
                     } else {
@@ -633,14 +646,15 @@ impl App {
                         widgets::badge(&p, pos2(right_anchor - bw - 6.0 - pw, rect.center().y - 10.0), &format!("{players}P"), ACCENT, false);
                     }
                     if let Some(lg) = pad_lg {
-                        let pill = Rect::from_min_size(pos2(rect.right() - 12.0 - pad_pill_w, rect.center().y - 13.0), vec2(pad_pill_w, 26.0));
-                        fx::shadow(&p, pill, 13.0, 12, 3, 120);
-                        fx::glow(&p, pill, 13.0, ACCENT.gamma_multiply(0.32), 8.0);
-                        p.rect_filled(pill, 13.0, Color32::from_rgba_unmultiplied(16, 20, 32, 232));
+                        let slide_x = (1.0 - sel) * 4.0;
+                        let pill = Rect::from_min_size(pos2(rect.right() - 12.0 - uniform_pad_pill_w + slide_x, rect.center().y - 13.0), vec2(uniform_pad_pill_w, 26.0));
+                        fx::shadow(&p, pill, 13.0, 12, 3, (120.0 * sel) as u8);
+                        fx::glow(&p, pill, 13.0, ACCENT.gamma_multiply(0.32 * sel), 8.0);
+                        p.rect_filled(pill, 13.0, Color32::from_rgba_unmultiplied(16, 20, 32, (232.0 * sel) as u8));
                         let phi = Rect::from_min_size(pill.min + vec2(10.0, 1.0), vec2((pill.width() - 20.0).max(0.0), 1.0));
-                        p.rect_filled(phi, 0.5, Color32::from_white_alpha(44));
-                        p.rect_stroke(pill, 13.0, Stroke::new(1.0, ACCENT_HI.gamma_multiply(0.65)), StrokeKind::Inside);
-                        super::icons::glyph(&p, pos2(pill.left() + 8.0 + pad_glyph_w * 0.5, pill.center().y), super::icons::Glyph::South, self.glyph_style());
+                        p.rect_filled(phi, 0.5, Color32::from_white_alpha((44.0 * sel) as u8));
+                        p.rect_stroke(pill, 13.0, Stroke::new(1.0, ACCENT_HI.gamma_multiply(0.65 * sel)), StrokeKind::Inside);
+                        super::icons::glyph_alpha(&p, pos2(pill.left() + 8.0 + pad_glyph_w * 0.5, pill.center().y), super::icons::Glyph::South, self.glyph_style(), sel);
                         p.galley(pos2(pill.left() + 8.0 + pad_glyph_w + 5.0, pill.center().y - lg.size().y * 0.5), lg, Color32::WHITE);
                     }
                     let mut quick_played = false;

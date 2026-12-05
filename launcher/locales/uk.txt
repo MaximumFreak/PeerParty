@@ -48,6 +48,7 @@ hint.filter = Фільтр
 hint.select = Вибрати
 hint.section = Розділ
 hint.scroll = Прокрутка
+hint.page = Сторінка
 hint.back = Назад
 hint.chord_held = утримувати {buttons}
 hint.games_own_button = кнопку оверлея самої гри
@@ -191,6 +192,8 @@ snack.cant_save = Не вдалося зберегти {path}: {error}
 snack.invite_sent = Гра запрошує всіх у вашій мережі
 snack.invite_none = Жодна гра не прийняла запрошення. Перемкніться на гру хоча б раз і спробуйте знову
 snack.copied = Скопійовано
+snack.pad_connected = Контролер підключено: {name}
+snack.pad_disconnected = Контролер відключено: {name}
 
 together.title = Гравці
 together.names_title = Гравці та імена

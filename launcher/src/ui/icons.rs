@@ -488,25 +488,36 @@ pub fn glyph_width(g: Glyph) -> f32 {
 
 /// A controller button in the style of the pad in use, centred on `c`.
 pub fn glyph(p: &Painter, c: Pos2, g: Glyph, style: Style) {
+    glyph_alpha(p, c, g, style, 1.0);
+}
+
+/// Like [`glyph`], fading every layer uniformly by `alpha` (`0.0..=1.0`) for smooth
+/// animated pills and transitions.
+pub fn glyph_alpha(p: &Painter, c: Pos2, g: Glyph, style: Style, alpha: f32) {
+    let a = alpha.clamp(0.0, 1.0);
+    if a <= 0.01 {
+        return;
+    }
+    let mul = |col: Color32| col.gamma_multiply(a);
     let r = 9.0;
     let face = |label: &str, fill: Color32| {
-        p.circle_filled(c + vec2(0.0, 0.8), r, Color32::from_black_alpha(70));
-        p.circle_filled(c, r, fill);
-        p.circle_filled(c + vec2(0.0, -r * 0.42), r * 0.46, Color32::from_white_alpha(24));
-        p.circle_stroke(c, r, Stroke::new(1.0, Color32::from_white_alpha(68)));
-        p.text(c, Align2::CENTER_CENTER, label, theme::strong(11.0), Color32::WHITE);
+        p.circle_filled(c + vec2(0.0, 0.8), r, mul(Color32::from_black_alpha(70)));
+        p.circle_filled(c, r, mul(fill));
+        p.circle_filled(c + vec2(0.0, -r * 0.42), r * 0.46, mul(Color32::from_white_alpha(24)));
+        p.circle_stroke(c, r, Stroke::new(1.0, mul(Color32::from_white_alpha(68))));
+        p.text(c, Align2::CENTER_CENTER, label, theme::strong(11.0), mul(Color32::WHITE));
     };
     let pill_box = |w: f32, fill: Color32| {
         let rect = Rect::from_center_size(c, Vec2::new(w, 16.0));
-        p.rect_filled(rect.translate(vec2(0.0, 0.8)), CornerRadius::same(5), Color32::from_black_alpha(65));
-        p.rect_filled(rect, CornerRadius::same(5), fill);
+        p.rect_filled(rect.translate(vec2(0.0, 0.8)), CornerRadius::same(5), mul(Color32::from_black_alpha(65)));
+        p.rect_filled(rect, CornerRadius::same(5), mul(fill));
         let top_hi = Rect::from_min_size(rect.min + vec2(3.0, 1.0), vec2((rect.width() - 6.0).max(0.0), 1.0));
-        p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(36));
-        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, Color32::from_white_alpha(38)), eframe::egui::StrokeKind::Inside);
+        p.rect_filled(top_hi, 0.5, mul(Color32::from_white_alpha(36)));
+        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, mul(Color32::from_white_alpha(38))), eframe::egui::StrokeKind::Inside);
     };
     let pill = |label: &str, w: f32| {
         pill_box(w, Color32::from_rgb(56, 62, 78));
-        p.text(c, Align2::CENTER_CENTER, label, theme::strong(9.5), theme::TEXT);
+        p.text(c, Align2::CENTER_CENTER, label, theme::strong(9.5), mul(theme::TEXT));
     };
     match g {
         Glyph::Lb | Glyph::Rb => {
@@ -624,25 +635,25 @@ pub fn glyph(p: &Painter, c: Pos2, g: Glyph, style: Style) {
                 }
             }
             Style::PlayStation => {
-                p.circle_filled(c + vec2(0.0, 0.8), r, Color32::from_black_alpha(70));
-                p.circle_filled(c, r, Color32::from_rgb(40, 44, 54));
-                p.circle_filled(c + vec2(0.0, -r * 0.42), r * 0.46, Color32::from_white_alpha(18));
-                p.circle_stroke(c, r, Stroke::new(1.0, Color32::from_white_alpha(56)));
+                p.circle_filled(c + vec2(0.0, 0.8), r, mul(Color32::from_black_alpha(70)));
+                p.circle_filled(c, r, mul(Color32::from_rgb(40, 44, 54)));
+                p.circle_filled(c + vec2(0.0, -r * 0.42), r * 0.46, mul(Color32::from_white_alpha(18)));
+                p.circle_stroke(c, r, Stroke::new(1.0, mul(Color32::from_white_alpha(56))));
                 let s = 4.0;
                 match g {
                     Glyph::South => {
-                        let col = Color32::from_rgb(120, 160, 230);
+                        let col = mul(Color32::from_rgb(120, 160, 230));
                         p.line_segment([c + Vec2::new(-s, -s), c + Vec2::new(s, s)], Stroke::new(1.6, col));
                         p.line_segment([c + Vec2::new(-s, s), c + Vec2::new(s, -s)], Stroke::new(1.6, col));
                     }
                     Glyph::East => {
-                        p.circle_stroke(c, s, Stroke::new(1.6, Color32::from_rgb(230, 100, 110)));
+                        p.circle_stroke(c, s, Stroke::new(1.6, mul(Color32::from_rgb(230, 100, 110))));
                     }
                     Glyph::West => {
-                        p.rect_stroke(Rect::from_center_size(c, Vec2::splat(s * 2.0)), 0.0, Stroke::new(1.6, Color32::from_rgb(220, 130, 200)), eframe::egui::StrokeKind::Middle);
+                        p.rect_stroke(Rect::from_center_size(c, Vec2::splat(s * 2.0)), 0.0, Stroke::new(1.6, mul(Color32::from_rgb(220, 130, 200))), eframe::egui::StrokeKind::Middle);
                     }
                     _ => {
-                        let col = Color32::from_rgb(80, 200, 170);
+                        let col = mul(Color32::from_rgb(80, 200, 170));
                         let pts = vec![c + vec2(0.0, -s), c + vec2(s, s * 0.8), c + vec2(-s, s * 0.8), c + vec2(0.0, -s)];
                         p.add(eframe::egui::Shape::line(pts, Stroke::new(1.6, col)));
                     }

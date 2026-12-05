@@ -75,6 +75,9 @@ pub const RIGHT: u32 = 1 << 12;
 /// The stick clicks (L3 / R3).
 pub const LSTICK: u32 = 1 << 13;
 pub const RSTICK: u32 = 1 << 14;
+/// Digital trigger bits for UI page-jump navigation (`Pads::triggers`).
+pub const TRIG_LT: u8 = 1 << 0;
+pub const TRIG_RT: u8 = 1 << 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Style {
@@ -557,6 +560,9 @@ pub struct Pads {
     /// Strongest deflected right-stick vertical axis across connected pads (`-1.0..=1.0`,
     /// up positive, `0.0` within deadzone) for smooth controller page scrolling in the UI.
     pub right_stick_y: f32,
+    /// Digital LT/RT trigger state (`TRIG_LT | TRIG_RT`, with hysteresis) across connected
+    /// pads for Library page-jump navigation.
+    pub triggers: u8,
     /// The buttons of the controllers in use that hold no seat (more controllers than
     /// players, or none of the seats open): the focused player's overlay reads them.
     pub spare: u32,
@@ -620,6 +626,7 @@ impl Pads {
             x_stick: [0; 4],
             per: Vec::new(),
             right_stick_y: 0.0,
+            triggers: 0,
             spare: 0,
             homes: Vec::new(),
             newly_seated: Vec::new(),

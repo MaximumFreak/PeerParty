@@ -46,6 +46,7 @@ hint.filter = Filtre
 hint.select = Seç
 hint.section = Bölüm
 hint.scroll = Kaydır
+hint.page = Sayfa
 hint.back = Geri
 hint.chord_held = {buttons} basılı
 hint.games_own_button = oyunun kendi katman düğmesi
@@ -186,6 +187,8 @@ snack.cant_save = {path} kaydedilemedi: {error}
 snack.invite_sent = Oyun ağındaki herkesi davet ediyor
 snack.invite_none = Hiçbir oyun daveti almadı. Bir kez oyuna geç, sonra yeniden dene
 snack.copied = Kopyalandı
+snack.pad_connected = {name} bağlandı
+snack.pad_disconnected = {name} bağlantısı kesildi
 
 together.title = Oyuncular
 together.names_title = Oyuncular ve adlar

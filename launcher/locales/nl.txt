@@ -46,6 +46,7 @@ hint.filter = Filter
 hint.select = Kiezen
 hint.section = Onderdeel
 hint.scroll = Scrollen
+hint.page = Pagina
 hint.back = Terug
 hint.chord_held = {buttons} ingedrukt
 hint.games_own_button = de overlayknop van de game zelf
@@ -186,6 +187,8 @@ snack.cant_save = Kon {path} niet opslaan: {error}
 snack.invite_sent = De game nodigt iedereen in je netwerk uit
 snack.invite_none = Geen game heeft de uitnodiging opgepakt. Schakel één keer naar de game en probeer het opnieuw
 snack.copied = Gekopieerd
+snack.pad_connected = {name} verbonden
+snack.pad_disconnected = {name} losgekoppeld
 
 together.title = Spelers
 together.names_title = Spelers en namen

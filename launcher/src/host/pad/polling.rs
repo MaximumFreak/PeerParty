@@ -68,7 +68,7 @@ impl Pads {
         {
             let hid = self.hid.clone();
             let mut hid = hid.lock().unwrap();
-            hid.retain(|h| h.alive.load(Ordering::Relaxed));
+            hid.retain(|h| h.alive.load(Ordering::Acquire));
             let meta: Vec<(Seat, u64)> = hid.iter().map(|h| (device_seat(h, &hid), hid_pin_key(h, &hid))).collect();
             for (h, (id, pin_key)) in hid.iter_mut().zip(meta) {
                 let s = *h.state.lock().unwrap();
@@ -128,12 +128,16 @@ impl Pads {
         self.spare = 0;
         let mut all = 0u32;
         let mut ry_peak = 0.0f32;
+        let mut lt_max = 0.0f32;
+        let mut rt_max = 0.0f32;
         for l in &live {
             let b = l.state.buttons | l.dir;
             all |= b;
             if l.state.ry.abs() > 0.25 && l.state.ry.abs() > ry_peak.abs() {
                 ry_peak = l.state.ry;
             }
+            lt_max = lt_max.max(l.state.lt);
+            rt_max = rt_max.max(l.state.rt);
             if l.state.buttons != 0 && l.state.buttons != self.last_buttons {
                 self.style = l.style;
             }
@@ -150,6 +154,9 @@ impl Pads {
             }
         }
         self.right_stick_y = ry_peak;
+        let lt_down = if self.triggers & TRIG_LT != 0 { lt_max > 0.30 } else { lt_max > 0.55 };
+        let rt_down = if self.triggers & TRIG_RT != 0 { rt_max > 0.30 } else { rt_max > 0.55 };
+        self.triggers = (if lt_down { TRIG_LT } else { 0 }) | (if rt_down { TRIG_RT } else { 0 });
         self.last_buttons = all;
         all
     }
