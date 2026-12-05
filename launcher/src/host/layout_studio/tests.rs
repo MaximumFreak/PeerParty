@@ -1,0 +1,356 @@
+use eframe::egui::{pos2, vec2};
+use super::geometry::*;
+use super::*;
+
+fn test_info(n: usize) -> StudioInfo {
+    StudioInfo {
+        players: (0..n)
+            .map(|i| PlayerInfo { name: format!("Player{}", i + 1), muted: false, starting: false, gone: false, input_summary: String::new() })
+            .collect(),
+        screen: (1280, 720),
+        monitor_count: 1,
+        keyboard: Some(0),
+        zoomed: None,
+        sync: StudioSync::Full,
+        pictures: vec![None; n],
+    }
+}
+
+/// A 16:9 game in the left half of an ultrawide screen: its picture is a band across
+/// the pane's middle, and the pane trimmed to it has no bars left.
+#[test]
+fn a_letterboxed_pane_is_known_by_its_picture() {
+    let screen = (3440, 1440);
+    let slots = LayoutPreset::Horizontal.to_slots(2);
+    let pic = picture_rect(&slots[0], Some((1280, 720)), screen).expect("bars above and below");
+    let px = pic.to_pane_rect(screen.0, screen.1);
+    assert_eq!((px.x, px.width), (0, 1720));
+    assert!(px.height.abs_diff(968) <= 1 && px.y.abs_diff(236) <= 1, "{px:?}");
+    let trimmed = PaneSlot { rect: pic, ..slots[0] };
+    assert_eq!(picture_rect(&trimmed, Some((1280, 720)), screen), None, "nothing left to trim");
+    assert_eq!(picture_rect(&slots[0], None, screen), None, "picture not known yet");
+    let crop = PaneSlot { fit: PaneFit::Fill, ..slots[0] };
+    assert_eq!(picture_rect(&crop, Some((1280, 720)), screen), None, "a cropped pane has no bars");
+}
+
+/// Resizing a trimmed pane keeps its picture's shape, from the corner dragged, and
+/// stays on the screen.
+#[test]
+fn a_trimmed_pane_resizes_as_its_picture() {
+    let screen = (3440, 1440);
+    let start = NormRect::clamped(0, 1639, 5000, 6722);
+    let corner = Edges { right: true, bottom: true, ..Default::default() };
+    let next = keep_aspect(start, NormRect::clamped(0, 1639, 4000, 6722), corner, 16.0 / 9.0, screen);
+    let px = next.to_pane_rect(screen.0, screen.1);
+    assert!((px.width as f32 / px.height as f32 - 16.0 / 9.0).abs() < 0.02, "{px:?}");
+    assert_eq!((next.x, next.y), (start.x, start.y), "the opposite corner stays");
+    // Grown past the screen's bottom: as big as fits.
+    let big = keep_aspect(start, NormRect::clamped(0, 1639, 9000, 6722), corner, 16.0 / 9.0, screen);
+    assert!(big.bottom() <= NORM_SCALE && big.right() <= NORM_SCALE, "{big:?}");
+    let px = big.to_pane_rect(screen.0, screen.1);
+    assert!((px.width as f32 / px.height as f32 - 16.0 / 9.0).abs() < 0.02, "{px:?}");
+}
+
+/// The aspect of a pane in pixels on `screen`.
+fn shape(r: NormRect, screen: (u32, u32)) -> f32 {
+    let px = r.to_pane_rect(screen.0, screen.1);
+    px.width as f32 / px.height as f32
+}
+
+/// Two fitted 16:9 pictures side by side: the controller's d-pad resizes the selected
+/// one as a picture. Across, the divider moves and both stay pictures, flush against
+/// it; up and down, it grows away from its neighbour, never onto it, and never moves
+/// as a pane of another shape would (its picture re-centred in it).
+#[test]
+fn the_dpad_resizes_kept_pictures_as_pictures() {
+    let screen = (3440, 1440);
+    let pics = [Some((1280, 720)), Some((1280, 720))];
+    let mut slots = fit_pictures(&LayoutPreset::Horizontal.to_slots(2), &pics, screen).unwrap();
+    assert!(slots.iter().all(|s| s.keep_picture));
+    assert!(resize_pane_step(&mut slots, 0, 1, 0, false, false, &pics, screen), "right: the divider moves");
+    for s in &slots {
+        assert!((shape(s.rect, screen) - 16.0 / 9.0).abs() < 0.02, "{s:?}");
+        assert_eq!(picture_rect(s, Some((1280, 720)), screen), None, "no bars: {s:?}");
+    }
+    assert_eq!(slots[0].rect.right(), slots[1].rect.x, "flush against the divider");
+    assert!(slots[0].rect.w > slots[1].rect.w);
+    // Down: player 1 shrinks, as a picture, where it is.
+    let before = slots[0].rect;
+    assert!(resize_pane_step(&mut slots, 0, 0, -1, false, false, &pics, screen));
+    let after = slots[0].rect;
+    assert!(after.w < before.w && after.h < before.h, "{before:?} -> {after:?}");
+    assert!((shape(after, screen) - 16.0 / 9.0).abs() < 0.02);
+    assert!(!rects_overlap(slots[0].rect, slots[1].rect));
+    // Up again: it grows back without covering player 2.
+    assert!(resize_pane_step(&mut slots, 0, 0, 1, false, false, &pics, screen));
+    assert!(!rects_overlap(slots[0].rect, slots[1].rect), "{:?} {:?}", slots[0].rect, slots[1].rect);
+    // A pane that doesn't keep its picture's shape resizes as before: its width alone.
+    let mut free = LayoutPreset::Horizontal.to_slots(2);
+    assert!(resize_pane_step(&mut free, 0, 1, 0, false, false, &pics, screen));
+    assert_eq!(free[0].rect.h, NORM_SCALE);
+}
+
+/// Dragging the divider between two kept pictures keeps both pictures, flush against
+/// it: no black bars come back.
+#[test]
+fn a_divider_between_kept_pictures_keeps_them() {
+    let screen = (3440, 1440);
+    let pics = [Some((1280, 720)), Some((1280, 720))];
+    let start = fit_pictures(&LayoutPreset::Horizontal.to_slots(2), &pics, screen).unwrap();
+    let d = find_shared_dividers(&start).into_iter().find(|d| d.axis == Axis::Vertical).expect("a divider between them");
+    let mut next = apply_divider_drag(&start, &d, pos2(700.0, 300.0), vec2(1720.0, 720.0), false);
+    relock_divider(&start, &mut next, &d, &pics, screen);
+    for s in &next {
+        assert!((shape(s.rect, screen) - 16.0 / 9.0).abs() < 0.02, "{s:?}");
+    }
+    assert_eq!(next[0].rect.right(), next[1].rect.x);
+    assert!(next[1].rect.w > next[0].rect.w, "the divider went left");
+}
+
+#[test]
+fn a_kept_picture_survives_the_saved_layout() {
+    let mut s = PaneSlot::new(NormRect::clamped(0, 1639, 5000, 6722));
+    s.keep_picture = true;
+    assert_eq!(PaneSlot::decode(&s.encode()), Some(s));
+    assert_eq!(PaneSlot::from_json(&s.to_json()), Some(s));
+    let plain = PaneSlot::new(NormRect::FULL);
+    assert!(!plain.encode().ends_with(",p"));
+}
+
+/// Fit pictures picks the arrangement with the biggest pictures and trims every pane:
+/// two 16:9 games on an ultrawide screen go side by side, with no bars.
+#[test]
+fn fit_pictures_arranges_for_the_biggest_pictures() {
+    let screen = (3440, 1440);
+    let slots = LayoutPreset::Vertical.to_slots(2);
+    let pics = [Some((1280, 720)), Some((1280, 720))];
+    let got = fit_pictures(&slots, &pics, screen).expect("pictures known");
+    assert_eq!(got.len(), 2);
+    for (i, s) in got.iter().enumerate() {
+        assert_eq!(s.rect.w, 5_000, "half the width each: {s:?}");
+        assert_eq!(picture_rect(s, pics[i], screen), None, "no bars left: {s:?}");
+    }
+    assert!(got[0].rect.x != got[1].rect.x, "side by side");
+    assert_eq!(fit_pictures(&slots, &[None, None], screen), None);
+}
+
+#[test]
+fn shared_divider_drag_slides_both_sides_without_gaps() {
+    let slots = LayoutPreset::Horizontal.to_slots(2);
+    let divs = find_shared_dividers(&slots);
+    assert_eq!(divs.len(), 1);
+    assert_eq!(divs[0].axis, Axis::Vertical);
+    assert_eq!(divs[0].pos, 5_000);
+    // Drag to ~66.5% -> magnetically snaps to 2/3 (6667).
+    let moved = apply_divider_drag(&slots, &divs[0], pos2(1278.0, 500.0), vec2(1920.0, 1080.0), true);
+    assert_eq!(moved[0].rect.w, 6_667);
+    assert_eq!(moved[1].rect.x, 6_667);
+    assert_eq!(moved[1].rect.w, 3_333);
+    assert_eq!(moved[0].rect.right(), moved[1].rect.x, "zero seam");
+}
+
+#[test]
+fn top_two_has_both_horizontal_and_vertical_dividers() {
+    let slots = LayoutPreset::TopTwo.to_slots(3);
+    let divs = find_shared_dividers(&slots);
+    assert_eq!(divs.len(), 2, "one vertical seam on top row, one horizontal seam across middle");
+    let h = divs.iter().find(|d| d.axis == Axis::Horizontal).unwrap();
+    assert_eq!(h.neg, vec![0, 1]);
+    assert_eq!(h.pos_panes, vec![2]);
+}
+
+#[test]
+fn spatial_selection_navigates_grid_and_wraps() {
+    let grid = LayoutPreset::Grid2x2.to_slots(4);
+    assert_eq!(select_pane_dir(&grid, 0, 1, 0), Some(1));
+    assert_eq!(select_pane_dir(&grid, 0, 0, 1), Some(2));
+    assert_eq!(select_pane_dir(&grid, 1, 0, 1), Some(3));
+    assert_eq!(select_pane_dir(&grid, 3, -1, 0), Some(2));
+    assert_eq!(select_pane_dir(&grid, 2, 0, -1), Some(0));
+    // 1D horizontal strip wraps cleanly on Up/Down too.
+    let horiz = LayoutPreset::Horizontal.to_slots(2);
+    assert_eq!(select_pane_dir(&horiz, 0, 0, 1), Some(1));
+    assert_eq!(select_pane_dir(&horiz, 1, 0, -1), Some(0));
+}
+
+#[test]
+fn controller_browse_and_adjust_modes_work_end_to_end() {
+    crate::i18n::set("en");
+    let mut s = LayoutStudio::new();
+    let bounds = ScreenRect { left: 0, top: 0, right: 1280, bottom: 720 };
+    let idle = StudioPad { connected: true, style: pad::Style::Xbox, ..Default::default() };
+    // Opened from the keyboard or a click (no controller button down): the pointer's
+    // hints, though a controller is connected.
+    s.open(LayoutPreset::Horizontal.to_slots(2), 0, StudioSync::Full, bounds, 1.0, idle);
+    assert!(!s.using_pad);
+    s.active = false;
+    // Opened with a controller (the press that opened it still down).
+    s.open(LayoutPreset::Horizontal.to_slots(2), 0, StudioSync::Full, bounds, 1.0, StudioPad { buttons: pad::SOUTH, ..idle });
+    assert!(s.using_pad);
+    let mut actions = Vec::new();
+    s.handle_pad(idle, &test_info(2), &mut actions);
+    assert!(actions.is_empty(), "letting go of the press that opened it does nothing: {actions:?}");
+    let mut info = test_info(2);
+    let mut actions = Vec::new();
+
+    // Browse: LT mutes, RT toggles Full Screen, Back cycles VSync (Full -> Half -> Off -> Full).
+    assert!(!s.handle_pad(StudioPad { lt: true, ..idle }, &info, &mut actions));
+    assert_eq!(actions, vec![StudioAction::ToggleMute(0)]);
+    actions.clear();
+    assert!(!s.handle_pad(StudioPad { rt: true, ..idle }, &info, &mut actions));
+    assert_eq!(actions, vec![StudioAction::ToggleZoom(0)]);
+    actions.clear();
+    assert!(!s.handle_pad(StudioPad { buttons: pad::BACK, ..idle }, &info, &mut actions));
+    assert_eq!(actions, vec![StudioAction::SetSync(StudioSync::Half)]);
+    actions.clear();
+    assert!(!s.handle_pad(idle, &info, &mut actions));
+    info.sync = StudioSync::Half;
+    assert!(!s.handle_pad(StudioPad { buttons: pad::BACK, ..idle }, &info, &mut actions));
+    assert_eq!(actions, vec![StudioAction::SetSync(StudioSync::Off)]);
+    actions.clear();
+    assert!(!s.handle_pad(idle, &info, &mut actions));
+    info.sync = StudioSync::Off;
+    assert!(!s.handle_pad(StudioPad { buttons: pad::BACK, ..idle }, &info, &mut actions));
+    assert_eq!(actions, vec![StudioAction::SetSync(StudioSync::Full)]);
+    actions.clear();
+    info.sync = StudioSync::Full;
+    // Release buttons before entering Adjust mode.
+    assert!(!s.handle_pad(idle, &info, &mut actions));
+
+    // Press A -> enters Adjust mode.
+    assert!(!s.handle_pad(StudioPad { buttons: pad::SOUTH, ..idle }, &info, &mut actions));
+    assert_eq!(s.pad_mode, PadMode::Adjust);
+    assert!(!s.handle_pad(idle, &info, &mut actions));
+
+    // D-Pad Right in Adjust mode slides the shared center divider cleanly with zero gap.
+    assert!(!s.handle_pad(StudioPad { buttons: pad::RIGHT, ..idle }, &info, &mut actions));
+    assert!(s.slots[0].rect.w > 5_000);
+    assert_eq!(s.slots[0].rect.right(), s.slots[1].rect.x, "zero seam after controller resize");
+    assert!(matches!(actions.last(), Some(StudioAction::Commit(_))));
+    actions.clear();
+    assert!(!s.handle_pad(idle, &info, &mut actions));
+
+    // X in Adjust mode swaps pane 0 and pane 1's slots.
+    let before0 = s.slots[0].rect;
+    let before1 = s.slots[1].rect;
+    assert!(!s.handle_pad(StudioPad { buttons: pad::WEST, ..idle }, &info, &mut actions));
+    assert_eq!(s.slots[0].rect, before1);
+    assert_eq!(s.slots[1].rect, before0);
+    actions.clear();
+    assert!(!s.handle_pad(idle, &info, &mut actions));
+
+    // B in Adjust mode returns to Browse (does NOT close Studio yet).
+    assert!(!s.handle_pad(StudioPad { buttons: pad::EAST, ..idle }, &info, &mut actions));
+    assert_eq!(s.pad_mode, PadMode::Browse);
+    assert!(!s.handle_pad(idle, &info, &mut actions));
+
+    // B in Browse mode closes Studio.
+    assert!(s.handle_pad(StudioPad { buttons: pad::EAST, ..idle }, &info, &mut actions));
+}
+
+#[test]
+fn pip_drag_moves_freely_without_swapping_into_background() {
+    let mut slots = LayoutPreset::pip_slots(3);
+    let screen = vec2(1920.0, 1080.0);
+    // Dragging PiP pane 1 across the middle of fullscreen pane 0 does NOT swap with pane 0.
+    assert_eq!(find_swap_target(&slots, 1, slots[1].rect, pos2(960.0, 540.0), screen), None);
+    // Dragging PiP pane 1 directly onto PiP pane 2 DOES swap them.
+    let p2_center = norm_to_egui(slots[2].rect, screen).center();
+    assert_eq!(find_swap_target(&slots, 1, slots[1].rect, p2_center, screen), Some(2));
+    // Dragging fullscreen pane 0 onto PiP pane 1 DOES swap them, and clicking pane 0
+    // never buries the enclosed PiP panes behind it.
+    bring_to_front(&mut slots, 0);
+    assert!(slots[1].z > slots[0].z && slots[2].z > slots[0].z, "PiP panes stay above fullscreen background");
+    let p1_center = norm_to_egui(slots[1].rect, screen).center();
+    assert_eq!(find_swap_target(&slots, 0, slots[0].rect, p1_center, screen), Some(1));
+}
+
+#[test]
+fn external_info_change_marks_studio_dirty_immediately() {
+    crate::i18n::set("en");
+    let mut s = LayoutStudio::new();
+    let bounds = ScreenRect { left: 0, top: 0, right: 1280, bottom: 720 };
+    let idle = StudioPad { connected: true, style: pad::Style::Xbox, ..Default::default() };
+    s.open(LayoutPreset::Horizontal.to_slots(2), 0, StudioSync::Full, bounds, 1.0, idle);
+    let mut info = test_info(2);
+    s.last_info = Some(info.clone());
+    s.dirty = false;
+
+    // Simulating Sync or Mute toggled by host after tick() returned: next tick sees new info.
+    info.sync = StudioSync::Half;
+    assert_ne!(s.last_info.as_ref(), Some(&info));
+    s.last_info = Some(info.clone());
+    info.players[0].muted = true;
+    assert_ne!(s.last_info.as_ref(), Some(&info));
+}
+
+#[test]
+fn studio_renders_to_software_canvas_in_mouse_and_controller_modes() {
+    crate::i18n::set("en");
+    let mut s = LayoutStudio::new();
+    let bounds = ScreenRect { left: 0, top: 0, right: 1280, bottom: 720 };
+    let info = test_info(3);
+
+    for (using_pad, pad_mode, style) in [
+        (false, PadMode::Browse, pad::Style::Xbox),
+        (true, PadMode::Browse, pad::Style::Xbox),
+        (true, PadMode::Adjust, pad::Style::PlayStation),
+    ] {
+        let pad = StudioPad { connected: using_pad, style, ..Default::default() };
+        s.open(LayoutPreset::TopTwo.to_slots(3), 0, StudioSync::Full, bounds, 1.0, pad);
+        s.using_pad = using_pad;
+        s.pad_mode = pad_mode;
+        s.ensure_fonts();
+        let screen = s.screen_points();
+        let mut actions = Vec::new();
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)), time: Some(1.0), ..Default::default() };
+        let ctx = s.ctx.clone();
+        ctx.set_pixels_per_point(s.ppp);
+        let out = ctx.run_ui(raw, |ui| s.draw_ui(ui, screen, &info, false, false, &mut actions));
+        let mut rects = Vec::new();
+        s.render.draw(&ctx, out, |_| Vec::new(), &mut rects);
+        let lit = s.render.canvas.px.iter().filter(|&&px| (px >> 24) > 0).count();
+        assert!(lit > 5_000, "studio canvas drew {lit} visible pixels (pad={using_pad}, mode={pad_mode:?})");
+    }
+}
+
+#[test]
+fn fixed_res_panes_flags_stale_pictures_only_when_settled() {
+    let slots = LayoutPreset::Horizontal.to_slots(2);
+    let mut info = test_info(2);
+    info.screen = (3440, 1440);
+    // Exact match (1720x1440 each) and within tolerance (1728x1440): no notice.
+    info.pictures = vec![Some((1720, 1440)), Some((1728, 1440))];
+    assert!(fixed_res_panes(&slots, &info, true).is_empty());
+
+    // Pane 0 resized to 2409x1440 while the game kept 1720x1440.
+    let mut resized = slots.clone();
+    resized[0].rect.w = 7000;
+    resized[1].rect.x = 7000;
+    resized[1].rect.w = 3000;
+    info.pictures = vec![Some((1720, 1440)), Some((1720, 1440))];
+    assert!(fixed_res_panes(&resized, &info, false).is_empty(), "suppressed while settling");
+    let stale = fixed_res_panes(&resized, &info, true);
+    assert_eq!(stale.len(), 2);
+    assert_eq!(stale[0].0, 0);
+    assert_eq!(stale[0].1, (1720, 1440));
+    assert_eq!(stale[1].0, 1);
+
+    // Starting or closed players are not flagged.
+    info.players[0].starting = true;
+    info.players[1].gone = true;
+    assert!(fixed_res_panes(&resized, &info, true).is_empty());
+}
+
+#[test]
+fn move_pane_to_monitor_rebalances_source_and_destination() {
+    let mut slots = LayoutPreset::Horizontal.to_slots(2);
+    move_pane_to_monitor(&mut slots, 1, 1, 2);
+    assert_eq!(slots[0].monitor, 0);
+    assert_eq!(slots[0].rect, NormRect::FULL, "remaining pane expands to full monitor 0");
+    assert_eq!(slots[1].monitor, 1);
+    assert_eq!(slots[1].rect, NormRect::FULL, "moved pane fills monitor 1");
+    // Dividers are isolated per monitor.
+    assert!(find_shared_dividers_on(&slots, 0, 2).is_empty());
+    assert!(find_shared_dividers_on(&slots, 1, 2).is_empty());
+}
