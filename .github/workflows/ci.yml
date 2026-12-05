@@ -95,3 +95,11 @@ jobs:
 
           powershell -NoProfile -ExecutionPolicy Bypass -File tools/dll-search-check.ps1 -Exe $exe -NoWindow
           if ($LASTEXITCODE -ne 0) { throw "dll-search-check.ps1 failed" }
+
+      - name: Upload peerparty.exe build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: peerparty-exe
+          path: target/testexe/peerparty.exe
+          retention-days: 14
+          if-no-files-found: error
