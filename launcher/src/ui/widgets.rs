@@ -11,8 +11,9 @@ use eframe::egui::{
 };
 
 use super::fx;
-use super::icons::Icon;
+use super::icons::{self, Glyph, Icon};
 use super::theme::{self, ACCENT, ACCENT_HI, CARD, CARD_HI, FIELD, TEXT, TEXT2, TEXT3, VIOLET};
+use crate::host::pad;
 
 static NAV: AtomicBool = AtomicBool::new(false);
 
@@ -40,6 +41,65 @@ pub fn is_focused(r: &Response) -> bool {
 /// and Steam Deck OSK triggers stay accurate.
 pub fn focused_is_text_edit(ctx: &egui::Context) -> bool {
     ctx.memory(|m| m.focused()).is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some())
+}
+
+const VALUE_CHANGED_KEY: &str = "peerparty-nav-value-changed";
+
+/// Records that an in-place focused control (such as a `stepper` or `sparkline`) changed
+/// its value via directional keys this frame so focus-delta haptics fire a crisp tick even
+/// though the focused `egui::Id` did not move.
+pub fn mark_value_changed(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(VALUE_CHANGED_KEY), true));
+}
+
+/// Consumes and returns whether any focused control changed value this frame.
+pub fn take_value_changed(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|d| {
+        let id = egui::Id::unique(VALUE_CHANGED_KEY);
+        let v = d.get_temp::<bool>(id).unwrap_or(false);
+        if v {
+            d.insert_temp(id, false);
+        }
+        v
+    })
+}
+
+/// Paints a console-grade hold-to-confirm overlay on a focused destructive confirmation
+/// button in controller mode: a left-to-right translucent fill sweep + bottom progress
+/// hairline, plus a floating `[A]` badge with a 24-segment radial progress ring at the
+/// top-right corner so localized button text is never obscured.
+pub fn paint_hold_confirm_overlay(ui: &Ui, rect: Rect, radius: f32, progress: f32, style: pad::Style) {
+    let progress = progress.clamp(0.0, 1.0);
+    let p = ui.painter();
+    if progress > 0.005 {
+        let fill_w = (rect.width() * progress).max(radius);
+        let fill_rect = Rect::from_min_size(rect.min, vec2(fill_w, rect.height()));
+        p.with_clip_rect(rect).rect_filled(fill_rect, radius, Color32::from_white_alpha((44.0 + 36.0 * progress) as u8));
+        let bar_rect = Rect::from_min_size(pos2(rect.left(), rect.bottom() - 2.5), vec2(rect.width() * progress, 2.5));
+        p.with_clip_rect(rect).rect_filled(bar_rect, 1.0, Color32::from_white_alpha(230));
+        ui.ctx().request_repaint();
+    }
+    let ring_r = 10.5;
+    let content = ui.ctx().content_rect();
+    let badge_center = pos2(
+        (rect.right() - 2.0).min(content.right() - ring_r - 2.0).max(content.left() + ring_r + 2.0),
+        (rect.top() + 3.0).max(content.top() + ring_r + 2.0),
+    );
+    let fg = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("hold-confirm-badge")));
+    fg.circle_filled(badge_center, ring_r + 1.0, Color32::from_rgba_unmultiplied(24, 14, 18, 240));
+    fg.circle_stroke(badge_center, ring_r, Stroke::new(2.0, Color32::from_white_alpha(48)));
+    if progress > 0.005 {
+        let segs = 24usize;
+        let steps = ((progress * segs as f32).ceil() as usize).max(2);
+        let mut pts = Vec::with_capacity(steps + 1);
+        for i in 0..=steps {
+            let frac = (i as f32 / steps as f32) * progress;
+            let ang = -std::f32::consts::FRAC_PI_2 + frac * std::f32::consts::TAU;
+            pts.push(pos2(badge_center.x + ring_r * ang.cos(), badge_center.y + ring_r * ang.sin()));
+        }
+        fg.add(egui::epaint::PathShape::line(pts, Stroke::new(2.4, Color32::WHITE)));
+    }
+    icons::glyph_alpha(&fg, badge_center, Glyph::South, style, 0.95);
 }
 
 /// The ring for a focused control. Automatically scrolls newly focused controls into
@@ -472,6 +532,7 @@ pub fn stepper(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, lab
             });
         });
     if *index != before {
+        mark_value_changed(ui.ctx());
         resp.mark_changed();
     }
     resp

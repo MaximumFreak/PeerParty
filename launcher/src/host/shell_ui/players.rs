@@ -1,10 +1,11 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, CornerRadius, Rect, RichText, Sense, Stroke, vec2};
 
 use super::chrome::take_panel_focus;
 use super::players_rows::{draw_warn_card, peer_detail};
 use super::{ShellAction, ShellSessionView, ShellUi};
+use crate::host::pad;
 use crate::t;
 use crate::ui::{App, SnackTone};
 use crate::ui::icons::Icon;
@@ -18,6 +19,7 @@ impl ShellUi {
         &mut self,
         ui: &mut egui::Ui,
         view: &ShellSessionView,
+        pad_style: pad::Style,
         actions: &mut Vec<ShellAction>,
         ask_close_shell: &mut bool,
     ) -> Option<(Prefs, Prefs)> {
@@ -41,13 +43,21 @@ impl ShellUi {
             ui,
             |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
+                self.confirm_close_btn_id = None;
                 if view.closing {
                     if shell_chrome::danger_button(ui, t!("shell.force_close"), true) {
                         actions.push(ShellAction::CloseSession);
                     }
                 } else {
                     let lbl = if self.confirm_close { t!("shell.confirm_close_all") } else { t!("shell.close_session") };
-                    if shell_chrome::danger_button(ui, lbl, self.confirm_close) {
+                    let r = shell_chrome::danger_button_resp(ui, lbl, self.confirm_close);
+                    if self.confirm_close {
+                        self.confirm_close_btn_id = Some(r.id);
+                        if self.last_nav_was_pad && widgets::is_focused(&r) {
+                            widgets::paint_hold_confirm_overlay(ui, r.rect, 7.0, self.close_hold.progress(Instant::now()), pad_style);
+                        }
+                    }
+                    if ui.is_enabled() && r.clicked() {
                         if self.confirm_close {
                             actions.push(ShellAction::CloseSession);
                             self.confirm_close = false;

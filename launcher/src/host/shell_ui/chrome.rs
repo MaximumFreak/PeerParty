@@ -10,7 +10,7 @@ use crate::host::layout_studio::{StudioAction, StudioInfo};
 use crate::host::pad::Style;
 use crate::host::perf::PerfSnapshot;
 use crate::t;
-use crate::ui::icons::{Glyph, Icon};
+use crate::ui::icons::Glyph;
 use crate::ui::shell_chrome::{self, BOTTOM_BAR_H, TOP_BAR_H};
 use crate::ui::theme::{self, ACCENT, ACCENT_HI, BG, CARD_HI, GOOD, SURFACE, TEXT, TEXT2, TEXT3, WARN};
 use crate::ui::widgets;
@@ -392,7 +392,7 @@ impl ShellUi {
                                         let dy = self.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
                                         ui.scroll_with_delta_animation(vec2(0.0, dy), egui::style::ScrollAnimation::none());
                                     }
-                                    updated_prefs = self.draw_players_panel(ui, view, actions, ask_close_shell);
+                                    updated_prefs = self.draw_players_panel(ui, view, pad_style, actions, ask_close_shell);
                                 });
                             });
                     });

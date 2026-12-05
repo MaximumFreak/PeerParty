@@ -636,7 +636,8 @@ pub fn sparkline(ui: &mut egui::Ui, samples: &[f32], target_fps: f32, sample_sec
                 i.key_pressed(egui::Key::End),
             )
         });
-        let mut ago = ui.ctx().data(|d| d.get_temp::<usize>(scrub_id)).unwrap_or(0).min(n - 1);
+        let prev_ago = ui.ctx().data(|d| d.get_temp::<usize>(scrub_id)).unwrap_or(0).min(n - 1);
+        let mut ago = prev_ago;
         if home {
             ago = n - 1;
         } else if end {
@@ -648,6 +649,9 @@ pub fn sparkline(ui: &mut egui::Ui, samples: &[f32], target_fps: f32, sample_sec
             if right {
                 ago = ago.saturating_sub(1);
             }
+        }
+        if ago != prev_ago {
+            widgets::mark_value_changed(ui.ctx());
         }
         ui.ctx().data_mut(|d| d.insert_temp(scrub_id, ago));
     }

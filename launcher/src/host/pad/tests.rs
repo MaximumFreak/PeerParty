@@ -358,15 +358,19 @@ fn set_x(slot: usize, buttons: u32) {
 
 /// A HID device on the list, as the scan adds one: its state and liveness to set.
 fn add_hid(pads: &Pads, path: &str, serial_key: u64) -> (Arc<Mutex<State>>, Arc<AtomicBool>) {
+    add_hid_styled(pads, path, 0x054c, 0x09cc, Style::PlayStation, serial_key)
+}
+
+fn add_hid_styled(pads: &Pads, path: &str, vid: u16, pid: u16, style: Style, serial_key: u64) -> (Arc<Mutex<State>>, Arc<AtomicBool>) {
     let (state, alive) = (Arc::new(Mutex::new(State::default())), Arc::new(AtomicBool::new(true)));
     let h = Hid {
         path: path.into(),
         #[cfg(unix)]
         bus: 0x03,
-        vid: 0x054c,
-        pid: 0x09cc,
+        vid,
+        pid,
         product: String::new(),
-        style: Style::PlayStation,
+        style,
         kind: DeviceKind::Gamepad,
         state: state.clone(),
         alive: alive.clone(),
@@ -852,9 +856,9 @@ fn xinput_rumble_starts_rate_limits_and_stops_cleanly() {
 #[test]
 fn style_switches_on_stick_and_trigger_activity_and_rescan_clears_last_scan() {
     let (_g, mut pads) = fake_session();
-    let ps = add_hid(&pads, "dev/ps", 0x054c, 0x0ce6, Style::PlayStation);
-    let nin = add_hid(&pads, "dev/nin", 0x057e, 0x2009, Style::Nintendo);
-    let xb = add_hid(&pads, "dev/xb", 0x045e, 0x028e, Style::Xbox);
+    let (ps, _ps_alive) = add_hid_styled(&pads, "dev/ps", 0x054c, 0x0ce6, Style::PlayStation, 1);
+    let (nin, _nin_alive) = add_hid_styled(&pads, "dev/nin", 0x057e, 0x2009, Style::Nintendo, 2);
+    let (xb, _xb_alive) = add_hid_styled(&pads, "dev/xb", 0x045e, 0x028e, Style::Xbox, 3);
     pads.poll();
 
     // Left stick deflection on PlayStation switches UI glyphs immediately.

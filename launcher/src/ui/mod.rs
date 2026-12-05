@@ -722,6 +722,13 @@ struct InputNav {
     known_pads_gen: u64,
     /// Startup timestamp so initial controller enumeration never triggers a connect toast.
     started_at: Instant,
+    /// Focus-delta haptic tracking: fires `Haptic::Tick` only when focus or a focused
+    /// control's value actually changes after forwarding directional controller keys.
+    nav_haptic_armed: bool,
+    nav_prev_focus: Option<egui::Id>,
+    /// Focused destructive confirmation button ID + hold-to-confirm progress state.
+    confirm_close_btn_id: Option<egui::Id>,
+    close_hold: shared::HoldConfirm,
     /// Recording the overlay's controller chord (Settings > Overlay): when it began, the
     /// buttons held, and since when. The controller doesn't navigate meanwhile.
     recording: Option<(Instant, u32, Instant)>,
@@ -751,6 +758,10 @@ impl InputNav {
             known_pads: Vec::new(),
             known_pads_gen: 0,
             started_at: Instant::now(),
+            nav_haptic_armed: false,
+            nav_prev_focus: None,
+            confirm_close_btn_id: None,
+            close_hold: shared::HoldConfirm::default(),
             recording: None,
             binding_input: None,
         }

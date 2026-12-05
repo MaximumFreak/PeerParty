@@ -66,6 +66,12 @@ impl ShellUi {
         let wakeup_due = self.next_wakeup().is_some_and(|at| Instant::now() >= at);
         let pad_scrolling = accept_input && self.opening && self.tab != ShellTab::Layout && pad.ry.abs() > 0.25;
         let stick_active = (accept_input && self.tab == ShellTab::Layout && (pad.rx.abs() > 0.15 || pad.ry.abs() > 0.15)) || pad_scrolling;
+        let close_holding = accept_input
+            && self.opening
+            && self.tab == ShellTab::Players
+            && self.confirm_close
+            && self.last_nav_was_pad
+            && (pad.buttons & pad::SOUTH != 0);
         let needs_redraw = !self.has_rendered_frame
             || self.dirty
             || self.is_animating()
@@ -76,6 +82,7 @@ impl ShellUi {
             || (esc_now && !self.esc_prev)
             || (accept_input && pad != self.last_pad)
             || stick_active
+            || close_holding
             || screen_px != self.last_screen_px
             || ppp.to_bits() != self.last_ppp_bits
             || wakeup_due
@@ -159,6 +166,31 @@ impl ShellUi {
                 widgets::set_nav_mode(true);
                 self.last_nav_was_pad = true;
                 self.pointer_visible = false;
+            }
+            let on_close_confirm = self.tab == ShellTab::Players
+                && self.confirm_close
+                && self.last_nav_was_pad
+                && self.confirm_close_btn_id.is_some_and(|id| self.ctx.memory(|m| m.focused()) == Some(id));
+            match self.close_hold.step_focused(on_close_confirm, pad.buttons & pad::SOUTH != 0, Instant::now()) {
+                crate::ui::shared::HoldStep::Idle => {}
+                crate::ui::shared::HoldStep::Holding(haptic) => {
+                    if let Some(h) = haptic {
+                        self.emit_haptic(h, &mut actions);
+                    }
+                    self.ctx.request_repaint_after(Duration::from_millis(16));
+                    self.dirty = true;
+                }
+                crate::ui::shared::HoldStep::Completed => {
+                    self.emit_haptic(pad::Haptic::Launch, &mut actions);
+                    actions.push(ShellAction::CloseSession);
+                    self.confirm_close = false;
+                    self.confirm_close_focus = false;
+                    self.confirm_close_btn_id = None;
+                    self.dirty = true;
+                }
+            }
+            if on_close_confirm {
+                nav_fire &= !pad::SOUTH;
             }
             if pressed_pad & pad::SOUTH != 0 && !modal_or_popup && wants_kb && self.trigger_osk_now() {
                 // Consume SOUTH so egui doesn't also see Key::Enter and unfocus the TextEdit.
@@ -281,12 +313,14 @@ impl ShellUi {
                 // top bar. Once focused, forward D-pad / left stick (with hold-to-repeat) and
                 // South (Enter) directly to egui.
                 if nav_fire & dir_mask != 0 && self.ctx.memory(|m| m.focused()).is_none() {
+                    self.nav_prev_focus = None;
+                    self.nav_haptic_armed = true;
                     self.arm_panel_focus();
-                    self.emit_haptic(pad::Haptic::Tick, &mut actions);
                     self.dirty = true;
                 } else {
-                    if nav_fire & dir_mask != 0 {
-                        self.emit_haptic(pad::Haptic::Tick, &mut actions);
+                    if nav_fire & dir_mask != 0 && !wants_kb {
+                        self.nav_prev_focus = self.ctx.memory(|m| m.focused());
+                        self.nav_haptic_armed = true;
                     }
                     for (bit, key) in [
                         (pad::UP, Key::ArrowUp),
@@ -589,6 +623,15 @@ impl ShellUi {
             }
         });
         self.last_cursor_icon = out.platform_output.cursor_icon;
+        let value_changed = widgets::take_value_changed(&self.ctx);
+        if std::mem::take(&mut self.nav_haptic_armed)
+            && (self.ctx.memory(|m| m.focused()) != self.nav_prev_focus || value_changed)
+        {
+            self.emit_haptic(pad::Haptic::Tick, &mut actions);
+        }
+        if !accept_input || !self.opening {
+            self.close_hold.reset();
+        }
         if accept_input && self.opening {
             self.maybe_open_osk();
         }
@@ -638,7 +681,7 @@ impl ShellUi {
             .get(&egui::ViewportId::ROOT)
             .is_some_and(|v| v.repaint_delay < Duration::from_secs(1));
         let wakeup_due = self.next_wakeup.is_some_and(|at| self.last_frame >= at);
-        self.dirty = self.is_animating() || egui_animating || wakeup_due || (self.opening && (held_dirs != 0 || stick_active));
+        self.dirty = self.is_animating() || egui_animating || wakeup_due || (self.opening && (held_dirs != 0 || stick_active || close_holding));
         self.has_rendered_frame = true;
         self.last_tab = self.tab;
         self.last_stage_px = stage_px;

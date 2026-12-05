@@ -33,6 +33,7 @@ impl App {
         if !front {
             self.nav.repeat.reset();
             self.nav.trig_repeat.reset();
+            self.nav.close_hold.reset();
             return;
         }
         let stage_scrolling = self.input_stage.as_ref().is_none_or(|s| !s.wizard_active() && !s.is_closing());
@@ -71,12 +72,38 @@ impl App {
         }
         let dirs = b & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT);
         let mut fire = pressed | self.nav.repeat.step(dirs, now);
+        let focused = ctx.memory(|m| m.focused());
+        let on_close_confirm = self.sessions.confirm_close
+            && self.nav.pad_mode
+            && self.nav.confirm_close_btn_id.is_some_and(|id| focused == Some(id));
+        match self.nav.close_hold.step_focused(on_close_confirm, b & pad::SOUTH != 0, now) {
+            shared::HoldStep::Idle => {}
+            shared::HoldStep::Holding(haptic) => {
+                if let Some(h) = haptic && self.settings.prefs.haptics {
+                    self.nav.pads.pulse(h);
+                }
+                ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            }
+            shared::HoldStep::Completed => {
+                if self.settings.prefs.haptics {
+                    self.nav.pads.pulse(pad::Haptic::Launch);
+                }
+                self.sessions.confirm_close = false;
+                self.sessions.confirm_close_focus = false;
+                self.nav.confirm_close_btn_id = None;
+                self.close_all();
+                ctx.request_repaint();
+            }
+        }
+        if on_close_confirm {
+            // Hold-to-confirm owns South on the danger confirm button so stray taps never close all sessions.
+            fire &= !pad::SOUTH;
+        }
         if fire == 0 {
             return;
         }
         self.nav.pad_mode = true;
         widgets::set_nav_mode(true);
-        let focused = ctx.memory(|m| m.focused());
         let popup = egui::Popup::is_any_open(ctx);
         let key = |raw: &mut egui::RawInput, k: Key| {
             for pressed in [true, false] {
@@ -324,12 +351,13 @@ impl App {
         }
     }
 
-    pub(super) fn keys_for(&self, raw: &mut egui::RawInput, fire: u32, key: &dyn Fn(&mut egui::RawInput, Key)) {
+    pub(super) fn keys_for(&mut self, raw: &mut egui::RawInput, fire: u32, key: &dyn Fn(&mut egui::RawInput, Key)) {
         if fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT) != 0
             && self.settings.prefs.haptics
             && !widgets::focused_is_text_edit(&self.ctx)
         {
-            self.nav.pads.pulse(pad::Haptic::Tick);
+            self.nav.nav_prev_focus = self.ctx.memory(|m| m.focused());
+            self.nav.nav_haptic_armed = true;
         }
         for (bit, k) in [(pad::UP, Key::ArrowUp), (pad::DOWN, Key::ArrowDown), (pad::LEFT, Key::ArrowLeft), (pad::RIGHT, Key::ArrowRight), (pad::SOUTH, Key::Enter)] {
             if fire & bit != 0 {
@@ -509,6 +537,7 @@ impl App {
                 self.sessions.confirm_close = false;
                 self.sessions.confirm_close_focus = false;
             }
+            self.nav.confirm_close_btn_id = None;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 if self.custom_chrome && !self.embedded_live_session {
@@ -534,6 +563,10 @@ impl App {
                         } else {
                             let r = widgets::button(ui, Some(Icon::Close), t!("nav.close_all_confirm"), widgets::Kind::Danger);
                             self.nav.shell_bar_ids.insert(r.id);
+                            self.nav.confirm_close_btn_id = Some(r.id);
+                            if self.nav.pad_mode && widgets::is_focused(&r) {
+                                widgets::paint_hold_confirm_overlay(ui, r.rect, 8.0, self.nav.close_hold.progress(Instant::now()), self.glyph_style());
+                            }
                             if r.clicked() {
                                 close_all = true;
                                 self.sessions.confirm_close = false;
@@ -811,6 +844,14 @@ impl App {
 
 impl App {
     pub(super) fn prepare_raw_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // Complete post-`end_pass` focus-delta haptics from the previous frame before this
+        // frame's controller step can re-arm it.
+        if std::mem::take(&mut self.nav.nav_haptic_armed)
+            && self.settings.prefs.haptics
+            && ctx.memory(|m| m.focused()) != self.nav.nav_prev_focus
+        {
+            self.nav.pads.pulse(pad::Haptic::Tick);
+        }
         // The pointer hides the focus ring; the keyboard and controller show it.
         for e in &raw.events {
             match e {
@@ -1099,6 +1140,19 @@ impl App {
             }
         }
         self.maybe_open_osk(&ctx);
+        let value_changed = widgets::take_value_changed(&ctx);
+        if self.nav.nav_haptic_armed {
+            if value_changed {
+                self.nav.nav_haptic_armed = false;
+                if self.settings.prefs.haptics {
+                    self.nav.pads.pulse(pad::Haptic::Tick);
+                }
+            } else {
+                // Directional focus resolves in egui's `end_pass()` after `draw_frame`;
+                // request one immediate pass so `prepare_raw_input` checks the committed focus.
+                ctx.request_repaint();
+            }
+        }
         self.snackbar(&ctx, content);
         if enter {
             if let Some(k) = self.lib.selected.clone() {

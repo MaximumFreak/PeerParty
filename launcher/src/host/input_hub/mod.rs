@@ -38,7 +38,9 @@ pub use routing::{
 #[cfg(test)]
 #[allow(unused_imports)]
 pub use routing::route_profile;
-pub use shm::{InputBlock, InputMapping};
+pub use shm::InputBlock;
+#[cfg(windows)]
+pub use shm::InputMapping;
 
 use std::collections::HashMap;
 

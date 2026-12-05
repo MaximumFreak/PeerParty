@@ -861,6 +861,12 @@ fn library_controller_page_jump_and_search_selection_flow() {
     assert!(!app.snack.as_ref().unwrap().tone.is_error());
 }
 
+/// Runs one headless `egui` frame and clears `textures_delta` so `epaint` never panics on drop.
+fn run_test_frame(ctx: &egui::Context, raw: egui::RawInput, ui_fn: impl FnMut(&mut egui::Ui)) {
+    let mut out = ctx.run_ui(raw, ui_fn);
+    out.textures_delta.clear();
+}
+
 #[test]
 fn focused_is_text_edit_distinguishes_buttons_from_text_inputs() {
     let ctx = egui::Context::default();
@@ -870,30 +876,27 @@ fn focused_is_text_edit_distinguishes_buttons_from_text_inputs() {
         ..Default::default()
     };
     // Frame 1: render a button and a TextEdit, then focus the button.
-    let mut out = ctx.run_ui(raw.clone(), |ui| {
+    run_test_frame(&ctx, raw.clone(), |ui| {
         let b = ui.button("Play");
         let _ = ui.text_edit_singleline(&mut text);
         b.request_focus();
     });
-    out.textures_delta.clear();
     // Frame 2: button holds focus -> focused_is_text_edit MUST be false.
     let mut on_button = true;
-    let mut out = ctx.run_ui(raw.clone(), |ui| {
+    run_test_frame(&ctx, raw.clone(), |ui| {
         let _ = ui.button("Play");
         let e = ui.text_edit_singleline(&mut text);
         on_button = widgets::focused_is_text_edit(ui.ctx());
         e.request_focus();
     });
-    out.textures_delta.clear();
     assert!(!on_button, "focused button must not be treated as a TextEdit");
     // Frame 3: TextEdit holds focus -> focused_is_text_edit MUST be true.
     let mut on_edit = false;
-    let mut out = ctx.run_ui(raw, |ui| {
+    run_test_frame(&ctx, raw, |ui| {
         let _ = ui.button("Play");
         let _ = ui.text_edit_singleline(&mut text);
         on_edit = widgets::focused_is_text_edit(ui.ctx());
     });
-    out.textures_delta.clear();
     assert!(on_edit, "focused TextEdit must be detected as a text input");
 }
 
@@ -918,7 +921,7 @@ fn top_bar_fits_within_viewport_at_1280x800_couch_zoom_and_1080p() {
             ..Default::default()
         };
         let mut bar_rect = egui::Rect::NOTHING;
-        let mut out = ctx.run_ui(raw, |ui| {
+        run_test_frame(&ctx, raw, |ui| {
             egui::Panel::top("unified-nav-test")
                 .resizable(false)
                 .exact_size(shell_chrome::TOP_BAR_H)
@@ -927,7 +930,6 @@ fn top_bar_fits_within_viewport_at_1280x800_couch_zoom_and_1080p() {
                     bar_rect = ui.min_rect();
                 });
         });
-        out.textures_delta.clear();
         assert!(
             bar_rect.width() <= logical.x + 1.0,
             "top bar overflowed at {w}x{h} @ {zoom}x: bar={} > logical={}",
@@ -935,4 +937,89 @@ fn top_bar_fits_within_viewport_at_1280x800_couch_zoom_and_1080p() {
             logical.x
         );
     }
+}
+
+#[test]
+fn stepper_keyboard_traversal_and_value_change_signal() {
+    let ctx = egui::Context::default();
+    widgets::set_nav_mode(true);
+    let labels: Vec<String> = ["Auto", "Xbox", "PlayStation", "Nintendo"].into_iter().map(String::from).collect();
+    let mut idx = 0usize;
+    let base_raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 240.0))),
+        ..Default::default()
+    };
+    // Frame 1: focus the stepper.
+    run_test_frame(&ctx, base_raw.clone(), |ui| {
+        let r = widgets::stepper(ui, "glyph-test", &labels, &mut idx, 220.0);
+        r.request_focus();
+    });
+    assert!(!widgets::take_value_changed(&ctx));
+
+    // Frame 2: ArrowRight advances index and marks value_changed for focus-delta haptics.
+    let mut right_raw = base_raw.clone();
+    right_raw.events.push(egui::Event::Key {
+        key: egui::Key::ArrowRight,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    run_test_frame(&ctx, right_raw, |ui| {
+        let _ = widgets::stepper(ui, "glyph-test", &labels, &mut idx, 220.0);
+    });
+    assert_eq!(idx, 1);
+    assert!(widgets::take_value_changed(&ctx), "stepper change must signal focus-delta haptics");
+    assert!(!widgets::take_value_changed(&ctx), "signal must clear after consumption");
+
+    // Frame 3: idle frame keeps signal false.
+    run_test_frame(&ctx, base_raw, |ui| {
+        let _ = widgets::stepper(ui, "glyph-test", &labels, &mut idx, 220.0);
+    });
+    assert!(!widgets::take_value_changed(&ctx));
+}
+
+#[test]
+fn confirm_close_tracks_button_and_renders_hold_overlay() {
+    let ctx = egui::Context::default();
+    widgets::set_nav_mode(true);
+    let mut app = App::with(ctx.clone(), Settings { onboarded: true, ..Settings::default() }, false);
+    app.nav.pad_mode = true;
+    app.sessions.sessions.push(Session {
+        id: 1,
+        key: "k".into(),
+        name: "Test Game".into(),
+        player: 1,
+        split_players: 2,
+        started: Instant::now(),
+        stderr: Arc::default(),
+        pid: 0,
+    });
+    app.sessions.confirm_close = true;
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+        ..Default::default()
+    };
+    // Frame 1: records confirm_close_btn_id, then focus it.
+    run_test_frame(&ctx, raw.clone(), |ui| {
+        egui::Panel::top("unified-nav-confirm")
+            .resizable(false)
+            .exact_size(shell_chrome::TOP_BAR_H)
+            .show(ui, |ui| app.unified_top_bar(ui));
+    });
+    let btn_id = app.nav.confirm_close_btn_id.expect("confirm_close_btn_id should be recorded");
+    ctx.memory_mut(|m| m.request_focus(btn_id));
+    // Advance hold state mid-way and render Frame 2 to exercise radial progress overlay painting.
+    let t0 = Instant::now();
+    let _ = app.nav.close_hold.step_focused(true, false, t0);
+    let _ = app.nav.close_hold.step_focused(true, true, t0);
+    let _ = app.nav.close_hold.step_focused(true, true, t0 + Duration::from_millis(280));
+    run_test_frame(&ctx, raw, |ui| {
+        egui::Panel::top("unified-nav-confirm")
+            .resizable(false)
+            .exact_size(shell_chrome::TOP_BAR_H)
+            .show(ui, |ui| app.unified_top_bar(ui));
+    });
+    assert_eq!(ctx.memory(|m| m.focused()), Some(btn_id));
+    assert!(ctx.has_requested_repaint(), "active hold-confirm must keep repainting");
 }

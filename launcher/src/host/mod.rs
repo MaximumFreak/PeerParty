@@ -198,9 +198,11 @@ mod session_tests;
 
 pub use session_launch::{
     PendingSpawner, PrewarmedInput, SessionLaunch, SessionLook,
-    create_input_block_for_slot, desktop_dpi_aware, initial_session_bounds,
-    initial_session_monitors, primary_monitor_bounds, run, run_session,
-    set_unified_shell_mode,
+    create_input_block_for_slot, initial_session_monitors, run, run_session,
+};
+#[cfg(windows)]
+pub use session_launch::{
+    desktop_dpi_aware, initial_session_bounds, primary_monitor_bounds, set_unified_shell_mode,
 };
 #[cfg(windows)]
 pub(crate) use session_launch::{

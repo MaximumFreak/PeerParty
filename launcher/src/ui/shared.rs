@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Color32, Rect, Stroke, StrokeKind, TextureHandle, TextureOptions, pos2, vec2};
 
 use crate::firewall;
+use crate::host::pad;
 use crate::t;
 use crate::ui::fx;
 use crate::ui::theme::{self, ACCENT, CARD_HI, FIELD, TEXT3, VIOLET};
@@ -123,6 +124,90 @@ impl RepeatTimer {
     }
 }
 
+/// Outcome of one frame of a controller hold-to-confirm destructive guardrail.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HoldStep {
+    Idle,
+    Holding(Option<pad::Haptic>),
+    Completed,
+}
+
+/// Tracks a controller hold-to-confirm ramp (e.g. holding `A` on a destructive close button)
+/// with start + midpoint tactile ticks, a focus-entry release latch (so pre-held `A` never
+/// ramps accidentally), and a one-shot completion latch until released.
+#[derive(Default)]
+pub struct HoldConfirm {
+    was_focused: bool,
+    started: Option<Instant>,
+    half_ticked: bool,
+    fired: bool,
+}
+
+impl HoldConfirm {
+    pub const DURATION_SECS: f32 = 0.55;
+
+    pub fn reset(&mut self) {
+        self.was_focused = false;
+        self.started = None;
+        self.half_ticked = false;
+        self.fired = false;
+    }
+
+    pub fn progress(&self, now: Instant) -> f32 {
+        match self.started {
+            Some(start) if !self.fired => {
+                (now.saturating_duration_since(start).as_secs_f32() / Self::DURATION_SECS).clamp(0.0, 1.0)
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// Steps the hold state while tracking focus entry: if `active` is already `true` on the
+    /// first frame `focused` becomes `true`, latches until released so a carried-over press
+    /// can never accidentally confirm a destructive action.
+    pub fn step_focused(&mut self, focused: bool, active: bool, now: Instant) -> HoldStep {
+        if !focused {
+            self.reset();
+            return HoldStep::Idle;
+        }
+        if !self.was_focused {
+            self.was_focused = true;
+            if active {
+                self.started = None;
+                self.half_ticked = false;
+                self.fired = true;
+                return HoldStep::Idle;
+            }
+        }
+        if !active {
+            self.started = None;
+            self.half_ticked = false;
+            self.fired = false;
+            return HoldStep::Idle;
+        }
+        if self.fired {
+            return HoldStep::Idle;
+        }
+        let Some(start) = self.started else {
+            self.started = Some(now);
+            self.half_ticked = false;
+            return HoldStep::Holding(Some(pad::Haptic::Tick));
+        };
+        let progress = (now.saturating_duration_since(start).as_secs_f32() / Self::DURATION_SECS).clamp(0.0, 1.0);
+        if progress >= 1.0 {
+            self.fired = true;
+            return HoldStep::Completed;
+        }
+        let haptic = if progress >= 0.5 && !self.half_ticked {
+            self.half_ticked = true;
+            Some(pad::Haptic::Tick)
+        } else {
+            None
+        };
+        HoldStep::Holding(haptic)
+    }
+}
+
 /// Runs `firewall::fix_or_open` off the UI/host thread, notifying `on_done` when it finishes.
 pub fn spawn_firewall_fix(peerparty: PathBuf, exe: PathBuf, public: bool, on_done: impl FnOnce() + Send + 'static) -> Receiver<(String, bool)> {
     let (tx, rx) = channel();
@@ -159,5 +244,43 @@ mod tests {
         assert_eq!(page.step(2, t0 + Duration::from_millis(361)), 2);
         assert_eq!(page.step(2, t0 + Duration::from_millis(550)), 0);
         assert_eq!(page.step(2, t0 + Duration::from_millis(605)), 2);
+    }
+
+    #[test]
+    fn hold_confirm_ramps_emits_haptics_and_resets_on_release() {
+        let mut h = HoldConfirm::default();
+        let t0 = Instant::now();
+        assert_eq!(h.step_focused(true, false, t0), HoldStep::Idle);
+        assert_eq!(h.progress(t0), 0.0);
+
+        // First press emits initial tick at progress 0.
+        assert_eq!(h.step_focused(true, true, t0), HoldStep::Holding(Some(pad::Haptic::Tick)));
+
+        // Releasing early resets cleanly without completing.
+        assert_eq!(h.step_focused(true, false, t0 + Duration::from_millis(120)), HoldStep::Idle);
+        assert_eq!(h.progress(t0 + Duration::from_millis(120)), 0.0);
+
+        // Full hold emits start tick -> midpoint tick at >=50% -> Completed once at >=550ms.
+        let t1 = t0 + Duration::from_millis(200);
+        assert_eq!(h.step_focused(true, true, t1), HoldStep::Holding(Some(pad::Haptic::Tick)));
+        assert_eq!(h.step_focused(true, true, t1 + Duration::from_millis(300)), HoldStep::Holding(Some(pad::Haptic::Tick)));
+        let mid_p = h.progress(t1 + Duration::from_millis(300));
+        assert!(mid_p >= 0.5 && mid_p < 1.0);
+        // Subsequent mid-hold frame does not re-emit midpoint tick.
+        assert_eq!(h.step_focused(true, true, t1 + Duration::from_millis(400)), HoldStep::Holding(None));
+        assert_eq!(h.step_focused(true, true, t1 + Duration::from_millis(560)), HoldStep::Completed);
+        // Continuing to hold after completion never double-fires.
+        assert_eq!(h.step_focused(true, true, t1 + Duration::from_millis(900)), HoldStep::Idle);
+        // Releasing re-arms for a future confirmation.
+        assert_eq!(h.step_focused(true, false, t1 + Duration::from_millis(950)), HoldStep::Idle);
+        assert_eq!(h.step_focused(true, true, t1 + Duration::from_millis(1000)), HoldStep::Holding(Some(pad::Haptic::Tick)));
+
+        // Losing focus resets, and entering focus with button already held latches until released.
+        assert_eq!(h.step_focused(false, true, t1 + Duration::from_millis(1050)), HoldStep::Idle);
+        assert_eq!(h.step_focused(true, true, t1 + Duration::from_millis(1100)), HoldStep::Idle);
+        assert_eq!(h.step_focused(true, true, t1 + Duration::from_millis(1800)), HoldStep::Idle);
+        assert_eq!(h.progress(t1 + Duration::from_millis(1800)), 0.0);
+        assert_eq!(h.step_focused(true, false, t1 + Duration::from_millis(1850)), HoldStep::Idle);
+        assert_eq!(h.step_focused(true, true, t1 + Duration::from_millis(1900)), HoldStep::Holding(Some(pad::Haptic::Tick)));
     }
 }
