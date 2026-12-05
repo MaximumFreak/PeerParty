@@ -1,0 +1,286 @@
+#[allow(unused_imports)]
+use super::*;
+
+/// A key-state path answered `vkey` as `down`: whether that's a press during this opening
+/// (`KEY_SEEN_UP`; path 0 `GetAsyncKeyState`, 1 `GetKeyState`, 2 `GetKeyboardState`).
+pub(super) fn key_pressed(path: usize, vkey: usize, down: bool) -> bool {
+    let Some(seen) = KEY_SEEN_UP[path].get(vkey) else { return false };
+    if down {
+        return seen.swap(false, Ordering::Relaxed);
+    }
+    seen.store(true, Ordering::Relaxed);
+    false
+}
+
+/// A `GetAsyncKeyState` or `GetKeyState` answer that went to the game while the overlay showed.
+pub(super) fn note_key_answer(path: usize, vkey: i32, answer: i16) {
+    if overlay::visible() && usize::try_from(vkey).is_ok_and(|k| key_pressed(path, k, answer < 0)) {
+        REACHED_KEYS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// A `GetCursorPos` answer that went to the game while the overlay showed: a move when it
+/// differs from the one before it in this opening.
+pub(super) fn note_cursor_answer(x: i32, y: i32) {
+    if !overlay::visible() {
+        return;
+    }
+    let now = u64::from(x as u32) | (u64::from(y as u32) << 32);
+    let before = REACHED_CURSOR_AT.swap(now, Ordering::Relaxed);
+    if before != u64::MAX && before != now {
+        REACHED_CURSOR.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+pub(super) fn hook_kbm() -> usize {
+    let Some(m) = module("user32.dll") else { return 0 };
+    let mut n = 0;
+    if let Some(a) = proc_addr(m, c"GetAsyncKeyState".as_ptr().cast()) {
+        n += arm_once(&ASYNC_KEY, a, async_key_state as GetAsyncKeyStateFn, "GetAsyncKeyState");
+    }
+    if let Some(a) = proc_addr(m, c"GetKeyState".as_ptr().cast()) {
+        n += arm_once(&KEY_STATE, a, key_state as GetKeyStateFn, "GetKeyState");
+    }
+    if let Some(a) = proc_addr(m, c"GetKeyboardState".as_ptr().cast()) {
+        n += arm_once(&KEYBOARD_STATE, a, keyboard_state as GetKeyboardStateFn, "GetKeyboardState");
+    }
+    if let Some(a) = proc_addr(m, c"GetCursorPos".as_ptr().cast()) {
+        n += arm_once(&CURSOR_POS, a, cursor_pos as GetCursorPosFn, "GetCursorPos");
+    }
+    n + cursor::hook()
+}
+
+
+/// Pure helper: answers `GetAsyncKeyState(vkey)` from a `Virtual` snapshot.
+pub(crate) fn virtual_async_key_state(vkey: i32, snap: &InputSnapshot) -> i16 {
+    let down = match vkey {
+        0x01 => snap.mouse.active && snap.mouse.is_down(MOUSE_LEFT),
+        0x02 => snap.mouse.active && snap.mouse.is_down(MOUSE_RIGHT),
+        0x04 => snap.mouse.active && snap.mouse.is_down(MOUSE_MIDDLE),
+        0x05 => snap.mouse.active && snap.mouse.is_down(MOUSE_X1),
+        0x06 => snap.mouse.active && snap.mouse.is_down(MOUSE_X2),
+        0..=255 => snap.keyboard.active && snap.keyboard.is_down(vkey as u8),
+        _ => false,
+    };
+    if down { i16::MIN } else { 0 }
+}
+
+/// Keys seen down at the last `GetAsyncKeyState` and `GetKeyState` of a `Virtual` copy,
+/// and each key's toggle as `GetKeyState` counts presses.
+pub(super) static ASYNC_DOWN: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
+pub(super) static STATE_DOWN: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
+pub(super) static TOGGLED: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
+
+thread_local! {
+    /// Inside `focus_proc` dispatching a synthetic `WM_ACTIVATE` / `WM_SETFOCUS`: report
+    /// mouse buttons as up to `GetAsyncKeyState` / `GetKeyState` so toolkits (such as
+    /// SDL2's `focus_click_pending`) never mistake a split-screen pane activation for a
+    /// focus-only click and swallow its button release.
+    static IN_FOCUS_GAIN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) struct FocusGainGuard;
+
+pub(crate) fn suppress_focus_click_buttons() -> FocusGainGuard {
+    IN_FOCUS_GAIN.with(|n| n.set(n.get().saturating_add(1)));
+    FocusGainGuard
+}
+
+impl Drop for FocusGainGuard {
+    fn drop(&mut self) {
+        IN_FOCUS_GAIN.with(|n| n.set(n.get().saturating_sub(1)));
+    }
+}
+
+pub(super) fn suppress_mouse_button(vkey: i32) -> bool {
+    matches!(vkey, 0x01 | 0x02 | 0x04 | 0x05 | 0x06) && IN_FOCUS_GAIN.with(|n| n.get() > 0)
+}
+
+/// Pure helper: `GetAsyncKeyState`'s low bit (pressed since the last call) from whether
+/// the key is `down` now and was at the last call (`seen`, updated).
+pub(super) fn pressed_since(down: bool, seen: &AtomicBool) -> i16 {
+    let was = seen.swap(down, Ordering::Relaxed);
+    i16::from(down && !was)
+}
+
+/// Pure helper: `GetKeyState`'s low bit for a key a `Virtual` copy's keyboard has: it
+/// flips at each press (`seen`: down at the last call; `toggled` updated).
+pub(super) fn toggle_on_press(down: bool, seen: &AtomicBool, toggled: &AtomicBool) -> i16 {
+    if down && !seen.swap(down, Ordering::Relaxed) {
+        toggled.fetch_xor(true, Ordering::Relaxed);
+    } else if !down {
+        seen.store(false, Ordering::Relaxed);
+    }
+    i16::from(toggled.load(Ordering::Relaxed))
+}
+
+pub(super) unsafe extern "system" fn async_key_state(vkey: i32) -> i16 {
+    if suppress_mouse_button(vkey) {
+        return 0;
+    }
+    match policy() {
+        Policy::PassThrough => ASYNC_KEY.get().map_or(0, |h| unsafe { h.call(vkey) }),
+        Policy::BlockAll => {
+            if shm::attached() {
+                0
+            } else {
+                let answer = ASYNC_KEY.get().map_or(0, |h| unsafe { h.call(vkey) });
+                note_key_answer(0, vkey, answer);
+                answer
+            }
+        }
+        Policy::Virtual(snap) => {
+            static TOLD: AtomicBool = AtomicBool::new(false);
+            if !TOLD.swap(true, Ordering::Relaxed) {
+                log!("input: the game reads GetAsyncKeyState (keyboard active={})", snap.keyboard.active);
+            }
+            let v = virtual_async_key_state(vkey, &snap);
+            match usize::try_from(vkey).ok().and_then(|k| ASYNC_DOWN.get(k)) {
+                Some(seen) => v | pressed_since(v < 0, seen),
+                None => v,
+            }
+        }
+    }
+}
+
+/// Caps Lock, Num Lock and Scroll Lock: their toggles are the keyboard's own, one for
+/// every copy (their lights say so), so `GetKeyState`'s low bit is the real one.
+pub(super) fn toggle_of(vkey: i32) -> i16 {
+    if !matches!(vkey, 0x14 | 0x90 | 0x91) {
+        return 0;
+    }
+    KEY_STATE.get().map_or(0, |h| unsafe { h.call(vkey) }) & 1
+}
+
+pub(super) unsafe extern "system" fn key_state(vkey: i32) -> i16 {
+    if suppress_mouse_button(vkey) {
+        return 0;
+    }
+    match policy() {
+        Policy::PassThrough => KEY_STATE.get().map_or(0, |h| unsafe { h.call(vkey) }),
+        Policy::BlockAll => {
+            if shm::attached() {
+                toggle_of(vkey)
+            } else {
+                let answer = KEY_STATE.get().map_or(0, |h| unsafe { h.call(vkey) });
+                note_key_answer(1, vkey, answer);
+                answer
+            }
+        }
+        Policy::Virtual(snap) => {
+            static TOLD: AtomicBool = AtomicBool::new(false);
+            if !TOLD.swap(true, Ordering::Relaxed) {
+                log!("input: the game reads GetKeyState (keyboard active={})", snap.keyboard.active);
+            }
+            let v = virtual_async_key_state(vkey, &snap);
+            // The lock keys' toggles are the keyboard's own (`toggle_of`); any other
+            // key's flips at each of this copy's presses of it.
+            let toggle = match usize::try_from(vkey).ok().filter(|_| !matches!(vkey, 0x14 | 0x90 | 0x91)) {
+                Some(k) if k < 256 => toggle_on_press(v < 0, &STATE_DOWN[k], &TOGGLED[k]),
+                _ => toggle_of(vkey),
+            };
+            v | toggle
+        }
+    }
+}
+
+pub(super) unsafe extern "system" fn keyboard_state(out: *mut u8) -> i32 {
+    if out.is_null() {
+        return 0;
+    }
+    match policy() {
+        Policy::PassThrough => KEYBOARD_STATE.get().map_or(0, |h| unsafe { h.call(out) }),
+        Policy::BlockAll => {
+            if shm::attached() {
+                unsafe { std::ptr::write_bytes(out, 0, 256) };
+                for vk in [0x14, 0x90, 0x91] {
+                    unsafe { *out.add(vk) = toggle_of(vk as i32) as u8 };
+                }
+                1
+            } else {
+                let rc = KEYBOARD_STATE.get().map_or(0, |h| unsafe { h.call(out) });
+                if rc != 0 && overlay::visible() {
+                    let buf = unsafe { std::slice::from_raw_parts(out, 256) };
+                    // Every key's state is followed; the call counts once at most.
+                    let pressed = buf.iter().enumerate().fold(false, |any, (vk, b)| key_pressed(2, vk, b & 0x80 != 0) | any);
+                    if pressed {
+                        REACHED_KEYS.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                rc
+            }
+        }
+        Policy::Virtual(snap) => {
+            static TOLD: AtomicBool = AtomicBool::new(false);
+            if !TOLD.swap(true, Ordering::Relaxed) {
+                log!("input: the game reads GetKeyboardState (keyboard active={})", snap.keyboard.active);
+            }
+            let buf = unsafe { std::slice::from_raw_parts_mut(out, 256) };
+            for (vk, slot) in buf.iter_mut().enumerate() {
+                *slot = if virtual_async_key_state(vk as i32, &snap) < 0 { 0x80 } else { 0 } | toggle_of(vk as i32) as u8;
+            }
+            1
+        }
+    }
+}
+
+/// The last cursor position a split-screen copy was given while it had the mouse, packed
+/// (x in the low half); u64::MAX for none yet.
+pub(super) static LAST_CURSOR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+/// The copy's cursor is at `(x, y)` now (it had the mouse, or its game put it there).
+pub(super) fn remember_cursor(x: i32, y: i32) {
+    LAST_CURSOR.store(u64::from(x as u32) | (u64::from(y as u32) << 32), Ordering::Relaxed);
+}
+/// Where a copy that has never had the mouse sees the cursor: Windows' own "nowhere"
+/// (where it puts minimized windows), off every screen.
+pub(super) const OFF_WINDOW: (i32, i32) = (-32000, -32000);
+
+/// Calls the real (unhooked) Win32 `GetCursorPos` directly.
+pub(super) fn real_cursor_pos(pt: *mut POINT) -> i32 {
+    match CURSOR_POS.get() {
+        Some(h) => unsafe { h.call(pt) },
+        None => unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(pt) },
+    }
+}
+
+pub(super) unsafe extern "system" fn cursor_pos(pt: *mut POINT) -> i32 {
+    // While a split-screen copy's overlay has its input, the real cursor (another
+    // pane's, or over the overlay) isn't its: it stays where it last was.
+    let p = match policy() {
+        Policy::BlockAll if shm::attached() => Policy::Virtual(InputSnapshot { mode: InputMode::Virtual, ..Default::default() }),
+        p => p,
+    };
+    let block_all = matches!(p, Policy::BlockAll);
+    if let Policy::Virtual(snap) = p
+        && !pt.is_null()
+    {
+        if snap.mouse.active {
+            let (x, y) = cursor::now(&snap);
+            unsafe {
+                (*pt).x = x;
+                (*pt).y = y;
+            }
+            remember_cursor(x, y);
+            return 1;
+        }
+        // Another pane has the mouse: this copy's cursor stays where it last was (the
+        // real one is over another copy, maybe over this one's window too: every copy's
+        // window sits at the same place behind the session's). One that has never had
+        // the mouse sees it far off its window, so nothing in it is hovered.
+        let last = LAST_CURSOR.load(Ordering::Relaxed);
+        let (x, y) = if last != u64::MAX { (last as u32 as i32, (last >> 32) as u32 as i32) } else { OFF_WINDOW };
+        unsafe {
+            (*pt).x = x;
+            (*pt).y = y;
+        }
+        return 1;
+    }
+    let rc = CURSOR_POS.get().map_or(0, |h| unsafe { h.call(pt) });
+    if block_all && rc != 0 && !pt.is_null() {
+        let at = unsafe { *pt };
+        note_cursor_answer(at.x, at.y);
+    }
+    rc
+}
+
