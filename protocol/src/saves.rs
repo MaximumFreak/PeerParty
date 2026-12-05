@@ -621,6 +621,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn sandbox_paths_and_seed_roots() {
         let fs = Path::new(r"C:\pp\saves\g-00000000\player-2\fs");
