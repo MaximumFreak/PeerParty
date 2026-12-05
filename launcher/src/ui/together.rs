@@ -249,6 +249,54 @@ impl App {
         }
     }
 
+    /// Renders the Players configuration cards (rooms, public sessions, invites/voice,
+    /// internet toggle, player names, and same PC & network info) inline inside the
+    /// in-game Unified Shell `Players` panel without a nested scroll area or page title.
+    pub(super) fn together_embedded_sections(&mut self, ui: &mut egui::Ui) {
+        if self.together.blocked.is_none() {
+            self.together.refresh();
+        }
+        let before = self.settings.prefs.clone();
+        let has_online = RoomCode::parse(self.settings.prefs.room.trim()).is_some() || self.settings.prefs.public;
+        if has_online && !self.settings.prefs.internet {
+            let warn_out = egui::Frame::new()
+                .fill(theme::WARN.gamma_multiply(0.14))
+                .stroke(egui::Stroke::new(1.0, theme::WARN.gamma_multiply(0.55)))
+                .corner_radius(egui::CornerRadius::same(12))
+                .inner_margin(egui::Margin::symmetric(14, 10))
+                .show(ui, |ui| {
+                    widgets::action_row(
+                        ui,
+                        |ui| {
+                            if widgets::button(ui, Some(Icon::Wifi), t!("common.on"), Kind::Primary).clicked() {
+                                self.settings.prefs.internet = true;
+                            }
+                        },
+                        |ui| {
+                            widgets::note(ui, Icon::Warning, theme::WARN, t!("together.internet_sub"));
+                        },
+                    );
+                });
+            let wr = warn_out.response.rect;
+            let top_hi = egui::Rect::from_min_size(wr.min + egui::vec2(12.0, 1.0), egui::vec2((wr.width() - 24.0).max(0.0), 1.0));
+            ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(20));
+            ui.add_space(10.0);
+        }
+        self.room_card(ui);
+        ui.add_space(10.0);
+        self.public_card(ui);
+        ui.add_space(10.0);
+        self.invites_card(ui);
+        self.internet_card(ui);
+        ui.add_space(10.0);
+        self.name_card(ui);
+        ui.add_space(10.0);
+        self.home_card(ui);
+        if self.settings.prefs != before {
+            self.save_settings();
+        }
+    }
+
     fn name_card(&mut self, ui: &mut egui::Ui) {
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width());

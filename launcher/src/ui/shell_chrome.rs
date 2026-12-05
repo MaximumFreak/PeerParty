@@ -755,8 +755,8 @@ pub fn draw_launching_shell(
     let bg_p = ui.ctx().layer_painter(egui::LayerId::background());
     bg_p.rect_filled(Rect::from_min_size(egui::Pos2::ZERO, screen), 0.0, theme::BG);
 
-    // 1. Identical 52px unified top bar with Library / Play Together / Settings pinned
-    // on the left in their exact idle positions and live Session tabs to their right.
+    // 1. Identical 52px unified top bar with Library / Players / Settings pinned
+    // on the left in their exact idle positions and live session tabs to their right.
     let lib_badge = (lib_count > 0).then(|| lib_count.to_string());
     egui::Area::new(egui::Id::unique("launching-top-bar"))
         .order(egui::Order::Foreground)
@@ -775,9 +775,8 @@ pub fn draw_launching_shell(
                     let mut tab_strip = TabStrip::begin(ui, "shell-top-tabs");
                     for (idx, (icon, label)) in [
                         (Icon::Library, t!("nav.library")),
-                        (Icon::Globe, t!("nav.together")),
+                        (Icon::People, t!("nav.together")),
                         (Icon::Settings, t!("nav.settings")),
-                        (Icon::People, t!("shell.tab_session")),
                         (Icon::Grid, t!("shell.tab_layout")),
                         (Icon::Gamepad, t!("shell.tab_inputs")),
                         (Icon::Bolt, t!("shell.tab_performance")),
@@ -789,8 +788,8 @@ pub fn draw_launching_shell(
                             top_bar_divider(ui);
                         }
                         let badge = if idx == 0 { lib_badge.as_deref() } else { None };
-                        ui.add_enabled_ui(idx == 3, |ui| {
-                            let _ = tab_pill_in_strip(ui, &mut tab_strip, Some(icon), label, badge, false, idx == 3);
+                        ui.add_enabled_ui(idx == 1, |ui| {
+                            let _ = tab_pill_in_strip(ui, &mut tab_strip, Some(icon), label, badge, false, idx == 1);
                         });
                     }
                     tab_strip.finish(ui);
@@ -827,8 +826,8 @@ pub fn draw_launching_shell(
         });
 
     // 2. Framed Live Stage preview on the left (exact `compute_stage_rect` + dark split-screen
-    // placeholder panes + bottom status pill matching `ShellUi`'s `Session` tab).
-    let stage = crate::host::shell_ui::compute_stage_rect(screen, crate::host::shell_ui::ShellTab::Session, 1.0);
+    // placeholder panes + bottom status pill matching `ShellUi`'s `Players` tab).
+    let stage = crate::host::shell_ui::compute_stage_rect(screen, crate::host::shell_ui::ShellTab::Players, 1.0);
     let count = player_count.max(1);
     let fallback_slots;
     let preview_slots = if slots.is_empty() {
@@ -877,10 +876,10 @@ pub fn draw_launching_shell(
         bg_p.galley(pr.center() - gal.size() * 0.5, gal, TEXT);
     }
 
-    // 3. Matching right-side Session panel (identical outer ScrollArea, spacing, 2-line player
-    // rows, Network & Peers card, and bottom action row as `ShellUi::draw_session_panel`).
+    // 3. Matching right-side Players panel (identical width, outer ScrollArea, spacing,
+    // player rows, and bottom action row as `ShellUi::draw_players_panel`).
     let pad = (screen.x * 0.022).clamp(16.0, 32.0);
-    let panel_w = (screen.x * 0.36).clamp(350.0, 490.0);
+    let panel_w = (screen.x * 0.48).clamp(440.0, 680.0);
     let panel_rect = Rect::from_min_max(
         pos2(screen.x - panel_w - pad, TOP_BAR_H + 16.0),
         pos2(screen.x - pad, screen.y - BOTTOM_BAR_H - 14.0),
@@ -901,7 +900,7 @@ pub fn draw_launching_shell(
                     let top_hi = Rect::from_min_size(panel_rect.min + vec2(14.0, 1.0), vec2((panel_rect.width() - 28.0).max(0.0), 1.0));
                     ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(26));
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                        ui.label(RichText::new(t!("shell.session_title")).font(theme::strong(16.0)).color(TEXT));
+                        ui.label(RichText::new(t!("together.title")).font(theme::strong(16.0)).color(TEXT));
                         ui.label(RichText::new(t!("shell.launching_panel_sub")).font(theme::font(11.5)).color(TEXT3));
                         ui.add_space(10.0);
                         section_card(ui, Some(t!("shell.local_players")), Some(Icon::People), |ui| {
@@ -937,14 +936,6 @@ pub fn draw_launching_shell(
                                 ui.painter().rect_filled(rhi, 0.5, Color32::from_white_alpha(14));
                                 ui.add_space(4.0);
                             }
-                        });
-                        ui.add_space(8.0);
-                        section_card(ui, Some(t!("shell.network_peers")), Some(Icon::Wifi), |ui| {
-                            ui.add(egui::Label::new(RichText::new(t!("shell.no_peers")).font(theme::font(11.5)).color(TEXT3)).wrap());
-                            ui.add_space(4.0);
-                            ui.add_enabled_ui(false, |ui| {
-                                let _ = pill_button(ui, t!("shell.open_together"), false);
-                            });
                         });
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {

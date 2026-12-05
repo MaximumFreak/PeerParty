@@ -161,7 +161,7 @@ impl View {
     fn icon(self) -> Icon {
         match self {
             View::Library => Icon::Library,
-            View::Together => Icon::Globe,
+            View::Together => Icon::People,
             View::Settings => Icon::Settings,
         }
     }
@@ -1175,14 +1175,19 @@ impl App {
         outcome
     }
 
-    /// Draws the complete Play Together page inside `ShellUi`; returns `(before, after)` `Prefs`
-    /// whenever any setting changed so the live session diffs only the edited fields.
-    pub(crate) fn draw_together_embedded(&mut self, ui: &mut egui::Ui) -> Option<(store::Prefs, store::Prefs)> {
+    /// Draws the Players configuration sections (rooms, public sessions, invites/voice,
+    /// internet toggle, player names) inline inside `ShellUi`'s unified `Players` panel;
+    /// returns `(before, after)` `Prefs` whenever any setting changed.
+    pub(crate) fn draw_together_embedded_sections(&mut self, ui: &mut egui::Ui) -> Option<(store::Prefs, store::Prefs)> {
         let before = self.settings.prefs.clone();
-        let content = ui.available_rect_before_wrap();
-        self.together_page(ui);
-        self.snackbar(ui.ctx(), content);
+        self.together_embedded_sections(ui);
         (self.settings.prefs != before).then(|| (before, self.settings.prefs.clone()))
+    }
+
+    /// Takes any transient snackbar message emitted by embedded `Players` cards so `ShellUi`
+    /// can present it with its unified toast pill.
+    pub(crate) fn take_embedded_snack(&mut self) -> Option<(String, bool)> {
+        self.snack.take().map(|s| (s.text, s.ok))
     }
 
     /// Draws the complete Settings page inside `ShellUi`; returns `(before, after)` `Prefs`
