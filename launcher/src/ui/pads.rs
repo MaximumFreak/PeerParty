@@ -13,10 +13,11 @@ use eframe::egui;
 use crate::host::pad::{self, DeviceInfo, Style};
 
 pub struct PadThread {
-    rx: Receiver<(u32, Style)>,
+    rx: Receiver<(u32, Style, f32)>,
     front: Arc<AtomicBool>,
     devices: Arc<Mutex<Vec<DeviceInfo>>>,
     held: u32,
+    right_stick_y: f32,
     pub style: Style,
 }
 
@@ -30,12 +31,14 @@ impl PadThread {
         let _ = std::thread::Builder::new().name("pads".into()).spawn(move || {
             let mut pads = pad::Pads::new();
             let mut last = 0u32;
+            let mut last_ry = 0.0f32;
             let mut last_devs: Vec<DeviceInfo> = Vec::new();
             loop {
                 if !f.load(Ordering::Relaxed) {
-                    if last != 0 {
+                    if last != 0 || last_ry != 0.0 {
                         last = 0;
-                        if tx.send((0, pads.style)).is_err() {
+                        last_ry = 0.0;
+                        if tx.send((0, pads.style, 0.0)).is_err() {
                             return;
                         }
                     }
@@ -43,6 +46,7 @@ impl PadThread {
                     continue;
                 }
                 let b = pads.poll();
+                let ry = pads.right_stick_y;
                 let now_devs = pads.device_list();
                 let devs_changed = now_devs != last_devs;
                 if devs_changed {
@@ -50,9 +54,11 @@ impl PadThread {
                     *devs_shared.lock().unwrap_or_else(|e| e.into_inner()) = now_devs;
                 }
                 let dirs = b & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT);
-                if b != last {
+                let scrolling = ry.abs() > 0.25;
+                if b != last || scrolling || last_ry != 0.0 {
                     last = b;
-                    if tx.send((b, pads.style)).is_err() {
+                    last_ry = if scrolling { ry } else { 0.0 };
+                    if tx.send((b, pads.style, last_ry)).is_err() {
                         return;
                     }
                     ctx.request_repaint();
@@ -65,7 +71,7 @@ impl PadThread {
                 std::thread::sleep(Duration::from_millis(16));
             }
         });
-        PadThread { rx, front, devices, held: 0, style: Style::Xbox }
+        PadThread { rx, front, devices, held: 0, right_stick_y: 0.0, style: Style::Xbox }
     }
 
     /// Whether the window is in front (the thread reads controllers only then).
@@ -88,11 +94,17 @@ impl PadThread {
     /// press, held for this one look.
     pub fn held(&mut self) -> u32 {
         let mut seen = self.held;
-        while let Ok((b, style)) = self.rx.try_recv() {
+        while let Ok((b, style, ry)) = self.rx.try_recv() {
             seen |= b;
             self.held = b;
             self.style = style;
+            self.right_stick_y = ry;
         }
         seen
+    }
+
+    /// Deflected right-stick Y (`-1.0..=1.0`, up positive, `0.0` at rest) as last polled.
+    pub fn right_stick_y(&self) -> f32 {
+        self.right_stick_y
     }
 }

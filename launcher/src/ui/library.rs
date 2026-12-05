@@ -89,13 +89,19 @@ impl App {
                 } else {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        if widgets::button(ui, Some(Icon::Add), t!("steamos.add_button"), widgets::Kind::Primary).clicked() {
+                        let r_add = widgets::button(ui, Some(Icon::Add), t!("steamos.add_button"), widgets::Kind::Primary);
+                        self.lib.top_bar_ids.insert(r_add.id);
+                        if r_add.clicked() {
                             accept = true;
                         }
-                        if widgets::button(ui, None, t!("steamos.not_now"), widgets::Kind::Secondary).clicked() {
+                        let r_later = widgets::button(ui, None, t!("steamos.not_now"), widgets::Kind::Secondary);
+                        self.lib.top_bar_ids.insert(r_later.id);
+                        if r_later.clicked() {
                             not_now = true;
                         }
-                        if widgets::button(ui, None, t!("steamos.dont_ask"), widgets::Kind::Ghost).clicked() {
+                        let r_never = widgets::button(ui, None, t!("steamos.dont_ask"), widgets::Kind::Ghost);
+                        self.lib.top_bar_ids.insert(r_never.id);
+                        if r_never.clicked() {
                             dont_ask = true;
                         }
                     });
@@ -266,6 +272,10 @@ impl App {
                 }
             }
             area.show_rows(ui, CARD_H + GAP, rows, |ui, range| {
+                if self.nav.pad_scroll_y.abs() > 1.0 && ui.ctx().memory(|m| m.focused()).is_none() {
+                    let dy = self.nav.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
+                    ui.scroll_with_delta_animation(vec2(0.0, dy), egui::style::ScrollAnimation::none());
+                }
                 ui.spacing_mut().item_spacing.y = 0.0;
                 // Every pass adds the top room, so a row's place doesn't depend on which
                 // rows are drawn.
@@ -480,6 +490,10 @@ impl App {
                 }
             }
             area.show_rows(ui, ROW_H, visible.len(), |ui, range| {
+                if self.nav.pad_scroll_y.abs() > 1.0 && ui.ctx().memory(|m| m.focused()).is_none() {
+                    let dy = self.nav.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
+                    ui.scroll_with_delta_animation(vec2(0.0, dy), egui::style::ScrollAnimation::none());
+                }
                 // Room at the top in every pass, so a row's place doesn't depend on which rows
                 // are drawn; and at the left, where the scroll area starts before the column.
                 ui.add_space(LIST_PAD);

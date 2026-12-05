@@ -122,9 +122,13 @@ impl Pads {
         self.per.resize(self.seats.len(), 0);
         self.spare = 0;
         let mut all = 0u32;
+        let mut ry_peak = 0.0f32;
         for l in &live {
             let b = l.state.buttons | l.dir;
             all |= b;
+            if l.state.ry.abs() > 0.25 && l.state.ry.abs() > ry_peak.abs() {
+                ry_peak = l.state.ry;
+            }
             if l.state.buttons != 0 && l.state.buttons != self.last_buttons {
                 self.style = l.style;
             }
@@ -140,6 +144,7 @@ impl Pads {
                 self.homes.push((seat, l.name.clone()));
             }
         }
+        self.right_stick_y = ry_peak;
         self.last_buttons = all;
         all
     }
