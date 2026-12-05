@@ -178,11 +178,30 @@ fn make_egui_context(hwnd: HWND) -> egui::Context {
     theme::install_fonts(&ctx);
     theme::apply(&ctx);
     let hwnd_raw = hwnd as usize;
-    ctx.set_request_repaint_callback(move |_| {
-        unsafe { PostMessageW(hwnd_raw as HWND, WM_APP_REPAINT, 0, 0) };
+    ctx.set_request_repaint_callback(move |info| {
+        if info.delay.is_zero() {
+            unsafe { PostMessageW(hwnd_raw as HWND, WM_APP_REPAINT, 0, 0) };
+            return;
+        }
+        // A delayed request (a page that refreshes every few seconds) waits for its time:
+        // drawn at once, the page would ask again in that frame and the window never rests.
+        if info.delay >= Duration::from_secs(3600) {
+            return;
+        }
+        let at = Instant::now() + info.delay;
+        let mut d = DELAYED_REPAINT.lock().unwrap_or_else(|e| e.into_inner());
+        if d.is_none_or(|t| at < t) {
+            *d = Some(at);
+        }
+        drop(d);
+        // Wakes the loop so it takes the new time into account.
+        unsafe { PostMessageW(hwnd_raw as HWND, WM_NULL, 0, 0) };
     });
     ctx
 }
+
+/// The soonest delayed repaint egui asked for from outside a frame (`make_egui_context`).
+static DELAYED_REPAINT: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// Computes initial physical window `(style, x, y, w, h, maximize)` from saved logical
 /// `WindowPlace` (or comfortable 1280x800 logical default scaled by monitor DPI).
@@ -1824,6 +1843,9 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             break;
         };
 
+        if let Some(at) = DELAYED_REPAINT.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            next_repaint = Some(next_repaint.map_or(at, |t| t.min(at)));
+        }
         let due = next_repaint.is_some_and(|t| Instant::now() >= t);
         let need_paint = state.repaint.swap(false, Ordering::AcqRel) || state.resized.swap(false, Ordering::AcqRel) || due;
         if need_paint && unsafe { IsIconic(hwnd) } == 0 {
