@@ -2450,7 +2450,12 @@ impl SessionHost {
         let Some(slot) = self.pending_spawns.pop_front() else { return };
         let pane = self.compositor.as_ref().and_then(|c| c.screen_pane(slot as usize));
         let virt = self.compositor.as_ref().and_then(|c| c.virtual_size(slot as usize));
-        let initial_snap = self.input.initial_snapshot_for_slot(slot as usize, &self.profiles, &self.seat_map);
+        let mut initial_snap = self.input.initial_snapshot_for_slot(slot as usize, &self.profiles, &self.seat_map);
+        if initial_snap.pane.compositor_hwnd == 0
+            && let Some(c) = self.compositor.as_ref()
+        {
+            initial_snap.pane.compositor_hwnd = c.hwnd_for_pane(slot as usize);
+        }
         let result = self.spawner.as_mut().expect("checked")(slot, pane, virt, Some(initial_snap));
         self.last_spawned_at = now;
         self.stagger_ready_at = None;

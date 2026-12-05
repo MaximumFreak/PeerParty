@@ -19,7 +19,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetWindowThreadProcessId, IsWindowVisible, SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
     SWP_NOACTIVATE, SWP_NOZORDER, SetWindowLongW, SetWindowPos, WS_BORDER, WS_CAPTION,
     WS_CHILD, WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX,
-    WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
 };
 
 use crate::log;
@@ -1779,19 +1779,19 @@ fn maybe_promote_contained(h: isize) {
 /// A window the game made was put in its pane: it's the game's window until a frame says
 /// another is, replacing an earlier hidden helper window once a visible window opens,
 /// without taking over from a visible or already-rendering window.
-fn note_created_window(hwnd: usize) {
+fn note_created_window(hwnd: usize, was_created_visible: bool) {
     record_contained_created(hwnd);
     let cur = live_primary() as usize;
     let cur_visible = cur != 0 && unsafe { IsWindowVisible(cur as HWND) } != 0;
     let drawn = PRIMARY_DRAWN.load(Ordering::Acquire);
-    let cand_visible = hwnd != 0 && unsafe { IsWindowVisible(hwnd as HWND) } != 0;
+    let cand_visible = was_created_visible || (hwnd != 0 && unsafe { IsWindowVisible(hwnd as HWND) } != 0);
     if should_promote_created(cur, cur_visible, drawn, hwnd, cand_visible, false) {
         if cur != 0 {
             log!("window: promoting visible window 0x{hwnd:x} over hidden earlier window 0x{cur:x}");
         }
         set_primary_window(hwnd, false);
     }
-    if cand_visible {
+    if cand_visible && !was_created_visible {
         sink_behind_compositor(hwnd as isize);
     }
 }
@@ -2542,6 +2542,28 @@ fn is_dialog_class_a(class_name: *const u8) -> bool {
     true
 }
 
+/// Pure helper: whether `CreateWindowEx` should strip `WS_VISIBLE` so a newly created
+/// top-level window does not surface at `HWND_TOP` above the fullscreen compositor before
+/// being shown atomically behind it.
+pub fn should_defer_create_visible(is_contained_create: bool, style: u32, has_live_compositor: bool) -> bool {
+    is_contained_create && (style & WS_VISIBLE) != 0 && (style & WS_CHILD) == 0 && has_live_compositor
+}
+
+/// Restores visibility for a top-level window whose `WS_VISIBLE` was stripped during
+/// `CreateWindowEx`: `defer_visible` is only set for contained top-level windows, so show
+/// atomically behind the compositor and fall back to `ShowWindow` only if the compositor
+/// vanished.
+fn show_deferred_created_window(hwnd: isize) {
+    if show_behind_compositor(hwnd) {
+        return;
+    }
+    if let Some(show) = SHOW_WINDOW.get() {
+        unsafe { show.call(hwnd, SW_SHOWNOACTIVATE) };
+    } else {
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd as HWND, SW_SHOWNOACTIVATE) };
+    }
+}
+
 unsafe extern "system" fn detour_create_window_ex_w(
     mut ex_style: u32,
     class_name: *const u16,
@@ -2558,20 +2580,27 @@ unsafe extern "system" fn detour_create_window_ex_w(
 ) -> isize {
     let Some(hook) = CREATE_WINDOW_EX_W.get() else { return 0 };
     let is_dlg = is_dialog_class_w(class_name);
-    let contained = !is_dlg && contain_created(&mut ex_style, &mut style, &mut x, &mut y, &mut w, &mut h, parent);
+    let is_contained = !is_dlg && contain_created(&mut ex_style, &mut style, &mut x, &mut y, &mut w, &mut h, parent);
     let asked = (x, y);
-    if !contained {
+    if !is_contained {
         place_other_created(style, is_dlg, &mut x, &mut y, w, h, parent);
     }
+    let defer_visible = should_defer_create_visible(is_contained, style, live_compositor_hwnd() != 0);
+    if defer_visible {
+        style &= !WS_VISIBLE;
+    }
     let hwnd = unsafe { hook.call(ex_style, class_name, window_name, style, x, y, w, h, parent, menu, instance, param) };
-    if contained && hwnd != 0 {
-        note_created_window(hwnd as usize);
+    if is_contained && hwnd != 0 {
+        note_created_window(hwnd as usize, defer_visible);
     } else if hwnd != 0 {
         if asked != (x, y) {
             told_other_placed(hwnd, asked, (x, y), is_dlg);
         } else if is_dlg {
             place_other_window_now(hwnd);
         }
+    }
+    if defer_visible && hwnd != 0 {
+        show_deferred_created_window(hwnd);
     }
     hwnd
 }
@@ -2606,20 +2635,27 @@ unsafe extern "system" fn detour_create_window_ex_a(
 ) -> isize {
     let Some(hook) = CREATE_WINDOW_EX_A.get() else { return 0 };
     let is_dlg = is_dialog_class_a(class_name);
-    let contained = !is_dlg && contain_created(&mut ex_style, &mut style, &mut x, &mut y, &mut w, &mut h, parent);
+    let is_contained = !is_dlg && contain_created(&mut ex_style, &mut style, &mut x, &mut y, &mut w, &mut h, parent);
     let asked = (x, y);
-    if !contained {
+    if !is_contained {
         place_other_created(style, is_dlg, &mut x, &mut y, w, h, parent);
     }
+    let defer_visible = should_defer_create_visible(is_contained, style, live_compositor_hwnd() != 0);
+    if defer_visible {
+        style &= !WS_VISIBLE;
+    }
     let hwnd = unsafe { hook.call(ex_style, class_name, window_name, style, x, y, w, h, parent, menu, instance, param) };
-    if contained && hwnd != 0 {
-        note_created_window(hwnd as usize);
+    if is_contained && hwnd != 0 {
+        note_created_window(hwnd as usize, defer_visible);
     } else if hwnd != 0 {
         if asked != (x, y) {
             told_other_placed(hwnd, asked, (x, y), is_dlg);
         } else if is_dlg {
             place_other_window_now(hwnd);
         }
+    }
+    if defer_visible && hwnd != 0 {
+        show_deferred_created_window(hwnd);
     }
     hwnd
 }
@@ -2902,14 +2938,27 @@ unsafe extern "system" fn detour_get_window_long_ptr_a(h: isize, index: i32) -> 
     unsafe { hook.call(h, index) }
 }
 
+thread_local! {
+    /// Reentrancy guard shared by `sink_behind_compositor` and `show_behind_compositor`.
+    static IN_SINK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Returns the fullscreen compositor HWND if one is known and still a live Win32 window,
+/// or `0` otherwise.
+fn live_compositor_hwnd() -> isize {
+    let comp = crate::input::compositor_hwnd() as usize as isize;
+    if comp != 0 && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(comp as HWND) } != 0 {
+        comp
+    } else {
+        0
+    }
+}
+
 /// Places `h` strictly behind the fullscreen compositor window synchronously (bypassing
 /// our `SetWindowPos` detour) whenever a compositor HWND is known and live.
-fn sink_behind_compositor(h: isize) {
-    thread_local! {
-        static IN_SINK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    }
+fn place_behind_compositor(h: isize, extra_flags: u32) -> bool {
     if IN_SINK.with(|f| f.replace(true)) {
-        return;
+        return false;
     }
     struct Guard;
     impl Drop for Guard {
@@ -2918,21 +2967,30 @@ fn sink_behind_compositor(h: isize) {
         }
     }
     let _guard = Guard;
-    let comp = crate::input::compositor_hwnd() as usize as isize;
+    let comp = live_compositor_hwnd();
     if comp == 0 || comp == h {
-        return;
-    }
-    if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(comp as HWND) } == 0 {
-        return;
+        return false;
     }
     const SWP_NOACTIVATE_FLAG: u32 = 0x0010;
     const SWP_NOSENDCHANGING_FLAG: u32 = 0x0400;
-    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE_FLAG | SWP_NOSENDCHANGING_FLAG;
-    if let Some(swp) = SET_WINDOW_POS.get() {
-        unsafe { swp.call(h, comp, 0, 0, 0, 0, flags) };
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE_FLAG | SWP_NOSENDCHANGING_FLAG | extra_flags;
+    let ok = if let Some(swp) = SET_WINDOW_POS.get() {
+        unsafe { swp.call(h, comp, 0, 0, 0, 0, flags) }
     } else {
-        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetWindowPos(h as HWND, comp as HWND, 0, 0, 0, 0, flags) };
-    }
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetWindowPos(h as HWND, comp as HWND, 0, 0, 0, 0, flags) }
+    };
+    ok != 0
+}
+
+fn sink_behind_compositor(h: isize) {
+    let _ = place_behind_compositor(h, 0);
+}
+
+/// Atomically shows `h` directly behind the fullscreen compositor without activating or
+/// promoting it to `HWND_TOP`. Returns `true` when performed, or `false` if no live
+/// compositor HWND is known yet, `h == comp`, or re-entering.
+fn show_behind_compositor(h: isize) -> bool {
+    place_behind_compositor(h, SWP_SHOWWINDOW_FLAG)
 }
 
 unsafe extern "system" fn detour_show_window(h: isize, cmd: i32) -> i32 {
@@ -2959,9 +3017,15 @@ unsafe extern "system" fn detour_show_window(h: isize, cmd: i32) -> i32 {
     };
     if show_leaves_front(cmd) {
         hand_foreground_on_leaving(h, false);
-    } else if is_contained {
-        // Sink behind the compositor BEFORE showing so `ShowWindow(SW_SHOWNOACTIVATE)`
-        // never surfaces a newly created game window above the fullscreen compositor.
+    } else if is_contained && matches!(cmd, SW_SHOWNOACTIVATE | 8) {
+        // Atomically show behind the compositor when not minimized so `ShowWindow` never
+        // promotes a newly shown window to `HWND_TOP` above the fullscreen compositor.
+        if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(h as HWND) } == 0 {
+            let was_visible = unsafe { IsWindowVisible(h as HWND) } != 0;
+            if IN_SINK.with(|f| f.get()) || show_behind_compositor(h) {
+                return i32::from(was_visible);
+            }
+        }
         sink_behind_compositor(h);
     }
     let rc = unsafe { hook.call(h, cmd) };
@@ -3543,6 +3607,21 @@ mod tests {
         assert!(!should_contain_created_window(0, WS_OVERLAPPEDWINDOW, 1920, 1080, 0x1234));
         assert!(!should_contain_created_window(WS_EX_TOOLWINDOW, WS_POPUP, 1920, 1080, 0));
         assert!(!should_contain_created_window(0, WS_POPUP, 64, 64, 0));
+    }
+
+    #[test]
+    fn create_visible_is_deferred_only_for_contained_top_level_windows_with_live_compositor() {
+        assert!(should_defer_create_visible(true, WS_POPUP | WS_VISIBLE, true));
+        assert!(!should_defer_create_visible(true, WS_POPUP, true), "not WS_VISIBLE");
+        assert!(!should_defer_create_visible(true, WS_CHILD | WS_VISIBLE, true), "child window");
+        assert!(!should_defer_create_visible(true, WS_POPUP | WS_VISIBLE, false), "no live compositor");
+        assert!(!should_defer_create_visible(false, WS_POPUP | WS_VISIBLE, true), "not contained");
+    }
+
+    #[test]
+    fn show_behind_compositor_returns_false_without_live_compositor() {
+        assert_eq!(live_compositor_hwnd(), 0);
+        assert!(!show_behind_compositor(0x1234));
     }
 
     /// The game's own moves, styles and show commands on its window keep it in its pane.

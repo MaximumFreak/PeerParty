@@ -1379,15 +1379,18 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 state.fullscreen_morphed.store(true, Ordering::Release);
                 *state.drag_rect_px.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 unsafe {
-                    SetWindowLongPtrW(hwnd, GWL_STYLE, COMPOSITOR_STYLE as isize);
+                    let was_visible = IsWindowVisible(hwnd) != 0;
+                    let style = if was_visible { COMPOSITOR_STYLE } else { COMPOSITOR_STYLE & !WS_VISIBLE };
+                    SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
+                    let flags = early_morph_swp_flags(was_visible);
                     SetWindowPos(
                         hwnd,
-                        HWND_TOP,
+                        std::ptr::null_mut(),
                         target_bounds.x,
                         target_bounds.y,
                         bw,
                         bh,
-                        SWP_FRAMECHANGED | SWP_NOREDRAW | SWP_SHOWWINDOW,
+                        flags,
                     );
                 }
                 paint_launching(false);
@@ -2029,4 +2032,20 @@ mod tests {
             DestroyWindow(hwnd);
         }
     }
+
+    #[test]
+    fn early_morph_flags_match_restore_when_already_visible() {
+        let visible = early_morph_swp_flags(true);
+        assert_eq!(visible, SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOREDRAW | SWP_NOACTIVATE);
+        assert_eq!(visible & SWP_SHOWWINDOW, 0);
+        let hidden = early_morph_swp_flags(false);
+        assert_eq!(hidden, visible | SWP_SHOWWINDOW);
+    }
+}
+
+/// `SetWindowPos` flags for the early fullscreen morph: match `finish_window_restore`
+/// when the window is already visible, only adding `SWP_SHOWWINDOW` if not yet visible.
+fn early_morph_swp_flags(already_visible: bool) -> SET_WINDOW_POS_FLAGS {
+    let base = SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOREDRAW | SWP_NOACTIVATE;
+    if already_visible { base } else { base | SWP_SHOWWINDOW }
 }

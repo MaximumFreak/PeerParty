@@ -430,8 +430,9 @@ impl SpawnCtx {
         // connects and before starter processes hand off.
         let mut input_block = (self.count > 1).then(|| host::create_input_block_for_slot(slot, &pipe)).flatten();
         if let Some(b) = &mut input_block {
-            if let Some(snap) = &initial_snap {
-                b.publish(snap);
+            if let Some(mut snap) = initial_snap {
+                seed_compositor_hwnd(&mut snap, crate::host::persistent_shell_hwnd());
+                b.publish(&snap);
             }
             env.set(penv::INPUT_SHM, b.name.clone());
         }
@@ -913,5 +914,26 @@ mod tests {
         assert_eq!(working_dir(&sub_exe, Some(&sub), Some(&root), Some(&root)).0, sub);
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn seed_compositor_hwnd_populates_only_when_unset_and_nonzero() {
+        let mut snap = peerparty_protocol::input_shm::InputSnapshot::default();
+        seed_compositor_hwnd(&mut snap, 0);
+        assert_eq!(snap.pane.compositor_hwnd, 0);
+        seed_compositor_hwnd(&mut snap, 0x1234);
+        assert_eq!(snap.pane.compositor_hwnd, 0x1234);
+        // Existing non-zero compositor HWND is preserved.
+        seed_compositor_hwnd(&mut snap, 0x5678);
+        assert_eq!(snap.pane.compositor_hwnd, 0x1234);
+    }
+}
+
+/// Seeds `pane.compositor_hwnd` from the persistent shell window when not already
+/// populated, so Copy 0 knows the compositor HWND from process start before
+/// `host::run_session` publishes session profiles.
+fn seed_compositor_hwnd(snap: &mut peerparty_protocol::input_shm::InputSnapshot, shell_hwnd: usize) {
+    if snap.pane.compositor_hwnd == 0 && shell_hwnd != 0 {
+        snap.pane.compositor_hwnd = shell_hwnd as u64;
     }
 }
