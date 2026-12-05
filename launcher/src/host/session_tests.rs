@@ -286,7 +286,7 @@
         let mut k = input_hub::Kbm::default();
         k.apply(Buttons { device: 1, down: 1, up: 0 });
         assert_eq!((k.presses, k.key_presses), (1, 0), "mouse clicks don't count as key presses");
-        assert!(k.key_presses < KBM_PLAYER_KEY_PRESSES && k.presses < KBM_PLAYER_KEY_PRESSES, "a click focusing a pane isn't playing");
+        assert!(k.key_presses < KBM_PLAYER_KEY_PRESSES && k.presses < KBM_PLAYER_PRESSES, "a click focusing a pane isn't playing");
         // Ctrl+Alt+2 (focus player 2's pane) and Win+D aren't playing.
         for (vk, down) in [(0x11, true), (0x12, true), (0x32, true), (0x32, false), (0x12, false), (0x11, false), (0x5B, true), (0x44, true), (0x44, false), (0x5B, false)] {
             k.apply(Key { device: 2, vk, down });
