@@ -301,3 +301,95 @@
         k.apply(Key { device: 2, vk: 0x43, down: true });
         assert_eq!(k.key_presses, 2);
     }
+
+    fn multi_monitor_session() -> SessionHost {
+        use peerparty_protocol::session::NormRect;
+        let copies = (0..3)
+            .map(|i| {
+                let mut spec = InstanceSpec::solo(InstanceId(i), i);
+                spec.input_assignment = InputAssignment::Controller { index: i };
+                InstanceConn::detached(spec)
+            })
+            .collect();
+        let mon0 = MonitorBounds { x: 0, y: 0, width: 1920, height: 1080, dpi: 96 };
+        let mon1 = MonitorBounds { x: 1920, y: 0, width: 1920, height: 1080, dpi: 96 };
+        let mut s0 = PaneSlot::new(NormRect::FULL);
+        s0.monitor = 0;
+        let mut s1 = PaneSlot::new(NormRect { x: 0, y: 0, width: 5_000, height: 10_000 });
+        s1.monitor = 1;
+        let mut s2 = PaneSlot::new(NormRect { x: 5_000, y: 0, width: 5_000, height: 10_000 });
+        s2.monitor = 1;
+        let compositor = CompositorWindow::new_multi(LayoutPreset::Slots(vec![s0, s1, s2]), vec![mon0, mon1], 3);
+        SessionHost::new(copies, Some(compositor), Path::new(r"C:\Games\Some Game\game.exe"), Prefs::default(), false)
+    }
+
+    /// `ShellUi` blocks only panes on its hosting monitor; panes on other monitors keep playing.
+    #[test]
+    fn pane_blocked_by_ui_isolates_shell_per_monitor() {
+        let mut host = multi_monitor_session();
+        assert!(!host.pane_blocked_by_ui(0) && !host.pane_blocked_by_ui(1) && !host.pane_blocked_by_ui(2));
+
+        // ShellUi open on Monitor 0: only Pane 0 is blocked; Monitor 1's panes stay live.
+        host.shell_ui.active = true;
+        host.shell_monitor = Some(0);
+        assert!(host.pane_blocked_by_ui(0), "pane 0 is on Monitor 0 with ShellUi");
+        assert!(!host.pane_blocked_by_ui(1), "pane 1 on Monitor 1 stays unblocked");
+        assert!(!host.pane_blocked_by_ui(2), "pane 2 on Monitor 1 stays unblocked");
+
+        // ShellUi retargeted to Monitor 1: Monitor 0's pane stays live; Monitor 1's panes are blocked.
+        host.shell_monitor = Some(1);
+        assert!(!host.pane_blocked_by_ui(0), "pane 0 on Monitor 0 stays unblocked");
+        assert!(host.pane_blocked_by_ui(1), "pane 1 is on Monitor 1 with ShellUi");
+        assert!(host.pane_blocked_by_ui(2), "pane 2 is on Monitor 1 with ShellUi");
+
+        // Standalone Layout Studio blocks all panes.
+        host.shell_ui.active = false;
+        host.shell_monitor = None;
+        host.layout_studio.active = true;
+        assert!(host.pane_blocked_by_ui(0) && host.pane_blocked_by_ui(1) && host.pane_blocked_by_ui(2));
+    }
+
+    /// A per-pane Compact Overlay blocks only its own pane, leaving other monitors and
+    /// sibling split-screen panes on the same monitor unblocked.
+    #[test]
+    fn pane_blocked_by_ui_isolates_compact_overlay_per_pane() {
+        let mut host = multi_monitor_session();
+        host.panes[1].visible = true;
+        assert!(!host.pane_blocked_by_ui(0), "pane 0 on Monitor 0 stays unblocked");
+        assert!(host.pane_blocked_by_ui(1), "pane 1's own compact overlay blocks pane 1");
+        assert!(!host.pane_blocked_by_ui(2), "pane 2 sharing Monitor 1 stays unblocked");
+
+        // Combining ShellUi on Monitor 0 with Pane 1's compact overlay on Monitor 1 still
+        // leaves Pane 2 on Monitor 1 completely unblocked.
+        host.shell_ui.active = true;
+        host.shell_monitor = Some(0);
+        assert!(host.pane_blocked_by_ui(0));
+        assert!(host.pane_blocked_by_ui(1));
+        assert!(!host.pane_blocked_by_ui(2), "pane 2 stays unblocked alongside ShellUi on Monitor 0 and compact overlay on Pane 1");
+    }
+
+    /// `shell_pad(target_mon)` reads only controllers belonging to running panes on `target_mon`,
+    /// isolating gamepads on other monitors from navigating `ShellUi`.
+    #[test]
+    fn shell_pad_isolates_gamepad_input_to_target_monitor() {
+        let mut host = multi_monitor_session();
+        host.pads = PadFrame {
+            all: pad::SOUTH | pad::EAST | pad::NORTH | pad::WEST,
+            per: vec![pad::SOUTH, pad::EAST, pad::NORTH],
+            spare: pad::WEST,
+            homes: vec![],
+        };
+        let p0 = host.shell_pad(0);
+        assert!(p0.buttons & pad::SOUTH != 0, "Monitor 0 reads Pane 0's pad");
+        assert!(p0.buttons & (pad::EAST | pad::NORTH) == 0, "Monitor 0 ignores Monitor 1's pads");
+
+        let p1 = host.shell_pad(1);
+        assert!(p1.buttons & (pad::EAST | pad::NORTH) == (pad::EAST | pad::NORTH), "Monitor 1 reads Panes 1 & 2");
+        assert!(p1.buttons & pad::SOUTH == 0, "Monitor 1 ignores Monitor 0's pad");
+
+        // A copy that ended no longer feeds `shell_pad` on its monitor.
+        host.instances[2].gone = true;
+        let p1_after = host.shell_pad(1);
+        assert!(p1_after.buttons & pad::EAST != 0);
+        assert!(p1_after.buttons & pad::NORTH == 0, "ended pane 2's pad is excluded");
+    }
