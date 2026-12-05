@@ -358,6 +358,9 @@ impl App {
         let key = store::key_of(&g.exe);
         let (rect, resp) = ui.allocate_exact_size(vec2(CARD_W, CARD_H), Sense::click());
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if resp.gained_focus() && widgets::nav_mode() {
+            ui.scroll_to_rect(rect.expand(18.0), None);
+        }
         if !ui.is_rect_visible(rect) {
             return;
         }
@@ -428,7 +431,12 @@ impl App {
             && ui.ctx().memory(|m| m.focused()).is_none()
             && self.input_stage.is_none()
             && !egui::Popup::is_any_open(ui.ctx());
-        if selected && grid_focused {
+        let widget_focused = widgets::is_focused(&resp)
+            && self.welcome.is_none()
+            && self.input_stage.is_none()
+            && self.pending_switch_game.is_none()
+            && !egui::Popup::is_any_open(ui.ctx());
+        if (selected && grid_focused) || widget_focused {
             fx::focus_ring(&p, rect, r);
         } else if sel > 0.0 {
             let alpha = if widgets::nav_mode() { 0.55 * sel } else { sel };
@@ -559,6 +567,9 @@ impl App {
                         })
                         .inner;
                     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if resp.gained_focus() && widgets::nav_mode() {
+                        ui.scroll_to_rect(rect.expand(18.0), None);
+                    }
                     let selected = self.lib.selected.as_deref() == Some(key.as_str());
                     let running = !self.sessions.running(&key).is_empty();
                     let can_play = !running || self.sessions.pending.iter().any(|pend| pend.key == key);
@@ -585,7 +596,12 @@ impl App {
                     if let Some(at) = hover_in(ui, rect).filter(|_| self.welcome.is_none()) {
                         fx::spotlight(&p, rect, 10.0, at, 220.0, Color32::from_white_alpha((14.0 * hot) as u8));
                     }
-                    if selected && list_focused {
+                    let widget_focused = widgets::is_focused(&resp)
+                        && self.welcome.is_none()
+                        && self.input_stage.is_none()
+                        && self.pending_switch_game.is_none()
+                        && !egui::Popup::is_any_open(ui.ctx());
+                    if (selected && list_focused) || widget_focused {
                         fx::focus_ring(&p, rect, 10.0);
                     } else {
                         let stroke_col = if sel > 0.01 {

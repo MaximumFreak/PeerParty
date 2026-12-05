@@ -328,6 +328,11 @@ impl ShellUi {
         self.active || self.stage_t > 0.001
     }
 
+    /// True while the embedded Library's Input Stage modal is open (needs live `InputHub` devices).
+    pub fn input_stage_open(&self) -> bool {
+        self.app.as_ref().is_some_and(|a| a.has_input_stage_open())
+    }
+
     /// Configures whether the OS hardware cursor is driving the shell pointer on Windows,
     /// and the virtual-desktop origin `(x, y)` of monitor 0 for `Input::Pos` conversion.
     pub fn set_hardware_cursor(&mut self, hw_cursor: bool, mon_origin: (i32, i32)) {

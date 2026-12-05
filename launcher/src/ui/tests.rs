@@ -1203,3 +1203,32 @@ fn bottom_hint_bar_fits_hold_confirm_across_verbose_locales_at_handheld_zoom() {
     });
     assert!(live_shown >= 3, "live App::bottom_bar should fit hold-confirm hints at 1280x800@1.25x (got {live_shown})");
 }
+
+#[test]
+fn embedded_library_input_stage_accepts_live_hub_devices() {
+    let ctx = egui::Context::default();
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+        ..Default::default()
+    };
+    let mut app = App::new_embedded(ctx.clone());
+    app.library_scan_started = true;
+    app.input_stage = Some(super::input_stage::InputStage::open("demo-game".into(), "Demo Game".into(), 2));
+    assert!(app.has_input_stage_open(), "embedded App should report open InputStage to ShellUi");
+
+    let live_pads = vec![crate::host::pad::DeviceInfo {
+        id: "hid:deck-live".into(),
+        label: "Steam Deck".into(),
+        badge: "Steam".into(),
+        kind: crate::host::pad::DeviceKind::Gamepad,
+        style: crate::host::pad::Style::Xbox,
+        active: true,
+    }];
+    let mut confirm_close = false;
+    run_test_frame(&ctx, raw, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+            let _ = app.draw_library_embedded(ui, "Demo Game", 2, 60.0, &mut confirm_close, &live_pads, &[]);
+        });
+    });
+    assert!(app.has_input_stage_open(), "InputStage should remain open while rendering live pads");
+}

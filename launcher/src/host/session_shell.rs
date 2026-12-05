@@ -797,6 +797,14 @@ impl SessionHost {
                 })
                 .collect();
             (true, self.profiles.clone(), self.kbm_devices_cache.clone(), pad_devices, seated)
+        } else if self.shell_ui.tab == shell_ui::ShellTab::Library && self.shell_ui.input_stage_open() {
+            input_hub::ensure_kbm_monitor();
+            if self.kbm_devices_at.is_none_or(|at| at.elapsed() >= Duration::from_millis(80)) {
+                self.kbm_devices_cache = input_hub::list_kbm_devices();
+                self.kbm_devices_at = Some(Instant::now());
+            }
+            let pad_devices = self.input.pads().device_list();
+            (false, Vec::new(), self.kbm_devices_cache.clone(), pad_devices, Vec::new())
         } else {
             (false, Vec::new(), Vec::new(), Vec::new(), Vec::new())
         };
