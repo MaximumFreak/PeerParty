@@ -3055,7 +3055,10 @@ mod tests {
         lobby.members = vec![Member { id: game.me(), attrs: vec![auth::invitation_attr("inv", &[], 0)] }];
         game.create_lobby(lobby).unwrap();
         until(&[&game, &other], "the lobby to show", &|| other.join_by_id(NS, &guid).is_ok());
-        until(&[&game, &other], "the member to join", &|| game.lobby(&guid).is_some_and(|l| l.member(o).is_some()));
+        until(&[&game, &other], "the member to join", &|| {
+            game.lobby(&guid).is_some_and(|l| l.member(o).is_some())
+                && other.lobby(&guid).is_some_and(|l| l.member(o).is_some())
+        });
         let attr = |key: &str, v: &str| Attr { key: key.into(), value: Value::Str(v.into()), public: false };
         other.update(&guid, None, &[attr(ENTITY_KEY, "E2"), attr(auth::AUTH_KEY, "E2\ninv")], &[]).unwrap();
         until(&[&game, &other], "its attributes", &|| {
