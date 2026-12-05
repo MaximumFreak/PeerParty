@@ -176,6 +176,7 @@ fn main() {
     }
 
     locales(&out);
+    emit_build_sha(&root);
     version_resource(&root, &out);
     // Where the exe's DLLs come from (see `only_system_dlls` in main.rs for why). The
     // ones it names are looked for in System32 only (0x800, LOAD_LIBRARY_SEARCH_SYSTEM32).
@@ -300,6 +301,26 @@ fn normalized(p: &Path) -> PathBuf {
 /// `build` (`build_dir_of`).
 fn profile_dir_of(out: &Path) -> Option<String> {
     build_dir_of(out)?.parent()?.file_name()?.to_str().map(str::to_string)
+}
+
+/// Embeds the current commit SHA (`PEERPARTY_BUILD_SHA`) on every target so the
+/// Nightly update channel can tell whether this binary already matches `nightly`.
+fn emit_build_sha(root: &Path) {
+    println!("cargo:rerun-if-env-changed=GITHUB_SHA");
+    let from_env = env::var("GITHUB_SHA").ok().map(|s| s.trim().to_ascii_lowercase()).filter(|s| s.len() >= 7 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+    let sha = from_env.unwrap_or_else(|| {
+        let mut git = Command::new("git");
+        no_window(&mut git);
+        git.current_dir(root)
+            .args(["--no-optional-locks", "rev-parse", "HEAD"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_ascii_lowercase())
+            .filter(|s| s.len() >= 7 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .unwrap_or_default()
+    });
+    println!("cargo:rustc-env=PEERPARTY_BUILD_SHA={sha}");
 }
 
 /// Commits since the package version's `v<version>` tag (0 without git or the tag),

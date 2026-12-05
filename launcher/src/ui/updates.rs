@@ -8,7 +8,7 @@ use super::icons::Icon;
 use super::theme::{self, TEXT, TEXT2, TEXT3};
 use super::widgets::{self, Kind};
 use crate::t;
-use crate::update::{self, Status};
+use crate::update::{self, Channel, Status};
 
 impl App {
     /// Each frame: the daily check when it is due, and one message per new version.
@@ -21,7 +21,7 @@ impl App {
             self.settings.update_checked = now;
             self.save_settings();
             let c = ctx.clone();
-            update::check_in_background(move || c.request_repaint());
+            update::check_in_background(self.settings.update_channel, move || c.request_repaint());
         }
         if let Some(r) = update::available()
             && self.checks.update_told.as_deref() != Some(r.version.as_str())
@@ -43,12 +43,24 @@ impl App {
         let mut cancel = false;
         let mut install = None;
         let mut toggled = false;
+        let mut channel_changed = false;
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width());
             widgets::card_title(ui, Icon::Refresh, theme::ACCENT, t!("update.title"), t!("update.sub"));
             let on = &mut self.settings.check_updates;
             widgets::setting(ui, t!("update.auto"), t!("update.auto_sub"), |ui| {
                 toggled = widgets::switch(ui, on).changed();
+            });
+            widgets::setting(ui, t!("update.channel"), t!("update.channel_sub"), |ui| {
+                channel_changed = widgets::segmented(
+                    ui,
+                    &mut self.settings.update_channel,
+                    &[
+                        (Channel::Stable, t!("update.channel_stable")),
+                        (Channel::Beta, t!("update.channel_beta")),
+                        (Channel::Nightly, t!("update.channel_nightly")),
+                    ],
+                );
             });
             widgets::divider(ui);
             let status_row = |ui: &mut egui::Ui, dot: Option<egui::Color32>, text: &str, color| {
@@ -135,11 +147,18 @@ impl App {
         if toggled {
             self.save_settings();
         }
-        if check {
+        if channel_changed {
+            self.settings.update_checked = update::now_secs();
+            self.checks.update_told = None;
+            self.save_settings();
+            update::reset();
+            let c = ctx.clone();
+            update::check_in_background(self.settings.update_channel, move || c.request_repaint());
+        } else if check {
             self.settings.update_checked = update::now_secs();
             self.save_settings();
             let c = ctx.clone();
-            update::check_in_background(move || c.request_repaint());
+            update::check_in_background(self.settings.update_channel, move || c.request_repaint());
         }
         if let Some(url) = notes {
             crate::platform::open_url(&url);
@@ -152,7 +171,12 @@ impl App {
             if self.embedded_live_session {
                 self.say(t!("shell.file_dialogs_desktop"), false);
             } else {
-                let picked = rfd::FileDialog::new().set_title(t!("update.elsewhere")).add_filter("Programs", &["exe"]).pick_file();
+                let picker = rfd::FileDialog::new().set_title(t!("update.elsewhere"));
+                let picked = if cfg!(windows) {
+                    picker.add_filter("Programs", &["exe"]).pick_file()
+                } else {
+                    picker.add_filter("Archives", &["gz", "tgz"]).pick_file()
+                };
                 if let Some(file) = picked
                     && update::use_file(r, file).is_err()
                 {

@@ -1,0 +1,262 @@
+name: Nightly
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: nightly-release
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Nightly Windows (peerparty.exe)
+    runs-on: windows-latest
+    outputs:
+      sha256: ${{ steps.verify.outputs.sha256 }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        run: rustup show
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build Windows peerparty.exe (testexe profile)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $workspace = (Get-Location).Path
+          $target = Join-Path $workspace "target"
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+
+          $flags = @(
+            "--remap-path-prefix=$env:USERPROFILE=~",
+            "--remap-path-prefix=$cargoHome=~/.cargo",
+            "--remap-path-prefix=$rustupHome=~/.rustup",
+            "--remap-path-prefix=$target=target",
+            "--remap-path-prefix=$workspace=.",
+            "-Clink-arg=/PDBALTPATH:%_PDB%",
+            "-Ctarget-feature=+crt-static"
+          )
+          $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
+          $env:PEERPARTY_HOOK_RUSTFLAGS = $env:CARGO_ENCODED_RUSTFLAGS
+          Remove-Item Env:PEERPARTY_HOOKS -ErrorAction SilentlyContinue
+
+          cargo build --profile testexe --locked -p peerparty
+          if ($LASTEXITCODE -ne 0) { throw "cargo build --profile testexe failed" }
+
+      - name: Verify embedded hooks, static CRT, and DLL search safety
+        id: verify
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $exe = (Resolve-Path "target/testexe/peerparty.exe").Path
+          $hook64 = (Resolve-Path "target/hook/x86_64-pc-windows-msvc/testexe/peerparty_hook.dll").Path
+          $hook32 = (Resolve-Path "target/hook/i686-pc-windows-msvc/testexe/peerparty_hook.dll").Path
+
+          foreach ($file in @($exe, $hook64, $hook32)) {
+            $b = [IO.File]::ReadAllBytes($file)
+            $latin = [Text.Encoding]::GetEncoding(28591).GetString($b)
+            if ($latin -match "vcruntime140\.dll") {
+              throw "$file imports vcruntime140.dll; static CRT flag did not apply"
+            }
+          }
+
+          $exeBytes = [IO.File]::ReadAllBytes($exe)
+          $exeLatin = [Text.Encoding]::GetEncoding(28591).GetString($exeBytes)
+          foreach ($entry in @(@("PPHK64", $hook64, "64-bit"), @("PPHK32", $hook32, "32-bit"))) {
+            $want = (Get-Item $entry[1]).Length
+            $found = $false
+            foreach ($m in [regex]::Matches($exeLatin, [regex]::Escape($entry[0] + [char]0 + [char]0))) {
+              if ($m.Index + 16 -le $exeBytes.Length -and [BitConverter]::ToUInt64($exeBytes, $m.Index + 8) -eq $want) {
+                $found = $true
+              }
+            }
+            if (-not $found) { throw "Embedded $($entry[2]) hook DLL check failed" }
+          }
+
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/dll-search-check.ps1 -Exe $exe -NoWindow
+          if ($LASTEXITCODE -ne 0) { throw "dll-search-check.ps1 failed" }
+
+          $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()
+          New-Item -ItemType Directory -Force "dist-win" | Out-Null
+          Copy-Item $exe "dist-win/peerparty.exe"
+          [IO.File]::WriteAllText("dist-win/peerparty.exe.sha256", "$hash  peerparty.exe`n", (New-Object Text.UTF8Encoding $false))
+
+          New-Item -ItemType Directory -Force "dist-hooks" | Out-Null
+          Copy-Item $hook64 "dist-hooks/peerparty_hook64.dll"
+          Copy-Item $hook32 "dist-hooks/peerparty_hook32.dll"
+
+          "sha256=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Upload Windows nightly binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-windows
+          path: dist-win/*
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Upload Windows hook DLLs for Linux build
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-hooks
+          path: dist-hooks/*
+          retention-days: 1
+          if-no-files-found: error
+
+  build-linux:
+    name: Nightly Linux / SteamOS (peerparty-linux-x86_64.tar.gz)
+    needs: build-windows
+    runs-on: ubuntu-22.04
+    outputs:
+      sha256: ${{ steps.package.outputs.sha256 }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Download Windows hook DLLs
+        uses: actions/download-artifact@v4
+        with:
+          name: nightly-hooks
+          path: hooks
+
+      - name: Download Windows peerparty.exe (for Proton)
+        uses: actions/download-artifact@v4
+        with:
+          name: nightly-windows
+          path: win-bin
+
+      - name: Install Linux GUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libgtk-3-dev libx11-dev libxrandr-dev libxi-dev \
+            libxcursor-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+
+      - name: Install pinned Rust toolchain
+        run: rustup show
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build Linux / SteamOS binary (testexe profile)
+        env:
+          PEERPARTY_HOOK_DIR: ${{ github.workspace }}/hooks
+        run: |
+          CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
+          RUSTUP_HOME_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
+          export RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$CARGO_HOME_DIR=~/.cargo --remap-path-prefix=$RUSTUP_HOME_DIR=~/.rustup --remap-path-prefix=$PWD=."
+          cargo build --profile testexe --locked -p peerparty
+
+      - name: Verify embedded hooks and package tarball
+        id: package
+        run: |
+          python3 - << 'EOF'
+          import pathlib, struct
+          exe = pathlib.Path("target/testexe/peerparty").read_bytes()
+          for tag, dll in [(b"PPHK64\x00\x00", "hooks/peerparty_hook64.dll"), (b"PPHK32\x00\x00", "hooks/peerparty_hook32.dll")]:
+              want = pathlib.Path(dll).stat().st_size
+              idx = exe.find(tag)
+              found = False
+              while idx != -1:
+                  if idx + 16 <= len(exe) and struct.unpack_from("<Q", exe, idx + 8)[0] == want:
+                      found = True
+                      break
+                  idx = exe.find(tag, idx + 1)
+              assert found, f"Embedded {dll} header missing in Linux binary"
+          print("Verified embedded PPHK64 and PPHK32 hooks in Linux binary.")
+          EOF
+
+          mkdir -p stage/peerparty-linux-x86_64 dist-linux
+          install -m 755 target/testexe/peerparty stage/peerparty-linux-x86_64/peerparty
+          install -m 755 win-bin/peerparty.exe stage/peerparty-linux-x86_64/peerparty.exe
+          install -m 644 THIRD-PARTY-NOTICES.md stage/peerparty-linux-x86_64/THIRD-PARTY-NOTICES.md
+
+          tar -C stage -czf dist-linux/peerparty-linux-x86_64.tar.gz peerparty-linux-x86_64
+          HASH="$(sha256sum dist-linux/peerparty-linux-x86_64.tar.gz | awk '{print $1}')"
+          printf "%s  peerparty-linux-x86_64.tar.gz\n" "$HASH" > dist-linux/peerparty-linux-x86_64.tar.gz.sha256
+          echo "sha256=$HASH" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Linux nightly archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-linux
+          path: dist-linux/*
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    name: Update Rolling Nightly Pre-release
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: nightly-windows
+          path: release-assets
+
+      - name: Download Linux / SteamOS artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: nightly-linux
+          path: release-assets
+
+      - name: Update rolling nightly tag and pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WIN_SHA: ${{ needs.build-windows.outputs.sha256 }}
+          LINUX_SHA: ${{ needs.build-linux.outputs.sha256 }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          SHORT_SHA="${TARGET_SHA:0:7}"
+          STAMP="$(date -u '+%Y-%m-%d %H:%M UTC')"
+          TITLE="PeerParty Nightly (${SHORT_SHA})"
+          NOTES=$(printf 'Rolling build from `main`.\n\nCommit: `%s`\nBuilt: %s\n\nSHA-256 checksums:\n- `peerparty.exe`: `%s`\n- `peerparty-linux-x86_64.tar.gz`: `%s`\n' "$TARGET_SHA" "$STAMP" "$WIN_SHA" "$LINUX_SHA")
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f nightly "$TARGET_SHA"
+          git push -f origin refs/tags/nightly
+
+          if gh release view nightly >/dev/null 2>&1; then
+            gh release edit nightly \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --target "$TARGET_SHA" \
+              --prerelease
+            gh release upload nightly \
+              release-assets/peerparty.exe \
+              release-assets/peerparty.exe.sha256 \
+              release-assets/peerparty-linux-x86_64.tar.gz \
+              release-assets/peerparty-linux-x86_64.tar.gz.sha256 \
+              THIRD-PARTY-NOTICES.md \
+              --clobber
+          else
+            gh release create nightly \
+              release-assets/peerparty.exe \
+              release-assets/peerparty.exe.sha256 \
+              release-assets/peerparty-linux-x86_64.tar.gz \
+              release-assets/peerparty-linux-x86_64.tar.gz.sha256 \
+              THIRD-PARTY-NOTICES.md \
+              --target "$TARGET_SHA" \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --prerelease
+          fi

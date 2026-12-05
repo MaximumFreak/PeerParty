@@ -532,6 +532,8 @@ pub struct Settings {
     pub ui_version: u32,
     /// Ask GitHub once a day whether a newer PeerParty is out (update.rs).
     pub check_updates: bool,
+    /// Which GitHub release channel to check (Stable, Beta, or Nightly).
+    pub update_channel: crate::update::Channel,
     /// When it last asked (seconds since 1970).
     pub update_checked: u64,
     /// The SteamOS "Add to Steam Gaming Mode" prompt was dismissed with "Don't ask again".
@@ -580,6 +582,7 @@ impl Default for Settings {
             onboarded: false,
             ui_version: UI_VERSION,
             check_updates: true,
+            update_channel: crate::update::Channel::Stable,
             update_checked: 0,
             steamos_prompt_dismissed: false,
             prefs: Prefs::default(),
