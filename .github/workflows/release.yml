@@ -146,10 +146,6 @@ jobs:
           Copy-Item $exe "dist-win/peerparty.exe"
           [IO.File]::WriteAllText("dist-win/peerparty.exe.sha256", "$hash  peerparty.exe`n", (New-Object Text.UTF8Encoding $false))
 
-          New-Item -ItemType Directory -Force "dist-hooks" | Out-Null
-          Copy-Item $hook64 "dist-hooks/peerparty_hook64.dll"
-          Copy-Item $hook32 "dist-hooks/peerparty_hook32.dll"
-
           "sha256=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Upload Windows release binary
@@ -160,38 +156,16 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-      - name: Upload Windows hook DLLs for Linux build
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-hooks
-          path: dist-hooks/*
-          retention-days: 1
-          if-no-files-found: error
-
   build-linux:
-    name: Build Linux / SteamOS (peerparty-linux-x86_64.tar.gz)
-    needs: [prepare, build-windows]
+    name: Build Linux / SteamOS (peerparty)
+    needs: prepare
     runs-on: ubuntu-22.04
-    outputs:
-      sha256: ${{ steps.package.outputs.sha256 }}
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-
-      - name: Download Windows hook DLLs
-        uses: actions/download-artifact@v4
-        with:
-          name: windows-hooks
-          path: hooks
-
-      - name: Download Windows peerparty.exe (for Proton)
-        uses: actions/download-artifact@v4
-        with:
-          name: release-windows
-          path: win-bin
 
       - name: Install Linux GUI build dependencies
         run: |
@@ -208,50 +182,37 @@ jobs:
 
       - name: Run Linux workspace tests
         env:
-          PEERPARTY_HOOK_DIR: ${{ github.workspace }}/hooks
+          PEERPARTY_HOOKS: none
         run: cargo test --locked -p peerparty_core -p peerparty_protocol -p peerparty
 
       - name: Build shipping Linux / SteamOS binary
         env:
-          PEERPARTY_HOOK_DIR: ${{ github.workspace }}/hooks
+          PEERPARTY_HOOKS: none
         run: |
           CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
           RUSTUP_HOME_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
           export RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$CARGO_HOME_DIR=~/.cargo --remap-path-prefix=$RUSTUP_HOME_DIR=~/.rustup --remap-path-prefix=$PWD=."
           cargo build --release --locked -p peerparty
 
-      - name: Verify Linux binary and package tarball
-        id: package
+      - name: Verify Linux ELF binary
         run: |
           python3 - << 'EOF'
           import pathlib
           elf = pathlib.Path("target/release/peerparty").read_bytes()[:4]
           assert elf == b"\x7fELF", f"Expected ELF binary, got {elf!r}"
-          mz = pathlib.Path("win-bin/peerparty.exe").read_bytes()[:2]
-          assert mz == b"MZ", f"Expected Windows PE binary for Proton, got {mz!r}"
-          print("Verified Linux ELF binary and bundled Proton peerparty.exe.")
+          print("Verified Linux ELF binary.")
           EOF
 
-          mkdir -p stage/peerparty-linux-x86_64 dist-linux
-          install -m 755 target/release/peerparty stage/peerparty-linux-x86_64/peerparty
-          install -m 755 win-bin/peerparty.exe stage/peerparty-linux-x86_64/peerparty.exe
-          install -m 644 THIRD-PARTY-NOTICES.md stage/peerparty-linux-x86_64/THIRD-PARTY-NOTICES.md
-
-          tar -C stage -czf dist-linux/peerparty-linux-x86_64.tar.gz peerparty-linux-x86_64
-          HASH="$(sha256sum dist-linux/peerparty-linux-x86_64.tar.gz | awk '{print $1}')"
-          printf "%s  peerparty-linux-x86_64.tar.gz\n" "$HASH" > dist-linux/peerparty-linux-x86_64.tar.gz.sha256
-          echo "sha256=$HASH" >> "$GITHUB_OUTPUT"
-
-      - name: Upload Linux release archive
+      - name: Upload Linux release binary
         uses: actions/upload-artifact@v4
         with:
-          name: release-linux
-          path: dist-linux/*
+          name: release-linux-bin
+          path: target/release/peerparty
           retention-days: 1
           if-no-files-found: error
 
   publish:
-    name: Publish GitHub Release
+    name: Package & Publish GitHub Release
     needs: [prepare, build-windows, build-linux]
     if: needs.prepare.outputs.tag != ''
     runs-on: ubuntu-latest
@@ -266,11 +227,24 @@ jobs:
           name: release-windows
           path: release-assets
 
-      - name: Download Linux / SteamOS artifacts
+      - name: Download Linux binary
         uses: actions/download-artifact@v4
         with:
-          name: release-linux
-          path: release-assets
+          name: release-linux-bin
+          path: linux-bin
+
+      - name: Package Linux tarball (peerparty + Proton peerparty.exe)
+        id: package
+        run: |
+          mkdir -p stage/peerparty-linux-x86_64
+          install -m 755 linux-bin/peerparty stage/peerparty-linux-x86_64/peerparty
+          install -m 755 release-assets/peerparty.exe stage/peerparty-linux-x86_64/peerparty.exe
+          install -m 644 THIRD-PARTY-NOTICES.md stage/peerparty-linux-x86_64/THIRD-PARTY-NOTICES.md
+
+          tar -C stage -czf release-assets/peerparty-linux-x86_64.tar.gz peerparty-linux-x86_64
+          HASH="$(sha256sum release-assets/peerparty-linux-x86_64.tar.gz | awk '{print $1}')"
+          printf "%s  peerparty-linux-x86_64.tar.gz\n" "$HASH" > release-assets/peerparty-linux-x86_64.tar.gz.sha256
+          echo "sha256=$HASH" >> "$GITHUB_OUTPUT"
 
       - name: Generate build provenance attestations
         uses: actions/attest-build-provenance@v2
@@ -285,7 +259,7 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
           WIN_SHA: ${{ needs.build-windows.outputs.sha256 }}
-          LINUX_SHA: ${{ needs.build-linux.outputs.sha256 }}
+          LINUX_SHA: ${{ steps.package.outputs.sha256 }}
           TARGET_SHA: ${{ github.sha }}
         run: |
           VERSION="${TAG#v}"
