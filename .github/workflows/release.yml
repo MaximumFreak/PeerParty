@@ -220,23 +220,16 @@ jobs:
           export RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$CARGO_HOME_DIR=~/.cargo --remap-path-prefix=$RUSTUP_HOME_DIR=~/.rustup --remap-path-prefix=$PWD=."
           cargo build --release --locked -p peerparty
 
-      - name: Verify embedded hooks and package tarball
+      - name: Verify Linux binary and package tarball
         id: package
         run: |
           python3 - << 'EOF'
-          import pathlib, struct
-          exe = pathlib.Path("target/release/peerparty").read_bytes()
-          for tag, dll in [(b"PPHK64\x00\x00", "hooks/peerparty_hook64.dll"), (b"PPHK32\x00\x00", "hooks/peerparty_hook32.dll")]:
-              want = pathlib.Path(dll).stat().st_size
-              idx = exe.find(tag)
-              found = False
-              while idx != -1:
-                  if idx + 16 <= len(exe) and struct.unpack_from("<Q", exe, idx + 8)[0] == want:
-                      found = True
-                      break
-                  idx = exe.find(tag, idx + 1)
-              assert found, f"Embedded {dll} header missing in Linux binary"
-          print("Verified embedded PPHK64 and PPHK32 hooks in Linux binary.")
+          import pathlib
+          elf = pathlib.Path("target/release/peerparty").read_bytes()[:4]
+          assert elf == b"\x7fELF", f"Expected ELF binary, got {elf!r}"
+          mz = pathlib.Path("win-bin/peerparty.exe").read_bytes()[:2]
+          assert mz == b"MZ", f"Expected Windows PE binary for Proton, got {mz!r}"
+          print("Verified Linux ELF binary and bundled Proton peerparty.exe.")
           EOF
 
           mkdir -p stage/peerparty-linux-x86_64 dist-linux
