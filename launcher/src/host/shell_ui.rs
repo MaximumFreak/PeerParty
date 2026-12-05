@@ -545,7 +545,6 @@ pub struct ShellUi {
     expanded_peer: Option<String>,
     block_armed: Option<(String, Instant)>,
     blocked_undo: Option<(usize, String, String, Instant)>,
-    conn_details_open: bool,
     active_copy: usize,
     active_copy_synced: bool,
     pub last_frame: Instant,
@@ -626,7 +625,6 @@ impl ShellUi {
             expanded_peer: None,
             block_armed: None,
             blocked_undo: None,
-            conn_details_open: false,
             active_copy: 0,
             active_copy_synced: false,
             last_frame: now.checked_sub(Duration::from_secs(1)).unwrap_or(now),
@@ -1138,7 +1136,6 @@ impl ShellUi {
         self.expanded_peer = None;
         self.block_armed = None;
         self.blocked_undo = None;
-        self.conn_details_open = false;
         self.clear_inputs_interaction();
         self.focus_panel = false;
         self.toast = None;
@@ -2746,7 +2743,7 @@ impl ShellUi {
                             .peers
                             .iter()
                             .find(|p| !inv.from.is_empty() && p.id == inv.from)
-                            .map_or_else(|| t!("overlay.invite_answer").to_string(), |p| peer_detail(target_game, p))
+                            .map_or_else(|| t!("overlay.invite_answer").to_string(), |p| peer_detail(target_game, p, true))
                     };
                     let row_out = egui::Frame::new()
                         .fill(GOOD.gamma_multiply(0.11))
@@ -2915,126 +2912,7 @@ impl ShellUi {
             ui.add_space(8.0);
         }
 
-        // 5. Connection & IPs (Your IP, Internet IP, live NAT / DHT / SDK details from standalone overlay).
-        let has_conn = !game.me_ip.is_empty()
-            || (game.internet_on && !game.me_stand_in.is_empty() && game.me_stand_in != game.me_ip)
-            || !game.internet.is_empty()
-            || !game.sdks.is_empty()
-            || game.lan_unreachable.is_some();
-        if has_conn {
-            shell_chrome::section_card(ui, Some(t!("shell.connection_ips")), Some(Icon::Link), |ui| {
-                if !game.me_ip.is_empty() {
-                    let ip = game.me_ip.clone();
-                    widgets::action_row(
-                        ui,
-                        |ui| {
-                            if shell_chrome::pill_button(ui, t!("overlay.copy_ip"), false) {
-                                ui.ctx().copy_text(ip.clone());
-                                self.show_toast(t!("overlay.copied_ip", ip = ip), GOOD);
-                            }
-                        },
-                        |ui| {
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 1.0;
-                                ui.add(egui::Label::new(RichText::new(t!("overlay.your_ip", ip = game.me_ip)).font(theme::strong(12.0)).color(TEXT)).truncate());
-                                ui.add(egui::Label::new(RichText::new(t!("overlay.your_ip_detail")).font(theme::font(10.5)).color(TEXT3)).wrap());
-                            });
-                        },
-                    );
-                    ui.add_space(4.0);
-                }
-                if game.internet_on && !game.me_stand_in.is_empty() && game.me_stand_in != game.me_ip {
-                    let ip = game.me_stand_in.clone();
-                    widgets::action_row(
-                        ui,
-                        |ui| {
-                            if shell_chrome::pill_button(ui, t!("overlay.copy_ip"), false) {
-                                ui.ctx().copy_text(ip.clone());
-                                self.show_toast(t!("overlay.copied_ip", ip = ip), GOOD);
-                            }
-                        },
-                        |ui| {
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 1.0;
-                                ui.add(egui::Label::new(RichText::new(t!("overlay.your_internet_ip", ip = game.me_stand_in)).font(theme::strong(12.0)).color(TEXT)).truncate());
-                                ui.add(egui::Label::new(RichText::new(t!("overlay.your_internet_ip_detail")).font(theme::font(10.5)).color(TEXT3)).wrap());
-                            });
-                        },
-                    );
-                    ui.add_space(4.0);
-                }
-                if game.internet_on {
-                    for n in &game.internet {
-                        let title = if n.mode == "public" {
-                            t!("overlay.net_public", n = n.peers.len())
-                        } else if !n.room.is_empty() {
-                            format!("{} · {}", t!("overlay.net_room", n = n.peers.len()), t!("together.room_name", room = n.room))
-                        } else {
-                            t!("overlay.net_room", n = n.peers.len())
-                        };
-                        let detail = if n.online {
-                            t!("overlay.net_online", nat = if n.nat.is_empty() { t!("overlay.unknown").to_string() } else { n.nat.clone() })
-                        } else {
-                            t!("overlay.net_looking").to_string()
-                        };
-                        ui.horizontal(|ui| {
-                            let (dr, _) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
-                            crate::ui::fx::dot(ui.painter(), dr.center(), 3.0, if n.online { GOOD } else { ACCENT_HI });
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 1.0;
-                                ui.add(egui::Label::new(RichText::new(title).font(theme::strong(12.0)).color(TEXT)).truncate());
-                                ui.add(egui::Label::new(RichText::new(detail).font(theme::font(10.5)).color(TEXT3)).wrap());
-                            });
-                        });
-                        ui.add_space(3.0);
-                    }
-                }
-                if !game.internet.is_empty() || !game.sdks.is_empty() {
-                    let lbl = if self.conn_details_open { t!("shell.hide_details") } else { t!("overlay.details_title") };
-                    if shell_chrome::pill_button(ui, lbl, self.conn_details_open) {
-                        self.conn_details_open = !self.conn_details_open;
-                    }
-                    if self.conn_details_open {
-                        ui.add_space(6.0);
-                        egui::Frame::new()
-                            .fill(CARD.gamma_multiply(0.85))
-                            .stroke(Stroke::new(1.0, theme::line()))
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(egui::Margin::symmetric(10, 8))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                for n in &game.internet {
-                                    let header = if n.mode == "public" {
-                                        t!("overlay.via_public").to_string()
-                                    } else if !n.room.is_empty() {
-                                        format!("{} · {}", t!("overlay.via_room"), t!("together.room_name", room = n.room))
-                                    } else {
-                                        t!("overlay.via_room").to_string()
-                                    };
-                                    ui.label(RichText::new(header.to_uppercase()).font(theme::strong(10.0)).color(TEXT3));
-                                    let nat = if n.nat.is_empty() { t!("overlay.unknown") } else { &n.nat };
-                                    let ports = if n.port_map.is_empty() { t!("overlay.d_ports_none") } else { &n.port_map };
-                                    ui.label(RichText::new(format!("{}: {nat}", t!("overlay.d_router"))).font(theme::font(11.0)).color(TEXT2));
-                                    ui.label(RichText::new(format!("{}: {ports}", t!("overlay.d_ports"))).font(theme::font(11.0)).color(TEXT2));
-                                    ui.label(RichText::new(format!("{}: {}", t!("overlay.d_dht"), t!("overlay.d_dht_detail", nodes = n.dht_nodes, found = n.found))).font(theme::font(11.0)).color(TEXT2));
-                                    if n.blocked > 0 {
-                                        ui.label(RichText::new(format!("{}: {}", t!("overlay.d_blocked"), n.blocked)).font(theme::font(11.0)).color(TEXT2));
-                                    }
-                                    ui.add_space(4.0);
-                                }
-                                if !game.sdks.is_empty() {
-                                    let sdks: Vec<&str> = game.sdks.iter().map(|s| super::ui::sdk_label(s)).collect();
-                                    ui.label(RichText::new(format!("{}: {}", t!("overlay.through"), sdks.join(", "))).font(theme::font(11.0)).color(TEXT2));
-                                }
-                                ui.add_space(2.0);
-                                ui.add(egui::Label::new(RichText::new(t!("overlay.no_addresses")).font(theme::font(10.5)).color(TEXT3)).wrap());
-                            });
-                    }
-                }
-            });
-        }
-
-        // 6. Room Codes, Public Sessions, Invites & Voice, Internet Play, and Player Names (full `together.rs` cards).
+        // 5. Room Codes, Public Sessions, Invites & Voice, Internet Play, and Player Names (full `together.rs` cards).
         ui.add_space(14.0);
         ui.label(RichText::new(t!("shell.room_and_settings").to_uppercase()).font(theme::strong(11.0)).color(TEXT3));
         ui.add_space(6.0);
@@ -3142,9 +3020,7 @@ impl ShellUi {
                                     }
                                     s
                                 } else if let Some(peer) = matched_peer {
-                                    peer_detail(active_game, peer)
-                                } else if !copy_state.me_ip.is_empty() {
-                                    copy_state.me_ip.clone()
+                                    peer_detail(active_game, peer, false)
                                 } else {
                                     String::new()
                                 };
@@ -3157,20 +3033,45 @@ impl ShellUi {
                     },
                 );
 
-                // Command Centre quick actions for this local player (send invites, join, copy/type codes).
+                let has_own_ip = !copy_state.me_ip.is_empty();
+                let local_ip = if has_own_ip {
+                    Some(copy_state.me_ip.clone())
+                } else {
+                    matched_peer.and_then(|p| peer_connect_ip(active_game, p))
+                };
+                let internet_ip = (copy_state.internet_on
+                    && !copy_state.me_stand_in.is_empty()
+                    && Some(copy_state.me_stand_in.as_str()) != local_ip.as_deref())
+                .then(|| copy_state.me_stand_in.clone());
+
+                // Command Centre quick actions + inline IP pills for this local player.
                 if !pl.gone && !is_starting {
+                    let has_ip = local_ip.is_some() || internet_ip.is_some();
                     let can_copy_photon = copy_photon.is_some();
                     let can_type_code = copy_state.codes && !copy_in_real_lobby;
                     let can_invite_all = copy_state.can_invite;
-                    let can_peer_actions = !is_active && matched_peer.is_some();
-                    if can_copy_photon || can_type_code || can_invite_all || can_peer_actions {
+                    let can_peer_actions = !is_active
+                        && matched_peer.is_some_and(|p| if p.with_me { active_game.voice_in_use } else { !active_game.official_servers });
+                    if has_ip || can_copy_photon || can_type_code || can_invite_all || can_peer_actions {
                         ui.add_space(5.0);
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
+                            let local_tip = if has_own_ip { t!("overlay.your_ip_detail") } else { t!("overlay.peer_ip_detail") };
+                            if let Some(ip) = &local_ip
+                                && ip_copy_pill(ui, Icon::Link, ip, local_tip, Some(col))
+                            {
+                                ui.ctx().copy_text(ip.clone());
+                                self.show_toast(t!("overlay.copied_ip", ip = ip), GOOD);
+                            }
+                            if let Some(ip) = &internet_ip
+                                && ip_copy_pill(ui, Icon::Globe, ip, t!("overlay.your_internet_ip_detail"), Some(ACCENT_HI))
+                            {
+                                ui.ctx().copy_text(ip.clone());
+                                self.show_toast(t!("overlay.copied_ip", ip = ip), GOOD);
+                            }
                             if let Some(peer) = matched_peer
                                 && !is_active
                             {
-                                let connect_ip = peer_connect_ip(active_game, peer);
                                 if peer.with_me {
                                     if active_game.voice_in_use
                                         && shell_chrome::pill_button(ui, if peer.muted { t!("overlay.unmute") } else { t!("overlay.mute") }, peer.muted)
@@ -3181,14 +3082,7 @@ impl ShellUi {
                                             on: !peer.muted,
                                         });
                                     }
-                                } else if active_game.official_servers {
-                                    if let Some(ip) = &connect_ip
-                                        && shell_chrome::pill_button(ui, t!("overlay.copy_ip"), true)
-                                    {
-                                        ui.ctx().copy_text(ip.clone());
-                                        self.show_toast(t!("overlay.copied_ip", ip = ip), GOOD);
-                                    }
-                                } else {
+                                } else if !active_game.official_servers {
                                     if shell_chrome::pill_button(ui, t!("shell.join"), true) {
                                         actions.push(ShellAction::JoinPeer {
                                             copy_idx: active_copy,
@@ -3228,32 +3122,35 @@ impl ShellUi {
                 if expanded
                     && let Some(peer) = matched_peer
                 {
-                    let connect_ip = peer_connect_ip(active_game, peer);
+                    let extra_ip = peer_connect_ip(active_game, peer)
+                        .filter(|ip| Some(ip.as_str()) != local_ip.as_deref() && Some(ip.as_str()) != internet_ip.as_deref());
                     ui.add_space(6.0);
                     widgets::divider(ui);
                     ui.add_space(4.0);
                     let conn = peer.connection();
                     ui.add(egui::Label::new(RichText::new(format!("{}: {conn}", t!("overlay.connection"))).font(theme::font(11.0)).color(TEXT2)).wrap());
-                    ui.add_space(5.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
-                        if let Some(ip) = &connect_ip
-                            && shell_chrome::pill_button(ui, &format!("{} ({ip})", t!("overlay.copy_ip")), false)
-                        {
-                            ui.ctx().copy_text(ip.clone());
-                            self.show_toast(t!("overlay.copied_ip", ip = ip), GOOD);
-                        }
-                        if active_game.voice_in_use {
-                            let lbl = if peer.muted { t!("overlay.unmute") } else { t!("overlay.mute_them") };
-                            if shell_chrome::pill_button(ui, lbl, peer.muted) {
-                                actions.push(ShellAction::TogglePeerMute {
-                                    copy_idx: active_copy,
-                                    peer_id: peer.id.clone(),
-                                    on: !peer.muted,
-                                });
+                    if extra_ip.is_some() || active_game.voice_in_use {
+                        ui.add_space(5.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
+                            if let Some(ip) = &extra_ip
+                                && ip_copy_pill(ui, Icon::Link, ip, t!("overlay.peer_ip_detail"), Some(col))
+                            {
+                                ui.ctx().copy_text(ip.clone());
+                                self.show_toast(t!("overlay.copied_ip", ip = ip), GOOD);
                             }
-                        }
-                    });
+                            if active_game.voice_in_use {
+                                let lbl = if peer.muted { t!("overlay.unmute") } else { t!("overlay.mute_them") };
+                                if shell_chrome::pill_button(ui, lbl, peer.muted) {
+                                    actions.push(ShellAction::TogglePeerMute {
+                                        copy_idx: active_copy,
+                                        peer_id: peer.id.clone(),
+                                        on: !peer.muted,
+                                    });
+                                }
+                            }
+                        });
+                    }
                 }
             });
         let rr = row_out.response.rect;
@@ -3275,7 +3172,7 @@ impl ShellUi {
     ) {
         let expanded = self.expanded_peer.as_deref() == Some(peer.id.as_str());
         let connect_ip = peer_connect_ip(game, peer);
-        let detail = peer_detail(game, peer);
+        let detail = peer_detail(game, peer, false);
         let icon = if peer.server {
             Icon::Globe
         } else if peer.this_pc {
@@ -3323,14 +3220,7 @@ impl ShellUi {
                             {
                                 actions.push(ShellAction::TogglePeerMute { copy_idx: active_copy, peer_id: peer.id.clone(), on: !peer.muted });
                             }
-                        } else if game.official_servers {
-                            if let Some(ip) = &connect_ip
-                                && shell_chrome::pill_button(ui, t!("overlay.copy_ip"), true)
-                            {
-                                ui.ctx().copy_text(ip.clone());
-                                self.show_toast(t!("overlay.copied_ip", ip = ip), GOOD);
-                            }
-                        } else {
+                        } else if !game.official_servers {
                             if game.can_invite && shell_chrome::pill_button(ui, t!("shell.invite"), false) {
                                 actions.push(ShellAction::InvitePeer { from_copy: active_copy, peer_id: peer.id.clone() });
                                 self.show_toast(t!("shell.toast_invited", name = peer.name), GOOD);
@@ -3354,6 +3244,20 @@ impl ShellUi {
                     },
                 );
 
+                if let Some(ip) = &connect_ip {
+                    ui.add_space(5.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
+                        let is_online = peer.public() || peer.via == "room";
+                        let ip_icon = if is_online { Icon::Globe } else { Icon::Link };
+                        let ip_tint = if is_online { Some(ACCENT_HI) } else { None };
+                        if ip_copy_pill(ui, ip_icon, ip, t!("overlay.peer_ip_detail"), ip_tint) {
+                            ui.ctx().copy_text(ip.clone());
+                            self.show_toast(t!("overlay.copied_ip", ip = ip), GOOD);
+                        }
+                    });
+                }
+
                 if expanded {
                     ui.add_space(6.0);
                     widgets::divider(ui);
@@ -3362,41 +3266,35 @@ impl ShellUi {
                     if let Some(ping) = ping_of(game, peer) {
                         conn.push_str(&format!(" · {ping}"));
                     }
-                    if let Some(ip) = ip_to_type(game, peer) {
-                        conn.push_str(&t!("overlay.d_ip_to_type", ip = ip));
-                    }
                     ui.add(egui::Label::new(RichText::new(format!("{}: {conn}", t!("overlay.connection"))).font(theme::font(11.0)).color(TEXT2)).wrap());
-                    ui.add_space(5.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
-                        if let Some(ip) = &connect_ip
-                            && shell_chrome::pill_button(ui, &format!("{} ({ip})", t!("overlay.copy_ip")), false)
-                        {
-                            ui.ctx().copy_text(ip.clone());
-                            self.show_toast(t!("overlay.copied_ip", ip = ip), GOOD);
-                        }
-                        if game.voice_in_use && !peer.server {
-                            let lbl = if peer.muted { t!("overlay.unmute") } else { t!("overlay.mute_them") };
-                            if shell_chrome::pill_button(ui, lbl, peer.muted) {
-                                actions.push(ShellAction::TogglePeerMute { copy_idx: active_copy, peer_id: peer.id.clone(), on: !peer.muted });
-                            }
-                        }
-                        if peer.public() {
-                            let armed = self.block_armed.as_ref().is_some_and(|(id, at)| id == &peer.id && at.elapsed() < Duration::from_secs(5));
-                            let lbl = if armed { t!("overlay.block_again") } else { t!("overlay.block_button") };
-                            if shell_chrome::danger_button(ui, lbl, armed) {
-                                if armed {
-                                    actions.push(ShellAction::BlockPeer { copy_idx: active_copy, peer_id: peer.id.clone() });
-                                    self.block_armed = None;
-                                    self.expanded_peer = None;
-                                    self.blocked_undo = Some((active_copy, peer.id.clone(), peer.name.clone(), Instant::now()));
-                                    self.show_toast(t!("shell.peer_blocked", name = peer.name), WARN);
-                                } else {
-                                    self.block_armed = Some((peer.id.clone(), Instant::now()));
+                    let has_voice = game.voice_in_use && !peer.server;
+                    if has_voice || peer.public() {
+                        ui.add_space(5.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
+                            if has_voice {
+                                let lbl = if peer.muted { t!("overlay.unmute") } else { t!("overlay.mute_them") };
+                                if shell_chrome::pill_button(ui, lbl, peer.muted) {
+                                    actions.push(ShellAction::TogglePeerMute { copy_idx: active_copy, peer_id: peer.id.clone(), on: !peer.muted });
                                 }
                             }
-                        }
-                    });
+                            if peer.public() {
+                                let armed = self.block_armed.as_ref().is_some_and(|(id, at)| id == &peer.id && at.elapsed() < Duration::from_secs(5));
+                                let lbl = if armed { t!("overlay.block_again") } else { t!("overlay.block_button") };
+                                if shell_chrome::danger_button(ui, lbl, armed) {
+                                    if armed {
+                                        actions.push(ShellAction::BlockPeer { copy_idx: active_copy, peer_id: peer.id.clone() });
+                                        self.block_armed = None;
+                                        self.expanded_peer = None;
+                                        self.blocked_undo = Some((active_copy, peer.id.clone(), peer.name.clone(), Instant::now()));
+                                        self.show_toast(t!("shell.peer_blocked", name = peer.name), WARN);
+                                    } else {
+                                        self.block_armed = Some((peer.id.clone(), Instant::now()));
+                                    }
+                                }
+                            }
+                        });
+                    }
                 }
             });
         let rr = row_out.response.rect;
@@ -4900,7 +4798,89 @@ fn peer_connect_ip(game: &super::ui::GameState, p: &super::ui::Peer) -> Option<S
     p.shown_ip().or_else(|| ip_to_type(game, p))
 }
 
-fn peer_detail(game: &super::ui::GameState, p: &super::ui::Peer) -> String {
+/// Segmented pill displaying a player's IP in monospace alongside a tactile `Copy IP`
+/// action cap, matching `pill_button` height (26px) and radius (7px).
+fn ip_copy_pill(ui: &mut egui::Ui, icon: Icon, ip: &str, tooltip: &str, tint: Option<Color32>) -> bool {
+    let copy_label = t!("overlay.copy_ip");
+    let ip_gal = ui.painter().layout_no_wrap(ip.to_string(), egui::FontId::monospace(11.5), Color32::PLACEHOLDER);
+    let copy_gal = ui.painter().layout_no_wrap(copy_label.to_string(), theme::strong(11.5), Color32::PLACEHOLDER);
+
+    let icon_sz = 11.5;
+    let left_w = 8.0 + icon_sz + 5.0 + ip_gal.size().x + 9.0;
+    let right_w = 8.0 + icon_sz + 5.0 + copy_gal.size().x + 9.0;
+    let total_w = left_w + 1.0 + right_w;
+    let h = 26.0;
+
+    let (rect, resp) = ui.allocate_exact_size(vec2(total_w, h), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tooltip);
+    let copied_id = resp.id.with(("copied_at", ip));
+    let copy_flash = Duration::from_secs_f32(TOAST_SHOW_SECS);
+    if resp.clicked() {
+        ui.ctx().data_mut(|d| d.insert_temp(copied_id, Instant::now()));
+    }
+    let just_copied = ui.ctx().data(|d| d.get_temp::<Instant>(copied_id)).is_some_and(|at| {
+        let elapsed = at.elapsed();
+        if elapsed < copy_flash {
+            ui.ctx().request_repaint_after(copy_flash - elapsed);
+            true
+        } else {
+            false
+        }
+    });
+
+    if ui.is_rect_visible(rect) {
+        let hot = theme::anim(ui.ctx(), resp.id.with("h"), resp.hovered() || widgets::is_focused(&resp));
+        let press = theme::anim(ui.ctx(), resp.id.with("d"), resp.is_pointer_button_down_on());
+        let p = ui.painter();
+        let r = 7.0;
+        let split_x = rect.left() + left_w;
+
+        // Recessed dark base for the IP readout half.
+        p.rect_filled(rect, r, theme::mix(SURFACE, BG, 0.32));
+
+        // Elevated interactive cap on the right half for `Copy IP`.
+        let cap_rect = Rect::from_min_max(pos2(split_x, rect.top()), rect.max);
+        let cap_base = theme::mix(CARD_HI, theme::CARD_HOVER, hot);
+        let cap_fill = theme::mix(cap_base, CARD, 0.35 * press);
+        let cap_rad = CornerRadius { nw: 0, sw: 0, ne: r as u8, se: r as u8 };
+        p.rect_filled(cap_rect, cap_rad, cap_fill);
+
+        // Specular top hairline + crisp vertical divider between IP and Copy cap.
+        let top_hi = Rect::from_min_size(rect.min + vec2(4.0, 1.0), vec2((rect.width() - 8.0).max(0.0), 1.0));
+        p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((12.0 + 10.0 * hot) as u8));
+        let div_col = theme::mix(theme::line(), theme::line_strong(), hot);
+        p.line_segment([pos2(split_x, rect.top() + 3.0), pos2(split_x, rect.bottom() - 3.0)], Stroke::new(1.0, div_col));
+
+        // Outer border gently picks up tint/accent on hover or `GOOD` right after copying.
+        let border_col = if just_copied {
+            GOOD.gamma_multiply(0.55)
+        } else {
+            theme::mix(theme::line(), tint.unwrap_or(ACCENT_HI).gamma_multiply(0.55), hot)
+        };
+        p.rect_stroke(rect, r, Stroke::new(1.0, border_col), StrokeKind::Inside);
+
+        // Left half: icon + monospace IP.
+        let cy = rect.center().y;
+        let ic_col = theme::mix(tint.unwrap_or(TEXT3), tint.unwrap_or(ACCENT_HI), hot);
+        icon.paint(p, pos2(rect.left() + 8.0 + icon_sz * 0.5, cy), icon_sz, ic_col);
+        let ip_col = theme::mix(TEXT2, TEXT, 0.80 + 0.20 * hot);
+        p.galley(pos2(rect.left() + 8.0 + icon_sz + 5.0, cy - ip_gal.size().y * 0.5), ip_gal, ip_col);
+
+        // Right half: copy/check icon + `Copy IP` label with subtle press travel.
+        let press_y = 0.6 * press;
+        let copy_fg = if just_copied { GOOD } else { theme::mix(TEXT2, TEXT, hot.max(0.75)) };
+        let copy_icon = if just_copied { Icon::Check } else { Icon::Copy };
+        let copy_ic_col = if just_copied { GOOD } else { theme::mix(TEXT3, tint.unwrap_or(ACCENT_HI), hot) };
+        copy_icon.paint(p, pos2(split_x + 1.0 + 8.0 + icon_sz * 0.5, cy + press_y), icon_sz, copy_ic_col);
+        p.galley(pos2(split_x + 1.0 + 8.0 + icon_sz + 5.0, cy - copy_gal.size().y * 0.5 + press_y), copy_gal, copy_fg);
+
+        widgets::ring(ui, &resp, r);
+    }
+
+    resp.clicked()
+}
+
+fn peer_detail(game: &super::ui::GameState, p: &super::ui::Peer, include_ip: bool) -> String {
     let mut parts = vec![if p.server {
         t!("overlay.dedicated_server").to_string()
     } else if p.with_me {
@@ -4912,11 +4892,17 @@ fn peer_detail(game: &super::ui::GameState, p: &super::ui::Peer) -> String {
     }];
     if p.public() {
         parts.push(t!("overlay.public_player").to_string());
-        parts.extend(ip_to_type(game, p));
+        if include_ip {
+            parts.extend(ip_to_type(game, p));
+        }
     } else if p.via == "room" {
         parts.push(t!("overlay.your_room").to_string());
-        parts.extend(ip_to_type(game, p));
-    } else if let Some(ip) = p.shown_ip() {
+        if include_ip {
+            parts.extend(ip_to_type(game, p));
+        }
+    } else if include_ip
+        && let Some(ip) = p.shown_ip()
+    {
         parts.push(ip);
     }
     parts.extend(ping_of(game, p));
