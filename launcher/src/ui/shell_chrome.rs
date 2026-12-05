@@ -822,6 +822,7 @@ pub fn bottom_hint_bar(ui: &mut egui::Ui, hints: &[(Option<Glyph>, &str, &str)],
 
 /// Resolves the launching stage preview slots from `--layout` in `args`, falling back
 /// to the default split-screen preset for `player_count`.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn launching_slots_from_args(args: &[String], player_count: usize) -> Vec<peerparty_protocol::session::PaneSlot> {
     let count = player_count.max(1);
     let layout_arg = args

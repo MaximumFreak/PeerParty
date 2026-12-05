@@ -108,6 +108,7 @@ pub fn button_for(code: u16, xbox_labels: bool) -> Option<u32> {
 }
 
 /// A key or button code as the logical layout's button (kernel positional mapping).
+#[cfg(test)]
 pub fn button(code: u16) -> Option<u32> {
     button_for(code, false)
 }
@@ -199,6 +200,7 @@ pub struct Translate {
 }
 
 impl Translate {
+    #[cfg(test)]
     pub fn new(ranges: Ranges) -> Translate {
         Translate { ranges, ..Default::default() }
     }

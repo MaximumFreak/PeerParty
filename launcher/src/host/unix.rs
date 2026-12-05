@@ -15,6 +15,7 @@ pub mod input {
     pub enum Input {
         Key { vk: u32, down: bool },
         Move { dx: i32, dy: i32 },
+        #[allow(dead_code)]
         Pos { x: i32, y: i32 },
         Button { left: bool, down: bool },
         Wheel(f32),

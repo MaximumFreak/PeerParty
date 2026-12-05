@@ -60,7 +60,11 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Color32, Margin, Pos2, Rect, Sense, TextureHandle, TextureOptions, pos2, vec2};
+use eframe::egui::{self, Color32, Margin, Sense, TextureHandle, TextureOptions, pos2, vec2};
+#[cfg(test)]
+use eframe::egui::Pos2;
+#[cfg(any(windows, test))]
+use eframe::egui::Rect;
 
 use crate::firewall;
 use crate::platform;

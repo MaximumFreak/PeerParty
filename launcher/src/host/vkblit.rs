@@ -576,6 +576,7 @@ impl Blitter {
     /// Records into `cmd`: `target` (an image of `size`, in `layout`) cleared black, each
     /// pane's staged frame copied into its image and blitted (with UV crop and Z-order)
     /// into its destination, and the target left in `final_layout`. Returns the panes drawn.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn record(&mut self, target: u64, size: (u32, u32), layout: u32, final_layout: u32, panes: &[BlitPane]) -> Vec<usize> {
         self.record_with_overlay(target, size, layout, final_layout, panes, None)
     }

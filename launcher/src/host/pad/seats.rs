@@ -571,6 +571,7 @@ impl Pads {
 
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(super) fn clear_claim_press_for_slot(seats: &[Option<Seat>], claim_press: &mut [Option<Instant>], slot: u32) {
     for (k, s) in seats.iter().enumerate() {
         if matches!(s, Some(Seat::XInput(x)) if *x == slot)

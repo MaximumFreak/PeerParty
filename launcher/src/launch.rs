@@ -174,6 +174,7 @@ impl ChildEnv {
 
     /// The whole environment the game gets, in the system's order (by name, any case on
     /// Windows), each name once.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn vars(&self) -> Vec<(OsString, OsString)> {
         let mut all: BTreeMap<String, (OsString, OsString)> = BTreeMap::new();
         for (k, v) in env::vars_os() {

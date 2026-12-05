@@ -84,7 +84,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use peerparty_protocol::ipc::{HookMsg, HostMsg};
+#[cfg(test)]
+use peerparty_protocol::ipc::HookMsg;
+use peerparty_protocol::ipc::HostMsg;
 use peerparty_protocol::session::{InputAssignment, InstanceId, InstanceSpec, PaneRect, PaneSlot};
 
 pub use compositor::{CompositorWindow, MonitorBounds, MonitorInfo};

@@ -17,9 +17,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub(crate) use cursor::desired_cursor_at;
 pub(crate) use input::handle_session_msg;
+#[cfg(test)]
 pub(super) use cursor::moved;
+#[cfg(test)]
 pub(super) use dwm::{PaneState, dialog_spot, pane_labels};
 pub(super) use input::{Held, drain_input, released, unpack};
+#[cfg(test)]
 pub(super) use maintain::dialog_closed_focus;
 
 use cursor::{CONFINED_POINTER, FORCE_HIDE_POINTER, HIDE_POINTER, IDLE_HIDE_POINTER, OVERLAY_OWNS_POINTER, drop_game_cursor, reset_session_pointer_statics, take_game_cursor};

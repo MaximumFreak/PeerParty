@@ -13,14 +13,18 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Color32, Key, Modifiers, Pos2, Rect, pos2, vec2};
 use peerparty_protocol::session::PaneSlot;
 
+#[cfg(test)]
 use crate::host::input_hub::{KbmDeviceInfo, KbmKind};
 use crate::host::layout_studio::{LayoutStudio, PLAYER_COLORS, StudioInfo, StudioPad, StudioSync};
+#[cfg(test)]
 use crate::host::pad::{DeviceInfo, Style};
 use crate::host::perf::PerfSnapshot;
 use crate::host::render;
+#[cfg(test)]
 use crate::launch::InstanceInputs;
 use crate::t;
 use crate::ui::input_stage::StageDevice;
+#[cfg(test)]
 use crate::ui::shell_chrome::TOP_BAR_H;
 use crate::ui::store::Prefs;
 use crate::ui::theme::{self, ACCENT_HI};
