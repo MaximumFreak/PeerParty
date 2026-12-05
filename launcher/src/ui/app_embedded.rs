@@ -345,7 +345,7 @@ impl App {
     /// Takes any transient snackbar message emitted by embedded `Players` cards so `ShellUi`
     /// can present it with its unified toast pill.
     pub(crate) fn take_embedded_snack(&mut self) -> Option<(String, bool)> {
-        self.snack.take().map(|s| (s.text, s.ok))
+        self.snack.take().map(|s| (s.text, !s.tone.is_error()))
     }
 
     /// Draws the complete Settings page inside `ShellUi`; returns `(before, after)` `Prefs`

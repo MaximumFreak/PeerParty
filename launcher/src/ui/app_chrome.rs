@@ -29,9 +29,10 @@ impl App {
         }
         let (b, pressed) = self.nav.pad_gate.filter(front, held, now);
         let ry_gated = self.nav.pad_gate.filter_axis(front, ry, 0.25, now);
-        let (_, trig_pressed) = self.nav.pad_gate.filter_triggers(front, triggers, now);
+        let (trig_held, trig_pressed) = self.nav.pad_gate.filter_triggers(front, triggers, now);
         if !front {
             self.nav.repeat.reset();
+            self.nav.trig_repeat.reset();
             return;
         }
         let stage_scrolling = self.input_stage.as_ref().is_none_or(|s| !s.wizard_active() && !s.is_closing());
@@ -45,20 +46,27 @@ impl App {
         if let Some(stage) = self.input_stage.as_mut() {
             stage.pad_scroll_vel = self.nav.pad_scroll_y;
         }
-        if trig_pressed != 0
-            && self.view == View::Library
+        let can_page_jump = self.view == View::Library
             && self.welcome.is_none()
             && self.input_stage.is_none()
             && !egui::Popup::is_any_open(ctx)
-            && ctx.memory(|m| m.focused()).is_none()
-        {
-            let delta = i32::from(trig_pressed & pad::TRIG_RT != 0) - i32::from(trig_pressed & pad::TRIG_LT != 0);
-            if delta != 0 {
-                self.nav.pad_page_jump += delta;
-                self.nav.pad_mode = true;
-                widgets::set_nav_mode(true);
-                ctx.request_repaint();
+            && ctx.memory(|m| m.focused()).is_none();
+        if can_page_jump {
+            let both_trigs = trig_held == (pad::TRIG_LT | pad::TRIG_RT);
+            let single_trig = if both_trigs { 0 } else { trig_held };
+            let pressed_trig = if both_trigs { 0 } else { trig_pressed };
+            let trig_fire = pressed_trig | (self.nav.trig_repeat.step(u32::from(single_trig), now) as u8);
+            if trig_fire != 0 {
+                let delta = i32::from(trig_fire & pad::TRIG_RT != 0) - i32::from(trig_fire & pad::TRIG_LT != 0);
+                if delta != 0 {
+                    self.nav.pad_page_jump += delta;
+                    self.nav.pad_mode = true;
+                    widgets::set_nav_mode(true);
+                    ctx.request_repaint();
+                }
             }
+        } else {
+            self.nav.trig_repeat.reset();
         }
         let dirs = b & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT);
         let fire = pressed | self.nav.repeat.step(dirs, now);
@@ -108,7 +116,7 @@ impl App {
             return;
         }
         // B dismisses a problem's snack first.
-        if fire & pad::EAST != 0 && !popup && self.welcome.is_none() && self.snack.as_ref().is_some_and(|s| !s.ok) {
+        if fire & pad::EAST != 0 && !popup && self.welcome.is_none() && self.snack.as_ref().is_some_and(|s| s.tone.is_error()) {
             self.snack = None;
             return;
         }
@@ -166,6 +174,7 @@ impl App {
                     let cats = self.categories();
                     let i = cats.iter().position(|(c, _)| *c == self.lib.shown()).unwrap_or(0) as i32;
                     self.lib.pick_category(cats[(i + d).rem_euclid(cats.len() as i32) as usize].0);
+                    self.ensure_visible_selection(None);
                 }
                 View::Settings => {
                     self.set_settings_tab(self.settings_tab.step(d), true);
@@ -670,20 +679,25 @@ impl App {
         let p = ctx.layer_painter(layer);
         let text_col = TEXT.gamma_multiply(fade);
         let g = p.layout(s.text.clone(), theme::font(13.5), text_col, (area.width() - 120.0).max(200.0));
+        let is_err = s.tone.is_error();
         // A problem's snack has a close mark: it stays until it's clicked (or B).
-        let w = g.size().x + if s.ok { 54.0 } else { 80.0 };
+        let w = g.size().x + if is_err { 80.0 } else { 54.0 };
         let rect = Rect::from_center_size(pos2(area.center().x, area.bottom() - 34.0 + (1.0 - fade) * 10.0), vec2(w, g.size().y + 22.0));
-        let color = if s.ok { theme::GOOD } else { theme::BAD };
+        let (color, icon) = match s.tone {
+            SnackTone::Ok => (theme::GOOD, Icon::Check),
+            SnackTone::Error => (theme::BAD, Icon::Warning),
+            SnackTone::PadConnected => (theme::GOOD, Icon::Gamepad),
+            SnackTone::PadDisconnected => (theme::WARN, Icon::Gamepad),
+        };
         fx::shadow(&p, rect, 12.0, 24, 8, (120.0 * fade) as u8);
         fx::glow(&p, rect, 12.0, color.gamma_multiply(0.18 * fade), 14.0);
         p.rect_filled(rect, 12.0, theme::CARD_HI.gamma_multiply(fade));
         let top_hi = Rect::from_min_size(rect.min + vec2(12.0, 1.0), vec2((rect.width() - 24.0).max(0.0), 1.0));
         p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((26.0 * fade) as u8));
         p.rect_stroke(rect, 12.0, egui::Stroke::new(1.0, color.gamma_multiply(0.45 * fade)), egui::StrokeKind::Inside);
-        let icon = if s.ok { Icon::Check } else { Icon::Warning };
         icon.paint(&p, pos2(rect.left() + 20.0, rect.center().y), 15.0, color.gamma_multiply(fade));
         p.galley(pos2(rect.left() + 38.0, rect.center().y - g.size().y / 2.0), g, text_col);
-        if s.ok {
+        if !is_err {
             return;
         }
         let hit = egui::Area::new(egui::Id::unique("snack-close"))
@@ -769,12 +783,12 @@ impl App {
         }
         if self.welcome.is_some()
             || self.input_stage.is_some()
-            || self.snack.as_ref().is_some_and(|s| !s.ok)
+            || self.snack.as_ref().is_some_and(|s| s.tone.is_error())
         {
             return;
         }
         if let Some((_, name)) = cur.iter().find(|(id, _)| !prev.iter().any(|(pid, _)| pid == id)) {
-            self.say(t!("snack.pad_connected", name = name), true);
+            self.say_tone(t!("snack.pad_connected", name = name), SnackTone::PadConnected);
         } else {
             #[cfg(not(windows))]
             let couch = self.couch_mode;
@@ -783,7 +797,7 @@ impl App {
             if (couch || self.nav.pad_mode)
                 && let Some((_, name)) = prev.iter().find(|(id, _)| !cur.iter().any(|(cid, _)| cid == id))
             {
-                self.say(t!("snack.pad_disconnected", name = name), true);
+                self.say_tone(t!("snack.pad_disconnected", name = name), SnackTone::PadDisconnected);
             }
         }
     }
@@ -940,14 +954,25 @@ impl App {
         } else {
             self.details_anim_at = None;
         }
+        let selected_glow = (self.view == View::Library)
+            .then(|| self.lib.selected.as_deref())
+            .flatten()
+            .and_then(|k| self.lib.game(k).map(|g| self.icons.glow_of(g, k)));
+        let target_ambient = selected_glow.unwrap_or(ACCENT);
+        let amb_dt = if theme::effects() { 0.28 } else { 0.0 };
+        let amb_r = ctx.animate_value_with_time(egui::Id::unique("ambient-glow-r"), f32::from(target_ambient.r()), amb_dt);
+        let amb_g = ctx.animate_value_with_time(egui::Id::unique("ambient-glow-g"), f32::from(target_ambient.g()), amb_dt);
+        let amb_b = ctx.animate_value_with_time(egui::Id::unique("ambient-glow-b"), f32::from(target_ambient.b()), amb_dt);
+        let amb_strength = ctx.animate_value_with_time(egui::Id::unique("ambient-glow-a"), if selected_glow.is_some() { 0.11 } else { 0.07 }, amb_dt);
+        let ambient = Color32::from_rgb(amb_r.round().clamp(0.0, 255.0) as u8, amb_g.round().clamp(0.0, 255.0) as u8, amb_b.round().clamp(0.0, 255.0) as u8);
         let mut content = Rect::NOTHING;
         let slide_px = view_slide.round() as i8;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin { left: (26 + slide_px).max(0), right: (26 - slide_px).max(0), top: 0, bottom: 0 })).show(ui, |ui| {
             let p = ui.painter();
             let full = ui.clip_rect();
             content = full;
-            fx::light(p, pos2(full.left() + full.width() * 0.3, full.top() - 40.0), vec2(full.width() * 0.6, 280.0), ACCENT.gamma_multiply(0.07));
-            fx::light(p, pos2(full.right() + 40.0, full.top() + full.height() * 0.35), vec2(320.0, full.height() * 0.5), theme::VIOLET.gamma_multiply(0.05));
+            fx::light(p, pos2(full.left() + full.width() * 0.3, full.top() - 40.0), vec2(full.width() * 0.6, 280.0), ambient.gamma_multiply(amb_strength));
+            fx::light(p, pos2(full.right() + 40.0, full.top() + full.height() * 0.35), vec2(320.0, full.height() * 0.5), theme::mix(theme::VIOLET, ambient, 0.35).gamma_multiply(0.06));
             if view_ease < 1.0 {
                 ui.multiply_opacity(view_ease);
             }
