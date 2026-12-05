@@ -2549,10 +2549,16 @@ pub fn should_defer_create_visible(is_contained_create: bool, style: u32, has_li
     is_contained_create && (style & WS_VISIBLE) != 0 && (style & WS_CHILD) == 0 && has_live_compositor
 }
 
+/// Pure helper: whether a non-contained, non-dialog, non-child top-level helper/splash
+/// window should be sunk behind the fullscreen compositor while split-screen containment
+/// is active.
+pub fn should_sink_helper_window(is_contained: bool, is_dialog: bool, style: u32, containment_active: bool, has_live_compositor: bool) -> bool {
+    !is_contained && !is_dialog && (style & WS_CHILD) == 0 && containment_active && has_live_compositor
+}
+
 /// Restores visibility for a top-level window whose `WS_VISIBLE` was stripped during
-/// `CreateWindowEx`: `defer_visible` is only set for contained top-level windows, so show
-/// atomically behind the compositor and fall back to `ShowWindow` only if the compositor
-/// vanished.
+/// `CreateWindowEx`, showing it atomically behind the compositor and falling back to
+/// `ShowWindow` only if the compositor vanished.
 fn show_deferred_created_window(hwnd: isize) {
     if show_behind_compositor(hwnd) {
         return;
@@ -2585,7 +2591,12 @@ unsafe extern "system" fn detour_create_window_ex_w(
     if !is_contained {
         place_other_created(style, is_dlg, &mut x, &mut y, w, h, parent);
     }
-    let defer_visible = should_defer_create_visible(is_contained, style, live_compositor_hwnd() != 0);
+    const HWND_MESSAGE: isize = -3;
+    let has_comp = live_compositor_hwnd() != 0;
+    let defer_visible = should_defer_create_visible(is_contained, style, has_comp)
+        || ((style & WS_VISIBLE) != 0
+            && parent != HWND_MESSAGE
+            && should_sink_helper_window(is_contained, is_dlg, style, current_pane().is_some(), has_comp));
     if defer_visible {
         style &= !WS_VISIBLE;
     }
@@ -2640,7 +2651,12 @@ unsafe extern "system" fn detour_create_window_ex_a(
     if !is_contained {
         place_other_created(style, is_dlg, &mut x, &mut y, w, h, parent);
     }
-    let defer_visible = should_defer_create_visible(is_contained, style, live_compositor_hwnd() != 0);
+    const HWND_MESSAGE: isize = -3;
+    let has_comp = live_compositor_hwnd() != 0;
+    let defer_visible = should_defer_create_visible(is_contained, style, has_comp)
+        || ((style & WS_VISIBLE) != 0
+            && parent != HWND_MESSAGE
+            && should_sink_helper_window(is_contained, is_dlg, style, current_pane().is_some(), has_comp));
     if defer_visible {
         style &= !WS_VISIBLE;
     }
@@ -2757,8 +2773,10 @@ fn told_kept(what: &str) {
 const SWP_NOSIZE: u32 = 0x0001;
 const SWP_NOMOVE: u32 = 0x0002;
 const SWP_NOZORDER_FLAG: u32 = 0x0004;
+const SWP_NOACTIVATE_FLAG: u32 = 0x0010;
 const SWP_SHOWWINDOW_FLAG: u32 = 0x0040;
 const SWP_HIDEWINDOW_FLAG: u32 = 0x0080;
+const SWP_NOSENDCHANGING_FLAG: u32 = 0x0400;
 
 /// Pure helper: a `SetWindowPos` on the game's window in pane `p`: its place and size
 /// are the pane's, and it isn't put in front of anything (it stays behind the session's
@@ -2767,6 +2785,33 @@ pub fn kept_window_pos(p: PaneRect, x: i32, y: i32, cx: i32, cy: i32, flags: u32
     let (x, y) = if flags & SWP_NOMOVE == 0 { (p.x, p.y) } else { (x, y) };
     let (cx, cy) = if flags & SWP_NOSIZE == 0 { (clamp_i32(p.width), clamp_i32(p.height)) } else { (cx, cy) };
     (x, y, cx, cy, flags | SWP_NOZORDER_FLAG)
+}
+
+/// Pure helper: resolves `(hwnd_insert_after, flags)` for a contained window's
+/// `SetWindowPos`. When `SWP_SHOWWINDOW` is set and a live compositor HWND exists
+/// (different from `h`), places `h` directly behind `comp` atomically instead of
+/// keeping `SWP_NOZORDER` (which leaves a newly created hidden window at `HWND_TOP`).
+pub fn kept_window_pos_zorder(h: isize, nflags: u32, comp: isize) -> (isize, u32) {
+    if (nflags & SWP_SHOWWINDOW_FLAG) != 0 && comp != 0 && comp != h {
+        (comp, (nflags & !SWP_NOZORDER_FLAG) | SWP_NOACTIVATE_FLAG | SWP_NOSENDCHANGING_FLAG)
+    } else {
+        (0, nflags)
+    }
+}
+
+/// Pure helper: resolves `(hwnd_insert_after, flags)` for a non-contained, non-dialog
+/// top-level helper window's `SetWindowPos` so showing or raising it places it behind
+/// the live fullscreen compositor instead of flashing above it.
+pub fn helper_window_pos_zorder(h: isize, after: isize, flags: u32, comp: isize) -> (isize, u32) {
+    const HWND_NOTOPMOST: isize = -2;
+    const HWND_BOTTOM: isize = 1;
+    let showing = (flags & SWP_SHOWWINDOW_FLAG) != 0;
+    let raising = (flags & SWP_HIDEWINDOW_FLAG) == 0 && (flags & SWP_NOZORDER_FLAG) == 0 && after != HWND_NOTOPMOST && after != HWND_BOTTOM;
+    if (showing || raising) && comp != 0 && comp != h {
+        (comp, (flags & !SWP_NOZORDER_FLAG) | SWP_NOACTIVATE_FLAG | SWP_NOSENDCHANGING_FLAG)
+    } else {
+        (after, flags)
+    }
 }
 
 /// Pure helper: a style the game sets on its window in a pane: no frame, no topmost,
@@ -2800,31 +2845,37 @@ unsafe extern "system" fn detour_set_window_pos(h: isize, after: isize, x: i32, 
         maybe_promote_contained(h);
     }
     let Some(mut p) = contained(h) else {
-        if flags & SWP_NOMOVE == 0 {
-            if let Some((nx, ny, is_dlg)) = other_window_place(h, x, y, cx, cy, flags & SWP_NOSIZE != 0) {
+        let (nafter, nflags) = if is_sinkable_helper_window(h) {
+            helper_window_pos_zorder(h, after, flags, live_compositor_hwnd())
+        } else {
+            (after, flags)
+        };
+        if nflags & SWP_NOMOVE == 0 {
+            if let Some((nx, ny, is_dlg)) = other_window_place(h, x, y, cx, cy, nflags & SWP_NOSIZE != 0) {
                 told_other_placed(h, (x, y), (nx, ny), is_dlg);
-                return unsafe { hook.call(h, after, nx, ny, cx, cy, flags) };
+                return unsafe { hook.call(h, nafter, nx, ny, cx, cy, nflags) };
             }
-        } else if flags & SWP_SHOWWINDOW_FLAG != 0
+        } else if nflags & SWP_SHOWWINDOW_FLAG != 0
             && let Some((from, to, is_dlg)) = current_other_window_place(h)
         {
             told_other_placed(h, from, to, is_dlg);
-            return unsafe { hook.call(h, after, to.0, to.1, cx, cy, flags & !SWP_NOMOVE) };
+            return unsafe { hook.call(h, nafter, to.0, to.1, cx, cy, nflags & !SWP_NOMOVE) };
         }
-        return unsafe { hook.call(h, after, x, y, cx, cy, flags) };
+        return unsafe { hook.call(h, nafter, x, y, cx, cy, nflags) };
     };
     let (tw, th) = target_window_size(p, crate::video::fullscreen::frame_window_size());
     (p.width, p.height) = (tw as u32, th as u32);
     let (nx, ny, ncx, ncy, nflags) = kept_window_pos(p, x, y, cx, cy, flags);
-    // HWND_NOTOPMOST only takes it down: that one goes through.
+    // HWND_NOTOPMOST only takes it down: that one goes through (unless also showing).
     const HWND_NOTOPMOST: isize = -2;
-    if after == HWND_NOTOPMOST {
+    if after == HWND_NOTOPMOST && (flags & SWP_SHOWWINDOW_FLAG) == 0 {
         return unsafe { hook.call(h, after, nx, ny, ncx, ncy, flags) };
     }
     if (nx, ny, ncx, ncy) != (x, y, cx, cy) || (flags & SWP_NOZORDER_FLAG == 0 && after != 0) {
         told_kept("SetWindowPos");
     }
-    let rc = unsafe { hook.call(h, 0, nx, ny, ncx, ncy, nflags) };
+    let (nafter, nflags) = kept_window_pos_zorder(h, nflags, live_compositor_hwnd());
+    let rc = unsafe { hook.call(h, nafter, nx, ny, ncx, ncy, nflags) };
     if flags & SWP_NOMOVE == 0 && (nx, ny) != (x, y) {
         tell_true_place(h, (x, y));
     }
@@ -2971,8 +3022,6 @@ fn place_behind_compositor(h: isize, extra_flags: u32) -> bool {
     if comp == 0 || comp == h {
         return false;
     }
-    const SWP_NOACTIVATE_FLAG: u32 = 0x0010;
-    const SWP_NOSENDCHANGING_FLAG: u32 = 0x0400;
     let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE_FLAG | SWP_NOSENDCHANGING_FLAG | extra_flags;
     let ok = if let Some(swp) = SET_WINDOW_POS.get() {
         unsafe { swp.call(h, comp, 0, 0, 0, 0, flags) }
@@ -2991,6 +3040,26 @@ fn sink_behind_compositor(h: isize) {
 /// compositor HWND is known yet, `h == comp`, or re-entering.
 fn show_behind_compositor(h: isize) -> bool {
     place_behind_compositor(h, SWP_SHOWWINDOW_FLAG)
+}
+
+/// Whether `h` is a non-dialog, non-child top-level helper window of this process that
+/// should stay behind the live fullscreen compositor during split-screen containment.
+fn is_sinkable_helper_window(h: isize) -> bool {
+    if h == 0 || current_pane().is_none() || live_compositor_hwnd() == 0 {
+        return false;
+    }
+    let hw = h as HWND;
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hw, &mut pid) };
+    if pid != unsafe { GetCurrentProcessId() } {
+        return false;
+    }
+    let owner = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindow(hw, windows_sys::Win32::UI::WindowsAndMessaging::GW_OWNER) };
+    if !owner.is_null() && is_dialog(owner) {
+        return false;
+    }
+    let style = unsafe { GetWindowLongW(hw, GWL_STYLE) } as u32;
+    should_sink_helper_window(false, is_dialog(hw), style, true, true)
 }
 
 unsafe extern "system" fn detour_show_window(h: isize, cmd: i32) -> i32 {
@@ -3015,9 +3084,12 @@ unsafe extern "system" fn detour_show_window(h: isize, cmd: i32) -> i32 {
         }
         cmd
     };
+    let sink_helper = !is_contained && !leaving && is_sinkable_helper_window(h);
     if show_leaves_front(cmd) {
         hand_foreground_on_leaving(h, false);
-    } else if is_contained && matches!(cmd, SW_SHOWNOACTIVATE | 8) {
+    } else if (is_contained && matches!(cmd, SW_SHOWNOACTIVATE | 8))
+        || (sink_helper && matches!(cmd, 1 | 3 | 4 | 5 | 8 | 9 | 10))
+    {
         // Atomically show behind the compositor when not minimized so `ShowWindow` never
         // promotes a newly shown window to `HWND_TOP` above the fullscreen compositor.
         if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(h as HWND) } == 0 {
@@ -3029,7 +3101,7 @@ unsafe extern "system" fn detour_show_window(h: isize, cmd: i32) -> i32 {
         sink_behind_compositor(h);
     }
     let rc = unsafe { hook.call(h, cmd) };
-    if is_contained && !show_leaves_front(cmd) {
+    if (is_contained || sink_helper) && !show_leaves_front(cmd) {
         sink_behind_compositor(h);
     }
     rc
@@ -4031,5 +4103,56 @@ mod tests {
             DestroyWindow(ha);
             DestroyWindow(hw);
         }
+    }
+
+    #[test]
+    fn kept_window_pos_zorder_shows_atomically_behind_live_compositor() {
+        let pane = PaneRect { x: 0, y: 0, width: 1720, height: 1440 };
+        let (_, _, _, _, nflags) = kept_window_pos(pane, 0, 0, 1720, 1440, SWP_SHOWWINDOW_FLAG);
+        assert_ne!(nflags & SWP_NOZORDER_FLAG, 0);
+
+        // With SWP_SHOWWINDOW and a live compositor, place atomically behind `comp`.
+        let (after, flags) = kept_window_pos_zorder(0x100, nflags, 0x999);
+        assert_eq!(after, 0x999);
+        assert_eq!(flags & SWP_NOZORDER_FLAG, 0);
+        assert_ne!(flags & SWP_SHOWWINDOW_FLAG, 0);
+        assert_ne!(flags & SWP_NOACTIVATE_FLAG, 0);
+        assert_ne!(flags & SWP_NOSENDCHANGING_FLAG, 0);
+
+        // Without a live compositor (or when h == comp), preserve existing behavior.
+        assert_eq!(kept_window_pos_zorder(0x100, nflags, 0), (0, nflags));
+        assert_eq!(kept_window_pos_zorder(0x999, nflags, 0x999), (0, nflags));
+
+        // Without SWP_SHOWWINDOW, preserve SWP_NOZORDER and after = 0.
+        let (_, _, _, _, move_flags) = kept_window_pos(pane, 0, 0, 1720, 1440, 0);
+        assert_eq!(kept_window_pos_zorder(0x100, move_flags, 0x999), (0, move_flags));
+    }
+
+    #[test]
+    fn helper_windows_sink_behind_compositor_without_sinking_dialogs_or_children() {
+        assert!(should_sink_helper_window(false, false, WS_POPUP | WS_VISIBLE, true, true));
+        assert!(!should_sink_helper_window(false, true, WS_POPUP | WS_VISIBLE, true, true), "dialogs stay over their pane");
+        assert!(!should_sink_helper_window(false, false, WS_CHILD | WS_VISIBLE, true, true), "child windows are never sunk");
+        assert!(!should_sink_helper_window(true, false, WS_POPUP | WS_VISIBLE, true, true), "contained windows use contained path");
+        assert!(!should_sink_helper_window(false, false, WS_POPUP | WS_VISIBLE, false, true));
+        assert!(!should_sink_helper_window(false, false, WS_POPUP | WS_VISIBLE, true, false));
+
+        // Showing a helper window via SetWindowPos sinks it behind `comp`.
+        let (after, flags) = helper_window_pos_zorder(0x200, 0, SWP_NOZORDER_FLAG | SWP_SHOWWINDOW_FLAG, 0x999);
+        assert_eq!(after, 0x999);
+        assert_eq!(flags & SWP_NOZORDER_FLAG, 0);
+        assert_ne!(flags & SWP_NOACTIVATE_FLAG, 0);
+        assert_ne!(flags & SWP_NOSENDCHANGING_FLAG, 0);
+
+        // Raising a helper window (after = HWND_TOP, no SWP_NOZORDER) also sinks behind `comp`.
+        let (after2, flags2) = helper_window_pos_zorder(0x200, 0, SWP_NOMOVE | SWP_NOSIZE, 0x999);
+        assert_eq!(after2, 0x999);
+        assert_eq!(flags2 & SWP_NOZORDER_FLAG, 0);
+
+        // Moving without showing or changing z-order (or hiding) is left untouched.
+        assert_eq!(helper_window_pos_zorder(0x200, 0, SWP_NOZORDER_FLAG, 0x999), (0, SWP_NOZORDER_FLAG));
+        assert_eq!(helper_window_pos_zorder(0x200, 0, SWP_HIDEWINDOW_FLAG, 0x999), (0, SWP_HIDEWINDOW_FLAG));
+        assert_eq!(helper_window_pos_zorder(0x200, -2, SWP_NOMOVE, 0x999), (-2, SWP_NOMOVE));
+        assert_eq!(helper_window_pos_zorder(0x200, 0, SWP_SHOWWINDOW_FLAG, 0), (0, SWP_SHOWWINDOW_FLAG));
     }
 }

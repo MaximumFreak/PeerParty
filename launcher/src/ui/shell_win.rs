@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, CursorIcon, Key, Modifiers, OutputCommand, PointerButton, Pos2, Rect, pos2, vec2};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{BLACK_BRUSH, GetStockObject, HBRUSH, ScreenToClient, ValidateRect};
+use windows_sys::Win32::Graphics::Gdi::{ScreenToClient, ValidateRect};
 use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
@@ -1184,7 +1184,9 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             lpfnWndProc: Some(wnd_proc),
             hInstance: module,
             hCursor: unsafe { LoadCursorW(std::ptr::null_mut(), IDC_ARROW) },
-            hbrBackground: unsafe { GetStockObject(BLACK_BRUSH) } as HBRUSH,
+            // Own all painting via DirectComposition (`WM_ERASEBKGND => 1`, `WM_PAINT =>
+            // ValidateRect`) so Windows never auto-fills `BLACK_BRUSH` across style/size changes.
+            hbrBackground: std::ptr::null_mut(),
             lpszClassName: class.as_ptr(),
             ..unsafe { std::mem::zeroed() }
         };
@@ -1320,13 +1322,33 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 if unsafe { IsIconic(hwnd) } != 0 {
                     unsafe { ShowWindow(hwnd, SW_RESTORE) };
                 }
-                let paint_launching = |warm_only: bool| {
+                let target_size = (target_bounds.width.max(1), target_bounds.height.max(1));
+                let use_dcomp_pre_resize = state.gpu.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(Gpu::is_composition);
+                struct ClearSizeOverride<'a>(&'a ShellState);
+                impl Drop for ClearSizeOverride<'_> {
+                    fn drop(&mut self) {
+                        if let Some(g) = self.0.gpu.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                            g.set_target_size_override(None);
+                        }
+                    }
+                }
+                let _clear_override = ClearSizeOverride(&state);
+                if use_dcomp_pre_resize
+                    && let Some(g) = state.gpu.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+                {
+                    g.set_target_size_override(Some(target_size));
+                }
+                let paint_launching = |warm_only: bool, size: (u32, u32)| {
                     if unsafe { IsIconic(hwnd) } != 0 {
                         return;
                     }
-                    let dpi_now = unsafe { GetDpiForWindow(hwnd) }.max(96);
+                    let dpi_now = if use_dcomp_pre_resize && target_bounds.dpi >= 96 {
+                        target_bounds.dpi
+                    } else {
+                        unsafe { GetDpiForWindow(hwnd) }.max(96)
+                    };
                     state.dpi.store(dpi_now, Ordering::Release);
-                    let (cw, ch) = client_size(hwnd);
+                    let (cw, ch) = size;
                     let ppp = launching_ppp(dpi_now, overlay_scale);
                     state.launching_ppp_bits.store(ppp.to_bits(), Ordering::Release);
                     let screen = vec2(cw as f32 / ppp, ch as f32 / ppp);
@@ -1364,11 +1386,17 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                         td.clear();
                     }
                 };
-                // Pre-morph paint FIRST (mirroring `paint_library` before `finish_window_restore`
-                // on close) so DWM already holds the dark Session-tab launching frame across the
-                // style/size transition instead of stretching/flashing the Library frame.
-                paint_launching(true);
-                paint_launching(false);
+                // On DirectComposition, pre-render and commit the full target-size swap chain
+                // BEFORE `SetWindowPos` grows the HWND so 100% of the expanded fullscreen
+                // rect already has committed pixels and zero `ResizeBuffers` runs after.
+                // On HWND-flip fallback, paint at current client size first and re-paint
+                // after `SetWindowPos`.
+                let pre_size = if use_dcomp_pre_resize { target_size } else { client_size(hwnd) };
+                paint_launching(true, pre_size);
+                paint_launching(false, pre_size);
+                if use_dcomp_pre_resize {
+                    dwm_flush();
+                }
                 set_dwm_transitions_disabled(hwnd, true);
                 set_window_corner_preference(hwnd, 1); // DWMWCP_DONOTROUND
                 extend_frame_for_shadow(hwnd, 0);
@@ -1393,7 +1421,9 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                         flags,
                     );
                 }
-                paint_launching(false);
+                if !use_dcomp_pre_resize {
+                    paint_launching(false, client_size(hwnd));
+                }
                 dwm_flush();
                 set_dwm_transitions_disabled(hwnd, false);
             }

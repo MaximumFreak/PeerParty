@@ -890,7 +890,10 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
         None,
         virtual_cursors,
         None,
-        peerparty_protocol::input_shm::PaneProjection::default(),
+        peerparty_protocol::input_shm::PaneProjection {
+            compositor_hwnd: host.compositor.as_ref().map_or(0, |c| c.hwnd_for_pane(0)),
+            ..Default::default()
+        },
     );
     if UNIFIED_SHELL_MODE.load(std::sync::atomic::Ordering::Acquire) {
         host.open_shell_launching();

@@ -351,6 +351,13 @@ struct Shared {
     presented_rev: std::sync::atomic::AtomicU64,
     /// Packed `(width << 32) | height` of the swap chain at the latest `Present()`.
     presented_size: std::sync::atomic::AtomicU64,
+    /// Optional packed `(width << 32) | height` render-size override (`0` = none) used to
+    /// pre-render and commit a DirectComposition swap chain at its target fullscreen size
+    /// before `SetWindowPos` grows the HWND.
+    target_size_override: std::sync::atomic::AtomicU64,
+    /// True while the render thread is actively presenting through DirectComposition
+    /// (`r.composition && r.dcomp_dev != 0`).
+    composition_active: AtomicBool,
     /// When true (during `reset_for_launcher`), hold the last presented frame instead of
     /// clearing to black when `panes.is_empty() && !has_ui`.
     hold_frame: AtomicBool,
@@ -436,6 +443,8 @@ impl Gpu {
             session_any_visible: AtomicBool::new(false),
             presented_rev: std::sync::atomic::AtomicU64::new(0),
             presented_size: std::sync::atomic::AtomicU64::new(0),
+            target_size_override: std::sync::atomic::AtomicU64::new(0),
+            composition_active: AtomicBool::new(false),
             hold_frame: AtomicBool::new(false),
             quit: AtomicBool::new(false),
         });
@@ -656,6 +665,21 @@ impl Gpu {
         }
     }
 
+    /// True while the render thread is actively presenting through DirectComposition.
+    pub fn is_composition(&self) -> bool {
+        self.shared.composition_active.load(Ordering::Acquire)
+    }
+
+    /// Overrides the DirectComposition swap-chain render size independently of `hwnd`'s
+    /// current client rect (used to pre-render and commit a full-screen surface before
+    /// `SetWindowPos` expands the window, avoiding a black resize flash).
+    pub fn set_target_size_override(&self, size: Option<(u32, u32)>) {
+        let packed = pack_size_override(size);
+        if self.shared.target_size_override.swap(packed, Ordering::AcqRel) != packed {
+            unsafe { SetEvent(self.wake.0) };
+        }
+    }
+
     /// Ref-counted Win32 event handle that wakes the compositor thread immediately (e.g.
     /// when a dedicated Raw Input mouse moves a GPU virtual cursor on a static frame).
     pub fn wake_handle(&self) -> Arc<WakeHandle> {
@@ -699,11 +723,22 @@ impl Gpu {
                 if want == 0 || self.shared.presented_size.load(Ordering::Acquire) == want {
                     break;
                 }
-                let mut r: RECT = unsafe { std::mem::zeroed() };
-                if unsafe { GetClientRect(hwnd, &mut r) } != 0 {
-                    let cur = (((r.right - r.left).max(1) as u64) << 32) | ((r.bottom - r.top).max(1) as u64);
-                    if cur != want {
+                let override_size = if self.shared.composition_active.load(Ordering::Acquire) {
+                    self.shared.target_size_override.load(Ordering::Acquire)
+                } else {
+                    0
+                };
+                if override_size != 0 {
+                    if override_size != want {
                         break;
+                    }
+                } else {
+                    let mut r: RECT = unsafe { std::mem::zeroed() };
+                    if unsafe { GetClientRect(hwnd, &mut r) } != 0 {
+                        let cur = (((r.right - r.left).max(1) as u64) << 32) | ((r.bottom - r.top).max(1) as u64);
+                        if cur != want {
+                            break;
+                        }
                     }
                 }
             }
@@ -1688,9 +1723,9 @@ impl Renderer {
     }
 
     /// The back buffer's view, the buffers resized first if the window's client area was
-    /// (or the display wants another format).
-    fn target(&mut self) -> Option<usize> {
-        let (w, h) = client_size(self.hwnd);
+    /// (or the display wants another format, or a DirectComposition `size_override` is active).
+    fn target(&mut self, size_override: Option<(u32, u32)>) -> Option<usize> {
+        let (w, h) = resolve_target_size(self.composition && self.dcomp_dev != 0, client_size(self.hwnd), size_override);
         if (w, h) != self.size && w > 0 && h > 0 {
             release(self.rtv);
             self.rtv = 0;
@@ -2053,6 +2088,36 @@ impl Renderer {
         // Start where the release fence is (another device may have signalled it).
         o.released = vcall!(o.release, 8, fn() -> u64);
         Some(o)
+    }
+}
+
+/// Packs an optional `(width, height)` render-size override into a single `u64` (`0` = none).
+fn pack_size_override(size: Option<(u32, u32)>) -> u64 {
+    match size {
+        Some((w, h)) if w > 0 && h > 0 => ((w as u64) << 32) | (h as u64),
+        _ => 0,
+    }
+}
+
+/// Unpacks a packed render-size override (`0` -> `None`).
+fn unpack_size_override(packed: u64) -> Option<(u32, u32)> {
+    let w = (packed >> 32) as u32;
+    let h = packed as u32;
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+/// Pure helper: chooses the swap-chain render size. DirectComposition swap chains are
+/// independent of the HWND client rect, so a positive `size_override` takes precedence
+/// over `client`; non-composition swap chains always track `client`.
+fn resolve_target_size(composition: bool, client: (u32, u32), size_override: Option<(u32, u32)>) -> (u32, u32) {
+    if composition
+        && let Some((ow, oh)) = size_override
+        && ow > 0
+        && oh > 0
+    {
+        (ow, oh)
+    } else {
+        client
     }
 }
 
@@ -2426,6 +2491,7 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
     let mut seen = u64::MAX;
     let mut ui_seen = 0u64;
     let mut stage_seen = 0u64;
+    let mut override_seen = 0u64;
     let mut stage: Option<StageTransform> = None;
     let mut underlay: Option<super::gpu_egui::EguiLayer> = None;
     let mut overlay: Option<super::gpu_egui::EguiLayer> = None;
@@ -2534,6 +2600,13 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
                 dirty = true;
             }
         }
+        // Optional DirectComposition target-size override (pre-render before SetWindowPos).
+        let override_packed = shared.target_size_override.load(Ordering::Acquire);
+        if override_packed != override_seen {
+            override_seen = override_packed;
+            dirty = true;
+        }
+        let size_override = unpack_size_override(override_packed);
         let has_ui = underlay.is_some() || overlay.is_some();
         // A device on the copies' adapter (or default adapter when GPU UI is active).
         if gpu.is_none()
@@ -2561,10 +2634,12 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
             dirty = true;
         }
         let Some(r) = gpu.as_mut() else {
+            shared.composition_active.store(false, Ordering::Release);
             set_live(shared, &panes, false);
             set_failed_with_uninit(shared, &panes, failed_luid.is_some(), true);
             continue;
         };
+        shared.composition_active.store(r.composition && r.dcomp_dev != 0, Ordering::Release);
         if shared.hold_frame.load(Ordering::Acquire) && panes.is_empty() {
             set_live(shared, &panes, false);
             dirty = false;
@@ -2699,7 +2774,7 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
         // second each refresh had its frame drawn a refresh late, shown twice and skipped
         // as the games' timing drifted; taken both times, each frame was copied twice.
         let (_, take, taken) = take_frames(r, &mut panes, &mut dirty, frames);
-        let Some(rtv) = r.target() else {
+        let Some(rtv) = r.target(size_override) else {
             lost += 1;
             if lost <= 5 {
                 let msg = format!("session: the window's swap chain couldn't be resized; making a new device (time {lost})");
@@ -3533,7 +3608,7 @@ mod tests {
         assert!(!r.composition);
         assert_eq!(r.dcomp_dev, 0);
         assert_eq!(r.dev, orig_dev, "D3D11 device stays alive across swap chain switch");
-        assert!(r.target().is_some(), "backbuffer RTV ready on HWND flip swap chain");
+        assert!(r.target(None).is_some(), "backbuffer RTV ready on HWND flip swap chain");
         let (interval, flags) = present_args(0, r.composition, r.allow_tearing);
         let hr = vcall!(r.swap, 8, fn(u32, u32) -> i32, interval, flags);
         assert!(hr >= 0, "Present({interval}, {flags:#x}) on HWND flip swap chain failed: {hr:#x}");
@@ -3544,7 +3619,10 @@ mod tests {
             assert!(r.composition);
             assert_ne!(r.dcomp_dev, 0);
             assert_eq!(r.dev, orig_dev);
-            assert!(r.target().is_some(), "backbuffer RTV ready on DirectComposition swap chain");
+            assert!(r.target(None).is_some(), "backbuffer RTV ready on DirectComposition swap chain");
+            // DirectComposition swap chain can pre-resize larger than the 64x64 HWND.
+            assert!(r.target(Some((128, 96))).is_some(), "DirectComposition target_size_override resizes independently of HWND");
+            assert_eq!(r.size, (128, 96));
             let hr = vcall!(r.swap, 8, fn(u32, u32) -> i32, 1, 0);
             assert!(hr >= 0, "Present(1, 0) on DirectComposition failed: {hr:#x}");
         }
@@ -3579,6 +3657,8 @@ mod tests {
             session_any_visible: AtomicBool::new(false),
             presented_rev: std::sync::atomic::AtomicU64::new(0),
             presented_size: std::sync::atomic::AtomicU64::new(0),
+            target_size_override: std::sync::atomic::AtomicU64::new(0),
+            composition_active: AtomicBool::new(false),
             hold_frame: AtomicBool::new(false),
             quit: AtomicBool::new(false),
         };
@@ -3610,6 +3690,21 @@ mod tests {
         set_failed(&shared, &panes, false);
         assert!(!shared.device_failed.load(Ordering::Acquire));
         assert_eq!(*shared.failed.lock().unwrap(), vec![false, false]);
+    }
+
+    #[test]
+    fn target_size_override_packs_and_applies_only_to_composition() {
+        assert_eq!(pack_size_override(None), 0);
+        assert_eq!(pack_size_override(Some((0, 1440))), 0);
+        assert_eq!(pack_size_override(Some((3440, 0))), 0);
+        assert_eq!(unpack_size_override(0), None);
+        let packed = pack_size_override(Some((3440, 1440)));
+        assert_eq!(unpack_size_override(packed), Some((3440, 1440)));
+
+        assert_eq!(resolve_target_size(true, (1280, 720), Some((3440, 1440))), (3440, 1440));
+        assert_eq!(resolve_target_size(true, (1280, 720), None), (1280, 720));
+        assert_eq!(resolve_target_size(true, (1280, 720), Some((0, 1440))), (1280, 720));
+        assert_eq!(resolve_target_size(false, (1280, 720), Some((3440, 1440))), (1280, 720));
     }
 }
 
