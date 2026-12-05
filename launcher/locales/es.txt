@@ -46,6 +46,7 @@ hint.filter = Filtro
 hint.select = Elegir
 hint.section = Sección
 hint.scroll = Desplazar
+hint.page = Página
 hint.back = Atrás
 hint.chord_held = {buttons} pulsados
 hint.games_own_button = el botón de overlay del propio juego
@@ -186,6 +187,8 @@ snack.cant_save = No se pudo guardar {path}: {error}
 snack.invite_sent = El juego está invitando a todos los de tu red
 snack.invite_none = Ningún juego recibió la invitación. Cambia al juego una vez y vuelve a probar
 snack.copied = Copiado
+snack.pad_connected = {name} conectado
+snack.pad_disconnected = {name} desconectado
 
 together.title = Jugadores
 together.names_title = Jugadores y nombres

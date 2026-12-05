@@ -25,6 +25,10 @@ pub struct PadGate {
     latched: u32,
     /// Right-stick axis deflected across focus return or during settle: ignored until re-centred.
     axis_latched: bool,
+    /// Digital LT/RT trigger bits latched across focus return or settle.
+    trig_latched: u8,
+    /// Digital LT/RT trigger bits that counted last poll.
+    trig_prev: u8,
     /// The buttons that counted last poll.
     prev: u32,
     /// A / Cross and Start are ignored until then.
@@ -38,6 +42,7 @@ impl PadGate {
         if !front {
             self.front_since = None;
             self.axis_latched = false;
+            self.trig_prev = 0;
             self.prev = 0;
             return (0, 0);
         }
@@ -79,6 +84,25 @@ impl PadGate {
             return 0.0;
         }
         axis
+    }
+
+    /// Filters digital LT/RT trigger bits through the same focus and `SETTLE` window as
+    /// buttons: returns `(held, newly_pressed)`.
+    pub fn filter_triggers(&mut self, front: bool, held: u8, now: Instant) -> (u8, u8) {
+        if !front {
+            self.trig_latched = 0;
+            self.trig_prev = 0;
+            return (0, 0);
+        }
+        let since = *self.front_since.get_or_insert(now);
+        self.trig_latched &= held;
+        if now.duration_since(since) < SETTLE {
+            self.trig_latched |= held;
+        }
+        let ok = held & !self.trig_latched;
+        let pressed = ok & !self.trig_prev;
+        self.trig_prev = ok;
+        (ok, pressed)
     }
 
     /// The controller just started a game.
@@ -177,5 +201,19 @@ mod tests {
         // Re-center clears the latch.
         assert_eq!(g.filter_axis(true, 0.1, 0.25, ms(t, 650)), 0.0);
         assert_eq!(g.filter_axis(true, -0.8, 0.25, ms(t, 700)), -0.8);
+    }
+
+    #[test]
+    fn triggers_wait_for_settle_and_release() {
+        let mut g = PadGate::default();
+        let t = Instant::now();
+        assert_eq!(g.filter_triggers(false, pad::TRIG_RT, t), (0, 0));
+        // Held while settling: latched even after settle elapses.
+        assert_eq!(g.filter_triggers(true, pad::TRIG_RT, ms(t, 100)), (0, 0));
+        assert_eq!(g.filter_triggers(true, pad::TRIG_RT, ms(t, 600)), (0, 0));
+        // Release then press fires once.
+        assert_eq!(g.filter_triggers(true, 0, ms(t, 650)), (0, 0));
+        assert_eq!(g.filter_triggers(true, pad::TRIG_RT, ms(t, 700)), (pad::TRIG_RT, pad::TRIG_RT));
+        assert_eq!(g.filter_triggers(true, pad::TRIG_RT, ms(t, 750)), (pad::TRIG_RT, 0));
     }
 }

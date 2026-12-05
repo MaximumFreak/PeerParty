@@ -48,6 +48,7 @@ hint.filter = Фильтр
 hint.select = Выбрать
 hint.section = Раздел
 hint.scroll = Прокрутка
+hint.page = Страница
 hint.back = Назад
 hint.chord_held = удерживать {buttons}
 hint.games_own_button = кнопку оверлея самой игры
@@ -191,6 +192,8 @@ snack.cant_save = Не удалось сохранить {path}: {error}
 snack.invite_sent = Игра приглашает всех в вашей сети
 snack.invite_none = Ни одна игра не приняла приглашение. Переключитесь на игру хотя бы раз и попробуйте снова
 snack.copied = Скопировано
+snack.pad_connected = Контроллер подключён: {name}
+snack.pad_disconnected = Контроллер отключён: {name}
 
 together.title = Игроки
 together.names_title = Игроки и имена

@@ -14,6 +14,7 @@ impl App {
         let now = Instant::now();
         let held = if front { self.nav.pads.held() } else { 0 };
         let ry = if front { self.nav.pads.right_stick_y() } else { 0.0 };
+        let triggers = if front { self.nav.pads.triggers() } else { 0 };
         self.nav.pad_scroll_y = 0.0;
         if self.nav.recording.is_some() {
             if front {
@@ -28,6 +29,7 @@ impl App {
         }
         let (b, pressed) = self.nav.pad_gate.filter(front, held, now);
         let ry_gated = self.nav.pad_gate.filter_axis(front, ry, 0.25, now);
+        let (_, trig_pressed) = self.nav.pad_gate.filter_triggers(front, triggers, now);
         if !front {
             self.nav.repeat.reset();
             return;
@@ -42,6 +44,21 @@ impl App {
         }
         if let Some(stage) = self.input_stage.as_mut() {
             stage.pad_scroll_vel = self.nav.pad_scroll_y;
+        }
+        if trig_pressed != 0
+            && self.view == View::Library
+            && self.welcome.is_none()
+            && self.input_stage.is_none()
+            && !egui::Popup::is_any_open(ctx)
+            && ctx.memory(|m| m.focused()).is_none()
+        {
+            let delta = i32::from(trig_pressed & pad::TRIG_RT != 0) - i32::from(trig_pressed & pad::TRIG_LT != 0);
+            if delta != 0 {
+                self.nav.pad_page_jump += delta;
+                self.nav.pad_mode = true;
+                widgets::set_nav_mode(true);
+                ctx.request_repaint();
+            }
         }
         let dirs = b & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT);
         let fire = pressed | self.nav.repeat.step(dirs, now);
@@ -126,6 +143,7 @@ impl App {
             && self.view == View::Library
             && !ctx.egui_wants_keyboard_input()
         {
+            self.lib.pre_search_selected = self.lib.selected.clone();
             self.lib.focus_search = true;
             ctx.request_repaint();
             return;
@@ -160,8 +178,12 @@ impl App {
                 key(raw, Key::Escape);
             } else if let Some(id) = focused {
                 let typing = ctx.egui_wants_keyboard_input();
+                let in_search = self.view == View::Library && self.lib.search_id == Some(id);
                 ctx.memory_mut(|m| m.surrender_focus(id));
-                if typing {
+                if in_search {
+                    let prev = self.lib.pre_search_selected.take();
+                    self.ensure_visible_selection(prev);
+                } else if typing {
                     if self.view != View::Library {
                         self.nav.focus_first = true;
                     }
@@ -172,6 +194,7 @@ impl App {
                 self.open_view(View::Library, false);
             } else if !self.lib.search.is_empty() {
                 self.lib.search.clear();
+                self.lib.pre_search_selected = None;
             } else {
                 self.lib.selected = None;
             }
@@ -195,14 +218,40 @@ impl App {
             self.nav.focus_first = true;
             return;
         }
-        // Down from the library's top bar goes back to the grid.
+        // Down from the library's top bar (including search) drops straight onto a visible
+        // game card so filtered results are immediately highlighted and playable.
         if self.view == View::Library && fire & pad::DOWN != 0 && focused.is_some_and(|f| self.lib.top_bar_ids.contains(&f)) {
             if let Some(id) = focused {
                 ctx.memory_mut(|m| m.surrender_focus(id));
             }
+            self.lib.pre_search_selected = None;
+            self.ensure_visible_selection(None);
             return;
         }
         self.keys_for(raw, fire, &key);
+    }
+
+    /// Ensures `self.lib.selected` points to a currently visible game after leaving the
+    /// Library search box or top bar (preferring `preferred` if it is visible, otherwise
+    /// keeping the current selection if visible, else selecting the first visible game).
+    /// Clears selection if no games match so footer hints never target an invisible card.
+    pub(super) fn ensure_visible_selection(&mut self, preferred: Option<String>) {
+        let visible = self.visible();
+        if visible.is_empty() {
+            self.select_game(None);
+            return;
+        }
+        let keys: Vec<String> = visible.iter().map(|&i| store::key_of(&self.lib.entries[i].exe)).collect();
+        if let Some(pref) = preferred.filter(|k| keys.iter().any(|x| x == k)) {
+            self.select_game(Some(pref));
+            self.lib.scroll_to_selected = true;
+            return;
+        }
+        let cur_visible = self.lib.selected.as_ref().is_some_and(|k| keys.iter().any(|x| x == k));
+        if !cur_visible {
+            self.select_game(Some(keys[0].clone()));
+            self.lib.scroll_to_selected = true;
+        }
     }
 
     /// Recording the chord: two or more buttons (Home aside) held unchanged for a second
@@ -234,10 +283,12 @@ impl App {
         }
     }
 
-    /// The grid's own controller handling: the d-pad moves through the games, A plays.
+    /// The grid's own controller handling: the d-pad moves through the games, LT/RT
+    /// page-jump large libraries, and A plays.
     pub(super) fn grid_pad(&mut self, ctx: &egui::Context) {
         let fire = std::mem::take(&mut self.nav.pad_fire);
-        if fire == 0 {
+        let page_jump = std::mem::take(&mut self.nav.pad_page_jump);
+        if fire == 0 && page_jump == 0 {
             return;
         }
         let visible = self.visible();
@@ -253,7 +304,10 @@ impl App {
             return;
         }
         let mv = |d: i32| at.map_or(0, |a| (a as i32 + d).clamp(0, keys.len() as i32 - 1) as usize);
-        let next = if fire & pad::RIGHT != 0 {
+        let page_step = if self.settings.list_view { 8 } else { step * 2 };
+        let next = if page_jump != 0 {
+            Some(mv(page_jump.saturating_mul(page_step)))
+        } else if fire & pad::RIGHT != 0 {
             Some(mv(1))
         } else if fire & pad::LEFT != 0 {
             Some(mv(-1))
@@ -326,6 +380,7 @@ impl App {
             self.view_slide_dir = if new_idx >= old_idx { 1.0 } else { -1.0 };
             self.view_anim_at = Some(Instant::now());
             self.nav.focus_configure = false;
+            self.nav.pad_page_jump = 0;
             if self.view == View::Together {
                 self.together.clear_confirmations();
             }
@@ -520,11 +575,12 @@ impl App {
     /// and the library game count or version on the right.
     pub(super) fn bottom_bar(&mut self, ui: &mut egui::Ui) {
         let style = self.glyph_style();
+        let visible_count = if self.view == View::Library { self.visible().len() } else { 0 };
         let right = if self.view == View::Library {
             if self.lib.scanning {
                 t!("library.scanning").to_string()
             } else {
-                t!("library.count", n = self.visible().len())
+                t!("library.count", n = visible_count)
             }
         } else {
             format!("PeerParty v{}", env!("CARGO_PKG_VERSION"))
@@ -537,36 +593,45 @@ impl App {
             let mut hints: Vec<(Option<Glyph>, &str, &str)> = Vec::new();
             if self.input_stage.is_some() {
                 hints.push((Some(Glyph::South), "", t!("hint.select")));
-                hints.push((Some(Glyph::RStick), "", t!("hint.scroll")));
                 hints.push((Some(Glyph::East), "", t!("hint.back")));
+                hints.push((Some(Glyph::RStick), "", t!("hint.scroll")));
             } else if typing {
                 hints.push((Some(Glyph::East), "", t!("hint.back")));
             } else if grid {
+                // Ordered by priority so right-edge truncation in verbose locales at
+                // 1280×800 couch zoom always keeps primary actions visible.
                 hints.push((Some(Glyph::South), "", t!("hint.play")));
                 if self.lib.selected.is_some() {
                     hints.push((Some(Glyph::West), "", t!("hint.options")));
                 }
-                hints.push((Some(Glyph::Back), "", t!("shell.hint_search")));
-                hints.push((Some(Glyph::Lb), "", t!("hint.filter")));
-                hints.push((Some(Glyph::RStick), "", t!("hint.scroll")));
+                if !self.lib.search.is_empty() {
+                    hints.push((Some(Glyph::East), "", t!("common.clear")));
+                }
                 hints.push((Some(Glyph::North), "", next));
+                hints.push((Some(Glyph::Lb), "", t!("hint.filter")));
+                hints.push((Some(Glyph::Back), "", t!("shell.hint_search")));
+                let page_step = if self.settings.list_view { 8 } else { self.lib.grid_cols.max(1) * 2 };
+                if visible_count > page_step {
+                    hints.push((Some(Glyph::Rt), "", t!("hint.page")));
+                }
+                hints.push((Some(Glyph::RStick), "", t!("hint.scroll")));
             } else {
                 hints.push((Some(Glyph::South), "", t!("hint.select")));
+                hints.push((Some(Glyph::East), "", t!("hint.back")));
                 if self.view == View::Library
                     && self.lib.selected.is_some()
                     && !focused.is_some_and(|id| self.lib.top_bar_ids.contains(&id) || self.nav.shell_bar_ids.contains(&id))
                 {
                     hints.push((Some(Glyph::Start), "", t!("hint.play")));
                 }
+                if self.welcome.is_none() {
+                    hints.push((Some(Glyph::North), "", next));
+                }
                 if self.view == View::Settings {
                     hints.push((Some(Glyph::Lb), "", t!("hint.section")));
                 }
                 if self.welcome.is_none() {
                     hints.push((Some(Glyph::RStick), "", t!("hint.scroll")));
-                }
-                hints.push((Some(Glyph::East), "", t!("hint.back")));
-                if self.welcome.is_none() {
-                    hints.push((Some(Glyph::North), "", next));
                 }
             }
             shell_chrome::bottom_hint_bar(ui, &hints, style, &right);
@@ -675,10 +740,52 @@ impl App {
         self.icons.poll(ctx);
         self.updates_tick(ctx);
         self.poll_steamos_install();
+        self.poll_pad_toasts();
         self.tick();
         #[cfg(not(windows))]
         self.sync_couch_zoom(ctx);
         self.remember_window(ctx);
+    }
+
+    /// Surfaces a subtle non-blocking toast when a controller connects (in any mode) or
+    /// disconnects (in couch / controller mode), gated by a zero-allocation generation
+    /// counter and a 2 s startup grace window so boot never spams notifications.
+    fn poll_pad_toasts(&mut self) {
+        let dev_gen = self.nav.pads.devices_gen();
+        if dev_gen == self.nav.known_pads_gen {
+            return;
+        }
+        self.nav.known_pads_gen = dev_gen;
+        let cur: Vec<(String, String)> = self
+            .nav
+            .pads
+            .devices()
+            .into_iter()
+            .map(|d| (d.id, d.label))
+            .collect();
+        let prev = std::mem::replace(&mut self.nav.known_pads, cur.clone());
+        if self.nav.started_at.elapsed() < Duration::from_secs(2) {
+            return;
+        }
+        if self.welcome.is_some()
+            || self.input_stage.is_some()
+            || self.snack.as_ref().is_some_and(|s| !s.ok)
+        {
+            return;
+        }
+        if let Some((_, name)) = cur.iter().find(|(id, _)| !prev.iter().any(|(pid, _)| pid == id)) {
+            self.say(t!("snack.pad_connected", name = name), true);
+        } else {
+            #[cfg(not(windows))]
+            let couch = self.couch_mode;
+            #[cfg(windows)]
+            let couch = false;
+            if (couch || self.nav.pad_mode)
+                && let Some((_, name)) = prev.iter().find(|(id, _)| !cur.iter().any(|(cid, _)| cid == id))
+            {
+                self.say(t!("snack.pad_disconnected", name = name), true);
+            }
+        }
     }
 
     /// Recomputes handheld / 10-foot UI zoom when a Linux / Steam Deck session docks to

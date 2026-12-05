@@ -47,6 +47,7 @@ hint.filter = Filter
 hint.select = Select
 hint.section = Section
 hint.scroll = Scroll
+hint.page = Page
 hint.back = Back
 hint.chord_held = {buttons} held
 hint.games_own_button = the game's own overlay button
@@ -187,6 +188,8 @@ snack.cant_save = Couldn't save {path}: {error}
 snack.invite_sent = The game is inviting everyone on your network
 snack.invite_none = No game took the invite. Switch to the game once, then try again
 snack.copied = Copied
+snack.pad_connected = {name} connected
+snack.pad_disconnected = {name} disconnected
 
 together.title = Players
 together.names_title = Players & names

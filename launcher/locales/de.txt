@@ -46,6 +46,7 @@ hint.filter = Filter
 hint.select = Auswählen
 hint.section = Bereich
 hint.scroll = Scrollen
+hint.page = Seite
 hint.back = Zurück
 hint.chord_held = {buttons} gehalten
 hint.games_own_button = die Overlay-Taste des Spiels
@@ -186,6 +187,8 @@ snack.cant_save = {path} konnte nicht gespeichert werden: {error}
 snack.invite_sent = Das Spiel lädt alle in deinem Netzwerk ein
 snack.invite_none = Kein Spiel hat die Einladung angenommen. Wechsle einmal zum Spiel und versuch es dann noch einmal
 snack.copied = Kopiert
+snack.pad_connected = {name} verbunden
+snack.pad_disconnected = {name} getrennt
 
 together.title = Spieler
 together.names_title = Spieler & Namen

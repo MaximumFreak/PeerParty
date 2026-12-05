@@ -783,3 +783,55 @@ fn handheld_zoom_and_steam_osk_rules() {
     assert!(couch_physical_width(200.0, 1.0).is_none());
     assert!(couch_physical_width(f32::NAN, 1.0).is_none());
 }
+
+#[test]
+fn library_controller_page_jump_and_search_selection_flow() {
+    let ctx = egui::Context::default();
+    let mut app = App::with(ctx.clone(), Settings { onboarded: true, ..Settings::default() }, false);
+    app.lib.scanned = (0..20).map(|i| game(&format!("Game {i:02}"), Source::Folder)).collect();
+    app.rebuild();
+    app.lib.category = Category::All;
+    app.lib.grid_cols = 4;
+
+    // Grid RT jumps forward by 2 rows (8 games), LT jumps back.
+    let k0 = store::key_of(&app.lib.entries[0].exe);
+    let k8 = store::key_of(&app.lib.entries[8].exe);
+    let k16 = store::key_of(&app.lib.entries[16].exe);
+    app.select_game(Some(k0.clone()));
+    app.nav.pad_page_jump = 1;
+    app.grid_pad(&ctx);
+    assert_eq!(app.lib.selected.as_deref(), Some(k8.as_str()));
+    assert!(app.lib.scroll_to_selected);
+
+    app.lib.scroll_to_selected = false;
+    app.nav.pad_page_jump = 1;
+    app.grid_pad(&ctx);
+    assert_eq!(app.lib.selected.as_deref(), Some(k16.as_str()));
+
+    app.nav.pad_page_jump = -1;
+    app.grid_pad(&ctx);
+    assert_eq!(app.lib.selected.as_deref(), Some(k8.as_str()));
+
+    // List view RT jumps by 8 rows and clamps at the end.
+    app.settings.list_view = true;
+    app.nav.pad_page_jump = 2;
+    app.grid_pad(&ctx);
+    let k19 = store::key_of(&app.lib.entries[19].exe);
+    assert_eq!(app.lib.selected.as_deref(), Some(k19.as_str()));
+
+    // Search-to-results: if current selection is filtered out, ensure_visible_selection
+    // picks the first matching game; B-exit restores pre-search selection when visible.
+    app.lib.search = "Game 05".into();
+    app.ensure_visible_selection(None);
+    let k5 = store::key_of(&app.lib.entries[5].exe);
+    assert_eq!(app.lib.selected.as_deref(), Some(k5.as_str()));
+
+    app.lib.search.clear();
+    app.ensure_visible_selection(Some(k8.clone()));
+    assert_eq!(app.lib.selected.as_deref(), Some(k8.as_str()));
+
+    // Zero-result search clears selection so footer hints never target an invisible card.
+    app.lib.search = "NoSuchGameTitle".into();
+    app.ensure_visible_selection(None);
+    assert!(app.lib.selected.is_none());
+}

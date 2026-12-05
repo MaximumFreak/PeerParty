@@ -553,7 +553,7 @@ mod device {
         // Steam Deck's own virtual controller when another physical controller is connected.
         if bus == 0x06
             && product.to_ascii_lowercase().contains("microsoft x-box")
-            && list.lock().unwrap().iter().any(|h| h.alive.load(Ordering::Relaxed) && h.bus != 0x06 && h.vid == vid && h.pid == pid)
+            && list.lock().unwrap().iter().any(|h| h.alive.load(Ordering::Acquire) && h.bus != 0x06 && h.vid == vid && h.pid == pid)
         {
             return;
         }
@@ -627,6 +627,9 @@ mod device {
                     n if n < 0 => break,
                     _ => {}
                 }
+                if ready.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                    break;
+                }
                 let Ok(n) = file.read(&mut buf) else { break };
                 if n == 0 {
                     break;
@@ -637,7 +640,10 @@ mod device {
                     }
                 }
             }
-            alive.store(false, Ordering::Relaxed);
+            // Clear any held buttons/axes before marking dead so sleep/wake or sudden
+            // disconnects never leave a ghost button stuck in the UI or overlay.
+            *state.lock().unwrap_or_else(|e| e.into_inner()) = crate::host::pad::State::default();
+            alive.store(false, Ordering::Release);
         };
         if !threads.spawn("peerparty-pad-evdev", read) {
             // Stopping, or no thread: the device (closed with the unrun reader) isn't read.

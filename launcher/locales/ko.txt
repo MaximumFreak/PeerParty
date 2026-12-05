@@ -44,6 +44,7 @@ hint.filter = 필터
 hint.select = 선택
 hint.section = 섹션
 hint.scroll = 스크롤
+hint.page = 페이지
 hint.back = 뒤로
 hint.chord_held = {buttons} 길게 누르기
 hint.games_own_button = 게임 자체의 오버레이 버튼
@@ -181,6 +182,8 @@ snack.cant_save = {path}을(를) 저장하지 못했습니다: {error}
 snack.invite_sent = 게임이 네트워크의 모든 사람을 초대하고 있습니다
 snack.invite_none = 초대를 받은 게임이 없습니다. 게임으로 한 번 전환한 뒤 다시 시도하세요
 snack.copied = 복사함
+snack.pad_connected = {name} 연결됨
+snack.pad_disconnected = {name} 연결 해제됨
 
 together.title = 플레이어
 together.names_title = 플레이어와 이름
