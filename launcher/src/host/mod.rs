@@ -4360,6 +4360,10 @@ impl SessionHost {
         p.nav.pads_held = held.then(Instant::now);
         p.nav.game_asked = None;
         p.render.hide_toast_window();
+        #[cfg(windows)]
+        if let Some(c) = self.compositor.as_mut() {
+            c.set_pane_toast(i, None);
+        }
         if i == self.focus {
             self.nav.shift = down(VK_SHIFT);
             self.nav.esc_down = down(VK_ESCAPE);
@@ -4730,29 +4734,61 @@ impl SessionHost {
         self.use_ingame_for(self.focus)
     }
 
-    /// Each copy's corner notifications, over its own pane, while its overlay is closed.
+    /// Each copy's corner notifications, inside its own pane, while its overlay is closed.
     fn frame_toasts(&mut self) {
         let front = self.in_front();
+        let shell_open = self.shell_active();
         let time = self.started.elapsed().as_secs_f64();
         let scale = self.prefs.overlay_scale;
         for i in 0..self.panes.len() {
             if self.panes[i].visible {
+                #[cfg(windows)]
+                if let Some(c) = self.compositor.as_mut() {
+                    c.set_pane_toast(i, None);
+                }
                 continue;
             }
             if self.instances[i].gone || !self.panes[i].overlay.has_toasts() {
                 self.panes[i].render.hide_toast_window();
+                #[cfg(windows)]
+                if let Some(c) = self.compositor.as_mut() {
+                    c.set_pane_toast(i, None);
+                }
                 self.panes[i].toasts_held = None;
                 if let Some(f) = self.instances[i].frame.as_mut() {
                     f.hide();
                 }
                 continue;
             }
-            // A toast in a window of its own is topmost: while another program is in
-            // front it would sit over that program, so it waits (one drawn inside the
-            // game goes wherever the game goes), and the time away doesn't count against
-            // it (the last three are kept).
+            // In composited split screen, draw toasts inside each pane in Layer 1 so they
+            // scale with the pane and stay under the Shell UI / Layout Studio.
+            #[cfg(windows)]
+            if self.compositor.as_ref().is_some_and(|c| c.has_gpu_toast(i)) {
+                self.panes[i].toasts_held = None;
+                let Some(r) = self.pane_rect(i) else {
+                    self.panes[i].render.hide_toast_window();
+                    if let Some(c) = self.compositor.as_mut() {
+                        c.set_pane_toast(i, None);
+                    }
+                    continue;
+                };
+                let update = {
+                    let p = &mut self.panes[i];
+                    p.render.toasts_compositor(&mut p.overlay, r, scale, time)
+                };
+                if let Some(update) = update
+                    && let Some(c) = self.compositor.as_mut()
+                {
+                    c.set_pane_toast(i, update);
+                }
+                continue;
+            }
+            // A toast in a window of its own is topmost: while another program or the
+            // split-screen shell UI is in front it would sit over it, so it waits (one
+            // drawn inside the game goes wherever the game goes), and the time away
+            // doesn't count against it (the last three are kept).
             let ingame = self.use_ingame_for(i);
-            if !(ingame && self.instances[i].frame.is_some()) && !front {
+            if !(ingame && self.instances[i].frame.is_some()) && (!front || shell_open) {
                 let p = &mut self.panes[i];
                 p.render.hide_toast_window();
                 let now = Instant::now();

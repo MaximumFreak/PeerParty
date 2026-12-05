@@ -236,12 +236,26 @@ impl StageTransform {
     }
 }
 
+/// Premultiplied BGRA8 corner toast bitmap positioned inside a pane's un-zoomed rect.
+pub struct PaneToast {
+    /// Top-left offset in pixels relative to the pane's un-zoomed rect.
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    /// Premultiplied BGRA8 pixels (`width * height * 4` bytes).
+    pub bgra: Vec<u8>,
+}
+
 /// What a pane shows: where, its source UV crop, draw Z-order, clockwise 90° rotation,
 /// whether CAS sharpening applies when upscaled, from which ring, which textures, and
 /// optional input SHM for multi-mouse GPU virtual cursor rendering.
 #[derive(Clone)]
 pub struct PaneDraw {
     pub dest: PaneRect,
+    /// Un-zoomed display pane rect on this monitor (for positioning per-pane overlays
+    /// such as corner toasts inside the pane even before the first game frame arrives).
+    pub pane: PaneRect,
     /// Source UV sub-rectangle `[u0, v0, u1, v1]` in `0.0..=1.0` (`FULL_UV` for Fit/Stretch,
     /// centered crop for `PaneFit::Fill`).
     pub uv: [f32; 4],
@@ -258,6 +272,8 @@ pub struct PaneDraw {
     pub input: Option<Arc<super::input_hub::InputMapping>>,
     /// RGBA player accent color used for the built-in fallback cursor outline.
     pub accent: [u8; 4],
+    /// Optional per-pane corner toast drawn inside this pane in Layer 1 (under Shell UI).
+    pub toast: Option<Arc<PaneToast>>,
 }
 
 impl PartialEq for PaneDraw {
@@ -277,7 +293,13 @@ impl PartialEq for PaneDraw {
             (None, None) => true,
             _ => false,
         };
+        let same_toast = match (&self.toast, &o.toast) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
         self.dest == o.dest
+            && self.pane == o.pane
             && self.uv == o.uv
             && self.z == o.z
             && self.rotation == o.rotation
@@ -286,6 +308,7 @@ impl PartialEq for PaneDraw {
             && same(&self.ring, &o.ring)
             && same_surface
             && same_input
+            && same_toast
     }
 }
 
@@ -495,6 +518,11 @@ impl Gpu {
     /// Whether pane `i` is drawn here (its thumbnail hidden).
     pub fn live(&self, i: usize) -> bool {
         self.shared.live.lock().unwrap_or_else(|e| e.into_inner()).get(i).copied().unwrap_or(false)
+    }
+
+    /// Whether the GPU device itself failed to initialize.
+    pub fn device_failed(&self) -> bool {
+        self.shared.device_failed.load(Ordering::Acquire)
     }
 
     /// Whether pane `i` (or the GPU device itself) failed to open/draw its frames.
@@ -913,6 +941,14 @@ float4 ps(V i) : SV_Target {
 }
 float4 cursor_ps(V i) : SV_Target {
     float4 c = t.Sample(s, i.uv);
+    if (input == 1) {
+        if (output == 1) {
+            if (c.a <= 0.0001) return float4(0, 0, 0, 0);
+            float3 straight = saturate(c.rgb / c.a);
+            return float4(srgb_decode(straight) * sdr_white * c.a, c.a);
+        }
+        return c;
+    }
     float3 rgb = output == 1 ? srgb_decode(c.rgb) * sdr_white : c.rgb;
     return float4(rgb * c.a, c.a);
 }
@@ -1820,30 +1856,33 @@ impl Renderer {
         order.sort_by_key(|&i| (panes[i].draw.z, i));
         let mut drawn = Vec::new();
         for &i in &order {
-            let p = &panes[i];
-            let (Some(o), Some(&Some((slot, ready)))) = (p.shown(), take.get(i)) else { continue };
-            let d = match stage {
-                Some(st) => st.map_rect(p.draw.dest),
-                None => p.draw.dest,
-            };
-            if d.width == 0 || d.height == 0 {
-                continue;
+            if let (Some(o), Some(&Some((slot, ready)))) = (panes[i].shown(), take.get(i)) {
+                let p = &panes[i];
+                let d = match stage {
+                    Some(st) => st.map_rect(p.draw.dest),
+                    None => p.draw.dest,
+                };
+                if d.width > 0 && d.height > 0 {
+                    if ready > 0 && !o.pixels {
+                        // ID3D11DeviceContext4::Wait (148): the GPU waits for the copy's frame.
+                        vcall!(self.ctx4, 148, fn(usize, u64) -> i32, o.content, ready);
+                    }
+                    let vp: [f32; 6] = [d.x as f32, d.y as f32, d.width as f32, d.height as f32, 0.0, 1.0];
+                    vcall!(ctx, 44, fn(u32, *const [f32; 6]) -> (), 1, &vp);
+                    let params = self.display.params(o.input, p.draw.uv, o.surface.size, d, p.draw.sharpen, p.draw.rotation);
+                    if self.params != Some(params) {
+                        // ID3D11DeviceContext::UpdateSubresource is slot 48.
+                        vcall!(ctx, 48, fn(usize, u32, usize, *const PaneParams, u32, u32) -> (), self.cb, 0, 0, &params, 0, 0);
+                        self.params = Some(params);
+                    }
+                    vcall!(ctx, 8, fn(u32, u32, *const usize) -> (), 0, 1, &o.srv[if o.pixels { 0 } else { slot }]);
+                    vcall!(ctx, 13, fn(u32, u32) -> (), 4, 0);
+                    drawn.push((i, slot));
+                }
             }
-            if ready > 0 && !o.pixels {
-                // ID3D11DeviceContext4::Wait (148): the GPU waits for the copy's frame.
-                vcall!(self.ctx4, 148, fn(usize, u64) -> i32, o.content, ready);
+            if panes[i].draw.toast.is_some() {
+                self.draw_pane_toast(&mut panes[i], stage);
             }
-            let vp: [f32; 6] = [d.x as f32, d.y as f32, d.width as f32, d.height as f32, 0.0, 1.0];
-            vcall!(ctx, 44, fn(u32, *const [f32; 6]) -> (), 1, &vp);
-            let params = self.display.params(o.input, p.draw.uv, o.surface.size, d, p.draw.sharpen, p.draw.rotation);
-            if self.params != Some(params) {
-                // ID3D11DeviceContext::UpdateSubresource is slot 48.
-                vcall!(ctx, 48, fn(usize, u32, usize, *const PaneParams, u32, u32) -> (), self.cb, 0, 0, &params, 0, 0);
-                self.params = Some(params);
-            }
-            vcall!(ctx, 8, fn(u32, u32, *const usize) -> (), 0, 1, &o.srv[if o.pixels { 0 } else { slot }]);
-            vcall!(ctx, 13, fn(u32, u32) -> (), 4, 0);
-            drawn.push((i, slot));
         }
         // Layer 2: GPU `egui` overlay / Layout Studio / Input Stage (native HDR-aware).
         if let (Some(egui), Some(layer)) = (self.egui.as_mut(), overlay) {
@@ -1874,6 +1913,80 @@ impl Renderer {
         let null = 0usize;
         vcall!(ctx, 8, fn(u32, u32, *const usize) -> (), 0, 1, &null);
         drawn
+    }
+
+    /// Ensures `pane.toast_tex` matches `pane.draw.toast` and returns its SRV.
+    fn sync_toast_tex(&self, pane: &mut Pane) -> Option<usize> {
+        let Some(toast) = pane.draw.toast.as_ref() else {
+            pane.toast_tex = None;
+            return None;
+        };
+        if let Some(cur) = pane.toast_tex.as_ref().filter(|c| Arc::ptr_eq(&c.src, toast)) {
+            return Some(cur.srv);
+        }
+        let (tex, srv) = self.upload_cursor_tex(toast.width, toast.height, &toast.bgra)?;
+        pane.toast_tex = Some(ToastTex { tex, srv, src: Arc::clone(toast) });
+        Some(srv)
+    }
+
+    /// Draws a pane's corner toast inside its pane rect in Layer 1 (zoomed with `stage`
+    /// and clipped to the pane so it never overlaps Shell UI or neighbouring panes).
+    fn draw_pane_toast(&mut self, pane: &mut Pane, stage: Option<StageTransform>) {
+        let pr = pane.draw.pane;
+        if pr.width == 0 || pr.height == 0 {
+            return;
+        }
+        let Some((tx, ty, tw, th)) = pane.draw.toast.as_ref().map(|t| (t.x, t.y, t.width, t.height)) else {
+            return;
+        };
+        let pane_clip = match stage {
+            Some(st) => st.map_rect(pr),
+            None => pr,
+        };
+        if pane_clip.width == 0 || pane_clip.height == 0 {
+            return;
+        }
+        let raw = PaneRect { x: pr.x.saturating_add(tx), y: pr.y.saturating_add(ty), width: tw, height: th };
+        let td = match stage {
+            Some(st) => st.map_rect(raw),
+            None => raw,
+        };
+        if td.width == 0 || td.height == 0 {
+            return;
+        }
+        let Some(srv) = self.sync_toast_tex(pane) else { return };
+        let ctx = self.ctx;
+        let toast_params = PaneParams {
+            input: 1,
+            output: u32::from(self.display.hdr),
+            sdr_white: self.display.sdr_white,
+            hdr_white: HDR_WHITE_NITS,
+            uv_rect: [0.0, 0.0, 1.0, 1.0],
+            src_inv: [0.0, 0.0],
+            sharpen: 0.0,
+            rotation: 0,
+        };
+        vcall!(ctx, 35, fn(usize, *const f32, u32) -> (), self.cursor_blend, [0f32; 4].as_ptr(), 0xffff_ffff);
+        vcall!(ctx, 9, fn(usize, usize, u32) -> (), self.cursor_ps, 0, 0);
+        vcall!(ctx, 43, fn(usize) -> (), self.raster_scissor);
+        let scissor = [
+            pane_clip.x.max(0),
+            pane_clip.y.max(0),
+            pane_clip.x.saturating_add(i32::try_from(pane_clip.width).unwrap_or(i32::MAX)).max(0),
+            pane_clip.y.saturating_add(i32::try_from(pane_clip.height).unwrap_or(i32::MAX)).max(0),
+        ];
+        vcall!(ctx, 45, fn(u32, *const [i32; 4]) -> (), 1, &scissor);
+        vcall!(ctx, 48, fn(usize, u32, usize, *const PaneParams, u32, u32) -> (), self.cb, 0, 0, &toast_params, 0, 0);
+        let vp: [f32; 6] = [td.x as f32, td.y as f32, td.width as f32, td.height as f32, 0.0, 1.0];
+        vcall!(ctx, 44, fn(u32, *const [f32; 6]) -> (), 1, &vp);
+        vcall!(ctx, 8, fn(u32, u32, *const usize) -> (), 0, 1, &srv);
+        vcall!(ctx, 13, fn(u32, u32) -> (), 4, 0);
+        // Restore Layer 1 game-pane state for any subsequent panes in `order`.
+        vcall!(ctx, 35, fn(usize, *const f32, u32) -> (), self.blend, [0f32; 4].as_ptr(), 0xffff_ffff);
+        vcall!(ctx, 9, fn(usize, usize, u32) -> (), self.ps, 0, 0);
+        vcall!(ctx, 43, fn(usize) -> (), self.raster);
+        vcall!(ctx, 45, fn(u32, usize) -> (), 0, 0);
+        self.params = None;
     }
 
     /// Uploads a BGRA8 cursor image (`w x h`) into a dynamic D3D11 texture + SRV.
@@ -2226,6 +2339,20 @@ fn fallback_arrow_bgra(accent: [u8; 4]) -> Vec<u8> {
     out
 }
 
+/// Cached GPU texture for a pane's corner toast bitmap.
+struct ToastTex {
+    tex: usize,
+    srv: usize,
+    src: Arc<PaneToast>,
+}
+
+impl Drop for ToastTex {
+    fn drop(&mut self) {
+        release(self.srv);
+        release(self.tex);
+    }
+}
+
 /// A pane on the drawing thread.
 struct Pane {
     draw: PaneDraw,
@@ -2243,6 +2370,8 @@ struct Pane {
     cursor_tex: Option<CursorTex>,
     /// Last `FastMouseBlock::generation()` drawn for this pane.
     last_cursor_gen: u32,
+    /// Cached GPU texture for `draw.toast`.
+    toast_tex: Option<ToastTex>,
 }
 
 impl Default for Pane {
@@ -2250,6 +2379,7 @@ impl Default for Pane {
         Pane {
             draw: PaneDraw {
                 dest: PaneRect { x: 0, y: 0, width: 0, height: 0 },
+                pane: PaneRect { x: 0, y: 0, width: 0, height: 0 },
                 uv: FULL_UV,
                 z: 0,
                 rotation: 0,
@@ -2258,6 +2388,7 @@ impl Default for Pane {
                 surface: None,
                 input: None,
                 accent: [0x5b, 0x8d, 0xef, 0xff],
+                toast: None,
             },
             opened: None,
             previous: None,
@@ -2266,6 +2397,7 @@ impl Default for Pane {
             shown: Shown::default(),
             cursor_tex: None,
             last_cursor_gen: 0,
+            toast_tex: None,
         }
     }
 }
@@ -2338,6 +2470,7 @@ fn reset_gpu(panes: &mut [Pane]) {
         p.failed = None;
         p.failed_on = None;
         p.cursor_tex = None;
+        p.toast_tex = None;
     }
 }
 
@@ -2556,6 +2689,9 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
                             r.header().stop_reading();
                         }
                     }
+                    if d.toast.is_none() {
+                        p.toast_tex = None;
+                    }
                     p.draw = d.clone();
                 }
                 dirty = true;
@@ -2607,7 +2743,7 @@ fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occl
             dirty = true;
         }
         let size_override = unpack_size_override(override_packed);
-        let has_ui = underlay.is_some() || overlay.is_some();
+        let has_ui = underlay.is_some() || overlay.is_some() || panes.iter().any(|p| p.draw.toast.is_some());
         // A device on the copies' adapter (or default adapter when GPU UI is active).
         if gpu.is_none()
             && let Some(luid) = prefer.take().or_else(|| {
@@ -3055,7 +3191,7 @@ mod tests {
         // Test window isn't shown on an interactive desktop (and may run on an isolated
         // non-input desktop where Present returns DXGI_STATUS_OCCLUDED).
         let gpu = Gpu::start_for_test(hwnd).expect("the drawing thread");
-        gpu.set(vec![PaneDraw { dest: PaneRect { x: 0, y: 0, width: 128, height: 64 }, uv: FULL_UV, z: 0, rotation: 0, sharpen: true, ring: Some(ring.clone()), surface: Some(surface), input: None, accent: [0xff; 4] }]);
+        gpu.set(vec![PaneDraw { dest: PaneRect { x: 0, y: 0, width: 128, height: 64 }, pane: PaneRect { x: 0, y: 0, width: 128, height: 64 }, uv: FULL_UV, z: 0, rotation: 0, sharpen: true, ring: Some(ring.clone()), surface: Some(surface), input: None, accent: [0xff; 4], toast: None }]);
         let start = std::time::Instant::now();
         while !(gpu.live(0) && ring.header().presents.load(Ordering::SeqCst) > 0) {
             assert!(start.elapsed().as_secs() < 10, "drawn within 10 s");
@@ -3089,7 +3225,7 @@ mod tests {
         r.display = Display::SDR;
         let s2 = Arc::new(surface_again(&m));
         let mut pane = Pane::default();
-        pane.draw = PaneDraw { dest: PaneRect { x: 32, y: 16, width: 64, height: 32 }, uv: FULL_UV, z: 0, rotation: 0, sharpen: true, ring: None, surface: Some(s2.clone()), input: None, accent: [0xff; 4] };
+        pane.draw = PaneDraw { dest: PaneRect { x: 32, y: 16, width: 64, height: 32 }, pane: PaneRect { x: 32, y: 16, width: 64, height: 32 }, uv: FULL_UV, z: 0, rotation: 0, sharpen: true, ring: None, surface: Some(s2.clone()), input: None, accent: [0xff; 4], toast: None };
         pane.opened = r.open(&s2);
         assert!(pane.opened.is_some(), "the textures open on the window's device");
         let target_desc = TexDesc { width: 128, height: 64, mips: 1, array: 1, format: 87, samples: 1, quality: 0, usage: 0, bind: 0x20, cpu: 0, misc: 0 };
@@ -3205,7 +3341,7 @@ mod tests {
         r.params = None;
         let s = Arc::new(surface_again(&sets[set].0));
         let mut pane = Pane::default();
-        pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 16, height: 16 }, uv: FULL_UV, z: 0, rotation: 0, sharpen: false, ring: None, surface: Some(s.clone()), input: None, accent: [0xff; 4] };
+        pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 16, height: 16 }, pane: PaneRect { x: 0, y: 0, width: 16, height: 16 }, uv: FULL_UV, z: 0, rotation: 0, sharpen: false, ring: None, surface: Some(s.clone()), input: None, accent: [0xff; 4], toast: None };
         pane.opened = r.open(&s);
         assert!(pane.opened.is_some(), "set {set} opens");
         let desc = TexDesc { width: 16, height: 16, mips: 1, array: 1, format, samples: 1, quality: 0, usage: 0, bind: 0x20, cpu: 0, misc: 0 };
@@ -3330,7 +3466,7 @@ mod tests {
         let mut r = Renderer::new(hwnd, default_luid().expect("an adapter")).expect("a renderer");
         r.display = Display::SDR;
         let mut pane = Pane::default();
-        pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 16, height: 16 }, uv: FULL_UV, z: 0, rotation: 0, sharpen: false, ring: None, surface: Some(s.clone()), input: None, accent: [0xff; 4] };
+        pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 16, height: 16 }, pane: PaneRect { x: 0, y: 0, width: 16, height: 16 }, uv: FULL_UV, z: 0, rotation: 0, sharpen: false, ring: None, surface: Some(s.clone()), input: None, accent: [0xff; 4], toast: None };
         pane.opened = r.open(&s);
         let o = pane.opened.as_mut().expect("its texture");
         assert!(o.pixels);
@@ -3440,7 +3576,7 @@ mod tests {
         r.upload(pane.opened.as_mut().unwrap(), 0, 1);
 
         // Draw with CAS OFF (plain bilinear).
-        pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 32, height: 32 }, uv: FULL_UV, z: 0, rotation: 0, sharpen: false, ring: None, surface: Some(s.clone()), input: None, accent: [0xff; 4] };
+        pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 32, height: 32 }, pane: PaneRect { x: 0, y: 0, width: 32, height: 32 }, uv: FULL_UV, z: 0, rotation: 0, sharpen: false, ring: None, surface: Some(s.clone()), input: None, accent: [0xff; 4], toast: None };
         r.draw(rtv, std::slice::from_mut(&mut pane), &[Some((0, 0))]);
         let plain = read(&r, target, 32, 32);
 
@@ -3503,7 +3639,7 @@ mod tests {
         assert!(!frames.is_null());
         let mut r = Renderer::new(hwnd, luid_of(surface.textures[0]).unwrap()).expect("renderer");
         let mut pane = Pane::default();
-        pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 32, height: 32 }, uv: FULL_UV, z: 0, rotation: 0, sharpen: false, ring: Some(ring.clone()), surface: Some(surface.clone()), input: None, accent: [0xff; 4] };
+        pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 32, height: 32 }, pane: PaneRect { x: 0, y: 0, width: 32, height: 32 }, uv: FULL_UV, z: 0, rotation: 0, sharpen: false, ring: Some(ring.clone()), surface: Some(surface.clone()), input: None, accent: [0xff; 4], toast: None };
         pane.opened = r.open(&surface);
         assert!(pane.opened.is_some());
 
