@@ -608,7 +608,7 @@ struct SessionHost {
     kbm_seen: KbmSeen,
     /// Interactive Layout Studio canvas drawn live over the compositor panes.
     layout_studio: LayoutStudio,
-    /// Unified Zoom-Out Top-Tab Shell (`Session` · `Layout` · `Inputs` · `Performance` · `Play Together` · `Settings`).
+    /// Unified Zoom-Out Top-Tab Shell (`Library` · `Players` · `Settings` | `Layout` · `Inputs` · `Performance`).
     shell_ui: shell_ui::ShellUi,
     /// When the Unified Shell was last opened via Xbox / Guide button (used to detect
     /// concurrent Xbox Game Bar popups and avoid transient focus-loss auto-closes).
@@ -616,6 +616,9 @@ struct SessionHost {
     /// True while the Unified Shell stays visible underneath a foreground popup (such as a
     /// startup dialog or splash screen): keyboard/mouse capture is released to that window.
     shell_unfocused: bool,
+    /// Hook messages queued until the Unified Shell finishes closing and releases input capture
+    /// (e.g. `HostMsg::Paste` or code-invite `HostMsg::Accept` that type keys into the game).
+    pending_after_shell_close: Vec<(usize, HostMsg)>,
     /// Live ~2 Hz performance telemetry & issue detector for the `Performance` tab.
     perf: perf::PerfMonitor,
     /// Per-copy WASAPI audio mute controller.
@@ -964,6 +967,7 @@ impl SessionHost {
             shell_ui: shell_ui::ShellUi::new(UNIFIED_SHELL_MODE.load(std::sync::atomic::Ordering::Acquire)),
             shell_opened_by_guide_at: None,
             shell_unfocused: false,
+            pending_after_shell_close: Vec::new(),
             perf: perf::PerfMonitor::default(),
             audio: AudioMixer::new(),
             audio_refresh: Instant::now(),
@@ -1470,6 +1474,16 @@ impl SessionHost {
         self.nav.keys_down = [true; 4];
         let _ = input::take_hotkey();
         self.update_capture();
+        for (ci, msg) in std::mem::take(&mut self.pending_after_shell_close) {
+            if self.instances.get(ci).is_some_and(|c| !c.gone) {
+                if matches!(msg, HostMsg::Paste | HostMsg::Accept { .. }) && ci != self.focus {
+                    self.set_focus(ci);
+                }
+                if let Some(inst) = self.instances.get(ci).filter(|c| !c.gone) {
+                    inst.send(&msg);
+                }
+            }
+        }
         let line = format!("session: unified shell closed ({why}); resumed live play");
         crate::launch::shell_note(&line);
         self.cur().send(&HostMsg::Note { text: line });
@@ -1901,22 +1915,20 @@ impl SessionHost {
         let mut invites = Vec::new();
         for (ci, inst) in self.instances.iter().enumerate() {
             for inv in &inst.state.pending {
-                invites.push(shell_ui::ShellInviteRow { copy_idx: ci, seq: inv.id, from: inv.from.clone() });
+                invites.push(shell_ui::ShellInviteRow {
+                    copy_idx: ci,
+                    seq: inv.id,
+                    from: inv.from.clone(),
+                    name: inv.name.clone(),
+                    kind: inv.kind.clone(),
+                    code: inv.code.clone(),
+                });
             }
         }
-        let peers: Vec<shell_ui::ShellPeerRow> = self
-            .cur()
-            .state
-            .peers
-            .iter()
-            .filter(|p| !p.this_pc)
-            .map(|p| shell_ui::ShellPeerRow {
-                id: p.id.clone(),
-                name: p.name.clone(),
-                remote: !p.via.is_empty() && p.via != "lan",
-                in_lobby: !p.status.is_empty(),
-            })
-            .collect();
+        let game = self.cur().state.clone();
+        let copies: Vec<ui::GameState> = self.instances.iter().map(|i| i.state.clone()).collect();
+        let focus_copy = self.focus.min(copies.len().saturating_sub(1));
+        let firewall = self.panes.get(self.focus).and_then(|p| p.overlay.firewall.clone());
         let fps_cap_u16 = match self.fps_cap {
             crate::launch::FpsCap::Fixed(n) => n,
             _ => 0,
@@ -1958,8 +1970,11 @@ impl SessionHost {
             player_count: self.instances.iter().filter(|i| !i.gone).count().max(1),
             total_players: self.total_count.max(self.instances.len()).max(1),
             players,
-            peers,
             invites,
+            game,
+            copies,
+            focus_copy,
+            firewall,
             room_code: (!self.prefs.room.is_empty()).then(|| self.prefs.room.clone()),
             voice_muted: !self.cur().state.mic_on,
             kbm_off: self.kbm_off,
@@ -2091,8 +2106,14 @@ impl SessionHost {
                         };
                     }
                     sync_field!(name);
+                    sync_field!(other_name);
+                    sync_field!(third_name);
+                    sync_field!(fourth_name);
+                    sync_field!(extra_names);
                     sync_field!(room);
                     sync_field!(public);
+                    sync_field!(public_name);
+                    sync_field!(public_voice);
                     sync_field!(internet);
                     sync_field!(auto_accept);
                     sync_field!(voice);
@@ -2153,12 +2174,22 @@ impl SessionHost {
                 }
                 ShellAction::ToggleMute(i) => self.apply_studio_action(StudioAction::ToggleMute(i)),
                 ShellAction::ToggleZoom(i) => self.apply_studio_action(StudioAction::ToggleZoom(i)),
-                ShellAction::ToggleVoiceMute => {
-                    let on = !self.cur().state.mic_on;
-                    self.cur().send(&HostMsg::Mic { on });
+                ShellAction::ToggleVoiceMute(ci) => {
+                    if let Some(inst) = self.instances.get_mut(ci) {
+                        let on = !inst.state.mic_on;
+                        inst.state.mic_on = on;
+                        inst.send(&HostMsg::Mic { on });
+                    }
                 }
                 ShellAction::AcceptInvite(ci, id) => {
-                    if let Some(inst) = self.instances.get(ci) {
+                    let is_code = self
+                        .instances
+                        .get(ci)
+                        .and_then(|inst| inst.state.pending.iter().find(|p| p.id == id))
+                        .is_some_and(|p| !p.code.is_empty());
+                    if is_code && self.shell_ui.is_visible() {
+                        self.pending_after_shell_close.push((ci, HostMsg::Accept { id }));
+                    } else if let Some(inst) = self.instances.get(ci) {
                         inst.send(&HostMsg::Accept { id });
                     }
                 }
@@ -2167,11 +2198,55 @@ impl SessionHost {
                         inst.send(&HostMsg::Decline { id });
                     }
                 }
-                ShellAction::InvitePeer(peer) => {
-                    self.cur().send(&HostMsg::Invite { to: Some(peer) });
+                ShellAction::InviteAll(ci) => {
+                    if let Some(inst) = self.instances.get(ci) {
+                        inst.send(&HostMsg::Invite { to: None });
+                    }
                 }
-                ShellAction::JoinPeer(peer) => {
-                    self.cur().send(&HostMsg::Join { peer });
+                ShellAction::InvitePeer { from_copy, peer_id } => {
+                    if let Some(inst) = self.instances.get(from_copy) {
+                        inst.send(&HostMsg::Invite { to: Some(peer_id) });
+                    }
+                }
+                ShellAction::JoinPeer { copy_idx, peer_id } => {
+                    if let Some(inst) = self.instances.get(copy_idx) {
+                        inst.send(&HostMsg::Join { peer: peer_id });
+                    }
+                }
+                ShellAction::PasteCode(ci) => {
+                    if self.shell_ui.is_visible() {
+                        self.pending_after_shell_close.push((ci, HostMsg::Paste));
+                    } else if let Some(inst) = self.instances.get(ci) {
+                        inst.send(&HostMsg::Paste);
+                    }
+                }
+                ShellAction::TogglePeerMute { copy_idx, peer_id, on } => {
+                    if let Some(inst) = self.instances.get_mut(copy_idx) {
+                        if let Some(p) = inst.state.peers.iter_mut().find(|p| p.id == peer_id) {
+                            p.muted = on;
+                        }
+                        inst.send(&HostMsg::Mute { peer: peer_id, on });
+                    }
+                }
+                ShellAction::BlockPeer { copy_idx, peer_id } => {
+                    if let Some(inst) = self.instances.get(copy_idx) {
+                        inst.send(&HostMsg::Block { peer: peer_id });
+                    }
+                }
+                ShellAction::UnblockPeer { copy_idx, peer_id } => {
+                    if let Some(inst) = self.instances.get(copy_idx) {
+                        inst.send(&HostMsg::Unblock { peer: peer_id });
+                    }
+                }
+                ShellAction::FixFirewall(public) => {
+                    if !self.firewall.fixing() {
+                        if desktop::exclusive_fullscreen() {
+                            self.shell_ui.show_toast(crate::t!("toast.fullscreen_fix"), crate::ui::theme::WARN);
+                        } else {
+                            self.finish_shell_close("Fix Firewall");
+                            self.firewall.fix(public);
+                        }
+                    }
                 }
                 ShellAction::SwapSeats(a, b) => {
                     self.swap_seat(b, a);
@@ -4140,10 +4215,10 @@ impl SessionHost {
         }
         for (i, why, home) in opens {
             // In split-screen sessions, summoning the overlay opens the Unified Zoom-Out
-            // Top-Tab Shell directly on the `Session` tab.
+            // Top-Tab Shell directly on the `Players` tab.
             if self.compositor.as_ref().is_some_and(|c| c.hwnd() != 0) {
                 if !self.shell_ui.is_visible() {
-                    self.open_shell(shell_ui::ShellTab::Session, &why, !home, home);
+                    self.open_shell(shell_ui::ShellTab::Players, &why, !home, home);
                 }
                 break;
             }
@@ -4613,6 +4688,10 @@ impl SessionHost {
         let f = self.focus;
         match self.firewall.tick(self.panes[f].overlay.state.lan_unreachable.is_some()) {
             Some(FirewallEvent::Fixed { message, ok }) => {
+                if self.shell_ui.is_visible() {
+                    let col = if ok { crate::ui::theme::GOOD } else { crate::ui::theme::WARN };
+                    self.shell_ui.show_toast(message.clone(), col);
+                }
                 let p = &mut self.panes[f];
                 if p.visible {
                     p.overlay.notice = Some((message, Instant::now() + Duration::from_secs(10)));

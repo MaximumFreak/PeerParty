@@ -4,8 +4,8 @@
 //! When summoned during a split-screen session (`Shift+Tab`, Guide chord, or `Ctrl+Alt+E`),
 //! the live Layer 1 game panes smoothly zoom out into a framed **Live Stage** via
 //! `StageTransform` (zero `WM_SIZE` sent to games!) while the unified PeerParty shell glides
-//! in with the exact same chrome, Library, Play Together, and Settings UI as out-of-game:
-//! `Session` · `Layout` · `Inputs` · `Performance` | `Library` · `Play Together` · `Settings`
+//! in with the exact same chrome, Library, Players, and Settings UI as out-of-game:
+//! `Library` · `Players` · `Settings` | `Layout` · `Inputs` · `Performance`
 //! plus live status pills, bottom hint bar, and `▶ Resume`.
 
 use std::time::{Duration, Instant};
@@ -82,20 +82,18 @@ struct SnapBack {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellTab {
     Library,
-    Together,
+    Players,
     Settings,
-    Session,
     Layout,
     Inputs,
     Performance,
 }
 
 impl ShellTab {
-    pub const ALL: [ShellTab; 7] = [
+    pub const ALL: [ShellTab; 6] = [
         ShellTab::Library,
-        ShellTab::Together,
+        ShellTab::Players,
         ShellTab::Settings,
-        ShellTab::Session,
         ShellTab::Layout,
         ShellTab::Inputs,
         ShellTab::Performance,
@@ -103,24 +101,22 @@ impl ShellTab {
 
     pub fn label(self) -> &'static str {
         match self {
-            ShellTab::Session => t!("shell.tab_session"),
             ShellTab::Layout => t!("shell.tab_layout"),
             ShellTab::Inputs => t!("shell.tab_inputs"),
             ShellTab::Performance => t!("shell.tab_performance"),
             ShellTab::Library => t!("nav.library"),
-            ShellTab::Together => t!("nav.together"),
+            ShellTab::Players => t!("nav.together"),
             ShellTab::Settings => t!("nav.settings"),
         }
     }
 
     pub fn icon(self) -> Icon {
         match self {
-            ShellTab::Session => Icon::People,
             ShellTab::Layout => Icon::Grid,
             ShellTab::Inputs => Icon::Gamepad,
             ShellTab::Performance => Icon::Bolt,
             ShellTab::Library => Icon::Library,
-            ShellTab::Together => Icon::Globe,
+            ShellTab::Players => Icon::People,
             ShellTab::Settings => Icon::Settings,
         }
     }
@@ -137,8 +133,11 @@ pub struct ShellSessionView {
     pub player_count: usize,
     pub total_players: usize,
     pub players: Vec<ShellPlayerRow>,
-    pub peers: Vec<ShellPeerRow>,
     pub invites: Vec<ShellInviteRow>,
+    pub game: super::ui::GameState,
+    pub copies: Vec<super::ui::GameState>,
+    pub focus_copy: usize,
+    pub firewall: Option<super::ui::Firewall>,
     pub room_code: Option<String>,
     pub voice_muted: bool,
     pub kbm_off: bool,
@@ -158,6 +157,23 @@ pub struct ShellSessionView {
     pub kbm_devices: Vec<KbmDeviceInfo>,
     pub pad_devices: Vec<DeviceInfo>,
     pub seated_pads: Vec<Vec<String>>,
+}
+
+impl ShellSessionView {
+    pub fn copy_state(&self, idx: usize) -> &super::ui::GameState {
+        self.copies.get(idx).unwrap_or(&self.game)
+    }
+
+    pub fn has_alerts(&self) -> bool {
+        let game_alert = |g: &super::ui::GameState| {
+            g.lan_unreachable.is_some_and(|n| n > 0)
+                || g.other_version > 0
+                || !g.layers_off.is_empty()
+        };
+        self.firewall.is_some()
+            || game_alert(&self.game)
+            || self.copies.iter().any(game_alert)
+    }
 }
 
 /// Per-pane visual rendering state used by the zoomed-out shell to draw crisp dark
@@ -182,17 +198,11 @@ pub struct ShellPlayerRow {
     pub zoomed: bool,
     #[allow(dead_code)]
     pub monitor: u8,
+    #[allow(dead_code)]
     pub input_label: String,
+    #[allow(dead_code)]
     pub has_pad: bool,
     pub pad_pressed: bool,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct ShellPeerRow {
-    pub id: String,
-    pub name: String,
-    pub remote: bool,
-    pub in_lobby: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -200,6 +210,9 @@ pub struct ShellInviteRow {
     pub copy_idx: usize,
     pub seq: u64,
     pub from: String,
+    pub name: String,
+    pub kind: String,
+    pub code: String,
 }
 
 /// Actions emitted by the unified shell back to `SessionHost` / the unified app loop.
@@ -212,11 +225,17 @@ pub enum ShellAction {
     SyncPrefs(Prefs, Prefs),
     ToggleMute(usize),
     ToggleZoom(usize),
-    ToggleVoiceMute,
+    ToggleVoiceMute(usize),
     AcceptInvite(usize, u64),
     DeclineInvite(usize, u64),
-    InvitePeer(String),
-    JoinPeer(String),
+    InviteAll(usize),
+    InvitePeer { from_copy: usize, peer_id: String },
+    JoinPeer { copy_idx: usize, peer_id: String },
+    PasteCode(usize),
+    TogglePeerMute { copy_idx: usize, peer_id: String, on: bool },
+    BlockPeer { copy_idx: usize, peer_id: String },
+    UnblockPeer { copy_idx: usize, peer_id: String },
+    FixFirewall(bool),
     #[allow(dead_code)]
     SwapSeats(usize, usize),
     #[allow(dead_code)]
@@ -263,8 +282,8 @@ pub fn compute_stage_rect(screen: Vec2, tab: ShellTab, t: f32) -> Rect {
             // drawer have 100% breathing room; tuck the stage cleanly behind the top bar.
             Rect::from_min_size(pos2(screen.x * 0.5, TOP_BAR_H), vec2(1.0, 1.0))
         }
-        ShellTab::Together | ShellTab::Settings => {
-            // Full Play Together & Settings pages get a generous right-side panel while the
+        ShellTab::Players | ShellTab::Settings => {
+            // Full Players & Settings pages get a generous right-side panel while the
             // live game stage stays clearly visible beside them.
             let pad = (screen.x * 0.022).clamp(16.0, 32.0);
             let top = TOP_BAR_H + 16.0;
@@ -523,6 +542,12 @@ pub struct ShellUi {
     inputs_any_active: bool,
     confirm_close: bool,
     confirm_close_focus: bool,
+    expanded_peer: Option<String>,
+    block_armed: Option<(String, Instant)>,
+    blocked_undo: Option<(usize, String, String, Instant)>,
+    conn_details_open: bool,
+    active_copy: usize,
+    active_copy_synced: bool,
     pub last_frame: Instant,
     dirty: bool,
     has_rendered_frame: bool,
@@ -548,7 +573,7 @@ impl ShellUi {
         let now = Instant::now();
         ShellUi {
             active: false,
-            tab: ShellTab::Session,
+            tab: ShellTab::Players,
             opening: false,
             stage_t: 0.0,
             visual_stage: None,
@@ -598,10 +623,16 @@ impl ShellUi {
             inputs_any_active: false,
             confirm_close: false,
             confirm_close_focus: false,
+            expanded_peer: None,
+            block_armed: None,
+            blocked_undo: None,
+            conn_details_open: false,
+            active_copy: 0,
+            active_copy_synced: false,
             last_frame: now.checked_sub(Duration::from_secs(1)).unwrap_or(now),
             dirty: false,
             has_rendered_frame: false,
-            last_tab: ShellTab::Session,
+            last_tab: ShellTab::Players,
             last_stage_px: None,
             last_screen_px: (0, 0),
             last_ppp_bits: 0,
@@ -668,7 +699,7 @@ impl ShellUi {
         self.last_cursor_icon
     }
 
-    /// True while the launch auto-zoom-in is still armed on the `Session` tab.
+    /// True while the launch auto-zoom-in is still armed on the `Players` tab.
     pub fn is_auto_zoom_pending(&self) -> bool {
         self.auto_zoom_pending
     }
@@ -706,14 +737,23 @@ impl ShellUi {
                 }))
     }
 
-    /// Next scheduled wakeup (e.g. a toast hold expiry or Layout Studio settle timer) so
-    /// long-delay wakeups never stall when the host sleeps between idle shell frames.
+    /// Next scheduled wakeup (e.g. a toast hold expiry, Players timer, or Layout Studio settle
+    /// timer) so long-delay wakeups never stall when the host sleeps between idle shell frames.
     pub fn next_wakeup(&self) -> Option<Instant> {
-        let studio = (self.tab == ShellTab::Layout).then(|| self.studio.notice_due()).flatten();
-        match (self.next_wakeup, studio) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
+        let mut due = self.next_wakeup;
+        let mut fold = |t: Option<Instant>| {
+            if let Some(at) = t {
+                due = Some(due.map_or(at, |d| d.min(at)));
+            }
+        };
+        if self.tab == ShellTab::Layout {
+            fold(self.studio.notice_due());
         }
+        if self.opening && self.tab == ShellTab::Players {
+            fold(self.block_armed.as_ref().map(|(_, at)| *at + Duration::from_secs(5)));
+            fold(self.blocked_undo.as_ref().map(|(_, _, _, at)| *at + Duration::from_secs(30)));
+        }
+        due
     }
 
     /// True when the shell has pending animations, egui tweens, or held directional repeat.
@@ -721,7 +761,7 @@ impl ShellUi {
         self.dirty
     }
 
-    fn show_toast(&mut self, text: impl Into<String>, color: Color32) {
+    pub fn show_toast(&mut self, text: impl Into<String>, color: Color32) {
         self.toast = Some(ShellToast { text: text.into(), color, at: Instant::now() });
         self.dirty = true;
     }
@@ -805,6 +845,8 @@ impl ShellUi {
             self.confirm_close = false;
             self.confirm_close_focus = false;
             self.dirty = true;
+        } else if self.block_armed.take().is_some() || self.expanded_peer.take().is_some() {
+            self.dirty = true;
         } else {
             *close_reason = Some("Esc");
         }
@@ -874,6 +916,8 @@ impl ShellUi {
         self.clear_inputs_interaction();
         self.confirm_close = false;
         self.confirm_close_focus = false;
+        self.expanded_peer = None;
+        self.block_armed = None;
         self.ctx.memory_mut(|m| {
             if let Some(id) = m.focused() {
                 m.surrender_focus(id);
@@ -890,7 +934,7 @@ impl ShellUi {
     /// Arms panel-first focus on the next frame so gamepad navigation lands directly on the
     /// first interactive control inside the active side panel rather than the top bar.
     fn arm_panel_focus(&mut self) {
-        if matches!(self.tab, ShellTab::Library | ShellTab::Together | ShellTab::Settings) {
+        if matches!(self.tab, ShellTab::Library | ShellTab::Settings) {
             self.ensure_app().request_embedded_focus();
             self.focus_panel = false;
         } else if self.tab == ShellTab::Layout {
@@ -900,7 +944,7 @@ impl ShellUi {
         }
     }
 
-    /// Opens the unified shell immediately in framed `Session` launch mode (`stage_t = 1.0`,
+    /// Opens the unified shell immediately in framed `Players` launch mode (`stage_t = 1.0`,
     /// zero jump from the desktop launching bridge) and arms automatic zoom-in once the
     /// live game panes start rendering.
     #[allow(clippy::too_many_arguments)]
@@ -915,12 +959,12 @@ impl ShellUi {
         cursor_rel_px: Option<(i32, i32)>,
         initial_pad: u32,
     ) {
-        self.open(ShellTab::Session, slots, sync, animations, screen_px, dpi_scale, overlay_scale, cursor_rel_px, initial_pad, true);
+        self.open(ShellTab::Players, slots, sync, animations, screen_px, dpi_scale, overlay_scale, cursor_rel_px, initial_pad, true);
         self.stage_t = 1.0;
         let w = screen_px.0.max(1);
         let h = screen_px.1.max(1);
         let screen = vec2(w as f32 / self.ppp, h as f32 / self.ppp);
-        self.visual_stage = Some(compute_stage_rect(screen, ShellTab::Session, 1.0));
+        self.visual_stage = Some(compute_stage_rect(screen, ShellTab::Players, 1.0));
         self.stage_gliding = false;
         self.auto_zoom_pending = true;
         self.launch_started = Some(Instant::now());
@@ -996,6 +1040,7 @@ impl ShellUi {
         self.mouse_logged = false;
         self.confirm_close = false;
         self.confirm_close_focus = false;
+        self.active_copy_synced = false;
         self.clear_inputs_interaction();
         self.esc_prev = super::desktop::key_down(0x1B);
         let dummy = super::desktop::Rect { left: 0, top: 0, right: w as i32, bottom: h as i32 };
@@ -1058,6 +1103,8 @@ impl ShellUi {
         self.ready_since = None;
         self.confirm_close = false;
         self.confirm_close_focus = false;
+        self.expanded_peer = None;
+        self.block_armed = None;
         self.clear_inputs_interaction();
         self.focus_panel = false;
         self.pad_repeat.reset();
@@ -1088,6 +1135,10 @@ impl ShellUi {
         self.ready_since = None;
         self.confirm_close = false;
         self.confirm_close_focus = false;
+        self.expanded_peer = None;
+        self.block_armed = None;
+        self.blocked_undo = None;
+        self.conn_details_open = false;
         self.clear_inputs_interaction();
         self.focus_panel = false;
         self.toast = None;
@@ -1155,7 +1206,7 @@ impl ShellUi {
             // Interpolate directly from the captured `close_from` stage rect to fullscreen
             // so closing mid-glide or from the Library tab never snaps or expands from 1x1.
             self.stage_gliding = false;
-            let from = self.close_from.unwrap_or_else(|| compute_stage_rect(screen_pt, ShellTab::Session, 1.0));
+            let from = self.close_from.unwrap_or_else(|| compute_stage_rect(screen_pt, ShellTab::Players, 1.0));
             let ease = 1.0 - (1.0 - self.stage_t.clamp(0.0, 1.0)).powi(3);
             let lerp = |a: f32, b: f32| a + (b - a) * ease;
             Rect::from_min_max(
@@ -1267,7 +1318,7 @@ impl ShellUi {
             let _ = input::take();
             Vec::new()
         };
-        let embedded_changed = if matches!(self.tab, ShellTab::Library | ShellTab::Together | ShellTab::Settings) {
+        let embedded_changed = if matches!(self.tab, ShellTab::Library | ShellTab::Players | ShellTab::Settings) {
             let ctx_step = self.ctx.clone();
             self.ensure_app().step_embedded(&ctx_step)
         } else {
@@ -1391,6 +1442,8 @@ impl ShellUi {
                 } else if self.confirm_close {
                     self.confirm_close = false;
                     self.confirm_close_focus = false;
+                    self.dirty = true;
+                } else if self.block_armed.take().is_some() || self.expanded_peer.take().is_some() {
                     self.dirty = true;
                 } else {
                     close_reason = Some("controller B");
@@ -1539,7 +1592,7 @@ impl ShellUi {
                                     self.dirty = true;
                                     continue;
                                 }
-                                0x31..=0x37 if !mods.shift && !modal_or_popup => {
+                                0x31..=0x36 if !mods.shift && !modal_or_popup => {
                                     let tabs = ShellTab::tabs(true);
                                     if let Some(&target) = tabs.get((vk - 0x31) as usize) {
                                         widgets::set_nav_mode(true);
@@ -1658,10 +1711,10 @@ impl ShellUi {
             events.insert(0, egui::Event::PointerMoved(self.cursor));
         }
 
-        // Auto-zoom from the framed Session launch view into fullscreen gameplay once the
+        // Auto-zoom from the framed Players launch view into fullscreen gameplay once the
         // live game copies are rendering (cancelled immediately if the user switches tabs).
         if self.auto_zoom_pending && self.opening {
-            if self.tab != ShellTab::Session {
+            if self.tab != ShellTab::Players {
                 self.auto_zoom_pending = false;
                 self.ready_since = None;
             } else {
@@ -1943,7 +1996,7 @@ impl ShellUi {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
                     let resume_t = theme::anim(ui.ctx(), egui::Id::unique("stage-resume-pill"), hovered_stage && !self.auto_zoom_pending);
-                    if self.auto_zoom_pending && self.tab == ShellTab::Session {
+                    if self.auto_zoom_pending && self.tab == ShellTab::Players {
                         let target = view.total_players.max(view.player_count).max(1);
                         let live = perf.copies.iter().filter(|c| !c.gone && c.fps >= 0.5).count();
                         let pill_bg = Color32::from_rgba_unmultiplied(18, 22, 32, (238.0 * ease) as u8);
@@ -2024,12 +2077,13 @@ impl ShellUi {
 
                         let mut tab_strip = shell_chrome::TabStrip::begin(ui, "shell-top-tabs");
                         for &tab in ShellTab::tabs(true) {
-                            if tab == ShellTab::Session {
+                            if tab == ShellTab::Layout {
                                 shell_chrome::top_bar_divider(ui);
                             }
                             let active = self.tab == tab;
                             let (badge, warn_badge) = match tab {
-                                ShellTab::Session if !view.invites.is_empty() => (Some(view.invites.len().to_string()), false),
+                                ShellTab::Players if !view.invites.is_empty() => (Some(view.invites.len().to_string()), false),
+                                ShellTab::Players if view.has_alerts() => (Some("!".to_string()), true),
                                 ShellTab::Performance if !perf.issues.is_empty() => (Some(perf.issues.len().to_string()), true),
                                 ShellTab::Library if lib_count > 0 => (Some(lib_count.to_string()), false),
                                 _ => (None, false),
@@ -2136,7 +2190,7 @@ impl ShellUi {
                     }
                 }
             }
-            ShellTab::Together | ShellTab::Settings => {
+            ShellTab::Players => {
                 let pad = (screen.x * 0.022).clamp(16.0, 32.0);
                 let panel_w = (screen.x * 0.48).clamp(440.0, 680.0);
                 let slide_x = if self.animations { 28.0 * (1.0 - ease) + tab_slide_x } else { 0.0 };
@@ -2144,9 +2198,45 @@ impl ShellUi {
                     pos2(screen.x - panel_w - pad + slide_x, TOP_BAR_H + 16.0),
                     pos2(screen.x - pad + slide_x, screen.y - BOTTOM_BAR_H - 14.0),
                 );
-                let tab = self.tab;
                 let mut updated_prefs = None;
-                egui::Area::new(egui::Id::unique(("shell-embedded-panel", tab as u8)))
+                egui::Area::new(egui::Id::unique("shell-players-panel"))
+                    .order(egui::Order::Middle)
+                    .interactable(self.opening)
+                    .fixed_pos(panel_rect.min)
+                    .show(ui.ctx(), |ui| {
+                        ui.multiply_opacity(panel_alpha);
+                        ui.set_min_size(panel_rect.size());
+                        ui.set_max_size(panel_rect.size());
+                        let p = ui.painter();
+                        crate::ui::fx::shadow(p, panel_rect, 14.0, 24, 8, 110);
+                        egui::Frame::new()
+                            .fill(Color32::from_rgba_unmultiplied(SURFACE.r(), SURFACE.g(), SURFACE.b(), 248))
+                            .stroke(Stroke::new(1.0, theme::line_strong()))
+                            .corner_radius(CornerRadius::same(14))
+                            .inner_margin(egui::Margin::same(16))
+                            .show(ui, |ui| {
+                                let top_hi = Rect::from_min_size(panel_rect.min + vec2(14.0, 1.0), vec2((panel_rect.width() - 28.0).max(0.0), 1.0));
+                                ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(26));
+                                egui::ScrollArea::vertical().id_salt("shell-players-scroll").auto_shrink([false, false]).show(ui, |ui| {
+                                    updated_prefs = self.draw_players_panel(ui, view, actions, ask_close_shell);
+                                });
+                            });
+                    });
+                if self.opening && let Some((before, after)) = updated_prefs {
+                    self.animations = after.effects;
+                    actions.push(ShellAction::SyncPrefs(before, after));
+                }
+            }
+            ShellTab::Settings => {
+                let pad = (screen.x * 0.022).clamp(16.0, 32.0);
+                let panel_w = (screen.x * 0.48).clamp(440.0, 680.0);
+                let slide_x = if self.animations { 28.0 * (1.0 - ease) + tab_slide_x } else { 0.0 };
+                let panel_rect = Rect::from_min_max(
+                    pos2(screen.x - panel_w - pad + slide_x, TOP_BAR_H + 16.0),
+                    pos2(screen.x - pad + slide_x, screen.y - BOTTOM_BAR_H - 14.0),
+                );
+                let mut updated_prefs = None;
+                egui::Area::new(egui::Id::unique(("shell-embedded-panel", ShellTab::Settings as u8)))
                     .order(egui::Order::Middle)
                     .interactable(self.opening)
                     .fixed_pos(panel_rect.min)
@@ -2164,11 +2254,7 @@ impl ShellUi {
                             .show(ui, |ui| {
                                 let top_hi = Rect::from_min_size(panel_rect.min + vec2(14.0, 1.0), vec2((panel_rect.width() - 28.0).max(0.0), 1.0));
                                 ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(26));
-                                updated_prefs = match tab {
-                                    ShellTab::Together => self.ensure_app().draw_together_embedded(ui),
-                                    ShellTab::Settings => self.ensure_app().draw_settings_embedded(ui),
-                                    _ => None,
-                                };
+                                updated_prefs = self.ensure_app().draw_settings_embedded(ui);
                             });
                     });
                 if self.opening && let Some((before, after)) = updated_prefs {
@@ -2212,7 +2298,6 @@ impl ShellUi {
                                     });
                                 }
                                 scroll.show(ui, |ui| match self.tab {
-                                    ShellTab::Session => self.draw_session_panel(ui, view, perf, actions),
                                     ShellTab::Inputs => self.draw_inputs_panel(ui, view, cursor, pressed_now, actions),
                                     ShellTab::Performance => self.draw_performance_panel(ui, view, perf, actions),
                                     _ => {}
@@ -2405,165 +2490,32 @@ impl ShellUi {
         p.galley(pos2(rect.left() + 30.0, rect.center().y - gal.size().y * 0.5), gal, text_col);
     }
 
-    fn draw_session_panel(&mut self, ui: &mut egui::Ui, view: &ShellSessionView, perf: &PerfSnapshot, actions: &mut Vec<ShellAction>) {
-        ui.label(RichText::new(t!("shell.session_title")).font(theme::strong(16.0)).color(TEXT));
-        ui.label(RichText::new(t!("shell.session_sub")).font(theme::font(11.5)).color(TEXT3));
-        ui.add_space(10.0);
-
-        if self.gamebar_tip {
-            let gb_out = egui::Frame::new()
-                .fill(WARN.gamma_multiply(0.14))
-                .stroke(Stroke::new(1.0, WARN.gamma_multiply(0.65)))
-                .corner_radius(CornerRadius::same(R_MD))
-                .inner_margin(egui::Margin::same(10))
-                .show(ui, |ui| {
-                    widgets::action_row(
-                        ui,
-                        |ui| {
-                            let dr = shell_chrome::pill_button_resp(ui, t!("shell.dismiss"), false);
-                            take_panel_focus(&dr, &mut self.focus_panel, true);
-                            if dr.clicked() {
-                                self.gamebar_tip = false;
-                            }
-                        },
-                        |ui| {
-                            ui.add(egui::Label::new(RichText::new(t!("shell.gamebar_title")).font(theme::strong(12.0)).color(WARN)).wrap());
-                        },
-                    );
-                    ui.add(egui::Label::new(RichText::new(t!("shell.gamebar_body")).font(theme::font(11.0)).color(TEXT2)).wrap());
-                });
-            let gr = gb_out.response.rect;
-            let top_hi = Rect::from_min_size(gr.min + vec2(R_MD as f32, 1.0), vec2((gr.width() - 2.0 * R_MD as f32).max(0.0), 1.0));
-            ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(20));
-            ui.add_space(8.0);
+    fn draw_players_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &ShellSessionView,
+        actions: &mut Vec<ShellAction>,
+        ask_close_shell: &mut bool,
+    ) -> Option<(Prefs, Prefs)> {
+        // Resolve the active local copy for Command Centre actions (`Act as`).
+        let copy_count = view.copies.len().max(view.players.len()).max(1);
+        if !self.active_copy_synced || self.active_copy >= copy_count {
+            self.active_copy = view.focus_copy.min(copy_count - 1);
+            self.active_copy_synced = true;
         }
-
-        if !view.invites.is_empty() {
-            shell_chrome::section_card(ui, Some(t!("shell.pending_invites")), Some(Icon::Bell), |ui| {
-                for inv in &view.invites {
-                    widgets::action_row(
-                        ui,
-                        |ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            if shell_chrome::pill_button(ui, t!("shell.decline"), false) {
-                                actions.push(ShellAction::DeclineInvite(inv.copy_idx, inv.seq));
-                            }
-                            let ar = shell_chrome::pill_button_resp(ui, t!("shell.accept"), true);
-                            take_panel_focus(&ar, &mut self.focus_panel, true);
-                            if ar.clicked() {
-                                actions.push(ShellAction::AcceptInvite(inv.copy_idx, inv.seq));
-                            }
-                        },
-                        |ui| {
-                            ui.add(egui::Label::new(RichText::new(format!("{} → P{}", inv.from, inv.copy_idx + 1)).font(theme::strong(12.5)).color(TEXT)).truncate());
-                        },
-                    );
-                }
-            });
-            ui.add_space(8.0);
+        if view.players.get(self.active_copy).is_some_and(|p| p.gone) {
+            if let Some(live_p) = view.players.iter().find(|p| !p.gone) {
+                self.active_copy = live_p.index;
+            }
         }
+        let active_copy = self.active_copy;
+        let game = view.copy_state(active_copy);
+        let active_mic_muted = if !view.copies.is_empty() { !game.mic_on } else { view.voice_muted };
 
-        shell_chrome::section_card(ui, Some(t!("shell.local_players")), Some(Icon::People), |ui| {
-            for p in &view.players {
-                let col = PLAYER_COLORS[p.index % PLAYER_COLORS.len()];
-                let fps = perf.copies.iter().find(|c| c.index == p.index).map_or(0.0, |c| c.fps);
-                let row_out = egui::Frame::new()
-                    .fill(if p.zoomed { ACCENT.gamma_multiply(0.14) } else { CARD_HI.gamma_multiply(0.58) })
-                    .stroke(Stroke::new(1.0, if p.zoomed { ACCENT.gamma_multiply(0.65) } else { theme::line() }))
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(egui::Margin::symmetric(10, 7))
-                    .show(ui, |ui| {
-                        widgets::action_row(
-                            ui,
-                            |ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                if !p.gone {
-                                    let zr = shell_chrome::pill_button_resp(ui, if p.zoomed { t!("shell.unzoom") } else { t!("shell.zoom") }, p.zoomed);
-                                    take_panel_focus(&zr, &mut self.focus_panel, true);
-                                    if zr.clicked() {
-                                        actions.push(ShellAction::ToggleZoom(p.index));
-                                    }
-                                    if shell_chrome::pill_button(ui, if p.muted { t!("studio.muted") } else { t!("studio.sound") }, p.muted) {
-                                        actions.push(ShellAction::ToggleMute(p.index));
-                                    }
-                                }
-                            },
-                            |ui| {
-                                let (bar, _) = ui.allocate_exact_size(vec2(3.5, 22.0), egui::Sense::hover());
-                                ui.painter().rect_filled(bar, 2.0, col);
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 1.0;
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 5.0;
-                                        ui.label(RichText::new(format!("P{}", p.index + 1)).font(theme::strong(12.5)).color(col));
-                                        let name = if p.gone { t!("shell.player_closed", name = p.name) } else { p.name.clone() };
-                                        ui.add(egui::Label::new(RichText::new(name).font(theme::strong(12.5)).color(if p.gone { TEXT3 } else { TEXT })).truncate());
-                                    });
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 5.0;
-                                        if p.gone {
-                                            ui.add(egui::Label::new(RichText::new(t!("shell.closed")).font(theme::font(10.5)).color(TEXT3)).truncate());
-                                        } else if fps >= 0.5 {
-                                            let (dr, _) = ui.allocate_exact_size(vec2(8.0, 12.0), egui::Sense::hover());
-                                            crate::ui::fx::dot(ui.painter(), dr.center(), 2.8, GOOD);
-                                            ui.add(egui::Label::new(RichText::new(format!("{:.0} FPS · {}", fps, p.input_label)).font(theme::font(10.5)).color(GOOD)).truncate());
-                                        } else {
-                                            widgets::spinner(ui, 10.5, col);
-                                            ui.add(egui::Label::new(RichText::new(format!("{} · {}", t!("studio.starting"), p.input_label)).font(theme::font(10.5)).color(ACCENT_HI)).truncate());
-                                        }
-                                    });
-                                });
-                            },
-                        );
-                    });
-                let rr = row_out.response.rect;
-                let top_hi = Rect::from_min_size(rr.min + vec2(8.0, 1.0), vec2((rr.width() - 16.0).max(0.0), 1.0));
-                ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(if p.zoomed { 26 } else { 14 }));
-                ui.add_space(4.0);
-            }
-        });
-
-        ui.add_space(8.0);
-        shell_chrome::section_card(ui, Some(t!("shell.network_peers")), Some(Icon::Wifi), |ui| {
-            if view.peers.is_empty() {
-                ui.add(egui::Label::new(RichText::new(t!("shell.no_peers")).font(theme::font(11.5)).color(TEXT3)).wrap());
-                ui.add_space(4.0);
-                let tr = shell_chrome::pill_button_resp(ui, t!("shell.open_together"), false);
-                take_panel_focus(&tr, &mut self.focus_panel, true);
-                if tr.clicked() {
-                    self.switch_tab(ShellTab::Together, widgets::nav_mode());
-                }
-            } else {
-                for peer in &view.peers {
-                    widgets::action_row(
-                        ui,
-                        |ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            if peer.in_lobby && shell_chrome::pill_button(ui, t!("shell.join"), true) {
-                                actions.push(ShellAction::JoinPeer(peer.id.clone()));
-                            }
-                            if shell_chrome::pill_button(ui, t!("shell.invite"), false) {
-                                actions.push(ShellAction::InvitePeer(peer.id.clone()));
-                                self.show_toast(t!("shell.toast_invited", name = peer.name), GOOD);
-                            }
-                        },
-                        |ui| {
-                            let tag = if peer.remote { t!("shell.peer_online") } else { t!("shell.peer_lan") };
-                            ui.add(egui::Label::new(RichText::new(format!("{} · {tag}", peer.name)).font(theme::strong(12.0)).color(TEXT)).truncate());
-                        },
-                    );
-                }
-            }
-        });
-
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            let vr = shell_chrome::pill_button_resp(ui, if view.voice_muted { t!("shell.voice_muted") } else { t!("shell.voice_live") }, !view.voice_muted);
-            take_panel_focus(&vr, &mut self.focus_panel, true);
-            if vr.clicked() {
-                actions.push(ShellAction::ToggleVoiceMute);
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        // 1. Header: title, live lobby / room / game subtitle, Voice mic toggle, and Close Session.
+        widgets::action_row(
+            ui,
+            |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 if view.closing {
                     if shell_chrome::danger_button(ui, t!("shell.force_close"), true) {
@@ -2591,8 +2543,866 @@ impl ShellUi {
                         }
                     }
                 }
+                let vr = shell_chrome::pill_button_resp(ui, if active_mic_muted { t!("shell.voice_muted") } else { t!("shell.voice_live") }, !active_mic_muted);
+                let has_urgent = self.gamebar_tip || view.firewall.is_some() || !view.invites.is_empty();
+                if !has_urgent {
+                    take_panel_focus(&vr, &mut self.focus_panel, true);
+                }
+                if vr.clicked() {
+                    actions.push(ShellAction::ToggleVoiceMute(active_copy));
+                }
+            },
+            |ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(RichText::new(t!("together.title")).font(theme::strong(18.0)).color(TEXT));
+                    let sub = if let Some(l) = game.lobby.as_ref().filter(|l| l.kind != "photon.room") {
+                        let mut s = t!("overlay.in_lobby", n = l.members.len(), max = l.max.max(l.members.len() as u32));
+                        if let Some(kind) = super::ui::lobby_kind(&l.kind) {
+                            s.push_str(&format!(" · {kind}"));
+                        }
+                        s
+                    } else if let Some(l) = game.lobby.as_ref().filter(|l| l.kind == "photon.room") {
+                        if l.max > 0 {
+                            t!("overlay.in_room_max", code = l.id, n = l.members.len(), max = l.max)
+                        } else {
+                            t!("overlay.in_room", code = l.id, n = l.members.len())
+                        }
+                    } else {
+                        t!("shell.players_sub").to_string()
+                    };
+                    let sub_col = if game.lobby.is_some() { GOOD } else { TEXT3 };
+                    ui.add(egui::Label::new(RichText::new(sub).font(theme::font(11.5)).color(sub_col)).wrap());
+                });
+            },
+        );
+        ui.add_space(10.0);
+
+        // 2. Urgent alerts & notices (Game Bar tip, Firewall, Unreachable LAN, Version mismatch, Layers off, Blocked Undo).
+        if self.gamebar_tip {
+            let mut dismissed = false;
+            draw_warn_card(ui, Icon::Warning, WARN, t!("shell.gamebar_title"), t!("shell.gamebar_body"), |ui| {
+                let dr = shell_chrome::pill_button_resp(ui, t!("shell.dismiss"), false);
+                take_panel_focus(&dr, &mut self.focus_panel, true);
+                if dr.clicked() {
+                    dismissed = true;
+                }
             });
-        });
+            if dismissed {
+                self.gamebar_tip = false;
+            }
+            ui.add_space(8.0);
+        }
+
+        if let Some(fw) = &view.firewall {
+            let mut fix_choice = None;
+            draw_warn_card(ui, Icon::Shield, WARN, &fw.title, &fw.detail, |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if shell_chrome::pill_button(ui, t!("overlay.fix_public"), false) {
+                    fix_choice = Some(true);
+                }
+                let fr = shell_chrome::pill_button_resp(ui, t!("common.fix"), true);
+                take_panel_focus(&fr, &mut self.focus_panel, true);
+                if fr.clicked() {
+                    fix_choice = Some(false);
+                }
+            });
+            if let Some(public) = fix_choice {
+                actions.push(ShellAction::FixFirewall(public));
+                self.show_toast(t!("shell.firewall_fixing"), ACCENT_HI);
+            }
+            ui.add_space(8.0);
+        }
+
+        if let Some(n) = game.lan_unreachable.filter(|&n| n > 0) {
+            draw_warn_card(ui, Icon::Warning, WARN, &t!("overlay.unreachable", n = n), t!("overlay.unreachable_detail"), |_| {});
+            ui.add_space(8.0);
+        }
+
+        if game.other_version > 0 {
+            draw_warn_card(ui, Icon::Warning, WARN, &super::ui::other_version_title(game), &super::ui::other_version_detail(game), |_| {});
+            ui.add_space(8.0);
+        }
+
+        for layer in &game.layers_off {
+            let (title, detail) = super::ui::layer_off_text(layer);
+            draw_warn_card(ui, Icon::Warning, WARN, &title, &detail, |_| {});
+            ui.add_space(8.0);
+        }
+
+        if let Some((ci, id, name, at)) = self.blocked_undo.clone() {
+            if at.elapsed() < Duration::from_secs(30) {
+                let mut undo = false;
+                draw_warn_card(ui, Icon::Shield, WARN, &t!("overlay.blocked_now", name = name), t!("overlay.blocked_now_detail"), |ui| {
+                    if shell_chrome::pill_button(ui, t!("overlay.undo"), true) {
+                        undo = true;
+                    }
+                });
+                if undo {
+                    actions.push(ShellAction::UnblockPeer { copy_idx: ci, peer_id: id });
+                    self.blocked_undo = None;
+                    self.show_toast(t!("shell.peer_unblocked", name = name), GOOD);
+                }
+                ui.add_space(8.0);
+            } else {
+                self.blocked_undo = None;
+            }
+        }
+
+        // 3. Invites & Room Codes across ALL local copies (only shown when non-empty).
+        let mut photon_rooms: Vec<(usize, &super::ui::LobbyInfo)> = Vec::new();
+        if view.copies.is_empty() {
+            if let Some(l) = game.lobby.as_ref().filter(|l| l.kind == "photon.room") {
+                photon_rooms.push((active_copy, l));
+            }
+        } else {
+            for (ci, cs) in view.copies.iter().enumerate() {
+                if let Some(l) = cs.lobby.as_ref().filter(|l| l.kind == "photon.room")
+                    && !photon_rooms.iter().any(|(_, existing)| existing.id == l.id)
+                {
+                    photon_rooms.push((ci, l));
+                }
+            }
+        }
+        let show_invite_block = !game.can_invite
+            && match &game.invite_block {
+                Some(peerparty_protocol::ipc::InviteBlock::HostFirst) => false,
+                Some(_) => true,
+                None => !game.invite_note.is_empty(),
+            };
+        if !view.invites.is_empty() || !photon_rooms.is_empty() || show_invite_block {
+            shell_chrome::section_card(ui, Some(t!("shell.invites_and_codes")), Some(Icon::Bell), |ui| {
+                for (ci, l) in &photon_rooms {
+                    let members: Vec<String> = l
+                        .members
+                        .iter()
+                        .map(|(_, n, owner)| if *owner { t!("overlay.host_name", name = n) } else { n.clone() })
+                        .collect();
+                    let base_title = if l.max > 0 {
+                        t!("overlay.in_room_max", code = l.id, n = l.members.len(), max = l.max)
+                    } else {
+                        t!("overlay.in_room", code = l.id, n = l.members.len())
+                    };
+                    let title = if view.total_players > 1 {
+                        format!("P{} · {base_title}", ci + 1)
+                    } else {
+                        base_title
+                    };
+                    let mut copy_code = None;
+                    let row_out = egui::Frame::new()
+                        .fill(ACCENT.gamma_multiply(0.12))
+                        .stroke(Stroke::new(1.0, ACCENT.gamma_multiply(0.45)))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(egui::Margin::symmetric(10, 7))
+                        .show(ui, |ui| {
+                            widgets::action_row(
+                                ui,
+                                |ui| {
+                                    let cr = shell_chrome::pill_button_resp(ui, t!("overlay.copy_code"), true);
+                                    take_panel_focus(&cr, &mut self.focus_panel, true);
+                                    if cr.clicked() {
+                                        copy_code = Some(l.id.clone());
+                                    }
+                                },
+                                |ui| {
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 1.0;
+                                        ui.add(egui::Label::new(RichText::new(title).font(theme::strong(12.5)).color(TEXT)).truncate());
+                                        if !members.is_empty() {
+                                            ui.add(egui::Label::new(RichText::new(members.join(", ")).font(theme::font(11.0)).color(TEXT2)).wrap());
+                                        }
+                                    });
+                                },
+                            );
+                        });
+                    let rr = row_out.response.rect;
+                    let top_hi = Rect::from_min_size(rr.min + vec2(8.0, 1.0), vec2((rr.width() - 16.0).max(0.0), 1.0));
+                    ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(20));
+                    if let Some(code) = copy_code {
+                        ui.ctx().copy_text(code.clone());
+                        self.show_toast(t!("shell.room_copied", code = code), GOOD);
+                    }
+                    ui.add_space(4.0);
+                }
+
+                for inv in &view.invites {
+                    let is_code = !inv.code.is_empty();
+                    let sender_name = if inv.name.is_empty() { inv.from.as_str() } else { inv.name.as_str() };
+                    let base_title = if is_code {
+                        t!("overlay.code_from", name = sender_name, code = inv.code)
+                    } else {
+                        super::ui::invite_text(sender_name, &inv.kind)
+                    };
+                    let title = if view.total_players > 1 {
+                        format!("{base_title} → P{}", inv.copy_idx + 1)
+                    } else {
+                        base_title
+                    };
+                    let target_game = view.copy_state(inv.copy_idx);
+                    let detail = if is_code {
+                        t!("overlay.code_answer").to_string()
+                    } else {
+                        target_game
+                            .peers
+                            .iter()
+                            .find(|p| !inv.from.is_empty() && p.id == inv.from)
+                            .map_or_else(|| t!("overlay.invite_answer").to_string(), |p| peer_detail(target_game, p))
+                    };
+                    let row_out = egui::Frame::new()
+                        .fill(GOOD.gamma_multiply(0.11))
+                        .stroke(Stroke::new(1.0, GOOD.gamma_multiply(0.42)))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(egui::Margin::symmetric(10, 7))
+                        .show(ui, |ui| {
+                            widgets::action_row(
+                                ui,
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    if shell_chrome::pill_button(ui, if is_code { t!("overlay.dismiss") } else { t!("shell.decline") }, false) {
+                                        actions.push(ShellAction::DeclineInvite(inv.copy_idx, inv.seq));
+                                    }
+                                    let ar = shell_chrome::pill_button_resp(ui, if is_code { t!("overlay.type_code") } else { t!("shell.accept") }, true);
+                                    take_panel_focus(&ar, &mut self.focus_panel, true);
+                                    if ar.clicked() {
+                                        actions.push(ShellAction::AcceptInvite(inv.copy_idx, inv.seq));
+                                        if is_code || view.total_players <= 1 {
+                                            *ask_close_shell = true;
+                                        } else {
+                                            self.show_toast(t!("shell.invite_accepted", n = inv.copy_idx + 1), GOOD);
+                                        }
+                                    }
+                                },
+                                |ui| {
+                                    let (bar, _) = ui.allocate_exact_size(vec2(3.0, 22.0), Sense::hover());
+                                    ui.painter().rect_filled(bar, 1.5, GOOD);
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 1.0;
+                                        ui.add(egui::Label::new(RichText::new(title).font(theme::strong(12.5)).color(TEXT)).truncate());
+                                        ui.add(egui::Label::new(RichText::new(detail).font(theme::font(10.5)).color(TEXT2)).truncate());
+                                    });
+                                },
+                            );
+                        });
+                    let rr = row_out.response.rect;
+                    let top_hi = Rect::from_min_size(rr.min + vec2(8.0, 1.0), vec2((rr.width() - 16.0).max(0.0), 1.0));
+                    ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(20));
+                    ui.add_space(4.0);
+                }
+
+                if show_invite_block {
+                    widgets::note(ui, Icon::Info, TEXT3, &game.why_no_invite());
+                }
+            });
+            ui.add_space(8.0);
+        }
+
+        // Partition `active_game.peers` cleanly into our 4 buckets, matching `this_pc` peers
+        // onto our split-screen `view.players` rows so no local player ever appears twice.
+        let mut matched_peer_ids: Vec<String> = Vec::new();
+        let mut player_peers: Vec<Option<&super::ui::Peer>> = Vec::with_capacity(view.players.len());
+        for pl in &view.players {
+            if pl.index == active_copy {
+                player_peers.push(None);
+                continue;
+            }
+            let cs = view.copies.get(pl.index);
+            let found = game.peers.iter().find(|p| {
+                p.this_pc
+                    && !p.server
+                    && !matched_peer_ids.contains(&p.id)
+                    && (cs.is_some_and(|c| !c.me_ip.is_empty() && p.ip == c.me_ip)
+                        || cs.is_some_and(|c| !c.me.is_empty() && p.name == c.me)
+                        || p.name == pl.name)
+            });
+            if let Some(p) = found {
+                matched_peer_ids.push(p.id.clone());
+            }
+            player_peers.push(found);
+        }
+
+        let extra_local_players: Vec<&super::ui::Peer> = game
+            .peers
+            .iter()
+            .filter(|p| {
+                !p.server
+                    && !matched_peer_ids.contains(&p.id)
+                    && (p.this_pc || p.via.is_empty() || p.via == "lan")
+            })
+            .collect();
+        let local_servers: Vec<&super::ui::Peer> = game
+            .peers
+            .iter()
+            .filter(|p| p.server && (p.this_pc || p.via.is_empty() || p.via == "lan"))
+            .collect();
+        let online_players: Vec<&super::ui::Peer> = game
+            .peers
+            .iter()
+            .filter(|p| !p.this_pc && !p.server && (p.via == "room" || p.public()))
+            .collect();
+        let online_servers: Vec<&super::ui::Peer> = game
+            .peers
+            .iter()
+            .filter(|p| p.server && !p.this_pc && (p.via == "room" || p.public()))
+            .collect();
+
+        // 4a. Local Players (Command Centre: unified P1..PN + any extra this-PC / LAN players; hidden if empty).
+        if !view.players.is_empty() || !extra_local_players.is_empty() {
+            shell_chrome::section_card(ui, Some(t!("shell.local_players")), Some(Icon::People), |ui| {
+                let live_local_count = view.players.iter().filter(|p| !p.gone).count();
+                if live_local_count > 1 {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                        ui.label(RichText::new(t!("shell.control_as")).font(theme::strong(11.0)).color(TEXT3));
+                        for p in view.players.iter().filter(|p| !p.gone) {
+                            let is_active = p.index == active_copy;
+                            let lbl = format!("P{} {}", p.index + 1, p.name);
+                            if shell_chrome::pill_button(ui, &lbl, is_active) && !is_active {
+                                self.active_copy = p.index;
+                                self.expanded_peer = None;
+                                self.block_armed = None;
+                                self.dirty = true;
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+                }
+
+                for (pl, matched_peer) in view.players.iter().zip(player_peers.iter()) {
+                    self.draw_local_player_row(ui, view, active_copy, game, pl, *matched_peer, actions, ask_close_shell);
+                }
+
+                if !extra_local_players.is_empty() {
+                    if !view.players.is_empty() {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(t!("overlay.net_home").to_uppercase()).font(theme::strong(10.5)).color(TEXT3));
+                        ui.add_space(3.0);
+                    }
+                    for peer in &extra_local_players {
+                        self.draw_peer_row(ui, active_copy, view.total_players, game, peer, actions, ask_close_shell);
+                    }
+                }
+            });
+            ui.add_space(8.0);
+        }
+
+        // 4b. Local Servers (only shown if non-empty).
+        if !local_servers.is_empty() {
+            shell_chrome::section_card(ui, Some(t!("shell.local_servers")), Some(Icon::Home), |ui| {
+                for peer in &local_servers {
+                    self.draw_peer_row(ui, active_copy, view.total_players, game, peer, actions, ask_close_shell);
+                }
+            });
+            ui.add_space(8.0);
+        }
+
+        // 4c. Online Players (only shown if non-empty).
+        if !online_players.is_empty() {
+            shell_chrome::section_card(ui, Some(t!("shell.online_players")), Some(Icon::Globe), |ui| {
+                for peer in &online_players {
+                    self.draw_peer_row(ui, active_copy, view.total_players, game, peer, actions, ask_close_shell);
+                }
+            });
+            ui.add_space(8.0);
+        }
+
+        // 4d. Online Servers (only shown if non-empty).
+        if !online_servers.is_empty() {
+            shell_chrome::section_card(ui, Some(t!("shell.online_servers")), Some(Icon::Globe), |ui| {
+                for peer in &online_servers {
+                    self.draw_peer_row(ui, active_copy, view.total_players, game, peer, actions, ask_close_shell);
+                }
+            });
+            ui.add_space(8.0);
+        }
+
+        // 5. Connection & IPs (Your IP, Internet IP, live NAT / DHT / SDK details from standalone overlay).
+        let has_conn = !game.me_ip.is_empty()
+            || (game.internet_on && !game.me_stand_in.is_empty() && game.me_stand_in != game.me_ip)
+            || !game.internet.is_empty()
+            || !game.sdks.is_empty()
+            || game.lan_unreachable.is_some();
+        if has_conn {
+            shell_chrome::section_card(ui, Some(t!("shell.connection_ips")), Some(Icon::Link), |ui| {
+                if !game.me_ip.is_empty() {
+                    let ip = game.me_ip.clone();
+                    widgets::action_row(
+                        ui,
+                        |ui| {
+                            if shell_chrome::pill_button(ui, t!("overlay.copy_ip"), false) {
+                                ui.ctx().copy_text(ip.clone());
+                                self.show_toast(t!("overlay.copied_ip", ip = ip), GOOD);
+                            }
+                        },
+                        |ui| {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.add(egui::Label::new(RichText::new(t!("overlay.your_ip", ip = game.me_ip)).font(theme::strong(12.0)).color(TEXT)).truncate());
+                                ui.add(egui::Label::new(RichText::new(t!("overlay.your_ip_detail")).font(theme::font(10.5)).color(TEXT3)).wrap());
+                            });
+                        },
+                    );
+                    ui.add_space(4.0);
+                }
+                if game.internet_on && !game.me_stand_in.is_empty() && game.me_stand_in != game.me_ip {
+                    let ip = game.me_stand_in.clone();
+                    widgets::action_row(
+                        ui,
+                        |ui| {
+                            if shell_chrome::pill_button(ui, t!("overlay.copy_ip"), false) {
+                                ui.ctx().copy_text(ip.clone());
+                                self.show_toast(t!("overlay.copied_ip", ip = ip), GOOD);
+                            }
+                        },
+                        |ui| {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.add(egui::Label::new(RichText::new(t!("overlay.your_internet_ip", ip = game.me_stand_in)).font(theme::strong(12.0)).color(TEXT)).truncate());
+                                ui.add(egui::Label::new(RichText::new(t!("overlay.your_internet_ip_detail")).font(theme::font(10.5)).color(TEXT3)).wrap());
+                            });
+                        },
+                    );
+                    ui.add_space(4.0);
+                }
+                if game.internet_on {
+                    for n in &game.internet {
+                        let title = if n.mode == "public" {
+                            t!("overlay.net_public", n = n.peers.len())
+                        } else if !n.room.is_empty() {
+                            format!("{} · {}", t!("overlay.net_room", n = n.peers.len()), t!("together.room_name", room = n.room))
+                        } else {
+                            t!("overlay.net_room", n = n.peers.len())
+                        };
+                        let detail = if n.online {
+                            t!("overlay.net_online", nat = if n.nat.is_empty() { t!("overlay.unknown").to_string() } else { n.nat.clone() })
+                        } else {
+                            t!("overlay.net_looking").to_string()
+                        };
+                        ui.horizontal(|ui| {
+                            let (dr, _) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
+                            crate::ui::fx::dot(ui.painter(), dr.center(), 3.0, if n.online { GOOD } else { ACCENT_HI });
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.add(egui::Label::new(RichText::new(title).font(theme::strong(12.0)).color(TEXT)).truncate());
+                                ui.add(egui::Label::new(RichText::new(detail).font(theme::font(10.5)).color(TEXT3)).wrap());
+                            });
+                        });
+                        ui.add_space(3.0);
+                    }
+                }
+                if !game.internet.is_empty() || !game.sdks.is_empty() {
+                    let lbl = if self.conn_details_open { t!("shell.hide_details") } else { t!("overlay.details_title") };
+                    if shell_chrome::pill_button(ui, lbl, self.conn_details_open) {
+                        self.conn_details_open = !self.conn_details_open;
+                    }
+                    if self.conn_details_open {
+                        ui.add_space(6.0);
+                        egui::Frame::new()
+                            .fill(CARD.gamma_multiply(0.85))
+                            .stroke(Stroke::new(1.0, theme::line()))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(egui::Margin::symmetric(10, 8))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                for n in &game.internet {
+                                    let header = if n.mode == "public" {
+                                        t!("overlay.via_public").to_string()
+                                    } else if !n.room.is_empty() {
+                                        format!("{} · {}", t!("overlay.via_room"), t!("together.room_name", room = n.room))
+                                    } else {
+                                        t!("overlay.via_room").to_string()
+                                    };
+                                    ui.label(RichText::new(header.to_uppercase()).font(theme::strong(10.0)).color(TEXT3));
+                                    let nat = if n.nat.is_empty() { t!("overlay.unknown") } else { &n.nat };
+                                    let ports = if n.port_map.is_empty() { t!("overlay.d_ports_none") } else { &n.port_map };
+                                    ui.label(RichText::new(format!("{}: {nat}", t!("overlay.d_router"))).font(theme::font(11.0)).color(TEXT2));
+                                    ui.label(RichText::new(format!("{}: {ports}", t!("overlay.d_ports"))).font(theme::font(11.0)).color(TEXT2));
+                                    ui.label(RichText::new(format!("{}: {}", t!("overlay.d_dht"), t!("overlay.d_dht_detail", nodes = n.dht_nodes, found = n.found))).font(theme::font(11.0)).color(TEXT2));
+                                    if n.blocked > 0 {
+                                        ui.label(RichText::new(format!("{}: {}", t!("overlay.d_blocked"), n.blocked)).font(theme::font(11.0)).color(TEXT2));
+                                    }
+                                    ui.add_space(4.0);
+                                }
+                                if !game.sdks.is_empty() {
+                                    let sdks: Vec<&str> = game.sdks.iter().map(|s| super::ui::sdk_label(s)).collect();
+                                    ui.label(RichText::new(format!("{}: {}", t!("overlay.through"), sdks.join(", "))).font(theme::font(11.0)).color(TEXT2));
+                                }
+                                ui.add_space(2.0);
+                                ui.add(egui::Label::new(RichText::new(t!("overlay.no_addresses")).font(theme::font(10.5)).color(TEXT3)).wrap());
+                            });
+                    }
+                }
+            });
+        }
+
+        // 6. Room Codes, Public Sessions, Invites & Voice, Internet Play, and Player Names (full `together.rs` cards).
+        ui.add_space(14.0);
+        ui.label(RichText::new(t!("shell.room_and_settings").to_uppercase()).font(theme::strong(11.0)).color(TEXT3));
+        ui.add_space(6.0);
+        let updated_prefs = self.ensure_app().draw_together_embedded_sections(ui);
+        if let Some((msg, ok)) = self.app.as_deref_mut().and_then(App::take_embedded_snack) {
+            self.show_toast(msg, if ok { GOOD } else { WARN });
+        }
+        ui.add_space(12.0);
+        updated_prefs
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_local_player_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &ShellSessionView,
+        active_copy: usize,
+        active_game: &super::ui::GameState,
+        pl: &ShellPlayerRow,
+        matched_peer: Option<&super::ui::Peer>,
+        actions: &mut Vec<ShellAction>,
+        ask_close_shell: &mut bool,
+    ) {
+        let col = PLAYER_COLORS[pl.index % PLAYER_COLORS.len()];
+        let is_active = pl.index == active_copy;
+        let is_starting = matches!(pl.visual_state, PaneVisualState::Starting | PaneVisualState::Waiting);
+        let copy_state = view.copy_state(pl.index);
+        let copy_in_real_lobby = copy_state.lobby.as_ref().is_some_and(|l| l.kind != "photon.room");
+        let copy_photon = copy_state.lobby.as_ref().filter(|l| l.kind == "photon.room");
+        let expanded = matched_peer.is_some_and(|p| self.expanded_peer.as_deref() == Some(p.id.as_str()));
+
+        let fill = if pl.zoomed {
+            ACCENT.gamma_multiply(0.14)
+        } else if is_active && view.total_players > 1 {
+            col.gamma_multiply(0.08)
+        } else {
+            CARD_HI.gamma_multiply(0.58)
+        };
+        let stroke_col = if pl.zoomed {
+            ACCENT.gamma_multiply(0.65)
+        } else if expanded {
+            ACCENT.gamma_multiply(0.55)
+        } else if is_active && view.total_players > 1 {
+            col.gamma_multiply(0.42)
+        } else {
+            theme::line()
+        };
+
+        let row_out = egui::Frame::new()
+            .fill(fill)
+            .stroke(Stroke::new(1.0, stroke_col))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(egui::Margin::symmetric(10, 7))
+            .show(ui, |ui| {
+                widgets::action_row(
+                    ui,
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        if !pl.gone {
+                            let zr = shell_chrome::pill_button_resp(ui, if pl.zoomed { t!("shell.unzoom") } else { t!("shell.zoom") }, pl.zoomed);
+                            take_panel_focus(&zr, &mut self.focus_panel, true);
+                            if zr.clicked() {
+                                actions.push(ShellAction::ToggleZoom(pl.index));
+                            }
+                            if shell_chrome::pill_button(ui, if pl.muted { t!("studio.muted") } else { t!("studio.sound") }, pl.muted) {
+                                actions.push(ShellAction::ToggleMute(pl.index));
+                            }
+                            if let Some(peer) = matched_peer
+                                && shell_chrome::pill_button(ui, if expanded { "▴" } else { t!("overlay.details") }, expanded)
+                            {
+                                self.expanded_peer = if expanded { None } else { Some(peer.id.clone()) };
+                            }
+                        }
+                    },
+                    |ui| {
+                        let (bar, _) = ui.allocate_exact_size(vec2(3.5, 22.0), Sense::hover());
+                        ui.painter().rect_filled(bar, 2.0, col);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                ui.label(RichText::new(format!("P{}", pl.index + 1)).font(theme::strong(12.5)).color(col));
+                                let name = if pl.gone { t!("shell.player_closed", name = pl.name) } else { pl.name.clone() };
+                                ui.add(egui::Label::new(RichText::new(name).font(theme::strong(12.5)).color(if pl.gone { TEXT3 } else { TEXT })).truncate());
+                            });
+                            if pl.gone {
+                                ui.add(egui::Label::new(RichText::new(t!("shell.closed")).font(theme::font(10.5)).color(TEXT3)).truncate());
+                            } else if is_starting {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                    widgets::spinner(ui, 10.5, col);
+                                    ui.add(egui::Label::new(RichText::new(t!("studio.starting")).font(theme::font(10.5)).color(ACCENT_HI)).truncate());
+                                });
+                            } else {
+                                let sub = if let Some(l) = copy_photon {
+                                    if l.max > 0 {
+                                        t!("overlay.in_room_max", code = l.id, n = l.members.len(), max = l.max)
+                                    } else {
+                                        t!("overlay.in_room", code = l.id, n = l.members.len())
+                                    }
+                                } else if let Some(l) = copy_state.lobby.as_ref().filter(|l| l.kind != "photon.room") {
+                                    let mut s = t!("overlay.in_lobby", n = l.members.len(), max = l.max.max(l.members.len() as u32));
+                                    if let Some(kind) = super::ui::lobby_kind(&l.kind) {
+                                        s.push_str(&format!(" · {kind}"));
+                                    }
+                                    s
+                                } else if let Some(peer) = matched_peer {
+                                    peer_detail(active_game, peer)
+                                } else if !copy_state.me_ip.is_empty() {
+                                    copy_state.me_ip.clone()
+                                } else {
+                                    String::new()
+                                };
+                                if !sub.is_empty() {
+                                    let sub_col = if copy_state.lobby.is_some() || matched_peer.is_some_and(|p| p.with_me) { GOOD } else { TEXT3 };
+                                    ui.add(egui::Label::new(RichText::new(sub).font(theme::font(10.5)).color(sub_col)).truncate());
+                                }
+                            }
+                        });
+                    },
+                );
+
+                // Command Centre quick actions for this local player (send invites, join, copy/type codes).
+                if !pl.gone && !is_starting {
+                    let can_copy_photon = copy_photon.is_some();
+                    let can_type_code = copy_state.codes && !copy_in_real_lobby;
+                    let can_invite_all = copy_state.can_invite;
+                    let can_peer_actions = !is_active && matched_peer.is_some();
+                    if can_copy_photon || can_type_code || can_invite_all || can_peer_actions {
+                        ui.add_space(5.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
+                            if let Some(peer) = matched_peer
+                                && !is_active
+                            {
+                                let connect_ip = peer_connect_ip(active_game, peer);
+                                if peer.with_me {
+                                    if active_game.voice_in_use
+                                        && shell_chrome::pill_button(ui, if peer.muted { t!("overlay.unmute") } else { t!("overlay.mute") }, peer.muted)
+                                    {
+                                        actions.push(ShellAction::TogglePeerMute {
+                                            copy_idx: active_copy,
+                                            peer_id: peer.id.clone(),
+                                            on: !peer.muted,
+                                        });
+                                    }
+                                } else if active_game.official_servers {
+                                    if let Some(ip) = &connect_ip
+                                        && shell_chrome::pill_button(ui, t!("overlay.copy_ip"), true)
+                                    {
+                                        ui.ctx().copy_text(ip.clone());
+                                        self.show_toast(t!("overlay.copied_ip", ip = ip), GOOD);
+                                    }
+                                } else {
+                                    if shell_chrome::pill_button(ui, t!("shell.join"), true) {
+                                        actions.push(ShellAction::JoinPeer {
+                                            copy_idx: active_copy,
+                                            peer_id: peer.id.clone(),
+                                        });
+                                        if view.total_players <= 1 {
+                                            *ask_close_shell = true;
+                                        }
+                                    }
+                                    if active_game.can_invite && shell_chrome::pill_button(ui, t!("shell.invite"), false) {
+                                        actions.push(ShellAction::InvitePeer {
+                                            from_copy: active_copy,
+                                            peer_id: peer.id.clone(),
+                                        });
+                                        self.show_toast(t!("shell.toast_invited", name = peer.name), GOOD);
+                                    }
+                                }
+                            }
+                            if can_invite_all && shell_chrome::pill_button(ui, t!("shell.invite_all_short"), false) {
+                                actions.push(ShellAction::InviteAll(pl.index));
+                                self.show_toast(t!("shell.invite_all_sent"), GOOD);
+                            }
+                            if let Some(l) = copy_photon
+                                && shell_chrome::pill_button(ui, &format!("{} {}", t!("common.copy"), l.id), true)
+                            {
+                                ui.ctx().copy_text(l.id.clone());
+                                self.show_toast(t!("shell.room_copied", code = l.id), GOOD);
+                            }
+                            if can_type_code && shell_chrome::pill_button(ui, t!("shell.type_code_short"), false) {
+                                actions.push(ShellAction::PasteCode(pl.index));
+                                *ask_close_shell = true;
+                            }
+                        });
+                    }
+                }
+
+                if expanded
+                    && let Some(peer) = matched_peer
+                {
+                    let connect_ip = peer_connect_ip(active_game, peer);
+                    ui.add_space(6.0);
+                    widgets::divider(ui);
+                    ui.add_space(4.0);
+                    let conn = peer.connection();
+                    ui.add(egui::Label::new(RichText::new(format!("{}: {conn}", t!("overlay.connection"))).font(theme::font(11.0)).color(TEXT2)).wrap());
+                    ui.add_space(5.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
+                        if let Some(ip) = &connect_ip
+                            && shell_chrome::pill_button(ui, &format!("{} ({ip})", t!("overlay.copy_ip")), false)
+                        {
+                            ui.ctx().copy_text(ip.clone());
+                            self.show_toast(t!("overlay.copied_ip", ip = ip), GOOD);
+                        }
+                        if active_game.voice_in_use {
+                            let lbl = if peer.muted { t!("overlay.unmute") } else { t!("overlay.mute_them") };
+                            if shell_chrome::pill_button(ui, lbl, peer.muted) {
+                                actions.push(ShellAction::TogglePeerMute {
+                                    copy_idx: active_copy,
+                                    peer_id: peer.id.clone(),
+                                    on: !peer.muted,
+                                });
+                            }
+                        }
+                    });
+                }
+            });
+        let rr = row_out.response.rect;
+        let top_hi = Rect::from_min_size(rr.min + vec2(8.0, 1.0), vec2((rr.width() - 16.0).max(0.0), 1.0));
+        ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(if pl.zoomed { 26 } else { 14 }));
+        ui.add_space(4.0);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_peer_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        active_copy: usize,
+        total_players: usize,
+        game: &super::ui::GameState,
+        peer: &super::ui::Peer,
+        actions: &mut Vec<ShellAction>,
+        ask_close_shell: &mut bool,
+    ) {
+        let expanded = self.expanded_peer.as_deref() == Some(peer.id.as_str());
+        let connect_ip = peer_connect_ip(game, peer);
+        let detail = peer_detail(game, peer);
+        let icon = if peer.server {
+            Icon::Globe
+        } else if peer.this_pc {
+            Icon::Gamepad
+        } else if peer.public() {
+            Icon::Globe
+        } else if peer.via == "room" {
+            Icon::People
+        } else {
+            Icon::Home
+        };
+        let accent = if peer.with_me {
+            GOOD
+        } else if peer.public() {
+            theme::VIOLET
+        } else if peer.server {
+            ACCENT_HI
+        } else {
+            TEXT2
+        };
+
+        let row_out = egui::Frame::new()
+            .fill(if peer.with_me { GOOD.gamma_multiply(0.08) } else { CARD_HI.gamma_multiply(0.55) })
+            .stroke(Stroke::new(1.0, if expanded { ACCENT.gamma_multiply(0.6) } else if peer.with_me { GOOD.gamma_multiply(0.35) } else { theme::line() }))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(egui::Margin::symmetric(10, 7))
+            .show(ui, |ui| {
+                widgets::action_row(
+                    ui,
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        if shell_chrome::pill_button(ui, if expanded { "▴" } else { t!("overlay.details") }, expanded) {
+                            self.expanded_peer = if expanded { None } else { Some(peer.id.clone()) };
+                        }
+                        if peer.server {
+                            if !game.official_servers && shell_chrome::pill_button(ui, t!("overlay.join"), true) {
+                                actions.push(ShellAction::JoinPeer { copy_idx: active_copy, peer_id: peer.id.clone() });
+                                if total_players <= 1 {
+                                    *ask_close_shell = true;
+                                }
+                            }
+                        } else if peer.with_me {
+                            if game.voice_in_use
+                                && shell_chrome::pill_button(ui, if peer.muted { t!("overlay.unmute") } else { t!("overlay.mute") }, peer.muted)
+                            {
+                                actions.push(ShellAction::TogglePeerMute { copy_idx: active_copy, peer_id: peer.id.clone(), on: !peer.muted });
+                            }
+                        } else if game.official_servers {
+                            if let Some(ip) = &connect_ip
+                                && shell_chrome::pill_button(ui, t!("overlay.copy_ip"), true)
+                            {
+                                ui.ctx().copy_text(ip.clone());
+                                self.show_toast(t!("overlay.copied_ip", ip = ip), GOOD);
+                            }
+                        } else {
+                            if game.can_invite && shell_chrome::pill_button(ui, t!("shell.invite"), false) {
+                                actions.push(ShellAction::InvitePeer { from_copy: active_copy, peer_id: peer.id.clone() });
+                                self.show_toast(t!("shell.toast_invited", name = peer.name), GOOD);
+                            }
+                            if shell_chrome::pill_button(ui, t!("shell.join"), true) {
+                                actions.push(ShellAction::JoinPeer { copy_idx: active_copy, peer_id: peer.id.clone() });
+                                if total_players <= 1 {
+                                    *ask_close_shell = true;
+                                }
+                            }
+                        }
+                    },
+                    |ui| {
+                        let (ir, _) = ui.allocate_exact_size(vec2(16.0, 22.0), Sense::hover());
+                        icon.paint(ui.painter(), ir.center(), 13.5, accent);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.add(egui::Label::new(RichText::new(&peer.name).font(theme::strong(12.5)).color(TEXT)).truncate());
+                            ui.add(egui::Label::new(RichText::new(detail).font(theme::font(10.5)).color(if peer.with_me { GOOD } else { TEXT3 })).truncate());
+                        });
+                    },
+                );
+
+                if expanded {
+                    ui.add_space(6.0);
+                    widgets::divider(ui);
+                    ui.add_space(4.0);
+                    let mut conn = peer.connection();
+                    if let Some(ping) = ping_of(game, peer) {
+                        conn.push_str(&format!(" · {ping}"));
+                    }
+                    if let Some(ip) = ip_to_type(game, peer) {
+                        conn.push_str(&t!("overlay.d_ip_to_type", ip = ip));
+                    }
+                    ui.add(egui::Label::new(RichText::new(format!("{}: {conn}", t!("overlay.connection"))).font(theme::font(11.0)).color(TEXT2)).wrap());
+                    ui.add_space(5.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
+                        if let Some(ip) = &connect_ip
+                            && shell_chrome::pill_button(ui, &format!("{} ({ip})", t!("overlay.copy_ip")), false)
+                        {
+                            ui.ctx().copy_text(ip.clone());
+                            self.show_toast(t!("overlay.copied_ip", ip = ip), GOOD);
+                        }
+                        if game.voice_in_use && !peer.server {
+                            let lbl = if peer.muted { t!("overlay.unmute") } else { t!("overlay.mute_them") };
+                            if shell_chrome::pill_button(ui, lbl, peer.muted) {
+                                actions.push(ShellAction::TogglePeerMute { copy_idx: active_copy, peer_id: peer.id.clone(), on: !peer.muted });
+                            }
+                        }
+                        if peer.public() {
+                            let armed = self.block_armed.as_ref().is_some_and(|(id, at)| id == &peer.id && at.elapsed() < Duration::from_secs(5));
+                            let lbl = if armed { t!("overlay.block_again") } else { t!("overlay.block_button") };
+                            if shell_chrome::danger_button(ui, lbl, armed) {
+                                if armed {
+                                    actions.push(ShellAction::BlockPeer { copy_idx: active_copy, peer_id: peer.id.clone() });
+                                    self.block_armed = None;
+                                    self.expanded_peer = None;
+                                    self.blocked_undo = Some((active_copy, peer.id.clone(), peer.name.clone(), Instant::now()));
+                                    self.show_toast(t!("shell.peer_blocked", name = peer.name), WARN);
+                                } else {
+                                    self.block_armed = Some((peer.id.clone(), Instant::now()));
+                                }
+                            }
+                        }
+                    });
+                }
+            });
+        let rr = row_out.response.rect;
+        let top_hi = Rect::from_min_size(rr.min + vec2(8.0, 1.0), vec2((rr.width() - 16.0).max(0.0), 1.0));
+        ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(14));
+        ui.add_space(4.0);
     }
 
     fn draw_inputs_panel(
@@ -4046,6 +4856,76 @@ fn layout_pane_chips(widths: &[f32], avail_w: f32, gap: f32) -> Vec<Vec<(usize, 
     rows
 }
 
+fn draw_warn_card(ui: &mut egui::Ui, icon: Icon, color: Color32, title: &str, body: &str, right: impl FnOnce(&mut egui::Ui)) {
+    let out = egui::Frame::new()
+        .fill(color.gamma_multiply(0.13))
+        .stroke(Stroke::new(1.0, color.gamma_multiply(0.55)))
+        .corner_radius(CornerRadius::same(R_MD))
+        .inner_margin(egui::Margin::same(10))
+        .show(ui, |ui| {
+            widgets::action_row(
+                ui,
+                right,
+                |ui| {
+                    let (ir, _) = ui.allocate_exact_size(vec2(16.0, 18.0), Sense::hover());
+                    icon.paint(ui.painter(), ir.center(), 13.5, color);
+                    ui.add(egui::Label::new(RichText::new(title).font(theme::strong(12.0)).color(color)).wrap());
+                },
+            );
+            if !body.is_empty() {
+                ui.add_space(2.0);
+                ui.add(egui::Label::new(RichText::new(body).font(theme::font(11.0)).color(TEXT2)).wrap());
+            }
+        });
+    let r = out.response.rect;
+    let top_hi = Rect::from_min_size(r.min + vec2(R_MD as f32, 1.0), vec2((r.width() - 2.0 * R_MD as f32).max(0.0), 1.0));
+    ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(20));
+}
+
+fn ping_of(game: &super::ui::GameState, p: &super::ui::Peer) -> Option<String> {
+    if !(p.public() || p.via == "room") {
+        return None;
+    }
+    let (_, rtt, _, _, v6) = game.internet.iter().flat_map(|n| &n.peers).find(|x| x.0 == p.name)?;
+    let ping = t!("overlay.d_ping", ms = (*rtt)?);
+    Some(if *v6 { t!("overlay.d_ipv6", ping = ping) } else { ping })
+}
+
+fn ip_to_type(game: &super::ui::GameState, p: &super::ui::Peer) -> Option<String> {
+    let (.., address, _) = game.internet.iter().flat_map(|n| &n.peers).find(|x| x.0 == p.name)?;
+    (!address.is_empty() && address != "hidden").then(|| address.clone())
+}
+
+fn peer_connect_ip(game: &super::ui::GameState, p: &super::ui::Peer) -> Option<String> {
+    p.shown_ip().or_else(|| ip_to_type(game, p))
+}
+
+fn peer_detail(game: &super::ui::GameState, p: &super::ui::Peer) -> String {
+    let mut parts = vec![if p.server {
+        t!("overlay.dedicated_server").to_string()
+    } else if p.with_me {
+        t!("overlay.in_your_lobby").to_string()
+    } else if p.status.is_empty() {
+        t!("overlay.playing").to_string()
+    } else {
+        p.status.clone()
+    }];
+    if p.public() {
+        parts.push(t!("overlay.public_player").to_string());
+        parts.extend(ip_to_type(game, p));
+    } else if p.via == "room" {
+        parts.push(t!("overlay.your_room").to_string());
+        parts.extend(ip_to_type(game, p));
+    } else if let Some(ip) = p.shown_ip() {
+        parts.push(ip);
+    }
+    parts.extend(ping_of(game, p));
+    if !p.same_build && !p.server {
+        parts.push(t!("overlay.other_version").to_string());
+    }
+    parts.join(" · ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4053,29 +4933,31 @@ mod tests {
     #[test]
     fn stage_rect_lerps_cleanly_between_fullscreen_and_framed_modes() {
         let screen = vec2(1920.0, 1080.0);
-        let full = compute_stage_rect(screen, ShellTab::Session, 0.0);
+        let full = compute_stage_rect(screen, ShellTab::Players, 0.0);
         assert_eq!(full, Rect::from_min_size(Pos2::ZERO, screen));
 
-        let session = compute_stage_rect(screen, ShellTab::Session, 1.0);
-        assert!(session.left() > 0.0 && session.top() > TOP_BAR_H);
-        assert!(session.width() < screen.x * 0.70 && session.width() > screen.x * 0.45);
+        let inputs = compute_stage_rect(screen, ShellTab::Inputs, 1.0);
+        assert!(inputs.left() > 0.0 && inputs.top() > TOP_BAR_H);
+        assert!(inputs.width() < screen.x * 0.70 && inputs.width() > screen.x * 0.45);
         // Preserves 16:9 monitor aspect ratio accurately.
-        let ratio = session.width() / session.height();
+        let ratio = inputs.width() / inputs.height();
         assert!((ratio - 16.0 / 9.0).abs() < 0.02, "ratio={ratio}");
 
+        let players = compute_stage_rect(screen, ShellTab::Players, 1.0);
         let settings = compute_stage_rect(screen, ShellTab::Settings, 1.0);
-        assert!(settings.width() < session.width(), "Settings/Together give a wider right panel than compact Session");
+        assert_eq!(players, settings, "Players and Settings share the generous right-side panel geometry");
+        assert!(players.width() < inputs.width(), "Players/Settings give a wider right panel than compact Inputs");
 
         let layout = compute_stage_rect(screen, ShellTab::Layout, 1.0);
-        assert!(layout.width() > session.width(), "Layout tab should give a wider hero stage than side-panel tabs");
+        assert!(layout.width() > inputs.width(), "Layout tab should give a wider hero stage than side-panel tabs");
         assert!(layout.top() >= TOP_BAR_H + 60.0);
 
-        let mid = compute_stage_rect(screen, ShellTab::Session, 0.5);
-        assert!(mid.width() < full.width() && mid.width() > session.width());
+        let mid = compute_stage_rect(screen, ShellTab::Players, 0.5);
+        assert!(mid.width() < full.width() && mid.width() > players.width());
     }
 
     #[test]
-    fn shell_ui_renders_all_seven_unified_tabs_and_animates_open_close() {
+    fn shell_ui_renders_all_six_unified_tabs_and_animates_open_close() {
         let mut shell = ShellUi::new(true);
         let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
         shell.open(ShellTab::Performance, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, Some((600, 400)), 0, true);
@@ -4101,7 +4983,7 @@ mod tests {
             ..Default::default()
         };
         let perf = PerfSnapshot::default();
-        assert_eq!(ShellTab::tabs(true).len(), 7);
+        assert_eq!(ShellTab::tabs(true).len(), 6);
         for &tab in ShellTab::tabs(true) {
             shell.tab = tab;
             let (_, layer, stage_px) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0, true);
@@ -4117,12 +4999,199 @@ mod tests {
     }
 
     #[test]
-    fn launch_mode_starts_framed_on_session_tab_and_cancels_auto_zoom_on_tab_switch() {
+    fn players_tab_renders_live_session_overlay_features_and_room_settings() {
+        crate::i18n::set("en");
+        let mut shell = ShellUi::new(true);
+        let slots = vec![
+            PaneSlot::new(peerparty_protocol::session::NormRect::from_f32(0.0, 0.0, 0.5, 1.0)),
+            PaneSlot::new(peerparty_protocol::session::NormRect::from_f32(0.5, 0.0, 0.5, 1.0)),
+        ];
+        shell.open(ShellTab::Players, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, Some((900, 400)), 0, true);
+        let info = StudioInfo {
+            screen: (1920, 1080),
+            monitor_count: 1,
+            players: vec![],
+            keyboard: Some(0),
+            zoomed: None,
+            sync: StudioSync::Full,
+            pictures: vec![None, None],
+        };
+        let mut game = super::super::ui::GameState::from_json(&serde_json::json!({
+            "t": "state",
+            "me": {"id": "p1", "name": "Alice", "ip": "10.240.0.1"},
+            "peers": [
+                {"id": "lan1", "name": "Casey", "status": "In lobby", "with_me": false, "ip": "192.168.1.25", "same_build": true, "via": "lan"},
+                {"id": "pub1", "name": "Morgan", "status": "Playing", "with_me": false, "same_build": true, "via": "public", "fp": "ABCD-1234"},
+                {"id": "srv1", "name": "Frontier Dedicated", "status": "", "with_me": false, "ip": "192.168.1.50", "server": true, "via": "lan"}
+            ],
+            "lobby": {"id": "ROOM9", "kind": "photon.room", "max": 4, "members": [{"id": "p1", "name": "Alice", "owner": true}]},
+            "can_invite": true,
+            "codes": true,
+            "sdks": ["Steam", "Photon"],
+            "internet": [{"mode": "public", "online": true, "nat": "hole-punch friendly", "dht_nodes": 24, "found": 1, "peers": [{"name": "Morgan", "rtt_ms": 32, "ipv6": true}]}]
+        }));
+        game.voice_in_use = true;
+        let view = ShellSessionView {
+            game_name: "Starlight Co-op".into(),
+            player_count: 2,
+            total_players: 2,
+            players: vec![
+                ShellPlayerRow {
+                    index: 0,
+                    name: "Alice".into(),
+                    gone: false,
+                    visual_state: PaneVisualState::GpuLive,
+                    muted: false,
+                    zoomed: false,
+                    monitor: 0,
+                    input_label: "Keyboard + Mouse".into(),
+                    has_pad: false,
+                    pad_pressed: false,
+                },
+                ShellPlayerRow {
+                    index: 1,
+                    name: "Bob".into(),
+                    gone: false,
+                    visual_state: PaneVisualState::Starting,
+                    muted: true,
+                    zoomed: false,
+                    monitor: 0,
+                    input_label: "Controller".into(),
+                    has_pad: true,
+                    pad_pressed: false,
+                },
+            ],
+            invites: vec![
+                ShellInviteRow {
+                    copy_idx: 0,
+                    seq: 1,
+                    from: "lan1".into(),
+                    name: "Casey".into(),
+                    kind: "invited you".into(),
+                    code: String::new(),
+                },
+                ShellInviteRow {
+                    copy_idx: 1,
+                    seq: 2,
+                    from: "pub1".into(),
+                    name: "Morgan".into(),
+                    kind: String::new(),
+                    code: "XY77".into(),
+                },
+            ],
+            game,
+            firewall: Some(super::super::ui::Firewall {
+                title: "Windows Firewall blocks game.exe".into(),
+                detail: "Other players can't connect to you.".into(),
+            }),
+            monitor_count: 1,
+            render_scale: 100,
+            upscale: true,
+            ..Default::default()
+        };
+        assert!(view.has_alerts());
+        let perf = PerfSnapshot::default();
+        let (_, layer, stage_px) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        assert!(layer.is_some());
+        assert!(stage_px.is_some());
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+    }
+
+    #[test]
+    fn players_tab_command_centre_deduplicates_local_peers_and_tracks_multi_copy_alerts() {
+        crate::i18n::set("en");
+        let mut shell = ShellUi::new(true);
+        let slots = vec![
+            PaneSlot::new(peerparty_protocol::session::NormRect::from_f32(0.0, 0.0, 0.5, 1.0)),
+            PaneSlot::new(peerparty_protocol::session::NormRect::from_f32(0.5, 0.0, 0.5, 1.0)),
+        ];
+        shell.open(ShellTab::Players, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, Some((900, 400)), 0, true);
+        let info = StudioInfo {
+            screen: (1920, 1080),
+            monitor_count: 1,
+            players: vec![],
+            keyboard: Some(0),
+            zoomed: None,
+            sync: StudioSync::Full,
+            pictures: vec![None, None],
+        };
+        let copy0 = super::super::ui::GameState::from_json(&serde_json::json!({
+            "t": "state",
+            "me": {"id": "p1", "name": "Timber", "ip": "10.251.9.41"},
+            "peers": [
+                {"id": "p2_peer", "name": "Timber2", "status": "In menu", "with_me": false, "ip": "10.251.9.42", "this_pc": true, "same_build": true, "via": "lan"},
+                {"id": "osrv1", "name": "Cloud Arena", "status": "", "with_me": false, "server": true, "via": "public", "fp": "CAFE-BEEF"}
+            ],
+            "can_invite": true,
+            "codes": true
+        }));
+        let mut copy1 = super::super::ui::GameState::from_json(&serde_json::json!({
+            "t": "state",
+            "me": {"id": "p2", "name": "Timber2", "ip": "10.251.9.42"},
+            "peers": [
+                {"id": "p1_peer", "name": "Timber", "status": "In lobby", "with_me": false, "ip": "10.251.9.41", "this_pc": true, "same_build": true, "via": "lan"}
+            ],
+            "lobby": {"id": "ABCD", "kind": "photon.room", "max": 4, "members": [{"id": "p2", "name": "Timber2", "owner": true}]},
+            "codes": true
+        }));
+        copy1.other_version = 1;
+        let view = ShellSessionView {
+            game_name: "Test Co-op".into(),
+            player_count: 2,
+            total_players: 2,
+            focus_copy: 1,
+            players: vec![
+                ShellPlayerRow {
+                    index: 0,
+                    name: "Timber".into(),
+                    gone: false,
+                    visual_state: PaneVisualState::GpuLive,
+                    muted: false,
+                    zoomed: false,
+                    monitor: 0,
+                    input_label: String::new(),
+                    has_pad: false,
+                    pad_pressed: false,
+                },
+                ShellPlayerRow {
+                    index: 1,
+                    name: "Timber2".into(),
+                    gone: false,
+                    visual_state: PaneVisualState::GpuLive,
+                    muted: false,
+                    zoomed: false,
+                    monitor: 0,
+                    input_label: String::new(),
+                    has_pad: false,
+                    pad_pressed: false,
+                },
+            ],
+            game: copy0.clone(),
+            copies: vec![copy0, copy1],
+            monitor_count: 1,
+            render_scale: 100,
+            upscale: true,
+            ..Default::default()
+        };
+        assert!(view.has_alerts(), "alerts on copy 1 must surface via has_alerts()");
+        let perf = PerfSnapshot::default();
+        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        assert!(layer.is_some());
+        assert_eq!(shell.active_copy, 1, "active_copy should initialize to focus_copy on open");
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+    }
+
+    #[test]
+    fn launch_mode_starts_framed_on_players_tab_and_cancels_auto_zoom_on_tab_switch() {
         let mut shell = ShellUi::new(true);
         let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
         shell.open_launching(slots, StudioSync::Full, true, (1920, 1080), 1.0, 1.0, Some((600, 400)), 0);
         assert!(shell.is_visible());
-        assert_eq!(shell.tab, ShellTab::Session);
+        assert_eq!(shell.tab, ShellTab::Players);
         assert_eq!(shell.stage_t, 1.0);
         assert!(shell.auto_zoom_pending);
         assert!(shell.is_animating());
@@ -4197,7 +5266,7 @@ mod tests {
     fn pane_placeholders_map_strictly_inside_stage_rect_at_125_dpi() {
         let ppp = 1.25f32;
         let screen_pt = vec2(3440.0 / ppp, 1440.0 / ppp);
-        let stage = compute_stage_rect(screen_pt, ShellTab::Session, 1.0);
+        let stage = compute_stage_rect(screen_pt, ShellTab::Players, 1.0);
         let left_slot = PaneSlot::new(peerparty_protocol::session::NormRect::from_f32(0.0, 0.0, 0.5, 1.0));
         let right_slot = PaneSlot::new(peerparty_protocol::session::NormRect::from_f32(0.5, 0.0, 0.5, 1.0));
 

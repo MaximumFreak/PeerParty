@@ -34,7 +34,7 @@ const ROW_SEL: Color32 = Color32::from_rgb(56, 94, 184);
 const DIM: Color32 = theme::TEXT2;
 
 /// The game's side, from the hook's `state` messages.
-#[derive(Default, Clone)]
+#[derive(Default, Clone, Debug, PartialEq)]
 pub struct GameState {
     pub me: String,
     /// Which of this PC's player slots this copy holds: 0 is the first player, 1 and up
@@ -92,7 +92,7 @@ pub struct Firewall {
 
 /// How one kind of internet play is doing. No addresses: the hook sends none, and
 /// `no_ip` scrubs any that slipped into a text field.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Debug, PartialEq)]
 pub struct NetInfo {
     /// "room" or "public".
     pub mode: String,
@@ -137,7 +137,7 @@ fn no_ip(s: &str) -> String {
         .join(" ")
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Peer {
     pub id: String,
     pub name: String,
@@ -161,14 +161,14 @@ pub struct Peer {
 }
 
 impl Peer {
-    fn public(&self) -> bool {
+    pub(crate) fn public(&self) -> bool {
         self.via == "public"
     }
 
     /// The address to show: a LAN peer's private address only. Anything else, or
     /// anything that isn't a private address, shows nothing (belt and braces: the hook
     /// already leaves it empty).
-    fn shown_ip(&self) -> Option<String> {
+    pub(crate) fn shown_ip(&self) -> Option<String> {
         if !(self.via.is_empty() || self.via == "lan") {
             return None;
         }
@@ -185,7 +185,7 @@ impl Peer {
         }
     }
 
-    fn connection(&self) -> String {
+    pub(crate) fn connection(&self) -> String {
         match self.via.as_str() {
             "public" => t!("overlay.conn_public", key = if self.fp.is_empty() { t!("overlay.unknown") } else { &self.fp }),
             "room" => t!("overlay.conn_room").into(),
@@ -197,7 +197,7 @@ impl Peer {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LobbyInfo {
     /// The lobby's id (a Photon room's code).
     pub id: String,
@@ -206,7 +206,7 @@ pub struct LobbyInfo {
     pub members: Vec<(String, String, bool)>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PendingInvite {
     pub id: u64,
     /// The sender's peer id: their row on Players is this invite's.
@@ -2033,7 +2033,7 @@ fn brand(p: &egui::Painter, r: Rect) {
     crate::ui::shared::brand_mark(p, r);
 }
 
-fn sdk_label(s: &str) -> &str {
+pub(crate) fn sdk_label(s: &str) -> &str {
     match s {
         "Eos" => "Epic Online Services",
         "Steam" => "Steam",
@@ -2048,7 +2048,7 @@ fn sdk_label(s: &str) -> &str {
 }
 
 /// The service a lobby belongs to, from its namespace ("steam.lobby").
-fn lobby_kind(ns: &str) -> Option<&'static str> {
+pub(crate) fn lobby_kind(ns: &str) -> Option<&'static str> {
     Some(match ns.split('.').next().unwrap_or_default() {
         "steam" => "Steam",
         "eos" => "Epic Online Services",
