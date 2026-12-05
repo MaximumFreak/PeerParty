@@ -123,33 +123,115 @@ impl Overlay {
         if self.paints_background {
             painter.extend(background(panel));
         }
-        let inner = panel.shrink2(Vec2::new(26.0, 20.0));
-        // Header: the mark, the game, you.
-        let mark = Rect::from_min_size(inner.left_top() + Vec2::new(0.0, 2.0), Vec2::splat(38.0));
+        let accent = self.player_accent();
+        // Crisp player-colored top accent hairline + subtle glassmorphic rim.
+        let bar_inset = 20.0f32.min(panel.width() * 0.12);
+        let top_bar = Rect::from_min_size(
+            Pos2::new(panel.left() + bar_inset, panel.top() + 1.0),
+            Vec2::new((panel.width() - bar_inset * 2.0).max(0.0), 2.5),
+        );
+        if top_bar.width() > 8.0 {
+            fx::glow(&painter, top_bar, 1.25, accent.gamma_multiply(0.38), 10.0);
+            fx::gradient(
+                &painter,
+                top_bar,
+                1.25,
+                false,
+                &[
+                    (0.0, accent.gamma_multiply(0.25)),
+                    (0.2, accent),
+                    (0.8, theme::mix(accent, Color32::WHITE, 0.25)),
+                    (1.0, accent.gamma_multiply(0.25)),
+                ],
+            );
+        }
+        painter.rect_stroke(panel, 16.0, Stroke::new(1.0, theme::mix(theme::line_strong(), accent, 0.22)), egui::StrokeKind::Inside);
+
+        let narrow = panel.width() < 460.0;
+        let inner = panel.shrink2(Vec2::new(if narrow { 16.0 } else { 26.0 }, if narrow { 14.0 } else { 20.0 }));
+        // Header: the mark, the game, live status pill, and you.
+        let mark_sz = if narrow { 32.0 } else { 38.0 };
+        let mark = Rect::from_min_size(inner.left_top() + Vec2::new(0.0, 2.0), Vec2::splat(mark_sz));
         brand(&painter, mark);
-        painter.text(mark.right_top() + Vec2::new(12.0, 0.0), Align2::LEFT_TOP, "PeerParty", theme::strong(12.0), ACCENT_HI);
+        painter.text(mark.right_top() + Vec2::new(10.0, 0.0), Align2::LEFT_TOP, "PeerParty", theme::strong(if narrow { 11.0 } else { 12.0 }), ACCENT_HI);
+
+        let tel_text = telemetry_text(self.fps, self.frame_ms);
+        let mon_label = self.monitor_label.as_deref().filter(|m| !m.is_empty());
+        let show_pill = self.split() || self.can_open_full_menu || mon_label.is_some() || tel_text.is_some() || self.state.me_slot > 0;
+        let mut pill_reserve = 0.0f32;
+        if show_pill {
+            let slot_lbl = format!("P{}", self.player_slot() + 1);
+            let slot_g = painter.layout_no_wrap(slot_lbl, theme::strong(11.5), TEXT);
+            let mon_g = mon_label.map(|m| painter.layout_no_wrap(m.to_string(), theme::strong(11.0), ACCENT_HI));
+            let tel_g = tel_text.map(|t| painter.layout_no_wrap(t, theme::font(11.5), TEXT2));
+            let mut content_w = 10.0 + 7.0 + 5.0 + slot_g.size().x;
+            if let Some(mg) = &mon_g {
+                content_w += 8.0 + 1.0 + 8.0 + mg.size().x;
+            }
+            if let Some(tg) = &tel_g {
+                content_w += 8.0 + 1.0 + 8.0 + 6.0 + 5.0 + tg.size().x;
+            }
+            content_w += 10.0;
+            let max_pill_w = (inner.width() - mark_sz - 76.0).max(84.0);
+            let pill_w = content_w.min(max_pill_w);
+            let pill_r = Rect::from_min_size(Pos2::new(inner.right() - pill_w, inner.top() + 1.0), Vec2::new(pill_w, 22.0));
+            painter.rect_filled(pill_r, CornerRadius::same(11), theme::CARD_HI.gamma_multiply(0.95));
+            let pill_hi = Rect::from_min_size(pill_r.min + Vec2::new(9.0, 1.0), Vec2::new((pill_r.width() - 18.0).max(0.0), 1.0));
+            painter.rect_filled(pill_hi, 0.5, Color32::from_white_alpha(24));
+            painter.rect_stroke(pill_r, CornerRadius::same(11), Stroke::new(1.0, theme::mix(theme::line_strong(), accent, 0.35)), egui::StrokeKind::Inside);
+            let pp = painter.with_clip_rect(pill_r.shrink2(Vec2::new(2.0, 0.0)));
+            let cy = pill_r.center().y;
+            let mut px = pill_r.left() + 10.0;
+            pp.circle_filled(Pos2::new(px + 3.5, cy), 3.5, accent);
+            px += 12.0;
+            let (sw, sh) = (slot_g.size().x, slot_g.size().y);
+            pp.galley(Pos2::new(px, cy - sh / 2.0), slot_g, TEXT);
+            px += sw;
+            if let Some(mg) = mon_g {
+                px += 8.0;
+                pp.rect_filled(Rect::from_min_size(Pos2::new(px, cy - 5.5), Vec2::new(1.0, 11.0)), 0.0, theme::line_strong());
+                px += 9.0;
+                let (mw, mh) = (mg.size().x, mg.size().y);
+                pp.galley(Pos2::new(px, cy - mh / 2.0), mg, ACCENT_HI);
+                px += mw;
+            }
+            if let Some(tg) = tel_g {
+                px += 8.0;
+                pp.rect_filled(Rect::from_min_size(Pos2::new(px, cy - 5.5), Vec2::new(1.0, 11.0)), 0.0, theme::line_strong());
+                px += 9.0;
+                let health_col = telemetry_health_color(self.fps, self.frame_ms);
+                pp.circle_filled(Pos2::new(px + 3.0, cy), 3.0, health_col);
+                px += 11.0;
+                let th = tg.size().y;
+                pp.galley(Pos2::new(px, cy - th / 2.0), tg, TEXT2);
+            }
+            pill_reserve = pill_w + 10.0;
+        }
+
         let mut me_reserve = 0.0f32;
-        if !self.state.me.is_empty() {
-            let max_me_w = (inner.width() * 0.35).max(80.0);
-            let mut mjob = egui::text::LayoutJob::simple_singleline(self.state.me.clone(), theme::strong(13.5), TEXT2);
+        if !self.state.me.is_empty() && (!narrow || !show_pill) {
+            let max_me_w = (inner.width() * 0.32).max(72.0);
+            let mut mjob = egui::text::LayoutJob::simple_singleline(self.state.me.clone(), theme::strong(if narrow { 12.5 } else { 13.5 }), TEXT2);
             mjob.wrap = egui::text::TextWrapping::truncate_at_width(max_me_w);
             let mg = painter.layout_job(mjob);
             let mw = mg.size().x;
             let mx = inner.right() - mw;
-            let my = inner.top() + 12.0;
+            let my = if show_pill { inner.top() + 34.0 } else { inner.top() + 12.0 };
             painter.galley(Pos2::new(mx, my - mg.size().y / 2.0), mg, TEXT2);
-            Icon::Person.paint(&painter, Pos2::new(mx - 14.0, my), 14.0, DIM);
-            me_reserve = mw + 30.0;
+            Icon::Person.paint(&painter, Pos2::new(mx - 14.0, my), 13.0, DIM);
+            me_reserve = mw + 28.0;
         }
-        let title_x = mark.right() + 12.0;
-        let tw = (inner.right() - title_x - me_reserve - 8.0).max(80.0);
-        let mut tjob = egui::text::LayoutJob::simple_singleline(self.game_name.clone(), theme::strong(20.0), TEXT);
+        let title_x = mark.right() + 10.0;
+        let title_reserve = if show_pill { me_reserve } else { me_reserve.max(pill_reserve) };
+        let tw = (inner.right() - title_x - title_reserve - 8.0).max(72.0);
+        let mut tjob = egui::text::LayoutJob::simple_singleline(self.game_name.clone(), theme::strong(if narrow { 17.5 } else { 20.0 }), TEXT);
         tjob.wrap = egui::text::TextWrapping::truncate_at_width(tw);
         let title = painter.layout_job(tjob);
-        painter.with_clip_rect(Rect::from_min_size(Pos2::new(title_x, mark.top() + 14.0), Vec2::new(tw, 30.0))).galley(Pos2::new(title_x, mark.top() + 14.0), title, TEXT);
+        let title_y = mark.top() + if narrow { 12.0 } else { 14.0 };
+        painter.with_clip_rect(Rect::from_min_size(Pos2::new(title_x, title_y), Vec2::new(tw, 28.0))).galley(Pos2::new(title_x, title_y), title, TEXT);
         // Tabs, with LB / RB either side (tightened on narrow split-screen panes so tabs never clip).
         let style = self.glyph_style(prefs);
-        let tabs_y = inner.top() + 58.0;
+        let tabs_y = inner.top() + if narrow { 50.0 } else { 58.0 };
         let tab_metas: Vec<(&str, Option<(String, Color32)>, f32)> = tabs
             .iter()
             .map(|page| {
@@ -193,8 +275,9 @@ impl Overlay {
                 tab_painter.rect_stroke(rr, 16.0, Stroke::new(1.0, ACCENT_HI.gamma_multiply(0.55)), egui::StrokeKind::Inside);
                 let bar_w = (rr.width() - 28.0).clamp(16.0, 44.0);
                 let bar = Rect::from_center_size(Pos2::new(rr.center().x, rr.bottom() - 2.0), Vec2::new(bar_w, 2.5));
-                fx::glow(&tab_painter, bar, 1.25, ACCENT_HI.gamma_multiply(0.65), 6.0);
-                tab_painter.rect_filled(bar, 1.25, Color32::WHITE.gamma_multiply(0.9));
+                let tab_glow = theme::mix(ACCENT_HI, accent, 0.35);
+                fx::glow(&tab_painter, bar, 1.25, tab_glow.gamma_multiply(0.70), 6.0);
+                tab_painter.rect_filled(bar, 1.25, theme::mix(Color32::WHITE, accent, 0.18).gamma_multiply(0.92));
             } else if resp.hovered() {
                 tab_painter.rect_filled(rr, 16.0, theme::CARD_HI);
                 tab_painter.rect_stroke(rr, 16.0, Stroke::new(1.0, theme::line_strong()), egui::StrokeKind::Inside);
@@ -278,7 +361,10 @@ impl Overlay {
                     let selected = row.selectable && i == self.sel;
                     let mut btns: Vec<(Action, &str, Glyph, f32)> = Vec::new();
                     let right_w = if !row.value.is_empty() {
-                        if row.is_on() || row.value == t!("common.off") {
+                        if row.main == Action::ToggleGameAudioMute {
+                            let vw = ui.painter().layout_no_wrap(row.value.clone(), theme::strong(12.5), TEXT).size().x;
+                            vw + 42.0
+                        } else if row.is_on() || row.value == t!("common.off") {
                             58.0 + if row.change.is_some() { 10.0 } else { 0.0 }
                         } else {
                             let vw = ui.painter().layout_no_wrap(row.value.clone(), theme::strong(14.5), TEXT).size().x;
@@ -385,7 +471,19 @@ impl Overlay {
                             // Room for the right arrow.
                             rx -= 10.0;
                         }
-                        if row.is_on() || row.value == t!("common.off") {
+                        if row.main == Action::ToggleGameAudioMute {
+                            // Sleek accent / muted status pill for per-pane game audio.
+                            let pill_col = if self.audio_muted { theme::WARN } else { GOOD };
+                            let text_col = if selected { TEXT } else { theme::mix(pill_col, TEXT, 0.45) };
+                            let vg = p.layout_no_wrap(row.value.clone(), theme::strong(12.5), text_col);
+                            let (vw, vh) = (vg.size().x, vg.size().y);
+                            let pw = vw + 28.0;
+                            let pr = Rect::from_min_size(Pos2::new(rx - pw, rect.center().y - 12.0), Vec2::new(pw, 24.0));
+                            p.rect_filled(pr, CornerRadius::same(12), pill_col.gamma_multiply(if selected { 0.28 } else { 0.16 }));
+                            p.rect_stroke(pr, CornerRadius::same(12), Stroke::new(1.0, pill_col.gamma_multiply(if selected { 0.85 } else { 0.48 })), egui::StrokeKind::Inside);
+                            p.circle_filled(Pos2::new(pr.left() + 11.0, pr.center().y), 3.2, pill_col);
+                            p.galley(Pos2::new(pr.left() + 19.0, pr.center().y - vh / 2.0), vg, text_col);
+                        } else if row.is_on() || row.value == t!("common.off") {
                             // A switch, drawn as one (shared with launcher/src/ui/widgets.rs).
                             let on = row.is_on();
                             let sw = Rect::from_min_size(Pos2::new(rx - 40.0, rect.center().y - 11.0), Vec2::new(40.0, 22.0));
@@ -618,6 +716,40 @@ pub fn background(panel: Rect) -> Vec<egui::Shape> {
     ]
 }
 
+/// Health indicator color for live per-copy FPS / frame-time telemetry:
+/// green (>=55 fps or <=18 ms), amber (30-54 fps or <=33.4 ms), red (<30 fps).
+pub(crate) fn telemetry_health_color(fps: Option<f32>, frame_ms: Option<f32>) -> Color32 {
+    if let Some(f) = fps {
+        if f >= 55.0 {
+            GOOD
+        } else if f >= 30.0 {
+            theme::WARN
+        } else {
+            theme::BAD
+        }
+    } else if let Some(ms) = frame_ms {
+        if ms <= 18.0 {
+            GOOD
+        } else if ms <= 33.4 {
+            theme::WARN
+        } else {
+            theme::BAD
+        }
+    } else {
+        theme::TEXT3
+    }
+}
+
+/// Formatted live telemetry string for the header status pill (e.g. `"60 FPS · 16.6 ms"`).
+pub(crate) fn telemetry_text(fps: Option<f32>, frame_ms: Option<f32>) -> Option<String> {
+    match (fps, frame_ms) {
+        (Some(f), Some(ms)) => Some(format!("{:.0} FPS · {:.1} ms", f.max(0.0), ms.max(0.0))),
+        (Some(f), None) => Some(format!("{:.0} FPS", f.max(0.0))),
+        (None, Some(ms)) => Some(format!("{:.1} ms", ms.max(0.0))),
+        (None, None) => None,
+    }
+}
+
 /// PeerParty's 3-node brand mark (shared with the launcher window).
 pub(super) fn brand(p: &egui::Painter, r: Rect) {
     crate::ui::shared::brand_mark(p, r);
@@ -649,4 +781,3 @@ pub(crate) fn lobby_kind(ns: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
-

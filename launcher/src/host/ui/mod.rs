@@ -409,6 +409,10 @@ pub enum Cmd {
     KeyboardStep(i32),
     /// Open the live Layout Studio canvas over the split-screen panes.
     OpenLayoutStudio,
+    /// Toggle WASAPI mute for this pane's game audio.
+    ToggleGameAudioMute,
+    /// Escalate from the compact pane overlay to the full Unified Shell (`ShellUi`).
+    OpenFullMenu,
     /// Let the game through Windows Firewall (on public networks too, when true).
     FixFirewall(bool),
 }
@@ -422,6 +426,10 @@ enum Action {
     AddPadSlot(usize),
     KeyboardStep(i32),
     ArrangePanes,
+    /// Mute or unmute this pane's game audio (`Cmd::ToggleGameAudioMute`).
+    ToggleGameAudioMute,
+    /// Escalate to the full Unified Shell (`Cmd::OpenFullMenu`).
+    OpenFullMenu,
     /// Copy the room code we're in; type the copied one into the game.
     CopyCode,
     PasteCode,
@@ -618,6 +626,17 @@ pub struct Overlay {
     /// A split-screen session's players on this PC, for the Players page (the host
     /// fills it in while the overlay is open).
     pub seats: Option<Seats>,
+    /// Whether this pane's game audio is muted via `AudioMixer`.
+    pub audio_muted: bool,
+    /// Live per-copy FPS from `PerfMonitor`.
+    pub fps: Option<f32>,
+    /// Live per-copy frame time in milliseconds from `PerfMonitor`.
+    pub frame_ms: Option<f32>,
+    /// True in composited sessions so players on non-main or shared monitors have a
+    /// 1-press escape hatch to the full Unified Shell (`ShellUi`).
+    pub can_open_full_menu: bool,
+    /// Optional monitor badge (e.g. `"M2"`) when running across multiple monitors.
+    pub monitor_label: Option<String>,
 }
 
 /// The players of a split-screen session on this PC (`Overlay::seats`).
@@ -756,7 +775,23 @@ impl Overlay {
             block_armed: None,
             blocked: None,
             seats: None,
+            audio_muted: false,
+            fps: None,
+            frame_ms: None,
+            can_open_full_menu: false,
+            monitor_label: None,
         }
+    }
+
+    /// Zero-based player slot for this overlay (used for accent color and `P{n}` badge).
+    pub(crate) fn player_slot(&self) -> usize {
+        self.seats.as_ref().map_or(self.state.me_slot as usize, |s| s.me)
+    }
+
+    /// Distinct player accent color matching Layout Studio and Shell UI.
+    pub(crate) fn player_accent(&self) -> Color32 {
+        let colors = super::layout_studio::PLAYER_COLORS;
+        colors[self.player_slot() % colors.len()]
     }
 
     pub fn open(&mut self, page: Page, invite_mode: bool) {
