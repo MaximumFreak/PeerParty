@@ -28,8 +28,7 @@ impl SessionHost {
         }
         if self.pointer_to_focus
             && front
-            && !self.panes[f].visible
-            && !self.shell_active()
+            && !self.pane_blocked_by_ui(f)
             && let Some(c) = self.compositor.as_ref()
         {
             self.pointer_to_focus = false;
@@ -45,21 +44,23 @@ impl SessionHost {
         let cursor_bmp = self.instances.get(f).and_then(|i| i.input.as_ref()).and_then(|b| b.cursor_bitmap());
         let multi_mouse = self.multi_mouse_active();
         let shell_on = self.shell_active();
+        let shell_mon = self.shell_monitor.unwrap_or(0);
+        let focus_blocked = self.pane_blocked_by_ui(f);
         let Some(c) = self.compositor.as_mut() else { return };
         let ours = front && c.hwnd() != 0 && desktop::in_front(std::process::id());
-        let hw_shell_cursor = cfg!(windows) && ours && shell_on && !self.panes[f].visible && !self.under_gamebar && c.supports_gpu_overlay(0);
-        let mon0_bounds = hw_shell_cursor.then(|| {
-            let b = c.monitors().first().copied().unwrap_or_else(|| c.bounds());
+        let hw_shell_cursor = cfg!(windows) && ours && shell_on && !self.under_gamebar && c.supports_gpu_overlay(shell_mon);
+        let shell_mon_bounds = hw_shell_cursor.then(|| {
+            let b = c.monitors().get(shell_mon).copied().unwrap_or_else(|| c.bounds());
             (b.x, b.y, b.x.saturating_add(b.width as i32), b.y.saturating_add(b.height as i32))
         });
-        input::set_hardware_cursor(hw_shell_cursor, mon0_bounds);
+        input::set_hardware_cursor(hw_shell_cursor, shell_mon_bounds);
         let shell_ptr_visible = self.shell_ui.pointer_visible();
         let overlay_owns = if hw_shell_cursor {
             !shell_ptr_visible
         } else {
             ours && (self.panes[f].visible || shell_on) && !self.under_gamebar
         };
-        let active = ours && !self.panes[f].visible && !shell_on && self.instances.get(f).is_some_and(|i| !i.gone);
+        let active = ours && !focus_blocked && self.instances.get(f).is_some_and(|i| !i.gone);
         let (clipped, recentering, hidden_show, hidden_shape, shape, shape_gen, clip_norm) = match fb {
             Some((fb, sgen)) => (
                 fb.clipped(),
@@ -85,7 +86,7 @@ impl SessionHost {
         let game_hide = active && (multi_mouse || (!self.kbm_off && (hidden_show || hidden_shape || recentering)));
         let idle_hide = active && (self.kbm_off || focused_has_pad);
         let pointer_changed = c.update_pointer(f, lock.then_some(f), clip_norm, overlay_owns, game_hide, idle_hide, shape.unwrap_or(0), shape_gen, cursor_bmp);
-        c.set_shell_cursor((hw_shell_cursor && shell_ptr_visible).then(|| self.shell_ui.cursor_icon()));
+        c.set_shell_cursor_on(shell_mon, (hw_shell_cursor && shell_ptr_visible).then(|| self.shell_ui.cursor_icon()));
         if pointer_changed {
             let text = if lock {
                 if game_hide {
@@ -243,9 +244,12 @@ impl SessionHost {
     /// dedicated high-priority Raw Input thread whenever assignments, focus, target HWNDs,
     /// client sizes, or pause state change.
     pub(super) fn sync_direct_routing(&mut self, front: bool) {
-        // Per-instance `active` already blocks only instances whose overlay is open or WatchOnly;
-        // global `paused` applies when the session leaves foreground, Layout Studio is open, or KB/M is off.
-        let paused = !front || self.shell_active() || self.kbm_off;
+        // Per-instance `active` already blocks only instances blocked by an open UI layer
+        // (`pane_blocked_by_ui`) or WatchOnly; global `paused` applies only when the session
+        // leaves foreground or KB/M is off so unblocked monitors stay live while `ShellUi` is open.
+        let paused = !front || self.kbm_off;
+        let shell_on = self.shell_active();
+        let shell_mon = self.shell_monitor.unwrap_or(0);
         let multi_mouse = self.multi_mouse_active();
         let has_session = self.compositor.is_some();
         let mut sig = u64::from(paused) | (u64::from(multi_mouse) << 1);
@@ -264,7 +268,7 @@ impl SessionHost {
             let (cw, ch) = self.instances.get(i).and_then(|inst| inst.screen_size()).unwrap_or((1280, 720));
             let active = prof.mode != InstanceInputMode::WatchOnly
                 && self.instances.get(i).is_some_and(|inst| !inst.gone)
-                && !self.panes.get(i).is_some_and(|p| p.visible);
+                && !self.pane_blocked_by_ui(i);
             if let KbmDeviceBinding::Pinned(k) = prof.keyboard {
                 any_routing = true;
                 let h = k ^ ((i as u64).rotate_left(29)) ^ ((hwnd as u64).rotate_left(13)) ^ (u64::from(active) << 3);
@@ -272,7 +276,9 @@ impl SessionHost {
             }
             if let KbmDeviceBinding::Pinned(m) = prof.mouse {
                 any_routing = true;
-                let h = m.rotate_left(5) ^ ((i as u64).rotate_left(31)) ^ ((hwnd as u64).rotate_left(19)) ^ ((wake_raw as u64).rotate_left(7)) ^ (u64::from(cw) << 16) ^ u64::from(ch) ^ (u64::from(active) << 4);
+                let other_mon = self.compositor.as_ref().is_some_and(|c| c.pane_monitor(i) != shell_mon);
+                let pinned_vc = multi_mouse || (shell_on && active && other_mon);
+                let h = m.rotate_left(5) ^ ((i as u64).rotate_left(31)) ^ ((hwnd as u64).rotate_left(19)) ^ ((wake_raw as u64).rotate_left(7)) ^ (u64::from(cw) << 16) ^ u64::from(ch) ^ (u64::from(active) << 4) ^ (u64::from(pinned_vc) << 6);
                 sig = sig.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(h ^ 2);
             } else if has_session && i == self.focus && prof.mouse == KbmDeviceBinding::Shared {
                 any_routing = true;
@@ -291,17 +297,17 @@ impl SessionHost {
         self.direct_routing_active = any_routing;
         let mut routing = input_hub::DirectRouting { paused, ..Default::default() };
         for i in 0..self.profiles.len() {
+            let blocked = self.pane_blocked_by_ui(i);
+            let other_mon = self.compositor.as_ref().is_some_and(|c| c.pane_monitor(i) != shell_mon);
+            let hwnd = self.compositor.as_ref().and_then(|c| c.source_hwnd(i)).unwrap_or(0);
+            #[cfg(windows)]
+            let wake_event = self.compositor.as_ref().and_then(|c| c.gpu_wake_handle_for(i));
             let Some(inst) = self.instances.get_mut(i) else { continue };
             let (cw, ch) = inst.screen_size().unwrap_or((1280, 720));
             let gone = inst.gone;
             let Some(block) = inst.input.as_mut() else { continue };
             let prof = &self.profiles[i];
-            let hwnd = self.compositor.as_ref().and_then(|c| c.source_hwnd(i)).unwrap_or(0);
-            #[cfg(windows)]
-            let wake_event = self.compositor.as_ref().and_then(|c| c.gpu_wake_handle_for(i));
-            let active = prof.mode != InstanceInputMode::WatchOnly
-                && !gone
-                && !self.panes.get(i).is_some_and(|p| p.visible);
+            let active = prof.mode != InstanceInputMode::WatchOnly && !gone && !blocked;
             if let KbmDeviceBinding::Pinned(kb_key) = prof.keyboard {
                 routing.keyboards.insert(kb_key, input_hub::DirectKbTarget {
                     instance_idx: i,
@@ -311,12 +317,15 @@ impl SessionHost {
                 });
             }
             let is_direct_mouse = if let KbmDeviceBinding::Pinned(ms_key) = prof.mouse {
+                // Force virtual cursor on unblocked pinned mice on other monitors while `ShellUi`
+                // is open so they never yank `ShellUi`'s hardware cursor.
+                let pinned_vc = multi_mouse || (shell_on && active && other_mon);
                 routing.mice.insert(ms_key, input_hub::DirectMouseTarget {
                     mapping: block.mapping(),
                     hwnd,
                     client_w: cw,
                     client_h: ch,
-                    virtual_cursor: multi_mouse,
+                    virtual_cursor: pinned_vc,
                     #[cfg(windows)]
                     wake_event: wake_event.clone(),
                     active,
@@ -554,8 +563,7 @@ impl SessionHost {
             || fg.dialog
             || !comp_front
             || self.kbm_off
-            || self.shell_active()
-            || self.any_open()
+            || self.pane_blocked_by_ui(f)
             || self.kbm_player.get(f) != Some(&false)
             || self.inputs.get(f) != Some(&SlotInput::Auto)
         {
