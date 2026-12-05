@@ -135,6 +135,7 @@
 
     /// The hook's new reports land on the copy that sent them: its frames' size, window
     /// and API, its shared surface, and whether it would rather draw inside its frames.
+    #[cfg(windows)]
     #[test]
     fn viewport_surface_and_prefer_ingame_reach_their_copy() {
         let mut host = session(2);

@@ -1269,6 +1269,7 @@ mod tests {
 
     /// Player 1 to 2, 2 to 1, 2 to 3, and a swap: each destination's own is backed up,
     /// player 1's real folder gets player 2's, and saves keyed by an id are renamed.
+    #[cfg(windows)]
     #[test]
     fn any_player_to_any_player() {
         let b = base("any");
@@ -1360,6 +1361,7 @@ mod tests {
     /// Player 1's folder before the game ran (a Unity game's, from `app.info`), a
     /// mod loader's log and cache never counted as saves, and "Open folder" going to the
     /// game's folder in LocalLow over a file it wrote in its own folder.
+    #[cfg(windows)]
     #[test]
     fn player_ones_folder_is_found_and_shown_first() {
         let b = base("place");
@@ -1403,6 +1405,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&b);
     }
 
+    #[cfg(windows)]
     #[test]
     fn snapshots_list_their_game_folders() {
         let b = base("seeds");
@@ -1450,6 +1453,7 @@ mod tests {
     }
 
     /// Registry keys go into a snapshot and back.
+    #[cfg(windows)]
     #[test]
     fn registry_keys_round_trip() {
         let b = base("reg");
