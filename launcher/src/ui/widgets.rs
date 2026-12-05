@@ -86,6 +86,10 @@ pub fn paint_hold_confirm_overlay(ui: &Ui, rect: Rect, radius: f32, progress: f3
         (rect.top() + 3.0).max(content.top() + ring_r + 2.0),
     );
     let fg = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("hold-confirm-badge")));
+    if progress > 0.005 {
+        let halo_r = Rect::from_center_size(badge_center, Vec2::splat((ring_r + 2.0) * 2.0));
+        fx::glow(&fg, halo_r, ring_r + 2.0, theme::BAD.gamma_multiply(0.45 * progress), 10.0);
+    }
     fg.circle_filled(badge_center, ring_r + 1.0, Color32::from_rgba_unmultiplied(24, 14, 18, 240));
     fg.circle_stroke(badge_center, ring_r, Stroke::new(2.0, Color32::from_white_alpha(48)));
     if progress > 0.005 {

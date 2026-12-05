@@ -73,11 +73,14 @@ impl App {
         let dirs = b & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT);
         let mut fire = pressed | self.nav.repeat.step(dirs, now);
         let focused = ctx.memory(|m| m.focused());
-        let on_close_confirm = self.sessions.confirm_close
-            && self.nav.pad_mode
-            && self.nav.confirm_close_btn_id.is_some_and(|id| focused == Some(id));
-        match self.nav.close_hold.step_focused(on_close_confirm, b & pad::SOUTH != 0, now) {
-            shared::HoldStep::Idle => {}
+        let active_danger = self.focused_danger_confirm(focused);
+        let hold_target = active_danger.and(focused);
+        match self.nav.close_hold.step_target(hold_target, b & pad::SOUTH != 0, now) {
+            shared::HoldStep::Idle => {
+                if self.nav.close_hold.is_animating(now) {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(16));
+                }
+            }
             shared::HoldStep::Holding(haptic) => {
                 if let Some(h) = haptic && self.settings.prefs.haptics {
                     self.nav.pads.pulse(h);
@@ -88,15 +91,23 @@ impl App {
                 if self.settings.prefs.haptics {
                     self.nav.pads.pulse(pad::Haptic::Launch);
                 }
-                self.sessions.confirm_close = false;
-                self.sessions.confirm_close_focus = false;
-                self.nav.confirm_close_btn_id = None;
-                self.close_all();
+                if let Some(kind) = active_danger {
+                    self.nav.danger_confirm_btns[kind as usize] = None;
+                    match kind {
+                        DangerConfirm::CloseAll => {
+                            self.sessions.confirm_close = false;
+                            self.sessions.confirm_close_focus = false;
+                            self.close_all();
+                        }
+                        DangerConfirm::LeaveRoom => self.complete_leave_room(),
+                        DangerConfirm::UnblockAll => self.complete_unblock_all(),
+                    }
+                }
                 ctx.request_repaint();
             }
         }
-        if on_close_confirm {
-            // Hold-to-confirm owns South on the danger confirm button so stray taps never close all sessions.
+        if active_danger.is_some() {
+            // Hold-to-confirm owns South on destructive confirm buttons so stray taps never fire them.
             fire &= !pad::SOUTH;
         }
         if fire == 0 {
@@ -473,6 +484,8 @@ impl App {
             self.nav.pad_page_jump = 0;
             if self.view == View::Together {
                 self.together.clear_confirmations();
+                self.nav.danger_confirm_btns[DangerConfirm::LeaveRoom as usize] = None;
+                self.nav.danger_confirm_btns[DangerConfirm::UnblockAll as usize] = None;
             }
             self.ctx.memory_mut(|m| {
                 if let Some(id) = m.focused() {
@@ -537,7 +550,7 @@ impl App {
                 self.sessions.confirm_close = false;
                 self.sessions.confirm_close_focus = false;
             }
-            self.nav.confirm_close_btn_id = None;
+            self.nav.danger_confirm_btns[DangerConfirm::CloseAll as usize] = None;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 if self.custom_chrome && !self.embedded_live_session {
@@ -563,7 +576,7 @@ impl App {
                         } else {
                             let r = widgets::button(ui, Some(Icon::Close), t!("nav.close_all_confirm"), widgets::Kind::Danger);
                             self.nav.shell_bar_ids.insert(r.id);
-                            self.nav.confirm_close_btn_id = Some(r.id);
+                            self.nav.danger_confirm_btns[DangerConfirm::CloseAll as usize] = Some(r.id);
                             if self.nav.pad_mode && widgets::is_focused(&r) {
                                 widgets::paint_hold_confirm_overlay(ui, r.rect, 8.0, self.nav.close_hold.progress(Instant::now()), self.glyph_style());
                             }
@@ -681,6 +694,23 @@ impl App {
         }
     }
 
+    /// Returns the destructive confirmation kind if `focused` currently sits on an active
+    /// hold-to-confirm danger button in standalone controller mode.
+    fn focused_danger_confirm(&self, focused: Option<egui::Id>) -> Option<DangerConfirm> {
+        if !self.nav.pad_mode || self.embedded_live_session {
+            return None;
+        }
+        let fid = focused?;
+        DangerConfirm::ALL
+            .into_iter()
+            .find(|&kind| self.nav.danger_confirm_btns[kind as usize] == Some(fid))
+            .filter(|kind| match kind {
+                DangerConfirm::CloseAll => self.sessions.confirm_close,
+                DangerConfirm::LeaveRoom => self.view == View::Together && self.together.confirm_leave,
+                DangerConfirm::UnblockAll => self.view == View::Together && self.together.confirm_unblock,
+            })
+    }
+
     /// Resolves the controller glyph style for the launcher's bottom hint bar, honoring
     /// the user's `Settings > Overlay > Button icons` override before falling back to
     /// the auto-detected controller style.
@@ -739,7 +769,8 @@ impl App {
                 }
                 hints.push((Some(Glyph::RStick), "", t!("hint.scroll")));
             } else {
-                hints.push((Some(Glyph::South), "", t!("hint.select")));
+                let on_danger_confirm = self.focused_danger_confirm(focused).is_some();
+                hints.push((Some(Glyph::South), "", if on_danger_confirm { t!("hint.hold_confirm") } else { t!("hint.select") }));
                 hints.push((Some(Glyph::East), "", t!("hint.back")));
                 if self.view == View::Library
                     && self.lib.selected.is_some()

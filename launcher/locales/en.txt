@@ -48,6 +48,7 @@ hint.select = Select
 hint.section = Section
 hint.scroll = Scroll
 hint.page = Page
+hint.hold_confirm = Hold to confirm
 hint.back = Back
 hint.chord_held = {buttons} held
 hint.games_own_button = the game's own overlay button

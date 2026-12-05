@@ -45,6 +45,7 @@ hint.select = 선택
 hint.section = 섹션
 hint.scroll = 스크롤
 hint.page = 페이지
+hint.hold_confirm = 길게 눌러 확인
 hint.back = 뒤로
 hint.chord_held = {buttons} 길게 누르기
 hint.games_own_button = 게임 자체의 오버레이 버튼

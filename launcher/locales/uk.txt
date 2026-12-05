@@ -49,6 +49,7 @@ hint.select = Вибрати
 hint.section = Розділ
 hint.scroll = Прокрутка
 hint.page = Сторінка
+hint.hold_confirm = Утримуйте для підтвердження
 hint.back = Назад
 hint.chord_held = утримувати {buttons}
 hint.games_own_button = кнопку оверлея самої гри

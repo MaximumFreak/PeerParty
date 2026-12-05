@@ -284,6 +284,18 @@ enum Action {
     Saves(String, saves::Op),
 }
 
+/// Destructive two-step confirmation buttons protected by controller hold-to-confirm.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum DangerConfirm {
+    CloseAll = 0,
+    LeaveRoom = 1,
+    UnblockAll = 2,
+}
+
+impl DangerConfirm {
+    pub(super) const ALL: [DangerConfirm; 3] = [DangerConfirm::CloseAll, DangerConfirm::LeaveRoom, DangerConfirm::UnblockAll];
+}
+
 /// Visual tone and lifetime for a floating snackbar message.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum SnackTone {
@@ -726,8 +738,8 @@ struct InputNav {
     /// control's value actually changes after forwarding directional controller keys.
     nav_haptic_armed: bool,
     nav_prev_focus: Option<egui::Id>,
-    /// Focused destructive confirmation button ID + hold-to-confirm progress state.
-    confirm_close_btn_id: Option<egui::Id>,
+    /// Active destructive confirmation button IDs indexed by `DangerConfirm as usize` + hold state.
+    danger_confirm_btns: [Option<egui::Id>; 3],
     close_hold: shared::HoldConfirm,
     /// Recording the overlay's controller chord (Settings > Overlay): when it began, the
     /// buttons held, and since when. The controller doesn't navigate meanwhile.
@@ -760,7 +772,7 @@ impl InputNav {
             started_at: Instant::now(),
             nav_haptic_armed: false,
             nav_prev_focus: None,
-            confirm_close_btn_id: None,
+            danger_confirm_btns: [None; 3],
             close_hold: shared::HoldConfirm::default(),
             recording: None,
             binding_input: None,

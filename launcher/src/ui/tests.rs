@@ -920,16 +920,21 @@ fn top_bar_fits_within_viewport_at_1280x800_couch_zoom_and_1080p() {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, logical)),
             ..Default::default()
         };
+        // Warm-up frame consumes `new_zoom_factor` so egui 0.37 applies `raw.screen_rect`
+        // cleanly instead of scaling the initial 10000×10000 default rect.
+        run_test_frame(&ctx, raw.clone(), |_| {});
         let mut bar_rect = egui::Rect::NOTHING;
         run_test_frame(&ctx, raw, |ui| {
             egui::Panel::top("unified-nav-test")
                 .resizable(false)
                 .exact_size(shell_chrome::TOP_BAR_H)
+                .frame(egui::Frame::new().fill(theme::SIDEBAR).inner_margin(egui::Margin::ZERO))
                 .show(ui, |ui| {
                     app.unified_top_bar(ui);
                     bar_rect = ui.min_rect();
                 });
         });
+        assert!((ctx.pixels_per_point() - zoom).abs() < 0.001, "expected zoom {zoom}, got {}", ctx.pixels_per_point());
         assert!(
             bar_rect.width() <= logical.x + 1.0,
             "top bar overflowed at {w}x{h} @ {zoom}x: bar={} > logical={}",
@@ -1000,20 +1005,21 @@ fn confirm_close_tracks_button_and_renders_hold_overlay() {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
         ..Default::default()
     };
-    // Frame 1: records confirm_close_btn_id, then focus it.
+    // Frame 1: records CloseAll danger button, then focus it.
     run_test_frame(&ctx, raw.clone(), |ui| {
         egui::Panel::top("unified-nav-confirm")
             .resizable(false)
             .exact_size(shell_chrome::TOP_BAR_H)
             .show(ui, |ui| app.unified_top_bar(ui));
     });
-    let btn_id = app.nav.confirm_close_btn_id.expect("confirm_close_btn_id should be recorded");
+    let btn_id = app.nav.danger_confirm_btns[DangerConfirm::CloseAll as usize]
+        .expect("CloseAll danger button should be recorded");
     ctx.memory_mut(|m| m.request_focus(btn_id));
     // Advance hold state mid-way and render Frame 2 to exercise radial progress overlay painting.
     let t0 = Instant::now();
-    let _ = app.nav.close_hold.step_focused(true, false, t0);
-    let _ = app.nav.close_hold.step_focused(true, true, t0);
-    let _ = app.nav.close_hold.step_focused(true, true, t0 + Duration::from_millis(280));
+    let _ = app.nav.close_hold.step_target(Some(btn_id), false, t0);
+    let _ = app.nav.close_hold.step_target(Some(btn_id), true, t0);
+    let _ = app.nav.close_hold.step_target(Some(btn_id), true, t0 + Duration::from_millis(280));
     run_test_frame(&ctx, raw, |ui| {
         egui::Panel::top("unified-nav-confirm")
             .resizable(false)
@@ -1022,4 +1028,68 @@ fn confirm_close_tracks_button_and_renders_hold_overlay() {
     });
     assert_eq!(ctx.memory(|m| m.focused()), Some(btn_id));
     assert!(ctx.has_requested_repaint(), "active hold-confirm must keep repainting");
+}
+
+#[test]
+fn post_end_pass_focus_delta_detects_move_and_stays_silent_at_boundary() {
+    let ctx = egui::Context::default();
+    widgets::set_nav_mode(true);
+    let mut app = App::with(ctx.clone(), Settings { onboarded: true, ..Settings::default() }, false);
+    app.nav.pad_mode = true;
+    let base_raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 320.0))),
+        ..Default::default()
+    };
+    let mut id_top = egui::Id::NULL;
+    let mut id_bot = egui::Id::NULL;
+    // Frame 1: render two stacked buttons and focus the top one.
+    run_test_frame(&ctx, base_raw.clone(), |ui| {
+        ui.vertical(|ui| {
+            let a = widgets::button(ui, None, "First", widgets::Kind::Primary);
+            let b = widgets::button(ui, None, "Second", widgets::Kind::Secondary);
+            id_top = a.id;
+            id_bot = b.id;
+            a.request_focus();
+        });
+    });
+    assert_eq!(ctx.memory(|m| m.focused()), Some(id_top));
+
+    // Frame 2: ArrowDown via keys_for arms nav_haptic_armed and moves focus to Second after end_pass.
+    let mut raw_down = base_raw.clone();
+    app.keys_for(&mut raw_down, crate::host::pad::DOWN, &|raw, k| {
+        for pressed in [true, false] {
+            raw.events.push(egui::Event::Key { key: k, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE });
+        }
+    });
+    assert!(app.nav.nav_haptic_armed);
+    assert_eq!(app.nav.nav_prev_focus, Some(id_top));
+    run_test_frame(&ctx, raw_down, |ui| {
+        ui.vertical(|ui| {
+            let _ = widgets::button(ui, None, "First", widgets::Kind::Primary);
+            let _ = widgets::button(ui, None, "Second", widgets::Kind::Secondary);
+        });
+    });
+    assert_eq!(ctx.memory(|m| m.focused()), Some(id_bot));
+    assert_ne!(ctx.memory(|m| m.focused()), app.nav.nav_prev_focus, "focus moved -> post-end_pass delta must be true");
+
+    // Frame 3: prepare_raw_input consumes nav_haptic_armed cleanly.
+    let mut idle_raw = base_raw.clone();
+    app.prepare_raw_input(&ctx, &mut idle_raw);
+    assert!(!app.nav.nav_haptic_armed);
+
+    // Frame 4: pressing Down again at the bottom boundary keeps focus on Second (no delta).
+    let mut raw_bound = base_raw;
+    app.keys_for(&mut raw_bound, crate::host::pad::DOWN, &|raw, k| {
+        for pressed in [true, false] {
+            raw.events.push(egui::Event::Key { key: k, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE });
+        }
+    });
+    assert_eq!(app.nav.nav_prev_focus, Some(id_bot));
+    run_test_frame(&ctx, raw_bound, |ui| {
+        ui.vertical(|ui| {
+            let _ = widgets::button(ui, None, "First", widgets::Kind::Primary);
+            let _ = widgets::button(ui, None, "Second", widgets::Kind::Secondary);
+        });
+    });
+    assert_eq!(ctx.memory(|m| m.focused()), app.nav.nav_prev_focus, "at list boundary focus did not change");
 }

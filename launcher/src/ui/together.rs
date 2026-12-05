@@ -391,8 +391,50 @@ impl App {
         });
     }
 
+    pub(super) fn complete_leave_room(&mut self) {
+        let room = self.settings.prefs.room.trim().to_string();
+        if !room.is_empty() {
+            self.together.left = Some(room);
+        }
+        self.settings.prefs.room.clear();
+        self.together.show_code = false;
+        self.together.confirm_leave = false;
+        self.together.confirm_leave_focus = false;
+        self.save_settings();
+        self.nav.focus_first = true;
+    }
+
+    pub(super) fn complete_unblock_all(&mut self) {
+        self.together.confirm_unblock = false;
+        self.together.confirm_unblock_focus = false;
+        let blocked = Blocklist::open(Blocklist::default_path());
+        let (mut gone, mut kept) = (Vec::new(), 0);
+        for (fp, note) in blocked.list() {
+            match blocked.remove(&fp) {
+                Ok(_) => gone.push((fp, note)),
+                Err(_) => kept += 1,
+            }
+        }
+        self.together.unblocked = gone;
+        self.together.refresh();
+        if self.nav.pad_mode || widgets::nav_mode() {
+            self.nav.focus_first = true;
+        }
+        // The list is a file; if it couldn't be written, they are still blocked.
+        if kept == 0 {
+            self.say(t!("together.unblocked"), true);
+        } else {
+            self.say(t!("together.unblock_failed"), false);
+        }
+    }
+
     fn room_card(&mut self, ui: &mut egui::Ui) {
         let mut say = None;
+        let mut leave_btn_id = None;
+        let pad_mode = self.nav.pad_mode && !self.embedded_live_session;
+        let hold_prog = self.nav.close_hold.progress(std::time::Instant::now());
+        let g_style = self.glyph_style();
+        self.nav.danger_confirm_btns[super::DangerConfirm::LeaveRoom as usize] = None;
         widgets::card_with(ui, Some(ACCENT), |ui| {
             ui.set_width(ui.available_width());
             widgets::card_title(ui, Icon::People, ACCENT, t!("together.room"), t!("together.room_sub"));
@@ -492,7 +534,12 @@ impl App {
                                     ui.set_width(ui.available_width());
                                     ui.horizontal_wrapped(|ui| {
                                         ui.label(RichText::new(t!("together.leave_tip")).color(TEXT));
-                                        if widgets::button(ui, Some(Icon::Leave), t!("together.leave"), Kind::Danger).clicked() {
+                                        let lr_btn = widgets::button(ui, Some(Icon::Leave), t!("together.leave"), Kind::Danger);
+                                        leave_btn_id = Some(lr_btn.id);
+                                        if pad_mode && widgets::is_focused(&lr_btn) {
+                                            widgets::paint_hold_confirm_overlay(ui, lr_btn.rect, 8.0, hold_prog, g_style);
+                                        }
+                                        if lr_btn.clicked() {
                                             st.left = Some(room.clone());
                                             p.room.clear();
                                             st.show_code = false;
@@ -551,6 +598,7 @@ impl App {
                 }
             }
         });
+        self.nav.danger_confirm_btns[super::DangerConfirm::LeaveRoom as usize] = leave_btn_id;
         if let Some(s) = say {
             self.say(s, true);
         }
@@ -559,6 +607,11 @@ impl App {
     fn public_card(&mut self, ui: &mut egui::Ui) {
         let mut unblock = false;
         let mut reblock = false;
+        let mut unblock_btn_id = None;
+        let pad_mode = self.nav.pad_mode && !self.embedded_live_session;
+        let hold_prog = self.nav.close_hold.progress(std::time::Instant::now());
+        let g_style = self.glyph_style();
+        self.nav.danger_confirm_btns[super::DangerConfirm::UnblockAll as usize] = None;
         widgets::card_with(ui, Some(VIOLET), |ui| {
             ui.set_width(ui.available_width());
             widgets::card_title(ui, Icon::Globe, VIOLET, t!("together.public"), t!("together.public_sub"));
@@ -597,7 +650,12 @@ impl App {
                             ui.set_width(ui.available_width());
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(RichText::new(t!("together.unblock_confirm")).color(TEXT));
-                                if widgets::button(ui, None, t!("together.unblock_all"), Kind::Danger).clicked() {
+                                let ub_btn = widgets::button(ui, None, t!("together.unblock_all"), Kind::Danger);
+                                unblock_btn_id = Some(ub_btn.id);
+                                if pad_mode && widgets::is_focused(&ub_btn) {
+                                    widgets::paint_hold_confirm_overlay(ui, ub_btn.rect, 8.0, hold_prog, g_style);
+                                }
+                                if ub_btn.clicked() {
                                     unblock = true;
                                     self.together.confirm_unblock = false;
                                 }
@@ -616,19 +674,9 @@ impl App {
                 }
             }
         });
+        self.nav.danger_confirm_btns[super::DangerConfirm::UnblockAll as usize] = unblock_btn_id;
         if unblock {
-            let blocked = Blocklist::open(Blocklist::default_path());
-            let (mut gone, mut kept) = (Vec::new(), 0);
-            for (fp, note) in blocked.list() {
-                match blocked.remove(&fp) {
-                    Ok(_) => gone.push((fp, note)),
-                    Err(_) => kept += 1,
-                }
-            }
-            self.together.unblocked = gone;
-            self.together.refresh();
-            // The list is a file; if it couldn't be written, they are still blocked.
-            if kept == 0 { self.say(t!("together.unblocked"), true) } else { self.say(t!("together.unblock_failed"), false) }
+            self.complete_unblock_all();
         }
         if reblock {
             let blocked = Blocklist::open(Blocklist::default_path());

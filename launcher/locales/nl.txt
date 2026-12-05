@@ -47,6 +47,7 @@ hint.select = Kiezen
 hint.section = Onderdeel
 hint.scroll = Scrollen
 hint.page = Pagina
+hint.hold_confirm = Ingedrukt houden om te bevestigen
 hint.back = Terug
 hint.chord_held = {buttons} ingedrukt
 hint.games_own_button = de overlayknop van de game zelf

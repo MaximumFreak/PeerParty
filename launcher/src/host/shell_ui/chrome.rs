@@ -515,6 +515,9 @@ impl ShellUi {
         let nav_active = widgets::nav_mode();
         let pad_hints = self.last_nav_was_pad && pad_connected;
         let spark_focused = self.sparkline_focused;
+        let on_close_confirm = self.tab == ShellTab::Players
+            && self.confirm_close
+            && self.confirm_close_btn_id.is_some_and(|id| ui.ctx().memory(|m| m.focused()) == Some(id));
         egui::Area::new(egui::Id::unique("shell-bottom-bar"))
             .order(egui::Order::Foreground)
             .interactable(false)
@@ -556,6 +559,11 @@ impl ShellUi {
                             (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
                             (Some(Glyph::East), "", t!("shell.hint_resume")),
                             (Some(Glyph::RStick), "", t!("hint.scroll")),
+                        ],
+                        _ if on_close_confirm => vec![
+                            (Some(Glyph::South), "", t!("hint.hold_confirm")),
+                            (Some(Glyph::East), "", t!("common.cancel")),
+                            (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
                         ],
                         _ => vec![
                             (Some(Glyph::Dpad), "", t!("shell.hint_navigate")),

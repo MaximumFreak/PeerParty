@@ -47,6 +47,7 @@ hint.select = Escolher
 hint.section = Seção
 hint.scroll = Rolar
 hint.page = Página
+hint.hold_confirm = Segure para confirmar
 hint.back = Voltar
 hint.chord_held = {buttons} pressionados
 hint.games_own_button = o botão de overlay do próprio jogo

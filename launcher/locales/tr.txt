@@ -47,6 +47,7 @@ hint.select = Seç
 hint.section = Bölüm
 hint.scroll = Kaydır
 hint.page = Sayfa
+hint.hold_confirm = Onaylamak için basılı tutun
 hint.back = Geri
 hint.chord_held = {buttons} basılı
 hint.games_own_button = oyunun kendi katman düğmesi

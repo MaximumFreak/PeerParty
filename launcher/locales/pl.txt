@@ -49,6 +49,7 @@ hint.select = Wybierz
 hint.section = Sekcja
 hint.scroll = Przewiń
 hint.page = Strona
+hint.hold_confirm = Przytrzymaj, aby potwierdzić
 hint.back = Wstecz
 hint.chord_held = {buttons} przytrzymane
 hint.games_own_button = przycisk nakładki samej gry

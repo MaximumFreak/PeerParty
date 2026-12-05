@@ -71,7 +71,7 @@ impl ShellUi {
             && self.tab == ShellTab::Players
             && self.confirm_close
             && self.last_nav_was_pad
-            && (pad.buttons & pad::SOUTH != 0);
+            && ((pad.buttons & pad::SOUTH != 0) || self.close_hold.is_animating(Instant::now()));
         let needs_redraw = !self.has_rendered_frame
             || self.dirty
             || self.is_animating()
@@ -167,12 +167,19 @@ impl ShellUi {
                 self.last_nav_was_pad = true;
                 self.pointer_visible = false;
             }
-            let on_close_confirm = self.tab == ShellTab::Players
-                && self.confirm_close
-                && self.last_nav_was_pad
-                && self.confirm_close_btn_id.is_some_and(|id| self.ctx.memory(|m| m.focused()) == Some(id));
-            match self.close_hold.step_focused(on_close_confirm, pad.buttons & pad::SOUTH != 0, Instant::now()) {
-                crate::ui::shared::HoldStep::Idle => {}
+            let now_hold = Instant::now();
+            let close_target = if self.tab == ShellTab::Players && self.confirm_close && self.last_nav_was_pad {
+                self.confirm_close_btn_id.filter(|&id| self.ctx.memory(|m| m.focused()) == Some(id))
+            } else {
+                None
+            };
+            match self.close_hold.step_target(close_target, pad.buttons & pad::SOUTH != 0, now_hold) {
+                crate::ui::shared::HoldStep::Idle => {
+                    if self.close_hold.is_animating(now_hold) {
+                        self.ctx.request_repaint_after(Duration::from_millis(16));
+                        self.dirty = true;
+                    }
+                }
                 crate::ui::shared::HoldStep::Holding(haptic) => {
                     if let Some(h) = haptic {
                         self.emit_haptic(h, &mut actions);
@@ -189,7 +196,7 @@ impl ShellUi {
                     self.dirty = true;
                 }
             }
-            if on_close_confirm {
+            if close_target.is_some() {
                 nav_fire &= !pad::SOUTH;
             }
             if pressed_pad & pad::SOUTH != 0 && !modal_or_popup && wants_kb && self.trigger_osk_now() {
