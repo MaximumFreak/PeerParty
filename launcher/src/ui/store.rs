@@ -531,6 +531,8 @@ pub struct Settings {
     pub check_updates: bool,
     /// When it last asked (seconds since 1970).
     pub update_checked: u64,
+    /// The SteamOS "Add to Steam Gaming Mode" prompt was dismissed with "Don't ask again".
+    pub steamos_prompt_dismissed: bool,
     pub prefs: Prefs,
     /// Where the window was and its size, the last time it settled (moved, resized,
     /// maximized). None: centred at its first size.
@@ -576,6 +578,7 @@ impl Default for Settings {
             ui_version: UI_VERSION,
             check_updates: true,
             update_checked: 0,
+            steamos_prompt_dismissed: false,
             prefs: Prefs::default(),
             window: None,
             unread: false,

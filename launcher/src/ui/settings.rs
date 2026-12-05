@@ -174,6 +174,46 @@ impl App {
                 }
             });
         });
+        if self.steamos.show_settings_card {
+            ui.add_space(12.0);
+            self.steamos_settings_card(ui);
+        }
+    }
+
+    fn steamos_settings_card(&mut self, ui: &mut egui::Ui) {
+        let mut install = false;
+        let registered = self.steamos.registered;
+        let busy = self.steamos.installing.is_some();
+        widgets::card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            widgets::card_title(ui, Icon::Gamepad, theme::ACCENT, t!("steamos.settings_title"), t!("steamos.settings_sub"));
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 16.0), egui::Sense::hover());
+                let dot_col = if registered { theme::GOOD } else { TEXT3 };
+                super::fx::dot(ui.painter(), r.center(), 3.6, dot_col);
+                let status_text = if registered { t!("steamos.status_installed") } else { t!("steamos.status_not_installed") };
+                ui.add(egui::Label::new(RichText::new(status_text).color(if registered { TEXT } else { TEXT2 })).wrap());
+            });
+            ui.add_space(8.0);
+            if busy {
+                ui.horizontal(|ui| {
+                    widgets::spinner(ui, 14.0, theme::ACCENT_HI);
+                    ui.add(egui::Label::new(RichText::new(t!("steamos.installing")).color(TEXT2)).wrap());
+                });
+            } else {
+                let (label, kind) = if registered {
+                    (t!("steamos.reinstall_button"), Kind::Secondary)
+                } else {
+                    (t!("steamos.add_button"), Kind::Primary)
+                };
+                if widgets::button(ui, Some(Icon::Add), label, kind).clicked() {
+                    install = true;
+                }
+            }
+        });
+        if install {
+            self.start_steamos_install();
+        }
     }
 
     fn library_settings(&mut self, ui: &mut egui::Ui) {

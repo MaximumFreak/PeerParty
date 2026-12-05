@@ -705,6 +705,43 @@ pub(crate) struct SwitchGameRequest {
     pub split_players: u8,
 }
 
+/// SteamOS / Linux Gaming Mode self-installation state in the launcher UI.
+pub(super) struct SteamOsState {
+    /// True when running on SteamOS (or enabled in UI preview/unit tests).
+    pub(super) on_steamos: bool,
+    /// True when PeerParty is already registered in Steam's `shortcuts.vdf`.
+    pub(super) registered: bool,
+    /// Hidden for the current session ("Not now").
+    pub(super) deferred: bool,
+    /// Background installation worker, if currently running.
+    pub(super) installing: Option<Receiver<Result<crate::steamos::InstallReport, String>>>,
+    /// Whether the Steam Gaming Mode card appears in Settings > General (Linux/SteamOS).
+    pub(super) show_settings_card: bool,
+}
+
+impl SteamOsState {
+    fn detect(live: bool) -> Self {
+        if !live {
+            return SteamOsState {
+                on_steamos: false,
+                registered: false,
+                deferred: false,
+                installing: None,
+                show_settings_card: false,
+            };
+        }
+        let on_steamos = crate::steamos::is_steamos();
+        let registered = if cfg!(unix) { crate::steamos::is_registered() } else { false };
+        SteamOsState {
+            on_steamos,
+            registered,
+            deferred: false,
+            installing: None,
+            show_settings_card: cfg!(unix),
+        }
+    }
+}
+
 /// Outcome returned by `App::draw_library_embedded` each frame inside `ShellUi`.
 #[derive(Default)]
 pub(crate) struct EmbeddedLibraryOutcome {
@@ -765,6 +802,8 @@ pub(crate) struct App {
     library_scan_started: bool,
     /// Pending confirmation to close the current live session and launch another game.
     pending_switch_game: Option<SwitchGameRequest>,
+    /// SteamOS / Linux Gaming Mode self-installation prompt and Settings card state.
+    pub(super) steamos: SteamOsState,
     /// Empty top-bar spacer rect (logical points) exposed to `shell_win` for native `HTCAPTION` drag.
     #[cfg(windows)]
     titlebar_drag_rect: Option<Rect>,
@@ -847,10 +886,60 @@ impl App {
             embedded_live_session: false,
             library_scan_started: scan,
             pending_switch_game: None,
+            steamos: SteamOsState::detect(scan),
             #[cfg(windows)]
             titlebar_drag_rect: None,
         };
         app.rebuild();
         app
+    }
+
+    pub(super) fn show_steamos_prompt(&self) -> bool {
+        if self.embedded_live_session || self.welcome.is_some() || self.steamos.deferred {
+            return false;
+        }
+        if self.steamos.installing.is_some() {
+            return true;
+        }
+        crate::steamos::prompt_decision(self.steamos.on_steamos, self.steamos.registered, self.settings.steamos_prompt_dismissed)
+            == crate::steamos::PromptDecision::Show
+    }
+
+    pub(super) fn start_steamos_install(&mut self) {
+        if self.steamos.installing.is_some() {
+            return;
+        }
+        let (tx, rx) = channel();
+        let ctx = self.ctx.clone();
+        self.steamos.installing = Some(rx);
+        std::thread::spawn(move || {
+            let res = crate::steamos::install_self();
+            let _ = tx.send(res);
+            ctx.request_repaint();
+        });
+    }
+
+    pub(super) fn poll_steamos_install(&mut self) {
+        let Some(rx) = &self.steamos.installing else { return };
+        match rx.try_recv() {
+            Ok(Ok(report)) => {
+                self.steamos.installing = None;
+                self.steamos.registered = true;
+                self.steamos.deferred = false;
+                if report.profiles_updated > 0 {
+                    self.say(t!("steamos.installed_steam"), true);
+                } else {
+                    self.say(t!("steamos.installed_desktop"), true);
+                }
+            }
+            Ok(Err(err)) => {
+                self.steamos.installing = None;
+                self.say(t!("steamos.install_failed", error = err), false);
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.steamos.installing = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
     }
 }

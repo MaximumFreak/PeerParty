@@ -45,12 +45,72 @@ impl App {
         self.top_bar(ui);
         ui.add_space(10.0);
         self.chips(ui);
+        if self.show_steamos_prompt() {
+            ui.add_space(10.0);
+            self.steamos_banner(ui);
+        }
         // The scroll areas' own room makes up the rest of the gap.
         ui.add_space(if self.settings.list_view { 14.0 - LIST_PAD } else { 0.0 });
         if self.settings.list_view {
             self.list(ui);
         } else {
             self.grid(ui);
+        }
+    }
+
+    fn steamos_banner(&mut self, ui: &mut egui::Ui) {
+        let mut accept = false;
+        let mut not_now = false;
+        let mut dont_ask = false;
+        let busy = self.steamos.installing.is_some();
+        let out = egui::Frame::new()
+            .fill(theme::CARD)
+            .stroke(Stroke::new(1.0, ACCENT.gamma_multiply(0.45)))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::symmetric(14, 12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    let (ir, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+                    ui.painter().rect_filled(ir, CornerRadius::same(8), ACCENT.gamma_multiply(0.16));
+                    Icon::Gamepad.paint(ui.painter(), ir.center(), 16.0, ACCENT_HI);
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new(t!("steamos.prompt_title")).font(theme::strong(13.5)).color(TEXT));
+                        ui.add(egui::Label::new(egui::RichText::new(t!("steamos.prompt_sub")).size(12.0).color(TEXT2)).wrap());
+                    });
+                });
+                ui.add_space(8.0);
+                if busy {
+                    ui.horizontal(|ui| {
+                        widgets::spinner(ui, 14.0, ACCENT_HI);
+                        ui.label(egui::RichText::new(t!("steamos.installing")).size(12.5).color(TEXT2));
+                    });
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if widgets::button(ui, Some(Icon::Add), t!("steamos.add_button"), widgets::Kind::Primary).clicked() {
+                            accept = true;
+                        }
+                        if widgets::button(ui, None, t!("steamos.not_now"), widgets::Kind::Secondary).clicked() {
+                            not_now = true;
+                        }
+                        if widgets::button(ui, None, t!("steamos.dont_ask"), widgets::Kind::Ghost).clicked() {
+                            dont_ask = true;
+                        }
+                    });
+                }
+            });
+        let r = out.response.rect;
+        let top_hi = Rect::from_min_size(r.min + vec2(12.0, 1.0), vec2((r.width() - 24.0).max(0.0), 1.0));
+        ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(24));
+        if accept {
+            self.start_steamos_install();
+        } else if not_now {
+            self.steamos.deferred = true;
+        } else if dont_ask {
+            self.settings.steamos_prompt_dismissed = true;
+            self.save_settings();
         }
     }
 

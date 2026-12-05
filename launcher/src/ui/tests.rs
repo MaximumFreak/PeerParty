@@ -654,3 +654,87 @@ fn readme_launcher_screenshot() {
     let rgb: Vec<u8> = canvas.px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();
     image::RgbImage::from_raw(w as u32, h as u32, rgb).unwrap().save(std::path::Path::new(&dir).join("launcher.png")).unwrap();
 }
+
+#[test]
+fn steamos_prompt_state_and_ui_renders() {
+    let dir = std::env::var_os("PEERPARTY_PREVIEW_DIR");
+    crate::i18n::set("en");
+    let ctx = egui::Context::default();
+    theme::install_fonts(&ctx);
+    theme::apply(&ctx);
+
+    let mut settings = Settings { onboarded: true, ..Settings::default() };
+    assert!(!settings.steamos_prompt_dismissed);
+    let mut app = App::with(ctx.clone(), settings.clone(), false);
+    app.checks.firewall = crate::firewall::Checker::letting_everything_in();
+    app.lib.scanned = sample();
+    app.rebuild();
+    app.lib.category = Category::All;
+
+    // Not on SteamOS -> hidden.
+    assert!(!app.show_steamos_prompt());
+
+    // On SteamOS, not registered, not dismissed -> shown.
+    app.steamos.on_steamos = true;
+    app.steamos.show_settings_card = true;
+    assert!(app.show_steamos_prompt());
+
+    // Deferred ("Not now") -> hidden for this session.
+    app.steamos.deferred = true;
+    assert!(!app.show_steamos_prompt());
+    app.steamos.deferred = false;
+
+    // Permanently dismissed ("Don't ask again") -> hidden and persists via serde.
+    app.settings.steamos_prompt_dismissed = true;
+    assert!(!app.show_steamos_prompt());
+    let json = serde_json::to_string(&app.settings).unwrap();
+    let roundtrip: Settings = serde_json::from_str(&json).unwrap();
+    assert!(roundtrip.steamos_prompt_dismissed);
+    let legacy: Settings = serde_json::from_str("{}").unwrap();
+    assert!(!legacy.steamos_prompt_dismissed);
+
+    // Already registered -> hidden even if not dismissed.
+    app.settings.steamos_prompt_dismissed = false;
+    app.steamos.registered = true;
+    assert!(!app.show_steamos_prompt());
+
+    // Render Library with SteamOS prompt banner and Settings > General with SteamOS card.
+    app.steamos.registered = false;
+    assert!(app.show_steamos_prompt());
+
+    let (w, h) = (1440usize, 900usize);
+    let mut tex = Textures::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut t = 0.0;
+    for (name, view) in [("steamos-prompt", View::Library), ("steamos-settings", View::Settings)] {
+        app.open_view(view, false);
+        app.settings_tab = settings::Tab::General;
+        let mut canvas = Canvas::new(w, h);
+        for i in 0..4 {
+            t += 0.4;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(w as f32, h as f32))),
+                time: Some(t),
+                focused: i == 0,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| {
+                eframe::App::logic(&mut app, &ui.ctx().clone(), &mut frame);
+                eframe::App::ui(&mut app, ui, &mut frame);
+            });
+            tex.apply(out.textures_delta);
+            if i == 3 {
+                let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
+                canvas.clear(theme::BG);
+                tex.draw(&mut canvas, &prims, out.pixels_per_point, (0.0, 0.0));
+            }
+        }
+        let lit = canvas.px.iter().filter(|p| (**p & 0xff_ffff) != 0).count();
+        assert!(lit > 100_000, "{name} drew {lit} pixels");
+        if let Some(d) = &dir {
+            let rgba: Vec<u8> = canvas.px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, 255]).collect();
+            image::RgbaImage::from_raw(w as u32, h as u32, rgba).unwrap().save(std::path::Path::new(d).join(format!("window-{name}.png"))).unwrap();
+        }
+    }
+    let _ = &mut settings;
+}

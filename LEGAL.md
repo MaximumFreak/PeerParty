@@ -73,6 +73,12 @@ but your own window mode and resolution kept; Windows
 Firewall rules for a game, when you press **Fix** and approve Windows' prompt; the key
 of its local certificate, in your Windows user's key store; and, while it starts an
 Xbox app game, Windows' debug setting for that package, which it clears at once.
+On Linux and SteamOS, when you choose **Add to Gaming Mode**, PeerParty copies itself
+to `~/.local/share/peerparty` and writes a symlink at `~/.local/bin/peerparty`, a
+desktop entry at `~/.local/share/applications/peerparty.desktop`, an icon at
+`~/.local/share/icons/hicolor/256x256/apps/peerparty.png`, and a Non-Steam shortcut
+with grid artwork in Steam's `userdata/<id>/config/shortcuts.vdf` (backing up the
+existing file first as `shortcuts.vdf.peerparty.bak`) and `userdata/<id>/config/grid/`.
 
 The services PeerParty stands in for run inside the game's process, with a certificate
 trusted by that process alone; nothing is installed in Windows' certificate stores.

@@ -547,6 +547,7 @@ impl App {
         }
         self.icons.poll(ctx);
         self.updates_tick(ctx);
+        self.poll_steamos_install();
         self.tick();
         self.remember_window(ctx);
     }
