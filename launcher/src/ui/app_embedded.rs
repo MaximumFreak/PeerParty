@@ -44,6 +44,12 @@ impl App {
         self.input_stage.is_some()
     }
 
+    /// True while the Input Stage modal is open and its press-to-assign wizard is idle,
+    /// so right-stick smooth scrolling can drive the modal's scroll area.
+    pub(crate) fn input_stage_allows_scroll(&self) -> bool {
+        self.input_stage.as_ref().is_some_and(|s| !s.wizard_active())
+    }
+
     /// True if any full-window modal dialog (welcome, Input Stage, Switch Game) is open.
     #[cfg(windows)]
     pub(crate) fn has_modal(&self) -> bool {
@@ -319,26 +325,31 @@ impl App {
             });
 
         if let Some(mut stage) = self.input_stage.take() {
-            if !had_stage {
-                ctx.request_repaint();
-            }
-            let key = stage.game_key.clone();
-            let mut o = self.settings.options(&key);
-            let count = usize::from(o.players.clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8));
-            let names: Vec<String> = (0..count).map(|i| self.player_name(i as u32)).collect();
-            let active_pad = live_pads.iter().find(|d| d.active);
-            let (closed, changed) = input_stage::show_modal(&ctx, &mut stage, &mut o, &names, live_pads, active_pad, live_kbm);
-            if changed {
-                self.settings.games.insert(key, o);
-                self.save_settings();
-            }
-            if closed {
-                if self.nav.pad_mode || widgets::nav_mode() {
-                    self.nav.focus_configure = true;
-                }
+            if !had_stage && live_pads.is_empty() && live_kbm.is_empty() {
+                // Defer painting by 1 frame so SessionHost sees `input_stage_open() == true`
+                // and supplies live InputHub pads/KBM before the dock first appears.
+                self.input_stage = Some(stage);
                 ctx.request_repaint();
             } else {
-                self.input_stage = Some(stage);
+                stage.pad_scroll_vel = self.nav.pad_scroll_y;
+                let key = stage.game_key.clone();
+                let mut o = self.settings.options(&key);
+                let count = usize::from(o.players.clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8));
+                let names: Vec<String> = (0..count).map(|i| self.player_name(i as u32)).collect();
+                let active_pad = live_pads.iter().find(|d| d.active);
+                let (closed, changed) = input_stage::show_modal(&ctx, &mut stage, &mut o, &names, live_pads, active_pad, live_kbm);
+                if changed {
+                    self.settings.games.insert(key, o);
+                    self.save_settings();
+                }
+                if closed {
+                    if self.nav.pad_mode || widgets::nav_mode() {
+                        self.nav.focus_configure = true;
+                    }
+                    ctx.request_repaint();
+                } else {
+                    self.input_stage = Some(stage);
+                }
             }
         }
         self.snackbar(&ctx, content);

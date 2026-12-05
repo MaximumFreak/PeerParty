@@ -37,6 +37,7 @@ impl App {
         }
         egui::ScrollArea::vertical().id_salt("game").auto_shrink([false, false]).show(ui, |ui| {
             if self.nav.pad_scroll_y.abs() > 1.0
+                && self.input_stage.is_none()
                 && ui.ctx().memory(|m| m.focused()).is_some_and(|id| !self.lib.top_bar_ids.contains(&id) && !self.nav.shell_bar_ids.contains(&id))
             {
                 let dy = self.nav.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
@@ -72,9 +73,9 @@ impl App {
                 ui.add(egui::Label::new(egui::RichText::new(&g.name).font(theme::strong(23.0)).color(TEXT)).wrap());
                 let running = self.sessions.running(&key);
                 ui.add_space(12.0);
-                network_switch(ui, &mut o);
+                let net_focus = network_switch(ui, &mut o);
                 ui.add_space(12.0);
-                self.play_button(ui, &g, &key, &o, &running, &mut actions);
+                self.play_button(ui, &g, &key, &o, &running, net_focus, &mut actions);
                 ui.add_space(10.0);
                 let xbox = g.source == Source::Xbox;
                 // Alone, as which player: only once another player has saves here.
@@ -869,11 +870,13 @@ impl App {
         }
     }
 
-    fn play_button(&mut self, ui: &mut egui::Ui, g: &super::scan::Game, key: &str, o: &GameOptions, running: &[u8], actions: &mut Vec<Action>) {
+    fn play_button(&mut self, ui: &mut egui::Ui, g: &super::scan::Game, key: &str, o: &GameOptions, running: &[u8], fallback_focus: egui::Id, actions: &mut Vec<Action>) {
         let xbox = g.source == Source::Xbox;
         let waiting = self.sessions.pending.iter().find(|p| p.key == key).map(|p| (p.player, p.at.saturating_duration_since(std::time::Instant::now()).as_secs() + 1));
         let resp = if !running.is_empty() && waiting.is_none() {
-            self.nav.focus_play = false;
+            if std::mem::take(&mut self.nav.focus_play) {
+                ui.memory_mut(|m| m.request_focus(fallback_focus));
+            }
             let label = if running.len() > 1 { t!("game.running_n", n = running.len()) } else { t!("game.running").to_string() };
             let resp = widgets::wide_status(ui, None, &label, theme::GOOD, 54.0);
             if xbox { resp.on_hover_text(t!("game.xbox_running_tip")) } else { resp }
@@ -1381,17 +1384,19 @@ fn screen_methods(ui: &mut egui::Ui, o: &mut GameOptions) {
 /// The game page's network switch, where the source label was: PeerParty Network (the
 /// default) or Official Servers, the game's own online services with PeerParty's
 /// networking off. A line under it says what the choice means.
-fn network_switch(ui: &mut egui::Ui, o: &mut GameOptions) {
+fn network_switch(ui: &mut egui::Ui, o: &mut GameOptions) -> egui::Id {
     let options = [
         (false, Icon::People, t!("game.net_peerparty"), t!("game.net_peerparty_sub")),
         (true, Icon::Globe, t!("game.net_official"), t!("game.net_official_sub")),
     ];
+    let focus_id = ui.make_persistent_id("game-network").with(usize::from(o.official_servers));
     widgets::segmented_wide(ui, "game-network", &mut o.official_servers, &options);
     ui.add_space(5.0);
     let sub = if o.official_servers { t!("game.net_official_sub") } else { t!("game.net_peerparty_sub") };
     ui.vertical_centered(|ui| {
         ui.add(egui::Label::new(egui::RichText::new(sub).size(12.0).color(TEXT3)).wrap());
     });
+    focus_id
 }
 
 /// In place of who can join, with Official Servers: online play is the game's own.

@@ -72,11 +72,26 @@ pub struct Event {
 /// The whole events in what one `read` gave (a partial one at the end is dropped: the
 /// kernel only hands out whole events).
 pub fn events(buf: &[u8]) -> impl Iterator<Item = Event> + '_ {
-    buf.chunks_exact(EVENT_SIZE).map(|e| Event {
-        kind: u16::from_ne_bytes([e[16], e[17]]),
-        code: u16::from_ne_bytes([e[18], e[19]]),
-        value: i32::from_ne_bytes([e[20], e[21], e[22], e[23]]),
+    let base = EVENT_SIZE - 8;
+    buf.chunks_exact(EVENT_SIZE).map(move |e| Event {
+        kind: u16::from_ne_bytes([e[base], e[base + 1]]),
+        code: u16::from_ne_bytes([e[base + 2], e[base + 3]]),
+        value: i32::from_ne_bytes([e[base + 4], e[base + 5], e[base + 6], e[base + 7]]),
     })
+}
+
+/// Extracts the numeric index from a `/dev/input/event<N>` path (or bare `event<N>` name)
+/// so `scan()` orders `event2` before `event10`.
+#[cfg(any(unix, test))]
+pub(crate) fn event_node_num(path: &str) -> Option<u32> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.strip_prefix("event")?.parse::<u32>().ok()
+}
+
+/// True for Steam Input's virtual Xbox 360 `uinput` pad (`BUS_VIRTUAL = 0x06`).
+#[cfg(any(unix, test))]
+pub(crate) fn is_virtual_xbox_pad(bus: u16, product: &str) -> bool {
+    bus == 0x06 && product.to_ascii_lowercase().contains("microsoft x-box")
 }
 
 /// A key or button code as the logical layout's button.
@@ -591,7 +606,7 @@ mod device {
             .filter(|e| e.file_name().to_string_lossy().starts_with("event"))
             .map(|e| e.path().to_string_lossy().into_owned())
             .collect();
-        paths.sort();
+        paths.sort_by(|a, b| super::event_node_num(a).cmp(&super::event_node_num(b)).then_with(|| a.cmp(b)));
         for path in paths {
             if threads.stopping() {
                 return;
@@ -726,8 +741,7 @@ mod device {
         // physical (non-virtual) pad with the exact same VID/PID is already tracked; never
         // drop a second Steam Input virtual controller (e.g. P2 in SteamOS Gaming Mode) or
         // Steam Deck's own virtual controller when another physical controller is connected.
-        if bus == 0x06
-            && product.to_ascii_lowercase().contains("microsoft x-box")
+        if super::is_virtual_xbox_pad(bus, &product)
             && list.lock().unwrap().iter().any(|h| h.alive.load(Ordering::Acquire) && h.bus != 0x06 && h.vid == vid && h.pid == pid)
         {
             return;
@@ -807,31 +821,48 @@ mod device {
                 None
             }
         };
-        list.lock().unwrap().push(Hid {
-            path,
-            bus,
-            vid,
-            pid,
-            product,
-            style,
-            kind,
-            state: state.clone(),
-            alive: alive.clone(),
-            #[cfg(target_os = "linux")]
-            ff,
-            home: true,
-            stick: 0,
-            serial_key,
-            inst_key,
-        });
+        {
+            let mut guard = list.lock().unwrap();
+            if bus != 0x06 {
+                // If a Steam Input virtual Xbox 360 pad for this same VID/PID was opened
+                // earlier (e.g. lower event node or earlier hotplug), evict it now that the
+                // physical pad is present so both never emit duplicate input.
+                guard.retain(|h| {
+                    if super::is_virtual_xbox_pad(h.bus, &h.product) && h.vid == vid && h.pid == pid {
+                        h.alive.store(false, Ordering::Release);
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
+            guard.push(Hid {
+                path,
+                bus,
+                vid,
+                pid,
+                product,
+                style,
+                kind,
+                state: state.clone(),
+                alive: alive.clone(),
+                #[cfg(target_os = "linux")]
+                ff,
+                home: true,
+                stick: 0,
+                serial_key,
+                inst_key,
+            });
+        }
         let (stop, reader_alive) = (threads.clone(), alive.clone());
         let read = move || {
             let alive = reader_alive;
             let mut t = init_t;
             let mut buf = [0u8; EVENT_SIZE * 64];
-            // Reads end when the device goes (unplugged, or its access taken away), or
-            // when the pads are dropped: a quiet device is waited on in short `poll`s.
-            while !stop.stopping() {
+            // Reads end when the device goes (unplugged, or its access taken away), when
+            // evicted by a matching physical pad, or when the pads are dropped: a quiet
+            // device is waited on in short `poll`s.
+            while !stop.stopping() && alive.load(Ordering::Acquire) {
                 let mut ready = libc::pollfd { fd: file.as_raw_fd(), events: libc::POLLIN, revents: 0 };
                 match unsafe { libc::poll(&mut ready, 1, POLL_MS) } {
                     0 => continue,
@@ -869,7 +900,7 @@ mod tests {
     use super::*;
 
     fn raw(kind: u16, code: u16, value: i32) -> Vec<u8> {
-        let mut v = vec![0u8; 16];
+        let mut v = vec![0u8; EVENT_SIZE - 8];
         v.extend_from_slice(&kind.to_ne_bytes());
         v.extend_from_slice(&code.to_ne_bytes());
         v.extend_from_slice(&value.to_ne_bytes());
@@ -961,6 +992,13 @@ mod tests {
         assert!(!is_event_node_name("js0"));
         assert!(!is_event_node_name("mice"));
         assert!(!is_event_node_name("event0a"));
+        assert_eq!(event_node_num("/dev/input/event2"), Some(2));
+        assert_eq!(event_node_num("/dev/input/event10"), Some(10));
+        assert!(event_node_num("/dev/input/event2") < event_node_num("/dev/input/event10"));
+        assert_eq!(event_node_num("/dev/input/js0"), None);
+        assert!(is_virtual_xbox_pad(0x06, "Microsoft X-Box 360 pad 0"));
+        assert!(!is_virtual_xbox_pad(0x03, "Microsoft X-Box 360 pad 0"));
+        assert!(!is_virtual_xbox_pad(0x06, "Valve Steam Deck Virtual Gamepad"));
     }
 
     #[test]
