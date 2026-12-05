@@ -11,7 +11,12 @@ impl Pads {
         self.homes.clear();
         self.newly_seated.clear();
         self.newly_confirmed.clear();
-        if self.last_scan.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) && self.scan.as_ref().is_none_or(|t| t.is_finished()) {
+        let scan_idle = self.scan.as_ref().is_none_or(|t| t.is_finished());
+        #[cfg(target_os = "linux")]
+        let hotplug = scan_idle && self.hotplug_dirty.swap(false, Ordering::AcqRel);
+        #[cfg(not(target_os = "linux"))]
+        let hotplug = false;
+        if scan_idle && (hotplug || self.last_scan.is_none_or(|t| t.elapsed() > Duration::from_secs(3))) {
             self.last_scan = Some(Instant::now());
             if let Some(t) = self.scan.take() {
                 let _ = t.join();
@@ -122,9 +127,13 @@ impl Pads {
         self.per.resize(self.seats.len(), 0);
         self.spare = 0;
         let mut all = 0u32;
+        let mut ry_peak = 0.0f32;
         for l in &live {
             let b = l.state.buttons | l.dir;
             all |= b;
+            if l.state.ry.abs() > 0.25 && l.state.ry.abs() > ry_peak.abs() {
+                ry_peak = l.state.ry;
+            }
             if l.state.buttons != 0 && l.state.buttons != self.last_buttons {
                 self.style = l.style;
             }
@@ -140,6 +149,7 @@ impl Pads {
                 self.homes.push((seat, l.name.clone()));
             }
         }
+        self.right_stick_y = ry_peak;
         self.last_buttons = all;
         all
     }

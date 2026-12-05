@@ -45,6 +45,7 @@ hint.options = Oyun seçenekleri
 hint.filter = Filtre
 hint.select = Seç
 hint.section = Bölüm
+hint.scroll = Kaydır
 hint.back = Geri
 hint.chord_held = {buttons} basılı
 hint.games_own_button = oyunun kendi katman düğmesi

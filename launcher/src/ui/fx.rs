@@ -260,8 +260,9 @@ pub fn shadow(p: &Painter, rect: Rect, r: f32, blur: u8, y: i8, alpha: u8) {
 
 /// The ring round whatever the keyboard or controller is on.
 pub fn focus_ring(p: &Painter, rect: Rect, r: f32) {
-    glow(p, rect, r, theme::ACCENT.gamma_multiply(0.55), 10.0);
+    glow(p, rect, r, theme::ACCENT.gamma_multiply(0.60), 12.0);
     p.rect_stroke(rect.expand(1.5), r + 1.5, Stroke::new(2.0, theme::ACCENT_HI), eframe::egui::StrokeKind::Outside);
+    p.rect_stroke(rect.expand(0.5), r + 0.5, Stroke::new(1.0, Color32::from_white_alpha(64)), eframe::egui::StrokeKind::Inside);
 }
 
 /// A small glowing dot (a running game, a player online).

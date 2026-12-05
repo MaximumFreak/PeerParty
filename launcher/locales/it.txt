@@ -45,6 +45,7 @@ hint.options = Opzioni del gioco
 hint.filter = Filtro
 hint.select = Scegli
 hint.section = Sezione
+hint.scroll = Scorri
 hint.back = Indietro
 hint.chord_held = {buttons} tenuti premuti
 hint.games_own_button = il pulsante overlay del gioco stesso

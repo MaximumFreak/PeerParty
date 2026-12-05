@@ -43,6 +43,7 @@ hint.options = 게임 옵션
 hint.filter = 필터
 hint.select = 선택
 hint.section = 섹션
+hint.scroll = 스크롤
 hint.back = 뒤로
 hint.chord_held = {buttons} 길게 누르기
 hint.games_own_button = 게임 자체의 오버레이 버튼

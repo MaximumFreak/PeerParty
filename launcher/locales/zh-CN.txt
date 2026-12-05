@@ -43,6 +43,7 @@ hint.options = 游戏选项
 hint.filter = 筛选
 hint.select = 选择
 hint.section = 分类
+hint.scroll = 滚动
 hint.back = 返回
 hint.chord_held = 按住 {buttons}
 hint.games_own_button = 游戏自带的覆盖层按钮

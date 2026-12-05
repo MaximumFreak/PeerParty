@@ -23,9 +23,11 @@ pub struct PadGate {
     front_since: Option<Instant>,
     /// Buttons that have to come up before they count again.
     latched: u32,
+    /// Right-stick axis deflected across focus return or during settle: ignored until re-centred.
+    axis_latched: bool,
     /// The buttons that counted last poll.
     prev: u32,
-    /// A / Cross is ignored until then.
+    /// A / Cross and Start are ignored until then.
     play_block: Option<Instant>,
 }
 
@@ -35,6 +37,7 @@ impl PadGate {
     pub fn filter(&mut self, front: bool, held: u32, now: Instant) -> (u32, u32) {
         if !front {
             self.front_since = None;
+            self.axis_latched = false;
             self.prev = 0;
             return (0, 0);
         }
@@ -46,7 +49,7 @@ impl PadGate {
             self.latched |= held;
         }
         if self.play_block.is_some_and(|t| now < t) {
-            self.latched |= held & pad::SOUTH;
+            self.latched |= held & (pad::SOUTH | pad::START);
         }
         let ok = held & !self.latched;
         let pressed = ok & !self.prev;
@@ -54,10 +57,34 @@ impl PadGate {
         (ok, pressed)
     }
 
+    /// Filters a continuous axis (such as right-stick scroll) through the same focus and
+    /// `SETTLE` window as buttons: an axis held across focus return must re-centre inside
+    /// `deadzone` before scrolling.
+    pub fn filter_axis(&mut self, front: bool, axis: f32, deadzone: f32, now: Instant) -> f32 {
+        if !front {
+            self.axis_latched = false;
+            return 0.0;
+        }
+        let active = axis.abs() > deadzone;
+        if !active {
+            self.axis_latched = false;
+            return 0.0;
+        }
+        let since = *self.front_since.get_or_insert(now);
+        if now.duration_since(since) < SETTLE {
+            self.axis_latched = true;
+            return 0.0;
+        }
+        if self.axis_latched {
+            return 0.0;
+        }
+        axis
+    }
+
     /// The controller just started a game.
     pub fn played(&mut self, now: Instant) {
         self.play_block = Some(now + PLAY_COOLDOWN);
-        self.latched |= pad::SOUTH;
+        self.latched |= pad::SOUTH | pad::START;
     }
 }
 
@@ -137,5 +164,18 @@ mod tests {
         assert_eq!(g.filter(true, SOUTH, ms(t, 5600)).1, 0);
         g.filter(true, 0, ms(t, 5700));
         assert_eq!(g.filter(true, SOUTH, ms(t, 5800)).1, SOUTH);
+    }
+
+    #[test]
+    fn right_stick_axis_waits_for_settle_and_recenter() {
+        let mut g = PadGate::default();
+        let t = Instant::now();
+        assert_eq!(g.filter_axis(false, -0.9, 0.25, t), 0.0);
+        // Deflected while settling: latched until re-centered.
+        assert_eq!(g.filter_axis(true, -0.9, 0.25, ms(t, 100)), 0.0);
+        assert_eq!(g.filter_axis(true, -0.9, 0.25, ms(t, 600)), 0.0);
+        // Re-center clears the latch.
+        assert_eq!(g.filter_axis(true, 0.1, 0.25, ms(t, 650)), 0.0);
+        assert_eq!(g.filter_axis(true, -0.8, 0.25, ms(t, 700)), -0.8);
     }
 }
