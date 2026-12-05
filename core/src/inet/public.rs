@@ -826,9 +826,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let bl = Blocklist::open(Some(path.clone()));
         let entries = vec![
-            ("BBBB2222".to_string(), "second".to_string()),
-            ("AAAA1111".to_string(), "first".to_string()),
-            ("AAAA1111".to_string(), "dup".to_string()),
+            ("bbbb-2222-2222-2222".to_string(), "second".to_string()),
+            ("aaaa-1111-1111-1111".to_string(), "first".to_string()),
+            ("AAAA111111111111".to_string(), "dup".to_string()),
             ("not-a-fp".to_string(), "invalid".to_string()),
         ];
         assert!(bl.add_many(&[]).unwrap().is_empty());
@@ -836,10 +836,10 @@ mod tests {
         assert_eq!(skipped.len(), 1);
         assert_eq!(skipped[0].0, "not-a-fp");
         assert_eq!(bl.len(), 2);
-        assert!(bl.is_blocked("AAAA1111") && bl.is_blocked("BBBB2222"));
+        assert!(bl.is_blocked("aaaa-1111-1111-1111") && bl.is_blocked("bbbb-2222-2222-2222"));
 
         let removed = bl.clear().unwrap();
-        assert_eq!(removed, vec![("AAAA1111".into(), "first".into()), ("BBBB2222".into(), "second".into())]);
+        assert_eq!(removed, vec![("aaaa-1111-1111-1111".into(), "first".into()), ("bbbb-2222-2222-2222".into(), "second".into())]);
         assert!(bl.is_empty());
         // Re-opening from disk confirms the single write persisted cleanly.
         assert!(Blocklist::open(Some(path)).is_empty());
@@ -848,7 +848,7 @@ mod tests {
         let blocker_file = dir.join("not-a-dir");
         std::fs::write(&blocker_file, "x").unwrap();
         let bad_bl = Blocklist::open(Some(blocker_file.join("blocked.txt")));
-        assert!(bad_bl.add_many(&[("CCCC3333".into(), "fail".into())]).is_err());
+        assert!(bad_bl.add_many(&[("cccc-3333-3333-3333".into(), "fail".into())]).is_err());
         assert!(bad_bl.is_empty(), "failed add_many must roll back in-memory state");
         let _ = std::fs::remove_dir_all(&dir);
     }

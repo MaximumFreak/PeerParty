@@ -849,7 +849,7 @@ mod tests {
             }
             t += 0.5;
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 700.0))), time: Some(t), events, ..Default::default() };
-            let mut out = ctx.run_ui(input, |ui| public_switch(ui, p, st));
+            let mut out = ctx.run_ui(input, |ui| { public_switch(ui, p, st); });
             out.textures_delta.clear();
         };
         run(&mut p, &mut st, None);
