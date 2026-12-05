@@ -373,6 +373,8 @@ pub struct CompositorWindow {
     outputs: Vec<Option<win::HostWindow>>,
     #[cfg(windows)]
     cached_surfaces: Vec<(Option<Arc<super::gpu::RingBlock>>, Option<Arc<super::gpu::SharedSurface>>)>,
+    #[cfg(windows)]
+    pane_toasts: Vec<Option<Arc<super::gpu::PaneToast>>>,
     #[cfg(unix)]
     outputs: Vec<Option<super::x11::LinuxWindow>>,
     #[cfg(unix)]
@@ -414,6 +416,8 @@ impl CompositorWindow {
             outputs: (0..n_mon).map(|_| None).collect(),
             #[cfg(windows)]
             cached_surfaces: Vec::new(),
+            #[cfg(windows)]
+            pane_toasts: Vec::new(),
             #[cfg(unix)]
             outputs: (0..n_mon).map(|_| None).collect(),
             #[cfg(unix)]
@@ -435,6 +439,45 @@ impl CompositorWindow {
     #[allow(dead_code)]
     pub fn sync_interval(&self) -> u8 {
         self.sync_interval
+    }
+
+    /// True if pane `i`'s output window has an active GPU compositor capable of drawing
+    /// per-pane corner toasts inside Layer 1 (under the Shell UI).
+    #[cfg(windows)]
+    pub fn has_gpu_toast(&self, i: usize) -> bool {
+        let m = self.pane_monitor(i);
+        self.outputs.get(m).and_then(Option::as_ref).and_then(|w| w.gpu.as_ref()).is_some_and(|g| !g.device_failed())
+    }
+
+    /// Sets or clears pane `i`'s GPU corner toast (drawn inside pane `i` in Layer 1).
+    #[cfg(windows)]
+    pub fn set_pane_toast(&mut self, i: usize, toast: Option<Arc<super::gpu::PaneToast>>) {
+        if self.pane_toasts.len() <= i {
+            self.pane_toasts.resize(i + 1, None);
+        }
+        let same = match (&self.pane_toasts[i], &toast) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        self.pane_toasts[i] = toast.clone();
+        let m = self.pane_monitor(i);
+        if !(m == 0 && self.stage_monitor.is_some_and(|sm| sm != 0))
+            && let Some(w) = self.outputs.get_mut(m).and_then(Option::as_mut)
+            && w.set_pane_toast(i, toast.clone())
+        {
+            w.push_panes();
+        }
+        if m != 0
+            && self.stage_monitor == Some(m)
+            && let Some(w0) = self.outputs.first_mut().and_then(Option::as_mut)
+            && w0.set_pane_toast(i, toast)
+        {
+            w0.push_panes();
+        }
     }
 
     /// True if pane `i` is currently drawn directly by the GPU compositor (zero-copy
@@ -1069,6 +1112,8 @@ impl CompositorWindow {
                     (None, None)
                 };
                 w0.set_surface(i, surf, ring);
+                let toast = if on_target && !inst.gone { self.pane_toasts.get(i).cloned().flatten() } else { None };
+                w0.set_pane_toast(i, toast);
                 let slot = self.slots.get(i).copied().unwrap_or_else(|| PaneSlot::new(peerparty_protocol::session::NormRect::FULL));
                 let display_pane = if on_target { shown.get(i).copied().unwrap_or(HIDDEN) } else { HIDDEN };
                 let vp = inst.viewport.as_ref().map(|v| (v.width, v.height));
@@ -1676,10 +1721,11 @@ impl CompositorWindow {
                     if let Some(old_w) = self.outputs.get_mut(prev).and_then(Option::as_mut) {
                         old_w.release_pane(i);
                     }
-                    if let Some((ring, surf)) = self.cached_surfaces.get(i).cloned()
-                        && let Some(new_w) = self.outputs.get_mut(mon).and_then(Option::as_mut)
-                    {
-                        new_w.set_surface(i, surf, ring);
+                    if let Some(new_w) = self.outputs.get_mut(mon).and_then(Option::as_mut) {
+                        if let Some((ring, surf)) = self.cached_surfaces.get(i).cloned() {
+                            new_w.set_surface(i, surf, ring);
+                        }
+                        new_w.set_pane_toast(i, self.pane_toasts.get(i).cloned().flatten());
                     }
                 }
                 self.pane_owner[i] = Some(mon);
@@ -1707,8 +1753,12 @@ impl CompositorWindow {
                             (None, None)
                         };
                         w.set_surface(i, surf, ring);
+                        let toast = if on_display && !inst.gone { self.pane_toasts.get(i).cloned().flatten() } else { None };
+                        w.set_pane_toast(i, toast);
                         w.preview_pane(i, display_pane, fit, z, rot, vp);
                     } else {
+                        let toast = if on_this && !inst.gone { self.pane_toasts.get(i).cloned().flatten() } else { None };
+                        w.set_pane_toast(i, toast);
                         w.show(i, source, layout_pane, display_pane, fit, z, rot, bounds, vp);
                         if inst.gone {
                             w.set_surface(i, None, None);
@@ -2785,6 +2835,8 @@ pub(crate) mod win {
         surfaces: Vec<(Option<Arc<RingBlock>>, Option<Arc<SharedSurface>>)>,
         /// Per copy: shared input mapping for GPU multi-mouse virtual cursor rendering.
         pane_inputs: Vec<Option<Arc<crate::host::input_hub::InputMapping>>>,
+        /// Per copy: corner toast bitmap drawn inside its pane in Layer 1.
+        pane_toasts: Vec<Option<Arc<super::super::gpu::PaneToast>>>,
         hidden_for_minimize: bool,
         icon_big: HICON,
         icon_small: HICON,
@@ -2910,6 +2962,7 @@ pub(crate) mod win {
                 surface_failed: Vec::new(),
                 surfaces: Vec::new(),
                 pane_inputs: Vec::new(),
+                pane_toasts: Vec::new(),
                 hidden_for_minimize: false,
                 // Ownership of game icons transferred to `shell_win` so they are destroyed
                 // safely only after PeerParty's own icons are restored.
@@ -3017,6 +3070,7 @@ pub(crate) mod win {
                 surface_failed: Vec::new(),
                 surfaces: Vec::new(),
                 pane_inputs: Vec::new(),
+                pane_toasts: Vec::new(),
                 hidden_for_minimize: false,
                 icon_big,
                 icon_small,
@@ -3070,6 +3124,9 @@ pub(crate) mod win {
             }
             if let Some(d) = self.display.get_mut(i) {
                 d.0 = super::HIDDEN;
+            }
+            if let Some(t) = self.pane_toasts.get_mut(i) {
+                *t = None;
             }
             if self.confined == Some(i) {
                 self.confined = None;
@@ -3462,11 +3519,28 @@ pub(crate) mod win {
             self.push_panes();
         }
 
+        /// Updates pane `i`'s corner toast bitmap; returns true if it changed.
+        pub fn set_pane_toast(&mut self, i: usize, toast: Option<Arc<super::super::gpu::PaneToast>>) -> bool {
+            if self.pane_toasts.len() <= i {
+                self.pane_toasts.resize(i + 1, None);
+            }
+            let same = match (&self.pane_toasts[i], &toast) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            };
+            if same {
+                return false;
+            }
+            self.pane_toasts[i] = toast;
+            true
+        }
+
         /// Tells the drawing thread where each copy's frames go and from what, and hides
         /// the thumbnails of the panes it draws (shows them again when it stops).
         pub fn push_panes(&mut self) {
             let Some(gpu) = self.gpu.as_ref() else { return };
-            let n = self.shown.len().max(self.surfaces.len());
+            let n = self.shown.len().max(self.surfaces.len()).max(self.display.len()).max(self.pane_toasts.len());
             let panes: Vec<PaneDraw> = (0..n)
                 .map(|i| {
                     let (ring, surface) = self.surfaces.get(i).cloned().unwrap_or((None, None));
@@ -3479,12 +3553,20 @@ pub(crate) mod win {
                                 let (d, uv) = compute_fit_rotated(p, w, h, fit, rot);
                                 (d, uv, z, rot)
                             }
-                            _ => (super::HIDDEN, FULL_UV, 0, 0),
+                            _ => (super::HIDDEN, FULL_UV, self.display.get(i).map_or(0, |&(_, _, z, _)| z), 0),
                         },
                     };
+                    let pane = self
+                        .shown
+                        .get(i)
+                        .and_then(|s| s.as_ref())
+                        .map(|s| s.display_pane)
+                        .or_else(|| self.display.get(i).map(|&(p, _, _, _)| p))
+                        .unwrap_or(super::HIDDEN);
                     let input = self.pane_inputs.get(i).cloned().flatten();
                     let accent = crate::host::layout_studio::player_accent_rgba(i);
-                    PaneDraw { dest, uv, z, rotation, sharpen: self.upscale, ring, surface, input, accent }
+                    let toast = self.pane_toasts.get(i).cloned().flatten();
+                    PaneDraw { dest, pane, uv, z, rotation, sharpen: self.upscale, ring, surface, input, accent, toast }
                 })
                 .collect();
             gpu.set(panes);

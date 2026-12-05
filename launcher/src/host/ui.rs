@@ -2241,8 +2241,8 @@ mod tests {
                 {"id": "dd", "name": "Kim (2)", "this_pc": true}
             ]
         }));
-        assert_eq!(arrival_text(&st.peers[0]).as_deref(), Some("Sam is playing too"));
-        assert_eq!(arrival_text(&st.peers[1]).as_deref(), Some("Dedicated server My World is running"));
+        assert_eq!(arrival_text(&st.peers[0]).as_deref(), Some("Sam is playing"));
+        assert_eq!(arrival_text(&st.peers[1]).as_deref(), Some("Server My World is online"));
         assert_eq!(arrival_text(&st.peers[2]), None);
     }
 

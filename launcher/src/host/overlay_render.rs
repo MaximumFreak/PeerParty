@@ -44,13 +44,21 @@ pub struct OverlayRenderer {
     toast_key: Option<ToastKey>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ToastTarget {
+    Window,
+    InGame,
+    #[cfg(windows)]
+    Compositor,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct ToastKey {
     toasts: Vec<(String, String)>,
     rect: (i32, i32, i32, i32),
     size: (u32, u32),
     ppp: u32,
-    inside: bool,
+    target: ToastTarget,
 }
 
 impl OverlayRenderer {
@@ -148,7 +156,8 @@ impl OverlayRenderer {
         let size = if inside { frames.unwrap_or(pane) } else { pane };
         let (w, h) = (size.0 as f32, size.1 as f32);
         let ppp = scale_for(h, overlay_scale);
-        let key = ToastKey { toasts: overlay.toast_list(), rect: (r.left, r.top, r.right, r.bottom), size, ppp: (ppp * 1000.0) as u32, inside };
+        let target = if inside { ToastTarget::InGame } else { ToastTarget::Window };
+        let key = ToastKey { toasts: overlay.toast_list(), rect: (r.left, r.top, r.right, r.bottom), size, ppp: (ppp * 1000.0) as u32, target };
         if self.toast_key.as_ref() == Some(&key) {
             return;
         }
@@ -198,6 +207,66 @@ impl OverlayRenderer {
             self.toast_key = Some(key);
         }
     }
+
+    /// Rasterizes corner notifications for pane `r` into a premultiplied BGRA8 bitmap for
+    /// the GPU compositor to draw inside the pane in Layer 1 (under Shell UI). Returns
+    /// `None` when nothing changed, `Some(None)` when toasts cleared, or `Some(Some(bmp))`.
+    #[cfg(windows)]
+    pub fn toasts_compositor(
+        &mut self,
+        overlay: &mut Overlay,
+        r: Rect,
+        overlay_scale: f32,
+        time: f64,
+    ) -> Option<Option<std::sync::Arc<super::gpu::PaneToast>>> {
+        self.fonts();
+        if let Some(w) = self.toast_window.as_mut() {
+            w.hide();
+        }
+        let pane = (u32::try_from(r.right - r.left).unwrap_or(0), u32::try_from(r.bottom - r.top).unwrap_or(0));
+        if pane.0 == 0 || pane.1 == 0 {
+            return self.toast_key.take().map(|_| None);
+        }
+        let (w, h) = (pane.0 as f32, pane.1 as f32);
+        let ppp = scale_for(h, overlay_scale);
+        let key = ToastKey { toasts: overlay.toast_list(), rect: (0, 0, pane.0 as i32, pane.1 as i32), size: pane, ppp: (ppp * 1000.0) as u32, target: ToastTarget::Compositor };
+        if self.toast_key.as_ref() == Some(&key) {
+            return None;
+        }
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w / ppp, h / ppp))),
+            time: Some(time),
+            ..Default::default()
+        };
+        self.toast_ctx.set_pixels_per_point(ppp);
+        let mut area = None;
+        let out = self.toast_ctx.run_ui(input, |ui| area = overlay.toasts_frame(ui));
+        self.toast_textures.apply(out.textures_delta);
+        let Some(area) = area else {
+            self.toast_key = None;
+            return Some(None);
+        };
+        let prims = self.toast_ctx.tessellate(out.shapes, out.pixels_per_point);
+        let x0 = (area.min.x * ppp).floor().max(0.0);
+        let y0 = (area.min.y * ppp).floor().max(0.0);
+        let cw = ((area.max.x * ppp).ceil() - x0).max(1.0) as usize;
+        let ch = ((area.max.y * ppp).ceil() - y0).max(1.0) as usize;
+        self.toast_canvas.resize(cw, ch);
+        self.toast_canvas.clear(egui::Color32::TRANSPARENT);
+        self.toast_textures.draw(&mut self.toast_canvas, &prims, out.pixels_per_point, (x0, y0));
+        let mut bgra = Vec::with_capacity(self.toast_canvas.px.len() * 4);
+        for &px in &self.toast_canvas.px {
+            bgra.extend_from_slice(&px.to_le_bytes());
+        }
+        self.toast_key = Some(key);
+        Some(Some(std::sync::Arc::new(super::gpu::PaneToast {
+            x: x0 as i32,
+            y: y0 as i32,
+            width: cw as u32,
+            height: ch as u32,
+            bgra,
+        })))
+    }
 }
 
 #[cfg(test)]
@@ -226,5 +295,23 @@ mod tests {
         r.dirty = false;
         r.fit(1920, 1080, 1.2);
         assert!(!r.dirty, "nothing changed");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn compositor_toasts_cache_and_clear() {
+        let mut r = OverlayRenderer::new();
+        let mut ov = Overlay::new("Game".into());
+        let rect = Rect { left: 0, top: 0, right: 960, bottom: 1080 };
+        ov.toast("Xbox Controller connected", "Assigned to Player 1");
+        let first = r.toasts_compositor(&mut ov, rect, 1.0, 1.0);
+        let bmp = first.expect("first render produces update").expect("bitmap present");
+        assert!(bmp.width > 0 && bmp.height > 0);
+        assert_eq!(bmp.bgra.len(), (bmp.width * bmp.height * 4) as usize);
+        assert!(bmp.x >= 0 && bmp.y >= 0);
+        assert!(r.toasts_compositor(&mut ov, rect, 1.0, 1.1).is_none(), "unchanged toast is cached");
+        ov.toasts.clear();
+        let cleared = r.toasts_compositor(&mut ov, rect, 1.0, 1.2);
+        assert!(matches!(cleared, Some(None)), "clearing toasts emits Some(None)");
     }
 }
