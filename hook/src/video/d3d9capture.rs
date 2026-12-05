@@ -971,6 +971,7 @@ mod tests {
         // Single capture call must publish immediately (0-frame lag).
         capture(dev);
         let pub_f = cap::published().expect("published on the very first capture");
+        wait_idle(dev);
         let handle = {
             let g = crate::sys::lock(&CAPTURE);
             let c = g.as_ref().unwrap();

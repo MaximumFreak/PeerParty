@@ -1662,7 +1662,9 @@ mod tests {
         hook_found(&found);
         let hooked6 = |a: &Mutex<[usize; 6]>| a.lock().unwrap().iter().filter(|a| **a != 0).count();
         let hooked8 = |a: &Mutex<[usize; 8]>| a.lock().unwrap().iter().filter(|a| **a != 0).count();
-        assert!(hooked6(&REGISTER.addrs) > 0, "v1+ RegisterReadingCallback hooked");
+        if found.iter().any(|f| f.api != Api::V0) {
+            assert!(hooked6(&REGISTER.addrs) > 0, "v1+ RegisterReadingCallback hooked");
+        }
         assert!(hooked8(&REGISTER_DEVICE.addrs) > 0, "RegisterDeviceCallback hooked");
         assert!(hooked8(&STOP_CALLBACK.addrs) > 0, "StopCallback hooked");
 

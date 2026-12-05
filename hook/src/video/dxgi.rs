@@ -779,6 +779,7 @@ mod tests {
     #[test]
     fn present_hook_draws_the_shared_frame() {
         use windows_sys::Win32::System::Memory::*;
+        let _turn = crate::sys::lock(&capture::tests::SERIAL);
         let (w, h) = (64u32, 64u32);
         let name = format!(r"Local\peerparty-frame-test-{}", std::process::id());
         let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
