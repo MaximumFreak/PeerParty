@@ -270,8 +270,8 @@ mod tests {
     fn hold_confirm_ramps_emits_haptics_and_resets_on_release() {
         let mut h = HoldConfirm::default();
         let t0 = Instant::now();
-        let btn_a = egui::Id::new("danger-a");
-        let btn_b = egui::Id::new("danger-b");
+        let btn_a = egui::Id::unique("danger-a");
+        let btn_b = egui::Id::unique("danger-b");
         assert_eq!(h.step_target(Some(btn_a), false, t0), HoldStep::Idle);
         assert_eq!(h.progress(t0), 0.0);
 

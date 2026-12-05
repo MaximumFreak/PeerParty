@@ -763,8 +763,8 @@ pub fn sparkline(ui: &mut egui::Ui, samples: &[f32], target_fps: f32, sample_sec
 }
 
 /// Unified 34px bottom hint bar showing keycaps / controller glyphs on the left and a subtle
-/// status readout on the right.
-pub fn bottom_hint_bar(ui: &mut egui::Ui, hints: &[(Option<Glyph>, &str, &str)], style: Style, right: &str) {
+/// status readout on the right. Returns the number of hints that fit without clipping.
+pub fn bottom_hint_bar(ui: &mut egui::Ui, hints: &[(Option<Glyph>, &str, &str)], style: Style, right: &str) -> usize {
     let r = ui.max_rect();
     let p = ui.painter();
     p.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(SIDEBAR.r(), SIDEBAR.g(), SIDEBAR.b(), 238));
@@ -781,6 +781,7 @@ pub fn bottom_hint_bar(ui: &mut egui::Ui, hints: &[(Option<Glyph>, &str, &str)],
         None => r.right() - 18.0,
     };
     let mut x = r.left() + 18.0;
+    let mut shown = 0usize;
     for &(glyph, keycap, label) in hints {
         let lg = p.layout_no_wrap(label.to_string(), theme::font(11.5), TEXT2);
         let key_w = if let Some(g) = glyph {
@@ -810,11 +811,13 @@ pub fn bottom_hint_bar(ui: &mut egui::Ui, hints: &[(Option<Glyph>, &str, &str)],
         }
         p.galley(pos2(x, y - lg.size().y * 0.5), lg.clone(), TEXT2);
         x += lg.size().x + 18.0;
+        shown += 1;
     }
 
     if let Some(rg) = right_gal {
         p.galley(pos2(r.right() - 18.0 - rg.size().x, y - rg.size().y * 0.5), rg, TEXT3);
     }
+    shown
 }
 
 /// Resolves the launching stage preview slots from `--layout` in `args`, falling back

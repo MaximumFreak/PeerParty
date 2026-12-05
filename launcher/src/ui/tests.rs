@@ -1093,3 +1093,113 @@ fn post_end_pass_focus_delta_detects_move_and_stays_silent_at_boundary() {
     });
     assert_eq!(ctx.memory(|m| m.focused()), app.nav.nav_prev_focus, "at list boundary focus did not change");
 }
+
+#[test]
+fn bottom_hint_bar_fits_hold_confirm_across_verbose_locales_at_handheld_zoom() {
+    use super::icons::Glyph;
+
+    for (idx, &(lang_code, _, _)) in crate::i18n::LANGS.iter().enumerate() {
+        let tbl = crate::i18n::parse(crate::i18n::text(idx));
+        let k = |key: &str| -> &str { tbl.get(key).copied().expect(key) };
+
+        let shell_confirm_hints = [
+            (Some(Glyph::South), "", k("hint.hold_confirm")),
+            (Some(Glyph::East), "", k("common.cancel")),
+            (Some(Glyph::Lb), "", k("shell.hint_switch_tab")),
+        ];
+        let app_confirm_hints = [
+            (Some(Glyph::South), "", k("hint.hold_confirm")),
+            (Some(Glyph::East), "", k("hint.back")),
+            (Some(Glyph::North), "", k("nav.together")),
+            (Some(Glyph::RStick), "", k("hint.scroll")),
+        ];
+        let lib_grid_hints = [
+            (Some(Glyph::South), "", k("hint.play")),
+            (Some(Glyph::West), "", k("hint.options")),
+            (Some(Glyph::North), "", k("nav.together")),
+            (Some(Glyph::Lb), "", k("hint.filter")),
+            (Some(Glyph::Back), "", k("shell.hint_search")),
+            (Some(Glyph::Rt), "", k("hint.page")),
+            (Some(Glyph::RStick), "", k("hint.scroll")),
+        ];
+
+        for zoom in [1.08f32, 1.25f32] {
+            let ctx = egui::Context::default();
+            ctx.set_zoom_factor(zoom);
+            let logical = egui::vec2(1280.0 / zoom, 800.0 / zoom);
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, logical)),
+                ..Default::default()
+            };
+            run_test_frame(&ctx, raw.clone(), |_| {});
+
+            let mut shell_shown = 0usize;
+            let mut app_shown = 0usize;
+            let mut grid_shown = 0usize;
+            let right_ver = format!("PeerParty v{}", env!("CARGO_PKG_VERSION"));
+            run_test_frame(&ctx, raw, |ui| {
+                egui::Panel::bottom("shell-hold-test")
+                    .resizable(false)
+                    .exact_size(shell_chrome::BOTTOM_BAR_H)
+                    .frame(egui::Frame::NONE)
+                    .show(ui, |ui| {
+                        shell_shown = shell_chrome::bottom_hint_bar(ui, &shell_confirm_hints, crate::host::pad::Style::Xbox, &right_ver);
+                    });
+                egui::Panel::bottom("app-hold-test")
+                    .resizable(false)
+                    .exact_size(shell_chrome::BOTTOM_BAR_H)
+                    .frame(egui::Frame::NONE)
+                    .show(ui, |ui| {
+                        app_shown = shell_chrome::bottom_hint_bar(ui, &app_confirm_hints, crate::host::pad::Style::Xbox, &right_ver);
+                    });
+                egui::Panel::bottom("grid-hints-test")
+                    .resizable(false)
+                    .exact_size(shell_chrome::BOTTOM_BAR_H)
+                    .frame(egui::Frame::NONE)
+                    .show(ui, |ui| {
+                        grid_shown = shell_chrome::bottom_hint_bar(ui, &lib_grid_hints, crate::host::pad::Style::Xbox, "42 games");
+                    });
+            });
+
+            assert_eq!(
+                shell_shown, 3,
+                "ShellUi hold-confirm bar truncated hints in {lang_code} at 1280x800@{zoom}x (shown {shell_shown}/3)"
+            );
+            assert!(
+                app_shown >= 3,
+                "App hold-confirm bar truncated primary hints in {lang_code} at 1280x800@{zoom}x (shown {app_shown}/4)"
+            );
+            assert!(
+                grid_shown >= 4,
+                "Library grid bar truncated primary hints in {lang_code} at 1280x800@{zoom}x (shown {grid_shown}/7)"
+            );
+        }
+    }
+
+    // Exercise App::bottom_bar directly in controller mode at 1280x800@1.25x (grid & hold-confirm).
+    let ctx = egui::Context::default();
+    ctx.set_zoom_factor(1.25);
+    let logical = egui::vec2(1280.0 / 1.25, 800.0 / 1.25);
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, logical)),
+        ..Default::default()
+    };
+    run_test_frame(&ctx, raw.clone(), |_| {});
+    let mut app = App::with(ctx.clone(), Settings { onboarded: true, ..Settings::default() }, false);
+    app.nav.pad_mode = true;
+    app.sessions.confirm_close = true;
+    let fake_btn = egui::Id::unique("close-all-bottom-bar-test");
+    app.nav.danger_confirm_btns[DangerConfirm::CloseAll as usize] = Some(fake_btn);
+    ctx.memory_mut(|m| m.request_focus(fake_btn));
+    let mut live_shown = 0usize;
+    run_test_frame(&ctx, raw, |ui| {
+        egui::Panel::bottom("live-app-bottom-bar")
+            .resizable(false)
+            .exact_size(shell_chrome::BOTTOM_BAR_H)
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| {
+                live_shown = app.bottom_bar(ui);
+            });
+    });
+    assert!(live_shown >= 3, "live App::bottom_bar should fit hold-confirm hints at 1280x800@1.25x (got {live_shown})");
+}

@@ -294,6 +294,64 @@ impl Blocklist {
         v.sort();
         v
     }
+
+    /// Removes every entry in a single disk write, returning the sorted entries that were
+    /// removed. If writing fails, restores the in-memory set so it stays in sync with disk.
+    pub fn clear(&self) -> io::Result<Vec<(String, String)>> {
+        let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
+        if self.path.is_some() {
+            self.reload(&mut st);
+        }
+        if st.set.is_empty() {
+            return Ok(Vec::new());
+        }
+        let prev = std::mem::take(&mut st.set);
+        if let Err(e) = self.save(&mut st) {
+            st.set = prev;
+            return Err(e);
+        }
+        let mut removed: Vec<_> = prev.into_iter().collect();
+        removed.sort();
+        Ok(removed)
+    }
+
+    /// Blocks multiple fingerprints in a single disk write, returning entries that could not
+    /// be added (invalid fingerprint or list full). If writing fails, restores prior state.
+    pub fn add_many(&self, entries: &[(String, String)]) -> io::Result<Vec<(String, String)>> {
+        if entries.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
+        if self.path.is_some() {
+            self.reload(&mut st);
+        }
+        let mut prev = None;
+        let mut skipped = Vec::new();
+        for (fp, note) in entries {
+            let Some(norm) = normalize_fingerprint(fp) else {
+                skipped.push((fp.clone(), note.clone()));
+                continue;
+            };
+            if st.set.contains_key(&norm) {
+                continue;
+            }
+            if st.set.len() >= MAX_BLOCKED {
+                skipped.push((fp.clone(), note.clone()));
+                continue;
+            }
+            if prev.is_none() {
+                prev = Some(st.set.clone());
+            }
+            st.set.insert(norm, sanitize_name(note));
+        }
+        if let Some(prev_set) = prev
+            && let Err(e) = self.save(&mut st)
+        {
+            st.set = prev_set;
+            return Err(e);
+        }
+        Ok(skipped)
+    }
 }
 
 /// The keys of public players met before, to tell a returning player from a key made
@@ -759,5 +817,39 @@ mod tests {
         assert_eq!(n, 5);
         assert!(r.allow("2001:db8:1:3::1".parse().unwrap(), t));
         assert_eq!(limit_key("::ffff:203.0.113.1".parse().unwrap()), ip);
+    }
+
+    #[test]
+    fn blocklist_clear_and_add_many_are_single_write_and_preserve_order() {
+        let dir = std::env::temp_dir().join(format!("pp-blocklist-batch-{}", std::process::id()));
+        let path = dir.join("blocked.txt");
+        let _ = std::fs::remove_dir_all(&dir);
+        let bl = Blocklist::open(Some(path.clone()));
+        let entries = vec![
+            ("BBBB2222".to_string(), "second".to_string()),
+            ("AAAA1111".to_string(), "first".to_string()),
+            ("AAAA1111".to_string(), "dup".to_string()),
+            ("not-a-fp".to_string(), "invalid".to_string()),
+        ];
+        assert!(bl.add_many(&[]).unwrap().is_empty());
+        let skipped = bl.add_many(&entries).unwrap();
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0].0, "not-a-fp");
+        assert_eq!(bl.len(), 2);
+        assert!(bl.is_blocked("AAAA1111") && bl.is_blocked("BBBB2222"));
+
+        let removed = bl.clear().unwrap();
+        assert_eq!(removed, vec![("AAAA1111".into(), "first".into()), ("BBBB2222".into(), "second".into())]);
+        assert!(bl.is_empty());
+        // Re-opening from disk confirms the single write persisted cleanly.
+        assert!(Blocklist::open(Some(path)).is_empty());
+
+        // Rollback check: an unwritable path (child of an existing regular file) restores state.
+        let blocker_file = dir.join("not-a-dir");
+        std::fs::write(&blocker_file, "x").unwrap();
+        let bad_bl = Blocklist::open(Some(blocker_file.join("blocked.txt")));
+        assert!(bad_bl.add_many(&[("CCCC3333".into(), "fail".into())]).is_err());
+        assert!(bad_bl.is_empty(), "failed add_many must roll back in-memory state");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

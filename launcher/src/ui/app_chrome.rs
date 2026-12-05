@@ -268,7 +268,7 @@ impl App {
                 }
                 if !handled_focus {
                     if self.view == View::Together && self.together.dismiss_transient() {
-                        self.nav.focus_first = true;
+                        // `dismiss_transient` targets the originating card's surviving control.
                     } else if self.view != View::Library {
                         self.open_view(View::Library, false);
                     } else if focused.is_none() {
@@ -706,8 +706,8 @@ impl App {
             .find(|&kind| self.nav.danger_confirm_btns[kind as usize] == Some(fid))
             .filter(|kind| match kind {
                 DangerConfirm::CloseAll => self.sessions.confirm_close,
-                DangerConfirm::LeaveRoom => self.view == View::Together && self.together.confirm_leave,
-                DangerConfirm::UnblockAll => self.view == View::Together && self.together.confirm_unblock,
+                DangerConfirm::LeaveRoom => self.view == View::Together && self.together.confirming_leave(),
+                DangerConfirm::UnblockAll => self.view == View::Together && self.together.confirming_unblock(),
             })
     }
 
@@ -726,7 +726,7 @@ impl App {
     /// Unified 34px bottom hint bar shared with `draw_launching_shell` and `ShellUi`:
     /// controller glyphs while a controller is active, keyboard shortcuts on desktop,
     /// and the library game count or version on the right.
-    pub(super) fn bottom_bar(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn bottom_bar(&mut self, ui: &mut egui::Ui) -> usize {
         let style = self.glyph_style();
         let visible_count = if self.view == View::Library { self.visible().len() } else { 0 };
         let right = if self.view == View::Library {
@@ -788,7 +788,7 @@ impl App {
                     hints.push((Some(Glyph::RStick), "", t!("hint.scroll")));
                 }
             }
-            shell_chrome::bottom_hint_bar(ui, &hints, style, &right);
+            shell_chrome::bottom_hint_bar(ui, &hints, style, &right)
         } else {
             let mut hints: Vec<(Option<Glyph>, &str, &str)> = Vec::new();
             match self.view {
@@ -807,7 +807,7 @@ impl App {
                     hints.push((None, "Esc", t!("hint.back")));
                 }
             }
-            shell_chrome::bottom_hint_bar(ui, &hints, style, &right);
+            shell_chrome::bottom_hint_bar(ui, &hints, style, &right)
         }
     }
 

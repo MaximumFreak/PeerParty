@@ -17,6 +17,15 @@ use crate::t;
 /// Room the pages' scroll areas leave beside their cards for the cards' shadows.
 pub(super) const CARD_ROOM: f32 = 8.0;
 
+/// Local card control to restore controller/keyboard focus onto after a transient
+/// confirmation or inline form closes, avoiding a jarring jump back to the page top.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CardFocus {
+    Room,
+    PublicSwitch,
+    PublicBlocked,
+}
+
 #[derive(Default)]
 pub struct State {
     /// A friend's code being typed, while joining.
@@ -41,11 +50,21 @@ pub struct State {
     /// Public sessions were switched on and wait for a yes; the yes takes the focus once.
     confirm_public: bool,
     confirm_focus: bool,
+    /// Card control to re-focus on the next frame after dismissing or completing a card action.
+    focus_target: Option<CardFocus>,
 }
 
 impl State {
     pub fn refresh(&mut self) {
         self.blocked = Some(Blocklist::open(Blocklist::default_path()).len());
+    }
+
+    pub(super) fn confirming_leave(&self) -> bool {
+        self.confirm_leave
+    }
+
+    pub(super) fn confirming_unblock(&self) -> bool {
+        self.confirm_unblock
     }
 
     /// A room left some other way than Leave (the setup run again without friends):
@@ -62,20 +81,40 @@ impl State {
         self.confirm_unblock_focus = false;
         self.confirm_public = false;
         self.confirm_focus = false;
+        self.focus_target = None;
     }
 
     /// Dismisses any open join-room input or two-step confirmation on controller `B`,
-    /// returning `true` if something was dismissed so the caller stays on Play Together.
+    /// targeting the originating card's surviving control and returning `true` so the
+    /// caller stays on Play Together.
     pub(super) fn dismiss_transient(&mut self) -> bool {
         if self.join.take().is_some() {
             self.join_focus = false;
+            self.focus_target = Some(CardFocus::Room);
             return true;
         }
         if self.confirm_leave || self.confirm_unblock || self.confirm_public {
+            let target = if self.confirm_unblock {
+                CardFocus::PublicBlocked
+            } else if self.confirm_public {
+                CardFocus::PublicSwitch
+            } else {
+                CardFocus::Room
+            };
             self.clear_confirmations();
+            self.focus_target = Some(target);
             return true;
         }
         false
+    }
+
+    fn take_focus(&mut self, want: CardFocus) -> bool {
+        if self.focus_target == Some(want) {
+            self.focus_target = None;
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -95,10 +134,13 @@ pub fn summary(p: &Prefs) -> String {
 
 /// The public-sessions switch and what it means. Off to on waits for a yes underneath,
 /// since it shows this PC's address to strangers; on to off is at once.
-fn public_switch(ui: &mut egui::Ui, p: &mut Prefs, st: &mut State) {
-    widgets::setting(ui, t!("together.public_switch"), t!("together.public_switch_sub"), |ui| {
+fn public_switch(ui: &mut egui::Ui, p: &mut Prefs, st: &mut State) -> egui::Response {
+    let switch_resp = widgets::setting(ui, t!("together.public_switch"), t!("together.public_switch_sub"), |ui| {
         let mut on = p.public;
         let r = widgets::switch(ui, &mut on);
+        if st.take_focus(CardFocus::PublicSwitch) || (!p.public && st.take_focus(CardFocus::PublicBlocked)) {
+            r.request_focus();
+        }
         if r.clicked() {
             st.confirm_public = on;
             st.confirm_focus = on;
@@ -108,6 +150,7 @@ fn public_switch(ui: &mut egui::Ui, p: &mut Prefs, st: &mut State) {
         }
         #[cfg(test)]
         ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("public-switch"), r.rect));
+        r
     });
     // What strangers learn: said while it's on, and before the yes that turns it on.
     // Off, the switch's own line says what it is.
@@ -137,6 +180,9 @@ fn public_switch(ui: &mut egui::Ui, p: &mut Prefs, st: &mut State) {
                     }
                     if widgets::button(ui, None, t!("common.cancel"), Kind::Ghost).clicked() {
                         st.confirm_public = false;
+                        if widgets::nav_mode() {
+                            st.focus_target = Some(CardFocus::PublicSwitch);
+                        }
                     }
                     #[cfg(test)]
                     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("public-yes"), yes.rect));
@@ -146,6 +192,7 @@ fn public_switch(ui: &mut egui::Ui, p: &mut Prefs, st: &mut State) {
         let top_hi = egui::Rect::from_min_size(cr.min + egui::vec2(10.0, 1.0), egui::vec2((cr.width() - 20.0).max(0.0), 1.0));
         ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(20));
     }
+    switch_resp
 }
 
 /// A code with its middle hidden: "PP1-AB12-••••-••••-9F".
@@ -199,6 +246,7 @@ impl App {
             self.together.refresh();
         }
         let before = self.settings.prefs.clone();
+        let incoming_focus = self.together.focus_target;
         // Room at the sides for the cards' shadows.
         widgets::bleed(ui, CARD_ROOM, |ui| {
         egui::ScrollArea::vertical().id_salt("together").auto_shrink([false, false]).show(ui, |ui| {
@@ -262,6 +310,9 @@ impl App {
         });
         });
         });
+        if incoming_focus.is_some() && self.together.focus_target == incoming_focus {
+            self.together.focus_target = None;
+        }
         if self.settings.prefs != before {
             self.save_settings();
         }
@@ -275,6 +326,7 @@ impl App {
             self.together.refresh();
         }
         let before = self.settings.prefs.clone();
+        let incoming_focus = self.together.focus_target;
         let has_online = RoomCode::parse(self.settings.prefs.room.trim()).is_some() || self.settings.prefs.public;
         if has_online && !self.settings.prefs.internet {
             let warn_out = egui::Frame::new()
@@ -310,6 +362,9 @@ impl App {
         self.name_card(ui);
         ui.add_space(10.0);
         self.home_card(ui);
+        if incoming_focus.is_some() && self.together.focus_target == incoming_focus {
+            self.together.focus_target = None;
+        }
         if self.settings.prefs != before {
             self.save_settings();
         }
@@ -401,27 +456,28 @@ impl App {
         self.together.confirm_leave = false;
         self.together.confirm_leave_focus = false;
         self.save_settings();
-        self.nav.focus_first = true;
+        if self.nav.pad_mode || widgets::nav_mode() {
+            self.together.focus_target = Some(CardFocus::Room);
+        }
     }
 
     pub(super) fn complete_unblock_all(&mut self) {
         self.together.confirm_unblock = false;
         self.together.confirm_unblock_focus = false;
         let blocked = Blocklist::open(Blocklist::default_path());
-        let (mut gone, mut kept) = (Vec::new(), 0);
-        for (fp, note) in blocked.list() {
-            match blocked.remove(&fp) {
-                Ok(_) => gone.push((fp, note)),
-                Err(_) => kept += 1,
+        let ok = match blocked.clear() {
+            Ok(gone) => {
+                self.together.unblocked = gone;
+                true
             }
-        }
-        self.together.unblocked = gone;
+            Err(_) => false,
+        };
         self.together.refresh();
         if self.nav.pad_mode || widgets::nav_mode() {
-            self.nav.focus_first = true;
+            self.together.focus_target = Some(CardFocus::PublicBlocked);
         }
         // The list is a file; if it couldn't be written, they are still blocked.
-        if kept == 0 {
+        if ok {
             self.say(t!("together.unblocked"), true);
         } else {
             self.say(t!("together.unblock_failed"), false);
@@ -502,6 +558,9 @@ impl App {
                         ui.horizontal_wrapped(|ui| {
                             let r = widgets::button(ui, Some(Icon::Copy), t!("together.copy_code"), Kind::Primary);
                             first_focus(&r, focus);
+                            if st.take_focus(CardFocus::Room) {
+                                r.request_focus();
+                            }
                             if r.clicked() {
                                 ui.ctx().copy_text(room.clone());
                                 say = Some(t!("together.copied").to_string());
@@ -544,6 +603,9 @@ impl App {
                                             p.room.clear();
                                             st.show_code = false;
                                             st.confirm_leave = false;
+                                            if pad_mode || widgets::nav_mode() {
+                                                st.focus_target = Some(CardFocus::Room);
+                                            }
                                         }
                                         let cancel = widgets::button(ui, None, t!("common.cancel"), Kind::Ghost);
                                         if std::mem::take(&mut st.confirm_leave_focus) {
@@ -551,6 +613,9 @@ impl App {
                                         }
                                         if cancel.clicked() {
                                             st.confirm_leave = false;
+                                            if pad_mode || widgets::nav_mode() {
+                                                st.focus_target = Some(CardFocus::Room);
+                                            }
                                         }
                                     });
                                 });
@@ -565,6 +630,9 @@ impl App {
                         widgets::note(ui, Icon::Warning, theme::BAD, t!("together.bad_code"));
                         let r = widgets::button(ui, None, t!("common.clear"), Kind::Secondary);
                         first_focus(&r, focus);
+                        if st.take_focus(CardFocus::Room) {
+                            r.request_focus();
+                        }
                         if r.clicked() {
                             p.room.clear();
                         }
@@ -575,6 +643,9 @@ impl App {
                         ui.horizontal_wrapped(|ui| {
                             let r = widgets::button(ui, Some(Icon::Add), t!("together.create"), Kind::Primary);
                             first_focus(&r, focus);
+                            if st.take_focus(CardFocus::Room) {
+                                r.request_focus();
+                            }
                             if r.clicked() {
                                 p.room = RoomCode::generate().to_string();
                                 // A room is for the internet: one made while internet
@@ -616,7 +687,7 @@ impl App {
             ui.set_width(ui.available_width());
             widgets::card_title(ui, Icon::Globe, VIOLET, t!("together.public"), t!("together.public_sub"));
             let p = &mut self.settings.prefs;
-            public_switch(ui, p, &mut self.together);
+            let switch_resp = public_switch(ui, p, &mut self.together);
             if p.public {
                 widgets::divider(ui);
                 let fallback = if p.name.trim().is_empty() { t!("together.public_name_hint").to_string() } else { p.name.clone() };
@@ -630,14 +701,30 @@ impl App {
                 widgets::divider(ui);
                 let n = self.together.blocked.unwrap_or(0);
                 widgets::setting(ui, &t!("together.blocked", n = n), t!("together.blocked_sub"), |ui| {
-                    if n > 0 && !self.together.confirm_unblock && widgets::button(ui, None, t!("together.unblock_all"), Kind::Secondary).clicked() {
-                        self.together.confirm_unblock = true;
-                        self.together.confirm_unblock_focus = true;
+                    if n > 0 && !self.together.confirm_unblock {
+                        let r = widgets::button(ui, None, t!("together.unblock_all"), Kind::Secondary);
+                        if self.together.take_focus(CardFocus::PublicBlocked) {
+                            r.request_focus();
+                        }
+                        if r.clicked() {
+                            self.together.confirm_unblock = true;
+                            self.together.confirm_unblock_focus = true;
+                        }
                     }
-                    if n == 0 && !self.together.unblocked.is_empty() && widgets::button(ui, None, t!("together.block_again"), Kind::Ghost).clicked() {
-                        reblock = true;
+                    if n == 0 && !self.together.unblocked.is_empty() {
+                        let r = widgets::button(ui, None, t!("together.block_again"), Kind::Ghost);
+                        if self.together.take_focus(CardFocus::PublicBlocked) {
+                            r.request_focus();
+                        }
+                        if r.clicked() {
+                            reblock = true;
+                        }
                     }
                 });
+                // Fall back to the Public switch if neither blocked-players button rendered.
+                if self.together.take_focus(CardFocus::PublicBlocked) {
+                    switch_resp.request_focus();
+                }
                 // Each was blocked one at a time, for a reason: a yes first.
                 if self.together.confirm_unblock && n > 0 {
                     ui.add_space(4.0);
@@ -665,6 +752,9 @@ impl App {
                                 }
                                 if cancel.clicked() {
                                     self.together.confirm_unblock = false;
+                                    if pad_mode || widgets::nav_mode() {
+                                        self.together.focus_target = Some(CardFocus::PublicBlocked);
+                                    }
                                 }
                             });
                         });
@@ -680,11 +770,22 @@ impl App {
         }
         if reblock {
             let blocked = Blocklist::open(Blocklist::default_path());
-            let mut back = std::mem::take(&mut self.together.unblocked);
-            back.retain(|(fp, note)| blocked.add(fp, note).is_err());
-            let ok = back.is_empty();
-            self.together.unblocked = back;
+            let back = std::mem::take(&mut self.together.unblocked);
+            let ok = match blocked.add_many(&back) {
+                Ok(skipped) => {
+                    let ok = skipped.is_empty();
+                    self.together.unblocked = skipped;
+                    ok
+                }
+                Err(_) => {
+                    self.together.unblocked = back;
+                    false
+                }
+            };
             self.together.refresh();
+            if self.nav.pad_mode || widgets::nav_mode() {
+                self.together.focus_target = Some(CardFocus::PublicBlocked);
+            }
             self.say(if ok { t!("together.blocked_again") } else { t!("together.unblock_failed") }, ok);
         }
     }
@@ -808,12 +909,22 @@ mod tests {
         assert!(st.dismiss_transient());
         assert!(st.join.is_none());
         assert!(!st.join_focus);
+        assert_eq!(st.focus_target, Some(CardFocus::Room));
 
         st.confirm_leave = true;
+        assert!(st.dismiss_transient());
+        assert!(!st.confirm_leave);
+        assert_eq!(st.focus_target, Some(CardFocus::Room));
+
         st.confirm_public = true;
+        assert!(st.dismiss_transient());
+        assert!(!st.confirm_public);
+        assert_eq!(st.focus_target, Some(CardFocus::PublicSwitch));
+
         st.confirm_unblock = true;
         assert!(st.dismiss_transient());
-        assert!(!st.confirm_leave && !st.confirm_public && !st.confirm_unblock);
+        assert!(!st.confirm_unblock);
+        assert_eq!(st.focus_target, Some(CardFocus::PublicBlocked));
         assert!(!st.dismiss_transient());
     }
 }
