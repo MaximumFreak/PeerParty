@@ -34,6 +34,14 @@ pub fn is_focused(r: &Response) -> bool {
     focused(r)
 }
 
+/// Whether the currently focused widget is an active `TextEdit` (as opposed to a button,
+/// switch, card, or other keyboard-navigable control). Unlike `ctx.egui_wants_keyboard_input()`,
+/// this stays `false` when a normal button or card holds focus so controller `A`/`B`/scroll
+/// and Steam Deck OSK triggers stay accurate.
+pub fn focused_is_text_edit(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.focused()).is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some())
+}
+
 /// The ring for a focused control.
 pub fn ring(ui: &Ui, r: &Response, radius: f32) {
     if focused(r) {

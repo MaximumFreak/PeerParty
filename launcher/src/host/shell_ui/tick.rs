@@ -104,7 +104,7 @@ impl ShellUi {
         let mut close_reason: Option<&'static str> = None;
         let prev_mon = self.studio.active_monitor;
 
-        let wants_kb = self.ctx.egui_wants_keyboard_input();
+        let wants_kb = widgets::focused_is_text_edit(&self.ctx);
         let popup_open = egui::Popup::is_any_open(&self.ctx);
         let modal_open = self.app.as_ref().is_some_and(|a| a.has_embedded_modal());
         let modal_or_popup = popup_open || modal_open;
@@ -160,8 +160,7 @@ impl ShellUi {
                 self.last_nav_was_pad = true;
                 self.pointer_visible = false;
             }
-            if pressed_pad & pad::SOUTH != 0 && !modal_or_popup && wants_kb {
-                self.trigger_osk_now();
+            if pressed_pad & pad::SOUTH != 0 && !modal_or_popup && wants_kb && self.trigger_osk_now() {
                 // Consume SOUTH so egui doesn't also see Key::Enter and unfocus the TextEdit.
                 nav_fire &= !pad::SOUTH;
             }

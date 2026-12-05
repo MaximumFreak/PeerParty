@@ -830,12 +830,21 @@ fn xinput_rumble_starts_rate_limits_and_stops_cleanly() {
     // Expiring deadline via tick_rumble() zeroes the active motor.
     pads.x_rumble_until = Some((2, Instant::now() - Duration::from_millis(1)));
     pads.tick_rumble();
+    // Quick taps from Player 2 after returning to rest still buzz x_last_active (slot 1), not slot 0.
+    pads.connected[0] = true;
+    pads.x_state[0] = State::default();
+    pads.x_state[1] = State::default();
+    pads.x_state[2] = State::default();
+    pads.x_last_active = Some(1);
+    pads.rumble(Haptic::Launch);
     let calls = CALLS.lock().unwrap().clone();
-    assert_eq!(calls.len(), 5, "expected Tick(1), Launch(1), Stop(1), Launch(2), TickStop(2): {calls:?}");
+    assert_eq!(calls.len(), 6, "expected Tick(1), Launch(1), Stop(1), Launch(2), TickStop(2), Launch(1): {calls:?}");
     assert_eq!(calls[0], (1, 0, 0x2600));
     assert_eq!(calls[1], (1, 0x1600, 0x3600));
     assert_eq!(calls[2], (1, 0, 0));
     assert_eq!(calls[3], (2, 0x1600, 0x3600));
     assert_eq!(calls[4], (2, 0, 0));
+    assert_eq!(calls[5], (1, 0x1600, 0x3600));
+    pads.stop_rumble();
     assert!(pads.x_rumble_until.is_none());
 }

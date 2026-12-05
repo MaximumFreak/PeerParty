@@ -153,7 +153,7 @@ impl App {
         if fire & pad::BACK != 0
             && !popup
             && self.view == View::Library
-            && !ctx.egui_wants_keyboard_input()
+            && !widgets::focused_is_text_edit(ctx)
         {
             self.lib.pre_search_selected = self.lib.selected.clone();
             self.lib.focus_search = true;
@@ -203,7 +203,7 @@ impl App {
             if popup {
                 key(raw, Key::Escape);
             } else if let Some(id) = focused {
-                let typing = ctx.egui_wants_keyboard_input();
+                let typing = widgets::focused_is_text_edit(ctx);
                 let in_search = self.view == View::Library && self.lib.search_id == Some(id);
                 ctx.memory_mut(|m| m.surrender_focus(id));
                 if in_search {
@@ -226,7 +226,7 @@ impl App {
             }
             return;
         }
-        if fire & pad::SOUTH != 0 && !popup && ctx.egui_wants_keyboard_input() && self.trigger_osk_now(ctx) {
+        if fire & pad::SOUTH != 0 && !popup && widgets::focused_is_text_edit(ctx) && self.trigger_osk_now(ctx) {
             // Consume SOUTH so egui doesn't also see Key::Enter and unfocus the TextEdit.
             fire &= !pad::SOUTH;
             if fire == 0 {
@@ -550,10 +550,19 @@ impl App {
                 } else {
                     let pad_count = self.nav.pads.device_count();
                     let summary = together::summary(&self.settings.prefs);
-                    let (show_ver, show_pad, show_room) =
-                        shell_chrome::idle_top_bar_pills(ui.available_width(), pad_count > 0, !summary.is_empty());
+                    let ver_text = format!("v{}", env!("CARGO_PKG_VERSION"));
+                    let ver_w = shell_chrome::status_pill_width(ui, &ver_text, false);
+                    let pad_w = (pad_count > 0).then(|| shell_chrome::gamepad_pill_width(ui, pad_count));
+                    let room_w = (!summary.is_empty()).then(|| shell_chrome::status_pill_width(ui, &summary, true));
+                    let (show_ver, show_pad, show_room) = shell_chrome::fit_idle_top_bar_pills(
+                        ui.available_width(),
+                        ver_w,
+                        pad_w,
+                        room_w,
+                        ui.spacing().item_spacing.x,
+                    );
                     if show_ver {
-                        shell_chrome::status_pill(ui, &format!("v{}", env!("CARGO_PKG_VERSION")), None, false);
+                        shell_chrome::status_pill(ui, &ver_text, None, false);
                     }
                     if show_pad {
                         let gp = shell_chrome::gamepad_pill(ui, pad_count, self.nav.pad_mode);
@@ -643,7 +652,7 @@ impl App {
         };
         if self.nav.pad_mode {
             let focused = ui.ctx().memory(|m| m.focused());
-            let typing = ui.ctx().egui_wants_keyboard_input();
+            let typing = widgets::focused_is_text_edit(ui.ctx());
             let grid = self.view == View::Library && focused.is_none() && self.welcome.is_none() && self.input_stage.is_none();
             let next = View::ALL[(View::ALL.iter().position(|v| *v == self.view).unwrap_or(0) + 1) % 3].name();
             let mut hints: Vec<(Option<Glyph>, &str, &str)> = Vec::new();
@@ -908,7 +917,7 @@ impl App {
                 self.rescan();
             }
         }
-        let typing = ctx.egui_wants_keyboard_input();
+        let typing = widgets::focused_is_text_edit(&ctx);
         if !modal_open && !typing && !popup_open && self.view == View::Library && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Slash)) {
             self.lib.focus_search = true;
         }
@@ -1088,7 +1097,7 @@ impl App {
     /// Automatically summons Steam's native on-screen keyboard on Steam Deck / Gamescope
     /// whenever a text field gains focus while navigating with a controller.
     fn maybe_open_osk(&mut self, ctx: &egui::Context) {
-        let wants_kb = ctx.egui_wants_keyboard_input();
+        let wants_kb = widgets::focused_is_text_edit(ctx);
         let focused = ctx.memory(|m| m.focused());
         if !wants_kb {
             self.nav.osk_focused = None;

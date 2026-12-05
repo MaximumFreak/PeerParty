@@ -11,23 +11,27 @@ pub(super) fn xinput() -> Option<GetStateFn> {
 
 #[cfg(windows)]
 pub(super) fn xinput_pair() -> (Option<GetStateFn>, Option<SetStateFn>) {
+    use std::sync::OnceLock;
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
-    for dll in ["xinput1_4.dll", "xinput1_3.dll"] {
-        let wide: Vec<u16> = dll.encode_utf16().chain(Some(0)).collect();
-        // From System32 and nowhere else (see `only_system_dlls` in main.rs).
-        let m = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
-        if m.is_null() {
-            continue;
+    static PAIR: OnceLock<(Option<GetStateFn>, Option<SetStateFn>)> = OnceLock::new();
+    *PAIR.get_or_init(|| {
+        for dll in ["xinput1_4.dll", "xinput1_3.dll"] {
+            let wide: Vec<u16> = dll.encode_utf16().chain(Some(0)).collect();
+            // From System32 and nowhere else (see `only_system_dlls` in main.rs).
+            let m = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+            if m.is_null() {
+                continue;
+            }
+            let get = unsafe { GetProcAddress(m, 100 as *const u8) }
+                .or_else(|| unsafe { GetProcAddress(m, c"XInputGetState".as_ptr().cast()) });
+            if let Some(f) = get {
+                let set = unsafe { GetProcAddress(m, c"XInputSetState".as_ptr().cast()) }
+                    .map(|s| unsafe { std::mem::transmute::<_, SetStateFn>(s) });
+                return (Some(unsafe { std::mem::transmute::<_, GetStateFn>(f) }), set);
+            }
         }
-        let get = unsafe { GetProcAddress(m, 100 as *const u8) }
-            .or_else(|| unsafe { GetProcAddress(m, c"XInputGetState".as_ptr().cast()) });
-        if let Some(f) = get {
-            let set = unsafe { GetProcAddress(m, c"XInputSetState".as_ptr().cast()) }
-                .map(|s| unsafe { std::mem::transmute::<_, SetStateFn>(s) });
-            return (Some(unsafe { std::mem::transmute::<_, GetStateFn>(f) }), set);
-        }
-    }
-    (None, None)
+        (None, None)
+    })
 }
 
 pub(super) fn from_xinput(s: &[u8; STATE_LEN]) -> State {

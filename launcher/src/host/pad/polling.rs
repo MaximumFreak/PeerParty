@@ -170,6 +170,10 @@ impl Pads {
         self.connected[i] = ok;
         if !ok {
             self.tried[i] = Some(Instant::now());
+            #[cfg(windows)]
+            if self.x_last_active == Some(pad) {
+                self.x_last_active = None;
+            }
             self.x_home[i] = true;
             self.x_stick[i] = 0;
             self.x_state[i] = State::default();
@@ -181,6 +185,10 @@ impl Pads {
             return;
         }
         let b = from_xinput(&s);
+        #[cfg(windows)]
+        if b.in_use() {
+            self.x_last_active = Some(pad);
+        }
         self.x_state[i] = b;
         self.x_raw[i].copy_from_slice(&s[4..16]);
         let home = b.buttons & HOME != 0;

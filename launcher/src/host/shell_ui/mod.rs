@@ -407,7 +407,7 @@ impl ShellUi {
     /// Automatically summons Steam's native on-screen keyboard on Steam Deck / Gamescope
     /// when a text field gains focus inside `ShellUi` while navigating by controller.
     fn maybe_open_osk(&mut self) {
-        let wants_kb = self.ctx.egui_wants_keyboard_input();
+        let wants_kb = widgets::focused_is_text_edit(&self.ctx);
         let focused = self.ctx.memory(|m| m.focused());
         if !wants_kb {
             self.osk_focused = None;
@@ -431,13 +431,14 @@ impl ShellUi {
     }
 
     /// Re-invokes Steam's OSK when tapping `A` on an already-focused text field inside `ShellUi`.
-    fn trigger_osk_now(&mut self) {
+    /// Returns `true` when OSK mode is active so callers can suppress `Key::Enter` unfocus.
+    fn trigger_osk_now(&mut self) -> bool {
         #[cfg(unix)]
         let in_gamescope = crate::backend::linux::display::in_gamescope();
         #[cfg(not(unix))]
         let in_gamescope = false;
         if !crate::steamos::should_open_steam_keyboard(self.last_nav_was_pad, in_gamescope, self.on_steamos, true) {
-            return;
+            return false;
         }
         let now = Instant::now();
         if self.osk_last_at.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(1200)) {
@@ -445,6 +446,7 @@ impl ShellUi {
             self.osk_last_at = Some(now);
             crate::steamos::open_steam_keyboard(in_gamescope);
         }
+        true
     }
 
     fn clear_inputs_interaction(&mut self) {

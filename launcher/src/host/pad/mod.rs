@@ -544,6 +544,8 @@ pub struct Pads {
     x_rumble_until: Option<(u32, Instant)>,
     #[cfg(windows)]
     x_last_tick: Option<Instant>,
+    #[cfg(windows)]
+    x_last_active: Option<u32>,
     /// Each seat's controller, None for a seat no controller holds: a controller's index
     /// in `per` and `readings` is its seat. In a split-screen session seat `k` is pane
     /// `k`'s (`set_open`); a copy alone hands seats out in the order controllers are
@@ -656,6 +658,8 @@ impl Pads {
             x_rumble_until: None,
             #[cfg(windows)]
             x_last_tick: None,
+            #[cfg(windows)]
+            x_last_active: None,
             seats: Vec::new(),
             claim_press: Vec::new(),
             tentative: Vec::new(),
@@ -737,6 +741,7 @@ impl Pads {
             }
             let slot = (0..4u32)
                 .find(|&s| self.connected[s as usize] && self.x_state[s as usize].in_use())
+                .or_else(|| self.x_last_active.filter(|&s| self.connected[s as usize]))
                 .or_else(|| (0..4u32).find(|&s| self.connected[s as usize]));
             let Some(slot) = slot else {
                 return;

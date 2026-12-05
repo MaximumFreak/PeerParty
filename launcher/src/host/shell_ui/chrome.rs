@@ -271,19 +271,23 @@ impl ShellUi {
                             } else if shell_chrome::resume_button(ui, t!("shell.resume")).clicked() {
                                 *ask_close_shell = true;
                             }
-                            let status_avail = ui.available_width() - if view.room_code.is_some() { 120.0 } else { 0.0 };
-                            let status = shell_chrome::compact_session_status(&view.game_name, view.player_count, avg_fps, status_avail);
+                            let room_text = view.room_code.as_deref().map(|code| t!("shell.room_pill", code = code));
+                            let room_w = room_text.as_deref().map(|txt| shell_chrome::status_pill_width(ui, txt, true));
+                            let gap = ui.spacing().item_spacing.x;
+                            let room_fits = room_w.is_some_and(|w| ui.available_width() >= w);
+                            let room_reserve = if room_fits { room_w.map_or(0.0, |w| w + gap) } else { 0.0 };
+                            let status_avail = (ui.available_width() - room_reserve).max(0.0);
                             let perf_dot = if !perf.issues.is_empty() { WARN } else { GOOD };
-                            let status_min_w = if avg_fps >= 1.0 { 104.0 } else { 64.0 };
-                            if ui.available_width() >= status_min_w
+                            if let Some(status) = shell_chrome::fit_session_status(ui, &view.game_name, view.player_count, avg_fps, status_avail)
                                 && shell_chrome::status_pill(ui, &status, Some(perf_dot), true).clicked()
                             {
                                 self.switch_tab(ShellTab::Performance, false);
                             }
-                            if let Some(code) = &view.room_code
-                                && ui.available_width() >= 110.0
+                            if room_fits
+                                && let (Some(code), Some(txt), Some(rw)) = (&view.room_code, room_text.as_deref(), room_w)
+                                && ui.available_width() >= rw
                             {
-                                if shell_chrome::status_pill(ui, &t!("shell.room_pill", code = code), Some(ACCENT_HI), true)
+                                if shell_chrome::status_pill(ui, txt, Some(ACCENT_HI), true)
                                     .on_hover_text(t!("shell.copy_room_tip"))
                                     .clicked()
                                 {
