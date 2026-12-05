@@ -1,0 +1,430 @@
+#[allow(unused_imports)]
+use super::*;
+
+// ---- searching ----
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Operand {
+    Num(f64),
+    Text(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum CmpOp {
+    Eq,
+    Ne,
+    Gt,
+    Ge,
+    Lt,
+    Le,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Clause {
+    pub(super) key: String,
+    pub(super) op: CmpOp,
+    pub(super) value: Operand,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SortKey {
+    pub(super) key: String,
+    /// `distance{key=value}`: closest to `value` first.
+    pub(super) near: Option<f64>,
+    pub(super) descending: bool,
+}
+
+pub(super) fn tokens(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = s.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c.is_whitespace() || c == '(' || c == ')' {
+            chars.next();
+        } else if c == '\'' {
+            chars.next();
+            let mut t = String::from("'");
+            while let Some(c) = chars.next() {
+                if c == '\'' {
+                    if chars.peek() == Some(&'\'') {
+                        chars.next();
+                        t.push('\'');
+                    } else {
+                        break;
+                    }
+                } else {
+                    t.push(c);
+                }
+            }
+            out.push(t);
+        } else {
+            let mut t = String::new();
+            while let Some(&c) = chars.peek() {
+                if c.is_whitespace() || c == '(' || c == ')' {
+                    break;
+                }
+                t.push(c);
+                chars.next();
+            }
+            out.push(t);
+        }
+    }
+    out
+}
+
+/// PlayFab's lobby filter: `key op value` clauses joined by `and`.
+pub(super) fn parse_filter(s: &str) -> Vec<Clause> {
+    let t = tokens(s);
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 2 < t.len() {
+        let op = match t[i + 1].to_ascii_lowercase().as_str() {
+            "eq" => CmpOp::Eq,
+            "ne" => CmpOp::Ne,
+            "gt" => CmpOp::Gt,
+            "ge" => CmpOp::Ge,
+            "lt" => CmpOp::Lt,
+            "le" => CmpOp::Le,
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        let raw = &t[i + 2];
+        let value = match raw.strip_prefix('\'') {
+            Some(text) => Operand::Text(text.to_string()),
+            None => match raw.parse::<f64>() {
+                Ok(n) => Operand::Num(n),
+                Err(_) => Operand::Text(raw.to_ascii_lowercase()),
+            },
+        };
+        out.push(Clause {
+            key: t[i].clone(),
+            op,
+            value,
+        });
+        i += 3;
+        if t.get(i).is_some_and(|w| w.eq_ignore_ascii_case("and")) {
+            i += 1;
+        }
+    }
+    out
+}
+
+pub(super) fn parse_sort(s: &str) -> Vec<SortKey> {
+    s.split(',')
+        .filter_map(|part| {
+            let mut words = part.split_whitespace();
+            let first = words.next()?;
+            let descending = words.next().is_some_and(|w| w.eq_ignore_ascii_case("desc"));
+            if let Some(inner) = first.strip_prefix("distance{").and_then(|r| r.strip_suffix('}')) {
+                let (k, v) = inner.split_once('=')?;
+                return Some(SortKey {
+                    key: k.trim().to_string(),
+                    near: v.trim().parse().ok(),
+                    descending,
+                });
+            }
+            Some(SortKey {
+                key: first.to_string(),
+                near: None,
+                descending,
+            })
+        })
+        .collect()
+}
+
+/// A search key's value in a lobby, as `me` sees it.
+pub(super) fn search_value(l: &Lobby, me: PeerId, key: &str) -> Option<String> {
+    let lower = key.to_ascii_lowercase();
+    Some(match lower.as_str() {
+        "lobby/membercount" => l.members.len().to_string(),
+        "lobby/membercountremaining" => l.open_slots().to_string(),
+        "lobby/ammember" => l.member(me).is_some().to_string(),
+        "lobby/amowner" => (l.owner == me).to_string(),
+        "lobby/membershiplock" => {
+            if num_attr(l, "lock") == 1 { "Locked" } else { "Unlocked" }.to_string()
+        }
+        _ => l.attr(&format!("s:{key}"))?.value.text(),
+    })
+}
+
+pub(super) fn clause_holds(l: &Lobby, me: PeerId, c: &Clause) -> bool {
+    use std::cmp::Ordering;
+    let Some(have) = search_value(l, me, &c.key) else {
+        return c.op == CmpOp::Ne;
+    };
+    let ord = match &c.value {
+        Operand::Num(n) => match have.parse::<f64>() {
+            Ok(h) => h.partial_cmp(n),
+            Err(_) => return c.op == CmpOp::Ne,
+        },
+        Operand::Text(t) if have == "true" || have == "false" => Some(have.as_str().cmp(&t.to_ascii_lowercase())),
+        Operand::Text(t) => Some(have.as_str().cmp(t.as_str())),
+    };
+    let Some(ord) = ord else { return false };
+    match c.op {
+        CmpOp::Eq => ord == Ordering::Equal,
+        CmpOp::Ne => ord != Ordering::Equal,
+        CmpOp::Gt => ord == Ordering::Greater,
+        CmpOp::Ge => ord != Ordering::Less,
+        CmpOp::Lt => ord == Ordering::Less,
+        CmpOp::Le => ord != Ordering::Greater,
+    }
+}
+
+pub(super) fn sort_lobbies(lobbies: &mut [Lobby], me: PeerId, keys: &[SortKey]) {
+    lobbies.sort_by(|a, b| {
+        for k in keys {
+            // A total order, or sort_by may panic on a peer's values: missing first, then
+            // numbers (by value, or by distance from `near`), then text.
+            let rank = |v: Option<String>| match v {
+                None => (0u8, 0.0f64, String::new()),
+                Some(t) => match t.parse::<f64>() {
+                    Ok(x) => (1, k.near.map_or(x, |n| (x - n).abs()), String::new()),
+                    Err(_) => (2, 0.0, t),
+                },
+            };
+            let (ra, rb) = (rank(search_value(a, me, &k.key)), rank(search_value(b, me, &k.key)));
+            let ord = ra.0.cmp(&rb.0).then(ra.1.total_cmp(&rb.1)).then_with(|| ra.2.cmp(&rb.2));
+            let ord = if k.descending { ord.reverse() } else { ord };
+            if ord != std::cmp::Ordering::Equal {
+                return ord;
+            }
+        }
+        std::cmp::Ordering::Equal
+    });
+}
+
+/// A lobby as PlayFab's REST `FindLobbies` lists it (playfab/api.rs).
+pub(crate) struct Summary {
+    pub id: String,
+    pub connection: String,
+    pub owner: Option<(String, String)>,
+    pub max_members: u32,
+    pub members: u32,
+    pub locked: bool,
+    pub search: Vec<(String, String)>,
+    /// Lobby data and members (entity, type, member data), for `GetLobby`.
+    pub props: Vec<(String, String)>,
+    pub member_list: Vec<(String, String, Vec<(String, String)>)>,
+}
+
+pub(super) fn texts(v: &[(CString, CString)]) -> Vec<(String, String)> {
+    v.iter().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())).collect()
+}
+
+pub(super) fn summary(l: &Lobby) -> Summary {
+    let view = View::of(l);
+    Summary {
+        id: l.id.clone(),
+        connection: format!("{CONNECT_PREFIX}{}", l.id),
+        owner: view.owner.clone(),
+        max_members: l.max_members,
+        members: l.members.len() as u32,
+        locked: view.lock == 1,
+        search: texts(&view.search),
+        props: texts(&view.props),
+        member_list: view.members.iter().map(|m| (m.entity.clone(), m.ty.clone(), texts(&m.props))).collect(),
+    }
+}
+
+/// The REST API's `GetLobby`: a lobby this copy is in, or None.
+pub(crate) fn rest_lobby(id: &str) -> Option<Summary> {
+    net::lan()?.lobby(id).filter(|l| l.namespace == NS).map(|l| summary(&l))
+}
+
+/// Lobbies found on the LAN, filtered, sorted and cut to `count` the way
+/// `PFMultiplayerFindLobbies` does, for the REST API's `FindLobbies`.
+pub(crate) fn summaries(results: Vec<Lobby>, me: PeerId, filter: &str, sort: &str, count: usize) -> Vec<Summary> {
+    let filter = parse_filter(filter);
+    let mut lobbies: Vec<Lobby> = results.into_iter().filter(|l| filter.iter().all(|c| clause_holds(l, me, c))).collect();
+    sort_lobbies(&mut lobbies, me, &parse_sort(sort));
+    lobbies.truncate(count);
+    lobbies.iter().map(summary).collect()
+}
+
+/// Search results and everything they point into.
+pub(super) struct Found {
+    pub(super) _text: Strings,
+    pub(super) _arrays: Vec<Vec<usize>>,
+    pub(super) _friends: Vec<Vec<EntityKey>>,
+    pub(super) _results: Vec<SearchResult>,
+}
+
+pub(super) fn on_search_done(s: &mut State, lan: &Lan, id: u64, results: Vec<Lobby>) {
+    let Some(search) = s.searches.remove(&id) else { return };
+    let me = lan.me();
+    let mut lobbies: Vec<Lobby> = results
+        .into_iter()
+        .filter(|l| search.filter.iter().all(|c| clause_holds(l, me, c)))
+        .collect();
+    sort_lobbies(&mut lobbies, me, &search.sort);
+    lobbies.truncate(search.count);
+    let mut text = Strings::default();
+    let mut arrays = Vec::new();
+    let mut friends_all = Vec::new();
+    let mut out = Vec::new();
+    for l in &lobbies {
+        let view = View::of(l);
+        let skeys: Vec<String> = view.search.iter().map(|(k, _)| k.to_string_lossy().into_owned()).collect();
+        let svals: Vec<String> = view.search.iter().map(|(_, v)| v.to_string_lossy().into_owned()).collect();
+        let keys = text.array(&skeys);
+        let vals = text.array(&svals);
+        let friends: Vec<EntityKey> = if search.friends {
+            view.members.iter().filter(|m| m.peer != me).map(|m| key(&m.entity, &m.ty)).collect()
+        } else {
+            Vec::new()
+        };
+        out.push(SearchResult {
+            lobby_id: text.add(&l.id),
+            connection: text.add(&format!("{CONNECT_PREFIX}{}", l.id)),
+            owner: view.owner.as_ref().map_or(0, |(e, t)| key_ref(e, t) as *const EntityKey as usize),
+            max_members: l.max_members,
+            members: l.members.len() as u32,
+            search_count: keys.len() as u32,
+            search_keys: ptr_of(&keys),
+            search_values: ptr_of(&vals),
+            friend_count: friends.len() as u32,
+            friends: ptr_of(&friends),
+            lock: view.lock,
+        });
+        arrays.push(keys);
+        arrays.push(vals);
+        friends_all.push(friends);
+    }
+    log!("pfmp-lan search found {} lobbies", out.len());
+    let c = FindCompleted {
+        ty: FIND_LOBBIES_COMPLETED,
+        result: S_OK,
+        searcher: key(&search.entity.0, &search.entity.1),
+        ctx: search.ctx,
+        count: out.len() as u32,
+        results: ptr_of(&out),
+    };
+    s.lobby_changes.push(
+        c,
+        vec![Box::new(Found {
+            _text: text,
+            _arrays: arrays,
+            _friends: friends_all,
+            _results: out,
+        })],
+    );
+}
+
+// ---- matchmaking ----
+
+/// Polls a ticket on its own thread (a poll waits on a LAN search).
+pub(super) fn watch_ticket(h: usize, id: String) {
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_millis(750));
+            let active = crate::sys::lock(&STATE)
+                .tickets
+                .get(&h)
+                .is_some_and(|t| !t.done && t.outcome.is_none());
+            if !active {
+                return;
+            }
+            let poll = api::poll_ticket(&id).unwrap_or(Poll::Ended("Lost"));
+            if matches!(poll, Poll::Waiting) {
+                continue;
+            }
+            if let Some(t) = crate::sys::lock(&STATE).tickets.get_mut(&h) {
+                if t.outcome.is_none() {
+                    t.outcome = Some(poll);
+                }
+            }
+            return;
+        }
+    });
+}
+
+pub(super) fn match_mem(match_id: &str, members: &[(String, String)]) -> Box<MatchMem> {
+    let mut text = Strings::default();
+    let creator = members.first().map(|(e, _)| e.clone()).unwrap_or_default();
+    let mm: Vec<MatchMember> = members
+        .iter()
+        .map(|(e, data)| MatchMember {
+            entity: key(e, ENTITY_TYPE),
+            team: text.add(""),
+            attributes: text.add(data),
+        })
+        .collect();
+    let regions = vec![text.add("LAN")];
+    let details = MatchDetails {
+        match_id: text.add(match_id),
+        members: ptr_of(&mm),
+        member_count: mm.len() as u32,
+        regions: ptr_of(&regions),
+        region_count: regions.len() as u32,
+        arrangement: text.add(&format!("{ARRANGED_PREFIX}{creator}-{match_id}")),
+        server: 0,
+    };
+    Box::new(MatchMem {
+        _strings: text,
+        _members: mm,
+        _regions: regions,
+        details,
+    })
+}
+
+pub(super) fn pump_tickets(s: &mut State) {
+    let hs: Vec<usize> = s.tickets.keys().copied().collect();
+    for h in hs {
+        let t = s.tickets.get_mut(&h).unwrap();
+        if t.done {
+            continue;
+        }
+        if t.status == TICKET_CREATING {
+            t.status = TICKET_WAITING;
+            s.ticket_changes.push(
+                TicketChanged {
+                    ty: TICKET_STATUS_CHANGED,
+                    ticket: h,
+                },
+                Vec::new(),
+            );
+            continue;
+        }
+        let Some(outcome) = t.outcome.take() else { continue };
+        let result = match &outcome {
+            Poll::Matched(match_id, members) => {
+                log!("pfmp-lan ticket {} matched: {match_id} ({} members)", t.id, members.len());
+                t.details = Some(match_mem(match_id, members));
+                t.status = TICKET_MATCHED;
+                S_OK
+            }
+            Poll::Ended(reason) => {
+                log!("pfmp-lan ticket {} ended: {reason}", t.id);
+                if *reason == "Requested" {
+                    t.status = TICKET_CANCELED;
+                    E_ABORT
+                } else {
+                    t.status = TICKET_FAILED;
+                    E_TIMEOUT
+                }
+            }
+            Poll::Waiting => continue,
+        };
+        t.done = true;
+        let ctx = t.ctx;
+        s.ticket_changes.push(
+            TicketChanged {
+                ty: TICKET_STATUS_CHANGED,
+                ticket: h,
+            },
+            Vec::new(),
+        );
+        s.ticket_changes.push(
+            TicketCompleted {
+                ty: TICKET_COMPLETED,
+                result,
+                ticket: h,
+                ctx,
+            },
+            Vec::new(),
+        );
+    }
+}
+

@@ -1,0 +1,471 @@
+#[allow(unused_imports)]
+use super::*;
+#[allow(unused_imports)]
+use super::events::*;
+#[allow(unused_imports)]
+use super::exports::{begin_join, insert_joining, member_attrs, new_lobby, with_view};
+
+// ---- lobby operations ----
+
+pub(super) unsafe extern "system" fn lobby_leave(lobby: usize, user: *const EntityKey, ctx: usize) -> i32 {
+    let who = unsafe { entity_in(user) };
+    let mut s = crate::sys::lock(&STATE);
+    let Some(l) = s.lobbies.get(&lobby) else { return E_INVALIDARG };
+    if matches!(l.phase, Phase::Gone) {
+        return S_OK;
+    }
+    if let Some(lan) = net::lan() {
+        let _ = lan.leave(&l.id);
+    }
+    let user_ptr = who.map_or(0, |(e, t)| key_ref(&e, &t) as *const EntityKey as usize);
+    log!("pfmp-lan leave lobby {}", l.id);
+    s.gone(lobby, Some(LOCAL_LEFT), Some((user_ptr, ctx)));
+    S_OK
+}
+
+/// What the REST API's `UpdateLobby` asks (playfab/api.rs). A None value deletes the key.
+#[derive(Default)]
+pub(crate) struct RestUpdate {
+    pub max: Option<u32>,
+    pub locked: Option<bool>,
+    pub search: Vec<(String, Option<String>)>,
+    pub props: Vec<(String, Option<String>)>,
+    pub member: Vec<(String, Option<String>)>,
+    pub owner: Option<String>,
+}
+
+/// The REST API's `UpdateLobby` on a lobby this copy is in: what `PFLobbyPostUpdate`
+/// does, minus the completion (the HTTP answer is the result). Err: PlayFab's error name.
+pub(crate) fn rest_update(id: &str, u: RestUpdate) -> Result<(), &'static str> {
+    let lan = net::lan().ok_or("LobbyNotFound")?;
+    let mut s = crate::sys::lock(&STATE);
+    // A lobby the library holds, or one the web API made or joined (no library object).
+    let h = s.lobby_of(id);
+    if h.is_none() && !lan.lobby(id).is_some_and(|l| l.namespace == NS) {
+        return Err("LobbyNotFound");
+    }
+    let mut edited = None;
+    let mut promote = None;
+    if u.max.is_some() || u.locked.is_some() || !u.search.is_empty() || !u.props.is_empty() || u.owner.is_some() {
+        if !lan.is_owner(id) {
+            return Err("LobbyPlayerNotOwner");
+        }
+        let mut now = lan.lobby(id).ok_or("LobbyNotFound")?;
+        if let Some(m) = u.max {
+            now.max_members = m.clamp(2, 128);
+        }
+        if let Some(locked) = u.locked {
+            peerparty_core::set_attr(&mut now.attrs, str_attr("lock".into(), if locked { "1" } else { "0" }, true));
+        }
+        apply(&mut now.attrs, "s:", true, &u.search);
+        apply(&mut now.attrs, "l:", false, &u.props);
+        if let Some(owner) = &u.owner {
+            promote = View::of(&now).members.iter().find(|m| &m.entity == owner).map(|m| m.peer);
+        }
+        trace("UpdateLobby (web API)", || format!("{id} search={:?} props={:?}", u.search, u.props));
+        edited = Some(now);
+    }
+    let set: Vec<Attr> = u.member.iter().filter_map(|(k, v)| v.as_ref().map(|v| str_attr(format!("m:{k}"), v, false))).collect();
+    let remove: Vec<String> = u.member.iter().filter(|(_, v)| v.is_none()).map(|(k, _)| format!("m:{k}")).collect();
+    if let Some(obj) = h.and_then(|h| s.lobbies.get_mut(&h)) {
+        for a in &set {
+            peerparty_core::set_attr(&mut obj.member_attrs, a.clone());
+        }
+        for k in &remove {
+            peerparty_core::remove_attr(&mut obj.member_attrs, k);
+        }
+        obj.dirty = true;
+    }
+    lan.update(id, edited.as_ref(), &set, &remove).map_err(|_| "LobbyNotFound")?;
+    if let Some(peer) = promote {
+        let _ = lan.promote(id, peer);
+    }
+    Ok(())
+}
+
+// ---- the web API's lobby calls (playfab/api.rs) ----
+//
+// Games that make and join lobbies through PlayFab's REST API get the same LAN lobbies
+// as the library's, so one copy can use the library and another the web API (or one
+// game both). There's no library object for these: GetLobby, UpdateLobby, LeaveLobby
+// and the rest work on the LAN lobby itself.
+
+/// PFLobbyAccessPolicy from the web API's name.
+pub(super) fn access_of(name: &str) -> u32 {
+    match name {
+        "Friends" => ACCESS_FRIENDS,
+        "Private" => ACCESS_PRIVATE,
+        _ => 0,
+    }
+}
+
+/// PFLobbyOwnerMigrationPolicy from the web API's name.
+pub(super) fn migration_of(name: &str) -> u32 {
+    match name {
+        "Manual" => 1,
+        "None" => 2,
+        "Server" => 3,
+        _ => 0,
+    }
+}
+
+/// The settings of a lobby the web API makes or joins.
+pub(crate) struct RestCreate {
+    pub member: (String, String),
+    pub max: u32,
+    pub access: String,
+    pub migration: String,
+    pub search: Vec<(String, Option<String>)>,
+    pub props: Vec<(String, Option<String>)>,
+    pub member_data: Vec<(String, Option<String>)>,
+}
+
+/// `CreateLobby`: a new LAN lobby with the creator in it. Its id.
+pub(crate) fn rest_create(c: RestCreate) -> Result<String, &'static str> {
+    let lan = net::lan().ok_or("ServiceUnavailable")?;
+    let id = new_guid();
+    let mine = member_attrs(&c.member, &c.member_data);
+    let lobby = new_lobby(&id, lan, c.max, migration_of(&c.migration), access_of(&c.access), &c.search, &c.props, mine);
+    match lan.create_lobby(lobby) {
+        Ok(_) => {
+            log!("pfmp-lan create lobby {id} through the web API max={} access={} search={:?}", c.max, c.access, c.search);
+            Ok(id)
+        }
+        Err(e) => {
+            log!("pfmp-lan could not create lobby through the web API: {e:?}");
+            Err("LobbyCreateFailed")
+        }
+    }
+}
+
+/// Waits until this copy is in lobby `id`, or its join failed.
+pub(super) fn wait_joined(lan: &Lan, id: &str, wait: Duration) -> Result<(), &'static str> {
+    net::subscribe(net::Front::PlayFab);
+    let deadline = Instant::now() + wait;
+    while Instant::now() < deadline {
+        if lan.lobby(id).is_some_and(|l| l.members.iter().any(|m| m.id == lan.me())) {
+            return Ok(());
+        }
+        // Other requests' searches and joins wait in the same queue (net::take_one).
+        let mine = |e: &Event| matches!(e, Event::JoinDone { lobby, .. } if lobby == id);
+        if let Some(Event::JoinDone { result, .. }) = net::take_one(net::Front::PlayFab, mine, crate::playfab::api::waited_for) {
+            if result != JoinResult::Ok {
+                return Err(match result {
+                    JoinResult::Full => "LobbyFull",
+                    JoinResult::NotAllowed => "LobbyNotJoinable",
+                    _ => "LobbyNotFound",
+                });
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Err("LobbyNotFound")
+}
+
+/// `JoinLobby`: joins the LAN lobby a connection string names. Its id.
+pub(crate) fn rest_join(connection: &str, member: (String, String), data: Vec<(String, Option<String>)>) -> Result<String, &'static str> {
+    let lan = net::lan().ok_or("ServiceUnavailable")?;
+    let id = connection.strip_prefix(CONNECT_PREFIX).unwrap_or(connection).to_string();
+    if id.is_empty() {
+        return Err("InvalidParams");
+    }
+    match lan.join_by_id(NS, &id) {
+        Ok(()) | Err(peerparty_core::LobbyError::AlreadyIn) => {}
+        Err(e) => {
+            log!("pfmp-lan join {id} through the web API: {e:?}");
+            return Err("LobbyNotFound");
+        }
+    }
+    wait_joined(lan, &id, Duration::from_secs(10))?;
+    let _ = lan.update(&id, None, &member_attrs(&member, &data), &[]);
+    log!("pfmp-lan joined lobby {id} through the web API as {}", member.0);
+    Ok(id)
+}
+
+/// `JoinArrangedLobby`: the lobby an arrangement string names, made by whoever the
+/// string names (`LBA-<creator>-<match>`, as PeerParty's matches give) or by the first
+/// copy to find nobody there.
+pub(crate) fn rest_join_arranged(arrangement: &str, c: RestCreate) -> Result<String, &'static str> {
+    let lan = net::lan().ok_or("ServiceUnavailable")?;
+    let (creator, id) = match arrangement.strip_prefix(ARRANGED_PREFIX).and_then(|r| r.split_once('-')) {
+        Some((creator, m)) => (Some(creator.to_string()), format!("arranged-{m}")),
+        None => (None, format!("arranged-{arrangement}")),
+    };
+    let mine = member_attrs(&c.member, &c.member_data);
+    let create = || {
+        let lobby = new_lobby(&id, lan, c.max, migration_of(&c.migration), access_of(&c.access), &[], &[], mine.clone());
+        match lan.create_lobby(lobby) {
+            Ok(_) | Err(peerparty_core::LobbyError::AlreadyIn) => Ok(()),
+            Err(_) => Err("LobbyCreateFailed"),
+        }
+    };
+    log!("pfmp-lan join arranged lobby {id} through the web API (creator {})", creator.as_deref().unwrap_or("whoever is first"));
+    if creator.as_deref() == Some(c.member.0.as_str()) {
+        create()?;
+        return Ok(id);
+    }
+    let deadline = Instant::now() + if creator.is_some() { ARRANGED_WAIT } else { ARRANGED_HEAD_START };
+    let member = |lan: &Lan| lan.lobby(&id).is_some_and(|l| l.members.iter().any(|m| m.id == lan.me()));
+    loop {
+        // A join still in flight from the last try is held as `AlreadyIn`: keep waiting
+        // on it rather than skipping the wait until the deadline.
+        let asked = matches!(lan.join_by_id(NS, &id), Ok(()) | Err(peerparty_core::LobbyError::AlreadyIn));
+        if asked && wait_joined(lan, &id, Duration::from_secs(1)).is_ok() {
+            let _ = lan.update(&id, None, &mine, &[]);
+            return Ok(id);
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    if member(lan) {
+        let _ = lan.update(&id, None, &mine, &[]);
+        return Ok(id);
+    }
+    if creator.is_some() {
+        return Err("LobbyNotFound");
+    }
+    // A join nobody has answered yet still holds the id; drop it, or creating the
+    // lobby would find it "already in" and this copy would host nothing.
+    let _ = lan.leave(&id);
+    create()?;
+    Ok(id)
+}
+
+/// `DeleteLobby`: the owner ends the lobby for everyone.
+pub(crate) fn rest_delete(id: &str) -> Result<(), &'static str> {
+    let lan = net::lan().ok_or("ServiceUnavailable")?;
+    if !lan.lobby(id).is_some_and(|l| l.namespace == NS) {
+        return Err("LobbyNotFound");
+    }
+    if !lan.is_owner(id) {
+        return Err("LobbyPlayerNotOwner");
+    }
+    lan.destroy(id).map_err(|_| "LobbyNotFound")?;
+    let mut s = crate::sys::lock(&STATE);
+    if let Some(h) = s.lobby_of(id) {
+        s.gone(h, Some(LOCAL_LEFT), None);
+    }
+    log!("pfmp-lan deleted lobby {id} through the web API");
+    Ok(())
+}
+
+/// `RemoveMember`: the owner removes a member (a member removing itself leaves).
+pub(crate) fn rest_remove(id: &str, entity: &str) -> Result<(), &'static str> {
+    let lan = net::lan().ok_or("ServiceUnavailable")?;
+    let l = lan.lobby(id).filter(|l| l.namespace == NS).ok_or("LobbyNotFound")?;
+    let target = l
+        .members
+        .iter()
+        .find(|m| member_entity(m).is_some_and(|(e, _)| e == entity))
+        .map(|m| m.id)
+        .ok_or("LobbyMemberNotFound")?;
+    if target == lan.me() {
+        rest_leave(id);
+        return Ok(());
+    }
+    if !lan.is_owner(id) {
+        return Err("LobbyPlayerNotOwner");
+    }
+    lan.kick(id, target).map_err(|_| "LobbyMemberNotFound")?;
+    log!("pfmp-lan removed {entity} from lobby {id} through the web API");
+    Ok(())
+}
+
+/// `InviteToLobby`: a LAN invite to the lobby for the player with that entity id.
+pub(crate) fn rest_invite(id: &str, invitee: &str) -> Result<(), &'static str> {
+    let lan = net::lan().ok_or("ServiceUnavailable")?;
+    let peer = lan.peers().into_iter().map(|(p, _)| p).find(|p| api::entity_of(*p) == invitee).ok_or("InvalidParams")?;
+    let connect = format!("{CONNECT_PREFIX}{id}");
+    lan.invite(Some(peer), &connect, None);
+    log!("pfmp-lan invite {invitee} to {connect} through the web API");
+    Ok(())
+}
+
+/// The REST API's `LeaveLobby`: this copy leaves the LAN lobby, and the library hears it
+/// left (member removed, then disconnected), as PlayFab's own notifications would say.
+pub(crate) fn rest_leave(id: &str) {
+    if let Some(lan) = net::lan()
+        && lan.lobby(id).is_some_and(|l| l.namespace == NS)
+    {
+        let _ = lan.leave(id);
+    }
+    let mut s = crate::sys::lock(&STATE);
+    if let Some(h) = s.lobby_of(id) {
+        log!("pfmp-lan left lobby {id} through the web API");
+        s.gone(h, Some(LOCAL_LEFT), None);
+    }
+}
+
+pub(super) fn apply(attrs: &mut Vec<Attr>, prefix: &str, public: bool, changes: &[(String, Option<String>)]) {
+    for (k, v) in changes {
+        let key = format!("{prefix}{k}");
+        match v {
+            Some(v) => peerparty_core::set_attr(attrs, str_attr(key, v, public)),
+            None => {
+                peerparty_core::remove_attr(attrs, &key);
+            }
+        }
+    }
+}
+
+pub(super) unsafe extern "system" fn lobby_post_update(
+    lobby: usize,
+    user: *const EntityKey,
+    update: *const DataUpdate,
+    member_update: *const MemberDataUpdate,
+    ctx: usize,
+) -> i32 {
+    let Some(lan) = net::lan() else { return E_FAIL };
+    let who = unsafe { entity_in(user) };
+    let mut s = crate::sys::lock(&STATE);
+    let Some(l) = s.lobbies.get(&lobby) else { return E_INVALIDARG };
+    let id = l.id.clone();
+    let me = who.clone().unwrap_or((l.entity.clone(), l.ty.clone()));
+    let member_changes = if member_update.is_null() {
+        Vec::new()
+    } else {
+        let m = unsafe { &*member_update };
+        unsafe { pairs(m.count, m.keys, m.values) }
+    };
+    let mut result = S_OK;
+    let mut edited = None;
+    let mut promote = None;
+    if !update.is_null() {
+        let u = unsafe { &*update };
+        if !lan.is_owner(&id) {
+            result = E_ACCESSDENIED;
+        } else if let Some(mut lobby_now) = lan.lobby(&id) {
+            if u.max_members != 0 {
+                lobby_now.max_members = unsafe { *(u.max_members as *const u32) }.clamp(2, 128);
+            }
+            if u.access != 0 {
+                let access = unsafe { *(u.access as *const u32) };
+                lobby_now.permission = permission_of(access);
+                peerparty_core::set_attr(&mut lobby_now.attrs, str_attr("acc".into(), &access.to_string(), true));
+            }
+            if u.lock != 0 {
+                let lock = unsafe { *(u.lock as *const u32) };
+                peerparty_core::set_attr(&mut lobby_now.attrs, str_attr("lock".into(), &lock.to_string(), true));
+            }
+            let search = unsafe { pairs(u.search_count, u.search_keys, u.search_values) };
+            let props = unsafe { pairs(u.lobby_count, u.lobby_keys, u.lobby_values) };
+            apply(&mut lobby_now.attrs, "s:", true, &search);
+            apply(&mut lobby_now.attrs, "l:", false, &props);
+            if let Some((owner, _)) = unsafe { entity_in(u.new_owner as *const EntityKey) } {
+                promote = l.view.members.iter().find(|m| m.entity == owner).map(|m| m.peer);
+            }
+            trace("PFLobbyPostUpdate lobby", || format!("{id} search={search:?} props={props:?}"));
+            edited = Some(lobby_now);
+        }
+    }
+    if result == S_OK {
+        let set: Vec<Attr> = member_changes
+            .iter()
+            .filter_map(|(k, v)| v.as_ref().map(|v| str_attr(format!("m:{k}"), v, false)))
+            .collect();
+        let remove: Vec<String> = member_changes
+            .iter()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| format!("m:{k}"))
+            .collect();
+        if !member_changes.is_empty() {
+            trace("PFLobbyPostUpdate member", || format!("{id} {member_changes:?}"));
+        }
+        if let Some(obj) = s.lobbies.get_mut(&lobby) {
+            for a in &set {
+                peerparty_core::set_attr(&mut obj.member_attrs, a.clone());
+            }
+            for k in &remove {
+                peerparty_core::remove_attr(&mut obj.member_attrs, k);
+            }
+        }
+        if lan.update(&id, edited.as_ref(), &set, &remove).is_err() {
+            result = E_LOBBY_NOT_FOUND;
+        }
+        if let Some(peer) = promote {
+            let _ = lan.promote(&id, peer);
+        }
+    }
+    s.lobby_changes.push(
+        MemberOpCompleted {
+            ty: POST_UPDATE_COMPLETED,
+            result,
+            lobby,
+            member: key(&me.0, &me.1),
+            ctx,
+        },
+        Vec::new(),
+    );
+    // The owner's own edit raises no LAN event; members' do, but checking is cheap.
+    if let Some(obj) = s.lobbies.get_mut(&lobby) {
+        obj.dirty = true;
+    }
+    S_OK
+}
+
+pub(super) unsafe extern "system" fn lobby_force_remove(lobby: usize, target: *const EntityKey, _prevent_rejoin: u8, ctx: usize) -> i32 {
+    let Some(lan) = net::lan() else { return E_FAIL };
+    let Some(target) = (unsafe { entity_in(target) }) else { return E_INVALIDARG };
+    let mut s = crate::sys::lock(&STATE);
+    let Some(l) = s.lobbies.get(&lobby) else { return E_INVALIDARG };
+    let peer = l.view.member(&target.0).map(|m| m.peer);
+    let result = match peer {
+        Some(p) if lan.kick(&l.id, p).is_ok() => S_OK,
+        Some(_) => E_ACCESSDENIED,
+        None => E_INVALIDARG,
+    };
+    log!("pfmp-lan remove {} from lobby {}: {result:#x}", target.0, l.id);
+    s.lobby_changes.push(
+        MemberOpCompleted {
+            ty: FORCE_REMOVE_COMPLETED,
+            result,
+            lobby,
+            member: key(&target.0, &target.1),
+            ctx,
+        },
+        Vec::new(),
+    );
+    if let Some(obj) = s.lobbies.get_mut(&lobby) {
+        obj.dirty = true;
+    }
+    S_OK
+}
+
+pub(super) unsafe extern "system" fn lobby_send_invite(
+    lobby: usize,
+    sender: *const EntityKey,
+    invitee: *const EntityKey,
+    ctx: usize,
+) -> i32 {
+    let Some(lan) = net::lan() else { return E_FAIL };
+    let (Some(from), Some(to)) = (unsafe { entity_in(sender) }, unsafe { entity_in(invitee) }) else {
+        return E_INVALIDARG;
+    };
+    let mut s = crate::sys::lock(&STATE);
+    let Some(l) = s.lobbies.get(&lobby) else { return E_INVALIDARG };
+    let connect = format!("{CONNECT_PREFIX}{}", l.id);
+    let peer = lan.peers().into_iter().map(|(p, _)| p).find(|p| api::entity_of(*p) == to.0);
+    let result = match peer {
+        Some(p) => {
+            lan.invite(Some(p), &connect, None);
+            S_OK
+        }
+        None => E_INVALIDARG,
+    };
+    log!("pfmp-lan invite {} to {connect}: {result:#x}", to.0);
+    s.lobby_changes.push(
+        SendInviteCompleted {
+            ty: SEND_INVITE_COMPLETED,
+            result,
+            lobby,
+            sender: key(&from.0, &from.1),
+            invitee: key(&to.0, &to.1),
+            ctx,
+        },
+        Vec::new(),
+    );
+    S_OK
+}
+
