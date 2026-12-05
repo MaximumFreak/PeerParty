@@ -870,6 +870,7 @@ mod tests {
         assert!(parse("id", "v2.10|Active=TRUE|Dir=In|", false, &none).is_none());
     }
 
+    #[cfg(windows)]
     #[test]
     fn expands_environment_variables_in_programs() {
         let e = |s: &str| s.replace("%SystemRoot%", r"C:\Windows");
@@ -957,6 +958,7 @@ mod tests {
         assert_eq!(plan(&rules, exe, ALL).0, vec!["mine", "pub"]);
     }
 
+    #[cfg(windows)]
     #[test]
     fn the_fix_script_quotes_and_names_profiles() {
         let s = fix_script(&["TCP Query User{X}c:\\it's\\game.exe"], &["old"], r"C:\it's\game.exe", PRIVATE | DOMAIN);
