@@ -27,7 +27,7 @@ impl SessionHost {
             return false;
         }
         let o = self.input.kbm_others();
-        if !open && o == *others && Instant::now() < *due {
+        if (!open || self.has_unblocked_kbm_instance()) && o == *others && Instant::now() < *due && !(open && input::pending()) {
             if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.kbm_tick())) {
                 self.tick_failed(e);
             }
@@ -65,7 +65,7 @@ impl SessionHost {
         let Some(c) = self.compositor.as_ref() else {
             return peerparty_protocol::input_shm::PaneProjection::default();
         };
-        let overlay_open = self.panes.get(self.focus).is_some_and(|p| p.visible) || self.shell_active();
+        let overlay_open = self.pane_blocked_by_ui(self.focus);
         let hwnd = focus.map_or_else(|| c.hwnd(), |f| c.hwnd_for_pane(f));
         let comp_front = front && !overlay_open && !self.kbm_off && hwnd != 0 && desktop::in_front(std::process::id());
         match focus {
@@ -81,7 +81,7 @@ impl SessionHost {
     pub(super) fn kbm_tick(&mut self) {
         self.forward_queued_input();
         let front = self.in_front();
-        let focus = self.compositor.as_ref().map(|_| self.focus).filter(|_| front && !self.kbm_off && !self.shell_active() && !self.panes[self.focus].visible);
+        let focus = self.compositor.as_ref().map(|_| self.focus).filter(|_| front && !self.kbm_off && !self.pane_blocked_by_ui(self.focus));
         let multi_mouse = self.multi_mouse_active();
         // When `multi_mouse` is active, OS mouse forwarding is disabled so `combined_excluding`
         // uses unpinned Raw Input mouse client coordinates instead of `cursor_screen`.
@@ -265,13 +265,61 @@ impl SessionHost {
         }
     }
 
+    /// True if any running, non-WatchOnly instance is not blocked by an open UI layer
+    /// and receives keyboard or mouse input (either pinned KBM or shared KBM on `focus`).
+    pub(super) fn has_unblocked_kbm_instance(&self) -> bool {
+        if self.kbm_off {
+            return false;
+        }
+        self.profiles.iter().enumerate().any(|(i, p)| {
+            !self.instances.get(i).is_some_and(|inst| inst.gone)
+                && p.mode != InstanceInputMode::WatchOnly
+                && !self.pane_blocked_by_ui(i)
+                && (p.has_pinned_kbm()
+                    || (i == self.focus && (p.keyboard == KbmDeviceBinding::Shared || p.mouse == KbmDeviceBinding::Shared)))
+        })
+    }
+
+    /// True if any running, unblocked instance on a monitor *other* than the one hosting
+    /// the active overlay / `ShellUi` has a pinned keyboard or pinned mouse.
+    ///
+    /// Win32 tradeoff: `WH_KEYBOARD_LL` and `WH_MOUSE_LL` are device-blind (`KBDLLHOOKSTRUCT`
+    /// and `MSLLHOOKSTRUCT` carry no `hDevice`), so returning `1` from `WH_KEYBOARD_LL` drops
+    /// key events before Windows ever dispatches `WM_INPUT` to `input_hub/raw.rs`. Leaving
+    /// low-level capture off while another monitor has an active pinned KBM keeps that
+    /// monitor's pinned keyboard and mouse live via Raw Input; the open UI on the blocked
+    /// monitor remains controllable via its monitor-scoped gamepad (and Esc/hotkey polling),
+    /// while the blocked monitor's own panes stay isolated via `pane_blocked_by_ui`.
+    pub(super) fn other_monitor_has_unblocked_pinned_kbm(&self) -> bool {
+        let Some(c) = self.compositor.as_ref() else { return false };
+        if c.monitors().len() <= 1 {
+            return false;
+        }
+        let ui_mon = if self.shell_active() {
+            Some(self.shell_monitor.unwrap_or(0))
+        } else if self.panes.get(self.focus).is_some_and(|p| p.visible) {
+            Some(c.pane_monitor(self.focus))
+        } else {
+            None
+        };
+        let Some(ui_mon) = ui_mon else { return false };
+        self.profiles.iter().enumerate().any(|(i, p)| {
+            !self.instances.get(i).is_some_and(|inst| inst.gone)
+                && p.mode != InstanceInputMode::WatchOnly
+                && !self.pane_blocked_by_ui(i)
+                && c.pane_monitor(i) != ui_mon
+                && p.has_pinned_kbm()
+        })
+    }
+
     /// The keyboard and mouse are taken from the games while the focused copy's overlay
     /// or Layout Studio is open (and neither Game Bar nor a foreground popup is over it);
     /// another copy's open overlay is worked with its player's controller alone.
     pub(super) fn update_capture(&self) {
         let overlay = self.panes[self.focus].visible;
         let shell = self.shell_active() && !self.shell_unfocused;
-        input::capture((overlay || shell) && !self.under_gamebar);
+        let avoid_swallow = self.other_monitor_has_unblocked_pinned_kbm();
+        input::capture((overlay || shell) && !self.under_gamebar && !avoid_swallow);
     }
 
     /// Releases or restores low-level input capture while the Unified Shell stays visible
@@ -283,10 +331,11 @@ impl SessionHost {
         self.shell_unfocused = unfocused;
         if !unfocused {
             let _ = input::take();
-            let pad_btns = self.studio_pad().buttons;
+            let shell_mon = self.shell_monitor.unwrap_or(0);
+            let pad_btns = self.shell_pad(shell_mon).buttons;
             self.shell_ui.sync_pad_held(pad_btns);
-            if let Some(mon0) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| c.monitors().first().copied().unwrap_or_else(|| c.bounds())) {
-                self.shell_ui.sync_cursor_rel((mon0.width, mon0.height), current_cursor_rel_to(mon0));
+            if let Some(mon_bounds) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| c.monitors().get(shell_mon).copied().unwrap_or_else(|| c.bounds())) {
+                self.shell_ui.sync_cursor_rel((mon_bounds.width, mon_bounds.height), current_cursor_rel_to(mon_bounds));
             }
         }
         self.update_capture();
@@ -416,7 +465,7 @@ impl SessionHost {
         input::heartbeat();
         // Forward queued mouse/key messages and publish KBM immediately before controller
         // polling and window maintenance so clicks and moves never stall behind a full tick.
-        if !self.any_open() && !self.shell_active() {
+        if (!self.any_open() && !self.shell_active()) || self.has_unblocked_kbm_instance() {
             self.kbm_tick();
         }
         // Poll controllers before handling hook messages: when the game opens the
@@ -445,16 +494,24 @@ impl SessionHost {
         let front = self.in_front();
         self.track_focus(front);
         self.watch_keyboard(front);
-        // Game Bar opens over the whole screen: check every active session monitor so
-        // Game Bar over any pane on any monitor counts too.
+        // Game Bar opens over the whole screen: when `ShellUi` is open, scope the check to
+        // `shell_monitor` so Game Bar on another monitor doesn't pause `ShellUi`; otherwise
+        // check every active session monitor.
         let gamebar = if !front {
             false
         } else if let Some(c) = self.compositor.as_ref().filter(|c| c.hwnd() != 0) {
-            let rects: Vec<Rect> = c.monitors().iter().map(|b| {
+            let to_rect = |b: MonitorBounds| {
                 let (w, h) = (i32::try_from(b.width).unwrap_or(i32::MAX), i32::try_from(b.height).unwrap_or(i32::MAX));
                 Rect { left: b.x, top: b.y, right: b.x.saturating_add(w), bottom: b.y.saturating_add(h) }
-            }).collect();
-            rects.into_iter().any(|r| self.gamebar.open(Some(r)))
+            };
+            if self.shell_active() {
+                let mon = self.shell_monitor.unwrap_or(0);
+                let b = c.monitors().get(mon).copied().unwrap_or_else(|| c.bounds());
+                self.gamebar.open(Some(to_rect(b)))
+            } else {
+                let rects: Vec<Rect> = c.monitors().iter().copied().map(to_rect).collect();
+                rects.into_iter().any(|r| self.gamebar.open(Some(r)))
+            }
         } else {
             let rect = self.game_rect();
             self.gamebar.open(rect)
@@ -497,7 +554,7 @@ impl SessionHost {
             if gamebar || fg_is_gamebar {
                 // Game Bar popped up (e.g. from the same Xbox Guide press): keep the shell
                 // open underneath and pause input until Game Bar closes.
-                let pad_btns = self.studio_pad().buttons;
+                let pad_btns = self.shell_pad(self.shell_monitor.unwrap_or(0)).buttons;
                 self.shell_ui.sync_pad_held(pad_btns);
                 if fg_is_gamebar && !self.under_gamebar {
                     self.under_gamebar = true;
@@ -509,7 +566,7 @@ impl SessionHost {
                 // down: keep the shell visible underneath, but release low-level input capture
                 // so the foreground popup gets the real mouse and keyboard immediately.
                 self.set_shell_unfocused(true);
-                let pad_btns = self.studio_pad().buttons;
+                let pad_btns = self.shell_pad(self.shell_monitor.unwrap_or(0)).buttons;
                 self.shell_ui.sync_pad_held(pad_btns);
                 if self.shell_ui.is_auto_zoom_pending() || self.closing_since.is_some() {
                     self.frame_shell(false);
@@ -534,10 +591,15 @@ impl SessionHost {
                 self.frame_studio();
             }
         }
-        if front && self.prefs.overlay && !gamebar && !self.shell_active() {
-            // The game doesn't get the opening hotkeys (input.rs `watch_hotkeys`).
-            let vks: Vec<u32> = self.hotkeys().iter().filter(|(on, _)| *on).map(|(_, vk)| *vk).collect();
-            input::watch_hotkeys(&vks);
+        let multi_mon = self.compositor.as_ref().is_some_and(|c| c.monitors().len() > 1);
+        if front && self.prefs.overlay && !gamebar && (!self.shell_active() || multi_mon) {
+            if !self.shell_active() {
+                // The game doesn't get the opening hotkeys (input.rs `watch_hotkeys`).
+                let vks: Vec<u32> = self.hotkeys().iter().filter(|(on, _)| *on).map(|(_, vk)| *vk).collect();
+                input::watch_hotkeys(&vks);
+            } else {
+                input::watch_hotkeys(&[]);
+            }
             if focus_just_closed {
                 let _ = input::take_hotkey();
                 self.nav.keys_down = [true; 4];
@@ -558,11 +620,11 @@ impl SessionHost {
             self.release_pads(i);
         }
         self.frame_toasts();
-        let open: Vec<bool> = self.panes.iter().map(|p| p.visible || self.shell_active()).collect();
+        let open: Vec<bool> = (0..self.panes.len()).map(|i| self.pane_blocked_by_ui(i)).collect();
         let pads_held: Vec<bool> = self.panes.iter().map(|p| !p.visible && p.nav.pads_held.is_some()).collect();
         // The keyboard and mouse are the focused player's only while the session is in
-        // front, Unified Shell / Layout Studio is closed, and keyboard/mouse input to games is enabled.
-        let focus = self.compositor.as_ref().map(|_| self.focus).filter(|_| front && !self.kbm_off && !self.shell_active());
+        // front, the focused pane is not blocked by an open UI layer, and KB/M to games is enabled.
+        let focus = self.compositor.as_ref().map(|_| self.focus).filter(|_| front && !self.kbm_off && !self.pane_blocked_by_ui(self.focus));
         let virtual_cursors = self.multi_mouse_active();
         let focus_cursor = if virtual_cursors {
             None
@@ -756,7 +818,7 @@ impl SessionHost {
     /// its cursor by its window's mouse messages got them only every tick (33 ms), in
     /// bursts, and its cursor lagged and stepped behind the mouse.
     pub(super) fn forward_queued_input(&mut self) {
-        let overlay_open = self.panes[self.focus].visible || self.shell_active();
+        let overlay_open = self.pane_blocked_by_ui(self.focus);
         let any_pinned_kb = self.profiles.iter().enumerate().any(|(i, p)| {
             !self.instances.get(i).is_some_and(|inst| inst.gone)
                 && p.mode != InstanceInputMode::WatchOnly
