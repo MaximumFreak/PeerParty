@@ -1,0 +1,137 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and verify only (do not publish a GitHub Release)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    name: Build & Publish Release
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        run: rustup show
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace tests
+        shell: pwsh
+        run: |
+          # Skip 3 tests that rely on GameInputRedist v1+, hardware GPU D3D9On12, or
+          # isolated DXGI test ordering on headless WARP runners (tracked for follow-up).
+          cargo test --workspace --locked -- `
+            --skip input::gameinput::tests::versions_and_callbacks `
+            --skip video::d3d9::d3d9capture::tests::d3d9on12_frames_are_shared_same_frame `
+            --skip video::dxgi::tests::present_hook_draws_the_shared_frame
+
+      - name: Build shipping peerparty.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $workspace = (Get-Location).Path
+          $target = Join-Path $workspace "target"
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+
+          $flags = @(
+            "--remap-path-prefix=$env:USERPROFILE=~",
+            "--remap-path-prefix=$cargoHome=~/.cargo",
+            "--remap-path-prefix=$rustupHome=~/.rustup",
+            "--remap-path-prefix=$target=target",
+            "--remap-path-prefix=$workspace=.",
+            "-Clink-arg=/PDBALTPATH:%_PDB%",
+            "-Ctarget-feature=+crt-static"
+          )
+          $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
+          $env:PEERPARTY_HOOK_RUSTFLAGS = $env:CARGO_ENCODED_RUSTFLAGS
+          Remove-Item Env:PEERPARTY_HOOKS -ErrorAction SilentlyContinue
+
+          cargo build --release --locked -p peerparty
+          if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed" }
+
+      - name: Verify embedded hooks, static CRT, and DLL search safety
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $exe = (Resolve-Path "target/release/peerparty.exe").Path
+          $hook64 = (Resolve-Path "target/hook/x86_64-pc-windows-msvc/release/peerparty_hook.dll").Path
+          $hook32 = (Resolve-Path "target/hook/i686-pc-windows-msvc/release/peerparty_hook.dll").Path
+
+          foreach ($file in @($exe, $hook64, $hook32)) {
+            $b = [IO.File]::ReadAllBytes($file)
+            $latin = [Text.Encoding]::GetEncoding(28591).GetString($b)
+            if ($latin -match "vcruntime140\.dll") {
+              throw "$file imports vcruntime140.dll; static CRT flag did not apply"
+            }
+          }
+
+          $exeBytes = [IO.File]::ReadAllBytes($exe)
+          $exeLatin = [Text.Encoding]::GetEncoding(28591).GetString($exeBytes)
+          foreach ($entry in @(@("PPHK64", $hook64, "64-bit"), @("PPHK32", $hook32, "32-bit"))) {
+            $want = (Get-Item $entry[1]).Length
+            $found = $false
+            foreach ($m in [regex]::Matches($exeLatin, [regex]::Escape($entry[0] + [char]0 + [char]0))) {
+              if ($m.Index + 16 -le $exeBytes.Length -and [BitConverter]::ToUInt64($exeBytes, $m.Index + 8) -eq $want) {
+                $found = $true
+              }
+            }
+            if (-not $found) { throw "Embedded $($entry[2]) hook DLL check failed" }
+          }
+
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/dll-search-check.ps1 -Exe $exe -NoWindow
+          if ($LASTEXITCODE -ne 0) { throw "dll-search-check.ps1 failed" }
+
+          $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()
+          $sums = "target/release/peerparty.exe.sha256"
+          [IO.File]::WriteAllText($sums, "$hash  peerparty.exe`n", (New-Object Text.UTF8Encoding $false))
+          "sha256=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+        id: verify
+
+      - name: Generate build provenance attestation
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: target/release/peerparty.exe
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          SHA256: ${{ steps.verify.outputs.sha256 }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = $env:TAG -replace "^v", ""
+          $ghArgs = @(
+            "release", "create", $env:TAG,
+            "target/release/peerparty.exe",
+            "THIRD-PARTY-NOTICES.md",
+            "target/release/peerparty.exe.sha256",
+            "--title", "PeerParty $version",
+            "--generate-notes",
+            "--notes", "SHA-256 of ``peerparty.exe``: ``$env:SHA256``"
+          )
+          if ($env:TAG -match "-") { $ghArgs += "--prerelease" }
+          gh @ghArgs
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
