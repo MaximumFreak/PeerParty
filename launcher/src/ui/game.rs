@@ -36,6 +36,12 @@ impl App {
             fx::light(p, pos2(full.center().x, full.top() + 160.0), vec2(full.width() * 0.85, 340.0), glow.gamma_multiply(0.18));
         }
         egui::ScrollArea::vertical().id_salt("game").auto_shrink([false, false]).show(ui, |ui| {
+            if self.nav.pad_scroll_y.abs() > 1.0
+                && ui.ctx().memory(|m| m.focused()).is_some_and(|id| !self.lib.top_bar_ids.contains(&id) && !self.nav.shell_bar_ids.contains(&id))
+            {
+                let dy = self.nav.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
+                ui.scroll_with_delta_animation(vec2(0.0, dy), egui::style::ScrollAnimation::none());
+            }
             egui::Frame::new().inner_margin(egui::Margin { left: 26, right: 26, top: 22, bottom: 26 }).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 // The picture: a 2:3 poster like the library's, whether or not the game
@@ -642,6 +648,12 @@ impl App {
         }
         if open_stage {
             self.nav.binding_input = None;
+            ui.ctx().memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    self.nav.saved_focus = Some(id);
+                    m.surrender_focus(id);
+                }
+            });
             self.input_stage = Some(super::input_stage::InputStage::open(key.to_string(), game_name, count));
         }
         ui.add_space(4.0);

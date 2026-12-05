@@ -43,6 +43,7 @@ hint.options = ゲームのオプション
 hint.filter = 絞り込み
 hint.select = 選択
 hint.section = セクション
+hint.scroll = スクロール
 hint.back = 戻る
 hint.chord_held = {buttons} を長押し
 hint.games_own_button = ゲーム自身のオーバーレイボタン

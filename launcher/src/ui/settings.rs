@@ -116,6 +116,10 @@ impl App {
         let base_m = room as i8;
         widgets::bleed(ui, room, |ui| {
         egui::ScrollArea::vertical().id_salt(("settings", self.settings_tab as u8)).auto_shrink([false, false]).show(ui, |ui| {
+        if self.nav.pad_scroll_y.abs() > 1.0 {
+            let dy = self.nav.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
+            ui.scroll_with_delta_animation(egui::vec2(0.0, dy), egui::style::ScrollAnimation::none());
+        }
         egui::Frame::new().inner_margin(egui::Margin { left: (base_m + tab_slide).max(0), right: (base_m - tab_slide).max(0), top: 0, bottom: 0 }).show(ui, |ui| {
             if tab_ease < 0.999 {
                 ui.multiply_opacity(tab_ease);

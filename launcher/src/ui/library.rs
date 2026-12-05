@@ -17,8 +17,8 @@ const GAP: f32 = 18.0;
 /// column on the left and right (into the page's margin), so the covers still line up
 /// with the search box above them.
 const GRID_PAD: f32 = 18.0;
-/// The same for the list's rows and their 10-point glow.
-const LIST_PAD: f32 = 12.0;
+/// The same for the list's rows and their 12-point focus ring bloom + outer stroke.
+const LIST_PAD: f32 = 16.0;
 const ROW_H: f32 = 56.0;
 /// The top bar's buttons (list / grid, rescan, Add) with their gaps: with Add's label,
 /// and with its icon alone.
@@ -49,8 +49,7 @@ impl App {
             ui.add_space(10.0);
             self.steamos_banner(ui);
         }
-        // The scroll areas' own room makes up the rest of the gap.
-        ui.add_space(if self.settings.list_view { 14.0 - LIST_PAD } else { 0.0 });
+        // The scroll areas' own room (GRID_PAD / LIST_PAD) makes up the gap below the chips.
         if self.settings.list_view {
             self.list(ui);
         } else {
@@ -89,13 +88,19 @@ impl App {
                 } else {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        if widgets::button(ui, Some(Icon::Add), t!("steamos.add_button"), widgets::Kind::Primary).clicked() {
+                        let r_add = widgets::button(ui, Some(Icon::Add), t!("steamos.add_button"), widgets::Kind::Primary);
+                        self.lib.top_bar_ids.insert(r_add.id);
+                        if r_add.clicked() {
                             accept = true;
                         }
-                        if widgets::button(ui, None, t!("steamos.not_now"), widgets::Kind::Secondary).clicked() {
+                        let r_later = widgets::button(ui, None, t!("steamos.not_now"), widgets::Kind::Secondary);
+                        self.lib.top_bar_ids.insert(r_later.id);
+                        if r_later.clicked() {
                             not_now = true;
                         }
-                        if widgets::button(ui, None, t!("steamos.dont_ask"), widgets::Kind::Ghost).clicked() {
+                        let r_never = widgets::button(ui, None, t!("steamos.dont_ask"), widgets::Kind::Ghost);
+                        self.lib.top_bar_ids.insert(r_never.id);
+                        if r_never.clicked() {
                             dont_ask = true;
                         }
                     });
@@ -153,14 +158,19 @@ impl App {
                 }
             } else if !search.has_focus() && w >= SEARCH_HINT_MIN {
                 let p = ui.painter();
-                let kg = p.layout_no_wrap("Ctrl+F".into(), theme::strong(10.0), TEXT3);
-                let kr = Rect::from_center_size(pos2(search.rect.right() - kg.size().x * 0.5 - 12.0, search.rect.center().y), vec2(kg.size().x + 10.0, 18.0));
-                p.rect_filled(kr.translate(vec2(0.0, 1.0)), CornerRadius::same(4), Color32::from_black_alpha(70));
-                p.rect_filled(kr, CornerRadius::same(4), theme::CARD_HI);
-                let khi = Rect::from_min_size(kr.min + vec2(3.0, 1.0), vec2((kr.width() - 6.0).max(0.0), 1.0));
-                p.rect_filled(khi, 0.5, Color32::from_white_alpha(24));
-                p.rect_stroke(kr, CornerRadius::same(4), Stroke::new(1.0, theme::line_strong()), StrokeKind::Inside);
-                p.galley(kr.center() - kg.size() * 0.5, kg, TEXT3);
+                if self.nav.pad_mode {
+                    let gw = super::icons::glyph_width(super::icons::Glyph::Back);
+                    super::icons::glyph(p, pos2(search.rect.right() - gw * 0.5 - 10.0, search.rect.center().y), super::icons::Glyph::Back, self.glyph_style());
+                } else {
+                    let kg = p.layout_no_wrap("Ctrl+F".into(), theme::strong(10.0), TEXT3);
+                    let kr = Rect::from_center_size(pos2(search.rect.right() - kg.size().x * 0.5 - 12.0, search.rect.center().y), vec2(kg.size().x + 10.0, 18.0));
+                    p.rect_filled(kr.translate(vec2(0.0, 1.0)), CornerRadius::same(4), Color32::from_black_alpha(70));
+                    p.rect_filled(kr, CornerRadius::same(4), theme::CARD_HI);
+                    let khi = Rect::from_min_size(kr.min + vec2(3.0, 1.0), vec2((kr.width() - 6.0).max(0.0), 1.0));
+                    p.rect_filled(khi, 0.5, Color32::from_white_alpha(24));
+                    p.rect_stroke(kr, CornerRadius::same(4), Stroke::new(1.0, theme::line_strong()), StrokeKind::Inside);
+                    p.galley(kr.center() - kg.size() * 0.5, kg, TEXT3);
+                }
             }
             self.lib.top_bar_ids.insert(search.id);
             if std::mem::take(&mut self.lib.focus_search) {
@@ -266,6 +276,10 @@ impl App {
                 }
             }
             area.show_rows(ui, CARD_H + GAP, rows, |ui, range| {
+                if self.nav.pad_scroll_y.abs() > 1.0 && ui.ctx().memory(|m| m.focused()).is_none() {
+                    let dy = self.nav.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
+                    ui.scroll_with_delta_animation(vec2(0.0, dy), egui::style::ScrollAnimation::none());
+                }
                 ui.spacing_mut().item_spacing.y = 0.0;
                 // Every pass adds the top room, so a row's place doesn't depend on which
                 // rows are drawn.
@@ -405,7 +419,24 @@ impl App {
         }
         let mut quick_played = false;
         let can_play = !running || self.sessions.pending.iter().any(|pend| pend.key == key);
-        if hot > 0.05 && can_play && self.welcome.is_none() {
+        if self.nav.pad_mode && selected && grid_focused && can_play && self.welcome.is_none() {
+            // Flagship console-style "[A] Play" floating action pill on the controller-focused card.
+            let play_lbl = t!("hint.play");
+            let g_style = self.glyph_style();
+            let glyph_w = super::icons::glyph_width(super::icons::Glyph::South);
+            let lg = p.layout_no_wrap(play_lbl.into(), theme::strong(11.5), Color32::WHITE);
+            let pw = glyph_w + lg.size().x + 20.0;
+            let pill = Rect::from_min_size(pos2(rect.right() - 10.0 - pw, rect.bottom() - 78.0), vec2(pw, 26.0));
+            fx::shadow(&p, pill, 13.0, 12, 3, 120);
+            fx::glow(&p, pill, 13.0, ACCENT.gamma_multiply(0.32), 8.0);
+            p.rect_filled(pill, 13.0, Color32::from_rgba_unmultiplied(16, 20, 32, 232));
+            let phi = Rect::from_min_size(pill.min + vec2(10.0, 1.0), vec2((pill.width() - 20.0).max(0.0), 1.0));
+            p.rect_filled(phi, 0.5, Color32::from_white_alpha(44));
+            p.rect_stroke(pill, 13.0, Stroke::new(1.0, ACCENT_HI.gamma_multiply(0.65)), StrokeKind::Inside);
+            super::icons::glyph(&p, pos2(pill.left() + 8.0 + glyph_w * 0.5, pill.center().y), super::icons::Glyph::South, g_style);
+            p.galley(pos2(pill.left() + 8.0 + glyph_w + 5.0, pill.center().y - lg.size().y * 0.5), lg, Color32::WHITE);
+        }
+        if !self.nav.pad_mode && hot > 0.05 && can_play && self.welcome.is_none() {
             let qp_center = pos2(rect.right() - 24.0, rect.bottom() - 66.0);
             let qp = Rect::from_center_size(qp_center, Vec2::splat(32.0));
             let qp_resp = ui
@@ -480,6 +511,10 @@ impl App {
                 }
             }
             area.show_rows(ui, ROW_H, visible.len(), |ui, range| {
+                if self.nav.pad_scroll_y.abs() > 1.0 && ui.ctx().memory(|m| m.focused()).is_none() {
+                    let dy = self.nav.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
+                    ui.scroll_with_delta_animation(vec2(0.0, dy), egui::style::ScrollAnimation::none());
+                }
                 // Room at the top in every pass, so a row's place doesn't depend on which rows
                 // are drawn; and at the left, where the scroll area starts before the column.
                 ui.add_space(LIST_PAD);
@@ -546,8 +581,23 @@ impl App {
                             p.text(icon.center(), Align2::CENTER_CENTER, letter, theme::strong(18.0), Color32::from_white_alpha(200));
                         }
                     }
-                    let show_qp = hot > 0.05 && can_play && self.welcome.is_none();
-                    let qp_reserve = if can_play && self.welcome.is_none() { 36.0 * hot } else { 0.0 };
+                    let show_pad_play = self.nav.pad_mode && selected && list_focused && can_play && self.welcome.is_none();
+                    let show_qp = !self.nav.pad_mode && hot > 0.05 && can_play && self.welcome.is_none();
+                    let pad_play_lbl = t!("hint.play");
+                    let pad_glyph_w = super::icons::glyph_width(super::icons::Glyph::South);
+                    let pad_lg = if show_pad_play {
+                        Some(p.layout_no_wrap(pad_play_lbl.into(), theme::strong(11.5), Color32::WHITE))
+                    } else {
+                        None
+                    };
+                    let pad_pill_w = pad_lg.as_ref().map_or(0.0, |lg| pad_glyph_w + lg.size().x + 20.0);
+                    let qp_reserve = if show_pad_play {
+                        pad_pill_w + 10.0
+                    } else if !self.nav.pad_mode && can_play && self.welcome.is_none() {
+                        36.0 * hot
+                    } else {
+                        0.0
+                    };
                     let origin = self.origin(g, &key);
                     let bw = (p.layout_no_wrap(origin.to_string(), theme::strong(11.0), TEXT).size().x + 14.0).min(110.0);
                     let players = self.settings.options(&key).players;
@@ -581,6 +631,17 @@ impl App {
                         p.text(pos2(lr.left() + 16.5, lr.center().y), Align2::LEFT_CENTER, live_lbl, theme::strong(10.5), theme::GOOD);
                     } else if pw > 0.0 {
                         widgets::badge(&p, pos2(right_anchor - bw - 6.0 - pw, rect.center().y - 10.0), &format!("{players}P"), ACCENT, false);
+                    }
+                    if let Some(lg) = pad_lg {
+                        let pill = Rect::from_min_size(pos2(rect.right() - 12.0 - pad_pill_w, rect.center().y - 13.0), vec2(pad_pill_w, 26.0));
+                        fx::shadow(&p, pill, 13.0, 12, 3, 120);
+                        fx::glow(&p, pill, 13.0, ACCENT.gamma_multiply(0.32), 8.0);
+                        p.rect_filled(pill, 13.0, Color32::from_rgba_unmultiplied(16, 20, 32, 232));
+                        let phi = Rect::from_min_size(pill.min + vec2(10.0, 1.0), vec2((pill.width() - 20.0).max(0.0), 1.0));
+                        p.rect_filled(phi, 0.5, Color32::from_white_alpha(44));
+                        p.rect_stroke(pill, 13.0, Stroke::new(1.0, ACCENT_HI.gamma_multiply(0.65)), StrokeKind::Inside);
+                        super::icons::glyph(&p, pos2(pill.left() + 8.0 + pad_glyph_w * 0.5, pill.center().y), super::icons::Glyph::South, self.glyph_style());
+                        p.galley(pos2(pill.left() + 8.0 + pad_glyph_w + 5.0, pill.center().y - lg.size().y * 0.5), lg, Color32::WHITE);
                     }
                     let mut quick_played = false;
                     if show_qp {

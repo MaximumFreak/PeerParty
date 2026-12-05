@@ -45,6 +45,7 @@ hint.options = Opções do jogo
 hint.filter = Filtro
 hint.select = Escolher
 hint.section = Seção
+hint.scroll = Rolar
 hint.back = Voltar
 hint.chord_held = {buttons} pressionados
 hint.games_own_button = o botão de overlay do próprio jogo

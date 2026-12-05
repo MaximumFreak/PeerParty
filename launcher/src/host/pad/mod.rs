@@ -235,6 +235,8 @@ type GetStateFn = unsafe extern "system" fn(u32, *mut [u8; STATE_LEN]) -> u32;
 /// Linux. The thread writes `state` and clears `alive` when the device goes.
 pub(crate) struct Hid {
     pub(crate) path: String,
+    #[cfg(unix)]
+    pub(crate) bus: u16,
     pub(crate) vid: u16,
     pub(crate) pid: u16,
     /// Its product name, as the device gives it ("" for none).
@@ -531,6 +533,8 @@ pub struct Pads {
     wgi_snap: Vec<WgiPad>,
     wgi_stick: HashMap<u64, u32>,
     hid: Arc<Mutex<Vec<Hid>>>,
+    #[cfg(target_os = "linux")]
+    hotplug_dirty: Arc<AtomicBool>,
     last_scan: Option<Instant>,
     /// The scan running now, if one is (one at a time).
     scan: Option<JoinHandle<()>>,
@@ -550,6 +554,9 @@ pub struct Pads {
     /// Each seat's controller's buttons at the last poll, the stick folded into the
     /// d-pad (0 for one away now): a split-screen player's overlay reads their own.
     pub per: Vec<u32>,
+    /// Strongest deflected right-stick vertical axis across connected pads (`-1.0..=1.0`,
+    /// up positive, `0.0` within deadzone) for smooth controller page scrolling in the UI.
+    pub right_stick_y: f32,
     /// The buttons of the controllers in use that hold no seat (more controllers than
     /// players, or none of the seats open): the focused player's overlay reads them.
     pub spare: u32,
@@ -567,6 +574,13 @@ pub struct Pads {
 
 impl Pads {
     pub fn new() -> Pads {
+        let threads = Threads::new();
+        #[cfg(target_os = "linux")]
+        let hotplug_dirty = {
+            let dirty = Arc::new(AtomicBool::new(false));
+            crate::backend::linux::pads::watch_hotplug(dirty.clone(), &threads);
+            dirty
+        };
         Pads {
             xinput: xinput(),
             seats: Vec::new(),
@@ -592,9 +606,11 @@ impl Pads {
             wgi_snap: Vec::new(),
             wgi_stick: HashMap::new(),
             hid: Arc::new(Mutex::new(Vec::new())),
+            #[cfg(target_os = "linux")]
+            hotplug_dirty,
             last_scan: None,
             scan: None,
-            threads: Threads::new(),
+            threads,
             x_state: [State::default(); 4],
             x_raw: [[0; 12]; 4],
             scanned: Arc::new(AtomicBool::new(false)),
@@ -603,6 +619,7 @@ impl Pads {
             x_home: [true; 4],
             x_stick: [0; 4],
             per: Vec::new(),
+            right_stick_y: 0.0,
             spare: 0,
             homes: Vec::new(),
             newly_seated: Vec::new(),

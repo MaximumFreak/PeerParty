@@ -43,6 +43,7 @@ hint.options = 遊戲選項
 hint.filter = 篩選
 hint.select = 選擇
 hint.section = 分類
+hint.scroll = 捲動
 hint.back = 返回
 hint.chord_held = 按住 {buttons}
 hint.games_own_button = 遊戲本身的覆疊層按鈕

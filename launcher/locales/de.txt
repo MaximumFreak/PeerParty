@@ -45,6 +45,7 @@ hint.options = Spieloptionen
 hint.filter = Filter
 hint.select = Auswählen
 hint.section = Bereich
+hint.scroll = Scrollen
 hint.back = Zurück
 hint.chord_held = {buttons} gehalten
 hint.games_own_button = die Overlay-Taste des Spiels

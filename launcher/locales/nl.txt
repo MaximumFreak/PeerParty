@@ -45,6 +45,7 @@ hint.options = Game-opties
 hint.filter = Filter
 hint.select = Kiezen
 hint.section = Onderdeel
+hint.scroll = Scrollen
 hint.back = Terug
 hint.chord_held = {buttons} ingedrukt
 hint.games_own_button = de overlayknop van de game zelf

@@ -47,6 +47,7 @@ hint.options = Параметры игры
 hint.filter = Фильтр
 hint.select = Выбрать
 hint.section = Раздел
+hint.scroll = Прокрутка
 hint.back = Назад
 hint.chord_held = удерживать {buttons}
 hint.games_own_button = кнопку оверлея самой игры
