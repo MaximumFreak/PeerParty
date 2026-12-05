@@ -185,5 +185,6 @@ pub enum ShellAction {
     SetRenderScale(u8),
     CopyRoomCode(String),
     SwitchStageMonitor(usize),
+    Haptic(crate::host::pad::Haptic),
 }
 

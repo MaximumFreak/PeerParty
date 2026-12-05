@@ -232,6 +232,14 @@ impl ShellUi {
                         shell_chrome::brand_header(ui, "PeerParty", true);
                         ui.add_space(10.0);
 
+                        let show_tab_bumpers = self.last_nav_was_pad
+                            && pad_connected
+                            && !(self.tab == ShellTab::Layout && self.studio.is_pad_adjusting());
+                        if show_tab_bumpers {
+                            let gw = crate::ui::icons::glyph_width(Glyph::Lb);
+                            let (gr, _) = ui.allocate_exact_size(vec2(gw, 20.0), egui::Sense::hover());
+                            crate::ui::icons::glyph_alpha(ui.painter(), gr.center(), Glyph::Lb, pad_style, 0.85);
+                        }
                         let mut tab_strip = shell_chrome::TabStrip::begin(ui, "shell-top-tabs");
                         for &tab in ShellTab::tabs(true) {
                             if tab == ShellTab::Layout {
@@ -250,6 +258,11 @@ impl ShellUi {
                             }
                         }
                         tab_strip.finish(ui);
+                        if show_tab_bumpers {
+                            let gw = crate::ui::icons::glyph_width(Glyph::Rb);
+                            let (gr, _) = ui.allocate_exact_size(vec2(gw, 20.0), egui::Sense::hover());
+                            crate::ui::icons::glyph_alpha(ui.painter(), gr.center(), Glyph::Rb, pad_style, 0.85);
+                        }
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
@@ -258,23 +271,23 @@ impl ShellUi {
                             } else if shell_chrome::resume_button(ui, t!("shell.resume")).clicked() {
                                 *ask_close_shell = true;
                             }
-                            let status = if avg_fps >= 1.0 {
-                                if view.game_name.is_empty() {
-                                    format!("{}P · {:.0} FPS", view.player_count, avg_fps)
-                                } else {
-                                    format!("{} · {}P · {:.0} FPS", view.game_name, view.player_count, avg_fps)
-                                }
-                            } else if view.game_name.is_empty() {
-                                format!("{}P", view.player_count)
-                            } else {
-                                format!("{} · {}P", view.game_name, view.player_count)
-                            };
+                            let room_text = view.room_code.as_deref().map(|code| t!("shell.room_pill", code = code));
+                            let room_w = room_text.as_deref().map(|txt| shell_chrome::status_pill_width(ui, txt, true));
+                            let gap = ui.spacing().item_spacing.x;
+                            let room_fits = room_w.is_some_and(|w| ui.available_width() >= w);
+                            let room_reserve = if room_fits { room_w.map_or(0.0, |w| w + gap) } else { 0.0 };
+                            let status_avail = (ui.available_width() - room_reserve).max(0.0);
                             let perf_dot = if !perf.issues.is_empty() { WARN } else { GOOD };
-                            if shell_chrome::status_pill(ui, &status, Some(perf_dot), true).clicked() {
+                            if let Some(status) = shell_chrome::fit_session_status(ui, &view.game_name, view.player_count, avg_fps, status_avail)
+                                && shell_chrome::status_pill(ui, &status, Some(perf_dot), true).clicked()
+                            {
                                 self.switch_tab(ShellTab::Performance, false);
                             }
-                            if let Some(code) = &view.room_code {
-                                if shell_chrome::status_pill(ui, &t!("shell.room_pill", code = code), Some(ACCENT_HI), true)
+                            if room_fits
+                                && let (Some(code), Some(txt), Some(rw)) = (&view.room_code, room_text.as_deref(), room_w)
+                                && ui.available_width() >= rw
+                            {
+                                if shell_chrome::status_pill(ui, txt, Some(ACCENT_HI), true)
                                     .on_hover_text(t!("shell.copy_room_tip"))
                                     .clicked()
                                 {
@@ -375,12 +388,17 @@ impl ShellUi {
                                 let top_hi = Rect::from_min_size(panel_rect.min + vec2(14.0, 1.0), vec2((panel_rect.width() - 28.0).max(0.0), 1.0));
                                 ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(26));
                                 egui::ScrollArea::vertical().id_salt("shell-players-scroll").auto_shrink([false, false]).show(ui, |ui| {
+                                    if self.pad_scroll_y.abs() > 1.0 {
+                                        let dy = self.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
+                                        ui.scroll_with_delta_animation(vec2(0.0, dy), egui::style::ScrollAnimation::none());
+                                    }
                                     updated_prefs = self.draw_players_panel(ui, view, actions, ask_close_shell);
                                 });
                             });
                     });
                 if self.opening && let Some((before, after)) = updated_prefs {
                     self.animations = after.effects;
+                    self.haptics = after.haptics;
                     actions.push(ShellAction::SyncPrefs(before, after));
                 }
             }
@@ -416,6 +434,11 @@ impl ShellUi {
                     });
                 if self.opening && let Some((before, after)) = updated_prefs {
                     self.animations = after.effects;
+                    let enabled_haptics = !self.haptics && after.haptics;
+                    self.haptics = after.haptics;
+                    if enabled_haptics && self.last_nav_was_pad {
+                        actions.push(ShellAction::Haptic(crate::host::pad::Haptic::Tick));
+                    }
                     actions.push(ShellAction::SyncPrefs(before, after));
                 }
             }
@@ -454,10 +477,16 @@ impl ShellUi {
                                         ..egui::scroll_area::ScrollSource::ALL
                                     });
                                 }
-                                scroll.show(ui, |ui| match self.tab {
-                                    ShellTab::Inputs => self.draw_inputs_panel(ui, view, cursor, pressed_now, actions),
-                                    ShellTab::Performance => self.draw_performance_panel(ui, view, perf, actions),
-                                    _ => {}
+                                scroll.show(ui, |ui| {
+                                    if self.pad_scroll_y.abs() > 1.0 {
+                                        let dy = self.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
+                                        ui.scroll_with_delta_animation(vec2(0.0, dy), egui::style::ScrollAnimation::none());
+                                    }
+                                    match self.tab {
+                                        ShellTab::Inputs => self.draw_inputs_panel(ui, view, cursor, pressed_now, actions),
+                                        ShellTab::Performance => self.draw_performance_panel(ui, view, perf, actions),
+                                        _ => {}
+                                    }
                                 });
                             });
                     });
@@ -506,11 +535,14 @@ impl ShellUi {
                             (Some(Glyph::South), "", t!("hint.select")),
                             (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
                             (Some(Glyph::East), "", t!("shell.hint_return")),
+                            (Some(Glyph::Back), "", t!("shell.hint_search")),
+                            (Some(Glyph::RStick), "", t!("hint.scroll")),
                         ],
                         ShellTab::Performance if spark_focused => vec![
                             (Some(Glyph::Dpad), "", t!("shell.hint_scrub")),
                             (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
                             (Some(Glyph::East), "", t!("shell.hint_resume")),
+                            (Some(Glyph::RStick), "", t!("hint.scroll")),
                         ],
                         ShellTab::Inputs if self.pad_target_pane.is_some() => vec![
                             (Some(Glyph::Dpad), "", t!("shell.hint_choose_screen")),
@@ -523,12 +555,14 @@ impl ShellUi {
                             (Some(Glyph::West), "", t!("shell.hint_unassign")),
                             (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
                             (Some(Glyph::East), "", t!("shell.hint_resume")),
+                            (Some(Glyph::RStick), "", t!("hint.scroll")),
                         ],
                         _ => vec![
                             (Some(Glyph::Dpad), "", t!("shell.hint_navigate")),
                             (Some(Glyph::South), "", t!("hint.select")),
                             (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
                             (Some(Glyph::East), "", t!("shell.hint_resume")),
+                            (Some(Glyph::RStick), "", t!("hint.scroll")),
                         ],
                     }
                 } else if nav_active {
@@ -643,7 +677,7 @@ impl ShellUi {
         let top_hi = Rect::from_min_size(rect.min + vec2(10.0, 1.0), vec2((rect.width() - 20.0).max(0.0), 1.0));
         p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((28.0 * fade) as u8));
         p.rect_stroke(rect, 10.0, Stroke::new(1.0, toast.color.gamma_multiply(0.50 * fade)), StrokeKind::Inside);
-        Icon::Check.paint(&p, pos2(rect.left() + 16.0, rect.center().y), 13.0, toast.color.gamma_multiply(fade));
+        toast.icon.paint(&p, pos2(rect.left() + 16.0, rect.center().y), 13.0, toast.color.gamma_multiply(fade));
         p.galley(pos2(rect.left() + 30.0, rect.center().y - gal.size().y * 0.5), gal, text_col);
     }
 }

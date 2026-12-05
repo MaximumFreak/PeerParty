@@ -78,6 +78,15 @@ pub struct InputHub {
 }
 
 impl InputHub {
+    /// Fires a subtle UI haptic pulse on the active controller when supported.
+    pub fn rumble(&mut self, haptic: pad::Haptic) {
+        self.pads.rumble(haptic);
+    }
+
+    /// Immediately zeroes any active UI haptic pulse (e.g. when closing `ShellUi`).
+    pub fn stop_rumble(&mut self) {
+        self.pads.stop_rumble();
+    }
     pub fn new() -> InputHub {
         InputHub {
             pads: pad::Pads::new(),

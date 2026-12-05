@@ -284,10 +284,25 @@ enum Action {
     Saves(String, saves::Op),
 }
 
+/// Visual tone and lifetime for a floating snackbar message.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum SnackTone {
+    Ok,
+    Error,
+    PadConnected,
+    PadDisconnected,
+}
+
+impl SnackTone {
+    pub(crate) fn is_error(self) -> bool {
+        matches!(self, SnackTone::Error)
+    }
+}
+
 /// A short message at the bottom of the window.
 struct Snack {
     text: String,
-    ok: bool,
+    tone: SnackTone,
     at: Instant,
 }
 
@@ -295,7 +310,11 @@ impl Snack {
     /// How long it shows. A problem stays until it's dismissed (or another snack takes
     /// its place): some are instructions to follow, like the firewall fix's.
     fn lasts(&self) -> Option<Duration> {
-        self.ok.then_some(Duration::from_secs(5))
+        match self.tone {
+            SnackTone::Ok => Some(Duration::from_secs(5)),
+            SnackTone::PadConnected | SnackTone::PadDisconnected => Some(Duration::from_secs(4)),
+            SnackTone::Error => None,
+        }
     }
 }
 
@@ -537,6 +556,7 @@ impl LibraryState {
         if !matches!(c, Category::All | Category::Hidden) {
             self.search.clear();
         }
+        self.pre_search_selected = None;
         self.category = c;
     }
 }
@@ -674,6 +694,8 @@ struct InputNav {
     /// Which presses count (only while this window is in front).
     pad_gate: padgate::PadGate,
     repeat: shared::RepeatTimer,
+    /// Hold-to-repeat timer for LT/RT Library page-jump navigation.
+    trig_repeat: shared::RepeatTimer,
     /// Controller presses for the game grid, from the input hook.
     pad_fire: u32,
     /// Page-jump delta (`-1` LT, `+1` RT) queued for the Library grid/list.
@@ -714,6 +736,7 @@ impl InputNav {
             pads: pads::PadThread::start(ctx),
             pad_gate: padgate::PadGate::default(),
             repeat: shared::RepeatTimer::default(),
+            trig_repeat: shared::RepeatTimer::with_cadence(Duration::from_millis(360), Duration::from_millis(240)),
             pad_fire: 0,
             pad_page_jump: 0,
             pad_scroll_y: 0.0,
@@ -906,6 +929,10 @@ pub(crate) struct App {
     /// Last applied couch zoom factor (avoids redundant `set_zoom_factor` calls).
     #[cfg(not(windows))]
     last_couch_zoom: f32,
+    /// Last observed Linux kernel suspend offset (`CLOCK_BOOTTIME - CLOCK_MONOTONIC`)
+    /// so waking a Steam Deck from sleep forces a Gamescope viewport zoom resync.
+    #[cfg(target_os = "linux")]
+    last_suspend_secs: u64,
 }
 
 /// The window's place to remember now, from its viewport: None while minimized or not
@@ -994,6 +1021,8 @@ impl App {
             last_couch_phys_w: 0,
             #[cfg(not(windows))]
             last_couch_zoom: 1.0,
+            #[cfg(target_os = "linux")]
+            last_suspend_secs: crate::backend::linux::pads::suspend_secs(),
         };
         app.rebuild();
         app

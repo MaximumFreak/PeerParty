@@ -105,6 +105,13 @@ impl PadGate {
         (ok, pressed)
     }
 
+    /// Latches currently held triggers so returning from an internal overlay, modal,
+    /// popup, or focused control requires a fresh trigger press before page-jumping.
+    pub fn latch_triggers(&mut self, held: u8) {
+        self.trig_latched |= held;
+        self.trig_prev &= !held;
+    }
+
     /// The controller just started a game.
     pub fn played(&mut self, now: Instant) {
         self.play_block = Some(now + PLAY_COOLDOWN);
@@ -215,5 +222,19 @@ mod tests {
         assert_eq!(g.filter_triggers(true, 0, ms(t, 650)), (0, 0));
         assert_eq!(g.filter_triggers(true, pad::TRIG_RT, ms(t, 700)), (pad::TRIG_RT, pad::TRIG_RT));
         assert_eq!(g.filter_triggers(true, pad::TRIG_RT, ms(t, 750)), (pad::TRIG_RT, 0));
+    }
+
+    #[test]
+    fn latched_triggers_require_fresh_press_after_overlay_dismiss() {
+        let mut g = PadGate::default();
+        let t = Instant::now();
+        g.filter_triggers(true, 0, t);
+        // Past settle window; trigger held while an internal modal is closing.
+        g.latch_triggers(pad::TRIG_RT);
+        assert_eq!(g.filter_triggers(true, pad::TRIG_RT, ms(t, 500)), (0, 0));
+        assert_eq!(g.filter_triggers(true, pad::TRIG_RT, ms(t, 600)), (0, 0));
+        // Releasing clears the latch; next press fires cleanly.
+        assert_eq!(g.filter_triggers(true, 0, ms(t, 650)), (0, 0));
+        assert_eq!(g.filter_triggers(true, pad::TRIG_RT, ms(t, 700)), (pad::TRIG_RT, pad::TRIG_RT));
     }
 }
