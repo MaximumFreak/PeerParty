@@ -423,6 +423,13 @@ struct PadFrame {
     homes: Vec<(Option<usize>, String)>,
 }
 
+/// Which `egui::Context` currently owns a monitor's GPU Layer 2 texture cache.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OverlayOwner {
+    Shell,
+    Pane(usize),
+}
+
 struct SessionHost {
     /// Every copy, in pane order; a copy that ended stays, `gone`.
     instances: Vec<InstanceConn>,
@@ -490,6 +497,17 @@ struct SessionHost {
     layout_studio: LayoutStudio,
     /// Unified Zoom-Out Top-Tab Shell (`Library` · `Players` · `Settings` | `Layout` · `Inputs` · `Performance`).
     shell_ui: shell_ui::ShellUi,
+    /// Which monitor currently hosts `ShellUi` (set in `open_shell_on`, cleared in `finish_shell_close`).
+    shell_monitor: Option<usize>,
+    /// Pane index that summoned `ShellUi`, if any.
+    shell_invoker: Option<usize>,
+    /// Canonical CPU texture cache for `ShellUi` so retargeting to another monitor syncs the font atlas.
+    shell_tex_cache: gpu_egui::EguiTextureCache,
+    /// Last GPU monitor index that received `ShellUi`'s texture deltas.
+    shell_last_gpu_mon: Option<usize>,
+    /// Tracks which `egui::Context` (Shell vs Pane `i`) currently owns each monitor's
+    /// GPU Layer 2 `EguiTextureCache` so owner switches push a fresh font-atlas snapshot.
+    monitor_overlay_owner: Vec<Option<OverlayOwner>>,
     /// When the Unified Shell was last opened via Xbox / Guide button (used to detect
     /// concurrent Xbox Game Bar popups and avoid transient focus-loss auto-closes).
     shell_opened_by_guide_at: Option<Instant>,
@@ -594,6 +612,11 @@ impl SessionHost {
             kbm_seen: KbmSeen::default(),
             layout_studio: LayoutStudio::new(),
             shell_ui: shell_ui::ShellUi::new(UNIFIED_SHELL_MODE.load(std::sync::atomic::Ordering::Acquire)),
+            shell_monitor: None,
+            shell_invoker: None,
+            shell_tex_cache: gpu_egui::EguiTextureCache::default(),
+            shell_last_gpu_mon: None,
+            monitor_overlay_owner: Vec::new(),
             shell_opened_by_guide_at: None,
             shell_unfocused: false,
             pending_after_shell_close: Vec::new(),
@@ -622,6 +645,23 @@ impl SessionHost {
         }
         host.refresh_hints();
         host
+    }
+
+    /// Records which UI layer currently owns monitor `mon`'s GPU Layer 2 texture cache.
+    pub(super) fn set_monitor_overlay_owner(&mut self, mon: usize, owner: Option<OverlayOwner>) {
+        if self.monitor_overlay_owner.len() <= mon {
+            self.monitor_overlay_owner.resize(mon + 1, None);
+        }
+        self.monitor_overlay_owner[mon] = owner;
+    }
+
+    /// Whether pane `i`'s game input is currently blocked by an open UI layer:
+    /// its own compact overlay, `ShellUi` on the same monitor, or `LayoutStudio`.
+    pub(super) fn pane_blocked_by_ui(&self, i: usize) -> bool {
+        self.panes.get(i).is_some_and(|p| p.visible)
+            || (self.shell_active()
+                && self.compositor.as_ref().is_none_or(|c| c.pane_monitor(i) == self.shell_monitor.unwrap_or(0)))
+            || self.layout_studio.active
     }
 
 }
@@ -734,4 +774,3 @@ fn firewall_row(v: &firewall::Verdict) -> Option<ui::Firewall> {
 fn pads_let_go(pad: u32, since: Instant, now: Instant) -> bool {
     pad & PAD_BUTTONS == 0 || now.duration_since(since) >= PADS_HELD_MAX
 }
-

@@ -5,6 +5,25 @@ use peerparty_protocol::ipc::HostMsg;
 use super::*;
 
 impl SessionHost {
+    /// Pushes a brief non-blocking corner toast to every running pane on monitors other than
+    /// `shell_monitor` (rendered by `frame_toasts()` via `c.set_pane_toast(i, ...)` in Layer 1).
+    fn toast_other_monitors(&mut self, title: impl Into<String>, detail: impl Into<String>) {
+        if !self.prefs.toasts {
+            return;
+        }
+        let Some(c) = self.compositor.as_ref() else { return };
+        if c.monitors().len() <= 1 {
+            return;
+        }
+        let host_mon = self.shell_monitor.unwrap_or(0);
+        let (title, detail) = (title.into(), detail.into());
+        for i in 0..self.panes.len() {
+            if !self.instances[i].gone && c.pane_monitor(i) != host_mon {
+                self.panes[i].overlay.toast(title.clone(), detail.clone());
+            }
+        }
+    }
+
     pub(super) fn apply_shell_actions(&mut self, actions: Vec<shell_ui::ShellAction>) {
         use shell_ui::ShellAction;
         for act in actions {
@@ -213,6 +232,10 @@ impl SessionHost {
                     self.cur().send(&HostMsg::Note {
                         text: format!("input: keyboard and mouse in games turned {}", if self.kbm_off { "off" } else { "on" }),
                     });
+                    self.toast_other_monitors(
+                        if self.kbm_off { "Keyboard & mouse off" } else { "Keyboard & mouse on" },
+                        "Updated from Full Menu",
+                    );
                 }
                 ShellAction::AssignInputDevice { target, device } => {
                     let total = self.total_count.max(self.instances.len()).max(target + 1);
@@ -266,6 +289,7 @@ impl SessionHost {
                     self.cur().send(&HostMsg::Note {
                         text: "input: applied live input preset".into(),
                     });
+                    self.toast_other_monitors("Input preset applied", "Controller and keyboard assignments updated");
                 }
                 ShellAction::SetSync(mode) => self.apply_studio_action(StudioAction::SetSync(mode)),
                 ShellAction::SetFpsCap(cap) => {
@@ -281,7 +305,9 @@ impl SessionHost {
                     for inst in &self.instances {
                         inst.set_fps_cap(self.fps_cap, self.sync_frames);
                     }
-                    self.cur().send(&HostMsg::Note { text: format!("session: FPS cap updated to {}", if cap == 0 { "Auto".into() } else { format!("{cap} FPS") }) });
+                    let label = if cap == 0 { "Auto".to_string() } else { format!("{cap} FPS") };
+                    self.cur().send(&HostMsg::Note { text: format!("session: FPS cap updated to {label}") });
+                    self.toast_other_monitors("FPS cap updated", label);
                 }
                 ShellAction::SetUpscale(on) => {
                     if let Some(c) = self.compositor.as_mut() {
@@ -295,13 +321,15 @@ impl SessionHost {
                         c.set_quality(pct, up);
                     }
                     self.panes_stale = true;
+                    self.toast_other_monitors("Render scale updated", format!("{pct}%"));
                 }
                 ShellAction::CopyRoomCode(code) => {
                     self.cur().send(&HostMsg::Copy { text: code });
                 }
                 ShellAction::SwitchStageMonitor(m) => {
+                    let host_mon = self.shell_monitor.unwrap_or(0);
                     if let Some(c) = self.compositor.as_mut() {
-                        c.set_stage_monitor((m > 0).then_some(m), &self.instances);
+                        c.set_stage_monitor_on(host_mon, (m != host_mon).then_some(m), &self.instances);
                     }
                 }
             }
@@ -316,9 +344,33 @@ impl SessionHost {
                 }
             }
             StudioAction::Commit(slots) => {
+                let host_mon = self.shell_monitor.unwrap_or(0);
+                let mut affected = Vec::new();
                 if let Some(c) = self.compositor.as_mut() {
+                    let old_slots = c.slots().to_vec();
+                    let multi_mon = c.monitors().len() > 1;
+                    if multi_mon {
+                        for i in 0..self.panes.len() {
+                            if self.instances[i].gone {
+                                continue;
+                            }
+                            let old_s = old_slots.get(i).copied();
+                            let new_s = slots.get(i).copied();
+                            if old_s != new_s
+                                && (old_s.is_some_and(|s| s.monitor as usize != host_mon)
+                                    || new_s.is_some_and(|s| s.monitor as usize != host_mon))
+                            {
+                                affected.push(i);
+                            }
+                        }
+                    }
                     c.set_zoomed(false);
                     c.set_layout(LayoutPreset::Slots(slots));
+                }
+                if self.prefs.toasts {
+                    for i in affected {
+                        self.panes[i].overlay.toast("Layout updated", "Pane arrangement changed");
+                    }
                 }
                 self.panes_stale = true;
             }
@@ -385,6 +437,13 @@ impl SessionHost {
                     StudioSync::Off => "session: VSync turned off (copies render at their own frame rate)",
                 };
                 self.cur().send(&HostMsg::Note { text: msg.into() });
+                let short = match mode {
+                    StudioSync::Full => "Full refresh",
+                    StudioSync::Half => "1/2 refresh",
+                    StudioSync::Third => "1/3 refresh",
+                    StudioSync::Off => "Off",
+                };
+                self.toast_other_monitors("VSync updated", short);
                 self.layout_studio.dirty = true;
             }
             StudioAction::Save(slots) => {
