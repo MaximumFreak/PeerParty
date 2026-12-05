@@ -1,0 +1,235 @@
+use std::time::Instant;
+
+use super::geometry::*;
+use super::*;
+impl LayoutStudio {
+    pub(super) fn leave_pad_mode(&mut self, actions: &mut Vec<StudioAction>) {
+        self.using_pad = false;
+        if self.pad_mode != PadMode::Browse {
+            self.pad_mode = PadMode::Browse;
+            if self.pad_moving {
+                self.pad_moving = false;
+                actions.push(StudioAction::Commit(self.slots.clone()));
+            }
+        }
+        self.dirty = true;
+    }
+
+    pub(super) fn select_dir(&mut self, dx: i32, dy: i32) {
+        if let Some(next) = select_pane_dir(&self.slots, self.selected, dx, dy)
+            && next != self.selected
+        {
+            self.selected = next;
+            self.dirty = true;
+        }
+    }
+
+    /// Processes controller buttons, sticks and triggers for Layout Studio.
+    /// Returns `true` if the controller asked to save and close Studio.
+    pub(super) fn handle_pad(&mut self, pad: StudioPad, info: &StudioInfo, actions: &mut Vec<StudioAction>) -> bool {
+        let now = Instant::now();
+        let dt = now.saturating_duration_since(self.last_move_tick).as_secs_f32().clamp(0.0, 0.05);
+        self.last_move_tick = now;
+
+        if pad.style != self.pad_style || pad.connected != self.pad_connected {
+            self.pad_style = pad.style;
+            self.pad_connected = pad.connected;
+            self.dirty = true;
+        }
+
+        let pressed_pad = pad.buttons & !self.pad_prev;
+        self.pad_prev = pad.buttons;
+        let lt_pressed = pad.lt && !self.lt_prev;
+        self.lt_prev = pad.lt;
+        let rt_pressed = pad.rt && !self.rt_prev;
+        self.rt_prev = pad.rt;
+
+        let dirs = pad.buttons & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT);
+        let fire = pressed_pad | self.repeat.step(dirs, now);
+        let stick_active = pad.rx != 0.0 || pad.ry != 0.0;
+        if (pressed_pad != 0 || fire != 0 || lt_pressed || rt_pressed || stick_active) && !self.using_pad {
+            self.using_pad = true;
+            self.drag = None;
+            self.dirty = true;
+        }
+
+        if pressed_pad & pad::START != 0 {
+            return true;
+        }
+
+        match self.pad_mode {
+            PadMode::Browse => {
+                if pressed_pad & pad::EAST != 0 {
+                    return true;
+                }
+                if !self.slots.is_empty() {
+                    if fire & pad::LEFT != 0 {
+                        self.select_dir(-1, 0);
+                    } else if fire & pad::RIGHT != 0 {
+                        self.select_dir(1, 0);
+                    } else if fire & pad::UP != 0 {
+                        self.select_dir(0, -1);
+                    } else if fire & pad::DOWN != 0 {
+                        self.select_dir(0, 1);
+                    }
+                    if pressed_pad & pad::SOUTH != 0 {
+                        self.pad_mode = PadMode::Adjust;
+                        self.pad_moving = false;
+                        // Edited by its picture, as a mouse grab is (`picture_rect`).
+                        let i = self.selected;
+                        if let Some(pic) = picture_rect(&self.slots[i], info.pictures.get(i).copied().flatten(), info.screen) {
+                            self.slots[i].rect = pic;
+                            self.slots[i].keep_picture = true;
+                            actions.push(StudioAction::Commit(self.slots.clone()));
+                        }
+                        self.dirty = true;
+                    }
+                    if pressed_pad & pad::LSTICK != 0
+                        && let Some(f) = fit_pictures(&self.slots, &info.pictures, info.screen).filter(|f| *f != self.slots)
+                    {
+                        self.slots = f;
+                        actions.push(StudioAction::Commit(self.slots.clone()));
+                        self.dirty = true;
+                    }
+                    if pressed_pad & pad::NORTH != 0 {
+                        let i = self.selected;
+                        self.slots[i].fit = self.slots[i].fit.next();
+                        actions.push(StudioAction::Commit(self.slots.clone()));
+                        self.dirty = true;
+                    }
+                    if pressed_pad & pad::WEST != 0 {
+                        let i = self.selected;
+                        self.slots[i].aspect = self.slots[i].aspect.next();
+                        actions.push(StudioAction::Commit(self.slots.clone()));
+                        self.dirty = true;
+                    }
+                    if lt_pressed {
+                        actions.push(StudioAction::ToggleMute(self.selected));
+                        self.dirty = true;
+                    }
+                    if rt_pressed {
+                        actions.push(StudioAction::ToggleZoom(self.selected));
+                        self.dirty = true;
+                    }
+                    if pressed_pad & (pad::LB | pad::RB) != 0 {
+                        let mon_count = info.monitor_count.max(1);
+                        let presets = preset_list(self.slots.len(), mon_count);
+                        let cur_slots = self.slots.clone();
+                        let cur_idx = presets.iter().position(|(_, p, _)| p.to_slots_for(self.slots.len(), mon_count) == cur_slots).unwrap_or(0) as i32;
+                        let step = if pressed_pad & pad::RB != 0 { 1 } else { -1 };
+                        let next = presets[(cur_idx + step).rem_euclid(presets.len() as i32) as usize].1.clone();
+                        self.slots = next.to_slots_for(self.slots.len(), mon_count);
+                        self.active_monitor = self.slots.get(self.selected).map_or(0, |s| slot_monitor(s, mon_count));
+                        actions.push(StudioAction::Preset(next));
+                        self.dirty = true;
+                    }
+                    if pressed_pad & pad::BACK != 0 {
+                        actions.push(StudioAction::SetSync(info.sync.next()));
+                        self.dirty = true;
+                    }
+                    if pressed_pad & pad::RSTICK != 0 {
+                        let layout_changed = self.slots != self.initial;
+                        let sync_changed = info.sync != self.initial_sync;
+                        if layout_changed {
+                            self.slots = self.initial.clone();
+                            self.drag = None;
+                            actions.push(StudioAction::Commit(self.slots.clone()));
+                        }
+                        if sync_changed {
+                            actions.push(StudioAction::SetSync(self.initial_sync));
+                        }
+                        if layout_changed || sync_changed {
+                            self.dirty = true;
+                        }
+                    }
+                }
+            }
+            PadMode::Adjust => {
+                if pressed_pad & (pad::SOUTH | pad::EAST) != 0 {
+                    if self.pad_moving {
+                        self.pad_moving = false;
+                        actions.push(StudioAction::Commit(self.slots.clone()));
+                    }
+                    self.pad_mode = PadMode::Browse;
+                    self.dirty = true;
+                    return false;
+                }
+                if !self.slots.is_empty() {
+                    let fine = pad.lt;
+                    let dx = if fire & pad::RIGHT != 0 { 1 } else if fire & pad::LEFT != 0 { -1 } else { 0 };
+                    let dy = if fire & pad::DOWN != 0 { 1 } else if fire & pad::UP != 0 { -1 } else { 0 };
+                    if (dx != 0 || dy != 0) && resize_pane_step(&mut self.slots, self.selected, dx, dy, self.snap && !fine, fine, &info.pictures, info.screen) {
+                        actions.push(StudioAction::Commit(self.slots.clone()));
+                        self.dirty = true;
+                    }
+                    if stick_active {
+                        let speed = if fine { 1_500.0 } else { 4_500.0 };
+                        let mx = (pad.rx * speed * dt).round() as i32;
+                        let my = (-pad.ry * speed * dt).round() as i32;
+                        if mx != 0 || my != 0 {
+                            let i = self.selected;
+                            bring_to_front(&mut self.slots, i);
+                            let cur = self.slots[i].rect;
+                            let next = move_rect_by(&self.slots, i, cur, mx, my, self.snap && !fine);
+                            if next != cur {
+                                self.slots[i].rect = next;
+                                self.pad_moving = true;
+                                actions.push(StudioAction::Preview(self.slots.clone()));
+                                self.dirty = true;
+                            }
+                        }
+                    } else if self.pad_moving {
+                        self.pad_moving = false;
+                        actions.push(StudioAction::Commit(self.slots.clone()));
+                        self.dirty = true;
+                    }
+                    if pressed_pad & pad::WEST != 0 && self.slots.len() > 1 {
+                        swap_next_visual(&mut self.slots, self.selected);
+                        actions.push(StudioAction::Commit(self.slots.clone()));
+                        self.dirty = true;
+                    }
+                    if pressed_pad & pad::NORTH != 0 {
+                        self.snap = !self.snap;
+                        self.dirty = true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Rotates the currently selected pane 90° clockwise and returns a commit action.
+    pub fn rotate_selected(&mut self, actions: &mut Vec<StudioAction>) {
+        if let Some(slot) = self.slots.get_mut(self.selected) {
+            slot.rotate_cw();
+            actions.push(StudioAction::Commit(self.slots.clone()));
+            self.dirty = true;
+        }
+    }
+
+    /// Moves the currently selected pane to the next monitor (when 2+ monitors exist).
+    pub fn move_selected_monitor(&mut self, monitor_count: usize, actions: &mut Vec<StudioAction>) {
+        let mon_count = monitor_count.max(1);
+        if mon_count > 1 && self.selected < self.slots.len() {
+            let cur_m = slot_monitor(&self.slots[self.selected], mon_count);
+            let next_m = (cur_m + 1) % mon_count;
+            move_pane_to_monitor(&mut self.slots, self.selected, next_m, mon_count);
+            self.active_monitor = next_m;
+            actions.push(StudioAction::Commit(self.slots.clone()));
+            self.dirty = true;
+        }
+    }
+
+    /// Saves modified slots/sync state and returns the persistence actions (used when
+    /// closing the unified shell's Layout tab).
+    pub fn save_actions(&self, info: &StudioInfo) -> Vec<StudioAction> {
+        let mut out = Vec::new();
+        if self.slots != self.initial {
+            out.push(StudioAction::Save(self.slots.clone()));
+        }
+        if info.sync != self.initial_sync {
+            out.push(StudioAction::SaveSync(info.sync));
+        }
+        out
+    }
+}

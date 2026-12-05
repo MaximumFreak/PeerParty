@@ -1,0 +1,775 @@
+use std::sync::atomic::Ordering;
+
+use peerparty_protocol::frame_ring::{FLAG_COMPOSITOR_LIVE, FLAG_HIDDEN};
+use windows_sys::Win32::Foundation::{HANDLE, HWND};
+use windows_sys::Win32::System::Threading::{WaitForMultipleObjects, WaitForSingleObjectEx};
+
+use super::display::*;
+use super::draw::{CursorTex, ToastTex};
+use super::renderer::Renderer;
+use super::*;
+
+/// Packs an optional `(width, height)` render-size override into a single `u64` (`0` = none).
+pub(super) fn pack_size_override(size: Option<(u32, u32)>) -> u64 {
+    match size {
+        Some((w, h)) if w > 0 && h > 0 => ((w as u64) << 32) | (h as u64),
+        _ => 0,
+    }
+}
+
+/// Unpacks a packed render-size override (`0` -> `None`).
+pub(super) fn unpack_size_override(packed: u64) -> Option<(u32, u32)> {
+    let w = (packed >> 32) as u32;
+    let h = packed as u32;
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+/// Pure helper: chooses the swap-chain render size. DirectComposition swap chains are
+/// independent of the HWND client rect, so a positive `size_override` takes precedence
+/// over `client`; non-composition swap chains always track `client`.
+pub(super) fn resolve_target_size(composition: bool, client: (u32, u32), size_override: Option<(u32, u32)>) -> (u32, u32) {
+    if composition
+        && let Some((ow, oh)) = size_override
+        && ow > 0
+        && oh > 0
+    {
+        (ow, oh)
+    } else {
+        client
+    }
+}
+
+pub(super) fn client_size(hwnd: HWND) -> (u32, u32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
+    let mut r = unsafe { std::mem::zeroed() };
+    if unsafe { GetClientRect(hwnd, &mut r) } == 0 {
+        return (0, 0);
+    }
+    ((r.right - r.left).max(0) as u32, (r.bottom - r.top).max(0) as u32)
+}
+
+/// Notes once when an external OSD hook DLL (such as RTSS) is loaded in the compositor
+/// process so diagnostics immediately show it.
+pub(super) fn note_external_osd() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    static NOTED: AtomicBool = AtomicBool::new(false);
+    if NOTED.load(Ordering::Relaxed) {
+        return;
+    }
+    for dll in ["RTSSHooks64.dll", "RTSSHooks.dll"] {
+        let w = wide(dll);
+        if !unsafe { GetModuleHandleW(w.as_ptr()) }.is_null() {
+            if !NOTED.swap(true, Ordering::Relaxed) {
+                eprintln!("peerparty: session: {dll} is loaded in the compositor process; pipeline state is rebound every frame");
+            }
+            return;
+        }
+    }
+}
+
+/// Cached GPU cursor texture for a pane (uploaded from `CursorBitmapSlot` on shape
+/// changes, or built-in crisp arrow fallback tinted with the player's accent outline).
+
+/// A pane on the drawing thread.
+pub(super) struct Pane {
+    pub(super) draw: PaneDraw,
+    pub(super) opened: Option<Opened>,
+    /// The set before `opened`, its last frame shown until `opened` has one of its own
+    /// (a copy's new set, after a resize, comes a frame or so before its first frame).
+    pub(super) previous: Option<Opened>,
+    /// The surface couldn't be opened here (another adapter): not tried again.
+    pub(super) failed: Option<Arc<SharedSurface>>,
+    /// The adapter that surface's textures are on, when it isn't the device's.
+    pub(super) failed_on: Option<Luid>,
+    /// How its frames were shown lately (`Shown`).
+    pub(super) shown: Shown,
+    /// Cached GPU virtual cursor texture for this pane (multi-mouse mode).
+    pub(super) cursor_tex: Option<CursorTex>,
+    /// Last `FastMouseBlock::generation()` drawn for this pane.
+    pub(super) last_cursor_gen: u32,
+    /// Cached GPU texture for `draw.toast`.
+    pub(super) toast_tex: Option<ToastTex>,
+}
+
+impl Default for Pane {
+    fn default() -> Pane {
+        Pane {
+            draw: PaneDraw {
+                dest: PaneRect { x: 0, y: 0, width: 0, height: 0 },
+                pane: PaneRect { x: 0, y: 0, width: 0, height: 0 },
+                uv: FULL_UV,
+                z: 0,
+                rotation: 0,
+                sharpen: false,
+                ring: None,
+                surface: None,
+                input: None,
+                accent: [0x5b, 0x8d, 0xef, 0xff],
+                toast: None,
+            },
+            opened: None,
+            previous: None,
+            failed: None,
+            failed_on: None,
+            shown: Shown::default(),
+            cursor_tex: None,
+            last_cursor_gen: 0,
+            toast_tex: None,
+        }
+    }
+}
+
+/// How a pane's frames were shown since `since`, said in its copy's log every
+/// `SHOWN_EVERY`: an even pane shows each of its frames once; one shown twice and the
+/// next never shown is a stutter.
+#[derive(Default)]
+pub(super) struct Shown {
+    pub(super) since: Option<std::time::Instant>,
+    /// The sequence number last drawn.
+    pub(super) last: Option<u32>,
+    pub(super) new: u32,
+    pub(super) again: u32,
+    pub(super) missed: u32,
+    pub(super) presents: u32,
+}
+
+pub(super) const SHOWN_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+
+impl Shown {
+    /// The window presented with frame `seq` of this pane drawn (None: a frame of an older
+    /// set, not counted).
+    pub(super) fn presented(&mut self, seq: Option<u32>) {
+        self.presents += 1;
+        let Some(seq) = seq else { return };
+        match self.last {
+            Some(l) if l == seq => self.again += 1,
+            Some(l) => {
+                self.new += 1;
+                // Sequence numbers are 24 bits (`frame_ring::pack`); a jump of more than
+                // a few seconds' frames is a ring set up again, not frames missed.
+                let gap = seq.wrapping_sub(l) & 0xff_ffff;
+                if gap <= 1000 {
+                    self.missed += gap - 1;
+                }
+            }
+            None => self.new += 1,
+        }
+        self.last = Some(seq);
+    }
+
+    /// The line for the last `SHOWN_EVERY`, once it's over (and the counts start again).
+    pub(super) fn report(&mut self, now: std::time::Instant) -> Option<String> {
+        let since = *self.since.get_or_insert(now);
+        let secs = now.duration_since(since).as_secs_f32();
+        if secs < SHOWN_EVERY.as_secs_f32() {
+            return None;
+        }
+        let line = format!(
+            "{} new frames shown ({:.0} a second), {} shown again while it had none newer, {} it made never shown; the window drew {:.0} a second",
+            self.new,
+            self.new as f32 / secs,
+            self.again,
+            self.missed,
+            self.presents as f32 / secs
+        );
+        *self = Shown { since: Some(now), last: self.last, ..Shown::default() };
+        Some(line)
+    }
+}
+
+/// Forgets everything opened on the window's device (it's lost, or being replaced): the
+/// copies' textures are opened again on the next one. Nothing of the old device may be
+/// drawn or signalled on a new one.
+pub(super) fn reset_gpu(panes: &mut [Pane]) {
+    for p in panes {
+        p.opened = None;
+        p.previous = None;
+        p.failed = None;
+        p.failed_on = None;
+        p.cursor_tex = None;
+        p.toast_tex = None;
+    }
+}
+
+impl Pane {
+    /// The set drawn: the newest one with a frame (the previous one until the new one
+    /// has its first).
+    pub(super) fn shown(&self) -> Option<&Opened> {
+        self.opened.as_ref().filter(|o| o.last.is_some()).or(self.previous.as_ref()).or(self.opened.as_ref())
+    }
+}
+
+/// Completed value of `o.content`, or `None` when missing / device-removed (`u64::MAX`).
+pub(super) fn content_completed(o: &Opened) -> Option<u64> {
+    if o.content == 0 {
+        return None;
+    }
+    // ID3D11Fence::GetCompletedValue is slot 8.
+    let done = vcall!(o.content, 8, fn() -> u64);
+    (done != u64::MAX).then_some(done)
+}
+
+/// Arms `wake_event` via `ID3D11Fence::SetEventOnCompletion` for `target > done` so
+/// `WaitForMultipleObjects` wakes as soon as the GPU finishes without piling up
+/// redundant kernel fence callbacks or stalling the compositor CPU thread.
+pub(super) fn arm_content_fence(o: &mut Opened, done: u64, target: u64, wake_event: HANDLE) {
+    if target <= done || wake_event.is_null() {
+        return;
+    }
+    if o.armed_fence <= done || o.armed_fence > target {
+        // ID3D11Fence::SetEventOnCompletion is slot 9.
+        if vcall!(o.content, 9, fn(u64, HANDLE) -> i32, target, wake_event) >= 0 {
+            o.armed_fence = target;
+        }
+    }
+}
+
+/// Whether `take_frames` would find something new to draw: a pane's copy has published a
+/// GPU-completed frame not drawn yet (in any slot of its generation), a pane has moved on
+/// from its previous set, or a virtual cursor moved. Checks all visible panes without
+/// short-circuiting so any pane with an in-flight content fence arms `frames` for wake-up.
+pub(super) fn any_fresh(panes: &mut [Pane], frames: HANDLE) -> bool {
+    let mut fresh = false;
+    for p in panes.iter_mut() {
+        let visible = p.draw.dest.width > 0 && p.draw.dest.height > 0;
+        if !visible {
+            continue;
+        }
+        if let (Some(o), Some(ring)) = (p.opened.as_mut(), p.draw.ring.as_ref()) {
+            if o.last.is_some() && p.previous.is_some() {
+                fresh = true;
+            } else if o.pixels {
+                if ring.header().peek(o.surface.generation).is_some_and(|f| o.last != Some(f)) {
+                    fresh = true;
+                }
+            } else if let Some(done) = content_completed(o) {
+                let (newest_ready, earliest_pending) = ring.header().inspect_slots(o.surface.generation, done);
+                if let Some(pending) = earliest_pending {
+                    arm_content_fence(o, done, pending, frames);
+                }
+                if newest_ready.is_some_and(|f| o.last != Some(f)) {
+                    fresh = true;
+                }
+            }
+        }
+        if p.draw.input.as_ref().and_then(|m| m.fast_mouse()).is_some_and(|fm| fm.is_virtual_cursor() && fm.generation() != p.last_cursor_gen) {
+            fresh = true;
+        }
+    }
+    fresh
+}
+
+/// Writes `line` into every active copy's hook log (once per unique PID).
+pub(super) fn note_all(panes: &[Pane], line: &str) {
+    let mut seen = Vec::new();
+    for p in panes {
+        let pid = p.opened.as_ref().map(|o| o.surface.pid).or_else(|| p.draw.surface.as_ref().map(|s| s.pid)).unwrap_or(0);
+        if pid != 0 && !seen.contains(&pid) {
+            seen.push(pid);
+            crate::launch::note(pid, line);
+        }
+    }
+}
+
+/// Each pane's newest GPU-completed frame (`RingHeader::take_ready`), its pixels uploaded:
+/// whether any is new, what each pane draws (slot and content-fence value), and whether
+/// that's its current set's frame taken now (only those are released: an old set's fence
+/// means nothing to the copy now).
+pub(super) fn take_frames(r: &mut Renderer, panes: &mut [Pane], dirty: &mut bool, frames: HANDLE) -> (bool, Vec<Option<(usize, u64)>>, Vec<bool>) {
+    let mut fresh = false;
+    let mut take: Vec<Option<(usize, u64)>> = Vec::with_capacity(panes.len());
+    let mut taken: Vec<bool> = Vec::with_capacity(panes.len());
+    for p in panes.iter_mut() {
+        let mut t = None;
+        let mut now = false;
+        let visible = p.draw.dest.width > 0 && p.draw.dest.height > 0;
+        if let (Some(o), Some(ring), true) = (p.opened.as_mut(), p.draw.ring.as_ref(), visible) {
+            if o.pixels {
+                match ring.header().take(o.surface.generation) {
+                    Some(f) => {
+                        if o.last != Some((f.slot, f.seq)) {
+                            fresh = true;
+                        }
+                        o.last = Some((f.slot, f.seq));
+                        t = Some((f.slot, 0));
+                        now = true;
+                        // Pixels are copied out now: the hook may write the slot once
+                        // it's no longer the one taken.
+                        r.upload(o, f.slot, f.seq);
+                    }
+                    // A newer generation's surface hasn't come yet: the last frame again.
+                    None => t = o.last.map(|(slot, _)| (slot, 0)),
+                }
+            } else if let Some(done) = content_completed(o) {
+                let generation = o.surface.generation;
+                let (_, earliest_pending) = ring.header().inspect_slots(generation, done);
+                if let Some(pending) = earliest_pending {
+                    arm_content_fence(o, done, pending, frames);
+                }
+                if let Some(f) = ring.header().take_ready(generation, |ready| ready == 0 || ready <= done) {
+                    if o.last != Some((f.slot, f.seq)) {
+                        fresh = true;
+                    }
+                    o.last = Some((f.slot, f.seq));
+                    t = Some((f.slot, 0));
+                    now = true;
+                } else if let Some((slot, _)) = o.last {
+                    t = Some((slot, 0));
+                    // Signal release only if this generation is still active in the ring.
+                    now = ring.header().published().is_some_and(|p| p.generation == generation);
+                }
+            }
+            if o.last.is_some() && p.previous.take().is_some() {
+                *dirty = true;
+            }
+        }
+        if t.is_none()
+            && let Some(prev) = p.previous.as_ref()
+        {
+            // Neither waited on nor released: that set is done with.
+            t = prev.last.map(|(slot, _)| (slot, 0));
+        }
+        take.push(t);
+        taken.push(now);
+    }
+    (fresh, take, taken)
+}
+
+pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pause_on_occluded: bool) {
+    let hwnd = hwnd as HWND;
+    let mut panes: Vec<Pane> = Vec::new();
+    let mut seen = u64::MAX;
+    let mut ui_seen = 0u64;
+    let mut stage_seen = 0u64;
+    let mut override_seen = 0u64;
+    let mut stage: Option<StageTransform> = None;
+    let mut underlay: Option<crate::host::gpu_egui::EguiLayer> = None;
+    let mut overlay: Option<crate::host::gpu_egui::EguiLayer> = None;
+    let mut underlay_cache = crate::host::gpu_egui::EguiTextureCache::default();
+    let mut overlay_cache = crate::host::gpu_egui::EguiTextureCache::default();
+    let mut gpu: Option<Renderer> = None;
+    // The adapter no device could be made on, so it isn't retried every frame.
+    let mut failed_luid: Option<Luid> = None;
+    // The adapter the next device goes on, when a copy's frames moved to another one.
+    let mut prefer: Option<Luid> = None;
+    // How many times the device was given up (logged the first few).
+    let mut lost = 0u32;
+    let mut wait_timeouts = 0u32;
+    let mut stall_logs = 0u32;
+    let mut dirty = true;
+    // Since when Present has said the window can't be seen (DXGI_STATUS_OCCLUDED: the
+    // screen locked, another window full screen over it): nothing is drawn meanwhile,
+    // and a test present every OCCLUDED_RETRY says when it can be again.
+    let mut occluded: Option<std::time::Instant> = None;
+    loop {
+        let events = [frames, wake];
+        unsafe { WaitForMultipleObjects(2, events.as_ptr(), 0, 250) };
+        if shared.quit.load(Ordering::Acquire) {
+            break;
+        }
+        // What the session wants.
+        {
+            let w = shared.want.lock().unwrap_or_else(|e| e.into_inner());
+            if w.0 != seen {
+                seen = w.0;
+                if w.1.len() < panes.len() {
+                    for p in panes.drain(w.1.len()..) {
+                        if let Some(r) = &p.draw.ring {
+                            let wake_copy = r.header().set_flag(FLAG_COMPOSITOR_LIVE, false)
+                                | r.header().set_flag(FLAG_HIDDEN, false);
+                            if wake_copy {
+                                r.signal_pace();
+                            }
+                            r.header().stop_reading();
+                        }
+                    }
+                }
+                panes.resize_with(w.1.len(), Pane::default);
+                for (p, d) in panes.iter_mut().zip(w.1.iter()) {
+                    let same_surface = match (&p.draw.surface, &d.surface) {
+                        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    if !same_surface {
+                        // A new set: the old one's last frame stays up meanwhile.
+                        let old = p.opened.take().filter(|o| o.last.is_some());
+                        p.previous = if d.surface.is_some() { old.or(p.previous.take()) } else { None };
+                        p.failed = None;
+                        p.failed_on = None;
+                        if d.surface.is_none()
+                            && let Some(r) = &p.draw.ring
+                        {
+                            if r.header().set_flag(FLAG_COMPOSITOR_LIVE, false) {
+                                r.signal_pace();
+                            }
+                            r.header().stop_reading();
+                        }
+                    }
+                    if d.toast.is_none() {
+                        p.toast_tex = None;
+                    }
+                    p.draw = d.clone();
+                }
+                dirty = true;
+            }
+        }
+        // GPU `egui` UI layers (underlay + overlay) and accumulated texture deltas.
+        {
+            let mut ui = shared.ui.lock().unwrap_or_else(|e| e.into_inner());
+            if ui.rev != ui_seen {
+                ui_seen = ui.rev;
+                if ui.evict_underlay {
+                    ui.evict_underlay = false;
+                    underlay_cache.clear();
+                    if let Some(e) = gpu.as_mut().and_then(|r| r.egui.as_mut()) {
+                        e.evict_slot(0);
+                    }
+                }
+                if ui.evict_overlay {
+                    ui.evict_overlay = false;
+                    overlay_cache.clear();
+                    if let Some(e) = gpu.as_mut().and_then(|r| r.egui.as_mut()) {
+                        e.evict_slot(1);
+                    }
+                }
+                underlay = ui.underlay.clone();
+                overlay = ui.overlay.clone();
+                for d in ui.underlay_deltas.drain(..) {
+                    underlay_cache.apply_delta(d);
+                }
+                for d in ui.overlay_deltas.drain(..) {
+                    overlay_cache.apply_delta(d);
+                }
+                dirty = true;
+            }
+        }
+        // Optional GPU stage zoom transform (zoom-out shell frame).
+        {
+            let s = shared.stage.lock().unwrap_or_else(|e| e.into_inner());
+            if s.0 != stage_seen {
+                stage_seen = s.0;
+                stage = s.1;
+                dirty = true;
+            }
+        }
+        // Optional DirectComposition target-size override (pre-render before SetWindowPos).
+        let override_packed = shared.target_size_override.load(Ordering::Acquire);
+        if override_packed != override_seen {
+            override_seen = override_packed;
+            dirty = true;
+        }
+        let size_override = unpack_size_override(override_packed);
+        let has_ui = underlay.is_some() || overlay.is_some() || panes.iter().any(|p| p.draw.toast.is_some());
+        // A device on the copies' adapter (or default adapter when GPU UI is active).
+        if gpu.is_none()
+            && let Some(luid) = prefer.take().or_else(|| {
+                if let Some(s) = panes.iter().find_map(|p| p.draw.surface.clone()) {
+                    if s.pixels.is_some() { default_luid() } else { luid_of(s.textures[0]) }
+                } else if has_ui {
+                    default_luid()
+                } else {
+                    None
+                }
+            })
+            && failed_luid != Some(luid)
+        {
+            // Always start in DirectComposition; the check below switches to HWND flip
+            // only once the display HDR state and sync interval permit it.
+            gpu = Renderer::new_with_mode(hwnd, luid, true);
+            wait_timeouts = 0;
+            if let Some(r) = &gpu {
+                let mode = r.swap_mode_desc();
+                note_all(&panes, &format!("session: compositor swap chain ready ({mode}, 3 buffers, {})", if r.display.hdr { "HDR scRGB" } else { "SDR" }));
+            } else {
+                failed_luid = Some(luid);
+            }
+            dirty = true;
+        }
+        let Some(r) = gpu.as_mut() else {
+            shared.composition_active.store(false, Ordering::Release);
+            set_live(shared, &panes, false);
+            set_failed_with_uninit(shared, &panes, failed_luid.is_some(), true);
+            continue;
+        };
+        shared.composition_active.store(r.composition && r.dcomp_dev != 0, Ordering::Release);
+        if shared.hold_frame.load(Ordering::Acquire) && panes.is_empty() {
+            set_live(shared, &panes, false);
+            dirty = false;
+            continue;
+        }
+        if r.check_display() {
+            dirty = true;
+        }
+        let sync_interval = shared.sync_interval.load(Ordering::Acquire).min(4);
+        let want_comp = want_composition(
+            shared.need_transparency.load(Ordering::Acquire),
+            sync_interval,
+            r.allow_tearing,
+            r.display.hdr,
+        );
+        if r.composition != want_comp && if want_comp { !r.dcomp_failed } else { !r.hwnd_flip_failed } {
+            if r.switch_swap_chain(want_comp) {
+                let mode = r.swap_mode_desc();
+                note_all(&panes, &format!("session: compositor swap chain switched to {mode}"));
+                dirty = true;
+            } else if r.swap == 0 {
+                note_all(&panes, "session: compositor swap chain switch lost the swap chain; making a new device");
+                set_live(shared, &panes, false);
+                reset_gpu(&mut panes);
+                gpu = None;
+                failed_luid = None;
+                set_failed(shared, &panes, false);
+                continue;
+            } else if want_comp {
+                r.dcomp_failed = true;
+                note_all(&panes, "session: compositor DirectComposition swap chain unavailable; staying on HWND flip");
+            } else {
+                r.hwnd_flip_failed = true;
+                note_all(&panes, "session: compositor HWND flip swap chain unavailable; staying on DirectComposition");
+            }
+        }
+        for (i, p) in panes.iter_mut().enumerate() {
+            if p.opened.is_none()
+                && let Some(s) = p.draw.surface.clone()
+                && p.failed.as_ref().is_none_or(|f| !Arc::ptr_eq(f, &s))
+            {
+                p.opened = r.open(&s);
+                if p.opened.is_none() {
+                    let on = if s.pixels.is_some() { None } else { luid_of(s.textures[0]).filter(|l| *l != r.luid) };
+                    eprintln!(
+                        "peerparty: session: copy {}'s frames (set {}, format {}) can't be drawn by the window's device{}; its window is shown instead",
+                        i + 1,
+                        s.generation,
+                        s.format,
+                        if on.is_some() { " (they're on another graphics adapter)" } else { "" }
+                    );
+                    p.failed = Some(s);
+                    p.failed_on = on;
+                    // Not the old set's last frame forever: the thumbnail takes over.
+                    if p.previous.take().is_some() {
+                        dirty = true;
+                    }
+                    if let Some(ring) = &p.draw.ring {
+                        if ring.header().set_flag(FLAG_COMPOSITOR_LIVE, false) {
+                            ring.signal_pace();
+                        }
+                        ring.header().stop_reading();
+                    }
+                }
+            }
+        }
+        // The copies' frames moved to another adapter (a splash screen on one GPU, the
+        // game on the other): with nothing drawn from this device, move to that one.
+        if panes.iter().all(|p| p.opened.is_none() && p.previous.is_none())
+            && let Some(other) = panes.iter().find_map(|p| p.failed_on).filter(|l| failed_luid != Some(*l))
+        {
+            eprintln!("peerparty: session: the copies' frames are on another graphics adapter now; the window's device moves there");
+            reset_gpu(&mut panes);
+            gpu = None;
+            prefer = Some(other);
+            set_live(shared, &panes, false);
+            set_failed(shared, &panes, false);
+            continue;
+        }
+        set_failed(shared, &panes, false);
+        // Minimized: nothing is shown, so nothing is taken, uploaded or presented.
+        if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(hwnd) } != 0 {
+            set_live(shared, &panes, false);
+            continue;
+        }
+        // Not seen: as minimized, until a test present (DXGI_PRESENT_TEST, nothing shown)
+        // says it is again. Without vsync to wait on, drawing would only spin.
+        if let Some(since) = occluded {
+            if since.elapsed() < OCCLUDED_RETRY || vcall!(r.swap, 8, fn(u32, u32) -> i32, 0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED {
+                if since.elapsed() >= OCCLUDED_RETRY {
+                    occluded = Some(std::time::Instant::now());
+                }
+                set_live(shared, &panes, false);
+                continue;
+            }
+            eprintln!("peerparty: session: the window can be seen again; drawing resumes");
+            note_all(&panes, "session: the window can be seen again; drawing resumes");
+            occluded = None;
+            dirty = true;
+        }
+        let fresh = any_fresh(&mut panes, frames);
+        set_live(shared, &panes, true);
+        if !fresh && !dirty {
+            continue;
+        }
+        if !r.waitable.is_null() {
+            let rc = unsafe { WaitForSingleObjectEx(r.waitable, 100 * sync_interval.max(1), 1) };
+            if rc != WAIT_OBJECT_0 {
+                wait_timeouts += 1;
+                // Release frame pacing right away so copies aren't throttled while the
+                // swap chain isn't signalling its latency waitable.
+                set_live(shared, &panes, false);
+                if wait_timeouts == 1 || wait_timeouts == MAX_WAIT_TIMEOUTS {
+                    let msg = format!("session: compositor frame waitable timed out (rc={rc:#x}, count={wait_timeouts})");
+                    eprintln!("peerparty: {msg}");
+                    note_all(&panes, &msg);
+                }
+                if wait_timeouts >= MAX_WAIT_TIMEOUTS {
+                    reset_gpu(&mut panes);
+                    gpu = None;
+                    failed_luid = None;
+                    set_failed(shared, &panes, false);
+                    wait_timeouts = 0;
+                }
+                continue;
+            }
+            wait_timeouts = 0;
+        }
+        // Taken once there's room (only looked at before the wait): the frame event woke
+        // this for one copy's frame, and another copy's of this same refresh, published
+        // while waiting, is drawn now. Taken only before the wait, the copy that published
+        // second each refresh had its frame drawn a refresh late, shown twice and skipped
+        // as the games' timing drifted; taken both times, each frame was copied twice.
+        let (_, take, taken) = take_frames(r, &mut panes, &mut dirty, frames);
+        let Some(rtv) = r.target(size_override) else {
+            lost += 1;
+            if lost <= 5 {
+                let msg = format!("session: the window's swap chain couldn't be resized; making a new device (time {lost})");
+                eprintln!("peerparty: {msg}");
+                note_all(&panes, &msg);
+            }
+            set_live(shared, &panes, false);
+            reset_gpu(&mut panes);
+            gpu = None;
+            failed_luid = None;
+            set_failed(shared, &panes, false);
+            continue;
+        };
+        let _drawn = r.draw_layered(rtv, &mut panes, &take, underlay.as_ref(), &underlay_cache, overlay.as_ref(), &overlay_cache, stage);
+        // IDXGISwapChain::Present (8): 0 = immediate/tearing, 1 = full, 2 = 1/2, 3 = 1/3.
+        let (interval, flags) = present_args(sync_interval, r.composition, r.allow_tearing);
+        let present_at = std::time::Instant::now();
+        let hr = vcall!(r.swap, 8, fn(u32, u32) -> i32, interval, flags);
+        if hr >= 0 {
+            if r.needs_dcomp_commit && r.dcomp_dev != 0 {
+                vcall!(r.dcomp_dev, 3, fn() -> i32); // Commit
+                r.needs_dcomp_commit = false;
+            }
+            shared.presented_size.store(((r.size.0 as u64) << 32) | (r.size.1 as u64), Ordering::Release);
+            shared.presented_rev.fetch_add(1, Ordering::Release);
+        }
+        let present_ms = present_at.elapsed().as_millis();
+        if present_ms >= PRESENT_STALL_MS {
+            stall_logs += 1;
+            if stall_logs <= 5 {
+                let msg = format!("session: compositor Present stalled for {present_ms} ms (hr={hr:#x})");
+                eprintln!("peerparty: {msg}");
+                note_all(&panes, &msg);
+            }
+        }
+        if hr < 0 {
+            set_live(shared, &panes, false);
+        }
+        if pause_on_occluded && hr == DXGI_STATUS_OCCLUDED && occluded.is_none() {
+            let msg = "session: the window can't be seen (the screen is locked, or a full-screen window covers it); nothing is drawn until it can";
+            eprintln!("peerparty: {msg}");
+            note_all(&panes, msg);
+            occluded = Some(std::time::Instant::now());
+            set_live(shared, &panes, false);
+        }
+        // Signal pace and release fences for every visible pane that produced a frame —
+        // including panes occluded by full-screen shell tabs (such as Library's 1x1 stage)
+        // whose quads were skipped — so running games keep their exact native framerate.
+        for (i, slot_opt) in take.iter().enumerate() {
+            let Some(&(slot, _)) = slot_opt.as_ref() else { continue };
+            let p = &mut panes[i];
+            if p.draw.dest.width == 0 || p.draw.dest.height == 0 {
+                continue;
+            }
+            let Some(ring) = p.draw.ring.as_ref() else { continue };
+            ring.header().presented();
+            ring.signal_pace();
+            // The previous set's frame (drawn while the new one has none), or the last
+            // frame of a set the copy has moved on from, isn't released.
+            let Some(o) = p.opened.as_mut().filter(|o| !o.pixels && taken[i]) else { continue };
+            o.released += 1;
+            vcall!(r.ctx4, 147, fn(usize, u64) -> i32, o.release, o.released);
+            ring.header().release(o.surface.generation, slot, o.released);
+        }
+        vcall!(r.ctx, 111, fn() -> ());
+        dirty = false;
+        // Each pane's frames as shown, in its copy's log now and then.
+        let now = std::time::Instant::now();
+        for (i, p) in panes.iter_mut().enumerate() {
+            let Some(o) = p.opened.as_ref() else { continue };
+            p.shown.presented(o.last.map(|(_, seq)| seq));
+            if let Some(line) = p.shown.report(now) {
+                crate::launch::note(o.surface.pid, &format!("session: player {}'s pane over the last {} s: {line}", i + 1, SHOWN_EVERY.as_secs()));
+            }
+        }
+        // DXGI_ERROR_DEVICE_REMOVED / DEVICE_RESET: start over on a new device.
+        if hr == 0x887A_0005_u32 as i32 || hr == 0x887A_0007_u32 as i32 {
+            let msg = format!("session: the window's graphics device was lost ({hr:#x}); making a new one");
+            eprintln!("peerparty: {msg}");
+            note_all(&panes, &msg);
+            set_live(shared, &panes, false);
+            reset_gpu(&mut panes);
+            gpu = None;
+            failed_luid = None;
+            set_failed(shared, &panes, false);
+        }
+    }
+    for p in &panes {
+        if let Some(r) = &p.draw.ring {
+            r.header().set_flag(FLAG_COMPOSITOR_LIVE, false);
+            r.header().set_flag(FLAG_HIDDEN, false);
+            r.signal_pace();
+            r.header().stop_reading();
+        }
+    }
+    drop(panes);
+    drop(gpu);
+}
+
+pub(super) fn set_live(shared: &Shared, panes: &[Pane], presenting: bool) {
+    let has_frame = |p: &Pane| p.shown().is_some_and(|o| o.last.is_some());
+    let any_visible = shared.session_any_visible.load(Ordering::Acquire) || panes.iter().any(|p| p.draw.dest.width > 0 && p.draw.dest.height > 0);
+    for p in panes {
+        let has_frame = has_frame(p);
+        if let Some(ring) = &p.draw.ring {
+            let visible = p.draw.dest.width > 0 && p.draw.dest.height > 0;
+            let active = presenting && has_frame && visible;
+            // Throttle only panes explicitly hidden while another pane is zoomed on screen
+            // (never while the whole session window is minimized or occluded).
+            let hidden = presenting && any_visible && !visible;
+            let was_live = ring.header().set_flag(FLAG_COMPOSITOR_LIVE, active);
+            let was_hidden = ring.header().set_flag(FLAG_HIDDEN, hidden);
+            if (was_live && !active) || (was_hidden && !hidden) {
+                ring.signal_pace();
+            }
+        }
+    }
+    // Called every frame: the list is made again only when it changed.
+    let mut l = shared.live.lock().unwrap_or_else(|e| e.into_inner());
+    if l.len() != panes.len() || l.iter().zip(panes).any(|(&was, p)| was != has_frame(p)) {
+        *l = panes.iter().map(has_frame).collect();
+    }
+}
+
+pub(super) fn set_failed(shared: &Shared, panes: &[Pane], device_failed: bool) {
+    set_failed_with_uninit(shared, panes, device_failed, false);
+}
+
+pub(super) fn set_failed_with_uninit(shared: &Shared, panes: &[Pane], device_failed: bool, uninit_gpu: bool) {
+    if shared.device_failed.load(Ordering::Acquire) != device_failed {
+        shared.device_failed.store(device_failed, Ordering::Release);
+    }
+    let is_failed = |p: &Pane| {
+        p.opened.is_none()
+            && p.previous.is_none()
+            && (p.failed.is_some()
+                || (uninit_gpu && p.draw.surface.as_ref().is_some_and(|s| s.pixels.is_none() && luid_of(s.textures[0]).is_none())))
+    };
+    let mut f = shared.failed.lock().unwrap_or_else(|e| e.into_inner());
+    if f.len() != panes.len() || f.iter().zip(panes).any(|(&was, p)| was != is_failed(p)) {
+        *f = panes.iter().map(is_failed).collect();
+    }
+}
+
