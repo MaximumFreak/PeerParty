@@ -4,6 +4,7 @@ use super::renderer::Renderer;
 use super::*;
 
 impl Renderer {
+    #[cfg(test)]
     pub(super) fn draw(&mut self, rtv: usize, panes: &mut [Pane], take: &[Option<(usize, u64)>]) -> Vec<(usize, usize)> {
         let empty = crate::host::gpu_egui::EguiTextureCache::default();
         self.draw_layered(rtv, panes, take, None, &empty, None, &empty, None)
@@ -448,4 +449,3 @@ impl Drop for ToastTex {
         release(self.tex);
     }
 }
-

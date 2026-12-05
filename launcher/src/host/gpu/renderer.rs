@@ -520,8 +520,6 @@ impl Renderer {
         (self.rtv != 0).then_some(self.rtv)
     }
 
-    #[cfg(test)]
-
     /// A pixel pane's frame in `slot` (sequence `seq`) uploaded, unless it already is.
     pub(super) fn upload(&self, o: &mut Opened, slot: usize, seq: u32) {
         let Some(p) = o.surface.pixels.as_ref().filter(|_| o.uploaded != Some((slot, seq))) else { return };
@@ -579,4 +577,3 @@ impl Renderer {
         Some(o)
     }
 }
-
