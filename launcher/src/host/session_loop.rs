@@ -1,0 +1,844 @@
+use std::time::{Duration, Instant};
+
+use peerparty_protocol::ipc::HostMsg;
+
+use super::*;
+
+impl SessionHost {
+    pub(super) fn run(mut self) {
+        // When the next whole tick is due. The raw input of a moving mouse wakes the wait
+        // up to a thousand times a second: before then, with no overlay open and no key
+        // or button changed, only the keyboards and mice are published (`kbm_tick`).
+        let mut due = Instant::now();
+        let mut others = self.input.kbm_others();
+        while self.step(&mut due, &mut others) {}
+        self.finish();
+    }
+
+    /// Runs one non-blocking/bounded-wait step of the session host loop. Returns `false`
+    /// once every game copy in the session has exited.
+    pub(crate) fn step(&mut self, due: &mut Instant, others: &mut u64) -> bool {
+        let open = self.any_open() || self.shell_active();
+        let now = Instant::now();
+        if open || now >= *due {
+            *due = now + Duration::from_millis(self.tick_wait(open).into());
+        }
+        if self.wait(due.saturating_duration_since(now).as_millis() as u32) {
+            return false;
+        }
+        let o = self.input.kbm_others();
+        if !open && o == *others && Instant::now() < *due {
+            if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.kbm_tick())) {
+                self.tick_failed(e);
+            }
+            return true;
+        }
+        *others = o;
+        // The next wait starts over from its full length, as after any tick.
+        *due = Instant::now();
+        if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.tick())) {
+            self.tick_failed(e);
+        }
+        true
+    }
+
+    /// Tears down input capture, direct routing, and flushes saved preferences after a session ends.
+    pub(crate) fn finish(mut self) {
+        self.input.set_direct_routing(input_hub::DirectRouting::default());
+        input::capture(false);
+        input::watch_hotkeys(&[]);
+        self.saver.finish();
+    }
+
+    /// A tick panicked: said (the first few times) in the focused copy's log.
+    pub(super) fn tick_failed(&mut self, e: Box<dyn std::any::Any + Send>) {
+        self.panics += 1;
+        if self.panics <= 3 {
+            let what = e.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| e.downcast_ref::<String>().cloned()).unwrap_or_default();
+            self.cur().send(&HostMsg::Note { text: format!("overlay: the overlay's host failed a tick ({what}); it carries on") });
+        }
+    }
+
+    /// Screen-space pane projection of `focus` (with live-OS-pointer flag and foreground
+    /// status), for in-process hardware `GetCursorPos` and one-shot `SetCursorPos` warps.
+    pub(super) fn focus_pane_projection(&self, focus: Option<usize>, front: bool) -> peerparty_protocol::input_shm::PaneProjection {
+        let Some(c) = self.compositor.as_ref() else {
+            return peerparty_protocol::input_shm::PaneProjection::default();
+        };
+        let overlay_open = self.panes.get(self.focus).is_some_and(|p| p.visible) || self.shell_active();
+        let hwnd = focus.map_or_else(|| c.hwnd(), |f| c.hwnd_for_pane(f));
+        let comp_front = front && !overlay_open && !self.kbm_off && hwnd != 0 && desktop::in_front(std::process::id());
+        match focus {
+            Some(f) => c.pane_projection(f, true, comp_front),
+            None => peerparty_protocol::input_shm::PaneProjection { compositor_hwnd: hwnd, ..Default::default() },
+        }
+    }
+
+    /// Between ticks: forward queued mouse/key messages first (so a pane-switching click
+    /// updates focus and `cursor_screen` is up to date), publish keyboards and mice to
+    /// SHM, and apply any instant cursor shape/visibility/confinement update signalled
+    /// via `WM_APP_CURSOR`.
+    pub(super) fn kbm_tick(&mut self) {
+        self.forward_queued_input();
+        let front = self.in_front();
+        let focus = self.compositor.as_ref().map(|_| self.focus).filter(|_| front && !self.kbm_off && !self.shell_active() && !self.panes[self.focus].visible);
+        let multi_mouse = self.multi_mouse_active();
+        // When `multi_mouse` is active, OS mouse forwarding is disabled so `combined_excluding`
+        // uses unpinned Raw Input mouse client coordinates instead of `cursor_screen`.
+        let focus_cursor = if multi_mouse {
+            None
+        } else {
+            focus.and_then(|f| self.compositor.as_ref().and_then(|c| c.cursor_screen(f)))
+        };
+        let focus_pane = self.focus_pane_projection(focus, front);
+        self.sync_direct_routing(front);
+        self.input.publish_kbm_profiles(&mut self.instances, &self.profiles, focus, multi_mouse, focus_cursor, focus_pane);
+        if self.compositor.as_ref().is_some_and(|c| c.take_cursor_dirty()) {
+            self.update_pointer(front);
+        }
+    }
+
+    /// How long the loop waits before its next tick (ms).
+    pub(super) fn tick_wait(&self, open: bool) -> u32 {
+        let last_frame = if self.shell_ui.is_visible() {
+            self.shell_ui.last_frame
+        } else if self.layout_studio.active {
+            self.layout_studio.last_frame
+        } else {
+            self.panes[self.focus].render.last_frame
+        };
+        if self.shell_ui.is_animating() {
+            // Smooth 60+ fps zoom-out / zoom-in easing curve.
+            return 8;
+        }
+        if open && input::pending() {
+            // Input waits: the next frame as soon as the last one is far enough behind.
+            FRAME_GAP.saturating_sub(last_frame.elapsed()).as_millis() as u32
+        } else if self.shell_ui.is_visible() && !self.shell_ui.is_dirty() && !self.any_open() {
+            // Settled in-game shell: halve idle polling to ~30 Hz (keeping gamepad response
+            // snappy) while honoring any earlier scheduled wakeup (e.g. toast fade-out).
+            let cap = Duration::from_millis(33);
+            let wait = match self.shell_ui.next_wakeup() {
+                Some(at) => at.saturating_duration_since(Instant::now()).min(cap),
+                None => cap,
+            };
+            wait.as_millis().clamp(1, 33) as u32
+        } else if open || self.panes.iter().any(|p| p.overlay.has_toasts()) {
+            16
+        } else if self.compositor.is_some() && self.in_front() {
+            // 60 Hz in split-screen so brief taps claiming seats and virtual pad updates
+            // stay snappy.
+            16
+        } else if self.in_front() {
+            33
+        } else {
+            // Often enough to see a Home / Guide press that can't open the overlay
+            // (`why_not_open`).
+            50
+        }
+    }
+
+    /// Waits up to `ms` on the first copy still running, handing the host's windows
+    /// their messages meanwhile, then looks at the others. True once every copy has
+    /// ended.
+    pub(super) fn wait(&mut self, ms: u32) -> bool {
+        let Some(first) = self.instances.iter().position(|i| !i.gone) else { return true };
+        let ended = match self.instances[first].ended() {
+            Some(e) => desktop::wait(e, ms),
+            None => {
+                std::thread::sleep(Duration::from_millis(ms.into()));
+                false
+            }
+        };
+        if ended {
+            self.instances[first].end();
+        }
+        let mut any_ended = ended;
+        for inst in self.instances.iter_mut().skip(first + 1) {
+            any_ended |= !inst.gone && inst.check_ended();
+        }
+        if self.instances.iter().all(|i| i.gone) {
+            return true;
+        }
+        if any_ended {
+            self.panes_stale = true;
+            for i in 0..self.instances.len() {
+                if self.instances[i].gone {
+                    self.hide(i);
+                }
+            }
+            if self.instances[self.focus].gone {
+                // The keyboard goes to a copy still running.
+                let next = self.instances.iter().position(|i| !i.gone).unwrap_or(0);
+                self.set_focus(next);
+            }
+        }
+        false
+    }
+
+    /// The focused copy.
+    pub(super) fn cur(&self) -> &InstanceConn {
+        &self.instances[self.focus]
+    }
+
+    /// Whether some copy's overlay is open.
+    pub(super) fn any_open(&self) -> bool {
+        self.panes.iter().any(|p| p.visible)
+    }
+
+    /// The copy in front: while a session's window is in front, the copy in its focused
+    /// pane; otherwise the copy whose own window is in front.
+    pub(super) fn front_copy(&self) -> Option<usize> {
+        if let Some(c) = self.compositor.as_ref().filter(|c| c.hwnd() != 0)
+            && desktop::in_front(std::process::id())
+        {
+            let i = c.focused();
+            if self.instances.get(i).is_some_and(|i| !i.gone) {
+                return Some(i);
+            }
+        }
+        self.instances.iter().position(|i| i.in_front())
+    }
+
+    /// Whether the game is on screen: the focused copy is the one in front (a session's
+    /// other copies are on screen with it, in their panes).
+    pub(super) fn in_front(&self) -> bool {
+        self.front_copy() == Some(self.focus)
+    }
+
+    /// Each copy's window: in front as it opened, or since (`Front`). A split-screen
+    /// session's only; a copy alone follows the front as before.
+    pub(super) fn note_fronts(&mut self) {
+        if self.compositor.is_none() || self.instances.len() <= 1 {
+            return;
+        }
+        let fg = desktop::foreground().pid;
+        for k in 0..self.instances.len() {
+            let inst = &mut self.instances[k];
+            if inst.gone {
+                continue;
+            }
+            let was = inst.front;
+            inst.front = was.next(inst.pid == fg);
+            if inst.front == instance::Front::Opened && was == instance::Front::Never && k != self.focus {
+                let text = format!(
+                    "session: player {}'s window came to the front as it opened: the keyboard and mouse stay with player {} (click a pane, or Ctrl+Alt+1-4, to move them)",
+                    k + 1,
+                    self.focus + 1
+                );
+                inst.send(&HostMsg::Note { text: text.clone() });
+                self.instances[self.focus].send(&HostMsg::Note { text });
+            }
+        }
+    }
+
+    /// Copy `i`'s window is in front only because it just opened (`Front::Opened`).
+    pub(super) fn opened_in_front(&self, i: usize) -> bool {
+        self.instances.get(i).is_some_and(|c| c.in_front() && c.front == instance::Front::Opened)
+    }
+
+    /// The PC's keyboard and mouse go to copy `i` (and its overlay) from now on.
+    pub(super) fn set_focus(&mut self, i: usize) {
+        self.set_focus_inner(i, true);
+    }
+
+    pub(super) fn set_focus_inner(&mut self, i: usize, activate: bool) {
+        if i >= self.instances.len() || i == self.focus {
+            return;
+        }
+        let prev = self.focus;
+        self.focus = i;
+        if let Some(exe) = crate::platform::process_exe(self.instances[i].pid) {
+            self.firewall.set_exe(exe);
+        }
+        if let Some(c) = self.compositor.as_mut() {
+            c.focus_pane(i);
+            if activate {
+                c.activate_pane(i, &self.instances);
+            }
+        }
+        self.pointer_to_focus = true;
+        self.update_capture();
+        if self.instances.len() > 1 {
+            let text = format!("session: keyboard and mouse focus moved from player {} to player {}", prev + 1, i + 1);
+            self.instances[i].send(&HostMsg::Note { text });
+        }
+    }
+
+    /// The keyboard and mouse are taken from the games while the focused copy's overlay
+    /// or Layout Studio is open (and neither Game Bar nor a foreground popup is over it);
+    /// another copy's open overlay is worked with its player's controller alone.
+    pub(super) fn update_capture(&self) {
+        let overlay = self.panes[self.focus].visible;
+        let shell = self.shell_active() && !self.shell_unfocused;
+        input::capture((overlay || shell) && !self.under_gamebar);
+    }
+
+    /// Releases or restores low-level input capture while the Unified Shell stays visible
+    /// underneath a foreground popup (e.g. a startup dialog during launch).
+    pub(super) fn set_shell_unfocused(&mut self, unfocused: bool) {
+        if self.shell_unfocused == unfocused {
+            return;
+        }
+        self.shell_unfocused = unfocused;
+        if !unfocused {
+            let _ = input::take();
+            let pad_btns = self.studio_pad().buttons;
+            self.shell_ui.sync_pad_held(pad_btns);
+            if let Some(mon0) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| c.monitors().first().copied().unwrap_or_else(|| c.bounds())) {
+                self.shell_ui.sync_cursor_rel((mon0.width, mon0.height), current_cursor_rel_to(mon0));
+            }
+        }
+        self.update_capture();
+    }
+
+
+    /// Smart ready-gate launch staggering: spawns the next queued split-screen copy once
+    /// the latest running copy is ready (first frame / viewport + short settle floor, or
+    /// fallback timeout), or drops the queue immediately if the session is closing.
+    pub(super) fn stagger_tick(&mut self) {
+        if self.pending_spawns.is_empty() || self.spawner.is_none() {
+            return;
+        }
+        if self.closing_since.is_some() {
+            self.pending_spawns.clear();
+            return;
+        }
+        // If copy 0 died right after launch, don't pile on copies 2..N.
+        if self.instances.first().is_some_and(|i| i.gone) && self.started.elapsed() < SMART_STAGGER_ABORT_WINDOW {
+            self.pending_spawns.clear();
+            return;
+        }
+        let now = Instant::now();
+        let ready = match self.stagger {
+            StaggerMode::Fixed(0) => true,
+            StaggerMode::Fixed(secs) => self.last_spawned_at.elapsed() >= Duration::from_secs(secs.into()),
+            StaggerMode::Smart => {
+                let Some(last) = self.instances.last() else { return };
+                if last.gone || last.surface.is_some() || self.last_spawned_at.elapsed() >= SMART_STAGGER_MAX {
+                    true
+                } else if last.best_hwnd() != 0 || last.viewport.as_ref().is_some_and(|v| v.width > 0 && v.height > 0) {
+                    let since = *self.stagger_ready_at.get_or_insert(now);
+                    since.elapsed() >= SMART_STAGGER_WINDOW_SETTLE
+                } else {
+                    false
+                }
+            }
+        };
+        if !ready {
+            return;
+        }
+        let Some(slot) = self.pending_spawns.pop_front() else { return };
+        let pane = self.compositor.as_ref().and_then(|c| c.screen_pane(slot as usize));
+        let virt = self.compositor.as_ref().and_then(|c| c.virtual_size(slot as usize));
+        let mut initial_snap = self.input.initial_snapshot_for_slot(slot as usize, &self.profiles, &self.seat_map);
+        if initial_snap.pane.compositor_hwnd == 0
+            && let Some(c) = self.compositor.as_ref()
+        {
+            initial_snap.pane.compositor_hwnd = c.hwnd_for_pane(slot as usize);
+        }
+        let result = self.spawner.as_mut().expect("checked")(slot, pane, virt, Some(initial_snap));
+        self.last_spawned_at = now;
+        self.stagger_ready_at = None;
+        match result {
+            Ok(launch) => {
+                let input = launch.input;
+                let mut conn = InstanceConn::new(launch.spec, launch.process, launch.pid, launch.pipe);
+                conn.input = launch.input_block;
+                conn.stop = launch.stop;
+                conn.make_input_block();
+                let event = self.compositor.as_ref().and_then(|c| c.frame_event_for(slot as usize));
+                let draws = self.compositor.as_ref().is_some_and(|c| c.draws_frames());
+                if draws {
+                    conn.make_ring(self.pixels);
+                    conn.set_sync(self.sync_frames);
+                    conn.set_fps_cap(self.fps_cap, self.sync_frames);
+                    conn.send_capture(event.as_deref());
+                }
+                let seat_idx = self.instances.len();
+                self.instances.push(conn);
+                let mut pane_ov = PaneOverlay::new(self.game_title.clone());
+                if self.prefs.toasts {
+                    self.pending_seat_toasts.retain(|(s, name)| {
+                        if *s == seat_idx {
+                            pane_ov.overlay.toast(crate::t!("toast.pad_connected", name = name.as_str()), crate::t!("toast.pad_connected_detail", n = seat_idx + 1));
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                }
+                self.panes.push(pane_ov);
+                if seat_idx < self.inputs.len() {
+                    self.inputs[seat_idx] = input;
+                } else {
+                    self.inputs.push(input);
+                }
+                if seat_idx >= self.kbm_player.len() {
+                    self.kbm_player.resize(seat_idx + 1, false);
+                }
+                self.total_count = self.total_count.max(self.instances.len());
+                self.rebuild_seat_map();
+                if self.profiles.get(seat_idx).is_some_and(|p| p.is_kbm_only() || p.has_pinned_kbm()) {
+                    self.kbm_off = false;
+                }
+                self.refresh_hints();
+                self.panes_stale = true;
+                self.layout_studio.dirty = true;
+            }
+            Err(e) => {
+                eprintln!("peerparty: session: couldn't start player {}: {e}", slot + 1);
+                self.pending_spawns.clear();
+            }
+        }
+    }
+
+
+    /// Where the overlay or a toast goes for copy `i`: copy `i`'s pane of a session's
+    /// window, else copy `i`'s own window.
+    pub(super) fn pane_rect(&mut self, i: usize) -> Option<Rect> {
+        if let Some(c) = self.compositor.as_ref().filter(|c| c.hwnd() != 0) {
+            let b = c.pane_bounds(i);
+            let p = c.display_panes().get(i).copied().filter(|p| p.width > 100 && p.height > 100)?;
+            let (w, h) = (i32::try_from(p.width).unwrap_or(i32::MAX), i32::try_from(p.height).unwrap_or(i32::MAX));
+            let (left, top) = (b.x.saturating_add(p.x), b.y.saturating_add(p.y));
+            return Some(Rect { left, top, right: left.saturating_add(w), bottom: top.saturating_add(h) });
+        }
+        self.instances.get_mut(i)?.game_rect()
+    }
+
+    /// The focused copy's pane or window.
+    pub(super) fn game_rect(&mut self) -> Option<Rect> {
+        self.pane_rect(self.focus)
+    }
+
+    pub(super) fn tick(&mut self) {
+        input::heartbeat();
+        // Forward queued mouse/key messages and publish KBM immediately before controller
+        // polling and window maintenance so clicks and moves never stall behind a full tick.
+        if !self.any_open() && !self.shell_active() {
+            self.kbm_tick();
+        }
+        // Poll controllers before handling hook messages: when the game opens the
+        // overlay on a controller button press (its own Invite button), `show()` must
+        // see that button already down in `pad_prev` so `gather()` doesn't fire Row 0
+        // on the very first frame.
+        self.poll_pads();
+        self.messages();
+        self.reload_prefs();
+        self.note_fronts();
+        if let Some(i) = self.front_copy().filter(|&i| i != self.focus) {
+            // In composited split screen, keyboard focus moves only by explicit user
+            // action (clicking a pane, Ctrl+Alt+1-9, or overlay/Layout Studio) — never
+            // silently when a background copy opens a Win32 dialog or steals foreground.
+            if self.compositor.is_none() && !self.opened_in_front(i) {
+                self.set_focus(i);
+            }
+        }
+        self.session_tick();
+        self.stagger_tick();
+        if self.audio_refresh.elapsed() >= Duration::from_secs(2) {
+            self.audio_refresh = Instant::now();
+            self.audio.refresh();
+        }
+        self.firewall_tick();
+        let front = self.in_front();
+        self.track_focus(front);
+        self.watch_keyboard(front);
+        // Game Bar opens over the whole screen: check every active session monitor so
+        // Game Bar over any pane on any monitor counts too.
+        let gamebar = if !front {
+            false
+        } else if let Some(c) = self.compositor.as_ref().filter(|c| c.hwnd() != 0) {
+            let rects: Vec<Rect> = c.monitors().iter().map(|b| {
+                let (w, h) = (i32::try_from(b.width).unwrap_or(i32::MAX), i32::try_from(b.height).unwrap_or(i32::MAX));
+                Rect { left: b.x, top: b.y, right: b.x.saturating_add(w), bottom: b.y.saturating_add(h) }
+            }).collect();
+            rects.into_iter().any(|r| self.gamebar.open(Some(r)))
+        } else {
+            let rect = self.game_rect();
+            self.gamebar.open(rect)
+        };
+        if gamebar != self.under_gamebar {
+            self.under_gamebar = gamebar;
+            self.gamebar_changed(gamebar);
+        }
+        let was_focus_open = self.panes[self.focus].visible;
+        for i in 0..self.panes.len() {
+            if !self.panes[i].visible {
+                continue;
+            }
+            if !front {
+                self.hide(i);
+            } else if self.instances[i].unseen.too_long(self.instances[i].ingame, Instant::now()) {
+                // Open, holding the keyboard, mouse and controllers, and on no screen:
+                // to the player the game has frozen. Close, and say why where it can
+                // be read (the log; a toast once the game leaves fullscreen).
+                self.instances[i].send(&HostMsg::Note { text: "overlay: closed again: it was to be drawn inside the game's frames (the game is fullscreen, or drawing is set to in-game) and the game's graphics API isn't one PeerParty draws into".into() });
+                self.hide(i);
+                self.panes[i].overlay.toast(crate::t!("toast.cant_draw"), crate::t!("toast.cant_draw_detail"));
+            } else if gamebar {
+                // Game Bar has the controller, keyboard and mouse. Buttons pressed in
+                // it don't act here once it closes.
+                let pad = self.pane_pad(i);
+                let nav = &mut self.panes[i].nav;
+                nav.pad_prev = pad;
+                nav.repeat.reset();
+            } else {
+                self.frame_open(i);
+            }
+        }
+        let focus_just_closed = was_focus_open && !self.panes[self.focus].visible;
+        let shell_front = front && desktop::in_front(std::process::id());
+        if self.shell_ui.is_visible() {
+            let fg = if !shell_front { Some(desktop::foreground()) } else { None };
+            let fg_is_gamebar = fg.as_ref().is_some_and(|f| is_gamebar_pid(f.pid));
+            let guide_grace = self.shell_opened_by_guide_at.is_some_and(|t| t.elapsed() < Duration::from_millis(600));
+            if gamebar || fg_is_gamebar {
+                // Game Bar popped up (e.g. from the same Xbox Guide press): keep the shell
+                // open underneath and pause input until Game Bar closes.
+                let pad_btns = self.studio_pad().buttons;
+                self.shell_ui.sync_pad_held(pad_btns);
+                if fg_is_gamebar && !self.under_gamebar {
+                    self.under_gamebar = true;
+                    self.gamebar_changed(true);
+                }
+            } else if !shell_front && (guide_grace || self.shell_ui.is_auto_zoom_pending() || self.closing_since.is_some()) {
+                // Brief foreground blip right after pressing Xbox Guide, while a booting
+                // game copy pops up a startup dialog/splash, or while the session is shutting
+                // down: keep the shell visible underneath, but release low-level input capture
+                // so the foreground popup gets the real mouse and keyboard immediately.
+                self.set_shell_unfocused(true);
+                let pad_btns = self.studio_pad().buttons;
+                self.shell_ui.sync_pad_held(pad_btns);
+                if self.shell_ui.is_auto_zoom_pending() || self.closing_since.is_some() {
+                    self.frame_shell(false);
+                }
+            } else if !shell_front {
+                let who = fg.map(|f| format!("{} (pid {})", fg_process_label(f.pid, f.none), f.pid)).unwrap_or_else(|| "unknown".into());
+                self.finish_shell_close(&format!("lost foreground to {who}"));
+            } else {
+                self.set_shell_unfocused(false);
+                if !self.pads.homes.is_empty() {
+                    crate::launch::shell_note("shell: Home/Guide pressed while open (ignored — Guide only opens, never closes)");
+                }
+                self.frame_shell(true);
+            }
+        } else if self.layout_studio.active {
+            let fg_is_gamebar = !shell_front && is_gamebar_pid(desktop::foreground().pid);
+            if gamebar || fg_is_gamebar {
+                // Pause while Game Bar is over us.
+            } else if !shell_front {
+                self.close_layout_studio();
+            } else {
+                self.frame_studio();
+            }
+        }
+        if front && self.prefs.overlay && !gamebar && !self.shell_active() {
+            // The game doesn't get the opening hotkeys (input.rs `watch_hotkeys`).
+            let vks: Vec<u32> = self.hotkeys().iter().filter(|(on, _)| *on).map(|(_, vk)| *vk).collect();
+            input::watch_hotkeys(&vks);
+            if focus_just_closed {
+                let _ = input::take_hotkey();
+                self.nav.keys_down = [true; 4];
+            } else {
+                self.check_open();
+            }
+        } else {
+            input::watch_hotkeys(&[]);
+            if !self.shell_active() {
+                self.why_not_open(front, gamebar);
+            }
+            // A Home or hotkey still down when the game comes back to the front (Guide
+            // closing Game Bar) isn't a press.
+            self.input.pads().hold_home();
+            self.nav.keys_down = [true; 4];
+        }
+        for i in 0..self.panes.len() {
+            self.release_pads(i);
+        }
+        self.frame_toasts();
+        let open: Vec<bool> = self.panes.iter().map(|p| p.visible || self.shell_active()).collect();
+        let pads_held: Vec<bool> = self.panes.iter().map(|p| !p.visible && p.nav.pads_held.is_some()).collect();
+        // The keyboard and mouse are the focused player's only while the session is in
+        // front, Unified Shell / Layout Studio is closed, and keyboard/mouse input to games is enabled.
+        let focus = self.compositor.as_ref().map(|_| self.focus).filter(|_| front && !self.kbm_off && !self.shell_active());
+        let virtual_cursors = self.multi_mouse_active();
+        let focus_cursor = if virtual_cursors {
+            None
+        } else {
+            self.compositor.as_ref().and_then(|c| c.cursor_screen(self.focus))
+        };
+        let focus_pane = self.focus_pane_projection(focus, front);
+        self.sync_direct_routing(front);
+        self.input.publish_session_profiles(&mut self.instances, &self.profiles, &self.seat_map, &open, &pads_held, focus, virtual_cursors, focus_cursor, focus_pane);
+        if let Some(c) = self.compositor.as_ref() {
+            let _ = c.take_cursor_dirty();
+        }
+        self.update_pointer(front);
+    }
+
+
+    /// Every overlay draws its next frame whole (the panes moved or changed size).
+    pub(super) fn redraw_all(&mut self) {
+        for p in &mut self.panes {
+            p.render.dirty = true;
+        }
+    }
+
+    /// A split-screen session's window: a click on a pane focuses its copy, its keys
+    /// switch the layout, zoom and focus, and the copies are told their panes when they
+    /// changed.
+    pub(super) fn session_tick(&mut self) {
+        let shell_on = self.shell_active();
+        let Some(c) = self.compositor.as_mut() else { return };
+        if c.tick() {
+            self.panes_stale = true;
+        }
+        let window_close = c.take_close_requested();
+        let close_all = CLOSE_ASKED.swap(false, std::sync::atomic::Ordering::AcqRel);
+        if window_close || close_all {
+            let how = if window_close { "the session's window was closed" } else { "Close all in PeerParty's window" };
+            if self.closing_since.is_none() {
+                c.close_instances(&self.instances, how);
+                self.closing_since = Some(Instant::now());
+            } else if !self.ended_all {
+                // Asked again while they close: ended now.
+                self.ended_all = true;
+                c.terminate_instances(&self.instances, &format!("{how} again while closing"));
+            }
+        } else if !self.ended_all && self.closing_since.is_some_and(|t| t.elapsed() >= CLOSE_WAIT) {
+            self.ended_all = true;
+            c.terminate_instances(&self.instances, &format!("still running {} s after being asked to close", CLOSE_WAIT.as_secs()));
+        }
+        let click = c.take_click_with_monitor();
+        let clicked_pane = if self.kbm_off || shell_on { None } else { click.and_then(|(m, x, y)| c.pane_at_on(m, x, y)) };
+        let has_kbm = self.profiles.iter().any(InstanceInputs::wants_shared_kbm_focus);
+        let mut focus = clicked_pane.filter(|&i| !(has_kbm && self.inputs.get(i).is_some_and(SlotInput::is_controller)));
+        // A focus asked for by Ctrl+Alt+1–9: said in that pane (outside a zoom nothing on
+        // screen changes, so the keys seemed to do nothing).
+        let mut keyed: Option<usize> = None;
+        let mut toggle_studio = false;
+        let ours = c.hwnd() != 0 && desktop::in_front(std::process::id());
+        let held = ours || self.instances.iter().any(|i| i.in_front());
+        let chord = held && ctrl_alt(down);
+        for (k, vk) in SESSION_KEYS.iter().enumerate() {
+            let d = chord && down(*vk);
+            if d && !self.nav.session_keys[k] {
+                match k {
+                    0 => {
+                        c.cycle_layout();
+                        let text = format!("session: the {} layout", c.layout().as_str());
+                        self.instances[self.focus].send(&HostMsg::Note { text });
+                        if self.shell_ui.is_visible() {
+                            self.shell_ui.studio.set_slots(c.slots().to_vec());
+                        }
+                        if self.layout_studio.active {
+                            self.layout_studio.set_slots(c.slots().to_vec());
+                        }
+                        self.panes_stale = true;
+                    }
+                    1 => {
+                        c.set_zoomed(!c.zoomed());
+                        let text = if c.zoomed() {
+                            format!("session: player {}'s pane zoomed onto the whole window: its game is told the window's size", c.focused() + 1)
+                        } else {
+                            format!("session: back to the {} layout from the zoom", c.layout().as_str())
+                        };
+                        crate::launch::note(self.instances[c.focused()].pid, &text);
+                        self.panes_stale = true;
+                    }
+                    20 => {
+                        toggle_studio = true;
+                    }
+                    21 | 22 => {
+                        focus = Some(9);
+                        keyed = Some(9);
+                    }
+                    23 | 24 => {
+                        let len = self.instances.len();
+                        if len > 1 {
+                            let step = if k == 24 { 1 } else { len - 1 };
+                            for offset in 1..=len {
+                                let cand = (self.focus + offset * step) % len;
+                                if !self.instances[cand].gone {
+                                    focus = Some(cand);
+                                    keyed = Some(cand);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    n => {
+                        let i = (n - 2) % 9;
+                        focus = Some(i);
+                        keyed = Some(i);
+                    }
+                }
+            }
+            self.nav.session_keys[k] = d;
+        }
+        if let Some(i) = keyed {
+            let pid = self.instances.get(self.focus).map_or(0, |inst| inst.pid);
+            match self.instances.get(i) {
+                Some(inst) if !inst.gone => crate::launch::note(inst.pid, &format!("session: Ctrl+Alt+{}: player {}'s pane has the keyboard and mouse", i + 1, i + 1)),
+                _ => crate::launch::note(pid, &format!("session: Ctrl+Alt+{}: there's no player {} in this session", i + 1, i + 1)),
+            }
+        }
+        if let Some(i) = focus.filter(|&i| i < self.instances.len() && !self.instances[i].gone) {
+            let was_kbm_off = self.kbm_off;
+            if keyed == Some(i) {
+                self.kbm_off = false;
+            }
+            if i != self.focus {
+                // `set_focus` updates `c.focus_pane(i)` and activates the pane once; never
+                // re-post WM_ACTIVATE on clicks inside the already-focused pane (an
+                // activation message arriving while a mouse button is down in SHM causes
+                // SDL2 to treat the click as a focus-only click and swallow its release).
+                self.set_focus(i);
+                self.panes_stale = true;
+            } else if keyed == Some(i) && was_kbm_off {
+                if let Some(c) = self.compositor.as_ref() {
+                    c.activate_pane(i, &self.instances);
+                }
+            }
+            if keyed == Some(i) && self.prefs.toasts {
+                self.panes[i].overlay.toast(crate::t!("toast.kbm_here", n = i + 1), crate::t!("toast.kbm_here_detail"));
+            }
+        }
+        for inst in &mut self.instances {
+            if inst.refresh_window() {
+                self.panes_stale = true;
+            }
+        }
+        if std::mem::take(&mut self.panes_stale) {
+            if let Some(c) = self.compositor.as_mut() {
+                c.sync_instances(&mut self.instances);
+                for (i, inst) in self.instances.iter_mut().enumerate() {
+                    if !inst.gone {
+                        let ev = c.frame_event_for(i);
+                        inst.sync_capture_event(ev.as_deref());
+                    }
+                }
+            }
+            self.redraw_all();
+            self.close_hidden_overlays();
+        }
+        if toggle_studio {
+            if self.shell_ui.is_visible() {
+                if self.shell_ui.tab == shell_ui::ShellTab::Layout {
+                    self.close_shell("Ctrl+Alt+E");
+                } else {
+                    self.shell_ui.tab = shell_ui::ShellTab::Layout;
+                }
+            } else if self.layout_studio.active {
+                self.close_layout_studio();
+            } else {
+                self.open_layout_studio();
+            }
+        }
+        let pending: Vec<u32> = self.pending_spawns.iter().copied().collect();
+        if let Some(c) = self.compositor.as_mut() {
+            c.maintain(&self.instances, &pending);
+            // What changed in the panes, into each copy's log (a pane whose copy hasn't
+            // started yet: player 1's).
+            for (i, line) in c.take_notes() {
+                if let Some(inst) = self.instances.get(i).or(self.instances.first()) {
+                    crate::launch::note(inst.pid, &line);
+                }
+            }
+        }
+        self.forward_queued_input();
+    }
+
+    /// The keyboard and mouse messages the session's window got, to the focused copy's
+    /// window (a click on another pane focuses it). Between ticks too: a game that moves
+    /// its cursor by its window's mouse messages got them only every tick (33 ms), in
+    /// bursts, and its cursor lagged and stepped behind the mouse.
+    pub(super) fn forward_queued_input(&mut self) {
+        let overlay_open = self.panes[self.focus].visible || self.shell_active();
+        let any_pinned_kb = self.profiles.iter().enumerate().any(|(i, p)| {
+            !self.instances.get(i).is_some_and(|inst| inst.gone)
+                && p.mode != InstanceInputMode::WatchOnly
+                && matches!(p.keyboard, KbmDeviceBinding::Pinned(_))
+        });
+        let focus_kb_shared = self.profiles.get(self.focus).is_none_or(|p| {
+            p.mode != InstanceInputMode::WatchOnly && p.keyboard == KbmDeviceBinding::Shared
+        });
+        let focus_ms_shared = self.profiles.get(self.focus).is_none_or(|p| {
+            p.mode != InstanceInputMode::WatchOnly && p.mouse == KbmDeviceBinding::Shared
+        });
+        let forward_kb = !overlay_open && !self.kbm_off && !any_pinned_kb && focus_kb_shared;
+        let forward_mouse = !overlay_open && !self.kbm_off && !self.multi_mouse_active() && focus_ms_shared;
+        let can_click: Vec<bool> = (0..self.instances.len()).map(|i| self.click_can_focus(i)).collect();
+        let clicked_focus = match self.compositor.as_mut() {
+            Some(c) => c.forward_input(self.focus, forward_kb, forward_mouse, &can_click, &self.instances),
+            None => None,
+        };
+        if let Some(i) = clicked_focus.filter(|&i| i != self.focus && i < self.instances.len() && !self.instances[i].gone) {
+            // `forward_input` already activated pane `i` before posting the button-down
+            // message; don't post a second WM_ACTIVATE after the click.
+            self.set_focus_inner(i, false);
+        }
+    }
+
+    /// An open overlay on a pane the session's window doesn't show now (another pane is
+    /// zoomed) closes: left open, it would hold its player's controller and keep showing
+    /// over the zoomed pane.
+    pub(super) fn close_hidden_overlays(&mut self) {
+        let Some(c) = self.compositor.as_ref() else { return };
+        let shown = c.display_panes();
+        for i in 0..self.panes.len() {
+            let hidden = shown.get(i).is_none_or(|p| p.width <= 100 || p.height <= 100);
+            if hidden && self.panes[i].visible {
+                self.instances[i].send(&HostMsg::Note { text: format!("overlay: closed: player {}'s pane isn't shown (another pane is zoomed)", i + 1) });
+                self.hide(i);
+            }
+        }
+    }
+
+    /// The size of copy `i`'s overlay canvas over `r` (its pane on screen): the game's
+    /// frames' when it's drawn inside them (the session's window shows them scaled into
+    /// the pane, letterboxed), else the pane's.
+    pub(super) fn canvas_size(&self, i: usize, r: &Rect) -> (usize, usize) {
+        let pane = (usize::try_from(r.right - r.left).unwrap_or(0), usize::try_from(r.bottom - r.top).unwrap_or(0));
+        if !self.use_ingame_for(i) {
+            return pane;
+        }
+        match self.instances[i].viewport.as_ref().filter(|v| v.width > 100 && v.height > 100) {
+            Some(v) => (v.width as usize, v.height as usize),
+            None => pane,
+        }
+    }
+
+    /// The controller kind whose button pictures copy `i`'s overlay shows: its own
+    /// player's controller in a split-screen session, else the one last used.
+    pub(super) fn pane_styles(&mut self) -> Vec<pad::Style> {
+        let pads = self.input.pads();
+        let last = pads.style;
+        if self.compositor.is_none() || self.instances.len() <= 1 {
+            return vec![last; self.panes.len()];
+        }
+        let seats = pads.seat_info();
+        (0..self.panes.len())
+            .map(|i| {
+                self.seat_map
+                    .get(i)
+                    .and_then(|ports| ports.iter().find_map(|&flat| seats.get(flat).and_then(|s| s.as_ref())))
+                    .map_or(last, |s| s.style)
+            })
+            .collect()
+    }
+
+    /// The buttons down when copy `i`'s overlay closed: once they're up, the game gets
+    /// its controllers back. While it's open, the ones down when it opened: once they're
+    /// up, the game's HID controllers are held at a report with them up.
+    pub(super) fn release_pads(&mut self, i: usize) {
+        let Some(since) = self.panes[i].nav.pads_held else { return };
+        if pads_let_go(self.pane_pad(i), since, Instant::now()) {
+            self.panes[i].nav.pads_held = None;
+            self.instances[i].send(&HostMsg::PadsHeld { on: false });
+        }
+    }
+
+}

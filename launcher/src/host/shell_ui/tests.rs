@@ -1,0 +1,867 @@
+    use super::*;
+    use super::inputs::{layout_pane_chips, next_unassigned_pane, step_target_pane};
+    use super::chrome::draw_gpu_cursor;
+
+    #[test]
+    fn stage_rect_lerps_cleanly_between_fullscreen_and_framed_modes() {
+        let screen = vec2(1920.0, 1080.0);
+        let full = compute_stage_rect(screen, ShellTab::Players, 0.0);
+        assert_eq!(full, Rect::from_min_size(Pos2::ZERO, screen));
+
+        let inputs = compute_stage_rect(screen, ShellTab::Inputs, 1.0);
+        assert!(inputs.left() > 0.0 && inputs.top() > TOP_BAR_H);
+        assert!(inputs.width() < screen.x * 0.70 && inputs.width() > screen.x * 0.45);
+        // Preserves 16:9 monitor aspect ratio accurately.
+        let ratio = inputs.width() / inputs.height();
+        assert!((ratio - 16.0 / 9.0).abs() < 0.02, "ratio={ratio}");
+
+        let players = compute_stage_rect(screen, ShellTab::Players, 1.0);
+        let settings = compute_stage_rect(screen, ShellTab::Settings, 1.0);
+        assert_eq!(players, settings, "Players and Settings share the generous right-side panel geometry");
+        assert!(players.width() < inputs.width(), "Players/Settings give a wider right panel than compact Inputs");
+
+        let layout = compute_stage_rect(screen, ShellTab::Layout, 1.0);
+        assert!(layout.width() > inputs.width(), "Layout tab should give a wider hero stage than side-panel tabs");
+        assert!(layout.top() >= TOP_BAR_H + 60.0);
+
+        let mid = compute_stage_rect(screen, ShellTab::Players, 0.5);
+        assert!(mid.width() < full.width() && mid.width() > players.width());
+    }
+
+    #[test]
+    fn shell_ui_renders_all_six_unified_tabs_and_animates_open_close() {
+        let mut shell = ShellUi::new(true);
+        let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
+        shell.open(ShellTab::Performance, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, Some((600, 400)), 0, true);
+        assert!(shell.is_visible());
+        assert_eq!(shell.stage_t, 1.0);
+        assert_eq!(shell.cursor, pos2(600.0, 400.0));
+
+        let info = StudioInfo {
+            screen: (1920, 1080),
+            monitor_count: 2,
+            players: vec![],
+            keyboard: Some(0),
+            zoomed: None,
+            sync: StudioSync::Full,
+            pictures: vec![None],
+        };
+        let view = ShellSessionView {
+            game_name: "Test Co-op".into(),
+            player_count: 2,
+            monitor_count: 2,
+            render_scale: 100,
+            upscale: true,
+            ..Default::default()
+        };
+        let perf = PerfSnapshot::default();
+        assert_eq!(ShellTab::tabs(true).len(), 6);
+        for &tab in ShellTab::tabs(true) {
+            shell.tab = tab;
+            let (_, layer, stage_px) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0, true);
+            assert!(layer.is_some(), "tab {tab:?} should emit a GPU layer");
+            assert!(stage_px.is_some(), "tab {tab:?} should emit a stage rect");
+            if let Some((_, mut td)) = layer {
+                td.clear();
+            }
+        }
+        let close_actions = shell.begin_close(&info);
+        assert!(close_actions.iter().any(|a| matches!(a, ShellAction::Resume)));
+        assert!(!shell.is_visible());
+    }
+
+    #[test]
+    fn players_tab_renders_live_session_overlay_features_and_room_settings() {
+        crate::i18n::set("en");
+        let mut shell = ShellUi::new(true);
+        let slots = vec![
+            PaneSlot::new(peerparty_protocol::session::NormRect::from_f32(0.0, 0.0, 0.5, 1.0)),
+            PaneSlot::new(peerparty_protocol::session::NormRect::from_f32(0.5, 0.0, 0.5, 1.0)),
+        ];
+        shell.open(ShellTab::Players, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, Some((900, 400)), 0, true);
+        let info = StudioInfo {
+            screen: (1920, 1080),
+            monitor_count: 1,
+            players: vec![],
+            keyboard: Some(0),
+            zoomed: None,
+            sync: StudioSync::Full,
+            pictures: vec![None, None],
+        };
+        let mut game = crate::host::ui::GameState::from_json(&serde_json::json!({
+            "t": "state",
+            "me": {"id": "p1", "name": "Alice", "ip": "10.240.0.1"},
+            "peers": [
+                {"id": "lan1", "name": "Casey", "status": "In lobby", "with_me": false, "ip": "192.168.1.25", "same_build": true, "via": "lan"},
+                {"id": "pub1", "name": "Morgan", "status": "Playing", "with_me": false, "same_build": true, "via": "public", "fp": "ABCD-1234"},
+                {"id": "srv1", "name": "Frontier Dedicated", "status": "", "with_me": false, "ip": "192.168.1.50", "server": true, "via": "lan"}
+            ],
+            "lobby": {"id": "ROOM9", "kind": "photon.room", "max": 4, "members": [{"id": "p1", "name": "Alice", "owner": true}]},
+            "can_invite": true,
+            "codes": true,
+            "sdks": ["Steam", "Photon"],
+            "internet": [{"mode": "public", "online": true, "nat": "hole-punch friendly", "dht_nodes": 24, "found": 1, "peers": [{"name": "Morgan", "rtt_ms": 32, "ipv6": true}]}]
+        }));
+        game.voice_in_use = true;
+        let view = ShellSessionView {
+            game_name: "Starlight Co-op".into(),
+            player_count: 2,
+            total_players: 2,
+            players: vec![
+                ShellPlayerRow {
+                    index: 0,
+                    name: "Alice".into(),
+                    gone: false,
+                    visual_state: PaneVisualState::GpuLive,
+                    muted: false,
+                    zoomed: false,
+                    monitor: 0,
+                    input_label: "Keyboard + Mouse".into(),
+                    has_pad: false,
+                    pad_pressed: false,
+                },
+                ShellPlayerRow {
+                    index: 1,
+                    name: "Bob".into(),
+                    gone: false,
+                    visual_state: PaneVisualState::Starting,
+                    muted: true,
+                    zoomed: false,
+                    monitor: 0,
+                    input_label: "Controller".into(),
+                    has_pad: true,
+                    pad_pressed: false,
+                },
+            ],
+            invites: vec![
+                ShellInviteRow {
+                    copy_idx: 0,
+                    seq: 1,
+                    from: "lan1".into(),
+                    name: "Casey".into(),
+                    kind: "invited you".into(),
+                    code: String::new(),
+                },
+                ShellInviteRow {
+                    copy_idx: 1,
+                    seq: 2,
+                    from: "pub1".into(),
+                    name: "Morgan".into(),
+                    kind: String::new(),
+                    code: "XY77".into(),
+                },
+            ],
+            game,
+            firewall: Some(crate::host::ui::Firewall {
+                title: "Windows Firewall blocks game.exe".into(),
+                detail: "Other players can't connect to you.".into(),
+            }),
+            monitor_count: 1,
+            render_scale: 100,
+            upscale: true,
+            ..Default::default()
+        };
+        assert!(view.has_alerts());
+        let perf = PerfSnapshot::default();
+        let (_, layer, stage_px) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        assert!(layer.is_some());
+        assert!(stage_px.is_some());
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+    }
+
+    #[test]
+    fn players_tab_command_centre_deduplicates_local_peers_and_tracks_multi_copy_alerts() {
+        crate::i18n::set("en");
+        let mut shell = ShellUi::new(true);
+        let slots = vec![
+            PaneSlot::new(peerparty_protocol::session::NormRect::from_f32(0.0, 0.0, 0.5, 1.0)),
+            PaneSlot::new(peerparty_protocol::session::NormRect::from_f32(0.5, 0.0, 0.5, 1.0)),
+        ];
+        shell.open(ShellTab::Players, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, Some((900, 400)), 0, true);
+        let info = StudioInfo {
+            screen: (1920, 1080),
+            monitor_count: 1,
+            players: vec![],
+            keyboard: Some(0),
+            zoomed: None,
+            sync: StudioSync::Full,
+            pictures: vec![None, None],
+        };
+        let copy0 = crate::host::ui::GameState::from_json(&serde_json::json!({
+            "t": "state",
+            "me": {"id": "p1", "name": "Timber", "ip": "10.251.9.41"},
+            "peers": [
+                {"id": "p2_peer", "name": "Timber2", "status": "In menu", "with_me": false, "ip": "10.251.9.42", "this_pc": true, "same_build": true, "via": "lan"},
+                {"id": "osrv1", "name": "Cloud Arena", "status": "", "with_me": false, "server": true, "via": "public", "fp": "CAFE-BEEF"}
+            ],
+            "can_invite": true,
+            "codes": true
+        }));
+        let mut copy1 = crate::host::ui::GameState::from_json(&serde_json::json!({
+            "t": "state",
+            "me": {"id": "p2", "name": "Timber2", "ip": "10.251.9.42"},
+            "peers": [
+                {"id": "p1_peer", "name": "Timber", "status": "In lobby", "with_me": false, "ip": "10.251.9.41", "this_pc": true, "same_build": true, "via": "lan"}
+            ],
+            "lobby": {"id": "ABCD", "kind": "photon.room", "max": 4, "members": [{"id": "p2", "name": "Timber2", "owner": true}]},
+            "codes": true
+        }));
+        copy1.other_version = 1;
+        let view = ShellSessionView {
+            game_name: "Test Co-op".into(),
+            player_count: 2,
+            total_players: 2,
+            focus_copy: 1,
+            players: vec![
+                ShellPlayerRow {
+                    index: 0,
+                    name: "Timber".into(),
+                    gone: false,
+                    visual_state: PaneVisualState::GpuLive,
+                    muted: false,
+                    zoomed: false,
+                    monitor: 0,
+                    input_label: String::new(),
+                    has_pad: false,
+                    pad_pressed: false,
+                },
+                ShellPlayerRow {
+                    index: 1,
+                    name: "Timber2".into(),
+                    gone: false,
+                    visual_state: PaneVisualState::GpuLive,
+                    muted: false,
+                    zoomed: false,
+                    monitor: 0,
+                    input_label: String::new(),
+                    has_pad: false,
+                    pad_pressed: false,
+                },
+            ],
+            game: copy0.clone(),
+            copies: vec![copy0, copy1],
+            monitor_count: 1,
+            render_scale: 100,
+            upscale: true,
+            ..Default::default()
+        };
+        assert!(view.has_alerts(), "alerts on copy 1 must surface via has_alerts()");
+        let perf = PerfSnapshot::default();
+        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        assert!(layer.is_some());
+        assert_eq!(shell.active_copy, 1, "active_copy should initialize to focus_copy on open");
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+    }
+
+    #[test]
+    fn launch_mode_starts_framed_on_players_tab_and_cancels_auto_zoom_on_tab_switch() {
+        let mut shell = ShellUi::new(true);
+        let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
+        shell.open_launching(slots, StudioSync::Full, true, (1920, 1080), 1.0, 1.0, Some((600, 400)), 0);
+        assert!(shell.is_visible());
+        assert_eq!(shell.tab, ShellTab::Players);
+        assert_eq!(shell.stage_t, 1.0);
+        assert!(shell.auto_zoom_pending);
+        assert!(shell.is_animating());
+
+        let info = StudioInfo {
+            screen: (1920, 1080),
+            monitor_count: 1,
+            players: vec![],
+            keyboard: Some(0),
+            zoomed: None,
+            sync: StudioSync::Full,
+            pictures: vec![None],
+        };
+        let view = ShellSessionView {
+            game_name: "Test Co-op".into(),
+            player_count: 2,
+            total_players: 2,
+            monitor_count: 1,
+            render_scale: 100,
+            upscale: true,
+            ..Default::default()
+        };
+        let perf = PerfSnapshot::default();
+        // Switching away from Session cancels auto-zoom so user stays in the shell uninterrupted.
+        shell.tab = ShellTab::Layout;
+        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        assert!(!shell.auto_zoom_pending);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+    }
+
+    #[test]
+    fn unfocused_shell_ignores_input_and_syncs_cursor_on_return() {
+        let mut shell = ShellUi::new(true);
+        let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
+        shell.open_launching(slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, Some((200, 150)), 0);
+        let info = StudioInfo {
+            screen: (1920, 1080),
+            monitor_count: 1,
+            players: vec![],
+            keyboard: Some(0),
+            zoomed: None,
+            sync: StudioSync::Full,
+            pictures: vec![None],
+        };
+        let view = ShellSessionView {
+            game_name: "Test Co-op".into(),
+            player_count: 2,
+            total_players: 2,
+            monitor_count: 1,
+            render_scale: 100,
+            upscale: true,
+            ..Default::default()
+        };
+        let perf = PerfSnapshot::default();
+        // While unfocused (a startup dialog owns foreground), gamepad Back/B must not close the shell.
+        let b_pad = StudioPad { buttons: crate::host::pad::BACK, ..StudioPad::default() };
+        let (acts, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, b_pad, &info, &view, &perf, true, 0, false);
+        assert!(acts.is_empty());
+        assert!(shell.is_visible());
+        assert!(shell.opening);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        // Returning focus re-syncs the software cursor to the real cursor position.
+        shell.sync_cursor_rel((1920, 1080), Some((960, 540)));
+        assert_eq!(shell.cursor, pos2(960.0, 540.0));
+    }
+
+    #[test]
+    fn pane_placeholders_map_strictly_inside_stage_rect_at_125_dpi() {
+        let ppp = 1.25f32;
+        let screen_pt = vec2(3440.0 / ppp, 1440.0 / ppp);
+        let stage = compute_stage_rect(screen_pt, ShellTab::Players, 1.0);
+        let left_slot = PaneSlot::new(peerparty_protocol::session::NormRect::from_f32(0.0, 0.0, 0.5, 1.0));
+        let right_slot = PaneSlot::new(peerparty_protocol::session::NormRect::from_f32(0.5, 0.0, 0.5, 1.0));
+
+        let left = map_slot_to_stage(&left_slot, stage);
+        let right = map_slot_to_stage(&right_slot, stage);
+
+        assert!(stage.contains_rect(left), "left={left:?} stage={stage:?}");
+        assert!(stage.contains_rect(right), "right={right:?} stage={stage:?}");
+        assert!((left.right() - right.left()).abs() < 0.01);
+        assert!((left.width() + right.width() - stage.width()).abs() < 0.5);
+        assert!((left.height() - stage.height()).abs() < 0.5);
+        assert!((right.height() - stage.height()).abs() < 0.5);
+    }
+
+    #[test]
+    fn gpu_cursor_renders_all_contextual_icons() {
+        let ctx = egui::Context::default();
+        let icons = [
+            egui::CursorIcon::Default,
+            egui::CursorIcon::PointingHand,
+            egui::CursorIcon::Text,
+            egui::CursorIcon::Crosshair,
+            egui::CursorIcon::ResizeHorizontal,
+            egui::CursorIcon::ResizeVertical,
+            egui::CursorIcon::ResizeNwSe,
+            egui::CursorIcon::ResizeNeSw,
+            egui::CursorIcon::Grab,
+            egui::CursorIcon::Grabbing,
+        ];
+        for icon in icons {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                draw_gpu_cursor(ui.ctx(), pos2(120.0, 80.0), icon);
+            });
+            assert!(!out.shapes.is_empty(), "icon {icon:?} should emit cursor shapes");
+            out.textures_delta.clear();
+        }
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            draw_gpu_cursor(ui.ctx(), pos2(120.0, 80.0), egui::CursorIcon::None);
+        });
+        assert!(out.shapes.is_empty(), "CursorIcon::None should emit no cursor shapes");
+        out.textures_delta.clear();
+    }
+
+    fn sample_inputs_view() -> (Vec<PaneSlot>, StudioInfo, ShellSessionView) {
+        let slots = vec![
+            PaneSlot::new(peerparty_protocol::session::NormRect::from_f32(0.0, 0.0, 0.5, 1.0)),
+            PaneSlot::new(peerparty_protocol::session::NormRect::from_f32(0.5, 0.0, 0.5, 1.0)),
+        ];
+        let info = StudioInfo {
+            screen: (1920, 1080),
+            monitor_count: 1,
+            players: vec![],
+            keyboard: Some(0),
+            zoomed: None,
+            sync: StudioSync::Full,
+            pictures: vec![None, None],
+        };
+        let view = ShellSessionView {
+            game_name: "Starlight Co-op".into(),
+            player_count: 2,
+            total_players: 2,
+            monitor_count: 1,
+            render_scale: 100,
+            upscale: true,
+            inputs_ready: true,
+            players: vec![
+                ShellPlayerRow {
+                    index: 0,
+                    name: "Alice".into(),
+                    gone: false,
+                    visual_state: PaneVisualState::GpuLive,
+                    muted: false,
+                    zoomed: false,
+                    monitor: 0,
+                    input_label: "Keyboard + Mouse".into(),
+                    has_pad: false,
+                    pad_pressed: false,
+                },
+                ShellPlayerRow {
+                    index: 1,
+                    name: "Bob".into(),
+                    gone: false,
+                    visual_state: PaneVisualState::GpuLive,
+                    muted: false,
+                    zoomed: false,
+                    monitor: 0,
+                    input_label: "Xbox Controller".into(),
+                    has_pad: true,
+                    pad_pressed: false,
+                },
+            ],
+            profiles: vec![InstanceInputs::auto(), InstanceInputs::auto()],
+            kbm_devices: vec![
+                KbmDeviceInfo {
+                    key: 0x1111,
+                    token: "kb:0000000000001111".into(),
+                    kind: KbmKind::Keyboard,
+                    label: "Mechanical Keyboard".into(),
+                    badge: "USB".into(),
+                    active: true,
+                    last_activity: "W".into(),
+                },
+                KbmDeviceInfo {
+                    key: 0x2222,
+                    token: "mouse:0000000000002222".into(),
+                    kind: KbmKind::Mouse,
+                    label: "Optical Mouse".into(),
+                    badge: "USB".into(),
+                    active: false,
+                    last_activity: String::new(),
+                },
+            ],
+            pad_devices: vec![DeviceInfo {
+                id: "xinput:0".into(),
+                label: "Wireless Gamepad #1".into(),
+                badge: "XInput #1".into(),
+                kind: crate::host::pad::DeviceKind::Gamepad,
+                style: Style::Xbox,
+                active: false,
+            }],
+            seated_pads: vec![vec![], vec!["Wireless Gamepad #1".into()]],
+            ..Default::default()
+        };
+        (slots, info, view)
+    }
+
+    #[test]
+    fn inputs_tab_renders_categorized_devices_and_dimmed_live_panes() {
+        let mut shell = ShellUi::new(true);
+        let (slots, info, view) = sample_inputs_view();
+        shell.open(ShellTab::Inputs, slots, StudioSync::Full, true, (1920, 1080), 1.0, 1.0, Some((200, 200)), 0, true);
+        shell.stage_t = 1.0;
+
+        let perf = PerfSnapshot::default();
+        let (acts, layer, stage_px) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        assert!(acts.is_empty());
+        assert!(layer.is_some());
+        assert!(stage_px.is_some());
+        assert_eq!(shell.pane_rects.len(), 2, "both dimmed live panes should be registered");
+        assert!(shell.pane_rects[0].1.max.x <= shell.pane_rects[1].1.min.x + 1.0);
+        assert!(shell.inputs_any_active, "active keyboard should keep Touch-to-Identify pulse alive");
+        assert!(shell.is_animating());
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+    }
+
+    #[test]
+    fn inputs_tab_drag_drop_assigns_to_pane_and_snaps_back_on_miss() {
+        let mut shell = ShellUi::new(true);
+        let (slots, info, view) = sample_inputs_view();
+        shell.open(ShellTab::Inputs, slots, StudioSync::Full, true, (1920, 1080), 1.0, 1.0, Some((1500, 300)), 0, true);
+        shell.stage_t = 1.0;
+        let perf = PerfSnapshot::default();
+        // Initial frame populates `pane_rects`.
+        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        let p2_center = shell.pane_rects[1].1.center();
+        let kb = StageDevice::Keyboard { key: 0x1111, label: "Mechanical Keyboard".into() };
+
+        // Simulate active sidebar drag released directly onto P2's dimmed live pane.
+        shell.input_drag = Some(InputDrag {
+            device: kb.clone(),
+            from_pane: None,
+            origin: pos2(1500.0, 300.0),
+            start_pos: pos2(1500.0, 300.0),
+            ghost_pos: p2_center,
+            picked_at: Some(Instant::now()),
+            active: true,
+        });
+        shell.cursor = p2_center;
+        shell.pointer_down = false;
+        let mut actions = Vec::new();
+        let stage_rect = compute_stage_rect(vec2(1920.0, 1080.0), ShellTab::Inputs, 1.0);
+        shell.draw_inputs_stage_overlay(&shell.ctx.clone(), stage_rect, 1.0, &info, &view, p2_center, false, false, true, false, &mut actions);
+        assert!(
+            actions.iter().any(|a| matches!(a, ShellAction::AssignInputDevice { target: 1, device } if device == &kb)),
+            "dropping onto P2 should emit AssignInputDevice"
+        );
+        assert_eq!(shell.drop_ripples.len(), 1, "drop should spawn an expanding ripple");
+
+        // Simulate active sidebar drag released outside all panes -> snap-back animation.
+        shell.input_drag = Some(InputDrag {
+            device: kb.clone(),
+            from_pane: None,
+            origin: pos2(1500.0, 300.0),
+            start_pos: pos2(1500.0, 300.0),
+            ghost_pos: pos2(1600.0, 900.0),
+            picked_at: Some(Instant::now()),
+            active: true,
+        });
+        actions.clear();
+        shell.draw_inputs_stage_overlay(&shell.ctx.clone(), stage_rect, 1.0, &info, &view, pos2(1600.0, 900.0), false, false, true, false, &mut actions);
+        assert!(actions.is_empty(), "missing all panes from sidebar should not assign");
+        assert_eq!(shell.snap_backs.len(), 1, "miss should trigger smooth snap-back");
+    }
+
+    #[test]
+    fn inputs_tab_controller_pick_step_assign_and_cancel_flow() {
+        let mut shell = ShellUi::new(true);
+        let (slots, info, view) = sample_inputs_view();
+        shell.open(ShellTab::Inputs, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, None, 0, false);
+        let perf = PerfSnapshot::default();
+        // Frame 1: focus lands on first device card (Mechanical Keyboard).
+        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        // Frame 2: press South (A) on focused device card -> enters pane-targeting mode on P1 (0).
+        let pad_a = StudioPad { buttons: crate::host::pad::SOUTH, connected: true, ..StudioPad::default() };
+        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.1, pad_a, &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        assert!(shell.selected_device.is_some(), "pressing A on device card should pick it up");
+        assert_eq!(shell.pad_target_pane, Some(0), "initial target should be unassigned P1");
+
+        // Release A, then press Right on D-pad -> target moves to P2 (1).
+        let pad_idle = StudioPad { connected: true, ..StudioPad::default() };
+        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.2, pad_idle, &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        let pad_right = StudioPad { buttons: crate::host::pad::RIGHT, connected: true, ..StudioPad::default() };
+        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.3, pad_right, &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        assert_eq!(shell.pad_target_pane, Some(1), "D-pad Right should move halo to P2");
+
+        // Press B (East) -> cancels pane-targeting mode WITHOUT closing the shell!
+        let pad_b = StudioPad { buttons: crate::host::pad::EAST, connected: true, ..StudioPad::default() };
+        let (acts, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.4, pad_b, &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        assert!(acts.is_empty());
+        assert!(shell.opening, "B while targeting must cancel targeting, not close shell");
+        assert!(shell.pad_target_pane.is_none());
+        assert!(shell.selected_device.is_none());
+
+        // Pick again and press A -> assigns to P2!
+        let kb = StageDevice::Keyboard { key: 0x1111, label: "Mechanical Keyboard".into() };
+        shell.selected_device = Some(kb.clone());
+        shell.pad_target_pane = Some(1);
+        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.5, pad_idle, &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        let (acts, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.6, pad_a, &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        assert!(
+            acts.iter().any(|a| matches!(a, ShellAction::AssignInputDevice { target: 1, device } if device == &kb)),
+            "pressing A in pane-targeting mode should assign device to targeted pane"
+        );
+        assert!(shell.pad_target_pane.is_none());
+        assert!(shell.selected_device.is_none());
+    }
+
+    #[test]
+    fn inputs_tab_quick_assign_pills_toggle_assign_and_unassign() {
+        let mut shell = ShellUi::new(true);
+        let (slots, info, mut view) = sample_inputs_view();
+        shell.open(ShellTab::Inputs, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, Some((200, 200)), 0, true);
+        let perf = PerfSnapshot::default();
+        let kb = StageDevice::Keyboard { key: 0x1111, label: "Mechanical Keyboard".into() };
+        let (tok, _) = kb.name_entry();
+
+        // Render twice so egui ScrollArea / Area layout settles before reading P1 pill rect.
+        for t in [1.0, 1.05] {
+            shell.dirty = true;
+            let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, t, StudioPad::default(), &info, &view, &perf, true, 0, true);
+            if let Some((_, mut td)) = layer {
+                td.clear();
+            }
+        }
+        let p1_rect = shell
+            .ctx
+            .data(|d| d.get_temp::<Rect>(egui::Id::unique(("shell-inputs-pill", &tok, 0usize))))
+            .expect("P1 quick-assign pill rect recorded");
+
+        // Click P1 pill when unassigned -> emits AssignInputDevice { target: 0 }.
+        let mut actions = Vec::new();
+        let click_at = |shell: &mut ShellUi, view: &ShellSessionView, pos: Pos2, t0: f64, actions: &mut Vec<ShellAction>| {
+            let stage_rect = compute_stage_rect(vec2(1920.0, 1080.0), ShellTab::Inputs, 1.0);
+            for (dt, down, pressed, released) in [(0.0, false, false, false), (0.05, true, true, false), (0.10, false, false, true)] {
+                let mut evs = vec![egui::Event::PointerMoved(pos)];
+                if pressed || released {
+                    evs.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: down,
+                        modifiers: Modifiers::NONE,
+                    });
+                }
+                let raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0))),
+                    time: Some(t0 + dt),
+                    focused: true,
+                    events: evs,
+                    ..Default::default()
+                };
+                let mut out = shell.ctx.clone().run_ui(raw, |ui| {
+                    let mut sa = Vec::new();
+                    let mut ask_close = false;
+                    shell.draw_shell(ui, vec2(1920.0, 1080.0), stage_rect, &info, view, &perf, Style::Xbox, false, pos, down, pressed, released, false, &mut sa, actions, &mut ask_close);
+                });
+                out.textures_delta.clear();
+            }
+        };
+        click_at(&mut shell, &view, p1_rect.center(), 1.2, &mut actions);
+        assert!(
+            actions.iter().any(|a| matches!(a, ShellAction::AssignInputDevice { target: 0, device } if device == &kb)),
+            "clicking unassigned P1 pill should emit AssignInputDevice"
+        );
+
+        // Apply assignment to view and click P1 pill again -> emits UnassignInputDevice { target: 0 }.
+        crate::ui::input_stage::assign_device_to_instance(&mut view.profiles, 0, &kb);
+        actions.clear();
+        click_at(&mut shell, &view, p1_rect.center(), 1.6, &mut actions);
+        assert!(
+            actions.iter().any(|a| matches!(a, ShellAction::UnassignInputDevice { target: 0, device } if device == &kb)),
+            "clicking already-assigned P1 pill should toggle/unassign it"
+        );
+    }
+
+    #[test]
+    fn inputs_tab_single_esc_cancels_drag_or_selection_without_closing_shell() {
+        let mut shell = ShellUi::new(true);
+        let (slots, _, _) = sample_inputs_view();
+        shell.open(ShellTab::Inputs, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, Some((200, 200)), 0, true);
+        let kb = StageDevice::Keyboard { key: 0x1111, label: "Mechanical Keyboard".into() };
+
+        // Active drag: calling handle_esc_dismiss twice with the same `esc_handled` guard
+        // (simulating both `esc_now` polling and `Input::Key { vk: 0x1B }` arriving on one tick)
+        // must cancel only the drag and leave the shell open.
+        shell.input_drag = Some(InputDrag {
+            device: kb.clone(),
+            from_pane: None,
+            origin: pos2(1500.0, 300.0),
+            start_pos: pos2(1500.0, 300.0),
+            ghost_pos: pos2(900.0, 400.0),
+            picked_at: Some(Instant::now()),
+            active: true,
+        });
+        let mut esc_handled = false;
+        let mut events = Vec::new();
+        let mut close_reason = None;
+        shell.handle_esc_dismiss(&mut esc_handled, false, false, false, true, &mut events, &mut close_reason);
+        shell.handle_esc_dismiss(&mut esc_handled, false, false, false, false, &mut events, &mut close_reason);
+        assert!(shell.input_drag.is_none(), "Esc should cancel active drag");
+        assert!(close_reason.is_none(), "single Esc press must not cascade into closing shell");
+
+        // Selected device + pane targeting: same single-Esc guard cancels only targeting.
+        shell.selected_device = Some(kb);
+        shell.pad_target_pane = Some(0);
+        esc_handled = false;
+        shell.handle_esc_dismiss(&mut esc_handled, false, false, false, true, &mut events, &mut close_reason);
+        shell.handle_esc_dismiss(&mut esc_handled, false, false, false, false, &mut events, &mut close_reason);
+        assert!(shell.selected_device.is_none());
+        assert!(shell.pad_target_pane.is_none());
+        assert!(close_reason.is_none(), "single Esc press must not close shell while clearing selection");
+    }
+
+    #[test]
+    fn inputs_tab_keyboard_pane_targeting_arrows_and_enter() {
+        let mut shell = ShellUi::new(true);
+        let (slots, info, view) = sample_inputs_view();
+        shell.open(ShellTab::Inputs, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, None, 0, false);
+        let perf = PerfSnapshot::default();
+        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        let kb = StageDevice::Keyboard { key: 0x1111, label: "Mechanical Keyboard".into() };
+        shell.selected_device = Some(kb.clone());
+        shell.pad_target_pane = Some(0);
+
+        let mut actions = Vec::new();
+        // Right arrow (0x27) steps from P1 (0) to P2 (1).
+        assert!(shell.handle_inputs_targeting_key(0x27, &view, &mut actions));
+        assert_eq!(shell.pad_target_pane, Some(1));
+        assert!(actions.is_empty());
+
+        // Enter (0x0D) commits assignment to P2 (1) and clears targeting.
+        assert!(shell.handle_inputs_targeting_key(0x0D, &view, &mut actions));
+        assert!(
+            actions.iter().any(|a| matches!(a, ShellAction::AssignInputDevice { target: 1, device } if device == &kb)),
+            "Enter in keyboard pane-targeting mode should assign device to targeted pane"
+        );
+        assert!(shell.pad_target_pane.is_none());
+        assert!(shell.selected_device.is_none());
+    }
+
+    #[test]
+    fn step_target_pane_stays_on_single_visible_pane() {
+        let only_p2 = vec![(1usize, Rect::from_min_size(pos2(20.0, 60.0), vec2(800.0, 450.0)))];
+        assert_eq!(step_target_pane(1, crate::host::pad::RIGHT, &only_p2, 4), 1);
+        assert_eq!(step_target_pane(0, crate::host::pad::LEFT, &only_p2, 4), 1);
+        let kb = StageDevice::Keyboard { key: 0x1111, label: "KB".into() };
+        let profiles = vec![InstanceInputs::auto(); 4];
+        assert_eq!(next_unassigned_pane(&profiles, &kb, 4, &only_p2), 1);
+    }
+
+    #[test]
+    fn open_launching_warmup_passes_produce_deltas_and_final_layer() {
+        let mut shell = ShellUi::new(true);
+        let (slots, info, view) = sample_inputs_view();
+        shell.open_launching(slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, None, 0);
+        let perf = PerfSnapshot::default();
+        let mut saw_font_delta = false;
+        for pass in 0..3 {
+            shell.mark_dirty();
+            let (actions, frame, stage_px) = shell.tick(
+                (1920, 1080),
+                1.0,
+                1.0,
+                1.0 + pass as f64 * 0.016,
+                StudioPad::default(),
+                &info,
+                &view,
+                &perf,
+                true,
+                0,
+                pass == 2,
+            );
+            assert!(actions.is_empty());
+            assert!(stage_px.is_some());
+            let (layer, mut delta) = frame.expect("marked-dirty launching pass must emit a GPU layer");
+            assert!(!layer.shapes.is_empty());
+            if !delta.set.is_empty() {
+                saw_font_delta = true;
+            }
+            delta.clear();
+        }
+        assert!(saw_font_delta, "offscreen warm-up passes should emit initial font/texture deltas");
+    }
+
+    #[test]
+    fn tracked_modifier_keys_drive_current_modifiers_for_shift_tab_close() {
+        let mut shell = ShellUi::new(true);
+        assert!(!shell.current_modifiers().shift);
+        shell.shift_down = true;
+        assert!(shell.current_modifiers().shift, "tracked Shift state must be visible to Shift+Tab close even when OS key_down is false");
+        shell.ctrl_down = true;
+        assert!(shell.current_modifiers().ctrl);
+        shell.alt_down = true;
+        assert!(shell.current_modifiers().alt);
+        shell.shift_down = false;
+        assert!(!shell.current_modifiers().shift);
+    }
+
+    #[test]
+    fn inputs_tab_controller_nav_skips_player_mini_pills() {
+        let mut shell = ShellUi::new(true);
+        let (slots, info, view) = sample_inputs_view();
+        shell.open(ShellTab::Inputs, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, None, 0, false);
+        let perf = PerfSnapshot::default();
+        let mut t = 1.0;
+        // Frame 1 & 2: panel-first focus lands on the first device card (Mechanical Keyboard).
+        for _ in 0..2 {
+            let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, t, StudioPad::default(), &info, &view, &perf, true, 0, true);
+            if let Some((_, mut td)) = layer {
+                td.clear();
+            }
+            t += 0.05;
+        }
+        let kb = StageDevice::Keyboard { key: 0x1111, label: "Mechanical Keyboard".into() };
+        let mouse = StageDevice::Mouse { key: 0x2222, label: "Optical Mouse".into() };
+        assert_eq!(shell.focused_device, Some(kb), "initial panel-first focus should land on first device card");
+
+        // Press D-pad Down once: must step straight to the second device card, never onto P1/P2 pills.
+        let down = StudioPad { connected: true, buttons: crate::host::pad::DOWN, ..StudioPad::default() };
+        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, t, down, &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        t += 0.05;
+        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, t, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        assert_eq!(
+            shell.focused_device,
+            Some(mouse),
+            "D-pad Down should skip mouse-only P1..PN pills and move directly to the next device card"
+        );
+    }
+
+    #[test]
+    fn layout_pane_chips_adapts_between_horizontal_rows_and_vertical_stack() {
+        // Wide pane with 2 chips that fit side-by-side -> 1 horizontal row.
+        let rows = layout_pane_chips(&[180.0, 160.0], 520.0, 8.0);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0], vec![(0, 180.0), (1, 160.0)]);
+
+        // Wide pane with 3 chips where first 2 fit on row 1 and 3rd wraps -> 2 rows.
+        let rows = layout_pane_chips(&[180.0, 170.0, 190.0], 400.0, 8.0);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], vec![(0, 180.0), (1, 170.0)]);
+        assert_eq!(rows[1], vec![(2, 190.0)]);
+
+        // Narrow pane (< 320) -> vertical stack (1 chip per row).
+        let rows = layout_pane_chips(&[120.0, 120.0], 280.0, 8.0);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], vec![(0, 120.0)]);
+        assert_eq!(rows[1], vec![(1, 120.0)]);
+
+        // Wide pane but long chip labels that don't fit side-by-side -> vertical stack.
+        let rows = layout_pane_chips(&[260.0, 240.0], 420.0, 8.0);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], vec![(0, 260.0)]);
+        assert_eq!(rows[1], vec![(1, 240.0)]);
+    }

@@ -1,0 +1,386 @@
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Foundation::{HWND, RECT};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+use super::dwm::{PaneState, client_size, contain_window, dialog_spot, is_above, keep_behind, pane_labels};
+use super::HostWindow;
+use crate::host::compositor::{HIDDEN, MonitorBounds, PaneRect};
+use crate::host::desktop;
+use crate::host::instance::InstanceConn;
+
+/// Decides where foreground focus should go after one or more tracked game dialogs
+/// closed: to the first remaining open dialog `(hwnd, Some(pane))`, or back to the
+/// compositor `(compositor, None)` once the last dialog closes. Never steals focus from
+/// an unrelated app (`!fg_orphaned`).
+pub(in super::super) fn dialog_closed_focus(
+    had: &[usize],
+    alive: &[(usize, usize)],
+    fg: usize,
+    fg_orphaned: bool,
+    compositor: usize,
+) -> Option<(usize, Option<usize>)> {
+    let any_closed = had.iter().any(|d| !alive.iter().any(|(_, a)| a == d));
+    if !any_closed {
+        return None;
+    }
+    if let Some(&(pane, next)) = alive.first() {
+        if alive.iter().any(|(_, a)| *a == fg) {
+            return None;
+        }
+        if fg_orphaned || fg == compositor {
+            return Some((next, Some(pane)));
+        }
+        return None;
+    }
+    if fg != compositor && fg_orphaned {
+        Some((compositor, None))
+    } else {
+        None
+    }
+}
+
+/// Whether foreground window `fg` is an orphaned focus target after a modal dialog
+/// dismissed: no window (`NULL`), one of our own game copies' windows, or the Windows
+/// desktop/taskbar (`Progman`, `WorkerW`, `Shell_TrayWnd` — not a File Explorer window).
+fn is_orphaned_foreground(fg: HWND, instances: &[InstanceConn]) -> (bool, bool) {
+    if fg.is_null() {
+        return (true, false);
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(fg, &mut pid) };
+    if pid != 0 && instances.iter().any(|inst| !inst.gone && inst.pid == pid) {
+        return (true, true);
+    }
+    let mut cls = [0u16; 64];
+    let n = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW(fg, cls.as_mut_ptr(), cls.len() as i32) }.max(0) as usize;
+    let name = String::from_utf16_lossy(&cls[..n]);
+    let desktop = matches!(name.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd");
+    (desktop, false)
+}
+
+/// Moves Windows foreground focus to `target` after a dialog dismissed. When focus is
+/// still held by one of our own hidden game windows (`own_game`), briefly attaches
+/// thread input so Windows grants the foreground switch reliably.
+pub(super) fn restore_dialog_focus(target: HWND, fg: HWND, own_game: bool) {
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    if target.is_null() {
+        return;
+    }
+    unsafe {
+        if SetForegroundWindow(target) != 0 {
+            return;
+        }
+        if own_game && !fg.is_null() {
+            let fg_tid = GetWindowThreadProcessId(fg, std::ptr::null_mut());
+            let my_tid = GetCurrentThreadId();
+            if fg_tid != 0 && fg_tid != my_tid && AttachThreadInput(my_tid, fg_tid, 1) != 0 {
+                SetForegroundWindow(target);
+                AttachThreadInput(my_tid, fg_tid, 0);
+            }
+        }
+    }
+}
+
+/// The window Windows would activate were `fg` to go: the next one down that's shown,
+/// enabled and can be activated (not a tool window, as the games' windows in their
+/// panes are), at most 256 looked at.
+fn next_activated_below(fg: HWND) -> HWND {
+    let mut cur = unsafe { GetWindow(fg, GW_HWNDNEXT) };
+    for _ in 0..256 {
+        if cur.is_null() {
+            break;
+        }
+        let style = unsafe { GetWindowLongW(cur, GWL_STYLE) } as u32;
+        let ex = unsafe { GetWindowLongW(cur, GWL_EXSTYLE) } as u32;
+        if unsafe { IsWindowVisible(cur) } != 0 && style & WS_DISABLED == 0 && ex & (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) == 0 {
+            return cur;
+        }
+        cur = unsafe { GetWindow(cur, GW_HWNDNEXT) };
+    }
+    std::ptr::null_mut()
+}
+
+/// A mouse button, Alt or a Windows key is down: the player may be switching programs.
+fn user_switching() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_LWIN, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RWIN};
+    [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_MENU, VK_LWIN, VK_RWIN].iter().any(|&k| unsafe { GetAsyncKeyState(i32::from(k)) } as u16 & 0x8000 != 0)
+}
+
+
+impl HostWindow {
+    /// Periodic maintenance: syncs hide/show with compositor minimize, restores any
+    /// game windows minimized by Win+D, keeps game windows behind the compositor,
+    /// does one 1-second grace re-containment, and updates aspect-fitted thumbnails.
+    pub fn maintain(&mut self, bounds: MonitorBounds, instances: &[InstanceConn], waiting: &[PaneRect]) {
+        let minimized = unsafe { IsIconic(self.hwnd) } != 0;
+        if minimized != self.hidden_for_minimize {
+            self.hidden_for_minimize = minimized;
+            for inst in instances.iter().filter(|inst| !inst.gone) {
+                crate::launch::note(
+                    inst.pid,
+                    if minimized {
+                        "session: the window was minimized: the games' windows are hidden and keep their panes"
+                    } else {
+                        "session: the window was restored: the games' windows are shown in their panes again"
+                    },
+                );
+            }
+            for s in self.shown.iter().flatten() {
+                if minimized {
+                    unsafe { ShowWindowAsync(s.source as HWND, SW_HIDE) };
+                } else {
+                    contain_window(self.hwnd, s.source as HWND, s.layout_pane, bounds, false);
+                }
+            }
+        }
+        if minimized {
+            return;
+        }
+        for i in 0..self.shown.len() {
+            let Some(s) = self.shown[i].as_mut() else { continue };
+            let src = s.source as HWND;
+            let mut force_thumb = false;
+            // Win+D can minimize background game windows without firing WM_SIZE on
+            // us. Put back only while the session's window is in front: with the
+            // desktop shown, putting them back fights Windows (and the player).
+            if unsafe { IsIconic(src) != 0 || IsWindowVisible(src) == 0 } {
+                if unsafe { GetForegroundWindow() } == self.hwnd {
+                    contain_window(self.hwnd, src, s.layout_pane, bounds, false);
+                    force_thumb = true;
+                }
+            } else if !s.grace_retried && s.adopted_at.elapsed() >= Duration::from_secs(1) {
+                s.grace_retried = true;
+                let (cw, ch) = client_size(src);
+                let ex = unsafe { GetWindowLongW(src, GWL_EXSTYLE) } as u32;
+                let needs_style = (ex & WS_EX_TOOLWINDOW) == 0 || (ex & WS_EX_APPWINDOW) != 0;
+                // Don't stretch a game window away from its own GPU backbuffer (for
+                // example an exclusive-fullscreen game running at a lower resolution
+                // inside the pane): keeping client == backbuffer keeps mouse
+                // coordinates 1:1 with the game's UI.
+                let matches_vp = instances
+                    .get(i)
+                    .and_then(|inst| inst.viewport.as_ref())
+                    .is_some_and(|v| v.width > 0 && v.height > 0 && cw == v.width && ch == v.height);
+                let wrong_size = s.layout_pane.width > 0
+                    && s.layout_pane.height > 0
+                    && (cw != s.layout_pane.width || ch != s.layout_pane.height)
+                    && !matches_vp;
+                if needs_style || wrong_size {
+                    contain_window(self.hwnd, src, s.layout_pane, bounds, false);
+                    force_thumb = true;
+                }
+            }
+            keep_behind(self.hwnd, src, bounds);
+            let display_pane = s.display_pane;
+            let vp = instances.get(i).and_then(|inst| inst.viewport.as_ref()).map(|v| (v.width, v.height));
+            self.update(i, display_pane, vp, force_thumb, true);
+        }
+        if self.pane_inputs.len() != instances.len() {
+            self.pane_inputs.resize(instances.len(), None);
+        }
+        for (slot, inst) in self.pane_inputs.iter_mut().zip(instances.iter()) {
+            let next = inst.input.as_ref().map(|b| b.mapping());
+            let same = match (&*slot, &next) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            };
+            if !same {
+                *slot = next;
+            }
+        }
+        self.push_panes();
+        self.label_panes(instances, waiting);
+        self.place_dialogs(bounds, instances);
+        self.keep_session_next(instances);
+    }
+
+    /// A copy's own window in front that isn't its pane's (a splash screen, a launcher
+    /// window): the session's window goes just under it. When the window in front
+    /// closes or hides, Windows activates the next window down that can be activated,
+    /// and the games' windows in their panes can't be: without this, that could be
+    /// whatever program was behind the session (a folder window, an editor), and every
+    /// game lost the keyboard. Should another program still get the foreground as the
+    /// copy's window went, with no mouse button, Alt or Windows key down, the session's
+    /// window takes it back. A program the player switches to doesn't follow a copy's
+    /// window going, so it's never taken from; nor is a copy's window in front.
+    fn keep_session_next(&mut self, instances: &[InstanceConn]) {
+        let fg = unsafe { GetForegroundWindow() };
+        if fg == self.hwnd {
+            self.copy_front = None;
+            return;
+        }
+        // Windows picks the next window a moment after the last one goes.
+        if fg.is_null() {
+            return;
+        }
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(fg, &mut pid) };
+        if let Some(k) = instances.iter().position(|i| !i.gone && i.pid == pid) {
+            // A pane's own window is given the foreground back by `keep_behind`, a
+            // dialog box is looked after by `place_dialogs`.
+            let source = self.shown.iter().flatten().any(|s| s.source as HWND == fg);
+            if source || desktop::is_dialog(fg) || unsafe { IsWindowVisible(fg) } == 0 {
+                self.copy_front = None;
+                return;
+            }
+            let new = self.copy_front.is_none_or(|(h, ..)| h != fg as usize);
+            self.copy_front = Some((fg as usize, k, Instant::now()));
+            let due = new || self.docked_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
+            if due && next_activated_below(fg) != self.hwnd {
+                self.docked_at = Some(Instant::now());
+                // Put under a topmost window, the session's would be made topmost too:
+                // it goes to the top of the others instead, under every topmost one.
+                let topmost = unsafe { GetWindowLongW(fg, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST != 0;
+                let after = if topmost { HWND_TOP } else { fg };
+                unsafe { SetWindowPos(self.hwnd, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+                self.docked += 1;
+                if self.docked <= 5 {
+                    self.notes.push((
+                        k,
+                        format!(
+                            "session: player {}'s window 0x{:x} is in front and isn't its pane's (a splash screen, say): the session's window went just under it, so it gets the foreground when that window goes ({} time(s))",
+                            k + 1,
+                            fg as usize,
+                            self.docked
+                        ),
+                    ));
+                }
+            }
+            return;
+        }
+        let Some((h, k, seen)) = self.copy_front.take() else { return };
+        let h = h as HWND;
+        let went = unsafe { IsWindow(h) == 0 || IsWindowVisible(h) == 0 || IsIconic(h) != 0 };
+        if !went || seen.elapsed() > Duration::from_millis(1500) || instances.get(k).is_none_or(|i| i.gone) || user_switching() {
+            return;
+        }
+        let ok = unsafe { SetForegroundWindow(self.hwnd) } != 0;
+        self.reclaimed += 1;
+        if self.reclaimed <= 5 {
+            let who = crate::platform::process_exe(pid)
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .unwrap_or_else(|| "another program".into());
+            self.notes.push((
+                k,
+                format!(
+                    "session: player {}'s window in front went and Windows put {who} in front: {}",
+                    k + 1,
+                    if ok { "the session's window took the foreground back" } else { "taking it back for the session's window failed (Windows refused)" }
+                ),
+            ));
+        }
+    }
+
+    /// A copy's dialog boxes (a start-up prompt, a message box) aren't the game: they
+    /// stay their own size, centred over the copy's pane and above the session's
+    /// window, so the player answers them with the real mouse and keyboard. Looked for
+    /// every quarter second.
+    fn place_dialogs(&mut self, bounds: MonitorBounds, instances: &[InstanceConn]) {
+        let interval = if self.dialogs.is_empty() { Duration::from_millis(250) } else { Duration::from_millis(100) };
+        if self.dialogs_checked.is_some_and(|t| t.elapsed() < interval) {
+            return;
+        }
+        self.dialogs_checked = Some(Instant::now());
+        let mut alive: Vec<(usize, usize)> = Vec::new();
+        for (i, inst) in instances.iter().enumerate() {
+            if inst.gone {
+                continue;
+            }
+            let Some(&(pane, ..)) = self.display.get(i).filter(|d| d.0.width > 0 && d.0.height > 0) else { continue };
+            for d in desktop::dialogs(inst.pid) {
+                alive.push((i, d as usize));
+                let mut r: RECT = unsafe { std::mem::zeroed() };
+                if unsafe { GetWindowRect(d, &mut r) } == 0 {
+                    continue;
+                }
+                let (w, h) = (r.right - r.left, r.bottom - r.top);
+                let (x, y) = dialog_spot(pane, (w, h));
+                let (x, y) = (bounds.x.saturating_add(x), bounds.y.saturating_add(y));
+                let above = is_above(d, self.hwnd);
+                if (r.left, r.top) != (x, y) || !above {
+                    unsafe {
+                        SetWindowPos(d, HWND_TOP, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS);
+                    }
+                }
+                // Windows doesn't let another program's window be raised over the
+                // active one (the session's, once a pane is clicked): the session's
+                // window goes just under the dialog instead, still active.
+                if !above && unsafe { GetForegroundWindow() } == self.hwnd {
+                    unsafe { SetWindowPos(self.hwnd, d, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+                    self.dialogs_sunk += 1;
+                    if self.dialogs_sunk <= 5 {
+                        let line = format!("session: player {}'s dialog box was under the session's window: the window went under it ({} time(s))", i + 1, self.dialogs_sunk);
+                        self.notes.push((i, line));
+                    }
+                }
+                if !self.dialogs.contains(&(d as usize)) {
+                    let mut title = [0u16; 128];
+                    let n = unsafe { GetWindowTextW(d, title.as_mut_ptr(), title.len() as i32) }.max(0) as usize;
+                    self.notes.push((
+                        i,
+                        format!(
+                            "session: player {}'s game shows a dialog box {:?} ({w}x{h}): centred over its pane, above the session's window, for the player to answer",
+                            i + 1,
+                            String::from_utf16_lossy(&title[..n])
+                        ),
+                    ));
+                }
+            }
+        }
+        if !self.dialogs.is_empty() {
+            let fg = unsafe { GetForegroundWindow() };
+            let (fg_orphaned, own_game) = is_orphaned_foreground(fg, instances);
+            if let Some((target, next_pane)) = dialog_closed_focus(&self.dialogs, &alive, fg as usize, fg_orphaned, self.hwnd as usize) {
+                restore_dialog_focus(target as HWND, fg, own_game);
+                match next_pane {
+                    Some(p) => self.notes.push((p, format!("session: startup dialog closed; focusing player {}'s remaining dialog box", p + 1))),
+                    None => self.notes.push((0, "session: startup dialog closed; restored focus to the session's window".into())),
+                }
+            }
+        }
+        self.dialogs = alive.into_iter().map(|(_, h)| h).collect();
+    }
+
+    /// Says in each empty pane what's going on there (`pane_labels`), repainted when
+    /// that changes, and in the copy's log.
+    fn label_panes(&mut self, instances: &[InstanceConn], waiting: &[PaneRect]) {
+        let mut state: Vec<(PaneRect, PaneState)> = (0..instances.len())
+            .map(|i| {
+                let pane = self.display.get(i).map(|d| d.0).unwrap_or(HIDDEN);
+                let shown = self.shown.get(i).and_then(Option::as_ref);
+                let window = shown.is_some();
+                let drawn = shown.is_some_and(|s| s.drawn) || self.gpu.as_ref().is_some_and(|g| g.live(i));
+                let what = if instances[i].gone {
+                    PaneState::Closed
+                } else if drawn || (self.pane_allows_dwm(i) && window) {
+                    PaneState::Game
+                } else {
+                    PaneState::Starting
+                };
+                (pane, what)
+            })
+            .collect();
+        state.extend(waiting.iter().map(|&p| (p, PaneState::Waiting)));
+        let labels = pane_labels(&state);
+        let mut new_notes = Vec::new();
+        {
+            let Ok(mut held) = self.data().labels.lock() else { return };
+            if *held == labels {
+                return;
+            }
+            for (i, _, text) in &labels {
+                if !held.iter().any(|(j, _, t)| j == i && t == text) {
+                    new_notes.push((*i, format!("session: player {}'s pane shows no game; it says {text:?}", i + 1)));
+                }
+            }
+            *held = labels;
+        }
+        self.notes.extend(new_notes);
+        unsafe { windows_sys::Win32::Graphics::Gdi::InvalidateRect(self.hwnd, std::ptr::null(), 1) };
+        self.sync_transparency();
+    }
+
+}

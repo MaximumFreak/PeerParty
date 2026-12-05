@@ -1,0 +1,392 @@
+use std::sync::atomic::Ordering;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use peerparty_protocol::input_shm::WM_APP_CURSOR;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{BLACK_BRUSH, ClientToScreen, GetStockObject, HBRUSH, ScreenToClient};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_F4};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+use super::cursor::{FORCE_HIDE_POINTER, IDLE_HIDE_POINTER, LAST_MOUSE_MS, POINTER_CHANGED, STILL_MOVES, desired_cursor_at, mono_ms, moved};
+use super::dwm::client_size;
+use super::{ForwardedInput, HostWindow, WindowData, in_dpi_of, is_peer_compositor, on_frames, release_of, window_data};
+use crate::host::compositor::map_point_to_source_uv_rotated;
+use crate::host::instance::InstanceConn;
+
+/// A key or mouse button down in a game window, until it's let go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in super::super) enum Held {
+    Key(usize),
+    /// A mouse button, by the message that lets it go (and which X button).
+    Button(u32, u16),
+}
+
+/// The mouse button a message is about, by the message that lets it go.
+pub(super) fn button(msg: u32, w: WPARAM) -> Option<Held> {
+    let x = ((w >> 16) & 0xffff) as u16;
+    match msg {
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP => Some(Held::Button(WM_LBUTTONUP, 0)),
+        WM_RBUTTONDOWN | WM_RBUTTONDBLCLK | WM_RBUTTONUP => Some(Held::Button(WM_RBUTTONUP, 0)),
+        WM_MBUTTONDOWN | WM_MBUTTONUP => Some(Held::Button(WM_MBUTTONUP, 0)),
+        WM_XBUTTONDOWN | WM_XBUTTONUP => Some(Held::Button(WM_XBUTTONUP, x)),
+        _ => None,
+    }
+}
+
+/// What `ev` presses, if anything.
+pub(super) fn pressed(ev: &ForwardedInput) -> Option<Held> {
+    match *ev {
+        ForwardedInput::Key { msg: WM_KEYDOWN | WM_SYSKEYDOWN, w, .. } => Some(Held::Key(w)),
+        ForwardedInput::Mouse { msg, w, is_button_down: true, .. } => button(msg, w),
+        ForwardedInput::Mouse { msg: msg @ (WM_LBUTTONDBLCLK | WM_RBUTTONDBLCLK), w, .. } => button(msg, w),
+        _ => None,
+    }
+}
+
+/// What `ev` lets go, if anything.
+pub(in super::super) fn released(ev: &ForwardedInput) -> Option<Held> {
+    match *ev {
+        ForwardedInput::Key { msg: WM_KEYUP | WM_SYSKEYUP, w, .. } => Some(Held::Key(w)),
+        ForwardedInput::Mouse { msg: msg @ (WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP), w, .. } => button(msg, w),
+        _ => None,
+    }
+}
+
+pub(super) fn input_queue() -> &'static Mutex<Vec<ForwardedInput>> {
+    static Q: OnceLock<Mutex<Vec<ForwardedInput>>> = OnceLock::new();
+    Q.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn push_input(ev: ForwardedInput) {
+    if let Ok(mut q) = input_queue().lock()
+        && q.len() < 256
+    {
+        q.push(ev);
+    }
+}
+
+/// Drains and coalesces back-to-back `WM_MOUSEMOVE` events from all compositor outputs.
+pub(in super::super) fn drain_input() -> Vec<ForwardedInput> {
+    let events: Vec<ForwardedInput> = match input_queue().lock() {
+        Ok(mut q) => std::mem::take(&mut *q),
+        Err(_) => return Vec::new(),
+    };
+    if events.is_empty() {
+        return events;
+    }
+    let mut coalesced: Vec<ForwardedInput> = Vec::with_capacity(events.len());
+    for ev in events {
+        if let (
+            Some(ForwardedInput::Mouse { monitor: pm, msg: prev_msg, w: prev_w, .. }),
+            ForwardedInput::Mouse { monitor, msg: WM_MOUSEMOVE, w, .. },
+        ) = (coalesced.last_mut(), ev)
+            && *pm == monitor
+            && *prev_msg == WM_MOUSEMOVE
+            && *prev_w == w
+        {
+            *coalesced.last_mut().unwrap() = ev;
+            continue;
+        }
+        coalesced.push(ev);
+    }
+    coalesced
+}
+
+pub(super) const NO_CLICK: u64 = u64::MAX;
+
+/// A click's position packed into `CLICK`, and back.
+pub(in super::super) fn pack(x: i32, y: i32) -> u64 {
+    u64::from(x as u32) | u64::from(y as u32) << 32
+}
+
+pub(in super::super) fn unpack(v: u64) -> Option<(i32, i32)> {
+    (v != NO_CLICK).then_some((v as u32 as i32, (v >> 32) as u32 as i32))
+}
+
+pub(super) fn is_session_chord(vk: usize) -> bool {
+    crate::host::ctrl_alt(|k| unsafe { GetKeyState(k) } < 0)
+        && matches!(vk as u32, 0x45 | 0x4C | 0x5A | 0x30..=0x39 | 0x60..=0x69 | 0xDB | 0xDD)
+}
+
+pub(super) unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe { handle_session_msg(h, m, w, l, window_data(h)) }
+}
+
+/// Handles a compositor session Win32 message for either a standalone `HostWindow` or
+/// the persistent `shell_win` HWND while in `ShellMode::Session`.
+pub(crate) unsafe fn handle_session_msg(h: HWND, m: u32, w: WPARAM, l: LPARAM, wd: Option<&WindowData>) -> LRESULT {
+    match m {
+        WM_SIZE => {
+            if w != SIZE_MINIMIZED as usize
+                && let Some(d) = wd
+            {
+                d.resized.store(true, Ordering::Release);
+            }
+        }
+        WM_MOVE | WM_DPICHANGED | WM_DISPLAYCHANGE => {
+            if let Some(d) = wd {
+                d.resized.store(true, Ordering::Release);
+            }
+        }
+        WM_KILLFOCUS => {
+            if !is_peer_compositor(w) {
+                push_input(ForwardedInput::ReleaseAll);
+            }
+        }
+        WM_CANCELMODE => push_input(ForwardedInput::ReleaseAll),
+        WM_ACTIVATE if w & 0xffff == WA_INACTIVE as usize => {
+            if !is_peer_compositor(l as usize) {
+                push_input(ForwardedInput::ReleaseAll);
+            }
+        }
+        m if m == WM_APP_CURSOR => {
+            if let Some(d) = wd {
+                d.cursor_dirty.store(true, Ordering::Release);
+            }
+            return 0;
+        }
+        WM_SETCURSOR if (l & 0xffff) as u32 == HTCLIENT => {
+            unsafe { SetCursor(desired_cursor_at(h, wd)) };
+            return 1;
+        }
+        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_RBUTTONDBLCLK | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_XBUTTONDOWN | WM_XBUTTONUP => {
+            let (x, y) = (i32::from(l as u16 as i16), i32::from((l >> 16) as u16 as i16));
+            let is_button_down = matches!(m, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN);
+            if m == WM_MOUSEMOVE
+                && let Some(d) = wd
+                && !moved(&d.last_move, x, y)
+            {
+                STILL_MOVES.fetch_add(1, Ordering::Relaxed);
+                return 0;
+            }
+            if m == WM_MOUSEMOVE || is_button_down {
+                LAST_MOUSE_MS.store(mono_ms(), Ordering::Relaxed);
+                if !FORCE_HIDE_POINTER.load(Ordering::Relaxed) && IDLE_HIDE_POINTER.swap(false, Ordering::Relaxed) {
+                    POINTER_CHANGED.store(2, Ordering::Relaxed);
+                    unsafe { SetCursor(desired_cursor_at(h, wd)) };
+                }
+            }
+            let monitor = wd.map_or(0, |d| d.monitor);
+            if m == WM_LBUTTONDOWN
+                && let Some(d) = wd
+            {
+                d.click.store(pack(x, y), Ordering::Release);
+            }
+            push_input(ForwardedInput::Mouse { monitor, msg: m, w, cx: x, cy: y, is_wheel: false, is_button_down });
+            return 0;
+        }
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+            let mut pt = POINT { x: i32::from(l as u16 as i16), y: i32::from((l >> 16) as u16 as i16) };
+            unsafe { ScreenToClient(h, &mut pt) };
+            let monitor = wd.map_or(0, |d| d.monitor);
+            push_input(ForwardedInput::Mouse { monitor, msg: m, w, cx: pt.x, cy: pt.y, is_wheel: true, is_button_down: false });
+            return 0;
+        }
+        WM_KEYDOWN | WM_KEYUP | WM_CHAR => {
+            if !is_session_chord(w) {
+                push_input(ForwardedInput::Key { msg: m, w, l });
+            }
+            return 0;
+        }
+        WM_SYSKEYDOWN | WM_SYSKEYUP => {
+            // Keep Alt+F4 working through DefWindowProcW so it triggers WM_CLOSE.
+            if w != usize::from(VK_F4) {
+                if !is_session_chord(w) {
+                    push_input(ForwardedInput::Key { msg: m, w, l });
+                }
+                return 0;
+            }
+        }
+        WM_ERASEBKGND => return 1,
+        WM_PAINT => {
+            if wd.is_some_and(|d| d.stage_active.load(Ordering::Acquire)) {
+                unsafe { windows_sys::Win32::Graphics::Gdi::ValidateRect(h, std::ptr::null()) };
+            } else {
+                paint_labels(h, wd);
+            }
+            return 0;
+        }
+        // Ask the running game copies to close cleanly; the session ends with them.
+        WM_CLOSE => {
+            if let Some(d) = wd {
+                d.close_requested.store(true, Ordering::Release);
+            }
+            return 0;
+        }
+        _ => {}
+    }
+    unsafe { DefWindowProcW(h, m, w, l) }
+}
+
+/// Paints the window's black background and each empty pane's label, centred in it.
+pub(super) fn paint_labels(h: HWND, wd: Option<&WindowData>) {
+    use windows_sys::Win32::Graphics::Gdi::{
+        BeginPaint, CreateFontW, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FillRect, PAINTSTRUCT, SelectObject,
+        SetBkMode, SetTextColor, TRANSPARENT,
+    };
+    let mut ps: PAINTSTRUCT = unsafe { std::mem::zeroed() };
+    let dc = unsafe { BeginPaint(h, &mut ps) };
+    if dc.is_null() {
+        return;
+    }
+    unsafe { FillRect(dc, &ps.rcPaint, GetStockObject(BLACK_BRUSH) as HBRUSH) };
+    if wd.is_some_and(|d| d.stage_active.load(Ordering::Acquire)) {
+        unsafe { EndPaint(h, &ps) };
+        return;
+    }
+    let labels = wd.and_then(|d| d.labels.lock().ok().map(|l| l.clone())).unwrap_or_default();
+    unsafe {
+        SetBkMode(dc, TRANSPARENT as i32);
+        SetTextColor(dc, 0x00a0_a0a0);
+    }
+    let face: Vec<u16> = "Segoe UI".encode_utf16().chain(Some(0)).collect();
+    for (_, p, text) in labels {
+        let height = (p.height / 24).clamp(14, 40) as i32;
+        let font = unsafe { CreateFontW(-height, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr()) };
+        let old = unsafe { SelectObject(dc, font) };
+        let mut r = RECT { left: p.x, top: p.y, right: p.x + p.width as i32, bottom: p.y + p.height as i32 };
+        let mut w: Vec<u16> = text.encode_utf16().collect();
+        unsafe {
+            DrawTextW(dc, w.as_mut_ptr(), w.len() as i32, &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            SelectObject(dc, old);
+            DeleteObject(font);
+        }
+    }
+    unsafe { EndPaint(h, &ps) };
+}
+
+
+impl HostWindow {
+    /// Releases every key and mouse button currently held in game windows on this output.
+    pub fn release_all_pressed(&mut self, focus: usize) {
+        if !self.pressed.is_empty() {
+            self.notes.push((focus, format!("session: the session's window lost the keyboard: {} key(s) and button(s) still down in the games let go", self.pressed.len())));
+        }
+        for (held, hwnd, lp) in self.pressed.drain(..) {
+            let (msg, w, l) = release_of(held, lp);
+            unsafe { PostMessageW(hwnd as HWND, msg, w, l) };
+        }
+    }
+
+    pub(in super::super) fn has_pressed(&self, held: Held) -> bool {
+        self.pressed.iter().any(|(h, _, _)| *h == held)
+    }
+
+    /// Delivers a key/button release to whichever game window on this output got the press.
+    #[allow(clippy::too_many_arguments)]
+    pub(in super::super) fn handle_release(&mut self, ev: ForwardedInput, held: Held, focus: usize, is_focus_out: bool, forward_kb: bool, forward_mouse: bool, instances: &[InstanceConn]) {
+        let Some(i) = self.pressed.iter().position(|(h, _, _)| *h == held) else { return };
+        let (_, hwnd, lp) = self.pressed.swap_remove(i);
+        let here = self.shown.get(focus).and_then(|s| s.as_ref()).map(|s| s.source as isize);
+        let allow = match ev {
+            ForwardedInput::Key { .. } => forward_kb,
+            ForwardedInput::Mouse { .. } => forward_mouse,
+            ForwardedInput::ReleaseAll => false,
+        };
+        if allow && is_focus_out && here == Some(hwnd) && self.forward_event(ev, focus, instances) {
+            return;
+        }
+        let (msg, w, lp) = match ev {
+            ForwardedInput::Mouse { msg, w, .. } => (msg, w, lp),
+            ForwardedInput::Key { msg, w, l } => (msg, w, l | peerparty_protocol::session::FORWARDED_KEY),
+            ForwardedInput::ReleaseAll => return,
+        };
+        unsafe { PostMessageW(hwnd as HWND, msg, w, lp) };
+    }
+
+    /// Forwards a single keyboard or mouse event to pane `focus` hosted on this output.
+    /// Returns false when nothing received the event.
+    pub(in super::super) fn forward_event(&mut self, ev: ForwardedInput, focus: usize, instances: &[InstanceConn]) -> bool {
+        match ev {
+            ForwardedInput::Mouse { msg, w, cx, cy, is_wheel, is_button_down, .. } => {
+                let Some(Some(s)) = self.shown.get(focus) else { return false };
+                let src = s.source as HWND;
+                // A click or wheel turn on the bars beside the frames, or on an empty
+                // grid cell, is on nothing of the game's: dropped, not moved onto the
+                // frames' edge.
+                let clicks = is_button_down || is_wheel || matches!(msg, WM_LBUTTONDBLCLK | WM_RBUTTONDBLCLK);
+                if clicks && !on_frames(s.dest, cx, cy) {
+                    // The first few, for the log.
+                    static TOLD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                    if TOLD.fetch_add(1, Ordering::Relaxed) < 3 {
+                        let d = s.dest;
+                        self.notes.push((focus, format!("session: a click at ({cx}, {cy}) beside the frames (drawn at {}x{} at ({}, {})) went to no game", d.width, d.height, d.x, d.y)));
+                    }
+                    return false;
+                }
+                let dest = s.dest;
+                let uv = s.uv;
+                let rot = s.rotation;
+                let Some((gx, gy, sx, sy)) = in_dpi_of(src, || {
+                    let (cw, ch) = client_size(src);
+                    let (gx, gy) = map_point_to_source_uv_rotated(cx, cy, dest, uv, cw, ch, rot)?;
+                    let mut screen_pt = POINT { x: gx, y: gy };
+                    unsafe { ClientToScreen(src, &mut screen_pt) };
+                    Some((gx, gy, screen_pt.x, screen_pt.y))
+                }) else {
+                    return false;
+                };
+                let screen_pt = POINT { x: sx, y: sy };
+                if self.cursor_screen.len() <= focus {
+                    self.cursor_screen.resize(focus + 1, None);
+                }
+                self.cursor_screen[focus] = Some((screen_pt.x, screen_pt.y));
+                let lp = if is_wheel {
+                    ((screen_pt.x as u16 as u32) | ((screen_pt.y as u16 as u32) << 16)) as LPARAM
+                } else {
+                    ((gx as u16 as u32) | ((gy as u16 as u32) << 16)) as LPARAM
+                };
+                if let Some(held) = pressed(&ev) {
+                    self.press(held, src as isize, lp);
+                }
+                // True QS_MOUSEMOVE-style coalescing: keep at most one WM_MOUSEMOVE in
+                // flight in the game's posted queue once its hook acknowledges moves;
+                // the hook refreshes lparam from the live hardware cursor on delivery.
+                if msg == WM_MOUSEMOVE
+                    && let Some(ch) = instances.get(focus).and_then(|inst| inst.input.as_ref()).and_then(|b| b.cursor_channel())
+                {
+                    let seq = ch.record_move(w as u32, gx, gy);
+                    if self.last_move_posted.len() <= focus {
+                        self.last_move_posted.resize(focus + 1, 0);
+                        self.last_move_at.resize(focus + 1, Instant::now());
+                    }
+                    let last = self.last_move_posted[focus];
+                    let in_flight = ch.coalescing_active()
+                        && last != 0
+                        && !ch.is_move_acked(last)
+                        && self.last_move_at[focus].elapsed() < Duration::from_millis(16);
+                    if in_flight {
+                        return true;
+                    }
+                    self.last_move_posted[focus] = seq;
+                    self.last_move_at[focus] = Instant::now();
+                }
+                unsafe { PostMessageW(src, msg, w, lp) };
+            }
+            ForwardedInput::Key { msg, w, l } => {
+                let Some(Some(s)) = self.shown.get(focus) else { return false };
+                let src = s.source as isize;
+                // This window's message loop already made the key's WM_CHAR, posted
+                // next: the mark keeps the game's TranslateMessage from making it
+                // again (the hook, window.rs `forwarded_key`).
+                let l = if msg == WM_CHAR { l } else { l | peerparty_protocol::session::FORWARDED_KEY };
+                if let Some(held) = pressed(&ev) {
+                    self.press(held, src, l);
+                }
+                unsafe { PostMessageW(src as HWND, msg, w, l) };
+            }
+            ForwardedInput::ReleaseAll => return false,
+        }
+        true
+    }
+
+    /// `held` went down in the game window `hwnd` (with `lp`, for its release).
+    fn press(&mut self, held: Held, hwnd: isize, lp: LPARAM) {
+        self.pressed.retain(|(h, _, _)| *h != held);
+        if self.pressed.len() < 64 {
+            self.pressed.push((held, hwnd, lp));
+        }
+    }
+
+}

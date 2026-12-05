@@ -1,0 +1,173 @@
+/// Enriched display descriptor for monitor pickers, Layout Studio, and multi-monitor
+/// sessions: physical pixel bounds, friendly display name, refresh rate, and primary flag.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MonitorInfo {
+    pub bounds: MonitorBounds,
+    pub name: String,
+    pub refresh_hz: u32,
+    pub primary: bool,
+}
+
+/// Where the window's client area is on screen, in physical pixels, and its monitor's
+/// DPI (96 is 100%).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MonitorBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub dpi: u32,
+}
+
+impl MonitorBounds {
+    /// Physical pixels per point (1.0 at 96 DPI, 2.0 at 192).
+    #[allow(dead_code)]
+    pub fn scale(&self) -> f32 {
+        self.dpi.max(1) as f32 / 96.0
+    }
+
+    /// The size in points.
+    #[allow(dead_code)]
+    pub fn logical_size(&self) -> (u32, u32) {
+        let s = self.scale();
+        ((self.width as f32 / s).round() as u32, (self.height as f32 / s).round() as u32)
+    }
+
+    /// The primary monitor (where a session's window opens).
+    #[cfg(windows)]
+    pub fn primary() -> MonitorBounds {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+        let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        let dpi = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForSystem() };
+        MonitorBounds { x: 0, y: 0, width: w.max(1) as u32, height: h.max(1) as u32, dpi: if dpi == 0 { 96 } else { dpi } }
+    }
+
+    /// The screen: `PEERPARTY_SCREEN` (`1280x800`), else the Steam Deck's.
+    #[cfg(unix)]
+    pub fn primary() -> MonitorBounds {
+        let (w, h) = std::env::var("PEERPARTY_SCREEN").ok().as_deref().and_then(super::desktop::landscape_mode).unwrap_or((1280, 800));
+        MonitorBounds { x: 0, y: 0, width: w as u32, height: h as u32, dpi: 96 }
+    }
+
+    /// Every monitor, numbered as `--monitor` and the game page number them: the main one
+    /// first, then the others left to right (top to bottom where they're level). Windows'
+    /// own numbers aren't used: they don't follow where the monitors are, and change when
+    /// one is plugged into another port.
+    #[cfg(windows)]
+    pub fn all() -> Vec<MonitorBounds> {
+        use windows_sys::Win32::Foundation::{LPARAM, RECT};
+        use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
+        use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+        unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> i32 {
+            let out = unsafe { &mut *(out as *mut Vec<(bool, MonitorBounds)>) };
+            let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if unsafe { GetMonitorInfoW(m, &mut info) } == 0 {
+                return 1;
+            }
+            let (mut dx, mut dy) = (0u32, 0u32);
+            let dpi = if unsafe { GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) } == 0 && dx != 0 { dx } else { 96 };
+            let r = info.rcMonitor;
+            let b = MonitorBounds { x: r.left, y: r.top, width: (r.right - r.left).max(1) as u32, height: (r.bottom - r.top).max(1) as u32, dpi };
+            // MONITORINFOF_PRIMARY
+            out.push((info.dwFlags & 1 != 0, b));
+            1
+        }
+        let mut found: Vec<(bool, MonitorBounds)> = Vec::new();
+        unsafe { EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), Some(each), &mut found as *mut _ as LPARAM) };
+        let v = in_order(found);
+        if v.is_empty() { vec![MonitorBounds::primary()] } else { v }
+    }
+
+    #[cfg(unix)]
+    pub fn all() -> Vec<MonitorBounds> {
+        let info = MonitorBounds::all_info();
+        if info.is_empty() { vec![MonitorBounds::primary()] } else { info.into_iter().map(|m| m.bounds).collect() }
+    }
+
+    /// Every connected monitor with friendly display name, refresh rate, and primary flag.
+    #[cfg(windows)]
+    pub fn all_info() -> Vec<MonitorInfo> {
+        use windows_sys::Win32::Foundation::{LPARAM, RECT};
+        use windows_sys::Win32::Graphics::Gdi::{
+            DEVMODEW, DISPLAY_DEVICEW, ENUM_CURRENT_SETTINGS, EnumDisplayDevicesW, EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW, HDC, HMONITOR,
+            MONITORINFOEXW,
+        };
+        use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+        unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> i32 {
+            let out = unsafe { &mut *(out as *mut Vec<MonitorInfo>) };
+            let mut info: MONITORINFOEXW = unsafe { std::mem::zeroed() };
+            info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+            if unsafe { GetMonitorInfoW(m, &mut info.monitorInfo) } == 0 {
+                return 1;
+            }
+            let (mut dx, mut dy) = (0u32, 0u32);
+            let dpi = if unsafe { GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) } == 0 && dx != 0 { dx } else { 96 };
+            let r = info.monitorInfo.rcMonitor;
+            let bounds = MonitorBounds { x: r.left, y: r.top, width: (r.right - r.left).max(1) as u32, height: (r.bottom - r.top).max(1) as u32, dpi };
+            let primary = info.monitorInfo.dwFlags & 1 != 0;
+            let mut dm: DEVMODEW = unsafe { std::mem::zeroed() };
+            dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+            let refresh_hz = if unsafe { EnumDisplaySettingsW(info.szDevice.as_ptr(), ENUM_CURRENT_SETTINGS, &mut dm) } != 0 && dm.dmDisplayFrequency > 1 {
+                dm.dmDisplayFrequency
+            } else {
+                60
+            };
+            let mut dd: DISPLAY_DEVICEW = unsafe { std::mem::zeroed() };
+            dd.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as u32;
+            let mut name = if unsafe { EnumDisplayDevicesW(info.szDevice.as_ptr(), 0, &mut dd, 0) } != 0 {
+                let len = dd.DeviceString.iter().position(|&c| c == 0).unwrap_or(dd.DeviceString.len());
+                String::from_utf16_lossy(&dd.DeviceString[..len]).trim().to_string()
+            } else {
+                String::new()
+            };
+            if name.is_empty() || name.eq_ignore_ascii_case("Generic PnP Monitor") {
+                let len = info.szDevice.iter().position(|&c| c == 0).unwrap_or(info.szDevice.len());
+                name = String::from_utf16_lossy(&info.szDevice[..len]).trim_start_matches(r"\\.\").to_string();
+            }
+            out.push(MonitorInfo { bounds, name, refresh_hz, primary });
+            1
+        }
+        let mut found: Vec<MonitorInfo> = Vec::new();
+        unsafe { EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), Some(each), &mut found as *mut _ as LPARAM) };
+        found.sort_by_key(|m| (!m.primary, m.bounds.x, m.bounds.y));
+        if found.is_empty() {
+            let b = MonitorBounds::primary();
+            vec![MonitorInfo { bounds: b, name: "Display 1".into(), refresh_hz: 60, primary: true }]
+        } else {
+            found
+        }
+    }
+
+    #[cfg(unix)]
+    pub fn all_info() -> Vec<MonitorInfo> {
+        let found = crate::backend::linux::display::enumerate_monitors();
+        if found.is_empty() {
+            let b = MonitorBounds::primary();
+            vec![MonitorInfo { bounds: b, name: "Display 1".into(), refresh_hz: 60, primary: true }]
+        } else {
+            found
+        }
+    }
+
+    /// Monitor `n` (from 1, as `all` numbers them), else the main one, with why when `n`
+    /// wasn't there.
+    pub fn numbered(n: Option<u32>) -> (MonitorBounds, Option<String>) {
+        let all = MonitorBounds::all();
+        match n {
+            None | Some(1) => (all[0], None),
+            Some(n) => match n.checked_sub(1).and_then(|i| all.get(i as usize)) {
+                Some(b) => (*b, None),
+                None => (all[0], Some(format!("monitor {n} was asked for, but this PC has {}: the session opens on the main one", all.len()))),
+            },
+        }
+    }
+}
+
+/// Monitors (each with whether it's the main one) in `MonitorBounds::all`'s order.
+#[allow(dead_code)]
+pub(super) fn in_order(mut found: Vec<(bool, MonitorBounds)>) -> Vec<MonitorBounds> {
+    found.sort_by_key(|(main, b)| (!*main, b.x, b.y));
+    found.into_iter().map(|(_, b)| b).collect()
+}
+

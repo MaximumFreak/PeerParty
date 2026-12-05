@@ -1,0 +1,445 @@
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::OnceLock;
+use std::time::Instant;
+
+use peerparty_protocol::input_shm::{POINTER_COMPOSITOR_FRONT, POINTER_LIVE_OS, PaneProjection};
+use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+use super::dwm::client_size;
+use super::input::{input_queue, pack};
+use super::{HostWindow, WindowData, in_dpi_of, on_frames};
+use crate::host::compositor::{HIDDEN, PaneRect};
+
+/// The focused game hid its cursor (`ShowCursor < 0`, `SetCursor(NULL)`, or
+/// recentering): hidden over the focused pane's drawn frames (other panes still get
+/// the normal arrow unless confined).
+pub(super) static HIDE_POINTER: AtomicBool = AtomicBool::new(false);
+/// The overlay or Layout Studio owns the cursor (draws its own): hidden everywhere.
+pub(super) static OVERLAY_OWNS_POINTER: AtomicBool = AtomicBool::new(false);
+/// The mouse sat idle while controllers play (or KBM off): hidden everywhere until moved.
+pub(super) static IDLE_HIDE_POINTER: AtomicBool = AtomicBool::new(false);
+/// The real mouse is currently confined (`ClipCursor`) to the focused pane.
+pub(super) static CONFINED_POINTER: AtomicBool = AtomicBool::new(false);
+/// The game itself hid the cursor (or the overlay owns it), so moving the mouse doesn't unhide it.
+pub(super) static FORCE_HIDE_POINTER: AtomicBool = AtomicBool::new(false);
+/// When the mouse last moved or clicked over any session window (`mono_ms`; 0: never).
+pub(super) static LAST_MOUSE_MS: AtomicU64 = AtomicU64::new(0);
+/// How long the mouse sits still before auto-hiding in controller/idle mode.
+pub(super) const IDLE_HIDE_MS: u64 = 1500;
+/// Moves left out as not moving, since the pointer last showed or hid.
+pub(super) static STILL_MOVES: AtomicU64 = AtomicU64::new(0);
+/// The pointer hid (1) or showed (2) for the mouse sitting idle or moving, since the
+/// last look (0: no change).
+pub(super) static POINTER_CHANGED: AtomicU8 = AtomicU8::new(0);
+/// The cursor the focused pane's game set (`update_pointer`'s `shape`), copied for
+/// this window (`CopyIcon`; 0: the arrow), and the `(handle, shape_gen)` it came from.
+pub(super) static GAME_CURSOR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static GAME_CURSOR_FROM: AtomicU64 = AtomicU64::new(0);
+static GAME_CURSOR_GEN: AtomicU32 = AtomicU32::new(0);
+/// Active native OS hardware cursor shape while the Unified Shell overlay is visible
+/// (0 = inactive, 1 = Arrow, 2 = Hand, 3 = SizeAll/Grabbing, 4 = IBeam, 5 = SizeWE,
+/// 6 = SizeNS, 7 = SizeNWSE, 8 = SizeNESW, 9 = Crosshair).
+pub(super) static SHELL_CURSOR: AtomicU8 = AtomicU8::new(0);
+
+fn shell_cursor_code(icon: Option<eframe::egui::CursorIcon>) -> u8 {
+    use eframe::egui::CursorIcon;
+    match icon {
+        None => 0,
+        Some(CursorIcon::PointingHand | CursorIcon::Grab) => 2,
+        Some(CursorIcon::Grabbing | CursorIcon::Move) => 3,
+        Some(CursorIcon::Text) => 4,
+        Some(CursorIcon::ResizeHorizontal | CursorIcon::ResizeEast | CursorIcon::ResizeWest | CursorIcon::ResizeColumn) => 5,
+        Some(CursorIcon::ResizeVertical | CursorIcon::ResizeNorth | CursorIcon::ResizeSouth | CursorIcon::ResizeRow) => 6,
+        Some(CursorIcon::ResizeNwSe | CursorIcon::ResizeNorthWest | CursorIcon::ResizeSouthEast) => 7,
+        Some(CursorIcon::ResizeNeSw | CursorIcon::ResizeNorthEast | CursorIcon::ResizeSouthWest) => 8,
+        Some(CursorIcon::Crosshair) => 9,
+        Some(_) => 1,
+    }
+}
+
+fn shell_cursor_handle(code: u8) -> HCURSOR {
+    let id = match code {
+        2 => IDC_HAND,
+        3 => IDC_SIZEALL,
+        4 => IDC_IBEAM,
+        5 => IDC_SIZEWE,
+        6 => IDC_SIZENS,
+        7 => IDC_SIZENWSE,
+        8 => IDC_SIZENESW,
+        9 => IDC_CROSS,
+        _ => IDC_ARROW,
+    };
+    unsafe { LoadCursorW(std::ptr::null_mut(), id) }
+}
+
+/// The pointer over the focused pane when visible: the game's cursor, else the arrow.
+fn shown_cursor() -> HCURSOR {
+    match GAME_CURSOR.load(Ordering::Relaxed) {
+        0 => unsafe { LoadCursorW(std::ptr::null_mut(), IDC_ARROW) },
+        c => c as HCURSOR,
+    }
+}
+
+fn arrow_cursor() -> HCURSOR {
+    unsafe { LoadCursorW(std::ptr::null_mut(), IDC_ARROW) }
+}
+
+/// Whether the real pointer is currently over `hwnd`'s focused pane frames (or confined).
+fn pointer_over_focused(hwnd: HWND, wd: Option<&WindowData>) -> bool {
+    let Some(d) = wd else { return false };
+    let (x, y, w, h) = (
+        d.focused_dest[0].load(Ordering::Relaxed),
+        d.focused_dest[1].load(Ordering::Relaxed),
+        d.focused_dest[2].load(Ordering::Relaxed),
+        d.focused_dest[3].load(Ordering::Relaxed),
+    );
+    if w <= 0 || h <= 0 {
+        return false;
+    }
+    if CONFINED_POINTER.load(Ordering::Relaxed) {
+        return true;
+    }
+    let mut pt = POINT { x: 0, y: 0 };
+    unsafe {
+        GetCursorPos(&mut pt);
+        ScreenToClient(hwnd, &mut pt);
+    }
+    on_frames(PaneRect { x, y, width: w as u32, height: h as u32 }, pt.x, pt.y)
+}
+
+/// The cursor to show over `hwnd`'s client area right now: hidden for overlay/idle,
+/// focused game's cursor/hide state over its drawn frames, and the standard arrow
+/// over other panes or letterbox bars.
+pub(crate) fn desired_cursor_at(hwnd: HWND, wd: Option<&WindowData>) -> HCURSOR {
+    if OVERLAY_OWNS_POINTER.load(Ordering::Relaxed) {
+        return std::ptr::null_mut();
+    }
+    let sc = SHELL_CURSOR.load(Ordering::Relaxed);
+    if sc != 0 {
+        return shell_cursor_handle(sc);
+    }
+    if IDLE_HIDE_POINTER.load(Ordering::Relaxed) {
+        return std::ptr::null_mut();
+    }
+    if pointer_over_focused(hwnd, wd) {
+        if HIDE_POINTER.load(Ordering::Relaxed) { std::ptr::null_mut() } else { shown_cursor() }
+    } else {
+        arrow_cursor()
+    }
+}
+
+/// Reconstructs a native 32-bit BGRA Win32 `HCURSOR` in the compositor process from
+/// the hook's in-process captured `CursorBitmapSlot` (fallback whenever cross-process
+/// `CopyIcon` fails on custom game cursors).
+fn cursor_from_bitmap(slot: &peerparty_protocol::input_shm::CursorBitmapSlot) -> usize {
+    use windows_sys::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, DeleteObject,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, ICONINFO};
+
+    let mut pixels = Vec::new();
+    let Some(meta) = slot.read_into(&mut pixels) else { return 0 };
+    let (w, h) = (meta.width as i32, meta.height as i32);
+    let mut bi: BITMAPINFO = unsafe { std::mem::zeroed() };
+    bi.bmiHeader = BITMAPINFOHEADER {
+        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: w,
+        biHeight: -h, // top-down DIB matching `CursorBitmapSlot`
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: BI_RGB,
+        ..unsafe { std::mem::zeroed() }
+    };
+    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    let color = unsafe { CreateDIBSection(std::ptr::null_mut(), &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0) };
+    if color.is_null() || bits.is_null() {
+        if !color.is_null() {
+            unsafe { DeleteObject(color) };
+        }
+        return 0;
+    }
+    unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits.cast::<u8>(), pixels.len()) };
+    // All-zero 1-bit mask lets Windows use the 32-bit DIB's alpha channel directly.
+    let mask_stride = (((w as usize + 15) / 16) * 2).max(2);
+    let mask_bytes = vec![0u8; mask_stride * h as usize];
+    let mask = unsafe { CreateBitmap(w, h, 1, 1, mask_bytes.as_ptr().cast()) };
+    if mask.is_null() {
+        unsafe { DeleteObject(color) };
+        return 0;
+    }
+    let info = ICONINFO {
+        fIcon: 0, // cursor
+        xHotspot: meta.hotspot_x.clamp(0, w - 1) as u32,
+        yHotspot: meta.hotspot_y.clamp(0, h - 1) as u32,
+        hbmMask: mask,
+        hbmColor: color,
+    };
+    let hcur = unsafe { CreateIconIndirect(&info) } as usize;
+    unsafe {
+        DeleteObject(mask);
+        DeleteObject(color);
+    }
+    hcur
+}
+
+/// Takes the game's cursor `(shape, shape_gen)` (`shape == 0`: none to take, the arrow
+/// then). Falls back to reconstructing a native `HCURSOR` from `cursor_bmp` whenever
+/// cross-process `CopyIcon` fails on custom cursors. Returns the replaced copy to destroy.
+pub(super) fn take_game_cursor(shape: u64, shape_gen: u32, cursor_bmp: Option<&peerparty_protocol::input_shm::CursorBitmapSlot>) -> Option<usize> {
+    let prev_shape = GAME_CURSOR_FROM.load(Ordering::Relaxed);
+    let prev_gen = GAME_CURSOR_GEN.load(Ordering::Relaxed);
+    if prev_shape == shape && prev_gen == shape_gen {
+        return None;
+    }
+    GAME_CURSOR_FROM.store(shape, Ordering::Relaxed);
+    GAME_CURSOR_GEN.store(shape_gen, Ordering::Relaxed);
+    let mut copy = if shape == 0 { 0 } else { (unsafe { CopyIcon(shape as usize as HICON) }) as usize };
+    if shape != 0 && copy == 0 {
+        let err = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+        if let Some(slot) = cursor_bmp {
+            copy = cursor_from_bitmap(slot);
+        }
+        if copy != 0 {
+            static TOLD_BMP: AtomicBool = AtomicBool::new(false);
+            if !TOLD_BMP.swap(true, Ordering::Relaxed) {
+                eprintln!("peerparty: session: cross-process CopyIcon failed (error {err}); rebuilt hardware cursor from SHM bitmap");
+            }
+        } else {
+            eprintln!("peerparty: session: the game's cursor 0x{shape:x} couldn't be copied (error {err}): the pointer stays the arrow");
+        }
+    }
+    Some(GAME_CURSOR.swap(copy, Ordering::Relaxed))
+}
+
+pub(super) fn drop_game_cursor(old: usize) {
+    if old != 0 {
+        unsafe { DestroyIcon(old as HICON) };
+    }
+}
+
+/// Whether a mouse move to client `(x, y)` moved it.
+pub(in super::super) fn moved(last: &AtomicU64, x: i32, y: i32) -> bool {
+    last.swap(pack(x, y), Ordering::Relaxed) != pack(x, y)
+}
+
+pub(super) fn mono_ms() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+fn mouse_idle() -> bool {
+    let last = LAST_MOUSE_MS.load(Ordering::Relaxed);
+    last == 0 || mono_ms().saturating_sub(last) >= IDLE_HIDE_MS
+}
+
+
+pub(super) fn reset_session_pointer_statics() {
+    HIDE_POINTER.store(false, Ordering::Relaxed);
+    OVERLAY_OWNS_POINTER.store(false, Ordering::Relaxed);
+    IDLE_HIDE_POINTER.store(false, Ordering::Relaxed);
+    CONFINED_POINTER.store(false, Ordering::Relaxed);
+    FORCE_HIDE_POINTER.store(false, Ordering::Relaxed);
+    SHELL_CURSOR.store(0, Ordering::Relaxed);
+    if let Some(old) = take_game_cursor(0, 0, None) {
+        drop_game_cursor(old);
+    }
+    LAST_MOUSE_MS.store(0, Ordering::Relaxed);
+    STILL_MOVES.store(0, Ordering::Relaxed);
+    POINTER_CHANGED.store(0, Ordering::Relaxed);
+    if let Ok(mut q) = input_queue().lock() {
+        q.clear();
+    }
+}
+
+
+impl HostWindow {
+    /// Where the mouse is in copy `i`'s window, on screen as the game counts it: where
+    /// it last was over its pane, else the middle of its window (a pane given the
+    /// keyboard and mouse by Ctrl+Alt+1-4 hasn't had the mouse over it yet).
+    pub fn pointer_into(&self, i: usize) -> bool {
+        let Some(d) = self.shown.get(i).and_then(|s| s.as_ref()).map(|s| s.dest).filter(|d| d.width > 0 && d.height > 0) else { return false };
+        let mut tl = POINT { x: d.x, y: d.y };
+        let mut at = POINT { x: 0, y: 0 };
+        unsafe {
+            ClientToScreen(self.hwnd, &mut tl);
+            GetCursorPos(&mut at);
+        }
+        let (w, h) = (d.width as i32, d.height as i32);
+        if (tl.x..tl.x.saturating_add(w)).contains(&at.x) && (tl.y..tl.y.saturating_add(h)).contains(&at.y) {
+            return false;
+        }
+        unsafe { SetCursorPos(tl.x.saturating_add(w / 2), tl.y.saturating_add(h / 2)) };
+        true
+    }
+
+    pub fn cursor_for(&self, i: usize) -> Option<(i32, i32)> {
+        if let Some(p) = self.cursor_screen.get(i).copied().flatten() {
+            return Some(p);
+        }
+        let src = self.shown.get(i)?.as_ref()?.source as HWND;
+        Some(in_dpi_of(src, || {
+            let (w, h) = client_size(src);
+            let mut pt = POINT { x: (w / 2) as i32, y: (h / 2) as i32 };
+            unsafe { ClientToScreen(src, &mut pt) };
+            (pt.x, pt.y)
+        }))
+    }
+
+    pub fn pane_projection(&self, i: usize, live_os: bool, front: bool) -> PaneProjection {
+        let hwnd = self.hwnd as usize as u64;
+        let Some(s) = self.shown.get(i).and_then(|s| s.as_ref()) else {
+            return PaneProjection { compositor_hwnd: hwnd, ..Default::default() };
+        };
+        let d = s.dest;
+        if d.width == 0 || d.height == 0 {
+            return PaneProjection { compositor_hwnd: hwnd, ..Default::default() };
+        }
+        let mut tl = POINT { x: d.x, y: d.y };
+        unsafe { ClientToScreen(self.hwnd, &mut tl) };
+        let flags = if live_os { POINTER_LIVE_OS } else { 0 } | if front { POINTER_COMPOSITOR_FRONT } else { 0 };
+        PaneProjection {
+            dest_x: tl.x,
+            dest_y: tl.y,
+            dest_w: d.width,
+            dest_h: d.height,
+            uv_bits: PaneProjection::uv_to_bits(s.uv),
+            compositor_hwnd: hwnd,
+            flags,
+        }
+    }
+
+    pub fn take_cursor_dirty(&self) -> bool {
+        self.data().cursor_dirty.swap(false, Ordering::AcqRel)
+    }
+
+    /// Keeps the real cursor inside copy `confine`'s frames (mapped to `clip_norm` when
+    /// provided; None: lets it go), and updates the hardware pointer over the focused
+    /// pane's drawn frames (hiding when `overlay_owns`, `game_hide`, or idle; never
+    /// force-hiding just because `ClipCursor` is active). Returns whether confinement changed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_pointer(
+        &mut self,
+        focus: usize,
+        confine: Option<usize>,
+        clip_norm: Option<[f32; 4]>,
+        overlay_owns: bool,
+        game_hide: bool,
+        idle_hide: bool,
+        shape: u64,
+        shape_gen: u32,
+        cursor_bmp: Option<&peerparty_protocol::input_shm::CursorBitmapSlot>,
+    ) -> bool {
+        let focus_dest = self.shown.get(focus).and_then(|s| s.as_ref()).map(|s| s.dest).unwrap_or(HIDDEN);
+        let d = self.data();
+        let dest_changed = d.focused_dest[0].swap(focus_dest.x, Ordering::Relaxed) != focus_dest.x
+            || d.focused_dest[1].swap(focus_dest.y, Ordering::Relaxed) != focus_dest.y
+            || d.focused_dest[2].swap(focus_dest.width as i32, Ordering::Relaxed) != focus_dest.width as i32
+            || d.focused_dest[3].swap(focus_dest.height as i32, Ordering::Relaxed) != focus_dest.height as i32;
+
+        let replaced = take_game_cursor(shape, shape_gen, cursor_bmp);
+        let confine_shown = confine.and_then(|i| self.shown.get(i)?.as_ref()).filter(|s| s.dest.width > 0 && s.dest.height > 0);
+        let i = confine.filter(|_| confine_shown.is_some());
+        if let Some(s) = confine_shown {
+            let d = s.dest;
+            let mut tl = POINT { x: d.x, y: d.y };
+            unsafe { ClientToScreen(self.hwnd, &mut tl) };
+            let full = RECT { left: tl.x, top: tl.y, right: tl.x.saturating_add(d.width as i32), bottom: tl.y.saturating_add(d.height as i32) };
+            let proj = PaneProjection {
+                dest_x: tl.x,
+                dest_y: tl.y,
+                dest_w: d.width,
+                dest_h: d.height,
+                uv_bits: PaneProjection::uv_to_bits(s.uv),
+                compositor_hwnd: 0,
+                flags: 0,
+            };
+            // Map a sub-window clip rect when large enough to be a real visible cursor
+            // confinement; tiny 1x1 mouselook clips keep the whole pane.
+            let r = clip_norm
+                .and_then(|n| proj.project_clip_rect(n))
+                .filter(|c| c[2].saturating_sub(c[0]) >= 16 && c[3].saturating_sub(c[1]) >= 16)
+                .map_or(full, |c| RECT { left: c[0], top: c[1], right: c[2], bottom: c[3] });
+            // Again every tick: Windows lets a clip go when another window takes the
+            // foreground for a moment.
+            unsafe { ClipCursor(&r) };
+        }
+        let confine_changed = i != self.confined;
+        if confine_changed {
+            if confine_shown.is_none() {
+                unsafe { ClipCursor(std::ptr::null()) };
+            }
+            self.confined = i;
+        }
+        CONFINED_POINTER.store(i.is_some(), Ordering::Relaxed);
+
+        let force_hide = overlay_owns || game_hide;
+        FORCE_HIDE_POINTER.store(force_hide, Ordering::Relaxed);
+        let prev_overlay = OVERLAY_OWNS_POINTER.swap(overlay_owns, Ordering::Relaxed);
+        let prev_hide = HIDE_POINTER.swap(game_hide, Ordering::Relaxed);
+        let want_idle = !force_hide && idle_hide && mouse_idle();
+        let prev_idle = IDLE_HIDE_POINTER.swap(want_idle, Ordering::Relaxed);
+        if prev_idle != want_idle && !force_hide {
+            POINTER_CHANGED.store(if want_idle { 1 } else { 2 }, Ordering::Relaxed);
+        }
+        let visual_changed = dest_changed || prev_overlay != overlay_owns || prev_hide != game_hide || prev_idle != want_idle || (replaced.is_some() && !game_hide && !overlay_owns);
+        if visual_changed {
+            if self.borrowed {
+                // `SetCursor` has Win32 thread affinity: post to the owning main thread
+                // so cursor changes take effect immediately without waiting for mouse move.
+                unsafe {
+                    PostMessageW(self.hwnd, crate::ui::shell_win::WM_APP_UPDATE_CURSOR, usize::from(overlay_owns), 0);
+                }
+            } else {
+                // Apply immediately on the compositor's thread without calling SetCursorPos
+                // (which nudges the live mouse and injects synthetic WM_MOUSEMOVE).
+                let mut pt = POINT { x: 0, y: 0 };
+                let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                unsafe {
+                    if GetCursorPos(&mut pt) != 0 && ScreenToClient(self.hwnd, &mut pt) != 0 && GetClientRect(self.hwnd, &mut rc) != 0 {
+                        let inside = pt.x >= rc.left && pt.y >= rc.top && pt.x < rc.right && pt.y < rc.bottom;
+                        if inside || overlay_owns {
+                            SetCursor(desired_cursor_at(self.hwnd, Some(self.data())));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(old) = replaced {
+            drop_game_cursor(old);
+        }
+        confine_changed
+    }
+
+    /// Sets (or clears) the native Win32 hardware cursor shape used while the Unified
+    /// Shell overlay is active on this monitor.
+    pub fn set_shell_cursor(&mut self, icon: Option<eframe::egui::CursorIcon>) {
+        let code = shell_cursor_code(icon);
+        if SHELL_CURSOR.swap(code, Ordering::Relaxed) != code {
+            if self.borrowed {
+                unsafe {
+                    PostMessageW(self.hwnd, crate::ui::shell_win::WM_APP_UPDATE_CURSOR, 0, 0);
+                }
+            } else {
+                let mut pt = POINT { x: 0, y: 0 };
+                let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                unsafe {
+                    if GetCursorPos(&mut pt) != 0 && ScreenToClient(self.hwnd, &mut pt) != 0 && GetClientRect(self.hwnd, &mut rc) != 0 {
+                        if pt.x >= rc.left && pt.y >= rc.top && pt.x < rc.right && pt.y < rc.bottom {
+                            SetCursor(desired_cursor_at(self.hwnd, Some(self.data())));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether the pointer hid (true) or showed (false) for the mouse sitting idle or
+    /// moving since the last look, and the moves left out as not moving meanwhile.
+    pub fn take_pointer_change(&mut self) -> Option<(bool, u64)> {
+        let c = POINTER_CHANGED.swap(0, Ordering::Relaxed);
+        (c != 0).then(|| (c == 1, STILL_MOVES.swap(0, Ordering::Relaxed)))
+    }
+
+}

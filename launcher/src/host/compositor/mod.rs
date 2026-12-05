@@ -1,0 +1,703 @@
+//! Split screen as one window ("multi-window within a window"): a session's copies of
+//! the game shown side by side, in panes of one top-level window the session host owns,
+//! cut by a `LayoutPreset` and switched live (`set_layout`, `cycle_layout`, `focus_pane`,
+//! `set_zoomed`).
+//!
+//! Each copy is told its pane (`sync_instances`: its `InstanceSpec`'s pane, and its
+//! virtual screen the pane's size, so the game renders at the pane's own aspect), and is
+//! shown in it:
+//!
+//! - On Windows, drawn by the window itself (gpu.rs) from the shared textures the copy's
+//!   hook copies each frame into (`HookMsg::Surface`, `set_surface`): Direct3D 11 and 12,
+//!   Vulkan and OpenGL games on the same graphics card as the window.
+//! - Only when GPU frame capture fails for a pane (another adapter, handle duplication
+//!   or device failure) or when the user explicitly selects `PEERPARTY_COMPOSITOR=dwm`,
+//!   through a DWM thumbnail of the copy's window (`DwmRegisterThumbnail`, from dwmapi.dll
+//!   in System32 only), which needs nothing from the game's graphics. Panes waiting for
+//!   their first GPU frame never register a DWM thumbnail.
+//! - Elsewhere, the layout alone, with the same API: under Gamescope the copies' frames
+//!   come to this window through their hooks (not yet), since nothing shows over a game
+//!   there.
+//!
+//! Panes are in physical pixels of the window's client area, which follows its monitor:
+//! a 4K screen at 200% has 3840 x 2160 of them, and `MonitorBounds::scale` says how many
+//! per point. Zooming shows the focused copy on the whole window and tells it so: its
+//! pane (and so its resolution) is the whole window until the zoom ends, as a layout
+//! change would; the others keep theirs, hidden.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use peerparty_protocol::session::{LayoutPreset, PaneFit, PaneRect, PaneSlot};
+
+use crate::host::instance::InstanceConn;
+
+
+mod geometry;
+mod input_sync;
+mod monitors;
+mod overlay;
+#[cfg(windows)]
+pub(crate) mod win;
+#[cfg(test)]
+mod tests;
+
+pub use geometry::{
+    compute_fit, compute_fit_rotated, effective_source_size, fit_aspect,
+    map_point_to_source, map_point_to_source_uv, map_point_to_source_uv_rotated,
+};
+pub use monitors::{MonitorBounds, MonitorInfo};
+
+use geometry::{CYCLE, CYCLE_3, CYCLE_3_MULTI, CYCLE_MULTI, HIDDEN};
+
+pub struct CompositorWindow {
+    layout: LayoutPreset,
+    /// Active session monitors (`monitors[0]` is the session's anchor/primary monitor;
+    /// `monitors[1..]` are any additional connected displays).
+    monitors: Vec<MonitorBounds>,
+    /// How many copies there are (one pane each).
+    count: usize,
+    /// The pane with the focus: the one the overlay serves and the keyboard goes to.
+    focus: usize,
+    /// The focused pane shown on the whole window.
+    zoomed: bool,
+    /// Each copy's pane, in its hosting monitor's client area.
+    panes: Vec<PaneRect>,
+    /// Each copy's normalized slot (fit, virtual aspect, monitor, Z-order).
+    slots: Vec<PaneSlot>,
+    /// Virtual render resolution percentage (`50..=100`; `100` = native pane size).
+    render_scale: u8,
+    /// Apply CAS sharpening in the GPU compositor when scaling a pane up.
+    upscale: bool,
+    /// Current VSync interval propagated to all outputs (including newly opened ones).
+    sync_interval: u8,
+    /// Explicit DWM thumbnail mode (`PEERPARTY_COMPOSITOR=dwm`): skips GPU frame capture
+    /// while keeping `HostWindow.gpu` available for Layer 2 `ShellUi`.
+    dwm_mode: bool,
+    /// Window metadata for lazily opening secondary monitor outputs when panes move there.
+    title: String,
+    exe: PathBuf,
+    open_windows: bool,
+    /// Which output monitor currently owns copy `i`'s adopted window / surface.
+    pane_owner: Vec<Option<usize>>,
+    /// When the zoom-out shell on monitor 0 previews/edits another monitor `m != 0`,
+    /// monitor 0 temporarily composites `m`'s live panes into its stage viewport.
+    stage_monitor: Option<usize>,
+    #[cfg(windows)]
+    outputs: Vec<Option<win::HostWindow>>,
+    #[cfg(windows)]
+    cached_surfaces: Vec<(Option<Arc<crate::host::gpu::RingBlock>>, Option<Arc<crate::host::gpu::SharedSurface>>)>,
+    #[cfg(windows)]
+    pane_toasts: Vec<Option<Arc<crate::host::gpu::PaneToast>>>,
+    #[cfg(unix)]
+    outputs: Vec<Option<crate::host::x11::LinuxWindow>>,
+    #[cfg(unix)]
+    cached_pixels: Vec<(Option<Arc<crate::host::ring::RingBlock>>, Option<Arc<crate::host::ring::PixelFrames>>)>,
+}
+
+impl CompositorWindow {
+    /// The layout alone, for `count` copies on a single monitor `bounds` (no windows:
+    /// tests, and where there's none to make).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn new(layout: LayoutPreset, bounds: MonitorBounds, count: usize) -> CompositorWindow {
+        Self::new_multi(layout, vec![bounds], count)
+    }
+
+    /// The layout alone across `monitors` (non-empty; `monitors[0]` is the anchor monitor).
+    pub fn new_multi(layout: LayoutPreset, mut monitors: Vec<MonitorBounds>, count: usize) -> CompositorWindow {
+        if monitors.is_empty() {
+            monitors.push(MonitorBounds::primary());
+        }
+        let n_mon = monitors.len();
+        let mut c = CompositorWindow {
+            layout,
+            monitors,
+            count,
+            focus: 0,
+            zoomed: false,
+            panes: Vec::new(),
+            slots: Vec::new(),
+            render_scale: 100,
+            upscale: true,
+            sync_interval: 1,
+            dwm_mode: false,
+            title: String::new(),
+            exe: PathBuf::new(),
+            open_windows: false,
+            pane_owner: Vec::new(),
+            stage_monitor: None,
+            #[cfg(windows)]
+            outputs: (0..n_mon).map(|_| None).collect(),
+            #[cfg(windows)]
+            cached_surfaces: Vec::new(),
+            #[cfg(windows)]
+            pane_toasts: Vec::new(),
+            #[cfg(unix)]
+            outputs: (0..n_mon).map(|_| None).collect(),
+            #[cfg(unix)]
+            cached_pixels: Vec::new(),
+        };
+        c.recompute();
+        c
+    }
+
+    /// Current quality & pacing getters (used by the live Performance tab).
+    pub fn render_scale(&self) -> u8 {
+        self.render_scale
+    }
+
+    pub fn upscale(&self) -> bool {
+        self.upscale
+    }
+
+    #[allow(dead_code)]
+    pub fn sync_interval(&self) -> u8 {
+        self.sync_interval
+    }
+
+    /// True if pane `i`'s output window has an active GPU compositor capable of drawing
+    /// per-pane corner toasts inside Layer 1 (under the Shell UI).
+    #[cfg(windows)]
+    pub fn has_gpu_toast(&self, i: usize) -> bool {
+        let m = self.pane_monitor(i);
+        self.outputs.get(m).and_then(Option::as_ref).and_then(|w| w.gpu.as_ref()).is_some_and(|g| !g.device_failed())
+    }
+
+    /// Sets or clears pane `i`'s GPU corner toast (drawn inside pane `i` in Layer 1).
+    #[cfg(windows)]
+    pub fn set_pane_toast(&mut self, i: usize, toast: Option<Arc<crate::host::gpu::PaneToast>>) {
+        if self.pane_toasts.len() <= i {
+            self.pane_toasts.resize(i + 1, None);
+        }
+        let same = match (&self.pane_toasts[i], &toast) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        self.pane_toasts[i] = toast.clone();
+        let m = self.pane_monitor(i);
+        if !(m == 0 && self.stage_monitor.is_some_and(|sm| sm != 0))
+            && let Some(w) = self.outputs.get_mut(m).and_then(Option::as_mut)
+            && w.set_pane_toast(i, toast.clone())
+        {
+            w.push_panes();
+        }
+        if m != 0
+            && self.stage_monitor == Some(m)
+            && let Some(w0) = self.outputs.first_mut().and_then(Option::as_mut)
+            && w0.set_pane_toast(i, toast)
+        {
+            w0.push_panes();
+        }
+    }
+
+    /// True if pane `i` is currently drawn directly by the GPU compositor (zero-copy
+    /// shared texture on Windows or Vulkan pixel ring on Linux).
+    pub fn is_gpu_live(&self, i: usize) -> bool {
+        #[cfg(windows)]
+        {
+            let m = self.pane_monitor(i);
+            return self.outputs.get(m).and_then(Option::as_ref).and_then(|w| w.gpu.as_ref()).is_some_and(|g| g.live(i));
+        }
+        #[cfg(unix)]
+        {
+            let m = self.pane_monitor(i);
+            return self.outputs.get(m).and_then(Option::as_ref).is_some_and(|w| w.live(i));
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = i;
+            false
+        }
+    }
+
+    /// True if pane `i` has an attached game window.
+    #[allow(dead_code)]
+    pub fn has_window(&self, i: usize) -> bool {
+        #[cfg(windows)]
+        {
+            let m = self.pane_monitor(i);
+            return self.outputs.get(m).and_then(Option::as_ref).is_some_and(|w| w.has_window(i));
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = i;
+            false
+        }
+    }
+
+    /// True if pane `i` is actively showing through DWM thumbnail fallback (either explicit
+    /// `PEERPARTY_COMPOSITOR=dwm` or after GPU capture failed for that pane).
+    pub fn is_dwm_fallback(&self, i: usize) -> bool {
+        #[cfg(windows)]
+        {
+            let m = self.pane_monitor(i);
+            return self.outputs.get(m).and_then(Option::as_ref).is_some_and(|w| w.is_dwm_fallback(i));
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = i;
+            false
+        }
+    }
+
+    /// Enables or disables explicit DWM thumbnail mode (`PEERPARTY_COMPOSITOR=dwm`) across
+    /// all active outputs (and any secondary outputs opened later).
+    pub fn set_dwm_mode(&mut self, dwm: bool) {
+        self.dwm_mode = dwm;
+        #[cfg(windows)]
+        for w in self.outputs.iter_mut().flatten() {
+            w.set_dwm_mode(dwm);
+        }
+    }
+
+    /// Sets the virtual render scale percentage (`50..=100`) and whether CAS sharpening
+    /// runs on upscaled panes.
+    pub fn set_quality(&mut self, render_scale: u8, upscale: bool) {
+        self.render_scale = if render_scale == 0 || render_scale >= 100 { 100 } else { render_scale.clamp(50, 100) };
+        self.upscale = upscale;
+        #[cfg(windows)]
+        for w in self.outputs.iter_mut().flatten() {
+            w.set_upscale(upscale);
+        }
+    }
+
+    /// Sets the compositor's VSync interval (`0` = unsynced / tearing when supported,
+    /// `1` = full refresh, `2` = 1/2, `3` = 1/3) across all active monitor outputs.
+    pub fn set_sync_interval(&mut self, interval: u8) {
+        let interval = interval.min(4);
+        self.sync_interval = interval;
+        #[cfg(windows)]
+        for w in self.outputs.iter_mut().flatten() {
+            w.set_sync_interval(interval);
+        }
+        #[cfg(not(windows))]
+        let _ = interval;
+    }
+
+    /// The layout and its output window(s), anchored on `bounds` with any additional
+    /// connected monitors available for multi-monitor layouts (`PaneSlot::monitor > 0`).
+    #[allow(dead_code)]
+    pub fn open(layout: LayoutPreset, bounds: MonitorBounds, count: usize, title: &str, exe: &Path) -> CompositorWindow {
+        let mut monitors = vec![bounds];
+        for m in MonitorBounds::all() {
+            if !monitors.contains(&m) {
+                monitors.push(m);
+            }
+        }
+        CompositorWindow::open_multi(layout, monitors, count, title, exe)
+    }
+
+    /// Opens the compositor with an explicit ordered monitor list (`monitors[0]` is primary).
+    pub fn open_multi(layout: LayoutPreset, monitors: Vec<MonitorBounds>, count: usize, title: &str, exe: &Path) -> CompositorWindow {
+        let mut c = CompositorWindow::new_multi(layout, monitors, count);
+        c.title = title.to_string();
+        c.exe = exe.to_path_buf();
+        c.open_windows = true;
+        c.sync_outputs();
+        c
+    }
+
+    /// Opens an output window for monitor `0` and any secondary monitor currently hosting
+    /// ≥1 pane; closes secondary outputs (`m > 0`) that no longer host any pane.
+    fn sync_outputs(&mut self) {
+        if !self.open_windows {
+            return;
+        }
+        let n_mon = self.monitors.len();
+        if self.outputs.len() < n_mon {
+            self.outputs.resize_with(n_mon, || None);
+        }
+        let mut needed = vec![false; n_mon];
+        if n_mon > 0 {
+            needed[0] = true;
+        }
+        for s in &self.slots {
+            let m = usize::from(s.monitor);
+            if m < n_mon {
+                needed[m] = true;
+            }
+        }
+        let mut bounds_changed = false;
+        for m in 0..n_mon {
+            if needed[m] && self.outputs[m].is_none() {
+                #[cfg(windows)]
+                {
+                    let mut w = if m == 0 {
+                        let persistent = crate::host::persistent_shell_hwnd();
+                        if persistent != 0 {
+                            win::HostWindow::attach_persistent(
+                                m,
+                                persistent as windows_sys::Win32::Foundation::HWND,
+                                self.monitors[m],
+                                &self.title,
+                                &self.exe,
+                            )
+                            .or_else(|| win::HostWindow::create_for_monitor(m, self.monitors[m], &self.title, &self.exe, false))
+                        } else {
+                            win::HostWindow::create_for_monitor(m, self.monitors[m], &self.title, &self.exe, false)
+                        }
+                    } else {
+                        win::HostWindow::create_for_monitor(m, self.monitors[m], &self.title, &self.exe, true)
+                    };
+                    if let Some(win) = w.as_mut() {
+                        win.set_upscale(self.upscale);
+                        win.set_sync_interval(self.sync_interval);
+                        win.set_dwm_mode(self.dwm_mode);
+                        if let Some(b) = win.client_bounds()
+                            && b != self.monitors[m]
+                        {
+                            self.monitors[m] = b;
+                            bounds_changed = true;
+                        }
+                    }
+                    self.outputs[m] = w;
+                }
+                #[cfg(unix)]
+                {
+                    let w = crate::host::x11::LinuxWindow::open(self.monitors[m], &self.title);
+                    if let Some(win) = &w {
+                        let b = win.client_bounds();
+                        if b != self.monitors[m] {
+                            self.monitors[m] = b;
+                            bounds_changed = true;
+                        }
+                    }
+                    self.outputs[m] = w;
+                }
+            } else if !needed[m] && m > 0 && self.outputs[m].is_some() {
+                self.outputs[m] = None;
+                for owner in &mut self.pane_owner {
+                    if *owner == Some(m) {
+                        *owner = None;
+                    }
+                }
+            }
+        }
+        if bounds_changed {
+            self.recompute();
+        }
+    }
+
+    pub fn layout(&self) -> &LayoutPreset {
+        &self.layout
+    }
+
+    /// Anchor (primary) monitor bounds.
+    pub fn bounds(&self) -> MonitorBounds {
+        self.monitors[0]
+    }
+
+    /// All monitors known to this session (`monitors[0]` is the anchor monitor).
+    pub fn monitors(&self) -> &[MonitorBounds] {
+        &self.monitors
+    }
+
+    /// Bounds of monitor `m` (clamped to `monitors[0]` if out of range).
+    pub fn monitor_bounds(&self, m: usize) -> MonitorBounds {
+        self.monitors.get(m).copied().unwrap_or(self.monitors[0])
+    }
+
+    /// 0-based monitor index hosting copy `i`.
+    pub fn pane_monitor(&self, i: usize) -> usize {
+        self.slots.get(i).map_or(0, |s| usize::from(s.monitor).min(self.monitors.len().saturating_sub(1)))
+    }
+
+    /// Bounds of the monitor hosting copy `i`.
+    pub fn pane_bounds(&self, i: usize) -> MonitorBounds {
+        self.monitor_bounds(self.pane_monitor(i))
+    }
+
+    /// Each copy's pane in its hosting monitor's client area (what the games are told the size of).
+    #[allow(dead_code)]
+    pub fn panes(&self) -> &[PaneRect] {
+        &self.panes
+    }
+
+    /// Each copy's normalized slot (fit, virtual aspect, monitor, Z-order).
+    pub fn slots(&self) -> &[PaneSlot] {
+        &self.slots
+    }
+
+    /// The virtual render size `(width, height)` copy `i` is told for its pane (swapping
+    /// dimensions when rotated 90°/270°, and applying `render_scale` when below 100%).
+    pub fn virtual_size(&self, i: usize) -> Option<(u32, u32)> {
+        let pane = self.told_panes().get(i).copied()?;
+        let mb = self.pane_bounds(i);
+        let slot = self.slots.get(i).copied().unwrap_or_else(|| PaneSlot::new(peerparty_protocol::session::NormRect::FULL));
+        let (w, h) = if self.zoomed && i == self.focus {
+            if slot.is_quarter_turn() { (pane.height, pane.width) } else { (pane.width, pane.height) }
+        } else if slot.is_quarter_turn() {
+            slot.virtual_size_for(pane.width, pane.height, mb.width, mb.height)
+        } else {
+            slot.aspect.size_for(pane, slot.fit, mb.width, mb.height)
+        };
+        Some(peerparty_protocol::session::scale_dimensions(w, h, self.render_scale))
+    }
+
+    /// Pane `i` on the virtual desktop, as its copy is told it (`told_panes`).
+    pub fn screen_pane(&self, i: usize) -> Option<PaneRect> {
+        let mb = self.pane_bounds(i);
+        self.told_panes().get(i).map(|p| PaneRect { x: p.x.saturating_add(mb.x), y: p.y.saturating_add(mb.y), ..*p })
+    }
+
+    /// The pane each copy is told (its window and resolution follow it): its layout pane
+    /// in its hosting monitor's coordinates, or zoomed, the whole hosting monitor for the
+    /// focused one.
+    pub fn told_panes(&self) -> Vec<PaneRect> {
+        let mut panes = self.panes.clone();
+        if self.zoomed
+            && let Some(p) = panes.get_mut(self.focus)
+        {
+            let mb = self.pane_bounds(self.focus);
+            *p = PaneRect { x: 0, y: 0, width: mb.width, height: mb.height };
+        }
+        panes
+    }
+
+    /// Where each copy is shown in its hosting monitor's client area: its pane, or zoomed,
+    /// the focused one on its whole monitor and every other copy hidden.
+    pub fn display_panes(&self) -> Vec<PaneRect> {
+        if !self.zoomed {
+            return self.panes.clone();
+        }
+        let mb = self.pane_bounds(self.focus);
+        let whole = PaneRect { x: 0, y: 0, width: mb.width, height: mb.height };
+        (0..self.panes.len()).map(|i| if i == self.focus { whole } else { HIDDEN }).collect()
+    }
+
+    pub fn focused(&self) -> usize {
+        self.focus
+    }
+
+    pub fn zoomed(&self) -> bool {
+        self.zoomed
+    }
+
+    /// The pane under client point `(x, y)` on `monitor` (highest Z-order wins for
+    /// overlapping Picture-in-Picture panes).
+    pub fn pane_at_on(&self, monitor: usize, x: i32, y: i32) -> Option<usize> {
+        let inside = |p: &PaneRect| x >= p.x && y >= p.y && i64::from(x) < i64::from(p.x) + i64::from(p.width) && i64::from(y) < i64::from(p.y) + i64::from(p.height);
+        let panes = self.display_panes();
+        let mut order: Vec<usize> = (0..panes.len()).filter(|&i| self.pane_monitor(i) == monitor).collect();
+        order.sort_by_key(|&i| (self.slots.get(i).map_or(0, |s| s.z), i));
+        order.into_iter().rev().find(|&i| inside(&panes[i]))
+    }
+
+    /// The pane under a point of monitor 0's client area.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn pane_at(&self, x: i32, y: i32) -> Option<usize> {
+        self.pane_at_on(0, x, y)
+    }
+
+    fn recompute(&mut self) {
+        self.slots = self.layout.to_slots_for(self.count, self.monitors.len());
+        self.panes = match &self.layout {
+            LayoutPreset::Custom(_) => self.layout.compute_panes(self.monitors[0].width, self.monitors[0].height, self.count),
+            _ => self
+                .slots
+                .iter()
+                .map(|s| {
+                    let mb = self.monitor_bounds(usize::from(s.monitor));
+                    s.rect.to_pane_rect(mb.width, mb.height)
+                })
+                .collect(),
+        };
+        self.focus = self.focus.min(self.panes.len().saturating_sub(1));
+    }
+
+    /// Live preview during interactive drag in Layout Studio: updates every GPU
+    /// compositor output's displayed rectangles, crop UVs, and Z-order immediately at
+    /// 60+ fps without telling the game processes to rebuild swap chains mid-drag.
+    pub fn preview_slots(&mut self, slots: Vec<PaneSlot>, instances: &[InstanceConn]) {
+        self.zoomed = false;
+        self.layout = LayoutPreset::Slots(slots);
+        self.recompute();
+        self.sync_outputs();
+        #[cfg(windows)]
+        {
+            let shown = self.display_panes();
+            let slot_meta: Vec<(PaneFit, u8, u8, usize)> = self
+                .slots
+                .iter()
+                .map(|s| (s.fit, s.z, s.rotation, usize::from(s.monitor).min(self.monitors.len().saturating_sub(1))))
+                .collect();
+            for m in 0..self.outputs.len() {
+                let Some(w) = self.outputs[m].as_mut() else { continue };
+                let target_m = if m == 0 { self.stage_monitor.unwrap_or(0) } else { m };
+                for (i, inst) in instances.iter().enumerate() {
+                    let (fit, z, rot, mon) = slot_meta.get(i).copied().unwrap_or((PaneFit::Fit, 0, 0, 0));
+                    let display_pane = if mon == target_m { shown.get(i).copied().unwrap_or(HIDDEN) } else { HIDDEN };
+                    let vp = inst.viewport.as_ref().map(|v| (v.width, v.height));
+                    w.preview_pane(i, display_pane, fit, z, rot, vp);
+                }
+                w.push_panes();
+            }
+        }
+        #[cfg(unix)]
+        {
+            let shown = self.display_panes();
+            let slot_meta: Vec<(PaneFit, u8, u8, usize)> = self
+                .slots
+                .iter()
+                .map(|s| (s.fit, s.z, s.rotation, usize::from(s.monitor).min(self.monitors.len().saturating_sub(1))))
+                .collect();
+            for m in 0..self.outputs.len() {
+                let Some(w) = self.outputs[m].as_mut() else { continue };
+                let target_m = if m == 0 { self.stage_monitor.unwrap_or(0) } else { m };
+                let mon_panes: Vec<(PaneRect, [f32; 4], u8, u8)> = (0..shown.len())
+                    .map(|i| {
+                        let (fit, z, rot, mon) = slot_meta.get(i).copied().unwrap_or((PaneFit::Fit, 0, 0, 0));
+                        if mon != target_m {
+                            return (HIDDEN, [0.0, 0.0, 1.0, 1.0], z, rot);
+                        }
+                        let p = shown[i];
+                        let (sw, sh) = self
+                            .cached_pixels
+                            .get(i)
+                            .and_then(|(_, f)| f.as_ref())
+                            .map(|f| (f.width, f.height))
+                            .or_else(|| instances.get(i).and_then(|inst| inst.viewport.as_ref()).map(|v| (v.width, v.height)))
+                            .unwrap_or((0, 0));
+                        let (dest, uv) = compute_fit_rotated(p, sw, sh, fit, rot);
+                        (dest, uv, z, rot)
+                    })
+                    .collect();
+                w.show_panes(mon_panes);
+            }
+        }
+        #[cfg(not(any(windows, unix)))]
+        let _ = instances;
+    }
+
+    /// Another layout, now.
+    pub fn set_layout(&mut self, layout: LayoutPreset) {
+        self.layout = layout;
+        self.recompute();
+        self.sync_outputs();
+    }
+
+    /// The next preset: side by side, one above the other, quarters, and when 2+ monitors
+    /// are connected, across monitors too.
+    pub fn cycle_layout(&mut self) -> &LayoutPreset {
+        let multi = self.monitors.len() >= 2;
+        let list: &[LayoutPreset] = match (self.count == 3, multi) {
+            (true, true) => &CYCLE_3_MULTI,
+            (true, false) => &CYCLE_3,
+            (false, true) => &CYCLE_MULTI,
+            (false, false) => &CYCLE,
+        };
+        let next = list.iter().position(|l| *l == self.layout).map_or(0, |i| (i + 1) % list.len());
+        self.set_layout(list[next].clone());
+        &self.layout
+    }
+
+    /// The focus goes to pane `i`; false for a pane there isn't.
+    pub fn focus_pane(&mut self, i: usize) -> bool {
+        if i >= self.panes.len() {
+            return false;
+        }
+        self.focus = i;
+        true
+    }
+
+    /// The focused copy on the whole window, or back to the layout.
+    pub fn set_zoomed(&mut self, on: bool) {
+        self.zoomed = on;
+    }
+
+    /// The anchor window moved, was resized or went to another monitor.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn set_bounds(&mut self, bounds: MonitorBounds) {
+        if bounds != self.monitors[0] {
+            self.monitors[0] = bounds;
+            self.recompute();
+        }
+    }
+
+    /// A copy more or fewer.
+    pub fn set_count(&mut self, count: usize) {
+        self.count = count;
+        self.recompute();
+        self.sync_outputs();
+    }
+
+
+    /// Primary output window handle (0: none).
+    pub fn hwnd(&self) -> u64 {
+        #[cfg(windows)]
+        if let Some(w) = self.outputs.first().and_then(Option::as_ref) {
+            return w.hwnd as u64;
+        }
+        #[cfg(unix)]
+        if let Some(w) = self.outputs.first().and_then(Option::as_ref) {
+            return w.xid();
+        }
+        0
+    }
+
+    /// Output window handle hosting copy `i` (falling back to primary output).
+    pub fn hwnd_for_pane(&self, i: usize) -> u64 {
+        #[cfg(windows)]
+        {
+            let m = self.pane_monitor(i);
+            if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
+                return w.hwnd as u64;
+            }
+            return self.hwnd();
+        }
+        #[cfg(unix)]
+        {
+            let m = self.pane_monitor(i);
+            if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
+                return w.xid();
+            }
+            return self.hwnd();
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = i;
+            0
+        }
+    }
+
+    /// Game window HWND currently adopted into pane `i` (if any).
+    pub fn source_hwnd(&self, i: usize) -> Option<isize> {
+        #[cfg(windows)]
+        {
+            let m = self.pane_monitor(i);
+            if let Some(h) = self.outputs.get(m).and_then(Option::as_ref).and_then(|w| w.source_hwnd(i)) {
+                return Some(h);
+            }
+            return self.outputs.iter().flatten().find_map(|w| w.source_hwnd(i));
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = i;
+            None
+        }
+    }
+
+    /// Ref-counted Win32 event handle waking the GPU compositor thread hosting pane `i`.
+    #[cfg(windows)]
+    pub fn gpu_wake_handle_for(&self, i: usize) -> Option<Arc<crate::host::gpu::WakeHandle>> {
+        let m = self.pane_monitor(i);
+        self.outputs
+            .get(m)
+            .and_then(Option::as_ref)
+            .or_else(|| self.outputs.first().and_then(Option::as_ref))
+            .and_then(|w| w.gpu.as_ref())
+            .map(crate::host::gpu::Gpu::wake_handle)
+    }
+
+    /// Ref-counted Win32 event handle waking monitor 0's GPU compositor thread.
+    #[cfg(windows)]
+    #[allow(dead_code)]
+    pub fn gpu_wake_handle(&self) -> Option<Arc<crate::host::gpu::WakeHandle>> {
+        self.gpu_wake_handle_for(0)
+    }
+
+}

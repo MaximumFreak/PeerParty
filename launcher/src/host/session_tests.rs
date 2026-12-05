@@ -1,0 +1,303 @@
+    /// Ctrl+Alt from either Ctrl with left Alt, or both right keys; AltGr (right Alt with
+    /// Windows' own left Ctrl) isn't it.
+    #[test]
+    fn altgr_is_not_ctrl_alt() {
+        let held = |keys: &'static [i32]| move |vk: i32| keys.contains(&vk);
+        assert!(super::ctrl_alt(held(&[0xA2, 0xA4])), "left Ctrl + left Alt");
+        assert!(super::ctrl_alt(held(&[0xA3, 0xA4])), "right Ctrl + left Alt");
+        assert!(super::ctrl_alt(held(&[0xA3, 0xA5])), "right Ctrl + right Alt");
+        assert!(!super::ctrl_alt(held(&[0xA2, 0xA5])), "AltGr");
+        assert!(!super::ctrl_alt(held(&[0xA4])), "Alt alone");
+        assert!(!super::ctrl_alt(held(&[0xA2])), "Ctrl alone");
+    }
+
+    use super::*;
+    use crate::firewall::{Rule, Verdict};
+    use peerparty_protocol::Json;
+
+    /// The Start or B that closed the overlay holds the game's controllers back until
+    /// it's up; a stick or d-pad push doesn't, and nothing holds them for long.
+    #[test]
+    fn a_button_that_closed_the_overlay_is_held_until_up() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        assert!(!pads_let_go(pad::START, t0, at(100)));
+        assert!(!pads_let_go(pad::EAST | pad::LEFT, t0, at(900)));
+        assert!(pads_let_go(0, t0, at(16)), "up");
+        assert!(pads_let_go(pad::UP | pad::RIGHT, t0, at(16)), "the d-pad and stick don't count");
+        assert!(pads_let_go(pad::START, t0, at(1000)), "held at most PADS_HELD_MAX");
+        for b in [pad::SOUTH, pad::EAST, pad::WEST, pad::NORTH, pad::LB, pad::RB, pad::BACK, pad::START, pad::HOME] {
+            assert!(b & PAD_BUTTONS != 0);
+        }
+    }
+
+    /// One press of a player's PS button, seen on the pad and on the Xbox pad a remapper
+    /// makes of it: only the player's own overlay opens, also when the twin comes a tick
+    /// late. A spare controller's Home on its own still opens one.
+    #[test]
+    fn a_controller_seen_twice_opens_one_overlay() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut given = None;
+        let ps = (Some(0), "HID 054c:0ce6".to_string(), true);
+        let twin = (Some(2), "XInput slot 0".to_string(), false);
+        let (keep, twins) = real_homes(vec![ps.clone(), twin.clone()], &mut given, t0);
+        assert_eq!(keep, [(Some(0), "HID 054c:0ce6".to_string())]);
+        assert_eq!(twins, ["XInput slot 0"]);
+        let (keep, _) = real_homes(vec![ps], &mut given, at(2000));
+        assert_eq!(keep.len(), 1);
+        let (keep, twins) = real_homes(vec![twin.clone()], &mut given, at(2016));
+        assert!(keep.is_empty() && twins.len() == 1, "a tick late");
+        let (keep, twins) = real_homes(vec![twin], &mut given, at(5000));
+        assert!(keep.len() == 1 && twins.is_empty(), "a spare controller's own press");
+    }
+
+    fn block(policy: bool) -> Rule {
+        Rule { id: "x".into(), name: "game".into(), inbound: true, active: true, policy, ..Default::default() }
+    }
+
+    /// Shift+Tab is Steam's overlay key too: with Steam's overlay in the game it's left
+    /// to Steam, unless nothing else would open PeerParty's. A store not loaded keeps
+    /// its key ours.
+    #[test]
+    fn a_store_overlays_key_is_left_to_it() {
+        let steam = vec!["steam".to_string()];
+        let on = [true, true, false, false];
+        assert_eq!(usable_hotkeys(on, &[], false), on);
+        assert_eq!(usable_hotkeys(on, &steam, false), [false, true, false, false]);
+        assert_eq!(usable_hotkeys(on, &["epic".to_string(), "ea".to_string()], false), [true, false, false, false]);
+        // Only Shift+Tab on: with a controller button it goes; with nothing else it stays.
+        let only = [true, false, false, false];
+        assert_eq!(usable_hotkeys(only, &steam, true), [false; 4]);
+        assert_eq!(usable_hotkeys(only, &steam, false), only);
+        let state = ui::GameState::from_json(&serde_json::json!({"t": "state", "foreign": ["steam", "epic"]}));
+        assert_eq!(state.foreign, ["steam", "epic"]);
+    }
+
+    /// Esc and active Shift+<hotkey> dismiss the overlay on a rising edge even without
+    /// the low-level keyboard hook, without firing while the opening key is still held
+    /// or on Alt+Shift+Tab.
+    #[test]
+    fn dismiss_keys_fire_on_rising_edge_without_hook() {
+        let hk = [(true, VK_TAB), (true, VK_F3), (false, VK_F1), (false, VK_F2)];
+        // Opened by Shift+Tab (still held): doesn't close immediately.
+        let mut esc_prev = false;
+        let mut keys_prev = [true, false, false, false];
+        assert_eq!(poll_dismiss_keys(hk, true, false, false, [true, false, false, false], &mut esc_prev, &mut keys_prev), (false, false));
+        // Tab released while Shift stays held, then Tab pressed again -> closes.
+        assert_eq!(poll_dismiss_keys(hk, true, false, false, [false; 4], &mut esc_prev, &mut keys_prev), (false, false));
+        assert_eq!(poll_dismiss_keys(hk, true, false, false, [true, false, false, false], &mut esc_prev, &mut keys_prev), (false, true));
+        // Alt+Shift+Tab does not close.
+        assert_eq!(poll_dismiss_keys(hk, true, true, false, [false; 4], &mut esc_prev, &mut keys_prev), (false, false));
+        assert_eq!(poll_dismiss_keys(hk, true, true, false, [true, false, false, false], &mut esc_prev, &mut keys_prev), (false, false));
+        // Esc rising edge triggers back once, not while held.
+        assert_eq!(poll_dismiss_keys(hk, false, false, true, [false; 4], &mut esc_prev, &mut keys_prev), (true, false));
+        assert_eq!(poll_dismiss_keys(hk, false, false, true, [false; 4], &mut esc_prev, &mut keys_prev), (false, false));
+    }
+
+    /// What the Internet page's firewall row says for each kind of check result.
+    #[test]
+    fn firewall_rows_name_the_problem() {
+        let exe = "game.exe".to_string();
+        assert_eq!(firewall_row(&Verdict { exe: exe.clone(), allowed: true, ..Default::default() }), None);
+        let r = firewall_row(&Verdict { exe: exe.clone(), blocks: vec![block(false)], ..Default::default() }).unwrap();
+        assert_eq!(r.title, "Windows Firewall blocks game.exe");
+        assert!(!r.detail.contains("public network"));
+        let r = firewall_row(&Verdict { exe: exe.clone(), blocks: vec![block(true)], public: true, ..Default::default() }).unwrap();
+        assert_eq!(r.title, "Windows Firewall blocks game.exe (your organisation's policy)");
+        assert!(r.detail.contains("public networks too"), "{}", r.detail);
+        let r = firewall_row(&Verdict { exe: exe.clone(), block_all: true, ..Default::default() }).unwrap();
+        assert_eq!(r.title, "Windows Firewall blocks all incoming connections");
+        let r = firewall_row(&Verdict { exe, ..Default::default() }).unwrap();
+        assert_eq!(r.title, "game.exe isn't allowed through Windows Firewall yet");
+    }
+
+    /// A hook that would rather draw inside the frames (Gamescope, `PEERPARTY_DRAW`)
+    /// always gets it, even over the player's "window"; otherwise the setting decides,
+    /// automatically by whether the hook draws there or the game is exclusive.
+    #[test]
+    fn where_the_overlay_is_drawn() {
+        let never = || panic!("not asked");
+        assert!(draws_inside(false, false, "window", false, never), "nothing shows over a game");
+        assert!(draws_inside(true, true, "window", false, never), "the hook would rather");
+        assert!(draws_inside(true, true, "auto", false, never));
+        assert!(!draws_inside(true, false, "window", true, never));
+        assert!(draws_inside(true, false, "ingame", false, never));
+        assert!(draws_inside(true, false, "auto", true, never), "the hook draws there already");
+        assert!(draws_inside(true, false, "auto", false, || true), "exclusive fullscreen");
+        assert!(!draws_inside(true, false, "auto", false, || false));
+    }
+
+    fn session(n: u32) -> SessionHost {
+        let copies = (0..n).map(|i| InstanceConn::detached(InstanceSpec::solo(InstanceId(i), i))).collect();
+        SessionHost::new(copies, None, Path::new(r"C:\Games\Some Game\bin\game.exe"), Prefs::default(), false)
+    }
+
+    /// The hook's new reports land on the copy that sent them: its frames' size, window
+    /// and API, its shared surface, and whether it would rather draw inside its frames.
+    #[test]
+    fn viewport_surface_and_prefer_ingame_reach_their_copy() {
+        let mut host = session(2);
+        assert_eq!(host.panes[1].overlay.game_name, "Some Game");
+        host.message(1, HookMsg::Viewport { width: 3840, height: 2160, hwnd: 0x10a2e, api: "d3d12".into() });
+        assert_eq!(host.instances[1].viewport, Some(Viewport { width: 3840, height: 2160, hwnd: 0x10a2e, api: "d3d12".into() }));
+        assert_eq!(host.instances[1].screen_size(), Some((3840, 2160)));
+        assert!(host.instances[0].viewport.is_none(), "the other copy's own");
+        let m = peerparty_protocol::SurfaceMsg { pid: 0, generation: 2, textures: vec![4, 8, 12], content: 16, release: 20, width: 1920, height: 1080, format: 90, api: "d3d11".into(), color_space: 0, pixels: None, stride: 0 };
+        host.message(1, HookMsg::Surface(m));
+        assert_eq!(host.instances[1].surface, Some(Surface { generation: 2, width: 1920, height: 1080, format: 90, api: "d3d11".into() }));
+        host.message(1, HookMsg::SurfaceCleared);
+        assert_eq!(host.instances[1].surface, None);
+        let state = |s: &str| Json::parse(s).unwrap();
+        host.message(0, HookMsg::State(state(r#"{"t":"state","prefer_ingame":true,"me":{"name":"Sam"},"present":""}"#)));
+        assert!(host.instances[0].prefer_ingame && !host.instances[0].ingame);
+        assert!(host.use_ingame(), "the focused copy's hook would rather");
+        host.message(0, HookMsg::State(state(r#"{"t":"state","prefer_ingame":false,"present":"d3d11"}"#)));
+        assert!(!host.instances[0].prefer_ingame && host.instances[0].ingame);
+        assert!(host.use_ingame(), "it draws there already");
+    }
+
+    /// Each copy's overlay shows that copy's state, whichever has the focus, and a copy
+    /// closing its page closes its own overlay alone.
+    #[test]
+    fn each_copy_has_its_own_overlay() {
+        let mut host = session(2);
+        let state = |me: &str, slot: u32| HookMsg::State(Json::parse(&format!(r#"{{"t":"state","me":{{"name":"{me}","slot":{slot}}}}}"#)).unwrap());
+        host.message(0, state("First", 0));
+        host.message(1, state("Second", 1));
+        assert_eq!(host.panes[0].overlay.state.me, "First");
+        assert_eq!(host.panes[1].overlay.state.me, "Second");
+        host.set_focus(1);
+        assert_eq!(host.focus, 1);
+        assert_eq!(host.panes[0].overlay.state.me, "First", "the focus doesn't move what an overlay shows");
+        host.set_focus(5);
+        assert_eq!(host.focus, 1, "no sixth copy");
+        // Both open at once; one closing its page leaves the other open.
+        host.panes[0].visible = true;
+        host.panes[1].visible = true;
+        host.message(0, HookMsg::Close);
+        assert!(!host.panes[0].visible && host.panes[1].visible);
+        host.message(1, HookMsg::Close);
+        assert!(!host.panes[1].visible);
+        // Copies that end: the session waits for the rest, and ends with the last.
+        host.instances[0].end();
+        assert!(!host.wait(0), "one still runs");
+        host.instances[1].end();
+        assert!(host.wait(0));
+    }
+
+    /// A copy's notifications go to its own overlay: the second player's "you play as"
+    /// shows on the second player's screen, not the first's.
+    #[test]
+    fn notifications_go_to_their_own_copy() {
+        let mut host = session(2);
+        let state = |me: &str, slot: u32| HookMsg::State(Json::parse(&format!(r#"{{"t":"state","me":{{"name":"{me}","slot":{slot}}}}}"#)).unwrap());
+        host.message(0, state("Kim", 0));
+        host.message(1, state("Sam", 1));
+        assert!(!host.panes[0].overlay.has_toasts(), "the first player is told nothing");
+        assert_eq!(host.panes[1].overlay.toasts.len(), 1);
+        assert!(host.panes[1].overlay.toasts[0].title.contains("Sam"), "{}", host.panes[1].overlay.toasts[0].title);
+        host.message(0, HookMsg::Note(peerparty_protocol::ipc::Notice::text("Saved", "ok")));
+        assert_eq!((host.panes[0].overlay.toasts.len(), host.panes[1].overlay.toasts.len()), (1, 1));
+    }
+
+    /// In a session each copy's overlay reads the controller the copy was given (the
+    /// focused copy also the ones no copy was), and a Home press opens the overlay of
+    /// the copy that controller plays.
+    #[test]
+    fn each_player_works_their_own_overlay() {
+        let copies = (0..3)
+            .map(|i| {
+                let mut spec = InstanceSpec::solo(InstanceId(i), i);
+                spec.input_assignment = InputAssignment::Controller { index: i };
+                InstanceConn::detached(spec)
+            })
+            .collect();
+        let bounds = MonitorBounds { x: 0, y: 0, width: 1920, height: 1080, dpi: 96 };
+        let compositor = CompositorWindow::new(LayoutPreset::Grid2x2, bounds, 3);
+        let mut host = SessionHost::new(copies, Some(compositor), Path::new(r"C:\Games\Some Game\game.exe"), Prefs::default(), false);
+        host.pads = PadFrame { all: pad::SOUTH | pad::EAST | pad::NORTH | pad::WEST, per: vec![pad::SOUTH, 0, pad::EAST, pad::NORTH], spare: pad::WEST, homes: vec![] };
+        assert_eq!(host.pane_pad(0), pad::SOUTH | pad::NORTH | pad::WEST, "its own, and the spare ones as the focused copy");
+        assert_eq!(host.pane_pad(1), 0);
+        assert_eq!(host.pane_pad(2), pad::EAST);
+        host.set_focus(1);
+        assert_eq!((host.pane_pad(0), host.pane_pad(1)), (pad::SOUTH, pad::NORTH | pad::WEST));
+        assert_eq!(host.pane_for_pad(Some(2)), 2);
+        assert_eq!(host.pane_for_pad(Some(3)), 1, "a spare controller's press is the focused copy's");
+        assert_eq!(host.pane_for_pad(None), 1);
+        // A copy alone reads them all.
+        let mut solo = session(1);
+        solo.pads = PadFrame { all: pad::SOUTH | pad::EAST, per: vec![pad::SOUTH, pad::EAST], spare: 0, homes: vec![] };
+        assert_eq!(solo.pane_pad(0), pad::SOUTH | pad::EAST);
+        assert_eq!(solo.pane_for_pad(Some(1)), 0);
+    }
+
+    /// Which seats take a controller: none for a keyboard player or a copy that ended;
+    /// a player who has been on the keyboard, only after the others.
+    #[test]
+    fn seats_open_by_what_players_play_with() {
+        let copies = (0..4)
+            .map(|i| {
+                let mut spec = InstanceSpec::solo(InstanceId(i), i);
+                spec.input_assignment = InputAssignment::Controller { index: i };
+                InstanceConn::detached(spec)
+            })
+            .collect();
+        let bounds = MonitorBounds { x: 0, y: 0, width: 1920, height: 1080, dpi: 96 };
+        let compositor = CompositorWindow::new(LayoutPreset::Grid2x2, bounds, 4);
+        let mut host = SessionHost::new(copies, Some(compositor), Path::new(r"C:\Games\Some Game\game.exe"), Prefs::default(), false);
+        host.set_inputs(vec![SlotInput::Auto, SlotInput::KeyboardMouse, SlotInput::Controller]);
+        assert_eq!(host.focus, 1, "the keyboard player's pane has the focus");
+        host.kbm_player[0] = true;
+        host.instances[3].gone = true;
+        assert_eq!(host.seat_open(), Some(vec![pad::Open::Later, pad::Open::No, pad::Open::Yes, pad::Open::No]));
+        assert_eq!(session(1).seat_open(), None, "a copy alone hands seats out as controllers come");
+        let seats = host.seats(0).unwrap();
+        assert_eq!((seats.me, seats.keyboard), (0, Some(1)));
+        assert!(seats.players[0].can_swap && !seats.players[1].can_swap && !seats.players[3].can_swap);
+        host.keyboard_step(1);
+        assert_eq!((host.focus, host.kbm_off), (2, false));
+        host.keyboard_step(1);
+        assert!(host.kbm_off, "Off step in the cycle");
+        assert_eq!(host.seats(0).unwrap().keyboard, None);
+        host.keyboard_step(1);
+        assert_eq!((host.focus, host.kbm_off), (0, false), "wraps past the one that ended");
+        // With an explicit KBM player, clicking an explicit Controller pane doesn't pull
+        // KBM focus onto it; Auto panes and KBM panes still allow click-focus.
+        assert!(host.click_can_focus(0), "Auto pane accepts click focus");
+        assert!(host.click_can_focus(1), "KBM pane accepts click focus");
+        assert!(!host.click_can_focus(2), "Controller pane resists click focus when a KBM player exists");
+        // Without an explicit KBM player, any pane can be click-focused.
+        host.set_inputs(vec![SlotInput::Auto, SlotInput::Controller, SlotInput::Controller]);
+        assert!(host.click_can_focus(0) && host.click_can_focus(1) && host.click_can_focus(2));
+        // Pinned devices behave like explicit controller players: open seat, resist click focus with KBM.
+        let pin = pad::DevicePin::XInput(0);
+        host.set_inputs(vec![SlotInput::KeyboardMouse, SlotInput::Device(pin)]);
+        assert_eq!(host.seat_open(), Some(vec![pad::Open::No, pad::Open::Yes, pad::Open::Yes, pad::Open::No]));
+        assert!(host.click_can_focus(0) && !host.click_can_focus(1));
+    }
+
+    /// One non-modifier keyboard press marks an Auto player as playing with KB&M (a
+    /// player who pressed a key before any controller expects to be the keyboard player);
+    /// mouse clicks take 4, and a session hotkey's keys don't count.
+    #[test]
+    fn one_keyboard_key_marks_kbm_player() {
+        use input_hub::RawEvent::{Buttons, Key};
+        let mut k = input_hub::Kbm::default();
+        k.apply(Buttons { device: 1, down: 1, up: 0 });
+        assert_eq!((k.presses, k.key_presses), (1, 0), "mouse clicks don't count as key presses");
+        assert!(k.key_presses < KBM_PLAYER_KEY_PRESSES && k.presses < KBM_PLAYER_PRESSES, "a click focusing a pane isn't playing");
+        // Ctrl+Alt+2 (focus player 2's pane) and Win+D aren't playing.
+        for (vk, down) in [(0x11, true), (0x12, true), (0x32, true), (0x32, false), (0x12, false), (0x11, false), (0x5B, true), (0x44, true), (0x44, false), (0x5B, false)] {
+            k.apply(Key { device: 2, vk, down });
+        }
+        assert_eq!((k.presses, k.key_presses), (1, 0), "hotkeys and modifiers don't count");
+        k.apply(Key { device: 2, vk: 0x0D, down: true }); // Enter
+        k.apply(Key { device: 2, vk: 0x0D, down: true }); // repeat ignored
+        assert_eq!((k.presses, k.key_presses), (2, 1));
+        assert!(k.key_presses >= KBM_PLAYER_KEY_PRESSES);
+        // Ctrl alone is a game key (crouch): Ctrl+C counts.
+        k.apply(Key { device: 2, vk: 0x11, down: true });
+        k.apply(Key { device: 2, vk: 0x43, down: true });
+        assert_eq!(k.key_presses, 2);
+    }
