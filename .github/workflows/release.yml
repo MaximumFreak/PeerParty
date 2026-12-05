@@ -21,10 +21,12 @@ permissions:
   attestations: write
 
 jobs:
-  release:
-    name: Build & Publish Release
-    runs-on: windows-latest
-
+  prepare:
+    name: Validate Release Tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -56,6 +58,19 @@ jobs:
           $isPre = ($tag -match "-") -or ($env:INPUT_PRERELEASE -eq "true")
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "prerelease=$($isPre.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+  build-windows:
+    name: Build Windows (peerparty.exe)
+    needs: prepare
+    runs-on: windows-latest
+    outputs:
+      sha256: ${{ steps.verify.outputs.sha256 }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install pinned Rust toolchain
         shell: pwsh
@@ -94,6 +109,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed" }
 
       - name: Verify embedded hooks, static CRT, and DLL search safety
+        id: verify
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -126,39 +142,174 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "dll-search-check.ps1 failed" }
 
           $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()
-          $sums = "target/release/peerparty.exe.sha256"
-          [IO.File]::WriteAllText($sums, "$hash  peerparty.exe`n", (New-Object Text.UTF8Encoding $false))
-          "sha256=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-        id: verify
+          New-Item -ItemType Directory -Force "dist-win" | Out-Null
+          Copy-Item $exe "dist-win/peerparty.exe"
+          [IO.File]::WriteAllText("dist-win/peerparty.exe.sha256", "$hash  peerparty.exe`n", (New-Object Text.UTF8Encoding $false))
 
-      - name: Generate build provenance attestation
-        if: steps.meta.outputs.tag != ''
+          New-Item -ItemType Directory -Force "dist-hooks" | Out-Null
+          Copy-Item $hook64 "dist-hooks/peerparty_hook64.dll"
+          Copy-Item $hook32 "dist-hooks/peerparty_hook32.dll"
+
+          "sha256=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Upload Windows release binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist-win/*
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Upload Windows hook DLLs for Linux build
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-hooks
+          path: dist-hooks/*
+          retention-days: 1
+          if-no-files-found: error
+
+  build-linux:
+    name: Build Linux / SteamOS (peerparty-linux-x86_64.tar.gz)
+    needs: [prepare, build-windows]
+    runs-on: ubuntu-22.04
+    outputs:
+      sha256: ${{ steps.package.outputs.sha256 }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download Windows hook DLLs
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-hooks
+          path: hooks
+
+      - name: Download Windows peerparty.exe (for Proton)
+        uses: actions/download-artifact@v4
+        with:
+          name: release-windows
+          path: win-bin
+
+      - name: Install Linux GUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libgtk-3-dev libx11-dev libxrandr-dev libxi-dev \
+            libxcursor-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+
+      - name: Install pinned Rust toolchain
+        run: rustup show
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Linux workspace tests
+        env:
+          PEERPARTY_HOOK_DIR: ${{ github.workspace }}/hooks
+        run: cargo test --locked -p peerparty_core -p peerparty_protocol -p peerparty
+
+      - name: Build shipping Linux / SteamOS binary
+        env:
+          PEERPARTY_HOOK_DIR: ${{ github.workspace }}/hooks
+        run: |
+          CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
+          RUSTUP_HOME_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
+          export RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$CARGO_HOME_DIR=~/.cargo --remap-path-prefix=$RUSTUP_HOME_DIR=~/.rustup --remap-path-prefix=$PWD=."
+          cargo build --release --locked -p peerparty
+
+      - name: Verify embedded hooks and package tarball
+        id: package
+        run: |
+          python3 - << 'EOF'
+          import pathlib, struct
+          exe = pathlib.Path("target/release/peerparty").read_bytes()
+          for tag, dll in [(b"PPHK64\x00\x00", "hooks/peerparty_hook64.dll"), (b"PPHK32\x00\x00", "hooks/peerparty_hook32.dll")]:
+              want = pathlib.Path(dll).stat().st_size
+              idx = exe.find(tag)
+              found = False
+              while idx != -1:
+                  if idx + 16 <= len(exe) and struct.unpack_from("<Q", exe, idx + 8)[0] == want:
+                      found = True
+                      break
+                  idx = exe.find(tag, idx + 1)
+              assert found, f"Embedded {dll} header missing in Linux binary"
+          print("Verified embedded PPHK64 and PPHK32 hooks in Linux binary.")
+          EOF
+
+          mkdir -p stage/peerparty-linux-x86_64 dist-linux
+          install -m 755 target/release/peerparty stage/peerparty-linux-x86_64/peerparty
+          install -m 755 win-bin/peerparty.exe stage/peerparty-linux-x86_64/peerparty.exe
+          install -m 644 THIRD-PARTY-NOTICES.md stage/peerparty-linux-x86_64/THIRD-PARTY-NOTICES.md
+
+          tar -C stage -czf dist-linux/peerparty-linux-x86_64.tar.gz peerparty-linux-x86_64
+          HASH="$(sha256sum dist-linux/peerparty-linux-x86_64.tar.gz | awk '{print $1}')"
+          printf "%s  peerparty-linux-x86_64.tar.gz\n" "$HASH" > dist-linux/peerparty-linux-x86_64.tar.gz.sha256
+          echo "sha256=$HASH" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Linux release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist-linux/*
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [prepare, build-windows, build-linux]
+    if: needs.prepare.outputs.tag != ''
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-windows
+          path: release-assets
+
+      - name: Download Linux / SteamOS artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-linux
+          path: release-assets
+
+      - name: Generate build provenance attestations
         uses: actions/attest-build-provenance@v2
         with:
-          subject-path: target/release/peerparty.exe
+          subject-path: |
+            release-assets/peerparty.exe
+            release-assets/peerparty-linux-x86_64.tar.gz
 
       - name: Publish GitHub Release
-        if: steps.meta.outputs.tag != ''
-        shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.meta.outputs.tag }}
-          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
-          SHA256: ${{ steps.verify.outputs.sha256 }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          WIN_SHA: ${{ needs.build-windows.outputs.sha256 }}
+          LINUX_SHA: ${{ needs.build-linux.outputs.sha256 }}
           TARGET_SHA: ${{ github.sha }}
         run: |
-          $ErrorActionPreference = "Stop"
-          $version = $env:TAG -replace "^v", ""
-          $ghArgs = @(
-            "release", "create", $env:TAG,
-            "target/release/peerparty.exe",
-            "THIRD-PARTY-NOTICES.md",
-            "target/release/peerparty.exe.sha256",
-            "--target", $env:TARGET_SHA,
-            "--title", "PeerParty $version",
-            "--generate-notes",
-            "--notes", "SHA-256 of ``peerparty.exe``: ``$env:SHA256``"
+          VERSION="${TAG#v}"
+          NOTES=$(printf 'SHA-256 checksums:\n- `peerparty.exe`: `%s`\n- `peerparty-linux-x86_64.tar.gz`: `%s`\n' "$WIN_SHA" "$LINUX_SHA")
+          ARGS=(
+            release create "$TAG"
+            release-assets/peerparty.exe
+            release-assets/peerparty.exe.sha256
+            release-assets/peerparty-linux-x86_64.tar.gz
+            release-assets/peerparty-linux-x86_64.tar.gz.sha256
+            THIRD-PARTY-NOTICES.md
+            --target "$TARGET_SHA"
+            --title "PeerParty $VERSION"
+            --generate-notes
+            --notes "$NOTES"
           )
-          if ($env:PRERELEASE -eq "true") { $ghArgs += "--prerelease" }
-          gh @ghArgs
-          if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+          if [ "$PRERELEASE" = "true" ]; then
+            ARGS+=(--prerelease)
+          fi
+          gh "${ARGS[@]}"
