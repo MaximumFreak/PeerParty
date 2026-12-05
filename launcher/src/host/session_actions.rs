@@ -332,6 +332,9 @@ impl SessionHost {
                         c.set_stage_monitor_on(host_mon, (m != host_mon).then_some(m), &self.instances);
                     }
                 }
+                ShellAction::Haptic(h) => {
+                    self.input.rumble(h);
+                }
             }
         }
     }

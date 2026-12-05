@@ -119,6 +119,7 @@ pub struct ShellUi {
     ready_since: Option<Instant>,
     anim_at: Instant,
     animations: bool,
+    haptics: bool,
     pub studio: LayoutStudio,
     /// The unified PeerParty launcher `App` (handed in from `shell_win.rs` or lazily
     /// constructed for CLI launches) providing the full Library, Play Together, and Settings.
@@ -206,6 +207,7 @@ impl ShellUi {
             ready_since: None,
             anim_at: now,
             animations: true,
+            haptics: true,
             studio: LayoutStudio::new(),
             app: None,
             ctx: egui::Context::default(),
@@ -288,10 +290,17 @@ impl ShellUi {
     /// Keeps embedded `App` preferences synchronized when `SessionHost` updates `Prefs`.
     pub fn sync_prefs(&mut self, prefs: &Prefs) {
         self.animations = prefs.effects;
+        self.haptics = prefs.haptics;
         if let Some(app) = self.app.as_mut() {
             app.sync_prefs_from_host(prefs);
         }
         self.dirty = true;
+    }
+
+    pub(super) fn emit_haptic(&self, haptic: crate::host::pad::Haptic, actions: &mut Vec<ShellAction>) {
+        if self.haptics {
+            actions.push(ShellAction::Haptic(haptic));
+        }
     }
 
     fn ensure_app(&mut self) -> &mut App {

@@ -70,7 +70,7 @@ impl App {
             self.nav.pad_gate.latch_triggers(triggers);
         }
         let dirs = b & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT);
-        let fire = pressed | self.nav.repeat.step(dirs, now);
+        let mut fire = pressed | self.nav.repeat.step(dirs, now);
         if fire == 0 {
             return;
         }
@@ -145,7 +145,7 @@ impl App {
         if fire & pad::NORTH != 0 && !popup {
             let i = View::ALL.iter().position(|v| *v == self.view).unwrap_or(0);
             self.open_view(View::ALL[(i + 1) % View::ALL.len()], true);
-            if theme::effects() {
+            if self.settings.prefs.haptics {
                 self.nav.pads.pulse(pad::Haptic::Tick);
             }
             return;
@@ -157,6 +157,9 @@ impl App {
         {
             self.lib.pre_search_selected = self.lib.selected.clone();
             self.lib.focus_search = true;
+            if self.settings.prefs.haptics {
+                self.nav.pads.pulse(pad::Haptic::Tick);
+            }
             ctx.request_repaint();
             return;
         }
@@ -167,7 +170,7 @@ impl App {
         {
             if let Some(k) = self.lib.selected.clone() {
                 self.nav.pad_gate.played(now);
-                if theme::effects() {
+                if self.settings.prefs.haptics {
                     self.nav.pads.pulse(pad::Haptic::Launch);
                 }
                 self.play(&k);
@@ -181,7 +184,7 @@ impl App {
                     let cats = self.categories();
                     let i = cats.iter().position(|(c, _)| *c == self.lib.shown()).unwrap_or(0) as i32;
                     let next_cat = cats[(i + d).rem_euclid(cats.len() as i32) as usize].0;
-                    if next_cat != self.lib.shown() && theme::effects() {
+                    if next_cat != self.lib.shown() && self.settings.prefs.haptics {
                         self.nav.pads.pulse(pad::Haptic::Tick);
                     }
                     self.lib.pick_category(next_cat);
@@ -189,7 +192,7 @@ impl App {
                 }
                 View::Settings => {
                     self.set_settings_tab(self.settings_tab.step(d), true);
-                    if theme::effects() {
+                    if self.settings.prefs.haptics {
                         self.nav.pads.pulse(pad::Haptic::Tick);
                     }
                 }
@@ -223,8 +226,12 @@ impl App {
             }
             return;
         }
-        if fire & pad::SOUTH != 0 && !popup && ctx.egui_wants_keyboard_input() {
-            self.trigger_osk_now(ctx);
+        if fire & pad::SOUTH != 0 && !popup && ctx.egui_wants_keyboard_input() && self.trigger_osk_now(ctx) {
+            // Consume SOUTH so egui doesn't also see Key::Enter and unfocus the TextEdit.
+            fire &= !pad::SOUTH;
+            if fire == 0 {
+                return;
+            }
         }
         let in_grid = self.view == View::Library && focused.is_none();
         if in_grid {
@@ -343,7 +350,7 @@ impl App {
         };
         if let Some(n) = next {
             let next_key = keys[n].clone();
-            if self.lib.selected.as_deref() != Some(next_key.as_str()) && self.nav.pad_mode && theme::effects() {
+            if self.lib.selected.as_deref() != Some(next_key.as_str()) && self.nav.pad_mode && self.settings.prefs.haptics {
                 self.nav.pads.pulse(pad::Haptic::Tick);
             }
             self.select_game(Some(next_key));
@@ -354,7 +361,7 @@ impl App {
                 Some(k) => {
                     let k = k.clone();
                     self.nav.pad_gate.played(Instant::now());
-                    if self.nav.pad_mode && theme::effects() {
+                    if self.nav.pad_mode && self.settings.prefs.haptics {
                         self.nav.pads.pulse(pad::Haptic::Launch);
                     }
                     self.play(&k);
@@ -542,6 +549,16 @@ impl App {
                     }
                 } else {
                     shell_chrome::status_pill(ui, &format!("v{}", env!("CARGO_PKG_VERSION")), None, false);
+                    let pad_count = self.nav.pads.device_count();
+                    if pad_count > 0 {
+                        let gp = shell_chrome::gamepad_pill(ui, pad_count, self.nav.pad_mode);
+                        if gp.hovered() {
+                            let tip: String = self.nav.pads.devices().into_iter().map(|d| d.label).collect::<Vec<_>>().join("\n");
+                            if !tip.is_empty() {
+                                gp.on_hover_text(tip);
+                            }
+                        }
+                    }
                     let summary = together::summary(&self.settings.prefs);
                     if !summary.is_empty() {
                         let dot = if !self.settings.prefs.room.is_empty() || self.settings.prefs.public {
@@ -1045,14 +1062,15 @@ impl App {
     }
 
     /// Re-invokes Steam's OSK when the user taps `A` on an already-focused text field
-    /// (for instance after dismissing the Deck OSK without leaving the input).
-    fn trigger_osk_now(&mut self, ctx: &egui::Context) {
+    /// (for instance after dismissing the Deck OSK without leaving the input). Returns
+    /// `true` when OSK mode is active so callers can suppress `Key::Enter` unfocus.
+    fn trigger_osk_now(&mut self, ctx: &egui::Context) -> bool {
         #[cfg(unix)]
         let in_gamescope = crate::backend::linux::display::in_gamescope();
         #[cfg(not(unix))]
         let in_gamescope = false;
         if !crate::steamos::should_open_steam_keyboard(self.nav.pad_mode, in_gamescope, self.steamos.on_steamos, true) {
-            return;
+            return false;
         }
         let now = Instant::now();
         if self.nav.osk_last_at.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(1200)) {
@@ -1060,6 +1078,7 @@ impl App {
             self.nav.osk_last_at = Some(now);
             crate::steamos::open_steam_keyboard(in_gamescope);
         }
+        true
     }
 
     /// Automatically summons Steam's native on-screen keyboard on Steam Deck / Gamescope

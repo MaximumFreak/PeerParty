@@ -401,18 +401,33 @@ mod device {
         ior(0x40 + axis as u32, 24)
     }
 
-    /// Owns a read-write evdev fd for uploading and triggering subtle `FF_RUMBLE` UI pulses.
+    /// Returns true if an `ioctl(EVIOCSFF)` or `write` errno indicates the evdev device
+    /// is gone, revoked, or unsupported so further FF pulses should be permanently disabled.
+    #[cfg(target_os = "linux")]
+    pub(super) fn is_fatal_ff_errno(errno: i32) -> bool {
+        matches!(
+            errno,
+            libc::ENODEV | libc::ENXIO | libc::EBADF | libc::EACCES | libc::EPERM | libc::EIO | libc::ENOTTY | libc::EOPNOTSUPP
+        )
+    }
+
+    /// Owns an independent non-blocking read-write evdev fd for uploading and triggering
+    /// subtle `FF_RUMBLE` UI pulses without sharing file status flags with the reader.
     #[cfg(target_os = "linux")]
     pub struct FfHandle {
         file: std::fs::File,
         effect_id: i16,
         last_at: Option<std::time::Instant>,
+        disabled: bool,
     }
 
     #[cfg(target_os = "linux")]
     impl FfHandle {
         pub(crate) fn pulse(&mut self, haptic: crate::host::pad::Haptic) {
             use std::io::Write;
+            if self.disabled {
+                return;
+            }
             let now = std::time::Instant::now();
             if haptic == crate::host::pad::Haptic::Tick
                 && self.last_at.is_some_and(|t| now.saturating_duration_since(t) < std::time::Duration::from_millis(40))
@@ -422,11 +437,18 @@ mod device {
             let (ms, strong, weak) = haptic.params();
             let mut effect = super::FfEffect::rumble(self.effect_id, ms, strong, weak);
             if unsafe { libc::ioctl(self.file.as_raw_fd(), EVIOCSFF, &mut effect) } < 0 {
+                if std::io::Error::last_os_error().raw_os_error().is_some_and(is_fatal_ff_errno) {
+                    self.disabled = true;
+                    return;
+                }
                 // If the driver evicted our FF slot across suspend/resume, reset to `-1` and retry once.
                 if self.effect_id >= 0 {
                     self.effect_id = -1;
                     effect = super::FfEffect::rumble(-1, ms, strong, weak);
                     if unsafe { libc::ioctl(self.file.as_raw_fd(), EVIOCSFF, &mut effect) } < 0 {
+                        if std::io::Error::last_os_error().raw_os_error().is_some_and(is_fatal_ff_errno) {
+                            self.disabled = true;
+                        }
                         return;
                     }
                 } else {
@@ -445,7 +467,12 @@ mod device {
                     std::mem::size_of::<libc::input_event>(),
                 )
             };
-            let _ = self.file.write_all(bytes);
+            if let Err(e) = self.file.write(bytes)
+                && e.kind() != std::io::ErrorKind::WouldBlock
+                && e.raw_os_error().is_some_and(is_fatal_ff_errno)
+            {
+                self.disabled = true;
+            }
         }
     }
 
@@ -655,15 +682,7 @@ mod device {
     }
 
     fn open(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, path: String) {
-        let (mut file, rw) = match std::fs::OpenOptions::new().read(true).write(true).open(&path) {
-            Ok(f) => (f, true),
-            Err(_) => match std::fs::File::open(&path) {
-                Ok(f) => (f, false),
-                Err(_) => return,
-            },
-        };
-        #[cfg(not(target_os = "linux"))]
-        let _ = rw;
+        let Ok(mut file) = std::fs::File::open(&path) else { return };
         let fd = file.as_raw_fd();
         let mut keys = [0u8; 96];
         if unsafe { libc::ioctl(fd, EVIOCGBIT_KEY, keys.as_mut_ptr()) } < 0 {
@@ -747,7 +766,8 @@ mod device {
         let state = Arc::new(Mutex::new(init_t.state()));
         let alive = Arc::new(AtomicBool::new(true));
         #[cfg(target_os = "linux")]
-        let ff = if rw {
+        let ff = {
+            use std::os::unix::fs::OpenOptionsExt;
             let mut ev_bits = [0u8; 4];
             let has_ev_ff = unsafe { libc::ioctl(fd, EVIOCGBIT_EV, ev_bits.as_mut_ptr()) } >= 0
                 && ev_bits[usize::from(super::EV_FF / 8)] & (1 << (super::EV_FF % 8)) != 0;
@@ -756,12 +776,15 @@ mod device {
                 && unsafe { libc::ioctl(fd, EVIOCGBIT_FF, ff_bits.as_mut_ptr()) } >= 0
                 && ff_bits[usize::from(super::FF_RUMBLE / 8)] & (1 << (super::FF_RUMBLE % 8)) != 0;
             if has_rumble {
-                file.try_clone().ok().map(|f| Arc::new(Mutex::new(FfHandle { file: f, effect_id: -1, last_at: None })))
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&path)
+                    .ok()
+                    .map(|f| Arc::new(Mutex::new(FfHandle { file: f, effect_id: -1, last_at: None, disabled: false })))
             } else {
                 None
             }
-        } else {
-            None
         };
         list.lock().unwrap().push(Hid {
             path,
@@ -934,5 +957,19 @@ mod tests {
         assert_eq!(crate::host::pad::Haptic::from_u8(1), Some(crate::host::pad::Haptic::Tick));
         assert_eq!(crate::host::pad::Haptic::from_u8(2), Some(crate::host::pad::Haptic::Launch));
         assert_eq!(crate::host::pad::Haptic::from_u8(0), None);
+        #[cfg(target_os = "linux")]
+        {
+            assert!(device::is_fatal_ff_errno(libc::ENODEV));
+            assert!(device::is_fatal_ff_errno(libc::ENXIO));
+            assert!(device::is_fatal_ff_errno(libc::EBADF));
+            assert!(device::is_fatal_ff_errno(libc::EIO));
+            assert!(device::is_fatal_ff_errno(libc::EACCES));
+            assert!(device::is_fatal_ff_errno(libc::EPERM));
+            assert!(device::is_fatal_ff_errno(libc::ENOTTY));
+            assert!(device::is_fatal_ff_errno(libc::EOPNOTSUPP));
+            assert!(!device::is_fatal_ff_errno(libc::EAGAIN));
+            assert!(!device::is_fatal_ff_errno(libc::EINTR));
+            assert!(!device::is_fatal_ff_errno(libc::EINVAL));
+        }
     }
 }

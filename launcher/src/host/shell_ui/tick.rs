@@ -172,16 +172,19 @@ impl ShellUi {
                 let next = tabs[(idx + tabs.len() - 1) % tabs.len()];
                 self.studio.exit_pad_adjust();
                 self.switch_tab(next, true);
+                self.emit_haptic(pad::Haptic::Tick, &mut actions);
             } else if allow_tab_switch && pressed_pad & pad::RB != 0 {
                 let idx = tabs.iter().position(|&t| t == self.tab).unwrap_or(0);
                 let next = tabs[(idx + 1) % tabs.len()];
                 self.studio.exit_pad_adjust();
                 self.switch_tab(next, true);
+                self.emit_haptic(pad::Haptic::Tick, &mut actions);
             } else if !modal_or_popup && self.tab == ShellTab::Layout {
                 if layout_adjusting && studio_info.monitor_count > 1 && pressed_pad & (pad::LB | pad::RB) != 0 {
                     let mut sa = Vec::new();
                     self.studio.move_selected_monitor(studio_info.monitor_count, &mut sa);
                     actions.extend(sa.into_iter().map(ShellAction::Studio));
+                    self.emit_haptic(pad::Haptic::Tick, &mut actions);
                     self.dirty = true;
                 } else {
                     let mut studio_pad = pad;
@@ -201,8 +204,13 @@ impl ShellUi {
                         self.dirty = true;
                     }
                 }
+            } else if !modal_or_popup && !wants_kb && self.tab == ShellTab::Library && pressed_pad & pad::BACK != 0 {
+                self.ensure_app().focus_library_search();
+                self.emit_haptic(pad::Haptic::Tick, &mut actions);
+                self.dirty = true;
             } else if !modal_or_popup && view.monitor_count > 1 && pressed_pad & pad::BACK != 0 {
                 self.studio.active_monitor = (self.studio.active_monitor + 1) % view.monitor_count;
+                self.emit_haptic(pad::Haptic::Tick, &mut actions);
                 self.dirty = true;
             } else if pressed_pad & pad::START != 0 {
                 close_reason = Some("controller Start");
@@ -245,12 +253,17 @@ impl ShellUi {
                 }
                 if nav_fire & dir_mask != 0 {
                     let next = step_target_pane(cur_pane, nav_fire & dir_mask, &self.pane_rects, total_players);
+                    if next != cur_pane {
+                        self.emit_haptic(pad::Haptic::Tick, &mut actions);
+                    }
                     self.pad_target_pane = Some(next);
                     self.dirty = true;
                 } else if pressed_pad & pad::SOUTH != 0 {
                     self.commit_target_pane_assign(cur_pane, view, &mut actions);
+                    self.emit_haptic(pad::Haptic::Launch, &mut actions);
                 } else if pressed_pad & pad::WEST != 0 {
                     self.commit_target_pane_unassign(view, &mut actions);
+                    self.emit_haptic(pad::Haptic::Tick, &mut actions);
                 }
             } else if self.tab == ShellTab::Inputs && pressed_pad & pad::WEST != 0 {
                 // Pressing X (West) on a focused device card in the sidebar unassigns it cleanly.
@@ -260,6 +273,7 @@ impl ShellUi {
                     let (_, label) = dev.name_entry();
                     actions.push(ShellAction::UnassignInputDevice { target: owner, device: dev });
                     self.show_toast(t!("shell.inputs_toast_unassigned", dev = label, n = owner + 1), ACCENT_HI);
+                    self.emit_haptic(pad::Haptic::Tick, &mut actions);
                     self.dirty = true;
                 }
             } else if self.tab != ShellTab::Layout && nav_fire != 0 {
@@ -269,8 +283,12 @@ impl ShellUi {
                 // South (Enter) directly to egui.
                 if nav_fire & dir_mask != 0 && self.ctx.memory(|m| m.focused()).is_none() {
                     self.arm_panel_focus();
+                    self.emit_haptic(pad::Haptic::Tick, &mut actions);
                     self.dirty = true;
                 } else {
+                    if nav_fire & dir_mask != 0 {
+                        self.emit_haptic(pad::Haptic::Tick, &mut actions);
+                    }
                     for (bit, key) in [
                         (pad::UP, Key::ArrowUp),
                         (pad::DOWN, Key::ArrowDown),

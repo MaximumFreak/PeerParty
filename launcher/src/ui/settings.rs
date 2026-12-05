@@ -182,6 +182,23 @@ impl App {
                 }
             });
             widgets::divider(ui);
+            #[cfg(target_os = "linux")]
+            {
+                let haptics_changed = {
+                    let p = &mut self.settings.prefs;
+                    let mut changed = false;
+                    widgets::setting(ui, t!("settings.haptics"), t!("settings.haptics_sub"), |ui| {
+                        if widgets::switch(ui, &mut p.haptics).changed() {
+                            changed = p.haptics;
+                        }
+                    });
+                    changed
+                };
+                if haptics_changed && self.nav.pad_mode && !self.embedded_live_session {
+                    self.nav.pads.pulse(crate::host::pad::Haptic::Tick);
+                }
+                widgets::divider(ui);
+            }
             let after = &mut self.settings.after_launch;
             widgets::setting(ui, t!("settings.after_launch"), t!("settings.after_launch_sub"), |ui| {
                 let mut v = if after == "keep" { "keep" } else { "minimize" };
@@ -582,6 +599,7 @@ fn take_resettable(p: &mut Prefs, from: &Prefs) {
     p.steam_saves = from.steam_saves;
     p.toasts = from.toasts;
     p.effects = from.effects;
+    p.haptics = from.haptics;
 }
 
 #[cfg(test)]
@@ -632,12 +650,13 @@ mod tests {
     /// Undo puts back exactly what Reset changed, the overlay's buttons too.
     #[test]
     fn reset_can_be_undone() {
-        let mut p = Prefs { overlay_scale: 1.5, ..Prefs::default() };
+        let mut p = Prefs { overlay_scale: 1.5, haptics: false, ..Prefs::default() };
         p.hotkeys.shift_f3 = !p.hotkeys.shift_f3;
         p.modes.insert("eos".into(), "official".into());
         let before = p.clone();
         reset_to_recommended(&mut p);
         assert!(p != before);
+        assert!(p.haptics, "reset should restore haptics to default true");
         undo_reset(&mut p, &before);
         assert!(p == before, "undo didn't put everything back");
     }

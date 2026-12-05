@@ -78,6 +78,11 @@ pub struct InputHub {
 }
 
 impl InputHub {
+    /// Fires a subtle force-feedback haptic pulse on the active Linux / Steam Deck
+    /// controller when supported (no-op on platforms or devices without `FF_RUMBLE`).
+    pub fn rumble(&self, haptic: pad::Haptic) {
+        self.pads.rumble(haptic);
+    }
     pub fn new() -> InputHub {
         InputHub {
             pads: pad::Pads::new(),

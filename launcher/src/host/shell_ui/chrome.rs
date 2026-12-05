@@ -398,6 +398,7 @@ impl ShellUi {
                     });
                 if self.opening && let Some((before, after)) = updated_prefs {
                     self.animations = after.effects;
+                    self.haptics = after.haptics;
                     actions.push(ShellAction::SyncPrefs(before, after));
                 }
             }
@@ -433,6 +434,11 @@ impl ShellUi {
                     });
                 if self.opening && let Some((before, after)) = updated_prefs {
                     self.animations = after.effects;
+                    let enabled_haptics = !self.haptics && after.haptics;
+                    self.haptics = after.haptics;
+                    if enabled_haptics && self.last_nav_was_pad {
+                        actions.push(ShellAction::Haptic(crate::host::pad::Haptic::Tick));
+                    }
                     actions.push(ShellAction::SyncPrefs(before, after));
                 }
             }
@@ -529,6 +535,7 @@ impl ShellUi {
                             (Some(Glyph::South), "", t!("hint.select")),
                             (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
                             (Some(Glyph::East), "", t!("shell.hint_return")),
+                            (Some(Glyph::Back), "", t!("shell.hint_search")),
                             (Some(Glyph::RStick), "", t!("hint.scroll")),
                         ],
                         ShellTab::Performance if spark_focused => vec![
