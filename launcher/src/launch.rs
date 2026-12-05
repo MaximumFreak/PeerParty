@@ -1830,6 +1830,7 @@ mod tests {
 
     /// A start that fails leaves its reason in the log folder, where a start from the
     /// launcher window can be looked into later.
+    #[cfg(windows)]
     #[test]
     fn a_failed_start_is_logged() {
         let dir = env::temp_dir().join(format!("peerparty-failed-start-test-{}", std::process::id()));

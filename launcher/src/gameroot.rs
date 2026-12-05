@@ -132,6 +132,7 @@ mod tests {
     use super::*;
     use std::fs;
 
+    #[cfg(windows)]
     #[test]
     fn steam_and_game_folders() {
         let p = Path::new(r"D:\SteamLibrary\steamapps\common\Some Game\Binaries\Win64");
@@ -144,6 +145,7 @@ mod tests {
         assert!(under_folders(Path::new(r"C:\Gamesish\X"), &folders).is_none());
     }
 
+    #[cfg(windows)]
     #[test]
     fn climbs_out_of_build_folders_but_not_too_far() {
         assert_eq!(climb(Path::new(r"E:\Stuff\Some Game\bin\x64")), Path::new(r"E:\Stuff\Some Game"));

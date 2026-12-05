@@ -38,6 +38,7 @@ fn a_reason_line_is_said_in_words_and_anything_else_is_shown_as_it_is() {
 
 /// A game whose found program changed (a tool beside it was taken for it before)
 /// keeps its options and Hide; a game added by hand owns no folder.
+#[cfg(windows)]
 #[test]
 fn options_follow_a_better_pick() {
     let found = PathBuf::from(r"C:\Games\Mallet Keep II\MK2.exe");
@@ -376,6 +377,7 @@ fn play_starts_one_copy_more() {
 
 /// Play with copy 2 waiting starts it now; Cancel drops it; and when the game's last
 /// copy closes first, it isn't started on its own.
+#[cfg(windows)]
 #[test]
 fn a_waiting_copy_can_go_now_or_not() {
     crate::i18n::set("en");

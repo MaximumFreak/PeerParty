@@ -863,6 +863,11 @@ mod tests {
             let g = crate::sys::lock(&CAPTURE);
             let c = g.as_ref().unwrap();
             let Way::Shared { ring, .. } = &c.way else { panic!("a 9Ex device shares") };
+            let start = std::time::Instant::now();
+            while ring.content_done() < p.ready && start.elapsed().as_secs() < 5 {
+                std::thread::yield_now();
+            }
+            assert!(ring.content_done() >= p.ready, "the content fence got there");
             (ring.handle(p.slot), adapter_luid(dev))
         };
         assert_eq!(middle(handle, luid), 0x00ff00, "green arrived");
