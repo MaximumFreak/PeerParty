@@ -1543,6 +1543,17 @@ impl CompositorWindow {
         false
     }
 
+    /// Sets (or clears) the native OS hardware cursor shape used while the Unified Shell
+    /// overlay is active on monitor 0.
+    pub fn set_shell_cursor(&mut self, icon: Option<eframe::egui::CursorIcon>) {
+        #[cfg(windows)]
+        if let Some(w) = self.outputs.first_mut().and_then(Option::as_mut) {
+            w.set_shell_cursor(icon);
+        }
+        #[cfg(not(windows))]
+        let _ = icon;
+    }
+
     /// Whether the pointer hid (true) or showed (false) for idle/motion since the last look.
     pub fn take_pointer_change(&mut self) -> Option<(bool, u64)> {
         #[cfg(windows)]
@@ -1997,6 +2008,41 @@ pub(crate) mod win {
     static GAME_CURSOR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     static GAME_CURSOR_FROM: AtomicU64 = AtomicU64::new(0);
     static GAME_CURSOR_GEN: AtomicU32 = AtomicU32::new(0);
+    /// Active native OS hardware cursor shape while the Unified Shell overlay is visible
+    /// (0 = inactive, 1 = Arrow, 2 = Hand, 3 = SizeAll/Grabbing, 4 = IBeam, 5 = SizeWE,
+    /// 6 = SizeNS, 7 = SizeNWSE, 8 = SizeNESW, 9 = Crosshair).
+    static SHELL_CURSOR: AtomicU8 = AtomicU8::new(0);
+
+    fn shell_cursor_code(icon: Option<eframe::egui::CursorIcon>) -> u8 {
+        use eframe::egui::CursorIcon;
+        match icon {
+            None => 0,
+            Some(CursorIcon::PointingHand | CursorIcon::Grab) => 2,
+            Some(CursorIcon::Grabbing | CursorIcon::Move) => 3,
+            Some(CursorIcon::Text) => 4,
+            Some(CursorIcon::ResizeHorizontal | CursorIcon::ResizeEast | CursorIcon::ResizeWest | CursorIcon::ResizeColumn) => 5,
+            Some(CursorIcon::ResizeVertical | CursorIcon::ResizeNorth | CursorIcon::ResizeSouth | CursorIcon::ResizeRow) => 6,
+            Some(CursorIcon::ResizeNwSe | CursorIcon::ResizeNorthWest | CursorIcon::ResizeSouthEast) => 7,
+            Some(CursorIcon::ResizeNeSw | CursorIcon::ResizeNorthEast | CursorIcon::ResizeSouthWest) => 8,
+            Some(CursorIcon::Crosshair) => 9,
+            Some(_) => 1,
+        }
+    }
+
+    fn shell_cursor_handle(code: u8) -> HCURSOR {
+        let id = match code {
+            2 => IDC_HAND,
+            3 => IDC_SIZEALL,
+            4 => IDC_IBEAM,
+            5 => IDC_SIZEWE,
+            6 => IDC_SIZENS,
+            7 => IDC_SIZENWSE,
+            8 => IDC_SIZENESW,
+            9 => IDC_CROSS,
+            _ => IDC_ARROW,
+        };
+        unsafe { LoadCursorW(std::ptr::null_mut(), id) }
+    }
 
     /// The pointer over the focused pane when visible: the game's cursor, else the arrow.
     fn shown_cursor() -> HCURSOR {
@@ -2037,7 +2083,14 @@ pub(crate) mod win {
     /// focused game's cursor/hide state over its drawn frames, and the standard arrow
     /// over other panes or letterbox bars.
     pub(crate) fn desired_cursor_at(hwnd: HWND, wd: Option<&WindowData>) -> HCURSOR {
-        if OVERLAY_OWNS_POINTER.load(Ordering::Relaxed) || IDLE_HIDE_POINTER.load(Ordering::Relaxed) {
+        if OVERLAY_OWNS_POINTER.load(Ordering::Relaxed) {
+            return std::ptr::null_mut();
+        }
+        let sc = SHELL_CURSOR.load(Ordering::Relaxed);
+        if sc != 0 {
+            return shell_cursor_handle(sc);
+        }
+        if IDLE_HIDE_POINTER.load(Ordering::Relaxed) {
             return std::ptr::null_mut();
         }
         if pointer_over_focused(hwnd, wd) {
@@ -2776,6 +2829,7 @@ pub(crate) mod win {
         IDLE_HIDE_POINTER.store(false, Ordering::Relaxed);
         CONFINED_POINTER.store(false, Ordering::Relaxed);
         FORCE_HIDE_POINTER.store(false, Ordering::Relaxed);
+        SHELL_CURSOR.store(0, Ordering::Relaxed);
         if let Some(old) = take_game_cursor(0, 0, None) {
             drop_game_cursor(old);
         }
@@ -3241,6 +3295,29 @@ pub(crate) mod win {
                 drop_game_cursor(old);
             }
             confine_changed
+        }
+
+        /// Sets (or clears) the native Win32 hardware cursor shape used while the Unified
+        /// Shell overlay is active on this monitor.
+        pub fn set_shell_cursor(&mut self, icon: Option<eframe::egui::CursorIcon>) {
+            let code = shell_cursor_code(icon);
+            if SHELL_CURSOR.swap(code, Ordering::Relaxed) != code {
+                if self.borrowed {
+                    unsafe {
+                        PostMessageW(self.hwnd, crate::ui::shell_win::WM_APP_UPDATE_CURSOR, 0, 0);
+                    }
+                } else {
+                    let mut pt = POINT { x: 0, y: 0 };
+                    let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                    unsafe {
+                        if GetCursorPos(&mut pt) != 0 && ScreenToClient(self.hwnd, &mut pt) != 0 && GetClientRect(self.hwnd, &mut rc) != 0 {
+                            if pt.x >= rc.left && pt.y >= rc.top && pt.x < rc.right && pt.y < rc.bottom {
+                                SetCursor(desired_cursor_at(self.hwnd, Some(self.data())));
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         /// Whether the pointer hid (true) or showed (false) for the mouse sitting idle or

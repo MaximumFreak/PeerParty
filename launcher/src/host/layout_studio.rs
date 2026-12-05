@@ -587,7 +587,7 @@ impl LayoutStudio {
                         modifiers: egui::Modifiers::NONE,
                     });
                 }
-                input::Input::Wheel(_) => {}
+                input::Input::Wheel(_) | input::Input::Pos { .. } => {}
             }
         }
         if moved || pressed_now || released_now {

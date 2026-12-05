@@ -33,6 +33,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 pub enum Input {
     Key { vk: u32, down: bool },
     Move { dx: i32, dy: i32 },
+    Pos { x: i32, y: i32 },
     Button { left: bool, down: bool },
     Wheel(f32),
 }
@@ -40,6 +41,12 @@ pub enum Input {
 static QUEUE: Mutex<VecDeque<Input>> = Mutex::new(VecDeque::new());
 static THREAD: AtomicU32 = AtomicU32::new(0);
 static ON: AtomicBool = AtomicBool::new(false);
+static HW_CURSOR: AtomicBool = AtomicBool::new(false);
+static HW_BOUNDS_SET: AtomicBool = AtomicBool::new(false);
+static HW_BOUNDS_L: AtomicI32 = AtomicI32::new(0);
+static HW_BOUNDS_T: AtomicI32 = AtomicI32::new(0);
+static HW_BOUNDS_R: AtomicI32 = AtomicI32::new(0);
+static HW_BOUNDS_B: AtomicI32 = AtomicI32::new(0);
 static ANCHOR_X: AtomicI32 = AtomicI32::new(0);
 static ANCHOR_Y: AtomicI32 = AtomicI32::new(0);
 static ALT: AtomicBool = AtomicBool::new(false);
@@ -120,9 +127,30 @@ pub fn alt_down() -> bool {
     ALT.load(Ordering::Relaxed)
 }
 
+/// When `true` during `capture(true)`, mouse movement is passed through to Windows so the
+/// OS hardware cursor moves with zero latency while absolute screen coordinates (`Input::Pos`)
+/// are reported to the host. Mouse buttons and wheel are consumed inside `bounds` (monitor 0)
+/// and passed through outside `bounds` so clicking another monitor focuses that app cleanly.
+pub fn set_hardware_cursor(on: bool, bounds: Option<(i32, i32, i32, i32)>) {
+    if on && let Some((l, t, r, b)) = bounds {
+        HW_BOUNDS_L.store(l, Ordering::Relaxed);
+        HW_BOUNDS_T.store(t, Ordering::Relaxed);
+        HW_BOUNDS_R.store(r, Ordering::Relaxed);
+        HW_BOUNDS_B.store(b, Ordering::Relaxed);
+        HW_BOUNDS_SET.store(true, Ordering::Release);
+    } else {
+        HW_BOUNDS_SET.store(false, Ordering::Release);
+    }
+    HW_CURSOR.store(on, Ordering::Release);
+}
+
 /// Starts or stops taking keyboard and mouse input from everything else.
 pub fn capture(on: bool) {
     heartbeat();
+    if !on {
+        HW_CURSOR.store(false, Ordering::Release);
+        HW_BOUNDS_SET.store(false, Ordering::Release);
+    }
     if ON.swap(on, Ordering::Relaxed) == on {
         return;
     }
@@ -311,6 +339,29 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
 unsafe extern "system" fn mouse_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && taking() {
         let m = unsafe { &*(l as *const MSLLHOOKSTRUCT) };
+        let hw = HW_CURSOR.load(Ordering::Acquire);
+        if w as u32 == WM_MOUSEMOVE && hw {
+            ANCHOR_X.store(m.pt.x, Ordering::Relaxed);
+            ANCHOR_Y.store(m.pt.y, Ordering::Relaxed);
+            push(Input::Pos { x: m.pt.x, y: m.pt.y });
+            return unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) };
+        }
+        if hw && HW_BOUNDS_SET.load(Ordering::Acquire) {
+            let inside = m.pt.x >= HW_BOUNDS_L.load(Ordering::Relaxed)
+                && m.pt.x < HW_BOUNDS_R.load(Ordering::Relaxed)
+                && m.pt.y >= HW_BOUNDS_T.load(Ordering::Relaxed)
+                && m.pt.y < HW_BOUNDS_B.load(Ordering::Relaxed);
+            if !inside {
+                // Keep releasing buttons that were pressed inside monitor 0 so drag releases
+                // outside the monitor still reach the shell cleanly; pass fresh clicks/wheel
+                // outside monitor 0 through to Windows so other-monitor apps work normally.
+                let release_taken = mouse_button(w as u32, m.mouseData)
+                    .is_some_and(|(b, down)| !down && BUTTONS_TAKEN[b].load(Ordering::Relaxed));
+                if !release_taken {
+                    return unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) };
+                }
+            }
+        }
         if let Some((b, down)) = mouse_button(w as u32, m.mouseData) {
             if down {
                 BUTTONS_TAKEN[b].store(true, Ordering::Relaxed);

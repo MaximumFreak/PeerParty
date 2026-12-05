@@ -157,6 +157,13 @@ impl State {
         self.buttons != 0 || [self.lx, self.ly, self.rx, self.ry].iter().any(|v| v.abs() > 0.5) || self.lt > 0.5 || self.rt > 0.5
     }
 
+    /// Like `in_use`, but ignores D-pad directions and Left Stick movement so
+    /// navigating overlay/shell UI with a controller doesn't light it up as active.
+    pub fn in_use_non_nav(self) -> bool {
+        let non_dir = self.buttons & !(UP | DOWN | LEFT | RIGHT);
+        non_dir != 0 || self.rx.abs() > 0.5 || self.ry.abs() > 0.5 || self.lt > 0.5 || self.rt > 0.5
+    }
+
     /// The buttons, with the stick as the d-pad (`stick`, from rest).
     pub fn with_stick(self) -> u32 {
         self.buttons | self.stick(0)
@@ -184,6 +191,23 @@ impl State {
             _ if y > 0.5 => UP,
             _ if y < -0.5 => DOWN,
             _ => 0,
+        }
+    }
+}
+
+/// Appends `" #1"`, `" #2"`, ... to any controllers that share an identical display
+/// label so multiple identical gamepads are distinguishable in the sidebar and live panes.
+fn disambiguate_device_labels(devs: &mut [DeviceInfo]) {
+    let mut counts = std::collections::HashMap::<String, usize>::new();
+    for d in devs.iter() {
+        *counts.entry(d.label.clone()).or_insert(0) += 1;
+    }
+    let mut seen = std::collections::HashMap::<String, usize>::new();
+    for d in devs.iter_mut() {
+        if counts.get(&d.label).copied().unwrap_or(0) > 1 {
+            let n = seen.entry(d.label.clone()).or_insert(0);
+            *n += 1;
+            d.label = format!("{} #{}", d.label, *n);
         }
     }
 }
@@ -788,6 +812,21 @@ impl Pads {
                 Some(SeatInfo { style: k.style, name: k.name.clone(), here })
             })
             .collect()
+    }
+
+    /// Canonical `DevicePin::to_token()` for whatever controller currently holds `flat_seat`.
+    pub fn seat_pin_token(&self, flat_seat: usize) -> Option<String> {
+        let s = self.seats.get(flat_seat)?.as_ref()?;
+        let pin = match s {
+            Seat::XInput(slot) => DevicePin::XInput(*slot),
+            Seat::Wgi(id) => DevicePin::Wgi(*id),
+            Seat::Device { .. } => {
+                let hid = self.hid.lock().unwrap();
+                let h = hid.iter().find(|h| h.alive.load(Ordering::Relaxed) && device_seat(h, &hid).same(s))?;
+                DevicePin::Hid(hid_pin_key(h, &hid))
+            }
+        };
+        Some(pin.to_token())
     }
 
     /// Product name for XInput slot `slot`: prefers the exact paired `&IG_` HID device's
@@ -1521,6 +1560,14 @@ impl Pads {
 
     /// Live connected controllers, wheels, and sticks for the launcher UI device picker.
     pub fn device_list(&mut self) -> Vec<DeviceInfo> {
+        self.device_list_for_ui(false)
+    }
+
+    /// Live connected controllers, wheels, and sticks for UI device pickers. When
+    /// `ignore_nav` is `true`, D-pad and Left Stick movement do not mark `active` so
+    /// controller UI navigation doesn't flash the device green.
+    pub fn device_list_for_ui(&mut self, ignore_nav: bool) -> Vec<DeviceInfo> {
+        let is_active = |s: &State| if ignore_nav { s.in_use_non_nav() } else { s.in_use() };
         let mut out = Vec::new();
         let mut x_count = 0usize;
         let mut any_x_active = false;
@@ -1531,7 +1578,7 @@ impl Pads {
                     continue;
                 }
                 x_count += 1;
-                let active = self.x_state[i].in_use();
+                let active = is_active(&self.x_state[i]);
                 any_x_active |= active;
                 let product = if let Some(p) = self.x_products[i].as_deref() {
                     p.to_string()
@@ -1572,7 +1619,7 @@ impl Pads {
                     badge,
                     kind: h.kind,
                     style: h.style,
-                    active: state.in_use(),
+                    active: is_active(&state),
                 });
             }
         }
@@ -1580,7 +1627,7 @@ impl Pads {
         // currently active when no XInput slot is active).
         let wgi_overflow = self.wgi_snap.len() > x_count;
         for (idx, w) in self.wgi_snap.iter().enumerate() {
-            let active = w.state.in_use();
+            let active = is_active(&w.state);
             let twin_of_x = self.known.iter().any(|k| k.id == Seat::Wgi(w.id) && matches!(k.twin_of, Some(Seat::XInput(_))));
             if twin_of_x {
                 continue;
@@ -1598,6 +1645,7 @@ impl Pads {
                 active,
             });
         }
+        disambiguate_device_labels(&mut out);
         out
     }
 
@@ -3223,5 +3271,62 @@ mod tests {
         set_x(0, 0x1000);
         poll(&mut pads);
         assert_eq!(names(&pads), [None, Some("XInput slot 0".into())]);
+    }
+
+    #[test]
+    fn in_use_non_nav_ignores_dpad_and_left_stick() {
+        let idle = State::default();
+        assert!(!idle.in_use_non_nav());
+
+        // D-pad directions and Left Stick must NOT trigger in_use_non_nav.
+        for dir in [UP, DOWN, LEFT, RIGHT] {
+            let s = State { buttons: dir, ..State::default() };
+            assert!(s.in_use());
+            assert!(!s.in_use_non_nav(), "D-pad {dir:#x} must not light up UI nav");
+        }
+        let lstick = State { lx: 0.9, ly: -0.8, ..State::default() };
+        assert!(lstick.in_use());
+        assert!(!lstick.in_use_non_nav(), "Left stick must not light up UI nav");
+
+        // Face buttons, triggers, and right stick MUST still trigger in_use_non_nav.
+        assert!(State { buttons: SOUTH, ..State::default() }.in_use_non_nav());
+        assert!(State { lt: 0.8, ..State::default() }.in_use_non_nav());
+        assert!(State { rt: 0.8, ..State::default() }.in_use_non_nav());
+        assert!(State { rx: -0.9, ..State::default() }.in_use_non_nav());
+        assert!(State { ry: 0.9, ..State::default() }.in_use_non_nav());
+    }
+
+    #[test]
+    fn disambiguate_device_labels_numbers_duplicates_only() {
+        let mut devs = vec![
+            DeviceInfo {
+                id: "xinput:0".into(),
+                label: "Xbox Controller".into(),
+                badge: "XInput 1".into(),
+                kind: DeviceKind::Gamepad,
+                style: Style::Xbox,
+                active: false,
+            },
+            DeviceInfo {
+                id: "hid:054c:0ce6:1".into(),
+                label: "DualSense".into(),
+                badge: "PlayStation".into(),
+                kind: DeviceKind::Gamepad,
+                style: Style::PlayStation,
+                active: false,
+            },
+            DeviceInfo {
+                id: "xinput:1".into(),
+                label: "Xbox Controller".into(),
+                badge: "XInput 2".into(),
+                kind: DeviceKind::Gamepad,
+                style: Style::Xbox,
+                active: false,
+            },
+        ];
+        disambiguate_device_labels(&mut devs);
+        assert_eq!(devs[0].label, "Xbox Controller #1");
+        assert_eq!(devs[1].label, "DualSense");
+        assert_eq!(devs[2].label, "Xbox Controller #2");
     }
 }

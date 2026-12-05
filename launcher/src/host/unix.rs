@@ -15,6 +15,7 @@ pub mod input {
     pub enum Input {
         Key { vk: u32, down: bool },
         Move { dx: i32, dy: i32 },
+        Pos { x: i32, y: i32 },
         Button { left: bool, down: bool },
         Wheel(f32),
     }
@@ -28,6 +29,8 @@ pub mod input {
     pub fn heartbeat() {}
 
     pub fn start() {}
+
+    pub fn set_hardware_cursor(_on: bool, _bounds: Option<(i32, i32, i32, i32)>) {}
 
     pub fn capture(on: bool) {
         let was = CAPTURED.swap(on, Ordering::AcqRel);

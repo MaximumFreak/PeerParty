@@ -21,7 +21,7 @@ use super::render;
 use crate::launch::{InstanceInputMode, InstanceInputs, KbmDeviceBinding, PadPortBinding};
 use crate::t;
 use crate::ui::icons::{Glyph, Icon};
-use crate::ui::input_stage::{StageDevice, apply_preset_pads_only, apply_preset_split_kbm, multi_mouse_in};
+use crate::ui::input_stage::{StageDevice, apply_preset_pads_only, multi_mouse_in};
 use crate::ui::shell_chrome::{self, BOTTOM_BAR_H, TOP_BAR_H};
 use crate::ui::store::Prefs;
 use crate::ui::theme::{self, ACCENT, ACCENT_HI, BG, CARD, CARD_HI, GOOD, R_MD, SURFACE, TEXT, TEXT2, TEXT3, WARN};
@@ -493,9 +493,13 @@ pub struct ShellUi {
     cursor: Pos2,
     pointer_visible: bool,
     pointer_down: bool,
+    hw_cursor: bool,
+    mon_origin: (i32, i32),
+    last_cursor_icon: egui::CursorIcon,
     shift_down: bool,
     ctrl_down: bool,
     alt_down: bool,
+    tab_armed: bool,
     esc_prev: bool,
     pad_prev: u32,
     pad_repeat: crate::ui::shared::RepeatTimer,
@@ -564,9 +568,13 @@ impl ShellUi {
             cursor: pos2(400.0, 300.0),
             pointer_visible: true,
             pointer_down: false,
+            hw_cursor: false,
+            mon_origin: (0, 0),
+            last_cursor_icon: egui::CursorIcon::Default,
             shift_down: false,
             ctrl_down: false,
             alt_down: false,
+            tab_armed: true,
             esc_prev: false,
             pad_prev: 0,
             pad_repeat: crate::ui::shared::RepeatTimer::default(),
@@ -641,6 +649,23 @@ impl ShellUi {
     /// True whenever the shell is open OR still animating back into fullscreen.
     pub fn is_visible(&self) -> bool {
         self.active || self.stage_t > 0.001
+    }
+
+    /// Configures whether the OS hardware cursor is driving the shell pointer on Windows,
+    /// and the virtual-desktop origin `(x, y)` of monitor 0 for `Input::Pos` conversion.
+    pub fn set_hardware_cursor(&mut self, hw_cursor: bool, mon_origin: (i32, i32)) {
+        self.hw_cursor = hw_cursor;
+        self.mon_origin = mon_origin;
+    }
+
+    /// Whether the shell pointer should be shown (hidden while navigating by controller).
+    pub fn pointer_visible(&self) -> bool {
+        self.pointer_visible
+    }
+
+    /// Last egui cursor shape requested by the shell UI (mapped to native Win32 cursor).
+    pub fn cursor_icon(&self) -> egui::CursorIcon {
+        self.last_cursor_icon
     }
 
     /// True while the launch auto-zoom-in is still armed on the `Session` tab.
@@ -953,6 +978,7 @@ impl ShellUi {
         self.shift_down = super::desktop::key_down(0x10);
         self.ctrl_down = super::desktop::key_down(0x11);
         self.alt_down = input::alt_down() || super::desktop::key_down(0x12);
+        self.tab_armed = !super::desktop::key_down(0x09);
         self.pad_prev = initial_pad;
         self.pad_repeat.reset();
         self.tab_anim_at = None;
@@ -987,10 +1013,17 @@ impl ShellUi {
         self.pad_repeat.reset();
         self.esc_prev = super::desktop::key_down(0x1B);
         self.pointer_down = false;
+        self.sync_modifiers();
+        self.dirty = true;
+    }
+
+    /// Re-syncs tracked modifier/Tab states from OS key state (called after input capture
+    /// installs so modifiers released during launch handoff never stick `true`).
+    pub fn sync_modifiers(&mut self) {
         self.shift_down = super::desktop::key_down(0x10);
         self.ctrl_down = super::desktop::key_down(0x11);
         self.alt_down = input::alt_down() || super::desktop::key_down(0x12);
-        self.dirty = true;
+        self.tab_armed = !super::desktop::key_down(0x09);
     }
 
     /// Re-syncs the shell's software cursor to the real OS cursor position (relative to
@@ -1194,9 +1227,9 @@ impl ShellUi {
     }
 
     fn current_modifiers(&self) -> Modifiers {
-        let ctrl = super::desktop::key_down(0x11);
-        let shift = super::desktop::key_down(0x10);
-        let alt = input::alt_down() || super::desktop::key_down(0x12);
+        let ctrl = self.ctrl_down || super::desktop::key_down(0x11);
+        let shift = self.shift_down || super::desktop::key_down(0x10);
+        let alt = self.alt_down || input::alt_down() || super::desktop::key_down(0x12);
         Modifiers { alt, ctrl, shift, mac_cmd: false, command: ctrl }
     }
 
@@ -1286,6 +1319,13 @@ impl ShellUi {
         let modal_open = self.app.as_ref().is_some_and(|a| a.has_embedded_modal());
         let modal_or_popup = popup_open || modal_open;
 
+        if !accept_input {
+            self.shift_down = false;
+            self.ctrl_down = false;
+            self.tab_armed = true;
+        } else if !self.tab_armed && !super::desktop::key_down(0x09) {
+            self.tab_armed = true;
+        }
         if alt_now != self.alt_down {
             self.alt_down = alt_now;
             self.dirty = true;
@@ -1421,6 +1461,9 @@ impl ShellUi {
                     self.alt_down = down;
                 }
                 input::Input::Key { vk, down } => {
+                    if !down && vk == 0x09 {
+                        self.tab_armed = true;
+                    }
                     let mods = self.current_modifiers();
                     if down {
                         self.last_nav_was_pad = false;
@@ -1446,7 +1489,9 @@ impl ShellUi {
                             continue;
                         }
                         if vk == 0x09 && mods.shift {
-                            close_reason = Some("Shift+Tab");
+                            if self.tab_armed {
+                                close_reason = Some("Shift+Tab");
+                            }
                             continue;
                         }
                         if !wants_kb && self.tab == ShellTab::Layout {
@@ -1536,6 +1581,25 @@ impl ShellUi {
                         self.mouse_logged = true;
                         crate::launch::shell_note(&format!(
                             "shell_ui: received mouse move dx={dx} dy={dy} -> cursor=({:.0},{:.0}) screen={:.0}x{:.0}",
+                            self.cursor.x, self.cursor.y, screen.x, screen.y
+                        ));
+                    }
+                    events.push(egui::Event::PointerMoved(self.cursor));
+                    self.dirty = true;
+                }
+                input::Input::Pos { x, y } => {
+                    widgets::set_nav_mode(false);
+                    self.last_nav_was_pad = false;
+                    let lx = (x - self.mon_origin.0) as f32 / ppp;
+                    let ly = (y - self.mon_origin.1) as f32 / ppp;
+                    self.cursor.x = lx.clamp(0.0, (screen.x - 1.0).max(0.0));
+                    self.cursor.y = ly.clamp(0.0, (screen.y - 1.0).max(0.0));
+                    self.pointer_visible = true;
+                    moved_now = true;
+                    if !self.mouse_logged {
+                        self.mouse_logged = true;
+                        crate::launch::shell_note(&format!(
+                            "shell_ui: received hardware mouse pos ({x},{y}) -> cursor=({:.0},{:.0}) screen={:.0}x{:.0}",
                             self.cursor.x, self.cursor.y, screen.x, screen.y
                         ));
                     }
@@ -1661,11 +1725,12 @@ impl ShellUi {
                 &mut actions,
                 &mut ask_close_shell,
             );
-            if gpu_mode && show_cursor {
+            if gpu_mode && show_cursor && !self.hw_cursor {
                 let icon = ui.ctx().output(|o| o.cursor_icon);
                 draw_gpu_cursor(ui.ctx(), cursor, icon);
             }
         });
+        self.last_cursor_icon = out.platform_output.cursor_icon;
 
         // Handle clipboard copy and external links emitted by embedded Library / Together / Settings.
         for cmd in &out.platform_output.commands {
@@ -2552,7 +2617,7 @@ impl ShellUi {
         ui.add(egui::Label::new(RichText::new(t!("shell.inputs_sub")).font(theme::font(11.5)).color(TEXT3)).wrap());
         ui.add_space(8.0);
 
-        // Compact quick-action toolbar: Auto, Split KB/M, Pads Only, KB/M On/Off + multi-cursor badge.
+        // Compact quick-action toolbar: Auto, Pads Only, KB/M On/Off + multi-cursor badge.
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
             let auto_r = shell_chrome::pill_button_resp(ui, t!("input_stage.preset_auto"), false);
@@ -2562,10 +2627,6 @@ impl ShellUi {
             if auto_r.clicked() {
                 actions.push(ShellAction::ApplyLivePreset(vec![InstanceInputs::auto(); count]));
                 self.show_toast(t!("shell.inputs_toast_preset", preset = t!("input_stage.preset_auto")), ACCENT_HI);
-            }
-            if shell_chrome::pill_button(ui, t!("input_stage.preset_split_kbm"), false) {
-                actions.push(ShellAction::ApplyLivePreset(apply_preset_split_kbm(count, &view.kbm_devices)));
-                self.show_toast(t!("shell.inputs_toast_preset", preset = t!("input_stage.preset_split_kbm")), ACCENT_HI);
             }
             if shell_chrome::pill_button(ui, t!("input_stage.preset_pads_only"), false) {
                 actions.push(ShellAction::ApplyLivePreset(apply_preset_pads_only(count)));
@@ -2721,7 +2782,10 @@ impl ShellUi {
             for i in (row_start..row_end).rev() {
                 px -= pill_w;
                 let pr = Rect::from_min_size(pos2(px, row_y), vec2(pill_w, pill_h));
-                if pr.contains(cursor) && self.pointer_visible {
+                if self.pointer_visible
+                    && !egui::Popup::is_any_open(ui.ctx())
+                    && ui.clip_rect().intersect(pr).contains(cursor)
+                {
                     pointer_over_pill = true;
                 }
                 pill_rects.push((i, pr));
@@ -2823,17 +2887,18 @@ impl ShellUi {
             p.with_clip_rect(sub_rect).galley(pos2(sub_rect.left(), sub_rect.center().y - sgal.size().y * 0.5), sgal, sub_col);
         }
 
+        // P1..PN mini-buttons are strictly mouse-only (`Sense::hover()`, never focusable)
+        // so D-pad / Left Stick / keyboard navigation steps cleanly from device card to device card.
         let mut pill_hit = false;
+        let pointer_free = self.pointer_visible && !egui::Popup::is_any_open(ui.ctx());
         for (i, pr) in pill_rects {
             #[cfg(test)]
             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("shell-inputs-pill", &tok, i)), pr));
-            let presp = ui.interact(pr, id.with(("p", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            if widgets::is_focused(&presp) {
-                self.focused_device = Some(dev.clone());
-            }
+            let presp = ui.interact(pr, id.with(("p", i)), Sense::hover()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let phov = pointer_free && ui.clip_rect().intersect(pr).contains(cursor);
             let pcol = PLAYER_COLORS[i % PLAYER_COLORS.len()];
             let is_owner = owner.is_some_and(|(o, _)| o == i);
-            let phot = theme::anim(ui.ctx(), id.with(("phot", i)), presp.hovered() || widgets::is_focused(&presp));
+            let phot = theme::anim(ui.ctx(), id.with(("phot", i)), phov);
             let fill = if is_owner {
                 pcol.gamma_multiply(0.36 + 0.12 * phot)
             } else {
@@ -2850,11 +2915,11 @@ impl ShellUi {
                 theme::strong(pill_font),
                 if is_owner { pcol } else { theme::mix(TEXT3, pcol, phot) },
             );
-            widgets::ring(ui, &presp, 4.5);
-            if presp.clicked() {
+            if pressed_now && phov {
                 pill_hit = true;
                 self.selected_device = None;
                 self.pad_target_pane = None;
+                self.dirty = true;
                 if is_owner {
                     actions.push(ShellAction::UnassignInputDevice { target: i, device: dev.clone() });
                     self.show_toast(t!("shell.inputs_toast_unassigned", dev = label, n = i + 1), ACCENT_HI);
@@ -3267,10 +3332,15 @@ impl ShellUi {
                                 } else {
                                     name.clone()
                                 };
+                                let dev_active = view
+                                    .pad_devices
+                                    .iter()
+                                    .find(|d| d.label == *name)
+                                    .is_some_and(|d| d.active);
                                 chips.push(PaneChip {
                                     icon: Icon::Gamepad,
                                     label: lbl,
-                                    active: pad_pressed,
+                                    active: dev_active || pad_pressed,
                                     accent: GOOD,
                                     pinned_dev: None,
                                 });
@@ -3281,107 +3351,155 @@ impl ShellUi {
             }
 
             let chips_top = header_y + 28.0;
-            let chips_bottom = card.bottom() - if is_target_pane { 42.0 } else { 12.0 };
-            let chips_max_w = (card.width() - pad_in * 2.0).max(40.0);
+            let chips_bottom = card.bottom() - if is_target_pane { 44.0 } else { 14.0 };
+            let avail_w = (card.width() - pad_in * 2.0).max(40.0);
+            let avail_h = (chips_bottom - chips_top).max(28.0);
 
             if watch_on {
-                let w_gal = clip.layout_no_wrap(t!("input_stage.watch_only").to_string(), theme::font(12.0), TEXT3);
-                clip.galley(pos2(card.left() + pad_in, chips_top + 6.0), w_gal, TEXT3);
+                let w_gal = clip.layout_no_wrap(t!("input_stage.watch_only").to_string(), theme::font(13.0), TEXT3);
+                clip.galley(pos2(card.center().x - w_gal.size().x * 0.5, ((chips_top + chips_bottom) * 0.5 - w_gal.size().y * 0.5).max(chips_top + 4.0)), w_gal, TEXT3);
             } else if chips.is_empty() {
-                let drop_h = 28.0;
-                let drop_w = (chips_max_w).min(190.0);
-                let drop_r = Rect::from_center_size(pos2(card.center().x, ((chips_top + chips_bottom) * 0.5).max(chips_top + 14.0)), vec2(drop_w, drop_h));
-                draw_dashed_pill(&clip, drop_r, 8.0, if is_target_pane { col } else { TEXT3.gamma_multiply(0.65) });
-                clip.text(drop_r.center(), Align2::CENTER_CENTER, t!("shell.inputs_drop_here"), theme::font(11.5), if is_target_pane { TEXT } else { TEXT2 });
+                let drop_scale = ((avail_w.min(avail_h * 1.6) - 180.0) / 360.0).clamp(0.0, 1.0);
+                let drop_h = 30.0 + 10.0 * drop_scale;
+                let drop_w = avail_w.min(190.0 + 60.0 * drop_scale);
+                let drop_r = Rect::from_center_size(pos2(card.center().x, ((chips_top + chips_bottom) * 0.5).max(chips_top + drop_h * 0.5)), vec2(drop_w, drop_h));
+                draw_dashed_pill(&clip, drop_r, 9.0, if is_target_pane { col } else { TEXT3.gamma_multiply(0.65) });
+                clip.text(drop_r.center(), Align2::CENTER_CENTER, t!("shell.inputs_drop_here"), theme::strong(12.0 + 2.5 * drop_scale), if is_target_pane { TEXT } else { TEXT2 });
             } else {
-                let mut cx = card.left() + pad_in;
-                let mut cy = chips_top;
-                let chip_h = 26.0;
-                for chip in &chips {
-                    if cy + chip_h > chips_bottom {
+                // Dynamically scale chip typography, icon, and padding to the live pane size,
+                // laying chips out in centered horizontal wrapped rows when 2+ fit comfortably
+                // side-by-side (`avail_w >= 320`) or falling back to a centered vertical stack.
+                let size_basis = avail_w.min(avail_h * 1.6);
+                let scale = ((size_basis - 180.0) / 360.0).clamp(0.0, 1.0);
+                let mut chip_font = 11.5 + 5.5 * scale;
+                let mut chip_icon = 13.0 + 7.0 * scale;
+                let mut chip_h = 28.0 + 16.0 * scale;
+                let mut chip_pad_x = 10.0 + 6.0 * scale;
+                let mut chip_gap = 6.0 + 4.0 * scale;
+
+                let measure_widths = |font_sz: f32, icon_sz: f32, pad_x: f32| -> Vec<(f32, f32)> {
+                    chips
+                        .iter()
+                        .map(|chip| {
+                            let removable = chip.pinned_dev.is_some();
+                            let dot_w = if chip.active { icon_sz * 0.65 } else { 0.0 };
+                            let x_w = if removable { icon_sz * 1.15 + 4.0 } else { 0.0 };
+                            let extra_w = pad_x * 2.0 + icon_sz + 8.0 + dot_w + x_w;
+                            let nat_w = clip.layout_no_wrap(chip.label.clone(), theme::strong(font_sz), TEXT).size().x;
+                            ((nat_w + extra_w).min(avail_w), extra_w)
+                        })
+                        .collect()
+                };
+
+                let mut measured = measure_widths(chip_font, chip_icon, chip_pad_x);
+                let ideal_ws: Vec<f32> = measured.iter().map(|(w, _)| *w).collect();
+                let mut rows = layout_pane_chips(&ideal_ws, avail_w, chip_gap);
+                let auto_hint_h = if prof.is_auto() { 20.0 } else { 0.0 };
+                let rows_h = |n: usize, ch: f32, gap: f32| -> f32 {
+                    n as f32 * ch + (n.saturating_sub(1)) as f32 * gap
+                };
+                let needed_h = rows_h(rows.len(), chip_h, chip_gap) + auto_hint_h;
+                if needed_h > avail_h && chip_h > 26.0 {
+                    let shrink = ((avail_h - auto_hint_h).max(26.0) / rows_h(rows.len(), chip_h, chip_gap).max(1.0)).clamp(0.55, 1.0);
+                    chip_h = (chip_h * shrink).max(26.0);
+                    chip_font = (chip_font * shrink).max(11.0);
+                    chip_icon = (chip_icon * shrink).max(12.5);
+                    chip_pad_x = (chip_pad_x * shrink).max(9.0);
+                    chip_gap = (chip_gap * shrink).max(5.0);
+                    measured = measure_widths(chip_font, chip_icon, chip_pad_x);
+                    let ws2: Vec<f32> = measured.iter().map(|(w, _)| *w).collect();
+                    rows = layout_pane_chips(&ws2, avail_w, chip_gap);
+                }
+
+                let total_block_h = rows_h(rows.len(), chip_h, chip_gap) + auto_hint_h;
+                let mut cy = (chips_top + (avail_h - total_block_h).max(0.0) * 0.5).max(chips_top);
+                let chip_radius = (chip_h * 0.26).clamp(7.0, 11.0);
+                let dot_r = (chip_icon * 0.21).clamp(2.6, 4.0);
+                let x_btn_w = (chip_icon * 1.15).clamp(17.0, 24.0);
+
+                for row in &rows {
+                    if cy + chip_h > chips_bottom + 2.0 {
                         break;
                     }
-                    let removable = chip.pinned_dev.is_some();
-                    let extra_w = 30.0 + if chip.active { 10.0 } else { 0.0 } + if removable { 20.0 } else { 0.0 };
-                    let text_max = (chips_max_w - extra_w).max(28.0);
-                    let mut cjob = egui::text::LayoutJob::simple_singleline(chip.label.clone(), theme::strong(11.5), TEXT);
-                    cjob.wrap = egui::text::TextWrapping::truncate_at_width(text_max);
-                    let cgal = clip.layout_job(cjob);
-                    let cw = (cgal.size().x + extra_w).min(chips_max_w);
-                    if cx + cw > card.right() - pad_in && cx > card.left() + pad_in {
-                        cx = card.left() + pad_in;
-                        cy += chip_h + 6.0;
-                        if cy + chip_h > chips_bottom {
-                            break;
-                        }
-                    }
-                    let cr = Rect::from_min_size(pos2(cx, cy), vec2(cw, chip_h));
-                    let x_rect = removable.then(|| Rect::from_min_size(pos2(cr.right() - 20.0, cr.top() + 3.0), vec2(17.0, 20.0)));
-                    let x_hov = x_rect.is_some_and(|xr| !has_active_drag && xr.contains(cursor) && pointer_free);
-                    let chip_hov = removable && !x_hov && !has_active_drag && cr.contains(cursor) && pointer_free;
-                    if x_hov {
-                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                    } else if chip_hov {
-                        ctx.set_cursor_icon(egui::CursorIcon::Grab);
-                    }
-                    let fill = Color32::from_rgba_unmultiplied(24, 30, 44, (228.0 * ease).round() as u8);
-                    let stroke = if chip.active {
-                        GOOD.gamma_multiply(0.85)
-                    } else if chip_hov {
-                        col
-                    } else if removable {
-                        chip.accent.gamma_multiply(0.55)
-                    } else {
-                        theme::line_strong()
-                    };
-                    clip.rect_filled(cr, 7.0, fill);
-                    clip.rect_stroke(cr, 7.0, Stroke::new(1.0, stroke), StrokeKind::Inside);
-
-                    let mut tx = cr.left() + 13.0;
-                    chip.icon.paint(&clip, pos2(tx, cr.center().y), 12.5, if chip.active { GOOD } else { chip.accent });
-                    tx += 11.0;
-                    if chip.active {
-                        crate::ui::fx::dot(&clip, pos2(tx + 2.0, cr.center().y), 2.8, GOOD);
-                        tx += 10.0;
-                    }
-                    clip.galley(pos2(tx, cr.center().y - cgal.size().y * 0.5), cgal, TEXT);
-
-                    if let Some(xr) = x_rect {
+                    let row_w: f32 = row.iter().map(|(_, w)| *w).sum::<f32>() + (row.len().saturating_sub(1)) as f32 * chip_gap;
+                    let mut cx = (card.center().x - row_w * 0.5).max(card.left() + pad_in);
+                    for &(idx, cw) in row {
+                        let chip = &chips[idx];
+                        let extra_w = measured[idx].1;
+                        let removable = chip.pinned_dev.is_some();
+                        let text_max = (cw - extra_w).max(24.0);
+                        let mut cjob = egui::text::LayoutJob::simple_singleline(chip.label.clone(), theme::strong(chip_font), TEXT);
+                        cjob.wrap = egui::text::TextWrapping::truncate_at_width(text_max);
+                        let cgal = clip.layout_job(cjob);
+                        let cr = Rect::from_min_size(pos2(cx, cy), vec2(cw, chip_h));
+                        let x_rect = removable.then(|| Rect::from_min_size(pos2(cr.right() - x_btn_w - 4.0, cr.top() + 3.0), vec2(x_btn_w, (chip_h - 6.0).max(16.0))));
+                        let x_hov = x_rect.is_some_and(|xr| !has_active_drag && xr.contains(cursor) && pointer_free);
+                        let chip_hov = removable && !x_hov && !has_active_drag && cr.contains(cursor) && pointer_free;
                         if x_hov {
-                            clip.rect_filled(xr, 4.0, Color32::from_white_alpha(24));
+                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        } else if chip_hov {
+                            ctx.set_cursor_icon(egui::CursorIcon::Grab);
                         }
-                        clip.text(xr.center(), Align2::CENTER_CENTER, "×", theme::strong(12.0), if x_hov { TEXT } else { TEXT3 });
-                        if pressed_now && x_hov {
-                            interactive_hit = true;
-                            if let Some(ref pdev) = chip.pinned_dev {
-                                let (_, dlabel) = pdev.name_entry();
-                                actions.push(ShellAction::UnassignInputDevice { target: i, device: pdev.clone() });
-                                self.show_toast(t!("shell.inputs_toast_unassigned", dev = dlabel, n = i + 1), ACCENT_HI);
+                        let fill = Color32::from_rgba_unmultiplied(24, 30, 44, (232.0 * ease).round() as u8);
+                        let stroke = if chip.active {
+                            GOOD.gamma_multiply(0.90)
+                        } else if chip_hov {
+                            col
+                        } else if removable {
+                            chip.accent.gamma_multiply(0.62)
+                        } else {
+                            theme::line_strong()
+                        };
+                        clip.rect_filled(cr, chip_radius, fill);
+                        clip.rect_stroke(cr, chip_radius, Stroke::new(1.15, stroke), StrokeKind::Inside);
+
+                        let mut tx = cr.left() + chip_pad_x + chip_icon * 0.5;
+                        chip.icon.paint(&clip, pos2(tx, cr.center().y), chip_icon, if chip.active { GOOD } else { chip.accent });
+                        tx += chip_icon * 0.5 + 8.0;
+                        if chip.active {
+                            crate::ui::fx::dot(&clip, pos2(tx + dot_r, cr.center().y), dot_r, GOOD);
+                            tx += chip_icon * 0.65;
+                        }
+                        clip.galley(pos2(tx, cr.center().y - cgal.size().y * 0.5), cgal, TEXT);
+
+                        if let Some(xr) = x_rect {
+                            if x_hov {
+                                clip.rect_filled(xr, 5.0, Color32::from_white_alpha(26));
+                            }
+                            clip.text(xr.center(), Align2::CENTER_CENTER, "×", theme::strong((chip_font * 0.95).clamp(11.5, 16.0)), if x_hov { TEXT } else { TEXT3 });
+                            if pressed_now && x_hov {
+                                interactive_hit = true;
+                                if let Some(ref pdev) = chip.pinned_dev {
+                                    let (_, dlabel) = pdev.name_entry();
+                                    actions.push(ShellAction::UnassignInputDevice { target: i, device: pdev.clone() });
+                                    self.show_toast(t!("shell.inputs_toast_unassigned", dev = dlabel, n = i + 1), ACCENT_HI);
+                                }
                             }
                         }
-                    }
-                    if pressed_now && chip_hov && self.input_drag.is_none() {
-                        interactive_hit = true;
-                        if let Some(ref pdev) = chip.pinned_dev {
-                            self.input_drag = Some(InputDrag {
-                                device: pdev.clone(),
-                                from_pane: Some(i),
-                                origin: cr.center(),
-                                start_pos: cursor,
-                                ghost_pos: cr.center(),
-                                picked_at: None,
-                                active: false,
-                            });
-                            self.dirty = true;
+                        if pressed_now && chip_hov && self.input_drag.is_none() {
+                            interactive_hit = true;
+                            if let Some(ref pdev) = chip.pinned_dev {
+                                self.input_drag = Some(InputDrag {
+                                    device: pdev.clone(),
+                                    from_pane: Some(i),
+                                    origin: cr.center(),
+                                    start_pos: cursor,
+                                    ghost_pos: cr.center(),
+                                    picked_at: None,
+                                    active: false,
+                                });
+                                self.dirty = true;
+                            }
                         }
-                    }
 
-                    cx += cw + 6.0;
+                        cx += cw + chip_gap;
+                    }
+                    cy += chip_h + chip_gap;
                 }
-                if prof.is_auto() && cy + chip_h + 22.0 <= chips_bottom {
+                if prof.is_auto() && cy + 16.0 <= chips_bottom {
                     let tag = t!("shell.inputs_auto_pin");
-                    let tgal = clip.layout_no_wrap(tag.to_string(), theme::font(10.5), TEXT3);
-                    clip.galley(pos2(card.left() + pad_in, cy + chip_h + 6.0), tgal, TEXT3);
+                    let tgal = clip.layout_no_wrap(tag.to_string(), theme::font((chip_font * 0.78).clamp(10.5, 13.0)), TEXT3);
+                    clip.galley(pos2(card.center().x - tgal.size().x * 0.5, cy + 2.0), tgal, TEXT3);
                 }
             }
 
@@ -3894,6 +4012,38 @@ fn draw_drag_ghost_card(
         p.rect_filled(br, 6.0, bcol.gamma_multiply(alpha));
         p.galley(br.center() - bgal.size() * 0.5, bgal, Color32::WHITE.gamma_multiply(alpha));
     }
+}
+
+/// Arranges dimmed-pane device chips into centered horizontal wrapped rows when the pane
+/// is wide enough (`avail_w >= 320.0`) and at least two chips fit side-by-side comfortably;
+/// otherwise falls back to a centered vertical stack (1 chip per row).
+fn layout_pane_chips(widths: &[f32], avail_w: f32, gap: f32) -> Vec<Vec<(usize, f32)>> {
+    if widths.is_empty() {
+        return Vec::new();
+    }
+    let use_horizontal = avail_w >= 320.0 && widths.len() >= 2 && widths[0] + gap + widths[1] <= avail_w;
+    if !use_horizontal {
+        return widths.iter().enumerate().map(|(idx, &w)| vec![(idx, w.min(avail_w))]).collect();
+    }
+    let mut rows: Vec<Vec<(usize, f32)>> = Vec::new();
+    let mut cur: Vec<(usize, f32)> = Vec::new();
+    let mut cur_w = 0.0f32;
+    for (idx, &raw_w) in widths.iter().enumerate() {
+        let w = raw_w.min(avail_w);
+        let needed = if cur.is_empty() { w } else { cur_w + gap + w };
+        if !cur.is_empty() && needed > avail_w {
+            rows.push(cur);
+            cur = vec![(idx, w)];
+            cur_w = w;
+        } else {
+            cur.push((idx, w));
+            cur_w = needed;
+        }
+    }
+    if !cur.is_empty() {
+        rows.push(cur);
+    }
+    rows
 }
 
 #[cfg(test)]
@@ -4496,5 +4646,82 @@ mod tests {
             delta.clear();
         }
         assert!(saw_font_delta, "offscreen warm-up passes should emit initial font/texture deltas");
+    }
+
+    #[test]
+    fn tracked_modifier_keys_drive_current_modifiers_for_shift_tab_close() {
+        let mut shell = ShellUi::new(true);
+        assert!(!shell.current_modifiers().shift);
+        shell.shift_down = true;
+        assert!(shell.current_modifiers().shift, "tracked Shift state must be visible to Shift+Tab close even when OS key_down is false");
+        shell.ctrl_down = true;
+        assert!(shell.current_modifiers().ctrl);
+        shell.alt_down = true;
+        assert!(shell.current_modifiers().alt);
+        shell.shift_down = false;
+        assert!(!shell.current_modifiers().shift);
+    }
+
+    #[test]
+    fn inputs_tab_controller_nav_skips_player_mini_pills() {
+        let mut shell = ShellUi::new(true);
+        let (slots, info, view) = sample_inputs_view();
+        shell.open(ShellTab::Inputs, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, None, 0, false);
+        let perf = PerfSnapshot::default();
+        let mut t = 1.0;
+        // Frame 1 & 2: panel-first focus lands on the first device card (Mechanical Keyboard).
+        for _ in 0..2 {
+            let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, t, StudioPad::default(), &info, &view, &perf, true, 0, true);
+            if let Some((_, mut td)) = layer {
+                td.clear();
+            }
+            t += 0.05;
+        }
+        let kb = StageDevice::Keyboard { key: 0x1111, label: "Mechanical Keyboard".into() };
+        let mouse = StageDevice::Mouse { key: 0x2222, label: "Optical Mouse".into() };
+        assert_eq!(shell.focused_device, Some(kb), "initial panel-first focus should land on first device card");
+
+        // Press D-pad Down once: must step straight to the second device card, never onto P1/P2 pills.
+        let down = StudioPad { connected: true, buttons: super::super::pad::DOWN, ..StudioPad::default() };
+        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, t, down, &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        t += 0.05;
+        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, t, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        assert_eq!(
+            shell.focused_device,
+            Some(mouse),
+            "D-pad Down should skip mouse-only P1..PN pills and move directly to the next device card"
+        );
+    }
+
+    #[test]
+    fn layout_pane_chips_adapts_between_horizontal_rows_and_vertical_stack() {
+        // Wide pane with 2 chips that fit side-by-side -> 1 horizontal row.
+        let rows = layout_pane_chips(&[180.0, 160.0], 520.0, 8.0);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0], vec![(0, 180.0), (1, 160.0)]);
+
+        // Wide pane with 3 chips where first 2 fit on row 1 and 3rd wraps -> 2 rows.
+        let rows = layout_pane_chips(&[180.0, 170.0, 190.0], 400.0, 8.0);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], vec![(0, 180.0), (1, 170.0)]);
+        assert_eq!(rows[1], vec![(2, 190.0)]);
+
+        // Narrow pane (< 320) -> vertical stack (1 chip per row).
+        let rows = layout_pane_chips(&[120.0, 120.0], 280.0, 8.0);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], vec![(0, 120.0)]);
+        assert_eq!(rows[1], vec![(1, 120.0)]);
+
+        // Wide pane but long chip labels that don't fit side-by-side -> vertical stack.
+        let rows = layout_pane_chips(&[260.0, 240.0], 420.0, 8.0);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], vec![(0, 260.0)]);
+        assert_eq!(rows[1], vec![(1, 240.0)]);
     }
 }

@@ -1372,6 +1372,7 @@ impl SessionHost {
             crate::ui::shell_win::finish_session_morph_transition(c.hwnd() as windows_sys::Win32::Foundation::HWND);
         }
         self.update_capture();
+        self.shell_ui.sync_modifiers();
     }
 
     /// Opens the Unified Zoom-Out Top-Tab Shell directly on `tab` (e.g., `Session` on
@@ -1425,6 +1426,7 @@ impl SessionHost {
             }
         }
         self.update_capture();
+        self.shell_ui.sync_modifiers();
         let line = format!(
             "session: unified shell opened on {} tab via {why} (cursor_rel={cursor_rel:?} mon0={}x{} guide={from_guide})",
             tab.label(),
@@ -1841,7 +1843,7 @@ impl SessionHost {
                 inst.spec.identity_override.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| crate::t!("overlay.player_n", n = i + 1))
             };
             let has_pad = self.seat_map.get(i).is_some_and(|ports| ports.iter().any(|&f| seats.get(f).and_then(|s| s.as_ref()).is_some()));
-            let pad_pressed = self.pane_pad(i) != 0;
+            let pad_pressed = (self.pane_pad(i) & !(pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT)) != 0;
             if pad_pressed && i < 32 {
                 pad_active_mask |= 1u32 << i;
             }
@@ -1922,6 +1924,7 @@ impl SessionHost {
                 self.kbm_devices_cache = input_hub::list_kbm_devices();
                 self.kbm_devices_at = Some(Instant::now());
             }
+            let pad_devices = self.input.pads().device_list_for_ui(true);
             let total_slots = self.total_count.max(self.instances.len());
             let seated = (0..total_slots)
                 .map(|i| {
@@ -1930,13 +1933,20 @@ impl SessionHost {
                         .map(|ports| {
                             ports
                                 .iter()
-                                .map(|&f| seats.get(f).and_then(|s| s.as_ref()).map_or_else(String::new, |s| s.name.clone()))
+                                .map(|&f| {
+                                    if let Some(tok) = self.input.pads().seat_pin_token(f)
+                                        && let Some(dev) = pad_devices.iter().find(|d| d.id == tok)
+                                    {
+                                        return dev.label.clone();
+                                    }
+                                    seats.get(f).and_then(|s| s.as_ref()).map_or_else(String::new, |s| s.name.clone())
+                                })
                                 .collect()
                         })
                         .unwrap_or_default()
                 })
                 .collect();
-            (true, self.profiles.clone(), self.kbm_devices_cache.clone(), self.input.pads().device_list(), seated)
+            (true, self.profiles.clone(), self.kbm_devices_cache.clone(), pad_devices, seated)
         } else {
             (false, Vec::new(), Vec::new(), Vec::new(), Vec::new())
         };
@@ -1972,6 +1982,10 @@ impl SessionHost {
         if mode != ShellPresentMode::Normal {
             self.shell_ui.mark_dirty();
         }
+        let hw_cursor = cfg!(windows) && use_gpu && !self.panes[self.focus].visible && !self.under_gamebar;
+        self.shell_ui.set_hardware_cursor(hw_cursor, (mon0.x, mon0.y));
+        let prev_cursor_vis = self.shell_ui.pointer_visible();
+        let prev_cursor_icon = self.shell_ui.cursor_icon();
         let (actions, frame, stage_px) = self.shell_ui.tick(
             (mon0.width, mon0.height),
             dpi_scale,
@@ -1985,6 +1999,11 @@ impl SessionHost {
             comp_hwnd,
             accept_input,
         );
+        if mode == ShellPresentMode::Normal
+            && (self.shell_ui.pointer_visible() != prev_cursor_vis || self.shell_ui.cursor_icon() != prev_cursor_icon)
+        {
+            self.update_pointer(desktop::in_front(std::process::id()));
+        }
         if mode == ShellPresentMode::WarmupOnly {
             if use_gpu && let Some((_layer, delta)) = frame {
                 if let Some(c) = self.compositor.as_mut() {
@@ -2530,7 +2549,18 @@ impl SessionHost {
         let shell_on = self.shell_active();
         let Some(c) = self.compositor.as_mut() else { return };
         let ours = front && c.hwnd() != 0 && desktop::in_front(std::process::id());
-        let overlay_owns = ours && (self.panes[f].visible || shell_on) && !self.under_gamebar;
+        let hw_shell_cursor = cfg!(windows) && ours && shell_on && !self.panes[f].visible && !self.under_gamebar && c.supports_gpu_overlay(0);
+        let mon0_bounds = hw_shell_cursor.then(|| {
+            let b = c.monitors().first().copied().unwrap_or_else(|| c.bounds());
+            (b.x, b.y, b.x.saturating_add(b.width as i32), b.y.saturating_add(b.height as i32))
+        });
+        input::set_hardware_cursor(hw_shell_cursor, mon0_bounds);
+        let shell_ptr_visible = self.shell_ui.pointer_visible();
+        let overlay_owns = if hw_shell_cursor {
+            !shell_ptr_visible
+        } else {
+            ours && (self.panes[f].visible || shell_on) && !self.under_gamebar
+        };
         let active = ours && !self.panes[f].visible && !shell_on && self.instances.get(f).is_some_and(|i| !i.gone);
         let (clipped, recentering, hidden_show, hidden_shape, shape, shape_gen, clip_norm) = match fb {
             Some((fb, sgen)) => (
@@ -2556,7 +2586,9 @@ impl SessionHost {
         let shape = if active && !self.kbm_off && !multi_mouse { shape } else { None };
         let game_hide = active && (multi_mouse || (!self.kbm_off && (hidden_show || hidden_shape || recentering)));
         let idle_hide = active && (self.kbm_off || focused_has_pad);
-        if c.update_pointer(f, lock.then_some(f), clip_norm, overlay_owns, game_hide, idle_hide, shape.unwrap_or(0), shape_gen, cursor_bmp) {
+        let pointer_changed = c.update_pointer(f, lock.then_some(f), clip_norm, overlay_owns, game_hide, idle_hide, shape.unwrap_or(0), shape_gen, cursor_bmp);
+        c.set_shell_cursor((hw_shell_cursor && shell_ptr_visible).then(|| self.shell_ui.cursor_icon()));
+        if pointer_changed {
             let text = if lock {
                 if game_hide {
                     "session: the game locked its cursor: the mouse stays in its pane, the pointer hidden, while the session is in front".to_string()
@@ -4385,6 +4417,7 @@ impl SessionHost {
                     source: egui::MouseWheelSource::Unknown,
                     modifiers: egui::Modifiers::NONE,
                 }),
+                input::Input::Pos { .. } => {}
             }
         }
         if moved {
