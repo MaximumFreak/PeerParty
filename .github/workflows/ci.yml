@@ -74,13 +74,7 @@ jobs:
 
       - name: Run workspace tests (loopback only, no external SDK DLLs)
         shell: pwsh
-        run: |
-          # Skip 3 tests that rely on GameInputRedist v1+, hardware GPU D3D9On12, or
-          # isolated DXGI test ordering on headless WARP runners (tracked for follow-up).
-          cargo test --workspace --locked -- `
-            --skip input::gameinput::tests::versions_and_callbacks `
-            --skip video::d3d9::d3d9capture::tests::d3d9on12_frames_are_shared_same_frame `
-            --skip video::dxgi::tests::present_hook_draws_the_shared_frame
+        run: cargo test --workspace --locked
 
       - name: Build launcher and embedded x64/x86 hooks
         shell: pwsh
