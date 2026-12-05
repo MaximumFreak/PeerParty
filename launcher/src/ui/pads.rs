@@ -3,20 +3,22 @@
 //! times a second, and wakes the window only when a button changes (or a direction is
 //! held, for its repeat). With the window behind a game it only checks a flag.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use eframe::egui;
 
-use crate::host::pad::{self, DeviceInfo, Style};
+use crate::host::pad::{self, DeviceInfo, Haptic, Style};
 
 pub struct PadThread {
     rx: Receiver<(u32, Style, f32, u8)>,
     front: Arc<AtomicBool>,
+    haptic: Arc<AtomicU8>,
     devices: Arc<Mutex<Vec<DeviceInfo>>>,
     devices_gen: Arc<AtomicU64>,
+    device_count: Arc<AtomicUsize>,
     held: u32,
     right_stick_y: f32,
     triggers: u8,
@@ -28,11 +30,15 @@ impl PadThread {
     pub fn start(ctx: egui::Context) -> PadThread {
         let (tx, rx) = channel();
         let front = Arc::new(AtomicBool::new(false));
+        let haptic = Arc::new(AtomicU8::new(0));
         let devices = Arc::new(Mutex::new(Vec::<DeviceInfo>::new()));
         let devices_gen = Arc::new(AtomicU64::new(0));
+        let device_count = Arc::new(AtomicUsize::new(0));
         let f = front.clone();
+        let haptic_tx = haptic.clone();
         let devs_shared = devices.clone();
         let devs_gen = devices_gen.clone();
+        let devs_count = device_count.clone();
         let _ = std::thread::Builder::new().name("pads".into()).spawn(move || {
             let mut pads = pad::Pads::new();
             let mut last = 0u32;
@@ -41,6 +47,7 @@ impl PadThread {
             let mut last_devs: Vec<DeviceInfo> = Vec::new();
             loop {
                 if !f.load(Ordering::Relaxed) {
+                    haptic_tx.store(0, Ordering::Relaxed);
                     if last != 0 || last_ry != 0.0 || last_trig != 0 {
                         last = 0;
                         last_ry = 0.0;
@@ -52,14 +59,19 @@ impl PadThread {
                     std::thread::sleep(Duration::from_millis(200));
                     continue;
                 }
+                if let Some(h) = Haptic::from_u8(haptic_tx.swap(0, Ordering::AcqRel)) {
+                    pads.rumble(h);
+                }
                 let b = pads.poll();
                 let ry = pads.right_stick_y;
                 let trig = pads.triggers;
                 let now_devs = pads.device_list();
                 let devs_changed = now_devs != last_devs;
                 if devs_changed {
+                    let count = now_devs.len();
                     last_devs = now_devs.clone();
                     *devs_shared.lock().unwrap_or_else(|e| e.into_inner()) = now_devs;
+                    devs_count.store(count, Ordering::Release);
                     devs_gen.fetch_add(1, Ordering::Release);
                 }
                 let dirs = b & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT);
@@ -74,14 +86,14 @@ impl PadThread {
                     ctx.request_repaint();
                 } else if devs_changed {
                     ctx.request_repaint();
-                } else if dirs != 0 {
-                    // A held direction repeats in the window: keep it ticking.
+                } else if dirs != 0 || trig != 0 {
+                    // A held direction or trigger repeats in the window: keep it ticking.
                     ctx.request_repaint_after(Duration::from_millis(40));
                 }
                 std::thread::sleep(Duration::from_millis(16));
             }
         });
-        PadThread { rx, front, devices, devices_gen, held: 0, right_stick_y: 0.0, triggers: 0, triggers_seen: 0, style: Style::Xbox }
+        PadThread { rx, front, haptic, devices, devices_gen, device_count, held: 0, right_stick_y: 0.0, triggers: 0, triggers_seen: 0, style: Style::Xbox }
     }
 
     /// Whether the window is in front (the thread reads controllers only then).
@@ -89,9 +101,20 @@ impl PadThread {
         self.front.store(front, Ordering::Relaxed);
     }
 
+    /// Queues a non-blocking micro-haptic pulse on the active controller (Linux / Steam Deck).
+    /// Uses `fetch_max` so a firmer `Launch` pulse is never overwritten by a queued `Tick`.
+    pub fn pulse(&self, h: Haptic) {
+        self.haptic.fetch_max(h as u8, Ordering::Release);
+    }
+
     /// Connected controllers, wheels, and sticks as last polled.
     pub fn devices(&self) -> Vec<DeviceInfo> {
         self.devices.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Number of currently connected controllers, wheels, and sticks (lock-free, zero allocation).
+    pub fn device_count(&self) -> usize {
+        self.device_count.load(Ordering::Acquire)
     }
 
     /// Monotonic counter incremented whenever the connected device list changes.

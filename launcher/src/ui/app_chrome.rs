@@ -29,9 +29,10 @@ impl App {
         }
         let (b, pressed) = self.nav.pad_gate.filter(front, held, now);
         let ry_gated = self.nav.pad_gate.filter_axis(front, ry, 0.25, now);
-        let (_, trig_pressed) = self.nav.pad_gate.filter_triggers(front, triggers, now);
+        let (trig_held, trig_pressed) = self.nav.pad_gate.filter_triggers(front, triggers, now);
         if !front {
             self.nav.repeat.reset();
+            self.nav.trig_repeat.reset();
             return;
         }
         let stage_scrolling = self.input_stage.as_ref().is_none_or(|s| !s.wizard_active() && !s.is_closing());
@@ -45,23 +46,31 @@ impl App {
         if let Some(stage) = self.input_stage.as_mut() {
             stage.pad_scroll_vel = self.nav.pad_scroll_y;
         }
-        if trig_pressed != 0
-            && self.view == View::Library
+        let can_page_jump = self.view == View::Library
             && self.welcome.is_none()
             && self.input_stage.is_none()
             && !egui::Popup::is_any_open(ctx)
-            && ctx.memory(|m| m.focused()).is_none()
-        {
-            let delta = i32::from(trig_pressed & pad::TRIG_RT != 0) - i32::from(trig_pressed & pad::TRIG_LT != 0);
-            if delta != 0 {
-                self.nav.pad_page_jump += delta;
-                self.nav.pad_mode = true;
-                widgets::set_nav_mode(true);
-                ctx.request_repaint();
+            && ctx.memory(|m| m.focused()).is_none();
+        if can_page_jump {
+            let both_trigs = trig_held == (pad::TRIG_LT | pad::TRIG_RT);
+            let single_trig = if both_trigs { 0 } else { trig_held };
+            let pressed_trig = if both_trigs { 0 } else { trig_pressed };
+            let trig_fire = pressed_trig | (self.nav.trig_repeat.step(u32::from(single_trig), now) as u8);
+            if trig_fire != 0 {
+                let delta = i32::from(trig_fire & pad::TRIG_RT != 0) - i32::from(trig_fire & pad::TRIG_LT != 0);
+                if delta != 0 {
+                    self.nav.pad_page_jump += delta;
+                    self.nav.pad_mode = true;
+                    widgets::set_nav_mode(true);
+                    ctx.request_repaint();
+                }
             }
+        } else {
+            self.nav.trig_repeat.reset();
+            self.nav.pad_gate.latch_triggers(triggers);
         }
         let dirs = b & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT);
-        let fire = pressed | self.nav.repeat.step(dirs, now);
+        let mut fire = pressed | self.nav.repeat.step(dirs, now);
         if fire == 0 {
             return;
         }
@@ -108,7 +117,7 @@ impl App {
             return;
         }
         // B dismisses a problem's snack first.
-        if fire & pad::EAST != 0 && !popup && self.welcome.is_none() && self.snack.as_ref().is_some_and(|s| !s.ok) {
+        if fire & pad::EAST != 0 && !popup && self.welcome.is_none() && self.snack.as_ref().is_some_and(|s| s.tone.is_error()) {
             self.snack = None;
             return;
         }
@@ -136,6 +145,9 @@ impl App {
         if fire & pad::NORTH != 0 && !popup {
             let i = View::ALL.iter().position(|v| *v == self.view).unwrap_or(0);
             self.open_view(View::ALL[(i + 1) % View::ALL.len()], true);
+            if self.settings.prefs.haptics {
+                self.nav.pads.pulse(pad::Haptic::Tick);
+            }
             return;
         }
         if fire & pad::BACK != 0
@@ -145,6 +157,9 @@ impl App {
         {
             self.lib.pre_search_selected = self.lib.selected.clone();
             self.lib.focus_search = true;
+            if self.settings.prefs.haptics {
+                self.nav.pads.pulse(pad::Haptic::Tick);
+            }
             ctx.request_repaint();
             return;
         }
@@ -155,6 +170,9 @@ impl App {
         {
             if let Some(k) = self.lib.selected.clone() {
                 self.nav.pad_gate.played(now);
+                if self.settings.prefs.haptics {
+                    self.nav.pads.pulse(pad::Haptic::Launch);
+                }
                 self.play(&k);
                 return;
             }
@@ -165,10 +183,18 @@ impl App {
                 View::Library => {
                     let cats = self.categories();
                     let i = cats.iter().position(|(c, _)| *c == self.lib.shown()).unwrap_or(0) as i32;
-                    self.lib.pick_category(cats[(i + d).rem_euclid(cats.len() as i32) as usize].0);
+                    let next_cat = cats[(i + d).rem_euclid(cats.len() as i32) as usize].0;
+                    if next_cat != self.lib.shown() && self.settings.prefs.haptics {
+                        self.nav.pads.pulse(pad::Haptic::Tick);
+                    }
+                    self.lib.pick_category(next_cat);
+                    self.ensure_visible_selection(None);
                 }
                 View::Settings => {
                     self.set_settings_tab(self.settings_tab.step(d), true);
+                    if self.settings.prefs.haptics {
+                        self.nav.pads.pulse(pad::Haptic::Tick);
+                    }
                 }
                 View::Together => {}
             }
@@ -200,8 +226,12 @@ impl App {
             }
             return;
         }
-        if fire & pad::SOUTH != 0 && !popup && ctx.egui_wants_keyboard_input() {
-            self.trigger_osk_now(ctx);
+        if fire & pad::SOUTH != 0 && !popup && ctx.egui_wants_keyboard_input() && self.trigger_osk_now(ctx) {
+            // Consume SOUTH so egui doesn't also see Key::Enter and unfocus the TextEdit.
+            fire &= !pad::SOUTH;
+            if fire == 0 {
+                return;
+            }
         }
         let in_grid = self.view == View::Library && focused.is_none();
         if in_grid {
@@ -319,7 +349,11 @@ impl App {
             None
         };
         if let Some(n) = next {
-            self.select_game(Some(keys[n].clone()));
+            let next_key = keys[n].clone();
+            if self.lib.selected.as_deref() != Some(next_key.as_str()) && self.nav.pad_mode && self.settings.prefs.haptics {
+                self.nav.pads.pulse(pad::Haptic::Tick);
+            }
+            self.select_game(Some(next_key));
             self.lib.scroll_to_selected = true;
         }
         if fire & pad::SOUTH != 0 {
@@ -327,6 +361,9 @@ impl App {
                 Some(k) => {
                     let k = k.clone();
                     self.nav.pad_gate.played(Instant::now());
+                    if self.nav.pad_mode && self.settings.prefs.haptics {
+                        self.nav.pads.pulse(pad::Haptic::Launch);
+                    }
                     self.play(&k);
                 }
                 None => self.select_game(Some(keys[0].clone())),
@@ -438,6 +475,11 @@ impl App {
                 }
             }
             tab_strip.finish(ui);
+            if self.nav.pad_mode {
+                let gw = icons::glyph_width(Glyph::North);
+                let (gr, _) = ui.allocate_exact_size(vec2(gw + 4.0, 20.0), Sense::hover());
+                icons::glyph_alpha(ui.painter(), gr.center(), Glyph::North, self.glyph_style(), 0.85);
+            }
             if self.sessions.sessions.is_empty() {
                 self.sessions.confirm_close = false;
                 self.sessions.confirm_close_focus = false;
@@ -507,6 +549,16 @@ impl App {
                     }
                 } else {
                     shell_chrome::status_pill(ui, &format!("v{}", env!("CARGO_PKG_VERSION")), None, false);
+                    let pad_count = self.nav.pads.device_count();
+                    if pad_count > 0 {
+                        let gp = shell_chrome::gamepad_pill(ui, pad_count, self.nav.pad_mode);
+                        if gp.hovered() {
+                            let tip: String = self.nav.pads.devices().into_iter().map(|d| d.label).collect::<Vec<_>>().join("\n");
+                            if !tip.is_empty() {
+                                gp.on_hover_text(tip);
+                            }
+                        }
+                    }
                     let summary = together::summary(&self.settings.prefs);
                     if !summary.is_empty() {
                         let dot = if !self.settings.prefs.room.is_empty() || self.settings.prefs.public {
@@ -670,20 +722,25 @@ impl App {
         let p = ctx.layer_painter(layer);
         let text_col = TEXT.gamma_multiply(fade);
         let g = p.layout(s.text.clone(), theme::font(13.5), text_col, (area.width() - 120.0).max(200.0));
+        let is_err = s.tone.is_error();
         // A problem's snack has a close mark: it stays until it's clicked (or B).
-        let w = g.size().x + if s.ok { 54.0 } else { 80.0 };
+        let w = g.size().x + if is_err { 80.0 } else { 54.0 };
         let rect = Rect::from_center_size(pos2(area.center().x, area.bottom() - 34.0 + (1.0 - fade) * 10.0), vec2(w, g.size().y + 22.0));
-        let color = if s.ok { theme::GOOD } else { theme::BAD };
+        let (color, icon) = match s.tone {
+            SnackTone::Ok => (theme::GOOD, Icon::Check),
+            SnackTone::Error => (theme::BAD, Icon::Warning),
+            SnackTone::PadConnected => (theme::GOOD, Icon::Gamepad),
+            SnackTone::PadDisconnected => (theme::WARN, Icon::Gamepad),
+        };
         fx::shadow(&p, rect, 12.0, 24, 8, (120.0 * fade) as u8);
         fx::glow(&p, rect, 12.0, color.gamma_multiply(0.18 * fade), 14.0);
         p.rect_filled(rect, 12.0, theme::CARD_HI.gamma_multiply(fade));
         let top_hi = Rect::from_min_size(rect.min + vec2(12.0, 1.0), vec2((rect.width() - 24.0).max(0.0), 1.0));
         p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((26.0 * fade) as u8));
         p.rect_stroke(rect, 12.0, egui::Stroke::new(1.0, color.gamma_multiply(0.45 * fade)), egui::StrokeKind::Inside);
-        let icon = if s.ok { Icon::Check } else { Icon::Warning };
         icon.paint(&p, pos2(rect.left() + 20.0, rect.center().y), 15.0, color.gamma_multiply(fade));
         p.galley(pos2(rect.left() + 38.0, rect.center().y - g.size().y / 2.0), g, text_col);
-        if s.ok {
+        if !is_err {
             return;
         }
         let hit = egui::Area::new(egui::Id::unique("snack-close"))
@@ -769,12 +826,12 @@ impl App {
         }
         if self.welcome.is_some()
             || self.input_stage.is_some()
-            || self.snack.as_ref().is_some_and(|s| !s.ok)
+            || self.snack.as_ref().is_some_and(|s| s.tone.is_error())
         {
             return;
         }
         if let Some((_, name)) = cur.iter().find(|(id, _)| !prev.iter().any(|(pid, _)| pid == id)) {
-            self.say(t!("snack.pad_connected", name = name), true);
+            self.say_tone(t!("snack.pad_connected", name = name), SnackTone::PadConnected);
         } else {
             #[cfg(not(windows))]
             let couch = self.couch_mode;
@@ -783,7 +840,7 @@ impl App {
             if (couch || self.nav.pad_mode)
                 && let Some((_, name)) = prev.iter().find(|(id, _)| !cur.iter().any(|(cid, _)| cid == id))
             {
-                self.say(t!("snack.pad_disconnected", name = name), true);
+                self.say_tone(t!("snack.pad_disconnected", name = name), SnackTone::PadDisconnected);
             }
         }
     }
@@ -940,14 +997,25 @@ impl App {
         } else {
             self.details_anim_at = None;
         }
+        let selected_glow = (self.view == View::Library)
+            .then(|| self.lib.selected.as_deref())
+            .flatten()
+            .and_then(|k| self.lib.game(k).map(|g| self.icons.glow_of(g, k)));
+        let target_ambient = selected_glow.unwrap_or(ACCENT);
+        let amb_dt = if theme::effects() { 0.28 } else { 0.0 };
+        let amb_r = ctx.animate_value_with_time(egui::Id::unique("ambient-glow-r"), f32::from(target_ambient.r()), amb_dt);
+        let amb_g = ctx.animate_value_with_time(egui::Id::unique("ambient-glow-g"), f32::from(target_ambient.g()), amb_dt);
+        let amb_b = ctx.animate_value_with_time(egui::Id::unique("ambient-glow-b"), f32::from(target_ambient.b()), amb_dt);
+        let amb_strength = ctx.animate_value_with_time(egui::Id::unique("ambient-glow-a"), if selected_glow.is_some() { 0.11 } else { 0.07 }, amb_dt);
+        let ambient = Color32::from_rgb(amb_r.round().clamp(0.0, 255.0) as u8, amb_g.round().clamp(0.0, 255.0) as u8, amb_b.round().clamp(0.0, 255.0) as u8);
         let mut content = Rect::NOTHING;
         let slide_px = view_slide.round() as i8;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin { left: (26 + slide_px).max(0), right: (26 - slide_px).max(0), top: 0, bottom: 0 })).show(ui, |ui| {
             let p = ui.painter();
             let full = ui.clip_rect();
             content = full;
-            fx::light(p, pos2(full.left() + full.width() * 0.3, full.top() - 40.0), vec2(full.width() * 0.6, 280.0), ACCENT.gamma_multiply(0.07));
-            fx::light(p, pos2(full.right() + 40.0, full.top() + full.height() * 0.35), vec2(320.0, full.height() * 0.5), theme::VIOLET.gamma_multiply(0.05));
+            fx::light(p, pos2(full.left() + full.width() * 0.3, full.top() - 40.0), vec2(full.width() * 0.6, 280.0), ambient.gamma_multiply(amb_strength));
+            fx::light(p, pos2(full.right() + 40.0, full.top() + full.height() * 0.35), vec2(320.0, full.height() * 0.5), theme::mix(theme::VIOLET, ambient, 0.35).gamma_multiply(0.06));
             if view_ease < 1.0 {
                 ui.multiply_opacity(view_ease);
             }
@@ -994,14 +1062,15 @@ impl App {
     }
 
     /// Re-invokes Steam's OSK when the user taps `A` on an already-focused text field
-    /// (for instance after dismissing the Deck OSK without leaving the input).
-    fn trigger_osk_now(&mut self, ctx: &egui::Context) {
+    /// (for instance after dismissing the Deck OSK without leaving the input). Returns
+    /// `true` when OSK mode is active so callers can suppress `Key::Enter` unfocus.
+    fn trigger_osk_now(&mut self, ctx: &egui::Context) -> bool {
         #[cfg(unix)]
         let in_gamescope = crate::backend::linux::display::in_gamescope();
         #[cfg(not(unix))]
         let in_gamescope = false;
         if !crate::steamos::should_open_steam_keyboard(self.nav.pad_mode, in_gamescope, self.steamos.on_steamos, true) {
-            return;
+            return false;
         }
         let now = Instant::now();
         if self.nav.osk_last_at.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(1200)) {
@@ -1009,6 +1078,7 @@ impl App {
             self.nav.osk_last_at = Some(now);
             crate::steamos::open_steam_keyboard(in_gamescope);
         }
+        true
     }
 
     /// Automatically summons Steam's native on-screen keyboard on Steam Deck / Gamescope

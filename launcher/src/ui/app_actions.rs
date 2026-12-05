@@ -105,7 +105,11 @@ impl App {
     }
 
     pub(super) fn say(&mut self, msg: impl Into<String>, ok: bool) {
-        self.snack = Some(Snack { text: msg.into(), ok, at: Instant::now() });
+        self.say_tone(msg, if ok { SnackTone::Ok } else { SnackTone::Error });
+    }
+
+    pub(super) fn say_tone(&mut self, msg: impl Into<String>, tone: SnackTone) {
+        self.snack = Some(Snack { text: msg.into(), tone, at: Instant::now() });
     }
 
     /// peerparty.exe's arguments for a game with these options.

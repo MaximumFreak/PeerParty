@@ -234,6 +234,26 @@ pub fn status_pill(ui: &mut egui::Ui, text: &str, dot: Option<Color32>, clickabl
     resp
 }
 
+/// Renders a compact capsule showing the number of connected controllers in the top bar.
+pub fn gamepad_pill(ui: &mut egui::Ui, count: usize, pad_active: bool) -> Response {
+    let label = count.to_string();
+    let fg = if pad_active { TEXT } else { TEXT2 };
+    let gal = ui.painter().layout_no_wrap(label, theme::strong(11.5), fg);
+    let icon_w = 15.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(icon_w + gal.size().x + 18.0, 26.0), Sense::hover());
+    let p = ui.painter();
+    let fill = if pad_active { theme::mix(CARD, ACCENT, 0.14) } else { CARD };
+    let border = if pad_active { ACCENT_HI.gamma_multiply(0.45) } else { theme::line() };
+    p.rect_filled(rect, CornerRadius::same(13), fill);
+    let top_hi = Rect::from_min_size(rect.min + vec2(10.0, 1.0), vec2((rect.width() - 20.0).max(0.0), 1.0));
+    p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(if pad_active { 24 } else { 14 }));
+    p.rect_stroke(rect, CornerRadius::same(13), Stroke::new(1.0, border), StrokeKind::Inside);
+    let icon_col = if pad_active { ACCENT_HI } else { TEXT2 };
+    Icon::Gamepad.paint(p, pos2(rect.left() + 14.0, rect.center().y), 12.5, icon_col);
+    p.galley(pos2(rect.left() + 24.0, rect.center().y - gal.size().y * 0.5), gal, fg);
+    resp
+}
+
 /// Actions emitted by the custom integrated title-bar window controls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowChromeAction {
