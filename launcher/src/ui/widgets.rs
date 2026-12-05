@@ -11,8 +11,9 @@ use eframe::egui::{
 };
 
 use super::fx;
-use super::icons::Icon;
+use super::icons::{self, Glyph, Icon};
 use super::theme::{self, ACCENT, ACCENT_HI, CARD, CARD_HI, FIELD, TEXT, TEXT2, TEXT3, VIOLET};
+use crate::host::pad;
 
 static NAV: AtomicBool = AtomicBool::new(false);
 
@@ -34,9 +35,84 @@ pub fn is_focused(r: &Response) -> bool {
     focused(r)
 }
 
-/// The ring for a focused control.
+/// Whether the currently focused widget is an active `TextEdit` (as opposed to a button,
+/// switch, card, or other keyboard-navigable control). Unlike `ctx.egui_wants_keyboard_input()`,
+/// this stays `false` when a normal button or card holds focus so controller `A`/`B`/scroll
+/// and Steam Deck OSK triggers stay accurate.
+pub fn focused_is_text_edit(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.focused()).is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some())
+}
+
+const VALUE_CHANGED_KEY: &str = "peerparty-nav-value-changed";
+
+/// Records that an in-place focused control (such as a `stepper` or `sparkline`) changed
+/// its value via directional keys this frame so focus-delta haptics fire a crisp tick even
+/// though the focused `egui::Id` did not move.
+pub fn mark_value_changed(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(VALUE_CHANGED_KEY), true));
+}
+
+/// Consumes and returns whether any focused control changed value this frame.
+pub fn take_value_changed(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|d| {
+        let id = egui::Id::unique(VALUE_CHANGED_KEY);
+        let v = d.get_temp::<bool>(id).unwrap_or(false);
+        if v {
+            d.insert_temp(id, false);
+        }
+        v
+    })
+}
+
+/// Paints a console-grade hold-to-confirm overlay on a focused destructive confirmation
+/// button in controller mode: a left-to-right translucent fill sweep + bottom progress
+/// hairline, plus a floating `[A]` badge with a 24-segment radial progress ring at the
+/// top-right corner so localized button text is never obscured.
+pub fn paint_hold_confirm_overlay(ui: &Ui, rect: Rect, radius: f32, progress: f32, style: pad::Style) {
+    let progress = progress.clamp(0.0, 1.0);
+    let p = ui.painter();
+    if progress > 0.005 {
+        let fill_w = (rect.width() * progress).max(radius);
+        let fill_rect = Rect::from_min_size(rect.min, vec2(fill_w, rect.height()));
+        p.with_clip_rect(rect).rect_filled(fill_rect, radius, Color32::from_white_alpha((44.0 + 36.0 * progress) as u8));
+        let bar_rect = Rect::from_min_size(pos2(rect.left(), rect.bottom() - 2.5), vec2(rect.width() * progress, 2.5));
+        p.with_clip_rect(rect).rect_filled(bar_rect, 1.0, Color32::from_white_alpha(230));
+        ui.ctx().request_repaint();
+    }
+    let ring_r = 10.5;
+    let content = ui.ctx().content_rect();
+    let badge_center = pos2(
+        (rect.right() - 2.0).min(content.right() - ring_r - 2.0).max(content.left() + ring_r + 2.0),
+        (rect.top() + 3.0).max(content.top() + ring_r + 2.0),
+    );
+    let fg = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("hold-confirm-badge")));
+    if progress > 0.005 {
+        let halo_r = Rect::from_center_size(badge_center, Vec2::splat((ring_r + 2.0) * 2.0));
+        fx::glow(&fg, halo_r, ring_r + 2.0, theme::BAD.gamma_multiply(0.45 * progress), 10.0);
+    }
+    fg.circle_filled(badge_center, ring_r + 1.0, Color32::from_rgba_unmultiplied(24, 14, 18, 240));
+    fg.circle_stroke(badge_center, ring_r, Stroke::new(2.0, Color32::from_white_alpha(48)));
+    if progress > 0.005 {
+        let segs = 24usize;
+        let steps = ((progress * segs as f32).ceil() as usize).max(2);
+        let mut pts = Vec::with_capacity(steps + 1);
+        for i in 0..=steps {
+            let frac = (i as f32 / steps as f32) * progress;
+            let ang = -std::f32::consts::FRAC_PI_2 + frac * std::f32::consts::TAU;
+            pts.push(pos2(badge_center.x + ring_r * ang.cos(), badge_center.y + ring_r * ang.sin()));
+        }
+        fg.add(egui::epaint::PathShape::line(pts, Stroke::new(2.4, Color32::WHITE)));
+    }
+    icons::glyph_alpha(&fg, badge_center, Glyph::South, style, 0.95);
+}
+
+/// The ring for a focused control. Automatically scrolls newly focused controls into
+/// view with generous bloom margin while navigating by controller or keyboard.
 pub fn ring(ui: &Ui, r: &Response, radius: f32) {
     if focused(r) {
+        if r.gained_focus() {
+            ui.scroll_to_rect(r.rect.expand(18.0), None);
+        }
         fx::focus_ring(ui.painter(), r.rect, radius);
     }
 }
@@ -408,17 +484,24 @@ pub fn stepper(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, lab
         p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((10.0 + 12.0 * hot) as u8));
     }
     p.rect_stroke(rect, 9.0, Stroke::new(1.0, if enabled { theme::mix(theme::line(), theme::line_strong(), hot) } else { theme::line() }), StrokeKind::Inside);
-    let arrow = |c: Pos2, dir: f32, lit: f32| {
+    let arrow = |c: Pos2, dir: f32, lit: f32, accent: bool| {
         let s = 4.0;
-        let col = if !enabled { TEXT3 } else { theme::mix(TEXT3, TEXT, lit) };
+        let col = if !enabled {
+            TEXT3
+        } else if accent {
+            ACCENT_HI
+        } else {
+            theme::mix(TEXT3, TEXT, lit)
+        };
         p.line_segment([c + vec2(dir * -s * 0.5, -s), c + vec2(dir * s * 0.5, 0.0)], Stroke::new(1.6, col));
         p.line_segment([c + vec2(dir * s * 0.5, 0.0), c + vec2(dir * -s * 0.5, s)], Stroke::new(1.6, col));
     };
     let y_off = 0.6 * press;
-    let l_lit = if focused(&resp) { 1.0 } else { l_hot };
-    let r_lit = if focused(&resp) { 1.0 } else { r_hot };
-    arrow(left.center() + vec2(0.0, if l_hot > 0.5 { y_off } else { 0.0 }), -1.0, l_lit);
-    arrow(right.center() + vec2(0.0, if r_hot > 0.5 { y_off } else { 0.0 }), 1.0, r_lit);
+    let nav_focused = focused(&resp);
+    let l_lit = if nav_focused { 1.0 } else { l_hot };
+    let r_lit = if nav_focused { 1.0 } else { r_hot };
+    arrow(left.center() + vec2(0.0, if l_hot > 0.5 { y_off } else { 0.0 }), -1.0, l_lit, nav_focused);
+    arrow(right.center() + vec2(0.0, if r_hot > 0.5 { y_off } else { 0.0 }), 1.0, r_lit, nav_focused);
     let label = labels.get(*index).map(String::as_str).unwrap_or("");
     let text_col = if enabled { TEXT } else { TEXT3 };
     let text_rect = rect.shrink2(vec2(32.0, 0.0));
@@ -427,6 +510,7 @@ pub fn stepper(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, lab
     p.with_clip_rect(text_rect).galley(at, galley, text_col);
     ring(ui, &resp, 9.0);
     let popup_id = id.with("list");
+    let focus_selected_on_open = open_list && nav_mode();
     if open_list {
         egui::Popup::open_id(ui.ctx(), popup_id);
     }
@@ -439,7 +523,12 @@ pub fn stepper(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, lab
             egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for (i, l) in labels.iter().enumerate() {
-                    if menu_item(ui, None, l, i == *index).clicked() {
+                    let item = menu_item(ui, None, l, i == *index);
+                    if focus_selected_on_open && i == *index {
+                        item.request_focus();
+                        item.scroll_to_me(Some(egui::Align::Center));
+                    }
+                    if item.clicked() {
                         *index = i;
                         ui.close();
                     }
@@ -447,6 +536,7 @@ pub fn stepper(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, lab
             });
         });
     if *index != before {
+        mark_value_changed(ui.ctx());
         resp.mark_changed();
     }
     resp
@@ -524,6 +614,9 @@ pub fn text_field(ui: &mut Ui, value: &mut String, hint: &str, width: f32, limit
     if foc > 0.01 {
         fx::glow(ui.painter(), r.rect, 6.0, ACCENT.gamma_multiply(0.26 * foc), 8.0);
         ui.painter().rect_stroke(r.rect, 6.0, Stroke::new(1.0, ACCENT_HI.gamma_multiply(0.62 * foc)), StrokeKind::Inside);
+    }
+    if r.gained_focus() && nav_mode() {
+        ui.scroll_to_rect(r.rect.expand(18.0), None);
     }
     r
 }

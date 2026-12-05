@@ -42,10 +42,13 @@ pub(crate) mod win;
 #[cfg(test)]
 mod tests;
 
-pub use geometry::{
-    compute_fit, compute_fit_rotated, effective_source_size, fit_aspect,
-    map_point_to_source, map_point_to_source_uv, map_point_to_source_uv_rotated,
-};
+pub use geometry::{compute_fit_rotated, fit_aspect};
+#[cfg(any(windows, test))]
+pub use geometry::effective_source_size;
+#[cfg(test)]
+pub use geometry::{compute_fit, map_point_to_source, map_point_to_source_uv};
+#[cfg(windows)]
+pub use geometry::map_point_to_source_uv_rotated;
 pub use monitors::{MonitorBounds, MonitorInfo};
 
 use geometry::{CYCLE, CYCLE_3, CYCLE_3_MULTI, CYCLE_MULTI, HIDDEN};

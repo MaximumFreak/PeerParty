@@ -404,6 +404,8 @@ pub struct Prefs {
     /// Lighting and animations in the window and the overlay (off also when Windows'
     /// animation effects are off).
     pub effects: bool,
+    /// Subtle controller rumble micro-pulses on navigation and game launch (Linux / Steam Deck).
+    pub haptics: bool,
 }
 
 impl Default for Prefs {
@@ -432,6 +434,7 @@ impl Default for Prefs {
             guide_tip_shown: false,
             language: String::new(),
             effects: true,
+            haptics: true,
         }
     }
 }

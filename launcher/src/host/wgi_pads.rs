@@ -35,6 +35,7 @@ pub struct WgiPad {
 /// Layout: `u64 Timestamp` (0), `u32 Buttons` (8), 4B pad (12), `f64 LeftTrigger` (16),
 /// `f64 RightTrigger` (24), `f64 LeftThumbstickX` (32), `f64 LeftThumbstickY` (40),
 /// `f64 RightThumbstickX` (48), `f64 RightThumbstickY` (56).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn parse_reading(buf: &[u8; 64]) -> State {
     let wgi = u32::from_le_bytes(buf[8..12].try_into().unwrap());
     let f = |at: usize| f64::from_le_bytes(buf[at..at + 8].try_into().unwrap()) as f32;
@@ -50,6 +51,7 @@ pub fn parse_reading(buf: &[u8; 64]) -> State {
 }
 
 /// Converts `Windows.Gaming.Input.GamepadButtons` into `pad.rs`'s logical button bits.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn logical_buttons(wgi: u32) -> u32 {
     const MAP: [(u32, u32); 14] = [
         (0x0001, START),  // Menu
@@ -71,6 +73,7 @@ pub fn logical_buttons(wgi: u32) -> u32 {
 }
 
 /// Stable 64-bit FNV-1a hash for a WGI device id string (never 0).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn stable_id(non_roamable_id: &str, vid: u16, pid: u16, ordinal: usize) -> u64 {
     peerparty_protocol::input_shm::wgi_stable_id(non_roamable_id, vid, pid, ordinal)
 }

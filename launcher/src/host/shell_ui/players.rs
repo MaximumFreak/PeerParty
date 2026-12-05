@@ -1,16 +1,17 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, CornerRadius, Rect, RichText, Sense, Stroke, vec2};
 
 use super::chrome::take_panel_focus;
 use super::players_rows::{draw_warn_card, peer_detail};
 use super::{ShellAction, ShellSessionView, ShellUi};
+use crate::host::pad;
 use crate::t;
-use crate::ui::App;
+use crate::ui::{App, SnackTone};
 use crate::ui::icons::Icon;
 use crate::ui::shell_chrome;
 use crate::ui::store::Prefs;
-use crate::ui::theme::{self, ACCENT, ACCENT_HI, GOOD, TEXT, TEXT2, TEXT3, WARN};
+use crate::ui::theme::{self, ACCENT, ACCENT_HI, BAD, GOOD, TEXT, TEXT2, TEXT3, WARN};
 use crate::ui::widgets;
 
 impl ShellUi {
@@ -18,6 +19,7 @@ impl ShellUi {
         &mut self,
         ui: &mut egui::Ui,
         view: &ShellSessionView,
+        pad_style: pad::Style,
         actions: &mut Vec<ShellAction>,
         ask_close_shell: &mut bool,
     ) -> Option<(Prefs, Prefs)> {
@@ -41,13 +43,21 @@ impl ShellUi {
             ui,
             |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
+                self.confirm_close_btn_id = None;
                 if view.closing {
                     if shell_chrome::danger_button(ui, t!("shell.force_close"), true) {
                         actions.push(ShellAction::CloseSession);
                     }
                 } else {
                     let lbl = if self.confirm_close { t!("shell.confirm_close_all") } else { t!("shell.close_session") };
-                    if shell_chrome::danger_button(ui, lbl, self.confirm_close) {
+                    let r = shell_chrome::danger_button_resp(ui, lbl, self.confirm_close);
+                    if self.confirm_close {
+                        self.confirm_close_btn_id = Some(r.id);
+                        if self.last_nav_was_pad && widgets::is_focused(&r) {
+                            widgets::paint_hold_confirm_overlay(ui, r.rect, 7.0, self.close_hold.progress(Instant::now()), pad_style);
+                        }
+                    }
+                    if ui.is_enabled() && r.clicked() {
                         if self.confirm_close {
                             actions.push(ShellAction::CloseSession);
                             self.confirm_close = false;
@@ -444,8 +454,14 @@ impl ShellUi {
         ui.label(RichText::new(t!("shell.room_and_settings").to_uppercase()).font(theme::strong(11.0)).color(TEXT3));
         ui.add_space(6.0);
         let updated_prefs = self.ensure_app().draw_together_embedded_sections(ui);
-        if let Some((msg, ok)) = self.app.as_deref_mut().and_then(App::take_embedded_snack) {
-            self.show_toast(msg, if ok { GOOD } else { WARN });
+        if let Some((msg, tone)) = self.app.as_deref_mut().and_then(App::take_embedded_snack) {
+            let (col, icon) = match tone {
+                SnackTone::Ok => (GOOD, Icon::Check),
+                SnackTone::Error => (BAD, Icon::Warning),
+                SnackTone::PadConnected => (GOOD, Icon::Gamepad),
+                SnackTone::PadDisconnected => (WARN, Icon::Gamepad),
+            };
+            self.show_toast_with_icon(msg, col, icon);
         }
         ui.add_space(12.0);
         updated_prefs

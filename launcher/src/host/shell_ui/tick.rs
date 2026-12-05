@@ -64,7 +64,14 @@ impl ShellUi {
         let alt_now = if accept_input { input::alt_down() || desktop::key_down(0x12) } else { false };
         let esc_now = if accept_input { desktop::key_down(0x1B) } else { false };
         let wakeup_due = self.next_wakeup().is_some_and(|at| Instant::now() >= at);
-        let stick_active = accept_input && self.tab == ShellTab::Layout && (pad.rx.abs() > 0.15 || pad.ry.abs() > 0.15);
+        let pad_scrolling = accept_input && self.opening && self.tab != ShellTab::Layout && pad.ry.abs() > 0.25;
+        let stick_active = (accept_input && self.tab == ShellTab::Layout && (pad.rx.abs() > 0.15 || pad.ry.abs() > 0.15)) || pad_scrolling;
+        let close_holding = accept_input
+            && self.opening
+            && self.tab == ShellTab::Players
+            && self.confirm_close
+            && self.last_nav_was_pad
+            && ((pad.buttons & pad::SOUTH != 0) || self.close_hold.is_animating(Instant::now()));
         let needs_redraw = !self.has_rendered_frame
             || self.dirty
             || self.is_animating()
@@ -75,6 +82,7 @@ impl ShellUi {
             || (esc_now && !self.esc_prev)
             || (accept_input && pad != self.last_pad)
             || stick_active
+            || close_holding
             || screen_px != self.last_screen_px
             || ppp.to_bits() != self.last_ppp_bits
             || wakeup_due
@@ -103,7 +111,7 @@ impl ShellUi {
         let mut close_reason: Option<&'static str> = None;
         let prev_mon = self.studio.active_monitor;
 
-        let wants_kb = self.ctx.egui_wants_keyboard_input();
+        let wants_kb = widgets::focused_is_text_edit(&self.ctx);
         let popup_open = egui::Popup::is_any_open(&self.ctx);
         let modal_open = self.app.as_ref().is_some_and(|a| a.has_embedded_modal());
         let modal_or_popup = popup_open || modal_open;
@@ -140,14 +148,60 @@ impl ShellUi {
             self.pad_repeat.reset();
             0
         };
-        let nav_fire = pressed_pad | repeat_pad;
+        let mut nav_fire = pressed_pad | repeat_pad;
         let layout_adjusting = self.tab == ShellTab::Layout && self.studio.is_pad_adjusting();
+        let can_pad_scroll = pad_scrolling && !modal_or_popup && !wants_kb;
+        self.pad_scroll_y = if can_pad_scroll {
+            let norm = ((pad.ry.abs() - 0.25) / 0.75).clamp(0.0, 1.0);
+            pad.ry.signum() * norm.powf(1.5) * 1400.0
+        } else {
+            0.0
+        };
+        if let Some(app) = self.app.as_mut() {
+            app.set_embedded_pad_scroll(self.pad_scroll_y);
+        }
         if accept_input && self.opening {
             let layout_pad_active = self.tab == ShellTab::Layout && (pad.lt || pad.rt || stick_active);
-            if nav_fire != 0 || layout_pad_active {
+            if nav_fire != 0 || layout_pad_active || can_pad_scroll {
                 widgets::set_nav_mode(true);
                 self.last_nav_was_pad = true;
                 self.pointer_visible = false;
+            }
+            let now_hold = Instant::now();
+            let close_target = if self.tab == ShellTab::Players && self.confirm_close && self.last_nav_was_pad {
+                self.confirm_close_btn_id.filter(|&id| self.ctx.memory(|m| m.focused()) == Some(id))
+            } else {
+                None
+            };
+            match self.close_hold.step_target(close_target, pad.buttons & pad::SOUTH != 0, now_hold) {
+                crate::ui::shared::HoldStep::Idle => {
+                    if self.close_hold.is_animating(now_hold) {
+                        self.ctx.request_repaint_after(Duration::from_millis(16));
+                        self.dirty = true;
+                    }
+                }
+                crate::ui::shared::HoldStep::Holding(haptic) => {
+                    if let Some(h) = haptic {
+                        self.emit_haptic(h, &mut actions);
+                    }
+                    self.ctx.request_repaint_after(Duration::from_millis(16));
+                    self.dirty = true;
+                }
+                crate::ui::shared::HoldStep::Completed => {
+                    self.emit_haptic(pad::Haptic::Launch, &mut actions);
+                    actions.push(ShellAction::CloseSession);
+                    self.confirm_close = false;
+                    self.confirm_close_focus = false;
+                    self.confirm_close_btn_id = None;
+                    self.dirty = true;
+                }
+            }
+            if close_target.is_some() {
+                nav_fire &= !pad::SOUTH;
+            }
+            if pressed_pad & pad::SOUTH != 0 && !modal_or_popup && wants_kb && self.trigger_osk_now() {
+                // Consume SOUTH so egui doesn't also see Key::Enter and unfocus the TextEdit.
+                nav_fire &= !pad::SOUTH;
             }
             let tabs = ShellTab::tabs(true);
             let allow_tab_switch = !modal_or_popup && !layout_adjusting;
@@ -156,16 +210,19 @@ impl ShellUi {
                 let next = tabs[(idx + tabs.len() - 1) % tabs.len()];
                 self.studio.exit_pad_adjust();
                 self.switch_tab(next, true);
+                self.emit_haptic(pad::Haptic::Tick, &mut actions);
             } else if allow_tab_switch && pressed_pad & pad::RB != 0 {
                 let idx = tabs.iter().position(|&t| t == self.tab).unwrap_or(0);
                 let next = tabs[(idx + 1) % tabs.len()];
                 self.studio.exit_pad_adjust();
                 self.switch_tab(next, true);
+                self.emit_haptic(pad::Haptic::Tick, &mut actions);
             } else if !modal_or_popup && self.tab == ShellTab::Layout {
                 if layout_adjusting && studio_info.monitor_count > 1 && pressed_pad & (pad::LB | pad::RB) != 0 {
                     let mut sa = Vec::new();
                     self.studio.move_selected_monitor(studio_info.monitor_count, &mut sa);
                     actions.extend(sa.into_iter().map(ShellAction::Studio));
+                    self.emit_haptic(pad::Haptic::Tick, &mut actions);
                     self.dirty = true;
                 } else {
                     let mut studio_pad = pad;
@@ -185,8 +242,13 @@ impl ShellUi {
                         self.dirty = true;
                     }
                 }
+            } else if !modal_or_popup && !wants_kb && self.tab == ShellTab::Library && pressed_pad & pad::BACK != 0 {
+                self.ensure_app().focus_library_search();
+                self.emit_haptic(pad::Haptic::Tick, &mut actions);
+                self.dirty = true;
             } else if !modal_or_popup && view.monitor_count > 1 && pressed_pad & pad::BACK != 0 {
                 self.studio.active_monitor = (self.studio.active_monitor + 1) % view.monitor_count;
+                self.emit_haptic(pad::Haptic::Tick, &mut actions);
                 self.dirty = true;
             } else if pressed_pad & pad::START != 0 {
                 close_reason = Some("controller Start");
@@ -229,12 +291,17 @@ impl ShellUi {
                 }
                 if nav_fire & dir_mask != 0 {
                     let next = step_target_pane(cur_pane, nav_fire & dir_mask, &self.pane_rects, total_players);
+                    if next != cur_pane {
+                        self.emit_haptic(pad::Haptic::Tick, &mut actions);
+                    }
                     self.pad_target_pane = Some(next);
                     self.dirty = true;
                 } else if pressed_pad & pad::SOUTH != 0 {
                     self.commit_target_pane_assign(cur_pane, view, &mut actions);
+                    self.emit_haptic(pad::Haptic::Launch, &mut actions);
                 } else if pressed_pad & pad::WEST != 0 {
                     self.commit_target_pane_unassign(view, &mut actions);
+                    self.emit_haptic(pad::Haptic::Tick, &mut actions);
                 }
             } else if self.tab == ShellTab::Inputs && pressed_pad & pad::WEST != 0 {
                 // Pressing X (West) on a focused device card in the sidebar unassigns it cleanly.
@@ -244,6 +311,7 @@ impl ShellUi {
                     let (_, label) = dev.name_entry();
                     actions.push(ShellAction::UnassignInputDevice { target: owner, device: dev });
                     self.show_toast(t!("shell.inputs_toast_unassigned", dev = label, n = owner + 1), ACCENT_HI);
+                    self.emit_haptic(pad::Haptic::Tick, &mut actions);
                     self.dirty = true;
                 }
             } else if self.tab != ShellTab::Layout && nav_fire != 0 {
@@ -252,9 +320,15 @@ impl ShellUi {
                 // top bar. Once focused, forward D-pad / left stick (with hold-to-repeat) and
                 // South (Enter) directly to egui.
                 if nav_fire & dir_mask != 0 && self.ctx.memory(|m| m.focused()).is_none() {
+                    self.nav_prev_focus = None;
+                    self.nav_haptic_armed = true;
                     self.arm_panel_focus();
                     self.dirty = true;
                 } else {
+                    if nav_fire & dir_mask != 0 && !wants_kb {
+                        self.nav_prev_focus = self.ctx.memory(|m| m.focused());
+                        self.nav_haptic_armed = true;
+                    }
                     for (bit, key) in [
                         (pad::UP, Key::ArrowUp),
                         (pad::DOWN, Key::ArrowDown),
@@ -556,6 +630,18 @@ impl ShellUi {
             }
         });
         self.last_cursor_icon = out.platform_output.cursor_icon;
+        let value_changed = widgets::take_value_changed(&self.ctx);
+        if std::mem::take(&mut self.nav_haptic_armed)
+            && (self.ctx.memory(|m| m.focused()) != self.nav_prev_focus || value_changed)
+        {
+            self.emit_haptic(pad::Haptic::Tick, &mut actions);
+        }
+        if !accept_input || !self.opening {
+            self.close_hold.reset();
+        }
+        if accept_input && self.opening {
+            self.maybe_open_osk();
+        }
 
         // Handle clipboard copy and external links emitted by embedded Library / Together / Settings.
         for cmd in &out.platform_output.commands {
@@ -569,7 +655,7 @@ impl ShellUi {
                     #[cfg(windows)]
                     crate::ui::shell_win::open_url(&u.url);
                     #[cfg(not(windows))]
-                    let _ = &u.url;
+                    crate::platform::open_url(&u.url);
                 }
                 _ => {}
             }
@@ -602,7 +688,7 @@ impl ShellUi {
             .get(&egui::ViewportId::ROOT)
             .is_some_and(|v| v.repaint_delay < Duration::from_secs(1));
         let wakeup_due = self.next_wakeup.is_some_and(|at| self.last_frame >= at);
-        self.dirty = self.is_animating() || egui_animating || wakeup_due || (self.opening && (held_dirs != 0 || stick_active));
+        self.dirty = self.is_animating() || egui_animating || wakeup_due || (self.opening && (held_dirs != 0 || stick_active || close_holding));
         self.has_rendered_frame = true;
         self.last_tab = self.tab;
         self.last_stage_px = stage_px;

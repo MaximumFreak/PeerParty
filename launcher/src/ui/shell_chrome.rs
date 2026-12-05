@@ -234,6 +234,113 @@ pub fn status_pill(ui: &mut egui::Ui, text: &str, dot: Option<Color32>, clickabl
     resp
 }
 
+/// Measures the exact rendered pixel width of a [`status_pill`] using `egui`'s font galley.
+pub fn status_pill_width(ui: &egui::Ui, text: &str, has_dot: bool) -> f32 {
+    let gal = ui.painter().layout_no_wrap(text.to_string(), theme::strong(11.5), TEXT);
+    (gal.size().x + if has_dot { 12.0 } else { 0.0 } + 18.0).ceil()
+}
+
+/// Measures the exact rendered pixel width of a [`gamepad_pill`] using `egui`'s font galley.
+pub fn gamepad_pill_width(ui: &egui::Ui, count: usize) -> f32 {
+    let gal = ui.painter().layout_no_wrap(count.to_string(), theme::strong(11.5), TEXT);
+    (15.0 + gal.size().x + 18.0).ceil()
+}
+
+/// Decides which right-side idle top-bar pills fit in `avail_w` (after window controls)
+/// using exact measured `egui` galley widths so 1280×800 handhelds, CJK, verbose locales,
+/// and `PEERPARTY_UI_SCALE` never clip or hide pills prematurely.
+/// Priority: interactive Room pill > Gamepad count pill > informational Version pill.
+/// Returns `(show_version, show_gamepad, show_room)`.
+pub fn fit_idle_top_bar_pills(avail_w: f32, ver_w: f32, pad_w: Option<f32>, room_w: Option<f32>, gap: f32) -> (bool, bool, bool) {
+    let mut rem = avail_w;
+    let mut placed = false;
+    let mut take = |w: f32| -> bool {
+        let need = if placed { w + gap } else { w };
+        if rem >= need {
+            rem -= need;
+            placed = true;
+            true
+        } else {
+            false
+        }
+    };
+    let show_room = room_w.is_some_and(&mut take);
+    let show_gamepad = pad_w.is_some_and(&mut take);
+    let show_version = take(ver_w);
+    (show_version, show_gamepad, show_room)
+}
+
+/// Formats the in-session top-bar status pill (`"{game} · 2P · 60 FPS"` or compact
+/// `"2P · 60 FPS"`) using actual measured `egui` galley widths so CJK titles, verbose
+/// locales, and `PEERPARTY_UI_SCALE` never overflow or crowd the 6 session tabs.
+/// Returns `None` if even the compact core pill exceeds `max_pill_w`.
+pub fn fit_session_status(ui: &egui::Ui, game_name: &str, player_count: usize, avg_fps: f32, max_pill_w: f32) -> Option<String> {
+    let core = if avg_fps >= 1.0 {
+        format!("{player_count}P · {avg_fps:.0} FPS")
+    } else {
+        format!("{player_count}P")
+    };
+    if status_pill_width(ui, &core, true) > max_pill_w {
+        return None;
+    }
+    let trimmed = game_name.trim();
+    if trimmed.is_empty() {
+        return Some(core);
+    }
+    let full = format!("{trimmed} · {core}");
+    if status_pill_width(ui, &full, true) <= max_pill_w {
+        return Some(full);
+    }
+    // Binary-search the longest Unicode prefix + "…" that fits within `max_pill_w`.
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() < 4 {
+        return Some(core);
+    }
+    let mut lo = 4usize;
+    let mut hi = chars.len().saturating_sub(1);
+    let mut best: Option<String> = None;
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        let prefix: String = chars[..mid].iter().collect();
+        let prefix = prefix.trim_end();
+        if prefix.is_empty() {
+            lo = mid + 1;
+            continue;
+        }
+        let cand = format!("{prefix}… · {core}");
+        if status_pill_width(ui, &cand, true) <= max_pill_w {
+            best = Some(cand);
+            lo = mid + 1;
+        } else {
+            if mid == 0 {
+                break;
+            }
+            hi = mid - 1;
+        }
+    }
+    Some(best.unwrap_or(core))
+}
+
+/// Renders a compact capsule showing the number of connected controllers in the top bar.
+pub fn gamepad_pill(ui: &mut egui::Ui, count: usize, pad_active: bool) -> Response {
+    let label = count.to_string();
+    let fg = if pad_active { TEXT } else { TEXT2 };
+    let gal = ui.painter().layout_no_wrap(label, theme::strong(11.5), fg);
+    let icon_w = 15.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(icon_w + gal.size().x + 18.0, 26.0), Sense::hover());
+    let p = ui.painter();
+    let fill = if pad_active { theme::mix(CARD, ACCENT, 0.14) } else { CARD };
+    let border = if pad_active { ACCENT_HI.gamma_multiply(0.45) } else { theme::line() };
+    p.rect_filled(rect, CornerRadius::same(13), fill);
+    let top_hi = Rect::from_min_size(rect.min + vec2(10.0, 1.0), vec2((rect.width() - 20.0).max(0.0), 1.0));
+    p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(if pad_active { 24 } else { 14 }));
+    p.rect_stroke(rect, CornerRadius::same(13), Stroke::new(1.0, border), StrokeKind::Inside);
+    let icon_col = if pad_active { ACCENT_HI } else { TEXT2 };
+    Icon::Gamepad.paint(p, pos2(rect.left() + 14.0, rect.center().y), 12.5, icon_col);
+    p.galley(pos2(rect.left() + 24.0, rect.center().y - gal.size().y * 0.5), gal, fg);
+    resp
+}
+
 /// Actions emitted by the custom integrated title-bar window controls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowChromeAction {
@@ -529,7 +636,8 @@ pub fn sparkline(ui: &mut egui::Ui, samples: &[f32], target_fps: f32, sample_sec
                 i.key_pressed(egui::Key::End),
             )
         });
-        let mut ago = ui.ctx().data(|d| d.get_temp::<usize>(scrub_id)).unwrap_or(0).min(n - 1);
+        let prev_ago = ui.ctx().data(|d| d.get_temp::<usize>(scrub_id)).unwrap_or(0).min(n - 1);
+        let mut ago = prev_ago;
         if home {
             ago = n - 1;
         } else if end {
@@ -541,6 +649,9 @@ pub fn sparkline(ui: &mut egui::Ui, samples: &[f32], target_fps: f32, sample_sec
             if right {
                 ago = ago.saturating_sub(1);
             }
+        }
+        if ago != prev_ago {
+            widgets::mark_value_changed(ui.ctx());
         }
         ui.ctx().data_mut(|d| d.insert_temp(scrub_id, ago));
     }
@@ -652,8 +763,8 @@ pub fn sparkline(ui: &mut egui::Ui, samples: &[f32], target_fps: f32, sample_sec
 }
 
 /// Unified 34px bottom hint bar showing keycaps / controller glyphs on the left and a subtle
-/// status readout on the right.
-pub fn bottom_hint_bar(ui: &mut egui::Ui, hints: &[(Option<Glyph>, &str, &str)], style: Style, right: &str) {
+/// status readout on the right. Returns the number of hints that fit without clipping.
+pub fn bottom_hint_bar(ui: &mut egui::Ui, hints: &[(Option<Glyph>, &str, &str)], style: Style, right: &str) -> usize {
     let r = ui.max_rect();
     let p = ui.painter();
     p.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(SIDEBAR.r(), SIDEBAR.g(), SIDEBAR.b(), 238));
@@ -670,6 +781,7 @@ pub fn bottom_hint_bar(ui: &mut egui::Ui, hints: &[(Option<Glyph>, &str, &str)],
         None => r.right() - 18.0,
     };
     let mut x = r.left() + 18.0;
+    let mut shown = 0usize;
     for &(glyph, keycap, label) in hints {
         let lg = p.layout_no_wrap(label.to_string(), theme::font(11.5), TEXT2);
         let key_w = if let Some(g) = glyph {
@@ -699,15 +811,18 @@ pub fn bottom_hint_bar(ui: &mut egui::Ui, hints: &[(Option<Glyph>, &str, &str)],
         }
         p.galley(pos2(x, y - lg.size().y * 0.5), lg.clone(), TEXT2);
         x += lg.size().x + 18.0;
+        shown += 1;
     }
 
     if let Some(rg) = right_gal {
         p.galley(pos2(r.right() - 18.0 - rg.size().x, y - rg.size().y * 0.5), rg, TEXT3);
     }
+    shown
 }
 
 /// Resolves the launching stage preview slots from `--layout` in `args`, falling back
 /// to the default split-screen preset for `player_count`.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn launching_slots_from_args(args: &[String], player_count: usize) -> Vec<peerparty_protocol::session::PaneSlot> {
     let count = player_count.max(1);
     let layout_arg = args
@@ -806,12 +921,9 @@ pub fn draw_launching_shell(
                                 let _ = resume_button(ui, t!("shell.resume"));
                             });
                         }
-                        let pill = if game_name.is_empty() {
-                            format!("{player_count}P")
-                        } else {
-                            format!("{game_name} · {player_count}P")
-                        };
-                        status_pill(ui, &pill, Some(GOOD), false);
+                        if let Some(pill) = fit_session_status(ui, game_name, player_count, 0.0, ui.available_width()) {
+                            status_pill(ui, &pill, Some(GOOD), false);
+                        }
                         if show_window_controls {
                             let mut drag_rect = ui.available_rect_before_wrap();
                             drag_rect.min.y = bar_rect.min.y;
@@ -989,5 +1101,56 @@ mod tests {
 
         let fallback_4p = launching_slots_from_args(&["--layout".into(), "unknown".into()], 4);
         assert_eq!(fallback_4p, LayoutPreset::Grid2x2.to_slots_for(4, 1));
+    }
+
+    #[test]
+    fn fit_idle_top_bar_pills_prioritize_room_and_gamepad_on_narrow_viewports() {
+        // Measured widths: ver=64, pad=44, room=110, gap=6.
+        // Wide desktop: all three fit (110 + 6 + 44 + 6 + 64 = 230).
+        assert_eq!(fit_idle_top_bar_pills(260.0, 64.0, Some(44.0), Some(110.0), 6.0), (true, true, true));
+        // 1280×800 couch zoom in verbose locale: drop version first, keep gamepad + room (160).
+        assert_eq!(fit_idle_top_bar_pills(190.0, 64.0, Some(44.0), Some(110.0), 6.0), (false, true, true));
+        // Very cramped: keep only the interactive room pill.
+        assert_eq!(fit_idle_top_bar_pills(120.0, 64.0, Some(44.0), Some(110.0), 6.0), (false, false, true));
+        // No room, pads connected: keep gamepad + version when moderate, drop version when tight.
+        assert_eq!(fit_idle_top_bar_pills(120.0, 64.0, Some(44.0), None, 6.0), (true, true, false));
+        assert_eq!(fit_idle_top_bar_pills(80.0, 64.0, Some(44.0), None, 6.0), (false, true, false));
+        // Ultra-cramped (< 44px): drop all right-side pills rather than overlapping tabs.
+        assert_eq!(fit_idle_top_bar_pills(40.0, 64.0, Some(44.0), Some(110.0), 6.0), (false, false, false));
+    }
+
+    #[test]
+    fn fit_session_status_measures_galley_width_for_long_and_cjk_titles() {
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            // Wide budget keeps full short title.
+            let full = fit_session_status(ui, "Short", 2, 60.0, 400.0).unwrap();
+            assert_eq!(full, "Short · 2P · 60 FPS");
+            let no_fps = fit_session_status(ui, "Short", 2, 0.0, 400.0).unwrap();
+            assert_eq!(no_fps, "Short · 2P");
+
+            // Long title is truncated to fit exact pixel budget with ellipsis.
+            let long = "Super Long Split-Screen Adventure Edition";
+            let budget = 220.0;
+            let fitted = fit_session_status(ui, long, 4, 59.6, budget).unwrap();
+            assert!(fitted.contains('…'), "expected ellipsis truncation, got {fitted}");
+            assert!(fitted.ends_with(" · 4P · 60 FPS"), "got {fitted}");
+            assert!(status_pill_width(ui, &fitted, true) <= budget + 0.5);
+
+            // CJK wide-glyph title also respects exact pixel budget.
+            let cjk = "スーパーマルチプレイヤースプリットスクリーン大冒険";
+            let cjk_fit = fit_session_status(ui, cjk, 2, 60.0, 210.0).unwrap();
+            assert!(status_pill_width(ui, &cjk_fit, true) <= 210.5, "CJK pill overflowed: {cjk_fit}");
+
+            // Tight budget falls back cleanly to core "2P · 60 FPS", and ultra-tiny returns None.
+            let core_w = status_pill_width(ui, "2P · 60 FPS", true);
+            assert_eq!(fit_session_status(ui, long, 2, 60.0, core_w + 4.0).as_deref(), Some("2P · 60 FPS"));
+            assert_eq!(fit_session_status(ui, long, 2, 60.0, core_w - 10.0), None);
+        });
+        out.textures_delta.clear();
     }
 }

@@ -776,7 +776,7 @@ impl SessionHost {
     }
 
     /// Whether to draw inside the focused copy's frames (`draws_inside`).
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(all(windows, test)), allow(dead_code))]
     pub(super) fn use_ingame(&self) -> bool {
         self.use_ingame_for(self.focus)
     }

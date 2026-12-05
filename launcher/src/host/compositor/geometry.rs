@@ -43,6 +43,7 @@ pub fn fit_aspect(pane: PaneRect, src_w: u32, src_h: u32) -> PaneRect {
 /// Picks the effective `(width, height)` aspect source for a pane: the hook's reported
 /// backbuffer viewport when known, else the window's client rect, else DWM's reported
 /// thumbnail source size.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn effective_source_size(client: (u32, u32), dwm_src: (u32, u32), viewport: Option<(u32, u32)>) -> (u32, u32) {
     if let Some((w, h)) = viewport.filter(|&(w, h)| w > 0 && h > 0) {
         return (w, h);

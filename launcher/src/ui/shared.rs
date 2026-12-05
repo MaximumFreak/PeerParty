@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Color32, Rect, Stroke, StrokeKind, TextureHandle, TextureOptions, pos2, vec2};
 
 use crate::firewall;
+use crate::host::pad;
 use crate::t;
 use crate::ui::fx;
 use crate::ui::theme::{self, ACCENT, CARD_HI, FIELD, TEXT3, VIOLET};
@@ -84,32 +85,150 @@ pub fn brand_mark(p: &egui::Painter, r: Rect) {
     p.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
 }
 
-/// D-pad / stick direction repeat timer: fires once after 400 ms, then every 110 ms while
-/// the exact same direction mask stays held.
-#[derive(Default)]
-pub struct RepeatTimer(Option<(u32, Instant)>);
+/// D-pad / stick / trigger repeat timer: fires once after `initial`, then every `period`
+/// while the exact same bitmask stays held.
+pub struct RepeatTimer {
+    held: Option<(u32, Instant)>,
+    initial: Duration,
+    period: Duration,
+}
+
+impl Default for RepeatTimer {
+    fn default() -> Self {
+        Self::with_cadence(Duration::from_millis(400), Duration::from_millis(110))
+    }
+}
 
 impl RepeatTimer {
-    const INITIAL: Duration = Duration::from_millis(400);
-    const PERIOD: Duration = Duration::from_millis(110);
+    pub fn with_cadence(initial: Duration, period: Duration) -> Self {
+        Self { held: None, initial, period }
+    }
 
     pub fn reset(&mut self) {
-        self.0 = None;
+        self.held = None;
     }
 
     /// Returns any repeated direction bits due at `now` for the currently held `dirs`.
     pub fn step(&mut self, dirs: u32, now: Instant) -> u32 {
-        match self.0 {
-            Some((d, t)) if d == dirs && dirs != 0 && now.saturating_duration_since(t) > Self::INITIAL => {
-                self.0 = Some((d, t + Self::PERIOD));
+        match self.held {
+            Some((d, t)) if d == dirs && dirs != 0 && now.saturating_duration_since(t) > self.initial => {
+                self.held = Some((d, t + self.period));
                 dirs
             }
             Some((d, _)) if d == dirs => 0,
             _ => {
-                self.0 = (dirs != 0).then_some((dirs, now));
+                self.held = (dirs != 0).then_some((dirs, now));
                 0
             }
         }
+    }
+}
+
+/// Outcome of one frame of a controller hold-to-confirm destructive guardrail.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HoldStep {
+    Idle,
+    Holding(Option<pad::Haptic>),
+    Completed,
+}
+
+/// Tracks a controller hold-to-confirm ramp (e.g. holding `A` on a destructive close button)
+/// with start + midpoint tactile ticks, a focus-entry release latch (so pre-held `A` never
+/// ramps accidentally), per-target reset (preventing cross-button hold/decay bleed), smooth
+/// cancel-decay retraction on early release, and a one-shot completion latch until released.
+#[derive(Default)]
+pub struct HoldConfirm {
+    target: Option<egui::Id>,
+    started: Option<Instant>,
+    decay: Option<(f32, Instant)>,
+    half_ticked: bool,
+    fired: bool,
+}
+
+impl HoldConfirm {
+    pub const DURATION_SECS: f32 = 0.55;
+    pub const DECAY_SECS: f32 = 0.16;
+
+    pub fn reset(&mut self) {
+        self.target = None;
+        self.started = None;
+        self.decay = None;
+        self.half_ticked = false;
+        self.fired = false;
+    }
+
+    pub fn progress(&self, now: Instant) -> f32 {
+        self.progress_with_effects(now, theme::effects())
+    }
+
+    fn progress_with_effects(&self, now: Instant, effects: bool) -> f32 {
+        if let Some(start) = self.started && !self.fired {
+            return (now.saturating_duration_since(start).as_secs_f32() / Self::DURATION_SECS).clamp(0.0, 1.0);
+        }
+        if let Some((from, at)) = self.decay && effects {
+            let t = (now.saturating_duration_since(at).as_secs_f32() / Self::DECAY_SECS).clamp(0.0, 1.0);
+            return (from * (1.0 - t)).clamp(0.0, 1.0);
+        }
+        0.0
+    }
+
+    /// Whether a hold ramp or cancel-decay retraction is visually animating right now.
+    pub fn is_animating(&self, now: Instant) -> bool {
+        self.progress(now) > 0.005
+    }
+
+    /// Steps the hold state keyed by the focused button's `egui::Id`. If `target` is `None`,
+    /// resets everything; if `target` changes to a different button, resets prior ramp/decay
+    /// and latches if `active` is already `true` so a carried-over press can never confirm.
+    pub fn step_target(&mut self, target: Option<egui::Id>, active: bool, now: Instant) -> HoldStep {
+        let Some(id) = target else {
+            self.reset();
+            return HoldStep::Idle;
+        };
+        if self.target != Some(id) {
+            self.target = Some(id);
+            self.started = None;
+            self.decay = None;
+            self.half_ticked = false;
+            if active {
+                self.fired = true;
+                return HoldStep::Idle;
+            }
+            self.fired = false;
+        }
+        if !active {
+            if let Some(start) = self.started.take() && !self.fired {
+                let prev = (now.saturating_duration_since(start).as_secs_f32() / Self::DURATION_SECS).clamp(0.0, 1.0);
+                self.decay = (prev > 0.01).then_some((prev, now));
+            } else if self.decay.is_some_and(|(_, at)| now.saturating_duration_since(at).as_secs_f32() >= Self::DECAY_SECS) {
+                self.decay = None;
+            }
+            self.half_ticked = false;
+            self.fired = false;
+            return HoldStep::Idle;
+        }
+        if self.fired {
+            return HoldStep::Idle;
+        }
+        let Some(start) = self.started else {
+            self.started = Some(now);
+            self.decay = None;
+            self.half_ticked = false;
+            return HoldStep::Holding(Some(pad::Haptic::Tick));
+        };
+        let progress = (now.saturating_duration_since(start).as_secs_f32() / Self::DURATION_SECS).clamp(0.0, 1.0);
+        if progress >= 1.0 {
+            self.fired = true;
+            self.decay = None;
+            return HoldStep::Completed;
+        }
+        let haptic = if progress >= 0.5 && !self.half_ticked {
+            self.half_ticked = true;
+            Some(pad::Haptic::Tick)
+        } else {
+            None
+        };
+        HoldStep::Holding(haptic)
     }
 }
 
@@ -141,5 +260,61 @@ mod tests {
         assert_eq!(r.step(2, t0 + Duration::from_millis(700)), 0);
         r.reset();
         assert_eq!(r.step(0, t0 + Duration::from_millis(800)), 0);
+
+        // Custom slower cadence for LT/RT page jumps.
+        let mut page = RepeatTimer::with_cadence(Duration::from_millis(360), Duration::from_millis(240));
+        assert_eq!(page.step(2, t0), 0);
+        assert_eq!(page.step(2, t0 + Duration::from_millis(300)), 0);
+        assert_eq!(page.step(2, t0 + Duration::from_millis(361)), 2);
+        assert_eq!(page.step(2, t0 + Duration::from_millis(550)), 0);
+        assert_eq!(page.step(2, t0 + Duration::from_millis(605)), 2);
+    }
+
+    #[test]
+    fn hold_confirm_ramps_emits_haptics_and_resets_on_release() {
+        let mut h = HoldConfirm::default();
+        let t0 = Instant::now();
+        let btn_a = egui::Id::unique("danger-a");
+        let btn_b = egui::Id::unique("danger-b");
+        assert_eq!(h.step_target(Some(btn_a), false, t0), HoldStep::Idle);
+        assert_eq!(h.progress(t0), 0.0);
+
+        // First press emits initial tick at progress 0.
+        assert_eq!(h.step_target(Some(btn_a), true, t0), HoldStep::Holding(Some(pad::Haptic::Tick)));
+
+        // Releasing early triggers smooth cancel-decay retraction when effects are on,
+        // and snaps to 0 immediately when reduced motion disables effects.
+        assert_eq!(h.step_target(Some(btn_a), false, t0 + Duration::from_millis(120)), HoldStep::Idle);
+        let decay_mid = h.progress_with_effects(t0 + Duration::from_millis(160), true);
+        assert!(decay_mid > 0.0 && decay_mid < 0.25, "expected smooth cancel-decay, got {decay_mid}");
+        assert_eq!(h.progress_with_effects(t0 + Duration::from_millis(160), false), 0.0);
+        assert_eq!(h.progress_with_effects(t0 + Duration::from_millis(300), true), 0.0);
+        assert!(!h.is_animating(t0 + Duration::from_millis(300)));
+
+        // Full hold emits start tick -> midpoint tick at >=50% -> Completed once at >=550ms.
+        let t1 = t0 + Duration::from_millis(350);
+        assert_eq!(h.step_target(Some(btn_a), true, t1), HoldStep::Holding(Some(pad::Haptic::Tick)));
+        assert_eq!(h.step_target(Some(btn_a), true, t1 + Duration::from_millis(300)), HoldStep::Holding(Some(pad::Haptic::Tick)));
+        let mid_p = h.progress(t1 + Duration::from_millis(300));
+        assert!(mid_p >= 0.5 && mid_p < 1.0);
+        // Subsequent mid-hold frame does not re-emit midpoint tick.
+        assert_eq!(h.step_target(Some(btn_a), true, t1 + Duration::from_millis(400)), HoldStep::Holding(None));
+        assert_eq!(h.step_target(Some(btn_a), true, t1 + Duration::from_millis(560)), HoldStep::Completed);
+        // Continuing to hold after completion never double-fires.
+        assert_eq!(h.step_target(Some(btn_a), true, t1 + Duration::from_millis(900)), HoldStep::Idle);
+        // Releasing re-arms for a future confirmation.
+        assert_eq!(h.step_target(Some(btn_a), false, t1 + Duration::from_millis(950)), HoldStep::Idle);
+        assert_eq!(h.step_target(Some(btn_a), true, t1 + Duration::from_millis(1000)), HoldStep::Holding(Some(pad::Haptic::Tick)));
+
+        // Switching directly to a different danger button while holding resets progress and latches until released.
+        assert_eq!(h.step_target(Some(btn_b), true, t1 + Duration::from_millis(1450)), HoldStep::Idle);
+        assert_eq!(h.progress(t1 + Duration::from_millis(1450)), 0.0);
+        assert_eq!(h.step_target(Some(btn_b), true, t1 + Duration::from_millis(2100)), HoldStep::Idle);
+        assert_eq!(h.step_target(Some(btn_b), false, t1 + Duration::from_millis(2150)), HoldStep::Idle);
+        assert_eq!(h.step_target(Some(btn_b), true, t1 + Duration::from_millis(2200)), HoldStep::Holding(Some(pad::Haptic::Tick)));
+
+        // Losing focus resets cleanly.
+        assert_eq!(h.step_target(None, true, t1 + Duration::from_millis(2250)), HoldStep::Idle);
+        assert_eq!(h.progress(t1 + Duration::from_millis(2250)), 0.0);
     }
 }

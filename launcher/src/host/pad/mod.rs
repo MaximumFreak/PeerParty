@@ -47,7 +47,10 @@ mod tests;
 
 #[allow(unused_imports)]
 pub use hid::friendly_name_for;
+#[cfg(not(windows))]
 use hid::xinput;
+#[cfg(windows)]
+use hid::xinput_pair;
 #[allow(unused_imports)]
 pub(crate) use hid::style_of;
 
@@ -79,6 +82,36 @@ pub const RSTICK: u32 = 1 << 14;
 pub const TRIG_LT: u8 = 1 << 0;
 pub const TRIG_RT: u8 = 1 << 1;
 
+/// Subtle UI haptic feedback presets for Linux / Steam Deck evdev (`FF_RUMBLE`)
+/// and Windows XInput (`XInputSetState`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Haptic {
+    /// Crisp micro-tick on tile focus, page-jump, category, or tab change.
+    Tick = 1,
+    /// Slightly firmer pulse when launching a game from the controller.
+    Launch = 2,
+}
+
+impl Haptic {
+    pub fn from_u8(v: u8) -> Option<Haptic> {
+        match v {
+            1 => Some(Haptic::Tick),
+            2 => Some(Haptic::Launch),
+            _ => None,
+        }
+    }
+
+    /// Returns `(duration_ms, strong_magnitude, weak_magnitude)` shared by Linux
+    /// `FF_RUMBLE` and Windows `XInputSetState`.
+    pub const fn params(self) -> (u16, u16, u16) {
+        match self {
+            Haptic::Tick => (24, 0, 0x2600),
+            Haptic::Launch => (42, 0x1600, 0x3600),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Style {
     #[default]
@@ -94,6 +127,7 @@ pub enum DeviceKind {
     Gamepad,
     Wheel,
     FlightStick,
+    #[cfg_attr(not(windows), allow(dead_code))]
     Joystick,
 }
 
@@ -234,6 +268,22 @@ const STATE_LEN: usize = 20;
 
 type GetStateFn = unsafe extern "system" fn(u32, *mut [u8; STATE_LEN]) -> u32;
 
+/// `XINPUT_VIBRATION` for `XInputSetState`.
+#[cfg(windows)]
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct XInputVibration {
+    pub(super) left: u16,
+    pub(super) right: u16,
+}
+
+#[cfg(windows)]
+type SetStateFn = unsafe extern "system" fn(u32, *const XInputVibration) -> u32;
+
+/// Minimum interval between consecutive `Haptic::Tick` XInput pulses (matches Linux).
+#[cfg(windows)]
+const XINPUT_MIN_TICK_GAP: Duration = Duration::from_millis(40);
+
 /// One controller read on a thread of its own: a HID device on Windows, an evdev one on
 /// Linux. The thread writes `state` and clears `alive` when the device goes.
 pub(crate) struct Hid {
@@ -248,6 +298,8 @@ pub(crate) struct Hid {
     pub(crate) kind: DeviceKind,
     pub(crate) state: Arc<Mutex<State>>,
     pub(crate) alive: Arc<AtomicBool>,
+    #[cfg(target_os = "linux")]
+    pub(crate) ff: Option<Arc<Mutex<crate::backend::linux::pads::FfHandle>>>,
     /// Home was down at the last poll, or hasn't been seen up yet.
     pub(crate) home: bool,
     /// The direction its stick gave at the last poll (`State::stick`).
@@ -487,6 +539,14 @@ pub struct SeatInfo {
 
 pub struct Pads {
     xinput: Option<GetStateFn>,
+    #[cfg(windows)]
+    xinput_set: Option<SetStateFn>,
+    #[cfg(windows)]
+    x_rumble_until: Option<(u32, Instant)>,
+    #[cfg(windows)]
+    x_last_tick: Option<Instant>,
+    #[cfg(windows)]
+    x_last_active: Option<u32>,
     /// Each seat's controller, None for a seat no controller holds: a controller's index
     /// in `per` and `readings` is its seat. In a split-screen session seat `k` is pane
     /// `k`'s (`set_open`); a copy alone hands seats out in the order controllers are
@@ -536,6 +596,8 @@ pub struct Pads {
     wgi_snap: Vec<WgiPad>,
     wgi_stick: HashMap<u64, u32>,
     hid: Arc<Mutex<Vec<Hid>>>,
+    #[cfg(target_os = "linux")]
+    hid_last_active: Option<String>,
     #[cfg(target_os = "linux")]
     hotplug_dirty: Arc<AtomicBool>,
     last_scan: Option<Instant>,
@@ -587,8 +649,20 @@ impl Pads {
             crate::backend::linux::pads::watch_hotplug(dirty.clone(), &threads);
             dirty
         };
+        #[cfg(windows)]
+        let (xinput, xinput_set) = xinput_pair();
+        #[cfg(not(windows))]
+        let xinput = xinput();
         Pads {
-            xinput: xinput(),
+            xinput,
+            #[cfg(windows)]
+            xinput_set,
+            #[cfg(windows)]
+            x_rumble_until: None,
+            #[cfg(windows)]
+            x_last_tick: None,
+            #[cfg(windows)]
+            x_last_active: None,
             seats: Vec::new(),
             claim_press: Vec::new(),
             tentative: Vec::new(),
@@ -613,6 +687,8 @@ impl Pads {
             wgi_stick: HashMap::new(),
             hid: Arc::new(Mutex::new(Vec::new())),
             #[cfg(target_os = "linux")]
+            hid_last_active: None,
+            #[cfg(target_os = "linux")]
             hotplug_dirty,
             last_scan: None,
             scan: None,
@@ -636,11 +712,108 @@ impl Pads {
     }
 
 
+    /// Fires a subtle UI haptic pulse on the active controller when supported (Linux
+    /// evdev `FF_RUMBLE` or Windows `XInputSetState`).
+    #[cfg_attr(not(any(target_os = "linux", windows)), allow(unused_variables))]
+    pub fn rumble(&mut self, haptic: Haptic) {
+        #[cfg(target_os = "linux")]
+        {
+            let target = {
+                let hid = self.hid.lock().unwrap_or_else(|e| e.into_inner());
+                let active = hid.iter().find(|h| {
+                    h.alive.load(Ordering::Acquire)
+                        && h.ff.is_some()
+                        && h.state.lock().unwrap_or_else(|e| e.into_inner()).in_use()
+                });
+                let last_active = self.hid_last_active.as_deref().and_then(|path| {
+                    hid.iter().find(|h| h.alive.load(Ordering::Acquire) && h.ff.is_some() && h.path == path)
+                });
+                active
+                    .or(last_active)
+                    .or_else(|| hid.iter().find(|h| h.alive.load(Ordering::Acquire) && h.ff.is_some()))
+                    .and_then(|h| h.ff.clone())
+            };
+            if let Some(ff) = target {
+                ff.lock().unwrap_or_else(|e| e.into_inner()).pulse(haptic);
+            }
+        }
+        #[cfg(windows)]
+        {
+            let Some(set) = self.xinput_set else {
+                return;
+            };
+            let now = Instant::now();
+            if haptic == Haptic::Tick
+                && self.x_last_tick.is_some_and(|t| now.saturating_duration_since(t) < XINPUT_MIN_TICK_GAP)
+            {
+                return;
+            }
+            let slot = (0..4u32)
+                .find(|&s| self.connected[s as usize] && self.x_state[s as usize].in_use())
+                .or_else(|| self.x_last_active.filter(|&s| self.connected[s as usize]))
+                .or_else(|| (0..4u32).find(|&s| self.connected[s as usize]));
+            let Some(slot) = slot else {
+                return;
+            };
+            if let Some((prev_slot, _)) = self.x_rumble_until
+                && prev_slot != slot
+            {
+                self.x_rumble_until = None;
+                let zero = XInputVibration::default();
+                unsafe { set(prev_slot, &zero) };
+            }
+            let (dur_ms, strong, weak) = haptic.params();
+            let vib = XInputVibration { left: strong, right: weak };
+            if unsafe { set(slot, &vib) } == 0 {
+                self.x_rumble_until = Some((slot, now + Duration::from_millis(u64::from(dur_ms))));
+                if haptic == Haptic::Tick {
+                    self.x_last_tick = Some(now);
+                }
+            }
+        }
+    }
+
+    /// Stops any expired Windows XInput micro-haptic pulse (called every `Pads::poll`).
+    pub(crate) fn tick_rumble(&mut self) {
+        #[cfg(windows)]
+        if let Some((slot, until)) = self.x_rumble_until {
+            if !self.connected[slot as usize] {
+                self.x_rumble_until = None;
+            } else if Instant::now() >= until {
+                self.x_rumble_until = None;
+                if let Some(set) = self.xinput_set {
+                    let zero = XInputVibration::default();
+                    unsafe { set(slot, &zero) };
+                }
+            }
+        }
+    }
+
+    /// Immediately zeroes any active Windows XInput micro-haptic pulse (on blur or drop).
+    pub fn stop_rumble(&mut self) {
+        #[cfg(windows)]
+        if let Some((slot, _)) = self.x_rumble_until.take()
+            && let Some(set) = self.xinput_set
+        {
+            let zero = XInputVibration::default();
+            unsafe { set(slot, &zero) };
+        }
+    }
+
+    /// Schedules an immediate controller rescan on the next `poll()` and clears any
+    /// stale rumble state (used after OS sleep/wake or returning to the foreground).
+    pub fn request_rescan(&mut self) {
+        self.stop_rumble();
+        self.last_scan = None;
+        #[cfg(target_os = "linux")]
+        self.hotplug_dirty.store(true, Ordering::Release);
+    }
 }
 
 impl Drop for Pads {
-    /// Stops the scan and the readers, and waits for them.
+    /// Stops any active rumble, the scan, and the readers, and waits for them.
     fn drop(&mut self) {
+        self.stop_rumble();
         self.threads.stop.store(true, Ordering::Release);
         if let Some(t) = self.scan.take() {
             let _ = t.join();

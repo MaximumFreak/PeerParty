@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime};
 static HOOK64: &[u8] = include_bytes!(env!("PEERPARTY_HOOK64"));
 static HOOK32: &[u8] = include_bytes!(env!("PEERPARTY_HOOK32"));
 
+#[cfg_attr(not(windows), allow(dead_code))]
 const HEADER: usize = 24;
 
 /// A blob's DLL length and hash, from its header.
@@ -94,6 +95,7 @@ pub fn clean_up() {
 }
 
 /// The same hash as build.rs's, which names each hook's folder.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn fnv1a(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
         (h ^ b as u64).wrapping_mul(0x0100_0000_01b3)
