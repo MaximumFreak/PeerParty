@@ -263,10 +263,18 @@ impl App {
             None if split_players >= 2 => {
                 self.say(t!("snack.started_split", game = g.name, n = split_players), true);
                 self.minimize_after_start();
+                #[cfg(unix)]
+                if crate::backend::linux::display::in_gamescope() {
+                    self.hide_for_gamescope_session();
+                }
             }
             None => {
                 self.say(t!("snack.started", game = g.name), true);
                 self.minimize_after_start();
+                #[cfg(unix)]
+                if crate::backend::linux::display::in_gamescope() {
+                    self.hide_for_gamescope_session();
+                }
             }
         }
     }
@@ -279,6 +287,10 @@ impl App {
             self.sessions.spark = Some((Instant::now(), self.sessions.next_session.wrapping_mul(7919)));
             self.say(t!("snack.started", game = p.name), true);
             self.minimize_after_start();
+            #[cfg(unix)]
+            if crate::backend::linux::display::in_gamescope() {
+                self.hide_for_gamescope_session();
+            }
         }
     }
 
@@ -294,6 +306,19 @@ impl App {
             let p = self.sessions.pending.remove(i);
             self.say(t!("snack.copy_cancelled", game = p.name, player = p.player), true);
         }
+    }
+
+    /// Under Gamescope (SteamOS Game Mode), hides the launcher window while a child
+    /// session owns the single display so Gamescope unambiguously focuses the split-screen
+    /// compositor (or solo game) instead of competing with the launcher window.
+    #[cfg(unix)]
+    pub(super) fn hide_for_gamescope_session(&mut self) {
+        if self.hidden_for_session {
+            return;
+        }
+        self.hidden_for_session = true;
+        eprintln!("peerparty: ui: hiding Gamescope launcher window while child session runs");
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
     }
 
     /// "After launch: minimize": out of the game's way, once the spark has shown.
@@ -405,6 +430,17 @@ impl App {
             }
             self.lib.reload_recent();
             self.lib.rebuild(&self.settings);
+        }
+        #[cfg(unix)]
+        if self.hidden_for_session && self.sessions.sessions.is_empty() && self.sessions.pending.is_empty() {
+            self.hidden_for_session = false;
+            self.last_couch_phys_w = 0;
+            self.last_couch_phys_h = 0;
+            self.last_couch_native_milli = 0;
+            eprintln!("peerparty: ui: session ended; restored Gamescope launcher window");
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
         let (due, wait): (Vec<PendingStart>, Vec<PendingStart>) = std::mem::take(&mut self.sessions.pending).into_iter().partition(|p| p.at <= now);
         self.sessions.pending = wait;

@@ -131,25 +131,23 @@ impl SessionHost {
 
     /// Computes Unix/SteamOS `ShellUi` DPI scale for `mon`.
     ///
-    /// When `per_output_dpi` is `true` (resolved from Wayland `wp_fractional_scale_v1` /
-    /// `zxdg_output_v1`, KDE `QT_SCREEN_SCALE_FACTORS` / `kwinoutputconfig.json`, or
-    /// `XRRGetCrtcTransform`), honors the exact per-output fractional scale directly.
-    /// When `per_output_dpi` is `false` (global X11 `Xft.dpi` fallback), clamps the scale
-    /// by `mon.height / 640` (`1.0..=2.5`) so a docked 4K TV at 200% never overflows a
-    /// 1280×800 handheld internal display.
+    /// Honors an explicit `PEERPARTY_UI_SCALE` override first. In couch / Gamescope mode,
+    /// matches `crate::ui::couch_target_ppp` 1:1 so the launcher window and in-game
+    /// `ShellUi` share the exact same scale with zero jump (and never inflate from bogus
+    /// XWayland EDID physical dimensions). In desktop mode, honors `per_output_dpi`
+    /// directly or clamps global `Xft.dpi` by `mon.height / 640` so a docked 4K TV at 200%
+    /// never overflows a 1280×800 handheld internal display.
     #[cfg_attr(windows, allow(dead_code))]
     pub(super) fn unix_shell_dpi_scale_ex(mon: MonitorBounds, per_output_dpi: bool, couch: bool, env_scale: Option<&str>) -> f32 {
-        let couch_zoom = crate::ui::handheld_zoom_for(couch, mon.width as f32, env_scale);
-        if env_scale.is_some_and(|s| s.trim().parse::<f32>().is_ok_and(f32::is_finite)) {
-            return couch_zoom;
+        let couch_ppp = crate::ui::couch_target_ppp(couch, mon.width as f32, mon.height as f32, env_scale);
+        if couch || env_scale.is_some_and(|s| s.trim().parse::<f32>().is_ok_and(f32::is_finite)) {
+            return couch_ppp;
         }
         if per_output_dpi {
-            let dpi_scale = ((mon.dpi.max(72) as f32) / 96.0).clamp(0.75, 4.0);
-            return dpi_scale.max(couch_zoom);
+            return ((mon.dpi.max(72) as f32) / 96.0).clamp(0.75, 4.0);
         }
         let max_for_height = (mon.height as f32 / 640.0).clamp(1.0, 2.5);
-        let dpi_scale = ((mon.dpi.max(96) as f32) / 96.0).min(max_for_height);
-        dpi_scale.max(couch_zoom)
+        ((mon.dpi.max(96) as f32) / 96.0).min(max_for_height)
     }
 
     /// Global-DPI fallback wrapper retained for unit tests and legacy callers.
@@ -209,6 +207,7 @@ impl SessionHost {
         let cursor_rel = current_cursor_rel_to(mon0);
         let init_pad = self.shell_pad(0).buttons;
         let dpi_scale = self.shell_dpi_scale(0, mon0);
+        let show_pointer = !is_couch_session();
         self.shell_ui.open_launching(
             slots,
             self.studio_sync(),
@@ -218,6 +217,7 @@ impl SessionHost {
             self.prefs.overlay_scale,
             cursor_rel,
             init_pad,
+            show_pointer,
         );
         self.shell_unfocused = !desktop::in_front(std::process::id());
         let handoff_start = Instant::now();
@@ -242,6 +242,14 @@ impl SessionHost {
         crate::launch::shell_note(&format!(
             "open_shell_launching handoff presented: t+{}ms (warmup={}ms present={}ms)",
             crate::ui::shell_win::launch_elapsed_ms(),
+            warmup_done.duration_since(handoff_start).as_millis(),
+            warmup_done.elapsed().as_millis(),
+        ));
+        #[cfg(not(windows))]
+        crate::launch::shell_note(&format!(
+            "open_shell_launching presented (unix {}x{} dpi_scale={dpi_scale:.2} warmup={}ms present={}ms)",
+            mon0.width,
+            mon0.height,
             warmup_done.duration_since(handoff_start).as_millis(),
             warmup_done.elapsed().as_millis(),
         ));
@@ -316,6 +324,7 @@ impl SessionHost {
         let init_pad = self.shell_pad(target_mon).buttons;
         let animations = self.prefs.effects;
         let dpi_scale = self.shell_dpi_scale(target_mon, mon_bounds);
+        let show_pointer = !from_guide && !is_couch_session() && !why.ends_with(" held");
         self.shell_ui.open(
             tab,
             slots,
@@ -326,7 +335,7 @@ impl SessionHost {
             self.prefs.overlay_scale,
             cursor_rel,
             init_pad,
-            !from_guide,
+            show_pointer,
         );
         self.shell_ui.studio.active_monitor = target_mon;
         if let Some(inv) = invoker {
@@ -430,6 +439,18 @@ impl SessionHost {
         let line = format!("session: unified shell closed ({why}); resumed live play");
         crate::launch::shell_note(&line);
         self.cur().send(&HostMsg::Note { text: line });
+        if is_couch_session() && !self.couch_chord_hint_shown && self.prefs.toasts {
+            let chord = self.effective_chord();
+            if chord.count_ones() >= 2
+                && let Some(pane) = self.panes.first_mut()
+            {
+                self.couch_chord_hint_shown = true;
+                pane.overlay.toast(
+                    "PeerParty Menu",
+                    crate::t!("hint.chord_held", buttons = pad::names(chord)),
+                );
+            }
+        }
     }
 
     /// Opens the live Layout Studio inside the Unified Zoom-Out Shell (`Layout` tab).

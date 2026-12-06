@@ -90,30 +90,63 @@ pub(crate) fn couch_physical_width(logical_w: f32, pixels_per_point: f32) -> Opt
     (phys.is_finite() && phys >= 320.0).then_some(phys)
 }
 
-/// Computes the UI scale factor for handheld / 10-foot couch sessions. Honors an
-/// explicit `PEERPARTY_UI_SCALE` override (clamped to `0.75..=2.0`), otherwise scales
-/// Steam Deck / 1280×800 handhelds to `1.08`, 1080p TVs to `1.15`, 1440p TVs to `1.25`,
-/// and 4K living-room displays to `1.5`.
+/// Computes the physical viewport `(width, height)` in pixels from egui's logical content
+/// rect and `pixels_per_point`, invariant to `zoom_factor`.
+#[cfg(any(not(windows), test))]
+pub(crate) fn couch_physical_size(logical: egui::Rect, pixels_per_point: f32) -> Option<(f32, f32)> {
+    let w = couch_physical_width(logical.width(), pixels_per_point)?;
+    let h = logical.height() * pixels_per_point;
+    (h.is_finite() && h >= 240.0).then_some((w, h))
+}
+
+/// Computes the target `pixels_per_point` for handheld / 10-foot couch sessions on a
+/// display of `physical_w x physical_h` physical pixels.
+///
+/// Honors an explicit `PEERPARTY_UI_SCALE` override (`0.5..=3.0`). Otherwise chooses a
+/// crisp 10-foot scale (`1.0` at 720p/800p handheld so the entire library + details drawer
+/// fits comfortably at 1:1 native pixels, `1.2` at 1080p, `1.4` at 1440p, `2.0` at 4K)
+/// and clamps so the logical viewport never shrinks below `1100x640` points.
 #[cfg_attr(windows, allow(dead_code))]
-pub(crate) fn handheld_zoom_for(couch: bool, physical_w: f32, env_override: Option<&str>) -> f32 {
+pub(crate) fn couch_target_ppp(couch: bool, physical_w: f32, physical_h: f32, env_override: Option<&str>) -> f32 {
     if let Some(raw) = env_override
         && let Ok(v) = raw.trim().parse::<f32>()
         && v.is_finite()
     {
-        return v.clamp(0.75, 2.0);
+        return v.clamp(0.5, 3.0);
     }
     if !couch {
         return 1.0;
     }
-    if physical_w >= 3200.0 {
-        1.5
-    } else if physical_w >= 2400.0 {
-        1.25
-    } else if physical_w >= 1800.0 {
-        1.15
+    let ideal: f32 = if physical_w >= 3200.0 && physical_h >= 1800.0 {
+        2.0
+    } else if physical_w >= 2400.0 && physical_h >= 1300.0 {
+        1.4
+    } else if physical_w >= 1800.0 && physical_h >= 960.0 {
+        1.2
     } else {
-        1.08
+        1.0
+    };
+    if physical_w.is_finite() && physical_h.is_finite() && physical_w > 0.0 && physical_h > 0.0 {
+        let max_safe = (physical_w / 1100.0).min(physical_h / 640.0).clamp(0.75, 2.5);
+        ideal.min(max_safe)
+    } else {
+        ideal
     }
+}
+
+/// Converts a desired absolute `target_ppp` into the `egui` `zoom_factor` needed to cancel
+/// out `native_ppp` (preventing double-scaling when XWayland/Gamescope EDID physical-mm
+/// heuristics report `native_ppp >= 2.0`).
+#[cfg(any(not(windows), test))]
+pub(crate) fn couch_zoom_for_native(target_ppp: f32, native_ppp: f32) -> f32 {
+    let native = if native_ppp.is_finite() && native_ppp > 0.05 { native_ppp } else { 1.0 };
+    (target_ppp / native).clamp(0.25, 4.0)
+}
+
+/// Legacy width-only wrapper retained for tests; assumes 16:10 height when height isn't passed.
+#[cfg(test)]
+pub(crate) fn handheld_zoom_for(couch: bool, physical_w: f32, env_override: Option<&str>) -> f32 {
+    couch_target_ppp(couch, physical_w, physical_w * 0.625, env_override)
 }
 
 #[cfg(not(windows))]
@@ -152,24 +185,33 @@ fn configure_viewport(
     saved: Option<store::WindowPlace>,
     on_screen: impl FnOnce(f32, f32, Option<u32>) -> bool,
 ) -> (egui::ViewportBuilder, bool) {
-    viewport = viewport.with_inner_size(DEFAULT_WINDOW_SIZE).with_min_inner_size(MIN_WINDOW_SIZE);
     let mut centered = true;
     if couch {
-        viewport = viewport.with_fullscreen(true).with_decorations(false);
-    } else if let Some(w) = saved {
+        // Under Gamescope / SteamOS Game Mode, omit the large desktop minimum size so
+        // winit never publishes an oversized X11 PMinSize (which causes Gamescope to
+        // allocate a cropped/zoomed surface when native DPI heuristics exceed 1.0).
         viewport = viewport
-            .with_inner_size([w.w.max(MIN_WINDOW_SIZE[0]), w.h.max(MIN_WINDOW_SIZE[1])])
-            .with_maximized(w.maximized);
-        // Its title bar has to be reachable: a monitor it was on may be gone.
-        if on_screen(w.x + w.w / 2.0, w.y + 12.0, w.dpi) {
-            viewport = viewport.with_position([w.x, w.y]);
-            centered = false;
-        } else {
-            eprintln!("peerparty: window: its last place ({}, {}) isn't on a screen now: centred", w.x, w.y);
-        }
+            .with_inner_size(DEFAULT_WINDOW_SIZE)
+            .with_min_inner_size([320.0, 240.0])
+            .with_fullscreen(true)
+            .with_decorations(false);
     } else {
-        // First run: open maximized while keeping the 1080x700 fallback size for restore.
-        viewport = viewport.with_maximized(true);
+        viewport = viewport.with_inner_size(DEFAULT_WINDOW_SIZE).with_min_inner_size(MIN_WINDOW_SIZE);
+        if let Some(w) = saved {
+            viewport = viewport
+                .with_inner_size([w.w.max(MIN_WINDOW_SIZE[0]), w.h.max(MIN_WINDOW_SIZE[1])])
+                .with_maximized(w.maximized);
+            // Its title bar has to be reachable: a monitor it was on may be gone.
+            if on_screen(w.x + w.w / 2.0, w.y + 12.0, w.dpi) {
+                viewport = viewport.with_position([w.x, w.y]);
+                centered = false;
+            } else {
+                eprintln!("peerparty: window: its last place ({}, {}) isn't on a screen now: centred", w.x, w.y);
+            }
+        } else {
+            // First run: open maximized while keeping the 1080x700 fallback size for restore.
+            viewport = viewport.with_maximized(true);
+        }
     }
     (viewport, centered)
 }
@@ -187,6 +229,14 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
     crate::i18n::set(&settings.prefs.language);
     theme::set_effects(settings.prefs.effects);
     let couch = want_couch_fullscreen();
+    // Under Gamescope XWayland, `Xft.dpi` is unset and winit falls back to XRandR EDID
+    // physical millimeters (producing 2.0x on Steam Deck and 3.0x-6.0x on TVs with stub
+    // EDID dimensions). Pin winit's X11 scale factor to 1.0 before any threads start so
+    // `couch_target_ppp` controls effective UI scale cleanly without double-scaling.
+    #[cfg(unix)]
+    if couch && std::env::var_os("WINIT_X11_SCALE_FACTOR").is_none() {
+        unsafe { std::env::set_var("WINIT_X11_SCALE_FACTOR", "1") };
+    }
     let base = egui::ViewportBuilder::default()
         .with_title("PeerParty")
         .with_app_id("peerparty")
@@ -201,18 +251,34 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             theme::install_fonts(&cc.egui_ctx);
             theme::apply(&cc.egui_ctx);
             #[cfg(unix)]
-            let screen_w = crate::backend::linux::display::enumerate_monitors()
+            let (screen_w, screen_h) = crate::backend::linux::display::enumerate_monitors()
                 .first()
-                .map_or(1280.0, |m| m.bounds.width as f32);
+                .map_or((1280.0, 800.0), |m| (m.bounds.width as f32, m.bounds.height as f32));
             #[cfg(not(unix))]
-            let screen_w = 1280.0;
-            let zoom = handheld_zoom_for(couch, screen_w, std::env::var("PEERPARTY_UI_SCALE").ok().as_deref());
+            let (screen_w, screen_h) = (1280.0, 800.0);
+            let env_scale = std::env::var("PEERPARTY_UI_SCALE").ok();
+            let native_ppp = cc.egui_ctx.native_pixels_per_point().unwrap_or(1.0);
+            let target_ppp = couch_target_ppp(couch, screen_w, screen_h, env_scale.as_deref());
+            let zoom = if couch || env_scale.is_some() {
+                couch_zoom_for_native(target_ppp, native_ppp)
+            } else {
+                1.0
+            };
             if (zoom - 1.0).abs() > 0.001 {
                 cc.egui_ctx.set_zoom_factor(zoom);
+            }
+            if couch {
+                eprintln!(
+                    "peerparty: ui: couch scale init phys={}x{} native_ppp={native_ppp:.2} target_ppp={target_ppp:.2} zoom={zoom:.3}",
+                    screen_w.round() as u32,
+                    screen_h.round() as u32,
+                );
             }
             let mut app = App::new(cc.egui_ctx.clone(), settings);
             app.couch_mode = couch;
             app.last_couch_phys_w = screen_w.round() as u32;
+            app.last_couch_phys_h = screen_h.round() as u32;
+            app.last_couch_native_milli = (native_ppp * 1000.0).round() as u32;
             app.last_couch_zoom = zoom;
             if couch {
                 app.nav.pad_mode = true;
@@ -635,6 +701,10 @@ struct SessionManager {
     spark: Option<(Instant, u64)>,
     /// In background mode (a game runs, the window is behind it).
     background: bool,
+    /// Live child session count shared with waiter threads so the last exiting session in
+    /// Gamescope restores the hidden launcher window directly via `ViewportCommand`.
+    #[cfg(unix)]
+    live_children: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl SessionManager {
@@ -652,6 +722,8 @@ impl SessionManager {
             peerparty,
             spark: None,
             background: false,
+            #[cfg(unix)]
+            live_children: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
     }
 
@@ -680,6 +752,13 @@ impl SessionManager {
         let sink = stderr.clone();
         let tx = self.ended_tx.clone();
         let ctx = ctx.clone();
+        #[cfg(unix)]
+        let restore_gamescope = crate::backend::linux::display::in_gamescope();
+        #[cfg(unix)]
+        let live_children = {
+            self.live_children.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            self.live_children.clone()
+        };
         std::thread::spawn(move || {
             if let Some(mut pipe) = pipe {
                 let mut buf = String::new();
@@ -688,6 +767,12 @@ impl SessionManager {
             }
             let code = child.wait().ok().and_then(|s| s.code());
             let _ = tx.send((id, code));
+            #[cfg(unix)]
+            if live_children.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) == 1 && restore_gamescope {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
             ctx.request_repaint();
         });
         self.sessions.push(Session { id, key: key.into(), name: name.into(), player, split_players, started: Instant::now(), stderr, pid });
@@ -996,9 +1081,18 @@ pub(crate) struct App {
     /// Last physical viewport width (pixels) used to compute couch zoom.
     #[cfg(not(windows))]
     last_couch_phys_w: u32,
+    /// Last physical viewport height (pixels) used to compute couch zoom.
+    #[cfg(not(windows))]
+    last_couch_phys_h: u32,
+    /// Last observed `native_pixels_per_point * 1000` used to cancel native DPI double-scaling.
+    #[cfg(not(windows))]
+    last_couch_native_milli: u32,
     /// Last applied couch zoom factor (avoids redundant `set_zoom_factor` calls).
     #[cfg(not(windows))]
     last_couch_zoom: f32,
+    /// True while the Gamescope launcher window is hidden so a child session owns the screen.
+    #[cfg(unix)]
+    hidden_for_session: bool,
     /// Last observed Linux kernel suspend offset (`CLOCK_BOOTTIME - CLOCK_MONOTONIC`)
     /// so waking a Steam Deck from sleep forces a Gamescope viewport zoom resync.
     #[cfg(target_os = "linux")]
@@ -1110,7 +1204,13 @@ impl App {
             #[cfg(not(windows))]
             last_couch_phys_w: 0,
             #[cfg(not(windows))]
+            last_couch_phys_h: 0,
+            #[cfg(not(windows))]
+            last_couch_native_milli: 0,
+            #[cfg(not(windows))]
             last_couch_zoom: 1.0,
+            #[cfg(unix)]
+            hidden_for_session: false,
             #[cfg(target_os = "linux")]
             last_suspend_secs: crate::backend::linux::pads::suspend_secs(),
         };

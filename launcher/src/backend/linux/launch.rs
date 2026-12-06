@@ -167,6 +167,7 @@ mod run {
         env.remove(penv::EXE);
         match (t.game, windows_exe()) {
             (Some(game), Some(pp)) => {
+                let pp = crate::backend::linux::proton::stage_windows_exe_for_container(&pp, &crate::platform::data_dir());
                 env.set(penv::EXE, linux_to_wine_path(&pp));
                 // Plain `.exe` launch (`game == 0`) with no explicit `PEERPARTY_WINE`: auto-resolve
                 // Proton + Steam Linux Runtime + compatdata (or Heroic/Lutris) so SteamOS/Linux
@@ -182,7 +183,9 @@ mod run {
                     ) {
                         eprintln!("peerparty: auto-resolved runner: {}", runner.label);
                         for (k, v) in runner.env {
-                            env.set_default(&k, v);
+                            // Override inherited Steam Gaming Mode shortcut vars while
+                            // still respecting explicit `--set` overrides on `ChildEnv`.
+                            env.set_if_not_explicit(&k, v);
                         }
                         let mut out = runner.prefix_args;
                         out.push(pp.as_os_str().to_os_string());
@@ -349,12 +352,19 @@ mod run {
                     env.set(penv::INPUT_SHM, b.name.clone());
                 }
 
-                let mut cmd = std::process::Command::new(&command[0]);
-                cmd.args(&command[1..]);
+                let slot_cmd = crate::backend::linux::proton::command_for_split_slot(&command, slot, count, simultaneous);
+                let mut cmd = std::process::Command::new(&slot_cmd[0]);
+                cmd.args(&slot_cmd[1..]);
                 env.apply(&mut cmd);
                 cmd.process_group(0);
-                let mut child = cmd.spawn().map_err(|e| LaunchError::os(format!("{}: {e}", Path::new(&command[0]).display()), &e))?;
+                let mut child = cmd.spawn().map_err(|e| LaunchError::os(format!("{}: {e}", Path::new(&slot_cmd[0]).display()), &e))?;
                 let pid = child.id();
+                eprintln!(
+                    "peerparty: session: started player {}/{count} (pid {pid}, bin={}{})",
+                    slot + 1,
+                    Path::new(&slot_cmd[0]).file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
+                    if slot_cmd != command { ", proton verb=run" } else { "" },
+                );
                 if !split.no_cpu_balance && count >= 2 {
                     apply_cpu_affinity(pid, slot, count);
                 }

@@ -577,6 +577,8 @@ struct SessionHost {
     sync_frames: bool,
     /// Per-copy frame rate cap (`Display`, `Divisor(2|3)`, or `Fixed(15..=240)`).
     fps_cap: crate::launch::FpsCap,
+    /// True once the initial SteamOS / couch menu-chord hint toast has been shown.
+    couch_chord_hint_shown: bool,
     game_title: String,
 }
 
@@ -687,6 +689,7 @@ impl SessionHost {
             pixels: false,
             sync_frames: true,
             fps_cap: crate::launch::FpsCap::Display,
+            couch_chord_hint_shown: false,
             game_title: title,
         };
         host.inputs = vec![SlotInput::Auto; host.instances.len()];
@@ -871,14 +874,61 @@ pub(crate) fn ctrl_alt(down: impl Fn(i32) -> bool) -> bool {
     (lalt && (lctrl || rctrl)) || (ralt && rctrl)
 }
 
+/// Default controller menu chord in SteamOS / couch mode when no custom chord is
+/// configured (`View + Menu` / `Back + Start`), since Gamescope intercepts the Guide button.
+pub(crate) const COUCH_DEFAULT_CHORD: u32 = pad::BACK | pad::START;
+/// Snappier chord hold duration in SteamOS / couch mode.
+pub(super) const COUCH_CHORD_HOLD: Duration = Duration::from_millis(600);
+
+/// True when this session runs inside SteamOS Game Mode / couch fullscreen.
+pub(crate) fn is_couch_session() -> bool {
+    #[cfg(not(windows))]
+    {
+        crate::ui::want_couch_fullscreen()
+    }
+    #[cfg(windows)]
+    {
+        false
+    }
+}
+
+/// Effective controller menu chord: honors an explicit recorded chord first, otherwise
+/// enables `COUCH_DEFAULT_CHORD` (`View + Menu`) in SteamOS / couch mode so controllers
+/// always have a working way to open the Unified Shell even when Gamescope intercepts Guide.
+pub(super) fn effective_chord(prefs: &Prefs, couch: bool) -> u32 {
+    if prefs.hotkeys.chord.count_ones() >= 2 {
+        prefs.hotkeys.chord
+    } else if couch {
+        COUCH_DEFAULT_CHORD
+    } else {
+        0
+    }
+}
+
+/// Whether `run_session` should immediately open `ShellUi` in launching mode.
+/// On Windows this follows `UNIFIED_SHELL_MODE`; on Unix/SteamOS it opens automatically
+/// whenever overlays and the Vulkan split-screen compositor are active.
+pub(super) fn should_open_launching_shell(unified_mode: bool, is_unix: bool, overlay: bool, has_compositor: bool) -> bool {
+    unified_mode || (is_unix && overlay && has_compositor)
+}
+
+/// Whether an overlay open trigger on `target_mon` should open the full Unified Shell
+/// (`ShellUi`) directly instead of a per-pane Compact Overlay.
+/// Single-pane Monitor 0, global KBM hotkeys on Monitor 0, and SteamOS / couch sessions on
+/// Monitor 0 open `ShellUi` directly so handheld/TV players always get the full console UI.
+pub(super) fn should_open_full_shell_on_trigger(
+    shell_visible: bool,
+    target_mon: usize,
+    panes_on_mon: usize,
+    from_global_kbm: bool,
+    couch: bool,
+) -> bool {
+    !shell_visible && target_mon == 0 && (panes_on_mon <= 1 || from_global_kbm || couch)
+}
+
 /// Whether Home / Guide opens the overlay.
 pub(super) fn guide_opens(prefs: &Prefs) -> bool {
     prefs.hotkeys.guide
-}
-
-/// Whether a recorded chord (two buttons or more) opens the overlay.
-pub(super) fn chord_opens(prefs: &Prefs) -> bool {
-    prefs.hotkeys.chord.count_ones() >= 2
 }
 
 /// The Internet page's firewall row for a check's result.

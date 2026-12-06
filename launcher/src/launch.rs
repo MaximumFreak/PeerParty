@@ -168,6 +168,16 @@ impl ChildEnv {
         }
     }
 
+    /// Sets `k` unless it was explicitly set or removed on this `ChildEnv`, overriding any
+    /// ambient value inherited from PeerParty's own process environment (such as Steam
+    /// Gaming Mode's shortcut `SteamAppId` / `SteamGameId`).
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub fn set_if_not_explicit(&mut self, k: &str, v: impl AsRef<OsStr>) {
+        if !self.changes.contains_key(&Self::fold(k)) {
+            self.set(k, v);
+        }
+    }
+
     pub fn remove(&mut self, k: &str) {
         self.changes.insert(Self::fold(k), (k.to_string(), None));
     }

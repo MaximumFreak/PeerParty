@@ -9,7 +9,11 @@ use super::theme::{SIDEBAR, TEXT2};
 
 impl App {
     pub(super) fn controller(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        let front = raw.focused && platform::in_front();
+        #[cfg(unix)]
+        let session_owns_screen = self.hidden_for_session;
+        #[cfg(not(unix))]
+        let session_owns_screen = false;
+        let front = raw.focused && platform::in_front() && !session_owns_screen;
         self.nav.pads.set_front(front);
         let now = Instant::now();
         let held = if front { self.nav.pads.held() } else { 0 };
@@ -1021,6 +1025,8 @@ impl App {
             if cur > self.last_suspend_secs {
                 self.last_suspend_secs = cur;
                 self.last_couch_phys_w = 0;
+                self.last_couch_phys_h = 0;
+                self.last_couch_native_milli = 0;
             }
         }
         #[cfg(not(windows))]
@@ -1070,22 +1076,36 @@ impl App {
     }
 
     /// Recomputes handheld / 10-foot UI zoom when a Linux / Steam Deck session docks to
-    /// an external TV or undocks back to the built-in 1280×800 display.
+    /// an external TV, undocks back to the built-in display, or receives a new native DPI
+    /// scale from XWayland/Wayland, cancelling out `native_pixels_per_point` so the UI
+    /// never double-scales.
     #[cfg(not(windows))]
     fn sync_couch_zoom(&mut self, ctx: &egui::Context) {
         if !self.couch_mode {
             return;
         }
-        let Some(phys_w) = couch_physical_width(ctx.content_rect().width(), ctx.pixels_per_point()) else {
+        let Some((phys_w, phys_h)) = couch_physical_size(ctx.content_rect(), ctx.pixels_per_point()) else {
             return;
         };
-        let rounded = phys_w.round() as u32;
-        if rounded.abs_diff(self.last_couch_phys_w) <= 2 {
+        let native_ppp = ctx.native_pixels_per_point().unwrap_or(1.0);
+        let rw = phys_w.round() as u32;
+        let rh = phys_h.round() as u32;
+        let nm = (native_ppp * 1000.0).round() as u32;
+        if rw.abs_diff(self.last_couch_phys_w) <= 2
+            && rh.abs_diff(self.last_couch_phys_h) <= 2
+            && nm.abs_diff(self.last_couch_native_milli) <= 5
+        {
             return;
         }
-        self.last_couch_phys_w = rounded;
-        let zoom = handheld_zoom_for(true, phys_w, std::env::var("PEERPARTY_UI_SCALE").ok().as_deref());
+        self.last_couch_phys_w = rw;
+        self.last_couch_phys_h = rh;
+        self.last_couch_native_milli = nm;
+        let target_ppp = couch_target_ppp(true, phys_w, phys_h, std::env::var("PEERPARTY_UI_SCALE").ok().as_deref());
+        let zoom = couch_zoom_for_native(target_ppp, native_ppp);
         if (zoom - self.last_couch_zoom).abs() > 0.001 {
+            eprintln!(
+                "peerparty: ui: couch scale sync phys={rw}x{rh} native_ppp={native_ppp:.2} target_ppp={target_ppp:.2} zoom={zoom:.3}"
+            );
             self.last_couch_zoom = zoom;
             ctx.set_zoom_factor(zoom);
         }
