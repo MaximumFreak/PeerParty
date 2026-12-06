@@ -672,12 +672,47 @@ impl SessionHost {
     }
 
     /// Whether pane `i`'s game input is currently blocked by an open UI layer:
-    /// its own compact overlay, `ShellUi` on the same monitor, or `LayoutStudio`.
+    /// its own compact overlay, `ShellUi` on the same monitor (or the pane that invoked
+    /// `ShellUi` if moved off `shell_monitor`, or all panes if `shell_monitor` was emptied
+    /// without a seated invoker), or standalone `LayoutStudio`.
     pub(super) fn pane_blocked_by_ui(&self, i: usize) -> bool {
-        self.panes.get(i).is_some_and(|p| p.visible)
-            || (self.shell_active()
-                && self.compositor.as_ref().is_none_or(|c| c.pane_monitor(i) == self.shell_monitor.unwrap_or(0)))
-            || self.layout_studio.active
+        if self.panes.get(i).is_some_and(|p| p.visible) || self.layout_studio.active {
+            return true;
+        }
+        if !self.shell_ui.is_visible() {
+            return false;
+        }
+        let shell_mon = self.shell_monitor.unwrap_or(0);
+        if self.compositor.as_ref().is_none_or(|c| c.pane_monitor(i) == shell_mon) {
+            return true;
+        }
+        if self.shell_invoker == Some(i) {
+            return true;
+        }
+        self.shell_uses_all_pads_fallback(shell_mon)
+    }
+
+    /// Whether `ShellUi` on `target_mon` has no running pane left on `target_mon` and no
+    /// live controller-seated invoker (nor spare controller), so controller navigation
+    /// falls back to all pads and all panes stay blocked to prevent input leaks.
+    pub(super) fn shell_uses_all_pads_fallback(&self, target_mon: usize) -> bool {
+        if !self.shell_ui.is_visible() || self.shell_monitor != Some(target_mon) || self.has_running_pane_on(target_mon) {
+            return false;
+        }
+        let invoker_has_seat = self.shell_invoker.is_some_and(|inv| {
+            self.instances.get(inv).is_some_and(|c| !c.gone)
+                && (self.seat_map.get(inv).is_some_and(|p| !p.is_empty())
+                    || matches!(self.instances[inv].spec.input_assignment, InputAssignment::Controller { .. }))
+        });
+        !invoker_has_seat && self.pads.spare == 0
+    }
+
+    /// Whether at least one running (non-gone) pane currently lives on `target_mon`.
+    pub(super) fn has_running_pane_on(&self, target_mon: usize) -> bool {
+        self.instances
+            .iter()
+            .enumerate()
+            .any(|(i, inst)| !inst.gone && self.compositor.as_ref().is_none_or(|c| c.pane_monitor(i) == target_mon))
     }
 
 }

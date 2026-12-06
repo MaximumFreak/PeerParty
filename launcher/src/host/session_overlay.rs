@@ -617,7 +617,7 @@ impl SessionHost {
         let pane_mon = self.compositor.as_ref().map_or(0, |c| c.pane_monitor(i));
         let target_hz = self.cached_monitor_refresh_hz(pane_mon);
         let (fps, frame_ms) = {
-            let snap = self.perf.sample(&self.instances, self.compositor.as_ref(), target_hz);
+            let snap = self.perf.sample(&self.instances, self.compositor.as_ref(), target_hz, &self.monitor_refresh_hz);
             snap.copies
                 .get(i)
                 .filter(|c| !c.gone && c.fps > 0.0)

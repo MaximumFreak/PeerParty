@@ -395,6 +395,41 @@
         assert!(p1_after.buttons & pad::NORTH == 0, "ended pane 2's pad is excluded");
     }
 
+    /// Moving the last pane off `shell_monitor` while `ShellUi` is open must not soft-lock
+    /// controller navigation or leak the invoker's controller into the destination monitor.
+    #[test]
+    fn moving_last_pane_off_shell_monitor_preserves_navigation_and_blocks_invoker() {
+        let mut host = multi_monitor_session();
+        host.pads = PadFrame {
+            all: pad::SOUTH | pad::EAST | pad::NORTH,
+            per: vec![pad::SOUTH, pad::EAST, pad::NORTH],
+            spare: 0,
+            homes: vec![],
+        };
+        host.shell_ui.active = true;
+        host.shell_monitor = Some(0);
+        host.shell_invoker = Some(0);
+
+        // Move Pane 0 (the only pane on Monitor 0 and the ShellUi invoker) onto Monitor 1.
+        let mut slots = host.compositor.as_ref().unwrap().slots().to_vec();
+        slots[0].monitor = 1;
+        host.compositor.as_mut().unwrap().set_layout(LayoutPreset::Slots(slots));
+
+        let p0 = host.shell_pad(0);
+        assert!(p0.buttons & pad::SOUTH != 0, "invoker controller still navigates ShellUi on Monitor 0");
+        assert!(p0.buttons & (pad::EAST | pad::NORTH) == 0, "unrelated Monitor 1 controllers stay isolated");
+        assert!(host.pane_blocked_by_ui(0), "moved invoker pane stays blocked while ShellUi is open");
+        assert!(!host.pane_blocked_by_ui(1), "unrelated pane 1 on Monitor 1 stays unblocked");
+        assert!(!host.pane_blocked_by_ui(2), "unrelated pane 2 on Monitor 1 stays unblocked");
+
+        // Even with no recorded invoker, emptying shell_monitor falls back to all pads so
+        // ShellUi never soft-locks, and blocks panes so inputs do not leak while open.
+        host.shell_invoker = None;
+        let p_fallback = host.shell_pad(0);
+        assert_eq!(p_fallback.buttons, pad::SOUTH | pad::EAST | pad::NORTH);
+        assert!(host.pane_blocked_by_ui(0) && host.pane_blocked_by_ui(1) && host.pane_blocked_by_ui(2));
+    }
+
     /// `other_monitor_has_unblocked_pinned_kbm()` only suppresses global low-level capture
     /// on Windows (`WH_KEYBOARD_LL`); Unix X11 capture is already scoped per-monitor.
     #[test]
