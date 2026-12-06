@@ -682,3 +682,46 @@
         host.open_shell_on(1, Some(1), shell_ui::ShellTab::Layout, "Ctrl+Alt+E", true, false);
         assert!(!host.shell_ui.active, "same monitor with allow_toggle=true closes shell");
     }
+
+    /// Unplugging a middle monitor (M1) in a 3-monitor setup (`[M0, M1, M2]`) must remap
+    /// `shell_monitor`, `active_monitor`, `shell_last_gpu_mon`, and `monitor_overlay_owner`
+    /// for surviving M2 (`2 -> 1`), while closing `ShellUi` when it was hosted on vanished M1.
+    #[test]
+    fn apply_monitor_remap_tracks_surviving_monitor_and_closes_vanished_shell() {
+        let mut host = multi_monitor_session();
+        let slots = host.compositor.as_ref().unwrap().slots().to_vec();
+        let remap = [Some(0), None, Some(1)]; // M0 -> 0, M1 vanished, M2 -> 1
+
+        // Case 1: ShellUi open on surviving M2 (index 2) with Layout targeting M2.
+        host.shell_monitor = Some(2);
+        host.shell_last_gpu_mon = Some(2);
+        host.set_monitor_overlay_owner(2, Some(OverlayOwner::Shell));
+        host.shell_ui.open(
+            shell_ui::ShellTab::Layout,
+            slots.clone(),
+            StudioSync::Full,
+            false,
+            (1920, 1080),
+            1.0,
+            1.0,
+            None,
+            2,
+            true,
+        );
+        host.shell_ui.studio.active_monitor = 2;
+
+        let (shell_gone, _) = host.apply_monitor_remap(Some(&remap), 2);
+        assert!(!shell_gone, "surviving M2 must NOT falsely close ShellUi");
+        assert_eq!(host.shell_monitor, Some(1), "shell_monitor remaps 2 -> 1");
+        assert_eq!(host.shell_last_gpu_mon, Some(1), "shell_last_gpu_mon remaps 2 -> 1");
+        assert_eq!(host.shell_ui.studio.active_monitor, 1, "Layout active_monitor remaps 2 -> 1");
+        assert_eq!(host.monitor_overlay_owner.get(1).copied().flatten(), Some(OverlayOwner::Shell));
+
+        // Case 2: ShellUi open on vanished M1 (index 1) must report gone instead of hijacking M2.
+        host.shell_monitor = Some(1);
+        host.shell_last_gpu_mon = Some(1);
+        host.set_monitor_overlay_owner(1, Some(OverlayOwner::Shell));
+        let (shell_gone, _) = host.apply_monitor_remap(Some(&remap), 2);
+        assert!(shell_gone, "vanished M1 must close ShellUi instead of hijacking shifted M2");
+        assert_eq!(host.shell_last_gpu_mon, None);
+    }

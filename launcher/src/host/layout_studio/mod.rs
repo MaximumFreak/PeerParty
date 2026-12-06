@@ -30,8 +30,6 @@ use super::{input, pad, render, window};
 use crate::t;
 use crate::ui::theme;
 
-use geometry::*;
-
 const BAR_BG: Color32 = Color32::from_rgba_premultiplied(16, 18, 25, 232);
 const PILL_BG: Color32 = Color32::from_rgba_premultiplied(16, 18, 25, 220);
 const BTN_BG: Color32 = Color32::from_rgb(32, 36, 48);
@@ -601,22 +599,8 @@ impl LayoutStudio {
                         0x26 => self.select_dir(0, -1, info.monitor_count.max(1)),
                         0x27 => self.select_dir(1, 0, info.monitor_count.max(1)),
                         0x28 => self.select_dir(0, 1, info.monitor_count.max(1)),
-                        0x4D if info.monitor_count > 1 && self.selected < self.slots.len() => {
-                            // 'M': move selected pane to the next monitor.
-                            let mon_count = info.monitor_count.max(1);
-                            let cur_m = slot_monitor(&self.slots[self.selected], mon_count);
-                            let next_m = (cur_m + 1) % mon_count;
-                            move_pane_to_monitor(&mut self.slots, self.selected, next_m, mon_count);
-                            self.active_monitor = next_m;
-                            actions.push(StudioAction::Commit(self.slots.clone()));
-                            self.dirty = true;
-                        }
-                        0x52 if self.selected < self.slots.len() => {
-                            // 'R': rotate selected pane 90° clockwise.
-                            self.slots[self.selected].rotate_cw();
-                            actions.push(StudioAction::Commit(self.slots.clone()));
-                            self.dirty = true;
-                        }
+                        0x4D => self.move_selected_monitor(info.monitor_count, &mut actions),
+                        0x52 => self.rotate_selected(info.monitor_count, &mut actions),
                         _ => {}
                     }
                 }

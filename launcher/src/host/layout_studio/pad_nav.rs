@@ -15,9 +15,24 @@ impl LayoutStudio {
         self.dirty = true;
     }
 
+    /// Returns `Some(self.selected)` only when `self.selected` is a valid slot currently
+    /// hosted on `self.active_monitor`, preventing controller and keyboard actions from
+    /// silently mutating off-screen panes while viewing an empty monitor.
+    pub(crate) fn selected_on_active_monitor(&self, mon_count: usize) -> Option<usize> {
+        let mc = mon_count.max(1);
+        let active = self.active_monitor.min(mc - 1);
+        self.slots
+            .get(self.selected)
+            .is_some_and(|s| slot_monitor(s, mc) == active)
+            .then_some(self.selected)
+    }
+
     pub(super) fn select_dir(&mut self, dx: i32, dy: i32, mon_count: usize) {
-        if let Some(next) = select_pane_dir(&self.slots, self.selected, dx, dy, mon_count)
-            && next != self.selected
+        let Some(cur) = self.selected_on_active_monitor(mon_count) else {
+            return;
+        };
+        if let Some(next) = select_pane_dir(&self.slots, cur, dx, dy, mon_count)
+            && next != cur
         {
             self.selected = next;
             self.dirty = true;
@@ -87,6 +102,7 @@ impl LayoutStudio {
                 }
                 if !self.slots.is_empty() {
                     let mon_count = info.monitor_count.max(1);
+                    let selected = self.selected_on_active_monitor(mon_count);
                     if fire & pad::LEFT != 0 {
                         self.select_dir(-1, 0, mon_count);
                     } else if fire & pad::RIGHT != 0 {
@@ -96,11 +112,12 @@ impl LayoutStudio {
                     } else if fire & pad::DOWN != 0 {
                         self.select_dir(0, 1, mon_count);
                     }
-                    if pressed_pad & pad::SOUTH != 0 {
+                    if pressed_pad & pad::SOUTH != 0
+                        && let Some(i) = selected
+                    {
                         self.pad_mode = PadMode::Adjust;
                         self.pad_moving = false;
                         // Edited by its picture, as a mouse grab is (`picture_rect`).
-                        let i = self.selected;
                         if let Some(pic) = picture_rect(&self.slots[i], info.pictures.get(i).copied().flatten(), info.screen) {
                             self.slots[i].rect = pic;
                             self.slots[i].keep_picture = true;
@@ -115,28 +132,33 @@ impl LayoutStudio {
                         actions.push(StudioAction::Commit(self.slots.clone()));
                         self.dirty = true;
                     }
-                    if pressed_pad & pad::NORTH != 0 {
-                        let i = self.selected;
+                    if pressed_pad & pad::NORTH != 0
+                        && let Some(i) = selected
+                    {
                         self.slots[i].fit = self.slots[i].fit.next();
                         actions.push(StudioAction::Commit(self.slots.clone()));
                         self.dirty = true;
                     }
-                    if pressed_pad & pad::WEST != 0 {
-                        let i = self.selected;
+                    if pressed_pad & pad::WEST != 0
+                        && let Some(i) = selected
+                    {
                         self.slots[i].aspect = self.slots[i].aspect.next();
                         actions.push(StudioAction::Commit(self.slots.clone()));
                         self.dirty = true;
                     }
-                    if lt_pressed {
-                        actions.push(StudioAction::ToggleMute(self.selected));
+                    if lt_pressed
+                        && let Some(i) = selected
+                    {
+                        actions.push(StudioAction::ToggleMute(i));
                         self.dirty = true;
                     }
-                    if rt_pressed {
-                        actions.push(StudioAction::ToggleZoom(self.selected));
+                    if rt_pressed
+                        && let Some(i) = selected
+                    {
+                        actions.push(StudioAction::ToggleZoom(i));
                         self.dirty = true;
                     }
                     if pressed_pad & (pad::LB | pad::RB) != 0 {
-                        let mon_count = info.monitor_count.max(1);
                         let presets = preset_list(self.slots.len(), mon_count);
                         let cur_slots = self.slots.clone();
                         let cur_idx = presets.iter().position(|(_, p, _)| p.to_slots_for(self.slots.len(), mon_count) == cur_slots).unwrap_or(0) as i32;
@@ -157,6 +179,7 @@ impl LayoutStudio {
                         if layout_changed {
                             self.slots = self.initial.clone();
                             self.drag = None;
+                            self.sync_selected_to_monitor(mon_count);
                             actions.push(StudioAction::Commit(self.slots.clone()));
                         }
                         if sync_changed {
@@ -180,10 +203,19 @@ impl LayoutStudio {
                 }
                 if !self.slots.is_empty() {
                     let mon_count = info.monitor_count.max(1);
+                    let Some(i) = self.selected_on_active_monitor(mon_count) else {
+                        if self.pad_moving {
+                            self.pad_moving = false;
+                            actions.push(StudioAction::Commit(self.slots.clone()));
+                        }
+                        self.pad_mode = PadMode::Browse;
+                        self.dirty = true;
+                        return false;
+                    };
                     let fine = pad.lt;
                     let dx = if fire & pad::RIGHT != 0 { 1 } else if fire & pad::LEFT != 0 { -1 } else { 0 };
                     let dy = if fire & pad::DOWN != 0 { 1 } else if fire & pad::UP != 0 { -1 } else { 0 };
-                    if (dx != 0 || dy != 0) && resize_pane_step(&mut self.slots, self.selected, dx, dy, self.snap && !fine, fine, &info.pictures, info.screen, mon_count) {
+                    if (dx != 0 || dy != 0) && resize_pane_step(&mut self.slots, i, dx, dy, self.snap && !fine, fine, &info.pictures, info.screen, mon_count) {
                         actions.push(StudioAction::Commit(self.slots.clone()));
                         self.dirty = true;
                     }
@@ -192,7 +224,6 @@ impl LayoutStudio {
                         let mx = (pad.rx * speed * dt).round() as i32;
                         let my = (-pad.ry * speed * dt).round() as i32;
                         if mx != 0 || my != 0 {
-                            let i = self.selected;
                             bring_to_front(&mut self.slots, i, mon_count);
                             let cur = self.slots[i].rect;
                             let next = move_rect_by(&self.slots, i, cur, mx, my, self.snap && !fine);
@@ -209,7 +240,7 @@ impl LayoutStudio {
                         self.dirty = true;
                     }
                     if pressed_pad & pad::WEST != 0 && self.slots.len() > 1 {
-                        self.active_monitor = swap_next_visual(&mut self.slots, self.selected, mon_count);
+                        self.active_monitor = swap_next_visual(&mut self.slots, i, mon_count);
                         actions.push(StudioAction::Commit(self.slots.clone()));
                         self.dirty = true;
                     }
@@ -223,26 +254,33 @@ impl LayoutStudio {
         false
     }
 
-    /// Rotates the currently selected pane 90° clockwise and returns a commit action.
-    pub fn rotate_selected(&mut self, actions: &mut Vec<StudioAction>) {
-        if let Some(slot) = self.slots.get_mut(self.selected) {
-            slot.rotate_cw();
-            actions.push(StudioAction::Commit(self.slots.clone()));
-            self.dirty = true;
-        }
+    /// Rotates the currently selected pane 90° clockwise (when it resides on `active_monitor`)
+    /// and returns a commit action.
+    pub fn rotate_selected(&mut self, monitor_count: usize, actions: &mut Vec<StudioAction>) {
+        let Some(i) = self.selected_on_active_monitor(monitor_count) else {
+            return;
+        };
+        self.slots[i].rotate_cw();
+        actions.push(StudioAction::Commit(self.slots.clone()));
+        self.dirty = true;
     }
 
-    /// Moves the currently selected pane to the next monitor (when 2+ monitors exist).
+    /// Moves the currently selected pane to the next monitor (when 2+ monitors exist and
+    /// `selected` resides on `active_monitor`).
     pub fn move_selected_monitor(&mut self, monitor_count: usize, actions: &mut Vec<StudioAction>) {
         let mon_count = monitor_count.max(1);
-        if mon_count > 1 && self.selected < self.slots.len() {
-            let cur_m = slot_monitor(&self.slots[self.selected], mon_count);
-            let next_m = (cur_m + 1) % mon_count;
-            move_pane_to_monitor(&mut self.slots, self.selected, next_m, mon_count);
-            self.active_monitor = next_m;
-            actions.push(StudioAction::Commit(self.slots.clone()));
-            self.dirty = true;
+        if mon_count <= 1 {
+            return;
         }
+        let Some(i) = self.selected_on_active_monitor(mon_count) else {
+            return;
+        };
+        let cur_m = slot_monitor(&self.slots[i], mon_count);
+        let next_m = (cur_m + 1) % mon_count;
+        move_pane_to_monitor(&mut self.slots, i, next_m, mon_count);
+        self.active_monitor = next_m;
+        actions.push(StudioAction::Commit(self.slots.clone()));
+        self.dirty = true;
     }
 
     /// Saves modified slots/sync state and returns the persistence actions (used when

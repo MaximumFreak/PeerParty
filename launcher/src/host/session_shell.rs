@@ -347,7 +347,8 @@ impl SessionHost {
     }
 
     pub(super) fn finish_shell_close(&mut self, why: &str) {
-        let shell_mon = self.shell_monitor.unwrap_or(0);
+        let shell_mon_opt = self.shell_monitor;
+        let shell_mon = shell_mon_opt.unwrap_or(0);
         let fallback_all = self.shell_uses_all_pads_fallback(shell_mon);
         let invoker = self.shell_invoker.take();
         self.shell_ui.close_now();
@@ -360,18 +361,24 @@ impl SessionHost {
             self.shell_tex_cache.apply_delta(delta);
         }
         if let Some(c) = self.compositor.as_mut() {
-            if let Some(delta) = eviction {
-                c.set_overlay_ui(shell_mon, None, delta);
+            if let Some(sm) = shell_mon_opt {
+                if let Some(delta) = eviction {
+                    c.set_overlay_ui(sm, None, delta);
+                }
+                c.set_stage_transform(sm, None);
+                c.set_stage_monitor_on(sm, None, &self.instances);
+                c.clear_overlay_ui(sm);
+                c.set_shell_cursor_on(sm, None);
+            } else if let Some(mut delta) = eviction {
+                delta.clear();
             }
-            c.set_stage_transform(shell_mon, None);
-            c.set_stage_monitor_on(shell_mon, None, &self.instances);
-            c.clear_overlay_ui(shell_mon);
-            c.set_shell_cursor_on(shell_mon, None);
             c.set_shell_host_monitor(None);
         } else if let Some(mut delta) = eviction {
             delta.clear();
         }
-        self.set_monitor_overlay_owner(shell_mon, None);
+        if let Some(sm) = shell_mon_opt {
+            self.set_monitor_overlay_owner(sm, None);
+        }
         // Hold back controller buttons still pressed on `shell_mon` (or on `invoker` if
         // its pane moved to another monitor while `ShellUi` was open) without touching
         // unrelated panes on other monitors.

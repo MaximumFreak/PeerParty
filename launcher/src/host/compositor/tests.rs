@@ -419,12 +419,56 @@
         assert!(!c.reconcile_monitors(vec![deck, tv, third]), "identical topology is a no-op");
 
         // Undocking back to Deck only rescues both panes onto monitor 0 and re-tiles them side by side.
+        // Deck (previously index 1) survived and shifted to index 0, so shell_host_monitor remaps to Some(0).
         assert!(c.reconcile_monitors(vec![deck]));
         assert_eq!(c.monitors(), &[deck]);
         assert_eq!(c.pane_monitor(0), 0);
         assert_eq!(c.pane_monitor(1), 0);
         assert_ne!(c.slots()[0].rect, c.slots()[1].rect, "rescued panes must be re-tiled cleanly");
-        assert_eq!(c.shell_host_monitor, None, "vanished shell host monitor is cleared");
+        assert_eq!(c.shell_host_monitor, Some(0), "surviving shell host monitor remaps to its new index");
+    }
+
+    #[test]
+    fn reconcile_monitors_remaps_shell_and_stage_monitors_on_middle_unplug() {
+        let m0 = MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 96 };
+        let m1 = MonitorBounds { x: 1280, y: 0, width: 1920, height: 1080, dpi: 96 };
+        let m2 = MonitorBounds { x: 3200, y: 0, width: 2560, height: 1440, dpi: 144 };
+        let instances: Vec<InstanceConn> = (0..3).map(|i| InstanceConn::detached(InstanceSpec::solo(InstanceId(i), i))).collect();
+
+        // Case 1: Shell on surviving M2 (index 2) previewing M0, and M1 disconnects -> M2 shifts to index 1.
+        let mut c1 = CompositorWindow::new_multi(LayoutPreset::MultiMonitor, vec![m0, m1, m2], 3);
+        c1.set_shell_host_monitor(Some(2));
+        c1.set_stage_monitor_on(0, Some(2), &instances);
+        assert!(c1.reconcile_monitors(vec![m0, m2]));
+        assert_eq!(c1.shell_host_monitor, Some(1), "surviving M2 shell host remaps 2 -> 1");
+        assert_eq!((c1.stage_host_monitor, c1.stage_monitor), (Some(0), Some(1)), "stage preview of surviving M2 remaps 2 -> 1");
+        assert_eq!(c1.take_monitor_remap(), Some(vec![Some(0), None, Some(1)]));
+
+        // Case 2: Shell on vanished M1 (index 1) -> M1 disconnects, shell_host_monitor clears instead of hijacking M2.
+        let mut c2 = CompositorWindow::new_multi(LayoutPreset::MultiMonitor, vec![m0, m1, m2], 3);
+        c2.set_shell_host_monitor(Some(1));
+        assert!(c2.reconcile_monitors(vec![m0, m2]));
+        assert_eq!(c2.shell_host_monitor, None, "vanished M1 shell host clears instead of hijacking shifted M2");
+    }
+
+    #[test]
+    fn reconcile_monitors_preserves_secondary_outputs_on_dpi_only_change() {
+        let m0 = MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 96 };
+        let m1 = MonitorBounds { x: 1280, y: 0, width: 3840, height: 2160, dpi: 144 };
+        let mut c = CompositorWindow::new_multi(LayoutPreset::MultiMonitor, vec![m0, m1], 2);
+
+        // DPI-only change (e.g., KDE Desktop Mode global Xft.dpi or Windows secondary scale change)
+        // must NOT mark secondary output m > 0 for teardown/recreation.
+        let m0_dpi = MonitorBounds { dpi: 120, ..m0 };
+        let m1_dpi = MonitorBounds { dpi: 192, ..m1 };
+        assert!(c.reconcile_monitors(vec![m0_dpi, m1_dpi]));
+        assert!(c.take_recreated_outputs().is_empty(), "DPI-only change must not recreate secondary outputs");
+        assert_eq!(c.monitors()[1].dpi, 192);
+
+        // Actual geometry change on m > 0 still queues recreation.
+        let m1_moved = MonitorBounds { x: 1920, ..m1_dpi };
+        assert!(c.reconcile_monitors(vec![m0_dpi, m1_moved]));
+        assert_eq!(c.take_recreated_outputs(), vec![1]);
     }
 
     #[test]

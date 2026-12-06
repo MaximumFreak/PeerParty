@@ -709,49 +709,97 @@ impl SessionHost {
         }
     }
 
+    /// Remaps `SessionHost` monitor-indexed state (`shell_monitor`, `active_monitor`,
+    /// `monitor_overlay_owner`, and GPU/Unix overlay caches) through the `old_m -> Option<new_m>`
+    /// table produced by `CompositorWindow::reconcile_monitors_with_names()`.
+    /// Returns `(shell_mon_gone, studio_mon_changed)`.
+    pub(super) fn apply_monitor_remap(&mut self, remap: Option<&[Option<usize>]>, mon_count: usize) -> (bool, bool) {
+        let max_mon = mon_count.saturating_sub(1);
+        let map_mon = |m: usize| -> Option<usize> {
+            match remap {
+                Some(table) => table.get(m).copied().flatten().filter(|&nm| nm < mon_count),
+                None => (m < mon_count).then_some(m),
+            }
+        };
+        if let Some(table) = remap {
+            let mut next_owners = vec![None; mon_count];
+            for (old_m, owner) in self.monitor_overlay_owner.iter().copied().enumerate() {
+                if let Some(new_m) = table.get(old_m).copied().flatten().filter(|&nm| nm < mon_count) {
+                    next_owners[new_m] = owner;
+                }
+            }
+            self.monitor_overlay_owner = next_owners;
+            self.shell_last_gpu_mon = self.shell_last_gpu_mon.and_then(|m| map_mon(m));
+            #[cfg(unix)]
+            {
+                self.studio_last_unix_mon = self.studio_last_unix_mon.and_then(|m| map_mon(m));
+            }
+        }
+        let shell_mon_gone = if let Some(old_m) = self.shell_monitor {
+            if let Some(new_m) = map_mon(old_m) {
+                self.shell_monitor = Some(new_m);
+                false
+            } else {
+                self.shell_monitor = None;
+                self.shell_active()
+            }
+        } else {
+            false
+        };
+        let mut studio_changed = false;
+        if !shell_mon_gone && self.shell_ui.is_visible() {
+            let fallback_mon = self.shell_monitor.unwrap_or(0).min(max_mon);
+            let next_active = map_mon(self.shell_ui.studio.active_monitor).unwrap_or(fallback_mon);
+            self.shell_ui.studio.active_monitor = next_active;
+            self.shell_ui.studio.sync_selected_to_monitor(mon_count);
+            self.shell_ui.mark_dirty();
+        }
+        if self.layout_studio.active {
+            let prev = self.layout_studio.active_monitor;
+            let next = map_mon(prev).unwrap_or(0).min(max_mon);
+            if next != prev {
+                self.layout_studio.active_monitor = next;
+                studio_changed = true;
+            }
+            self.layout_studio.sync_selected_to_monitor(mon_count);
+        }
+        (shell_mon_gone, studio_changed)
+    }
+
     /// A split-screen session's window: a click on a pane focuses its copy, its keys
     /// switch the layout, zoom and focus, and the copies are told their panes when they
     /// changed.
     pub(super) fn session_tick(&mut self) {
         let shell_on = self.shell_active();
-        let (shell_mon_gone, studio_mon_changed, recreated, mon_count) = {
+        let reconciled = {
             let Some(c) = self.compositor.as_mut() else { return };
             if c.tick() {
                 self.panes_stale = true;
-                let recreated = c.take_recreated_outputs();
-                let mon_count = c.monitors().len();
-                let max_mon = mon_count.saturating_sub(1);
-                let slots = c.slots().to_vec();
-                let mut studio_changed = false;
-                let gone = if shell_on && self.shell_monitor.is_some_and(|m| m >= mon_count) {
-                    true
-                } else {
-                    if self.shell_ui.is_visible() {
-                        self.shell_ui.studio.set_slots(slots.clone());
-                        let clamped_mon = self.shell_ui.studio.active_monitor.min(max_mon);
-                        self.shell_ui.studio.active_monitor = clamped_mon;
-                        self.shell_ui.studio.sync_selected_to_monitor(mon_count);
-                        let host_mon = self.shell_monitor.unwrap_or(0).min(max_mon);
-                        c.set_stage_monitor_on(host_mon, (clamped_mon != host_mon).then_some(clamped_mon), &self.instances);
-                        self.shell_ui.mark_dirty();
-                    }
-                    if self.layout_studio.active {
-                        self.layout_studio.set_slots(slots);
-                        let clamped = self.layout_studio.active_monitor.min(max_mon);
-                        if clamped != self.layout_studio.active_monitor {
-                            self.layout_studio.active_monitor = clamped;
-                            studio_changed = true;
-                        }
-                        self.layout_studio.sync_selected_to_monitor(mon_count);
-                    }
-                    false
-                };
-                (gone, studio_changed, recreated, mon_count)
+                Some((c.take_recreated_outputs(), c.take_monitor_remap(), c.monitors().len(), c.slots().to_vec()))
             } else {
-                (false, false, Vec::new(), 0)
+                None
             }
         };
-        if !recreated.is_empty() || mon_count > 0 {
+        let mut shell_mon_gone = false;
+        let mut studio_mon_changed = false;
+        if let Some((recreated, remap, mon_count, slots)) = reconciled {
+            if self.shell_ui.is_visible() {
+                self.shell_ui.studio.set_slots(slots.clone());
+            }
+            if self.layout_studio.active {
+                self.layout_studio.set_slots(slots);
+            }
+            let (gone, studio_changed) = self.apply_monitor_remap(remap.as_deref(), mon_count);
+            shell_mon_gone = gone;
+            studio_mon_changed = studio_changed;
+            if !shell_mon_gone && self.shell_ui.is_visible() {
+                let max_mon = mon_count.saturating_sub(1);
+                let host_mon = self.shell_monitor.unwrap_or(0).min(max_mon);
+                let active_mon = self.shell_ui.studio.active_monitor.min(max_mon);
+                if let Some(c) = self.compositor.as_mut() {
+                    c.set_stage_monitor_on(host_mon, (active_mon != host_mon).then_some(active_mon), &self.instances);
+                }
+            }
             self.reset_recreated_monitor_overlays(&recreated, mon_count);
         }
         if shell_mon_gone {
