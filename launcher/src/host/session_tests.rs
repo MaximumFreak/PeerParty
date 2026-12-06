@@ -596,3 +596,54 @@
         assert!(host.panes[1].render.dirty, "open Compact Overlay on recreated monitor must re-upload snapshot");
         assert_eq!(host.monitor_overlay_owner[0], Some(OverlayOwner::Shell), "unrecreated Monitor 0 owner stays intact");
     }
+
+    /// Calling `open_shell_on()` for `ShellTab::Layout` while `ShellUi` is already open
+    /// retargets `shell_ui.studio.active_monitor` (and syncs the selected pane) when the
+    /// target monitor differs, while preserving toggle-close on the same monitor.
+    #[test]
+    fn open_shell_on_retargets_layout_monitor_when_already_open() {
+        let mut host = multi_monitor_session();
+        let slots = host.compositor.as_ref().unwrap().slots().to_vec();
+        host.shell_monitor = Some(0);
+        host.shell_ui.open(
+            shell_ui::ShellTab::Players,
+            slots,
+            StudioSync::Full,
+            false,
+            (1920, 1080),
+            1.0,
+            1.0,
+            None,
+            0,
+            true,
+        );
+        host.shell_ui.studio.active_monitor = 0;
+        host.shell_ui.studio.selected = 0;
+
+        // Switching from Players -> Layout targeting Monitor 1 retargets studio to Monitor 1.
+        host.open_shell_on(1, Some(1), shell_ui::ShellTab::Layout, "Ctrl+Alt+E", true, false);
+        assert!(host.shell_ui.active);
+        assert_eq!(host.shell_ui.tab, shell_ui::ShellTab::Layout);
+        assert_eq!(host.shell_ui.studio.active_monitor, 1);
+        assert_eq!(host.shell_ui.studio.selected, 1, "selected pane synced to Monitor 1");
+
+        // Re-invoking Layout with allow_toggle=true targeting Monitor 0 retargets instead of closing.
+        host.open_shell_on(0, Some(0), shell_ui::ShellTab::Layout, "Ctrl+Alt+E", true, false);
+        assert!(host.shell_ui.active, "different target monitor retargets instead of closing");
+        assert_eq!(host.shell_ui.studio.active_monitor, 0);
+        assert_eq!(host.shell_ui.studio.selected, 0, "selected pane synced to Monitor 0");
+
+        // Out-of-range monitor index clamps to mon_count - 1 (Monitor 1) and retargets when !allow_toggle.
+        host.open_shell_on(9, None, shell_ui::ShellTab::Layout, "Guide", false, true);
+        assert!(host.shell_ui.active);
+        assert_eq!(host.shell_ui.studio.active_monitor, 1);
+        assert_eq!(host.shell_ui.studio.selected, 1);
+
+        // Same monitor with allow_toggle=false keeps the shell open.
+        host.open_shell_on(1, None, shell_ui::ShellTab::Layout, "Guide", false, true);
+        assert!(host.shell_ui.active, "Guide never closes shell on same monitor");
+
+        // Same monitor with allow_toggle=true preserves toggle-close behavior.
+        host.open_shell_on(1, Some(1), shell_ui::ShellTab::Layout, "Ctrl+Alt+E", true, false);
+        assert!(!host.shell_ui.active, "same monitor with allow_toggle=true closes shell");
+    }

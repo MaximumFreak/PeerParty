@@ -201,6 +201,41 @@ impl SessionHost {
         allow_toggle: bool,
         from_guide: bool,
     ) {
+        if self.shell_ui.active {
+            let mon_count = self.compositor.as_ref().map_or(1, |c| c.monitors().len().max(1));
+            let target_mon = target_mon.min(mon_count.saturating_sub(1));
+            let retarget_layout = tab == shell_ui::ShellTab::Layout
+                && target_mon != self.shell_ui.studio.active_monitor;
+            if self.shell_ui.tab == tab {
+                if retarget_layout {
+                    self.shell_ui.studio.active_monitor = target_mon;
+                    self.shell_ui.studio.sync_selected_to_monitor(mon_count);
+                    let host_mon = self.shell_monitor.unwrap_or(0).min(mon_count.saturating_sub(1));
+                    if let Some(c) = self.compositor.as_mut() {
+                        c.set_stage_monitor_on(host_mon, (target_mon != host_mon).then_some(target_mon), &self.instances);
+                    }
+                    self.shell_ui.mark_dirty();
+                    crate::launch::shell_note(&format!("shell: retargeted Layout tab to monitor {target_mon} via {why}"));
+                } else if allow_toggle {
+                    self.close_shell(why);
+                } else {
+                    crate::launch::shell_note(&format!("shell: {why} pressed while already open on {} tab (kept open; Guide never closes shell)", tab.label()));
+                }
+            } else {
+                crate::launch::shell_note(&format!("shell: switched tab {} -> {} via {why}", self.shell_ui.tab.label(), tab.label()));
+                self.shell_ui.tab = tab;
+                if retarget_layout {
+                    self.shell_ui.studio.active_monitor = target_mon;
+                    self.shell_ui.studio.sync_selected_to_monitor(mon_count);
+                    let host_mon = self.shell_monitor.unwrap_or(0).min(mon_count.saturating_sub(1));
+                    if let Some(c) = self.compositor.as_mut() {
+                        c.set_stage_monitor_on(host_mon, (target_mon != host_mon).then_some(target_mon), &self.instances);
+                    }
+                }
+                self.shell_ui.mark_dirty();
+            }
+            return;
+        }
         let Some((target_mon, mon_bounds, slots)) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| {
             let mons = c.monitors();
             let clamped = target_mon.min(mons.len().saturating_sub(1));
@@ -209,19 +244,6 @@ impl SessionHost {
             return;
         };
         if slots.is_empty() {
-            return;
-        }
-        if self.shell_ui.active {
-            if self.shell_ui.tab == tab {
-                if allow_toggle {
-                    self.close_shell(why);
-                } else {
-                    crate::launch::shell_note(&format!("shell: {why} pressed while already open on {} tab (kept open; Guide never closes shell)", tab.label()));
-                }
-            } else {
-                crate::launch::shell_note(&format!("shell: switched tab {} -> {} via {why}", self.shell_ui.tab.label(), tab.label()));
-                self.shell_ui.tab = tab;
-            }
             return;
         }
         self.shell_monitor = Some(target_mon);
@@ -360,6 +382,10 @@ impl SessionHost {
         let rect = Rect { left: bounds.x, top: bounds.y, right: bounds.x.saturating_add(w), bottom: bounds.y.saturating_add(h) };
         let pad = self.studio_pad();
         self.layout_studio.open(slots, self.focus, self.studio_sync(), rect, self.prefs.overlay_scale, pad);
+        #[cfg(unix)]
+        {
+            self.studio_last_unix_mon = None;
+        }
         for i in 0..self.panes.len() {
             if self.panes[i].visible {
                 self.hide(i);
@@ -381,6 +407,17 @@ impl SessionHost {
         if let Some(c) = self.compositor.as_ref() {
             let active_mon = self.layout_studio.active_monitor.min(c.monitors().len().saturating_sub(1));
             c.clear_overlay_ui(active_mon);
+            #[cfg(unix)]
+            if let Some(prev_mon) = self.studio_last_unix_mon.take()
+                && prev_mon != active_mon
+            {
+                c.set_overlay_pixels(prev_mon, None);
+            }
+        } else {
+            #[cfg(unix)]
+            {
+                self.studio_last_unix_mon = None;
+            }
         }
         self.nav.keys_down = [true; 4];
         self.update_capture();
@@ -480,6 +517,16 @@ impl SessionHost {
         };
         let pad = self.studio_pad();
         let active_mon = self.layout_studio.active_monitor.min(monitor_count.saturating_sub(1));
+        #[cfg(unix)]
+        if let Some(prev_mon) = self.studio_last_unix_mon
+            && prev_mon != active_mon
+        {
+            if let Some(c) = self.compositor.as_ref() {
+                c.set_overlay_pixels(prev_mon, None);
+            }
+            self.studio_last_unix_mon = None;
+            self.layout_studio.mark_dirty();
+        }
         let use_gpu = self.compositor.as_ref().is_some_and(|c| c.supports_gpu_overlay(active_mon));
         let actions = if use_gpu {
             let (actions, frame) = self.layout_studio.tick_gpu(rect, self.prefs.overlay_scale, self.started.elapsed().as_secs_f64(), pad, &info);
@@ -492,10 +539,27 @@ impl SessionHost {
         } else {
             let acts = self.layout_studio.tick(rect, self.prefs.overlay_scale, self.started.elapsed().as_secs_f64(), pad, &info);
             #[cfg(unix)]
-            if let Some(ov) = self.layout_studio.canvas_overlay_rgba()
-                && let Some(c) = self.compositor.as_ref()
             {
-                c.set_overlay_pixels(active_mon, Some(ov));
+                let target_mon = self.layout_studio.active_monitor.min(monitor_count.saturating_sub(1));
+                if let Some(prev_mon) = self.studio_last_unix_mon
+                    && prev_mon != target_mon
+                {
+                    if let Some(c) = self.compositor.as_ref() {
+                        c.set_overlay_pixels(prev_mon, None);
+                    }
+                    self.studio_last_unix_mon = None;
+                    self.layout_studio.mark_dirty();
+                }
+                if target_mon != active_mon {
+                    // Monitor changed mid-tick (e.g., pressing `M`); redraw next tick against
+                    // the new monitor's bounds and avoid uploading old-monitor pixels to it.
+                    self.layout_studio.mark_dirty();
+                } else if let Some(ov) = self.layout_studio.take_overlay_pixels()
+                    && let Some(c) = self.compositor.as_ref()
+                {
+                    c.set_overlay_pixels(target_mon, Some(ov));
+                    self.studio_last_unix_mon = Some(target_mon);
+                }
             }
             acts
         };

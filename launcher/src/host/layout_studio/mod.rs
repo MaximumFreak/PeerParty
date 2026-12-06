@@ -277,6 +277,13 @@ pub struct LayoutStudio {
     cursor_icon: egui::CursorIcon,
     /// Settle deadline after a layout commit/preset before showing the fixed-resolution notice.
     notice_due: Option<Instant>,
+    /// Cached premultiplied RGBA8 snapshot for the Linux Vulkan compositor overlay.
+    #[cfg(unix)]
+    overlay_rgba: Option<std::sync::Arc<super::vkblit::OverlayPixels>>,
+    /// Set whenever the software canvas is redrawn or invalidated so `take_overlay_pixels`
+    /// only triggers a Vulkan upload on actual changes.
+    #[cfg(unix)]
+    overlay_dirty: bool,
     pub last_frame: Instant,
     pub dirty: bool,
 }
@@ -358,6 +365,10 @@ impl LayoutStudio {
             gpu_pointer_shown: false,
             cursor_icon: egui::CursorIcon::Default,
             notice_due: None,
+            #[cfg(unix)]
+            overlay_rgba: None,
+            #[cfg(unix)]
+            overlay_dirty: false,
             last_frame: now,
             dirty: true,
         }
@@ -398,6 +409,11 @@ impl LayoutStudio {
         self.fit(w, h, ppp);
         self.cursor = pos2(w as f32 / 2.0 / ppp, h as f32 / 2.0 / ppp);
         self.dirty = true;
+        #[cfg(unix)]
+        {
+            self.overlay_rgba = None;
+            self.overlay_dirty = false;
+        }
         self.render.invalidate();
     }
 
@@ -412,8 +428,22 @@ impl LayoutStudio {
         self.pad_mode = PadMode::Browse;
         self.pad_moving = false;
         self.notice_due = None;
+        #[cfg(unix)]
+        {
+            self.overlay_rgba = None;
+            self.overlay_dirty = false;
+        }
         if let Some(w) = self.window.as_mut() {
             w.hide();
+        }
+    }
+
+    /// Marks Layout Studio dirty so the next tick redraws and re-arms the Linux overlay upload.
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+        #[cfg(unix)]
+        {
+            self.overlay_dirty = true;
         }
     }
 
@@ -444,6 +474,11 @@ impl LayoutStudio {
             self.render.resize(w, h);
             self.render.invalidate();
             self.dirty = true;
+            #[cfg(unix)]
+            {
+                self.overlay_rgba = None;
+                self.overlay_dirty = false;
+            }
         }
     }
 
@@ -451,11 +486,10 @@ impl LayoutStudio {
         vec2(self.render.canvas.w as f32 / self.ppp, self.render.canvas.h as f32 / self.ppp)
     }
 
-    /// Software-rasterized premultiplied RGBA8 snapshot of the studio canvas (used by
+    /// Premultiplied RGBA8 snapshot built from the software canvas (used by
     /// the Linux Vulkan compositor to composite Layout Studio directly onto the swap chain).
     #[cfg(unix)]
-    pub fn canvas_overlay_rgba(&self) -> Option<std::sync::Arc<super::vkblit::OverlayPixels>> {
-        let c = &self.render.canvas;
+    fn build_overlay_rgba(c: &super::raster::Canvas) -> Option<std::sync::Arc<super::vkblit::OverlayPixels>> {
         if c.w == 0 || c.h == 0 || c.px.len() != c.w * c.h {
             return None;
         }
@@ -468,6 +502,18 @@ impl LayoutStudio {
             rgba.extend_from_slice(&[r, g, b, a]);
         }
         Some(std::sync::Arc::new(super::vkblit::OverlayPixels { width: c.w as u32, height: c.h as u32, rgba }))
+    }
+
+    /// Returns the cached premultiplied RGBA8 overlay pixels only when the software canvas
+    /// was redrawn or invalidated since the last call, avoiding per-tick CPU swizzling and
+    /// full-screen Vulkan re-uploads while idle on Linux/SteamOS.
+    #[cfg(unix)]
+    pub fn take_overlay_pixels(&mut self) -> Option<std::sync::Arc<super::vkblit::OverlayPixels>> {
+        if !self.overlay_dirty {
+            return None;
+        }
+        self.overlay_dirty = false;
+        self.overlay_rgba.clone()
     }
 
     /// Runs one interactive tick of Layout Studio. When `gpu_layer` is `Some`, skips CPU
@@ -738,6 +784,11 @@ impl LayoutStudio {
             self.render.pointer_on(&self.ctx, self.cursor, self.ppp, self.cursor_icon, &mut rects);
         }
         if !rects.is_empty() {
+            #[cfg(unix)]
+            {
+                self.overlay_rgba = Self::build_overlay_rgba(&self.render.canvas);
+                self.overlay_dirty = self.overlay_rgba.is_some();
+            }
             if self.window.is_none() {
                 self.window = window::Layered::new();
             }

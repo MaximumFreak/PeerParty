@@ -430,3 +430,29 @@ fn set_active_monitor_syncs_selected_pane_to_target_monitor() {
     assert_eq!(studio.active_monitor, 0);
     assert_eq!(studio.selected, 0);
 }
+
+#[cfg(unix)]
+#[test]
+fn take_overlay_pixels_returns_none_while_idle_until_marked_dirty() {
+    let mut studio = LayoutStudio::new();
+    assert!(studio.take_overlay_pixels().is_none());
+
+    let mut canvas = crate::host::raster::Canvas::new(2, 2);
+    canvas.px.fill(0xFF_11_22_33); // ARGB: A=FF, R=11, G=22, B=33
+    let built = LayoutStudio::build_overlay_rgba(&canvas).expect("2x2 overlay");
+    assert_eq!((built.width, built.height), (2, 2));
+    assert_eq!(&built.rgba[0..4], &[0x11, 0x22, 0x33, 0xFF]);
+
+    studio.overlay_rgba = Some(built);
+    studio.overlay_dirty = true;
+    assert!(studio.take_overlay_pixels().is_some(), "first take yields updated overlay");
+    assert!(studio.take_overlay_pixels().is_none(), "idle second take avoids redundant upload");
+
+    studio.mark_dirty();
+    assert!(studio.take_overlay_pixels().is_some(), "mark_dirty re-arms overlay upload");
+    assert!(studio.take_overlay_pixels().is_none(), "subsequent idle take returns None again");
+
+    // Canvas resize via fit() invalidates the cached overlay until the next draw.
+    studio.fit(4, 4, 1.0);
+    assert!(studio.take_overlay_pixels().is_none(), "fit invalidates stale cached overlay");
+}
