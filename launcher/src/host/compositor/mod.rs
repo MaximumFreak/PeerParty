@@ -116,6 +116,8 @@ pub struct CompositorWindow {
     #[cfg(unix)]
     monitor_refresh_hz: Vec<u32>,
     #[cfg(unix)]
+    refresh_hz_changed: bool,
+    #[cfg(unix)]
     cached_pixels: Vec<(Option<Arc<crate::host::ring::RingBlock>>, Option<Arc<crate::host::ring::PixelFrames>>)>,
     #[cfg(unix)]
     unix_toast_keys: Vec<Option<u64>>,
@@ -171,6 +173,8 @@ impl CompositorWindow {
             outputs: (0..n_mon).map(|_| None).collect(),
             #[cfg(unix)]
             monitor_refresh_hz: vec![60; n_mon],
+            #[cfg(unix)]
+            refresh_hz_changed: false,
             #[cfg(unix)]
             cached_pixels: Vec::new(),
             #[cfg(unix)]
@@ -569,14 +573,18 @@ impl CompositorWindow {
             }
             #[cfg(unix)]
             if fresh_hz.iter().any(Option::is_some) {
-                self.monitor_refresh_hz = fresh_hz
+                let next_hz: Vec<u32> = fresh_hz
                     .iter()
                     .enumerate()
                     .map(|(i, hz)| hz.unwrap_or_else(|| self.monitor_refresh_hz.get(i).copied().unwrap_or(60)))
                     .collect();
-                for (m, win) in self.outputs.iter().enumerate() {
-                    if let Some(w) = win {
-                        w.set_refresh_hz(self.monitor_refresh_hz.get(m).copied().unwrap_or(60));
+                if next_hz != self.monitor_refresh_hz {
+                    self.monitor_refresh_hz = next_hz;
+                    self.refresh_hz_changed = true;
+                    for (m, win) in self.outputs.iter().enumerate() {
+                        if let Some(w) = win {
+                            w.set_refresh_hz(self.monitor_refresh_hz.get(m).copied().unwrap_or(60));
+                        }
                     }
                 }
             }
@@ -785,6 +793,25 @@ impl CompositorWindow {
         self.last_monitor_remap.take()
     }
 
+    /// Drains whether any monitor's refresh rate changed in place (without a bounds or
+    /// topology change) during the most recent monitor reconciliation (e.g. Steam Deck
+    /// Quick Access Menu 90 Hz -> 40 Hz).
+    pub fn take_refresh_hz_changed(&mut self) -> bool {
+        #[cfg(unix)]
+        {
+            std::mem::take(&mut self.refresh_hz_changed)
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
+
+    #[cfg(test)]
+    pub fn stage_monitor(&self) -> Option<usize> {
+        self.stage_monitor
+    }
+
     /// Pins (or unpins) the monitor currently hosting `ShellUi` so moving its last pane
     /// away in Layout Studio never closes the active Shell window and traps input.
     pub fn set_shell_host_monitor(&mut self, monitor: Option<usize>) {
@@ -822,6 +849,29 @@ impl CompositorWindow {
     /// Bounds of the monitor hosting copy `i`.
     pub fn pane_bounds(&self, i: usize) -> MonitorBounds {
         self.monitor_bounds(self.pane_monitor(i))
+    }
+
+    /// Refresh rate (Hz) of monitor `mon` (clamped to `30..=360` on Unix; `60` elsewhere).
+    pub fn monitor_refresh_hz(&self, mon: usize) -> u32 {
+        #[cfg(unix)]
+        {
+            self.monitor_refresh_hz
+                .get(mon)
+                .copied()
+                .or_else(|| self.monitor_refresh_hz.first().copied())
+                .unwrap_or(60)
+                .clamp(30, 360)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = mon;
+            60
+        }
+    }
+
+    /// Refresh rate (Hz) of the monitor hosting copy `i`.
+    pub fn pane_refresh_hz(&self, i: usize) -> u32 {
+        self.monitor_refresh_hz(self.pane_monitor(i))
     }
 
     /// Each copy's pane in its hosting monitor's client area (what the games are told the size of).

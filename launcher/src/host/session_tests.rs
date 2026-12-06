@@ -979,3 +979,96 @@
         #[cfg(unix)]
         assert!(input::is_captured_on(0) && !input::is_captured_on(1));
     }
+
+    /// Pressing `Ctrl+Alt+E` (`open_layout_studio()`) while `ShellUi` is open routes
+    /// through `open_shell_on()` so cross-monitor focus switches to `Layout` and retargets
+    /// `active_monitor` + `stage_monitor`, while pressing it again for the same monitor
+    /// closes the shell cleanly.
+    #[test]
+    fn open_layout_studio_retargets_cross_monitor_and_toggles_same_monitor() {
+        let _guard = InputTestGuard::lock();
+        let mut host = multi_monitor_session();
+        let slots = host.compositor.as_ref().unwrap().slots().to_vec();
+        host.shell_ui.open(
+            shell_ui::ShellTab::Players,
+            slots,
+            StudioSync::Full,
+            false,
+            (1920, 1080),
+            1.0,
+            1.0,
+            None,
+            0,
+            true,
+        );
+        host.shell_monitor = Some(0);
+        host.shell_ui.studio.active_monitor = 0;
+
+        // 1. Shell open on Monitor 0 (Players tab), focus on Monitor 1 -> switches to Layout
+        //    and retargets active_monitor + compositor stage_monitor to Monitor 1.
+        host.focus = 1;
+        host.open_layout_studio();
+        assert!(host.shell_ui.is_visible(), "shell stays open on tab switch + retarget");
+        assert_eq!(host.shell_ui.tab, shell_ui::ShellTab::Layout);
+        assert_eq!(host.shell_ui.studio.active_monitor, 1);
+        assert_eq!(host.compositor.as_ref().unwrap().stage_monitor(), Some(1));
+
+        // 2. Shell already open on Layout viewing Monitor 0, focus on Monitor 1 -> retargets
+        //    to Monitor 1 instead of closing.
+        host.shell_ui.studio.active_monitor = 0;
+        host.compositor.as_mut().unwrap().set_stage_monitor_on(0, None, &host.instances);
+        host.open_layout_studio();
+        assert!(host.shell_ui.is_visible(), "cross-monitor Ctrl+Alt+E on Layout must retarget, not close");
+        assert_eq!(host.shell_ui.studio.active_monitor, 1);
+        assert_eq!(host.compositor.as_ref().unwrap().stage_monitor(), Some(1));
+
+        // 3. Pressing again with focus on the already-targeted Monitor 1 -> toggles closed.
+        host.open_layout_studio();
+        assert!(!host.shell_ui.is_visible(), "same-monitor Ctrl+Alt+E on Layout closes shell");
+    }
+
+    /// `sync_all_fps_caps()` paces each copy's fractional VSync divisor to its own hosting
+    /// monitor's refresh rate and updates immediately when a pane moves to a different Hz monitor.
+    #[test]
+    fn sync_all_fps_caps_paces_each_copy_to_its_hosting_monitor_hz() {
+        let mut host = multi_monitor_session();
+        let mons = host.compositor.as_ref().unwrap().monitors().to_vec();
+        host.compositor.as_mut().unwrap().seed_monitor_names(&[
+            MonitorInfo { bounds: mons[0], name: "eDP-1".into(), refresh_hz: 90, primary: true },
+            MonitorInfo { bounds: mons[1], name: "HDMI-A-1".into(), refresh_hz: 60, primary: false },
+        ]);
+        let base_pid = std::process::id();
+        for (i, inst) in host.instances.iter_mut().enumerate() {
+            inst.pid = base_pid.wrapping_add(i as u32 + 100);
+            inst.ring = super::ring::RingBlock::create_file(&std::env::temp_dir(), inst.pid);
+        }
+        host.sync_frames = true;
+        host.fps_cap = crate::launch::FpsCap::Divisor(2);
+        host.sync_all_fps_caps();
+
+        let r0 = host.instances[0].ring.as_ref().expect("ring 0").clone();
+        let r1 = host.instances[1].ring.as_ref().expect("ring 1").clone();
+        #[cfg(unix)]
+        {
+            use peerparty_protocol::session::NormRect;
+
+            assert_eq!(r0.header().pace_us(), 1_000_000 * 2 / 90, "Pane 0 on 90 Hz Deck");
+            assert_eq!(r1.header().pace_us(), 1_000_000 * 2 / 60, "Pane 1 on 60 Hz TV");
+
+            // Move Pane 0 onto Monitor 1 (60 Hz) and re-sync -> pace_us updates to 60 Hz.
+            let mut s0 = PaneSlot::new(NormRect { x: 0, y: 0, w: 5_000, h: 10_000 });
+            s0.monitor = 1;
+            let mut s1 = PaneSlot::new(NormRect { x: 5_000, y: 0, w: 5_000, h: 10_000 });
+            s1.monitor = 1;
+            let mut s2 = PaneSlot::new(NormRect::FULL);
+            s2.monitor = 0;
+            host.compositor.as_mut().unwrap().set_layout(LayoutPreset::Slots(vec![s0, s1, s2]));
+            host.sync_all_fps_caps();
+            assert_eq!(r0.header().pace_us(), 1_000_000 * 2 / 60, "Pane 0 moved to 60 Hz TV");
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(r0.header().sync_divisor(), 2);
+            assert_eq!(r1.header().sync_divisor(), 2);
+        }
+    }

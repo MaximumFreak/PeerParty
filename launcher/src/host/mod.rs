@@ -727,6 +727,21 @@ impl SessionHost {
             .any(|(i, inst)| !inst.gone && self.compositor.as_ref().is_none_or(|c| c.pane_monitor(i) == target_mon))
     }
 
+    /// Refresh rate (Hz) of the monitor hosting copy `i` (`60` if no compositor).
+    pub(super) fn pane_refresh_hz(&self, i: usize) -> u32 {
+        self.compositor.as_ref().map_or(60, |c| c.pane_refresh_hz(i))
+    }
+
+    /// Re-applies the active FPS cap / VSync divisor to every running copy using its
+    /// hosting monitor's current refresh rate.
+    pub(super) fn sync_all_fps_caps(&self) {
+        for (i, inst) in self.instances.iter().enumerate() {
+            if !inst.gone {
+                inst.set_fps_cap(self.fps_cap, self.sync_frames, self.pane_refresh_hz(i));
+            }
+        }
+    }
+
 }
 
 /// Whether to draw the overlay inside the game's frames rather than in a window over

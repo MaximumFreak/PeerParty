@@ -413,7 +413,8 @@ impl SessionHost {
 
     /// Opens the live Layout Studio inside the Unified Zoom-Out Shell (`Layout` tab).
     pub(super) fn open_layout_studio(&mut self) {
-        if let Some(target_mon) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| c.pane_monitor(self.focus)) {
+        if self.shell_ui.active || self.compositor.as_ref().is_some_and(|c| c.hwnd() != 0) {
+            let target_mon = self.compositor.as_ref().map_or(0, |c| c.pane_monitor(self.focus));
             self.open_shell_on(target_mon, Some(self.focus), shell_ui::ShellTab::Layout, "Ctrl+Alt+E", true, false);
             return;
         }
@@ -678,9 +679,9 @@ impl SessionHost {
                     if let Some(c) = self.compositor.as_mut() {
                         c.set_sync_interval(interval);
                     }
-                    for inst in &self.instances {
+                    for (i, inst) in self.instances.iter().enumerate() {
                         inst.set_sync(on);
-                        inst.set_fps_cap(self.fps_cap, on);
+                        inst.set_fps_cap(self.fps_cap, on, self.pane_refresh_hz(i));
                     }
                     let msg = match mode {
                         StudioSync::Full => "session: VSync set to full display refresh",

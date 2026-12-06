@@ -310,9 +310,7 @@ impl SessionHost {
                     if let Some(c) = self.compositor.as_mut() {
                         c.set_sync_interval(interval);
                     }
-                    for inst in &self.instances {
-                        inst.set_fps_cap(self.fps_cap, self.sync_frames);
-                    }
+                    self.sync_all_fps_caps();
                     let label = if cap == 0 { "Auto".to_string() } else { format!("{cap} FPS") };
                     self.cur().send(&HostMsg::Note { text: format!("session: FPS cap updated to {label}") });
                     self.toast_other_monitors("FPS cap updated", label);
@@ -441,9 +439,9 @@ impl SessionHost {
                 if let Some(c) = self.compositor.as_mut() {
                     c.set_sync_interval(interval);
                 }
-                for inst in &self.instances {
+                for (i, inst) in self.instances.iter().enumerate() {
                     inst.set_sync(on);
-                    inst.set_fps_cap(self.fps_cap, on);
+                    inst.set_fps_cap(self.fps_cap, on, self.pane_refresh_hz(i));
                 }
                 let msg = match mode {
                     StudioSync::Full => "session: VSync set to full display refresh",
