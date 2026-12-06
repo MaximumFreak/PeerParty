@@ -7,7 +7,7 @@
 //!
 //! PeerParty never downloads a program itself: an app that fetches an exe and starts it
 //! is what antivirus heuristics call a downloader. "Download" opens the release's
-//! platform asset (`peerparty.exe` on Windows, `peerparty-linux-x86_64.tar.gz` on Linux)
+//! platform asset (`peerparty.exe` on Windows, `PeerParty-x86_64.AppImage` on Linux)
 //! in the browser, which scans and saves it like any download. The window then finds it
 //! in the Downloads folder (or is shown where it was saved) and checks it matches the
 //! release's size and SHA-256:
@@ -15,7 +15,7 @@
 //! - the SHA-256 GitHub publishes for the asset (the `digest` in the releases API, read
 //!   over HTTPS), or, for a release without one,
 //! - the one in a plain checksum file published beside it (`peerparty.exe.sha256`,
-//!   `peerparty-linux-x86_64.tar.gz.sha256`, `peerparty-release.txt` or `SHA256SUMS`,
+//!   `PeerParty-x86_64.AppImage.sha256`, `peerparty-release.txt` or `SHA256SUMS`,
 //!   core/src/release.rs), fetched from GitHub over HTTPS.
 //!
 //! A release with neither is announced but not installed from the window, which says so.
@@ -25,9 +25,9 @@
 //! On "Install and restart":
 //! - Windows renames the running exe to `peerparty.exe.old`, copies the new one into its
 //!   place and starts it with `--updated`, putting the old one back if any step fails.
-//! - Linux extracts the verified `.tar.gz` into a staging folder beside the running
-//!   binary, checks the ELF magic (and optional sibling `peerparty.exe` for Proton),
-//!   atomically swaps them in, sets `0755`, and starts the new binary with `--updated`.
+//! - Linux verifies the ELF AppImage, stages a copy beside the running AppImage (from
+//!   `$APPIMAGE`, or `current_exe()` when unpacked), sets `0755`, atomically swaps it in,
+//!   and starts the new binary with `--updated`, putting the old one back if any step fails.
 //! The new process deletes the `.old` file.
 //!
 //! A copy that came with another app's add-on (an `extension.yaml` beside it) is the
@@ -55,7 +55,7 @@ const BUILD_SHA: &str = env!("PEERPARTY_BUILD_SHA");
 #[cfg(windows)]
 const ASSET: &str = "peerparty.exe";
 #[cfg(target_os = "linux")]
-const ASSET: &str = "peerparty-linux-x86_64.tar.gz";
+const ASSET: &str = "PeerParty-x86_64.AppImage";
 #[cfg(not(any(windows, target_os = "linux")))]
 const ASSET: &str = "peerparty.exe";
 
@@ -64,7 +64,7 @@ const ASSET: &str = "peerparty.exe";
 #[cfg(windows)]
 const CHECKSUM_FILES: &[&str] = &["peerparty.exe.sha256", "peerparty-release.txt", "SHA256SUMS", "SHA256SUMS.txt"];
 #[cfg(target_os = "linux")]
-const CHECKSUM_FILES: &[&str] = &["peerparty-linux-x86_64.tar.gz.sha256", "SHA256SUMS", "SHA256SUMS.txt"];
+const CHECKSUM_FILES: &[&str] = &["PeerParty-x86_64.AppImage.sha256", "SHA256SUMS", "SHA256SUMS.txt"];
 #[cfg(not(any(windows, target_os = "linux")))]
 const CHECKSUM_FILES: &[&str] = &["peerparty.exe.sha256", "peerparty-release.txt", "SHA256SUMS", "SHA256SUMS.txt"];
 
@@ -441,9 +441,13 @@ pub fn newer(a: &str, b: &str) -> bool {
 /// and its size when GitHub gave one.
 fn verify(r: &Release, file: &Path) -> Result<(), String> {
     let want = r.expected.as_ref().ok_or_else(|| r.why.clone().unwrap_or_else(|| t!("update.cant_check").to_string()))?;
-    let mut head = [0u8; 2];
-    let want_magic: [u8; 2] = if cfg!(target_os = "linux") { [0x1f, 0x8b] } else { *b"MZ" };
-    let is_valid = std::fs::File::open(file).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).is_ok() && head == want_magic;
+    let is_valid = if cfg!(target_os = "linux") {
+        let mut head = [0u8; 4];
+        std::fs::File::open(file).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).is_ok() && head == *b"\x7fELF"
+    } else {
+        let mut head = [0u8; 2];
+        std::fs::File::open(file).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).is_ok() && head == *b"MZ"
+    };
     let (sha, size) = release::sha256_file(file).map_err(|e| format!("{}: {e}", file.display()))?;
     if !is_valid || want.size.is_some_and(|s| s != size) || sha != want.sha256 {
         return Err(t!("update.err_mismatch", file = file.display(), version = r.version));
@@ -452,10 +456,10 @@ fn verify(r: &Release, file: &Path) -> Result<(), String> {
 }
 
 /// A finished, checked download of `r` in the Downloads folder (the browser may have
-/// named it `peerparty (1).exe` or `peerparty-linux-x86_64 (1).tar.gz`).
+/// named it `peerparty (1).exe` or `PeerParty-x86_64 (1).AppImage`).
 fn find_download(r: &Release) -> Option<PathBuf> {
     let want = r.expected.as_ref()?;
-    let suffix = if cfg!(target_os = "linux") { ".tar.gz" } else { ".exe" };
+    let suffix = if cfg!(target_os = "linux") { ".appimage" } else { ".exe" };
     std::fs::read_dir(crate::platform::downloads_dir()?).ok()?.flatten().map(|e| e.path()).find(|p| {
         let name = p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         name.starts_with("peerparty") && name.ends_with(suffix) && std::fs::metadata(p).is_ok_and(|md| want.size.is_none_or(|s| s == md.len())) && verify(r, p).is_ok()
@@ -562,100 +566,58 @@ fn swap_in(r: &Release, file: &Path) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
+fn linux_install_target() -> Result<PathBuf, String> {
+    if let Some(appimage) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
+        return Ok(PathBuf::from(appimage));
+    }
+    std::env::current_exe().map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "linux")]
 fn swap_in(r: &Release, file: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
 
     verify(r, file)?;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let dir = exe.parent().ok_or_else(|| "cannot resolve install directory".to_string())?;
+    let target = linux_install_target()?;
+    let dir = target.parent().ok_or_else(|| "cannot resolve install directory".to_string())?;
     let cant = |e: std::io::Error| t!("update.err_replace", folder = dir.display(), error = e, file = file.display());
 
-    let stage = dir.join(format!(".peerparty-update-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&stage);
-    std::fs::create_dir_all(&stage).map_err(cant)?;
+    let staged = dir.join(format!(".peerparty-update-{}", std::process::id()));
+    let _ = std::fs::remove_file(&staged);
+    if let Err(e) = std::fs::copy(file, &staged) {
+        let _ = std::fs::remove_file(&staged);
+        return Err(cant(e));
+    }
+    if verify(r, &staged).is_err() {
+        let _ = std::fs::remove_file(&staged);
+        return Err(t!("update.err_copy").into());
+    }
+    if let Err(e) = std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)) {
+        let _ = std::fs::remove_file(&staged);
+        return Err(cant(e));
+    }
 
-    let res = (|| -> Result<(), String> {
-        let out = std::process::Command::new("tar")
-            .args(["-xzf"])
-            .arg(file)
-            .args(["-C"])
-            .arg(&stage)
-            .args(["--no-same-owner", "--no-same-permissions"])
-            .output()
-            .map_err(|e| format!("tar failed: {e}"))?;
-        if !out.status.success() {
-            return Err(format!("tar exited with {}: {}", out.status, String::from_utf8_lossy(&out.stderr).trim()));
-        }
-
-        let new_bin = [stage.join("peerparty-linux-x86_64/peerparty"), stage.join("peerparty")]
-            .into_iter()
-            .find(|p| p.symlink_metadata().is_ok_and(|m| m.file_type().is_file()))
-            .ok_or_else(|| t!("update.err_copy").to_string())?;
-        let mut elf = [0u8; 4];
-        let is_elf = std::fs::File::open(&new_bin).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut elf)).is_ok() && elf == *b"\x7fELF";
-        if !is_elf {
-            return Err(t!("update.err_copy").to_string());
-        }
-        std::fs::set_permissions(&new_bin, std::fs::Permissions::from_mode(0o755)).map_err(cant)?;
-
-        let new_win = [stage.join("peerparty-linux-x86_64/peerparty.exe"), stage.join("peerparty.exe")]
-            .into_iter()
-            .find(|p| p.symlink_metadata().is_ok_and(|m| m.file_type().is_file()));
-        if let Some(ref w) = new_win {
-            let mut mz = [0u8; 2];
-            let is_mz = std::fs::File::open(w).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut mz)).is_ok() && mz == *b"MZ";
-            if !is_mz {
-                return Err(t!("update.err_copy").to_string());
-            }
-            let _ = std::fs::set_permissions(w, std::fs::Permissions::from_mode(0o755));
-        }
-
-        let old = old_path(&exe);
-        let _ = std::fs::remove_file(&old);
-        std::fs::rename(&exe, &old).map_err(cant)?;
-
-        let win_dest = dir.join("peerparty.exe");
-        let win_old = old_path(&win_dest);
-        let mut swapped_win = false;
-        let back = |swapped_win: bool| {
-            let _ = std::fs::remove_file(&exe);
-            let _ = std::fs::rename(&old, &exe);
-            if swapped_win {
-                let _ = std::fs::remove_file(&win_dest);
-                let _ = std::fs::rename(&win_old, &win_dest);
-            }
-        };
-
-        if let Err(e) = std::fs::rename(&new_bin, &exe) {
-            back(false);
-            return Err(cant(e));
-        }
-        if let Some(ref w) = new_win {
-            let _ = std::fs::remove_file(&win_old);
-            let had_win = win_dest.is_file();
-            if had_win {
-                let _ = std::fs::rename(&win_dest, &win_old);
-            }
-            if let Err(e) = std::fs::rename(w, &win_dest) {
-                back(had_win);
-                return Err(cant(e));
-            }
-            swapped_win = had_win;
-            if !had_win {
-                let _ = std::fs::remove_file(&win_old);
-            }
-        }
-        if let Err(e) = std::process::Command::new(&exe).arg("--updated").spawn() {
-            back(swapped_win);
-            return Err(t!("update.err_start", error = e));
-        }
-        let _ = std::fs::remove_file(&win_old);
-        let _ = std::fs::remove_file(file);
-        Ok(())
-    })();
-
-    let _ = std::fs::remove_dir_all(&stage);
-    res
+    let old = old_path(&target);
+    let _ = std::fs::remove_file(&old);
+    if let Err(e) = std::fs::rename(&target, &old) {
+        let _ = std::fs::remove_file(&staged);
+        return Err(cant(e));
+    }
+    let back = || {
+        let _ = std::fs::remove_file(&target);
+        let _ = std::fs::rename(&old, &target);
+    };
+    if let Err(e) = std::fs::rename(&staged, &target) {
+        let _ = std::fs::remove_file(&staged);
+        back();
+        return Err(cant(e));
+    }
+    if let Err(e) = std::process::Command::new(&target).arg("--updated").spawn() {
+        back();
+        return Err(t!("update.err_start", error = e));
+    }
+    let _ = std::fs::remove_file(file);
+    Ok(())
 }
 
 fn old_path(exe: &Path) -> PathBuf {
@@ -668,6 +630,9 @@ fn old_path(exe: &Path) -> PathBuf {
 /// still be closing; a game started from it keeps it until the game ends, and then the
 /// next start deletes it).
 pub fn clean_up() {
+    #[cfg(target_os = "linux")]
+    let Ok(exe) = linux_install_target() else { return };
+    #[cfg(not(target_os = "linux"))]
     let Ok(exe) = std::env::current_exe() else { return };
     let old = old_path(&exe);
     if !old.exists() {
@@ -696,11 +661,11 @@ mod tests {
     use super::*;
 
     fn sample_bytes() -> &'static [u8] {
-        if cfg!(target_os = "linux") { b"\x1f\x8btar" } else { b"MZexe" }
+        if cfg!(target_os = "linux") { b"\x7fELF\x02" } else { b"MZexe" }
     }
 
     fn sample_ext() -> &'static str {
-        if cfg!(target_os = "linux") { ".tar.gz" } else { ".exe" }
+        if cfg!(target_os = "linux") { ".AppImage" } else { ".exe" }
     }
 
     #[test]
