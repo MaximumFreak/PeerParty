@@ -628,6 +628,7 @@ struct Shared {
     want: Mutex<(u64, Vec<Want>)>,
     live: Mutex<Vec<bool>>,
     overlay: Mutex<(u64, Option<Arc<OverlayPixels>>)>,
+    toast: Mutex<(u64, Option<Arc<OverlayPixels>>)>,
     stage: Mutex<(u64, Option<((u32, u32), [f32; 4])>)>,
     bounds: Mutex<MonitorBounds>,
     pending_bounds: Mutex<Option<MonitorBounds>>,
@@ -658,6 +659,7 @@ impl LinuxWindow {
             want: Mutex::new((0, Vec::new())),
             live: Mutex::new(Vec::new()),
             overlay: Mutex::new((0, None)),
+            toast: Mutex::new((0, None)),
             stage: Mutex::new((0, None)),
             bounds: Mutex::new(bounds),
             pending_bounds: Mutex::new(None),
@@ -721,6 +723,12 @@ impl LinuxWindow {
         let mut ov = lock(&self.shared.overlay);
         ov.0 = ov.0.wrapping_add(1);
         ov.1 = overlay;
+    }
+
+    /// Sets or clears the lightweight corner-toast fallback layer drawn when no full
+    /// `ShellUi`, `LayoutStudio`, or Compact Overlay (`overlay`) is active on this window.
+    pub fn set_toast_pixels(&self, toast: Option<Arc<OverlayPixels>>) {
+        set_shared_toast_pixels(&self.shared, toast);
     }
 
     /// Sets or clears the zoomed-out stage viewport transform for Layer 1 panes without
@@ -1174,8 +1182,10 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
     let mut wants: Vec<Want> = Vec::new();
     let mut seen = u64::MAX;
     let mut ov_seen = 0u64;
+    let mut toast_seen = 0u64;
     let mut stage_seen = 0u64;
     let mut cur_overlay: Option<Arc<OverlayPixels>> = None;
+    let mut cur_toast: Option<Arc<OverlayPixels>> = None;
     let mut cur_stage: Option<((u32, u32), [f32; 4])> = None;
     let mut takes: Vec<Option<(usize, u32)>> = Vec::new();
     let mut dirty = true;
@@ -1383,13 +1393,23 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
             swap = make_swap(&b, &f, surface, size, cur_sync, swap.take());
             dirty = true;
         }
-        // Check for updated Layout Studio / Overlay pixels and stage zoom transform.
+        // Check for updated Layout Studio / Overlay pixels, corner-toast fallback, and stage zoom transform.
         {
             let ov = lock(&shared.overlay);
             if ov.0 != ov_seen {
                 ov_seen = ov.0;
                 cur_overlay = ov.1.clone();
                 dirty = true;
+            }
+        }
+        {
+            let t = lock(&shared.toast);
+            if t.0 != toast_seen {
+                toast_seen = t.0;
+                cur_toast = t.1.clone();
+                if cur_overlay.is_none() {
+                    dirty = true;
+                }
             }
         }
         {
@@ -1500,7 +1520,8 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
             })
             .collect();
         let target = s.images[index as usize];
-        let drawn = b.record_with_overlay(target, s.size, UNDEFINED, PRESENT_SRC, &panes, cur_overlay.as_deref(), s.is_rgba);
+        let active_overlay = effective_overlay(cur_overlay.as_deref(), cur_toast.as_deref());
+        let drawn = b.record_with_overlay(target, s.size, UNDEFINED, PRESENT_SRC, &panes, active_overlay, s.is_rgba);
         let rendered = s.rendered[index as usize];
         if !b.submit(s.acquired, rendered) {
             continue;
@@ -1550,6 +1571,23 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
         (x.destroy)(dpy, win);
         (x.close)(dpy);
     }
+}
+
+fn set_shared_toast_pixels(shared: &Shared, toast: Option<Arc<OverlayPixels>>) -> bool {
+    let mut t = lock(&shared.toast);
+    if t.1.is_none() && toast.is_none() {
+        return false;
+    }
+    t.0 = t.0.wrapping_add(1);
+    t.1 = toast;
+    true
+}
+
+/// Resolves the active RGBA overlay layer for Vulkan compositing: a full UI overlay
+/// (`ShellUi`, `LayoutStudio`, or Compact Overlay) always takes precedence over the
+/// lightweight corner-toast fallback.
+fn effective_overlay<'a>(overlay: Option<&'a OverlayPixels>, toast: Option<&'a OverlayPixels>) -> Option<&'a OverlayPixels> {
+    overlay.or(toast)
 }
 
 #[cfg(test)]
@@ -1647,6 +1685,7 @@ mod tests {
             want: Mutex::new((0, Vec::new())),
             live: Mutex::new(Vec::new()),
             overlay: Mutex::new((0, None)),
+            toast: Mutex::new((0, None)),
             stage: Mutex::new((0, None)),
             bounds: Mutex::new(MonitorBounds { x: 1280, y: 40, width: 1920, height: 1080, dpi: 144 }),
             pending_bounds: Mutex::new(None),
@@ -1674,6 +1713,7 @@ mod tests {
             want: Mutex::new((0, Vec::new())),
             live: Mutex::new(Vec::new()),
             overlay: Mutex::new((0, None)),
+            toast: Mutex::new((0, None)),
             stage: Mutex::new((0, None)),
             bounds: Mutex::new(MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 96 }),
             pending_bounds: Mutex::new(None),
@@ -1710,5 +1750,48 @@ mod tests {
         // Replacing an owned pane with live frames keeps the ring active.
         assert!(!should_detach_old_ring(false, false, false, true));
         assert!(!should_detach_old_ring(false, false, true, true));
+    }
+
+    #[test]
+    fn effective_overlay_prefers_full_overlay_over_toast_fallback() {
+        let ov = OverlayPixels { width: 2, height: 1, rgba: vec![1; 8] };
+        let toast = OverlayPixels { width: 1, height: 1, rgba: vec![2; 4] };
+        assert!(effective_overlay(None, None).is_none());
+        assert_eq!(effective_overlay(None, Some(&toast)).map(|p| p.width), Some(1));
+        assert_eq!(effective_overlay(Some(&ov), Some(&toast)).map(|p| p.width), Some(2));
+        assert_eq!(effective_overlay(Some(&ov), None).map(|p| p.width), Some(2));
+    }
+
+    #[test]
+    fn set_shared_toast_pixels_skips_redundant_clear_and_bumps_generation() {
+        let shared = Shared {
+            want: Mutex::new((0, Vec::new())),
+            live: Mutex::new(Vec::new()),
+            overlay: Mutex::new((0, None)),
+            toast: Mutex::new((0, None)),
+            stage: Mutex::new((0, None)),
+            bounds: Mutex::new(MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 96 }),
+            pending_bounds: Mutex::new(None),
+            xid: AtomicU64::new(0),
+            click: Mutex::new(None),
+            session_any_visible: AtomicBool::new(false),
+            hide_cursor: AtomicBool::new(false),
+            idle_hide_cursor: AtomicBool::new(false),
+            sync_interval: AtomicU8::new(1),
+            resized: AtomicBool::new(false),
+            close: AtomicBool::new(false),
+            quit: AtomicBool::new(false),
+        };
+        assert!(!set_shared_toast_pixels(&shared, None));
+        assert_eq!(lock(&shared.toast).0, 0);
+        let toast = Arc::new(OverlayPixels { width: 2, height: 2, rgba: vec![255; 16] });
+        assert!(set_shared_toast_pixels(&shared, Some(toast)));
+        assert_eq!(lock(&shared.toast).0, 1);
+        assert!(lock(&shared.toast).1.is_some());
+        assert!(set_shared_toast_pixels(&shared, None));
+        assert_eq!(lock(&shared.toast).0, 2);
+        assert!(lock(&shared.toast).1.is_none());
+        assert!(!set_shared_toast_pixels(&shared, None));
+        assert_eq!(lock(&shared.toast).0, 2);
     }
 }

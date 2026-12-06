@@ -113,6 +113,8 @@ pub struct CompositorWindow {
     #[cfg(unix)]
     cached_pixels: Vec<(Option<Arc<crate::host::ring::RingBlock>>, Option<Arc<crate::host::ring::PixelFrames>>)>,
     #[cfg(unix)]
+    unix_toast_keys: Vec<Option<u64>>,
+    #[cfg(unix)]
     last_monitor_poll: std::time::Instant,
 }
 
@@ -163,6 +165,8 @@ impl CompositorWindow {
             outputs: (0..n_mon).map(|_| None).collect(),
             #[cfg(unix)]
             cached_pixels: Vec::new(),
+            #[cfg(unix)]
+            unix_toast_keys: vec![None; n_mon],
             #[cfg(unix)]
             last_monitor_poll: std::time::Instant::now(),
         };
@@ -363,6 +367,10 @@ impl CompositorWindow {
         if self.outputs.len() < n_mon {
             self.outputs.resize_with(n_mon, || None);
         }
+        #[cfg(unix)]
+        if self.unix_toast_keys.len() < n_mon {
+            self.unix_toast_keys.resize(n_mon, None);
+        }
         let mut needed = vec![false; n_mon];
         if n_mon > 0 {
             needed[0] = true;
@@ -430,9 +438,14 @@ impl CompositorWindow {
                         }
                     }
                     self.outputs[m] = w;
+                    self.unix_toast_keys[m] = None;
                 }
             } else if !needed[m] && m > 0 && self.outputs[m].is_some() {
                 self.outputs[m] = None;
+                #[cfg(unix)]
+                if let Some(k) = self.unix_toast_keys.get_mut(m) {
+                    *k = None;
+                }
                 for owner in &mut self.pane_owner {
                     if *owner == Some(m) {
                         *owner = None;
@@ -582,6 +595,10 @@ impl CompositorWindow {
                     }
                 }
                 self.outputs[m] = None;
+                #[cfg(unix)]
+                if let Some(k) = self.unix_toast_keys.get_mut(m) {
+                    *k = None;
+                }
                 if !self.recreated_outputs.contains(&m) {
                     self.recreated_outputs.push(m);
                 }
@@ -589,6 +606,10 @@ impl CompositorWindow {
         }
         if self.outputs.len() > new_len {
             self.outputs.truncate(new_len);
+        }
+        #[cfg(unix)]
+        if self.unix_toast_keys.len() > new_len {
+            self.unix_toast_keys.truncate(new_len);
         }
         self.recompute();
         self.sync_outputs();
