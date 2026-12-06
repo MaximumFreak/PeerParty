@@ -361,7 +361,7 @@ impl App {
                 ui.add_space(16.0);
                 // The step scrolls when the window is too short for it (the smallest
                 // window, a large font, a long language); the dots and the buttons stay
-                // where they are. 190 is the card's margins, the dots, the buttons and a
+                // where they are. 220 is the card's margins, the dots, the buttons and a
                 // little air round the card. Each step starts at its top, with a gutter on
                 // the right for the scroll bar. Constant-sum margins keep content width
                 // identical in both forward and backward step transitions.
@@ -371,7 +371,7 @@ impl App {
                 egui::ScrollArea::vertical()
                     .id_salt(("welcome-step", w.step))
                     .max_width(scroll_w)
-                    .max_height((screen.height() - 190.0).max(160.0))
+                    .max_height((screen.height() - 220.0).max(160.0))
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         egui::Frame::new().inner_margin(egui::Margin { left: left_m, right: right_m, top: 0, bottom: 0 }).show(ui, |ui| {
