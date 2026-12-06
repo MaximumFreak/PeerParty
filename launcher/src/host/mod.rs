@@ -501,6 +501,9 @@ struct SessionHost {
     kbm_seen: KbmSeen,
     /// Interactive Layout Studio canvas drawn live over the compositor panes.
     layout_studio: LayoutStudio,
+    /// Last monitor that received standalone `LayoutStudio` overlay pixels on Unix/Vulkan.
+    #[cfg(unix)]
+    studio_last_unix_mon: Option<usize>,
     /// Unified Zoom-Out Top-Tab Shell (`Library` · `Players` · `Settings` | `Layout` · `Inputs` · `Performance`).
     shell_ui: shell_ui::ShellUi,
     /// Which monitor currently hosts `ShellUi` (set in `open_shell_on`, cleared in `finish_shell_close`).
@@ -620,6 +623,8 @@ impl SessionHost {
             kbm_player: Vec::new(),
             kbm_seen: KbmSeen::default(),
             layout_studio: LayoutStudio::new(),
+            #[cfg(unix)]
+            studio_last_unix_mon: None,
             shell_ui: shell_ui::ShellUi::new(UNIFIED_SHELL_MODE.load(std::sync::atomic::Ordering::Acquire)),
             shell_monitor: None,
             shell_invoker: None,

@@ -690,7 +690,14 @@ impl SessionHost {
                 self.shell_ui.mark_dirty();
             }
             if self.layout_studio.active && self.layout_studio.active_monitor == m {
-                self.layout_studio.dirty = true;
+                self.layout_studio.mark_dirty();
+            }
+            #[cfg(unix)]
+            if self.studio_last_unix_mon == Some(m) {
+                self.studio_last_unix_mon = None;
+                if self.layout_studio.active {
+                    self.layout_studio.mark_dirty();
+                }
             }
             if let Some(c) = self.compositor.as_ref() {
                 for (i, p) in self.panes.iter_mut().enumerate() {
