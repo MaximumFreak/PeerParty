@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use peerparty_protocol::input_shm::WM_APP_CURSOR;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{BLACK_BRUSH, ClientToScreen, GetStockObject, HBRUSH, ScreenToClient};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_F4};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetCapture, GetKeyState, ReleaseCapture, SetCapture, VK_F4};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::cursor::{HIDE_POINTER, LAST_MOUSE_MS, POINTER_CHANGED, STILL_MOVES, desired_cursor_at, mono_ms, moved, pointer_over_focused};
@@ -136,10 +136,23 @@ pub(crate) unsafe fn handle_session_msg(h: HWND, m: u32, w: WPARAM, l: LPARAM, w
         }
         WM_KILLFOCUS => {
             if !is_peer_compositor(w) {
+                if wd.is_some_and(|d| crate::host::input::local_fallback_monitor() == Some(d.monitor)) {
+                    crate::host::input::release_local_state();
+                }
                 push_input(ForwardedInput::ReleaseAll);
             }
         }
-        WM_CANCELMODE => push_input(ForwardedInput::ReleaseAll),
+        WM_CANCELMODE => {
+            if wd.is_some_and(|d| crate::host::input::local_fallback_monitor() == Some(d.monitor)) {
+                crate::host::input::release_local_state();
+            }
+            push_input(ForwardedInput::ReleaseAll);
+        }
+        WM_CAPTURECHANGED => {
+            if wd.is_some_and(|d| crate::host::input::local_fallback_monitor() == Some(d.monitor)) {
+                crate::host::input::release_local_state();
+            }
+        }
         WM_ACTIVATE if w & 0xffff == WA_INACTIVE as usize => {
             if !is_peer_compositor(l as usize) {
                 push_input(ForwardedInput::ReleaseAll);
@@ -177,6 +190,35 @@ pub(crate) unsafe fn handle_session_msg(h: HWND, m: u32, w: WPARAM, l: LPARAM, w
                 }
             }
             let monitor = wd.map_or(0, |d| d.monitor);
+            if wd.is_some_and(|d| crate::host::input::local_fallback_monitor() == Some(d.monitor)) {
+                let mut pt = POINT { x, y };
+                unsafe { ClientToScreen(h, &mut pt) };
+                crate::host::input::push_local(crate::host::input::Input::Pos { x: pt.x, y: pt.y });
+                match m {
+                    WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                        unsafe { SetCapture(h) };
+                        crate::host::input::push_local_button(true, true);
+                    }
+                    WM_LBUTTONUP => {
+                        crate::host::input::push_local_button(true, false);
+                        if !crate::host::input::local_buttons_held() && unsafe { GetCapture() } == h {
+                            unsafe { ReleaseCapture() };
+                        }
+                    }
+                    WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => {
+                        unsafe { SetCapture(h) };
+                        crate::host::input::push_local_button(false, true);
+                    }
+                    WM_RBUTTONUP => {
+                        crate::host::input::push_local_button(false, false);
+                        if !crate::host::input::local_buttons_held() && unsafe { GetCapture() } == h {
+                            unsafe { ReleaseCapture() };
+                        }
+                    }
+                    _ => {}
+                }
+                return 0;
+            }
             if m == WM_LBUTTONDOWN
                 && let Some(d) = wd
             {
@@ -186,6 +228,13 @@ pub(crate) unsafe fn handle_session_msg(h: HWND, m: u32, w: WPARAM, l: LPARAM, w
             return 0;
         }
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+            if wd.is_some_and(|d| crate::host::input::local_fallback_monitor() == Some(d.monitor)) {
+                if m == WM_MOUSEWHEEL {
+                    let delta = (w >> 16) as u16 as i16;
+                    crate::host::input::push_local(crate::host::input::Input::Wheel(delta as f32 / 120.0));
+                }
+                return 0;
+            }
             let mut pt = POINT { x: i32::from(l as u16 as i16), y: i32::from((l >> 16) as u16 as i16) };
             unsafe { ScreenToClient(h, &mut pt) };
             let monitor = wd.map_or(0, |d| d.monitor);
@@ -193,6 +242,12 @@ pub(crate) unsafe fn handle_session_msg(h: HWND, m: u32, w: WPARAM, l: LPARAM, w
             return 0;
         }
         WM_KEYDOWN | WM_KEYUP | WM_CHAR => {
+            if wd.is_some_and(|d| crate::host::input::local_fallback_monitor() == Some(d.monitor)) {
+                if m != WM_CHAR && !is_session_chord(w) {
+                    crate::host::input::push_local_key(w as u32, m == WM_KEYDOWN);
+                }
+                return 0;
+            }
             if !is_session_chord(w) {
                 push_input(ForwardedInput::Key { msg: m, w, l });
             }
@@ -201,6 +256,12 @@ pub(crate) unsafe fn handle_session_msg(h: HWND, m: u32, w: WPARAM, l: LPARAM, w
         WM_SYSKEYDOWN | WM_SYSKEYUP => {
             // Keep Alt+F4 working through DefWindowProcW so it triggers WM_CLOSE.
             if w != usize::from(VK_F4) {
+                if wd.is_some_and(|d| crate::host::input::local_fallback_monitor() == Some(d.monitor)) {
+                    if !is_session_chord(w) {
+                        crate::host::input::push_local_key(w as u32, m == WM_SYSKEYDOWN);
+                    }
+                    return 0;
+                }
                 if !is_session_chord(w) {
                     push_input(ForwardedInput::Key { msg: m, w, l });
                 }

@@ -21,7 +21,7 @@ pub(super) fn preset_list(count: usize, monitors: usize) -> Vec<(&'static str, L
     list
 }
 
-pub(super) fn slot_monitor(slot: &PaneSlot, mon_count: usize) -> usize {
+pub(crate) fn slot_monitor(slot: &PaneSlot, mon_count: usize) -> usize {
     usize::from(slot.monitor).min(mon_count.max(1) - 1)
 }
 

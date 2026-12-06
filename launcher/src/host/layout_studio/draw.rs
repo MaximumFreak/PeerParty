@@ -571,6 +571,9 @@ impl LayoutStudio {
                                     ui.spacing_mut().item_spacing.x = 12.0;
                                     pad_hint_item(ui, Glyph::Lt, t!("studio.pad_fine"), style);
                                     pad_hint_item(ui, Glyph::North, if self.snap { t!("studio.snap") } else { t!("studio.snap_off") }, style);
+                                    if mon_count > 1 {
+                                        pad_hint_pair(ui, Glyph::Lb, Glyph::Rb, t!("shell.hint_monitor"), style);
+                                    }
                                     pad_hint_item(ui, Glyph::South, t!("studio.pad_back"), style);
                                 });
                             });
@@ -676,6 +679,9 @@ impl LayoutStudio {
                                             pad_hint_item(ui, Glyph::Lt, t!("studio.pad_fine"), style);
                                             pad_hint_item(ui, Glyph::RStick, t!("studio.pad_move"), style);
                                             pad_hint_item(ui, Glyph::West, t!("studio.pad_swap"), style);
+                                            if mon_count > 1 {
+                                                pad_hint_pair(ui, Glyph::Lb, Glyph::Rb, t!("shell.hint_monitor"), style);
+                                            }
                                             pad_hint_item(ui, Glyph::North, t!("studio.snap"), style);
                                             pad_hint_item(ui, Glyph::South, t!("studio.pad_back"), style);
                                         }

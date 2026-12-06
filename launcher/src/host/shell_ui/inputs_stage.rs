@@ -10,7 +10,7 @@ use super::{
     InputDrag, ShellAction, ShellSessionView, ShellUi, SnapBack, map_slot_to_stage,
 };
 use crate::host::input_hub::KbmKind;
-use crate::host::layout_studio::{PLAYER_COLORS, StudioInfo};
+use crate::host::layout_studio::{PLAYER_COLORS, StudioInfo, slot_monitor};
 use crate::launch::{InstanceInputMode, InstanceInputs, KbmDeviceBinding, PadPortBinding};
 use crate::t;
 use crate::ui::icons::Icon;
@@ -41,12 +41,14 @@ impl ShellUi {
         let profiles = effective_profiles(view, count);
 
         // 1. Collect active-monitor pane rects.
+        let mon_count = view.monitor_count.max(1);
+        let active_mon = self.studio.active_monitor.min(mon_count - 1);
         self.pane_rects.clear();
         for (i, slot) in self.studio.slots.iter().enumerate() {
             if i >= count {
                 break;
             }
-            if usize::from(slot.monitor) != self.studio.active_monitor {
+            if slot_monitor(slot, mon_count) != active_mon {
                 continue;
             }
             if let Some(z) = studio_info.zoomed && z != i {

@@ -21,7 +21,7 @@
 //! open its own menus as the overlay opens. Every other key goes on to the game.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
@@ -41,6 +41,12 @@ pub enum Input {
 static QUEUE: Mutex<VecDeque<Input>> = Mutex::new(VecDeque::new());
 static THREAD: AtomicU32 = AtomicU32::new(0);
 static ON: AtomicBool = AtomicBool::new(false);
+/// Monitor index receiving local compositor `WM_*` fallback input while global
+/// `WH_KEYBOARD_LL` / `WH_MOUSE_LL` capture is disabled to preserve pinned KB/M on
+/// another monitor (`usize::MAX` = disabled).
+static LOCAL_FALLBACK_MON: AtomicUsize = AtomicUsize::new(usize::MAX);
+/// Left/right mouse buttons currently held through the local compositor `WM_*` fallback.
+static LOCAL_BUTTONS: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
 static HW_CURSOR: AtomicBool = AtomicBool::new(false);
 static HW_BOUNDS_SET: AtomicBool = AtomicBool::new(false);
 static HW_BOUNDS_L: AtomicI32 = AtomicI32::new(0);
@@ -142,6 +148,75 @@ pub fn set_hardware_cursor(on: bool, bounds: Option<(i32, i32, i32, i32)>) {
         HW_BOUNDS_SET.store(false, Ordering::Release);
     }
     HW_CURSOR.store(on, Ordering::Release);
+}
+
+/// Enables or disables local compositor `WM_*` fallback capture for monitor `mon` while
+/// global `WH_KEYBOARD_LL` / `WH_MOUSE_LL` capture is suppressed to keep pinned KB/M on
+/// another monitor alive via Raw Input.
+pub fn set_local_fallback_monitor(mon: Option<usize>) {
+    let next = mon.unwrap_or(usize::MAX);
+    let prev = LOCAL_FALLBACK_MON.swap(next, Ordering::AcqRel);
+    if prev != next && !ON.load(Ordering::Relaxed) {
+        ALT.store(false, Ordering::Relaxed);
+        LOCAL_BUTTONS[0].store(false, Ordering::Relaxed);
+        LOCAL_BUTTONS[1].store(false, Ordering::Relaxed);
+        if next == usize::MAX {
+            QUEUE.lock().unwrap().clear();
+        }
+    }
+}
+
+/// Returns the monitor index currently receiving local `WM_*` fallback input, or `None`
+/// whenever global low-level hook capture is active or fallback is disabled.
+pub(crate) fn local_fallback_monitor() -> Option<usize> {
+    if ON.load(Ordering::Relaxed) {
+        return None;
+    }
+    let m = LOCAL_FALLBACK_MON.load(Ordering::Acquire);
+    (m != usize::MAX).then_some(m)
+}
+
+/// Enqueues a mouse/wheel event from the compositor window's local `WM_*` fallback path.
+pub(crate) fn push_local(i: Input) {
+    push(i);
+}
+
+/// Enqueues a left/right mouse button transition from the local `WM_*` fallback path and
+/// tracks held state so `ReleaseCapture` / `WM_CAPTURECHANGED` never leave a drag stuck.
+pub(crate) fn push_local_button(left: bool, down: bool) {
+    LOCAL_BUTTONS[usize::from(!left)].store(down, Ordering::Relaxed);
+    push(Input::Button { left, down });
+}
+
+/// Whether either left or right mouse button is currently held in the local `WM_*` fallback.
+pub(crate) fn local_buttons_held() -> bool {
+    LOCAL_BUTTONS[0].load(Ordering::Relaxed) || LOCAL_BUTTONS[1].load(Ordering::Relaxed)
+}
+
+/// Releases any held Alt/mouse-button state in the local `WM_*` fallback (called on
+/// `WM_CAPTURECHANGED`, `WM_CANCELMODE`, or `WM_KILLFOCUS`).
+pub(crate) fn release_local_state() {
+    ALT.store(false, Ordering::Relaxed);
+    if LOCAL_BUTTONS[0].swap(false, Ordering::Relaxed) {
+        push(Input::Button { left: true, down: false });
+    }
+    if LOCAL_BUTTONS[1].swap(false, Ordering::Relaxed) {
+        push(Input::Button { left: false, down: false });
+    }
+}
+
+/// Enqueues a keyboard event from the compositor window's local `WM_*` fallback path,
+/// matching the system/gamepad key filtering of the low-level keyboard hook.
+pub(crate) fn push_local_key(vk: u32, down: bool) {
+    if matches!(vk, VK_MENU | VK_LMENU | VK_RMENU) {
+        ALT.store(down, Ordering::Relaxed);
+        return;
+    }
+    let system = matches!(vk, VK_LWIN | VK_RWIN) || (vk == VK_TAB && ALT.load(Ordering::Relaxed));
+    let gamepad_key = (VK_GAMEPAD_FIRST..=VK_GAMEPAD_LAST).contains(&vk);
+    if !system && !gamepad_key {
+        push(Input::Key { vk, down });
+    }
 }
 
 /// Starts or stops taking keyboard and mouse input from everything else.

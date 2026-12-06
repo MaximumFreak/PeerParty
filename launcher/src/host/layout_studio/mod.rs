@@ -17,7 +17,7 @@ mod pad_nav;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use geometry::move_pane_to_monitor;
+pub(crate) use geometry::{move_pane_to_monitor, slot_monitor};
 
 use std::time::{Duration, Instant};
 

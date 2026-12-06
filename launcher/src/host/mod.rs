@@ -676,12 +676,20 @@ impl SessionHost {
     }
 
     /// Whether pane `i`'s game input is currently blocked by an open UI layer:
-    /// its own compact overlay, `ShellUi` on the same monitor (or the pane that invoked
-    /// `ShellUi` if moved off `shell_monitor`, or all panes if `shell_monitor` was emptied
-    /// without a seated invoker), or standalone `LayoutStudio`.
+    /// its own compact overlay, standalone `LayoutStudio` on the same monitor, or
+    /// `ShellUi` on the same monitor (or the pane that invoked `ShellUi` if moved off
+    /// `shell_monitor`, or all panes if `shell_monitor` was emptied without a seated invoker).
     pub(super) fn pane_blocked_by_ui(&self, i: usize) -> bool {
-        if self.panes.get(i).is_some_and(|p| p.visible) || self.layout_studio.active {
+        if self.panes.get(i).is_some_and(|p| p.visible) {
             return true;
+        }
+        if self.layout_studio.active {
+            let studio_mon = self.compositor.as_ref().map_or(0, |c| {
+                self.layout_studio.active_monitor.min(c.monitors().len().saturating_sub(1))
+            });
+            if self.compositor.as_ref().is_none_or(|c| c.pane_monitor(i) == studio_mon) {
+                return true;
+            }
         }
         if !self.shell_ui.is_visible() {
             return false;

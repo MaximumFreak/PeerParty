@@ -244,6 +244,9 @@ impl LayoutStudio {
                         actions.push(StudioAction::Commit(self.slots.clone()));
                         self.dirty = true;
                     }
+                    if mon_count > 1 && pressed_pad & (pad::LB | pad::RB) != 0 {
+                        self.move_selected_monitor(mon_count, actions);
+                    }
                     if pressed_pad & pad::NORTH != 0 {
                         self.snap = !self.snap;
                         self.dirty = true;
