@@ -98,10 +98,26 @@ pub fn animations_enabled() -> bool {
 /// again without privileges): nothing changes.
 pub fn background(_on: bool) {}
 
-/// Whether a point (egui points) is on a screen. The window system keeps a window
-/// on screen itself here.
-pub fn on_screen(_x: f32, _y: f32) -> bool {
-    true
+/// Whether a point (egui logical points) falls within any currently connected monitor
+/// (prevents off-screen launcher restoration after undocking in X11 Desktop Mode).
+pub fn on_screen(x: f32, y: f32) -> bool {
+    let mons = crate::host::MonitorBounds::all();
+    point_on_monitors(x, y, &mons)
+}
+
+fn point_on_monitors(x: f32, y: f32, mons: &[crate::host::MonitorBounds]) -> bool {
+    if mons.is_empty() {
+        return true;
+    }
+    mons.iter().any(|m| {
+        let s = m.scale();
+        let px = (x * s).round() as i32;
+        let py = (y * s).round() as i32;
+        px >= m.x
+            && py >= m.y
+            && px < m.x.saturating_add(m.width as i32)
+            && py < m.y.saturating_add(m.height as i32)
+    })
 }
 
 /// The name the user logs in with.
@@ -250,6 +266,19 @@ mod tests {
         assert_eq!(process_exe(std::process::id()), std::env::current_exe().ok());
         let [y, mo, d, h, mi, s] = local_time();
         assert!(y >= 2024 && (1..=12).contains(&mo) && (1..=31).contains(&d) && h < 24 && mi < 60 && s < 61);
+    }
+
+    #[test]
+    fn on_screen_checks_connected_monitor_rects() {
+        let mons = [
+            crate::host::MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 96 },
+            crate::host::MonitorBounds { x: 1280, y: 0, width: 1920, height: 1080, dpi: 96 },
+        ];
+        assert!(point_on_monitors(640.0, 400.0, &mons));
+        assert!(point_on_monitors(1920.0, 200.0, &mons));
+        assert!(!point_on_monitors(3500.0, 200.0, &mons), "undocked monitor position is off-screen");
+        assert!(!point_on_monitors(-100.0, 100.0, &mons));
+        assert!(point_on_monitors(9999.0, 9999.0, &[]), "empty monitor list does not block");
     }
 
     /// A second holder of the lock is refused while the first has it.

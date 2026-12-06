@@ -666,6 +666,7 @@ game.monitor = Monitor
 game.monitor_main = Monitor principal ({size})
 game.monitor_n = Monitor {n} ({size})
 game.monitor_gone = Monitor {n} (no conectado: se usa el principal)
+game.gamescope_multi_display = Gamescope expone 1 pantalla virtual ({n} pantallas conectadas). Cambia al modo escritorio de SteamOS para pantalla dividida en varios monitores.
 game.player_name = Nombre del jugador {n}
 game.adv_split = Pantalla dividida
 game.adv_compositor = Cómo se muestra la zona de cada jugador

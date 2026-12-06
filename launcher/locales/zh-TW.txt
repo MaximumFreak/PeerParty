@@ -652,6 +652,7 @@ game.monitor = 顯示器
 game.monitor_main = 主顯示器（{size}）
 game.monitor_n = 顯示器 {n}（{size}）
 game.monitor_gone = 顯示器 {n}（未連接：使用主顯示器）
+game.gamescope_multi_display = Gamescope 僅公開 1 個虛擬螢幕（已連接 {n} 台顯示器）。請切換至 SteamOS 桌面模式以使用多螢幕分割畫面。
 game.player_name = 玩家 {n} 的名稱
 game.adv_split = 分割畫面
 game.adv_compositor = 每位玩家畫面的顯示方式

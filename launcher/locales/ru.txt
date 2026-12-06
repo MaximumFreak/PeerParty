@@ -682,6 +682,7 @@ game.monitor = Монитор
 game.monitor_main = Основной монитор ({size})
 game.monitor_n = Монитор {n} ({size})
 game.monitor_gone = Монитор {n} (не подключён: используется основной)
+game.gamescope_multi_display = Gamescope предоставляет 1 виртуальный экран (подключено {n}). Переключитесь в режим рабочего стола SteamOS для игры на нескольких мониторах.
 game.player_name = Имя игрока {n}
 game.adv_split = Разделённый экран
 game.adv_compositor = Как показывается часть каждого игрока

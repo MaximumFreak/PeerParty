@@ -701,7 +701,22 @@ impl SessionHost {
                     }
                 }
                 Cmd::KeyboardStep(d) => self.keyboard_step(d),
-                Cmd::OpenLayoutStudio => self.open_layout_studio(),
+                Cmd::OpenLayoutStudio => {
+                    if let Some(target_mon) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| c.pane_monitor(i)) {
+                        if self.shell_active() && self.shell_monitor.is_some_and(|m| m != target_mon) {
+                            let other = self.shell_monitor.unwrap_or(0);
+                            let msg = format!("Full Menu is open on Monitor {}", other + 1);
+                            self.panes[i].overlay.notice = Some((msg.clone(), Instant::now() + Duration::from_secs(4)));
+                            self.panes[i].overlay.toast(msg, String::new());
+                            self.panes[i].render.dirty = true;
+                        } else {
+                            self.hide(i);
+                            self.open_shell_on(target_mon, Some(i), shell_ui::ShellTab::Layout, "compact-overlay", false, false);
+                        }
+                    } else {
+                        self.open_layout_studio();
+                    }
+                }
                 Cmd::ToggleGameAudioMute => {
                     if let Some(inst) = self.instances.get(i) {
                         let muted = self.audio.toggle(inst.pid);

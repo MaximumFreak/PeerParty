@@ -118,15 +118,42 @@ pub fn read_drm_monitors(drm_root: &Path) -> Vec<MonitorInfo> {
     // External (TV / monitor) first if active, else internal; deterministic by name.
     found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     let mut x = 0i32;
+    let env_dpi = env_scale_dpi(
+        std::env::var("QT_SCALE_FACTOR").ok().as_deref(),
+        std::env::var("GDK_SCALE").ok().as_deref(),
+    )
+    .unwrap_or(96);
     found
         .into_iter()
         .enumerate()
         .map(|(idx, (_, name, w, h, hz))| {
-            let b = MonitorBounds { x, y: 0, width: w, height: h, dpi: 96 };
+            let b = MonitorBounds { x, y: 0, width: w, height: h, dpi: env_dpi };
             x = x.saturating_add(w as i32);
             MonitorInfo { bounds: b, name, refresh_hz: hz, primary: idx == 0 }
         })
         .collect()
+}
+
+/// Collapses mirrored/cloned displays that occupy identical virtual-desktop rectangles
+/// `(x, y, width, height)` into a single entry (preserving `primary` if either twin is
+/// primary), so KDE/SteamOS "Unify Outputs" doesn't spawn stacked fullscreen windows.
+pub fn dedupe_mirrored_monitors(monitors: Vec<MonitorInfo>) -> Vec<MonitorInfo> {
+    let mut out: Vec<MonitorInfo> = Vec::with_capacity(monitors.len());
+    for m in monitors {
+        if let Some(existing) = out.iter_mut().find(|e| {
+            e.bounds.x == m.bounds.x
+                && e.bounds.y == m.bounds.y
+                && e.bounds.width == m.bounds.width
+                && e.bounds.height == m.bounds.height
+        }) {
+            if m.primary && !existing.primary {
+                *existing = m;
+            }
+            continue;
+        }
+        out.push(m);
+    }
+    out
 }
 
 /// Whether we are running inside SteamOS Gaming Mode (Gamescope nested compositor).
@@ -170,8 +197,13 @@ pub fn enumerate_monitors() -> Vec<MonitorInfo> {
         return xrr;
     }
     if let Some((w, h)) = xrandr::x11_root_size() {
+        let dpi = env_scale_dpi(
+            std::env::var("QT_SCALE_FACTOR").ok().as_deref(),
+            std::env::var("GDK_SCALE").ok().as_deref(),
+        )
+        .unwrap_or(96);
         return vec![MonitorInfo {
-            bounds: MonitorBounds { x: 0, y: 0, width: w, height: h, dpi: 96 },
+            bounds: MonitorBounds { x: 0, y: 0, width: w, height: h, dpi },
             name: if in_gamescope() { "Gamescope".into() } else { "Display 1".into() },
             refresh_hz: 60,
             primary: true,
@@ -415,6 +447,7 @@ mod xrandr {
             free_res(res);
             close(dpy);
         }
+        let mut out_list = super::dedupe_mirrored_monitors(out_list);
         if out_list.is_empty() {
             return None;
         }
@@ -471,5 +504,32 @@ mod tests {
         assert_eq!(mons[1].name, "eDP-1");
         assert_eq!((mons[1].bounds.x, mons[1].bounds.width, mons[1].bounds.height, mons[1].primary), (1920, 1280, 800, false));
         let _ = std::fs::remove_dir_all(&dir);
+
+        // Mirrored outputs at identical (0, 0, 1920, 1080) collapse to one entry, keeping primary.
+        let mirrored = vec![
+            MonitorInfo {
+                bounds: MonitorBounds { x: 0, y: 0, width: 1920, height: 1080, dpi: 96 },
+                name: "eDP-1".into(),
+                refresh_hz: 60,
+                primary: false,
+            },
+            MonitorInfo {
+                bounds: MonitorBounds { x: 0, y: 0, width: 1920, height: 1080, dpi: 96 },
+                name: "HDMI-A-1".into(),
+                refresh_hz: 60,
+                primary: true,
+            },
+            MonitorInfo {
+                bounds: MonitorBounds { x: 1920, y: 0, width: 1280, height: 800, dpi: 96 },
+                name: "DP-1".into(),
+                refresh_hz: 60,
+                primary: false,
+            },
+        ];
+        let deduped = dedupe_mirrored_monitors(mirrored);
+        assert_eq!(deduped.len(), 2);
+        assert_eq!(deduped[0].name, "HDMI-A-1");
+        assert!(deduped[0].primary);
+        assert_eq!(deduped[1].name, "DP-1");
     }
 }

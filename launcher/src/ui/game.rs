@@ -428,6 +428,13 @@ impl App {
                     o.split_custom_layout = peerparty_protocol::session::LayoutPreset::format_slots(&preview_slots);
                     o.split_layout = "custom".into();
                 }
+                #[cfg(unix)]
+                if monitors.len() < 2
+                    && let Some(drm_n) = gamescope_hidden_displays()
+                {
+                    ui.add_space(6.0);
+                    widgets::note(ui, Icon::Info, ACCENT_HI, &t!("game.gamescope_multi_display", n = drm_n));
+                }
                 // Which monitor (primary anchor), once there's more than one.
                 if (monitors.len() >= 2 || o.split_monitor >= 2) && layout != "monitors" {
                     ui.add_space(8.0);
@@ -1461,6 +1468,28 @@ fn monitors() -> Vec<crate::host::MonitorInfo> {
             v
         }
     }
+}
+
+/// When running inside SteamOS Gaming Mode (Gamescope) with 2+ physically connected
+/// displays, returns the DRM display count (cached for 3s) so Game Options can explain
+/// why Gamescope only exposes 1 virtual screen.
+#[cfg(unix)]
+fn gamescope_hidden_displays() -> Option<usize> {
+    if !crate::backend::linux::display::in_gamescope() {
+        return None;
+    }
+    type Seen = Option<(std::time::Instant, usize)>;
+    static SEEN: std::sync::Mutex<Seen> = std::sync::Mutex::new(None);
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let n = match seen.as_ref() {
+        Some((at, n)) if at.elapsed() < Duration::from_secs(3) => *n,
+        _ => {
+            let n = crate::backend::linux::display::connected_drm_count();
+            *seen = Some((std::time::Instant::now(), n));
+            n
+        }
+    };
+    (n >= 2).then_some(n)
 }
 
 /// One row in the split-screen device picker popup: optional icon or status dot, label,

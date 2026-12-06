@@ -523,6 +523,9 @@ struct SessionHost {
     pending_after_shell_close: Vec<(usize, HostMsg)>,
     /// Live ~2 Hz performance telemetry & issue detector for the `Performance` tab.
     perf: perf::PerfMonitor,
+    /// Cached per-monitor refresh rates (indexed by compositor monitor) refreshed at most every 5s.
+    monitor_refresh_hz: Vec<u32>,
+    monitor_refresh_at: Option<Instant>,
     /// Per-copy WASAPI audio mute controller.
     audio: AudioMixer,
     audio_refresh: Instant,
@@ -625,6 +628,8 @@ impl SessionHost {
             shell_unfocused: false,
             pending_after_shell_close: Vec::new(),
             perf: perf::PerfMonitor::default(),
+            monitor_refresh_hz: Vec::new(),
+            monitor_refresh_at: None,
             audio: AudioMixer::new(),
             audio_refresh: Instant::now(),
             total_count,

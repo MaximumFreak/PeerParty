@@ -666,6 +666,7 @@ game.monitor = Monitör
 game.monitor_main = Ana monitör ({size})
 game.monitor_n = Monitör {n} ({size})
 game.monitor_gone = Monitör {n} (bağlı değil: ana monitör kullanılır)
+game.gamescope_multi_display = Gamescope yalnızca 1 sanal ekran sunar ({n} ekran bağlı). Çoklu monitör bölünmüş ekran için SteamOS Masaüstü Moduna geçin.
 game.player_name = {n}. oyuncunun adı
 game.adv_split = Bölünmüş ekran
 game.adv_compositor = Her oyuncunun bölümü nasıl gösterilir

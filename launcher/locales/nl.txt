@@ -666,6 +666,7 @@ game.monitor = Beeldscherm
 game.monitor_main = Hoofdbeeldscherm ({size})
 game.monitor_n = Beeldscherm {n} ({size})
 game.monitor_gone = Beeldscherm {n} (niet aangesloten: het hoofdbeeldscherm wordt gebruikt)
+game.gamescope_multi_display = Gamescope toont 1 virtueel scherm ({n} schermen aangesloten). Schakel over naar de SteamOS-bureaubladmodus voor splitscreen op meerdere schermen.
 game.player_name = Naam van speler {n}
 game.adv_split = Splitscreen
 game.adv_compositor = Hoe het deel van elke speler wordt getoond

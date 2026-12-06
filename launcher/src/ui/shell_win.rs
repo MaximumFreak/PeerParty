@@ -220,9 +220,11 @@ fn compute_initial_window(couch: bool, saved: Option<WindowPlace>, mon: crate::h
         let logical_h = if wp.h < MIN_H as f32 { 800.0 } else { wp.h };
         let phys_w = (logical_w * scale).round().max(MIN_W as f32 * scale) as i32;
         let phys_h = (logical_h * scale).round().max(MIN_H as f32 * scale) as i32;
-        let on = platform::on_screen(wp.x + logical_w / 2.0, wp.y + 12.0);
+        let phys_x = (wp.x * scale).round() as i32;
+        let phys_y = (wp.y * scale).round() as i32;
+        let on = platform::physical_on_screen(phys_x + phys_w / 2, phys_y + (12.0 * scale).round() as i32);
         let (x, y) = if on {
-            ((wp.x * scale).round() as i32, (wp.y * scale).round() as i32)
+            (phys_x, phys_y)
         } else {
             (mon.x + (mon.width as i32 - phys_w) / 2, mon.y + (mon.height as i32 - phys_h) / 2)
         };

@@ -42,11 +42,13 @@ impl MonitorBounds {
         MonitorBounds { x: 0, y: 0, width: w.max(1) as u32, height: h.max(1) as u32, dpi: if dpi == 0 { 96 } else { dpi } }
     }
 
-    /// The screen: `PEERPARTY_SCREEN` (`1280x800`), else the Steam Deck's.
+    /// The primary monitor (from `PEERPARTY_SCREEN`, XRandR, X11 root, DRM, or 1280x800).
     #[cfg(unix)]
     pub fn primary() -> MonitorBounds {
-        let (w, h) = std::env::var("PEERPARTY_SCREEN").ok().as_deref().and_then(super::super::desktop::landscape_mode).unwrap_or((1280, 800));
-        MonitorBounds { x: 0, y: 0, width: w as u32, height: h as u32, dpi: 96 }
+        crate::backend::linux::display::enumerate_monitors()
+            .into_iter()
+            .next()
+            .map_or(MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 96 }, |m| m.bounds)
     }
 
     /// Every monitor, numbered as `--monitor` and the game page number them: the main one

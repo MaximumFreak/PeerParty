@@ -175,11 +175,6 @@ impl SessionHost {
         self.shell_ui.sync_modifiers();
     }
 
-    /// Opens the Unified Zoom-Out Top-Tab Shell on Monitor 0.
-    pub(super) fn open_shell(&mut self, tab: shell_ui::ShellTab, why: &str, allow_toggle: bool, from_guide: bool) {
-        self.open_shell_on(0, None, tab, why, allow_toggle, from_guide);
-    }
-
     /// Opens the Unified Zoom-Out Top-Tab Shell on `target_mon` directly on `tab` (e.g.,
     /// `Players` on `Shift+Tab` / Guide chord, or `Layout` on `Ctrl+Alt+E`).
     /// When `allow_toggle` is `false` (Xbox / Guide button), pressing it while already open
@@ -330,8 +325,8 @@ impl SessionHost {
 
     /// Opens the live Layout Studio inside the Unified Zoom-Out Shell (`Layout` tab).
     pub(super) fn open_layout_studio(&mut self) {
-        if self.compositor.as_ref().is_some_and(|c| c.hwnd() != 0) {
-            self.open_shell(shell_ui::ShellTab::Layout, "Ctrl+Alt+E", true, false);
+        if let Some(target_mon) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| c.pane_monitor(self.focus)) {
+            self.open_shell_on(target_mon, Some(self.focus), shell_ui::ShellTab::Layout, "Ctrl+Alt+E", true, false);
             return;
         }
         if self.layout_studio.active {
@@ -676,6 +671,33 @@ impl SessionHost {
         self.frame_shell_inner(accept_input, ShellPresentMode::Normal);
     }
 
+    /// Cached refresh rate (Hz) for compositor monitor `mon`, refreshing OS display metadata
+    /// at most once every 5 seconds so `frame_shell_inner` never polls XRandR/GDI every frame.
+    fn cached_monitor_refresh_hz(&mut self, mon: usize) -> u32 {
+        let stale = self.monitor_refresh_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(5));
+        if stale {
+            let infos = MonitorBounds::all_info();
+            let comp_mons: Vec<MonitorBounds> = self.compositor.as_ref().map(|c| c.monitors().to_vec()).unwrap_or_default();
+            self.monitor_refresh_hz = if comp_mons.is_empty() {
+                infos.iter().map(|m| m.refresh_hz.max(30)).collect()
+            } else {
+                comp_mons
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, cb)| {
+                        infos
+                            .iter()
+                            .find(|m| m.bounds.x == cb.x && m.bounds.y == cb.y && m.bounds.width == cb.width && m.bounds.height == cb.height)
+                            .or_else(|| infos.get(idx))
+                            .map_or(60, |m| m.refresh_hz.max(30))
+                    })
+                    .collect()
+            };
+            self.monitor_refresh_at = Some(Instant::now());
+        }
+        self.monitor_refresh_hz.get(mon).copied().unwrap_or(60).max(30)
+    }
+
     pub(super) fn frame_shell_inner(&mut self, accept_input: bool, mode: ShellPresentMode) {
         let shell_mon = self.shell_monitor.unwrap_or(0);
         let Some((shell_mon, mon_bounds, mon_count, active_mon_bounds)) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| {
@@ -687,7 +709,7 @@ impl SessionHost {
             self.finish_shell_close("compositor unavailable");
             return;
         };
-        let target_hz = MonitorBounds::all_info().first().map_or(60, |m| m.refresh_hz.max(30));
+        let target_hz = self.cached_monitor_refresh_hz(shell_mon);
         // Sample telemetry when on the Performance tab or every ~500ms while shell is open
         // so the Performance badge and top-bar FPS readout stay live with negligible cost.
         let perf_snap = self.perf.sample(&self.instances, self.compositor.as_ref(), target_hz).clone();

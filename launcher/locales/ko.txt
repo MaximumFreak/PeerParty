@@ -652,6 +652,7 @@ game.monitor = 모니터
 game.monitor_main = 주 모니터 ({size})
 game.monitor_n = 모니터 {n} ({size})
 game.monitor_gone = 모니터 {n} (연결되지 않음: 주 모니터 사용)
+game.gamescope_multi_display = Gamescope은 가상 화면 1개만 노출합니다(디스플레이 {n}개 연결됨). 다중 모니터 화면 분할을 사용하려면 SteamOS 데스크톱 모드로 전환하세요.
 game.player_name = 플레이어 {n}의 이름
 game.adv_split = 분할 화면
 game.adv_compositor = 각 플레이어 화면을 보여 주는 방식
