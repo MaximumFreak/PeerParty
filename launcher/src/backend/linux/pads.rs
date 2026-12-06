@@ -549,7 +549,7 @@ mod device {
             .filter(|e| e.file_name().to_string_lossy().starts_with("event"))
             .map(|e| e.path().to_string_lossy().into_owned())
             .collect();
-        paths.sort();
+        paths.sort_by(|a, b| super::event_node_num(a).cmp(&super::event_node_num(b)).then_with(|| a.cmp(b)));
         let mut out = Vec::new();
         for path in paths {
             let Ok(file) = std::fs::File::open(&path) else { continue };
@@ -576,28 +576,29 @@ mod device {
             let phys = read_ioctl_str(fd, EVIOCGPHYS);
             let uniq = read_ioctl_str(fd, EVIOCGUNIQ);
             let key_seed = if !uniq.is_empty() { uniq.as_str() } else if !phys.is_empty() { phys.as_str() } else { path.as_str() };
-            let key = fnv1a64(key_seed.as_bytes()).max(1);
-            if is_kb {
+            let (kb_key, ms_key) = crate::host::input_hub::linux_raw::kbm_device_keys(key_seed, is_kb, is_mouse);
+            if let Some(key) = kb_key {
+                let (active, last_activity) = crate::host::input_hub::linux_raw::activity_for(key);
                 out.push(KbmDeviceInfo {
                     key,
                     token: format!("kb:{key:016x}"),
                     kind: KbmKind::Keyboard,
                     label: if label.is_empty() { format!("Keyboard ({path})") } else { label.clone() },
                     badge: if phys.contains("usb") { "USB".into() } else { "evdev".into() },
-                    active: false,
-                    last_activity: String::new(),
+                    active,
+                    last_activity,
                 });
             }
-            if is_mouse {
-                let mkey = if is_kb { key.wrapping_mul(0x9e37_79b9_7f4a_7c15).max(1) } else { key };
+            if let Some(mkey) = ms_key {
+                let (active, last_activity) = crate::host::input_hub::linux_raw::activity_for(mkey);
                 out.push(KbmDeviceInfo {
                     key: mkey,
                     token: format!("mouse:{mkey:016x}"),
                     kind: KbmKind::Mouse,
                     label: if label.is_empty() { format!("Mouse ({path})") } else { label },
                     badge: if phys.contains("usb") { "USB".into() } else { "evdev".into() },
-                    active: false,
-                    last_activity: String::new(),
+                    active,
+                    last_activity,
                 });
             }
         }

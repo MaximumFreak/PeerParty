@@ -14,6 +14,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use peerparty_protocol::frame_ring::{FLAG_COMPOSITOR_LIVE, FLAG_HIDDEN};
+use peerparty_protocol::input_shm::{MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_X1, MOUSE_X2};
 use peerparty_protocol::session::PaneRect;
 
 use super::compositor::MonitorBounds;
@@ -89,6 +90,7 @@ struct X {
     >,
     delete_property: Option<unsafe extern "C" fn(*mut Display, Window, Atom) -> c_int>,
     connection_number: Option<unsafe extern "C" fn(*mut Display) -> c_int>,
+    warp_pointer: Option<unsafe extern "C" fn(*mut Display, Window, Window, c_int, c_int, c_uint, c_uint, c_int, c_int) -> c_int>,
     _lib: Lib,
 }
 
@@ -145,6 +147,8 @@ impl X {
         let delete_property = (!del_p.is_null()).then(|| unsafe { std::mem::transmute(del_p) });
         let conn_p = unsafe { libc::dlsym(lib.0, c"XConnectionNumber".as_ptr()) };
         let connection_number = (!conn_p.is_null()).then(|| unsafe { std::mem::transmute(conn_p) });
+        let warp_p = unsafe { libc::dlsym(lib.0, c"XWarpPointer".as_ptr()) };
+        let warp_pointer = (!warp_p.is_null()).then(|| unsafe { std::mem::transmute(warp_p) });
         Some(X {
             open: f!(c"XOpenDisplay"),
             close: f!(c"XCloseDisplay"),
@@ -181,6 +185,7 @@ impl X {
             get_window_property,
             delete_property,
             connection_number,
+            warp_pointer,
             _lib: lib,
         })
     }
@@ -526,6 +531,7 @@ const KEY_RELEASE_MASK: c_long = 1 << 1;
 const BUTTON_PRESS_MASK: c_long = 1 << 2;
 const BUTTON_RELEASE_MASK: c_long = 1 << 3;
 const POINTER_MOTION_MASK: c_long = 1 << 6;
+const LEAVE_WINDOW_MASK: c_long = 1 << 5;
 const STRUCTURE_NOTIFY: c_long = 1 << 17;
 const SUBSTRUCTURE_NOTIFY_MASK: c_long = 1 << 19;
 const SUBSTRUCTURE_REDIRECT_MASK: c_long = 1 << 20;
@@ -720,6 +726,7 @@ const KEY_RELEASE: c_int = 3;
 const BUTTON_PRESS: c_int = 4;
 const BUTTON_RELEASE: c_int = 5;
 const MOTION_NOTIFY: c_int = 6;
+const LEAVE_NOTIFY: c_int = 8;
 const FOCUS_IN: c_int = 9;
 const FOCUS_OUT: c_int = 10;
 const CONFIGURE_NOTIFY: c_int = 22;
@@ -729,8 +736,46 @@ const XA_CARDINAL: Atom = 6;
 const XA_WM_NORMAL_HINTS: Atom = 40;
 const XA_WM_SIZE_HINTS: Atom = 41;
 
-/// Translates an X11 keysym to a Windows Virtual-Key code (`VK_*`) understood by `host/mod.rs`
-/// and `layout_studio.rs`.
+/// Queued X11 keyboard/mouse input forwarded from any monitor's compositor window to the
+/// focused game pane (click-to-focus on all setups + X11 fallback KBM routing when evdev
+/// keyboards/mice are unreadable).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForwardedInput {
+    Key { vk: u8, down: bool },
+    MouseMove { monitor: usize, dx: i32, dy: i32 },
+    MouseButton { monitor: usize, cx: i32, cy: i32, bit: u32, down: bool },
+    MouseWheel { monitor: usize, delta: i32 },
+    ReleaseAll,
+}
+
+static FORWARDED: Mutex<Vec<ForwardedInput>> = Mutex::new(Vec::new());
+
+fn push_forwarded(ev: ForwardedInput) {
+    let mut q = lock(&FORWARDED);
+    if let ForwardedInput::MouseMove { monitor, dx, dy } = ev
+        && let Some(ForwardedInput::MouseMove {
+            monitor: pm,
+            dx: pdx,
+            dy: pdy,
+        }) = q.last_mut()
+        && *pm == monitor
+    {
+        *pdx = pdx.saturating_add(dx);
+        *pdy = pdy.saturating_add(dy);
+        return;
+    }
+    if q.len() < 1024 {
+        q.push(ev);
+    }
+}
+
+/// Drains queued X11 game input events across all monitor compositor windows.
+pub fn drain_input() -> Vec<ForwardedInput> {
+    std::mem::take(&mut *lock(&FORWARDED))
+}
+
+/// Translates an X11 keysym to a Windows Virtual-Key code (`VK_*`) understood by `host/mod.rs`,
+/// `layout_studio.rs`, and `InputBlock` SHM.
 fn keysym_to_vk(sym: KeySym) -> Option<u32> {
     let s = sym as u32;
     Some(match s {
@@ -739,6 +784,7 @@ fn keysym_to_vk(sym: KeySym) -> Option<u32> {
         0xFF08 => 0x08, // BackSpace
         0xFF0D | 0xFF8D => 0x0D, // Return / KP_Enter
         0x0020 => 0x20, // Space
+        0xFF63 => 0x2D, // Insert
         0xFFFF => 0x2E, // Delete
         0xFF50 => 0x24, // Home
         0xFF57 => 0x23, // End
@@ -754,20 +800,43 @@ fn keysym_to_vk(sym: KeySym) -> Option<u32> {
         0xFFE4 => 0xA3, // Control_R
         0xFFE9 => 0xA4, // Alt_L
         0xFFEA => 0xA5, // Alt_R
+        0xFFEB => 0x5B, // Super_L
+        0xFFEC => 0x5C, // Super_R
+        0xFFE5 => 0x14, // Caps_Lock
+        0xFF7F => 0x90, // Num_Lock
+        0xFF14 => 0x91, // Scroll_Lock
+        0xFF13 => 0x13, // Pause
         0xFFBE..=0xFFC9 => 0x70 + (s - 0xFFBE), // F1..F12
         0x0030..=0x0039 => s, // '0'..'9'
+        0x0021 => 0x31, // '!' -> '1'
+        0x0040 => 0x32, // '@' -> '2'
+        0x0023 => 0x33, // '#' -> '3'
+        0x0024 => 0x34, // '$' -> '4'
+        0x0025 => 0x35, // '%' -> '5'
+        0x005E => 0x36, // '^' -> '6'
+        0x0026 => 0x37, // '&' -> '7'
+        0x002A => 0x38, // '*' -> '8'
+        0x0028 => 0x39, // '(' -> '9'
+        0x0029 => 0x30, // ')' -> '0'
         0xFFB0..=0xFFB9 => 0x60 + (s - 0xFFB0), // KP_0..KP_9
+        0xFFAA => 0x6A, // KP_Multiply
+        0xFFAB => 0x6B, // KP_Add
+        0xFFAD => 0x6D, // KP_Subtract
+        0xFFAE => 0x6E, // KP_Decimal
+        0xFFAF => 0x6F, // KP_Divide
         0x0041..=0x005A => s, // 'A'..'Z'
         0x0061..=0x007A => s - 0x20, // 'a'..'z' -> 'A'..'Z'
-        0x002C => 0xBC, // ',' (VK_OEM_COMMA)
-        0x002D => 0xBD, // '-' (VK_OEM_MINUS)
-        0x002E => 0xBE, // '.' (VK_OEM_PERIOD)
-        0x002F => 0xBF, // '/' (VK_OEM_2)
-        0x003B => 0xBA, // ';' (VK_OEM_1)
-        0x003D => 0xBB, // '=' (VK_OEM_PLUS)
-        0x0027 => 0xDE, // '\'' (VK_OEM_7)
-        0x005B => 0xDB, // '['
-        0x005D => 0xDD, // ']'
+        0x002C | 0x003C => 0xBC, // ',' / '<' (VK_OEM_COMMA)
+        0x002D | 0x005F => 0xBD, // '-' / '_' (VK_OEM_MINUS)
+        0x002E | 0x003E => 0xBE, // '.' / '>' (VK_OEM_PERIOD)
+        0x002F | 0x003F => 0xBF, // '/' / '?' (VK_OEM_2)
+        0x003B | 0x003A => 0xBA, // ';' / ':' (VK_OEM_1)
+        0x003D | 0x002B => 0xBB, // '=' / '+' (VK_OEM_PLUS)
+        0x0027 | 0x0022 => 0xDE, // '\'' / '"' (VK_OEM_7)
+        0x005B | 0x007B => 0xDB, // '[' / '{'
+        0x005D | 0x007D => 0xDD, // ']' / '}'
+        0x005C | 0x007C => 0xDC, // '\\' / '|' (VK_OEM_5)
+        0x0060 | 0x007E => 0xC0, // '`' / '~' (VK_OEM_3)
         _ => return None,
     })
 }
@@ -844,6 +913,7 @@ struct Shared {
     stage: Mutex<(u64, Option<((u32, u32), [f32; 4])>)>,
     bounds: Mutex<MonitorBounds>,
     pending_bounds: Mutex<Option<MonitorBounds>>,
+    pending_warp: Mutex<Option<(i32, i32)>>,
     xid: AtomicU64,
     click: Mutex<Option<(i32, i32)>>,
     session_any_visible: AtomicBool,
@@ -885,6 +955,7 @@ impl LinuxWindow {
             stage: Mutex::new((0, None)),
             bounds: Mutex::new(bounds),
             pending_bounds: Mutex::new(None),
+            pending_warp: Mutex::new(None),
             xid: AtomicU64::new(0),
             click: Mutex::new(None),
             session_any_visible: AtomicBool::new(false),
@@ -913,6 +984,37 @@ impl LinuxWindow {
     /// X11 Window ID (0 if closed).
     pub fn xid(&self) -> u64 {
         self.shared.xid.load(Ordering::Acquire)
+    }
+
+    /// Drawn `(dest_rect, uv, rotation)` of pane `i` inside this window's client area.
+    pub fn pane_dest_uv_rot(&self, i: usize) -> Option<(PaneRect, [f32; 4], u8)> {
+        self.panes.get(i).map(|&(dest, uv, _, rot)| (dest, uv, rot))
+    }
+
+    /// Warps the real X11 pointer into the middle of pane `i` on this monitor when it is
+    /// currently outside pane `i`'s screen rectangle.
+    pub fn pointer_into(&self, i: usize) -> bool {
+        let Some(&(dest, _, _, _)) = self.panes.get(i) else { return false };
+        if dest.width == 0 || dest.height == 0 {
+            return false;
+        }
+        let bnd = self.client_bounds();
+        let left = bnd.x.saturating_add(dest.x);
+        let top = bnd.y.saturating_add(dest.y);
+        let right = left.saturating_add(dest.width as i32);
+        let bottom = top.saturating_add(dest.height as i32);
+        if let Some((ax, ay)) = super::unix::input::last_cursor_pos()
+            && (left..right).contains(&ax)
+            && (top..bottom).contains(&ay)
+        {
+            return false;
+        }
+        let cx = dest.x.saturating_add((dest.width / 2) as i32);
+        let cy = dest.y.saturating_add((dest.height / 2) as i32);
+        *lock(&self.shared.pending_warp) = Some((cx, cy));
+        super::unix::input::record_cursor_pos(bnd.x.saturating_add(cx), bnd.y.saturating_add(cy));
+        self.shared.wake();
+        true
     }
 
     /// The window's bounds now (preserving its monitor's origin and DPI).
@@ -1341,7 +1443,7 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
         (x.select_input)(
             dpy,
             win,
-            STRUCTURE_NOTIFY | KEY_PRESS_MASK | KEY_RELEASE_MASK | BUTTON_PRESS_MASK | BUTTON_RELEASE_MASK | POINTER_MOTION_MASK | FOCUS_CHANGE_MASK,
+            STRUCTURE_NOTIFY | KEY_PRESS_MASK | KEY_RELEASE_MASK | BUTTON_PRESS_MASK | BUTTON_RELEASE_MASK | POINTER_MOTION_MASK | LEAVE_WINDOW_MASK | FOCUS_CHANGE_MASK,
         );
         (x.move_resize)(dpy, win, target_bounds.x, target_bounds.y, w, h);
         (x.map)(dpy, win);
@@ -1456,6 +1558,7 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
     let mut blank_cursor: Cursor = 0;
     let mut cur_cursor_hidden = false;
     let mut last_mouse_at = Instant::now();
+    let mut last_ptr: Option<(i32, i32)> = None;
     let mut last_present: Option<Instant> = None;
     let mut event = [0 as c_long; 24];
     while !shared.quit.load(Ordering::Acquire) {
@@ -1495,7 +1598,12 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                     if let Some(lookup) = x.lookup_keysym {
                         let sym = unsafe { lookup(&mut event, 0) };
                         if let Some(vk) = keysym_to_vk(sym) {
-                            super::unix::input::push_key(vk, kind == KEY_PRESS);
+                            let down = kind == KEY_PRESS;
+                            let captured = super::unix::input::is_captured();
+                            super::unix::input::push_key(vk, down);
+                            if !captured && vk <= 0xFF {
+                                push_forwarded(ForwardedInput::Key { vk: vk as u8, down });
+                            }
                         }
                     }
                 }
@@ -1510,34 +1618,85 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                     let bnd = *lock(&shared.bounds);
                     let (abs_x, abs_y) = (bnd.x.saturating_add(cx), bnd.y.saturating_add(cy));
                     super::unix::input::record_cursor_pos(abs_x, abs_y);
+                    let captured = super::unix::input::is_captured();
                     let accept_ptr = super::unix::input::accepts_pointer_from(monitor);
                     if accept_ptr {
                         super::unix::input::push_pos(abs_x, abs_y);
                     }
                     match btn {
                         1 => {
-                            if down && !super::unix::input::is_captured() {
+                            if down && !captured {
                                 *lock(&shared.click) = Some((cx, cy));
                             }
                             if accept_ptr {
                                 super::unix::input::push_button(true, down);
                             }
+                            if !captured {
+                                push_forwarded(ForwardedInput::MouseButton { monitor, cx, cy, bit: MOUSE_LEFT, down });
+                            }
                         }
-                        3 if accept_ptr => super::unix::input::push_button(false, down),
-                        4 if down && accept_ptr => super::unix::input::push_wheel(1.0),
-                        5 if down && accept_ptr => super::unix::input::push_wheel(-1.0),
+                        2 => {
+                            if !captured {
+                                push_forwarded(ForwardedInput::MouseButton { monitor, cx, cy, bit: MOUSE_MIDDLE, down });
+                            }
+                        }
+                        3 => {
+                            if accept_ptr {
+                                super::unix::input::push_button(false, down);
+                            }
+                            if !captured {
+                                push_forwarded(ForwardedInput::MouseButton { monitor, cx, cy, bit: MOUSE_RIGHT, down });
+                            }
+                        }
+                        4 if down => {
+                            if accept_ptr {
+                                super::unix::input::push_wheel(1.0);
+                            }
+                            if !captured {
+                                push_forwarded(ForwardedInput::MouseWheel { monitor, delta: 120 });
+                            }
+                        }
+                        5 if down => {
+                            if accept_ptr {
+                                super::unix::input::push_wheel(-1.0);
+                            }
+                            if !captured {
+                                push_forwarded(ForwardedInput::MouseWheel { monitor, delta: -120 });
+                            }
+                        }
+                        8 => {
+                            if !captured {
+                                push_forwarded(ForwardedInput::MouseButton { monitor, cx, cy, bit: MOUSE_X1, down });
+                            }
+                        }
+                        9 => {
+                            if !captured {
+                                push_forwarded(ForwardedInput::MouseButton { monitor, cx, cy, bit: MOUSE_X2, down });
+                            }
+                        }
                         _ => {}
                     }
                 }
                 MOTION_NOTIFY => {
                     last_mouse_at = Instant::now();
                     let ev = unsafe { &*(event.as_ptr().cast::<XMotionEvent>()) };
+                    let (dx, dy) = match last_ptr.replace((ev.x, ev.y)) {
+                        Some((px, py)) => (ev.x.saturating_sub(px), ev.y.saturating_sub(py)),
+                        None => (0, 0),
+                    };
                     let bnd = *lock(&shared.bounds);
                     let (abs_x, abs_y) = (bnd.x.saturating_add(ev.x), bnd.y.saturating_add(ev.y));
                     super::unix::input::record_cursor_pos(abs_x, abs_y);
+                    let captured = super::unix::input::is_captured();
                     if super::unix::input::accepts_pointer_from(monitor) {
                         super::unix::input::push_pos(abs_x, abs_y);
                     }
+                    if !captured && (dx != 0 || dy != 0) {
+                        push_forwarded(ForwardedInput::MouseMove { monitor, dx, dy });
+                    }
+                }
+                LEAVE_NOTIFY => {
+                    last_ptr = None;
                 }
                 FOCUS_IN => {
                     let ev = unsafe { &*(event.as_ptr().cast::<XFocusChangeEvent>()) };
@@ -1556,7 +1715,9 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                         });
                         if !peer_focused {
                             PEER_FOCUSED.store(false, Ordering::Release);
+                            last_ptr = None;
                             super::unix::input::clear_keys();
+                            push_forwarded(ForwardedInput::ReleaseAll);
                         }
                     }
                 }
@@ -1576,6 +1737,15 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
         }
         if let Some((nx, ny)) = configure_pos {
             update_bounds_origin(shared, nx, ny);
+        }
+        if let Some((wx, wy)) = lock(&shared.pending_warp).take() {
+            last_ptr = Some((wx, wy));
+            if let Some(warp) = x.warp_pointer {
+                unsafe {
+                    warp(dpy, 0, win, 0, 0, 0, 0, wx, wy);
+                    (x.flush)(dpy);
+                }
+            }
         }
         if let Some(nb) = lock(&shared.pending_bounds).take() {
             let nw = nb.width.max(1);
@@ -2065,6 +2235,7 @@ mod tests {
             stage: Mutex::new((0, None)),
             bounds: Mutex::new(MonitorBounds { x: 1280, y: 40, width: 1920, height: 1080, dpi: 144 }),
             pending_bounds: Mutex::new(None),
+            pending_warp: Mutex::new(None),
             xid: AtomicU64::new(0),
             click: Mutex::new(None),
             session_any_visible: AtomicBool::new(false),
@@ -2095,6 +2266,7 @@ mod tests {
             stage: Mutex::new((0, None)),
             bounds: Mutex::new(MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 96 }),
             pending_bounds: Mutex::new(None),
+            pending_warp: Mutex::new(None),
             xid: AtomicU64::new(0),
             click: Mutex::new(None),
             session_any_visible: AtomicBool::new(false),
@@ -2152,6 +2324,7 @@ mod tests {
             stage: Mutex::new((0, None)),
             bounds: Mutex::new(MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 96 }),
             pending_bounds: Mutex::new(None),
+            pending_warp: Mutex::new(None),
             xid: AtomicU64::new(0),
             click: Mutex::new(None),
             session_any_visible: AtomicBool::new(false),
@@ -2240,6 +2413,7 @@ mod tests {
             stage: Mutex::new((0, None)),
             bounds: Mutex::new(cur),
             pending_bounds: Mutex::new(None),
+            pending_warp: Mutex::new(None),
             xid: AtomicU64::new(0),
             click: Mutex::new(None),
             session_any_visible: AtomicBool::new(false),
@@ -2272,5 +2446,28 @@ mod tests {
         let after_shift = *lock(&shared.bounds);
         assert_eq!((after_shift.x, after_shift.y, after_shift.dpi), (1920, 0, 96));
         assert!(shared.resized.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn keysym_to_vk_covers_shifted_symbols_and_forwarded_input_coalesces_motion() {
+        let _guard = crate::host::unix::input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(keysym_to_vk(0x0021), Some(0x31)); // '!' -> '1'
+        assert_eq!(keysym_to_vk(0x003F), Some(0xBF)); // '?' -> VK_OEM_2
+        assert_eq!(keysym_to_vk(0x007E), Some(0xC0)); // '~' -> VK_OEM_3
+        assert_eq!(keysym_to_vk(0xFF63), Some(0x2D)); // Insert
+        assert_eq!(keysym_to_vk(0xFFEB), Some(0x5B)); // Super_L
+
+        let _ = drain_input();
+        push_forwarded(ForwardedInput::MouseMove { monitor: 1, dx: 4, dy: -2 });
+        push_forwarded(ForwardedInput::MouseMove { monitor: 1, dx: 10, dy: -5 });
+        push_forwarded(ForwardedInput::MouseMove { monitor: 0, dx: 3, dy: 1 });
+        let got = drain_input();
+        assert_eq!(
+            got,
+            vec![
+                ForwardedInput::MouseMove { monitor: 1, dx: 14, dy: -7 },
+                ForwardedInput::MouseMove { monitor: 0, dx: 3, dy: 1 },
+            ]
+        );
     }
 }

@@ -20,6 +20,8 @@
 //! the overlay shows, as before (`HostMsg::Overlay`).
 
 
+#[cfg(any(unix, test))]
+pub(crate) mod linux_raw;
 mod raw;
 mod routing;
 mod shm;
@@ -64,11 +66,11 @@ pub struct InputHub {
     last_pads: Vec<(pad::State, u32)>,
     wheels: HashMap<u64, VirtualWheel>,
     pairs: HashMap<u64, u64>,
-    /// Whether this hub has ensured the process-wide Raw Input thread is running.
-    #[cfg(windows)]
+    /// Whether this hub has ensured the process-wide Raw Input / evdev thread is running.
+    #[cfg(any(windows, unix))]
     raw_started: bool,
-    /// Off Windows (and in tests) the keyboards and mice come in through `apply_raw`.
-    #[cfg(not(windows))]
+    /// Off Windows/Unix the keyboards and mice come in through `apply_raw`.
+    #[cfg(not(any(windows, unix)))]
     kbm: Kbm,
     /// The pane the last `publish_session` gave the combined keyboard and mouse.
     kbm_focus: Option<usize>,
@@ -95,9 +97,9 @@ impl InputHub {
             last_pads: Vec::new(),
             wheels: HashMap::new(),
             pairs: HashMap::new(),
-            #[cfg(windows)]
+            #[cfg(any(windows, unix))]
             raw_started: false,
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, unix)))]
             kbm: Kbm::default(),
             kbm_focus: None,
             standby_latched: Vec::new(),
@@ -188,8 +190,8 @@ impl InputHub {
         }
     }
 
-    /// Starts telling keyboards and mice apart (raw input, on this thread's window
-    /// messages), for copies given one.
+    /// Starts telling keyboards and mice apart (raw input on Windows, evdev monitor on
+    /// Linux/SteamOS), for copies given one.
     fn want_kbm(&mut self) {
         #[cfg(windows)]
         if !self.raw_started {
@@ -198,22 +200,27 @@ impl InputHub {
             raw::ensure_global_monitor();
             self.raw_started = true;
         }
+        #[cfg(unix)]
+        if !self.raw_started {
+            linux_raw::ensure_global_monitor();
+            self.raw_started = true;
+        }
     }
 
     /// A keyboard or mouse event from a reader other than Windows' raw input.
     #[cfg(not(windows))]
     #[allow(dead_code)]
     pub fn apply_raw(&mut self, e: RawEvent) {
-        self.kbm.apply(e);
+        self.with_kbm(|k| k.apply(e));
     }
 
     fn with_kbm<T>(&mut self, f: impl FnOnce(&mut Kbm) -> T) -> T {
-        #[cfg(windows)]
+        #[cfg(any(windows, unix))]
         {
             let mut kbm = raw_kbm().lock().unwrap_or_else(|e| e.into_inner());
             f(&mut kbm)
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, unix)))]
         {
             f(&mut self.kbm)
         }
@@ -280,7 +287,9 @@ impl InputHub {
         }
         #[cfg(windows)]
         raw::set_routing(routing);
-        #[cfg(not(windows))]
+        #[cfg(unix)]
+        linux_raw::set_routing(routing);
+        #[cfg(not(any(windows, unix)))]
         let _ = routing;
     }
 
@@ -291,7 +300,11 @@ impl InputHub {
         {
             raw::take_overlay_instance()
         }
-        #[cfg(not(windows))]
+        #[cfg(unix)]
+        {
+            linux_raw::take_overlay_instance()
+        }
+        #[cfg(not(any(windows, unix)))]
         {
             None
         }
@@ -639,19 +652,24 @@ pub fn list_kbm_devices() -> Vec<KbmDeviceInfo> {
     }
 }
 
-/// Starts the background Raw Input listener for Touch-to-Identify in the launcher UI
+/// Starts the background Raw Input / evdev listener for Touch-to-Identify in the launcher UI
 /// (idempotent; shares the same dedicated thread).
 #[cfg(windows)]
 pub fn ensure_kbm_monitor() {
     raw::ensure_global_monitor();
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+pub fn ensure_kbm_monitor() {
+    linux_raw::ensure_global_monitor();
+}
+
+#[cfg(not(any(windows, unix)))]
 pub fn ensure_kbm_monitor() {}
 
-/// The keyboards and mice raw input has seen, written by `RawInput`'s dedicated thread.
-#[cfg(windows)]
-fn raw_kbm() -> &'static std::sync::Mutex<Kbm> {
+/// The keyboards and mice raw input / evdev has seen, written by the dedicated input thread.
+#[cfg(any(windows, unix))]
+pub(super) fn raw_kbm() -> &'static std::sync::Mutex<Kbm> {
     static KBM: std::sync::OnceLock<std::sync::Mutex<Kbm>> = std::sync::OnceLock::new();
     KBM.get_or_init(Default::default)
 }

@@ -1,4 +1,4 @@
-use peerparty_protocol::session::{LayoutPreset, PaneFit, PaneRect, PaneSlot};
+use peerparty_protocol::session::{LayoutPreset, PaneFit, PaneRect};
 
 /// The presets `cycle_layout` goes through, in order (for 3 copies, the 2+1 and 1+2
 /// layouts come first so no quarter sits empty). When 2+ monitors are active, `MultiMonitor`
@@ -107,13 +107,18 @@ pub fn map_point_to_source_uv_rotated(cx: i32, cy: i32, dest: PaneRect, uv: [f32
     if dest.width == 0 || dest.height == 0 || src_w == 0 || src_h == 0 {
         return None;
     }
-    let rx = ((f64::from(cx) - f64::from(dest.x)) / f64::from(dest.width)).clamp(0.0, 1.0) as f32;
-    let ry = ((f64::from(cy) - f64::from(dest.y)) / f64::from(dest.height)).clamp(0.0, 1.0) as f32;
-    let (ru, rv) = PaneSlot::rotate_uv(rx, ry, rotation);
-    let u = f64::from(uv[0]) + f64::from(ru) * f64::from(uv[2] - uv[0]);
-    let v = f64::from(uv[1]) + f64::from(rv) * f64::from(uv[3] - uv[1]);
-    let gx = (u * f64::from(src_w)).floor().clamp(0.0, f64::from(src_w - 1)) as i32;
-    let gy = (v * f64::from(src_h)).floor().clamp(0.0, f64::from(src_h - 1)) as i32;
+    let rx = ((f64::from(cx) - f64::from(dest.x)) / f64::from(dest.width)).clamp(0.0, 1.0);
+    let ry = ((f64::from(cy) - f64::from(dest.y)) / f64::from(dest.height)).clamp(0.0, 1.0);
+    let (ru, rv) = match rotation & 3 {
+        1 => (ry, 1.0 - rx),
+        2 => (1.0 - rx, 1.0 - ry),
+        3 => (1.0 - ry, rx),
+        _ => (rx, ry),
+    };
+    let u = f64::from(uv[0]) + ru * (f64::from(uv[2]) - f64::from(uv[0]));
+    let v = f64::from(uv[1]) + rv * (f64::from(uv[3]) - f64::from(uv[1]));
+    let gx = (u * f64::from(src_w) + 1e-9).floor().clamp(0.0, f64::from(src_w - 1)) as i32;
+    let gy = (v * f64::from(src_h) + 1e-9).floor().clamp(0.0, f64::from(src_h - 1)) as i32;
     Some((gx, gy))
 }
 

@@ -601,3 +601,28 @@
         c.sync_instances(&mut instances);
         assert_eq!(c.pane_owner, vec![None, None]);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_pane_projection_and_cursor_screen_map_multi_monitor_coordinates() {
+        use peerparty_protocol::input_shm::{POINTER_COMPOSITOR_FRONT, POINTER_LIVE_OS};
+
+        let _guard = crate::host::unix::input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let m0 = MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 96 };
+        let m1 = MonitorBounds { x: 1280, y: 0, width: 1920, height: 1080, dpi: 144 };
+        let c = CompositorWindow::new_multi(LayoutPreset::MultiMonitor, vec![m0, m1], 2);
+
+        let p0 = c.pane_projection(0, true, true);
+        assert_eq!((p0.dest_x, p0.dest_y, p0.dest_w, p0.dest_h), (0, 0, 1280, 800));
+        assert_eq!(p0.flags, POINTER_LIVE_OS | POINTER_COMPOSITOR_FRONT);
+
+        let p1 = c.pane_projection(1, true, false);
+        assert_eq!((p1.dest_x, p1.dest_y, p1.dest_w, p1.dest_h), (1280, 0, 1920, 1080));
+        assert_eq!(p1.flags, POINTER_LIVE_OS);
+
+        // Desktop cursor on Monitor 1 at (1280 + 400, 300) maps to (400, 300) in Pane 1.
+        crate::host::unix::input::record_cursor_pos(1680, 300);
+        assert_eq!(c.cursor_screen(1), Some((400, 300)));
+        // Out-of-bounds desktop cursor for Monitor 0 clamps cleanly to Monitor 0's right edge.
+        assert_eq!(c.cursor_screen(0), Some((1279, 300)));
+    }

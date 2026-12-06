@@ -33,6 +33,9 @@ pub mod input {
     static WATCHED_HOTKEYS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
     static QUEUE: Mutex<Vec<Input>> = Mutex::new(Vec::new());
 
+    #[cfg(test)]
+    pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
+
     pub fn heartbeat() {}
 
     pub fn start() {}
@@ -52,7 +55,12 @@ pub mod input {
 
     pub fn capture(on: bool) {
         let was = CAPTURED.swap(on, Ordering::AcqRel);
-        if was && !on {
+        if !was && on {
+            // Drop any queued X11 game presses and release held fallback keys/buttons
+            // when UI capture starts.
+            let _ = crate::host::x11::drain_input();
+            crate::host::input_hub::linux_raw::release_x11_fallback();
+        } else if was && !on {
             CAPTURE_MONITOR.store(usize::MAX, Ordering::Release);
             if let Ok(mut q) = QUEUE.lock() {
                 q.clear();
@@ -233,15 +241,11 @@ pub mod gamebar {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-
     use super::input;
-
-    static INPUT_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn capture_monitor_scopes_pointer_events() {
-        let _guard = INPUT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         input::set_capture_monitor(None);
         assert!(input::accepts_pointer_from(0));
         assert!(input::accepts_pointer_from(1));
@@ -260,7 +264,7 @@ mod tests {
 
     #[test]
     fn push_pos_coalesces_consecutive_positions() {
-        let _guard = INPUT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         input::capture(true);
         let _ = input::take();
         input::push_pos(100, 200);
@@ -282,7 +286,7 @@ mod tests {
 
     #[test]
     fn record_cursor_pos_tracks_position_even_when_uncaptured() {
-        let _guard = INPUT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         input::capture(false);
         input::record_cursor_pos(2240, 540);
         assert_eq!(input::last_cursor_pos(), Some((2240, 540)));
