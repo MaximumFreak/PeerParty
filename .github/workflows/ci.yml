@@ -163,8 +163,9 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: hook-dlls
-          key: ci-hooks-testexe-v1-${{ steps.plan.outputs.hook_hash }}
+          key: ci-hooks-testexe-v2-${{ steps.plan.outputs.hook_hash }}
           lookup-only: true
+          enableCrossOsArchive: true
 
   win-test-core:
     name: Windows Tests (core & protocol)
@@ -438,7 +439,8 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: hook-dlls
-          key: ci-hooks-testexe-v1-${{ needs.changes.outputs.hook_hash }}
+          key: ci-hooks-testexe-v2-${{ needs.changes.outputs.hook_hash }}
+          enableCrossOsArchive: true
 
       - name: Download freshly built x64 hook DLL
         if: needs.changes.outputs.hooks_cached != 'true'
@@ -460,7 +462,8 @@ jobs:
         uses: actions/cache/save@v5
         with:
           path: hook-dlls
-          key: ci-hooks-testexe-v1-${{ needs.changes.outputs.hook_hash }}
+          key: ci-hooks-testexe-v2-${{ needs.changes.outputs.hook_hash }}
+          enableCrossOsArchive: true
 
       - name: Install pinned Rust toolchain
         shell: pwsh
