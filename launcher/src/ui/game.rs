@@ -441,7 +441,7 @@ impl App {
                     widgets::note(ui, Icon::Info, ACCENT_HI, &t!("game.gamescope_multi_display", n = drm_n));
                 }
                 // Which monitor (primary anchor), once there's more than one.
-                if (monitors.len() >= 2 || o.split_monitor >= 2) && layout != "monitors" {
+                if monitors.len() >= 2 || o.split_monitor >= 2 {
                     ui.add_space(8.0);
                     ui.label(egui::RichText::new(t!("game.monitor")).size(13.5).color(TEXT));
                     let mut labels: Vec<String> = monitors

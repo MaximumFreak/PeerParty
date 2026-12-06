@@ -281,11 +281,13 @@ impl CompositorWindow {
     }
 
     /// Sets (or clears) the native OS hardware cursor shape used while the Unified Shell
-    /// overlay is active on monitor `m`.
+    /// overlay is active on monitor `m`, clearing any stale shell cursor on other monitors.
     pub fn set_shell_cursor_on(&mut self, m: usize, icon: Option<eframe::egui::CursorIcon>) {
         #[cfg(windows)]
-        if let Some(w) = self.outputs.get_mut(m).and_then(Option::as_mut) {
-            w.set_shell_cursor(icon);
+        for (idx, out) in self.outputs.iter_mut().enumerate() {
+            if let Some(w) = out.as_mut() {
+                w.set_shell_cursor(if idx == m { icon } else { None });
+            }
         }
         #[cfg(not(windows))]
         let _ = (m, icon);

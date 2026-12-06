@@ -38,10 +38,6 @@ pub(super) static POINTER_CHANGED: AtomicU8 = AtomicU8::new(0);
 pub(super) static GAME_CURSOR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static GAME_CURSOR_FROM: AtomicU64 = AtomicU64::new(0);
 static GAME_CURSOR_GEN: AtomicU32 = AtomicU32::new(0);
-/// Active native OS hardware cursor shape while the Unified Shell overlay is visible
-/// (0 = inactive, 1 = Arrow, 2 = Hand, 3 = SizeAll/Grabbing, 4 = IBeam, 5 = SizeWE,
-/// 6 = SizeNS, 7 = SizeNWSE, 8 = SizeNESW, 9 = Crosshair).
-pub(super) static SHELL_CURSOR: AtomicU8 = AtomicU8::new(0);
 
 fn shell_cursor_code(icon: Option<eframe::egui::CursorIcon>) -> u8 {
     use eframe::egui::CursorIcon;
@@ -116,7 +112,7 @@ pub(crate) fn desired_cursor_at(hwnd: HWND, wd: Option<&WindowData>) -> HCURSOR 
     if OVERLAY_OWNS_POINTER.load(Ordering::Relaxed) {
         return std::ptr::null_mut();
     }
-    let sc = SHELL_CURSOR.load(Ordering::Relaxed);
+    let sc = wd.map_or(0, |d| d.shell_cursor.load(Ordering::Relaxed));
     if sc != 0 {
         return shell_cursor_handle(sc);
     }
@@ -241,7 +237,6 @@ pub(super) fn reset_session_pointer_statics() {
     IDLE_HIDE_POINTER.store(false, Ordering::Relaxed);
     CONFINED_POINTER.store(false, Ordering::Relaxed);
     FORCE_HIDE_POINTER.store(false, Ordering::Relaxed);
-    SHELL_CURSOR.store(0, Ordering::Relaxed);
     if let Some(old) = take_game_cursor(0, 0, None) {
         drop_game_cursor(old);
     }
@@ -416,7 +411,7 @@ impl HostWindow {
     /// Shell overlay is active on this monitor.
     pub fn set_shell_cursor(&mut self, icon: Option<eframe::egui::CursorIcon>) {
         let code = shell_cursor_code(icon);
-        if SHELL_CURSOR.swap(code, Ordering::Relaxed) != code {
+        if self.data().shell_cursor.swap(code, Ordering::Relaxed) != code {
             if self.borrowed {
                 unsafe {
                     PostMessageW(self.hwnd, crate::ui::shell_win::WM_APP_UPDATE_CURSOR, 0, 0);

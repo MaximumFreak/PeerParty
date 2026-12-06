@@ -407,3 +407,26 @@ fn multi_monitor_pad_ops_and_fixed_res_stay_isolated_per_monitor() {
     let mm = LayoutPreset::MultiMonitor.to_slots_for(2, 2);
     assert!(fixed_res_panes(&mm, &info, 0, true).is_empty(), "Deck's 1280x800 on M2 is not compared to TV's 1920x1080 on M1");
 }
+
+#[test]
+fn set_active_monitor_syncs_selected_pane_to_target_monitor() {
+    let mut studio = LayoutStudio::new();
+    studio.set_slots(LayoutPreset::MultiMonitor.to_slots_for(2, 2));
+    assert_eq!(studio.active_monitor, 0);
+    assert_eq!(studio.selected, 0);
+
+    // Switching to Monitor 1 must advance `selected` to the pane on Monitor 1.
+    studio.set_active_monitor(1, 2);
+    assert_eq!(studio.active_monitor, 1);
+    assert_eq!(studio.selected, 1);
+
+    // Clamping down to 1 monitor must clamp `active_monitor` and snap `selected` back.
+    studio.set_active_monitor(1, 1);
+    assert_eq!(studio.active_monitor, 0);
+    assert_eq!(studio.selected, 1); // With mon_count == 1, all slots map to monitor 0 so selected stays valid.
+
+    // Switching back to Monitor 0 in a 2-monitor layout snaps `selected` to P1.
+    studio.set_active_monitor(0, 2);
+    assert_eq!(studio.active_monitor, 0);
+    assert_eq!(studio.selected, 0);
+}

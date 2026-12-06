@@ -942,6 +942,7 @@ impl SessionHost {
         };
         if let Some(old_mon) = clear_old_mon {
             self.set_monitor_overlay_owner(old_mon, None);
+            self.shell_ui.mark_dirty();
         }
         if let Some(c) = self.compositor.as_mut() {
             if let Some(old_mon) = clear_old_mon {
@@ -962,7 +963,7 @@ impl SessionHost {
                     }
                 } else {
                     #[cfg(unix)]
-                    if let Some(ov) = self.shell_ui.canvas_overlay_rgba() {
+                    if let Some(ov) = self.shell_ui.take_overlay_pixels() {
                         c.set_overlay_pixels(shell_mon, Some(ov));
                     }
                 }

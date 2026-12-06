@@ -94,7 +94,7 @@ mod types;
 #[cfg(test)]
 mod tests;
 
-pub use geometry::compute_stage_rect;
+pub use geometry::{compute_stage_rect, compute_stage_rect_for_aspect};
 pub(crate) use geometry::map_slot_to_stage;
 pub use types::{PaneVisualState, ShellAction, ShellInviteRow, ShellPlayerRow, ShellSessionView, ShellTab};
 
@@ -191,6 +191,10 @@ pub struct ShellUi {
     last_studio_info: Option<StudioInfo>,
     last_perf: Option<PerfSnapshot>,
     last_accept_input: bool,
+    #[cfg(unix)]
+    overlay_rgba: Option<std::sync::Arc<super::vkblit::OverlayPixels>>,
+    #[cfg(unix)]
+    overlay_dirty: bool,
 }
 
 impl Default for ShellUi {
@@ -280,6 +284,10 @@ impl ShellUi {
             last_studio_info: None,
             last_perf: None,
             last_accept_input: true,
+            #[cfg(unix)]
+            overlay_rgba: None,
+            #[cfg(unix)]
+            overlay_dirty: false,
         }
     }
 
@@ -680,6 +688,10 @@ impl ShellUi {
     /// (used by offscreen warm-up passes and the final atomic underlay -> overlay swap).
     pub fn mark_dirty(&mut self) {
         self.dirty = true;
+        #[cfg(unix)]
+        {
+            self.overlay_dirty = true;
+        }
     }
 
     /// Opens the unified shell on `tab` and starts the zoom-out animation.
@@ -888,7 +900,7 @@ impl ShellUi {
     /// Advances the zoom animation clock and smooth tab-to-tab stage glide, returning
     /// `(stage_rect_pt, stage_rect_px)` for `CompositorWindow::set_stage_transform`,
     /// or `None` once fully zoomed back in.
-    fn advance_stage(&mut self, screen_px: (u32, u32), ppp: f32) -> Option<(Rect, [f32; 4])> {
+    fn advance_stage(&mut self, screen_px: (u32, u32), stage_screen_px: (u32, u32), ppp: f32) -> Option<(Rect, [f32; 4])> {
         let now = Instant::now();
         let dt_s = now.saturating_duration_since(self.anim_at).as_secs_f32().min(0.1);
         let dt_ms = dt_s * 1000.0;
@@ -915,12 +927,17 @@ impl ShellUi {
             }
         }
         let screen_pt = vec2(screen_px.0.max(1) as f32 / ppp, screen_px.1.max(1) as f32 / ppp);
+        let stage_aspect = if stage_screen_px.0 > 0 && stage_screen_px.1 > 0 {
+            stage_screen_px.0 as f32 / stage_screen_px.1 as f32
+        } else {
+            screen_pt.x / screen_pt.y.max(1.0)
+        };
         let full = Rect::from_min_size(Pos2::ZERO, screen_pt);
         let r = if !self.opening {
             // Interpolate directly from the captured `close_from` stage rect to fullscreen
             // so closing mid-glide or from the Library tab never snaps or expands from 1x1.
             self.stage_gliding = false;
-            let from = self.close_from.unwrap_or_else(|| compute_stage_rect(screen_pt, ShellTab::Players, 1.0));
+            let from = self.close_from.unwrap_or_else(|| compute_stage_rect_for_aspect(screen_pt, stage_aspect, ShellTab::Players, 1.0));
             let ease = 1.0 - (1.0 - self.stage_t.clamp(0.0, 1.0)).powi(3);
             let lerp = |a: f32, b: f32| a + (b - a) * ease;
             Rect::from_min_max(
@@ -928,7 +945,7 @@ impl ShellUi {
                 pos2(lerp(full.right(), from.right()), lerp(full.bottom(), from.bottom())),
             )
         } else {
-            let target = compute_stage_rect(screen_pt, self.tab, self.stage_t);
+            let target = compute_stage_rect_for_aspect(screen_pt, stage_aspect, self.tab, self.stage_t);
             if self.animations && self.stage_t >= 0.999 && self.tab != ShellTab::Library {
                 if let Some(cur) = self.visual_stage {
                     let alpha = 1.0 - (-dt_s * 18.0).exp();
@@ -963,10 +980,9 @@ impl ShellUi {
         Some((r, [r.left() * ppp, r.top() * ppp, r.width() * ppp, r.height() * ppp]))
     }
 
-    /// Premultiplied RGBA8 pixels from the software fallback canvas (Linux Vulkan overlay).
+    /// Premultiplied RGBA8 snapshot built from the software fallback canvas (Linux Vulkan overlay).
     #[cfg(unix)]
-    pub fn canvas_overlay_rgba(&self) -> Option<std::sync::Arc<super::vkblit::OverlayPixels>> {
-        let c = &self.render.canvas;
+    pub(super) fn build_overlay_rgba(c: &super::raster::Canvas) -> Option<std::sync::Arc<super::vkblit::OverlayPixels>> {
         if c.w == 0 || c.h == 0 || c.px.len() != c.w * c.h {
             return None;
         }
@@ -979,6 +995,18 @@ impl ShellUi {
             rgba.extend_from_slice(&[r, g, b, a]);
         }
         Some(std::sync::Arc::new(super::vkblit::OverlayPixels { width: c.w as u32, height: c.h as u32, rgba }))
+    }
+
+    /// Returns the cached premultiplied RGBA8 overlay pixels only when the software canvas
+    /// was redrawn or invalidated since the last call, avoiding per-tick CPU swizzling and
+    /// full-screen Vulkan re-uploads while idle on Linux/SteamOS.
+    #[cfg(unix)]
+    pub fn take_overlay_pixels(&mut self) -> Option<std::sync::Arc<super::vkblit::OverlayPixels>> {
+        if !self.overlay_dirty {
+            return None;
+        }
+        self.overlay_dirty = false;
+        self.overlay_rgba.clone()
     }
 
     fn ensure_fonts(&mut self) {

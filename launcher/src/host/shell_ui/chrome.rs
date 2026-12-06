@@ -135,7 +135,7 @@ impl ShellUi {
                             mon_painter.rect_stroke(mr, 6.0, Stroke::new(1.0, if active_m { ACCENT_HI } else { theme::mix(theme::line_strong(), ACCENT_HI, hot * 0.6) }), StrokeKind::Inside);
                             mon_painter.galley(mr.center() - gal.size() * 0.5, gal, Color32::WHITE);
                             if pressed_now && hov_m {
-                                self.studio.active_monitor = m;
+                                self.studio.set_active_monitor(m, view.monitor_count);
                                 clicked_mon_pill = true;
                             }
                             mx = mr.right() + 6.0;
@@ -536,11 +536,17 @@ impl ShellUi {
                 ui.set_max_size(vec2(screen.x, BOTTOM_BAR_H));
                 let hints: Vec<(Option<Glyph>, &str, &str)> = if pad_hints && nav_active {
                     match self.tab {
-                        ShellTab::Layout => vec![
-                            (Some(Glyph::Dpad), "", t!("studio.pad_select")),
-                            (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
-                            (Some(Glyph::East), "", t!("shell.hint_resume")),
-                        ],
+                        ShellTab::Layout => {
+                            let mut h = vec![
+                                (Some(Glyph::Dpad), "", t!("studio.pad_select")),
+                                (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
+                            ];
+                            if view.monitor_count > 1 && !self.studio.is_pad_adjusting() {
+                                h.push((Some(Glyph::Back), "", t!("shell.hint_monitor")));
+                            }
+                            h.push((Some(Glyph::East), "", t!("shell.hint_resume")));
+                            h
+                        }
                         ShellTab::Library => vec![
                             (Some(Glyph::Dpad), "", t!("shell.hint_navigate")),
                             (Some(Glyph::South), "", t!("hint.select")),

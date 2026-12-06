@@ -7,13 +7,24 @@ use crate::ui::shell_chrome::{BOTTOM_BAR_H, TOP_BAR_H};
 /// Computes the eased stage rectangle for `tab` at zoom progress `t` (`0.0` = fullscreen,
 /// `1.0` = fully zoomed out). Preserves monitor aspect ratio cleanly so game panes never distort.
 pub fn compute_stage_rect(screen: Vec2, tab: ShellTab, t: f32) -> Rect {
+    compute_stage_rect_for_aspect(screen, screen.x / screen.y.max(1.0), tab, t)
+}
+
+/// Computes the eased stage rectangle for `tab` at zoom progress `t` (`0.0` = fullscreen,
+/// `1.0` = fully zoomed out), fitting a previewed monitor with aspect ratio `stage_aspect`
+/// inside the host `screen` without stretching panes across mixed-aspect displays.
+pub fn compute_stage_rect_for_aspect(screen: Vec2, stage_aspect: f32, tab: ShellTab, t: f32) -> Rect {
     let t = t.clamp(0.0, 1.0);
     let ease = 1.0 - (1.0 - t).powi(3);
     let full = Rect::from_min_size(Pos2::ZERO, screen);
     if ease <= 0.001 || screen.x <= 1.0 || screen.y <= 1.0 {
         return full;
     }
-    let aspect = screen.x / screen.y;
+    let aspect = if stage_aspect.is_finite() && stage_aspect > 0.0 {
+        stage_aspect.clamp(0.1, 10.0)
+    } else {
+        screen.x / screen.y
+    };
     let target = match tab {
         ShellTab::Layout => {
             let pad_x = (screen.x * 0.045).clamp(20.0, 60.0);
