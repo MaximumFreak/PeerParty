@@ -2,10 +2,13 @@
 //! this PC is using, however many run at once (two `cargo test`s, the 32-bit run beside
 //! the 64-bit one, the suite's SDK pairs).
 //!
-//! The range is 10000..32768, below where both Linux (32768..60999) and Windows
-//! (49152..65535) hand out ephemeral ports to sockets bound to port 0, so a port inside a
-//! claimed block isn't handed to another test's socket after `binds` checked it. The range
-//! is cut into blocks of `BLOCK` ports. A process claims a block with a lock file in the
+//! The range is 10000..32768, cut into blocks of `BLOCK` ports. Blocks outside the range
+//! the OS hands out ephemeral ports from (to sockets bound to port 0) go first, so a port
+//! inside a claimed block isn't handed to another test's socket after `binds` checked it.
+//! That range is a setting (`net.ipv4.ip_local_port_range` on Linux, by default
+//! 32768..60999; `netsh int ipv4 show dynamicport` on Windows, by default 49152..65535,
+//! and some installs widen it to 1024..65535): it is read (`ephemeral`), and blocks inside
+//! it are only taken once no other is left. A process claims a block with a lock file in the
 //! temp folder (`peerparty-test-ports\<block>.lock`), held until it exits (or crashes: the
 //! OS lets go), and only once each of its ports binds for TCP and UDP right now: Windows
 //! keeps ranges of ports out of use (`netsh int ipv4 show excludedportrange protocol=tcp`),
@@ -21,7 +24,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 /// Ports in a block.
 pub const BLOCK: u16 = 64;
@@ -43,8 +46,11 @@ pub fn claim(n: u16) -> u16 {
     // blocks first.
     let start = u16::from_le_bytes(crate::crypto::random_array::<2>()) % blocks;
     let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
-    for i in 0..blocks {
-        let block = (start + i) % blocks;
+    let ephemeral = ephemeral();
+    // Blocks clear of the ephemeral range first, then the others.
+    let order = (0..blocks).map(|i| (start + i) % blocks);
+    let (clear, inside): (Vec<u16>, Vec<u16>) = order.partition(|b| !overlaps(ephemeral, FIRST + b * BLOCK));
+    for block in clear.into_iter().chain(inside) {
         let base = FIRST + block * BLOCK;
         let Ok(file) = OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(format!("{block}.lock"))) else {
             continue;
@@ -58,6 +64,58 @@ pub fn claim(n: u16) -> u16 {
         }
     }
     panic!("no block of {n} free ports in {FIRST}..{END} on 127.0.0.1");
+}
+
+/// Whether the block starting at `base` has a port in one of `ranges` (start, end
+/// exclusive).
+fn overlaps(ranges: &[(u32, u32)], base: u16) -> bool {
+    let (lo, hi) = (u32::from(base), u32::from(base) + u32::from(BLOCK));
+    ranges.iter().any(|&(a, b)| lo < b && a < hi)
+}
+
+/// The ranges (start, end exclusive) this PC hands ephemeral ports out of, for TCP and
+/// UDP; the OS's default where the setting can't be read.
+fn ephemeral() -> &'static [(u32, u32)] {
+    static RANGES: OnceLock<Vec<(u32, u32)>> = OnceLock::new();
+    RANGES.get_or_init(|| {
+        #[cfg(windows)]
+        {
+            let netsh = std::env::var_os("SystemRoot").map_or_else(|| "netsh.exe".into(), |r| std::path::Path::new(&r).join("System32").join("netsh.exe"));
+            ["tcp", "udp"]
+                .iter()
+                .map(|proto| {
+                    std::process::Command::new(&netsh)
+                        .args(["int", "ipv4", "show", "dynamicport", proto])
+                        .output()
+                        .ok()
+                        .and_then(|o| parse_netsh(&String::from_utf8_lossy(&o.stdout)))
+                        .unwrap_or((49152, 65536))
+                })
+                .collect()
+        }
+        #[cfg(not(windows))]
+        {
+            let read = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range").ok();
+            vec![read.as_deref().and_then(parse_linux).unwrap_or((32768, 61000))]
+        }
+    })
+}
+
+/// `netsh int ipv4 show dynamicport`'s answer: the start port, then the number of ports,
+/// each after a colon.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_netsh(text: &str) -> Option<(u32, u32)> {
+    let mut nums = text.lines().filter_map(|l| l.rsplit_once(':')).filter_map(|(_, v)| v.trim().parse::<u32>().ok());
+    let (start, count) = (nums.next()?, nums.next()?);
+    (start <= 65535 && count >= 1).then(|| (start, (start + count).min(65536)))
+}
+
+/// `ip_local_port_range`: the first and last port, inclusive.
+#[cfg_attr(windows, allow(dead_code))]
+fn parse_linux(text: &str) -> Option<(u32, u32)> {
+    let mut nums = text.split_whitespace().map(|v| v.parse::<u32>().ok());
+    let (first, last) = (nums.next()??, nums.next()??);
+    (first <= last && last <= 65535).then_some((first, last + 1))
 }
 
 /// One of this PC's turns for a heavy test (`turn`), held until dropped or the process
@@ -121,6 +179,23 @@ mod tests {
         for p in [a, a + super::BLOCK - 1, b, b + 2] {
             assert!(super::binds(p), "{p}");
         }
+    }
+
+    /// netsh's labels are in the system's language; only the numbers count.
+    #[test]
+    fn the_ephemeral_range_is_read_in_any_language_and_blocks_in_it_are_known() {
+        // Any labels: only the two numbers after the colons are read.
+        let other = "Title tcp\r\n------\r\nLabel one   : 1024\r\nLabel two     : 64511\r\n";
+        assert_eq!(super::parse_netsh(other), Some((1024, 65535)));
+        let en = "Protocol udp Dynamic Port Range\n---------\nStart Port      : 49152\nNumber of Ports : 16384\n";
+        assert_eq!(super::parse_netsh(en), Some((49152, 65536)));
+        assert_eq!(super::parse_netsh("The requested operation requires elevation."), None);
+        assert_eq!(super::parse_linux("32768\t60999\n"), Some((32768, 61000)));
+        assert_eq!(super::parse_linux("60999 32768"), None);
+        let r = [(32768, 61000)];
+        assert!(!super::overlaps(&r, 32768 - super::BLOCK));
+        assert!(super::overlaps(&r, 32768 - super::BLOCK + 1));
+        assert!(super::overlaps(&[(1024, 65535)], 10_000));
     }
 
     /// A turn held is no one else's, this process's next one included. (Two at most:
