@@ -848,6 +848,21 @@ pub fn launching_slots_from_args(args: &[String], player_count: usize) -> Vec<pe
     preset.to_slots_for(count, monitors)
 }
 
+/// Whether `--stagger` in `args` leaves copies 1..N queued until copy 0 is ready
+/// (true by default for 2+ players unless `--stagger 0` / `--stagger=0` is passed).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn launching_is_staggered(args: &[String], player_count: usize) -> bool {
+    if player_count <= 1 {
+        return false;
+    }
+    let stagger_arg = args
+        .windows(2)
+        .find(|w| w[0] == "--stagger")
+        .map(|w| w[1].as_str())
+        .or_else(|| args.iter().find_map(|a| a.strip_prefix("--stagger=")));
+    !matches!(stagger_arg.map(str::trim), Some("0"))
+}
+
 /// Renders the seamless "Launching Session" view inside the desktop GPU shell window
 /// while split-screen hooks extract and game copies boot — matching `ShellUi`'s `Session`
 /// tab pixel-for-pixel so the transition into the live compositor has zero vanish or flash.
@@ -860,6 +875,7 @@ pub fn draw_launching_shell(
     game_name: &str,
     player_count: usize,
     slots: &[peerparty_protocol::session::PaneSlot],
+    staggered: bool,
     lib_count: usize,
     maximized: bool,
     show_window_controls: bool,
@@ -887,7 +903,10 @@ pub fn draw_launching_shell(
                     ui.spacing_mut().item_spacing.x = 6.0;
                     brand_header(ui, "PeerParty", true);
                     ui.add_space(10.0);
-                    let mut tab_strip = TabStrip::begin(ui, "shell-top-tabs");
+                    // Dedicated salt so the active Players pill starts settled on Players instead
+                    // of sliding from Library on the reused launcher `egui::Context` and snapping
+                    // when `ShellUi` takes over.
+                    let mut tab_strip = TabStrip::begin(ui, "launching-top-tabs");
                     for (idx, (icon, label)) in [
                         (Icon::Library, t!("nav.library")),
                         (Icon::People, t!("nav.together")),
@@ -903,9 +922,7 @@ pub fn draw_launching_shell(
                             top_bar_divider(ui);
                         }
                         let badge = if idx == 0 { lib_badge.as_deref() } else { None };
-                        ui.add_enabled_ui(idx == 1, |ui| {
-                            let _ = tab_pill_in_strip(ui, &mut tab_strip, Some(icon), label, badge, false, idx == 1);
-                        });
+                        let _ = tab_pill_in_strip(ui, &mut tab_strip, Some(icon), label, badge, false, idx == 1);
                     }
                     tab_strip.finish(ui);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -915,11 +932,9 @@ pub fn draw_launching_shell(
                             ui.add_space(6.0);
                         } else {
                             ui.spacing_mut().item_spacing.x = 8.0;
-                            // Mirror `ShellUi`'s right-side Resume CTA slot so the status pill
-                            // never jumps horizontally when `ShellUi` takes over.
-                            ui.add_enabled_ui(false, |ui| {
-                                let _ = resume_button(ui, t!("shell.resume"));
-                            });
+                            // Mirror `ShellUi`'s right-side Resume CTA slot at full visual parity
+                            // so neither the button contrast nor the status pill jumps on handoff.
+                            let _ = resume_button(ui, t!("shell.resume"));
                         }
                         if let Some(pill) = fit_session_status(ui, game_name, player_count, 0.0, ui.available_width()) {
                             status_pill(ui, &pill, Some(GOOD), false);
@@ -961,16 +976,21 @@ pub fn draw_launching_shell(
             let fill = Color32::from_rgba_unmultiplied(16, 20, 30, 238);
             bg_p.rect_filled(card, 6.0, fill);
             bg_p.rect_stroke(card, 6.0, Stroke::new(1.0, theme::line()), StrokeKind::Inside);
-            let lbl = t!("shell.pane_starting", n = i + 1);
+            let waiting = staggered && i > 0;
+            let (lbl, col) = if waiting {
+                (t!("shell.pane_waiting", n = i + 1), TEXT3)
+            } else {
+                (t!("shell.pane_starting", n = i + 1), TEXT2)
+            };
             let max_w = (card.width() - 16.0).max(20.0);
             let mut font_px = (card.height() * 0.065).clamp(10.0, 15.0);
-            let mut gal = bg_p.layout_no_wrap(lbl.clone(), theme::strong(font_px), TEXT2);
+            let mut gal = bg_p.layout_no_wrap(lbl.clone(), theme::strong(font_px), col);
             if gal.size().x > max_w {
                 font_px = (font_px * (max_w / gal.size().x.max(1.0))).clamp(9.0, 15.0);
-                gal = bg_p.layout(lbl, theme::strong(font_px), TEXT2, max_w);
+                gal = bg_p.layout(lbl, theme::strong(font_px), col, max_w);
             }
             let clipped = bg_p.with_clip_rect(card);
-            clipped.galley(card.center() - gal.size() * 0.5, gal, TEXT2);
+            clipped.galley(card.center() - gal.size() * 0.5, gal, col);
         }
     }
     bg_p.rect_stroke(stage.expand(4.0), CornerRadius::same(13), Stroke::new(3.0, ACCENT.gamma_multiply(0.18)), StrokeKind::Outside);
@@ -1012,7 +1032,7 @@ pub fn draw_launching_shell(
                     let top_hi = Rect::from_min_size(panel_rect.min + vec2(14.0, 1.0), vec2((panel_rect.width() - 28.0).max(0.0), 1.0));
                     ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(26));
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                        ui.label(RichText::new(t!("together.title")).font(theme::strong(16.0)).color(TEXT));
+                        ui.label(RichText::new(t!("together.title")).font(theme::strong(18.0)).color(TEXT));
                         ui.label(RichText::new(t!("shell.launching_panel_sub")).font(theme::font(11.5)).color(TEXT3));
                         ui.add_space(10.0);
                         section_card(ui, Some(t!("shell.local_players")), Some(Icon::People), |ui| {
@@ -1068,7 +1088,11 @@ pub fn draw_launching_shell(
         .show(ui.ctx(), |ui| {
             ui.set_min_size(vec2(screen.x, BOTTOM_BAR_H));
             ui.set_max_size(vec2(screen.x, BOTTOM_BAR_H));
-            let hints = [(None, t!("shell.starting_short"), t!("shell.preparing_session"))];
+            let hints = [
+                (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
+                (None, "Shift+Tab", t!("shell.hint_resume")),
+                (None, "Esc", t!("shell.hint_resume")),
+            ];
             bottom_hint_bar(ui, &hints, Style::Xbox, &format!("PeerParty v{}", env!("CARGO_PKG_VERSION")));
         });
 
@@ -1101,6 +1125,16 @@ mod tests {
 
         let fallback_4p = launching_slots_from_args(&["--layout".into(), "unknown".into()], 4);
         assert_eq!(fallback_4p, LayoutPreset::Grid2x2.to_slots_for(4, 1));
+    }
+
+    #[test]
+    fn launching_is_staggered_matches_stagger_flag() {
+        assert!(!launching_is_staggered(&[], 1));
+        assert!(launching_is_staggered(&[], 2));
+        assert!(launching_is_staggered(&["--stagger".into(), "smart".into()], 2));
+        assert!(launching_is_staggered(&["--stagger".into(), "3".into()], 2));
+        assert!(!launching_is_staggered(&["--stagger".into(), "0".into()], 2));
+        assert!(!launching_is_staggered(&["--stagger=0".into()], 4));
     }
 
     #[test]

@@ -417,6 +417,11 @@ impl App {
     }
 
     #[cfg(windows)]
+    pub(super) fn has_pending_inprocess_split(&self) -> bool {
+        self.pending_inprocess_split.is_some()
+    }
+
+    #[cfg(windows)]
     pub(super) fn take_inprocess_split(&mut self) -> Option<(String, String, Vec<String>, u8)> {
         self.pending_inprocess_split.take()
     }

@@ -60,6 +60,21 @@ impl ShellUi {
                     let scrim = Color32::from_rgba_unmultiplied(BG.r(), BG.g(), BG.b(), (245.0 * ease).round() as u8);
                     bg_painter.rect_filled(sr, 0.0, scrim);
                 } else if self.tab != ShellTab::Layout && sr.width() > 60.0 && sr.height() > 40.0 {
+                    // While no pane on this monitor is live yet (e.g., launching handoff),
+                    // fill the stage interior with `backdrop` (`theme::BG`) so the 2px gaps
+                    // between placeholder cards match `draw_launching_shell` instead of
+                    // flashing pure black from the D3D11 clear color.
+                    let any_live_on_mon = self.studio.slots.iter().enumerate().any(|(i, slot)| {
+                        usize::from(slot.monitor) == self.studio.active_monitor
+                            && studio_info.zoomed.is_none_or(|z| z == i)
+                            && view
+                                .players
+                                .get(i)
+                                .is_some_and(|p| matches!(p.visual_state, PaneVisualState::GpuLive | PaneVisualState::FallbackLive))
+                    });
+                    if !any_live_on_mon {
+                        bg_painter.rect_filled(sr, 0.0, backdrop);
+                    }
                     for (i, slot) in self.studio.slots.iter().enumerate() {
                         if usize::from(slot.monitor) != self.studio.active_monitor {
                             continue;

@@ -786,3 +786,48 @@ fn target_size_override_packs_and_applies_only_to_composition() {
     assert_eq!(resolve_target_size(true, (1280, 720), Some((0, 1440))), (1280, 720));
     assert_eq!(resolve_target_size(false, (1280, 720), Some((3440, 1440))), (1280, 720));
 }
+
+#[test]
+fn atomic_underlay_with_size_override_clears_hold_and_updates_size() {
+    let wake_evt = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+    let frames_evt = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+    assert!(!wake_evt.is_null() && !frames_evt.is_null());
+    let shared = Arc::new(Shared {
+        want: Mutex::new((0, Vec::new())),
+        live: Mutex::new(Vec::new()),
+        failed: Mutex::new(Vec::new()),
+        device_failed: AtomicBool::new(false),
+        ui: Mutex::new(UiLayers::default()),
+        stage: Mutex::new((0, None)),
+        sync_interval: AtomicU32::new(1),
+        need_transparency: AtomicBool::new(true),
+        session_any_visible: AtomicBool::new(false),
+        presented_rev: std::sync::atomic::AtomicU64::new(0),
+        presented_size: std::sync::atomic::AtomicU64::new(0),
+        target_size_override: std::sync::atomic::AtomicU64::new(0),
+        composition_active: AtomicBool::new(true),
+        hold_frame: AtomicBool::new(true),
+        quit: AtomicBool::new(false),
+    });
+    let gpu = Gpu {
+        shared: shared.clone(),
+        wake: Arc::new(WakeHandle(wake_evt)),
+        frames: Arc::new(Handle(frames_evt)),
+        event_name: String::new(),
+        thread: None,
+        left_running: false,
+    };
+    gpu.set_underlay_with_size_override(
+        Some(crate::host::gpu_egui::EguiLayer { shapes: Vec::new(), pixels_per_point: 1.25 }),
+        eframe::egui::TexturesDelta::default(),
+        Some((3440, 1440)),
+    );
+    assert!(!shared.hold_frame.load(Ordering::Acquire));
+    assert_eq!(unpack_size_override(shared.target_size_override.load(Ordering::Acquire)), Some((3440, 1440)));
+    assert_eq!(shared.ui.lock().unwrap().rev, 1);
+
+    // Clearing the override resets it quietly without incrementing `ui.rev`.
+    gpu.clear_target_size_override();
+    assert_eq!(shared.target_size_override.load(Ordering::Acquire), 0);
+    assert_eq!(shared.ui.lock().unwrap().rev, 1);
+}
