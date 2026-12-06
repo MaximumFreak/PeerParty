@@ -905,6 +905,10 @@ impl SessionHost {
     /// the pane, letterboxed), else the pane's.
     pub(super) fn canvas_size(&self, i: usize, r: &Rect) -> (usize, usize) {
         let pane = (usize::try_from(r.right - r.left).unwrap_or(0), usize::try_from(r.bottom - r.top).unwrap_or(0));
+        #[cfg(unix)]
+        if self.uses_unix_compositor_overlay(i) {
+            return pane;
+        }
         if !self.use_ingame_for(i) {
             return pane;
         }

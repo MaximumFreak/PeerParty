@@ -284,7 +284,7 @@ mod unix {
     }
 
     pub fn in_front(_pid: u32) -> bool {
-        true
+        crate::host::x11::peer_focused()
     }
 
     pub fn exclusive_fullscreen() -> bool {

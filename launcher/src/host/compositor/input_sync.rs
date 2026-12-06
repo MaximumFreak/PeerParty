@@ -287,10 +287,10 @@ impl CompositorWindow {
             for (m, out) in self.outputs.iter().enumerate() {
                 if let Some(w) = out.as_ref() {
                     let hide = (overlay_owns && m == ov_mon) || (m == fm && game_hide);
-                    w.set_cursor_hidden(hide);
+                    w.set_cursor_hidden(hide, m == fm && idle_hide);
                 }
             }
-            let _ = (confine, clip_norm, idle_hide, shape, shape_gen, cursor_bmp);
+            let _ = (confine, clip_norm, shape, shape_gen, cursor_bmp);
         }
         #[cfg(not(any(windows, unix)))]
         {
