@@ -70,6 +70,7 @@ struct X {
     undefine_cursor: Option<unsafe extern "C" fn(*mut Display, Window) -> c_int>,
     free_cursor: Option<unsafe extern "C" fn(*mut Display, Cursor) -> c_int>,
     send_event: Option<unsafe extern "C" fn(*mut Display, Window, c_int, c_long, *mut [c_long; 24]) -> c_int>,
+    translate_coordinates: Option<unsafe extern "C" fn(*mut Display, Window, Window, c_int, c_int, *mut c_int, *mut c_int, *mut Window) -> c_int>,
     _lib: Lib,
 }
 
@@ -118,6 +119,8 @@ impl X {
         let free_cursor = (!fcur_p.is_null()).then(|| unsafe { std::mem::transmute(fcur_p) });
         let send_p = unsafe { libc::dlsym(lib.0, c"XSendEvent".as_ptr()) };
         let send_event = (!send_p.is_null()).then(|| unsafe { std::mem::transmute(send_p) });
+        let trans_p = unsafe { libc::dlsym(lib.0, c"XTranslateCoordinates".as_ptr()) };
+        let translate_coordinates = (!trans_p.is_null()).then(|| unsafe { std::mem::transmute(trans_p) });
         Some(X {
             open: f!(c"XOpenDisplay"),
             close: f!(c"XCloseDisplay"),
@@ -150,6 +153,7 @@ impl X {
             undefine_cursor,
             free_cursor,
             send_event,
+            translate_coordinates,
             _lib: lib,
         })
     }
@@ -528,6 +532,27 @@ fn sync_swap_extent(shared: &Shared, size: (u32, u32)) -> bool {
     false
 }
 
+/// Syncs `shared.bounds.(x, y)` and flags `shared.resized` when the window's root-relative
+/// origin changes (covering both synthetic ICCCM and unreparented XWayland `ConfigureNotify`).
+fn update_bounds_origin(shared: &Shared, x: i32, y: i32) -> bool {
+    let mut bnd = lock(&shared.bounds);
+    if bnd.x != x || bnd.y != y {
+        bnd.x = x;
+        bnd.y = y;
+        drop(bnd);
+        shared.resized.store(true, Ordering::Release);
+        return true;
+    }
+    false
+}
+
+/// Whether replacing `old` with `new` should clear `FLAG_COMPOSITOR_LIVE` and stop reading
+/// `old.ring`. Never detaches rings owned by another monitor (`old_preview`) or live host
+/// rings temporarily hidden while previewing another monitor (`new_preview`).
+fn should_detach_old_ring(old_preview: bool, new_preview: bool, same_frames: bool, new_has_frames: bool) -> bool {
+    !old_preview && !new_preview && !same_frames && !new_has_frames
+}
+
 const KEY_PRESS: c_int = 2;
 const KEY_RELEASE: c_int = 3;
 const BUTTON_PRESS: c_int = 4;
@@ -727,8 +752,7 @@ impl LinuxWindow {
     /// Borrows or clears another monitor's copy `i` for cross-monitor Live Stage preview
     /// without altering the owning monitor's ring flags or reader state.
     pub fn set_preview_pixels(&mut self, i: usize, frames: Option<Arc<PixelFrames>>, ring: Option<Arc<RingBlock>>) {
-        let preview = frames.is_some();
-        self.set_pixels_inner(i, frames, ring, preview);
+        self.set_pixels_inner(i, frames, ring, true);
     }
 
     fn set_pixels_inner(&mut self, i: usize, frames: Option<Arc<PixelFrames>>, ring: Option<Arc<RingBlock>>, preview: bool) {
@@ -982,11 +1006,12 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
         return;
     }
     let screen = unsafe { (x.default_screen)(dpy) };
+    let root_win = unsafe { (x.root)(dpy, screen) };
     let dpy_w = unsafe { (x.width)(dpy, screen).max(1) as u32 };
     let dpy_h = unsafe { (x.height)(dpy, screen).max(1) as u32 };
     let w = if target_bounds.width > 0 { target_bounds.width } else { dpy_w };
     let h = if target_bounds.height > 0 { target_bounds.height } else { dpy_h };
-    let win = unsafe { (x.create)(dpy, (x.root)(dpy, screen), target_bounds.x, target_bounds.y, w, h, 0, 0, (x.black)(dpy, screen)) };
+    let win = unsafe { (x.create)(dpy, root_win, target_bounds.x, target_bounds.y, w, h, 0, 0, (x.black)(dpy, screen)) };
     let atom = |n: &CStr| unsafe { (x.intern)(dpy, n.as_ptr(), 0) };
     let mut delete = atom(c"WM_DELETE_WINDOW");
     unsafe {
@@ -1045,7 +1070,6 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
         (x.move_resize)(dpy, win, target_bounds.x, target_bounds.y, w, h);
         (x.map)(dpy, win);
         if let Some(idx) = xinerama_idx {
-            let root_win = (x.root)(dpy, screen);
             let i = idx as c_long;
             // Send post-map EWMH ClientMessages so WMs like Mutter and KWin Wayland/XWayland
             // bind fullscreen to the exact Xinerama monitor even if pre-map USPosition was ignored.
@@ -1153,6 +1177,8 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
     while !shared.quit.load(Ordering::Acquire) {
         // Pump X11 window, keyboard, mouse, and close events.
         let mut resize = None;
+        let mut configure_pos: Option<(i32, i32)> = None;
+        let mut need_translate = false;
         while unsafe { (x.pending)(dpy) } > 0 {
             unsafe { (x.next_event)(dpy, &mut event) };
             let kind = event[0] as c_int;
@@ -1160,14 +1186,16 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                 CONFIGURE_NOTIFY => {
                     let ev = unsafe { &*(event.as_ptr().cast::<XConfigureEvent>()) };
                     resize = Some((ev.width.max(1) as u32, ev.height.max(1) as u32));
-                    // Per ICCCM §4.1.5, synthetic ConfigureNotify carries root-relative (x, y).
+                    // Per ICCCM §4.1.5, reparenting X11 WMs send synthetic ConfigureNotify with
+                    // root-relative (x, y), while unreparented XWayland compositors (SteamOS KDE /
+                    // GNOME / Gamescope) send non-synthetic ConfigureNotify. Coalesce and translate
+                    // (0, 0) to root after draining queued events so `shared.bounds.(x, y)` stays
+                    // accurate under both without per-event X round-trips.
                     if ev.send_event != 0 {
-                        let mut bnd = lock(&shared.bounds);
-                        if bnd.x != ev.x || bnd.y != ev.y {
-                            bnd.x = ev.x;
-                            bnd.y = ev.y;
-                            shared.resized.store(true, Ordering::Release);
-                        }
+                        configure_pos = Some((ev.x, ev.y));
+                        need_translate = false;
+                    } else {
+                        need_translate = true;
                     }
                 }
                 CLIENT_MESSAGE => {
@@ -1247,6 +1275,20 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                 }
                 _ => {}
             }
+        }
+        if need_translate
+            && let Some(translate) = x.translate_coordinates
+        {
+            let mut rx: c_int = 0;
+            let mut ry: c_int = 0;
+            let mut child: Window = 0;
+            let ok = unsafe { translate(dpy, win, root_win, 0, 0, &mut rx, &mut ry, &mut child) };
+            if ok != 0 {
+                configure_pos = Some((rx, ry));
+            }
+        }
+        if let Some((nx, ny)) = configure_pos {
+            update_bounds_origin(shared, nx, ny);
         }
         let want_cursor_hidden = should_hide_x11_cursor(
             shared.hide_cursor.load(Ordering::Acquire),
@@ -1335,16 +1377,8 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                     if !same {
                         takes[i] = None;
                         b.forget(i);
-                        if !old.preview
-                            && (new.frames.is_none() || new.preview)
-                            && let Some(r) = &old.ring
-                        {
-                            r.header().set_flag(FLAG_COMPOSITOR_LIVE, false);
-                            r.header().set_flag(FLAG_HIDDEN, false);
-                            r.header().stop_reading();
-                        }
-                    } else if !old.preview
-                        && new.preview
+                    }
+                    if should_detach_old_ring(old.preview, new.preview, same, new.frames.is_some())
                         && let Some(r) = &old.ring
                     {
                         r.header().set_flag(FLAG_COMPOSITOR_LIVE, false);
@@ -1594,5 +1628,48 @@ mod tests {
         assert!(shared.resized.load(Ordering::Acquire));
         let bnd = *lock(&shared.bounds);
         assert_eq!(bnd, MonitorBounds { x: 1280, y: 40, width: 1280, height: 800, dpi: 144 });
+    }
+
+    #[test]
+    fn update_bounds_origin_updates_position_and_flags_resize_only_on_change() {
+        let shared = Shared {
+            want: Mutex::new((0, Vec::new())),
+            live: Mutex::new(Vec::new()),
+            overlay: Mutex::new((0, None)),
+            stage: Mutex::new((0, None)),
+            bounds: Mutex::new(MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 96 }),
+            xid: AtomicU64::new(0),
+            click: Mutex::new(None),
+            session_any_visible: AtomicBool::new(false),
+            hide_cursor: AtomicBool::new(false),
+            idle_hide_cursor: AtomicBool::new(false),
+            sync_interval: AtomicU8::new(1),
+            resized: AtomicBool::new(false),
+            close: AtomicBool::new(false),
+            quit: AtomicBool::new(false),
+        };
+        assert!(!update_bounds_origin(&shared, 0, 0));
+        assert!(!shared.resized.load(Ordering::Acquire));
+        assert!(update_bounds_origin(&shared, 1280, 40));
+        assert!(shared.resized.load(Ordering::Acquire));
+        let bnd = *lock(&shared.bounds);
+        assert_eq!(bnd, MonitorBounds { x: 1280, y: 40, width: 1280, height: 800, dpi: 96 });
+    }
+
+    #[test]
+    fn should_detach_old_ring_preserves_host_rings_during_preview() {
+        // Real detach of an owned pane clears ring flags and stops reading.
+        assert!(should_detach_old_ring(false, false, false, false));
+        // Entering or clearing cross-monitor Live Stage preview must NOT detach host rings.
+        assert!(!should_detach_old_ring(false, true, false, false));
+        assert!(!should_detach_old_ring(false, true, false, true));
+        assert!(!should_detach_old_ring(false, true, true, true));
+        // Exiting preview never touches the previewed monitor's rings.
+        assert!(!should_detach_old_ring(true, false, false, false));
+        assert!(!should_detach_old_ring(true, false, false, true));
+        assert!(!should_detach_old_ring(true, true, false, false));
+        // Replacing an owned pane with live frames keeps the ring active.
+        assert!(!should_detach_old_ring(false, false, false, true));
+        assert!(!should_detach_old_ring(false, false, true, true));
     }
 }

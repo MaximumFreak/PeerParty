@@ -272,7 +272,7 @@ impl CompositorWindow {
                     && let Some(w) = w.as_mut()
                 {
                     w.clear_focused_dest();
-                    w.set_window_pointer_flags(owns(m), false);
+                    w.set_window_pointer_flags(owns(m), idle_hide);
                 }
             }
             let confine_here = confine.filter(|&c| self.pane_monitor(c) == fm);
@@ -286,7 +286,7 @@ impl CompositorWindow {
             for (m, out) in self.outputs.iter().enumerate() {
                 if let Some(w) = out.as_ref() {
                     let hide = owns(m) || (m == fm && game_hide);
-                    w.set_cursor_hidden(hide, m == fm && idle_hide);
+                    w.set_cursor_hidden(hide, idle_hide);
                 }
             }
             let _ = (confine, clip_norm, shape, shape_gen, cursor_bmp);

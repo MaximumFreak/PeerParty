@@ -406,13 +406,14 @@ impl HostWindow {
     }
 
     /// Updates per-window overlay-owned and idle-hide pointer flags on a non-focused
-    /// monitor (e.g. Monitor 1 hosting `ShellUi` while Monitor 0 has focus, or clearing
-    /// stale flags on other monitors) and refreshes the Win32 cursor when changed.
+    /// monitor (e.g. Monitor 1 hosting `ShellUi` while Monitor 0 has focus, or idle-hiding
+    /// a parked desktop cursor during controller play) and refreshes the Win32 cursor when changed.
     pub fn set_window_pointer_flags(&mut self, overlay_owns: bool, idle_hide: bool) {
         let d = self.data();
         let prev_overlay = d.overlay_owns_pointer.swap(overlay_owns, Ordering::Relaxed);
-        let prev_idle = d.idle_hide_pointer.swap(idle_hide, Ordering::Relaxed);
-        if prev_overlay != overlay_owns || prev_idle != idle_hide {
+        let want_idle = !overlay_owns && idle_hide && mouse_idle();
+        let prev_idle = d.idle_hide_pointer.swap(want_idle, Ordering::Relaxed);
+        if prev_overlay != overlay_owns || prev_idle != want_idle {
             self.refresh_cursor();
         }
     }
