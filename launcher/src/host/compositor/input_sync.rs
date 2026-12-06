@@ -191,7 +191,74 @@ impl CompositorWindow {
             }
             return switched;
         }
-        #[cfg(not(windows))]
+        #[cfg(unix)]
+        {
+            use peerparty_protocol::input_shm::MOUSE_LEFT;
+            use crate::host::input_hub::linux_raw;
+            use crate::host::x11::{self, ForwardedInput};
+
+            let events = x11::drain_input();
+            if events.is_empty() {
+                return None;
+            }
+            let panes = self.display_panes();
+            let mons: Vec<usize> = (0..panes.len()).map(|i| self.pane_monitor(i)).collect();
+            let mut cur_focus = focus;
+            let mut switched = None;
+            let use_x11_kb = !linux_raw::evdev_has_keyboard();
+            let use_x11_ms = !linux_raw::evdev_has_mouse();
+            for ev in events {
+                match ev {
+                    ForwardedInput::ReleaseAll => {
+                        linux_raw::release_x11_fallback();
+                    }
+                    ForwardedInput::Key { vk, down } => {
+                        if use_x11_kb && (forward_kb || !down) {
+                            linux_raw::feed_x11_key(vk, down);
+                        }
+                    }
+                    ForwardedInput::MouseButton { monitor, cx, cy, bit, down } => {
+                        let mut just_switched = false;
+                        if down
+                            && bit == MOUSE_LEFT
+                            && forward_mouse
+                            && let Some(hit) = self.pane_at_on(monitor, cx, cy)
+                            && hit < instances.len()
+                            && !instances[hit].gone
+                            && hit != cur_focus
+                            && can_click_focus.get(hit).copied().unwrap_or(true)
+                        {
+                            cur_focus = hit;
+                            switched = Some(hit);
+                            just_switched = true;
+                        }
+                        if just_switched {
+                            // Consume the focus-switching click instead of routing it to the
+                            // previous focused instance's `DirectRouting::shared_mouse`.
+                            continue;
+                        }
+                        let target_mon = mons.get(cur_focus).copied().unwrap_or(0);
+                        if use_x11_ms && ((forward_mouse && monitor == target_mon) || !down) {
+                            linux_raw::feed_x11_button(bit, down);
+                        }
+                    }
+                    ForwardedInput::MouseMove { monitor, dx, dy } => {
+                        let target_mon = mons.get(cur_focus).copied().unwrap_or(0);
+                        if use_x11_ms && forward_mouse && monitor == target_mon && switched.is_none() {
+                            linux_raw::feed_x11_motion(dx, dy);
+                        }
+                    }
+                    ForwardedInput::MouseWheel { monitor, delta } => {
+                        let target_mon = mons.get(cur_focus).copied().unwrap_or(0);
+                        if use_x11_ms && forward_mouse && monitor == target_mon && switched.is_none() {
+                            linux_raw::feed_x11_wheel(delta);
+                        }
+                    }
+                }
+            }
+            return switched;
+        }
+        #[cfg(not(any(windows, unix)))]
         {
             let _ = (focus, forward_kb, forward_mouse, can_click_focus, instances);
             None
@@ -206,9 +273,21 @@ impl CompositorWindow {
             if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
                 return w.pointer_into(i);
             }
+            return false;
         }
-        let _ = i;
-        false
+        #[cfg(unix)]
+        {
+            let m = self.pane_monitor(i);
+            if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
+                return w.pointer_into(i);
+            }
+            return false;
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = i;
+            false
+        }
     }
 
     pub fn cursor_screen(&self, i: usize) -> Option<(i32, i32)> {
@@ -218,9 +297,42 @@ impl CompositorWindow {
             if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
                 return w.cursor_for(i);
             }
+            return None;
         }
-        let _ = i;
-        None
+        #[cfg(unix)]
+        {
+            let m = self.pane_monitor(i);
+            let (bounds, dest, uv, rot) = if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
+                let (d, uv, r) = w.pane_dest_uv_rot(i)?;
+                (w.client_bounds(), d, uv, r)
+            } else {
+                let b = self.monitors.get(m).copied()?;
+                let d = self.display_panes().get(i).copied()?;
+                let r = self.slots.get(i).map_or(0, |s| s.rotation);
+                (b, d, [0.0, 0.0, 1.0, 1.0], r)
+            };
+            if dest.width == 0 || dest.height == 0 {
+                return None;
+            }
+            let (src_w, src_h) = self
+                .cached_pixels
+                .get(i)
+                .and_then(|(_, f)| f.as_ref())
+                .map(|f| (f.width, f.height))
+                .filter(|&(w, h)| w > 0 && h > 0)
+                .unwrap_or((dest.width, dest.height));
+            if let Some((abs_x, abs_y)) = crate::host::unix::input::last_cursor_pos() {
+                let cx = abs_x.saturating_sub(bounds.x);
+                let cy = abs_y.saturating_sub(bounds.y);
+                return super::map_point_to_source_uv_rotated(cx, cy, dest, uv, src_w, src_h, rot);
+            }
+            return Some(((src_w / 2) as i32, (src_h / 2) as i32));
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = i;
+            None
+        }
     }
 
     /// Physical screen rect and UV crop of pane `i`'s drawn frames on its hosting monitor.
@@ -231,9 +343,47 @@ impl CompositorWindow {
             if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
                 return w.pane_projection(i, live_os, front);
             }
+            return peerparty_protocol::input_shm::PaneProjection::default();
         }
-        let _ = (i, live_os, front);
-        peerparty_protocol::input_shm::PaneProjection::default()
+        #[cfg(unix)]
+        {
+            use peerparty_protocol::input_shm::{POINTER_COMPOSITOR_FRONT, POINTER_LIVE_OS, PaneProjection};
+
+            let m = self.pane_monitor(i);
+            let (xid, bounds, dest, uv) = if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
+                let xid = w.xid();
+                let Some((d, uv, _)) = w.pane_dest_uv_rot(i) else {
+                    return PaneProjection { compositor_hwnd: xid, ..Default::default() };
+                };
+                (xid, w.client_bounds(), d, uv)
+            } else {
+                let Some(b) = self.monitors.get(m).copied() else {
+                    return PaneProjection::default();
+                };
+                let Some(d) = self.display_panes().get(i).copied() else {
+                    return PaneProjection::default();
+                };
+                (0, b, d, [0.0, 0.0, 1.0, 1.0])
+            };
+            if dest.width == 0 || dest.height == 0 {
+                return PaneProjection { compositor_hwnd: xid, ..Default::default() };
+            }
+            let flags = if live_os { POINTER_LIVE_OS } else { 0 } | if front { POINTER_COMPOSITOR_FRONT } else { 0 };
+            return PaneProjection {
+                dest_x: bounds.x.saturating_add(dest.x),
+                dest_y: bounds.y.saturating_add(dest.y),
+                dest_w: dest.width,
+                dest_h: dest.height,
+                uv_bits: PaneProjection::uv_to_bits(uv),
+                compositor_hwnd: xid,
+                flags,
+            };
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = (i, live_os, front);
+            peerparty_protocol::input_shm::PaneProjection::default()
+        }
     }
 
     /// Whether any output received `WM_APP_CURSOR` since the last look.

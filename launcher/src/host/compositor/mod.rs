@@ -47,7 +47,7 @@ pub use geometry::{compute_fit_rotated, fit_aspect};
 pub use geometry::effective_source_size;
 #[cfg(test)]
 pub use geometry::{compute_fit, map_point_to_source, map_point_to_source_uv};
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 pub use geometry::map_point_to_source_uv_rotated;
 pub use monitors::{MonitorBounds, MonitorInfo};
 
