@@ -440,7 +440,7 @@ impl SessionHost {
                 if draws {
                     conn.make_ring(self.pixels);
                     conn.set_sync(self.sync_frames);
-                    conn.set_fps_cap(self.fps_cap, self.sync_frames);
+                    conn.set_fps_cap(self.fps_cap, self.sync_frames, self.pane_refresh_hz(slot as usize));
                     conn.send_capture(event.as_deref());
                 }
                 let seat_idx = self.instances.len();
@@ -790,18 +790,20 @@ impl SessionHost {
     /// changed.
     pub(super) fn session_tick(&mut self) {
         let shell_on = self.shell_active();
-        let reconciled = {
+        let (reconciled, hz_changed) = {
             let Some(c) = self.compositor.as_mut() else { return };
-            if c.tick() {
+            let rec = if c.tick() {
                 self.panes_stale = true;
                 Some((c.take_recreated_outputs(), c.take_monitor_remap(), c.monitors().len(), c.slots().to_vec()))
             } else {
                 None
-            }
+            };
+            (rec, c.take_refresh_hz_changed())
         };
         let mut shell_mon_gone = false;
         let mut studio_mon_changed = false;
         if let Some((recreated, remap, mon_count, slots)) = reconciled {
+            self.monitor_refresh_at = None;
             if self.shell_ui.is_visible() {
                 self.shell_ui.studio.set_slots(slots.clone());
             }
@@ -820,6 +822,10 @@ impl SessionHost {
                 }
             }
             self.reset_recreated_monitor_overlays(&recreated, mon_count);
+        }
+        if hz_changed {
+            self.monitor_refresh_at = None;
+            self.sync_all_fps_caps();
         }
         if shell_mon_gone {
             self.finish_shell_close("monitor disconnected");
@@ -956,17 +962,14 @@ impl SessionHost {
                 }
             }
             self.reconcile_pane_overlay_monitors();
+            self.sync_all_fps_caps();
             self.update_capture();
             self.redraw_all();
             self.close_hidden_overlays();
         }
         if toggle_studio {
             if self.shell_ui.is_visible() {
-                if self.shell_ui.tab == shell_ui::ShellTab::Layout {
-                    self.close_shell("Ctrl+Alt+E");
-                } else {
-                    self.shell_ui.tab = shell_ui::ShellTab::Layout;
-                }
+                self.open_layout_studio();
             } else if self.layout_studio.active {
                 self.close_layout_studio();
             } else {

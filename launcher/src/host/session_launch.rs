@@ -367,6 +367,7 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
     let draws = host.compositor.as_ref().is_some_and(|c| c.draws_frames());
     for i in 0..host.instances.len() {
         let event = host.compositor.as_ref().and_then(|c| c.frame_event_for(i));
+        let hz = host.pane_refresh_hz(i);
         let inst = &mut host.instances[i];
         inst.make_input_block();
         // A copy whose frames the session's window draws itself (not through its window's
@@ -375,7 +376,7 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
         if draws {
             inst.make_ring(look.pixels);
             inst.set_sync(host.sync_frames);
-            inst.set_fps_cap(host.fps_cap, host.sync_frames);
+            inst.set_fps_cap(host.fps_cap, host.sync_frames, hz);
             inst.send_capture(event.as_deref());
         }
     }

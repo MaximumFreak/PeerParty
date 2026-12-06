@@ -263,7 +263,7 @@ impl InstanceConn {
     /// Sets a split-screen copy's frame rate cap (`Display`, `Divisor(2|3)` via compositor
     /// sync interval, or `Fixed(15..=240)`), waking the copy immediately if the cap is
     /// relaxed or cleared.
-    pub fn set_fps_cap(&self, cap: crate::launch::FpsCap, sync: bool) {
+    pub fn set_fps_cap(&self, cap: crate::launch::FpsCap, sync: bool, monitor_hz: u32) {
         let Some(ring) = &self.ring else { return };
         let h = ring.header();
         let has_pace = ring.pace_event_name().is_some();
@@ -275,15 +275,9 @@ impl InstanceConn {
                     (0, d)
                 } else if !has_pace {
                     // Platforms without a cross-process VBlank pace event (Linux/Wine)
-                    // derive the timer interval from the active display's real refresh rate
-                    // (e.g., 90 Hz Steam Deck OLED, 40/45 Hz custom, 144 Hz docked).
-                    #[cfg(unix)]
-                    let hz = crate::backend::linux::display::enumerate_monitors()
-                        .first()
-                        .map(|m| m.refresh_hz.clamp(30, 360))
-                        .unwrap_or(60);
-                    #[cfg(not(unix))]
-                    let hz = 60u32;
+                    // derive the timer interval from the hosting display's real refresh
+                    // rate (e.g., 90 Hz Steam Deck OLED, 40/45 Hz custom, 144 Hz docked).
+                    let hz = monitor_hz.clamp(30, 360);
                     (1_000_000 * u32::from(d) / hz, 1)
                 } else {
                     (0, 1)
@@ -533,5 +527,58 @@ mod tests {
         i.end();
         assert!(i.gone && i.surface.is_none() && i.pipe().is_none());
         assert!(!i.in_front());
+    }
+
+    /// `set_fps_cap()` derives fractional VSync divisor timer intervals from the hosting
+    /// monitor's clamped refresh rate when no cross-process VBlank pace event exists.
+    #[test]
+    fn set_fps_cap_uses_hosting_monitor_refresh_hz() {
+        let mut spec = InstanceSpec::solo(InstanceId(1), 1);
+        spec.compositor_capture = true;
+        let mut inst = InstanceConn::detached(spec);
+        inst.pid = std::process::id();
+        inst.ring = super::super::ring::RingBlock::create_file(&std::env::temp_dir(), inst.pid);
+        let ring = inst.ring.as_ref().expect("file ring block").clone();
+
+        #[cfg(unix)]
+        {
+            inst.set_fps_cap(crate::launch::FpsCap::Divisor(2), true, 90);
+            assert_eq!(ring.header().pace_us(), 1_000_000 * 2 / 90);
+            assert_eq!(ring.header().sync_divisor(), 1);
+
+            inst.set_fps_cap(crate::launch::FpsCap::Divisor(2), true, 60);
+            assert_eq!(ring.header().pace_us(), 1_000_000 * 2 / 60);
+
+            inst.set_fps_cap(crate::launch::FpsCap::Divisor(3), true, 90);
+            assert_eq!(ring.header().pace_us(), 1_000_000 * 3 / 90);
+
+            inst.set_fps_cap(crate::launch::FpsCap::Divisor(3), true, 40);
+            assert_eq!(ring.header().pace_us(), 1_000_000 * 3 / 40);
+
+            inst.set_fps_cap(crate::launch::FpsCap::Divisor(2), true, 0);
+            assert_eq!(ring.header().pace_us(), 1_000_000 * 2 / 30, "low Hz clamps to 30");
+
+            inst.set_fps_cap(crate::launch::FpsCap::Divisor(2), true, 1000);
+            assert_eq!(ring.header().pace_us(), 1_000_000 * 2 / 360, "high Hz clamps to 360");
+
+            inst.set_fps_cap(crate::launch::FpsCap::Display, true, 90);
+            assert_eq!(ring.header().pace_us(), 0);
+            assert_eq!(ring.header().sync_divisor(), 1);
+        }
+
+        #[cfg(windows)]
+        {
+            inst.set_fps_cap(crate::launch::FpsCap::Divisor(2), true, 90);
+            assert_eq!(ring.header().pace_us(), 0);
+            assert_eq!(ring.header().sync_divisor(), 2);
+
+            inst.set_fps_cap(crate::launch::FpsCap::Divisor(3), false, 90);
+            assert_eq!(ring.header().pace_us(), 0);
+            assert_eq!(ring.header().sync_divisor(), 1);
+        }
+
+        inst.set_fps_cap(crate::launch::FpsCap::Fixed(45), true, 90);
+        assert_eq!(ring.header().pace_us(), 1_000_000 / 45);
+        assert_eq!(ring.header().sync_divisor(), 1);
     }
 }

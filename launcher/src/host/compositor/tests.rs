@@ -693,3 +693,57 @@
         assert!(rec3.contains(&1), "compacted index 1 with new physical monitor must be recreated: {rec3:?}");
         assert!(rec3.contains(&2), "vanished index 2 must be marked recreated: {rec3:?}");
     }
+
+    #[test]
+    fn pane_refresh_hz_tracks_mixed_hz_pane_moves_and_inplace_updates() {
+        use peerparty_protocol::session::NormRect;
+
+        let deck = MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 96 };
+        let tv = MonitorBounds { x: 1280, y: 0, width: 1920, height: 1080, dpi: 96 };
+        let mut c = CompositorWindow::new_multi(LayoutPreset::MultiMonitor, vec![deck, tv], 2);
+        c.seed_monitor_names(&[
+            MonitorInfo { bounds: deck, name: "eDP-1".into(), refresh_hz: 90, primary: true },
+            MonitorInfo { bounds: tv, name: "HDMI-A-1".into(), refresh_hz: 60, primary: false },
+        ]);
+
+        #[cfg(unix)]
+        {
+            assert_eq!(c.pane_refresh_hz(0), 90);
+            assert_eq!(c.pane_refresh_hz(1), 60);
+            assert!(!c.take_refresh_hz_changed());
+
+            // Moving Pane 0 onto Monitor 1 updates its hosting refresh rate to 60 Hz.
+            let mut s0 = PaneSlot::new(NormRect { x: 0, y: 0, w: 5_000, h: 10_000 });
+            s0.monitor = 1;
+            let mut s1 = PaneSlot::new(NormRect { x: 5_000, y: 0, w: 5_000, h: 10_000 });
+            s1.monitor = 1;
+            c.set_layout(LayoutPreset::Slots(vec![s0, s1]));
+            assert_eq!(c.pane_refresh_hz(0), 60);
+            assert_eq!(c.pane_refresh_hz(1), 60);
+
+            // In-place refresh-rate change (e.g. Steam Deck QAM 90 Hz -> 40 Hz) flags
+            // `take_refresh_hz_changed()` without recreating outputs or returning topology change.
+            assert!(!c.reconcile_monitors_info(vec![
+                MonitorInfo { bounds: deck, name: "eDP-1".into(), refresh_hz: 40, primary: true },
+                MonitorInfo { bounds: tv, name: "HDMI-A-1".into(), refresh_hz: 60, primary: false },
+            ]));
+            assert_eq!(c.monitor_refresh_hz(0), 40);
+            assert!(c.take_refresh_hz_changed(), "in-place Hz change must flag refresh_hz_changed");
+            assert!(!c.take_refresh_hz_changed(), "take_refresh_hz_changed drains flag");
+
+            // Identical refresh rates are a no-op.
+            assert!(!c.reconcile_monitors_info(vec![
+                MonitorInfo { bounds: deck, name: "eDP-1".into(), refresh_hz: 40, primary: true },
+                MonitorInfo { bounds: tv, name: "HDMI-A-1".into(), refresh_hz: 60, primary: false },
+            ]));
+            assert!(!c.take_refresh_hz_changed());
+        }
+
+        #[cfg(not(unix))]
+        {
+            let _ = NormRect::FULL;
+            assert_eq!(c.pane_refresh_hz(0), 60);
+            assert_eq!(c.pane_refresh_hz(1), 60);
+            assert!(!c.take_refresh_hz_changed());
+        }
+    }
