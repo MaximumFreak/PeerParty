@@ -137,7 +137,7 @@ pub fn read_drm_monitors(drm_root: &Path) -> Vec<MonitorInfo> {
         .into_iter()
         .enumerate()
         .map(|(idx, (_, name, w, h, hz))| {
-            let b = MonitorBounds { x, y: 0, width: w, height: h, dpi: env_dpi };
+            let b = MonitorBounds { x, y: 0, width: w, height: h, dpi: effective_output_dpi(env_dpi, w.min(h)) };
             x = x.saturating_add(w as i32);
             MonitorInfo { bounds: b, name, refresh_hz: hz, primary: idx == 0 }
         })
@@ -212,6 +212,7 @@ pub fn enumerate_monitors() -> Vec<MonitorInfo> {
             std::env::var("GDK_SCALE").ok().as_deref(),
         )
         .unwrap_or(96);
+        let dpi = effective_output_dpi(dpi, w.min(h));
         return vec![MonitorInfo {
             bounds: MonitorBounds { x: 0, y: 0, width: w, height: h, dpi },
             name: if in_gamescope() { "Gamescope".into() } else { "Display 1".into() },
@@ -687,5 +688,42 @@ mod tests {
         assert_eq!(deduped[0].name, "HDMI-A-1");
         assert!(deduped[0].primary);
         assert_eq!(deduped[1].name, "DP-1");
+    }
+
+    #[test]
+    fn read_drm_monitors_clamps_high_dpi_on_small_panel() {
+        struct EnvGuard(&'static str, Option<std::ffi::OsString>);
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                match &self.1 {
+                    Some(v) => unsafe { std::env::set_var(self.0, v) },
+                    None => unsafe { std::env::remove_var(self.0) },
+                }
+            }
+        }
+        let _qt = EnvGuard("QT_SCALE_FACTOR", std::env::var_os("QT_SCALE_FACTOR"));
+        unsafe { std::env::set_var("QT_SCALE_FACTOR", "2") };
+
+        let dir = std::env::temp_dir().join(format!("peerparty-drm-dpi-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("card0-eDP-1")).unwrap();
+        std::fs::write(dir.join("card0-eDP-1/status"), "connected\n").unwrap();
+        std::fs::write(dir.join("card0-eDP-1/enabled"), "enabled\n").unwrap();
+        std::fs::write(dir.join("card0-eDP-1/modes"), "800x1280\n").unwrap();
+
+        std::fs::create_dir_all(dir.join("card0-HDMI-A-1")).unwrap();
+        std::fs::write(dir.join("card0-HDMI-A-1/status"), "connected\n").unwrap();
+        std::fs::write(dir.join("card0-HDMI-A-1/enabled"), "enabled\n").unwrap();
+        std::fs::write(dir.join("card0-HDMI-A-1/modes"), "3840x2160\n").unwrap();
+
+        let mons = read_drm_monitors(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(mons.len(), 2);
+        assert_eq!(mons[0].name, "HDMI-A-1");
+        assert_eq!(mons[0].bounds.dpi, 192, "4K external display keeps 200% QT_SCALE_FACTOR");
+        assert_eq!(mons[1].name, "eDP-1");
+        assert_eq!(mons[1].bounds.dpi, effective_output_dpi(192, 800), "800p internal panel clamps leaked 200% DPI");
+        assert_eq!(mons[1].bounds.dpi, 120);
     }
 }

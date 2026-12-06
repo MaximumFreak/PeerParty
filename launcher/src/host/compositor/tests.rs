@@ -506,3 +506,18 @@
         ]));
         assert_eq!(dup.monitors()[0], right, "duplicate model name disambiguates anchor by exact bounds");
     }
+
+    #[test]
+    fn sync_instances_keeps_pane_owner_none_when_output_missing() {
+        let m0 = MonitorBounds { x: 0, y: 0, width: 1920, height: 1080, dpi: 96 };
+        let m1 = MonitorBounds { x: 1920, y: 0, width: 1280, height: 800, dpi: 96 };
+        let mut c = CompositorWindow::new_multi(LayoutPreset::MultiMonitor, vec![m0, m1], 2);
+        let mut instances: Vec<InstanceConn> = (0..2).map(|i| InstanceConn::detached(InstanceSpec::solo(InstanceId(i), i))).collect();
+
+        c.sync_instances(&mut instances);
+        assert_eq!(c.pane_owner, vec![None, None]);
+
+        c.pane_owner = vec![Some(1), Some(0)];
+        c.sync_instances(&mut instances);
+        assert_eq!(c.pane_owner, vec![None, None]);
+    }

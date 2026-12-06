@@ -79,7 +79,7 @@ fn arrow_cursor() -> HCURSOR {
 }
 
 /// Whether the real pointer is currently over `hwnd`'s focused pane frames (or confined).
-fn pointer_over_focused(hwnd: HWND, wd: Option<&WindowData>) -> bool {
+pub(super) fn pointer_over_focused(hwnd: HWND, wd: Option<&WindowData>) -> bool {
     let Some(d) = wd else { return false };
     let (x, y, w, h) = (
         d.focused_dest[0].load(Ordering::Relaxed),
