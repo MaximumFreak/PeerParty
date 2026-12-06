@@ -115,7 +115,14 @@ impl SessionHost {
         #[cfg(not(windows))]
         {
             let _ = mon_idx;
-            (mon.dpi.max(96) as f32) / 96.0
+            let env_scale = std::env::var("PEERPARTY_UI_SCALE").ok();
+            let couch = crate::ui::want_couch_fullscreen();
+            let couch_zoom = crate::ui::handheld_zoom_for(couch, mon.width as f32, env_scale.as_deref());
+            if env_scale.as_deref().is_some_and(|s| s.trim().parse::<f32>().is_ok_and(f32::is_finite)) {
+                couch_zoom
+            } else {
+                ((mon.dpi.max(96) as f32) / 96.0).max(couch_zoom)
+            }
         }
     }
 

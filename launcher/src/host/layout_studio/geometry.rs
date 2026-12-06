@@ -55,21 +55,28 @@ pub(crate) fn move_pane_to_monitor(slots: &mut [PaneSlot], pane: usize, target_m
     }
 }
 
-/// Spatial pane navigation: picks the nearest pane in direction `(dx, dy)` (where `dx` or `dy`
-/// is ±1), falling back to cyclic next/prev when no pane lies strictly in that direction.
-pub(super) fn select_pane_dir(slots: &[PaneSlot], cur: usize, dx: i32, dy: i32) -> Option<usize> {
+/// Spatial pane navigation on `cur`'s monitor: picks the nearest pane on the same monitor
+/// in direction `(dx, dy)` (where `dx` or `dy` is ±1), falling back to cyclic next/prev
+/// on that monitor when no pane lies strictly in that direction.
+pub(super) fn select_pane_dir(slots: &[PaneSlot], cur: usize, dx: i32, dy: i32, mon_count: usize) -> Option<usize> {
     let n = slots.len();
     if n <= 1 || cur >= n {
+        return None;
+    }
+    let cur_mon = slot_monitor(&slots[cur], mon_count);
+    let same_mon: Vec<usize> = (0..n).filter(|&i| slot_monitor(&slots[i], mon_count) == cur_mon).collect();
+    if same_mon.len() <= 1 {
         return None;
     }
     let c = slots[cur].rect;
     let cx = f32::from(c.x) + f32::from(c.w) * 0.5;
     let cy = f32::from(c.y) + f32::from(c.h) * 0.5;
     let mut best: Option<(usize, f32)> = None;
-    for (i, s) in slots.iter().enumerate() {
+    for &i in &same_mon {
         if i == cur {
             continue;
         }
+        let s = &slots[i];
         let ox = f32::from(s.rect.x) + f32::from(s.rect.w) * 0.5;
         let oy = f32::from(s.rect.y) + f32::from(s.rect.h) * 0.5;
         let vx = ox - cx;
@@ -87,25 +94,29 @@ pub(super) fn select_pane_dir(slots: &[PaneSlot], cur: usize, dx: i32, dy: i32) 
     if let Some((i, _)) = best {
         return Some(i);
     }
-    // Wrap around cleanly so D-Pad always moves even in a 1D strip.
-    let step = if dx > 0 || dy > 0 { 1 } else { n - 1 };
-    Some((cur + step) % n)
+    // Wrap around cleanly among panes on the same monitor so D-Pad always moves in a 1D strip.
+    let pos = same_mon.iter().position(|&i| i == cur).unwrap_or(0);
+    let step = if dx > 0 || dy > 0 { 1 } else { same_mon.len() - 1 };
+    Some(same_mon[(pos + step) % same_mon.len()])
 }
 
 /// Resizes `pane` by one controller step in `(dx, dy)`: slides a shared interior divider
-/// when `pane` borders one on that axis (keeping zero gaps between tiled panes), else
-/// adjusts `pane`'s own width/height directly (for PiP / free-form panes).
-pub(super) fn resize_pane_step(slots: &mut [PaneSlot], pane: usize, dx: i32, dy: i32, snap: bool, fine: bool, pictures: &[Option<(u32, u32)>], screen: (u32, u32)) -> bool {
+/// on `pane`'s monitor when `pane` borders one on that axis (keeping zero gaps between
+/// tiled panes without disturbing other monitors), else adjusts `pane`'s own width/height
+/// directly (for PiP / free-form panes).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn resize_pane_step(slots: &mut [PaneSlot], pane: usize, dx: i32, dy: i32, snap: bool, fine: bool, pictures: &[Option<(u32, u32)>], screen: (u32, u32), mon_count: usize) -> bool {
     if pane >= slots.len() {
         return false;
     }
+    let pane_mon = slot_monitor(&slots[pane], mon_count);
     let step = if fine { PAD_STEP_FINE } else { PAD_STEP_COARSE };
     let mut changed = false;
     let try_axis = |slots: &mut [PaneSlot], axis: Axis, dir: i32| -> bool {
         if dir == 0 {
             return false;
         }
-        let divs = find_shared_dividers(slots);
+        let divs = find_shared_dividers_on(slots, pane_mon, mon_count);
         // Prefer a shared divider bordered by this pane (right/bottom edge first, then left/top).
         let on_neg = divs.iter().find(|d| d.axis == axis && d.neg.contains(&pane)).cloned();
         let on_pos = divs.iter().find(|d| d.axis == axis && d.pos_panes.contains(&pane)).cloned();
@@ -185,7 +196,14 @@ pub(super) fn resize_pane_step(slots: &mut [PaneSlot], pane: usize, dx: i32, dy:
                     Axis::Vertical => [f, NormRect::clamped(f.x, r.y, f.w, f.h), NormRect::clamped(f.x, r.bottom().saturating_sub(f.h), f.w, f.h)],
                     Axis::Horizontal => [f, NormRect::clamped(r.x, f.y, f.w, f.h), NormRect::clamped(r.right().saturating_sub(f.w), f.y, f.w, f.h)],
                 };
-                let clear = |c: NormRect| (0..slots.len()).all(|j| j == pane || !rects_overlap(c, slots[j].rect) || rects_overlap(r, slots[j].rect));
+                let clear = |c: NormRect| {
+                    (0..slots.len()).all(|j| {
+                        j == pane
+                            || slot_monitor(&slots[j], mon_count) != pane_mon
+                            || !rects_overlap(c, slots[j].rect)
+                            || rects_overlap(r, slots[j].rect)
+                    })
+                };
                 match options.into_iter().find(|c| clear(*c)) {
                     Some(c) => c,
                     None => return false,
@@ -262,17 +280,34 @@ pub(super) fn swap_slot_rects(slots: &mut [PaneSlot], a: usize, b: usize) {
     slots[b].z = a_z;
 }
 
-/// Swaps `pane` with the next pane in screen reading order (top-to-bottom, left-to-right),
-/// so tapping Swap repeatedly cycles `pane` cleanly through every slot on screen.
-pub(super) fn swap_next_visual(slots: &mut [PaneSlot], pane: usize) {
+/// Swaps `pane` with the next pane in screen reading order on its monitor (top-to-bottom,
+/// left-to-right). When `pane` is the sole pane on its monitor in a multi-monitor setup,
+/// swaps its full monitor placement `(monitor, rect, z)` with the next pane across monitors.
+/// Returns `pane`'s resulting monitor index.
+pub(super) fn swap_next_visual(slots: &mut [PaneSlot], pane: usize, mon_count: usize) -> usize {
     if slots.len() <= 1 || pane >= slots.len() {
-        return;
+        return slots.get(pane).map_or(0, |s| slot_monitor(s, mon_count));
+    }
+    let pane_mon = slot_monitor(&slots[pane], mon_count);
+    let mut same_mon: Vec<usize> = (0..slots.len()).filter(|&i| slot_monitor(&slots[i], mon_count) == pane_mon).collect();
+    if same_mon.len() > 1 {
+        same_mon.sort_by_key(|&i| (slots[i].rect.y / 500, slots[i].rect.x, i));
+        let pos = same_mon.iter().position(|&i| i == pane).unwrap_or(0);
+        let other = same_mon[(pos + 1) % same_mon.len()];
+        swap_slot_rects(slots, pane, other);
+        return pane_mon;
     }
     let mut order: Vec<usize> = (0..slots.len()).collect();
-    order.sort_by_key(|&i| (slots[i].rect.y / 500, slots[i].rect.x, i));
+    order.sort_by_key(|&i| (slot_monitor(&slots[i], mon_count), slots[i].rect.y / 500, slots[i].rect.x, i));
     let pos = order.iter().position(|&i| i == pane).unwrap_or(0);
     let other = order[(pos + 1) % order.len()];
-    swap_slot_rects(slots, pane, other);
+    if other != pane {
+        let a_mon = slots[pane].monitor;
+        slots[pane].monitor = slots[other].monitor;
+        slots[other].monitor = a_mon;
+        swap_slot_rects(slots, pane, other);
+    }
+    slot_monitor(&slots[pane], mon_count)
 }
 
 // ---- the game's picture in its pane ----
@@ -520,6 +555,7 @@ pub(super) fn find_shared_dividers_on(slots: &[PaneSlot], monitor: usize, mon_co
 
 /// Finds shared interior vertical & horizontal seams between panes so dragging a divider
 /// resizes both sides simultaneously with zero gaps.
+#[cfg(test)]
 pub(super) fn find_shared_dividers(slots: &[PaneSlot]) -> Vec<SharedDivider> {
     find_shared_dividers_on(slots, 0, 1)
 }
@@ -721,23 +757,24 @@ pub(super) fn find_swap_target(slots: &[PaneSlot], dragging: usize, start_rect: 
     })
 }
 
-/// Raises `pane` above every other pane in Z-order (compactly re-indexed 0..N), while
-/// keeping smaller floating PiP panes that sit completely inside `pane` above it so
-/// clicking the background pane never hides PiP windows behind it.
-pub(super) fn bring_to_front(slots: &mut [PaneSlot], pane: usize) {
+/// Raises `pane` above every other pane on its monitor in Z-order (compactly re-indexed
+/// 0..N per monitor), while keeping smaller floating PiP panes that sit completely inside
+/// `pane` above it so clicking the background pane never hides PiP windows behind it.
+pub(super) fn bring_to_front(slots: &mut [PaneSlot], pane: usize, mon_count: usize) {
     if slots.len() <= 1 || pane >= slots.len() {
         return;
     }
-    // Keep Z=0 on non-overlapping tiled panes unless panes overlap.
+    let pane_mon = slot_monitor(&slots[pane], mon_count);
+    // Keep Z=0 on non-overlapping tiled panes unless panes on the same monitor overlap.
     let overlaps = (0..slots.len()).any(|j| {
-        j != pane && rects_overlap(slots[pane].rect, slots[j].rect)
+        j != pane && slot_monitor(&slots[j], mon_count) == pane_mon && rects_overlap(slots[pane].rect, slots[j].rect)
     });
     if !overlaps {
         return;
     }
     let pane_rect = slots[pane].rect;
     let pane_area = rect_area(pane_rect);
-    let mut ord: Vec<usize> = (0..slots.len()).collect();
+    let mut ord: Vec<usize> = (0..slots.len()).filter(|&i| slot_monitor(&slots[i], mon_count) == pane_mon).collect();
     ord.sort_by_key(|&i| {
         let enclosed_pip = i != pane && rect_contains(pane_rect, slots[i].rect) && rect_area(slots[i].rect) < pane_area;
         let bucket = if enclosed_pip { 2u8 } else if i == pane { 1 } else { 0 };

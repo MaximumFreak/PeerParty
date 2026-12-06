@@ -286,14 +286,20 @@ const FIXED_RES_SETTLE: Duration = Duration::from_millis(1200);
 /// Pixel tolerance before treating a game's reported picture size as different from its pane target.
 const FIXED_RES_TOL_PX: u32 = 16;
 
-/// Panes whose live game picture still differs from the virtual resolution PeerParty asked
-/// for, once a layout edit has settled. Returns `(pane_index, actual_picture, target_size)`.
-fn fixed_res_panes(slots: &[PaneSlot], info: &StudioInfo, settled: bool) -> Vec<(usize, (u32, u32), (u32, u32))> {
+/// Panes on `active_monitor` whose live game picture still differs from the virtual
+/// resolution PeerParty asked for, once a layout edit has settled. Returns
+/// `(pane_index, actual_picture, target_size)`.
+fn fixed_res_panes(slots: &[PaneSlot], info: &StudioInfo, active_monitor: usize, settled: bool) -> Vec<(usize, (u32, u32), (u32, u32))> {
     if !settled || info.screen.0 == 0 || info.screen.1 == 0 {
         return Vec::new();
     }
+    let mon_count = info.monitor_count.max(1);
+    let active_mon = active_monitor.min(mon_count - 1);
     let mut out = Vec::new();
     for (i, slot) in slots.iter().enumerate() {
+        if geometry::slot_monitor(slot, mon_count) != active_mon {
+            continue;
+        }
         if info.players.get(i).is_some_and(|p| p.starting || p.gone) {
             continue;
         }
@@ -545,10 +551,10 @@ impl LayoutStudio {
                     }
                     match vk {
                         0x1B => close_asked = true, // Esc
-                        0x25 => self.select_dir(-1, 0),
-                        0x26 => self.select_dir(0, -1),
-                        0x27 => self.select_dir(1, 0),
-                        0x28 => self.select_dir(0, 1),
+                        0x25 => self.select_dir(-1, 0, info.monitor_count.max(1)),
+                        0x26 => self.select_dir(0, -1, info.monitor_count.max(1)),
+                        0x27 => self.select_dir(1, 0, info.monitor_count.max(1)),
+                        0x28 => self.select_dir(0, 1, info.monitor_count.max(1)),
                         0x4D if info.monitor_count > 1 && self.selected < self.slots.len() => {
                             // 'M': move selected pane to the next monitor.
                             let mon_count = info.monitor_count.max(1);

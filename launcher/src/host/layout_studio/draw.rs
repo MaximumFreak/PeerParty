@@ -75,7 +75,7 @@ impl LayoutStudio {
         let pictures: Vec<Option<NormRect>> = (0..count).map(|i| picture_rect(&self.slots[i], picture(i), info.screen)).collect();
         let shown: Vec<NormRect> = (0..count).map(|i| pictures[i].unwrap_or(self.slots[i].rect)).collect();
         let fitted = (mon_count == 1).then(|| fit_pictures(&self.slots, &info.pictures, info.screen).filter(|f| *f != self.slots)).flatten();
-        let fixed_res = fixed_res_panes(&self.slots, info, self.drag.is_none() && self.notice_due.is_none());
+        let fixed_res = fixed_res_panes(&self.slots, info, active_mon, self.drag.is_none() && self.notice_due.is_none());
         let style = self.pad_style;
         let pad_browse = self.using_pad && self.pad_mode == PadMode::Browse;
         let pad_adjust = self.using_pad && self.pad_mode == PadMode::Adjust;
@@ -342,6 +342,7 @@ impl LayoutStudio {
                                     if pill_button(ui, &move_lbl, false, false, None, style, Some(t!("studio.tip_move_monitor"))) {
                                         move_pane_to_monitor(&mut self.slots, i, next_m, mon_count);
                                         self.selected = i;
+                                        self.active_monitor = next_m;
                                         actions.push(StudioAction::Commit(self.slots.clone()));
                                         self.dirty = true;
                                     }
@@ -412,7 +413,7 @@ impl LayoutStudio {
                 // A pane with black bars is grabbed by its picture: dragged, it becomes
                 // the picture's size, and the bars' room is free.
                 let start_rect = shown[pane];
-                bring_to_front(&mut self.slots, pane);
+                bring_to_front(&mut self.slots, pane, mon_count);
                 if edges.any() {
                     let locked = pictures[pane].is_some() || self.slots[pane].keep_picture;
                     let aspect = (locked && !self.alt_down).then(|| picture(pane)).flatten().map(|(w, h)| w as f32 / h as f32);

@@ -15,8 +15,8 @@ impl LayoutStudio {
         self.dirty = true;
     }
 
-    pub(super) fn select_dir(&mut self, dx: i32, dy: i32) {
-        if let Some(next) = select_pane_dir(&self.slots, self.selected, dx, dy)
+    pub(super) fn select_dir(&mut self, dx: i32, dy: i32, mon_count: usize) {
+        if let Some(next) = select_pane_dir(&self.slots, self.selected, dx, dy, mon_count)
             && next != self.selected
         {
             self.selected = next;
@@ -63,14 +63,15 @@ impl LayoutStudio {
                     return true;
                 }
                 if !self.slots.is_empty() {
+                    let mon_count = info.monitor_count.max(1);
                     if fire & pad::LEFT != 0 {
-                        self.select_dir(-1, 0);
+                        self.select_dir(-1, 0, mon_count);
                     } else if fire & pad::RIGHT != 0 {
-                        self.select_dir(1, 0);
+                        self.select_dir(1, 0, mon_count);
                     } else if fire & pad::UP != 0 {
-                        self.select_dir(0, -1);
+                        self.select_dir(0, -1, mon_count);
                     } else if fire & pad::DOWN != 0 {
-                        self.select_dir(0, 1);
+                        self.select_dir(0, 1, mon_count);
                     }
                     if pressed_pad & pad::SOUTH != 0 {
                         self.pad_mode = PadMode::Adjust;
@@ -155,10 +156,11 @@ impl LayoutStudio {
                     return false;
                 }
                 if !self.slots.is_empty() {
+                    let mon_count = info.monitor_count.max(1);
                     let fine = pad.lt;
                     let dx = if fire & pad::RIGHT != 0 { 1 } else if fire & pad::LEFT != 0 { -1 } else { 0 };
                     let dy = if fire & pad::DOWN != 0 { 1 } else if fire & pad::UP != 0 { -1 } else { 0 };
-                    if (dx != 0 || dy != 0) && resize_pane_step(&mut self.slots, self.selected, dx, dy, self.snap && !fine, fine, &info.pictures, info.screen) {
+                    if (dx != 0 || dy != 0) && resize_pane_step(&mut self.slots, self.selected, dx, dy, self.snap && !fine, fine, &info.pictures, info.screen, mon_count) {
                         actions.push(StudioAction::Commit(self.slots.clone()));
                         self.dirty = true;
                     }
@@ -168,7 +170,7 @@ impl LayoutStudio {
                         let my = (-pad.ry * speed * dt).round() as i32;
                         if mx != 0 || my != 0 {
                             let i = self.selected;
-                            bring_to_front(&mut self.slots, i);
+                            bring_to_front(&mut self.slots, i, mon_count);
                             let cur = self.slots[i].rect;
                             let next = move_rect_by(&self.slots, i, cur, mx, my, self.snap && !fine);
                             if next != cur {
@@ -184,7 +186,7 @@ impl LayoutStudio {
                         self.dirty = true;
                     }
                     if pressed_pad & pad::WEST != 0 && self.slots.len() > 1 {
-                        swap_next_visual(&mut self.slots, self.selected);
+                        self.active_monitor = swap_next_visual(&mut self.slots, self.selected, mon_count);
                         actions.push(StudioAction::Commit(self.slots.clone()));
                         self.dirty = true;
                     }

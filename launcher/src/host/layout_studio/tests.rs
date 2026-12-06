@@ -67,7 +67,7 @@ fn the_dpad_resizes_kept_pictures_as_pictures() {
     let pics = [Some((1280, 720)), Some((1280, 720))];
     let mut slots = fit_pictures(&LayoutPreset::Horizontal.to_slots(2), &pics, screen).unwrap();
     assert!(slots.iter().all(|s| s.keep_picture));
-    assert!(resize_pane_step(&mut slots, 0, 1, 0, false, false, &pics, screen), "right: the divider moves");
+    assert!(resize_pane_step(&mut slots, 0, 1, 0, false, false, &pics, screen, 1), "right: the divider moves");
     for s in &slots {
         assert!((shape(s.rect, screen) - 16.0 / 9.0).abs() < 0.02, "{s:?}");
         assert_eq!(picture_rect(s, Some((1280, 720)), screen), None, "no bars: {s:?}");
@@ -76,17 +76,17 @@ fn the_dpad_resizes_kept_pictures_as_pictures() {
     assert!(slots[0].rect.w > slots[1].rect.w);
     // Down: player 1 shrinks, as a picture, where it is.
     let before = slots[0].rect;
-    assert!(resize_pane_step(&mut slots, 0, 0, -1, false, false, &pics, screen));
+    assert!(resize_pane_step(&mut slots, 0, 0, -1, false, false, &pics, screen, 1));
     let after = slots[0].rect;
     assert!(after.w < before.w && after.h < before.h, "{before:?} -> {after:?}");
     assert!((shape(after, screen) - 16.0 / 9.0).abs() < 0.02);
     assert!(!rects_overlap(slots[0].rect, slots[1].rect));
     // Up again: it grows back without covering player 2.
-    assert!(resize_pane_step(&mut slots, 0, 0, 1, false, false, &pics, screen));
+    assert!(resize_pane_step(&mut slots, 0, 0, 1, false, false, &pics, screen, 1));
     assert!(!rects_overlap(slots[0].rect, slots[1].rect), "{:?} {:?}", slots[0].rect, slots[1].rect);
     // A pane that doesn't keep its picture's shape resizes as before: its width alone.
     let mut free = LayoutPreset::Horizontal.to_slots(2);
-    assert!(resize_pane_step(&mut free, 0, 1, 0, false, false, &pics, screen));
+    assert!(resize_pane_step(&mut free, 0, 1, 0, false, false, &pics, screen, 1));
     assert_eq!(free[0].rect.h, NORM_SCALE);
 }
 
@@ -162,15 +162,15 @@ fn top_two_has_both_horizontal_and_vertical_dividers() {
 #[test]
 fn spatial_selection_navigates_grid_and_wraps() {
     let grid = LayoutPreset::Grid2x2.to_slots(4);
-    assert_eq!(select_pane_dir(&grid, 0, 1, 0), Some(1));
-    assert_eq!(select_pane_dir(&grid, 0, 0, 1), Some(2));
-    assert_eq!(select_pane_dir(&grid, 1, 0, 1), Some(3));
-    assert_eq!(select_pane_dir(&grid, 3, -1, 0), Some(2));
-    assert_eq!(select_pane_dir(&grid, 2, 0, -1), Some(0));
+    assert_eq!(select_pane_dir(&grid, 0, 1, 0, 1), Some(1));
+    assert_eq!(select_pane_dir(&grid, 0, 0, 1, 1), Some(2));
+    assert_eq!(select_pane_dir(&grid, 1, 0, 1, 1), Some(3));
+    assert_eq!(select_pane_dir(&grid, 3, -1, 0, 1), Some(2));
+    assert_eq!(select_pane_dir(&grid, 2, 0, -1, 1), Some(0));
     // 1D horizontal strip wraps cleanly on Up/Down too.
     let horiz = LayoutPreset::Horizontal.to_slots(2);
-    assert_eq!(select_pane_dir(&horiz, 0, 0, 1), Some(1));
-    assert_eq!(select_pane_dir(&horiz, 1, 0, -1), Some(0));
+    assert_eq!(select_pane_dir(&horiz, 0, 0, 1, 1), Some(1));
+    assert_eq!(select_pane_dir(&horiz, 1, 0, -1, 1), Some(0));
 }
 
 #[test]
@@ -259,7 +259,7 @@ fn pip_drag_moves_freely_without_swapping_into_background() {
     assert_eq!(find_swap_target(&slots, 1, slots[1].rect, p2_center, screen), Some(2));
     // Dragging fullscreen pane 0 onto PiP pane 1 DOES swap them, and clicking pane 0
     // never buries the enclosed PiP panes behind it.
-    bring_to_front(&mut slots, 0);
+    bring_to_front(&mut slots, 0, 1);
     assert!(slots[1].z > slots[0].z && slots[2].z > slots[0].z, "PiP panes stay above fullscreen background");
     let p1_center = norm_to_egui(slots[1].rect, screen).center();
     assert_eq!(find_swap_target(&slots, 0, slots[0].rect, p1_center, screen), Some(1));
@@ -321,7 +321,7 @@ fn fixed_res_panes_flags_stale_pictures_only_when_settled() {
     info.screen = (3440, 1440);
     // Exact match (1720x1440 each) and within tolerance (1728x1440): no notice.
     info.pictures = vec![Some((1720, 1440)), Some((1728, 1440))];
-    assert!(fixed_res_panes(&slots, &info, true).is_empty());
+    assert!(fixed_res_panes(&slots, &info, 0, true).is_empty());
 
     // Pane 0 resized to 2409x1440 while the game kept 1720x1440.
     let mut resized = slots.clone();
@@ -329,8 +329,8 @@ fn fixed_res_panes_flags_stale_pictures_only_when_settled() {
     resized[1].rect.x = 7000;
     resized[1].rect.w = 3000;
     info.pictures = vec![Some((1720, 1440)), Some((1720, 1440))];
-    assert!(fixed_res_panes(&resized, &info, false).is_empty(), "suppressed while settling");
-    let stale = fixed_res_panes(&resized, &info, true);
+    assert!(fixed_res_panes(&resized, &info, 0, false).is_empty(), "suppressed while settling");
+    let stale = fixed_res_panes(&resized, &info, 0, true);
     assert_eq!(stale.len(), 2);
     assert_eq!(stale[0].0, 0);
     assert_eq!(stale[0].1, (1720, 1440));
@@ -339,7 +339,7 @@ fn fixed_res_panes_flags_stale_pictures_only_when_settled() {
     // Starting or closed players are not flagged.
     info.players[0].starting = true;
     info.players[1].gone = true;
-    assert!(fixed_res_panes(&resized, &info, true).is_empty());
+    assert!(fixed_res_panes(&resized, &info, 0, true).is_empty());
 }
 
 #[test]
@@ -353,4 +353,57 @@ fn move_pane_to_monitor_rebalances_source_and_destination() {
     // Dividers are isolated per monitor.
     assert!(find_shared_dividers_on(&slots, 0, 2).is_empty());
     assert!(find_shared_dividers_on(&slots, 1, 2).is_empty());
+}
+
+#[test]
+fn multi_monitor_pad_ops_and_fixed_res_stay_isolated_per_monitor() {
+    // Monitor 0 has P1+P2 side-by-side; Monitor 1 has P3+P4 side-by-side (same x=5000 seam).
+    let mut slots = vec![
+        PaneSlot { monitor: 0, ..PaneSlot::new(NormRect::clamped(0, 0, 5000, NORM_SCALE)) },
+        PaneSlot { monitor: 0, ..PaneSlot::new(NormRect::clamped(5000, 0, 5000, NORM_SCALE)) },
+        PaneSlot { monitor: 1, ..PaneSlot::new(NormRect::clamped(0, 0, 5000, NORM_SCALE)) },
+        PaneSlot { monitor: 1, ..PaneSlot::new(NormRect::clamped(5000, 0, 5000, NORM_SCALE)) },
+    ];
+    let pics = [None, None, None, None];
+    let m1_before = (slots[2].rect, slots[3].rect);
+
+    // Resizing P1 on Monitor 0 moves only Monitor 0's divider; Monitor 1 is untouched.
+    assert!(resize_pane_step(&mut slots, 0, 1, 0, false, false, &pics, (1920, 1080), 2));
+    assert!(slots[0].rect.w > 5000 && slots[1].rect.x == slots[0].rect.right());
+    assert_eq!((slots[2].rect, slots[3].rect), m1_before, "Monitor 1 panes untouched");
+
+    // Spatial selection on Monitor 0 stays strictly on Monitor 0.
+    assert_eq!(select_pane_dir(&slots, 0, 1, 0, 2), Some(1));
+    assert_eq!(select_pane_dir(&slots, 1, 1, 0, 2), Some(0));
+    assert_eq!(select_pane_dir(&slots, 2, 1, 0, 2), Some(3));
+
+    // Visual swap on Monitor 0 swaps P1 and P2 without touching Monitor 1.
+    let p0_before = slots[0].rect;
+    let p1_before = slots[1].rect;
+    assert_eq!(swap_next_visual(&mut slots, 0, 2), 0);
+    assert_eq!(slots[0].rect, p1_before);
+    assert_eq!(slots[1].rect, p0_before);
+    assert_eq!((slots[2].rect, slots[3].rect), m1_before);
+
+    // Sole pane per monitor: visual swap exchanges their monitors cleanly.
+    let mut one_each = LayoutPreset::MultiMonitor.to_slots_for(2, 2);
+    assert_eq!(select_pane_dir(&one_each, 0, 1, 0, 2), None);
+    assert_eq!(swap_next_visual(&mut one_each, 0, 2), 1);
+    assert_eq!((one_each[0].monitor, one_each[1].monitor), (1, 0));
+
+    // bring_to_front does not mutate Z-order of panes on another monitor.
+    let mut z_slots = vec![
+        PaneSlot { monitor: 0, z: 0, ..PaneSlot::new(NormRect::FULL) },
+        PaneSlot { monitor: 1, z: 5, ..PaneSlot::new(NormRect::FULL) },
+    ];
+    bring_to_front(&mut z_slots, 0, 2);
+    assert_eq!(z_slots[1].z, 5);
+
+    // fixed_res_panes on mixed-resolution monitors (1920x1080 TV + 1280x800 Deck) only checks active monitor.
+    let mut info = test_info(2);
+    info.monitor_count = 2;
+    info.screen = (1920, 1080);
+    info.pictures = vec![Some((1920, 1080)), Some((1280, 800))];
+    let mm = LayoutPreset::MultiMonitor.to_slots_for(2, 2);
+    assert!(fixed_res_panes(&mm, &info, 0, true).is_empty(), "Deck's 1280x800 on M2 is not compared to TV's 1920x1080 on M1");
 }
