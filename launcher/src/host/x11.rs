@@ -1490,34 +1490,37 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
         if let Some(nb) = lock(&shared.pending_bounds).take() {
             let nw = nb.width.max(1);
             let nh = nb.height.max(1);
-            unsafe {
-                // Temporarily remove EWMH fullscreen so KWin/Mutter honor XMoveResizeWindow
-                // when Monitor 0 changes geometry (e.g. Steam Deck dock/undock).
-                send_ewmh_client_message(&x, dpy, root_win, win, net_wm_state, [0, fullscreen as c_long, 0, 1, 0]);
-                let mut size_hints: [c_long; 18] = [0; 18];
-                size_hints[0] = 0x0F; // USPosition | USSize | PPosition | PSize
-                size_hints[1] = nb.x as c_long;
-                size_hints[2] = nb.y as c_long;
-                size_hints[3] = nw as c_long;
-                size_hints[4] = nh as c_long;
-                (x.change_property)(dpy, win, XA_WM_NORMAL_HINTS, XA_WM_SIZE_HINTS, 32, 0, size_hints.as_ptr().cast(), 18);
-                (x.move_resize)(dpy, win, nb.x, nb.y, nw, nh);
-                if let Some(idx) = xinerama_monitor_index(&x, dpy, nb) {
-                    let fs_mons: [c_ulong; 4] = [idx as c_ulong; 4];
-                    (x.change_property)(dpy, win, fs_mons_atom, XA_CARDINAL, 32, 0, fs_mons.as_ptr().cast(), 4);
-                    let i = idx as c_long;
-                    send_ewmh_client_message(&x, dpy, root_win, win, fs_mons_atom, [i, i, i, i, 1]);
-                } else if let Some(delete_prop) = x.delete_property {
-                    delete_prop(dpy, win, fs_mons_atom);
+            let cur = *lock(&shared.bounds);
+            let geom_changed = pending_bounds_moves_window(cur, nb);
+            if geom_changed {
+                unsafe {
+                    // Temporarily remove EWMH fullscreen so KWin/Mutter honor XMoveResizeWindow
+                    // when Monitor 0 changes geometry (e.g. Steam Deck dock/undock).
+                    send_ewmh_client_message(&x, dpy, root_win, win, net_wm_state, [0, fullscreen as c_long, 0, 1, 0]);
+                    let mut size_hints: [c_long; 18] = [0; 18];
+                    size_hints[0] = 0x0F; // USPosition | USSize | PPosition | PSize
+                    size_hints[1] = nb.x as c_long;
+                    size_hints[2] = nb.y as c_long;
+                    size_hints[3] = nw as c_long;
+                    size_hints[4] = nh as c_long;
+                    (x.change_property)(dpy, win, XA_WM_NORMAL_HINTS, XA_WM_SIZE_HINTS, 32, 0, size_hints.as_ptr().cast(), 18);
+                    (x.move_resize)(dpy, win, nb.x, nb.y, nw, nh);
+                    if let Some(idx) = xinerama_monitor_index(&x, dpy, nb) {
+                        let fs_mons: [c_ulong; 4] = [idx as c_ulong; 4];
+                        (x.change_property)(dpy, win, fs_mons_atom, XA_CARDINAL, 32, 0, fs_mons.as_ptr().cast(), 4);
+                        let i = idx as c_long;
+                        send_ewmh_client_message(&x, dpy, root_win, win, fs_mons_atom, [i, i, i, i, 1]);
+                    } else if let Some(delete_prop) = x.delete_property {
+                        delete_prop(dpy, win, fs_mons_atom);
+                    }
+                    send_ewmh_client_message(&x, dpy, root_win, win, net_wm_state, [1, fullscreen as c_long, 0, 1, 0]);
+                    (x.flush)(dpy);
                 }
-                send_ewmh_client_message(&x, dpy, root_win, win, net_wm_state, [1, fullscreen as c_long, 0, 1, 0]);
-                (x.flush)(dpy);
             }
-            {
-                let mut bnd = lock(&shared.bounds);
-                *bnd = MonitorBounds { x: nb.x, y: nb.y, width: nw, height: nh, dpi: nb.dpi };
-            }
-            resize = Some((nw, nh));
+            // Update DPI (and origin if moved) in place without eagerly rebuilding the Vulkan
+            // swapchain before KWin/XWayland processes the resize; ConfigureNotify or
+            // VK_ERROR_OUT_OF_DATE_KHR will rebuild the swapchain at the real surface extent.
+            apply_pending_bounds_update(shared, nb, geom_changed);
             dirty = true;
         }
         let want_cursor_hidden = should_hide_x11_cursor(
@@ -1786,6 +1789,32 @@ fn set_shared_toast_pixels(shared: &Shared, toast: Option<Arc<OverlayPixels>>) -
 /// lightweight corner-toast fallback.
 fn effective_overlay<'a>(overlay: Option<&'a OverlayPixels>, toast: Option<&'a OverlayPixels>) -> Option<&'a OverlayPixels> {
     overlay.or(toast)
+}
+
+/// Whether a `pending_bounds` update changes window geometry (`x`, `y`, `width`, `height`)
+/// and therefore needs an X11 `XMoveResizeWindow` + EWMH fullscreen cycle, rather than a
+/// DPI-only update that can be applied in place without flickering.
+fn pending_bounds_moves_window(cur: MonitorBounds, next: MonitorBounds) -> bool {
+    let nw = next.width.max(1);
+    let nh = next.height.max(1);
+    next.x != cur.x || next.y != cur.y || nw != cur.width || nh != cur.height
+}
+
+/// Applies non-extent fields of a `pending_bounds` update (`dpi`, plus `x`/`y` when moved)
+/// without overwriting `(width, height)` before the WM processes the resize and delivers
+/// `ConfigureNotify` or `VK_ERROR_OUT_OF_DATE_KHR`.
+fn apply_pending_bounds_update(shared: &Shared, next: MonitorBounds, geom_changed: bool) {
+    let mut bnd = lock(&shared.bounds);
+    let origin_changed = geom_changed && (bnd.x != next.x || bnd.y != next.y);
+    if geom_changed {
+        bnd.x = next.x;
+        bnd.y = next.y;
+    }
+    bnd.dpi = next.dpi;
+    drop(bnd);
+    if origin_changed {
+        shared.resized.store(true, Ordering::Release);
+    }
 }
 
 #[cfg(test)]
@@ -2058,5 +2087,53 @@ mod tests {
         assert!(!pid_in_session_tree(9000, &[2000, 2001], parents), "unrelated process rejected");
         assert!(!pid_in_session_tree(0, &[2000], parents));
         assert!(!pid_in_session_tree(4200, &[], parents));
+    }
+
+    #[test]
+    fn pending_bounds_skips_x11_move_on_dpi_only_and_defers_extent_until_configure() {
+        let cur = MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 96 };
+        // DPI-only change must not trigger X11 fullscreen toggle / XMoveResizeWindow.
+        let dpi_only = MonitorBounds { dpi: 192, ..cur };
+        assert!(!pending_bounds_moves_window(cur, dpi_only));
+
+        let shared = Shared {
+            want: Mutex::new((0, Vec::new())),
+            live: Mutex::new(Vec::new()),
+            overlay: Mutex::new((0, None)),
+            toast: Mutex::new((0, None)),
+            stage: Mutex::new((0, None)),
+            bounds: Mutex::new(cur),
+            pending_bounds: Mutex::new(None),
+            xid: AtomicU64::new(0),
+            click: Mutex::new(None),
+            session_any_visible: AtomicBool::new(false),
+            hide_cursor: AtomicBool::new(false),
+            idle_hide_cursor: AtomicBool::new(false),
+            sync_interval: AtomicU8::new(1),
+            refresh_hz: AtomicU32::new(60),
+            resized: AtomicBool::new(false),
+            close: AtomicBool::new(false),
+            quit: AtomicBool::new(false),
+        };
+        apply_pending_bounds_update(&shared, dpi_only, false);
+        assert_eq!(*lock(&shared.bounds), dpi_only);
+        assert!(!shared.resized.load(Ordering::Acquire));
+
+        // Resolution change (docking to 1920x1080) moves window, but leaves extent at the
+        // live swapchain size until ConfigureNotify / OUT_OF_DATE arrives.
+        let docked = MonitorBounds { x: 0, y: 0, width: 1920, height: 1080, dpi: 144 };
+        assert!(pending_bounds_moves_window(dpi_only, docked));
+        apply_pending_bounds_update(&shared, docked, true);
+        let after = *lock(&shared.bounds);
+        assert_eq!((after.width, after.height, after.dpi), (1280, 800, 144));
+        assert!(!shared.resized.load(Ordering::Acquire));
+
+        // Origin shift updates (x, y) and marks resized so pointer coordinates stay synced.
+        let shifted = MonitorBounds { x: 1920, y: 0, width: 1280, height: 800, dpi: 96 };
+        assert!(pending_bounds_moves_window(after, shifted));
+        apply_pending_bounds_update(&shared, shifted, true);
+        let after_shift = *lock(&shared.bounds);
+        assert_eq!((after_shift.x, after_shift.y, after_shift.dpi), (1920, 0, 96));
+        assert!(shared.resized.load(Ordering::Acquire));
     }
 }

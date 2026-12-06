@@ -78,18 +78,9 @@ impl ShellUi {
         ui.add_space(8.0);
 
         // 3. Per-copy live FPS, frame time, sparkline, CPU, threads, RAM, and capture mode.
-        let target_fps = if view.fps_cap > 0 {
-            f32::from(view.fps_cap)
-        } else {
-            let hz = sys.target_hz.max(30) as f32;
-            match view.sync {
-                StudioSync::Half => hz * 0.5,
-                StudioSync::Third => hz / 3.0,
-                _ => hz,
-            }
-        };
         shell_chrome::section_card(ui, Some(t!("shell.per_player_telemetry")), Some(Icon::Sliders), |ui| {
             for c in &perf.copies {
+                let target_fps = copy_target_fps(view.fps_cap, view.sync, if c.monitor_hz >= 30 { c.monitor_hz } else { sys.target_hz });
                 let col = PLAYER_COLORS[c.index % PLAYER_COLORS.len()];
                 widgets::action_row(
                     ui,
@@ -185,5 +176,34 @@ impl ShellUi {
                 }
             });
         });
+    }
+}
+
+/// Computes the target FPS for a single copy's sparkline and color thresholds using
+/// its hosting monitor's refresh rate (or the explicit FPS cap when set).
+pub(crate) fn copy_target_fps(fps_cap: u16, sync: StudioSync, monitor_hz: u32) -> f32 {
+    if fps_cap > 0 {
+        f32::from(fps_cap)
+    } else {
+        let hz = monitor_hz.max(30) as f32;
+        match sync {
+            StudioSync::Half => hz * 0.5,
+            StudioSync::Third => hz / 3.0,
+            _ => hz,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copy_target_fps_uses_per_monitor_refresh_and_cap() {
+        assert_eq!(copy_target_fps(0, StudioSync::Full, 90), 90.0);
+        assert_eq!(copy_target_fps(0, StudioSync::Full, 60), 60.0);
+        assert_eq!(copy_target_fps(0, StudioSync::Half, 90), 45.0);
+        assert_eq!(copy_target_fps(0, StudioSync::Third, 90), 30.0);
+        assert_eq!(copy_target_fps(60, StudioSync::Full, 90), 60.0);
     }
 }

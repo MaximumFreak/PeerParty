@@ -54,6 +54,8 @@ pub struct CopyPerf {
     pub api: String,
     pub viewport: (u32, u32),
     pub monitor: u8,
+    /// Refresh rate (Hz) of the monitor hosting this copy.
+    pub monitor_hz: u32,
     /// Recent FPS samples (up to 60 samples at ~2 Hz) for live sparkline visualization.
     pub fps_history: Vec<f32>,
 }
@@ -116,7 +118,7 @@ impl PerfMonitor {
     }
 
     /// Refreshes the snapshot if `SAMPLE_INTERVAL` has elapsed (or if never sampled yet).
-    pub fn sample(&mut self, instances: &[InstanceConn], compositor: Option<&CompositorWindow>, target_hz: u32) -> &PerfSnapshot {
+    pub fn sample(&mut self, instances: &[InstanceConn], compositor: Option<&CompositorWindow>, target_hz: u32, monitor_hz: &[u32]) -> &PerfSnapshot {
         let now = Instant::now();
         if self.last_at.is_some_and(|t| now.saturating_duration_since(t) < SAMPLE_INTERVAL) && self.snapshot.copies.len() == instances.len() {
             return &self.snapshot;
@@ -207,6 +209,7 @@ impl PerfMonitor {
                 .or_else(|| inst.viewport.as_ref().map(|v| (v.width, v.height)))
                 .unwrap_or((0, 0));
             let monitor = compositor.map_or(0, |c| c.pane_monitor(i) as u8);
+            let copy_hz = monitor_hz.get(usize::from(monitor)).copied().unwrap_or(target_hz).max(30);
             copies.push(CopyPerf {
                 index: i,
                 name,
@@ -221,6 +224,7 @@ impl PerfMonitor {
                 api,
                 viewport,
                 monitor,
+                monitor_hz: copy_hz,
                 fps_history,
             });
         }
@@ -253,13 +257,32 @@ pub fn diagnose_issues(copies: &[CopyPerf], system: &SystemPerf) -> Vec<PerfIssu
     let mut issues = Vec::new();
 
     // 1. Mismatched framerates between active copies (commonly caused by different
-    // in-game VSync, FPS cap, or graphics presets per player save).
+    // in-game VSync, FPS cap, or graphics presets per player save). On mixed-refresh
+    // multi-monitor setups (e.g. 90 Hz handheld + 60 Hz TV with VSync), normalize each
+    // copy against its hosting monitor's refresh rate so VSync-locked copies do not
+    // raise a false-positive warning.
     let active_fps: Vec<&CopyPerf> = copies.iter().filter(|c| !c.gone && c.fps >= 5.0).collect();
     if active_fps.len() >= 2 {
-        let max_c = active_fps.iter().max_by(|a, b| a.fps.total_cmp(&b.fps)).unwrap();
-        let min_c = active_fps.iter().min_by(|a, b| a.fps.total_cmp(&b.fps)).unwrap();
-        let diff = max_c.fps - min_c.fps;
-        if diff >= 10.0 && min_c.fps < max_c.fps * 0.80 {
+        let mut worst: Option<(&CopyPerf, &CopyPerf, f32)> = None;
+        for (idx, a) in active_fps.iter().enumerate() {
+            for b in &active_fps[idx + 1..] {
+                let (hi, lo) = if a.fps >= b.fps { (*a, *b) } else { (*b, *a) };
+                let diff = hi.fps - lo.fps;
+                if diff < 10.0 || lo.fps >= hi.fps * 0.80 {
+                    continue;
+                }
+                let r_hi = hi.fps / hi.monitor_hz.max(30) as f32;
+                let r_lo = lo.fps / lo.monitor_hz.max(30) as f32;
+                let (r_max, r_min) = if r_hi >= r_lo { (r_hi, r_lo) } else { (r_lo, r_hi) };
+                if r_min >= r_max * 0.80 {
+                    continue;
+                }
+                if worst.is_none_or(|(_, _, d)| diff > d) {
+                    worst = Some((hi, lo, diff));
+                }
+            }
+        }
+        if let Some((max_c, min_c, _)) = worst {
             issues.push(PerfIssue {
                 severity: IssueSeverity::Warning,
                 title: t!("perf.issue_uneven_title").to_string(),
@@ -564,6 +587,7 @@ mod tests {
             api: "d3d11".into(),
             viewport: (960, 1080),
             monitor: 0,
+            monitor_hz: 60,
             fps_history: Vec::new(),
         }
     }
@@ -608,5 +632,31 @@ mod tests {
         assert_eq!(classify_capture(false, true, true, true, false), CaptureKind::GpuShared);
         assert_eq!(classify_capture(false, true, false, true, true), CaptureKind::PixelCopy);
         assert_eq!(classify_capture(true, true, true, true, false), CaptureKind::Starting);
+    }
+
+    #[test]
+    fn mixed_refresh_monitors_suppress_false_positive_uneven_fps_but_flag_real_drops() {
+        let sys = SystemPerf { logical_cores: 16, ram_used_mib: 6000, ram_total_mib: 32768, vram_used_mib: 4200, vram_budget_mib: 12000, target_hz: 90 };
+        let mut p1 = mk_copy(0, 90.0, 22.0, CaptureKind::GpuShared);
+        p1.monitor = 0;
+        p1.monitor_hz = 90;
+        let mut p2 = mk_copy(1, 60.0, 24.0, CaptureKind::GpuShared);
+        p2.monitor = 1;
+        p2.monitor_hz = 60;
+        // 90 Hz handheld + 60 Hz TV both hitting VSync: no false positive.
+        assert!(diagnose_issues(&[p1.clone(), p2.clone()], &sys).is_empty());
+
+        // Half-rate VSync on both monitors (45 FPS on 90 Hz, 30 FPS on 60 Hz): no false positive.
+        let mut p1_half = p1.clone();
+        p1_half.fps = 45.0;
+        let mut p2_half = p2.clone();
+        p2_half.fps = 30.0;
+        assert!(diagnose_issues(&[p1_half, p2_half], &sys).is_empty());
+
+        // Real drop on the 60 Hz TV (35 FPS while 90 Hz handheld holds 90 FPS): must still warn.
+        let mut p2_slow = p2;
+        p2_slow.fps = 35.0;
+        let issues = diagnose_issues(&[p1, p2_slow], &sys);
+        assert!(issues.iter().any(|i| i.title.contains("Uneven framerates")), "{issues:?}");
     }
 }

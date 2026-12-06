@@ -45,9 +45,10 @@ impl SessionHost {
     }
 
     /// Monitor-scoped snapshot of controller buttons, triggers, right stick and style for
-    /// `ShellUi` on `target_mon`, isolating gamepads on other monitors.
+    /// `ShellUi` on `target_mon`, isolating gamepads on other monitors while preserving
+    /// navigation if the invoking pane (or all panes) moved off `target_mon`.
     pub(super) fn shell_pad(&mut self, target_mon: usize) -> StudioPad {
-        let seats = self.seats_on_monitor(target_mon);
+        let mut seats = self.seats_on_monitor(target_mon);
         let mut buttons = 0u32;
         for i in 0..self.instances.len() {
             if self.instances[i].gone {
@@ -56,6 +57,27 @@ impl SessionHost {
             let on_mon = self.compositor.as_ref().is_none_or(|c| c.pane_monitor(i) == target_mon);
             if on_mon {
                 buttons |= self.pane_pad(i);
+            }
+        }
+        // Keep `shell_invoker` wired into `ShellUi` even if the player just moved their
+        // own pane onto another monitor in Layout Studio.
+        if self.shell_ui.is_visible()
+            && self.shell_monitor == Some(target_mon)
+            && let Some(inv) = self.shell_invoker
+            && self.instances.get(inv).is_some_and(|c| !c.gone)
+        {
+            buttons |= self.pane_pad(inv);
+            if let Some(ports) = self.seat_map.get(inv) {
+                for &seat in ports {
+                    if !seats.contains(&seat) {
+                        seats.push(seat);
+                    }
+                }
+            } else if let InputAssignment::Controller { index } = self.instances[inv].spec.input_assignment
+                && let Ok(k) = usize::try_from(index)
+                && !seats.contains(&k)
+            {
+                seats.push(k);
             }
         }
         let seat_info = self.input.pads().seat_info();
@@ -68,13 +90,22 @@ impl SessionHost {
         if !has_seated || invoker_unseated {
             buttons |= self.pads.spare;
         }
-        let (lt_val, rt_val, rx, ry) = self.input.pads().studio_analog_for(&seats);
-        let connected = has_seated || self.pads.spare != 0 || self.input.pads().has_any_physical_pad();
+        // Last-resort anti-softlock: if `ShellUi` is open on an emptied monitor with no
+        // seated invoker or spare controller left, allow any connected controller to drive it.
+        let fallback_all = self.shell_uses_all_pads_fallback(target_mon);
+        let (lt, rt, rx, ry, connected) = if fallback_all {
+            buttons |= self.pads.all;
+            self.input.pads().studio_analog()
+        } else {
+            let (lt_val, rt_val, rx, ry) = self.input.pads().studio_analog_for(&seats);
+            let connected = has_seated || self.pads.spare != 0 || self.input.pads().has_any_physical_pad();
+            (lt_val > 0.5, rt_val > 0.5, rx, ry, connected)
+        };
         let style = self.studio_glyph_style();
         StudioPad {
             buttons,
-            lt: lt_val > 0.5,
-            rt: rt_val > 0.5,
+            lt,
+            rt,
             rx,
             ry,
             style,
@@ -317,12 +348,13 @@ impl SessionHost {
 
     pub(super) fn finish_shell_close(&mut self, why: &str) {
         let shell_mon = self.shell_monitor.unwrap_or(0);
+        let fallback_all = self.shell_uses_all_pads_fallback(shell_mon);
+        let invoker = self.shell_invoker.take();
         self.shell_ui.close_now();
         let eviction = self.shell_ui.drain_eviction_delta();
         self.shell_opened_by_guide_at = None;
         self.shell_unfocused = false;
         self.shell_monitor = None;
-        self.shell_invoker = None;
         self.shell_last_gpu_mon = None;
         if let Some(delta) = eviction.clone() {
             self.shell_tex_cache.apply_delta(delta);
@@ -340,12 +372,13 @@ impl SessionHost {
             delta.clear();
         }
         self.set_monitor_overlay_owner(shell_mon, None);
-        // Hold back controller buttons still pressed on `shell_mon` (e.g. the B or Start
-        // that closed the shell) without touching panes on other monitors.
+        // Hold back controller buttons still pressed on `shell_mon` (or on `invoker` if
+        // its pane moved to another monitor while `ShellUi` was open) without touching
+        // unrelated panes on other monitors.
         let now = Instant::now();
         for i in 0..self.panes.len() {
             let on_mon = self.compositor.as_ref().is_none_or(|c| c.pane_monitor(i) == shell_mon);
-            if on_mon && !self.panes[i].visible {
+            if (on_mon || invoker == Some(i) || fallback_all) && !self.panes[i].visible {
                 let pad = self.pane_pad(i);
                 if pad & PAD_BUTTONS != 0 {
                     self.panes[i].nav.pads_held = Some(now);
@@ -802,7 +835,7 @@ impl SessionHost {
         let target_hz = self.cached_monitor_refresh_hz(shell_mon);
         // Sample telemetry when on the Performance tab or every ~500ms while shell is open
         // so the Performance badge and top-bar FPS readout stay live with negligible cost.
-        let perf_snap = self.perf.sample(&self.instances, self.compositor.as_ref(), target_hz).clone();
+        let perf_snap = self.perf.sample(&self.instances, self.compositor.as_ref(), target_hz, &self.monitor_refresh_hz).clone();
         let studio_info = self.build_studio_info();
         let seats = self.input.pads().seat_info();
         let mut players = Vec::with_capacity(self.instances.len());
