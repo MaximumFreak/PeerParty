@@ -55,10 +55,12 @@ impl SessionHost {
         });
         input::set_hardware_cursor(hw_shell_cursor, shell_mon_bounds);
         let shell_ptr_visible = self.shell_ui.pointer_visible();
+        let studio_on = self.layout_studio.active;
+        let overlay_mon = self.shell_monitor.or_else(|| studio_on.then_some(self.layout_studio.active_monitor));
         let overlay_owns = if hw_shell_cursor {
             !shell_ptr_visible
         } else {
-            ours && (self.panes[f].visible || shell_on) && !self.under_gamebar
+            ours && (self.panes[f].visible || shell_on || studio_on) && !self.under_gamebar
         };
         let active = ours && !focus_blocked && self.instances.get(f).is_some_and(|i| !i.gone);
         let (clipped, recentering, hidden_show, hidden_shape, shape, shape_gen, clip_norm) = match fb {
@@ -81,11 +83,13 @@ impl SessionHost {
                 None,
             ),
         };
-        let lock = active && !self.kbm_off && !multi_mouse && (clipped || recentering);
+        // Never confine the OS pointer to a game pane on another monitor while ShellUi
+        // or Layout Studio is open, so the cursor remains free to reach the overlay.
+        let lock = active && !shell_on && !studio_on && !self.kbm_off && !multi_mouse && (clipped || recentering);
         let shape = if active && !self.kbm_off && !multi_mouse { shape } else { None };
         let game_hide = active && (multi_mouse || (!self.kbm_off && (hidden_show || hidden_shape || recentering)));
         let idle_hide = active && (self.kbm_off || focused_has_pad);
-        let pointer_changed = c.update_pointer(f, lock.then_some(f), clip_norm, overlay_owns, game_hide, idle_hide, shape.unwrap_or(0), shape_gen, cursor_bmp);
+        let pointer_changed = c.update_pointer(f, lock.then_some(f), clip_norm, overlay_mon, overlay_owns, game_hide, idle_hide, shape.unwrap_or(0), shape_gen, cursor_bmp);
         c.set_shell_cursor_on(shell_mon, (hw_shell_cursor && shell_ptr_visible).then(|| self.shell_ui.cursor_icon()));
         if pointer_changed {
             let text = if lock {

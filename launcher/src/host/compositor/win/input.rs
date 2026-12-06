@@ -8,7 +8,7 @@ use windows_sys::Win32::Graphics::Gdi::{BLACK_BRUSH, ClientToScreen, GetStockObj
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_F4};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use super::cursor::{FORCE_HIDE_POINTER, IDLE_HIDE_POINTER, LAST_MOUSE_MS, POINTER_CHANGED, STILL_MOVES, desired_cursor_at, mono_ms, moved};
+use super::cursor::{FORCE_HIDE_POINTER, LAST_MOUSE_MS, POINTER_CHANGED, STILL_MOVES, desired_cursor_at, mono_ms, moved};
 use super::dwm::client_size;
 use super::{ForwardedInput, HostWindow, WindowData, in_dpi_of, is_peer_compositor, on_frames, release_of, window_data};
 use crate::host::compositor::map_point_to_source_uv_rotated;
@@ -167,7 +167,11 @@ pub(crate) unsafe fn handle_session_msg(h: HWND, m: u32, w: WPARAM, l: LPARAM, w
             }
             if m == WM_MOUSEMOVE || is_button_down {
                 LAST_MOUSE_MS.store(mono_ms(), Ordering::Relaxed);
-                if !FORCE_HIDE_POINTER.load(Ordering::Relaxed) && IDLE_HIDE_POINTER.swap(false, Ordering::Relaxed) {
+                if let Some(d) = wd
+                    && !FORCE_HIDE_POINTER.load(Ordering::Relaxed)
+                    && !d.overlay_owns_pointer.load(Ordering::Relaxed)
+                    && d.idle_hide_pointer.swap(false, Ordering::Relaxed)
+                {
                     POINTER_CHANGED.store(2, Ordering::Relaxed);
                     unsafe { SetCursor(desired_cursor_at(h, wd)) };
                 }

@@ -16,10 +16,6 @@ use crate::host::compositor::{HIDDEN, PaneRect};
 /// recentering): hidden over the focused pane's drawn frames (other panes still get
 /// the normal arrow unless confined).
 pub(super) static HIDE_POINTER: AtomicBool = AtomicBool::new(false);
-/// The overlay or Layout Studio owns the cursor (draws its own): hidden everywhere.
-pub(super) static OVERLAY_OWNS_POINTER: AtomicBool = AtomicBool::new(false);
-/// The mouse sat idle while controllers play (or KBM off): hidden everywhere until moved.
-pub(super) static IDLE_HIDE_POINTER: AtomicBool = AtomicBool::new(false);
 /// The real mouse is currently confined (`ClipCursor`) to the focused pane.
 pub(super) static CONFINED_POINTER: AtomicBool = AtomicBool::new(false);
 /// The game itself hid the cursor (or the overlay owns it), so moving the mouse doesn't unhide it.
@@ -109,14 +105,14 @@ fn pointer_over_focused(hwnd: HWND, wd: Option<&WindowData>) -> bool {
 /// focused game's cursor/hide state over its drawn frames, and the standard arrow
 /// over other panes or letterbox bars.
 pub(crate) fn desired_cursor_at(hwnd: HWND, wd: Option<&WindowData>) -> HCURSOR {
-    if OVERLAY_OWNS_POINTER.load(Ordering::Relaxed) {
+    if wd.is_some_and(|d| d.overlay_owns_pointer.load(Ordering::Relaxed)) {
         return std::ptr::null_mut();
     }
     let sc = wd.map_or(0, |d| d.shell_cursor.load(Ordering::Relaxed));
     if sc != 0 {
         return shell_cursor_handle(sc);
     }
-    if IDLE_HIDE_POINTER.load(Ordering::Relaxed) {
+    if wd.is_some_and(|d| d.idle_hide_pointer.load(Ordering::Relaxed)) {
         return std::ptr::null_mut();
     }
     if pointer_over_focused(hwnd, wd) {
@@ -233,8 +229,6 @@ fn mouse_idle() -> bool {
 
 pub(super) fn reset_session_pointer_statics() {
     HIDE_POINTER.store(false, Ordering::Relaxed);
-    OVERLAY_OWNS_POINTER.store(false, Ordering::Relaxed);
-    IDLE_HIDE_POINTER.store(false, Ordering::Relaxed);
     CONFINED_POINTER.store(false, Ordering::Relaxed);
     FORCE_HIDE_POINTER.store(false, Ordering::Relaxed);
     if let Some(old) = take_game_cursor(0, 0, None) {
@@ -371,35 +365,17 @@ impl HostWindow {
 
         let force_hide = overlay_owns || game_hide;
         FORCE_HIDE_POINTER.store(force_hide, Ordering::Relaxed);
-        let prev_overlay = OVERLAY_OWNS_POINTER.swap(overlay_owns, Ordering::Relaxed);
+        let d = self.data();
+        let prev_overlay = d.overlay_owns_pointer.swap(overlay_owns, Ordering::Relaxed);
         let prev_hide = HIDE_POINTER.swap(game_hide, Ordering::Relaxed);
         let want_idle = !force_hide && idle_hide && mouse_idle();
-        let prev_idle = IDLE_HIDE_POINTER.swap(want_idle, Ordering::Relaxed);
+        let prev_idle = d.idle_hide_pointer.swap(want_idle, Ordering::Relaxed);
         if prev_idle != want_idle && !force_hide {
             POINTER_CHANGED.store(if want_idle { 1 } else { 2 }, Ordering::Relaxed);
         }
         let visual_changed = dest_changed || prev_overlay != overlay_owns || prev_hide != game_hide || prev_idle != want_idle || (replaced.is_some() && !game_hide && !overlay_owns);
         if visual_changed {
-            if self.borrowed {
-                // `SetCursor` has Win32 thread affinity: post to the owning main thread
-                // so cursor changes take effect immediately without waiting for mouse move.
-                unsafe {
-                    PostMessageW(self.hwnd, crate::ui::shell_win::WM_APP_UPDATE_CURSOR, usize::from(overlay_owns), 0);
-                }
-            } else {
-                // Apply immediately on the compositor's thread without calling SetCursorPos
-                // (which nudges the live mouse and injects synthetic WM_MOUSEMOVE).
-                let mut pt = POINT { x: 0, y: 0 };
-                let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-                unsafe {
-                    if GetCursorPos(&mut pt) != 0 && ScreenToClient(self.hwnd, &mut pt) != 0 && GetClientRect(self.hwnd, &mut rc) != 0 {
-                        let inside = pt.x >= rc.left && pt.y >= rc.top && pt.x < rc.right && pt.y < rc.bottom;
-                        if inside || overlay_owns {
-                            SetCursor(desired_cursor_at(self.hwnd, Some(self.data())));
-                        }
-                    }
-                }
-            }
+            self.refresh_cursor();
         }
         if let Some(old) = replaced {
             drop_game_cursor(old);
@@ -407,26 +383,46 @@ impl HostWindow {
         confine_changed
     }
 
+    fn refresh_cursor(&self) {
+        if self.borrowed {
+            // `SetCursor` has Win32 thread affinity: post to the owning main thread
+            // so cursor changes take effect immediately without waiting for mouse move.
+            unsafe {
+                PostMessageW(self.hwnd, crate::ui::shell_win::WM_APP_UPDATE_CURSOR, 0, 0);
+            }
+        } else {
+            // Apply immediately on the compositor's thread without calling SetCursorPos
+            // (which nudges the live mouse and injects synthetic WM_MOUSEMOVE).
+            let mut pt = POINT { x: 0, y: 0 };
+            let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            unsafe {
+                if GetCursorPos(&mut pt) != 0 && ScreenToClient(self.hwnd, &mut pt) != 0 && GetClientRect(self.hwnd, &mut rc) != 0 {
+                    if pt.x >= rc.left && pt.y >= rc.top && pt.x < rc.right && pt.y < rc.bottom {
+                        SetCursor(desired_cursor_at(self.hwnd, Some(self.data())));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Updates per-window overlay-owned and idle-hide pointer flags on a non-focused
+    /// monitor (e.g. Monitor 1 hosting `ShellUi` while Monitor 0 has focus, or clearing
+    /// stale flags on other monitors) and refreshes the Win32 cursor when changed.
+    pub fn set_window_pointer_flags(&mut self, overlay_owns: bool, idle_hide: bool) {
+        let d = self.data();
+        let prev_overlay = d.overlay_owns_pointer.swap(overlay_owns, Ordering::Relaxed);
+        let prev_idle = d.idle_hide_pointer.swap(idle_hide, Ordering::Relaxed);
+        if prev_overlay != overlay_owns || prev_idle != idle_hide {
+            self.refresh_cursor();
+        }
+    }
+
     /// Sets (or clears) the native Win32 hardware cursor shape used while the Unified
     /// Shell overlay is active on this monitor.
     pub fn set_shell_cursor(&mut self, icon: Option<eframe::egui::CursorIcon>) {
         let code = shell_cursor_code(icon);
         if self.data().shell_cursor.swap(code, Ordering::Relaxed) != code {
-            if self.borrowed {
-                unsafe {
-                    PostMessageW(self.hwnd, crate::ui::shell_win::WM_APP_UPDATE_CURSOR, 0, 0);
-                }
-            } else {
-                let mut pt = POINT { x: 0, y: 0 };
-                let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-                unsafe {
-                    if GetCursorPos(&mut pt) != 0 && ScreenToClient(self.hwnd, &mut pt) != 0 && GetClientRect(self.hwnd, &mut rc) != 0 {
-                        if pt.x >= rc.left && pt.y >= rc.top && pt.x < rc.right && pt.y < rc.bottom {
-                            SetCursor(desired_cursor_at(self.hwnd, Some(self.data())));
-                        }
-                    }
-                }
-            }
+            self.refresh_cursor();
         }
     }
 

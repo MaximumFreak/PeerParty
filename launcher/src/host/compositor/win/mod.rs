@@ -25,7 +25,7 @@ pub(super) use input::{Held, drain_input, released, unpack};
 #[cfg(test)]
 pub(super) use maintain::dialog_closed_focus;
 
-use cursor::{CONFINED_POINTER, FORCE_HIDE_POINTER, HIDE_POINTER, IDLE_HIDE_POINTER, OVERLAY_OWNS_POINTER, drop_game_cursor, reset_session_pointer_statics, take_game_cursor};
+use cursor::{CONFINED_POINTER, FORCE_HIDE_POINTER, HIDE_POINTER, drop_game_cursor, reset_session_pointer_statics, take_game_cursor};
 use dwm::{Thumbnail, dwm};
 use input::{NO_CLICK, proc};
 use crate::host::compositor::{MonitorBounds, PaneFit, PaneRect};
@@ -129,6 +129,8 @@ pub(crate) struct WindowData {
     last_move: AtomicU64,
     stage_active: AtomicBool,
     pub(super) shell_cursor: AtomicU8,
+    pub(super) overlay_owns_pointer: AtomicBool,
+    pub(super) idle_hide_pointer: AtomicBool,
     labels: Mutex<Vec<(usize, PaneRect, String)>>,
 }
 
@@ -145,6 +147,8 @@ impl WindowData {
             last_move: AtomicU64::new(NO_CLICK),
             stage_active: AtomicBool::new(false),
             shell_cursor: AtomicU8::new(0),
+            overlay_owns_pointer: AtomicBool::new(false),
+            idle_hide_pointer: AtomicBool::new(false),
             labels: Mutex::new(Vec::new()),
         }
     }
@@ -579,8 +583,6 @@ impl Drop for HostWindow {
         };
         if last_output {
             HIDE_POINTER.store(false, Ordering::Relaxed);
-            OVERLAY_OWNS_POINTER.store(false, Ordering::Relaxed);
-            IDLE_HIDE_POINTER.store(false, Ordering::Relaxed);
             CONFINED_POINTER.store(false, Ordering::Relaxed);
             FORCE_HIDE_POINTER.store(false, Ordering::Relaxed);
             if let Some(old) = take_game_cursor(0, 0, None) {
@@ -619,6 +621,8 @@ impl Drop for HostWindow {
                 }
             }
             self.data().shell_cursor.store(0, Ordering::Relaxed);
+            self.data().overlay_owns_pointer.store(false, Ordering::Relaxed);
+            self.data().idle_hide_pointer.store(false, Ordering::Relaxed);
             let mut params = crate::ui::shell_win::RestoreParams {
                 gpu: self.gpu.take(),
                 keep_fullscreen: crate::host::has_pending_split_switch(),

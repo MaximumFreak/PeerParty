@@ -24,6 +24,18 @@ type Display = c_void;
 type Window = c_ulong;
 type Atom = c_ulong;
 type KeySym = c_ulong;
+type Pixmap = c_ulong;
+type Cursor = c_ulong;
+
+#[repr(C)]
+struct XColor {
+    pixel: c_ulong,
+    red: u16,
+    green: u16,
+    blue: u16,
+    flags: c_char,
+    pad: c_char,
+}
 
 /// The libX11 functions the window uses.
 struct X {
@@ -51,6 +63,12 @@ struct X {
     query_tree: Option<unsafe extern "C" fn(*mut Display, Window, *mut Window, *mut Window, *mut *mut Window, *mut c_uint) -> c_int>,
     xfree: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
     set_error_handler: Option<unsafe extern "C" fn(Option<unsafe extern "C" fn(*mut Display, *mut c_void) -> c_int>) -> *mut c_void>,
+    create_bitmap_from_data: Option<unsafe extern "C" fn(*mut Display, Window, *const c_char, c_uint, c_uint) -> Pixmap>,
+    create_pixmap_cursor: Option<unsafe extern "C" fn(*mut Display, Pixmap, Pixmap, *mut XColor, *mut XColor, c_uint, c_uint) -> Cursor>,
+    free_pixmap: Option<unsafe extern "C" fn(*mut Display, Pixmap) -> c_int>,
+    define_cursor: Option<unsafe extern "C" fn(*mut Display, Window, Cursor) -> c_int>,
+    undefine_cursor: Option<unsafe extern "C" fn(*mut Display, Window) -> c_int>,
+    free_cursor: Option<unsafe extern "C" fn(*mut Display, Cursor) -> c_int>,
     _lib: Lib,
 }
 
@@ -85,6 +103,18 @@ impl X {
         let xfree = (!free_p.is_null()).then(|| unsafe { std::mem::transmute(free_p) });
         let err_p = unsafe { libc::dlsym(lib.0, c"XSetErrorHandler".as_ptr()) };
         let set_error_handler = (!err_p.is_null()).then(|| unsafe { std::mem::transmute(err_p) });
+        let bmp_p = unsafe { libc::dlsym(lib.0, c"XCreateBitmapFromData".as_ptr()) };
+        let create_bitmap_from_data = (!bmp_p.is_null()).then(|| unsafe { std::mem::transmute(bmp_p) });
+        let pcur_p = unsafe { libc::dlsym(lib.0, c"XCreatePixmapCursor".as_ptr()) };
+        let create_pixmap_cursor = (!pcur_p.is_null()).then(|| unsafe { std::mem::transmute(pcur_p) });
+        let fpm_p = unsafe { libc::dlsym(lib.0, c"XFreePixmap".as_ptr()) };
+        let free_pixmap = (!fpm_p.is_null()).then(|| unsafe { std::mem::transmute(fpm_p) });
+        let dcur_p = unsafe { libc::dlsym(lib.0, c"XDefineCursor".as_ptr()) };
+        let define_cursor = (!dcur_p.is_null()).then(|| unsafe { std::mem::transmute(dcur_p) });
+        let ucur_p = unsafe { libc::dlsym(lib.0, c"XUndefineCursor".as_ptr()) };
+        let undefine_cursor = (!ucur_p.is_null()).then(|| unsafe { std::mem::transmute(ucur_p) });
+        let fcur_p = unsafe { libc::dlsym(lib.0, c"XFreeCursor".as_ptr()) };
+        let free_cursor = (!fcur_p.is_null()).then(|| unsafe { std::mem::transmute(fcur_p) });
         Some(X {
             open: f!(c"XOpenDisplay"),
             close: f!(c"XCloseDisplay"),
@@ -110,6 +140,12 @@ impl X {
             query_tree,
             xfree,
             set_error_handler,
+            create_bitmap_from_data,
+            create_pixmap_cursor,
+            free_pixmap,
+            define_cursor,
+            undefine_cursor,
+            free_cursor,
             _lib: lib,
         })
     }
@@ -165,6 +201,23 @@ fn ensure_nonfatal_x11_errors(x: &X) {
             unsafe { set_handler(Some(ignore_x11_error)) };
         }
     });
+}
+
+/// Creates a 1x1 transparent X11 cursor so the native OS arrow can be hidden over this
+/// compositor window while a software overlay cursor or controller-idle hide is active.
+fn create_blank_cursor(x: &X, dpy: *mut Display, win: Window) -> Cursor {
+    let (Some(create_bmp), Some(create_cur), Some(free_pm)) = (x.create_bitmap_from_data, x.create_pixmap_cursor, x.free_pixmap) else {
+        return 0;
+    };
+    let zero_bits: [c_char; 1] = [0];
+    let pm = unsafe { create_bmp(dpy, win, zero_bits.as_ptr(), 1, 1) };
+    if pm == 0 {
+        return 0;
+    }
+    let mut color = XColor { pixel: 0, red: 0, green: 0, blue: 0, flags: 0, pad: 0 };
+    let cursor = unsafe { create_cur(dpy, pm, pm, &mut color, &mut color, 0, 0) };
+    unsafe { free_pm(dpy, pm) };
+    cursor
 }
 
 /// Returns true for transient X11 `FocusOut` modes (`NotifyGrab` / `NotifyUngrab`)
@@ -380,6 +433,7 @@ struct Shared {
     xid: AtomicU64,
     click: Mutex<Option<(i32, i32)>>,
     session_any_visible: AtomicBool,
+    hide_cursor: AtomicBool,
     sync_interval: AtomicU8,
     resized: AtomicBool,
     close: AtomicBool,
@@ -407,6 +461,7 @@ impl LinuxWindow {
             xid: AtomicU64::new(0),
             click: Mutex::new(None),
             session_any_visible: AtomicBool::new(false),
+            hide_cursor: AtomicBool::new(false),
             sync_interval: AtomicU8::new(1),
             resized: AtomicBool::new(false),
             close: AtomicBool::new(false),
@@ -471,6 +526,13 @@ impl LinuxWindow {
     /// on Monitor 0 still sets `FLAG_HIDDEN` on Monitor 1's hidden panes).
     pub fn set_session_any_visible(&self, any: bool) {
         self.shared.session_any_visible.store(any, Ordering::Release);
+    }
+
+    /// Hides or restores the native X11 cursor over this monitor's compositor window
+    /// (preventing a double cursor when `ShellUi` / `LayoutStudio` draws its own pointer
+    /// or hiding the desktop arrow during controller-idle / hidden-cursor gameplay).
+    pub fn set_cursor_hidden(&self, hidden: bool) {
+        self.shared.hide_cursor.store(hidden, Ordering::Release);
     }
 
     /// Sets the Vulkan swapchain VSync preference (`0` = IMMEDIATE/MAILBOX when supported,
@@ -889,7 +951,8 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
     let mut cur_stage: Option<((u32, u32), [f32; 4])> = None;
     let mut takes: Vec<Option<(usize, u32)>> = Vec::new();
     let mut dirty = true;
-    let mut last_ptr: Option<(i32, i32)> = None;
+    let mut blank_cursor: Cursor = 0;
+    let mut cur_cursor_hidden = false;
     let mut event = [0 as c_long; 24];
     while !shared.quit.load(Ordering::Acquire) {
         // Pump X11 window, keyboard, mouse, and close events.
@@ -931,6 +994,10 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                     let btn = ev.button;
                     let down = kind == BUTTON_PRESS;
                     let accept_ptr = super::unix::input::accepts_pointer_from(monitor);
+                    if accept_ptr {
+                        let bnd = *lock(&shared.bounds);
+                        super::unix::input::push_pos(bnd.x.saturating_add(cx), bnd.y.saturating_add(cy));
+                    }
                     match btn {
                         1 => {
                             if down && !super::unix::input::is_captured() {
@@ -948,13 +1015,10 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                 }
                 MOTION_NOTIFY => {
                     let ev = unsafe { &*(event.as_ptr().cast::<XMotionEvent>()) };
-                    let (cx, cy) = (ev.x, ev.y);
-                    if let Some((px, py)) = last_ptr
-                        && super::unix::input::accepts_pointer_from(monitor)
-                    {
-                        super::unix::input::push_move(cx - px, cy - py);
+                    if super::unix::input::accepts_pointer_from(monitor) {
+                        let bnd = *lock(&shared.bounds);
+                        super::unix::input::push_pos(bnd.x.saturating_add(ev.x), bnd.y.saturating_add(ev.y));
                     }
-                    last_ptr = Some((cx, cy));
                 }
                 FOCUS_OUT => {
                     let ev = unsafe { &*(event.as_ptr().cast::<XFocusChangeEvent>()) };
@@ -969,9 +1033,30 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                             super::unix::input::clear_keys();
                         }
                     }
-                    last_ptr = None;
                 }
                 _ => {}
+            }
+        }
+        let want_cursor_hidden = shared.hide_cursor.load(Ordering::Acquire);
+        if want_cursor_hidden != cur_cursor_hidden {
+            cur_cursor_hidden = want_cursor_hidden;
+            if want_cursor_hidden {
+                if blank_cursor == 0 {
+                    blank_cursor = create_blank_cursor(&x, dpy, win);
+                }
+                if blank_cursor != 0
+                    && let Some(define) = x.define_cursor
+                {
+                    unsafe {
+                        define(dpy, win, blank_cursor);
+                        (x.flush)(dpy);
+                    }
+                }
+            } else if let Some(undefine) = x.undefine_cursor {
+                unsafe {
+                    undefine(dpy, win);
+                    (x.flush)(dpy);
+                }
             }
         }
         let want_sync = shared.sync_interval.load(Ordering::Acquire);
@@ -1162,6 +1247,11 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
     unsafe { (f.destroy_surface)(b.instance, surface, 0) };
     drop(b);
     shared.xid.store(0, Ordering::Release);
+    if blank_cursor != 0
+        && let Some(free_cursor) = x.free_cursor
+    {
+        unsafe { free_cursor(dpy, blank_cursor) };
+    }
     unsafe {
         (x.destroy)(dpy, win);
         (x.close)(dpy);
