@@ -386,6 +386,8 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
     let open = vec![false; host.instances.len()];
     let pads_held = vec![false; host.instances.len()];
     let virtual_cursors = host.multi_mouse_active();
+    let focus_pane = host.focus_pane_projection(None, false);
+    let pane_hwnds = host.pane_compositor_hwnds();
     host.input.publish_session_profiles(
         &mut host.instances,
         &host.profiles,
@@ -395,10 +397,8 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
         None,
         virtual_cursors,
         None,
-        peerparty_protocol::input_shm::PaneProjection {
-            compositor_hwnd: host.compositor.as_ref().map_or(0, |c| c.hwnd_for_pane(0)),
-            ..Default::default()
-        },
+        focus_pane,
+        &pane_hwnds,
     );
     if UNIFIED_SHELL_MODE.load(std::sync::atomic::Ordering::Acquire) {
         host.open_shell_launching();

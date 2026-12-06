@@ -249,10 +249,10 @@ fn the_hub_publishes_each_copys_block() {
     assert_eq!(instances[2].input.as_ref().unwrap().header().mode(), InputMode::Virtual, "closed again");
     // One player's overlay open holds back that copy alone.
     let no_held = [false; 4];
-    hub.publish_session(&mut instances, &[false, false, true, false], &no_held, None, None, PaneProjection::default());
+    hub.publish_session(&mut instances, &[false, false, true, false], &no_held, None, None, PaneProjection::default(), &[]);
     let modes: Vec<_> = instances[..3].iter().map(|i| i.input.as_ref().unwrap().header().mode()).collect();
     assert_eq!(modes, [InputMode::PassThrough, InputMode::BlockAll, InputMode::BlockAll]);
-    hub.publish_session(&mut instances, &[true, false, false, false], &no_held, None, None, PaneProjection::default());
+    hub.publish_session(&mut instances, &[true, false, false, false], &no_held, None, None, PaneProjection::default(), &[]);
     let modes: Vec<_> = instances[..3].iter().map(|i| i.input.as_ref().unwrap().header().mode()).collect();
     assert_eq!(modes, [InputMode::BlockAll, InputMode::BlockAll, InputMode::Virtual], "the others play on");
     // A copy given a keyboard and mouse keeps its mouse's cursor inside its screen.
@@ -324,7 +324,7 @@ fn claim_press_and_pad_held_flags_propagate_cleanly() {
     let mut inst = InstanceConn::detached(spec);
     inst.input = InputBlock::create_file(&dir, std::process::id());
     let mut instances = vec![inst];
-    hub.publish_session(&mut instances, &[false], &[true], None, None, PaneProjection::default());
+    hub.publish_session(&mut instances, &[false], &[true], None, None, PaneProjection::default(), &[]);
     let got = instances[0].input.as_ref().unwrap().header().read_stable().unwrap();
     assert_eq!(got.mode, InputMode::Virtual);
     assert_eq!(got.flags, INPUT_FLAG_PAD_HELD);
@@ -499,4 +499,175 @@ fn compute_pad_standby_rules_and_latching() {
     let mut l_off = true;
     assert!(!compute_pad_standby(&any_pad, false, true, false, &mut l_off));
     assert!(!l_off);
+}
+
+#[test]
+fn publish_session_preserves_per_pane_compositor_hwnds() {
+    let mut hub = InputHub::new();
+    #[cfg(any(windows, unix))]
+    {
+        hub.raw_started = true;
+    }
+    let dir = std::env::temp_dir();
+    let mut instances: Vec<InstanceConn> = [
+        InputAssignment::Controller { index: 0 },
+        InputAssignment::Controller { index: 1 },
+        InputAssignment::KeyboardMouse { device_id: ANY_KEYBOARD },
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, a)| {
+        let mut spec = InstanceSpec::solo(InstanceId(i as u32), i as u32);
+        spec.input_assignment = a;
+        let mut inst = InstanceConn::detached(spec);
+        inst.input = InputBlock::create_file(&dir, std::process::id());
+        inst
+    })
+    .collect();
+
+    let pane_hwnds = [0x1111_0001u64, 0x2222_0002, 0x3333_0003];
+    let focus_pane = PaneProjection {
+        dest_x: 10,
+        dest_y: 20,
+        dest_w: 960,
+        dest_h: 540,
+        uv_bits: [0; 4],
+        compositor_hwnd: 0x1111_0001,
+        flags: 3,
+    };
+    hub.publish_session(&mut instances, &[false; 3], &[false; 3], Some(0), None, focus_pane, &pane_hwnds);
+    let read_pane = |inst: &InstanceConn| inst.input.as_ref().unwrap().header().read_stable().unwrap().pane;
+    assert_eq!(read_pane(&instances[0]), focus_pane);
+    assert_eq!(read_pane(&instances[1]), PaneProjection { compositor_hwnd: 0x2222_0002, ..Default::default() });
+    assert_eq!(read_pane(&instances[2]), PaneProjection { compositor_hwnd: 0x3333_0003, ..Default::default() });
+
+    // With focus == None (e.g. ShellUi open or pre-loop publish), every pane keeps its own monitor HWND.
+    let shell_pane = PaneProjection { compositor_hwnd: 0x1111_0001, ..Default::default() };
+    hub.publish_session(&mut instances, &[false; 3], &[false; 3], None, None, shell_pane, &pane_hwnds);
+    assert_eq!(read_pane(&instances[0]).compositor_hwnd, 0x1111_0001);
+    assert_eq!(read_pane(&instances[1]).compositor_hwnd, 0x2222_0002);
+    assert_eq!(read_pane(&instances[2]).compositor_hwnd, 0x3333_0003);
+
+    // Zero entries or an empty slice fall back to `focus_pane.compositor_hwnd`.
+    let fallback_pane = PaneProjection { compositor_hwnd: 0xaaaa_0000, ..Default::default() };
+    hub.publish_session(&mut instances, &[false; 3], &[false; 3], None, None, fallback_pane, &[0, 0x2222_0002, 0]);
+    assert_eq!(read_pane(&instances[0]).compositor_hwnd, 0xaaaa_0000);
+    assert_eq!(read_pane(&instances[1]).compositor_hwnd, 0x2222_0002);
+    assert_eq!(read_pane(&instances[2]).compositor_hwnd, 0xaaaa_0000);
+
+    let empty_fallback = PaneProjection { compositor_hwnd: 0xbbbb_0000, ..Default::default() };
+    hub.publish_session(&mut instances, &[false; 3], &[false; 3], None, None, empty_fallback, &[]);
+    assert_eq!(read_pane(&instances[0]).compositor_hwnd, 0xbbbb_0000);
+    assert_eq!(read_pane(&instances[1]).compositor_hwnd, 0xbbbb_0000);
+    assert_eq!(read_pane(&instances[2]).compositor_hwnd, 0xbbbb_0000);
+}
+
+#[test]
+fn publish_profiles_and_kbm_preserve_per_pane_compositor_hwnds() {
+    let mut hub = InputHub::new();
+    #[cfg(any(windows, unix))]
+    {
+        hub.raw_started = true;
+    }
+    let dir = std::env::temp_dir();
+    let mut instances: Vec<InstanceConn> = (0..3)
+        .map(|i| {
+            let spec = InstanceSpec::solo(InstanceId(i as u32), i as u32);
+            let mut inst = InstanceConn::detached(spec);
+            inst.input = InputBlock::create_file(&dir, std::process::id());
+            inst
+        })
+        .collect();
+    let profiles = vec![
+        InstanceInputs {
+            keyboard: KbmDeviceBinding::Shared,
+            mouse: KbmDeviceBinding::Shared,
+            pads: Vec::new(),
+            mode: InstanceInputMode::default(),
+        },
+        InstanceInputs {
+            keyboard: KbmDeviceBinding::Pinned(0xaaaa_1111),
+            mouse: KbmDeviceBinding::Pinned(0xbbbb_2222),
+            pads: Vec::new(),
+            mode: InstanceInputMode::default(),
+        },
+        InstanceInputs {
+            keyboard: KbmDeviceBinding::None,
+            mouse: KbmDeviceBinding::None,
+            pads: Vec::new(),
+            mode: InstanceInputMode::default(),
+        },
+    ];
+    let seat_map = vec![Vec::new(), Vec::new(), Vec::new()];
+    let pane_hwnds = [0x1001u64, 0x2002, 0x3003];
+    let read_snap = |inst: &InstanceConn| inst.input.as_ref().unwrap().header().read_stable().unwrap();
+
+    // Pane 0 focused: Pane 0 gets full focus projection; Pane 1 (pinned KB/M on secondary
+    // monitor) and Pane 2 keep their own monitor HWNDs across both publish paths.
+    let focus_pane_0 = PaneProjection {
+        dest_x: 0,
+        dest_y: 0,
+        dest_w: 1920,
+        dest_h: 1080,
+        uv_bits: [0; 4],
+        compositor_hwnd: 0x1001,
+        flags: 3,
+    };
+    hub.publish_session_profiles(&mut instances, &profiles, &seat_map, &[false; 3], &[false; 3], Some(0), false, None, focus_pane_0, &pane_hwnds);
+    assert_eq!(read_snap(&instances[0]).pane, focus_pane_0);
+    assert_eq!(read_snap(&instances[1]).pane, PaneProjection { compositor_hwnd: 0x2002, ..Default::default() });
+    assert_eq!(read_snap(&instances[2]).pane, PaneProjection { compositor_hwnd: 0x3003, ..Default::default() });
+
+    hub.publish_kbm_profiles(&mut instances, &profiles, Some(0), false, None, focus_pane_0, &pane_hwnds);
+    assert_eq!(read_snap(&instances[0]).pane, focus_pane_0);
+    assert_eq!(read_snap(&instances[1]).pane, PaneProjection { compositor_hwnd: 0x2002, ..Default::default() });
+    assert!(read_snap(&instances[1]).mouse.active);
+    assert_eq!(read_snap(&instances[2]).pane, PaneProjection { compositor_hwnd: 0x3003, ..Default::default() });
+
+    // Pane 1 focused (secondary monitor with pinned KB/M): Pane 0 and Pane 2 keep their own HWNDs.
+    let focus_pane_1 = PaneProjection {
+        dest_x: 1920,
+        dest_y: 0,
+        dest_w: 2560,
+        dest_h: 1440,
+        uv_bits: [0; 4],
+        compositor_hwnd: 0x2002,
+        flags: 3,
+    };
+    hub.publish_session_profiles(&mut instances, &profiles, &seat_map, &[false; 3], &[false; 3], Some(1), false, None, focus_pane_1, &pane_hwnds);
+    assert_eq!(read_snap(&instances[0]).pane, PaneProjection { compositor_hwnd: 0x1001, ..Default::default() });
+    assert_eq!(read_snap(&instances[1]).pane, focus_pane_1);
+    assert_eq!(read_snap(&instances[2]).pane, PaneProjection { compositor_hwnd: 0x3003, ..Default::default() });
+
+    hub.publish_kbm_profiles(&mut instances, &profiles, Some(1), false, None, focus_pane_1, &pane_hwnds);
+    assert_eq!(read_snap(&instances[0]).pane, PaneProjection { compositor_hwnd: 0x1001, ..Default::default() });
+    assert_eq!(read_snap(&instances[1]).pane, focus_pane_1);
+    assert_eq!(read_snap(&instances[2]).pane, PaneProjection { compositor_hwnd: 0x3003, ..Default::default() });
+
+    // focus == None (e.g. ShellUi open on Monitor 0 blocking Pane 0 while Pane 1 keeps playing):
+    // every pane preserves its own monitor HWND in both full and fast KBM publishes.
+    let shell_pane = PaneProjection { compositor_hwnd: 0x1001, ..Default::default() };
+    hub.publish_session_profiles(&mut instances, &profiles, &seat_map, &[true, false, false], &[false; 3], None, false, None, shell_pane, &pane_hwnds);
+    assert_eq!(read_snap(&instances[0]).mode, InputMode::BlockAll);
+    assert_eq!(read_snap(&instances[0]).pane, PaneProjection { compositor_hwnd: 0x1001, ..Default::default() });
+    assert_eq!(read_snap(&instances[1]).mode, InputMode::Virtual);
+    assert_eq!(read_snap(&instances[1]).pane, PaneProjection { compositor_hwnd: 0x2002, ..Default::default() });
+    assert_eq!(read_snap(&instances[2]).pane, PaneProjection { compositor_hwnd: 0x3003, ..Default::default() });
+
+    hub.publish_kbm_profiles(&mut instances, &profiles, None, false, None, shell_pane, &pane_hwnds);
+    assert_eq!(read_snap(&instances[0]).mode, InputMode::BlockAll);
+    assert_eq!(read_snap(&instances[0]).pane, PaneProjection { compositor_hwnd: 0x1001, ..Default::default() });
+    assert_eq!(read_snap(&instances[1]).pane, PaneProjection { compositor_hwnd: 0x2002, ..Default::default() });
+    assert_eq!(read_snap(&instances[2]).pane, PaneProjection { compositor_hwnd: 0x3003, ..Default::default() });
+
+    // multi_mouse = true: focused pane uses virtual cursor (idle projection) while every pane keeps its own HWND.
+    hub.publish_session_profiles(&mut instances, &profiles, &seat_map, &[false; 3], &[false; 3], Some(0), true, None, focus_pane_0, &pane_hwnds);
+    assert_eq!(read_snap(&instances[0]).pane, PaneProjection { compositor_hwnd: 0x1001, ..Default::default() });
+    assert_eq!(read_snap(&instances[1]).pane, PaneProjection { compositor_hwnd: 0x2002, ..Default::default() });
+    assert_eq!(read_snap(&instances[2]).pane, PaneProjection { compositor_hwnd: 0x3003, ..Default::default() });
+
+    hub.publish_kbm_profiles(&mut instances, &profiles, Some(0), true, None, focus_pane_0, &pane_hwnds);
+    assert_eq!(read_snap(&instances[0]).pane, PaneProjection { compositor_hwnd: 0x1001, ..Default::default() });
+    assert_eq!(read_snap(&instances[1]).pane, PaneProjection { compositor_hwnd: 0x2002, ..Default::default() });
+    assert_eq!(read_snap(&instances[2]).pane, PaneProjection { compositor_hwnd: 0x3003, ..Default::default() });
 }

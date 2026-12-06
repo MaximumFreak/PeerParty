@@ -321,6 +321,7 @@ impl InputHub {
         multi_mouse: bool,
         focus_cursor: Option<(i32, i32)>,
         focus_pane: PaneProjection,
+        pane_hwnds: &[u64],
     ) {
         self.kbm_focus = focus;
         let pinned_kbs: Vec<u64> = profiles
@@ -335,7 +336,6 @@ impl InputHub {
             .filter(|&(i, p)| p.mode != InstanceInputMode::WatchOnly && instances.get(i).is_some_and(|inst| !inst.gone))
             .filter_map(|(_, p)| match p.mouse { KbmDeviceBinding::Pinned(m) => Some(m), _ => None })
             .collect();
-        let idle_pane = PaneProjection { compositor_hwnd: focus_pane.compositor_hwnd, ..Default::default() };
         self.with_kbm(|k| {
             for (idx, inst) in instances.iter_mut().enumerate() {
                 let Some(block) = inst.input.as_mut() else { continue };
@@ -345,6 +345,9 @@ impl InputHub {
                     continue;
                 }
                 let is_focus = focus == Some(idx);
+                let pane_hwnd = pane_hwnd_for(pane_hwnds, idx, focus_pane.compositor_hwnd);
+                let idle_pane = PaneProjection { compositor_hwnd: pane_hwnd, ..Default::default() };
+                let active_focus_pane = PaneProjection { compositor_hwnd: pane_hwnd, ..focus_pane };
                 s.pane = idle_pane;
                 match prof.keyboard {
                     KbmDeviceBinding::None => s.keyboard = VirtualKeyboard::default(),
@@ -371,7 +374,7 @@ impl InputHub {
                             ms.virtual_cursor = multi_mouse;
                             s.mouse = ms;
                             if !multi_mouse {
-                                s.pane = focus_pane;
+                                s.pane = active_focus_pane;
                             }
                         } else {
                             s.mouse = VirtualMouse::default();
@@ -384,7 +387,7 @@ impl InputHub {
                         ms.virtual_cursor = multi_mouse;
                         s.mouse = ms;
                         if !multi_mouse && is_focus {
-                            s.pane = focus_pane;
+                            s.pane = active_focus_pane;
                         }
                     }
                 }
@@ -407,6 +410,7 @@ impl InputHub {
         multi_mouse: bool,
         focus_cursor: Option<(i32, i32)>,
         focus_pane: PaneProjection,
+        pane_hwnds: &[u64],
     ) {
         if !instances.iter().any(|i| i.input.is_some()) {
             return;
@@ -460,10 +464,12 @@ impl InputHub {
             .filter(|&(i, p)| p.mode != InstanceInputMode::WatchOnly && instances.get(i).is_some_and(|inst| !inst.gone))
             .filter_map(|(_, p)| match p.mouse { KbmDeviceBinding::Pinned(m) => Some(m), _ => None })
             .collect();
-        let idle_pane = PaneProjection { compositor_hwnd: focus_pane.compositor_hwnd, ..Default::default() };
         for (idx, inst) in instances.iter_mut().enumerate() {
             let prof = profiles.get(idx).cloned().unwrap_or_default();
             let flat_seats = seat_map.get(idx).map(Vec::as_slice).unwrap_or(&[]);
+            let pane_hwnd = pane_hwnd_for(pane_hwnds, idx, focus_pane.compositor_hwnd);
+            let idle_pane = PaneProjection { compositor_hwnd: pane_hwnd, ..Default::default() };
+            let active_focus_pane = PaneProjection { compositor_hwnd: pane_hwnd, ..focus_pane };
             let mut snapshot = route_profile_excluding(
                 &prof,
                 flat_seats,
@@ -471,7 +477,7 @@ impl InputHub {
                 self.kbm_focus == Some(idx),
                 multi_mouse,
                 focus_cursor,
-                focus_pane,
+                active_focus_pane,
                 idle_pane,
                 &devices,
                 &pinned_kbs,
@@ -524,7 +530,7 @@ impl InputHub {
     pub fn publish(&mut self, instances: &mut [InstanceConn], overlay_open: bool) {
         let open = vec![overlay_open; instances.len()];
         let held = vec![false; instances.len()];
-        self.publish_session(instances, &open, &held, None, None, PaneProjection::default());
+        self.publish_session(instances, &open, &held, None, None, PaneProjection::default(), &[]);
     }
 
     /// Writes each copy's block from its assignment (`route`; `open[i]`: copy `i`'s
@@ -532,6 +538,7 @@ impl InputHub {
     /// or seat swap are still held), and in a split-screen session (`focus: Some(i)`) also
     /// routes combined keyboard and mouse state to the focused pane (a controller player's,
     /// or the keyboard player's: `ANY_KEYBOARD`) while keeping unfocused panes isolated.
+    #[allow(clippy::too_many_arguments)]
     pub fn publish_session(
         &mut self,
         instances: &mut [InstanceConn],
@@ -540,6 +547,7 @@ impl InputHub {
         focus: Option<usize>,
         focus_cursor: Option<(i32, i32)>,
         focus_pane: PaneProjection,
+        pane_hwnds: &[u64],
     ) {
         if !instances.iter().any(|i| i.input.is_some()) {
             return;
@@ -563,12 +571,13 @@ impl InputHub {
         let is_held = |i: usize| pads_held.get(i).copied().unwrap_or(false);
         self.kbm_focus = focus.filter(|&f| !is_open(f));
         let focused_kbm = self.kbm_focus.map(|_| devices.combined_kbm(focus_cursor));
-        let idle_pane = PaneProjection { compositor_hwnd: focus_pane.compositor_hwnd, ..Default::default() };
         for (idx, inst) in instances.iter_mut().enumerate() {
             let mut snapshot = route(&inst.spec.input_assignment, is_open(idx), &devices);
             if is_held(idx) {
                 apply_pad_held(&mut snapshot);
             }
+            let pane_hwnd = pane_hwnd_for(pane_hwnds, idx, focus_pane.compositor_hwnd);
+            let idle_pane = PaneProjection { compositor_hwnd: pane_hwnd, ..Default::default() };
             snapshot.pane = idle_pane;
             if let Some((kb, ms)) = focused_kbm
                 && focus == Some(idx)
@@ -576,7 +585,7 @@ impl InputHub {
             {
                 snapshot.keyboard = kb;
                 snapshot.mouse = ms;
-                snapshot.pane = focus_pane;
+                snapshot.pane = PaneProjection { compositor_hwnd: pane_hwnd, ..focus_pane };
             }
             if let Some(block) = inst.input.as_mut() {
                 block.publish(&snapshot);
@@ -609,6 +618,12 @@ impl InputHub {
             }
         }
     }
+}
+
+/// Resolves pane `idx`'s compositor HWND from `pane_hwnds`, falling back to `fallback`
+/// when `pane_hwnds` is empty, shorter than `idx + 1`, or holds `0`.
+fn pane_hwnd_for(pane_hwnds: &[u64], idx: usize, fallback: u64) -> u64 {
+    pane_hwnds.get(idx).copied().filter(|&h| h != 0).unwrap_or(fallback)
 }
 
 /// Holds all controller ports at rest after an overlay close or seat swap while keeping
