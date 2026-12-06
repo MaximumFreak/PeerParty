@@ -204,6 +204,31 @@ impl App {
         let first = 1;
         let split_players = if o.uses_split_screen() && g.source != Source::Xbox { o.players.clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8) } else { 0 };
         let plan = plan(self.command(&g, &o), o.players, o.split_screen, false, g.source == Source::Xbox);
+        #[cfg(unix)]
+        if split_players >= 2 {
+            let in_gs = crate::backend::linux::display::in_gamescope();
+            let can_ho = crate::backend::linux::handoff::can_handoff_to_plasma();
+            let drm_n = if in_gs && can_ho { crate::backend::linux::display::connected_drm_count() } else { 0 };
+            let multi_mon = crate::backend::linux::handoff::layout_targets_multiple_monitors(
+                o.effective_split_layout(),
+                &o.split_custom_layout,
+                o.split_monitor,
+                split_players,
+                drm_n,
+            );
+            if crate::backend::linux::handoff::needs_gamescope_handoff(in_gs, can_ho, split_players, multi_mon, drm_n) {
+                match crate::backend::linux::handoff::initiate_handoff(&g.name, plan.now.clone()) {
+                    Ok(()) => {
+                        self.say(t!("snack.handoff_switching", game = g.name), true);
+                        return;
+                    }
+                    Err(e) => {
+                        self.say(t!("snack.cant_start", error = e), false);
+                        return;
+                    }
+                }
+            }
+        }
         if self.embedded_live_session {
             self.pending_switch_game = Some(SwitchGameRequest {
                 key: key.into(),

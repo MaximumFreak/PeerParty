@@ -30,6 +30,8 @@ windows-sys = { workspace = true, features = ["Win32_Graphics_Gdi", "Win32_UI_Sh
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 eframe = { version = "0.37", default-features = false, features = ["x11", "wayland"] }
+wayland-client = { version = "0.31", features = ["system", "dlopen"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 
 [build-dependencies]
 # The exe icon's larger images (build.rs); already in the build through image.

@@ -643,6 +643,15 @@
         assert!((SessionHost::unix_shell_dpi_scale(deck_docked, false, None) - 1.25).abs() < 1e-4);
         assert!((SessionHost::unix_shell_dpi_scale(deck_handheld, true, None) - 1.08).abs() < 1e-4);
         assert!((SessionHost::unix_shell_dpi_scale(deck_docked, false, Some("1.5")) - 1.5).abs() < 1e-4);
+
+        // Verified per-output fractional DPI (Wayland wp_fractional_scale_v1 / zxdg_output_v1 /
+        // KDE QT_SCREEN_SCALE_FACTORS) bypasses the global height clamp so mixed-DPI pairs
+        // (e.g. a 1080p laptop at 175% beside a 4K TV at 200% or Deck at 100%) match 1:1.
+        let laptop_1080_175 = MonitorBounds { x: 0, y: 0, width: 1920, height: 1080, dpi: 168 };
+        let qhd_125 = MonitorBounds { x: 1920, y: 0, width: 2560, height: 1440, dpi: 120 };
+        assert!((SessionHost::unix_shell_dpi_scale_ex(laptop_1080_175, true, false, None) - 1.75).abs() < 1e-4);
+        assert!((SessionHost::unix_shell_dpi_scale_ex(qhd_125, true, false, None) - 1.25).abs() < 1e-4);
+        assert!((SessionHost::unix_shell_dpi_scale_ex(deck_handheld, true, false, None) - 1.0).abs() < 1e-4);
     }
 
     /// When monitor reconciliation drops/recreates a secondary output after a bounds shift,

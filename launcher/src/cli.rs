@@ -26,6 +26,7 @@ pub enum Command {
     RemoveFirewall,
     Pads,
     Attach(Vec<String>),
+    ResumeHandoff,
     Saves { op: SaveOp, game: PathBuf },
     Launch { launch: Launch, why_lines: bool },
 }
@@ -214,6 +215,7 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, String>
                 let rest: Vec<String> = args.skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
                 return Ok(Command::Attach(rest));
             }
+            Some("--resume-handoff") => return Ok(Command::ResumeHandoff),
             Some("-h" | "--help" | "/?") => return Ok(Command::Help),
             _ => break,
         }
@@ -256,6 +258,17 @@ pub fn execute(args: Vec<OsString>) -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        Command::ResumeHandoff => {
+            #[cfg(unix)]
+            {
+                return crate::backend::linux::handoff::run_resume_handoff();
+            }
+            #[cfg(not(unix))]
+            {
+                eprintln!("peerparty: --resume-handoff is only supported on Linux/SteamOS");
+                return ExitCode::from(1);
+            }
+        }
         other => match run_utility(other) {
             Ok(code) => std::process::exit(code as i32),
             Err(e) => {
@@ -340,7 +353,7 @@ fn run_utility(cmd: Command) -> Result<u32, LaunchError> {
         }
         Command::Attach(rest) => backend::attach(&rest),
         Command::Saves { op, game } => save_command(op, &game).map_err(LaunchError::Other),
-        Command::Launch { .. } => unreachable!(),
+        Command::Launch { .. } | Command::ResumeHandoff => unreachable!(),
     }
 }
 

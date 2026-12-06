@@ -25,6 +25,7 @@ pub mod console;
 #[cfg(unix)]
 pub mod control;
 pub mod display;
+pub mod handoff;
 #[cfg(unix)]
 pub mod http;
 pub mod launch;
