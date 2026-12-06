@@ -116,7 +116,7 @@ pub(super) fn edges_cursor(e: Edges) -> egui::CursorIcon {
         (false, true, true, false) | (true, false, false, true) => egui::CursorIcon::ResizeNeSw,
         (true, _, _, _) | (_, true, _, _) => egui::CursorIcon::ResizeHorizontal,
         (_, _, true, _) | (_, _, _, true) => egui::CursorIcon::ResizeVertical,
-        _ => egui::CursorIcon::Grab,
+        _ => egui::CursorIcon::Move,
     }
 }
 

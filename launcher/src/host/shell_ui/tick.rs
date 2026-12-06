@@ -126,9 +126,21 @@ impl ShellUi {
         if !accept_input {
             self.shift_down = false;
             self.ctrl_down = false;
+            self.shift_from_os = false;
+            self.ctrl_from_os = false;
             self.tab_armed = true;
-        } else if !self.tab_armed && global_poll && !desktop::key_down(0x09) {
-            self.tab_armed = true;
+        } else if global_poll {
+            if !self.tab_armed && !desktop::key_down(0x09) {
+                self.tab_armed = true;
+            }
+            if self.shift_from_os && !desktop::key_down(0x10) {
+                self.shift_down = false;
+                self.shift_from_os = false;
+            }
+            if self.ctrl_from_os && !desktop::key_down(0x11) {
+                self.ctrl_down = false;
+                self.ctrl_from_os = false;
+            }
         }
         if alt_now != self.alt_down {
             self.alt_down = alt_now;
@@ -367,9 +379,11 @@ impl ShellUi {
             match ev {
                 input::Input::Key { vk: 0x10 | 0xA0 | 0xA1, down } => {
                     self.shift_down = down;
+                    self.shift_from_os = false;
                 }
                 input::Input::Key { vk: 0x11 | 0xA2 | 0xA3, down } => {
                     self.ctrl_down = down;
+                    self.ctrl_from_os = false;
                 }
                 input::Input::Key { vk: 0x12 | 0xA4 | 0xA5, down } => {
                     if self.alt_down != down {
@@ -559,12 +573,15 @@ impl ShellUi {
                 input::Input::Wheel(delta) => {
                     self.last_nav_was_pad = false;
                     self.pointer_visible = true;
+                    // Match `shell_win.rs` (120 logical points per detent) and keep modifiers
+                    // clear: every ShellUi scroll area is vertical, so a lingering Shift from
+                    // `Shift+Tab` must never redirect vertical wheel scrolling sideways.
                     events.push(egui::Event::MouseWheel {
-                        unit: egui::MouseWheelUnit::Line,
-                        delta: vec2(0.0, delta),
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, delta * 120.0),
                         phase: egui::TouchPhase::Move,
                         source: egui::MouseWheelSource::Wheel,
-                        modifiers: self.current_modifiers(),
+                        modifiers: Modifiers::NONE,
                     });
                     self.dirty = true;
                 }
@@ -710,10 +727,12 @@ impl ShellUi {
         }
 
         self.last_frame = Instant::now();
-        let egui_animating = out
+        let repaint_delay = out
             .viewport_output
             .get(&egui::ViewportId::ROOT)
-            .is_some_and(|v| v.repaint_delay < Duration::from_secs(1));
+            .map(|v| v.repaint_delay);
+        let egui_animating = repaint_delay.is_some_and(|d| d < Duration::from_secs(1));
+        self.egui_fast_anim = repaint_delay.is_some_and(|d| d <= Duration::from_millis(16));
         let wakeup_due = self.next_wakeup.is_some_and(|at| self.last_frame >= at);
         self.dirty = self.is_animating() || egui_animating || wakeup_due || (self.opening && (held_dirs != 0 || stick_active || close_holding));
         self.has_rendered_frame = true;

@@ -228,14 +228,23 @@ pub(crate) unsafe fn handle_session_msg(h: HWND, m: u32, w: WPARAM, l: LPARAM, w
             return 0;
         }
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
-            if wd.is_some_and(|d| crate::host::input::local_fallback_monitor() == Some(d.monitor)) {
+            let screen_pt = POINT { x: i32::from(l as u16 as i16), y: i32::from((l >> 16) as u16 as i16) };
+            let wheel_mon = {
+                let under = unsafe { WindowFromPoint(screen_pt) };
+                if !under.is_null() && is_peer_compositor(under as usize) {
+                    unsafe { window_data(under) }.map(|d| d.monitor)
+                } else {
+                    wd.map(|d| d.monitor)
+                }
+            };
+            if wheel_mon.is_some() && crate::host::input::local_fallback_monitor() == wheel_mon {
                 if m == WM_MOUSEWHEEL {
                     let delta = (w >> 16) as u16 as i16;
                     crate::host::input::push_local(crate::host::input::Input::Wheel(delta as f32 / 120.0));
                 }
                 return 0;
             }
-            let mut pt = POINT { x: i32::from(l as u16 as i16), y: i32::from((l >> 16) as u16 as i16) };
+            let mut pt = screen_pt;
             unsafe { ScreenToClient(h, &mut pt) };
             let monitor = wd.map_or(0, |d| d.monitor);
             push_input(ForwardedInput::Mouse { monitor, msg: m, w, cx: pt.x, cy: pt.y, is_wheel: true, is_button_down: false });

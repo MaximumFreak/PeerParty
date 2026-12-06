@@ -387,7 +387,7 @@ impl LayoutStudio {
                             Axis::Horizontal => egui::CursorIcon::ResizeVertical,
                         })
                     } else if let Some((_, edges)) = hit_pane_edges_on(&shown_slots(&self.slots, &shown), active_mon, mon_count, local_cursor, canvas_size) {
-                        Some(if edges.any() { edges_cursor(edges) } else { egui::CursorIcon::Grab })
+                        Some(edges_cursor(edges))
                     } else {
                         None
                     }

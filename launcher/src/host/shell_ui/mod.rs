@@ -143,6 +143,11 @@ pub struct ShellUi {
     shift_down: bool,
     ctrl_down: bool,
     alt_down: bool,
+    /// True when `shift_down` / `ctrl_down` was seeded from OS `GetAsyncKeyState` on open
+    /// (pre-capture, e.g. `Shift+Tab`), so it can self-heal if the release happened before
+    /// the low-level keyboard hook took over.
+    shift_from_os: bool,
+    ctrl_from_os: bool,
     tab_armed: bool,
     esc_prev: bool,
     pad_prev: u32,
@@ -186,6 +191,9 @@ pub struct ShellUi {
     active_copy_synced: bool,
     pub last_frame: Instant,
     dirty: bool,
+    /// True while egui requests immediate/short-delay repaints (e.g. smooth wheel scroll or
+    /// hover tweens), keeping host tick pacing at 8ms (~125 Hz) until the motion settles.
+    egui_fast_anim: bool,
     has_rendered_frame: bool,
     last_tab: ShellTab,
     last_stage_px: Option<[f32; 4]>,
@@ -240,6 +248,8 @@ impl ShellUi {
             shift_down: false,
             ctrl_down: false,
             alt_down: false,
+            shift_from_os: false,
+            ctrl_from_os: false,
             tab_armed: true,
             esc_prev: false,
             pad_prev: 0,
@@ -281,6 +291,7 @@ impl ShellUi {
             active_copy_synced: false,
             last_frame: now.checked_sub(Duration::from_secs(1)).unwrap_or(now),
             dirty: false,
+            egui_fast_anim: false,
             has_rendered_frame: false,
             last_tab: ShellTab::Players,
             last_stage_px: None,
@@ -405,6 +416,7 @@ impl ShellUi {
         (self.opening && self.stage_t < 0.999)
             || (!self.opening && self.stage_t > 0.001)
             || self.stage_gliding
+            || (self.opening && self.egui_fast_anim)
             || (self.animations
                 && self.opening
                 && self.launch_started.is_some_and(|t| t.elapsed() < Duration::from_millis(180)))
@@ -815,11 +827,15 @@ impl ShellUi {
         if input::allow_global_key_poll() {
             self.shift_down = super::desktop::key_down(0x10);
             self.ctrl_down = super::desktop::key_down(0x11);
+            self.shift_from_os = self.shift_down;
+            self.ctrl_from_os = self.ctrl_down;
             self.alt_down = input::alt_down() || super::desktop::key_down(0x12);
             self.tab_armed = !super::desktop::key_down(0x09);
         } else {
             self.shift_down = false;
             self.ctrl_down = false;
+            self.shift_from_os = false;
+            self.ctrl_from_os = false;
             self.alt_down = false;
             self.tab_armed = true;
         }
@@ -903,6 +919,9 @@ impl ShellUi {
         self.next_wakeup = None;
         self.sparkline_focused = false;
         self.last_nav_was_pad = false;
+        self.shift_from_os = false;
+        self.ctrl_from_os = false;
+        self.egui_fast_anim = false;
         self.has_rendered_frame = false;
         self.last_stage_px = None;
         self.pad_repeat.reset();

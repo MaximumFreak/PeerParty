@@ -1140,3 +1140,118 @@
             }
         }
     }
+
+    #[test]
+    fn shift_from_os_self_heals_while_hook_shift_persists() {
+        let _lock = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = input::take();
+        let mut shell = ShellUi::new(false);
+        let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
+        let info = StudioInfo {
+            screen: (1920, 1080),
+            monitor_count: 1,
+            players: vec![],
+            keyboard: Some(0),
+            zoomed: None,
+            sync: StudioSync::Full,
+            pictures: vec![None],
+        };
+        let view = ShellSessionView {
+            game_name: "Test".into(),
+            player_count: 1,
+            monitor_count: 1,
+            ..Default::default()
+        };
+        let perf = PerfSnapshot::default();
+        shell.open(ShellTab::Players, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, Some((1500, 400)), 0, true);
+        // Simulate Shift held when Shift+Tab opened the shell, whose OS release was missed.
+        shell.shift_down = true;
+        shell.shift_from_os = true;
+        shell.mark_dirty();
+        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        if input::allow_global_key_poll() && !crate::host::desktop::key_down(0x10) {
+            assert!(!shell.shift_down && !shell.shift_from_os, "OS-seeded shift_down must self-heal once OS Shift is up");
+        }
+        // Shift pressed via hook while ShellUi is open (`shift_from_os == false`) must persist.
+        shell.shift_down = true;
+        shell.shift_from_os = false;
+        shell.mark_dirty();
+        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.05, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        assert!(shell.shift_down, "hook-tracked shift_down must persist for Shift+Tab close");
+    }
+
+    #[test]
+    fn wheel_scroll_stays_vertical_after_reopen_and_arms_fast_anim() {
+        struct CleanupGuard(std::sync::MutexGuard<'static, ()>);
+        impl Drop for CleanupGuard {
+            fn drop(&mut self) {
+                #[cfg(unix)]
+                input::capture(false);
+                let _ = input::take();
+            }
+        }
+        let _lock = CleanupGuard(input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner()));
+        let _ = input::take();
+        let mut shell = ShellUi::new(false);
+        let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
+        let info = StudioInfo {
+            screen: (1920, 1080),
+            monitor_count: 1,
+            players: vec![],
+            keyboard: Some(0),
+            zoomed: None,
+            sync: StudioSync::Full,
+            pictures: vec![None],
+        };
+        let view = ShellSessionView {
+            game_name: "Test".into(),
+            player_count: 1,
+            monitor_count: 1,
+            ..Default::default()
+        };
+        let perf = PerfSnapshot::default();
+        // Open (launch), close + evict (zoom into game), then reopen (Shift+Tab).
+        shell.open_launching(slots.clone(), StudioSync::Full, false, (1920, 1080), 1.0, 1.0, Some((1500, 400)), 0);
+        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        shell.close_now();
+        if let Some(mut td) = shell.drain_eviction_delta() {
+            td.clear();
+        }
+        shell.open(ShellTab::Players, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, Some((1500, 400)), 0, true);
+        // Even with Shift held (e.g. immediately after Shift+Tab), wheel must scroll vertically.
+        shell.shift_down = true;
+        shell.shift_from_os = false;
+        #[cfg(windows)]
+        input::push_local(input::Input::Wheel(-1.0));
+        #[cfg(unix)]
+        {
+            input::capture(true);
+            input::push_wheel(-1.0);
+        }
+        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 2.0, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        let wheel = shell.ctx.input(|i| {
+            i.events.iter().find_map(|ev| match ev {
+                egui::Event::MouseWheel { unit, delta, modifiers, .. } => Some((*unit, *delta, *modifiers)),
+                _ => None,
+            })
+        });
+        assert_eq!(
+            wheel,
+            Some((egui::MouseWheelUnit::Point, vec2(0.0, -120.0), egui::Modifiers::NONE)),
+            "vertical wheel after reopen must emit 120pt Point delta with no Shift modifier"
+        );
+        shell.egui_fast_anim = true;
+        assert!(shell.is_fast_animating(), "active egui smooth-scroll/tween must arm fast 8ms tick pacing");
+    }
