@@ -1,0 +1,933 @@
+//! Live split-screen performance telemetry, frame-pacing diagnostics, and RTSS-class
+//! tuning controls for the unified shell's `Performance` tab and optional in-game HUD.
+//!
+//! Sampling runs ONLY while the `Performance` tab, Shell UI, or In-Game Performance HUD
+//! is active, throttled to ~2 Hz (`SAMPLE_INTERVAL = 500 ms`) on the host process so
+//! games pay zero monitoring overhead. Windows APIs load strictly from System32
+//! (`LOAD_LIBRARY_SEARCH_SYSTEM32`); Linux reads `/proc`, `/sys/class/drm`, `hwmon`,
+//! and optional `libnvidia-ml.so.1`.
+
+#[cfg(any(unix, test))]
+mod linux;
+#[cfg(windows)]
+mod win;
+
+use std::collections::{HashMap, VecDeque};
+use std::time::{Duration, Instant};
+
+use super::compositor::CompositorWindow;
+use super::instance::InstanceConn;
+use crate::t;
+
+pub const SAMPLE_INTERVAL: Duration = Duration::from_millis(500);
+pub const SAMPLE_SECS: f32 = 0.5;
+const HISTORY_LEN: usize = 60;
+
+/// In-Game Performance HUD detail preset (inspired by RTSS / MangoHud).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PerfHudMode {
+    #[default]
+    Off,
+    Minimal,
+    Compact,
+    Full,
+}
+
+impl PerfHudMode {
+    pub const ALL: [PerfHudMode; 4] = [PerfHudMode::Off, PerfHudMode::Minimal, PerfHudMode::Compact, PerfHudMode::Full];
+
+    pub fn from_pref(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "minimal" | "min" => Self::Minimal,
+            "compact" => Self::Compact,
+            "full" | "detailed" => Self::Full,
+            _ => Self::Off,
+        }
+    }
+
+    pub fn as_pref(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Minimal => "minimal",
+            Self::Compact => "compact",
+            Self::Full => "full",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::Minimal,
+            Self::Minimal => Self::Compact,
+            Self::Compact => Self::Full,
+            Self::Full => Self::Off,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => t!("common.off"),
+            Self::Minimal => t!("perf.hud_minimal"),
+            Self::Compact => t!("perf.hud_compact"),
+            Self::Full => t!("perf.hud_full"),
+        }
+    }
+}
+
+/// 1-click live split-screen performance tuning presets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PerfPreset {
+    Native,
+    Balanced,
+    Performance,
+    Quiet,
+}
+
+impl PerfPreset {
+    pub const ALL: [PerfPreset; 4] = [PerfPreset::Native, PerfPreset::Balanced, PerfPreset::Performance, PerfPreset::Quiet];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Native => t!("perf.preset_native"),
+            Self::Balanced => t!("perf.preset_balanced"),
+            Self::Performance => t!("perf.preset_performance"),
+            Self::Quiet => t!("perf.preset_quiet"),
+        }
+    }
+
+    pub fn tip(self) -> &'static str {
+        match self {
+            Self::Native => t!("perf.preset_native_tip"),
+            Self::Balanced => t!("perf.preset_balanced_tip"),
+            Self::Performance => t!("perf.preset_performance_tip"),
+            Self::Quiet => t!("perf.preset_quiet_tip"),
+        }
+    }
+}
+
+/// How a copy's frames currently reach the compositor window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureKind {
+    GpuShared,
+    DwmFallback,
+    PixelCopy,
+    Starting,
+}
+
+impl CaptureKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            CaptureKind::GpuShared => t!("perf.capture_gpu"),
+            CaptureKind::DwmFallback => t!("perf.capture_dwm"),
+            CaptureKind::PixelCopy => t!("perf.capture_pixel"),
+            CaptureKind::Starting => t!("studio.starting"),
+        }
+    }
+}
+
+/// Live telemetry for one running game copy.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CopyPerf {
+    pub index: usize,
+    pub name: String,
+    #[allow(dead_code)]
+    pub pid: u32,
+    pub gone: bool,
+    pub fps: f32,
+    pub frame_ms: f32,
+    /// True 1% Low FPS (derived from hook-side per-frame P99 when available, else recent history).
+    pub fps_1pct_low: f32,
+    /// 99th-percentile frame time in ms.
+    pub frame_ms_p99: f32,
+    /// Mean absolute frame-time jitter in ms (RTSS pacing stability metric).
+    pub pacing_jitter_ms: f32,
+    pub cpu_pct: f32,
+    /// Per-player GPU engine utilization % (`None` when OS driver does not report per-process GPU time).
+    pub gpu_pct: Option<f32>,
+    /// Per-player dedicated VRAM usage in MiB (`None` when unavailable).
+    pub vram_mib: Option<u32>,
+    pub ram_mib: u32,
+    pub threads: u32,
+    pub capture: CaptureKind,
+    pub api: String,
+    pub viewport: (u32, u32),
+    /// Effective resolution scale % currently active for this player (`50..=100`).
+    pub render_scale: u8,
+    pub monitor: u8,
+    /// Refresh rate (Hz) of the monitor hosting this copy.
+    pub monitor_hz: u32,
+    /// Recent FPS samples (up to 60 samples at ~2 Hz) for live sparkline visualization.
+    pub fps_history: Vec<f32>,
+    /// Recent frame-time samples in ms (up to 60 samples at ~2 Hz) for RTSS-style frametime graphs.
+    pub frame_ms_history: Vec<f32>,
+}
+
+/// Host system, CPU, GPU, VRAM, and RAM telemetry.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SystemPerf {
+    pub logical_cores: u32,
+    /// Total system-wide CPU utilization (0..100%).
+    pub cpu_pct: f32,
+    /// Total system-wide GPU utilization (0..100%), when reported by the OS/driver.
+    pub gpu_pct: Option<f32>,
+    /// Friendly GPU adapter name (e.g. "NVIDIA GeForce RTX 4080").
+    pub gpu_name: String,
+    /// GPU temperature in Celsius when available.
+    pub gpu_temp_c: Option<f32>,
+    /// GPU board power draw in Watts when available (Linux hwmon / NVML).
+    pub gpu_power_w: Option<f32>,
+    pub ram_used_mib: u32,
+    pub ram_total_mib: u32,
+    pub vram_used_mib: u32,
+    pub vram_budget_mib: u32,
+    pub target_hz: u32,
+    /// Recent system CPU % samples (up to 60 at ~2 Hz).
+    pub cpu_history: Vec<f32>,
+    /// Recent system GPU % samples (up to 60 at ~2 Hz).
+    pub gpu_history: Vec<f32>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct GpuSystemSample {
+    pub gpu_name: String,
+    pub gpu_pct: Option<f32>,
+    pub gpu_temp_c: Option<f32>,
+    pub gpu_power_w: Option<f32>,
+    pub vram_used_mib: u32,
+    pub vram_budget_mib: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IssueSeverity {
+    Info,
+    Warning,
+}
+
+/// One-click live remediation action attached to a diagnostic callout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PerfFix {
+    LockSharedFps(u16),
+    SetRenderScale(u8),
+    SetHalfRefresh,
+    EnableVramBudget,
+    EnableCpuBalance,
+    EnablePriorityBoost,
+}
+
+impl PerfFix {
+    pub fn label(self) -> String {
+        match self {
+            Self::LockSharedFps(fps) => t!("perf.fix_lock_fps", fps = fps),
+            Self::SetRenderScale(pct) => t!("perf.fix_scale", pct = pct),
+            Self::SetHalfRefresh => t!("perf.fix_half_refresh").to_string(),
+            Self::EnableVramBudget => t!("perf.fix_vram_budget").to_string(),
+            Self::EnableCpuBalance => t!("perf.fix_cpu_balance").to_string(),
+            Self::EnablePriorityBoost => t!("perf.fix_priority").to_string(),
+        }
+    }
+}
+
+/// An actionable diagnostic callout shown at the top of the `Performance` tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PerfIssue {
+    pub severity: IssueSeverity,
+    pub title: String,
+    pub detail: String,
+    pub fix: Option<PerfFix>,
+}
+
+/// Session flags passed into diagnostics so auto-fix buttons never suggest already-enabled options.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DiagContext {
+    pub vram_budget_on: bool,
+    pub cpu_balance_on: bool,
+    pub priority_boost_on: bool,
+    pub render_scale: u8,
+}
+
+/// Complete telemetry snapshot rendered by the `Performance` tab & pane HUDs.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PerfSnapshot {
+    pub copies: Vec<CopyPerf>,
+    pub system: SystemPerf,
+    pub issues: Vec<PerfIssue>,
+}
+
+#[derive(Clone, Copy)]
+struct PrevSample {
+    pid: u32,
+    at: Instant,
+    generation: u32,
+    seq: u32,
+    cpu_100ns: u64,
+}
+
+/// Stateful ~2 Hz sampler tracking deltas across ticks for smooth FPS, CPU, GPU, and VRAM readings.
+#[derive(Default)]
+pub struct PerfMonitor {
+    last_at: Option<Instant>,
+    prev_sys_cpu: Option<(u64, u64)>,
+    sys_cpu_pct: f32,
+    sys_cpu_history: VecDeque<f32>,
+    sys_gpu_history: VecDeque<f32>,
+    prev: HashMap<usize, PrevSample>,
+    fps_history: HashMap<usize, VecDeque<f32>>,
+    ft_history: HashMap<usize, VecDeque<f32>>,
+    #[cfg(windows)]
+    gpu: win::PlatformGpuSampler,
+    #[cfg(unix)]
+    gpu: linux::PlatformGpuSampler,
+    snapshot: PerfSnapshot,
+}
+
+impl PerfMonitor {
+    #[allow(dead_code)]
+    pub fn snapshot(&self) -> &PerfSnapshot {
+        &self.snapshot
+    }
+
+    /// Refreshes the snapshot if `SAMPLE_INTERVAL` has elapsed (or if never sampled yet).
+    pub fn sample(
+        &mut self,
+        instances: &[InstanceConn],
+        compositor: Option<&CompositorWindow>,
+        target_hz: u32,
+        monitor_hz: &[u32],
+        diag: DiagContext,
+    ) -> &PerfSnapshot {
+        let now = Instant::now();
+        if self.last_at.is_some_and(|t| now.saturating_duration_since(t) < SAMPLE_INTERVAL)
+            && self.snapshot.copies.len() == instances.len()
+        {
+            return &self.snapshot;
+        }
+        self.last_at = Some(now);
+        let logical_cores = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
+        let (ram_used_mib, ram_total_mib) = query_system_ram_mib();
+
+        // System-wide CPU %
+        if let Some((idle, total)) = query_system_cpu_ticks() {
+            if let Some((prev_idle, prev_total)) = self.prev_sys_cpu {
+                let d_total = total.saturating_sub(prev_total);
+                let d_idle = idle.saturating_sub(prev_idle);
+                if d_total > 0 {
+                    let busy = d_total.saturating_sub(d_idle) as f64;
+                    self.sys_cpu_pct = ((busy / d_total as f64) * 100.0) as f32;
+                    self.sys_cpu_pct = self.sys_cpu_pct.clamp(0.0, 100.0);
+                }
+            }
+            self.prev_sys_cpu = Some((idle, total));
+        }
+        push_history(&mut self.sys_cpu_history, self.sys_cpu_pct);
+
+        // Platform-specific GPU + per-process stats batch.
+        #[cfg(windows)]
+        let (gpu_sys, mut proc_threads) = {
+            let pids: Vec<u32> = instances.iter().filter(|i| !i.gone && i.pid != 0).map(|i| i.pid).collect();
+            (self.gpu.sample(&pids, now), win::query_thread_counts())
+        };
+        #[cfg(unix)]
+        let (gpu_sys, proc_groups) = {
+            let launch_pids: Vec<u32> = instances
+                .iter()
+                .filter(|i| !i.gone)
+                .map(|i| if i.launch_pid != 0 { i.launch_pid } else { i.pid })
+                .filter(|&p| p != 0)
+                .collect();
+            let groups = linux::query_process_groups(&launch_pids);
+            let gpu = self.gpu.sample_groups(&groups, now);
+            (gpu, groups)
+        };
+        #[cfg(not(any(windows, unix)))]
+        let gpu_sys = GpuSystemSample::default();
+
+        if let Some(gp) = gpu_sys.gpu_pct {
+            push_history(&mut self.sys_gpu_history, gp);
+        }
+
+        let system = SystemPerf {
+            logical_cores,
+            cpu_pct: self.sys_cpu_pct,
+            gpu_pct: gpu_sys.gpu_pct,
+            gpu_name: gpu_sys.gpu_name,
+            gpu_temp_c: gpu_sys.gpu_temp_c,
+            gpu_power_w: gpu_sys.gpu_power_w,
+            ram_used_mib,
+            ram_total_mib,
+            vram_used_mib: gpu_sys.vram_used_mib,
+            vram_budget_mib: gpu_sys.vram_budget_mib,
+            target_hz: target_hz.max(30),
+            cpu_history: self.sys_cpu_history.iter().copied().collect(),
+            gpu_history: self.sys_gpu_history.iter().copied().collect(),
+        };
+
+        let mut copies = Vec::with_capacity(instances.len());
+        for (i, inst) in instances.iter().enumerate() {
+            let name = inst
+                .spec
+                .identity_override
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("Player {}", i + 1));
+            #[cfg(unix)]
+            let stat_pid = if inst.launch_pid != 0 { inst.launch_pid } else { inst.pid };
+            #[cfg(not(unix))]
+            let stat_pid = inst.pid;
+
+            let ring_hdr = inst.ring.as_ref().map(|r| r.header());
+            let pub_frame = ring_hdr.and_then(|h| h.published());
+            let ring_perf = ring_hdr.and_then(|h| h.perf_summary());
+            let (generation, seq) = pub_frame.map_or((0, 0), |p| (p.generation, p.seq));
+
+            #[cfg(windows)]
+            let (cpu_100ns, ram_mib, threads, gpu_pct, vram_mib) = if inst.gone || stat_pid == 0 {
+                (0, 0, 0, None, None)
+            } else {
+                let (cpu, ram, st_t) = win::query_process_cpu_ram_threads(stat_pid);
+                let thr = if st_t > 0 { st_t } else { proc_threads.remove(&stat_pid).unwrap_or(0) };
+                (cpu, ram, thr, self.gpu.process_gpu_pct(stat_pid), self.gpu.process_vram_mib(stat_pid))
+            };
+            #[cfg(unix)]
+            let (cpu_100ns, ram_mib, threads, gpu_pct, vram_mib) = if inst.gone || stat_pid == 0 {
+                (0, 0, 0, None, None)
+            } else {
+                let (cpu, ram, thr) = proc_groups.get(&stat_pid).map_or((0, 0, 0), |&(c, r, t, _)| (c, r, t));
+                (cpu, ram, thr, self.gpu.process_gpu_pct(stat_pid), self.gpu.process_vram_mib(stat_pid))
+            };
+            #[cfg(not(any(windows, unix)))]
+            let (cpu_100ns, ram_mib, threads, gpu_pct, vram_mib) = (0u64, 0u32, 0u32, None, None);
+
+            let mut fps = 0.0f32;
+            let mut cpu_pct = 0.0f32;
+            if let Some(prev) = self.prev.get(&i).copied()
+                && prev.pid == stat_pid
+            {
+                let dt = now.saturating_duration_since(prev.at).as_secs_f32();
+                if dt >= 0.05 {
+                    if generation != 0 && generation == prev.generation {
+                        let dp = seq.wrapping_sub(prev.seq) & 0xff_ffff;
+                        if dp < 0x80_0000 {
+                            fps = (dp as f32 / dt).clamp(0.0, 999.0);
+                        }
+                    }
+                    let dcpu = cpu_100ns.saturating_sub(prev.cpu_100ns) as f64;
+                    let pct = (dcpu / 10_000_000.0) / (f64::from(dt) * f64::from(logical_cores.max(1))) * 100.0;
+                    cpu_pct = (pct as f32).clamp(0.0, 100.0);
+                }
+            }
+            let frame_ms = if fps >= 0.5 {
+                ring_perf.map_or(1000.0 / fps, |rp| rp.avg_ms)
+            } else {
+                0.0
+            };
+
+            let prev_pid = self.prev.get(&i).map(|p| p.pid);
+            if !inst.gone && stat_pid != 0 {
+                self.prev.insert(i, PrevSample { pid: stat_pid, at: now, generation, seq, cpu_100ns });
+                let f_hist = self.fps_history.entry(i).or_default();
+                let ft_hist = self.ft_history.entry(i).or_default();
+                if prev_pid.is_some_and(|p| p != stat_pid) {
+                    f_hist.clear();
+                    ft_hist.clear();
+                }
+                if fps >= 0.5 || !f_hist.is_empty() {
+                    push_history(f_hist, fps);
+                    push_history(ft_hist, if frame_ms > 0.0 { frame_ms } else { 0.0 });
+                }
+            } else {
+                self.prev.remove(&i);
+                self.fps_history.remove(&i);
+                self.ft_history.remove(&i);
+            }
+            let fps_history: Vec<f32> = self.fps_history.get(&i).map(|h| h.iter().copied().collect()).unwrap_or_default();
+            let frame_ms_history: Vec<f32> = self.ft_history.get(&i).map(|h| h.iter().copied().collect()).unwrap_or_default();
+
+            let (fps_1pct_low, frame_ms_p99, pacing_jitter_ms) = if fps >= 0.5 {
+                if let Some(rp) = ring_perf {
+                    let p99 = rp.p99_ms.max(frame_ms);
+                    let low = if p99 > 0.1 { (1000.0 / p99).min(fps) } else { fps };
+                    (low, p99, rp.jitter_ms)
+                } else {
+                    let low = estimate_1pct_low(&fps_history, fps);
+                    let p99 = if low >= 0.5 { 1000.0 / low } else { frame_ms };
+                    (low, p99, 0.0)
+                }
+            } else {
+                (0.0, 0.0, 0.0)
+            };
+
+            let capture = classify_capture(
+                inst.gone,
+                compositor.is_some_and(|c| c.is_gpu_live(i)),
+                compositor.is_some_and(|c| c.is_dwm_fallback(i)),
+                inst.surface.is_some(),
+                cfg!(unix),
+            );
+            let api = inst
+                .surface
+                .as_ref()
+                .map(|s| s.api.clone())
+                .or_else(|| inst.viewport.as_ref().map(|v| v.api.clone()))
+                .unwrap_or_default();
+            let viewport = inst
+                .surface
+                .as_ref()
+                .map(|s| (s.width, s.height))
+                .or_else(|| inst.viewport.as_ref().map(|v| (v.width, v.height)))
+                .unwrap_or((0, 0));
+            let monitor = compositor.map_or(0, |c| c.pane_monitor(i) as u8);
+            let copy_hz = monitor_hz.get(usize::from(monitor)).copied().unwrap_or(target_hz).max(30);
+            let render_scale = compositor.map_or(100, |c| c.pane_render_scale(i));
+            copies.push(CopyPerf {
+                index: i,
+                name,
+                pid: inst.pid,
+                gone: inst.gone,
+                fps,
+                frame_ms,
+                fps_1pct_low,
+                frame_ms_p99,
+                pacing_jitter_ms,
+                cpu_pct,
+                gpu_pct,
+                vram_mib,
+                ram_mib,
+                threads,
+                capture,
+                api,
+                viewport,
+                render_scale,
+                monitor,
+                monitor_hz: copy_hz,
+                fps_history,
+                frame_ms_history,
+            });
+        }
+
+        let issues = diagnose_issues(&copies, &system, diag);
+        self.snapshot = PerfSnapshot { copies, system, issues };
+        &self.snapshot
+    }
+}
+
+fn push_history(q: &mut VecDeque<f32>, val: f32) {
+    if q.len() >= HISTORY_LEN {
+        q.pop_front();
+    }
+    q.push_back(val);
+}
+
+fn estimate_1pct_low(history: &[f32], current_fps: f32) -> f32 {
+    let mut live: Vec<f32> = history.iter().copied().filter(|&v| v >= 0.5).collect();
+    if live.len() < 3 {
+        return current_fps;
+    }
+    live.sort_by(|a, b| a.total_cmp(b));
+    // 5th percentile across 2 Hz samples approximates the 1% low floor when hook summary isn't populated.
+    let idx = (live.len() / 20).min(live.len() - 1);
+    live[idx].min(current_fps)
+}
+
+/// Applies or clears live CPU core affinity partitioning across running game processes.
+pub fn apply_cpu_balance_live(instances: &[InstanceConn], enable: bool) -> usize {
+    #[cfg(windows)]
+    {
+        let pids: Vec<u32> = instances.iter().filter(|i| !i.gone && i.pid != 0).map(|i| i.pid).collect();
+        win::apply_cpu_balance_live(&pids, enable)
+    }
+    #[cfg(unix)]
+    {
+        let pids: Vec<u32> = instances
+            .iter()
+            .filter(|i| !i.gone)
+            .map(|i| if i.launch_pid != 0 { i.launch_pid } else { i.pid })
+            .filter(|&p| p != 0)
+            .collect();
+        linux::apply_cpu_balance_live(&pids, enable)
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = (instances, enable);
+        0
+    }
+}
+
+/// Raises or restores live process priority (and disables Windows EcoQoS background throttling).
+pub fn apply_priority_boost_live(instances: &[InstanceConn], boost: bool) -> usize {
+    #[cfg(windows)]
+    {
+        let pids: Vec<u32> = instances.iter().filter(|i| !i.gone && i.pid != 0).map(|i| i.pid).collect();
+        win::apply_priority_boost_live(&pids, boost)
+    }
+    #[cfg(unix)]
+    {
+        let pids: Vec<u32> = instances
+            .iter()
+            .filter(|i| !i.gone)
+            .map(|i| if i.launch_pid != 0 { i.launch_pid } else { i.pid })
+            .filter(|&p| p != 0)
+            .collect();
+        linux::apply_priority_boost_live(&pids, boost)
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = (instances, boost);
+        0
+    }
+}
+
+fn query_system_cpu_ticks() -> Option<(u64, u64)> {
+    #[cfg(windows)]
+    {
+        win::query_system_cpu_ticks()
+    }
+    #[cfg(unix)]
+    {
+        linux::query_system_cpu_ticks()
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        None
+    }
+}
+
+fn query_system_ram_mib() -> (u32, u32) {
+    #[cfg(windows)]
+    {
+        win::query_system_ram_mib()
+    }
+    #[cfg(unix)]
+    {
+        linux::query_system_ram_mib()
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        (0, 0)
+    }
+}
+
+/// Classifies a copy's active capture path without falsely flagging loading panes as
+/// `DwmFallback` just because their window/viewport exists.
+fn classify_capture(gone: bool, gpu_live: bool, dwm_fallback: bool, has_surface: bool, is_unix: bool) -> CaptureKind {
+    if gone {
+        CaptureKind::Starting
+    } else if gpu_live {
+        if is_unix { CaptureKind::PixelCopy } else { CaptureKind::GpuShared }
+    } else if dwm_fallback {
+        CaptureKind::DwmFallback
+    } else if has_surface {
+        CaptureKind::GpuShared
+    } else {
+        CaptureKind::Starting
+    }
+}
+
+/// Evaluates live metrics and produces concise, actionable callouts with 1-click fixes
+/// when copies have mismatched framerates, GPU/VRAM bottlenecks, CPU contention, stutter,
+/// or fallback capture.
+pub fn diagnose_issues(copies: &[CopyPerf], system: &SystemPerf, diag: DiagContext) -> Vec<PerfIssue> {
+    let mut issues = Vec::new();
+
+    // 1. Mismatched framerates between active copies (normalized per monitor refresh rate).
+    let active_fps: Vec<&CopyPerf> = copies.iter().filter(|c| !c.gone && c.fps >= 5.0).collect();
+    if active_fps.len() >= 2 {
+        let mut worst: Option<(&CopyPerf, &CopyPerf, f32)> = None;
+        for (idx, a) in active_fps.iter().enumerate() {
+            for b in &active_fps[idx + 1..] {
+                let (hi, lo) = if a.fps >= b.fps { (*a, *b) } else { (*b, *a) };
+                let diff = hi.fps - lo.fps;
+                if diff < 10.0 || lo.fps >= hi.fps * 0.80 {
+                    continue;
+                }
+                let r_hi = hi.fps / hi.monitor_hz.max(30) as f32;
+                let r_lo = lo.fps / lo.monitor_hz.max(30) as f32;
+                let (r_max, r_min) = if r_hi >= r_lo { (r_hi, r_lo) } else { (r_lo, r_hi) };
+                if r_min >= r_max * 0.80 {
+                    continue;
+                }
+                if worst.is_none_or(|(_, _, d)| diff > d) {
+                    worst = Some((hi, lo, diff));
+                }
+            }
+        }
+        if let Some((max_c, min_c, _)) = worst {
+            let suggested_cap = if min_c.fps >= 55.0 {
+                60
+            } else if min_c.fps >= 40.0 {
+                45
+            } else {
+                30
+            };
+            issues.push(PerfIssue {
+                severity: IssueSeverity::Warning,
+                title: t!("perf.issue_uneven_title").to_string(),
+                detail: t!(
+                    "perf.issue_uneven_detail",
+                    p1 = max_c.index + 1,
+                    n1 = max_c.name,
+                    fps1 = format!("{:.0}", max_c.fps),
+                    p2 = min_c.index + 1,
+                    n2 = min_c.name,
+                    fps2 = format!("{:.0}", min_c.fps)
+                ),
+                fix: Some(PerfFix::LockSharedFps(suggested_cap)),
+            });
+        }
+    }
+
+    // 2. GPU VRAM pressure.
+    if system.vram_budget_mib > 0 && system.vram_used_mib.saturating_mul(100) >= system.vram_budget_mib.saturating_mul(88) {
+        let pct = ((u64::from(system.vram_used_mib) * 100) / u64::from(system.vram_budget_mib)).min(100);
+        let fix = if !diag.vram_budget_on {
+            Some(PerfFix::EnableVramBudget)
+        } else if diag.render_scale == 0 || diag.render_scale > 75 {
+            Some(PerfFix::SetRenderScale(75))
+        } else {
+            None
+        };
+        issues.push(PerfIssue {
+            severity: IssueSeverity::Warning,
+            title: t!("perf.issue_vram_title", pct = pct),
+            detail: t!("perf.issue_vram_detail", used = system.vram_used_mib, budget = system.vram_budget_mib),
+            fix,
+        });
+    }
+
+    // 3. GPU saturation bottleneck (System GPU >= 95% while at least one copy drops below 85% target).
+    if let Some(gpu_pct) = system.gpu_pct
+        && gpu_pct >= 95.0
+        && let Some(slow) = active_fps.iter().find(|c| c.fps < c.monitor_hz.max(30) as f32 * 0.85)
+    {
+        let next_scale = if diag.render_scale == 0 || diag.render_scale > 85 {
+            Some(85)
+        } else if diag.render_scale > 75 {
+            Some(75)
+        } else {
+            None
+        };
+        issues.push(PerfIssue {
+            severity: IssueSeverity::Warning,
+            title: t!("perf.issue_gpu_title", pct = format!("{gpu_pct:.0}")),
+            detail: t!(
+                "perf.issue_gpu_detail",
+                p = slow.index + 1,
+                fps = format!("{:.0}", slow.fps),
+                hz = slow.monitor_hz
+            ),
+            fix: next_scale.map(PerfFix::SetRenderScale).or(Some(PerfFix::SetHalfRefresh)),
+        });
+    }
+
+    // 4. Aggregate / System CPU contention.
+    let total_cpu: f32 = copies.iter().filter(|c| !c.gone).map(|c| c.cpu_pct).sum();
+    let total_threads: u32 = copies.iter().filter(|c| !c.gone).map(|c| c.threads).sum();
+    let cpu_peak = total_cpu.max(system.cpu_pct);
+    if total_cpu >= 90.0 || (system.cpu_pct >= 94.0 && !active_fps.is_empty()) {
+        let fix = if !diag.cpu_balance_on && copies.len() >= 2 {
+            Some(PerfFix::EnableCpuBalance)
+        } else {
+            Some(PerfFix::SetHalfRefresh)
+        };
+        issues.push(PerfIssue {
+            severity: IssueSeverity::Warning,
+            title: t!("perf.issue_cpu_title", pct = format!("{cpu_peak:.0}")),
+            detail: t!("perf.issue_cpu_detail", threads = total_threads, cores = system.logical_cores),
+            fix,
+        });
+    }
+
+    // 5. Severe frame-pacing stutter (1% Low drops below 65% of Avg FPS on an active copy).
+    if let Some(stut) = active_fps
+        .iter()
+        .find(|c| c.fps >= 30.0 && c.fps_1pct_low >= 1.0 && c.fps_1pct_low < c.fps * 0.65)
+    {
+        let fix = if !diag.priority_boost_on {
+            Some(PerfFix::EnablePriorityBoost)
+        } else {
+            Some(PerfFix::SetHalfRefresh)
+        };
+        issues.push(PerfIssue {
+            severity: IssueSeverity::Info,
+            title: t!("perf.issue_stutter_title", p = stut.index + 1),
+            detail: t!(
+                "perf.issue_stutter_detail",
+                fps = format!("{:.0}", stut.fps),
+                low = format!("{:.0}", stut.fps_1pct_low)
+            ),
+            fix,
+        });
+    }
+
+    // 6. Fallback capture path (Windows DWM thumbnail instead of GPU shared texture).
+    let dwm_copies: Vec<String> = copies
+        .iter()
+        .filter(|c| !c.gone && c.capture == CaptureKind::DwmFallback)
+        .map(|c| format!("P{}", c.index + 1))
+        .collect();
+    if !dwm_copies.is_empty() {
+        issues.push(PerfIssue {
+            severity: IssueSeverity::Info,
+            title: t!("perf.issue_dwm_title", players = dwm_copies.join(", ")),
+            detail: t!("perf.issue_dwm_detail").to_string(),
+            fix: None,
+        });
+    }
+
+    issues
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_copy(i: usize, fps: f32, cpu_pct: f32, capture: CaptureKind) -> CopyPerf {
+        CopyPerf {
+            index: i,
+            name: format!("Player {}", i + 1),
+            pid: 1000 + i as u32,
+            gone: false,
+            fps,
+            frame_ms: if fps > 0.0 { 1000.0 / fps } else { 0.0 },
+            fps_1pct_low: fps * 0.92,
+            frame_ms_p99: if fps > 0.0 { 1000.0 / (fps * 0.92) } else { 0.0 },
+            pacing_jitter_ms: 0.4,
+            cpu_pct,
+            gpu_pct: Some(35.0),
+            vram_mib: Some(1800),
+            ram_mib: 1024,
+            threads: 24,
+            capture,
+            api: "d3d11".into(),
+            viewport: (960, 1080),
+            render_scale: 100,
+            monitor: 0,
+            monitor_hz: 60,
+            fps_history: Vec::new(),
+            frame_ms_history: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn diagnoses_framerate_mismatch_vram_gpu_cpu_stutter_and_fallback() {
+        let mut c0 = mk_copy(0, 120.0, 50.0, CaptureKind::GpuShared);
+        c0.fps_1pct_low = 60.0; // triggers stutter check too
+        let c1 = mk_copy(1, 50.0, 45.0, CaptureKind::DwmFallback);
+        let copies = vec![c0, c1];
+        let sys = SystemPerf {
+            logical_cores: 8,
+            cpu_pct: 95.0,
+            gpu_pct: Some(98.0),
+            gpu_name: "Test GPU".into(),
+            gpu_temp_c: Some(72.0),
+            gpu_power_w: None,
+            ram_used_mib: 8000,
+            ram_total_mib: 16384,
+            vram_used_mib: 7500,
+            vram_budget_mib: 8000,
+            target_hz: 120,
+            cpu_history: Vec::new(),
+            gpu_history: Vec::new(),
+        };
+        let diag = DiagContext { vram_budget_on: true, cpu_balance_on: true, priority_boost_on: false, render_scale: 100 };
+        let issues = diagnose_issues(&copies, &sys, diag);
+        assert!(issues.iter().any(|i| i.title.contains("Uneven framerates")), "{issues:?}");
+        assert!(issues.iter().any(|i| i.title.contains("High GPU memory")), "{issues:?}");
+        assert!(issues.iter().any(|i| i.title.contains("GPU bottleneck")), "{issues:?}");
+        assert!(issues.iter().any(|i| i.title.contains("High CPU load")), "{issues:?}");
+        assert!(issues.iter().any(|i| i.title.contains("Frame pacing stutter")), "{issues:?}");
+        assert!(issues.iter().any(|i| i.title.contains("Window fallback")), "{issues:?}");
+    }
+
+    #[test]
+    fn healthy_copies_report_zero_issues() {
+        let copies = vec![
+            mk_copy(0, 60.0, 22.0, CaptureKind::GpuShared),
+            mk_copy(1, 59.0, 24.0, CaptureKind::GpuShared),
+        ];
+        let sys = SystemPerf {
+            logical_cores: 16,
+            cpu_pct: 48.0,
+            gpu_pct: Some(68.0),
+            gpu_name: "Test GPU".into(),
+            gpu_temp_c: Some(60.0),
+            gpu_power_w: None,
+            ram_used_mib: 6000,
+            ram_total_mib: 32768,
+            vram_used_mib: 4200,
+            vram_budget_mib: 12000,
+            target_hz: 60,
+            cpu_history: Vec::new(),
+            gpu_history: Vec::new(),
+        };
+        assert!(diagnose_issues(&copies, &sys, DiagContext::default()).is_empty());
+    }
+
+    #[test]
+    fn parses_linux_proc_and_drm_fdinfo_metrics() {
+        assert_eq!(linux::parse_proc_meminfo("MemTotal:       16384000 kB\nMemAvailable:    8192000 kB\n"), (8000, 16000));
+        assert_eq!(linux::parse_proc_stat_system("cpu  100 20 80 800 50 10 5 0 0 0\ncpu0 50 10 40 400 25 5 2 0\n"), Some((850, 1065)));
+        assert_eq!(linux::parse_proc_stat_pgid_and_ticks("123 (My Game) R 1 99 3 4 5 6 7 8 9 10 250 150 0 0"), Some((99, 400)));
+        assert_eq!(linux::parse_proc_status_rss_mib("Name:\tgame\nThreads:\t32\nVmRSS:\t  524288 kB\n"), (512, 32));
+
+        let amd = "pos:\t0\ndrm-driver:\tamdgpu\ndrm-client-id:\t42\ndrm-memory-vram:\t1536 MiB\ndrm-engine-gfx:\t987654321 ns\n";
+        let parsed = linux::parse_drm_fdinfo(amd).expect("amdgpu fdinfo parsed");
+        assert_eq!(parsed.client_id, Some(42));
+        assert_eq!(parsed.vram_bytes, 1536 * 1024 * 1024);
+        assert_eq!(parsed.engine_ns, 987_654_321);
+
+        let xe = "drm-driver:\txe\ndrm-client-id:\t7\ndrm-resident-local0:\t204800 KiB\ndrm-engine-render:\t50000 us\n";
+        let parsed_xe = linux::parse_drm_fdinfo(xe).expect("intel xe fdinfo parsed");
+        assert_eq!(parsed_xe.vram_bytes, 204800 * 1024);
+        assert_eq!(parsed_xe.engine_ns, 50_000_000);
+    }
+
+    #[test]
+    fn capture_classification_keeps_loading_panes_starting_and_flags_real_dwm_fallback() {
+        assert_eq!(classify_capture(false, false, false, false, false), CaptureKind::Starting);
+        assert_eq!(classify_capture(false, false, false, true, false), CaptureKind::GpuShared);
+        assert_eq!(classify_capture(false, false, true, false, false), CaptureKind::DwmFallback);
+        assert_eq!(classify_capture(false, false, true, true, false), CaptureKind::DwmFallback);
+        assert_eq!(classify_capture(false, true, true, true, false), CaptureKind::GpuShared);
+        assert_eq!(classify_capture(false, true, false, true, true), CaptureKind::PixelCopy);
+        assert_eq!(classify_capture(true, true, true, true, false), CaptureKind::Starting);
+    }
+
+    #[test]
+    fn mixed_refresh_monitors_suppress_false_positive_uneven_fps_but_flag_real_drops() {
+        let sys = SystemPerf {
+            logical_cores: 16,
+            cpu_pct: 40.0,
+            gpu_pct: Some(60.0),
+            gpu_name: String::new(),
+            gpu_temp_c: None,
+            gpu_power_w: None,
+            ram_used_mib: 6000,
+            ram_total_mib: 32768,
+            vram_used_mib: 4200,
+            vram_budget_mib: 12000,
+            target_hz: 90,
+            cpu_history: Vec::new(),
+            gpu_history: Vec::new(),
+        };
+        let mut p1 = mk_copy(0, 90.0, 22.0, CaptureKind::GpuShared);
+        p1.monitor = 0;
+        p1.monitor_hz = 90;
+        let mut p2 = mk_copy(1, 60.0, 24.0, CaptureKind::GpuShared);
+        p2.monitor = 1;
+        p2.monitor_hz = 60;
+        assert!(diagnose_issues(&[p1.clone(), p2.clone()], &sys, DiagContext::default()).is_empty());
+
+        let mut p1_half = p1.clone();
+        p1_half.fps = 45.0;
+        p1_half.fps_1pct_low = 42.0;
+        let mut p2_half = p2.clone();
+        p2_half.fps = 30.0;
+        p2_half.fps_1pct_low = 28.0;
+        assert!(diagnose_issues(&[p1_half, p2_half], &sys, DiagContext::default()).is_empty());
+
+        let mut p2_slow = p2;
+        p2_slow.fps = 35.0;
+        p2_slow.fps_1pct_low = 32.0;
+        let issues = diagnose_issues(&[p1, p2_slow], &sys, DiagContext::default());
+        assert!(issues.iter().any(|i| i.title.contains("Uneven framerates")), "{issues:?}");
+    }
+}

@@ -90,6 +90,8 @@ pub(super) struct Pane {
     pub(super) last_cursor_gen: u32,
     /// Cached GPU texture for `draw.toast`.
     pub(super) toast_tex: Option<ToastTex>,
+    /// Cached GPU texture for `draw.hud`.
+    pub(super) hud_tex: Option<ToastTex>,
 }
 
 impl Default for Pane {
@@ -107,6 +109,7 @@ impl Default for Pane {
                 input: None,
                 accent: [0x5b, 0x8d, 0xef, 0xff],
                 toast: None,
+                hud: None,
                 preview: false,
             },
             opened: None,
@@ -117,6 +120,7 @@ impl Default for Pane {
             cursor_tex: None,
             last_cursor_gen: 0,
             toast_tex: None,
+            hud_tex: None,
         }
     }
 }
@@ -190,6 +194,7 @@ pub(super) fn reset_gpu(panes: &mut [Pane]) {
         p.failed_on = None;
         p.cursor_tex = None;
         p.toast_tex = None;
+        p.hud_tex = None;
     }
 }
 
@@ -436,6 +441,9 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
                     }
                     if d.toast.is_none() {
                         p.toast_tex = None;
+                    }
+                    if d.hud.is_none() {
+                        p.hud_tex = None;
                     }
                     p.draw = d.clone();
                 }

@@ -278,6 +278,9 @@ impl HostWindow {
         if let Some(t) = self.pane_toasts.get_mut(i) {
             *t = None;
         }
+        if let Some(h) = self.pane_huds.get_mut(i) {
+            *h = None;
+        }
         if self.confined == Some(i) {
             self.confined = None;
             unsafe { ClipCursor(std::ptr::null()) };
@@ -521,11 +524,28 @@ impl HostWindow {
         true
     }
 
+    /// Updates pane `i`'s top-left performance HUD bitmap; returns true if it changed.
+    pub fn set_pane_hud(&mut self, i: usize, hud: Option<Arc<crate::host::gpu::PaneToast>>) -> bool {
+        if self.pane_huds.len() <= i {
+            self.pane_huds.resize(i + 1, None);
+        }
+        let same = match (&self.pane_huds[i], &hud) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return false;
+        }
+        self.pane_huds[i] = hud;
+        true
+    }
+
     /// Tells the drawing thread where each copy's frames go and from what, and hides
     /// the thumbnails of the panes it draws (shows them again when it stops).
     pub fn push_panes(&mut self) {
         let Some(gpu) = self.gpu.as_ref() else { return };
-        let n = self.shown.len().max(self.surfaces.len()).max(self.display.len()).max(self.pane_toasts.len());
+        let n = self.shown.len().max(self.surfaces.len()).max(self.display.len()).max(self.pane_toasts.len()).max(self.pane_huds.len());
         let panes: Vec<PaneDraw> = (0..n)
             .map(|i| {
                 let (ring, surface, preview) = self.surfaces.get(i).cloned().unwrap_or((None, None, false));
@@ -551,7 +571,8 @@ impl HostWindow {
                 let input = self.pane_inputs.get(i).cloned().flatten();
                 let accent = crate::host::layout_studio::player_accent_rgba(i);
                 let toast = self.pane_toasts.get(i).cloned().flatten();
-                PaneDraw { dest, pane, uv, z, rotation, sharpen: self.upscale, ring, surface, input, accent, toast, preview }
+                let hud = self.pane_huds.get(i).cloned().flatten();
+                PaneDraw { dest, pane, uv, z, rotation, sharpen: self.upscale, ring, surface, input, accent, toast, hud, preview }
             })
             .collect();
         gpu.set(panes);

@@ -135,7 +135,7 @@ fn a_published_frame_is_drawn_and_released() {
     // Test window isn't shown on an interactive desktop (and may run on an isolated
     // non-input desktop where Present returns DXGI_STATUS_OCCLUDED).
     let gpu = Gpu::start_for_test(hwnd).expect("the drawing thread");
-    gpu.set(vec![PaneDraw { dest: PaneRect { x: 0, y: 0, width: 128, height: 64 }, pane: PaneRect { x: 0, y: 0, width: 128, height: 64 }, uv: FULL_UV, z: 0, rotation: 0, sharpen: true, ring: Some(ring.clone()), surface: Some(surface), input: None, accent: [0xff; 4], toast: None, preview: false }]);
+    gpu.set(vec![PaneDraw { dest: PaneRect { x: 0, y: 0, width: 128, height: 64 }, pane: PaneRect { x: 0, y: 0, width: 128, height: 64 }, uv: FULL_UV, z: 0, rotation: 0, sharpen: true, ring: Some(ring.clone()), surface: Some(surface), input: None, accent: [0xff; 4], toast: None, hud: None, preview: false }]);
     let start = std::time::Instant::now();
     while !(gpu.live(0) && ring.header().presents.load(Ordering::SeqCst) > 0) {
         assert!(start.elapsed().as_secs() < 10, "drawn within 10 s");
@@ -169,7 +169,7 @@ fn a_published_frame_is_drawn_and_released() {
     r.display = Display::SDR;
     let s2 = Arc::new(surface_again(&m));
     let mut pane = Pane::default();
-    pane.draw = PaneDraw { dest: PaneRect { x: 32, y: 16, width: 64, height: 32 }, pane: PaneRect { x: 32, y: 16, width: 64, height: 32 }, uv: FULL_UV, z: 0, rotation: 0, sharpen: true, ring: None, surface: Some(s2.clone()), input: None, accent: [0xff; 4], toast: None, preview: false };
+    pane.draw = PaneDraw { dest: PaneRect { x: 32, y: 16, width: 64, height: 32 }, pane: PaneRect { x: 32, y: 16, width: 64, height: 32 }, uv: FULL_UV, z: 0, rotation: 0, sharpen: true, ring: None, surface: Some(s2.clone()), input: None, accent: [0xff; 4], toast: None, hud: None, preview: false };
     pane.opened = r.open(&s2);
     assert!(pane.opened.is_some(), "the textures open on the window's device");
     let target_desc = TexDesc { width: 128, height: 64, mips: 1, array: 1, format: 87, samples: 1, quality: 0, usage: 0, bind: 0x20, cpu: 0, misc: 0 };
@@ -285,7 +285,7 @@ fn draw_for(r: &mut Renderer, sets: &[(SurfaceMsg, Vec<usize>)], format: u32, di
     r.params = None;
     let s = Arc::new(surface_again(&sets[set].0));
     let mut pane = Pane::default();
-    pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 16, height: 16 }, pane: PaneRect { x: 0, y: 0, width: 16, height: 16 }, uv: FULL_UV, z: 0, rotation: 0, sharpen: false, ring: None, surface: Some(s.clone()), input: None, accent: [0xff; 4], toast: None, preview: false };
+    pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 16, height: 16 }, pane: PaneRect { x: 0, y: 0, width: 16, height: 16 }, uv: FULL_UV, z: 0, rotation: 0, sharpen: false, ring: None, surface: Some(s.clone()), input: None, accent: [0xff; 4], toast: None, hud: None, preview: false };
     pane.opened = r.open(&s);
     assert!(pane.opened.is_some(), "set {set} opens");
     let desc = TexDesc { width: 16, height: 16, mips: 1, array: 1, format, samples: 1, quality: 0, usage: 0, bind: 0x20, cpu: 0, misc: 0 };
@@ -410,7 +410,7 @@ fn a_pixel_file_pane_is_uploaded_and_drawn() {
     let mut r = Renderer::new(hwnd, default_luid().expect("an adapter")).expect("a renderer");
     r.display = Display::SDR;
     let mut pane = Pane::default();
-    pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 16, height: 16 }, pane: PaneRect { x: 0, y: 0, width: 16, height: 16 }, uv: FULL_UV, z: 0, rotation: 0, sharpen: false, ring: None, surface: Some(s.clone()), input: None, accent: [0xff; 4], toast: None, preview: false };
+    pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 16, height: 16 }, pane: PaneRect { x: 0, y: 0, width: 16, height: 16 }, uv: FULL_UV, z: 0, rotation: 0, sharpen: false, ring: None, surface: Some(s.clone()), input: None, accent: [0xff; 4], toast: None, hud: None, preview: false };
     pane.opened = r.open(&s);
     let o = pane.opened.as_mut().expect("its texture");
     assert!(o.pixels);
@@ -520,7 +520,7 @@ fn cas_upscaling_sharpens_edges_and_can_be_disabled() {
     r.upload(pane.opened.as_mut().unwrap(), 0, 1);
 
     // Draw with CAS OFF (plain bilinear).
-    pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 32, height: 32 }, pane: PaneRect { x: 0, y: 0, width: 32, height: 32 }, uv: FULL_UV, z: 0, rotation: 0, sharpen: false, ring: None, surface: Some(s.clone()), input: None, accent: [0xff; 4], toast: None, preview: false };
+    pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 32, height: 32 }, pane: PaneRect { x: 0, y: 0, width: 32, height: 32 }, uv: FULL_UV, z: 0, rotation: 0, sharpen: false, ring: None, surface: Some(s.clone()), input: None, accent: [0xff; 4], toast: None, hud: None, preview: false };
     r.draw(rtv, std::slice::from_mut(&mut pane), &[Some((0, 0))]);
     let plain = read(&r, target, 32, 32);
 
@@ -583,7 +583,7 @@ fn unready_content_fence_falls_back_to_previous_slot_without_stalling() {
     assert!(!frames.is_null());
     let mut r = Renderer::new(hwnd, luid_of(surface.textures[0]).unwrap()).expect("renderer");
     let mut pane = Pane::default();
-    pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 32, height: 32 }, pane: PaneRect { x: 0, y: 0, width: 32, height: 32 }, uv: FULL_UV, z: 0, rotation: 0, sharpen: false, ring: Some(ring.clone()), surface: Some(surface.clone()), input: None, accent: [0xff; 4], toast: None, preview: false };
+    pane.draw = PaneDraw { dest: PaneRect { x: 0, y: 0, width: 32, height: 32 }, pane: PaneRect { x: 0, y: 0, width: 32, height: 32 }, uv: FULL_UV, z: 0, rotation: 0, sharpen: false, ring: Some(ring.clone()), surface: Some(surface.clone()), input: None, accent: [0xff; 4], toast: None, hud: None, preview: false };
     pane.opened = r.open(&surface);
     assert!(pane.opened.is_some());
 

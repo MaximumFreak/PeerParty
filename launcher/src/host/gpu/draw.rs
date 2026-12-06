@@ -96,6 +96,9 @@ impl Renderer {
                     drawn.push((i, slot));
                 }
             }
+            if panes[i].draw.hud.is_some() && stage.is_none() {
+                self.draw_pane_hud(&mut panes[i], stage);
+            }
             if panes[i].draw.toast.is_some() {
                 self.draw_pane_toast(&mut panes[i], stage);
             }
@@ -146,16 +149,43 @@ impl Renderer {
         Some(srv)
     }
 
+    /// Ensures `pane.hud_tex` matches `pane.draw.hud` and returns its SRV.
+    pub(super) fn sync_hud_tex(&self, pane: &mut Pane) -> Option<usize> {
+        let Some(hud) = pane.draw.hud.as_ref() else {
+            pane.hud_tex = None;
+            return None;
+        };
+        if let Some(cur) = pane.hud_tex.as_ref().filter(|c| Arc::ptr_eq(&c.src, hud)) {
+            return Some(cur.srv);
+        }
+        let (tex, srv) = self.upload_cursor_tex(hud.width, hud.height, &hud.bgra)?;
+        pane.hud_tex = Some(ToastTex { tex, srv, src: Arc::clone(hud) });
+        Some(srv)
+    }
+
+    /// Draws a pane's top-left performance HUD bitmap inside its pane rect in Layer 1.
+    pub(super) fn draw_pane_hud(&mut self, pane: &mut Pane, stage: Option<StageTransform>) {
+        let Some((tx, ty, tw, th)) = pane.draw.hud.as_ref().map(|t| (t.x, t.y, t.width, t.height)) else {
+            return;
+        };
+        let Some(srv) = self.sync_hud_tex(pane) else { return };
+        self.draw_pane_bitmap(pane.draw.pane, (tx, ty, tw, th), srv, stage);
+    }
+
     /// Draws a pane's corner toast inside its pane rect in Layer 1 (zoomed with `stage`
     /// and clipped to the pane so it never overlaps Shell UI or neighbouring panes).
     pub(super) fn draw_pane_toast(&mut self, pane: &mut Pane, stage: Option<StageTransform>) {
-        let pr = pane.draw.pane;
-        if pr.width == 0 || pr.height == 0 {
-            return;
-        }
         let Some((tx, ty, tw, th)) = pane.draw.toast.as_ref().map(|t| (t.x, t.y, t.width, t.height)) else {
             return;
         };
+        let Some(srv) = self.sync_toast_tex(pane) else { return };
+        self.draw_pane_bitmap(pane.draw.pane, (tx, ty, tw, th), srv, stage);
+    }
+
+    fn draw_pane_bitmap(&mut self, pr: PaneRect, (tx, ty, tw, th): (i32, i32, u32, u32), srv: usize, stage: Option<StageTransform>) {
+        if pr.width == 0 || pr.height == 0 {
+            return;
+        }
         let pane_clip = match stage {
             Some(st) => st.map_rect(pr),
             None => pr,
@@ -171,7 +201,6 @@ impl Renderer {
         if td.width == 0 || td.height == 0 {
             return;
         }
-        let Some(srv) = self.sync_toast_tex(pane) else { return };
         let ctx = self.ctx;
         let toast_params = PaneParams {
             input: 1,

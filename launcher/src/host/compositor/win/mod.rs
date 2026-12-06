@@ -234,6 +234,7 @@ pub struct HostWindow {
     pane_inputs: Vec<Option<Arc<crate::host::input_hub::InputMapping>>>,
     /// Per copy: corner toast bitmap drawn inside its pane in Layer 1.
     pane_toasts: Vec<Option<Arc<crate::host::gpu::PaneToast>>>,
+    pane_huds: Vec<Option<Arc<crate::host::gpu::PaneToast>>>,
     hidden_for_minimize: bool,
     icon_big: HICON,
     icon_small: HICON,
@@ -345,6 +346,7 @@ impl HostWindow {
             surfaces: Vec::new(),
             pane_inputs: Vec::new(),
             pane_toasts: Vec::new(),
+            pane_huds: Vec::new(),
             hidden_for_minimize: false,
             // Ownership of game icons transferred to `shell_win` so they are destroyed
             // safely only after PeerParty's own icons are restored.
@@ -455,6 +457,7 @@ impl HostWindow {
             surfaces: Vec::new(),
             pane_inputs: Vec::new(),
             pane_toasts: Vec::new(),
+            pane_huds: Vec::new(),
             hidden_for_minimize: false,
             icon_big,
             icon_small,

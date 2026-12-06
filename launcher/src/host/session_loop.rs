@@ -663,6 +663,7 @@ impl SessionHost {
             self.release_pads(i);
         }
         self.frame_toasts();
+        self.frame_perf_hud();
         let open: Vec<bool> = (0..self.panes.len()).map(|i| self.pane_blocked_by_ui(i)).collect();
         let pads_held: Vec<bool> = self.panes.iter().map(|p| !p.visible && p.nav.pads_held.is_some()).collect();
         // The keyboard and mouse are the focused player's only while the session is in
@@ -859,6 +860,7 @@ impl SessionHost {
         // screen changes, so the keys seemed to do nothing).
         let mut keyed: Option<usize> = None;
         let mut toggle_studio = false;
+        let mut cycle_hud = false;
         let ours = c.hwnd() != 0 && desktop::in_front(std::process::id());
         let held = ours || self.instances.iter().any(|i| i.in_front());
         let chord = held && ctrl_alt(down);
@@ -908,6 +910,9 @@ impl SessionHost {
                                 }
                             }
                         }
+                    }
+                    25 => {
+                        cycle_hud = true;
                     }
                     n => {
                         let i = (n - 2) % 9;
@@ -966,6 +971,20 @@ impl SessionHost {
             self.update_capture();
             self.redraw_all();
             self.close_hidden_overlays();
+        }
+        if cycle_hud {
+            let next = perf::PerfHudMode::from_pref(&self.prefs.perf_hud).next();
+            self.prefs.perf_hud = next.as_pref().into();
+            self.save_prefs();
+            self.perf_hud_at = None;
+            let text = format!("session: Ctrl+Alt+P cycled performance HUD to {}", next.as_pref());
+            self.cur().send(&HostMsg::Note { text });
+            if self.prefs.toasts {
+                self.panes[self.focus].overlay.toast(
+                    crate::t!("perf.hud_title"),
+                    crate::t!("perf.toast_hud_mode", mode = next.label()),
+                );
+            }
         }
         if toggle_studio {
             if self.shell_ui.is_visible() {

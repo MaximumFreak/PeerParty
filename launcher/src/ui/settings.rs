@@ -599,6 +599,8 @@ fn take_resettable(p: &mut Prefs, from: &Prefs) {
     p.toasts = from.toasts;
     p.effects = from.effects;
     p.haptics = from.haptics;
+    p.perf_hud = from.perf_hud.clone();
+    p.perf_hud_graph = from.perf_hud_graph;
 }
 
 #[cfg(test)]

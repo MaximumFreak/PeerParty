@@ -295,6 +295,8 @@ pub struct SessionLook {
     pub render_scale: u8,
     pub upscale: bool,
     pub fps: crate::launch::FpsCap,
+    pub vram_budget: bool,
+    pub cpu_balance: bool,
     pub total_count: usize,
     /// Configured input mode for every planned slot `0..total_count` so pre-seating and
     /// pins are known before staggered copies finish launching.
@@ -352,6 +354,10 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
     host.pixels = look.pixels;
     host.sync_frames = look.sync;
     host.fps_cap = look.fps;
+    host.vram_budget_at_launch = look.vram_budget;
+    host.vram_budget_saved = look.vram_budget;
+    host.cpu_balance_at_launch = look.cpu_balance;
+    host.cpu_balance_live = look.cpu_balance;
     host.stagger = look.stagger;
     if let Some(sp) = spawner {
         let start = host.instances.len() as u32;

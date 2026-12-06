@@ -147,6 +147,19 @@ pub fn apply_cpu_sets(process: HANDLE, ids: &[u32]) -> bool {
     unsafe { set(process, ids.as_ptr(), ids.len() as u32) != 0 }
 }
 
+/// Clears any preferred CPU Sets on `process` so Windows schedules threads across all cores.
+pub fn clear_cpu_sets(process: HANDLE) -> bool {
+    if process.is_null() {
+        return false;
+    }
+    type SetFn = unsafe extern "system" fn(HANDLE, *const u32, u32) -> i32;
+    let Some(f) = kernel32_proc(c"SetProcessDefaultCpuSets") else {
+        return false;
+    };
+    let set: SetFn = unsafe { std::mem::transmute(f) };
+    unsafe { set(process, std::ptr::null(), 0) != 0 }
+}
+
 /// Logical core count reported to each copy (`PEERPARTY_CPU_CORES`) so engines don't spawn
 /// `instances * total_logical` worker threads. Keeps at least 4 logical cores per copy up to
 /// 4 copies, and relaxes the floor to 2 cores for 5+ copies so 8-16 copies don't oversubscribe

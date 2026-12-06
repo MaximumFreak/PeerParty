@@ -91,6 +91,8 @@ impl SessionHost {
                     sync_field!(glyphs);
                     sync_field!(hotkeys);
                     sync_field!(toasts);
+                    sync_field!(perf_hud);
+                    sync_field!(perf_hud_graph);
 
                     self.file_seen = crate::ui::store::Settings::modified();
                     self.file_prefs = after.clone();
@@ -301,6 +303,7 @@ impl SessionHost {
                 }
                 ShellAction::SetSync(mode) => self.apply_studio_action(StudioAction::SetSync(mode)),
                 ShellAction::SetFpsCap(cap) => {
+                    self.pane_fps_caps.clear();
                     self.fps_cap = if cap == 0 {
                         crate::launch::FpsCap::Display
                     } else {
@@ -324,10 +327,195 @@ impl SessionHost {
                 ShellAction::SetRenderScale(pct) => {
                     if let Some(c) = self.compositor.as_mut() {
                         let up = c.upscale();
+                        c.clear_pane_render_scales();
                         c.set_quality(pct, up);
                     }
                     self.panes_stale = true;
-                    self.toast_other_monitors("Render scale updated", format!("{pct}%"));
+                    self.cur().send(&HostMsg::Note { text: format!("session: resolution scale set to {pct}% for all players") });
+                    self.toast_other_monitors("Resolution scale updated", format!("{pct}%"));
+                }
+                ShellAction::SetPaneRenderScale { index, scale } => {
+                    if let Some(c) = self.compositor.as_mut() {
+                        c.set_pane_render_scale(index, scale);
+                    }
+                    self.panes_stale = true;
+                    let lbl = match scale {
+                        Some(p) => format!("{p}%"),
+                        None => format!("Auto ({}%)", self.compositor.as_ref().map_or(100, CompositorWindow::render_scale)),
+                    };
+                    self.cur().send(&HostMsg::Note {
+                        text: format!("session: P{} resolution scale set to {lbl}", index + 1),
+                    });
+                    self.shell_ui.show_toast(
+                        crate::t!("perf.toast_pane_scale", n = index + 1, scale = lbl),
+                        crate::ui::theme::ACCENT_HI,
+                    );
+                }
+                ShellAction::SetPaneFpsCap { index, cap } => {
+                    if self.pane_fps_caps.len() <= index {
+                        self.pane_fps_caps.resize(index + 1, None);
+                    }
+                    self.pane_fps_caps[index] = cap.filter(|&c| c > 0).map(|c| c.clamp(15, 240));
+                    self.sync_all_fps_caps();
+                    let lbl = match self.pane_fps_caps[index] {
+                        Some(fps) => format!("{fps} FPS"),
+                        None => "Auto".to_string(),
+                    };
+                    self.cur().send(&HostMsg::Note {
+                        text: format!("session: P{} FPS cap set to {lbl}", index + 1),
+                    });
+                    self.shell_ui.show_toast(
+                        crate::t!("perf.toast_pane_fps", n = index + 1, cap = lbl),
+                        crate::ui::theme::ACCENT_HI,
+                    );
+                }
+                ShellAction::SetVramBudget(on) => {
+                    self.vram_budget_saved = on;
+                    let key = self.key.clone();
+                    crate::ui::store::Settings::update(|s| {
+                        s.games.entry(key).or_default().split_no_vram_budget = !on;
+                    });
+                    self.cur().send(&HostMsg::Note {
+                        text: format!(
+                            "session: Share GPU memory budget saved as {} (takes effect on next session restart)",
+                            if on { "on" } else { "off" }
+                        ),
+                    });
+                    self.shell_ui.show_toast(
+                        crate::t!("perf.toast_vram_saved"),
+                        crate::ui::theme::WARN,
+                    );
+                }
+                ShellAction::SetCpuBalance(on) => {
+                    self.cpu_balance_live = on;
+                    let key = self.key.clone();
+                    crate::ui::store::Settings::update(|s| {
+                        s.games.entry(key).or_default().split_no_cpu_balance = !on;
+                    });
+                    let count = perf::apply_cpu_balance_live(&self.instances, on);
+                    self.cur().send(&HostMsg::Note {
+                        text: format!(
+                            "session: Balance CPU cores {} (applied core affinity live to {count} copies; worker thread cap applies on restart)",
+                            if on { "enabled" } else { "disabled" }
+                        ),
+                    });
+                    let msg = if on {
+                        crate::t!("perf.toast_cpu_on")
+                    } else {
+                        crate::t!("perf.toast_cpu_off")
+                    };
+                    self.shell_ui.show_toast(msg, crate::ui::theme::GOOD);
+                }
+                ShellAction::SetPriorityBoost(on) => {
+                    self.priority_boost = on;
+                    let count = perf::apply_priority_boost_live(&self.instances, on);
+                    self.cur().send(&HostMsg::Note {
+                        text: format!(
+                            "session: game process priority boost {} ({count} copies updated live)",
+                            if on { "enabled" } else { "restored to normal" }
+                        ),
+                    });
+                    let msg = if on {
+                        crate::t!("perf.toast_priority_on")
+                    } else {
+                        crate::t!("perf.toast_priority_off")
+                    };
+                    self.shell_ui.show_toast(msg, crate::ui::theme::GOOD);
+                }
+                ShellAction::SetPerfHudMode(mode) => {
+                    self.prefs.perf_hud = mode.as_pref().into();
+                    self.save_prefs();
+                    self.perf_hud_at = None;
+                    self.cur().send(&HostMsg::Note {
+                        text: format!("session: in-game performance HUD set to {}", mode.as_pref()),
+                    });
+                    self.shell_ui.show_toast(
+                        crate::t!("perf.toast_hud_mode", mode = mode.label()),
+                        crate::ui::theme::ACCENT_HI,
+                    );
+                }
+                ShellAction::SetPerfHudGraph(on) => {
+                    self.prefs.perf_hud_graph = on;
+                    self.save_prefs();
+                    self.perf_hud_at = None;
+                }
+                ShellAction::ApplyPerfPreset(preset) => {
+                    use perf::PerfPreset;
+                    let mut follow = Vec::new();
+                    match preset {
+                        PerfPreset::Native => {
+                            follow.push(ShellAction::SetSync(StudioSync::Full));
+                            follow.push(ShellAction::SetFpsCap(0));
+                            follow.push(ShellAction::SetRenderScale(100));
+                            follow.push(ShellAction::SetUpscale(true));
+                        }
+                        PerfPreset::Balanced => {
+                            follow.push(ShellAction::SetSync(StudioSync::Full));
+                            follow.push(ShellAction::SetFpsCap(0));
+                            follow.push(ShellAction::SetRenderScale(85));
+                            follow.push(ShellAction::SetUpscale(true));
+                        }
+                        PerfPreset::Performance => {
+                            follow.push(ShellAction::SetSync(StudioSync::Full));
+                            follow.push(ShellAction::SetFpsCap(60));
+                            follow.push(ShellAction::SetRenderScale(75));
+                            follow.push(ShellAction::SetUpscale(true));
+                            if !self.priority_boost {
+                                follow.push(ShellAction::SetPriorityBoost(true));
+                            }
+                        }
+                        PerfPreset::Quiet => {
+                            follow.push(ShellAction::SetSync(StudioSync::Half));
+                            follow.push(ShellAction::SetRenderScale(65));
+                            follow.push(ShellAction::SetUpscale(true));
+                        }
+                    }
+                    self.pane_fps_caps.clear();
+                    self.apply_shell_actions(follow);
+                    self.shell_ui.show_toast(
+                        crate::t!("perf.toast_preset", preset = preset.label()),
+                        crate::ui::theme::GOOD,
+                    );
+                }
+                ShellAction::ApplyPerfFix(fix) => {
+                    use perf::PerfFix;
+                    let follow = match fix {
+                        PerfFix::LockSharedFps(fps) => {
+                            self.pane_fps_caps.clear();
+                            vec![ShellAction::SetFpsCap(fps)]
+                        }
+                        PerfFix::SetRenderScale(pct) => vec![ShellAction::SetRenderScale(pct), ShellAction::SetUpscale(true)],
+                        PerfFix::SetHalfRefresh => {
+                            self.pane_fps_caps.clear();
+                            vec![ShellAction::SetSync(StudioSync::Half)]
+                        }
+                        PerfFix::EnableVramBudget => vec![ShellAction::SetVramBudget(true)],
+                        PerfFix::EnableCpuBalance => vec![ShellAction::SetCpuBalance(true)],
+                        PerfFix::EnablePriorityBoost => vec![ShellAction::SetPriorityBoost(true)],
+                    };
+                    self.apply_shell_actions(follow);
+                }
+                ShellAction::SavePerfDefaults => {
+                    let key = self.key.clone();
+                    let sync_on = self.sync_frames;
+                    let fps = self.fps_cap;
+                    let scale = self.compositor.as_ref().map_or(100, CompositorWindow::render_scale);
+                    let upscale = self.compositor.as_ref().is_none_or(CompositorWindow::upscale);
+                    let vram_on = self.vram_budget_saved;
+                    let cpu_on = self.cpu_balance_live;
+                    crate::ui::store::Settings::update(|s| {
+                        let g = s.games.entry(key).or_default();
+                        g.split_no_sync = !sync_on;
+                        g.split_fps = fps;
+                        g.split_render_scale = scale;
+                        g.split_no_upscale = !upscale;
+                        g.split_no_vram_budget = !vram_on;
+                        g.split_no_cpu_balance = !cpu_on;
+                    });
+                    self.cur().send(&HostMsg::Note {
+                        text: format!("session: saved performance settings as game defaults (scale={scale}%, upscale={upscale}, sync={sync_on})"),
+                    });
+                    self.shell_ui.show_toast(crate::t!("perf.toast_saved_defaults"), crate::ui::theme::GOOD);
                 }
                 ShellAction::CopyRoomCode(code) => {
                     self.cur().send(&HostMsg::Copy { text: code });

@@ -57,6 +57,7 @@ pub(crate) mod layout_studio;
 mod overlay_render;
 pub(crate) mod pad;
 pub(crate) mod perf;
+pub(crate) mod perf_hud;
 pub(crate) mod shell_ui;
 pub(crate) mod wgi_pads;
 pub mod pipe;
@@ -177,14 +178,16 @@ const HOTKEY_OWNERS: [(&str, &str); 4] = [("steam", "Steam"), ("epic", "Epic"), 
 /// A split-screen session's keys, with Ctrl+Alt held while its window or a copy is in
 /// front: L the next layout, Z the focused copy on the whole window, 1 to 9 and 0 (the
 /// number row's, then the number pad's) the focus to copies 1–10, E the live Layout
-/// Studio, and `[` / `]` to step focus across all copies (including 11–16).
-const SESSION_KEYS: [i32; 25] = [
+/// Studio, `[` / `]` to step focus across all copies (including 11–16), and P to cycle
+/// the in-game performance HUD.
+const SESSION_KEYS: [i32; 26] = [
     0x4C, 0x5A,
     0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39,
     0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69,
     0x45,
     0x30, 0x60,
     0xDB, 0xDD,
+    0x50,
 ];
 
 /// Smart ready-gate launch staggering timings: wait for the previous copy to create its
@@ -532,8 +535,25 @@ struct SessionHost {
     /// Hook messages queued until the Unified Shell finishes closing and releases input capture
     /// (e.g. `HostMsg::Paste` or code-invite `HostMsg::Accept` that type keys into the game).
     pending_after_shell_close: Vec<(usize, HostMsg)>,
-    /// Live ~2 Hz performance telemetry & issue detector for the `Performance` tab.
+    /// Live ~2 Hz performance telemetry & issue detector for the `Performance` tab and HUD.
     perf: perf::PerfMonitor,
+    /// Host-side 2 Hz software rasterizer for the optional In-Game Performance HUD.
+    perf_hud_renderer: perf_hud::HudRenderer,
+    /// Timestamp of the last in-game HUD bitmap push (throttled to 2 Hz, zero work when Off).
+    perf_hud_at: Option<Instant>,
+    /// True when any pane currently has a live in-game HUD bitmap attached (so turning Off clears once).
+    #[cfg(windows)]
+    perf_hud_pushed: bool,
+    /// Per-player FPS cap overrides (`None` = inherit global `fps_cap`).
+    pane_fps_caps: Vec<Option<u16>>,
+    /// Whether `Share GPU memory budget` was active at session launch vs saved for next launch.
+    vram_budget_at_launch: bool,
+    vram_budget_saved: bool,
+    /// Whether `Balance CPU cores` was active at launch vs live affinity state.
+    cpu_balance_at_launch: bool,
+    cpu_balance_live: bool,
+    /// Live process priority + Windows EcoQoS opt-out boost across running copies.
+    priority_boost: bool,
     /// Cached per-monitor refresh rates (indexed by compositor monitor) refreshed at most every 5s.
     monitor_refresh_hz: Vec<u32>,
     monitor_refresh_at: Option<Instant>,
@@ -641,6 +661,16 @@ impl SessionHost {
             shell_unfocused: false,
             pending_after_shell_close: Vec::new(),
             perf: perf::PerfMonitor::default(),
+            perf_hud_renderer: perf_hud::HudRenderer::default(),
+            perf_hud_at: None,
+            #[cfg(windows)]
+            perf_hud_pushed: false,
+            pane_fps_caps: Vec::new(),
+            vram_budget_at_launch: true,
+            vram_budget_saved: true,
+            cpu_balance_at_launch: true,
+            cpu_balance_live: true,
+            priority_boost: false,
             monitor_refresh_hz: Vec::new(),
             monitor_refresh_at: None,
             audio: AudioMixer::new(),
@@ -734,12 +764,30 @@ impl SessionHost {
         self.compositor.as_ref().map_or(60, |c| c.pane_refresh_hz(i))
     }
 
+    /// Builds diagnostic context flags for `PerfMonitor::sample`.
+    pub(super) fn diag_context(&self) -> perf::DiagContext {
+        perf::DiagContext {
+            vram_budget_on: self.vram_budget_saved,
+            cpu_balance_on: self.cpu_balance_live,
+            priority_boost_on: self.priority_boost,
+            render_scale: self.compositor.as_ref().map_or(100, CompositorWindow::render_scale),
+        }
+    }
+
+    /// Effective FPS cap for copy `i` (per-player override if set, else global `self.fps_cap`).
+    pub(super) fn effective_fps_cap_for(&self, i: usize) -> crate::launch::FpsCap {
+        match self.pane_fps_caps.get(i).copied().flatten() {
+            Some(fps) if fps > 0 => crate::launch::FpsCap::Fixed(fps.clamp(15, 240)),
+            _ => self.fps_cap,
+        }
+    }
+
     /// Re-applies the active FPS cap / VSync divisor to every running copy using its
-    /// hosting monitor's current refresh rate.
+    /// per-player override (when set) and hosting monitor's current refresh rate.
     pub(super) fn sync_all_fps_caps(&self) {
         for (i, inst) in self.instances.iter().enumerate() {
             if !inst.gone {
-                inst.set_fps_cap(self.fps_cap, self.sync_frames, self.pane_refresh_hz(i));
+                inst.set_fps_cap(self.effective_fps_cap_for(i), self.sync_frames, self.pane_refresh_hz(i));
             }
         }
     }

@@ -78,6 +78,8 @@ pub struct CompositorWindow {
     slots: Vec<PaneSlot>,
     /// Virtual render resolution percentage (`50..=100`; `100` = native pane size).
     render_scale: u8,
+    /// Optional per-player resolution scale overrides (`None` = inherit global `render_scale`).
+    pane_render_scales: Vec<Option<u8>>,
     /// Apply CAS sharpening in the GPU compositor when scaling a pane up.
     upscale: bool,
     /// Current VSync interval propagated to all outputs (including newly opened ones).
@@ -111,6 +113,8 @@ pub struct CompositorWindow {
     cached_surfaces: Vec<(Option<Arc<crate::host::gpu::RingBlock>>, Option<Arc<crate::host::gpu::SharedSurface>>)>,
     #[cfg(windows)]
     pane_toasts: Vec<Option<Arc<crate::host::gpu::PaneToast>>>,
+    #[cfg(windows)]
+    pane_huds: Vec<Option<Arc<crate::host::gpu::PaneToast>>>,
     #[cfg(unix)]
     outputs: Vec<Option<crate::host::x11::LinuxWindow>>,
     #[cfg(unix)]
@@ -151,6 +155,7 @@ impl CompositorWindow {
             panes: Vec::new(),
             slots: Vec::new(),
             render_scale: 100,
+            pane_render_scales: Vec::new(),
             upscale: true,
             sync_interval: 1,
             dwm_mode: false,
@@ -169,6 +174,8 @@ impl CompositorWindow {
             cached_surfaces: Vec::new(),
             #[cfg(windows)]
             pane_toasts: Vec::new(),
+            #[cfg(windows)]
+            pane_huds: Vec::new(),
             #[cfg(unix)]
             outputs: (0..n_mon).map(|_| None).collect(),
             #[cfg(unix)]
@@ -189,6 +196,29 @@ impl CompositorWindow {
     /// Current quality & pacing getters (used by the live Performance tab).
     pub fn render_scale(&self) -> u8 {
         self.render_scale
+    }
+
+    /// Effective resolution scale (`50..=100`) for copy `i` (per-player override or global).
+    pub fn pane_render_scale(&self, i: usize) -> u8 {
+        self.pane_render_scales.get(i).copied().flatten().unwrap_or(self.render_scale)
+    }
+
+    /// Explicit per-player resolution scale override for copy `i` (`None` = follows global).
+    pub fn pane_render_scale_override(&self, i: usize) -> Option<u8> {
+        self.pane_render_scales.get(i).copied().flatten()
+    }
+
+    /// Sets or clears copy `i`'s per-player resolution scale (`Some(50..=100)` or `None` = follow global).
+    pub fn set_pane_render_scale(&mut self, i: usize, scale: Option<u8>) {
+        if self.pane_render_scales.len() <= i {
+            self.pane_render_scales.resize(i + 1, None);
+        }
+        self.pane_render_scales[i] = scale.map(|s| if s == 0 || s >= 100 { 100 } else { s.clamp(50, 100) });
+    }
+
+    /// Clears all per-player resolution scale overrides so every player follows the global scale.
+    pub fn clear_pane_render_scales(&mut self) {
+        self.pane_render_scales.clear();
     }
 
     pub fn upscale(&self) -> bool {
@@ -236,6 +266,39 @@ impl CompositorWindow {
             && self.stage_monitor == Some(m)
             && let Some(wh) = self.outputs.get_mut(hm).and_then(Option::as_mut)
             && wh.set_pane_toast(i, toast)
+        {
+            wh.push_panes();
+        }
+    }
+
+    /// Sets or clears pane `i`'s top-left GPU performance HUD (drawn in Layer 1 during live play).
+    #[cfg(windows)]
+    pub fn set_pane_hud(&mut self, i: usize, hud: Option<Arc<crate::host::gpu::PaneToast>>) {
+        if self.pane_huds.len() <= i {
+            self.pane_huds.resize(i + 1, None);
+        }
+        let same = match (&self.pane_huds[i], &hud) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        self.pane_huds[i] = hud.clone();
+        let m = self.pane_monitor(i);
+        let hosting_other = self.stage_host_monitor == Some(m) && self.stage_monitor.is_some_and(|sm| sm != m);
+        if !hosting_other
+            && let Some(w) = self.outputs.get_mut(m).and_then(Option::as_mut)
+            && w.set_pane_hud(i, hud.clone())
+        {
+            w.push_panes();
+        }
+        if let Some(hm) = self.stage_host_monitor
+            && hm != m
+            && self.stage_monitor == Some(m)
+            && let Some(wh) = self.outputs.get_mut(hm).and_then(Option::as_mut)
+            && wh.set_pane_hud(i, hud)
         {
             wh.push_panes();
         }
@@ -898,7 +961,7 @@ impl CompositorWindow {
         } else {
             slot.aspect.size_for(pane, slot.fit, mb.width, mb.height)
         };
-        Some(peerparty_protocol::session::scale_dimensions(w, h, self.render_scale))
+        Some(peerparty_protocol::session::scale_dimensions(w, h, self.pane_render_scale(i)))
     }
 
     /// Pane `i` on the virtual desktop, as its copy is told it (`told_panes`).

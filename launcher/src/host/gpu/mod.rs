@@ -284,6 +284,8 @@ pub struct PaneDraw {
     pub accent: [u8; 4],
     /// Optional per-pane corner toast drawn inside this pane in Layer 1 (under Shell UI).
     pub toast: Option<Arc<PaneToast>>,
+    /// Optional per-pane top-left performance HUD drawn inside this pane in Layer 1.
+    pub hud: Option<Arc<PaneToast>>,
     /// True when borrowing another monitor's pane for cross-monitor Live Stage preview:
     /// never mutates ring ownership flags (`FLAG_COMPOSITOR_LIVE`/`FLAG_HIDDEN`/`stop_reading`/`presented`/release fence).
     pub preview: bool,
@@ -311,6 +313,11 @@ impl PartialEq for PaneDraw {
             (None, None) => true,
             _ => false,
         };
+        let same_hud = match (&self.hud, &o.hud) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
         self.dest == o.dest
             && self.pane == o.pane
             && self.uv == o.uv
@@ -323,6 +330,7 @@ impl PartialEq for PaneDraw {
             && same_surface
             && same_input
             && same_toast
+            && same_hud
     }
 }
 
