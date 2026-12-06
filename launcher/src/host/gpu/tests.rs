@@ -740,6 +740,7 @@ fn set_failed_tracks_per_pane_and_device_failure_states() {
         target_size_override: std::sync::atomic::AtomicU64::new(0),
         composition_active: AtomicBool::new(false),
         hold_frame: AtomicBool::new(false),
+        instant_present: AtomicBool::new(false),
         quit: AtomicBool::new(false),
     };
     let dummy = Arc::new(SharedSurface {
@@ -807,6 +808,7 @@ fn atomic_underlay_with_size_override_clears_hold_and_updates_size() {
         target_size_override: std::sync::atomic::AtomicU64::new(0),
         composition_active: AtomicBool::new(true),
         hold_frame: AtomicBool::new(true),
+        instant_present: AtomicBool::new(false),
         quit: AtomicBool::new(false),
     });
     let gpu = Gpu {
@@ -823,6 +825,7 @@ fn atomic_underlay_with_size_override_clears_hold_and_updates_size() {
         Some((3440, 1440)),
     );
     assert!(!shared.hold_frame.load(Ordering::Acquire));
+    assert!(shared.instant_present.load(Ordering::Acquire));
     assert_eq!(unpack_size_override(shared.target_size_override.load(Ordering::Acquire)), Some((3440, 1440)));
     assert_eq!(shared.ui.lock().unwrap().rev, 1);
 

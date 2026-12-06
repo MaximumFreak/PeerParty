@@ -398,6 +398,10 @@ struct Shared {
     /// When true (during `reset_for_launcher`), hold the last presented frame instead of
     /// clearing to black when `panes.is_empty() && !has_ui`.
     hold_frame: AtomicBool,
+    /// One-shot hint to present the next DirectComposition frame with `sync_interval = 0`
+    /// (`Present(0, 0)` + `Commit()`) so a VSync-aligned fullscreen morph commits the new
+    /// surface and `SetWindowPos` within the same DWM composition frame.
+    instant_present: AtomicBool,
     quit: AtomicBool,
 }
 
@@ -483,6 +487,7 @@ impl Gpu {
             target_size_override: std::sync::atomic::AtomicU64::new(0),
             composition_active: AtomicBool::new(false),
             hold_frame: AtomicBool::new(false),
+            instant_present: AtomicBool::new(false),
             quit: AtomicBool::new(false),
         });
         let (frames, wake) = (Arc::new(Handle(frames)), Arc::new(WakeHandle(wake)));
@@ -602,6 +607,7 @@ impl Gpu {
         }
         ui.rev = ui.rev.wrapping_add(1);
         self.shared.target_size_override.store(pack_size_override(size_override), Ordering::Release);
+        self.shared.instant_present.store(true, Ordering::Release);
         self.shared.hold_frame.store(false, Ordering::Release);
         drop(ui);
         unsafe { SetEvent(self.wake.0) };
@@ -754,9 +760,16 @@ impl Gpu {
     /// past `after`, ensuring seamless zero-flash window handoffs.
     #[allow(dead_code)]
     pub fn wait_for_present(&self, after: u64, timeout: std::time::Duration) {
-        let deadline = std::time::Instant::now() + timeout;
+        let start = std::time::Instant::now();
+        let deadline = start + timeout;
         while self.shared.presented_rev.load(Ordering::Acquire) <= after && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(2));
+            // Yield briefly during the first 4 ms so a VSync-aligned instant Present wakes
+            // in sub-millisecond time instead of burning a full 15.6 ms OS timer tick.
+            if start.elapsed() < std::time::Duration::from_millis(4) {
+                std::thread::yield_now();
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
         }
     }
 
@@ -768,7 +781,8 @@ impl Gpu {
         use windows_sys::Win32::Foundation::RECT;
         use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, IsIconic, MSG, PM_NOREMOVE, PeekMessageW};
         let want = if size.0 > 0 && size.1 > 0 { ((size.0 as u64) << 32) | (size.1 as u64) } else { 0 };
-        let deadline = std::time::Instant::now() + timeout;
+        let start = std::time::Instant::now();
+        let deadline = start + timeout;
         while std::time::Instant::now() < deadline {
             if unsafe { IsIconic(hwnd) } != 0 {
                 break;
@@ -801,7 +815,13 @@ impl Gpu {
                     }
                 }
             }
-            std::thread::sleep(std::time::Duration::from_millis(2));
+            // Yield briefly during the first 4 ms so a VSync-aligned instant Present wakes
+            // in sub-millisecond time instead of burning a full 15.6 ms OS timer tick.
+            if start.elapsed() < std::time::Duration::from_millis(4) {
+                std::thread::yield_now();
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
         }
     }
 }

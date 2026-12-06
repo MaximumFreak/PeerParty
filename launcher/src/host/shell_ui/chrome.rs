@@ -232,6 +232,7 @@ impl ShellUi {
         let top_y = (ease - 1.0) * TOP_BAR_H;
         egui::Area::new(egui::Id::unique("shell-top-bar"))
             .order(egui::Order::Foreground)
+            .fade_in(false)
             .interactable(self.opening)
             .fixed_pos(pos2(0.0, top_y))
             .show(ui.ctx(), |ui| {
@@ -347,6 +348,7 @@ impl ShellUi {
                 let mut outcome = crate::ui::EmbeddedLibraryOutcome::default();
                 egui::Area::new(egui::Id::unique("shell-library-embedded"))
                     .order(egui::Order::Middle)
+                    .fade_in(false)
                     .interactable(self.opening)
                     .fixed_pos(rect.min)
                     .show(ui.ctx(), |ui| {
@@ -394,6 +396,7 @@ impl ShellUi {
                 let mut updated_prefs = None;
                 egui::Area::new(egui::Id::unique("shell-players-panel"))
                     .order(egui::Order::Middle)
+                    .fade_in(false)
                     .interactable(self.opening)
                     .fixed_pos(panel_rect.min)
                     .show(ui.ctx(), |ui| {
@@ -436,6 +439,7 @@ impl ShellUi {
                 let mut updated_prefs = None;
                 egui::Area::new(egui::Id::unique(("shell-embedded-panel", ShellTab::Settings as u8)))
                     .order(egui::Order::Middle)
+                    .fade_in(false)
                     .interactable(self.opening)
                     .fixed_pos(panel_rect.min)
                     .show(ui.ctx(), |ui| {
@@ -475,6 +479,7 @@ impl ShellUi {
                 );
                 egui::Area::new(egui::Id::unique(("shell-side-panel", self.tab as u8)))
                     .order(egui::Order::Middle)
+                    .fade_in(false)
                     .interactable(self.opening)
                     .fixed_pos(panel_rect.min)
                     .show(ui.ctx(), |ui| {
@@ -543,6 +548,7 @@ impl ShellUi {
             && self.confirm_close_btn_id.is_some_and(|id| ui.ctx().memory(|m| m.focused()) == Some(id));
         egui::Area::new(egui::Id::unique("shell-bottom-bar"))
             .order(egui::Order::Foreground)
+            .fade_in(false)
             .interactable(false)
             .fixed_pos(pos2(0.0, bot_y))
             .show(ui.ctx(), |ui| {
