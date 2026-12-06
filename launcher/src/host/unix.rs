@@ -14,8 +14,8 @@ pub mod input {
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub enum Input {
         Key { vk: u32, down: bool },
-        Move { dx: i32, dy: i32 },
         #[allow(dead_code)]
+        Move { dx: i32, dy: i32 },
         Pos { x: i32, y: i32 },
         Button { left: bool, down: bool },
         Wheel(f32),
@@ -112,6 +112,7 @@ pub mod input {
         }
     }
 
+    #[allow(dead_code)]
     pub fn push_move(dx: i32, dy: i32) {
         if !is_captured() || (dx == 0 && dy == 0) {
             return;
@@ -124,6 +125,22 @@ pub mod input {
             }
             if q.len() < 512 {
                 q.push(Input::Move { dx, dy });
+            }
+        }
+    }
+
+    pub fn push_pos(x: i32, y: i32) {
+        if !is_captured() {
+            return;
+        }
+        if let Ok(mut q) = QUEUE.lock() {
+            if let Some(Input::Pos { x: px, y: py }) = q.last_mut() {
+                *px = x;
+                *py = y;
+                return;
+            }
+            if q.len() < 512 {
+                q.push(Input::Pos { x, y });
             }
         }
     }
@@ -194,10 +211,15 @@ pub mod gamebar {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::input;
+
+    static INPUT_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn capture_monitor_scopes_pointer_events() {
+        let _guard = INPUT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         input::set_capture_monitor(None);
         assert!(input::accepts_pointer_from(0));
         assert!(input::accepts_pointer_from(1));
@@ -212,5 +234,26 @@ mod tests {
         input::capture(false);
         assert!(input::accepts_pointer_from(0));
         assert!(input::accepts_pointer_from(1));
+    }
+
+    #[test]
+    fn push_pos_coalesces_consecutive_positions() {
+        let _guard = INPUT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        input::capture(true);
+        let _ = input::take();
+        input::push_pos(100, 200);
+        input::push_pos(150, 260);
+        input::push_button(true, true);
+        input::push_pos(180, 290);
+        let evs = input::take();
+        input::capture(false);
+        assert_eq!(
+            evs,
+            vec![
+                input::Input::Pos { x: 150, y: 260 },
+                input::Input::Button { left: true, down: true },
+                input::Input::Pos { x: 180, y: 290 },
+            ]
+        );
     }
 }

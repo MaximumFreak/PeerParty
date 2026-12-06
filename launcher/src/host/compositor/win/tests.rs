@@ -64,3 +64,13 @@ fn shell_cursor_is_isolated_per_window_data() {
     assert_eq!(mon1.shell_cursor.load(Ordering::Relaxed), 0, "Monitor 1 must not inherit Monitor 0's ShellUi cursor");
 }
 
+#[test]
+fn overlay_and_idle_pointer_hide_are_isolated_per_window_data() {
+    let mon0 = WindowData::new(0);
+    let mon1 = WindowData::new(1);
+    mon0.overlay_owns_pointer.store(true, Ordering::Relaxed);
+    mon0.idle_hide_pointer.store(true, Ordering::Relaxed);
+    assert!(desired_cursor_at(std::ptr::null_mut(), Some(&mon0)).is_null(), "Monitor 0 hides cursor when its overlay owns pointer");
+    assert!(!desired_cursor_at(std::ptr::null_mut(), Some(&mon1)).is_null(), "Monitor 1 must keep its cursor visible");
+}
+

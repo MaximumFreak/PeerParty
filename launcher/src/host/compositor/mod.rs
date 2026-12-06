@@ -58,6 +58,10 @@ pub struct CompositorWindow {
     /// Active session monitors (`monitors[0]` is the session's anchor/primary monitor;
     /// `monitors[1..]` are any additional connected displays).
     monitors: Vec<MonitorBounds>,
+    /// Last raw display topology returned by OS monitor enumeration (XRandR / Win32),
+    /// kept separate from `monitors` (which may be updated to realized `client_bounds()`)
+    /// so `reconcile_monitors()` only recreates outputs on an actual topology change.
+    last_enumerated_monitors: Vec<MonitorBounds>,
     /// How many copies there are (one pane each).
     count: usize,
     /// The pane with the focus: the one the overlay serves and the keyboard goes to.
@@ -119,9 +123,11 @@ impl CompositorWindow {
             monitors.push(MonitorBounds::primary());
         }
         let n_mon = monitors.len();
+        let last_enumerated_monitors = monitors.clone();
         let mut c = CompositorWindow {
             layout,
             monitors,
+            last_enumerated_monitors,
             count,
             focus: 0,
             zoomed: false,
@@ -422,7 +428,7 @@ impl CompositorWindow {
             return false;
         }
         // Keep the session's anchor monitor at index 0 if it is still connected.
-        if let Some(anchor) = self.monitors.first().copied() {
+        if let Some(anchor) = self.last_enumerated_monitors.first().copied().or_else(|| self.monitors.first().copied()) {
             let pos = fresh.iter().position(|&m| m == anchor).or_else(|| fresh.iter().position(|m| m.x == anchor.x && m.y == anchor.y));
             if let Some(idx) = pos
                 && idx > 0
@@ -431,9 +437,10 @@ impl CompositorWindow {
                 fresh.insert(0, m);
             }
         }
-        if fresh == self.monitors {
+        if fresh == self.last_enumerated_monitors {
             return false;
         }
+        self.last_enumerated_monitors = fresh.clone();
         let old_monitors = std::mem::replace(&mut self.monitors, fresh);
         let new_len = self.monitors.len();
         // Rescue any custom slots whose monitor vanished, and re-tile Monitor 0 so rescued

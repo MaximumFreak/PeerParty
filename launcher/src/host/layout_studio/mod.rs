@@ -582,6 +582,14 @@ impl LayoutStudio {
                         self.leave_pad_mode(&mut actions);
                     }
                 }
+                input::Input::Pos { x, y } => {
+                    self.cursor.x = ((x - bounds.left) as f32 / ppp).clamp(0.0, (screen.x - 1.0).max(0.0));
+                    self.cursor.y = ((y - bounds.top) as f32 / ppp).clamp(0.0, (screen.y - 1.0).max(0.0));
+                    moved = true;
+                    if self.using_pad {
+                        self.leave_pad_mode(&mut actions);
+                    }
+                }
                 input::Input::Button { left: true, down } => {
                     if self.using_pad {
                         self.leave_pad_mode(&mut actions);
@@ -610,7 +618,7 @@ impl LayoutStudio {
                         modifiers: egui::Modifiers::NONE,
                     });
                 }
-                input::Input::Wheel(_) | input::Input::Pos { .. } => {}
+                input::Input::Wheel(_) => {}
             }
         }
         if moved || pressed_now || released_now {

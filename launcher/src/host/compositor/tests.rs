@@ -426,3 +426,17 @@
         assert_ne!(c.slots()[0].rect, c.slots()[1].rect, "rescued panes must be re-tiled cleanly");
         assert_eq!(c.shell_host_monitor, None, "vanished shell host monitor is cleared");
     }
+
+    #[test]
+    fn reconcile_monitors_ignores_realized_client_bounds_drift() {
+        let xrandr_m0 = MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 96 };
+        let xrandr_m1 = MonitorBounds { x: 1280, y: 0, width: 1920, height: 1080, dpi: 96 };
+        let mut c = CompositorWindow::new_multi(LayoutPreset::MultiMonitor, vec![xrandr_m0, xrandr_m1], 2);
+
+        // Simulate X11 ConfigureNotify / panel-adjusted client_bounds differing from raw XRandR.
+        c.monitors[0] = MonitorBounds { x: 0, y: 0, width: 1280, height: 760, dpi: 96 };
+
+        // Polling the unchanged XRandR topology must NOT trigger a window recreate loop.
+        assert!(!c.reconcile_monitors(vec![xrandr_m0, xrandr_m1]));
+        assert_eq!(c.monitors[0].height, 760, "realized client bounds preserved when topology is unchanged");
+    }
