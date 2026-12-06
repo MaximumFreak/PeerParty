@@ -10,7 +10,7 @@
 //! - Live CPU core balancing (`SetProcessDefaultCpuSets`) and priority / EcoQoS boost
 //!   (`SetPriorityClass` + `SetProcessInformation(ProcessPowerThrottling)`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE};
@@ -20,7 +20,8 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{
     ABOVE_NORMAL_PRIORITY_CLASS, GetProcessTimes, GetSystemTimes, NORMAL_PRIORITY_CLASS, OpenProcess,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_SET_LIMITED_INFORMATION, SetPriorityClass,
+    PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION,
+    PROCESS_SET_LIMITED_INFORMATION, SetPriorityClass,
 };
 
 use super::GpuSystemSample;
@@ -105,6 +106,8 @@ pub struct PlatformGpuSampler {
     /// Cached per-PID GPU % and dedicated VRAM (MiB) from the most recent sample.
     proc_gpu_pct: HashMap<u32, f32>,
     proc_vram_mib: HashMap<u32, u32>,
+    /// PIDs for which we already logged a per-process D3DKMT query error (avoid spamming logs).
+    logged_proc_err: HashSet<u32>,
 }
 
 impl Default for PlatformGpuSampler {
@@ -122,6 +125,7 @@ impl Default for PlatformGpuSampler {
             prev_proc_nodes: HashMap::new(),
             proc_gpu_pct: HashMap::new(),
             proc_vram_mib: HashMap::new(),
+            logged_proc_err: HashSet::new(),
         }
     }
 }
@@ -133,6 +137,7 @@ impl PlatformGpuSampler {
         }
         self.initialized = true;
         let Some((luid, name, dedicated_mib)) = query_primary_adapter_desc() else {
+            crate::launch::shell_note("perf: DXGI adapter discovery returned no hardware GPU; GPU telemetry unavailable");
             return;
         };
         self.luid = luid;
@@ -142,7 +147,8 @@ impl PlatformGpuSampler {
         if let Some(p) = system_proc_pub("gdi32.dll", c"D3DKMTQueryStatistics") {
             let f: D3dkmtQueryStatsFn = unsafe { std::mem::transmute(p) };
             let mut qs = D3dkmtQueryStatistics::new(QS_ADAPTER, luid, std::ptr::null_mut(), 0);
-            if unsafe { f(&mut qs) } >= 0 {
+            let st = unsafe { f(&mut qs) };
+            if st >= 0 {
                 let nb_segments = qs.u32_at(0).min(MAX_TRACKED_SEGMENTS);
                 let node_count = qs.u32_at(4).min(MAX_TRACKED_NODES);
                 let mut dedicated_segments = Vec::new();
@@ -156,9 +162,23 @@ impl PlatformGpuSampler {
                         }
                     }
                 }
+                crate::launch::shell_note(&format!(
+                    "perf: WDDM GPU telemetry ready (adapter=\"{}\", vram={} MiB, luid=({:#x},{:#x}), nodes={}, dedicated_segs={})",
+                    self.gpu_name,
+                    self.dedicated_vram_mib,
+                    luid.0,
+                    luid.1,
+                    node_count,
+                    dedicated_segments.len()
+                ));
                 self.query_fn = Some(f);
                 self.node_count = node_count;
                 self.dedicated_segments = dedicated_segments;
+            } else {
+                crate::launch::shell_note(&format!(
+                    "perf: D3DKMTQueryStatistics(QS_ADAPTER) failed with NTSTATUS={:#010x} for \"{}\" luid=({:#x},{:#x})",
+                    st as u32, self.gpu_name, luid.0, luid.1
+                ));
             }
         }
     }
@@ -170,6 +190,7 @@ impl PlatformGpuSampler {
         self.proc_gpu_pct.clear();
         self.proc_vram_mib.clear();
         self.prev_proc_nodes.retain(|pid, _| pids.contains(pid));
+        self.logged_proc_err.retain(|pid| pids.contains(pid));
 
         let mut out = GpuSystemSample {
             gpu_name: self.gpu_name.clone(),
@@ -260,49 +281,81 @@ impl PlatformGpuSampler {
             if pid == 0 {
                 continue;
             }
-            let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+            // `dxgkrnl!DxgkQueryStatistics` requires `PROCESS_QUERY_INFORMATION` (0x0400);
+            // passing `PROCESS_QUERY_LIMITED_INFORMATION` (0x1000) returns `STATUS_INVALID_PARAMETER` (0xC000000D).
+            let h = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION, 0, pid) };
             if h.is_null() {
+                if self.logged_proc_err.insert(pid) {
+                    crate::launch::shell_note(&format!(
+                        "perf: OpenProcess(PROCESS_QUERY_INFORMATION) failed for pid {pid} (err={})",
+                        std::io::Error::last_os_error()
+                    ));
+                }
                 continue;
             }
             // 4a. Per-process dedicated local VRAM via WDDM 2.1 PROCESS_SEGMENT_GROUP (fallback: PROCESS_SEGMENT sum).
             let mut sgq = D3dkmtQueryStatistics::new(QS_PROCESS_SEGMENT_GROUP, self.luid, h, SEGMENT_GROUP_LOCAL);
-            let mut vram_bytes = if unsafe { query(&mut sgq) } >= 0 { sgq.u64_at(0x10) } else { 0 };
-            if vram_bytes == 0 && !self.dedicated_segments.is_empty() {
+            let sg_st = unsafe { query(&mut sgq) };
+            let mut vram_ok = sg_st >= 0;
+            let mut vram_bytes = if vram_ok { sgq.u64_at(0x10) } else { 0 };
+            if (!vram_ok || vram_bytes == 0) && !self.dedicated_segments.is_empty() {
+                let mut seg_sum = 0u64;
+                let mut any_seg_ok = false;
                 for &seg in &self.dedicated_segments {
                     let mut psq = D3dkmtQueryStatistics::new(QS_PROCESS_SEGMENT, self.luid, h, seg);
                     if unsafe { query(&mut psq) } >= 0 {
-                        vram_bytes = vram_bytes.saturating_add(psq.u64_at(0x00));
+                        any_seg_ok = true;
+                        seg_sum = seg_sum.saturating_add(psq.u64_at(0x00));
                     }
                 }
+                if any_seg_ok {
+                    vram_ok = true;
+                    vram_bytes = vram_bytes.max(seg_sum);
+                }
             }
-            self.proc_vram_mib.insert(pid, (vram_bytes / (1024 * 1024)) as u32);
+            if vram_ok {
+                self.proc_vram_mib.insert(pid, (vram_bytes / (1024 * 1024)) as u32);
+            }
 
             // 4b. Per-process GPU % across engine nodes.
             if n_nodes > 0 {
                 let mut p_nodes = vec![0u64; n_nodes];
+                let mut any_node_ok = false;
+                let mut first_node_err = 0i32;
                 for (node, slot) in p_nodes.iter_mut().enumerate() {
                     let mut pnq = D3dkmtQueryStatistics::new(QS_PROCESS_NODE, self.luid, h, node as u32);
-                    if unsafe { query(&mut pnq) } >= 0 {
+                    let st = unsafe { query(&mut pnq) };
+                    if st >= 0 {
+                        any_node_ok = true;
                         *slot = pnq.i64_at(0).max(0) as u64;
+                    } else if first_node_err == 0 {
+                        first_node_err = st;
                     }
                 }
-                if let Some((prev_at, prev_nodes)) = self.prev_proc_nodes.get(&pid)
-                    && prev_nodes.len() == n_nodes
-                {
-                    let dt_100ns = now.saturating_duration_since(*prev_at).as_nanos() as f64 / 100.0;
-                    if dt_100ns >= 500_000.0 {
-                        let mut max_pct = 0.0f64;
-                        for (cur, prev) in p_nodes.iter().zip(prev_nodes.iter()) {
-                            let d = cur.saturating_sub(*prev) as f64;
-                            let pct = (d / dt_100ns) * 100.0;
-                            if pct > max_pct {
-                                max_pct = pct;
+                if any_node_ok {
+                    if let Some((prev_at, prev_nodes)) = self.prev_proc_nodes.get(&pid)
+                        && prev_nodes.len() == n_nodes
+                    {
+                        let dt_100ns = now.saturating_duration_since(*prev_at).as_nanos() as f64 / 100.0;
+                        if dt_100ns >= 500_000.0 {
+                            let mut max_pct = 0.0f64;
+                            for (cur, prev) in p_nodes.iter().zip(prev_nodes.iter()) {
+                                let d = cur.saturating_sub(*prev) as f64;
+                                let pct = (d / dt_100ns) * 100.0;
+                                if pct > max_pct {
+                                    max_pct = pct;
+                                }
                             }
+                            self.proc_gpu_pct.insert(pid, (max_pct as f32).clamp(0.0, 100.0));
                         }
-                        self.proc_gpu_pct.insert(pid, (max_pct as f32).clamp(0.0, 100.0));
                     }
+                    self.prev_proc_nodes.insert(pid, (now, p_nodes));
+                } else if self.logged_proc_err.insert(pid) {
+                    crate::launch::shell_note(&format!(
+                        "perf: D3DKMTQueryStatistics per-process query failed for pid {pid} (seg_group={:#010x}, node={:#010x})",
+                        sg_st as u32, first_node_err as u32
+                    ));
                 }
-                self.prev_proc_nodes.insert(pid, (now, p_nodes));
             }
             unsafe { CloseHandle(h) };
         }
@@ -539,10 +592,6 @@ fn query_primary_adapter_desc() -> Option<((u32, i32), String, u32)> {
             let cand = ((desc.luid_low, desc.luid_high), name, vram_mib);
             if best.is_none() || (!is_sw && best.as_ref().is_some_and(|b| vram_mib > b.2)) {
                 best = Some(cand);
-                if !is_sw && idx == 0 && vram_mib > 0 {
-                    release(adapter);
-                    break;
-                }
             }
         }
         release(adapter);
@@ -626,5 +675,12 @@ mod tests {
         if let Some(pct) = s2.gpu_pct {
             assert!((0.0..=100.0).contains(&pct), "gpu_pct out of range: {pct}");
         }
+        // A nonexistent PID must never emit a deceptive fake 0% GPU or 0 MiB VRAM reading.
+        assert_eq!(sampler.process_gpu_pct(u32::MAX), None);
+        assert_eq!(sampler.process_vram_mib(u32::MAX), None);
+        // Opening our own process with PROCESS_QUERY_INFORMATION must succeed (required by D3DKMT).
+        let self_h = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION, 0, pid) };
+        assert!(!self_h.is_null(), "OpenProcess(PROCESS_QUERY_INFORMATION) succeeded for current process");
+        unsafe { CloseHandle(self_h) };
     }
 }

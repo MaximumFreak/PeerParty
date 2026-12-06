@@ -100,7 +100,7 @@ impl ShellUi {
                 Some(gp) => {
                     let gpu_frac = (gp / 100.0).clamp(0.0, 1.0);
                     let gpu_col = if gp >= 96.0 { BAD } else if gp >= 85.0 { WARN } else { COL_GPU };
-                    shell_chrome::meter_bar(ui, t!("shell.sys_gpu"), &format!("{gp:.0}%"), gpu_frac, gpu_col);
+                    shell_chrome::meter_bar(ui, t!("shell.sys_gpu"), perf_hud::fmt_gpu_pct(gp).trim(), gpu_frac, gpu_col);
                 }
                 None => {
                     shell_chrome::meter_bar(ui, t!("shell.sys_gpu"), "—", 0.0, TEXT3);
@@ -213,7 +213,7 @@ impl ShellUi {
                                 parts1.push(format!("1% Low {:.0}", c.fps_1pct_low));
                             }
                             if let Some(gp) = c.gpu_pct {
-                                parts1.push(format!("GPU {gp:.0}%"));
+                                parts1.push(format!("GPU {}", perf_hud::fmt_gpu_pct(gp).trim()));
                             }
                             if let Some(vram) = c.vram_mib {
                                 parts1.push(format!("VRAM {vram} MiB"));
