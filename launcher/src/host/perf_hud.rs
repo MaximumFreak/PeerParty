@@ -44,6 +44,14 @@ fn fmt_mem_compact(mib: u32) -> String {
     }
 }
 
+pub(crate) fn fmt_gpu_pct(pct: f32) -> String {
+    if pct >= 0.05 && pct < 1.0 {
+        format!("{pct:.1}%")
+    } else {
+        format!("{pct:>2.0}%")
+    }
+}
+
 /// Paints an RTSS / MangoHud-style telemetry HUD card anchored at `top_left` inside a
 /// pane of available size `(max_w, max_h)`. Returns the painted bounding `Rect` for
 /// hover/click hit-testing in the Live View Stage.
@@ -127,7 +135,7 @@ pub fn paint_pane_osd(
             }
             r1.push(("GPU ".into(), COL_GPU));
             let gc = if gp >= 95.0 { WARN } else { TEXT };
-            r1.push((format!("{:>2.0}%", gp), gc));
+            r1.push((fmt_gpu_pct(gp), gc));
         }
         if let Some(vram) = copy.vram_mib
             && vram > 0
@@ -325,7 +333,7 @@ pub fn paint_system_ribbon(p: &egui::Painter, top_right: Pos2, max_w: f32, sys: 
         sep(&mut job);
         job.append("GPU ", 0.0, egui::TextFormat::simple(font.clone(), a(COL_GPU)));
         let gc = if gp >= 95.0 { WARN } else { TEXT };
-        job.append(&format!("{gp:.0}%"), 0.0, egui::TextFormat::simple(font.clone(), a(gc)));
+        job.append(&fmt_gpu_pct(gp).trim_start().to_string(), 0.0, egui::TextFormat::simple(font.clone(), a(gc)));
         if let Some(tc) = sys.gpu_temp_c {
             let tc_col = if tc >= 85.0 { WARN } else { TEXT2 };
             job.append(&format!(" {tc:.0}°C"), 0.0, egui::TextFormat::simple(font.clone(), a(tc_col)));
