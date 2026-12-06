@@ -383,7 +383,7 @@ impl LayoutStudio {
         self.active_monitor = self.slots.get(self.selected).map_or(0, |s| usize::from(s.monitor));
         self.drag = None;
         self.pointer_down = false;
-        self.alt_down = input::alt_down() || desktop::key_down(0x12);
+        self.alt_down = input::allow_global_key_poll() && (input::alt_down() || desktop::key_down(0x12));
         self.esc_prev = input::global_esc_down();
         self.pad_prev = pad.buttons;
         self.lt_prev = pad.lt;
@@ -572,12 +572,15 @@ impl LayoutStudio {
         let mut released_now = false;
         let mut close_asked = false;
 
-        // Alt is passed through by the low-level keyboard hook (so Alt+Tab still works),
-        // so read its live state directly rather than waiting for an Input::Key event.
-        let alt_now = input::alt_down() || desktop::key_down(0x12);
-        if alt_now != self.alt_down {
-            self.alt_down = alt_now;
-            self.dirty = true;
+        // Alt is passed through by the Windows low-level keyboard hook (so Alt+Tab still
+        // works), so poll its live state when global polling is allowed; otherwise rely on
+        // monitor-scoped `Input::Key` events below so another monitor's Alt never leaks in.
+        if input::allow_global_key_poll() {
+            let alt_now = input::alt_down() || desktop::key_down(0x12);
+            if alt_now != self.alt_down {
+                self.alt_down = alt_now;
+                self.dirty = true;
+            }
         }
         // Poll Esc rising edge alongside the hook queue (Windows global-hook mode only)
         // so Esc closes Layout Studio even if another low-level hook ahead of ours handled it,
@@ -590,6 +593,12 @@ impl LayoutStudio {
 
         for ev in input::take() {
             match ev {
+                input::Input::Key { vk: 0x12 | 0xA4 | 0xA5, down } => {
+                    if self.alt_down != down {
+                        self.alt_down = down;
+                        self.dirty = true;
+                    }
+                }
                 input::Input::Key { vk, down } => {
                     if !down {
                         continue;

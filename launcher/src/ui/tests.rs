@@ -33,26 +33,42 @@ fn the_window_remembers_its_place_and_keeps_it_through_maximize_and_minimize() {
         Some(store::WindowPlace { x: 0.0, y: 0.0, w: DEFAULT_WINDOW_SIZE[0], h: DEFAULT_WINDOW_SIZE[1], maximized: true, dpi: None }),
         "first-run maximize keeps a sensible restore size"
     );
+
+    // Non-maximized with native_pixels_per_point records logical DPI for mixed-DPI restoration.
+    info.maximized = Some(false);
+    info.native_pixels_per_point = Some(2.0);
+    info.outer_rect = Some(Rect::from_min_size(pos2(1920.0, 0.0), vec2(640.0, 400.0)));
+    info.inner_rect = Some(Rect::from_min_size(pos2(1920.0, 24.0), vec2(640.0, 376.0)));
+    assert_eq!(
+        window_place(None, &info),
+        Some(store::WindowPlace { x: 1920.0, y: 0.0, w: 640.0, h: 376.0, maximized: false, dpi: Some(192) }),
+        "native_pixels_per_point is persisted as DPI"
+    );
 }
 
 #[test]
 fn first_run_viewport_starts_maximized_and_preserves_saved_place() {
     // First run (no saved WindowPlace): maximized with a sensible 1080x700 restore size.
-    let (vp, centered) = configure_viewport(egui::ViewportBuilder::default(), false, None, |_, _| true);
+    let (vp, centered) = configure_viewport(egui::ViewportBuilder::default(), false, None, |_, _, _| true);
     assert_eq!(vp.maximized, Some(true));
     assert_eq!(vp.inner_size, Some(vec2(1080.0, 700.0)));
     assert_eq!(vp.min_inner_size, Some(vec2(900.0, 560.0)));
     assert!(centered);
 
     // Couch mode: fullscreen borderless, not maximized.
-    let (vp, _) = configure_viewport(egui::ViewportBuilder::default(), true, None, |_, _| true);
+    let (vp, _) = configure_viewport(egui::ViewportBuilder::default(), true, None, |_, _, _| true);
     assert_eq!(vp.fullscreen, Some(true));
     assert_eq!(vp.decorations, Some(false));
     assert_ne!(vp.maximized, Some(true));
 
-    // Saved non-maximized window on screen: restores exact place and stays unmaximized.
-    let saved = store::WindowPlace { x: 120.0, y: 60.0, w: 1120.0, h: 680.0, maximized: false, dpi: None };
-    let (vp, centered) = configure_viewport(egui::ViewportBuilder::default(), false, Some(saved), |_, _| true);
+    // Saved non-maximized window on screen: restores exact place, forwards saved DPI, and stays unmaximized.
+    let saved = store::WindowPlace { x: 120.0, y: 60.0, w: 1120.0, h: 680.0, maximized: false, dpi: Some(192) };
+    let mut seen_dpi = None;
+    let (vp, centered) = configure_viewport(egui::ViewportBuilder::default(), false, Some(saved), |_, _, dpi| {
+        seen_dpi = dpi;
+        true
+    });
+    assert_eq!(seen_dpi, Some(192));
     assert_eq!(vp.maximized, Some(false));
     assert_eq!(vp.inner_size, Some(vec2(1120.0, 680.0)));
     assert_eq!(vp.position, Some(pos2(120.0, 60.0)));
@@ -60,7 +76,7 @@ fn first_run_viewport_starts_maximized_and_preserves_saved_place() {
 
     // Saved off-screen window: re-centred while preserving saved maximized state and clamped size.
     let saved_tiny = store::WindowPlace { x: 9999.0, y: 9999.0, w: 500.0, h: 400.0, maximized: true, dpi: None };
-    let (vp, centered) = configure_viewport(egui::ViewportBuilder::default(), false, Some(saved_tiny), |_, _| false);
+    let (vp, centered) = configure_viewport(egui::ViewportBuilder::default(), false, Some(saved_tiny), |_, _, _| false);
     assert_eq!(vp.maximized, Some(true));
     assert_eq!(vp.inner_size, Some(vec2(900.0, 560.0)));
     assert_eq!(vp.position, None);

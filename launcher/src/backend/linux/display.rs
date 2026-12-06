@@ -189,6 +189,21 @@ pub fn connected_drm_count() -> usize {
     }
 }
 
+/// Returns the unclamped global desktop logical DPI (`Xft.dpi` -> `QT_SCALE_FACTOR` /
+/// `GDK_SCALE` -> `96`), matching the virtual-desktop scale factor used by `winit`/`eframe`
+/// on X11 and XWayland.
+#[cfg(unix)]
+pub fn desktop_dpi() -> u32 {
+    xrandr::x11_desktop_dpi()
+        .or_else(|| {
+            env_scale_dpi(
+                std::env::var("QT_SCALE_FACTOR").ok().as_deref(),
+                std::env::var("GDK_SCALE").ok().as_deref(),
+            )
+        })
+        .unwrap_or(96)
+}
+
 /// Enumerates all active monitors on Linux / SteamOS:
 /// `PEERPARTY_SCREEN` override -> XRandR -> X11 root screen -> DRM sysfs -> 1280x800 default.
 #[cfg(unix)]
@@ -503,6 +518,15 @@ mod xrandr {
         x11.rdb_string.and_then(|f| {
             let ptr = unsafe { f(dpy) };
             (!ptr.is_null()).then(|| unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned())
+        })
+    }
+
+    pub fn x11_desktop_dpi() -> Option<u32> {
+        let x11 = x11_fns()?;
+        with_display(x11, |dpy| {
+            let scr = unsafe { (x11.default_screen)(dpy) };
+            let root = unsafe { (x11.root_win)(dpy, scr) };
+            read_resource_manager(x11, dpy, root).as_deref().and_then(parse_xft_dpi)
         })
     }
 

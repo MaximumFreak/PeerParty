@@ -100,19 +100,26 @@ pub fn background(_on: bool) {}
 
 /// Whether a point (egui logical points) falls within any currently connected monitor
 /// (prevents off-screen launcher restoration after undocking in X11 Desktop Mode).
-pub fn on_screen(x: f32, y: f32) -> bool {
+/// Uses the saved `dpi` (`native_pixels_per_point * 96`) when present, else the unclamped
+/// global desktop DPI (`Xft.dpi` / toolkit scale) so mixed-DPI setups where a smaller
+/// secondary screen has a clamped per-output `MonitorBounds.dpi` still restore accurately.
+pub fn on_screen(x: f32, y: f32, dpi: Option<u32>) -> bool {
     let mons = crate::host::MonitorBounds::all();
-    point_on_monitors(x, y, &mons)
+    let scale = dpi
+        .filter(|&d| (48..=576).contains(&d))
+        .unwrap_or_else(crate::backend::linux::display::desktop_dpi) as f32
+        / 96.0;
+    point_on_monitors(x, y, &mons, scale)
 }
 
-fn point_on_monitors(x: f32, y: f32, mons: &[crate::host::MonitorBounds]) -> bool {
+fn point_on_monitors(x: f32, y: f32, mons: &[crate::host::MonitorBounds], scale: f32) -> bool {
     if mons.is_empty() {
         return true;
     }
+    let s = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    let px = (x * s).round() as i32;
+    let py = (y * s).round() as i32;
     mons.iter().any(|m| {
-        let s = m.scale();
-        let px = (x * s).round() as i32;
-        let py = (y * s).round() as i32;
         px >= m.x
             && py >= m.y
             && px < m.x.saturating_add(m.width as i32)
@@ -403,11 +410,31 @@ mod tests {
             crate::host::MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 96 },
             crate::host::MonitorBounds { x: 1280, y: 0, width: 1920, height: 1080, dpi: 96 },
         ];
-        assert!(point_on_monitors(640.0, 400.0, &mons));
-        assert!(point_on_monitors(1920.0, 200.0, &mons));
-        assert!(!point_on_monitors(3500.0, 200.0, &mons), "undocked monitor position is off-screen");
-        assert!(!point_on_monitors(-100.0, 100.0, &mons));
-        assert!(point_on_monitors(9999.0, 9999.0, &[]), "empty monitor list does not block");
+        assert!(point_on_monitors(640.0, 400.0, &mons, 1.0));
+        assert!(point_on_monitors(1920.0, 200.0, &mons, 1.0));
+        assert!(!point_on_monitors(3500.0, 200.0, &mons, 1.0), "undocked monitor position is off-screen");
+        assert!(!point_on_monitors(-100.0, 100.0, &mons, 1.0));
+        assert!(point_on_monitors(9999.0, 9999.0, &[], 1.0), "empty monitor list does not block");
+    }
+
+    #[test]
+    fn on_screen_uses_desktop_scale_for_mixed_dpi_docked_display() {
+        // Docked Steam Deck (1280x800, per-output clamped to 120 DPI) beside a 4K TV at
+        // 200% global KDE Xft.dpi (192 DPI): winit saves logical x = 3840 / 2.0 = 1920.
+        let mons = [
+            crate::host::MonitorBounds { x: 0, y: 0, width: 3840, height: 2160, dpi: 192 },
+            crate::host::MonitorBounds { x: 3840, y: 0, width: 1280, height: 800, dpi: 120 },
+        ];
+        // Window centered on the Deck screen in 2.0x logical coordinates -> physical x = 4480.
+        assert!(
+            point_on_monitors(2240.0, 200.0, &mons, 2.0),
+            "saved position on clamped-DPI secondary display must remain on-screen"
+        );
+        // After undocking to only the 4K TV, that same logical point is off-screen.
+        assert!(
+            !point_on_monitors(2240.0, 200.0, &mons[..1], 2.0),
+            "undocked secondary display position must be rejected"
+        );
     }
 
     /// A second holder of the lock is refused while the first has it.

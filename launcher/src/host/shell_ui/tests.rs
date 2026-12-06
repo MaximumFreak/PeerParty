@@ -980,3 +980,68 @@
         assert!(actions.iter().any(|a| matches!(a, ShellAction::Resume)), "Monitor 1 Esc must dismiss ShellUi (got {} actions)", actions.len());
         assert!(!shell.opening);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn off_monitor_modifiers_and_tab_do_not_leak_into_shell_ui() {
+        struct UnixInputGuard(std::sync::MutexGuard<'static, ()>);
+        impl Drop for UnixInputGuard {
+            fn drop(&mut self) {
+                input::capture(false);
+                input::set_capture_monitor(None);
+                input::clear_keys();
+                let _ = input::take();
+            }
+        }
+
+        let _guard = UnixInputGuard(input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner()));
+        input::clear_keys();
+        input::set_capture_monitor(Some(1));
+        input::capture(true);
+        let _ = input::take();
+
+        // Monitor 0 holds Shift, Ctrl, Alt, and Tab while Monitor 1 opens ShellUi.
+        assert!(!input::push_key_on(0, 0xA0, true));
+        assert!(!input::push_key_on(0, 0xA2, true));
+        assert!(!input::push_key_on(0, 0xA4, true));
+        assert!(!input::push_key_on(0, 0x09, true));
+
+        let mut shell = ShellUi::new(false);
+        let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
+        shell.open(ShellTab::Layout, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, None, 0, true);
+        assert!(!shell.shift_down && !shell.ctrl_down && !shell.alt_down);
+        assert!(shell.tab_armed, "Monitor 0 Tab must not disarm Monitor 1 ShellUi");
+        let mods = shell.current_modifiers();
+        assert!(!mods.shift && !mods.ctrl && !mods.alt, "Monitor 0 modifiers must not leak into current_modifiers()");
+
+        let info = StudioInfo {
+            screen: (1920, 1080),
+            monitor_count: 2,
+            players: vec![],
+            keyboard: Some(0),
+            zoomed: None,
+            sync: StudioSync::Full,
+            pictures: vec![None],
+        };
+        let view = ShellSessionView {
+            game_name: "Test Co-op".into(),
+            player_count: 2,
+            monitor_count: 2,
+            ..Default::default()
+        };
+        let perf = PerfSnapshot::default();
+        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        assert!(!shell.alt_down, "Monitor 0 Alt must not flip ShellUi alt_down during tick");
+
+        // Monitor 1 pressing Alt still toggles ShellUi alt_down cleanly.
+        assert!(input::push_key_on(1, 0xA4, true));
+        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.05, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        assert!(shell.alt_down, "Monitor 1 Alt must toggle ShellUi alt_down");
+        assert!(shell.current_modifiers().alt);
+    }

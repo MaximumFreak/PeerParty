@@ -150,7 +150,7 @@ fn configure_viewport(
     mut viewport: egui::ViewportBuilder,
     couch: bool,
     saved: Option<store::WindowPlace>,
-    on_screen: impl FnOnce(f32, f32) -> bool,
+    on_screen: impl FnOnce(f32, f32, Option<u32>) -> bool,
 ) -> (egui::ViewportBuilder, bool) {
     viewport = viewport.with_inner_size(DEFAULT_WINDOW_SIZE).with_min_inner_size(MIN_WINDOW_SIZE);
     let mut centered = true;
@@ -161,7 +161,7 @@ fn configure_viewport(
             .with_inner_size([w.w.max(MIN_WINDOW_SIZE[0]), w.h.max(MIN_WINDOW_SIZE[1])])
             .with_maximized(w.maximized);
         // Its title bar has to be reachable: a monitor it was on may be gone.
-        if on_screen(w.x + w.w / 2.0, w.y + 12.0) {
+        if on_screen(w.x + w.w / 2.0, w.y + 12.0, w.dpi) {
             viewport = viewport.with_position([w.x, w.y]);
             centered = false;
         } else {
@@ -1012,6 +1012,10 @@ fn window_place(saved: Option<store::WindowPlace>, info: &egui::ViewportInfo) ->
         return None;
     }
     let outer = info.outer_rect?;
+    let dpi = info
+        .native_pixels_per_point
+        .filter(|&s| s.is_finite() && s > 0.0)
+        .map(|s| ((s * 96.0).round() as u32).clamp(48, 576));
     if info.maximized == Some(true) {
         let before = saved.unwrap_or(store::WindowPlace {
             x: outer.min.x,
@@ -1019,12 +1023,12 @@ fn window_place(saved: Option<store::WindowPlace>, info: &egui::ViewportInfo) ->
             w: DEFAULT_WINDOW_SIZE[0],
             h: DEFAULT_WINDOW_SIZE[1],
             maximized: false,
-            dpi: None,
+            dpi,
         });
         return Some(store::WindowPlace { maximized: true, ..before });
     }
     let inner = info.inner_rect?;
-    Some(store::WindowPlace { x: outer.min.x.round(), y: outer.min.y.round(), w: inner.width().round(), h: inner.height().round(), maximized: false, dpi: None })
+    Some(store::WindowPlace { x: outer.min.x.round(), y: outer.min.y.round(), w: inner.width().round(), h: inner.height().round(), maximized: false, dpi })
 }
 
 impl App {
