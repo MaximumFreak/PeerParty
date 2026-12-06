@@ -167,6 +167,9 @@ struct Want {
     rotation: u8,
     ring: Option<Arc<RingBlock>>,
     frames: Option<Arc<PixelFrames>>,
+    /// True when borrowing another monitor's pane for cross-monitor Live Stage preview:
+    /// never mutates ring ownership flags (`FLAG_COMPOSITOR_LIVE`/`FLAG_HIDDEN`/`stop_reading`/`presented`).
+    preview: bool,
 }
 
 struct Shared {
@@ -177,6 +180,7 @@ struct Shared {
     bounds: Mutex<MonitorBounds>,
     xid: AtomicU64,
     click: Mutex<Option<(i32, i32)>>,
+    session_any_visible: AtomicBool,
     resized: AtomicBool,
     close: AtomicBool,
     quit: AtomicBool,
@@ -186,7 +190,7 @@ struct Shared {
 pub struct LinuxWindow {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
-    surfaces: Vec<(Option<Arc<RingBlock>>, Option<Arc<PixelFrames>>)>,
+    surfaces: Vec<(Option<Arc<RingBlock>>, Option<Arc<PixelFrames>>, bool)>,
     panes: Vec<(PaneRect, [f32; 4], u8, u8)>,
 }
 
@@ -202,6 +206,7 @@ impl LinuxWindow {
             bounds: Mutex::new(bounds),
             xid: AtomicU64::new(0),
             click: Mutex::new(None),
+            session_any_visible: AtomicBool::new(false),
             resized: AtomicBool::new(false),
             close: AtomicBool::new(false),
             quit: AtomicBool::new(false),
@@ -261,12 +266,42 @@ impl LinuxWindow {
         }
     }
 
+    /// Updates whether any pane across the whole session is currently visible (so zooming
+    /// on Monitor 0 still sets `FLAG_HIDDEN` on Monitor 1's hidden panes).
+    pub fn set_session_any_visible(&self, any: bool) {
+        self.shared.session_any_visible.store(any, Ordering::Release);
+    }
+
     /// Copy `i`'s frames (None: it has none to show), and its ring block.
     pub fn set_pixels(&mut self, i: usize, frames: Option<Arc<PixelFrames>>, ring: Option<Arc<RingBlock>>) {
+        self.set_pixels_inner(i, frames, ring, false);
+    }
+
+    /// Borrows or clears another monitor's copy `i` for cross-monitor Live Stage preview
+    /// without altering the owning monitor's ring flags or reader state.
+    pub fn set_preview_pixels(&mut self, i: usize, frames: Option<Arc<PixelFrames>>, ring: Option<Arc<RingBlock>>) {
+        let preview = frames.is_some();
+        self.set_pixels_inner(i, frames, ring, preview);
+    }
+
+    fn set_pixels_inner(&mut self, i: usize, frames: Option<Arc<PixelFrames>>, ring: Option<Arc<RingBlock>>, preview: bool) {
         if self.surfaces.len() <= i {
-            self.surfaces.resize(i + 1, (None, None));
+            self.surfaces.resize(i + 1, (None, None, false));
         }
-        self.surfaces[i] = (ring, frames);
+        let same_ring = match (&self.surfaces[i].0, &ring) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        let same_frames = match (&self.surfaces[i].1, &frames) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if same_ring && same_frames && self.surfaces[i].2 == preview {
+            return;
+        }
+        self.surfaces[i] = (ring, frames, preview);
         self.push();
     }
 
@@ -289,9 +324,9 @@ impl LinuxWindow {
         let n = self.panes.len().max(self.surfaces.len());
         let wants: Vec<Want> = (0..n)
             .map(|i| {
-                let (ring, frames) = self.surfaces.get(i).cloned().unwrap_or((None, None));
+                let (ring, frames, preview) = self.surfaces.get(i).cloned().unwrap_or((None, None, false));
                 let (dest, uv, z, rotation) = self.panes.get(i).copied().unwrap_or((PaneRect { x: 0, y: 0, width: 0, height: 0 }, [0.0, 0.0, 1.0, 1.0], 0, 0));
-                Want { dest, uv, z, rotation, ring, frames }
+                Want { dest, uv, z, rotation, ring, frames, preview }
             })
             .collect();
         let mut w = lock(&self.shared.want);
@@ -716,7 +751,8 @@ fn run(shared: &Shared, target_bounds: MonitorBounds, title: &CStr, ready: &mpsc
                     if !same {
                         takes[i] = None;
                         b.forget(i);
-                        if new.frames.is_none()
+                        if !old.preview
+                            && new.frames.is_none()
                             && let Some(r) = &old.ring
                         {
                             r.header().set_flag(FLAG_COMPOSITOR_LIVE, false);
@@ -731,10 +767,12 @@ fn run(shared: &Shared, target_bounds: MonitorBounds, title: &CStr, ready: &mpsc
         }
         // Each copy's newest frame & RingHeader pacing flags.
         let mut fresh = false;
-        let any_visible = wants.iter().any(|w| w.dest.width > 0 && w.dest.height > 0);
+        let any_visible = shared.session_any_visible.load(Ordering::Acquire) || wants.iter().any(|w| w.dest.width > 0 && w.dest.height > 0);
         for (i, want) in wants.iter().enumerate() {
             let visible = want.dest.width > 0 && want.dest.height > 0;
-            if let Some(ring) = &want.ring {
+            if !want.preview
+                && let Some(ring) = &want.ring
+            {
                 ring.header().set_flag(FLAG_COMPOSITOR_LIVE, want.frames.is_some());
                 ring.header().set_flag(FLAG_HIDDEN, any_visible && !visible);
             }
@@ -798,7 +836,9 @@ fn run(shared: &Shared, target_bounds: MonitorBounds, title: &CStr, ready: &mpsc
         let pi = PresentInfo { s_type: 1000001001, next: 0, wait_count: 1, waits: &rendered, swap_count: 1, swaps: &s.swap, indices: &index, results: std::ptr::null_mut() };
         let r = unsafe { (f.present)(b.queue, &pi) };
         for i in drawn {
-            if let Some(ring) = &wants[i].ring {
+            if !wants[i].preview
+                && let Some(ring) = &wants[i].ring
+            {
                 ring.header().presented();
             }
         }
@@ -810,7 +850,9 @@ fn run(shared: &Shared, target_bounds: MonitorBounds, title: &CStr, ready: &mpsc
         }
     }
     for w in &wants {
-        if let Some(r) = &w.ring {
+        if !w.preview
+            && let Some(r) = &w.ring
+        {
             r.header().set_flag(FLAG_COMPOSITOR_LIVE, false);
             r.header().set_flag(FLAG_HIDDEN, false);
             r.header().stop_reading();

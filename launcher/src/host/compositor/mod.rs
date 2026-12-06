@@ -647,7 +647,7 @@ impl CompositorWindow {
         0
     }
 
-    /// Output window HWND for monitor `m` on Windows (falling back to primary output), or `0` elsewhere.
+    /// Output window handle for monitor `m` (falling back to primary output).
     pub fn hwnd_for_monitor(&self, m: usize) -> u64 {
         #[cfg(windows)]
         {
@@ -656,7 +656,14 @@ impl CompositorWindow {
             }
             return self.hwnd();
         }
-        #[cfg(not(windows))]
+        #[cfg(unix)]
+        {
+            if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
+                return w.xid();
+            }
+            return self.hwnd();
+        }
+        #[cfg(not(any(windows, unix)))]
         {
             let _ = m;
             0

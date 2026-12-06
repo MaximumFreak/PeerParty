@@ -652,6 +652,7 @@ game.monitor = モニター
 game.monitor_main = メインモニター ({size})
 game.monitor_n = モニター {n} ({size})
 game.monitor_gone = モニター {n}（未接続: メインモニターを使います）
+game.gamescope_multi_display = Gamescope は仮想ディスプレイ1画面のみ公開します（{n}台接続中）。マルチモニター分割画面を使うには SteamOS デスクトップモードに切り替えてください。
 game.player_name = プレイヤー {n} の名前
 game.adv_split = 画面分割
 game.adv_compositor = 各プレイヤーの画面の表示方法

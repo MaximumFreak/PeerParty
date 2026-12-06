@@ -682,6 +682,7 @@ game.monitor = Монітор
 game.monitor_main = Основний монітор ({size})
 game.monitor_n = Монітор {n} ({size})
 game.monitor_gone = Монітор {n} (не під’єднано: використовується основний)
+game.gamescope_multi_display = Gamescope надає 1 віртуальний екран (під’єднано {n}). Перейдіть у режим робочого столу SteamOS для гри на кількох моніторах.
 game.player_name = Ім’я гравця {n}
 game.adv_split = Розділений екран
 game.adv_compositor = Як показується частина кожного гравця

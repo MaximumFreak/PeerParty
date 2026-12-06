@@ -445,7 +445,6 @@ impl CompositorWindow {
         }
         #[cfg(unix)]
         {
-            let _ = any_visible;
             let slot_meta: Vec<(PaneFit, u8, u8)> = self.slots.iter().map(|s| (s.fit, s.z, s.rotation)).collect();
             for (i, &mon) in target_mons.iter().enumerate() {
                 if let Some(prev) = self.pane_owner[i]
@@ -464,7 +463,9 @@ impl CompositorWindow {
             }
             for m in 0..self.outputs.len() {
                 let Some(w) = self.outputs[m].as_mut() else { continue };
-                let display_mon = if self.stage_host_monitor == Some(m) { self.stage_monitor.unwrap_or(m) } else { m };
+                w.set_session_any_visible(any_visible);
+                let previewing_other = self.stage_host_monitor == Some(m) && self.stage_monitor.is_some_and(|sm| sm != m);
+                let display_mon = if previewing_other { self.stage_monitor.unwrap() } else { m };
                 let mon_panes: Vec<(PaneRect, [f32; 4], u8, u8)> = shown
                     .iter()
                     .enumerate()
@@ -485,8 +486,23 @@ impl CompositorWindow {
                     })
                     .collect();
                 for (i, inst) in instances.iter().enumerate() {
+                    let owner = target_mons.get(i).copied().unwrap_or(0);
+                    let on_this = owner == m;
+                    let on_display = owner == display_mon;
                     if inst.gone {
                         w.set_pixels(i, None, None);
+                    } else if previewing_other {
+                        if on_display {
+                            let (ring, frames) = self.cached_pixels.get(i).cloned().unwrap_or((None, None));
+                            w.set_preview_pixels(i, frames, ring);
+                        } else if !on_this {
+                            w.set_preview_pixels(i, None, None);
+                        }
+                    } else if on_this {
+                        let (ring, frames) = self.cached_pixels.get(i).cloned().unwrap_or((None, None));
+                        w.set_pixels(i, frames, ring);
+                    } else {
+                        w.set_preview_pixels(i, None, None);
                     }
                 }
                 w.show_panes(mon_panes);

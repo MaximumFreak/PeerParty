@@ -27,7 +27,7 @@ pub struct Foreground {
 
 /// The `(width, height)` of a mode line such as `1280x800`, landscape (the Steam Deck's
 /// panel is a portrait one turned on its side).
-#[cfg(any(unix, test))]
+#[cfg(test)]
 pub fn landscape_mode(line: &str) -> Option<(i32, i32)> {
     let (w, h) = line.trim().split_once('x')?;
     let (w, h): (i32, i32) = (w.trim().parse().ok()?, h.trim().trim_end_matches(|c: char| !c.is_ascii_digit()).parse().ok()?);
@@ -238,7 +238,7 @@ mod unix {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
-    use super::{Foreground, Rect, landscape_mode};
+    use super::{Foreground, Rect};
 
     /// Set once the game has ended (by the thread waiting for it, backend/linux/launch.rs).
     pub type Ended = Arc<AtomicBool>;
@@ -297,21 +297,10 @@ mod unix {
         crate::backend::linux::shared_frame_dir()
     }
 
-    /// The screen the game is on: `PEERPARTY_SCREEN` (`1280x800`), else the first
-    /// connected display's preferred mode (`/sys/class/drm`), else the Steam Deck's.
+    /// The primary screen size: `PEERPARTY_SCREEN`, else XRandR / X11 / enabled DRM, else 1280x800.
     fn screen() -> (i32, i32) {
-        if let Some(m) = std::env::var("PEERPARTY_SCREEN").ok().as_deref().and_then(landscape_mode) {
-            return m;
-        }
-        let mut cards: Vec<_> = std::fs::read_dir("/sys/class/drm").into_iter().flatten().flatten().map(|e| e.path()).collect();
-        cards.sort();
-        for c in cards {
-            let connected = std::fs::read_to_string(c.join("status")).is_ok_and(|s| s.trim() == "connected");
-            if let Some(m) = connected.then(|| std::fs::read_to_string(c.join("modes")).ok()).flatten().as_deref().and_then(|t| t.lines().next()).and_then(landscape_mode) {
-                return m;
-            }
-        }
-        (1280, 800)
+        let b = crate::host::MonitorBounds::primary();
+        (b.width as i32, b.height as i32)
     }
 
     /// The game's "window": the whole screen.
