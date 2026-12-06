@@ -638,6 +638,40 @@ fn surface_usage(dev: usize, surface: u64) -> Option<u32> {
     (unsafe { caps(phys, surface, &mut c) } == 0).then_some(c[12])
 }
 
+/// Picks a non-blocking present mode (`MAILBOX` preferred, then `IMMEDIATE`) when the
+/// compositor is pacing the copy on Windows, eliminating double-VSync stutter.
+fn preferred_present_mode(dev: usize, surface: u64, given_mode: u32) -> u32 {
+    // Only override FIFO (2) when PeerParty's compositor has a real VBlank pace event
+    // (Windows shared-texture path) so Linux/pixel-mode games without VBlank pacing don't
+    // spin uncapped when the user hasn't set an FPS cap.
+    if given_mode != 2 || !super::capture::wanted() || super::capture::pixels() {
+        return given_mode;
+    }
+    let Some(phys) = crate::sys::lock(&WORLD).devices.get(&dev).map(|d| d.phys) else { return given_mode };
+    type GetModes = unsafe extern "system" fn(usize, u64, *mut u32, *mut u32) -> i32;
+    let Some(f) = com::proc(module(), c"vkGetPhysicalDeviceSurfacePresentModesKHR") else { return given_mode };
+    let get_modes: GetModes = unsafe { std::mem::transmute(f) };
+    let mut n = 0u32;
+    if unsafe { get_modes(phys, surface, &mut n, std::ptr::null_mut()) } != 0 || n == 0 {
+        return given_mode;
+    }
+    let mut modes = [0u32; 8];
+    let cap = (n as usize).min(modes.len());
+    let mut count = cap as u32;
+    if unsafe { get_modes(phys, surface, &mut count, modes.as_mut_ptr()) } < 0 {
+        return given_mode;
+    }
+    let list = &modes[..(count as usize).min(cap)];
+    // MAILBOX (1) never blocks and never tears; IMMEDIATE (0) is the fallback.
+    if list.contains(&1) {
+        1
+    } else if list.contains(&0) {
+        0
+    } else {
+        given_mode
+    }
+}
+
 /// Makes the swap chain with COLOR_ATTACHMENT (the overlay draws into its images) and,
 /// for a copy whose frames the session draws, TRANSFER_SRC, as far as the surface
 /// supports them. Tried once when the surface says what it supports, or when the game
@@ -649,6 +683,7 @@ fn creating_swapchain(real: &dyn Fn(usize, *const SwapchainInfo, usize, *mut u64
         return real(dev, info, alloc, out);
     }
     let given = unsafe { *info };
+    let mode = std::panic::catch_unwind(|| preferred_present_mode(dev, given.surface, given.mode)).unwrap_or(given.mode);
     let wanted = if super::capture::wanted() { 0x10 | 0x1 } else { 0x10 }; // COLOR_ATTACHMENT, TRANSFER_SRC
     let tries = match std::panic::catch_unwind(|| surface_usage(dev, given.surface)).ok().flatten() {
         Some(supported) => vec![given.usage | wanted & supported],
@@ -659,7 +694,7 @@ fn creating_swapchain(real: &dyn Fn(usize, *const SwapchainInfo, usize, *mut u64
     };
     let mut r = 0;
     for usage in tries {
-        let copy = SwapchainInfo { usage, ..given };
+        let copy = SwapchainInfo { usage, mode, ..given };
         r = real(dev, &copy, alloc, out);
         if r == 0 {
             if !out.is_null() {
@@ -1287,17 +1322,18 @@ struct Gfx {
     tex: Option<(u64, u64, u32, u32, [u64; 2], bool, Option<usize>)>,
     /// The quad's vertices: buffer, memory, mapped pointer, the frame size they're for.
     quad: Option<(u64, u64, *mut u8, (u32, u32))>,
-    /// Host-visible staging buffer: buffer, memory, mapped pointer, size.
-    staging: Option<(u64, u64, *mut u8, usize)>,
-    /// The frame in staging, and the one in the texture.
-    staged: Option<u32>,
+    /// Host-visible staging buffers (one per command-ring slot so updating the overlay
+    /// never drains in-flight frames on other slots): buffer, memory, mapped pointer, size.
+    staging: [Option<(u64, u64, *mut u8, usize)>; RING],
+    /// The frame in each staging slot, the latest staged slot, and the one in the texture.
+    staged: Option<(u32, usize)>,
     uploaded: Option<u32>,
 }
 
 unsafe impl Send for Gfx {}
 
 fn memory_type(fx: &Funcs, phys: usize, bits: u64, wanted: u32) -> Option<u32> {
-    let mut props = vec![0u8; 520];
+    let mut props = [0u8; 520];
     unsafe { (fx.mem_props)(phys, props.as_mut_ptr()) };
     let count = u32::from_le_bytes(props[0..4].try_into().ok()?);
     (0..count.min(32)).find(|i| {
@@ -1345,6 +1381,42 @@ fn host_buffer(fx: &Funcs, dev: usize, phys: usize, size: usize, usage: u32) -> 
     Some((buf, mem, ptr))
 }
 
+/// A host-visible mapped buffer optimized for CPU readback (GPU writes, CPU reads):
+/// prefers `HOST_CACHED | HOST_COHERENT`, then `HOST_CACHED` (caller must invalidate),
+/// falling back to uncached `HOST_VISIBLE | HOST_COHERENT`. Returns `(buf, mem, ptr, coherent)`.
+fn readback_buffer(fx: &Funcs, dev: usize, phys: usize, size: usize, usage: u32) -> Option<(u64, u64, *mut u8, bool)> {
+    let bi = BufferInfo { s_type: 12, next: 0, flags: 0, size: size as u64, usage, sharing: 0, family_count: 0, families: 0 };
+    let mut buf = 0u64;
+    if !made(unsafe { (fx.create_buffer)(dev, &bi, 0, &mut buf) }, &mut buf) {
+        return None;
+    }
+    let mut reqs = [0u64; 3]; // size, alignment, memoryTypeBits
+    unsafe { (fx.buffer_reqs)(dev, buf, &mut reqs) };
+    let mut mem = 0u64;
+    let mut ptr = std::ptr::null_mut();
+    // Prefer HOST_VISIBLE | HOST_COHERENT | HOST_CACHED (0xE) so CPU reads hit cached RAM
+    // at 15-30 GB/s instead of uncached Write-Combined VRAM BAR (~100-400 MB/s).
+    let picked = memory_type(fx, phys, reqs[2], 0x2 | 0x4 | 0x8)
+        .map(|t| (t, true))
+        .or_else(|| memory_type(fx, phys, reqs[2], 0x2 | 0x8).map(|t| (t, false)))
+        .or_else(|| memory_type(fx, phys, reqs[2], 0x2 | 0x4).map(|t| (t, true)));
+    let coherent = picked.map(|(_, c)| c).unwrap_or(true);
+    let ok = picked.is_some_and(|(type_index, _)| {
+        let ma = MemAlloc { s_type: 5, next: 0, size: reqs[0], type_index };
+        made(unsafe { (fx.alloc_mem)(dev, &ma, 0, &mut mem) }, &mut mem)
+            && unsafe { (fx.bind)(dev, buf, mem, 0) } == 0
+            && unsafe { (fx.map)(dev, mem, 0, u64::MAX, 0, &mut ptr) } == 0
+    });
+    if !ok {
+        unsafe {
+            (fx.destroy_buffer)(dev, buf, 0);
+            (fx.free_mem)(dev, mem, 0);
+        }
+        return None;
+    }
+    Some((buf, mem, ptr, coherent))
+}
+
 impl Gfx {
     /// The objects that don't depend on the swap chain or the frame; none left behind
     /// when one can't be made.
@@ -1364,7 +1436,7 @@ impl Gfx {
             passes: HashMap::new(),
             tex: None,
             quad: None,
-            staging: None,
+            staging: [None; RING],
             staged: None,
             uploaded: None,
         };
@@ -1391,9 +1463,13 @@ impl Gfx {
                 (fx.destroy_image)(dev, image, 0);
                 (fx.free_mem)(dev, mem, 0);
             }
-            for (buf, mem) in [self.quad.map(|q| (q.0, q.1)), self.staging.map(|s| (s.0, s.1))].into_iter().flatten() {
+            if let Some((buf, mem, _, _)) = self.quad {
                 (fx.destroy_buffer)(dev, buf, 0);
                 (fx.free_mem)(dev, mem, 0);
+            }
+            for s in self.staging.into_iter().flatten() {
+                (fx.destroy_buffer)(dev, s.0, 0);
+                (fx.free_mem)(dev, s.1, 0);
             }
             for m in [self.vert, self.frag, self.hdr_vert, self.scrgb_frag, self.pq_frag] {
                 (fx.destroy_shader)(dev, m, 0);
@@ -1692,7 +1768,7 @@ impl Gfx {
     /// the quad drawn over `framebuffer` (sw x sh) in `pass`.
     fn record(&mut self, fx: &Funcs, cmd: usize, pass: (u64, u64), framebuffer: u64, sw: u32, sh: u32) {
         let Some(t) = self.tex.as_mut() else { return };
-        let (Some(staging), Some(quad)) = (self.staging, self.quad) else { return };
+        let Some(quad) = self.quad else { return };
         let tex_image = t.0;
         let barrier = |old, new, src, dst| ImageBarrier {
             s_type: 45,
@@ -1710,7 +1786,10 @@ impl Gfx {
             base_layer: 0,
             layers: 1,
         };
-        if self.staged.is_some() && self.uploaded != self.staged {
+        if let Some((seq, slot)) = self.staged
+            && self.uploaded != Some(seq)
+            && let Some(staging) = self.staging[slot]
+        {
             let (old, src_stage, src_access) = if t.5 { (SHADER_READ, 0x80, 0x20) } else { (0, 0x1, 0) };
             let to_dst = barrier(old, TRANSFER_DST, src_access, 0x1000);
             let to_read = barrier(TRANSFER_DST, SHADER_READ, 0x1000, 0x20);
@@ -1735,7 +1814,7 @@ impl Gfx {
                 (fx.barrier)(cmd, 0x1000, 0x80, 0, 0, 0, 0, 0, 1, &to_read);
             }
             t.5 = true;
-            self.uploaded = self.staged;
+            self.uploaded = Some(seq);
         }
         if !t.5 {
             return;
@@ -1761,28 +1840,36 @@ impl Gfx {
         }
     }
 
-    /// Copies the shared frame into staging when it's newer than what's there.
-    fn stage(&mut self, fx: &Funcs, dev: usize, f: &super::Frame, wait: &dyn Fn()) -> bool {
+    /// Copies the shared frame into staging slot `slot` (already fence-waited by caller)
+    /// when it's newer than what's staged. Never drains unrelated in-flight fences unless
+    /// a buffer needs to grow.
+    fn stage(&mut self, fx: &Funcs, dev: usize, f: &super::Frame, slot: usize, wait: &dyn Fn()) -> bool {
         let Some(row) = (f.w as usize).checked_mul(4) else { return false };
         let Some(need) = row.checked_mul(f.h as usize).filter(|&n| n > 0) else { return false };
-        if self.staging.is_none_or(|s| s.3 < need) {
-            wait();
+        if self.staged.is_some_and(|(seq, _)| seq == f.seq) {
+            return true;
+        }
+        if self.staging[slot].is_none_or(|s| s.3 < need) {
+            // Only drain all fences when replacing an existing buffer in this slot.
+            if self.staging[slot].is_some() {
+                wait();
+            }
             let Some((buf, mem, ptr)) = host_buffer(fx, dev, self.phys, need, 0x1) else { return false }; // TRANSFER_SRC
-            // The smaller one goes (the wait above let the GPU finish with it), not left
-            // behind on every growth.
-            if let Some((old_buf, old_mem, _, _)) = self.staging.replace((buf, mem, ptr, need)) {
+            if let Some((old_buf, old_mem, _, _)) = self.staging[slot].replace((buf, mem, ptr, need)) {
                 unsafe {
                     (fx.destroy_buffer)(dev, old_buf, 0);
                     (fx.free_mem)(dev, old_mem, 0);
                 }
             }
-            self.staged = None;
-        }
-        if self.staged != Some(f.seq) && !f.writing() {
-            wait();
-            if unsafe { f.copy_to(self.staging.unwrap().2, row) } {
-                self.staged = Some(f.seq);
+            if self.staged.is_some_and(|(_, s)| s == slot) {
+                self.staged = None;
             }
+        }
+        if !f.writing()
+            && let Some(buf) = self.staging[slot]
+            && unsafe { f.copy_to(buf.2, row) }
+        {
+            self.staged = Some((f.seq, slot));
         }
         self.staged.is_some()
     }
@@ -1841,7 +1928,16 @@ fn draw(queue: usize, info: &PresentInfo) -> Option<u64> {
         let ring = command_ring(fx, dev, family, RING, true)?;
         d.pools.insert(family, ring);
     }
-    // Listed only when a wait is needed (a new frame to stage, a resize), not every present.
+    // Wait on the next ring slot's own fence up front so its staging buffer can be
+    // written without draining unrelated in-flight frames on other slots.
+    let (at, cmd, fence, sem) = {
+        let (_, ring, next) = d.pools.get(&family)?;
+        let at = *next;
+        let (cmd, fence, sem) = ring[at];
+        (at, cmd, fence, sem)
+    };
+    unsafe { (fx.wait_fences)(dev, 1, &fence, 1, 1_000_000_000) };
+    // Listed only when a full drain is needed (resize or texture recreation), not every frame.
     let wait = || unsafe {
         let all_fences: Vec<u64> = d.pools.values().flat_map(|p| p.1.iter().map(|r| r.1)).collect();
         (fx.wait_fences)(dev, all_fences.len() as u32, all_fences.as_ptr(), 1, 1_000_000_000);
@@ -1850,7 +1946,7 @@ fn draw(queue: usize, info: &PresentInfo) -> Option<u64> {
         d.gfx = Gfx::new(fx, dev, d.phys);
     }
     let g = d.gfx.as_mut()?;
-    if !g.stage(fx, dev, &f, &wait) || !g.ensure_frame_objects(fx, dev, f.w, f.h, &wait) {
+    if !g.stage(fx, dev, &f, at, &wait) || !g.ensure_frame_objects(fx, dev, f.w, f.h, &wait) {
         return None;
     }
     let enc = encoding(swap.format, swap.color_space);
@@ -1872,11 +1968,8 @@ fn draw(queue: usize, info: &PresentInfo) -> Option<u64> {
     }
     let framebuffer = target.1;
     let (_, ring, next) = d.pools.get_mut(&family)?;
-    let at = *next;
-    let (cmd, fence, sem) = ring[at];
-    *next = (*next + 1) % RING;
+    *next = (at + 1) % RING;
     unsafe {
-        (fx.wait_fences)(dev, 1, &fence, 1, 1_000_000_000);
         (fx.reset_fences)(dev, 1, &fence);
         (fx.reset_cmd)(cmd, 0);
         let begin = BeginInfo { s_type: 42, next: 0, flags: 0x1, inheritance: 0 }; // ONE_TIME_SUBMIT
@@ -2338,8 +2431,8 @@ mod tests {
                 px[y * w as usize + x] = frame(x, y);
             }
         }
-        g.staging = Some((sbuf, smem, sptr, (w * h * 4) as usize));
-        g.staged = Some(2);
+        g.staging[0] = Some((sbuf, smem, sptr, (w * h * 4) as usize));
+        g.staged = Some((2, 0));
         g.bind_view(&fx, dev, false, &wait);
         let general = 1;
         let pass = g.pass(&fx, dev, format, general, enc).expect("render pass and pipeline");

@@ -225,6 +225,7 @@ mod run {
         let waiter = std::thread::spawn(move || {
             let status = child.wait();
             done.store(true, Ordering::SeqCst);
+            host::notify_ended();
             status
         });
         match pipe {
@@ -247,19 +248,22 @@ mod run {
 
     /// Applies fair-share Linux CPU affinity (`sched_setaffinity`) for copy `slot` of
     /// `count` copies when the host has >= 4 logical CPUs and CPU balancing is enabled.
+    /// On 6+ logical-CPU handheld APUs (e.g., 4C/8T Steam Deck), reserves the last CPU
+    /// thread as uncontended headroom for the Vulkan compositor, Gamescope, and wineserver.
     fn apply_cpu_affinity(pid: u32, slot: u32, count: u32) {
         let total = std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(0);
         if total < 4 || count < 2 {
             return;
         }
-        let per = (total / count).max(2).min(total);
-        let start = (slot * per) % total;
+        let budget = if total >= 6 && (total - 1) / count >= 2 { total - 1 } else { total };
+        let per = (budget / count).max(2).min(budget);
+        let start = (slot * per) % budget;
         #[cfg(target_os = "linux")]
         unsafe {
             let mut set: libc::cpu_set_t = std::mem::zeroed();
             libc::CPU_ZERO(&mut set);
             for offset in 0..per {
-                libc::CPU_SET(((start + offset) % total) as usize, &mut set);
+                libc::CPU_SET(((start + offset) % budget) as usize, &mut set);
             }
             let _ = libc::sched_setaffinity(pid as libc::pid_t, std::mem::size_of::<libc::cpu_set_t>(), &set);
         }
@@ -361,6 +365,7 @@ mod run {
                 let waiter = std::thread::spawn(move || {
                     let status = child.wait();
                     done.store(true, Ordering::SeqCst);
+                    host::notify_ended();
                     (status, started.elapsed())
                 });
                 shared_pids.lock().unwrap_or_else(|e| e.into_inner()).push((pid, ended.clone()));

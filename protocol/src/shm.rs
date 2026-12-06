@@ -200,6 +200,12 @@ impl FrameHeader {
         }
     }
 
+    /// Fast path for hook present threads: reads only `seq`, `w`, and `h` (3 atomic loads
+    /// instead of 41 including all 32 dirty-rect words).
+    pub fn read_dims(&self) -> (u32, u32, u32) {
+        (self.seq.load(Ordering::Acquire), self.w.load(Ordering::Acquire), self.h.load(Ordering::Acquire))
+    }
+
     /// The header's words now (`writing` says whether they're mid-change).
     pub fn read(&self) -> FrameInfo {
         let seq = self.seq.load(Ordering::Acquire);

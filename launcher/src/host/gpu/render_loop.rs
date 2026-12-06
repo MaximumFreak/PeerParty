@@ -673,7 +673,7 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
             set_failed(shared, &panes, false);
             continue;
         };
-        let _drawn = r.draw_layered(rtv, &mut panes, &take, underlay.as_ref(), &underlay_cache, overlay.as_ref(), &overlay_cache, stage);
+        let _drawn = r.draw_layered(rtv, &mut panes, &take, underlay.as_ref(), &underlay_cache, overlay.as_ref(), &overlay_cache, ui_seen, stage);
         // IDXGISwapChain::Present (8): 0 = immediate/tearing, 1 = full, 2 = 1/2, 3 = 1/3.
         // A one-shot `instant_present` on DirectComposition uses `Present(0, 0)` (legal and
         // tear-free under DComp) so a VSync-aligned morph finishes `ResizeBuffers` + `Commit`

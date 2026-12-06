@@ -253,7 +253,7 @@ impl SessionHost {
     /// multiple keyboards are split—returns `false` so `POINTER_LIVE_OS` retains 0.0 ms
     /// hardware cursor latency.
     pub(super) fn multi_mouse_active(&self) -> bool {
-        let mut pinned_mice: Vec<u64> = Vec::new();
+        let mut first_pinned: u64 = 0;
         let mut has_other_shared_mouse = false;
         for (i, prof) in self.profiles.iter().enumerate() {
             if self.instances.get(i).is_some_and(|inst| inst.gone) || prof.mode == InstanceInputMode::WatchOnly {
@@ -261,8 +261,10 @@ impl SessionHost {
             }
             match prof.mouse {
                 KbmDeviceBinding::Pinned(k) => {
-                    if !pinned_mice.contains(&k) {
-                        pinned_mice.push(k);
+                    if first_pinned == 0 {
+                        first_pinned = k;
+                    } else if first_pinned != k {
+                        return true;
                     }
                 }
                 KbmDeviceBinding::Shared => {
@@ -273,7 +275,7 @@ impl SessionHost {
                 KbmDeviceBinding::None => {}
             }
         }
-        pinned_mice.len() >= 2 || (pinned_mice.len() == 1 && has_other_shared_mouse)
+        first_pinned != 0 && has_other_shared_mouse
     }
 
     /// Pushes updated pinned KB/M targets and the active shared-mouse target to the
@@ -592,17 +594,19 @@ impl SessionHost {
         let new_keys = key_presses.saturating_sub(self.kbm_seen.last_keys);
         self.kbm_seen.last_keys = key_presses;
         let f = self.focus;
-        let fg = desktop::foreground();
-        let comp_front = self.compositor.as_ref().is_none_or(|c| c.hwnd() == 0 || desktop::in_front(std::process::id()));
+        // Early-out before Win32 foreground/class queries on quiet 60 Hz ticks.
         if (new == 0 && new_keys == 0)
             || !front
-            || fg.dialog
-            || !comp_front
             || self.kbm_off
             || self.pane_blocked_by_ui(f)
             || self.kbm_player.get(f) != Some(&false)
             || self.inputs.get(f) != Some(&SlotInput::Auto)
         {
+            return;
+        }
+        let fg = desktop::foreground();
+        let comp_front = self.compositor.as_ref().is_none_or(|c| c.hwnd() == 0 || desktop::in_front(std::process::id()));
+        if fg.dialog || !comp_front {
             return;
         }
         if self.kbm_seen.pane != f {

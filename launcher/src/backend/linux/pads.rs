@@ -404,8 +404,14 @@ mod device {
     use crate::host::input_hub::{KbmDeviceInfo, KbmKind};
     use crate::host::pad::{DeviceKind, Hid, Threads, style_of};
 
-    /// How long a reader waits for its device before looking at `Threads::stopping`.
-    const POLL_MS: i32 = 100;
+    /// How long a quiet reader/hotplug thread waits before checking `Threads::stopping`.
+    /// 500 ms cuts idle wakeups 5x on Steam Deck while keeping shutdown responsive.
+    const POLL_MS: i32 = 500;
+
+    /// Non-gamepad `/dev/input/event*` paths already probed and rejected, so the 3-second
+    /// fallback scan doesn't reopen and `ioctl` 15-30 non-gamepad devices on Steam Deck.
+    /// Cleared whenever `inotify` reports a `/dev/input` change.
+    static NON_GAMEPADS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
     /// `_IOC(_IOC_READ, 'E', nr, size)`.
     const fn ior(nr: u32, size: u32) -> libc::c_ulong {
@@ -614,6 +620,9 @@ mod device {
             if list.lock().unwrap().iter().any(|h| h.path == path) {
                 continue;
             }
+            if NON_GAMEPADS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| p == &path) {
+                continue;
+            }
             open(list, threads, path);
         }
     }
@@ -702,6 +711,7 @@ mod device {
                     }
                 }
                 if saw_event_node {
+                    NON_GAMEPADS.lock().unwrap_or_else(|e| e.into_inner()).clear();
                     // Brief settle so udev/logind finishes applying session ACLs on fast USB
                     // devices, plus a single non-blocking 180 ms follow-up retry for slower
                     // Bluetooth reconnects whose ACLs arrive after IN_CREATE.
@@ -727,6 +737,10 @@ mod device {
         let has = |code: u16| keys[usize::from(code / 8)] & (1 << (code % 8)) != 0;
         // Gamepads only (a keyboard or mouse has no BTN_SOUTH).
         if !has(BTN_SOUTH) {
+            let mut cache = NON_GAMEPADS.lock().unwrap_or_else(|e| e.into_inner());
+            if cache.len() < 128 && !cache.iter().any(|p| p == &path) {
+                cache.push(path);
+            }
             return;
         }
         let mut id = [0u16; 4];

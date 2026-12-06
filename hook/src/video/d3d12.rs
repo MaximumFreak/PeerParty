@@ -68,7 +68,10 @@ fn install_now() {
 }
 
 unsafe extern "system" fn execute_hook(queue: usize, n: u32, lists: *const usize) {
-    if queue != 0 {
+    if queue != 0
+        && !DIRECT.iter().any(|d| d.load(Ordering::Relaxed) == queue)
+        && !IGNORED.iter().any(|d| d.load(Ordering::Relaxed) == queue)
+    {
         let _ = std::panic::catch_unwind(|| note_queue(queue));
     }
     unsafe { EXECUTE.get().unwrap().call(queue, n, lists) }
@@ -77,19 +80,26 @@ unsafe extern "system" fn execute_hook(queue: usize, n: u32, lists: *const usize
 /// How many direct queues are kept (a game has one or two; a few more over its life as
 /// it remakes its device).
 const MAX_QUEUES: usize = 8;
+/// Lock-free cache of non-direct (COMPUTE/COPY) command queues so modern D3D12 engines
+/// don't pay `catch_unwind` + `GetDesc` COM vcalls on every compute/copy submission.
+const MAX_IGNORED: usize = 16;
 
 /// QUEUES' queues, read without its lock: a game submits many times a frame, compute
 /// and copy queues too. A queue in QUEUES is AddRef'd, so its address isn't reused.
 static DIRECT: [AtomicUsize; MAX_QUEUES] = [const { AtomicUsize::new(0) }; MAX_QUEUES];
+static IGNORED: [AtomicUsize; MAX_IGNORED] = [const { AtomicUsize::new(0) }; MAX_IGNORED];
+static IGNORED_NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn note_queue(queue: usize) {
-    if DIRECT.iter().any(|d| d.load(Ordering::Relaxed) == queue) {
+    if DIRECT.iter().any(|d| d.load(Ordering::Relaxed) == queue) || IGNORED.iter().any(|d| d.load(Ordering::Relaxed) == queue) {
         return;
     }
     // ID3D12CommandQueue::GetDesc (slot 18) returns its struct through a hidden pointer.
     let mut desc = [0u32; 4];
     vcall!(queue, 18, fn(*mut u32) -> *mut u32, desc.as_mut_ptr());
     if desc[0] != 0 {
+        let idx = IGNORED_NEXT.fetch_add(1, Ordering::Relaxed) % MAX_IGNORED;
+        IGNORED[idx].store(queue, Ordering::Relaxed);
         return; // not a direct queue
     }
     let (old, dev) = {

@@ -729,13 +729,23 @@ unsafe extern "system" fn clip_cursor(r: *const RECT) -> i32 {
     }
     let clip = (!r.is_null()).then(|| unsafe { *r }).map(fit_clip_to_window);
     let clip_norm = clip.and_then(normalize_clip);
-    let copy = {
-        let mut own = crate::sys::lock(&OWN);
-        own.clip = clip;
-        own.clip_norm = clip_norm;
-        *own
+    let rect_eq = |a: Option<RECT>, b: Option<RECT>| match (a, b) {
+        (Some(x), Some(y)) => x.left == y.left && x.top == y.top && x.right == y.right && x.bottom == y.bottom,
+        (None, None) => true,
+        _ => false,
     };
-    publish_own(&copy);
+    let (changed, copy) = {
+        let mut own = crate::sys::lock(&OWN);
+        let changed = !rect_eq(own.clip, clip) || own.clip_norm != clip_norm;
+        if changed {
+            own.clip = clip;
+            own.clip_norm = clip_norm;
+        }
+        (changed, *own)
+    };
+    if changed {
+        publish_own(&copy);
+    }
     let on = clip.is_some();
     if LOCKED.swap(on, Ordering::Relaxed) != on {
         match clip {

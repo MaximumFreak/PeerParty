@@ -114,13 +114,57 @@ pub(super) fn toggle_on_press(down: bool, seen: &AtomicBool, toggled: &AtomicBoo
     i16::from(toggled.load(Ordering::Relaxed))
 }
 
+enum KbmPolicy {
+    PassThrough,
+    BlockAll,
+    Virtual(peerparty_protocol::input_shm::VirtualKeyboard, peerparty_protocol::input_shm::VirtualMouse),
+}
+
+/// Fast KB/M policy for `GetAsyncKeyState` / `GetKeyState`: avoids copying the full
+/// ~560-byte `InputSnapshot` + `MultiPadsBlock` + seat hashing on 256-VK polling loops.
+fn kbm_policy() -> KbmPolicy {
+    #[cfg(test)]
+    if let Some(p) = *TEST_POLICY.lock().unwrap_or_else(|e| e.into_inner()) {
+        return match p {
+            Policy::PassThrough => KbmPolicy::PassThrough,
+            Policy::BlockAll => KbmPolicy::BlockAll,
+            Policy::Virtual(s) => KbmPolicy::Virtual(s.keyboard, s.mouse),
+        };
+    }
+    if pads_held_back() {
+        return KbmPolicy::BlockAll;
+    }
+    if let Some((mode, flags, kb, mouse)) = shm::read_kbm_fast() {
+        return match mode {
+            InputMode::PassThrough => KbmPolicy::PassThrough,
+            InputMode::BlockAll => KbmPolicy::BlockAll,
+            InputMode::Virtual if flags & INPUT_FLAG_PAD_HELD != 0 => KbmPolicy::BlockAll,
+            InputMode::Virtual => KbmPolicy::Virtual(kb, mouse),
+        };
+    }
+    KbmPolicy::PassThrough
+}
+
+fn virtual_kbm_key_state(vkey: i32, kb: &peerparty_protocol::input_shm::VirtualKeyboard, mouse: &peerparty_protocol::input_shm::VirtualMouse) -> i16 {
+    let down = match vkey {
+        0x01 => mouse.active && mouse.is_down(MOUSE_LEFT),
+        0x02 => mouse.active && mouse.is_down(MOUSE_RIGHT),
+        0x04 => mouse.active && mouse.is_down(MOUSE_MIDDLE),
+        0x05 => mouse.active && mouse.is_down(MOUSE_X1),
+        0x06 => mouse.active && mouse.is_down(MOUSE_X2),
+        0..=255 => kb.active && kb.is_down(vkey as u8),
+        _ => false,
+    };
+    if down { i16::MIN } else { 0 }
+}
+
 pub(super) unsafe extern "system" fn async_key_state(vkey: i32) -> i16 {
     if suppress_mouse_button(vkey) {
         return 0;
     }
-    match policy() {
-        Policy::PassThrough => ASYNC_KEY.get().map_or(0, |h| unsafe { h.call(vkey) }),
-        Policy::BlockAll => {
+    match kbm_policy() {
+        KbmPolicy::PassThrough => ASYNC_KEY.get().map_or(0, |h| unsafe { h.call(vkey) }),
+        KbmPolicy::BlockAll => {
             if shm::attached() {
                 0
             } else {
@@ -129,12 +173,12 @@ pub(super) unsafe extern "system" fn async_key_state(vkey: i32) -> i16 {
                 answer
             }
         }
-        Policy::Virtual(snap) => {
+        KbmPolicy::Virtual(kb, mouse) => {
             static TOLD: AtomicBool = AtomicBool::new(false);
             if !TOLD.swap(true, Ordering::Relaxed) {
-                log!("input: the game reads GetAsyncKeyState (keyboard active={})", snap.keyboard.active);
+                log!("input: the game reads GetAsyncKeyState (keyboard active={})", kb.active);
             }
-            let v = virtual_async_key_state(vkey, &snap);
+            let v = virtual_kbm_key_state(vkey, &kb, &mouse);
             match usize::try_from(vkey).ok().and_then(|k| ASYNC_DOWN.get(k)) {
                 Some(seen) => v | pressed_since(v < 0, seen),
                 None => v,
@@ -156,9 +200,9 @@ pub(super) unsafe extern "system" fn key_state(vkey: i32) -> i16 {
     if suppress_mouse_button(vkey) {
         return 0;
     }
-    match policy() {
-        Policy::PassThrough => KEY_STATE.get().map_or(0, |h| unsafe { h.call(vkey) }),
-        Policy::BlockAll => {
+    match kbm_policy() {
+        KbmPolicy::PassThrough => KEY_STATE.get().map_or(0, |h| unsafe { h.call(vkey) }),
+        KbmPolicy::BlockAll => {
             if shm::attached() {
                 toggle_of(vkey)
             } else {
@@ -167,12 +211,12 @@ pub(super) unsafe extern "system" fn key_state(vkey: i32) -> i16 {
                 answer
             }
         }
-        Policy::Virtual(snap) => {
+        KbmPolicy::Virtual(kb, mouse) => {
             static TOLD: AtomicBool = AtomicBool::new(false);
             if !TOLD.swap(true, Ordering::Relaxed) {
-                log!("input: the game reads GetKeyState (keyboard active={})", snap.keyboard.active);
+                log!("input: the game reads GetKeyState (keyboard active={})", kb.active);
             }
-            let v = virtual_async_key_state(vkey, &snap);
+            let v = virtual_kbm_key_state(vkey, &kb, &mouse);
             // The lock keys' toggles are the keyboard's own (`toggle_of`); any other
             // key's flips at each of this copy's presses of it.
             let toggle = match usize::try_from(vkey).ok().filter(|_| !matches!(vkey, 0x14 | 0x90 | 0x91)) {

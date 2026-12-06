@@ -88,7 +88,27 @@ pub(crate) mod raw_win {
             return;
         }
         let now = mono_ms();
+        // Throttle high-rate mouse motion ("Moving" at 1000-8000 Hz) to ~30 Hz per thread
+        // and reuse existing String allocations in-place (zero allocs on mouse movement).
+        if label == "Moving" {
+            thread_local! {
+                static LAST_MOVE: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+            }
+            let (prev_key, prev_ms) = LAST_MOVE.get();
+            if prev_key == key && now.saturating_sub(prev_ms) < 32 {
+                return;
+            }
+            LAST_MOVE.set((key, now));
+        }
         if let Ok(mut map) = activity_store().try_lock() {
+            if let Some(entry) = map.entries.get_mut(&key) {
+                entry.0 = now;
+                if entry.1 != label {
+                    entry.1.clear();
+                    entry.1.push_str(label);
+                }
+                return;
+            }
             if map.entries.len() > 64 {
                 map.entries.retain(|_, (t, _)| now.saturating_sub(*t) < 5_000);
             }

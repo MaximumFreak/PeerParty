@@ -24,7 +24,18 @@ pub(super) static SEAT_AT_MS: AtomicU64 = AtomicU64::new(0);
 pub(super) static SHM_PAD_HELD: AtomicBool = AtomicBool::new(false);
 
 pub(super) fn virtual_policy(snap: InputSnapshot) -> Policy {
-    note_seat_snap(&snap, snap.flags);
+    thread_local! {
+        static LAST_STAMP: std::cell::Cell<(usize, u32, u32, u32, u32)> = const { std::cell::Cell::new((0, u32::MAX, u32::MAX, 0, 0)) };
+    }
+    let (base, hseq, pseq) = shm::snap_stamp();
+    let stamp = (base, hseq, pseq, snap.seq, snap.flags);
+    let unchanged = base != 0 && LAST_STAMP.try_with(|c| c.get() == stamp).unwrap_or(false) && SEAT_SEEN.load(Ordering::Relaxed) != 0;
+    if !unchanged {
+        note_seat_snap(&snap, snap.flags);
+        if base != 0 {
+            let _ = LAST_STAMP.try_with(|c| c.set(stamp));
+        }
+    }
     if snap.flags & INPUT_FLAG_PAD_HELD != 0 {
         SHM_PAD_HELD.store(true, Ordering::Relaxed);
         Policy::BlockAll

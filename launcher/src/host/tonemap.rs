@@ -109,13 +109,17 @@ pub fn to_bgra(format: u32, color_space: u32, src: &[u8], stride: usize, w: usiz
         let d = &mut dst[y * row..(y + 1) * row];
         match format {
             87 | 91 | 88 | 93 if s.len() >= row => {
-                for (o, i) in d.chunks_exact_mut(4).zip(s.chunks_exact(4)) {
-                    o.copy_from_slice(&[i[0], i[1], i[2], 255]);
+                // Word-wise OR of 0xFF00_0000 so LLVM auto-vectorizes the alpha-force pass.
+                for (o, i) in d.chunks_exact_mut(4).zip(s[..row].chunks_exact(4)) {
+                    let px = u32::from_le_bytes([i[0], i[1], i[2], i[3]]) | 0xFF00_0000;
+                    o.copy_from_slice(&px.to_le_bytes());
                 }
             }
             28 | 29 if s.len() >= row => {
-                for (o, i) in d.chunks_exact_mut(4).zip(s.chunks_exact(4)) {
-                    o.copy_from_slice(&[i[2], i[1], i[0], 255]);
+                for (o, i) in d.chunks_exact_mut(4).zip(s[..row].chunks_exact(4)) {
+                    let px = u32::from_le_bytes([i[0], i[1], i[2], i[3]]);
+                    let bgra = (px & 0x0000_FF00) | ((px & 0x0000_00FF) << 16) | ((px & 0x00FF_0000) >> 16) | 0xFF00_0000;
+                    o.copy_from_slice(&bgra.to_le_bytes());
                 }
             }
             24 if s.len() >= row => {

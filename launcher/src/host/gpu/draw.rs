@@ -7,7 +7,7 @@ impl Renderer {
     #[cfg(test)]
     pub(super) fn draw(&mut self, rtv: usize, panes: &mut [Pane], take: &[Option<(usize, u64)>]) -> Vec<(usize, usize)> {
         let empty = crate::host::gpu_egui::EguiTextureCache::default();
-        self.draw_layered(rtv, panes, take, None, &empty, None, &empty, None)
+        self.draw_layered(rtv, panes, take, None, &empty, None, &empty, 0, None)
     }
 
     /// Draws Layer 0 (underlay), Layer 1 (game panes), Layer 2 (overlay / Layout Studio),
@@ -23,6 +23,7 @@ impl Renderer {
         underlay_cache: &crate::host::gpu_egui::EguiTextureCache,
         overlay: Option<&crate::host::gpu_egui::EguiLayer>,
         overlay_cache: &crate::host::gpu_egui::EguiTextureCache,
+        ui_rev: u64,
         stage: Option<StageTransform>,
     ) -> Vec<(usize, usize)> {
         let ctx = self.ctx;
@@ -35,12 +36,13 @@ impl Renderer {
         vcall!(ctx, 33, fn(u32, *const usize, usize) -> (), 1, &rtv, 0);
         // Layer 0: GPU `egui` underlay / launcher shell.
         if let (Some(egui), Some(layer)) = (self.egui.as_mut(), underlay) {
-            egui.draw(
+            egui.draw_rev(
                 self.dev,
                 ctx,
                 0,
                 underlay_cache,
                 layer,
+                ui_rev,
                 self.size,
                 self.display.hdr,
                 self.display.sdr_white,
@@ -100,12 +102,13 @@ impl Renderer {
         }
         // Layer 2: GPU `egui` overlay / Layout Studio / Input Stage (native HDR-aware).
         if let (Some(egui), Some(layer)) = (self.egui.as_mut(), overlay) {
-            egui.draw(
+            egui.draw_rev(
                 self.dev,
                 ctx,
                 1,
                 overlay_cache,
                 layer,
+                ui_rev,
                 self.size,
                 self.display.hdr,
                 self.display.sdr_white,

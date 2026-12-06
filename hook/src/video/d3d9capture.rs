@@ -133,8 +133,14 @@ fn wait_idle(device: usize) {
     if vcall!(q, 6, fn(u32) -> i32, 1) >= 0 {
         let start = std::time::Instant::now();
         let mut done = 0i32;
+        let mut spins = 0u32;
         while vcall!(q, 7, fn(*mut i32, u32, u32) -> i32, &mut done, 4, 1) == 1 && start.elapsed() < std::time::Duration::from_secs(2) {
-            std::thread::yield_now();
+            spins = spins.saturating_add(1);
+            if spins <= 16 {
+                std::thread::yield_now();
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
         }
     }
     release(q);
@@ -351,10 +357,17 @@ impl D3d9Capture {
 
     /// Hands over the copies the game's GPU has finished, oldest first.
     fn collect(&mut self) {
-        let mut order: Vec<usize> = (0..self.copies.len()).filter(|&i| self.copies[i].pending).collect();
-        order.sort_by_key(|&i| self.copies[i].order);
+        let mut order = [0usize; 4];
+        let mut count = 0usize;
+        for i in 0..self.copies.len().min(order.len()) {
+            if self.copies[i].pending {
+                order[count] = i;
+                count += 1;
+            }
+        }
+        order[..count].sort_by_key(|&i| self.copies[i].order);
         let (w, h) = self.size;
-        for i in order {
+        for &i in &order[..count] {
             let c = &self.copies[i];
             // IDirect3DQuery9::GetData (7): S_OK once the GPU is past it.
             if vcall!(c.query, 7, fn(usize, u32, u32) -> i32, 0, 0, 0) != 0 {

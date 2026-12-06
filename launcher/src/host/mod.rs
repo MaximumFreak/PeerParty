@@ -69,6 +69,8 @@ mod ring;
 mod tonemap;
 #[cfg(any(unix, test))]
 mod vkblit;
+#[cfg(any(unix, test))]
+mod vkblit_shaders;
 #[cfg(unix)]
 mod x11;
 mod ui;
@@ -93,6 +95,8 @@ pub use compositor::{CompositorWindow, MonitorBounds, MonitorInfo};
 pub use input_hub::InputBlock;
 pub use ring::pixel_frames;
 pub use desktop::Ended;
+#[cfg(unix)]
+pub use desktop::notify_ended;
 use desktop::Rect;
 pub use peerparty_protocol::session::LayoutPreset;
 

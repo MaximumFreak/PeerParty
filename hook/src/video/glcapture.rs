@@ -116,9 +116,11 @@ pub struct GlCapture {
     private: (usize, usize),
     interop: usize,
     ring: Option<D3d11Ring>,
-    /// The texture OpenGL blits into: Direct3D's, OpenGL's name for it, the interop object.
-    shared: Option<(usize, u32, usize)>,
-    fbo: u32,
+    /// Double-buffered interop textures OpenGL blits into while D3D11 copies the prior
+    /// one (`(d3d11_tex, gl_tex, interop_obj)`), preventing cross-API GPU stalls.
+    shared: Option<[(usize, u32, usize); 2]>,
+    shared_idx: usize,
+    fbos: [u32; 2],
     /// The size and the session's setup (`capture::epoch`) the ring is for.
     made_for: (u32, u32, u64),
     /// A multisampled back buffer's resolve: the texture (of its format) and its
@@ -152,9 +154,9 @@ impl GlCapture {
             super::com::release(private.0);
             return None;
         }
-        let mut fbo = 0u32;
-        unsafe { (fns.gen_framebuffers)(1, &mut fbo) };
-        Some(GlCapture { fns, private, interop, ring: None, shared: None, fbo, made_for: (0, 0, 0), resolve: None, resolve_checks: 0, gl_gone: false })
+        let mut fbos = [0u32; 2];
+        unsafe { (fns.gen_framebuffers)(2, fbos.as_mut_ptr()) };
+        Some(GlCapture { fns, private, interop, ring: None, shared: None, shared_idx: 0, fbos, made_for: (0, 0, 0), resolve: None, resolve_checks: 0, gl_gone: false })
     }
 
     /// Lets go of it without a GL call (its context is gone, or isn't current and can't
@@ -164,14 +166,16 @@ impl GlCapture {
     }
 
     fn drop_ring(&mut self) {
-        if let Some((tex11, name, obj)) = self.shared.take() {
-            if !self.gl_gone {
-                unsafe {
-                    (self.fns.unregister)(self.interop, obj);
-                    (self.fns.delete_textures)(1, &name);
+        if let Some(pair) = self.shared.take() {
+            for (tex11, name, obj) in pair {
+                if !self.gl_gone {
+                    unsafe {
+                        (self.fns.unregister)(self.interop, obj);
+                        (self.fns.delete_textures)(1, &name);
+                    }
                 }
+                super::com::release(tex11);
             }
-            super::com::release(tex11);
         }
         if let Some((tex, fbo)) = self.resolve.take()
             && !self.gl_gone
@@ -241,21 +245,40 @@ impl GlCapture {
         }
         let Some(ring) = D3d11Ring::new(self.private.0, w, h, 87, 0x08 | 0x20) else { return false };
         let desc = Texture2dDesc { width: w, height: h, mip_levels: 1, array_size: 1, format: 87, sample_count: 1, sample_quality: 0, usage: 0, bind_flags: 0x08 | 0x20, cpu_access: 0, misc: 0 };
-        let mut tex11 = 0usize;
-        // ID3D11Device::CreateTexture2D is slot 5.
-        if vcall!(self.private.0, 5, fn(*const Texture2dDesc, usize, *mut usize) -> i32, &desc, 0, &mut tex11) < 0 {
-            return false;
+        let mut pair = [(0usize, 0u32, 0usize); 2];
+        for (idx, entry) in pair.iter_mut().enumerate() {
+            let mut tex11 = 0usize;
+            // ID3D11Device::CreateTexture2D is slot 5.
+            if vcall!(self.private.0, 5, fn(*const Texture2dDesc, usize, *mut usize) -> i32, &desc, 0, &mut tex11) < 0 {
+                for &(t11, name, obj) in &pair[..idx] {
+                    unsafe {
+                        (self.fns.unregister)(self.interop, obj);
+                        (self.fns.delete_textures)(1, &name);
+                    }
+                    super::com::release(t11);
+                }
+                return false;
+            }
+            let mut name = 0u32;
+            unsafe { (self.fns.gen_textures)(1, &mut name) };
+            let obj = unsafe { (self.fns.register)(self.interop, tex11, name, TEXTURE_2D, WGL_ACCESS_WRITE_DISCARD_NV) };
+            if obj == 0 {
+                unsafe { (self.fns.delete_textures)(1, &name) };
+                super::com::release(tex11);
+                for &(t11, n, o) in &pair[..idx] {
+                    unsafe {
+                        (self.fns.unregister)(self.interop, o);
+                        (self.fns.delete_textures)(1, &n);
+                    }
+                    super::com::release(t11);
+                }
+                log!("video: OpenGL couldn't open a texture of the Direct3D 11 device");
+                return false;
+            }
+            *entry = (tex11, name, obj);
         }
-        let mut name = 0u32;
-        unsafe { (self.fns.gen_textures)(1, &mut name) };
-        let obj = unsafe { (self.fns.register)(self.interop, tex11, name, TEXTURE_2D, WGL_ACCESS_WRITE_DISCARD_NV) };
-        if obj == 0 {
-            unsafe { (self.fns.delete_textures)(1, &name) };
-            super::com::release(tex11);
-            log!("video: OpenGL couldn't open a texture of the Direct3D 11 device");
-            return false;
-        }
-        self.shared = Some((tex11, name, obj));
+        self.shared = Some(pair);
+        self.shared_idx = 0;
         ring.report("opengl");
         self.ring = Some(ring);
         true
@@ -273,7 +296,10 @@ impl GlCapture {
             return false;
         }
         let Some(slot) = self.ring.as_ref().and_then(|r| r.pick()) else { return true };
-        let Some((tex11, tex, obj)) = self.shared else { return false };
+        let idx = self.shared_idx;
+        let Some((tex11, tex, obj)) = self.shared.map(|p| p[idx]) else { return false };
+        let fbo = self.fbos[idx];
+        self.shared_idx = (idx + 1) & 1;
         let f = &self.fns;
         let (wi, hi) = (w as i32, h as i32);
         unsafe {
@@ -308,7 +334,7 @@ impl GlCapture {
                 }
                 (f.bind_framebuffer)(READ_FRAMEBUFFER, resolve);
             }
-            (f.bind_framebuffer)(DRAW_FRAMEBUFFER, self.fbo);
+            (f.bind_framebuffer)(DRAW_FRAMEBUFFER, fbo);
             (f.framebuffer_texture)(DRAW_FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, tex, 0);
             (f.blit)(0, 0, wi, hi, 0, hi, wi, 0, COLOR_BUFFER_BIT, NEAREST);
             (f.framebuffer_texture)(DRAW_FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, 0, 0);
@@ -330,7 +356,7 @@ impl Drop for GlCapture {
         self.drop_ring();
         if !self.gl_gone {
             unsafe {
-                (self.fns.delete_framebuffers)(1, &self.fbo);
+                (self.fns.delete_framebuffers)(2, self.fbos.as_ptr());
                 (self.fns.close_device)(self.interop);
             }
         }
@@ -465,23 +491,16 @@ impl GlReadback {
             unsafe { (f.delete_sync)(sync) };
             self.buffers[i].1 = 0;
             let Some(bytes) = row.checked_mul(h as usize).filter(|&n| n <= isize::MAX as usize) else { continue };
-            self.rows.resize(bytes, 0);
-            let mapped = unsafe {
+            let kind = self.kind();
+            unsafe {
                 (f.bind_buffer)(PIXEL_PACK_BUFFER, name);
                 let p = (f.map_range)(PIXEL_PACK_BUFFER, 0, bytes as isize, MAP_READ_BIT);
                 if !p.is_null() {
-                    // OpenGL's rows are bottom-up.
-                    for y in 0..h as usize {
-                        std::ptr::copy_nonoverlapping(p.add((h as usize - 1 - y) * row), self.rows.as_mut_ptr().add(y * row), row);
-                    }
+                    // Flip rows directly into PixelFile (zero extra full-frame copy in pixel mode).
+                    self.frames.deliver_flipped(kind, p, row, &mut self.rows);
                     (f.unmap)(PIXEL_PACK_BUFFER);
                 }
                 (f.bind_buffer)(PIXEL_PACK_BUFFER, 0);
-                !p.is_null()
-            };
-            if mapped {
-                let kind = self.kind();
-                unsafe { self.frames.deliver(kind, self.rows.as_ptr(), row) };
             }
         }
     }

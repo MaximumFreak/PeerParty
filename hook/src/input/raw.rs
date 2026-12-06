@@ -190,6 +190,8 @@ pub(super) unsafe extern "system" fn raw_device_list(list: *mut RawDevice, count
         device::set_standby_anchor(None);
         0
     };
+    static TOLD: AtomicBool = AtomicBool::new(false);
+    let log_dropped = !TOLD.load(Ordering::Relaxed);
     let before = all.len();
     let mut dropped = Vec::new();
     all.retain(|d| match d.kind {
@@ -200,7 +202,9 @@ pub(super) unsafe extern "system" fn raw_device_list(list: *mut RawDevice, count
             if let Some(h) = device::of_raw(d.handle)
                 && device::is_others(&h, &snap)
             {
-                dropped.push(format!("{:04x}:{:04x}", h.vid, h.pid));
+                if log_dropped {
+                    dropped.push(format!("{:04x}:{:04x}", h.vid, h.pid));
+                }
                 return false;
             }
             true
@@ -213,7 +217,6 @@ pub(super) unsafe extern "system" fn raw_device_list(list: *mut RawDevice, count
         }
         _ => true,
     });
-    static TOLD: AtomicBool = AtomicBool::new(false);
     if before != all.len() && !TOLD.swap(true, Ordering::Relaxed) {
         log!("input: Raw Input's device list leaves out {} other players' controllers ({})", before - all.len(), dropped.join(", "));
     }
@@ -276,6 +279,11 @@ pub(crate) fn spoof_raw_foreground(report: &mut [u8], header: usize) -> bool {
 }
 
 pub(super) fn keep_raw(report: &mut [u8], header: usize) -> bool {
+    let pol = policy();
+    keep_raw_with(report, header, &pol)
+}
+
+fn keep_raw_with(report: &mut [u8], header: usize, pol: &Policy) -> bool {
     if report.len() < header {
         return true;
     }
@@ -285,7 +293,6 @@ pub(super) fn keep_raw(report: &mut [u8], header: usize) -> bool {
     let dev = || isize::from_le_bytes(report[8..8 + size_of::<isize>()].try_into().unwrap());
     let mut overlay_held = false;
     let mut other_kbm_dev = false;
-    let pol = policy();
     let block = match pol {
         Policy::PassThrough => false,
         Policy::BlockAll => match kind {
@@ -302,8 +309,8 @@ pub(super) fn keep_raw(report: &mut [u8], header: usize) -> bool {
             RIM_TYPEHID => {
                 first_use(&USED_RAW_HID, "Raw Input reports from HID controllers (only its own reach it)");
                 match device::of_raw(dev()) {
-                    Some(d) if device::is_own(&d, &snap) => {
-                        note_own_hid_read(device::own_hid_key(&d, &snap));
+                    Some(d) if device::is_own(&d, snap) => {
+                        note_own_hid_read(device::own_hid_key(&d, snap));
                         RAW_HID_KEPT.fetch_add(1, Ordering::Relaxed);
                         false
                     }
@@ -424,13 +431,17 @@ pub(super) fn batch_layout() -> (usize, usize) {
 pub(super) unsafe extern "system" fn raw_input_buffer(data: *mut u8, size: *mut u32, header: u32) -> u32 {
     let Some(d) = RAW_BUFFER.get() else { return u32::MAX };
     let n = unsafe { d.call(data, size, header) };
-    if data.is_null() || n == 0 || n == u32::MAX || matches!(policy(), Policy::PassThrough) {
+    if data.is_null() || n == 0 || n == u32::MAX {
+        return n;
+    }
+    let pol = policy();
+    if matches!(pol, Policy::PassThrough) {
         return n;
     }
     first_use_with(&USED_RAW_BUFFER, || format!("Raw Input in batches (GetRawInputBuffer, {}-byte headers)", batch_layout().0));
     // `size`: the buffer's size in bytes (the reports are inside it).
     let room = unsafe { size.as_ref() }.map_or(0, |s| *s as usize);
-    unsafe { filter_batch(data, room, n, batch_layout(), keep_raw) }
+    unsafe { filter_batch(data, room, n, batch_layout(), |report, hdr| keep_raw_with(report, hdr, &pol)) }
 }
 
 /// Keeps the `n` reports in the `room` bytes at `data` that `keep` takes (`layout`: the

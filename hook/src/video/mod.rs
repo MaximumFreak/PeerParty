@@ -158,13 +158,21 @@ pub(crate) fn report_viewport(width: u32, height: u32, hwnd: usize, api: &'stati
         return;
     }
     fullscreen::note_presented(width, height, hwnd);
+    // Lock-free fast-path: steady-state presents repeat the exact same (w, h, hwnd, api).
+    static LAST_VP_HASH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let fast_hash = ((width as u64) << 32) ^ (height as u64) ^ (hwnd as u64).rotate_left(17) ^ (api.as_ptr() as u64).rotate_left(7);
+    if fast_hash != 0 && LAST_VP_HASH.load(Ordering::Relaxed) == fast_hash {
+        return;
+    }
     let key = (width, height, hwnd, api);
     {
         let mut last = crate::sys::lock(&LAST_VIEWPORT);
         if *last == key {
+            LAST_VP_HASH.store(fast_hash, Ordering::Relaxed);
             return;
         }
         *last = key;
+        LAST_VP_HASH.store(fast_hash, Ordering::Relaxed);
     }
     log!("video: viewport {width}x{height} ({api}, hwnd=0x{hwnd:x})");
     // A new size of the game's frames in a pane: where it keeps its resolution may be

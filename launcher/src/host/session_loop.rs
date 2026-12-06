@@ -23,7 +23,13 @@ impl SessionHost {
         if open || now >= *due {
             *due = now + Duration::from_millis(self.tick_wait(open).into());
         }
-        if self.wait(due.saturating_duration_since(now).as_millis() as u32) {
+        let rem = due.saturating_duration_since(now);
+        let wait_ms = if rem.is_zero() {
+            0
+        } else {
+            ((rem.as_nanos().saturating_add(999_999)) / 1_000_000) as u32
+        };
+        if self.wait(wait_ms) {
             return false;
         }
         let o = self.input.kbm_others();
@@ -107,7 +113,7 @@ impl SessionHost {
         } else {
             self.panes[self.focus].render.last_frame
         };
-        if self.shell_ui.is_animating() {
+        if self.shell_ui.is_fast_animating() {
             // Smooth 60+ fps zoom-out / zoom-in easing curve.
             return 8;
         }

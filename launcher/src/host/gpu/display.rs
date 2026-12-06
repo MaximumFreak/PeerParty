@@ -97,15 +97,19 @@ float3 finite(float3 c) {
 // Single-pass 5-tap Contrast Adaptive Sharpening (CAS) bounded strictly inside the
 // local [min, max] neighborhood so upscaled panes stay crisp with zero haloing or NaNs,
 // and flat areas remain bit-identical. Works on both [0, 1] SDR/PQ and >1 scRGB HDR.
+float3 sample_src(float2 uv) {
+    float3 c = t.Sample(s, uv).rgb;
+    return input == 1 ? finite(c) : c;
+}
 float3 sample_cas(float2 uv) {
-    float3 e = finite(t.Sample(s, uv).rgb);
+    float3 e = sample_src(uv);
     if (sharpen <= 0.0) return e;
     float2 uv_min = uv_rect.xy + src_inv * 0.5;
     float2 uv_max = max(uv_min, uv_rect.xy + uv_rect.zw - src_inv * 0.5);
-    float3 b = finite(t.Sample(s, clamp(uv + float2(0, -src_inv.y), uv_min, uv_max)).rgb);
-    float3 d = finite(t.Sample(s, clamp(uv + float2(-src_inv.x, 0), uv_min, uv_max)).rgb);
-    float3 f = finite(t.Sample(s, clamp(uv + float2(src_inv.x, 0), uv_min, uv_max)).rgb);
-    float3 h = finite(t.Sample(s, clamp(uv + float2(0, src_inv.y), uv_min, uv_max)).rgb);
+    float3 b = sample_src(clamp(uv + float2(0, -src_inv.y), uv_min, uv_max));
+    float3 d = sample_src(clamp(uv + float2(-src_inv.x, 0), uv_min, uv_max));
+    float3 f = sample_src(clamp(uv + float2(src_inv.x, 0), uv_min, uv_max));
+    float3 h = sample_src(clamp(uv + float2(0, src_inv.y), uv_min, uv_max));
     float3 mn = min(e, min(min(b, d), min(f, h)));
     float3 mx = max(e, max(max(b, d), max(f, h)));
     float3 peak = max(mx, 1.0);

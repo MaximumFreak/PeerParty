@@ -45,6 +45,51 @@ thread_local! {
 type PadsCache = (usize, u32, u8, [VirtualPad; MAX_PADS_PER_INSTANCE], u32);
 static LAST_PADS: std::sync::Mutex<Option<PadsCache>> = std::sync::Mutex::new(None);
 
+/// Last `(base, header_seq, pad_seq)` observed by this thread, for skipping redundant
+/// seat hashing when neither SHM block changed since the previous `policy()` call.
+pub fn snap_stamp() -> (usize, u32, u32) {
+    let h = SEEN.try_with(std::cell::Cell::get).ok().flatten().map_or((0, 0), |(b, s, _)| (b, s));
+    let p = SEEN_PADS.try_with(std::cell::Cell::get).ok().flatten().map_or(0, |(_, s, ..)| s);
+    (h.0, h.1, p)
+}
+
+/// Lightweight KB/M reader for `GetAsyncKeyState` / `GetKeyState`: reads only mode,
+/// `INPUT_FLAG_PAD_HELD`, `FastKeyboardBlock`, and `FastMouseBlock` (no 560-byte
+/// `VirtualPad[8]` copy, no `MultiPadsBlock` read, and no seat hashing).
+pub fn read_kbm_fast() -> Option<(InputMode, u32, peerparty_protocol::input_shm::VirtualKeyboard, peerparty_protocol::input_shm::VirtualMouse)> {
+    if !attached() {
+        return None;
+    }
+    let v = VIEW.load(Ordering::Acquire);
+    if v.is_null() {
+        return None;
+    }
+    let (base, size) = unsafe { ((*v).base, (*v).size) };
+    let header = unsafe { InputHeader::from_raw(base as *const u8, size) }?;
+    let mode = header.mode();
+    if mode != InputMode::Virtual {
+        return Some((mode, 0, Default::default(), Default::default()));
+    }
+    let flags = header.flags.load(Ordering::Acquire);
+    let kb = if size >= FAST_KB_OFFSET + FAST_KB_SIZE
+        && let Some(fk) = unsafe { FastKeyboardBlock::from_mapping(base as *const u8, size) }
+        && let Some(k) = fk.read()
+    {
+        k
+    } else {
+        read_from(header)?.keyboard
+    };
+    let mouse = if size >= FAST_MOUSE_OFFSET + FAST_MOUSE_SIZE
+        && let Some(fm) = unsafe { FastMouseBlock::from_mapping(base as *const u8, size) }
+        && let Some(m) = fm.read()
+    {
+        m
+    } else {
+        read_from(header)?.mouse
+    };
+    Some((mode, flags, kb, mouse))
+}
+
 /// Fast lock-free check: whether an input SHM block is mapped.
 pub fn attached() -> bool {
     ATTACHED.load(Ordering::Acquire)
@@ -297,7 +342,9 @@ pub(super) fn read_from(header: &InputHeader) -> Option<InputSnapshot> {
             for i in 0..TRIES {
                 if let Some(snap) = header.read_stable() {
                     let _ = SEEN.try_with(|c| c.set(Some((at, snap.seq, snap))));
-                    *crate::sys::lock(&LAST) = Some((at, snap));
+                    if let Ok(mut g) = LAST.try_lock() {
+                        *g = Some((at, snap));
+                    }
                     return Some(snap);
                 }
                 if i < SPIN_FIRST {

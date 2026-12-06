@@ -294,13 +294,23 @@ impl HostWindow {
             return;
         }
         self.dialogs_checked = Some(Instant::now());
+        let mut active_pids: Vec<u32> = Vec::with_capacity(instances.len());
+        for (i, inst) in instances.iter().enumerate() {
+            if !inst.gone
+                && inst.pid != 0
+                && self.display.get(i).is_some_and(|d| d.0.width > 0 && d.0.height > 0)
+            {
+                active_pids.push(inst.pid);
+            }
+        }
+        let all_dialogs = desktop::dialogs_for_pids(&active_pids);
         let mut alive: Vec<(usize, usize)> = Vec::new();
         for (i, inst) in instances.iter().enumerate() {
             if inst.gone {
                 continue;
             }
             let Some(&(pane, ..)) = self.display.get(i).filter(|d| d.0.width > 0 && d.0.height > 0) else { continue };
-            for d in desktop::dialogs(inst.pid) {
+            for &(_, d) in all_dialogs.iter().filter(|(p, _)| *p == inst.pid) {
                 alive.push((i, d as usize));
                 let mut r: RECT = unsafe { std::mem::zeroed() };
                 if unsafe { GetWindowRect(d, &mut r) } == 0 {

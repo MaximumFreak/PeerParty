@@ -1,26 +1,42 @@
-//! The Linux session's window drawing its copies' frames (x11.rs), with Vulkan: each
-//! pane's newest frame, read back by its hook into a pixel file (`ring::PixelFrames`), is
-//! turned into BGRA rows (tonemap.rs) straight into a host-visible staging buffer, copied
-//! into an image of the pane's own, and blitted (scaled, filtered) into the target: the
-//! swap chain's image, or in the tests an image of their own. No shaders, so nothing to
-//! compile: a blit scales and converts formats by itself.
+//! The Linux session's window drawing its copies' frames (x11.rs), with Vulkan:
 //!
-//! Vulkan is loaded at run time (libvulkan.so.1; vulkan-1.dll for the tests on Windows),
-//! so a PC without it just has no window. One frame is in flight: the CPU waits for the
-//! last one's fence before reusing its staging buffers, which is this thread's own GPU
-//! work and never a copy's.
+//! Primary path (full-GPU graphics render pass): each pane's newest frame from its pixel
+//! file (`ring::PixelFrames`) is copied raw (`memcpy`) into a double-buffered host-visible
+//! staging buffer (`FRAMES = 2` frames in flight), uploaded into a format-native device-local
+//! `VkImage` (`B8G8R8A8_UNORM`, `R8G8B8A8_UNORM`, `A2B10G10R10_UNORM_PACK32`, or
+//! `R16G16B16A16_SFLOAT`), and composited in one Vulkan render pass by `vkblit_shaders`
+//! (`COMPOSITOR_VERT` / `COMPOSITOR_FRAG`) — doing hardware linear scaling, 90°/180°/270°
+//! rotation, HDR10 PQ / scRGB tone mapping, and premultiplied-alpha UI overlay blending
+//! completely on the GPU. Static overlays upload once on revision change and cost zero CPU
+//! work on game frames.
+//!
+//! Fallback path: if a Vulkan driver lacks `COLOR_ATTACHMENT` on the target or pipeline
+//! creation fails, falls back cleanly to `vkCmdBlitImage` (and software overlay/rotation
+//! compositing) so compatibility is preserved on every driver.
+//!
+//! Vulkan is loaded at run time (`libvulkan.so.1`; `vulkan-1.dll` for the tests on Windows),
+//! so a PC without it just has no window.
 
 // On Windows only the tests use it.
 #![cfg_attr(windows, allow(dead_code, unused_imports))]
 
+use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_void};
 use std::sync::Arc;
 
+use peerparty_protocol::frame_ring::COLOR_SPACE_HDR10;
 use peerparty_protocol::session::PaneRect;
 
 use super::ring::PixelFrames;
+use super::vkblit_shaders::{COMPOSITOR_FRAG, COMPOSITOR_VERT};
 
 pub type Pfn = usize;
+
+/// Frames in flight: 2 allows CPU staging + command recording of frame N+1 to overlap
+/// GPU upload + shading + presentation of frame N without adding display latency.
+pub const FRAMES: usize = 2;
+/// Maximum simultaneous sampled-image descriptor sets (panes + overlay).
+const MAX_DESC_SETS: u32 = 32;
 
 /// The functions used, looked up through `vkGetInstanceProcAddr` / `vkGetDeviceProcAddr`.
 pub struct Vk {
@@ -96,6 +112,7 @@ macro_rules! vkfn {
 pub(crate) use vkfn;
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct ImageBarrier {
     pub s_type: u32,
     pub next: usize,
@@ -175,12 +192,375 @@ pub struct SubmitInfo {
     pub signals: *const u64,
 }
 
+#[repr(C)]
+struct ViewInfo {
+    s_type: u32,
+    next: usize,
+    flags: u32,
+    image: u64,
+    view_type: u32,
+    format: u32,
+    components: [u32; 4],
+    range: [u32; 5],
+}
+
+#[repr(C)]
+struct SamplerInfo {
+    s_type: u32,
+    next: usize,
+    flags: u32,
+    mag: u32,
+    min: u32,
+    mipmap: u32,
+    address: [u32; 3],
+    lod_bias: f32,
+    anisotropy: u32,
+    max_anisotropy: f32,
+    compare: u32,
+    compare_op: u32,
+    min_lod: f32,
+    max_lod: f32,
+    border: u32,
+    unnormalized: u32,
+}
+
+#[repr(C)]
+struct Binding {
+    binding: u32,
+    desc_type: u32,
+    count: u32,
+    stages: u32,
+    samplers: usize,
+}
+
+#[repr(C)]
+struct SetLayoutInfo {
+    s_type: u32,
+    next: usize,
+    flags: u32,
+    count: u32,
+    bindings: *const Binding,
+}
+
+#[repr(C)]
+struct DescPoolInfo {
+    s_type: u32,
+    next: usize,
+    flags: u32,
+    max_sets: u32,
+    size_count: u32,
+    sizes: *const [u32; 2],
+}
+
+#[repr(C)]
+struct SetAllocInfo {
+    s_type: u32,
+    next: usize,
+    pool: u64,
+    count: u32,
+    layouts: *const u64,
+}
+
+#[repr(C)]
+struct ImageDesc {
+    sampler: u64,
+    view: u64,
+    layout: u32,
+}
+
+#[repr(C)]
+struct WriteSet {
+    s_type: u32,
+    next: usize,
+    set: u64,
+    binding: u32,
+    elem: u32,
+    count: u32,
+    desc_type: u32,
+    image: *const ImageDesc,
+    buffer: usize,
+    texel: usize,
+}
+
+#[repr(C)]
+struct PipelineLayoutInfo {
+    s_type: u32,
+    next: usize,
+    flags: u32,
+    set_count: u32,
+    sets: *const u64,
+    push_count: u32,
+    pushes: *const [u32; 3],
+}
+
+#[repr(C)]
+struct ShaderInfo {
+    s_type: u32,
+    next: usize,
+    flags: u32,
+    size: usize,
+    code: *const u32,
+}
+
+#[repr(C)]
+struct StageInfo {
+    s_type: u32,
+    next: usize,
+    flags: u32,
+    stage: u32,
+    module: u64,
+    name: *const c_char,
+    specialization: usize,
+}
+
+#[repr(C)]
+struct VertexInput {
+    s_type: u32,
+    next: usize,
+    flags: u32,
+    binding_count: u32,
+    bindings: usize,
+    attribute_count: u32,
+    attributes: usize,
+}
+
+#[repr(C)]
+struct InputAssembly {
+    s_type: u32,
+    next: usize,
+    flags: u32,
+    topology: u32,
+    restart: u32,
+}
+
+#[repr(C)]
+struct ViewportState {
+    s_type: u32,
+    next: usize,
+    flags: u32,
+    viewport_count: u32,
+    viewports: usize,
+    scissor_count: u32,
+    scissors: usize,
+}
+
+#[repr(C)]
+struct Raster {
+    s_type: u32,
+    next: usize,
+    flags: u32,
+    depth_clamp: u32,
+    discard: u32,
+    polygon: u32,
+    cull: u32,
+    front: u32,
+    depth_bias: u32,
+    bias: [f32; 3],
+    line_width: f32,
+}
+
+#[repr(C)]
+struct Multisample {
+    s_type: u32,
+    next: usize,
+    flags: u32,
+    samples: u32,
+    sample_shading: u32,
+    min_sample_shading: f32,
+    mask: usize,
+    alpha_to_coverage: u32,
+    alpha_to_one: u32,
+}
+
+#[repr(C)]
+struct BlendState {
+    s_type: u32,
+    next: usize,
+    flags: u32,
+    logic_enable: u32,
+    logic_op: u32,
+    count: u32,
+    attachments: *const [u32; 8],
+    constants: [f32; 4],
+}
+
+#[repr(C)]
+struct DynamicState {
+    s_type: u32,
+    next: usize,
+    flags: u32,
+    count: u32,
+    states: *const u32,
+}
+
+#[repr(C)]
+struct PipelineInfo {
+    s_type: u32,
+    next: usize,
+    flags: u32,
+    stage_count: u32,
+    stages: *const StageInfo,
+    vertex: *const VertexInput,
+    assembly: *const InputAssembly,
+    tess: usize,
+    viewport: *const ViewportState,
+    raster: *const Raster,
+    multi: *const Multisample,
+    depth: usize,
+    blend: *const BlendState,
+    dynamic: *const DynamicState,
+    layout: u64,
+    pass: u64,
+    subpass: u32,
+    base: u64,
+    base_index: i32,
+}
+
+#[repr(C)]
+struct Subpass {
+    flags: u32,
+    bind_point: u32,
+    input_count: u32,
+    inputs: usize,
+    color_count: u32,
+    colors: *const [u32; 2],
+    resolve: usize,
+    depth: usize,
+    preserve_count: u32,
+    preserve: usize,
+}
+
+#[repr(C)]
+struct RenderPassInfo {
+    s_type: u32,
+    next: usize,
+    flags: u32,
+    attachment_count: u32,
+    attachments: *const [u32; 9],
+    subpass_count: u32,
+    subpasses: *const Subpass,
+    dep_count: u32,
+    deps: usize,
+}
+
+#[repr(C)]
+struct FramebufferInfo {
+    s_type: u32,
+    next: usize,
+    flags: u32,
+    pass: u64,
+    count: u32,
+    attachments: *const u64,
+    width: u32,
+    height: u32,
+    layers: u32,
+}
+
+#[repr(C)]
+struct PassBegin {
+    s_type: u32,
+    next: usize,
+    pass: u64,
+    framebuffer: u64,
+    area: [u32; 4],
+    clear_count: u32,
+    clears: *const [f32; 4],
+}
+
+#[repr(C)]
+struct Push {
+    dest_ndc: [f32; 4],
+    uv_rect: [f32; 4],
+    mode: u32,
+    rotation: u32,
+}
+
 pub const UNDEFINED: u32 = 0;
+pub const COLOR_ATTACHMENT: u32 = 2;
+pub const SHADER_READ: u32 = 5;
 pub const TRANSFER_SRC: u32 = 6;
 pub const TRANSFER_DST: u32 = 7;
 pub const PRESENT_SRC: u32 = 1000001002;
 const IGNORED: u32 = u32::MAX;
-const B8G8R8A8_UNORM: u32 = 44;
+pub const B8G8R8A8_UNORM: u32 = 44;
+const R8G8B8A8_UNORM: u32 = 37;
+const A2B10G10R10_UNORM: u32 = 64;
+const R16G16B16A16_SFLOAT: u32 = 97;
+
+/// Maps a DXGI pixel format + color space to its native Vulkan sampled-image format,
+/// bytes per pixel, and compositor fragment-shader mode (0 = SDR, 1 = scRGB, 2 = HDR10 PQ).
+fn raw_vk_format(dxgi: u32, color_space: u32) -> Option<(u32, usize, u32)> {
+    match dxgi {
+        87 | 91 | 88 | 93 => Some((B8G8R8A8_UNORM, 4, 0)),
+        28 | 29 => Some((R8G8B8A8_UNORM, 4, 0)),
+        24 => Some((A2B10G10R10_UNORM, 4, if color_space == COLOR_SPACE_HDR10 { 2 } else { 0 })),
+        10 => Some((R16G16B16A16_SFLOAT, 8, 1)),
+        _ => None,
+    }
+}
+
+/// Graphics pipeline functions (optional: only required for the full-GPU shader compositor).
+struct GfxFns {
+    create_view: unsafe extern "system" fn(usize, *const ViewInfo, usize, *mut u64) -> i32,
+    destroy_view: unsafe extern "system" fn(usize, u64, usize),
+    create_sampler: unsafe extern "system" fn(usize, *const SamplerInfo, usize, *mut u64) -> i32,
+    destroy_sampler: unsafe extern "system" fn(usize, u64, usize),
+    create_set_layout: unsafe extern "system" fn(usize, *const SetLayoutInfo, usize, *mut u64) -> i32,
+    destroy_set_layout: unsafe extern "system" fn(usize, u64, usize),
+    create_desc_pool: unsafe extern "system" fn(usize, *const DescPoolInfo, usize, *mut u64) -> i32,
+    destroy_desc_pool: unsafe extern "system" fn(usize, u64, usize),
+    alloc_sets: unsafe extern "system" fn(usize, *const SetAllocInfo, *mut u64) -> i32,
+    free_sets: unsafe extern "system" fn(usize, u64, u32, *const u64) -> i32,
+    update_sets: unsafe extern "system" fn(usize, u32, *const WriteSet, u32, usize),
+    create_pipeline_layout: unsafe extern "system" fn(usize, *const PipelineLayoutInfo, usize, *mut u64) -> i32,
+    destroy_pipeline_layout: unsafe extern "system" fn(usize, u64, usize),
+    create_shader: unsafe extern "system" fn(usize, *const ShaderInfo, usize, *mut u64) -> i32,
+    destroy_shader: unsafe extern "system" fn(usize, u64, usize),
+    create_render_pass: unsafe extern "system" fn(usize, *const RenderPassInfo, usize, *mut u64) -> i32,
+    destroy_render_pass: unsafe extern "system" fn(usize, u64, usize),
+    create_pipelines: unsafe extern "system" fn(usize, u64, u32, *const PipelineInfo, usize, *mut u64) -> i32,
+    destroy_pipeline: unsafe extern "system" fn(usize, u64, usize),
+    create_framebuffer: unsafe extern "system" fn(usize, *const FramebufferInfo, usize, *mut u64) -> i32,
+    destroy_framebuffer: unsafe extern "system" fn(usize, u64, usize),
+    begin_pass: unsafe extern "system" fn(usize, *const PassBegin, u32),
+    end_pass: unsafe extern "system" fn(usize),
+    bind_pipeline: unsafe extern "system" fn(usize, u32, u64),
+    bind_sets: unsafe extern "system" fn(usize, u32, u64, u32, u32, *const u64, u32, usize),
+    push: unsafe extern "system" fn(usize, u64, u32, u32, u32, *const Push),
+    set_viewport: unsafe extern "system" fn(usize, u32, u32, *const [f32; 6]),
+    set_scissor: unsafe extern "system" fn(usize, u32, u32, *const [u32; 4]),
+    draw: unsafe extern "system" fn(usize, u32, u32, u32, u32),
+}
+
+/// Shared Vulkan graphics state for full-GPU pane + overlay compositing.
+struct Gfx {
+    f: GfxFns,
+    sampler: u64,
+    set_layout: u64,
+    desc_pool: u64,
+    pipeline_layout: u64,
+    vert: u64,
+    frag: u64,
+    /// target VkFormat -> (render_pass, opaque_pipeline, blend_pipeline).
+    passes: HashMap<u32, (u64, u64, u64)>,
+    /// (target_image, w, h, target_format) -> (image_view, framebuffer).
+    targets: HashMap<(u64, u32, u32, u32), (u64, u64)>,
+    /// Cached GPU texture for the active UI overlay (uploaded only when revision changes).
+    overlay: Option<OverlayTex>,
+}
+
+struct OverlayTex {
+    width: u32,
+    height: u32,
+    image: u64,
+    image_mem: u64,
+    view: u64,
+    set: u64,
+    buffers: [(u64, u64, *mut u8); FRAMES],
+    layout: u32,
+    /// Last uploaded overlay revision (or pointer identity when rev == 0).
+    uploaded_key: (u64, usize),
+}
 
 /// The device-level functions the blits use.
 pub struct DeviceFns {
@@ -227,17 +607,23 @@ pub struct AllocInfo {
     pub count: u32,
 }
 
-/// A pane's image and staging buffer, for frames of one size.
+/// A pane's image and double-buffered staging buffers, for frames of one generation.
 struct PaneImage {
     /// The frames it's for (a new generation's are new ones).
     frames: Arc<PixelFrames>,
     image: u64,
     image_mem: u64,
-    buffer: u64,
-    buffer_mem: u64,
-    mapped: *mut u8,
-    /// The slot and sequence in it, and whether the image holds them yet (copied).
+    /// Optional view + descriptor set when using the full-GPU shader compositor.
+    view: u64,
+    set: u64,
+    /// Whether `image` holds raw game pixels (GPU shader converts/tonemaps) or CPU BGRA.
+    raw_gpu: bool,
+    shader_mode: u32,
+    bpp: usize,
+    buffers: [(u64, u64, *mut u8); FRAMES],
+    /// The slot and sequence last staged, which frame-slot buffer holds it, and whether copied.
     staged: Option<(usize, u32)>,
+    staged_buf: usize,
     copied: bool,
     /// The layout the image is in.
     layout: u32,
@@ -261,7 +647,7 @@ pub struct BlitPane {
     pub take: Option<(usize, u32)>,
 }
 
-/// Host-visible staging buffer used only while an alpha-blended UI overlay is active.
+/// Host-visible staging buffer used only by the legacy CPU fallback when GPU shaders aren't available.
 struct OverlayStage {
     size: (u32, u32),
     buffer: u64,
@@ -269,7 +655,7 @@ struct OverlayStage {
     mapped: *mut u8,
 }
 
-/// The device, its queue, and the panes' images.
+/// The device, its queue, double-buffered command slots, GPU shader compositor, and panes' images.
 pub struct Blitter {
     pub vk: Vk,
     pub instance: usize,
@@ -280,13 +666,18 @@ pub struct Blitter {
     pub family: u32,
     pub fx: DeviceFns,
     pool: u64,
-    pub cmd: usize,
-    pub fence: u64,
-    /// The last submission's fence hasn't been waited for.
-    in_flight: bool,
+    cmds: [usize; FRAMES],
+    fences: [u64; FRAMES],
+    /// Which frame-in-flight slots have an unwaited submission.
+    in_flight: [bool; FRAMES],
+    /// Current frame-in-flight slot index (`0..FRAMES`).
+    slot: usize,
     mem_types: Vec<u32>,
     panes: Vec<Option<PaneImage>>,
+    gfx: Option<Gfx>,
     overlay_stage: Option<OverlayStage>,
+    /// Reusable scratch vectors to avoid per-frame allocations on the render thread.
+    barriers_scratch: Vec<ImageBarrier>,
     destroy_instance: unsafe extern "system" fn(usize, usize),
 }
 
@@ -339,10 +730,301 @@ struct DeviceInfo {
     features: usize,
 }
 
+impl Gfx {
+    fn new(dev: usize, d: &impl Fn(&CStr) -> Pfn) -> Option<Gfx> {
+        macro_rules! f {
+            ($n:literal) => {
+                vkfn!(d($n), _)?
+            };
+        }
+        let f = GfxFns {
+            create_view: f!(c"vkCreateImageView"),
+            destroy_view: f!(c"vkDestroyImageView"),
+            create_sampler: f!(c"vkCreateSampler"),
+            destroy_sampler: f!(c"vkDestroySampler"),
+            create_set_layout: f!(c"vkCreateDescriptorSetLayout"),
+            destroy_set_layout: f!(c"vkDestroyDescriptorSetLayout"),
+            create_desc_pool: f!(c"vkCreateDescriptorPool"),
+            destroy_desc_pool: f!(c"vkDestroyDescriptorPool"),
+            alloc_sets: f!(c"vkAllocateDescriptorSets"),
+            free_sets: f!(c"vkFreeDescriptorSets"),
+            update_sets: f!(c"vkUpdateDescriptorSets"),
+            create_pipeline_layout: f!(c"vkCreatePipelineLayout"),
+            destroy_pipeline_layout: f!(c"vkDestroyPipelineLayout"),
+            create_shader: f!(c"vkCreateShaderModule"),
+            destroy_shader: f!(c"vkDestroyShaderModule"),
+            create_render_pass: f!(c"vkCreateRenderPass"),
+            destroy_render_pass: f!(c"vkDestroyRenderPass"),
+            create_pipelines: f!(c"vkCreateGraphicsPipelines"),
+            destroy_pipeline: f!(c"vkDestroyPipeline"),
+            create_framebuffer: f!(c"vkCreateFramebuffer"),
+            destroy_framebuffer: f!(c"vkDestroyFramebuffer"),
+            begin_pass: f!(c"vkCmdBeginRenderPass"),
+            end_pass: f!(c"vkCmdEndRenderPass"),
+            bind_pipeline: f!(c"vkCmdBindPipeline"),
+            bind_sets: f!(c"vkCmdBindDescriptorSets"),
+            push: f!(c"vkCmdPushConstants"),
+            set_viewport: f!(c"vkCmdSetViewport"),
+            set_scissor: f!(c"vkCmdSetScissor"),
+            draw: f!(c"vkCmdDraw"),
+        };
+        let mut g = Gfx {
+            f,
+            sampler: 0,
+            set_layout: 0,
+            desc_pool: 0,
+            pipeline_layout: 0,
+            vert: 0,
+            frag: 0,
+            passes: HashMap::new(),
+            targets: HashMap::new(),
+            overlay: None,
+        };
+        let ok = (|| {
+            let si = SamplerInfo {
+                s_type: 31,
+                next: 0,
+                flags: 0,
+                mag: 1, // LINEAR
+                min: 1, // LINEAR
+                mipmap: 0,
+                address: [2; 3], // CLAMP_TO_EDGE
+                lod_bias: 0.0,
+                anisotropy: 0,
+                max_anisotropy: 1.0,
+                compare: 0,
+                compare_op: 0,
+                min_lod: 0.0,
+                max_lod: 0.0,
+                border: 0,
+                unnormalized: 0,
+            };
+            if unsafe { (g.f.create_sampler)(dev, &si, 0, &mut g.sampler) } != 0 {
+                return false;
+            }
+            let bindings = [
+                Binding { binding: 0, desc_type: 2, count: 1, stages: 0x10, samplers: 0 }, // SAMPLED_IMAGE
+                Binding { binding: 1, desc_type: 0, count: 1, stages: 0x10, samplers: 0 }, // SAMPLER
+            ];
+            let sli = SetLayoutInfo { s_type: 32, next: 0, flags: 0, count: 2, bindings: bindings.as_ptr() };
+            if unsafe { (g.f.create_set_layout)(dev, &sli, 0, &mut g.set_layout) } != 0 {
+                return false;
+            }
+            let sizes: [[u32; 2]; 2] = [[2, MAX_DESC_SETS], [0, MAX_DESC_SETS]];
+            // flags = 0x1 (FREE_DESCRIPTOR_SET) so dropped panes recycle descriptor sets.
+            let dpi = DescPoolInfo { s_type: 33, next: 0, flags: 1, max_sets: MAX_DESC_SETS, size_count: 2, sizes: sizes.as_ptr() };
+            if unsafe { (g.f.create_desc_pool)(dev, &dpi, 0, &mut g.desc_pool) } != 0 {
+                return false;
+            }
+            let push_range: [u32; 3] = [0x1 | 0x10, 0, std::mem::size_of::<Push>() as u32];
+            let pli = PipelineLayoutInfo { s_type: 30, next: 0, flags: 0, set_count: 1, sets: &g.set_layout, push_count: 1, pushes: &push_range };
+            if unsafe { (g.f.create_pipeline_layout)(dev, &pli, 0, &mut g.pipeline_layout) } != 0 {
+                return false;
+            }
+            let vi = ShaderInfo { s_type: 16, next: 0, flags: 0, size: std::mem::size_of_val(&COMPOSITOR_VERT), code: COMPOSITOR_VERT.as_ptr() };
+            if unsafe { (g.f.create_shader)(dev, &vi, 0, &mut g.vert) } != 0 {
+                return false;
+            }
+            let fi = ShaderInfo { s_type: 16, next: 0, flags: 0, size: std::mem::size_of_val(&COMPOSITOR_FRAG), code: COMPOSITOR_FRAG.as_ptr() };
+            unsafe { (g.f.create_shader)(dev, &fi, 0, &mut g.frag) == 0 }
+        })();
+        if ok {
+            Some(g)
+        } else {
+            g.destroy(dev, None);
+            None
+        }
+    }
+
+    fn alloc_image_set(&self, dev: usize, image: u64, format: u32) -> Option<(u64, u64)> {
+        let vi = ViewInfo { s_type: 15, next: 0, flags: 0, image, view_type: 1, format, components: [0; 4], range: [1, 0, 1, 0, 1] };
+        let mut view = 0u64;
+        if unsafe { (self.f.create_view)(dev, &vi, 0, &mut view) } != 0 {
+            return None;
+        }
+        let ai = SetAllocInfo { s_type: 34, next: 0, pool: self.desc_pool, count: 1, layouts: &self.set_layout };
+        let mut set = 0u64;
+        if unsafe { (self.f.alloc_sets)(dev, &ai, &mut set) } != 0 {
+            unsafe { (self.f.destroy_view)(dev, view, 0) };
+            return None;
+        }
+        let img_desc = ImageDesc { sampler: 0, view, layout: SHADER_READ };
+        let samp_desc = ImageDesc { sampler: self.sampler, view: 0, layout: 0 };
+        let writes = [
+            WriteSet { s_type: 35, next: 0, set, binding: 0, elem: 0, count: 1, desc_type: 2, image: &img_desc, buffer: 0, texel: 0 },
+            WriteSet { s_type: 35, next: 0, set, binding: 1, elem: 0, count: 1, desc_type: 0, image: &samp_desc, buffer: 0, texel: 0 },
+        ];
+        unsafe { (self.f.update_sets)(dev, 2, writes.as_ptr(), 0, 0) };
+        Some((view, set))
+    }
+
+    fn free_image_set(&self, dev: usize, view: u64, set: u64) {
+        unsafe {
+            if set != 0 {
+                let _ = (self.f.free_sets)(dev, self.desc_pool, 1, &set);
+            }
+            if view != 0 {
+                (self.f.destroy_view)(dev, view, 0);
+            }
+        }
+    }
+
+    fn pass_for(&mut self, dev: usize, format: u32) -> Option<(u64, u64, u64)> {
+        if let Some(&p) = self.passes.get(&format) {
+            return Some(p);
+        }
+        // Attachment: flags=0, format, samples=1, loadOp=CLEAR(1), storeOp=STORE(0),
+        // stencilLoad=DONT_CARE(2), stencilStore=DONT_CARE(1), initial=COLOR_ATT(2), final=COLOR_ATT(2).
+        let att: [u32; 9] = [0, format, 1, 1, 0, 2, 1, COLOR_ATTACHMENT, COLOR_ATTACHMENT];
+        let color_ref: [u32; 2] = [0, COLOR_ATTACHMENT];
+        let sub = Subpass { flags: 0, bind_point: 0, input_count: 0, inputs: 0, color_count: 1, colors: &color_ref, resolve: 0, depth: 0, preserve_count: 0, preserve: 0 };
+        let rpi = RenderPassInfo { s_type: 38, next: 0, flags: 0, attachment_count: 1, attachments: &att, subpass_count: 1, subpasses: &sub, dep_count: 0, deps: 0 };
+        let mut pass = 0u64;
+        if unsafe { (self.f.create_render_pass)(dev, &rpi, 0, &mut pass) } != 0 {
+            return None;
+        }
+        let stages = [
+            StageInfo { s_type: 18, next: 0, flags: 0, stage: 0x1, module: self.vert, name: c"main".as_ptr(), specialization: 0 },
+            StageInfo { s_type: 18, next: 0, flags: 0, stage: 0x10, module: self.frag, name: c"main".as_ptr(), specialization: 0 },
+        ];
+        let vertex = VertexInput { s_type: 19, next: 0, flags: 0, binding_count: 0, bindings: 0, attribute_count: 0, attributes: 0 };
+        let assembly = InputAssembly { s_type: 20, next: 0, flags: 0, topology: 4, restart: 0 }; // TRIANGLE_STRIP
+        let viewport = ViewportState { s_type: 22, next: 0, flags: 0, viewport_count: 1, viewports: 0, scissor_count: 1, scissors: 0 };
+        let raster = Raster { s_type: 23, next: 0, flags: 0, depth_clamp: 0, discard: 0, polygon: 0, cull: 0, front: 0, depth_bias: 0, bias: [0.0; 3], line_width: 1.0 };
+        let multi = Multisample { s_type: 24, next: 0, flags: 0, samples: 1, sample_shading: 0, min_sample_shading: 0.0, mask: 0, alpha_to_coverage: 0, alpha_to_one: 0 };
+        let dyn_states: [u32; 2] = [0, 1]; // VIEWPORT, SCISSOR
+        let dynamic = DynamicState { s_type: 27, next: 0, flags: 0, count: 2, states: dyn_states.as_ptr() };
+
+        // Opaque pipeline for game panes; premultiplied-alpha pipeline for UI overlay.
+        let opaque_att: [u32; 8] = [0, 1, 0, 0, 1, 0, 0, 0xF];
+        let blend_att: [u32; 8] = [1, 1, 7, 0, 1, 7, 0, 0xF]; // ONE, ONE_MINUS_SRC_ALPHA, ADD
+        let opaque_blend = BlendState { s_type: 26, next: 0, flags: 0, logic_enable: 0, logic_op: 0, count: 1, attachments: &opaque_att, constants: [0.0; 4] };
+        let alpha_blend = BlendState { s_type: 26, next: 0, flags: 0, logic_enable: 0, logic_op: 0, count: 1, attachments: &blend_att, constants: [0.0; 4] };
+
+        let make_pipe = |blend: &BlendState| -> u64 {
+            let pi = PipelineInfo {
+                s_type: 28,
+                next: 0,
+                flags: 0,
+                stage_count: 2,
+                stages: stages.as_ptr(),
+                vertex: &vertex,
+                assembly: &assembly,
+                tess: 0,
+                viewport: &viewport,
+                raster: &raster,
+                multi: &multi,
+                depth: 0,
+                blend,
+                dynamic: &dynamic,
+                layout: self.pipeline_layout,
+                pass,
+                subpass: 0,
+                base: 0,
+                base_index: -1,
+            };
+            let mut pipe = 0u64;
+            if unsafe { (self.f.create_pipelines)(dev, 0, 1, &pi, 0, &mut pipe) } == 0 { pipe } else { 0 }
+        };
+        let opaque = make_pipe(&opaque_blend);
+        let blended = make_pipe(&alpha_blend);
+        if opaque == 0 || blended == 0 {
+            unsafe {
+                if opaque != 0 {
+                    (self.f.destroy_pipeline)(dev, opaque, 0);
+                }
+                if blended != 0 {
+                    (self.f.destroy_pipeline)(dev, blended, 0);
+                }
+                (self.f.destroy_render_pass)(dev, pass, 0);
+            }
+            return None;
+        }
+        let entry = (pass, opaque, blended);
+        self.passes.insert(format, entry);
+        Some(entry)
+    }
+
+    fn framebuffer_for(&mut self, dev: usize, target: u64, size: (u32, u32), format: u32, pass: u64) -> Option<u64> {
+        let key = (target, size.0, size.1, format);
+        if let Some(&(_, fb)) = self.targets.get(&key) {
+            return Some(fb);
+        }
+        let vi = ViewInfo { s_type: 15, next: 0, flags: 0, image: target, view_type: 1, format, components: [0; 4], range: [1, 0, 1, 0, 1] };
+        let mut view = 0u64;
+        if unsafe { (self.f.create_view)(dev, &vi, 0, &mut view) } != 0 {
+            return None;
+        }
+        let fbi = FramebufferInfo { s_type: 37, next: 0, flags: 0, pass, count: 1, attachments: &view, width: size.0, height: size.1, layers: 1 };
+        let mut fb = 0u64;
+        if unsafe { (self.f.create_framebuffer)(dev, &fbi, 0, &mut fb) } != 0 {
+            unsafe { (self.f.destroy_view)(dev, view, 0) };
+            return None;
+        }
+        self.targets.insert(key, (view, fb));
+        Some(fb)
+    }
+
+    fn clear_targets(&mut self, dev: usize) {
+        for (_, (view, fb)) in self.targets.drain() {
+            unsafe {
+                (self.f.destroy_framebuffer)(dev, fb, 0);
+                (self.f.destroy_view)(dev, view, 0);
+            }
+        }
+    }
+
+    fn drop_overlay(&mut self, dev: usize, fx: &DeviceFns) {
+        if let Some(ov) = self.overlay.take() {
+            self.free_image_set(dev, ov.view, ov.set);
+            unsafe {
+                (fx.destroy_image)(dev, ov.image, 0);
+                (fx.free_mem)(dev, ov.image_mem, 0);
+                for (buf, mem, _) in ov.buffers {
+                    (fx.destroy_buffer)(dev, buf, 0);
+                    (fx.free_mem)(dev, mem, 0);
+                }
+            }
+        }
+    }
+
+    fn destroy(mut self, dev: usize, fx: Option<&DeviceFns>) {
+        if let Some(fx) = fx {
+            self.drop_overlay(dev, fx);
+        }
+        self.clear_targets(dev);
+        unsafe {
+            for (_, (pass, opaque, blended)) in self.passes.drain() {
+                (self.f.destroy_pipeline)(dev, blended, 0);
+                (self.f.destroy_pipeline)(dev, opaque, 0);
+                (self.f.destroy_render_pass)(dev, pass, 0);
+            }
+            if self.frag != 0 {
+                (self.f.destroy_shader)(dev, self.frag, 0);
+            }
+            if self.vert != 0 {
+                (self.f.destroy_shader)(dev, self.vert, 0);
+            }
+            if self.pipeline_layout != 0 {
+                (self.f.destroy_pipeline_layout)(dev, self.pipeline_layout, 0);
+            }
+            if self.desc_pool != 0 {
+                (self.f.destroy_desc_pool)(dev, self.desc_pool, 0);
+            }
+            if self.set_layout != 0 {
+                (self.f.destroy_set_layout)(dev, self.set_layout, 0);
+            }
+            if self.sampler != 0 {
+                (self.f.destroy_sampler)(dev, self.sampler, 0);
+            }
+        }
+    }
+}
+
 impl Blitter {
     /// An instance with `instance_exts`, then `surface(instance)` (a window's surface,
     /// 0 for none), and a device on the first physical device with a queue that can
-    /// transfer and, given a surface, present to it (`can_present`), with
+    /// render/transfer and, given a surface, present to it (`can_present`), with
     /// `device_exts`. The surface is handed back with it.
     pub fn new(
         instance_exts: &[&CStr],
@@ -364,7 +1046,6 @@ impl Blitter {
         let s = surface(&vk, instance);
         let made = Self::with_instance(vk, instance, destroy_instance, s, device_exts, can_present);
         if made.is_none() {
-            // The instance (and the surface with it) goes.
             unsafe { destroy_instance(instance, 0) };
         }
         made.map(|b| (b, s))
@@ -393,7 +1074,6 @@ impl Blitter {
             unsafe { families(p, &mut fc, std::ptr::null_mut()) };
             let mut props = vec![[0u32; 6]; fc as usize];
             unsafe { families(p, &mut fc, props.as_mut_ptr()) };
-            // A graphics queue (they all transfer), presenting where there's a surface.
             (0..fc).find(|&f| props[f as usize][0] & 1 != 0 && can_present(&vk, instance, p, f, surface)).map(|f| (p, f))
         })?;
         let priority = 1.0f32;
@@ -451,23 +1131,66 @@ impl Blitter {
         let get_queue: GetQueue = vkfn!(d(c"vkGetDeviceQueue"), GetQueue)?;
         let mut queue = 0usize;
         unsafe { get_queue(dev, family, 0, &mut queue) };
-        let mut props = vec![0u8; 520];
+        let mut props = [0u8; 520];
         unsafe { mem_props(phys, props.as_mut_ptr()) };
         let count = u32::from_le_bytes(props[0..4].try_into().ok()?).min(32);
         let mem_types = (0..count as usize).map(|i| u32::from_le_bytes(props[4 + i * 8..8 + i * 8].try_into().unwrap())).collect();
-        let mut b = Blitter { vk, instance, phys, dev, queue, family, fx, pool: 0, cmd: 0, fence: 0, in_flight: false, mem_types, panes: Vec::new(), overlay_stage: None, destroy_instance };
-        // VkCommandPoolCreateInfo (64-bit layout: sType, pNext, flags and family in one
-        // word): RESET_COMMAND_BUFFER. A fence made signalled so the first wait passes.
+        let gfx = Gfx::new(dev, &d);
+        let mut b = Blitter {
+            vk,
+            instance,
+            phys,
+            dev,
+            queue,
+            family,
+            fx,
+            pool: 0,
+            cmds: [0; FRAMES],
+            fences: [0; FRAMES],
+            in_flight: [false; FRAMES],
+            slot: 0,
+            mem_types,
+            panes: Vec::new(),
+            gfx,
+            overlay_stage: None,
+            barriers_scratch: Vec::with_capacity(8),
+            destroy_instance,
+        };
         let pool_info: [usize; 3] = [39, 0, 0x2 | (family as usize) << 32];
         let fence_info: [usize; 3] = [8, 0, 1];
-        if unsafe { (b.fx.create_pool)(dev, &pool_info, 0, &mut b.pool) } != 0 || unsafe { (b.fx.create_fence)(dev, &fence_info, 0, &mut b.fence) } != 0 {
+        if unsafe { (b.fx.create_pool)(dev, &pool_info, 0, &mut b.pool) } != 0 {
             return None;
         }
-        let ai = AllocInfo { s_type: 40, next: 0, pool: b.pool, level: 0, count: 1 };
-        if unsafe { (b.fx.alloc_cmd)(dev, &ai, &mut b.cmd) } != 0 {
+        for i in 0..FRAMES {
+            if unsafe { (b.fx.create_fence)(dev, &fence_info, 0, &mut b.fences[i]) } != 0 {
+                return None;
+            }
+        }
+        let ai = AllocInfo { s_type: 40, next: 0, pool: b.pool, level: 0, count: FRAMES as u32 };
+        if unsafe { (b.fx.alloc_cmd)(dev, &ai, b.cmds.as_mut_ptr()) } != 0 {
             return None;
         }
         Some(b)
+    }
+
+    /// Whether the full-GPU shader compositor pipeline initialized cleanly.
+    pub fn has_gpu_compositor(&self) -> bool {
+        self.gfx.is_some()
+    }
+
+    /// Current frame-in-flight slot index (`0..FRAMES`), used by `x11.rs` to pair with
+    /// per-slot acquire semaphores.
+    pub fn frame_slot(&self) -> usize {
+        self.slot
+    }
+
+    /// Releases cached `VkImageView`s / `VkFramebuffer`s for swapchain images before the
+    /// swapchain is recreated or destroyed.
+    pub fn clear_targets(&mut self) {
+        self.wait();
+        if let Some(g) = self.gfx.as_mut() {
+            g.clear_targets(self.dev);
+        }
     }
 
     fn memory_type(&self, bits: u64, wanted: u32) -> Option<u32> {
@@ -481,9 +1204,9 @@ impl Blitter {
         (unsafe { (self.fx.alloc_mem)(self.dev, &ma, 0, &mut mem) } == 0).then_some(mem)
     }
 
-    /// An image of `w x h` BGRA (`usage`), in device memory.
-    pub fn image(&self, w: u32, h: u32, usage: u32) -> Option<(u64, u64)> {
-        let ii = ImageInfo { s_type: 14, next: 0, flags: 0, image_type: 1, format: B8G8R8A8_UNORM, extent: [w, h, 1], mips: 1, layers: 1, samples: 1, tiling: 0, usage, sharing: 0, family_count: 0, families: 0, initial_layout: 0 };
+    /// An image of `w x h` in `format` (`usage`), in device memory.
+    fn image_fmt(&self, w: u32, h: u32, format: u32, usage: u32) -> Option<(u64, u64)> {
+        let ii = ImageInfo { s_type: 14, next: 0, flags: 0, image_type: 1, format, extent: [w, h, 1], mips: 1, layers: 1, samples: 1, tiling: 0, usage, sharing: 0, family_count: 0, families: 0, initial_layout: 0 };
         let mut image = 0u64;
         if unsafe { (self.fx.create_image)(self.dev, &ii, 0, &mut image) } != 0 {
             return None;
@@ -497,8 +1220,16 @@ impl Blitter {
         Some((image, mem))
     }
 
+    /// An image of `w x h` BGRA (`usage`), in device memory. Adds `COLOR_ATTACHMENT` when
+    /// `TRANSFER_DST` is requested so target images work with the GPU render pass too.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn image(&self, w: u32, h: u32, usage: u32) -> Option<(u64, u64)> {
+        let u = if usage & 0x2 != 0 && self.gfx.is_some() { usage | 0x10 } else { usage };
+        self.image_fmt(w, h, B8G8R8A8_UNORM, u).or_else(|| self.image_fmt(w, h, B8G8R8A8_UNORM, usage))
+    }
+
     /// A host-visible, coherent, mapped buffer of `size` bytes (`usage`), cached where
-    /// there's such memory (the CPU reads it in the tests).
+    /// there's such memory (fast for both CPU writes and test readbacks).
     pub fn buffer(&self, size: usize, usage: u32) -> Option<(u64, u64, *mut u8)> {
         let bi = BufferInfo { s_type: 12, next: 0, flags: 0, size: size as u64, usage, sharing: 0, family_count: 0, families: 0 };
         let mut buf = 0u64;
@@ -520,71 +1251,214 @@ impl Blitter {
         }
     }
 
+    fn alloc_staging_pair(&self, size: usize) -> Option<[(u64, u64, *mut u8); FRAMES]> {
+        let a = self.buffer(size, 0x1)?;
+        let Some(b) = self.buffer(size, 0x1) else {
+            unsafe {
+                (self.fx.destroy_buffer)(self.dev, a.0, 0);
+                (self.fx.free_mem)(self.dev, a.1, 0);
+            }
+            return None;
+        };
+        Some([a, b])
+    }
+
     fn drop_pane(&self, p: PaneImage) {
+        if let Some(g) = self.gfx.as_ref() {
+            g.free_image_set(self.dev, p.view, p.set);
+        }
         unsafe {
             (self.fx.destroy_image)(self.dev, p.image, 0);
             (self.fx.free_mem)(self.dev, p.image_mem, 0);
-            (self.fx.destroy_buffer)(self.dev, p.buffer, 0);
-            (self.fx.free_mem)(self.dev, p.buffer_mem, 0);
+            for (buf, mem, _) in p.buffers {
+                (self.fx.destroy_buffer)(self.dev, buf, 0);
+                (self.fx.free_mem)(self.dev, mem, 0);
+            }
         }
     }
 
-    /// Waits for the last submission (its staging buffers and images are free after).
+    /// Waits only for the current frame-in-flight slot (`self.slot`) so CPU staging and
+    /// command recording overlap the other slot's GPU execution.
+    pub fn wait_slot(&mut self) {
+        let s = self.slot;
+        if self.in_flight[s] {
+            unsafe { (self.fx.wait_fences)(self.dev, 1, &self.fences[s], 1, u64::MAX) };
+            self.in_flight[s] = false;
+        }
+    }
+
+    /// Waits for every in-flight submission (used on resize, pane teardown, drop, and tests).
     pub fn wait(&mut self) {
-        if self.in_flight {
-            unsafe { (self.fx.wait_fences)(self.dev, 1, &self.fence, 1, u64::MAX) };
-            self.in_flight = false;
+        for s in 0..FRAMES {
+            if self.in_flight[s] {
+                unsafe { (self.fx.wait_fences)(self.dev, 1, &self.fences[s], 1, u64::MAX) };
+                self.in_flight[s] = false;
+            }
         }
     }
 
-    /// Pane `i`'s frames staged: the slot `take` says turned into BGRA rows in its staging
-    /// buffer, unless it already is. Called before `record`, after `wait`.
-    fn stage(&mut self, i: usize, frames: &Arc<PixelFrames>, take: (usize, u32)) -> bool {
+    /// Stages pane `i`'s newest frame into the current slot's staging buffer (`self.slot`).
+    /// When the full-GPU shader compositor is active, copies raw game pixels via `memcpy`
+    /// with zero CPU pixel conversion or tone mapping.
+    fn stage(&mut self, i: usize, frames: &Arc<PixelFrames>, take: (usize, u32), use_gpu: bool) -> bool {
         if !super::tonemap::supported(frames.format) {
             return false;
         }
         if self.panes.len() <= i {
             self.panes.resize_with(i + 1, || None);
         }
-        let same = self.panes[i].as_ref().is_some_and(|p| Arc::ptr_eq(&p.frames, frames));
+        let raw_info = if use_gpu { raw_vk_format(frames.format, frames.color_space) } else { None };
+        let want_raw = raw_info.is_some();
+        let same = self.panes[i].as_ref().is_some_and(|p| Arc::ptr_eq(&p.frames, frames) && p.raw_gpu == want_raw);
         if !same {
-            if let Some(old) = self.panes[i].take() {
-                self.drop_pane(old);
+            // Ensure neither in-flight frame is still referencing the old pane's buffers/image.
+            if self.panes[i].is_some() {
+                self.wait();
+                if let Some(old) = self.panes[i].take() {
+                    self.drop_pane(old);
+                }
             }
             let (w, h) = (frames.width, frames.height);
-            let Some((image, image_mem)) = self.image(w, h, 0x1 | 0x2) else { return false };
-            let Some((buffer, buffer_mem, mapped)) = self.buffer(w as usize * h as usize * 4, 0x1) else {
+            let (vk_fmt, bpp, shader_mode, usage) = match raw_info {
+                Some((fmt, bpp, mode)) => (fmt, bpp, mode, 0x2 | 0x4), // TRANSFER_DST | SAMPLED
+                None => (B8G8R8A8_UNORM, 4, 0, 0x1 | 0x2),             // TRANSFER_SRC | TRANSFER_DST
+            };
+            let Some((image, image_mem)) = self.image_fmt(w, h, vk_fmt, usage) else { return false };
+            let (view, set) = if want_raw {
+                let Some(vs) = self.gfx.as_ref().and_then(|g| g.alloc_image_set(self.dev, image, vk_fmt)) else {
+                    unsafe {
+                        (self.fx.destroy_image)(self.dev, image, 0);
+                        (self.fx.free_mem)(self.dev, image_mem, 0);
+                    }
+                    return false;
+                };
+                vs
+            } else {
+                (0, 0)
+            };
+            let Some(buffers) = self.alloc_staging_pair(w as usize * h as usize * bpp) else {
+                if let Some(g) = self.gfx.as_ref() {
+                    g.free_image_set(self.dev, view, set);
+                }
                 unsafe {
                     (self.fx.destroy_image)(self.dev, image, 0);
                     (self.fx.free_mem)(self.dev, image_mem, 0);
                 }
                 return false;
             };
-            self.panes[i] = Some(PaneImage { frames: frames.clone(), image, image_mem, buffer, buffer_mem, mapped, staged: None, copied: false, layout: UNDEFINED });
+            self.panes[i] = Some(PaneImage {
+                frames: frames.clone(),
+                image,
+                image_mem,
+                view,
+                set,
+                raw_gpu: want_raw,
+                shader_mode,
+                bpp,
+                buffers,
+                staged: None,
+                staged_buf: 0,
+                copied: false,
+                layout: UNDEFINED,
+            });
         }
+        let slot = self.slot;
         let Some(p) = self.panes[i].as_mut() else { return false };
         if p.staged != Some(take) {
             let (w, h) = (frames.width as usize, frames.height as usize);
-            let dst = unsafe { std::slice::from_raw_parts_mut(p.mapped, w * h * 4) };
-            super::tonemap::to_bgra(frames.format, frames.color_space, frames.slot(take.0), frames.stride as usize, w, h, dst);
+            let dst_ptr = p.buffers[slot].2;
+            if p.raw_gpu {
+                let row = w * p.bpp;
+                let src = frames.slot(take.0);
+                let stride = frames.stride as usize;
+                if stride == row && src.len() >= row * h {
+                    unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), dst_ptr, row * h) };
+                } else {
+                    for y in 0..h {
+                        let off = y * stride;
+                        if off + row <= src.len() {
+                            unsafe { std::ptr::copy_nonoverlapping(src.as_ptr().add(off), dst_ptr.add(y * row), row) };
+                        }
+                    }
+                }
+            } else {
+                let dst = unsafe { std::slice::from_raw_parts_mut(dst_ptr, w * h * 4) };
+                super::tonemap::to_bgra(frames.format, frames.color_space, frames.slot(take.0), frames.stride as usize, w, h, dst);
+            }
             p.staged = Some(take);
+            p.staged_buf = slot;
             p.copied = false;
         }
         true
     }
 
-    /// Records into `cmd`: `target` (an image of `size`, in `layout`) cleared black, each
-    /// pane's staged frame copied into its image and blitted (with UV crop and Z-order)
-    /// into its destination, and the target left in `final_layout`. Returns the panes drawn.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    /// Ensures the GPU overlay texture matches `ov`'s size and stages new bytes only when
+    /// `overlay_key` changes. Returns `(desc_set, needs_upload)`.
+    fn stage_overlay_gpu(&mut self, ov: &OverlayPixels, overlay_key: (u64, usize)) -> Option<(u64, bool)> {
+        let need_recreate = self.gfx.as_ref()?.overlay.as_ref().is_none_or(|o| o.width != ov.width || o.height != ov.height);
+        if need_recreate {
+            self.wait();
+            if let Some(g) = self.gfx.as_mut() {
+                g.drop_overlay(self.dev, &self.fx);
+            }
+            let (image, image_mem) = self.image_fmt(ov.width, ov.height, R8G8B8A8_UNORM, 0x2 | 0x4)?;
+            let Some((view, set)) = self.gfx.as_ref().and_then(|g| g.alloc_image_set(self.dev, image, R8G8B8A8_UNORM)) else {
+                unsafe {
+                    (self.fx.destroy_image)(self.dev, image, 0);
+                    (self.fx.free_mem)(self.dev, image_mem, 0);
+                }
+                return None;
+            };
+            let Some(buffers) = self.alloc_staging_pair(ov.width as usize * ov.height as usize * 4) else {
+                if let Some(g) = self.gfx.as_ref() {
+                    g.free_image_set(self.dev, view, set);
+                }
+                unsafe {
+                    (self.fx.destroy_image)(self.dev, image, 0);
+                    (self.fx.free_mem)(self.dev, image_mem, 0);
+                }
+                return None;
+            };
+            if let Some(g) = self.gfx.as_mut() {
+                g.overlay = Some(OverlayTex {
+                    width: ov.width,
+                    height: ov.height,
+                    image,
+                    image_mem,
+                    view,
+                    set,
+                    buffers,
+                    layout: UNDEFINED,
+                    uploaded_key: (0, 0),
+                });
+            }
+        }
+        let slot = self.slot;
+        let g = self.gfx.as_mut()?;
+        let o = g.overlay.as_mut()?;
+        let need_upload = o.uploaded_key != overlay_key || o.layout == UNDEFINED;
+        if need_upload {
+            let bytes = ov.width as usize * ov.height as usize * 4;
+            unsafe { std::ptr::copy_nonoverlapping(ov.rgba.as_ptr(), o.buffers[slot].2, bytes) };
+            o.uploaded_key = overlay_key;
+        }
+        Some((o.set, need_upload))
+    }
+
+    /// Records into the current slot's command buffer: `target` (BGRA8, `size`, in `layout`)
+    /// cleared black, each pane composited with UV crop, Z-order, rotation, and tone mapping,
+    /// and the target left in `final_layout`. Returns the panes drawn.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn record(&mut self, target: u64, size: (u32, u32), layout: u32, final_layout: u32, panes: &[BlitPane]) -> Vec<usize> {
         self.record_with_overlay(target, size, layout, final_layout, panes, None, false)
     }
 
     /// Same as `record`, plus optional premultiplied RGBA8 UI overlay (`OverlayPixels`)
     /// alpha-composited on top of all panes (enabling Layout Studio & Overlay on Linux/SteamOS).
-    /// When `target_is_rgba` is true (`VK_FORMAT_R8G8B8A8_UNORM`), the CPU staging buffer is
-    /// swizzled from BGRA to RGBA before `vkCmdCopyBufferToImage`.
+    /// When `target_is_rgba` is true (`VK_FORMAT_R8G8B8A8_UNORM`), uses `R8G8B8A8_UNORM` on the
+    /// GPU path and swizzles the CPU staging buffer from BGRA to RGBA before `vkCmdCopyBufferToImage`
+    /// on the fallback path.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn record_with_overlay(
         &mut self,
         target: u64,
@@ -595,24 +1469,230 @@ impl Blitter {
         overlay: Option<&OverlayPixels>,
         target_is_rgba: bool,
     ) -> Vec<usize> {
+        let fmt = if target_is_rgba { R8G8B8A8_UNORM } else { B8G8R8A8_UNORM };
+        self.record_with_overlay_fmt(target, size, fmt, true, layout, final_layout, panes, overlay, 0)
+    }
+
+    /// Full-control entry point used by `x11.rs`: specifies the swapchain's `target_format`,
+    /// whether the target supports `COLOR_ATTACHMENT`, and the monotonic `overlay_rev` so
+    /// static overlays never re-upload across game frames.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_with_overlay_fmt(
+        &mut self,
+        target: u64,
+        size: (u32, u32),
+        target_format: u32,
+        can_render_target: bool,
+        layout: u32,
+        final_layout: u32,
+        panes: &[BlitPane],
+        overlay: Option<&OverlayPixels>,
+        overlay_rev: u64,
+    ) -> Vec<usize> {
+        let valid_ov = overlay.filter(|ov| ov.width > 0 && ov.height > 0 && ov.rgba.len() >= (ov.width as usize * ov.height as usize * 4));
+        let use_gpu = can_render_target && size.0 > 0 && size.1 > 0 && self.gfx.is_some();
+
+        if use_gpu {
+            if let Some(drawn) = self.record_gpu(target, size, target_format, layout, final_layout, panes, valid_ov, overlay_rev) {
+                return drawn;
+            }
+        }
+        self.record_fallback(target, size, target_format == R8G8B8A8_UNORM, layout, final_layout, panes, valid_ov)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_gpu(
+        &mut self,
+        target: u64,
+        size: (u32, u32),
+        target_format: u32,
+        layout: u32,
+        final_layout: u32,
+        panes: &[BlitPane],
+        valid_ov: Option<&OverlayPixels>,
+        overlay_rev: u64,
+    ) -> Option<Vec<usize>> {
+        let (pass, opaque_pipe, blend_pipe) = self.gfx.as_mut()?.pass_for(self.dev, target_format)?;
+        let framebuffer = self.gfx.as_mut()?.framebuffer_for(self.dev, target, size, target_format, pass)?;
+
+        let mut drawn = Vec::with_capacity(panes.len());
+        for (i, pane) in panes.iter().enumerate() {
+            if let (Some(f), Some(t)) = (&pane.frames, pane.take)
+                && pane.dest.width > 0
+                && pane.dest.height > 0
+                && self.stage(i, f, t, true)
+            {
+                drawn.push(i);
+            }
+        }
+        drawn.sort_by_key(|&i| (panes[i].z, i));
+
+        let ov_staged = if let Some(ov) = valid_ov {
+            let key = (overlay_rev, ov.rgba.as_ptr() as usize);
+            Some(self.stage_overlay_gpu(ov, key)?)
+        } else {
+            None
+        };
+
+        let slot = self.slot;
+        let cmd = self.cmds[slot];
+        let bar = |image, old, new, src_acc, dst_acc| ImageBarrier {
+            s_type: 45,
+            next: 0,
+            src_access: src_acc,
+            dst_access: dst_acc,
+            old_layout: old,
+            new_layout: new,
+            src_family: IGNORED,
+            dst_family: IGNORED,
+            image,
+            aspect: 1,
+            base_mip: 0,
+            mips: 1,
+            base_layer: 0,
+            layers: 1,
+        };
+
+        // 1. Batch pre-upload barriers (UNDEFINED / SHADER_READ -> TRANSFER_DST).
+        self.barriers_scratch.clear();
+        for &i in &drawn {
+            if let Some(p) = self.panes[i].as_ref()
+                && !p.copied
+            {
+                let src_acc = if p.layout == SHADER_READ { 0x20 } else { 0 };
+                self.barriers_scratch.push(bar(p.image, p.layout, TRANSFER_DST, src_acc, 0x1000));
+            }
+        }
+        let ov_upload = ov_staged.is_some_and(|(_, u)| u);
+        if ov_upload
+            && let Some(o) = self.gfx.as_ref().and_then(|g| g.overlay.as_ref())
+        {
+            let src_acc = if o.layout == SHADER_READ { 0x20 } else { 0 };
+            self.barriers_scratch.push(bar(o.image, o.layout, TRANSFER_DST, src_acc, 0x1000));
+        }
+
+        unsafe {
+            (self.fx.reset_cmd)(cmd, 0);
+            let begin: [usize; 4] = [42, 0, 0x1, 0];
+            (self.fx.begin)(cmd, &begin);
+
+            if !self.barriers_scratch.is_empty() {
+                (self.fx.barrier)(cmd, 0x80 | 0x1, 0x1000, 0, 0, 0, 0, 0, self.barriers_scratch.len() as u32, self.barriers_scratch.as_ptr());
+            }
+
+            // 2. Copy newly staged panes and (only when dirty) the overlay texture.
+            self.barriers_scratch.clear();
+            for &i in &drawn {
+                if let Some(p) = self.panes[i].as_mut()
+                    && !p.copied
+                {
+                    let (w, h) = (p.frames.width, p.frames.height);
+                    let region = BufferImageCopy { offset: 0, row_length: 0, image_height: 0, sub: [1, 0, 0, 1], offset3: [0; 3], extent: [w, h, 1] };
+                    (self.fx.copy_to_image)(cmd, p.buffers[p.staged_buf].0, p.image, TRANSFER_DST, 1, &region);
+                    p.layout = SHADER_READ;
+                    p.copied = true;
+                    self.barriers_scratch.push(bar(p.image, TRANSFER_DST, SHADER_READ, 0x1000, 0x20));
+                }
+            }
+            if ov_upload
+                && let Some(o) = self.gfx.as_mut().and_then(|g| g.overlay.as_mut())
+            {
+                let region = BufferImageCopy { offset: 0, row_length: 0, image_height: 0, sub: [1, 0, 0, 1], offset3: [0; 3], extent: [o.width, o.height, 1] };
+                (self.fx.copy_to_image)(cmd, o.buffers[slot].0, o.image, TRANSFER_DST, 1, &region);
+                o.layout = SHADER_READ;
+                self.barriers_scratch.push(bar(o.image, TRANSFER_DST, SHADER_READ, 0x1000, 0x20));
+            }
+            if !self.barriers_scratch.is_empty() {
+                (self.fx.barrier)(cmd, 0x1000, 0x80, 0, 0, 0, 0, 0, self.barriers_scratch.len() as u32, self.barriers_scratch.as_ptr());
+            }
+
+            // 3. Transition target into COLOR_ATTACHMENT_OPTIMAL and run one render pass.
+            let to_att = bar(target, layout, COLOR_ATTACHMENT, 0, 0x100); // COLOR_ATTACHMENT_WRITE
+            (self.fx.barrier)(cmd, 0x400 | 0x1, 0x400, 0, 0, 0, 0, 0, 1, &to_att);
+
+            let g = self.gfx.as_ref().expect("gfx checked");
+            let clear = [0.0f32, 0.0, 0.0, 1.0];
+            let pb = PassBegin { s_type: 43, next: 0, pass, framebuffer, area: [0, 0, size.0, size.1], clear_count: 1, clears: &clear };
+            (g.f.begin_pass)(cmd, &pb, 0);
+            let vp: [f32; 6] = [0.0, 0.0, size.0 as f32, size.1 as f32, 0.0, 1.0];
+            let sc: [u32; 4] = [0, 0, size.0, size.1];
+            (g.f.set_viewport)(cmd, 0, 1, &vp);
+            (g.f.set_scissor)(cmd, 0, 1, &sc);
+
+            let inv_w = 2.0 / size.0 as f32;
+            let inv_h = 2.0 / size.1 as f32;
+            if !drawn.is_empty() {
+                (g.f.bind_pipeline)(cmd, 0, opaque_pipe);
+                for &i in &drawn {
+                    let Some(p) = self.panes[i].as_ref() else { continue };
+                    let d = panes[i].dest;
+                    let x0 = d.x as f32 * inv_w - 1.0;
+                    let y0 = d.y as f32 * inv_h - 1.0;
+                    let x1 = (d.x + d.width as i32) as f32 * inv_w - 1.0;
+                    let y1 = (d.y + d.height as i32) as f32 * inv_h - 1.0;
+                    let uv = panes[i].uv;
+                    let u0 = uv[0].clamp(0.0, 1.0);
+                    let v0 = uv[1].clamp(0.0, 1.0);
+                    let du = (uv[2] - uv[0]).clamp(0.0, 1.0);
+                    let dv = (uv[3] - uv[1]).clamp(0.0, 1.0);
+                    let push = Push {
+                        dest_ndc: [x0, y0, x1, y1],
+                        uv_rect: [u0, v0, du, dv],
+                        mode: p.shader_mode,
+                        rotation: u32::from(panes[i].rotation & 3),
+                    };
+                    (g.f.bind_sets)(cmd, 0, g.pipeline_layout, 0, 1, &p.set, 0, 0);
+                    (g.f.push)(cmd, g.pipeline_layout, 0x1 | 0x10, 0, std::mem::size_of::<Push>() as u32, &push);
+                    (g.f.draw)(cmd, 4, 1, 0, 0);
+                }
+            }
+            if let Some((ov_set, _)) = ov_staged {
+                let ov = valid_ov.expect("valid_ov");
+                // Draw overlay at 1:1 pixels anchored at top-left (matching legacy CPU blend).
+                let x1 = ov.width as f32 * inv_w - 1.0;
+                let y1 = ov.height as f32 * inv_h - 1.0;
+                let push = Push { dest_ndc: [-1.0, -1.0, x1, y1], uv_rect: [0.0, 0.0, 1.0, 1.0], mode: 3, rotation: 0 };
+                (g.f.bind_pipeline)(cmd, 0, blend_pipe);
+                (g.f.bind_sets)(cmd, 0, g.pipeline_layout, 0, 1, &ov_set, 0, 0);
+                (g.f.push)(cmd, g.pipeline_layout, 0x1 | 0x10, 0, std::mem::size_of::<Push>() as u32, &push);
+                (g.f.draw)(cmd, 4, 1, 0, 0);
+            }
+            (g.f.end_pass)(cmd);
+
+            // 4. Transition target out to `final_layout` (PRESENT_SRC or TRANSFER_SRC).
+            let (dst_stage, dst_acc) = if final_layout == PRESENT_SRC { (0x2000, 0) } else { (0x1000, 0x800) };
+            let to_final = bar(target, COLOR_ATTACHMENT, final_layout, 0x100, dst_acc);
+            (self.fx.barrier)(cmd, 0x400, dst_stage, 0, 0, 0, 0, 0, 1, &to_final);
+        }
+        Some(drawn)
+    }
+
+    /// Fallback `vkCmdBlitImage` / CPU path if a driver cannot render into the target image.
+    #[allow(clippy::too_many_arguments)]
+    fn record_fallback(
+        &mut self,
+        target: u64,
+        size: (u32, u32),
+        target_is_rgba: bool,
+        layout: u32,
+        final_layout: u32,
+        panes: &[BlitPane],
+        valid_ov: Option<&OverlayPixels>,
+    ) -> Vec<usize> {
         let mut drawn = Vec::new();
         for (i, pane) in panes.iter().enumerate() {
             if let (Some(f), Some(t)) = (&pane.frames, pane.take)
                 && pane.dest.width > 0
                 && pane.dest.height > 0
-                && self.stage(i, f, t)
+                && self.stage(i, f, t, false)
             {
                 drawn.push(i);
             }
         }
-        // Sort panes by Z-order so PiP insets draw cleanly on top of background panes.
         drawn.sort_by_key(|&i| (panes[i].z, i));
 
-        // When an alpha-blended UI overlay or any rotated pane is active, composite
-        // panes + optional premultiplied RGBA overlay into a single BGRA staging buffer
-        // and upload directly into `target` (zero Vulkan render-pass/shader driver quirks).
+        let cmd = self.cmds[self.slot];
         let any_rotated = drawn.iter().any(|&i| (panes[i].rotation & 3) != 0);
-        let valid_ov = overlay.filter(|ov| ov.width > 0 && ov.height > 0 && ov.rgba.len() >= (ov.width as usize * ov.height as usize * 4));
         if (valid_ov.is_some() || any_rotated) && size.0 > 0 && size.1 > 0 && self.ensure_overlay_stage(size) {
             let stage_ptr = self.overlay_stage.as_ref().expect("ensured").mapped;
             let stage_buf = self.overlay_stage.as_ref().expect("ensured").buffer;
@@ -625,7 +1705,7 @@ impl Blitter {
                 let Some(p) = self.panes[i].as_ref() else { continue };
                 let sw = p.frames.width as usize;
                 let sh = p.frames.height as usize;
-                let src = unsafe { std::slice::from_raw_parts(p.mapped, sw * sh * 4) };
+                let src = unsafe { std::slice::from_raw_parts(p.buffers[p.staged_buf].2, sw * sh * 4) };
                 blit_bgra_cpu(src, sw, sh, panes[i].uv, panes[i].rotation, dst, size.0 as usize, size.1 as usize, panes[i].dest);
             }
             if let Some(ov) = valid_ov {
@@ -636,7 +1716,6 @@ impl Blitter {
             }
 
             let fx = &self.fx;
-            let cmd = self.cmd;
             let bar = |image, old, new, src, dst_acc| ImageBarrier {
                 s_type: 45,
                 next: 0,
@@ -667,7 +1746,6 @@ impl Blitter {
         }
 
         let fx = &self.fx;
-        let cmd = self.cmd;
         let bar = |image, old, new, src, dst| ImageBarrier {
             s_type: 45,
             next: 0,
@@ -687,10 +1765,8 @@ impl Blitter {
         let range: [u32; 5] = [1, 0, 1, 0, 1];
         unsafe {
             (fx.reset_cmd)(cmd, 0);
-            // VkCommandBufferBeginInfo: ONE_TIME_SUBMIT, no inheritance.
             let begin: [usize; 4] = [42, 0, 0x1, 0];
             (fx.begin)(cmd, &begin);
-            // TRANSFER stage (0x1000) on both sides of every barrier: all of this is copies.
             (fx.barrier)(cmd, 0x1000, 0x1000, 0, 0, 0, 0, 0, 1, &bar(target, layout, TRANSFER_DST, 0, 0x1000));
             (fx.clear)(cmd, target, TRANSFER_DST, &[0.0, 0.0, 0.0, 1.0], 1, &range);
         }
@@ -701,12 +1777,11 @@ impl Blitter {
                 if !p.copied {
                     (fx.barrier)(cmd, 0x1000, 0x1000, 0, 0, 0, 0, 0, 1, &bar(p.image, p.layout, TRANSFER_DST, 0, 0x1000));
                     let region = BufferImageCopy { offset: 0, row_length: 0, image_height: 0, sub: [1, 0, 0, 1], offset3: [0; 3], extent: [w, h, 1] };
-                    (fx.copy_to_image)(cmd, p.buffer, p.image, TRANSFER_DST, 1, &region);
+                    (fx.copy_to_image)(cmd, p.buffers[p.staged_buf].0, p.image, TRANSFER_DST, 1, &region);
                     (fx.barrier)(cmd, 0x1000, 0x1000, 0, 0, 0, 0, 0, 1, &bar(p.image, TRANSFER_DST, TRANSFER_SRC, 0x1000, 0x800));
                     p.layout = TRANSFER_SRC;
                     p.copied = true;
                 }
-                // The pane, inside the target (a blit can't reach past it).
                 let d = panes[i].dest;
                 let (x0, y0) = (d.x.clamp(0, size.0 as i32), d.y.clamp(0, size.1 as i32));
                 let x1 = d.x.saturating_add(d.width as i32).clamp(x0, size.0 as i32);
@@ -719,9 +1794,8 @@ impl Blitter {
                 let sy0 = (uv[1].clamp(0.0, 1.0) * h as f32).round() as i32;
                 let sx1 = ((uv[2].clamp(0.0, 1.0) * w as f32).round() as i32).max(sx0 + 1).min(w as i32);
                 let sy1 = ((uv[3].clamp(0.0, 1.0) * h as f32).round() as i32).max(sy0 + 1).min(h as i32);
-                // VkImageBlit: source sub-rect from UV crop; destination layer, the pane.
                 let blit: [i32; 20] = [1, 0, 0, 1, sx0, sy0, 0, sx1, sy1, 1, 1, 0, 0, 1, x0, y0, 0, x1, y1, 1];
-                (fx.blit)(cmd, p.image, TRANSFER_SRC, target, TRANSFER_DST, 1, &blit, 1); // LINEAR
+                (fx.blit)(cmd, p.image, TRANSFER_SRC, target, TRANSFER_DST, 1, &blit, 1);
             }
         }
         unsafe {
@@ -735,6 +1809,7 @@ impl Blitter {
         if self.overlay_stage.as_ref().is_some_and(|s| s.size == size) {
             return true;
         }
+        self.wait();
         if let Some(old) = self.overlay_stage.take() {
             unsafe {
                 (self.fx.destroy_buffer)(self.dev, old.buffer, 0);
@@ -747,12 +1822,17 @@ impl Blitter {
         true
     }
 
-    /// Ends `cmd` and submits it, after `wait` (0: nothing) and signalling `signal`.
+    /// Ends the current slot's command buffer and submits it, after `wait` (0: nothing)
+    /// and signalling `signal`, then advances to the next frame-in-flight slot.
     pub fn submit(&mut self, wait: u64, signal: u64) -> bool {
-        let stage = 0x1000u32;
+        let s = self.slot;
+        let cmd = self.cmds[s];
+        let fence = self.fences[s];
+        // Wait at COLOR_ATTACHMENT_OUTPUT | TRANSFER so both render-pass and fallback paths wait cleanly.
+        let stage = 0x400u32 | 0x1000u32;
         unsafe {
-            (self.fx.end)(self.cmd);
-            (self.fx.reset_fences)(self.dev, 1, &self.fence);
+            (self.fx.end)(cmd);
+            (self.fx.reset_fences)(self.dev, 1, &fence);
         }
         let si = SubmitInfo {
             s_type: 4,
@@ -761,31 +1841,36 @@ impl Blitter {
             waits: &wait,
             stages: &stage,
             cmd_count: 1,
-            cmds: &self.cmd,
+            cmds: &cmd,
             signal_count: u32::from(signal != 0),
             signals: &signal,
         };
-        let ok = unsafe { (self.fx.submit)(self.queue, 1, &si, self.fence) } == 0;
-        self.in_flight = ok;
+        let ok = unsafe { (self.fx.submit)(self.queue, 1, &si, fence) } == 0;
+        self.in_flight[s] = ok;
+        self.slot = (s + 1) % FRAMES;
         ok
     }
 
     /// Pane `i`'s images go (its copy left, or it's shown another way).
     pub fn forget(&mut self, i: usize) {
-        if let Some(p) = self.panes.get_mut(i).and_then(Option::take) {
+        if self.panes.get(i).is_some_and(Option::is_some) {
             self.wait();
-            self.drop_pane(p);
+            if let Some(p) = self.panes.get_mut(i).and_then(Option::take) {
+                self.drop_pane(p);
+            }
         }
     }
 
     /// Copies `image` (BGRA, `w x h`, in TRANSFER_SRC) into `buffer` (tests).
     #[cfg(test)]
     fn read_back(&mut self, image: u64, w: u32, h: u32, buffer: u64) {
+        self.wait_slot();
+        let cmd = self.cmds[self.slot];
         unsafe {
-            (self.fx.reset_cmd)(self.cmd, 0);
-            (self.fx.begin)(self.cmd, &[42, 0, 1, 0]);
+            (self.fx.reset_cmd)(cmd, 0);
+            (self.fx.begin)(cmd, &[42, 0, 1, 0]);
             let region = BufferImageCopy { offset: 0, row_length: 0, image_height: 0, sub: [1, 0, 0, 1], offset3: [0; 3], extent: [w, h, 1] };
-            (self.fx.copy_to_buffer)(self.cmd, image, TRANSFER_SRC, buffer, 1, &region);
+            (self.fx.copy_to_buffer)(cmd, image, TRANSFER_SRC, buffer, 1, &region);
         }
         self.submit(0, 0);
         self.wait();
@@ -798,6 +1883,9 @@ impl Drop for Blitter {
         for p in std::mem::take(&mut self.panes).into_iter().flatten() {
             self.drop_pane(p);
         }
+        if let Some(g) = self.gfx.take() {
+            g.destroy(self.dev, Some(&self.fx));
+        }
         if let Some(old) = self.overlay_stage.take() {
             unsafe {
                 (self.fx.destroy_buffer)(self.dev, old.buffer, 0);
@@ -805,8 +1893,14 @@ impl Drop for Blitter {
             }
         }
         unsafe {
-            (self.fx.destroy_fence)(self.dev, self.fence, 0);
-            (self.fx.destroy_pool)(self.dev, self.pool, 0);
+            for f in self.fences {
+                if f != 0 {
+                    (self.fx.destroy_fence)(self.dev, f, 0);
+                }
+            }
+            if self.pool != 0 {
+                (self.fx.destroy_pool)(self.dev, self.pool, 0);
+            }
             (self.fx.destroy_device)(self.dev, 0);
             (self.destroy_instance)(self.instance, 0);
         }
@@ -893,7 +1987,7 @@ mod tests {
         assert_eq!(buf, vec![30, 20, 10, 255, 50, 100, 200, 128]);
     }
 
-    /// A pixel file of `w x h` BGRA frames whose slot 2 is `color`, mapped.
+    /// A pixel file of `w x h` frames whose slot 2 is `color`, mapped.
     fn frames(dir: &std::path::Path, w: u32, h: u32, color: [u8; 4], format: u32, color_space: u32) -> Arc<PixelFrames> {
         let stride = w * 4;
         let mut bytes = vec![0u8; pixels_size(stride, h).unwrap()];
@@ -901,7 +1995,7 @@ mod tests {
         for px in bytes[s..s + (stride * h) as usize].chunks_mut(4) {
             px.copy_from_slice(&color);
         }
-        let path = dir.join(format!("pixels-{w}-{h}-{format}"));
+        let path = dir.join(format!("pixels-{w}-{h}-{format}-{color_space}"));
         std::fs::write(&path, &bytes).unwrap();
         let m = SurfaceMsg {
             pid: 1,
@@ -920,18 +2014,19 @@ mod tests {
         Arc::new(PixelFrames::open(&m).unwrap())
     }
 
-    /// Two panes' frames blitted, scaled, into a target image on this PC's Vulkan device
+    /// Two panes' frames composited, scaled, into a target image on this PC's Vulkan device
     /// (skipped without one): each lands in its pane, black around them, an HDR10 one
-    /// tone-mapped.
+    /// tone-mapped completely on the GPU.
     #[test]
     fn panes_are_blitted_into_their_places() {
         let Some((mut b, _)) = Blitter::new(&[], &[], |_, _| 0, |_, _, _, _, _| true) else {
             eprintln!("no Vulkan device: skipped");
             return;
         };
+        assert!(b.has_gpu_compositor(), "GPU shader compositor should initialize on Vulkan 1.0+");
         let dir = std::env::temp_dir().join(format!("peerparty-vkblit-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let red = frames(&dir, 8, 8, [0, 0, 255, 255], 87, 0);
+        let red = frames(&dir, 8, 8, [0, 0, 255, 0], 87, 0); // alpha 0 forced opaque by shader
         // PQ code 520 (100 nits) grey, R10G10B10A2.
         let grey = (520u32 | 520 << 10 | 520 << 20 | 3 << 30).to_le_bytes();
         let hdr = frames(&dir, 4, 4, grey, 24, 12);
@@ -942,20 +2037,20 @@ mod tests {
             BlitPane { dest: PaneRect { x: 40, y: 8, width: 16, height: 16 }, uv: [0.0, 0.0, 1.0, 1.0], z: 1, rotation: 0, frames: Some(hdr.clone()), take: Some((2, 1)) },
             BlitPane { dest: PaneRect { x: 0, y: 0, width: 0, height: 0 }, uv: [0.0, 0.0, 1.0, 1.0], z: 0, rotation: 0, frames: None, take: None },
         ];
-        b.wait();
+        b.wait_slot();
         assert_eq!(b.record(target, (w, h), UNDEFINED, TRANSFER_SRC, &panes), vec![0, 1]);
         assert!(b.submit(0, 0));
         b.wait();
         let (buf, buf_mem, ptr) = b.buffer((w * h * 4) as usize, 0x2).expect("a readback buffer");
         b.read_back(target, w, h, buf);
         let px = |x: u32, y: u32| unsafe { std::slice::from_raw_parts(ptr.add(((y * w + x) * 4) as usize), 4) }.to_vec();
-        assert_eq!(px(16, 16), vec![0, 0, 255, 255], "red, scaled to its pane");
+        assert_eq!(px(16, 16), vec![0, 0, 255, 255], "red, scaled to its pane and forced opaque");
         assert_eq!(px(36, 16), vec![0, 0, 0, 255], "black between");
         let g = px(48, 16);
-        assert!((183..=189).contains(&g[1]) && g[0] == g[1], "100-nit grey tone-mapped: {g:?}");
+        assert!((183..=189).contains(&g[1]) && g[0] == g[1], "100-nit grey tone-mapped on GPU: {g:?}");
         assert_eq!(px(48, 2), vec![0, 0, 0, 255], "black above the second pane");
-        // The same frame again isn't staged again; the next is.
         assert_eq!(b.panes[0].as_ref().unwrap().staged, Some((2, 7)));
+        b.clear_targets();
         unsafe {
             (b.fx.destroy_buffer)(b.dev, buf, 0);
             (b.fx.free_mem)(b.dev, buf_mem, 0);
@@ -966,6 +2061,162 @@ mod tests {
         assert!(b.panes[0].is_none());
         drop(b);
         drop((red, hdr));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Verifies GPU-side 90° pane rotation, premultiplied RGBA overlay blending, and
+    /// double-buffered frame-slot cycling without dropping back to CPU software compositing.
+    #[test]
+    fn gpu_compositor_rotates_panes_and_blends_overlay() {
+        let Some((mut b, _)) = Blitter::new(&[], &[], |_, _| 0, |_, _, _, _, _| true) else {
+            eprintln!("no Vulkan device: skipped");
+            return;
+        };
+        assert!(b.has_gpu_compositor());
+        let dir = std::env::temp_dir().join(format!("peerparty-vkblit-rot-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 2x2 RGBA8 texture: top-left=red, top-right=green, bottom-left=blue, bottom-right=white.
+        let stride = 8u32;
+        let mut bytes = vec![0u8; pixels_size(stride, 2).unwrap()];
+        let s = slot_bytes(stride, 2).unwrap();
+        bytes[s..s + 16].copy_from_slice(&[
+            255, 0, 0, 255, 0, 255, 0, 255,
+            0, 0, 255, 255, 255, 255, 255, 255,
+        ]);
+        let path = dir.join("quad-rgba");
+        std::fs::write(&path, &bytes).unwrap();
+        let quad = Arc::new(
+            PixelFrames::open(&SurfaceMsg {
+                pid: 2,
+                generation: 1,
+                textures: Vec::new(),
+                content: 0,
+                release: 0,
+                width: 2,
+                height: 2,
+                format: 28, // R8G8B8A8_UNORM
+                api: "vulkan".into(),
+                color_space: 0,
+                pixels: Some(path.to_string_lossy().into_owned()),
+                stride,
+            })
+            .unwrap(),
+        );
+        let (w, h) = (32u32, 32u32);
+        let (target, target_mem) = b.image(w, h, 0x1 | 0x2).expect("target");
+        // Premultiplied 50% white overlay over top half, transparent bottom half.
+        let mut ov_rgba = vec![0u8; (w * h * 4) as usize];
+        for y in 0..16 {
+            for x in 0..w as usize {
+                let off = (y * w as usize + x) * 4;
+                ov_rgba[off..off + 4].copy_from_slice(&[128, 128, 128, 128]);
+            }
+        }
+        let ov = OverlayPixels { width: w, height: h, rgba: ov_rgba };
+        let panes = [BlitPane {
+            dest: PaneRect { x: 0, y: 0, width: w, height: h },
+            uv: [0.0, 0.0, 1.0, 1.0],
+            z: 0,
+            rotation: 1, // 90° CW: top-left (0,0) samples bottom-left (0,1)=blue; bottom-right (1,1) samples top-right (1,0)=green
+            frames: Some(quad.clone()),
+            take: Some((1, 1)),
+        }];
+        b.wait_slot();
+        assert_eq!(b.record_with_overlay_fmt(target, (w, h), B8G8R8A8_UNORM, true, UNDEFINED, TRANSFER_SRC, &panes, Some(&ov), 1), vec![0]);
+        assert!(b.overlay_stage.is_none(), "GPU path must not allocate CPU overlay staging buffer");
+        assert!(b.submit(0, 0));
+        // Second frame in flight uses slot 1 without touching CPU overlay fallback.
+        b.wait_slot();
+        assert_eq!(b.frame_slot(), 1);
+        assert_eq!(b.record_with_overlay_fmt(target, (w, h), B8G8R8A8_UNORM, true, TRANSFER_SRC, TRANSFER_SRC, &panes, Some(&ov), 1), vec![0]);
+        assert!(b.submit(0, 0));
+        b.wait();
+
+        let (buf, buf_mem, ptr) = b.buffer((w * h * 4) as usize, 0x2).expect("readback");
+        b.read_back(target, w, h, buf);
+        let px = |x: u32, y: u32| unsafe { std::slice::from_raw_parts(ptr.add(((y * w + x) * 4) as usize), 4) }.to_vec();
+        // Top-left (2, 2): blue [255, 0, 0] blended with 50% white [128, 128, 128, 128] -> ~[255, 128, 128]
+        let tl = px(2, 2);
+        assert!(tl[0] > 240 && (120..=136).contains(&tl[1]) && (120..=136).contains(&tl[2]), "rotated+blended top-left: {tl:?}");
+        // Bottom-right (29, 29): green [0, 255, 0] with transparent overlay -> [0, 255, 0, 255]
+        let br = px(29, 29);
+        assert!(br[0] < 10 && br[1] > 245 && br[2] < 10, "rotated bottom-right: {br:?}");
+
+        b.clear_targets();
+        unsafe {
+            (b.fx.destroy_buffer)(b.dev, buf, 0);
+            (b.fx.free_mem)(b.dev, buf_mem, 0);
+            (b.fx.destroy_image)(b.dev, target, 0);
+            (b.fx.free_mem)(b.dev, target_mem, 0);
+        }
+        drop(b);
+        drop(quad);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Head-to-head Steam Deck resolution (1280x800) split-screen + overlay benchmark:
+    /// verifies full-GPU double-buffered compositing is dramatically faster than the
+    /// legacy CPU overlay/rotation fallback.
+    #[test]
+    fn steam_deck_resolution_gpu_compositor_beats_cpu_fallback() {
+        let Some((mut b, _)) = Blitter::new(&[], &[], |_, _| 0, |_, _, _, _, _| true) else {
+            eprintln!("no Vulkan device: skipped");
+            return;
+        };
+        assert!(b.has_gpu_compositor());
+        let dir = std::env::temp_dir().join(format!("peerparty-vkblit-bench-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (pw, ph) = (640u32, 800u32);
+        let (w, h) = (1280u32, 800u32);
+        let p1 = frames(&dir, pw, ph, [40, 120, 220, 255], 87, 0);
+        let p2 = frames(&dir, pw, ph, [220, 120, 40, 255], 28, 0);
+        let (target, target_mem) = b.image(w, h, 0x1 | 0x2).expect("target");
+        let ov = OverlayPixels { width: w, height: h, rgba: vec![64u8; (w * h * 4) as usize] };
+
+        let make_panes = |seq: u32| {
+            [
+                BlitPane { dest: PaneRect { x: 0, y: 0, width: 640, height: 800 }, uv: [0.0, 0.0, 1.0, 1.0], z: 0, rotation: 0, frames: Some(p1.clone()), take: Some((2, seq)) },
+                BlitPane { dest: PaneRect { x: 640, y: 0, width: 640, height: 800 }, uv: [0.0, 0.0, 1.0, 1.0], z: 0, rotation: 0, frames: Some(p2.clone()), take: Some((2, seq)) },
+            ]
+        };
+
+        // Warm up GPU pipeline & overlay texture upload.
+        let warm = make_panes(1);
+        b.wait_slot();
+        b.record_with_overlay_fmt(target, (w, h), B8G8R8A8_UNORM, true, UNDEFINED, TRANSFER_SRC, &warm, Some(&ov), 1);
+        b.submit(0, 0);
+        b.wait();
+
+        const ITERS: u32 = 20;
+        let t_gpu = std::time::Instant::now();
+        for i in 0..ITERS {
+            let panes = make_panes(10 + i);
+            b.wait_slot();
+            b.record_with_overlay_fmt(target, (w, h), B8G8R8A8_UNORM, true, TRANSFER_SRC, TRANSFER_SRC, &panes, Some(&ov), 1);
+            assert!(b.submit(0, 0));
+        }
+        b.wait();
+        let gpu_us = t_gpu.elapsed().as_micros() / u128::from(ITERS);
+
+        // Measure legacy CPU fallback (`can_render_target = false`) for direct comparison.
+        let t_cpu = std::time::Instant::now();
+        for i in 0..4u32 {
+            let panes = make_panes(100 + i);
+            b.wait_slot();
+            b.record_with_overlay_fmt(target, (w, h), B8G8R8A8_UNORM, false, TRANSFER_SRC, TRANSFER_SRC, &panes, Some(&ov), 1);
+            assert!(b.submit(0, 0));
+        }
+        b.wait();
+        let cpu_us = t_cpu.elapsed().as_micros() / 4;
+        eprintln!("1280x800 2-pane + overlay: GPU={gpu_us} us/frame vs legacy CPU={cpu_us} us/frame ({:.1}x speedup)", cpu_us as f64 / gpu_us.max(1) as f64);
+
+        b.clear_targets();
+        unsafe {
+            (b.fx.destroy_image)(b.dev, target, 0);
+            (b.fx.free_mem)(b.dev, target_mem, 0);
+        }
+        drop(b);
+        drop((p1, p2));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

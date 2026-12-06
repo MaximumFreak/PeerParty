@@ -1365,12 +1365,13 @@ impl CursorBitmapSlot {
     }
 }
 
+/// Payload word helpers used strictly inside fenced seqlock write/read regions.
 fn put(word: &AtomicU32, v: u32) {
-    word.store(v, Ordering::Release);
+    word.store(v, Ordering::Relaxed);
 }
 
 fn get(word: &AtomicU32) -> u32 {
-    word.load(Ordering::Acquire)
+    word.load(Ordering::Relaxed)
 }
 
 impl InputHeader {
