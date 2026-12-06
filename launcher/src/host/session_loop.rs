@@ -67,6 +67,15 @@ impl SessionHost {
         }
     }
 
+    /// Per-pane compositor window handles (one per instance slot), so each pane carries
+    /// its own monitor's compositor HWND even when unfocused or while a UI layer is open.
+    pub(super) fn pane_compositor_hwnds(&self) -> Vec<u64> {
+        let Some(c) = self.compositor.as_ref() else {
+            return Vec::new();
+        };
+        (0..self.instances.len()).map(|i| c.hwnd_for_pane(i)).collect()
+    }
+
     /// Screen-space pane projection of `focus` (with live-OS-pointer flag and foreground
     /// status), for in-process hardware `GetCursorPos` and one-shot `SetCursorPos` warps.
     pub(super) fn focus_pane_projection(&self, focus: Option<usize>, front: bool) -> peerparty_protocol::input_shm::PaneProjection {
@@ -99,8 +108,9 @@ impl SessionHost {
             focus.and_then(|f| self.compositor.as_ref().and_then(|c| c.cursor_screen(f)))
         };
         let focus_pane = self.focus_pane_projection(focus, front);
+        let pane_hwnds = self.pane_compositor_hwnds();
         self.sync_direct_routing(front);
-        self.input.publish_kbm_profiles(&mut self.instances, &self.profiles, focus, multi_mouse, focus_cursor, focus_pane);
+        self.input.publish_kbm_profiles(&mut self.instances, &self.profiles, focus, multi_mouse, focus_cursor, focus_pane, &pane_hwnds);
         if self.compositor.as_ref().is_some_and(|c| c.take_cursor_dirty()) {
             self.update_pointer(front);
         }
@@ -675,8 +685,9 @@ impl SessionHost {
             self.compositor.as_ref().and_then(|c| c.cursor_screen(self.focus))
         };
         let focus_pane = self.focus_pane_projection(focus, front);
+        let pane_hwnds = self.pane_compositor_hwnds();
         self.sync_direct_routing(front);
-        self.input.publish_session_profiles(&mut self.instances, &self.profiles, &self.seat_map, &open, &pads_held, focus, virtual_cursors, focus_cursor, focus_pane);
+        self.input.publish_session_profiles(&mut self.instances, &self.profiles, &self.seat_map, &open, &pads_held, focus, virtual_cursors, focus_cursor, focus_pane, &pane_hwnds);
         if let Some(c) = self.compositor.as_ref() {
             let _ = c.take_cursor_dirty();
         }
