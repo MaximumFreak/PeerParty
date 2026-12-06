@@ -485,7 +485,9 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
         let override_packed = shared.target_size_override.load(Ordering::Acquire);
         if override_packed != override_seen {
             override_seen = override_packed;
-            dirty = true;
+            if override_packed != 0 || gpu.as_ref().is_some_and(|r| r.size != client_size(hwnd)) {
+                dirty = true;
+            }
         }
         let size_override = unpack_size_override(override_packed);
         let has_ui = underlay.is_some() || overlay.is_some() || panes.iter().any(|p| p.draw.toast.is_some());

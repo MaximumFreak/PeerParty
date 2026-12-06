@@ -213,14 +213,16 @@ impl App {
             });
             return;
         }
-        // Evict all decoded library cover art immediately before launching so game RAM/VRAM stays clean.
-        self.ctx.forget_all_images();
         if self.inprocess_split_enabled && split_players >= 2 {
+            // Defer `ctx.forget_all_images()` to `shell_win`'s launch handoff so this click
+            // frame never frees cover textures while its own Library meshes are still in flight.
             self.sessions.spark = Some((Instant::now(), self.sessions.next_session.wrapping_mul(7919)));
             self.say(t!("snack.started_split", game = g.name, n = split_players), true);
             self.pending_inprocess_split = Some((key.into(), g.name.clone(), plan.now, split_players));
             return;
         }
+        // Evict all decoded library cover art immediately before launching so game RAM/VRAM stays clean.
+        self.ctx.forget_all_images();
         if !self.spawn(key, &g.name, plan.now, first, split_players) {
             return;
         }

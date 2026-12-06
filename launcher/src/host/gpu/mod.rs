@@ -586,6 +586,27 @@ impl Gpu {
         unsafe { SetEvent(self.wake.0) };
     }
 
+    /// Atomically installs a DirectComposition `target_size_override` together with a new
+    /// Layer 0 (underlay) frame, clears `hold_frame`, and wakes the render thread once so
+    /// `ResizeBuffers` never races ahead to present a stale Library frame at the new size.
+    pub fn set_underlay_with_size_override(
+        &self,
+        layer: Option<super::gpu_egui::EguiLayer>,
+        delta: eframe::egui::TexturesDelta,
+        size_override: Option<(u32, u32)>,
+    ) {
+        let mut ui = self.shared.ui.lock().unwrap_or_else(|e| e.into_inner());
+        ui.underlay = layer;
+        if !delta.is_empty() {
+            ui.underlay_deltas.push(delta);
+        }
+        ui.rev = ui.rev.wrapping_add(1);
+        self.shared.target_size_override.store(pack_size_override(size_override), Ordering::Release);
+        self.shared.hold_frame.store(false, Ordering::Release);
+        drop(ui);
+        unsafe { SetEvent(self.wake.0) };
+    }
+
     /// Updates GPU Layer 2 (live overlay / Layout Studio / Input Stage) and queues any
     /// `egui` texture deltas.
     pub fn set_overlay(&self, layer: Option<super::gpu_egui::EguiLayer>, delta: eframe::egui::TexturesDelta) {
@@ -712,14 +733,10 @@ impl Gpu {
         self.shared.composition_active.load(Ordering::Acquire)
     }
 
-    /// Overrides the DirectComposition swap-chain render size independently of `hwnd`'s
-    /// current client rect (used to pre-render and commit a full-screen surface before
-    /// `SetWindowPos` expands the window, avoiding a black resize flash).
-    pub fn set_target_size_override(&self, size: Option<(u32, u32)>) {
-        let packed = pack_size_override(size);
-        if self.shared.target_size_override.swap(packed, Ordering::AcqRel) != packed {
-            unsafe { SetEvent(self.wake.0) };
-        }
+    /// Clears any active DirectComposition render-size override without spuriously waking
+    /// the render thread once `SetWindowPos` has already matched the HWND to that size.
+    pub fn clear_target_size_override(&self) {
+        self.shared.target_size_override.store(0, Ordering::Release);
     }
 
     /// Ref-counted Win32 event handle that wakes the compositor thread immediately (e.g.

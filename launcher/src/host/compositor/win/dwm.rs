@@ -298,7 +298,9 @@ impl HostWindow {
                     self.update(i, pane, Some(src).filter(|s| s.0 > 0), true, true);
                 }
             }
-            self.sync_transparency();
+            if !self.shown.is_empty() || !self.surfaces.is_empty() {
+                self.sync_transparency();
+            }
         }
     }
 

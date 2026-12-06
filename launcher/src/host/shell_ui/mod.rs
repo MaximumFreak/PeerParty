@@ -368,6 +368,23 @@ impl ShellUi {
         self.auto_zoom_pending
     }
 
+    /// Smoothly reveals newly-populated live session controls (such as the Room & Settings
+    /// stack below Local Players) over 160 ms after `open_launching()` takes over from the
+    /// minimal launching bridge, avoiding an abrupt full-panel visual pop.
+    pub(super) fn launch_reveal_alpha(&self) -> f32 {
+        if !self.animations {
+            return 1.0;
+        }
+        const LAUNCH_REVEAL_SECS: f32 = 0.16;
+        match self.launch_started {
+            Some(at) => {
+                let t = (at.elapsed().as_secs_f32() / LAUNCH_REVEAL_SECS).clamp(0.0, 1.0);
+                1.0 - (1.0 - t).powi(3)
+            }
+            None => 1.0,
+        }
+    }
+
     /// Cancels any pending launch auto-zoom (e.g. when the user clicks Close Session).
     pub fn cancel_auto_zoom(&mut self) {
         self.auto_zoom_pending = false;
@@ -381,6 +398,9 @@ impl ShellUi {
             || (!self.opening && self.stage_t > 0.001)
             || self.stage_gliding
             || self.auto_zoom_pending
+            || (self.animations
+                && self.opening
+                && self.launch_started.is_some_and(|t| t.elapsed() < Duration::from_millis(180)))
             || (self.animations
                 && self.opening
                 && self.tab_anim_at.is_some_and(|t| t.elapsed() < Duration::from_secs_f32(TAB_TRANSITION_SECS + 0.015)))

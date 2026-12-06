@@ -168,12 +168,14 @@ impl SessionHost {
             init_pad,
         );
         self.shell_unfocused = !desktop::in_front(std::process::id());
+        let handoff_start = Instant::now();
         // 2-pass offscreen warm-up (mirroring `shell_win.rs` on close) so `right_to_left`
         // top-bar controls, `ScrollArea::vertical`, and `widgets::action_row` have settled
         // cached sizes on Frame 0 before the atomic underlay -> overlay swap.
         for _ in 0..2 {
             self.frame_shell_inner(false, ShellPresentMode::WarmupOnly);
         }
+        let warmup_done = Instant::now();
         // Capture present sequence BEFORE pushing the settled ShellUi frame, atomically swap
         // underlay -> overlay+stage in a single Present(), flush DWM, and ONLY THEN call
         // `update_capture()` (which hides the OS cursor) so the cursor never blinks out.
@@ -184,6 +186,13 @@ impl SessionHost {
             #[cfg(windows)]
             crate::ui::shell_win::finish_session_morph_transition(c.hwnd() as windows_sys::Win32::Foundation::HWND);
         }
+        #[cfg(windows)]
+        crate::launch::shell_note(&format!(
+            "open_shell_launching handoff presented: t+{}ms (warmup={}ms present={}ms)",
+            crate::ui::shell_win::launch_elapsed_ms(),
+            warmup_done.duration_since(handoff_start).as_millis(),
+            warmup_done.elapsed().as_millis(),
+        ));
         self.update_capture();
         self.shell_ui.sync_modifiers();
     }
@@ -918,10 +927,12 @@ impl SessionHost {
         } else {
             (false, Vec::new(), Vec::new(), Vec::new(), Vec::new())
         };
+        let gone_count = self.instances.iter().filter(|i| i.gone).count();
+        let total_players = self.total_count.max(self.instances.len()).max(1);
         let view = shell_ui::ShellSessionView {
             game_name: self.game_title.clone(),
-            player_count: self.instances.iter().filter(|i| !i.gone).count().max(1),
-            total_players: self.total_count.max(self.instances.len()).max(1),
+            player_count: total_players.saturating_sub(gone_count).max(1),
+            total_players,
             players,
             invites,
             game,

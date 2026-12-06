@@ -450,10 +450,18 @@ impl ShellUi {
         }
 
         // 5. Room Codes, Public Sessions, Invites & Voice, Internet Play, and Player Names (full `together.rs` cards).
-        ui.add_space(14.0);
-        ui.label(RichText::new(t!("shell.room_and_settings").to_uppercase()).font(theme::strong(11.0)).color(TEXT3));
-        ui.add_space(6.0);
-        let updated_prefs = self.ensure_app().draw_together_embedded_sections(ui);
+        let reveal_a = self.launch_reveal_alpha();
+        let updated_prefs = ui
+            .scope(|ui| {
+                if reveal_a < 0.999 {
+                    ui.multiply_opacity(reveal_a);
+                }
+                ui.add_space(14.0);
+                ui.label(RichText::new(t!("shell.room_and_settings").to_uppercase()).font(theme::strong(11.0)).color(TEXT3));
+                ui.add_space(6.0);
+                self.ensure_app().draw_together_embedded_sections(ui)
+            })
+            .inner;
         if let Some((msg, tone)) = self.app.as_deref_mut().and_then(App::take_embedded_snack) {
             let (col, icon) = match tone {
                 SnackTone::Ok => (GOOD, Icon::Check),

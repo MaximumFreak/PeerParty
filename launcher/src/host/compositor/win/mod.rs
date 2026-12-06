@@ -495,7 +495,11 @@ impl HostWindow {
     pub fn set_upscale(&mut self, on: bool) {
         if self.upscale != on {
             self.upscale = on;
-            self.push_panes();
+            // Only push when panes already exist so startup `set_quality` never clears
+            // `Gpu::hold_frame` before `open_shell_launching()` presents.
+            if !self.shown.is_empty() || !self.surfaces.is_empty() || !self.display.is_empty() {
+                self.push_panes();
+            }
         }
     }
 
