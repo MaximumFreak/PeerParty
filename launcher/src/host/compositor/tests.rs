@@ -428,6 +428,32 @@
     }
 
     #[test]
+    fn reconcile_monitors_clears_stage_preview_and_resets_host_owners_on_disconnect() {
+        let m0 = MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 96 };
+        let m1 = MonitorBounds { x: 1280, y: 0, width: 1920, height: 1080, dpi: 96 };
+        let m2 = MonitorBounds { x: 3200, y: 0, width: 2560, height: 1440, dpi: 144 };
+        let instances: Vec<InstanceConn> = (0..3).map(|i| InstanceConn::detached(InstanceSpec::solo(InstanceId(i), i))).collect();
+
+        // 2-monitor case: Shell on Monitor 0 previewing Monitor 1 -> Monitor 1 disconnects.
+        let mut c2 = CompositorWindow::new_multi(LayoutPreset::MultiMonitor, vec![m0, m1], 2);
+        c2.pane_owner = vec![Some(0), Some(1)];
+        c2.set_stage_monitor_on(0, Some(1), &instances[..2]);
+        assert_eq!((c2.stage_host_monitor, c2.stage_monitor), (Some(0), Some(1)));
+        assert!(c2.reconcile_monitors(vec![m0]));
+        assert_eq!((c2.stage_host_monitor, c2.stage_monitor), (None, None), "stage preview cleared instead of (Some(0), Some(0))");
+        assert_eq!(c2.pane_owner[0], None, "stage host monitor pane_owner cleared so live surface reattaches");
+
+        // 3-monitor case: Shell on Monitor 1 previewing Monitor 2 -> Monitor 2 disconnects.
+        let mut c3 = CompositorWindow::new_multi(LayoutPreset::MultiMonitor, vec![m0, m1, m2], 3);
+        c3.pane_owner = vec![Some(0), Some(1), Some(2)];
+        c3.set_stage_monitor_on(1, Some(2), &instances);
+        assert_eq!((c3.stage_host_monitor, c3.stage_monitor), (Some(1), Some(2)));
+        assert!(c3.reconcile_monitors(vec![m0, m1]));
+        assert_eq!((c3.stage_host_monitor, c3.stage_monitor), (None, None), "stage preview cleared instead of desyncing to Some(0)");
+        assert_eq!(c3.pane_owner[1], None, "stage host monitor 1 pane_owner cleared for live surface restore");
+    }
+
+    #[test]
     fn reconcile_monitors_ignores_realized_client_bounds_drift() {
         let xrandr_m0 = MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 96 };
         let xrandr_m1 = MonitorBounds { x: 1280, y: 0, width: 1920, height: 1080, dpi: 96 };

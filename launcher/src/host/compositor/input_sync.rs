@@ -436,20 +436,25 @@ impl CompositorWindow {
         {
             let slot_meta: Vec<(PaneFit, u8, u8)> = self.slots.iter().map(|s| (s.fit, s.z, s.rotation)).collect();
             for (i, &mon) in target_mons.iter().enumerate() {
-                if let Some(prev) = self.pane_owner[i]
-                    && prev != mon
-                {
-                    if let Some(old_w) = self.outputs.get_mut(prev).and_then(Option::as_mut) {
+                if self.pane_owner[i] != Some(mon) {
+                    if let Some(prev) = self.pane_owner[i]
+                        && let Some(old_w) = self.outputs.get_mut(prev).and_then(Option::as_mut)
+                    {
                         old_w.release_pane(i);
                     }
                     if let Some(new_w) = self.outputs.get_mut(mon).and_then(Option::as_mut) {
-                        if let Some((ring, surf)) = self.cached_surfaces.get(i).cloned() {
+                        if !instances[i].gone
+                            && let Some((ring, surf)) = self.cached_surfaces.get(i).cloned()
+                            && (ring.is_some() || surf.is_some())
+                        {
                             new_w.set_surface(i, surf, ring);
                         }
                         new_w.set_pane_toast(i, self.pane_toasts.get(i).cloned().flatten());
+                        self.pane_owner[i] = Some(mon);
+                    } else {
+                        self.pane_owner[i] = None;
                     }
                 }
-                self.pane_owner[i] = Some(mon);
             }
             for m in 0..self.outputs.len() {
                 let Some(w) = self.outputs[m].as_mut() else { continue };
