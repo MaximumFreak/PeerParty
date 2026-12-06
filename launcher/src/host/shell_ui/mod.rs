@@ -87,6 +87,7 @@ mod geometry;
 mod inputs;
 mod inputs_stage;
 mod perf;
+mod perf_stage;
 mod players;
 mod players_rows;
 mod tick;
@@ -156,6 +157,10 @@ pub struct ShellUi {
     toast: Option<ShellToast>,
     next_wakeup: Option<Instant>,
     sparkline_focused: bool,
+    /// Player pane currently selected/expanded on the Performance tab (clicked in Live View or panel).
+    perf_selected_pane: Option<usize>,
+    /// True to plot Frametime (ms) instead of FPS in the Performance panel's per-player sparklines.
+    perf_graph_frametime: bool,
     last_nav_was_pad: bool,
     mouse_logged: bool,
     gamebar_tip: bool,
@@ -249,6 +254,8 @@ impl ShellUi {
             toast: None,
             next_wakeup: None,
             sparkline_focused: false,
+            perf_selected_pane: None,
+            perf_graph_frametime: false,
             last_nav_was_pad: false,
             mouse_logged: false,
             gamebar_tip: false,

@@ -122,7 +122,7 @@ impl ShellUi {
                     if view.monitor_count > 1 {
                         // Paint monitor pills above the dimmed Inputs pane overlay so they stay
                         // legible and never get covered by the glass scrim.
-                        let mon_painter = if self.tab == ShellTab::Inputs {
+                        let mon_painter = if matches!(self.tab, ShellTab::Inputs | ShellTab::Performance) {
                             ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("shell-stage-mon-pills")))
                         } else {
                             bg_painter.clone()
@@ -159,9 +159,27 @@ impl ShellUi {
                             mx = mr.right() + 6.0;
                         }
                     }
+                    // Draw un-dimmed RTSS-style per-pane overlays on the Performance Live Stage
+                    // before evaluating hover-Resume so clicking a pane's OSD inspects it cleanly.
+                    let hovered_perf_osd = if self.tab == ShellTab::Performance {
+                        self.draw_perf_stage_overlay(
+                            ui.ctx(),
+                            sr,
+                            ease,
+                            studio_info,
+                            view,
+                            perf,
+                            cursor,
+                            pressed_now,
+                            clicked_mon_pill,
+                        )
+                    } else {
+                        false
+                    };
                     // On `ShellTab::Inputs` the stage is an interactive drop/target canvas, so
                     // clicking panes assigns devices instead of resuming gameplay.
                     let hovered_stage = self.tab != ShellTab::Inputs
+                        && !hovered_perf_osd
                         && sr.contains(cursor)
                         && self.pointer_visible
                         && !clicked_mon_pill

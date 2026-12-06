@@ -417,6 +417,8 @@ mod run {
             render_scale: split.render_scale,
             upscale: !split.no_upscale,
             fps: split.fps,
+            vram_budget: !split.no_vram_budget,
+            cpu_balance: !split.no_cpu_balance,
             total_count: count as usize,
             all_inputs,
             prewarmed_input,

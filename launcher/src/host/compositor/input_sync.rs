@@ -609,6 +609,7 @@ impl CompositorWindow {
                             new_w.set_surface(i, surf, ring);
                         }
                         new_w.set_pane_toast(i, self.pane_toasts.get(i).cloned().flatten());
+                        new_w.set_pane_hud(i, self.pane_huds.get(i).cloned().flatten());
                         self.pane_owner[i] = Some(mon);
                     } else {
                         self.pane_owner[i] = None;
@@ -641,10 +642,14 @@ impl CompositorWindow {
                         w.set_preview_surface(i, surf, ring);
                         let toast = if on_display && !inst.gone { self.pane_toasts.get(i).cloned().flatten() } else { None };
                         w.set_pane_toast(i, toast);
+                        let hud = if on_display && !inst.gone { self.pane_huds.get(i).cloned().flatten() } else { None };
+                        w.set_pane_hud(i, hud);
                         w.preview_pane(i, display_pane, fit, z, rot, vp);
                     } else {
                         let toast = if on_this && !inst.gone { self.pane_toasts.get(i).cloned().flatten() } else { None };
                         w.set_pane_toast(i, toast);
+                        let hud = if on_this && !inst.gone { self.pane_huds.get(i).cloned().flatten() } else { None };
+                        w.set_pane_hud(i, hud);
                         w.show(i, source, layout_pane, display_pane, fit, z, rot, bounds, vp);
                         if inst.gone {
                             w.set_surface(i, None, None);

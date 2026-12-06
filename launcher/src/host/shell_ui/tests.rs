@@ -1045,3 +1045,98 @@
         assert!(shell.alt_down, "Monitor 1 Alt must toggle ShellUi alt_down");
         assert!(shell.current_modifiers().alt);
     }
+
+    #[test]
+    fn performance_tab_renders_live_stage_osd_and_per_player_controls() {
+        use crate::host::perf::{CaptureKind, CopyPerf, IssueSeverity, PerfFix, PerfHudMode, PerfIssue, SystemPerf};
+        let mut shell = ShellUi::new(false);
+        let slots = peerparty_protocol::session::LayoutPreset::Horizontal.to_slots(2);
+        shell.open(ShellTab::Performance, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, None, 0, true);
+        shell.perf_selected_pane = Some(0);
+        let info = StudioInfo {
+            screen: (1920, 1080),
+            monitor_count: 1,
+            players: vec![],
+            keyboard: Some(0),
+            zoomed: None,
+            sync: StudioSync::Full,
+            pictures: vec![Some((960, 1080)), Some((960, 1080))],
+        };
+        let view = ShellSessionView {
+            game_name: "Split Test".into(),
+            player_count: 2,
+            total_players: 2,
+            render_scale: 85,
+            pane_render_scales: vec![100, 75],
+            pane_scale_overrides: vec![Some(100), Some(75)],
+            pane_fps_caps: vec![None, Some(60)],
+            vram_budget_at_launch: true,
+            vram_budget_saved: false,
+            cpu_balance_at_launch: true,
+            cpu_balance_live: true,
+            priority_boost: true,
+            perf_hud: PerfHudMode::Full,
+            perf_hud_graph: true,
+            upscale: true,
+            monitor_count: 1,
+            ..Default::default()
+        };
+        let copy = |i: usize, fps: f32, scale: u8| CopyPerf {
+            index: i,
+            name: format!("Player {}", i + 1),
+            pid: 2000 + i as u32,
+            gone: false,
+            fps,
+            frame_ms: 1000.0 / fps,
+            fps_1pct_low: fps * 0.9,
+            frame_ms_p99: 1000.0 / (fps * 0.9),
+            pacing_jitter_ms: 0.4,
+            cpu_pct: 21.0,
+            gpu_pct: Some(41.0),
+            vram_mib: Some(2100),
+            ram_mib: 3100,
+            threads: 28,
+            capture: CaptureKind::GpuShared,
+            api: "d3d11".into(),
+            viewport: (960, 1080),
+            render_scale: scale,
+            monitor: 0,
+            monitor_hz: 60,
+            fps_history: vec![60.0, 59.0, 60.0, 58.0, 60.0],
+            frame_ms_history: vec![16.6, 16.9, 16.7, 17.2, 16.7],
+        };
+        let perf = PerfSnapshot {
+            copies: vec![copy(0, 60.0, 100), copy(1, 58.0, 75)],
+            system: SystemPerf {
+                logical_cores: 16,
+                cpu_pct: 46.0,
+                gpu_pct: Some(82.0),
+                gpu_name: "Test GPU".into(),
+                gpu_temp_c: Some(64.0),
+                gpu_power_w: Some(140.0),
+                ram_used_mib: 14000,
+                ram_total_mib: 32768,
+                vram_used_mib: 5400,
+                vram_budget_mib: 12288,
+                target_hz: 60,
+                cpu_history: vec![44.0, 46.0],
+                gpu_history: vec![80.0, 82.0],
+            },
+            issues: vec![PerfIssue {
+                severity: IssueSeverity::Warning,
+                title: "Test issue".into(),
+                detail: "Test detail".into(),
+                fix: Some(PerfFix::SetRenderScale(75)),
+            }],
+        };
+        for frametime_graph in [false, true] {
+            shell.perf_graph_frametime = frametime_graph;
+            shell.mark_dirty();
+            let (_, layer, stage_px) = shell.tick((1920, 1080), 1.0, 1.0, 2.0 + f64::from(u8::from(frametime_graph)), StudioPad::default(), &info, &view, &perf, true, 0, true);
+            assert!(layer.is_some(), "Performance tab should emit a GPU layer");
+            assert!(stage_px.is_some(), "Performance tab should emit a Live Stage rect");
+            if let Some((_, mut td)) = layer {
+                td.clear();
+            }
+        }
+    }

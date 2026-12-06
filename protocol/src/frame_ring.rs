@@ -116,7 +116,12 @@ pub struct RingHeader {
     pub _pad_hook0: [AtomicU64; 2],
     // --- Cache line 1 (64..128): hook slot frame metadata ---
     pub slot_frame: [AtomicU64; 4],
-    pub _pad_hook1: [AtomicU64; 4],
+    /// Packed hook-side frame-time telemetry summary (updated at ~4 Hz on cache line 1):
+    /// bits 0..16 = avg (0.1 ms), bits 16..32 = p99 (0.1 ms, for 1% low FPS),
+    /// bits 32..48 = max spike (0.1 ms), bits 48..64 = pacing jitter stddev (0.1 ms).
+    /// Zero when not yet populated (e.g. older hook or before first frame window).
+    pub perf_summary: AtomicU64,
+    pub _pad_hook1: [AtomicU64; 3],
     // --- Cache line 2 (128..192): compositor hot writes ---
     pub reading: AtomicU64,
     pub released: [AtomicU64; 4],
@@ -151,6 +156,38 @@ pub struct Published {
     pub seq: u32,
     pub slot: usize,
     pub ready: u64,
+}
+
+/// Compact hook-side frame-time distribution snapshot (0.1 ms resolution) written lazily
+/// into `RingHeader::perf_summary` at ~4 Hz with zero per-frame host/game contention.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RingPerfSummary {
+    pub avg_ms: f32,
+    pub p99_ms: f32,
+    pub max_ms: f32,
+    pub jitter_ms: f32,
+}
+
+impl RingPerfSummary {
+    pub fn pack_us(avg_us: u32, p99_us: u32, max_us: u32, jitter_us: u32) -> u64 {
+        let to_tenth_ms = |us: u32| -> u64 { u64::from(((us.saturating_add(50)) / 100).min(0xffff)) };
+        let avg = to_tenth_ms(avg_us).max(1);
+        let p99 = to_tenth_ms(p99_us).max(avg);
+        let max = to_tenth_ms(max_us).max(p99);
+        let jit = to_tenth_ms(jitter_us);
+        avg | (p99 << 16) | (max << 32) | (jit << 48)
+    }
+
+    pub fn unpack(raw: u64) -> Option<Self> {
+        if raw == 0 {
+            return None;
+        }
+        let avg = (raw & 0xffff) as f32 * 0.1;
+        let p99 = ((raw >> 16) & 0xffff) as f32 * 0.1;
+        let max = ((raw >> 32) & 0xffff) as f32 * 0.1;
+        let jit = ((raw >> 48) & 0xffff) as f32 * 0.1;
+        (avg > 0.0).then_some(Self { avg_ms: avg, p99_ms: p99, max_ms: max, jitter_ms: jit })
+    }
 }
 
 fn pack(generation: u32, seq: u32, slot: usize) -> u64 {
@@ -190,6 +227,7 @@ impl RingHeader {
             self.released_gen[i].store(0, Ordering::SeqCst);
             self.slot_frame[i].store(0, Ordering::SeqCst);
         }
+        self.perf_summary.store(0, Ordering::SeqCst);
         self.presents.store(0, Ordering::SeqCst);
         self.flags.store(0, Ordering::SeqCst);
         self.pace_us.store(0, Ordering::SeqCst);
@@ -261,6 +299,16 @@ impl RingHeader {
     pub fn published(&self) -> Option<Published> {
         let (generation, seq, slot) = unpack(self.published.load(Ordering::SeqCst))?;
         Some(Published { generation, seq, slot, ready: self.ready[slot].load(Ordering::SeqCst) })
+    }
+
+    /// Writes a lazily computed hook-side frame-time summary (`~4 Hz`, relaxed ordering).
+    pub fn set_perf_summary(&self, avg_us: u32, p99_us: u32, max_us: u32, jitter_us: u32) {
+        self.perf_summary.store(RingPerfSummary::pack_us(avg_us, p99_us, max_us, jitter_us), Ordering::Relaxed);
+    }
+
+    /// Reads the latest hook-side frame-time summary, or `None` if not yet populated.
+    pub fn perf_summary(&self) -> Option<RingPerfSummary> {
+        RingPerfSummary::unpack(self.perf_summary.load(Ordering::Relaxed))
     }
 
     // --- The hook's side ----------------------------------------------------------------
@@ -782,5 +830,17 @@ mod tests {
         let p_latest = r.peek_published(1).expect("peek_published sees newest slot 1");
         assert_eq!((p_latest.slot, p_latest.seq), (1, 1));
         assert_eq!(r.reading.load(Ordering::SeqCst), pinned, "peek_published must not mutate reading");
+    }
+
+    #[test]
+    fn perf_summary_packs_and_unpacks_with_zero_default() {
+        let r = block();
+        assert_eq!(r.perf_summary(), None);
+        r.set_perf_summary(16_667, 22_400, 31_800, 1_250);
+        let s = r.perf_summary().expect("summary populated");
+        assert!((s.avg_ms - 16.7).abs() < 0.15, "{s:?}");
+        assert!((s.p99_ms - 22.4).abs() < 0.15, "{s:?}");
+        assert!((s.max_ms - 31.8).abs() < 0.15, "{s:?}");
+        assert!((s.jitter_ms - 1.3).abs() < 0.15, "{s:?}");
     }
 }

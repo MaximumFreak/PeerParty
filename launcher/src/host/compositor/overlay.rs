@@ -217,6 +217,8 @@ impl CompositorWindow {
                 }
                 let toast = if on_target && !inst.gone { self.pane_toasts.get(i).cloned().flatten() } else { None };
                 wh.set_pane_toast(i, toast);
+                let hud = if on_target && !inst.gone { self.pane_huds.get(i).cloned().flatten() } else { None };
+                wh.set_pane_hud(i, hud);
                 let slot = self.slots.get(i).copied().unwrap_or_else(|| PaneSlot::new(peerparty_protocol::session::NormRect::FULL));
                 let display_pane = if on_target { shown.get(i).copied().unwrap_or(HIDDEN) } else { HIDDEN };
                 let vp = inst.viewport.as_ref().map(|v| (v.width, v.height));

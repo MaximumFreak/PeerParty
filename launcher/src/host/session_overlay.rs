@@ -207,7 +207,7 @@ impl SessionHost {
                 }
             )*};
         }
-        take!(overlay, overlay_scale, glyphs, hotkeys, toasts, auto_accept);
+        take!(overlay, overlay_scale, glyphs, hotkeys, toasts, auto_accept, perf_hud, perf_hud_graph);
         if what.is_empty() {
             return;
         }
@@ -649,8 +649,9 @@ impl SessionHost {
         let audio_muted = self.audio.is_muted(self.instances[i].pid);
         let pane_mon = self.compositor.as_ref().map_or(0, |c| c.pane_monitor(i));
         let target_hz = self.cached_monitor_refresh_hz(pane_mon);
+        let diag = self.diag_context();
         let (fps, frame_ms) = {
-            let snap = self.perf.sample(&self.instances, self.compositor.as_ref(), target_hz, &self.monitor_refresh_hz);
+            let snap = self.perf.sample(&self.instances, self.compositor.as_ref(), target_hz, &self.monitor_refresh_hz, diag);
             snap.copies
                 .get(i)
                 .filter(|c| !c.gone && c.fps > 0.0)
@@ -1089,44 +1090,160 @@ impl SessionHost {
         }
     }
 
-    /// Composites lightweight corner toasts directly onto each active Linux/SteamOS
-    /// Vulkan compositor monitor whenever no full `ShellUi`, `LayoutStudio`, or Compact
-    /// Overlay owns that monitor, so cross-monitor notifications remain visible even on
-    /// games without in-game overlay injection.
+    /// Updates optional RTSS-style top-left per-pane Performance HUDs during live play
+    /// at 2 Hz (Windows Layer 1 GPU quad; Linux handled inside `frame_unix_compositor_toasts`).
+    /// Does zero sampling or allocation when `PerfHudMode::Off`.
+    pub(super) fn frame_perf_hud(&mut self) {
+        let mode = perf::PerfHudMode::from_pref(&self.prefs.perf_hud);
+        #[cfg(windows)]
+        {
+            if mode == perf::PerfHudMode::Off {
+                if self.perf_hud_pushed {
+                    self.perf_hud_pushed = false;
+                    self.perf_hud_at = None;
+                    if let Some(c) = self.compositor.as_mut() {
+                        for i in 0..self.instances.len() {
+                            c.set_pane_hud(i, None);
+                        }
+                    }
+                }
+                return;
+            }
+            if self.compositor.as_ref().is_none_or(|c| c.hwnd() == 0) {
+                return;
+            }
+            if self.perf_hud_at.is_some_and(|t| t.elapsed() < perf::SAMPLE_INTERVAL) {
+                return;
+            }
+            self.perf_hud_at = Some(Instant::now());
+            let target_hz = self.cached_monitor_refresh_hz(0);
+            let diag = self.diag_context();
+            let snap = self.perf.sample(&self.instances, self.compositor.as_ref(), target_hz, &self.monitor_refresh_hz, diag).clone();
+            let scale = self.prefs.overlay_scale;
+            let time = self.started.elapsed().as_secs_f64();
+            let show_graph = self.prefs.perf_hud_graph;
+            let sync = self.studio_sync();
+            let global_cap = match self.fps_cap {
+                crate::launch::FpsCap::Fixed(n) => n,
+                _ => 0,
+            };
+            let Some((display_panes, upscale)) = self.compositor.as_ref().map(|c| (c.display_panes(), c.upscale())) else {
+                return;
+            };
+            let mut updates: Vec<(usize, Option<std::sync::Arc<super::gpu::PaneToast>>)> = Vec::with_capacity(self.instances.len());
+            for (i, inst) in self.instances.iter().enumerate() {
+                if inst.gone || self.panes.get(i).is_some_and(|p| p.visible) {
+                    updates.push((i, None));
+                    continue;
+                }
+                let Some(pr) = display_panes.get(i).copied().filter(|p| p.width >= 120 && p.height >= 60) else {
+                    updates.push((i, None));
+                    continue;
+                };
+                let Some(copy) = snap.copies.get(i) else {
+                    updates.push((i, None));
+                    continue;
+                };
+                let cap = self.pane_fps_caps.get(i).copied().flatten().unwrap_or(global_cap);
+                let tfps = if cap > 0 {
+                    f32::from(cap)
+                } else {
+                    let hz = copy.monitor_hz.max(30) as f32;
+                    match sync {
+                        StudioSync::Half => hz * 0.5,
+                        StudioSync::Third => hz / 3.0,
+                        _ => hz,
+                    }
+                };
+                let hud = self.perf_hud_renderer.render_win_hud(pr.width, pr.height, scale, time, copy, tfps, mode, show_graph, upscale);
+                updates.push((i, hud));
+            }
+            if let Some(c) = self.compositor.as_mut() {
+                for (i, hud) in updates {
+                    c.set_pane_hud(i, hud);
+                }
+            }
+            self.perf_hud_pushed = true;
+        }
+        #[cfg(not(windows))]
+        {
+            if mode == perf::PerfHudMode::Off {
+                self.perf_hud_at = None;
+            }
+        }
+    }
+
+    /// Composites lightweight corner toasts (and optional 2 Hz RTSS performance HUDs)
+    /// directly onto each active Linux/SteamOS Vulkan compositor monitor whenever no full
+    /// `ShellUi`, `LayoutStudio`, or Compact Overlay owns that monitor.
     #[cfg(unix)]
     fn frame_unix_compositor_toasts(&mut self, scale: f32, time: f64) {
-        let Some((monitors, display_panes, pane_monitors)) = self.compositor.as_ref().map(|c| {
+        let hud_mode = perf::PerfHudMode::from_pref(&self.prefs.perf_hud);
+        let hud_active = hud_mode != perf::PerfHudMode::Off;
+        let hud_tick = if hud_active {
+            if self.perf_hud_at.is_none_or(|t| t.elapsed() >= perf::SAMPLE_INTERVAL) {
+                self.perf_hud_at = Some(Instant::now());
+                let target_hz = self.cached_monitor_refresh_hz(0);
+                let diag = self.diag_context();
+                self.perf.sample(&self.instances, self.compositor.as_ref(), target_hz, &self.monitor_refresh_hz, diag);
+            }
+            // Bucket into 500ms ticks so toast_key only invalidates at 2 Hz!
+            Some((time * 2.0) as u64)
+        } else {
+            None
+        };
+        let Some((monitors, display_panes, pane_monitors, upscale)) = self.compositor.as_ref().map(|c| {
             let mons = c.monitors().to_vec();
             let panes = c.display_panes();
             let p_mons: Vec<usize> = (0..self.panes.len()).map(|i| c.pane_monitor(i)).collect();
-            (mons, panes, p_mons)
+            (mons, panes, p_mons, c.upscale())
         }) else {
             return;
         };
         let mon_count = monitors.len();
         let studio_mon = self.layout_studio.active.then(|| self.layout_studio.active_monitor.min(mon_count.saturating_sub(1)));
+        let sync = self.studio_sync();
+        let global_cap = match self.fps_cap {
+            crate::launch::FpsCap::Fixed(n) => n,
+            _ => 0,
+        };
+        let show_graph = self.prefs.perf_hud_graph;
+        let perf_snap = hud_active.then(|| self.perf.snapshot().clone());
         for (mon, mon_b) in monitors.iter().enumerate() {
             if !self.compositor.as_ref().is_some_and(|c| c.has_unix_toast_output(mon)) {
                 continue;
             }
             let owner = self.monitor_overlay_owner.get(mon).copied().flatten();
             let (mw, mh) = (mon_b.width as usize, mon_b.height as usize);
+            let allowed = unix_monitor_allows_toast(mon, self.shell_monitor, studio_mon, owner) && mw > 0 && mh > 0;
             let mut active_panes: Vec<(usize, peerparty_protocol::session::PaneRect, Vec<(String, String)>)> = Vec::new();
-            if unix_monitor_allows_toast(mon, self.shell_monitor, studio_mon, owner) && mw > 0 && mh > 0 {
+            let mut hud_panes: Vec<(usize, peerparty_protocol::session::PaneRect)> = Vec::new();
+            if allowed {
                 for (i, pane_ov) in self.panes.iter_mut().enumerate() {
-                    if pane_monitors.get(i).copied() != Some(mon) || pane_ov.visible || self.instances[i].gone || !pane_ov.overlay.has_toasts() {
+                    if pane_monitors.get(i).copied() != Some(mon) || pane_ov.visible || self.instances[i].gone {
                         continue;
                     }
                     let Some(pr) = display_panes.get(i).copied().filter(|p| p.width > 0 && p.height > 0) else {
                         continue;
                     };
-                    let list = pane_ov.overlay.toast_list();
-                    if !list.is_empty() {
-                        active_panes.push((i, pr, list));
+                    if hud_active && pr.width >= 120 && pr.height >= 60 {
+                        hud_panes.push((i, pr));
+                    }
+                    if pane_ov.overlay.has_toasts() {
+                        let list = pane_ov.overlay.toast_list();
+                        if !list.is_empty() {
+                            active_panes.push((i, pr, list));
+                        }
                     }
                 }
             }
-            let key = unix_monitor_toast_key(mon_b.width, mon_b.height, scale, &active_panes);
+            let key = unix_monitor_toast_key_with_hud(
+                mon_b.width,
+                mon_b.height,
+                scale,
+                &active_panes,
+                if hud_panes.is_empty() { None } else { hud_tick.map(|t| (t, hud_mode as u8, u8::from(show_graph))) },
+            );
             let changed = self.compositor.as_mut().is_some_and(|c| c.update_unix_toast_key(mon, key));
             if !changed {
                 continue;
@@ -1139,6 +1256,26 @@ impl SessionHost {
             }
             let mut rgba = vec![0u8; mw * mh * 4];
             let mut any_drawn = false;
+            if let Some(snap) = perf_snap.as_ref() {
+                for &(i, pr) in &hud_panes {
+                    let Some(copy) = snap.copies.get(i) else { continue };
+                    let cap = self.pane_fps_caps.get(i).copied().flatten().unwrap_or(global_cap);
+                    let tfps = if cap > 0 {
+                        f32::from(cap)
+                    } else {
+                        let hz = copy.monitor_hz.max(30) as f32;
+                        match sync {
+                            StudioSync::Half => hz * 0.5,
+                            StudioSync::Third => hz / 3.0,
+                            _ => hz,
+                        }
+                    };
+                    if let Some((ox, oy, _, _)) = self.perf_hud_renderer.rasterize_pane(pr.width, pr.height, scale, time, copy, tfps, hud_mode, show_graph, upscale) {
+                        blend_canvas_into_monitor_rgba(&mut rgba, mw, mh, self.perf_hud_renderer.canvas(), pr.x + ox, pr.y + oy);
+                        any_drawn = true;
+                    }
+                }
+            }
             for (i, pr, _) in active_panes {
                 let p = &mut self.panes[i];
                 p.render.fonts();
@@ -1240,21 +1377,36 @@ fn unix_monitor_allows_toast(
 /// Computes a stable cache key for a monitor's active Unix corner toasts, or `None` when
 /// no pane on that monitor has visible corner toasts to composite.
 #[cfg(any(unix, test))]
+#[cfg_attr(unix, allow(dead_code))]
 fn unix_monitor_toast_key(
     mon_w: u32,
     mon_h: u32,
     overlay_scale: f32,
     panes: &[(usize, peerparty_protocol::session::PaneRect, Vec<(String, String)>)],
 ) -> Option<u64> {
+    unix_monitor_toast_key_with_hud(mon_w, mon_h, overlay_scale, panes, None)
+}
+
+/// Computes a stable cache key for a monitor's active Unix corner toasts and optional
+/// 2 Hz performance HUD tick `(tick_bucket, hud_mode, show_graph)`.
+#[cfg(any(unix, test))]
+fn unix_monitor_toast_key_with_hud(
+    mon_w: u32,
+    mon_h: u32,
+    overlay_scale: f32,
+    panes: &[(usize, peerparty_protocol::session::PaneRect, Vec<(String, String)>)],
+    hud_tag: Option<(u64, u8, u8)>,
+) -> Option<u64> {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
-    if mon_w == 0 || mon_h == 0 || panes.is_empty() {
+    if mon_w == 0 || mon_h == 0 || (panes.is_empty() && hud_tag.is_none()) {
         return None;
     }
     let mut h = DefaultHasher::new();
     mon_w.hash(&mut h);
     mon_h.hash(&mut h);
     ((overlay_scale * 1000.0) as u32).hash(&mut h);
+    hud_tag.hash(&mut h);
     for (idx, pr, list) in panes {
         idx.hash(&mut h);
         pr.x.hash(&mut h);

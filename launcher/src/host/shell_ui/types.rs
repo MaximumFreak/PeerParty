@@ -1,6 +1,7 @@
 use crate::host::input_hub::KbmDeviceInfo;
 use crate::host::layout_studio::{StudioAction, StudioSync};
 use crate::host::pad::DeviceInfo;
+use crate::host::perf::{PerfFix, PerfHudMode, PerfPreset};
 use crate::host::ui;
 use crate::launch::InstanceInputs;
 use crate::t;
@@ -78,6 +79,16 @@ pub struct ShellSessionView {
     pub fps_cap: u16,
     pub upscale: bool,
     pub render_scale: u8,
+    pub pane_render_scales: Vec<u8>,
+    pub pane_scale_overrides: Vec<Option<u8>>,
+    pub pane_fps_caps: Vec<Option<u16>>,
+    pub vram_budget_at_launch: bool,
+    pub vram_budget_saved: bool,
+    pub cpu_balance_at_launch: bool,
+    pub cpu_balance_live: bool,
+    pub priority_boost: bool,
+    pub perf_hud: PerfHudMode,
+    pub perf_hud_graph: bool,
     pub monitor_count: usize,
     #[allow(dead_code)]
     pub active_monitor: usize,
@@ -183,6 +194,16 @@ pub enum ShellAction {
     SetFpsCap(u16),
     SetUpscale(bool),
     SetRenderScale(u8),
+    SetPaneRenderScale { index: usize, scale: Option<u8> },
+    SetPaneFpsCap { index: usize, cap: Option<u16> },
+    SetVramBudget(bool),
+    SetCpuBalance(bool),
+    SetPriorityBoost(bool),
+    SetPerfHudMode(PerfHudMode),
+    SetPerfHudGraph(bool),
+    ApplyPerfPreset(PerfPreset),
+    ApplyPerfFix(PerfFix),
+    SavePerfDefaults,
     CopyRoomCode(String),
     SwitchStageMonitor(usize),
     Haptic(crate::host::pad::Haptic),

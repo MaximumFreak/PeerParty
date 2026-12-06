@@ -747,3 +747,35 @@
             assert!(!c.take_refresh_hz_changed());
         }
     }
+
+    #[test]
+    fn per_player_resolution_scale_overrides_virtual_size_independently() {
+        let mut c = CompositorWindow::new(LayoutPreset::Horizontal, HD, 2);
+        assert_eq!(c.pane_render_scale(0), 100);
+        assert_eq!(c.pane_render_scale(1), 100);
+        assert_eq!(c.virtual_size(0), Some((960, 1080)));
+        assert_eq!(c.virtual_size(1), Some((960, 1080)));
+
+        // Global scale applies to both players when no per-player override is set.
+        c.set_quality(75, true);
+        assert_eq!(c.pane_render_scale(0), 75);
+        assert_eq!(c.pane_render_scale(1), 75);
+        assert_eq!(c.virtual_size(0), Some((720, 810)));
+        assert_eq!(c.virtual_size(1), Some((720, 810)));
+
+        // Setting P1 to 100% and P2 to 50% scales each player's virtual resolution independently.
+        c.set_pane_render_scale(0, Some(100));
+        c.set_pane_render_scale(1, Some(50));
+        assert_eq!(c.pane_render_scale_override(0), Some(100));
+        assert_eq!(c.pane_render_scale_override(1), Some(50));
+        assert_eq!(c.virtual_size(0), Some((960, 1080)));
+        assert_eq!(c.virtual_size(1), Some((480, 540)));
+
+        // Clearing P1 restores global 75%; clearing all resets both to global.
+        c.set_pane_render_scale(0, None);
+        assert_eq!(c.pane_render_scale(0), 75);
+        assert_eq!(c.pane_render_scale(1), 50);
+        c.clear_pane_render_scales();
+        assert_eq!(c.pane_render_scale(0), 75);
+        assert_eq!(c.pane_render_scale(1), 75);
+    }

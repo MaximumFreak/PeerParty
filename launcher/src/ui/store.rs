@@ -406,6 +406,16 @@ pub struct Prefs {
     pub effects: bool,
     /// Subtle controller rumble micro-pulses on navigation and game launch (Linux / Steam Deck).
     pub haptics: bool,
+    /// In-game per-pane performance HUD preset: "off" (default), "minimal", "compact", or "full".
+    #[serde(default)]
+    pub perf_hud: String,
+    /// Show live RTSS-style frametime graph inside the performance HUD (Compact/Full modes).
+    #[serde(default = "default_true")]
+    pub perf_hud_graph: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for Prefs {
@@ -435,6 +445,8 @@ impl Default for Prefs {
             language: String::new(),
             effects: true,
             haptics: true,
+            perf_hud: "off".into(),
+            perf_hud_graph: true,
         }
     }
 }

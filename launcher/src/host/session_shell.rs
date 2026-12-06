@@ -841,9 +841,10 @@ impl SessionHost {
             return;
         };
         let target_hz = self.cached_monitor_refresh_hz(shell_mon);
+        let diag = self.diag_context();
         // Sample telemetry when on the Performance tab or every ~500ms while shell is open
         // so the Performance badge and top-bar FPS readout stay live with negligible cost.
-        let perf_snap = self.perf.sample(&self.instances, self.compositor.as_ref(), target_hz, &self.monitor_refresh_hz).clone();
+        let perf_snap = self.perf.sample(&self.instances, self.compositor.as_ref(), target_hz, &self.monitor_refresh_hz, diag).clone();
         let studio_info = self.build_studio_info();
         let seats = self.input.pads().seat_info();
         let mut players = Vec::with_capacity(self.instances.len());
@@ -970,6 +971,15 @@ impl SessionHost {
         };
         let gone_count = self.instances.iter().filter(|i| i.gone).count();
         let total_players = self.total_count.max(self.instances.len()).max(1);
+        let pane_render_scales: Vec<u8> = (0..total_players)
+            .map(|i| self.compositor.as_ref().map_or(100, |c| c.pane_render_scale(i)))
+            .collect();
+        let pane_scale_overrides: Vec<Option<u8>> = (0..total_players)
+            .map(|i| self.compositor.as_ref().and_then(|c| c.pane_render_scale_override(i)))
+            .collect();
+        let pane_fps_caps: Vec<Option<u16>> = (0..total_players)
+            .map(|i| self.pane_fps_caps.get(i).copied().flatten())
+            .collect();
         let view = shell_ui::ShellSessionView {
             game_name: self.game_title.clone(),
             player_count: total_players.saturating_sub(gone_count).max(1),
@@ -988,6 +998,16 @@ impl SessionHost {
             fps_cap: fps_cap_u16,
             upscale: self.compositor.as_ref().is_none_or(CompositorWindow::upscale),
             render_scale: self.compositor.as_ref().map_or(100, CompositorWindow::render_scale),
+            pane_render_scales,
+            pane_scale_overrides,
+            pane_fps_caps,
+            vram_budget_at_launch: self.vram_budget_at_launch,
+            vram_budget_saved: self.vram_budget_saved,
+            cpu_balance_at_launch: self.cpu_balance_at_launch,
+            cpu_balance_live: self.cpu_balance_live,
+            priority_boost: self.priority_boost,
+            perf_hud: perf::PerfHudMode::from_pref(&self.prefs.perf_hud),
+            perf_hud_graph: self.prefs.perf_hud_graph,
             monitor_count: mon_count,
             active_monitor: self.shell_ui.studio.active_monitor.min(mon_count - 1),
             pad_active_mask,
