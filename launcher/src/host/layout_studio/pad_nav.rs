@@ -109,7 +109,7 @@ impl LayoutStudio {
                         self.dirty = true;
                     }
                     if pressed_pad & pad::LSTICK != 0
-                        && let Some(f) = fit_pictures(&self.slots, &info.pictures, info.screen).filter(|f| *f != self.slots)
+                        && let Some(f) = fit_pictures_on(&self.slots, &info.pictures, info.screen, self.active_monitor, mon_count).filter(|f| *f != self.slots)
                     {
                         self.slots = f;
                         actions.push(StudioAction::Commit(self.slots.clone()));

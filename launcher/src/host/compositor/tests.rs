@@ -508,6 +508,42 @@
     }
 
     #[test]
+    fn reconcile_monitors_info_remaps_surviving_secondary_monitor_on_middle_disconnect() {
+        let m0 = MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 96 };
+        let m1 = MonitorBounds { x: 1280, y: 0, width: 1920, height: 1080, dpi: 96 };
+        let m2 = MonitorBounds { x: 3200, y: 0, width: 2560, height: 1440, dpi: 144 };
+
+        let mut s0 = PaneSlot::new(peerparty_protocol::session::NormRect::FULL);
+        s0.monitor = 0;
+        let mut s1 = PaneSlot::new(peerparty_protocol::session::NormRect::FULL);
+        s1.monitor = 1;
+        let mut s2 = PaneSlot::new(peerparty_protocol::session::NormRect::FULL);
+        s2.monitor = 2;
+
+        let mut c = CompositorWindow::new_multi(LayoutPreset::Slots(vec![s0, s1, s2]), vec![m0, m1, m2], 3);
+        c.seed_monitor_names(&[
+            MonitorInfo { bounds: m0, name: "eDP-1".into(), refresh_hz: 90, primary: true },
+            MonitorInfo { bounds: m1, name: "HDMI-A-1".into(), refresh_hz: 60, primary: false },
+            MonitorInfo { bounds: m2, name: "DP-1".into(), refresh_hz: 120, primary: false },
+        ]);
+
+        // Disconnect middle monitor (HDMI-A-1): DP-1 shifts from index 2 -> 1.
+        // Pane 2 must follow DP-1 to index 1, while Pane 1 (from vanished HDMI-A-1)
+        // is rescued onto Monitor 0 and tiled alongside Pane 0.
+        let remaining = vec![
+            MonitorInfo { bounds: m0, name: "eDP-1".into(), refresh_hz: 90, primary: true },
+            MonitorInfo { bounds: m2, name: "DP-1".into(), refresh_hz: 120, primary: false },
+        ];
+        assert!(c.reconcile_monitors_info(remaining));
+        assert_eq!(c.monitors(), &[m0, m2]);
+        assert_eq!(c.pane_monitor(0), 0, "Pane 0 stays on eDP-1 (Monitor 0)");
+        assert_eq!(c.pane_monitor(1), 0, "Pane 1 from vanished HDMI-A-1 is rescued onto Monitor 0");
+        assert_eq!(c.pane_monitor(2), 1, "Pane 2 follows surviving DP-1 to its new index 1");
+        assert_eq!(c.slots()[2].rect, peerparty_protocol::session::NormRect::FULL, "Pane 2 keeps its full rect on DP-1");
+        assert_ne!(c.slots()[0].rect, c.slots()[1].rect, "Monitor 0 re-tiles Pane 0 and rescued Pane 1 cleanly");
+    }
+
+    #[test]
     fn sync_instances_keeps_pane_owner_none_when_output_missing() {
         let m0 = MonitorBounds { x: 0, y: 0, width: 1920, height: 1080, dpi: 96 };
         let m1 = MonitorBounds { x: 1920, y: 0, width: 1280, height: 800, dpi: 96 };

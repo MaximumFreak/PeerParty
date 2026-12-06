@@ -8,7 +8,7 @@
 //! at run time.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_long, c_short, c_uint, c_ulong, c_void};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -796,6 +796,7 @@ struct Shared {
     hide_cursor: AtomicBool,
     idle_hide_cursor: AtomicBool,
     sync_interval: AtomicU8,
+    refresh_hz: AtomicU32,
     resized: AtomicBool,
     close: AtomicBool,
     quit: AtomicBool,
@@ -827,6 +828,7 @@ impl LinuxWindow {
             hide_cursor: AtomicBool::new(false),
             idle_hide_cursor: AtomicBool::new(false),
             sync_interval: AtomicU8::new(1),
+            refresh_hz: AtomicU32::new(60),
             resized: AtomicBool::new(false),
             close: AtomicBool::new(false),
             quit: AtomicBool::new(false),
@@ -914,9 +916,15 @@ impl LinuxWindow {
     }
 
     /// Sets the Vulkan swapchain VSync preference (`0` = IMMEDIATE/MAILBOX when supported,
-    /// `>= 1` = FIFO VSync). Triggers a swapchain rebuild on the next render tick.
+    /// `1` = FIFO VSync, `2`/`3`/`4` = FIFO VSync paced to 1/2, 1/3, or 1/4 of refresh).
     pub fn set_sync_interval(&self, interval: u8) {
         self.shared.sync_interval.store(interval.min(4), Ordering::Release);
+    }
+
+    /// Updates the hosting monitor's refresh rate (Hz) used to pace fractional VSync
+    /// divisors (`1/2`, `1/3`, `1/4`) in FIFO present mode.
+    pub fn set_refresh_hz(&self, hz: u32) {
+        self.shared.refresh_hz.store(hz.clamp(30, 480), Ordering::Release);
     }
 
     /// Copy `i`'s frames (None: it has none to show), and its ring block.
@@ -1074,6 +1082,19 @@ fn choose_present_mode(sync_interval: u8, supported: &[u32]) -> u32 {
         }
     }
     VK_PRESENT_MODE_FIFO_KHR
+}
+
+/// Minimum spacing before submitting the next FIFO present when a fractional VSync
+/// divisor (`2` = 1/2, `3` = 1/3, `4` = 1/4) is active. Targets `(n - 0.5) / hz` so
+/// `VK_PRESENT_MODE_FIFO_KHR` snaps cleanly onto the `n`-th vblank without slipping to `n + 1`.
+fn vsync_divisor_interval(sync_interval: u8, refresh_hz: u32) -> Option<Duration> {
+    if sync_interval <= 1 {
+        return None;
+    }
+    let hz = u64::from(refresh_hz.clamp(30, 480));
+    let half_vblanks = u64::from(sync_interval.min(4)) * 2 - 1;
+    let micros = (half_vblanks * 1_000_000) / (2 * hz);
+    Some(Duration::from_micros(micros))
 }
 
 /// A swap chain for `surface` at `size` (the surface's own size where it says), after
@@ -1348,6 +1369,7 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
     let mut blank_cursor: Cursor = 0;
     let mut cur_cursor_hidden = false;
     let mut last_mouse_at = Instant::now();
+    let mut last_present: Option<Instant> = None;
     let mut event = [0 as c_long; 24];
     while !shared.quit.load(Ordering::Acquire) {
         // Pump X11 window, keyboard, mouse, and close events.
@@ -1525,12 +1547,10 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
             }
         }
         let want_sync = shared.sync_interval.load(Ordering::Acquire);
-        let sync_changed = (want_sync == 0) != (cur_sync == 0);
-        if sync_changed {
-            cur_sync = want_sync;
-        }
+        let sync_mode_changed = (want_sync == 0) != (cur_sync == 0);
+        cur_sync = want_sync;
         if let Some(size) = resize
-            && (swap.as_ref().is_none_or(|s| s.size != size) || sync_changed)
+            && (swap.as_ref().is_none_or(|s| s.size != size) || sync_mode_changed)
         {
             b.wait();
             swap = make_swap(&b, &f, surface, size, cur_sync, swap.take());
@@ -1541,8 +1561,9 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                 bnd.height = new_size.1;
             }
             shared.resized.store(true, Ordering::Release);
+            last_present = None;
             dirty = true;
-        } else if sync_changed {
+        } else if sync_mode_changed {
             let size = swap.as_ref().map_or_else(
                 || {
                     let bnd = *lock(&shared.bounds);
@@ -1552,6 +1573,7 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
             );
             b.wait();
             swap = make_swap(&b, &f, surface, size, cur_sync, swap.take());
+            last_present = None;
             dirty = true;
         }
         // Check for updated Layout Studio / Overlay pixels, corner-toast fallback, and stage zoom transform.
@@ -1647,6 +1669,16 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
             std::thread::sleep(Duration::from_millis(2));
             continue;
         }
+        if let Some(min_gap) = vsync_divisor_interval(cur_sync, shared.refresh_hz.load(Ordering::Acquire))
+            && let Some(prev) = last_present
+        {
+            let elapsed = prev.elapsed();
+            if elapsed < min_gap {
+                dirty = true;
+                std::thread::sleep(min_gap.saturating_sub(elapsed).min(Duration::from_millis(2)));
+                continue;
+            }
+        }
         b.wait();
         let mut index = 0u32;
         let r = unsafe { (f.acquire)(b.dev, s.swap, 1_000_000_000, s.acquired, 0, &mut index) };
@@ -1656,6 +1688,7 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
             if let Some(ns) = swap.as_ref() {
                 sync_swap_extent(shared, ns.size);
             }
+            last_present = None;
             dirty = true;
             continue;
         }
@@ -1689,6 +1722,9 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
         }
         let pi = PresentInfo { s_type: 1000001001, next: 0, wait_count: 1, waits: &rendered, swap_count: 1, swaps: &s.swap, indices: &index, results: std::ptr::null_mut() };
         let r = unsafe { (f.present)(b.queue, &pi) };
+        if r == 0 || r == SUBOPTIMAL {
+            last_present = Some(Instant::now());
+        }
         for i in drawn {
             if !wants[i].preview
                 && let Some(ring) = &wants[i].ring
@@ -1703,6 +1739,7 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
             swap = make_swap(&b, &f, surface, (bnd.width, bnd.height), cur_sync, swap.take());
             let resized = swap.as_ref().is_some_and(|ns| sync_swap_extent(shared, ns.size));
             if r == OUT_OF_DATE || resized {
+                last_present = None;
                 dirty = true;
             }
         }
@@ -1805,6 +1842,22 @@ mod tests {
     }
 
     #[test]
+    fn vsync_divisor_interval_paces_half_and_third_refresh_rates() {
+        assert_eq!(vsync_divisor_interval(0, 60), None);
+        assert_eq!(vsync_divisor_interval(1, 60), None);
+        // 60 Hz: 1/2 VSync targets 1.5 vblanks (25 ms) so FIFO locks onto vblank 2 (30 FPS).
+        assert_eq!(vsync_divisor_interval(2, 60), Some(Duration::from_micros(25_000)));
+        // 60 Hz: 1/3 VSync targets 2.5 vblanks (~41.67 ms) so FIFO locks onto vblank 3 (20 FPS).
+        assert_eq!(vsync_divisor_interval(3, 60), Some(Duration::from_micros(41_666)));
+        // 90 Hz (Steam Deck OLED): 1/2 VSync targets 1.5 vblanks (~16.67 ms -> 45 FPS).
+        assert_eq!(vsync_divisor_interval(2, 90), Some(Duration::from_micros(16_666)));
+        // 90 Hz: 1/3 VSync targets 2.5 vblanks (~27.78 ms -> 30 FPS).
+        assert_eq!(vsync_divisor_interval(3, 90), Some(Duration::from_micros(27_777)));
+        // Clamps out-of-range refresh rates safely.
+        assert_eq!(vsync_divisor_interval(2, 0), vsync_divisor_interval(2, 30));
+    }
+
+    #[test]
     fn should_hide_x11_cursor_respects_explicit_and_idle_hide() {
         assert!(should_hide_x11_cursor(true, false, Duration::ZERO));
         assert!(!should_hide_x11_cursor(false, false, Duration::from_secs(10)));
@@ -1856,6 +1909,7 @@ mod tests {
             hide_cursor: AtomicBool::new(false),
             idle_hide_cursor: AtomicBool::new(false),
             sync_interval: AtomicU8::new(1),
+            refresh_hz: AtomicU32::new(60),
             resized: AtomicBool::new(false),
             close: AtomicBool::new(false),
             quit: AtomicBool::new(false),
@@ -1884,6 +1938,7 @@ mod tests {
             hide_cursor: AtomicBool::new(false),
             idle_hide_cursor: AtomicBool::new(false),
             sync_interval: AtomicU8::new(1),
+            refresh_hz: AtomicU32::new(60),
             resized: AtomicBool::new(false),
             close: AtomicBool::new(false),
             quit: AtomicBool::new(false),
@@ -1939,6 +1994,7 @@ mod tests {
             hide_cursor: AtomicBool::new(false),
             idle_hide_cursor: AtomicBool::new(false),
             sync_interval: AtomicU8::new(1),
+            refresh_hz: AtomicU32::new(60),
             resized: AtomicBool::new(false),
             close: AtomicBool::new(false),
             quit: AtomicBool::new(false),

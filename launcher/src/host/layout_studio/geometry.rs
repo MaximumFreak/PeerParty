@@ -416,38 +416,55 @@ pub(super) fn keep_aspect(start: NormRect, next: NormRect, edges: Edges, aspect:
     NormRect::clamped(x.round().max(0.0) as u16, y.round().max(0.0) as u16, w.round() as u16, h.round() as u16)
 }
 
-/// The layout with the biggest pictures and no black bars: of the arrangements the
-/// presets give (those whose panes don't overlap), the one whose pictures cover the most
-/// of the screen, each pane then trimmed to its picture (`slots` keep their other
-/// settings). None before any picture's size is known.
-pub(super) fn fit_pictures(slots: &[PaneSlot], pictures: &[Option<(u32, u32)>], screen: (u32, u32)) -> Option<Vec<PaneSlot>> {
-    let n = slots.len();
-    if n == 0 || screen.0 == 0 || screen.1 == 0 || !pictures.iter().take(n).any(Option::is_some) {
+/// Best non-overlapping arrangement of the panes on `active_mon` for the biggest pictures
+/// on `screen`, each pane then trimmed to its picture (panes on other monitors and all
+/// other slot settings are preserved). None before any picture on `active_mon` is known.
+pub(super) fn fit_pictures_on(
+    slots: &[PaneSlot],
+    pictures: &[Option<(u32, u32)>],
+    screen: (u32, u32),
+    active_mon: usize,
+    mon_count: usize,
+) -> Option<Vec<PaneSlot>> {
+    let mc = mon_count.max(1);
+    let target_mon = active_mon.min(mc - 1);
+    let on_mon: Vec<usize> = slots
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| (slot_monitor(s, mc) == target_mon).then_some(i))
+        .collect();
+    let k = on_mon.len();
+    if k == 0 || screen.0 == 0 || screen.1 == 0 || !on_mon.iter().any(|&i| pictures.get(i).copied().flatten().is_some()) {
         return None;
     }
     let mut best: Option<(u64, Vec<PaneSlot>)> = None;
-    for (_, preset, _) in preset_list(n, 1) {
-        let cells = preset.to_slots(n);
-        if cells.len() != n || (0..n).any(|i| (i + 1..n).any(|j| rects_overlap(cells[i].rect, cells[j].rect))) {
+    for (_, preset, _) in preset_list(k, 1) {
+        let cells = preset.to_slots(k);
+        if cells.len() != k || (0..k).any(|i| (i + 1..k).any(|j| rects_overlap(cells[i].rect, cells[j].rect))) {
             continue;
         }
         let mut area = 0u64;
-        let mut out = Vec::with_capacity(n);
-        for (i, cell) in cells.iter().enumerate() {
+        let mut out = slots.to_vec();
+        for (&idx, cell) in on_mon.iter().zip(cells.iter()) {
             let pane = cell.rect.to_pane_rect(screen.0, screen.1);
-            let drawn = match pictures.get(i).copied().flatten().filter(|&(w, h)| w > 0 && h > 0) {
+            let drawn = match pictures.get(idx).copied().flatten().filter(|&(w, h)| w > 0 && h > 0) {
                 Some((w, h)) => crate::host::compositor::fit_aspect(pane, w, h),
                 None => pane,
             };
             area += u64::from(drawn.width) * u64::from(drawn.height);
-            let keep_picture = pictures.get(i).copied().flatten().is_some();
-            out.push(PaneSlot { rect: px_to_norm(drawn, screen), fit: PaneFit::Fit, keep_picture, ..slots[i] });
+            let keep_picture = pictures.get(idx).copied().flatten().is_some();
+            out[idx] = PaneSlot { rect: px_to_norm(drawn, screen), fit: PaneFit::Fit, keep_picture, ..slots[idx] };
         }
         if best.as_ref().is_none_or(|(a, _)| area > *a) {
             best = Some((area, out));
         }
     }
     best.map(|(_, s)| s)
+}
+
+#[cfg(test)]
+pub(super) fn fit_pictures(slots: &[PaneSlot], pictures: &[Option<(u32, u32)>], screen: (u32, u32)) -> Option<Vec<PaneSlot>> {
+    fit_pictures_on(slots, pictures, screen, 0, 1)
 }
 
 /// A pane's black bars (`pane` around its `picture`), as the empty room they are:
