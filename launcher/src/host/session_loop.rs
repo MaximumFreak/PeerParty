@@ -683,9 +683,14 @@ impl SessionHost {
             if let Some(slot) = self.monitor_overlay_owner.get_mut(m) {
                 *slot = None;
             }
-            if self.shell_last_gpu_mon == Some(m) {
-                self.shell_last_gpu_mon = None;
+            if self.shell_last_gpu_mon == Some(m) || self.shell_monitor == Some(m) {
+                if self.shell_last_gpu_mon == Some(m) {
+                    self.shell_last_gpu_mon = None;
+                }
                 self.shell_ui.mark_dirty();
+            }
+            if self.layout_studio.active && self.layout_studio.active_monitor == m {
+                self.layout_studio.dirty = true;
             }
             if let Some(c) = self.compositor.as_ref() {
                 for (i, p) in self.panes.iter_mut().enumerate() {

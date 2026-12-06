@@ -504,10 +504,17 @@
         assert!(host.compositor.as_mut().unwrap().reconcile_monitors(shifted));
         let recreated = host.compositor.as_mut().unwrap().take_recreated_outputs();
         assert!(recreated.contains(&1), "shifted secondary monitor should be marked recreated: {recreated:?}");
+        assert!(!recreated.contains(&0), "Monitor 0 repositions in place without recreating: {recreated:?}");
+
+        host.shell_monitor = Some(1);
+        host.layout_studio.active = true;
+        host.layout_studio.active_monitor = 1;
+        host.layout_studio.dirty = false;
 
         host.reset_recreated_monitor_overlays(&recreated, 2);
         assert_eq!(host.monitor_overlay_owner[1], None);
         assert_eq!(host.shell_last_gpu_mon, None);
+        assert!(host.layout_studio.dirty, "standalone LayoutStudio on recreated monitor must redraw");
         assert!(host.panes[1].render.dirty, "open Compact Overlay on recreated monitor must re-upload snapshot");
         assert_eq!(host.monitor_overlay_owner[0], Some(OverlayOwner::Shell), "unrecreated Monitor 0 owner stays intact");
     }

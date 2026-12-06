@@ -630,6 +630,7 @@ struct Shared {
     overlay: Mutex<(u64, Option<Arc<OverlayPixels>>)>,
     stage: Mutex<(u64, Option<((u32, u32), [f32; 4])>)>,
     bounds: Mutex<MonitorBounds>,
+    pending_bounds: Mutex<Option<MonitorBounds>>,
     xid: AtomicU64,
     click: Mutex<Option<(i32, i32)>>,
     session_any_visible: AtomicBool,
@@ -659,6 +660,7 @@ impl LinuxWindow {
             overlay: Mutex::new((0, None)),
             stage: Mutex::new((0, None)),
             bounds: Mutex::new(bounds),
+            pending_bounds: Mutex::new(None),
             xid: AtomicU64::new(0),
             click: Mutex::new(None),
             session_any_visible: AtomicBool::new(false),
@@ -690,6 +692,13 @@ impl LinuxWindow {
     /// The window's bounds now (preserving its monitor's origin and DPI).
     pub fn client_bounds(&self) -> MonitorBounds {
         *lock(&self.shared.bounds)
+    }
+
+    /// Repositions and resizes this compositor window in place when its hosting monitor's
+    /// bounds shift (e.g., Steam Deck docking/undocking) without tearing down the X11
+    /// window, Vulkan device, or live game rings.
+    pub fn move_to_bounds(&self, bounds: MonitorBounds) {
+        *lock(&self.shared.pending_bounds) = Some(bounds);
     }
 
     /// Whether it was resized since the last look.
@@ -1014,6 +1023,9 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
     let win = unsafe { (x.create)(dpy, root_win, target_bounds.x, target_bounds.y, w, h, 0, 0, (x.black)(dpy, screen)) };
     let atom = |n: &CStr| unsafe { (x.intern)(dpy, n.as_ptr(), 0) };
     let mut delete = atom(c"WM_DELETE_WINDOW");
+    let net_wm_state = atom(c"_NET_WM_STATE");
+    let fullscreen = atom(c"_NET_WM_STATE_FULLSCREEN");
+    let fs_mons_atom = atom(c"_NET_WM_FULLSCREEN_MONITORS");
     unsafe {
         (x.store_name)(dpy, win, title.as_ptr());
         (x.set_protocols)(dpy, win, &mut delete, 1);
@@ -1034,9 +1046,6 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
         (x.change_property)(dpy, win, XA_WM_NORMAL_HINTS, XA_WM_SIZE_HINTS, 32, 0, size_hints.as_ptr().cast(), 18);
         // Set _NET_WM_STATE_FULLSCREEN on every monitor output so desktop panels/taskbars
         // (e.g. KDE Plasma in SteamOS Desktop Mode) never cover multi-monitor game panes.
-        let net_wm_state = atom(c"_NET_WM_STATE");
-        let fullscreen = atom(c"_NET_WM_STATE_FULLSCREEN");
-        let fs_mons_atom = atom(c"_NET_WM_FULLSCREEN_MONITORS");
         let xinerama_idx = xinerama_monitor_index(&x, dpy, target_bounds);
         if let Some(idx) = xinerama_idx {
             let fs_mons: [c_ulong; 4] = [idx as c_ulong; 4];
@@ -1289,6 +1298,34 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
         }
         if let Some((nx, ny)) = configure_pos {
             update_bounds_origin(shared, nx, ny);
+        }
+        if let Some(nb) = lock(&shared.pending_bounds).take() {
+            let nw = nb.width.max(1);
+            let nh = nb.height.max(1);
+            unsafe {
+                let mut size_hints: [c_long; 18] = [0; 18];
+                size_hints[0] = 0x0F; // USPosition | USSize | PPosition | PSize
+                size_hints[1] = nb.x as c_long;
+                size_hints[2] = nb.y as c_long;
+                size_hints[3] = nw as c_long;
+                size_hints[4] = nh as c_long;
+                (x.change_property)(dpy, win, XA_WM_NORMAL_HINTS, XA_WM_SIZE_HINTS, 32, 0, size_hints.as_ptr().cast(), 18);
+                if let Some(idx) = xinerama_monitor_index(&x, dpy, nb) {
+                    let fs_mons: [c_ulong; 4] = [idx as c_ulong; 4];
+                    (x.change_property)(dpy, win, fs_mons_atom, XA_CARDINAL, 32, 0, fs_mons.as_ptr().cast(), 4);
+                    let i = idx as c_long;
+                    send_ewmh_client_message(&x, dpy, root_win, win, fs_mons_atom, [i, i, i, i, 1]);
+                    send_ewmh_client_message(&x, dpy, root_win, win, net_wm_state, [1, fullscreen as c_long, 0, 1, 0]);
+                }
+                (x.move_resize)(dpy, win, nb.x, nb.y, nw, nh);
+                (x.flush)(dpy);
+            }
+            {
+                let mut bnd = lock(&shared.bounds);
+                *bnd = MonitorBounds { x: nb.x, y: nb.y, width: nw, height: nh, dpi: nb.dpi };
+            }
+            resize = Some((nw, nh));
+            dirty = true;
         }
         let want_cursor_hidden = should_hide_x11_cursor(
             shared.hide_cursor.load(Ordering::Acquire),
@@ -1612,6 +1649,7 @@ mod tests {
             overlay: Mutex::new((0, None)),
             stage: Mutex::new((0, None)),
             bounds: Mutex::new(MonitorBounds { x: 1280, y: 40, width: 1920, height: 1080, dpi: 144 }),
+            pending_bounds: Mutex::new(None),
             xid: AtomicU64::new(0),
             click: Mutex::new(None),
             session_any_visible: AtomicBool::new(false),
@@ -1638,6 +1676,7 @@ mod tests {
             overlay: Mutex::new((0, None)),
             stage: Mutex::new((0, None)),
             bounds: Mutex::new(MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 96 }),
+            pending_bounds: Mutex::new(None),
             xid: AtomicU64::new(0),
             click: Mutex::new(None),
             session_any_visible: AtomicBool::new(false),

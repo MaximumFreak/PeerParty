@@ -466,3 +466,43 @@
         assert!(!c.reconcile_monitors(vec![xrandr_m0, xrandr_m1]));
         assert_eq!(c.monitors[0].height, 760, "realized client bounds preserved when topology is unchanged");
     }
+
+    #[test]
+    fn reconcile_monitors_info_preserves_anchor_by_connector_name_when_docked_tv_takes_origin() {
+        let deck_undocked = MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 96 };
+        let deck_shifted = MonitorBounds { x: 3840, y: 0, width: 1280, height: 800, dpi: 120 };
+        let tv_4k = MonitorBounds { x: 0, y: 0, width: 3840, height: 2160, dpi: 192 };
+
+        let mut c = CompositorWindow::new_multi(LayoutPreset::Single, vec![deck_undocked], 2);
+        c.seed_monitor_names(&[MonitorInfo {
+            bounds: deck_undocked,
+            name: "eDP-1".into(),
+            refresh_hz: 90,
+            primary: true,
+        }]);
+
+        // Dock Steam Deck to 4K TV that KDE promotes to primary at (0, 0), shifting eDP-1 to (3840, 0) with clamped DPI.
+        let docked = vec![
+            MonitorInfo { bounds: tv_4k, name: "HDMI-A-1".into(), refresh_hz: 60, primary: true },
+            MonitorInfo { bounds: deck_shifted, name: "eDP-1".into(), refresh_hz: 90, primary: false },
+        ];
+        assert!(c.reconcile_monitors_info(docked));
+        assert_eq!(c.monitors(), &[deck_shifted, tv_4k], "eDP-1 remains Monitor 0 despite TV taking (0, 0)");
+        assert!(!c.take_recreated_outputs().contains(&0), "Monitor 0 repositions in place instead of recreating");
+
+        // Duplicate model names (e.g. two identical monitors on Windows) disambiguate by bounds/origin.
+        let left = MonitorBounds { x: 0, y: 0, width: 2560, height: 1440, dpi: 96 };
+        let right = MonitorBounds { x: 2560, y: 0, width: 2560, height: 1440, dpi: 96 };
+        let mut dup = CompositorWindow::new_multi(LayoutPreset::MultiMonitor, vec![right, left], 2);
+        dup.seed_monitor_names(&[
+            MonitorInfo { bounds: left, name: "Dell U2720Q".into(), refresh_hz: 60, primary: true },
+            MonitorInfo { bounds: right, name: "Dell U2720Q".into(), refresh_hz: 60, primary: false },
+        ]);
+        let third = MonitorBounds { x: 5120, y: 0, width: 1920, height: 1080, dpi: 96 };
+        assert!(dup.reconcile_monitors_info(vec![
+            MonitorInfo { bounds: left, name: "Dell U2720Q".into(), refresh_hz: 60, primary: true },
+            MonitorInfo { bounds: right, name: "Dell U2720Q".into(), refresh_hz: 60, primary: false },
+            MonitorInfo { bounds: third, name: "HDMI-A-1".into(), refresh_hz: 60, primary: false },
+        ]));
+        assert_eq!(dup.monitors()[0], right, "duplicate model name disambiguates anchor by exact bounds");
+    }

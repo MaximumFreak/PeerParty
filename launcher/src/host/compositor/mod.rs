@@ -62,6 +62,10 @@ pub struct CompositorWindow {
     /// kept separate from `monitors` (which may be updated to realized `client_bounds()`)
     /// so `reconcile_monitors()` only recreates outputs on an actual topology change.
     last_enumerated_monitors: Vec<MonitorBounds>,
+    /// Stable connector/device names parallel to `last_enumerated_monitors` (e.g. `eDP-1`,
+    /// `HDMI-A-1`, `DISPLAY1`), used to preserve Monitor 0's anchor identity across dock/undock
+    /// origin/DPI shifts.
+    last_enumerated_names: Vec<Option<String>>,
     /// How many copies there are (one pane each).
     count: usize,
     /// The pane with the focus: the one the overlay serves and the keyboard goes to.
@@ -131,6 +135,7 @@ impl CompositorWindow {
             layout,
             monitors,
             last_enumerated_monitors,
+            last_enumerated_names: vec![None; n_mon],
             count,
             focus: 0,
             zoomed: false,
@@ -324,11 +329,28 @@ impl CompositorWindow {
     /// Opens the compositor with an explicit ordered monitor list (`monitors[0]` is primary).
     pub fn open_multi(layout: LayoutPreset, monitors: Vec<MonitorBounds>, count: usize, title: &str, exe: &Path) -> CompositorWindow {
         let mut c = CompositorWindow::new_multi(layout, monitors, count);
+        c.seed_monitor_names(&MonitorBounds::all_info());
         c.title = title.to_string();
         c.exe = exe.to_path_buf();
         c.open_windows = true;
         c.sync_outputs();
         c
+    }
+
+    /// Seeds stable connector/device names for the currently tracked monitors from OS
+    /// `MonitorInfo` so Monitor 0's anchor identity survives dock/undock origin shifts.
+    pub fn seed_monitor_names(&mut self, info: &[MonitorInfo]) {
+        self.last_enumerated_names = self
+            .last_enumerated_monitors
+            .iter()
+            .map(|b| {
+                info.iter()
+                    .find(|m| m.bounds == *b)
+                    .or_else(|| info.iter().find(|m| m.bounds.x == b.x && m.bounds.y == b.y))
+                    .filter(|m| !m.name.is_empty())
+                    .map(|m| m.name.clone())
+            })
+            .collect();
     }
 
     /// Opens an output window for monitor `0` and any secondary monitor currently hosting
@@ -427,13 +449,42 @@ impl CompositorWindow {
     /// (hotplug, Steam Deck dock/undock, or resolution change). Preserves Monitor 0's anchor
     /// identity when still connected, rescues and re-tiles panes stranded on disconnected
     /// monitors onto Monitor 0, and closes vanished secondary outputs cleanly.
-    pub fn reconcile_monitors(&mut self, mut fresh: Vec<MonitorBounds>) -> bool {
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn reconcile_monitors(&mut self, fresh: Vec<MonitorBounds>) -> bool {
+        self.reconcile_monitors_with_names(fresh.into_iter().map(|b| (b, None)).collect())
+    }
+
+    /// Like `reconcile_monitors`, but preserves Monitor 0's anchor identity by stable
+    /// connector/device name (`MonitorInfo::name`, e.g. `eDP-1` / `HDMI-A-1` / `DISPLAY1`)
+    /// before falling back to bounds or `(x, y)`.
+    pub fn reconcile_monitors_info(&mut self, fresh: Vec<MonitorInfo>) -> bool {
+        self.reconcile_monitors_with_names(fresh.into_iter().map(|m| (m.bounds, (!m.name.is_empty()).then_some(m.name))).collect())
+    }
+
+    fn reconcile_monitors_with_names(&mut self, mut fresh: Vec<(MonitorBounds, Option<String>)>) -> bool {
         if fresh.is_empty() {
             return false;
         }
-        // Keep the session's anchor monitor at index 0 if it is still connected.
+        // Keep the session's anchor monitor at index 0 if it is still connected: match by
+        // stable connector/device name first (disambiguating duplicate model names), then
+        // exact bounds, then (x, y) origin.
         if let Some(anchor) = self.last_enumerated_monitors.first().copied().or_else(|| self.monitors.first().copied()) {
-            let pos = fresh.iter().position(|&m| m == anchor).or_else(|| fresh.iter().position(|m| m.x == anchor.x && m.y == anchor.y));
+            let anchor_name = self.last_enumerated_names.first().and_then(|n| n.as_deref());
+            let pos = anchor_name
+                .and_then(|an| {
+                    let mut matches = fresh.iter().enumerate().filter(|(_, (_, n))| n.as_deref() == Some(an));
+                    let first = matches.next()?;
+                    if matches.next().is_none() {
+                        Some(first.0)
+                    } else {
+                        fresh
+                            .iter()
+                            .position(|(m, n)| n.as_deref() == Some(an) && *m == anchor)
+                            .or_else(|| fresh.iter().position(|(m, n)| n.as_deref() == Some(an) && m.x == anchor.x && m.y == anchor.y))
+                    }
+                })
+                .or_else(|| fresh.iter().position(|(m, _)| *m == anchor))
+                .or_else(|| fresh.iter().position(|(m, _)| m.x == anchor.x && m.y == anchor.y));
             if let Some(idx) = pos
                 && idx > 0
             {
@@ -441,11 +492,17 @@ impl CompositorWindow {
                 fresh.insert(0, m);
             }
         }
-        if fresh == self.last_enumerated_monitors {
+        let fresh_bounds: Vec<MonitorBounds> = fresh.iter().map(|(b, _)| *b).collect();
+        let fresh_names: Vec<Option<String>> = fresh.into_iter().map(|(_, n)| n).collect();
+        if fresh_bounds == self.last_enumerated_monitors {
+            if fresh_names.iter().any(Option::is_some) {
+                self.last_enumerated_names = fresh_names;
+            }
             return false;
         }
-        self.last_enumerated_monitors = fresh.clone();
-        let old_monitors = std::mem::replace(&mut self.monitors, fresh);
+        self.last_enumerated_monitors = fresh_bounds.clone();
+        self.last_enumerated_names = fresh_names;
+        let old_monitors = std::mem::replace(&mut self.monitors, fresh_bounds);
         let new_len = self.monitors.len();
         // Rescue any custom slots whose monitor vanished, and re-tile Monitor 0 so rescued
         // panes never stack invisibly on top of Monitor 0's existing panes.
@@ -501,21 +558,9 @@ impl CompositorWindow {
             let bounds_shifted = old_monitors.get(m) != self.monitors.get(m);
             if m == 0 {
                 if bounds_shifted && self.outputs[0].is_some() {
-                    #[cfg(windows)]
+                    #[cfg(any(windows, unix))]
                     if let Some(w) = self.outputs[0].as_mut() {
                         w.move_to_bounds(self.monitors[0]);
-                    }
-                    #[cfg(unix)]
-                    {
-                        self.outputs[0] = None;
-                        if !self.recreated_outputs.contains(&0) {
-                            self.recreated_outputs.push(0);
-                        }
-                        for owner in &mut self.pane_owner {
-                            if *owner == Some(0) {
-                                *owner = None;
-                            }
-                        }
                     }
                 }
                 continue;

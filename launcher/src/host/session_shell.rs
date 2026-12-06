@@ -886,7 +886,12 @@ impl SessionHost {
         let use_gpu = self.compositor.as_ref().is_some_and(|c| c.supports_gpu_overlay(shell_mon));
         let comp_hwnd = self.compositor.as_ref().map_or(0usize, |c| c.hwnd_for_monitor(shell_mon) as usize);
         let dpi_scale = self.shell_dpi_scale(shell_mon, mon_bounds);
+        let need_snapshot = self.monitor_overlay_owner.get(shell_mon).copied().flatten() != Some(OverlayOwner::Shell);
         if mode != ShellPresentMode::Normal {
+            self.shell_ui.mark_dirty();
+        }
+        #[cfg(unix)]
+        if !use_gpu && need_snapshot {
             self.shell_ui.mark_dirty();
         }
         let hw_cursor = cfg!(windows) && use_gpu && !self.under_gamebar;
@@ -925,7 +930,6 @@ impl SessionHost {
             return;
         }
         let prev_gpu_mon = self.shell_last_gpu_mon;
-        let need_snapshot = self.monitor_overlay_owner.get(shell_mon).copied().flatten() != Some(OverlayOwner::Shell);
         let clear_old_mon = prev_gpu_mon.filter(|&old| {
             old != shell_mon
                 && !self
@@ -952,10 +956,6 @@ impl SessionHost {
         };
         if let Some(old_mon) = clear_old_mon {
             self.set_monitor_overlay_owner(old_mon, None);
-            self.shell_ui.mark_dirty();
-        }
-        #[cfg(unix)]
-        if !use_gpu && need_snapshot {
             self.shell_ui.mark_dirty();
         }
         #[cfg(unix)]
