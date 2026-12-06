@@ -550,8 +550,8 @@ impl ShellUi {
                     self.last_nav_was_pad = false;
                     self.pointer_visible = true;
                     events.push(egui::Event::MouseWheel {
-                        unit: egui::MouseWheelUnit::Point,
-                        delta: vec2(0.0, delta * 1.0),
+                        unit: egui::MouseWheelUnit::Line,
+                        delta: vec2(0.0, delta),
                         phase: egui::TouchPhase::Move,
                         source: egui::MouseWheelSource::Wheel,
                         modifiers: self.current_modifiers(),

@@ -11,7 +11,7 @@ use std::ffi::{CStr, CString, c_char, c_int, c_long, c_uint, c_ulong, c_void};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use peerparty_protocol::frame_ring::{FLAG_COMPOSITOR_LIVE, FLAG_HIDDEN};
 use peerparty_protocol::session::PaneRect;
@@ -158,6 +158,23 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// Active X11 compositor window IDs across monitors so `FOCUS_OUT` when switching focus
 /// between two PeerParty compositor windows does not wipe held keys.
 static PEER_XIDS: Mutex<Vec<Window>> = Mutex::new(Vec::new());
+/// Tracks whether any PeerParty compositor X11 window currently holds input focus in
+/// Desktop Mode (always treated as focused under Gamescope or with no open X11 window).
+static PEER_FOCUSED: AtomicBool = AtomicBool::new(true);
+
+const IDLE_CURSOR_HIDE: Duration = Duration::from_millis(1500);
+
+/// Whether a PeerParty X11 compositor window currently holds input focus in Desktop Mode.
+pub fn peer_focused() -> bool {
+    if crate::backend::linux::display::in_gamescope() || lock(&PEER_XIDS).is_empty() {
+        return true;
+    }
+    PEER_FOCUSED.load(Ordering::Acquire)
+}
+
+fn should_hide_x11_cursor(hide: bool, idle_hide: bool, idle_elapsed: Duration) -> bool {
+    hide || (idle_hide && idle_elapsed >= IDLE_CURSOR_HIDE)
+}
 
 struct PeerXidGuard(Window);
 
@@ -168,6 +185,7 @@ impl PeerXidGuard {
             if !list.contains(&win) {
                 list.push(win);
             }
+            PEER_FOCUSED.store(true, Ordering::Release);
         }
         Self(win)
     }
@@ -176,7 +194,11 @@ impl PeerXidGuard {
 impl Drop for PeerXidGuard {
     fn drop(&mut self) {
         if self.0 != 0 {
-            lock(&PEER_XIDS).retain(|&w| w != self.0);
+            let mut list = lock(&PEER_XIDS);
+            list.retain(|&w| w != self.0);
+            if list.is_empty() {
+                PEER_FOCUSED.store(true, Ordering::Release);
+            }
         }
     }
 }
@@ -368,6 +390,7 @@ const KEY_RELEASE: c_int = 3;
 const BUTTON_PRESS: c_int = 4;
 const BUTTON_RELEASE: c_int = 5;
 const MOTION_NOTIFY: c_int = 6;
+const FOCUS_IN: c_int = 9;
 const FOCUS_OUT: c_int = 10;
 const CONFIGURE_NOTIFY: c_int = 22;
 const CLIENT_MESSAGE: c_int = 33;
@@ -382,11 +405,13 @@ fn keysym_to_vk(sym: KeySym) -> Option<u32> {
     let s = sym as u32;
     Some(match s {
         0xFF1B => 0x1B, // Escape
-        0xFF09 => 0x09, // Tab
+        0xFF09 | 0xFE20 => 0x09, // Tab / ISO_Left_Tab (Shift+Tab)
         0xFF08 => 0x08, // BackSpace
         0xFF0D | 0xFF8D => 0x0D, // Return / KP_Enter
         0x0020 => 0x20, // Space
         0xFFFF => 0x2E, // Delete
+        0xFF50 => 0x24, // Home
+        0xFF57 => 0x23, // End
         0xFF51 => 0x25, // Left
         0xFF52 => 0x26, // Up
         0xFF53 => 0x27, // Right
@@ -404,6 +429,13 @@ fn keysym_to_vk(sym: KeySym) -> Option<u32> {
         0xFFB0..=0xFFB9 => 0x60 + (s - 0xFFB0), // KP_0..KP_9
         0x0041..=0x005A => s, // 'A'..'Z'
         0x0061..=0x007A => s - 0x20, // 'a'..'z' -> 'A'..'Z'
+        0x002C => 0xBC, // ',' (VK_OEM_COMMA)
+        0x002D => 0xBD, // '-' (VK_OEM_MINUS)
+        0x002E => 0xBE, // '.' (VK_OEM_PERIOD)
+        0x002F => 0xBF, // '/' (VK_OEM_2)
+        0x003B => 0xBA, // ';' (VK_OEM_1)
+        0x003D => 0xBB, // '=' (VK_OEM_PLUS)
+        0x0027 => 0xDE, // '\'' (VK_OEM_7)
         0x005B => 0xDB, // '['
         0x005D => 0xDD, // ']'
         _ => return None,
@@ -434,6 +466,7 @@ struct Shared {
     click: Mutex<Option<(i32, i32)>>,
     session_any_visible: AtomicBool,
     hide_cursor: AtomicBool,
+    idle_hide_cursor: AtomicBool,
     sync_interval: AtomicU8,
     resized: AtomicBool,
     close: AtomicBool,
@@ -462,6 +495,7 @@ impl LinuxWindow {
             click: Mutex::new(None),
             session_any_visible: AtomicBool::new(false),
             hide_cursor: AtomicBool::new(false),
+            idle_hide_cursor: AtomicBool::new(false),
             sync_interval: AtomicU8::new(1),
             resized: AtomicBool::new(false),
             close: AtomicBool::new(false),
@@ -531,8 +565,9 @@ impl LinuxWindow {
     /// Hides or restores the native X11 cursor over this monitor's compositor window
     /// (preventing a double cursor when `ShellUi` / `LayoutStudio` draws its own pointer
     /// or hiding the desktop arrow during controller-idle / hidden-cursor gameplay).
-    pub fn set_cursor_hidden(&self, hidden: bool) {
+    pub fn set_cursor_hidden(&self, hidden: bool, idle_hide: bool) {
         self.shared.hide_cursor.store(hidden, Ordering::Release);
+        self.shared.idle_hide_cursor.store(idle_hide, Ordering::Release);
     }
 
     /// Sets the Vulkan swapchain VSync preference (`0` = IMMEDIATE/MAILBOX when supported,
@@ -953,6 +988,7 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
     let mut dirty = true;
     let mut blank_cursor: Cursor = 0;
     let mut cur_cursor_hidden = false;
+    let mut last_mouse_at = Instant::now();
     let mut event = [0 as c_long; 24];
     while !shared.quit.load(Ordering::Acquire) {
         // Pump X11 window, keyboard, mouse, and close events.
@@ -993,6 +1029,9 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                     let (cx, cy) = (ev.x, ev.y);
                     let btn = ev.button;
                     let down = kind == BUTTON_PRESS;
+                    if down {
+                        last_mouse_at = Instant::now();
+                    }
                     let accept_ptr = super::unix::input::accepts_pointer_from(monitor);
                     if accept_ptr {
                         let bnd = *lock(&shared.bounds);
@@ -1014,11 +1053,15 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                     }
                 }
                 MOTION_NOTIFY => {
+                    last_mouse_at = Instant::now();
                     let ev = unsafe { &*(event.as_ptr().cast::<XMotionEvent>()) };
                     if super::unix::input::accepts_pointer_from(monitor) {
                         let bnd = *lock(&shared.bounds);
                         super::unix::input::push_pos(bnd.x.saturating_add(ev.x), bnd.y.saturating_add(ev.y));
                     }
+                }
+                FOCUS_IN => {
+                    PEER_FOCUSED.store(true, Ordering::Release);
                 }
                 FOCUS_OUT => {
                     let ev = unsafe { &*(event.as_ptr().cast::<XFocusChangeEvent>()) };
@@ -1030,6 +1073,7 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                             focus_belongs_to_peer(&x, dpy, focus_win)
                         });
                         if !peer_focused {
+                            PEER_FOCUSED.store(false, Ordering::Release);
                             super::unix::input::clear_keys();
                         }
                     }
@@ -1037,7 +1081,11 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                 _ => {}
             }
         }
-        let want_cursor_hidden = shared.hide_cursor.load(Ordering::Acquire);
+        let want_cursor_hidden = should_hide_x11_cursor(
+            shared.hide_cursor.load(Ordering::Acquire),
+            shared.idle_hide_cursor.load(Ordering::Acquire),
+            last_mouse_at.elapsed(),
+        );
         if want_cursor_hidden != cur_cursor_hidden {
             cur_cursor_hidden = want_cursor_hidden;
             if want_cursor_hidden {
@@ -1300,5 +1348,24 @@ mod tests {
         assert_eq!(choose_present_mode(0, &[2, 1]), VK_PRESENT_MODE_MAILBOX_KHR);
         assert_eq!(choose_present_mode(0, &[2]), VK_PRESENT_MODE_FIFO_KHR);
         assert_eq!(choose_present_mode(0, &[]), VK_PRESENT_MODE_FIFO_KHR);
+    }
+
+    #[test]
+    fn should_hide_x11_cursor_respects_explicit_and_idle_hide() {
+        assert!(should_hide_x11_cursor(true, false, Duration::ZERO));
+        assert!(!should_hide_x11_cursor(false, false, Duration::from_secs(10)));
+        assert!(!should_hide_x11_cursor(false, true, Duration::from_millis(1499)));
+        assert!(should_hide_x11_cursor(false, true, IDLE_CURSOR_HIDE));
+    }
+
+    #[test]
+    fn keysym_to_vk_maps_punctuation_and_navigation() {
+        assert_eq!(keysym_to_vk(0xFE20), Some(0x09)); // ISO_Left_Tab
+        assert_eq!(keysym_to_vk(0xFF50), Some(0x24)); // Home
+        assert_eq!(keysym_to_vk(0xFF57), Some(0x23)); // End
+        assert_eq!(keysym_to_vk(0x002D), Some(0xBD)); // '-'
+        assert_eq!(keysym_to_vk(0x002E), Some(0xBE)); // '.'
+        assert_eq!(keysym_to_vk(0x002F), Some(0xBF)); // '/'
+        assert_eq!(keysym_to_vk(0x002C), Some(0xBC)); // ','
     }
 }

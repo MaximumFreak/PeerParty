@@ -299,6 +299,13 @@ impl SessionHost {
         });
         if let Some(mon) = clear_mon {
             self.set_monitor_overlay_owner(mon, None);
+        } else {
+            #[cfg(unix)]
+            if let Some(mon) = self.compositor.as_ref().map(|c| c.pane_monitor(i))
+                && self.shell_monitor != Some(mon)
+            {
+                self.set_monitor_overlay_owner(mon, None);
+            }
         }
         // Keys still held when it closed don't reopen it.
         self.nav.keys_down = [true; 4];
@@ -326,12 +333,13 @@ impl SessionHost {
     /// Navigation for copy `i`'s open overlay: from the keyboard (through the hooks) and
     /// mouse while it's the focused copy's, and from its player's controller, with
     /// repeat for held directions. Also closes on a hotkey.
-    pub(super) fn gather(&mut self, i: usize) -> (Nav, Vec<egui::Event>, bool) {
+    pub(super) fn gather(&mut self, i: usize, r: Rect) -> (Nav, Vec<egui::Event>, bool) {
         let mut nav = Nav::default();
         let mut events = Vec::new();
         let mut moved = false;
         let screen = self.panes[i].render.screen_points();
         let ppp = self.panes[i].render.ppp;
+        let canvas = (self.panes[i].render.render.canvas.w, self.panes[i].render.render.canvas.h);
         let hotkeys = self.hotkeys();
         // The PC's keyboard and mouse are the focused copy's (another copy's input was
         // never taken: `update_capture`).
@@ -416,7 +424,14 @@ impl SessionHost {
                     source: egui::MouseWheelSource::Unknown,
                     modifiers: egui::Modifiers::NONE,
                 }),
-                input::Input::Pos { .. } => {}
+                input::Input::Pos { x, y } => {
+                    let next = map_desktop_pos_to_pane(x, y, r, canvas, ppp, screen);
+                    if (next - n.cursor).length_sq() > 0.01 || !n.pointer {
+                        n.cursor = next;
+                        moved = true;
+                        n.pointer = true;
+                    }
+                }
             }
         }
         if moved {
@@ -541,7 +556,7 @@ impl SessionHost {
                 self.panes[i].render.dirty = true;
             }
         }
-        let (nav, events, moved) = self.gather(i);
+        let (nav, events, moved) = self.gather(i, r);
         let mut cmds = Vec::new();
         let mut prefs = self.prefs.clone();
         let started = self.started;
@@ -616,13 +631,23 @@ impl SessionHost {
                 }
             }
         } else {
+            #[cfg(unix)]
+            let needs_unix_recomposite = self.uses_unix_compositor_overlay(i)
+                && self.compositor.as_ref().is_some_and(|c| {
+                    let mon = c.pane_monitor(i);
+                    matches!(self.monitor_overlay_owner.get(mon).copied().flatten(), None | Some(OverlayOwner::Shell))
+                });
             let p = &mut self.panes[i];
             if nav.any() || !events.is_empty() {
                 p.render.dirty = true;
             }
             let want_pointer = p.nav.pointer && !matches!(p.render.cursor_icon, egui::CursorIcon::None);
             let pointer_changed = moved || want_pointer != p.render.render.pointer_shown();
-            if !p.render.dirty && !pointer_changed {
+            #[cfg(unix)]
+            let skip_frame = !p.render.dirty && !pointer_changed && !needs_unix_recomposite;
+            #[cfg(not(unix))]
+            let skip_frame = !p.render.dirty && !pointer_changed;
+            if skip_frame {
                 return;
             }
             p.render.last_frame = Instant::now();
@@ -650,10 +675,55 @@ impl SessionHost {
             if pnav.pointer {
                 draw.render.pointer_on(&draw.ctx, pnav.cursor, draw.ppp, draw.cursor_icon, &mut rects);
             }
-            if !rects.is_empty() {
-                let ingame = self.use_ingame_for(i);
-                let p = &mut self.panes[i];
-                p.render.present(&mut self.instances[i], &p.overlay, ingame, r.left, r.top, &rects);
+            #[cfg(unix)]
+            let should_present = !rects.is_empty() || needs_unix_recomposite;
+            #[cfg(not(unix))]
+            let should_present = !rects.is_empty();
+            if should_present {
+                #[cfg(unix)]
+                let composited_mon = if self.uses_unix_compositor_overlay(i) {
+                    self.compositor.as_ref().and_then(|c| {
+                        let mon = c.pane_monitor(i);
+                        let mon_b = c.monitors().get(mon).copied().unwrap_or_else(|| c.bounds());
+                        let (mw, mh) = (mon_b.width as usize, mon_b.height as usize);
+                        if mw == 0 || mh == 0 {
+                            return None;
+                        }
+                        let mut rgba = vec![0u8; mw * mh * 4];
+                        let display_panes = c.display_panes();
+                        for (k, pane_ov) in self.panes.iter().enumerate() {
+                            if pane_ov.visible
+                                && c.pane_monitor(k) == mon
+                                && let Some(pr) = display_panes.get(k)
+                            {
+                                blit_canvas_into_monitor_rgba(&mut rgba, mw, mh, &pane_ov.render.render.canvas, pr.x, pr.y);
+                            }
+                        }
+                        let ov = std::sync::Arc::new(super::vkblit::OverlayPixels { width: mon_b.width, height: mon_b.height, rgba });
+                        c.set_overlay_pixels(mon, Some(ov));
+                        Some(mon)
+                    })
+                } else {
+                    None
+                };
+                #[cfg(unix)]
+                if let Some(mon) = composited_mon {
+                    self.set_monitor_overlay_owner(mon, Some(OverlayOwner::Pane(i)));
+                    self.instances[i].unseen.reset();
+                    if let Some(f) = self.instances[i].frame.as_mut() {
+                        f.hide();
+                    }
+                } else {
+                    let ingame = self.use_ingame_for(i);
+                    let p = &mut self.panes[i];
+                    p.render.present(&mut self.instances[i], &p.overlay, ingame, r.left, r.top, &rects);
+                }
+                #[cfg(not(unix))]
+                {
+                    let ingame = self.use_ingame_for(i);
+                    let p = &mut self.panes[i];
+                    p.render.present(&mut self.instances[i], &p.overlay, ingame, r.left, r.top, &rects);
+                }
             }
         }
         let prefs_changed = prefs != self.prefs;
@@ -790,6 +860,16 @@ impl SessionHost {
         draws_inside(desktop::DRAWS_OVER_GAMES, c.prefer_ingame, &self.prefs.draw, c.ingame, desktop::exclusive_fullscreen)
     }
 
+    /// Whether copy `i`'s Compact Overlay composites directly onto its Linux/SteamOS
+    /// Vulkan compositor window rather than depending on in-game frame injection.
+    #[cfg(unix)]
+    pub(super) fn uses_unix_compositor_overlay(&self, i: usize) -> bool {
+        self.compositor
+            .as_ref()
+            .filter(|c| c.hwnd() != 0)
+            .is_some_and(|c| self.shell_monitor != Some(c.pane_monitor(i)))
+    }
+
     /// Whether to draw inside the focused copy's frames (`draws_inside`).
     #[cfg_attr(not(all(windows, test)), allow(dead_code))]
     pub(super) fn use_ingame(&self) -> bool {
@@ -869,5 +949,89 @@ impl SessionHost {
             p.render.fonts();
             p.render.toasts(&mut self.instances[i], &mut p.overlay, ingame, r, frames, scale, time);
         }
+    }
+}
+
+/// Maps a virtual-desktop pointer position `(x, y)` into pane `r`'s logical egui
+/// coordinates (`screen` points at scale `ppp`), scaling if the overlay canvas differs
+/// from the physical pane size (e.g. in-game frame rendering).
+fn map_desktop_pos_to_pane(x: i32, y: i32, r: Rect, canvas: (usize, usize), ppp: f32, screen: egui::Vec2) -> egui::Pos2 {
+    let pane_w = (r.right - r.left).max(1) as f32;
+    let pane_h = (r.bottom - r.top).max(1) as f32;
+    let sx = if canvas.0 > 0 { canvas.0 as f32 / pane_w } else { 1.0 };
+    let sy = if canvas.1 > 0 { canvas.1 as f32 / pane_h } else { 1.0 };
+    let scale = ppp.max(0.01);
+    let px = (x - r.left) as f32 * sx / scale;
+    let py = (y - r.top) as f32 * sy / scale;
+    egui::pos2(px.clamp(0.0, (screen.x - 1.0).max(0.0)), py.clamp(0.0, (screen.y - 1.0).max(0.0)))
+}
+
+/// Blits a pane's premultiplied BGRA software overlay `canvas` into a monitor-sized
+/// premultiplied RGBA8 `dst` buffer at `(pane_x, pane_y)`, clipped safely to `(mon_w, mon_h)`.
+#[cfg(any(unix, test))]
+fn blit_canvas_into_monitor_rgba(dst: &mut [u8], mon_w: usize, mon_h: usize, canvas: &super::raster::Canvas, pane_x: i32, pane_y: i32) {
+    if mon_w == 0 || mon_h == 0 || canvas.w == 0 || canvas.h == 0 || canvas.px.len() != canvas.w * canvas.h || dst.len() < mon_w * mon_h * 4 {
+        return;
+    }
+    let sx_start = (-pane_x).max(0) as usize;
+    let dx_start = pane_x.max(0) as usize;
+    let copy_w = canvas.w.saturating_sub(sx_start).min(mon_w.saturating_sub(dx_start));
+    if copy_w == 0 {
+        return;
+    }
+    for sy in 0..canvas.h {
+        let dy = pane_y.saturating_add(sy as i32);
+        if dy < 0 || dy as usize >= mon_h {
+            continue;
+        }
+        let dy = dy as usize;
+        let src_row = sy * canvas.w + sx_start;
+        let dst_row = (dy * mon_w + dx_start) * 4;
+        for k in 0..copy_w {
+            let px = canvas.px[src_row + k];
+            let b = (px & 0xff) as u8;
+            let g = ((px >> 8) & 0xff) as u8;
+            let r = ((px >> 16) & 0xff) as u8;
+            let a = ((px >> 24) & 0xff) as u8;
+            let o = dst_row + k * 4;
+            dst[o] = r;
+            dst[o + 1] = g;
+            dst[o + 2] = b;
+            dst[o + 3] = a;
+        }
+    }
+}
+
+#[cfg(test)]
+mod overlay_unit_tests {
+    use super::*;
+
+    #[test]
+    fn map_desktop_pos_to_pane_handles_secondary_monitor_offset_and_dpi() {
+        let r = Rect { left: 1920, top: 100, right: 2880, bottom: 1180 };
+        let screen = egui::vec2(640.0, 720.0);
+        // 960x1080 pane at ppp=1.5 -> 640x720 logical points.
+        let pos = map_desktop_pos_to_pane(1920 + 480, 100 + 540, r, (960, 1080), 1.5, screen);
+        assert!((pos.x - 320.0).abs() < 0.01);
+        assert!((pos.y - 360.0).abs() < 0.01);
+        // Out-of-pane coordinates clamp cleanly inside the pane's screen bounds.
+        let clamped = map_desktop_pos_to_pane(0, 5000, r, (960, 1080), 1.5, screen);
+        assert_eq!(clamped, egui::pos2(0.0, 719.0));
+    }
+
+    #[test]
+    fn blit_canvas_into_monitor_rgba_swizzles_bgra_and_clips_bounds() {
+        let mut canvas = super::super::raster::Canvas::new(2, 2);
+        // BGRA u32: 0xAA_RR_GG_BB
+        canvas.px = vec![0xFF_11_22_33, 0x80_44_55_66, 0xCC_77_88_99, 0x40_AA_BB_CC];
+        let mut dst = vec![0u8; 4 * 3 * 4];
+        // Blit at (3, 1) so right column clips cleanly against mon_w=4.
+        blit_canvas_into_monitor_rgba(&mut dst, 4, 3, &canvas, 3, 1);
+        let p0 = (1 * 4 + 3) * 4;
+        assert_eq!(&dst[p0..p0 + 4], &[0x11, 0x22, 0x33, 0xFF]);
+        let p1 = (2 * 4 + 3) * 4;
+        assert_eq!(&dst[p1..p1 + 4], &[0x77, 0x88, 0x99, 0xCC]);
+        // Untouched pixel stays transparent.
+        assert_eq!(&dst[0..4], &[0, 0, 0, 0]);
     }
 }
