@@ -444,6 +444,10 @@ jobs:
   publish:
     name: Package & Update Rolling Nightly Pre-release
     needs: [build-windows, build-linux]
+    if: >-
+      always() &&
+      needs.build-windows.result == 'success' &&
+      needs.build-linux.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
