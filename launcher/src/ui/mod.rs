@@ -371,8 +371,18 @@ struct LibraryState {
     search_id: Option<egui::Id>,
     /// Selection active right before focusing search via controller, restored on B cancel.
     pre_search_selected: Option<String>,
-    /// The top bar's controls this frame: down from one goes back to the grid.
+    /// The top bar's controls this frame (search, view toggle, rescan, add).
     top_bar_ids: HashSet<egui::Id>,
+    /// Category chip IDs this frame (below top_bar, above SteamOS banner / grid).
+    chip_ids: HashSet<egui::Id>,
+    /// SteamOS setup banner button IDs this frame (below chips, above grid).
+    steamos_banner_ids: HashSet<egui::Id>,
+    /// Primary button ID of the SteamOS setup banner when visible & interactive.
+    steamos_banner_first: Option<egui::Id>,
+    /// First interactive button ID in `empty_state` (`Clear` or `Add game`) when shown.
+    empty_state_first: Option<egui::Id>,
+    /// Rect of the right-side Game Details drawer when open this frame.
+    details_rect: Option<egui::Rect>,
     /// The programs in a game's folder (its key, `mainexe::programs`), read when its
     /// panel's program list opens.
     programs: Option<(String, Vec<PathBuf>)>,
@@ -382,6 +392,10 @@ struct LibraryState {
 }
 
 impl LibraryState {
+    fn is_header_id(&self, id: egui::Id) -> bool {
+        self.top_bar_ids.contains(&id) || self.chip_ids.contains(&id) || self.steamos_banner_ids.contains(&id)
+    }
+
     fn new(ctx: &egui::Context, folders: Vec<PathBuf>, scan: bool) -> LibraryState {
         let (found_tx, found_rx) = channel();
         if scan {
@@ -403,6 +417,11 @@ impl LibraryState {
             search_id: None,
             pre_search_selected: None,
             top_bar_ids: HashSet::new(),
+            chip_ids: HashSet::new(),
+            steamos_banner_ids: HashSet::new(),
+            steamos_banner_first: None,
+            empty_state_first: None,
+            details_rect: None,
             programs: None,
             root_exes: None,
         };

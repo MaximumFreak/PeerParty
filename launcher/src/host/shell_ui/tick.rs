@@ -557,6 +557,9 @@ impl ShellUi {
         if accept_input && !moved_now && self.pointer_visible {
             events.insert(0, egui::Event::PointerMoved(self.cursor));
         }
+        if let Some(app) = self.app.as_mut() {
+            app.set_embedded_pad_mode(self.last_nav_was_pad);
+        }
 
         // Auto-zoom from the framed Players launch view into fullscreen gameplay once the
         // live game copies are rendering (cancelled immediately if the user switches tabs).

@@ -30,16 +30,14 @@ impl App {
         let mut actions = Vec::new();
         let mut close = false;
         let full = ui.max_rect();
+        self.lib.details_rect = Some(full);
         let glow = self.icons.glow_of(&g, &key);
         {
             let p = ui.painter();
             fx::light(p, pos2(full.center().x, full.top() + 160.0), vec2(full.width() * 0.85, 340.0), glow.gamma_multiply(0.18));
         }
         egui::ScrollArea::vertical().id_salt("game").auto_shrink([false, false]).show(ui, |ui| {
-            if self.nav.pad_scroll_y.abs() > 1.0
-                && self.input_stage.is_none()
-                && ui.ctx().memory(|m| m.focused()).is_some_and(|id| !self.lib.top_bar_ids.contains(&id) && !self.nav.shell_bar_ids.contains(&id))
-            {
+            if self.nav.pad_scroll_y.abs() > 1.0 && self.input_stage.is_none() && self.focus_in_details(ui.ctx()) {
                 let dy = self.nav.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
                 ui.scroll_with_delta_animation(vec2(0.0, dy), egui::style::ScrollAnimation::none());
             }

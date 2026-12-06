@@ -41,6 +41,10 @@ fn top_bar_fit(available: f32) -> (f32, bool) {
 impl App {
     pub(super) fn library(&mut self, ui: &mut egui::Ui) {
         self.lib.top_bar_ids.clear();
+        self.lib.chip_ids.clear();
+        self.lib.steamos_banner_ids.clear();
+        self.lib.steamos_banner_first = None;
+        self.lib.empty_state_first = None;
         ui.add_space(20.0);
         self.top_bar(ui);
         ui.add_space(10.0);
@@ -89,17 +93,18 @@ impl App {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         let r_add = widgets::button(ui, Some(Icon::Add), t!("steamos.add_button"), widgets::Kind::Primary);
-                        self.lib.top_bar_ids.insert(r_add.id);
+                        self.lib.steamos_banner_first = Some(r_add.id);
+                        self.lib.steamos_banner_ids.insert(r_add.id);
                         if r_add.clicked() {
                             accept = true;
                         }
                         let r_later = widgets::button(ui, None, t!("steamos.not_now"), widgets::Kind::Secondary);
-                        self.lib.top_bar_ids.insert(r_later.id);
+                        self.lib.steamos_banner_ids.insert(r_later.id);
                         if r_later.clicked() {
                             not_now = true;
                         }
                         let r_never = widgets::button(ui, None, t!("steamos.dont_ask"), widgets::Kind::Ghost);
-                        self.lib.top_bar_ids.insert(r_never.id);
+                        self.lib.steamos_banner_ids.insert(r_never.id);
                         if r_never.clicked() {
                             dont_ask = true;
                         }
@@ -153,6 +158,7 @@ impl App {
                 }
                 Icon::Close.paint(ui.painter(), cr.center() + vec2(0.0, 0.6 * cpress), 11.5, theme::mix(TEXT2, TEXT, chot));
                 widgets::ring(ui, &cresp, 10.0);
+                self.lib.top_bar_ids.insert(cresp.id);
                 if cresp.clicked() {
                     self.lib.search.clear();
                 }
@@ -234,7 +240,7 @@ impl App {
                 };
                 let lit = self.lib.shown() == c;
                 let r = widgets::chip(ui, label, Some(n), lit);
-                self.lib.top_bar_ids.insert(r.id);
+                self.lib.chip_ids.insert(r.id);
                 if lit {
                     first_focus(&r, &mut self.nav.focus_first);
                 }
@@ -289,7 +295,7 @@ impl App {
                 }
             }
             area.show_rows(ui, CARD_H + GAP, rows, |ui, range| {
-                if self.nav.pad_scroll_y.abs() > 1.0 && self.input_stage.is_none() && ui.ctx().memory(|m| m.focused()).is_none() {
+                if self.nav.pad_scroll_y.abs() > 1.0 && self.input_stage.is_none() && self.should_scroll_library(ui.ctx()) {
                     let dy = self.nav.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
                     ui.scroll_with_delta_animation(vec2(0.0, dy), egui::style::ScrollAnimation::none());
                 }
@@ -549,7 +555,7 @@ impl App {
                 }
             }
             area.show_rows(ui, ROW_H, visible.len(), |ui, range| {
-                if self.nav.pad_scroll_y.abs() > 1.0 && self.input_stage.is_none() && ui.ctx().memory(|m| m.focused()).is_none() {
+                if self.nav.pad_scroll_y.abs() > 1.0 && self.input_stage.is_none() && self.should_scroll_library(ui.ctx()) {
                     let dy = self.nav.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
                     ui.scroll_with_delta_animation(vec2(0.0, dy), egui::style::ScrollAnimation::none());
                 }
@@ -754,7 +760,9 @@ impl App {
             }
             if !self.lib.scanning && !self.lib.search.is_empty() {
                 ui.add_space(10.0);
-                if widgets::button(ui, Some(Icon::Close), t!("common.clear"), widgets::Kind::Secondary).clicked() {
+                let clear = widgets::button(ui, Some(Icon::Close), t!("common.clear"), widgets::Kind::Secondary);
+                self.lib.empty_state_first = Some(clear.id);
+                if clear.clicked() {
                     self.lib.search.clear();
                 }
             } else if !self.lib.scanning && self.lib.search.is_empty() && self.lib.shown() != Category::Recent {
@@ -766,7 +774,9 @@ impl App {
                 let total_w = w1 + w2 + ui.spacing().item_spacing.x;
                 ui.horizontal(|ui| {
                     ui.add_space((ui.available_width() - total_w).max(0.0) / 2.0);
-                    if widgets::button(ui, Some(Icon::Add), l1, widgets::Kind::Primary).clicked() {
+                    let add_g = widgets::button(ui, Some(Icon::Add), l1, widgets::Kind::Primary);
+                    self.lib.empty_state_first = Some(add_g.id);
+                    if add_g.clicked() {
                         self.add_game();
                     }
                     if widgets::button(ui, Some(Icon::Folder), l2, widgets::Kind::Secondary).clicked() {

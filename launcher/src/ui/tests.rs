@@ -1235,3 +1235,57 @@ fn embedded_library_input_stage_accepts_live_hub_devices() {
     assert!(app.has_input_stage_open(), "InputStage should remain open while rendering live pads");
     assert_eq!(app.input_stage.as_ref().map(|s| s.pad_scroll_vel), Some(420.0), "embedded InputStage should receive forwarded right-stick scroll velocity");
 }
+
+#[test]
+fn embedded_library_right_stick_scroll_targets_focused_pane() {
+    let ctx = egui::Context::default();
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+        ..Default::default()
+    };
+    let mut app = App::new_embedded(ctx.clone());
+    app.library_scan_started = true;
+    app.set_embedded_pad_mode(true);
+    assert!(app.nav.pad_mode, "set_embedded_pad_mode should sync pad_mode");
+
+    let mut card_id = egui::Id::NULL;
+    let mut details_btn_id = egui::Id::NULL;
+    run_test_frame(&ctx, raw.clone(), |ui| {
+        egui::Panel::right("test-details").exact_size(400.0).show(ui, |ui| {
+            app.lib.details_rect = Some(ui.max_rect());
+            details_btn_id = ui.button("Play").id;
+        });
+        egui::CentralPanel::default().show(ui, |ui| {
+            card_id = ui.button("Game Card").id;
+        });
+    });
+
+    ctx.memory_mut(|m| m.request_focus(card_id));
+    assert!(app.should_scroll_library(&ctx), "embedded Library card focus must allow right-stick scrolling of Library");
+    assert!(!app.focus_in_details(&ctx), "embedded Library card focus must not scroll Game Details");
+
+    ctx.memory_mut(|m| m.request_focus(details_btn_id));
+    assert!(app.focus_in_details(&ctx), "Game Details focus must allow right-stick scrolling of Game Details");
+    assert!(!app.should_scroll_library(&ctx), "Game Details focus must not scroll Library");
+}
+
+#[test]
+fn empty_library_exposes_focusable_action_and_header_ids() {
+    let ctx = egui::Context::default();
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+        ..Default::default()
+    };
+    let mut app = App::with(ctx.clone(), Settings { onboarded: true, ..Settings::default() }, false);
+    app.lib.entries.clear();
+    app.lib.search = "no-such-game".into();
+    run_test_frame(&ctx, raw, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            app.library(ui);
+        });
+    });
+    assert!(app.lib.empty_state_first.is_some(), "0-match search must register Clear button for controller focus recovery");
+    assert!(!app.lib.chip_ids.is_empty(), "Library chips must register in chip_ids");
+    let first_chip = *app.lib.chip_ids.iter().next().unwrap();
+    assert!(app.lib.is_header_id(first_chip), "chip_ids must be recognized as Library header IDs");
+}
