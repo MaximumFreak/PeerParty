@@ -71,6 +71,23 @@ struct X {
     free_cursor: Option<unsafe extern "C" fn(*mut Display, Cursor) -> c_int>,
     send_event: Option<unsafe extern "C" fn(*mut Display, Window, c_int, c_long, *mut [c_long; 24]) -> c_int>,
     translate_coordinates: Option<unsafe extern "C" fn(*mut Display, Window, Window, c_int, c_int, *mut c_int, *mut c_int, *mut Window) -> c_int>,
+    get_window_property: Option<
+        unsafe extern "C" fn(
+            *mut Display,
+            Window,
+            Atom,
+            c_long,
+            c_long,
+            c_int,
+            Atom,
+            *mut Atom,
+            *mut c_int,
+            *mut c_ulong,
+            *mut c_ulong,
+            *mut *mut u8,
+        ) -> c_int,
+    >,
+    delete_property: Option<unsafe extern "C" fn(*mut Display, Window, Atom) -> c_int>,
     _lib: Lib,
 }
 
@@ -121,6 +138,10 @@ impl X {
         let send_event = (!send_p.is_null()).then(|| unsafe { std::mem::transmute(send_p) });
         let trans_p = unsafe { libc::dlsym(lib.0, c"XTranslateCoordinates".as_ptr()) };
         let translate_coordinates = (!trans_p.is_null()).then(|| unsafe { std::mem::transmute(trans_p) });
+        let gwp_p = unsafe { libc::dlsym(lib.0, c"XGetWindowProperty".as_ptr()) };
+        let get_window_property = (!gwp_p.is_null()).then(|| unsafe { std::mem::transmute(gwp_p) });
+        let del_p = unsafe { libc::dlsym(lib.0, c"XDeleteProperty".as_ptr()) };
+        let delete_property = (!del_p.is_null()).then(|| unsafe { std::mem::transmute(del_p) });
         Some(X {
             open: f!(c"XOpenDisplay"),
             close: f!(c"XCloseDisplay"),
@@ -154,6 +175,8 @@ impl X {
             free_cursor,
             send_event,
             translate_coordinates,
+            get_window_property,
+            delete_property,
             _lib: lib,
         })
     }
@@ -166,11 +189,23 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// Active X11 compositor window IDs across monitors so `FOCUS_OUT` when switching focus
 /// between two PeerParty compositor windows does not wipe held keys.
 static PEER_XIDS: Mutex<Vec<Window>> = Mutex::new(Vec::new());
+/// Active game instance PIDs belonging to this session so a newly mapped Proton/Wine game
+/// window receiving X11 focus in Desktop Mode does not falsely mark PeerParty unfocused.
+static SESSION_PIDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 /// Tracks whether any PeerParty compositor X11 window currently holds input focus in
 /// Desktop Mode (always treated as focused under Gamescope or with no open X11 window).
 static PEER_FOCUSED: AtomicBool = AtomicBool::new(true);
 
 const IDLE_CURSOR_HIDE: Duration = Duration::from_millis(1500);
+
+/// Updates the active session game PIDs recognized as in-session foreground windows.
+pub fn set_session_pids(pids: &[u32]) {
+    let mut list = lock(&SESSION_PIDS);
+    if list.as_slice() != pids {
+        list.clear();
+        list.extend_from_slice(pids);
+    }
+}
 
 /// Whether a PeerParty X11 compositor window currently holds input focus in Desktop Mode.
 pub fn peer_focused() -> bool {
@@ -206,6 +241,7 @@ impl Drop for PeerXidGuard {
             list.retain(|&w| w != self.0);
             if list.is_empty() {
                 PEER_FOCUSED.store(true, Ordering::Release);
+                lock(&SESSION_PIDS).clear();
             }
         }
     }
@@ -264,13 +300,101 @@ fn should_ignore_focus_in(mode: c_int, detail: c_int) -> bool {
     mode == NOTIFY_GRAB || mode == NOTIFY_UNGRAB || detail == NOTIFY_POINTER
 }
 
+/// Parses the parent PID (`ppid`, field 4) from a Linux `/proc/<pid>/stat` line, handling
+/// process names that contain spaces or parentheses.
+fn parse_proc_ppid(stat: &str) -> Option<u32> {
+    let after_comm = stat.rsplit_once(')')?.1;
+    after_comm.split_whitespace().nth(1)?.parse::<u32>().ok().filter(|&p| p > 0)
+}
+
+/// Returns true if `pid` matches `session_pids` directly or via up to 16 parent-process hops
+/// (handling Steam Linux Runtime / Proton / Wine launcher -> game process trees).
+fn pid_in_session_tree(pid: u32, session_pids: &[u32], mut read_ppid: impl FnMut(u32) -> Option<u32>) -> bool {
+    if pid == 0 || session_pids.is_empty() {
+        return false;
+    }
+    let mut cur = pid;
+    for _ in 0..16 {
+        if session_pids.contains(&cur) {
+            return true;
+        }
+        let Some(ppid) = read_ppid(cur) else {
+            return false;
+        };
+        if ppid <= 1 || ppid == cur {
+            return false;
+        }
+        cur = ppid;
+    }
+    false
+}
+
+fn is_session_pid(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    let self_pid = std::process::id();
+    if pid == self_pid {
+        return true;
+    }
+    let mut pids = lock(&SESSION_PIDS).clone();
+    if !pids.contains(&self_pid) {
+        pids.push(self_pid);
+    }
+    pid_in_session_tree(pid, &pids, |p| {
+        std::fs::read_to_string(format!("/proc/{p}/stat")).ok().as_deref().and_then(parse_proc_ppid)
+    })
+}
+
+/// Reads the `_NET_WM_PID` cardinal property from an X11 window, if present.
+fn window_net_wm_pid(x: &X, dpy: *mut Display, win: Window, net_wm_pid: Atom) -> Option<u32> {
+    let (Some(get_prop), Some(xfree)) = (x.get_window_property, x.xfree) else {
+        return None;
+    };
+    if win <= 1 || net_wm_pid == 0 {
+        return None;
+    }
+    let mut actual_type: Atom = 0;
+    let mut actual_format: c_int = 0;
+    let mut nitems: c_ulong = 0;
+    let mut bytes_after: c_ulong = 0;
+    let mut prop: *mut u8 = std::ptr::null_mut();
+    let status = unsafe {
+        get_prop(
+            dpy,
+            win,
+            net_wm_pid,
+            0,
+            1,
+            0,
+            XA_CARDINAL,
+            &mut actual_type,
+            &mut actual_format,
+            &mut nitems,
+            &mut bytes_after,
+            &mut prop,
+        )
+    };
+    if status != 0 || prop.is_null() {
+        return None;
+    }
+    let pid = (actual_format == 32 && nitems >= 1).then(|| unsafe { *(prop.cast::<c_ulong>()) as u32 }).filter(|&p| p != 0);
+    unsafe { xfree(prop.cast()) };
+    pid
+}
+
+fn window_belongs_to_peer_or_session(x: &X, dpy: *mut Display, win: Window, net_wm_pid: Atom) -> bool {
+    is_peer_xid(win) || window_net_wm_pid(x, dpy, win, net_wm_pid).is_some_and(is_session_pid)
+}
+
 /// Resolves whether `focus_win` is a PeerParty compositor window, a child of one,
-/// or a WM-reparented frame (e.g. KWin in SteamOS Desktop Mode) containing one.
-fn focus_belongs_to_peer(x: &X, dpy: *mut Display, focus_win: Window) -> bool {
+/// a WM-reparented frame (e.g. KWin in SteamOS Desktop Mode) containing one, or an active
+/// session game window (so mapping a Proton/Wine copy does not kill overlays or `ShellUi`).
+fn focus_belongs_to_peer(x: &X, dpy: *mut Display, focus_win: Window, net_wm_pid: Atom) -> bool {
     if focus_win <= 1 {
         return false;
     }
-    if is_peer_xid(focus_win) {
+    if window_belongs_to_peer_or_session(x, dpy, focus_win, net_wm_pid) {
         return true;
     }
     let (Some(query_tree), Some(xfree)) = (x.query_tree, x.xfree) else {
@@ -286,9 +410,9 @@ fn focus_belongs_to_peer(x: &X, dpy: *mut Display, focus_win: Window) -> bool {
         let ok = unsafe { query_tree(dpy, cur, &mut root, &mut parent, &mut children, &mut nchildren) };
         if ok != 0 {
             if cur == focus_win && !children.is_null() && nchildren > 0 {
-                // Check direct children in case `focus_win` is a WM frame reparenting a peer window.
+                // Check direct children in case `focus_win` is a WM frame reparenting a peer or game window.
                 let slice = unsafe { std::slice::from_raw_parts(children, nchildren as usize) };
-                if slice.iter().any(|&c| is_peer_xid(c)) {
+                if slice.iter().any(|&c| window_belongs_to_peer_or_session(x, dpy, c, net_wm_pid)) {
                     unsafe { xfree(children.cast()) };
                     return true;
                 }
@@ -302,7 +426,7 @@ fn focus_belongs_to_peer(x: &X, dpy: *mut Display, focus_win: Window) -> bool {
         if parent == 0 || parent == root || parent == cur {
             break;
         }
-        if is_peer_xid(parent) {
+        if window_belongs_to_peer_or_session(x, dpy, parent, net_wm_pid) {
             return true;
         }
         cur = parent;
@@ -544,6 +668,40 @@ fn update_bounds_origin(shared: &Shared, x: i32, y: i32) -> bool {
         return true;
     }
     false
+}
+
+/// Canonical Gamescope `STEAM_GAME` cardinal for Non-Steam shortcuts when no 32-bit
+/// shortcut appid is present in the upper 32 bits of `SteamGameId`.
+const GAMESCOPE_NON_STEAM_GAME_ID: u32 = 769;
+
+/// Decodes the 32-bit `STEAM_GAME` X11 cardinal from `SteamAppId` / `SteamGameId`.
+/// Handles normal 32-bit Steam AppIDs as well as 64-bit `CGameID` values for Non-Steam
+/// shortcuts (`type == 2`, where the 32-bit shortcut AppID sits in the upper 32 bits
+/// rather than the low 32 bits `0x0200_0000`).
+fn gamescope_steam_game_id(steam_app_id: Option<&str>, steam_game_id: Option<&str>) -> Option<u32> {
+    if let Some(app) = steam_app_id
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .filter(|&a| a != 0)
+    {
+        return Some(app);
+    }
+    let id = steam_game_id
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|&a| a != 0)?;
+    let game_type = ((id >> 24) & 0xff) as u8;
+    let low24 = (id & 0x00ff_ffff) as u32;
+    let high32 = (id >> 32) as u32;
+    if game_type == 2 {
+        // k_EGameIDTypeShortcut: upper 32 bits hold the shortcut's crc32 | 0x80000000 appid.
+        return Some(if high32 != 0 { high32 } else { GAMESCOPE_NON_STEAM_GAME_ID });
+    }
+    if id <= u64::from(u32::MAX) {
+        return Some(id as u32);
+    }
+    if low24 != 0 {
+        return Some(low24);
+    }
+    Some(GAMESCOPE_NON_STEAM_GAME_ID)
 }
 
 /// Whether replacing `old` with `new` should clear `FLAG_COMPOSITOR_LIVE` and stop reading
@@ -1034,6 +1192,7 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
     let net_wm_state = atom(c"_NET_WM_STATE");
     let fullscreen = atom(c"_NET_WM_STATE_FULLSCREEN");
     let fs_mons_atom = atom(c"_NET_WM_FULLSCREEN_MONITORS");
+    let net_wm_pid = atom(c"_NET_WM_PID");
     unsafe {
         (x.store_name)(dpy, win, title.as_ptr());
         (x.set_protocols)(dpy, win, &mut delete, 1);
@@ -1069,15 +1228,12 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
             }
         }
         // Handle both 32-bit Steam AppIDs and 64-bit non-Steam shortcut GameIDs cleanly.
-        if let Some(app64) = ["SteamAppId", "SteamGameId"]
-            .iter()
-            .find_map(|k| std::env::var(k).ok()?.trim().parse::<u64>().ok())
-            .filter(|&a| a != 0)
-        {
-            let app = (app64 & 0xffff_ffff) as c_ulong;
-            if app != 0 {
-                (x.change_property)(dpy, win, atom(c"STEAM_GAME"), XA_CARDINAL, 32, 0, (&app as *const c_ulong).cast(), 1);
-            }
+        if let Some(app) = gamescope_steam_game_id(
+            std::env::var("SteamAppId").ok().as_deref(),
+            std::env::var("SteamGameId").ok().as_deref(),
+        ) {
+            let app = app as c_ulong;
+            (x.change_property)(dpy, win, atom(c"STEAM_GAME"), XA_CARDINAL, 32, 0, (&app as *const c_ulong).cast(), 1);
         }
         (x.select_input)(
             dpy,
@@ -1284,7 +1440,7 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                             let mut focus_win: Window = 0;
                             let mut revert: c_int = 0;
                             unsafe { get_focus(dpy, &mut focus_win, &mut revert) };
-                            focus_belongs_to_peer(&x, dpy, focus_win)
+                            focus_belongs_to_peer(&x, dpy, focus_win, net_wm_pid)
                         });
                         if !peer_focused {
                             PEER_FOCUSED.store(false, Ordering::Release);
@@ -1313,6 +1469,9 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
             let nw = nb.width.max(1);
             let nh = nb.height.max(1);
             unsafe {
+                // Temporarily remove EWMH fullscreen so KWin/Mutter honor XMoveResizeWindow
+                // when Monitor 0 changes geometry (e.g. Steam Deck dock/undock).
+                send_ewmh_client_message(&x, dpy, root_win, win, net_wm_state, [0, fullscreen as c_long, 0, 1, 0]);
                 let mut size_hints: [c_long; 18] = [0; 18];
                 size_hints[0] = 0x0F; // USPosition | USSize | PPosition | PSize
                 size_hints[1] = nb.x as c_long;
@@ -1320,14 +1479,16 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                 size_hints[3] = nw as c_long;
                 size_hints[4] = nh as c_long;
                 (x.change_property)(dpy, win, XA_WM_NORMAL_HINTS, XA_WM_SIZE_HINTS, 32, 0, size_hints.as_ptr().cast(), 18);
+                (x.move_resize)(dpy, win, nb.x, nb.y, nw, nh);
                 if let Some(idx) = xinerama_monitor_index(&x, dpy, nb) {
                     let fs_mons: [c_ulong; 4] = [idx as c_ulong; 4];
                     (x.change_property)(dpy, win, fs_mons_atom, XA_CARDINAL, 32, 0, fs_mons.as_ptr().cast(), 4);
                     let i = idx as c_long;
                     send_ewmh_client_message(&x, dpy, root_win, win, fs_mons_atom, [i, i, i, i, 1]);
-                    send_ewmh_client_message(&x, dpy, root_win, win, net_wm_state, [1, fullscreen as c_long, 0, 1, 0]);
+                } else if let Some(delete_prop) = x.delete_property {
+                    delete_prop(dpy, win, fs_mons_atom);
                 }
-                (x.move_resize)(dpy, win, nb.x, nb.y, nw, nh);
+                send_ewmh_client_message(&x, dpy, root_win, win, net_wm_state, [1, fullscreen as c_long, 0, 1, 0]);
                 (x.flush)(dpy);
             }
             {
@@ -1793,5 +1954,53 @@ mod tests {
         assert!(lock(&shared.toast).1.is_none());
         assert!(!set_shared_toast_pixels(&shared, None));
         assert_eq!(lock(&shared.toast).0, 2);
+    }
+
+    #[test]
+    fn gamescope_steam_game_id_decodes_steam_and_shortcut_game_ids() {
+        // Normal 32-bit Steam AppID wins when non-zero.
+        assert_eq!(gamescope_steam_game_id(Some("480"), Some("480")), Some(480));
+        assert_eq!(gamescope_steam_game_id(Some(" 730 "), None), Some(730));
+        // Non-Steam shortcut: SteamAppId=0, SteamGameId = (shortcut_appid << 32) | 0x0200_0000.
+        let shortcut_appid: u32 = 0x8123_4567;
+        let game_id = (u64::from(shortcut_appid) << 32) | 0x0200_0000;
+        assert_eq!(
+            gamescope_steam_game_id(Some("0"), Some(&game_id.to_string())),
+            Some(shortcut_appid),
+            "Non-Steam shortcut must extract upper 32-bit shortcut appid, not 0x0200_0000"
+        );
+        // Shortcut with zero upper 32 bits falls back to Gamescope's canonical non-Steam ID (769).
+        assert_eq!(
+            gamescope_steam_game_id(Some("0"), Some(&0x0200_0000u64.to_string())),
+            Some(GAMESCOPE_NON_STEAM_GAME_ID)
+        );
+        // GameMod (type 1) keeps the 24-bit base AppID.
+        let mod_id = (1u64 << 32) | (1u64 << 24) | 480u64;
+        assert_eq!(gamescope_steam_game_id(None, Some(&mod_id.to_string())), Some(480));
+        // Unset or zero returns None.
+        assert_eq!(gamescope_steam_game_id(None, None), None);
+        assert_eq!(gamescope_steam_game_id(Some("0"), Some("0")), None);
+    }
+
+    #[test]
+    fn proc_ppid_and_session_tree_match_direct_and_proton_descendants() {
+        // Process name with spaces and parentheses must still parse field 4 (ppid).
+        assert_eq!(parse_proc_ppid("4200 (Game (x64) Win) S 3100 3100 1000"), Some(3100));
+        assert_eq!(parse_proc_ppid("99 (wine64-preloader) R 1234 99 99"), Some(1234));
+        assert_eq!(parse_proc_ppid("malformed"), None);
+
+        let parents = |p: u32| match p {
+            4200 => Some(3100), // game.exe -> wine64
+            3100 => Some(2000), // wine64 -> proton launcher (tracked instance pid)
+            2000 => Some(1),
+            9000 => Some(8000), // unrelated browser
+            8000 => Some(1),
+            _ => None,
+        };
+        assert!(pid_in_session_tree(2000, &[2000, 2001], parents), "direct instance PID matches");
+        assert!(pid_in_session_tree(4200, &[2000, 2001], parents), "Proton/Wine descendant matches");
+        assert!(!pid_in_session_tree(9000, &[2000, 2001], parents), "unrelated process rejected");
+        assert!(!pid_in_session_tree(0, &[2000], parents));
+        assert!(!pid_in_session_tree(4200, &[], parents));
     }
 }

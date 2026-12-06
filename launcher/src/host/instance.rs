@@ -80,6 +80,10 @@ pub struct InstanceConn {
     pub gone: bool,
     /// Its process: the one talking on the pipe now (a starter program hands over).
     pub pid: u32,
+    /// Original Linux host PID spawned for this copy (preserved even when a Proton/Wine
+    /// hook later reports its Windows PID via `follow_pid`).
+    #[cfg(unix)]
+    pub launch_pid: u32,
     /// What its hook last said for the overlay.
     pub state: ui::GameState,
     /// The overlay's frame block, for drawing inside its frames.
@@ -154,7 +158,14 @@ impl Front {
 
 impl InstanceConn {
     pub fn new(spec: InstanceSpec, ended: Ended, pid: u32, pipe: pipe::Pipe) -> InstanceConn {
-        InstanceConn { pid, pipe: Some(pipe), ended: Some(ended), ..InstanceConn::detached(spec) }
+        InstanceConn {
+            pid,
+            #[cfg(unix)]
+            launch_pid: pid,
+            pipe: Some(pipe),
+            ended: Some(ended),
+            ..InstanceConn::detached(spec)
+        }
     }
 
     /// A copy with no connection and no process (yet): tests, and a pane kept for one.
@@ -165,6 +176,8 @@ impl InstanceConn {
             ended: None,
             gone: false,
             pid: 0,
+            #[cfg(unix)]
+            launch_pid: 0,
             state: ui::GameState::default(),
             frame: None,
             input: None,

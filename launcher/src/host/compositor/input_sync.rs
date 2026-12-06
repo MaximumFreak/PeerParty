@@ -107,7 +107,13 @@ impl CompositorWindow {
                 w.maintain(bounds, instances, &waiting);
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(unix)]
+        {
+            let _ = pending;
+            let pids: Vec<u32> = instances.iter().filter(|i| !i.gone && i.launch_pid != 0).map(|i| i.launch_pid).collect();
+            crate::host::x11::set_session_pids(&pids);
+        }
+        #[cfg(not(any(windows, unix)))]
         let _ = (instances, pending);
     }
 
