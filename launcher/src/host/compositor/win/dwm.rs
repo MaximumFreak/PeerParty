@@ -267,7 +267,7 @@ impl HostWindow {
             unsafe { (dwm.unregister)(old.thumbnail) };
         }
         if let Some(slot) = self.surfaces.get_mut(i) {
-            *slot = (None, None);
+            *slot = (None, None, false);
         }
         if let Some(f) = self.surface_failed.get_mut(i) {
             *f = false;
@@ -418,15 +418,26 @@ impl HostWindow {
 
     /// Copy `i`'s textures and ring block (None: it has none, or ended).
     pub fn set_surface(&mut self, i: usize, surface: Option<Arc<SharedSurface>>, ring: Option<Arc<RingBlock>>) {
+        self.set_surface_inner(i, surface, ring, false);
+    }
+
+    /// Borrows another monitor's copy `i` frames for cross-monitor Live Stage preview
+    /// without mutating ring ownership flags or signaling release fences.
+    pub fn set_preview_surface(&mut self, i: usize, surface: Option<Arc<SharedSurface>>, ring: Option<Arc<RingBlock>>) {
+        self.set_surface_inner(i, surface, ring, true);
+    }
+
+    fn set_surface_inner(&mut self, i: usize, surface: Option<Arc<SharedSurface>>, ring: Option<Arc<RingBlock>>, preview: bool) {
         if self.surfaces.len() <= i {
-            self.surfaces.resize(i + 1, (None, None));
+            self.surfaces.resize(i + 1, (None, None, false));
         }
-        if surface.is_some()
+        if !preview
+            && surface.is_some()
             && let Some(f) = self.surface_failed.get_mut(i)
         {
             *f = false;
         }
-        self.surfaces[i] = (ring, surface);
+        self.surfaces[i] = (ring, surface, preview);
         // Fitted to the new frames' size before the drawing thread hears of them.
         if let Some((pane, src)) = self.shown.get(i).and_then(|s| s.as_ref()).map(|s| (s.display_pane, s.src_size)) {
             self.update(i, pane, Some(src).filter(|s| s.0 > 0), false, true);
@@ -458,7 +469,7 @@ impl HostWindow {
         let n = self.shown.len().max(self.surfaces.len()).max(self.display.len()).max(self.pane_toasts.len());
         let panes: Vec<PaneDraw> = (0..n)
             .map(|i| {
-                let (ring, surface) = self.surfaces.get(i).cloned().unwrap_or((None, None));
+                let (ring, surface, preview) = self.surfaces.get(i).cloned().unwrap_or((None, None, false));
                 // Frames before the copy's window is known go in its pane too, fitted
                 // by their own size.
                 let (dest, uv, z, rotation) = match self.shown.get(i).and_then(|s| s.as_ref()) {
@@ -481,7 +492,7 @@ impl HostWindow {
                 let input = self.pane_inputs.get(i).cloned().flatten();
                 let accent = crate::host::layout_studio::player_accent_rgba(i);
                 let toast = self.pane_toasts.get(i).cloned().flatten();
-                PaneDraw { dest, pane, uv, z, rotation, sharpen: self.upscale, ring, surface, input, accent, toast }
+                PaneDraw { dest, pane, uv, z, rotation, sharpen: self.upscale, ring, surface, input, accent, toast, preview }
             })
             .collect();
         gpu.set(panes);
@@ -531,7 +542,7 @@ impl HostWindow {
         let dwm = dwm();
         // The frames the window draws itself are fitted by their own size: the game
         // may draw at a size its window and viewport don't say.
-        let frames = self.surfaces.get(i).and_then(|(_, s)| s.as_ref()).map(|s| s.size).filter(|s| s.0 > 0 && s.1 > 0);
+        let frames = self.surfaces.get(i).and_then(|(_, s, _)| s.as_ref()).map(|s| s.size).filter(|s| s.0 > 0 && s.1 > 0);
         let Some(s) = self.shown[i].as_mut() else { return };
         let client = client_size(s.source as HWND);
         let dwm_src = match dwm {

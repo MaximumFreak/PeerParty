@@ -284,6 +284,9 @@ pub struct PaneDraw {
     pub accent: [u8; 4],
     /// Optional per-pane corner toast drawn inside this pane in Layer 1 (under Shell UI).
     pub toast: Option<Arc<PaneToast>>,
+    /// True when borrowing another monitor's pane for cross-monitor Live Stage preview:
+    /// never mutates ring ownership flags (`FLAG_COMPOSITOR_LIVE`/`FLAG_HIDDEN`/`stop_reading`/`presented`/release fence).
+    pub preview: bool,
 }
 
 impl PartialEq for PaneDraw {
@@ -315,6 +318,7 @@ impl PartialEq for PaneDraw {
             && self.rotation == o.rotation
             && self.sharpen == o.sharpen
             && self.accent == o.accent
+            && self.preview == o.preview
             && same(&self.ring, &o.ring)
             && same_surface
             && same_input

@@ -107,6 +107,7 @@ impl Default for Pane {
                 input: None,
                 accent: [0x5b, 0x8d, 0xef, 0xff],
                 toast: None,
+                preview: false,
             },
             opened: None,
             previous: None,
@@ -375,7 +376,9 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
                 seen = w.0;
                 if w.1.len() < panes.len() {
                     for p in panes.drain(w.1.len()..) {
-                        if let Some(r) = &p.draw.ring {
+                        if !p.draw.preview
+                            && let Some(r) = &p.draw.ring
+                        {
                             let wake_copy = r.header().set_flag(FLAG_COMPOSITOR_LIVE, false)
                                 | r.header().set_flag(FLAG_HIDDEN, false);
                             if wake_copy {
@@ -398,14 +401,27 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
                         p.previous = if d.surface.is_some() { old.or(p.previous.take()) } else { None };
                         p.failed = None;
                         p.failed_on = None;
-                        if d.surface.is_none()
+                        if !p.draw.preview
+                            && (d.surface.is_none() || d.preview)
                             && let Some(r) = &p.draw.ring
                         {
-                            if r.header().set_flag(FLAG_COMPOSITOR_LIVE, false) {
+                            let wake_copy = r.header().set_flag(FLAG_COMPOSITOR_LIVE, false)
+                                | r.header().set_flag(FLAG_HIDDEN, false);
+                            if wake_copy {
                                 r.signal_pace();
                             }
                             r.header().stop_reading();
                         }
+                    } else if !p.draw.preview
+                        && d.preview
+                        && let Some(r) = &p.draw.ring
+                    {
+                        let wake_copy = r.header().set_flag(FLAG_COMPOSITOR_LIVE, false)
+                            | r.header().set_flag(FLAG_HIDDEN, false);
+                        if wake_copy {
+                            r.signal_pace();
+                        }
+                        r.header().stop_reading();
                     }
                     if d.toast.is_none() {
                         p.toast_tex = None;
@@ -551,7 +567,9 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
                     if p.previous.take().is_some() {
                         dirty = true;
                     }
-                    if let Some(ring) = &p.draw.ring {
+                    if !p.draw.preview
+                        && let Some(ring) = &p.draw.ring
+                    {
                         if ring.header().set_flag(FLAG_COMPOSITOR_LIVE, false) {
                             ring.signal_pace();
                         }
@@ -680,7 +698,7 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
         for (i, slot_opt) in take.iter().enumerate() {
             let Some(&(slot, _)) = slot_opt.as_ref() else { continue };
             let p = &mut panes[i];
-            if p.draw.dest.width == 0 || p.draw.dest.height == 0 {
+            if p.draw.preview || p.draw.dest.width == 0 || p.draw.dest.height == 0 {
                 continue;
             }
             let Some(ring) = p.draw.ring.as_ref() else { continue };
@@ -698,6 +716,9 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
         // Each pane's frames as shown, in its copy's log now and then.
         let now = std::time::Instant::now();
         for (i, p) in panes.iter_mut().enumerate() {
+            if p.draw.preview {
+                continue;
+            }
             let Some(o) = p.opened.as_ref() else { continue };
             p.shown.presented(o.last.map(|(_, seq)| seq));
             if let Some(line) = p.shown.report(now) {
@@ -717,7 +738,9 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
         }
     }
     for p in &panes {
-        if let Some(r) = &p.draw.ring {
+        if !p.draw.preview
+            && let Some(r) = &p.draw.ring
+        {
             r.header().set_flag(FLAG_COMPOSITOR_LIVE, false);
             r.header().set_flag(FLAG_HIDDEN, false);
             r.signal_pace();
@@ -733,7 +756,9 @@ pub(super) fn set_live(shared: &Shared, panes: &[Pane], presenting: bool) {
     let any_visible = shared.session_any_visible.load(Ordering::Acquire) || panes.iter().any(|p| p.draw.dest.width > 0 && p.draw.dest.height > 0);
     for p in panes {
         let has_frame = has_frame(p);
-        if let Some(ring) = &p.draw.ring {
+        if !p.draw.preview
+            && let Some(ring) = &p.draw.ring
+        {
             let visible = p.draw.dest.width > 0 && p.draw.dest.height > 0;
             let active = presenting && has_frame && visible;
             // Throttle only panes explicitly hidden while another pane is zoomed on screen

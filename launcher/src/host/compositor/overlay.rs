@@ -27,8 +27,18 @@ impl CompositorWindow {
                 self.cached_surfaces.resize(i + 1, (None, None));
             }
             self.cached_surfaces[i] = (ring.clone(), Some(surface.clone()));
-            if let Some(w) = self.outputs.get_mut(mon).and_then(Option::as_mut) {
-                w.set_surface(i, Some(surface), ring);
+            let mon_previewing_other = self.stage_host_monitor == Some(mon) && self.stage_monitor.is_some_and(|sm| sm != mon);
+            if !mon_previewing_other
+                && let Some(w) = self.outputs.get_mut(mon).and_then(Option::as_mut)
+            {
+                w.set_surface(i, Some(surface.clone()), ring.clone());
+            }
+            if let Some(hm) = self.stage_host_monitor
+                && hm != mon
+                && self.stage_monitor == Some(mon)
+                && let Some(wh) = self.outputs.get_mut(hm).and_then(Option::as_mut)
+            {
+                wh.set_preview_surface(i, Some(surface), ring);
             }
             return true;
         }
@@ -43,8 +53,18 @@ impl CompositorWindow {
                 self.cached_pixels.resize(i + 1, (None, None));
             }
             self.cached_pixels[i] = (ring.clone(), Some(frames.clone()));
-            if let Some(w) = self.outputs.get_mut(mon).and_then(Option::as_mut) {
-                w.set_pixels(i, Some(frames), ring);
+            let mon_previewing_other = self.stage_host_monitor == Some(mon) && self.stage_monitor.is_some_and(|sm| sm != mon);
+            if !mon_previewing_other
+                && let Some(w) = self.outputs.get_mut(mon).and_then(Option::as_mut)
+            {
+                w.set_pixels(i, Some(frames.clone()), ring.clone());
+            }
+            if let Some(hm) = self.stage_host_monitor
+                && hm != mon
+                && self.stage_monitor == Some(mon)
+                && let Some(wh) = self.outputs.get_mut(hm).and_then(Option::as_mut)
+            {
+                wh.set_preview_pixels(i, Some(frames), ring);
             }
             return true;
         }
@@ -180,6 +200,7 @@ impl CompositorWindow {
     fn apply_stage_output(&mut self, host_mon: usize, target_m: usize, instances: &[InstanceConn]) {
         let shown = self.display_panes();
         let pane_mons: Vec<usize> = (0..instances.len().max(shown.len())).map(|i| self.pane_monitor(i)).collect();
+        let preview = target_m != host_mon;
         #[cfg(windows)]
         if let Some(wh) = self.outputs.get_mut(host_mon).and_then(Option::as_mut) {
             for (i, inst) in instances.iter().enumerate() {
@@ -189,7 +210,11 @@ impl CompositorWindow {
                 } else {
                     (None, None)
                 };
-                wh.set_surface(i, surf, ring);
+                if preview {
+                    wh.set_preview_surface(i, surf, ring);
+                } else {
+                    wh.set_surface(i, surf, ring);
+                }
                 let toast = if on_target && !inst.gone { self.pane_toasts.get(i).cloned().flatten() } else { None };
                 wh.set_pane_toast(i, toast);
                 let slot = self.slots.get(i).copied().unwrap_or_else(|| PaneSlot::new(peerparty_protocol::session::NormRect::FULL));
@@ -209,7 +234,11 @@ impl CompositorWindow {
                 } else {
                     (None, None)
                 };
-                wh.set_pixels(i, frames.clone(), ring);
+                if preview {
+                    wh.set_preview_pixels(i, frames.clone(), ring);
+                } else {
+                    wh.set_pixels(i, frames.clone(), ring);
+                }
                 let slot = self.slots.get(i).copied().unwrap_or_else(|| PaneSlot::new(peerparty_protocol::session::NormRect::FULL));
                 if !on_target {
                     mon_panes.push((HIDDEN, [0.0, 0.0, 1.0, 1.0], slot.z, slot.rotation));
