@@ -9,7 +9,7 @@
 
 pub mod input {
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub enum Input {
@@ -22,6 +22,8 @@ pub mod input {
     }
 
     static CAPTURED: AtomicBool = AtomicBool::new(false);
+    /// Monitor index currently owning captured pointer input (`usize::MAX` = any monitor).
+    static CAPTURE_MONITOR: AtomicUsize = AtomicUsize::new(usize::MAX);
     static KEYS_DOWN: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
     static HOTKEY_HIT: AtomicU32 = AtomicU32::new(0);
     static WATCHED_HOTKEYS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
@@ -33,9 +35,21 @@ pub mod input {
 
     pub fn set_hardware_cursor(_on: bool, _bounds: Option<(i32, i32, i32, i32)>) {}
 
+    /// Restricts captured pointer input to events arriving on `mon` (or any monitor when `None`).
+    pub fn set_capture_monitor(mon: Option<usize>) {
+        CAPTURE_MONITOR.store(mon.unwrap_or(usize::MAX), Ordering::Release);
+    }
+
+    /// True if pointer events from `monitor` should feed the captured overlay/shell queue.
+    pub(crate) fn accepts_pointer_from(monitor: usize) -> bool {
+        let target = CAPTURE_MONITOR.load(Ordering::Acquire);
+        target == usize::MAX || target == monitor
+    }
+
     pub fn capture(on: bool) {
         let was = CAPTURED.swap(on, Ordering::AcqRel);
         if was && !on {
+            CAPTURE_MONITOR.store(usize::MAX, Ordering::Release);
             if let Ok(mut q) = QUEUE.lock() {
                 q.clear();
             }
@@ -175,5 +189,28 @@ pub mod gamebar {
         pub fn open(&mut self, _area: Option<Rect>) -> bool {
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::input;
+
+    #[test]
+    fn capture_monitor_scopes_pointer_events() {
+        input::set_capture_monitor(None);
+        assert!(input::accepts_pointer_from(0));
+        assert!(input::accepts_pointer_from(1));
+
+        input::set_capture_monitor(Some(1));
+        assert!(!input::accepts_pointer_from(0));
+        assert!(input::accepts_pointer_from(1));
+        assert!(!input::accepts_pointer_from(2));
+
+        // Turning capture off resets the target monitor back to unscoped.
+        input::capture(true);
+        input::capture(false);
+        assert!(input::accepts_pointer_from(0));
+        assert!(input::accepts_pointer_from(1));
     }
 }

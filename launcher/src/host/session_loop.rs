@@ -319,6 +319,19 @@ impl SessionHost {
         let overlay = self.panes[self.focus].visible;
         let shell = self.shell_active() && !self.shell_unfocused;
         let avoid_swallow = self.other_monitor_has_unblocked_pinned_kbm();
+        #[cfg(unix)]
+        {
+            let target_mon = if self.shell_ui.is_visible() && !self.shell_unfocused {
+                Some(self.shell_monitor.unwrap_or(0))
+            } else if self.layout_studio.active && !self.shell_unfocused {
+                Some(self.layout_studio.active_monitor)
+            } else if overlay {
+                self.compositor.as_ref().map(|c| c.pane_monitor(self.focus))
+            } else {
+                None
+            };
+            input::set_capture_monitor(target_mon);
+        }
         input::capture((overlay || shell) && !self.under_gamebar && !avoid_swallow);
     }
 
@@ -666,10 +679,13 @@ impl SessionHost {
                     if self.shell_ui.is_visible() {
                         self.shell_ui.studio.set_slots(slots.clone());
                         self.shell_ui.studio.active_monitor = self.shell_ui.studio.active_monitor.min(max_mon);
+                        self.shell_ui.studio.sync_selected_to_monitor(mon_count);
+                        self.shell_ui.mark_dirty();
                     }
                     if self.layout_studio.active {
                         self.layout_studio.set_slots(slots);
                         self.layout_studio.active_monitor = self.layout_studio.active_monitor.min(max_mon);
+                        self.layout_studio.sync_selected_to_monitor(mon_count);
                     }
                     false
                 }

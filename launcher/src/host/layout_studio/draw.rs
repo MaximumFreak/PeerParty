@@ -108,21 +108,19 @@ impl LayoutStudio {
                                 if !embedded {
                                     crate::ui::shell_chrome::top_bar_divider(ui);
                                 }
+                                if pad_browse && embedded {
+                                    inline_glyph(ui, Glyph::Back, style);
+                                }
                                 for m in 0..mon_count {
                                     let n_here = self.slots.iter().filter(|s| slot_monitor(s, mon_count) == m).count();
                                     let lbl = format!("M{} ({n_here})", m + 1);
                                     if pill_button(ui, &lbl, m == active_mon, false, None, style, Some(t!("studio.tip_monitor"))) {
-                                        self.active_monitor = m;
-                                        if let Some(first_on) = self.slots.iter().position(|s| slot_monitor(s, mon_count) == m) {
-                                            self.selected = first_on;
-                                        }
-                                        self.drag = None;
-                                        self.dirty = true;
+                                        self.set_active_monitor(m, mon_count);
                                     }
                                 }
                             }
                             crate::ui::shell_chrome::top_bar_divider(ui);
-                            if pad_browse {
+                            if pad_browse && !embedded {
                                 inline_glyph(ui, Glyph::Lb, style);
                             }
                             for (label, preset, tip) in preset_list(count, mon_count) {
@@ -135,7 +133,7 @@ impl LayoutStudio {
                                     self.dirty = true;
                                 }
                             }
-                            if pad_browse {
+                            if pad_browse && !embedded {
                                 inline_glyph(ui, Glyph::Rb, style);
                             }
                             if let Some(f) = &fitted
@@ -161,7 +159,7 @@ impl LayoutStudio {
                                 StudioSync::Third => t!("studio.sync_third"),
                                 StudioSync::Off => t!("studio.sync_off"),
                             };
-                            let sync_glyph = pad_browse.then_some(Glyph::Back);
+                            let sync_glyph = (pad_browse && !(embedded && mon_count > 1)).then_some(Glyph::Back);
                             if pill_button(ui, sync_label, info.sync.is_on(), false, sync_glyph, style, Some(t!("studio.tip_sync"))) {
                                 actions.push(StudioAction::SetSync(info.sync.next()));
                                 self.dirty = true;

@@ -48,6 +48,8 @@ struct X {
     next_event: unsafe extern "C" fn(*mut Display, *mut [c_long; 24]) -> c_int,
     lookup_keysym: Option<unsafe extern "C" fn(*mut [c_long; 24], c_int) -> KeySym>,
     get_input_focus: Option<unsafe extern "C" fn(*mut Display, *mut Window, *mut c_int) -> c_int>,
+    query_tree: Option<unsafe extern "C" fn(*mut Display, Window, *mut Window, *mut Window, *mut *mut Window, *mut c_uint) -> c_int>,
+    xfree: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
     _lib: Lib,
 }
 
@@ -76,6 +78,10 @@ impl X {
         let lookup_keysym = (!lookup_p.is_null()).then(|| unsafe { std::mem::transmute(lookup_p) });
         let focus_p = unsafe { libc::dlsym(lib.0, c"XGetInputFocus".as_ptr()) };
         let get_input_focus = (!focus_p.is_null()).then(|| unsafe { std::mem::transmute(focus_p) });
+        let tree_p = unsafe { libc::dlsym(lib.0, c"XQueryTree".as_ptr()) };
+        let query_tree = (!tree_p.is_null()).then(|| unsafe { std::mem::transmute(tree_p) });
+        let free_p = unsafe { libc::dlsym(lib.0, c"XFree".as_ptr()) };
+        let xfree = (!free_p.is_null()).then(|| unsafe { std::mem::transmute(free_p) });
         Some(X {
             open: f!(c"XOpenDisplay"),
             close: f!(c"XCloseDisplay"),
@@ -98,6 +104,8 @@ impl X {
             next_event: f!(c"XNextEvent"),
             lookup_keysym,
             get_input_focus,
+            query_tree,
+            xfree,
             _lib: lib,
         })
     }
@@ -135,6 +143,73 @@ impl Drop for PeerXidGuard {
 
 fn is_peer_xid(win: Window) -> bool {
     win != 0 && lock(&PEER_XIDS).contains(&win)
+}
+
+const NOTIFY_GRAB: c_int = 1;
+const NOTIFY_UNGRAB: c_int = 2;
+
+/// Returns true for transient X11 `FocusOut` modes (`NotifyGrab` / `NotifyUngrab`)
+/// triggered by WM/compositor grabs that should not wipe held keys.
+fn should_ignore_focus_out_mode(mode: c_int) -> bool {
+    mode == NOTIFY_GRAB || mode == NOTIFY_UNGRAB
+}
+
+/// Resolves whether `focus_win` is another PeerParty compositor window, a child of one,
+/// or a WM-reparented frame (e.g. KWin in SteamOS Desktop Mode) containing one.
+fn focus_belongs_to_peer(x: &X, dpy: *mut Display, focus_win: Window, self_win: Window) -> bool {
+    if focus_win <= 1 {
+        return false;
+    }
+    if focus_win != self_win && is_peer_xid(focus_win) {
+        return true;
+    }
+    let (Some(query_tree), Some(xfree)) = (x.query_tree, x.xfree) else {
+        return false;
+    };
+    // Walk up ancestors (bounded) in case `focus_win` is an inner subwindow of a peer.
+    let mut cur = focus_win;
+    for _ in 0..8 {
+        let mut root: Window = 0;
+        let mut parent: Window = 0;
+        let mut children: *mut Window = std::ptr::null_mut();
+        let mut nchildren: c_uint = 0;
+        let ok = unsafe { query_tree(dpy, cur, &mut root, &mut parent, &mut children, &mut nchildren) };
+        if ok != 0 {
+            if cur == focus_win && !children.is_null() && nchildren > 0 {
+                // Check direct children in case `focus_win` is a WM frame reparenting a peer window.
+                let slice = unsafe { std::slice::from_raw_parts(children, nchildren as usize) };
+                if slice.iter().any(|&c| c != self_win && is_peer_xid(c)) {
+                    unsafe { xfree(children.cast()) };
+                    return true;
+                }
+            }
+            if !children.is_null() {
+                unsafe { xfree(children.cast()) };
+            }
+        } else {
+            break;
+        }
+        if parent == 0 || parent == root || parent == cur {
+            break;
+        }
+        if parent != self_win && is_peer_xid(parent) {
+            return true;
+        }
+        cur = parent;
+    }
+    false
+}
+
+#[repr(C)]
+#[allow(dead_code)]
+struct XFocusChangeEvent {
+    kind: c_int,
+    serial: c_ulong,
+    send_event: c_int,
+    display: *mut Display,
+    window: Window,
+    mode: c_int,
+    detail: c_int,
 }
 
 #[repr(C)]
@@ -303,7 +378,7 @@ pub struct LinuxWindow {
 impl LinuxWindow {
     /// A borderless/fullscreen window placed on `bounds` titled `title`, or None without
     /// an X display or a Vulkan device that can present to it.
-    pub fn open(bounds: MonitorBounds, title: &str) -> Option<LinuxWindow> {
+    pub fn open(monitor: usize, bounds: MonitorBounds, title: &str) -> Option<LinuxWindow> {
         let shared = Arc::new(Shared {
             want: Mutex::new((0, Vec::new())),
             live: Mutex::new(Vec::new()),
@@ -321,7 +396,7 @@ impl LinuxWindow {
         let (tx, rx) = mpsc::channel::<bool>();
         let s = shared.clone();
         let title = CString::new(title.replace('\0', "")).unwrap_or_default();
-        let thread = std::thread::Builder::new().name("peerparty-compositor".into()).spawn(move || run(&s, bounds, &title, &tx)).ok()?;
+        let thread = std::thread::Builder::new().name("peerparty-compositor".into()).spawn(move || run(&s, monitor, bounds, &title, &tx)).ok()?;
         if !rx.recv_timeout(Duration::from_secs(10)).unwrap_or(false) {
             shared.quit.store(true, Ordering::Release);
             let _ = thread.join();
@@ -634,7 +709,7 @@ fn drop_swap(b: &Blitter, f: &SwapFns, s: Swap) {
 
 /// The window's thread: creates the X11 window at `target_bounds`, sets up Vulkan
 /// presentation, pumps X11 input/configure/close events, and blits panes + overlay.
-fn run(shared: &Shared, target_bounds: MonitorBounds, title: &CStr, ready: &mpsc::Sender<bool>) {
+fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CStr, ready: &mpsc::Sender<bool>) {
     let Some(x) = X::load() else {
         let _ = ready.send(false);
         return;
@@ -835,36 +910,44 @@ fn run(shared: &Shared, target_bounds: MonitorBounds, title: &CStr, ready: &mpsc
                     let (cx, cy) = (ev.x, ev.y);
                     let btn = ev.button;
                     let down = kind == BUTTON_PRESS;
+                    let accept_ptr = super::unix::input::accepts_pointer_from(monitor);
                     match btn {
                         1 => {
                             if down && !super::unix::input::is_captured() {
                                 *lock(&shared.click) = Some((cx, cy));
                             }
-                            super::unix::input::push_button(true, down);
+                            if accept_ptr {
+                                super::unix::input::push_button(true, down);
+                            }
                         }
-                        3 => super::unix::input::push_button(false, down),
-                        4 if down => super::unix::input::push_wheel(1.0),
-                        5 if down => super::unix::input::push_wheel(-1.0),
+                        3 if accept_ptr => super::unix::input::push_button(false, down),
+                        4 if down && accept_ptr => super::unix::input::push_wheel(1.0),
+                        5 if down && accept_ptr => super::unix::input::push_wheel(-1.0),
                         _ => {}
                     }
                 }
                 MOTION_NOTIFY => {
                     let ev = unsafe { &*(event.as_ptr().cast::<XMotionEvent>()) };
                     let (cx, cy) = (ev.x, ev.y);
-                    if let Some((px, py)) = last_ptr {
+                    if let Some((px, py)) = last_ptr
+                        && super::unix::input::accepts_pointer_from(monitor)
+                    {
                         super::unix::input::push_move(cx - px, cy - py);
                     }
                     last_ptr = Some((cx, cy));
                 }
                 FOCUS_OUT => {
-                    let peer_focused = x.get_input_focus.is_some_and(|get_focus| {
-                        let mut focus_win: Window = 0;
-                        let mut revert: c_int = 0;
-                        unsafe { get_focus(dpy, &mut focus_win, &mut revert) };
-                        focus_win != win && is_peer_xid(focus_win)
-                    });
-                    if !peer_focused {
-                        super::unix::input::clear_keys();
+                    let ev = unsafe { &*(event.as_ptr().cast::<XFocusChangeEvent>()) };
+                    if !should_ignore_focus_out_mode(ev.mode) {
+                        let peer_focused = x.get_input_focus.is_some_and(|get_focus| {
+                            let mut focus_win: Window = 0;
+                            let mut revert: c_int = 0;
+                            unsafe { get_focus(dpy, &mut focus_win, &mut revert) };
+                            focus_belongs_to_peer(&x, dpy, focus_win, win)
+                        });
+                        if !peer_focused {
+                            super::unix::input::clear_keys();
+                        }
                     }
                     last_ptr = None;
                 }
@@ -1076,6 +1159,15 @@ mod tests {
         assert!(std::mem::size_of::<XButtonEvent>() <= cap);
         assert!(std::mem::size_of::<XMotionEvent>() <= cap);
         assert!(std::mem::size_of::<XClientMessageEvent>() <= cap);
+        assert!(std::mem::size_of::<XFocusChangeEvent>() <= cap);
+    }
+
+    #[test]
+    fn focus_out_ignores_transient_wm_grabs() {
+        assert!(!should_ignore_focus_out_mode(0)); // NotifyNormal
+        assert!(should_ignore_focus_out_mode(NOTIFY_GRAB));
+        assert!(should_ignore_focus_out_mode(NOTIFY_UNGRAB));
+        assert!(!should_ignore_focus_out_mode(3)); // NotifyWhileGrabbed
     }
 
     #[test]

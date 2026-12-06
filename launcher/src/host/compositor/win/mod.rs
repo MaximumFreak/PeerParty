@@ -6,7 +6,7 @@ mod maintain;
 mod tests;
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
@@ -128,6 +128,7 @@ pub(crate) struct WindowData {
     focused_dest: [AtomicI32; 4],
     last_move: AtomicU64,
     stage_active: AtomicBool,
+    pub(super) shell_cursor: AtomicU8,
     labels: Mutex<Vec<(usize, PaneRect, String)>>,
 }
 
@@ -143,6 +144,7 @@ impl WindowData {
             focused_dest: [const { AtomicI32::new(0) }; 4],
             last_move: AtomicU64::new(NO_CLICK),
             stage_active: AtomicBool::new(false),
+            shell_cursor: AtomicU8::new(0),
             labels: Mutex::new(Vec::new()),
         }
     }

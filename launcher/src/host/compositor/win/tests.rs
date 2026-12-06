@@ -55,3 +55,12 @@ fn presses_and_releases_pair_up() {
     assert_eq!(released(&mouse(WM_MOUSEMOVE, 0, false)), None);
 }
 
+#[test]
+fn shell_cursor_is_isolated_per_window_data() {
+    let mon0 = WindowData::new(0);
+    let mon1 = WindowData::new(1);
+    mon0.shell_cursor.store(2, Ordering::Relaxed); // Hand on Monitor 0
+    assert_eq!(mon0.shell_cursor.load(Ordering::Relaxed), 2);
+    assert_eq!(mon1.shell_cursor.load(Ordering::Relaxed), 0, "Monitor 1 must not inherit Monitor 0's ShellUi cursor");
+}
+

@@ -388,7 +388,7 @@ impl CompositorWindow {
                 }
                 #[cfg(unix)]
                 {
-                    let w = crate::host::x11::LinuxWindow::open(self.monitors[m], &self.title);
+                    let w = crate::host::x11::LinuxWindow::open(m, self.monitors[m], &self.title);
                     if let Some(win) = &w {
                         win.set_sync_interval(self.sync_interval);
                         let b = win.client_bounds();

@@ -865,3 +865,38 @@
         assert_eq!(rows[0], vec![(0, 260.0)]);
         assert_eq!(rows[1], vec![(1, 240.0)]);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn take_overlay_pixels_returns_none_while_idle_until_marked_dirty() {
+        let mut shell = ShellUi::new(false);
+        assert!(shell.take_overlay_pixels().is_none());
+
+        let mut canvas = crate::host::raster::Canvas::new(2, 2);
+        canvas.px.fill(0xFF_11_22_33); // ARGB: A=FF, R=11, G=22, B=33
+        let built = ShellUi::build_overlay_rgba(&canvas).expect("2x2 overlay");
+        assert_eq!((built.width, built.height), (2, 2));
+        assert_eq!(&built.rgba[0..4], &[0x11, 0x22, 0x33, 0xFF]);
+
+        shell.overlay_rgba = Some(built);
+        shell.overlay_dirty = true;
+        assert!(shell.take_overlay_pixels().is_some(), "first take yields updated overlay");
+        assert!(shell.take_overlay_pixels().is_none(), "idle second take avoids redundant upload");
+
+        shell.mark_dirty();
+        assert!(shell.take_overlay_pixels().is_some(), "mark_dirty re-arms overlay upload for recreated outputs");
+    }
+
+    #[test]
+    fn stage_rect_for_aspect_preserves_target_monitor_aspect_ratio() {
+        // Host monitor is 16:10 (Steam Deck 1280x800), previewing a 16:9 TV or 9:16 portrait display.
+        let deck = vec2(1280.0, 800.0);
+        let tv_stage = compute_stage_rect_for_aspect(deck, 16.0 / 9.0, ShellTab::Layout, 1.0);
+        let tv_ratio = tv_stage.width() / tv_stage.height();
+        assert!((tv_ratio - 16.0 / 9.0).abs() < 0.02, "expected 16:9 stage ratio, got {tv_ratio:.3}");
+
+        let portrait_stage = compute_stage_rect_for_aspect(deck, 9.0 / 16.0, ShellTab::Players, 1.0);
+        let portrait_ratio = portrait_stage.width() / portrait_stage.height();
+        assert!((portrait_ratio - 9.0 / 16.0).abs() < 0.02, "expected 9:16 stage ratio, got {portrait_ratio:.3}");
+        assert!(portrait_stage.width() < tv_stage.width(), "portrait preview should be narrower than landscape");
+    }

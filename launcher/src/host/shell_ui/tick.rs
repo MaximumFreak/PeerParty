@@ -25,7 +25,7 @@ impl ShellUi {
     ///
     /// Returns `(actions, gpu_layer_and_delta, stage_rect_px)`. On Windows (`gpu_mode == true`),
     /// returns the tessellated `(EguiLayer, TexturesDelta)` for zero-copy HDR/SDR D3D11 Layer 2;
-    /// on Linux (`gpu_mode == false`), renders into `self.render.canvas` for `canvas_overlay_rgba()`.
+    /// on Linux (`gpu_mode == false`), renders into `self.render.canvas` for `take_overlay_pixels()`.
     #[allow(clippy::too_many_arguments)]
     pub fn tick(
         &mut self,
@@ -96,7 +96,7 @@ impl ShellUi {
         }
 
         let screen = vec2(w as f32 / ppp, h as f32 / ppp);
-        let Some((stage_rect, stage_px)) = self.advance_stage((w, h), ppp) else {
+        let Some((stage_rect, stage_px)) = self.advance_stage((w, h), studio_info.screen, ppp) else {
             self.has_rendered_frame = false;
             self.last_stage_px = None;
             return (Vec::new(), None, None);
@@ -224,10 +224,19 @@ impl ShellUi {
                     actions.extend(sa.into_iter().map(ShellAction::Studio));
                     self.emit_haptic(pad::Haptic::Tick, &mut actions);
                     self.dirty = true;
+                } else if !layout_adjusting && studio_info.monitor_count > 1 && pressed_pad & pad::BACK != 0 {
+                    let mc = studio_info.monitor_count;
+                    self.studio.set_active_monitor((self.studio.active_monitor + 1) % mc, mc);
+                    self.emit_haptic(pad::Haptic::Tick, &mut actions);
+                    self.dirty = true;
                 } else {
                     let mut studio_pad = pad;
                     // LB / RB are reserved for top-level tab switching (Browse) or monitor moves (Adjust).
                     studio_pad.buttons &= !(pad::LB | pad::RB);
+                    if studio_info.monitor_count > 1 {
+                        // BACK cycles the active monitor on multi-monitor setups (matching other ShellUi tabs).
+                        studio_pad.buttons &= !pad::BACK;
+                    }
                     let mut sa = Vec::new();
                     let studio_close = self.studio.handle_pad(studio_pad, studio_info, &mut sa);
                     actions.extend(sa.into_iter().map(ShellAction::Studio));
@@ -247,7 +256,8 @@ impl ShellUi {
                 self.emit_haptic(pad::Haptic::Tick, &mut actions);
                 self.dirty = true;
             } else if !modal_or_popup && view.monitor_count > 1 && pressed_pad & pad::BACK != 0 {
-                self.studio.active_monitor = (self.studio.active_monitor + 1) % view.monitor_count;
+                let mc = view.monitor_count;
+                self.studio.set_active_monitor((self.studio.active_monitor + 1) % mc, mc);
                 self.emit_haptic(pad::Haptic::Tick, &mut actions);
                 self.dirty = true;
             } else if pressed_pad & pad::START != 0 {
@@ -674,7 +684,11 @@ impl ShellUi {
         if self.tab != prev_tab && prev_tab == ShellTab::Library {
             self.forget_cached_images();
         }
+        if self.tab == ShellTab::Layout && prev_tab != ShellTab::Layout {
+            self.studio.sync_selected_to_monitor(studio_info.monitor_count);
+        }
         if self.studio.active_monitor != prev_mon {
+            self.studio.sync_selected_to_monitor(studio_info.monitor_count);
             let mon = self.studio.active_monitor;
             self.pad_target_pane = None;
             actions.push(ShellAction::SwitchStageMonitor(mon));
@@ -715,6 +729,11 @@ impl ShellUi {
             self.render.draw(&self.ctx, out, |_| Vec::new(), &mut rects);
             if show_cursor {
                 self.render.pointer_on(&self.ctx, self.cursor, self.ppp, cursor_icon, &mut rects);
+            }
+            #[cfg(unix)]
+            {
+                self.overlay_rgba = Self::build_overlay_rgba(&self.render.canvas);
+                self.overlay_dirty = self.overlay_rgba.is_some();
             }
             (actions, None, stage_px)
         }
