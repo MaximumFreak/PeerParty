@@ -139,6 +139,41 @@ pub(crate) fn want_couch_fullscreen() -> bool {
     false
 }
 
+/// Default non-maximized window size in logical points (fits comfortably at 1280x800).
+const DEFAULT_WINDOW_SIZE: [f32; 2] = [1080.0, 700.0];
+
+#[cfg(any(not(windows), test))]
+const MIN_WINDOW_SIZE: [f32; 2] = [900.0, 560.0];
+
+#[cfg(any(not(windows), test))]
+fn configure_viewport(
+    mut viewport: egui::ViewportBuilder,
+    couch: bool,
+    saved: Option<store::WindowPlace>,
+    on_screen: impl FnOnce(f32, f32) -> bool,
+) -> (egui::ViewportBuilder, bool) {
+    viewport = viewport.with_inner_size(DEFAULT_WINDOW_SIZE).with_min_inner_size(MIN_WINDOW_SIZE);
+    let mut centered = true;
+    if couch {
+        viewport = viewport.with_fullscreen(true).with_decorations(false);
+    } else if let Some(w) = saved {
+        viewport = viewport
+            .with_inner_size([w.w.max(MIN_WINDOW_SIZE[0]), w.h.max(MIN_WINDOW_SIZE[1])])
+            .with_maximized(w.maximized);
+        // Its title bar has to be reachable: a monitor it was on may be gone.
+        if on_screen(w.x + w.w / 2.0, w.y + 12.0) {
+            viewport = viewport.with_position([w.x, w.y]);
+            centered = false;
+        } else {
+            eprintln!("peerparty: window: its last place ({}, {}) isn't on a screen now: centred", w.x, w.y);
+        }
+    } else {
+        // First run: open maximized while keeping the 1080x700 fallback size for restore.
+        viewport = viewport.with_maximized(true);
+    }
+    (viewport, centered)
+}
+
 /// `after_update`: started by an update (`--updated`), or after PeerParty's files moved
 /// (`moved`, `--moved`), while the window before closes.
 #[cfg(not(windows))]
@@ -152,25 +187,11 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
     crate::i18n::set(&settings.prefs.language);
     theme::set_effects(settings.prefs.effects);
     let couch = want_couch_fullscreen();
-    let mut viewport = egui::ViewportBuilder::default()
+    let base = egui::ViewportBuilder::default()
         .with_title("PeerParty")
         .with_app_id("peerparty")
-        .with_inner_size([1280.0, 800.0])
-        .with_min_inner_size([900.0, 560.0])
         .with_icon(window_icon());
-    let mut centered = true;
-    if couch {
-        viewport = viewport.with_fullscreen(true).with_decorations(false);
-    } else if let Some(w) = settings.window {
-        viewport = viewport.with_inner_size([w.w.max(900.0), w.h.max(560.0)]).with_maximized(w.maximized);
-        // Its title bar has to be reachable: a monitor it was on may be gone.
-        if platform::on_screen(w.x + w.w / 2.0, w.y + 12.0) {
-            viewport = viewport.with_position([w.x, w.y]);
-            centered = false;
-        } else {
-            eprintln!("peerparty: window: its last place ({}, {}) isn't on a screen now: centred", w.x, w.y);
-        }
-    }
+    let (viewport, centered) = configure_viewport(base, couch, settings.window, platform::on_screen);
     let options = eframe::NativeOptions { viewport, centered, ..Default::default() };
     eframe::run_native(
         "peerparty",
@@ -992,7 +1013,14 @@ fn window_place(saved: Option<store::WindowPlace>, info: &egui::ViewportInfo) ->
     }
     let outer = info.outer_rect?;
     if info.maximized == Some(true) {
-        let before = saved.unwrap_or(store::WindowPlace { x: outer.min.x, y: outer.min.y, w: 1280.0, h: 800.0, maximized: false, dpi: None });
+        let before = saved.unwrap_or(store::WindowPlace {
+            x: outer.min.x,
+            y: outer.min.y,
+            w: DEFAULT_WINDOW_SIZE[0],
+            h: DEFAULT_WINDOW_SIZE[1],
+            maximized: false,
+            dpi: None,
+        });
         return Some(store::WindowPlace { maximized: true, ..before });
     }
     let inner = info.inner_rect?;

@@ -540,7 +540,7 @@ pub struct Settings {
     pub steamos_prompt_dismissed: bool,
     pub prefs: Prefs,
     /// Where the window was and its size, the last time it settled (moved, resized,
-    /// maximized). None: centred at its first size.
+    /// maximized). None: starts maximized on first run (centred at default size on restore).
     pub window: Option<WindowPlace>,
     /// The file is there and couldn't be read (another program had it, say): these are
     /// defaults standing in, and saving them would put defaults over the player's real
