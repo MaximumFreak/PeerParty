@@ -248,45 +248,44 @@ impl CompositorWindow {
 
     /// Keeps the real mouse inside pane `confine`'s frames (on its hosting monitor), and
     /// updates hardware/native pointer state across all active outputs, scoping overlay
-    /// pointer ownership to `overlay_mon` (or the focused pane's monitor when `None`).
+    /// pointer ownership per monitor via `overlay_owns_mask` (bit `m` = monitor `m` hides
+    /// the native OS cursor because an overlay or shell renders its own cursor there).
     #[allow(clippy::too_many_arguments)]
     pub fn update_pointer(
         &mut self,
         focus: usize,
         confine: Option<usize>,
         clip_norm: Option<[f32; 4]>,
-        overlay_mon: Option<usize>,
-        overlay_owns: bool,
+        overlay_owns_mask: u64,
         game_hide: bool,
         idle_hide: bool,
         shape: u64,
         shape_gen: u32,
         cursor_bmp: Option<&peerparty_protocol::input_shm::CursorBitmapSlot>,
     ) -> bool {
+        let owns = |m: usize| m < 64 && (overlay_owns_mask & (1u64 << m)) != 0;
         #[cfg(windows)]
         {
             let fm = self.pane_monitor(focus);
-            let ov_mon = overlay_mon.unwrap_or(fm);
             for (m, w) in self.outputs.iter_mut().enumerate() {
                 if m != fm
                     && let Some(w) = w.as_mut()
                 {
                     w.clear_focused_dest();
-                    w.set_window_pointer_flags(overlay_owns && m == ov_mon, false);
+                    w.set_window_pointer_flags(owns(m), false);
                 }
             }
             let confine_here = confine.filter(|&c| self.pane_monitor(c) == fm);
             if let Some(w) = self.outputs.get_mut(fm).and_then(Option::as_mut) {
-                return w.update_pointer(focus, confine_here, clip_norm, overlay_owns && fm == ov_mon, game_hide, idle_hide, shape, shape_gen, cursor_bmp);
+                return w.update_pointer(focus, confine_here, clip_norm, owns(fm), game_hide, idle_hide, shape, shape_gen, cursor_bmp);
             }
         }
         #[cfg(unix)]
         {
             let fm = self.pane_monitor(focus);
-            let ov_mon = overlay_mon.unwrap_or(fm);
             for (m, out) in self.outputs.iter().enumerate() {
                 if let Some(w) = out.as_ref() {
-                    let hide = (overlay_owns && m == ov_mon) || (m == fm && game_hide);
+                    let hide = owns(m) || (m == fm && game_hide);
                     w.set_cursor_hidden(hide, m == fm && idle_hide);
                 }
             }
@@ -294,7 +293,7 @@ impl CompositorWindow {
         }
         #[cfg(not(any(windows, unix)))]
         {
-            let _ = (focus, confine, clip_norm, overlay_mon, overlay_owns, game_hide, idle_hide, shape, shape_gen, cursor_bmp);
+            let _ = (focus, confine, clip_norm, owns, game_hide, idle_hide, shape, shape_gen, cursor_bmp);
         }
         false
     }

@@ -374,6 +374,7 @@ impl SessionHost {
                     c.set_zoomed(false);
                     c.set_layout(LayoutPreset::Slots(slots));
                 }
+                self.reconcile_pane_overlay_monitors();
                 if self.prefs.toasts {
                     for i in affected {
                         self.panes[i].overlay.toast("Layout updated", "Pane arrangement changed");
@@ -386,6 +387,7 @@ impl SessionHost {
                     c.set_zoomed(false);
                     c.set_layout(preset);
                 }
+                self.reconcile_pane_overlay_monitors();
                 self.panes_stale = true;
             }
             StudioAction::ToggleMute(i) => {
@@ -458,6 +460,7 @@ impl SessionHost {
                     c.set_zoomed(false);
                     c.set_layout(LayoutPreset::Slots(slots.clone()));
                 }
+                self.reconcile_pane_overlay_monitors();
                 self.save_custom_layout(&slots);
                 self.panes_stale = true;
             }
