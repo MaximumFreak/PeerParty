@@ -692,3 +692,30 @@ fn off_monitor_alt_does_not_leak_into_layout_studio() {
     }
     assert!(!studio.alt_down, "Monitor 1 Alt release must clear studio.alt_down");
 }
+
+#[test]
+fn pane_interior_hover_uses_move_cursor_icon() {
+    assert_eq!(controls::edges_cursor(Edges::default()), egui::CursorIcon::Move);
+
+    let mut studio = LayoutStudio::new();
+    let slots = LayoutPreset::Vertical.to_slots(2);
+    let bounds = ScreenRect { left: 0, top: 0, right: 1280, bottom: 720 };
+    let info = test_info(2);
+    studio.open(slots, 0, StudioSync::Full, bounds, 1.0, StudioPad::default());
+    let ctx = egui::Context::default();
+    let screen = egui::vec2(1280.0, 720.0);
+    let stage_rect = egui::Rect::from_min_max(egui::pos2(0.0, 62.0), egui::pos2(1280.0, 680.0));
+    // Hover inside pane 0's open interior (away from toolbar, footer, center badge, and edges).
+    let cursor = egui::pos2(160.0, 200.0);
+    let mut actions = Vec::new();
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
+        events: vec![egui::Event::PointerMoved(cursor)],
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(raw, |ui| {
+        studio.draw_embedded(ui, screen, stage_rect, 62.0, &info, cursor, false, false, false, false, &mut actions);
+    });
+    out.textures_delta.clear();
+    assert_eq!(out.platform_output.cursor_icon, egui::CursorIcon::Move, "hovering a draggable pane interior should show the Move cursor");
+}
