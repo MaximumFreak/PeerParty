@@ -672,19 +672,45 @@ impl SessionHost {
         }
     }
 
+    /// Clears stale per-monitor overlay ownership and dirties active overlays on any
+    /// monitor whose output window was recreated during monitor reconciliation so the
+    /// new GPU/swapchain receives a full font-atlas / pixel snapshot on the next frame.
+    pub(super) fn reset_recreated_monitor_overlays(&mut self, recreated: &[usize], mon_count: usize) {
+        if self.monitor_overlay_owner.len() > mon_count {
+            self.monitor_overlay_owner.truncate(mon_count);
+        }
+        for &m in recreated {
+            if let Some(slot) = self.monitor_overlay_owner.get_mut(m) {
+                *slot = None;
+            }
+            if self.shell_last_gpu_mon == Some(m) {
+                self.shell_last_gpu_mon = None;
+                self.shell_ui.mark_dirty();
+            }
+            if let Some(c) = self.compositor.as_ref() {
+                for (i, p) in self.panes.iter_mut().enumerate() {
+                    if p.visible && c.pane_monitor(i) == m {
+                        p.render.dirty = true;
+                    }
+                }
+            }
+        }
+    }
+
     /// A split-screen session's window: a click on a pane focuses its copy, its keys
     /// switch the layout, zoom and focus, and the copies are told their panes when they
     /// changed.
     pub(super) fn session_tick(&mut self) {
         let shell_on = self.shell_active();
-        let shell_mon_gone = {
+        let (shell_mon_gone, recreated, mon_count) = {
             let Some(c) = self.compositor.as_mut() else { return };
             if c.tick() {
                 self.panes_stale = true;
+                let recreated = c.take_recreated_outputs();
                 let mon_count = c.monitors().len();
                 let max_mon = mon_count.saturating_sub(1);
                 let slots = c.slots().to_vec();
-                if shell_on && self.shell_monitor.is_some_and(|m| m >= mon_count) {
+                let gone = if shell_on && self.shell_monitor.is_some_and(|m| m >= mon_count) {
                     true
                 } else {
                     if self.shell_ui.is_visible() {
@@ -699,11 +725,15 @@ impl SessionHost {
                         self.layout_studio.sync_selected_to_monitor(mon_count);
                     }
                     false
-                }
+                };
+                (gone, recreated, mon_count)
             } else {
-                false
+                (false, Vec::new(), 0)
             }
         };
+        if !recreated.is_empty() || mon_count > 0 {
+            self.reset_recreated_monitor_overlays(&recreated, mon_count);
+        }
         if shell_mon_gone {
             self.finish_shell_close("monitor disconnected");
             return;

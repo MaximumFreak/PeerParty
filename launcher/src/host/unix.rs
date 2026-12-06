@@ -9,7 +9,7 @@
 
 pub mod input {
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub enum Input {
@@ -24,6 +24,10 @@ pub mod input {
     static CAPTURED: AtomicBool = AtomicBool::new(false);
     /// Monitor index currently owning captured pointer input (`usize::MAX` = any monitor).
     static CAPTURE_MONITOR: AtomicUsize = AtomicUsize::new(usize::MAX);
+    /// Last desktop-space cursor coordinates observed from X11 pointer events,
+    /// packed atomically as `(x as u32) << 32 | (y as u32)` to prevent torn reads.
+    static HAS_CURSOR_POS: AtomicBool = AtomicBool::new(false);
+    static LAST_CURSOR_XY: AtomicU64 = AtomicU64::new(0);
     static KEYS_DOWN: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
     static HOTKEY_HIT: AtomicU32 = AtomicU32::new(0);
     static WATCHED_HOTKEYS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
@@ -129,7 +133,25 @@ pub mod input {
         }
     }
 
+    /// Records the latest desktop-space pointer position seen by X11 (even when uncaptured)
+    /// so `current_cursor_rel_to()` can seed `ShellUi` without center-snapping.
+    pub fn record_cursor_pos(x: i32, y: i32) {
+        let packed = ((x as u32 as u64) << 32) | (y as u32 as u64);
+        LAST_CURSOR_XY.store(packed, Ordering::Release);
+        HAS_CURSOR_POS.store(true, Ordering::Release);
+    }
+
+    /// Last desktop-space pointer coordinates seen from X11, if any.
+    pub fn last_cursor_pos() -> Option<(i32, i32)> {
+        if !HAS_CURSOR_POS.load(Ordering::Acquire) {
+            return None;
+        }
+        let packed = LAST_CURSOR_XY.load(Ordering::Acquire);
+        Some(((packed >> 32) as u32 as i32, packed as u32 as i32))
+    }
+
     pub fn push_pos(x: i32, y: i32) {
+        record_cursor_pos(x, y);
         if !is_captured() {
             return;
         }
@@ -255,5 +277,17 @@ mod tests {
                 input::Input::Pos { x: 180, y: 290 },
             ]
         );
+        assert_eq!(input::last_cursor_pos(), Some((180, 290)));
+    }
+
+    #[test]
+    fn record_cursor_pos_tracks_position_even_when_uncaptured() {
+        let _guard = INPUT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        input::capture(false);
+        input::record_cursor_pos(2240, 540);
+        assert_eq!(input::last_cursor_pos(), Some((2240, 540)));
+        // Negative coordinates (e.g. secondary monitor left/above Monitor 0) must round-trip cleanly.
+        input::record_cursor_pos(-640, -120);
+        assert_eq!(input::last_cursor_pos(), Some((-640, -120)));
     }
 }
