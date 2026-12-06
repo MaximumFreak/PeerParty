@@ -187,8 +187,15 @@ impl Welcome {
 /// unticked.
 fn choice(ui: &mut egui::Ui, icon: Icon, color: Color32, title: &str, sub: &str, on: bool, fixed: Option<&str>) -> egui::Response {
     let w = ui.available_width();
-    let galley = ui.painter().layout(sub.to_string(), theme::font(12.5), TEXT2, w - 120.0);
-    let h = (galley.size().y + 46.0).max(70.0);
+    let right_pad = if let Some(badge) = fixed {
+        ui.painter().layout_no_wrap(badge.to_string(), theme::strong(11.0), TEXT).size().x + 42.0
+    } else {
+        56.0
+    };
+    let text_w = (w - 72.0 - right_pad).max(80.0);
+    let title_galley = ui.painter().layout(title.to_string(), theme::strong(15.5), TEXT, text_w);
+    let galley = ui.painter().layout(sub.to_string(), theme::font(12.5), TEXT2, text_w);
+    let h = (title_galley.size().y + galley.size().y + 32.0).max(70.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, h), if fixed.is_some() { Sense::hover() } else { Sense::click() });
     let resp = if fixed.is_none() { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
     let t = theme::anim(ui.ctx(), resp.id.with("on"), on);
@@ -219,8 +226,10 @@ fn choice(ui: &mut egui::Ui, icon: Icon, color: Color32, title: &str, sub: &str,
     p.rect_filled(tile_hi, 0.5, Color32::from_white_alpha(40));
     p.rect_stroke(tile, 11.0, egui::Stroke::new(1.0, color.gamma_multiply(0.45)), egui::StrokeKind::Inside);
     icon.paint(p, tile.center(), 19.0, Color32::WHITE);
-    p.text(pos2(rect.left() + 72.0, rect.top() + 24.0), egui::Align2::LEFT_CENTER, title, theme::strong(15.5), TEXT);
-    p.galley(pos2(rect.left() + 72.0, rect.top() + 38.0), galley, TEXT2);
+    let title_top = rect.top() + 14.0;
+    let sub_top = title_top + title_galley.size().y + 4.0;
+    p.galley(pos2(rect.left() + 72.0, title_top), title_galley, TEXT);
+    p.galley(pos2(rect.left() + 72.0, sub_top), galley, TEXT2);
     // The tick on the right, or the badge.
     let c = pos2(rect.right() - 30.0, rect.center().y);
     if let Some(badge) = fixed {
@@ -300,16 +309,27 @@ impl App {
             (1.0, 0)
         };
         let mut request_close: Option<bool> = None;
-        let frame = egui::Frame::new().fill(theme::SURFACE).corner_radius(18).inner_margin(egui::Margin::same(30)).stroke(egui::Stroke::new(1.0, theme::line_strong()));
         let modal = egui::Modal::new(egui::Id::unique("welcome")).frame(egui::Frame::NONE).backdrop_color(Color32::from_black_alpha((175.0 * modal_ease) as u8)).show(ctx, |ui| {
             ui.multiply_opacity(modal_ease);
             if closing {
                 ui.disable();
             }
-            let width = (screen.width() - 80.0).clamp(420.0, 640.0);
+            // Clamp to the viewport width (accounting for both the card's inner margins
+            // and the scroll area's horizontal bleed) so left/right edges never clip even
+            // when the window is resized narrow.
+            let slide_pad: i8 = 10;
+            let card_margin: i8 = if screen.width() < 560.0 { 16 } else { 30 };
+            let outer_pad = if screen.width() < 560.0 { 24.0 } else { 40.0 };
+            let width = (screen.width() - outer_pad - f32::from(card_margin + slide_pad) * 2.0).clamp(200.0, 640.0);
+            let frame = egui::Frame::new()
+                .fill(theme::SURFACE)
+                .corner_radius(18)
+                .inner_margin(egui::Margin::same(card_margin))
+                .stroke(egui::Stroke::new(1.0, theme::line_strong()));
             let shell = ui.painter().add(egui::Shape::Noop);
             let out = frame.show(ui, |ui| {
                 ui.set_width(width);
+                ui.set_max_width(width);
                 // Where you are in the setup: animated step pills + step counter.
                 ui.horizontal(|ui| {
                     let dt = theme::anim_time();
@@ -333,17 +353,17 @@ impl App {
                 ui.add_space(16.0);
                 // The step scrolls when the window is too short for it (the smallest
                 // window, a large font, a long language); the dots and the buttons stay
-                // where they are. 190 is the card's margins, the dots, the buttons and a
-                // little air round the card. Each step starts at its top, with a gutter on
-                // the right for the scroll bar. Constant-sum margins keep content width
-                // identical in both forward and backward step transitions.
-                let slide_pad: i8 = 10;
+                // where they are. 220 is the card's margins, the dots, the buttons, the
+                // top bar offset, and a little air round the card. Each step starts at its
+                // top, with a gutter on the right for the scroll bar. Constant-sum margins
+                // keep content width identical in both forward and backward step transitions.
                 let left_m = (slide_pad + step_slide).max(0);
                 let right_m = (STEP_GUTTER + slide_pad - step_slide).max(0);
                 widgets::bleed(ui, slide_pad as f32, |ui| {
                     egui::ScrollArea::vertical()
                         .id_salt(("welcome-step", w.step))
-                        .max_height((screen.height() - 190.0).max(160.0))
+                        .max_width(width + f32::from(slide_pad) * 2.0)
+                        .max_height((screen.height() - 220.0).max(160.0))
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
                             egui::Frame::new().inner_margin(egui::Margin { left: left_m, right: right_m, top: 0, bottom: 0 }).show(ui, |ui| {
@@ -431,15 +451,16 @@ impl App {
             super::brand_mark(ui.painter(), r);
             ui.add_space(8.0);
             ui.vertical(|ui| {
-                ui.label(RichText::new(t!("welcome.title")).font(theme::strong(26.0)).color(TEXT));
+                ui.set_max_width(ui.available_width().max(0.0));
+                ui.add(egui::Label::new(RichText::new(t!("welcome.title")).font(theme::strong(26.0)).color(TEXT)).wrap());
                 ui.add_space(-6.0);
-                ui.label(RichText::new(t!("welcome.sub")).color(TEXT2));
+                ui.add(egui::Label::new(RichText::new(t!("welcome.sub")).color(TEXT2)).wrap());
             });
         });
         ui.add_space(18.0);
         ui.add(egui::Label::new(RichText::new(t!("welcome.intro")).color(TEXT2)).wrap());
         ui.add_space(16.0);
-        ui.label(RichText::new(t!("settings.language")).font(theme::strong(14.0)).color(TEXT));
+        ui.add(egui::Label::new(RichText::new(t!("settings.language")).font(theme::strong(14.0)).color(TEXT)).wrap());
         let mut labels = vec![t!("settings.language_auto").to_string()];
         labels.extend(crate::i18n::LANGS.iter().map(|l| l.1.to_string()));
         let mut i = crate::i18n::LANGS.iter().position(|l| l.0 == w.language).map_or(0, |i| i + 1);
@@ -452,14 +473,14 @@ impl App {
             theme::install_fonts(ui.ctx());
         }
         ui.add_space(12.0);
-        ui.label(RichText::new(t!("together.name")).font(theme::strong(14.0)).color(TEXT));
-        widgets::text_field(ui, &mut w.name, &crate::platform::user_name(), ui.available_width(), 32);
-        ui.label(RichText::new(t!("welcome.name_sub")).size(12.5).color(TEXT3));
+        ui.add(egui::Label::new(RichText::new(t!("together.name")).font(theme::strong(14.0)).color(TEXT)).wrap());
+        widgets::text_field(ui, &mut w.name, &crate::platform::user_name(), (ui.available_width() - 20.0).max(80.0), 32);
+        ui.add(egui::Label::new(RichText::new(t!("welcome.name_sub")).size(12.5).color(TEXT3)).wrap());
     }
 
     fn welcome_who(&mut self, ui: &mut egui::Ui, w: &mut Welcome) {
-        ui.label(RichText::new(t!("welcome.who")).font(theme::strong(24.0)).color(TEXT));
-        ui.label(RichText::new(t!("welcome.who_sub")).color(TEXT2));
+        ui.add(egui::Label::new(RichText::new(t!("welcome.who")).font(theme::strong(24.0)).color(TEXT)).wrap());
+        ui.add(egui::Label::new(RichText::new(t!("welcome.who_sub")).color(TEXT2)).wrap());
         ui.add_space(14.0);
         if choice(ui, Icon::Gamepad, WARN, t!("welcome.split_title"), t!("welcome.split"), w.split, None).clicked() {
             w.split = !w.split;
@@ -487,7 +508,7 @@ impl App {
                 n => n.to_string(),
             };
             widgets::setting(ui, &t!("game.player_name", n = 2), t!("welcome.player2_sub"), |ui| {
-                widgets::text_field(ui, &mut w.player2, &format!("{main} (2)"), 200.0, 32);
+                widgets::text_field(ui, &mut w.player2, &format!("{main} (2)"), (ui.available_width() - 20.0).clamp(60.0, 200.0), 32);
             });
         }
         if !w.split_only() {
@@ -507,8 +528,8 @@ impl App {
 
     /// What was chosen, as what to do next: no list of what's off.
     fn welcome_done(&mut self, ui: &mut egui::Ui, w: &mut Welcome) {
-        ui.label(RichText::new(t!("welcome.done")).font(theme::strong(24.0)).color(TEXT));
-        ui.label(RichText::new(t!("welcome.done_sub")).color(TEXT2));
+        ui.add(egui::Label::new(RichText::new(t!("welcome.done")).font(theme::strong(24.0)).color(TEXT)).wrap());
+        ui.add(egui::Label::new(RichText::new(t!("welcome.done_sub")).color(TEXT2)).wrap());
         ui.add_space(14.0);
         if w.split {
             widgets::note(ui, Icon::Gamepad, WARN, t!("welcome.tip_split"));
@@ -522,8 +543,8 @@ impl App {
             widgets::card_with(ui, Some(ACCENT), |ui| {
                 ui.set_width(ui.available_width());
                 if let Some(input) = &mut w.join {
-                    ui.label(RichText::new(t!("together.join_prompt")).color(TEXT2));
-                    let r = widgets::text_field(ui, input, "PP1-XXXX-XXXX-…", ui.available_width(), 64);
+                    ui.add(egui::Label::new(RichText::new(t!("together.join_prompt")).color(TEXT2)).wrap());
+                    let r = widgets::text_field(ui, input, "PP1-XXXX-XXXX-…", (ui.available_width() - 20.0).max(80.0), 64);
                     if std::mem::take(&mut w.join_focus) {
                         r.request_focus();
                     }
@@ -560,7 +581,7 @@ impl App {
                         w.join = None;
                     }
                 } else {
-                    ui.label(RichText::new(room).font(theme::strong(16.0)).color(TEXT));
+                    ui.add(egui::Label::new(RichText::new(room).font(theme::strong(16.0)).color(TEXT)).wrap());
                     ui.add_space(2.0);
                     if super::together::room_code_box(ui, "welcome-room-code", &super::together::masked(&code), 13.0).clicked() {
                         ui.ctx().copy_text(code.clone());
@@ -576,7 +597,7 @@ impl App {
                             w.join = Some(String::new());
                             w.join_focus = true;
                         }
-                        ui.label(RichText::new(t!("welcome.room_send")).size(12.5).color(TEXT3));
+                        ui.add(egui::Label::new(RichText::new(t!("welcome.room_send")).size(12.5).color(TEXT3)).wrap());
                     });
                 }
             });
@@ -632,7 +653,46 @@ mod tests {
                 ctx.run_ui(input, |ui| eframe::App::ui(&mut app, ui, &mut frame)).textures_delta.clear();
             }
             let card: egui::Rect = ctx.data(|d| d.get_temp(card_id())).expect("the setup wasn't drawn");
-            assert!(card.top() >= 0.0 && card.bottom() <= height, "step {step}: the card is {card:?} in a window {height} high");
+            assert!(
+                card.left() >= 0.0 && card.right() <= width && card.top() >= 0.0 && card.bottom() <= height,
+                "step {step}: the card is {card:?} in a {width}x{height} window"
+            );
+        }
+    }
+
+    /// Even if a window manager opens or resizes the launcher narrower than the minimum
+    /// size (e.g. ~500px wide), the Welcome card clamps to the viewport without clipping
+    /// its left or right edges on any step.
+    #[test]
+    fn the_setup_fits_a_narrow_viewport() {
+        crate::i18n::set(&std::env::var("PEERPARTY_LANG").unwrap_or_else(|_| "en".into()));
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx);
+        theme::apply(&ctx);
+        let mut app = App::with(ctx.clone(), Settings::default(), false);
+        let mut w = Welcome::new(&app.settings.prefs);
+        (w.split, w.friends, w.public) = (true, true, true);
+        app.welcome = Some(w);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut t = 0.0;
+        for (width, height) in [(500.0, 720.0), (380.0, 600.0)] {
+            for step in 0..3 {
+                app.welcome.as_mut().expect("the setup closed itself").step = step;
+                for _ in 0..3 {
+                    t += 0.4;
+                    let input = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width, height))),
+                        time: Some(t),
+                        ..Default::default()
+                    };
+                    ctx.run_ui(input, |ui| eframe::App::ui(&mut app, ui, &mut frame)).textures_delta.clear();
+                }
+                let card: egui::Rect = ctx.data(|d| d.get_temp(card_id())).expect("the setup wasn't drawn");
+                assert!(
+                    card.left() >= 0.0 && card.right() <= width && card.top() >= 0.0 && card.bottom() <= height,
+                    "step {step} at {width}x{height}: the card {card:?} clipped outside the viewport"
+                );
+            }
         }
     }
 
