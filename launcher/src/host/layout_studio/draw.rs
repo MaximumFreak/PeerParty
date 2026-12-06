@@ -74,7 +74,7 @@ impl LayoutStudio {
         let picture = |i: usize| info.pictures.get(i).copied().flatten();
         let pictures: Vec<Option<NormRect>> = (0..count).map(|i| picture_rect(&self.slots[i], picture(i), info.screen)).collect();
         let shown: Vec<NormRect> = (0..count).map(|i| pictures[i].unwrap_or(self.slots[i].rect)).collect();
-        let fitted = (mon_count == 1).then(|| fit_pictures(&self.slots, &info.pictures, info.screen).filter(|f| *f != self.slots)).flatten();
+        let fitted = fit_pictures_on(&self.slots, &info.pictures, info.screen, active_mon, mon_count).filter(|f| *f != self.slots);
         let fixed_res = fixed_res_panes(&self.slots, info, active_mon, self.drag.is_none() && self.notice_due.is_none());
         let style = self.pad_style;
         let pad_browse = self.using_pad && self.pad_mode == PadMode::Browse;

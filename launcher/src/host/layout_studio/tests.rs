@@ -134,6 +134,39 @@ fn fit_pictures_arranges_for_the_biggest_pictures() {
     assert_eq!(fit_pictures(&slots, &[None, None], screen), None);
 }
 
+/// On multi-monitor layouts, `fit_pictures_on` and `pad::LSTICK` optimize only the active
+/// monitor's panes and never shrink or alter panes assigned to other monitors.
+#[test]
+fn fit_pictures_on_scopes_to_active_monitor_and_preserves_other_monitors() {
+    let mut s0 = PaneSlot::new(NormRect::from_f32(0.0, 0.0, 1.0, 0.5));
+    s0.monitor = 0;
+    let mut s1 = PaneSlot::new(NormRect::from_f32(0.0, 0.5, 1.0, 0.5));
+    s1.monitor = 0;
+    let mut s2 = PaneSlot::new(NormRect::FULL);
+    s2.monitor = 1;
+    let slots = vec![s0, s1, s2];
+    let pics = [Some((1280, 720)), Some((1280, 720)), Some((1920, 1080))];
+
+    // Fit on Monitor 0 (ultrawide 3440x1440): panes 0 and 1 go side-by-side; pane 2 on Monitor 1 stays untouched.
+    let got = fit_pictures_on(&slots, &pics, (3440, 1440), 0, 2).expect("active monitor pictures known");
+    assert_eq!(got[0].monitor, 0);
+    assert_eq!(got[1].monitor, 0);
+    assert_eq!(got[0].rect.w, 5_000, "panes on Monitor 0 tile across Monitor 0 only");
+    assert_ne!(got[0].rect.x, got[1].rect.x, "panes on Monitor 0 arrange side by side");
+    assert_eq!(got[2], s2, "pane on Monitor 1 is completely untouched");
+
+    // On a 2-monitor layout with 1 fullscreen 16:9 pane per monitor on 1920x1080, L3 must not
+    // shrink panes to half-screen.
+    let mut p0 = PaneSlot::new(NormRect::FULL);
+    p0.monitor = 0;
+    let mut p1 = PaneSlot::new(NormRect::FULL);
+    p1.monitor = 1;
+    let two_mon = vec![p0, p1];
+    let got2 = fit_pictures_on(&two_mon, &[Some((1920, 1080)), Some((1920, 1080))], (1920, 1080), 0, 2).unwrap();
+    assert_eq!(got2[0].rect, NormRect::FULL, "single pane on Monitor 0 keeps full screen");
+    assert_eq!(got2[1], p1, "pane on Monitor 1 stays full screen");
+}
+
 #[test]
 fn shared_divider_drag_slides_both_sides_without_gaps() {
     let slots = LayoutPreset::Horizontal.to_slots(2);

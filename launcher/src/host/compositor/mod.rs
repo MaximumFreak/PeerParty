@@ -111,6 +111,8 @@ pub struct CompositorWindow {
     #[cfg(unix)]
     outputs: Vec<Option<crate::host::x11::LinuxWindow>>,
     #[cfg(unix)]
+    monitor_refresh_hz: Vec<u32>,
+    #[cfg(unix)]
     cached_pixels: Vec<(Option<Arc<crate::host::ring::RingBlock>>, Option<Arc<crate::host::ring::PixelFrames>>)>,
     #[cfg(unix)]
     unix_toast_keys: Vec<Option<u64>>,
@@ -163,6 +165,8 @@ impl CompositorWindow {
             pane_toasts: Vec::new(),
             #[cfg(unix)]
             outputs: (0..n_mon).map(|_| None).collect(),
+            #[cfg(unix)]
+            monitor_refresh_hz: vec![60; n_mon],
             #[cfg(unix)]
             cached_pixels: Vec::new(),
             #[cfg(unix)]
@@ -341,8 +345,9 @@ impl CompositorWindow {
         c
     }
 
-    /// Seeds stable connector/device names for the currently tracked monitors from OS
-    /// `MonitorInfo` so Monitor 0's anchor identity survives dock/undock origin shifts.
+    /// Seeds stable connector/device names (and Linux refresh rates) for the currently
+    /// tracked monitors from OS `MonitorInfo` so Monitor 0's anchor identity survives
+    /// dock/undock origin shifts and fractional VSync divisors pace to each display's Hz.
     pub fn seed_monitor_names(&mut self, info: &[MonitorInfo]) {
         self.last_enumerated_names = self
             .last_enumerated_monitors
@@ -355,6 +360,19 @@ impl CompositorWindow {
                     .map(|m| m.name.clone())
             })
             .collect();
+        #[cfg(unix)]
+        {
+            self.monitor_refresh_hz = self
+                .last_enumerated_monitors
+                .iter()
+                .map(|b| {
+                    info.iter()
+                        .find(|m| m.bounds == *b)
+                        .or_else(|| info.iter().find(|m| m.bounds.x == b.x && m.bounds.y == b.y))
+                        .map_or(60, |m| m.refresh_hz.max(30))
+                })
+                .collect();
+        }
     }
 
     /// Opens an output window for monitor `0` and any secondary monitor currently hosting
@@ -431,6 +449,7 @@ impl CompositorWindow {
                     let w = crate::host::x11::LinuxWindow::open(m, self.monitors[m], &self.title);
                     if let Some(win) = &w {
                         win.set_sync_interval(self.sync_interval);
+                        win.set_refresh_hz(self.monitor_refresh_hz.get(m).copied().unwrap_or(60));
                         let b = win.client_bounds();
                         if b != self.monitors[m] {
                             self.monitors[m] = b;
@@ -464,17 +483,61 @@ impl CompositorWindow {
     /// monitors onto Monitor 0, and closes vanished secondary outputs cleanly.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn reconcile_monitors(&mut self, fresh: Vec<MonitorBounds>) -> bool {
-        self.reconcile_monitors_with_names(fresh.into_iter().map(|b| (b, None)).collect())
+        self.reconcile_monitors_with_names(fresh.into_iter().map(|b| (b, None, None)).collect())
     }
 
-    /// Like `reconcile_monitors`, but preserves Monitor 0's anchor identity by stable
-    /// connector/device name (`MonitorInfo::name`, e.g. `eDP-1` / `HDMI-A-1` / `DISPLAY1`)
-    /// before falling back to bounds or `(x, y)`.
+    /// Like `reconcile_monitors`, but preserves Monitor 0's anchor identity and remaps
+    /// secondary monitor slots by stable connector/device name (`MonitorInfo::name`, e.g.
+    /// `eDP-1` / `HDMI-A-1` / `DISPLAY1`) before falling back to bounds or `(x, y)`.
     pub fn reconcile_monitors_info(&mut self, fresh: Vec<MonitorInfo>) -> bool {
-        self.reconcile_monitors_with_names(fresh.into_iter().map(|m| (m.bounds, (!m.name.is_empty()).then_some(m.name))).collect())
+        self.reconcile_monitors_with_names(
+            fresh
+                .into_iter()
+                .map(|m| (m.bounds, (!m.name.is_empty()).then_some(m.name), Some(m.refresh_hz.max(30))))
+                .collect(),
+        )
     }
 
-    fn reconcile_monitors_with_names(&mut self, mut fresh: Vec<(MonitorBounds, Option<String>)>) -> bool {
+    fn match_monitor_index(
+        target_bounds: MonitorBounds,
+        target_name: Option<&str>,
+        fresh: &[(MonitorBounds, Option<String>, Option<u32>)],
+        used: &[bool],
+    ) -> Option<usize> {
+        target_name
+            .and_then(|name| {
+                let mut matches = fresh
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, (_, n, _))| !used[*i] && n.as_deref() == Some(name));
+                let first = matches.next()?;
+                if matches.next().is_none() {
+                    Some(first.0)
+                } else {
+                    fresh
+                        .iter()
+                        .enumerate()
+                        .find(|(i, (b, n, _))| !used[*i] && n.as_deref() == Some(name) && *b == target_bounds)
+                        .or_else(|| {
+                            fresh.iter().enumerate().find(|(i, (b, n, _))| {
+                                !used[*i] && n.as_deref() == Some(name) && b.x == target_bounds.x && b.y == target_bounds.y
+                            })
+                        })
+                        .map(|(i, _)| i)
+                        .or(Some(first.0))
+                }
+            })
+            .or_else(|| fresh.iter().enumerate().find(|(i, (b, _, _))| !used[*i] && *b == target_bounds).map(|(i, _)| i))
+            .or_else(|| {
+                fresh
+                    .iter()
+                    .enumerate()
+                    .find(|(i, (b, _, _))| !used[*i] && b.x == target_bounds.x && b.y == target_bounds.y)
+                    .map(|(i, _)| i)
+            })
+    }
+
+    fn reconcile_monitors_with_names(&mut self, mut fresh: Vec<(MonitorBounds, Option<String>, Option<u32>)>) -> bool {
         if fresh.is_empty() {
             return false;
         }
@@ -483,51 +546,94 @@ impl CompositorWindow {
         // exact bounds, then (x, y) origin.
         if let Some(anchor) = self.last_enumerated_monitors.first().copied().or_else(|| self.monitors.first().copied()) {
             let anchor_name = self.last_enumerated_names.first().and_then(|n| n.as_deref());
-            let pos = anchor_name
-                .and_then(|an| {
-                    let mut matches = fresh.iter().enumerate().filter(|(_, (_, n))| n.as_deref() == Some(an));
-                    let first = matches.next()?;
-                    if matches.next().is_none() {
-                        Some(first.0)
-                    } else {
-                        fresh
-                            .iter()
-                            .position(|(m, n)| n.as_deref() == Some(an) && *m == anchor)
-                            .or_else(|| fresh.iter().position(|(m, n)| n.as_deref() == Some(an) && m.x == anchor.x && m.y == anchor.y))
-                    }
-                })
-                .or_else(|| fresh.iter().position(|(m, _)| *m == anchor))
-                .or_else(|| fresh.iter().position(|(m, _)| m.x == anchor.x && m.y == anchor.y));
-            if let Some(idx) = pos
+            let none_used = vec![false; fresh.len()];
+            if let Some(idx) = Self::match_monitor_index(anchor, anchor_name, &fresh, &none_used)
                 && idx > 0
             {
                 let m = fresh.remove(idx);
                 fresh.insert(0, m);
             }
         }
-        let fresh_bounds: Vec<MonitorBounds> = fresh.iter().map(|(b, _)| *b).collect();
-        let fresh_names: Vec<Option<String>> = fresh.into_iter().map(|(_, n)| n).collect();
+        let fresh_bounds: Vec<MonitorBounds> = fresh.iter().map(|(b, _, _)| *b).collect();
+        let fresh_names: Vec<Option<String>> = fresh.iter().map(|(_, n, _)| n.clone()).collect();
+        #[cfg(unix)]
+        let fresh_hz: Vec<Option<u32>> = fresh.iter().map(|(_, _, hz)| *hz).collect();
         if fresh_bounds == self.last_enumerated_monitors {
             if fresh_names.iter().any(Option::is_some) {
                 self.last_enumerated_names = fresh_names;
             }
+            #[cfg(unix)]
+            if fresh_hz.iter().any(Option::is_some) {
+                self.monitor_refresh_hz = fresh_hz
+                    .iter()
+                    .enumerate()
+                    .map(|(i, hz)| hz.unwrap_or_else(|| self.monitor_refresh_hz.get(i).copied().unwrap_or(60)))
+                    .collect();
+                for (m, win) in self.outputs.iter().enumerate() {
+                    if let Some(w) = win {
+                        w.set_refresh_hz(self.monitor_refresh_hz.get(m).copied().unwrap_or(60));
+                    }
+                }
+            }
             return false;
+        }
+        // Map every previous monitor index to its new index by connector name (then bounds /
+        // origin) so disconnecting a middle monitor in a 3+ monitor setup keeps surviving
+        // secondary monitors' panes pinned to their physical display instead of shifting.
+        let mut used = vec![false; fresh.len()];
+        let mut remap: Vec<Option<usize>> = vec![None; self.last_enumerated_monitors.len()];
+        for (old_m, old_b) in self.last_enumerated_monitors.iter().copied().enumerate() {
+            let old_name = self.last_enumerated_names.get(old_m).and_then(|n| n.as_deref());
+            if let Some(new_m) = Self::match_monitor_index(old_b, old_name, &fresh, &used) {
+                used[new_m] = true;
+                remap[old_m] = Some(new_m);
+            }
+        }
+        // Second pass: if a monitor wasn't matched by name/bounds/origin (e.g. unnamed
+        // secondary monitor whose origin shifted when Monitor 0 changed resolution), keep
+        // its same index when that slot is still unclaimed and connector names don't conflict.
+        for (old_m, slot) in remap.iter_mut().enumerate() {
+            if slot.is_none() && old_m < fresh.len() && !used[old_m] {
+                let old_name = self.last_enumerated_names.get(old_m).and_then(|n| n.as_deref());
+                let new_name = fresh[old_m].1.as_deref();
+                if old_name.is_none() || new_name.is_none() || old_name == new_name {
+                    used[old_m] = true;
+                    *slot = Some(old_m);
+                }
+            }
         }
         self.last_enumerated_monitors = fresh_bounds.clone();
         self.last_enumerated_names = fresh_names;
+        #[cfg(unix)]
+        {
+            self.monitor_refresh_hz = fresh_hz
+                .iter()
+                .enumerate()
+                .map(|(i, hz)| hz.unwrap_or_else(|| self.monitor_refresh_hz.get(i).copied().unwrap_or(60)))
+                .collect();
+        }
         let old_monitors = std::mem::replace(&mut self.monitors, fresh_bounds);
         let new_len = self.monitors.len();
-        // Rescue any custom slots whose monitor vanished, and re-tile Monitor 0 so rescued
-        // panes never stack invisibly on top of Monitor 0's existing panes.
+        // Remap custom slots onto their surviving physical monitor; rescue only slots whose
+        // monitor genuinely vanished onto Monitor 0 and re-tile Monitor 0 when panes from
+        // multiple previous monitors collide there so rescued panes never stack invisibly.
         if let LayoutPreset::Slots(ref mut slots) = self.layout {
             let mut rescued = false;
+            let mut zero_sources: Vec<usize> = Vec::new();
             for s in slots.iter_mut() {
-                if usize::from(s.monitor) >= new_len {
-                    s.monitor = 0;
-                    rescued = true;
+                let old_m = usize::from(s.monitor);
+                match remap.get(old_m).copied().flatten() {
+                    Some(new_m) if new_m < new_len => s.monitor = new_m as u8,
+                    _ => {
+                        s.monitor = 0;
+                        rescued = true;
+                    }
+                }
+                if s.monitor == 0 && !zero_sources.contains(&old_m) {
+                    zero_sources.push(old_m);
                 }
             }
-            if rescued {
+            if rescued && zero_sources.len() > 1 {
                 let on_zero: Vec<usize> = slots.iter().enumerate().filter_map(|(i, s)| (s.monitor == 0).then_some(i)).collect();
                 let preset = match on_zero.len() {
                     0 | 1 => LayoutPreset::Single,
@@ -570,11 +676,13 @@ impl CompositorWindow {
         for m in 0..self.outputs.len() {
             let bounds_shifted = old_monitors.get(m) != self.monitors.get(m);
             if m == 0 {
-                if bounds_shifted && self.outputs[0].is_some() {
-                    #[cfg(any(windows, unix))]
-                    if let Some(w) = self.outputs[0].as_mut() {
+                if let Some(w) = self.outputs[0].as_mut() {
+                    if bounds_shifted {
+                        #[cfg(any(windows, unix))]
                         w.move_to_bounds(self.monitors[0]);
                     }
+                    #[cfg(unix)]
+                    w.set_refresh_hz(self.monitor_refresh_hz.first().copied().unwrap_or(60));
                 }
                 continue;
             }
@@ -601,6 +709,11 @@ impl CompositorWindow {
                 }
                 if !self.recreated_outputs.contains(&m) {
                     self.recreated_outputs.push(m);
+                }
+            } else {
+                #[cfg(unix)]
+                if let Some(w) = self.outputs[m].as_ref() {
+                    w.set_refresh_hz(self.monitor_refresh_hz.get(m).copied().unwrap_or(60));
                 }
             }
         }
