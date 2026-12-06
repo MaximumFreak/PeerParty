@@ -213,7 +213,9 @@ pub(crate) fn local_buttons_held() -> bool {
 /// Releases any held Alt/mouse-button state in the local `WM_*` fallback (called on
 /// `WM_CAPTURECHANGED`, `WM_CANCELMODE`, or `WM_KILLFOCUS`).
 pub(crate) fn release_local_state() {
-    ALT.store(false, Ordering::Relaxed);
+    if ALT.swap(false, Ordering::Relaxed) {
+        push(Input::Key { vk: VK_MENU, down: false });
+    }
     if LOCAL_BUTTONS[0].swap(false, Ordering::Relaxed) {
         push(Input::Button { left: true, down: false });
     }
@@ -223,10 +225,13 @@ pub(crate) fn release_local_state() {
 }
 
 /// Enqueues a keyboard event from the compositor window's local `WM_*` fallback path,
-/// matching the system/gamepad key filtering of the low-level keyboard hook.
+/// matching the system/gamepad key filtering of the low-level keyboard hook while
+/// forwarding Alt transitions so monitor-scoped UI consumers (`ShellUi`, `LayoutStudio`,
+/// Compact Overlay) track Alt without global key polling.
 pub(crate) fn push_local_key(vk: u32, down: bool) {
     if matches!(vk, VK_MENU | VK_LMENU | VK_RMENU) {
         ALT.store(down, Ordering::Relaxed);
+        push(Input::Key { vk, down });
         return;
     }
     let system = matches!(vk, VK_LWIN | VK_RWIN) || (vk == VK_TAB && ALT.load(Ordering::Relaxed));

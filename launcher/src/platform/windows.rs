@@ -397,12 +397,14 @@ pub fn physical_on_screen(x: i32, y: i32) -> bool {
     !unsafe { MonitorFromPoint(p, MONITOR_DEFAULTTONULL) }.is_null()
 }
 
-/// Whether a point (egui points, at the system's scale) is on a monitor connected now:
-/// a window put back where it was on a monitor since unplugged would be out of reach.
+/// Whether a point (egui points, at `dpi` or the system's scale) is on a monitor connected
+/// now: a window put back where it was on a monitor since unplugged would be out of reach.
 #[allow(dead_code)]
-pub fn on_screen(x: f32, y: f32) -> bool {
+pub fn on_screen(x: f32, y: f32, dpi: Option<u32>) -> bool {
     use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
-    let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
+    let scale = dpi
+        .filter(|&d| (48..=576).contains(&d))
+        .map_or_else(|| unsafe { GetDpiForSystem() } as f32 / 96.0, |d| d as f32 / 96.0);
     physical_on_screen((x * scale).round() as i32, (y * scale).round() as i32)
 }
 

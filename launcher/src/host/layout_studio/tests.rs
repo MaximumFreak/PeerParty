@@ -636,3 +636,59 @@ fn off_monitor_esc_does_not_dismiss_layout_studio() {
     }
     assert!(actions.iter().any(|a| matches!(a, StudioAction::Close)), "Monitor 1 Esc must close LayoutStudio: {actions:?}");
 }
+
+#[cfg(unix)]
+#[test]
+fn off_monitor_alt_does_not_leak_into_layout_studio() {
+    struct UnixInputGuard(std::sync::MutexGuard<'static, ()>);
+    impl Drop for UnixInputGuard {
+        fn drop(&mut self) {
+            input::capture(false);
+            input::set_capture_monitor(None);
+            input::clear_keys();
+            let _ = input::take();
+        }
+    }
+
+    let _guard = UnixInputGuard(input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner()));
+    input::clear_keys();
+    input::set_capture_monitor(Some(1));
+    input::capture(true);
+    let _ = input::take();
+
+    // Monitor 0 holds Alt while Monitor 1 opens LayoutStudio.
+    assert!(!input::push_key_on(0, 0xA4, true));
+    assert!(input::alt_down());
+
+    let mut studio = LayoutStudio::new();
+    let slots = LayoutPreset::MultiMonitor.to_slots_for(2, 2);
+    let bounds = ScreenRect { left: 0, top: 0, right: 1280, bottom: 720 };
+    let mut info = test_info(2);
+    info.monitor_count = 2;
+    studio.open(slots, 1, StudioSync::Full, bounds, 1.0, StudioPad::default());
+    assert!(!studio.alt_down, "Monitor 0 Alt must not leak into LayoutStudio::open()");
+
+    studio.last_frame = Instant::now() - FRAME_GAP - Duration::from_millis(1);
+    let (_, layer) = studio.tick_gpu(bounds, 1.0, 1.0, StudioPad::default(), &info);
+    if let Some((_, mut td)) = layer {
+        td.clear();
+    }
+    assert!(!studio.alt_down, "Monitor 0 Alt must not leak into LayoutStudio::tick_gpu()");
+
+    // Monitor 1's own Alt key press/release still toggles snapping cleanly.
+    studio.last_frame = Instant::now() - FRAME_GAP - Duration::from_millis(1);
+    assert!(input::push_key_on(1, 0xA4, true));
+    let (_, layer) = studio.tick_gpu(bounds, 1.0, 1.05, StudioPad::default(), &info);
+    if let Some((_, mut td)) = layer {
+        td.clear();
+    }
+    assert!(studio.alt_down, "Monitor 1 Alt press must set studio.alt_down");
+
+    studio.last_frame = Instant::now() - FRAME_GAP - Duration::from_millis(1);
+    assert!(input::push_key_on(1, 0xA4, false));
+    let (_, layer) = studio.tick_gpu(bounds, 1.0, 1.10, StudioPad::default(), &info);
+    if let Some((_, mut td)) = layer {
+        td.clear();
+    }
+    assert!(!studio.alt_down, "Monitor 1 Alt release must clear studio.alt_down");
+}

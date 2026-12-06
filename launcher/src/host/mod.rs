@@ -333,6 +333,7 @@ struct NavState {
     /// Esc held at the last tick while the focused overlay is open (same fallback).
     esc_down: bool,
     shift: bool,
+    alt: bool,
     /// Opening hotkeys held at the last tick, seen whether or not they could open the
     /// overlay, so a press that couldn't says why in the game's log.
     diag_keys: [bool; 4],
@@ -351,6 +352,7 @@ impl NavState {
             close_keys_down: [true; 4],
             esc_down: true,
             shift: false,
+            alt: false,
             diag_keys: [false; 4],
             diag_home: true,
             session_keys: [true; SESSION_KEYS.len()],

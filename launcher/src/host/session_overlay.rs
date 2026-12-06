@@ -280,10 +280,12 @@ impl SessionHost {
         if i == self.focus {
             if input::allow_global_key_poll() {
                 self.nav.shift = down(VK_SHIFT);
+                self.nav.alt = down(VK_MENU);
                 self.nav.esc_down = down(VK_ESCAPE);
                 self.nav.close_keys_down = [down(VK_TAB as i32), down(VK_F3 as i32), down(VK_F1 as i32), down(VK_F2 as i32)];
             } else {
                 self.nav.shift = false;
+                self.nav.alt = false;
                 self.nav.esc_down = true;
                 self.nav.close_keys_down = [true; 4];
             }
@@ -458,6 +460,7 @@ impl SessionHost {
         let global_poll = input::allow_global_key_poll();
         let taken = if kbm_owner { input::take() } else { Vec::new() };
         let shift = &mut self.nav.shift;
+        let alt = &mut self.nav.alt;
         let n = &mut self.panes[i].nav;
         let mut hook_esc = false;
         let mut hook_close = [false; 4];
@@ -468,11 +471,15 @@ impl SessionHost {
                         *shift = is_down;
                         continue;
                     }
+                    if vk == 0x12 || vk == 0xA4 || vk == 0xA5 {
+                        *alt = is_down;
+                        continue;
+                    }
                     if !is_down {
                         continue;
                     }
                     let shift_now = *shift || (global_poll && down(VK_SHIFT));
-                    let alt_now = if global_poll { down(VK_MENU) } else { input::alt_down() };
+                    let alt_now = *alt || (global_poll && down(VK_MENU));
                     if shift_now && !alt_now {
                         if let Some(k) = hotkeys.iter().position(|(on, k)| *on && *k == vk) {
                             nav.close = true;

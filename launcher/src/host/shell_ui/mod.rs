@@ -761,10 +761,7 @@ impl ShellUi {
         };
         self.pointer_visible = show_pointer;
         self.pointer_down = false;
-        self.shift_down = super::desktop::key_down(0x10);
-        self.ctrl_down = super::desktop::key_down(0x11);
-        self.alt_down = input::alt_down() || super::desktop::key_down(0x12);
-        self.tab_armed = !super::desktop::key_down(0x09);
+        self.sync_modifiers();
         self.pad_prev = initial_pad;
         self.pad_repeat.reset();
         self.tab_anim_at = None;
@@ -804,13 +801,21 @@ impl ShellUi {
         self.dirty = true;
     }
 
-    /// Re-syncs tracked modifier/Tab states from OS key state (called after input capture
-    /// installs so modifiers released during launch handoff never stick `true`).
+    /// Re-syncs tracked modifier/Tab states from OS key state (when global key polling is
+    /// allowed) or resets them to unpressed (when monitor-scoped capture is active, so keys
+    /// held on another monitor never leak into the shell).
     pub fn sync_modifiers(&mut self) {
-        self.shift_down = super::desktop::key_down(0x10);
-        self.ctrl_down = super::desktop::key_down(0x11);
-        self.alt_down = input::alt_down() || super::desktop::key_down(0x12);
-        self.tab_armed = !super::desktop::key_down(0x09);
+        if input::allow_global_key_poll() {
+            self.shift_down = super::desktop::key_down(0x10);
+            self.ctrl_down = super::desktop::key_down(0x11);
+            self.alt_down = input::alt_down() || super::desktop::key_down(0x12);
+            self.tab_armed = !super::desktop::key_down(0x09);
+        } else {
+            self.shift_down = false;
+            self.ctrl_down = false;
+            self.alt_down = false;
+            self.tab_armed = true;
+        }
     }
 
     /// Re-syncs the shell's software cursor to the real OS cursor position (relative to
@@ -1043,9 +1048,10 @@ impl ShellUi {
     }
 
     fn current_modifiers(&self) -> Modifiers {
-        let ctrl = self.ctrl_down || super::desktop::key_down(0x11);
-        let shift = self.shift_down || super::desktop::key_down(0x10);
-        let alt = self.alt_down || input::alt_down() || super::desktop::key_down(0x12);
+        let global = input::allow_global_key_poll();
+        let ctrl = self.ctrl_down || (global && super::desktop::key_down(0x11));
+        let shift = self.shift_down || (global && super::desktop::key_down(0x10));
+        let alt = self.alt_down || (global && (input::alt_down() || super::desktop::key_down(0x12)));
         Modifiers { alt, ctrl, shift, mac_cmd: false, command: ctrl }
     }
 

@@ -845,10 +845,21 @@
             assert!(nav.back, "monitor-scoped Esc on Monitor 1 still navigates back");
             assert!(!nav.close);
 
+            // Holding Alt on Monitor 0 must not block Monitor 1's Shift+Tab from closing Compact Overlay.
+            assert!(!input::push_key_on(0, 0xA4, true));
+            assert!(input::alt_down());
             assert!(input::push_key_on(1, 0xA0, true));
             assert!(input::push_key_on(1, VK_TAB, true));
             let (nav, _, _) = host.gather(1, pane_rect);
-            assert!(nav.close, "monitor-scoped Shift+Tab on Monitor 1 still closes Compact Overlay");
+            assert!(nav.close, "monitor-scoped Shift+Tab on Monitor 1 still closes Compact Overlay even while Monitor 0 holds Alt");
+            assert!(!input::push_key_on(0, 0xA4, false));
+
+            // Holding Alt on Monitor 1 itself still suppresses Shift+Tab close.
+            assert!(input::push_key_on(1, 0xA4, true));
+            assert!(input::push_key_on(1, VK_TAB, true));
+            let (nav, _, _) = host.gather(1, pane_rect);
+            assert!(!nav.close, "Monitor 1's own Alt still suppresses Shift+Tab close");
+            assert!(input::push_key_on(1, 0xA4, false));
         }
 
         #[cfg(windows)]
@@ -878,6 +889,16 @@
             input::push_local_key(VK_TAB, true);
             let (nav, _, _) = host.gather(0, pane_rect);
             assert!(nav.close, "local-fallback Shift+Tab still closes Compact Overlay");
+
+            // Local-fallback Alt transitions flow through QUEUE and suppress Shift+F3 close until released.
+            input::push_local_key(0x12, true);
+            input::push_local_key(VK_F3, true);
+            let (nav, _, _) = host.gather(0, pane_rect);
+            assert!(!nav.close, "local-fallback Alt suppresses Shift+F3 close");
+            input::release_local_state();
+            input::push_local_key(VK_F3, true);
+            let (nav, _, _) = host.gather(0, pane_rect);
+            assert!(nav.close, "release_local_state clears tracked local-fallback Alt");
         }
     }
 

@@ -61,7 +61,14 @@ impl ShellUi {
         } else {
             false
         };
-        let alt_now = if accept_input { input::alt_down() || desktop::key_down(0x12) } else { false };
+        let global_poll = input::allow_global_key_poll();
+        let alt_now = if !accept_input {
+            false
+        } else if global_poll {
+            input::alt_down() || desktop::key_down(0x12)
+        } else {
+            self.alt_down
+        };
         let esc_now = if accept_input { input::global_esc_down() } else { false };
         let wakeup_due = self.next_wakeup().is_some_and(|at| Instant::now() >= at);
         let pad_scrolling = accept_input && self.opening && self.tab != ShellTab::Layout && pad.ry.abs() > 0.25;
@@ -120,7 +127,7 @@ impl ShellUi {
             self.shift_down = false;
             self.ctrl_down = false;
             self.tab_armed = true;
-        } else if !self.tab_armed && !desktop::key_down(0x09) {
+        } else if !self.tab_armed && global_poll && !desktop::key_down(0x09) {
             self.tab_armed = true;
         }
         if alt_now != self.alt_down {
@@ -365,7 +372,10 @@ impl ShellUi {
                     self.ctrl_down = down;
                 }
                 input::Input::Key { vk: 0x12 | 0xA4 | 0xA5, down } => {
-                    self.alt_down = down;
+                    if self.alt_down != down {
+                        self.alt_down = down;
+                        self.dirty = true;
+                    }
                 }
                 input::Input::Key { vk, down } => {
                     if !down && vk == 0x09 {
