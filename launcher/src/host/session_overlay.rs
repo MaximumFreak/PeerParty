@@ -290,7 +290,9 @@ impl SessionHost {
         let clear_mon = self.compositor.as_ref().and_then(|c| {
             let mon = c.pane_monitor(i);
             let other_open_on_mon = (0..self.panes.len()).any(|k| k != i && self.panes[k].visible && c.pane_monitor(k) == mon);
-            if !other_open_on_mon && self.shell_monitor != Some(mon) {
+            let shell_owns_mon = self.shell_monitor == Some(mon)
+                || (self.layout_studio.active && self.layout_studio.active_monitor == mon);
+            if !other_open_on_mon && !shell_owns_mon {
                 c.clear_overlay_ui(mon);
                 Some(mon)
             } else {
@@ -303,6 +305,7 @@ impl SessionHost {
             #[cfg(unix)]
             if let Some(mon) = self.compositor.as_ref().map(|c| c.pane_monitor(i))
                 && self.shell_monitor != Some(mon)
+                && !(self.layout_studio.active && self.layout_studio.active_monitor == mon)
             {
                 self.set_monitor_overlay_owner(mon, None);
             }
@@ -319,11 +322,50 @@ impl SessionHost {
         }
     }
 
-    /// Clears stale compositor overlay layers on monitors that previously owned a pane's
-    /// Compact Overlay (`OverlayOwner::Pane(i)`) when a layout change moves that pane to
-    /// another monitor (or hides it), and marks moved visible panes dirty so they redraw
-    /// on their new monitor.
+    /// Re-enforces per-monitor Compact Overlay invariants after a layout change or monitor
+    /// disconnect (hiding any Compact Overlay that landed on the active shell/studio monitor
+    /// and deduplicating multiple visible Compact Overlays merged onto the same monitor,
+    /// preferring `self.focus` or the lowest pane index), clears stale compositor overlay
+    /// layers on monitors that previously owned `OverlayOwner::Pane(i)`, and marks moved
+    /// visible panes dirty so they redraw on their new monitor.
     pub(super) fn reconcile_pane_overlay_monitors(&mut self) {
+        let to_hide: Vec<usize> = {
+            let Some(c) = self.compositor.as_ref() else { return };
+            let shell_mon = self.shell_active().then_some(self.shell_monitor).flatten();
+            let studio_mon = self.layout_studio.active.then_some(self.layout_studio.active_monitor);
+            let mut by_mon: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
+            let mut hide = Vec::new();
+            for (k, p) in self.panes.iter().enumerate() {
+                if !p.visible {
+                    continue;
+                }
+                let mon = c.pane_monitor(k);
+                if shell_mon == Some(mon) || studio_mon == Some(mon) {
+                    hide.push(k);
+                } else {
+                    by_mon.entry(mon).or_default().push(k);
+                }
+            }
+            for panes_on_mon in by_mon.into_values() {
+                if panes_on_mon.len() > 1 {
+                    let keep = if panes_on_mon.contains(&self.focus) {
+                        self.focus
+                    } else {
+                        panes_on_mon[0]
+                    };
+                    for k in panes_on_mon {
+                        if k != keep {
+                            hide.push(k);
+                        }
+                    }
+                }
+            }
+            hide
+        };
+        for idx in to_hide {
+            self.hide(idx);
+        }
+
         let stale: Vec<(usize, Vec<usize>, bool)> = {
             let Some(c) = self.compositor.as_ref() else { return };
             let mon_count = c.monitors().len();
@@ -572,8 +614,10 @@ impl SessionHost {
             self.panes[i].render.dirty = true;
         }
         let audio_muted = self.audio.is_muted(self.instances[i].pid);
+        let pane_mon = self.compositor.as_ref().map_or(0, |c| c.pane_monitor(i));
+        let target_hz = self.cached_monitor_refresh_hz(pane_mon);
         let (fps, frame_ms) = {
-            let snap = self.perf.sample(&self.instances, self.compositor.as_ref(), 60);
+            let snap = self.perf.sample(&self.instances, self.compositor.as_ref(), target_hz);
             snap.copies
                 .get(i)
                 .filter(|c| !c.gone && c.fps > 0.0)

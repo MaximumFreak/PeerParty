@@ -469,6 +469,84 @@
         assert!(host.panes[1].render.dirty, "moved pane should redraw its Compact Overlay on Monitor 0");
     }
 
+    /// `reconcile_pane_overlay_monitors()` hides any Compact Overlay that lands on the
+    /// active `shell_monitor` without clobbering `ShellUi`'s overlay ownership.
+    #[test]
+    fn reconcile_pane_overlay_monitors_hides_overlay_landing_on_shell_monitor() {
+        use peerparty_protocol::session::NormRect;
+        let mut host = multi_monitor_session();
+        host.shell_ui.active = true;
+        host.shell_monitor = Some(0);
+        host.set_monitor_overlay_owner(0, Some(OverlayOwner::Shell));
+        host.panes[1].visible = true;
+        host.set_monitor_overlay_owner(1, Some(OverlayOwner::Pane(1)));
+
+        // Move Pane 1 onto Monitor 0 (where `ShellUi` is open).
+        let mut s0 = PaneSlot::new(NormRect { x: 0, y: 0, w: 5_000, h: 10_000 });
+        s0.monitor = 0;
+        let mut s1 = PaneSlot::new(NormRect { x: 5_000, y: 0, w: 5_000, h: 10_000 });
+        s1.monitor = 0;
+        let mut s2 = PaneSlot::new(NormRect::FULL);
+        s2.monitor = 1;
+        host.compositor.as_mut().unwrap().set_layout(LayoutPreset::Slots(vec![s0, s1, s2]));
+
+        host.reconcile_pane_overlay_monitors();
+        assert!(!host.panes[1].visible, "Compact Overlay landing on shell_monitor must be hidden");
+        assert_eq!(host.monitor_overlay_owner.get(0).copied().flatten(), Some(OverlayOwner::Shell), "ShellUi owner on Monitor 0 must stay intact");
+        assert_eq!(host.monitor_overlay_owner.get(1).copied().flatten(), None, "stale Monitor 1 owner must be cleared");
+    }
+
+    /// When two visible Compact Overlays merge onto Monitor 0 (e.g. after a layout change
+    /// or monitor disconnect), `reconcile_pane_overlay_monitors()` keeps at most one per
+    /// monitor—preferring `self.focus`, or falling back to the lowest pane index.
+    #[test]
+    fn reconcile_pane_overlay_monitors_deduplicates_merged_overlays_preferring_focus() {
+        use peerparty_protocol::session::NormRect;
+        let mut host = multi_monitor_session();
+        host.panes[0].visible = true;
+        host.panes[0].render.dirty = false;
+        host.set_monitor_overlay_owner(0, Some(OverlayOwner::Pane(0)));
+        host.panes[1].visible = true;
+        host.panes[1].render.dirty = false;
+        host.set_monitor_overlay_owner(1, Some(OverlayOwner::Pane(1)));
+        host.focus = 1;
+
+        // Merge Panes 0 and 1 onto Monitor 0: focused Pane 1 wins, Pane 0 is hidden.
+        let mut s0 = PaneSlot::new(NormRect { x: 0, y: 0, w: 5_000, h: 10_000 });
+        s0.monitor = 0;
+        let mut s1 = PaneSlot::new(NormRect { x: 5_000, y: 0, w: 5_000, h: 10_000 });
+        s1.monitor = 0;
+        let mut s2 = PaneSlot::new(NormRect::FULL);
+        s2.monitor = 1;
+        host.compositor.as_mut().unwrap().set_layout(LayoutPreset::Slots(vec![s0, s1, s2]));
+
+        host.reconcile_pane_overlay_monitors();
+        assert!(!host.panes[0].visible, "non-focused colliding Compact Overlay must be hidden");
+        assert!(host.panes[1].visible, "focused Compact Overlay must remain visible");
+        assert!(host.panes[1].render.dirty, "kept Compact Overlay must redraw on Monitor 0");
+        assert_eq!(host.monitor_overlay_owner.get(1).copied().flatten(), None, "stale Monitor 1 owner must be cleared");
+
+        // When `self.focus` is not one of the colliding overlays, keep the lowest pane index.
+        let mut host2 = multi_monitor_session();
+        host2.panes[0].visible = true;
+        host2.set_monitor_overlay_owner(0, Some(OverlayOwner::Pane(0)));
+        host2.panes[2].visible = true;
+        host2.set_monitor_overlay_owner(1, Some(OverlayOwner::Pane(2)));
+        host2.focus = 1;
+
+        let mut a0 = PaneSlot::new(NormRect { x: 0, y: 0, w: 5_000, h: 10_000 });
+        a0.monitor = 0;
+        let mut a1 = PaneSlot::new(NormRect::FULL);
+        a1.monitor = 1;
+        let mut a2 = PaneSlot::new(NormRect { x: 5_000, y: 0, w: 5_000, h: 10_000 });
+        a2.monitor = 0;
+        host2.compositor.as_mut().unwrap().set_layout(LayoutPreset::Slots(vec![a0, a1, a2]));
+
+        host2.reconcile_pane_overlay_monitors();
+        assert!(host2.panes[0].visible, "lowest pane index wins when focus is not among colliding overlays");
+        assert!(!host2.panes[2].visible, "higher pane index colliding overlay must be hidden");
+    }
+
     /// Global Linux `Xft.dpi` from a docked 4K TV (200%) must clamp on a 1280×800 Steam Deck
     /// screen so `ShellUi` retains >= 640 logical pixels of vertical room, while preserving
     /// full 2.0x on the 4K TV, handheld couch zoom, and explicit `PEERPARTY_UI_SCALE`.
