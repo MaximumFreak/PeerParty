@@ -162,6 +162,7 @@
     /// closing its page closes its own overlay alone.
     #[test]
     fn each_copy_has_its_own_overlay() {
+        let _guard = InputTestGuard::lock();
         let mut host = session(2);
         let state = |me: &str, slot: u32| HookMsg::State(Json::parse(&format!(r#"{{"t":"state","me":{{"name":"{me}","slot":{slot}}}}}"#)).unwrap());
         host.message(0, state("First", 0));
@@ -207,6 +208,7 @@
     /// the copy that controller plays.
     #[test]
     fn each_player_works_their_own_overlay() {
+        let _guard = InputTestGuard::lock();
         let copies = (0..3)
             .map(|i| {
                 let mut spec = InstanceSpec::solo(InstanceId(i), i);
@@ -237,6 +239,7 @@
     /// a player who has been on the keyboard, only after the others.
     #[test]
     fn seats_open_by_what_players_play_with() {
+        let _guard = InputTestGuard::lock();
         let copies = (0..4)
             .map(|i| {
                 let mut spec = InstanceSpec::solo(InstanceId(i), i);
@@ -453,7 +456,7 @@
         host.profiles[1].keyboard = crate::launch::KbmDeviceBinding::Pinned(42);
         #[cfg(windows)]
         {
-            let _guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _guard = InputTestGuard::lock();
             assert!(host.other_monitor_has_unblocked_pinned_kbm(), "Windows skips global hook swallow for pinned KBM on Monitor 1");
             // Enabling capture while pinned KBM is active on Monitor 1 arms the local
             // compositor WM_* fallback on Monitor 0 instead of leaving ShellUi deaf.
@@ -481,7 +484,6 @@
             host.shell_ui.active = false;
             host.update_capture();
             assert_eq!(input::local_fallback_monitor(), None);
-            input::capture(false);
         }
         #[cfg(not(windows))]
         assert!(!host.other_monitor_has_unblocked_pinned_kbm(), "Unix X11 capture is monitor-scoped and must not suppress Monitor 0 capture");
@@ -522,6 +524,7 @@
     /// overlay owner and dirties the moved pane so it redraws on its new monitor.
     #[test]
     fn reconcile_pane_overlay_monitors_clears_stale_owner_on_cross_monitor_move() {
+        let _guard = InputTestGuard::lock();
         use peerparty_protocol::session::NormRect;
         let mut host = multi_monitor_session();
         host.panes[1].visible = true;
@@ -551,6 +554,7 @@
     /// active `shell_monitor` without clobbering `ShellUi`'s overlay ownership.
     #[test]
     fn reconcile_pane_overlay_monitors_hides_overlay_landing_on_shell_monitor() {
+        let _guard = InputTestGuard::lock();
         use peerparty_protocol::session::NormRect;
         let mut host = multi_monitor_session();
         host.shell_ui.active = true;
@@ -579,6 +583,7 @@
     /// monitor—preferring `self.focus`, or falling back to the lowest pane index.
     #[test]
     fn reconcile_pane_overlay_monitors_deduplicates_merged_overlays_preferring_focus() {
+        let _guard = InputTestGuard::lock();
         use peerparty_protocol::session::NormRect;
         let mut host = multi_monitor_session();
         host.panes[0].visible = true;
@@ -680,6 +685,7 @@
     /// target monitor differs, while preserving toggle-close on the same monitor.
     #[test]
     fn open_shell_on_retargets_layout_monitor_when_already_open() {
+        let _guard = InputTestGuard::lock();
         let mut host = multi_monitor_session();
         let slots = host.compositor.as_ref().unwrap().slots().to_vec();
         host.shell_monitor = Some(0);
@@ -767,4 +773,139 @@
         let (shell_gone, _) = host.apply_monitor_remap(Some(&remap), 2);
         assert!(shell_gone, "vanished M1 must close ShellUi instead of hijacking shifted M2");
         assert_eq!(host.shell_last_gpu_mon, None);
+    }
+
+    struct InputTestGuard {
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl InputTestGuard {
+        fn lock() -> Self {
+            Self {
+                _lock: input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner()),
+            }
+        }
+    }
+
+    impl Drop for InputTestGuard {
+        fn drop(&mut self) {
+            input::capture(false);
+            #[cfg(unix)]
+            {
+                input::set_capture_monitor(None);
+                input::watch_hotkeys(&[]);
+                input::clear_keys();
+            }
+            #[cfg(windows)]
+            {
+                input::set_local_fallback_monitor(None);
+                input::release_local_state();
+            }
+            let _ = input::take();
+            let _ = input::take_hotkey();
+        }
+    }
+
+    /// Compact Overlay `gather()` must not poll global `Esc` / hotkey state when
+    /// monitor-scoped input is active (Unix X11 capture or Windows local fallback), while
+    /// still honoring monitor-scoped `Esc` and `Shift+Tab` delivered through the queue.
+    #[test]
+    fn compact_overlay_gather_isolates_esc_and_hotkeys_when_global_poll_disabled() {
+        let _guard = InputTestGuard::lock();
+        let mut host = multi_monitor_session();
+
+        #[cfg(unix)]
+        {
+            host.focus = 1;
+            host.panes[1].visible = true;
+            host.update_capture();
+            let _ = input::take();
+            input::clear_keys();
+            host.nav.shift = false;
+            host.nav.esc_down = false;
+            host.nav.close_keys_down = [false; 4];
+
+            // Pressing Esc and Shift+Tab on Monitor 0 updates global KEYS_DOWN, but must
+            // never dismiss Pane 1's Compact Overlay on Monitor 1.
+            assert!(!input::push_key_on(0, 0x1B, true));
+            assert!(!input::push_key_on(0, 0xA0, true));
+            assert!(!input::push_key_on(0, VK_TAB, true));
+            let pane_rect = Rect { left: 1920, top: 0, right: 2880, bottom: 1080 };
+            let (nav, _, _) = host.gather(1, pane_rect);
+            assert!(!nav.back, "Esc on Monitor 0 must not dismiss Monitor 1's Compact Overlay");
+            assert!(!nav.close, "Shift+Tab on Monitor 0 must not dismiss Monitor 1's Compact Overlay");
+            assert!(host.nav.esc_down && host.nav.close_keys_down == [true; 4]);
+
+            // Release Monitor 0 keys, then verify Monitor 1's own Esc and Shift+Tab still work.
+            assert!(!input::push_key_on(0, 0x1B, false));
+            assert!(!input::push_key_on(0, 0xA0, false));
+            assert!(!input::push_key_on(0, VK_TAB, false));
+            assert!(input::push_key_on(1, 0x1B, true));
+            let (nav, _, _) = host.gather(1, pane_rect);
+            assert!(nav.back, "monitor-scoped Esc on Monitor 1 still navigates back");
+            assert!(!nav.close);
+
+            assert!(input::push_key_on(1, 0xA0, true));
+            assert!(input::push_key_on(1, VK_TAB, true));
+            let (nav, _, _) = host.gather(1, pane_rect);
+            assert!(nav.close, "monitor-scoped Shift+Tab on Monitor 1 still closes Compact Overlay");
+        }
+
+        #[cfg(windows)]
+        {
+            host.focus = 0;
+            host.panes[0].visible = true;
+            host.profiles[1].keyboard = crate::launch::KbmDeviceBinding::Pinned(42);
+            host.update_capture();
+            let _ = input::take();
+            assert_eq!(input::local_fallback_monitor(), Some(0));
+            assert!(!input::allow_global_key_poll());
+            host.nav.shift = false;
+            host.nav.esc_down = false;
+            host.nav.close_keys_down = [false; 4];
+
+            let pane_rect = Rect { left: 0, top: 0, right: 1920, bottom: 1080 };
+            let (nav, _, _) = host.gather(0, pane_rect);
+            assert!(!nav.back && !nav.close);
+            assert!(host.nav.esc_down && host.nav.close_keys_down == [true; 4]);
+
+            // Monitor-scoped local fallback keys still dismiss the Compact Overlay.
+            input::push_local_key(0x1B, true);
+            let (nav, _, _) = host.gather(0, pane_rect);
+            assert!(nav.back, "local-fallback Esc still navigates back");
+
+            input::push_local_key(0x10, true);
+            input::push_local_key(VK_TAB, true);
+            let (nav, _, _) = host.gather(0, pane_rect);
+            assert!(nav.close, "local-fallback Shift+Tab still closes Compact Overlay");
+        }
+    }
+
+    /// While `ShellUi` is active on Monitor 0, `collect_open_triggers()` must skip global
+    /// shared-keyboard hotkey polling (draining any pending hit and latching `keys_down`
+    /// high) so pressing `Shift+Tab` to close `ShellUi` never opens a spurious Compact
+    /// Overlay for `self.focus` on Monitor 1.
+    #[test]
+    fn collect_open_triggers_skips_global_kbm_while_shell_active() {
+        let _guard = InputTestGuard::lock();
+        let mut host = multi_monitor_session();
+        host.focus = 1;
+        host.shell_ui.active = true;
+        host.shell_monitor = Some(0);
+        host.nav.keys_down = [false; 4];
+
+        #[cfg(unix)]
+        {
+            input::capture(false);
+            input::set_capture_monitor(None);
+            input::clear_keys();
+            input::watch_hotkeys(&[VK_TAB]);
+            assert!(!input::push_key_on(0, 0xA0, true));
+            assert!(!input::push_key_on(0, VK_TAB, true));
+        }
+
+        let opens = host.collect_open_triggers();
+        assert!(opens.is_empty(), "global Shift+Tab while ShellUi is open must not open Pane 1's overlay");
+        assert_eq!(host.nav.keys_down, [true; 4], "global hotkey latches stay high while ShellUi is active");
+        assert_eq!(input::take_hotkey(), None, "pending global hotkey hit is drained while ShellUi is active");
     }

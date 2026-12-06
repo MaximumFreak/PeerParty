@@ -178,11 +178,19 @@ pub(crate) fn local_fallback_monitor() -> Option<usize> {
     (m != usize::MAX).then_some(m)
 }
 
+/// Whether global keyboard state may be polled via `GetAsyncKeyState` alongside the hook queue.
+/// Disabled while local compositor `WM_*` fallback is active (pinned KB/M on another monitor)
+/// so keys pressed on another monitor's keyboard never leak into `ShellUi`, `LayoutStudio`,
+/// or a Compact Overlay.
+pub(crate) fn allow_global_key_poll() -> bool {
+    local_fallback_monitor().is_none()
+}
+
 /// Whether `Esc` should be polled globally via `GetAsyncKeyState` alongside the hook queue.
 /// Disabled while local compositor `WM_*` fallback is active (pinned KB/M on another monitor)
 /// so pressing `Esc` on another monitor's keyboard never dismisses `ShellUi` or `LayoutStudio`.
 pub(crate) fn global_esc_down() -> bool {
-    local_fallback_monitor().is_none() && super::desktop::key_down(0x1B)
+    allow_global_key_poll() && super::desktop::key_down(0x1B)
 }
 
 /// Enqueues a mouse/wheel event from the compositor window's local `WM_*` fallback path.
@@ -517,12 +525,17 @@ mod tests {
             prev_mon: LOCAL_FALLBACK_MON.load(Ordering::Acquire),
         };
 
+        set_local_fallback_monitor(None);
+        assert!(allow_global_key_poll());
+
         set_local_fallback_monitor(Some(0));
         assert_eq!(local_fallback_monitor(), Some(0));
+        assert!(!allow_global_key_poll());
         assert!(!global_esc_down());
 
         // Global capture (`ON = true`) takes precedence over local fallback.
         ON.store(true, Ordering::Release);
         assert_eq!(local_fallback_monitor(), None);
+        assert!(allow_global_key_poll());
     }
 }
