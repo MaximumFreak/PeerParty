@@ -578,11 +578,13 @@ impl Blitter {
     /// into its destination, and the target left in `final_layout`. Returns the panes drawn.
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn record(&mut self, target: u64, size: (u32, u32), layout: u32, final_layout: u32, panes: &[BlitPane]) -> Vec<usize> {
-        self.record_with_overlay(target, size, layout, final_layout, panes, None)
+        self.record_with_overlay(target, size, layout, final_layout, panes, None, false)
     }
 
     /// Same as `record`, plus optional premultiplied RGBA8 UI overlay (`OverlayPixels`)
     /// alpha-composited on top of all panes (enabling Layout Studio & Overlay on Linux/SteamOS).
+    /// When `target_is_rgba` is true (`VK_FORMAT_R8G8B8A8_UNORM`), the CPU staging buffer is
+    /// swizzled from BGRA to RGBA before `vkCmdCopyBufferToImage`.
     pub fn record_with_overlay(
         &mut self,
         target: u64,
@@ -591,6 +593,7 @@ impl Blitter {
         final_layout: u32,
         panes: &[BlitPane],
         overlay: Option<&OverlayPixels>,
+        target_is_rgba: bool,
     ) -> Vec<usize> {
         let mut drawn = Vec::new();
         for (i, pane) in panes.iter().enumerate() {
@@ -627,6 +630,9 @@ impl Blitter {
             }
             if let Some(ov) = valid_ov {
                 blend_overlay_rgba_over_bgra(ov, dst, size.0 as usize, size.1 as usize);
+            }
+            if target_is_rgba {
+                swizzle_bgra_to_rgba_in_place(dst);
             }
 
             let fx = &self.fx;
@@ -868,11 +874,24 @@ fn blend_overlay_rgba_over_bgra(ov: &OverlayPixels, dst: &mut [u8], dw: usize, d
     }
 }
 
+fn swizzle_bgra_to_rgba_in_place(pixels: &mut [u8]) {
+    for px in pixels.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use peerparty_protocol::frame_ring::{pixels_size, slot_bytes};
     use peerparty_protocol::ipc::SurfaceMsg;
+
+    #[test]
+    fn swizzle_bgra_to_rgba_swaps_red_and_blue_channels() {
+        let mut buf = vec![10, 20, 30, 255, 200, 100, 50, 128];
+        swizzle_bgra_to_rgba_in_place(&mut buf);
+        assert_eq!(buf, vec![30, 20, 10, 255, 50, 100, 200, 128]);
+    }
 
     /// A pixel file of `w x h` BGRA frames whose slot 2 is `color`, mapped.
     fn frames(dir: &std::path::Path, w: u32, h: u32, color: [u8; 4], format: u32, color_space: u32) -> Arc<PixelFrames> {

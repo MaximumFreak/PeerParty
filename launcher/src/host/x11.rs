@@ -209,6 +209,7 @@ fn is_peer_xid(win: Window) -> bool {
 
 const NOTIFY_GRAB: c_int = 1;
 const NOTIFY_UNGRAB: c_int = 2;
+const NOTIFY_POINTER: c_int = 5;
 
 /// Non-fatal Xlib error handler so querying transient foreign XIDs (e.g. closing popups
 /// during `XQueryTree`) returns `0` cleanly instead of triggering libX11's `exit(1)`.
@@ -246,6 +247,13 @@ fn create_blank_cursor(x: &X, dpy: *mut Display, win: Window) -> Cursor {
 /// triggered by WM/compositor grabs that should not wipe held keys.
 fn should_ignore_focus_out_mode(mode: c_int) -> bool {
     mode == NOTIFY_GRAB || mode == NOTIFY_UNGRAB
+}
+
+/// Returns true for X11 `FocusIn` events that do not represent a genuine keyboard focus
+/// transition (`NotifyGrab` / `NotifyUngrab` / `NotifyPointer`), preventing hover or
+/// transient WM grabs from falsely marking PeerParty as foreground in Desktop Mode.
+fn should_ignore_focus_in(mode: c_int, detail: c_int) -> bool {
+    mode == NOTIFY_GRAB || mode == NOTIFY_UNGRAB || detail == NOTIFY_POINTER
 }
 
 /// Resolves whether `focus_win` is a PeerParty compositor window, a child of one,
@@ -662,6 +670,8 @@ struct Swap {
     rendered: Vec<u64>,
     acquired: u64,
     size: (u32, u32),
+    /// True when the swap chain fell back to `VK_FORMAT_R8G8B8A8_UNORM` (37) instead of BGRA.
+    is_rgba: bool,
 }
 
 struct SwapFns {
@@ -810,7 +820,7 @@ fn make_swap(b: &Blitter, f: &SwapFns, surface: u64, size: (u32, u32), sync_inte
         s
     };
     let rendered = images.iter().map(|_| sem()).collect();
-    Some(Swap { swap, images, rendered, acquired: sem(), size: extent })
+    Some(Swap { swap, images, rendered, acquired: sem(), size: extent, is_rgba: format[0] == 37 })
 }
 
 fn drop_swap(b: &Blitter, f: &SwapFns, s: Swap) {
@@ -1032,10 +1042,12 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                     if down {
                         last_mouse_at = Instant::now();
                     }
+                    let bnd = *lock(&shared.bounds);
+                    let (abs_x, abs_y) = (bnd.x.saturating_add(cx), bnd.y.saturating_add(cy));
+                    super::unix::input::record_cursor_pos(abs_x, abs_y);
                     let accept_ptr = super::unix::input::accepts_pointer_from(monitor);
                     if accept_ptr {
-                        let bnd = *lock(&shared.bounds);
-                        super::unix::input::push_pos(bnd.x.saturating_add(cx), bnd.y.saturating_add(cy));
+                        super::unix::input::push_pos(abs_x, abs_y);
                     }
                     match btn {
                         1 => {
@@ -1055,13 +1067,18 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                 MOTION_NOTIFY => {
                     last_mouse_at = Instant::now();
                     let ev = unsafe { &*(event.as_ptr().cast::<XMotionEvent>()) };
+                    let bnd = *lock(&shared.bounds);
+                    let (abs_x, abs_y) = (bnd.x.saturating_add(ev.x), bnd.y.saturating_add(ev.y));
+                    super::unix::input::record_cursor_pos(abs_x, abs_y);
                     if super::unix::input::accepts_pointer_from(monitor) {
-                        let bnd = *lock(&shared.bounds);
-                        super::unix::input::push_pos(bnd.x.saturating_add(ev.x), bnd.y.saturating_add(ev.y));
+                        super::unix::input::push_pos(abs_x, abs_y);
                     }
                 }
                 FOCUS_IN => {
-                    PEER_FOCUSED.store(true, Ordering::Release);
+                    let ev = unsafe { &*(event.as_ptr().cast::<XFocusChangeEvent>()) };
+                    if !should_ignore_focus_in(ev.mode, ev.detail) {
+                        PEER_FOCUSED.store(true, Ordering::Release);
+                    }
                 }
                 FOCUS_OUT => {
                     let ev = unsafe { &*(event.as_ptr().cast::<XFocusChangeEvent>()) };
@@ -1258,7 +1275,7 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
             })
             .collect();
         let target = s.images[index as usize];
-        let drawn = b.record_with_overlay(target, s.size, UNDEFINED, PRESENT_SRC, &panes, cur_overlay.as_deref());
+        let drawn = b.record_with_overlay(target, s.size, UNDEFINED, PRESENT_SRC, &panes, cur_overlay.as_deref(), s.is_rgba);
         let rendered = s.rendered[index as usize];
         if !b.submit(s.acquired, rendered) {
             continue;
@@ -1326,6 +1343,15 @@ mod tests {
         assert!(should_ignore_focus_out_mode(NOTIFY_GRAB));
         assert!(should_ignore_focus_out_mode(NOTIFY_UNGRAB));
         assert!(!should_ignore_focus_out_mode(3)); // NotifyWhileGrabbed
+    }
+
+    #[test]
+    fn focus_in_ignores_transient_grabs_and_pointer_detail() {
+        assert!(!should_ignore_focus_in(0, 0)); // NotifyNormal + NotifyAncestor
+        assert!(!should_ignore_focus_in(0, 3)); // NotifyNormal + NotifyNonlinear
+        assert!(should_ignore_focus_in(NOTIFY_GRAB, 0));
+        assert!(should_ignore_focus_in(NOTIFY_UNGRAB, 0));
+        assert!(should_ignore_focus_in(0, NOTIFY_POINTER));
     }
 
     #[test]

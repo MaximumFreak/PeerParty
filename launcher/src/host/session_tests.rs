@@ -468,3 +468,46 @@
         assert_eq!(host.monitor_overlay_owner.get(1).copied().flatten(), None);
         assert!(host.panes[1].render.dirty, "moved pane should redraw its Compact Overlay on Monitor 0");
     }
+
+    /// Global Linux `Xft.dpi` from a docked 4K TV (200%) must clamp on a 1280×800 Steam Deck
+    /// screen so `ShellUi` retains >= 640 logical pixels of vertical room, while preserving
+    /// full 2.0x on the 4K TV, handheld couch zoom, and explicit `PEERPARTY_UI_SCALE`.
+    #[test]
+    fn unix_shell_dpi_scale_clamps_global_dpi_on_small_docked_display() {
+        let tv_4k = MonitorBounds { x: 1280, y: 0, width: 3840, height: 2160, dpi: 192 };
+        let deck_docked = MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 192 };
+        let deck_handheld = MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 96 };
+
+        assert!((SessionHost::unix_shell_dpi_scale(tv_4k, false, None) - 2.0).abs() < 1e-4);
+        assert!((SessionHost::unix_shell_dpi_scale(deck_docked, false, None) - 1.25).abs() < 1e-4);
+        assert!((SessionHost::unix_shell_dpi_scale(deck_handheld, true, None) - 1.08).abs() < 1e-4);
+        assert!((SessionHost::unix_shell_dpi_scale(deck_docked, false, Some("1.5")) - 1.5).abs() < 1e-4);
+    }
+
+    /// When monitor reconciliation drops/recreates a secondary output after a bounds shift,
+    /// `reset_recreated_monitor_overlays()` clears that monitor's overlay owner and
+    /// `shell_last_gpu_mon` and dirties active panes so the new GPU gets a fresh font atlas.
+    #[test]
+    fn reset_recreated_monitor_overlays_clears_stale_owner_and_dirties_overlays() {
+        let mut host = multi_monitor_session();
+        host.set_monitor_overlay_owner(0, Some(OverlayOwner::Shell));
+        host.set_monitor_overlay_owner(1, Some(OverlayOwner::Pane(1)));
+        host.shell_last_gpu_mon = Some(1);
+        host.panes[1].visible = true;
+        host.panes[1].render.dirty = false;
+
+        // Shift Monitor 1's origin (e.g., Monitor 0 resolution changed from 1920 to 2560).
+        let shifted = vec![
+            MonitorBounds { x: 0, y: 0, width: 2560, height: 1440, dpi: 96 },
+            MonitorBounds { x: 2560, y: 0, width: 1920, height: 1080, dpi: 96 },
+        ];
+        assert!(host.compositor.as_mut().unwrap().reconcile_monitors(shifted));
+        let recreated = host.compositor.as_mut().unwrap().take_recreated_outputs();
+        assert!(recreated.contains(&1), "shifted secondary monitor should be marked recreated: {recreated:?}");
+
+        host.reset_recreated_monitor_overlays(&recreated, 2);
+        assert_eq!(host.monitor_overlay_owner[1], None);
+        assert_eq!(host.shell_last_gpu_mon, None);
+        assert!(host.panes[1].render.dirty, "open Compact Overlay on recreated monitor must re-upload snapshot");
+        assert_eq!(host.monitor_overlay_owner[0], Some(OverlayOwner::Shell), "unrecreated Monitor 0 owner stays intact");
+    }

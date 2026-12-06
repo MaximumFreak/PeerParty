@@ -95,6 +95,9 @@ pub struct CompositorWindow {
     /// When the zoom-out shell on `stage_host_monitor` previews/edits another monitor `m`,
     /// `stage_host_monitor` temporarily composites `m`'s live panes into its stage viewport.
     stage_monitor: Option<usize>,
+    /// Monitor indices whose output window was dropped/recreated during
+    /// `reconcile_monitors()` so `SessionHost` can clear stale overlay/texture ownership.
+    recreated_outputs: Vec<usize>,
     #[cfg(windows)]
     outputs: Vec<Option<win::HostWindow>>,
     #[cfg(windows)]
@@ -144,6 +147,7 @@ impl CompositorWindow {
             shell_host_monitor: None,
             stage_host_monitor: None,
             stage_monitor: None,
+            recreated_outputs: Vec::new(),
             #[cfg(windows)]
             outputs: (0..n_mon).map(|_| None).collect(),
             #[cfg(windows)]
@@ -488,6 +492,9 @@ impl CompositorWindow {
                     #[cfg(unix)]
                     {
                         self.outputs[0] = None;
+                        if !self.recreated_outputs.contains(&0) {
+                            self.recreated_outputs.push(0);
+                        }
                         for owner in &mut self.pane_owner {
                             if *owner == Some(0) {
                                 *owner = None;
@@ -514,6 +521,9 @@ impl CompositorWindow {
                     }
                 }
                 self.outputs[m] = None;
+                if !self.recreated_outputs.contains(&m) {
+                    self.recreated_outputs.push(m);
+                }
             }
         }
         if self.outputs.len() > new_len {
@@ -522,6 +532,13 @@ impl CompositorWindow {
         self.recompute();
         self.sync_outputs();
         true
+    }
+
+    /// Drains monitor indices whose output window was dropped/recreated during monitor
+    /// reconciliation so `SessionHost` can reset per-monitor overlay ownership and force
+    /// a fresh font-atlas / texture snapshot on the new `Gpu` or `LinuxWindow`.
+    pub fn take_recreated_outputs(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.recreated_outputs)
     }
 
     /// Pins (or unpins) the monitor currently hosting `ShellUi` so moving its last pane

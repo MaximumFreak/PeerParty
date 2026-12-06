@@ -128,8 +128,10 @@ fn current_cursor_rel_to(mon: MonitorBounds) -> Option<(i32, i32)> {
     }
     #[cfg(not(windows))]
     {
-        let _ = mon;
-        None
+        let (x, y) = unix::input::last_cursor_pos()?;
+        let right = mon.x.saturating_add(i32::try_from(mon.width).unwrap_or(i32::MAX));
+        let bottom = mon.y.saturating_add(i32::try_from(mon.height).unwrap_or(i32::MAX));
+        (x >= mon.x && x < right && y >= mon.y && y < bottom).then_some((x - mon.x, y - mon.y))
     }
 }
 

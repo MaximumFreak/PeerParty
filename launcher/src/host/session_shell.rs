@@ -98,6 +98,21 @@ impl SessionHost {
         self.shell_ui.is_visible() || self.layout_studio.active
     }
 
+    /// Computes Unix/SteamOS `ShellUi` DPI scale for `mon`. Linux X11 exposes a single
+    /// global `Xft.dpi` across monitors, so when `PEERPARTY_UI_SCALE` is unset we clamp
+    /// the global DPI factor by `mon.height / 640` (`1.0..=2.5`) so a docked 4K TV at
+    /// 200% KDE scale never overflows a 1280×800 Steam Deck internal screen.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(super) fn unix_shell_dpi_scale(mon: MonitorBounds, couch: bool, env_scale: Option<&str>) -> f32 {
+        let couch_zoom = crate::ui::handheld_zoom_for(couch, mon.width as f32, env_scale);
+        if env_scale.is_some_and(|s| s.trim().parse::<f32>().is_ok_and(f32::is_finite)) {
+            return couch_zoom;
+        }
+        let max_for_height = (mon.height as f32 / 640.0).clamp(1.0, 2.5);
+        let dpi_scale = ((mon.dpi.max(96) as f32) / 96.0).min(max_for_height);
+        dpi_scale.max(couch_zoom)
+    }
+
     /// Computes monitor DPI scale for `mon_idx` matching `shell_win.rs` (`dpi / 96.0`) so
     /// launching, retargeting across monitors, and closing a session have zero UI scale jump.
     pub(super) fn shell_dpi_scale(&self, mon_idx: usize, mon: MonitorBounds) -> f32 {
@@ -117,12 +132,7 @@ impl SessionHost {
             let _ = mon_idx;
             let env_scale = std::env::var("PEERPARTY_UI_SCALE").ok();
             let couch = crate::ui::want_couch_fullscreen();
-            let couch_zoom = crate::ui::handheld_zoom_for(couch, mon.width as f32, env_scale.as_deref());
-            if env_scale.as_deref().is_some_and(|s| s.trim().parse::<f32>().is_ok_and(f32::is_finite)) {
-                couch_zoom
-            } else {
-                ((mon.dpi.max(96) as f32) / 96.0).max(couch_zoom)
-            }
+            Self::unix_shell_dpi_scale(mon, couch, env_scale.as_deref())
         }
     }
 
