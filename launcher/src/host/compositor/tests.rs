@@ -620,9 +620,28 @@
         assert_eq!((p1.dest_x, p1.dest_y, p1.dest_w, p1.dest_h), (1280, 0, 1920, 1080));
         assert_eq!(p1.flags, POINTER_LIVE_OS);
 
-        // Desktop cursor on Monitor 1 at (1280 + 400, 300) maps to (400, 300) in Pane 1.
+        // Desktop cursor on Monitor 1 at (1280 + 400, 300) maps to screen coords (1680, 300)
+        // for Pane 1 (positioned at screen_pane(1) = (1280, 0)), matching Proton's GetWindowRect.
         crate::host::unix::input::record_cursor_pos(1680, 300);
-        assert_eq!(c.cursor_screen(1), Some((400, 300)));
+        assert_eq!(c.cursor_screen(1), Some((1680, 300)));
         // Out-of-bounds desktop cursor for Monitor 0 clamps cleanly to Monitor 0's right edge.
         assert_eq!(c.cursor_screen(0), Some((1279, 300)));
+
+        // Single-monitor horizontal split: Pane 1 sits at screen_pane(1) = (960, 0),
+        // so desktop cursor (1200, 300) maps to screen coords (1200, 300) rather than
+        // client-relative (240, 300).
+        let split = CompositorWindow::new_multi(
+            LayoutPreset::Horizontal,
+            vec![MonitorBounds { x: 0, y: 0, width: 1920, height: 1080, dpi: 96 }],
+            2,
+        );
+        crate::host::unix::input::record_cursor_pos(1200, 300);
+        assert_eq!(split.cursor_screen(1), Some((1200, 300)));
+        assert_eq!(split.cursor_screen(0), Some((959, 300)));
+
+        // Negative-origin secondary monitor (placed left of Monitor 0) preserves signed screen coords.
+        let left_m1 = MonitorBounds { x: -1280, y: 0, width: 1280, height: 800, dpi: 96 };
+        let neg = CompositorWindow::new_multi(LayoutPreset::MultiMonitor, vec![m0, left_m1], 2);
+        crate::host::unix::input::record_cursor_pos(-900, 200);
+        assert_eq!(neg.cursor_screen(1), Some((-900, 200)));
     }

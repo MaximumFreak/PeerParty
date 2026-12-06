@@ -741,7 +741,7 @@ const XA_WM_SIZE_HINTS: Atom = 41;
 /// keyboards/mice are unreadable).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ForwardedInput {
-    Key { vk: u8, down: bool },
+    Key { monitor: usize, vk: u8, down: bool },
     MouseMove { monitor: usize, dx: i32, dy: i32 },
     MouseButton { monitor: usize, cx: i32, cy: i32, bit: u32, down: bool },
     MouseWheel { monitor: usize, delta: i32 },
@@ -772,6 +772,22 @@ fn push_forwarded(ev: ForwardedInput) {
 /// Drains queued X11 game input events across all monitor compositor windows.
 pub fn drain_input() -> Vec<ForwardedInput> {
     std::mem::take(&mut *lock(&FORWARDED))
+}
+
+/// Discards queued X11 game input events belonging to `mon` (or all monitors when `None`),
+/// preserving unblocked monitors' queued fallback input while UI capture is active elsewhere.
+pub fn discard_input_for_monitor(mon: Option<usize>) {
+    let mut q = lock(&FORWARDED);
+    match mon {
+        None => q.clear(),
+        Some(target) => q.retain(|ev| match *ev {
+            ForwardedInput::Key { monitor, .. }
+            | ForwardedInput::MouseMove { monitor, .. }
+            | ForwardedInput::MouseButton { monitor, .. }
+            | ForwardedInput::MouseWheel { monitor, .. } => monitor != target,
+            ForwardedInput::ReleaseAll => true,
+        }),
+    }
 }
 
 /// Translates an X11 keysym to a Windows Virtual-Key code (`VK_*`) understood by `host/mod.rs`,
@@ -1599,10 +1615,9 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                         let sym = unsafe { lookup(&mut event, 0) };
                         if let Some(vk) = keysym_to_vk(sym) {
                             let down = kind == KEY_PRESS;
-                            let captured = super::unix::input::is_captured();
-                            super::unix::input::push_key(vk, down);
-                            if !captured && vk <= 0xFF {
-                                push_forwarded(ForwardedInput::Key { vk: vk as u8, down });
+                            let captured_here = super::unix::input::push_key_on(monitor, vk, down);
+                            if !captured_here && vk <= 0xFF {
+                                push_forwarded(ForwardedInput::Key { monitor, vk: vk as u8, down });
                             }
                         }
                     }
@@ -1618,59 +1633,54 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                     let bnd = *lock(&shared.bounds);
                     let (abs_x, abs_y) = (bnd.x.saturating_add(cx), bnd.y.saturating_add(cy));
                     super::unix::input::record_cursor_pos(abs_x, abs_y);
-                    let captured = super::unix::input::is_captured();
-                    let accept_ptr = super::unix::input::accepts_pointer_from(monitor);
-                    if accept_ptr {
+                    let captured_here = super::unix::input::is_captured_on(monitor);
+                    if captured_here {
                         super::unix::input::push_pos(abs_x, abs_y);
                     }
                     match btn {
                         1 => {
-                            if down && !captured {
+                            if down && !captured_here {
                                 *lock(&shared.click) = Some((cx, cy));
                             }
-                            if accept_ptr {
+                            if captured_here {
                                 super::unix::input::push_button(true, down);
-                            }
-                            if !captured {
+                            } else {
                                 push_forwarded(ForwardedInput::MouseButton { monitor, cx, cy, bit: MOUSE_LEFT, down });
                             }
                         }
                         2 => {
-                            if !captured {
+                            if !captured_here {
                                 push_forwarded(ForwardedInput::MouseButton { monitor, cx, cy, bit: MOUSE_MIDDLE, down });
                             }
                         }
                         3 => {
-                            if accept_ptr {
+                            if captured_here {
                                 super::unix::input::push_button(false, down);
-                            }
-                            if !captured {
+                            } else {
                                 push_forwarded(ForwardedInput::MouseButton { monitor, cx, cy, bit: MOUSE_RIGHT, down });
                             }
                         }
                         4 if down => {
-                            if accept_ptr {
+                            if captured_here {
                                 super::unix::input::push_wheel(1.0);
-                            }
-                            if !captured {
+                            } else {
                                 push_forwarded(ForwardedInput::MouseWheel { monitor, delta: 120 });
                             }
                         }
                         5 if down => {
-                            if accept_ptr {
+                            if captured_here {
                                 super::unix::input::push_wheel(-1.0);
-                            }
-                            if !captured {
+                            } else {
                                 push_forwarded(ForwardedInput::MouseWheel { monitor, delta: -120 });
                             }
                         }
                         8 => {
-                            if !captured {
+                            if !captured_here {
                                 push_forwarded(ForwardedInput::MouseButton { monitor, cx, cy, bit: MOUSE_X1, down });
                             }
                         }
                         9 => {
-                            if !captured {
+                            if !captured_here {
                                 push_forwarded(ForwardedInput::MouseButton { monitor, cx, cy, bit: MOUSE_X2, down });
                             }
                         }
@@ -1687,11 +1697,10 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                     let bnd = *lock(&shared.bounds);
                     let (abs_x, abs_y) = (bnd.x.saturating_add(ev.x), bnd.y.saturating_add(ev.y));
                     super::unix::input::record_cursor_pos(abs_x, abs_y);
-                    let captured = super::unix::input::is_captured();
-                    if super::unix::input::accepts_pointer_from(monitor) {
+                    let captured_here = super::unix::input::is_captured_on(monitor);
+                    if captured_here {
                         super::unix::input::push_pos(abs_x, abs_y);
-                    }
-                    if !captured && (dx != 0 || dy != 0) {
+                    } else if dx != 0 || dy != 0 {
                         push_forwarded(ForwardedInput::MouseMove { monitor, dx, dy });
                     }
                 }
@@ -2469,5 +2478,44 @@ mod tests {
                 ForwardedInput::MouseMove { monitor: 0, dx: 3, dy: 1 },
             ]
         );
+    }
+
+    #[test]
+    fn capture_scoping_preserves_unblocked_monitor_x11_fallback_forwarding() {
+        let _guard = crate::host::unix::input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = drain_input();
+        crate::host::unix::input::capture(false);
+        crate::host::unix::input::set_capture_monitor(Some(1));
+
+        // Queue fallback events for both monitors before capture starts on Monitor 1.
+        push_forwarded(ForwardedInput::Key { monitor: 0, vk: b'W', down: true });
+        push_forwarded(ForwardedInput::MouseMove { monitor: 0, dx: 5, dy: -2 });
+        push_forwarded(ForwardedInput::Key { monitor: 1, vk: b'A', down: true });
+        push_forwarded(ForwardedInput::MouseButton { monitor: 1, cx: 10, cy: 20, bit: MOUSE_LEFT, down: true });
+
+        // Starting capture on Monitor 1 drops Monitor 1's queued events while keeping Monitor 0's.
+        crate::host::unix::input::capture(true);
+        assert_eq!(
+            drain_input(),
+            vec![
+                ForwardedInput::Key { monitor: 0, vk: b'W', down: true },
+                ForwardedInput::MouseMove { monitor: 0, dx: 5, dy: -2 },
+            ]
+        );
+
+        // Live routing decisions while Monitor 1 is captured: Monitor 0 forwards, Monitor 1 is captured.
+        assert!(!crate::host::unix::input::is_captured_on(0));
+        assert!(crate::host::unix::input::is_captured_on(1));
+        assert!(!crate::host::unix::input::push_key_on(0, u32::from(b'D'), true));
+        assert!(crate::host::unix::input::push_key_on(1, 0x1B, true));
+
+        // Tearing down monitor-scoped capture must not discard unblocked Monitor 0's queued input.
+        push_forwarded(ForwardedInput::Key { monitor: 0, vk: b'D', down: true });
+        crate::host::unix::input::capture(false);
+        assert_eq!(
+            drain_input(),
+            vec![ForwardedInput::Key { monitor: 0, vk: b'D', down: true }]
+        );
+        let _ = crate::host::unix::input::take();
     }
 }
