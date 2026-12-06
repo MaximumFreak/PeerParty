@@ -560,6 +560,10 @@ pub struct WindowPlace {
     pub w: f32,
     pub h: f32,
     pub maximized: bool,
+    /// Monitor DPI recorded when `x/y/w/h` were saved (used on mixed-DPI Windows setups
+    /// so logical coordinates restore unambiguously onto the exact monitor they came from).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dpi: Option<u32>,
 }
 
 /// `Settings::ui_version` now. 3: voice with strangers became off unless turned on; a

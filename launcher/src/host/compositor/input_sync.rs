@@ -29,27 +29,47 @@ impl CompositorWindow {
         self.take_click_with_monitor().map(|(_, x, y)| (x, y))
     }
 
-    /// Picks up any output window's resize/move/DPI changes. Returns whether panes changed.
+    /// Picks up any output window's resize/move/DPI changes and runtime monitor hotplug
+    /// or dock/undock topology changes. Returns whether panes or monitors changed.
     pub fn tick(&mut self) -> bool {
         let mut changed = false;
         #[cfg(windows)]
-        for m in 0..self.outputs.len() {
-            let resized = self.outputs[m].as_mut().and_then(|w| w.take_resized()).is_some();
-            if resized
-                && let Some(b) = self.outputs[m].as_ref().and_then(|w| w.client_bounds())
-                && b != self.monitors[m]
-            {
-                self.monitors[m] = b;
+        {
+            let mut display_changed = false;
+            for w in self.outputs.iter_mut().flatten() {
+                if w.take_display_changed() {
+                    display_changed = true;
+                }
+            }
+            if display_changed && self.open_windows && self.reconcile_monitors(super::MonitorBounds::all()) {
                 changed = true;
+            }
+            for m in 0..self.outputs.len() {
+                let resized = self.outputs[m].as_mut().and_then(|w| w.take_resized()).is_some();
+                if resized
+                    && let Some(b) = self.outputs[m].as_ref().and_then(|w| w.client_bounds())
+                    && b != self.monitors[m]
+                {
+                    self.monitors[m] = b;
+                    changed = true;
+                }
             }
         }
         #[cfg(unix)]
-        for m in 0..self.outputs.len() {
-            if let Some(b) = self.outputs[m].as_ref().filter(|w| w.take_resized()).map(|w| w.client_bounds())
-                && b != self.monitors[m]
-            {
-                self.monitors[m] = b;
-                changed = true;
+        {
+            if self.open_windows && self.last_monitor_poll.elapsed() >= std::time::Duration::from_secs(2) {
+                self.last_monitor_poll = std::time::Instant::now();
+                if self.reconcile_monitors(super::MonitorBounds::all()) {
+                    changed = true;
+                }
+            }
+            for m in 0..self.outputs.len() {
+                if let Some(b) = self.outputs[m].as_ref().filter(|w| w.take_resized()).map(|w| w.client_bounds())
+                    && b != self.monitors[m]
+                {
+                    self.monitors[m] = b;
+                    changed = true;
+                }
             }
         }
         if changed {
@@ -65,6 +85,7 @@ impl CompositorWindow {
         {
             let shown = self.display_panes();
             let any_visible = shown.iter().any(|p| p.width > 0 && p.height > 0);
+            let primary_minimized = self.outputs.first().and_then(Option::as_ref).is_some_and(|w| w.is_minimized());
             for m in 0..self.outputs.len() {
                 if self.outputs[m].is_none() {
                     continue;
@@ -77,6 +98,9 @@ impl CompositorWindow {
                     .collect();
                 let bounds = self.monitors[m];
                 let w = self.outputs[m].as_mut().expect("checked");
+                if m > 0 {
+                    w.set_parent_minimized(primary_minimized);
+                }
                 if let Some(gpu) = &w.gpu {
                     gpu.set_session_any_visible(any_visible);
                 }
@@ -497,7 +521,10 @@ impl CompositorWindow {
                         if on_display {
                             let (ring, frames) = self.cached_pixels.get(i).cloned().unwrap_or((None, None));
                             w.set_preview_pixels(i, frames, ring);
-                        } else if !on_this {
+                        } else {
+                            // Clear non-displayed panes (including `on_this` panes moved onto
+                            // `stage_host_monitor` while previewing another monitor) so they
+                            // don't sit with `preview == false` + `HIDDEN` and trigger `FLAG_HIDDEN`.
                             w.set_preview_pixels(i, None, None);
                         }
                     } else if on_this {

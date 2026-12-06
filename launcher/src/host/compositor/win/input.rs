@@ -124,9 +124,14 @@ pub(crate) unsafe fn handle_session_msg(h: HWND, m: u32, w: WPARAM, l: LPARAM, w
                 d.resized.store(true, Ordering::Release);
             }
         }
-        WM_MOVE | WM_DPICHANGED | WM_DISPLAYCHANGE => {
+        WM_MOVE | WM_DPICHANGED => {
             if let Some(d) = wd {
                 d.resized.store(true, Ordering::Release);
+            }
+        }
+        WM_DISPLAYCHANGE => {
+            if let Some(d) = wd {
+                d.display_changed.store(true, Ordering::Release);
             }
         }
         WM_KILLFOCUS => {

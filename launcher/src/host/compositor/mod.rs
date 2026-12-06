@@ -101,6 +101,8 @@ pub struct CompositorWindow {
     outputs: Vec<Option<crate::host::x11::LinuxWindow>>,
     #[cfg(unix)]
     cached_pixels: Vec<(Option<Arc<crate::host::ring::RingBlock>>, Option<Arc<crate::host::ring::PixelFrames>>)>,
+    #[cfg(unix)]
+    last_monitor_poll: std::time::Instant,
 }
 
 impl CompositorWindow {
@@ -146,6 +148,8 @@ impl CompositorWindow {
             outputs: (0..n_mon).map(|_| None).collect(),
             #[cfg(unix)]
             cached_pixels: Vec::new(),
+            #[cfg(unix)]
+            last_monitor_poll: std::time::Instant::now(),
         };
         c.recompute();
         c
@@ -286,7 +290,11 @@ impl CompositorWindow {
         for w in self.outputs.iter_mut().flatten() {
             w.set_sync_interval(interval);
         }
-        #[cfg(not(windows))]
+        #[cfg(unix)]
+        for w in self.outputs.iter().flatten() {
+            w.set_sync_interval(interval);
+        }
+        #[cfg(not(any(windows, unix)))]
         let _ = interval;
     }
 
@@ -382,6 +390,7 @@ impl CompositorWindow {
                 {
                     let w = crate::host::x11::LinuxWindow::open(self.monitors[m], &self.title);
                     if let Some(win) = &w {
+                        win.set_sync_interval(self.sync_interval);
                         let b = win.client_bounds();
                         if b != self.monitors[m] {
                             self.monitors[m] = b;
@@ -402,6 +411,110 @@ impl CompositorWindow {
         if bounds_changed {
             self.recompute();
         }
+    }
+
+    /// Reconciles the session's monitor list against a freshly enumerated display topology
+    /// (hotplug, Steam Deck dock/undock, or resolution change). Preserves Monitor 0's anchor
+    /// identity when still connected, rescues and re-tiles panes stranded on disconnected
+    /// monitors onto Monitor 0, and closes vanished secondary outputs cleanly.
+    pub fn reconcile_monitors(&mut self, mut fresh: Vec<MonitorBounds>) -> bool {
+        if fresh.is_empty() {
+            return false;
+        }
+        // Keep the session's anchor monitor at index 0 if it is still connected.
+        if let Some(anchor) = self.monitors.first().copied() {
+            let pos = fresh.iter().position(|&m| m == anchor).or_else(|| fresh.iter().position(|m| m.x == anchor.x && m.y == anchor.y));
+            if let Some(idx) = pos
+                && idx > 0
+            {
+                let m = fresh.remove(idx);
+                fresh.insert(0, m);
+            }
+        }
+        if fresh == self.monitors {
+            return false;
+        }
+        let old_monitors = std::mem::replace(&mut self.monitors, fresh);
+        let new_len = self.monitors.len();
+        // Rescue any custom slots whose monitor vanished, and re-tile Monitor 0 so rescued
+        // panes never stack invisibly on top of Monitor 0's existing panes.
+        if let LayoutPreset::Slots(ref mut slots) = self.layout {
+            let mut rescued = false;
+            for s in slots.iter_mut() {
+                if usize::from(s.monitor) >= new_len {
+                    s.monitor = 0;
+                    rescued = true;
+                }
+            }
+            if rescued {
+                let on_zero: Vec<usize> = slots.iter().enumerate().filter_map(|(i, s)| (s.monitor == 0).then_some(i)).collect();
+                let preset = match on_zero.len() {
+                    0 | 1 => LayoutPreset::Single,
+                    2 => LayoutPreset::Horizontal,
+                    _ => LayoutPreset::Grid2x2,
+                };
+                let tiled = preset.to_slots_for(on_zero.len(), 1);
+                for (idx, tile) in on_zero.into_iter().zip(tiled) {
+                    slots[idx].rect = tile.rect;
+                }
+            }
+        }
+        if self.shell_host_monitor.is_some_and(|m| m >= new_len) {
+            self.shell_host_monitor = None;
+        }
+        if self.stage_host_monitor.is_some_and(|m| m >= new_len) {
+            self.stage_host_monitor = None;
+        }
+        if self.stage_monitor.is_some_and(|m| m >= new_len) {
+            self.stage_monitor = Some(0);
+        }
+        // Reposition Monitor 0 if its bounds changed, and close/reopen any secondary output
+        // that vanished or shifted onto a different physical monitor so no window is stranded.
+        for m in 0..self.outputs.len() {
+            let bounds_shifted = old_monitors.get(m) != self.monitors.get(m);
+            if m == 0 {
+                if bounds_shifted && self.outputs[0].is_some() {
+                    #[cfg(windows)]
+                    if let Some(w) = self.outputs[0].as_mut() {
+                        w.move_to_bounds(self.monitors[0]);
+                    }
+                    #[cfg(unix)]
+                    {
+                        self.outputs[0] = None;
+                        for owner in &mut self.pane_owner {
+                            if *owner == Some(0) {
+                                *owner = None;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            if m >= new_len || bounds_shifted {
+                #[cfg(windows)]
+                if let Some(old_w) = self.outputs[m].as_mut() {
+                    for (i, owner) in self.pane_owner.iter_mut().enumerate() {
+                        if *owner == Some(m) {
+                            old_w.release_pane(i);
+                            *owner = None;
+                        }
+                    }
+                }
+                #[cfg(not(windows))]
+                for owner in &mut self.pane_owner {
+                    if *owner == Some(m) {
+                        *owner = None;
+                    }
+                }
+                self.outputs[m] = None;
+            }
+        }
+        if self.outputs.len() > new_len {
+            self.outputs.truncate(new_len);
+        }
+        self.recompute();
+        self.sync_outputs();
+        true
     }
 
     /// Pins (or unpins) the monitor currently hosting `ShellUi` so moving its last pane

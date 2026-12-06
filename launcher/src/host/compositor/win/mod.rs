@@ -121,6 +121,7 @@ fn in_dpi_of<T>(h: HWND, f: impl FnOnce() -> T) -> T {
 pub(crate) struct WindowData {
     monitor: usize,
     resized: AtomicBool,
+    display_changed: AtomicBool,
     close_requested: AtomicBool,
     click: AtomicU64,
     cursor_dirty: AtomicBool,
@@ -135,6 +136,7 @@ impl WindowData {
         WindowData {
             monitor,
             resized: AtomicBool::new(false),
+            display_changed: AtomicBool::new(false),
             close_requested: AtomicBool::new(false),
             click: AtomicU64::new(NO_CLICK),
             cursor_dirty: AtomicBool::new(false),
@@ -160,6 +162,10 @@ fn compositor_hwnds() -> &'static Mutex<Vec<usize>> {
 
 fn is_peer_compositor(hwnd: usize) -> bool {
     hwnd != 0 && compositor_hwnds().lock().is_ok_and(|list| list.contains(&hwnd))
+}
+
+fn primary_compositor_hwnd() -> Option<usize> {
+    compositor_hwnds().lock().ok().and_then(|list| list.first().copied()).filter(|&h| h != 0)
 }
 
 
@@ -202,6 +208,10 @@ pub struct HostWindow {
     /// True when `hwnd` and `gpu` are borrowed from `shell_win`'s single persistent
     /// window rather than owned/created by `create_for_monitor`.
     borrowed: bool,
+    /// True for secondary `WS_EX_TOOLWINDOW` monitor outputs (`m > 0`).
+    is_secondary: bool,
+    /// Mirror of Monitor 0's minimized state propagated into secondary outputs.
+    parent_minimized: bool,
     /// Heap-allocated per-window state stored in `GWLP_USERDATA` (or in `ShellState`
     /// when `borrowed == true`) and freed in `Drop`.
     wdata: *mut WindowData,
@@ -319,6 +329,8 @@ impl HostWindow {
         Some(HostWindow {
             hwnd,
             borrowed: true,
+            is_secondary: false,
+            parent_minimized: false,
             wdata,
             shown: Vec::new(),
             gpu,
@@ -427,6 +439,8 @@ impl HostWindow {
         Some(HostWindow {
             hwnd,
             borrowed: false,
+            is_secondary: secondary,
+            parent_minimized: false,
             wdata,
             shown: Vec::new(),
             gpu,
@@ -482,6 +496,32 @@ impl HostWindow {
     pub fn set_sync_interval(&mut self, interval: u8) {
         if let Some(gpu) = &self.gpu {
             gpu.set_sync_interval(interval);
+        }
+    }
+
+    pub fn take_display_changed(&mut self) -> bool {
+        self.data().display_changed.swap(false, Ordering::AcqRel)
+    }
+
+    pub fn is_minimized(&self) -> bool {
+        unsafe { IsIconic(self.hwnd) != 0 }
+    }
+
+    pub fn set_parent_minimized(&mut self, minimized: bool) {
+        self.parent_minimized = minimized;
+    }
+
+    pub fn move_to_bounds(&mut self, bounds: MonitorBounds) {
+        unsafe {
+            SetWindowPos(
+                self.hwnd,
+                HWND_TOP,
+                bounds.x,
+                bounds.y,
+                bounds.width.max(1) as i32,
+                bounds.height.max(1) as i32,
+                SWP_NOACTIVATE,
+            );
         }
     }
 

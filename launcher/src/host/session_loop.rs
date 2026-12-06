@@ -653,10 +653,35 @@ impl SessionHost {
     /// changed.
     pub(super) fn session_tick(&mut self) {
         let shell_on = self.shell_active();
-        let Some(c) = self.compositor.as_mut() else { return };
-        if c.tick() {
-            self.panes_stale = true;
+        let shell_mon_gone = {
+            let Some(c) = self.compositor.as_mut() else { return };
+            if c.tick() {
+                self.panes_stale = true;
+                let mon_count = c.monitors().len();
+                let max_mon = mon_count.saturating_sub(1);
+                let slots = c.slots().to_vec();
+                if shell_on && self.shell_monitor.is_some_and(|m| m >= mon_count) {
+                    true
+                } else {
+                    if self.shell_ui.is_visible() {
+                        self.shell_ui.studio.set_slots(slots.clone());
+                        self.shell_ui.studio.active_monitor = self.shell_ui.studio.active_monitor.min(max_mon);
+                    }
+                    if self.layout_studio.active {
+                        self.layout_studio.set_slots(slots);
+                        self.layout_studio.active_monitor = self.layout_studio.active_monitor.min(max_mon);
+                    }
+                    false
+                }
+            } else {
+                false
+            }
+        };
+        if shell_mon_gone {
+            self.finish_shell_close("monitor disconnected");
+            return;
         }
+        let Some(c) = self.compositor.as_mut() else { return };
         let window_close = c.take_close_requested();
         let close_all = CLOSE_ASKED.swap(false, std::sync::atomic::Ordering::AcqRel);
         if window_close || close_all {

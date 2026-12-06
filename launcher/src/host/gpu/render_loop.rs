@@ -286,15 +286,21 @@ pub(super) fn take_frames(r: &mut Renderer, panes: &mut [Pane], dirty: &mut bool
         let mut now = false;
         let visible = p.draw.dest.width > 0 && p.draw.dest.height > 0;
         if let (Some(o), Some(ring), true) = (p.opened.as_mut(), p.draw.ring.as_ref(), visible) {
+            let preview = p.draw.preview;
             if o.pixels {
-                match ring.header().take(o.surface.generation) {
+                let frame = if preview {
+                    ring.header().peek_published(o.surface.generation)
+                } else {
+                    ring.header().take(o.surface.generation)
+                };
+                match frame {
                     Some(f) => {
                         if o.last != Some((f.slot, f.seq)) {
                             fresh = true;
                         }
                         o.last = Some((f.slot, f.seq));
                         t = Some((f.slot, 0));
-                        now = true;
+                        now = !preview;
                         // Pixels are copied out now: the hook may write the slot once
                         // it's no longer the one taken.
                         r.upload(o, f.slot, f.seq);
@@ -308,17 +314,22 @@ pub(super) fn take_frames(r: &mut Renderer, panes: &mut [Pane], dirty: &mut bool
                 if let Some(pending) = earliest_pending {
                     arm_content_fence(o, done, pending, frames);
                 }
-                if let Some(f) = ring.header().take_ready(generation, |ready| ready == 0 || ready <= done) {
+                let frame = if preview {
+                    ring.header().peek_ready(generation, |ready| ready == 0 || ready <= done)
+                } else {
+                    ring.header().take_ready(generation, |ready| ready == 0 || ready <= done)
+                };
+                if let Some(f) = frame {
                     if o.last != Some((f.slot, f.seq)) {
                         fresh = true;
                     }
                     o.last = Some((f.slot, f.seq));
                     t = Some((f.slot, 0));
-                    now = true;
+                    now = !preview;
                 } else if let Some((slot, _)) = o.last {
                     t = Some((slot, 0));
                     // Signal release only if this generation is still active in the ring.
-                    now = ring.header().published().is_some_and(|p| p.generation == generation);
+                    now = !preview && ring.header().published().is_some_and(|p| p.generation == generation);
                 }
             }
             if o.last.is_some() && p.previous.take().is_some() {
