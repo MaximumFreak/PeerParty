@@ -1,17 +1,26 @@
-//! Linux / SteamOS multi-monitor discovery:
+//! Linux / SteamOS multi-monitor & per-output fractional DPI discovery:
 //!
-//! 1. **XRandR (`libXrandr.so.2`)**: enumerates all active CRTC outputs on X11 and XWayland
+//! 1. **Wayland (`wl_output` + `zxdg_output_v1`)**: on Wayland desktops (SteamOS Plasma 6
+//!    Wayland, GNOME, Sway, Hyprland), queries exact physical modes, rotation, refresh rate,
+//!    connector names, and exact per-output fractional scale (`physical / logical` snapped
+//!    to `wp_fractional_scale_v1`'s 1/120th grid) — both for native Wayland presentation
+//!    and to enrich XWayland XRandR outputs with true per-monitor DPI.
+//! 2. **XRandR (`libXrandr.so.2`)**: enumerates all active CRTC outputs on X11 and XWayland
 //!    with their exact virtual-desktop coordinates `(x, y, width, height)`, refresh rate,
-//!    primary flag, and connector name (`HDMI-A-1`, `DP-1`, `eDP-1`, ...).
-//! 2. **DRM sysfs (`/sys/class/drm/*/status` + `enabled` + `modes`)**: fallback when XRandR
-//!    isn't available, enumerating every connected & enabled panel (e.g. a docked Steam Deck
-//!    with both its internal `eDP-1` screen and an external TV) and skipping disabled outputs.
-//! 3. **Gamescope awareness**: under SteamOS Gaming Mode (`GAMESCOPE_WAYLAND_DISPLAY`),
+//!    primary flag, connector name (`HDMI-A-1`, `DP-1`, `eDP-1`, ...), and per-output DPI
+//!    resolved from Wayland `zxdg_output_v1` -> KDE `QT_SCREEN_SCALE_FACTORS` /
+//!    `kdeglobals` -> Plasma 6 `kwinoutputconfig.json` -> `XRRGetCrtcTransform` -> clamped
+//!    global `Xft.dpi`.
+//! 3. **DRM sysfs (`/sys/class/drm/*/status` + `enabled` + `modes` + `edid`)**: fallback
+//!    when neither Wayland nor XRandR is available, and physical connector/EDID discovery
+//!    under Gamescope so SteamOS Gaming Mode can list connected displays by friendly name.
+//! 4. **Gamescope awareness**: under SteamOS Gaming Mode (`GAMESCOPE_WAYLAND_DISPLAY`),
 //!    queries the active XWayland screen size rather than assuming 1280x800, and exposes
-//!    `has_hidden_drm_outputs()` so the UI can note when a docked TV + Deck screen are both
-//!    physically connected while Gamescope presents a single virtual output.
+//!    physical DRM displays for one-click multi-display session handoff.
 
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 
 use crate::host::{MonitorBounds, MonitorInfo};
 
@@ -69,13 +78,302 @@ pub fn parse_xft_dpi(rdb: &str) -> Option<u32> {
 }
 
 /// Clamps a global X11 `Xft.dpi` value to a per-monitor logical DPI that fits `height`.
-/// Linux X11 / XWayland exposes only a single global `Xft.dpi` across all outputs, so
-/// without per-output clamping a docked 4K TV at 200% KDE scale (`192` DPI) leaks into
-/// a 1280x800 Steam Deck internal display's `MonitorBounds.dpi` and `InstanceSpec.dpi`.
+/// Used only as a last-resort fallback when no verified per-output scale is available
+/// (Wayland `zxdg_output_v1`, KDE `QT_SCREEN_SCALE_FACTORS`, `kwinoutputconfig.json`, or
+/// `XRRGetCrtcTransform`), so a docked 4K TV at 200% global `Xft.dpi` never overflows a
+/// 1280x800 Steam Deck internal display.
 pub fn effective_output_dpi(global_dpi: u32, height: u32) -> u32 {
     let max_scale = ((height as f32) / 640.0).clamp(1.0, 2.5);
     let max_dpi = ((96.0 * max_scale).round() as u32).max(96);
     global_dpi.min(max_dpi)
+}
+
+/// Converts a logical UI scale factor (`0.5..=4.0`) to logical DPI (`96` = 100%).
+pub fn scale_to_dpi(scale: f32) -> u32 {
+    let clamped = if scale.is_finite() { scale.clamp(0.5, 4.0) } else { 1.0 };
+    (96.0 * clamped).round().clamp(48.0, 384.0) as u32
+}
+
+/// Snaps a physical/logical ratio onto Wayland `wp_fractional_scale_v1`'s exact 1/120th
+/// grid so integer `xdg_output.logical_size` rounding (e.g. `3840 / 2194 = 1.7502`)
+/// resolves cleanly to exact `1.75`.
+pub fn snap_wayland_scale(ratio: f32) -> f32 {
+    if !ratio.is_finite() || ratio <= 0.0 {
+        return 1.0;
+    }
+    let clamped = ratio.clamp(0.5, 4.0);
+    let num = (clamped * 120.0).round().clamp(60.0, 480.0);
+    num / 120.0
+}
+
+/// Computes exact per-output fractional scale from `wl_output.mode` physical dimensions,
+/// `wl_output.geometry` transform (`1|3|5|7` swap width/height for 90°/270° rotation),
+/// `zxdg_output_v1.logical_size`, and integer `wl_output.scale`.
+pub fn wayland_fractional_scale(
+    phys_w: u32,
+    phys_h: u32,
+    transform: u32,
+    log_w: i32,
+    log_h: i32,
+    int_scale: i32,
+) -> f32 {
+    let rotated = matches!(transform, 1 | 3 | 5 | 7);
+    let (pw, ph) = if rotated { (phys_h, phys_w) } else { (phys_w, phys_h) };
+    if pw > 0 && ph > 0 && log_w > 0 && log_h > 0 {
+        let rx = pw as f32 / log_w as f32;
+        let ry = ph as f32 / log_h as f32;
+        // Prefer the larger axis (smaller integer rounding error in logical_size), or average
+        // when both axes agree closely.
+        let ratio = if (rx - ry).abs() <= 0.03 {
+            (rx + ry) * 0.5
+        } else if pw >= ph {
+            rx
+        } else {
+            ry
+        };
+        if (0.5..=4.0).contains(&ratio) {
+            return snap_wayland_scale(ratio);
+        }
+    }
+    (int_scale.clamp(1, 4)) as f32
+}
+
+/// Parses KDE Plasma X11's `QT_SCREEN_SCALE_FACTORS` (or `kdeglobals` `ScreenScaleFactors`)
+/// connector=scale list (e.g. `"eDP-1=1;HDMI-A-1=2;DP-1=1.25;"`).
+pub fn parse_qt_screen_scale_factors(raw: &str) -> Vec<(String, f32)> {
+    let mut out = Vec::new();
+    for entry in raw.split(';') {
+        let entry = entry.trim();
+        let Some((name, val)) = entry.split_once('=') else {
+            continue;
+        };
+        let name = name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        if let Ok(scale) = val.trim().parse::<f32>()
+            && scale.is_finite()
+            && (0.5..=4.0).contains(&scale)
+        {
+            out.push((name.to_string(), scale));
+        }
+    }
+    out
+}
+
+/// Parses per-output scales from KDE `~/.config/kdeglobals` (`[KScreen]` `ScreenScaleFactors=...`).
+pub fn parse_kdeglobals_screen_scales(text: &str) -> Vec<(String, f32)> {
+    let mut in_kscreen = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_kscreen = trimmed.eq_ignore_ascii_case("[KScreen]");
+            continue;
+        }
+        if in_kscreen
+            && let Some(rest) = trimmed.strip_prefix("ScreenScaleFactors=")
+        {
+            return parse_qt_screen_scale_factors(rest);
+        }
+    }
+    Vec::new()
+}
+
+/// Parses per-output fractional scales from KDE Plasma 6 `~/.config/kwinoutputconfig.json`.
+pub fn parse_kwin_output_scales(json: &str) -> Vec<(String, f32)> {
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+    let Some(sections) = root.as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for sec in sections {
+        let sec_name = sec.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        if !sec_name.eq_ignore_ascii_case("outputs") {
+            continue;
+        }
+        let Some(items) = sec.get("data").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for item in items {
+            let Some(conn) = item.get("connectorName").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let Some(scale) = item.get("scale").and_then(|v| v.as_f64()).map(|f| f as f32) else {
+                continue;
+            };
+            if scale.is_finite() && (0.5..=4.0).contains(&scale) {
+                if let Some(existing) = out.iter_mut().find(|(n, _): &&mut (String, f32)| n.eq_ignore_ascii_case(conn)) {
+                    existing.1 = scale;
+                } else {
+                    out.push((conn.to_string(), scale));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Looks up a connector's scale in a `(connector_name, scale)` list (case-insensitive).
+pub fn lookup_connector_scale(scales: &[(String, f32)], connector: &str) -> Option<f32> {
+    if connector.is_empty() {
+        return None;
+    }
+    scales
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case(connector))
+        .map(|(_, s)| *s)
+}
+
+/// Extracts a per-CRTC fractional scale factor from an `XRRGetCrtcTransform` 3×3 XFixed
+/// (`16.16` fixed-point) matrix when RandR scaling is active (`m00/m22 != 1.0`).
+pub fn xrr_transform_scale(m00: i32, m11: i32, m22: i32) -> Option<f32> {
+    if m22 == 0 || m00 <= 0 || m11 <= 0 {
+        return None;
+    }
+    let sx = m00 as f64 / m22 as f64;
+    let sy = m11 as f64 / m22 as f64;
+    // Only treat as explicit fractional scaling when the transform is non-identity.
+    if (sx - 1.0).abs() < 0.01 && (sy - 1.0).abs() < 0.01 {
+        return None;
+    }
+    let avg = (sx + sy) * 0.5;
+    if avg <= 0.0 {
+        return None;
+    }
+    // RandR maps framebuffer coords -> physical output pixels, so scale-up UI (e.g. 1.25x)
+    // is represented by a downscaling CRTC matrix (<1.0) or an upscaling inverse (>1.0).
+    let factor = if avg < 1.0 { (1.0 / avg) as f32 } else { avg as f32 };
+    (0.5..=4.0).contains(&factor).then(|| snap_wayland_scale(factor))
+}
+
+/// Resolves an output's `(logical_dpi, is_per_output_verified)` from the priority chain:
+/// Wayland `zxdg_output_v1` -> KDE `QT_SCREEN_SCALE_FACTORS` / `kdeglobals` ->
+/// Plasma 6 `kwinoutputconfig.json` -> `XRRGetCrtcTransform` -> clamped global `Xft.dpi`.
+pub fn resolve_output_dpi(
+    height: u32,
+    wayland_scale: Option<f32>,
+    qt_scale: Option<f32>,
+    kwin_scale: Option<f32>,
+    xrr_scale: Option<f32>,
+    global_dpi: u32,
+) -> (u32, bool) {
+    for candidate in [wayland_scale, qt_scale, kwin_scale, xrr_scale].into_iter().flatten() {
+        if candidate.is_finite() && (0.5..=4.0).contains(&candidate) {
+            return (scale_to_dpi(candidate), true);
+        }
+    }
+    (effective_output_dpi(global_dpi, height), false)
+}
+
+/// Parses a human-friendly monitor name from a raw VESA EDID 1.3/1.4 block (`>= 128` bytes):
+/// prefers the Display Product Name descriptor (`0xFC`), falling back to the 3-letter PNP
+/// manufacturer code when present.
+pub fn parse_edid_monitor_name(edid: &[u8]) -> Option<String> {
+    const HEADER: [u8; 8] = [0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00];
+    if edid.len() < 128 || edid[..8] != HEADER {
+        return None;
+    }
+    for offset in [54usize, 72, 90, 108] {
+        let block = &edid[offset..offset + 18];
+        if block[0] == 0 && block[1] == 0 && block[2] == 0 && block[3] == 0xFC && block[4] == 0 {
+            let raw = &block[5..18];
+            let end = raw.iter().position(|&b| b == 0x0A || b == 0x00).unwrap_or(raw.len());
+            let name: String = raw[..end]
+                .iter()
+                .copied()
+                .filter(|b| b.is_ascii_graphic() || *b == b' ')
+                .map(char::from)
+                .collect();
+            let trimmed = name.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    // Fallback: 3-letter PNP manufacturer ID packed into bytes 8..10 (5 bits per letter).
+    let mfg = u16::from_be_bytes([edid[8], edid[9]]);
+    let c1 = ((mfg >> 10) & 0x1F) as u8;
+    let c2 = ((mfg >> 5) & 0x1F) as u8;
+    let c3 = (mfg & 0x1F) as u8;
+    if (1..=26).contains(&c1) && (1..=26).contains(&c2) && (1..=26).contains(&c3) {
+        let pnp = [b'@' + c1, b'@' + c2, b'@' + c3];
+        if let Ok(s) = std::str::from_utf8(&pnp) {
+            return Some(s.to_string());
+        }
+    }
+    None
+}
+
+/// Pure predicate deciding whether PeerParty's Linux session compositor should prefer native
+/// Wayland (`VK_KHR_wayland_surface` + `wp_fractional_scale_v1` + `wp_viewporter`) over X11.
+pub fn want_native_wayland(wayland_display: Option<&str>, gamescope: bool, backend_env: Option<&str>) -> bool {
+    if let Some(raw) = backend_env {
+        let t = raw.trim();
+        if t.eq_ignore_ascii_case("x11") || t.eq_ignore_ascii_case("xwayland") {
+            return false;
+        }
+        if t.eq_ignore_ascii_case("wayland") {
+            return wayland_display.is_some_and(|v| !v.trim().is_empty());
+        }
+    }
+    !gamescope && wayland_display.is_some_and(|v| !v.trim().is_empty())
+}
+
+/// Whether this Linux session should use native Wayland output discovery and presentation.
+pub fn use_native_wayland() -> bool {
+    let wl = std::env::var("WAYLAND_DISPLAY").ok();
+    let backend = std::env::var("PEERPARTY_BACKEND").ok();
+    want_native_wayland(wl.as_deref(), in_gamescope(), backend.as_deref())
+}
+
+fn per_output_dpi_map() -> &'static Mutex<HashMap<String, bool>> {
+    static MAP: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Records whether connector `name`'s last enumerated DPI came from a verified per-output
+/// source (`true`) vs a global `Xft.dpi` fallback (`false`).
+pub fn record_output_dpi_source(name: &str, per_output: bool) {
+    if name.is_empty() {
+        return;
+    }
+    let mut map = per_output_dpi_map().lock().unwrap_or_else(|e| e.into_inner());
+    map.insert(name.to_ascii_lowercase(), per_output);
+}
+
+/// Returns true if connector `name`'s last enumerated DPI came from a verified per-output
+/// source (Wayland `zxdg_output_v1` / `wp_fractional_scale_v1`, KDE `QT_SCREEN_SCALE_FACTORS`
+/// / `kwinoutputconfig.json`, or `XRRGetCrtcTransform`).
+pub fn output_has_per_output_dpi(name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    let map = per_output_dpi_map().lock().unwrap_or_else(|e| e.into_inner());
+    map.get(&name.to_ascii_lowercase()).copied().unwrap_or(false)
+}
+
+/// Reads KDE per-output scale maps from environment (`QT_SCREEN_SCALE_FACTORS`) and user
+/// config (`~/.config/kdeglobals`, `~/.config/kwinoutputconfig.json`).
+#[cfg(unix)]
+fn read_kde_scale_maps() -> (Vec<(String, f32)>, Vec<(String, f32)>) {
+    let mut qt = std::env::var("QT_SCREEN_SCALE_FACTORS")
+        .ok()
+        .map(|raw| parse_qt_screen_scale_factors(&raw))
+        .unwrap_or_default();
+    let cfg_dir = crate::backend::linux::xdg_dir("XDG_CONFIG_HOME", ".config");
+    if qt.is_empty()
+        && let Some(dir) = &cfg_dir
+        && let Ok(text) = std::fs::read_to_string(dir.join("kdeglobals"))
+    {
+        qt = parse_kdeglobals_screen_scales(&text);
+    }
+    let kwin = cfg_dir
+        .and_then(|dir| std::fs::read_to_string(dir.join("kwinoutputconfig.json")).ok())
+        .map(|json| parse_kwin_output_scales(&json))
+        .unwrap_or_default();
+    (qt, kwin)
 }
 
 /// Derives logical DPI from desktop toolkit scale environment variables (`QT_SCALE_FACTOR`
@@ -92,41 +390,95 @@ pub fn env_scale_dpi(qt: Option<&str>, gdk: Option<&str>) -> Option<u32> {
     None
 }
 
-/// Reads enabled & connected monitors from a DRM sysfs root (normally `/sys/class/drm`).
-/// Places external displays (HDMI/DP) ahead of internal panels (`eDP`) when both are
-/// active if no primary is indicated, laying them out side-by-side cleanly when sysfs has
-/// no virtual-desktop coordinates.
-pub fn read_drm_monitors(drm_root: &Path) -> Vec<MonitorInfo> {
+/// Rich physical DRM connector descriptor (including disabled outputs hidden by Gamescope
+/// and friendly EDID monitor names).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DrmDisplayInfo {
+    pub connector: String,
+    pub friendly_name: String,
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: u32,
+    pub enabled: bool,
+    pub is_internal: bool,
+}
+
+impl DrmDisplayInfo {
+    /// Human-friendly display label for Game Options (e.g. `"LG TV (HDMI-A-1)"` or
+    /// `"Steam Deck (eDP-1)"`).
+    pub fn display_label(&self) -> String {
+        if self.friendly_name.is_empty() || self.friendly_name.eq_ignore_ascii_case(&self.connector) {
+            self.connector.clone()
+        } else {
+            format!("{} ({})", self.friendly_name, self.connector)
+        }
+    }
+}
+
+/// Reads all physically connected DRM displays from `drm_root` (normally `/sys/class/drm`),
+/// including outputs currently disabled by Gamescope, with EDID product names and preferred
+/// modes. External displays (HDMI/DP) are ordered ahead of internal panels (`eDP`).
+pub fn read_drm_displays_with_edid(drm_root: &Path) -> Vec<DrmDisplayInfo> {
     let Ok(entries) = std::fs::read_dir(drm_root) else {
         return Vec::new();
     };
-    let mut found: Vec<(bool, String, u32, u32, u32)> = Vec::new();
+    let mut found: Vec<DrmDisplayInfo> = Vec::new();
     for entry in entries.flatten() {
         let p = entry.path();
         let status = std::fs::read_to_string(p.join("status")).unwrap_or_default();
         if status.trim() != "connected" {
             continue;
         }
-        // Skip physically connected panels that the compositor disabled (e.g. Deck lid/dock).
-        if let Ok(enabled) = std::fs::read_to_string(p.join("enabled"))
-            && enabled.trim() == "disabled"
-        {
-            continue;
-        }
+        let enabled = std::fs::read_to_string(p.join("enabled")).map_or(true, |e| e.trim() != "disabled");
         let modes = std::fs::read_to_string(p.join("modes")).unwrap_or_default();
         let Some((w, h, hz)) = modes.lines().find_map(parse_mode_line) else {
             continue;
         };
         let raw_name = entry.file_name().to_string_lossy().into_owned();
-        let name = clean_drm_connector(&raw_name);
-        // Handheld internal panels (Steam Deck eDP-1) often advertise 800x1280 portrait in DRM
-        // while the compositor rotates them to 1280x800 landscape.
-        let is_internal = name.starts_with("eDP") || name.starts_with("DSI") || name.starts_with("LVDS");
+        let connector = clean_drm_connector(&raw_name);
+        let is_internal = connector.starts_with("eDP") || connector.starts_with("DSI") || connector.starts_with("LVDS");
         let (w, h) = if is_internal && h > w { (h, w) } else { (w, h) };
-        found.push((!is_internal, name, w, h, hz));
+        let edid_name = std::fs::read(p.join("edid")).ok().and_then(|bytes| parse_edid_monitor_name(&bytes));
+        let friendly_name = edid_name.unwrap_or_else(|| {
+            if is_internal {
+                "Internal Display".into()
+            } else {
+                connector.clone()
+            }
+        });
+        found.push(DrmDisplayInfo {
+            connector,
+            friendly_name,
+            width: w,
+            height: h,
+            refresh_hz: hz,
+            enabled,
+            is_internal,
+        });
     }
-    // External (TV / monitor) first if active, else internal; deterministic by name.
-    found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    // External (TV / monitor) first, then internal; deterministic by connector name.
+    found.sort_by(|a, b| a.is_internal.cmp(&b.is_internal).then_with(|| a.connector.cmp(&b.connector)));
+    found
+}
+
+/// Reads all physically connected DRM displays on Linux (`/sys/class/drm`).
+pub fn connected_drm_displays() -> Vec<DrmDisplayInfo> {
+    #[cfg(unix)]
+    {
+        read_drm_displays_with_edid(Path::new("/sys/class/drm"))
+    }
+    #[cfg(not(unix))]
+    {
+        Vec::new()
+    }
+}
+
+/// Reads enabled & connected monitors from a DRM sysfs root (normally `/sys/class/drm`).
+/// Places external displays (HDMI/DP) ahead of internal panels (`eDP`) when both are
+/// active if no primary is indicated, laying them out side-by-side cleanly when sysfs has
+/// no virtual-desktop coordinates.
+pub fn read_drm_monitors(drm_root: &Path) -> Vec<MonitorInfo> {
+    let found: Vec<DrmDisplayInfo> = read_drm_displays_with_edid(drm_root).into_iter().filter(|d| d.enabled).collect();
     let mut x = 0i32;
     let env_dpi = env_scale_dpi(
         std::env::var("QT_SCALE_FACTOR").ok().as_deref(),
@@ -136,10 +488,10 @@ pub fn read_drm_monitors(drm_root: &Path) -> Vec<MonitorInfo> {
     found
         .into_iter()
         .enumerate()
-        .map(|(idx, (_, name, w, h, hz))| {
-            let b = MonitorBounds { x, y: 0, width: w, height: h, dpi: effective_output_dpi(env_dpi, w.min(h)) };
-            x = x.saturating_add(w as i32);
-            MonitorInfo { bounds: b, name, refresh_hz: hz, primary: idx == 0 }
+        .map(|(idx, d)| {
+            let b = MonitorBounds { x, y: 0, width: d.width, height: d.height, dpi: effective_output_dpi(env_dpi, d.width.min(d.height)) };
+            x = x.saturating_add(d.width as i32);
+            MonitorInfo { bounds: b, name: d.connector, refresh_hz: d.refresh_hz, primary: idx == 0 }
         })
         .collect()
 }
@@ -205,7 +557,9 @@ pub fn desktop_dpi() -> u32 {
 }
 
 /// Enumerates all active monitors on Linux / SteamOS:
-/// `PEERPARTY_SCREEN` override -> XRandR -> X11 root screen -> DRM sysfs -> 1280x800 default.
+/// `PEERPARTY_SCREEN` override -> native Wayland (`wl_output` + `zxdg_output_v1`) ->
+/// XRandR (enriched with Wayland/KDE/RandR per-output scales) -> X11 root screen ->
+/// DRM sysfs -> 1280x800 default.
 #[cfg(unix)]
 pub fn enumerate_monitors() -> Vec<MonitorInfo> {
     if let Some((w, h, hz)) = std::env::var("PEERPARTY_SCREEN").ok().as_deref().and_then(parse_mode_line) {
@@ -215,6 +569,12 @@ pub fn enumerate_monitors() -> Vec<MonitorInfo> {
             refresh_hz: hz,
             primary: true,
         }];
+    }
+    if use_native_wayland()
+        && let Some(wl) = wayland_outputs::enumerate()
+        && !wl.is_empty()
+    {
+        return wl;
     }
     if let Some(xrr) = xrandr::enumerate()
         && !xrr.is_empty()
@@ -245,6 +605,245 @@ pub fn enumerate_monitors() -> Vec<MonitorInfo> {
         refresh_hz: 60,
         primary: true,
     }]
+}
+
+#[cfg(unix)]
+pub mod wayland_outputs {
+    use wayland_client::protocol::{wl_output, wl_registry};
+    use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop};
+    use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
+
+    use super::{MonitorBounds, MonitorInfo, dedupe_mirrored_monitors, record_output_dpi_source, scale_to_dpi, wayland_fractional_scale};
+
+    #[derive(Clone, Debug, Default)]
+    struct OutputEntry {
+        wl: Option<wl_output::WlOutput>,
+        xdg: Option<zxdg_output_v1::ZxdgOutputV1>,
+        name: String,
+        phys_w: u32,
+        phys_h: u32,
+        refresh_hz: u32,
+        transform: u32,
+        int_scale: i32,
+        log_x: i32,
+        log_y: i32,
+        log_w: i32,
+        log_h: i32,
+        has_log_pos: bool,
+        geo_x: i32,
+        geo_y: i32,
+    }
+
+    struct ProbeState {
+        xdg_mgr: Option<zxdg_output_manager_v1::ZxdgOutputManagerV1>,
+        outputs: Vec<OutputEntry>,
+    }
+
+    delegate_noop!(ProbeState: ignore zxdg_output_manager_v1::ZxdgOutputManagerV1);
+
+    impl Dispatch<wl_registry::WlRegistry, ()> for ProbeState {
+        fn event(
+            state: &mut Self,
+            registry: &wl_registry::WlRegistry,
+            event: wl_registry::Event,
+            _: &(),
+            _: &Connection,
+            qh: &QueueHandle<Self>,
+        ) {
+            if let wl_registry::Event::Global { name, interface, version } = event {
+                match interface.as_str() {
+                    "wl_output" => {
+                        let idx = state.outputs.len();
+                        let out = registry.bind::<wl_output::WlOutput, _, _>(name, version.min(4), qh, idx);
+                        let xdg = state.xdg_mgr.as_ref().map(|m| m.get_xdg_output(&out, qh, idx));
+                        state.outputs.push(OutputEntry {
+                            wl: Some(out),
+                            xdg,
+                            refresh_hz: 60,
+                            int_scale: 1,
+                            ..Default::default()
+                        });
+                    }
+                    "zxdg_output_manager_v1" => {
+                        let mgr = registry.bind::<zxdg_output_manager_v1::ZxdgOutputManagerV1, _, _>(name, version.min(3), qh, ());
+                        for (idx, entry) in state.outputs.iter_mut().enumerate() {
+                            if entry.xdg.is_none()
+                                && let Some(wl) = &entry.wl
+                            {
+                                entry.xdg = Some(mgr.get_xdg_output(wl, qh, idx));
+                            }
+                        }
+                        state.xdg_mgr = Some(mgr);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    impl Dispatch<wl_output::WlOutput, usize> for ProbeState {
+        fn event(
+            state: &mut Self,
+            _: &wl_output::WlOutput,
+            event: wl_output::Event,
+            &idx: &usize,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            let Some(o) = state.outputs.get_mut(idx) else { return };
+            match event {
+                wl_output::Event::Geometry { x, y, transform, .. } => {
+                    o.geo_x = x;
+                    o.geo_y = y;
+                    o.transform = match transform {
+                        WEnum::Value(v) => v as u32,
+                        WEnum::Unknown(u) => u,
+                    };
+                }
+                wl_output::Event::Mode { flags, width, height, refresh } => {
+                    let is_current = match flags {
+                        WEnum::Value(m) => m.contains(wl_output::Mode::Current),
+                        WEnum::Unknown(u) => (u & 1) != 0,
+                    };
+                    if is_current || o.phys_w == 0 {
+                        if width > 0 && height > 0 {
+                            o.phys_w = width as u32;
+                            o.phys_h = height as u32;
+                        }
+                        if refresh > 0 {
+                            o.refresh_hz = ((refresh as u64 + 500) / 1000).clamp(24, 500) as u32;
+                        }
+                    }
+                }
+                wl_output::Event::Scale { factor } => {
+                    if factor > 0 {
+                        o.int_scale = factor;
+                    }
+                }
+                wl_output::Event::Name { name } => {
+                    if !name.trim().is_empty() {
+                        o.name = name.trim().to_string();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    impl Dispatch<zxdg_output_v1::ZxdgOutputV1, usize> for ProbeState {
+        fn event(
+            state: &mut Self,
+            _: &zxdg_output_v1::ZxdgOutputV1,
+            event: zxdg_output_v1::Event,
+            &idx: &usize,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            let Some(o) = state.outputs.get_mut(idx) else { return };
+            match event {
+                zxdg_output_v1::Event::LogicalPosition { x, y } => {
+                    o.log_x = x;
+                    o.log_y = y;
+                    o.has_log_pos = true;
+                }
+                zxdg_output_v1::Event::LogicalSize { width, height } => {
+                    if width > 0 && height > 0 {
+                        o.log_w = width;
+                        o.log_h = height;
+                    }
+                }
+                zxdg_output_v1::Event::Name { name } => {
+                    if o.name.is_empty() && !name.trim().is_empty() {
+                        o.name = name.trim().to_string();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn probe() -> Option<Vec<OutputEntry>> {
+        if std::env::var_os("WAYLAND_DISPLAY").is_none_or(|v| v.is_empty()) {
+            return None;
+        }
+        let conn = Connection::connect_to_env().ok()?;
+        let mut queue = conn.new_event_queue::<ProbeState>();
+        let qh = queue.handle();
+        let _reg = conn.display().get_registry(&qh, ());
+        let mut state = ProbeState { xdg_mgr: None, outputs: Vec::new() };
+        queue.roundtrip(&mut state).ok()?;
+        // Second roundtrip delivers wl_output + zxdg_output_v1 initial events.
+        queue.roundtrip(&mut state).ok()?;
+        for o in &state.outputs {
+            if let Some(xdg) = &o.xdg {
+                xdg.destroy();
+            }
+            if let Some(wl) = &o.wl
+                && wl.version() >= 3
+            {
+                wl.release();
+            }
+        }
+        if let Some(mgr) = &state.xdg_mgr {
+            mgr.destroy();
+        }
+        let _ = conn.flush();
+        (!state.outputs.is_empty()).then_some(state.outputs)
+    }
+
+    /// Queries `(connector_name, exact_fractional_scale)` for all active Wayland outputs.
+    pub fn scale_map() -> Vec<(String, f32)> {
+        let Some(entries) = probe() else {
+            return Vec::new();
+        };
+        entries
+            .into_iter()
+            .filter(|o| !o.name.is_empty() && o.phys_w > 0 && o.phys_h > 0)
+            .map(|o| {
+                let scale = wayland_fractional_scale(o.phys_w, o.phys_h, o.transform, o.log_w, o.log_h, o.int_scale);
+                (o.name, scale)
+            })
+            .collect()
+    }
+
+    /// Enumerates all active Wayland outputs in native physical pixel dimensions with exact
+    /// per-output fractional DPI from `wl_output.mode` + `zxdg_output_v1.logical_size`.
+    pub fn enumerate() -> Option<Vec<MonitorInfo>> {
+        let entries = probe()?;
+        let mut out_list: Vec<MonitorInfo> = Vec::new();
+        for (idx, o) in entries.into_iter().enumerate() {
+            let rotated = matches!(o.transform, 1 | 3 | 5 | 7);
+            let (pw, ph) = if rotated { (o.phys_h, o.phys_w) } else { (o.phys_w, o.phys_h) };
+            let (w, h) = if pw > 0 && ph > 0 {
+                (pw, ph)
+            } else if o.log_w > 0 && o.log_h > 0 {
+                (o.log_w as u32, o.log_h as u32)
+            } else {
+                continue;
+            };
+            let scale = wayland_fractional_scale(o.phys_w, o.phys_h, o.transform, o.log_w, o.log_h, o.int_scale);
+            let dpi = scale_to_dpi(scale);
+            let name = if o.name.is_empty() { format!("Output {}", idx + 1) } else { o.name };
+            record_output_dpi_source(&name, true);
+            let (x, y) = if o.has_log_pos { (o.log_x, o.log_y) } else { (o.geo_x, o.geo_y) };
+            let primary = x == 0 && y == 0;
+            out_list.push(MonitorInfo {
+                bounds: MonitorBounds { x, y, width: w, height: h, dpi },
+                name,
+                refresh_hz: o.refresh_hz.max(30),
+                primary,
+            });
+        }
+        let mut out_list = dedupe_mirrored_monitors(out_list);
+        if out_list.is_empty() {
+            return None;
+        }
+        if !out_list.iter().any(|m| m.primary) {
+            out_list[0].primary = true;
+        }
+        out_list.sort_by_key(|m| (!m.primary, m.bounds.x, m.bounds.y));
+        Some(out_list)
+    }
 }
 
 #[cfg(unix)]
@@ -368,6 +967,24 @@ mod xrandr {
         rdb_string: Option<unsafe extern "C" fn(*mut Display) -> *const c_char>,
     }
 
+    #[repr(C)]
+    struct XTransform {
+        matrix: [[c_int; 3]; 3],
+    }
+
+    #[repr(C)]
+    #[allow(dead_code)]
+    struct XRRCrtcTransformAttributes {
+        pending_transform: XTransform,
+        pending_filter: *mut c_char,
+        pending_nparams: c_int,
+        pending_params: *mut c_int,
+        current_transform: XTransform,
+        current_filter: *mut c_char,
+        current_nparams: c_int,
+        current_params: *mut c_int,
+    }
+
     struct XrrFns {
         get_res: unsafe extern "C" fn(*mut Display, Window) -> *mut XRRScreenResources,
         free_res: unsafe extern "C" fn(*mut XRRScreenResources),
@@ -376,6 +993,7 @@ mod xrandr {
         get_crtc: unsafe extern "C" fn(*mut Display, *mut XRRScreenResources, RRCrtc) -> *mut XRRCrtcInfo,
         free_crtc: unsafe extern "C" fn(*mut XRRCrtcInfo),
         get_primary: Option<unsafe extern "C" fn(*mut Display, Window) -> RROutput>,
+        get_crtc_transform: Option<unsafe extern "C" fn(*mut Display, RRCrtc, *mut *mut XRRCrtcTransformAttributes) -> c_int>,
     }
 
     fn dlopen_permanent(names: &[&CStr]) -> Option<*mut c_void> {
@@ -437,6 +1055,10 @@ mod xrandr {
                 let p = unsafe { libc::dlsym(lib, c"XRRGetOutputPrimary".as_ptr()) };
                 (!p.is_null()).then(|| unsafe { std::mem::transmute(p) })
             };
+            let get_crtc_transform = {
+                let p = unsafe { libc::dlsym(lib, c"XRRGetCrtcTransform".as_ptr()) };
+                (!p.is_null()).then(|| unsafe { std::mem::transmute(p) })
+            };
             Some(XrrFns {
                 get_res: sym!(c"XRRGetScreenResourcesCurrent"),
                 free_res: sym!(c"XRRFreeScreenResources"),
@@ -445,6 +1067,7 @@ mod xrandr {
                 get_crtc: sym!(c"XRRGetCrtcInfo"),
                 free_crtc: sym!(c"XRRFreeCrtcInfo"),
                 get_primary,
+                get_crtc_transform,
             })
         })
         .as_ref()
@@ -579,6 +1202,8 @@ mod xrandr {
             } else {
                 &[]
             };
+            let wl_scales = if super::in_gamescope() { Vec::new() } else { super::wayland_outputs::scale_map() };
+            let (qt_scales, kwin_scales) = super::read_kde_scale_maps();
             let mut out_list: Vec<MonitorInfo> = Vec::new();
             for &oid in outputs {
                 let oi_ptr = unsafe { (xrr.get_out)(dpy, res, oid) };
@@ -603,13 +1228,39 @@ mod xrandr {
                                 .find(|m| m.id == ci.mode)
                                 .map_or(60, |m| xrr_mode_hz(m.dot_clock as u64, m.h_total, m.v_total));
                             let primary = oid == primary_out;
+                            let xrr_scale = if let (Some(get_tf), Some(xfree)) = (xrr.get_crtc_transform, x11.xfree) {
+                                let mut attrs: *mut XRRCrtcTransformAttributes = std::ptr::null_mut();
+                                let ok = unsafe { get_tf(dpy, oi.crtc, &mut attrs) } != 0 && !attrs.is_null();
+                                if ok {
+                                    let m = unsafe { &(*attrs).current_transform.matrix };
+                                    let s = super::xrr_transform_scale(m[0][0], m[1][1], m[2][2]);
+                                    unsafe { xfree(attrs.cast()) };
+                                    s
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            };
+                            let wl_scale = super::lookup_connector_scale(&wl_scales, &name);
+                            let qt_scale = super::lookup_connector_scale(&qt_scales, &name);
+                            let kwin_scale = super::lookup_connector_scale(&kwin_scales, &name);
+                            let (dpi, per_output) = super::resolve_output_dpi(
+                                ci.width.min(ci.height),
+                                wl_scale,
+                                qt_scale,
+                                kwin_scale,
+                                xrr_scale,
+                                desktop_dpi,
+                            );
+                            super::record_output_dpi_source(&name, per_output);
                             out_list.push(MonitorInfo {
                                 bounds: MonitorBounds {
                                     x: ci.x,
                                     y: ci.y,
                                     width: ci.width,
                                     height: ci.height,
-                                    dpi: super::effective_output_dpi(desktop_dpi, ci.width.min(ci.height)),
+                                    dpi,
                                 },
                                 name,
                                 refresh_hz: hz,
@@ -749,5 +1400,79 @@ mod tests {
         assert_eq!(mons[1].name, "eDP-1");
         assert_eq!(mons[1].bounds.dpi, effective_output_dpi(192, 800), "800p internal panel clamps leaked 200% DPI");
         assert_eq!(mons[1].bounds.dpi, 120);
+    }
+
+    #[test]
+    fn per_output_fractional_dpi_and_edid_parsers() {
+        // Wayland 1/120th snapping and rotation handling.
+        assert!((wayland_fractional_scale(3840, 2160, 0, 2194, 1234, 2) - 1.75).abs() < 1e-4);
+        assert!((wayland_fractional_scale(2560, 1440, 0, 2048, 1152, 2) - 1.25).abs() < 1e-4);
+        assert!((wayland_fractional_scale(1920, 1080, 0, 1280, 720, 2) - 1.5).abs() < 1e-4);
+        assert!((wayland_fractional_scale(1280, 800, 0, 1280, 800, 1) - 1.0).abs() < 1e-4);
+        // Rotated portrait panel (800x1280 physical, 90° transform -> 1280x800 landscape).
+        assert!((wayland_fractional_scale(800, 1280, 1, 1024, 640, 1) - 1.25).abs() < 1e-4);
+
+        // KDE QT_SCREEN_SCALE_FACTORS & kdeglobals.
+        let qt = parse_qt_screen_scale_factors("eDP-1=1;HDMI-A-1=2;DP-1=1.25;bad=xyz;=1.5");
+        assert_eq!(lookup_connector_scale(&qt, "eDP-1"), Some(1.0));
+        assert_eq!(lookup_connector_scale(&qt, "hdmi-a-1"), Some(2.0));
+        assert_eq!(lookup_connector_scale(&qt, "DP-1"), Some(1.25));
+        assert_eq!(lookup_connector_scale(&qt, "DP-2"), None);
+
+        let kg = "[General]\nName=Plasma\n[KScreen]\nScreenScaleFactors=eDP-1=1;HDMI-A-1=1.75;\n[Other]\nFoo=1\n";
+        let kg_scales = parse_kdeglobals_screen_scales(kg);
+        assert_eq!(lookup_connector_scale(&kg_scales, "HDMI-A-1"), Some(1.75));
+        assert_eq!(lookup_connector_scale(&kg_scales, "eDP-1"), Some(1.0));
+
+        // Plasma 6 kwinoutputconfig.json.
+        let kwin_json = r#"[
+            {"name":"outputs","data":[
+                {"connectorName":"eDP-1","scale":1.0},
+                {"connectorName":"HDMI-A-1","scale":1.75},
+                {"connectorName":"DP-1","scale":1.25}
+            ]},
+            {"name":"setups","data":[]}
+        ]"#;
+        let kwin_scales = parse_kwin_output_scales(kwin_json);
+        assert_eq!(lookup_connector_scale(&kwin_scales, "HDMI-A-1"), Some(1.75));
+        assert_eq!(lookup_connector_scale(&kwin_scales, "DP-1"), Some(1.25));
+
+        // XRRGetCrtcTransform 16.16 fixed-point matrix.
+        let one = 1 << 16;
+        assert_eq!(xrr_transform_scale(one, one, one), None);
+        let s125 = xrr_transform_scale((0.8 * 65536.0) as i32, (0.8 * 65536.0) as i32, one).unwrap();
+        assert!((s125 - 1.25).abs() < 1e-3);
+
+        // Priority chain: verified per-output scales bypass height clamping; global fallback clamps.
+        assert_eq!(resolve_output_dpi(1080, Some(1.75), Some(2.0), None, None, 192), (168, true));
+        assert_eq!(resolve_output_dpi(800, None, Some(1.0), Some(1.5), None, 192), (96, true));
+        assert_eq!(resolve_output_dpi(1080, None, None, Some(1.5), None, 96), (144, true));
+        assert_eq!(resolve_output_dpi(1080, None, None, None, Some(1.25), 96), (120, true));
+        assert_eq!(resolve_output_dpi(800, None, None, None, None, 192), (120, false));
+
+        // Native Wayland backend selection predicate.
+        assert!(want_native_wayland(Some("wayland-0"), false, None));
+        assert!(!want_native_wayland(Some("wayland-0"), true, None), "Gamescope uses XWayland");
+        assert!(!want_native_wayland(Some("wayland-0"), false, Some("x11")));
+        assert!(want_native_wayland(Some("wayland-0"), true, Some("wayland")));
+        assert!(!want_native_wayland(None, false, Some("wayland")));
+
+        // EDID product name descriptor (0xFC) & PNP fallback.
+        let mut edid = [0u8; 128];
+        edid[..8].copy_from_slice(&[0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00]);
+        // Manufacturer "GSM" (7, 19, 13 -> (7<<10)|(19<<5)|13 = 0x1E6D)
+        edid[8] = 0x1E;
+        edid[9] = 0x6D;
+        assert_eq!(parse_edid_monitor_name(&edid).as_deref(), Some("GSM"));
+        edid[54..59].copy_from_slice(&[0, 0, 0, 0xFC, 0]);
+        edid[59..70].copy_from_slice(b"LivingRoom\n");
+        assert_eq!(parse_edid_monitor_name(&edid).as_deref(), Some("LivingRoom"));
+
+        // Per-output DPI tracking table.
+        record_output_dpi_source("HDMI-A-1", true);
+        record_output_dpi_source("VGA-1", false);
+        assert!(output_has_per_output_dpi("hdmi-a-1"));
+        assert!(!output_has_per_output_dpi("VGA-1"));
+        assert!(!output_has_per_output_dpi("UNKNOWN-9"));
     }
 }

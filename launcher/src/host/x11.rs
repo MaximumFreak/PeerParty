@@ -191,21 +191,50 @@ impl X {
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(super) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Active X11 compositor window IDs across monitors so `FOCUS_OUT` when switching focus
 /// between two PeerParty compositor windows does not wipe held keys.
 static PEER_XIDS: Mutex<Vec<Window>> = Mutex::new(Vec::new());
+/// Number of active native Wayland compositor windows (so `peer_focused()` tracks Wayland
+/// keyboard focus cleanly alongside X11 windows).
+static WAYLAND_WINDOWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// Active game instance PIDs belonging to this session so a newly mapped Proton/Wine game
 /// window receiving X11 focus in Desktop Mode does not falsely mark PeerParty unfocused.
 static SESSION_PIDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
-/// Tracks whether any PeerParty compositor X11 window currently holds input focus in
-/// Desktop Mode (always treated as focused under Gamescope or with no open X11 window).
+/// Tracks whether any PeerParty compositor window currently holds input focus in
+/// Desktop Mode (always treated as focused under Gamescope or with no open window).
 static PEER_FOCUSED: AtomicBool = AtomicBool::new(true);
 
 const IDLE_CURSOR_HIDE: Duration = Duration::from_millis(1500);
+
+/// RAII guard tracking an active native Wayland compositor window.
+pub(super) struct WaylandWindowGuard;
+
+impl WaylandWindowGuard {
+    pub(super) fn register() -> Self {
+        WAYLAND_WINDOWS.fetch_add(1, Ordering::AcqRel);
+        PEER_FOCUSED.store(true, Ordering::Release);
+        Self
+    }
+}
+
+impl Drop for WaylandWindowGuard {
+    fn drop(&mut self) {
+        let prev = WAYLAND_WINDOWS.fetch_sub(1, Ordering::AcqRel);
+        if prev <= 1 && lock(&PEER_XIDS).is_empty() {
+            PEER_FOCUSED.store(true, Ordering::Release);
+            lock(&SESSION_PIDS).clear();
+        }
+    }
+}
+
+/// Updates Desktop Mode focus state from native Wayland `wl_keyboard::Enter` / `Leave`.
+pub(super) fn set_wayland_focus(focused: bool) {
+    PEER_FOCUSED.store(focused, Ordering::Release);
+}
 
 /// Updates the active session game PIDs recognized as in-session foreground windows.
 pub fn set_session_pids(pids: &[u32]) {
@@ -216,15 +245,17 @@ pub fn set_session_pids(pids: &[u32]) {
     }
 }
 
-/// Whether a PeerParty X11 compositor window currently holds input focus in Desktop Mode.
+/// Whether a PeerParty compositor window currently holds input focus in Desktop Mode.
 pub fn peer_focused() -> bool {
-    if crate::backend::linux::display::in_gamescope() || lock(&PEER_XIDS).is_empty() {
+    if crate::backend::linux::display::in_gamescope()
+        || (lock(&PEER_XIDS).is_empty() && WAYLAND_WINDOWS.load(Ordering::Acquire) == 0)
+    {
         return true;
     }
     PEER_FOCUSED.load(Ordering::Acquire)
 }
 
-fn should_hide_x11_cursor(hide: bool, idle_hide: bool, idle_elapsed: Duration) -> bool {
+pub(super) fn should_hide_x11_cursor(hide: bool, idle_hide: bool, idle_elapsed: Duration) -> bool {
     hide || (idle_hide && idle_elapsed >= IDLE_CURSOR_HIDE)
 }
 
@@ -654,7 +685,7 @@ fn send_ewmh_client_message(x: &X, dpy: *mut Display, root: Window, win: Window,
 /// Syncs `shared.bounds` and `shared.resized` to the realized Vulkan swapchain extent after
 /// an `OUT_OF_DATE` or `SUBOPTIMAL` rebuild so `CompositorWindow::tick()` recalculates pane
 /// and overlay dimensions without waiting for a separate `ConfigureNotify`.
-fn sync_swap_extent(shared: &Shared, size: (u32, u32)) -> bool {
+pub(super) fn sync_swap_extent(shared: &Shared, size: (u32, u32)) -> bool {
     let mut bnd = lock(&shared.bounds);
     if bnd.width != size.0 || bnd.height != size.1 {
         bnd.width = size.0;
@@ -717,7 +748,7 @@ fn gamescope_steam_game_id(steam_app_id: Option<&str>, steam_game_id: Option<&st
 /// Whether replacing `old` with `new` should clear `FLAG_COMPOSITOR_LIVE` and stop reading
 /// `old.ring`. Never detaches rings owned by another monitor (`old_preview`) or live host
 /// rings temporarily hidden while previewing another monitor (`new_preview`).
-fn should_detach_old_ring(old_preview: bool, new_preview: bool, same_frames: bool, new_has_frames: bool) -> bool {
+pub(super) fn should_detach_old_ring(old_preview: bool, new_preview: bool, same_frames: bool, new_has_frames: bool) -> bool {
     !old_preview && !new_preview && !same_frames && !new_has_frames
 }
 
@@ -750,7 +781,7 @@ pub enum ForwardedInput {
 
 static FORWARDED: Mutex<Vec<ForwardedInput>> = Mutex::new(Vec::new());
 
-fn push_forwarded(ev: ForwardedInput) {
+pub(super) fn push_forwarded(ev: ForwardedInput) {
     let mut q = lock(&FORWARDED);
     if let ForwardedInput::MouseMove { monitor, dx, dy } = ev
         && let Some(ForwardedInput::MouseMove {
@@ -859,22 +890,22 @@ fn keysym_to_vk(sym: KeySym) -> Option<u32> {
 
 /// A pane the window draws: where, its UV crop, Z-order, clockwise 90° rotation, and the copy's frames and ring.
 #[derive(Clone)]
-struct Want {
-    dest: PaneRect,
-    uv: [f32; 4],
-    z: u8,
-    rotation: u8,
-    ring: Option<Arc<RingBlock>>,
-    frames: Option<Arc<PixelFrames>>,
+pub(super) struct Want {
+    pub(super) dest: PaneRect,
+    pub(super) uv: [f32; 4],
+    pub(super) z: u8,
+    pub(super) rotation: u8,
+    pub(super) ring: Option<Arc<RingBlock>>,
+    pub(super) frames: Option<Arc<PixelFrames>>,
     /// True when borrowing another monitor's pane for cross-monitor Live Stage preview:
     /// never mutates ring ownership flags (`FLAG_COMPOSITOR_LIVE`/`FLAG_HIDDEN`/`stop_reading`/`presented`).
-    preview: bool,
+    pub(super) preview: bool,
 }
 
-/// Non-blocking self-pipe so the host thread wakes the X11/Vulkan compositor thread
+/// Non-blocking self-pipe so the host thread wakes the X11/Wayland/Vulkan compositor thread
 /// immediately via `poll()` without 500 Hz busy-sleeping.
-struct WakePipe {
-    read_fd: c_int,
+pub(super) struct WakePipe {
+    pub(super) read_fd: c_int,
     write_fd: c_int,
 }
 
@@ -906,7 +937,7 @@ impl WakePipe {
         }
     }
 
-    fn drain(&self) {
+    pub(super) fn drain(&self) {
         let mut buf = [0u8; 64];
         while unsafe { libc::read(self.read_fd, buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
     }
@@ -921,26 +952,28 @@ impl Drop for WakePipe {
     }
 }
 
-struct Shared {
-    want: Mutex<(u64, Vec<Want>)>,
-    live: Mutex<Vec<bool>>,
-    overlay: Mutex<(u64, Option<Arc<OverlayPixels>>)>,
-    toast: Mutex<(u64, Option<Arc<OverlayPixels>>)>,
-    stage: Mutex<(u64, Option<((u32, u32), [f32; 4])>)>,
-    bounds: Mutex<MonitorBounds>,
-    pending_bounds: Mutex<Option<MonitorBounds>>,
-    pending_warp: Mutex<Option<(i32, i32)>>,
-    xid: AtomicU64,
-    click: Mutex<Option<(i32, i32)>>,
-    session_any_visible: AtomicBool,
-    hide_cursor: AtomicBool,
-    idle_hide_cursor: AtomicBool,
-    sync_interval: AtomicU8,
-    refresh_hz: AtomicU32,
-    resized: AtomicBool,
-    close: AtomicBool,
-    quit: AtomicBool,
-    wake: Option<WakePipe>,
+pub(super) struct Shared {
+    pub(super) want: Mutex<(u64, Vec<Want>)>,
+    pub(super) live: Mutex<Vec<bool>>,
+    pub(super) overlay: Mutex<(u64, Option<Arc<OverlayPixels>>)>,
+    pub(super) toast: Mutex<(u64, Option<Arc<OverlayPixels>>)>,
+    pub(super) stage: Mutex<(u64, Option<((u32, u32), [f32; 4])>)>,
+    pub(super) bounds: Mutex<MonitorBounds>,
+    pub(super) pending_bounds: Mutex<Option<MonitorBounds>>,
+    pub(super) pending_warp: Mutex<Option<(i32, i32)>>,
+    pub(super) xid: AtomicU64,
+    /// Live Wayland `wp_fractional_scale_v1` numerator in 120ths (`0` = X11/unknown).
+    pub(super) live_scale_120: AtomicU32,
+    pub(super) click: Mutex<Option<(i32, i32)>>,
+    pub(super) session_any_visible: AtomicBool,
+    pub(super) hide_cursor: AtomicBool,
+    pub(super) idle_hide_cursor: AtomicBool,
+    pub(super) sync_interval: AtomicU8,
+    pub(super) refresh_hz: AtomicU32,
+    pub(super) resized: AtomicBool,
+    pub(super) close: AtomicBool,
+    pub(super) quit: AtomicBool,
+    pub(super) wake: Option<WakePipe>,
 }
 
 impl Shared {
@@ -960,30 +993,54 @@ pub struct LinuxWindow {
 }
 
 impl LinuxWindow {
-    /// A borderless/fullscreen window placed on `bounds` titled `title`, or None without
-    /// an X display or a Vulkan device that can present to it.
-    pub fn open(monitor: usize, bounds: MonitorBounds, title: &str) -> Option<LinuxWindow> {
-        let shared = Arc::new(Shared {
-            want: Mutex::new((0, Vec::new())),
-            live: Mutex::new(Vec::new()),
-            overlay: Mutex::new((0, None)),
-            toast: Mutex::new((0, None)),
-            stage: Mutex::new((0, None)),
-            bounds: Mutex::new(bounds),
-            pending_bounds: Mutex::new(None),
-            pending_warp: Mutex::new(None),
-            xid: AtomicU64::new(0),
-            click: Mutex::new(None),
-            session_any_visible: AtomicBool::new(false),
-            hide_cursor: AtomicBool::new(false),
-            idle_hide_cursor: AtomicBool::new(false),
-            sync_interval: AtomicU8::new(1),
-            refresh_hz: AtomicU32::new(60),
-            resized: AtomicBool::new(false),
-            close: AtomicBool::new(false),
-            quit: AtomicBool::new(false),
-            wake: WakePipe::new(),
-        });
+    /// A borderless/fullscreen window placed on `bounds` titled `title`, trying native
+    /// Wayland (`VK_KHR_wayland_surface` + `wp_fractional_scale_v1` + `wp_viewporter`)
+    /// when available and falling back seamlessly to X11/XWayland.
+    pub fn open_named(monitor: usize, bounds: MonitorBounds, output_name: Option<&str>, title: &str) -> Option<LinuxWindow> {
+        let make_shared = || {
+            Arc::new(Shared {
+                want: Mutex::new((0, Vec::new())),
+                live: Mutex::new(Vec::new()),
+                overlay: Mutex::new((0, None)),
+                toast: Mutex::new((0, None)),
+                stage: Mutex::new((0, None)),
+                bounds: Mutex::new(bounds),
+                pending_bounds: Mutex::new(None),
+                pending_warp: Mutex::new(None),
+                xid: AtomicU64::new(0),
+                live_scale_120: AtomicU32::new(0),
+                click: Mutex::new(None),
+                session_any_visible: AtomicBool::new(false),
+                hide_cursor: AtomicBool::new(false),
+                idle_hide_cursor: AtomicBool::new(false),
+                sync_interval: AtomicU8::new(1),
+                refresh_hz: AtomicU32::new(60),
+                resized: AtomicBool::new(false),
+                close: AtomicBool::new(false),
+                quit: AtomicBool::new(false),
+                wake: WakePipe::new(),
+            })
+        };
+        if crate::backend::linux::display::use_native_wayland() {
+            let shared = make_shared();
+            let (tx, rx) = mpsc::channel::<bool>();
+            let s = shared.clone();
+            let title_owned = title.replace('\0', "");
+            let out_owned = output_name.map(str::to_string);
+            if let Ok(thread) = std::thread::Builder::new()
+                .name("peerparty-wayland".into())
+                .spawn(move || super::wayland::run(&s, monitor, bounds, out_owned.as_deref(), &title_owned, &tx))
+            {
+                if rx.recv_timeout(Duration::from_secs(5)).unwrap_or(false) {
+                    return Some(LinuxWindow { shared, thread: Some(thread), surfaces: Vec::new(), panes: Vec::new() });
+                }
+                shared.quit.store(true, Ordering::Release);
+                shared.wake();
+                let _ = thread.join();
+                eprintln!("peerparty: session: native Wayland compositor unavailable on mon {monitor}; falling back to X11/XWayland");
+            }
+        }
+        let shared = make_shared();
         let (tx, rx) = mpsc::channel::<bool>();
         let s = shared.clone();
         let title = CString::new(title.replace('\0', "")).unwrap_or_default();
@@ -997,7 +1054,14 @@ impl LinuxWindow {
         Some(LinuxWindow { shared, thread: Some(thread), surfaces: Vec::new(), panes: Vec::new() })
     }
 
-    /// X11 Window ID (0 if closed).
+    /// Returns live Wayland `wp_fractional_scale_v1` scale factor (`Some(scale)`) when
+    /// running natively on Wayland, or `None` on X11/XWayland.
+    pub fn live_scale(&self) -> Option<f32> {
+        let s120 = self.shared.live_scale_120.load(Ordering::Acquire);
+        (s120 > 0).then(|| s120 as f32 / 120.0)
+    }
+
+    /// X11 Window ID or opaque native Wayland surface token (0 if closed).
     pub fn xid(&self) -> u64 {
         self.shared.xid.load(Ordering::Acquire)
     }
@@ -1199,32 +1263,32 @@ impl Drop for LinuxWindow {
 }
 
 /// The swap chain and what goes with it.
-struct Swap {
-    swap: u64,
-    images: Vec<u64>,
+pub(super) struct Swap {
+    pub(super) swap: u64,
+    pub(super) images: Vec<u64>,
     /// Per image: the semaphore the present waits on.
-    rendered: Vec<u64>,
+    pub(super) rendered: Vec<u64>,
     /// Per frame-in-flight slot: the semaphore signalled by `vkAcquireNextImageKHR`.
-    acquired: [u64; FRAMES],
-    format: u32,
-    can_render_target: bool,
-    size: (u32, u32),
+    pub(super) acquired: [u64; FRAMES],
+    pub(super) format: u32,
+    pub(super) can_render_target: bool,
+    pub(super) size: (u32, u32),
 }
 
-struct SwapFns {
-    caps: unsafe extern "system" fn(usize, u64, *mut [u32; 13]) -> i32,
-    formats: unsafe extern "system" fn(usize, u64, *mut u32, *mut [u32; 2]) -> i32,
-    present_modes: Option<unsafe extern "system" fn(usize, u64, *mut u32, *mut u32) -> i32>,
-    create: unsafe extern "system" fn(usize, *const SwapchainInfo, usize, *mut u64) -> i32,
-    destroy: unsafe extern "system" fn(usize, u64, usize),
-    images: unsafe extern "system" fn(usize, u64, *mut u32, *mut u64) -> i32,
-    acquire: unsafe extern "system" fn(usize, u64, u64, u64, u64, *mut u32) -> i32,
-    present: unsafe extern "system" fn(usize, *const PresentInfo) -> i32,
-    destroy_surface: unsafe extern "system" fn(usize, u64, usize),
+pub(super) struct SwapFns {
+    pub(super) caps: unsafe extern "system" fn(usize, u64, *mut [u32; 13]) -> i32,
+    pub(super) formats: unsafe extern "system" fn(usize, u64, *mut u32, *mut [u32; 2]) -> i32,
+    pub(super) present_modes: Option<unsafe extern "system" fn(usize, u64, *mut u32, *mut u32) -> i32>,
+    pub(super) create: unsafe extern "system" fn(usize, *const SwapchainInfo, usize, *mut u64) -> i32,
+    pub(super) destroy: unsafe extern "system" fn(usize, u64, usize),
+    pub(super) images: unsafe extern "system" fn(usize, u64, *mut u32, *mut u64) -> i32,
+    pub(super) acquire: unsafe extern "system" fn(usize, u64, u64, u64, u64, *mut u32) -> i32,
+    pub(super) present: unsafe extern "system" fn(usize, *const PresentInfo) -> i32,
+    pub(super) destroy_surface: unsafe extern "system" fn(usize, u64, usize),
 }
 
 #[repr(C)]
-struct SwapchainInfo {
+pub(super) struct SwapchainInfo {
     s_type: u32,
     next: usize,
     flags: u32,
@@ -1247,19 +1311,19 @@ struct SwapchainInfo {
 }
 
 #[repr(C)]
-struct PresentInfo {
-    s_type: u32,
-    next: usize,
-    wait_count: u32,
-    waits: *const u64,
-    swap_count: u32,
-    swaps: *const u64,
-    indices: *const u32,
-    results: *mut i32,
+pub(super) struct PresentInfo {
+    pub(super) s_type: u32,
+    pub(super) next: usize,
+    pub(super) wait_count: u32,
+    pub(super) waits: *const u64,
+    pub(super) swap_count: u32,
+    pub(super) swaps: *const u64,
+    pub(super) indices: *const u32,
+    pub(super) results: *mut i32,
 }
 
-const OUT_OF_DATE: i32 = -1_000_001_004;
-const SUBOPTIMAL: i32 = 1_000_001_003;
+pub(super) const OUT_OF_DATE: i32 = -1_000_001_004;
+pub(super) const SUBOPTIMAL: i32 = 1_000_001_003;
 const VK_PRESENT_MODE_IMMEDIATE_KHR: u32 = 0;
 const VK_PRESENT_MODE_MAILBOX_KHR: u32 = 1;
 const VK_PRESENT_MODE_FIFO_KHR: u32 = 2;
@@ -1282,7 +1346,7 @@ fn choose_present_mode(sync_interval: u8, supported: &[u32]) -> u32 {
 /// Minimum spacing before submitting the next FIFO present when a fractional VSync
 /// divisor (`2` = 1/2, `3` = 1/3, `4` = 1/4) is active. Targets `(n - 0.5) / hz` so
 /// `VK_PRESENT_MODE_FIFO_KHR` snaps cleanly onto the `n`-th vblank without slipping to `n + 1`.
-fn vsync_divisor_interval(sync_interval: u8, refresh_hz: u32) -> Option<Duration> {
+pub(super) fn vsync_divisor_interval(sync_interval: u8, refresh_hz: u32) -> Option<Duration> {
     if sync_interval <= 1 {
         return None;
     }
@@ -1294,7 +1358,7 @@ fn vsync_divisor_interval(sync_interval: u8, refresh_hz: u32) -> Option<Duration
 
 /// A swap chain for `surface` at `size` (the surface's own size where it says), after
 /// `old` (whose objects go).
-fn make_swap(b: &mut Blitter, f: &SwapFns, surface: u64, size: (u32, u32), sync_interval: u8, old: Option<Swap>) -> Option<Swap> {
+pub(super) fn make_swap(b: &mut Blitter, f: &SwapFns, surface: u64, size: (u32, u32), sync_interval: u8, old: Option<Swap>) -> Option<Swap> {
     let mut caps = [0u32; 13];
     unsafe { (f.caps)(b.phys, surface, &mut caps) };
     let can_render_target = (caps[12] & 0x10 != 0) && b.has_gpu_compositor();
@@ -1377,7 +1441,7 @@ fn make_swap(b: &mut Blitter, f: &SwapFns, surface: u64, size: (u32, u32), sync_
     Some(Swap { swap, images, rendered, acquired, format: format[0], can_render_target, size: extent })
 }
 
-fn drop_swap(b: &mut Blitter, f: &SwapFns, s: Swap) {
+pub(super) fn drop_swap(b: &mut Blitter, f: &SwapFns, s: Swap) {
     unsafe { (b.fx.device_idle)(b.dev) };
     b.clear_targets();
     unsafe {
@@ -2099,7 +2163,7 @@ fn set_shared_toast_pixels(shared: &Shared, toast: Option<Arc<OverlayPixels>>) -
 /// Resolves the active RGBA overlay layer for Vulkan compositing: a full UI overlay
 /// (`ShellUi`, `LayoutStudio`, or Compact Overlay) always takes precedence over the
 /// lightweight corner-toast fallback.
-fn effective_overlay<'a>(overlay: Option<&'a OverlayPixels>, toast: Option<&'a OverlayPixels>) -> Option<&'a OverlayPixels> {
+pub(super) fn effective_overlay<'a>(overlay: Option<&'a OverlayPixels>, toast: Option<&'a OverlayPixels>) -> Option<&'a OverlayPixels> {
     overlay.or(toast)
 }
 
@@ -2115,7 +2179,7 @@ fn pending_bounds_moves_window(cur: MonitorBounds, next: MonitorBounds) -> bool 
 /// Applies non-extent fields of a `pending_bounds` update (`dpi`, plus `x`/`y` when moved)
 /// without overwriting `(width, height)` before the WM processes the resize and delivers
 /// `ConfigureNotify` or `VK_ERROR_OUT_OF_DATE_KHR`.
-fn apply_pending_bounds_update(shared: &Shared, next: MonitorBounds, geom_changed: bool) {
+pub(super) fn apply_pending_bounds_update(shared: &Shared, next: MonitorBounds, geom_changed: bool) {
     let mut bnd = lock(&shared.bounds);
     let origin_changed = geom_changed && (bnd.x != next.x || bnd.y != next.y);
     if geom_changed {
@@ -2246,6 +2310,7 @@ mod tests {
             pending_bounds: Mutex::new(None),
             pending_warp: Mutex::new(None),
             xid: AtomicU64::new(0),
+            live_scale_120: AtomicU32::new(0),
             click: Mutex::new(None),
             session_any_visible: AtomicBool::new(false),
             hide_cursor: AtomicBool::new(false),
@@ -2277,6 +2342,7 @@ mod tests {
             pending_bounds: Mutex::new(None),
             pending_warp: Mutex::new(None),
             xid: AtomicU64::new(0),
+            live_scale_120: AtomicU32::new(0),
             click: Mutex::new(None),
             session_any_visible: AtomicBool::new(false),
             hide_cursor: AtomicBool::new(false),
@@ -2335,6 +2401,7 @@ mod tests {
             pending_bounds: Mutex::new(None),
             pending_warp: Mutex::new(None),
             xid: AtomicU64::new(0),
+            live_scale_120: AtomicU32::new(0),
             click: Mutex::new(None),
             session_any_visible: AtomicBool::new(false),
             hide_cursor: AtomicBool::new(false),
@@ -2424,6 +2491,7 @@ mod tests {
             pending_bounds: Mutex::new(None),
             pending_warp: Mutex::new(None),
             xid: AtomicU64::new(0),
+            live_scale_120: AtomicU32::new(0),
             click: Mutex::new(None),
             session_any_visible: AtomicBool::new(false),
             hide_cursor: AtomicBool::new(false),

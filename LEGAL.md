@@ -79,6 +79,10 @@ desktop entry at `~/.local/share/applications/peerparty.desktop`, an icon at
 `~/.local/share/icons/hicolor/256x256/apps/peerparty.png`, and a Non-Steam shortcut
 with grid artwork in Steam's `userdata/<id>/config/shortcuts.vdf` (backing up the
 existing file first as `shortcuts.vdf.peerparty.bak`) and `userdata/<id>/config/grid/`.
+When you launch a multi-monitor split-screen session from SteamOS Gaming Mode, PeerParty
+also writes a temporary one-shot handoff ticket under `~/.local/share/peerparty` and a
+transient autostart entry at `~/.config/autostart/peerparty-handoff.desktop`, both of
+which are deleted automatically as soon as the multi-display session starts.
 
 The services PeerParty stands in for run inside the game's process, with a certificate
 trusted by that process alone; nothing is installed in Windows' certificate stores.

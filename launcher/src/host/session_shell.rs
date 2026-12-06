@@ -129,19 +129,33 @@ impl SessionHost {
         self.shell_ui.is_visible() || self.layout_studio.active
     }
 
-    /// Computes Unix/SteamOS `ShellUi` DPI scale for `mon`. Linux X11 exposes a single
-    /// global `Xft.dpi` across monitors, so when `PEERPARTY_UI_SCALE` is unset we clamp
-    /// the global DPI factor by `mon.height / 640` (`1.0..=2.5`) so a docked 4K TV at
-    /// 200% KDE scale never overflows a 1280×800 Steam Deck internal screen.
+    /// Computes Unix/SteamOS `ShellUi` DPI scale for `mon`.
+    ///
+    /// When `per_output_dpi` is `true` (resolved from Wayland `wp_fractional_scale_v1` /
+    /// `zxdg_output_v1`, KDE `QT_SCREEN_SCALE_FACTORS` / `kwinoutputconfig.json`, or
+    /// `XRRGetCrtcTransform`), honors the exact per-output fractional scale directly.
+    /// When `per_output_dpi` is `false` (global X11 `Xft.dpi` fallback), clamps the scale
+    /// by `mon.height / 640` (`1.0..=2.5`) so a docked 4K TV at 200% never overflows a
+    /// 1280×800 handheld internal display.
     #[cfg_attr(windows, allow(dead_code))]
-    pub(super) fn unix_shell_dpi_scale(mon: MonitorBounds, couch: bool, env_scale: Option<&str>) -> f32 {
+    pub(super) fn unix_shell_dpi_scale_ex(mon: MonitorBounds, per_output_dpi: bool, couch: bool, env_scale: Option<&str>) -> f32 {
         let couch_zoom = crate::ui::handheld_zoom_for(couch, mon.width as f32, env_scale);
         if env_scale.is_some_and(|s| s.trim().parse::<f32>().is_ok_and(f32::is_finite)) {
             return couch_zoom;
         }
+        if per_output_dpi {
+            let dpi_scale = ((mon.dpi.max(72) as f32) / 96.0).clamp(0.75, 4.0);
+            return dpi_scale.max(couch_zoom);
+        }
         let max_for_height = (mon.height as f32 / 640.0).clamp(1.0, 2.5);
         let dpi_scale = ((mon.dpi.max(96) as f32) / 96.0).min(max_for_height);
         dpi_scale.max(couch_zoom)
+    }
+
+    /// Global-DPI fallback wrapper retained for unit tests and legacy callers.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn unix_shell_dpi_scale(mon: MonitorBounds, couch: bool, env_scale: Option<&str>) -> f32 {
+        Self::unix_shell_dpi_scale_ex(mon, false, couch, env_scale)
     }
 
     /// Computes monitor DPI scale for `mon_idx` matching `shell_win.rs` (`dpi / 96.0`) so
@@ -160,10 +174,17 @@ impl SessionHost {
         }
         #[cfg(not(windows))]
         {
-            let _ = mon_idx;
             let env_scale = std::env::var("PEERPARTY_UI_SCALE").ok();
             let couch = crate::ui::want_couch_fullscreen();
-            Self::unix_shell_dpi_scale(mon, couch, env_scale.as_deref())
+            let live_scale = self.compositor.as_ref().and_then(|c| c.monitor_live_scale(mon_idx));
+            let per_output = live_scale.is_some()
+                || self.compositor.as_ref().is_some_and(|c| c.monitor_has_per_output_dpi(mon_idx));
+            let effective_mon = if let Some(s) = live_scale {
+                MonitorBounds { dpi: crate::backend::linux::display::scale_to_dpi(s), ..mon }
+            } else {
+                mon
+            };
+            Self::unix_shell_dpi_scale_ex(effective_mon, per_output, couch, env_scale.as_deref())
         }
     }
 

@@ -434,11 +434,16 @@ impl App {
                     o.split_layout = "custom".into();
                 }
                 #[cfg(unix)]
-                if monitors.len() < 2
-                    && let Some(drm_n) = gamescope_hidden_displays()
-                {
-                    ui.add_space(6.0);
-                    widgets::note(ui, Icon::Info, ACCENT_HI, &t!("game.gamescope_multi_display", n = drm_n));
+                if crate::backend::linux::display::in_gamescope() {
+                    if monitors.len() >= 2 && crate::backend::linux::handoff::can_handoff_to_plasma() {
+                        ui.add_space(6.0);
+                        widgets::note(ui, Icon::Info, ACCENT_HI, &t!("game.gamescope_handoff_ready", n = monitors.len()));
+                    } else if monitors.len() < 2
+                        && let Some(drm_n) = gamescope_hidden_displays()
+                    {
+                        ui.add_space(6.0);
+                        widgets::note(ui, Icon::Info, ACCENT_HI, &t!("game.gamescope_multi_display", n = drm_n));
+                    }
                 }
                 // Which monitor (primary anchor), once there's more than one.
                 if monitors.len() >= 2 || o.split_monitor >= 2 {
@@ -1461,6 +1466,11 @@ fn advanced_changed(o: &GameOptions) -> bool {
 
 /// This PC's monitors, as `--monitor` numbers them, looked at every few seconds (one
 /// plugged in while the page shows is listed soon after).
+///
+/// Inside SteamOS Gaming Mode (Gamescope), when 2+ physical DRM displays are connected
+/// and `steamos-session-select` is available, surfaces the physical DRM displays (with
+/// EDID friendly names) so players can configure multi-monitor split-screen directly in
+/// Gaming Mode and trigger an automatic one-button handoff on Play.
 fn monitors() -> Vec<crate::host::MonitorInfo> {
     type Seen = Option<(std::time::Instant, Vec<crate::host::MonitorInfo>)>;
     static SEEN: std::sync::Mutex<Seen> = std::sync::Mutex::new(None);
@@ -1468,7 +1478,28 @@ fn monitors() -> Vec<crate::host::MonitorInfo> {
     match seen.as_ref() {
         Some((at, v)) if at.elapsed() < Duration::from_secs(3) => v.clone(),
         _ => {
-            let v = crate::host::MonitorBounds::all_info();
+            #[allow(unused_mut)]
+            let mut v = crate::host::MonitorBounds::all_info();
+            #[cfg(unix)]
+            if v.len() < 2
+                && crate::backend::linux::display::in_gamescope()
+                && crate::backend::linux::handoff::can_handoff_to_plasma()
+            {
+                let drm = crate::backend::linux::display::connected_drm_displays();
+                if drm.len() >= 2 {
+                    let mut x = 0i32;
+                    v = drm
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, d)| {
+                            let label = d.display_label();
+                            let b = crate::host::MonitorBounds { x, y: 0, width: d.width, height: d.height, dpi: 96 };
+                            x = x.saturating_add(d.width as i32);
+                            crate::host::MonitorInfo { bounds: b, name: label, refresh_hz: d.refresh_hz, primary: i == 0 }
+                        })
+                        .collect();
+                }
+            }
             *seen = Some((std::time::Instant::now(), v.clone()));
             v
         }

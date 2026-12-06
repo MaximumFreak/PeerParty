@@ -226,6 +226,24 @@ impl CompositorWindow {
         self.sync_interval
     }
 
+    /// Returns whether monitor `m`'s DPI was resolved from a verified per-output source
+    /// (Wayland `wp_fractional_scale_v1`/`zxdg_output_v1`, KDE `QT_SCREEN_SCALE_FACTORS`/
+    /// `kwinoutputconfig.json`, or `XRRGetCrtcTransform`) rather than global `Xft.dpi`.
+    #[cfg(unix)]
+    pub fn monitor_has_per_output_dpi(&self, m: usize) -> bool {
+        self.last_enumerated_names
+            .get(m)
+            .and_then(|n| n.as_deref())
+            .is_some_and(crate::backend::linux::display::output_has_per_output_dpi)
+    }
+
+    /// Returns live per-surface Wayland fractional scale (`wp_fractional_scale_v1`) when
+    /// monitor `m`'s output window is running natively on Wayland.
+    #[cfg(unix)]
+    pub fn monitor_live_scale(&self, m: usize) -> Option<f32> {
+        self.outputs.get(m).and_then(Option::as_ref).and_then(|w| w.live_scale())
+    }
+
     /// True if pane `i`'s output window has an active GPU compositor capable of drawing
     /// per-pane corner toasts inside Layer 1 (under the Shell UI).
     #[cfg(windows)]
@@ -510,7 +528,8 @@ impl CompositorWindow {
                 }
                 #[cfg(unix)]
                 {
-                    let w = crate::host::x11::LinuxWindow::open(m, self.monitors[m], &self.title);
+                    let out_name = self.last_enumerated_names.get(m).and_then(|n| n.as_deref());
+                    let w = crate::host::x11::LinuxWindow::open_named(m, self.monitors[m], out_name, &self.title);
                     if let Some(win) = &w {
                         win.set_sync_interval(self.sync_interval);
                         win.set_refresh_hz(self.monitor_refresh_hz.get(m).copied().unwrap_or(60));

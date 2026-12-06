@@ -1906,6 +1906,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "wayland-client",
+ "wayland-protocols",
  "windows-sys 0.61.2",
  "winresource",
 ]

@@ -72,6 +72,8 @@ mod tonemap;
 mod vkblit;
 #[cfg(any(unix, test))]
 mod vkblit_shaders;
+#[cfg(any(unix, test))]
+mod wayland;
 #[cfg(unix)]
 mod x11;
 mod ui;
