@@ -2,14 +2,14 @@
 //! this PC is using, however many run at once (two `cargo test`s, the 32-bit run beside
 //! the 64-bit one, the suite's SDK pairs).
 //!
-//! The range is 10000..48000, below where Windows hands out ports to sockets bound to
-//! port 0 (49152 and up; Linux's start at 32768, and its own ephemeral ports are skipped
-//! the way any port in use is). The range is cut into blocks of `BLOCK` ports. A process
-//! claims a block with a lock file in the temp folder
-//! (`peerparty-test-ports\<block>.lock`), held until it exits (or crashes: the OS lets
-//! go), and only once each of its ports binds for TCP and UDP right now: Windows keeps
-//! ranges of ports out of use (`netsh int ipv4 show excludedportrange protocol=tcp`), and
-//! another program may hold one. A block that's taken or won't bind is passed over.
+//! The range is 10000..32768, below where both Linux (32768..60999) and Windows
+//! (49152..65535) hand out ephemeral ports to sockets bound to port 0, so a port inside a
+//! claimed block isn't handed to another test's socket after `binds` checked it. The range
+//! is cut into blocks of `BLOCK` ports. A process claims a block with a lock file in the
+//! temp folder (`peerparty-test-ports\<block>.lock`), held until it exits (or crashes: the
+//! OS lets go), and only once each of its ports binds for TCP and UDP right now: Windows
+//! keeps ranges of ports out of use (`netsh int ipv4 show excludedportrange protocol=tcp`),
+//! and another program may hold one. A block that's taken or won't bind is passed over.
 //!
 //! Scripts can claim blocks too (tests/run_all.ps1 does for its two-copy jobs): a file
 //! held open with no sharing reads as taken here.
@@ -26,7 +26,7 @@ use std::sync::Mutex;
 /// Ports in a block.
 pub const BLOCK: u16 = 64;
 const FIRST: u16 = 10_000;
-const END: u16 = 48_000;
+const END: u16 = 32_768;
 
 /// This process's claimed blocks' lock files, kept open until it exits.
 static HELD: Mutex<Vec<File>> = Mutex::new(Vec::new());
