@@ -5,7 +5,7 @@
 //!   Proton, preserving every existing Non-Steam shortcut and backing up the file first.
 //! - Installs PeerParty cleanly under `~/.local/share/peerparty` (no root/sudo),
 //!   symlinks `~/.local/bin/peerparty`, writes `~/.local/share/applications/peerparty.desktop`,
-//!   and generates PeerParty icon and Steam grid artwork in code from `icon_art`.
+//!   and generates PeerParty icon (`icon_art`) and Steam grid poster artwork (`steamos_art`) in code.
 //!
 //! All parsers, VDF round-tripping, SteamOS detection, and temp-directory installation
 //! logic compile and run unit tests on both Windows and Linux.
@@ -15,7 +15,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::icon_art;
+use crate::{icon_art, steamos_art};
 
 /// Maximum nesting depth for binary VDF maps (guards against malformed input).
 const MAX_VDF_DEPTH: usize = 32;
@@ -433,100 +433,7 @@ pub fn upsert_shortcuts_vdf(existing: Option<&[u8]>, exe_path: &str, start_dir: 
     Ok((appid, out))
 }
 
-// ---- Artwork generation from icon_art (no committed PNGs) ----
-
-/// Renders a Steam grid banner (`w` x `h` RGBA) with PeerParty's navy-to-violet backdrop,
-/// subtle accent glows, and the centered `icon_art` emblem.
-fn render_grid_art(w: u32, h: u32, icon_size: usize) -> Vec<u8> {
-    let mut px = vec![0u8; (w * h * 4) as usize];
-    let wf = w.max(1) as f32;
-    let hf = h.max(1) as f32;
-    let cx = wf * 0.5;
-    let cy = hf * 0.5;
-    let glow_r = wf.min(hf) * 0.65;
-    for y in 0..h {
-        let fy = y as f32;
-        for x in 0..w {
-            let fx = x as f32;
-            let t = ((fx / wf) + (fy / hf)) * 0.5;
-            // Base gradient: deep navy (#111a33) to deep violet (#231a44).
-            let mut r = 17.0 + (35.0 - 17.0) * t;
-            let mut g = 26.0 + (26.0 - 26.0) * t;
-            let mut b = 51.0 + (68.0 - 51.0) * t;
-            // Soft radial cyan/magenta ambient glow behind the emblem.
-            let dx = fx - cx;
-            let dy = fy - cy;
-            let dist = (dx * dx + dy * dy).sqrt();
-            if dist < glow_r {
-                let k = (1.0 - dist / glow_r).powi(2) * 0.28;
-                let side = ((fx / wf) - 0.5).clamp(-0.5, 0.5) + 0.5;
-                let gr = 79.0 + (255.0 - 79.0) * side;
-                let gg = 224.0 + (92.0 - 224.0) * side;
-                let gb = 255.0 + (168.0 - 255.0) * side;
-                r += (gr - r) * k;
-                g += (gg - g) * k;
-                b += (gb - b) * k;
-            }
-            let idx = ((y * w + x) * 4) as usize;
-            px[idx] = r.round().clamp(0.0, 255.0) as u8;
-            px[idx + 1] = g.round().clamp(0.0, 255.0) as u8;
-            px[idx + 2] = b.round().clamp(0.0, 255.0) as u8;
-            px[idx + 3] = 255;
-        }
-    }
-    if icon_size == 0 {
-        return px;
-    }
-    let emblem = icon_art::icon_rgba(icon_size);
-    let ox = (w as usize).saturating_sub(icon_size) / 2;
-    let oy = (h as usize).saturating_sub(icon_size) / 2;
-    for y in 0..icon_size {
-        if oy + y >= h as usize {
-            break;
-        }
-        for x in 0..icon_size {
-            if ox + x >= w as usize {
-                break;
-            }
-            let s = (y * icon_size + x) * 4;
-            let a = f32::from(emblem[s + 3]) / 255.0;
-            if a <= 0.0 {
-                continue;
-            }
-            let d = ((oy + y) * w as usize + (ox + x)) * 4;
-            for c in 0..3 {
-                let bg = f32::from(px[d + c]);
-                let fg = f32::from(emblem[s + c]);
-                px[d + c] = (fg * a + bg * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
-            }
-        }
-    }
-    px
-}
-
-/// Renders a transparent Steam hero logo (`w` x `h` RGBA) with the PeerParty emblem
-/// centred on a clear background so SteamOS Gaming Mode composites it cleanly over
-/// `grid-hero.png` without colliding with plain-text fallback titles.
-fn render_logo_art(w: u32, h: u32, icon_size: usize) -> Vec<u8> {
-    let mut px = vec![0u8; (w * h * 4) as usize];
-    let emblem = icon_art::icon_rgba(icon_size);
-    let ox = (w as usize).saturating_sub(icon_size) / 2;
-    let oy = (h as usize).saturating_sub(icon_size) / 2;
-    for y in 0..icon_size {
-        if oy + y >= h as usize {
-            break;
-        }
-        for x in 0..icon_size {
-            if ox + x >= w as usize {
-                break;
-            }
-            let s = (y * icon_size + x) * 4;
-            let d = ((oy + y) * w as usize + (ox + x)) * 4;
-            px[d..d + 4].copy_from_slice(&emblem[s..s + 4]);
-        }
-    }
-    px
-}
+// ---- Artwork generation (no committed PNGs) ----
 
 fn write_png(path: &Path, rgba: &[u8], w: u32, h: u32) -> Result<(), String> {
     if let Some(parent) = path.parent() {
@@ -546,18 +453,21 @@ fn write_artwork(install_dir: &Path, icon_dir: &Path) -> Result<(), String> {
     write_png(&install_dir.join("peerparty.png"), &icon_px, 256, 256)?;
     write_png(&icon_dir.join("peerparty.png"), &icon_px, 256, 256)?;
 
-    let capsule = render_grid_art(600, 900, 280);
-    write_png(&install_dir.join("grid-capsule.png"), &capsule, 600, 900)?;
+    let (cw, ch) = steamos_art::CAPSULE_SIZE;
+    let capsule = steamos_art::render_capsule();
+    write_png(&install_dir.join("grid-capsule.png"), &capsule, cw, ch)?;
 
-    let wide = render_grid_art(920, 430, 220);
-    write_png(&install_dir.join("grid-wide.png"), &wide, 920, 430)?;
+    let (ww, wh) = steamos_art::WIDE_SIZE;
+    let wide = steamos_art::render_wide();
+    write_png(&install_dir.join("grid-wide.png"), &wide, ww, wh)?;
 
-    // Hero backdrop omits the center emblem so `{appid}_logo.png` floats cleanly on top.
-    let hero = render_grid_art(1920, 620, 0);
-    write_png(&install_dir.join("grid-hero.png"), &hero, 1920, 620)?;
+    let (hw, hh) = steamos_art::HERO_SIZE;
+    let hero = steamos_art::render_hero();
+    write_png(&install_dir.join("grid-hero.png"), &hero, hw, hh)?;
 
-    let logo = render_logo_art(512, 256, 200);
-    write_png(&install_dir.join("grid-logo.png"), &logo, 512, 256)?;
+    let (lw, lh) = steamos_art::LOGO_SIZE;
+    let logo = steamos_art::render_logo();
+    write_png(&install_dir.join("grid-logo.png"), &logo, lw, lh)?;
     Ok(())
 }
 
@@ -714,7 +624,7 @@ pub fn install_to(paths: &InstallPaths) -> Result<InstallReport, String> {
             for (src_name, dst_name) in art_map {
                 let src = paths.install_dir.join(src_name);
                 if src.is_file() {
-                    let _ = fs::copy(&src, grid_dir.join(dst_name));
+                    let _ = copy_atomic(&src, &grid_dir.join(dst_name), false);
                 }
             }
             profiles_updated += 1;
@@ -937,11 +847,11 @@ mod tests {
         assert!(!zero_cfg.join("shortcuts.vdf").exists(), "userdata/0 untouched");
 
         let grid = profile_cfg.join("grid");
-        assert!(grid.join(format!("{appid}p.png")).is_file());
-        assert!(grid.join(format!("{appid}.png")).is_file());
-        assert!(grid.join(format!("{appid}_hero.png")).is_file());
-        assert!(grid.join(format!("{appid}_logo.png")).is_file());
-        assert!(grid.join(format!("{appid}_icon.png")).is_file());
+        assert_eq!(image::image_dimensions(grid.join(format!("{appid}p.png"))).unwrap(), steamos_art::CAPSULE_SIZE);
+        assert_eq!(image::image_dimensions(grid.join(format!("{appid}.png"))).unwrap(), steamos_art::WIDE_SIZE);
+        assert_eq!(image::image_dimensions(grid.join(format!("{appid}_hero.png"))).unwrap(), steamos_art::HERO_SIZE);
+        assert_eq!(image::image_dimensions(grid.join(format!("{appid}_logo.png"))).unwrap(), steamos_art::LOGO_SIZE);
+        assert_eq!(image::image_dimensions(grid.join(format!("{appid}_icon.png"))).unwrap(), (256, 256));
 
         // Re-running when already executing from install_dir must succeed without self-truncation.
         let reinstall_paths = InstallPaths { current_exe: paths.install_dir.join("peerparty"), ..paths };
