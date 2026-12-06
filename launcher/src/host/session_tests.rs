@@ -909,3 +909,73 @@
         assert_eq!(host.nav.keys_down, [true; 4], "global hotkey latches stay high while ShellUi is active");
         assert_eq!(input::take_hotkey(), None, "pending global hotkey hit is drained while ShellUi is active");
     }
+
+    /// Live KB/M pinning, unpinning, profile edits, preset application, and cross-monitor
+    /// layout commits inside `ShellUi` immediately refresh input capture (arming/disarming
+    /// Windows `local_fallback_monitor` while preserving monitor-scoped capture on Unix).
+    #[test]
+    fn live_shell_kbm_and_layout_actions_refresh_capture() {
+        use crate::ui::input_stage::StageDevice;
+        use peerparty_protocol::session::NormRect;
+        use shell_ui::ShellAction;
+
+        let _guard = InputTestGuard::lock();
+        let mut host = multi_monitor_session();
+        host.shell_ui.active = true;
+        host.shell_monitor = Some(0);
+        host.update_capture();
+
+        #[cfg(windows)]
+        assert_eq!(input::local_fallback_monitor(), None, "no pinned KB/M on Monitor 1 yet");
+        #[cfg(unix)]
+        assert!(input::is_captured_on(0) && !input::is_captured_on(1));
+
+        // 1. Live pin keyboard to Player 2 (Monitor 1) -> switches Windows to local fallback.
+        let kb = StageDevice::Keyboard { key: 42, label: "KB 2".into() };
+        host.apply_shell_actions(vec![ShellAction::AssignInputDevice { target: 1, device: kb.clone() }]);
+        assert!(host.profiles[1].has_pinned_kbm());
+        #[cfg(windows)]
+        assert_eq!(input::local_fallback_monitor(), Some(0), "pinning KB/M on Monitor 1 arms local fallback on Monitor 0");
+        #[cfg(unix)]
+        assert!(input::is_captured_on(0) && !input::is_captured_on(1));
+
+        // 2. Live unpin keyboard from Player 2 -> restores global hook capture on Windows.
+        host.apply_shell_actions(vec![ShellAction::UnassignInputDevice { target: 1, device: kb }]);
+        assert!(!host.profiles[1].has_pinned_kbm());
+        #[cfg(windows)]
+        assert_eq!(input::local_fallback_monitor(), None, "unpinning KB/M on Monitor 1 disarms local fallback");
+
+        // 3. Live profile edit pinning a mouse on Player 2 -> arms local fallback again.
+        let mut pinned_mouse = InstanceInputs::auto();
+        pinned_mouse.mouse = KbmDeviceBinding::Pinned(99);
+        host.apply_shell_actions(vec![ShellAction::SetLiveProfile { target: 1, profile: pinned_mouse }]);
+        assert!(host.profiles[1].has_pinned_kbm());
+        #[cfg(windows)]
+        assert_eq!(input::local_fallback_monitor(), Some(0), "SetLiveProfile with pinned mouse arms local fallback");
+
+        // 4. Applying an auto preset clears pinned KB/M -> disarms local fallback.
+        host.apply_shell_actions(vec![ShellAction::ApplyLivePreset(vec![InstanceInputs::auto(); 3])]);
+        assert!(!host.profiles[1].has_pinned_kbm());
+        #[cfg(windows)]
+        assert_eq!(input::local_fallback_monitor(), None, "ApplyLivePreset clearing pinned KB/M disarms local fallback");
+
+        // 5. Applying a preset with pinned KB/M on Monitor 1 arms local fallback, and
+        // committing a layout that moves that pane onto shell_monitor (Monitor 0) disarms it.
+        let mut pinned_kb = InstanceInputs::auto();
+        pinned_kb.keyboard = KbmDeviceBinding::Pinned(77);
+        host.apply_shell_actions(vec![ShellAction::ApplyLivePreset(vec![InstanceInputs::auto(), pinned_kb, InstanceInputs::auto()])]);
+        #[cfg(windows)]
+        assert_eq!(input::local_fallback_monitor(), Some(0), "ApplyLivePreset pinning KB/M on Monitor 1 arms local fallback");
+
+        let mut s0 = PaneSlot::new(NormRect { x: 0, y: 0, w: 5_000, h: 10_000 });
+        s0.monitor = 0;
+        let mut s1 = PaneSlot::new(NormRect { x: 5_000, y: 0, w: 5_000, h: 10_000 });
+        s1.monitor = 0;
+        let mut s2 = PaneSlot::new(NormRect::FULL);
+        s2.monitor = 1;
+        host.apply_shell_actions(vec![ShellAction::Studio(StudioAction::Commit(vec![s0, s1, s2]))]);
+        #[cfg(windows)]
+        assert_eq!(input::local_fallback_monitor(), None, "moving pinned-KB/M pane onto shell_monitor disarms local fallback");
+        #[cfg(unix)]
+        assert!(input::is_captured_on(0) && !input::is_captured_on(1));
+    }
