@@ -6,7 +6,7 @@ on:
   schedule:
     # Catches PRs auto-merged by GITHUB_TOKEN (which suppresses on: push).
     # Exits in ~5s without building when `nightly` already matches `main`.
-    - cron: "0 * * * *"
+    - cron: "23 * * * *"
   workflow_dispatch:
 
 concurrency:
