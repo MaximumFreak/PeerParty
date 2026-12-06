@@ -178,6 +178,7 @@ fn main() {
     locales(&out);
     emit_build_sha(&root);
     version_resource(&root, &out);
+    linux_icon(&out);
     // Where the exe's DLLs come from (see `only_system_dlls` in main.rs for why). The
     // ones it names are looked for in System32 only (0x800, LOAD_LIBRARY_SEARCH_SYSTEM32).
     // That flag doesn't reach the DLLs those load in turn, so the ones Windows doesn't
@@ -420,6 +421,16 @@ END
     let path = out.join("version.rc");
     std::fs::write(&path, rc).expect("writing version.rc");
     compile_resource(&path);
+}
+
+/// The 256-pixel icon PNG for Linux desktop integration (`platform/linux.rs`),
+/// embedded from `OUT_DIR` so the launcher never re-encodes it at startup.
+fn linux_icon(out: &Path) {
+    if env::var_os("CARGO_CFG_UNIX").is_none() {
+        return;
+    }
+    println!("cargo:rerun-if-changed=src/icon_art.rs");
+    std::fs::write(out.join("peerparty.png"), png_image(256)).expect("writing peerparty.png");
 }
 
 /// rc.exe from the Windows SDK, through winresource: a build dependency only where the
