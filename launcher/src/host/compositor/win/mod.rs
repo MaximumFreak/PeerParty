@@ -618,6 +618,7 @@ impl Drop for HostWindow {
                     }
                 }
             }
+            self.data().shell_cursor.store(0, Ordering::Relaxed);
             let mut params = crate::ui::shell_win::RestoreParams {
                 gpu: self.gpu.take(),
                 keep_fullscreen: crate::host::has_pending_split_switch(),
