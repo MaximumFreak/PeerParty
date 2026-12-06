@@ -453,12 +453,14 @@
         host.profiles[1].keyboard = crate::launch::KbmDeviceBinding::Pinned(42);
         #[cfg(windows)]
         {
+            let _guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             assert!(host.other_monitor_has_unblocked_pinned_kbm(), "Windows skips global hook swallow for pinned KBM on Monitor 1");
             // Enabling capture while pinned KBM is active on Monitor 1 arms the local
             // compositor WM_* fallback on Monitor 0 instead of leaving ShellUi deaf.
             host.update_capture();
             let _ = input::take();
             assert_eq!(input::local_fallback_monitor(), Some(0));
+            assert!(!input::global_esc_down(), "local fallback suppresses global Esc polling");
             input::push_local(input::Input::Pos { x: 120, y: 80 });
             input::push_local_button(true, true);
             input::push_local_key(0x1B, true); // Esc passes through

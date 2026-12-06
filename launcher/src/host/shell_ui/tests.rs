@@ -30,6 +30,7 @@
 
     #[test]
     fn shell_ui_renders_all_six_unified_tabs_and_animates_open_close() {
+        let _input_guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut shell = ShellUi::new(true);
         let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
         shell.open(ShellTab::Performance, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, Some((600, 400)), 0, true);
@@ -72,6 +73,7 @@
 
     #[test]
     fn players_tab_renders_live_session_overlay_features_and_room_settings() {
+        let _input_guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::i18n::set("en");
         let mut shell = ShellUi::new(true);
         let slots = vec![
@@ -173,6 +175,7 @@
 
     #[test]
     fn players_tab_command_centre_deduplicates_local_peers_and_tracks_multi_copy_alerts() {
+        let _input_guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::i18n::set("en");
         let mut shell = ShellUi::new(true);
         let slots = vec![
@@ -259,6 +262,7 @@
 
     #[test]
     fn launch_mode_starts_framed_on_players_tab_and_cancels_auto_zoom_on_tab_switch() {
+        let _input_guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut shell = ShellUi::new(true);
         let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
         shell.open_launching(slots, StudioSync::Full, true, (1920, 1080), 1.0, 1.0, Some((600, 400)), 0);
@@ -298,6 +302,7 @@
 
     #[test]
     fn unfocused_shell_ignores_input_and_syncs_cursor_on_return() {
+        let _input_guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut shell = ShellUi::new(true);
         let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
         shell.open_launching(slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, Some((200, 150)), 0);
@@ -475,6 +480,7 @@
 
     #[test]
     fn inputs_tab_renders_categorized_devices_and_dimmed_live_panes() {
+        let _input_guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut shell = ShellUi::new(true);
         let (slots, info, view) = sample_inputs_view();
         shell.open(ShellTab::Inputs, slots, StudioSync::Full, true, (1920, 1080), 1.0, 1.0, Some((200, 200)), 0, true);
@@ -496,6 +502,7 @@
 
     #[test]
     fn inputs_tab_drag_drop_assigns_to_pane_and_snaps_back_on_miss() {
+        let _input_guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut shell = ShellUi::new(true);
         let (slots, info, view) = sample_inputs_view();
         shell.open(ShellTab::Inputs, slots, StudioSync::Full, true, (1920, 1080), 1.0, 1.0, Some((1500, 300)), 0, true);
@@ -548,6 +555,7 @@
 
     #[test]
     fn inputs_tab_controller_pick_step_assign_and_cancel_flow() {
+        let _input_guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut shell = ShellUi::new(true);
         let (slots, info, view) = sample_inputs_view();
         shell.open(ShellTab::Inputs, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, None, 0, false);
@@ -612,6 +620,7 @@
 
     #[test]
     fn inputs_tab_quick_assign_pills_toggle_assign_and_unassign() {
+        let _input_guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut shell = ShellUi::new(true);
         let (slots, info, mut view) = sample_inputs_view();
         shell.open(ShellTab::Inputs, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, Some((200, 200)), 0, true);
@@ -717,6 +726,7 @@
 
     #[test]
     fn inputs_tab_keyboard_pane_targeting_arrows_and_enter() {
+        let _input_guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut shell = ShellUi::new(true);
         let (slots, info, view) = sample_inputs_view();
         shell.open(ShellTab::Inputs, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, None, 0, false);
@@ -757,6 +767,7 @@
 
     #[test]
     fn open_launching_warmup_passes_produce_deltas_and_final_layer() {
+        let _input_guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut shell = ShellUi::new(true);
         let (slots, info, view) = sample_inputs_view();
         shell.open_launching(slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, None, 0);
@@ -805,6 +816,7 @@
 
     #[test]
     fn inputs_tab_controller_nav_skips_player_mini_pills() {
+        let _input_guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut shell = ShellUi::new(true);
         let (slots, info, view) = sample_inputs_view();
         shell.open(ShellTab::Inputs, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, None, 0, false);
@@ -899,4 +911,72 @@
         let portrait_ratio = portrait_stage.width() / portrait_stage.height();
         assert!((portrait_ratio - 9.0 / 16.0).abs() < 0.02, "expected 9:16 stage ratio, got {portrait_ratio:.3}");
         assert!(portrait_stage.width() < tv_stage.width(), "portrait preview should be narrower than landscape");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn off_monitor_esc_does_not_dismiss_shell_ui() {
+        struct UnixInputGuard(std::sync::MutexGuard<'static, ()>);
+        impl Drop for UnixInputGuard {
+            fn drop(&mut self) {
+                input::capture(false);
+                input::set_capture_monitor(None);
+                input::clear_keys();
+                let _ = input::take();
+            }
+        }
+
+        let _guard = UnixInputGuard(input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner()));
+        input::clear_keys();
+        input::set_capture_monitor(Some(1));
+        input::capture(true);
+        let _ = input::take();
+
+        let mut shell = ShellUi::new(false);
+        let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
+        shell.open(ShellTab::Players, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, None, 0, true);
+        let info = StudioInfo {
+            screen: (1920, 1080),
+            monitor_count: 2,
+            players: vec![],
+            keyboard: Some(0),
+            zoomed: None,
+            sync: StudioSync::Full,
+            pictures: vec![None],
+        };
+        let view = ShellSessionView {
+            game_name: "Test Co-op".into(),
+            player_count: 2,
+            monitor_count: 2,
+            ..Default::default()
+        };
+        let perf = PerfSnapshot::default();
+
+        // Warm up initial frame so ShellUi is rendered and idle.
+        let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        assert!(shell.is_visible() && shell.opening);
+
+        // Esc pressed on unblocked Monitor 0 sets KEYS_DOWN[0x1B] but must not dismiss Monitor 1's ShellUi.
+        assert!(!input::push_key_on(0, 0x1B, true));
+        assert!(crate::host::desktop::key_down(0x1B));
+        assert!(!input::global_esc_down());
+        let (actions, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.05, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        assert!(actions.is_empty(), "Monitor 0 Esc must not close Monitor 1 ShellUi (got {} actions)", actions.len());
+        assert!(shell.is_visible() && shell.opening);
+        assert!(!input::push_key_on(0, 0x1B, false));
+
+        // Esc pressed on captured Monitor 1 enters QUEUE and dismisses ShellUi.
+        assert!(input::push_key_on(1, 0x1B, true));
+        let (actions, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.10, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        assert!(actions.iter().any(|a| matches!(a, ShellAction::Resume)), "Monitor 1 Esc must dismiss ShellUi (got {} actions)", actions.len());
+        assert!(!shell.opening);
     }

@@ -587,3 +587,52 @@ fn take_overlay_pixels_returns_none_while_idle_until_marked_dirty() {
     studio.fit(4, 4, 1.0);
     assert!(studio.take_overlay_pixels().is_none(), "fit invalidates stale cached overlay");
 }
+
+#[cfg(unix)]
+#[test]
+fn off_monitor_esc_does_not_dismiss_layout_studio() {
+    struct UnixInputGuard(std::sync::MutexGuard<'static, ()>);
+    impl Drop for UnixInputGuard {
+        fn drop(&mut self) {
+            input::capture(false);
+            input::set_capture_monitor(None);
+            input::clear_keys();
+            let _ = input::take();
+        }
+    }
+
+    let _guard = UnixInputGuard(input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner()));
+    input::clear_keys();
+    input::set_capture_monitor(Some(1));
+    input::capture(true);
+    let _ = input::take();
+
+    let mut studio = LayoutStudio::new();
+    let slots = LayoutPreset::MultiMonitor.to_slots_for(2, 2);
+    let bounds = ScreenRect { left: 0, top: 0, right: 1280, bottom: 720 };
+    let mut info = test_info(2);
+    info.monitor_count = 2;
+    studio.open(slots, 1, StudioSync::Full, bounds, 1.0, StudioPad::default());
+    studio.last_frame = Instant::now() - FRAME_GAP - Duration::from_millis(1);
+
+    // Esc on unblocked Monitor 0 sets KEYS_DOWN[0x1B] but must not close Monitor 1's LayoutStudio.
+    assert!(!input::push_key_on(0, 0x1B, true));
+    assert!(desktop::key_down(0x1B));
+    assert!(!input::global_esc_down());
+    let (actions, layer) = studio.tick_gpu(bounds, 1.0, 1.0, StudioPad::default(), &info);
+    if let Some((_, mut td)) = layer {
+        td.clear();
+    }
+    assert!(!actions.iter().any(|a| matches!(a, StudioAction::Close)), "Monitor 0 Esc must not close LayoutStudio: {actions:?}");
+    assert!(studio.active);
+    assert!(!input::push_key_on(0, 0x1B, false));
+
+    // Esc on captured Monitor 1 enters QUEUE and closes LayoutStudio.
+    studio.last_frame = Instant::now() - FRAME_GAP - Duration::from_millis(1);
+    assert!(input::push_key_on(1, 0x1B, true));
+    let (actions, layer) = studio.tick_gpu(bounds, 1.0, 1.05, StudioPad::default(), &info);
+    if let Some((_, mut td)) = layer {
+        td.clear();
+    }
+    assert!(actions.iter().any(|a| matches!(a, StudioAction::Close)), "Monitor 1 Esc must close LayoutStudio: {actions:?}");
+}

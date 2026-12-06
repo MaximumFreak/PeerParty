@@ -120,6 +120,13 @@ pub mod input {
         key_down(0x12) || key_down(0xA4) || key_down(0xA5)
     }
 
+    /// Global `Esc` polling is disabled on Unix: `Esc` arrives monitor-scoped through
+    /// `x11.rs` -> `push_key_on` -> `QUEUE`, so polling `KEYS_DOWN[0x1B]` would bypass
+    /// `CAPTURE_MONITOR` and let an unblocked monitor dismiss another monitor's shell.
+    pub(crate) fn global_esc_down() -> bool {
+        false
+    }
+
     /// Records a key transition from `monitor` into `KEYS_DOWN`, routes it to the captured
     /// UI queue only when capture is active on `monitor` (or unscoped), and returns `true`
     /// if the event was consumed by UI capture.
@@ -293,6 +300,7 @@ mod tests {
         assert!(input::is_captured_on(1));
         assert!(!input::push_key_on(0, 0x1B, true)); // Esc on Monitor 0 must not close Monitor 1's ShellUi
         assert!(input::key_down(0x1B));
+        assert!(!input::global_esc_down());
         assert!(input::push_key_on(1, 0x0D, true)); // Enter on Monitor 1 feeds ShellUi
         assert!(input::push_key_on(1, 0x0D, false));
         assert!(!input::push_key_on(0, 0x1B, false));
