@@ -38,6 +38,7 @@ mod portable;
 mod release;
 mod saves;
 mod steamos;
+mod steamos_art;
 mod steamid;
 mod ui;
 mod update;
