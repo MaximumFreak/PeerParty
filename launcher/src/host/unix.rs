@@ -22,7 +22,7 @@ pub mod input {
     }
 
     static CAPTURED: AtomicBool = AtomicBool::new(false);
-    /// Monitor index currently owning captured pointer input (`usize::MAX` = any monitor).
+    /// Monitor index currently owning captured input (`usize::MAX` = any monitor).
     static CAPTURE_MONITOR: AtomicUsize = AtomicUsize::new(usize::MAX);
     /// Last desktop-space cursor coordinates observed from X11 pointer events,
     /// packed atomically as `(x as u32) << 32 | (y as u32)` to prevent torn reads.
@@ -42,24 +42,44 @@ pub mod input {
 
     pub fn set_hardware_cursor(_on: bool, _bounds: Option<(i32, i32, i32, i32)>) {}
 
-    /// Restricts captured pointer input to events arriving on `mon` (or any monitor when `None`).
-    pub fn set_capture_monitor(mon: Option<usize>) {
-        CAPTURE_MONITOR.store(mon.unwrap_or(usize::MAX), Ordering::Release);
+    /// Current monitor owning captured input (`None` = any monitor).
+    fn capture_monitor() -> Option<usize> {
+        let target = CAPTURE_MONITOR.load(Ordering::Acquire);
+        (target != usize::MAX).then_some(target)
     }
 
-    /// True if pointer events from `monitor` should feed the captured overlay/shell queue.
-    pub(crate) fn accepts_pointer_from(monitor: usize) -> bool {
+    /// Restricts captured input to events arriving on `mon` (or any monitor when `None`).
+    pub fn set_capture_monitor(mon: Option<usize>) {
+        let next = mon.unwrap_or(usize::MAX);
+        let prev = CAPTURE_MONITOR.swap(next, Ordering::AcqRel);
+        if prev != next && is_captured() {
+            crate::host::x11::discard_input_for_monitor(mon);
+        }
+    }
+
+    /// True if events from `monitor` should feed the captured overlay/shell queue.
+    pub(crate) fn accepts_input_from(monitor: usize) -> bool {
         let target = CAPTURE_MONITOR.load(Ordering::Acquire);
         target == usize::MAX || target == monitor
+    }
+
+    /// True if UI input capture is currently active for `monitor`.
+    pub(crate) fn is_captured_on(monitor: usize) -> bool {
+        is_captured() && accepts_input_from(monitor)
     }
 
     pub fn capture(on: bool) {
         let was = CAPTURED.swap(on, Ordering::AcqRel);
         if !was && on {
-            // Drop any queued X11 game presses and release held fallback keys/buttons
-            // when UI capture starts.
-            let _ = crate::host::x11::drain_input();
-            crate::host::input_hub::linux_raw::release_x11_fallback();
+            // Drop queued X11 game presses for the captured monitor (leaving unblocked
+            // monitors' queued X11 fallback events intact), and release held fallback
+            // keys/buttons when capture is unscoped (monitor-scoped callers release
+            // fallback state only when the focused game pane itself is blocked).
+            let target = capture_monitor();
+            crate::host::x11::discard_input_for_monitor(target);
+            if target.is_none() {
+                crate::host::input_hub::linux_raw::release_x11_fallback();
+            }
         } else if was && !on {
             CAPTURE_MONITOR.store(usize::MAX, Ordering::Release);
             if let Ok(mut q) = QUEUE.lock() {
@@ -100,7 +120,10 @@ pub mod input {
         key_down(0x12) || key_down(0xA4) || key_down(0xA5)
     }
 
-    pub fn push_key(vk: u32, down: bool) {
+    /// Records a key transition from `monitor` into `KEYS_DOWN`, routes it to the captured
+    /// UI queue only when capture is active on `monitor` (or unscoped), and returns `true`
+    /// if the event was consumed by UI capture.
+    pub(crate) fn push_key_on(monitor: usize, vk: u32, down: bool) -> bool {
         if let Some(slot) = KEYS_DOWN.get(vk as usize) {
             slot.store(down, Ordering::Release);
         }
@@ -112,16 +135,22 @@ pub mod input {
             _ => {}
         }
         if is_captured() {
-            if let Ok(mut q) = QUEUE.lock() {
-                if q.len() < 512 {
-                    q.push(Input::Key { vk, down });
+            if accepts_input_from(monitor) {
+                if let Ok(mut q) = QUEUE.lock() {
+                    if q.len() < 512 {
+                        q.push(Input::Key { vk, down });
+                    }
                 }
+                return true;
             }
-        } else if down && key_down(0x10) && !alt_down() {
+            return false;
+        }
+        if down && key_down(0x10) && !alt_down() {
             if WATCHED_HOTKEYS.lock().is_ok_and(|w| w.contains(&vk)) {
                 HOTKEY_HIT.store(vk, Ordering::Release);
             }
         }
+        false
     }
 
     #[allow(dead_code)]
@@ -244,22 +273,44 @@ mod tests {
     use super::input;
 
     #[test]
-    fn capture_monitor_scopes_pointer_events() {
+    fn capture_monitor_scopes_pointer_and_keyboard_events() {
         let _guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        input::clear_keys();
         input::set_capture_monitor(None);
-        assert!(input::accepts_pointer_from(0));
-        assert!(input::accepts_pointer_from(1));
+        assert!(input::accepts_input_from(0));
+        assert!(input::accepts_input_from(1));
 
         input::set_capture_monitor(Some(1));
-        assert!(!input::accepts_pointer_from(0));
-        assert!(input::accepts_pointer_from(1));
-        assert!(!input::accepts_pointer_from(2));
+        assert!(!input::accepts_input_from(0));
+        assert!(input::accepts_input_from(1));
+        assert!(!input::accepts_input_from(2));
+
+        // While Monitor 1 is captured, keys from Monitor 1 enter QUEUE and are consumed,
+        // while keys from unblocked Monitor 0 still update KEYS_DOWN without leaking into QUEUE.
+        input::capture(true);
+        let _ = input::take();
+        assert!(!input::is_captured_on(0));
+        assert!(input::is_captured_on(1));
+        assert!(!input::push_key_on(0, 0x1B, true)); // Esc on Monitor 0 must not close Monitor 1's ShellUi
+        assert!(input::key_down(0x1B));
+        assert!(input::push_key_on(1, 0x0D, true)); // Enter on Monitor 1 feeds ShellUi
+        assert!(input::push_key_on(1, 0x0D, false));
+        assert!(!input::push_key_on(0, 0x1B, false));
+        assert!(!input::key_down(0x1B));
+        assert_eq!(
+            input::take(),
+            vec![
+                input::Input::Key { vk: 0x0D, down: true },
+                input::Input::Key { vk: 0x0D, down: false },
+            ]
+        );
 
         // Turning capture off resets the target monitor back to unscoped.
-        input::capture(true);
         input::capture(false);
-        assert!(input::accepts_pointer_from(0));
-        assert!(input::accepts_pointer_from(1));
+        assert!(input::accepts_input_from(0));
+        assert!(input::accepts_input_from(1));
+        assert!(!input::is_captured_on(0));
+        assert!(!input::is_captured_on(1));
     }
 
     #[test]

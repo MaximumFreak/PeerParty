@@ -212,7 +212,7 @@ impl CompositorWindow {
                     ForwardedInput::ReleaseAll => {
                         linux_raw::release_x11_fallback();
                     }
-                    ForwardedInput::Key { vk, down } => {
+                    ForwardedInput::Key { monitor: _, vk, down } => {
                         if use_x11_kb && (forward_kb || !down) {
                             linux_raw::feed_x11_key(vk, down);
                         }
@@ -321,12 +321,15 @@ impl CompositorWindow {
                 .map(|f| (f.width, f.height))
                 .filter(|&(w, h)| w > 0 && h > 0)
                 .unwrap_or((dest.width, dest.height));
-            if let Some((abs_x, abs_y)) = crate::host::unix::input::last_cursor_pos() {
+            let (gx, gy) = if let Some((abs_x, abs_y)) = crate::host::unix::input::last_cursor_pos() {
                 let cx = abs_x.saturating_sub(bounds.x);
                 let cy = abs_y.saturating_sub(bounds.y);
-                return super::map_point_to_source_uv_rotated(cx, cy, dest, uv, src_w, src_h, rot);
-            }
-            return Some(((src_w / 2) as i32, (src_h / 2) as i32));
+                super::map_point_to_source_uv_rotated(cx, cy, dest, uv, src_w, src_h, rot)?
+            } else {
+                ((src_w / 2) as i32, (src_h / 2) as i32)
+            };
+            let (ox, oy) = self.screen_pane(i).map_or((bounds.x, bounds.y), |p| (p.x, p.y));
+            return Some((ox.saturating_add(gx), oy.saturating_add(gy)));
         }
         #[cfg(not(any(windows, unix)))]
         {

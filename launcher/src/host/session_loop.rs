@@ -346,11 +346,19 @@ impl SessionHost {
         } else {
             None
         };
+        let ui_wants_capture = (overlay || shell) && !self.under_gamebar;
+        let want_capture = ui_wants_capture && !avoid_swallow;
         #[cfg(unix)]
-        input::set_capture_monitor(target_mon);
+        if want_capture {
+            input::set_capture_monitor(target_mon);
+        }
         #[cfg(windows)]
-        input::set_local_fallback_monitor(if (overlay || shell) && !self.under_gamebar && avoid_swallow { target_mon } else { None });
-        input::capture((overlay || shell) && !self.under_gamebar && !avoid_swallow);
+        input::set_local_fallback_monitor(if ui_wants_capture && avoid_swallow { target_mon } else { None });
+        input::capture(want_capture);
+        #[cfg(unix)]
+        if want_capture && self.pane_blocked_by_ui(self.focus) {
+            crate::host::input_hub::linux_raw::release_x11_fallback();
+        }
     }
 
     /// Releases or restores low-level input capture while the Unified Shell stays visible
