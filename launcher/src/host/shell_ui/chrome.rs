@@ -6,7 +6,7 @@ use super::{
     AUTO_ZOOM_READY_HOLD_SECS, PaneVisualState, ShellAction, ShellSessionView, ShellTab, ShellUi,
     TAB_TRANSITION_SECS, TOAST_IN_SECS, TOAST_OUT_SECS, TOAST_SHOW_SECS, map_slot_to_stage,
 };
-use crate::host::layout_studio::{StudioAction, StudioInfo};
+use crate::host::layout_studio::{StudioAction, StudioInfo, slot_monitor};
 use crate::host::pad::Style;
 use crate::host::perf::PerfSnapshot;
 use crate::t;
@@ -64,8 +64,10 @@ impl ShellUi {
                     // fill the stage interior with `backdrop` (`theme::BG`) so the 2px gaps
                     // between placeholder cards match `draw_launching_shell` instead of
                     // flashing pure black from the D3D11 clear color.
+                    let mon_count = view.monitor_count.max(1);
+                    let active_mon = self.studio.active_monitor.min(mon_count - 1);
                     let any_live_on_mon = self.studio.slots.iter().enumerate().any(|(i, slot)| {
-                        usize::from(slot.monitor) == self.studio.active_monitor
+                        slot_monitor(slot, mon_count) == active_mon
                             && studio_info.zoomed.is_none_or(|z| z == i)
                             && view
                                 .players
@@ -76,7 +78,7 @@ impl ShellUi {
                         bg_painter.rect_filled(sr, 0.0, backdrop);
                     }
                     for (i, slot) in self.studio.slots.iter().enumerate() {
-                        if usize::from(slot.monitor) != self.studio.active_monitor {
+                        if slot_monitor(slot, mon_count) != active_mon {
                             continue;
                         }
                         if let Some(z) = studio_info.zoomed && z != i {
@@ -127,8 +129,9 @@ impl ShellUi {
                         };
                         let mut mx = sr.left() + 10.0;
                         let my = sr.top() + 10.0;
+                        let active_mon = self.studio.active_monitor.min(view.monitor_count - 1);
                         for m in 0..view.monitor_count {
-                            let active_m = self.studio.active_monitor == m;
+                            let active_m = active_mon == m;
                             let lbl = format!("M{}", m + 1);
                             let gal = mon_painter.layout_no_wrap(lbl, theme::strong(11.0), if active_m { Color32::WHITE } else { TEXT2 });
                             let mr = Rect::from_min_size(pos2(mx, my), gal.size() + vec2(14.0, 8.0));
@@ -557,12 +560,23 @@ impl ShellUi {
                 ui.set_max_size(vec2(screen.x, BOTTOM_BAR_H));
                 let hints: Vec<(Option<Glyph>, &str, &str)> = if pad_hints && nav_active {
                     match self.tab {
+                        ShellTab::Layout if self.studio.is_pad_adjusting() => {
+                            let mut h = vec![
+                                (Some(Glyph::Dpad), "", t!("studio.pad_resize")),
+                                (Some(Glyph::RStick), "", t!("studio.pad_move")),
+                            ];
+                            if view.monitor_count > 1 {
+                                h.push((Some(Glyph::Lb), "", t!("shell.hint_monitor")));
+                            }
+                            h.push((Some(Glyph::South), "", t!("studio.pad_back")));
+                            h
+                        }
                         ShellTab::Layout => {
                             let mut h = vec![
                                 (Some(Glyph::Dpad), "", t!("studio.pad_select")),
                                 (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
                             ];
-                            if view.monitor_count > 1 && !self.studio.is_pad_adjusting() {
+                            if view.monitor_count > 1 {
                                 h.push((Some(Glyph::Back), "", t!("shell.hint_monitor")));
                             }
                             h.push((Some(Glyph::East), "", t!("shell.hint_resume")));

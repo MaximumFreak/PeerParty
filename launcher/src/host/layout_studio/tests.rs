@@ -509,6 +509,33 @@ fn empty_monitor_blocks_per_pane_controller_and_keyboard_actions() {
     assert!(!actions.is_empty(), "preset cycling remains active on an empty monitor");
 }
 
+#[test]
+fn adjust_mode_lb_rb_moves_pane_across_monitors() {
+    let mut studio = LayoutStudio::new();
+    let initial = LayoutPreset::Horizontal.to_slots_for(2, 1);
+    studio.set_slots(initial.clone());
+    studio.initial = initial;
+    studio.selected = 0;
+    studio.active_monitor = 0;
+    studio.pad_mode = PadMode::Adjust;
+
+    let mut info = test_info(2);
+    info.monitor_count = 2;
+    let mut actions = Vec::new();
+
+    studio.handle_pad(StudioPad::default(), &info, &mut actions);
+    studio.handle_pad(StudioPad { buttons: pad::RB, connected: true, ..StudioPad::default() }, &info, &mut actions);
+    assert_eq!(studio.slots[0].monitor, 1, "RB in Adjust mode moves selected pane to Monitor 1");
+    assert_eq!(studio.active_monitor, 1);
+    assert!(matches!(actions.last(), Some(StudioAction::Commit(_))));
+
+    actions.clear();
+    studio.handle_pad(StudioPad::default(), &info, &mut actions);
+    studio.handle_pad(StudioPad { buttons: pad::LB, connected: true, ..StudioPad::default() }, &info, &mut actions);
+    assert_eq!(studio.slots[0].monitor, 0, "LB in Adjust mode moves selected pane back to Monitor 0");
+    assert_eq!(studio.active_monitor, 0);
+}
+
 #[cfg(unix)]
 #[test]
 fn take_overlay_pixels_returns_none_while_idle_until_marked_dirty() {

@@ -343,11 +343,24 @@
         assert!(host.pane_blocked_by_ui(1), "pane 1 is on Monitor 1 with ShellUi");
         assert!(host.pane_blocked_by_ui(2), "pane 2 is on Monitor 1 with ShellUi");
 
-        // Standalone Layout Studio blocks all panes.
+        // Standalone Layout Studio scopes blocking to `layout_studio.active_monitor` (clamped).
         host.shell_ui.active = false;
         host.shell_monitor = None;
         host.layout_studio.active = true;
-        assert!(host.pane_blocked_by_ui(0) && host.pane_blocked_by_ui(1) && host.pane_blocked_by_ui(2));
+        host.layout_studio.active_monitor = 0;
+        assert!(host.pane_blocked_by_ui(0), "pane 0 is on Monitor 0 with LayoutStudio");
+        assert!(!host.pane_blocked_by_ui(1), "pane 1 on Monitor 1 stays unblocked");
+        assert!(!host.pane_blocked_by_ui(2), "pane 2 on Monitor 1 stays unblocked");
+
+        host.layout_studio.active_monitor = 1;
+        assert!(!host.pane_blocked_by_ui(0), "pane 0 on Monitor 0 stays unblocked");
+        assert!(host.pane_blocked_by_ui(1), "pane 1 is on Monitor 1 with LayoutStudio");
+        assert!(host.pane_blocked_by_ui(2), "pane 2 is on Monitor 1 with LayoutStudio");
+
+        // Stale out-of-range `active_monitor` clamps to the last valid monitor (Monitor 1).
+        host.layout_studio.active_monitor = 5;
+        assert!(!host.pane_blocked_by_ui(0));
+        assert!(host.pane_blocked_by_ui(1) && host.pane_blocked_by_ui(2));
     }
 
     /// A per-pane Compact Overlay blocks only its own pane, leaving other monitors and
@@ -439,7 +452,35 @@
         host.shell_monitor = Some(0);
         host.profiles[1].keyboard = crate::launch::KbmDeviceBinding::Pinned(42);
         #[cfg(windows)]
-        assert!(host.other_monitor_has_unblocked_pinned_kbm(), "Windows skips global hook swallow for pinned KBM on Monitor 1");
+        {
+            assert!(host.other_monitor_has_unblocked_pinned_kbm(), "Windows skips global hook swallow for pinned KBM on Monitor 1");
+            // Enabling capture while pinned KBM is active on Monitor 1 arms the local
+            // compositor WM_* fallback on Monitor 0 instead of leaving ShellUi deaf.
+            host.update_capture();
+            let _ = input::take();
+            assert_eq!(input::local_fallback_monitor(), Some(0));
+            input::push_local(input::Input::Pos { x: 120, y: 80 });
+            input::push_local_button(true, true);
+            input::push_local_key(0x1B, true); // Esc passes through
+            input::push_local_key(0x5B, true); // VK_LWIN is filtered out
+            input::release_local_state();
+            let got = input::take();
+            assert_eq!(
+                got,
+                vec![
+                    input::Input::Pos { x: 120, y: 80 },
+                    input::Input::Button { left: true, down: true },
+                    input::Input::Key { vk: 0x1B, down: true },
+                    input::Input::Button { left: true, down: false },
+                ]
+            );
+
+            // Closing ShellUi disarms local fallback cleanly.
+            host.shell_ui.active = false;
+            host.update_capture();
+            assert_eq!(input::local_fallback_monitor(), None);
+            input::capture(false);
+        }
         #[cfg(not(windows))]
         assert!(!host.other_monitor_has_unblocked_pinned_kbm(), "Unix X11 capture is monitor-scoped and must not suppress Monitor 0 capture");
     }

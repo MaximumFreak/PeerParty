@@ -51,6 +51,8 @@ impl SessionHost {
     /// Tears down input capture, direct routing, and flushes saved preferences after a session ends.
     pub(crate) fn finish(mut self) {
         self.input.set_direct_routing(input_hub::DirectRouting::default());
+        #[cfg(windows)]
+        input::set_local_fallback_monitor(None);
         input::capture(false);
         input::watch_hotkeys(&[]);
         self.saver.finish();
@@ -294,8 +296,9 @@ impl SessionHost {
     /// key events before Windows ever dispatches `WM_INPUT` to `input_hub/raw.rs`. Leaving
     /// low-level capture off while another monitor has an active pinned KBM keeps that
     /// monitor's pinned keyboard and mouse live via Raw Input; the open UI on the blocked
-    /// monitor remains controllable via its monitor-scoped gamepad (and Esc/hotkey polling),
-    /// while the blocked monitor's own panes stay isolated via `pane_blocked_by_ui`.
+    /// monitor stays controllable via both its monitor-scoped gamepad and local compositor
+    /// `WM_*` fallback events (`set_local_fallback_monitor`), while the blocked monitor's own
+    /// panes stay isolated via `pane_blocked_by_ui`.
     pub(super) fn other_monitor_has_unblocked_pinned_kbm(&self) -> bool {
         // Only Win32's global WH_KEYBOARD_LL/WH_MOUSE_LL hooks swallow WM_INPUT across
         // monitors; Unix X11 capture is already scoped per-monitor via `set_capture_monitor`.
@@ -306,10 +309,11 @@ impl SessionHost {
         if c.monitors().len() <= 1 {
             return false;
         }
+        let max_mon = c.monitors().len().saturating_sub(1);
         let ui_mon = if self.shell_ui.is_visible() {
-            Some(self.shell_monitor.unwrap_or(0))
+            Some(self.shell_monitor.unwrap_or(0).min(max_mon))
         } else if self.layout_studio.active {
-            Some(self.layout_studio.active_monitor.min(c.monitors().len().saturating_sub(1)))
+            Some(self.layout_studio.active_monitor.min(max_mon))
         } else if self.panes.get(self.focus).is_some_and(|p| p.visible) {
             Some(c.pane_monitor(self.focus))
         } else {
@@ -332,19 +336,20 @@ impl SessionHost {
         let overlay = self.panes[self.focus].visible;
         let shell = self.shell_active() && !self.shell_unfocused;
         let avoid_swallow = self.other_monitor_has_unblocked_pinned_kbm();
+        let max_mon = self.compositor.as_ref().map_or(0, |c| c.monitors().len().saturating_sub(1));
+        let target_mon = if self.shell_ui.is_visible() && !self.shell_unfocused {
+            Some(self.shell_monitor.unwrap_or(0).min(max_mon))
+        } else if self.layout_studio.active && !self.shell_unfocused {
+            Some(self.layout_studio.active_monitor.min(max_mon))
+        } else if overlay {
+            self.compositor.as_ref().map(|c| c.pane_monitor(self.focus))
+        } else {
+            None
+        };
         #[cfg(unix)]
-        {
-            let target_mon = if self.shell_ui.is_visible() && !self.shell_unfocused {
-                Some(self.shell_monitor.unwrap_or(0))
-            } else if self.layout_studio.active && !self.shell_unfocused {
-                Some(self.layout_studio.active_monitor)
-            } else if overlay {
-                self.compositor.as_ref().map(|c| c.pane_monitor(self.focus))
-            } else {
-                None
-            };
-            input::set_capture_monitor(target_mon);
-        }
+        input::set_capture_monitor(target_mon);
+        #[cfg(windows)]
+        input::set_local_fallback_monitor(if (overlay || shell) && !self.under_gamebar && avoid_swallow { target_mon } else { None });
         input::capture((overlay || shell) && !self.under_gamebar && !avoid_swallow);
     }
 
