@@ -102,6 +102,9 @@ pub struct CompositorWindow {
     /// Monitor indices whose output window was dropped/recreated during
     /// `reconcile_monitors()` so `SessionHost` can clear stale overlay/texture ownership.
     recreated_outputs: Vec<usize>,
+    /// `old_m -> Option<new_m>` remap table from the most recent `reconcile_monitors_with_names()`
+    /// call so `SessionHost` can remap `shell_monitor`, `active_monitor`, and overlay owners.
+    last_monitor_remap: Option<Vec<Option<usize>>>,
     #[cfg(windows)]
     outputs: Vec<Option<win::HostWindow>>,
     #[cfg(windows)]
@@ -157,6 +160,7 @@ impl CompositorWindow {
             stage_host_monitor: None,
             stage_monitor: None,
             recreated_outputs: Vec::new(),
+            last_monitor_remap: None,
             #[cfg(windows)]
             outputs: (0..n_mon).map(|_| None).collect(),
             #[cfg(windows)]
@@ -646,39 +650,51 @@ impl CompositorWindow {
                 }
             }
         }
-        if self.shell_host_monitor.is_some_and(|m| m >= new_len) {
-            self.shell_host_monitor = None;
-        }
-        let stage_invalid = self.stage_host_monitor.is_some_and(|m| m >= new_len)
-            || self.stage_monitor.is_some_and(|m| m >= new_len)
-            || (self.stage_host_monitor.is_some() && self.stage_host_monitor == self.stage_monitor)
-            || (self.stage_host_monitor.is_some() != self.stage_monitor.is_some());
-        if stage_invalid {
-            let prev_stage_host = self.stage_host_monitor;
+        let remap_mon = |m: usize| remap.get(m).copied().flatten().filter(|&nm| nm < new_len);
+        self.shell_host_monitor = self.shell_host_monitor.and_then(remap_mon);
+        let prev_stage_host = self.stage_host_monitor;
+        let prev_stage_mon = self.stage_monitor;
+        let next_stage_host = prev_stage_host.and_then(remap_mon);
+        let next_stage_mon = prev_stage_mon.and_then(remap_mon);
+        if next_stage_host.is_some() && next_stage_mon.is_some() && next_stage_host != next_stage_mon {
+            self.stage_host_monitor = next_stage_host;
+            self.stage_monitor = next_stage_mon;
+        } else if prev_stage_host.is_some() || prev_stage_mon.is_some() {
             self.stage_host_monitor = None;
             self.stage_monitor = None;
-            if let Some(hm) = prev_stage_host.filter(|&m| m < new_len) {
+            if let Some(prev_hm) = prev_stage_host {
                 #[cfg(windows)]
-                if let Some(w) = self.outputs.get_mut(hm).and_then(Option::as_mut) {
+                if let Some(w) = self.outputs.get_mut(prev_hm).and_then(Option::as_mut) {
                     for i in 0..self.cached_surfaces.len().max(self.count) {
                         w.set_surface(i, None, None);
                     }
                 }
                 for owner in &mut self.pane_owner {
-                    if *owner == Some(hm) {
+                    if *owner == Some(prev_hm) {
                         *owner = None;
                     }
                 }
             }
         }
         // Reposition Monitor 0 if its bounds changed, and close/reopen any secondary output
-        // that vanished or shifted onto a different physical monitor so no window is stranded.
+        // that vanished or changed geometry so no window is stranded while DPI-only updates
+        // keep secondary outputs alive without tearing down their GPU device/swapchain.
         for m in 0..self.outputs.len() {
+            #[cfg(unix)]
             let bounds_shifted = old_monitors.get(m) != self.monitors.get(m);
+            let geom_shifted = match (old_monitors.get(m), self.monitors.get(m)) {
+                (Some(a), Some(b)) => (a.x, a.y, a.width, a.height) != (b.x, b.y, b.width, b.height),
+                (None, None) => false,
+                _ => true,
+            };
             if m == 0 {
                 if let Some(w) = self.outputs[0].as_mut() {
+                    #[cfg(windows)]
+                    if geom_shifted {
+                        w.move_to_bounds(self.monitors[0]);
+                    }
+                    #[cfg(unix)]
                     if bounds_shifted {
-                        #[cfg(any(windows, unix))]
                         w.move_to_bounds(self.monitors[0]);
                     }
                     #[cfg(unix)]
@@ -686,7 +702,7 @@ impl CompositorWindow {
                 }
                 continue;
             }
-            if m >= new_len || bounds_shifted {
+            if m >= new_len || geom_shifted {
                 #[cfg(windows)]
                 if let Some(old_w) = self.outputs[m].as_mut() {
                     for (i, owner) in self.pane_owner.iter_mut().enumerate() {
@@ -713,6 +729,9 @@ impl CompositorWindow {
             } else {
                 #[cfg(unix)]
                 if let Some(w) = self.outputs[m].as_ref() {
+                    if bounds_shifted {
+                        w.move_to_bounds(self.monitors[m]);
+                    }
                     w.set_refresh_hz(self.monitor_refresh_hz.get(m).copied().unwrap_or(60));
                 }
             }
@@ -724,6 +743,10 @@ impl CompositorWindow {
         if self.unix_toast_keys.len() > new_len {
             self.unix_toast_keys.truncate(new_len);
         }
+        self.last_monitor_remap = Some(match self.last_monitor_remap.take() {
+            Some(prev) => prev.into_iter().map(|m| m.and_then(remap_mon)).collect(),
+            None => remap,
+        });
         self.recompute();
         self.sync_outputs();
         true
@@ -734,6 +757,13 @@ impl CompositorWindow {
     /// a fresh font-atlas / texture snapshot on the new `Gpu` or `LinuxWindow`.
     pub fn take_recreated_outputs(&mut self) -> Vec<usize> {
         std::mem::take(&mut self.recreated_outputs)
+    }
+
+    /// Drains the `old_m -> Option<new_m>` remap table from the most recent monitor
+    /// reconciliation so `SessionHost` can remap `shell_monitor`, `active_monitor`, and
+    /// per-monitor overlay ownership across 3+ monitor hotplug events.
+    pub fn take_monitor_remap(&mut self) -> Option<Vec<Option<usize>>> {
+        self.last_monitor_remap.take()
     }
 
     /// Pins (or unpins) the monitor currently hosting `ShellUi` so moving its last pane

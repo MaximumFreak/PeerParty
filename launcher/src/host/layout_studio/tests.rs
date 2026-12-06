@@ -464,6 +464,51 @@ fn set_active_monitor_syncs_selected_pane_to_target_monitor() {
     assert_eq!(studio.selected, 0);
 }
 
+#[test]
+fn empty_monitor_blocks_per_pane_controller_and_keyboard_actions() {
+    let mut studio = LayoutStudio::new();
+    // Both panes live on Monitor 0; Monitor 1 is empty.
+    let initial = LayoutPreset::Horizontal.to_slots_for(2, 1);
+    studio.set_slots(initial.clone());
+    studio.initial = initial.clone();
+    studio.set_active_monitor(1, 2);
+    assert_eq!(studio.active_monitor, 1);
+    assert_eq!(studio.selected_on_active_monitor(2), None);
+
+    let mut info = test_info(2);
+    info.monitor_count = 2;
+    let mut actions = Vec::new();
+
+    // Per-pane keyboard actions must be no-ops on an empty monitor.
+    studio.rotate_selected(2, &mut actions);
+    studio.move_selected_monitor(2, &mut actions);
+    assert!(actions.is_empty(), "keyboard rotate/move must not mutate off-screen panes");
+    assert_eq!(studio.slots, initial);
+
+    // Per-pane controller Browse actions (South/Adjust, North/Fit, West/Aspect, LT/Mute, RT/Zoom, D-pad)
+    // must all be no-ops on an empty monitor.
+    for (buttons, lt, rt) in [
+        (pad::SOUTH, false, false),
+        (pad::NORTH, false, false),
+        (pad::WEST, false, false),
+        (pad::RIGHT, false, false),
+        (0, true, false),
+        (0, false, true),
+    ] {
+        // Release between presses so edge triggers fire cleanly.
+        studio.handle_pad(StudioPad::default(), &info, &mut actions);
+        studio.handle_pad(StudioPad { buttons, lt, rt, connected: true, ..StudioPad::default() }, &info, &mut actions);
+    }
+    assert!(actions.is_empty(), "controller actions on empty monitor must not mutate off-screen panes: {actions:?}");
+    assert_eq!(studio.pad_mode, PadMode::Browse, "South on empty monitor must not enter Adjust mode");
+    assert_eq!(studio.slots, initial);
+
+    // Monitor-level preset cycling (RB) still works on an empty monitor.
+    studio.handle_pad(StudioPad::default(), &info, &mut actions);
+    studio.handle_pad(StudioPad { buttons: pad::RB, connected: true, ..StudioPad::default() }, &info, &mut actions);
+    assert!(!actions.is_empty(), "preset cycling remains active on an empty monitor");
+}
+
 #[cfg(unix)]
 #[test]
 fn take_overlay_pixels_returns_none_while_idle_until_marked_dirty() {

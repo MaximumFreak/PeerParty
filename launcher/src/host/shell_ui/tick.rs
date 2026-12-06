@@ -404,7 +404,7 @@ impl ShellUi {
                         if !wants_kb && self.tab == ShellTab::Layout {
                             if vk == 0x52 {
                                 let mut sa = Vec::new();
-                                self.studio.rotate_selected(&mut sa);
+                                self.studio.rotate_selected(studio_info.monitor_count, &mut sa);
                                 actions.extend(sa.into_iter().map(ShellAction::Studio));
                                 self.dirty = true;
                                 continue;
