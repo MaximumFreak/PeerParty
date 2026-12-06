@@ -1,6 +1,11 @@
 ## Summary
 
-<!-- Describe what this change does and why. Link an issue with `Closes #<number>` when applicable. -->
+<!-- Describe what this change does and why. -->
+
+## Linked Issues
+
+<!-- Use `Closes #<number>` (repeat for multiple: `Closes #12, closes #34`) to auto-close on merge, or `Refs #<number>` for partial work. Remove if none. -->
+- Closes #
 
 ## Testing
 
