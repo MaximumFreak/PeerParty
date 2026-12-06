@@ -212,13 +212,18 @@ fn note_color_space(swap: usize, space: u32) {
     if c.len() > 8 {
         c.remove(0);
     }
+    HAS_COLOR_SPACES.store(true, Ordering::Release);
 }
+
+static HAS_COLOR_SPACES: AtomicBool = AtomicBool::new(false);
 
 /// How `swap`'s frames (in `format`) are encoded: what the game set, else scRGB for a
 /// float swap chain (what Windows takes those as) and sRGB for the rest.
 pub(super) fn color_space(swap: usize, format: u32) -> u32 {
     use peerparty_protocol::frame_ring::{COLOR_SPACE_SCRGB, COLOR_SPACE_SRGB};
-    if let Some(&(_, c)) = crate::sys::lock(&COLOR_SPACES).iter().find(|(s, _)| *s == swap) {
+    if HAS_COLOR_SPACES.load(Ordering::Acquire)
+        && let Some(&(_, c)) = crate::sys::lock(&COLOR_SPACES).iter().find(|(s, _)| *s == swap)
+    {
         return c;
     }
     if capture::typeless(format) == 9 { COLOR_SPACE_SCRGB } else { COLOR_SPACE_SRGB }
@@ -667,18 +672,16 @@ fn presenting(swap: usize, flags: u32, real: impl FnOnce(bool) -> i32) -> i32 {
         return not_occluded(real(capture::wanted()));
     }
     let (_guard, outer) = PresentGuard::enter();
-    let mut sync_active = false;
     let mut pace_active = false;
     if outer && flags & 1 == 0 {
         if !super::lower_layer_presents(|| window_of(swap)) {
             super::presented();
-            sync_active = capture::sync_active();
-            pace_active = sync_active || capture::pace_active();
+            pace_active = capture::sync_active() || capture::pace_active();
         }
 
         let _ = std::panic::catch_unwind(|| on_present(swap));
     }
-    let hr = real(sync_active);
+    let hr = real(pace_active);
     drop(_guard);
     if outer && pace_active {
         capture::pace();

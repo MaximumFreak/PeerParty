@@ -53,7 +53,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 pub const SLOTS: usize = 3;
 pub const BLOCK_SIZE: usize = 256;
 pub const MAGIC: u32 = u32::from_le_bytes(*b"PPFR");
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// `reading` when the compositor samples nothing.
 pub const NONE: u64 = u64::MAX;
 
@@ -100,35 +100,48 @@ pub fn pixels_size(stride: u32, height: u32) -> Option<usize> {
     slot_bytes(stride, height)?.checked_mul(SLOTS)
 }
 
+/// Shared-memory frame-ring header (256 bytes, 4 cache lines).
+///
+/// Hook-written fields (`published`, `ready`, `slot_frame`) occupy cache lines 0–1
+/// (offsets 0..128) while compositor-written fields (`reading`, `released`, `presents`,
+/// `released_gen`, `flags`, `pace_us`, `sync_divisor`) occupy cache lines 2–3
+/// (offsets 128..256), eliminating cross-core MESI false sharing on every frame.
 #[repr(C)]
 pub struct RingHeader {
+    // --- Cache line 0 (0..64): static header + hook hot writes ---
     pub magic: AtomicU32,
     pub version: AtomicU32,
     pub published: AtomicU64,
     pub ready: [AtomicU64; 4],
+    pub _pad_hook0: [AtomicU64; 2],
+    // --- Cache line 1 (64..128): hook slot frame metadata ---
+    pub slot_frame: [AtomicU64; 4],
+    pub _pad_hook1: [AtomicU64; 4],
+    // --- Cache line 2 (128..192): compositor hot writes ---
     pub reading: AtomicU64,
     pub released: [AtomicU64; 4],
     pub presents: AtomicU64,
+    pub _pad_comp0: [AtomicU64; 2],
+    // --- Cache line 3 (192..256): compositor generations & pacing flags ---
     pub released_gen: [AtomicU32; 4],
     pub flags: AtomicU32,
     pub pace_us: AtomicU32,
     pub sync_divisor: AtomicU32,
     pub _pad: AtomicU32,
-    pub slot_frame: [AtomicU64; 4],
-    pub reserved: [AtomicU64; 12],
+    pub reserved: [AtomicU64; 4],
 }
 
 const _: () = assert!(std::mem::size_of::<RingHeader>() == BLOCK_SIZE);
 const _: () = assert!(std::mem::offset_of!(RingHeader, published) == 8);
 const _: () = assert!(std::mem::offset_of!(RingHeader, ready) == 16);
-const _: () = assert!(std::mem::offset_of!(RingHeader, reading) == 48);
-const _: () = assert!(std::mem::offset_of!(RingHeader, released) == 56);
-const _: () = assert!(std::mem::offset_of!(RingHeader, presents) == 88);
-const _: () = assert!(std::mem::offset_of!(RingHeader, released_gen) == 96);
-const _: () = assert!(std::mem::offset_of!(RingHeader, flags) == 112);
-const _: () = assert!(std::mem::offset_of!(RingHeader, pace_us) == 116);
-const _: () = assert!(std::mem::offset_of!(RingHeader, sync_divisor) == 120);
-const _: () = assert!(std::mem::offset_of!(RingHeader, slot_frame) == 128);
+const _: () = assert!(std::mem::offset_of!(RingHeader, slot_frame) == 64);
+const _: () = assert!(std::mem::offset_of!(RingHeader, reading) == 128);
+const _: () = assert!(std::mem::offset_of!(RingHeader, released) == 136);
+const _: () = assert!(std::mem::offset_of!(RingHeader, presents) == 168);
+const _: () = assert!(std::mem::offset_of!(RingHeader, released_gen) == 192);
+const _: () = assert!(std::mem::offset_of!(RingHeader, flags) == 208);
+const _: () = assert!(std::mem::offset_of!(RingHeader, pace_us) == 212);
+const _: () = assert!(std::mem::offset_of!(RingHeader, sync_divisor) == 216);
 
 /// A frame the hook published: which generation and slot, its sequence number (24 bits,
 /// wrapping), and the content-fence value it is finished at.

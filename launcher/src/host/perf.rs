@@ -148,8 +148,14 @@ impl PerfMonitor {
             let pid = inst.pid;
             let pub_frame = inst.ring.as_ref().and_then(|r| r.header().published());
             let (generation, seq) = pub_frame.map_or((0, 0), |p| (p.generation, p.seq));
-            let (cpu_100ns, ram_mib) = if inst.gone || pid == 0 { (0, 0) } else { query_process_cpu_ram(pid) };
-            let threads = if inst.gone || pid == 0 { 0 } else { proc_threads.remove(&pid).unwrap_or_else(|| query_process_threads(pid)) };
+            let (cpu_100ns, ram_mib, status_threads) = if inst.gone || pid == 0 { (0, 0, 0) } else { query_process_cpu_ram_threads(pid) };
+            let threads = if inst.gone || pid == 0 {
+                0
+            } else if status_threads > 0 {
+                status_threads
+            } else {
+                proc_threads.remove(&pid).unwrap_or(0)
+            };
 
             let mut fps = 0.0f32;
             let mut cpu_pct = 0.0f32;
@@ -422,8 +428,9 @@ fn query_thread_counts() -> HashMap<u32, u32> {
 }
 
 #[cfg(windows)]
-fn query_process_threads(_pid: u32) -> u32 {
-    0
+fn query_process_cpu_ram_threads(pid: u32) -> (u64, u32, u32) {
+    let (cpu, ram) = query_process_cpu_ram(pid);
+    (cpu, ram, 0)
 }
 
 #[cfg(windows)]
@@ -486,30 +493,23 @@ fn query_system_ram_mib() -> (u32, u32) {
 }
 
 #[cfg(unix)]
-fn query_process_cpu_ram(pid: u32) -> (u64, u32) {
+fn query_process_cpu_ram_threads(pid: u32) -> (u64, u32, u32) {
     let cpu = std::fs::read_to_string(format!("/proc/{pid}/stat"))
         .ok()
         .and_then(|s| parse_proc_stat_ticks(&s))
         .map(|ticks| ticks.saturating_mul(100_000)) // 100Hz USER_HZ -> 100ns units
         .unwrap_or(0);
-    let ram = std::fs::read_to_string(format!("/proc/{pid}/status"))
+    // Read /proc/{pid}/status once to extract both VmRSS and Threads.
+    let (ram, threads) = std::fs::read_to_string(format!("/proc/{pid}/status"))
         .ok()
-        .map(|s| parse_proc_status_rss_mib(&s).0)
-        .unwrap_or(0);
-    (cpu, ram)
+        .map(|s| parse_proc_status_rss_mib(&s))
+        .unwrap_or((0, 0));
+    (cpu, ram, threads)
 }
 
 #[cfg(unix)]
 fn query_thread_counts() -> HashMap<u32, u32> {
     HashMap::new()
-}
-
-#[cfg(unix)]
-fn query_process_threads(pid: u32) -> u32 {
-    std::fs::read_to_string(format!("/proc/{pid}/status"))
-        .ok()
-        .map(|s| parse_proc_status_rss_mib(&s).1)
-        .unwrap_or(0)
 }
 
 #[cfg(unix)]

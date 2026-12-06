@@ -22,7 +22,7 @@ use std::sync::{Arc, mpsc};
 use peerparty_protocol::frame_ring::SLOTS;
 
 use super::super::capture::{self, D3d11Ring, Kind, private_device};
-use super::super::pixels::CpuFrames;
+use super::super::pixels::{CpuFrames, PixelFile};
 use super::{BeginInfo, Funcs, ImageBarrier, ImageInfo, MemAlloc, Pfn, PresentInfo, SubmitInfo, WORLD, com, command_ring, destroy_ring, made, memory_type};
 use crate::log;
 
@@ -176,6 +176,30 @@ struct More {
     copy_to_buffer: unsafe extern "system" fn(usize, u64, u32, u64, u32, *const super::BufferImageCopy),
     /// Only for importing shared textures.
     win32_props: Option<unsafe extern "system" fn(usize, u32, usize, *mut Win32Props) -> i32>,
+    /// Invalidates non-coherent `HOST_CACHED` readback memory before CPU reads.
+    invalidate_mem: Option<unsafe extern "system" fn(usize, u32, *const MappedMemoryRange) -> i32>,
+}
+
+#[repr(C)]
+struct BufferBarrier {
+    s_type: u32,
+    next: usize,
+    src_access: u32,
+    dst_access: u32,
+    src_family: u32,
+    dst_family: u32,
+    buffer: u64,
+    offset: u64,
+    size: u64,
+}
+
+#[repr(C)]
+struct MappedMemoryRange {
+    s_type: u32,
+    next: usize,
+    memory: u64,
+    offset: u64,
+    size: u64,
 }
 
 #[repr(C)]
@@ -220,8 +244,11 @@ struct Entry {
 enum Done {
     /// Publish the slot it went into, and let it go (`in_flight`).
     Publish { generation: u32, slot: usize, in_flight: Arc<[AtomicU32; SLOTS]> },
-    /// Hand the rows read back (at `bits`, `stride` apart) to the frames' sink.
-    Deliver { bits: usize, kind: Kind, stride: u32, frames: Arc<std::sync::Mutex<CpuFrames>> },
+    /// Hand the rows read back (at `bits`, `stride` apart) straight to the pixel file
+    /// without locking `CpuFrames` across the multi-MB memcpy.
+    DeliverFile { bits: usize, stride: u32, mem: u64, coherent: bool, file: Arc<PixelFile> },
+    /// Fallback when `CpuFrames` writes into a non-file target.
+    Deliver { bits: usize, kind: Kind, stride: u32, mem: u64, coherent: bool, frames: Arc<std::sync::Mutex<CpuFrames>> },
 }
 
 struct Job {
@@ -230,13 +257,14 @@ struct Job {
     busy: Arc<AtomicBool>,
 }
 
-/// Pixel mode: per copy in flight, the host-visible buffer its image goes into; the
-/// frames they're for, and where they go.
+/// Pixel mode: per copy in flight, the host-visible cached buffer its image goes into;
+/// the frames they're for, and a cached `Arc<PixelFile>` for lock-free slot checks.
 struct Readback {
-    buffers: Vec<(u64, u64, *mut u8)>,
+    buffers: Vec<(u64, u64, *mut u8, bool)>,
     kind: Kind,
     stride: u32,
     frames: Arc<std::sync::Mutex<CpuFrames>>,
+    cached_file: Option<(u64, Arc<PixelFile>)>,
 }
 
 /// One device's capture state. The Vulkan objects go with `destroy` (with the device's
@@ -320,7 +348,7 @@ impl VkCapture {
 
     fn free_readback(&mut self, fx: &Funcs, dev: usize) {
         if let Some(r) = self.readback.take() {
-            for (buf, mem, _) in r.buffers {
+            for (buf, mem, _, _) in r.buffers {
                 unsafe {
                     (fx.destroy_buffer)(dev, buf, 0);
                     (fx.free_mem)(dev, mem, 0);
@@ -350,12 +378,12 @@ impl VkCapture {
         let Some(size) = (stride as usize).checked_mul(kind.height as usize).filter(|&s| s > 0) else { return false };
         let mut buffers = Vec::new();
         for _ in 0..SLOTS + 1 {
-            // TRANSFER_DST.
-            match super::host_buffer(fx, dev, phys, size, 0x2) {
+            // TRANSFER_DST, preferring HOST_CACHED for fast CPU readback.
+            match super::readback_buffer(fx, dev, phys, size, 0x2) {
                 Some(b) => buffers.push(b),
                 None => {
                     log!("video: no host-visible Vulkan buffer for reading frames back");
-                    for (buf, mem, _) in buffers {
+                    for (buf, mem, _, _) in buffers {
                         unsafe {
                             (fx.destroy_buffer)(dev, buf, 0);
                             (fx.free_mem)(dev, mem, 0);
@@ -366,7 +394,7 @@ impl VkCapture {
             }
         }
         let frames = frames.unwrap_or_else(|| Arc::new(std::sync::Mutex::new(CpuFrames::new(self.luid, "vulkan"))));
-        self.readback = Some(Readback { buffers, kind, stride, frames });
+        self.readback = Some(Readback { buffers, kind, stride, frames, cached_file: None });
         true
     }
 
@@ -456,16 +484,34 @@ impl VkCapture {
         let Some((pool, ring, _)) = command_ring(fx, dev, family, SLOTS + 1, false) else { return false };
         let (tx, rx) = mpsc::channel::<Job>();
         let wait = fx.wait_fences as usize;
+        let invalidate = self.more.as_ref().and_then(|m| m.invalidate_mem).map_or(0usize, |f| f as usize);
         let stop = self.stop.clone();
         let spawned = std::thread::Builder::new().name("peerparty-vkframes".into()).spawn(move || {
             let wait: unsafe extern "system" fn(usize, u32, *const u64, u32, u64) -> i32 = unsafe { std::mem::transmute(wait) };
+            let invalidate: Option<unsafe extern "system" fn(usize, u32, *const MappedMemoryRange) -> i32> =
+                (invalidate != 0).then(|| unsafe { std::mem::transmute(invalidate) });
             for job in rx {
                 loop {
                     let r = unsafe { wait(dev, 1, &job.fence, 1, 100_000_000) };
                     if r == 0 {
                         match &job.done {
                             Done::Publish { generation, slot, .. } => capture::publish(*generation, *slot, 0),
-                            Done::Deliver { bits, kind, stride, frames } => {
+                            Done::DeliverFile { bits, stride, mem, coherent, file } => {
+                                if !*coherent
+                                    && let Some(inv) = invalidate
+                                {
+                                    let range = MappedMemoryRange { s_type: 6, next: 0, memory: *mem, offset: 0, size: u64::MAX };
+                                    unsafe { inv(dev, 1, &range) };
+                                }
+                                unsafe { file.deliver_slot(*bits as *const u8, *stride as usize) };
+                            }
+                            Done::Deliver { bits, kind, stride, mem, coherent, frames } => {
+                                if !*coherent
+                                    && let Some(inv) = invalidate
+                                {
+                                    let range = MappedMemoryRange { s_type: 6, next: 0, memory: *mem, offset: 0, size: u64::MAX };
+                                    unsafe { inv(dev, 1, &range) };
+                                }
                                 let mut f = crate::sys::lock(frames);
                                 unsafe { f.deliver(*kind, *bits as *const u8, *stride as usize) };
                             }
@@ -564,9 +610,19 @@ fn import(fx: &Funcs, more: &More, dev: usize, phys: usize, handle: usize, w: u3
 }
 
 fn more(get: impl Fn(&CStr) -> Pfn) -> Option<More> {
-    let (c, b, p) = (get(c"vkCmdCopyImage"), get(c"vkCmdCopyImageToBuffer"), get(c"vkGetMemoryWin32HandlePropertiesKHR"));
+    let (c, b, p, inv) = (
+        get(c"vkCmdCopyImage"),
+        get(c"vkCmdCopyImageToBuffer"),
+        get(c"vkGetMemoryWin32HandlePropertiesKHR"),
+        get(c"vkInvalidateMappedMemoryRanges"),
+    );
     (c != 0 && b != 0).then(|| unsafe {
-        More { copy_image: std::mem::transmute(c), copy_to_buffer: std::mem::transmute(b), win32_props: (p != 0).then(|| std::mem::transmute(p)) }
+        More {
+            copy_image: std::mem::transmute(c),
+            copy_to_buffer: std::mem::transmute(b),
+            win32_props: (p != 0).then(|| std::mem::transmute(p)),
+            invalidate_mem: (inv != 0).then(|| std::mem::transmute(inv)),
+        }
     })
 }
 
@@ -655,7 +711,14 @@ pub(super) fn capture(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Op
         Some(s) => (1, s as *const u64),
         None => (info.wait_count, info.waits),
     };
-    let stages = vec![0x1000u32; wait_count as usize];
+    let (short, long);
+    let stages: &[u32] = if wait_count <= 16 {
+        short = [0x1000u32; 16];
+        &short[..wait_count as usize]
+    } else {
+        long = vec![0x1000u32; wait_count as usize];
+        &long
+    };
     let submit = SubmitInfo { s_type: 4, next: 0, wait_count, waits, stages: stages.as_ptr(), cmd_count: 1, cmds: &cmd, signal_count: 1, signals: &sem };
     in_flight[slot].store(generation, Ordering::Release);
     if unsafe { (fx.submit)(queue, 1, &submit, fence) } != 0 {
@@ -723,15 +786,30 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
     if !c.ensure_readback(fx, dev, phys, kind, bpp) || !c.ensure_pool(fx, dev, family) {
         return None;
     }
-    let r = c.readback.as_ref()?;
-    // Nowhere free to put it: not copied at all.
-    if !crate::sys::lock(&r.frames).wants(kind) {
-        return None;
-    }
+    let r = c.readback.as_mut()?;
+    let epoch = capture::epoch();
+    // Keep the PixelFile cached by epoch so present checks `has_free_slot` lock-free and
+    // never blocks on the worker thread's multi-MB memcpy.
+    let file_target = if capture::pixels() {
+        if !r.cached_file.as_ref().is_some_and(|(e, _)| *e == epoch) {
+            r.cached_file = crate::sys::lock(&r.frames).prepare_file(kind).map(|f| (epoch, f));
+        }
+        let Some((_, file)) = r.cached_file.as_ref() else { return None };
+        if !capture::has_free_slot(file.generation, u64::MAX, u64::MAX) {
+            return None;
+        }
+        Some(Arc::clone(file))
+    } else {
+        r.cached_file = None;
+        if !crate::sys::lock(&r.frames).wants(kind) {
+            return None;
+        }
+        None
+    };
     let e = (0..c.entries.len()).map(|i| (c.next + i) % c.entries.len()).find(|&i| !c.entries[i].busy.load(Ordering::Acquire))?;
     c.next = (e + 1) % c.entries.len();
     let (cmd, fence, sem) = (c.entries[e].cmd, c.entries[e].fence, c.entries[e].sem);
-    let (buffer, _, bits) = r.buffers[e];
+    let (buffer, mem, bits, coherent) = r.buffers[e];
     let more = c.more.as_ref()?;
     let bar = |old, new, src_access, dst_access| ImageBarrier {
         s_type: 45,
@@ -749,6 +827,17 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
         base_layer: 0,
         layers: 1,
     };
+    let buf_bar = BufferBarrier {
+        s_type: 44,
+        next: 0,
+        src_access: 0x1000, // TRANSFER_WRITE
+        dst_access: 0x2000, // HOST_READ
+        src_family: IGNORED,
+        dst_family: IGNORED,
+        buffer,
+        offset: 0,
+        size: u64::MAX,
+    };
     let region = super::BufferImageCopy { offset: 0, row_length: 0, image_height: 0, aspect: 1, mip: 0, base_layer: 0, layers: 1, x: 0, y: 0, z: 0, w: sw, h: sh, d: 1 };
     unsafe {
         (fx.reset_fences)(dev, 1, &fence);
@@ -757,21 +846,31 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
         (fx.begin)(cmd, &begin);
         (fx.barrier)(cmd, 0x1000, 0x1000, 0, 0, 0, 0, 0, 1, &bar(PRESENT_SRC, TRANSFER_SRC, 0, 0x800));
         (more.copy_to_buffer)(cmd, image, TRANSFER_SRC, buffer, 1, &region);
-        // The buffer's writes made visible to the host; the image back for presenting.
-        (fx.barrier)(cmd, 0x1000, 0x2000 | 0x4000, 0, 0, 0, 0, 0, 1, &bar(TRANSFER_SRC, PRESENT_SRC, 0x800, 0));
+        // Make transfer writes visible to host reads (required for HOST_CACHED) and restore image layout.
+        (fx.barrier)(cmd, 0x1000, 0x2000 | 0x4000, 0, 0, 0, 1, &buf_bar as *const BufferBarrier as usize, 1, &bar(TRANSFER_SRC, PRESENT_SRC, 0x800, 0));
         (fx.end)(cmd);
     }
     let (wait_count, waits) = match wait.as_ref() {
         Some(s) => (1, s as *const u64),
         None => (info.wait_count, info.waits),
     };
-    let stages = vec![0x1000u32; wait_count as usize];
+    let (short, long);
+    let stages: &[u32] = if wait_count <= 16 {
+        short = [0x1000u32; 16];
+        &short[..wait_count as usize]
+    } else {
+        long = vec![0x1000u32; wait_count as usize];
+        &long
+    };
     let submit = SubmitInfo { s_type: 4, next: 0, wait_count, waits, stages: stages.as_ptr(), cmd_count: 1, cmds: &cmd, signal_count: 1, signals: &sem };
     if unsafe { (fx.submit)(queue, 1, &submit, fence) } != 0 {
         return None;
     }
     c.entries[e].busy.store(true, Ordering::Release);
-    let done = Done::Deliver { bits: bits as usize, kind, stride: r.stride, frames: r.frames.clone() };
+    let done = match file_target {
+        Some(file) => Done::DeliverFile { bits: bits as usize, stride: r.stride, mem, coherent, file },
+        None => Done::Deliver { bits: bits as usize, kind, stride: r.stride, mem, coherent, frames: r.frames.clone() },
+    };
     let job = Job { fence, done, busy: c.entries[e].busy.clone() };
     if c.tx.as_ref().is_none_or(|tx| tx.send(job).is_err()) {
         c.entries[e].busy.store(false, Ordering::Release);

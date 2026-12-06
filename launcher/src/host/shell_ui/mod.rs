@@ -391,13 +391,13 @@ impl ShellUi {
         self.ready_since = None;
     }
 
-    /// True while the zoom animation, tab-to-tab stage glide, tab transition, decaying seat
-    /// pulse, micro-toast fade, or launch auto-zoom is active.
-    pub fn is_animating(&self) -> bool {
+    /// True while a smooth high-fps motion animation (zoom easing, stage glide, tab
+    /// transition, input-stage ripple, or toast fade) is actively running. Excludes
+    /// `auto_zoom_pending` so waiting for games to launch doesn't spin the host at 125 Hz.
+    pub fn is_fast_animating(&self) -> bool {
         (self.opening && self.stage_t < 0.999)
             || (!self.opening && self.stage_t > 0.001)
             || self.stage_gliding
-            || self.auto_zoom_pending
             || (self.animations
                 && self.opening
                 && self.launch_started.is_some_and(|t| t.elapsed() < Duration::from_millis(180)))
@@ -419,6 +419,11 @@ impl ShellUi {
                     let age = t.at.elapsed().as_secs_f32();
                     age < TOAST_IN_SECS + 0.015 || (age >= TOAST_SHOW_SECS - TOAST_OUT_SECS - 0.015 && age < TOAST_SHOW_SECS + 0.015)
                 }))
+    }
+
+    /// True while any animation or pending launch auto-zoom is active.
+    pub fn is_animating(&self) -> bool {
+        self.is_fast_animating() || self.auto_zoom_pending
     }
 
     /// Next scheduled wakeup (e.g. a toast hold expiry, Players timer, or Layout Studio settle
@@ -1006,13 +1011,11 @@ impl ShellUi {
         if c.w == 0 || c.h == 0 || c.px.len() != c.w * c.h {
             return None;
         }
-        let mut rgba = Vec::with_capacity(c.px.len() * 4);
-        for &px in &c.px {
-            let b = (px & 0xff) as u8;
-            let g = ((px >> 8) & 0xff) as u8;
-            let r = ((px >> 16) & 0xff) as u8;
-            let a = ((px >> 24) & 0xff) as u8;
-            rgba.extend_from_slice(&[r, g, b, a]);
+        let mut rgba = vec![0u8; c.px.len() * 4];
+        for (dst, &px) in rgba.chunks_exact_mut(4).zip(&c.px) {
+            // Canvas stores little-endian BGRA (0xAA_RR_GG_BB); swap R and B in one word op.
+            let swizzled = (px & 0xFF00_FF00) | ((px & 0x00FF_0000) >> 16) | ((px & 0x0000_00FF) << 16);
+            dst.copy_from_slice(&swizzled.to_le_bytes());
         }
         Some(std::sync::Arc::new(super::vkblit::OverlayPixels { width: c.w as u32, height: c.h as u32, rgba }))
     }

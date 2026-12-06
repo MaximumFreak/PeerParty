@@ -59,6 +59,7 @@ static CREATE_EX: OnceLock<GenericDetour<CreateDeviceEx>> = OnceLock::new();
 struct Tex {
     device: usize,
     tex: usize,
+    sb: usize,
     size: (u32, u32),
     seq: Option<u32>,
 }
@@ -246,6 +247,7 @@ where
 fn drop_texture() {
     let tex = crate::sys::lock(&TEX).take();
     if let Some(t) = tex {
+        release(t.sb);
         release(t.tex);
         release(t.device);
     }
@@ -267,10 +269,11 @@ fn valid_locked_pitch(bits: *const u8, pitch: i32, width: u32) -> Option<usize> 
     (pitch >= row_bytes).then_some(pitch)
 }
 
-fn texture(device: usize, w: u32, h: u32) -> Option<HeldCom> {
+fn texture(device: usize, w: u32, h: u32) -> Option<(HeldCom, HeldCom)> {
     let mut g = crate::sys::lock(&TEX);
     if g.as_ref().is_some_and(|t| t.device != device || t.size != (w, h)) {
         if let Some(t) = g.take() {
+            release(t.sb);
             release(t.tex);
             release(t.device);
         }
@@ -281,8 +284,14 @@ fn texture(device: usize, w: u32, h: u32) -> Option<HeldCom> {
         if vcall!(device, 23, fn(u32, u32, u32, u32, u32, u32, *mut usize, usize) -> i32, w, h, 1, 0x200, 21, 0, &mut tex, 0) < 0 || tex == 0 {
             return None;
         }
+        let mut sb = 0usize;
+        // CreateStateBlock(D3DSBT_ALL) once per device/size, reused via Capture() each frame.
+        if vcall!(device, 59, fn(u32, *mut usize) -> i32, 1, &mut sb) < 0 || sb == 0 {
+            release(tex);
+            return None;
+        }
         vcall!(device, 1, fn() -> u32);
-        *g = Some(Tex { device, tex, size: (w, h), seq: None });
+        *g = Some(Tex { device, tex, sb, size: (w, h), seq: None });
     }
     let t = g.as_mut()?;
     let f = frame()?;
@@ -309,7 +318,8 @@ fn texture(device: usize, w: u32, h: u32) -> Option<HeldCom> {
     }
     t.seq.map(|_| {
         vcall!(t.tex, 1, fn() -> u32);
-        HeldCom(t.tex)
+        vcall!(t.sb, 1, fn() -> u32);
+        (HeldCom(t.tex), HeldCom(t.sb))
     })
 }
 
@@ -353,10 +363,9 @@ fn report_size(device: usize, wnd: usize) {
 
 fn draw(device: usize, wnd: usize) {
     let Some(f) = frame() else { return };
-    let Some(tex) = texture(device, f.w, f.h) else { return };
-    let mut sb = 0usize;
-    // CreateStateBlock(D3DSBT_ALL) captures everything below.
-    if vcall!(device, 59, fn(u32, *mut usize) -> i32, 1, &mut sb) < 0 || sb == 0 {
+    let Some((tex, sb)) = texture(device, f.w, f.h) else { return };
+    // IDirect3DStateBlock9::Capture is slot 4 (reuses cached state block without allocating).
+    if vcall!(sb.0, 4, fn() -> i32) < 0 {
         return;
     }
     let mut old_rt = 0usize;
@@ -411,9 +420,8 @@ fn draw(device: usize, wnd: usize) {
         vcall!(device, 37, fn(u32, usize) -> i32, 0, old_rt);
         release(old_rt);
     }
-    // IDirect3DStateBlock9::Apply is slot 5.
-    vcall!(sb, 5, fn() -> i32);
-    release(sb);
+    // IDirect3DStateBlock9::Apply is slot 5 (`sb` releases via `HeldCom`).
+    vcall!(sb.0, 5, fn() -> i32);
 }
 
 thread_local! {

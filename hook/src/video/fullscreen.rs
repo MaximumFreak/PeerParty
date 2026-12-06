@@ -69,6 +69,7 @@ static OUTPUT_CLOSEST1: OnceLock<GenericDetour<FindClosestMode1>> = OnceLock::ne
 
 /// Swap chains the game asked to be fullscreen, kept windowed.
 static WANTED: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(Mutex::default);
+static WANTED_ANY: AtomicBool = AtomicBool::new(false);
 /// Packed `(w | (h << 32))` backbuffer size of an exclusive-fullscreen swap chain when it
 /// differs from the pane's virtual size (0 when inactive or matching the pane).
 static EXCLUSIVE_SIZE: AtomicU64 = AtomicU64::new(0);
@@ -173,7 +174,7 @@ pub fn keep_windowed() -> bool {
 
 /// Whether a swap chain of the game's is one it asked to be fullscreen.
 pub fn exclusive_wanted() -> bool {
-    !crate::sys::lock(&WANTED).is_empty()
+    WANTED_ANY.load(Ordering::Acquire)
 }
 
 fn unpack(v: u64) -> Option<(u32, u32)> {
@@ -742,11 +743,14 @@ pub(super) fn note_backbuffer_size(swap: usize, w: u32, h: u32) {
     if !keep_windowed() || w < 320 || h < 200 {
         return;
     }
-    let is_exclusive = crate::sys::lock(&WANTED).contains(&swap) && crate::config::screen_on("exclusive_fit");
-    if !is_exclusive {
-        if !exclusive_wanted() && EXCLUSIVE_SIZE.load(Ordering::Relaxed) != 0 {
+    if !WANTED_ANY.load(Ordering::Acquire) {
+        if EXCLUSIVE_SIZE.load(Ordering::Relaxed) != 0 {
             set_exclusive_size(None);
         }
+        return;
+    }
+    let is_exclusive = crate::sys::lock(&WANTED).contains(&swap) && crate::config::screen_on("exclusive_fit");
+    if !is_exclusive {
         return;
     }
     let pane = crate::window::virtual_size();
@@ -1095,7 +1099,9 @@ fn wanted(swap: usize, on: bool) {
         } else {
             w.remove(&swap);
         }
-        w.is_empty()
+        let empty = w.is_empty();
+        WANTED_ANY.store(!empty, Ordering::Release);
+        empty
     };
     if empty && EXCLUSIVE_SIZE.load(Ordering::Relaxed) != 0 {
         set_exclusive_size(None);

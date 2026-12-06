@@ -18,7 +18,7 @@
 //! answered at once, or a loop reading until nothing is left (HIDAPI's) never ends. One
 //! completed through a completion port isn't seen, and gets the device's own report.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use retour::GenericDetour;
@@ -40,6 +40,8 @@ const KNOWN_MAX: usize = 128;
 /// Handles of other players' controllers, unplugged for this copy (until one turns out
 /// to be its own after all: `judge`).
 static GONE: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+static GONE_ANY: AtomicBool = AtomicBool::new(false);
+static KNOWN_ANY: AtomicBool = AtomicBool::new(false);
 static HELD: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new(Vec::new());
 /// Neutral resting HID input reports built from `HidP_GetValueCaps` for cloaked `&IG_`
 /// standby handles, so reads never leak another player's live inputs while unseated.
@@ -108,7 +110,17 @@ pub(super) fn take_blocked_writes() -> u32 {
 }
 
 fn known_hid(h: usize) -> bool {
-    is_gone(h) || KNOWN.lock().unwrap().iter().any(|(k, d)| *k == h && d.is_some()) || device::opened_seen(h).is_some()
+    // Fast path: disk files, pipes, and console handles are never HID devices (GetFileType != 0).
+    if unsafe { windows_sys::Win32::Storage::FileSystem::GetFileType(h as _) } != 0 {
+        return false;
+    }
+    if is_gone(h) {
+        return true;
+    }
+    if KNOWN_ANY.load(Ordering::Acquire) && KNOWN.lock().unwrap().iter().any(|(k, d)| *k == h && d.is_some()) {
+        return true;
+    }
+    device::opened_seen(h).is_some()
 }
 
 /// Whether a write to `h` must be blocked: either an unplugged controller (`Read::Unplugged`)
@@ -178,6 +190,9 @@ unsafe extern "system" fn write_file_ex(h: usize, buf: *const u8, len: u32, ol: 
 
 /// Whether handle `h` was unplugged for this copy (another player's controller).
 fn is_gone(h: usize) -> bool {
+    if !GONE_ANY.load(Ordering::Acquire) {
+        return false;
+    }
     let g = GONE.lock().unwrap();
     !g.is_empty() && g.contains(&h)
 }
@@ -347,6 +362,7 @@ fn device_of(h: usize) -> Option<device::Hid> {
             known.remove(0);
         }
         known.push((h, d));
+        KNOWN_ANY.store(true, Ordering::Release);
     }
     // Not under `KNOWN`: placing a handle opened before the hook (`may_unplug`) opens
     // the HID devices present, and an open forgets what was known of its handle value
@@ -383,8 +399,12 @@ fn judge(h: usize) -> Read {
     if super::in_xinput() {
         return Read::Real;
     }
-    // A handle closed and its value reused for a file isn't a device any more.
-    if is_gone(h) && unsafe { windows_sys::Win32::Storage::FileSystem::GetFileType(h as _) } == 0 {
+    // Fast path: disk files, pipes, and console handles (`GetFileType != 0`) are never
+    // HID controllers; bypass all HID mutexes and SHM snapshot copies on asset I/O.
+    if unsafe { windows_sys::Win32::Storage::FileSystem::GetFileType(h as _) } != 0 {
+        return Read::Real;
+    }
+    if is_gone(h) {
         // The copy's seat may have changed since it was unplugged: its own now, it's
         // plugged back in (and read as it is from here on).
         let own = match (super::topology(), device_of(h)) {
@@ -395,7 +415,10 @@ fn judge(h: usize) -> Read {
             UNPLUGGED_READS.fetch_add(1, Ordering::Relaxed);
             return Read::Unplugged;
         };
-        GONE.lock().unwrap().retain(|k| *k != h);
+        let mut g = GONE.lock().unwrap();
+        g.retain(|k| *k != h);
+        GONE_ANY.store(!g.is_empty(), Ordering::Release);
+        drop(g);
         log!("input: HID {:04x}:{:04x} (handle {h:#x}) is this copy's own controller now: plugged back in", d.vid, d.pid);
     }
     match policy() {
@@ -409,6 +432,7 @@ fn judge(h: usize) -> Read {
                 if !g.contains(&h) && g.len() < 64 {
                     g.push(h);
                 }
+                GONE_ANY.store(true, Ordering::Release);
                 UNPLUGGED_READS.fetch_add(1, Ordering::Relaxed);
                 Read::Unplugged
             }
@@ -432,6 +456,7 @@ fn judge(h: usize) -> Read {
                 if !g.contains(&h) && g.len() < 64 {
                     g.push(h);
                 }
+                GONE_ANY.store(true, Ordering::Release);
                 UNPLUGGED_READS.fetch_add(1, Ordering::Relaxed);
                 (Read::Unplugged, if snap.any_pad_connected() { "another player's controller" } else { "a controller, while this copy has none of its own yet" })
             } else {

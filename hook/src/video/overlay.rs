@@ -167,12 +167,12 @@ pub fn frame() -> Option<Frame> {
         }
         return None;
     }
-    let info = header.read();
-    if !fits(info.w, info.h, size) {
+    let (seq, w, h) = header.read_dims();
+    if !fits(w, h, size) {
         return None;
     }
     let px = (header as *const FrameHeader as usize + HEADER_SIZE) as *const u32;
-    Some(Frame { seq: info.seq, w: info.w, h: info.h, px, header: Some(header) })
+    Some(Frame { seq, w, h, px, header: Some(header) })
 }
 
 impl Frame {

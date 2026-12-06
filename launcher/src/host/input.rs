@@ -167,8 +167,22 @@ pub fn capture(on: bool) {
 /// game. Empty: stop watching.
 pub fn watch_hotkeys(vks: &[u32]) {
     heartbeat();
-    for (i, h) in HOTKEYS.iter().enumerate() {
-        h.store(vks.contains(&(i as u32)), Ordering::Relaxed);
+    // Skip the 256-atomic write pass when the watched VK set hasn't changed since last tick.
+    static LAST_VKS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+    let changed = {
+        let mut last = LAST_VKS.lock().unwrap_or_else(|e| e.into_inner());
+        if last.as_slice() == vks {
+            false
+        } else {
+            last.clear();
+            last.extend_from_slice(vks);
+            true
+        }
+    };
+    if changed {
+        for (i, h) in HOTKEYS.iter().enumerate() {
+            h.store(vks.contains(&(i as u32)), Ordering::Relaxed);
+        }
     }
     let on = !vks.is_empty();
     if WATCHING.swap(on, Ordering::Relaxed) == on {

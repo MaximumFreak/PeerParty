@@ -275,8 +275,16 @@ impl InstanceConn {
                     (0, d)
                 } else if !has_pace {
                     // Platforms without a cross-process VBlank pace event (Linux/Wine)
-                    // fall back to a timer interval based on 60 Hz.
-                    (1_000_000 * u32::from(d) / 60, 1)
+                    // derive the timer interval from the active display's real refresh rate
+                    // (e.g., 90 Hz Steam Deck OLED, 40/45 Hz custom, 144 Hz docked).
+                    #[cfg(unix)]
+                    let hz = crate::backend::linux::display::enumerate_monitors()
+                        .first()
+                        .map(|m| m.refresh_hz.clamp(30, 360))
+                        .unwrap_or(60);
+                    #[cfg(not(unix))]
+                    let hz = 60u32;
+                    (1_000_000 * u32::from(d) / hz, 1)
                 } else {
                     (0, 1)
                 }

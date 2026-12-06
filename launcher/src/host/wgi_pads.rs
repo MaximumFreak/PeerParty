@@ -283,7 +283,7 @@ mod win {
             let get_gamepads: unsafe extern "system" fn(usize, *mut usize) -> i32 = unsafe { std::mem::transmute(slot(gp_statics, 10)) };
             // Cache `(vid, pid, non_roamable_id, product)` per COM identity pointer so we
             // don't call `FromGameController` + `HSTRING` allocations on every poll tick.
-            let mut meta_cache: std::collections::HashMap<usize, (u16, u16, String, String)> = std::collections::HashMap::new();
+            let mut meta_cache: std::collections::HashMap<usize, (u16, u16, u64, String)> = std::collections::HashMap::new();
             let mut seen_ptrs: Vec<usize> = Vec::with_capacity(MAX_WGI_PADS);
             while !stop.load(Ordering::Acquire) {
                 let mut out = Vec::new();
@@ -304,16 +304,16 @@ mod win {
                             let read_fn: unsafe extern "system" fn(usize, *mut [u8; 64]) -> i32 = unsafe { std::mem::transmute(slot(gp, 8)) };
                             let mut buf = [0u8; 64];
                             if unsafe { read_fn(gp, &mut buf) } >= 0 {
-                                let (vid, pid, nrid, product) = if let Some(cached) = meta_cache.get(&gp) {
-                                    cached.clone()
+                                let (vid, pid, id, product) = if let Some((v, p, id, prod)) = meta_cache.get(&gp) {
+                                    (*v, *p, *id, prod.clone())
                                 } else {
-                                    let fresh = unsafe { raw_meta(&com, raw_statics, gp) };
-                                    if fresh.0 != 0 || fresh.1 != 0 || !fresh.2.is_empty() {
-                                        meta_cache.insert(gp, fresh.clone());
+                                    let (v, p, nrid, prod) = unsafe { raw_meta(&com, raw_statics, gp) };
+                                    let id = stable_id(&nrid, v, p, idx);
+                                    if v != 0 || p != 0 || !nrid.is_empty() {
+                                        meta_cache.insert(gp, (v, p, id, prod.clone()));
                                     }
-                                    fresh
+                                    (v, p, id, prod)
                                 };
-                                let id = stable_id(&nrid, vid, pid, idx);
                                 out.push(WgiPad { id, vid, pid, product, state: parse_reading(&buf) });
                             }
                             unsafe { release(gp) };
@@ -322,10 +322,11 @@ mod win {
                     unsafe { release(view) };
                 }
                 meta_cache.retain(|k, _| seen_ptrs.contains(k));
-                let empty = out.is_empty();
+                let pad_count = out.len();
                 *list.lock().unwrap_or_else(|e| e.into_inner()) = out;
-                // Poll at 250 Hz when controllers exist (low latency for Xbox #5..#16), gently when idle.
-                let sleep_ms = if empty { 250 } else { 4 };
+                // Poll at 250 Hz only when >4 Xbox/GIP pads are active (XInput covers 0..4
+                // with 0 ms latency); 20 Hz when 1..=4 pads exist, 4 Hz when idle.
+                let sleep_ms = if pad_count > 4 { 4 } else if pad_count > 0 { 50 } else { 250 };
                 std::thread::sleep(Duration::from_millis(sleep_ms));
             }
         }

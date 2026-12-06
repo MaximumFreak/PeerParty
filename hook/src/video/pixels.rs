@@ -13,7 +13,7 @@
 //! - Otherwise: uploaded into the shared textures of a `D3d11Ring` on a Direct3D 11
 //!   device of PeerParty's own, as a Vulkan or OpenGL game's frames are copied there.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use peerparty_protocol::frame_ring::{bytes_per_pixel, pixels_size, slot_bytes};
 use peerparty_protocol::ipc::SurfaceMsg;
@@ -38,6 +38,9 @@ pub struct PixelFile {
 }
 
 unsafe impl Send for PixelFile {}
+// SAFETY: `view`, `file`, `map` are immutable after creation; `write`/`deliver_slot`
+// write only into slots exclusively acquired through `capture::pick`.
+unsafe impl Sync for PixelFile {}
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -124,6 +127,33 @@ impl PixelFile {
         }
     }
 
+    /// Copies a bottom-up frame's rows (`pitch` bytes apart at `bits`) into `slot`,
+    /// flipping vertically in a single pass without an intermediate frame buffer.
+    ///
+    /// # Safety
+    /// `bits` must hold `kind.height` rows of at least `stride` bytes, `pitch` apart.
+    pub unsafe fn write_flipped(&self, slot: usize, bits: *const u8, pitch: usize) {
+        let row = self.stride as usize;
+        let h = self.kind.height as usize;
+        let base = unsafe { self.view.add(slot * self.slot) };
+        for y in 0..h {
+            let src_y = h - 1 - y;
+            unsafe { std::ptr::copy_nonoverlapping(bits.add(src_y * pitch), base.add(y * row), row) };
+        }
+    }
+
+    /// Picks a free ring slot, copies a frame's rows into it, and publishes it.
+    /// Safe to invoke concurrently from a worker thread without holding `CpuFrames`.
+    ///
+    /// # Safety
+    /// `bits` must hold `kind.height` rows of at least `stride` bytes, `pitch` apart.
+    pub unsafe fn deliver_slot(&self, bits: *const u8, pitch: usize) -> bool {
+        let Some(slot) = capture::pick(self.generation, u64::MAX) else { return false };
+        unsafe { self.write(slot, bits, pitch) };
+        capture::publish(self.generation, slot, 0);
+        true
+    }
+
     /// Tells the session about it.
     pub fn report(&self, api: &str) {
         let Kind { width, height, format, color_space } = self.kind;
@@ -177,7 +207,11 @@ impl Drop for RetiredFile {
 /// still map them if its `surface` came late.
 static RETIRED: Mutex<Vec<RetiredFile>> = Mutex::new(Vec::new());
 
-fn retire(f: PixelFile) {
+fn retire(f: Arc<PixelFile>) {
+    let Ok(f) = Arc::try_unwrap(f) else {
+        // A worker thread still holds a reference; its Drop closes the handle once done.
+        return;
+    };
     let mut r = crate::sys::lock(&RETIRED);
     r.push(f.into_file());
     while r.len() > 2 {
@@ -188,7 +222,7 @@ fn retire(f: PixelFile) {
 enum Target {
     None,
     Textures(D3d11Ring),
-    File(PixelFile),
+    File(Arc<PixelFile>),
 }
 
 /// Where a copy's frames in memory go (see the module's notes).
@@ -230,7 +264,7 @@ impl CpuFrames {
             };
             if let Some(f) = PixelFile::create(&dir, kind) {
                 f.report(self.api);
-                self.target = Target::File(f);
+                self.target = Target::File(Arc::new(f));
             }
         } else {
             if self.private.is_none() {
@@ -244,6 +278,19 @@ impl CpuFrames {
             }
         }
         !matches!(self.target, Target::None)
+    }
+
+    /// Ensures a pixel-file target exists for `kind` and returns a shared handle so a
+    /// worker thread can copy pixels outside the `CpuFrames` mutex while the render thread
+    /// checks `capture::has_free_slot` lock-free.
+    pub fn prepare_file(&mut self, kind: Kind) -> Option<Arc<PixelFile>> {
+        if !self.ensure(kind) {
+            return None;
+        }
+        match &self.target {
+            Target::File(f) => Some(Arc::clone(f)),
+            _ => None,
+        }
     }
 
     /// Whether a frame of `kind` would be taken now (somewhere to put it, a slot free):
@@ -276,10 +323,42 @@ impl CpuFrames {
                 r.finish(slot);
                 true
             }
+            Target::File(f) => unsafe { f.deliver_slot(bits, pitch) },
+            Target::None => false,
+        }
+    }
+
+    /// Puts a bottom-up frame of `kind` where the session reads it, flipping rows directly
+    /// into the pixel file without an intermediate full-frame copy when in pixel mode.
+    ///
+    /// # Safety
+    /// `bits` must hold `kind.height` rows of `kind.width` pixels, `pitch` apart.
+    pub unsafe fn deliver_flipped(&mut self, kind: Kind, bits: *const u8, pitch: usize, scratch: &mut Vec<u8>) -> bool {
+        if bits.is_null() || !self.ensure(kind) {
+            return false;
+        }
+        match &mut self.target {
             Target::File(f) => {
                 let Some(slot) = capture::pick(f.generation, u64::MAX) else { return false };
-                unsafe { f.write(slot, bits, pitch) };
+                unsafe { f.write_flipped(slot, bits, pitch) };
                 capture::publish(f.generation, slot, 0);
+                true
+            }
+            Target::Textures(r) => {
+                let Some(slot) = r.pick() else { return false };
+                let Some(bpp) = bytes_per_pixel(kind.format) else { return false };
+                let row = kind.width as usize * bpp as usize;
+                let h = kind.height as usize;
+                let need = row * h;
+                if scratch.len() != need {
+                    scratch.resize(need, 0);
+                }
+                for y in 0..h {
+                    let src_y = h - 1 - y;
+                    unsafe { std::ptr::copy_nonoverlapping(bits.add(src_y * pitch), scratch.as_mut_ptr().add(y * row), row) };
+                }
+                vcall!(r.ctx, 48, fn(usize, u32, usize, *const u8, u32, u32) -> (), r.textures[slot], 0, 0, scratch.as_ptr(), row as u32, 0);
+                r.finish(slot);
                 true
             }
             Target::None => false,

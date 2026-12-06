@@ -96,7 +96,16 @@ mod win {
     }
 
     pub fn in_front(pid: u32) -> bool {
-        foreground().pid == pid
+        if pid == 0 {
+            return false;
+        }
+        let fg = unsafe { GetForegroundWindow() };
+        if fg.is_null() {
+            return false;
+        }
+        let mut fg_pid = 0u32;
+        unsafe { GetWindowThreadProcessId(fg, &mut fg_pid) };
+        fg_pid == pid
     }
 
     /// Whether a Direct3D game holds the screen in exclusive fullscreen (Windows' own
@@ -114,12 +123,27 @@ mod win {
         dir
     }
 
+    /// UTF-16 class names for zero-allocation foreground / dialog classification.
+    const CONSOLE_CLASS: [u16; 18] = [
+        b'C' as u16, b'o' as u16, b'n' as u16, b's' as u16, b'o' as u16, b'l' as u16,
+        b'e' as u16, b'W' as u16, b'i' as u16, b'n' as u16, b'd' as u16, b'o' as u16,
+        b'w' as u16, b'C' as u16, b'l' as u16, b'a' as u16, b's' as u16, b's' as u16,
+    ];
+    const TERMINAL_CLASS: [u16; 29] = [
+        b'C' as u16, b'A' as u16, b'S' as u16, b'C' as u16, b'A' as u16, b'D' as u16,
+        b'I' as u16, b'A' as u16, b'_' as u16, b'H' as u16, b'O' as u16, b'S' as u16,
+        b'T' as u16, b'I' as u16, b'N' as u16, b'G' as u16, b'_' as u16, b'W' as u16,
+        b'I' as u16, b'N' as u16, b'D' as u16, b'O' as u16, b'W' as u16, b'_' as u16,
+        b'C' as u16, b'L' as u16, b'A' as u16, b'S' as u16, b'S' as u16,
+    ];
+    const DIALOG_CLASS: [u16; 6] = [b'#' as u16, b'3' as u16, b'2' as u16, b'7' as u16, b'7' as u16, b'0' as u16];
+
     /// A console's window: the classic console host's, or Windows Terminal's (where Windows 11
     /// opens a program's console by default, a mod loader's log window among them).
     fn is_console(h: HWND) -> bool {
         let mut class = [0u16; 64];
         let n = unsafe { GetClassNameW(h, class.as_mut_ptr(), class.len() as i32) }.max(0) as usize;
-        matches!(String::from_utf16_lossy(&class[..n]).as_str(), "ConsoleWindowClass" | "CASCADIA_HOSTING_WINDOW_CLASS")
+        class[..n] == CONSOLE_CLASS || class[..n] == TERMINAL_CLASS
     }
 
     /// A standard dialog box (a message box, a game's start-up prompt): Windows' dialog
@@ -127,28 +151,30 @@ mod win {
     pub fn is_dialog(h: HWND) -> bool {
         let mut class = [0u16; 16];
         let n = unsafe { GetClassNameW(h, class.as_mut_ptr(), class.len() as i32) }.max(0) as usize;
-        class[..n] == *"#32770".encode_utf16().collect::<Vec<_>>()
+        class[..n] == DIALOG_CLASS
     }
 
-    /// The visible dialog boxes of process `pid` (`is_dialog`), top-level ones.
-    pub fn dialogs(pid: u32) -> Vec<HWND> {
-        struct Find {
-            pid: u32,
-            found: Vec<HWND>,
+    /// Collects visible top-level dialog boxes for every requested PID in a single
+    /// `EnumWindows` pass (avoiding N full desktop walks per session tick).
+    pub fn dialogs_for_pids(pids: &[u32]) -> Vec<(u32, HWND)> {
+        if pids.is_empty() {
+            return Vec::new();
+        }
+        struct Find<'a> {
+            pids: &'a [u32],
+            found: Vec<(u32, HWND)>,
         }
         unsafe extern "system" fn each(h: HWND, l: isize) -> i32 {
-            let f = unsafe { &mut *(l as *mut Find) };
+            let f = unsafe { &mut *(l as *mut Find<'_>) };
             let mut pid = 0u32;
             unsafe { GetWindowThreadProcessId(h, &mut pid) };
-            if pid == f.pid && unsafe { IsWindowVisible(h) } != 0 && is_dialog(h) {
-                f.found.push(h);
+            if pid != 0 && f.pids.contains(&pid) && unsafe { IsWindowVisible(h) } != 0 && is_dialog(h) {
+                f.found.push((pid, h));
             }
             1
         }
-        let mut f = Find { pid, found: Vec::new() };
-        if pid != 0 {
-            unsafe { EnumWindows(Some(each), &mut f as *mut Find as isize) };
-        }
+        let mut f = Find { pids, found: Vec::new() };
+        unsafe { EnumWindows(Some(each), &mut f as *mut Find<'_> as isize) };
         f.found
     }
 
@@ -234,14 +260,22 @@ pub use unix::*;
 
 #[cfg(unix)]
 mod unix {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
 
     use super::{Foreground, Rect};
 
     /// Set once the game has ended (by the thread waiting for it, backend/linux/launch.rs).
     pub type Ended = Arc<AtomicBool>;
+
+    static EXIT_WAKE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
+
+    /// Wakes `wait()` immediately when a child game exits, eliminating 200 Hz sleep polling.
+    pub fn notify_ended() {
+        let _g = EXIT_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
+        EXIT_WAKE.1.notify_all();
+    }
 
     /// Under Gamescope nothing shows over the game but what it draws itself.
     pub const DRAWS_OVER_GAMES: bool = false;
@@ -250,22 +284,30 @@ mod unix {
 
     /// Waits up to `ms` for the game to end. True once it has.
     pub fn wait(ended: &Ended, ms: u32) -> bool {
+        if ended.load(Ordering::Acquire) {
+            return true;
+        }
+        if ms == 0 {
+            return false;
+        }
         let until = Instant::now() + Duration::from_millis(u64::from(ms));
+        let mut guard = EXIT_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            if ended.load(Ordering::SeqCst) {
+            if ended.load(Ordering::Acquire) {
                 return true;
             }
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return false;
             }
-            std::thread::sleep(left.min(Duration::from_millis(5)));
+            let (g, _) = EXIT_WAKE.1.wait_timeout(guard, left).unwrap_or_else(|e| e.into_inner());
+            guard = g;
         }
     }
 
     /// Whether the game has ended, without waiting.
     pub fn has_ended(ended: &Ended) -> bool {
-        ended.load(Ordering::SeqCst)
+        ended.load(Ordering::Acquire)
     }
 
     /// Reads live keyboard state captured by the Linux X11 compositor window (`unix::input`).

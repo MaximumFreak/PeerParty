@@ -48,16 +48,17 @@ impl AudioMixer {
     }
 
     /// Re-applies active mutes (a game that starts audio lazily after launch opens its
-    /// audio session after the user may already have muted it).
+    /// audio session after the user may already have muted it). Batches all muted PIDs
+    /// into one off-thread COM / `pactl` pass instead of blocking the host thread.
     pub fn refresh(&self) {
+        if self.muted.is_empty() {
+            return;
+        }
+        let pids: Vec<u32> = self.muted.iter().copied().collect();
         #[cfg(windows)]
-        for &pid in &self.muted {
-            win::apply_pid_mute(pid, true);
-        }
+        win::apply_pids_mute_async(pids, true);
         #[cfg(unix)]
-        for &pid in &self.muted {
-            unix_audio::apply_pid_mute(pid, true);
-        }
+        unix_audio::apply_pids_mute(pids, true);
     }
 
     /// Updates tracked PID when a starter process hands off to the real game process.
@@ -86,27 +87,48 @@ impl Drop for AudioMixer {
 }
 
 /// Parses `pactl list sink-inputs` output and returns every sink-input index whose
-/// `application.process.id` matches any PID in `pids`.
+/// `application.process.id` matches any PID in `pids` (and, when `only_needing_mute` is
+/// `Some(want)`, skips streams whose `Mute:` state already matches `want`).
 #[cfg(any(unix, test))]
-fn parse_pactl_sink_inputs(output: &str, pids: &HashSet<u32>) -> Vec<u32> {
+fn parse_pactl_sink_inputs_filtered(output: &str, pids: &HashSet<u32>, only_needing_mute: Option<bool>) -> Vec<u32> {
     let mut out = Vec::new();
     let mut cur_id: Option<u32> = None;
+    let mut cur_muted: Option<bool> = None;
+    let mut cur_pid_match = false;
+    let flush = |out: &mut Vec<u32>, cur_id: Option<u32>, cur_muted: Option<bool>, matched: bool| {
+        if let Some(id) = cur_id
+            && matched
+            && only_needing_mute.is_none_or(|want| cur_muted != Some(want))
+            && !out.contains(&id)
+        {
+            out.push(id);
+        }
+    };
     for line in output.lines() {
         let trimmed = line.trim();
         if let Some(rest) = trimmed.strip_prefix("Sink Input #") {
+            flush(&mut out, cur_id, cur_muted, cur_pid_match);
             cur_id = rest.trim().parse::<u32>().ok();
-        } else if let Some(id) = cur_id
-            && let Some(rest) = trimmed.strip_prefix("application.process.id =")
-        {
-            if let Ok(p) = rest.trim().trim_matches('"').parse::<u32>()
+            cur_muted = None;
+            cur_pid_match = false;
+        } else if cur_id.is_some() {
+            if let Some(rest) = trimmed.strip_prefix("Mute:") {
+                cur_muted = Some(rest.trim().eq_ignore_ascii_case("yes"));
+            } else if let Some(rest) = trimmed.strip_prefix("application.process.id =")
+                && let Ok(p) = rest.trim().trim_matches('"').parse::<u32>()
                 && pids.contains(&p)
-                && !out.contains(&id)
             {
-                out.push(id);
+                cur_pid_match = true;
             }
         }
     }
+    flush(&mut out, cur_id, cur_muted, cur_pid_match);
     out
+}
+
+#[cfg(test)]
+fn parse_pactl_sink_inputs(output: &str, pids: &HashSet<u32>) -> Vec<u32> {
+    parse_pactl_sink_inputs_filtered(output, pids, None)
 }
 
 #[cfg(unix)]
@@ -139,8 +161,14 @@ mod unix_audio {
         seen
     }
 
-    pub(super) fn apply_pid_mute_sync(pid: u32, mute: bool) {
-        let pids = process_tree(pid);
+    pub(super) fn apply_pids_mute_sync(roots: &[u32], mute: bool) {
+        let mut pids = HashSet::new();
+        for &root in roots {
+            pids.extend(process_tree(root));
+        }
+        if pids.is_empty() {
+            return;
+        }
         let Ok(out) = Command::new("pactl")
             .args(["list", "sink-inputs"])
             .stdin(Stdio::null())
@@ -154,7 +182,7 @@ mod unix_audio {
         }
         let text = String::from_utf8_lossy(&out.stdout);
         let flag = if mute { "1" } else { "0" };
-        for id in super::parse_pactl_sink_inputs(&text, &pids) {
+        for id in super::parse_pactl_sink_inputs_filtered(&text, &pids, Some(mute)) {
             let _ = Command::new("pactl")
                 .args(["set-sink-input-mute", &id.to_string(), flag])
                 .stdin(Stdio::null())
@@ -164,9 +192,17 @@ mod unix_audio {
         }
     }
 
+    pub(super) fn apply_pid_mute_sync(pid: u32, mute: bool) {
+        apply_pids_mute_sync(&[pid], mute);
+    }
+
     pub(super) fn apply_pid_mute(pid: u32, mute: bool) {
+        apply_pids_mute(vec![pid], mute);
+    }
+
+    pub(super) fn apply_pids_mute(pids: Vec<u32>, mute: bool) {
         let _ = std::thread::Builder::new().name("peerparty-audio-mute".into()).spawn(move || {
-            apply_pid_mute_sync(pid, mute);
+            apply_pids_mute_sync(&pids, mute);
         });
     }
 }
@@ -236,6 +272,23 @@ mod win {
 
     /// Sets mute on every active WASAPI render session belonging to `pid`.
     pub(super) fn apply_pid_mute(pid: u32, mute: bool) {
+        apply_pids_mute(&[pid], mute);
+    }
+
+    /// Runs a batched WASAPI mute pass off the main host thread so periodic refreshes
+    /// never stall the 60 Hz / 1000 Hz compositor input loop.
+    pub(super) fn apply_pids_mute_async(pids: Vec<u32>, mute: bool) {
+        let _ = std::thread::Builder::new().name("peerparty-audio-mute".into()).spawn(move || {
+            apply_pids_mute(&pids, mute);
+        });
+    }
+
+    /// Sets mute on every active WASAPI render session belonging to any PID in `pids`
+    /// in a single COM / `IMMDeviceEnumerator` pass.
+    fn apply_pids_mute(pids: &[u32], mute: bool) {
+        if pids.is_empty() {
+            return;
+        }
         let Some(ole) = ole32() else { return };
         // COINIT_MULTITHREADED = 0. RPC_E_CHANGED_MODE means COM is already initialized
         // in STA on this thread, which is fine; only uninitialize if we succeeded here.
@@ -266,7 +319,7 @@ mod win {
                                 if ctl2 != 0 {
                                     let mut spid = 0u32;
                                     // IAudioSessionControl2::GetProcessId (slot 14).
-                                    if vcall!(ctl2, 14, fn(*mut u32) -> i32, &mut spid) >= 0 && spid == pid {
+                                    if vcall!(ctl2, 14, fn(*mut u32) -> i32, &mut spid) >= 0 && pids.contains(&spid) {
                                         let vol = query(ctl, &IID_ISIMPLE_AUDIO_VOLUME);
                                         if vol != 0 {
                                             // ISimpleAudioVolume::SetMute (slot 5).

@@ -221,6 +221,8 @@ float4 egui_ps(VsOut i) : SV_Target {
     struct GpuTex {
         tex: usize,
         srv: usize,
+        width: u32,
+        height: u32,
         rev: u64,
     }
 
@@ -239,6 +241,63 @@ float4 egui_ps(VsOut i) : SV_Target {
         base_vertex: i32,
     }
 
+    /// Cached compiled GPU geometry for one layer namespace (`0` = underlay, `1` = overlay),
+    /// eliminating per-game-frame CPU tessellation flattening and `WRITE_DISCARD` uploads
+    /// whenever the UI layer is static.
+    #[derive(Default)]
+    struct LayerMesh {
+        vb: usize,
+        vb_cap: usize,
+        ib: usize,
+        ib_cap: usize,
+        batches: Vec<DrawBatch>,
+        /// `(layer_rev, target_w, target_h)` for the cached VB/IB/batches (`layer_rev == 0` disables caching).
+        cached_key: (u64, u32, u32),
+    }
+
+    impl LayerMesh {
+        fn release(&mut self) {
+            release(self.ib);
+            release(self.vb);
+            self.ib = 0;
+            self.vb = 0;
+            self.ib_cap = 0;
+            self.vb_cap = 0;
+            self.batches.clear();
+            self.cached_key = (0, 0, 0);
+        }
+
+        fn ensure_buffers(&mut self, dev: usize, verts: usize, idxs: usize) -> bool {
+            if verts > self.vb_cap {
+                release(self.vb);
+                self.vb = 0;
+                let cap = verts.next_power_of_two().max(1024);
+                let bytes = (cap * std::mem::size_of::<GpuVertex>()) as u32;
+                // D3D11_USAGE_DYNAMIC = 2, D3D11_BIND_VERTEX_BUFFER = 1, D3D11_CPU_ACCESS_WRITE = 0x10000.
+                let desc: [u32; 6] = [bytes, 2, 1, 0x10000, 0, 0];
+                if vcall!(dev, 3, fn(*const u32, usize, *mut usize) -> i32, desc.as_ptr(), 0, &mut self.vb) < 0 {
+                    self.vb_cap = 0;
+                    return false;
+                }
+                self.vb_cap = cap;
+            }
+            if idxs > self.ib_cap {
+                release(self.ib);
+                self.ib = 0;
+                let cap = idxs.next_power_of_two().max(2048);
+                let bytes = (cap * std::mem::size_of::<u32>()) as u32;
+                // D3D11_USAGE_DYNAMIC = 2, D3D11_BIND_INDEX_BUFFER = 2, D3D11_CPU_ACCESS_WRITE = 0x10000.
+                let desc: [u32; 6] = [bytes, 2, 2, 0x10000, 0, 0];
+                if vcall!(dev, 3, fn(*const u32, usize, *mut usize) -> i32, desc.as_ptr(), 0, &mut self.ib) < 0 {
+                    self.ib_cap = 0;
+                    return false;
+                }
+                self.ib_cap = cap;
+            }
+            true
+        }
+    }
+
     /// Per-device D3D11 pipeline and dynamic vertex/index/texture caches for rendering
     /// `egui` tessellated meshes on the compositor swap chain.
     pub struct D3d11Egui {
@@ -246,10 +305,12 @@ float4 egui_ps(VsOut i) : SV_Target {
         ps: usize,
         layout: usize,
         cb: usize,
-        vb: usize,
-        vb_cap: usize,
-        ib: usize,
-        ib_cap: usize,
+        last_params: Option<[u32; 4]>,
+        /// Per-layer cached vertex/index buffers & coalesced draw batches (`0` = underlay, `1` = overlay).
+        meshes: [LayerMesh; 2],
+        /// Reusable CPU staging scratch buffers (zero steady-state allocs even on UI redraws).
+        verts_scratch: Vec<GpuVertex>,
+        idxs_scratch: Vec<u32>,
         /// GPU textures mirrored per layer namespace (`0` = underlay, `1` = overlay).
         textures: [HashMap<egui::TextureId, GpuTex>; 2],
     }
@@ -258,7 +319,9 @@ float4 egui_ps(VsOut i) : SV_Target {
         fn drop(&mut self) {
             self.textures[0].clear();
             self.textures[1].clear();
-            for o in [self.ib, self.vb, self.cb, self.layout, self.ps, self.vs] {
+            self.meshes[0].release();
+            self.meshes[1].release();
+            for o in [self.cb, self.layout, self.ps, self.vs] {
                 release(o);
             }
         }
@@ -321,10 +384,10 @@ float4 egui_ps(VsOut i) : SV_Target {
                 ps,
                 layout,
                 cb,
-                vb: 0,
-                vb_cap: 0,
-                ib: 0,
-                ib_cap: 0,
+                last_params: None,
+                meshes: [LayerMesh::default(), LayerMesh::default()],
+                verts_scratch: Vec::new(),
+                idxs_scratch: Vec::new(),
                 textures: [HashMap::new(), HashMap::new()],
             })
         }
@@ -334,39 +397,12 @@ float4 egui_ps(VsOut i) : SV_Target {
             if let Some(map) = self.textures.get_mut(ns) {
                 map.clear();
             }
+            if let Some(m) = self.meshes.get_mut(ns) {
+                m.cached_key = (0, 0, 0);
+            }
         }
 
-        fn ensure_buffers(&mut self, dev: usize, verts: usize, idxs: usize) -> bool {
-            if verts > self.vb_cap {
-                release(self.vb);
-                self.vb = 0;
-                let cap = verts.next_power_of_two().max(1024);
-                let bytes = (cap * std::mem::size_of::<GpuVertex>()) as u32;
-                // D3D11_USAGE_DYNAMIC = 2, D3D11_BIND_VERTEX_BUFFER = 1, D3D11_CPU_ACCESS_WRITE = 0x10000.
-                let desc: [u32; 6] = [bytes, 2, 1, 0x10000, 0, 0];
-                if vcall!(dev, 3, fn(*const u32, usize, *mut usize) -> i32, desc.as_ptr(), 0, &mut self.vb) < 0 {
-                    self.vb_cap = 0;
-                    return false;
-                }
-                self.vb_cap = cap;
-            }
-            if idxs > self.ib_cap {
-                release(self.ib);
-                self.ib = 0;
-                let cap = idxs.next_power_of_two().max(2048);
-                let bytes = (cap * std::mem::size_of::<u32>()) as u32;
-                // D3D11_USAGE_DYNAMIC = 2, D3D11_BIND_INDEX_BUFFER = 2, D3D11_CPU_ACCESS_WRITE = 0x10000.
-                let desc: [u32; 6] = [bytes, 2, 2, 0x10000, 0, 0];
-                if vcall!(dev, 3, fn(*const u32, usize, *mut usize) -> i32, desc.as_ptr(), 0, &mut self.ib) < 0 {
-                    self.ib_cap = 0;
-                    return false;
-                }
-                self.ib_cap = cap;
-            }
-            true
-        }
-
-        fn sync_textures(&mut self, dev: usize, ns: usize, cache: &EguiTextureCache) {
+        fn sync_textures(&mut self, dev: usize, ctx: usize, ns: usize, cache: &EguiTextureCache) {
             let map = &mut self.textures[ns];
             map.retain(|id, _| cache.get(id).is_some());
             for (&id, c) in cache.iter() {
@@ -376,8 +412,18 @@ float4 egui_ps(VsOut i) : SV_Target {
                 if c.width == 0 || c.height == 0 || c.rgba.len() < (c.width * c.height * 4) as usize {
                     continue;
                 }
-                // DXGI_FORMAT_R8G8B8A8_UNORM = 28, IMMUTABLE = 1, SHADER_RESOURCE = 0x8.
-                let desc: [u32; 11] = [c.width, c.height, 1, 1, 28, 1, 0, 1, 0x8, 0, 0];
+                // Update DEFAULT texture in place when dimensions match (avoids destroying
+                // and recreating the entire font atlas texture + SRV on glyph patches).
+                if let Some(existing) = map.get_mut(&id)
+                    && existing.width == c.width
+                    && existing.height == c.height
+                {
+                    vcall!(ctx, 48, fn(usize, u32, usize, *const u8, u32, u32) -> (), existing.tex, 0, 0, c.rgba.as_ptr(), c.width * 4, 0);
+                    existing.rev = c.rev;
+                    continue;
+                }
+                // DXGI_FORMAT_R8G8B8A8_UNORM = 28, DEFAULT = 0, SHADER_RESOURCE = 0x8.
+                let desc: [u32; 11] = [c.width, c.height, 1, 1, 28, 1, 0, 0, 0x8, 0, 0];
                 #[repr(C)]
                 struct SubData {
                     mem: *const u8,
@@ -389,7 +435,7 @@ float4 egui_ps(VsOut i) : SV_Target {
                 if vcall!(dev, 5, fn(*const u32, *const SubData, *mut usize) -> i32, desc.as_ptr(), &init, &mut tex) >= 0
                     && vcall!(dev, 7, fn(usize, usize, *mut usize) -> i32, tex, 0, &mut srv) >= 0
                 {
-                    map.insert(id, GpuTex { tex, srv, rev: c.rev });
+                    map.insert(id, GpuTex { tex, srv, width: c.width, height: c.height, rev: c.rev });
                 } else {
                     release(srv);
                     release(tex);
@@ -398,6 +444,7 @@ float4 egui_ps(VsOut i) : SV_Target {
         }
 
         /// Draws one tessellated `EguiLayer` into the currently bound D3D11 render target.
+        #[cfg(test)]
         #[allow(clippy::too_many_arguments)]
         pub fn draw(
             &mut self,
@@ -414,75 +461,127 @@ float4 egui_ps(VsOut i) : SV_Target {
             depth: usize,
             sampler: usize,
         ) {
+            self.draw_rev(dev, ctx, ns, cache, layer, 0, target_size, hdr, sdr_white, blend, raster_scissor, depth, sampler);
+        }
+
+        /// Draws one tessellated `EguiLayer` into the currently bound D3D11 render target.
+        /// When `layer_rev != 0` matches the cached revision & `target_size`, skips all CPU
+        /// vertex rebuilding and GPU VB/IB uploads (zero allocations on static UI frames).
+        #[allow(clippy::too_many_arguments)]
+        pub fn draw_rev(
+            &mut self,
+            dev: usize,
+            ctx: usize,
+            ns: usize,
+            cache: &EguiTextureCache,
+            layer: &EguiLayer,
+            layer_rev: u64,
+            target_size: (u32, u32),
+            hdr: bool,
+            sdr_white: f32,
+            blend: usize,
+            raster_scissor: usize,
+            depth: usize,
+            sampler: usize,
+        ) {
             if target_size.0 == 0 || target_size.1 == 0 || layer.shapes.is_empty() {
                 return;
             }
-            self.sync_textures(dev, ns, cache);
-            let ppp = layer.pixels_per_point.max(0.25);
-            let mut verts: Vec<GpuVertex> = Vec::new();
-            let mut idxs: Vec<u32> = Vec::new();
-            let mut batches: Vec<DrawBatch> = Vec::new();
-            let (tw, th) = (target_size.0 as i32, target_size.1 as i32);
+            self.sync_textures(dev, ctx, ns, cache);
+            let cache_key = (layer_rev, target_size.0, target_size.1);
+            let hit = layer_rev != 0 && self.meshes[ns].cached_key == cache_key && self.meshes[ns].vb != 0 && self.meshes[ns].ib != 0;
+            if !hit {
+                let ppp = layer.pixels_per_point.max(0.25);
+                self.verts_scratch.clear();
+                self.idxs_scratch.clear();
+                let mesh_slot = &mut self.meshes[ns];
+                mesh_slot.batches.clear();
+                let (tw, th) = (target_size.0 as i32, target_size.1 as i32);
 
-            for clipped in &layer.shapes {
-                let egui::epaint::Primitive::Mesh(mesh) = &clipped.primitive else { continue };
-                if mesh.vertices.is_empty() || mesh.indices.is_empty() {
-                    continue;
+                for clipped in &layer.shapes {
+                    let egui::epaint::Primitive::Mesh(mesh) = &clipped.primitive else { continue };
+                    if mesh.vertices.is_empty() || mesh.indices.is_empty() {
+                        continue;
+                    }
+                    let r = clipped.clip_rect;
+                    let left = (r.min.x * ppp).floor().clamp(0.0, tw as f32) as i32;
+                    let top = (r.min.y * ppp).floor().clamp(0.0, th as f32) as i32;
+                    let right = (r.max.x * ppp).ceil().clamp(0.0, tw as f32) as i32;
+                    let bottom = (r.max.y * ppp).ceil().clamp(0.0, th as f32) as i32;
+                    if right <= left || bottom <= top {
+                        continue;
+                    }
+                    let base = self.verts_scratch.len() as u32;
+                    let index_start = self.idxs_scratch.len() as u32;
+                    for v in &mesh.vertices {
+                        self.verts_scratch.push(GpuVertex {
+                            pos: [v.pos.x * ppp, v.pos.y * ppp],
+                            uv: [v.uv.x, v.uv.y],
+                            color: v.color.to_array(),
+                        });
+                    }
+                    // Bake `base` into indices so consecutive batches with identical
+                    // `(scissor, tex_id)` coalesce into one DrawIndexed call.
+                    self.idxs_scratch.reserve(mesh.indices.len());
+                    for &idx in &mesh.indices {
+                        self.idxs_scratch.push(base + idx);
+                    }
+                    let scissor = [left, top, right, bottom];
+                    if let Some(prev) = mesh_slot.batches.last_mut()
+                        && prev.scissor == scissor
+                        && prev.tex_id == mesh.texture_id
+                    {
+                        prev.index_count += mesh.indices.len() as u32;
+                    } else {
+                        mesh_slot.batches.push(DrawBatch {
+                            scissor,
+                            tex_id: mesh.texture_id,
+                            index_start,
+                            index_count: mesh.indices.len() as u32,
+                            base_vertex: 0,
+                        });
+                    }
                 }
-                let r = clipped.clip_rect;
-                let left = (r.min.x * ppp).floor().clamp(0.0, tw as f32) as i32;
-                let top = (r.min.y * ppp).floor().clamp(0.0, th as f32) as i32;
-                let right = (r.max.x * ppp).ceil().clamp(0.0, tw as f32) as i32;
-                let bottom = (r.max.y * ppp).ceil().clamp(0.0, th as f32) as i32;
-                if right <= left || bottom <= top {
-                    continue;
+                if mesh_slot.batches.is_empty() || !mesh_slot.ensure_buffers(dev, self.verts_scratch.len(), self.idxs_scratch.len()) {
+                    mesh_slot.cached_key = (0, 0, 0);
+                    return;
                 }
-                let base_vertex = verts.len() as i32;
-                let index_start = idxs.len() as u32;
-                for v in &mesh.vertices {
-                    verts.push(GpuVertex {
-                        pos: [v.pos.x * ppp, v.pos.y * ppp],
-                        uv: [v.uv.x, v.uv.y],
-                        color: v.color.to_array(),
-                    });
+                // Upload vertex and index data once per revision with WRITE_DISCARD (4).
+                let mut mapped = [0usize; 2];
+                if vcall!(ctx, 14, fn(usize, u32, u32, u32, *mut [usize; 2]) -> i32, mesh_slot.vb, 0, 4, 0, &mut mapped) < 0 {
+                    mesh_slot.cached_key = (0, 0, 0);
+                    return;
                 }
-                idxs.extend_from_slice(&mesh.indices);
-                batches.push(DrawBatch {
-                    scissor: [left, top, right, bottom],
-                    tex_id: mesh.texture_id,
-                    index_start,
-                    index_count: mesh.indices.len() as u32,
-                    base_vertex,
-                });
+                unsafe {
+                    std::ptr::copy_nonoverlapping(self.verts_scratch.as_ptr(), mapped[0] as *mut GpuVertex, self.verts_scratch.len());
+                }
+                vcall!(ctx, 15, fn(usize, u32) -> (), mesh_slot.vb, 0);
+
+                if vcall!(ctx, 14, fn(usize, u32, u32, u32, *mut [usize; 2]) -> i32, mesh_slot.ib, 0, 4, 0, &mut mapped) < 0 {
+                    mesh_slot.cached_key = (0, 0, 0);
+                    return;
+                }
+                unsafe {
+                    std::ptr::copy_nonoverlapping(self.idxs_scratch.as_ptr(), mapped[0] as *mut u32, self.idxs_scratch.len());
+                }
+                vcall!(ctx, 15, fn(usize, u32) -> (), mesh_slot.ib, 0);
+                mesh_slot.cached_key = cache_key;
             }
-            if batches.is_empty() || !self.ensure_buffers(dev, verts.len(), idxs.len()) {
+
+            let mesh_slot = &self.meshes[ns];
+            if mesh_slot.batches.is_empty() {
                 return;
             }
-
-            // Upload vertex and index data once per layer with WRITE_DISCARD (4).
-            let mut mapped = [0usize; 2];
-            if vcall!(ctx, 14, fn(usize, u32, u32, u32, *mut [usize; 2]) -> i32, self.vb, 0, 4, 0, &mut mapped) < 0 {
-                return;
+            let params_key = [target_size.0, target_size.1, sdr_white.to_bits(), u32::from(hdr)];
+            if self.last_params != Some(params_key) {
+                let params = EguiParams {
+                    screen_size: [target_size.0 as f32, target_size.1 as f32],
+                    sdr_white,
+                    output_hdr: u32::from(hdr),
+                };
+                vcall!(ctx, 48, fn(usize, u32, usize, *const EguiParams, u32, u32) -> (), self.cb, 0, 0, &params, 0, 0);
+                self.last_params = Some(params_key);
             }
-            unsafe {
-                std::ptr::copy_nonoverlapping(verts.as_ptr(), mapped[0] as *mut GpuVertex, verts.len());
-            }
-            vcall!(ctx, 15, fn(usize, u32) -> (), self.vb, 0);
-
-            if vcall!(ctx, 14, fn(usize, u32, u32, u32, *mut [usize; 2]) -> i32, self.ib, 0, 4, 0, &mut mapped) < 0 {
-                return;
-            }
-            unsafe {
-                std::ptr::copy_nonoverlapping(idxs.as_ptr(), mapped[0] as *mut u32, idxs.len());
-            }
-            vcall!(ctx, 15, fn(usize, u32) -> (), self.ib, 0);
-
-            let params = EguiParams {
-                screen_size: [target_size.0 as f32, target_size.1 as f32],
-                sdr_white,
-                output_hdr: u32::from(hdr),
-            };
-            vcall!(ctx, 48, fn(usize, u32, usize, *const EguiParams, u32, u32) -> (), self.cb, 0, 0, &params, 0, 0);
 
             let vp: [f32; 6] = [0.0, 0.0, target_size.0 as f32, target_size.1 as f32, 0.0, 1.0];
             vcall!(ctx, 44, fn(u32, *const [f32; 6]) -> (), 1, &vp);
@@ -494,8 +593,8 @@ float4 egui_ps(VsOut i) : SV_Target {
             let stride = std::mem::size_of::<GpuVertex>() as u32;
             let offset = 0u32;
             // IASetVertexBuffers (18), IASetIndexBuffer (19, R32_UINT = 42).
-            vcall!(ctx, 18, fn(u32, u32, *const usize, *const u32, *const u32) -> (), 0, 1, &self.vb, &stride, &offset);
-            vcall!(ctx, 19, fn(usize, u32, u32) -> (), self.ib, 42, 0);
+            vcall!(ctx, 18, fn(u32, u32, *const usize, *const u32, *const u32) -> (), 0, 1, &mesh_slot.vb, &stride, &offset);
+            vcall!(ctx, 19, fn(usize, u32, u32) -> (), mesh_slot.ib, 42, 0);
             vcall!(ctx, 11, fn(usize, usize, u32) -> (), self.vs, 0, 0);
             vcall!(ctx, 9, fn(usize, usize, u32) -> (), self.ps, 0, 0);
             vcall!(ctx, 7, fn(u32, u32, *const usize) -> (), 0, 1, &self.cb); // VSSetConstantBuffers
@@ -503,10 +602,18 @@ float4 egui_ps(VsOut i) : SV_Target {
             vcall!(ctx, 10, fn(u32, u32, *const usize) -> (), 0, 1, &sampler);
 
             let map = &self.textures[ns];
-            for b in batches {
+            let mut bound_tex: Option<egui::TextureId> = None;
+            let mut bound_scissor: Option<[i32; 4]> = None;
+            for b in &mesh_slot.batches {
                 let Some(tex) = map.get(&b.tex_id) else { continue };
-                vcall!(ctx, 45, fn(u32, *const [i32; 4]) -> (), 1, &b.scissor);
-                vcall!(ctx, 8, fn(u32, u32, *const usize) -> (), 0, 1, &tex.srv);
+                if bound_scissor != Some(b.scissor) {
+                    vcall!(ctx, 45, fn(u32, *const [i32; 4]) -> (), 1, &b.scissor);
+                    bound_scissor = Some(b.scissor);
+                }
+                if bound_tex != Some(b.tex_id) {
+                    vcall!(ctx, 8, fn(u32, u32, *const usize) -> (), 0, 1, &tex.srv);
+                    bound_tex = Some(b.tex_id);
+                }
                 // ID3D11DeviceContext::DrawIndexed is slot 12.
                 vcall!(ctx, 12, fn(u32, u32, i32) -> (), b.index_count, b.index_start, b.base_vertex);
             }

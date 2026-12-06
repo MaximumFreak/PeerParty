@@ -18,7 +18,7 @@ use peerparty_protocol::session::PaneRect;
 
 use super::compositor::MonitorBounds;
 use super::ring::{PixelFrames, RingBlock};
-use super::vkblit::{BlitPane, Blitter, OverlayPixels, PRESENT_SRC, Pfn, UNDEFINED, vkfn};
+use super::vkblit::{BlitPane, Blitter, FRAMES, OverlayPixels, PRESENT_SRC, Pfn, UNDEFINED, vkfn};
 
 type Display = c_void;
 type Window = c_ulong;
@@ -88,6 +88,7 @@ struct X {
         ) -> c_int,
     >,
     delete_property: Option<unsafe extern "C" fn(*mut Display, Window, Atom) -> c_int>,
+    connection_number: Option<unsafe extern "C" fn(*mut Display) -> c_int>,
     _lib: Lib,
 }
 
@@ -142,6 +143,8 @@ impl X {
         let get_window_property = (!gwp_p.is_null()).then(|| unsafe { std::mem::transmute(gwp_p) });
         let del_p = unsafe { libc::dlsym(lib.0, c"XDeleteProperty".as_ptr()) };
         let delete_property = (!del_p.is_null()).then(|| unsafe { std::mem::transmute(del_p) });
+        let conn_p = unsafe { libc::dlsym(lib.0, c"XConnectionNumber".as_ptr()) };
+        let connection_number = (!conn_p.is_null()).then(|| unsafe { std::mem::transmute(conn_p) });
         Some(X {
             open: f!(c"XOpenDisplay"),
             close: f!(c"XCloseDisplay"),
@@ -177,6 +180,7 @@ impl X {
             translate_coordinates,
             get_window_property,
             delete_property,
+            connection_number,
             _lib: lib,
         })
     }
@@ -782,6 +786,56 @@ struct Want {
     preview: bool,
 }
 
+/// Non-blocking self-pipe so the host thread wakes the X11/Vulkan compositor thread
+/// immediately via `poll()` without 500 Hz busy-sleeping.
+struct WakePipe {
+    read_fd: c_int,
+    write_fd: c_int,
+}
+
+impl WakePipe {
+    fn new() -> Option<WakePipe> {
+        let mut fds = [-1 as c_int; 2];
+        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+            return None;
+        }
+        for &fd in &fds {
+            unsafe {
+                let fl = libc::fcntl(fd, libc::F_GETFL);
+                if fl >= 0 {
+                    let _ = libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
+                }
+                let fdfl = libc::fcntl(fd, libc::F_GETFD);
+                if fdfl >= 0 {
+                    let _ = libc::fcntl(fd, libc::F_SETFD, fdfl | libc::FD_CLOEXEC);
+                }
+            }
+        }
+        Some(WakePipe { read_fd: fds[0], write_fd: fds[1] })
+    }
+
+    fn wake(&self) {
+        let b: u8 = 1;
+        unsafe {
+            let _ = libc::write(self.write_fd, (&b as *const u8).cast(), 1);
+        }
+    }
+
+    fn drain(&self) {
+        let mut buf = [0u8; 64];
+        while unsafe { libc::read(self.read_fd, buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
+    }
+}
+
+impl Drop for WakePipe {
+    fn drop(&mut self) {
+        unsafe {
+            libc::close(self.read_fd);
+            libc::close(self.write_fd);
+        }
+    }
+}
+
 struct Shared {
     want: Mutex<(u64, Vec<Want>)>,
     live: Mutex<Vec<bool>>,
@@ -800,6 +854,15 @@ struct Shared {
     resized: AtomicBool,
     close: AtomicBool,
     quit: AtomicBool,
+    wake: Option<WakePipe>,
+}
+
+impl Shared {
+    fn wake(&self) {
+        if let Some(w) = &self.wake {
+            w.wake();
+        }
+    }
 }
 
 /// The window and its drawing thread.
@@ -832,6 +895,7 @@ impl LinuxWindow {
             resized: AtomicBool::new(false),
             close: AtomicBool::new(false),
             quit: AtomicBool::new(false),
+            wake: WakePipe::new(),
         });
         let (tx, rx) = mpsc::channel::<bool>();
         let s = shared.clone();
@@ -861,6 +925,7 @@ impl LinuxWindow {
     /// window, Vulkan device, or live game rings.
     pub fn move_to_bounds(&self, bounds: MonitorBounds) {
         *lock(&self.shared.pending_bounds) = Some(bounds);
+        self.shared.wake();
     }
 
     /// Whether it was resized since the last look.
@@ -883,6 +948,8 @@ impl LinuxWindow {
         let mut ov = lock(&self.shared.overlay);
         ov.0 = ov.0.wrapping_add(1);
         ov.1 = overlay;
+        drop(ov);
+        self.shared.wake();
     }
 
     /// Sets or clears the lightweight corner-toast fallback layer drawn when no full
@@ -898,6 +965,8 @@ impl LinuxWindow {
         if s.1 != stage {
             s.0 = s.0.wrapping_add(1);
             s.1 = stage;
+            drop(s);
+            self.shared.wake();
         }
     }
 
@@ -911,14 +980,18 @@ impl LinuxWindow {
     /// (preventing a double cursor when `ShellUi` / `LayoutStudio` draws its own pointer
     /// or hiding the desktop arrow during controller-idle / hidden-cursor gameplay).
     pub fn set_cursor_hidden(&self, hidden: bool, idle_hide: bool) {
-        self.shared.hide_cursor.store(hidden, Ordering::Release);
-        self.shared.idle_hide_cursor.store(idle_hide, Ordering::Release);
+        let hide_changed = self.shared.hide_cursor.swap(hidden, Ordering::AcqRel) != hidden;
+        let idle_changed = self.shared.idle_hide_cursor.swap(idle_hide, Ordering::AcqRel) != idle_hide;
+        if hide_changed || idle_changed {
+            self.shared.wake();
+        }
     }
 
     /// Sets the Vulkan swapchain VSync preference (`0` = IMMEDIATE/MAILBOX when supported,
     /// `1` = FIFO VSync, `2`/`3`/`4` = FIFO VSync paced to 1/2, 1/3, or 1/4 of refresh).
     pub fn set_sync_interval(&self, interval: u8) {
         self.shared.sync_interval.store(interval.min(4), Ordering::Release);
+        self.shared.wake();
     }
 
     /// Updates the hosting monitor's refresh rate (Hz) used to pace fractional VSync
@@ -986,6 +1059,8 @@ impl LinuxWindow {
         let mut w = lock(&self.shared.want);
         w.0 += 1;
         w.1 = wants;
+        drop(w);
+        self.shared.wake();
     }
 
     /// Whether pane `i` is drawn (its copy's frames have come).
@@ -998,6 +1073,7 @@ impl LinuxWindow {
 impl Drop for LinuxWindow {
     fn drop(&mut self) {
         self.shared.quit.store(true, Ordering::Release);
+        self.shared.wake();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -1010,10 +1086,11 @@ struct Swap {
     images: Vec<u64>,
     /// Per image: the semaphore the present waits on.
     rendered: Vec<u64>,
-    acquired: u64,
+    /// Per frame-in-flight slot: the semaphore signalled by `vkAcquireNextImageKHR`.
+    acquired: [u64; FRAMES],
+    format: u32,
+    can_render_target: bool,
     size: (u32, u32),
-    /// True when the swap chain fell back to `VK_FORMAT_R8G8B8A8_UNORM` (37) instead of BGRA.
-    is_rgba: bool,
 }
 
 struct SwapFns {
@@ -1099,18 +1176,20 @@ fn vsync_divisor_interval(sync_interval: u8, refresh_hz: u32) -> Option<Duration
 
 /// A swap chain for `surface` at `size` (the surface's own size where it says), after
 /// `old` (whose objects go).
-fn make_swap(b: &Blitter, f: &SwapFns, surface: u64, size: (u32, u32), sync_interval: u8, old: Option<Swap>) -> Option<Swap> {
+fn make_swap(b: &mut Blitter, f: &SwapFns, surface: u64, size: (u32, u32), sync_interval: u8, old: Option<Swap>) -> Option<Swap> {
     let mut caps = [0u32; 13];
     unsafe { (f.caps)(b.phys, surface, &mut caps) };
-    if caps[12] & 0x2 == 0 {
-        eprintln!("peerparty: session: the window's swap chain can't be copied into");
+    let can_render_target = (caps[12] & 0x10 != 0) && b.has_gpu_compositor();
+    let can_transfer_dst = caps[12] & 0x2 != 0;
+    if !can_render_target && !can_transfer_dst {
+        eprintln!("peerparty: session: the window's swap chain supports neither render target nor transfer");
         return None;
     }
     let mut n = 0u32;
     unsafe { (f.formats)(b.phys, surface, &mut n, std::ptr::null_mut()) };
     let mut formats = vec![[0u32; 2]; n as usize];
     unsafe { (f.formats)(b.phys, surface, &mut n, formats.as_mut_ptr()) };
-    // BGRA or RGBA, UNORM, sRGB-encoded: what the frames are (a blit doesn't re-encode).
+    // BGRA or RGBA, UNORM, sRGB-encoded.
     let format = formats.iter().take(n as usize).find(|f| f[0] == 44 && f[1] == 0).or_else(|| formats.iter().find(|f| f[0] == 37 && f[1] == 0)).copied()?;
     let extent = if caps[2] != u32::MAX { (caps[2], caps[3]) } else { (size.0.clamp(caps[4], caps[6].max(1)), size.1.clamp(caps[5], caps[7].max(1))) };
     if extent.0 == 0 || extent.1 == 0 {
@@ -1135,6 +1214,7 @@ fn make_swap(b: &Blitter, f: &SwapFns, surface: u64, size: (u32, u32), sync_inte
     } else {
         VK_PRESENT_MODE_FIFO_KHR
     };
+    let usage = (if can_render_target { 0x10 } else { 0 }) | (if can_transfer_dst { 0x2 } else { 0 });
     let old_swap = old.as_ref().map_or(0, |o| o.swap);
     let info = SwapchainInfo {
         s_type: 1000001000,
@@ -1147,7 +1227,7 @@ fn make_swap(b: &Blitter, f: &SwapFns, surface: u64, size: (u32, u32), sync_inte
         width: extent.0,
         height: extent.1,
         layers: 1,
-        usage: 0x2, // TRANSFER_DST
+        usage,
         sharing: 0,
         family_count: 0,
         families: 0,
@@ -1175,13 +1255,15 @@ fn make_swap(b: &Blitter, f: &SwapFns, surface: u64, size: (u32, u32), sync_inte
         s
     };
     let rendered = images.iter().map(|_| sem()).collect();
-    Some(Swap { swap, images, rendered, acquired: sem(), size: extent, is_rgba: format[0] == 37 })
+    let acquired = [sem(), sem()];
+    Some(Swap { swap, images, rendered, acquired, format: format[0], can_render_target, size: extent })
 }
 
-fn drop_swap(b: &Blitter, f: &SwapFns, s: Swap) {
+fn drop_swap(b: &mut Blitter, f: &SwapFns, s: Swap) {
+    unsafe { (b.fx.device_idle)(b.dev) };
+    b.clear_targets();
     unsafe {
-        (b.fx.device_idle)(b.dev);
-        for sem in s.rendered.into_iter().chain([s.acquired]) {
+        for sem in s.rendered.into_iter().chain(s.acquired) {
             (b.fx.destroy_semaphore)(b.dev, sem, 0);
         }
         (f.destroy)(b.dev, s.swap, 0);
@@ -1338,7 +1420,7 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
         return;
     };
     let mut cur_sync = shared.sync_interval.load(Ordering::Acquire);
-    let mut swap = make_swap(&b, &f, surface, (w, h), cur_sync, None);
+    let mut swap = make_swap(&mut b, &f, surface, (w, h), cur_sync, None);
     let _ = ready.send(swap.is_some());
     if swap.is_none() {
         unsafe { (f.destroy_surface)(b.instance, surface, 0) };
@@ -1356,6 +1438,7 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
         bnd.height = s.size.1;
     }
 
+    let x11_fd = x.connection_number.map(|cf| unsafe { cf(dpy) }).unwrap_or(-1);
     let mut wants: Vec<Want> = Vec::new();
     let mut seen = u64::MAX;
     let mut ov_seen = 0u64;
@@ -1365,6 +1448,10 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
     let mut cur_toast: Option<Arc<OverlayPixels>> = None;
     let mut cur_stage: Option<((u32, u32), [f32; 4])> = None;
     let mut takes: Vec<Option<(usize, u32)>> = Vec::new();
+    let mut live_buf: Vec<bool> = Vec::new();
+    let mut last_live: Vec<bool> = Vec::new();
+    let mut panes_buf: Vec<BlitPane> = Vec::new();
+    let mut last_frame_at = Instant::now();
     let mut dirty = true;
     let mut blank_cursor: Cursor = 0;
     let mut cur_cursor_hidden = false;
@@ -1372,6 +1459,9 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
     let mut last_present: Option<Instant> = None;
     let mut event = [0 as c_long; 24];
     while !shared.quit.load(Ordering::Acquire) {
+        if let Some(w) = &shared.wake {
+            w.drain();
+        }
         // Pump X11 window, keyboard, mouse, and close events.
         let mut resize = None;
         let mut configure_pos: Option<(i32, i32)> = None;
@@ -1556,7 +1646,7 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
             && (swap.as_ref().is_none_or(|s| s.size != size) || sync_mode_changed)
         {
             b.wait();
-            swap = make_swap(&b, &f, surface, size, cur_sync, swap.take());
+            swap = make_swap(&mut b, &f, surface, size, cur_sync, swap.take());
             let new_size = swap.as_ref().map_or(size, |s| s.size);
             {
                 let mut bnd = lock(&shared.bounds);
@@ -1575,7 +1665,7 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                 |s| s.size,
             );
             b.wait();
-            swap = make_swap(&b, &f, surface, size, cur_sync, swap.take());
+            swap = make_swap(&mut b, &f, surface, size, cur_sync, swap.take());
             last_present = None;
             dirty = true;
         }
@@ -1660,16 +1750,50 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                 }
             }
         }
-        {
-            let live: Vec<bool> = wants.iter().zip(&takes).map(|(w, t)| w.frames.is_some() && t.is_some()).collect();
-            *lock(&shared.live) = live;
+        live_buf.clear();
+        let mut any_visible_source = false;
+        for (w, t) in wants.iter().zip(&takes) {
+            let is_live = w.frames.is_some() && t.is_some();
+            live_buf.push(is_live);
+            if w.frames.is_some() && w.dest.width > 0 && w.dest.height > 0 {
+                any_visible_source = true;
+            }
         }
-        let Some(s) = swap.as_ref() else {
+        if live_buf != last_live {
+            last_live.clone_from(&live_buf);
+            lock(&shared.live).clone_from(&live_buf);
+        }
+        if swap.is_none() {
             std::thread::sleep(Duration::from_millis(50));
             continue;
-        };
+        }
         if !fresh && !dirty {
-            std::thread::sleep(Duration::from_millis(2));
+            // Event-driven wait on X11 socket + host wake pipe: instant wakeup on input,
+            // resize, overlay, or layout changes; adaptive timeout for mmap frame polling
+            // (2 ms while frames are flowing, backing off to 16 ms when idle and 200 ms
+            // when no panes are visible) so Steam Deck CPUs enter deep C-states.
+            let timeout_ms = if !any_visible_source {
+                200
+            } else if last_frame_at.elapsed() < Duration::from_millis(50) {
+                2
+            } else {
+                12
+            };
+            let mut pfds = [libc::pollfd { fd: -1, events: libc::POLLIN, revents: 0 }; 2];
+            let mut nfds = 0usize;
+            if x11_fd >= 0 {
+                pfds[nfds].fd = x11_fd;
+                nfds += 1;
+            }
+            if let Some(w) = &shared.wake {
+                pfds[nfds].fd = w.read_fd;
+                nfds += 1;
+            }
+            if nfds > 0 {
+                unsafe { libc::poll(pfds.as_mut_ptr(), nfds as libc::nfds_t, timeout_ms) };
+            } else {
+                std::thread::sleep(Duration::from_millis(timeout_ms as u64));
+            }
             continue;
         }
         if let Some(min_gap) = vsync_divisor_interval(cur_sync, shared.refresh_hz.load(Ordering::Acquire))
@@ -1682,12 +1806,19 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                 continue;
             }
         }
-        b.wait();
+        if fresh {
+            last_frame_at = Instant::now();
+        }
+        b.wait_slot();
+        let acq_sem = swap.as_ref().unwrap().acquired[b.frame_slot()];
+        let (swap_handle, swap_size, swap_format, can_render_target) = {
+            let s = swap.as_ref().unwrap();
+            (s.swap, s.size, s.format, s.can_render_target)
+        };
         let mut index = 0u32;
-        let r = unsafe { (f.acquire)(b.dev, s.swap, 1_000_000_000, s.acquired, 0, &mut index) };
+        let r = unsafe { (f.acquire)(b.dev, swap_handle, 1_000_000_000, acq_sem, 0, &mut index) };
         if r == OUT_OF_DATE {
-            let size = s.size;
-            swap = make_swap(&b, &f, surface, size, cur_sync, swap.take());
+            swap = make_swap(&mut b, &f, surface, swap_size, cur_sync, swap.take());
             if let Some(ns) = swap.as_ref() {
                 sync_swap_extent(shared, ns.size);
             }
@@ -1698,32 +1829,32 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
         if r != 0 && r != SUBOPTIMAL {
             continue;
         }
-        let panes: Vec<BlitPane> = wants
-            .iter()
-            .zip(&takes)
-            .map(|(w, t)| {
-                let dest = if let Some(((sw, sh), r)) = cur_stage {
-                    let sx = r[2].max(1.0) / sw.max(1) as f32;
-                    let sy = r[3].max(1.0) / sh.max(1) as f32;
-                    let x0 = (r[0] + w.dest.x as f32 * sx).round();
-                    let y0 = (r[1] + w.dest.y as f32 * sy).round();
-                    let x1 = (r[0] + (w.dest.x as f32 + w.dest.width as f32) * sx).round();
-                    let y1 = (r[1] + (w.dest.y as f32 + w.dest.height as f32) * sy).round();
-                    PaneRect { x: x0 as i32, y: y0 as i32, width: (x1 - x0).max(0.0) as u32, height: (y1 - y0).max(0.0) as u32 }
-                } else {
-                    w.dest
-                };
-                BlitPane { dest, uv: w.uv, z: w.z, rotation: w.rotation, frames: w.frames.clone(), take: *t }
-            })
-            .collect();
-        let target = s.images[index as usize];
+        panes_buf.clear();
+        for (w, t) in wants.iter().zip(&takes) {
+            let dest = if let Some(((sw, sh), r)) = cur_stage {
+                let sx = r[2].max(1.0) / sw.max(1) as f32;
+                let sy = r[3].max(1.0) / sh.max(1) as f32;
+                let x0 = (r[0] + w.dest.x as f32 * sx).round();
+                let y0 = (r[1] + w.dest.y as f32 * sy).round();
+                let x1 = (r[0] + (w.dest.x as f32 + w.dest.width as f32) * sx).round();
+                let y1 = (r[1] + (w.dest.y as f32 + w.dest.height as f32) * sy).round();
+                PaneRect { x: x0 as i32, y: y0 as i32, width: (x1 - x0).max(0.0) as u32, height: (y1 - y0).max(0.0) as u32 }
+            } else {
+                w.dest
+            };
+            panes_buf.push(BlitPane { dest, uv: w.uv, z: w.z, rotation: w.rotation, frames: w.frames.clone(), take: *t });
+        }
+        let (target, rendered) = {
+            let s = swap.as_ref().unwrap();
+            (s.images[index as usize], s.rendered[index as usize])
+        };
         let active_overlay = effective_overlay(cur_overlay.as_deref(), cur_toast.as_deref());
-        let drawn = b.record_with_overlay(target, s.size, UNDEFINED, PRESENT_SRC, &panes, active_overlay, s.is_rgba);
-        let rendered = s.rendered[index as usize];
-        if !b.submit(s.acquired, rendered) {
+        let active_overlay_rev = if cur_overlay.is_some() { (ov_seen << 1) | 1 } else { toast_seen << 1 };
+        let drawn = b.record_with_overlay_fmt(target, swap_size, swap_format, can_render_target, UNDEFINED, PRESENT_SRC, &panes_buf, active_overlay, active_overlay_rev);
+        if !b.submit(acq_sem, rendered) {
             continue;
         }
-        let pi = PresentInfo { s_type: 1000001001, next: 0, wait_count: 1, waits: &rendered, swap_count: 1, swaps: &s.swap, indices: &index, results: std::ptr::null_mut() };
+        let pi = PresentInfo { s_type: 1000001001, next: 0, wait_count: 1, waits: &rendered, swap_count: 1, swaps: &swap_handle, indices: &index, results: std::ptr::null_mut() };
         let r = unsafe { (f.present)(b.queue, &pi) };
         if r == 0 || r == SUBOPTIMAL {
             last_present = Some(Instant::now());
@@ -1739,7 +1870,7 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
         if r == OUT_OF_DATE || r == SUBOPTIMAL {
             b.wait();
             let bnd = *lock(&shared.bounds);
-            swap = make_swap(&b, &f, surface, (bnd.width, bnd.height), cur_sync, swap.take());
+            swap = make_swap(&mut b, &f, surface, (bnd.width, bnd.height), cur_sync, swap.take());
             let resized = swap.as_ref().is_some_and(|ns| sync_swap_extent(shared, ns.size));
             if r == OUT_OF_DATE || resized {
                 last_present = None;
@@ -1758,7 +1889,7 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
     }
     b.wait();
     if let Some(s) = swap.take() {
-        drop_swap(&b, &f, s);
+        drop_swap(&mut b, &f, s);
     }
     unsafe { (f.destroy_surface)(b.instance, surface, 0) };
     drop(b);
@@ -1781,6 +1912,8 @@ fn set_shared_toast_pixels(shared: &Shared, toast: Option<Arc<OverlayPixels>>) -
     }
     t.0 = t.0.wrapping_add(1);
     t.1 = toast;
+    drop(t);
+    shared.wake();
     true
 }
 
@@ -1942,6 +2075,7 @@ mod tests {
             resized: AtomicBool::new(false),
             close: AtomicBool::new(false),
             quit: AtomicBool::new(false),
+            wake: None,
         };
         assert!(!sync_swap_extent(&shared, (1920, 1080)));
         assert!(!shared.resized.load(Ordering::Acquire));
@@ -1971,6 +2105,7 @@ mod tests {
             resized: AtomicBool::new(false),
             close: AtomicBool::new(false),
             quit: AtomicBool::new(false),
+            wake: None,
         };
         assert!(!update_bounds_origin(&shared, 0, 0));
         assert!(!shared.resized.load(Ordering::Acquire));
@@ -2027,6 +2162,7 @@ mod tests {
             resized: AtomicBool::new(false),
             close: AtomicBool::new(false),
             quit: AtomicBool::new(false),
+            wake: None,
         };
         assert!(!set_shared_toast_pixels(&shared, None));
         assert_eq!(lock(&shared.toast).0, 0);
@@ -2114,6 +2250,7 @@ mod tests {
             resized: AtomicBool::new(false),
             close: AtomicBool::new(false),
             quit: AtomicBool::new(false),
+            wake: None,
         };
         apply_pending_bounds_update(&shared, dpi_only, false);
         assert_eq!(*lock(&shared.bounds), dpi_only);
