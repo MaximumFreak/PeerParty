@@ -707,7 +707,7 @@ impl SessionHost {
     /// changed.
     pub(super) fn session_tick(&mut self) {
         let shell_on = self.shell_active();
-        let (shell_mon_gone, recreated, mon_count) = {
+        let (shell_mon_gone, studio_mon_changed, recreated, mon_count) = {
             let Some(c) = self.compositor.as_mut() else { return };
             if c.tick() {
                 self.panes_stale = true;
@@ -715,6 +715,7 @@ impl SessionHost {
                 let mon_count = c.monitors().len();
                 let max_mon = mon_count.saturating_sub(1);
                 let slots = c.slots().to_vec();
+                let mut studio_changed = false;
                 let gone = if shell_on && self.shell_monitor.is_some_and(|m| m >= mon_count) {
                     true
                 } else {
@@ -729,14 +730,18 @@ impl SessionHost {
                     }
                     if self.layout_studio.active {
                         self.layout_studio.set_slots(slots);
-                        self.layout_studio.active_monitor = self.layout_studio.active_monitor.min(max_mon);
+                        let clamped = self.layout_studio.active_monitor.min(max_mon);
+                        if clamped != self.layout_studio.active_monitor {
+                            self.layout_studio.active_monitor = clamped;
+                            studio_changed = true;
+                        }
                         self.layout_studio.sync_selected_to_monitor(mon_count);
                     }
                     false
                 };
-                (gone, recreated, mon_count)
+                (gone, studio_changed, recreated, mon_count)
             } else {
-                (false, Vec::new(), 0)
+                (false, false, Vec::new(), 0)
             }
         };
         if !recreated.is_empty() || mon_count > 0 {
@@ -745,6 +750,9 @@ impl SessionHost {
         if shell_mon_gone {
             self.finish_shell_close("monitor disconnected");
             return;
+        }
+        if studio_mon_changed {
+            self.update_capture();
         }
         let Some(c) = self.compositor.as_mut() else { return };
         let window_close = c.take_close_requested();
@@ -874,6 +882,7 @@ impl SessionHost {
                 }
             }
             self.reconcile_pane_overlay_monitors();
+            self.update_capture();
             self.redraw_all();
             self.close_hidden_overlays();
         }

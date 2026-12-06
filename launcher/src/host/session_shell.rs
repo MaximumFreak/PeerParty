@@ -690,7 +690,7 @@ impl SessionHost {
 
     /// Cached refresh rate (Hz) for compositor monitor `mon`, refreshing OS display metadata
     /// at most once every 5 seconds so `frame_shell_inner` never polls XRandR/GDI every frame.
-    fn cached_monitor_refresh_hz(&mut self, mon: usize) -> u32 {
+    pub(super) fn cached_monitor_refresh_hz(&mut self, mon: usize) -> u32 {
         let stale = self.monitor_refresh_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(5));
         if stale {
             let infos = MonitorBounds::all_info();
