@@ -146,12 +146,15 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
     if !platform::first_launcher(after_update) {
         return Ok(());
     }
+    #[cfg(unix)]
+    platform::ensure_desktop_entry();
     let settings = Settings::load();
     crate::i18n::set(&settings.prefs.language);
     theme::set_effects(settings.prefs.effects);
     let couch = want_couch_fullscreen();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("PeerParty")
+        .with_app_id("peerparty")
         .with_inner_size([1280.0, 800.0])
         .with_min_inner_size([900.0, 560.0])
         .with_icon(window_icon());
