@@ -50,6 +50,7 @@ struct X {
     get_input_focus: Option<unsafe extern "C" fn(*mut Display, *mut Window, *mut c_int) -> c_int>,
     query_tree: Option<unsafe extern "C" fn(*mut Display, Window, *mut Window, *mut Window, *mut *mut Window, *mut c_uint) -> c_int>,
     xfree: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
+    set_error_handler: Option<unsafe extern "C" fn(Option<unsafe extern "C" fn(*mut Display, *mut c_void) -> c_int>) -> *mut c_void>,
     _lib: Lib,
 }
 
@@ -82,6 +83,8 @@ impl X {
         let query_tree = (!tree_p.is_null()).then(|| unsafe { std::mem::transmute(tree_p) });
         let free_p = unsafe { libc::dlsym(lib.0, c"XFree".as_ptr()) };
         let xfree = (!free_p.is_null()).then(|| unsafe { std::mem::transmute(free_p) });
+        let err_p = unsafe { libc::dlsym(lib.0, c"XSetErrorHandler".as_ptr()) };
+        let set_error_handler = (!err_p.is_null()).then(|| unsafe { std::mem::transmute(err_p) });
         Some(X {
             open: f!(c"XOpenDisplay"),
             close: f!(c"XCloseDisplay"),
@@ -106,6 +109,7 @@ impl X {
             get_input_focus,
             query_tree,
             xfree,
+            set_error_handler,
             _lib: lib,
         })
     }
@@ -148,19 +152,34 @@ fn is_peer_xid(win: Window) -> bool {
 const NOTIFY_GRAB: c_int = 1;
 const NOTIFY_UNGRAB: c_int = 2;
 
+/// Non-fatal Xlib error handler so querying transient foreign XIDs (e.g. closing popups
+/// during `XQueryTree`) returns `0` cleanly instead of triggering libX11's `exit(1)`.
+unsafe extern "C" fn ignore_x11_error(_dpy: *mut Display, _err: *mut c_void) -> c_int {
+    0
+}
+
+fn ensure_nonfatal_x11_errors(x: &X) {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        if let Some(set_handler) = x.set_error_handler {
+            unsafe { set_handler(Some(ignore_x11_error)) };
+        }
+    });
+}
+
 /// Returns true for transient X11 `FocusOut` modes (`NotifyGrab` / `NotifyUngrab`)
 /// triggered by WM/compositor grabs that should not wipe held keys.
 fn should_ignore_focus_out_mode(mode: c_int) -> bool {
     mode == NOTIFY_GRAB || mode == NOTIFY_UNGRAB
 }
 
-/// Resolves whether `focus_win` is another PeerParty compositor window, a child of one,
+/// Resolves whether `focus_win` is a PeerParty compositor window, a child of one,
 /// or a WM-reparented frame (e.g. KWin in SteamOS Desktop Mode) containing one.
-fn focus_belongs_to_peer(x: &X, dpy: *mut Display, focus_win: Window, self_win: Window) -> bool {
+fn focus_belongs_to_peer(x: &X, dpy: *mut Display, focus_win: Window) -> bool {
     if focus_win <= 1 {
         return false;
     }
-    if focus_win != self_win && is_peer_xid(focus_win) {
+    if is_peer_xid(focus_win) {
         return true;
     }
     let (Some(query_tree), Some(xfree)) = (x.query_tree, x.xfree) else {
@@ -178,7 +197,7 @@ fn focus_belongs_to_peer(x: &X, dpy: *mut Display, focus_win: Window, self_win: 
             if cur == focus_win && !children.is_null() && nchildren > 0 {
                 // Check direct children in case `focus_win` is a WM frame reparenting a peer window.
                 let slice = unsafe { std::slice::from_raw_parts(children, nchildren as usize) };
-                if slice.iter().any(|&c| c != self_win && is_peer_xid(c)) {
+                if slice.iter().any(|&c| is_peer_xid(c)) {
                     unsafe { xfree(children.cast()) };
                     return true;
                 }
@@ -192,7 +211,7 @@ fn focus_belongs_to_peer(x: &X, dpy: *mut Display, focus_win: Window, self_win: 
         if parent == 0 || parent == root || parent == cur {
             break;
         }
-        if parent != self_win && is_peer_xid(parent) {
+        if is_peer_xid(parent) {
             return true;
         }
         cur = parent;
@@ -714,6 +733,7 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
         let _ = ready.send(false);
         return;
     };
+    ensure_nonfatal_x11_errors(&x);
     let dpy = unsafe { (x.open)(std::ptr::null()) };
     if dpy.is_null() {
         let _ = ready.send(false);
@@ -943,7 +963,7 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                             let mut focus_win: Window = 0;
                             let mut revert: c_int = 0;
                             unsafe { get_focus(dpy, &mut focus_win, &mut revert) };
-                            focus_belongs_to_peer(&x, dpy, focus_win, win)
+                            focus_belongs_to_peer(&x, dpy, focus_win)
                         });
                         if !peer_focused {
                             super::unix::input::clear_keys();

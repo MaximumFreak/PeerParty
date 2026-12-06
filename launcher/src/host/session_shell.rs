@@ -944,6 +944,12 @@ impl SessionHost {
             self.set_monitor_overlay_owner(old_mon, None);
             self.shell_ui.mark_dirty();
         }
+        #[cfg(unix)]
+        if !use_gpu && need_snapshot {
+            self.shell_ui.mark_dirty();
+        }
+        #[cfg(unix)]
+        let mut uploaded_unix_overlay = false;
         if let Some(c) = self.compositor.as_mut() {
             if let Some(old_mon) = clear_old_mon {
                 c.clear_overlay_ui(old_mon);
@@ -965,9 +971,14 @@ impl SessionHost {
                     #[cfg(unix)]
                     if let Some(ov) = self.shell_ui.take_overlay_pixels() {
                         c.set_overlay_pixels(shell_mon, Some(ov));
+                        uploaded_unix_overlay = true;
                     }
                 }
             }
+        }
+        #[cfg(unix)]
+        if uploaded_unix_overlay {
+            self.set_monitor_overlay_owner(shell_mon, Some(OverlayOwner::Shell));
         }
         self.apply_shell_actions(actions);
         if !self.shell_ui.is_visible() {
