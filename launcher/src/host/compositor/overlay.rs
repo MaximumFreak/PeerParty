@@ -419,4 +419,60 @@ impl CompositorWindow {
         self.set_overlay_pixels(m, None);
     }
 
+    /// True if monitor `m` has an active Linux Vulkan compositor output capable of
+    /// compositing corner toast fallback pixels.
+    #[cfg(unix)]
+    pub fn has_unix_toast_output(&self, m: usize) -> bool {
+        self.outputs.get(m).and_then(Option::as_ref).is_some()
+    }
+
+    /// Sets or clears premultiplied RGBA8 corner-toast fallback pixels on monitor `m` only
+    /// (Linux Vulkan compositor; automatically hidden underneath any active full overlay).
+    #[cfg(unix)]
+    pub fn set_toast_pixels(&self, m: usize, toast: Option<Arc<crate::host::vkblit::OverlayPixels>>) {
+        if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
+            w.set_toast_pixels(toast);
+        }
+    }
+
+    /// Compares and updates monitor `m`'s cached Unix corner-toast key. Returns `true`
+    /// when the toast state changed and the monitor's toast layer must be re-pushed.
+    #[cfg(unix)]
+    pub fn update_unix_toast_key(&mut self, m: usize, key: Option<u64>) -> bool {
+        if self.unix_toast_keys.len() <= m {
+            self.unix_toast_keys.resize(m + 1, None);
+        }
+        if self.unix_toast_keys[m] == key {
+            return false;
+        }
+        self.unix_toast_keys[m] = key;
+        true
+    }
+}
+
+#[cfg(all(test, unix))]
+mod unix_toast_tests {
+    use super::*;
+    use crate::host::compositor::MonitorBounds;
+    use peerparty_protocol::session::LayoutPreset;
+
+    #[test]
+    fn update_unix_toast_key_tracks_change_and_expiry() {
+        let mut c = CompositorWindow::new_multi(
+            LayoutPreset::Horizontal,
+            vec![
+                MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 96 },
+                MonitorBounds { x: 1280, y: 0, width: 1920, height: 1080, dpi: 96 },
+            ],
+            2,
+        );
+        assert!(!c.has_unix_toast_output(0));
+        assert!(!c.has_unix_toast_output(1));
+        assert!(!c.update_unix_toast_key(1, None));
+        assert!(c.update_unix_toast_key(1, Some(0x1234)));
+        assert!(!c.update_unix_toast_key(1, Some(0x1234)));
+        assert!(c.update_unix_toast_key(1, Some(0x5678)));
+        assert!(c.update_unix_toast_key(1, None));
+        assert!(!c.update_unix_toast_key(1, None));
+    }
 }

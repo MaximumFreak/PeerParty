@@ -977,6 +977,8 @@ impl SessionHost {
         let shell_open = self.shell_active();
         let time = self.started.elapsed().as_secs_f64();
         let scale = self.prefs.overlay_scale;
+        #[cfg(unix)]
+        self.frame_unix_compositor_toasts(scale, time);
         for i in 0..self.panes.len() {
             if self.panes[i].visible {
                 #[cfg(windows)]
@@ -1020,6 +1022,14 @@ impl SessionHost {
                 }
                 continue;
             }
+            #[cfg(unix)]
+            if self.compositor.as_ref().is_some_and(|c| c.has_unix_toast_output(c.pane_monitor(i))) {
+                self.panes[i].toasts_held = None;
+                if let Some(f) = self.instances[i].frame.as_mut() {
+                    f.hide();
+                }
+                continue;
+            }
             // A toast in a window of its own is topmost: while another program or the
             // split-screen shell UI is in front it would sit over it, so it waits (one
             // drawn inside the game goes wherever the game goes), and the time away
@@ -1043,6 +1053,91 @@ impl SessionHost {
             let p = &mut self.panes[i];
             p.render.fonts();
             p.render.toasts(&mut self.instances[i], &mut p.overlay, ingame, r, frames, scale, time);
+        }
+    }
+
+    /// Composites lightweight corner toasts directly onto each active Linux/SteamOS
+    /// Vulkan compositor monitor whenever no full `ShellUi`, `LayoutStudio`, or Compact
+    /// Overlay owns that monitor, so cross-monitor notifications remain visible even on
+    /// games without in-game overlay injection.
+    #[cfg(unix)]
+    fn frame_unix_compositor_toasts(&mut self, scale: f32, time: f64) {
+        let Some((monitors, display_panes, pane_monitors)) = self.compositor.as_ref().map(|c| {
+            let mons = c.monitors().to_vec();
+            let panes = c.display_panes();
+            let p_mons: Vec<usize> = (0..self.panes.len()).map(|i| c.pane_monitor(i)).collect();
+            (mons, panes, p_mons)
+        }) else {
+            return;
+        };
+        let mon_count = monitors.len();
+        let studio_mon = self.layout_studio.active.then(|| self.layout_studio.active_monitor.min(mon_count.saturating_sub(1)));
+        for (mon, mon_b) in monitors.iter().enumerate() {
+            if !self.compositor.as_ref().is_some_and(|c| c.has_unix_toast_output(mon)) {
+                continue;
+            }
+            let owner = self.monitor_overlay_owner.get(mon).copied().flatten();
+            let (mw, mh) = (mon_b.width as usize, mon_b.height as usize);
+            let mut active_panes: Vec<(usize, peerparty_protocol::session::PaneRect, Vec<(String, String)>)> = Vec::new();
+            if unix_monitor_allows_toast(mon, self.shell_monitor, studio_mon, owner) && mw > 0 && mh > 0 {
+                for (i, pane_ov) in self.panes.iter_mut().enumerate() {
+                    if pane_monitors.get(i).copied() != Some(mon) || pane_ov.visible || self.instances[i].gone || !pane_ov.overlay.has_toasts() {
+                        continue;
+                    }
+                    let Some(pr) = display_panes.get(i).copied().filter(|p| p.width > 0 && p.height > 0) else {
+                        continue;
+                    };
+                    let list = pane_ov.overlay.toast_list();
+                    if !list.is_empty() {
+                        active_panes.push((i, pr, list));
+                    }
+                }
+            }
+            let key = unix_monitor_toast_key(mon_b.width, mon_b.height, scale, &active_panes);
+            let changed = self.compositor.as_mut().is_some_and(|c| c.update_unix_toast_key(mon, key));
+            if !changed {
+                continue;
+            }
+            if key.is_none() {
+                if let Some(c) = self.compositor.as_ref() {
+                    c.set_toast_pixels(mon, None);
+                }
+                continue;
+            }
+            let mut rgba = vec![0u8; mw * mh * 4];
+            let mut any_drawn = false;
+            for (i, pr, _) in active_panes {
+                let p = &mut self.panes[i];
+                p.render.fonts();
+                let (w, h) = (pr.width as f32, pr.height as f32);
+                let ppp = overlay_render::scale_for(h, scale);
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w / ppp, h / ppp))),
+                    time: Some(time),
+                    ..Default::default()
+                };
+                p.render.ctx.set_pixels_per_point(ppp);
+                let mut area = None;
+                let out = p.render.ctx.run_ui(input, |ui| area = p.overlay.toasts_frame(ui));
+                p.render.render.textures.apply(out.textures_delta);
+                p.render.render.invalidate();
+                if let Some(area) = area {
+                    let prims = p.render.ctx.tessellate(out.shapes, out.pixels_per_point);
+                    let x0 = (area.min.x * ppp).floor().max(0.0);
+                    let y0 = (area.min.y * ppp).floor().max(0.0);
+                    let cw = ((area.max.x * ppp).ceil() - x0).max(1.0) as usize;
+                    let ch = ((area.max.y * ppp).ceil() - y0).max(1.0) as usize;
+                    let mut canvas = super::raster::Canvas::new(cw, ch);
+                    canvas.clear(egui::Color32::TRANSPARENT);
+                    p.render.render.textures.draw(&mut canvas, &prims, out.pixels_per_point, (x0, y0));
+                    blend_canvas_into_monitor_rgba(&mut rgba, mw, mh, &canvas, pr.x + x0 as i32, pr.y + y0 as i32);
+                    any_drawn = true;
+                }
+            }
+            let ov = any_drawn.then(|| std::sync::Arc::new(super::vkblit::OverlayPixels { width: mon_b.width, height: mon_b.height, rgba }));
+            if let Some(c) = self.compositor.as_ref() {
+                c.set_toast_pixels(mon, ov);
+            }
         }
     }
 }
@@ -1097,6 +1192,95 @@ fn blit_canvas_into_monitor_rgba(dst: &mut [u8], mon_w: usize, mon_h: usize, can
     }
 }
 
+/// Whether monitor `mon` may composite lightweight corner toasts on its Linux Vulkan
+/// output (suppressed whenever `ShellUi`, `LayoutStudio`, or a Compact Overlay owns `mon`).
+#[cfg(any(unix, test))]
+fn unix_monitor_allows_toast(
+    mon: usize,
+    shell_monitor: Option<usize>,
+    studio_monitor: Option<usize>,
+    overlay_owner: Option<OverlayOwner>,
+) -> bool {
+    shell_monitor != Some(mon) && studio_monitor != Some(mon) && overlay_owner.is_none()
+}
+
+/// Computes a stable cache key for a monitor's active Unix corner toasts, or `None` when
+/// no pane on that monitor has visible corner toasts to composite.
+#[cfg(any(unix, test))]
+fn unix_monitor_toast_key(
+    mon_w: u32,
+    mon_h: u32,
+    overlay_scale: f32,
+    panes: &[(usize, peerparty_protocol::session::PaneRect, Vec<(String, String)>)],
+) -> Option<u64> {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    if mon_w == 0 || mon_h == 0 || panes.is_empty() {
+        return None;
+    }
+    let mut h = DefaultHasher::new();
+    mon_w.hash(&mut h);
+    mon_h.hash(&mut h);
+    ((overlay_scale * 1000.0) as u32).hash(&mut h);
+    for (idx, pr, list) in panes {
+        idx.hash(&mut h);
+        pr.x.hash(&mut h);
+        pr.y.hash(&mut h);
+        pr.width.hash(&mut h);
+        pr.height.hash(&mut h);
+        list.hash(&mut h);
+    }
+    Some(h.finish())
+}
+
+/// Premultiplied source-over blits a pane's BGRA software toast `canvas` into a
+/// monitor-sized premultiplied RGBA8 `dst` buffer at `(pane_x, pane_y)`, clipping safely
+/// to `(mon_w, mon_h)` and preserving any underlying pane's non-transparent pixels.
+#[cfg(any(unix, test))]
+fn blend_canvas_into_monitor_rgba(dst: &mut [u8], mon_w: usize, mon_h: usize, canvas: &super::raster::Canvas, pane_x: i32, pane_y: i32) {
+    if mon_w == 0 || mon_h == 0 || canvas.w == 0 || canvas.h == 0 || canvas.px.len() != canvas.w * canvas.h || dst.len() < mon_w * mon_h * 4 {
+        return;
+    }
+    let sx_start = (-pane_x).max(0) as usize;
+    let dx_start = pane_x.max(0) as usize;
+    let copy_w = canvas.w.saturating_sub(sx_start).min(mon_w.saturating_sub(dx_start));
+    if copy_w == 0 {
+        return;
+    }
+    for sy in 0..canvas.h {
+        let dy = pane_y.saturating_add(sy as i32);
+        if dy < 0 || dy as usize >= mon_h {
+            continue;
+        }
+        let dy = dy as usize;
+        let src_row = sy * canvas.w + sx_start;
+        let dst_row = (dy * mon_w + dx_start) * 4;
+        for k in 0..copy_w {
+            let px = canvas.px[src_row + k];
+            let sa = ((px >> 24) & 0xff) as u8;
+            if sa == 0 {
+                continue;
+            }
+            let sb = (px & 0xff) as u8;
+            let sg = ((px >> 8) & 0xff) as u8;
+            let sr = ((px >> 16) & 0xff) as u8;
+            let o = dst_row + k * 4;
+            if sa == 255 || dst[o + 3] == 0 {
+                dst[o] = sr;
+                dst[o + 1] = sg;
+                dst[o + 2] = sb;
+                dst[o + 3] = sa;
+            } else {
+                let inv = 255u16 - u16::from(sa);
+                dst[o] = u16::from(sr).saturating_add((u16::from(dst[o]) * inv + 127) / 255).min(255) as u8;
+                dst[o + 1] = u16::from(sg).saturating_add((u16::from(dst[o + 1]) * inv + 127) / 255).min(255) as u8;
+                dst[o + 2] = u16::from(sb).saturating_add((u16::from(dst[o + 2]) * inv + 127) / 255).min(255) as u8;
+                dst[o + 3] = u16::from(sa).saturating_add((u16::from(dst[o + 3]) * inv + 127) / 255).min(255) as u8;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod overlay_unit_tests {
     use super::*;
@@ -1128,5 +1312,57 @@ mod overlay_unit_tests {
         assert_eq!(&dst[p1..p1 + 4], &[0x77, 0x88, 0x99, 0xCC]);
         // Untouched pixel stays transparent.
         assert_eq!(&dst[0..4], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn unix_monitor_allows_toast_suppresses_only_monitors_with_active_overlays() {
+        // ShellUi on Monitor 0 suppresses Monitor 0 but allows cross-monitor toasts on Monitor 1.
+        assert!(!unix_monitor_allows_toast(0, Some(0), None, None));
+        assert!(unix_monitor_allows_toast(1, Some(0), None, None));
+        // Standalone LayoutStudio on Monitor 1 suppresses Monitor 1 only.
+        assert!(unix_monitor_allows_toast(0, None, Some(1), None));
+        assert!(!unix_monitor_allows_toast(1, None, Some(1), None));
+        // Compact Overlay on Monitor 1 suppresses Monitor 1.
+        assert!(!unix_monitor_allows_toast(1, None, None, Some(OverlayOwner::Pane(1))));
+        // With no overlays open, toasts are allowed.
+        assert!(unix_monitor_allows_toast(0, None, None, None));
+    }
+
+    #[test]
+    fn unix_monitor_toast_key_tracks_changes_and_expiry() {
+        let pane = peerparty_protocol::session::PaneRect { x: 0, y: 0, width: 960, height: 1080 };
+        assert_eq!(unix_monitor_toast_key(1920, 1080, 1.0, &[]), None);
+        assert_eq!(
+            unix_monitor_toast_key(0, 1080, 1.0, &[(1, pane, vec![("VSync updated".into(), "On".into())])]),
+            None
+        );
+        let k1 = unix_monitor_toast_key(1920, 1080, 1.0, &[(1, pane, vec![("VSync updated".into(), "On".into())])]);
+        let k2 = unix_monitor_toast_key(1920, 1080, 1.0, &[(1, pane, vec![("VSync updated".into(), "On".into())])]);
+        let k3 = unix_monitor_toast_key(1920, 1080, 1.0, &[(1, pane, vec![("VSync updated".into(), "Off".into())])]);
+        assert!(k1.is_some());
+        assert_eq!(k1, k2);
+        assert_ne!(k1, k3);
+    }
+
+    #[test]
+    fn blend_canvas_into_monitor_rgba_preserves_underlying_pixels_and_blends_alpha() {
+        let mut dst = vec![0u8; 2 * 2 * 4];
+        // Pre-fill pixel (0, 0) with opaque blue RGBA.
+        dst[0..4].copy_from_slice(&[0, 0, 200, 255]);
+        let mut canvas = super::super::raster::Canvas::new(2, 1);
+        // Pixel 0: fully transparent (should preserve underlying blue).
+        // Pixel 1: opaque red in BGRA u32 (0xFF_E0_10_20).
+        canvas.px = vec![0x00_00_00_00, 0xFF_E0_10_20];
+        blend_canvas_into_monitor_rgba(&mut dst, 2, 2, &canvas, 0, 0);
+        assert_eq!(&dst[0..4], &[0, 0, 200, 255]);
+        assert_eq!(&dst[4..8], &[0xE0, 0x10, 0x20, 255]);
+        // Semi-transparent white (premultiplied ~50% alpha: 0x80_80_80_80) over pixel (0, 0).
+        let mut half = super::super::raster::Canvas::new(1, 1);
+        half.px = vec![0x80_80_80_80];
+        blend_canvas_into_monitor_rgba(&mut dst, 2, 2, &half, 0, 0);
+        assert_eq!(dst[0], 0x80);
+        assert_eq!(dst[1], 0x80);
+        assert!(dst[2] > 200 && dst[2] <= 255);
+        assert_eq!(dst[3], 255);
     }
 }
