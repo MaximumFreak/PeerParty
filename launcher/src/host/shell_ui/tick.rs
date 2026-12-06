@@ -62,7 +62,7 @@ impl ShellUi {
             false
         };
         let alt_now = if accept_input { input::alt_down() || desktop::key_down(0x12) } else { false };
-        let esc_now = if accept_input { desktop::key_down(0x1B) } else { false };
+        let esc_now = if accept_input { input::global_esc_down() } else { false };
         let wakeup_due = self.next_wakeup().is_some_and(|at| Instant::now() >= at);
         let pad_scrolling = accept_input && self.opening && self.tab != ShellTab::Layout && pad.ry.abs() > 0.25;
         let stick_active = (accept_input && self.tab == ShellTab::Layout && (pad.rx.abs() > 0.15 || pad.ry.abs() > 0.15)) || pad_scrolling;

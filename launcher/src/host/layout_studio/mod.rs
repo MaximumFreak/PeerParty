@@ -384,7 +384,7 @@ impl LayoutStudio {
         self.drag = None;
         self.pointer_down = false;
         self.alt_down = input::alt_down() || desktop::key_down(0x12);
-        self.esc_prev = desktop::key_down(0x1B);
+        self.esc_prev = input::global_esc_down();
         self.pad_prev = pad.buttons;
         self.lt_prev = pad.lt;
         self.rt_prev = pad.rt;
@@ -579,9 +579,10 @@ impl LayoutStudio {
             self.alt_down = alt_now;
             self.dirty = true;
         }
-        // Poll Esc rising edge alongside the hook queue so Esc always closes Layout Studio
-        // even if another low-level keyboard hook ahead of ours handled or remapped it.
-        let esc_now = desktop::key_down(0x1B);
+        // Poll Esc rising edge alongside the hook queue (Windows global-hook mode only)
+        // so Esc closes Layout Studio even if another low-level hook ahead of ours handled it,
+        // without leaking cross-monitor Esc presses on Unix or Windows local fallback.
+        let esc_now = input::global_esc_down();
         if esc_now && !self.esc_prev {
             close_asked = true;
         }

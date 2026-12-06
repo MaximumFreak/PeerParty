@@ -784,7 +784,7 @@ impl ShellUi {
         self.confirm_close_focus = false;
         self.active_copy_synced = false;
         self.clear_inputs_interaction();
-        self.esc_prev = super::desktop::key_down(0x1B);
+        self.esc_prev = input::global_esc_down();
         let dummy = super::desktop::Rect { left: 0, top: 0, right: w as i32, bottom: h as i32 };
         let init_pad = StudioPad { buttons: initial_pad, ..StudioPad::default() };
         self.studio.open(slots, 0, sync, dummy, overlay_scale, init_pad);
@@ -798,7 +798,7 @@ impl ShellUi {
     pub fn sync_pad_held(&mut self, buttons: u32) {
         self.pad_prev = buttons;
         self.pad_repeat.reset();
-        self.esc_prev = super::desktop::key_down(0x1B);
+        self.esc_prev = input::global_esc_down();
         self.pointer_down = false;
         self.sync_modifiers();
         self.dirty = true;

@@ -47,6 +47,8 @@ static ON: AtomicBool = AtomicBool::new(false);
 static LOCAL_FALLBACK_MON: AtomicUsize = AtomicUsize::new(usize::MAX);
 /// Left/right mouse buttons currently held through the local compositor `WM_*` fallback.
 static LOCAL_BUTTONS: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
+#[cfg(test)]
+pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
 static HW_CURSOR: AtomicBool = AtomicBool::new(false);
 static HW_BOUNDS_SET: AtomicBool = AtomicBool::new(false);
 static HW_BOUNDS_L: AtomicI32 = AtomicI32::new(0);
@@ -174,6 +176,13 @@ pub(crate) fn local_fallback_monitor() -> Option<usize> {
     }
     let m = LOCAL_FALLBACK_MON.load(Ordering::Acquire);
     (m != usize::MAX).then_some(m)
+}
+
+/// Whether `Esc` should be polled globally via `GetAsyncKeyState` alongside the hook queue.
+/// Disabled while local compositor `WM_*` fallback is active (pinned KB/M on another monitor)
+/// so pressing `Esc` on another monitor's keyboard never dismisses `ShellUi` or `LayoutStudio`.
+pub(crate) fn global_esc_down() -> bool {
+    local_fallback_monitor().is_none() && super::desktop::key_down(0x1B)
 }
 
 /// Enqueues a mouse/wheel event from the compositor window's local `WM_*` fallback path.
@@ -480,4 +489,40 @@ unsafe extern "system" fn mouse_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT
         return 1;
     }
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct InputGuard {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        prev_on: bool,
+        prev_mon: usize,
+    }
+
+    impl Drop for InputGuard {
+        fn drop(&mut self) {
+            ON.store(false, Ordering::Release);
+            set_local_fallback_monitor((self.prev_mon != usize::MAX).then_some(self.prev_mon));
+            ON.store(self.prev_on, Ordering::Release);
+        }
+    }
+
+    #[test]
+    fn global_esc_down_is_disabled_during_local_fallback_monitor() {
+        let _guard = InputGuard {
+            _lock: TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner()),
+            prev_on: ON.swap(false, Ordering::AcqRel),
+            prev_mon: LOCAL_FALLBACK_MON.load(Ordering::Acquire),
+        };
+
+        set_local_fallback_monitor(Some(0));
+        assert_eq!(local_fallback_monitor(), Some(0));
+        assert!(!global_esc_down());
+
+        // Global capture (`ON = true`) takes precedence over local fallback.
+        ON.store(true, Ordering::Release);
+        assert_eq!(local_fallback_monitor(), None);
+    }
 }
