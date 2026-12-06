@@ -121,6 +121,8 @@ const CONFIGURE_NOTIFY: c_int = 22;
 const CLIENT_MESSAGE: c_int = 33;
 const XA_ATOM: Atom = 4;
 const XA_CARDINAL: Atom = 6;
+const XA_WM_NORMAL_HINTS: Atom = 40;
+const XA_WM_SIZE_HINTS: Atom = 41;
 
 /// Translates an X11 keysym to a Windows Virtual-Key code (`VK_*`) understood by `host/mod.rs`
 /// and `layout_studio.rs`.
@@ -477,12 +479,20 @@ fn run(shared: &Shared, target_bounds: MonitorBounds, title: &CStr, ready: &mpsc
         let motif_hints: [c_ulong; 5] = [2, 0, 0, 0, 0]; // flags = MWM_HINTS_DECORATIONS (2), decorations = 0
         let motif_atom = atom(c"_MOTIF_WM_HINTS");
         (x.change_property)(dpy, win, motif_atom, motif_atom, 32, 0, motif_hints.as_ptr().cast(), 5);
-        // Fullscreen hint on single-monitor or Gamescope; on multi-monitor, move-resize
-        // pins the borderless window to its target monitor's exact origin and extent.
-        if w >= dpy_w && h >= dpy_h {
-            let fullscreen = atom(c"_NET_WM_STATE_FULLSCREEN");
-            (x.change_property)(dpy, win, atom(c"_NET_WM_STATE"), XA_ATOM, 32, 0, (&fullscreen as *const Atom).cast(), 1);
-        }
+        // Publish explicit ICCCM WM_NORMAL_HINTS (USPosition | USSize | PPosition | PSize)
+        // before mapping so KWin/Mutter fullscreen this window on its exact target monitor
+        // rather than clamping or stacking multi-monitor outputs onto Monitor 0.
+        let mut size_hints: [c_long; 18] = [0; 18];
+        size_hints[0] = 0x0F; // USPosition | USSize | PPosition | PSize
+        size_hints[1] = target_bounds.x as c_long;
+        size_hints[2] = target_bounds.y as c_long;
+        size_hints[3] = w as c_long;
+        size_hints[4] = h as c_long;
+        (x.change_property)(dpy, win, XA_WM_NORMAL_HINTS, XA_WM_SIZE_HINTS, 32, 0, size_hints.as_ptr().cast(), 18);
+        // Set _NET_WM_STATE_FULLSCREEN on every monitor output so desktop panels/taskbars
+        // (e.g. KDE Plasma in SteamOS Desktop Mode) never cover multi-monitor game panes.
+        let fullscreen = atom(c"_NET_WM_STATE_FULLSCREEN");
+        (x.change_property)(dpy, win, atom(c"_NET_WM_STATE"), XA_ATOM, 32, 0, (&fullscreen as *const Atom).cast(), 1);
         if crate::backend::linux::display::in_gamescope() {
             let one: c_ulong = 1;
             (x.change_property)(dpy, win, atom(c"GAMESCOPE_EXTERNAL_OVERLAY"), XA_CARDINAL, 32, 0, (&one as *const c_ulong).cast(), 1);
@@ -507,8 +517,8 @@ fn run(shared: &Shared, target_bounds: MonitorBounds, title: &CStr, ready: &mpsc
             win,
             STRUCTURE_NOTIFY | KEY_PRESS_MASK | KEY_RELEASE_MASK | BUTTON_PRESS_MASK | BUTTON_RELEASE_MASK | POINTER_MOTION_MASK | FOCUS_CHANGE_MASK,
         );
-        (x.map)(dpy, win);
         (x.move_resize)(dpy, win, target_bounds.x, target_bounds.y, w, h);
+        (x.map)(dpy, win);
         (x.flush)(dpy);
     }
     shared.xid.store(win as u64, Ordering::Release);

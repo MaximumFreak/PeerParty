@@ -51,6 +51,37 @@ pub fn xrr_mode_hz(dot_clock: u64, h_total: u32, v_total: u32) -> u32 {
     hz.clamp(24, 500)
 }
 
+/// Parses `Xft.dpi` from an X11 `XResourceManagerString` dump (e.g. `"Xft.dpi:\t144"`).
+/// Uses desktop-configured logical DPI rather than raw physical panel PPI so 7" handhelds
+/// (215+ PPI) aren't scaled up to 2.2x+ while 4K living-room TVs drop to 1.0x.
+pub fn parse_xft_dpi(rdb: &str) -> Option<u32> {
+    for line in rdb.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Xft.dpi:")
+            && let Ok(v) = rest.trim().parse::<f64>()
+            && v.is_finite()
+            && v >= 48.0
+        {
+            return Some((v.round() as u32).clamp(72, 384));
+        }
+    }
+    None
+}
+
+/// Derives logical DPI from desktop toolkit scale environment variables (`QT_SCALE_FACTOR`
+/// or `GDK_SCALE`), returning `None` when unset or invalid.
+pub fn env_scale_dpi(qt: Option<&str>, gdk: Option<&str>) -> Option<u32> {
+    for raw in [qt, gdk].into_iter().flatten() {
+        if let Ok(f) = raw.trim().parse::<f64>()
+            && f.is_finite()
+            && (0.5..=4.0).contains(&f)
+        {
+            return Some(((96.0 * f).round() as u32).clamp(72, 384));
+        }
+    }
+    None
+}
+
 /// Reads enabled & connected monitors from a DRM sysfs root (normally `/sys/class/drm`).
 /// Places external displays (HDMI/DP) ahead of internal panels (`eDP`) when both are
 /// active if no primary is indicated, laying them out side-by-side cleanly when sysfs has
@@ -162,7 +193,7 @@ pub fn enumerate_monitors() -> Vec<MonitorInfo> {
 mod xrandr {
     use std::ffi::{CStr, c_char, c_int, c_uint, c_ulong, c_ushort, c_void};
 
-    use super::{MonitorBounds, MonitorInfo, xrr_mode_hz};
+    use super::{MonitorBounds, MonitorInfo, env_scale_dpi, parse_xft_dpi, xrr_mode_hz};
 
     type Display = c_void;
     type Window = c_ulong;
@@ -302,11 +333,29 @@ mod xrandr {
             let p = unsafe { libc::dlsym(xrr.0, c"XRRGetOutputPrimary".as_ptr()) };
             (!p.is_null()).then(|| unsafe { std::mem::transmute(p) })
         };
+        let rdb_string: Option<unsafe extern "C" fn(*mut Display) -> *const c_char> = {
+            let p = unsafe { libc::dlsym(x11.0, c"XResourceManagerString".as_ptr()) };
+            (!p.is_null()).then(|| unsafe { std::mem::transmute(p) })
+        };
 
         let dpy = unsafe { open(std::ptr::null()) };
         if dpy.is_null() {
             return None;
         }
+        let desktop_dpi = rdb_string
+            .and_then(|f| {
+                let ptr = unsafe { f(dpy) };
+                (!ptr.is_null()).then(|| unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned())
+            })
+            .as_deref()
+            .and_then(parse_xft_dpi)
+            .or_else(|| {
+                env_scale_dpi(
+                    std::env::var("QT_SCALE_FACTOR").ok().as_deref(),
+                    std::env::var("GDK_SCALE").ok().as_deref(),
+                )
+            })
+            .unwrap_or(96);
         let scr = unsafe { default_screen(dpy) };
         let root = unsafe { root_win(dpy, scr) };
         let res = unsafe { get_res(dpy, root) };
@@ -349,14 +398,9 @@ mod xrandr {
                             .iter()
                             .find(|m| m.id == ci.mode)
                             .map_or(60, |m| xrr_mode_hz(m.dot_clock as u64, m.h_total, m.v_total));
-                        let dpi = if oi.mm_width >= 80 {
-                            ((f64::from(ci.width) * 25.4 / oi.mm_width as f64).round() as u32).clamp(72, 384)
-                        } else {
-                            96
-                        };
                         let primary = oid == primary_out;
                         out_list.push(MonitorInfo {
-                            bounds: MonitorBounds { x: ci.x, y: ci.y, width: ci.width, height: ci.height, dpi },
+                            bounds: MonitorBounds { x: ci.x, y: ci.y, width: ci.width, height: ci.height, dpi: desktop_dpi },
                             name,
                             refresh_hz: hz,
                             primary,
@@ -395,6 +439,12 @@ mod tests {
         assert_eq!(clean_drm_connector("card1-eDP-1"), "eDP-1");
         assert_eq!(xrr_mode_hz(148_500_000, 2200, 1125), 60);
         assert_eq!(xrr_mode_hz(594_000_000, 4400, 2250), 60);
+        assert_eq!(parse_xft_dpi("Xcursor.size:\t24\nXft.dpi:\t144\n"), Some(144));
+        assert_eq!(parse_xft_dpi("Xft.dpi: 120.4\n"), Some(120));
+        assert_eq!(parse_xft_dpi("Xcursor.size: 24\n"), None);
+        assert_eq!(env_scale_dpi(Some("1.5"), None), Some(144));
+        assert_eq!(env_scale_dpi(None, Some("2")), Some(192));
+        assert_eq!(env_scale_dpi(Some("bad"), Some("0")), None);
 
         // Mock docked Steam Deck: portrait internal eDP-1 + external 1080p HDMI-A-1 + disabled DP-1.
         let dir = std::env::temp_dir().join(format!("peerparty-drm-test-{}", std::process::id()));

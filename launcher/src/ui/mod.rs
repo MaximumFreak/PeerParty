@@ -117,7 +117,7 @@ pub(crate) fn handheld_zoom_for(couch: bool, physical_w: f32, env_override: Opti
 }
 
 #[cfg(not(windows))]
-fn want_couch_fullscreen() -> bool {
+pub(crate) fn want_couch_fullscreen() -> bool {
     if let Ok(v) = std::env::var("PEERPARTY_COUCH") {
         let t = v.trim();
         if t == "1" || t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("yes") || t.eq_ignore_ascii_case("on") {
