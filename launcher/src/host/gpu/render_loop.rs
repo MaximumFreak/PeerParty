@@ -675,7 +675,15 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
         };
         let _drawn = r.draw_layered(rtv, &mut panes, &take, underlay.as_ref(), &underlay_cache, overlay.as_ref(), &overlay_cache, stage);
         // IDXGISwapChain::Present (8): 0 = immediate/tearing, 1 = full, 2 = 1/2, 3 = 1/3.
-        let (interval, flags) = present_args(sync_interval, r.composition, r.allow_tearing);
+        // A one-shot `instant_present` on DirectComposition uses `Present(0, 0)` (legal and
+        // tear-free under DComp) so a VSync-aligned morph finishes `ResizeBuffers` + `Commit`
+        // and `SetWindowPos` within the same DWM frame.
+        let instant = shared.instant_present.swap(false, Ordering::AcqRel);
+        let (interval, flags) = if instant && r.composition {
+            (0, 0)
+        } else {
+            present_args(sync_interval, r.composition, r.allow_tearing)
+        };
         let present_at = std::time::Instant::now();
         let hr = vcall!(r.swap, 8, fn(u32, u32) -> i32, interval, flags);
         if hr >= 0 {

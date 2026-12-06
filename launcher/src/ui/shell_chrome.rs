@@ -891,6 +891,7 @@ pub fn draw_launching_shell(
     let lib_badge = (lib_count > 0).then(|| lib_count.to_string());
     egui::Area::new(egui::Id::unique("launching-top-bar"))
         .order(egui::Order::Foreground)
+        .fade_in(false)
         .fixed_pos(egui::Pos2::ZERO)
         .show(ui.ctx(), |ui| {
             ui.set_min_size(vec2(screen.x, TOP_BAR_H));
@@ -1018,6 +1019,7 @@ pub fn draw_launching_shell(
     );
     egui::Area::new(egui::Id::unique("launching-side-panel"))
         .order(egui::Order::Middle)
+        .fade_in(false)
         .fixed_pos(panel_rect.min)
         .show(ui.ctx(), |ui| {
             ui.set_min_size(panel_rect.size());
@@ -1084,6 +1086,7 @@ pub fn draw_launching_shell(
     // 4. Identical 34px bottom hint bar.
     egui::Area::new(egui::Id::unique("launching-bottom-bar"))
         .order(egui::Order::Foreground)
+        .fade_in(false)
         .fixed_pos(pos2(0.0, screen.y - BOTTOM_BAR_H))
         .show(ui.ctx(), |ui| {
             ui.set_min_size(vec2(screen.x, BOTTOM_BAR_H));

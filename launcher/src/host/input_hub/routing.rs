@@ -228,12 +228,15 @@ pub(super) fn route_profile_excluding(
     pinned_mice: &[u64],
 ) -> InputSnapshot {
     let mut s = InputSnapshot::default();
+    // Preserve `idle_pane` (carrying `compositor_hwnd`) even in `BlockAll` so newly
+    // created/shown game windows stay tucked behind the fullscreen compositor while the
+    // launching shell or overlay is open.
+    s.pane = idle_pane;
     if overlay_open || profile.mode == InstanceInputMode::WatchOnly {
         s.mode = InputMode::BlockAll;
         return s;
     }
     s.mode = InputMode::Virtual;
-    s.pane = idle_pane;
 
     // 1. Controllers (0..=8 ports mapped from `flat_seats` into `MultiPadsBlock`).
     let mut pads = Vec::with_capacity(flat_seats.len().min(MAX_PADS_PER_INSTANCE));

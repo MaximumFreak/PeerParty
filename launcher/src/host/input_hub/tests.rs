@@ -377,6 +377,21 @@ fn route_profile_supports_split_kbm_multi_pad_and_wgi_overflow() {
     assert!(!s2.any_pad_connected());
 }
 
+#[test]
+fn route_profile_preserves_compositor_hwnd_while_overlay_open_or_watch_only() {
+    let d = Devices::default();
+    let idle_pane = PaneProjection { compositor_hwnd: 0x0015_0bfa, ..Default::default() };
+    let normal = InstanceInputs::default();
+    let blocked = route_profile(&normal, &[], true, false, false, None, PaneProjection::default(), idle_pane, &d);
+    assert_eq!(blocked.mode, InputMode::BlockAll);
+    assert_eq!(blocked.pane.compositor_hwnd, 0x0015_0bfa);
+
+    let watch = InstanceInputs { mode: InstanceInputMode::WatchOnly, ..Default::default() };
+    let watch_snap = route_profile(&watch, &[], false, false, false, None, PaneProjection::default(), idle_pane, &d);
+    assert_eq!(watch_snap.mode, InputMode::BlockAll);
+    assert_eq!(watch_snap.pane.compositor_hwnd, 0x0015_0bfa);
+}
+
 #[cfg(windows)]
 #[test]
 fn virtual_kbm_filter_and_hid_name_combining() {
