@@ -398,3 +398,31 @@
         c.set_shell_cursor_on(1, None);
         c.clear_overlay_ui(1);
     }
+
+    #[test]
+    fn reconcile_monitors_handles_hotplug_undock_and_anchor_preservation() {
+        let deck = MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 96 };
+        let tv = MonitorBounds { x: 1280, y: 0, width: 1920, height: 1080, dpi: 96 };
+        let third = MonitorBounds { x: 3200, y: 0, width: 1920, height: 1080, dpi: 96 };
+
+        // Start anchored on TV (index 0) with Deck on index 1, custom slots placing P1 on TV and P2 on Deck.
+        let mut s0 = PaneSlot::new(peerparty_protocol::session::NormRect::FULL);
+        s0.monitor = 0;
+        let mut s1 = PaneSlot::new(peerparty_protocol::session::NormRect::FULL);
+        s1.monitor = 1;
+        let mut c = CompositorWindow::new_multi(LayoutPreset::Slots(vec![s0, s1]), vec![tv, deck], 2);
+        c.set_shell_host_monitor(Some(1));
+
+        // Hotplugging a third display preserves TV as anchor (index 0) and exposes all 3 monitors.
+        assert!(c.reconcile_monitors(vec![deck, tv, third]));
+        assert_eq!(c.monitors(), &[tv, deck, third]);
+        assert!(!c.reconcile_monitors(vec![deck, tv, third]), "identical topology is a no-op");
+
+        // Undocking back to Deck only rescues both panes onto monitor 0 and re-tiles them side by side.
+        assert!(c.reconcile_monitors(vec![deck]));
+        assert_eq!(c.monitors(), &[deck]);
+        assert_eq!(c.pane_monitor(0), 0);
+        assert_eq!(c.pane_monitor(1), 0);
+        assert_ne!(c.slots()[0].rect, c.slots()[1].rect, "rescued panes must be re-tiled cleanly");
+        assert_eq!(c.shell_host_monitor, None, "vanished shell host monitor is cleared");
+    }

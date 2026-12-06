@@ -405,6 +405,38 @@ impl RingHeader {
         self.take_ready(generation, |_| true)
     }
 
+    /// Non-owning read of the newest published slot for `generation` (never mutates
+    /// `reading`, so secondary preview outputs cannot race with the owning monitor).
+    pub fn peek_published(&self, generation: u32) -> Option<Published> {
+        self.peek_ready(generation, |_| true)
+    }
+
+    /// Like `take_ready`, but strictly read-only: scans all slots of `generation` and
+    /// returns the newest slot where `is_ready(ready)` is true without touching `reading`.
+    pub fn peek_ready(&self, generation: u32, mut is_ready: impl FnMut(u64) -> bool) -> Option<Published> {
+        if !unpack(self.published.load(Ordering::SeqCst)).is_some_and(|p| p.0 == generation) {
+            return None;
+        }
+        let mut best: Option<(u32, usize, u64)> = None;
+        for s in 0..SLOTS {
+            let raw = self.slot_frame[s].load(Ordering::SeqCst);
+            let Some((_, seq, slot)) = unpack(raw).filter(|p| p.0 == generation && p.2 == s) else {
+                continue;
+            };
+            let ready = self.ready[s].load(Ordering::SeqCst);
+            if self.slot_frame[s].load(Ordering::SeqCst) != raw {
+                continue;
+            }
+            if !is_ready(ready) {
+                continue;
+            }
+            if best.is_none_or(|(bseq, _, _)| seq_newer(seq, bseq)) {
+                best = Some((seq, slot, ready));
+            }
+        }
+        best.map(|(seq, slot, ready)| Published { generation, seq, slot, ready })
+    }
+
     /// Like `take`, but scans all slots of `generation` and atomically claims the newest
     /// slot for which `is_ready(ready)` returns `true` (so a pipelined in-flight newer
     /// frame never starves an already-completed frame in another slot). If no slot is
@@ -717,5 +749,25 @@ mod tests {
         assert_eq!(r.inspect_slots(1, 3), (Some((2, 2)), None));
         let f3 = r.take_ready(1, |v| v <= 3).expect("frame 3 taken");
         assert_eq!((f3.slot, f3.seq, f3.ready), (2, 2, 3));
+    }
+
+    #[test]
+    fn peek_and_peek_ready_do_not_mutate_reading() {
+        let r = block();
+        r.publish(1, 0, 1);
+        let owner = r.take_ready(1, |v| v <= 1).expect("owner took slot 0");
+        assert_eq!((owner.slot, owner.seq), (0, 0));
+        let pinned = r.reading.load(Ordering::SeqCst);
+        assert_eq!(pinned, (1 << 32) | 0);
+
+        // Newer frame published in slot 1 (ready = 2).
+        r.publish(1, 1, 2);
+        let p_ready = r.peek_ready(1, |v| v <= 1).expect("peek_ready sees slot 0");
+        assert_eq!((p_ready.slot, p_ready.seq), (0, 0));
+        assert_eq!(r.reading.load(Ordering::SeqCst), pinned, "peek_ready must not mutate reading");
+
+        let p_latest = r.peek_published(1).expect("peek_published sees newest slot 1");
+        assert_eq!((p_latest.slot, p_latest.seq), (1, 1));
+        assert_eq!(r.reading.load(Ordering::SeqCst), pinned, "peek_published must not mutate reading");
     }
 }

@@ -15,7 +15,7 @@ fn the_window_remembers_its_place_and_keeps_it_through_maximize_and_minimize() {
     info.inner_rect = Some(Rect::from_min_size(pos2(108.0, 81.0), vec2(1392.0, 861.0)));
     info.maximized = Some(false);
     let placed = window_place(None, &info).unwrap();
-    assert_eq!(placed, store::WindowPlace { x: 100.0, y: 50.0, w: 1392.0, h: 861.0, maximized: false });
+    assert_eq!(placed, store::WindowPlace { x: 100.0, y: 50.0, w: 1392.0, h: 861.0, maximized: false, dpi: None });
 
     info.maximized = Some(true);
     info.outer_rect = Some(Rect::from_min_size(pos2(-8.0, -8.0), vec2(2768.0, 1120.0)));

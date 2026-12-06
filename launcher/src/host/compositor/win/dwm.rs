@@ -8,7 +8,7 @@ use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEA
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::maintain::restore_dialog_focus;
-use super::{GAME_CHROME, HostWindow, Shown, notify_active};
+use super::{GAME_CHROME, HostWindow, Shown, is_peer_compositor, notify_active};
 use crate::host::compositor::{MonitorBounds, PaneFit, PaneRect, compute_fit_rotated, effective_source_size};
 use crate::host::gpu::{FULL_UV, PaneDraw, RingBlock, SharedSurface};
 
@@ -237,7 +237,7 @@ pub(super) fn keep_behind(compositor: HWND, src: HWND, bounds: MonitorBounds) {
         let above = is_above(src, compositor);
         if above {
             let fg = GetForegroundWindow();
-            if fg == compositor || fg == src {
+            if is_peer_compositor(fg as usize) || fg == src {
                 let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
                 if GetWindowThreadProcessId(compositor, std::ptr::null_mut())
                     != windows_sys::Win32::System::Threading::GetCurrentThreadId()

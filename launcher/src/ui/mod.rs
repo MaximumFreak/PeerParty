@@ -989,11 +989,11 @@ fn window_place(saved: Option<store::WindowPlace>, info: &egui::ViewportInfo) ->
     }
     let outer = info.outer_rect?;
     if info.maximized == Some(true) {
-        let before = saved.unwrap_or(store::WindowPlace { x: outer.min.x, y: outer.min.y, w: 1280.0, h: 800.0, maximized: false });
+        let before = saved.unwrap_or(store::WindowPlace { x: outer.min.x, y: outer.min.y, w: 1280.0, h: 800.0, maximized: false, dpi: None });
         return Some(store::WindowPlace { maximized: true, ..before });
     }
     let inner = info.inner_rect?;
-    Some(store::WindowPlace { x: outer.min.x.round(), y: outer.min.y.round(), w: inner.width().round(), h: inner.height().round(), maximized: false })
+    Some(store::WindowPlace { x: outer.min.x.round(), y: outer.min.y.round(), w: inner.width().round(), h: inner.height().round(), maximized: false, dpi: None })
 }
 
 impl App {

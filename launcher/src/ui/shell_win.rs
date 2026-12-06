@@ -163,13 +163,13 @@ fn window_place(hwnd: HWND) -> Option<WindowPlace> {
         return None;
     }
     let r = wp.rcNormalPosition;
-    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32;
-    let scale = dpi / 96.0;
+    let dpi_u32 = unsafe { GetDpiForWindow(hwnd) }.max(96);
+    let scale = dpi_u32 as f32 / 96.0;
     // Clamp in logical points AFTER dividing by DPI scale so high-DPI monitors never
     // shrink saved dimensions below MIN_W x MIN_H logical points.
     let w = ((r.right - r.left) as f32 / scale).max(MIN_W as f32);
     let h = ((r.bottom - r.top) as f32 / scale).max(MIN_H as f32);
-    Some(WindowPlace { x: r.left as f32 / scale, y: r.top as f32 / scale, w, h, maximized })
+    Some(WindowPlace { x: r.left as f32 / scale, y: r.top as f32 / scale, w, h, maximized, dpi: Some(dpi_u32) })
 }
 
 fn make_egui_context(hwnd: HWND) -> egui::Context {
@@ -204,25 +204,71 @@ fn make_egui_context(hwnd: HWND) -> egui::Context {
 static DELAYED_REPAINT: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// Computes initial physical window `(style, x, y, w, h, maximize)` from saved logical
-/// `WindowPlace` (or comfortable 1280x800 logical default scaled by monitor DPI).
-fn compute_initial_window(couch: bool, saved: Option<WindowPlace>, mon: crate::host::MonitorBounds, sys_scale: f32) -> (u32, i32, i32, i32, i32, bool) {
+/// `WindowPlace` across all connected monitors (matching each monitor's own DPI so mixed-DPI
+/// multi-monitor positions restore without shifting or snapping back to Monitor 0).
+fn compute_initial_window_on(
+    couch: bool,
+    saved: Option<WindowPlace>,
+    monitors: &[crate::host::MonitorBounds],
+    mon: crate::host::MonitorBounds,
+    sys_scale: f32,
+) -> (u32, i32, i32, i32, i32, bool) {
     let mon_scale = (mon.dpi.max(96) as f32) / 96.0;
-    let scale = sys_scale.max(mon_scale).max(1.0);
+    let fallback_scale = sys_scale.max(mon_scale).max(1.0);
     if couch {
         return (WS_POPUP | WS_CLIPCHILDREN, mon.x, mon.y, mon.width as i32, mon.height as i32, false);
     }
     let default_w = ((1280.0 * mon_scale).round() as i32).min((mon.width as i32 - 40).max(MIN_W));
     let default_h = ((800.0 * mon_scale).round() as i32).min((mon.height as i32 - 60).max(MIN_H));
     if let Some(wp) = saved {
-        // Saved dimensions are logical points (`window_place` / `platform::on_screen`).
+        // Saved dimensions are logical points (`window_place` divides by `GetDpiForWindow`).
         // Guard against legacy tiny values (e.g. saved before DPI scaling was applied).
         let logical_w = if wp.w < MIN_W as f32 { 1280.0 } else { wp.w };
         let logical_h = if wp.h < MIN_H as f32 { 800.0 } else { wp.h };
-        let phys_w = (logical_w * scale).round().max(MIN_W as f32 * scale) as i32;
-        let phys_h = (logical_h * scale).round().max(MIN_H as f32 * scale) as i32;
-        let phys_x = (wp.x * scale).round() as i32;
-        let phys_y = (wp.y * scale).round() as i32;
-        let on = platform::physical_on_screen(phys_x + phys_w / 2, phys_y + (12.0 * scale).round() as i32);
+        let point_on_any = |cx: i32, cy: i32| {
+            monitors.iter().any(|m| {
+                cx >= m.x
+                    && cx < m.x.saturating_add(m.width as i32)
+                    && cy >= m.y
+                    && cy < m.y.saturating_add(m.height as i32)
+            })
+        };
+        // When `wp.dpi` was recorded by `window_place()`, reconstruct exact physical
+        // coordinates with that DPI first (eliminating mixed-DPI false matches).
+        if let Some(saved_dpi) = wp.dpi {
+            let s = (saved_dpi.max(96) as f32) / 96.0;
+            let phys_w = (logical_w * s).round().max(MIN_W as f32 * s) as i32;
+            let phys_h = (logical_h * s).round().max(MIN_H as f32 * s) as i32;
+            let phys_x = (wp.x * s).round() as i32;
+            let phys_y = (wp.y * s).round() as i32;
+            let cx = phys_x.saturating_add(phys_w / 2);
+            let cy = phys_y.saturating_add((12.0 * s).round() as i32);
+            if point_on_any(cx, cy) || platform::physical_on_screen(cx, cy) {
+                return (WS_OVERLAPPEDWINDOW, phys_x, phys_y, phys_w, phys_h, wp.maximized);
+            }
+        }
+        // Legacy fallback (no saved DPI): match against each connected monitor using its own DPI.
+        for m in monitors {
+            let m_scale = (m.dpi.max(96) as f32) / 96.0;
+            let phys_w = (logical_w * m_scale).round().max(MIN_W as f32 * m_scale) as i32;
+            let phys_h = (logical_h * m_scale).round().max(MIN_H as f32 * m_scale) as i32;
+            let phys_x = (wp.x * m_scale).round() as i32;
+            let phys_y = (wp.y * m_scale).round() as i32;
+            let cx = phys_x.saturating_add(phys_w / 2);
+            let cy = phys_y.saturating_add((12.0 * m_scale).round() as i32);
+            if cx >= m.x
+                && cx < m.x.saturating_add(m.width as i32)
+                && cy >= m.y
+                && cy < m.y.saturating_add(m.height as i32)
+            {
+                return (WS_OVERLAPPEDWINDOW, phys_x, phys_y, phys_w, phys_h, wp.maximized);
+            }
+        }
+        let phys_w = (logical_w * fallback_scale).round().max(MIN_W as f32 * fallback_scale) as i32;
+        let phys_h = (logical_h * fallback_scale).round().max(MIN_H as f32 * fallback_scale) as i32;
+        let phys_x = (wp.x * fallback_scale).round() as i32;
+        let phys_y = (wp.y * fallback_scale).round() as i32;
+        let on = platform::physical_on_screen(phys_x + phys_w / 2, phys_y + (12.0 * fallback_scale).round() as i32);
         let (x, y) = if on {
             (phys_x, phys_y)
         } else {
@@ -236,6 +282,11 @@ fn compute_initial_window(couch: bool, saved: Option<WindowPlace>, mon: crate::h
         // with borderless fullscreen gameplay (0px shift).
         (WS_OVERLAPPEDWINDOW, wx, wy, default_w, default_h, true)
     }
+}
+
+#[cfg(test)]
+fn compute_initial_window(couch: bool, saved: Option<WindowPlace>, mon: crate::host::MonitorBounds, sys_scale: f32) -> (u32, i32, i32, i32, i32, bool) {
+    compute_initial_window_on(couch, saved, &[mon], mon, sys_scale)
 }
 
 type DwmSetAttrFn = unsafe extern "system" fn(HWND, u32, *const i32, u32) -> i32;
@@ -1221,7 +1272,8 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
     let sys_dpi = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForSystem() }.max(96);
     state.dpi.store(sys_dpi, Ordering::Release);
     let sys_scale = sys_dpi as f32 / 96.0;
-    let (style, x, y, w, h, maximize) = compute_initial_window(couch, settings.window, mon, sys_scale);
+    let monitors = crate::host::MonitorBounds::all();
+    let (style, x, y, w, h, maximize) = compute_initial_window_on(couch, settings.window, &monitors, mon, sys_scale);
     crate::launch::shell_note(&format!(
         "startup: couch={couch} primary={}x{} at ({},{}) mon_dpi={} sys_dpi={} saved={:?} -> create {}x{} at ({},{}) max={maximize}",
         mon.width, mon.height, mon.x, mon.y, mon.dpi, sys_dpi, settings.window, w, h, x, y
@@ -1999,14 +2051,31 @@ mod tests {
         assert_eq!((x, y), (640, 280));
 
         // Saved logical 1280x800 on 200% DPI restores to 2560x1600 physical pixels.
-        let saved = WindowPlace { x: 100.0, y: 80.0, w: 1280.0, h: 800.0, maximized: false };
+        let saved = WindowPlace { x: 100.0, y: 80.0, w: 1280.0, h: 800.0, maximized: false, dpi: Some(192) };
         let (_, _, _, sw, sh, _) = compute_initial_window(false, Some(saved), mon, 2.0);
         assert_eq!((sw, sh), (2560, 1600));
 
         // Corrupted tiny legacy value (< MIN_W) recovers to full default logical size scaled by DPI.
-        let tiny = WindowPlace { x: 50.0, y: 50.0, w: 450.0, h: 280.0, maximized: false };
+        let tiny = WindowPlace { x: 50.0, y: 50.0, w: 450.0, h: 280.0, maximized: false, dpi: None };
         let (_, _, _, tw, th, _) = compute_initial_window(false, Some(tiny), mon, 2.0);
         assert_eq!((tw, th), (2560, 1600));
+    }
+
+    #[test]
+    fn initial_window_restores_mixed_dpi_secondary_monitor() {
+        // 4K 200% primary + 1080p 100% secondary.
+        let mon0 = crate::host::MonitorBounds { x: 0, y: 0, width: 3840, height: 2160, dpi: 192 };
+        let mon1 = crate::host::MonitorBounds { x: 3840, y: 0, width: 1920, height: 1080, dpi: 96 };
+        let saved = WindowPlace { x: 3940.0, y: 100.0, w: 1280.0, h: 800.0, maximized: false, dpi: Some(96) };
+        let (_, x, y, w, h, max) = compute_initial_window_on(false, Some(saved), &[mon0, mon1], mon0, 2.0);
+        assert_eq!((x, y, w, h, max), (3940, 100, 1280, 800, false));
+
+        // Reverse topology: 1080p 100% primary + 4K 200% secondary (saved at physical x=2000 -> wp.x=1000.0, dpi=192).
+        let hd = crate::host::MonitorBounds { x: 0, y: 0, width: 1920, height: 1080, dpi: 96 };
+        let uhd = crate::host::MonitorBounds { x: 1920, y: 0, width: 3840, height: 2160, dpi: 192 };
+        let saved_uhd = WindowPlace { x: 1000.0, y: 100.0, w: 1280.0, h: 800.0, maximized: false, dpi: Some(192) };
+        let (_, x2, y2, w2, h2, max2) = compute_initial_window_on(false, Some(saved_uhd), &[hd, uhd], hd, 1.0);
+        assert_eq!((x2, y2, w2, h2, max2), (2000, 200, 2560, 1600, false));
     }
 
     #[test]

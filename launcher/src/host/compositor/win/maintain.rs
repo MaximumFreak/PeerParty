@@ -5,7 +5,7 @@ use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::dwm::{PaneState, client_size, contain_window, dialog_spot, is_above, keep_behind, pane_labels};
-use super::{HostWindow, is_peer_compositor};
+use super::{HostWindow, is_peer_compositor, primary_compositor_hwnd};
 use crate::host::compositor::{HIDDEN, MonitorBounds, PaneRect};
 use crate::host::desktop;
 use crate::host::instance::InstanceConn;
@@ -114,18 +114,22 @@ impl HostWindow {
     /// game windows minimized by Win+D, keeps game windows behind the compositor,
     /// does one 1-second grace re-containment, and updates aspect-fitted thumbnails.
     pub fn maintain(&mut self, bounds: MonitorBounds, instances: &[InstanceConn], waiting: &[PaneRect]) {
-        let minimized = unsafe { IsIconic(self.hwnd) } != 0;
+        let minimized = unsafe { IsIconic(self.hwnd) } != 0 || self.parent_minimized;
         if minimized != self.hidden_for_minimize {
             self.hidden_for_minimize = minimized;
-            for inst in instances.iter().filter(|inst| !inst.gone) {
-                crate::launch::note(
-                    inst.pid,
-                    if minimized {
-                        "session: the window was minimized: the games' windows are hidden and keep their panes"
-                    } else {
-                        "session: the window was restored: the games' windows are shown in their panes again"
-                    },
-                );
+            if self.is_secondary {
+                unsafe { ShowWindowAsync(self.hwnd, if minimized { SW_HIDE } else { SW_SHOWNOACTIVATE }) };
+            } else {
+                for inst in instances.iter().filter(|inst| !inst.gone) {
+                    crate::launch::note(
+                        inst.pid,
+                        if minimized {
+                            "session: the window was minimized: the games' windows are hidden and keep their panes"
+                        } else {
+                            "session: the window was restored: the games' windows are shown in their panes again"
+                        },
+                    );
+                }
             }
             for s in self.shown.iter().flatten() {
                 if minimized {
@@ -208,8 +212,13 @@ impl HostWindow {
     /// window takes it back. A program the player switches to doesn't follow a copy's
     /// window going, so it's never taken from; nor is a copy's window in front.
     fn keep_session_next(&mut self, instances: &[InstanceConn]) {
+        // Secondary WS_EX_TOOLWINDOW outputs never own taskbar focus; let Monitor 0
+        // manage session foreground transitions cleanly.
+        if self.is_secondary {
+            return;
+        }
         let fg = unsafe { GetForegroundWindow() };
-        if fg == self.hwnd {
+        if is_peer_compositor(fg as usize) {
             self.copy_front = None;
             return;
         }
@@ -309,7 +318,7 @@ impl HostWindow {
                 // Windows doesn't let another program's window be raised over the
                 // active one (the session's, once a pane is clicked): the session's
                 // window goes just under the dialog instead, still active.
-                if !above && unsafe { GetForegroundWindow() } == self.hwnd {
+                if !above && is_peer_compositor(unsafe { GetForegroundWindow() } as usize) {
                     unsafe { SetWindowPos(self.hwnd, d, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
                     self.dialogs_sunk += 1;
                     if self.dialogs_sunk <= 5 {
@@ -334,7 +343,8 @@ impl HostWindow {
         if !self.dialogs.is_empty() {
             let fg = unsafe { GetForegroundWindow() };
             let (fg_orphaned, own_game) = is_orphaned_foreground(fg, instances);
-            if let Some((target, next_pane)) = dialog_closed_focus(&self.dialogs, &alive, fg as usize, fg_orphaned, self.hwnd as usize) {
+            let focus_hwnd = if self.is_secondary { primary_compositor_hwnd().unwrap_or(self.hwnd as usize) } else { self.hwnd as usize };
+            if let Some((target, next_pane)) = dialog_closed_focus(&self.dialogs, &alive, fg as usize, fg_orphaned, focus_hwnd) {
                 restore_dialog_focus(target as HWND, fg, own_game);
                 match next_pane {
                     Some(p) => self.notes.push((p, format!("session: startup dialog closed; focusing player {}'s remaining dialog box", p + 1))),

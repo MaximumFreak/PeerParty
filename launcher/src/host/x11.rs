@@ -8,7 +8,7 @@
 //! at run time.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_long, c_uint, c_ulong, c_void};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -286,6 +286,7 @@ struct Shared {
     xid: AtomicU64,
     click: Mutex<Option<(i32, i32)>>,
     session_any_visible: AtomicBool,
+    sync_interval: AtomicU8,
     resized: AtomicBool,
     close: AtomicBool,
     quit: AtomicBool,
@@ -312,6 +313,7 @@ impl LinuxWindow {
             xid: AtomicU64::new(0),
             click: Mutex::new(None),
             session_any_visible: AtomicBool::new(false),
+            sync_interval: AtomicU8::new(1),
             resized: AtomicBool::new(false),
             close: AtomicBool::new(false),
             quit: AtomicBool::new(false),
@@ -375,6 +377,12 @@ impl LinuxWindow {
     /// on Monitor 0 still sets `FLAG_HIDDEN` on Monitor 1's hidden panes).
     pub fn set_session_any_visible(&self, any: bool) {
         self.shared.session_any_visible.store(any, Ordering::Release);
+    }
+
+    /// Sets the Vulkan swapchain VSync preference (`0` = IMMEDIATE/MAILBOX when supported,
+    /// `>= 1` = FIFO VSync). Triggers a swapchain rebuild on the next render tick.
+    pub fn set_sync_interval(&self, interval: u8) {
+        self.shared.sync_interval.store(interval.min(4), Ordering::Release);
     }
 
     /// Copy `i`'s frames (None: it has none to show), and its ring block.
@@ -468,6 +476,7 @@ struct Swap {
 struct SwapFns {
     caps: unsafe extern "system" fn(usize, u64, *mut [u32; 13]) -> i32,
     formats: unsafe extern "system" fn(usize, u64, *mut u32, *mut [u32; 2]) -> i32,
+    present_modes: Option<unsafe extern "system" fn(usize, u64, *mut u32, *mut u32) -> i32>,
     create: unsafe extern "system" fn(usize, *const SwapchainInfo, usize, *mut u64) -> i32,
     destroy: unsafe extern "system" fn(usize, u64, usize),
     images: unsafe extern "system" fn(usize, u64, *mut u32, *mut u64) -> i32,
@@ -513,10 +522,28 @@ struct PresentInfo {
 
 const OUT_OF_DATE: i32 = -1_000_001_004;
 const SUBOPTIMAL: i32 = 1_000_001_003;
+const VK_PRESENT_MODE_IMMEDIATE_KHR: u32 = 0;
+const VK_PRESENT_MODE_MAILBOX_KHR: u32 = 1;
+const VK_PRESENT_MODE_FIFO_KHR: u32 = 2;
+
+/// Picks the best supported `VkPresentModeKHR` for `sync_interval`:
+/// `0` prefers `IMMEDIATE` (unsynced / tearing) -> `MAILBOX` -> `FIFO`;
+/// `>= 1` uses `FIFO` (VSync).
+fn choose_present_mode(sync_interval: u8, supported: &[u32]) -> u32 {
+    if sync_interval == 0 {
+        if supported.contains(&VK_PRESENT_MODE_IMMEDIATE_KHR) {
+            return VK_PRESENT_MODE_IMMEDIATE_KHR;
+        }
+        if supported.contains(&VK_PRESENT_MODE_MAILBOX_KHR) {
+            return VK_PRESENT_MODE_MAILBOX_KHR;
+        }
+    }
+    VK_PRESENT_MODE_FIFO_KHR
+}
 
 /// A swap chain for `surface` at `size` (the surface's own size where it says), after
 /// `old` (whose objects go).
-fn make_swap(b: &Blitter, f: &SwapFns, surface: u64, size: (u32, u32), old: Option<Swap>) -> Option<Swap> {
+fn make_swap(b: &Blitter, f: &SwapFns, surface: u64, size: (u32, u32), sync_interval: u8, old: Option<Swap>) -> Option<Swap> {
     let mut caps = [0u32; 13];
     unsafe { (f.caps)(b.phys, surface, &mut caps) };
     if caps[12] & 0x2 == 0 {
@@ -538,6 +565,20 @@ fn make_swap(b: &Blitter, f: &SwapFns, surface: u64, size: (u32, u32), old: Opti
         min_images = min_images.min(caps[1]);
     }
     let alpha = if caps[11] & 1 != 0 { 1 } else { caps[11] & caps[11].wrapping_neg() };
+    let mode = if sync_interval == 0
+        && let Some(get_modes) = f.present_modes
+    {
+        let mut mc = 0u32;
+        unsafe { get_modes(b.phys, surface, &mut mc, std::ptr::null_mut()) };
+        let mut modes = vec![0u32; mc as usize];
+        if mc > 0 {
+            unsafe { get_modes(b.phys, surface, &mut mc, modes.as_mut_ptr()) };
+            modes.truncate(mc as usize);
+        }
+        choose_present_mode(sync_interval, &modes)
+    } else {
+        VK_PRESENT_MODE_FIFO_KHR
+    };
     let old_swap = old.as_ref().map_or(0, |o| o.swap);
     let info = SwapchainInfo {
         s_type: 1000001000,
@@ -556,7 +597,7 @@ fn make_swap(b: &Blitter, f: &SwapFns, surface: u64, size: (u32, u32), old: Opti
         families: 0,
         transform: caps[10],
         alpha,
-        mode: 2, // FIFO: vsync
+        mode,
         clipped: 1,
         old: old_swap,
     };
@@ -707,6 +748,7 @@ fn run(shared: &Shared, target_bounds: MonitorBounds, title: &CStr, ready: &mpsc
         Some(SwapFns {
             caps: vkfn!(i(c"vkGetPhysicalDeviceSurfaceCapabilitiesKHR"), _)?,
             formats: vkfn!(i(c"vkGetPhysicalDeviceSurfaceFormatsKHR"), _)?,
+            present_modes: vkfn!(i(c"vkGetPhysicalDeviceSurfacePresentModesKHR"), _),
             destroy_surface: vkfn!(i(c"vkDestroySurfaceKHR"), _)?,
             create: vkfn!(d(c"vkCreateSwapchainKHR"), _)?,
             destroy: vkfn!(d(c"vkDestroySwapchainKHR"), _)?,
@@ -725,7 +767,8 @@ fn run(shared: &Shared, target_bounds: MonitorBounds, title: &CStr, ready: &mpsc
         let _ = ready.send(false);
         return;
     };
-    let mut swap = make_swap(&b, &f, surface, (w, h), None);
+    let mut cur_sync = shared.sync_interval.load(Ordering::Acquire);
+    let mut swap = make_swap(&b, &f, surface, (w, h), cur_sync, None);
     let _ = ready.send(swap.is_some());
     if swap.is_none() {
         unsafe { (f.destroy_surface)(b.instance, surface, 0) };
@@ -828,11 +871,16 @@ fn run(shared: &Shared, target_bounds: MonitorBounds, title: &CStr, ready: &mpsc
                 _ => {}
             }
         }
+        let want_sync = shared.sync_interval.load(Ordering::Acquire);
+        let sync_changed = (want_sync == 0) != (cur_sync == 0);
+        if sync_changed {
+            cur_sync = want_sync;
+        }
         if let Some(size) = resize
-            && swap.as_ref().is_none_or(|s| s.size != size)
+            && (swap.as_ref().is_none_or(|s| s.size != size) || sync_changed)
         {
             b.wait();
-            swap = make_swap(&b, &f, surface, size, swap.take());
+            swap = make_swap(&b, &f, surface, size, cur_sync, swap.take());
             let new_size = swap.as_ref().map_or(size, |s| s.size);
             {
                 let mut bnd = lock(&shared.bounds);
@@ -840,6 +888,17 @@ fn run(shared: &Shared, target_bounds: MonitorBounds, title: &CStr, ready: &mpsc
                 bnd.height = new_size.1;
             }
             shared.resized.store(true, Ordering::Release);
+            dirty = true;
+        } else if sync_changed {
+            let size = swap.as_ref().map_or_else(
+                || {
+                    let bnd = *lock(&shared.bounds);
+                    (bnd.width, bnd.height)
+                },
+                |s| s.size,
+            );
+            b.wait();
+            swap = make_swap(&b, &f, surface, size, cur_sync, swap.take());
             dirty = true;
         }
         // Check for updated Layout Studio / Overlay pixels and stage zoom transform.
@@ -907,13 +966,18 @@ fn run(shared: &Shared, target_bounds: MonitorBounds, title: &CStr, ready: &mpsc
                 ring.header().set_flag(FLAG_HIDDEN, any_visible && !visible);
             }
             let (Some(frames), Some(ring)) = (&want.frames, &want.ring) else { continue };
-            if visible
-                && let Some(p) = ring.header().take(frames.generation)
-            {
-                if takes[i] != Some((p.slot, p.seq)) {
-                    fresh = true;
+            if visible {
+                let frame = if want.preview {
+                    ring.header().peek_published(frames.generation)
+                } else {
+                    ring.header().take(frames.generation)
+                };
+                if let Some(p) = frame {
+                    if takes[i] != Some((p.slot, p.seq)) {
+                        fresh = true;
+                    }
+                    takes[i] = Some((p.slot, p.seq));
                 }
-                takes[i] = Some((p.slot, p.seq));
             }
         }
         {
@@ -933,7 +997,7 @@ fn run(shared: &Shared, target_bounds: MonitorBounds, title: &CStr, ready: &mpsc
         let r = unsafe { (f.acquire)(b.dev, s.swap, 1_000_000_000, s.acquired, 0, &mut index) };
         if r == OUT_OF_DATE {
             let size = s.size;
-            swap = make_swap(&b, &f, surface, size, swap.take());
+            swap = make_swap(&b, &f, surface, size, cur_sync, swap.take());
             continue;
         }
         if r != 0 && r != SUBOPTIMAL {
@@ -976,7 +1040,7 @@ fn run(shared: &Shared, target_bounds: MonitorBounds, title: &CStr, ready: &mpsc
         if r == OUT_OF_DATE || r == SUBOPTIMAL {
             b.wait();
             let bnd = *lock(&shared.bounds);
-            swap = make_swap(&b, &f, surface, (bnd.width, bnd.height), swap.take());
+            swap = make_swap(&b, &f, surface, (bnd.width, bnd.height), cur_sync, swap.take());
         }
     }
     for w in &wants {
@@ -1024,5 +1088,15 @@ mod tests {
             assert!(!is_peer_xid(0));
         }
         assert!(!is_peer_xid(id));
+    }
+
+    #[test]
+    fn choose_present_mode_prefers_immediate_then_mailbox_then_fifo() {
+        assert_eq!(choose_present_mode(1, &[0, 1, 2]), VK_PRESENT_MODE_FIFO_KHR);
+        assert_eq!(choose_present_mode(2, &[0, 1, 2]), VK_PRESENT_MODE_FIFO_KHR);
+        assert_eq!(choose_present_mode(0, &[2, 1, 0]), VK_PRESENT_MODE_IMMEDIATE_KHR);
+        assert_eq!(choose_present_mode(0, &[2, 1]), VK_PRESENT_MODE_MAILBOX_KHR);
+        assert_eq!(choose_present_mode(0, &[2]), VK_PRESENT_MODE_FIFO_KHR);
+        assert_eq!(choose_present_mode(0, &[]), VK_PRESENT_MODE_FIFO_KHR);
     }
 }
