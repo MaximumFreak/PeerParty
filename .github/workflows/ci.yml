@@ -5,6 +5,7 @@ on:
     branches: [main]
   push:
     branches: [main]
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -12,144 +13,713 @@ concurrency:
 
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
-  check:
-    name: Build & Test
-    runs-on: windows-latest
+  changes:
+    name: Hygiene & Change Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      test_core: ${{ steps.plan.outputs.test_core }}
+      test_hook: ${{ steps.plan.outputs.test_hook }}
+      test_launcher: ${{ steps.plan.outputs.test_launcher }}
+      win_build: ${{ steps.plan.outputs.win_build }}
+      linux_build: ${{ steps.plan.outputs.linux_build }}
+      hook_hash: ${{ steps.plan.outputs.hook_hash }}
+      hooks_cached: ${{ steps.hook_cache.outputs.cache-hit == 'true' }}
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
+
+      - name: Repository hygiene checks
+        run: |
+          python3 - << 'EOF'
+          import pathlib, re, subprocess, sys
+
+          required = [
+              "LICENSE",
+              "LEGAL.md",
+              "README.md",
+              "SECURITY.md",
+              "AGENTS.md",
+              "THIRD-PARTY-NOTICES.md",
+              "hook/src/photon/LICENSE-Luxon",
+              "vendor/retour/LICENSE",
+          ]
+          missing = [f for f in required if not pathlib.Path(f).is_file()]
+          if missing:
+              sys.exit(f"Missing required files: {', '.join(missing)}")
+
+          banned = {
+              ".exe", ".dll", ".pdb", ".lib", ".exp", ".sys", ".bin", ".dat", ".pak",
+              ".zip", ".7z", ".rar", ".tar", ".gz", ".cab", ".msi", ".so", ".dylib",
+              ".obj", ".o", ".a",
+          }
+          tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          bad = [p for p in tracked if pathlib.Path(p).suffix.lower() in banned]
+          if bad:
+              sys.exit("Banned binary or archive files tracked in git:\n" + "\n".join(bad))
+
+          for manifest in ["core/Cargo.toml", "protocol/Cargo.toml", "hook/Cargo.toml", "launcher/Cargo.toml"]:
+              text = pathlib.Path(manifest).read_text(encoding="utf-8")
+              if not re.search(r"(?m)^license(\.workspace)?\s*=", text):
+                  sys.exit(f"{manifest}: missing license field")
+
+          print("Hygiene checks passed.")
+          EOF
+
+      - name: Compute affected crates and hook cache key
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HOOK_HASH: ${{ hashFiles('hook/src/**', 'hook/build.rs', 'hook/Cargo.toml', 'core/src/**', 'core/Cargo.toml', 'protocol/src/**', 'protocol/Cargo.toml', 'vendor/**', 'Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'rust-toolchain.toml') }}
+        run: |
+          python3 - << 'EOF'
+          import os, re, subprocess
+
+          event = os.environ["EVENT_NAME"]
+          hook_hash = os.environ["HOOK_HASH"]
+
+          def write_out(k, v):
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+                  fh.write(f"{k}={v}\n")
+
+          write_out("hook_hash", hook_hash)
+
+          run_all = event != "pull_request"
+          files = []
+          if not run_all:
+              pr_num = os.environ.get("PR_NUMBER", "")
+              repo = os.environ["REPO"]
+              res = subprocess.run(
+                  ["gh", "api", "--paginate", f"repos/{repo}/pulls/{pr_num}/files", "--jq", ".[].filename"],
+                  capture_output=True, text=True,
+              )
+              if res.returncode != 0 or not res.stdout.strip():
+                  print(f"Could not list PR files (rc={res.returncode}); running full suite.")
+                  run_all = True
+              else:
+                  files = [line.strip() for line in res.stdout.splitlines() if line.strip()]
+                  if len(files) >= 3000:
+                      print("PR touches >=3000 files; running full suite.")
+                      run_all = True
+
+          test_core = run_all
+          test_hook = run_all
+          test_launcher = run_all
+          win_build = run_all
+          linux_build = run_all
+
+          non_code_re = re.compile(
+              r"^(docs/|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|workflows/(nightly|release|auto-merge)\.yml$)|"
+              r"[^/]+\.md$|LICENSE$|\.gitignore$)"
+          )
+          full_trigger_re = re.compile(
+              r"^(Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.cargo/|\.github/workflows/ci\.yml$|tools/|vendor/)"
+          )
+
+          if not run_all:
+              for f in files:
+                  if full_trigger_re.match(f):
+                      test_core = test_hook = test_launcher = win_build = linux_build = True
+                      break
+                  elif f.startswith("core/") or f.startswith("protocol/"):
+                      test_core = test_hook = test_launcher = win_build = linux_build = True
+                  elif f.startswith("hook/"):
+                      test_hook = True
+                      win_build = True
+                  elif f.startswith("launcher/"):
+                      test_launcher = True
+                      win_build = True
+                      linux_build = True
+                  elif non_code_re.match(f):
+                      continue
+                  else:
+                      # Conservatively run the full suite on unrecognized paths.
+                      test_core = test_hook = test_launcher = win_build = linux_build = True
+                      break
+
+          plan = {
+              "test_core": test_core,
+              "test_hook": test_hook,
+              "test_launcher": test_launcher,
+              "win_build": win_build,
+              "linux_build": linux_build,
+          }
+          for k, v in plan.items():
+              write_out(k, "true" if v else "false")
+          print(f"Changed files ({len(files)}): {files[:20]}")
+          print(f"Plan: {plan}, hook_hash={hook_hash[:12]}")
+          EOF
+
+      - name: Check hook DLL cache
+        id: hook_cache
+        if: steps.plan.outputs.win_build == 'true'
+        uses: actions/cache/restore@v5
+        with:
+          path: hook-dlls
+          key: ci-hooks-testexe-v1-${{ steps.plan.outputs.hook_hash }}
+          lookup-only: true
+
+  win-test-core:
+    name: Windows Tests (core & protocol)
+    needs: changes
+    if: needs.changes.outputs.test_core == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Exclude workspace and Cargo from Windows Defender
+        shell: pwsh
+        run: |
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $cargoHome, $rustupHome, $env:RUNNER_TEMP -ErrorAction SilentlyContinue
+
+      - name: Check out repository
+        uses: actions/checkout@v6
 
       - name: Install pinned Rust toolchain
         shell: pwsh
-        run: rustup show
+        run: |
+          $ErrorActionPreference = "Stop"
+          $channel = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          for ($i = 1; $i -le 3; $i++) {
+            rustup toolchain install $channel --profile minimal --no-self-update
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($i -eq 3) { throw "rustup toolchain install failed" }
+            Start-Sleep -Seconds ($i * 5)
+          }
+          "RUSTUP_TOOLCHAIN=$channel" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-win-dev-core
+          cache-workspace-crates: true
 
-      - name: Repository hygiene checks
+      - name: Run core and protocol tests
+        shell: pwsh
+        run: cargo test --locked -p peerparty_core -p peerparty_protocol
+
+  win-test-hook:
+    name: Windows Tests (hook)
+    needs: changes
+    if: needs.changes.outputs.test_hook == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Exclude workspace and Cargo from Windows Defender
+        shell: pwsh
+        run: |
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $cargoHome, $rustupHome, $env:RUNNER_TEMP -ErrorAction SilentlyContinue
+
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Install pinned Rust toolchain
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-
-          $required = @(
-            "LICENSE",
-            "LEGAL.md",
-            "README.md",
-            "SECURITY.md",
-            "AGENTS.md",
-            "THIRD-PARTY-NOTICES.md",
-            "hook/src/photon/LICENSE-Luxon",
-            "vendor/retour/LICENSE"
-          )
-          foreach ($f in $required) {
-            if (-not (Test-Path $f)) { throw "Missing required file: $f" }
+          $channel = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          for ($i = 1; $i -le 3; $i++) {
+            rustup toolchain install $channel --profile minimal --no-self-update
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($i -eq 3) { throw "rustup toolchain install failed" }
+            Start-Sleep -Seconds ($i * 5)
           }
+          "RUSTUP_TOOLCHAIN=$channel" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-          # Refuse committed binaries, archives, or non-distributable SDK DLLs.
-          $banned = @(
-            ".exe", ".dll", ".pdb", ".lib", ".exp", ".sys", ".bin", ".dat", ".pak",
-            ".zip", ".7z", ".rar", ".tar", ".gz", ".cab", ".msi", ".so", ".dylib",
-            ".obj", ".o", ".a"
-          )
-          $tracked = @(git ls-files)
-          $badFiles = @()
-          foreach ($path in $tracked) {
-            $ext = [IO.Path]::GetExtension($path).ToLowerInvariant()
-            if ($ext -in $banned) { $badFiles += $path }
-          }
-          if ($badFiles.Count -gt 0) {
-            throw "Banned binary or archive files tracked in git:`n$($badFiles -join "`n")"
-          }
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-win-dev-hook
+          cache-workspace-crates: true
 
-          # Every workspace crate manifest must declare a license.
-          foreach ($manifest in @("core/Cargo.toml", "protocol/Cargo.toml", "hook/Cargo.toml", "launcher/Cargo.toml")) {
-            $text = Get-Content -Raw $manifest
-            if ($text -notmatch '(?m)^license(\.workspace)?\s*=') {
-              throw "${manifest}: missing license field"
-            }
-          }
-
-      - name: Run workspace tests (loopback only, no external SDK DLLs)
+      - name: Run hook tests
         shell: pwsh
-        run: cargo test --workspace --locked
+        run: cargo test --locked -p peerparty_hook
 
-      - name: Check non-test launcher warnings (dead_code, unused_imports)
+  win-test-launcher:
+    name: Windows Tests (launcher)
+    needs: changes
+    if: needs.changes.outputs.test_launcher == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Exclude workspace and Cargo from Windows Defender
+        shell: pwsh
+        run: |
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $cargoHome, $rustupHome, $env:RUNNER_TEMP -ErrorAction SilentlyContinue
+
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $channel = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          for ($i = 1; $i -le 3; $i++) {
+            rustup toolchain install $channel --profile minimal --no-self-update
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($i -eq 3) { throw "rustup toolchain install failed" }
+            Start-Sleep -Seconds ($i * 5)
+          }
+          "RUSTUP_TOOLCHAIN=$channel" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-win-dev-launcher
+          cache-workspace-crates: true
+
+      - name: Run launcher tests
         shell: pwsh
         env:
           PEERPARTY_HOOKS: none
-        run: cargo rustc --locked -p peerparty --bin peerparty -- -D dead_code -D unused_imports
+        run: cargo test --locked -p peerparty
 
-      - name: Build launcher and embedded x64/x86 hooks
+  win-build-hook-x64:
+    name: Windows Hook Build (x64)
+    needs: changes
+    if: needs.changes.outputs.win_build == 'true' && needs.changes.outputs.hooks_cached != 'true'
+    runs-on: windows-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Exclude workspace and Cargo from Windows Defender
         shell: pwsh
-        run: cargo build --profile testexe --locked -p peerparty
+        run: |
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $cargoHome, $rustupHome, $env:RUNNER_TEMP -ErrorAction SilentlyContinue
 
-      - name: Verify static CRT and DLL search safety
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Install pinned Rust toolchain
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $exe = "target/testexe/peerparty.exe"
-          if (-not (Test-Path $exe)) { throw "Expected binary not found at $exe" }
+          $channel = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          for ($i = 1; $i -le 3; $i++) {
+            rustup toolchain install $channel --profile minimal --no-self-update
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($i -eq 3) { throw "rustup toolchain install failed" }
+            Start-Sleep -Seconds ($i * 5)
+          }
+          "RUSTUP_TOOLCHAIN=$channel" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-          $bytes = [IO.File]::ReadAllBytes((Resolve-Path $exe))
-          $ascii = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
-          if ($ascii -match "vcruntime140\.dll") {
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-win-testexe-hook-x64
+          cache-workspace-crates: true
+
+      - name: Build and verify x64 hook DLL
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo build --profile testexe --locked -p peerparty_hook --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw "x64 hook build failed" }
+          $dll = "target/x86_64-pc-windows-msvc/testexe/peerparty_hook.dll"
+          $latin = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes((Resolve-Path $dll)))
+          if ($latin -match "vcruntime140\.dll") {
+            throw "peerparty_hook64.dll imports vcruntime140.dll; static CRT flag did not apply"
+          }
+          New-Item -ItemType Directory -Force "hook-out" | Out-Null
+          Copy-Item $dll "hook-out/peerparty_hook64.dll"
+
+      - name: Upload x64 hook DLL
+        uses: actions/upload-artifact@v6
+        with:
+          name: ci-hook-x64
+          path: hook-out/peerparty_hook64.dll
+          retention-days: 1
+          if-no-files-found: error
+
+  win-build-hook-x86:
+    name: Windows Hook Build (x86)
+    needs: changes
+    if: needs.changes.outputs.win_build == 'true' && needs.changes.outputs.hooks_cached != 'true'
+    runs-on: windows-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Exclude workspace and Cargo from Windows Defender
+        shell: pwsh
+        run: |
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $cargoHome, $rustupHome, $env:RUNNER_TEMP -ErrorAction SilentlyContinue
+
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Install pinned Rust toolchain (with i686 target)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $channel = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          for ($i = 1; $i -le 3; $i++) {
+            rustup toolchain install $channel --profile minimal --target i686-pc-windows-msvc --no-self-update
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($i -eq 3) { throw "rustup toolchain install failed" }
+            Start-Sleep -Seconds ($i * 5)
+          }
+          "RUSTUP_TOOLCHAIN=$channel" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-win-testexe-hook-x86
+          cache-workspace-crates: true
+
+      - name: Build and verify x86 hook DLL
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo build --profile testexe --locked -p peerparty_hook --target i686-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw "x86 hook build failed" }
+          $dll = "target/i686-pc-windows-msvc/testexe/peerparty_hook.dll"
+          $latin = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes((Resolve-Path $dll)))
+          if ($latin -match "vcruntime140\.dll") {
+            throw "peerparty_hook32.dll imports vcruntime140.dll; static CRT flag did not apply"
+          }
+          New-Item -ItemType Directory -Force "hook-out" | Out-Null
+          Copy-Item $dll "hook-out/peerparty_hook32.dll"
+
+      - name: Upload x86 hook DLL
+        uses: actions/upload-artifact@v6
+        with:
+          name: ci-hook-x86
+          path: hook-out/peerparty_hook32.dll
+          retention-days: 1
+          if-no-files-found: error
+
+  win-build-launcher:
+    name: Windows Build (peerparty.exe)
+    needs: [changes, win-build-hook-x64, win-build-hook-x86]
+    if: >-
+      always() &&
+      needs.changes.result == 'success' &&
+      needs.changes.outputs.win_build == 'true' &&
+      !contains(fromJSON('["failure", "cancelled"]'), needs.win-build-hook-x64.result) &&
+      !contains(fromJSON('["failure", "cancelled"]'), needs.win-build-hook-x86.result)
+    runs-on: windows-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Exclude workspace and Cargo from Windows Defender
+        shell: pwsh
+        run: |
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $cargoHome, $rustupHome, $env:RUNNER_TEMP -ErrorAction SilentlyContinue
+
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Restore cached hook DLLs
+        id: restore_hooks
+        if: needs.changes.outputs.hooks_cached == 'true'
+        uses: actions/cache/restore@v5
+        with:
+          path: hook-dlls
+          key: ci-hooks-testexe-v1-${{ needs.changes.outputs.hook_hash }}
+
+      - name: Download freshly built x64 hook DLL
+        if: needs.changes.outputs.hooks_cached != 'true'
+        uses: actions/download-artifact@v7
+        with:
+          name: ci-hook-x64
+          path: hook-dlls
+
+      - name: Download freshly built x86 hook DLL
+        if: needs.changes.outputs.hooks_cached != 'true'
+        uses: actions/download-artifact@v7
+        with:
+          name: ci-hook-x86
+          path: hook-dlls
+
+      - name: Save hook DLLs to content-addressed cache
+        if: needs.changes.outputs.hooks_cached != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v5
+        with:
+          path: hook-dlls
+          key: ci-hooks-testexe-v1-${{ needs.changes.outputs.hook_hash }}
+
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $channel = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $haveHooks = (Test-Path "hook-dlls/peerparty_hook64.dll") -and (Test-Path "hook-dlls/peerparty_hook32.dll")
+          $targetArgs = if ($haveHooks) { @() } else { @("--target", "i686-pc-windows-msvc") }
+          for ($i = 1; $i -le 3; $i++) {
+            rustup toolchain install $channel --profile minimal @targetArgs --no-self-update
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($i -eq 3) { throw "rustup toolchain install failed" }
+            Start-Sleep -Seconds ($i * 5)
+          }
+          "RUSTUP_TOOLCHAIN=$channel" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          if ($haveHooks) {
+            $dir = (Resolve-Path "hook-dlls").Path
+            "PEERPARTY_HOOK_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "Using prebuilt hook DLLs from $dir"
+          } else {
+            Write-Warning "Hook DLL cache miss at restore time; falling back to in-job hook compilation."
+          }
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-win-testexe-launcher
+          cache-workspace-crates: true
+
+      - name: Build launcher (with non-test warning check)
+        shell: pwsh
+        run: cargo rustc --profile testexe --locked -p peerparty --bin peerparty -- -D dead_code -D unused_imports
+
+      - name: Verify embedded hooks, static CRT, and DLL search safety
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $exe = (Resolve-Path "target/testexe/peerparty.exe").Path
+          $exeBytes = [IO.File]::ReadAllBytes($exe)
+          $latin = [Text.Encoding]::GetEncoding(28591).GetString($exeBytes)
+          if ($latin -match "vcruntime140\.dll") {
             throw "peerparty.exe imports vcruntime140.dll; static CRT flag did not apply"
+          }
+
+          $hook64 = if (Test-Path "hook-dlls/peerparty_hook64.dll") { "hook-dlls/peerparty_hook64.dll" } else { "target/hook/x86_64-pc-windows-msvc/testexe/peerparty_hook.dll" }
+          $hook32 = if (Test-Path "hook-dlls/peerparty_hook32.dll") { "hook-dlls/peerparty_hook32.dll" } else { "target/hook/i686-pc-windows-msvc/testexe/peerparty_hook.dll" }
+          foreach ($entry in @(@("PPHK64", $hook64, "64-bit"), @("PPHK32", $hook32, "32-bit"))) {
+            $want = (Get-Item $entry[1]).Length
+            if ($want -le 0) { throw "$($entry[2]) hook DLL is empty" }
+            $found = $false
+            foreach ($m in [regex]::Matches($latin, [regex]::Escape($entry[0] + [char]0 + [char]0))) {
+              if ($m.Index + 16 -le $exeBytes.Length -and [BitConverter]::ToUInt64($exeBytes, $m.Index + 8) -eq $want) {
+                $found = $true
+              }
+            }
+            if (-not $found) { throw "Embedded $($entry[2]) hook DLL header check failed" }
           }
 
           powershell -NoProfile -ExecutionPolicy Bypass -File tools/dll-search-check.ps1 -Exe $exe -NoWindow
           if ($LASTEXITCODE -ne 0) { throw "dll-search-check.ps1 failed" }
 
       - name: Upload peerparty.exe build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: peerparty-exe
           path: target/testexe/peerparty.exe
           retention-days: 14
           if-no-files-found: error
 
-  check-linux:
-    name: Build & Test (Linux / SteamOS)
+  linux-test-core:
+    name: Linux Tests (core & protocol)
+    needs: changes
+    if: needs.changes.outputs.test_core == 'true'
     runs-on: ubuntu-22.04
+    timeout-minutes: 15
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
+
+      - name: Install pinned Rust toolchain
+        run: |
+          CHANNEL=$(sed -n 's/^channel *= *"\([^"]*\)"/\1/p' rust-toolchain.toml)
+          for i in 1 2 3; do
+            rustup toolchain install "$CHANNEL" --profile minimal --no-self-update && break
+            [ "$i" -eq 3 ] && exit 1
+            sleep $((i * 5))
+          done
+          echo "RUSTUP_TOOLCHAIN=$CHANNEL" >> "$GITHUB_ENV"
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-linux-dev-core
+          cache-workspace-crates: true
+
+      - name: Run core and protocol tests
+        run: cargo test --locked -p peerparty_core -p peerparty_protocol
+
+  linux-test-launcher:
+    name: Linux Tests (launcher)
+    needs: changes
+    if: needs.changes.outputs.test_launcher == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
 
       - name: Install Linux GUI build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 \
             pkg-config libgtk-3-dev libx11-dev libxrandr-dev libxi-dev \
             libxcursor-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev
 
       - name: Install pinned Rust toolchain
-        run: rustup show
+        run: |
+          CHANNEL=$(sed -n 's/^channel *= *"\([^"]*\)"/\1/p' rust-toolchain.toml)
+          for i in 1 2 3; do
+            rustup toolchain install "$CHANNEL" --profile minimal --no-self-update && break
+            [ "$i" -eq 3 ] && exit 1
+            sleep $((i * 5))
+          done
+          echo "RUSTUP_TOOLCHAIN=$CHANNEL" >> "$GITHUB_ENV"
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-linux-dev-launcher
+          cache-workspace-crates: true
 
-      - name: Run Linux workspace tests
+      - name: Run launcher tests
         env:
           PEERPARTY_HOOKS: none
-        run: cargo test --locked -p peerparty_core -p peerparty_protocol -p peerparty
+        run: cargo test --locked -p peerparty
 
-      - name: Check non-test Linux launcher warnings (dead_code, unused_imports)
+  linux-build:
+    name: Linux Build (SteamOS / x86_64)
+    needs: changes
+    if: needs.changes.outputs.linux_build == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Install Linux GUI build dependencies
+        run: |
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 \
+            pkg-config libgtk-3-dev libx11-dev libxrandr-dev libxi-dev \
+            libxcursor-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+
+      - name: Install pinned Rust toolchain
+        run: |
+          CHANNEL=$(sed -n 's/^channel *= *"\([^"]*\)"/\1/p' rust-toolchain.toml)
+          for i in 1 2 3; do
+            rustup toolchain install "$CHANNEL" --profile minimal --no-self-update && break
+            [ "$i" -eq 3 ] && exit 1
+            sleep $((i * 5))
+          done
+          echo "RUSTUP_TOOLCHAIN=$CHANNEL" >> "$GITHUB_ENV"
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-linux-testexe-launcher
+          cache-workspace-crates: true
+
+      - name: Build Linux / SteamOS launcher (with non-test warning check)
         env:
           PEERPARTY_HOOKS: none
-        run: cargo rustc --locked -p peerparty --bin peerparty -- -D dead_code -D unused_imports
+        run: cargo rustc --profile testexe --locked -p peerparty --bin peerparty -- -D dead_code -D unused_imports
 
-      - name: Build Linux / SteamOS launcher
-        env:
-          PEERPARTY_HOOKS: none
-        run: cargo build --profile testexe --locked -p peerparty
+      - name: Verify Linux ELF binary
+        run: |
+          python3 - << 'EOF'
+          import pathlib
+          elf = pathlib.Path("target/testexe/peerparty").read_bytes()[:4]
+          assert elf == b"\x7fELF", f"Expected ELF binary, got {elf!r}"
+          print("Verified Linux ELF binary.")
+          EOF
 
       - name: Upload Linux launcher build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: peerparty-linux-x86_64
           path: target/testexe/peerparty
           retention-days: 14
           if-no-files-found: error
+
+  check:
+    name: Build & Test
+    needs:
+      - changes
+      - win-test-core
+      - win-test-hook
+      - win-test-launcher
+      - win-build-hook-x64
+      - win-build-hook-x86
+      - win-build-launcher
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Verify Windows CI gate
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          python3 - << 'EOF'
+          import json, os, sys
+
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          bad = []
+          for name, info in needs.items():
+              res = info.get("result", "unknown")
+              print(f"  {name}: {res}")
+              if name == "changes" and res != "success":
+                  bad.append((name, res))
+              elif res not in ("success", "skipped"):
+                  bad.append((name, res))
+          if bad:
+              sys.exit(f"Windows CI gate failed: {bad}")
+          print("All required Windows checks passed.")
+          EOF
+
+  check-linux:
+    name: Build & Test (Linux / SteamOS)
+    needs:
+      - changes
+      - linux-test-core
+      - linux-test-launcher
+      - linux-build
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Verify Linux CI gate
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          python3 - << 'EOF'
+          import json, os, sys
+
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          bad = []
+          for name, info in needs.items():
+              res = info.get("result", "unknown")
+              print(f"  {name}: {res}")
+              if name == "changes" and res != "success":
+                  bad.append((name, res))
+              elif res not in ("success", "skipped"):
+                  bad.append((name, res))
+          if bad:
+              sys.exit(f"Linux CI gate failed: {bad}")
+          print("All required Linux checks passed.")
+          EOF

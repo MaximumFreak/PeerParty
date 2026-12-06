@@ -856,21 +856,34 @@ mod tests {
             eprintln!("no Direct3D 9Ex device: skipped");
             return;
         };
+        // Wait for the initial ColorFill to retire before StretchRect reads the back
+        // buffer; on software/WARP adapters a cross-device shared surface can otherwise
+        // still read black on the very first published frame.
+        wait_idle(dev);
         let (_map, name) = ct::session_ring();
         cap::configure(true, Some(&name), None);
-        let p = until_published(dev);
-        let (handle, luid) = {
-            let g = crate::sys::lock(&CAPTURE);
-            let c = g.as_ref().unwrap();
-            let Way::Shared { ring, .. } = &c.way else { panic!("a 9Ex device shares") };
-            let start = std::time::Instant::now();
-            while ring.content_done() < p.ready && start.elapsed().as_secs() < 5 {
-                std::thread::yield_now();
+        let start = std::time::Instant::now();
+        let got = loop {
+            let p = until_published(dev);
+            let (handle, luid) = {
+                let g = crate::sys::lock(&CAPTURE);
+                let c = g.as_ref().unwrap();
+                let Way::Shared { ring, .. } = &c.way else { panic!("a 9Ex device shares") };
+                let wait = std::time::Instant::now();
+                while ring.content_done() < p.ready && wait.elapsed().as_secs() < 5 {
+                    std::thread::yield_now();
+                }
+                assert!(ring.content_done() >= p.ready, "the content fence got there");
+                (ring.handle(p.slot), adapter_luid(dev))
+            };
+            let px = middle(handle, luid);
+            if px == 0x00ff00 || start.elapsed().as_secs() >= 5 {
+                break px;
             }
-            assert!(ring.content_done() >= p.ready, "the content fence got there");
-            (ring.handle(p.slot), adapter_luid(dev))
+            wait_idle(dev);
+            std::thread::sleep(std::time::Duration::from_millis(10));
         };
-        assert_eq!(middle(handle, luid), 0x00ff00, "green arrived");
+        assert_eq!(got, 0x00ff00, "green arrived");
         cap::configure(false, None, None);
         release_all();
         release(dev);
@@ -886,6 +899,7 @@ mod tests {
             eprintln!("no Direct3D 9 device: skipped");
             return;
         };
+        wait_idle(dev);
         let (_map, name) = ct::session_ring();
         cap::configure(true, Some(&name), None);
         let p = until_published(dev);

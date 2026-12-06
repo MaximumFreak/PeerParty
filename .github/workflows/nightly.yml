@@ -20,8 +20,11 @@ jobs:
   check:
     name: Check if Nightly Needs Update
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       should_build: ${{ steps.check.outputs.should_build }}
+      hook_hash: ${{ steps.meta.outputs.hook_hash }}
+      hooks_cached: ${{ steps.hook_cache.outputs.cache-hit == 'true' }}
     steps:
       - name: Compare main HEAD against nightly tag
         id: check
@@ -46,24 +49,261 @@ jobs:
             echo "New commit on main; building nightly."
           fi
 
+      - name: Check out repository
+        if: steps.check.outputs.should_build == 'true'
+        uses: actions/checkout@v6
+
+      - name: Compute hook cache key
+        id: meta
+        if: steps.check.outputs.should_build == 'true'
+        env:
+          HOOK_HASH: ${{ hashFiles('hook/src/**', 'hook/build.rs', 'hook/Cargo.toml', 'core/src/**', 'core/Cargo.toml', 'protocol/src/**', 'protocol/Cargo.toml', 'vendor/**', 'Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'rust-toolchain.toml') }}
+        run: echo "hook_hash=$HOOK_HASH" >> "$GITHUB_OUTPUT"
+
+      - name: Check nightly hook DLL cache
+        id: hook_cache
+        if: steps.check.outputs.should_build == 'true'
+        uses: actions/cache/restore@v5
+        with:
+          path: hook-dlls
+          key: nightly-hooks-testexe-v1-${{ steps.meta.outputs.hook_hash }}
+          lookup-only: true
+
+  build-hook-x64:
+    name: Nightly Windows Hook (x64)
+    needs: check
+    if: needs.check.outputs.should_build == 'true' && needs.check.outputs.hooks_cached != 'true'
+    runs-on: windows-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Exclude workspace and Cargo from Windows Defender
+        shell: pwsh
+        run: |
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $cargoHome, $rustupHome, $env:RUNNER_TEMP -ErrorAction SilentlyContinue
+
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $channel = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          for ($i = 1; $i -le 3; $i++) {
+            rustup toolchain install $channel --profile minimal --no-self-update
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($i -eq 3) { throw "rustup toolchain install failed" }
+            Start-Sleep -Seconds ($i * 5)
+          }
+          "RUSTUP_TOOLCHAIN=$channel" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: nightly-win-testexe-hook-x64
+          cache-workspace-crates: true
+
+      - name: Build x64 hook DLL (testexe profile)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $workspace = (Get-Location).Path
+          $target = Join-Path $workspace "target"
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+
+          $flags = @(
+            "--remap-path-prefix=$env:USERPROFILE=~",
+            "--remap-path-prefix=$cargoHome=~/.cargo",
+            "--remap-path-prefix=$rustupHome=~/.rustup",
+            "--remap-path-prefix=$target=target",
+            "--remap-path-prefix=$workspace=.",
+            "-Clink-arg=/PDBALTPATH:%_PDB%",
+            "-Ctarget-feature=+crt-static",
+            "-Cforce-frame-pointers=yes"
+          )
+          $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
+
+          cargo build --profile testexe --locked -p peerparty_hook --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw "x64 hook build failed" }
+
+          $dll = (Resolve-Path "target/x86_64-pc-windows-msvc/testexe/peerparty_hook.dll").Path
+          $latin = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($dll))
+          if ($latin -match "vcruntime140\.dll") {
+            throw "peerparty_hook64.dll imports vcruntime140.dll; static CRT flag did not apply"
+          }
+          New-Item -ItemType Directory -Force "hook-out" | Out-Null
+          Copy-Item $dll "hook-out/peerparty_hook64.dll"
+
+      - name: Upload x64 hook DLL
+        uses: actions/upload-artifact@v6
+        with:
+          name: nightly-hook-x64
+          path: hook-out/peerparty_hook64.dll
+          retention-days: 1
+          if-no-files-found: error
+
+  build-hook-x86:
+    name: Nightly Windows Hook (x86)
+    needs: check
+    if: needs.check.outputs.should_build == 'true' && needs.check.outputs.hooks_cached != 'true'
+    runs-on: windows-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Exclude workspace and Cargo from Windows Defender
+        shell: pwsh
+        run: |
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $cargoHome, $rustupHome, $env:RUNNER_TEMP -ErrorAction SilentlyContinue
+
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Install pinned Rust toolchain (with i686 target)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $channel = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          for ($i = 1; $i -le 3; $i++) {
+            rustup toolchain install $channel --profile minimal --target i686-pc-windows-msvc --no-self-update
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($i -eq 3) { throw "rustup toolchain install failed" }
+            Start-Sleep -Seconds ($i * 5)
+          }
+          "RUSTUP_TOOLCHAIN=$channel" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: nightly-win-testexe-hook-x86
+          cache-workspace-crates: true
+
+      - name: Build x86 hook DLL (testexe profile)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $workspace = (Get-Location).Path
+          $target = Join-Path $workspace "target"
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+
+          $flags = @(
+            "--remap-path-prefix=$env:USERPROFILE=~",
+            "--remap-path-prefix=$cargoHome=~/.cargo",
+            "--remap-path-prefix=$rustupHome=~/.rustup",
+            "--remap-path-prefix=$target=target",
+            "--remap-path-prefix=$workspace=.",
+            "-Clink-arg=/PDBALTPATH:%_PDB%",
+            "-Ctarget-feature=+crt-static",
+            "-Cforce-frame-pointers=yes"
+          )
+          $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
+
+          cargo build --profile testexe --locked -p peerparty_hook --target i686-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw "x86 hook build failed" }
+
+          $dll = (Resolve-Path "target/i686-pc-windows-msvc/testexe/peerparty_hook.dll").Path
+          $latin = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($dll))
+          if ($latin -match "vcruntime140\.dll") {
+            throw "peerparty_hook32.dll imports vcruntime140.dll; static CRT flag did not apply"
+          }
+          New-Item -ItemType Directory -Force "hook-out" | Out-Null
+          Copy-Item $dll "hook-out/peerparty_hook32.dll"
+
+      - name: Upload x86 hook DLL
+        uses: actions/upload-artifact@v6
+        with:
+          name: nightly-hook-x86
+          path: hook-out/peerparty_hook32.dll
+          retention-days: 1
+          if-no-files-found: error
+
   build-windows:
     name: Nightly Windows (peerparty.exe)
-    needs: check
-    if: needs.check.outputs.should_build == 'true'
+    needs: [check, build-hook-x64, build-hook-x86]
+    if: >-
+      always() &&
+      needs.check.result == 'success' &&
+      needs.check.outputs.should_build == 'true' &&
+      !contains(fromJSON('["failure", "cancelled"]'), needs.build-hook-x64.result) &&
+      !contains(fromJSON('["failure", "cancelled"]'), needs.build-hook-x86.result)
     runs-on: windows-latest
+    timeout-minutes: 15
     outputs:
       sha256: ${{ steps.verify.outputs.sha256 }}
 
     steps:
+      - name: Exclude workspace and Cargo from Windows Defender
+        shell: pwsh
+        run: |
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $cargoHome, $rustupHome, $env:RUNNER_TEMP -ErrorAction SilentlyContinue
+
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
+
+      - name: Restore cached nightly hook DLLs
+        if: needs.check.outputs.hooks_cached == 'true'
+        uses: actions/cache/restore@v5
+        with:
+          path: hook-dlls
+          key: nightly-hooks-testexe-v1-${{ needs.check.outputs.hook_hash }}
+
+      - name: Download freshly built x64 hook DLL
+        if: needs.check.outputs.hooks_cached != 'true'
+        uses: actions/download-artifact@v7
+        with:
+          name: nightly-hook-x64
+          path: hook-dlls
+
+      - name: Download freshly built x86 hook DLL
+        if: needs.check.outputs.hooks_cached != 'true'
+        uses: actions/download-artifact@v7
+        with:
+          name: nightly-hook-x86
+          path: hook-dlls
+
+      - name: Save nightly hook DLLs to cache
+        if: needs.check.outputs.hooks_cached != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v5
+        with:
+          path: hook-dlls
+          key: nightly-hooks-testexe-v1-${{ needs.check.outputs.hook_hash }}
 
       - name: Install pinned Rust toolchain
         shell: pwsh
-        run: rustup show
+        run: |
+          $ErrorActionPreference = "Stop"
+          $channel = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $haveHooks = (Test-Path "hook-dlls/peerparty_hook64.dll") -and (Test-Path "hook-dlls/peerparty_hook32.dll")
+          $targetArgs = if ($haveHooks) { @() } else { @("--target", "i686-pc-windows-msvc") }
+          for ($i = 1; $i -le 3; $i++) {
+            rustup toolchain install $channel --profile minimal @targetArgs --no-self-update
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($i -eq 3) { throw "rustup toolchain install failed" }
+            Start-Sleep -Seconds ($i * 5)
+          }
+          "RUSTUP_TOOLCHAIN=$channel" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          if ($haveHooks) {
+            $dir = (Resolve-Path "hook-dlls").Path
+            "PEERPARTY_HOOK_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "Using prebuilt hook DLLs from $dir"
+          } else {
+            Write-Warning "Hook DLL cache miss at restore time; falling back to in-job hook compilation."
+          }
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: nightly-win-testexe-launcher
+          cache-workspace-crates: true
 
       - name: Build Windows peerparty.exe (testexe profile)
         shell: pwsh
@@ -96,8 +336,8 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $exe = (Resolve-Path "target/testexe/peerparty.exe").Path
-          $hook64 = (Resolve-Path "target/hook/x86_64-pc-windows-msvc/testexe/peerparty_hook.dll").Path
-          $hook32 = (Resolve-Path "target/hook/i686-pc-windows-msvc/testexe/peerparty_hook.dll").Path
+          $hook64 = if (Test-Path "hook-dlls/peerparty_hook64.dll") { (Resolve-Path "hook-dlls/peerparty_hook64.dll").Path } else { (Resolve-Path "target/hook/x86_64-pc-windows-msvc/testexe/peerparty_hook.dll").Path }
+          $hook32 = if (Test-Path "hook-dlls/peerparty_hook32.dll") { (Resolve-Path "hook-dlls/peerparty_hook32.dll").Path } else { (Resolve-Path "target/hook/i686-pc-windows-msvc/testexe/peerparty_hook.dll").Path }
 
           foreach ($file in @($exe, $hook64, $hook32)) {
             $b = [IO.File]::ReadAllBytes($file)
@@ -131,7 +371,7 @@ jobs:
           "sha256=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Upload Windows nightly binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: nightly-windows
           path: dist-win/*
@@ -143,23 +383,34 @@ jobs:
     needs: check
     if: needs.check.outputs.should_build == 'true'
     runs-on: ubuntu-22.04
+    timeout-minutes: 15
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Install Linux GUI build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 \
             pkg-config libgtk-3-dev libx11-dev libxrandr-dev libxi-dev \
             libxcursor-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev
 
       - name: Install pinned Rust toolchain
-        run: rustup show
+        run: |
+          CHANNEL=$(sed -n 's/^channel *= *"\([^"]*\)"/\1/p' rust-toolchain.toml)
+          for i in 1 2 3; do
+            rustup toolchain install "$CHANNEL" --profile minimal --no-self-update && break
+            [ "$i" -eq 3 ] && exit 1
+            sleep $((i * 5))
+          done
+          echo "RUSTUP_TOOLCHAIN=$CHANNEL" >> "$GITHUB_ENV"
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: nightly-linux-testexe-launcher
+          cache-workspace-crates: true
 
       - name: Build Linux / SteamOS binary (testexe profile)
         env:
@@ -180,7 +431,7 @@ jobs:
           EOF
 
       - name: Upload Linux nightly binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: nightly-linux-bin
           path: target/testexe/peerparty
@@ -191,19 +442,20 @@ jobs:
     name: Package & Update Rolling Nightly Pre-release
     needs: [build-windows, build-linux]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Download Windows artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: nightly-windows
           path: release-assets
 
       - name: Download Linux binary
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: nightly-linux-bin
           path: linux-bin
