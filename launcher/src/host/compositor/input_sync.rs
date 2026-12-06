@@ -41,7 +41,7 @@ impl CompositorWindow {
                     display_changed = true;
                 }
             }
-            if display_changed && self.open_windows && self.reconcile_monitors(super::MonitorBounds::all()) {
+            if display_changed && self.open_windows && self.reconcile_monitors_info(super::MonitorBounds::all_info()) {
                 changed = true;
             }
             for m in 0..self.outputs.len() {
@@ -59,7 +59,7 @@ impl CompositorWindow {
         {
             if self.open_windows && self.last_monitor_poll.elapsed() >= std::time::Duration::from_secs(2) {
                 self.last_monitor_poll = std::time::Instant::now();
-                if self.reconcile_monitors(super::MonitorBounds::all()) {
+                if self.reconcile_monitors_info(super::MonitorBounds::all_info()) {
                     changed = true;
                 }
             }
