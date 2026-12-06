@@ -473,11 +473,27 @@ impl CompositorWindow {
         if self.shell_host_monitor.is_some_and(|m| m >= new_len) {
             self.shell_host_monitor = None;
         }
-        if self.stage_host_monitor.is_some_and(|m| m >= new_len) {
+        let stage_invalid = self.stage_host_monitor.is_some_and(|m| m >= new_len)
+            || self.stage_monitor.is_some_and(|m| m >= new_len)
+            || (self.stage_host_monitor.is_some() && self.stage_host_monitor == self.stage_monitor)
+            || (self.stage_host_monitor.is_some() != self.stage_monitor.is_some());
+        if stage_invalid {
+            let prev_stage_host = self.stage_host_monitor;
             self.stage_host_monitor = None;
-        }
-        if self.stage_monitor.is_some_and(|m| m >= new_len) {
-            self.stage_monitor = Some(0);
+            self.stage_monitor = None;
+            if let Some(hm) = prev_stage_host.filter(|&m| m < new_len) {
+                #[cfg(windows)]
+                if let Some(w) = self.outputs.get_mut(hm).and_then(Option::as_mut) {
+                    for i in 0..self.cached_surfaces.len().max(self.count) {
+                        w.set_surface(i, None, None);
+                    }
+                }
+                for owner in &mut self.pane_owner {
+                    if *owner == Some(hm) {
+                        *owner = None;
+                    }
+                }
+            }
         }
         // Reposition Monitor 0 if its bounds changed, and close/reopen any secondary output
         // that vanished or shifted onto a different physical monitor so no window is stranded.

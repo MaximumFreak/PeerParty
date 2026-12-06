@@ -68,6 +68,16 @@ pub fn parse_xft_dpi(rdb: &str) -> Option<u32> {
     None
 }
 
+/// Clamps a global X11 `Xft.dpi` value to a per-monitor logical DPI that fits `height`.
+/// Linux X11 / XWayland exposes only a single global `Xft.dpi` across all outputs, so
+/// without per-output clamping a docked 4K TV at 200% KDE scale (`192` DPI) leaks into
+/// a 1280x800 Steam Deck internal display's `MonitorBounds.dpi` and `InstanceSpec.dpi`.
+pub fn effective_output_dpi(global_dpi: u32, height: u32) -> u32 {
+    let max_scale = ((height as f32) / 640.0).clamp(1.0, 2.5);
+    let max_dpi = ((96.0 * max_scale).round() as u32).max(96);
+    global_dpi.min(max_dpi)
+}
+
 /// Derives logical DPI from desktop toolkit scale environment variables (`QT_SCALE_FACTOR`
 /// or `GDK_SCALE`), returning `None` when unset or invalid.
 pub fn env_scale_dpi(qt: Option<&str>, gdk: Option<&str>) -> Option<u32> {
@@ -432,7 +442,13 @@ mod xrandr {
                             .map_or(60, |m| xrr_mode_hz(m.dot_clock as u64, m.h_total, m.v_total));
                         let primary = oid == primary_out;
                         out_list.push(MonitorInfo {
-                            bounds: MonitorBounds { x: ci.x, y: ci.y, width: ci.width, height: ci.height, dpi: desktop_dpi },
+                            bounds: MonitorBounds {
+                                x: ci.x,
+                                y: ci.y,
+                                width: ci.width,
+                                height: ci.height,
+                                dpi: super::effective_output_dpi(desktop_dpi, ci.width.min(ci.height)),
+                            },
                             name,
                             refresh_hz: hz,
                             primary,
@@ -478,6 +494,11 @@ mod tests {
         assert_eq!(env_scale_dpi(Some("1.5"), None), Some(144));
         assert_eq!(env_scale_dpi(None, Some("2")), Some(192));
         assert_eq!(env_scale_dpi(Some("bad"), Some("0")), None);
+        assert_eq!(effective_output_dpi(192, 2160), 192, "4K TV keeps 200% KDE Xft.dpi");
+        assert_eq!(effective_output_dpi(192, 800), 120, "Steam Deck 1280x800 clamps leaked 200% Xft.dpi");
+        assert_eq!(effective_output_dpi(96, 800), 96, "100% DPI passes through unchanged");
+        assert_eq!(effective_output_dpi(144, 1080), 144, "1080p keeps 150% DPI");
+        assert_eq!(effective_output_dpi(288, 2160), 240, "ceiling caps at 2.5x (240 DPI)");
 
         // Mock docked Steam Deck: portrait internal eDP-1 + external 1080p HDMI-A-1 + disabled DP-1.
         let dir = std::env::temp_dir().join(format!("peerparty-drm-test-{}", std::process::id()));

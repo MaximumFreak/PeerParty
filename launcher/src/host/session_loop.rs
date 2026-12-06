@@ -715,8 +715,11 @@ impl SessionHost {
                 } else {
                     if self.shell_ui.is_visible() {
                         self.shell_ui.studio.set_slots(slots.clone());
-                        self.shell_ui.studio.active_monitor = self.shell_ui.studio.active_monitor.min(max_mon);
+                        let clamped_mon = self.shell_ui.studio.active_monitor.min(max_mon);
+                        self.shell_ui.studio.active_monitor = clamped_mon;
                         self.shell_ui.studio.sync_selected_to_monitor(mon_count);
+                        let host_mon = self.shell_monitor.unwrap_or(0).min(max_mon);
+                        c.set_stage_monitor_on(host_mon, (clamped_mon != host_mon).then_some(clamped_mon), &self.instances);
                         self.shell_ui.mark_dirty();
                     }
                     if self.layout_studio.active {
