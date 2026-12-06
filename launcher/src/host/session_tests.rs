@@ -394,3 +394,77 @@
         assert!(p1_after.buttons & pad::EAST != 0);
         assert!(p1_after.buttons & pad::NORTH == 0, "ended pane 2's pad is excluded");
     }
+
+    /// `other_monitor_has_unblocked_pinned_kbm()` only suppresses global low-level capture
+    /// on Windows (`WH_KEYBOARD_LL`); Unix X11 capture is already scoped per-monitor.
+    #[test]
+    fn other_monitor_has_unblocked_pinned_kbm_is_windows_only() {
+        let mut host = multi_monitor_session();
+        host.shell_ui.active = true;
+        host.shell_monitor = Some(0);
+        host.profiles[1].keyboard = crate::launch::KbmDeviceBinding::Pinned(42);
+        #[cfg(windows)]
+        assert!(host.other_monitor_has_unblocked_pinned_kbm(), "Windows skips global hook swallow for pinned KBM on Monitor 1");
+        #[cfg(not(windows))]
+        assert!(!host.other_monitor_has_unblocked_pinned_kbm(), "Unix X11 capture is monitor-scoped and must not suppress Monitor 0 capture");
+    }
+
+    /// `overlay_owns_mask()` sets independent per-monitor bits so simultaneous `ShellUi`
+    /// on Monitor 0 and a Compact Overlay on Monitor 1 (or standalone `LayoutStudio` on
+    /// Monitor 1) each hide the native OS cursor on their own monitor without double cursors.
+    #[test]
+    fn overlay_owns_mask_tracks_independent_monitors_and_hw_cursor() {
+        let mut host = multi_monitor_session();
+        host.shell_ui.active = true;
+        host.shell_monitor = Some(0);
+        host.panes[1].visible = true;
+
+        // Software cursor mode (Linux / fallback): both Monitor 0 (ShellUi) and Monitor 1 (Pane 1) hide native cursor.
+        assert_eq!(host.overlay_owns_mask(true, false), 0b11);
+        // Hardware shell cursor active with visible pointer: Monitor 0 uses OS cursor, Monitor 1 still hides it.
+        host.shell_ui.set_hardware_cursor(true, (0, 0));
+        assert!(host.shell_ui.pointer_visible());
+        assert_eq!(host.overlay_owns_mask(true, true), 0b10);
+        // Unfocused or under Game Bar: native cursor is never hidden.
+        assert_eq!(host.overlay_owns_mask(false, false), 0);
+        host.under_gamebar = true;
+        assert_eq!(host.overlay_owns_mask(true, false), 0);
+        host.under_gamebar = false;
+
+        // Standalone Layout Studio on Monitor 1 hides native cursor on Monitor 1 only.
+        host.shell_ui.active = false;
+        host.shell_monitor = None;
+        host.panes[1].visible = false;
+        host.layout_studio.active = true;
+        host.layout_studio.active_monitor = 1;
+        assert_eq!(host.overlay_owns_mask(true, false), 0b10);
+    }
+
+    /// Moving a pane with an open Compact Overlay across monitors clears the old monitor's
+    /// overlay owner and dirties the moved pane so it redraws on its new monitor.
+    #[test]
+    fn reconcile_pane_overlay_monitors_clears_stale_owner_on_cross_monitor_move() {
+        use peerparty_protocol::session::NormRect;
+        let mut host = multi_monitor_session();
+        host.panes[1].visible = true;
+        host.panes[1].render.dirty = false;
+        host.set_monitor_overlay_owner(1, Some(OverlayOwner::Pane(1)));
+
+        // Still on Monitor 1: ownership stays intact.
+        host.reconcile_pane_overlay_monitors();
+        assert_eq!(host.monitor_overlay_owner.get(1).copied().flatten(), Some(OverlayOwner::Pane(1)));
+        assert!(!host.panes[1].render.dirty);
+
+        // Move Pane 1 to Monitor 0 via layout update: Monitor 1 owner is cleared and Pane 1 marked dirty.
+        let mut s0 = PaneSlot::new(NormRect { x: 0, y: 0, w: 5_000, h: 10_000 });
+        s0.monitor = 0;
+        let mut s1 = PaneSlot::new(NormRect { x: 5_000, y: 0, w: 5_000, h: 10_000 });
+        s1.monitor = 0;
+        let mut s2 = PaneSlot::new(NormRect::FULL);
+        s2.monitor = 1;
+        host.compositor.as_mut().unwrap().set_layout(LayoutPreset::Slots(vec![s0, s1, s2]));
+
+        host.reconcile_pane_overlay_monitors();
+        assert_eq!(host.monitor_overlay_owner.get(1).copied().flatten(), None);
+        assert!(host.panes[1].render.dirty, "moved pane should redraw its Compact Overlay on Monitor 0");
+    }

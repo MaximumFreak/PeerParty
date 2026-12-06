@@ -291,12 +291,19 @@ impl SessionHost {
     /// monitor remains controllable via its monitor-scoped gamepad (and Esc/hotkey polling),
     /// while the blocked monitor's own panes stay isolated via `pane_blocked_by_ui`.
     pub(super) fn other_monitor_has_unblocked_pinned_kbm(&self) -> bool {
+        // Only Win32's global WH_KEYBOARD_LL/WH_MOUSE_LL hooks swallow WM_INPUT across
+        // monitors; Unix X11 capture is already scoped per-monitor via `set_capture_monitor`.
+        if !cfg!(windows) {
+            return false;
+        }
         let Some(c) = self.compositor.as_ref() else { return false };
         if c.monitors().len() <= 1 {
             return false;
         }
-        let ui_mon = if self.shell_active() {
+        let ui_mon = if self.shell_ui.is_visible() {
             Some(self.shell_monitor.unwrap_or(0))
+        } else if self.layout_studio.active {
+            Some(self.layout_studio.active_monitor.min(c.monitors().len().saturating_sub(1)))
         } else if self.panes.get(self.focus).is_some_and(|p| p.visible) {
             Some(c.pane_monitor(self.focus))
         } else {
@@ -518,7 +525,11 @@ impl SessionHost {
                 Rect { left: b.x, top: b.y, right: b.x.saturating_add(w), bottom: b.y.saturating_add(h) }
             };
             if self.shell_active() {
-                let mon = self.shell_monitor.unwrap_or(0);
+                let mon = if self.shell_ui.is_visible() {
+                    self.shell_monitor.unwrap_or(0)
+                } else {
+                    self.layout_studio.active_monitor
+                };
                 let b = c.monitors().get(mon).copied().unwrap_or_else(|| c.bounds());
                 self.gamebar.open(Some(to_rect(b)))
             } else {
@@ -824,6 +835,7 @@ impl SessionHost {
                     }
                 }
             }
+            self.reconcile_pane_overlay_monitors();
             self.redraw_all();
             self.close_hidden_overlays();
         }

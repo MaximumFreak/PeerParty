@@ -319,6 +319,55 @@ impl SessionHost {
         }
     }
 
+    /// Clears stale compositor overlay layers on monitors that previously owned a pane's
+    /// Compact Overlay (`OverlayOwner::Pane(i)`) when a layout change moves that pane to
+    /// another monitor (or hides it), and marks moved visible panes dirty so they redraw
+    /// on their new monitor.
+    pub(super) fn reconcile_pane_overlay_monitors(&mut self) {
+        let stale: Vec<(usize, Vec<usize>, bool)> = {
+            let Some(c) = self.compositor.as_ref() else { return };
+            let mon_count = c.monitors().len();
+            let mut out = Vec::new();
+            for (mon, slot) in self.monitor_overlay_owner.iter().enumerate() {
+                if let Some(OverlayOwner::Pane(pane_idx)) = *slot {
+                    let still_here = self.panes.get(pane_idx).is_some_and(|p| p.visible)
+                        && mon < mon_count
+                        && c.pane_monitor(pane_idx) == mon;
+                    if !still_here {
+                        let mut dirty_panes = vec![pane_idx];
+                        let mut another_open_here = false;
+                        for (k, p) in self.panes.iter().enumerate() {
+                            if p.visible && c.pane_monitor(k) == mon {
+                                another_open_here = true;
+                                dirty_panes.push(k);
+                            }
+                        }
+                        let should_clear = !another_open_here
+                            && !(self.shell_ui.is_visible() && self.shell_monitor == Some(mon))
+                            && !(self.layout_studio.active && self.layout_studio.active_monitor == mon);
+                        out.push((mon, dirty_panes, should_clear));
+                    }
+                }
+            }
+            out
+        };
+        for (mon, dirty_panes, should_clear) in stale {
+            if should_clear
+                && let Some(c) = self.compositor.as_ref()
+            {
+                c.clear_overlay_ui(mon);
+            }
+            self.set_monitor_overlay_owner(mon, None);
+            for pane_idx in dirty_panes {
+                if let Some(p) = self.panes.get_mut(pane_idx)
+                    && p.visible
+                {
+                    p.render.dirty = true;
+                }
+            }
+        }
+    }
+
     pub(super) fn save_prefs(&mut self) {
         self.saver.save(&self.key, &self.prefs);
         self.shell_ui.sync_prefs(&self.prefs);
@@ -341,9 +390,11 @@ impl SessionHost {
         let ppp = self.panes[i].render.ppp;
         let canvas = (self.panes[i].render.render.canvas.w, self.panes[i].render.render.canvas.h);
         let hotkeys = self.hotkeys();
-        // The PC's keyboard and mouse are the focused copy's (another copy's input was
-        // never taken: `update_capture`).
-        let taken = if i == self.focus { input::take() } else { Vec::new() };
+        // The PC's keyboard and mouse belong to the focused copy only when Unified Shell
+        // / Layout Studio is not active (otherwise `ShellUi` owns the shared input queue
+        // even if `self.focus` is on another monitor).
+        let kbm_owner = i == self.focus && !self.shell_active();
+        let taken = if kbm_owner { input::take() } else { Vec::new() };
         let shift = &mut self.nav.shift;
         let n = &mut self.panes[i].nav;
         let mut hook_esc = false;
@@ -438,7 +489,7 @@ impl SessionHost {
             n.pointer = true;
             events.insert(0, egui::Event::PointerMoved(n.cursor));
         }
-        if i == self.focus {
+        if kbm_owner {
             let keys_now = [down(VK_TAB as i32), down(VK_F3 as i32), down(VK_F1 as i32), down(VK_F2 as i32)];
             let (poll_back, poll_close) = poll_dismiss_keys(
                 hotkeys,
@@ -495,7 +546,7 @@ impl SessionHost {
     pub(super) fn frame_open(&mut self, i: usize) {
         self.panes[i].render.fonts();
         let Some(r) = self.pane_rect(i) else { return };
-        let pending = i == self.focus && input::pending();
+        let pending = i == self.focus && !self.shell_active() && input::pending();
         if pending && self.panes[i].render.last_frame.elapsed() < FRAME_GAP {
             // Soon: the loop wakes again when the gap is over.
             return;

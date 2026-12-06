@@ -13,6 +13,38 @@ impl SessionHost {
         })
     }
 
+    /// Bitmask of monitors whose native OS cursor should be hidden because an overlay
+    /// (`ShellUi`, standalone `LayoutStudio`, or a pane's Compact Overlay) renders its
+    /// own cursor on that monitor.
+    pub(super) fn overlay_owns_mask(&self, ours: bool, hw_shell_cursor: bool) -> u64 {
+        if !ours || self.under_gamebar {
+            return 0;
+        }
+        let Some(c) = self.compositor.as_ref() else { return 0 };
+        let mon_count = c.monitors().len();
+        let shell_visible = self.shell_ui.is_visible();
+        let shell_mon = self.shell_monitor.unwrap_or(0);
+        let mut mask = 0u64;
+        if shell_visible && (!hw_shell_cursor || !self.shell_ui.pointer_visible()) && shell_mon < 64 {
+            mask |= 1u64 << shell_mon;
+        }
+        if self.layout_studio.active {
+            let sm = self.layout_studio.active_monitor.min(mon_count.saturating_sub(1));
+            if sm < 64 {
+                mask |= 1u64 << sm;
+            }
+        }
+        for (i, pane) in self.panes.iter().enumerate() {
+            if pane.visible {
+                let pm = c.pane_monitor(i);
+                if (!shell_visible || pm != shell_mon) && pm < 64 {
+                    mask |= 1u64 << pm;
+                }
+            }
+        }
+        mask
+    }
+
     /// Keeps the real mouse in the focused pane while its game has locked its cursor (an
     /// aiming game), and hides the pointer while locked, while the focused overlay or
     /// Layout Studio owns the cursor (`WH_MOUSE_LL` anchors the system cursor while the
@@ -43,25 +75,25 @@ impl SessionHost {
         let fb = self.instances.get(f).and_then(|i| i.input.as_ref()).and_then(|b| b.cursor_channel()).and_then(|ch| ch.read_feedback());
         let cursor_bmp = self.instances.get(f).and_then(|i| i.input.as_ref()).and_then(|b| b.cursor_bitmap());
         let multi_mouse = self.multi_mouse_active();
+        let shell_visible = self.shell_ui.is_visible();
         let shell_on = self.shell_active();
         let shell_mon = self.shell_monitor.unwrap_or(0);
         let focus_blocked = self.pane_blocked_by_ui(f);
-        let Some(c) = self.compositor.as_mut() else { return };
-        let ours = front && c.hwnd() != 0 && desktop::in_front(std::process::id());
-        let hw_shell_cursor = cfg!(windows) && ours && shell_on && !self.under_gamebar && c.supports_gpu_overlay(shell_mon);
-        let shell_mon_bounds = hw_shell_cursor.then(|| {
-            let b = c.monitors().get(shell_mon).copied().unwrap_or_else(|| c.bounds());
-            (b.x, b.y, b.x.saturating_add(b.width as i32), b.y.saturating_add(b.height as i32))
-        });
+        let (ours, hw_shell_cursor, shell_mon_bounds) = {
+            let Some(c) = self.compositor.as_ref() else { return };
+            let ours = front && c.hwnd() != 0 && desktop::in_front(std::process::id());
+            let hw_shell_cursor = cfg!(windows) && ours && shell_visible && !self.under_gamebar && c.supports_gpu_overlay(shell_mon);
+            let shell_mon_bounds = hw_shell_cursor.then(|| {
+                let b = c.monitors().get(shell_mon).copied().unwrap_or_else(|| c.bounds());
+                (b.x, b.y, b.x.saturating_add(b.width as i32), b.y.saturating_add(b.height as i32))
+            });
+            (ours, hw_shell_cursor, shell_mon_bounds)
+        };
         input::set_hardware_cursor(hw_shell_cursor, shell_mon_bounds);
         let shell_ptr_visible = self.shell_ui.pointer_visible();
         let studio_on = self.layout_studio.active;
-        let overlay_mon = self.shell_monitor.or_else(|| studio_on.then_some(self.layout_studio.active_monitor));
-        let overlay_owns = if hw_shell_cursor {
-            !shell_ptr_visible
-        } else {
-            ours && (self.panes[f].visible || shell_on || studio_on) && !self.under_gamebar
-        };
+        let overlay_owns_mask = self.overlay_owns_mask(ours, hw_shell_cursor);
+        let Some(c) = self.compositor.as_mut() else { return };
         let active = ours && !focus_blocked && self.instances.get(f).is_some_and(|i| !i.gone);
         let (clipped, recentering, hidden_show, hidden_shape, shape, shape_gen, clip_norm) = match fb {
             Some((fb, sgen)) => (
@@ -89,7 +121,7 @@ impl SessionHost {
         let shape = if active && !self.kbm_off && !multi_mouse { shape } else { None };
         let game_hide = active && (multi_mouse || (!self.kbm_off && (hidden_show || hidden_shape || recentering)));
         let idle_hide = active && (self.kbm_off || focused_has_pad);
-        let pointer_changed = c.update_pointer(f, lock.then_some(f), clip_norm, overlay_mon, overlay_owns, game_hide, idle_hide, shape.unwrap_or(0), shape_gen, cursor_bmp);
+        let pointer_changed = c.update_pointer(f, lock.then_some(f), clip_norm, overlay_owns_mask, game_hide, idle_hide, shape.unwrap_or(0), shape_gen, cursor_bmp);
         c.set_shell_cursor_on(shell_mon, (hw_shell_cursor && shell_ptr_visible).then(|| self.shell_ui.cursor_icon()));
         if pointer_changed {
             let text = if lock {
