@@ -242,14 +242,14 @@ pub(super) fn step_snap(from: u16, to: u16, dir: i32, snap: bool) -> u16 {
 }
 
 /// Moves `pane`'s rectangle by `(mx, my)` normalized units, clamped inside the screen.
-pub(super) fn move_rect_by(slots: &[PaneSlot], pane: usize, start: NormRect, mx: i32, my: i32, snap: bool) -> NormRect {
+pub(super) fn move_rect_by(slots: &[PaneSlot], pane: usize, start: NormRect, mx: i32, my: i32, snap: bool, mon_count: usize) -> NormRect {
     let max_x = i32::from(NORM_SCALE - start.w);
     let max_y = i32::from(NORM_SCALE - start.h);
     let mut x = (i32::from(start.x) + mx).clamp(0, max_x) as u16;
     let mut y = (i32::from(start.y) + my).clamp(0, max_y) as u16;
     if snap {
-        let vx = peer_edges(slots, pane, Axis::Vertical);
-        let vy = peer_edges(slots, pane, Axis::Horizontal);
+        let vx = peer_edges(slots, pane, Axis::Vertical, mon_count);
+        let vy = peer_edges(slots, pane, Axis::Horizontal, mon_count);
         // Smaller snap radius for continuous analog movement so it doesn't feel sticky.
         let near = |v: u16, extra: &[u16]| -> Option<u16> {
             SNAP_STOPS.iter().chain(extra.iter()).copied().min_by_key(|&s| v.abs_diff(s)).filter(|&s| v.abs_diff(s) <= 90)
@@ -673,11 +673,11 @@ pub(super) fn hit_pane_edges_on(slots: &[PaneSlot], monitor: usize, mon_count: u
     None
 }
 
-pub(super) fn peer_edges(slots: &[PaneSlot], skip: usize, axis: Axis) -> Vec<u16> {
-    let skip_mon = slots.get(skip).map_or(0, |s| s.monitor);
+pub(super) fn peer_edges(slots: &[PaneSlot], skip: usize, axis: Axis, mon_count: usize) -> Vec<u16> {
+    let skip_mon = slots.get(skip).map_or(0, |s| slot_monitor(s, mon_count));
     let mut out = Vec::new();
     for (i, s) in slots.iter().enumerate() {
-        if i == skip || s.monitor != skip_mon {
+        if i == skip || slot_monitor(s, mon_count) != skip_mon {
             continue;
         }
         match axis {
@@ -694,11 +694,20 @@ pub(super) fn peer_edges(slots: &[PaneSlot], skip: usize, axis: Axis) -> Vec<u16
     out
 }
 
-pub(super) fn apply_resize_drag(slots: &[PaneSlot], pane: usize, start: NormRect, edges: Edges, delta: Vec2, screen: Vec2, snap: bool) -> NormRect {
+pub(super) fn apply_resize_drag(
+    slots: &[PaneSlot],
+    pane: usize,
+    start: NormRect,
+    edges: Edges,
+    delta: Vec2,
+    screen: Vec2,
+    snap: bool,
+    mon_count: usize,
+) -> NormRect {
     let dx = (delta.x / screen.x.max(1.0) * f32::from(NORM_SCALE)).round() as i32;
     let dy = (delta.y / screen.y.max(1.0) * f32::from(NORM_SCALE)).round() as i32;
-    let vx = peer_edges(slots, pane, Axis::Vertical);
-    let vy = peer_edges(slots, pane, Axis::Horizontal);
+    let vx = peer_edges(slots, pane, Axis::Vertical, mon_count);
+    let vy = peer_edges(slots, pane, Axis::Horizontal, mon_count);
     let mut x0 = i32::from(start.x);
     let mut x1 = i32::from(start.right());
     let mut y0 = i32::from(start.y);
@@ -724,7 +733,15 @@ pub(super) fn apply_resize_drag(slots: &[PaneSlot], pane: usize, start: NormRect
     NormRect::clamped(x0 as u16, y0 as u16, (x1 - x0) as u16, (y1 - y0) as u16)
 }
 
-pub(super) fn apply_move_drag(slots: &[PaneSlot], pane: usize, start: NormRect, delta: Vec2, screen: Vec2, snap: bool) -> NormRect {
+pub(super) fn apply_move_drag(
+    slots: &[PaneSlot],
+    pane: usize,
+    start: NormRect,
+    delta: Vec2,
+    screen: Vec2,
+    snap: bool,
+    mon_count: usize,
+) -> NormRect {
     let dx = (delta.x / screen.x.max(1.0) * f32::from(NORM_SCALE)).round() as i32;
     let dy = (delta.y / screen.y.max(1.0) * f32::from(NORM_SCALE)).round() as i32;
     let max_x = i32::from(NORM_SCALE - start.w);
@@ -732,8 +749,8 @@ pub(super) fn apply_move_drag(slots: &[PaneSlot], pane: usize, start: NormRect, 
     let mut x = (i32::from(start.x) + dx).clamp(0, max_x) as u16;
     let mut y = (i32::from(start.y) + dy).clamp(0, max_y) as u16;
     if snap {
-        let vx = peer_edges(slots, pane, Axis::Vertical);
-        let vy = peer_edges(slots, pane, Axis::Horizontal);
+        let vx = peer_edges(slots, pane, Axis::Vertical, mon_count);
+        let vy = peer_edges(slots, pane, Axis::Horizontal, mon_count);
         let sx = snap_value(x, &vx, true);
         if sx != x {
             x = sx.min(NORM_SCALE - start.w);
@@ -756,10 +773,17 @@ pub(super) fn apply_move_drag(slots: &[PaneSlot], pane: usize, start: NormRect, 
     NormRect::clamped(x, y, start.w, start.h)
 }
 
-pub(super) fn find_swap_target(slots: &[PaneSlot], dragging: usize, start_rect: NormRect, pt: Pos2, screen: Vec2) -> Option<usize> {
-    let drag_mon = slots.get(dragging).map_or(0, |s| s.monitor);
+pub(super) fn find_swap_target(
+    slots: &[PaneSlot],
+    dragging: usize,
+    start_rect: NormRect,
+    pt: Pos2,
+    screen: Vec2,
+    mon_count: usize,
+) -> Option<usize> {
+    let drag_mon = slots.get(dragging).map_or(0, |s| slot_monitor(s, mon_count));
     let drag_area = rect_area(start_rect);
-    let mut order: Vec<usize> = (0..slots.len()).filter(|&i| i != dragging && slots[i].monitor == drag_mon).collect();
+    let mut order: Vec<usize> = (0..slots.len()).filter(|&i| i != dragging && slot_monitor(&slots[i], mon_count) == drag_mon).collect();
     order.sort_by_key(|&i| (slots[i].z, i));
     order.into_iter().rev().find(|&i| {
         // A floating PiP pane dragged over the larger background pane it already sat on top

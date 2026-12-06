@@ -435,7 +435,7 @@ impl LayoutStudio {
                     }
                 }
                 Some(DragMode::Resize { pane, edges, start_rect, anchor, aspect }) if local_cursor != anchor => {
-                    let mut next_rect = apply_resize_drag(&self.slots, pane, start_rect, edges, local_cursor - anchor, canvas_size, snap_on);
+                    let mut next_rect = apply_resize_drag(&self.slots, pane, start_rect, edges, local_cursor - anchor, canvas_size, snap_on, mon_count);
                     if let Some(a) = aspect {
                         next_rect = keep_aspect(start_rect, next_rect, edges, a, info.screen);
                     }
@@ -447,9 +447,9 @@ impl LayoutStudio {
                     }
                 }
                 Some(DragMode::Move { pane, start_rect, anchor, pane_rect, .. }) if local_cursor != anchor => {
-                    let next_rect = apply_move_drag(&self.slots, pane, start_rect, local_cursor - anchor, canvas_size, snap_on);
+                    let next_rect = apply_move_drag(&self.slots, pane, start_rect, local_cursor - anchor, canvas_size, snap_on, mon_count);
                     self.slots[pane].keep_picture |= start_rect != pane_rect;
-                    let swap_target = find_swap_target(&self.slots, pane, start_rect, local_cursor, canvas_size);
+                    let swap_target = find_swap_target(&self.slots, pane, start_rect, local_cursor, canvas_size, mon_count);
                     if let Some(DragMode::Move { swap_target: st, .. }) = self.drag.as_mut() {
                         *st = swap_target;
                     }

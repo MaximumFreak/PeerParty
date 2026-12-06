@@ -226,7 +226,7 @@ impl LayoutStudio {
                         if mx != 0 || my != 0 {
                             bring_to_front(&mut self.slots, i, mon_count);
                             let cur = self.slots[i].rect;
-                            let next = move_rect_by(&self.slots, i, cur, mx, my, self.snap && !fine);
+                            let next = move_rect_by(&self.slots, i, cur, mx, my, self.snap && !fine, mon_count);
                             if next != cur {
                                 self.slots[i].rect = next;
                                 self.pad_moving = true;

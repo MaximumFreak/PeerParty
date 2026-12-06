@@ -286,16 +286,42 @@ fn pip_drag_moves_freely_without_swapping_into_background() {
     let mut slots = LayoutPreset::pip_slots(3);
     let screen = vec2(1920.0, 1080.0);
     // Dragging PiP pane 1 across the middle of fullscreen pane 0 does NOT swap with pane 0.
-    assert_eq!(find_swap_target(&slots, 1, slots[1].rect, pos2(960.0, 540.0), screen), None);
+    assert_eq!(find_swap_target(&slots, 1, slots[1].rect, pos2(960.0, 540.0), screen, 1), None);
     // Dragging PiP pane 1 directly onto PiP pane 2 DOES swap them.
     let p2_center = norm_to_egui(slots[2].rect, screen).center();
-    assert_eq!(find_swap_target(&slots, 1, slots[1].rect, p2_center, screen), Some(2));
+    assert_eq!(find_swap_target(&slots, 1, slots[1].rect, p2_center, screen, 1), Some(2));
     // Dragging fullscreen pane 0 onto PiP pane 1 DOES swap them, and clicking pane 0
     // never buries the enclosed PiP panes behind it.
     bring_to_front(&mut slots, 0, 1);
     assert!(slots[1].z > slots[0].z && slots[2].z > slots[0].z, "PiP panes stay above fullscreen background");
     let p1_center = norm_to_egui(slots[1].rect, screen).center();
-    assert_eq!(find_swap_target(&slots, 0, slots[0].rect, p1_center, screen), Some(1));
+    assert_eq!(find_swap_target(&slots, 0, slots[0].rect, p1_center, screen, 1), Some(1));
+}
+
+#[test]
+fn clamped_monitor_slots_snap_and_swap_on_shared_monitor() {
+    // 3-monitor saved layout opened on 2 monitors: pane 1 (monitor 1) and pane 2 (monitor 2)
+    // both clamp onto monitor index 1 and must snap to and swap with each other, while ignoring pane 0.
+    let mut s0 = PaneSlot::new(NormRect::clamped(1_234, 0, 2_000, 10_000));
+    s0.monitor = 0;
+    let mut s1 = PaneSlot::new(NormRect::clamped(0, 0, 4_200, 10_000));
+    s1.monitor = 1;
+    let mut s2 = PaneSlot::new(NormRect::clamped(6_000, 0, 4_000, 10_000));
+    s2.monitor = 2;
+    let slots = vec![s0, s1, s2];
+    let screen = vec2(1000.0, 1000.0);
+
+    let vx = peer_edges(&slots, 2, Axis::Vertical, 2);
+    assert!(vx.contains(&4_200), "clamped pane 2 must see pane 1's right edge: {vx:?}");
+    assert!(!vx.contains(&1_234), "pane 0 on monitor 0 must not leak into monitor 1's peer edges: {vx:?}");
+
+    // Dragging pane 2 near pane 1's right edge (x = 4_250 -> snaps to 4_200).
+    let moved = apply_move_drag(&slots, 2, slots[2].rect, vec2(-175.0, 0.0), screen, true, 2);
+    assert_eq!(moved.x, 4_200, "pane 2 snaps cleanly to clamped peer pane 1's edge");
+
+    // Dragging pane 2 onto pane 1's center finds pane 1 as swap target.
+    let p1_center = norm_to_egui(slots[1].rect, screen).center();
+    assert_eq!(find_swap_target(&slots, 2, slots[2].rect, p1_center, screen, 2), Some(1));
 }
 
 #[test]
