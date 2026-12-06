@@ -594,15 +594,27 @@ unsafe fn finish_window_restore(hwnd: HWND, st: &ShellState) {
             wp.showCmd = if want_max { SW_SHOWMAXIMIZED as u32 } else { SW_SHOWNORMAL as u32 };
         }
         if want_max {
-            // Set WS_MAXIMIZE directly in GWL_STYLE and position to the monitor's maximized
-            // work-area rect with SWP_NOREDRAW so WM_NCCALCSIZE strips the title bar on the
-            // very first frame and Windows never flashes a non-maximized border/titlebar.
+            // When restoring onto the same monitor the session ran on, set WS_MAXIMIZE
+            // directly in GWL_STYLE and position to its maximized work-area rect with
+            // SWP_NOREDRAW so WM_NCCALCSIZE strips the title bar on the very first frame
+            // and Windows never flashes a non-maximized border/titlebar. When `wp` targets
+            // a different monitor (e.g. `--monitor 2` back to Monitor 1), omit WS_MAXIMIZE
+            // and skip the same-monitor SetWindowPos so `SetWindowPlacement` transitions
+            // straight to SW_SHOWMAXIMIZED on the destination monitor (DWM transitions are
+            // already disabled by callers).
             let mut mi: windows_sys::Win32::Graphics::Gdi::MONITORINFO = unsafe { std::mem::zeroed() };
             mi.cbSize = std::mem::size_of::<windows_sys::Win32::Graphics::Gdi::MONITORINFO>() as u32;
             let hmon = unsafe { windows_sys::Win32::Graphics::Gdi::MonitorFromWindow(hwnd, windows_sys::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST) };
-            let got_mi = !hmon.is_null() && unsafe { windows_sys::Win32::Graphics::Gdi::GetMonitorInfoW(hmon, &mut mi) } != 0;
+            let target_rect = workspace_rect_to_screen(wp.rcNormalPosition);
+            let target_hmon = unsafe { windows_sys::Win32::Graphics::Gdi::MonitorFromRect(&target_rect, windows_sys::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST) };
+            let got_mi = !hmon.is_null() && hmon == target_hmon && unsafe { windows_sys::Win32::Graphics::Gdi::GetMonitorInfoW(hmon, &mut mi) } != 0;
+            let style = if got_mi {
+                WS_OVERLAPPEDWINDOW | WS_MAXIMIZE | WS_VISIBLE
+            } else {
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE
+            };
             unsafe {
-                SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_OVERLAPPEDWINDOW | WS_MAXIMIZE | WS_VISIBLE) as isize);
+                SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
             }
             if !couch {
                 extend_frame_for_shadow(hwnd, 1);
@@ -1785,7 +1797,8 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 // Restore desktop window chrome & placement (if morphed and not couch) without
                 // black flashes or DWM bounce animations.
                 if !couch && state.fullscreen_morphed.load(Ordering::Acquire) {
-                    let glide_target = *state.saved_screen_rect.lock().unwrap_or_else(|e| e.into_inner());
+                    let glide_target = (*state.saved_screen_rect.lock().unwrap_or_else(|e| e.into_inner()))
+                        .map(clamp_glide_target_to_surviving_monitor);
                     if let Some(dst) = glide_target {
                         // Paint warmed-up Library first while still borderless fullscreen so the
                         // glide starts on a live Library frame with zero black/stale flash.
@@ -2250,6 +2263,112 @@ mod tests {
         assert!(hid_after.is_null());
         assert_eq!(hid_flags, hidden);
     }
+
+    #[test]
+    fn clamp_restore_glide_rect_keeps_visible_window_and_rescues_unplugged_monitor() {
+        let mon = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let work = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
+
+        // Window snapped to Monitor 1's left edge with a 7 px DWM shadow overhang stays exact.
+        let snapped = RECT { left: -7, top: 0, right: 993, bottom: 640 };
+        let kept = clamp_restore_glide_rect(snapped, mon, work);
+        assert_eq!((kept.left, kept.top, kept.right, kept.bottom), (-7, 0, 993, 640));
+
+        // Window from an unplugged Monitor 2 (off-screen to the right) clamps onto Monitor 1's work area.
+        let vanished = RECT { left: 2100, top: 100, right: 3100, bottom: 740 };
+        let rescued = clamp_restore_glide_rect(vanished, mon, work);
+        assert_eq!((rescued.left, rescued.top, rescued.right, rescued.bottom), (920, 100, 1920, 740));
+
+        // Unplugged Monitor 2 window whose 7 px shadow grazed Monitor 1 is still rescued.
+        let grazed = RECT { left: 1913, top: 100, right: 2913, bottom: 740 };
+        let rescued_grazed = clamp_restore_glide_rect(grazed, mon, work);
+        assert_eq!((rescued_grazed.left, rescued_grazed.top, rescued_grazed.right, rescued_grazed.bottom), (920, 100, 1920, 740));
+
+        // Oversized window from an unplugged 4K display shrinks to fit a smaller surviving work area.
+        let small_mon = RECT { left: 0, top: 0, right: 1280, bottom: 720 };
+        let small_work = RECT { left: 0, top: 0, right: 1280, bottom: 680 };
+        let huge = RECT { left: 2000, top: 50, right: 4400, bottom: 1450 };
+        let shrunk = clamp_restore_glide_rect(huge, small_mon, small_work);
+        assert_eq!((shrunk.left, shrunk.top, shrunk.right, shrunk.bottom), (0, 0, 1280, 680));
+
+        // Negative-coordinate surviving monitor (left of primary) keeps visible windows and rescues vanished ones.
+        let left_mon = RECT { left: -1920, top: 0, right: 0, bottom: 1080 };
+        let left_work = RECT { left: -1920, top: 0, right: 0, bottom: 1040 };
+        let on_left = RECT { left: -1500, top: 80, right: -500, bottom: 720 };
+        let kept_left = clamp_restore_glide_rect(on_left, left_mon, left_work);
+        assert_eq!((kept_left.left, kept_left.top, kept_left.right, kept_left.bottom), (-1500, 80, -500, 720));
+        let off_far_left = RECT { left: -3500, top: 80, right: -2500, bottom: 720 };
+        let rescued_left = clamp_restore_glide_rect(off_far_left, left_mon, left_work);
+        assert_eq!((rescued_left.left, rescued_left.top, rescued_left.right, rescued_left.bottom), (-1920, 80, -920, 720));
+
+        // Degenerate/inverted work area never panics.
+        let bad_work = RECT { left: 100, top: 100, right: 100, bottom: 50 };
+        let safe = clamp_restore_glide_rect(vanished, mon, bad_work);
+        assert_eq!((safe.left, safe.top, safe.right, safe.bottom), (2100, 100, 3100, 740));
+    }
+}
+
+/// Converts a `WINDOWPLACEMENT::rcNormalPosition` (workspace coordinates, offset by the
+/// primary monitor's work-area origin when a top/left taskbar is docked) to screen coordinates.
+fn workspace_rect_to_screen(rc: RECT) -> RECT {
+    let hprim = unsafe {
+        windows_sys::Win32::Graphics::Gdi::MonitorFromPoint(
+            POINT { x: 0, y: 0 },
+            windows_sys::Win32::Graphics::Gdi::MONITOR_DEFAULTTOPRIMARY,
+        )
+    };
+    if hprim.is_null() {
+        return rc;
+    }
+    let mut mi: windows_sys::Win32::Graphics::Gdi::MONITORINFO = unsafe { std::mem::zeroed() };
+    mi.cbSize = std::mem::size_of::<windows_sys::Win32::Graphics::Gdi::MONITORINFO>() as u32;
+    if unsafe { windows_sys::Win32::Graphics::Gdi::GetMonitorInfoW(hprim, &mut mi) } == 0 {
+        return rc;
+    }
+    RECT {
+        left: rc.left.saturating_add(mi.rcWork.left),
+        top: rc.top.saturating_add(mi.rcWork.top),
+        right: rc.right.saturating_add(mi.rcWork.left),
+        bottom: rc.bottom.saturating_add(mi.rcWork.top),
+    }
+}
+
+/// Keeps a windowed restore-glide target on-screen when the launcher's original
+/// monitor was unplugged mid-session, while leaving windows still substantially
+/// visible on a surviving monitor untouched (preserving 7 px DWM shadow overhangs).
+fn clamp_restore_glide_rect(dst: RECT, monitor: RECT, work: RECT) -> RECT {
+    if work.right <= work.left || work.bottom <= work.top {
+        return dst;
+    }
+    let w = dst.right.saturating_sub(dst.left).max(1);
+    let h = dst.bottom.saturating_sub(dst.top).max(1);
+    let inter_w = dst.right.min(monitor.right).saturating_sub(dst.left.max(monitor.left)).max(0);
+    let inter_h = dst.bottom.min(monitor.bottom).saturating_sub(dst.top.max(monitor.top)).max(0);
+    let min_w = (w / 4).clamp(1, 120);
+    let min_h = (h / 4).clamp(1, 80);
+    if inter_w >= min_w && inter_h >= min_h {
+        return dst;
+    }
+    let work_w = work.right.saturating_sub(work.left).max(1);
+    let work_h = work.bottom.saturating_sub(work.top).max(1);
+    let cw = w.min(work_w);
+    let ch = h.min(work_h);
+    let left = dst.left.clamp(work.left, work.right.saturating_sub(cw).max(work.left));
+    let top = dst.top.clamp(work.top, work.bottom.saturating_sub(ch).max(work.top));
+    RECT { left, top, right: left.saturating_add(cw), bottom: top.saturating_add(ch) }
+}
+
+fn clamp_glide_target_to_surviving_monitor(dst: RECT) -> RECT {
+    let hmon = unsafe { windows_sys::Win32::Graphics::Gdi::MonitorFromRect(&dst, windows_sys::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST) };
+    if hmon.is_null() {
+        return dst;
+    }
+    let mut mi: windows_sys::Win32::Graphics::Gdi::MONITORINFO = unsafe { std::mem::zeroed() };
+    mi.cbSize = std::mem::size_of::<windows_sys::Win32::Graphics::Gdi::MONITORINFO>() as u32;
+    if unsafe { windows_sys::Win32::Graphics::Gdi::GetMonitorInfoW(hmon, &mut mi) } == 0 {
+        return dst;
+    }
+    clamp_restore_glide_rect(dst, mi.rcMonitor, mi.rcWork)
 }
 
 /// `SetWindowPos` flags for the early fullscreen morph: match `finish_window_restore`

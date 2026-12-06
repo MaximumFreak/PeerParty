@@ -107,6 +107,8 @@ pub struct CompositorWindow {
     /// `old_m -> Option<new_m>` remap table from the most recent `reconcile_monitors_with_names()`
     /// call so `SessionHost` can remap `shell_monitor`, `active_monitor`, and overlay owners.
     last_monitor_remap: Option<Vec<Option<usize>>>,
+    monitor_refresh_hz: Vec<u32>,
+    refresh_hz_changed: bool,
     #[cfg(windows)]
     outputs: Vec<Option<win::HostWindow>>,
     #[cfg(windows)]
@@ -117,10 +119,6 @@ pub struct CompositorWindow {
     pane_huds: Vec<Option<Arc<crate::host::gpu::PaneToast>>>,
     #[cfg(unix)]
     outputs: Vec<Option<crate::host::x11::LinuxWindow>>,
-    #[cfg(unix)]
-    monitor_refresh_hz: Vec<u32>,
-    #[cfg(unix)]
-    refresh_hz_changed: bool,
     #[cfg(unix)]
     cached_pixels: Vec<(Option<Arc<crate::host::ring::RingBlock>>, Option<Arc<crate::host::ring::PixelFrames>>)>,
     #[cfg(unix)]
@@ -168,6 +166,8 @@ impl CompositorWindow {
             stage_monitor: None,
             recreated_outputs: Vec::new(),
             last_monitor_remap: None,
+            monitor_refresh_hz: vec![60; n_mon],
+            refresh_hz_changed: false,
             #[cfg(windows)]
             outputs: (0..n_mon).map(|_| None).collect(),
             #[cfg(windows)]
@@ -178,10 +178,6 @@ impl CompositorWindow {
             pane_huds: Vec::new(),
             #[cfg(unix)]
             outputs: (0..n_mon).map(|_| None).collect(),
-            #[cfg(unix)]
-            monitor_refresh_hz: vec![60; n_mon],
-            #[cfg(unix)]
-            refresh_hz_changed: false,
             #[cfg(unix)]
             cached_pixels: Vec::new(),
             #[cfg(unix)]
@@ -416,9 +412,9 @@ impl CompositorWindow {
         c
     }
 
-    /// Seeds stable connector/device names (and Linux refresh rates) for the currently
-    /// tracked monitors from OS `MonitorInfo` so Monitor 0's anchor identity survives
-    /// dock/undock origin shifts and fractional VSync divisors pace to each display's Hz.
+    /// Seeds stable connector/device names and refresh rates for the currently tracked
+    /// monitors from OS `MonitorInfo` so Monitor 0's anchor identity survives dock/undock
+    /// origin shifts and per-display refresh rates stay accurate across in-place Hz switches.
     pub fn seed_monitor_names(&mut self, info: &[MonitorInfo]) {
         self.last_enumerated_names = self
             .last_enumerated_monitors
@@ -431,19 +427,16 @@ impl CompositorWindow {
                     .map(|m| m.name.clone())
             })
             .collect();
-        #[cfg(unix)]
-        {
-            self.monitor_refresh_hz = self
-                .last_enumerated_monitors
-                .iter()
-                .map(|b| {
-                    info.iter()
-                        .find(|m| m.bounds == *b)
-                        .or_else(|| info.iter().find(|m| m.bounds.x == b.x && m.bounds.y == b.y))
-                        .map_or(60, |m| m.refresh_hz.max(30))
-                })
-                .collect();
-        }
+        self.monitor_refresh_hz = self
+            .last_enumerated_monitors
+            .iter()
+            .map(|b| {
+                info.iter()
+                    .find(|m| m.bounds == *b)
+                    .or_else(|| info.iter().find(|m| m.bounds.x == b.x && m.bounds.y == b.y))
+                    .map_or(60, |m| m.refresh_hz.max(30))
+            })
+            .collect();
     }
 
     /// Opens an output window for monitor `0` and any secondary monitor currently hosting
@@ -628,13 +621,11 @@ impl CompositorWindow {
         }
         let fresh_bounds: Vec<MonitorBounds> = fresh.iter().map(|(b, _, _)| *b).collect();
         let fresh_names: Vec<Option<String>> = fresh.iter().map(|(_, n, _)| n.clone()).collect();
-        #[cfg(unix)]
         let fresh_hz: Vec<Option<u32>> = fresh.iter().map(|(_, _, hz)| *hz).collect();
         if fresh_bounds == self.last_enumerated_monitors {
             if fresh_names.iter().any(Option::is_some) {
                 self.last_enumerated_names = fresh_names;
             }
-            #[cfg(unix)]
             if fresh_hz.iter().any(Option::is_some) {
                 let next_hz: Vec<u32> = fresh_hz
                     .iter()
@@ -644,6 +635,7 @@ impl CompositorWindow {
                 if next_hz != self.monitor_refresh_hz {
                     self.monitor_refresh_hz = next_hz;
                     self.refresh_hz_changed = true;
+                    #[cfg(unix)]
                     for (m, win) in self.outputs.iter().enumerate() {
                         if let Some(w) = win {
                             w.set_refresh_hz(self.monitor_refresh_hz.get(m).copied().unwrap_or(60));
@@ -680,14 +672,11 @@ impl CompositorWindow {
         }
         self.last_enumerated_monitors = fresh_bounds.clone();
         self.last_enumerated_names = fresh_names;
-        #[cfg(unix)]
-        {
-            self.monitor_refresh_hz = fresh_hz
-                .iter()
-                .enumerate()
-                .map(|(i, hz)| hz.unwrap_or_else(|| self.monitor_refresh_hz.get(i).copied().unwrap_or(60)))
-                .collect();
-        }
+        self.monitor_refresh_hz = fresh_hz
+            .iter()
+            .enumerate()
+            .map(|(i, hz)| hz.unwrap_or_else(|| self.monitor_refresh_hz.get(i).copied().unwrap_or(60)))
+            .collect();
         let old_monitors = std::mem::replace(&mut self.monitors, fresh_bounds);
         let new_len = self.monitors.len();
         // Remap custom slots onto their surviving physical monitor; rescue only slots whose
@@ -858,16 +847,9 @@ impl CompositorWindow {
 
     /// Drains whether any monitor's refresh rate changed in place (without a bounds or
     /// topology change) during the most recent monitor reconciliation (e.g. Steam Deck
-    /// Quick Access Menu 90 Hz -> 40 Hz).
+    /// Quick Access Menu 90 Hz -> 40 Hz or Windows Display Settings refresh rate switch).
     pub fn take_refresh_hz_changed(&mut self) -> bool {
-        #[cfg(unix)]
-        {
-            std::mem::take(&mut self.refresh_hz_changed)
-        }
-        #[cfg(not(unix))]
-        {
-            false
-        }
+        std::mem::take(&mut self.refresh_hz_changed)
     }
 
     #[cfg(test)]
@@ -914,22 +896,14 @@ impl CompositorWindow {
         self.monitor_bounds(self.pane_monitor(i))
     }
 
-    /// Refresh rate (Hz) of monitor `mon` (clamped to `30..=360` on Unix; `60` elsewhere).
+    /// Refresh rate (Hz) of monitor `mon` (clamped to `30..=360`).
     pub fn monitor_refresh_hz(&self, mon: usize) -> u32 {
-        #[cfg(unix)]
-        {
-            self.monitor_refresh_hz
-                .get(mon)
-                .copied()
-                .or_else(|| self.monitor_refresh_hz.first().copied())
-                .unwrap_or(60)
-                .clamp(30, 360)
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = mon;
-            60
-        }
+        self.monitor_refresh_hz
+            .get(mon)
+            .copied()
+            .or_else(|| self.monitor_refresh_hz.first().copied())
+            .unwrap_or(60)
+            .clamp(30, 360)
     }
 
     /// Refresh rate (Hz) of the monitor hosting copy `i`.
