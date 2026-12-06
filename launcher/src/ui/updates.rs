@@ -184,7 +184,7 @@ impl App {
                 let picked = if cfg!(windows) {
                     picker.add_filter("Programs", &["exe"]).pick_file()
                 } else {
-                    picker.add_filter("Archives", &["gz", "tgz"]).pick_file()
+                    picker.add_filter("AppImage", &["AppImage", "appimage"]).pick_file()
                 };
                 if let Some(file) = picked
                     && update::use_file(r, file).is_err()

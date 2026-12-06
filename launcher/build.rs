@@ -177,6 +177,7 @@ fn main() {
 
     locales(&out);
     emit_build_sha(&root);
+    emit_icon_png();
     version_resource(&root, &out);
     // Where the exe's DLLs come from (see `only_system_dlls` in main.rs for why). The
     // ones it names are looked for in System32 only (0x800, LOAD_LIBRARY_SEARCH_SYSTEM32).
@@ -321,6 +322,23 @@ fn emit_build_sha(root: &Path) {
             .unwrap_or_default()
     });
     println!("cargo:rustc-env=PEERPARTY_BUILD_SHA={sha}");
+}
+
+/// Optional build-time 256x256 PNG icon export (used by Linux AppImage packaging in CI).
+fn emit_icon_png() {
+    println!("cargo:rerun-if-env-changed=PEERPARTY_ICON_OUT");
+    let Ok(path) = env::var("PEERPARTY_ICON_OUT") else { return };
+    if path.is_empty() {
+        return;
+    }
+    println!("cargo:rerun-if-changed=src/icon_art.rs");
+    let p = PathBuf::from(path);
+    if let Some(parent) = p.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).expect("creating PEERPARTY_ICON_OUT parent dir");
+    }
+    std::fs::write(&p, png_image(256)).expect("writing PEERPARTY_ICON_OUT");
 }
 
 /// Commits since the package version's `v<version>` tag (0 without git or the tag),

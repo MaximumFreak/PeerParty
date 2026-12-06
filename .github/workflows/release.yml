@@ -418,6 +418,7 @@ jobs:
       - name: Build shipping Linux / SteamOS binary
         env:
           PEERPARTY_HOOKS: none
+          PEERPARTY_ICON_OUT: ${{ github.workspace }}/linux-out/peerparty.png
         run: |
           CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
           RUSTUP_HOME_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
@@ -426,18 +427,21 @@ jobs:
 
       - name: Verify Linux ELF binary
         run: |
+          cp target/release/peerparty linux-out/peerparty
           python3 - << 'EOF'
           import pathlib
-          elf = pathlib.Path("target/release/peerparty").read_bytes()[:4]
+          elf = pathlib.Path("linux-out/peerparty").read_bytes()[:4]
           assert elf == b"\x7fELF", f"Expected ELF binary, got {elf!r}"
-          print("Verified Linux ELF binary.")
+          png = pathlib.Path("linux-out/peerparty.png").read_bytes()[:8]
+          assert png == b"\x89PNG\r\n\x1a\n", f"Expected PNG icon, got {png!r}"
+          print("Verified Linux ELF binary and PNG icon.")
           EOF
 
       - name: Upload Linux release binary
         uses: actions/upload-artifact@v6
         with:
           name: release-linux-bin
-          path: target/release/peerparty
+          path: linux-out/*
           retention-days: 1
           if-no-files-found: error
 
@@ -464,17 +468,50 @@ jobs:
           name: release-linux-bin
           path: linux-bin
 
-      - name: Package Linux tarball (peerparty + Proton peerparty.exe)
+      - name: Package Linux AppImage (peerparty + Proton peerparty.exe)
         id: package
         run: |
-          mkdir -p stage/peerparty-linux-x86_64
-          install -m 755 linux-bin/peerparty stage/peerparty-linux-x86_64/peerparty
-          install -m 755 release-assets/peerparty.exe stage/peerparty-linux-x86_64/peerparty.exe
-          install -m 644 THIRD-PARTY-NOTICES.md stage/peerparty-linux-x86_64/THIRD-PARTY-NOTICES.md
+          mkdir -p PeerParty.AppDir/usr/bin
+          install -m 755 linux-bin/peerparty PeerParty.AppDir/usr/bin/peerparty
+          install -m 755 release-assets/peerparty.exe PeerParty.AppDir/usr/bin/peerparty.exe
+          install -m 644 THIRD-PARTY-NOTICES.md PeerParty.AppDir/THIRD-PARTY-NOTICES.md
+          install -m 644 linux-bin/peerparty.png PeerParty.AppDir/peerparty.png
+          install -m 644 linux-bin/peerparty.png PeerParty.AppDir/.DirIcon
 
-          tar -C stage -czf release-assets/peerparty-linux-x86_64.tar.gz peerparty-linux-x86_64
-          HASH="$(sha256sum release-assets/peerparty-linux-x86_64.tar.gz | awk '{print $1}')"
-          printf "%s  peerparty-linux-x86_64.tar.gz\n" "$HASH" > release-assets/peerparty-linux-x86_64.tar.gz.sha256
+          cat << 'EOF' > PeerParty.AppDir/peerparty.desktop
+          [Desktop Entry]
+          Type=Application
+          Name=PeerParty
+          Comment=Split screen + LAN for PC games
+          Exec=peerparty
+          Icon=peerparty
+          Categories=Game;
+          Terminal=false
+          StartupWMClass=peerparty
+          EOF
+
+          cat << 'EOF' > PeerParty.AppDir/AppRun
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/peerparty" "$@"
+          EOF
+          chmod 755 PeerParty.AppDir/AppRun
+
+          curl -fsSL -o appimagetool-x86_64.AppImage \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool-x86_64.AppImage
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool-x86_64.AppImage \
+            PeerParty.AppDir release-assets/PeerParty-x86_64.AppImage
+          chmod 755 release-assets/PeerParty-x86_64.AppImage
+
+          python3 - << 'EOF'
+          import pathlib
+          elf = pathlib.Path("release-assets/PeerParty-x86_64.AppImage").read_bytes()[:4]
+          assert elf == b"\x7fELF", f"Expected ELF AppImage, got {elf!r}"
+          EOF
+
+          HASH="$(sha256sum release-assets/PeerParty-x86_64.AppImage | awk '{print $1}')"
+          printf "%s  PeerParty-x86_64.AppImage\n" "$HASH" > release-assets/PeerParty-x86_64.AppImage.sha256
           echo "sha256=$HASH" >> "$GITHUB_OUTPUT"
 
       - name: Generate build provenance attestations
@@ -482,7 +519,7 @@ jobs:
         with:
           subject-path: |
             release-assets/peerparty.exe
-            release-assets/peerparty-linux-x86_64.tar.gz
+            release-assets/PeerParty-x86_64.AppImage
 
       - name: Publish GitHub Release
         env:
@@ -494,13 +531,13 @@ jobs:
           TARGET_SHA: ${{ github.sha }}
         run: |
           VERSION="${TAG#v}"
-          NOTES=$(printf 'SHA-256 checksums:\n- `peerparty.exe`: `%s`\n- `peerparty-linux-x86_64.tar.gz`: `%s`\n' "$WIN_SHA" "$LINUX_SHA")
+          NOTES=$(printf 'SHA-256 checksums:\n- `peerparty.exe`: `%s`\n- `PeerParty-x86_64.AppImage`: `%s`\n' "$WIN_SHA" "$LINUX_SHA")
           ARGS=(
             release create "$TAG"
             release-assets/peerparty.exe
             release-assets/peerparty.exe.sha256
-            release-assets/peerparty-linux-x86_64.tar.gz
-            release-assets/peerparty-linux-x86_64.tar.gz.sha256
+            release-assets/PeerParty-x86_64.AppImage
+            release-assets/PeerParty-x86_64.AppImage.sha256
             THIRD-PARTY-NOTICES.md
             --target "$TARGET_SHA"
             --title "PeerParty $VERSION"
