@@ -140,6 +140,9 @@ impl SessionHost {
             return;
         }
         self.shell_monitor = Some(0);
+        if let Some(c) = self.compositor.as_mut() {
+            c.set_shell_host_monitor(Some(0));
+        }
         self.shell_invoker = None;
         let cursor_rel = current_cursor_rel_to(mon0);
         let init_pad = self.shell_pad(0).buttons;
@@ -212,6 +215,9 @@ impl SessionHost {
             return;
         }
         self.shell_monitor = Some(target_mon);
+        if let Some(c) = self.compositor.as_mut() {
+            c.set_shell_host_monitor(Some(target_mon));
+        }
         self.shell_invoker = invoker;
         let cursor_rel = current_cursor_rel_to(mon_bounds);
         let init_pad = self.shell_pad(target_mon).buttons;
@@ -288,6 +294,7 @@ impl SessionHost {
             c.set_stage_monitor_on(shell_mon, None, &self.instances);
             c.clear_overlay_ui(shell_mon);
             c.set_shell_cursor_on(shell_mon, None);
+            c.set_shell_host_monitor(None);
         } else if let Some(mut delta) = eviction {
             delta.clear();
         }

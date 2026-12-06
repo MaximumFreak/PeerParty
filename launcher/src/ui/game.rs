@@ -346,10 +346,12 @@ impl App {
                     o.split_layout = layout.to_string();
                 }
                 // Live Visual Layout & Multi-Monitor Preview: shows every player's pane across
-                // connected monitor(s) before launch; when >= 2 monitors exist, clicking any
-                // player tile moves them to the next monitor and saves the arrangement.
+                // connected monitor(s) in the exact anchor order `initial_session_monitors`
+                // uses at launch; when >= 2 monitors exist, clicking any player tile moves
+                // them to the next monitor and saves the arrangement.
                 let player_count = usize::from(o.players.clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8));
                 let mon_count = monitors.len().max(1);
+                let mon_order = ordered_monitor_indices(monitors.len(), o.split_monitor);
                 let preview_preset = if o.effective_split_layout() == "custom" {
                     peerparty_protocol::session::LayoutPreset::parse_slots(&o.split_custom_layout)
                         .map(peerparty_protocol::session::LayoutPreset::Slots)
@@ -372,6 +374,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
                     for m in 0..show_mon_count {
+                        let phys_idx = mon_order.get(m).copied().unwrap_or(m);
                         let (mrect, _) = ui.allocate_exact_size(vec2(mon_w, mon_h + 16.0), Sense::hover());
                         let screen_r = Rect::from_min_size(mrect.min, vec2(mon_w, mon_h));
                         let p = ui.painter();
@@ -379,10 +382,10 @@ impl App {
                         let top_hi = Rect::from_min_size(screen_r.min + vec2(6.0, 1.0), vec2((screen_r.width() - 12.0).max(0.0), 1.0));
                         p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(18));
                         p.rect_stroke(screen_r, 6.0, egui::Stroke::new(1.0, theme::line()), egui::StrokeKind::Inside);
-                        let cap = if let Some(mi) = monitors.get(m) {
-                            format!("M{} · {}×{}", m + 1, mi.bounds.width, mi.bounds.height)
+                        let cap = if let Some(mi) = monitors.get(phys_idx) {
+                            format!("M{} · {}×{}", phys_idx + 1, mi.bounds.width, mi.bounds.height)
                         } else {
-                            format!("M{}", m + 1)
+                            format!("M{}", phys_idx + 1)
                         };
                         p.text(
                             pos2(screen_r.center().x, screen_r.bottom() + 9.0),
@@ -413,7 +416,9 @@ impl App {
                             p.text(pr.center(), egui::Align2::CENTER_CENTER, format!("P{}", idx + 1), theme::strong(11.5), TEXT);
                             widgets::ring(ui, &resp, 4.0);
                             if mon_count > 1 {
-                                let tip = t!("game.layout_move_tip", p = idx + 1, m = (m + 1) % mon_count + 1);
+                                let next_slot_m = (m + 1) % mon_count;
+                                let next_phys = mon_order.get(next_slot_m).copied().unwrap_or(next_slot_m) + 1;
+                                let tip = t!("game.layout_move_tip", p = idx + 1, m = next_phys);
                                 if resp.on_hover_text(tip).clicked() {
                                     clicked_move = Some(idx);
                                 }
@@ -1689,4 +1694,41 @@ pub(super) fn fold(ui: &mut egui::Ui, id: &str, icon: Icon, title: &str, sub: &s
         ui.add_space(6.0);
         egui::Frame::new().inner_margin(egui::Margin { left: 6, right: 6, top: 0, bottom: 8 }).show(ui, add);
     });
+}
+
+/// Maps session monitor slot indices (`0..count`) to 0-based indices into `monitors()`,
+/// matching `host::session_launch::initial_session_monitors(Some(split_monitor))` where
+/// the chosen 1-based anchor monitor moves to index 0 and the rest keep their order.
+fn ordered_monitor_indices(count: usize, split_monitor: u8) -> Vec<usize> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let anchor = usize::from(split_monitor)
+        .checked_sub(1)
+        .filter(|&i| i < count)
+        .unwrap_or(0);
+    let mut out = Vec::with_capacity(count);
+    out.push(anchor);
+    for i in 0..count {
+        if i != anchor {
+            out.push(i);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ordered_monitor_indices;
+
+    #[test]
+    fn ordered_monitor_indices_matches_session_anchor() {
+        assert_eq!(ordered_monitor_indices(0, 0), Vec::<usize>::new());
+        assert_eq!(ordered_monitor_indices(2, 0), vec![0, 1]);
+        assert_eq!(ordered_monitor_indices(2, 1), vec![0, 1]);
+        assert_eq!(ordered_monitor_indices(2, 2), vec![1, 0]);
+        assert_eq!(ordered_monitor_indices(3, 2), vec![1, 0, 2]);
+        assert_eq!(ordered_monitor_indices(3, 3), vec![2, 0, 1]);
+        assert_eq!(ordered_monitor_indices(2, 5), vec![0, 1]);
+    }
 }

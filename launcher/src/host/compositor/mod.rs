@@ -83,6 +83,9 @@ pub struct CompositorWindow {
     open_windows: bool,
     /// Which output monitor currently owns copy `i`'s adopted window / surface.
     pane_owner: Vec<Option<usize>>,
+    /// Which monitor currently hosts the active `ShellUi` overlay (if any); keeps that
+    /// secondary monitor's output alive even while all panes are moved off it.
+    shell_host_monitor: Option<usize>,
     /// Which monitor currently hosts a mirrored `stage_monitor` preview (if any).
     stage_host_monitor: Option<usize>,
     /// When the zoom-out shell on `stage_host_monitor` previews/edits another monitor `m`,
@@ -130,6 +133,7 @@ impl CompositorWindow {
             exe: PathBuf::new(),
             open_windows: false,
             pane_owner: Vec::new(),
+            shell_host_monitor: None,
             stage_host_monitor: None,
             stage_monitor: None,
             #[cfg(windows)]
@@ -329,6 +333,16 @@ impl CompositorWindow {
                 needed[m] = true;
             }
         }
+        if let Some(m) = self.shell_host_monitor
+            && m < n_mon
+        {
+            needed[m] = true;
+        }
+        if let Some(m) = self.stage_host_monitor
+            && m < n_mon
+        {
+            needed[m] = true;
+        }
         let mut bounds_changed = false;
         for m in 0..n_mon {
             if needed[m] && self.outputs[m].is_none() {
@@ -387,6 +401,16 @@ impl CompositorWindow {
         }
         if bounds_changed {
             self.recompute();
+        }
+    }
+
+    /// Pins (or unpins) the monitor currently hosting `ShellUi` so moving its last pane
+    /// away in Layout Studio never closes the active Shell window and traps input.
+    pub fn set_shell_host_monitor(&mut self, monitor: Option<usize>) {
+        let next = monitor.filter(|&m| m < self.monitors.len());
+        if self.shell_host_monitor != next {
+            self.shell_host_monitor = next;
+            self.sync_outputs();
         }
     }
 
@@ -538,7 +562,17 @@ impl CompositorWindow {
                 let target_m = if self.stage_host_monitor == Some(m) { self.stage_monitor.unwrap_or(m) } else { m };
                 for (i, inst) in instances.iter().enumerate() {
                     let (fit, z, rot, mon) = slot_meta.get(i).copied().unwrap_or((PaneFit::Fit, 0, 0, 0));
-                    let display_pane = if mon == target_m { shown.get(i).copied().unwrap_or(HIDDEN) } else { HIDDEN };
+                    let on_target = mon == target_m;
+                    let owned_here = self.pane_owner.get(i).copied().flatten() == Some(m);
+                    if !owned_here || target_m != m {
+                        if on_target && !inst.gone {
+                            let (ring, surf) = self.cached_surfaces.get(i).cloned().unwrap_or((None, None));
+                            w.set_preview_surface(i, surf, ring);
+                        } else {
+                            w.set_preview_surface(i, None, None);
+                        }
+                    }
+                    let display_pane = if on_target { shown.get(i).copied().unwrap_or(HIDDEN) } else { HIDDEN };
                     let vp = inst.viewport.as_ref().map(|v| (v.width, v.height));
                     w.preview_pane(i, display_pane, fit, z, rot, vp);
                 }
@@ -556,6 +590,19 @@ impl CompositorWindow {
             for m in 0..self.outputs.len() {
                 let Some(w) = self.outputs[m].as_mut() else { continue };
                 let target_m = if self.stage_host_monitor == Some(m) { self.stage_monitor.unwrap_or(m) } else { m };
+                for (i, inst) in instances.iter().enumerate() {
+                    let mon = slot_meta.get(i).map_or(0, |s| s.3);
+                    let on_target = mon == target_m;
+                    let owned_here = self.pane_owner.get(i).copied().flatten() == Some(m);
+                    if !owned_here || target_m != m {
+                        if on_target && !inst.gone {
+                            let (ring, frames) = self.cached_pixels.get(i).cloned().unwrap_or((None, None));
+                            w.set_preview_pixels(i, frames, ring);
+                        } else {
+                            w.set_preview_pixels(i, None, None);
+                        }
+                    }
+                }
                 let mon_panes: Vec<(PaneRect, [f32; 4], u8, u8)> = (0..shown.len())
                     .map(|i| {
                         let (fit, z, rot, mon) = slot_meta.get(i).copied().unwrap_or((PaneFit::Fit, 0, 0, 0));

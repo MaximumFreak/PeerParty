@@ -277,8 +277,10 @@ impl CompositorWindow {
     /// Whether the pointer hid (true) or showed (false) for idle/motion since the last look.
     pub fn take_pointer_change(&mut self) -> Option<(bool, u64)> {
         #[cfg(windows)]
-        if let Some(w) = self.outputs.first_mut().and_then(Option::as_mut) {
-            return w.take_pointer_change();
+        for w in self.outputs.iter_mut().flatten() {
+            if let Some(change) = w.take_pointer_change() {
+                return Some(change);
+            }
         }
         None
     }
@@ -427,7 +429,7 @@ impl CompositorWindow {
                         } else {
                             (None, None)
                         };
-                        w.set_surface(i, surf, ring);
+                        w.set_preview_surface(i, surf, ring);
                         let toast = if on_display && !inst.gone { self.pane_toasts.get(i).cloned().flatten() } else { None };
                         w.set_pane_toast(i, toast);
                         w.preview_pane(i, display_pane, fit, z, rot, vp);

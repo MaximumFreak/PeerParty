@@ -7,7 +7,7 @@
 //! via XWayland cleanly alongside Proton games. libX11 and libvulkan are loaded dynamically
 //! at run time.
 
-use std::ffi::{CStr, CString, c_char, c_int, c_long, c_ulong, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_long, c_uint, c_ulong, c_void};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
@@ -47,6 +47,7 @@ struct X {
     pending: unsafe extern "C" fn(*mut Display) -> c_int,
     next_event: unsafe extern "C" fn(*mut Display, *mut [c_long; 24]) -> c_int,
     lookup_keysym: Option<unsafe extern "C" fn(*mut [c_long; 24], c_int) -> KeySym>,
+    get_input_focus: Option<unsafe extern "C" fn(*mut Display, *mut Window, *mut c_int) -> c_int>,
     _lib: Lib,
 }
 
@@ -73,6 +74,8 @@ impl X {
         }
         let lookup_p = unsafe { libc::dlsym(lib.0, c"XLookupKeysym".as_ptr()) };
         let lookup_keysym = (!lookup_p.is_null()).then(|| unsafe { std::mem::transmute(lookup_p) });
+        let focus_p = unsafe { libc::dlsym(lib.0, c"XGetInputFocus".as_ptr()) };
+        let get_input_focus = (!focus_p.is_null()).then(|| unsafe { std::mem::transmute(focus_p) });
         Some(X {
             open: f!(c"XOpenDisplay"),
             close: f!(c"XCloseDisplay"),
@@ -94,6 +97,7 @@ impl X {
             pending: f!(c"XPending"),
             next_event: f!(c"XNextEvent"),
             lookup_keysym,
+            get_input_focus,
             _lib: lib,
         })
     }
@@ -101,6 +105,107 @@ impl X {
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Active X11 compositor window IDs across monitors so `FOCUS_OUT` when switching focus
+/// between two PeerParty compositor windows does not wipe held keys.
+static PEER_XIDS: Mutex<Vec<Window>> = Mutex::new(Vec::new());
+
+struct PeerXidGuard(Window);
+
+impl PeerXidGuard {
+    fn register(win: Window) -> Self {
+        if win != 0 {
+            let mut list = lock(&PEER_XIDS);
+            if !list.contains(&win) {
+                list.push(win);
+            }
+        }
+        Self(win)
+    }
+}
+
+impl Drop for PeerXidGuard {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            lock(&PEER_XIDS).retain(|&w| w != self.0);
+        }
+    }
+}
+
+fn is_peer_xid(win: Window) -> bool {
+    win != 0 && lock(&PEER_XIDS).contains(&win)
+}
+
+#[repr(C)]
+#[allow(dead_code)]
+struct XConfigureEvent {
+    kind: c_int,
+    serial: c_ulong,
+    send_event: c_int,
+    display: *mut Display,
+    event: Window,
+    window: Window,
+    x: c_int,
+    y: c_int,
+    width: c_int,
+    height: c_int,
+    border_width: c_int,
+    above: Window,
+    override_redirect: c_int,
+}
+
+#[repr(C)]
+#[allow(dead_code)]
+struct XButtonEvent {
+    kind: c_int,
+    serial: c_ulong,
+    send_event: c_int,
+    display: *mut Display,
+    window: Window,
+    root: Window,
+    subwindow: Window,
+    time: c_ulong,
+    x: c_int,
+    y: c_int,
+    x_root: c_int,
+    y_root: c_int,
+    state: c_uint,
+    button: c_uint,
+    same_screen: c_int,
+}
+
+#[repr(C)]
+#[allow(dead_code)]
+struct XMotionEvent {
+    kind: c_int,
+    serial: c_ulong,
+    send_event: c_int,
+    display: *mut Display,
+    window: Window,
+    root: Window,
+    subwindow: Window,
+    time: c_ulong,
+    x: c_int,
+    y: c_int,
+    x_root: c_int,
+    y_root: c_int,
+    state: c_uint,
+    is_hint: c_char,
+    same_screen: c_int,
+}
+
+#[repr(C)]
+#[allow(dead_code)]
+struct XClientMessageEvent {
+    kind: c_int,
+    serial: c_ulong,
+    send_event: c_int,
+    display: *mut Display,
+    window: Window,
+    message_type: Atom,
+    format: c_int,
+    data: [c_long; 5],
 }
 
 const KEY_PRESS_MASK: c_long = 1 << 0;
@@ -557,6 +662,7 @@ fn run(shared: &Shared, target_bounds: MonitorBounds, title: &CStr, ready: &mpsc
         (x.flush)(dpy);
     }
     shared.xid.store(win as u64, Ordering::Release);
+    let _peer_guard = PeerXidGuard::register(win);
     {
         let mut b = lock(&shared.bounds);
         b.width = w;
@@ -655,12 +761,23 @@ fn run(shared: &Shared, target_bounds: MonitorBounds, title: &CStr, ready: &mpsc
             let kind = event[0] as c_int;
             match kind {
                 CONFIGURE_NOTIFY => {
-                    // XConfigureEvent: x, y, width, height are c_ints at bytes 48, 52, 56, 60.
-                    let words = unsafe { std::slice::from_raw_parts(event.as_ptr().cast::<c_int>(), 48) };
-                    resize = Some((words[14].max(1) as u32, words[15].max(1) as u32));
+                    let ev = unsafe { &*(event.as_ptr().cast::<XConfigureEvent>()) };
+                    resize = Some((ev.width.max(1) as u32, ev.height.max(1) as u32));
+                    // Per ICCCM §4.1.5, synthetic ConfigureNotify carries root-relative (x, y).
+                    if ev.send_event != 0 {
+                        let mut bnd = lock(&shared.bounds);
+                        if bnd.x != ev.x || bnd.y != ev.y {
+                            bnd.x = ev.x;
+                            bnd.y = ev.y;
+                            shared.resized.store(true, Ordering::Release);
+                        }
+                    }
                 }
-                CLIENT_MESSAGE if event[7] as Atom == delete => {
-                    shared.close.store(true, Ordering::Release);
+                CLIENT_MESSAGE => {
+                    let ev = unsafe { &*(event.as_ptr().cast::<XClientMessageEvent>()) };
+                    if ev.data[0] as Atom == delete {
+                        shared.close.store(true, Ordering::Release);
+                    }
                 }
                 KEY_PRESS | KEY_RELEASE => {
                     if let Some(lookup) = x.lookup_keysym {
@@ -671,11 +788,9 @@ fn run(shared: &Shared, target_bounds: MonitorBounds, title: &CStr, ready: &mpsc
                     }
                 }
                 BUTTON_PRESS | BUTTON_RELEASE => {
-                    // XButtonEvent (64-bit): x at int[16] (byte 64), y at int[17] (byte 68),
-                    // button at uint[21] (byte 84).
-                    let words = unsafe { std::slice::from_raw_parts(event.as_ptr().cast::<c_int>(), 48) };
-                    let (cx, cy) = (words[16], words[17]);
-                    let btn = words[21] as u32;
+                    let ev = unsafe { &*(event.as_ptr().cast::<XButtonEvent>()) };
+                    let (cx, cy) = (ev.x, ev.y);
+                    let btn = ev.button;
                     let down = kind == BUTTON_PRESS;
                     match btn {
                         1 => {
@@ -691,16 +806,23 @@ fn run(shared: &Shared, target_bounds: MonitorBounds, title: &CStr, ready: &mpsc
                     }
                 }
                 MOTION_NOTIFY => {
-                    // XMotionEvent (64-bit): x at int[16] (byte 64), y at int[17] (byte 68).
-                    let words = unsafe { std::slice::from_raw_parts(event.as_ptr().cast::<c_int>(), 48) };
-                    let (cx, cy) = (words[16], words[17]);
+                    let ev = unsafe { &*(event.as_ptr().cast::<XMotionEvent>()) };
+                    let (cx, cy) = (ev.x, ev.y);
                     if let Some((px, py)) = last_ptr {
                         super::unix::input::push_move(cx - px, cy - py);
                     }
                     last_ptr = Some((cx, cy));
                 }
                 FOCUS_OUT => {
-                    super::unix::input::clear_keys();
+                    let peer_focused = x.get_input_focus.is_some_and(|get_focus| {
+                        let mut focus_win: Window = 0;
+                        let mut revert: c_int = 0;
+                        unsafe { get_focus(dpy, &mut focus_win, &mut revert) };
+                        focus_win != win && is_peer_xid(focus_win)
+                    });
+                    if !peer_focused {
+                        super::unix::input::clear_keys();
+                    }
                     last_ptr = None;
                 }
                 _ => {}
@@ -752,12 +874,20 @@ fn run(shared: &Shared, target_bounds: MonitorBounds, title: &CStr, ready: &mpsc
                         takes[i] = None;
                         b.forget(i);
                         if !old.preview
-                            && new.frames.is_none()
+                            && (new.frames.is_none() || new.preview)
                             && let Some(r) = &old.ring
                         {
                             r.header().set_flag(FLAG_COMPOSITOR_LIVE, false);
+                            r.header().set_flag(FLAG_HIDDEN, false);
                             r.header().stop_reading();
                         }
+                    } else if !old.preview
+                        && new.preview
+                        && let Some(r) = &old.ring
+                    {
+                        r.header().set_flag(FLAG_COMPOSITOR_LIVE, false);
+                        r.header().set_flag(FLAG_HIDDEN, false);
+                        r.header().stop_reading();
                     }
                 }
                 wants = w.1.clone();
@@ -868,5 +998,31 @@ fn run(shared: &Shared, target_bounds: MonitorBounds, title: &CStr, ready: &mpsc
     unsafe {
         (x.destroy)(dpy, win);
         (x.close)(dpy);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xlib_event_structs_fit_xevent_buffer() {
+        let cap = std::mem::size_of::<[c_long; 24]>();
+        assert!(std::mem::size_of::<XConfigureEvent>() <= cap);
+        assert!(std::mem::size_of::<XButtonEvent>() <= cap);
+        assert!(std::mem::size_of::<XMotionEvent>() <= cap);
+        assert!(std::mem::size_of::<XClientMessageEvent>() <= cap);
+    }
+
+    #[test]
+    fn peer_xid_guard_registers_and_unregisters() {
+        let id: Window = 0xDEAD_BEEF;
+        assert!(!is_peer_xid(id));
+        {
+            let _g = PeerXidGuard::register(id);
+            assert!(is_peer_xid(id));
+            assert!(!is_peer_xid(0));
+        }
+        assert!(!is_peer_xid(id));
     }
 }

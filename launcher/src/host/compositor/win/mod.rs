@@ -213,7 +213,7 @@ pub struct HostWindow {
     /// Per copy: `SharedSurface::duplicate` failed so DWM fallback is allowed.
     surface_failed: Vec<bool>,
     /// Per copy: its ring block and textures, once its hook reported them.
-    surfaces: Vec<(Option<Arc<RingBlock>>, Option<Arc<SharedSurface>>)>,
+    surfaces: Vec<(Option<Arc<RingBlock>>, Option<Arc<SharedSurface>>, bool)>,
     /// Per copy: shared input mapping for GPU multi-mouse virtual cursor rendering.
     pane_inputs: Vec<Option<Arc<crate::host::input_hub::InputMapping>>>,
     /// Per copy: corner toast bitmap drawn inside its pane in Layer 1.

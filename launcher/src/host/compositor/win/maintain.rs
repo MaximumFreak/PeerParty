@@ -5,7 +5,7 @@ use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::dwm::{PaneState, client_size, contain_window, dialog_spot, is_above, keep_behind, pane_labels};
-use super::HostWindow;
+use super::{HostWindow, is_peer_compositor};
 use crate::host::compositor::{HIDDEN, MonitorBounds, PaneRect};
 use crate::host::desktop;
 use crate::host::instance::InstanceConn;
@@ -143,10 +143,11 @@ impl HostWindow {
             let src = s.source as HWND;
             let mut force_thumb = false;
             // Win+D can minimize background game windows without firing WM_SIZE on
-            // us. Put back only while the session's window is in front: with the
-            // desktop shown, putting them back fights Windows (and the player).
+            // us. Put back only while any session compositor window is in front:
+            // secondary outputs are WS_EX_TOOLWINDOW created with SWP_NOACTIVATE, so
+            // foreground normally stays on Monitor 0.
             if unsafe { IsIconic(src) != 0 || IsWindowVisible(src) == 0 } {
-                if unsafe { GetForegroundWindow() } == self.hwnd {
+                if is_peer_compositor(unsafe { GetForegroundWindow() } as usize) {
                     contain_window(self.hwnd, src, s.layout_pane, bounds, false);
                     force_thumb = true;
                 }
