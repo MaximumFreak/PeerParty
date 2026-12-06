@@ -146,7 +146,7 @@ pub(super) fn paint_snap_guides(p: &egui::Painter, slots: &[PaneSlot], drag: &Op
         Some(DragMode::Resize { pane, edges, .. }) => {
             if let Some(s) = slots.get(*pane) && slot_monitor(s, mon_count) == active_mon {
                 if edges.left || edges.right {
-                    let vx = peer_edges(slots, *pane, Axis::Vertical);
+                    let vx = peer_edges(slots, *pane, Axis::Vertical, mon_count);
                     if edges.left {
                         push_if_snapped(s.rect.x, &vx, &mut xs);
                     }
@@ -155,7 +155,7 @@ pub(super) fn paint_snap_guides(p: &egui::Painter, slots: &[PaneSlot], drag: &Op
                     }
                 }
                 if edges.top || edges.bottom {
-                    let vy = peer_edges(slots, *pane, Axis::Horizontal);
+                    let vy = peer_edges(slots, *pane, Axis::Horizontal, mon_count);
                     if edges.top {
                         push_if_snapped(s.rect.y, &vy, &mut ys);
                     }
@@ -167,8 +167,8 @@ pub(super) fn paint_snap_guides(p: &egui::Painter, slots: &[PaneSlot], drag: &Op
         }
         Some(DragMode::Move { pane, .. }) => {
             if let Some(s) = slots.get(*pane) && slot_monitor(s, mon_count) == active_mon {
-                let vx = peer_edges(slots, *pane, Axis::Vertical);
-                let vy = peer_edges(slots, *pane, Axis::Horizontal);
+                let vx = peer_edges(slots, *pane, Axis::Vertical, mon_count);
+                let vy = peer_edges(slots, *pane, Axis::Horizontal, mon_count);
                 push_if_snapped(s.rect.x, &vx, &mut xs);
                 push_if_snapped(s.rect.right(), &vx, &mut xs);
                 push_if_snapped(s.rect.y, &vy, &mut ys);

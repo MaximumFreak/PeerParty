@@ -645,3 +645,51 @@
         crate::host::unix::input::record_cursor_pos(-900, 200);
         assert_eq!(neg.cursor_screen(1), Some((-900, 200)));
     }
+
+    #[test]
+    fn reconcile_monitors_info_marks_reused_outputs_recreated_on_identity_change() {
+        // 1. 2-monitor undock where Monitor 0 (HDMI-A-1) disconnects and eDP-1 promotes to index 0:
+        //    remap is [None, Some(0)], so outputs[0] changes physical identity and must be marked
+        //    in recreated_outputs so SessionHost invalidates stale overlay ownership & re-snapshots.
+        let tv = MonitorBounds { x: 0, y: 0, width: 1920, height: 1080, dpi: 96 };
+        let deck = MonitorBounds { x: 1920, y: 0, width: 1280, height: 800, dpi: 96 };
+        let mut c2 = CompositorWindow::new_multi(LayoutPreset::MultiMonitor, vec![tv, deck], 2);
+        c2.seed_monitor_names(&[
+            MonitorInfo { bounds: tv, name: "HDMI-A-1".into(), refresh_hz: 60, primary: true },
+            MonitorInfo { bounds: deck, name: "eDP-1".into(), refresh_hz: 90, primary: false },
+        ]);
+        let deck_only = MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 96 };
+        assert!(c2.reconcile_monitors_info(vec![MonitorInfo {
+            bounds: deck_only,
+            name: "eDP-1".into(),
+            refresh_hz: 90,
+            primary: true,
+        }]));
+        assert_eq!(c2.take_monitor_remap(), Some(vec![None, Some(0)]));
+        let rec2 = c2.take_recreated_outputs();
+        assert!(rec2.contains(&0), "reused Monitor 0 output must be marked recreated on identity change: {rec2:?}");
+        assert!(rec2.contains(&1), "vanished Monitor 1 output must be marked recreated: {rec2:?}");
+
+        // 2. 3-monitor middle disconnect with OS auto-compaction into identical (x, y, w, h):
+        //    M2 compacts from (3840, 0) into M1's exact (1920, 0, 1920, 1080) bounds. Even though
+        //    geom_shifted is false at index 1, identity changed (remap = [Some(0), None, Some(1)]),
+        //    so outputs[1] must be torn down & marked recreated while outputs[0] stays untouched.
+        let m0 = MonitorBounds { x: 0, y: 0, width: 1920, height: 1080, dpi: 96 };
+        let m1 = MonitorBounds { x: 1920, y: 0, width: 1920, height: 1080, dpi: 96 };
+        let m2 = MonitorBounds { x: 3840, y: 0, width: 1920, height: 1080, dpi: 96 };
+        let mut c3 = CompositorWindow::new_multi(LayoutPreset::MultiMonitor, vec![m0, m1, m2], 3);
+        c3.seed_monitor_names(&[
+            MonitorInfo { bounds: m0, name: "DP-1".into(), refresh_hz: 60, primary: true },
+            MonitorInfo { bounds: m1, name: "HDMI-A-1".into(), refresh_hz: 60, primary: false },
+            MonitorInfo { bounds: m2, name: "DP-2".into(), refresh_hz: 120, primary: false },
+        ]);
+        assert!(c3.reconcile_monitors_info(vec![
+            MonitorInfo { bounds: m0, name: "DP-1".into(), refresh_hz: 60, primary: true },
+            MonitorInfo { bounds: m1, name: "DP-2".into(), refresh_hz: 120, primary: false },
+        ]));
+        assert_eq!(c3.take_monitor_remap(), Some(vec![Some(0), None, Some(1)]));
+        let rec3 = c3.take_recreated_outputs();
+        assert!(!rec3.contains(&0), "unchanged Monitor 0 must not be marked recreated: {rec3:?}");
+        assert!(rec3.contains(&1), "compacted index 1 with new physical monitor must be recreated: {rec3:?}");
+        assert!(rec3.contains(&2), "vanished index 2 must be marked recreated: {rec3:?}");
+    }

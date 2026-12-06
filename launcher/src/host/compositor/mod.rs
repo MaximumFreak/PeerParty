@@ -508,6 +508,7 @@ impl CompositorWindow {
         fresh: &[(MonitorBounds, Option<String>, Option<u32>)],
         used: &[bool],
     ) -> Option<usize> {
+        let name_ok = |n: &Option<String>| target_name.is_none() || n.is_none() || target_name == n.as_deref();
         target_name
             .and_then(|name| {
                 let mut matches = fresh
@@ -531,12 +532,12 @@ impl CompositorWindow {
                         .or(Some(first.0))
                 }
             })
-            .or_else(|| fresh.iter().enumerate().find(|(i, (b, _, _))| !used[*i] && *b == target_bounds).map(|(i, _)| i))
+            .or_else(|| fresh.iter().enumerate().find(|(i, (b, n, _))| !used[*i] && name_ok(n) && *b == target_bounds).map(|(i, _)| i))
             .or_else(|| {
                 fresh
                     .iter()
                     .enumerate()
-                    .find(|(i, (b, _, _))| !used[*i] && b.x == target_bounds.x && b.y == target_bounds.y)
+                    .find(|(i, (b, n, _))| !used[*i] && name_ok(n) && b.x == target_bounds.x && b.y == target_bounds.y)
                     .map(|(i, _)| i)
             })
     }
@@ -676,10 +677,13 @@ impl CompositorWindow {
                 }
             }
         }
-        // Reposition Monitor 0 if its bounds changed, and close/reopen any secondary output
-        // that vanished or changed geometry so no window is stranded while DPI-only updates
-        // keep secondary outputs alive without tearing down their GPU device/swapchain.
+        // Reposition Monitor 0 if its bounds changed (clearing stale overlay/stage/cursor
+        // state and marking index 0 recreated if a different physical display took slot 0),
+        // and close/reopen any secondary output that vanished, changed geometry, or changed
+        // physical monitor identity so no window is stranded or carries stale overlays while
+        // DPI-only updates keep same-identity secondary outputs alive.
         for m in 0..self.outputs.len() {
+            let same_identity = remap.get(m).copied().flatten() == Some(m);
             #[cfg(unix)]
             let bounds_shifted = old_monitors.get(m) != self.monitors.get(m);
             let geom_shifted = match (old_monitors.get(m), self.monitors.get(m)) {
@@ -700,9 +704,24 @@ impl CompositorWindow {
                     #[cfg(unix)]
                     w.set_refresh_hz(self.monitor_refresh_hz.first().copied().unwrap_or(60));
                 }
+                if !same_identity {
+                    self.clear_overlay_ui(0);
+                    self.set_stage_transform(0, None);
+                    self.set_shell_cursor_on(0, None);
+                    #[cfg(unix)]
+                    {
+                        self.set_toast_pixels(0, None);
+                        if let Some(k) = self.unix_toast_keys.get_mut(0) {
+                            *k = None;
+                        }
+                    }
+                    if !self.recreated_outputs.contains(&0) {
+                        self.recreated_outputs.push(0);
+                    }
+                }
                 continue;
             }
-            if m >= new_len || geom_shifted {
+            if m >= new_len || geom_shifted || !same_identity {
                 #[cfg(windows)]
                 if let Some(old_w) = self.outputs[m].as_mut() {
                     for (i, owner) in self.pane_owner.iter_mut().enumerate() {
