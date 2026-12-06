@@ -331,6 +331,63 @@ impl HostWindow {
     }
 
 
+    /// Adopts and contains game window `source` behind this monitor's compositor without
+    /// modifying `self.display[i]` or registering a DWM thumbnail — used while this monitor
+    /// is hosting a cross-monitor Live Stage preview (`previewing_other`) so panes moved
+    /// onto this monitor are never left orphaned/uncontained on the desktop.
+    pub fn contain_only(&mut self, i: usize, source: u64, layout_pane: PaneRect, bounds: MonitorBounds) {
+        if self.shown.len() <= i {
+            self.shown.resize_with(i + 1, || None);
+        }
+        if self.shown[i].as_ref().is_some_and(|s| s.source != source) {
+            let old = self.shown[i].take().expect("checked");
+            if old.thumbnail != 0
+                && let Some(dwm) = dwm()
+            {
+                unsafe { (dwm.unregister)(old.thumbnail) };
+            }
+        }
+        if source == 0 {
+            return;
+        }
+        let minimized = unsafe { IsIconic(self.hwnd) } != 0;
+        if self.shown[i].is_none() {
+            let src = source as HWND;
+            let style = unsafe { (GetWindowLongW(src, GWL_STYLE) as u32, GetWindowLongW(src, GWL_EXSTYLE) as u32) };
+            if !contain_window(self.hwnd, src, layout_pane, bounds, minimized) {
+                self.notes.push((i, format!("session: the game's window 0x{source:x} isn't answering (busy or hung): put in its pane once it does")));
+            }
+            let drawn = self.gpu.as_ref().is_some_and(|g| g.live(i));
+            let dwm_allowed = self.pane_allows_dwm(i);
+            self.shown[i] = Some(Shown {
+                source,
+                thumbnail: 0,
+                layout_pane,
+                bounds,
+                display_pane: crate::host::compositor::HIDDEN,
+                dest: crate::host::compositor::HIDDEN,
+                uv: FULL_UV,
+                fit: PaneFit::Fit,
+                z: 0,
+                rotation: 0,
+                src_size: (0, 0),
+                adopted_at: Instant::now(),
+                grace_retried: false,
+                drawn,
+                dwm_allowed,
+                style,
+            });
+            return;
+        }
+        if self.shown[i].as_ref().is_some_and(|s| s.layout_pane != layout_pane || s.bounds != bounds) {
+            if let Some(s) = self.shown[i].as_mut() {
+                s.layout_pane = layout_pane;
+                s.bounds = bounds;
+            }
+            contain_window(self.hwnd, source as HWND, layout_pane, bounds, minimized);
+        }
+    }
+
     /// Updates pane `i`'s visual destination, fit mode, Z-order, and rotation
     /// immediately for live Layout Studio dragging without touching the game window's Win32 bounds.
     pub fn preview_pane(&mut self, i: usize, display_pane: PaneRect, fit: PaneFit, z: u8, rotation: u8, viewport: Option<(u32, u32)>) {

@@ -468,6 +468,7 @@ impl CompositorWindow {
                     let (fit, z, rot) = slot_meta.get(i).copied().unwrap_or((PaneFit::Fit, 0, 0));
                     let vp = inst.viewport.as_ref().map(|v| (v.width, v.height));
                     if previewing_other {
+                        w.contain_only(i, source, layout_pane, bounds);
                         let (ring, surf) = if on_display && !inst.gone {
                             self.cached_surfaces.get(i).cloned().unwrap_or((None, None))
                         } else {

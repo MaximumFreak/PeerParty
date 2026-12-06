@@ -7,7 +7,7 @@
 //! via XWayland cleanly alongside Proton games. libX11 and libvulkan are loaded dynamically
 //! at run time.
 
-use std::ffi::{CStr, CString, c_char, c_int, c_long, c_uint, c_ulong, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_long, c_short, c_uint, c_ulong, c_void};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
@@ -69,6 +69,7 @@ struct X {
     define_cursor: Option<unsafe extern "C" fn(*mut Display, Window, Cursor) -> c_int>,
     undefine_cursor: Option<unsafe extern "C" fn(*mut Display, Window) -> c_int>,
     free_cursor: Option<unsafe extern "C" fn(*mut Display, Cursor) -> c_int>,
+    send_event: Option<unsafe extern "C" fn(*mut Display, Window, c_int, c_long, *mut [c_long; 24]) -> c_int>,
     _lib: Lib,
 }
 
@@ -115,6 +116,8 @@ impl X {
         let undefine_cursor = (!ucur_p.is_null()).then(|| unsafe { std::mem::transmute(ucur_p) });
         let fcur_p = unsafe { libc::dlsym(lib.0, c"XFreeCursor".as_ptr()) };
         let free_cursor = (!fcur_p.is_null()).then(|| unsafe { std::mem::transmute(fcur_p) });
+        let send_p = unsafe { libc::dlsym(lib.0, c"XSendEvent".as_ptr()) };
+        let send_event = (!send_p.is_null()).then(|| unsafe { std::mem::transmute(send_p) });
         Some(X {
             open: f!(c"XOpenDisplay"),
             close: f!(c"XCloseDisplay"),
@@ -146,6 +149,7 @@ impl X {
             define_cursor,
             undefine_cursor,
             free_cursor,
+            send_event,
             _lib: lib,
         })
     }
@@ -391,7 +395,138 @@ const BUTTON_PRESS_MASK: c_long = 1 << 2;
 const BUTTON_RELEASE_MASK: c_long = 1 << 3;
 const POINTER_MOTION_MASK: c_long = 1 << 6;
 const STRUCTURE_NOTIFY: c_long = 1 << 17;
+const SUBSTRUCTURE_NOTIFY_MASK: c_long = 1 << 19;
+const SUBSTRUCTURE_REDIRECT_MASK: c_long = 1 << 20;
 const FOCUS_CHANGE_MASK: c_long = 1 << 21;
+
+#[repr(C)]
+#[allow(dead_code)]
+struct XineramaScreenInfo {
+    screen_number: c_int,
+    x_org: c_short,
+    y_org: c_short,
+    width: c_short,
+    height: c_short,
+}
+
+/// Finds the 0-based Xinerama screen index matching `target` (exact rectangle match first,
+/// otherwise the screen with the largest positive overlap area). Returns `None` when fewer
+/// than 2 screens are present or none overlap `target`.
+fn match_xinerama_monitor(screens: &[(i32, i32, u32, u32)], target: MonitorBounds) -> Option<usize> {
+    if screens.len() < 2 || target.width == 0 || target.height == 0 {
+        return None;
+    }
+    if let Some(idx) = screens.iter().position(|&(x, y, w, h)| {
+        x == target.x && y == target.y && w == target.width && h == target.height
+    }) {
+        return Some(idx);
+    }
+    let tx1 = i64::from(target.x) + i64::from(target.width);
+    let ty1 = i64::from(target.y) + i64::from(target.height);
+    let mut best: Option<(usize, u64)> = None;
+    for (idx, &(sx, sy, sw, sh)) in screens.iter().enumerate() {
+        let ix0 = i64::from(target.x).max(i64::from(sx));
+        let iy0 = i64::from(target.y).max(i64::from(sy));
+        let ix1 = tx1.min(i64::from(sx) + i64::from(sw));
+        let iy1 = ty1.min(i64::from(sy) + i64::from(sh));
+        if ix1 > ix0 && iy1 > iy0 {
+            let area = ((ix1 - ix0) as u64).saturating_mul((iy1 - iy0) as u64);
+            if best.is_none_or(|(_, b)| area > b) {
+                best = Some((idx, area));
+            }
+        }
+    }
+    best.map(|(idx, _)| idx)
+}
+
+struct XineramaFns {
+    is_active: unsafe extern "C" fn(*mut Display) -> c_int,
+    query_screens: unsafe extern "C" fn(*mut Display, *mut c_int) -> *mut XineramaScreenInfo,
+}
+
+fn xinerama_fns() -> Option<&'static XineramaFns> {
+    static FNS: std::sync::OnceLock<Option<XineramaFns>> = std::sync::OnceLock::new();
+    FNS.get_or_init(|| {
+        let lib = [c"libXinerama.so.1", c"libXinerama.so"]
+            .iter()
+            .map(|n| unsafe { libc::dlopen(n.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) })
+            .find(|h| !h.is_null())?;
+        // Intentionally keep libXinerama mapped for process lifetime: Xinerama* registers
+        // an XextAddDisplay close_display hook on `dpy` that runs on `XCloseDisplay`.
+        let is_active_p = unsafe { libc::dlsym(lib, c"XineramaIsActive".as_ptr()) };
+        let query_p = unsafe { libc::dlsym(lib, c"XineramaQueryScreens".as_ptr()) };
+        if is_active_p.is_null() || query_p.is_null() {
+            return None;
+        }
+        Some(XineramaFns {
+            is_active: unsafe { std::mem::transmute(is_active_p) },
+            query_screens: unsafe { std::mem::transmute(query_p) },
+        })
+    })
+    .as_ref()
+}
+
+/// Queries `libXinerama` for the active Xinerama screen list and resolves the monitor index
+/// corresponding to `target_bounds` for `_NET_WM_FULLSCREEN_MONITORS`.
+fn xinerama_monitor_index(x: &X, dpy: *mut Display, target: MonitorBounds) -> Option<usize> {
+    let xfree = x.xfree?;
+    let fns = xinerama_fns()?;
+    if unsafe { (fns.is_active)(dpy) } == 0 {
+        return None;
+    }
+    let mut count: c_int = 0;
+    let ptr = unsafe { (fns.query_screens)(dpy, &mut count) };
+    if ptr.is_null() {
+        return None;
+    }
+    if count <= 0 {
+        unsafe { xfree(ptr.cast()) };
+        return None;
+    }
+    let screens: Vec<(i32, i32, u32, u32)> = unsafe { std::slice::from_raw_parts(ptr, count as usize) }
+        .iter()
+        .map(|s| (i32::from(s.x_org), i32::from(s.y_org), u32::try_from(s.width).unwrap_or(0), u32::try_from(s.height).unwrap_or(0)))
+        .collect();
+    unsafe { xfree(ptr.cast()) };
+    match_xinerama_monitor(&screens, target)
+}
+
+/// Sends a 32-bit EWMH `ClientMessage` to the X11 root window for `win`.
+fn send_ewmh_client_message(x: &X, dpy: *mut Display, root: Window, win: Window, message_type: Atom, data: [c_long; 5]) {
+    let Some(send_event) = x.send_event else { return };
+    let mut raw = [0 as c_long; 24];
+    unsafe {
+        std::ptr::write(
+            raw.as_mut_ptr().cast::<XClientMessageEvent>(),
+            XClientMessageEvent {
+                kind: CLIENT_MESSAGE,
+                serial: 0,
+                send_event: 1,
+                display: dpy,
+                window: win,
+                message_type,
+                format: 32,
+                data,
+            },
+        );
+        send_event(dpy, root, 0, SUBSTRUCTURE_NOTIFY_MASK | SUBSTRUCTURE_REDIRECT_MASK, &mut raw);
+    }
+}
+
+/// Syncs `shared.bounds` and `shared.resized` to the realized Vulkan swapchain extent after
+/// an `OUT_OF_DATE` or `SUBOPTIMAL` rebuild so `CompositorWindow::tick()` recalculates pane
+/// and overlay dimensions without waiting for a separate `ConfigureNotify`.
+fn sync_swap_extent(shared: &Shared, size: (u32, u32)) -> bool {
+    let mut bnd = lock(&shared.bounds);
+    if bnd.width != size.0 || bnd.height != size.1 {
+        bnd.width = size.0;
+        bnd.height = size.1;
+        drop(bnd);
+        shared.resized.store(true, Ordering::Release);
+        return true;
+    }
+    false
+}
 
 const KEY_PRESS: c_int = 2;
 const KEY_RELEASE: c_int = 3;
@@ -874,8 +1009,15 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
         (x.change_property)(dpy, win, XA_WM_NORMAL_HINTS, XA_WM_SIZE_HINTS, 32, 0, size_hints.as_ptr().cast(), 18);
         // Set _NET_WM_STATE_FULLSCREEN on every monitor output so desktop panels/taskbars
         // (e.g. KDE Plasma in SteamOS Desktop Mode) never cover multi-monitor game panes.
+        let net_wm_state = atom(c"_NET_WM_STATE");
         let fullscreen = atom(c"_NET_WM_STATE_FULLSCREEN");
-        (x.change_property)(dpy, win, atom(c"_NET_WM_STATE"), XA_ATOM, 32, 0, (&fullscreen as *const Atom).cast(), 1);
+        let fs_mons_atom = atom(c"_NET_WM_FULLSCREEN_MONITORS");
+        let xinerama_idx = xinerama_monitor_index(&x, dpy, target_bounds);
+        if let Some(idx) = xinerama_idx {
+            let fs_mons: [c_ulong; 4] = [idx as c_ulong; 4];
+            (x.change_property)(dpy, win, fs_mons_atom, XA_CARDINAL, 32, 0, fs_mons.as_ptr().cast(), 4);
+        }
+        (x.change_property)(dpy, win, net_wm_state, XA_ATOM, 32, 0, (&fullscreen as *const Atom).cast(), 1);
         if crate::backend::linux::display::in_gamescope() {
             let one: c_ulong = 1;
             (x.change_property)(dpy, win, atom(c"GAMESCOPE_EXTERNAL_OVERLAY"), XA_CARDINAL, 32, 0, (&one as *const c_ulong).cast(), 1);
@@ -902,6 +1044,14 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
         );
         (x.move_resize)(dpy, win, target_bounds.x, target_bounds.y, w, h);
         (x.map)(dpy, win);
+        if let Some(idx) = xinerama_idx {
+            let root_win = (x.root)(dpy, screen);
+            let i = idx as c_long;
+            // Send post-map EWMH ClientMessages so WMs like Mutter and KWin Wayland/XWayland
+            // bind fullscreen to the exact Xinerama monitor even if pre-map USPosition was ignored.
+            send_ewmh_client_message(&x, dpy, root_win, win, fs_mons_atom, [i, i, i, i, 1]);
+            send_ewmh_client_message(&x, dpy, root_win, win, net_wm_state, [1, fullscreen as c_long, 0, 1, 0]);
+        }
         (x.flush)(dpy);
     }
     shared.xid.store(win as u64, Ordering::Release);
@@ -1251,6 +1401,10 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
         if r == OUT_OF_DATE {
             let size = s.size;
             swap = make_swap(&b, &f, surface, size, cur_sync, swap.take());
+            if let Some(ns) = swap.as_ref() {
+                sync_swap_extent(shared, ns.size);
+            }
+            dirty = true;
             continue;
         }
         if r != 0 && r != SUBOPTIMAL {
@@ -1294,6 +1448,10 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
             b.wait();
             let bnd = *lock(&shared.bounds);
             swap = make_swap(&b, &f, surface, (bnd.width, bnd.height), cur_sync, swap.take());
+            let resized = swap.as_ref().is_some_and(|ns| sync_swap_extent(shared, ns.size));
+            if r == OUT_OF_DATE || resized {
+                dirty = true;
+            }
         }
     }
     for w in &wants {
@@ -1393,5 +1551,48 @@ mod tests {
         assert_eq!(keysym_to_vk(0x002E), Some(0xBE)); // '.'
         assert_eq!(keysym_to_vk(0x002F), Some(0xBF)); // '/'
         assert_eq!(keysym_to_vk(0x002C), Some(0xBC)); // ','
+    }
+
+    #[test]
+    fn match_xinerama_monitor_exact_overlap_and_single_screen() {
+        let screens = [(0, 0, 1280, 800), (1280, 0, 1920, 1080)];
+        let deck = MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 96 };
+        let tv = MonitorBounds { x: 1280, y: 0, width: 1920, height: 1080, dpi: 96 };
+        assert_eq!(match_xinerama_monitor(&screens, deck), Some(0));
+        assert_eq!(match_xinerama_monitor(&screens, tv), Some(1));
+        // Slight fractional rounding mismatch still matches by largest overlap area.
+        let tv_scaled = MonitorBounds { x: 1280, y: 0, width: 1922, height: 1080, dpi: 192 };
+        assert_eq!(match_xinerama_monitor(&screens, tv_scaled), Some(1));
+        // Single-screen setups skip _NET_WM_FULLSCREEN_MONITORS.
+        assert_eq!(match_xinerama_monitor(&screens[..1], deck), None);
+        // Non-overlapping target returns None rather than binding the wrong monitor.
+        let far = MonitorBounds { x: 5000, y: 0, width: 1920, height: 1080, dpi: 96 };
+        assert_eq!(match_xinerama_monitor(&screens, far), None);
+    }
+
+    #[test]
+    fn sync_swap_extent_updates_bounds_and_flags_resize_only_on_change() {
+        let shared = Shared {
+            want: Mutex::new((0, Vec::new())),
+            live: Mutex::new(Vec::new()),
+            overlay: Mutex::new((0, None)),
+            stage: Mutex::new((0, None)),
+            bounds: Mutex::new(MonitorBounds { x: 1280, y: 40, width: 1920, height: 1080, dpi: 144 }),
+            xid: AtomicU64::new(0),
+            click: Mutex::new(None),
+            session_any_visible: AtomicBool::new(false),
+            hide_cursor: AtomicBool::new(false),
+            idle_hide_cursor: AtomicBool::new(false),
+            sync_interval: AtomicU8::new(1),
+            resized: AtomicBool::new(false),
+            close: AtomicBool::new(false),
+            quit: AtomicBool::new(false),
+        };
+        assert!(!sync_swap_extent(&shared, (1920, 1080)));
+        assert!(!shared.resized.load(Ordering::Acquire));
+        assert!(sync_swap_extent(&shared, (1280, 800)));
+        assert!(shared.resized.load(Ordering::Acquire));
+        let bnd = *lock(&shared.bounds);
+        assert_eq!(bnd, MonitorBounds { x: 1280, y: 40, width: 1280, height: 800, dpi: 144 });
     }
 }
