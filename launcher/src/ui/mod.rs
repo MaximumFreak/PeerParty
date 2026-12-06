@@ -1005,10 +1005,11 @@ pub(crate) struct App {
     last_suspend_secs: u64,
 }
 
-/// The window's place to remember now, from its viewport: None while minimized or not
-/// yet known. Maximized, it keeps the place it had before (`saved`), to go back to.
+/// The window's place to remember now, from its viewport: None while minimized,
+/// fullscreen, or not yet known. Maximized, it keeps the place it had before (`saved`),
+/// to go back to.
 fn window_place(saved: Option<store::WindowPlace>, info: &egui::ViewportInfo) -> Option<store::WindowPlace> {
-    if info.minimized == Some(true) {
+    if info.minimized == Some(true) || info.fullscreen == Some(true) {
         return None;
     }
     let outer = info.outer_rect?;
@@ -1034,7 +1035,15 @@ fn window_place(saved: Option<store::WindowPlace>, info: &egui::ViewportInfo) ->
 impl App {
     /// Saves where the window is once it has stayed there a moment.
     fn remember_window(&mut self, ctx: &egui::Context) {
-        let Some(now) = ctx.input(|i| window_place(self.settings.window, i.viewport())) else { return };
+        #[cfg(not(windows))]
+        if self.couch_mode {
+            self.window_settling = None;
+            return;
+        }
+        let Some(now) = ctx.input(|i| window_place(self.settings.window, i.viewport())) else {
+            self.window_settling = None;
+            return;
+        };
         if Some(now) == self.settings.window {
             self.window_settling = None;
             return;

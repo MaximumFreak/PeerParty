@@ -24,6 +24,16 @@ fn the_window_remembers_its_place_and_keeps_it_through_maximize_and_minimize() {
     info.minimized = Some(true);
     assert_eq!(window_place(Some(placed), &info), None, "a minimized window's place says nothing");
 
+    // Fullscreen (e.g. SteamOS Gaming Mode / couch fullscreen) never overwrites a saved desktop place.
+    info.minimized = Some(false);
+    info.maximized = Some(false);
+    info.fullscreen = Some(true);
+    info.outer_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0)));
+    info.inner_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0)));
+    assert_eq!(window_place(Some(placed), &info), None, "a fullscreen window's place says nothing");
+    assert_eq!(window_place(None, &info), None, "first-run fullscreen does not record a desktop place");
+    info.fullscreen = Some(false);
+
     // First run maximized (no prior saved place): remembers the default restore size.
     info.minimized = Some(false);
     info.maximized = Some(true);
@@ -44,6 +54,41 @@ fn the_window_remembers_its_place_and_keeps_it_through_maximize_and_minimize() {
         Some(store::WindowPlace { x: 1920.0, y: 0.0, w: 640.0, h: 376.0, maximized: false, dpi: Some(192) }),
         "native_pixels_per_point is persisted as DPI"
     );
+}
+
+#[test]
+fn remember_window_clears_settling_on_fullscreen_and_skips_couch_mode() {
+    let saved = store::WindowPlace { x: 120.0, y: 60.0, w: 1120.0, h: 680.0, maximized: false, dpi: Some(96) };
+    let couch_rect = store::WindowPlace { x: 0.0, y: 0.0, w: 1280.0, h: 800.0, maximized: false, dpi: None };
+    let settled_at = Instant::now().checked_sub(Duration::from_secs(2)).unwrap_or_else(Instant::now);
+    let ctx = egui::Context::default();
+    let mut app = App::with(ctx.clone(), Settings { onboarded: true, window: Some(saved), ..Settings::default() }, false);
+
+    // Entering fullscreen clears any pending debounce and leaves the saved Desktop Mode place intact.
+    app.window_settling = Some((couch_rect, settled_at));
+    let mut raw = egui::RawInput::default();
+    let vp = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
+    vp.outer_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0)));
+    vp.inner_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0)));
+    vp.fullscreen = Some(true);
+    run_test_frame(&ctx, raw, |ui| app.remember_window(ui.ctx()));
+    assert_eq!(app.settings.window, Some(saved));
+    assert!(app.window_settling.is_none());
+
+    // In non-Windows couch_mode, remember_window skips even if the compositor reports fullscreen=false.
+    #[cfg(not(windows))]
+    {
+        app.couch_mode = true;
+        app.window_settling = Some((couch_rect, settled_at));
+        let mut raw = egui::RawInput::default();
+        let vp = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
+        vp.outer_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0)));
+        vp.inner_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0)));
+        vp.fullscreen = Some(false);
+        run_test_frame(&ctx, raw, |ui| app.remember_window(ui.ctx()));
+        assert_eq!(app.settings.window, Some(saved));
+        assert!(app.window_settling.is_none());
+    }
 }
 
 #[test]
