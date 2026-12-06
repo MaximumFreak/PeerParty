@@ -9,22 +9,30 @@ impl SessionHost {
     /// Opening hotkeys and buttons while the game is in front, for each overlay that's
     /// closed: the keyboard's hotkeys open the focused copy's, a controller's Home or
     /// chord the overlay of the copy it plays.
-    pub(super) fn check_open(&mut self) {
+    pub(super) fn collect_open_triggers(&mut self) -> Vec<(usize, String, bool, bool)> {
         self.nav.diag_keys = [true; 4];
         self.nav.diag_home = true;
-        let shift = down(VK_SHIFT);
-        let keys = self.hotkeys();
         // (copy, what opened it, Home / Guide did, triggered by global KBM hotkey)
         let mut opens: Vec<(usize, String, bool, bool)> = Vec::new();
-        // Taken from the game by the keyboard hook (which keeps it from the key state
-        // read below), or seen by polling where there's no hook.
-        let hit = input::take_hotkey();
-        for (k, (on, vk)) in keys.iter().enumerate() {
-            let d = down(*vk as i32);
-            if *on && ((shift && d && !self.nav.keys_down[k]) || hit == Some(*vk)) {
-                opens.push((self.focus, HOTKEY_NAMES[k].to_string(), false, true));
+        if self.shell_active() {
+            // While `ShellUi` or `LayoutStudio` owns the shared keyboard, ignore global
+            // KBM opening hotkeys (e.g. `Shift+Tab` closing the shell) and hold the edge
+            // latches high so releasing them after close cannot trigger a rising edge.
+            let _ = input::take_hotkey();
+            self.nav.keys_down = [true; 4];
+        } else {
+            let shift = down(VK_SHIFT);
+            let keys = self.hotkeys();
+            // Taken from the game by the keyboard hook (which keeps it from the key state
+            // read below), or seen by polling where there's no hook.
+            let hit = input::take_hotkey();
+            for (k, (on, vk)) in keys.iter().enumerate() {
+                let d = down(*vk as i32);
+                if *on && ((shift && d && !self.nav.keys_down[k]) || hit == Some(*vk)) {
+                    opens.push((self.focus, HOTKEY_NAMES[k].to_string(), false, true));
+                }
+                self.nav.keys_down[k] = d;
             }
-            self.nav.keys_down[k] = d;
         }
         if let Some(inst_idx) = self.input.take_overlay_hotkey_instance()
             && inst_idx < self.panes.len()
@@ -79,6 +87,11 @@ impl SessionHost {
                 _ => {}
             }
         }
+        opens
+    }
+
+    pub(super) fn check_open(&mut self) {
+        let opens = self.collect_open_triggers();
         for (i, why, home, from_global_kbm) in opens {
             if let Some((target_mon, panes_on_mon)) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| {
                 let m = c.pane_monitor(i);
@@ -263,12 +276,18 @@ impl SessionHost {
         if let Some(c) = self.compositor.as_mut() {
             c.set_pane_toast(i, None);
         }
-        if i == self.focus {
-            self.nav.shift = down(VK_SHIFT);
-            self.nav.esc_down = down(VK_ESCAPE);
-            self.nav.close_keys_down = [down(VK_TAB as i32), down(VK_F3 as i32), down(VK_F1 as i32), down(VK_F2 as i32)];
-        }
         self.update_capture();
+        if i == self.focus {
+            if input::allow_global_key_poll() {
+                self.nav.shift = down(VK_SHIFT);
+                self.nav.esc_down = down(VK_ESCAPE);
+                self.nav.close_keys_down = [down(VK_TAB as i32), down(VK_F3 as i32), down(VK_F1 as i32), down(VK_F2 as i32)];
+            } else {
+                self.nav.shift = false;
+                self.nav.esc_down = true;
+                self.nav.close_keys_down = [true; 4];
+            }
+        }
         self.instances[i].send(&HostMsg::Overlay { visible: true, why: Some(why.to_string()), pads_held: held });
     }
 
@@ -436,6 +455,7 @@ impl SessionHost {
         // / Layout Studio is not active (otherwise `ShellUi` owns the shared input queue
         // even if `self.focus` is on another monitor).
         let kbm_owner = i == self.focus && !self.shell_active();
+        let global_poll = input::allow_global_key_poll();
         let taken = if kbm_owner { input::take() } else { Vec::new() };
         let shift = &mut self.nav.shift;
         let n = &mut self.panes[i].nav;
@@ -451,8 +471,9 @@ impl SessionHost {
                     if !is_down {
                         continue;
                     }
-                    let shift_now = *shift || down(VK_SHIFT);
-                    if shift_now && !down(VK_MENU) {
+                    let shift_now = *shift || (global_poll && down(VK_SHIFT));
+                    let alt_now = if global_poll { down(VK_MENU) } else { input::alt_down() };
+                    if shift_now && !alt_now {
                         if let Some(k) = hotkeys.iter().position(|(on, k)| *on && *k == vk) {
                             nav.close = true;
                             hook_close[k] = true;
@@ -531,7 +552,7 @@ impl SessionHost {
             n.pointer = true;
             events.insert(0, egui::Event::PointerMoved(n.cursor));
         }
-        if kbm_owner {
+        if kbm_owner && global_poll {
             let keys_now = [down(VK_TAB as i32), down(VK_F3 as i32), down(VK_F1 as i32), down(VK_F2 as i32)];
             let (poll_back, poll_close) = poll_dismiss_keys(
                 hotkeys,
@@ -552,6 +573,11 @@ impl SessionHost {
                     self.nav.close_keys_down[k] = true;
                 }
             }
+        } else if kbm_owner {
+            // Keep global-poll latches high while monitor-scoped input is active so a later
+            // transition back to global polling cannot trigger a false rising edge.
+            self.nav.esc_down = true;
+            self.nav.close_keys_down = [true; 4];
         }
         let pad = self.pane_pad(i);
         if let Some(&style) = self.pane_styles().get(i) {
