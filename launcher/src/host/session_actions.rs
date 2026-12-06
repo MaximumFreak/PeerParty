@@ -255,6 +255,7 @@ impl SessionHost {
                     }
                     self.rebuild_seat_map();
                     self.sync_direct_routing(true);
+                    self.update_capture();
                     let (_, label) = device.name_entry();
                     self.cur().send(&HostMsg::Note {
                         text: format!("input: assigned {label} to player {}", target + 1),
@@ -268,6 +269,7 @@ impl SessionHost {
                     self.inputs = profiles.into_iter().map(InstanceInputs::into_slot_input).collect();
                     self.rebuild_seat_map();
                     self.sync_direct_routing(true);
+                    self.update_capture();
                     let (_, label) = device.name_entry();
                     self.cur().send(&HostMsg::Note {
                         text: format!("input: unassigned {label} from player {}", target + 1),
@@ -279,6 +281,7 @@ impl SessionHost {
                     }
                     self.apply_live_profile(target, profile);
                     self.sync_direct_routing(true);
+                    self.update_capture();
                 }
                 ShellAction::ApplyLivePreset(preset) => {
                     let total = self.total_count.max(self.instances.len());
@@ -290,6 +293,7 @@ impl SessionHost {
                     self.inputs = next.into_iter().map(InstanceInputs::into_slot_input).collect();
                     self.rebuild_seat_map();
                     self.sync_direct_routing(true);
+                    self.update_capture();
                     self.cur().send(&HostMsg::Note {
                         text: "input: applied live input preset".into(),
                     });
@@ -375,6 +379,7 @@ impl SessionHost {
                     c.set_layout(LayoutPreset::Slots(slots));
                 }
                 self.reconcile_pane_overlay_monitors();
+                self.update_capture();
                 if self.prefs.toasts {
                     for i in affected {
                         self.panes[i].overlay.toast("Layout updated", "Pane arrangement changed");
@@ -388,6 +393,7 @@ impl SessionHost {
                     c.set_layout(preset);
                 }
                 self.reconcile_pane_overlay_monitors();
+                self.update_capture();
                 self.panes_stale = true;
             }
             StudioAction::ToggleMute(i) => {
@@ -461,6 +467,7 @@ impl SessionHost {
                     c.set_layout(LayoutPreset::Slots(slots.clone()));
                 }
                 self.reconcile_pane_overlay_monitors();
+                self.update_capture();
                 self.save_custom_layout(&slots);
                 self.panes_stale = true;
             }
