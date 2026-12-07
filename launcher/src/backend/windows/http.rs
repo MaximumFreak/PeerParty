@@ -1,7 +1,10 @@
-//! HTTPS GET over WinHTTP (Windows' own client: its proxy settings, its certificate
-//! checks), for GitHub's API and a release's small checksum file only (update.rs).
+//! HTTPS GET and file downloads over WinHTTP (Windows' own client: its proxy
+//! settings, its certificate checks), for GitHub's API and release assets (update.rs).
 
 use std::ffi::c_void;
+use std::io::Write;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows_sys::Win32::Networking::WinHttp::*;
 
 struct H(*mut c_void);
@@ -68,5 +71,90 @@ pub fn get(url: &str, accept: &str, max: usize) -> Result<Vec<u8>, String> {
             }
         }
         Ok(out)
+    }
+}
+
+/// Streams an HTTPS GET response directly to `dest`, reporting `(downloaded, total)` bytes
+/// and stopping promptly when `cancelled` is set. Follows HTTPS→HTTPS redirects only.
+pub fn download_to_file(
+    url: &str,
+    dest: &Path,
+    max: u64,
+    on_progress: &mut dyn FnMut(u64, Option<u64>),
+    cancelled: &AtomicBool,
+) -> Result<u64, String> {
+    let rest = url.strip_prefix("https://").ok_or("only https")?;
+    let (host, path) = match rest.split_once('/') {
+        Some((h, p)) => (h, format!("/{p}")),
+        None => (rest, "/".to_string()),
+    };
+    unsafe {
+        let agent = w(&format!("PeerParty/{}", env!("CARGO_PKG_VERSION")));
+        let session = H(WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, std::ptr::null(), std::ptr::null(), 0));
+        if session.0.is_null() {
+            return Err(err("WinHttpOpen"));
+        }
+        WinHttpSetTimeouts(session.0, 15_000, 15_000, 30_000, 60_000);
+        let conn = H(WinHttpConnect(session.0, w(host).as_ptr(), INTERNET_DEFAULT_HTTPS_PORT as u16, 0));
+        if conn.0.is_null() {
+            return Err(err("WinHttpConnect"));
+        }
+        let req = H(WinHttpOpenRequest(conn.0, w("GET").as_ptr(), w(&path).as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), WINHTTP_FLAG_SECURE));
+        if req.0.is_null() {
+            return Err(err("WinHttpOpenRequest"));
+        }
+        let policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+        if WinHttpSetOption(req.0, WINHTTP_OPTION_REDIRECT_POLICY, (&policy as *const u32).cast(), std::mem::size_of::<u32>() as u32) == 0 {
+            return Err(err("WinHttpSetOption"));
+        }
+        let headers = w("Accept: application/octet-stream\r\nCache-Control: no-cache\r\n");
+        if WinHttpSendRequest(req.0, headers.as_ptr(), u32::MAX, std::ptr::null(), 0, 0, 0) == 0 || WinHttpReceiveResponse(req.0, std::ptr::null_mut()) == 0 {
+            return Err(err("the request failed"));
+        }
+        let mut code = 0u32;
+        let mut len = 4u32;
+        WinHttpQueryHeaders(req.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, std::ptr::null(), (&mut code as *mut u32).cast(), &mut len, std::ptr::null_mut());
+        if code != 200 {
+            return Err(format!("HTTP {code}"));
+        }
+        let mut content_len = 0u32;
+        let mut cl_len = 4u32;
+        let total = (WinHttpQueryHeaders(
+            req.0,
+            WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+            std::ptr::null(),
+            (&mut content_len as *mut u32).cast(),
+            &mut cl_len,
+            std::ptr::null_mut(),
+        ) != 0
+            && content_len > 0)
+            .then_some(u64::from(content_len));
+        if total.is_some_and(|t| t > max) {
+            return Err("the download is too large".into());
+        }
+        let file = std::fs::OpenOptions::new().write(true).create_new(true).open(dest).map_err(|e| format!("create: {e}"))?;
+        let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut downloaded = 0u64;
+        loop {
+            if cancelled.load(Ordering::Relaxed) {
+                return Err("cancelled".into());
+            }
+            let mut n = 0u32;
+            if WinHttpReadData(req.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut n) == 0 {
+                return Err(err("reading the download"));
+            }
+            if n == 0 {
+                break;
+            }
+            downloaded += u64::from(n);
+            if downloaded > max {
+                return Err("the download is too large".into());
+            }
+            writer.write_all(&buf[..n as usize]).map_err(|e| format!("write: {e}"))?;
+            on_progress(downloaded, total);
+        }
+        writer.flush().map_err(|e| format!("flush: {e}"))?;
+        Ok(downloaded)
     }
 }

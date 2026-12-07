@@ -41,7 +41,7 @@ impl App {
             return;
         }
         let stage_scrolling = self.input_stage.as_ref().is_none_or(|s| !s.wizard_active() && !s.is_closing());
-        if ry_gated.abs() > 0.25 && self.welcome.is_none() && stage_scrolling {
+        if ry_gated.abs() > 0.25 && self.welcome.is_none() && !self.update_modal_open() && stage_scrolling {
             let norm = ((ry_gated.abs() - 0.25) / 0.75).clamp(0.0, 1.0);
             self.nav.pad_scroll_y = ry_gated.signum() * norm.powf(1.5) * 1400.0;
             self.nav.pad_mode = true;
@@ -54,6 +54,7 @@ impl App {
         let can_page_jump = self.view == View::Library
             && self.welcome.is_none()
             && self.input_stage.is_none()
+            && !self.update_modal_open()
             && !egui::Popup::is_any_open(ctx)
             && ctx.memory(|m| m.focused()).is_none();
         if can_page_jump {
@@ -194,6 +195,20 @@ impl App {
             }
             if focused.is_none() && fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0 {
                 self.nav.focus_first = true;
+                return;
+            }
+            self.keys_for(raw, fire, &key);
+            return;
+        }
+        if self.update_modal_open() {
+            if fire & pad::EAST != 0 {
+                self.dismiss_update_modal();
+                ctx.request_repaint();
+                return;
+            }
+            if focused.is_none() && fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0 {
+                self.checks.update_modal_focused = false;
+                ctx.request_repaint();
                 return;
             }
             self.keys_for(raw, fire, &key);
@@ -851,10 +866,15 @@ impl App {
         if self.nav.pad_mode {
             let focused = ui.ctx().memory(|m| m.focused());
             let typing = widgets::focused_is_text_edit(ui.ctx());
-            let grid = self.view == View::Library && focused.is_none() && self.welcome.is_none() && self.input_stage.is_none();
+            let grid = self.view == View::Library && focused.is_none() && self.welcome.is_none() && self.input_stage.is_none() && !self.update_modal_open();
             let next = View::ALL[(View::ALL.iter().position(|v| *v == self.view).unwrap_or(0) + 1) % 3].name();
             let mut hints: Vec<(Option<Glyph>, &str, &str)> = Vec::new();
-            if self.input_stage.is_some() {
+            if self.update_modal_open() {
+                if !matches!(crate::update::status(), Some(crate::update::Status::Restarting)) {
+                    hints.push((Some(Glyph::South), "", t!("hint.select")));
+                    hints.push((Some(Glyph::East), "", t!("hint.back")));
+                }
+            } else if self.input_stage.is_some() {
                 hints.push((Some(Glyph::South), "", t!("hint.select")));
                 hints.push((Some(Glyph::East), "", t!("hint.back")));
                 hints.push((Some(Glyph::RStick), "", t!("hint.scroll")));
@@ -1056,6 +1076,7 @@ impl App {
         }
         if self.welcome.is_some()
             || self.input_stage.is_some()
+            || self.update_modal_open()
             || self.snack.as_ref().is_some_and(|s| s.tone.is_error())
         {
             return;
@@ -1113,7 +1134,7 @@ impl App {
 
     pub(super) fn draw_frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        let modal_open = self.welcome.is_some() || self.input_stage.is_some();
+        let modal_open = self.welcome.is_some() || self.input_stage.is_some() || self.update_modal_open();
         let popup_open = egui::Popup::is_any_open(&ctx);
         if !modal_open && !popup_open {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
@@ -1296,6 +1317,9 @@ impl App {
             } else {
                 self.input_stage = Some(stage);
             }
+        }
+        if self.update_modal_open() {
+            self.update_modal(&ctx);
         }
         self.maybe_open_osk(&ctx);
         let value_changed = widgets::take_value_changed(&ctx);

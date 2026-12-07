@@ -1,16 +1,16 @@
-//! Update check and update from the GitHub releases.
+//! Update check and in-app updater from GitHub releases.
 //!
-//! Once a day (Settings > About, "Check for updates", on to begin with) the launcher
-//! window asks GitHub's API for the latest release on the selected channel (Stable,
-//! Beta, or Nightly). A newer one is announced in the window. Nothing installs by
-//! itself, and nothing installs while a game runs through PeerParty.
+//! On startup (and once a day while running, controlled by Settings > About, "Check for
+//! updates", on to begin with) the launcher asks GitHub's API for the latest release on
+//! the selected channel (Stable, Beta, or Nightly). When a newer release is found, an
+//! update prompt appears in the launcher. Nothing installs by itself, and nothing
+//! installs while a game runs through PeerParty.
 //!
-//! PeerParty never downloads a program itself: an app that fetches an exe and starts it
-//! is what antivirus heuristics call a downloader. "Download" opens the release's
-//! platform asset (`peerparty.exe` on Windows, `PeerParty-x86_64.AppImage` on Linux)
-//! in the browser, which scans and saves it like any download. The window then finds it
-//! in the Downloads folder (or is shown where it was saved) and checks it matches the
-//! release's size and SHA-256:
+//! When the user chooses to update, PeerParty downloads the release's platform asset
+//! (`peerparty.exe` on Windows, `PeerParty-x86_64.AppImage` on Linux) directly over
+//! HTTPS into a temporary staging file (using WinHTTP on Windows and `curl` on Linux,
+//! never opening a web browser) and checks that it matches the release's magic header,
+//! size, and SHA-256:
 //!
 //! - the SHA-256 GitHub publishes for the asset (the `digest` in the releases API, read
 //!   over HTTPS), or, for a release without one,
@@ -22,9 +22,9 @@
 //! There is no signing key: the check is that the file is the one published in the
 //! project's GitHub release.
 //!
-//! On "Install and restart":
-//! - Windows renames the running exe to `peerparty.exe.old`, copies the new one into its
-//!   place and starts it with `--updated`, putting the old one back if any step fails.
+//! On install:
+//! - Windows renames the running exe to `peerparty.exe.old`, copies the staged file into
+//!   its place and starts it with `--updated`, putting the old one back if any step fails.
 //! - Linux verifies the ELF AppImage, stages a copy beside the running AppImage (from
 //!   `$APPIMAGE`, or `current_exe()` when unpacked), sets `0755`, atomically swaps it in,
 //!   and starts the new binary with `--updated`, putting the old one back if any step fails.
@@ -35,8 +35,8 @@
 
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -68,10 +68,10 @@ const CHECKSUM_FILES: &[&str] = &["PeerParty-x86_64.AppImage.sha256", "SHA256SUM
 #[cfg(not(any(windows, target_os = "linux")))]
 const CHECKSUM_FILES: &[&str] = &["peerparty.exe.sha256", "peerparty-release.txt", "SHA256SUMS", "SHA256SUMS.txt"];
 
-/// How often the window asks GitHub.
+/// How often the window re-checks GitHub while staying open.
 pub const EVERY: Duration = Duration::from_secs(24 * 3600);
-/// How long to watch the Downloads folder after "Download".
-const WATCH_FOR: Duration = Duration::from_secs(30 * 60);
+/// Upper bound on a release binary download when GitHub doesn't report a size.
+const MAX_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
 /// Whether this platform's release asset can be downloaded and installed in-app.
 const INSTALLS_HERE: bool = cfg!(any(windows, target_os = "linux"));
 
@@ -134,8 +134,8 @@ pub enum Status {
     Checking,
     UpToDate,
     Available(Release),
-    /// The browser is downloading it; watching the Downloads folder.
-    Waiting(Release),
+    /// Downloading the release directly in-app: `(release, bytes_downloaded, total_bytes)`.
+    Downloading(Release, u64, Option<u64>),
     /// Downloaded and checked, ready to install.
     Ready(Release, PathBuf),
     /// The new binary is in place and starting; this window is closing.
@@ -145,6 +145,18 @@ pub enum Status {
 }
 
 static CHECK_GEN: AtomicU64 = AtomicU64::new(0);
+static DOWNLOAD_GEN: AtomicU64 = AtomicU64::new(0);
+
+fn cancel_slot() -> &'static Mutex<Option<Arc<AtomicBool>>> {
+    static C: OnceLock<Mutex<Option<Arc<AtomicBool>>>> = OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
+fn cancel_active_download() {
+    if let Some(flag) = cancel_slot().lock().unwrap_or_else(|e| e.into_inner()).take() {
+        flag.store(true, AtomicOrdering::SeqCst);
+    }
+}
 
 fn state() -> &'static Mutex<Option<Status>> {
     static S: OnceLock<Mutex<Option<Status>>> = OnceLock::new();
@@ -160,21 +172,35 @@ fn set(s: Status) {
     *state().lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
 }
 
-/// Clears any cached check result and invalidates any in-flight check (used when switching channels).
-pub fn reset() {
-    CHECK_GEN.fetch_add(1, AtomicOrdering::SeqCst);
-    *state().lock().unwrap_or_else(|e| e.into_inner()) = None;
+fn set_if_download_active(gen_id: u64, cancel_flag: &AtomicBool, s: Status) -> bool {
+    let mut guard = state().lock().unwrap_or_else(|e| e.into_inner());
+    if DOWNLOAD_GEN.load(AtomicOrdering::SeqCst) != gen_id || cancel_flag.load(AtomicOrdering::Relaxed) {
+        return false;
+    }
+    *guard = Some(s);
+    true
 }
 
-/// Whether an update is under way (a check, or between "Download" and the restart).
+/// Clears any cached check result and invalidates any in-flight check or download (used when switching channels).
+pub fn reset() {
+    CHECK_GEN.fetch_add(1, AtomicOrdering::SeqCst);
+    DOWNLOAD_GEN.fetch_add(1, AtomicOrdering::SeqCst);
+    cancel_active_download();
+    let prev = state().lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(Status::Ready(_, path)) = prev {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Whether an update is under way (a check, download, ready install, or restart).
 pub fn busy() -> bool {
-    matches!(status(), Some(Status::Checking | Status::Waiting(_) | Status::Ready(..) | Status::Restarting))
+    matches!(status(), Some(Status::Checking | Status::Downloading(..) | Status::Ready(..) | Status::Restarting))
 }
 
 /// A newer release found by the last check.
 pub fn available() -> Option<Release> {
     match status() {
-        Some(Status::Available(r) | Status::Waiting(r) | Status::Ready(r, _)) => Some(r),
+        Some(Status::Available(r) | Status::Downloading(r, ..) | Status::Ready(r, _)) => Some(r),
         _ => None,
     }
 }
@@ -455,64 +481,76 @@ fn verify(r: &Release, file: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// A finished, checked download of `r` in the Downloads folder (the browser may have
-/// named it `peerparty (1).exe` or `PeerParty-x86_64 (1).AppImage`).
-fn find_download(r: &Release) -> Option<PathBuf> {
-    let want = r.expected.as_ref()?;
-    let suffix = if cfg!(target_os = "linux") { ".appimage" } else { ".exe" };
-    std::fs::read_dir(crate::platform::downloads_dir()?).ok()?.flatten().map(|e| e.path()).find(|p| {
-        let name = p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-        name.starts_with("peerparty") && name.ends_with(suffix) && std::fs::metadata(p).is_ok_and(|md| want.size.is_none_or(|s| s == md.len())) && verify(r, p).is_ok()
-    })
-}
-
-/// Start getting `r`: `open` has the browser download it, and this watches the
-/// Downloads folder until the file is there and checks out. A copy downloaded earlier
-/// is used as it is.
-pub fn download(r: Release, open: impl FnOnce(&str), wake: impl Fn() + Send + 'static) {
-    if !r.installable() || matches!(status(), Some(Status::Waiting(_) | Status::Ready(..) | Status::Restarting)) {
+/// Downloads `r` directly over HTTPS into a temporary staging file, reports progress via
+/// [`status`], verifies its magic header, size, and SHA-256, and moves to [`Status::Ready`].
+pub fn download(r: Release, wake: impl Fn() + Send + 'static) {
+    if !r.installable() || matches!(status(), Some(Status::Downloading(..) | Status::Ready(..) | Status::Restarting)) {
         return;
     }
-    if let Some(f) = find_download(&r) {
-        set(Status::Ready(r, f));
-        return;
-    }
-    set(Status::Waiting(r.clone()));
-    open(&r.url);
-    std::thread::spawn(move || {
-        let waiting = || matches!(status(), Some(Status::Waiting(ref w)) if *w == r);
-        let until = Instant::now() + WATCH_FOR;
-        while Instant::now() < until {
-            std::thread::sleep(Duration::from_secs(2));
-            // Cancelled, or the file was picked by hand.
-            if !waiting() {
-                return;
-            }
-            if let Some(f) = find_download(&r) {
-                set(Status::Ready(r, f));
-                wake();
-                return;
-            }
+    let gen_id = DOWNLOAD_GEN.fetch_add(1, AtomicOrdering::SeqCst) + 1;
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    {
+        let mut slot = cancel_slot().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(prev) = slot.replace(Arc::clone(&cancel_flag)) {
+            prev.store(true, AtomicOrdering::SeqCst);
         }
-        if waiting() {
-            set(Status::Available(r));
-            wake();
+    }
+    let expected_size = r.expected.as_ref().and_then(|e| e.size);
+    set(Status::Downloading(r.clone(), 0, expected_size));
+    std::thread::spawn(move || {
+        let staging_dir = crate::platform::data_dir();
+        let _ = std::fs::create_dir_all(&staging_dir);
+        let staging = staging_dir.join(format!("peerparty-update-{}-{gen_id}.tmp", std::process::id()));
+        let _ = std::fs::remove_file(&staging);
+        let max_bytes = expected_size.map(|s| s.saturating_add(1024 * 1024)).unwrap_or(MAX_DOWNLOAD_BYTES);
+        let mut last_update = Instant::now();
+        let mut on_progress = |downloaded: u64, http_total: Option<u64>| {
+            if last_update.elapsed() >= Duration::from_millis(80) {
+                last_update = Instant::now();
+                if set_if_download_active(gen_id, &cancel_flag, Status::Downloading(r.clone(), downloaded, http_total.or(expected_size))) {
+                    wake();
+                }
+            }
+        };
+        let dl = crate::backend::http::download_to_file(&r.url, &staging, max_bytes, &mut on_progress, &cancel_flag);
+        match dl {
+            Err(e) => {
+                let _ = std::fs::remove_file(&staging);
+                if set_if_download_active(gen_id, &cancel_flag, Status::Failed(t!("update.download_failed", why = e))) {
+                    wake();
+                }
+            }
+            Ok(_) => match verify(&r, &staging) {
+                Ok(()) => {
+                    if set_if_download_active(gen_id, &cancel_flag, Status::Ready(r, staging.clone())) {
+                        wake();
+                    } else {
+                        let _ = std::fs::remove_file(&staging);
+                    }
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&staging);
+                    if set_if_download_active(gen_id, &cancel_flag, Status::Failed(t!("update.download_failed", why = e))) {
+                        wake();
+                    }
+                }
+            },
         }
     });
 }
 
-/// The downloaded file, picked by hand (saved somewhere other than Downloads). Checked
-/// before it is offered.
-pub fn use_file(r: Release, file: PathBuf) -> Result<(), String> {
-    verify(&r, &file)?;
-    set(Status::Ready(r, file));
-    Ok(())
-}
-
-/// Stop waiting for the download.
+/// Cancels an in-flight download or discards a staged update, returning to [`Status::Available`].
 pub fn cancel() {
-    if let Some(Status::Waiting(r) | Status::Ready(r, _)) = status() {
-        set(Status::Available(r));
+    cancel_active_download();
+    DOWNLOAD_GEN.fetch_add(1, AtomicOrdering::SeqCst);
+    let mut guard = state().lock().unwrap_or_else(|e| e.into_inner());
+    match guard.take() {
+        Some(Status::Downloading(r, ..)) => *guard = Some(Status::Available(r)),
+        Some(Status::Ready(r, path)) => {
+            let _ = std::fs::remove_file(path);
+            *guard = Some(Status::Available(r));
+        }
+        other => *guard = other,
     }
 }
 
@@ -630,6 +668,17 @@ fn old_path(exe: &Path) -> PathBuf {
 /// still be closing; a game started from it keeps it until the game ends, and then the
 /// next start deletes it).
 pub fn clean_up() {
+    // Sweep any leftover staged update downloads from prior runs.
+    let data_dir = crate::platform::data_dir();
+    if let Ok(entries) = std::fs::read_dir(&data_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let s = name.to_string_lossy();
+            if s.starts_with("peerparty-update-") && s.ends_with(".tmp") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
     #[cfg(target_os = "linux")]
     let Ok(exe) = linux_install_target() else { return };
     #[cfg(not(target_os = "linux"))]
@@ -804,7 +853,6 @@ mod tests {
         assert!(!other.installable());
         assert_eq!((other.version.as_str(), other.page.as_str()), ("0.2.0", r.page.as_str()));
         assert_eq!(other.why.as_deref(), Some(t!("update.err_platform")));
-        assert!(find_download(&other).is_none());
         let dir = std::env::temp_dir().join(format!("peerparty-update-platform-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join(format!("peerparty{}", sample_ext()));
