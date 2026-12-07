@@ -35,6 +35,8 @@ const MAX_FILES: usize = 5;
 const MAX_FILE_BYTES: usize = 512 * 1024;
 const MAX_TOTAL_BYTES: usize = 1536 * 1024;
 const MAX_RESPONSE_BYTES: usize = 128 * 1024;
+// GitHub's POST /gists response echoes every uploaded file's JSON-escaped content.
+const MAX_GIST_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub enum Status {
@@ -612,7 +614,7 @@ fn upload_gist(token: &str, bundle: &LogBundle) -> Result<String, String> {
             ("X-GitHub-Api-Version", "2022-11-28"),
         ],
         body.as_bytes(),
-        MAX_RESPONSE_BYTES,
+        MAX_GIST_RESPONSE_BYTES,
     )?;
     let parsed: GistResponse = serde_json::from_slice(&resp).map_err(|e| format!("GitHub Gist response: {e}"))?;
     let gist_prefix = format!("{GIST_HOST}/");
