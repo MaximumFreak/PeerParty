@@ -217,6 +217,9 @@ static PEER_XIDS: Mutex<Vec<Window>> = Mutex::new(Vec::new());
 /// Number of active native Wayland compositor windows (so `peer_focused()` tracks Wayland
 /// keyboard focus cleanly alongside X11 windows).
 static WAYLAND_WINDOWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Per-monitor bitmask of native Wayland compositor surfaces currently holding
+/// `wl_keyboard` focus so switching between Monitor 0 and Monitor 1 never drops focus.
+static WAYLAND_FOCUSED_MASK: AtomicU64 = AtomicU64::new(0);
 /// Active game instance PIDs belonging to this session so a newly mapped Proton/Wine game
 /// window receiving X11 focus in Desktop Mode does not falsely mark PeerParty unfocused.
 static SESSION_PIDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
@@ -227,29 +230,83 @@ static PEER_FOCUSED: AtomicBool = AtomicBool::new(true);
 const IDLE_CURSOR_HIDE: Duration = Duration::from_millis(1500);
 
 /// RAII guard tracking an active native Wayland compositor window.
-pub(super) struct WaylandWindowGuard;
+pub(super) struct WaylandWindowGuard(usize);
 
 impl WaylandWindowGuard {
-    pub(super) fn register() -> Self {
+    pub(super) fn register(monitor: usize) -> Self {
         WAYLAND_WINDOWS.fetch_add(1, Ordering::AcqRel);
         PEER_FOCUSED.store(true, Ordering::Release);
-        Self
+        Self(monitor)
     }
 }
 
 impl Drop for WaylandWindowGuard {
     fn drop(&mut self) {
+        let bit = 1u64 << self.0.min(63);
+        WAYLAND_FOCUSED_MASK.fetch_and(!bit, Ordering::AcqRel);
         let prev = WAYLAND_WINDOWS.fetch_sub(1, Ordering::AcqRel);
         if prev <= 1 && lock(&PEER_XIDS).is_empty() {
+            WAYLAND_FOCUSED_MASK.store(0, Ordering::Release);
             PEER_FOCUSED.store(true, Ordering::Release);
             lock(&SESSION_PIDS).clear();
         }
     }
 }
 
-/// Updates Desktop Mode focus state from native Wayland `wl_keyboard::Enter` / `Leave`.
-pub(super) fn set_wayland_focus(focused: bool) {
-    PEER_FOCUSED.store(focused, Ordering::Release);
+/// Checks whether the current XWayland input focus belongs to one of PeerParty's own
+/// session game windows (e.g. a newly mapped Proton/Wine XWayland window that briefly
+/// pulled KWin keyboard focus away from our native Wayland compositor).
+fn xwayland_focus_belongs_to_session() -> bool {
+    if std::env::var_os("DISPLAY").is_none_or(|v| v.is_empty()) {
+        return false;
+    }
+    let Some(x) = X::load() else { return false };
+    let Some(get_focus) = x.get_input_focus else { return false };
+    ensure_nonfatal_x11_errors(&x);
+    let dpy = unsafe { (x.open)(std::ptr::null()) };
+    if dpy.is_null() {
+        return false;
+    }
+    let mut focus_win: Window = 0;
+    let mut revert: c_int = 0;
+    unsafe { get_focus(dpy, &mut focus_win, &mut revert) };
+    let net_wm_pid = unsafe { (x.intern)(dpy, c"_NET_WM_PID".as_ptr(), 0) };
+    let wine_style = unsafe { (x.intern)(dpy, c"_WINE_HWND_STYLE".as_ptr(), 0) };
+    let belongs = focus_win > 1
+        && (focus_belongs_to_peer(&x, dpy, focus_win, net_wm_pid)
+            || read_cardinal_property_raw(&x, dpy, focus_win, wine_style).is_some());
+    unsafe { (x.close)(dpy) };
+    belongs
+}
+
+/// Updates Desktop Mode focus state from native Wayland `wl_keyboard::Enter` / `Leave` on
+/// `monitor`. Returns the effective `peer_focused` state after the transition.
+pub(super) fn set_wayland_focus(monitor: usize, entered: bool) -> bool {
+    let bit = 1u64 << monitor.min(63);
+    let prev_mask = if entered {
+        WAYLAND_FOCUSED_MASK.fetch_or(bit, Ordering::AcqRel)
+    } else {
+        WAYLAND_FOCUSED_MASK.fetch_and(!bit, Ordering::AcqRel)
+    };
+    let next_mask = super::wayland::wayland_focus_mask_update(prev_mask, monitor, entered);
+    let (xw_session, couch) = if next_mask == 0 {
+        let couch = crate::host::is_couch_session() && WAYLAND_WINDOWS.load(Ordering::Acquire) > 0;
+        let xw = xwayland_focus_belongs_to_session();
+        if xw {
+            demote_xwayland_game_windows();
+        }
+        (xw, couch)
+    } else {
+        (false, false)
+    };
+    let next_focused = super::wayland::wayland_effective_focus(next_mask, xw_session, couch);
+    let prev_focused = PEER_FOCUSED.swap(next_focused, Ordering::AcqRel);
+    if next_mask != prev_mask || next_focused != prev_focused {
+        crate::launch::shell_note(&format!(
+            "wayland: focus mon={monitor} entered={entered} mask={prev_mask:#x}->{next_mask:#x} xw_session={xw_session} couch={couch} peer_focused={prev_focused}->{next_focused}"
+        ));
+    }
+    next_focused
 }
 
 /// Updates the active session game PIDs recognized as in-session foreground windows.
