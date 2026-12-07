@@ -308,17 +308,18 @@ impl App {
         }
     }
 
-    /// Under Gamescope (SteamOS Game Mode), hides the launcher window while a child
-    /// session owns the single display so Gamescope unambiguously focuses the split-screen
-    /// compositor (or solo game) instead of competing with the launcher window.
+    /// Under Gamescope (SteamOS Game Mode), yields Gamescope focus from the launcher window
+    /// while a child session owns the single display by stamping `STEAM_GAME = 0` and lowering
+    /// it — keeping the window mapped so Gamescope never drops back to Steam UI and eframe's
+    /// redraw loop never stalls when the session closes.
     #[cfg(unix)]
     pub(super) fn hide_for_gamescope_session(&mut self) {
         if self.hidden_for_session {
             return;
         }
         self.hidden_for_session = true;
-        eprintln!("peerparty: ui: hiding Gamescope launcher window while child session runs");
-        self.ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        eprintln!("peerparty: ui: yielding Gamescope launcher focus while child session runs");
+        crate::host::set_gamescope_launcher_focus(false);
     }
 
     /// "After launch: minimize": out of the game's way, once the spark has shown.
@@ -443,7 +444,7 @@ impl App {
             self.last_couch_phys_h = 0;
             self.last_couch_native_milli = 0;
             eprintln!("peerparty: ui: session ended; restored Gamescope launcher window");
-            self.ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            crate::host::set_gamescope_launcher_focus(true);
             self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
             self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }

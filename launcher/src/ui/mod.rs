@@ -747,6 +747,8 @@ impl SessionManager {
     fn spawn(&mut self, ctx: &egui::Context, key: &str, name: &str, args: Vec<String>, player: u8, split_players: u8) -> Result<(), std::io::Error> {
         let mut cmd = Command::new(&self.peerparty);
         cmd.arg("--why").args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+        #[cfg(unix)]
+        cmd.env("PEERPARTY_LAUNCHER_PID", std::process::id().to_string());
         let mut child = platform::quiet(&mut cmd).spawn()?;
         let pid = child.id();
         let id = self.next_session;
@@ -773,7 +775,7 @@ impl SessionManager {
             let _ = tx.send((id, code));
             #[cfg(unix)]
             if live_children.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) == 1 && restore_gamescope {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                crate::host::set_gamescope_launcher_focus(true);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             }

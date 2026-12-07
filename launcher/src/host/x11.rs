@@ -893,6 +893,164 @@ pub(super) fn resolve_gamescope_steam_game_id(
     }
 }
 
+/// Cached `STEAM_GAME` cardinal for the PeerParty launcher window captured before yielding
+/// focus to a child session, so restoring focus after teardown cannot be clobbered by a
+/// transient `GAMESCOPE_FOCUSED_APP` value.
+static LAUNCHER_STEAM_GAME: AtomicU32 = AtomicU32::new(0);
+
+/// Parses `PEERPARTY_LAUNCHER_PID` passed from the PeerParty UI launcher to child session
+/// processes so the compositor only hands focus back to an explicit launcher parent.
+fn parse_launcher_pid(raw: Option<&str>) -> Option<u32> {
+    raw.and_then(|s| s.trim().parse::<u32>().ok()).filter(|&p| p > 1)
+}
+
+/// Returns the `STEAM_GAME` X11 cardinal for PeerParty's launcher window under Gamescope:
+/// `0` while a child session owns the display (demoting the still-mapped launcher behind
+/// the compositor or solo game without unmapping it), or the cached / resolved app ID when
+/// active.
+fn gamescope_launcher_steam_game_cardinal(
+    active: bool,
+    cached_app: u32,
+    focused_app: Option<u32>,
+    steam_app_id: Option<&str>,
+    steam_game_id: Option<&str>,
+) -> u32 {
+    if !active {
+        return 0;
+    }
+    if cached_app != 0 {
+        return cached_app;
+    }
+    resolve_gamescope_steam_game_id(focused_app, steam_app_id, steam_game_id, true)
+        .unwrap_or(GAMESCOPE_NON_STEAM_GAME_ID)
+}
+
+/// Updates `STEAM_GAME` and stacking/focus on every viewable normal top-level X11 window
+/// owned by `target_pid` inside Gamescope. Used to yield focus from the launcher to a child
+/// session without unmapping the launcher window (`active = false`), and to hand
+/// `STEAM_GAME` + focus straight back to the launcher before the compositor closes or after
+/// a solo game exits (`active = true`).
+#[allow(clippy::too_many_arguments)]
+unsafe fn set_gamescope_pid_window_focus(
+    x: &X,
+    dpy: *mut Display,
+    root_win: Window,
+    gs: &GamescopeAtoms,
+    net_active_window: Atom,
+    target_pid: u32,
+    active: bool,
+    app_id: u32,
+) -> usize {
+    if gs.steam_game == 0 || gs.net_wm_pid == 0 || target_pid <= 1 {
+        return 0;
+    }
+    let (Some(query_tree), Some(xfree)) = (x.query_tree, x.xfree) else {
+        return 0;
+    };
+    let mut root: Window = 0;
+    let mut parent: Window = 0;
+    let mut children: *mut Window = std::ptr::null_mut();
+    let mut nchildren: c_uint = 0;
+    if unsafe { query_tree(dpy, root_win, &mut root, &mut parent, &mut children, &mut nchildren) } == 0 {
+        return 0;
+    }
+    let slice = if !children.is_null() && nchildren > 0 {
+        unsafe { std::slice::from_raw_parts(children, nchildren as usize) }
+    } else {
+        &[]
+    };
+    let mut updated = 0usize;
+    let val: c_ulong = if active { app_id as c_ulong } else { 0 };
+    for &child in slice {
+        if child == 0 || is_peer_xid(child) {
+            continue;
+        }
+        if unsafe { window_net_wm_pid(x, dpy, child, gs.net_wm_pid) } != Some(target_pid) {
+            continue;
+        }
+        let mut attrs: XWindowAttributes = unsafe { std::mem::zeroed() };
+        let has_attrs = x.get_window_attributes.is_some_and(|f| unsafe { f(dpy, child, &mut attrs) != 0 });
+        if !has_attrs || attrs.map_state != IS_VIEWABLE || attrs.override_redirect != 0 || attrs.width <= 1 || attrs.height <= 1 {
+            continue;
+        }
+        unsafe {
+            (x.change_property)(dpy, child, gs.steam_game, XA_CARDINAL, 32, 0, (&val as *const c_ulong).cast(), 1);
+            if active {
+                if let Some(raise) = x.raise_window {
+                    raise(dpy, child);
+                }
+                if net_active_window != 0 {
+                    send_ewmh_client_message(x, dpy, root_win, child, net_active_window, [1, 0, 0, 0, 0]);
+                }
+                if let Some(set_focus) = x.set_input_focus {
+                    set_focus(dpy, child, 2, 0);
+                }
+            } else if let Some(lower) = x.lower_window {
+                lower(dpy, child);
+            }
+        }
+        eprintln!(
+            "peerparty: gamescope: launcher focus {} (pid={target_pid} xid={child:#x} STEAM_GAME={val})",
+            if active { "restored" } else { "yielded" }
+        );
+        updated += 1;
+    }
+    if !children.is_null() {
+        unsafe { xfree(children.cast()) };
+    }
+    if updated > 0 {
+        unsafe { (x.flush)(dpy) };
+    }
+    updated
+}
+
+/// Yields (`active = false`) or restores (`active = true`) Gamescope focus on the current
+/// launcher process's X11 window without unmapping it. Keeping the launcher mapped avoids
+/// Gamescope dropping back to Steam Gaming Mode (or winit/eframe stalling on an unmapped
+/// root viewport) when a child session closes.
+pub(crate) fn set_gamescope_launcher_focus(active: bool) -> usize {
+    if !crate::backend::linux::display::in_gamescope() {
+        return 0;
+    }
+    let Some(x) = X::load() else {
+        return 0;
+    };
+    let dpy = unsafe { (x.open)(std::ptr::null()) };
+    if dpy.is_null() {
+        return 0;
+    }
+    let screen = unsafe { (x.default_screen)(dpy) };
+    let root_win = unsafe { (x.root)(dpy, screen) };
+    let gs = unsafe { GamescopeAtoms::intern(&x, dpy) };
+    let net_active_window = unsafe { (x.intern)(dpy, c"_NET_ACTIVE_WINDOW".as_ptr(), 0) };
+    let focused_app = unsafe { read_cardinal_property(&x, dpy, root_win, gs.focused_app) };
+    let steam_app = std::env::var("SteamAppId").ok();
+    let steam_game = std::env::var("SteamGameId").ok();
+    if !active && LAUNCHER_STEAM_GAME.load(Ordering::Acquire) == 0 {
+        let resolved = gamescope_launcher_steam_game_cardinal(
+            true,
+            0,
+            focused_app,
+            steam_app.as_deref(),
+            steam_game.as_deref(),
+        );
+        LAUNCHER_STEAM_GAME.store(resolved, Ordering::Release);
+    }
+    let cached = LAUNCHER_STEAM_GAME.load(Ordering::Acquire);
+    let app_id = gamescope_launcher_steam_game_cardinal(
+        active,
+        cached,
+        focused_app,
+        steam_app.as_deref(),
+        steam_game.as_deref(),
+    );
+    let updated = unsafe {
+        set_gamescope_pid_window_focus(&x, dpy, root_win, &gs, net_active_window, std::process::id(), active, app_id)
+    };
+    unsafe { (x.close)(dpy) };
+    updated
+}
+
 /// Whether replacing `old` with `new` should clear `FLAG_COMPOSITOR_LIVE` and stop reading
 /// `old.ring`. Never detaches rings owned by another monitor (`old_preview`) or live host
 /// rings temporarily hidden while previewing another monitor (`new_preview`).
@@ -2713,6 +2871,15 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
         unsafe { free_cursor(dpy, blank_cursor) };
     }
     unsafe {
+        if in_gs
+            && let Some(gs) = gs_atoms.as_ref()
+            && let Some(launcher_pid) = parse_launcher_pid(std::env::var("PEERPARTY_LAUNCHER_PID").ok().as_deref())
+        {
+            // Hand STEAM_GAME and focus directly back to the parent PeerParty launcher window
+            // before destroying the compositor so Gamescope never sees a zero-appID gap.
+            let app_id = steam_game_app.unwrap_or(GAMESCOPE_NON_STEAM_GAME_ID);
+            set_gamescope_pid_window_focus(&x, dpy, root_win, gs, net_active_window, launcher_pid, true, app_id);
+        }
         (x.destroy)(dpy, win);
         (x.close)(dpy);
     }
@@ -3028,6 +3195,19 @@ mod tests {
         assert_eq!(resolve_gamescope_steam_game_id(None, None, None, true), Some(GAMESCOPE_NON_STEAM_GAME_ID));
         assert_eq!(resolve_gamescope_steam_game_id(Some(0x9000_0001), None, None, false), None);
         assert_eq!(resolve_gamescope_steam_game_id(None, Some("480"), None, false), Some(480));
+
+        // Yielding launcher focus stamps STEAM_GAME=0; restoring prefers cached app ID over transient focused_app.
+        assert_eq!(gamescope_launcher_steam_game_cardinal(false, 0x9000_0001, Some(0x9000_0001), Some("480"), None), 0);
+        assert_eq!(gamescope_launcher_steam_game_cardinal(true, 0x9000_0001, Some(769), Some("480"), None), 0x9000_0001);
+        assert_eq!(gamescope_launcher_steam_game_cardinal(true, 0, Some(0x9000_0001), Some("480"), None), 0x9000_0001);
+        assert_eq!(gamescope_launcher_steam_game_cardinal(true, 0, None, Some("480"), None), 480);
+        assert_eq!(gamescope_launcher_steam_game_cardinal(true, 0, None, None, None), GAMESCOPE_NON_STEAM_GAME_ID);
+
+        assert_eq!(parse_launcher_pid(Some("42728")), Some(42728));
+        assert_eq!(parse_launcher_pid(Some("1")), None);
+        assert_eq!(parse_launcher_pid(Some("0")), None);
+        assert_eq!(parse_launcher_pid(Some("bad")), None);
+        assert_eq!(parse_launcher_pid(None), None);
     }
 
     #[test]
