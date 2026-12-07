@@ -882,8 +882,8 @@ for the latest release on the selected channel over WinHTTP on Windows or `curl`
 (using the system's proxy settings and certificate checks); the setting is `check_updates`
 in ui.json. What a download must be comes from that HTTPS answer: the `digest`
 (`sha256:...`) and `size` GitHub gives for the platform asset (`peerparty.exe` on Windows,
-`PeerParty-x86_64.AppImage` on Linux). A release without a digest falls back to a plain
-checksum file among its assets (`peerparty.exe.sha256`, `PeerParty-x86_64.AppImage.sha256`,
+`PeerParty-Linux-SteamOS.AppImage` on Linux). A release without a digest falls back to a plain
+checksum file among its assets (`peerparty.exe.sha256`, `PeerParty-Linux-SteamOS.AppImage.sha256`,
 `peerparty-release.txt` or `SHA256SUMS`; sha256sum's form or `sha256 <hex>` lines, read by
 `core/src/release.rs`), fetched from github.com over HTTPS. With neither, the new version
 is announced, the window says it can't check a download, and only the release page is

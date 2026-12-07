@@ -146,11 +146,11 @@ On startup (and once a day while open) the window asks GitHub whether a newer Pe
 out (Settings > About > Updates, where "Check for updates" turns it off and "Check now"
 asks at once). When a newer version is available, an update prompt appears in the
 launcher. Nothing downloads or installs by itself. **Update and restart** downloads the
-release's platform asset (`peerparty.exe` on Windows, `PeerParty-x86_64.AppImage` on
+release's platform asset (`peerparty.exe` on Windows, `PeerParty-Linux-SteamOS.AppImage` on
 Linux) directly inside PeerParty over HTTPS (without opening a web browser) and checks
 that it matches the magic header, size, and SHA-256 GitHub publishes for it. For a
 release GitHub has no SHA-256 for, a plain checksum file published beside the asset
-(`peerparty.exe.sha256` / `PeerParty-x86_64.AppImage.sha256`) is used instead; with
+(`peerparty.exe.sha256` / `PeerParty-Linux-SteamOS.AppImage.sha256`) is used instead; with
 neither, the window says it can't check the download and offers only the release page.
 Nothing is signed. Once verified, PeerParty swaps the new binary into place (renaming the
 running one to `.old`) and restarts; any step that fails puts the old one back. It waits
