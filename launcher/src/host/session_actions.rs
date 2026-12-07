@@ -331,8 +331,13 @@ impl SessionHost {
                         c.set_quality(pct, up);
                     }
                     self.panes_stale = true;
-                    self.cur().send(&HostMsg::Note { text: format!("session: resolution scale set to {pct}% for all players") });
-                    self.toast_other_monitors("Resolution scale updated", format!("{pct}%"));
+                    let lbl = if pct == peerparty_protocol::session::RENDER_SCALE_AUTO {
+                        "Auto".to_string()
+                    } else {
+                        format!("{pct}%")
+                    };
+                    self.cur().send(&HostMsg::Note { text: format!("session: resolution scale set to {lbl} for all players") });
+                    self.toast_other_monitors("Resolution scale updated", lbl);
                 }
                 ShellAction::SetPaneRenderScale { index, scale } => {
                     if let Some(c) = self.compositor.as_mut() {
@@ -341,7 +346,7 @@ impl SessionHost {
                     self.panes_stale = true;
                     let lbl = match scale {
                         Some(p) => format!("{p}%"),
-                        None => format!("Auto ({}%)", self.compositor.as_ref().map_or(100, CompositorWindow::render_scale)),
+                        None => format!("Auto ({}%)", self.compositor.as_ref().map_or(100, |c| c.pane_render_scale(index))),
                     };
                     self.cur().send(&HostMsg::Note {
                         text: format!("session: P{} resolution scale set to {lbl}", index + 1),
@@ -512,8 +517,13 @@ impl SessionHost {
                         g.split_no_vram_budget = !vram_on;
                         g.split_no_cpu_balance = !cpu_on;
                     });
+                    let scale_lbl = if scale == peerparty_protocol::session::RENDER_SCALE_AUTO {
+                        "Auto".to_string()
+                    } else {
+                        format!("{scale}%")
+                    };
                     self.cur().send(&HostMsg::Note {
-                        text: format!("session: saved performance settings as game defaults (scale={scale}%, upscale={upscale}, sync={sync_on})"),
+                        text: format!("session: saved performance settings as game defaults (scale={scale_lbl}, upscale={upscale}, sync={sync_on})"),
                     });
                     self.shell_ui.show_toast(crate::t!("perf.toast_saved_defaults"), crate::ui::theme::GOOD);
                 }

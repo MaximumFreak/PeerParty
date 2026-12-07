@@ -249,7 +249,12 @@ impl ShellUi {
                                 ui.add_space(4.0);
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(RichText::new(t!("shell.res_scale")).font(theme::font(11.0)).color(TEXT2));
-                                    let auto_lbl = format!("{} ({}%)", t!("shell.fps_auto"), view.render_scale);
+                                    let eff_global = if view.render_scale == peerparty_protocol::session::RENDER_SCALE_AUTO {
+                                        c.render_scale
+                                    } else {
+                                        view.render_scale
+                                    };
+                                    let auto_lbl = format!("{} ({}%)", t!("shell.fps_auto"), eff_global);
                                     if shell_chrome::pill_button(ui, &auto_lbl, scale_ov.is_none()) {
                                         actions.push(ShellAction::SetPaneRenderScale { index: c.index, scale: None });
                                     }
@@ -318,6 +323,10 @@ impl ShellUi {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(t!("shell.res_scale")).font(theme::font(11.5)).color(TEXT2));
                 let any_override = view.pane_scale_overrides.iter().any(Option::is_some);
+                let auto_val = peerparty_protocol::session::RENDER_SCALE_AUTO;
+                if shell_chrome::pill_button(ui, t!("shell.fps_auto"), !any_override && view.render_scale == auto_val) {
+                    actions.push(ShellAction::SetRenderScale(auto_val));
+                }
                 for pct in [100u8, 85, 75, 65, 50] {
                     if shell_chrome::pill_button(ui, &format!("{pct}%"), !any_override && view.render_scale == pct) {
                         actions.push(ShellAction::SetRenderScale(pct));

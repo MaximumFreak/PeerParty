@@ -241,14 +241,48 @@ impl VirtualAspect {
     }
 }
 
-/// Scales a pane's virtual render dimensions by `scale_pct` (`50..=100`; `0` or `>= 100`
-/// leaves them untouched). Results are rounded to even pixels and kept above a safe
-/// minimum floor so games never receive degenerate swapchain sizes.
+/// Sentinel `render_scale` value enabling per-pane automatic performance scaling on
+/// high-resolution displays (e.g. 4K TVs driven by a low-power handheld APU).
+pub const RENDER_SCALE_AUTO: u8 = 1;
+
+/// Chooses an automatic render-scale percentage (`50..=100`) for a pane of `(width, height)`
+/// so low-power / handheld GPUs keep handheld panels (e.g. 1280x800) native while scaling
+/// high-resolution external displays (1080p / 1440p / 4K) down and letting the compositor
+/// upscale them cleanly.
+pub fn auto_low_power_render_scale(width: u32, height: u32) -> u8 {
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels >= 6_000_000 {
+        50
+    } else if pixels >= 3_000_000 {
+        67
+    } else if pixels >= 1_800_000 {
+        75
+    } else {
+        100
+    }
+}
+
+/// Resolves a configured `scale_pct` (`RENDER_SCALE_AUTO`, `0`, or `50..=100`) into an
+/// effective percentage (`50..=100`) for a pane of `(width, height)`.
+pub fn resolve_render_scale(width: u32, height: u32, scale_pct: u8) -> u8 {
+    if scale_pct == RENDER_SCALE_AUTO {
+        auto_low_power_render_scale(width, height)
+    } else if scale_pct == 0 || scale_pct >= 100 {
+        100
+    } else {
+        scale_pct.clamp(50, 100)
+    }
+}
+
+/// Scales a pane's virtual render dimensions by `scale_pct` (`RENDER_SCALE_AUTO`, `50..=100`;
+/// `0` or `>= 100` leaves them untouched). Results are rounded to even pixels and kept above
+/// a safe minimum floor so games never receive degenerate swapchain sizes.
 pub fn scale_dimensions(width: u32, height: u32, scale_pct: u8) -> (u32, u32) {
-    if width == 0 || height == 0 || scale_pct == 0 || scale_pct >= 100 {
+    let effective = resolve_render_scale(width, height, scale_pct);
+    if width == 0 || height == 0 || effective >= 100 {
         return (width, height);
     }
-    let pct = u64::from(scale_pct.clamp(50, 100));
+    let pct = u64::from(effective);
     let min_w = width.min(320) & !1;
     let min_h = height.min(200) & !1;
     let mut w = ((u64::from(width) * pct + 50) / 100) as u32;
@@ -967,6 +1001,12 @@ mod tests {
         assert_eq!(scale_dimensions(960, 1080, 50), (480, 540));
         assert_eq!(scale_dimensions(960, 540, 67), (642, 362));
         assert_eq!(scale_dimensions(300, 180, 50), (300, 180), "never shrinks below safe floor when already small");
+        assert_eq!(auto_low_power_render_scale(3840, 2160), 50);
+        assert_eq!(auto_low_power_render_scale(2560, 1440), 67);
+        assert_eq!(auto_low_power_render_scale(1920, 1080), 75);
+        assert_eq!(auto_low_power_render_scale(1280, 800), 100);
+        assert_eq!(scale_dimensions(3840, 2160, RENDER_SCALE_AUTO), (1920, 1080));
+        assert_eq!(scale_dimensions(1280, 800, RENDER_SCALE_AUTO), (1280, 800));
     }
 
     #[test]

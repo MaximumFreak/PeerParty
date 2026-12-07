@@ -261,9 +261,24 @@ impl GameOptions {
         v.iter().any(|i| i != "auto").then(|| v.join(","))
     }
 
-    /// Effective render scale percentage (`50..=100`; 0 in older files reads as 100%).
+    /// Effective render scale percentage (`RENDER_SCALE_AUTO`, or `50..=100`).
+    /// Unconfigured (`0`) defaults to `RENDER_SCALE_AUTO` on SteamOS handhelds (keeping
+    /// handheld panels native while downscaling 1080p/1440p/4K external displays) and
+    /// `100` (Native) on desktop PCs.
     pub fn effective_split_render_scale(&self) -> u8 {
-        if self.split_render_scale == 0 || self.split_render_scale >= 100 { 100 } else { self.split_render_scale.clamp(50, 100) }
+        if self.split_render_scale == peerparty_protocol::session::RENDER_SCALE_AUTO {
+            peerparty_protocol::session::RENDER_SCALE_AUTO
+        } else if self.split_render_scale == 0 {
+            if crate::steamos::is_steamos() {
+                peerparty_protocol::session::RENDER_SCALE_AUTO
+            } else {
+                100
+            }
+        } else if self.split_render_scale >= 100 {
+            100
+        } else {
+            self.split_render_scale.clamp(50, 100)
+        }
     }
 
     /// The settings a game can answer for itself (`None` follows `Prefs`), each with its
@@ -287,7 +302,7 @@ impl Default for GameOptions {
             split_custom_layout: String::new(),
             split_stagger: String::new(),
             split_no_sync: false,
-            split_render_scale: 100,
+            split_render_scale: 0,
             split_no_upscale: false,
             split_fps: crate::launch::FpsCap::Display,
             split_no_vram_budget: false,

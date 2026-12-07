@@ -1257,8 +1257,9 @@ fn advanced_split(ui: &mut egui::Ui, o: &mut GameOptions) {
     ui.add(egui::Label::new(egui::RichText::new(t!("game.adv_fps_sub")).size(12.0).color(TEXT3)).wrap());
     ui.add_space(6.0);
     ui.label(egui::RichText::new(t!("game.adv_render_scale")).size(13.0).color(TEXT2));
-    let scale_vals: [u8; 5] = [100, 85, 75, 67, 50];
+    let scale_vals: [u8; 6] = [peerparty_protocol::session::RENDER_SCALE_AUTO, 100, 85, 75, 67, 50];
     let scale_labels: Vec<String> = vec![
+        t!("shell.fps_auto").to_string(),
         t!("game.adv_render_scale_native").to_string(),
         "85%".into(),
         "75%".into(),
@@ -1266,7 +1267,7 @@ fn advanced_split(ui: &mut egui::Ui, o: &mut GameOptions) {
         "50%".into(),
     ];
     let cur_scale = o.effective_split_render_scale();
-    let mut rsci = scale_vals.iter().position(|&v| v == cur_scale).unwrap_or(0);
+    let mut rsci = scale_vals.iter().position(|&v| v == cur_scale).unwrap_or(1);
     if widgets::stepper(ui, "split-render-scale", &scale_labels, &mut rsci, ui.available_width()).changed() {
         o.split_render_scale = scale_vals[rsci];
     }
@@ -1457,7 +1458,7 @@ fn advanced_changed(o: &GameOptions) -> bool {
         || !o.compositor.is_empty()
         || !o.split_stagger.is_empty()
         || o.split_no_sync
-        || o.effective_split_render_scale() < 100
+        || o.effective_split_render_scale() != GameOptions::default().effective_split_render_scale()
         || o.split_no_upscale
         || o.split_fps != crate::launch::FpsCap::Display
         || o.split_no_vram_budget

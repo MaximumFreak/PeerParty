@@ -144,7 +144,17 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, String>
             Some("--render-scale") => {
                 args.next();
                 let raw = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
-                let pct: u8 = raw.trim().trim_end_matches('%').parse().ok().filter(|n| (50..=100).contains(n)).ok_or_else(|| format!("bad --render-scale {raw:?} (expected 50..=100)"))?;
+                let trimmed = raw.trim();
+                let pct: u8 = if trimmed.eq_ignore_ascii_case("auto") {
+                    peerparty_protocol::session::RENDER_SCALE_AUTO
+                } else {
+                    trimmed
+                        .trim_end_matches('%')
+                        .parse()
+                        .ok()
+                        .filter(|n| (50..=100).contains(n))
+                        .ok_or_else(|| format!("bad --render-scale {raw:?} (expected auto or 50..=100)"))?
+                };
                 launch.split.get_or_insert_with(SplitScreen::default).render_scale = pct;
             }
             Some("--no-upscale") => {
@@ -542,6 +552,8 @@ mod tests {
         assert_eq!(s.monitor, Some(2));
         let perf = split(&["--split-screen", "--render-scale", "75%", "--no-upscale", "--fps", "60", "--no-vram-budget", "--no-cpu-balance", "game.exe"]);
         assert_eq!((perf.render_scale, perf.no_upscale, perf.fps, perf.no_vram_budget, perf.no_cpu_balance), (75, true, launch::FpsCap::Fixed(60), true, true));
+        let Command::Launch { launch: auto_scale, .. } = parse(args(&["--split-screen", "--render-scale", "auto", "game.exe"])).unwrap() else { panic!() };
+        assert_eq!(auto_scale.split.unwrap().render_scale, peerparty_protocol::session::RENDER_SCALE_AUTO);
         assert_eq!(split(&["--split-screen", "--fps", "1/2", "game.exe"]).fps, launch::FpsCap::Divisor(2));
         assert_eq!(split(&["--split-screen", "--fps", "1/3", "game.exe"]).fps, launch::FpsCap::Divisor(3));
         assert_eq!(split(&["--split-screen", "--fps", "half", "game.exe"]).fps, launch::FpsCap::Divisor(2));

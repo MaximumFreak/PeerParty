@@ -139,9 +139,9 @@ mod imp {
     use crate::host::compositor::MonitorBounds;
     use crate::host::vkblit::{BlitPane, Blitter, OverlayPixels, PRESENT_SRC, Pfn, UNDEFINED, vkfn};
     use crate::host::x11::{
-        ForwardedInput, OUT_OF_DATE, PresentInfo, SUBOPTIMAL, Shared, SwapFns, Want, WaylandWindowGuard, apply_pending_bounds_update, drop_swap,
-        effective_overlay, lock, make_swap, push_forwarded, set_wayland_focus, should_detach_old_ring, should_hide_x11_cursor, sync_swap_extent,
-        vsync_divisor_interval,
+        ForwardedInput, OUT_OF_DATE, PresentInfo, SUBOPTIMAL, Shared, SwapFns, Want, WaylandWindowGuard, apply_pending_bounds_update,
+        demote_xwayland_game_windows, drop_swap, effective_overlay, lock, make_swap, push_forwarded, set_wayland_focus, should_detach_old_ring,
+        should_hide_x11_cursor, sync_swap_extent, vsync_divisor_interval,
     };
 
     #[repr(C)]
@@ -841,6 +841,8 @@ mod imp {
         let mut last_live: Vec<bool> = Vec::new();
         let mut panes_buf: Vec<BlitPane> = Vec::new();
         let mut last_frame_at = Instant::now();
+        let mut xwayland_demote_until: Option<Instant> = None;
+        let mut last_xwayland_demote: Option<Instant> = None;
         let mut dirty = true;
         let mut last_present: Option<Instant> = None;
         state.scale_changed = false;
@@ -979,6 +981,19 @@ mod imp {
             if live_buf != last_live {
                 last_live.clone_from(&live_buf);
                 lock(&shared.live).clone_from(&live_buf);
+                if monitor == 0 {
+                    demote_xwayland_game_windows();
+                    let now = Instant::now();
+                    last_xwayland_demote = Some(now);
+                    xwayland_demote_until = Some(now + Duration::from_secs(15));
+                }
+            } else if monitor == 0
+                && any_visible_source
+                && xwayland_demote_until.is_some_and(|until| Instant::now() < until)
+                && last_xwayland_demote.is_none_or(|t| t.elapsed() >= Duration::from_millis(1500))
+            {
+                demote_xwayland_game_windows();
+                last_xwayland_demote = Some(Instant::now());
             }
             if swap.is_none() {
                 std::thread::sleep(Duration::from_millis(50));

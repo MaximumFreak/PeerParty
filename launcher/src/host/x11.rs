@@ -1051,6 +1051,97 @@ pub(crate) fn set_gamescope_launcher_focus(active: bool) -> usize {
     updated
 }
 
+/// Pushes viewable Proton/Wine XWayland child game windows below PeerParty's native
+/// Wayland compositor windows on Plasma/GNOME Wayland (setting `_NET_WM_STATE_BELOW`,
+/// `_NET_WM_STATE_SKIP_TASKBAR`, `_NET_WM_STATE_SKIP_PAGER`, and lowering them in X11
+/// stacking) without iconifying them so DXVK/Vulkan swapchains keep presenting smoothly.
+pub(super) fn demote_xwayland_game_windows() -> usize {
+    if std::env::var_os("DISPLAY").is_none_or(|v| v.is_empty()) {
+        return 0;
+    }
+    let Some(x) = X::load() else {
+        return 0;
+    };
+    ensure_nonfatal_x11_errors(&x);
+    let (Some(query_tree), Some(xfree)) = (x.query_tree, x.xfree) else {
+        return 0;
+    };
+    let dpy = unsafe { (x.open)(std::ptr::null()) };
+    if dpy.is_null() {
+        return 0;
+    }
+    let screen = unsafe { (x.default_screen)(dpy) };
+    let root_win = unsafe { (x.root)(dpy, screen) };
+    let a = |name: &CStr| unsafe { (x.intern)(dpy, name.as_ptr(), 0) };
+    let wine_style = a(c"_WINE_HWND_STYLE");
+    let wine_exstyle = a(c"_WINE_HWND_EXSTYLE");
+    let net_wm_pid = a(c"_NET_WM_PID");
+    let net_wm_state = a(c"_NET_WM_STATE");
+    let below = a(c"_NET_WM_STATE_BELOW");
+    let skip_taskbar = a(c"_NET_WM_STATE_SKIP_TASKBAR");
+    let skip_pager = a(c"_NET_WM_STATE_SKIP_PAGER");
+    let mut root: Window = 0;
+    let mut parent: Window = 0;
+    let mut children: *mut Window = std::ptr::null_mut();
+    let mut nchildren: c_uint = 0;
+    let mut demoted = 0usize;
+    if unsafe { query_tree(dpy, root_win, &mut root, &mut parent, &mut children, &mut nchildren) } != 0 {
+        let self_pid = std::process::id();
+        let slice = if children.is_null() {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(children, nchildren as usize) }
+        };
+        for &child in slice {
+            if child == 0 || is_peer_xid(child) {
+                continue;
+            }
+            let pid = window_net_wm_pid(&x, dpy, child, net_wm_pid);
+            if pid == Some(self_pid) || pid.is_some_and(is_steam_process) {
+                continue;
+            }
+            let has_wine = read_cardinal_property_raw(&x, dpy, child, wine_style).is_some()
+                || read_cardinal_property_raw(&x, dpy, child, wine_exstyle).is_some();
+            let is_session = pid.is_some_and(is_session_pid);
+            if !has_wine && !is_session {
+                continue;
+            }
+            let mut attrs: XWindowAttributes = unsafe { std::mem::zeroed() };
+            let viewable = x.get_window_attributes.is_some_and(|f| unsafe { f(dpy, child, &mut attrs) != 0 })
+                && attrs.map_state == IS_VIEWABLE
+                && attrs.width > 1
+                && attrs.height > 1;
+            if !viewable {
+                continue;
+            }
+            if net_wm_state != 0 {
+                if below != 0 && skip_taskbar != 0 {
+                    send_ewmh_client_message(&x, dpy, root_win, child, net_wm_state, [1, below as c_long, skip_taskbar as c_long, 1, 0]);
+                } else if below != 0 {
+                    send_ewmh_client_message(&x, dpy, root_win, child, net_wm_state, [1, below as c_long, 0, 1, 0]);
+                } else if skip_taskbar != 0 {
+                    send_ewmh_client_message(&x, dpy, root_win, child, net_wm_state, [1, skip_taskbar as c_long, 0, 1, 0]);
+                }
+                if skip_pager != 0 {
+                    send_ewmh_client_message(&x, dpy, root_win, child, net_wm_state, [1, skip_pager as c_long, 0, 1, 0]);
+                }
+            }
+            if let Some(lower) = x.lower_window {
+                unsafe { lower(dpy, child) };
+            }
+            demoted += 1;
+        }
+        if !children.is_null() {
+            unsafe { xfree(children.cast()) };
+        }
+    }
+    if demoted > 0 {
+        unsafe { (x.flush)(dpy) };
+    }
+    unsafe { (x.close)(dpy) };
+    demoted
+}
+
 /// Whether replacing `old` with `new` should clear `FLAG_COMPOSITOR_LIVE` and stop reading
 /// `old.ring`. Never detaches rings owned by another monitor (`old_preview`) or live host
 /// rings temporarily hidden while previewing another monitor (`new_preview`).

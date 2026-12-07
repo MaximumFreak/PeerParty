@@ -138,7 +138,10 @@ impl App {
                 args.push("--no-sync".into());
             }
             let scale = o.effective_split_render_scale();
-            if scale < 100 {
+            if scale == peerparty_protocol::session::RENDER_SCALE_AUTO {
+                args.push("--render-scale".into());
+                args.push("auto".into());
+            } else if scale < 100 {
                 args.push("--render-scale".into());
                 args.push(scale.to_string());
             }
