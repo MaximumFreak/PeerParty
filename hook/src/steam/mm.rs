@@ -12,7 +12,7 @@
 //! Search filters run here on every lobby the LAN returns, with Steam's comparisons
 //! (lobby value against the filter's value).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_char;
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
@@ -146,6 +146,55 @@ struct State {
     servers: HashMap<u64, String>,
     /// When RequestLobbyData last answered for a lobby we're in (`request_lobby_data`).
     data_answered: HashMap<u64, std::time::Instant>,
+    /// Members already exposed to the game for each joined/created lobby, so initial
+    /// `Msg::State` snapshots on `JoinLobby` do not fire spurious `LobbyChatUpdate_t`
+    /// (`ENTERED`) callbacks for pre-existing members or for ourselves.
+    entered_members: HashMap<u64, HashSet<PeerId>>,
+    /// Joined lobbies whose `JoinDone` arrived before the initial `Msg::State` included us.
+    awaiting_self_join: HashSet<u64>,
+}
+
+impl State {
+    fn note_lobby_entered(&mut self, lobby: u64, me: PeerId, roster: impl IntoIterator<Item = PeerId>) {
+        let members: HashSet<PeerId> = roster.into_iter().collect();
+        if members.contains(&me) {
+            self.awaiting_self_join.remove(&lobby);
+        } else {
+            self.awaiting_self_join.insert(lobby);
+        }
+        self.entered_members.insert(lobby, members);
+    }
+
+    /// Records `member` joining `lobby` and returns whether `LobbyChatUpdate_t(ENTERED)`
+    /// should be emitted. Matches Valve's Steamworks spec: never fires for ourselves or for
+    /// members who were already in the lobby when `JoinLobby` completed.
+    fn on_member_joined(
+        &mut self,
+        lobby: u64,
+        me: PeerId,
+        member: PeerId,
+        current_roster: impl IntoIterator<Item = PeerId>,
+    ) -> bool {
+        let Some(seen) = self.entered_members.get_mut(&lobby) else {
+            return false;
+        };
+        if self.awaiting_self_join.contains(&lobby) {
+            seen.extend(current_roster);
+            seen.insert(member);
+            if member == me || seen.contains(&me) {
+                self.awaiting_self_join.remove(&lobby);
+            }
+            return false;
+        }
+        let is_new = seen.insert(member);
+        is_new && member != me
+    }
+
+    fn on_member_left(&mut self, lobby: u64, member: PeerId) {
+        if let Some(seen) = self.entered_members.get_mut(&lobby) {
+            seen.remove(&member);
+        }
+    }
 }
 
 static S: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
@@ -243,6 +292,8 @@ fn forget_lobby(lobby: u64) {
     st.chat.forget(lobby);
     st.servers.remove(&lobby);
     st.data_answered.remove(&lobby);
+    st.entered_members.remove(&lobby);
+    st.awaiting_self_join.remove(&lobby);
 }
 
 /// k_ELobbyTypeInvisible: the one kind a player may be in besides a regular lobby.
@@ -576,6 +627,7 @@ vmethod! {
         let created = lan.create_lobby(l).is_ok();
         log!("steam-lan CreateLobby type={kind} max={max_members} -> {id} ({created})");
         if created {
+            crate::sys::lock(&S).note_lobby_entered(id, lan.me(), [lan.me()]);
             note_latest(id);
             if i64::from(kind) != TYPE_INVISIBLE {
                 leave_other_regular(id);
@@ -1089,6 +1141,11 @@ pub fn on_event(ev: &Event) {
             };
             log!("steam-lan JoinLobby {lobby} done: {result:?}");
             if matches!(result, JoinResult::Ok) {
+                let roster: Vec<PeerId> = lan
+                    .lobby(core)
+                    .map(|l| l.members.iter().map(|m| m.id).collect())
+                    .unwrap_or_default();
+                crate::sys::lock(&S).note_lobby_entered(lobby, lan.me(), roster);
                 note_latest(lobby);
                 leave_other_regular(lobby);
             }
@@ -1118,9 +1175,23 @@ pub fn on_event(ev: &Event) {
             let who = steam_id(*member);
             let owner = lan.lobby(core).map_or(who, |l| steam_id(l.owner));
             match status {
-                MemberStatus::Joined => chat_update(lobby, who, who, ENTERED),
-                MemberStatus::Left => chat_update(lobby, who, who, LEFT),
-                MemberStatus::Disconnected => chat_update(lobby, who, who, DISCONNECTED),
+                MemberStatus::Joined => {
+                    let roster: Vec<PeerId> = lan
+                        .lobby(core)
+                        .map(|l| l.members.iter().map(|m| m.id).collect())
+                        .unwrap_or_default();
+                    if crate::sys::lock(&S).on_member_joined(lobby, lan.me(), *member, roster) {
+                        chat_update(lobby, who, who, ENTERED);
+                    }
+                }
+                MemberStatus::Left => {
+                    crate::sys::lock(&S).on_member_left(lobby, *member);
+                    chat_update(lobby, who, who, LEFT);
+                }
+                MemberStatus::Disconnected => {
+                    crate::sys::lock(&S).on_member_left(lobby, *member);
+                    chat_update(lobby, who, who, DISCONNECTED);
+                }
                 MemberStatus::Kicked if *member == lan.me() => {
                     forget_lobby(lobby);
                     crate::steam::inject(
@@ -1129,7 +1200,10 @@ pub fn on_event(ev: &Event) {
                     );
                     publish_presence();
                 }
-                MemberStatus::Kicked => chat_update(lobby, who, owner, KICKED),
+                MemberStatus::Kicked => {
+                    crate::sys::lock(&S).on_member_left(lobby, *member);
+                    chat_update(lobby, who, owner, KICKED);
+                }
                 MemberStatus::Promoted => {}
                 MemberStatus::Closed => {
                     forget_lobby(lobby);
@@ -1222,5 +1296,36 @@ mod tests {
     #[test]
     fn game_server_round_trips() {
         assert_eq!(parse_server(&server_text(0x0a000001, 27015, 42)), Some((0x0a000001, 27015, 42)));
+    }
+
+    #[test]
+    fn join_lobby_suppresses_chat_update_for_existing_members_and_self() {
+        let host = PeerId::random();
+        let me = PeerId::random();
+        let third = PeerId::random();
+        let lobby = 42u64;
+
+        // Case 1: initial Msg::State already landed before JoinDone is processed.
+        let mut st = State::default();
+        st.note_lobby_entered(lobby, me, [host, me]);
+        assert!(!st.on_member_joined(lobby, me, host, [host, me]), "existing host must not fire ENTERED");
+        assert!(!st.on_member_joined(lobby, me, me, [host, me]), "self must not fire ENTERED");
+        assert!(st.on_member_joined(lobby, me, third, [host, me, third]), "new peer after join fires ENTERED");
+        // Leaving and rejoining fires ENTERED again.
+        st.on_member_left(lobby, third);
+        assert!(st.on_member_joined(lobby, me, third, [host, me, third]), "rejoining peer fires ENTERED");
+
+        // Case 2: JoinDone arrived before Msg::State (regardless of member order in snapshot).
+        let mut st = State::default();
+        st.note_lobby_entered(lobby, me, []);
+        assert!(!st.on_member_joined(lobby, me, me, [me, host]), "self first in deferred snapshot suppressed");
+        assert!(!st.on_member_joined(lobby, me, host, [me, host]), "existing host in same deferred snapshot suppressed");
+        assert!(st.on_member_joined(lobby, me, third, [me, host, third]), "subsequent join fires ENTERED");
+
+        // Case 3: Host creates lobby, then a joiner arrives.
+        let mut st = State::default();
+        st.note_lobby_entered(lobby, host, [host]);
+        assert!(!st.on_member_joined(lobby, host, host, [host]));
+        assert!(st.on_member_joined(lobby, host, me, [host, me]));
     }
 }
