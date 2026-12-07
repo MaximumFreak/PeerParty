@@ -470,7 +470,8 @@ pub fn devices_changed() -> DeviceChange {
         let mut arrival_raw_handle = None;
         let mut removal_raw_handle = None;
         let staying_in_standby = !now.iter().any(|p| p.0) && matches!(topology(), Policy::Virtual(s) if s.is_pad_standby());
-        let old_standby_raw = if !staying_in_standby {
+        let keeping_carrier = matches!(topology(), Policy::Virtual(s) if device::needs_carrier_anchor(&s));
+        let old_standby_raw = if !keeping_carrier {
             device::set_standby_anchor(None);
             STANDBY_RAW_HANDLE.swap(0, Ordering::Relaxed)
         } else {

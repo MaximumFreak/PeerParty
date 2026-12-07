@@ -512,10 +512,28 @@ pub(super) fn standby_anchor() -> Option<Hid> {
     *STANDBY_ANCHOR.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Whether `path` (device `d`) is the single cloaked `&IG_` standby anchor that may be
-/// opened while unseated with `INPUT_FLAG_PAD_STANDBY`.
+/// Whether this copy has a connected pure-virtual controller (`xinput_slot: None`,
+/// `hid_key: 0`, e.g. Linux evdev under Proton/Wine or WGI overflow) that has no matching
+/// Windows HID device key and therefore needs a single cloaked carrier anchor in Raw Input,
+/// HID, and DirectInput so engines discover and poll XInput/DirectInput from SHM.
+pub(super) fn needs_virtual_carrier(snap: &InputSnapshot) -> bool {
+    snap.any_pad_connected()
+        && (0..snap.effective_pad_count()).all(|i| snap.pad_at(i).is_none_or(|p| !p.connected || (p.xinput_slot.is_none() && p.hid_key == 0)))
+}
+
+/// Whether this copy should expose a single cloaked `&IG_` carrier anchor (either unseated
+/// in Standby with `INPUT_FLAG_PAD_STANDBY`, or seated with a pure-virtual SHM pad).
+pub(super) fn needs_carrier_anchor(snap: &InputSnapshot) -> bool {
+    (!snap.any_pad_connected() && snap.is_pad_standby()) || needs_virtual_carrier(snap)
+}
+
+/// Whether `path` (device `d`) is the single cloaked `&IG_` carrier anchor that may be
+/// opened while unseated with `INPUT_FLAG_PAD_STANDBY` or seated with a pure-virtual pad.
 pub(super) fn is_standby_anchor_path(path: &[u16], d: &Hid, snap: &InputSnapshot) -> bool {
-    if snap.any_pad_connected() || !snap.is_pad_standby() || !d.controller || !is_xinput_path(path) {
+    if !needs_carrier_anchor(snap) || !d.controller {
+        return false;
+    }
+    if !is_xinput_path(path) && !crate::sys::wine::is_wine() {
         return false;
     }
     let mut guard = STANDBY_ANCHOR.lock().unwrap_or_else(|e| e.into_inner());
@@ -529,10 +547,10 @@ pub(super) fn is_standby_anchor_path(path: &[u16], d: &Hid, snap: &InputSnapshot
     }
 }
 
-/// Whether open HID handle `h` (device `d`) is the cloaked `&IG_` standby anchor that
-/// should read at rest (and block output writes) rather than unplugging while in Standby.
+/// Whether open HID handle `h` (device `d`) is the cloaked carrier anchor that should read
+/// at rest (and block output writes) rather than unplugging while in Standby or pure-virtual mode.
 pub(super) fn is_standby_handle(h: usize, d: &Hid, snap: &InputSnapshot) -> bool {
-    if snap.any_pad_connected() || !snap.is_pad_standby() || !d.controller {
+    if !needs_carrier_anchor(snap) || !d.controller {
         return false;
     }
     let is_ig = match opened_seen(h) {
@@ -540,7 +558,7 @@ pub(super) fn is_standby_handle(h: usize, d: &Hid, snap: &InputSnapshot) -> bool
         Some(false) => false,
         None => place(d).is_some_and(|(_, xinput)| xinput),
     };
-    if !is_ig {
+    if !is_ig && !crate::sys::wine::is_wine() {
         return false;
     }
     let mut guard = STANDBY_ANCHOR.lock().unwrap_or_else(|e| e.into_inner());
@@ -1052,14 +1070,22 @@ mod tests {
             pad: VirtualPad { connected: true, hid_key: 0x9999, ..Default::default() },
             ..Default::default()
         };
+        let virtual_pad_snap = InputSnapshot {
+            mode: InputMode::Virtual,
+            flags: 0,
+            pad: VirtualPad { connected: true, xinput_slot: None, hid_key: 0, ..Default::default() },
+            ..Default::default()
+        };
 
         set_standby_anchor(None);
         assert!(!is_standby_anchor_path(&ig0, &h0, &no_standby_snap), "off when standby flag is clear");
-        assert!(!is_standby_anchor_path(&ig0, &h0, &connected_snap), "off once a pad is connected");
+        assert!(!is_standby_anchor_path(&ig0, &h0, &connected_snap), "off once a matched HID pad is connected");
         assert!(!is_standby_anchor_path(&ds, &hds, &standby_snap), "never expose non-&IG_ HID pads in standby");
         assert!(is_standby_anchor_path(&ig0, &h0, &standby_snap), "first &IG_ pad locks as standby anchor");
         assert!(is_standby_anchor_path(&ig0, &h0, &standby_snap), "same &IG_ anchor stays allowed");
         assert!(!is_standby_anchor_path(&ig1, &h1, &standby_snap), "second &IG_ pad is refused");
+        assert!(is_standby_anchor_path(&ig0, &h0, &virtual_pad_snap), "pure virtual SHM pad keeps single &IG_ carrier anchor");
+        assert!(!is_standby_anchor_path(&ig1, &h1, &virtual_pad_snap), "pure virtual SHM pad refuses second &IG_ pad");
         set_standby_anchor(None);
     }
 }

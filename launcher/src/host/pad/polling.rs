@@ -370,7 +370,11 @@ impl Pads {
                         kind: h.kind,
                         state: *h.state.lock().unwrap(),
                         xinput: None,
-                        hid_key: h.key(&hid),
+                        // On Linux/SteamOS, `h.key(&hid)` is a Linux evdev hash (`phys`/`path`/`uniq`)
+                        // that never matches Windows/Wine HID paths inside Proton. Sending a
+                        // non-zero unmatchable `hid_key` makes the hook delay XInput waiting for
+                        // a native HID open that can never match; `0` marks a pure SHM VirtualPad.
+                        hid_key: if cfg!(windows) { h.key(&hid) } else { 0 },
                         wgi_id: 0,
                         claim_press,
                     }),

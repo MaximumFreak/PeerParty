@@ -74,8 +74,7 @@ pub(super) fn pick_standby_ig_anchor(candidates: &[(isize, Option<u8>)]) -> Opti
 /// for the cloaked `&IG_` standby anchor while unseated with `INPUT_FLAG_PAD_STANDBY`.
 pub(super) fn raw_device_info(real: &GenericDetour<GetRawInputDeviceInfo>, dev: isize, cmd: u32, data: *mut u8, size: *mut u32) -> u32 {
     if let Policy::Virtual(snap) = topology() {
-        let is_standby_anchor = !snap.any_pad_connected()
-            && snap.is_pad_standby()
+        let is_standby_anchor = device::needs_carrier_anchor(&snap)
             && dev != 0
             && dev == STANDBY_RAW_HANDLE.load(Ordering::Relaxed);
         if !is_standby_anchor
@@ -149,7 +148,7 @@ pub(super) unsafe extern "system" fn raw_device_list(list: *mut RawDevice, count
         }
         all.clear();
     }
-    let standby_anchor = if !snap.any_pad_connected() && snap.is_pad_standby() {
+    let standby_anchor = if device::needs_carrier_anchor(&snap) {
         let ig_candidates: Vec<(isize, Option<u8>)> = all
             .iter()
             .filter(|d| d.kind == RIM_TYPEHID)
@@ -162,26 +161,44 @@ pub(super) unsafe extern "system" fn raw_device_list(list: *mut RawDevice, count
                 Some((d.handle, ig))
             })
             .collect();
+        let wine_fallback = if ig_candidates.is_empty() && crate::sys::wine::is_wine() {
+            all.iter()
+                .filter(|d| d.kind == RIM_TYPEHID)
+                .find(|d| device::of_raw(d.handle).is_some_and(|h| h.controller))
+                .map(|d| d.handle)
+        } else {
+            None
+        };
         let latched = device::standby_anchor();
         let chosen = latched
             .and_then(|a| {
-                ig_candidates.iter().find_map(|&(h, _)| {
-                    device::of_raw(h)
-                        .filter(|d| (a.inst != 0 && d.inst == a.inst) || (a.key != 0 && d.key == a.key))
-                        .map(|_| h)
-                })
+                all.iter()
+                    .filter(|d| d.kind == RIM_TYPEHID)
+                    .find_map(|d| {
+                        let h = device::of_raw(d.handle)?;
+                        if !h.controller {
+                            return None;
+                        }
+                        if !crate::sys::wine::is_wine() && device::raw_ig_index(d.handle).is_none() {
+                            return None;
+                        }
+                        ((a.inst != 0 && h.inst == a.inst) || (a.key != 0 && h.key == a.key)).then_some(d.handle)
+                    })
             })
             .or_else(|| pick_standby_ig_anchor(&ig_candidates))
+            .or(wine_fallback)
             .unwrap_or(0);
         STANDBY_RAW_HANDLE.store(chosen, Ordering::Relaxed);
         if let Some(h) = (chosen != 0).then(|| device::of_raw(chosen)).flatten() {
             let _ = device::latch_standby_anchor(h);
         }
         if chosen != 0 {
-            WAS_STANDBY.store(true, Ordering::Relaxed);
+            if !snap.any_pad_connected() {
+                WAS_STANDBY.store(true, Ordering::Relaxed);
+            }
             static STANDBY_RAW_TOLD: AtomicBool = AtomicBool::new(false);
             if !STANDBY_RAW_TOLD.swap(true, Ordering::Relaxed) {
-                log!("input: Raw Input's device list exposing cloaked &IG_ standby anchor (handle=0x{:x}) until a controller claims this seat", chosen as usize);
+                log!("input: Raw Input's device list exposing cloaked &IG_ carrier anchor (handle=0x{:x})", chosen as usize);
             }
         }
         chosen
