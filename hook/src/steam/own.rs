@@ -208,6 +208,22 @@ unsafe fn original(this: usize) -> usize {
     }
 }
 
+/// Returns `obj`'s original `CCallbackBase` vtable, unwrapping PeerParty's `steamown`
+/// copy if `wrap(obj)` replaced it. Used by `steam-lan`'s own callback delivery so
+/// PeerParty-synthesized callbacks (which legitimately carry another player's real SteamID,
+/// such as Player 1 joining Player 2's lobby) are never rewritten into this copy's ID.
+///
+/// # Safety
+/// `obj` must point to a live `CCallbackBase` with a readable vtable pointer.
+pub unsafe fn original_vtable(obj: usize) -> usize {
+    let vt = unsafe { *(obj as *const usize) };
+    if vt != 0 && crate::sys::lock(&OURS).contains(&vt) {
+        unsafe { *((vt - 2 * W) as *const usize) }
+    } else {
+        vt
+    }
+}
+
 /// `GetCallbackSizeBytes`, slot 2.
 unsafe fn param_size(this: usize, vtable: usize) -> usize {
     unsafe {
@@ -658,6 +674,31 @@ mod tests {
         assert_eq!(obj[1], 7);
         unsafe { run_result(p, param.as_mut_ptr(), false, 1) };
         assert_eq!(obj[1], 100 + (own as u8) as usize);
+
+        // Registering `copy` in `OURS` lets `original_vtable` unwrap it so `steam-lan`
+        // callback delivery bypasses `steamown` and preserves another player's real SteamID.
+        crate::sys::lock(&OURS).insert(copy);
+        let orig_vt = vt.as_ptr() as usize + W;
+        assert_eq!(unsafe { original_vtable(p) }, orig_vt);
+        let mut lan_param = [0u8; 16];
+        lan_param[..8].copy_from_slice(&steam.to_le_bytes());
+        lan_param[8] = 9;
+        unsafe {
+            let slot = *((original_vtable(p) + W) as *const usize);
+            #[cfg(target_arch = "x86")]
+            let f: unsafe extern "thiscall" fn(usize, *mut u8) = std::mem::transmute(slot);
+            #[cfg(not(target_arch = "x86"))]
+            let f: unsafe extern "C" fn(usize, *mut u8) = std::mem::transmute(slot);
+            f(p, lan_param.as_mut_ptr());
+        }
+        assert_eq!(
+            u64::from_le_bytes(lan_param[..8].try_into().unwrap()),
+            steam,
+            "steam-lan callback delivered via original_vtable must not rewrite peer's SteamID"
+        );
+        assert_eq!(obj[1], 9);
+        crate::sys::lock(&OURS).remove(&copy);
+        assert_eq!(unsafe { original_vtable(p) }, copy, "unwrapped vtable returned unchanged");
         OWN.store(0, Ordering::SeqCst);
     }
 
