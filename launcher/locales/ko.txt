@@ -1111,3 +1111,5 @@ help.upload_open_gist = Gist 열기
 help.upload_copy_link = 링크 복사
 help.upload_link_copied = Gist 링크가 복사되었습니다
 help.upload_again = 다시 업로드
+help.upload_sign_out = GitHub 로그아웃
+help.upload_signed_out = GitHub에서 로그아웃했습니다

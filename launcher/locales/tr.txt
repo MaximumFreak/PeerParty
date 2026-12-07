@@ -1125,3 +1125,5 @@ help.upload_open_gist = Gist'i aç
 help.upload_copy_link = Bağlantıyı kopyala
 help.upload_link_copied = Gist bağlantısı kopyalandı
 help.upload_again = Tekrar yükle
+help.upload_sign_out = GitHub oturumunu kapat
+help.upload_signed_out = GitHub oturumu kapatıldı

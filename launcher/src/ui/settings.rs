@@ -435,9 +435,11 @@ impl App {
 
         let mut start_upload = false;
         let mut cancel_upload = false;
+        let mut sign_out = false;
         let mut open_logs = false;
         let mut open_url: Option<String> = None;
         let mut copy_text: Option<(String, &'static str)> = None;
+        let signed_in = log_upload::has_saved_token();
 
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -484,6 +486,15 @@ impl App {
                                 open_logs = true;
                             }
                         }
+                        if signed_in {
+                            let out_r = widgets::button(ui, Some(Icon::Leave), t!("help.upload_sign_out"), Kind::Ghost);
+                            if log_count == 0 && in_gaming_mode() {
+                                first_focus(&out_r, &mut self.nav.focus_first);
+                            }
+                            if out_r.clicked() {
+                                sign_out = true;
+                            }
+                        }
                     });
                 }
                 Some(Status::RequestingCode) => {
@@ -525,6 +536,7 @@ impl App {
                                 let r = widgets::button(ui, Some(Icon::Open), t!("help.upload_open_github"), Kind::Primary);
                                 first_focus(&r, &mut self.nav.focus_first);
                                 if r.clicked() {
+                                    copy_text = Some((user_code.clone(), t!("help.upload_code_copied")));
                                     open_url = Some(verification_uri.clone());
                                 }
                                 if widgets::button(ui, Some(Icon::Copy), t!("help.upload_copy_code"), Kind::Secondary).clicked() {
@@ -573,6 +585,9 @@ impl App {
                                 if widgets::button(ui, Some(Icon::Refresh), t!("help.upload_again"), Kind::Ghost).clicked() {
                                     start_upload = true;
                                 }
+                                if signed_in && widgets::button(ui, Some(Icon::Leave), t!("help.upload_sign_out"), Kind::Ghost).clicked() {
+                                    sign_out = true;
+                                }
                             });
                         });
                     });
@@ -586,6 +601,11 @@ impl App {
         }
         if cancel_upload {
             log_upload::cancel();
+        }
+        if sign_out {
+            log_upload::forget_saved_token();
+            self.nav.focus_first = true;
+            self.say(t!("help.upload_signed_out"), true);
         }
         if open_logs {
             let dir = crate::platform::logs_dir();

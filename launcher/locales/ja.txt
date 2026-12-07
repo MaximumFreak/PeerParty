@@ -1111,3 +1111,5 @@ help.upload_open_gist = Gist を開く
 help.upload_copy_link = リンクをコピー
 help.upload_link_copied = Gist のリンクをコピーしました
 help.upload_again = もう一度アップロード
+help.upload_sign_out = GitHub からサインアウト
+help.upload_signed_out = GitHub からサインアウトしました

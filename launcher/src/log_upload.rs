@@ -2,10 +2,12 @@
 //!
 //! No server or embedded secret is needed: Device Flow uses only the public OAuth App
 //! `client_id` (`gist` scope), the user approves on their phone (via QR code) or desktop
-//! browser, PeerParty uploads the most recent redacted logs as a secret GitHub Gist under
-//! the user's account, and immediately drops the token from memory without writing it to
-//! disk. A pre-filled bug-report link (and QR code) is then shown with the Gist URL
-//! already embedded.
+//! browser, and PeerParty uploads the most recent redacted logs as a secret GitHub Gist
+//! under the user's account. The `gist`-only token is saved locally (DPAPI-encrypted on
+//! Windows, `0600` file in PeerParty's data folder on Linux/SteamOS) so subsequent uploads
+//! are one tap without re-entering a code, with a Sign out option and automatic 401/403
+//! fallback to Device Flow if revoked. A pre-filled bug-report link (and QR code) is then
+//! shown with the Gist URL already embedded.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -81,6 +83,116 @@ pub fn cancel() {
     }
 }
 
+fn token_path() -> PathBuf {
+    crate::platform::data_dir().join("github-gist-token")
+}
+
+/// True when a saved GitHub `gist`-only token file exists locally.
+pub fn has_saved_token() -> bool {
+    token_path().is_file()
+}
+
+/// Deletes the saved GitHub token (if any) and clears any in-progress upload state.
+pub fn forget_saved_token() {
+    let _ = fs::remove_file(token_path());
+    cancel();
+}
+
+fn load_saved_token() -> Option<String> {
+    load_token_from(&token_path())
+}
+
+fn save_token(token: &str) {
+    let _ = save_token_to(&token_path(), token);
+}
+
+#[cfg(unix)]
+fn save_token_to(path: &Path, token: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut f = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
+    f.write_all(token.trim().as_bytes())?;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    Ok(())
+}
+
+#[cfg(unix)]
+fn load_token_from(path: &Path) -> Option<String> {
+    let raw = fs::read_to_string(path).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() { None } else { Some(trimmed.to_string()) }
+}
+
+#[cfg(windows)]
+fn save_token_to(path: &Path, token: &str) -> std::io::Result<()> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData};
+
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let plain = token.trim().as_bytes();
+    let in_blob = CRYPT_INTEGER_BLOB { cbData: plain.len() as u32, pbData: plain.as_ptr() as *mut u8 };
+    let mut out_blob = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+    let ok = unsafe {
+        CryptProtectData(
+            &in_blob,
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out_blob,
+        )
+    };
+    if ok == 0 || out_blob.pbData.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    let protected = unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }.to_vec();
+    unsafe { LocalFree(out_blob.pbData.cast()) };
+    fs::write(path, protected)
+}
+
+#[cfg(windows)]
+fn load_token_from(path: &Path) -> Option<String> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptUnprotectData};
+
+    let protected = fs::read(path).ok()?;
+    if protected.is_empty() {
+        return None;
+    }
+    let in_blob = CRYPT_INTEGER_BLOB { cbData: protected.len() as u32, pbData: protected.as_ptr() as *mut u8 };
+    let mut out_blob = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+    let ok = unsafe {
+        CryptUnprotectData(
+            &in_blob,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out_blob,
+        )
+    };
+    if ok == 0 || out_blob.pbData.is_null() {
+        return None;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }.to_vec();
+    unsafe { LocalFree(out_blob.pbData.cast()) };
+    let text = String::from_utf8(bytes).ok()?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() { None } else { Some(trimmed.to_string()) }
+}
+
+fn is_auth_error(err: &str) -> bool {
+    err.contains("401") || err.contains("403")
+}
+
 pub fn client_id() -> String {
     std::env::var("PEERPARTY_GITHUB_CLIENT_ID")
         .ok()
@@ -119,18 +231,40 @@ pub fn run_cli() -> Result<u32, String> {
     let file_count = bundle.log_count;
     eprintln!("peerparty: bundled {file_count} redacted log file(s) from {}", log_dir.display());
 
-    let device = request_device_code(&client_id())?;
-    eprintln!();
-    if let Some(qr) = QrCode::encode(device.verification_uri.as_bytes()) {
-        eprint!("{}", qr.to_terminal());
-    }
-    eprintln!("Open: {}", device.verification_uri);
-    eprintln!("Code: {}", device.user_code);
-    eprintln!("Waiting for GitHub authorization...");
+    let gist_url = if let Some(saved) = load_saved_token() {
+        eprintln!("Uploading secret Gist using saved GitHub sign-in...");
+        match upload_gist(&saved, &bundle) {
+            Ok(url) => Some(url),
+            Err(e) if is_auth_error(&e) => {
+                let _ = fs::remove_file(token_path());
+                eprintln!("Saved GitHub sign-in expired or was revoked; starting a fresh sign-in...");
+                None
+            }
+            Err(e) => return Err(e),
+        }
+    } else {
+        None
+    };
 
-    let token = poll_for_token(&client_id(), &device, || false)?;
-    eprintln!("Uploading secret Gist...");
-    let gist_url = upload_gist(&token, &bundle)?;
+    let gist_url = match gist_url {
+        Some(url) => url,
+        None => {
+            let device = request_device_code(&client_id())?;
+            eprintln!();
+            if let Some(qr) = QrCode::encode(device.verification_uri.as_bytes()) {
+                eprint!("{}", qr.to_terminal());
+            }
+            eprintln!("Open: {}", device.verification_uri);
+            eprintln!("Code: {}", device.user_code);
+            eprintln!("Waiting for GitHub authorization...");
+
+            let token = poll_for_token(&client_id(), &device, || false)?;
+            eprintln!("Uploading secret Gist...");
+            let url = upload_gist(&token, &bundle)?;
+            save_token(&token);
+            url
+        }
+    };
     let issue_url = build_issue_url(&gist_url);
 
     println!("{gist_url}");
@@ -149,6 +283,26 @@ fn run_flow(generation: u64, log_dir: &Path, wake: &(dyn Fn() + Send + Sync)) ->
     let bundle = build_bundle(log_dir)?;
     let file_count = bundle.log_count;
     let cid = client_id();
+
+    if let Some(saved) = load_saved_token() {
+        if !set_status(generation, Status::Uploading { file_count }, wake) {
+            return Ok(());
+        }
+        match upload_gist(&saved, &bundle) {
+            Ok(gist_url) => {
+                let issue_url = build_issue_url(&gist_url);
+                set_status(generation, Status::Done { gist_url, issue_url, file_count }, wake);
+                return Ok(());
+            }
+            Err(e) if is_auth_error(&e) => {
+                let _ = fs::remove_file(token_path());
+                if !set_status(generation, Status::RequestingCode, wake) {
+                    return Ok(());
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
 
     let device = request_device_code(&cid)?;
     if !set_status(
@@ -171,6 +325,10 @@ fn run_flow(generation: u64, log_dir: &Path, wake: &(dyn Fn() + Send + Sync)) ->
     }
 
     let gist_url = upload_gist(&token, &bundle)?;
+    if GEN.load(Ordering::Acquire) != generation {
+        return Ok(());
+    }
+    save_token(&token);
     let issue_url = build_issue_url(&gist_url);
     set_status(generation, Status::Done { gist_url, issue_url, file_count }, wake);
     Ok(())
@@ -514,5 +672,21 @@ mod tests {
         let content = bundle.files.get("game-1.log").unwrap();
         assert!(!content.contains("alice"), "username should be redacted: {content}");
         assert!(!content.contains("example.com"), "email should be redacted: {content}");
+    }
+
+    #[test]
+    fn token_round_trip_and_auth_error_detection() {
+        let dir = std::env::temp_dir().join(format!("peerparty-token-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("github-gist-token");
+        save_token_to(&path, "gho_testToken12345").unwrap();
+        assert_eq!(load_token_from(&path).as_deref(), Some("gho_testToken12345"));
+        let _ = fs::remove_dir_all(&dir);
+
+        assert!(is_auth_error("HTTP 401"));
+        assert!(is_auth_error("curl: (22) The requested URL returned error: 401"));
+        assert!(is_auth_error("HTTP 403"));
+        assert!(!is_auth_error("HTTP 500"));
+        assert!(!is_auth_error("could not resolve host"));
     }
 }
