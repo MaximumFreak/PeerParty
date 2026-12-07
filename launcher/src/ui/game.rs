@@ -1261,7 +1261,7 @@ fn advanced_split(ui: &mut egui::Ui, o: &mut GameOptions) {
     ui.add(egui::Label::new(egui::RichText::new(t!("game.adv_fps_sub")).size(12.0).color(TEXT3)).wrap());
     ui.add_space(6.0);
     ui.label(egui::RichText::new(t!("game.adv_render_scale")).size(13.0).color(TEXT2));
-    let scale_vals: [u8; 6] = [peerparty_protocol::session::RENDER_SCALE_AUTO, 100, 85, 75, 67, 50];
+    let scale_vals: [u8; 8] = [peerparty_protocol::session::RENDER_SCALE_AUTO, 100, 85, 75, 67, 50, 40, 33];
     let scale_labels: Vec<String> = vec![
         t!("shell.fps_auto").to_string(),
         t!("game.adv_render_scale_native").to_string(),
@@ -1269,6 +1269,8 @@ fn advanced_split(ui: &mut egui::Ui, o: &mut GameOptions) {
         "75%".into(),
         "67%".into(),
         "50%".into(),
+        "40%".into(),
+        "33%".into(),
     ];
     let cur_scale = o.effective_split_render_scale();
     let mut rsci = scale_vals.iter().position(|&v| v == cur_scale).unwrap_or(1);

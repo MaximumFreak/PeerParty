@@ -202,17 +202,18 @@ impl CompositorWindow {
         self.render_scale
     }
 
-    /// Effective resolution scale (`50..=100`) for copy `i` (per-player override or global,
-    /// resolving `RENDER_SCALE_AUTO` against copy `i`'s actual pane dimensions).
+    /// Effective resolution scale (`MIN_RENDER_SCALE..=100`) for copy `i` (per-player override
+    /// or global, resolving `RENDER_SCALE_AUTO` against copy `i`'s actual pane dimensions and
+    /// active player count).
     pub fn pane_render_scale(&self, i: usize) -> u8 {
         let raw = self.pane_render_scales.get(i).copied().flatten().unwrap_or(self.render_scale);
         if raw == peerparty_protocol::session::RENDER_SCALE_AUTO {
             let told = self.told_panes();
             if let Some(r) = told.get(i).or_else(|| self.panes.get(i)) {
-                return peerparty_protocol::session::auto_low_power_render_scale(r.width, r.height);
+                return peerparty_protocol::session::auto_low_power_render_scale_for(r.width, r.height, self.count);
             }
         }
-        peerparty_protocol::session::resolve_render_scale(1280, 800, raw)
+        peerparty_protocol::session::resolve_render_scale_for(1280, 800, raw, self.count)
     }
 
     /// Explicit per-player resolution scale override for copy `i` (`None` = follows global).
@@ -220,12 +221,13 @@ impl CompositorWindow {
         self.pane_render_scales.get(i).copied().flatten()
     }
 
-    /// Sets or clears copy `i`'s per-player resolution scale (`Some(50..=100)` or `None` = follow global).
+    /// Sets or clears copy `i`'s per-player resolution scale (`Some(MIN_RENDER_SCALE..=100)` or `None` = follow global).
     pub fn set_pane_render_scale(&mut self, i: usize, scale: Option<u8>) {
         if self.pane_render_scales.len() <= i {
             self.pane_render_scales.resize(i + 1, None);
         }
-        self.pane_render_scales[i] = scale.map(|s| if s == 0 || s >= 100 { 100 } else { s.clamp(50, 100) });
+        self.pane_render_scales[i] =
+            scale.map(|s| if s == 0 || s >= 100 { 100 } else { s.clamp(peerparty_protocol::session::MIN_RENDER_SCALE, 100) });
     }
 
     /// Clears all per-player resolution scale overrides so every player follows the global scale.
@@ -394,19 +396,23 @@ impl CompositorWindow {
         }
     }
 
-    /// Sets the virtual render scale percentage (`50..=100`) and whether CAS sharpening
-    /// runs on upscaled panes.
+    /// Sets the virtual render scale percentage (`MIN_RENDER_SCALE..=100` or `RENDER_SCALE_AUTO`)
+    /// and whether CAS sharpening runs on upscaled panes.
     pub fn set_quality(&mut self, render_scale: u8, upscale: bool) {
         self.render_scale = if render_scale == peerparty_protocol::session::RENDER_SCALE_AUTO {
             peerparty_protocol::session::RENDER_SCALE_AUTO
         } else if render_scale == 0 || render_scale >= 100 {
             100
         } else {
-            render_scale.clamp(50, 100)
+            render_scale.clamp(peerparty_protocol::session::MIN_RENDER_SCALE, 100)
         };
         self.upscale = upscale;
         #[cfg(windows)]
         for w in self.outputs.iter_mut().flatten() {
+            w.set_upscale(upscale);
+        }
+        #[cfg(unix)]
+        for w in self.outputs.iter().flatten() {
             w.set_upscale(upscale);
         }
     }
@@ -553,6 +559,7 @@ impl CompositorWindow {
                     let out_name = self.last_enumerated_names.get(m).and_then(|n| n.as_deref());
                     let w = crate::host::x11::LinuxWindow::open_named(m, self.monitors[m], out_name, &self.title);
                     if let Some(win) = &w {
+                        win.set_upscale(self.upscale);
                         win.set_sync_interval(self.sync_interval);
                         win.set_refresh_hz(self.monitor_refresh_hz.get(m).copied().unwrap_or(60));
                         let b = win.client_bounds();
@@ -976,7 +983,7 @@ impl CompositorWindow {
         } else {
             slot.aspect.size_for(pane, slot.fit, mb.width, mb.height)
         };
-        Some(peerparty_protocol::session::scale_dimensions(w, h, self.pane_render_scale(i)))
+        Some(peerparty_protocol::session::scale_dimensions_for(w, h, self.pane_render_scale(i), self.count))
     }
 
     /// Pane `i` on the virtual desktop, as its copy is told it (`told_panes`).

@@ -258,7 +258,7 @@ impl ShellUi {
                                     if shell_chrome::pill_button(ui, &auto_lbl, scale_ov.is_none()) {
                                         actions.push(ShellAction::SetPaneRenderScale { index: c.index, scale: None });
                                     }
-                                    for pct in [100u8, 85, 75, 65, 50] {
+                                    for pct in [100u8, 85, 75, 67, 50, 40, 33] {
                                         if shell_chrome::pill_button(ui, &format!("{pct}%"), scale_ov == Some(pct)) {
                                             actions.push(ShellAction::SetPaneRenderScale { index: c.index, scale: Some(pct) });
                                         }
@@ -327,7 +327,7 @@ impl ShellUi {
                 if shell_chrome::pill_button(ui, t!("shell.fps_auto"), !any_override && view.render_scale == auto_val) {
                     actions.push(ShellAction::SetRenderScale(auto_val));
                 }
-                for pct in [100u8, 85, 75, 65, 50] {
+                for pct in [100u8, 85, 75, 67, 50, 40, 33] {
                     if shell_chrome::pill_button(ui, &format!("{pct}%"), !any_override && view.render_scale == pct) {
                         actions.push(ShellAction::SetRenderScale(pct));
                     }

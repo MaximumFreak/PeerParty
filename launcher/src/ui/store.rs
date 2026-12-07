@@ -44,7 +44,7 @@ pub struct GameOptions {
     pub split_stagger: String,
     /// Turn off compositor-locked frame pacing (`--no-sync`; false = sync ON by default).
     pub split_no_sync: bool,
-    /// Per-pane render resolution percentage (`--render-scale`; 0 or 100 = native, else 50..=100).
+    /// Per-pane render resolution percentage (`--render-scale`; 0 = platform default, 1 = auto, else 33..=100).
     pub split_render_scale: u8,
     /// Turn off Contrast Adaptive Sharpening (CAS) on upscaled panes (`--no-upscale`).
     pub split_no_upscale: bool,
@@ -261,7 +261,7 @@ impl GameOptions {
         v.iter().any(|i| i != "auto").then(|| v.join(","))
     }
 
-    /// Effective render scale percentage (`RENDER_SCALE_AUTO`, or `50..=100`).
+    /// Effective render scale percentage (`RENDER_SCALE_AUTO`, or `MIN_RENDER_SCALE..=100`).
     /// Unconfigured (`0`) defaults to `RENDER_SCALE_AUTO` on SteamOS handhelds (keeping
     /// handheld panels native while downscaling 1080p/1440p/4K external displays) and
     /// `100` (Native) on desktop PCs.
@@ -277,7 +277,7 @@ impl GameOptions {
         } else if self.split_render_scale >= 100 {
             100
         } else {
-            self.split_render_scale.clamp(50, 100)
+            self.split_render_scale.clamp(peerparty_protocol::session::MIN_RENDER_SCALE, 100)
         }
     }
 

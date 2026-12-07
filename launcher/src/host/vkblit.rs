@@ -471,8 +471,33 @@ struct PassBegin {
 struct Push {
     dest_ndc: [f32; 4],
     uv_rect: [f32; 4],
+    src_inv: [f32; 2],
+    sharpen: f32,
     mode: u32,
     rotation: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<Push>() == 52);
+
+/// Default CAS sharpening strength when a pane is scaled up and Sharp upscaling is on
+/// (matches `gpu/display.rs` on Windows).
+pub const CAS_STRENGTH: f32 = 0.6;
+
+/// Returns the CAS sharpening strength (`0.0` or `CAS_STRENGTH`) for a pane with source
+/// UV crop `uv`, source texture dimensions `src_size`, destination pixel rect `dest`,
+/// `sharpen_on` toggle, and quarter-turn `rotation`. Activates only when enabled AND
+/// strictly upscaling (`dest > effective source`).
+pub fn cas_strength_for_pane(uv: [f32; 4], src_size: (u32, u32), dest: PaneRect, sharpen_on: bool, rotation: u8) -> f32 {
+    if !sharpen_on || src_size.0 == 0 || src_size.1 == 0 {
+        return 0.0;
+    }
+    let rot = rotation & 3;
+    let uv_w = (uv[2] - uv[0]).abs();
+    let uv_h = (uv[3] - uv[1]).abs();
+    let eff_w = (src_size.0 as f32 * uv_w).round() as u32;
+    let eff_h = (src_size.1 as f32 * uv_h).round() as u32;
+    let (cmp_w, cmp_h) = if rot % 2 == 1 { (eff_h, eff_w) } else { (eff_w, eff_h) };
+    if dest.width > cmp_w || dest.height > cmp_h { CAS_STRENGTH } else { 0.0 }
 }
 
 pub const UNDEFINED: u32 = 0;
@@ -637,12 +662,13 @@ pub struct OverlayPixels {
     pub rgba: Vec<u8>,
 }
 
-/// A pane to draw: where, its source UV crop, Z-order, clockwise 90° rotation, and frames with slot/sequence.
+/// A pane to draw: where, its source UV crop, Z-order, clockwise 90° rotation, CAS flag, and frames with slot/sequence.
 pub struct BlitPane {
     pub dest: PaneRect,
     pub uv: [f32; 4],
     pub z: u8,
     pub rotation: u8,
+    pub sharpen: bool,
     pub frames: Option<Arc<PixelFrames>>,
     pub take: Option<(usize, u32)>,
 }
@@ -1635,9 +1661,17 @@ impl Blitter {
                     let v0 = uv[1].clamp(0.0, 1.0);
                     let du = (uv[2] - uv[0]).clamp(0.0, 1.0);
                     let dv = (uv[3] - uv[1]).clamp(0.0, 1.0);
+                    let src_size = (p.frames.width, p.frames.height);
+                    let src_inv = [
+                        if src_size.0 > 0 { 1.0 / src_size.0 as f32 } else { 0.0 },
+                        if src_size.1 > 0 { 1.0 / src_size.1 as f32 } else { 0.0 },
+                    ];
+                    let sharpen = cas_strength_for_pane(uv, src_size, d, panes[i].sharpen, panes[i].rotation);
                     let push = Push {
                         dest_ndc: [x0, y0, x1, y1],
                         uv_rect: [u0, v0, du, dv],
+                        src_inv,
+                        sharpen,
                         mode: p.shader_mode,
                         rotation: u32::from(panes[i].rotation & 3),
                     };
@@ -1651,7 +1685,14 @@ impl Blitter {
                 // Draw overlay at 1:1 pixels anchored at top-left (matching legacy CPU blend).
                 let x1 = ov.width as f32 * inv_w - 1.0;
                 let y1 = ov.height as f32 * inv_h - 1.0;
-                let push = Push { dest_ndc: [-1.0, -1.0, x1, y1], uv_rect: [0.0, 0.0, 1.0, 1.0], mode: 3, rotation: 0 };
+                let push = Push {
+                    dest_ndc: [-1.0, -1.0, x1, y1],
+                    uv_rect: [0.0, 0.0, 1.0, 1.0],
+                    src_inv: [0.0, 0.0],
+                    sharpen: 0.0,
+                    mode: 3,
+                    rotation: 0,
+                };
                 (g.f.bind_pipeline)(cmd, 0, blend_pipe);
                 (g.f.bind_sets)(cmd, 0, g.pipeline_layout, 0, 1, &ov_set, 0, 0);
                 (g.f.push)(cmd, g.pipeline_layout, 0x1 | 0x10, 0, std::mem::size_of::<Push>() as u32, &push);
@@ -2033,9 +2074,9 @@ mod tests {
         let (w, h) = (64u32, 32u32);
         let (target, target_mem) = b.image(w, h, 0x1 | 0x2).expect("a target");
         let panes = [
-            BlitPane { dest: PaneRect { x: 0, y: 0, width: 32, height: 32 }, uv: [0.0, 0.0, 1.0, 1.0], z: 0, rotation: 0, frames: Some(red.clone()), take: Some((2, 7)) },
-            BlitPane { dest: PaneRect { x: 40, y: 8, width: 16, height: 16 }, uv: [0.0, 0.0, 1.0, 1.0], z: 1, rotation: 0, frames: Some(hdr.clone()), take: Some((2, 1)) },
-            BlitPane { dest: PaneRect { x: 0, y: 0, width: 0, height: 0 }, uv: [0.0, 0.0, 1.0, 1.0], z: 0, rotation: 0, frames: None, take: None },
+            BlitPane { dest: PaneRect { x: 0, y: 0, width: 32, height: 32 }, uv: [0.0, 0.0, 1.0, 1.0], z: 0, rotation: 0, sharpen: true, frames: Some(red.clone()), take: Some((2, 7)) },
+            BlitPane { dest: PaneRect { x: 40, y: 8, width: 16, height: 16 }, uv: [0.0, 0.0, 1.0, 1.0], z: 1, rotation: 0, sharpen: true, frames: Some(hdr.clone()), take: Some((2, 1)) },
+            BlitPane { dest: PaneRect { x: 0, y: 0, width: 0, height: 0 }, uv: [0.0, 0.0, 1.0, 1.0], z: 0, rotation: 0, sharpen: false, frames: None, take: None },
         ];
         b.wait_slot();
         assert_eq!(b.record(target, (w, h), UNDEFINED, TRANSFER_SRC, &panes), vec![0, 1]);
@@ -2118,6 +2159,7 @@ mod tests {
             uv: [0.0, 0.0, 1.0, 1.0],
             z: 0,
             rotation: 1, // 90° CW: top-left (0,0) samples bottom-left (0,1)=blue; bottom-right (1,1) samples top-right (1,0)=green
+            sharpen: false,
             frames: Some(quad.clone()),
             take: Some((1, 1)),
         }];
@@ -2175,8 +2217,8 @@ mod tests {
 
         let make_panes = |seq: u32| {
             [
-                BlitPane { dest: PaneRect { x: 0, y: 0, width: 640, height: 800 }, uv: [0.0, 0.0, 1.0, 1.0], z: 0, rotation: 0, frames: Some(p1.clone()), take: Some((2, seq)) },
-                BlitPane { dest: PaneRect { x: 640, y: 0, width: 640, height: 800 }, uv: [0.0, 0.0, 1.0, 1.0], z: 0, rotation: 0, frames: Some(p2.clone()), take: Some((2, seq)) },
+                BlitPane { dest: PaneRect { x: 0, y: 0, width: 640, height: 800 }, uv: [0.0, 0.0, 1.0, 1.0], z: 0, rotation: 0, sharpen: true, frames: Some(p1.clone()), take: Some((2, seq)) },
+                BlitPane { dest: PaneRect { x: 640, y: 0, width: 640, height: 800 }, uv: [0.0, 0.0, 1.0, 1.0], z: 0, rotation: 0, sharpen: true, frames: Some(p2.clone()), take: Some((2, seq)) },
             ]
         };
 
@@ -2218,5 +2260,19 @@ mod tests {
         drop(b);
         drop((p1, p2));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cas_strength_activates_only_when_enabled_and_upscaling() {
+        let full = [0.0, 0.0, 1.0, 1.0];
+        let tv_4k = PaneRect { x: 0, y: 0, width: 3840, height: 2160 };
+        let deck = PaneRect { x: 0, y: 0, width: 1280, height: 800 };
+        assert_eq!(cas_strength_for_pane(full, (1280, 720), tv_4k, true, 0), CAS_STRENGTH);
+        assert_eq!(cas_strength_for_pane(full, (1280, 720), tv_4k, false, 0), 0.0);
+        assert_eq!(cas_strength_for_pane(full, (1280, 800), deck, true, 0), 0.0, "native 1:1 skips CAS");
+        // Quarter-turn rotated 1080x960 into 960x1080 is 1:1; half-res triggers CAS.
+        let tall = PaneRect { x: 0, y: 0, width: 960, height: 1080 };
+        assert_eq!(cas_strength_for_pane(full, (1080, 960), tall, true, 1), 0.0);
+        assert_eq!(cas_strength_for_pane(full, (540, 480), tall, true, 1), CAS_STRENGTH);
     }
 }

@@ -336,9 +336,25 @@ mod run {
                     env.set_default(penv::VRAM_SHARE, count.to_string());
                 }
                 if let Some(pane) = pane {
-                    let (vw, vh) = virt.unwrap_or_else(|| peerparty_protocol::session::scale_dimensions(pane.width, pane.height, split.render_scale));
+                    let players = count as usize;
+                    let (vw, vh) = virt.unwrap_or_else(|| {
+                        peerparty_protocol::session::scale_dimensions_for(pane.width, pane.height, split.render_scale, players)
+                    });
+                    let eff = peerparty_protocol::session::resolve_render_scale_for(pane.width, pane.height, split.render_scale, players);
+                    let cfg = if split.render_scale == peerparty_protocol::session::RENDER_SCALE_AUTO {
+                        format!("auto(budget={}px)", peerparty_protocol::session::auto_low_power_pixel_budget(players))
+                    } else {
+                        format!("{}%", split.render_scale)
+                    };
                     let mon = slots.get(slot as usize).map_or(0, |s| usize::from(s.monitor)).min(monitors.len().saturating_sub(1));
                     let dpi = monitors.get(mon).map_or(96, |b| b.dpi);
+                    crate::launch::shell_note(&format!(
+                        "scale: launch P{} mon={mon} pane={}x{} players={players} cfg={cfg} -> {eff}% virtual={vw}x{vh} cas={}",
+                        slot + 1,
+                        pane.width,
+                        pane.height,
+                        !split.no_upscale && (vw < pane.width || vh < pane.height),
+                    ));
                     spec.pane = Some(peerparty_protocol::session::PaneRect { x: pane.x, y: pane.y, width: vw, height: vh });
                     spec.virtual_width = Some(vw);
                     spec.virtual_height = Some(vh);
@@ -405,7 +421,7 @@ mod run {
             let virt = pane.and_then(|p| {
                 let b = panes.get(slot as usize)?.0;
                 let (w, h) = slots.get(slot as usize)?.aspect.size_for(p, slots[slot as usize].fit, b.width, b.height);
-                Some(peerparty_protocol::session::scale_dimensions(w, h, split.render_scale))
+                Some(peerparty_protocol::session::scale_dimensions_for(w, h, split.render_scale, count as usize))
             });
             let initial_snap = prewarmed_input.as_mut().map(|p| p.initial_snapshot(slot as usize));
             match spawn_slot(slot, pane, virt, initial_snap) {
