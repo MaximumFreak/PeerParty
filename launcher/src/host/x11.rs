@@ -970,6 +970,14 @@ fn is_steam_process(pid: u32) -> bool {
 /// `STEAM_GAME` cardinal explicitly zeroed so `steamcompmgr` cannot promote it to
 /// `overrideWindow` (via `win_is_override_redirect` or `win_maybe_a_dropdown` / `fake_override`)
 /// or `focusWindow` above PeerParty's compositor and ShellUi.
+///
+/// Only targets currently `viewable` windows larger than 1x1: zeroing `STEAM_GAME` before
+/// a window maps leaves `steamcompmgr`'s `map_win` keeping `GetAppIdFromPid(pid)` (because
+/// `map_win` only overwrites `w->appID` when `STEAM_GAME != 0`), whereas a post-map
+/// `XChangeProperty(STEAM_GAME = 0)` triggers `PropertyNotify` which unconditionally sets
+/// `w->appID = 0`. When `force_rewrite` is true (`MAP_NOTIFY`, `pane_live`, `shell_open`),
+/// rewrites `STEAM_GAME = 0` even if it already reads `Some(0)` so `PropertyNotify` is
+/// guaranteed to arrive after `steamcompmgr` has processed `map_win`.
 #[allow(clippy::too_many_arguments)]
 fn should_demote_gamescope_window(
     is_peer: bool,
@@ -981,19 +989,21 @@ fn should_demote_gamescope_window(
     viewable: bool,
     width: i32,
     height: i32,
+    force_rewrite: bool,
 ) -> bool {
-    if is_peer || is_steam_system || is_steam_pid || steam_game == Some(0) {
+    if is_peer || is_steam_system || is_steam_pid || !viewable || width <= 1 || height <= 1 {
         return false;
     }
-    if has_wine_hwnd_style {
-        return true;
+    if steam_game == Some(0) && !force_rewrite {
+        return false;
     }
-    viewable && width > 1 && height > 1 && (is_session_child || steam_game.is_none())
+    has_wine_hwnd_style || is_session_child || steam_game.is_none() || steam_game == Some(0)
 }
 
-/// Inspects a single X11 top-level window under Gamescope; if it is a child game window
-/// rather than PeerParty or Steam UI, zeroes `STEAM_GAME` (overriding Gamescope's
-/// `GetAppIdFromPid` inheritance) and lowers it in X11 stacking order.
+/// Inspects a single X11 top-level window under Gamescope; if it is a viewable child game
+/// window rather than PeerParty or Steam UI, zeroes `STEAM_GAME` (delivering a post-map
+/// `PropertyNotify` that overrides Gamescope's `GetAppIdFromPid` inheritance) and lowers
+/// it in X11 stacking order.
 unsafe fn demote_gamescope_child_window(
     x: &X,
     dpy: *mut Display,
@@ -1001,6 +1011,7 @@ unsafe fn demote_gamescope_child_window(
     comp_win: Window,
     gs: &GamescopeAtoms,
     self_pid: u32,
+    force_rewrite: bool,
 ) -> bool {
     if child == 0 || child == comp_win || is_peer_xid(child) || gs.steam_game == 0 {
         return false;
@@ -1023,7 +1034,18 @@ unsafe fn demote_gamescope_child_window(
     let has_attrs = x.get_window_attributes.is_some_and(|f| unsafe { f(dpy, child, &mut attrs) != 0 });
     let viewable = has_attrs && attrs.map_state == IS_VIEWABLE;
     let (w, h) = if has_attrs { (attrs.width, attrs.height) } else { (0, 0) };
-    if !should_demote_gamescope_window(false, is_steam_system, is_steam_pid, steam_game, has_wine, is_session_child, viewable, w, h) {
+    if !should_demote_gamescope_window(
+        false,
+        is_steam_system,
+        is_steam_pid,
+        steam_game,
+        has_wine,
+        is_session_child,
+        viewable,
+        w,
+        h,
+        force_rewrite,
+    ) {
         return false;
     }
     let zero: c_ulong = 0;
@@ -1034,18 +1056,20 @@ unsafe fn demote_gamescope_child_window(
         }
     }
     crate::launch::shell_note(&format!(
-        "gamescope: demoted child xid={child:#x} ({w}x{h}@{},{} or={} wine={} pid={pid:?} steam_game={steam_game:?}->0)",
+        "gamescope: demoted child xid={child:#x} ({w}x{h}@{},{} or={} wine={} pid={pid:?} steam_game={steam_game:?}->0 force={})",
         if has_attrs { attrs.x } else { 0 },
         if has_attrs { attrs.y } else { 0 },
         if has_attrs { attrs.override_redirect } else { -1 },
         u8::from(has_wine),
+        u8::from(force_rewrite),
     ));
     true
 }
 
-/// Sweeps Gamescope's X11 root children to zero `STEAM_GAME` on child game windows and,
-/// when `dump_reason` is `Some`, logs a compact snapshot of Gamescope's focus properties
-/// and viewable top-level X11 windows to the shell log for layer diagnostics.
+/// Sweeps Gamescope's X11 root children to zero `STEAM_GAME` on viewable child game
+/// windows and, when `dump_reason` is `Some`, logs a compact snapshot of Gamescope's
+/// focus properties and viewable top-level X11 windows to the shell log for diagnostics.
+#[allow(clippy::too_many_arguments)]
 unsafe fn sweep_gamescope_windows(
     x: &X,
     dpy: *mut Display,
@@ -1053,6 +1077,7 @@ unsafe fn sweep_gamescope_windows(
     comp_win: Window,
     gs: &GamescopeAtoms,
     self_pid: u32,
+    force_rewrite: bool,
     dump_reason: Option<&str>,
 ) {
     let (Some(query_tree), Some(xfree)) = (x.query_tree, x.xfree) else {
@@ -1072,7 +1097,7 @@ unsafe fn sweep_gamescope_windows(
     };
     let mut demoted_any = false;
     for &child in slice {
-        if unsafe { demote_gamescope_child_window(x, dpy, child, comp_win, gs, self_pid) } {
+        if unsafe { demote_gamescope_child_window(x, dpy, child, comp_win, gs, self_pid, force_rewrite) } {
             demoted_any = true;
         }
     }
@@ -2003,7 +2028,7 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
             eprintln!("peerparty: session: {msg}");
             crate::launch::shell_note(&msg);
             if let Some(gs) = gs_atoms.as_ref() {
-                sweep_gamescope_windows(&x, dpy, root_win, win, gs, self_pid_u32, Some("compositor_mapped"));
+                sweep_gamescope_windows(&x, dpy, root_win, win, gs, self_pid_u32, false, Some("compositor_mapped"));
             }
         }
         if let Some(idx) = xinerama_idx {
@@ -2154,7 +2179,7 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                     if let Some(gs) = gs_atoms.as_ref() {
                         let ev = unsafe { &*(event.as_ptr().cast::<XMapEvent>()) };
                         if ev.window != win
-                            && unsafe { demote_gamescope_child_window(&x, dpy, ev.window, win, gs, self_pid_u32) }
+                            && unsafe { demote_gamescope_child_window(&x, dpy, ev.window, win, gs, self_pid_u32, true) }
                         {
                             unsafe {
                                 raise_compositor_window(&x, dpy, root_win, win, net_active_window, net_wm_state, above_atom, in_gs, true);
@@ -2296,7 +2321,7 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                             // raise PeerParty's compositor back above it.
                             unsafe {
                                 if let Some(gs) = gs_atoms.as_ref() {
-                                    sweep_gamescope_windows(&x, dpy, root_win, win, gs, self_pid_u32, None);
+                                    sweep_gamescope_windows(&x, dpy, root_win, win, gs, self_pid_u32, false, None);
                                 }
                                 raise_compositor_window(&x, dpy, root_win, win, net_active_window, net_wm_state, above_atom, in_gs, in_gs || cur_overlay.is_some());
                             }
@@ -2312,7 +2337,7 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                     {
                         unsafe {
                             if let Some(gs) = gs_atoms.as_ref() {
-                                sweep_gamescope_windows(&x, dpy, root_win, win, gs, self_pid_u32, None);
+                                sweep_gamescope_windows(&x, dpy, root_win, win, gs, self_pid_u32, false, None);
                             }
                             raise_compositor_window(&x, dpy, root_win, win, net_active_window, net_wm_state, above_atom, in_gs, in_gs || cur_overlay.is_some());
                         }
@@ -2447,7 +2472,7 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                 if opened {
                     unsafe {
                         if let Some(gs) = gs_atoms.as_ref() {
-                            sweep_gamescope_windows(&x, dpy, root_win, win, gs, self_pid_u32, Some("shell_open"));
+                            sweep_gamescope_windows(&x, dpy, root_win, win, gs, self_pid_u32, true, Some("shell_open"));
                         }
                         raise_compositor_window(&x, dpy, root_win, win, net_active_window, net_wm_state, above_atom, in_gs, true);
                     }
@@ -2544,7 +2569,7 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
             if newly_live && should_reclaim_stacking(in_gs, cur_overlay.is_some(), PEER_FOCUSED.load(Ordering::Acquire)) {
                 unsafe {
                     if let Some(gs) = gs_atoms.as_ref() {
-                        sweep_gamescope_windows(&x, dpy, root_win, win, gs, self_pid_u32, Some("pane_live"));
+                        sweep_gamescope_windows(&x, dpy, root_win, win, gs, self_pid_u32, true, Some("pane_live"));
                     }
                     raise_compositor_window(&x, dpy, root_win, win, net_active_window, net_wm_state, above_atom, in_gs, in_gs || cur_overlay.is_some());
                 }
@@ -3158,23 +3183,26 @@ mod tests {
 
     #[test]
     fn gamescope_child_demotion_rules_and_xwa_layout() {
-        // Never demote PeerParty's own windows, Steam/Gamescope system UI, or already-zeroed windows.
-        assert!(!should_demote_gamescope_window(true, false, false, Some(769), false, true, true, 1280, 800));
-        assert!(!should_demote_gamescope_window(false, true, false, Some(769), false, false, true, 1280, 800));
-        assert!(!should_demote_gamescope_window(false, false, true, None, false, false, true, 1280, 800));
-        assert!(!should_demote_gamescope_window(false, false, false, Some(0), true, true, true, 640, 800));
+        // Never demote PeerParty's own windows, Steam/Gamescope system UI, unmapped windows, or 1x1 helpers.
+        assert!(!should_demote_gamescope_window(true, false, false, Some(769), false, true, true, 1280, 800, true));
+        assert!(!should_demote_gamescope_window(false, true, false, Some(769), false, false, true, 1280, 800, true));
+        assert!(!should_demote_gamescope_window(false, false, true, None, false, false, true, 1280, 800, true));
+        assert!(!should_demote_gamescope_window(false, false, false, Some(769), true, false, false, 640, 800, true), "unmapped Wine windows must wait until mapped so PropertyNotify runs after Gamescope map_win");
+        assert!(!should_demote_gamescope_window(false, false, false, Some(480), true, false, true, 1, 1, true), "1x1 Wine helper windows are ignored");
 
-        // Always demote Wine/Proton windows (they carry _WINE_HWND_STYLE/_WINE_HWND_EXSTYLE)
-        // whether STEAM_GAME is absent (inheriting PeerParty's appID via GetAppIdFromPid) or non-zero.
-        assert!(should_demote_gamescope_window(false, false, false, None, true, false, true, 640, 800));
-        assert!(should_demote_gamescope_window(false, false, false, Some(769), true, false, false, 640, 800));
+        // Already-zeroed viewable windows are skipped on passive sweeps, but rewritten on
+        // force_rewrite (MAP_NOTIFY / pane_live / shell_open) so PropertyNotify fires post-map.
+        assert!(!should_demote_gamescope_window(false, false, false, Some(0), true, true, true, 640, 800, false));
+        assert!(should_demote_gamescope_window(false, false, false, Some(0), true, true, true, 640, 800, true));
+        assert!(should_demote_gamescope_window(false, false, false, Some(0), false, false, true, 640, 800, true));
 
-        // Demote viewable (>1x1) session child windows or unlabelled non-Steam game windows,
-        // but skip 1x1 dummy windows and unmapped non-Wine windows.
-        assert!(should_demote_gamescope_window(false, false, false, Some(480), false, true, true, 640, 800));
-        assert!(should_demote_gamescope_window(false, false, false, None, false, false, true, 640, 800));
-        assert!(!should_demote_gamescope_window(false, false, false, None, false, false, true, 1, 1));
-        assert!(!should_demote_gamescope_window(false, false, false, Some(769), false, false, true, 1280, 800));
+        // Demote viewable (>1x1) Wine/Proton windows, session child windows, or unlabelled non-Steam windows.
+        assert!(should_demote_gamescope_window(false, false, false, None, true, false, true, 640, 800, false));
+        assert!(should_demote_gamescope_window(false, false, false, Some(480), true, false, true, 640, 800, false));
+        assert!(should_demote_gamescope_window(false, false, false, Some(480), false, true, true, 640, 800, false));
+        assert!(should_demote_gamescope_window(false, false, false, None, false, false, true, 640, 800, false));
+        assert!(!should_demote_gamescope_window(false, false, false, None, false, false, true, 1, 1, false));
+        assert!(!should_demote_gamescope_window(false, false, false, Some(769), false, false, true, 1280, 800, false));
 
         #[cfg(target_pointer_width = "64")]
         {
