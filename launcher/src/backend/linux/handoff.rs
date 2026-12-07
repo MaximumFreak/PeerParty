@@ -62,6 +62,20 @@ pub const APPLIANCE_TARGET_WANTS: &[&str] = &[
     "plasma-core.target.wants",
     "plasma-workspace-wayland.target.wants",
 ];
+/// Steam Desktop autostart systemd unit suppressed ONLY for standalone / non-Steam games
+/// so Steam never hijacks `28de:1205` into Desktop Config (Steam-store games keep Steam
+/// running so store DRM/DLC/entitlement checks stay with Steam).
+pub const STEAM_AUTOSTART_UNIT: &str = "app-steam@autostart.service";
+/// Short-lived one-shot payload consumed by `main.rs` when Steam launches PeerParty's
+/// Non-Steam shortcut (`steam://rungameid/<id>`) with no CLI arguments.
+pub const HANDOFF_EXEC_FILENAME: &str = "handoff-exec.json";
+/// Transient tmpfs PID file written by the Steam-launched PeerParty session so
+/// `--resume-handoff` knows when the session exits and can return to Gaming Mode.
+pub const STEAM_SESSION_PID_FILENAME: &str = "peerparty-steam-session.pid";
+
+fn default_true() -> bool {
+    true
+}
 
 /// Physical DRM display connector targeted by a multi-display handoff.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,10 +101,27 @@ pub struct HandoffTicket {
     pub args: Vec<String>,
     pub connectors: Vec<ConnectorTarget>,
     pub return_to_gaming_mode: bool,
+    /// True for Steam-store / official-server titles (keeps Steam running for store checks
+    /// and launches via `steam://rungameid/` for automatic Gamepad Action Set). False for
+    /// standalone / non-Steam titles (suppresses `app-steam@autostart.service` so PeerParty
+    /// owns `28de:1205` with Lizard Mode disabled).
+    #[serde(default = "default_true")]
+    pub requires_steam_client: bool,
 }
 
 impl HandoffTicket {
+    #[cfg(test)]
     pub fn new(game_name: String, args: Vec<String>, connectors: Vec<ConnectorTarget>, now_unix: u64) -> Self {
+        Self::new_with_steam(game_name, args, connectors, now_unix, true)
+    }
+
+    pub fn new_with_steam(
+        game_name: String,
+        args: Vec<String>,
+        connectors: Vec<ConnectorTarget>,
+        now_unix: u64,
+        requires_steam_client: bool,
+    ) -> Self {
         Self {
             version: TICKET_VERSION,
             created_unix: now_unix,
@@ -99,6 +130,7 @@ impl HandoffTicket {
             args,
             connectors,
             return_to_gaming_mode: true,
+            requires_steam_client,
         }
     }
 
@@ -114,6 +146,86 @@ impl HandoffTicket {
         }
         now_unix.saturating_sub(self.created_unix) <= ttl
     }
+}
+
+/// Short-lived execution payload consumed by `main.rs` when Steam launches PeerParty's
+/// Non-Steam shortcut (`steam://rungameid/<id>`) with no arguments.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoffExec {
+    pub created_unix: u64,
+    pub ttl_secs: u64,
+    pub args: Vec<String>,
+    pub pid_file: Option<String>,
+}
+
+impl HandoffExec {
+    pub fn is_valid_at(&self, now_unix: u64) -> bool {
+        if self.args.is_empty() {
+            return false;
+        }
+        let ttl = self.ttl_secs.clamp(10, 120);
+        if now_unix + 30 < self.created_unix {
+            return false;
+        }
+        now_unix.saturating_sub(self.created_unix) <= ttl
+    }
+}
+
+/// Classifies whether a game launch requires the Steam client to remain running during a
+/// SteamOS multi-display Desktop Mode handoff (preserving Steam store DRM/DLC/entitlement
+/// checks). Returns `false` for standalone / non-Steam games so `app-steam@autostart.service`
+/// can be cleanly skipped in tmpfs and PeerParty can own `28de:1205` directly.
+pub fn game_requires_steam_client(
+    is_steam_source: bool,
+    matched_steam_app: bool,
+    official_servers: bool,
+    args: &[String],
+) -> bool {
+    if is_steam_source || matched_steam_app || official_servers {
+        return true;
+    }
+    args.windows(2).any(|w| {
+        w[0] == "--set"
+            && (w[1].eq_ignore_ascii_case("steam=official") || w[1].eq_ignore_ascii_case("network=official"))
+    })
+}
+
+/// Extra systemd user units suppressed in tmpfs for this handoff tier.
+pub fn extra_suppressed_units(requires_steam_client: bool) -> &'static [&'static str] {
+    if requires_steam_client { &[] } else { &[STEAM_AUTOSTART_UNIT] }
+}
+
+/// Atomically writes a short-lived `HandoffExec` payload for Steam `rungameid` handoff.
+pub fn write_handoff_exec(exec: &HandoffExec, path: &Path) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(exec).map_err(|e| format!("serialize handoff exec: {e}"))?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    fs::write(&tmp, &json).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("{}: {e}", path.display())
+    })
+}
+
+/// Atomically consumes a pending `HandoffExec` payload (always deletes the file).
+pub fn consume_handoff_exec(path: &Path, now_unix: u64) -> Option<HandoffExec> {
+    let raw = fs::read_to_string(path).ok();
+    let _ = fs::remove_file(path);
+    let exec: HandoffExec = serde_json::from_str(&raw?).ok()?;
+    exec.is_valid_at(now_unix).then_some(exec)
+}
+
+/// Consumes any pending `handoff-exec.json` from PeerParty's data dir (called by `main.rs`
+/// when Steam launches PeerParty's Non-Steam shortcut with no arguments).
+#[cfg(unix)]
+pub fn consume_pending_handoff_exec() -> Option<HandoffExec> {
+    let path = crate::platform::data_dir().join(HANDOFF_EXEC_FILENAME);
+    if !path.is_file() {
+        return None;
+    }
+    consume_handoff_exec(&path, now_unix_secs())
 }
 
 /// Pure predicate deciding whether launching a split-screen session from Gaming Mode
@@ -599,11 +711,11 @@ fn switch_session(to_desktop: bool) -> Result<(), String> {
 }
 
 /// Initiates a seamless Gaming Mode -> Plasma multi-display handoff: writes the one-shot
-/// ticket + autostart hook, reloads `systemd --user` so Plasma 6 sees the autostart entry,
+/// ticket + autostart hook + tmpfs Bare KWin Appliance drop-ins/unit, reloads `systemd --user`,
 /// then switches to Desktop Mode (`steamosctl switch-to-desktop-mode`, falling back to
 /// `steamos-session-select plasma`).
 #[cfg(unix)]
-pub fn initiate_handoff(game_name: &str, args: Vec<String>) -> Result<(), String> {
+pub fn initiate_handoff(game_name: &str, args: Vec<String>, requires_steam_client: bool) -> Result<(), String> {
     if !can_handoff_to_plasma() {
         return Err("neither steamosctl nor steamos-session-select found".into());
     }
@@ -618,14 +730,24 @@ pub fn initiate_handoff(game_name: &str, args: Vec<String>) -> Result<(), String
         .ok_or_else(|| "could not resolve PeerParty executable path".to_string())?;
     let t_path = ticket_path();
     let a_path = autostart_path().ok_or_else(|| "HOME / XDG_CONFIG_HOME is not set".to_string())?;
-    let ticket = HandoffTicket::new(game_name.to_string(), args, connectors, now_unix_secs());
+    let ticket = HandoffTicket::new_with_steam(game_name.to_string(), args, connectors, now_unix_secs(), requires_steam_client);
     write_handoff_files(&ticket, &t_path, &a_path, &exe)?;
+    if requires_steam_client {
+        // Ensure PeerParty's Non-Steam shortcut has AllowDesktopConfig=0 on disk BEFORE
+        // Desktop Steam loads shortcuts.vdf so steam://rungameid/ engages Gamepad mode.
+        let _ = crate::steamos::ensure_peerparty_gamepad_shortcut();
+    }
+    let extra_sup = extra_suppressed_units(requires_steam_client);
     let rt_dir = runtime_dir();
     if let Some(rt) = rt_dir.as_deref() {
-        match install_appliance_runtime(rt, &exe, &[]) {
+        match install_appliance_runtime(rt, &exe, extra_sup) {
             Ok(paths) => {
                 let list: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
-                handoff_log(&format!("handoff: installed Bare KWin Appliance tmpfs files ({}): {}", list.len(), list.join(", ")));
+                handoff_log(&format!(
+                    "handoff: installed Bare KWin Appliance tmpfs files (requires_steam={requires_steam_client}, count={}): {}",
+                    list.len(),
+                    list.join(", ")
+                ));
             }
             Err(e) => {
                 handoff_log(&format!("handoff: tmpfs appliance setup failed ({e}); continuing with XDG autostart fallback"));
@@ -637,7 +759,7 @@ pub fn initiate_handoff(game_name: &str, args: Vec<String>) -> Result<(), String
     reload_systemd_user("initiate");
 
     handoff_log(&format!(
-        "handoff: switching to multi-display session for {:?} across {} displays (exe={})",
+        "handoff: switching to multi-display session for {:?} across {} displays (requires_steam={requires_steam_client}, exe={})",
         ticket.game_name,
         ticket.connectors.len(),
         exe.display()
@@ -646,12 +768,109 @@ pub fn initiate_handoff(game_name: &str, args: Vec<String>) -> Result<(), String
         let _ = fs::remove_file(&a_path);
         let _ = fs::remove_file(&t_path);
         if let Some(rt) = rt_dir.as_deref() {
-            cleanup_appliance_runtime(rt, &[]);
+            cleanup_appliance_runtime(rt, extra_sup);
         }
         reload_systemd_user("initiate-rollback");
         return Err(e);
     }
     Ok(())
+}
+
+/// Attempts to launch a Steam-store handoff session through Steam's Non-Steam PeerParty
+/// shortcut (`steam -ifrunning steam://rungameid/<id>`) so Steam Input automatically switches
+/// the Steam Deck controller from Desktop Config into Gamepad Action Set without manual
+/// Hold-Menu toggling. Returns `Some(true)` once the Steam-launched session finishes, or
+/// `None` if unavailable/timed out so the caller falls back cleanly to direct launch.
+#[cfg(unix)]
+fn try_launch_via_steam_rungameid(args: &[String], rt_dir: Option<&Path>) -> Option<bool> {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let rungameid = crate::steamos::ensure_peerparty_gamepad_shortcut()?;
+    let steam_bin = find_executable("steam")?;
+
+    // Wait briefly if app-steam@autostart.service is still spinning up.
+    #[cfg(target_os = "linux")]
+    {
+        let wait_steam = Instant::now();
+        while !super::steamdeck_hid::is_steam_client_running() && wait_steam.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        let running = super::steamdeck_hid::is_steam_client_running();
+        handoff_log(&format!(
+            "handoff: steam client readiness running={running} (waited {}ms)",
+            wait_steam.elapsed().as_millis()
+        ));
+        if !running {
+            return None;
+        }
+    }
+
+    let exec_path = crate::platform::data_dir().join(HANDOFF_EXEC_FILENAME);
+    let pid_path = rt_dir
+        .map(|rt| rt.join(STEAM_SESSION_PID_FILENAME))
+        .unwrap_or_else(|| PathBuf::from(format!("/tmp/{STEAM_SESSION_PID_FILENAME}")));
+    let _ = fs::remove_file(&pid_path);
+    let payload = HandoffExec {
+        created_unix: now_unix_secs(),
+        ttl_secs: 60,
+        args: args.to_vec(),
+        pid_file: Some(pid_path.to_string_lossy().into_owned()),
+    };
+    if let Err(e) = write_handoff_exec(&payload, &exec_path) {
+        handoff_log(&format!("handoff: failed writing {}: {e}", exec_path.display()));
+        return None;
+    }
+
+    let uri = format!("steam://rungameid/{rungameid}");
+    handoff_log(&format!("handoff: invoking {} -ifrunning {uri}", steam_bin.display()));
+    if let Err(e) = Command::new(&steam_bin)
+        .args(["-ifrunning", &uri])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        let _ = fs::remove_file(&exec_path);
+        handoff_log(&format!("handoff: failed spawning steam -ifrunning: {e}"));
+        return None;
+    }
+
+    let wait_start = Instant::now();
+    let timeout = Duration::from_secs(8);
+    let mut launched_pid: Option<u32> = None;
+    while wait_start.elapsed() < timeout {
+        if let Ok(raw) = fs::read_to_string(&pid_path)
+            && let Ok(pid) = raw.trim().parse::<u32>()
+            && pid > 1
+        {
+            launched_pid = Some(pid);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(120));
+    }
+
+    let Some(child_pid) = launched_pid else {
+        let _ = fs::remove_file(&exec_path);
+        let _ = fs::remove_file(&pid_path);
+        handoff_log(&format!(
+            "handoff: {uri} did not launch session within {}ms; falling back to direct launch",
+            timeout.as_millis()
+        ));
+        return None;
+    };
+
+    handoff_log(&format!(
+        "handoff: {uri} launched session pid={child_pid} in {}ms (automatic Gamepad mode)",
+        wait_start.elapsed().as_millis()
+    ));
+    let proc_dir = PathBuf::from(format!("/proc/{child_pid}"));
+    while proc_dir.exists() {
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let _ = fs::remove_file(&pid_path);
+    handoff_log(&format!("handoff: Steam-launched session pid={child_pid} exited"));
+    Some(true)
 }
 
 /// Entrypoint for `peerparty --resume-handoff` invoked by `peerparty-handoff.service`
@@ -684,8 +903,10 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
     impl Drop for ApplianceGuard {
         fn drop(&mut self) {
             if let Some(rt) = self.0.as_deref() {
-                cleanup_appliance_runtime(rt, &[]);
+                cleanup_appliance_runtime(rt, &[STEAM_AUTOSTART_UNIT]);
+                let _ = fs::remove_file(rt.join(STEAM_SESSION_PID_FILENAME));
             }
+            let _ = fs::remove_file(crate::platform::data_dir().join(HANDOFF_EXEC_FILENAME));
             unmask_legacy_kscreen_osd();
             reload_systemd_user("cleanup");
         }
@@ -835,17 +1056,32 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
         restore_plasmashell_fallback();
         return ExitCode::from(1);
     };
-    handoff_log(&format!("handoff: launching {:?} ({} args)", ticket.game_name, ticket.args.len()));
-    let mut cmd = Command::new(&exe);
-    cmd.args(&ticket.args).env("PEERPARTY_COUCH", "1");
-    let exit_ok = match cmd.status() {
-        Ok(s) => {
-            handoff_log(&format!("handoff: session process exited with {s}"));
-            s.success()
-        }
-        Err(e) => {
-            handoff_log(&format!("handoff: failed to spawn session: {e}"));
-            false
+    handoff_log(&format!(
+        "handoff: launching {:?} ({} args, requires_steam={})",
+        ticket.game_name,
+        ticket.args.len(),
+        ticket.requires_steam_client
+    ));
+    let steam_result = if ticket.requires_steam_client {
+        try_launch_via_steam_rungameid(&ticket.args, rt_dir.as_deref())
+    } else {
+        None
+    };
+    let exit_ok = match steam_result {
+        Some(ok) => ok,
+        None => {
+            let mut cmd = Command::new(&exe);
+            cmd.args(&ticket.args).env("PEERPARTY_COUCH", "1");
+            match cmd.status() {
+                Ok(s) => {
+                    handoff_log(&format!("handoff: session process exited with {s}"));
+                    s.success()
+                }
+                Err(e) => {
+                    handoff_log(&format!("handoff: failed to spawn session: {e}"));
+                    false
+                }
+            }
         }
     };
     if let Some(c) = launch_curtain.as_mut() {
@@ -1037,6 +1273,59 @@ mod tests {
         assert!(!dir.join("systemd/user/plasma-plasmashell.service.d").exists());
         assert!(!dir.join("systemd/user/app-steam@autostart.service.d").exists());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn classifies_steam_vs_standalone_and_roundtrips_handoff_exec() {
+        assert!(game_requires_steam_client(true, false, false, &[]));
+        assert!(game_requires_steam_client(false, true, false, &[]));
+        assert!(game_requires_steam_client(false, false, true, &[]));
+        assert!(game_requires_steam_client(
+            false,
+            false,
+            false,
+            &["--set".into(), "steam=official".into()]
+        ));
+        assert!(game_requires_steam_client(
+            false,
+            false,
+            false,
+            &["--set".into(), "network=official".into()]
+        ));
+        assert!(!game_requires_steam_client(
+            false,
+            false,
+            false,
+            &["--split-screen".into(), "/games/local.exe".into()]
+        ));
+        assert!(extra_suppressed_units(true).is_empty());
+        assert_eq!(extra_suppressed_units(false), &[STEAM_AUTOSTART_UNIT]);
+
+        // Older tickets without `requires_steam_client` deserialize safely to `true`.
+        let legacy = r#"{"version":1,"created_unix":100,"ttl_secs":180,"game_name":"Test","args":["/g.exe"],"connectors":[{"name":"DP-1","width":1920,"height":1080},{"name":"eDP-1","width":1280,"height":800}],"return_to_gaming_mode":true}"#;
+        let parsed: HandoffTicket = serde_json::from_str(legacy).unwrap();
+        assert!(parsed.requires_steam_client);
+
+        // HandoffExec atomic write, consume, and TTL check.
+        let dir = std::env::temp_dir().join(format!("peerparty-handoff-exec-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let exec_path = dir.join(HANDOFF_EXEC_FILENAME);
+        let exec = HandoffExec {
+            created_unix: 1_700_000_000,
+            ttl_secs: 60,
+            args: vec!["--split-screen".into(), "/games/steam_coop.exe".into()],
+            pid_file: Some("/run/user/1000/peerparty-steam-session.pid".into()),
+        };
+        write_handoff_exec(&exec, &exec_path).unwrap();
+        assert!(exec_path.is_file());
+        assert_eq!(consume_handoff_exec(&exec_path, 1_700_000_010), Some(exec.clone()));
+        assert!(!exec_path.exists());
+
+        write_handoff_exec(&exec, &exec_path).unwrap();
+        assert_eq!(consume_handoff_exec(&exec_path, 1_700_000_200), None, "expired exec rejected");
+        assert!(!exec_path.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }

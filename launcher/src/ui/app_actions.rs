@@ -220,7 +220,21 @@ impl App {
                 drm_n,
             );
             if crate::backend::linux::handoff::needs_gamescope_handoff(in_gs, can_ho, split_players, multi_mon, drm_n) {
-                match crate::backend::linux::handoff::initiate_handoff(&g.name, plan.now.clone()) {
+                let target_exe = o.exe.as_deref().unwrap_or(&g.exe);
+                let matched_steam = crate::backend::linux::scan::steam_dir()
+                    .map(|root| crate::backend::linux::proton::steam_libraries(&root))
+                    .is_some_and(|libs| crate::backend::linux::proton::match_steam_app(target_exe, &libs).is_some());
+                let requires_steam = crate::backend::linux::handoff::game_requires_steam_client(
+                    g.source == Source::Steam,
+                    matched_steam,
+                    o.official_servers,
+                    &plan.now,
+                );
+                crate::launch::shell_note(&format!(
+                    "handoff: classified {:?} -> requires_steam_client={requires_steam} (source={:?}, matched_steam={matched_steam}, official={})",
+                    g.name, g.source, o.official_servers
+                ));
+                match crate::backend::linux::handoff::initiate_handoff(&g.name, plan.now.clone(), requires_steam) {
                     Ok(()) => {
                         self.say(t!("snack.handoff_switching", game = g.name), true);
                         return;
