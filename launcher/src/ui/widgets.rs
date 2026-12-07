@@ -520,7 +520,7 @@ pub fn stepper(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, lab
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
         .width(width)
         .show(|ui| {
-            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+            vscroll().max_height(320.0).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for (i, l) in labels.iter().enumerate() {
                     let item = menu_item(ui, None, l, i == *index);
@@ -540,6 +540,17 @@ pub fn stepper(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, lab
         resp.mark_changed();
     }
     resp
+}
+
+/// Vertical `ScrollArea` with drag-to-scroll always enabled so touchscreens (including
+/// Steam Deck / Gamescope, where touch can arrive as pointer drag without `Event::Touch`)
+/// can scroll smoothly with momentum.
+pub fn vscroll() -> egui::ScrollArea {
+    egui::ScrollArea::vertical().scroll_source(egui::scroll_area::ScrollSource {
+        scroll_bar: true,
+        drag: egui::scroll_area::DragScroll::Always,
+        mouse_wheel: true,
+    })
 }
 
 /// A bespoke glassmorphic popup/dropdown menu item with optional leading icon, active

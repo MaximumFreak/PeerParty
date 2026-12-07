@@ -688,6 +688,8 @@ pub fn show_modal(
                                     ui.label(egui::RichText::new(t!("input_stage.dock_title")).font(theme::strong(13.5)).color(TEXT));
                                     ui.add(egui::Label::new(egui::RichText::new(t!("input_stage.select_hint")).size(11.0).color(TEXT3)).wrap());
                                     ui.add_space(6.0);
+                                    // Keep default ScrollSource on the device dock so dragging device pills
+                                    // onto player cards never fights vertical list scrolling.
                                     egui::ScrollArea::vertical()
                                         .id_salt("input-stage-dock")
                                         .auto_shrink([false, false])
@@ -814,7 +816,7 @@ pub fn show_modal(
 
                         // --- Right Column: Color-Coded Instance Cards ---
                         ui.allocate_ui_with_layout(vec2(cards_w, body_h), egui::Layout::top_down(egui::Align::Min), |ui| {
-                            egui::ScrollArea::vertical()
+                            widgets::vscroll()
                                 .id_salt("input-stage-cards")
                                 .auto_shrink([false, false])
                                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
@@ -903,7 +905,7 @@ pub fn show_modal(
                                     ui.label(egui::RichText::new(counts).size(11.5).color(TEXT2));
                                 });
                                 ui.add_space(4.0);
-                                egui::ScrollArea::vertical()
+                                widgets::vscroll()
                                     .id_salt("input-stage-monitor-tokens")
                                     .max_height(52.0)
                                     .show(ui, |ui| {

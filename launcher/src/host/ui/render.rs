@@ -336,7 +336,7 @@ impl Overlay {
         let list = Rect::from_min_max(Pos2::new(inner.left() - LIST_ROOM, top), Pos2::new(inner.right() + LIST_ROOM, inner.bottom() - 36.0));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list));
         let scroll_to = std::mem::take(&mut self.scroll_to_sel);
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut child, |ui| {
+        crate::ui::widgets::vscroll().auto_shrink([false, false]).show(&mut child, |ui| {
             egui::Frame::new().inner_margin(egui::Margin { left: LIST_ROOM as i8, right: LIST_ROOM as i8, top: 6, bottom: 8 }).show(ui, |ui| {
                 for (i, row) in rows.iter().enumerate() {
                     if row.header {

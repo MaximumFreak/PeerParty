@@ -42,8 +42,16 @@ pub enum Found {
 /// Folder names under a Games folder that are never games (the importer's list).
 const NOT_GAME_FOLDERS: &[&str] = &[
     "artbook", "GamingRepair", "_Redist", "Redist", "redsit", "_redsit", "update_folder", "_CommonRedist",
-    "Support", "__MACOSX",
+    "Support", "__MACOSX", "Prefixes",
 ];
+
+/// Subfolders of a Games folder that group other games rather than being a game
+/// themselves (Heroic installs games under `~/Games/Heroic/<Game>`).
+const CONTAINER_FOLDERS: &[&str] = &["Heroic"];
+
+pub(crate) fn is_not_game_folder(name: &str) -> bool {
+    name.starts_with('.') || NOT_GAME_FOLDERS.iter().any(|n| n.eq_ignore_ascii_case(name))
+}
 
 /// Steam entries that are tools, not games.
 const STEAM_TOOLS: &[&str] = &[
@@ -68,10 +76,21 @@ pub fn scan(folders: Vec<PathBuf>, tx: Sender<Found>) {
         eprintln!("peerparty: library: only the Steam games in {} ({}); the PC's stores and game folders aren't read", shown.display(), peerparty_protocol::env::LIBRARY);
         steam_games(&shown, &steam_libraries(&shown), &send);
     } else {
-        crate::platform::scan_installed_games(&send);
+        let store_exes = std::cell::RefCell::new(HashSet::new());
+        let store_dirs = std::cell::RefCell::new(HashSet::new());
+        let record_and_send = |g: Game| {
+            record_path(&mut store_exes.borrow_mut(), &g.exe);
+            if !g.dir.as_os_str().is_empty() {
+                record_path(&mut store_dirs.borrow_mut(), &g.dir);
+            }
+            send(g);
+        };
+        crate::platform::scan_installed_games(&record_and_send);
+        let store_exes = store_exes.into_inner();
+        let store_dirs = store_dirs.into_inner();
         let shortcuts = if folders.is_empty() { HashSet::new() } else { super::lnk::collect_shortcut_targets(&folders) };
         for root in folders {
-            folder(&root, &shortcuts, &send);
+            folder_inner(&root, &shortcuts, &store_exes, &store_dirs, false, &send);
         }
     }
     let _ = tx.send(Found::Done);
@@ -195,20 +214,49 @@ pub fn steam_games(steam: &Path, libs: &[PathBuf], send: &dyn Fn(Game)) {
 
 // ---- folders of games ----
 
-fn folder(root: &Path, shortcuts: &HashSet<String>, send: &dyn Fn(Game)) {
+fn record_path(set: &mut HashSet<String>, path: &Path) {
+    set.insert(super::store::key_of(path));
+    if let Ok(real) = fs::canonicalize(path) {
+        set.insert(super::store::key_of(&real));
+    }
+}
+
+fn has_path(set: &HashSet<String>, path: &Path) -> bool {
+    set.contains(&super::store::key_of(path))
+        || fs::canonicalize(path).ok().is_some_and(|real| set.contains(&super::store::key_of(&real)))
+}
+
+fn folder_inner(
+    root: &Path,
+    shortcuts: &HashSet<String>,
+    store_exes: &HashSet<String>,
+    store_dirs: &HashSet<String>,
+    in_container: bool,
+    send: &dyn Fn(Game),
+) {
     let Ok(entries) = fs::read_dir(root) else { return };
     let mut dirs: Vec<PathBuf> = entries
         .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .map(|e| e.path())
+        .filter(|p| p.is_dir())
         .collect();
     dirs.sort();
     for dir in dirs {
         let name = dir.file_name().unwrap_or_default().to_string_lossy().to_string();
-        if name.starts_with('.') || NOT_GAME_FOLDERS.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+        if is_not_game_folder(&name) {
+            continue;
+        }
+        if !in_container && CONTAINER_FOLDERS.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+            folder_inner(&dir, shortcuts, store_exes, store_dirs, true, send);
+            continue;
+        }
+        if in_container && has_path(store_dirs, &dir) {
             continue;
         }
         let Some(exe) = mainexe::find_with_shortcuts(&dir, Some(shortcuts)) else { continue };
+        if in_container && has_path(store_exes, &exe) {
+            continue;
+        }
         let icon = dir.join("icon.png");
         send(Game {
             name: clean_name(&name),
@@ -284,6 +332,33 @@ mod tests {
         assert_eq!(found.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["Lantern", "Made Up"]);
         assert_eq!(found[0].exe, real.join("Lantern.exe"));
         assert!(found[1].cover.is_some());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn heroic_container_folder_scans_games_inside_and_never_itself() {
+        let root = std::env::temp_dir().join(format!("peerparty-heroic-container-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let heroic = root.join("Heroic");
+        fs::create_dir_all(heroic.join("Lantern")).unwrap();
+        fs::create_dir_all(heroic.join("AlreadyEpic")).unwrap();
+        fs::create_dir_all(heroic.join("Prefixes/default/drive_c")).unwrap();
+        fs::create_dir_all(root.join("DirectGame")).unwrap();
+        fs::write(heroic.join("Lantern/Lantern.exe"), "MZ").unwrap();
+        fs::write(heroic.join("AlreadyEpic/Epic.exe"), "MZ").unwrap();
+        fs::write(heroic.join("Prefixes/default/drive_c/Tool.exe"), "MZ").unwrap();
+        fs::write(root.join("DirectGame/Direct.exe"), "MZ").unwrap();
+
+        let mut store_exes = HashSet::new();
+        let mut store_dirs = HashSet::new();
+        record_path(&mut store_exes, &heroic.join("AlreadyEpic/Epic.exe"));
+        record_path(&mut store_dirs, &heroic.join("AlreadyEpic"));
+
+        let found = std::cell::RefCell::new(Vec::new());
+        folder_inner(&root, &HashSet::new(), &store_exes, &store_dirs, false, &|g| found.borrow_mut().push(g));
+        let mut names: Vec<String> = found.into_inner().into_iter().map(|g| g.name).collect();
+        names.sort();
+        assert_eq!(names, ["DirectGame", "Lantern"], "Heroic folder itself, Prefixes, and store-claimed games must not be emitted");
         let _ = fs::remove_dir_all(&root);
     }
 }

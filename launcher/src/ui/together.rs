@@ -249,7 +249,7 @@ impl App {
         let incoming_focus = self.together.focus_target;
         // Room at the sides for the cards' shadows.
         widgets::bleed(ui, CARD_ROOM, |ui| {
-        egui::ScrollArea::vertical().id_salt("together").auto_shrink([false, false]).show(ui, |ui| {
+        widgets::vscroll().id_salt("together").auto_shrink([false, false]).show(ui, |ui| {
         if self.nav.pad_scroll_y.abs() > 1.0 {
             let dy = self.nav.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
             ui.scroll_with_delta_animation(egui::vec2(0.0, dy), egui::style::ScrollAnimation::none());
