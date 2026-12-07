@@ -516,6 +516,9 @@ fn overlay(ui: &mut egui::Ui, p: &mut Prefs, focus: &mut bool, recording: &mut O
                 Some((_, held, _)) if held != 0 => t!("hint.chord_held", buttons = crate::host::pad::names(held)),
                 Some(_) => t!("toast.hold_chord").to_string(),
                 None if c.count_ones() >= 2 => t!("settings.chord_set", buttons = crate::host::pad::names(c)),
+                None if crate::host::is_couch_session() => {
+                    t!("settings.chord_set", buttons = crate::host::pad::names(crate::host::COUCH_DEFAULT_CHORD))
+                }
                 None => t!("settings.chord_none").to_string(),
             };
             widgets::setting(ui, t!("settings.chord"), &chord_text, |ui| {

@@ -100,10 +100,12 @@ fn first_run_viewport_starts_maximized_and_preserves_saved_place() {
     assert_eq!(vp.min_inner_size, Some(vec2(900.0, 560.0)));
     assert!(centered);
 
-    // Couch mode: fullscreen borderless, not maximized.
+    // Couch mode: fullscreen borderless, not maximized, and small safe minimum size so
+    // Gamescope never receives an oversized X11 PMinSize when native DPI > 1.0.
     let (vp, _) = configure_viewport(egui::ViewportBuilder::default(), true, None, |_, _, _| true);
     assert_eq!(vp.fullscreen, Some(true));
     assert_eq!(vp.decorations, Some(false));
+    assert_eq!(vp.min_inner_size, Some(vec2(320.0, 240.0)));
     assert_ne!(vp.maximized, Some(true));
 
     // Saved non-maximized window on screen: restores exact place, forwards saved DPI, and stays unmaximized.
@@ -862,14 +864,26 @@ fn glyph_style_respects_user_override_and_falls_back_to_detected_pad() {
 #[test]
 fn handheld_zoom_and_steam_osk_rules() {
     assert_eq!(handheld_zoom_for(false, 1920.0, None), 1.0);
-    assert_eq!(handheld_zoom_for(true, 1280.0, None), 1.08);
-    assert_eq!(handheld_zoom_for(true, 1920.0, None), 1.15);
-    assert_eq!(handheld_zoom_for(true, 2560.0, None), 1.25);
-    assert_eq!(handheld_zoom_for(true, 3840.0, None), 1.5);
-    assert_eq!(handheld_zoom_for(false, 1280.0, Some("1.25")), 1.25);
-    assert_eq!(handheld_zoom_for(true, 1280.0, Some("0.2")), 0.75);
-    assert_eq!(handheld_zoom_for(true, 1280.0, Some("5.0")), 2.0);
-    assert_eq!(handheld_zoom_for(true, 1280.0, Some("bad")), 1.08);
+    assert_eq!(couch_target_ppp(true, 1280.0, 800.0, None), 1.0);
+    assert_eq!(couch_target_ppp(true, 1280.0, 720.0, None), 1.0);
+    assert_eq!(couch_target_ppp(true, 1920.0, 1080.0, None), 1.2);
+    assert_eq!(couch_target_ppp(true, 2560.0, 1440.0, None), 1.4);
+    assert_eq!(couch_target_ppp(true, 3840.0, 2160.0, None), 2.0);
+    // Tiny display clamps below 1.0 so the UI never overflows.
+    assert_eq!(couch_target_ppp(true, 800.0, 600.0, None), 0.75);
+    assert_eq!(couch_target_ppp(false, 1280.0, 800.0, Some("1.25")), 1.25);
+    assert_eq!(couch_target_ppp(true, 1280.0, 800.0, Some("0.2")), 0.5);
+    assert_eq!(couch_target_ppp(true, 1280.0, 800.0, Some("5.0")), 3.0);
+    assert_eq!(couch_target_ppp(true, 1280.0, 800.0, Some("bad")), 1.0);
+
+    // Cancelling native XWayland/EDID scale prevents double-scaling on Deck and 4K TVs.
+    for (w, h, native_ppp) in [(1280.0, 800.0, 2.0), (1920.0, 1080.0, 3.0), (3840.0, 2160.0, 2.0), (1280.0, 720.0, 4.0)] {
+        let target = couch_target_ppp(true, w, h, None);
+        let zoom = couch_zoom_for_native(target, native_ppp);
+        let effective = native_ppp * zoom;
+        assert!((effective - target).abs() < 1e-4, "{w}x{h} native={native_ppp}: effective={effective} != target={target}");
+        assert!(w / effective >= 1099.0 && h / effective >= 639.0, "logical viewport too small on {w}x{h}");
+    }
 
     assert!(crate::steamos::should_open_steam_keyboard(true, true, false, true));
     assert!(crate::steamos::should_open_steam_keyboard(true, false, true, true));
@@ -879,10 +893,12 @@ fn handheld_zoom_and_steam_osk_rules() {
 
     assert_eq!(icons::glyph_width(icons::Glyph::Back), 28.0);
     assert_eq!(icons::glyph_width(icons::Glyph::Start), 28.0);
-    let phys_deck = couch_physical_width(1280.0 / 1.08, 1.08).unwrap();
+    let phys_deck = couch_physical_width(1280.0 / 1.0, 1.0).unwrap();
     assert!((phys_deck - 1280.0).abs() < 0.01);
-    let phys_4k = couch_physical_width(3840.0 / 1.5, 1.5).unwrap();
+    let phys_4k = couch_physical_width(3840.0 / 2.0, 2.0).unwrap();
     assert!((phys_4k - 3840.0).abs() < 0.01);
+    let (sw, sh) = couch_physical_size(Rect::from_min_size(Pos2::ZERO, vec2(640.0, 400.0)), 2.0).unwrap();
+    assert!((sw - 1280.0).abs() < 0.01 && (sh - 800.0).abs() < 0.01);
     assert!(couch_physical_width(200.0, 1.0).is_none());
     assert!(couch_physical_width(f32::NAN, 1.0).is_none());
 }

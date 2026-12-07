@@ -715,8 +715,9 @@ impl ShellUi {
         overlay_scale: f32,
         cursor_rel_px: Option<(i32, i32)>,
         initial_pad: u32,
+        show_pointer: bool,
     ) {
-        self.open(ShellTab::Players, slots, sync, animations, screen_px, dpi_scale, overlay_scale, cursor_rel_px, initial_pad, true);
+        self.open(ShellTab::Players, slots, sync, animations, screen_px, dpi_scale, overlay_scale, cursor_rel_px, initial_pad, show_pointer);
         self.stage_t = 1.0;
         let w = screen_px.0.max(1);
         let h = screen_px.1.max(1);

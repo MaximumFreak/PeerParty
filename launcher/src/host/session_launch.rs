@@ -406,7 +406,12 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
         focus_pane,
         &pane_hwnds,
     );
-    if UNIFIED_SHELL_MODE.load(std::sync::atomic::Ordering::Acquire) {
+    if should_open_launching_shell(
+        UNIFIED_SHELL_MODE.load(std::sync::atomic::Ordering::Acquire),
+        cfg!(unix),
+        host.prefs.overlay,
+        host.compositor.as_ref().is_some_and(|c| c.hwnd() != 0),
+    ) {
         host.open_shell_launching();
     }
     host.run();

@@ -256,6 +256,11 @@ pub fn resolve_for_exe(exe: &Path, home: &Path, data_dir: &Path, steam_roots: &[
             if app_id_str != "0" {
                 env.push(("SteamAppId".into(), app_id_str.clone()));
                 env.push(("SteamGameId".into(), app_id_str));
+            } else {
+                // Prevent PeerParty's own Non-Steam shortcut SteamAppId/SteamGameId from
+                // leaking from Steam Gaming Mode into child Proton games.
+                env.push(("SteamAppId".into(), "0".into()));
+                env.push(("SteamGameId".into(), "0".into()));
             }
             return Some(ResolvedRunner { prefix_args, env, compat_data: Some(compat_data), label });
         }
@@ -287,6 +292,75 @@ pub fn find_windows_exe(env_var: Option<PathBuf>, self_exe: Option<PathBuf>, dat
     tries.push(data_dir.join("peerparty.exe"));
     tries.push(PathBuf::from("/usr/share/peerparty/peerparty.exe"));
     tries.into_iter().find(|p| p.is_file())
+}
+
+/// Ensures `peerparty.exe` resides on a path visible inside Steam Linux Runtime's
+/// `pressure-vessel` container. AppImage FUSE mounts live under `/tmp/.mount_*`, which
+/// `pressure-vessel` replaces with a private tmpfs; copying the helper into `data_dir`
+/// (`$HOME/.local/share/peerparty/peerparty.exe`) guarantees Proton can always spawn it.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub fn stage_windows_exe_for_container(found: &Path, data_dir: &Path) -> PathBuf {
+    let in_tmp = found.to_string_lossy().starts_with("/tmp/");
+    if !in_tmp {
+        return found.to_path_buf();
+    }
+    let staged = data_dir.join("peerparty.exe");
+    let up_to_date = match (fs::metadata(found), fs::metadata(&staged)) {
+        (Ok(src), Ok(dst)) => {
+            src.len() == dst.len()
+                && src.modified().ok().is_some_and(|sm| dst.modified().ok().is_some_and(|dm| dm >= sm))
+        }
+        _ => false,
+    };
+    if up_to_date {
+        return staged;
+    }
+    let _ = fs::create_dir_all(data_dir);
+    let tmp = data_dir.join(format!(".peerparty.exe.tmp.{}", std::process::id()));
+    match fs::copy(found, &tmp).and_then(|_| fs::rename(&tmp, &staged)) {
+        Ok(()) => {
+            eprintln!("peerparty: staged Windows helper for Proton container: {}", staged.display());
+            staged
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            eprintln!("peerparty: couldn't stage {} to {}: {e}", found.display(), staged.display());
+            found.to_path_buf()
+        }
+    }
+}
+
+/// Adapts a Proton / Steam Linux Runtime command for concurrent split-screen execution.
+///
+/// Proton's `waitforexitandrun` verb runs `wineserver -w` before launching the target,
+/// which blocks Player 2..N forever waiting for Player 1 to exit when sharing the same
+/// `STEAM_COMPAT_DATA_PATH`. Rewriting `waitforexitandrun` to `run` for secondary slots
+/// (and for all slots during simultaneous `--stagger 0` launches) lets every copy enter
+/// the active prefix concurrently without deadlocking.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub fn command_for_split_slot(command: &[OsString], slot: u32, count: u32, simultaneous: bool) -> Vec<OsString> {
+    if count <= 1 || (slot == 0 && !simultaneous) {
+        return command.to_vec();
+    }
+    let mut out = Vec::with_capacity(command.len());
+    let mut after_verb_flag = false;
+    for arg in command {
+        let s = arg.to_string_lossy();
+        if s == "--verb=waitforexitandrun" {
+            out.push(OsString::from("--verb=run"));
+            after_verb_flag = false;
+        } else if after_verb_flag && s == "waitforexitandrun" {
+            out.push(OsString::from("run"));
+            after_verb_flag = false;
+        } else if s == "waitforexitandrun" {
+            out.push(OsString::from("run"));
+            after_verb_flag = false;
+        } else {
+            after_verb_flag = s == "--verb";
+            out.push(arg.clone());
+        }
+    }
+    out
 }
 
 fn resolve_heroic(exe: &Path, home: &Path) -> Option<ResolvedRunner> {
@@ -516,14 +590,50 @@ mod tests {
         assert_eq!(resolved.compat_data, Some(extra_lib.join("steamapps").join("compatdata").join("48000")));
         assert!(resolved.env.iter().any(|(k, v)| k == "STEAM_COMPAT_APP_ID" && v == "48000"));
 
-        // Non-Steam Windows .exe falls back to global default Proton - Experimental + PeerParty prefix.
+        // Non-Steam Windows .exe falls back to global default Proton - Experimental + PeerParty prefix
+        // and explicitly zeroes SteamAppId/SteamGameId so Gaming Mode shortcut IDs never leak.
         let non_steam = root.join("OtherGames").join("Indie").join("Indie.exe");
         mkfile(&non_steam, "MZ");
         let resolved2 = resolve_for_exe(&non_steam, &root, &data_dir, std::slice::from_ref(&steam)).expect("non-steam resolved");
         assert_eq!(PathBuf::from(&resolved2.prefix_args[3]), proton_exp);
         assert!(resolved2.compat_data.as_ref().unwrap().starts_with(data_dir.join("prefixes")));
+        assert!(resolved2.env.iter().any(|(k, v)| k == "SteamAppId" && v == "0"));
+        assert!(resolved2.env.iter().any(|(k, v)| k == "SteamGameId" && v == "0"));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn split_slot_rewrites_waitforexitandrun_to_run_preventing_wineserver_deadlock() {
+        let base: Vec<OsString> = vec![
+            "/slr/_v2-entry-point".into(),
+            "--verb=waitforexitandrun".into(),
+            "--".into(),
+            "/proton/proton".into(),
+            "waitforexitandrun".into(),
+            "peerparty.exe".into(),
+            "--hosted".into(),
+            "Z:\\game.exe".into(),
+        ];
+        // Solo launch and staggered slot 0 keep waitforexitandrun so Proton prepares the prefix cleanly.
+        assert_eq!(command_for_split_slot(&base, 0, 1, false), base);
+        assert_eq!(command_for_split_slot(&base, 0, 2, false), base);
+
+        // Staggered slot 1..N rewrite waitforexitandrun -> run so Player 2+ don't block on wineserver -w.
+        let slot1 = command_for_split_slot(&base, 1, 2, false);
+        assert_eq!(slot1[1], "--verb=run");
+        assert_eq!(slot1[4], "run");
+        assert_eq!(slot1[5], "peerparty.exe");
+
+        // Simultaneous (--stagger 0) rewrites slot 0 too so slots can't deadlock each other.
+        let sim0 = command_for_split_slot(&base, 0, 2, true);
+        assert_eq!(sim0[1], "--verb=run");
+        assert_eq!(sim0[4], "run");
+
+        // Split `--verb waitforexitandrun` flag form is handled as well.
+        let split_flag: Vec<OsString> = vec!["entry".into(), "--verb".into(), "waitforexitandrun".into(), "proton".into(), "waitforexitandrun".into()];
+        let rewritten = command_for_split_slot(&split_flag, 1, 2, false);
+        assert_eq!(rewritten, vec![OsString::from("entry"), "--verb".into(), "run".into(), "proton".into(), "run".into()]);
     }
 
     #[test]

@@ -265,7 +265,7 @@
         let _input_guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut shell = ShellUi::new(true);
         let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
-        shell.open_launching(slots, StudioSync::Full, true, (1920, 1080), 1.0, 1.0, Some((600, 400)), 0);
+        shell.open_launching(slots, StudioSync::Full, true, (1920, 1080), 1.0, 1.0, Some((600, 400)), 0, true);
         assert!(shell.is_visible());
         assert_eq!(shell.tab, ShellTab::Players);
         assert_eq!(shell.stage_t, 1.0);
@@ -305,7 +305,7 @@
         let _input_guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut shell = ShellUi::new(true);
         let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
-        shell.open_launching(slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, Some((200, 150)), 0);
+        shell.open_launching(slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, Some((200, 150)), 0, true);
         let info = StudioInfo {
             screen: (1920, 1080),
             monitor_count: 1,
@@ -770,7 +770,7 @@
         let _input_guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut shell = ShellUi::new(true);
         let (slots, info, view) = sample_inputs_view();
-        shell.open_launching(slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, None, 0);
+        shell.open_launching(slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, None, 0, true);
         let perf = PerfSnapshot::default();
         let mut saw_font_delta = false;
         for pass in 0..3 {
@@ -1217,7 +1217,7 @@
         };
         let perf = PerfSnapshot::default();
         // Open (launch), close + evict (zoom into game), then reopen (Shift+Tab).
-        shell.open_launching(slots.clone(), StudioSync::Full, false, (1920, 1080), 1.0, 1.0, Some((1500, 400)), 0);
+        shell.open_launching(slots.clone(), StudioSync::Full, false, (1920, 1080), 1.0, 1.0, Some((1500, 400)), 0, true);
         let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0, true);
         if let Some((_, mut td)) = layer {
             td.clear();

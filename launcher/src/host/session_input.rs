@@ -837,7 +837,7 @@ impl SessionHost {
             parts.push(crate::t!("overlay.home_button").to_string());
         }
         if self.chord_opens() {
-            parts.push(crate::t!("hint.chord_held", buttons = pad::names(self.prefs.hotkeys.chord)));
+            parts.push(crate::t!("hint.chord_held", buttons = pad::names(self.effective_chord())));
         }
         match parts.len() {
             0 => crate::t!("hint.games_own_button").into(),
@@ -868,8 +868,12 @@ impl SessionHost {
         guide_opens(&self.prefs)
     }
 
+    pub(super) fn effective_chord(&self) -> u32 {
+        effective_chord(&self.prefs, is_couch_session())
+    }
+
     pub(super) fn chord_opens(&self) -> bool {
-        chord_opens(&self.prefs)
+        self.effective_chord().count_ones() >= 2
     }
 
 }

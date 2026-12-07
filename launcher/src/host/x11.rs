@@ -56,6 +56,7 @@ struct X {
     set_protocols: unsafe extern "C" fn(*mut Display, Window, *mut Atom, c_int) -> c_int,
     change_property: unsafe extern "C" fn(*mut Display, Window, Atom, Atom, c_int, c_int, *const u8, c_int) -> c_int,
     map: unsafe extern "C" fn(*mut Display, Window) -> c_int,
+    raise_window: Option<unsafe extern "C" fn(*mut Display, Window) -> c_int>,
     flush: unsafe extern "C" fn(*mut Display) -> c_int,
     pending: unsafe extern "C" fn(*mut Display) -> c_int,
     next_event: unsafe extern "C" fn(*mut Display, *mut [c_long; 24]) -> c_int,
@@ -149,6 +150,8 @@ impl X {
         let connection_number = (!conn_p.is_null()).then(|| unsafe { std::mem::transmute(conn_p) });
         let warp_p = unsafe { libc::dlsym(lib.0, c"XWarpPointer".as_ptr()) };
         let warp_pointer = (!warp_p.is_null()).then(|| unsafe { std::mem::transmute(warp_p) });
+        let raise_p = unsafe { libc::dlsym(lib.0, c"XRaiseWindow".as_ptr()) };
+        let raise_window = (!raise_p.is_null()).then(|| unsafe { std::mem::transmute(raise_p) });
         Some(X {
             open: f!(c"XOpenDisplay"),
             close: f!(c"XCloseDisplay"),
@@ -166,6 +169,7 @@ impl X {
             set_protocols: f!(c"XSetWMProtocols"),
             change_property: f!(c"XChangeProperty"),
             map: f!(c"XMapWindow"),
+            raise_window,
             flush: f!(c"XFlush"),
             pending: f!(c"XPending"),
             next_event: f!(c"XNextEvent"),
@@ -386,12 +390,12 @@ fn is_session_pid(pid: u32) -> bool {
     })
 }
 
-/// Reads the `_NET_WM_PID` cardinal property from an X11 window, if present.
-fn window_net_wm_pid(x: &X, dpy: *mut Display, win: Window, net_wm_pid: Atom) -> Option<u32> {
+/// Reads a non-zero 32-bit `CARDINAL` property from an X11 window (including root).
+fn read_cardinal_property(x: &X, dpy: *mut Display, win: Window, prop_atom: Atom) -> Option<u32> {
     let (Some(get_prop), Some(xfree)) = (x.get_window_property, x.xfree) else {
         return None;
     };
-    if win <= 1 || net_wm_pid == 0 {
+    if win == 0 || prop_atom == 0 {
         return None;
     }
     let mut actual_type: Atom = 0;
@@ -403,7 +407,7 @@ fn window_net_wm_pid(x: &X, dpy: *mut Display, win: Window, net_wm_pid: Atom) ->
         get_prop(
             dpy,
             win,
-            net_wm_pid,
+            prop_atom,
             0,
             1,
             0,
@@ -418,9 +422,17 @@ fn window_net_wm_pid(x: &X, dpy: *mut Display, win: Window, net_wm_pid: Atom) ->
     if status != 0 || prop.is_null() {
         return None;
     }
-    let pid = (actual_format == 32 && nitems >= 1).then(|| unsafe { *(prop.cast::<c_ulong>()) as u32 }).filter(|&p| p != 0);
+    let val = (actual_format == 32 && nitems >= 1).then(|| unsafe { *(prop.cast::<c_ulong>()) as u32 }).filter(|&v| v != 0);
     unsafe { xfree(prop.cast()) };
-    pid
+    val
+}
+
+/// Reads the `_NET_WM_PID` cardinal property from an X11 window, if present.
+fn window_net_wm_pid(x: &X, dpy: *mut Display, win: Window, net_wm_pid: Atom) -> Option<u32> {
+    if win <= 1 {
+        return None;
+    }
+    read_cardinal_property(x, dpy, win, net_wm_pid)
 }
 
 fn window_belongs_to_peer_or_session(x: &X, dpy: *mut Display, win: Window, net_wm_pid: Atom) -> bool {
@@ -743,6 +755,28 @@ fn gamescope_steam_game_id(steam_app_id: Option<&str>, steam_game_id: Option<&st
         return Some(low24);
     }
     Some(GAMESCOPE_NON_STEAM_GAME_ID)
+}
+
+/// Resolves the `STEAM_GAME` X11 cardinal for the compositor window.
+///
+/// Under Gamescope (SteamOS Game Mode), prefers the live `GAMESCOPE_FOCUSED_APP` cardinal
+/// read from the X11 root window so Gamescope unambiguously treats PeerParty's compositor
+/// as the primary focused app window (never an `EXTERNAL_OVERLAY`), falling back to
+/// `SteamAppId` / `SteamGameId` and finally `GAMESCOPE_NON_STEAM_GAME_ID` (`769`).
+pub(super) fn resolve_gamescope_steam_game_id(
+    focused_app: Option<u32>,
+    steam_app_id: Option<&str>,
+    steam_game_id: Option<&str>,
+    in_gamescope: bool,
+) -> Option<u32> {
+    if in_gamescope {
+        focused_app
+            .filter(|&a| a != 0)
+            .or_else(|| gamescope_steam_game_id(steam_app_id, steam_game_id))
+            .or(Some(GAMESCOPE_NON_STEAM_GAME_ID))
+    } else {
+        gamescope_steam_game_id(steam_app_id, steam_game_id)
+    }
 }
 
 /// Whether replacing `old` with `new` should clear `FLAG_COMPOSITOR_LIVE` and stop reading
@@ -1504,21 +1538,33 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
             (x.change_property)(dpy, win, fs_mons_atom, XA_CARDINAL, 32, 0, fs_mons.as_ptr().cast(), 4);
         }
         (x.change_property)(dpy, win, net_wm_state, XA_ATOM, 32, 0, (&fullscreen as *const Atom).cast(), 1);
-        if crate::backend::linux::display::in_gamescope() {
-            let one: c_ulong = 1;
-            (x.change_property)(dpy, win, atom(c"GAMESCOPE_EXTERNAL_OVERLAY"), XA_CARDINAL, 32, 0, (&one as *const c_ulong).cast(), 1);
+        let self_pid = std::process::id() as c_ulong;
+        (x.change_property)(dpy, win, net_wm_pid, XA_CARDINAL, 32, 0, (&self_pid as *const c_ulong).cast(), 1);
+        let in_gs = crate::backend::linux::display::in_gamescope();
+        let focused_app = if in_gs {
+            read_cardinal_property(&x, dpy, root_win, atom(c"GAMESCOPE_FOCUSED_APP"))
+                .or_else(|| read_cardinal_property(&x, dpy, root_win, atom(c"GAMESCOPE_FOCUSED_APP_GFX")))
+        } else {
+            None
+        };
+        if in_gs {
             let drm_n = crate::backend::linux::display::connected_drm_count();
             if drm_n >= 2 {
                 eprintln!("peerparty: session: Gamescope exposes 1 virtual output ({drm_n} physical displays detected); switch to SteamOS Desktop Mode for multi-monitor split screen");
             }
         }
-        // Handle both 32-bit Steam AppIDs and 64-bit non-Steam shortcut GameIDs cleanly.
-        if let Some(app) = gamescope_steam_game_id(
+        // Stamp STEAM_GAME with Gamescope's live focused app ID (or decoded SteamAppId /
+        // SteamGameId) and never set GAMESCOPE_EXTERNAL_OVERLAY so Gamescope treats this
+        // compositor window as the primary focusable app window rather than a hidden overlay.
+        let steam_game_app = resolve_gamescope_steam_game_id(
+            focused_app,
             std::env::var("SteamAppId").ok().as_deref(),
             std::env::var("SteamGameId").ok().as_deref(),
-        ) {
-            let app = app as c_ulong;
-            (x.change_property)(dpy, win, atom(c"STEAM_GAME"), XA_CARDINAL, 32, 0, (&app as *const c_ulong).cast(), 1);
+            in_gs,
+        );
+        if let Some(app) = steam_game_app {
+            let app_ul = app as c_ulong;
+            (x.change_property)(dpy, win, atom(c"STEAM_GAME"), XA_CARDINAL, 32, 0, (&app_ul as *const c_ulong).cast(), 1);
         }
         (x.select_input)(
             dpy,
@@ -1527,6 +1573,15 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
         );
         (x.move_resize)(dpy, win, target_bounds.x, target_bounds.y, w, h);
         (x.map)(dpy, win);
+        if let Some(raise) = x.raise_window {
+            raise(dpy, win);
+        }
+        if in_gs {
+            eprintln!(
+                "peerparty: session: Gamescope compositor window mapped (xid={win:#x}, STEAM_GAME={:?}, root_focused_app={focused_app:?}, {w}x{h})",
+                steam_game_app
+            );
+        }
         if let Some(idx) = xinerama_idx {
             let i = idx as c_long;
             // Send post-map EWMH ClientMessages so WMs like Mutter and KWin Wayland/XWayland
@@ -2450,6 +2505,14 @@ mod tests {
         // Unset or zero returns None.
         assert_eq!(gamescope_steam_game_id(None, None), None);
         assert_eq!(gamescope_steam_game_id(Some("0"), Some("0")), None);
+
+        // Under Gamescope, live GAMESCOPE_FOCUSED_APP takes priority over env vars, with
+        // fallback to decoded SteamAppId/SteamGameId and finally 769 (non-Steam).
+        assert_eq!(resolve_gamescope_steam_game_id(Some(0x9000_0001), Some("480"), None, true), Some(0x9000_0001));
+        assert_eq!(resolve_gamescope_steam_game_id(Some(0), Some("480"), None, true), Some(480));
+        assert_eq!(resolve_gamescope_steam_game_id(None, None, None, true), Some(GAMESCOPE_NON_STEAM_GAME_ID));
+        assert_eq!(resolve_gamescope_steam_game_id(Some(0x9000_0001), None, None, false), None);
+        assert_eq!(resolve_gamescope_steam_game_id(None, Some("480"), None, false), Some(480));
     }
 
     #[test]

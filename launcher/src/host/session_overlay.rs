@@ -66,8 +66,9 @@ impl SessionHost {
                 opens.push((self.pane_for_pad(k), format!("Home / Guide on {name}"), true, false));
             }
         }
-        let chord = self.prefs.hotkeys.chord;
+        let chord = self.effective_chord();
         let chord_on = self.chord_opens();
+        let chord_hold = if is_couch_session() { COUCH_CHORD_HOLD } else { CHORD_HOLD };
         for i in 0..self.panes.len() {
             if self.instances[i].gone || self.panes[i].visible {
                 continue;
@@ -76,7 +77,7 @@ impl SessionHost {
             let nav = &mut self.panes[i].nav;
             match (held, nav.chord_since) {
                 (true, None) => nav.chord_since = Some(Instant::now()),
-                (true, Some(t)) if !nav.chord_fired && t.elapsed() >= CHORD_HOLD => {
+                (true, Some(t)) if !nav.chord_fired && t.elapsed() >= chord_hold => {
                     nav.chord_fired = true;
                     opens.push((i, format!("{} held", pad::names(chord)), false, false));
                 }
@@ -102,10 +103,11 @@ impl SessionHost {
                 if self.shell_active() && self.shell_monitor == Some(target_mon) {
                     continue;
                 }
-                // Single-pane Monitor 0 (or global KBM hotkey on Monitor 0) opens the Full Shell;
-                // secondary monitors and shared split-screen monitors open the Per-Pane Compact
-                // Overlay so all other monitors and split-screen panes stay unblocked.
-                if !self.shell_ui.is_visible() && ((target_mon == 0 && panes_on_mon <= 1) || (from_global_kbm && target_mon == 0)) {
+                // Single-pane Monitor 0, global KBM hotkeys on Monitor 0, and SteamOS /
+                // couch sessions on Monitor 0 open the Full Unified Shell (`ShellUi`);
+                // secondary monitors and desktop multi-pane monitors open the Per-Pane
+                // Compact Overlay so sibling monitors and panes stay unblocked.
+                if should_open_full_shell_on_trigger(self.shell_ui.is_visible(), target_mon, panes_on_mon, from_global_kbm, is_couch_session()) {
                     self.open_shell_on(0, Some(i), shell_ui::ShellTab::Players, &why, !home, home);
                     break;
                 }

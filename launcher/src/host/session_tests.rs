@@ -638,10 +638,15 @@
         let tv_4k = MonitorBounds { x: 1280, y: 0, width: 3840, height: 2160, dpi: 192 };
         let deck_docked = MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 192 };
         let deck_handheld = MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 96 };
+        let tv_1080_bogus_dpi = MonitorBounds { x: 0, y: 0, width: 1920, height: 1080, dpi: 288 };
 
         assert!((SessionHost::unix_shell_dpi_scale(tv_4k, false, None) - 2.0).abs() < 1e-4);
         assert!((SessionHost::unix_shell_dpi_scale(deck_docked, false, None) - 1.25).abs() < 1e-4);
-        assert!((SessionHost::unix_shell_dpi_scale(deck_handheld, true, None) - 1.08).abs() < 1e-4);
+        // Couch / SteamOS Game Mode matches `couch_target_ppp` 1:1 and ignores inflated EDID DPI.
+        assert!((SessionHost::unix_shell_dpi_scale(deck_handheld, true, None) - 1.0).abs() < 1e-4);
+        assert!((SessionHost::unix_shell_dpi_scale(deck_docked, true, None) - 1.0).abs() < 1e-4);
+        assert!((SessionHost::unix_shell_dpi_scale(tv_1080_bogus_dpi, true, None) - 1.2).abs() < 1e-4);
+        assert!((SessionHost::unix_shell_dpi_scale(tv_4k, true, None) - 2.0).abs() < 1e-4);
         assert!((SessionHost::unix_shell_dpi_scale(deck_docked, false, Some("1.5")) - 1.5).abs() < 1e-4);
 
         // Verified per-output fractional DPI (Wayland wp_fractional_scale_v1 / zxdg_output_v1 /
@@ -652,6 +657,35 @@
         assert!((SessionHost::unix_shell_dpi_scale_ex(laptop_1080_175, true, false, None) - 1.75).abs() < 1e-4);
         assert!((SessionHost::unix_shell_dpi_scale_ex(qhd_125, true, false, None) - 1.25).abs() < 1e-4);
         assert!((SessionHost::unix_shell_dpi_scale_ex(deck_handheld, true, false, None) - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn steamos_couch_shell_launch_and_controller_chord_parity() {
+        let mut prefs = Prefs::default();
+        assert_eq!(effective_chord(&prefs, false), 0, "desktop default keeps chord off");
+        assert_eq!(effective_chord(&prefs, true), COUCH_DEFAULT_CHORD, "couch mode enables View+Menu chord");
+        assert_eq!(COUCH_DEFAULT_CHORD, pad::BACK | pad::START);
+
+        prefs.hotkeys.chord = pad::LB | pad::RB;
+        assert_eq!(effective_chord(&prefs, true), pad::LB | pad::RB, "explicit user chord overrides couch default");
+        assert_eq!(effective_chord(&prefs, false), pad::LB | pad::RB);
+
+        // Unix/SteamOS split-screen sessions open the launching ShellUi automatically.
+        assert!(should_open_launching_shell(false, true, true, true));
+        assert!(!should_open_launching_shell(false, true, false, true));
+        assert!(!should_open_launching_shell(false, true, true, false));
+        assert!(!should_open_launching_shell(false, false, true, true));
+        assert!(should_open_launching_shell(true, false, false, false));
+
+        // Controller triggers in 2+ player single-monitor split screen open full ShellUi in couch mode,
+        // while desktop multi-pane controller triggers continue opening per-pane Compact Overlay.
+        assert!(should_open_full_shell_on_trigger(false, 0, 2, false, true));
+        assert!(should_open_full_shell_on_trigger(false, 0, 4, false, true));
+        assert!(!should_open_full_shell_on_trigger(false, 0, 2, false, false));
+        assert!(should_open_full_shell_on_trigger(false, 0, 2, true, false));
+        assert!(should_open_full_shell_on_trigger(false, 0, 1, false, false));
+        assert!(!should_open_full_shell_on_trigger(false, 1, 1, false, true));
+        assert!(!should_open_full_shell_on_trigger(true, 0, 2, false, true));
     }
 
     /// When monitor reconciliation drops/recreates a secondary output after a bounds shift,
