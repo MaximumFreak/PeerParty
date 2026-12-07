@@ -413,6 +413,9 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
         host.compositor.as_ref().is_some_and(|c| c.hwnd() != 0),
     ) {
         host.open_shell_launching();
+    } else {
+        #[cfg(unix)]
+        crate::backend::linux::handoff::signal_curtain_dismiss();
     }
     host.run();
 }
