@@ -434,6 +434,11 @@ impl App {
         #[cfg(unix)]
         if self.hidden_for_session && self.sessions.sessions.is_empty() && self.sessions.pending.is_empty() {
             self.hidden_for_session = false;
+            self.nav.last_pointer_pos = None;
+            if self.couch_mode || self.steamos.on_steamos {
+                self.nav.pad_mode = true;
+                widgets::set_nav_mode(true);
+            }
             self.last_couch_phys_w = 0;
             self.last_couch_phys_h = 0;
             self.last_couch_native_milli = 0;

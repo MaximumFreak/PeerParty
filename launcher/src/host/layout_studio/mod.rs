@@ -329,6 +329,10 @@ impl LayoutStudio {
         self.pad_mode = PadMode::Browse;
     }
 
+    pub(crate) fn set_using_pad(&mut self, using: bool) {
+        self.using_pad = using;
+    }
+
     pub fn new() -> LayoutStudio {
         let now = Instant::now();
         LayoutStudio {
@@ -390,9 +394,10 @@ impl LayoutStudio {
         self.rt_prev = pad.rt;
         self.pad_mode = PadMode::Browse;
         // Controller hints when a controller opened it (its button still down: the
-        // overlay's Arrange panes pressed with it), else the pointer's (a keyboard
-        // shortcut, a click); a controller's first press switches over (`update`).
-        self.using_pad = pad.connected && pad.buttons != 0;
+        // overlay's Arrange panes pressed with it) or on Steam Deck / couch sessions,
+        // else the pointer's (a keyboard shortcut, a click); a controller's first press
+        // switches over (`update`).
+        self.using_pad = (pad.connected && pad.buttons != 0) || crate::host::is_couch_session() || crate::steamos::is_steamos();
         self.pad_style = pad.style;
         self.pad_connected = pad.connected;
         self.pad_moving = false;

@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Key, Modifiers, OutputCommand, Pos2, Rect, vec2};
+use eframe::egui::{self, Key, Modifiers, OutputCommand, Pos2, Rect, pos2, vec2};
 
 use super::chrome::draw_gpu_cursor;
 use super::geometry::{vk_to_key, vk_to_text};
@@ -183,6 +183,9 @@ impl ShellUi {
             let layout_pad_active = self.tab == ShellTab::Layout && (pad.lt || pad.rt || stick_active);
             if nav_fire != 0 || layout_pad_active || can_pad_scroll {
                 widgets::set_nav_mode(true);
+                if !self.last_nav_was_pad {
+                    self.pad_pointer_anchor = Some(self.cursor);
+                }
                 self.last_nav_was_pad = true;
                 self.pointer_visible = false;
             }
@@ -502,10 +505,25 @@ impl ShellUi {
                     self.dirty = true;
                 }
                 input::Input::Move { dx, dy } => {
+                    if dx == 0 && dy == 0 {
+                        continue;
+                    }
+                    let next = pos2(
+                        (self.cursor.x + dx as f32 / ppp).clamp(0.0, (screen.x - 1.0).max(0.0)),
+                        (self.cursor.y + dy as f32 / ppp).clamp(0.0, (screen.y - 1.0).max(0.0)),
+                    );
+                    if self.last_nav_was_pad {
+                        let anchor = *self.pad_pointer_anchor.get_or_insert(self.cursor);
+                        self.cursor = next;
+                        if anchor.distance(next) < crate::ui::POINTER_EXIT_PAD_DIST {
+                            continue;
+                        }
+                        self.pad_pointer_anchor = Some(next);
+                    } else {
+                        self.cursor = next;
+                    }
                     widgets::set_nav_mode(false);
                     self.last_nav_was_pad = false;
-                    self.cursor.x = (self.cursor.x + dx as f32 / ppp).clamp(0.0, (screen.x - 1.0).max(0.0));
-                    self.cursor.y = (self.cursor.y + dy as f32 / ppp).clamp(0.0, (screen.y - 1.0).max(0.0));
                     self.pointer_visible = true;
                     moved_now = true;
                     if !self.mouse_logged {
@@ -519,12 +537,27 @@ impl ShellUi {
                     self.dirty = true;
                 }
                 input::Input::Pos { x, y } => {
-                    widgets::set_nav_mode(false);
-                    self.last_nav_was_pad = false;
                     let lx = (x - self.mon_origin.0) as f32 / ppp;
                     let ly = (y - self.mon_origin.1) as f32 / ppp;
-                    self.cursor.x = lx.clamp(0.0, (screen.x - 1.0).max(0.0));
-                    self.cursor.y = ly.clamp(0.0, (screen.y - 1.0).max(0.0));
+                    let next = pos2(lx.clamp(0.0, (screen.x - 1.0).max(0.0)), ly.clamp(0.0, (screen.y - 1.0).max(0.0)));
+                    if self.last_nav_was_pad {
+                        match self.pad_pointer_anchor {
+                            None => {
+                                self.pad_pointer_anchor = Some(next);
+                                self.cursor = next;
+                                continue;
+                            }
+                            Some(anchor) if anchor.distance(next) < crate::ui::POINTER_EXIT_PAD_DIST => {
+                                continue;
+                            }
+                            Some(_) => {
+                                self.pad_pointer_anchor = Some(next);
+                            }
+                        }
+                    }
+                    widgets::set_nav_mode(false);
+                    self.last_nav_was_pad = false;
+                    self.cursor = next;
                     self.pointer_visible = true;
                     moved_now = true;
                     if !self.mouse_logged {
@@ -594,6 +627,7 @@ impl ShellUi {
         if accept_input && !moved_now && self.pointer_visible {
             events.insert(0, egui::Event::PointerMoved(self.cursor));
         }
+        self.studio.set_using_pad(self.last_nav_was_pad);
         if let Some(app) = self.app.as_mut() {
             app.set_embedded_pad_mode(self.last_nav_was_pad);
         }

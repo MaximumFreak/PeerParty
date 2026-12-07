@@ -1013,10 +1013,43 @@ impl App {
         {
             self.nav.pads.pulse(pad::Haptic::Tick);
         }
+        if !raw.focused {
+            self.nav.last_pointer_pos = None;
+        }
         // The pointer hides the focus ring; the keyboard and controller show it.
         for e in &raw.events {
             match e {
-                egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. } | egui::Event::MouseWheel { .. } => {
+                egui::Event::PointerMoved(pos) => {
+                    if !raw.focused && self.nav.pad_mode {
+                        continue;
+                    }
+                    let deliberate = if self.nav.pad_mode {
+                        match self.nav.last_pointer_pos {
+                            None => {
+                                self.nav.last_pointer_pos = Some(*pos);
+                                false
+                            }
+                            Some(anchor) if anchor.distance(*pos) >= POINTER_EXIT_PAD_DIST => {
+                                self.nav.last_pointer_pos = Some(*pos);
+                                true
+                            }
+                            Some(_) => false,
+                        }
+                    } else {
+                        self.nav.last_pointer_pos = Some(*pos);
+                        true
+                    };
+                    if deliberate {
+                        widgets::set_nav_mode(false);
+                        self.nav.pad_mode = false;
+                    }
+                }
+                egui::Event::PointerButton { pos, .. } => {
+                    self.nav.last_pointer_pos = Some(*pos);
+                    widgets::set_nav_mode(false);
+                    self.nav.pad_mode = false;
+                }
+                egui::Event::MouseWheel { .. } => {
                     widgets::set_nav_mode(false);
                     self.nav.pad_mode = false;
                 }

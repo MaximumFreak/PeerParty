@@ -1412,3 +1412,52 @@ fn empty_library_exposes_focusable_action_and_header_ids() {
     let first_chip = *app.lib.chip_ids.iter().next().unwrap();
     assert!(app.lib.is_header_id(first_chip), "chip_ids must be recognized as Library header IDs");
 }
+
+#[test]
+fn pad_mode_ignores_startup_pointer_and_jitter_but_exits_on_deliberate_move() {
+    let ctx = egui::Context::default();
+    let mut app = App::with(ctx.clone(), Settings { onboarded: true, ..Settings::default() }, false);
+    app.nav.pad_mode = true;
+    widgets::set_nav_mode(true);
+
+    let feed = |app: &mut App, focused: bool, events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput {
+            focused,
+            events,
+            ..Default::default()
+        };
+        app.prepare_raw_input(&ctx, &mut raw);
+    };
+
+    // Synthetic initial PointerMoved on window map/focus establishes anchor without clearing pad_mode.
+    feed(&mut app, true, vec![egui::Event::PointerMoved(pos2(640.0, 400.0))]);
+    assert!(app.nav.pad_mode, "initial PointerMoved must not clear pad_mode");
+
+    // Sub-threshold jitter (< POINTER_EXIT_PAD_DIST) stays in pad_mode.
+    feed(&mut app, true, vec![egui::Event::PointerMoved(pos2(643.0, 402.0))]);
+    assert!(app.nav.pad_mode, "sub-threshold pointer jitter must not clear pad_mode");
+
+    // Losing focus clears the anchor so refocus synthetic PointerMoved stays in pad_mode.
+    feed(&mut app, false, vec![egui::Event::PointerMoved(pos2(20.0, 20.0)), egui::Event::PointerMoved(pos2(300.0, 300.0))]);
+    feed(&mut app, true, vec![egui::Event::PointerMoved(pos2(100.0, 100.0))]);
+    assert!(app.nav.pad_mode, "synthetic PointerMoved after refocus must not clear pad_mode");
+
+    // Deliberate pointer travel (>= POINTER_EXIT_PAD_DIST) exits pad_mode.
+    feed(&mut app, true, vec![egui::Event::PointerMoved(pos2(100.0 + POINTER_EXIT_PAD_DIST + 2.0, 100.0))]);
+    assert!(!app.nav.pad_mode, "deliberate pointer movement must exit pad_mode");
+
+    // Re-entering pad_mode and clicking immediately exits pad_mode.
+    app.nav.pad_mode = true;
+    widgets::set_nav_mode(true);
+    feed(
+        &mut app,
+        true,
+        vec![egui::Event::PointerButton {
+            pos: pos2(110.0, 100.0),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert!(!app.nav.pad_mode, "explicit pointer click must exit pad_mode");
+}

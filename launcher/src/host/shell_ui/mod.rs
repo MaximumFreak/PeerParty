@@ -167,6 +167,9 @@ pub struct ShellUi {
     /// True to plot Frametime (ms) instead of FPS in the Performance panel's per-player sparklines.
     perf_graph_frametime: bool,
     last_nav_was_pad: bool,
+    /// Anchor pointer position used to ignore synthetic startup `Input::Pos` and
+    /// sub-threshold jitter while `last_nav_was_pad` is active.
+    pad_pointer_anchor: Option<Pos2>,
     mouse_logged: bool,
     gamebar_tip: bool,
     selected_device: Option<StageDevice>,
@@ -267,6 +270,7 @@ impl ShellUi {
             perf_selected_pane: None,
             perf_graph_frametime: false,
             last_nav_was_pad: false,
+            pad_pointer_anchor: None,
             mouse_logged: false,
             gamebar_tip: false,
             selected_device: None,
@@ -779,7 +783,8 @@ impl ShellUi {
             }
             _ => pos2(screen.x * 0.5, screen.y * 0.5),
         };
-        self.pointer_visible = show_pointer;
+        let start_pad = !show_pointer || self.on_steamos;
+        self.pointer_visible = !start_pad;
         self.pointer_down = false;
         self.sync_modifiers();
         self.pad_prev = initial_pad;
@@ -789,8 +794,9 @@ impl ShellUi {
         self.toast = None;
         self.next_wakeup = None;
         self.sparkline_focused = false;
-        self.last_nav_was_pad = !show_pointer;
-        if !show_pointer {
+        self.last_nav_was_pad = start_pad;
+        self.pad_pointer_anchor = None;
+        if start_pad {
             widgets::set_nav_mode(true);
             self.arm_panel_focus();
         } else {
@@ -803,8 +809,11 @@ impl ShellUi {
         self.clear_inputs_interaction();
         self.esc_prev = input::global_esc_down();
         let dummy = super::desktop::Rect { left: 0, top: 0, right: w as i32, bottom: h as i32 };
-        let init_pad = StudioPad { buttons: initial_pad, ..StudioPad::default() };
+        let init_pad = StudioPad { connected: start_pad || initial_pad != 0, buttons: initial_pad, ..StudioPad::default() };
         self.studio.open(slots, 0, sync, dummy, overlay_scale, init_pad);
+        if start_pad {
+            self.studio.set_using_pad(true);
+        }
         self.has_rendered_frame = false;
         self.last_stage_px = None;
         self.dirty = true;
@@ -856,6 +865,9 @@ impl ShellUi {
         let ppp = self.ppp.max(0.75);
         let screen = vec2(w as f32 / ppp, h as f32 / ppp);
         self.cursor = pos2((cx as f32 / ppp).clamp(0.0, (screen.x - 1.0).max(0.0)), (cy as f32 / ppp).clamp(0.0, (screen.y - 1.0).max(0.0)));
+        if self.last_nav_was_pad {
+            self.pad_pointer_anchor = Some(self.cursor);
+        }
         self.dirty = true;
     }
 
@@ -920,6 +932,7 @@ impl ShellUi {
         self.next_wakeup = None;
         self.sparkline_focused = false;
         self.last_nav_was_pad = false;
+        self.pad_pointer_anchor = None;
         self.shift_from_os = false;
         self.ctrl_from_os = false;
         self.egui_fast_anim = false;
