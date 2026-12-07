@@ -278,9 +278,14 @@ pub fn resolve_render_scale(width: u32, height: u32, scale_pct: u8) -> u8 {
 /// `0` or `>= 100` leaves them untouched). Results are rounded to even pixels and kept above
 /// a safe minimum floor so games never receive degenerate swapchain sizes.
 pub fn scale_dimensions(width: u32, height: u32, scale_pct: u8) -> (u32, u32) {
-    let effective = resolve_render_scale(width, height, scale_pct);
-    if width == 0 || height == 0 || effective >= 100 {
+    if width == 0 || height == 0 {
         return (width, height);
+    }
+    let effective = resolve_render_scale(width, height, scale_pct);
+    if effective >= 100 {
+        // Keep even dimensions even at 100% so off-by-1 fractional-scale rounding
+        // never hands an odd swapchain height to D3D/Vulkan engines.
+        return ((width & !1).max(width.min(2)), (height & !1).max(height.min(2)));
     }
     let pct = u64::from(effective);
     let min_w = width.min(320) & !1;
@@ -1046,6 +1051,9 @@ mod tests {
         assert_eq!(scale_dimensions(1, 1080, 75), (1, 810));
         assert_eq!(scale_dimensions(1920, 1, 75), (1440, 1));
         assert_eq!(scale_dimensions(1, 1, 50), (1, 1));
+        assert_eq!(scale_dimensions(1280, 801, 100), (1280, 800), "odd native height snaps to even");
+        assert_eq!(scale_dimensions(1, 801, 100), (1, 800));
+        assert_eq!(scale_dimensions(0, 0, 100), (0, 0));
     }
 
     #[test]

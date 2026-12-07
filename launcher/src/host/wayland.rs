@@ -40,6 +40,45 @@ pub fn physical_extent_for_fractional_scale(logical_w: u32, logical_h: u32, scal
     (pw, ph)
 }
 
+/// Computes the physical Vulkan swapchain extent for a fullscreen Wayland surface pinned to
+/// an output whose native rotated physical mode is `output_phys` and logical size is
+/// `output_log`. Snaps to `output_phys` whenever `xdg_toplevel.configure` matches
+/// `output_log` or fractional rounding lands within ±2 px of `output_phys`, eliminating
+/// off-by-1 heights (such as `1280x801` on a `1280x800` panel at 110%/135%/150% scale)
+/// and preserving direct scanout. Returns `(extent, snapped)`.
+pub fn fullscreen_physical_extent(
+    logical_w: u32,
+    logical_h: u32,
+    scale_120: u32,
+    output_phys: Option<(u32, u32)>,
+    output_log: Option<(u32, u32)>,
+) -> ((u32, u32), bool) {
+    let raw = physical_extent_for_fractional_scale(logical_w, logical_h, scale_120);
+    if let Some((ow, oh)) = output_phys
+        && ow > 0
+        && oh > 0
+    {
+        let exact_logical = output_log.is_some_and(|(lw, lh)| lw == logical_w && lh == logical_h);
+        let near_phys = raw.0.abs_diff(ow) <= 2 && raw.1.abs_diff(oh) <= 2;
+        if exact_logical || near_phys {
+            return ((ow, oh), raw != (ow, oh));
+        }
+    }
+    (raw, false)
+}
+
+/// Pure update helper for the per-monitor Wayland keyboard focus bitmask.
+pub fn wayland_focus_mask_update(mask: u64, monitor: usize, entered: bool) -> u64 {
+    let bit = 1u64 << monitor.min(63);
+    if entered { mask | bit } else { mask & !bit }
+}
+
+/// Pure decision predicate for whether PeerParty remains logically foreground when all
+/// native Wayland surfaces report `wl_keyboard::Leave` (`focus_mask == 0`).
+pub fn wayland_effective_focus(focus_mask: u64, xwayland_session_focused: bool, couch_fullscreen: bool) -> bool {
+    focus_mask != 0 || xwayland_session_focused || couch_fullscreen
+}
+
 /// Converts Wayland surface-local logical pointer coordinates to physical swapchain pixels.
 pub fn logical_to_physical_pos(surface_x: f64, surface_y: f64, scale_120: u32) -> (i32, i32) {
     let scale = f64::from(scale_120.clamp(60, 480)) / 120.0;
@@ -132,8 +171,8 @@ mod imp {
     use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
 
     use super::{
-        logical_to_physical_pos, physical_extent_for_fractional_scale, physical_to_logical_pos, select_target_output_index, wayland_axis_to_wheel,
-        wayland_button_to_mouse,
+        fullscreen_physical_extent, logical_to_physical_pos, physical_extent_for_fractional_scale, physical_to_logical_pos, select_target_output_index,
+        wayland_axis_to_wheel, wayland_button_to_mouse,
     };
     use crate::backend::linux::display::{scale_to_dpi, wayland_fractional_scale};
     use crate::host::compositor::MonitorBounds;
@@ -180,6 +219,7 @@ mod imp {
         rel_ptr_mgr: Option<zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1>,
         ptr_warp: Option<wp_pointer_warp_v1::WpPointerWarpV1>,
         outputs: Vec<OutputRec>,
+        target_output_idx: Option<usize>,
         keyboard: Option<wl_keyboard::WlKeyboard>,
         pointer: Option<wl_pointer::WlPointer>,
         rel_pointer: Option<zwp_relative_pointer_v1::ZwpRelativePointerV1>,
@@ -199,6 +239,27 @@ mod imp {
     }
 
     impl WlState {
+        fn target_output_modes(&self) -> (Option<(u32, u32)>, Option<(u32, u32)>) {
+            let Some(o) = self.target_output_idx.and_then(|i| self.outputs.get(i)) else {
+                return (None, None);
+            };
+            let rot = matches!(o.transform, 1 | 3 | 5 | 7);
+            let phys = if o.phys_w > 0 && o.phys_h > 0 {
+                Some(if rot { (o.phys_h, o.phys_w) } else { (o.phys_w, o.phys_h) })
+            } else {
+                None
+            };
+            let log = (o.log_w > 0 && o.log_h > 0).then_some((o.log_w as u32, o.log_h as u32));
+            (phys, log)
+        }
+
+        fn resolve_physical_extent(&self) -> ((u32, u32), (u32, u32), bool) {
+            let raw = physical_extent_for_fractional_scale(self.logical_size.0, self.logical_size.1, self.scale_120);
+            let (out_phys, out_log) = self.target_output_modes();
+            let (extent, snapped) = fullscreen_physical_extent(self.logical_size.0, self.logical_size.1, self.scale_120, out_phys, out_log);
+            (extent, raw, snapped)
+        }
+
         fn sync_cursor_visibility(&mut self) {
             let want_hidden = should_hide_x11_cursor(
                 self.shared.hide_cursor.load(Ordering::Acquire),
@@ -488,13 +549,15 @@ mod imp {
         ) {
             match event {
                 wl_keyboard::Event::Enter { .. } => {
-                    set_wayland_focus(true);
+                    set_wayland_focus(state.monitor, true);
                 }
                 wl_keyboard::Event::Leave { .. } => {
-                    set_wayland_focus(false);
+                    let still_focused = set_wayland_focus(state.monitor, false);
                     state.last_ptr_phys = None;
-                    crate::host::unix::input::clear_keys();
-                    push_forwarded(ForwardedInput::ReleaseAll);
+                    if !still_focused {
+                        crate::host::unix::input::clear_keys();
+                        push_forwarded(ForwardedInput::ReleaseAll);
+                    }
                 }
                 wl_keyboard::Event::Key { key, state: ks, .. } => {
                     let down = match ks {
@@ -663,6 +726,7 @@ mod imp {
             rel_ptr_mgr: None,
             ptr_warp: None,
             outputs: Vec::new(),
+            target_output_idx: None,
             keyboard: None,
             pointer: None,
             rel_pointer: None,
@@ -706,6 +770,7 @@ mod imp {
             })
             .collect();
         let target_idx = select_target_output_index(&out_summary, output_name, target_bounds, monitor);
+        state.target_output_idx = target_idx;
         if let Some(o) = target_idx.and_then(|i| state.outputs.get(i)) {
             if o.log_w > 0 && o.log_h > 0 {
                 state.logical_size = (o.log_w as u32, o.log_h as u32);
@@ -734,7 +799,7 @@ mod imp {
         if let Some(vp) = &viewport {
             vp.set_destination(state.logical_size.0 as i32, state.logical_size.1 as i32);
         }
-        let phys_size = physical_extent_for_fractional_scale(state.logical_size.0, state.logical_size.1, state.scale_120);
+        let (phys_size, raw_phys, snapped) = state.resolve_physical_extent();
         shared.live_scale_120.store(state.scale_120, Ordering::Release);
         {
             let mut bnd = lock(&shared.bounds);
@@ -813,19 +878,26 @@ mod imp {
             return;
         }
         shared.xid.store(wl_surface_ptr as u64, Ordering::Release);
-        let _wl_guard = WaylandWindowGuard::register();
+        let _wl_guard = WaylandWindowGuard::register(monitor);
         if let Some(s) = &swap {
             let mut bnd = lock(&shared.bounds);
             bnd.width = s.size.0;
             bnd.height = s.size.1;
         }
-        eprintln!(
-            "peerparty: session: native Wayland compositor open on mon {monitor} ({}x{} physical, scale={:.3}x, viewport={})",
+        let open_msg = format!(
+            "wayland: mon {monitor} open logical={}x{} scale={:.3}x ({}/120) raw={}x{} -> phys={}x{} (snapped={snapped}, viewport={})",
+            state.logical_size.0,
+            state.logical_size.1,
+            state.scale_120 as f32 / 120.0,
+            state.scale_120,
+            raw_phys.0,
+            raw_phys.1,
             phys_size.0,
             phys_size.1,
-            state.scale_120 as f32 / 120.0,
             viewport.is_some()
         );
+        eprintln!("peerparty: session: {open_msg}");
+        crate::launch::shell_note(&open_msg);
         let _ = ready.send(true);
 
         let mut wants: Vec<Want> = Vec::new();
@@ -878,8 +950,19 @@ mod imp {
                 if let Some(vp) = &viewport {
                     vp.set_destination(state.logical_size.0 as i32, state.logical_size.1 as i32);
                 }
-                let next_phys = physical_extent_for_fractional_scale(state.logical_size.0, state.logical_size.1, state.scale_120);
+                let (next_phys, raw_phys, snapped) = state.resolve_physical_extent();
                 if swap.as_ref().is_none_or(|s| s.size != next_phys) || sync_mode_changed {
+                    crate::launch::shell_note(&format!(
+                        "wayland: mon {monitor} resize logical={}x{} scale={:.3}x ({}/120) raw={}x{} -> phys={}x{} (snapped={snapped})",
+                        state.logical_size.0,
+                        state.logical_size.1,
+                        state.scale_120 as f32 / 120.0,
+                        state.scale_120,
+                        raw_phys.0,
+                        raw_phys.1,
+                        next_phys.0,
+                        next_phys.1,
+                    ));
                     b.wait();
                     swap = make_swap(&mut b, &f, vk_surface, next_phys, cur_sync, swap.take());
                     let new_size = swap.as_ref().map_or(next_phys, |s| s.size);
@@ -1046,7 +1129,7 @@ mod imp {
             let mut index = 0u32;
             let r = unsafe { (f.acquire)(b.dev, swap_handle, 1_000_000_000, acq_sem, 0, &mut index) };
             if r == OUT_OF_DATE {
-                let next_phys = physical_extent_for_fractional_scale(state.logical_size.0, state.logical_size.1, state.scale_120);
+                let (next_phys, _, _) = state.resolve_physical_extent();
                 swap = make_swap(&mut b, &f, vk_surface, next_phys, cur_sync, swap.take());
                 if let Some(ns) = swap.as_ref() {
                     sync_swap_extent(shared, ns.size);
@@ -1098,7 +1181,7 @@ mod imp {
             dirty = false;
             if r == OUT_OF_DATE || r == SUBOPTIMAL {
                 b.wait();
-                let next_phys = physical_extent_for_fractional_scale(state.logical_size.0, state.logical_size.1, state.scale_120);
+                let (next_phys, _, _) = state.resolve_physical_extent();
                 swap = make_swap(&mut b, &f, vk_surface, next_phys, cur_sync, swap.take());
                 let resized = swap.as_ref().is_some_and(|ns| sync_swap_extent(shared, ns.size));
                 if r == OUT_OF_DATE || resized {
@@ -1152,6 +1235,46 @@ mod tests {
         assert_eq!(physical_extent_for_fractional_scale(1280, 720, 180), (1920, 1080));
         // Steam Deck 1280x800 at 100% (120/120).
         assert_eq!(physical_extent_for_fractional_scale(1280, 800, 120), (1280, 800));
+
+        // Fullscreen physical snapping eliminates off-by-1 fractional rounding (1280x801 -> 1280x800).
+        // 150% (180/120): logical 853x534 -> raw 1280x801 -> snapped to exact 1280x800.
+        assert_eq!(physical_extent_for_fractional_scale(853, 534, 180), (1280, 801));
+        assert_eq!(
+            fullscreen_physical_extent(853, 534, 180, Some((1280, 800)), Some((853, 534))),
+            ((1280, 800), true)
+        );
+        // 135% (162/120): logical 948x593 -> raw 1280x801 -> snapped to exact 1280x800.
+        assert_eq!(physical_extent_for_fractional_scale(948, 593, 162), (1280, 801));
+        assert_eq!(
+            fullscreen_physical_extent(948, 593, 162, Some((1280, 800)), None),
+            ((1280, 800), true)
+        );
+        // Exact match is not flagged as snapped.
+        assert_eq!(
+            fullscreen_physical_extent(2194, 1234, 210, Some((3840, 2160)), Some((2194, 1234))),
+            ((3840, 2160), false)
+        );
+        // Non-fullscreen / distant size does not snap to output mode.
+        assert_eq!(
+            fullscreen_physical_extent(640, 400, 120, Some((1280, 800)), Some((1280, 800))),
+            ((640, 400), false)
+        );
+
+        // Multi-monitor Wayland focus bitmask & effective focus decisions.
+        let mut mask = 0u64;
+        mask = wayland_focus_mask_update(mask, 0, true);
+        mask = wayland_focus_mask_update(mask, 1, true);
+        assert_eq!(mask, 0b11);
+        // Monitor 0 Leave while Monitor 1 still holds focus keeps mask non-zero.
+        mask = wayland_focus_mask_update(mask, 0, false);
+        assert_eq!(mask, 0b10);
+        assert!(wayland_effective_focus(mask, false, false));
+        // Monitor 1 Leave drops mask to 0: stays focused only if XWayland session or couch mode.
+        mask = wayland_focus_mask_update(mask, 1, false);
+        assert_eq!(mask, 0);
+        assert!(!wayland_effective_focus(0, false, false));
+        assert!(wayland_effective_focus(0, true, false));
+        assert!(wayland_effective_focus(0, false, true));
 
         // Pointer logical <-> physical roundtrip at 150% (180/120).
         assert_eq!(logical_to_physical_pos(100.0, 200.0, 180), (150, 300));
