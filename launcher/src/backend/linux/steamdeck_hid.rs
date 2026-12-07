@@ -262,7 +262,7 @@ mod imp {
     }
 
     struct LizardGuard {
-        fd: libc::c_int,
+        file: File,
         active: bool,
     }
 
@@ -272,8 +272,8 @@ mod imp {
                 return;
             }
             let reports = build_lizard_restore_reports();
-            let r0 = send_feature_65(self.fd, &reports[0]);
-            let r1 = send_feature_65(self.fd, &reports[1]);
+            let r0 = send_feature_65(self.file.as_raw_fd(), &reports[0]);
+            let r1 = send_feature_65(self.file.as_raw_fd(), &reports[1]);
             crate::launch::shell_note(&format!(
                 "steamdeck_hid: restored lizard mode on drop (0x85={r0:?}, 0x8e={r1:?})"
             ));
@@ -287,30 +287,31 @@ mod imp {
         if threads.stopping() {
             return;
         }
-        let Some(dev_path) = discover_deck_hidraw() else {
-            return;
-        };
-        let hid_path = format!("{HIDRAW_PATH_PREFIX}{}", dev_path.display());
         {
             let guard = list.lock().unwrap();
-            if guard.iter().any(|h| h.alive.load(Ordering::Acquire) && h.path == hid_path) {
+            if guard
+                .iter()
+                .any(|h| h.alive.load(Ordering::Acquire) && h.path.starts_with(HIDRAW_PATH_PREFIX))
+            {
                 return;
             }
             let has_virtual = guard
                 .iter()
                 .any(|h| h.alive.load(Ordering::Acquire) && h.vid == VALVE_VID && h.pid == STEAM_VIRTUAL_PID);
-            let steam_running = is_steam_client_running();
-            if steam_running && has_virtual {
-                log_probe_once(&format!(
-                    "steamdeck_hid: found {} (28de:1205 if=2) steam_running=true virtual_28de_11ff=true -> deferring to Steam Input",
-                    dev_path.display()
-                ));
+            if has_virtual && is_steam_client_running() {
+                log_probe_once(
+                    "steamdeck_hid: active virtual_28de_11ff with steam_running=true -> deferring to Steam Input",
+                );
                 return;
             }
         }
+        let Some(dev_path) = discover_deck_hidraw() else {
+            return;
+        };
+        let hid_path = format!("{HIDRAW_PATH_PREFIX}{}", dev_path.display());
 
         let steam_running = is_steam_client_running();
-        let (mut file, writable): (File, bool) = if !steam_running {
+        let (file, writable): (File, bool) = if !steam_running {
             match OpenOptions::new().read(true).write(true).open(&dev_path) {
                 Ok(f) => (f, true),
                 Err(rw_err) => {
@@ -364,6 +365,8 @@ mod imp {
                 dev_path.display()
             ));
         }
+        // Construct LizardGuard immediately so even a failed thread spawn restores Lizard Mode.
+        let mut lizard_guard = LizardGuard { file, active: lizard_disabled };
         PROBE_LOGGED.store(true, Ordering::Release);
 
         let state = Arc::new(Mutex::new(State::default()));
@@ -401,10 +404,9 @@ mod imp {
 
         let (stop, reader_alive) = (threads.clone(), alive.clone());
         let started = threads.spawn("peerparty-steamdeck-hid", move || {
-            let _lizard = LizardGuard { fd: file.as_raw_fd(), active: lizard_disabled };
             let mut buf = [0u8; 128];
             while !stop.stopping() && reader_alive.load(Ordering::Acquire) {
-                let mut pfd = libc::pollfd { fd: file.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+                let mut pfd = libc::pollfd { fd: lizard_guard.file.as_raw_fd(), events: libc::POLLIN, revents: 0 };
                 match unsafe { libc::poll(&mut pfd, 1, POLL_MS) } {
                     0 => continue,
                     n if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => continue,
@@ -414,7 +416,7 @@ mod imp {
                 if pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
                     break;
                 }
-                let Ok(n) = file.read(&mut buf) else { break };
+                let Ok(n) = lizard_guard.file.read(&mut buf) else { break };
                 if n < REPORT_LEN {
                     continue;
                 }

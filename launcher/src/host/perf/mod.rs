@@ -787,7 +787,14 @@ fn suggested_lower_scale(copies: &[CopyPerf], current_scale: u8, first_step: u8)
     if let Some((w, h)) = copies
         .iter()
         .filter(|c| !c.gone && c.viewport.0 > 0 && c.viewport.1 > 0)
-        .map(|c| c.viewport)
+        .map(|c| {
+            let s = if c.render_scale >= peerparty_protocol::session::MIN_RENDER_SCALE && c.render_scale < 100 {
+                u32::from(c.render_scale)
+            } else {
+                100
+            };
+            (c.viewport.0.saturating_mul(100) / s, c.viewport.1.saturating_mul(100) / s)
+        })
         .max_by_key(|&(w, h)| u64::from(w) * u64::from(h))
         && u64::from(w) * u64::from(h) >= 3_000_000
     {

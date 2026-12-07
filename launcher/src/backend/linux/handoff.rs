@@ -209,12 +209,21 @@ pub fn write_handoff_exec(exec: &HandoffExec, path: &Path) -> Result<(), String>
     })
 }
 
-/// Atomically consumes a pending `HandoffExec` payload (always deletes the file).
+/// Atomically consumes a pending `HandoffExec` payload via PID-scoped rename so concurrent
+/// launches can never read the same payload twice.
 pub fn consume_handoff_exec(path: &Path, now_unix: u64) -> Option<HandoffExec> {
-    let raw = fs::read_to_string(path).ok();
-    let _ = fs::remove_file(path);
+    let claimed = path.with_extension(format!("json.{}.claimed", std::process::id()));
+    fs::rename(path, &claimed).ok()?;
+    let raw = fs::read_to_string(&claimed).ok();
+    let _ = fs::remove_file(&claimed);
     let exec: HandoffExec = serde_json::from_str(&raw?).ok()?;
     exec.is_valid_at(now_unix).then_some(exec)
+}
+
+/// Returns true when a SteamOS Bare KWin Appliance handoff session is currently active.
+#[cfg(unix)]
+pub fn appliance_handoff_active() -> bool {
+    runtime_dir().is_some_and(|rt| rt.join(APPLIANCE_SENTINEL_FILENAME).exists())
 }
 
 /// Consumes any pending `handoff-exec.json` from PeerParty's data dir (called by `main.rs`
@@ -503,12 +512,15 @@ pub fn write_handoff_files(
     Ok(())
 }
 
-/// Atomically consumes a pending handoff ticket: ALWAYS removes both `autostart_path` and
-/// `ticket_path` before returning so a failed launch or reboot can never loop.
+/// Atomically consumes a pending handoff ticket via PID-scoped rename so concurrent
+/// `peerparty-handoff.service` and XDG autostart invocations can never double-launch.
+/// ALWAYS removes `autostart_path` and any claimed ticket so a failed launch can never loop.
 pub fn consume_handoff_files(ticket_path: &Path, autostart_path: &Path, now_unix: u64) -> Option<HandoffTicket> {
     let _ = fs::remove_file(autostart_path);
-    let raw = fs::read_to_string(ticket_path).ok();
-    let _ = fs::remove_file(ticket_path);
+    let claimed = ticket_path.with_extension(format!("json.{}.claimed", std::process::id()));
+    fs::rename(ticket_path, &claimed).ok()?;
+    let raw = fs::read_to_string(&claimed).ok();
+    let _ = fs::remove_file(&claimed);
     let text = raw?;
     let ticket: HandoffTicket = serde_json::from_str(&text).ok()?;
     ticket.is_valid_at(now_unix).then_some(ticket)
@@ -776,6 +788,26 @@ pub fn initiate_handoff(game_name: &str, args: Vec<String>, requires_steam_clien
     Ok(())
 }
 
+/// Reads `/proc/<pid>/stat` and returns the process `starttime` ticks when `pid` is live
+/// (rejecting zombie `Z` and dead `X` states so PID-polling cannot hang or match a reused PID).
+#[cfg(target_os = "linux")]
+fn proc_live_start_time(pid: u32) -> Option<u64> {
+    let raw = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rparen = raw.rfind(')')?;
+    let mut fields = raw[rparen + 1..].split_whitespace();
+    let state = fields.next()?;
+    if matches!(state, "Z" | "X" | "x") {
+        return None;
+    }
+    // Field 3 (state) was index 0 above; field 22 (starttime) is index 19.
+    fields.nth(18)?.parse::<u64>().ok()
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn proc_live_start_time(pid: u32) -> Option<u64> {
+    PathBuf::from(format!("/proc/{pid}")).exists().then_some(1)
+}
+
 /// Attempts to launch a Steam-store handoff session through Steam's Non-Steam PeerParty
 /// shortcut (`steam -ifrunning steam://rungameid/<id>`) so Steam Input automatically switches
 /// the Steam Deck controller from Desktop Config into Gamepad Action Set without manual
@@ -836,18 +868,41 @@ fn try_launch_via_steam_rungameid(args: &[String], rt_dir: Option<&Path>) -> Opt
         return None;
     }
 
+    let read_pid = || -> Option<u32> {
+        let raw = fs::read_to_string(&pid_path).ok()?;
+        let pid = raw.trim().parse::<u32>().ok()?;
+        (pid > 1).then_some(pid)
+    };
+
     let wait_start = Instant::now();
     let timeout = Duration::from_secs(8);
     let mut launched_pid: Option<u32> = None;
     while wait_start.elapsed() < timeout {
-        if let Ok(raw) = fs::read_to_string(&pid_path)
-            && let Ok(pid) = raw.trim().parse::<u32>()
-            && pid > 1
-        {
+        if let Some(pid) = read_pid() {
             launched_pid = Some(pid);
             break;
         }
         std::thread::sleep(Duration::from_millis(120));
+    }
+
+    if launched_pid.is_none() {
+        // Atomically reclaim exec_path before deciding to fall back. If rename fails, the
+        // Steam-launched PeerParty process already claimed it right around the timeout —
+        // grant a 2s grace window for it to write pid_path so we never double-launch.
+        let cancel_path = exec_path.with_extension(format!("json.{}.cancel", std::process::id()));
+        let reclaimed = fs::rename(&exec_path, &cancel_path).is_ok();
+        let _ = fs::remove_file(&cancel_path);
+        if !reclaimed {
+            handoff_log("handoff: handoff-exec.json already claimed at timeout; waiting 2s grace for session pid");
+            let grace = Instant::now();
+            while grace.elapsed() < Duration::from_secs(2) {
+                if let Some(pid) = read_pid() {
+                    launched_pid = Some(pid);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
     }
 
     let Some(child_pid) = launched_pid else {
@@ -864,9 +919,10 @@ fn try_launch_via_steam_rungameid(args: &[String], rt_dir: Option<&Path>) -> Opt
         "handoff: {uri} launched session pid={child_pid} in {}ms (automatic Gamepad mode)",
         wait_start.elapsed().as_millis()
     ));
-    let proc_dir = PathBuf::from(format!("/proc/{child_pid}"));
-    while proc_dir.exists() {
-        std::thread::sleep(Duration::from_millis(250));
+    if let Some(initial_start) = proc_live_start_time(child_pid) {
+        while proc_live_start_time(child_pid) == Some(initial_start) {
+            std::thread::sleep(Duration::from_millis(250));
+        }
     }
     let _ = fs::remove_file(&pid_path);
     handoff_log(&format!("handoff: Steam-launched session pid={child_pid} exited"));
@@ -890,11 +946,25 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
     let a_path = autostart_path().unwrap_or_else(|| PathBuf::from("/tmp/peerparty-handoff.desktop"));
     let Some(ticket) = consume_handoff_files(&t_path, &a_path, now_unix_secs()) else {
         handoff_log("handoff: no valid pending multi-display handoff ticket; exiting");
+        if let Some(rt) = rt_dir.as_deref()
+            && rt.join(APPLIANCE_SENTINEL_FILENAME).exists()
+        {
+            cleanup_appliance_runtime(rt, &[STEAM_AUTOSTART_UNIT]);
+            unmask_legacy_kscreen_osd();
+            reload_systemd_user("expired-ticket");
+            restore_plasmashell_fallback();
+        }
         return ExitCode::SUCCESS;
     };
     if let Some(rt) = rt_dir.as_deref() {
         remove_appliance_service(rt);
         let _ = fs::remove_file(rt.join(CURTAIN_DISMISS_FILENAME));
+    }
+
+    // Re-apply AllowDesktopConfig=0 early on Plasma startup (before Desktop Steam finishes
+    // loading shortcuts.vdf) in case Gaming Mode Steam flushed stale state on shutdown.
+    if ticket.requires_steam_client {
+        let _ = crate::steamos::ensure_peerparty_gamepad_shortcut();
     }
 
     // RAII guard: always removes tmpfs Bare KWin Appliance sentinel/drop-ins and reloads
@@ -944,38 +1014,56 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
     unsafe { std::env::remove_var("GAMESCOPE_WAYLAND_DISPLAY") };
 
     // If launched right after KWin before WAYLAND_DISPLAY / DISPLAY was exported into our
-    // unit environment, probe live Wayland and X11 sockets briefly and export them so the
-    // curtain, kscreen-doctor, enumerate_monitors(), and the child session all share them.
-    if wl_disp.is_empty() && x_disp.is_empty() {
+    // unit environment, probe live Wayland and X11 sockets independently and export both so
+    // the curtain, kscreen-doctor, enumerate_monitors(), XWayland focus checks, and Proton/Wine
+    // games all inherit valid display sockets.
+    let mut have_wl = !wl_disp.is_empty();
+    let mut have_x11 = !x_disp.is_empty();
+    if !have_wl || !have_x11 {
         let wait_start = Instant::now();
-        while wait_start.elapsed() < Duration::from_secs(6) {
-            let found_wl = rt_dir.as_deref().and_then(|dir| {
-                fs::read_dir(dir).ok()?.flatten().find_map(|e| {
-                    let name = e.file_name().to_string_lossy().into_owned();
-                    (name.starts_with("wayland-")
-                        && !name.ends_with(".lock")
-                        && std::os::unix::net::UnixStream::connect(e.path()).is_ok())
-                    .then_some(name)
-                })
-            });
-            if let Some(wl) = found_wl {
-                handoff_log(&format!("handoff: discovered live Wayland socket {wl:?} in {}ms", wait_start.elapsed().as_millis()));
-                unsafe { std::env::set_var("WAYLAND_DISPLAY", &wl) };
+        let mut wl_found_at: Option<Instant> = have_wl.then(Instant::now);
+        while wait_start.elapsed() < Duration::from_secs(6) && (!have_wl || !have_x11) {
+            if !have_wl {
+                let found_wl = rt_dir.as_deref().and_then(|dir| {
+                    fs::read_dir(dir).ok()?.flatten().find_map(|e| {
+                        let name = e.file_name().to_string_lossy().into_owned();
+                        (name.starts_with("wayland-")
+                            && !name.ends_with(".lock")
+                            && std::os::unix::net::UnixStream::connect(e.path()).is_ok())
+                        .then_some(name)
+                    })
+                });
+                if let Some(wl) = found_wl {
+                    handoff_log(&format!("handoff: discovered live Wayland socket {wl:?} in {}ms", wait_start.elapsed().as_millis()));
+                    unsafe { std::env::set_var("WAYLAND_DISPLAY", &wl) };
+                    have_wl = true;
+                    wl_found_at = Some(Instant::now());
+                }
+            }
+            if !have_x11 {
+                let found_x11 = fs::read_dir("/tmp/.X11-unix").ok().and_then(|rd| {
+                    rd.flatten().find_map(|e| {
+                        let name = e.file_name().to_string_lossy().into_owned();
+                        let num = name.strip_prefix('X')?;
+                        (!num.is_empty()
+                            && num.bytes().all(|b| b.is_ascii_digit())
+                            && std::os::unix::net::UnixStream::connect(e.path()).is_ok())
+                        .then(|| format!(":{num}"))
+                    })
+                });
+                if let Some(x11) = found_x11 {
+                    handoff_log(&format!("handoff: discovered live X11 display {x11:?} in {}ms", wait_start.elapsed().as_millis()));
+                    unsafe { std::env::set_var("DISPLAY", &x11) };
+                    have_x11 = true;
+                }
+            }
+            if have_wl && have_x11 {
                 break;
             }
-            let found_x11 = fs::read_dir("/tmp/.X11-unix").ok().and_then(|rd| {
-                rd.flatten().find_map(|e| {
-                    let name = e.file_name().to_string_lossy().into_owned();
-                    let num = name.strip_prefix('X')?;
-                    (!num.is_empty()
-                        && num.bytes().all(|b| b.is_ascii_digit())
-                        && std::os::unix::net::UnixStream::connect(e.path()).is_ok())
-                    .then(|| format!(":{num}"))
-                })
-            });
-            if let Some(x11) = found_x11 {
-                handoff_log(&format!("handoff: discovered live X11 display {x11:?} in {}ms", wait_start.elapsed().as_millis()));
-                unsafe { std::env::set_var("DISPLAY", &x11) };
+            if let Some(t_wl) = wl_found_at
+                && t_wl.elapsed() >= Duration::from_secs(2)
+            {
+                handoff_log("handoff: Wayland ready without X11 socket after 2s; proceeding");
                 break;
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -1090,7 +1178,7 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
     drop(launch_curtain);
 
     let mut return_curtain = if ticket.return_to_gaming_mode && can_handoff_to_plasma() {
-        crate::host::wayland_curtain::WaylandCurtain::start(None, Duration::from_secs(8), "return")
+        crate::host::wayland_curtain::WaylandCurtain::start(None, Duration::from_secs(5), "return")
     } else {
         None
     };
@@ -1104,7 +1192,13 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
             Err(e) => handoff_log(&format!("handoff: failed to return to Gaming Mode: {e}")),
         }
     }
-    if !returned_to_gaming_mode {
+    if returned_to_gaming_mode {
+        // Keep the return curtain alive until KWin tears down the Wayland connection (or the
+        // 5s safety cap elapses) so the desktop stays dark through the switch to Gaming Mode.
+        if let Some(c) = return_curtain.as_mut() {
+            c.wait();
+        }
+    } else {
         if let Some(c) = return_curtain.as_mut() {
             c.dismiss();
         }
