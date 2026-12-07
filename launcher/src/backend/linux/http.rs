@@ -1,4 +1,4 @@
-//! HTTPS GET and file downloads for updates (update.rs), through the system's curl: its
+//! HTTPS GET, POST, and file downloads through the system's curl: its
 //! certificates and proxy settings, as WinHTTP's are on Windows. SteamOS and the
 //! common desktop systems have it.
 
@@ -124,4 +124,80 @@ pub fn download_to_file(
         return Err(err_buf.lines().find(|l| !l.trim().is_empty()).unwrap_or("curl failed").trim().to_string());
     }
     Ok(downloaded)
+}
+
+#[cfg(unix)]
+pub fn post(url: &str, headers: &[(&str, &str)], body: &[u8], max: usize) -> Result<Vec<u8>, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::AtomicU64;
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    if !url.starts_with("https://") {
+        return Err("only https".into());
+    }
+    let mut cfg_text = String::new();
+    for (k, v) in headers {
+        if k.contains(['\0', '\r', '\n', '"', '\\']) || v.contains(['\0', '\r', '\n', '"', '\\']) {
+            return Err("invalid header".into());
+        }
+        cfg_text.push_str(&format!("header = \"{k}: {v}\"\n"));
+    }
+    cfg_text.push_str("header = \"Cache-Control: no-cache\"\n");
+
+    // Put headers (including any Authorization bearer token) in a 0600 temp config file
+    // rather than argv so they stay out of `/proc/<pid>/cmdline`.
+    let cfg_path = std::env::temp_dir().join(format!(
+        "peerparty-http-{}-{}.cfg",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    struct Guard(std::path::PathBuf);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _guard = Guard(cfg_path.clone());
+    {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&cfg_path)
+            .map_err(|e| format!("http config: {e}"))?;
+        f.write_all(cfg_text.as_bytes()).map_err(|e| format!("http config: {e}"))?;
+    }
+
+    let mut child = Command::new("curl")
+        .args(["--silent", "--show-error", "--fail", "--proto", "=https", "--max-time", "30"])
+        .arg("--max-filesize")
+        .arg(max.to_string())
+        .arg("--user-agent")
+        .arg(format!("PeerParty/{}", env!("CARGO_PKG_VERSION")))
+        .arg("--config")
+        .arg(&cfg_path)
+        .args(["--request", "POST", "--data-binary", "@-"])
+        .arg("--")
+        .arg(url)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("curl: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        if let Err(e) = stdin.write_all(body) && e.kind() != std::io::ErrorKind::BrokenPipe {
+            let _ = child.wait();
+            return Err(format!("curl stdin: {e}"));
+        }
+    }
+    let out = child.wait_with_output().map_err(|e| format!("curl: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(err.lines().find(|l| !l.trim().is_empty()).unwrap_or("curl failed").trim().to_string());
+    }
+    if out.stdout.len() > max {
+        return Err("the answer is too long".into());
+    }
+    Ok(out.stdout)
 }

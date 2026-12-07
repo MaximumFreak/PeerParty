@@ -17,11 +17,12 @@ pub enum Tab {
     Overlay,
     Library,
     Advanced,
+    Help,
     About,
 }
 
 impl Tab {
-    pub(super) const ALL: [Tab; 5] = [Tab::General, Tab::Overlay, Tab::Library, Tab::Advanced, Tab::About];
+    pub(super) const ALL: [Tab; 6] = [Tab::General, Tab::Overlay, Tab::Library, Tab::Advanced, Tab::Help, Tab::About];
 
     pub fn step(self, d: i32) -> Tab {
         let i = Self::ALL.iter().position(|t| *t == self).unwrap_or(0) as i32;
@@ -34,6 +35,7 @@ impl Tab {
             Tab::Overlay => t!("settings.overlay"),
             Tab::Library => t!("settings.library"),
             Tab::Advanced => t!("settings.advanced"),
+            Tab::Help => t!("settings.help"),
             Tab::About => t!("settings.about"),
         }
     }
@@ -143,6 +145,7 @@ impl App {
                 Tab::Overlay => overlay(ui, &mut self.settings.prefs, &mut self.nav.focus_first, &mut self.nav.recording),
                 Tab::Library => self.library_settings(ui),
                 Tab::Advanced => self.advanced_settings(ui),
+                Tab::Help => self.help_settings(ui),
                 Tab::About => self.about(ui),
             }
             ui.add_space(30.0);
@@ -408,6 +411,192 @@ impl App {
         }
     }
 
+    fn help_settings(&mut self, ui: &mut egui::Ui) {
+        use crate::log_upload::{self, Status};
+
+        let ctx = ui.ctx().clone();
+        let status = log_upload::status();
+        let status_tag: u8 = match &status {
+            None => 0,
+            Some(Status::RequestingCode) => 1,
+            Some(Status::AwaitingAuth { .. }) => 2,
+            Some(Status::Uploading { .. }) => 3,
+            Some(Status::Done { .. }) => 4,
+            Some(Status::Failed(_)) => 5,
+        };
+        let tag_id = egui::Id::new("help_upload_status_tag");
+        let prev_tag: Option<u8> = ctx.data(|d| d.get_temp(tag_id));
+        if prev_tag.is_some_and(|p| p != status_tag) {
+            self.nav.focus_first = true;
+        }
+        ctx.data_mut(|d| d.insert_temp(tag_id, status_tag));
+
+        let mut start_upload = false;
+        let mut cancel_upload = false;
+        let mut open_logs = false;
+        let mut open_url: Option<String> = None;
+        let mut copy_text: Option<(String, &'static str)> = None;
+
+        widgets::card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            widgets::card_title(ui, Icon::Help, theme::ACCENT, t!("help.upload_title"), t!("help.upload_sub"));
+            ui.add(egui::Label::new(RichText::new(t!("help.upload_privacy")).size(12.0).color(TEXT3)).wrap());
+            ui.add_space(8.0);
+
+            match &status {
+                None | Some(Status::Failed(_)) => {
+                    let log_count = log_upload::recent_log_count();
+                    if let Some(Status::Failed(why)) = &status {
+                        widgets::note(ui, Icon::Warning, theme::WARN, why);
+                        ui.add_space(6.0);
+                    }
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 16.0), egui::Sense::hover());
+                        super::fx::dot(ui.painter(), r.center(), 3.6, if log_count > 0 { theme::GOOD } else { TEXT3 });
+                        let summary = if log_count > 0 {
+                            t!("help.upload_ready", n = log_count)
+                        } else {
+                            t!("help.upload_none").to_string()
+                        };
+                        ui.add(egui::Label::new(RichText::new(summary).color(if log_count > 0 { TEXT } else { TEXT2 })).wrap());
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let r = ui
+                            .add_enabled_ui(log_count > 0, |ui| {
+                                widgets::button(ui, Some(Icon::Link), t!("help.upload_button"), Kind::Primary)
+                            })
+                            .inner;
+                        if log_count > 0 {
+                            first_focus(&r, &mut self.nav.focus_first);
+                        }
+                        if r.clicked() {
+                            start_upload = true;
+                        }
+                        let open_r = widgets::button(ui, Some(Icon::Folder), t!("settings.logs_open"), Kind::Secondary);
+                        if log_count == 0 {
+                            first_focus(&open_r, &mut self.nav.focus_first);
+                        }
+                        if open_r.clicked() {
+                            open_logs = true;
+                        }
+                    });
+                }
+                Some(Status::RequestingCode) => {
+                    ui.horizontal(|ui| {
+                        widgets::spinner(ui, 14.0, theme::ACCENT_HI);
+                        ui.add(egui::Label::new(RichText::new(t!("help.upload_connecting")).color(TEXT2)).wrap());
+                    });
+                    ui.add_space(8.0);
+                    let r = widgets::button(ui, Some(Icon::Close), t!("common.cancel"), Kind::Secondary);
+                    first_focus(&r, &mut self.nav.focus_first);
+                    if r.clicked() {
+                        cancel_upload = true;
+                    }
+                }
+                Some(Status::AwaitingAuth { user_code, verification_uri }) => {
+                    ui.add(egui::Label::new(RichText::new(t!("help.upload_scan_auth")).color(TEXT)).wrap());
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        paint_qr(ui, verification_uri, 164.0);
+                        ui.add_space(12.0);
+                        ui.vertical(|ui| {
+                            egui::Frame::new()
+                                .fill(theme::FIELD)
+                                .stroke(egui::Stroke::new(1.0, theme::line()))
+                                .corner_radius(egui::CornerRadius::same(8))
+                                .inner_margin(egui::Margin::symmetric(14, 10))
+                                .show(ui, |ui| {
+                                    ui.label(RichText::new(user_code).font(egui::FontId::monospace(24.0)).strong().color(TEXT));
+                                });
+                            ui.add_space(6.0);
+                            ui.label(RichText::new(verification_uri).size(12.0).color(TEXT2));
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                widgets::spinner(ui, 14.0, theme::ACCENT_HI);
+                                ui.add(egui::Label::new(RichText::new(t!("help.upload_waiting")).color(TEXT2)).wrap());
+                            });
+                            ui.add_space(8.0);
+                            ui.horizontal_wrapped(|ui| {
+                                let r = widgets::button(ui, Some(Icon::Open), t!("help.upload_open_github"), Kind::Primary);
+                                first_focus(&r, &mut self.nav.focus_first);
+                                if r.clicked() {
+                                    open_url = Some(verification_uri.clone());
+                                }
+                                if widgets::button(ui, Some(Icon::Copy), t!("help.upload_copy_code"), Kind::Secondary).clicked() {
+                                    copy_text = Some((user_code.clone(), t!("help.upload_code_copied")));
+                                }
+                                if widgets::button(ui, Some(Icon::Close), t!("common.cancel"), Kind::Ghost).clicked() {
+                                    cancel_upload = true;
+                                }
+                            });
+                        });
+                    });
+                }
+                Some(Status::Uploading { file_count }) => {
+                    ui.horizontal(|ui| {
+                        widgets::spinner(ui, 14.0, theme::ACCENT_HI);
+                        ui.add(egui::Label::new(RichText::new(t!("help.upload_sending", n = *file_count)).color(TEXT2)).wrap());
+                    });
+                }
+                Some(Status::Done { gist_url, issue_url, file_count }) => {
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 16.0), egui::Sense::hover());
+                        super::fx::dot(ui.painter(), r.center(), 3.6, theme::GOOD);
+                        ui.add(egui::Label::new(RichText::new(t!("help.upload_done", n = *file_count)).color(TEXT)).wrap());
+                    });
+                    ui.add_space(6.0);
+                    ui.add(egui::Label::new(RichText::new(t!("help.upload_scan_issue")).size(12.5).color(TEXT2)).wrap());
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        paint_qr(ui, issue_url, 184.0);
+                        ui.add_space(12.0);
+                        ui.vertical(|ui| {
+                            ui.add(egui::Label::new(RichText::new(gist_url).size(12.0).color(TEXT3)).wrap());
+                            ui.add_space(8.0);
+                            ui.horizontal_wrapped(|ui| {
+                                let r = widgets::button(ui, Some(Icon::Open), t!("help.upload_open_issue"), Kind::Primary);
+                                first_focus(&r, &mut self.nav.focus_first);
+                                if r.clicked() {
+                                    open_url = Some(issue_url.clone());
+                                }
+                                if widgets::button(ui, Some(Icon::Link), t!("help.upload_open_gist"), Kind::Secondary).clicked() {
+                                    open_url = Some(gist_url.clone());
+                                }
+                                if widgets::button(ui, Some(Icon::Copy), t!("help.upload_copy_link"), Kind::Secondary).clicked() {
+                                    copy_text = Some((gist_url.clone(), t!("help.upload_link_copied")));
+                                }
+                                if widgets::button(ui, Some(Icon::Refresh), t!("help.upload_again"), Kind::Ghost).clicked() {
+                                    start_upload = true;
+                                }
+                            });
+                        });
+                    });
+                }
+            }
+        });
+
+        if start_upload {
+            let c = ctx.clone();
+            log_upload::start_in_background(move || c.request_repaint());
+        }
+        if cancel_upload {
+            log_upload::cancel();
+        }
+        if open_logs {
+            let dir = crate::platform::logs_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            crate::platform::reveal(&dir);
+        }
+        if let Some(url) = open_url {
+            crate::platform::open_url(&url);
+        }
+        if let Some((text, msg)) = copy_text {
+            ctx.copy_text(text);
+            self.say(msg, true);
+        }
+    }
+
     fn about(&mut self, ui: &mut egui::Ui) {
         let mut data = false;
         let mut portable = None;
@@ -472,6 +661,30 @@ impl App {
             },
             Err(SwitchError::InUse(program)) => self.say(t!("settings.portable_in_use", program = program), false),
             Err(SwitchError::Failed(dir, error)) => self.say(t!("settings.portable_failed", folder = dir.display(), error = error), false),
+        }
+    }
+}
+
+/// Paints a crisp QR code with a standard 4-module white quiet zone.
+fn paint_qr(ui: &mut egui::Ui, text: &str, target_size: f32) {
+    let Some(qr) = crate::qr::QrCode::encode(text.as_bytes()) else {
+        return;
+    };
+    let n = qr.size();
+    let q = 4usize;
+    let total = n + q * 2;
+    let cell = (target_size / total as f32).floor().max(2.0);
+    let side = cell * total as f32;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, egui::CornerRadius::same(4), egui::Color32::WHITE);
+    for y in 0..n {
+        for x in 0..n {
+            if qr.get(x, y) {
+                let min = rect.min + egui::vec2((x + q) as f32 * cell, (y + q) as f32 * cell);
+                let cell_rect = egui::Rect::from_min_size(min, egui::vec2(cell, cell));
+                p.rect_filled(cell_rect, egui::CornerRadius::ZERO, egui::Color32::BLACK);
+            }
         }
     }
 }

@@ -557,7 +557,7 @@ fn window_renders() {
     let mut tex = Textures::default();
     let mut frame = eframe::Frame::_new_kittest();
     let mut t = 0.0;
-    let scenes: [(&str, &dyn Fn(&mut App)); 16] = [
+    let scenes: [(&str, &dyn Fn(&mut App)); 17] = [
         ("library", &|a: &mut App| a.lib.selected = None),
         ("game", &|a: &mut App| a.lib.selected = Some(store::key_of(&a.lib.entries[3].exe))),
         ("together", &|a: &mut App| a.open_view(View::Together, false)),
@@ -623,6 +623,10 @@ fn window_renders() {
             a.open_view(View::Settings, false);
             a.settings_tab = settings::Tab::About;
             crate::update::preview();
+        }),
+        ("settings-help", &|a: &mut App| {
+            a.open_view(View::Settings, false);
+            a.settings_tab = settings::Tab::Help;
         }),
     ];
     for (name, set) in scenes {
