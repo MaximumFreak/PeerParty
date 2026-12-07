@@ -142,21 +142,20 @@ for example when PeerParty couldn't attach to it). PowerShell doesn't wait for G
 
 ### Updates
 
-Once a day the window asks GitHub whether a newer PeerParty is out (Settings > About >
-Updates, where "Check for updates every day" turns it off and "Check now" asks at once).
-Nothing downloads or installs by itself. **Download** opens the new `peerparty.exe` in
-your browser, which scans and saves it like any download; the window finds it in your
-Downloads folder ("Saved it somewhere else…" if you put it elsewhere) and checks it is the
-release's file: a program with the size and SHA-256 GitHub publishes for it (read from
-GitHub's releases API over HTTPS). For a release GitHub has no SHA-256 for, a plain
-checksum file published beside the exe (`peerparty.exe.sha256`) is used instead; with
+On startup (and once a day while open) the window asks GitHub whether a newer PeerParty is
+out (Settings > About > Updates, where "Check for updates" turns it off and "Check now"
+asks at once). When a newer version is available, an update prompt appears in the
+launcher. Nothing downloads or installs by itself. **Update and restart** downloads the
+release's platform asset (`peerparty.exe` on Windows, `PeerParty-x86_64.AppImage` on
+Linux) directly inside PeerParty over HTTPS (without opening a web browser) and checks
+that it matches the magic header, size, and SHA-256 GitHub publishes for it. For a
+release GitHub has no SHA-256 for, a plain checksum file published beside the asset
+(`peerparty.exe.sha256` / `PeerParty-x86_64.AppImage.sha256`) is used instead; with
 neither, the window says it can't check the download and offers only the release page.
-Nothing is signed. **Install and
-restart** renames the running exe to `peerparty.exe.old`, copies the new one into its
-place and starts it; any step that fails puts the old one back. It waits until no game
-runs through PeerParty. PeerParty never downloads a program itself, and runs no scripts
-to update. A copy that came with another app's add-on only says that a newer version is
-out: update the add-on to get it.
+Nothing is signed. Once verified, PeerParty swaps the new binary into place (renaming the
+running one to `.old`) and restarts; any step that fails puts the old one back. It waits
+until no game runs through PeerParty and runs no scripts to update. A copy that came with
+another app's add-on only says that a newer version is out: update the add-on to get it.
 
 ### From a prompt
 

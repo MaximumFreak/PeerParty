@@ -217,26 +217,6 @@ fn lock(path: &Path) -> Option<bool> {
     if busy { Some(false) } else { None }
 }
 
-/// Where browsers save downloads: `XDG_DOWNLOAD_DIR` from `user-dirs.dirs`, else
-/// `~/Downloads`.
-pub fn downloads_dir() -> Option<PathBuf> {
-    let home = home()?;
-    let dirs = xdg_dir("XDG_CONFIG_HOME", ".config").and_then(|c| std::fs::read_to_string(c.join("user-dirs.dirs")).ok()).unwrap_or_default();
-    Some(user_dir(&dirs, "XDG_DOWNLOAD_DIR", &home).unwrap_or_else(|| home.join("Downloads")))
-}
-
-/// One folder from `user-dirs.dirs` (`XDG_DOWNLOAD_DIR="$HOME/Downloads"`).
-fn user_dir(text: &str, key: &str, home: &Path) -> Option<PathBuf> {
-    text.lines().find_map(|l| {
-        let v = l.trim().strip_prefix(key)?.trim_start().strip_prefix('=')?.trim().trim_matches('"');
-        let p = match v.strip_prefix("$HOME") {
-            Some(rest) => home.join(rest.trim_start_matches('/')),
-            None => PathBuf::from(v),
-        };
-        p.is_absolute().then_some(p)
-    })
-}
-
 /// How many other processes run the program `exe`.
 pub fn copies_running(exe: &Path) -> usize {
     let me = std::process::id();
@@ -386,16 +366,6 @@ fn install_desktop_entry_in(data_home: &Path, exe: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_download_folder_comes_from_user_dirs() {
-        let home = Path::new("/home/player");
-        let text = "# written by xdg-user-dirs-update\nXDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_DOWNLOAD_DIR=\"$HOME/Downloads/Web\"\n";
-        assert_eq!(user_dir(text, "XDG_DOWNLOAD_DIR", home), Some(PathBuf::from("/home/player/Downloads/Web")));
-        assert_eq!(user_dir("XDG_DOWNLOAD_DIR=\"/data/dl\"", "XDG_DOWNLOAD_DIR", home), Some(PathBuf::from("/data/dl")));
-        assert_eq!(user_dir("XDG_DOWNLOAD_DIR=\"relative\"", "XDG_DOWNLOAD_DIR", home), None);
-        assert_eq!(user_dir("", "XDG_DOWNLOAD_DIR", home), None);
-    }
 
     #[test]
     fn this_process_and_the_clock() {

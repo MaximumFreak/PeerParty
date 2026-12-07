@@ -418,22 +418,6 @@ pub fn logs_dir() -> PathBuf {
     std::env::temp_dir().join("peerparty").join("logs")
 }
 
-/// Where browsers save downloads: the user's Downloads folder.
-pub fn downloads_dir() -> Option<PathBuf> {
-    use windows_sys::Win32::System::Com::CoTaskMemFree;
-    use windows_sys::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath};
-    let mut p = ptr::null_mut();
-    let hr = unsafe { SHGetKnownFolderPath(&FOLDERID_Downloads, 0, ptr::null_mut(), &mut p) };
-    let dir = if hr == 0 && !p.is_null() {
-        let len = (0..).take_while(|&i| unsafe { *p.add(i) } != 0).count();
-        Some(PathBuf::from(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, len) })))
-    } else {
-        std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Downloads"))
-    };
-    unsafe { CoTaskMemFree(p as _) };
-    dir
-}
-
 /// How many other processes run the program `exe` (by its full path, case ignored).
 pub fn copies_running(exe: &Path) -> usize {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};

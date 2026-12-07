@@ -938,9 +938,17 @@ struct SystemChecks {
     steam_ids: HashMap<PathBuf, SteamIdState>,
     /// The real window, not a test's or a preview's: it may ask GitHub for updates.
     live: bool,
+    /// Whether the startup update check has already run during this launch.
+    startup_update_checked: bool,
     /// The newer version already announced.
     update_told: Option<String>,
-    /// Tracks whether an async update check/wait was running on the previous embedded step
+    /// The newer version whose startup update modal was dismissed for this session.
+    update_modal_dismissed: Option<String>,
+    /// Whether the update modal has already claimed initial focus on open.
+    update_modal_focused: bool,
+    /// Install and restart automatically as soon as the in-flight download verifies.
+    update_auto_install: bool,
+    /// Tracks whether an async update check/download was running on the previous embedded step
     /// so the completion frame always triggers a redraw.
     update_was_busy: bool,
 }
@@ -954,7 +962,11 @@ impl SystemChecks {
             inviting: None,
             steam_ids: HashMap::new(),
             live,
+            startup_update_checked: false,
             update_told: None,
+            update_modal_dismissed: None,
+            update_modal_focused: false,
+            update_auto_install: false,
             update_was_busy: false,
         }
     }

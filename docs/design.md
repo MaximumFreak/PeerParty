@@ -876,29 +876,33 @@ and apply however a game is started.
 
 ## Updates (`launcher/src/update.rs`, `core/src/release.rs`)
 
-Made to give antivirus heuristics nothing to object to, and to need no signing key. The
-window asks GitHub's API for the latest release once a day over WinHTTP (Windows' own
-HTTP client, its proxy settings and certificate checks); the setting is `check_updates`
+Needs no signing key and never opens a web browser (essential on SteamOS Game Mode and
+cleaner on Windows). On startup (and once a day while open) the window asks GitHub's API
+for the latest release on the selected channel over WinHTTP on Windows or `curl` on Linux
+(using the system's proxy settings and certificate checks); the setting is `check_updates`
 in ui.json. What a download must be comes from that HTTPS answer: the `digest`
-(`sha256:...`) and `size` GitHub gives for the `peerparty.exe` asset. A release without a
-digest falls back to a plain checksum file among its assets (`peerparty.exe.sha256`,
-`peerparty-release.txt` or `SHA256SUMS`; sha256sum's form or `sha256 <hex>` lines, read
-by `core/src/release.rs`), fetched from github.com over HTTPS. With neither, the new
-version is announced, the window says it can't check a download, and only the release
-page is offered. Asset addresses must be on github.com. Nothing is signed: the check is
-that the file is the one published in the project's GitHub release, as GitHub reports
-it.
+(`sha256:...`) and `size` GitHub gives for the platform asset (`peerparty.exe` on Windows,
+`PeerParty-x86_64.AppImage` on Linux). A release without a digest falls back to a plain
+checksum file among its assets (`peerparty.exe.sha256`, `PeerParty-x86_64.AppImage.sha256`,
+`peerparty-release.txt` or `SHA256SUMS`; sha256sum's form or `sha256 <hex>` lines, read by
+`core/src/release.rs`), fetched from github.com over HTTPS. With neither, the new version
+is announced, the window says it can't check a download, and only the release page is
+offered. Asset addresses must be on github.com. Nothing is signed: the check is that the
+file is the one published in the project's GitHub release, as GitHub reports it.
 
-- The exe is never downloaded by PeerParty: the browser does it (an app that downloads
-  and starts programs looks like a downloader to antivirus heuristics). The window
-  watches the Downloads folder for 30 minutes (`peerparty*.exe` of the release's size),
-  or takes a file the player picks, and accepts it only if it is a program (`MZ`) with
-  the release's SHA-256 and size.
-- Install: only with no other peerparty.exe running from the same file (no game), on
-  the player's click. Rename the running exe to `.old`, copy the file in, check the copy
-  again, start it with `--updated`; any failure renames the old one back. The new
-  process deletes `.old` (retrying while the old window closes; a later start retries).
-- In another app's add-on folder (an `extension.yaml` beside the exe) the window only
+- When a newer installable version is found on startup (and no game or other modal is
+  open), a centered update modal prompts the player right away.
+- Direct in-app download: clicking **Update and restart** streams the asset over HTTPS
+  directly into a temporary staging file via WinHTTP (Windows, HTTPS→HTTPS redirects only)
+  or `curl` (Linux, `--proto =https`), showing live progress and supporting cancellation,
+  and accepts it only if it has the right magic header (`MZ` / `\x7fELF`), size, and
+  SHA-256.
+- Install: only with no other copy running from the same binary (no game), automatically
+  after a user-initiated download verifies (or on the player's click if games were
+  running). Rename the running binary to `.old`, copy/stage the new one in, check it
+  again, start it with `--updated`; any failure renames the old one back. The new process
+  deletes `.old` (retrying while the old window closes; a later start retries).
+- In another app's add-on folder (an `extension.yaml` beside the binary) the window only
   says to update the add-on, which ships its own copy.
 - No scripts, PowerShell or installers run, and the exe isn't code-signed (an
   Authenticode certificate would be a later option against SmartScreen).
