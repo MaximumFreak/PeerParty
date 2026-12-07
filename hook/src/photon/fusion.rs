@@ -730,11 +730,11 @@ impl Plugin {
                     self.host = Some(sender);
                     self.host_left = None;
                 }
-                // Fusion 2.1 takes every peer's own PlayerRef from its Join confirmation
-                // (the host's too), and its host places each client's connection by the
-                // player the plugin mapped to its unique id: those peers are answered in
-                // their own protocol, with a player each.
-                let modern = shared_v.fusion >= (2, 1, 0);
+                // Fusion protocol 8+ (late 2.0.x and 2.1+) takes every peer's own PlayerRef
+                // from its Join confirmation (the host's too), and its host places each
+                // client's connection by the player the plugin mapped to its unique id:
+                // those peers are answered in their own protocol, with a player each.
+                let modern = shared_v.protocol >= 8;
                 let v = if modern { shared_v } else { v };
                 let player = modern.then(|| self.player_for(sender, shared_v));
                 self.peers.insert(sender, Peer { server, unique_id: id, version: v, started: false, reflexive: None, wants_host_info: false, player });
@@ -1296,12 +1296,25 @@ mod tests {
         let out = p.handle(4, &join21(PEER_CLIENT, CLIENT_SERVER), || [4; 8], &mut log);
         assert!(matches!(bodies(&out, 4)[0], Body::Join { kind: 2, player_ref: 3, player_counter: 3, .. }));
         assert!(matches!(bodies(&out, 1)[..], [Body::PlayerRefMapping { actor: 4, player_ref: 3, .. }]));
-        // Fusion 2.0 Host mode is answered as before (protocol 6, no players).
+        // Fusion 2.0 protocol 6 Host mode is answered as before (protocol 6, no players).
         let mut old = Plugin::default();
         let out = old.handle(1, &join(PEER_SERVER, CLIENT_SERVER), || [1; 8], &mut log);
         let m: Vec<Message> = out.iter().flat_map(|(_, d)| decode(d)).collect();
         assert_eq!(m[0].version.protocol, 6);
         assert!(matches!(m[0].body, Body::Join { player_ref: -1, .. }));
+        // Fusion 2.0 protocol 10 Host mode also gets players (starting at 0) and mappings.
+        let v10 = Version { protocol: 10, fusion: (2, 0, 11) };
+        let join10 = |peer_mode| {
+            encode(&Message::new(v10, Body::Join { kind: 1, game_mode: CLIENT_SERVER, peer_mode, requests: 0, unique_id: None, player_ref: 0, player_counter: 0 }))
+        };
+        let mut p10 = Plugin::default();
+        let out = p10.handle(1, &join10(PEER_SERVER), || [1; 8], &mut log);
+        let m: Vec<Message> = out.iter().filter(|(a, _)| *a == 1).flat_map(|(_, d)| decode(d)).collect();
+        assert_eq!(m[0].version.protocol, 10);
+        assert!(matches!(m[0].body, Body::Join { kind: 2, player_ref: 0, .. }), "{:?}", m[0]);
+        let out = p10.handle(2, &join10(PEER_CLIENT), || [2; 8], &mut log);
+        assert!(matches!(bodies(&out, 2)[0], Body::Join { kind: 2, player_ref: 1, .. }));
+        assert!(matches!(bodies(&out, 1)[..], [Body::PlayerRefMapping { actor: 2, player_ref: 1, .. }]));
     }
 
     #[test]

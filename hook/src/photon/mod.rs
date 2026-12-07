@@ -126,6 +126,25 @@ pub fn gave(ip: Ipv4Addr) -> bool {
     ANY_GIVEN.load(std::sync::atomic::Ordering::Relaxed) && crate::sys::lock(&GIVEN).contains(&ip)
 }
 
+/// Whether `dest` is a Photon server endpoint (UDP, TCP, `ws://`, or `wss://`) at an
+/// address PeerParty's Photon layer gave out. Those ports are served by PeerParty's own
+/// `0.0.0.0` sockets (or local HTTPS terminator for `wss://`), not by a game socket
+/// bound to a `vlan` slot's backing IP, so `vlan` lets them pass through to `ipfwd`.
+pub fn is_server_target(dest: std::net::SocketAddrV4, is_udp: bool) -> bool {
+    if !gave(*dest.ip()) {
+        return false;
+    }
+    let port = dest.port();
+    if is_udp {
+        server::PORTS.iter().flatten().any(|&p| p == port)
+    } else {
+        server::TCP_PORTS.contains(&port)
+            || server::WS_PORTS.contains(&port)
+            || port == server::WS_NAME_PORT_OLD
+            || wss::PORTS.contains(&port)
+    }
+}
+
 /// The room this PC's own game is in on PeerParty's Photon servers, and its actor
 /// number there (None when it's in none). Photon has no invites: the overlay says how
 /// players join it instead.
@@ -137,9 +156,12 @@ pub fn local_room() -> Option<String> {
 }
 
 /// Whether a client is this PC's own game: from loopback, and not another PC's
-/// traffic the forwarder delivers from there.
+/// traffic the forwarder delivers from there or another split-screen copy's virtual LAN
+/// backing address.
 pub(crate) fn from_this_pc(addr: SocketAddr) -> bool {
-    addr.ip().is_loopback() && crate::net::ipfwd::forwarded_peer(addr).is_none()
+    addr.ip().is_loopback()
+        && crate::net::ipfwd::forwarded_peer(addr).is_none()
+        && crate::net::vlan::other_slot_peer_for_backing(addr.ip()).is_none()
 }
 
 /// A client from this PC (loopback) joined `room` as actor `nr` (server.rs).
@@ -179,11 +201,15 @@ pub struct RoomView {
     pub members: Vec<PeerId>,
 }
 
-/// The player behind a client address on our servers: this PC (loopback), an internet
-/// player (through the forwarder), or a LAN peer by its address.
+/// The player behind a client address on our servers: this PC (loopback), another
+/// split-screen copy's virtual LAN backing address, an internet player (through the
+/// forwarder), or a LAN peer by its address.
 fn peer_at(lan: &peerparty_core::Lan, addr: SocketAddr) -> Option<PeerId> {
-    // First: the forwarder's deliveries come from loopback too.
+    // First: the forwarder's deliveries and other split-screen slots come from loopback too.
     if let Some(p) = crate::net::ipfwd::forwarded_peer(addr) {
+        return Some(p);
+    }
+    if let Some(p) = crate::net::vlan::other_slot_peer_for_backing(addr.ip()) {
         return Some(p);
     }
     if addr.ip().is_loopback() {
@@ -307,17 +333,19 @@ struct Candidate {
 type Chosen = (PeerId, IpAddr, String, bool);
 
 /// The host to use: a LAN host if there is one, else (only while the typed-IP forwarder
-/// runs, which is what makes a stand-in lead somewhere) an internet host at its stand-in,
+/// runs, which is what makes a synthetic peer address lead somewhere) an internet host,
 /// a room player's before a public player's: a stranger never becomes the server for
 /// friends who have one of their own. The lowest peer id within each, which everyone
-/// who sees them alike agrees on. While the forwarder runs a LAN host is reached at its
-/// stand-in too, over the PeerParty connection: its firewall may refuse a connection to
-/// its Photon ports from another PC (a network set to Public), never that one.
+/// who sees them alike agrees on. While the forwarder runs, both LAN and internet hosts
+/// are reached at their RFC 1918 virtual LAN address (`10.240.0.0/12`) through `ipfwd`:
+/// `vlan` passes Photon server endpoints through to `ipfwd` so PeerParty's `0.0.0.0`
+/// Photon sockets work identically across split-screen and remote peers, and third-party
+/// Winsock filters that only permit private LAN ranges never block them.
 fn pick_host(hosts: Vec<Candidate>, forwarding: bool) -> Option<Chosen> {
     let lan = hosts
         .iter()
         .filter_map(|c| {
-            let ip = if forwarding { IpAddr::V4(peerparty_core::fwd::Forwarder::address_of(c.id)) } else { c.direct? };
+            let ip = if forwarding { IpAddr::V4(peerparty_core::fwd::Forwarder::vlan_address_of(c.id)) } else { c.direct? };
             c.direct.map(|_| (c.id, ip, c.name.clone(), false))
         })
         .min_by_key(|h| h.0);
@@ -329,7 +357,9 @@ fn pick_host(hosts: Vec<Candidate>, forwarding: bool) -> Option<Chosen> {
             .iter()
             .filter(|c| c.direct.is_none())
             .filter_map(|c| match c.shown {
-                Some(IpAddr::V4(v4)) if peerparty_core::fwd::is_stand_in(v4) => Some((c.id, IpAddr::V4(v4), c.name.clone(), c.public)),
+                Some(IpAddr::V4(v4)) if peerparty_core::fwd::is_routable(v4) => {
+                    Some((c.id, IpAddr::V4(peerparty_core::fwd::Forwarder::vlan_address_of(c.id)), c.name.clone(), c.public))
+                }
                 _ => None,
             })
             .min_by_key(|h| (h.3, h.0))
@@ -421,16 +451,19 @@ fn own_ip() -> Ipv4Addr {
 /// The address of this PC that a client at `client` reaches.
 fn advertise(client: SocketAddr) -> String {
     let me = crate::net::lan().map(|l| l.me());
-    advertise_for(client, crate::net::ipfwd::forwarded_peer(client).and(me))
+    let remote = crate::net::ipfwd::forwarded_peer(client).is_some()
+        || crate::net::vlan::other_slot_peer_for_backing(client.ip()).is_some();
+    advertise_for(client, remote.then_some(()).and(me))
 }
 
-/// `forwarded_for` is our own id when the client is an internet peer coming through the
-/// forwarder: it reaches us at our stand-in, the same address on every PC. Otherwise
-/// loopback for this PC, else the local address the OS routes to the client on (no
-/// packet is sent).
+/// `forwarded_for` is our own id when the client is another peer coming through the
+/// forwarder or another local split-screen slot coming through virtual LAN: it reaches
+/// us at our RFC 1918 virtual LAN address (`10.240.0.0/12`), the same address on every
+/// PC. Otherwise loopback for this PC, else the local address the OS routes to the
+/// client on (no packet is sent).
 fn advertise_for(client: SocketAddr, forwarded_for: Option<PeerId>) -> String {
     if let Some(me) = forwarded_for {
-        return peerparty_core::fwd::Forwarder::address_of(me).to_string();
+        return peerparty_core::fwd::Forwarder::vlan_address_of(me).to_string();
     }
     let client = client.ip();
     if client.is_loopback() {
@@ -465,36 +498,54 @@ mod glue_tests {
     }
 
     #[test]
-    fn internet_clients_get_our_stand_in() {
+    fn internet_clients_get_our_vlan_address() {
         let me = PeerId::random();
         let shown = advertise_for((Ipv4Addr::LOCALHOST, 50000).into(), Some(me));
-        assert_eq!(shown, peerparty_core::fwd::Forwarder::address_of(me).to_string());
-        assert!(peerparty_core::fwd::is_stand_in(shown.parse().unwrap()));
+        assert_eq!(shown, peerparty_core::fwd::Forwarder::vlan_address_of(me).to_string());
+        assert!(peerparty_core::fwd::is_vlan_ip(shown.parse().unwrap()));
         assert_eq!(advertise_for((Ipv4Addr::LOCALHOST, 50000).into(), None), "127.0.0.1");
     }
 
     #[test]
-    fn hosts_on_the_lan_win_then_internet_ones_at_their_stand_in() {
+    fn hosts_on_the_lan_win_then_internet_ones_at_their_vlan_address() {
         let mut ids = [PeerId::random(), PeerId::random(), PeerId::random()];
         ids.sort();
-        let at = |id| IpAddr::V4(peerparty_core::fwd::Forwarder::address_of(id));
+        let at_stand_in = |id| IpAddr::V4(peerparty_core::fwd::Forwarder::address_of(id));
+        let at_vlan = |id| IpAddr::V4(peerparty_core::fwd::Forwarder::vlan_address_of(id));
         let lan_host = Candidate { id: ids[2], name: "lan".into(), direct: Some("192.168.1.9".parse().unwrap()), shown: Some("192.168.1.9".parse().unwrap()), public: false };
-        let far = |id, name: &str| Candidate { id, name: name.into(), direct: None, shown: Some(at(id)), public: false };
+        let far = |id, name: &str| Candidate { id, name: name.into(), direct: None, shown: Some(at_stand_in(id)), public: false };
         let hosts = vec![far(ids[0], "far0"), far(ids[1], "far1"), lan_host.clone()];
         assert_eq!(pick_host(hosts.clone(), true).map(|h| h.2), Some("lan".into()));
-        // Reached over the PeerParty connection while the forwarder runs, else directly.
-        assert_eq!(pick_host(hosts.clone(), true).map(|h| h.1), Some(at(ids[2])));
+        // Reached at its RFC 1918 virtual LAN address while the forwarder runs, else directly.
+        assert_eq!(pick_host(hosts.clone(), true).map(|h| h.1), Some(at_vlan(ids[2])));
         assert_eq!(pick_host(hosts.clone(), false).map(|h| h.1), Some("192.168.1.9".parse().unwrap()));
         let only_far = vec![far(ids[1], "far1"), far(ids[0], "far0")];
-        assert_eq!(pick_host(only_far.clone(), true), Some((ids[0], at(ids[0]), "far0".into(), false)));
+        assert_eq!(pick_host(only_far.clone(), true), Some((ids[0], at_vlan(ids[0]), "far0".into(), false)));
         assert_eq!(pick_host(only_far, false), None);
-        // A peer whose address isn't a stand-in (nothing forwards to it) is never picked.
+        // A peer whose address isn't routable (nothing forwards to it) is never picked.
         let odd = Candidate { id: ids[0], name: "odd".into(), direct: None, shown: Some("203.0.113.5".parse().unwrap()), public: false };
         assert_eq!(pick_host(vec![odd], true), None);
         // A public player with the lowest id doesn't beat a room player who hosts; alone,
         // it's the host (and said to be public, so ours isn't given up for it).
         let stranger = Candidate { public: true, ..far(ids[0], "stranger") };
         assert_eq!(pick_host(vec![stranger.clone(), far(ids[1], "friend")], true).map(|h| h.2), Some("friend".into()));
-        assert_eq!(pick_host(vec![stranger], true), Some((ids[0], at(ids[0]), "stranger".into(), true)));
+        assert_eq!(pick_host(vec![stranger], true), Some((ids[0], at_vlan(ids[0]), "stranger".into(), true)));
+    }
+
+    #[test]
+    fn server_target_matches_given_photon_ports_only() {
+        let ip = Ipv4Addr::new(10, 240, 12, 34);
+        assert!(!is_server_target(std::net::SocketAddrV4::new(ip, 27000), true));
+        note_given(ip);
+        for p in [5058, 5055, 5056, 27000, 27001, 27002] {
+            assert!(is_server_target(std::net::SocketAddrV4::new(ip, p), true), "udp {p}");
+            assert!(!is_server_target(std::net::SocketAddrV4::new(ip, p), false), "tcp {p}");
+        }
+        for p in [4533, 4530, 4531, 9093, 9090, 9091, 80, 443, 19093, 19090, 19091] {
+            assert!(is_server_target(std::net::SocketAddrV4::new(ip, p), false), "tcp {p}");
+            assert!(!is_server_target(std::net::SocketAddrV4::new(ip, p), true), "udp {p}");
+        }
+        assert!(!is_server_target(std::net::SocketAddrV4::new(ip, 7777), true));
+        assert!(!is_server_target(std::net::SocketAddrV4::new(ip, 7777), false));
     }
 }

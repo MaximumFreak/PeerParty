@@ -198,7 +198,14 @@ pub unsafe fn rewrite_connect(s: usize, to: *const u8, len: i32, is_udp: bool) -
 
     // 1. Virtual LAN address (`10.240.0.0/12`): check local `VlanBoard` first (direct
     //    kernel loopback). If not a local slot, fall through to `ipfwd` for remote peers!
+    //    Photon server endpoints (UDP, TCP, `ws://`, `wss://`) must pass through to
+    //    `ipfwd` because PeerParty's Photon sockets bind `0.0.0.0` (not `127.100.0.x`),
+    //    and `wss://` must terminate on this process's local HTTPS server.
     if fwd::is_vlan_ip(ip) {
+        if crate::photon::is_server_target(dest, is_udp) {
+            unsafe { flush_deferred_tcp_external(s) };
+            return ConnectAction::Pass;
+        }
         mark_lan_wanted();
         let backing = if ip == st.virtual_ip {
             Some(st.backing_ip)
@@ -393,8 +400,12 @@ pub(super) unsafe fn plan_udp_send_in(st: &State, s: usize, to: *const u8, len: 
         return UdpSendAction::FanOut { targets, v6, local_port, dest };
     }
 
-    // 2. Virtual LAN address (`10.240.0.0/12`): check local slots first; if remote, Pass to `ipfwd`.
+    // 2. Virtual LAN address (`10.240.0.0/12`): check local slots first; if remote (or
+    //    a PeerParty Photon server endpoint), Pass to `ipfwd`.
     if fwd::is_vlan_ip(ip) {
+        if crate::photon::is_server_target(dest, true) {
+            return UdpSendAction::Pass;
+        }
         mark_lan_wanted();
         let target = if ip == st.virtual_ip {
             Some((st.slot as usize, st.backing_ip))

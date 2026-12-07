@@ -439,6 +439,25 @@ pub fn vlan_ip_for_peer(peer: PeerId) -> Option<Ipv4Addr> {
     vlan_ip_for_peer_in(state()?, peer)
 }
 
+/// Resolves another local split-screen slot's kernel backing IP (`127.100.0.<slot+1>`)
+/// to its `PeerId` (returns `None` for our own slot or non-backing addresses).
+pub fn other_slot_peer_for_backing(ip: std::net::IpAddr) -> Option<PeerId> {
+    let v4 = match ip {
+        std::net::IpAddr::V4(v4) => v4,
+        std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped()?,
+    };
+    let slot = slot_of_backing(v4)?;
+    let st = state()?;
+    if slot == st.slot as usize {
+        return None;
+    }
+    snapshot_board(st, false)
+        .into_iter()
+        .find(|e| e.slot == slot)
+        .or_else(|| snapshot_board(st, true).into_iter().find(|e| e.slot == slot))
+        .map(|e| e.peer_id)
+}
+
 pub fn lan_wanted() -> bool {
     LAN_WANTED.load(Ordering::Relaxed)
 }

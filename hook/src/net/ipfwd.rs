@@ -47,11 +47,17 @@ type GetAcceptExSockaddrs =
 
 static CONNECT: OnceLock<GenericDetour<Connect>> = OnceLock::new();
 static WSACONNECT: OnceLock<GenericDetour<WsaConnect>> = OnceLock::new();
+static CONNECT_PROLOGUE: OnceLock<[u8; 14]> = OnceLock::new();
 
 /// Whether PeerParty itself has hooked Winsock's connect (net.rs tells its own patch from
 /// another module's).
 pub fn hooks_connect() -> bool {
     CONNECT.get().is_some()
+}
+
+/// The first 14 bytes of Winsock's `connect` right after PeerParty armed its detour.
+pub fn connect_prologue() -> Option<[u8; 14]> {
+    CONNECT_PROLOGUE.get().copied()
 }
 static SENDTO: OnceLock<GenericDetour<SendTo>> = OnceLock::new();
 static WSASENDTO: OnceLock<GenericDetour<WsaSendTo>> = OnceLock::new();
@@ -561,7 +567,15 @@ pub fn attach_winsock(exports: &[Export]) -> usize {
         return 0;
     }
     let mut n = 0;
-    n += hook_one(exports, "connect", |a| arm(&CONNECT, unsafe { std::mem::transmute::<*const (), Connect>(a) }, detour_connect, "connect"));
+    n += hook_one(exports, "connect", |a| {
+        let ok = arm(&CONNECT, unsafe { std::mem::transmute::<*const (), Connect>(a) }, detour_connect, "connect");
+        if ok {
+            let mut bytes = [0u8; 14];
+            unsafe { std::ptr::copy_nonoverlapping(a as *const u8, bytes.as_mut_ptr(), bytes.len()) };
+            let _ = CONNECT_PROLOGUE.set(bytes);
+        }
+        ok
+    });
     n += hook_one(exports, "WSAConnect", |a| {
         arm(&WSACONNECT, unsafe { std::mem::transmute::<*const (), WsaConnect>(a) }, detour_wsaconnect, "WSAConnect")
     });
@@ -1055,19 +1069,61 @@ unsafe fn plan_connect_with(
     }
 }
 
+/// Logs stand-in / Photon connect fallthroughs or unexpected failures while preserving
+/// the thread's Winsock last error.
+unsafe fn log_connect_diag(api: &str, s: usize, name: *const u8, len: i32, own: bool, plan: &str, rc: i32, err: i32) {
+    let failed = rc != 0 && err != 10035 && err != WSA_IO_PENDING;
+    if let Some((dest, v6)) = unsafe { parse(name, len) } {
+        let ip = *dest.ip();
+        let routable = fwd::is_routable(ip);
+        let photon = crate::photon::gave(ip);
+        if (routable && plan != "rewrite") || ((routable || photon) && failed) {
+            let is_udp = unsafe { is_datagram(s) };
+            let fwd_on = FWD.get().is_some();
+            let shown_ip = if ip.is_loopback() || ip.is_private() || routable {
+                ip.to_string()
+            } else {
+                "<redacted>".to_string()
+            };
+            let port = dest.port();
+            crate::log::throttled(&format!("ipfwd diag {api} {shown_ip}:{port} {plan} {err}"), 4, |n| {
+                log!("ipfwd: diag {api} dest={shown_ip}:{port} v6={v6} udp={is_udp} own={own} fwd={fwd_on} plan={plan} rc={rc} wsa={err} (n={n})");
+            });
+        }
+    } else if !name.is_null() && len >= 4 && failed {
+        let is_udp = unsafe { is_datagram(s) };
+        let b = unsafe { std::slice::from_raw_parts(name, (len as usize).min(28)) };
+        let family = u16::from_le_bytes([b[0], b[1]]);
+        let port = u16::from_be_bytes([b[2], b[3]]);
+        crate::log::throttled(&format!("ipfwd diag-unparsed {api} fam={family} len={len} port={port} {err}"), 4, |n| {
+            log!("ipfwd: diag {api} unparsed fam={family} len={len} port={port} udp={is_udp} own={own} rc={rc} wsa={err} (n={n})");
+        });
+    }
+    if rc != 0 {
+        unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
+    }
+}
+
 #[inline(never)]
 unsafe extern "system" fn detour_connect(s: usize, name: *const u8, len: i32) -> i32 {
     let real = CONNECT.get().unwrap();
     let vlan_active = crate::net::vlan::active();
     let own = vlan_active && crate::net::vlan::caller_is_peerparty();
-    match unsafe { plan_connect_with(s, name, len, vlan_active, own, false, || connect_target(s, name, len)) } {
-        ConnectPlan::Pass => unsafe { real.call(s, name, len) },
-        ConnectPlan::Rewrite(buf) => unsafe { real.call(s, buf.as_ptr(), len.min(ADDR_MAX)) },
-        ConnectPlan::Refuse(err) => {
-            unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
-            -1
+    let (plan_tag, rc, err) = match unsafe { plan_connect_with(s, name, len, vlan_active, own, false, || connect_target(s, name, len)) } {
+        ConnectPlan::Pass => {
+            let rc = unsafe { real.call(s, name, len) };
+            let err = if rc != 0 { unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() } } else { 0 };
+            ("pass", rc, err)
         }
-    }
+        ConnectPlan::Rewrite(buf) => {
+            let rc = unsafe { real.call(s, buf.as_ptr(), len.min(ADDR_MAX)) };
+            let err = if rc != 0 { unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() } } else { 0 };
+            ("rewrite", rc, err)
+        }
+        ConnectPlan::Refuse(err) => ("refuse", -1, err),
+    };
+    unsafe { log_connect_diag("connect", s, name, len, own, plan_tag, rc, err) };
+    rc
 }
 
 #[inline(never)]
@@ -1083,14 +1139,21 @@ unsafe extern "system" fn detour_wsaconnect(
     let real = WSACONNECT.get().unwrap();
     let vlan_active = crate::net::vlan::active();
     let own = vlan_active && crate::net::vlan::caller_is_peerparty();
-    match unsafe { plan_connect_with(s, name, len, vlan_active, own, false, || connect_target(s, name, len)) } {
-        ConnectPlan::Pass => unsafe { real.call(s, name, len, caller, callee, sqos, gqos) },
-        ConnectPlan::Rewrite(buf) => unsafe { real.call(s, buf.as_ptr(), len.min(ADDR_MAX), caller, callee, sqos, gqos) },
-        ConnectPlan::Refuse(err) => {
-            unsafe { windows_sys::Win32::Networking::WinSock::WSASetLastError(err) };
-            -1
+    let (plan_tag, rc, err) = match unsafe { plan_connect_with(s, name, len, vlan_active, own, false, || connect_target(s, name, len)) } {
+        ConnectPlan::Pass => {
+            let rc = unsafe { real.call(s, name, len, caller, callee, sqos, gqos) };
+            let err = if rc != 0 { unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() } } else { 0 };
+            ("pass", rc, err)
         }
-    }
+        ConnectPlan::Rewrite(buf) => {
+            let rc = unsafe { real.call(s, buf.as_ptr(), len.min(ADDR_MAX), caller, callee, sqos, gqos) };
+            let err = if rc != 0 { unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() } } else { 0 };
+            ("rewrite", rc, err)
+        }
+        ConnectPlan::Refuse(err) => ("refuse", -1, err),
+    };
+    unsafe { log_connect_diag("WSAConnect", s, name, len, own, plan_tag, rc, err) };
+    rc
 }
 
 #[inline(never)]
