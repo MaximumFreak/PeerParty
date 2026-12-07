@@ -190,7 +190,7 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
         // advapi32 is a known DLL itself, but its random number function is another
         // DLL's under its name, and that one is fetched when the name is looked up.
-        for dll in ["dwmapi", "uxtheme", "opengl32", "hid", "iphlpapi", "bcrypt", "bcryptprimitives", "advapi32"] {
+        for dll in ["dwmapi", "uxtheme", "opengl32", "hid", "iphlpapi", "bcrypt", "bcryptprimitives", "advapi32", "crypt32"] {
             println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{dll}.dll");
         }
         println!("cargo:rustc-link-arg-bins=delayimp.lib");

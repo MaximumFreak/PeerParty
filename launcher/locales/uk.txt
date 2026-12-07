@@ -1149,3 +1149,5 @@ help.upload_open_gist = Відкрити Gist
 help.upload_copy_link = Копіювати посилання
 help.upload_link_copied = Посилання на Gist скопійовано
 help.upload_again = Завантажити знову
+help.upload_sign_out = Вийти з GitHub
+help.upload_signed_out = Вихід із GitHub виконано

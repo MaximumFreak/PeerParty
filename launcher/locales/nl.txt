@@ -1127,3 +1127,5 @@ help.upload_open_gist = Gist openen
 help.upload_copy_link = Link kopiëren
 help.upload_link_copied = Gist-link gekopieerd
 help.upload_again = Opnieuw uploaden
+help.upload_sign_out = Afmelden bij GitHub
+help.upload_signed_out = Afgemeld bij GitHub

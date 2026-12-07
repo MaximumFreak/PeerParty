@@ -1149,3 +1149,5 @@ help.upload_open_gist = Otwórz Gist
 help.upload_copy_link = Kopiuj link
 help.upload_link_copied = Skopiowano link do Gista
 help.upload_again = Prześlij ponownie
+help.upload_sign_out = Wyloguj się z GitHuba
+help.upload_signed_out = Wylogowano z GitHuba

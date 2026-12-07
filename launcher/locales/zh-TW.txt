@@ -1110,3 +1110,5 @@ help.upload_open_gist = 開啟 Gist
 help.upload_copy_link = 複製連結
 help.upload_link_copied = 已複製 Gist 連結
 help.upload_again = 重新上傳
+help.upload_sign_out = 登出 GitHub
+help.upload_signed_out = 已登出 GitHub
