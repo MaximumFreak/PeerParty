@@ -1043,6 +1043,7 @@ steamos.dont_ask = Não perguntar novamente
 steamos.installing = Adicionando PeerParty ao Modo Jogo do Steam…
 steamos.installed_steam = PeerParty adicionado ao Modo Jogo do Steam. Mude para o Modo Jogo ou reinicie o Steam para vê-lo em Jogos não Steam.
 steamos.installed_desktop = PeerParty instalado em ~/.local/share/peerparty e adicionado ao menu de aplicativos.
+steamos.auto_updated = Instalação do Modo Jogo atualizada para {version}.
 steamos.install_failed = Não foi possível configurar o Modo Jogo do Steam: {error}
 steamos.settings_title = Modo Jogo do Steam
 steamos.settings_sub = Instale o PeerParty para este usuário e adicione-o ao Steam como um jogo não Steam (sem precisar de root).

@@ -1029,6 +1029,7 @@ steamos.dont_ask = 다시 묻지 않기
 steamos.installing = Steam 게이밍 모드에 PeerParty를 추가하는 중…
 steamos.installed_steam = PeerParty가 Steam 게이밍 모드에 추가되었습니다. 비 Steam 게임에서 보려면 게이밍 모드로 전환하거나 Steam을 다시 시작하세요.
 steamos.installed_desktop = PeerParty가 ~/.local/share/peerparty에 설치되고 앱 실행기에 추가되었습니다.
+steamos.auto_updated = 게이밍 모드 설치를 {version}(으)로 업데이트했습니다.
 steamos.install_failed = Steam 게이밍 모드를 설정하지 못했습니다: {error}
 steamos.settings_title = Steam 게이밍 모드
 steamos.settings_sub = 현재 사용자를 위해 PeerParty를 설치하고 비 Steam 게임으로 Steam에 추가합니다(root 권한 불필요).
