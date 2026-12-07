@@ -361,17 +361,22 @@ pub fn appliance_dropin_content() -> String {
 }
 
 /// Transient systemd user unit that runs `--resume-handoff` immediately after KWin starts.
+///
+/// Uses `Type=simple` (so `plasma-core.target` and `plasma-workspace-wayland.target` reach
+/// `active` immediately instead of blocking session/shutdown services for the whole run) and
+/// `KillMode=none` (so a `daemon-reload` or session teardown can never kill `--resume-handoff`
+/// mid-return-to-Gaming-Mode).
 pub fn appliance_service_content(exe: &Path) -> String {
     let exec = systemd_exec_start(exe);
     format!(
         "[Unit]\n\
          Description=PeerParty Multi-Display Appliance Handoff\n\
          After=plasma-kwin_wayland.service\n\
-         PartOf=graphical-session.target\n\
          ConditionPathExists=%t/{APPLIANCE_SENTINEL_FILENAME}\n\
          \n\
          [Service]\n\
-         Type=oneshot\n\
+         Type=simple\n\
+         KillMode=none\n\
          ExecStart={exec}\n\
          ExecStopPost=-/bin/rm -f %t/{APPLIANCE_SENTINEL_FILENAME}\n"
     )
@@ -436,12 +441,26 @@ pub fn remove_appliance_service(runtime_dir: &Path) {
     let _ = fs::remove_file(sd_user.join(APPLIANCE_SERVICE_NAME));
 }
 
+/// Removes a legacy runtime `/dev/null` mask symlink for `plasma-kscreen-osd.service`
+/// directly on disk without invoking `systemctl --user unmask` (which triggers an implicit
+/// `daemon-reload` while `--resume-handoff` is exiting).
+pub fn remove_legacy_kscreen_osd_mask(runtime_dir: &Path) -> bool {
+    let mask = runtime_dir.join("systemd").join("user").join("plasma-kscreen-osd.service");
+    if let Ok(target) = fs::read_link(&mask)
+        && target == Path::new("/dev/null")
+    {
+        return fs::remove_file(&mask).is_ok();
+    }
+    false
+}
+
 /// Removes all transient Bare KWin Appliance tmpfs files under `runtime_dir` (sentinel,
 /// curtain dismiss signal, unit drop-ins, and `peerparty-handoff.service`).
 pub fn cleanup_appliance_runtime(runtime_dir: &Path, extra_suppressed: &[&str]) {
     let _ = fs::remove_file(runtime_dir.join(APPLIANCE_SENTINEL_FILENAME));
     let _ = fs::remove_file(runtime_dir.join(CURTAIN_DISMISS_FILENAME));
     remove_appliance_service(runtime_dir);
+    let _ = remove_legacy_kscreen_osd_mask(runtime_dir);
     let sd_user = runtime_dir.join("systemd").join("user");
     for unit in APPLIANCE_SUPPRESSED_UNITS.iter().chain(extra_suppressed.iter()) {
         let dir = sd_user.join(format!("{unit}.d"));
@@ -655,22 +674,9 @@ fn log_systemd_unit_states(context: &str, units: &[&str]) {
     handoff_log(&format!("handoff[{context}]: units: {}", parts.join(", ")));
 }
 
-/// Best-effort unmask of legacy runtime `plasma-kscreen-osd.service` masks from earlier
-/// versions, plus optional recovery start of `plasma-plasmashell.service` if returning to
-/// Gaming Mode fails so the user is never stranded on a bare KWin desktop.
-#[cfg(unix)]
-fn unmask_legacy_kscreen_osd() {
-    let Some(systemctl) = find_executable("systemctl") else { return };
-    let _ = std::process::Command::new(&systemctl)
-        .args(["--user", "unmask", "--runtime", "plasma-kscreen-osd.service"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
-}
-
 #[cfg(unix)]
 fn restore_plasmashell_fallback() {
+    reload_systemd_user("restore-desktop");
     let Some(systemctl) = find_executable("systemctl") else { return };
     handoff_log("handoff: restoring plasma-plasmashell.service so desktop stays usable");
     match std::process::Command::new(&systemctl)
@@ -690,9 +696,9 @@ fn restore_plasmashell_fallback() {
     }
 }
 
-/// Fallback Plasma logout via KDE's `org.kde.Shutdown` D-Bus service when `steamosctl
-/// switch-to-game-mode` returns 0 without tearing down KWin (e.g. when `plasmashell` was
-/// suppressed during Bare KWin Appliance mode).
+/// Fallback Plasma logout via KDE's `org.kde.Shutdown` D-Bus service (or `loginctl
+/// terminate-session`) when `steamosctl switch-to-game-mode` returns 0 without tearing
+/// down KWin (e.g. when `plasmashell` was suppressed during Bare KWin Appliance mode).
 #[cfg(unix)]
 fn kde_logout_fallback() {
     for (prog, args) in [
@@ -720,6 +726,26 @@ fn kde_logout_fallback() {
                 }
             }
             Err(e) => handoff_log(&format!("handoff: {prog} spawn error: {e}")),
+        }
+    }
+    if let Some(session_id) = std::env::var("XDG_SESSION_ID").ok().filter(|s| !s.trim().is_empty())
+        && let Some(loginctl) = find_executable("loginctl")
+    {
+        handoff_log(&format!("handoff: trying loginctl terminate-session {session_id}"));
+        match std::process::Command::new(&loginctl)
+            .args(["terminate-session", session_id.trim()])
+            .stdin(std::process::Stdio::null())
+            .output()
+        {
+            Ok(out) => {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                handoff_log(&format!(
+                    "handoff: loginctl terminate-session -> {} (stderr={:?})",
+                    out.status,
+                    stderr.trim()
+                ));
+            }
+            Err(e) => handoff_log(&format!("handoff: loginctl terminate-session error: {e}")),
         }
     }
 }
@@ -1004,14 +1030,11 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
             && rt.join(APPLIANCE_SENTINEL_FILENAME).exists()
         {
             cleanup_appliance_runtime(rt, &[STEAM_AUTOSTART_UNIT]);
-            unmask_legacy_kscreen_osd();
-            reload_systemd_user("expired-ticket");
             restore_plasmashell_fallback();
         }
         return ExitCode::SUCCESS;
     };
     if let Some(rt) = rt_dir.as_deref() {
-        remove_appliance_service(rt);
         let _ = fs::remove_file(rt.join(CURTAIN_DISMISS_FILENAME));
     }
 
@@ -1021,8 +1044,10 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
         let _ = crate::steamos::ensure_peerparty_gamepad_shortcut();
     }
 
-    // RAII guard: always removes tmpfs Bare KWin Appliance sentinel/drop-ins and reloads
-    // systemd --user on every exit path (including errors or panics).
+    // RAII guard: removes tmpfs Bare KWin Appliance sentinel/drop-ins/unit files on every
+    // exit path WITHOUT running `systemctl --user daemon-reload` or `unmask` (which would
+    // cause systemd to abort this unit's cgroup before `switch_session(false)` can execute).
+    // Removing `peerparty-handoff.active` immediately unblocks `ConditionPathExists=!` units.
     struct ApplianceGuard(Option<PathBuf>);
     impl Drop for ApplianceGuard {
         fn drop(&mut self) {
@@ -1031,8 +1056,7 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
                 let _ = fs::remove_file(rt.join(STEAM_SESSION_PID_FILENAME));
             }
             let _ = fs::remove_file(crate::platform::data_dir().join(HANDOFF_EXEC_FILENAME));
-            unmask_legacy_kscreen_osd();
-            reload_systemd_user("cleanup");
+            handoff_log("handoff: cleaned up tmpfs appliance files (sentinel/drop-ins/service removed)");
         }
     }
     let appliance_guard = ApplianceGuard(rt_dir.clone());
@@ -1250,6 +1274,7 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
         // Keep the return curtain alive until KWin tears down the Wayland connection (or the
         // 5s safety cap elapses) so the desktop stays dark through the switch to Gaming Mode.
         let mut compositor_exited = return_curtain.as_mut().is_some_and(|c| c.wait());
+        handoff_log(&format!("handoff: post-switch return curtain wait done (compositor_exited={compositor_exited})"));
         if !compositor_exited {
             handoff_log("handoff: compositor still alive 5s after switch_session(false); trying KDE logout fallback");
             kde_logout_fallback();
@@ -1419,8 +1444,23 @@ mod tests {
         assert!(dir.join("systemd/user/app-steam@autostart.service.d").join(APPLIANCE_DROPIN_NAME).is_file());
         let svc = fs::read_to_string(dir.join("systemd/user").join(APPLIANCE_SERVICE_NAME)).unwrap();
         assert!(svc.contains("After=plasma-kwin_wayland.service"));
+        assert!(svc.contains("Type=simple"), "service must not block plasma targets with Type=oneshot");
+        assert!(svc.contains("KillMode=none"), "service must survive cleanup without self-termination");
+        assert!(!svc.contains("PartOf=graphical-session.target"));
         assert!(svc.contains("ExecStart=/usr/bin/peerparty --resume-handoff"));
         assert!(svc.contains("ExecStopPost=-/bin/rm -f %t/peerparty-handoff.active"));
+
+        #[cfg(unix)]
+        {
+            let legacy_mask = dir.join("systemd/user/plasma-kscreen-osd.service");
+            std::os::unix::fs::symlink("/dev/null", &legacy_mask).unwrap();
+            assert!(remove_legacy_kscreen_osd_mask(&dir));
+            assert!(!legacy_mask.exists());
+            // Non-/dev/null symlink is left untouched.
+            std::os::unix::fs::symlink("/tmp/other", &legacy_mask).unwrap();
+            assert!(!remove_legacy_kscreen_osd_mask(&dir));
+            let _ = fs::remove_file(&legacy_mask);
+        }
 
         remove_appliance_service(&dir);
         assert!(!dir.join("systemd/user").join(APPLIANCE_SERVICE_NAME).exists());
