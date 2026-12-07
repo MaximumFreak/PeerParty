@@ -12,6 +12,9 @@ pub(super) static SEAT_SEEN: AtomicU32 = AtomicU32::new(0);
 /// Its primary controller's `xinput_slot + 1` (0 for none) and `hid_key`.
 pub(super) static SEAT_SLOT: AtomicU32 = AtomicU32::new(0);
 pub(super) static SEAT_KEY: AtomicU64 = AtomicU64::new(0);
+/// Topology flags (`INPUT_FLAG_PAD_STANDBY`) remembered for `BlockAll` so opening the
+/// overlay never unplugs a cloaked standby anchor mid-game.
+pub(super) static SEAT_FLAGS: AtomicU32 = AtomicU32::new(0);
 /// Full multi-pad seat identity (`0..=8` pads, at rest) remembered for `BlockAll` topology.
 pub(super) static SEAT_PADS: Mutex<Option<([VirtualPad; peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE], u8)>> = Mutex::new(None);
 /// Monotonic hash of all connected ports' identities (for `seat_stamp()`).
@@ -65,6 +68,7 @@ pub(super) fn sync_seat_from_shm(held: bool) {
 }
 
 pub(super) fn note_seat_snap(snap: &InputSnapshot, flags: u32) {
+    SEAT_FLAGS.store(flags & INPUT_FLAG_PAD_STANDBY, Ordering::Relaxed);
     let count = snap.effective_pad_count();
     let mut hash = (count as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     for i in 0..count {
@@ -189,9 +193,10 @@ pub(super) fn seat() -> Option<InputSnapshot> {
     if seen == 0 || !shm::attached() {
         return None;
     }
+    let flags = SEAT_FLAGS.load(Ordering::Relaxed);
     if let Some((pads, count)) = *SEAT_PADS.lock().unwrap_or_else(|e| e.into_inner()) {
         let pad = if count > 0 { pads[0] } else { VirtualPad::default() };
-        return Some(InputSnapshot { mode: InputMode::Virtual, pad, pads, pad_count: count, ..Default::default() });
+        return Some(InputSnapshot { mode: InputMode::Virtual, flags, pad, pads, pad_count: count, ..Default::default() });
     }
     let slot = SEAT_SLOT.load(Ordering::Relaxed);
     let pad = VirtualPad {
@@ -200,7 +205,7 @@ pub(super) fn seat() -> Option<InputSnapshot> {
         hid_key: SEAT_KEY.load(Ordering::Relaxed),
         ..Default::default()
     };
-    Some(InputSnapshot { mode: InputMode::Virtual, pad, ..Default::default() })
+    Some(InputSnapshot { mode: InputMode::Virtual, flags, pad, ..Default::default() })
 }
 
 /// `seat()`, or for a split-screen copy that has never been told one (the overlay had
@@ -210,10 +215,17 @@ pub(super) fn seat() -> Option<InputSnapshot> {
 pub(super) fn seat_or_nothing() -> Option<InputSnapshot> {
     seat().or_else(|| {
         (shm::attached() || crate::window::in_pane()).then(|| {
-            crate::log::throttled("input: no seat yet", 1, |_| {
-                log!("input: the controllers are held before this copy has a seat: it owns none of them until it has one");
-            });
-            InputSnapshot { mode: InputMode::Virtual, ..Default::default() }
+            // Preserve `INPUT_FLAG_PAD_STANDBY` from a `BlockAll` SHM header so a copy
+            // starting while the launching shell or overlay is open still exposes a
+            // single cloaked standby anchor (at rest) during startup HID/DirectInput/WGI
+            // enumeration instead of hiding every controller permanently.
+            let flags = shm::read().map_or(0, |s| s.flags & INPUT_FLAG_PAD_STANDBY);
+            if flags & INPUT_FLAG_PAD_STANDBY == 0 {
+                crate::log::throttled("input: no seat yet", 1, |_| {
+                    log!("input: the controllers are held before this copy has a seat: it owns none of them until it has one");
+                });
+            }
+            InputSnapshot { mode: InputMode::Virtual, flags, ..Default::default() }
         })
     })
 }

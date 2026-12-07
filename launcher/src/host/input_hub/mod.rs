@@ -483,14 +483,21 @@ impl InputHub {
                 &pinned_kbs,
                 &pinned_mice,
             );
-            if snapshot.mode == InputMode::Virtual
-                && compute_pad_standby(
-                    &prof,
-                    snapshot.any_pad_connected(),
-                    has_any_physical_pad,
-                    self.standby_enabled,
-                    &mut self.standby_latched[idx],
-                )
+            let any_seated_connected = flat_seats
+                .iter()
+                .take(peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE)
+                .any(|&flat| devices.pads.get(flat).is_some_and(|p| p.connected));
+            let standby_active = compute_pad_standby(
+                &prof,
+                if snapshot.mode == InputMode::Virtual { snapshot.any_pad_connected() } else { any_seated_connected },
+                has_any_physical_pad,
+                self.standby_enabled,
+                &mut self.standby_latched[idx],
+            );
+            if (snapshot.mode == InputMode::Virtual && standby_active)
+                || (snapshot.mode == InputMode::BlockAll
+                    && prof.mode != InstanceInputMode::WatchOnly
+                    && (standby_active || (any_seated_connected && self.standby_enabled && !prof.pads.is_empty())))
             {
                 snapshot.flags |= INPUT_FLAG_PAD_STANDBY;
             }

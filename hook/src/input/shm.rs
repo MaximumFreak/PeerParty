@@ -325,7 +325,11 @@ pub(super) fn read_from(header: &InputHeader) -> Option<InputSnapshot> {
     }
     match mode {
         InputMode::PassThrough => Some(InputSnapshot { mode: InputMode::PassThrough, ..Default::default() }),
-        InputMode::BlockAll => Some(InputSnapshot { mode: InputMode::BlockAll, ..Default::default() }),
+        InputMode::BlockAll => Some(InputSnapshot {
+            mode: InputMode::BlockAll,
+            flags: header.flags.load(Ordering::Acquire),
+            ..Default::default()
+        }),
         InputMode::Virtual => {
             // The session publishes at most a few hundred times a second; the game asks
             // far more often (every key, every API, every thread). The same sequence as
@@ -586,5 +590,19 @@ mod tests {
         stop.store(true, Ordering::Relaxed);
         writer.join().unwrap();
         assert!(reads > 0);
+    }
+
+    #[test]
+    fn block_all_read_preserves_standby_flag() {
+        let header = InputHeader::new();
+        header.init();
+        header.publish(&InputSnapshot {
+            mode: InputMode::BlockAll,
+            flags: peerparty_protocol::input_shm::INPUT_FLAG_PAD_STANDBY,
+            ..Default::default()
+        });
+        let got = read_from(&header).unwrap();
+        assert_eq!(got.mode, InputMode::BlockAll);
+        assert!(got.is_pad_standby(), "BlockAll must preserve INPUT_FLAG_PAD_STANDBY for startup cloaked standby");
     }
 }

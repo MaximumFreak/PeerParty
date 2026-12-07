@@ -671,3 +671,54 @@ fn publish_profiles_and_kbm_preserve_per_pane_compositor_hwnds() {
     assert_eq!(read_snap(&instances[1]).pane, PaneProjection { compositor_hwnd: 0x2002, ..Default::default() });
     assert_eq!(read_snap(&instances[2]).pane, PaneProjection { compositor_hwnd: 0x3003, ..Default::default() });
 }
+
+#[test]
+fn block_all_overlay_preserves_standby_flag_for_non_watch_only_copies() {
+    use crate::launch::PadPortBinding;
+
+    let mut hub = InputHub::new();
+    let dir = std::env::temp_dir();
+    let mut instances: Vec<InstanceConn> = (0..2)
+        .map(|i| {
+            let spec = InstanceSpec::solo(InstanceId(i as u32), i as u32);
+            let mut inst = InstanceConn::detached(spec);
+            inst.input = InputBlock::create_file(&dir, std::process::id());
+            inst
+        })
+        .collect();
+    let profiles = vec![
+        InstanceInputs {
+            mode: InstanceInputMode::default(),
+            keyboard: KbmDeviceBinding::Shared,
+            mouse: KbmDeviceBinding::Shared,
+            pads: vec![PadPortBinding::AnyPad],
+        },
+        InstanceInputs {
+            mode: InstanceInputMode::WatchOnly,
+            keyboard: KbmDeviceBinding::None,
+            mouse: KbmDeviceBinding::None,
+            pads: vec![],
+        },
+    ];
+    let seat_map = vec![vec![0], vec![]];
+    let pane_hwnds = [0x1001u64, 0x2002];
+    let read_snap = |inst: &InstanceConn| inst.input.as_ref().unwrap().header().read_stable().unwrap();
+    hub.publish_session_profiles(
+        &mut instances,
+        &profiles,
+        &seat_map,
+        &[true, true],
+        &[false, false],
+        None,
+        false,
+        None,
+        PaneProjection::default(),
+        &pane_hwnds,
+    );
+    let p0 = read_snap(&instances[0]);
+    let p1 = read_snap(&instances[1]);
+    assert_eq!(p0.mode, InputMode::BlockAll);
+    assert_ne!(p0.flags & INPUT_FLAG_PAD_STANDBY, 0, "launching/overlay BlockAll must keep standby flag so startup HID/DirectInput enumeration exposes a cloaked anchor");
+    assert_eq!(p1.mode, InputMode::BlockAll);
+    assert_eq!(p1.flags & INPUT_FLAG_PAD_STANDBY, 0, "WatchOnly copy must not get standby flag");
+}

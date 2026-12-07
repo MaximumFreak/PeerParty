@@ -189,8 +189,8 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
         }
         Policy::BlockAll => {
             let Some(h) = STATES.hooks[i].get() else { return ERROR_DEVICE_NOT_CONNECTED };
-            // A split-screen copy's controllers stay the ones it has (`seat`), at rest.
-            let real = match seat().map(|snap| route(pad, &snap)) {
+            // A split-screen copy's controllers stay the ones it has (`seat_or_nothing`), at rest.
+            let real = match seat_or_nothing().map(|snap| route(pad, &snap)) {
                 None => pad,
                 Some(Route::Real(k)) => k,
                 Some(Route::Absent) => {
@@ -198,6 +198,7 @@ pub(super) fn get_state(i: usize, pad: u32, out: *mut u8) -> u32 {
                     return ERROR_DEVICE_NOT_CONNECTED;
                 }
                 Some(Route::Standby) => {
+                    WAS_STANDBY.store(true, Ordering::Relaxed);
                     prime_xinput14();
                     if !out.is_null() {
                         let mut buf = [0u8; 16];
