@@ -57,7 +57,9 @@ struct X {
     change_property: unsafe extern "C" fn(*mut Display, Window, Atom, Atom, c_int, c_int, *const u8, c_int) -> c_int,
     map: unsafe extern "C" fn(*mut Display, Window) -> c_int,
     raise_window: Option<unsafe extern "C" fn(*mut Display, Window) -> c_int>,
+    lower_window: Option<unsafe extern "C" fn(*mut Display, Window) -> c_int>,
     set_input_focus: Option<unsafe extern "C" fn(*mut Display, Window, c_int, c_ulong) -> c_int>,
+    get_window_attributes: Option<unsafe extern "C" fn(*mut Display, Window, *mut XWindowAttributes) -> c_int>,
     flush: unsafe extern "C" fn(*mut Display) -> c_int,
     pending: unsafe extern "C" fn(*mut Display) -> c_int,
     next_event: unsafe extern "C" fn(*mut Display, *mut [c_long; 24]) -> c_int,
@@ -153,8 +155,12 @@ impl X {
         let warp_pointer = (!warp_p.is_null()).then(|| unsafe { std::mem::transmute(warp_p) });
         let raise_p = unsafe { libc::dlsym(lib.0, c"XRaiseWindow".as_ptr()) };
         let raise_window = (!raise_p.is_null()).then(|| unsafe { std::mem::transmute(raise_p) });
+        let lower_p = unsafe { libc::dlsym(lib.0, c"XLowerWindow".as_ptr()) };
+        let lower_window = (!lower_p.is_null()).then(|| unsafe { std::mem::transmute(lower_p) });
         let set_focus_p = unsafe { libc::dlsym(lib.0, c"XSetInputFocus".as_ptr()) };
         let set_input_focus = (!set_focus_p.is_null()).then(|| unsafe { std::mem::transmute(set_focus_p) });
+        let attrs_p = unsafe { libc::dlsym(lib.0, c"XGetWindowAttributes".as_ptr()) };
+        let get_window_attributes = (!attrs_p.is_null()).then(|| unsafe { std::mem::transmute(attrs_p) });
         Some(X {
             open: f!(c"XOpenDisplay"),
             close: f!(c"XCloseDisplay"),
@@ -173,7 +179,9 @@ impl X {
             change_property: f!(c"XChangeProperty"),
             map: f!(c"XMapWindow"),
             raise_window,
+            lower_window,
             set_input_focus,
+            get_window_attributes,
             flush: f!(c"XFlush"),
             pending: f!(c"XPending"),
             next_event: f!(c"XNextEvent"),
@@ -394,8 +402,9 @@ fn is_session_pid(pid: u32) -> bool {
     })
 }
 
-/// Reads a non-zero 32-bit `CARDINAL` property from an X11 window (including root).
-fn read_cardinal_property(x: &X, dpy: *mut Display, win: Window, prop_atom: Atom) -> Option<u32> {
+/// Reads a 32-bit `CARDINAL`/`WINDOW` property from an X11 window (`AnyPropertyType = 0`),
+/// preserving explicit `0` values (`Some(0)`) vs absent properties (`None`).
+fn read_cardinal_property_raw(x: &X, dpy: *mut Display, win: Window, prop_atom: Atom) -> Option<u32> {
     let (Some(get_prop), Some(xfree)) = (x.get_window_property, x.xfree) else {
         return None;
     };
@@ -415,7 +424,7 @@ fn read_cardinal_property(x: &X, dpy: *mut Display, win: Window, prop_atom: Atom
             0,
             1,
             0,
-            XA_CARDINAL,
+            0,
             &mut actual_type,
             &mut actual_format,
             &mut nitems,
@@ -426,9 +435,56 @@ fn read_cardinal_property(x: &X, dpy: *mut Display, win: Window, prop_atom: Atom
     if status != 0 || prop.is_null() {
         return None;
     }
-    let val = (actual_format == 32 && nitems >= 1).then(|| unsafe { *(prop.cast::<c_ulong>()) as u32 }).filter(|&v| v != 0);
+    let val = (actual_format == 32 && nitems >= 1).then(|| unsafe { *(prop.cast::<c_ulong>()) as u32 });
     unsafe { xfree(prop.cast()) };
     val
+}
+
+/// Reads a non-zero 32-bit `CARDINAL` property from an X11 window (including root).
+fn read_cardinal_property(x: &X, dpy: *mut Display, win: Window, prop_atom: Atom) -> Option<u32> {
+    read_cardinal_property_raw(x, dpy, win, prop_atom).filter(|&v| v != 0)
+}
+
+/// Returns true if an `ATOM[]` property on `win` contains `target`.
+fn window_has_atom(x: &X, dpy: *mut Display, win: Window, prop_atom: Atom, target: Atom) -> bool {
+    let (Some(get_prop), Some(xfree)) = (x.get_window_property, x.xfree) else {
+        return false;
+    };
+    if win == 0 || prop_atom == 0 || target == 0 {
+        return false;
+    }
+    let mut actual_type: Atom = 0;
+    let mut actual_format: c_int = 0;
+    let mut nitems: c_ulong = 0;
+    let mut bytes_after: c_ulong = 0;
+    let mut prop: *mut u8 = std::ptr::null_mut();
+    let status = unsafe {
+        get_prop(
+            dpy,
+            win,
+            prop_atom,
+            0,
+            32,
+            0,
+            XA_ATOM,
+            &mut actual_type,
+            &mut actual_format,
+            &mut nitems,
+            &mut bytes_after,
+            &mut prop,
+        )
+    };
+    if status != 0 || prop.is_null() {
+        return false;
+    }
+    let found = if actual_format == 32 && nitems > 0 {
+        let slice = unsafe { std::slice::from_raw_parts(prop.cast::<Atom>(), nitems as usize) };
+        slice.contains(&target)
+    } else {
+        false
+    };
+    unsafe { xfree(prop.cast()) };
+    found
 }
 
 /// Reads the `_NET_WM_PID` cardinal property from an X11 window, if present.
@@ -583,6 +639,48 @@ struct XVisibilityEvent {
     window: Window,
     state: c_int,
 }
+
+#[repr(C)]
+#[allow(dead_code)]
+struct XMapEvent {
+    kind: c_int,
+    serial: c_ulong,
+    send_event: c_int,
+    display: *mut Display,
+    event: Window,
+    window: Window,
+    override_redirect: c_int,
+}
+
+#[repr(C)]
+#[allow(dead_code)]
+struct XWindowAttributes {
+    x: c_int,
+    y: c_int,
+    width: c_int,
+    height: c_int,
+    border_width: c_int,
+    depth: c_int,
+    visual: *mut c_void,
+    root: Window,
+    class: c_int,
+    bit_gravity: c_int,
+    win_gravity: c_int,
+    backing_store: c_int,
+    backing_planes: c_ulong,
+    backing_pixel: c_ulong,
+    save_under: c_int,
+    colormap: c_ulong,
+    map_installed: c_int,
+    map_state: c_int,
+    all_event_masks: c_long,
+    your_event_mask: c_long,
+    do_not_propagate_mask: c_long,
+    override_redirect: c_int,
+    screen: *mut c_void,
+}
+
+const IS_VIEWABLE: c_int = 2;
 
 const KEY_PRESS_MASK: c_long = 1 << 0;
 const KEY_RELEASE_MASK: c_long = 1 << 1;
@@ -812,7 +910,229 @@ const FOCUS_IN: c_int = 9;
 const FOCUS_OUT: c_int = 10;
 const VISIBILITY_NOTIFY: c_int = 15;
 const VISIBILITY_UNOBSCURED: c_int = 0;
+const MAP_NOTIFY: c_int = 19;
 const CONFIGURE_NOTIFY: c_int = 22;
+
+struct GamescopeAtoms {
+    steam_game: Atom,
+    steam_overlay: Atom,
+    steam_notification: Atom,
+    steam_bigpicture: Atom,
+    external_overlay: Atom,
+    mangoapp: Atom,
+    wine_hwnd_style: Atom,
+    wine_hwnd_exstyle: Atom,
+    net_wm_pid: Atom,
+    net_wm_state: Atom,
+    skip_taskbar: Atom,
+    skip_pager: Atom,
+    focused_app: Atom,
+    focused_app_gfx: Atom,
+    focused_window: Atom,
+}
+
+impl GamescopeAtoms {
+    fn intern(x: &X, dpy: *mut Display) -> Self {
+        let a = |n: &CStr| unsafe { (x.intern)(dpy, n.as_ptr(), 0) };
+        Self {
+            steam_game: a(c"STEAM_GAME"),
+            steam_overlay: a(c"STEAM_OVERLAY"),
+            steam_notification: a(c"STEAM_NOTIFICATION"),
+            steam_bigpicture: a(c"STEAM_BIGPICTURE"),
+            external_overlay: a(c"GAMESCOPE_EXTERNAL_OVERLAY"),
+            mangoapp: a(c"GAMESCOPE_MANGOAPP_MSG_TYPE"),
+            wine_hwnd_style: a(c"_WINE_HWND_STYLE"),
+            wine_hwnd_exstyle: a(c"_WINE_HWND_EXSTYLE"),
+            net_wm_pid: a(c"_NET_WM_PID"),
+            net_wm_state: a(c"_NET_WM_STATE"),
+            skip_taskbar: a(c"_NET_WM_STATE_SKIP_TASKBAR"),
+            skip_pager: a(c"_NET_WM_STATE_SKIP_PAGER"),
+            focused_app: a(c"GAMESCOPE_FOCUSED_APP"),
+            focused_app_gfx: a(c"GAMESCOPE_FOCUSED_APP_GFX"),
+            focused_window: a(c"GAMESCOPE_FOCUSED_WINDOW"),
+        }
+    }
+}
+
+/// Returns true if `pid` belongs to Steam / Gamescope system UI processes that PeerParty
+/// must never demote.
+fn is_steam_process(pid: u32) -> bool {
+    let Ok(comm) = std::fs::read_to_string(format!("/proc/{pid}/comm")) else {
+        return false;
+    };
+    matches!(
+        comm.trim(),
+        "steam" | "steamwebhelper" | "vrwebhelper" | "gamescope" | "gamescope-wl" | "mangoapp"
+    )
+}
+
+/// Pure predicate: whether a non-PeerParty X11 window inside Gamescope should have its
+/// `STEAM_GAME` cardinal explicitly zeroed so `steamcompmgr` cannot promote it to
+/// `overrideWindow` (via `win_is_override_redirect` or `win_maybe_a_dropdown` / `fake_override`)
+/// or `focusWindow` above PeerParty's compositor and ShellUi.
+#[allow(clippy::too_many_arguments)]
+fn should_demote_gamescope_window(
+    is_peer: bool,
+    is_steam_system: bool,
+    is_steam_pid: bool,
+    steam_game: Option<u32>,
+    has_wine_hwnd_style: bool,
+    is_session_child: bool,
+    viewable: bool,
+    width: i32,
+    height: i32,
+) -> bool {
+    if is_peer || is_steam_system || is_steam_pid || steam_game == Some(0) {
+        return false;
+    }
+    if has_wine_hwnd_style {
+        return true;
+    }
+    viewable && width > 1 && height > 1 && (is_session_child || steam_game.is_none())
+}
+
+/// Inspects a single X11 top-level window under Gamescope; if it is a child game window
+/// rather than PeerParty or Steam UI, zeroes `STEAM_GAME` (overriding Gamescope's
+/// `GetAppIdFromPid` inheritance) and lowers it in X11 stacking order.
+unsafe fn demote_gamescope_child_window(
+    x: &X,
+    dpy: *mut Display,
+    child: Window,
+    comp_win: Window,
+    gs: &GamescopeAtoms,
+    self_pid: u32,
+) -> bool {
+    if child == 0 || child == comp_win || is_peer_xid(child) || gs.steam_game == 0 {
+        return false;
+    }
+    let pid = window_net_wm_pid(x, dpy, child, gs.net_wm_pid);
+    if pid == Some(self_pid) {
+        return false;
+    }
+    let is_steam_system = read_cardinal_property(x, dpy, child, gs.steam_overlay).is_some()
+        || read_cardinal_property(x, dpy, child, gs.steam_notification).is_some()
+        || read_cardinal_property(x, dpy, child, gs.steam_bigpicture).is_some()
+        || read_cardinal_property(x, dpy, child, gs.external_overlay).is_some()
+        || read_cardinal_property(x, dpy, child, gs.mangoapp).is_some();
+    let is_steam_pid = pid.is_some_and(is_steam_process);
+    let steam_game = read_cardinal_property_raw(x, dpy, child, gs.steam_game);
+    let has_wine = read_cardinal_property_raw(x, dpy, child, gs.wine_hwnd_style).is_some()
+        || read_cardinal_property_raw(x, dpy, child, gs.wine_hwnd_exstyle).is_some();
+    let is_session_child = pid.is_some_and(is_session_pid);
+    let mut attrs: XWindowAttributes = unsafe { std::mem::zeroed() };
+    let has_attrs = x.get_window_attributes.is_some_and(|f| unsafe { f(dpy, child, &mut attrs) != 0 });
+    let viewable = has_attrs && attrs.map_state == IS_VIEWABLE;
+    let (w, h) = if has_attrs { (attrs.width, attrs.height) } else { (0, 0) };
+    if !should_demote_gamescope_window(false, is_steam_system, is_steam_pid, steam_game, has_wine, is_session_child, viewable, w, h) {
+        return false;
+    }
+    let zero: c_ulong = 0;
+    unsafe {
+        (x.change_property)(dpy, child, gs.steam_game, XA_CARDINAL, 32, 0, (&zero as *const c_ulong).cast(), 1);
+        if let Some(lower) = x.lower_window {
+            lower(dpy, child);
+        }
+    }
+    crate::launch::shell_note(&format!(
+        "gamescope: demoted child xid={child:#x} ({w}x{h}@{},{} or={} wine={} pid={pid:?} steam_game={steam_game:?}->0)",
+        if has_attrs { attrs.x } else { 0 },
+        if has_attrs { attrs.y } else { 0 },
+        if has_attrs { attrs.override_redirect } else { -1 },
+        u8::from(has_wine),
+    ));
+    true
+}
+
+/// Sweeps Gamescope's X11 root children to zero `STEAM_GAME` on child game windows and,
+/// when `dump_reason` is `Some`, logs a compact snapshot of Gamescope's focus properties
+/// and viewable top-level X11 windows to the shell log for layer diagnostics.
+unsafe fn sweep_gamescope_windows(
+    x: &X,
+    dpy: *mut Display,
+    root_win: Window,
+    comp_win: Window,
+    gs: &GamescopeAtoms,
+    self_pid: u32,
+    dump_reason: Option<&str>,
+) {
+    let (Some(query_tree), Some(xfree)) = (x.query_tree, x.xfree) else {
+        return;
+    };
+    let mut root: Window = 0;
+    let mut parent: Window = 0;
+    let mut children: *mut Window = std::ptr::null_mut();
+    let mut nchildren: c_uint = 0;
+    if unsafe { query_tree(dpy, root_win, &mut root, &mut parent, &mut children, &mut nchildren) } == 0 {
+        return;
+    }
+    let slice = if !children.is_null() && nchildren > 0 {
+        unsafe { std::slice::from_raw_parts(children, nchildren as usize) }
+    } else {
+        &[]
+    };
+    let mut demoted_any = false;
+    for &child in slice {
+        if unsafe { demote_gamescope_child_window(x, dpy, child, comp_win, gs, self_pid) } {
+            demoted_any = true;
+        }
+    }
+    if demoted_any {
+        unsafe { (x.flush)(dpy) };
+    }
+    if let Some(reason) = dump_reason {
+        let f_app = read_cardinal_property_raw(x, dpy, root_win, gs.focused_app);
+        let f_gfx = read_cardinal_property_raw(x, dpy, root_win, gs.focused_app_gfx);
+        let f_win = read_cardinal_property_raw(x, dpy, root_win, gs.focused_window);
+        let mut x_focus: Window = 0;
+        let mut revert: c_int = 0;
+        if let Some(get_focus) = x.get_input_focus {
+            unsafe { get_focus(dpy, &mut x_focus, &mut revert) };
+        }
+        let mut items = Vec::new();
+        for &child in slice {
+            let mut attrs: XWindowAttributes = unsafe { std::mem::zeroed() };
+            let ok = x.get_window_attributes.is_some_and(|f| unsafe { f(dpy, child, &mut attrs) != 0 });
+            if !ok || attrs.map_state != IS_VIEWABLE {
+                continue;
+            }
+            if items.len() >= 12 {
+                items.push("...".to_string());
+                break;
+            }
+            let pid = window_net_wm_pid(x, dpy, child, gs.net_wm_pid);
+            let app = read_cardinal_property_raw(x, dpy, child, gs.steam_game);
+            let wine = read_cardinal_property_raw(x, dpy, child, gs.wine_hwnd_style).is_some()
+                || read_cardinal_property_raw(x, dpy, child, gs.wine_hwnd_exstyle).is_some();
+            let skip = window_has_atom(x, dpy, child, gs.net_wm_state, gs.skip_taskbar)
+                || window_has_atom(x, dpy, child, gs.net_wm_state, gs.skip_pager);
+            let tag = if child == comp_win {
+                "comp"
+            } else if is_peer_xid(child) || pid == Some(self_pid) {
+                "peer"
+            } else if wine {
+                "wine"
+            } else {
+                "win"
+            };
+            items.push(format!(
+                "{tag}({child:#x} {}x{}@{},{} or={} app={app:?} skip={} pid={pid:?})",
+                attrs.width,
+                attrs.height,
+                attrs.x,
+                attrs.y,
+                attrs.override_redirect,
+                u8::from(skip),
+            ));
+        }
+        crate::launch::shell_note(&format!(
+            "gamescope[{reason}]: focus_app={f_app:?} focus_gfx={f_gfx:?} focus_win={f_win:#x?} x_focus={x_focus:#x} tree=[{}]",
+            items.join(", "),
+        ));
+    }
+    if !children.is_null() {
+        unsafe { xfree(children.cast()) };
+    }
+}
 
 /// Whether the compositor window should reclaim top X11 stacking when obscured by a
 /// newly mapped game window (or when a pane comes live / ShellUi opens).
@@ -1599,6 +1919,8 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
     let fs_mons_atom = atom(c"_NET_WM_FULLSCREEN_MONITORS");
     let net_wm_pid = atom(c"_NET_WM_PID");
     let in_gs = crate::backend::linux::display::in_gamescope();
+    let gs_atoms = in_gs.then(|| GamescopeAtoms::intern(&x, dpy));
+    let self_pid_u32 = std::process::id();
     unsafe {
         (x.store_name)(dpy, win, title.as_ptr());
         (x.set_protocols)(dpy, win, &mut delete, 1);
@@ -1662,16 +1984,23 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
             win,
             STRUCTURE_NOTIFY | VISIBILITY_CHANGE_MASK | KEY_PRESS_MASK | KEY_RELEASE_MASK | BUTTON_PRESS_MASK | BUTTON_RELEASE_MASK | POINTER_MOTION_MASK | LEAVE_WINDOW_MASK | FOCUS_CHANGE_MASK,
         );
+        if in_gs {
+            (x.select_input)(dpy, root_win, SUBSTRUCTURE_NOTIFY_MASK);
+        }
         (x.move_resize)(dpy, win, target_bounds.x, target_bounds.y, w, h);
         (x.map)(dpy, win);
         if let Some(raise) = x.raise_window {
             raise(dpy, win);
         }
         if in_gs {
-            eprintln!(
-                "peerparty: session: Gamescope compositor window mapped (xid={win:#x}, STEAM_GAME={:?}, root_focused_app={focused_app:?}, {w}x{h})",
-                steam_game_app
+            let msg = format!(
+                "gamescope: compositor window mapped (xid={win:#x}, STEAM_GAME={steam_game_app:?}, root_focused_app={focused_app:?}, {w}x{h})"
             );
+            eprintln!("peerparty: session: {msg}");
+            crate::launch::shell_note(&msg);
+            if let Some(gs) = gs_atoms.as_ref() {
+                sweep_gamescope_windows(&x, dpy, root_win, win, gs, self_pid_u32, Some("compositor_mapped"));
+            }
         }
         if let Some(idx) = xinerama_idx {
             let i = idx as c_long;
@@ -1802,17 +2131,32 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
             match kind {
                 CONFIGURE_NOTIFY => {
                     let ev = unsafe { &*(event.as_ptr().cast::<XConfigureEvent>()) };
-                    resize = Some((ev.width.max(1) as u32, ev.height.max(1) as u32));
-                    // Per ICCCM §4.1.5, reparenting X11 WMs send synthetic ConfigureNotify with
-                    // root-relative (x, y), while unreparented XWayland compositors (SteamOS KDE /
-                    // GNOME / Gamescope) send non-synthetic ConfigureNotify. Coalesce and translate
-                    // (0, 0) to root after draining queued events so `shared.bounds.(x, y)` stays
-                    // accurate under both without per-event X round-trips.
-                    if ev.send_event != 0 {
-                        configure_pos = Some((ev.x, ev.y));
-                        need_translate = false;
-                    } else {
-                        need_translate = true;
+                    if ev.window == win {
+                        resize = Some((ev.width.max(1) as u32, ev.height.max(1) as u32));
+                        // Per ICCCM §4.1.5, reparenting X11 WMs send synthetic ConfigureNotify with
+                        // root-relative (x, y), while unreparented XWayland compositors (SteamOS KDE /
+                        // GNOME / Gamescope) send non-synthetic ConfigureNotify. Coalesce and translate
+                        // (0, 0) to root after draining queued events so `shared.bounds.(x, y)` stays
+                        // accurate under both without per-event X round-trips.
+                        if ev.send_event != 0 {
+                            configure_pos = Some((ev.x, ev.y));
+                            need_translate = false;
+                        } else {
+                            need_translate = true;
+                        }
+                    }
+                }
+                MAP_NOTIFY => {
+                    if let Some(gs) = gs_atoms.as_ref() {
+                        let ev = unsafe { &*(event.as_ptr().cast::<XMapEvent>()) };
+                        if ev.window != win
+                            && unsafe { demote_gamescope_child_window(&x, dpy, ev.window, win, gs, self_pid_u32) }
+                        {
+                            unsafe {
+                                raise_compositor_window(&x, dpy, root_win, win, net_active_window, net_wm_state, above_atom, in_gs, true);
+                            }
+                            last_raise = Some(Instant::now());
+                        }
                     }
                 }
                 CLIENT_MESSAGE => {
@@ -1947,6 +2291,9 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                             // containers with namespace-local `_NET_WM_PID` under Gamescope):
                             // raise PeerParty's compositor back above it.
                             unsafe {
+                                if let Some(gs) = gs_atoms.as_ref() {
+                                    sweep_gamescope_windows(&x, dpy, root_win, win, gs, self_pid_u32, None);
+                                }
                                 raise_compositor_window(&x, dpy, root_win, win, net_active_window, net_wm_state, above_atom, in_gs, in_gs || cur_overlay.is_some());
                             }
                             last_raise = Some(Instant::now());
@@ -1960,6 +2307,9 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                         && last_raise.is_none_or(|t| t.elapsed() >= Duration::from_millis(100))
                     {
                         unsafe {
+                            if let Some(gs) = gs_atoms.as_ref() {
+                                sweep_gamescope_windows(&x, dpy, root_win, win, gs, self_pid_u32, None);
+                            }
                             raise_compositor_window(&x, dpy, root_win, win, net_active_window, net_wm_state, above_atom, in_gs, in_gs || cur_overlay.is_some());
                         }
                         last_raise = Some(Instant::now());
@@ -2092,6 +2442,9 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                 cur_overlay = ov.1.clone();
                 if opened {
                     unsafe {
+                        if let Some(gs) = gs_atoms.as_ref() {
+                            sweep_gamescope_windows(&x, dpy, root_win, win, gs, self_pid_u32, Some("shell_open"));
+                        }
                         raise_compositor_window(&x, dpy, root_win, win, net_active_window, net_wm_state, above_atom, in_gs, true);
                     }
                     last_raise = Some(Instant::now());
@@ -2186,6 +2539,9 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
             lock(&shared.live).clone_from(&live_buf);
             if newly_live && should_reclaim_stacking(in_gs, cur_overlay.is_some(), PEER_FOCUSED.load(Ordering::Acquire)) {
                 unsafe {
+                    if let Some(gs) = gs_atoms.as_ref() {
+                        sweep_gamescope_windows(&x, dpy, root_win, win, gs, self_pid_u32, Some("pane_live"));
+                    }
                     raise_compositor_window(&x, dpy, root_win, win, net_active_window, net_wm_state, above_atom, in_gs, in_gs || cur_overlay.is_some());
                 }
                 last_raise = Some(Instant::now());
@@ -2794,5 +3150,33 @@ mod tests {
         assert!(pane_became_live(&[true], &[true, true]), "newly appended live pane triggers raise");
         assert!(!pane_became_live(&[true, true], &[true, true]), "steady state does not re-raise");
         assert!(!pane_became_live(&[true, true], &[true, false]), "pane going offline does not re-raise");
+    }
+
+    #[test]
+    fn gamescope_child_demotion_rules_and_xwa_layout() {
+        // Never demote PeerParty's own windows, Steam/Gamescope system UI, or already-zeroed windows.
+        assert!(!should_demote_gamescope_window(true, false, false, Some(769), false, true, true, 1280, 800));
+        assert!(!should_demote_gamescope_window(false, true, false, Some(769), false, false, true, 1280, 800));
+        assert!(!should_demote_gamescope_window(false, false, true, None, false, false, true, 1280, 800));
+        assert!(!should_demote_gamescope_window(false, false, false, Some(0), true, true, true, 640, 800));
+
+        // Always demote Wine/Proton windows (they carry _WINE_HWND_STYLE/_WINE_HWND_EXSTYLE)
+        // whether STEAM_GAME is absent (inheriting PeerParty's appID via GetAppIdFromPid) or non-zero.
+        assert!(should_demote_gamescope_window(false, false, false, None, true, false, true, 640, 800));
+        assert!(should_demote_gamescope_window(false, false, false, Some(769), true, false, false, 640, 800));
+
+        // Demote viewable (>1x1) session child windows or unlabelled non-Steam game windows,
+        // but skip 1x1 dummy windows and unmapped non-Wine windows.
+        assert!(should_demote_gamescope_window(false, false, false, Some(480), false, true, true, 640, 800));
+        assert!(should_demote_gamescope_window(false, false, false, None, false, false, true, 640, 800));
+        assert!(!should_demote_gamescope_window(false, false, false, None, false, false, true, 1, 1));
+        assert!(!should_demote_gamescope_window(false, false, false, Some(769), false, false, true, 1280, 800));
+
+        #[cfg(target_pointer_width = "64")]
+        {
+            assert_eq!(std::mem::size_of::<XWindowAttributes>(), 136);
+            assert_eq!(std::mem::offset_of!(XWindowAttributes, map_state), 92);
+            assert_eq!(std::mem::offset_of!(XWindowAttributes, override_redirect), 120);
+        }
     }
 }
