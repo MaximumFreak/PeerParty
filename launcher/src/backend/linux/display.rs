@@ -456,8 +456,9 @@ pub fn read_drm_displays_with_edid(drm_root: &Path) -> Vec<DrmDisplayInfo> {
             is_internal,
         });
     }
-    // External (TV / monitor) first, then internal; deterministic by connector name.
-    found.sort_by(|a, b| a.is_internal.cmp(&b.is_internal).then_with(|| a.connector.cmp(&b.connector)));
+    // Internal display (e.g. handheld/laptop screen) first so Player 1 stays on the
+    // built-in screen and Player 2 gets the external TV/monitor; deterministic by name.
+    found.sort_by(|a, b| b.is_internal.cmp(&a.is_internal).then_with(|| a.connector.cmp(&b.connector)));
     found
 }
 
@@ -474,9 +475,9 @@ pub fn connected_drm_displays() -> Vec<DrmDisplayInfo> {
 }
 
 /// Reads enabled & connected monitors from a DRM sysfs root (normally `/sys/class/drm`).
-/// Places external displays (HDMI/DP) ahead of internal panels (`eDP`) when both are
-/// active if no primary is indicated, laying them out side-by-side cleanly when sysfs has
-/// no virtual-desktop coordinates.
+/// Places internal panels (`eDP`/`DSI`/`LVDS`) ahead of external displays (`HDMI`/`DP`)
+/// so Player 1 stays on the built-in handheld screen when both are active, laying them out
+/// side-by-side cleanly when sysfs has no virtual-desktop coordinates.
 pub fn read_drm_monitors(drm_root: &Path) -> Vec<MonitorInfo> {
     let found: Vec<DrmDisplayInfo> = read_drm_displays_with_edid(drm_root).into_iter().filter(|d| d.enabled).collect();
     let mut x = 0i32;
@@ -1379,10 +1380,10 @@ mod tests {
 
         let mons = read_drm_monitors(&dir);
         assert_eq!(mons.len(), 2, "disabled DP-1 is skipped");
-        assert_eq!(mons[0].name, "HDMI-A-1");
-        assert_eq!((mons[0].bounds.x, mons[0].bounds.width, mons[0].bounds.height, mons[0].primary), (0, 1920, 1080, true));
-        assert_eq!(mons[1].name, "eDP-1");
-        assert_eq!((mons[1].bounds.x, mons[1].bounds.width, mons[1].bounds.height, mons[1].primary), (1920, 1280, 800, false));
+        assert_eq!(mons[0].name, "eDP-1");
+        assert_eq!((mons[0].bounds.x, mons[0].bounds.width, mons[0].bounds.height, mons[0].primary), (0, 1280, 800, true));
+        assert_eq!(mons[1].name, "HDMI-A-1");
+        assert_eq!((mons[1].bounds.x, mons[1].bounds.width, mons[1].bounds.height, mons[1].primary), (1280, 1920, 1080, false));
         let _ = std::fs::remove_dir_all(&dir);
 
         // Mirrored outputs at identical (0, 0, 1920, 1080) collapse to one entry, keeping primary.
@@ -1443,11 +1444,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
 
         assert_eq!(mons.len(), 2);
-        assert_eq!(mons[0].name, "HDMI-A-1");
-        assert_eq!(mons[0].bounds.dpi, 192, "4K external display keeps 200% QT_SCALE_FACTOR");
-        assert_eq!(mons[1].name, "eDP-1");
-        assert_eq!(mons[1].bounds.dpi, effective_output_dpi(192, 800), "800p internal panel clamps leaked 200% DPI");
-        assert_eq!(mons[1].bounds.dpi, 120);
+        assert_eq!(mons[0].name, "eDP-1");
+        assert_eq!(mons[0].bounds.dpi, effective_output_dpi(192, 800), "800p internal panel clamps leaked 200% DPI");
+        assert_eq!(mons[0].bounds.dpi, 120);
+        assert_eq!(mons[1].name, "HDMI-A-1");
+        assert_eq!(mons[1].bounds.dpi, 192, "4K external display keeps 200% QT_SCALE_FACTOR");
     }
 
     #[test]

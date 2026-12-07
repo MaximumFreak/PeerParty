@@ -328,6 +328,28 @@ fn reload_systemd_user() {
         .status();
 }
 
+/// Temporarily suppresses (or restores) KDE Plasma's `plasma-kscreen-osd.service` popup
+/// during an automated multi-display handoff using a runtime-only mask (`/run/user/...`,
+/// automatically cleared on logout/reboot and never touching persistent KDE settings).
+#[cfg(unix)]
+fn set_kscreen_osd_suppressed(suppress: bool) {
+    let Some(systemctl) = find_executable("systemctl") else { return };
+    let run = |args: &[&str]| {
+        let _ = std::process::Command::new(&systemctl)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    };
+    if suppress {
+        run(&["--user", "mask", "--runtime", "plasma-kscreen-osd.service"]);
+        run(&["--user", "stop", "plasma-kscreen-osd.service"]);
+    } else {
+        run(&["--user", "unmask", "--runtime", "plasma-kscreen-osd.service"]);
+    }
+}
+
 /// Executes the preferred SteamOS session switcher (`steamosctl` first, falling back to
 /// `steamos-session-select`).
 #[cfg(unix)]
@@ -391,6 +413,7 @@ pub fn initiate_handoff(game_name: &str, args: Vec<String>) -> Result<(), String
     let a_path = autostart_path().ok_or_else(|| "HOME / XDG_CONFIG_HOME is not set".to_string())?;
     let ticket = HandoffTicket::new(game_name.to_string(), args, connectors, now_unix_secs());
     write_handoff_files(&ticket, &t_path, &a_path, &exe)?;
+    set_kscreen_osd_suppressed(true);
     reload_systemd_user();
 
     handoff_log(&format!(
@@ -402,6 +425,7 @@ pub fn initiate_handoff(game_name: &str, args: Vec<String>) -> Result<(), String
     if let Err(e) = switch_session(true) {
         let _ = fs::remove_file(&a_path);
         let _ = fs::remove_file(&t_path);
+        set_kscreen_osd_suppressed(false);
         reload_systemd_user();
         return Err(e);
     }
@@ -425,6 +449,14 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
         return ExitCode::SUCCESS;
     };
     reload_systemd_user();
+    // RAII guard: always unmasks plasma-kscreen-osd.service on every exit path.
+    struct KscreenOsdGuard;
+    impl Drop for KscreenOsdGuard {
+        fn drop(&mut self) {
+            set_kscreen_osd_suppressed(false);
+        }
+    }
+    let _osd_guard = KscreenOsdGuard;
 
     let xdg_desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
     let session_type = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
@@ -486,6 +518,9 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
         }
     }
 
+    // Dismiss/suppress KScreen's multi-monitor OSD popup before applying layout.
+    set_kscreen_osd_suppressed(true);
+
     // Automatically enable and extend the physical connectors so the user never has to open
     // KDE Display Configuration.
     let kscreen_args = build_kscreen_doctor_args(&ticket.connectors);
@@ -538,6 +573,7 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
             false
         }
     };
+    drop(_osd_guard);
     if ticket.return_to_gaming_mode && can_handoff_to_plasma() {
         handoff_log(&format!("handoff: session finished (ok={exit_ok}); returning to Gaming Mode"));
         if let Err(e) = switch_session(false) {

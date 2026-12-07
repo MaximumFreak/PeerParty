@@ -202,9 +202,17 @@ impl CompositorWindow {
         self.render_scale
     }
 
-    /// Effective resolution scale (`50..=100`) for copy `i` (per-player override or global).
+    /// Effective resolution scale (`50..=100`) for copy `i` (per-player override or global,
+    /// resolving `RENDER_SCALE_AUTO` against copy `i`'s actual pane dimensions).
     pub fn pane_render_scale(&self, i: usize) -> u8 {
-        self.pane_render_scales.get(i).copied().flatten().unwrap_or(self.render_scale)
+        let raw = self.pane_render_scales.get(i).copied().flatten().unwrap_or(self.render_scale);
+        if raw == peerparty_protocol::session::RENDER_SCALE_AUTO {
+            let told = self.told_panes();
+            if let Some(r) = told.get(i).or_else(|| self.panes.get(i)) {
+                return peerparty_protocol::session::auto_low_power_render_scale(r.width, r.height);
+            }
+        }
+        peerparty_protocol::session::resolve_render_scale(1280, 800, raw)
     }
 
     /// Explicit per-player resolution scale override for copy `i` (`None` = follows global).
@@ -389,7 +397,13 @@ impl CompositorWindow {
     /// Sets the virtual render scale percentage (`50..=100`) and whether CAS sharpening
     /// runs on upscaled panes.
     pub fn set_quality(&mut self, render_scale: u8, upscale: bool) {
-        self.render_scale = if render_scale == 0 || render_scale >= 100 { 100 } else { render_scale.clamp(50, 100) };
+        self.render_scale = if render_scale == peerparty_protocol::session::RENDER_SCALE_AUTO {
+            peerparty_protocol::session::RENDER_SCALE_AUTO
+        } else if render_scale == 0 || render_scale >= 100 {
+            100
+        } else {
+            render_scale.clamp(50, 100)
+        };
         self.upscale = upscale;
         #[cfg(windows)]
         for w in self.outputs.iter_mut().flatten() {

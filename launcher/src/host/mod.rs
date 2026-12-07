@@ -775,11 +775,23 @@ impl SessionHost {
 
     /// Builds diagnostic context flags for `PerfMonitor::sample`.
     pub(super) fn diag_context(&self) -> perf::DiagContext {
+        let render_scale = match self.compositor.as_ref() {
+            Some(c) if c.render_scale() == peerparty_protocol::session::RENDER_SCALE_AUTO => self
+                .instances
+                .iter()
+                .enumerate()
+                .filter(|(_, inst)| !inst.gone)
+                .map(|(i, _)| c.pane_render_scale(i))
+                .max()
+                .unwrap_or(100),
+            Some(c) => c.render_scale(),
+            None => 100,
+        };
         perf::DiagContext {
             vram_budget_on: self.vram_budget_saved,
             cpu_balance_on: self.cpu_balance_live,
             priority_boost_on: self.priority_boost,
-            render_scale: self.compositor.as_ref().map_or(100, CompositorWindow::render_scale),
+            render_scale,
         }
     }
 
@@ -881,8 +893,9 @@ pub(crate) fn ctrl_alt(down: impl Fn(i32) -> bool) -> bool {
 /// Default controller menu chord in SteamOS / couch mode when no custom chord is
 /// configured (`View + Menu` / `Back + Start`), since Gamescope intercepts the Guide button.
 pub(crate) const COUCH_DEFAULT_CHORD: u32 = pad::BACK | pad::START;
-/// Snappier chord hold duration in SteamOS / couch mode.
-pub(super) const COUCH_CHORD_HOLD: Duration = Duration::from_millis(600);
+/// Snappier chord hold duration in SteamOS / couch mode: fires cleanly before Steam Deck
+/// Desktop Mode's ~1 s Hold-Menu Action Set toggle intercepts Menu.
+pub(super) const COUCH_CHORD_HOLD: Duration = Duration::from_millis(250);
 
 /// True when this session runs inside SteamOS Game Mode / couch fullscreen.
 pub(crate) fn is_couch_session() -> bool {
