@@ -7,11 +7,37 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// Builds a `curl` command stripped of Steam/AppImage linker overrides (`LD_PRELOAD`,
+/// `LD_LIBRARY_PATH`) so the system binary loads its own TLS/libcurl libraries cleanly
+/// and doesn't emit `ld.so` wrong-ELF-class noise to stderr under SteamOS Gaming Mode.
+fn curl_cmd() -> Command {
+    let mut cmd = Command::new("curl");
+    cmd.env_remove("LD_PRELOAD").env_remove("LD_LIBRARY_PATH");
+    cmd
+}
+
+/// Extracts the actual `curl` failure message from stderr, ignoring dynamic-loader noise
+/// (such as `ERROR: ld.so: ... cannot be preloaded ...`) that can precede it.
+fn curl_error(stderr: &str) -> String {
+    let meaningful = |l: &&str| {
+        let t = l.trim();
+        !t.is_empty() && !t.starts_with("ERROR: ld.so:") && !t.starts_with("ld.so:")
+    };
+    stderr
+        .lines()
+        .rfind(|l| l.trim().starts_with("curl:"))
+        .or_else(|| stderr.lines().rfind(meaningful))
+        .or_else(|| stderr.lines().rfind(|l| !l.trim().is_empty()))
+        .unwrap_or("curl failed")
+        .trim()
+        .to_string()
+}
+
 pub fn get(url: &str, accept: &str, max: usize) -> Result<Vec<u8>, String> {
     if !url.starts_with("https://") {
         return Err("only https".into());
     }
-    let out = Command::new("curl")
+    let out = curl_cmd()
         .args(["--silent", "--show-error", "--fail", "--location", "--proto", "=https", "--max-time", "30"])
         .arg("--max-filesize")
         .arg(max.to_string())
@@ -27,8 +53,7 @@ pub fn get(url: &str, accept: &str, max: usize) -> Result<Vec<u8>, String> {
         .output()
         .map_err(|e| format!("curl: {e}"))?;
     if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(err.lines().find(|l| !l.trim().is_empty()).unwrap_or("curl failed").trim().to_string());
+        return Err(curl_error(&String::from_utf8_lossy(&out.stderr)));
     }
     if out.stdout.len() > max {
         return Err("the answer is too long".into());
@@ -48,7 +73,7 @@ pub fn download_to_file(
     if !url.starts_with("https://") {
         return Err("only https".into());
     }
-    let mut child = Command::new("curl")
+    let mut child = curl_cmd()
         .args(["--silent", "--show-error", "--fail", "--location", "--max-redirs", "5", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "15", "--max-time", "600"])
         .arg("--max-filesize")
         .arg(max.to_string())
@@ -121,7 +146,7 @@ pub fn download_to_file(
     let status = child.wait().map_err(|e| format!("curl wait: {e}"))?;
     let err_buf = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
     if !status.success() {
-        return Err(err_buf.lines().find(|l| !l.trim().is_empty()).unwrap_or("curl failed").trim().to_string());
+        return Err(curl_error(&err_buf));
     }
     Ok(downloaded)
 }
@@ -169,7 +194,7 @@ pub fn post(url: &str, headers: &[(&str, &str)], body: &[u8], max: usize) -> Res
         f.write_all(cfg_text.as_bytes()).map_err(|e| format!("http config: {e}"))?;
     }
 
-    let mut child = Command::new("curl")
+    let mut child = curl_cmd()
         .args(["--silent", "--show-error", "--fail", "--proto", "=https", "--max-time", "30"])
         .arg("--max-filesize")
         .arg(max.to_string())
@@ -193,11 +218,25 @@ pub fn post(url: &str, headers: &[(&str, &str)], body: &[u8], max: usize) -> Res
     }
     let out = child.wait_with_output().map_err(|e| format!("curl: {e}"))?;
     if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(err.lines().find(|l| !l.trim().is_empty()).unwrap_or("curl failed").trim().to_string());
+        return Err(curl_error(&String::from_utf8_lossy(&out.stderr)));
     }
     if out.stdout.len() > max {
         return Err("the answer is too long".into());
     }
     Ok(out.stdout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn curl_error_skips_ld_preload_noise() {
+        let stderr = "\
+ERROR: ld.so: object '/home/user/.local/share/Steam/steamrt32/gameoverlayrenderer.so' from LD_PRELOAD cannot be preloaded (wrong ELF class: ELFCLASS32): ignored.
+curl: (22) The requested URL returned error: 401
+";
+        assert_eq!(curl_error(stderr), "curl: (22) The requested URL returned error: 401");
+        assert_eq!(curl_error(""), "curl failed");
+    }
 }
