@@ -530,10 +530,11 @@ pub(crate) mod raw_win {
             let generic = (0x10 + (vk - 0xA0) / 2) as usize;
             state[generic] = if state[left] != 0 || state[left + 1] != 0 { 0x80 } else { 0 };
         }
-        // Per-keyboard Shift+Tab opens THAT keyboard's instance overlay without interrupting others.
-        if down && vk == 0x09 && state[0x10] != 0 && state[0x11] == 0 && state[0x12] == 0 {
-            // Clear VK_TAB before releasing held keys so we don't post an unmatched WM_KEYUP for Tab.
-            state[0x09] = 0;
+        // Per-keyboard overlay hotkey (Shift+Tab or any watched Shift+<vk>) opens THAT
+        // keyboard's instance overlay without interrupting others or forwarding the key.
+        if down && (vk == 0x09 || crate::host::input::is_watched_hotkey(u32::from(vk))) && state[0x10] != 0 && state[0x11] == 0 && state[0x12] == 0 {
+            // Clear the hotkey before releasing held keys so we don't post an unmatched WM_KEYUP.
+            state[vk as usize] = 0;
             OVERLAY_REQ.store(target.instance_idx as u32 + 1, Ordering::Release);
             release_held_keys(st, device, &target);
             return;

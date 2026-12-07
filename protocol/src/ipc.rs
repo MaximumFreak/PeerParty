@@ -393,6 +393,9 @@ pub enum HostMsg {
     Overlay { visible: bool, why: Option<String>, pads_held: bool },
     /// Whether the buttons down when the overlay closed are still down.
     PadsHeld { on: bool },
+    /// Virtual-key codes PeerParty claims with Shift for its overlay (e.g. `VK_TAB`,
+    /// `VK_F3`), so the hook masks those chords from the game and any in-process overlay.
+    Hotkeys { vks: Vec<u32> },
     /// A line for the game's log.
     Note { text: String },
     /// The overlay frame's block (a mapping name, or a `ShmBacking` string).
@@ -436,6 +439,7 @@ impl HostMsg {
                 t("overlay", vec![("visible", Json::Bool(*visible)), ("why", opt_str(why)), ("pads_held", Json::Bool(*pads_held))])
             }
             HostMsg::PadsHeld { on } => t("pads_held", vec![("on", Json::Bool(*on))]),
+            HostMsg::Hotkeys { vks } => t("hotkeys", vec![("vks", Json::Arr(vks.iter().map(|&k| Json::Int(k as i64)).collect()))]),
             HostMsg::Note { text } => t("note", vec![("text", Json::str(text.as_str()))]),
             HostMsg::Frame { name } => t("frame", vec![("name", Json::str(name.as_str()))]),
             HostMsg::Instance(spec) => t("instance", vec![("spec", spec.to_json())]),
@@ -468,6 +472,14 @@ impl HostMsg {
             "set" => HostMsg::Set { key: s("key")?, value: s("value").unwrap_or_default() },
             "overlay" => HostMsg::Overlay { visible: flag(v, "visible"), why: s("why"), pads_held: flag(v, "pads_held") },
             "pads_held" => HostMsg::PadsHeld { on: flag(v, "on") },
+            "hotkeys" => HostMsg::Hotkeys {
+                vks: v
+                    .get("vks")
+                    .as_arr()
+                    .iter()
+                    .filter_map(|x| x.as_u64().and_then(|n| u32::try_from(n).ok()))
+                    .collect(),
+            },
             "note" => HostMsg::Note { text: s("text")? },
             "frame" => HostMsg::Frame { name: s("name")? },
             "instance" => HostMsg::Instance(crate::session::InstanceSpec::from_json(v.get("spec"))?),
@@ -790,6 +802,7 @@ mod tests {
             HostMsg::Overlay { visible: true, why: Some("Shift+Tab".into()), pads_held: false },
             HostMsg::Overlay { visible: false, why: None, pads_held: true },
             HostMsg::PadsHeld { on: false },
+            HostMsg::Hotkeys { vks: vec![0x09, 0x72] },
             HostMsg::Note { text: "overlay: hello".into() },
             HostMsg::Frame { name: r"Local\peerparty-frame-1-00".into() },
         ];

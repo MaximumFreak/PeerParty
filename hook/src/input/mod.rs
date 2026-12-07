@@ -251,6 +251,88 @@ static KEY_STATE: OnceLock<GenericDetour<GetKeyStateFn>> = OnceLock::new();
 static KEYBOARD_STATE: OnceLock<GenericDetour<GetKeyboardStateFn>> = OnceLock::new();
 static CURSOR_POS: OnceLock<GenericDetour<GetCursorPosFn>> = OnceLock::new();
 
+/// Virtual-key codes PeerParty claims with Shift for its overlay (`HostMsg::Hotkeys`).
+static OVERLAY_HOTKEYS: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
+static ANY_OVERLAY_HOTKEY: AtomicBool = AtomicBool::new(false);
+static SUPPRESSED_RAW_HOTKEY: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
+static SUPPRESSED_MSG_HOTKEY: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
+
+/// Updates the set of `Shift+<vk>` overlay hotkeys PeerParty is claiming for this game.
+pub fn set_overlay_hotkeys(vks: &[u32]) {
+    let mut any = false;
+    for i in 0..256 {
+        let on = vks.contains(&(i as u32));
+        OVERLAY_HOTKEYS[i].store(on, Ordering::Relaxed);
+        if !on {
+            SUPPRESSED_RAW_HOTKEY[i].store(false, Ordering::Relaxed);
+            SUPPRESSED_MSG_HOTKEY[i].store(false, Ordering::Relaxed);
+        }
+        any |= on;
+    }
+    ANY_OVERLAY_HOTKEY.store(any, Ordering::Release);
+}
+
+#[inline]
+pub(super) fn has_overlay_hotkeys() -> bool {
+    ANY_OVERLAY_HOTKEY.load(Ordering::Acquire)
+}
+
+#[inline]
+pub(super) fn is_overlay_hotkey(vk: u32) -> bool {
+    has_overlay_hotkeys() && usize::try_from(vk).ok().and_then(|i| OVERLAY_HOTKEYS.get(i)).is_some_and(|b| b.load(Ordering::Relaxed))
+}
+
+#[inline]
+pub(super) fn real_shift_down() -> bool {
+    ASYNC_KEY.get().is_some_and(|h| (unsafe { h.call(0x10) } as u16 & 0x8000) != 0)
+}
+
+#[inline]
+pub(super) fn suppress_key_state_hotkey(vkey: i32, shift_down: bool) -> bool {
+    shift_down && u32::try_from(vkey).is_ok_and(is_overlay_hotkey)
+}
+
+/// Returns true if a `RIM_TYPEKEYBOARD` Raw Input report (`vk`, `is_break`) should be
+/// dropped because it belongs to a claimed `Shift+<vk>` overlay hotkey (press or release).
+pub(super) fn suppress_raw_keyboard_hotkey(vk: u16, is_break: bool, shift_down: bool) -> bool {
+    if !is_overlay_hotkey(u32::from(vk)) {
+        return false;
+    }
+    let idx = vk as usize;
+    if !is_break && shift_down {
+        SUPPRESSED_RAW_HOTKEY[idx].store(true, Ordering::Relaxed);
+        return true;
+    }
+    if is_break {
+        return SUPPRESSED_RAW_HOTKEY[idx].swap(false, Ordering::Relaxed);
+    }
+    false
+}
+
+/// Returns true if a dispatched `WM_KEYDOWN`/`WM_KEYUP` message should be suppressed
+/// before `DispatchMessage` hands it to `WndProc` (including in-process overlay hooks).
+pub fn should_suppress_key_msg(msg: u32, wparam: usize) -> bool {
+    if !has_overlay_hotkeys() {
+        return false;
+    }
+    const WM_KEYDOWN: u32 = 0x0100;
+    const WM_KEYUP: u32 = 0x0101;
+    const WM_SYSKEYDOWN: u32 = 0x0104;
+    const WM_SYSKEYUP: u32 = 0x0105;
+    let vk = (wparam & 0xFF) as u32;
+    if !is_overlay_hotkey(vk) {
+        return false;
+    }
+    match msg {
+        WM_KEYDOWN | WM_SYSKEYDOWN if real_shift_down() => {
+            SUPPRESSED_MSG_HOTKEY[vk as usize].store(true, Ordering::Relaxed);
+            true
+        }
+        WM_KEYUP | WM_SYSKEYUP => SUPPRESSED_MSG_HOTKEY[vk as usize].swap(false, Ordering::Relaxed),
+        _ => false,
+    }
+}
+
 static INSTALL: Once = Once::new();
 /// Reads held back while the overlay showed: XInput states, raw-input reports.
 static HELD_XINPUT: AtomicU32 = AtomicU32::new(0);

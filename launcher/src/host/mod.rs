@@ -281,11 +281,13 @@ struct PaneOverlay {
     nav: PaneNav,
     /// While its toasts wait for the game to come back to the front: when they last did.
     toasts_held: Option<Instant>,
+    /// Last `HostMsg::Hotkeys` sent to this pane (None until first sync).
+    sent_hotkeys: Option<Vec<u32>>,
 }
 
 impl PaneOverlay {
     fn new(game: String) -> PaneOverlay {
-        PaneOverlay { overlay: Overlay::new(game), render: OverlayRenderer::new(), visible: false, nav: PaneNav::new(), toasts_held: None }
+        PaneOverlay { overlay: Overlay::new(game), render: OverlayRenderer::new(), visible: false, nav: PaneNav::new(), toasts_held: None, sent_hotkeys: None }
     }
 }
 
