@@ -155,22 +155,64 @@ pub fn build_kscreen_doctor_args(connectors: &[ConnectorTarget]) -> Vec<String> 
 /// Builds the hidden XDG autostart `.desktop` entry that invokes `exe --resume-handoff`.
 pub fn autostart_desktop_content(exe: &Path) -> String {
     let raw = exe.to_string_lossy();
-    // Quote Exec path per Desktop Entry spec if it contains whitespace or reserved chars.
-    let escaped = raw.replace('\\', "\\\\").replace('"', "\\\"");
-    let exec_cmd = if raw.contains([' ', '\t', '"', '\'', '\\']) {
-        format!("\"{escaped}\" --resume-handoff")
+    let escaped_pct = raw.replace('%', "%%");
+    let needs_quote = escaped_pct.is_empty()
+        || escaped_pct.chars().any(|c| {
+            c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | '>' | '<' | '~' | '|' | '&' | ';' | '$' | '*' | '?' | '#' | '(' | ')' | '`')
+        });
+    let exec_bin = if needs_quote {
+        let mut out = String::with_capacity(escaped_pct.len() + 2);
+        out.push('"');
+        for c in escaped_pct.chars() {
+            if matches!(c, '"' | '`' | '$' | '\\') {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+        out.push('"');
+        out
     } else {
-        format!("{raw} --resume-handoff")
+        escaped_pct
     };
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
          Name=PeerParty Multi-Display Handoff\n\
-         Exec={exec_cmd}\n\
+         Exec={exec_bin} --resume-handoff\n\
          Terminal=false\n\
          NoDisplay=true\n\
          X-KDE-autostart-phase=2\n"
     )
+}
+
+/// Resolves the executable path written into the autostart entry: prefers `$APPIMAGE` when
+/// running as an AppImage (where `current_exe()` points into an ephemeral FUSE mount),
+/// rejecting paths containing newlines.
+pub fn handoff_exec_path(appimage_env: Option<&Path>, current_exe: Option<&Path>) -> Option<PathBuf> {
+    let clean = |p: &Path| {
+        let s = p.to_string_lossy();
+        !s.is_empty() && !s.contains(['\r', '\n'])
+    };
+    appimage_env
+        .filter(|p| (p.is_absolute() || p.to_string_lossy().starts_with('/')) && clean(p))
+        .map(Path::to_path_buf)
+        .or_else(|| current_exe.filter(|p| clean(p)).map(Path::to_path_buf))
+}
+
+/// Ordered list of `(program, arg)` session-switch commands to try.
+///
+/// Prefers `steamosctl` (SteamOS 3.8+/3.9+, which switches to the default Plasma Wayland
+/// Desktop Mode instead of legacy X11) and falls back to `steamos-session-select` on older
+/// SteamOS / handheld distros.
+pub fn session_switch_commands(has_steamosctl: bool, has_session_select: bool, to_desktop: bool) -> Vec<(&'static str, &'static str)> {
+    let mut cmds = Vec::with_capacity(2);
+    if has_steamosctl {
+        cmds.push(("steamosctl", if to_desktop { "switch-to-desktop-mode" } else { "switch-to-game-mode" }));
+    }
+    if has_session_select {
+        cmds.push(("steamos-session-select", if to_desktop { "plasma" } else { "gamescope" }));
+    }
+    cmds
 }
 
 /// Atomically writes `ticket` to `ticket_path` and the hidden autostart entry to
@@ -252,12 +294,12 @@ fn find_executable(name: &str) -> Option<PathBuf> {
     None
 }
 
-/// Returns true when this SteamOS/handheld installation has `steamos-session-select`
-/// available for passwordless Gaming Mode <-> Plasma multi-display handoff.
+/// Returns true when this SteamOS/handheld installation has `steamosctl` or
+/// `steamos-session-select` available for passwordless Gaming Mode <-> Plasma handoff.
 pub fn can_handoff_to_plasma() -> bool {
     #[cfg(unix)]
     {
-        find_executable("steamos-session-select").is_some()
+        find_executable("steamosctl").is_some() || find_executable("steamos-session-select").is_some()
     }
     #[cfg(not(unix))]
     {
@@ -265,53 +307,112 @@ pub fn can_handoff_to_plasma() -> bool {
     }
 }
 
+/// Logs a handoff diagnostic line to both stderr and `peerparty-shell-*.log`.
+#[cfg(unix)]
+fn handoff_log(msg: &str) {
+    eprintln!("peerparty: {msg}");
+    crate::launch::shell_note(msg);
+}
+
+/// Best-effort `systemctl --user daemon-reload` so `systemd-xdg-autostart-generator` picks
+/// up (or unloads) `~/.config/autostart/peerparty-handoff.desktop` while `systemd --user`
+/// stays alive across the Gaming Mode <-> Plasma session transition.
+#[cfg(unix)]
+fn reload_systemd_user() {
+    let Some(systemctl) = find_executable("systemctl") else { return };
+    let _ = std::process::Command::new(&systemctl)
+        .args(["--user", "daemon-reload"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+/// Executes the preferred SteamOS session switcher (`steamosctl` first, falling back to
+/// `steamos-session-select`).
+#[cfg(unix)]
+fn switch_session(to_desktop: bool) -> Result<(), String> {
+    let steamosctl = find_executable("steamosctl");
+    let session_select = find_executable("steamos-session-select");
+    let cmds = session_switch_commands(steamosctl.is_some(), session_select.is_some(), to_desktop);
+    if cmds.is_empty() {
+        return Err("neither steamosctl nor steamos-session-select found".into());
+    }
+    let mut last_err = String::new();
+    for (prog, arg) in cmds {
+        let Some(bin) = (if prog == "steamosctl" { steamosctl.as_ref() } else { session_select.as_ref() }) else {
+            continue;
+        };
+        handoff_log(&format!("handoff: running {prog} {arg}"));
+        match std::process::Command::new(bin)
+            .arg(arg)
+            .stdin(std::process::Stdio::null())
+            .output()
+        {
+            Ok(out) if out.status.success() => return Ok(()),
+            Ok(out) => {
+                let err = String::from_utf8_lossy(&out.stderr);
+                let detail = err.trim();
+                last_err = if detail.is_empty() {
+                    format!("{prog} {arg} exited with {}", out.status)
+                } else {
+                    format!("{prog} {arg} exited with {}: {detail}", out.status)
+                };
+                handoff_log(&format!("handoff: {last_err}"));
+            }
+            Err(e) => {
+                last_err = format!("{prog} {arg} failed: {e}");
+                handoff_log(&format!("handoff: {last_err}"));
+            }
+        }
+    }
+    Err(last_err)
+}
+
 /// Initiates a seamless Gaming Mode -> Plasma multi-display handoff: writes the one-shot
-/// ticket + autostart hook, then calls `steamos-session-select plasma`.
+/// ticket + autostart hook, reloads `systemd --user` so Plasma 6 sees the autostart entry,
+/// then switches to Desktop Mode (`steamosctl switch-to-desktop-mode`, falling back to
+/// `steamos-session-select plasma`).
 #[cfg(unix)]
 pub fn initiate_handoff(game_name: &str, args: Vec<String>) -> Result<(), String> {
-    let Some(select_bin) = find_executable("steamos-session-select") else {
-        return Err("steamos-session-select not found".into());
-    };
+    if !can_handoff_to_plasma() {
+        return Err("neither steamosctl nor steamos-session-select found".into());
+    }
     let drm = super::display::connected_drm_displays();
     if drm.len() < 2 {
         return Err(format!("expected >= 2 physically connected displays, found {}", drm.len()));
     }
     let connectors: Vec<ConnectorTarget> = drm.iter().map(ConnectorTarget::from).collect();
-    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_file());
+    let cur_exe = std::env::current_exe().ok();
+    let exe = handoff_exec_path(appimage.as_deref(), cur_exe.as_deref())
+        .ok_or_else(|| "could not resolve PeerParty executable path".to_string())?;
     let t_path = ticket_path();
     let a_path = autostart_path().ok_or_else(|| "HOME / XDG_CONFIG_HOME is not set".to_string())?;
     let ticket = HandoffTicket::new(game_name.to_string(), args, connectors, now_unix_secs());
     write_handoff_files(&ticket, &t_path, &a_path, &exe)?;
+    reload_systemd_user();
 
-    eprintln!(
-        "peerparty: handoff: switching to multi-display session for {:?} across {} displays",
+    handoff_log(&format!(
+        "handoff: switching to multi-display session for {:?} across {} displays (exe={})",
         ticket.game_name,
-        ticket.connectors.len()
-    );
-    let status = std::process::Command::new(&select_bin)
-        .arg("plasma")
-        .stdin(std::process::Stdio::null())
-        .status();
-    match status {
-        Ok(s) if s.success() => Ok(()),
-        Ok(s) => {
-            let _ = fs::remove_file(&a_path);
-            let _ = fs::remove_file(&t_path);
-            Err(format!("steamos-session-select plasma exited with {s}"))
-        }
-        Err(e) => {
-            let _ = fs::remove_file(&a_path);
-            let _ = fs::remove_file(&t_path);
-            Err(format!("steamos-session-select plasma failed: {e}"))
-        }
+        ticket.connectors.len(),
+        exe.display()
+    ));
+    if let Err(e) = switch_session(true) {
+        let _ = fs::remove_file(&a_path);
+        let _ = fs::remove_file(&t_path);
+        reload_systemd_user();
+        return Err(e);
     }
+    Ok(())
 }
 
 /// Entrypoint for `peerparty --resume-handoff` invoked by Plasma autostart:
 /// 1. Immediately deletes the autostart entry and consumes the ticket (crash-safe).
 /// 2. Extends all requested physical displays via `kscreen-doctor` (if available).
 /// 3. Runs the split-screen session with `PEERPARTY_COUCH=1`.
-/// 4. Returns seamlessly to SteamOS Gaming Mode (`steamos-session-select gamescope`) on exit.
+/// 4. Returns seamlessly to SteamOS Gaming Mode on exit.
 #[cfg(unix)]
 pub fn run_resume_handoff() -> std::process::ExitCode {
     use std::process::{Command, ExitCode, Stdio};
@@ -320,36 +421,93 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
     let t_path = ticket_path();
     let a_path = autostart_path().unwrap_or_else(|| PathBuf::from("/tmp/peerparty-handoff.desktop"));
     let Some(ticket) = consume_handoff_files(&t_path, &a_path, now_unix_secs()) else {
-        eprintln!("peerparty: handoff: no valid pending multi-display handoff ticket; exiting");
+        handoff_log("handoff: no valid pending multi-display handoff ticket; exiting");
         return ExitCode::SUCCESS;
     };
-    if super::display::in_gamescope() {
-        eprintln!("peerparty: handoff: still inside Gamescope; aborting handoff to avoid loop");
+    reload_systemd_user();
+
+    let xdg_desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    let session_type = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
+    let wl_disp = std::env::var("WAYLAND_DISPLAY").unwrap_or_default();
+    let x_disp = std::env::var("DISPLAY").unwrap_or_default();
+    let gs_disp = std::env::var("GAMESCOPE_WAYLAND_DISPLAY").unwrap_or_default();
+    let in_gs = super::display::in_gamescope();
+    handoff_log(&format!(
+        "handoff: resuming {:?} (desktop={xdg_desktop:?} session={session_type:?} wl={wl_disp:?} x11={x_disp:?} gs_env={gs_disp:?} in_gs={in_gs})",
+        ticket.game_name
+    ));
+
+    if in_gs {
+        handoff_log("handoff: still inside Gamescope; aborting handoff to avoid loop");
         return ExitCode::SUCCESS;
     }
-    // Wait briefly for the Wayland/X11 session socket to come up on Plasma startup.
-    let wait_start = Instant::now();
-    while wait_start.elapsed() < Duration::from_secs(6) {
-        let has_wl = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
-        let has_x = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
-        if has_wl || has_x {
-            break;
+
+    // Remove any stale Gamescope env var inherited from systemd --user before running
+    // display probes, kscreen-doctor, or the child session (single-threaded here).
+    unsafe { std::env::remove_var("GAMESCOPE_WAYLAND_DISPLAY") };
+
+    // If Plasma autostart ran before WAYLAND_DISPLAY / DISPLAY was exported, probe live
+    // Wayland and X11 sockets briefly and set the discovered variable on this process so
+    // kscreen-doctor, enumerate_monitors(), and the child session all share it.
+    if wl_disp.is_empty() && x_disp.is_empty() {
+        let rt = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+        let wait_start = Instant::now();
+        while wait_start.elapsed() < Duration::from_secs(6) {
+            let found_wl = rt.as_deref().and_then(|dir| {
+                fs::read_dir(dir).ok()?.flatten().find_map(|e| {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    (name.starts_with("wayland-")
+                        && !name.ends_with(".lock")
+                        && std::os::unix::net::UnixStream::connect(e.path()).is_ok())
+                    .then_some(name)
+                })
+            });
+            if let Some(wl) = found_wl {
+                handoff_log(&format!("handoff: discovered live Wayland socket {wl:?}"));
+                unsafe { std::env::set_var("WAYLAND_DISPLAY", &wl) };
+                break;
+            }
+            let found_x11 = fs::read_dir("/tmp/.X11-unix").ok().and_then(|rd| {
+                rd.flatten().find_map(|e| {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    let num = name.strip_prefix('X')?;
+                    (!num.is_empty()
+                        && num.bytes().all(|b| b.is_ascii_digit())
+                        && std::os::unix::net::UnixStream::connect(e.path()).is_ok())
+                    .then(|| format!(":{num}"))
+                })
+            });
+            if let Some(x11) = found_x11 {
+                handoff_log(&format!("handoff: discovered live X11 display {x11:?}"));
+                unsafe { std::env::set_var("DISPLAY", &x11) };
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
         }
-        std::thread::sleep(Duration::from_millis(200));
     }
+
     // Automatically enable and extend the physical connectors so the user never has to open
     // KDE Display Configuration.
     let kscreen_args = build_kscreen_doctor_args(&ticket.connectors);
     if !kscreen_args.is_empty()
         && let Some(kscreen) = find_executable("kscreen-doctor")
     {
-        eprintln!("peerparty: handoff: applying display layout via kscreen-doctor: {}", kscreen_args.join(" "));
-        let _ = Command::new(&kscreen)
-            .args(&kscreen_args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        handoff_log(&format!("handoff: applying display layout via kscreen-doctor: {}", kscreen_args.join(" ")));
+        let run_kscreen = || {
+            Command::new(&kscreen)
+                .args(&kscreen_args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+        };
+        let mut ks_status = run_kscreen();
+        if !ks_status.as_ref().is_ok_and(|s| s.success()) {
+            handoff_log(&format!("handoff: kscreen-doctor attempt 1 failed ({ks_status:?}); retrying once"));
+            std::thread::sleep(Duration::from_millis(500));
+            ks_status = run_kscreen();
+        }
+        handoff_log(&format!("handoff: kscreen-doctor finished: {ks_status:?}"));
         // Wait up to 4s for KWin/KScreen to publish >= 2 active outputs.
         let settle = Instant::now();
         while settle.elapsed() < Duration::from_secs(4) {
@@ -358,28 +516,33 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
             }
             std::thread::sleep(Duration::from_millis(200));
         }
+        handoff_log(&format!("handoff: active monitors after kscreen-doctor: {}", super::display::enumerate_monitors().len()));
     }
-    let exe = match std::env::current_exe() {
-        Ok(p) => p,
+
+    let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_file());
+    let cur_exe = std::env::current_exe().ok();
+    let Some(exe) = handoff_exec_path(appimage.as_deref(), cur_exe.as_deref()) else {
+        handoff_log("handoff: could not resolve PeerParty executable path");
+        return ExitCode::from(1);
+    };
+    handoff_log(&format!("handoff: launching {:?} ({} args)", ticket.game_name, ticket.args.len()));
+    let mut cmd = Command::new(&exe);
+    cmd.args(&ticket.args).env("PEERPARTY_COUCH", "1");
+    let exit_ok = match cmd.status() {
+        Ok(s) => {
+            handoff_log(&format!("handoff: session process exited with {s}"));
+            s.success()
+        }
         Err(e) => {
-            eprintln!("peerparty: handoff: current_exe failed: {e}");
-            return ExitCode::from(1);
+            handoff_log(&format!("handoff: failed to spawn session: {e}"));
+            false
         }
     };
-    eprintln!("peerparty: handoff: launching {:?} ({} args)", ticket.game_name, ticket.args.len());
-    let exit_ok = Command::new(&exe)
-        .args(&ticket.args)
-        .env("PEERPARTY_COUCH", "1")
-        .status()
-        .is_ok_and(|s| s.success());
-    if ticket.return_to_gaming_mode
-        && let Some(select_bin) = find_executable("steamos-session-select")
-    {
-        eprintln!("peerparty: handoff: session finished (ok={exit_ok}); returning to Gaming Mode");
-        let _ = Command::new(&select_bin)
-            .arg("gamescope")
-            .stdin(Stdio::null())
-            .status();
+    if ticket.return_to_gaming_mode && can_handoff_to_plasma() {
+        handoff_log(&format!("handoff: session finished (ok={exit_ok}); returning to Gaming Mode"));
+        if let Err(e) = switch_session(false) {
+            handoff_log(&format!("handoff: failed to return to Gaming Mode: {e}"));
+        }
     }
     if exit_ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
 }
@@ -472,5 +635,40 @@ mod tests {
         assert!(!needs_gamescope_handoff(true, false, 2, true, 2));
         assert!(!needs_gamescope_handoff(true, true, 2, false, 2));
         assert!(!needs_gamescope_handoff(true, true, 2, true, 1));
+
+        // Session switcher prefers steamosctl (Wayland Desktop Mode on SteamOS 3.8+/3.9+)
+        // and falls back to steamos-session-select.
+        assert_eq!(
+            session_switch_commands(true, true, true),
+            vec![("steamosctl", "switch-to-desktop-mode"), ("steamos-session-select", "plasma")]
+        );
+        assert_eq!(
+            session_switch_commands(true, true, false),
+            vec![("steamosctl", "switch-to-game-mode"), ("steamos-session-select", "gamescope")]
+        );
+        assert_eq!(session_switch_commands(false, true, true), vec![("steamos-session-select", "plasma")]);
+        assert_eq!(session_switch_commands(true, false, false), vec![("steamosctl", "switch-to-game-mode")]);
+        assert!(session_switch_commands(false, false, true).is_empty());
+
+        // AppImage path takes precedence over ephemeral mount current_exe.
+        assert_eq!(
+            handoff_exec_path(
+                Some(Path::new("/home/deck/Applications/PeerParty.AppImage")),
+                Some(Path::new("/tmp/.mount_PeerPa1234/usr/bin/peerparty")),
+            ),
+            Some(PathBuf::from("/home/deck/Applications/PeerParty.AppImage"))
+        );
+        assert_eq!(
+            handoff_exec_path(Some(Path::new("relative.AppImage")), Some(Path::new("/usr/bin/peerparty"))),
+            Some(PathBuf::from("/usr/bin/peerparty"))
+        );
+        assert_eq!(
+            handoff_exec_path(None, Some(Path::new("/home/deck/.local/share/peerparty/peerparty"))),
+            Some(PathBuf::from("/home/deck/.local/share/peerparty/peerparty"))
+        );
+        assert_eq!(
+            handoff_exec_path(Some(Path::new("/tmp/bad\nExec=evil")), Some(Path::new("/usr/bin/peerparty"))),
+            Some(PathBuf::from("/usr/bin/peerparty"))
+        );
     }
 }

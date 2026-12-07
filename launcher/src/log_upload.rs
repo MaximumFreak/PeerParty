@@ -473,8 +473,7 @@ fn system_info_text(manifest: &[String]) -> String {
                 }
             }
         }
-        let gaming = std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some()
-            || std::env::var("SteamDeck").ok().as_deref() == Some("1");
+        let gaming = crate::backend::linux::display::in_gamescope();
         out.push_str(&format!("SteamOS Gaming Mode: {}\n", if gaming { "yes" } else { "no" }));
     }
     out.push_str("\nAttached logs:\n");
