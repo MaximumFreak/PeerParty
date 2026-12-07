@@ -863,7 +863,8 @@ fn deliver_registered(server: bool) {
 
 unsafe fn run_callback(obj: usize, data: &mut [u8]) {
     unsafe {
-        let run = *(*(obj as *const *const usize)).add(1);
+        let vt = crate::steam::own::original_vtable(obj) as *const usize;
+        let run = *vt.add(1);
         #[cfg(target_arch = "x86_64")]
         let f: unsafe extern "C" fn(usize, *mut u8) = mem::transmute(run);
         #[cfg(target_arch = "x86")]
@@ -874,7 +875,8 @@ unsafe fn run_callback(obj: usize, data: &mut [u8]) {
 
 unsafe fn run_result(obj: usize, data: &mut [u8], call: u64) {
     unsafe {
-        let run = **(obj as *const *const usize);
+        let vt = crate::steam::own::original_vtable(obj) as *const usize;
+        let run = *vt;
         #[cfg(target_arch = "x86_64")]
         let f: unsafe extern "C" fn(usize, *mut u8, bool, u64) = mem::transmute(run);
         #[cfg(target_arch = "x86")]
