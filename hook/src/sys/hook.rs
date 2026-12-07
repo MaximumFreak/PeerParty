@@ -190,6 +190,10 @@ pub fn with_lock<R>(f: impl FnOnce() -> R) -> R {
 }
 
 /// The process-wide hook lock itself, held until the guard drops (`with_lock`).
+///
+/// Lock order: module-load callbacks (`watch`) acquire `HOOK_LOCK` while holding the
+/// OS/Wine loader lock, so callers must never invoke loader APIs (`GetModuleHandle*`,
+/// `GetProcAddress`, `LoadLibrary*`) while holding `HOOK_LOCK`.
 pub fn hook_lock() -> std::sync::MutexGuard<'static, ()> {
     crate::sys::lock(&HOOK_LOCK)
 }

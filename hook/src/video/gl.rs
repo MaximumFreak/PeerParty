@@ -26,7 +26,6 @@ use super::frame;
 
 #[path = "glcapture.rs"]
 mod glcapture;
-use crate::sys::hook::with_lock;
 use crate::log;
 
 type Swap = unsafe extern "system" fn(usize) -> i32;
@@ -128,36 +127,42 @@ fn gl() -> Option<&'static Gl> {
     .as_ref()
 }
 
-/// Detours `name` in `m` with `detour` (once).
-fn arm<T>(slot: &'static OnceLock<GenericDetour<T>>, m: windows_sys::Win32::Foundation::HMODULE, name: &std::ffi::CStr, detour: T) -> bool
+/// Detours `addr` with `detour` (once). Callers resolve `addr` outside the hook lock so
+/// `GetProcAddress` / `GetModuleHandleW` never acquire the loader lock under `HOOK_LOCK`.
+fn arm<T>(slot: &'static OnceLock<GenericDetour<T>>, addr: Option<usize>, name: &str, detour: T) -> bool
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    let Some(addr) = com::proc(m, name) else { return false };
+    let Some(addr) = addr else { return false };
     let target: T = unsafe { T::from_ptr(addr as *const ()) };
-    match unsafe { GenericDetour::new(target, detour) } {
-        Ok(h) => slot.set(h).is_ok() && crate::sys::hook::frozen(addr, || unsafe { slot.get().unwrap().enable() }).is_ok(),
-        Err(e) => {
-            log!("present: {} not hooked: {e}", name.to_string_lossy());
-            false
-        }
-    }
+    crate::sys::detour::try_arm(slot, target, detour, "present", name, true) == crate::sys::detour::Armed::Hooked
 }
 
 pub fn install() -> bool {
     let m = com::module("opengl32.dll");
-    if com::proc(m, c"wglSwapBuffers").is_none() || gl().is_none() {
+    let Some(swap) = com::proc(m, c"wglSwapBuffers") else { return false };
+    if gl().is_none() {
         return false;
     }
-    with_lock(|| {
-        if !arm(&SWAP, m, c"wglSwapBuffers", swap_hook as Swap) {
-            return false;
+    // Resolve every export before detouring: GetModuleHandleW / GetProcAddress acquire
+    // the loader lock (under Wine especially), while module-load callbacks take HOOK_LOCK
+    // under the loader lock.
+    let layer_addr = com::proc(m, c"wglSwapLayerBuffers").filter(|&a| a != swap);
+    let gdi_addr = com::proc(com::module("gdi32.dll"), c"SwapBuffers").filter(|&a| a != swap && Some(a) != layer_addr);
+    crate::sys::detour::batch(|| {
+        if !arm(&SWAP, Some(swap), "wglSwapBuffers", swap_hook as Swap) {
+            return;
         }
-        let layer = arm(&SWAP_LAYER, m, c"wglSwapLayerBuffers", swap_layer_hook as SwapLayer);
-        let gdi = arm(&GDI_SWAP, com::module("gdi32.dll"), c"SwapBuffers", gdi_swap_hook as Swap);
-        log!("present: OpenGL's swaps hooked (wglSwapBuffers{}{})", if layer { ", wglSwapLayerBuffers" } else { "" }, if gdi { ", gdi32 SwapBuffers" } else { "" });
-        true
-    })
+        arm(&SWAP_LAYER, layer_addr, "wglSwapLayerBuffers", swap_layer_hook as SwapLayer);
+        arm(&GDI_SWAP, gdi_addr, "SwapBuffers", gdi_swap_hook as Swap);
+    });
+    if !SWAP.get().is_some_and(|h| h.is_enabled()) {
+        return false;
+    }
+    let layer = SWAP_LAYER.get().is_some_and(|h| h.is_enabled());
+    let gdi = GDI_SWAP.get().is_some_and(|h| h.is_enabled());
+    log!("present: OpenGL's swaps hooked (wglSwapBuffers{}{})", if layer { ", wglSwapLayerBuffers" } else { "" }, if gdi { ", gdi32 SwapBuffers" } else { "" });
+    true
 }
 
 const TEXTURE_2D: u32 = 0x0DE1;
