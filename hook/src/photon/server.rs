@@ -277,7 +277,7 @@ struct Persist {
     app: AppKey,
     user_id: String,
     secret: Option<[u8; 32]>,
-    invite: Option<String>,
+    invite: Option<GameKey>,
     refs: u32,
     released: i64,
 }
@@ -1234,7 +1234,7 @@ impl Server {
             }
             Role::Game => {
                 params.push((key::POSITION, Value::Int(0)));
-                match invite.map(|g| (app.clone(), g)).filter(|k| self.games.contains_key(k)) {
+                match invite.filter(|k| self.games.contains_key(k)) {
                     Some(k) => self.conns.get_mut(&id).unwrap().game = Some(k),
                     None => {
                         self.log(&format!("photon: game server client {addr} isn't invited to a room"));
@@ -1401,6 +1401,30 @@ impl Server {
         self.respond(id, r, 0, false);
     }
 
+    /// Finds a room key by exact `(app_id, app_version, name)` first, then falls back to
+    /// any room under the same `app_id` with the same `name` (preferring created rooms).
+    /// Some games report different Photon `app_version` strings between copies (e.g. a
+    /// fallback version on a fresh save/Steam-init path vs a Steam-decorated version), and
+    /// on a local PeerParty Photon server both copies are the same game binary.
+    fn find_game_key(&self, app: &AppKey, name: &str) -> Option<GameKey> {
+        let exact = (app.clone(), name.to_owned());
+        if self.games.contains_key(&exact) {
+            return Some(exact);
+        }
+        let mut fallback: Option<GameKey> = None;
+        for (k, g) in &self.games {
+            if k.0.0 == app.0 && k.1 == name {
+                if g.created {
+                    return Some(k.clone());
+                }
+                if fallback.is_none() {
+                    fallback = Some(k.clone());
+                }
+            }
+        }
+        fallback
+    }
+
     /// Luxon `MasterServer::handle_create_game` / `handle_join_game` /
     /// `handle_join_random_game`: pick or reserve the room, then send the client to
     /// the game server with a token that carries the invitation.
@@ -1419,35 +1443,40 @@ impl Server {
             s.log(&format!("photon: {addr} matchmaking op {code} failed: {why}"));
             s.respond(id, resp(code, ret, Some(why), vec![]), 0, false);
         };
-        let name = match code {
+        let gk = match code {
             op::CREATE_GAME => {
                 let name = requested.unwrap_or_else(|| uuid_like());
-                if self.games.contains_key(&(app.clone(), name.clone())) {
+                if self.find_game_key(&app, &name).is_some() {
                     return fail(self, err::GAME_ID_ALREADY_EXISTS, "A game with the specified id already exist.");
                 }
                 self.reserve(&lk, &name, now);
-                name
+                (app.clone(), name)
             }
             op::JOIN_GAME => {
                 let Some(name) = requested else { return fail(self, err::INVALID_PARAMETERS, "Missing game id") };
-                match self.games.get(&(app.clone(), name.clone())) {
-                    Some(g) if g.created && mode == JOIN_MODE_REJOIN => {
+                let matched = self.find_game_key(&app, &name);
+                match matched.as_ref().and_then(|k| self.games.get(k).map(|g| (k, g))) {
+                    Some((k, g)) if g.created && mode == JOIN_MODE_REJOIN => {
                         if let Err((ret, why)) = g.validate_rejoin(&user, player) {
                             return fail(self, ret, why);
                         }
+                        k.clone()
                     }
-                    Some(g) if g.created => {
+                    Some((k, g)) if g.created => {
                         if let Err((ret, why)) = g.validate_join(&user, ip, now) {
                             return fail(self, ret, why);
                         }
+                        k.clone()
                     }
                     // Being created right now: let the game server sort it out.
-                    Some(_) if mode == 1 => {}
+                    Some((k, _)) if mode == 1 => k.clone(),
                     Some(_) => return fail(self, err::GAME_DOES_NOT_EXIST, "Game does not exist"),
-                    None if mode == 1 => self.reserve(&lk, &name, now),
+                    None if mode == 1 => {
+                        self.reserve(&lk, &name, now);
+                        (app.clone(), name)
+                    }
                     None => return fail(self, err::GAME_DOES_NOT_EXIST, "Game does not exist"),
                 }
-                name
             }
             _ => {
                 let expected = param(&req.params, key::GAME_PROPERTIES).and_then(Value::as_table).cloned().unwrap_or_default();
@@ -1458,18 +1487,37 @@ impl Server {
                     None => None,
                 };
                 let mm = param(&req.params, key::MATCHMAKING_TYPE).and_then(Value::as_u8).unwrap_or(0);
-                let mut found: Vec<(&String, &Game)> = self
+                let mut found: Vec<(GameKey, &Game)> = self
                     .lobbies
                     .get(&lk)
                     .map(|l| {
                         l.games
                             .iter()
-                            .filter_map(|n| self.games.get(&(app.clone(), n.clone())).map(|g| (n, g)))
+                            .filter_map(|n| {
+                                let k = (app.clone(), n.clone());
+                                self.games.get(&k).map(|g| (k, g))
+                            })
                             .filter(|(_, g)| g.visible && g.matches(&expected) && g.validate_join(&user, ip, now).is_ok())
                             .filter(|(_, g)| filter.as_ref().is_none_or(|f| f.matches(&|c| g.sql_prop(c))))
                             .collect()
                     })
                     .unwrap_or_default();
+                if found.is_empty() {
+                    // Fallback across app_version within the same app_id and lobby.
+                    found = self
+                        .lobbies
+                        .iter()
+                        .filter(|(k, _)| k.0.0 == app.0 && k.0.1 != app.1 && k.1 == lk.1 && k.2 == lk.2)
+                        .flat_map(|(k, l)| {
+                            l.games.iter().filter_map(|n| {
+                                let gk = (k.0.clone(), n.clone());
+                                self.games.get(&gk).map(|g| (gk, g))
+                            })
+                        })
+                        .filter(|(_, g)| g.visible && g.matches(&expected) && g.validate_join(&user, ip, now).is_ok())
+                        .filter(|(_, g)| filter.as_ref().is_none_or(|f| f.matches(&|c| g.sql_prop(c))))
+                        .collect();
+                }
                 // 0 FillRoom: fullest first; 1 SerialMatching: oldest first (list
                 // order); 2 RandomMatching.
                 match mm {
@@ -1484,21 +1532,25 @@ impl Server {
                     }
                     _ => {}
                 }
-                match found.first().map(|(n, _)| (*n).clone()) {
-                    Some(n) => n,
+                match found.first().map(|(k, _)| k.clone()) {
+                    Some(k) => k,
                     None if mode == 1 => {
                         let name = requested.unwrap_or_else(|| uuid_like());
-                        if self.games.contains_key(&(app.clone(), name.clone())) {
+                        if self.find_game_key(&app, &name).is_some() {
                             return fail(self, err::GAME_ID_ALREADY_EXISTS, "A game with the specified id already exist.");
                         }
                         self.reserve(&lk, &name, now);
-                        name
+                        (app.clone(), name)
                     }
                     None => return fail(self, err::NO_RANDOM_MATCH, "No match found"),
                 }
             }
         };
-        let gk = (app.clone(), name.clone());
+        if gk.0.1 != app.1 {
+            let addr = self.conns[&id].addr;
+            self.log(&format!("photon: {addr} ({user}) matched room '{}' across app versions ('{}' -> '{}')", gk.1, app.1, gk.0.1));
+        }
+        let name = gk.1.clone();
         if let Some(g) = self.games.get_mut(&gk) {
             for u in expected_users {
                 g.expected.insert(u, now + PENDING_GAME_TTL);
@@ -1506,7 +1558,7 @@ impl Server {
         }
         let token = self.conns[&id].token.clone().unwrap();
         if let Some(p) = self.tokens.get_mut(&token) {
-            p.invite = Some(name.clone());
+            p.invite = Some(gk);
         }
         let gs = self.address(&self.conns[&id], Role::Game);
         let addr = self.conns[&id].addr;
@@ -1635,10 +1687,9 @@ impl Server {
         // is its creator's to make (taken, its options and master would be another's).
         if let Some(n) = param(&req.params, key::GAME_ID).and_then(Value::as_str) {
             if n != gk.1 {
-                let other = (gk.0.clone(), n.to_owned());
-                if !self.games.get(&other).is_some_and(|g| g.created) {
+                let Some(other) = self.find_game_key(&gk.0, n).filter(|k| self.games.get(k).is_some_and(|g| g.created)) else {
                     return self.gs_fail(id, code, err::GAME_DOES_NOT_EXIST, "Game does not exist");
-                }
+                };
                 gk = other;
             }
         }

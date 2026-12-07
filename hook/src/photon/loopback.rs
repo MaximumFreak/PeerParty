@@ -927,3 +927,100 @@ fn a_websocket_sign_in_is_sent_on_with_the_protocol_it_expects() {
     }
     host.stop();
 }
+
+#[test]
+fn join_game_and_join_random_match_same_app_id_across_app_versions() {
+    let (host, _logs) = start();
+    let ns = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), host.ports[0][0]);
+
+    // Host signs in with app_version "1.0.0_2.27" and creates room "CODE42".
+    let mut a = Client::connect("A", ns, Proto::V18, None);
+    let r = a.ok(
+        op::AUTHENTICATE,
+        vec![
+            (key::APP_VERSION, Value::Str("1.0.0_2.27".into())),
+            (key::APPLICATION_ID, Value::Str(APP.into())),
+            (key::USER_ID, Value::Str("host-user".into())),
+        ],
+    );
+    let master_a = addr(&str_param(&r, key::ADDRESS));
+    let tok_a = str_param(&r, key::TOKEN);
+    let mut ma = Client::connect("MA", master_a, Proto::V18, None);
+    ma.ok(op::AUTHENTICATE, vec![(key::TOKEN, Value::Str(tok_a.clone()))]);
+    ma.ok(op::JOIN_LOBBY, vec![]);
+    let cr = ma.ok(op::CREATE_GAME, vec![(key::GAME_ID, Value::Str("CODE42".into()))]);
+    let gs_a = addr(&str_param(&cr, key::ADDRESS));
+    let mut ga = Client::connect("GA", gs_a, Proto::V18, None);
+    ga.ok(op::AUTHENTICATE, vec![(key::TOKEN, Value::Str(tok_a))]);
+    ga.ok(op::CREATE_GAME, vec![(key::GAME_ID, Value::Str("CODE42".into()))]);
+
+    // Joiner signs in with the SAME app_id but a different app_version string:
+    // creating a duplicate room with the same code is rejected, and joining "CODE42" succeeds.
+    let mut b = Client::connect("B", ns, Proto::V18, None);
+    let r = b.ok(
+        op::AUTHENTICATE,
+        vec![
+            (key::APP_VERSION, Value::Str("1.2.0-alt_2.27".into())),
+            (key::APPLICATION_ID, Value::Str(APP.into())),
+            (key::USER_ID, Value::Str("join-user".into())),
+        ],
+    );
+    let master_b = addr(&str_param(&r, key::ADDRESS));
+    let tok_b = str_param(&r, key::TOKEN);
+    let mut mb = Client::connect("MB", master_b, Proto::V18, None);
+    mb.ok(op::AUTHENTICATE, vec![(key::TOKEN, Value::Str(tok_b.clone()))]);
+    mb.ok(op::JOIN_LOBBY, vec![]);
+    let dup = mb.request(op::CREATE_GAME, vec![(key::GAME_ID, Value::Str("CODE42".into()))]);
+    assert_eq!(dup.return_code, err::GAME_ID_ALREADY_EXISTS);
+    let jr = mb.ok(op::JOIN_GAME, vec![(key::GAME_ID, Value::Str("CODE42".into()))]);
+    let gs_b = addr(&str_param(&jr, key::ADDRESS));
+    let mut gb = Client::connect("GB", gs_b, Proto::V18, None);
+    gb.ok(op::AUTHENTICATE, vec![(key::TOKEN, Value::Str(tok_b))]);
+    let joined = gb.ok(op::JOIN_GAME, vec![(key::GAME_ID, Value::Str("CODE42".into()))]);
+    assert_eq!(param(&joined.params, key::ACTOR_NR), Some(&Value::Int(2)));
+
+    // A third client with another app_version under the same app_id finds and joins "CODE42" via JOIN_RANDOM.
+    let mut c = Client::connect("C", ns, Proto::V18, None);
+    let r = c.ok(
+        op::AUTHENTICATE,
+        vec![
+            (key::APP_VERSION, Value::Str("other-ver".into())),
+            (key::APPLICATION_ID, Value::Str(APP.into())),
+            (key::USER_ID, Value::Str("rand-user".into())),
+        ],
+    );
+    let master_c = addr(&str_param(&r, key::ADDRESS));
+    let tok_c = str_param(&r, key::TOKEN);
+    let mut mc = Client::connect("MC", master_c, Proto::V18, None);
+    mc.ok(op::AUTHENTICATE, vec![(key::TOKEN, Value::Str(tok_c.clone()))]);
+    mc.ok(op::JOIN_LOBBY, vec![]);
+    let rr = mc.ok(op::JOIN_RANDOM, vec![]);
+    assert_eq!(str_param(&rr, key::GAME_ID), "CODE42");
+    let gs_c = addr(&str_param(&rr, key::ADDRESS));
+    let mut gc = Client::connect("GC", gs_c, Proto::V18, None);
+    gc.ok(op::AUTHENTICATE, vec![(key::TOKEN, Value::Str(tok_c))]);
+    let joined_c = gc.ok(op::JOIN_GAME, vec![(key::GAME_ID, Value::Str("CODE42".into()))]);
+    assert_eq!(param(&joined_c.params, key::ACTOR_NR), Some(&Value::Int(3)));
+
+    // A client under a DIFFERENT app_id must NOT see or join "CODE42".
+    let mut d = Client::connect("D", ns, Proto::V18, None);
+    let r = d.ok(
+        op::AUTHENTICATE,
+        vec![
+            (key::APP_VERSION, Value::Str("1.0.0_2.27".into())),
+            (key::APPLICATION_ID, Value::Str("other-app-id".into())),
+            (key::USER_ID, Value::Str("other-app-user".into())),
+        ],
+    );
+    let master_d = addr(&str_param(&r, key::ADDRESS));
+    let tok_d = str_param(&r, key::TOKEN);
+    let mut md = Client::connect("MD", master_d, Proto::V18, None);
+    md.ok(op::AUTHENTICATE, vec![(key::TOKEN, Value::Str(tok_d))]);
+    md.ok(op::JOIN_LOBBY, vec![]);
+    let miss_join = md.request(op::JOIN_GAME, vec![(key::GAME_ID, Value::Str("CODE42".into()))]);
+    assert_eq!(miss_join.return_code, err::GAME_DOES_NOT_EXIST);
+    let miss_rand = md.request(op::JOIN_RANDOM, vec![]);
+    assert_eq!(miss_rand.return_code, err::NO_RANDOM_MATCH);
+
+    host.stop();
+}
