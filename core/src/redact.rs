@@ -5,6 +5,7 @@
 //! but the tag can't be turned back into the address (nor compared across runs or PCs).
 //! `PEERPARTY_INET_DEBUG=1` logs real addresses, for troubleshooting.
 
+use std::borrow::Cow;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::OnceLock;
 
@@ -397,6 +398,633 @@ pub fn vlan_mac(id: &[u8; 16]) -> [u8; 6] {
     [0x02, 0x50, 0x50, h[0], h[1], h[2]]
 }
 
+/// Strips personal details from a log line before it reaches disk: usernames in file
+/// paths (`C:\Users\<user>`, `/home/<user>`, Wine `Z:\home\<user>`, custom `USERPROFILE`
+/// / `HOME` roots), the OS login name, the PC's hostname, email addresses and Windows
+/// user SIDs. Always on, even with `PEERPARTY_INET_DEBUG=1`.
+pub fn log_line(s: &str) -> Cow<'_, str> {
+    redact_log_line_with(s, log_pii())
+}
+
+/// Personal details gathered once from the process environment (safe under the Windows
+/// loader lock: reads only the process environment block).
+struct LogPii {
+    /// Exact home/profile roots to replace (longest first): `(needle, replacement)`.
+    home_prefixes: Vec<(String, String)>,
+    /// Machine hostname / computer name to replace on word boundaries (longest first).
+    hostnames: Vec<String>,
+    /// OS login / profile folder names to replace on word boundaries (longest first).
+    usernames: Vec<String>,
+}
+
+fn log_pii() -> &'static LogPii {
+    static PII: OnceLock<LogPii> = OnceLock::new();
+    PII.get_or_init(LogPii::from_env)
+}
+
+impl LogPii {
+    fn from_env() -> Self {
+        let var = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        let userprofile = var("USERPROFILE");
+        let home = var("HOME");
+        let path_envs: Vec<String> = ["LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "OneDrive", "OneDriveConsumer", "OneDriveCommercial"]
+            .into_iter()
+            .filter_map(var)
+            .collect();
+        let users: Vec<String> = ["USERNAME", "USER", "LOGNAME"].into_iter().filter_map(var).collect();
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut hosts: Vec<String> = ["COMPUTERNAME", "HOSTNAME"].into_iter().filter_map(var).collect();
+        #[cfg(unix)]
+        if hosts.is_empty()
+            && let Ok(h) = std::fs::read_to_string("/etc/hostname")
+        {
+            let h = h.trim();
+            if !h.is_empty() {
+                hosts.push(h.to_string());
+            }
+        }
+        Self::build(userprofile.as_deref(), home.as_deref(), &path_envs, &users, &hosts)
+    }
+
+    fn build(
+        userprofile: Option<&str>,
+        home: Option<&str>,
+        path_envs: &[String],
+        raw_users: &[String],
+        raw_hosts: &[String],
+    ) -> Self {
+        let mut home_prefixes: Vec<(String, String)> = Vec::new();
+        let mut candidate_users: Vec<String> = raw_users.to_vec();
+
+        for root in [userprofile, home].into_iter().flatten() {
+            let trimmed = root.trim().trim_end_matches(['\\', '/']);
+            if trimmed.is_empty() || is_bare_root(trimmed) {
+                continue;
+            }
+            if let Some((prefix, repl, seg)) = extract_user_dir_prefix(trimmed) {
+                add_path_variants(&mut home_prefixes, &prefix, &repl);
+                candidate_users.push(seg);
+            } else {
+                add_path_variants(&mut home_prefixes, trimmed, "<home>");
+            }
+        }
+
+        for p in path_envs {
+            if let Some((prefix, repl, seg)) = extract_user_dir_prefix(p.trim()) {
+                add_path_variants(&mut home_prefixes, &prefix, &repl);
+                candidate_users.push(seg);
+            }
+        }
+
+        home_prefixes.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+        home_prefixes.dedup_by(|a, b| a.0.eq_ignore_ascii_case(&b.0));
+
+        let mut hostnames: Vec<String> = Vec::new();
+        for h in raw_hosts {
+            let h = h.trim();
+            if h.len() >= 3 && !is_generic_hostname(h) {
+                hostnames.push(h.to_string());
+            }
+            if let Some((short, _)) = h.split_once('.')
+                && short.len() >= 3
+                && !is_generic_hostname(short)
+            {
+                hostnames.push(short.to_string());
+            }
+        }
+        hostnames.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        hostnames.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+
+        let mut usernames: Vec<String> = candidate_users
+            .into_iter()
+            .map(|u| u.trim().to_string())
+            .filter(|u| u.len() >= 3 && !is_generic_username(u) && !is_non_personal_user_dir(u))
+            .collect();
+        usernames.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        usernames.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+
+        Self { home_prefixes, hostnames, usernames }
+    }
+}
+
+fn is_bare_root(p: &str) -> bool {
+    let b = p.as_bytes();
+    b.is_empty() || p == "/" || p == "\\" || (b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
+}
+
+fn add_path_variants(out: &mut Vec<(String, String)>, path: &str, repl: &str) {
+    let path = path.trim_end_matches(['\\', '/']);
+    let repl = repl.trim_end_matches(['\\', '/']);
+    if path.is_empty() || is_bare_root(path) {
+        return;
+    }
+    out.push((path.to_string(), repl.to_string()));
+    if path.contains('\\') {
+        out.push((path.replace('\\', "/"), repl.replace('\\', "/")));
+        out.push((path.replace('\\', "\\\\"), repl.replace('\\', "\\\\")));
+    }
+    // Unix paths also appear through Wine/Proton as `Z:\...`, `Z:/...`, and JSON-escaped `Z:\\...`.
+    if path.starts_with('/') {
+        let repl_bs = if repl.starts_with('/') { format!("Z:{}", repl.replace('/', "\\")) } else { repl.to_string() };
+        let repl_fs = if repl.starts_with('/') { format!("Z:{repl}") } else { repl.to_string() };
+        let repl_esc = if repl.starts_with('/') { format!("Z:{}", repl.replace('/', "\\\\")) } else { repl.to_string() };
+        out.push((format!("Z:{}", path.replace('/', "\\")), repl_bs));
+        out.push((format!("Z:{path}"), repl_fs));
+        out.push((format!("Z:{}", path.replace('/', "\\\\")), repl_esc));
+    }
+}
+
+/// If `path` contains a user-home segment (`\Users\<name>`, `/home/<name>`,
+/// `\Documents and Settings\<name>`, `/Users/<name>`), returns `(prefix, redacted_prefix, name)`.
+fn extract_user_dir_prefix(path: &str) -> Option<(String, String, String)> {
+    const MARKERS: [&str; 6] = [
+        "\\users\\",
+        "/users/",
+        "\\documents and settings\\",
+        "/documents and settings/",
+        "/home/",
+        "\\home\\",
+    ];
+    let lower = path.to_ascii_lowercase();
+    for m in MARKERS {
+        let Some(pos) = lower.find(m) else { continue };
+        let seg_start = pos + m.len();
+        let rest = &path[seg_start..];
+        let seg_len = rest.find(['\\', '/']).unwrap_or(rest.len());
+        let seg = &rest[..seg_len];
+        if seg.is_empty() || seg == "<user>" || is_non_personal_user_dir(seg) {
+            continue;
+        }
+        let prefix = path[..seg_start + seg_len].to_string();
+        let repl = format!("{}<user>", &path[..seg_start]);
+        return Some((prefix, repl, seg.to_string()));
+    }
+    None
+}
+
+fn is_non_personal_user_dir(seg: &str) -> bool {
+    matches!(
+        seg.to_ascii_lowercase().as_str(),
+        "public" | "default" | "default user" | "all users" | "defaultapppool"
+    )
+}
+
+fn is_generic_username(u: &str) -> bool {
+    matches!(
+        u.to_ascii_lowercase().as_str(),
+        "user" | "users" | "admin" | "administrator" | "root" | "guest" | "public" | "default" | "system" | "local"
+            | "home" | "temp" | "tmp" | "test" | "runner" | "runneradmin" | "steamuser" | "deck" | "player"
+            | "host" | "client" | "game" | "server" | "steam" | "peer" | "lan" | "log" | "logs" | "window"
+            | "screen" | "save" | "saves" | "input" | "video" | "audio" | "voice" | "main" | "init" | "none"
+            | "null" | "true" | "false" | "auto" | "open" | "close" | "start" | "stop" | "error" | "warn"
+            | "info" | "debug" | "hook" | "shell" | "pipe" | "port" | "addr" | "name" | "file" | "path"
+            | "dir" | "data" | "app" | "bin" | "lib" | "dll" | "exe" | "win" | "linux" | "wine" | "proton"
+            | "vulkan" | "dxgi" | "d3d" | "gpu" | "cpu" | "fps" | "pad" | "mouse" | "key" | "keys" | "mode"
+            | "slot" | "copy" | "pane" | "session" | "lobby" | "room" | "chat" | "mesh" | "inet" | "stun"
+            | "dht" | "udp" | "tcp" | "http" | "https" | "dns" | "tls" | "ssl" | "ipc" | "shm" | "vfs"
+            | "ini" | "reg" | "xuid" | "eos" | "ugs" | "gfwl" | "xbox" | "playfab" | "photon" | "galaxy"
+            | "vivox" | "fusion" | "unity" | "unreal" | "email" | "sid"
+    )
+}
+
+fn is_generic_hostname(h: &str) -> bool {
+    matches!(
+        h.to_ascii_lowercase().as_str(),
+        "localhost" | "local" | "host" | "pc" | "linux" | "ubuntu" | "windows" | "steamdeck" | "archlinux" | "fedora" | "debian" | "runner" | "github"
+    )
+}
+
+fn redact_log_line_with<'a>(s: &'a str, pii: &LogPii) -> Cow<'a, str> {
+    let mut cur: Cow<'a, str> = Cow::Borrowed(s);
+    for (needle, repl) in &pii.home_prefixes {
+        if let Some(next) = replace_path_prefix(&cur, needle, repl) {
+            cur = Cow::Owned(next);
+        }
+    }
+    if let Some(next) = scrub_user_paths(&cur) {
+        cur = Cow::Owned(next);
+    }
+    if let Some(next) = scrub_emails(&cur) {
+        cur = Cow::Owned(next);
+    }
+    if let Some(next) = scrub_sids(&cur) {
+        cur = Cow::Owned(next);
+    }
+    for host in &pii.hostnames {
+        if let Some(next) = replace_word_ci(&cur, host, "<host>") {
+            cur = Cow::Owned(next);
+        }
+    }
+    for user in &pii.usernames {
+        if let Some(next) = replace_word_ci(&cur, user, "<user>") {
+            cur = Cow::Owned(next);
+        }
+    }
+    cur
+}
+
+/// Case-insensitive prefix match at `s[i..]` returning the byte length matched in `s`.
+/// Uses a fast byte loop for ASCII needles and char-by-char folding for non-ASCII needles
+/// so multi-byte UTF-8 usernames never split a character boundary.
+fn match_ci_at(s: &str, i: usize, needle: &str) -> Option<usize> {
+    if needle.is_ascii() {
+        let end = i.checked_add(needle.len())?;
+        if end <= s.len() && s.is_char_boundary(end) && s.as_bytes()[i..end].eq_ignore_ascii_case(needle.as_bytes()) {
+            return Some(needle.len());
+        }
+        return None;
+    }
+    let mut s_chars = s[i..].char_indices();
+    let mut matched = 0;
+    for nc in needle.chars() {
+        let (off, sc) = s_chars.next()?;
+        if !sc.to_lowercase().eq(nc.to_lowercase()) {
+            return None;
+        }
+        matched = off + sc.len_utf8();
+    }
+    Some(matched)
+}
+
+fn is_path_token_start(s: &str, i: usize, allow_backslash: bool) -> bool {
+    if i == 0 {
+        return true;
+    }
+    let prev = s.as_bytes()[i - 1];
+    matches!(prev, b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b'=' | b'(' | b'[' | b'{' | b',' | b';' | b'<' | b'>')
+        || (allow_backslash && prev == b'\\')
+}
+
+fn is_path_token_end(s: &str, end: usize) -> bool {
+    if end >= s.len() {
+        return true;
+    }
+    matches!(
+        s.as_bytes()[end],
+        b'\\' | b'/' | b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b')' | b']' | b'}' | b',' | b';' | b':' | b'>'
+    )
+}
+
+fn replace_path_prefix(s: &str, needle: &str, repl: &str) -> Option<String> {
+    if needle.is_empty() || (needle.is_ascii() && s.len() < needle.len()) {
+        return None;
+    }
+    // Drive-letter prefixes (`C:\...`) can sit right after `\\?\`, `\??\`, or `file:///`.
+    let drive_prefix = needle.len() >= 2 && needle.as_bytes()[0].is_ascii_alphabetic() && needle.as_bytes()[1] == b':';
+    let mut out: Option<String> = None;
+    let mut last = 0;
+    let mut iter = s.char_indices();
+    while let Some((i, _)) = iter.next() {
+        if i < last {
+            continue;
+        }
+        let file_uri_start = i >= 7 && s.as_bytes()[i - 7..i].eq_ignore_ascii_case(b"file://") && (needle.starts_with('/') || drive_prefix);
+        let file_uri_drive = drive_prefix && i >= 8 && s.as_bytes()[i - 8..i].eq_ignore_ascii_case(b"file:///");
+        if (is_path_token_start(s, i, drive_prefix) || file_uri_start || file_uri_drive)
+            && let Some(len) = match_ci_at(s, i, needle)
+            && is_path_token_end(s, i + len)
+        {
+            let buf = out.get_or_insert_with(|| String::with_capacity(s.len()));
+            buf.push_str(&s[last..i]);
+            buf.push_str(repl);
+            last = i + len;
+        }
+    }
+    if let Some(mut buf) = out {
+        buf.push_str(&s[last..]);
+        Some(buf)
+    } else {
+        None
+    }
+}
+
+/// Replaces the username segment after user-directory markers (`\Users\`, `C:/Users/`,
+/// `/Users/`, `\Documents and Settings\`, `\home\`, `Z:/home/`, `/home/`) even when the
+/// path doesn't match the current process's env vars.
+fn scrub_user_paths(s: &str) -> Option<String> {
+    if !s.as_bytes().iter().any(|&b| b == b'\\' || b == b'/') {
+        return None;
+    }
+    let b = s.as_bytes();
+    let mut out: Option<String> = None;
+    let mut last = 0;
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'\\' && b[i] != b'/' {
+            i += 1;
+            continue;
+        }
+        if let Some((seg_start, seg_end)) = match_user_path_at(s, i) {
+            let seg = &s[seg_start..seg_end];
+            if !seg.is_empty() && seg != "<user>" && !is_non_personal_user_dir(seg) {
+                let buf = out.get_or_insert_with(|| String::with_capacity(s.len()));
+                buf.push_str(&s[last..seg_start]);
+                buf.push_str("<user>");
+                last = seg_end;
+            }
+            i = seg_end;
+            continue;
+        }
+        i += 1;
+    }
+    if let Some(mut buf) = out {
+        buf.push_str(&s[last..]);
+        Some(buf)
+    } else {
+        None
+    }
+}
+
+fn match_user_path_at(s: &str, i: usize) -> Option<(usize, usize)> {
+    let b = s.as_bytes();
+    let sep = b[i];
+    // Handle JSON-escaped `\\Users\\` as well as single `\` or `/`.
+    let lead_len = if sep == b'\\' && b.get(i + 1) == Some(&b'\\') { 2 } else { 1 };
+    let after_lead = i + lead_len;
+    let preceded_by_drive = i >= 2 && b[i - 1] == b':' && b[i - 2].is_ascii_alphabetic();
+    let preceded_by_file_uri = i >= 7 && b[i - 7..i].eq_ignore_ascii_case(b"file://");
+    let at_token_start = is_path_token_start(s, i, false) || preceded_by_file_uri;
+
+    let (marker_len, is_home_slash) = if sep == b'\\' {
+        // Backslash paths never appear in HTTP URLs: accept drive, NT device
+        // (`\Device\HarddiskVolume3\Users\`), Volume GUID, and UNC paths alike.
+        if starts_ci(b, after_lead, b"users") {
+            (5, false)
+        } else if starts_ci(b, after_lead, b"documents and settings") {
+            (22, false)
+        } else if starts_ci(b, after_lead, b"home") {
+            (4, false)
+        } else {
+            return None;
+        }
+    } else {
+        // Forward-slash paths: with a Windows drive (`C:/Users/`, `Z:/home/`) or WSL mount
+        // (`/mnt/c/Users/`) any case is a path; otherwise accept `/Users/`, `/home/`,
+        // `/var/home/` (immutable distros), and `/run/host/home/` (Flatpak / Pressure Vessel)
+        // while leaving HTTP routes like `https://.../users/123` or `GET /users/v1` intact.
+        let preceded_by_wsl_mnt = i >= 6
+            && b[i - 1].is_ascii_alphabetic()
+            && &b[i - 6..i - 1] == b"/mnt/"
+            && is_path_token_start(s, i - 6, false);
+        let preceded_by_var_or_host = (i >= 4 && &b[i - 4..i] == b"/var" && is_path_token_start(s, i - 4, false))
+            || (i >= 9 && &b[i - 9..i] == b"/run/host" && is_path_token_start(s, i - 9, false));
+        if preceded_by_drive || preceded_by_wsl_mnt {
+            if starts_ci(b, after_lead, b"users") {
+                (5, false)
+            } else if starts_ci(b, after_lead, b"documents and settings") {
+                (22, false)
+            } else if starts_ci(b, after_lead, b"home") {
+                (4, false)
+            } else {
+                return None;
+            }
+        } else if preceded_by_var_or_host {
+            if b[after_lead..].starts_with(b"home") {
+                (4, false)
+            } else {
+                return None;
+            }
+        } else if at_token_start {
+            if b[after_lead..].starts_with(b"Users") {
+                (5, false)
+            } else if b[after_lead..].starts_with(b"home") {
+                (4, !preceded_by_file_uri)
+            } else {
+                return None;
+            }
+        } else {
+            return None;
+        }
+    };
+
+    if is_home_slash && preceded_by_http_verb(s, i) {
+        return None;
+    }
+
+    let after_marker = after_lead + marker_len;
+    let trail_len = if sep == b'\\' {
+        if lead_len == 2 && b.get(after_marker..after_marker + 2) == Some(b"\\\\") {
+            2
+        } else if b.get(after_marker) == Some(&b'\\') {
+            1
+        } else {
+            return None;
+        }
+    } else if b.get(after_marker) == Some(&b'/') {
+        1
+    } else {
+        return None;
+    };
+
+    let seg_start = after_marker + trail_len;
+    // Skip an already-redacted `<user>` placeholder so a second pass never stops at `>`
+    // and turns `<user>` into `<user>>`.
+    if b[seg_start..].starts_with(b"<user>") {
+        return Some((seg_start, seg_start + 6));
+    }
+    let mut seg_end = seg_start;
+    while seg_end < b.len() {
+        let c = b[seg_end];
+        if matches!(c, b'\\' | b'/' | b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b')' | b']' | b'}' | b',' | b';' | b'>') {
+            break;
+        }
+        seg_end += 1;
+    }
+    // If the segment continues across spaces directly to the next path separator (e.g.
+    // `C:\Users\Robin Smith\AppData` or `C:\Documents and Settings\All Users\...`), extend
+    // to that separator so multi-word user folders are handled as a single segment without
+    // swallowing surrounding log prose.
+    if seg_end < b.len() && b[seg_end] == b' ' {
+        let mut look = seg_end;
+        let mut spaces = 0usize;
+        while look < b.len() && look - seg_start <= 64 {
+            let c = b[look];
+            if c == b'\\' || c == b'/' {
+                seg_end = look;
+                break;
+            }
+            if c == b' ' {
+                spaces += 1;
+                if spaces > 2 {
+                    break;
+                }
+            } else if matches!(c, b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b')' | b']' | b'}' | b',' | b';' | b'>' | b':' | b'=') {
+                break;
+            }
+            look += 1;
+        }
+    }
+    Some((seg_start, seg_end))
+}
+
+fn starts_ci(b: &[u8], at: usize, lit: &[u8]) -> bool {
+    b.get(at..at + lit.len()).is_some_and(|s| s.eq_ignore_ascii_case(lit))
+}
+
+fn preceded_by_http_verb(s: &str, i: usize) -> bool {
+    let prefix = s[..i].trim_end_matches(' ');
+    ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD"].iter().any(|v| {
+        prefix.ends_with(v) && (prefix.len() == v.len() || !prefix.as_bytes()[prefix.len() - v.len() - 1].is_ascii_alphanumeric())
+    })
+}
+
+fn scrub_emails(s: &str) -> Option<String> {
+    if !s.as_bytes().contains(&b'@') {
+        return None;
+    }
+    let b = s.as_bytes();
+    let mut out: Option<String> = None;
+    let mut last = 0;
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'@' {
+            i += 1;
+            continue;
+        }
+        let mut start = i;
+        while start > last && is_email_local(b[start - 1]) {
+            start -= 1;
+        }
+        while start < i && b[start] == b'.' {
+            start += 1;
+        }
+        let mut end = i + 1;
+        while end < b.len() && is_email_domain(b[end]) {
+            end += 1;
+        }
+        while end > i + 1 && matches!(b[end - 1], b'.' | b'-') {
+            end -= 1;
+        }
+        let local = &s[start..i];
+        let domain = &s[i + 1..end];
+        if !local.is_empty() && !local.ends_with('.') && is_valid_email_domain(domain) {
+            let buf = out.get_or_insert_with(|| String::with_capacity(s.len()));
+            buf.push_str(&s[last..start]);
+            buf.push_str("<email>");
+            last = end;
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    if let Some(mut buf) = out {
+        buf.push_str(&s[last..]);
+        Some(buf)
+    } else {
+        None
+    }
+}
+
+fn is_email_local(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'%' | b'+' | b'-')
+}
+
+fn is_email_domain(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-')
+}
+
+fn is_valid_email_domain(d: &str) -> bool {
+    if d.is_empty() || d.starts_with('.') || d.ends_with('.') || d.contains("..") {
+        return false;
+    }
+    let mut parts = d.split('.');
+    let mut count = 0;
+    let mut last = "";
+    for p in &mut parts {
+        if p.is_empty() || p.starts_with('-') || p.ends_with('-') {
+            return false;
+        }
+        count += 1;
+        last = p;
+    }
+    count >= 2 && (2..=24).contains(&last.len()) && last.bytes().all(|c| c.is_ascii_alphabetic())
+}
+
+fn scrub_sids(s: &str) -> Option<String> {
+    // Domain/local user SIDs (`S-1-5-21-...`) and Entra ID / Azure AD SIDs (`S-1-12-1-...`).
+    const PREFIXES: [&[u8]; 2] = [b"S-1-5-21-", b"S-1-12-1-"];
+    if s.len() < 14 {
+        return None;
+    }
+    let b = s.as_bytes();
+    let mut out: Option<String> = None;
+    let mut last = 0;
+    let mut i = 0;
+    while i < b.len() {
+        let matched = PREFIXES.iter().find(|p| starts_ci(b, i, p));
+        if let Some(prefix) = matched
+            && (i == 0 || !b[i - 1].is_ascii_alphanumeric())
+        {
+            let mut j = i + prefix.len();
+            let mut groups = 0;
+            loop {
+                let g_start = j;
+                while j < b.len() && b[j].is_ascii_digit() {
+                    j += 1;
+                }
+                if j == g_start {
+                    groups = 0;
+                    break;
+                }
+                groups += 1;
+                if b.get(j) == Some(&b'-') && b.get(j + 1).is_some_and(u8::is_ascii_digit) {
+                    j += 1;
+                } else {
+                    break;
+                }
+            }
+            if groups >= 3 && (j >= b.len() || !b[j].is_ascii_alphanumeric()) {
+                let buf = out.get_or_insert_with(|| String::with_capacity(s.len()));
+                buf.push_str(&s[last..i]);
+                buf.push_str("<sid>");
+                last = j;
+                i = j;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if let Some(mut buf) = out {
+        buf.push_str(&s[last..]);
+        Some(buf)
+    } else {
+        None
+    }
+}
+
+fn replace_word_ci(s: &str, needle: &str, repl: &str) -> Option<String> {
+    if needle.is_empty() || (needle.is_ascii() && s.len() < needle.len()) {
+        return None;
+    }
+    let mut out: Option<String> = None;
+    let mut last = 0;
+    for (i, _) in s.char_indices() {
+        if i < last {
+            continue;
+        }
+        let before_ok = s[..i].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
+        if !before_ok {
+            continue;
+        }
+        if let Some(len) = match_ci_at(s, i, needle) {
+            let end = i + len;
+            let after_ok = s[end..].chars().next().is_none_or(|c| !c.is_alphanumeric());
+            if after_ok {
+                let buf = out.get_or_insert_with(|| String::with_capacity(s.len()));
+                buf.push_str(&s[last..i]);
+                buf.push_str(repl);
+                last = end;
+            }
+        }
+    }
+    if let Some(mut buf) = out {
+        buf.push_str(&s[last..]);
+        Some(buf)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -600,5 +1228,146 @@ mod tests {
         let w = Ipv4Addr::new(198, 18, 4, 9);
         assert_eq!(scrub("host", &format!("{a}:7777"), w), None);
         assert_eq!(scrub_int("ip", u32::from(a) as i64, w), None);
+    }
+
+    #[test]
+    fn log_line_redacts_windows_linux_wine_paths_and_personal_details() {
+        let win = LogPii::build(
+            Some(r"C:\Users\Robin Smith"),
+            None,
+            &[r"C:\Users\ROBINS~1\AppData\Local\Temp".into()],
+            &["Robin".into()],
+            &["ROBINS-PC.lan".into()],
+        );
+        let cases = [
+            // Profile with spaces, backslash, forward-slash, extended-length, JSON-escaped, 8.3 short name.
+            (
+                r"peerparty folder: C:\Users\Robin Smith\AppData\Local\peerparty (the usual one)",
+                r"peerparty folder: C:\Users\<user>\AppData\Local\peerparty (the usual one)",
+            ),
+            (
+                r"exe=\\?\C:\Users\Robin Smith\Games\MadeUp.exe",
+                r"exe=\\?\C:\Users\<user>\Games\MadeUp.exe",
+            ),
+            (
+                r"cwd: C:/Users/Robin Smith/Documents",
+                r"cwd: C:/Users/<user>/Documents",
+            ),
+            (
+                r#"{"path":"C:\\Users\\Robin Smith\\Saves\\slot.dat"}"#,
+                r#"{"path":"C:\\Users\\<user>\\Saves\\slot.dat"}"#,
+            ),
+            (
+                r"log=C:\Users\ROBINS~1\AppData\Local\Temp\peerparty\logs\game.log",
+                r"log=C:\Users\<user>\AppData\Local\Temp\peerparty\logs\game.log",
+            ),
+            // Other users' Windows/Linux/macOS/Wine/legacy paths (generic pass).
+            (
+                r"saves: D:\Users\Sam\AppData\Roaming\Game\save.dat",
+                r"saves: D:\Users\<user>\AppData\Roaming\Game\save.dat",
+            ),
+            (
+                r"saves: C:\Documents and Settings\Sam\Application Data\save.dat",
+                r"saves: C:\Documents and Settings\<user>\Application Data\save.dat",
+            ),
+            (
+                "cwd: /home/alex/.local/share/peerparty",
+                "cwd: /home/<user>/.local/share/peerparty",
+            ),
+            (
+                r"exe=Z:\home\alex\.local\share\Steam\steamapps\common\Game\Game.exe",
+                r"exe=Z:\home\<user>\.local\share\Steam\steamapps\common\Game\Game.exe",
+            ),
+            (
+                "exe=Z:/home/alex/games/game.exe",
+                "exe=Z:/home/<user>/games/game.exe",
+            ),
+            (
+                "cwd: /Users/pat/Library/Application Support/Game",
+                "cwd: /Users/<user>/Library/Application Support/Game",
+            ),
+            // Standalone OS username and machine hostname on word boundaries (not inside other words).
+            (
+                "ipfwd: Robin is at 198.18.1.2; dns host=ROBINS-PC; robinhood stays",
+                "ipfwd: <user> is at 198.18.1.2; dns host=<host>; robinhood stays",
+            ),
+            (
+                "dns host=robins-pc.lan",
+                "dns host=<host>",
+            ),
+            // Email addresses and Windows user SIDs (including Entra ID SIDs and hyphenated suffixes).
+            (
+                r"OneDrive - robin.smith@example.com; HKU\S-1-5-21-3623811015-3361044348-30300820-1001\Software",
+                r"OneDrive - <email>; HKU\<sid>\Software",
+            ),
+            (
+                "sid=S-1-5-21-100-200-300-1001-backup entra=S-1-12-1-100-200-300-400",
+                "sid=<sid>-backup entra=<sid>",
+            ),
+            // NT device, Volume GUID, UNC, multi-word username, WSL, immutable Linux, Flatpak, and file:// URIs.
+            (
+                r"nt=\Device\HarddiskVolume3\Users\Sam Lee\AppData\Local\Game",
+                r"nt=\Device\HarddiskVolume3\Users\<user>\AppData\Local\Game",
+            ),
+            (
+                r"unc=\\server\C$\Users\Sam\Saves\slot.sav",
+                r"unc=\\server\C$\Users\<user>\Saves\slot.sav",
+            ),
+            (
+                "linux=/var/home/alex/.config flatpak=/run/host/home/alex/.local wsl=/mnt/c/Users/Sam/Games uri=file:///home/alex/save",
+                "linux=/var/home/<user>/.config flatpak=/run/host/home/<user>/.local wsl=/mnt/c/Users/<user>/Games uri=file:///home/<user>/save",
+            ),
+            // Non-personal system folders, HTTP API routes, and C++ decorated names stay intact.
+            (
+                r"saves: C:\Users\Public\Documents\save.dat, C:\Users\Default\AppData, C:\Documents and Settings\All Users\Application Data",
+                r"saves: C:\Users\Public\Documents\save.dat, C:\Users\Default\AppData, C:\Documents and Settings\All Users\Application Data",
+            ),
+            (
+                "xboxlive GET https://social.xboxlive.com/users/xuid(123)/profile -> 200",
+                "xboxlive GET https://social.xboxlive.com/users/xuid(123)/profile -> 200",
+            ),
+            (
+                "rallyhere GET /users/v1/player and GET /home/status and _export@12",
+                "rallyhere GET /users/v1/player and GET /home/status and _export@12",
+            ),
+            (
+                "steam-web https://example.com/home/news -> 200",
+                "steam-web https://example.com/home/news -> 200",
+            ),
+        ];
+        for (input, want) in cases {
+            let got = redact_log_line_with(input, &win);
+            assert_eq!(got.as_ref(), want, "input: {input}");
+            // Idempotent: redacting an already-redacted line changes nothing.
+            assert_eq!(redact_log_line_with(&got, &win).as_ref(), want, "idempotent: {got}");
+        }
+        // Clean lines take the zero-allocation fast path.
+        assert!(matches!(redact_log_line_with("dxgi present 1920x1080", &win), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn log_line_handles_custom_home_unicode_and_generic_usernames() {
+        // Non-standard profile path (not under Users/ or home/) and non-ASCII username.
+        let custom = LogPii::build(
+            Some(r"D:\Profiles\José"),
+            Some("/var/home/müller"),
+            &[],
+            &["José".into(), "admin".into(), "al".into()],
+            &["localhost".into()],
+        );
+        assert_eq!(
+            redact_log_line_with(r"file: D:\Profiles\José\saves\a.sav (user JOSÉ)", &custom).as_ref(),
+            r"file: <home>\saves\a.sav (user <user>)"
+        );
+        assert_eq!(
+            redact_log_line_with(r"wine: Z:\var\home\müller\.config\peerparty", &custom).as_ref(),
+            r"wine: Z:\var\home\<user>\.config\peerparty"
+        );
+        // Generic usernames ("admin"), short usernames ("al"), and "localhost" are not stripped
+        // as standalone words (though short usernames in paths still are).
+        assert_eq!(
+            redact_log_line_with(r"admin on localhost at C:\Users\al\saves", &custom).as_ref(),
+            r"admin on localhost at C:\Users\<user>\saves"
+        );
     }
 }
