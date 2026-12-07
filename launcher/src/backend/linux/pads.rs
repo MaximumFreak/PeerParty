@@ -626,6 +626,8 @@ mod device {
             }
             open(list, threads, path);
         }
+        #[cfg(target_os = "linux")]
+        crate::backend::linux::steamdeck_hid::scan(list, threads);
     }
 
     /// Watches `/dev/input` with Linux `inotify` (`IN_CREATE | IN_ATTRIB | IN_MOVED_TO`)
@@ -752,6 +754,16 @@ mod device {
         let product = read_ioctl_str(fd, EVIOCGNAME);
         let phys = read_ioctl_str(fd, EVIOCGPHYS);
         let uniq = read_ioctl_str(fd, EVIOCGUNIQ);
+        // Skip duplicate kernel hid-steam evdev 28de:1205 when direct hidraw reader owns it.
+        if bus != 0x06
+            && vid == super::super::steamdeck_hid::VALVE_VID
+            && pid == super::super::steamdeck_hid::STEAM_DECK_PID
+            && list.lock().unwrap().iter().any(|h| {
+                h.alive.load(Ordering::Acquire) && h.path.starts_with(super::super::steamdeck_hid::HIDRAW_PATH_PREFIX)
+            })
+        {
+            return;
+        }
         // Only suppress a Steam Input virtual Xbox 360 pad (`BUS_VIRTUAL = 0x06`) when a
         // physical (non-virtual) pad with the exact same VID/PID is already tracked; never
         // drop a second Steam Input virtual controller (e.g. P2 in SteamOS Gaming Mode) or
@@ -838,7 +850,22 @@ mod device {
         };
         {
             let mut guard = list.lock().unwrap();
-            if bus != 0x06 {
+            if super::is_virtual_xbox_pad(bus, &product)
+                && vid == super::super::steamdeck_hid::VALVE_VID
+                && pid == super::super::steamdeck_hid::STEAM_VIRTUAL_PID
+            {
+                // Steam Input virtual pad appeared: yield any passive direct hidraw reader
+                // so the Deck's built-in controls never double-seat across Seat 0 and Seat 1.
+                guard.retain(|h| {
+                    if h.path.starts_with(super::super::steamdeck_hid::HIDRAW_PATH_PREFIX) {
+                        crate::launch::shell_note("steamdeck_hid: yielding passive hidraw reader to Steam Input virtual pad 28de:11ff");
+                        h.alive.store(false, Ordering::Release);
+                        false
+                    } else {
+                        true
+                    }
+                });
+            } else if bus != 0x06 {
                 // If a Steam Input virtual Xbox 360 pad for this same VID/PID was opened
                 // earlier (e.g. lower event node or earlier hotplug), evict it now that the
                 // physical pad is present so both never emit duplicate input.

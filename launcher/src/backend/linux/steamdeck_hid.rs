@@ -1,0 +1,503 @@
+//! Direct `/dev/hidraw*` reader for the Steam Deck's built-in controller (`28de:1205`,
+//! USB interface 2, 64-byte `0x09` state reports).
+//!
+//! Stock SteamOS udev rules (`60-steam-input.rules`) grant the logged-in user `rw` ACLs
+//! (`TAG+="uaccess"`) on the Steam Deck controller's `hidraw` node:
+//! - When the Steam client is NOT running (e.g., standalone / non-Steam games launched in
+//!   Bare KWin Appliance mode with `app-steam@autostart.service` skipped), PeerParty opens
+//!   `/dev/hidraw*` `O_RDWR`, disables Lizard Mode (`0x81` `ID_CLEAR_DIGITAL_MAPPINGS` +
+//!   `0x87` `ID_SET_SETTINGS_VALUES` with `SETTING_LIZARD_MODE=0` and
+//!   `SETTING_STEAM_WATCHDOG_ENABLE=0`), reads 250 Hz raw gamepad reports directly, and
+//!   restores Lizard Mode (`0x85` + `0x8e`) on drop.
+//! - When the Steam client IS running (Steam-store games), PeerParty never sends feature
+//!   reports (never fighting Steam Input). If Steam Input has already created its virtual
+//!   Xbox 360 pad (`28de:11ff`), this reader defers to it; otherwise it opens `/dev/hidraw*`
+//!   read-only (`O_RDONLY`) as a passive safety net (keeping gamepad buttons and `View+Menu`
+//!   working even if Steam stays in Desktop Config) and yields immediately if `28de:11ff`
+//!   appears later.
+//!
+//! All packet parsing, feature-report builders, and sysfs uevent/interface parsers are
+//! pure functions tested on both Windows and Linux.
+
+#![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
+
+use crate::host::pad::{BACK, DOWN, EAST, HOME, LB, LEFT, LSTICK, NORTH, RB, RIGHT, RSTICK, SOUTH, START, State, UP, WEST};
+
+/// Valve Corporation USB Vendor ID.
+pub const VALVE_VID: u16 = 0x28de;
+/// Steam Deck built-in controller ("Neptune") USB Product ID.
+pub const STEAM_DECK_PID: u16 = 0x1205;
+/// Steam Input virtual Xbox 360 pad Product ID.
+pub const STEAM_VIRTUAL_PID: u16 = 0x11ff;
+/// USB interface carrying raw 64-byte Steam Deck HID input/feature reports (0 and 1 are lizard mouse/kbd).
+pub const DECK_HID_INTERFACE: u32 = 2;
+/// Fixed length of a Steam Deck raw HID input report.
+pub const REPORT_LEN: usize = 64;
+/// Input report type byte (`data[2]`) for Steam Deck controller state (`ID_CONTROLLER_DECK_STATE`).
+pub const ID_CONTROLLER_DECK_STATE: u8 = 0x09;
+
+/// Feature report command IDs (from the Valve controller HID protocol).
+pub const ID_CLEAR_DIGITAL_MAPPINGS: u8 = 0x81;
+pub const ID_SET_DEFAULT_DIGITAL_MAPPINGS: u8 = 0x85;
+pub const ID_SET_SETTINGS_VALUES: u8 = 0x87;
+pub const ID_LOAD_DEFAULT_SETTINGS: u8 = 0x8e;
+/// Settings register IDs used with `ID_SET_SETTINGS_VALUES`.
+pub const SETTING_LIZARD_MODE: u8 = 0x09;
+pub const SETTING_STEAM_WATCHDOG_ENABLE: u8 = 0x47;
+
+/// Parses a 64-byte Steam Deck `0x09` (`ID_CONTROLLER_DECK_STATE`) raw HID input report
+/// into `host::pad::State`. Returns `None` for non-state packets or truncated slices.
+pub fn parse_deck_report(data: &[u8]) -> Option<State> {
+    if data.len() < REPORT_LEN || data[0] != 0x01 || data[1] != 0x00 || data[2] != ID_CONTROLLER_DECK_STATE {
+        return None;
+    }
+    let b8 = data[8];
+    let b9 = data[9];
+    let b10 = data[10];
+    let b11 = data[11];
+
+    let mut buttons = 0u32;
+    if b8 & (1 << 7) != 0 { buttons |= SOUTH; }
+    if b8 & (1 << 5) != 0 { buttons |= EAST; }
+    if b8 & (1 << 6) != 0 { buttons |= WEST; }
+    if b8 & (1 << 4) != 0 { buttons |= NORTH; }
+    if b8 & (1 << 3) != 0 { buttons |= LB; }
+    if b8 & (1 << 2) != 0 { buttons |= RB; }
+
+    if b9 & (1 << 0) != 0 { buttons |= UP; }
+    if b9 & (1 << 1) != 0 { buttons |= RIGHT; }
+    if b9 & (1 << 2) != 0 { buttons |= LEFT; }
+    if b9 & (1 << 3) != 0 { buttons |= DOWN; }
+    if b9 & (1 << 4) != 0 { buttons |= BACK; }
+    if b9 & (1 << 5) != 0 { buttons |= HOME; }
+    if b9 & (1 << 6) != 0 { buttons |= START; }
+
+    if b10 & (1 << 6) != 0 { buttons |= LSTICK; }
+    if b11 & (1 << 2) != 0 { buttons |= RSTICK; }
+
+    let lt_raw = u16::from_le_bytes([data[44], data[45]]);
+    let rt_raw = u16::from_le_bytes([data[46], data[47]]);
+    let lt = if lt_raw > 0 {
+        (f32::from(lt_raw.min(32767)) / 32767.0).clamp(0.0, 1.0)
+    } else if b8 & (1 << 1) != 0 {
+        1.0
+    } else {
+        0.0
+    };
+    let rt = if rt_raw > 0 {
+        (f32::from(rt_raw.min(32767)) / 32767.0).clamp(0.0, 1.0)
+    } else if b8 & (1 << 0) != 0 {
+        1.0
+    } else {
+        0.0
+    };
+
+    let axis = |off: usize| (f32::from(i16::from_le_bytes([data[off], data[off + 1]])) / 32767.0).clamp(-1.0, 1.0);
+    // Hardware sticks report positive-up for Y, matching `host::pad::State` directly.
+    let lx = axis(48);
+    let ly = axis(50);
+    let rx = axis(52);
+    let ry = axis(54);
+
+    Some(State { buttons, lx, ly, rx, ry, lt, rt })
+}
+
+/// Builds the two 65-byte `HIDIOCSFEATURE` packets (`report_id = 0x00` + 64-byte payload)
+/// that disable Steam Deck Lizard Mode and the firmware Steam-client watchdog.
+pub fn build_lizard_disable_reports() -> [[u8; 65]; 2] {
+    let mut clear_digital = [0u8; 65];
+    clear_digital[1] = ID_CLEAR_DIGITAL_MAPPINGS;
+
+    let mut set_values = [0u8; 65];
+    set_values[1] = ID_SET_SETTINGS_VALUES;
+    set_values[2] = 6; // two (reg: u8, val: u16 LE) tuples
+    set_values[3] = SETTING_LIZARD_MODE;
+    set_values[4] = 0;
+    set_values[5] = 0;
+    set_values[6] = SETTING_STEAM_WATCHDOG_ENABLE;
+    set_values[7] = 0;
+    set_values[8] = 0;
+
+    [clear_digital, set_values]
+}
+
+/// Builds the two 65-byte `HIDIOCSFEATURE` packets that restore default Steam Deck
+/// Lizard Mode and default digital mappings on exit.
+pub fn build_lizard_restore_reports() -> [[u8; 65]; 2] {
+    let mut default_digital = [0u8; 65];
+    default_digital[1] = ID_SET_DEFAULT_DIGITAL_MAPPINGS;
+
+    let mut load_defaults = [0u8; 65];
+    load_defaults[1] = ID_LOAD_DEFAULT_SETTINGS;
+
+    [default_digital, load_defaults]
+}
+
+/// Parses a sysfs HID `uevent` file (`HID_ID=BBBB:VVVVVVVV:PPPPPPPP`) into `(vid, pid)`.
+pub fn parse_hidraw_uevent(uevent: &str) -> Option<(u16, u16)> {
+    for line in uevent.lines() {
+        let Some(rest) = line.trim().strip_prefix("HID_ID=") else { continue };
+        let mut parts = rest.split(':');
+        let _bus = parts.next()?;
+        let vid = u32::from_str_radix(parts.next()?, 16).ok()?;
+        let pid = u32::from_str_radix(parts.next()?, 16).ok()?;
+        return Some((vid as u16, pid as u16));
+    }
+    None
+}
+
+/// Parses a USB interface `bInterfaceNumber` hex string (`"02\n"` -> `Some(2)`).
+pub fn parse_usb_interface_num(text: &str) -> Option<u32> {
+    u32::from_str_radix(text.trim(), 16).ok()
+}
+
+/// Path prefix used for `Hid::path` entries backed by this direct `hidraw` reader.
+pub const HIDRAW_PATH_PREFIX: &str = "hidraw:";
+
+#[cfg(target_os = "linux")]
+mod imp {
+    use std::fs::{self, File, OpenOptions};
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use super::{
+        DECK_HID_INTERFACE, HIDRAW_PATH_PREFIX, REPORT_LEN, STEAM_DECK_PID, STEAM_VIRTUAL_PID, VALVE_VID,
+        build_lizard_disable_reports, build_lizard_restore_reports, parse_deck_report, parse_hidraw_uevent,
+        parse_usb_interface_num,
+    };
+    use crate::host::pad::{DeviceKind, Hid, State, Style, Threads};
+
+    /// Linux `HIDIOCSFEATURE(65)` ioctl request (`_IOWR('H', 0x06, [u8; 65])`).
+    const HIDIOCSFEATURE_65: libc::c_ulong = (3 << 30) | (65 << 16) | ((b'H' as libc::c_ulong) << 8) | 0x06;
+    const POLL_MS: libc::c_int = 120;
+
+    fn fnv1a64(bytes: &[u8]) -> u64 {
+        let mut h: u64 = 0xcbf29ce484222325;
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        h
+    }
+
+    static PROBE_LOGGED: AtomicBool = AtomicBool::new(false);
+
+    fn log_probe_once(msg: &str) {
+        if !PROBE_LOGGED.swap(true, Ordering::AcqRel) {
+            crate::launch::shell_note(msg);
+        }
+    }
+
+    /// Best-effort check for whether the desktop Steam client is currently running.
+    pub fn is_steam_client_running() -> bool {
+        if let Some(home) = crate::backend::linux::home() {
+            let pid_file = home.join(".steam").join("steam.pid");
+            if let Ok(raw) = fs::read_to_string(&pid_file)
+                && let Ok(pid) = raw.trim().parse::<u32>()
+                && pid > 1
+                && let Ok(comm) = fs::read_to_string(format!("/proc/{pid}/comm"))
+                && comm.trim().to_ascii_lowercase().contains("steam")
+            {
+                return true;
+            }
+        }
+        let Ok(rd) = fs::read_dir("/proc") else { return false };
+        for entry in rd.flatten() {
+            let name = entry.file_name();
+            let s = name.to_string_lossy();
+            if !s.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            if let Ok(comm) = fs::read_to_string(entry.path().join("comm")) {
+                let c = comm.trim();
+                if c == "steam" || c == "steamwebhelper" {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Discovers the `/dev/hidraw*` node for the Steam Deck's built-in controller
+    /// (`28de:1205`, USB interface 2).
+    pub fn discover_deck_hidraw() -> Option<PathBuf> {
+        let rd = fs::read_dir("/sys/class/hidraw").ok()?;
+        let mut names: Vec<String> = rd
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("hidraw"))
+            .collect();
+        names.sort();
+        for name in names {
+            let sys = Path::new("/sys/class/hidraw").join(&name);
+            let Ok(uevent) = fs::read_to_string(sys.join("device/uevent")) else { continue };
+            if parse_hidraw_uevent(&uevent) != Some((VALVE_VID, STEAM_DECK_PID)) {
+                continue;
+            }
+            // Interface 2 is the controller raw HID stream; interfaces 0/1 are lizard kbd/mouse.
+            let iface = fs::read_to_string(sys.join("device/../bInterfaceNumber"))
+                .ok()
+                .and_then(|s| parse_usb_interface_num(&s));
+            if iface == Some(DECK_HID_INTERFACE) {
+                let dev = PathBuf::from("/dev").join(&name);
+                if dev.exists() {
+                    return Some(dev);
+                }
+            }
+        }
+        None
+    }
+
+    fn send_feature_65(fd: libc::c_int, packet: &[u8; 65]) -> Result<(), i32> {
+        let mut buf = *packet;
+        let rc = unsafe { libc::ioctl(fd, HIDIOCSFEATURE_65, buf.as_mut_ptr()) };
+        if rc < 0 {
+            Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(-1))
+        } else {
+            Ok(())
+        }
+    }
+
+    struct LizardGuard {
+        fd: libc::c_int,
+        active: bool,
+    }
+
+    impl Drop for LizardGuard {
+        fn drop(&mut self) {
+            if !self.active || is_steam_client_running() {
+                return;
+            }
+            let reports = build_lizard_restore_reports();
+            let r0 = send_feature_65(self.fd, &reports[0]);
+            let r1 = send_feature_65(self.fd, &reports[1]);
+            crate::launch::shell_note(&format!(
+                "steamdeck_hid: restored lizard mode on drop (0x85={r0:?}, 0x8e={r1:?})"
+            ));
+        }
+    }
+
+    /// Scans for the Steam Deck's `28de:1205` interface-2 `hidraw` node and opens a direct
+    /// reader when appropriate (active `O_RDWR` + lizard-mode disable when Steam is absent,
+    /// or passive `O_RDONLY` fallback when Steam is running without a `28de:11ff` virtual pad).
+    pub fn scan(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>) {
+        if threads.stopping() {
+            return;
+        }
+        let Some(dev_path) = discover_deck_hidraw() else {
+            return;
+        };
+        let hid_path = format!("{HIDRAW_PATH_PREFIX}{}", dev_path.display());
+        {
+            let guard = list.lock().unwrap();
+            if guard.iter().any(|h| h.alive.load(Ordering::Acquire) && h.path == hid_path) {
+                return;
+            }
+            let has_virtual = guard
+                .iter()
+                .any(|h| h.alive.load(Ordering::Acquire) && h.vid == VALVE_VID && h.pid == STEAM_VIRTUAL_PID);
+            let steam_running = is_steam_client_running();
+            if steam_running && has_virtual {
+                log_probe_once(&format!(
+                    "steamdeck_hid: found {} (28de:1205 if=2) steam_running=true virtual_28de_11ff=true -> deferring to Steam Input",
+                    dev_path.display()
+                ));
+                return;
+            }
+        }
+
+        let steam_running = is_steam_client_running();
+        let (mut file, writable): (File, bool) = if !steam_running {
+            match OpenOptions::new().read(true).write(true).open(&dev_path) {
+                Ok(f) => (f, true),
+                Err(rw_err) => {
+                    let rw_errno = rw_err.raw_os_error().unwrap_or(-1);
+                    match OpenOptions::new().read(true).open(&dev_path) {
+                        Ok(f) => {
+                            log_probe_once(&format!(
+                                "steamdeck_hid: {} O_RDWR failed (errno={rw_errno}: {rw_err}); fell back to O_RDONLY",
+                                dev_path.display()
+                            ));
+                            (f, false)
+                        }
+                        Err(ro_err) => {
+                            let ro_errno = ro_err.raw_os_error().unwrap_or(-1);
+                            log_probe_once(&format!(
+                                "steamdeck_hid: {} open failed steam_running=false (O_RDWR errno={rw_errno}, O_RDONLY errno={ro_errno}: {ro_err})",
+                                dev_path.display()
+                            ));
+                            return;
+                        }
+                    }
+                }
+            }
+        } else {
+            match OpenOptions::new().read(true).open(&dev_path) {
+                Ok(f) => (f, false),
+                Err(ro_err) => {
+                    let ro_errno = ro_err.raw_os_error().unwrap_or(-1);
+                    log_probe_once(&format!(
+                        "steamdeck_hid: {} passive O_RDONLY failed steam_running=true (errno={ro_errno}: {ro_err})",
+                        dev_path.display()
+                    ));
+                    return;
+                }
+            }
+        };
+
+        let mut lizard_disabled = false;
+        if writable {
+            let reports = build_lizard_disable_reports();
+            let r0 = send_feature_65(file.as_raw_fd(), &reports[0]);
+            let r1 = send_feature_65(file.as_raw_fd(), &reports[1]);
+            lizard_disabled = r0.is_ok() && r1.is_ok();
+            crate::launch::shell_note(&format!(
+                "steamdeck_hid: opened {} O_RDWR steam_running=false lizard_disable={lizard_disabled} (0x81={r0:?}, 0x87={r1:?})",
+                dev_path.display()
+            ));
+        } else {
+            crate::launch::shell_note(&format!(
+                "steamdeck_hid: opened {} O_RDONLY passive fallback (steam_running={steam_running})",
+                dev_path.display()
+            ));
+        }
+        PROBE_LOGGED.store(true, Ordering::Release);
+
+        let state = Arc::new(Mutex::new(State::default()));
+        let alive = Arc::new(AtomicBool::new(true));
+        let inst_key = fnv1a64(hid_path.as_bytes());
+        {
+            let mut guard = list.lock().unwrap();
+            // Evict any silent kernel hid-steam evdev 28de:1205 entry so the Deck's built-in
+            // controls never appear twice in the device list.
+            guard.retain(|h| {
+                if h.bus != 0x06 && h.vid == VALVE_VID && h.pid == STEAM_DECK_PID && !h.path.starts_with(HIDRAW_PATH_PREFIX) {
+                    h.alive.store(false, Ordering::Release);
+                    false
+                } else {
+                    true
+                }
+            });
+            guard.push(Hid {
+                path: hid_path,
+                bus: 0x03,
+                vid: VALVE_VID,
+                pid: STEAM_DECK_PID,
+                product: "Valve Steam Deck Controller (HID)".into(),
+                style: Style::Xbox,
+                kind: DeviceKind::Gamepad,
+                state: state.clone(),
+                alive: alive.clone(),
+                ff: None,
+                home: true,
+                stick: 0,
+                serial_key: 0,
+                inst_key,
+            });
+        }
+
+        let (stop, reader_alive) = (threads.clone(), alive.clone());
+        let started = threads.spawn("peerparty-steamdeck-hid", move || {
+            let _lizard = LizardGuard { fd: file.as_raw_fd(), active: lizard_disabled };
+            let mut buf = [0u8; 128];
+            while !stop.stopping() && reader_alive.load(Ordering::Acquire) {
+                let mut pfd = libc::pollfd { fd: file.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+                match unsafe { libc::poll(&mut pfd, 1, POLL_MS) } {
+                    0 => continue,
+                    n if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => continue,
+                    n if n < 0 => break,
+                    _ => {}
+                }
+                if pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                    break;
+                }
+                let Ok(n) = file.read(&mut buf) else { break };
+                if n < REPORT_LEN {
+                    continue;
+                }
+                if let Some(s) = parse_deck_report(&buf[..n]) {
+                    *state.lock().unwrap() = s;
+                }
+            }
+            reader_alive.store(false, Ordering::Release);
+        });
+        if !started {
+            alive.store(false, Ordering::Release);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub use imp::{is_steam_client_running, scan};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_steam_deck_0x09_report_buttons_triggers_and_sticks() {
+        assert_eq!(parse_deck_report(&[0u8; 32]), None, "short report rejected");
+        let mut pkt = [0u8; REPORT_LEN];
+        pkt[0] = 0x01;
+        pkt[1] = 0x00;
+        pkt[2] = 0x04; // battery status, not state
+        assert_eq!(parse_deck_report(&pkt), None);
+
+        pkt[2] = ID_CONTROLLER_DECK_STATE;
+        // A + X + LB + RB
+        pkt[8] = (1 << 7) | (1 << 6) | (1 << 3) | (1 << 2);
+        // DPad Up + View (BACK) + Menu (START) + Steam (HOME)
+        pkt[9] = (1 << 0) | (1 << 4) | (1 << 5) | (1 << 6);
+        // Left stick click
+        pkt[10] = 1 << 6;
+        // Right stick click
+        pkt[11] = 1 << 2;
+        // Triggers: LT = 32767 (full), RT = 16384 (~half)
+        pkt[44..46].copy_from_slice(&32767u16.to_le_bytes());
+        pkt[46..48].copy_from_slice(&16384u16.to_le_bytes());
+        // Sticks: LX = +32767, LY = +32767 (up), RX = -32768 (left), RY = -16384 (half down)
+        pkt[48..50].copy_from_slice(&32767i16.to_le_bytes());
+        pkt[50..52].copy_from_slice(&32767i16.to_le_bytes());
+        pkt[52..54].copy_from_slice(&(-32768i16).to_le_bytes());
+        pkt[54..56].copy_from_slice(&(-16384i16).to_le_bytes());
+
+        let s = parse_deck_report(&pkt).expect("valid 0x09 state");
+        assert_eq!(s.buttons, SOUTH | WEST | LB | RB | UP | BACK | HOME | START | LSTICK | RSTICK);
+        assert!((s.lt - 1.0).abs() < 1e-4);
+        assert!((s.rt - 0.5).abs() < 0.01);
+        assert!((s.lx - 1.0).abs() < 1e-4);
+        assert!((s.ly - 1.0).abs() < 1e-4);
+        assert!((s.rx + 1.0).abs() < 1e-4);
+        assert!((s.ry + 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn builds_lizard_disable_and_restore_feature_reports() {
+        let [clear, set] = build_lizard_disable_reports();
+        assert_eq!(clear[0], 0x00);
+        assert_eq!(clear[1], ID_CLEAR_DIGITAL_MAPPINGS);
+        assert_eq!(set[0], 0x00);
+        assert_eq!(set[1], ID_SET_SETTINGS_VALUES);
+        assert_eq!(set[2], 6);
+        assert_eq!(set[3..9], [SETTING_LIZARD_MODE, 0, 0, SETTING_STEAM_WATCHDOG_ENABLE, 0, 0]);
+
+        let [def_dig, load_def] = build_lizard_restore_reports();
+        assert_eq!(def_dig[0], 0x00);
+        assert_eq!(def_dig[1], ID_SET_DEFAULT_DIGITAL_MAPPINGS);
+        assert_eq!(load_def[0], 0x00);
+        assert_eq!(load_def[1], ID_LOAD_DEFAULT_SETTINGS);
+    }
+
+    #[test]
+    fn parses_hidraw_uevent_and_usb_interface_number() {
+        let uevent = "DRIVER=steam\nHID_ID=0003:000028DE:00001205\nHID_NAME=Valve Software Steam Deck Controller\n";
+        assert_eq!(parse_hidraw_uevent(uevent), Some((VALVE_VID, STEAM_DECK_PID)));
+        assert_eq!(parse_hidraw_uevent("HID_NAME=Keyboard\n"), None);
+        assert_eq!(parse_usb_interface_num("02\n"), Some(2));
+        assert_eq!(parse_usb_interface_num("00"), Some(0));
+        assert_eq!(parse_usb_interface_num("zz"), None);
+    }
+}

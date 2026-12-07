@@ -415,7 +415,7 @@ fn make_peerparty_shortcut(exe_path: &str, start_dir: &str, icon_path: &str) -> 
         s("ShortcutPath", ""),
         s("LaunchOptions", ""),
         u("IsHidden", 0),
-        u("AllowDesktopConfig", 1),
+        u("AllowDesktopConfig", 0),
         u("AllowOverlay", 1),
         u("OpenVR", 0),
         u("Devkit", 0),
@@ -463,6 +463,182 @@ pub fn upsert_shortcuts_vdf(existing: Option<&[u8]>, exe_path: &str, start_dir: 
     let mut out = Vec::new();
     write_vdf_map(&root, &mut out);
     Ok((appid, out))
+}
+
+/// Computes Steam's 64-bit `steam://rungameid/<id>` identifier from a Non-Steam
+/// `shortcuts.vdf` 32-bit `appid`.
+pub fn steam_shortcut_rungameid(appid: u32) -> u64 {
+    (u64::from(appid) << 32) | 0x0200_0000
+}
+
+/// Looks up PeerParty's Non-Steam shortcut in raw `shortcuts.vdf` bytes, returning
+/// `(appid, AllowDesktopConfig)`.
+pub fn find_peerparty_shortcut_in_vdf(raw: &[u8]) -> Option<(u32, Option<u32>)> {
+    if raw.is_empty() {
+        return None;
+    }
+    let mut pos = 0;
+    let root = parse_vdf_map(raw, &mut pos, 0).ok()?;
+    for entry in &root {
+        if entry.key.eq_ignore_ascii_case("shortcuts")
+            && let VdfValue::Map(shortcuts) = &entry.value
+        {
+            for s in shortcuts {
+                if let VdfValue::Map(fields) = &s.value
+                    && is_peerparty_shortcut(fields)
+                {
+                    let mut appid: Option<u32> = None;
+                    let mut exe = String::new();
+                    let mut appname = String::new();
+                    let mut allow_desktop: Option<u32> = None;
+                    for f in fields {
+                        if f.key.eq_ignore_ascii_case("appid")
+                            && let VdfValue::U32(v) = f.value
+                        {
+                            appid = Some(v);
+                        } else if f.key.eq_ignore_ascii_case("exe")
+                            && let VdfValue::Str(v) = &f.value
+                        {
+                            exe = v.clone();
+                        } else if f.key.eq_ignore_ascii_case("appname")
+                            && let VdfValue::Str(v) = &f.value
+                        {
+                            appname = v.clone();
+                        } else if f.key.eq_ignore_ascii_case("allowdesktopconfig")
+                            && let VdfValue::U32(v) = f.value
+                        {
+                            allow_desktop = Some(v);
+                        }
+                    }
+                    let id = appid.unwrap_or_else(|| steam_shortcut_appid(&exe, &appname));
+                    return Some((id, allow_desktop));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Updates `AllowDesktopConfig` on an existing PeerParty entry in `shortcuts.vdf` without
+/// altering any other shortcut or field. Returns `Ok(Some((appid, bytes)))` when changed,
+/// `Ok(None)` if PeerParty is absent or already has the requested value.
+pub fn set_peerparty_allow_desktop_config(raw: &[u8], allow: u32) -> Result<Option<(u32, Vec<u8>)>, String> {
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let mut pos = 0;
+    let mut root = parse_vdf_map(raw, &mut pos, 0)?;
+    let mut found_appid: Option<u32> = None;
+    let mut changed = false;
+    for entry in &mut root {
+        if entry.key.eq_ignore_ascii_case("shortcuts")
+            && let VdfValue::Map(shortcuts) = &mut entry.value
+        {
+            for s in shortcuts {
+                if let VdfValue::Map(fields) = &mut s.value
+                    && is_peerparty_shortcut(fields)
+                {
+                    let mut appid: Option<u32> = None;
+                    let mut exe = String::new();
+                    let mut appname = String::new();
+                    let mut saw_allow = false;
+                    for f in fields.iter_mut() {
+                        if f.key.eq_ignore_ascii_case("appid")
+                            && let VdfValue::U32(v) = f.value
+                        {
+                            appid = Some(v);
+                        } else if f.key.eq_ignore_ascii_case("exe")
+                            && let VdfValue::Str(v) = &f.value
+                        {
+                            exe = v.clone();
+                        } else if f.key.eq_ignore_ascii_case("appname")
+                            && let VdfValue::Str(v) = &f.value
+                        {
+                            appname = v.clone();
+                        } else if f.key.eq_ignore_ascii_case("allowdesktopconfig") {
+                            saw_allow = true;
+                            if f.value != VdfValue::U32(allow) {
+                                f.value = VdfValue::U32(allow);
+                                changed = true;
+                            }
+                        }
+                    }
+                    if !saw_allow {
+                        fields.push(VdfEntry { key: "AllowDesktopConfig".into(), value: VdfValue::U32(allow) });
+                        changed = true;
+                    }
+                    found_appid = Some(appid.unwrap_or_else(|| steam_shortcut_appid(&exe, &appname)));
+                    break;
+                }
+            }
+            break;
+        }
+    }
+    if changed && let Some(appid) = found_appid {
+        let mut out = Vec::new();
+        write_vdf_map(&root, &mut out);
+        Ok(Some((appid, out)))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Ensures every Steam user profile's PeerParty shortcut has `AllowDesktopConfig = 0` so
+/// launching PeerParty via `steam://rungameid/<id>` in Desktop Mode automatically engages
+/// Steam Input's Gamepad Action Set. Returns the 64-bit `rungameid` if registered.
+#[cfg(unix)]
+pub fn ensure_peerparty_gamepad_shortcut() -> Option<u64> {
+    let steam_root = find_steam_root()?;
+    let mut best_appid: Option<u32> = None;
+    for user_dir in steam_user_dirs(&steam_root) {
+        let cfg = user_dir.join("config");
+        if !cfg.is_dir() {
+            continue;
+        }
+        let vdf_path = cfg.join("shortcuts.vdf");
+        let Ok(raw) = fs::read(&vdf_path) else { continue };
+        let Some((appid, allow_desktop)) = find_peerparty_shortcut_in_vdf(&raw) else { continue };
+        if best_appid.is_none() {
+            best_appid = Some(appid);
+        }
+        if allow_desktop != Some(0) {
+            match set_peerparty_allow_desktop_config(&raw, 0) {
+                Ok(Some((_, updated))) => {
+                    let bak = cfg.join("shortcuts.vdf.peerparty.bak");
+                    if !bak.exists() {
+                        let _ = fs::copy(&vdf_path, &bak);
+                    }
+                    let tmp = unique_tmp_path(&vdf_path);
+                    if fs::write(&tmp, &updated).is_ok() && fs::rename(&tmp, &vdf_path).is_ok() {
+                        crate::launch::shell_note(&format!(
+                            "steamos: updated {} AllowDesktopConfig={allow_desktop:?}->0 (appid={appid})",
+                            vdf_path.display()
+                        ));
+                    } else {
+                        let _ = fs::remove_file(&tmp);
+                        crate::launch::shell_note(&format!(
+                            "steamos: failed writing AllowDesktopConfig=0 to {}",
+                            vdf_path.display()
+                        ));
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    crate::launch::shell_note(&format!(
+                        "steamos: failed parsing {} for AllowDesktopConfig update: {e}",
+                        vdf_path.display()
+                    ));
+                }
+            }
+        }
+    }
+    let Some(appid) = best_appid else {
+        crate::launch::shell_note("steamos: no PeerParty Non-Steam shortcut found in shortcuts.vdf");
+        return None;
+    };
+    let rungameid = steam_shortcut_rungameid(appid);
+    crate::launch::shell_note(&format!("steamos: resolved PeerParty shortcut appid={appid} rungameid={rungameid}"));
+    Some(rungameid)
 }
 
 // ---- Artwork generation (no committed PNGs) ----
@@ -1082,5 +1258,21 @@ mod tests {
         assert!(is_prompt_dismissed(true, Some("v1.6.0"), "v1.6.0"));
         assert!(!is_prompt_dismissed(true, Some("v1.5.4"), "v1.6.0"));
         assert!(!is_prompt_dismissed(true, None, "v1.6.0"));
+    }
+
+    #[test]
+    fn shortcut_sets_allow_desktop_config_zero_and_computes_rungameid() {
+        let (appid, vdf) = upsert_shortcuts_vdf(None, "/home/deck/.local/share/peerparty/peerparty", "/home/deck/.local/share/peerparty", "/home/deck/.local/share/peerparty/peerparty.png").unwrap();
+        assert_eq!(find_peerparty_shortcut_in_vdf(&vdf), Some((appid, Some(0))));
+        assert_eq!(steam_shortcut_rungameid(0x8000_0001), (0x8000_0001u64 << 32) | 0x0200_0000);
+        // No-op when already 0.
+        assert_eq!(set_peerparty_allow_desktop_config(&vdf, 0).unwrap(), None);
+        // Flipping to 1 and back to 0 round-trips cleanly.
+        let (id1, vdf1) = set_peerparty_allow_desktop_config(&vdf, 1).unwrap().expect("changed to 1");
+        assert_eq!(id1, appid);
+        assert_eq!(find_peerparty_shortcut_in_vdf(&vdf1), Some((appid, Some(1))));
+        let (id0, vdf0) = set_peerparty_allow_desktop_config(&vdf1, 0).unwrap().expect("changed back to 0");
+        assert_eq!(id0, appid);
+        assert_eq!(find_peerparty_shortcut_in_vdf(&vdf0), Some((appid, Some(0))));
     }
 }

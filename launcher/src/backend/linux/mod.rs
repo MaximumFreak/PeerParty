@@ -34,6 +34,7 @@ pub mod overlay;
 pub mod pads;
 pub mod proton;
 pub mod scan;
+pub mod steamdeck_hid;
 
 use std::path::{Path, PathBuf};
 

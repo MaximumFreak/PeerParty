@@ -80,13 +80,14 @@ desktop entry at `~/.local/share/applications/peerparty.desktop`, an icon at
 with grid artwork in Steam's `userdata/<id>/config/shortcuts.vdf` (backing up the
 existing file first as `shortcuts.vdf.peerparty.bak`) and `userdata/<id>/config/grid/`.
 When you launch a multi-monitor split-screen session from SteamOS Gaming Mode, PeerParty
-also writes a temporary one-shot handoff ticket under `~/.local/share/peerparty`, a
+also writes a temporary one-shot handoff ticket (and a short-lived launch payload when
+starting a Steam game through Steam's shortcut) under `~/.local/share/peerparty`, a
 transient autostart entry at `~/.config/autostart/peerparty-handoff.desktop`, and
 in-memory runtime systemd user drop-ins and a transient unit under
 `/run/user/<uid>/systemd/user/` (with a sentinel at `/run/user/<uid>/peerparty-handoff.active`)
-so Plasma's desktop chrome stays out of the way during the split-screen session; all of
-them are deleted automatically as the session starts or exits, and the `/run/user` files
-also vanish on reboot.
+so Plasma's desktop chrome (and Steam's desktop autostart for non-Steam standalone games)
+stays out of the way during the split-screen session; all of them are deleted automatically
+as the session starts or exits, and the `/run/user` files also vanish on reboot.
 
 The services PeerParty stands in for run inside the game's process, with a certificate
 trusted by that process alone; nothing is installed in Windows' certificate stores.
