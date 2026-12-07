@@ -414,6 +414,15 @@ impl CompositorWindow {
         }
     }
 
+    /// Atomically updates premultiplied RGBA8 overlay pixels and stage zoom transform on
+    /// monitor `m` before waking the Vulkan compositor thread once.
+    #[cfg(unix)]
+    pub fn set_overlay_and_stage(&self, m: usize, overlay: Option<Arc<crate::host::vkblit::OverlayPixels>>, stage: Option<([u32; 2], [f32; 4])>) {
+        if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
+            w.set_overlay_and_stage(overlay, stage.map(|(src, dest_rect)| ((src[0], src[1]), dest_rect)));
+        }
+    }
+
     /// Clears premultiplied RGBA8 overlay pixels on monitor `m` only (Linux Vulkan compositor).
     #[cfg(unix)]
     #[allow(dead_code)]

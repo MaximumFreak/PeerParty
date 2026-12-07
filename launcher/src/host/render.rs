@@ -29,6 +29,9 @@ pub struct Renderer {
     /// The pointer, drawn once per (scale, icon), and what's under it on the canvas.
     sprite: Option<((u32, egui::CursorIcon), Canvas)>,
     under: Option<([usize; 4], Vec<u32>)>,
+    /// True for full-screen shell/studio overlays that paint their own backdrop around a
+    /// transparent Live Stage cutout (avoiding a 60% dark scrim over zoomed-out game panes).
+    transparent_base: bool,
 }
 
 impl Default for Renderer {
@@ -41,11 +44,17 @@ impl Default for Renderer {
             shapes: None,
             sprite: None,
             under: None,
+            transparent_base: false,
         }
     }
 }
 
 impl Renderer {
+    /// Creates a renderer whose cleared base layer is fully transparent (`Color32::TRANSPARENT`)
+    /// so zoomed-out Layer 1 game panes shine through the Live Stage cutout un-dimmed.
+    pub fn transparent() -> Renderer {
+        Renderer { transparent_base: true, ..Renderer::default() }
+    }
     /// The canvas holds something else now (or changed size): the next frame draws all
     /// of it.
     pub fn invalidate(&mut self) {
@@ -88,7 +97,7 @@ impl Renderer {
         if self.base_key != Some(key) {
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32 / ppp, h as f32 / ppp));
             self.base.resize(w, h);
-            self.base.clear(egui::Color32::from_black_alpha(150));
+            self.base.clear(if self.transparent_base { egui::Color32::TRANSPARENT } else { egui::Color32::from_black_alpha(150) });
             let bg = background(screen).into_iter().map(|shape| raster::clipped(screen, shape)).collect();
             let prims = ctx.tessellate(bg, ppp);
             self.textures.draw(&mut self.base, &prims, ppp, (0.0, 0.0));
@@ -430,5 +439,24 @@ mod tests {
             r.pointer_on(&ctx, Pos2::new(60.0, 50.0), 1.25, icon, &mut rects);
             assert!(r.pointer_shown() && rects.len() == 1, "{icon:?} should blit a cursor sprite");
         }
+    }
+
+    #[test]
+    fn transparent_renderer_leaves_unpainted_stage_cutout_clear() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let out = ctx.run_ui(egui::RawInput::default(), |_| {});
+        let mut t = Renderer::transparent();
+        t.resize(16, 16);
+        let mut rects = Vec::new();
+        t.draw(&ctx, out, |_| Vec::new(), &mut rects);
+        assert!(t.canvas.px.iter().all(|&px| (px >> 24) == 0), "transparent renderer must leave unpainted pixels at alpha=0");
+
+        let out2 = ctx.run_ui(egui::RawInput::default(), |_| {});
+        let mut d = Renderer::default();
+        d.resize(16, 16);
+        rects.clear();
+        d.draw(&ctx, out2, |_| Vec::new(), &mut rects);
+        assert!(d.canvas.px.iter().all(|&px| (px >> 24) == 150), "default renderer keeps alpha=150 dimming scrim");
     }
 }

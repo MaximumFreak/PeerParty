@@ -1180,9 +1180,8 @@ fn hidden_from_copy(ctx: &EnumCtx, guid: *const [u8; 16]) -> bool {
     }
     let info = dev(d);
     release(d);
-    if !snap.any_pad_connected()
-        && snap.is_pad_standby()
-        && info.xinput_side
+    if device::needs_carrier_anchor(&snap)
+        && (info.xinput_side || crate::sys::wine::is_wine())
         && !guid.is_null()
         && allow_standby_guid(unsafe { &*guid })
     {
@@ -1219,9 +1218,8 @@ fn create_device(i: usize, this: usize, guid: *const [u8; 16], out: *mut usize, 
     if let Policy::Virtual(snap) = super::topology() {
         let d = dev(made);
         if d.kind == Kind::Joystick
-            && d.xinput_side
-            && !snap.any_pad_connected()
-            && snap.is_pad_standby()
+            && (d.xinput_side || crate::sys::wine::is_wine())
+            && device::needs_carrier_anchor(&snap)
             && !guid.is_null()
             && allow_standby_guid(unsafe { &*guid })
         {

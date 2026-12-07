@@ -305,6 +305,7 @@ mod run {
         let spawn_slot = {
             let command = command.clone();
             let base_env = base_env.clone();
+            let game_exe = t.exe.clone();
             let split = split.clone();
             let compositor = compositor.clone();
             let monitors = monitors.clone();
@@ -353,6 +354,14 @@ mod run {
                 }
 
                 let slot_cmd = crate::backend::linux::proton::command_for_split_slot(&command, slot, count, simultaneous);
+                let has_compat = env.get("STEAM_COMPAT_DATA_PATH").is_some_and(|v| !v.is_empty());
+                if let Some((slot_compat, slot_pfx)) =
+                    crate::backend::linux::proton::compat_data_for_split_slot(&game_exe, &crate::platform::data_dir(), slot, count, has_compat)
+                {
+                    let _ = std::fs::create_dir_all(&slot_compat);
+                    env.set("STEAM_COMPAT_DATA_PATH", slot_compat.to_string_lossy().into_owned());
+                    env.set("WINEPREFIX", slot_pfx.to_string_lossy().into_owned());
+                }
                 let mut cmd = std::process::Command::new(&slot_cmd[0]);
                 cmd.args(&slot_cmd[1..]);
                 env.apply(&mut cmd);

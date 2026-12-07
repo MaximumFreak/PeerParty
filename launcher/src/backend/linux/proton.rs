@@ -363,6 +363,26 @@ pub fn command_for_split_slot(command: &[OsString], slot: u32, count: u32, simul
     out
 }
 
+/// Returns an isolated per-slot `(STEAM_COMPAT_DATA_PATH, WINEPREFIX)` pair for secondary
+/// Proton split-screen copies (`slot > 0`).
+///
+/// Steam Linux Runtime (`pressure-vessel`) places each launched copy in its own PID
+/// namespace. Sharing one `WINEPREFIX` across containers makes Player 2's Wine connect to
+/// Player 1's `wineserver` in Container 1, where cross-namespace `WriteProcessMemory`
+/// during DLL injection fails with `ERROR_ACCESS_DENIED` (`os error 5`). Giving each
+/// secondary slot its own compatdata directory under `data_dir/prefixes/` gives every
+/// container its own in-namespace `wineserver` without touching Steam's `compatdata/`.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub fn compat_data_for_split_slot(exe: &Path, data_dir: &Path, slot: u32, count: u32, has_compat_data: bool) -> Option<(PathBuf, PathBuf)> {
+    if count <= 1 || slot == 0 || !has_compat_data {
+        return None;
+    }
+    let slug = prefix_slug(exe);
+    let compat = data_dir.join("prefixes").join(format!("{slug}-p{}", slot + 1));
+    let pfx = compat.join("pfx");
+    Some((compat, pfx))
+}
+
 fn resolve_heroic(exe: &Path, home: &Path) -> Option<ResolvedRunner> {
     let exe_str = exe.to_string_lossy();
     for base in [
@@ -634,6 +654,22 @@ mod tests {
         let split_flag: Vec<OsString> = vec!["entry".into(), "--verb".into(), "waitforexitandrun".into(), "proton".into(), "waitforexitandrun".into()];
         let rewritten = command_for_split_slot(&split_flag, 1, 2, false);
         assert_eq!(rewritten, vec![OsString::from("entry"), "--verb".into(), "run".into(), "proton".into(), "run".into()]);
+    }
+
+    #[test]
+    fn split_slot_isolates_proton_compatdata_for_secondary_slots() {
+        let exe = Path::new("/games/SampleCoop/SampleCoop.exe");
+        let data = Path::new("/home/player/.local/share/peerparty");
+        assert_eq!(compat_data_for_split_slot(exe, data, 0, 1, true), None);
+        assert_eq!(compat_data_for_split_slot(exe, data, 0, 2, true), None);
+        assert_eq!(compat_data_for_split_slot(exe, data, 1, 2, false), None);
+        let (c1, p1) = compat_data_for_split_slot(exe, data, 1, 2, true).expect("slot 1 compatdata");
+        let (c2, p2) = compat_data_for_split_slot(exe, data, 2, 3, true).expect("slot 2 compatdata");
+        assert!(c1.starts_with(data.join("prefixes")));
+        assert!(c1.to_string_lossy().ends_with("-p2"));
+        assert_eq!(p1, c1.join("pfx"));
+        assert!(c2.to_string_lossy().ends_with("-p3"));
+        assert_ne!(c1, c2);
     }
 
     #[test]

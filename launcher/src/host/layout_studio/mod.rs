@@ -359,7 +359,7 @@ impl LayoutStudio {
             last_move_tick: now,
             repeat: crate::ui::shared::RepeatTimer::default(),
             ctx: egui::Context::default(),
-            render: render::Renderer::default(),
+            render: render::Renderer::transparent(),
             window: None,
             fonts: false,
             ppp: 1.0,

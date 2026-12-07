@@ -1150,17 +1150,21 @@ impl SessionHost {
                     c.swap_underlay_to_overlay(shell_mon, None, eframe::egui::TexturesDelta::default(), stage_arg);
                 }
             } else {
-                c.set_stage_transform(shell_mon, stage_arg);
                 if use_gpu {
+                    c.set_stage_transform(shell_mon, stage_arg);
                     if let Some((layer, delta)) = gpu_frame {
                         c.set_overlay_ui(shell_mon, Some(layer), delta);
                     }
                 } else {
                     #[cfg(unix)]
                     if let Some(ov) = self.shell_ui.take_overlay_pixels() {
-                        c.set_overlay_pixels(shell_mon, Some(ov));
+                        c.set_overlay_and_stage(shell_mon, Some(ov), stage_arg);
                         uploaded_unix_overlay = true;
+                    } else {
+                        c.set_stage_transform(shell_mon, stage_arg);
                     }
+                    #[cfg(not(unix))]
+                    c.set_stage_transform(shell_mon, stage_arg);
                 }
             }
         }

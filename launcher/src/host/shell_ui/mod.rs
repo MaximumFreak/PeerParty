@@ -239,7 +239,7 @@ impl ShellUi {
             studio: LayoutStudio::new(),
             app: None,
             ctx: egui::Context::default(),
-            render: render::Renderer::default(),
+            render: render::Renderer::transparent(),
             fonts: false,
             ppp: 1.0,
             cursor: pos2(400.0, 300.0),

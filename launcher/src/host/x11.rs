@@ -1186,6 +1186,24 @@ impl LinuxWindow {
         }
     }
 
+    /// Updates both the overlay pixel layer and the stage zoom transform before a single
+    /// wake so zoomed game panes and the ShellUi stage bezel never desync by a frame.
+    pub fn set_overlay_and_stage(&self, overlay: Option<Arc<OverlayPixels>>, stage: Option<((u32, u32), [f32; 4])>) {
+        {
+            let mut s = lock(&self.shared.stage);
+            if s.1 != stage {
+                s.0 = s.0.wrapping_add(1);
+                s.1 = stage;
+            }
+        }
+        {
+            let mut ov = lock(&self.shared.overlay);
+            ov.0 = ov.0.wrapping_add(1);
+            ov.1 = overlay;
+        }
+        self.shared.wake();
+    }
+
     /// Updates whether any pane across the whole session is currently visible (so zooming
     /// on Monitor 0 still sets `FLAG_HIDDEN` on Monitor 1's hidden panes).
     pub fn set_session_any_visible(&self, any: bool) {
