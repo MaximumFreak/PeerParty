@@ -90,7 +90,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, Once, OnceLock};
 
 use peerparty_protocol::input_shm::{
-    INPUT_FLAG_CLAIM_PRESS, INPUT_FLAG_PAD_HELD, InputMode, InputSnapshot, MOUSE_LEFT, MOUSE_MIDDLE,
+    INPUT_FLAG_CLAIM_PRESS, INPUT_FLAG_PAD_HELD, INPUT_FLAG_PAD_STANDBY, InputMode, InputSnapshot, MOUSE_LEFT, MOUSE_MIDDLE,
     MOUSE_RIGHT, MOUSE_X1, MOUSE_X2, VirtualPad,
 };
 use retour::GenericDetour;

@@ -57,6 +57,7 @@ struct X {
     change_property: unsafe extern "C" fn(*mut Display, Window, Atom, Atom, c_int, c_int, *const u8, c_int) -> c_int,
     map: unsafe extern "C" fn(*mut Display, Window) -> c_int,
     raise_window: Option<unsafe extern "C" fn(*mut Display, Window) -> c_int>,
+    set_input_focus: Option<unsafe extern "C" fn(*mut Display, Window, c_int, c_ulong) -> c_int>,
     flush: unsafe extern "C" fn(*mut Display) -> c_int,
     pending: unsafe extern "C" fn(*mut Display) -> c_int,
     next_event: unsafe extern "C" fn(*mut Display, *mut [c_long; 24]) -> c_int,
@@ -152,6 +153,8 @@ impl X {
         let warp_pointer = (!warp_p.is_null()).then(|| unsafe { std::mem::transmute(warp_p) });
         let raise_p = unsafe { libc::dlsym(lib.0, c"XRaiseWindow".as_ptr()) };
         let raise_window = (!raise_p.is_null()).then(|| unsafe { std::mem::transmute(raise_p) });
+        let set_focus_p = unsafe { libc::dlsym(lib.0, c"XSetInputFocus".as_ptr()) };
+        let set_input_focus = (!set_focus_p.is_null()).then(|| unsafe { std::mem::transmute(set_focus_p) });
         Some(X {
             open: f!(c"XOpenDisplay"),
             close: f!(c"XCloseDisplay"),
@@ -170,6 +173,7 @@ impl X {
             change_property: f!(c"XChangeProperty"),
             map: f!(c"XMapWindow"),
             raise_window,
+            set_input_focus,
             flush: f!(c"XFlush"),
             pending: f!(c"XPending"),
             next_event: f!(c"XNextEvent"),
@@ -569,12 +573,24 @@ struct XClientMessageEvent {
     data: [c_long; 5],
 }
 
+#[repr(C)]
+#[allow(dead_code)]
+struct XVisibilityEvent {
+    kind: c_int,
+    serial: c_ulong,
+    send_event: c_int,
+    display: *mut Display,
+    window: Window,
+    state: c_int,
+}
+
 const KEY_PRESS_MASK: c_long = 1 << 0;
 const KEY_RELEASE_MASK: c_long = 1 << 1;
 const BUTTON_PRESS_MASK: c_long = 1 << 2;
 const BUTTON_RELEASE_MASK: c_long = 1 << 3;
 const POINTER_MOTION_MASK: c_long = 1 << 6;
 const LEAVE_WINDOW_MASK: c_long = 1 << 5;
+const VISIBILITY_CHANGE_MASK: c_long = 1 << 16;
 const STRUCTURE_NOTIFY: c_long = 1 << 17;
 const SUBSTRUCTURE_NOTIFY_MASK: c_long = 1 << 19;
 const SUBSTRUCTURE_REDIRECT_MASK: c_long = 1 << 20;
@@ -794,7 +810,57 @@ const MOTION_NOTIFY: c_int = 6;
 const LEAVE_NOTIFY: c_int = 8;
 const FOCUS_IN: c_int = 9;
 const FOCUS_OUT: c_int = 10;
+const VISIBILITY_NOTIFY: c_int = 15;
+const VISIBILITY_UNOBSCURED: c_int = 0;
 const CONFIGURE_NOTIFY: c_int = 22;
+
+/// Whether the compositor window should reclaim top X11 stacking when obscured by a
+/// newly mapped game window (or when a pane comes live / ShellUi opens).
+///
+/// Under Gamescope (`in_gs`), Steam's own menus live on a separate Wayland overlay plane,
+/// so any X11 window obscuring the compositor is a child Proton/Wine game window. On
+/// Desktop Mode (`!in_gs`), only reclaim while an overlay is open or PeerParty is focused
+/// so Alt-Tab to unrelated desktop apps stays unobstructed.
+fn should_reclaim_stacking(in_gs: bool, overlay_open: bool, peer_focused: bool) -> bool {
+    in_gs || overlay_open || peer_focused
+}
+
+/// True if any pane slot transitioned from not-live to live (a newly mapped game window
+/// just delivered its first frame and may have stacked above the compositor in X11).
+fn pane_became_live(prev: &[bool], now: &[bool]) -> bool {
+    now.iter().enumerate().any(|(i, &live)| live && !prev.get(i).copied().unwrap_or(false))
+}
+
+/// Raises PeerParty's compositor window above child Proton/Wine game windows and, when
+/// `reclaim_focus` is true (Gamescope or ShellUi/overlay open), requests active X11 focus.
+unsafe fn raise_compositor_window(
+    x: &X,
+    dpy: *mut Display,
+    root_win: Window,
+    win: Window,
+    net_active_window: Atom,
+    net_wm_state: Atom,
+    above: Atom,
+    in_gs: bool,
+    reclaim_focus: bool,
+) {
+    if in_gs && above != 0 {
+        unsafe { send_ewmh_client_message(x, dpy, root_win, win, net_wm_state, [1, above as c_long, 0, 1, 0]) };
+    }
+    if let Some(raise) = x.raise_window {
+        unsafe { raise(dpy, win) };
+    }
+    if reclaim_focus {
+        if net_active_window != 0 {
+            unsafe { send_ewmh_client_message(x, dpy, root_win, win, net_active_window, [1, 0, 0, 0, 0]) };
+        }
+        if let Some(set_focus) = x.set_input_focus {
+            // RevertToParent (2), CurrentTime (0).
+            unsafe { set_focus(dpy, win, 2, 0) };
+        }
+    }
+    unsafe { (x.flush)(dpy) };
+}
 const CLIENT_MESSAGE: c_int = 33;
 const XA_ATOM: Atom = 4;
 const XA_CARDINAL: Atom = 6;
@@ -1528,8 +1594,11 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
     let mut delete = atom(c"WM_DELETE_WINDOW");
     let net_wm_state = atom(c"_NET_WM_STATE");
     let fullscreen = atom(c"_NET_WM_STATE_FULLSCREEN");
+    let above_atom = atom(c"_NET_WM_STATE_ABOVE");
+    let net_active_window = atom(c"_NET_ACTIVE_WINDOW");
     let fs_mons_atom = atom(c"_NET_WM_FULLSCREEN_MONITORS");
     let net_wm_pid = atom(c"_NET_WM_PID");
+    let in_gs = crate::backend::linux::display::in_gamescope();
     unsafe {
         (x.store_name)(dpy, win, title.as_ptr());
         (x.set_protocols)(dpy, win, &mut delete, 1);
@@ -1555,10 +1624,14 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
             let fs_mons: [c_ulong; 4] = [idx as c_ulong; 4];
             (x.change_property)(dpy, win, fs_mons_atom, XA_CARDINAL, 32, 0, fs_mons.as_ptr().cast(), 4);
         }
-        (x.change_property)(dpy, win, net_wm_state, XA_ATOM, 32, 0, (&fullscreen as *const Atom).cast(), 1);
+        if in_gs && above_atom != 0 {
+            let states: [Atom; 2] = [fullscreen, above_atom];
+            (x.change_property)(dpy, win, net_wm_state, XA_ATOM, 32, 0, states.as_ptr().cast(), 2);
+        } else {
+            (x.change_property)(dpy, win, net_wm_state, XA_ATOM, 32, 0, (&fullscreen as *const Atom).cast(), 1);
+        }
         let self_pid = std::process::id() as c_ulong;
         (x.change_property)(dpy, win, net_wm_pid, XA_CARDINAL, 32, 0, (&self_pid as *const c_ulong).cast(), 1);
-        let in_gs = crate::backend::linux::display::in_gamescope();
         let focused_app = if in_gs {
             read_cardinal_property(&x, dpy, root_win, atom(c"GAMESCOPE_FOCUSED_APP"))
                 .or_else(|| read_cardinal_property(&x, dpy, root_win, atom(c"GAMESCOPE_FOCUSED_APP_GFX")))
@@ -1587,7 +1660,7 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
         (x.select_input)(
             dpy,
             win,
-            STRUCTURE_NOTIFY | KEY_PRESS_MASK | KEY_RELEASE_MASK | BUTTON_PRESS_MASK | BUTTON_RELEASE_MASK | POINTER_MOTION_MASK | LEAVE_WINDOW_MASK | FOCUS_CHANGE_MASK,
+            STRUCTURE_NOTIFY | VISIBILITY_CHANGE_MASK | KEY_PRESS_MASK | KEY_RELEASE_MASK | BUTTON_PRESS_MASK | BUTTON_RELEASE_MASK | POINTER_MOTION_MASK | LEAVE_WINDOW_MASK | FOCUS_CHANGE_MASK,
         );
         (x.move_resize)(dpy, win, target_bounds.x, target_bounds.y, w, h);
         (x.map)(dpy, win);
@@ -1713,6 +1786,7 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
     let mut last_mouse_at = Instant::now();
     let mut last_ptr: Option<(i32, i32)> = None;
     let mut last_present: Option<Instant> = None;
+    let mut last_raise: Option<Instant> = None;
     let mut event = [0 as c_long; 24];
     while !shared.quit.load(Ordering::Acquire) {
         if let Some(w) = &shared.wake {
@@ -1853,18 +1927,42 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                 FOCUS_OUT => {
                     let ev = unsafe { &*(event.as_ptr().cast::<XFocusChangeEvent>()) };
                     if !should_ignore_focus_out_mode(ev.mode) {
+                        let mut focus_win: Window = 0;
                         let peer_focused = x.get_input_focus.is_some_and(|get_focus| {
-                            let mut focus_win: Window = 0;
                             let mut revert: c_int = 0;
                             unsafe { get_focus(dpy, &mut focus_win, &mut revert) };
-                            focus_belongs_to_peer(&x, dpy, focus_win, net_wm_pid)
+                            in_gs || focus_belongs_to_peer(&x, dpy, focus_win, net_wm_pid)
                         });
                         if !peer_focused {
                             PEER_FOCUSED.store(false, Ordering::Release);
                             last_ptr = None;
                             super::unix::input::clear_keys();
                             push_forwarded(ForwardedInput::ReleaseAll);
+                        } else if focus_win > 1
+                            && !is_peer_xid(focus_win)
+                            && should_reclaim_stacking(in_gs, cur_overlay.is_some(), true)
+                            && last_raise.is_none_or(|t| t.elapsed() >= Duration::from_millis(100))
+                        {
+                            // A child Proton/Wine game window stole focus/stacking (including
+                            // containers with namespace-local `_NET_WM_PID` under Gamescope):
+                            // raise PeerParty's compositor back above it.
+                            unsafe {
+                                raise_compositor_window(&x, dpy, root_win, win, net_active_window, net_wm_state, above_atom, in_gs, in_gs || cur_overlay.is_some());
+                            }
+                            last_raise = Some(Instant::now());
                         }
+                    }
+                }
+                VISIBILITY_NOTIFY => {
+                    let ev = unsafe { &*(event.as_ptr().cast::<XVisibilityEvent>()) };
+                    if ev.state != VISIBILITY_UNOBSCURED
+                        && should_reclaim_stacking(in_gs, cur_overlay.is_some(), PEER_FOCUSED.load(Ordering::Acquire))
+                        && last_raise.is_none_or(|t| t.elapsed() >= Duration::from_millis(100))
+                    {
+                        unsafe {
+                            raise_compositor_window(&x, dpy, root_win, win, net_active_window, net_wm_state, above_atom, in_gs, in_gs || cur_overlay.is_some());
+                        }
+                        last_raise = Some(Instant::now());
                     }
                 }
                 _ => {}
@@ -1990,7 +2088,14 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
             let ov = lock(&shared.overlay);
             if ov.0 != ov_seen {
                 ov_seen = ov.0;
+                let opened = cur_overlay.is_none() && ov.1.is_some();
                 cur_overlay = ov.1.clone();
+                if opened {
+                    unsafe {
+                        raise_compositor_window(&x, dpy, root_win, win, net_active_window, net_wm_state, above_atom, in_gs, true);
+                    }
+                    last_raise = Some(Instant::now());
+                }
                 dirty = true;
             }
         }
@@ -2076,8 +2181,15 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
             }
         }
         if live_buf != last_live {
+            let newly_live = pane_became_live(&last_live, &live_buf);
             last_live.clone_from(&live_buf);
             lock(&shared.live).clone_from(&live_buf);
+            if newly_live && should_reclaim_stacking(in_gs, cur_overlay.is_some(), PEER_FOCUSED.load(Ordering::Acquire)) {
+                unsafe {
+                    raise_compositor_window(&x, dpy, root_win, win, net_active_window, net_wm_state, above_atom, in_gs, in_gs || cur_overlay.is_some());
+                }
+                last_raise = Some(Instant::now());
+            }
         }
         if swap.is_none() {
             std::thread::sleep(Duration::from_millis(50));
@@ -2666,5 +2778,21 @@ mod tests {
             vec![ForwardedInput::Key { monitor: 0, vk: b'D', down: true }]
         );
         let _ = crate::host::unix::input::take();
+    }
+
+    #[test]
+    fn reclaim_stacking_and_newly_live_pane_rules() {
+        assert!(should_reclaim_stacking(true, false, false), "Gamescope always reclaims X11 stacking above child game windows");
+        assert!(should_reclaim_stacking(false, true, false), "Desktop Mode reclaims stacking when ShellUi/overlay is open");
+        assert!(should_reclaim_stacking(false, false, true), "Desktop Mode reclaims stacking while PeerParty is focused");
+        assert!(!should_reclaim_stacking(false, false, false), "Desktop Mode does not fight Alt-Tab to unrelated apps");
+
+        assert!(!pane_became_live(&[], &[]));
+        assert!(!pane_became_live(&[false, false], &[false, false]));
+        assert!(pane_became_live(&[false, false], &[true, false]));
+        assert!(pane_became_live(&[true, false], &[true, true]), "second pane mapping later triggers raise");
+        assert!(pane_became_live(&[true], &[true, true]), "newly appended live pane triggers raise");
+        assert!(!pane_became_live(&[true, true], &[true, true]), "steady state does not re-raise");
+        assert!(!pane_became_live(&[true, true], &[true, false]), "pane going offline does not re-raise");
     }
 }

@@ -766,3 +766,24 @@ fn overlay_hotkey_mask_suppresses_claimed_shift_chords_only() {
     assert!(!suppress_key_state_hotkey(0x09, true));
     assert!(!suppress_raw_keyboard_hotkey(0x09, false, true));
 }
+
+#[test]
+fn note_seat_snap_preserves_standby_flag_for_block_all() {
+    let _turn = crate::overlay::test_turn();
+    let standby_snap = InputSnapshot {
+        mode: InputMode::Virtual,
+        flags: peerparty_protocol::input_shm::INPUT_FLAG_PAD_STANDBY,
+        ..Default::default()
+    };
+    note_seat_snap(&standby_snap, standby_snap.flags);
+    assert_eq!(seat::SEAT_FLAGS.load(Ordering::Relaxed), peerparty_protocol::input_shm::INPUT_FLAG_PAD_STANDBY);
+
+    let active_snap = InputSnapshot {
+        mode: InputMode::Virtual,
+        flags: 0,
+        pad: VirtualPad { connected: true, xinput_slot: None, hid_key: 0, ..Default::default() },
+        ..Default::default()
+    };
+    note_seat_snap(&active_snap, active_snap.flags);
+    assert_eq!(seat::SEAT_FLAGS.load(Ordering::Relaxed), 0);
+}
