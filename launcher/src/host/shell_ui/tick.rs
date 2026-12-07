@@ -628,6 +628,10 @@ impl ShellUi {
             events.insert(0, egui::Event::PointerMoved(self.cursor));
         }
         self.studio.set_using_pad(self.last_nav_was_pad);
+        widgets::set_pad_mode(&self.ctx, self.last_nav_was_pad);
+        if !widgets::nav_mode() || self.ctx.memory(|m| m.focused()).is_none() {
+            widgets::reset_focus_scroll(&self.ctx);
+        }
         if let Some(app) = self.app.as_mut() {
             app.set_embedded_pad_mode(self.last_nav_was_pad);
         }
@@ -712,9 +716,6 @@ impl ShellUi {
         }
         if !accept_input || !self.opening {
             self.close_hold.reset();
-        }
-        if accept_input && self.opening {
-            self.maybe_open_osk();
         }
 
         // Handle clipboard copy and external links emitted by embedded Library / Together / Settings.

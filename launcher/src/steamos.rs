@@ -114,7 +114,7 @@ pub fn is_steamos_env(os_release: Option<&str>, steam_deck_env: Option<&str>, dm
     false
 }
 
-/// Whether focusing a text input should invoke Steam's native On-Screen Keyboard (OSK).
+/// Whether pressing `A` on a focused text input should invoke Steam's native On-Screen Keyboard (OSK).
 pub fn should_open_steam_keyboard(pad_mode: bool, in_gamescope: bool, on_steamos: bool, wants_kb: bool) -> bool {
     wants_kb && pad_mode && (in_gamescope || on_steamos)
 }

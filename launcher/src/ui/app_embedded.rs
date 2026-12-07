@@ -381,6 +381,7 @@ impl App {
     /// Syncs `ShellUi`'s active controller-vs-pointer navigation mode into the embedded `App`.
     pub(crate) fn set_embedded_pad_mode(&mut self, pad_mode: bool) {
         self.nav.pad_mode = pad_mode;
+        widgets::set_pad_mode(&self.ctx, pad_mode);
     }
 
     /// Draws the complete Settings page inside `ShellUi`; returns `(before, after)` `Prefs`
