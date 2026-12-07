@@ -885,3 +885,61 @@ fn style_switches_on_stick_and_trigger_activity_and_rescan_clears_last_scan() {
     pads.request_rescan();
     assert!(pads.last_scan.is_none());
 }
+
+#[test]
+fn steam_deck_builtin_gets_seat_zero_and_hands_off_to_steam_virtual_pad() {
+    let (_g, mut pads) = fake_session();
+    // External DualSense enumerates before the built-in Steam Deck controller, and a
+    // Steam Input virtual pad (28de:11ff) is already present at boot alongside them.
+    let (ps, _ps_alive) = add_hid_styled(&pads, "dev/event5", 0x054c, 0x0df2, Style::PlayStation, 1);
+    let (_deck, _deck_alive) = add_hid_styled(&pads, "dev/event9", 0x28de, 0x1205, Style::Xbox, 2);
+    let (vpad_ps, _vpad_ps_alive) = add_hid_styled(&pads, "dev/event11", 0x28de, 0x11ff, Style::Xbox, 3);
+    let (vpad_deck, _vpad_deck_alive) = add_hid_styled(&pads, "dev/event12", 0x28de, 0x11ff, Style::Xbox, 4);
+    pads.scanned.store(true, Ordering::Release);
+    pads.set_open(vec![Open::Yes, Open::Yes]);
+    pads.poll();
+
+    // Seat 0 (Player 1, built-in screen) gets the Steam Deck; Seat 1 gets the DualSense
+    // (Steam Input virtual pads are skipped during boot pre-seating when physical pads exist).
+    assert!(matches!(pads.seats[0], Some(Seat::Device { ref path, .. }) if path == "dev/event9"));
+    assert!(matches!(pads.seats[1], Some(Seat::Device { ref path, .. }) if path == "dev/event5"));
+
+    // DualSense + its Steam Input virtual pad pressing SOUTH together twins vpad_ps to
+    // Seat 1 without stealing Seat 0 from the quiet Steam Deck.
+    ps.lock().unwrap().buttons = SOUTH;
+    vpad_ps.lock().unwrap().buttons = SOUTH;
+    pads.poll();
+    assert!(matches!(pads.seats[0], Some(Seat::Device { ref path, .. }) if path == "dev/event9"));
+    assert!(matches!(pads.seats[1], Some(Seat::Device { ref path, .. }) if path == "dev/event5"));
+    ps.lock().unwrap().buttons = 0;
+    vpad_ps.lock().unwrap().buttons = 0;
+    pads.poll();
+
+    // Now the Steam Deck's virtual pad (28de:11ff) sends input while 28de:1205 stays quiet:
+    // it seamlessly takes Seat 0 from 28de:1205 while DualSense keeps Seat 1.
+    vpad_deck.lock().unwrap().buttons = SOUTH;
+    pads.poll();
+    assert!(matches!(pads.seats[0], Some(Seat::Device { ref path, .. }) if path == "dev/event12"));
+    assert!(matches!(pads.seats[1], Some(Seat::Device { ref path, .. }) if path == "dev/event5"));
+}
+
+#[test]
+fn steam_deck_only_hands_off_seat_zero_before_taking_empty_seat_one() {
+    let (_g, mut pads) = fake_session();
+    let (_deck, _deck_alive) = add_hid_styled(&pads, "dev/event9", 0x28de, 0x1205, Style::Xbox, 1);
+    let (vpad, _vpad_alive) = add_hid_styled(&pads, "dev/event12", 0x28de, 0x11ff, Style::Xbox, 2);
+    pads.scanned.store(true, Ordering::Release);
+    pads.set_open(vec![Open::Yes, Open::Yes]);
+    pads.poll();
+
+    // Only the physical Deck is tentatively seated on Seat 0; Seat 1 stays open.
+    assert!(matches!(pads.seats[0], Some(Seat::Device { ref path, .. }) if path == "dev/event9"));
+    assert!(pads.seats[1].is_none());
+
+    // When Steam Input's virtual pad fires, it replaces the quiet Deck on Seat 0 rather
+    // than claiming Seat 1.
+    vpad.lock().unwrap().buttons = SOUTH;
+    pads.poll();
+    assert!(matches!(pads.seats[0], Some(Seat::Device { ref path, .. }) if path == "dev/event12"));
+    assert!(pads.seats[1].is_none());
+}

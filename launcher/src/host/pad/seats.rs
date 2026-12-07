@@ -387,6 +387,7 @@ impl Pads {
         //        `tentative` so typing on KB/M first migrates the untouched pad to the next
         //        open seat without a misleading boot toast.
         if !self.open.is_empty() && self.scanned() {
+            let has_physical_hid = live.iter().any(|l| matches!(l.id, Seat::Device { .. }) && !is_steam_virtual_pad(&l.name));
             let empty_explicit: Vec<usize> = (0..self.seats.len())
                 .filter(|&k| {
                     self.explicit_pads.get(k) == Some(&true)
@@ -396,14 +397,16 @@ impl Pads {
                 })
                 .collect();
             if !empty_explicit.is_empty() {
-                let unseated: Vec<&Live> = live
+                let mut unseated: Vec<&Live> = live
                     .iter()
                     .filter(|l| {
                         self.seat_of(&l.id).is_none()
                             && !self.pinned_to_open_seat(l.pin)
+                            && !(has_physical_hid && is_steam_virtual_pad(&l.name))
                             && !self.known.iter().any(|k| k.id.same(&l.id) && k.twin_of.is_some())
                     })
                     .collect();
+                unseated.sort_by_key(|l| boot_seat_priority(&l.name));
                 if !unseated.is_empty() && unseated.len() <= empty_explicit.len() {
                     let count = unseated.len();
                     for (seat_idx, l) in empty_explicit.into_iter().zip(unseated) {
@@ -431,15 +434,17 @@ impl Pads {
                 })
                 .collect();
             if !empty_auto.is_empty() {
-                let unseated: Vec<&Live> = live
+                let mut unseated: Vec<&Live> = live
                     .iter()
                     .filter(|l| {
                         l.kind == DeviceKind::Gamepad
                             && self.seat_of(&l.id).is_none()
                             && !self.pinned_to_open_seat(l.pin)
+                            && !(has_physical_hid && is_steam_virtual_pad(&l.name))
                             && !self.known.iter().any(|k| k.id.same(&l.id) && k.twin_of.is_some())
                     })
                     .collect();
+                unseated.sort_by_key(|l| boot_seat_priority(&l.name));
                 let has_xinput = unseated.iter().any(|l| matches!(l.id, Seat::XInput(_) | Seat::Wgi(_)));
                 let has_non_xbox_hid = unseated.iter().any(|l| matches!(l.id, Seat::Device { .. }) && l.style != Style::Xbox);
                 let ambiguous_twin_pair = has_xinput && has_non_xbox_hid;
@@ -521,7 +526,24 @@ impl Pads {
             ));
             return;
         }
-        let Some(k) = self.free_seat(live, l.pin) else {
+        // When Steam Input in Desktop Mode takes over the Steam Deck's built-in controller
+        // (`28de:1205`), it mutes the raw `hid-steam` device and emits gamepad events on a
+        // virtual Xbox 360 pad (`28de:11ff`). If `28de:1205` is still present, unpinned,
+        // and never sent any input, hand its seat over to `28de:11ff` before taking a
+        // separate empty seat.
+        let muted_deck_seat = if is_steam_virtual_pad(&l.name) {
+            (0..self.seats.len()).find(|&k| {
+                self.open.get(k) == Some(&Open::Yes)
+                    && self.pins.get(k).is_none_or(Option::is_none)
+                    && self.seats[k].as_ref().is_some_and(|s| {
+                        live.iter().any(|lv| lv.id.same(s))
+                            && self.known.iter().any(|kn| kn.id.same(s) && is_steam_deck_builtin(&kn.name) && kn.active_at == 0)
+                    })
+            })
+        } else {
+            None
+        };
+        let Some(k) = muted_deck_seat.or_else(|| self.free_seat(live, l.pin)) else {
             if !self.open.is_empty() {
                 self.notes.push(format!("input: {} was used, but no player's seat is open for a controller: it works the focused player's overlay only", l.name));
             }
@@ -529,7 +551,11 @@ impl Pads {
         };
         if let Some(old) = self.seats[k].take() {
             let name = self.name_of(Some(&old));
-            self.notes.push(format!("input: seat {k}'s controller ({name}) is away, so {} takes it", l.name));
+            if muted_deck_seat == Some(k) {
+                self.notes.push(format!("input: seat {k}'s controller ({name}) is quiet under Steam Input, so {} takes it", l.name));
+            } else {
+                self.notes.push(format!("input: seat {k}'s controller ({name}) is away, so {} takes it", l.name));
+            }
         }
         self.seats[k] = Some(l.id.clone());
         if self.claim_press.len() <= k {
@@ -569,6 +595,30 @@ impl Pads {
     }
 }
 
+}
+
+/// Whether `name` identifies the Steam Deck's built-in physical controller (`28de:1205`).
+fn is_steam_deck_builtin(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("28de:1205") || lower.contains("steam deck")
+}
+
+/// Whether `name` identifies a Steam Input virtual Xbox 360 gamepad (`28de:11ff`).
+fn is_steam_virtual_pad(name: &str) -> bool {
+    name.to_ascii_lowercase().contains("28de:11ff")
+}
+
+/// Boot pre-seating priority: keeps the handheld's built-in controller (`28de:1205`) on
+/// Seat 0 (Player 1, built-in screen) ahead of Steam virtual pads (`28de:11ff`) and
+/// external controllers (e.g. DualSense / Xbox on the TV).
+fn boot_seat_priority(name: &str) -> u8 {
+    if is_steam_deck_builtin(name) {
+        0
+    } else if is_steam_virtual_pad(name) {
+        1
+    } else {
+        2
+    }
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
