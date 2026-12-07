@@ -3,23 +3,79 @@ name: Auto-merge own PRs
 on:
   pull_request:
     types: [opened, ready_for_review, reopened]
-
-permissions:
-  contents: write
-  pull-requests: write
-  issues: write
+  schedule:
+    # Fallback sweep for PRs merged via GITHUB_TOKEN (which skips native
+    # Closes #N issue closing).
+    - cron: "17 * * * *"
+  workflow_dispatch:
 
 jobs:
   auto-merge:
     name: Enable Auto-Merge
     runs-on: ubuntu-latest
     if: >-
+      github.event_name == 'pull_request' &&
       github.event.pull_request.user.login == 'MaximumFreak' &&
       !github.event.pull_request.draft &&
       github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: write
+      pull-requests: write
     steps:
-      - name: Arm squash auto-merge
+      - name: Arm squash auto-merge (if not already armed)
+        env:
+          GH_TOKEN: ${{ secrets.AUTO_MERGE_TOKEN || secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          sleep 3
+          skip="$(gh pr view "$PR_URL" --json state,autoMergeRequest -q '.state != "OPEN" or .autoMergeRequest != null')"
+          if [ "$skip" = "true" ]; then
+            echo "PR $PR_URL is no longer open or already has auto-merge armed; skipping."
+            exit 0
+          fi
+          gh pr merge "$PR_URL" --auto --squash --delete-branch
+
+  close-linked-issues:
+    name: Close Linked Issues for Merged PRs
+    runs-on: ubuntu-latest
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    permissions:
+      issues: write
+      pull-requests: read
+    steps:
+      - name: Close open issues linked to recently merged PRs
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
-        run: gh pr merge "$PR_URL" --auto --squash --delete-branch
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DEFAULT_BRANCH" ]; then
+            DEFAULT_BRANCH="$(gh repo view "$REPO" --json defaultBranchRef -q .defaultBranchRef.name)"
+          fi
+          gh pr list -R "$REPO" --state merged --base "$DEFAULT_BRANCH" --search "sort:updated-desc" --limit 25 \
+            --json number,mergedAt,closingIssuesReferences \
+            | jq -r --arg repo "$REPO" '
+              .[]
+              | .number as $pr
+              | .mergedAt as $merged
+              | .closingIssuesReferences[]?
+              | select((((.repository.owner.login // "") + "/" + (.repository.name // "")) | ascii_downcase) == ($repo | ascii_downcase))
+              | "\($pr) \($merged) \(.number)"
+            ' \
+            | while read -r pr merged_at issue; do
+                [ -z "$issue" ] && continue
+                state="$(gh issue view "$issue" -R "$REPO" --json state -q .state </dev/null)"
+                if [ "$state" != "OPEN" ]; then
+                  continue
+                fi
+                reopened="$(gh api "repos/$REPO/issues/$issue/timeline" --paginate --slurp </dev/null \
+                  | jq -r --arg m "$merged_at" '[.[][] | select(.event == "reopened" and .created_at >= $m)] | length')"
+                if [ "$reopened" != "0" ]; then
+                  echo "Skipping #$issue (reopened after PR #$pr merged at $merged_at)"
+                  continue
+                fi
+                echo "Closing #$issue (linked to merged PR #$pr)"
+                gh issue close "$issue" -R "$REPO" --reason completed \
+                  --comment "Closed automatically: linked PR #${pr} merged into \`${DEFAULT_BRANCH}\`." </dev/null
+              done
