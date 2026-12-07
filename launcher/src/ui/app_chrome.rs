@@ -746,7 +746,7 @@ impl App {
                 } else {
                     let pad_count = self.nav.pads.device_count();
                     let summary = together::summary(&self.settings.prefs);
-                    let ver_text = format!("v{}", env!("CARGO_PKG_VERSION"));
+                    let ver_text = crate::update::current_version_tag();
                     let ver_w = shell_chrome::status_pill_width(ui, &ver_text, false);
                     let pad_w = (pad_count > 0).then(|| shell_chrome::gamepad_pill_width(ui, pad_count));
                     let room_w = (!summary.is_empty()).then(|| shell_chrome::status_pill_width(ui, &summary, true));
@@ -861,7 +861,7 @@ impl App {
                 t!("library.count", n = visible_count)
             }
         } else {
-            format!("PeerParty v{}", env!("CARGO_PKG_VERSION"))
+            format!("PeerParty {}", crate::update::current_version_tag())
         };
         if self.nav.pad_mode {
             let focused = ui.ctx().memory(|m| m.focused());

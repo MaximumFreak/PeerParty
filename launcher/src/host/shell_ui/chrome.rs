@@ -704,7 +704,7 @@ impl ShellUi {
                         ],
                     }
                 };
-                let right = format!("PeerParty v{}", env!("CARGO_PKG_VERSION"));
+                let right = format!("PeerParty {}", crate::update::current_version_tag());
                 shell_chrome::bottom_hint_bar(ui, &hints, pad_style, &right);
             });
 

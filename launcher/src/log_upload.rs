@@ -296,7 +296,11 @@ fn safe_gist_filename(path: &Path, existing: &BTreeMap<String, String>) -> Strin
 fn system_info_text(manifest: &[String]) -> String {
     let mut out = String::new();
     let sha = if BUILD_SHA.is_empty() { "dev" } else { &BUILD_SHA[..BUILD_SHA.len().min(7)] };
-    out.push_str(&format!("PeerParty: v{} ({sha})\n", env!("CARGO_PKG_VERSION")));
+    if crate::update::is_nightly_build() {
+        out.push_str(&format!("PeerParty: {} (base v{})\n", crate::update::current_version_tag(), env!("CARGO_PKG_VERSION")));
+    } else {
+        out.push_str(&format!("PeerParty: {} ({sha})\n", crate::update::current_version_tag()));
+    }
     out.push_str(&format!("OS: {}/{}\n", std::env::consts::OS, std::env::consts::ARCH));
     #[cfg(target_os = "linux")]
     {
@@ -433,7 +437,7 @@ fn upload_gist(token: &str, bundle: &LogBundle) -> Result<String, String> {
         files_json.insert(name.clone(), serde_json::json!({ "content": content }));
     }
     let body = serde_json::json!({
-        "description": format!("PeerParty logs (v{}, {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS),
+        "description": format!("PeerParty logs ({}, {})", crate::update::current_version_tag(), std::env::consts::OS),
         "public": false,
         "files": files_json,
     })
@@ -462,8 +466,8 @@ fn upload_gist(token: &str, bundle: &LogBundle) -> Result<String, String> {
 
 pub fn build_issue_url(gist_url: &str) -> String {
     let body = format!(
-        "**Logs:** {gist_url}\n**Version:** PeerParty v{} ({}/{})\n\n**What happened:**\n",
-        env!("CARGO_PKG_VERSION"),
+        "**Logs:** {gist_url}\n**Version:** PeerParty {} ({}/{})\n\n**What happened:**\n",
+        crate::update::current_version_tag(),
         std::env::consts::OS,
         std::env::consts::ARCH
     );
