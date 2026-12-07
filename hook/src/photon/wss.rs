@@ -41,14 +41,18 @@ fn host_name(h: &str) -> &str {
 }
 
 /// Whether the game ships Photon's v5 client, whose name server is `wss://` (a Mono
-/// build's Managed folder).
+/// build's Managed folder, or an IL2CPP build's ScriptingAssemblies.json).
 fn ships_realtime_v5() -> bool {
     static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *FOUND.get_or_init(|| {
         let Ok(exe) = std::env::current_exe() else { return false };
         let (Some(dir), Some(stem)) = (exe.parent(), exe.file_stem()) else { return false };
-        let dll = dir.join(format!("{}_Data", stem.to_string_lossy())).join("Managed").join("PhotonClient.dll");
-        let found = dll.is_file();
+        let data = dir.join(format!("{}_Data", stem.to_string_lossy()));
+        let mono = data.join("Managed").join("PhotonClient.dll").is_file();
+        let il2cpp = !mono
+            && std::fs::read_to_string(data.join("ScriptingAssemblies.json"))
+                .is_ok_and(|s| s.contains("\"PhotonClient.dll\""));
+        let found = mono || il2cpp;
         if found {
             log!("photon: the game ships PhotonClient.dll (Realtime v5): its wss:// name server is served too");
         }
@@ -56,10 +60,15 @@ fn ships_realtime_v5() -> bool {
     })
 }
 
+/// Whether `dest` is a Photon `wss://` port at an address a Photon lookup was given.
+pub fn is_wss_target(dest: SocketAddrV4) -> bool {
+    PORTS.contains(&dest.port()) && super::gave(*dest.ip())
+}
+
 /// Where a TCP connection to `dest` goes instead: the local HTTPS server, when `dest`
 /// is a Photon `wss://` port at an address a Photon lookup was given.
 pub fn tcp_target(dest: SocketAddrV4) -> Option<SocketAddrV4> {
-    if !PORTS.contains(&dest.port()) || !super::gave(*dest.ip()) {
+    if !is_wss_target(dest) {
         return None;
     }
     let ip = crate::https::server()?;
@@ -99,6 +108,9 @@ fn serve(mut tls: crate::https::tls::TlsStream, req: &Request, pending: Vec<u8>)
         log!("photon: no Photon server for a wss:// connection");
         return;
     };
+    if let IpAddr::V4(v4) = ip {
+        super::note_given(v4);
+    }
     let to = SocketAddr::new(ip, ws_port(req.header("Host")));
     // A stand-in's port goes over PeerParty (ipfwd's connect hook).
     let up = match TcpStream::connect_timeout(&to, Duration::from_secs(5)) {

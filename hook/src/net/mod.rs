@@ -411,11 +411,34 @@ fn connect_patched_by() -> Option<String> {
         return None;
     }
     let f = unsafe { GetProcAddress(module, c"connect".as_ptr().cast()) }? as usize;
+    if !crate::sys::read::readable(f, 14) {
+        return None;
+    }
     // A hotpatch prologue is often skipped (mov edi,edi): the jump is at the start.
-    let code = unsafe { std::slice::from_raw_parts(f as *const u8, 6) };
+    let code = unsafe { std::slice::from_raw_parts(f as *const u8, 14) };
+    if crate::net::ipfwd::connect_prologue().is_some_and(|ours| ours == code) {
+        return None;
+    }
     let target = match code[0] {
-        0xE9 => f.wrapping_add(5).wrapping_add(i32::from_le_bytes(code[1..5].try_into().ok()?) as isize as usize),
-        _ => return None,
+        0xE9 => Some(f.wrapping_add(5).wrapping_add(i32::from_le_bytes(code[1..5].try_into().ok()?) as isize as usize)),
+        #[cfg(target_arch = "x86_64")]
+        0xFF if code[1] == 0x25 => {
+            let rel = i32::from_le_bytes(code[2..6].try_into().ok()?) as isize as usize;
+            let slot = f.wrapping_add(6).wrapping_add(rel);
+            crate::sys::read::readable(slot, 8).then(|| unsafe { std::ptr::read_unaligned(slot as *const usize) })
+        }
+        _ => None,
+    };
+    let Some(target) = target else {
+        if crate::net::ipfwd::connect_prologue().is_some() {
+            let hex: Vec<String> = code.iter().map(|b| format!("{b:02x}")).collect();
+            crate::log::gap(
+                "network",
+                &format!("Winsock's connect prologue changed after PeerParty hooked it ({})", hex.join(" ")),
+            );
+            return Some("unknown patch".to_string());
+        }
+        return None;
     };
     let owner = |addr: usize| {
         let mut m = std::ptr::null_mut();
@@ -424,9 +447,10 @@ fn connect_patched_by() -> Option<String> {
     };
     let by = owner(target);
     let ours = by.is_some() && by == owner(connect_patched_by as *const () as usize);
-    // When ipfwd hooks connect, its trampoline sits in our DLL or in unowned heap memory;
-    // a jump into another loaded DLL means that DLL patched connect on top of ours.
-    if ours || by == Some(module as usize) || (crate::net::ipfwd::hooks_connect() && by.is_none()) {
+    // When ipfwd hooks connect without a saved prologue, its trampoline sits in our DLL or
+    // in unowned heap memory; if we saved our prologue and it changed, any non-PeerParty
+    // target (even in heap memory) is a later overwrite on top of ours.
+    if ours || by == Some(module as usize) || (crate::net::ipfwd::hooks_connect() && crate::net::ipfwd::connect_prologue().is_none() && by.is_none()) {
         return None;
     }
     // The patch's code is often in memory of its own, outside any module.
