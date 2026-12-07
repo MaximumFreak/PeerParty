@@ -195,8 +195,10 @@ pub(super) fn put_in_pane(pane: PaneRect, notify_resize: bool) {
         let style = GetWindowLongW(h, GWL_STYLE) as u32;
         let want_style = (style & !CHROME_STYLES) | WS_POPUP;
         let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
-        let want_ex = (ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) & !WS_EX_APPWINDOW;
-        let toggle = IsWindowVisible(h) != 0 && ((ex & WS_EX_TOOLWINDOW) == 0 || (ex & WS_EX_APPWINDOW) != 0);
+        let wine = crate::sys::wine::is_wine();
+        let want_ex = contained_ex_style(ex, wine);
+        let toggle = IsWindowVisible(h) != 0
+            && ((ex & WS_EX_TOOLWINDOW) == 0 || ((ex & WS_EX_APPWINDOW) != 0) != wine);
         if toggle {
             ShowWindowAsync(h, SW_HIDE);
         }
@@ -380,7 +382,7 @@ pub(super) fn contain_created(ex_style: &mut u32, style: &mut u32, x: &mut i32, 
         return false;
     }
     *style = (*style & !CHROME_STYLES) | WS_POPUP;
-    *ex_style = (*ex_style | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) & !(WS_EX_APPWINDOW | WS_EX_TOPMOST);
+    *ex_style = contained_ex_style(*ex_style, crate::sys::wine::is_wine());
     (*x, *y, *w, *h) = (pane.x, pane.y, clamp_i32(pane.width), clamp_i32(pane.height));
     true
 }
@@ -570,14 +572,39 @@ pub fn helper_window_pos_zorder(h: isize, after: isize, flags: u32, comp: isize)
     }
 }
 
+/// Pure helper: extended style for a contained split-screen game window.
+///
+/// On Windows, strips `WS_EX_APPWINDOW` and `WS_EX_TOPMOST` and sets `WS_EX_TOOLWINDOW |
+/// WS_EX_NOACTIVATE` so the game stays out of the taskbar/Alt-Tab and behind the
+/// compositor. Under Wine/Proton (`winex11.drv`), a borderless `WS_POPUP` shown with
+/// `SW_SHOWNOACTIVATE` and no `WS_EX_APPWINDOW` fails `is_window_managed()` and becomes
+/// an X11 `override_redirect` window, which Gamescope composites on its `overrideWindow`
+/// layer strictly above `focusWindow` (PeerParty's compositor and ShellUi). Keeping
+/// `WS_EX_APPWINDOW` alongside `WS_EX_NOACTIVATE` makes `winex11.drv` create a managed
+/// X11 window (`override_redirect = False`) while still setting
+/// `_NET_WM_STATE_SKIP_TASKBAR | _NET_WM_STATE_SKIP_PAGER`.
+pub fn contained_ex_style(ex: u32, wine: bool) -> u32 {
+    if wine {
+        (ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_APPWINDOW) & !WS_EX_TOPMOST
+    } else {
+        (ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) & !(WS_EX_APPWINDOW | WS_EX_TOPMOST)
+    }
+}
+
+/// Pure helper: a style the game sets on its window in a pane: no frame, no topmost,
+/// no taskbar button (and kept WM-managed under Wine/Proton).
+pub fn kept_style_for(index: i32, v: u32, wine: bool) -> u32 {
+    match index {
+        GWL_STYLE => (v & !CHROME_STYLES) | WS_POPUP,
+        GWL_EXSTYLE => contained_ex_style(v, wine),
+        _ => v,
+    }
+}
+
 /// Pure helper: a style the game sets on its window in a pane: no frame, no topmost,
 /// no taskbar button.
 pub fn kept_style(index: i32, v: u32) -> u32 {
-    match index {
-        GWL_STYLE => (v & !CHROME_STYLES) | WS_POPUP,
-        GWL_EXSTYLE => (v | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) & !(WS_EX_APPWINDOW | WS_EX_TOPMOST),
-        _ => v,
-    }
+    kept_style_for(index, v, crate::sys::wine::is_wine())
 }
 
 /// Pure helper: a `ShowWindow` command on the game's window in a pane: never minimized

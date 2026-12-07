@@ -43,7 +43,7 @@ pub use focus::{clean_forwarded_key_lparam, should_suppress_focus_loss, spoof_fo
 #[cfg(test)]
 pub(crate) use focus::{is_wrapped_for_test, wrap_window_for_test};
 pub use messages::{forwarded_key, log_mouse, track_mouse_flags};
-pub use placement::{kept_show, kept_style, kept_window_pos, kept_window_pos_zorder, helper_window_pos_zorder, restore_from_compositor, should_contain_created_window, should_defer_create_visible, should_sink_helper_window};
+pub use placement::{contained_ex_style, kept_show, kept_style, kept_style_for, kept_window_pos, kept_window_pos_zorder, helper_window_pos_zorder, restore_from_compositor, should_contain_created_window, should_defer_create_visible, should_sink_helper_window};
 pub(crate) use placement::{sync_window_size, target_window_size};
 pub use zorder::{dialog_pane_place, pane_place, show_leaves_front};
 
