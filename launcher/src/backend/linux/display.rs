@@ -518,10 +518,58 @@ pub fn dedupe_mirrored_monitors(monitors: Vec<MonitorInfo>) -> Vec<MonitorInfo> 
     out
 }
 
+/// Pure predicate for Gamescope detection, resilient to stale `GAMESCOPE_WAYLAND_DISPLAY`
+/// retained by `systemd --user` after switching from Gaming Mode into Plasma Desktop Mode.
+pub fn is_gamescope_env(
+    xdg_current_desktop: Option<&str>,
+    gamescope_wl_display: Option<&str>,
+    xdg_runtime_dir: Option<&Path>,
+    socket_exists: impl Fn(&Path) -> bool,
+) -> bool {
+    if let Some(desktop) = xdg_current_desktop.map(str::trim).filter(|s| !s.is_empty()) {
+        if desktop.split(':').any(|p| p.trim().eq_ignore_ascii_case("gamescope")) {
+            return true;
+        }
+        // Known full desktop environments override a stale `GAMESCOPE_WAYLAND_DISPLAY`
+        // inherited from a prior Gaming Mode session via `systemd --user`.
+        let is_other_desktop = desktop.split(':').any(|p| {
+            matches!(
+                p.trim().to_ascii_lowercase().as_str(),
+                "kde" | "plasma" | "gnome" | "xfce" | "cinnamon" | "mate" | "lxqt" | "hyprland" | "sway" | "cosmic" | "pantheon" | "budgie" | "river" | "niri" | "wayfire" | "labwc"
+            )
+        });
+        if is_other_desktop {
+            return false;
+        }
+    }
+    let Some(wl) = gamescope_wl_display.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let wl_path = Path::new(wl);
+    if wl_path.is_absolute() {
+        return socket_exists(wl_path);
+    }
+    if let Some(rt) = xdg_runtime_dir.filter(|p| !p.as_os_str().is_empty()) {
+        return socket_exists(&rt.join(wl_path));
+    }
+    true
+}
+
 /// Whether we are running inside SteamOS Gaming Mode (Gamescope nested compositor).
 pub fn in_gamescope() -> bool {
-    std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
-        || std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|v| v.eq_ignore_ascii_case("gamescope"))
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
+    let wl = std::env::var("GAMESCOPE_WAYLAND_DISPLAY").ok();
+    let rt = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
+    is_gamescope_env(desktop.as_deref(), wl.as_deref(), rt.as_deref(), |p| {
+        #[cfg(unix)]
+        {
+            std::os::unix::net::UnixStream::connect(p).is_ok()
+        }
+        #[cfg(not(unix))]
+        {
+            p.exists()
+        }
+    })
 }
 
 /// Counts physically connected DRM displays (even if Gamescope hides secondary ones).
@@ -1474,5 +1522,15 @@ mod tests {
         assert!(output_has_per_output_dpi("hdmi-a-1"));
         assert!(!output_has_per_output_dpi("VGA-1"));
         assert!(!output_has_per_output_dpi("UNKNOWN-9"));
+
+        // Gamescope detection ignores stale GAMESCOPE_WAYLAND_DISPLAY left in systemd --user.
+        let rt = Path::new("/run/user/1000");
+        assert!(is_gamescope_env(Some("gamescope"), None, Some(rt), |_| false));
+        assert!(is_gamescope_env(None, Some("gamescope-0"), Some(rt), |p| p == rt.join("gamescope-0")));
+        assert!(!is_gamescope_env(None, Some("gamescope-0"), Some(rt), |_| false), "missing socket is stale");
+        assert!(!is_gamescope_env(Some("KDE"), Some("gamescope-0"), Some(rt), |_| true), "KDE desktop overrides stale env");
+        assert!(!is_gamescope_env(Some("KDE:Plasma"), Some("gamescope-0"), None, |_| true));
+        assert!(is_gamescope_env(Some("steamos"), Some("gamescope-0"), Some(rt), |p| p == rt.join("gamescope-0")));
+        assert!(!is_gamescope_env(None, None, Some(rt), |_| true));
     }
 }
