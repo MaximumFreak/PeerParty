@@ -965,7 +965,7 @@ unsafe fn set_gamescope_pid_window_focus(
         if child == 0 || is_peer_xid(child) {
             continue;
         }
-        if unsafe { window_net_wm_pid(x, dpy, child, gs.net_wm_pid) } != Some(target_pid) {
+        if window_net_wm_pid(x, dpy, child, gs.net_wm_pid) != Some(target_pid) {
             continue;
         }
         let mut attrs: XWindowAttributes = unsafe { std::mem::zeroed() };
@@ -1021,9 +1021,9 @@ pub(crate) fn set_gamescope_launcher_focus(active: bool) -> usize {
     }
     let screen = unsafe { (x.default_screen)(dpy) };
     let root_win = unsafe { (x.root)(dpy, screen) };
-    let gs = unsafe { GamescopeAtoms::intern(&x, dpy) };
+    let gs = GamescopeAtoms::intern(&x, dpy);
     let net_active_window = unsafe { (x.intern)(dpy, c"_NET_ACTIVE_WINDOW".as_ptr(), 0) };
-    let focused_app = unsafe { read_cardinal_property(&x, dpy, root_win, gs.focused_app) };
+    let focused_app = read_cardinal_property(&x, dpy, root_win, gs.focused_app);
     let steam_app = std::env::var("SteamAppId").ok();
     let steam_game = std::env::var("SteamGameId").ok();
     if !active && LAUNCHER_STEAM_GAME.load(Ordering::Acquire) == 0 {
@@ -2877,7 +2877,17 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
         {
             // Hand STEAM_GAME and focus directly back to the parent PeerParty launcher window
             // before destroying the compositor so Gamescope never sees a zero-appID gap.
-            let app_id = steam_game_app.unwrap_or(GAMESCOPE_NON_STEAM_GAME_ID);
+            let app_id = read_cardinal_property(&x, dpy, win, gs.steam_game)
+                .filter(|&a| a != 0)
+                .or_else(|| {
+                    resolve_gamescope_steam_game_id(
+                        read_cardinal_property(&x, dpy, root_win, gs.focused_app),
+                        std::env::var("SteamAppId").ok().as_deref(),
+                        std::env::var("SteamGameId").ok().as_deref(),
+                        true,
+                    )
+                })
+                .unwrap_or(GAMESCOPE_NON_STEAM_GAME_ID);
             set_gamescope_pid_window_focus(&x, dpy, root_win, gs, net_active_window, launcher_pid, true, app_id);
         }
         (x.destroy)(dpy, win);
