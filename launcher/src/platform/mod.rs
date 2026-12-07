@@ -14,6 +14,9 @@ mod linux;
 #[cfg(unix)]
 pub use linux::*;
 
+#[cfg(any(unix, test))]
+mod pe_icon;
+
 use std::path::PathBuf;
 
 /// PeerParty's own folder: the one `PEERPARTY_DATA_DIR` names when it's an absolute path
