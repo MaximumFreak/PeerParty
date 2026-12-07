@@ -466,6 +466,7 @@ pub(super) fn ip_copy_pill(ui: &mut egui::Ui, icon: Icon, ip: &str, tooltip: &st
         }
     });
 
+    widgets::scroll_focused_into_view(ui, &resp);
     if ui.is_rect_visible(rect) {
         let hot = theme::anim(ui.ctx(), resp.id.with("h"), resp.hovered() || widgets::is_focused(&resp));
         let press = theme::anim(ui.ctx(), resp.id.with("d"), resp.is_pointer_button_down_on());

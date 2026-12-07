@@ -867,8 +867,7 @@ struct InputNav {
     saved_focus: Option<egui::Id>,
     /// Interactive control IDs inside `unified_top_bar` this frame.
     shell_bar_ids: HashSet<egui::Id>,
-    /// Last text field ID and timestamp for which Steam's OSK was triggered (prevents spam).
-    osk_focused: Option<egui::Id>,
+    /// Debounce timestamp for explicit `A`-press Steam OSK invocation (prevents spam).
     osk_last_at: Option<Instant>,
     /// Snapshot of connected controllers (`(id, label)`) and generation counter for toasts.
     known_pads: Vec<(String, String)>,
@@ -907,7 +906,6 @@ impl InputNav {
             focus_configure: false,
             saved_focus: None,
             shell_bar_ids: HashSet::new(),
-            osk_focused: None,
             osk_last_at: None,
             known_pads: Vec::new(),
             known_pads_gen: 0,

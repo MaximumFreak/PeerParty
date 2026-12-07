@@ -1561,3 +1561,154 @@ fn pointer_drag_scrolls_library_grid_without_touch_event() {
         "pointer drag without Event::Touch must scroll the library grid upward (before={first_top_before}, after={first_after:?})"
     );
 }
+
+#[test]
+fn pad_mode_text_fields_do_not_trap_dpad_or_auto_open_osk() {
+    let ctx = egui::Context::default();
+    let mut app = App::with(ctx.clone(), Settings { onboarded: true, ..Settings::default() }, false);
+    app.steamos.on_steamos = true;
+    app.nav.pad_mode = true;
+    widgets::set_nav_mode(true);
+    widgets::set_pad_mode(&ctx, true);
+
+    let mut p2 = "deck (2)".to_string();
+    let mut p3 = "player3".to_string();
+    let base_raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 240.0))),
+        ..Default::default()
+    };
+    let mut id_p2 = egui::Id::NULL;
+    let mut id_p3 = egui::Id::NULL;
+
+    // Frame 1: render two side-by-side text fields and focus the left one.
+    run_test_frame(&ctx, base_raw.clone(), |ui| {
+        ui.horizontal(|ui| {
+            let a = widgets::text_field(ui, &mut p2, "Player 2", 180.0, 32);
+            let b = widgets::text_field(ui, &mut p3, "Player 3", 180.0, 32);
+            id_p2 = a.id;
+            id_p3 = b.id;
+            a.request_focus();
+        });
+    });
+    assert_eq!(ctx.memory(|m| m.focused()), Some(id_p2));
+    assert!(app.nav.osk_last_at.is_none(), "focusing a text field must not auto-invoke the Steam OSK");
+
+    // Frame 2: D-pad Right in pad_mode must move focus to Player 3 instead of trapping in the caret.
+    let mut raw_right = base_raw.clone();
+    app.keys_for(&mut raw_right, crate::host::pad::RIGHT, &|raw, k| {
+        for pressed in [true, false] {
+            raw.events.push(egui::Event::Key { key: k, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE });
+        }
+    });
+    run_test_frame(&ctx, raw_right, |ui| {
+        ui.horizontal(|ui| {
+            let _ = widgets::text_field(ui, &mut p2, "Player 2", 180.0, 32);
+            let _ = widgets::text_field(ui, &mut p3, "Player 3", 180.0, 32);
+        });
+    });
+    assert_eq!(ctx.memory(|m| m.focused()), Some(id_p3), "D-pad Right must step from Player 2 to Player 3");
+
+    // Frame 3: in desktop keyboard mode (pad_mode = false), ArrowLeft stays inside Player 3's caret.
+    widgets::set_pad_mode(&ctx, false);
+    run_test_frame(&ctx, base_raw.clone(), |ui| {
+        ui.horizontal(|ui| {
+            let _ = widgets::text_field(ui, &mut p2, "Player 2", 180.0, 32);
+            let _ = widgets::text_field(ui, &mut p3, "Player 3", 180.0, 32);
+        });
+    });
+    let mut raw_left = base_raw;
+    for pressed in [true, false] {
+        raw_left.events.push(egui::Event::Key {
+            key: egui::Key::ArrowLeft,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    run_test_frame(&ctx, raw_left, |ui| {
+        ui.horizontal(|ui| {
+            let _ = widgets::text_field(ui, &mut p2, "Player 2", 180.0, 32);
+            let _ = widgets::text_field(ui, &mut p3, "Player 3", 180.0, 32);
+        });
+    });
+    assert_eq!(ctx.memory(|m| m.focused()), Some(id_p3), "physical keyboard ArrowLeft must keep focus inside TextEdit");
+}
+
+#[test]
+fn dpad_navigation_scrolls_offscreen_buttons_into_view() {
+    let ctx = egui::Context::default();
+    widgets::set_nav_mode(true);
+    widgets::set_pad_mode(&ctx, true);
+    widgets::reset_focus_scroll(&ctx);
+
+    let base_raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 180.0))),
+        ..Default::default()
+    };
+    let mut time = 0.0;
+
+    let mut step = |events: Vec<egui::Event>, focus_first: bool| -> (Vec<egui::Id>, f32) {
+        widgets::set_nav_mode(true);
+        time += 0.05;
+        let mut raw = base_raw.clone();
+        raw.time = Some(time);
+        raw.events = events;
+        let mut ids = Vec::new();
+        let mut scroll_y = 0.0f32;
+        run_test_frame(&ctx, raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let out = widgets::vscroll().id_salt("focus-scroll-test").auto_shrink([false, false]).show(ui, |ui| {
+                    for i in 0..12 {
+                        let r = widgets::button(ui, None, &format!("Action {i}"), widgets::Kind::Secondary);
+                        if focus_first && i == 0 {
+                            r.request_focus();
+                        }
+                        ids.push(r.id);
+                    }
+                });
+                scroll_y = out.state.offset().y;
+            });
+        });
+        (ids, scroll_y)
+    };
+
+    step(vec![], true);
+    let (ids, scroll_y) = step(vec![], false);
+    assert_eq!(ctx.memory(|m| m.focused()), Some(ids[0]));
+    assert!(scroll_y < 1.0, "initial scroll offset should start near top, got {scroll_y}");
+
+    // Navigate down 8 steps past the 180px viewport so focus lands on off-screen buttons.
+    for _ in 0..8 {
+        step(
+            vec![
+                egui::Event::Key {
+                    key: egui::Key::ArrowDown,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::Key {
+                    key: egui::Key::ArrowDown,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            false,
+        );
+        // Settle frame lets scroll_focused_into_view run for the newly focused off-screen button.
+        step(vec![], false);
+    }
+
+    // Extra settle frames for egui ScrollArea animation to complete.
+    let mut final_scroll_y = 0.0;
+    for _ in 0..10 {
+        let (_, y) = step(vec![], false);
+        final_scroll_y = y;
+    }
+    assert_eq!(ctx.memory(|m| m.focused()), Some(ids[8]), "ArrowDown x8 must advance focus to Action 8");
+    assert!(final_scroll_y > 120.0, "ScrollArea must follow D-pad focus downward (scroll_y={final_scroll_y})");
+}

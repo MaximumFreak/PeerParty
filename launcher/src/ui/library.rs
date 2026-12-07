@@ -139,6 +139,9 @@ impl App {
                     .margin(Margin { left: 36, right: 36, top: 9, bottom: 9 })
                     .background_color(theme::FIELD),
             );
+            if search.has_focus() && widgets::pad_mode(ui.ctx()) {
+                ui.memory_mut(|m| m.set_focus_lock_filter(search.id, egui::EventFilter::default()));
+            }
             let foc = theme::anim(ui.ctx(), search.id.with("foc"), search.has_focus());
             let shot = theme::anim(ui.ctx(), search.id.with("hot"), search.hovered());
             if shot > 0.01 {
@@ -365,9 +368,7 @@ impl App {
         let key = store::key_of(&g.exe);
         let (rect, resp) = ui.allocate_exact_size(vec2(CARD_W, CARD_H), Sense::click());
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-        if resp.gained_focus() && widgets::nav_mode() {
-            ui.scroll_to_rect(rect.expand(18.0), None);
-        }
+        widgets::scroll_focused_into_view(ui, &resp);
         if !ui.is_rect_visible(rect) {
             return;
         }
@@ -574,9 +575,7 @@ impl App {
                         })
                         .inner;
                     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if resp.gained_focus() && widgets::nav_mode() {
-                        ui.scroll_to_rect(rect.expand(18.0), None);
-                    }
+                    widgets::scroll_focused_into_view(ui, &resp);
                     let selected = self.lib.selected.as_deref() == Some(key.as_str());
                     let running = !self.sessions.running(&key).is_empty();
                     let can_play = !running || self.sessions.pending.iter().any(|pend| pend.key == key);

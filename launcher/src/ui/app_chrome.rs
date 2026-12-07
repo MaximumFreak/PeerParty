@@ -187,7 +187,7 @@ impl App {
                 ctx.request_repaint();
                 return;
             }
-            if fire & pad::SOUTH != 0 && !popup && widgets::focused_is_text_edit(ctx) && self.trigger_osk_now(ctx) {
+            if fire & pad::SOUTH != 0 && !popup && widgets::focused_is_text_edit(ctx) && self.trigger_osk_now() {
                 fire &= !pad::SOUTH;
                 if fire == 0 {
                     return;
@@ -317,7 +317,7 @@ impl App {
             }
             return;
         }
-        if fire & pad::SOUTH != 0 && !popup && widgets::focused_is_text_edit(ctx) && self.trigger_osk_now(ctx) {
+        if fire & pad::SOUTH != 0 && !popup && widgets::focused_is_text_edit(ctx) && self.trigger_osk_now() {
             // Consume SOUTH so egui doesn't also see Key::Enter and unfocus the TextEdit.
             fire &= !pad::SOUTH;
             if fire == 0 {
@@ -484,10 +484,7 @@ impl App {
     }
 
     pub(super) fn keys_for(&mut self, raw: &mut egui::RawInput, fire: u32, key: &dyn Fn(&mut egui::RawInput, Key)) {
-        if fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT) != 0
-            && self.settings.prefs.haptics
-            && !widgets::focused_is_text_edit(&self.ctx)
-        {
+        if fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT) != 0 && self.settings.prefs.haptics {
             self.nav.nav_prev_focus = self.ctx.memory(|m| m.focused());
             self.nav.nav_haptic_armed = true;
         }
@@ -879,6 +876,9 @@ impl App {
                 hints.push((Some(Glyph::East), "", t!("hint.back")));
                 hints.push((Some(Glyph::RStick), "", t!("hint.scroll")));
             } else if typing {
+                if self.can_open_osk() {
+                    hints.push((Some(Glyph::South), "", t!("hint.select")));
+                }
                 hints.push((Some(Glyph::East), "", t!("hint.back")));
             } else if grid {
                 // Ordered by priority so right-edge truncation in verbose locales at
@@ -1167,6 +1167,10 @@ impl App {
 
     pub(super) fn draw_frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        widgets::set_pad_mode(&ctx, self.nav.pad_mode);
+        if !widgets::nav_mode() || ctx.memory(|m| m.focused()).is_none() {
+            widgets::reset_focus_scroll(&ctx);
+        }
         let modal_open = self.welcome.is_some() || self.input_stage.is_some() || self.update_modal_open();
         let popup_open = egui::Popup::is_any_open(&ctx);
         if !modal_open && !popup_open {
@@ -1354,7 +1358,6 @@ impl App {
         if self.update_modal_open() {
             self.update_modal(&ctx);
         }
-        self.maybe_open_osk(&ctx);
         let value_changed = widgets::take_value_changed(&ctx);
         if self.nav.nav_haptic_armed {
             if value_changed {
@@ -1376,10 +1379,18 @@ impl App {
         }
     }
 
-    /// Re-invokes Steam's OSK when the user taps `A` on an already-focused text field
-    /// (for instance after dismissing the Deck OSK without leaving the input). Returns
-    /// `true` when OSK mode is active so callers can suppress `Key::Enter` unfocus.
-    fn trigger_osk_now(&mut self, ctx: &egui::Context) -> bool {
+    fn can_open_osk(&self) -> bool {
+        #[cfg(unix)]
+        let in_gamescope = crate::backend::linux::display::in_gamescope();
+        #[cfg(not(unix))]
+        let in_gamescope = false;
+        crate::steamos::should_open_steam_keyboard(self.nav.pad_mode, in_gamescope, self.steamos.on_steamos, true)
+    }
+
+    /// Invokes Steam's native on-screen keyboard when the user explicitly presses `A` on a
+    /// focused text field on Steam Deck / Gamescope. Returns `true` when OSK mode is active
+    /// so callers suppress `Key::Enter` unfocus.
+    pub(super) fn trigger_osk_now(&mut self) -> bool {
         #[cfg(unix)]
         let in_gamescope = crate::backend::linux::display::in_gamescope();
         #[cfg(not(unix))]
@@ -1388,39 +1399,11 @@ impl App {
             return false;
         }
         let now = Instant::now();
-        if self.nav.osk_last_at.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(1200)) {
-            self.nav.osk_focused = ctx.memory(|m| m.focused());
+        if self.nav.osk_last_at.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(600)) {
             self.nav.osk_last_at = Some(now);
             crate::steamos::open_steam_keyboard(in_gamescope);
         }
         true
-    }
-
-    /// Automatically summons Steam's native on-screen keyboard on Steam Deck / Gamescope
-    /// whenever a text field gains focus while navigating with a controller.
-    fn maybe_open_osk(&mut self, ctx: &egui::Context) {
-        let wants_kb = widgets::focused_is_text_edit(ctx);
-        let focused = ctx.memory(|m| m.focused());
-        if !wants_kb {
-            self.nav.osk_focused = None;
-            return;
-        }
-        #[cfg(unix)]
-        let in_gamescope = crate::backend::linux::display::in_gamescope();
-        #[cfg(not(unix))]
-        let in_gamescope = false;
-        if !crate::steamos::should_open_steam_keyboard(self.nav.pad_mode, in_gamescope, self.steamos.on_steamos, wants_kb) {
-            return;
-        }
-        if focused.is_some() && focused != self.nav.osk_focused {
-            let now = Instant::now();
-            let cooled = self.nav.osk_last_at.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(1200));
-            if cooled {
-                self.nav.osk_focused = focused;
-                self.nav.osk_last_at = Some(now);
-                crate::steamos::open_steam_keyboard(in_gamescope);
-            }
-        }
     }
 }
 

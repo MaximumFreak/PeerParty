@@ -1192,7 +1192,11 @@ impl App {
         let mut cmd = vec![quote(&self.sessions.peerparty.to_string_lossy())];
         cmd.extend(self.command(g, o).iter().map(|a| quote(a)));
         let text = cmd.join(" ");
-        ui.add(egui::TextEdit::multiline(&mut text.as_str()).font(egui::TextStyle::Monospace).desired_rows(2).desired_width(f32::INFINITY).background_color(theme::FIELD));
+        let cmd_r = ui.add(egui::TextEdit::multiline(&mut text.as_str()).font(egui::TextStyle::Monospace).desired_rows(2).desired_width(f32::INFINITY).background_color(theme::FIELD));
+        if cmd_r.has_focus() && widgets::pad_mode(ui.ctx()) {
+            ui.memory_mut(|m| m.set_focus_lock_filter(cmd_r.id, egui::EventFilter::default()));
+        }
+        widgets::scroll_focused_into_view(ui, &cmd_r);
         ui.horizontal_wrapped(|ui| {
             if widgets::button(ui, Some(Icon::Copy), t!("common.copy"), Kind::Secondary).clicked() {
                 ui.ctx().copy_text(text.clone());

@@ -26,6 +26,17 @@ pub fn set_nav_mode(on: bool) {
     NAV.store(on, Ordering::Relaxed);
 }
 
+const PAD_MODE_KEY: &str = "peerparty-nav-pad-mode";
+
+/// A controller is the active navigation device for `ctx` (as opposed to a physical keyboard or pointer).
+pub fn pad_mode(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(egui::Id::unique(PAD_MODE_KEY)).unwrap_or(false))
+}
+
+pub fn set_pad_mode(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(PAD_MODE_KEY), on));
+}
+
 fn focused(r: &Response) -> bool {
     r.has_focus() && nav_mode()
 }
@@ -106,13 +117,38 @@ pub fn paint_hold_confirm_overlay(ui: &Ui, rect: Rect, radius: f32, progress: f3
     icons::glyph_alpha(&fg, badge_center, Glyph::South, style, 0.95);
 }
 
+const LAST_SCROLLED_FOCUS_KEY: &str = "peerparty-nav-last-scrolled-focus";
+
+/// Clears the last-scrolled focus memory (e.g. when focus is cleared or nav mode exits)
+/// so returning focus to the same control later scrolls it back into view cleanly.
+pub fn reset_focus_scroll(ctx: &egui::Context) {
+    ctx.data_mut(|d| {
+        d.insert_temp::<Option<egui::Id>>(egui::Id::unique(LAST_SCROLLED_FOCUS_KEY), None);
+    });
+}
+
+/// Ensures a newly focused control is scrolled comfortably into view while navigating
+/// by controller or keyboard, even when `egui`'s directional `end_pass()` focus move
+/// does not report `r.gained_focus()` or the control starts outside the visible viewport.
+pub fn scroll_focused_into_view(ui: &Ui, r: &Response) {
+    if !focused(r) {
+        return;
+    }
+    let key = egui::Id::unique(LAST_SCROLLED_FOCUS_KEY);
+    let last = ui.ctx().data(|d| d.get_temp::<Option<egui::Id>>(key).flatten());
+    if last != Some(r.id) || r.gained_focus() {
+        ui.ctx().data_mut(|d| d.insert_temp(key, Some(r.id)));
+        let slack = (ui.clip_rect().height() - r.rect.height()).max(0.0);
+        let pad_y = (slack * 0.35).clamp(0.0, 56.0).max(18.0_f32.min(slack * 0.5));
+        ui.scroll_to_rect(r.rect.expand2(vec2(18.0, pad_y)), None);
+    }
+}
+
 /// The ring for a focused control. Automatically scrolls newly focused controls into
 /// view with generous bloom margin while navigating by controller or keyboard.
 pub fn ring(ui: &Ui, r: &Response, radius: f32) {
     if focused(r) {
-        if r.gained_focus() {
-            ui.scroll_to_rect(r.rect.expand(18.0), None);
-        }
+        scroll_focused_into_view(ui, r);
         fx::focus_ring(ui.painter(), r.rect, radius);
     }
 }
@@ -204,6 +240,7 @@ pub fn wide_status(ui: &mut Ui, icon: Option<Icon>, label: &str, color: Color32,
 }
 
 fn paint_button(ui: &Ui, resp: &Response, rect: Rect, icon: Option<Icon>, galley: std::sync::Arc<egui::Galley>, kind: Kind, r: f32) {
+    scroll_focused_into_view(ui, resp);
     if !ui.is_rect_visible(rect) {
         return;
     }
@@ -563,6 +600,7 @@ pub fn menu_item(ui: &mut Ui, icon: Option<Icon>, label: &str, selected: bool) -
         resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     }
     let mut elided = false;
+    scroll_focused_into_view(ui, &resp);
     if ui.is_rect_visible(rect) {
         let hot = theme::anim(ui.ctx(), resp.id.with("hot"), enabled && (resp.hovered() || focused(&resp)));
         let sel = theme::anim(ui.ctx(), resp.id.with("sel"), selected);
@@ -626,9 +664,12 @@ pub fn text_field(ui: &mut Ui, value: &mut String, hint: &str, width: f32, limit
         fx::glow(ui.painter(), r.rect, 6.0, ACCENT.gamma_multiply(0.26 * foc), 8.0);
         ui.painter().rect_stroke(r.rect, 6.0, Stroke::new(1.0, ACCENT_HI.gamma_multiply(0.62 * foc)), StrokeKind::Inside);
     }
-    if r.gained_focus() && nav_mode() {
-        ui.scroll_to_rect(r.rect.expand(18.0), None);
+    if r.has_focus() && pad_mode(ui.ctx()) {
+        // Release egui's horizontal-arrow lock while navigating by controller so D-pad
+        // Left/Right moves between adjacent fields instead of trapping focus in the caret.
+        ui.memory_mut(|m| m.set_focus_lock_filter(r.id, EventFilter::default()));
     }
+    scroll_focused_into_view(ui, &r);
     r
 }
 

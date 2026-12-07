@@ -491,6 +491,9 @@ pub fn pill_button_resp(ui: &mut egui::Ui, label: &str, active: bool) -> Respons
     let gal = ui.painter().layout_no_wrap(label.to_string(), theme::strong(11.5), TEXT);
     let (rect, resp) = ui.allocate_exact_size(vec2(gal.size().x + 18.0, 26.0), if enabled { Sense::click() } else { Sense::hover() });
     let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+    if enabled {
+        widgets::scroll_focused_into_view(ui, &resp);
+    }
     if ui.is_rect_visible(rect) {
         let hot = theme::anim(ui.ctx(), resp.id.with("h"), enabled && (resp.hovered() || widgets::is_focused(&resp)));
         let press = theme::anim(ui.ctx(), resp.id.with("d"), enabled && resp.is_pointer_button_down_on());
@@ -538,6 +541,9 @@ pub fn danger_button_resp(ui: &mut egui::Ui, label: &str, armed: bool) -> Respon
     let gal = ui.painter().layout_no_wrap(label.to_string(), theme::strong(12.0), TEXT);
     let (rect, resp) = ui.allocate_exact_size(vec2(gal.size().x + 20.0, 28.0), if enabled { Sense::click() } else { Sense::hover() });
     let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+    if enabled {
+        widgets::scroll_focused_into_view(ui, &resp);
+    }
     if ui.is_rect_visible(rect) {
         let hot = theme::anim(ui.ctx(), resp.id.with("h"), enabled && (resp.hovered() || widgets::is_focused(&resp)));
         let press = theme::anim(ui.ctx(), resp.id.with("d"), enabled && resp.is_pointer_button_down_on());
@@ -600,6 +606,7 @@ pub fn sparkline(ui: &mut egui::Ui, samples: &[f32], target_fps: f32, sample_sec
     let sense = if samples.len() >= 2 { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), sense);
     let resp = if samples.len() >= 2 { resp.on_hover_cursor(egui::CursorIcon::Crosshair) } else { resp };
+    widgets::scroll_focused_into_view(ui, &resp);
     if !ui.is_rect_visible(rect) {
         return resp;
     }
