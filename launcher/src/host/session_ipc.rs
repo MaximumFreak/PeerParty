@@ -135,7 +135,20 @@ impl SessionHost {
 
             self.panes_stale = true;
         }
-        let st = ui::GameState::from_json(&pipe::to_value(state));
+        let mut st = ui::GameState::from_json(&pipe::to_value(state));
+        // On Linux/Proton, each split-screen copy runs in its own WINEPREFIX so its hook
+        // cannot see the other copies' identity files on disk (`this_pc` comes back false).
+        // Mark any peer whose id matches another local copy managed by this session host.
+        for (j, other) in self.instances.iter().enumerate() {
+            if j != i && !other.state.me_id.is_empty() {
+                for p in &mut st.peers {
+                    if p.id == other.state.me_id {
+                        p.this_pc = true;
+                    }
+                }
+            }
+        }
+        let my_id = st.me_id.clone();
         let focused = i == self.focus;
         let toasts = self.prefs.toasts;
         let hint = self.open_hint();
@@ -179,13 +192,36 @@ impl SessionHost {
         pane.overlay.state = st.clone();
         pane.render.dirty = true;
         inst.state = st;
+        let unreachable = inst.state.lan_unreachable.unwrap_or(0);
+        if !my_id.is_empty() {
+            for j in 0..self.instances.len() {
+                if j == i {
+                    continue;
+                }
+                let mut changed = false;
+                for p in &mut self.instances[j].state.peers {
+                    if p.id == my_id && !p.this_pc {
+                        p.this_pc = true;
+                        changed = true;
+                    }
+                }
+                for p in &mut self.panes[j].overlay.state.peers {
+                    if p.id == my_id && !p.this_pc {
+                        p.this_pc = true;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.panes[j].render.dirty = true;
+                }
+            }
+        }
         if !focused {
             return;
         }
         // Players on our network we can't reach: say so once, when it starts.
-        let unreachable = inst.state.lan_unreachable.unwrap_or(0);
         if unreachable > 0 && self.firewall.unreachable == 0 && !visible {
-            pane.overlay.toast(crate::t!("overlay.unreachable", n = unreachable), crate::t!("toast.unreachable_detail"));
+            self.panes[i].overlay.toast(crate::t!("overlay.unreachable", n = unreachable), crate::t!("toast.unreachable_detail"));
         }
         self.firewall.unreachable = unreachable;
         self.refresh_hints();

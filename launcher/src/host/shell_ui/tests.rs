@@ -1329,3 +1329,31 @@
         assert!(!shell.last_nav_was_pad, "deliberate pointer move must exit pad mode");
         assert!(shell.pointer_visible, "deliberate pointer move must reveal pointer");
     }
+
+    #[test]
+    fn local_player_with_this_pc_false_matches_by_me_id_without_duplicating_in_your_network() {
+        let copy0 = crate::host::ui::GameState::from_json(&serde_json::json!({
+            "t": "state",
+            "me": {"id": "0e044255d791193587641c41eeb82667", "name": "PlayerOne", "ip": "10.243.174.220"},
+            "peers": []
+        }));
+        let copy1 = crate::host::ui::GameState::from_json(&serde_json::json!({
+            "t": "state",
+            "me": {"id": "1f6b79b90ebb7869101fad7f5248381c", "name": "PlayerOne (2)", "ip": "10.255.160.1"},
+            "peers": [
+                {"id": "0e044255d791193587641c41eeb82667", "name": "PlayerOne", "status": "#Status_InLobby", "with_me": false, "ip": "10.243.174.220", "this_pc": false, "same_build": true, "via": "lan"},
+                {"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "RemoteFriend", "status": "In menu", "with_me": false, "ip": "192.168.1.99", "this_pc": false, "same_build": true, "via": "lan"}
+            ]
+        }));
+        let players = vec![
+            ShellPlayerRow { index: 0, name: "PlayerOne".into(), gone: false, visual_state: PaneVisualState::GpuLive, muted: false, zoomed: false, monitor: 0, input_label: String::new(), has_pad: false, pad_pressed: false },
+            ShellPlayerRow { index: 1, name: "PlayerOne (2)".into(), gone: false, visual_state: PaneVisualState::GpuLive, muted: false, zoomed: false, monitor: 0, input_label: String::new(), has_pad: false, pad_pressed: false },
+        ];
+        let copies = vec![copy0, copy1.clone()];
+        let (matched, extra) = super::players::partition_local_peers(&copy1, &players, &copies, 1);
+        assert_eq!(matched.len(), 2);
+        assert_eq!(matched[0].map(|p| p.id.as_str()), Some("0e044255d791193587641c41eeb82667"), "P1 must match onto its Local Players row");
+        assert!(matched[1].is_none(), "active copy P2 has no peer row for itself");
+        assert_eq!(extra.len(), 1, "P1 must not appear as a duplicate in YOUR NETWORK");
+        assert_eq!(extra[0].id, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    }

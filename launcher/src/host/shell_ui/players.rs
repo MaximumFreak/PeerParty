@@ -330,39 +330,9 @@ impl ShellUi {
             ui.add_space(8.0);
         }
 
-        // Partition `active_game.peers` cleanly into our 4 buckets, matching `this_pc` peers
+        // Partition `active_game.peers` cleanly into our 4 buckets, matching local copies
         // onto our split-screen `view.players` rows so no local player ever appears twice.
-        let mut matched_peer_ids: Vec<String> = Vec::new();
-        let mut player_peers: Vec<Option<&crate::host::ui::Peer>> = Vec::with_capacity(view.players.len());
-        for pl in &view.players {
-            if pl.index == active_copy {
-                player_peers.push(None);
-                continue;
-            }
-            let cs = view.copies.get(pl.index);
-            let found = game.peers.iter().find(|p| {
-                p.this_pc
-                    && !p.server
-                    && !matched_peer_ids.contains(&p.id)
-                    && (cs.is_some_and(|c| !c.me_ip.is_empty() && p.ip == c.me_ip)
-                        || cs.is_some_and(|c| !c.me.is_empty() && p.name == c.me)
-                        || p.name == pl.name)
-            });
-            if let Some(p) = found {
-                matched_peer_ids.push(p.id.clone());
-            }
-            player_peers.push(found);
-        }
-
-        let extra_local_players: Vec<&crate::host::ui::Peer> = game
-            .peers
-            .iter()
-            .filter(|p| {
-                !p.server
-                    && !matched_peer_ids.contains(&p.id)
-                    && (p.this_pc || p.via.is_empty() || p.via == "lan")
-            })
-            .collect();
+        let (player_peers, extra_local_players) = partition_local_peers(game, &view.players, &view.copies, active_copy);
         let local_servers: Vec<&crate::host::ui::Peer> = game
             .peers
             .iter()
@@ -474,4 +444,47 @@ impl ShellUi {
         ui.add_space(12.0);
         updated_prefs
     }
+}
+
+/// Matches `game.peers` onto local split-screen `players` rows (by exact `me_id` even when
+/// isolated Proton prefixes report `this_pc: false`, or by `this_pc` + IP/name fallback),
+/// returning `(matched_per_player, remaining_network_players)` with zero duplicates.
+pub(super) fn partition_local_peers<'a>(
+    game: &'a crate::host::ui::GameState,
+    players: &[super::ShellPlayerRow],
+    copies: &[crate::host::ui::GameState],
+    active_copy: usize,
+) -> (Vec<Option<&'a crate::host::ui::Peer>>, Vec<&'a crate::host::ui::Peer>) {
+    let mut matched_peer_ids: Vec<String> = Vec::new();
+    let mut player_peers: Vec<Option<&'a crate::host::ui::Peer>> = Vec::with_capacity(players.len());
+    for pl in players {
+        if pl.index == active_copy {
+            player_peers.push(None);
+            continue;
+        }
+        let cs = copies.get(pl.index);
+        let found = game.peers.iter().find(|p| {
+            !p.server
+                && !matched_peer_ids.contains(&p.id)
+                && (cs.is_some_and(|c| !c.me_id.is_empty() && p.id == c.me_id)
+                    || (p.this_pc
+                        && (cs.is_some_and(|c| !c.me_ip.is_empty() && p.ip == c.me_ip)
+                            || cs.is_some_and(|c| !c.me.is_empty() && p.name == c.me)
+                            || p.name == pl.name)))
+        });
+        if let Some(p) = found {
+            matched_peer_ids.push(p.id.clone());
+        }
+        player_peers.push(found);
+    }
+    let extra_local_players: Vec<&'a crate::host::ui::Peer> = game
+        .peers
+        .iter()
+        .filter(|p| {
+            !p.server
+                && !matched_peer_ids.contains(&p.id)
+                && (p.this_pc || p.via.is_empty() || p.via == "lan")
+        })
+        .collect();
+    (player_peers, extra_local_players)
 }

@@ -454,6 +454,9 @@ fn command(cmd: HostMsg) {
             let change = crate::input::devices_changed();
             crate::window::notify_devices_changed(&change);
         }
+        HostMsg::WinInput(ev) => {
+            crate::window::post_forwarded_input(ev);
+        }
     }
 }
 
@@ -805,6 +808,9 @@ fn state() -> String {
 /// slots'): the player's own second copy or server, not someone else. Looked up once
 /// per peer: a copy's key file is written before it meets anyone.
 pub(crate) fn on_this_pc(peer: peerparty_core::PeerId) -> bool {
+    if crate::net::vlan::vlan_ip_for_peer(peer).is_some() {
+        return true;
+    }
     static SEEN: std::sync::Mutex<Vec<(peerparty_core::PeerId, bool)>> = std::sync::Mutex::new(Vec::new());
     let mut seen = crate::sys::lock(&SEEN);
     if let Some((_, here)) = seen.iter().find(|(p, _)| *p == peer) {

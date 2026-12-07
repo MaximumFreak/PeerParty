@@ -290,3 +290,115 @@ pub fn log_mouse() {
     );
 }
 
+const WM_KEYUP_ID: u32 = 0x0101;
+const WM_LBUTTONDOWN_ID: u32 = 0x0201;
+const WM_LBUTTONUP_ID: u32 = 0x0202;
+const WM_RBUTTONDOWN_ID: u32 = 0x0204;
+const WM_RBUTTONUP_ID: u32 = 0x0205;
+const WM_MBUTTONDOWN_ID: u32 = 0x0207;
+const WM_MBUTTONUP_ID: u32 = 0x0208;
+const WM_MOUSEWHEEL_ID: u32 = 0x020A;
+const WM_XBUTTONDOWN_ID: u32 = 0x020B;
+const WM_XBUTTONUP_ID: u32 = 0x020C;
+
+/// Converts PeerParty `MOUSE_*` button bits into Win32 `MK_*` `wParam` flags.
+pub(crate) fn mk_wparam(buttons: u32) -> usize {
+    use peerparty_protocol::input_shm::{MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_X1, MOUSE_X2};
+    let mut mk = 0usize;
+    if buttons & MOUSE_LEFT != 0 {
+        mk |= 0x0001; // MK_LBUTTON
+    }
+    if buttons & MOUSE_RIGHT != 0 {
+        mk |= 0x0002; // MK_RBUTTON
+    }
+    if buttons & MOUSE_MIDDLE != 0 {
+        mk |= 0x0010; // MK_MBUTTON
+    }
+    if buttons & MOUSE_X1 != 0 {
+        mk |= 0x0020; // MK_XBUTTON1
+    }
+    if buttons & MOUSE_X2 != 0 {
+        mk |= 0x0040; // MK_XBUTTON2
+    }
+    mk
+}
+
+/// Packs signed `(x, y)` coordinates into a Win32 mouse message `LPARAM`.
+pub(crate) fn point_lparam(x: i32, y: i32) -> isize {
+    ((x as i16 as u16 as u32) | ((y as i16 as u16 as u32) << 16)) as isize
+}
+
+/// Maps a PeerParty `MOUSE_*` button bit + press/release state to `(WM_*BUTTON*, extra_wparam)`.
+pub(crate) fn mouse_button_msg(bit: u32, down: bool) -> Option<(u32, usize)> {
+    use peerparty_protocol::input_shm::{MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_X1, MOUSE_X2};
+    match bit {
+        MOUSE_LEFT => Some((if down { WM_LBUTTONDOWN_ID } else { WM_LBUTTONUP_ID }, 0)),
+        MOUSE_RIGHT => Some((if down { WM_RBUTTONDOWN_ID } else { WM_RBUTTONUP_ID }, 0)),
+        MOUSE_MIDDLE => Some((if down { WM_MBUTTONDOWN_ID } else { WM_MBUTTONUP_ID }, 0)),
+        MOUSE_X1 => Some((if down { WM_XBUTTONDOWN_ID } else { WM_XBUTTONUP_ID }, 1 << 16)),
+        MOUSE_X2 => Some((if down { WM_XBUTTONDOWN_ID } else { WM_XBUTTONUP_ID }, 2 << 16)),
+        _ => None,
+    }
+}
+
+/// Maps sided modifier virtual-key codes (`VK_LSHIFT`/`VK_RSHIFT`, etc.) to their generic
+/// `WM_KEYDOWN`/`WM_KEYUP` `wParam` equivalents (`VK_SHIFT`/`VK_CONTROL`/`VK_MENU`).
+pub(crate) fn key_wparam(vk: u8) -> usize {
+    match vk {
+        0xA0 | 0xA1 => 0x10, // VK_SHIFT
+        0xA2 | 0xA3 => 0x11, // VK_CONTROL
+        0xA4 | 0xA5 => 0x12, // VK_MENU
+        _ => usize::from(vk),
+    }
+}
+
+/// Builds a Win32 `WM_KEYDOWN` / `WM_KEYUP` `LPARAM` from a virtual key and scan code.
+/// Leaves `FORWARDED_KEY` clear so `TranslateMessage` still generates `WM_CHAR`.
+pub(crate) fn key_lparam(vk: u8, scan: u32, down: bool) -> isize {
+    let extended = matches!(vk, 0x21..=0x28 | 0x2D | 0x2E | 0x5B | 0x5C | 0x6F | 0xA3 | 0xA5);
+    let mut lp = 1u32 | ((scan & 0xff) << 16);
+    if extended {
+        lp |= 1 << 24;
+    }
+    if !down {
+        lp |= (1 << 30) | (1 << 31);
+    }
+    lp as usize as isize
+}
+
+/// Injects mouse or keyboard input forwarded by a non-Windows compositor (Linux X11/Wayland)
+/// into the primary game window's Win32 message queue (`PostMessageW`).
+pub fn post_forwarded_input(ev: peerparty_protocol::ipc::WinInput) {
+    use peerparty_protocol::ipc::WinInput;
+    use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::MapVirtualKeyW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
+
+    let hwnd = live_primary();
+    if hwnd == 0 {
+        return;
+    }
+    let h = hwnd as HWND;
+    match ev {
+        WinInput::MouseMove { x, y, buttons } => {
+            unsafe { PostMessageW(h, WM_MOUSEMOVE_ID, mk_wparam(buttons), point_lparam(x, y)) };
+        }
+        WinInput::MouseButton { x, y, bit, down, buttons } => {
+            if let Some((msg, extra)) = mouse_button_msg(bit, down) {
+                unsafe { PostMessageW(h, msg, mk_wparam(buttons) | extra, point_lparam(x, y)) };
+            }
+        }
+        WinInput::MouseWheel { x, y, delta, buttons } => {
+            let mut pt = POINT { x, y };
+            unsafe { ClientToScreen(h, &mut pt) };
+            let wp = (((delta as i16 as u16) as usize) << 16) | mk_wparam(buttons);
+            unsafe { PostMessageW(h, WM_MOUSEWHEEL_ID, wp, point_lparam(pt.x, pt.y)) };
+        }
+        WinInput::Key { vk, down } => {
+            let scan = unsafe { MapVirtualKeyW(u32::from(vk), 0) };
+            let msg = if down { WM_KEYDOWN } else { WM_KEYUP_ID };
+            unsafe { PostMessageW(h, msg, key_wparam(vk), key_lparam(vk, scan, down)) };
+        }
+    }
+}
+

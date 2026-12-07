@@ -125,6 +125,10 @@ pub struct CompositorWindow {
     unix_toast_keys: Vec<Option<u64>>,
     #[cfg(unix)]
     last_monitor_poll: std::time::Instant,
+    #[cfg(unix)]
+    unix_pressed_buttons: Vec<(u32, usize, i32, i32)>,
+    #[cfg(unix)]
+    unix_pressed_keys: Vec<(u8, usize)>,
 }
 
 impl CompositorWindow {
@@ -184,6 +188,10 @@ impl CompositorWindow {
             unix_toast_keys: vec![None; n_mon],
             #[cfg(unix)]
             last_monitor_poll: std::time::Instant::now(),
+            #[cfg(unix)]
+            unix_pressed_buttons: Vec::new(),
+            #[cfg(unix)]
+            unix_pressed_keys: Vec::new(),
         };
         c.recompute();
         c

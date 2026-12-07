@@ -552,8 +552,10 @@ mod imp {
                     crate::host::unix::input::record_cursor_pos(abs_x, abs_y);
                     if crate::host::unix::input::is_captured_on(state.monitor) {
                         crate::host::unix::input::push_pos(abs_x, abs_y);
-                    } else if state.rel_pointer.is_none() && (dx != 0 || dy != 0) {
-                        push_forwarded(ForwardedInput::MouseMove { monitor: state.monitor, dx, dy });
+                    } else if state.rel_pointer.is_none() {
+                        push_forwarded(ForwardedInput::MouseMove { monitor: state.monitor, cx, cy, dx, dy });
+                    } else {
+                        push_forwarded(ForwardedInput::MouseMove { monitor: state.monitor, cx, cy, dx: 0, dy: 0 });
                     }
                 }
                 wl_pointer::Event::Button { button, state: bs, .. } => {
@@ -594,7 +596,8 @@ mod imp {
                     if crate::host::unix::input::is_captured_on(state.monitor) {
                         crate::host::unix::input::push_wheel(steps);
                     } else {
-                        push_forwarded(ForwardedInput::MouseWheel { monitor: state.monitor, delta });
+                        let (cx, cy) = state.pointer_pos_phys;
+                        push_forwarded(ForwardedInput::MouseWheel { monitor: state.monitor, cx, cy, delta });
                     }
                 }
                 _ => {}
@@ -623,7 +626,8 @@ mod imp {
                 state.rel_rem_x -= f64::from(dx);
                 state.rel_rem_y -= f64::from(dy);
                 if dx != 0 || dy != 0 {
-                    push_forwarded(ForwardedInput::MouseMove { monitor: state.monitor, dx, dy });
+                    let (cx, cy) = state.pointer_pos_phys;
+                    push_forwarded(ForwardedInput::MouseMove { monitor: state.monitor, cx, cy, dx, dy });
                 }
             }
         }

@@ -769,3 +769,20 @@
         assert_eq!(c.pane_render_scale(0), 75);
         assert_eq!(c.pane_render_scale(1), 75);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_map_pane_client_maps_p2_clicks_and_rejects_out_of_pane_clicks() {
+        let deck = MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 96 };
+        let c = CompositorWindow::new(LayoutPreset::Horizontal, deck, 2);
+        // P1 pane is [0..640, 0..800], P2 pane is [640..1280, 0..800].
+        assert_eq!(c.map_unix_pane_client(0, 0, 320, 400, true), Some((320, 400)));
+        assert_eq!(c.map_unix_pane_client(1, 0, 960, 400, true), Some((320, 400)));
+        assert_eq!(c.map_unix_pane_client(1, 0, 640, 0, true), Some((0, 0)));
+        // Clicking inside P1's pane must not pass `require_on_frames` for P2.
+        assert_eq!(c.map_unix_pane_client(1, 0, 320, 400, true), None);
+        // Hover/motion without `require_on_frames` clamps cleanly to P2's left edge.
+        assert_eq!(c.map_unix_pane_client(1, 0, 320, 400, false), Some((0, 400)));
+        // Wrong monitor returns None.
+        assert_eq!(c.map_unix_pane_client(1, 1, 960, 400, true), None);
+    }
