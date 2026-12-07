@@ -172,6 +172,10 @@ pub(crate) fn want_couch_fullscreen() -> bool {
     false
 }
 
+/// Minimum logical-point pointer travel required to leave controller mode, ignoring
+/// synthetic initial `PointerMoved` events (winit/XWayland/Gamescope) and trackpad jitter.
+pub(crate) const POINTER_EXIT_PAD_DIST: f32 = 8.0;
+
 /// Default non-maximized window size in logical points (fits comfortably at 1280x800).
 const DEFAULT_WINDOW_SIZE: [f32; 2] = [1080.0, 700.0];
 
@@ -280,7 +284,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             app.last_couch_phys_h = screen_h.round() as u32;
             app.last_couch_native_milli = (native_ppp * 1000.0).round() as u32;
             app.last_couch_zoom = zoom;
-            if couch {
+            if couch || app.steamos.on_steamos {
                 app.nav.pad_mode = true;
                 widgets::set_nav_mode(true);
             }
@@ -848,6 +852,9 @@ struct InputNav {
     pad_scroll_y: f32,
     /// The controller was the last thing used (its hints show).
     pad_mode: bool,
+    /// Anchor pointer position used to ignore synthetic startup/refocus `PointerMoved`
+    /// events and sub-threshold jitter while `pad_mode` is active.
+    last_pointer_pos: Option<egui::Pos2>,
     /// The first control of the page just opened takes the focus (controller, keyboard).
     focus_first: bool,
     /// The game panel's Play button takes the focus.
@@ -892,6 +899,7 @@ impl InputNav {
             pad_page_jump: 0,
             pad_scroll_y: 0.0,
             pad_mode: false,
+            last_pointer_pos: None,
             focus_first: false,
             focus_play: false,
             focus_configure: false,

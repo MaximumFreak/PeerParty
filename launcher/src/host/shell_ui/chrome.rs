@@ -270,7 +270,7 @@ impl ShellUi {
                         ui.add_space(10.0);
 
                         let show_tab_bumpers = self.last_nav_was_pad
-                            && pad_connected
+                            && (pad_connected || self.on_steamos)
                             && !(self.tab == ShellTab::Layout && self.studio.is_pad_adjusting());
                         if show_tab_bumpers {
                             let gw = crate::ui::icons::glyph_width(Glyph::Lb);
@@ -562,7 +562,7 @@ impl ShellUi {
         // 4. Unified 34px Contextual Bottom Hint Bar.
         let bot_y = screen.y - BOTTOM_BAR_H * ease;
         let nav_active = widgets::nav_mode();
-        let pad_hints = self.last_nav_was_pad && pad_connected;
+        let pad_hints = self.last_nav_was_pad && (pad_connected || self.on_steamos);
         let spark_focused = self.sparkline_focused;
         let on_close_confirm = self.tab == ShellTab::Players
             && self.confirm_close

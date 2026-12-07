@@ -1255,3 +1255,77 @@
         shell.egui_fast_anim = true;
         assert!(shell.is_fast_animating(), "active egui smooth-scroll/tween must arm fast 8ms tick pacing");
     }
+
+    #[test]
+    fn shell_pad_mode_starts_active_on_steamos_and_ignores_synthetic_pointer_jitter() {
+        struct CleanupGuard(std::sync::MutexGuard<'static, ()>);
+        impl Drop for CleanupGuard {
+            fn drop(&mut self) {
+                #[cfg(unix)]
+                input::capture(false);
+                let _ = input::take();
+            }
+        }
+        let _lock = CleanupGuard(input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner()));
+        let _ = input::take();
+        let mut shell = ShellUi::new(false);
+        shell.on_steamos = true;
+        let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
+        let info = StudioInfo {
+            screen: (1280, 800),
+            monitor_count: 1,
+            players: vec![],
+            keyboard: Some(0),
+            zoomed: None,
+            sync: StudioSync::Full,
+            pictures: vec![None],
+        };
+        let view = ShellSessionView {
+            game_name: "Test".into(),
+            player_count: 1,
+            monitor_count: 1,
+            ..Default::default()
+        };
+        let perf = PerfSnapshot::default();
+        // Even with show_pointer=true (e.g. SteamOS Desktop Mode), on_steamos starts in pad mode.
+        shell.open(ShellTab::Layout, slots, StudioSync::Full, false, (1280, 800), 1.0, 1.0, None, 0, true);
+        assert!(shell.last_nav_was_pad, "SteamOS should start ShellUi in controller hint mode");
+        assert!(!shell.pointer_visible, "SteamOS should hide software pointer until deliberate mouse move");
+
+        // Initial synthetic Input::Pos establishes baseline without clearing pad mode.
+        #[cfg(windows)]
+        input::push_local(input::Input::Pos { x: 640, y: 400 });
+        #[cfg(unix)]
+        {
+            input::capture(true);
+            input::push_pos(640, 400);
+        }
+        let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        assert!(shell.last_nav_was_pad, "initial Input::Pos must not exit pad mode");
+
+        // Sub-threshold Input::Move jitter stays in pad mode.
+        #[cfg(windows)]
+        input::push_local(input::Input::Move { dx: 2, dy: 1 });
+        #[cfg(unix)]
+        input::push_move(2, 1);
+        let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, 1.1, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        assert!(shell.last_nav_was_pad, "sub-threshold pointer jitter must not exit pad mode");
+
+        // Deliberate pointer travel exits pad mode and reveals the pointer.
+        #[cfg(windows)]
+        input::push_local(input::Input::Pos { x: 680, y: 400 });
+        #[cfg(unix)]
+        input::push_pos(680, 400);
+        let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, 1.2, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        assert!(!shell.last_nav_was_pad, "deliberate pointer move must exit pad mode");
+        assert!(shell.pointer_visible, "deliberate pointer move must reveal pointer");
+    }
