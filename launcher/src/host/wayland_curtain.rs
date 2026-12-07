@@ -381,7 +381,7 @@ mod imp {
     /// Background native Wayland curtain covering every connected output until dismissed.
     pub struct WaylandCurtain {
         stop: Arc<AtomicBool>,
-        thread: Option<JoinHandle<()>>,
+        thread: Option<JoinHandle<&'static str>>,
     }
 
     impl WaylandCurtain {
@@ -407,11 +407,15 @@ mod imp {
         }
 
         /// Waits for the curtain thread to exit on its own (compositor disconnect/hangup or
-        /// `max_lifetime`) without dismissing its surfaces early.
-        pub fn wait(&mut self) {
-            if let Some(t) = self.thread.take() {
-                let _ = t.join();
-            }
+        /// `max_lifetime`) without dismissing its surfaces early. Returns `true` if the
+        /// Wayland compositor disconnected (e.g. KWin exited cleanly), or `false` if the
+        /// safety timeout elapsed with the compositor still alive.
+        pub fn wait(&mut self) -> bool {
+            let Some(t) = self.thread.take() else { return false };
+            matches!(
+                t.join().ok(),
+                Some("compositor-closed" | "compositor-hangup" | "read-error" | "dispatch-error" | "roundtrip-error")
+            )
         }
     }
 
@@ -421,7 +425,13 @@ mod imp {
         }
     }
 
-    fn run_curtain(conn: Connection, stop: Arc<AtomicBool>, dismiss_file: Option<PathBuf>, max_lifetime: Duration, label: &'static str) {
+    fn run_curtain(
+        conn: Connection,
+        stop: Arc<AtomicBool>,
+        dismiss_file: Option<PathBuf>,
+        max_lifetime: Duration,
+        label: &'static str,
+    ) -> &'static str {
         let started = Instant::now();
         let mut queue = conn.new_event_queue::<CurtainState>();
         let qh = queue.handle();
@@ -444,7 +454,7 @@ mod imp {
         };
         if queue.roundtrip(&mut state).is_err() {
             crate::launch::shell_note(&format!("curtain[{label}]: initial roundtrip failed"));
-            return;
+            return "roundtrip-error";
         }
         state.initialized = true;
         state.flush_pending_outputs(&qh);
@@ -508,6 +518,7 @@ mod imp {
             "curtain[{label}]: dismissed reason={reason} elapsed={}ms attached={total} active={active}",
             started.elapsed().as_millis(),
         ));
+        reason
     }
 }
 

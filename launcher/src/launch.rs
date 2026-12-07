@@ -897,7 +897,7 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
     // Hosted, the logs go where the peerparty outside Proton keeps them.
     let outside = l.hosted.then(|| env.get(penv::LOG_DIR).map(PathBuf::from)).flatten();
     let custom_log_dir = l.log_dir.is_some() || outside.is_some();
-    let log_dir = l.log_dir.or(outside).unwrap_or_else(|| env::temp_dir().join("peerparty").join("logs"));
+    let log_dir = l.log_dir.or(outside).unwrap_or_else(platform::logs_dir);
     fs::create_dir_all(&log_dir).map_err(|e| format!("{}: {e}", log_dir.display()))?;
     if !custom_log_dir {
         let removed = prune_logs(&log_dir, MAX_KEPT_LOGS);
@@ -1489,7 +1489,7 @@ pub fn shell_note(line: &str) {
         if explicit.is_none() && peerparty_core::loopback_only() {
             return None;
         }
-        let dir = explicit.unwrap_or_else(|| env::temp_dir().join("peerparty").join("logs"));
+        let dir = explicit.unwrap_or_else(platform::logs_dir);
         let _ = fs::create_dir_all(&dir);
         let _ = prune_logs(&dir, MAX_KEPT_LOGS);
         let [year, month, day, hour, minute, second] = platform::local_time();

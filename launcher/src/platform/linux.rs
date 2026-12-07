@@ -133,8 +133,10 @@ pub fn user_name() -> String {
 }
 
 /// Where PeerParty's logs go (the hook's too, through Wine's drive Z:).
+/// Stored under PeerParty's persistent data directory (`~/.local/share/peerparty/logs`)
+/// rather than `/tmp` (which is RAM-backed tmpfs on SteamOS and wiped on reboot).
 pub fn logs_dir() -> PathBuf {
-    std::env::temp_dir().join("peerparty").join("logs")
+    crate::platform::data_dir().join("logs")
 }
 
 /// A Windows program's own icon at about `size` pixels, read directly from its PE

@@ -73,7 +73,8 @@ but your own window mode and resolution kept; Windows
 Firewall rules for a game, when you press **Fix** and approve Windows' prompt; the key
 of its local certificate, in your Windows user's key store; and, while it starts an
 Xbox app game, Windows' debug setting for that package, which it clears at once.
-On Linux and SteamOS, when you choose **Add to Gaming Mode**, PeerParty copies itself
+On Linux and SteamOS, PeerParty's logs live under `~/.local/share/peerparty/logs` (so
+they survive reboots); when you choose **Add to Gaming Mode**, PeerParty copies itself
 to `~/.local/share/peerparty` and writes a symlink at `~/.local/bin/peerparty`, a
 desktop entry at `~/.local/share/applications/peerparty.desktop`, an icon at
 `~/.local/share/icons/hicolor/256x256/apps/peerparty.png`, and a Non-Steam shortcut

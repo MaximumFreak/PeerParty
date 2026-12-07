@@ -673,12 +673,55 @@ fn unmask_legacy_kscreen_osd() {
 fn restore_plasmashell_fallback() {
     let Some(systemctl) = find_executable("systemctl") else { return };
     handoff_log("handoff: restoring plasma-plasmashell.service so desktop stays usable");
-    let _ = std::process::Command::new(&systemctl)
+    match std::process::Command::new(&systemctl)
         .args(["--user", "start", "plasma-plasmashell.service"])
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
+        .output()
+    {
+        Ok(out) => {
+            let err = String::from_utf8_lossy(&out.stderr);
+            handoff_log(&format!(
+                "handoff: start plasma-plasmashell.service -> {} (stderr={:?})",
+                out.status,
+                err.trim()
+            ));
+        }
+        Err(e) => handoff_log(&format!("handoff: start plasma-plasmashell.service error: {e}")),
+    }
+}
+
+/// Fallback Plasma logout via KDE's `org.kde.Shutdown` D-Bus service when `steamosctl
+/// switch-to-game-mode` returns 0 without tearing down KWin (e.g. when `plasmashell` was
+/// suppressed during Bare KWin Appliance mode).
+#[cfg(unix)]
+fn kde_logout_fallback() {
+    for (prog, args) in [
+        ("qdbus6", &["org.kde.Shutdown", "/Shutdown", "logout"][..]),
+        ("qdbus", &["org.kde.Shutdown", "/Shutdown", "org.kde.Shutdown.logout"][..]),
+    ] {
+        let Some(bin) = find_executable(prog) else { continue };
+        handoff_log(&format!("handoff: trying KDE logout fallback: {prog} {}", args.join(" ")));
+        match std::process::Command::new(&bin)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+        {
+            Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                handoff_log(&format!(
+                    "handoff: {prog} -> {} (stdout={:?}, stderr={:?})",
+                    out.status,
+                    stdout.trim(),
+                    stderr.trim()
+                ));
+                if out.status.success() {
+                    return;
+                }
+            }
+            Err(e) => handoff_log(&format!("handoff: {prog} spawn error: {e}")),
+        }
+    }
 }
 
 /// Executes the preferred SteamOS session switcher (`steamosctl` first, falling back to
@@ -702,12 +745,23 @@ fn switch_session(to_desktop: bool) -> Result<(), String> {
             .stdin(std::process::Stdio::null())
             .output()
         {
-            Ok(out) if out.status.success() => return Ok(()),
+            Ok(out) if out.status.success() => {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                handoff_log(&format!(
+                    "handoff: {prog} {arg} -> {} (stdout={:?}, stderr={:?})",
+                    out.status,
+                    stdout.trim(),
+                    stderr.trim()
+                ));
+                return Ok(());
+            }
             Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout);
                 let err = String::from_utf8_lossy(&out.stderr);
                 let detail = err.trim();
                 last_err = if detail.is_empty() {
-                    format!("{prog} {arg} exited with {}", out.status)
+                    format!("{prog} {arg} exited with {} (stdout={:?})", out.status, stdout.trim())
                 } else {
                     format!("{prog} {arg} exited with {}: {detail}", out.status)
                 };
@@ -1195,8 +1249,20 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
     if returned_to_gaming_mode {
         // Keep the return curtain alive until KWin tears down the Wayland connection (or the
         // 5s safety cap elapses) so the desktop stays dark through the switch to Gaming Mode.
-        if let Some(c) = return_curtain.as_mut() {
-            c.wait();
+        let mut compositor_exited = return_curtain.as_mut().is_some_and(|c| c.wait());
+        if !compositor_exited {
+            handoff_log("handoff: compositor still alive 5s after switch_session(false); trying KDE logout fallback");
+            kde_logout_fallback();
+            compositor_exited = crate::host::wayland_curtain::WaylandCurtain::start(
+                None,
+                Duration::from_secs(3),
+                "return-fallback",
+            )
+            .is_none_or(|mut c| c.wait());
+        }
+        if !compositor_exited {
+            handoff_log("handoff: compositor still alive after logout fallback; restoring plasmashell so desktop is not empty");
+            restore_plasmashell_fallback();
         }
     } else {
         if let Some(c) = return_curtain.as_mut() {
