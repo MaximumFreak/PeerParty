@@ -1212,6 +1212,24 @@ pub fn official_servers(env: &ChildEnv, game: &store::GameOptions) -> bool {
     game.official_servers || env.get(penv::NETWORK).is_some_and(|v| penv::official_network(&v.to_string_lossy()))
 }
 
+/// Resolves Player 1's name for `PEERPARTY_NAME`: `prefs.name` when set, else on Unix
+/// the host system user name (`platform::user_name()`) so Windows games running under
+/// Proton/Wine inherit the Linux user name (matching the Players UI default) instead of
+/// Wine's hardcoded `USERNAME=steamuser`.
+fn resolved_default_name(pref: &str, host_user: &str, use_host_fallback: bool) -> Option<String> {
+    let trimmed = pref.trim();
+    if !trimmed.is_empty() {
+        return Some(trimmed.to_string());
+    }
+    if use_host_fallback {
+        let host = host_user.trim();
+        if !host.is_empty() {
+            return Some(host.to_string());
+        }
+    }
+    None
+}
+
 /// The player's settings as the hook reads them, each unless the environment already
 /// says (a .bat's own variables, a test's).
 fn settings_env(env: &mut ChildEnv, prefs: &Prefs, game: &store::GameOptions) -> Result<(), LaunchError> {
@@ -1219,8 +1237,8 @@ fn settings_env(env: &mut ChildEnv, prefs: &Prefs, game: &store::GameOptions) ->
     if official_servers(env, game) {
         return official_env(env, prefs, game);
     }
-    if !prefs.name.trim().is_empty() {
-        env.set_default(penv::NAME, prefs.name.trim());
+    if let Some(name) = resolved_default_name(&prefs.name, &crate::platform::user_name(), cfg!(unix)) {
+        env.set_default(penv::NAME, &name);
     }
     if !prefs.other_name.trim().is_empty() {
         env.set_default(penv::OTHER_NAME, prefs.other_name.trim());
@@ -1319,8 +1337,8 @@ fn screen_env(env: &mut ChildEnv, game: &store::GameOptions) {
 fn official_env(env: &mut ChildEnv, prefs: &Prefs, game: &store::GameOptions) -> Result<(), LaunchError> {
     env.set(penv::NETWORK, "official");
     eprintln!("peerparty: Official Servers: peerparty's networking is off for this game, which uses its own online servers (split screen, controllers, saves and the overlay still work)");
-    if !prefs.name.trim().is_empty() {
-        env.set_default(penv::NAME, prefs.name.trim());
+    if let Some(name) = resolved_default_name(&prefs.name, &crate::platform::user_name(), cfg!(unix)) {
+        env.set_default(penv::NAME, &name);
     }
     if !prefs.other_name.trim().is_empty() {
         env.set_default(penv::OTHER_NAME, prefs.other_name.trim());
@@ -1794,6 +1812,22 @@ mod tests {
         let mut e = ChildEnv::default();
         e.set(penv::NETWORK, "Official");
         assert!(official_servers(&e, &game));
+    }
+
+    #[test]
+    fn default_player_name_falls_back_to_host_user_on_unix() {
+        assert_eq!(resolved_default_name("Alice", "deck", true).as_deref(), Some("Alice"));
+        assert_eq!(resolved_default_name("  Alice  ", "deck", false).as_deref(), Some("Alice"));
+        assert_eq!(resolved_default_name("", "deck", true).as_deref(), Some("deck"));
+        assert_eq!(resolved_default_name("   ", "deck", true).as_deref(), Some("deck"));
+        assert_eq!(resolved_default_name("", "", true), None);
+        assert_eq!(resolved_default_name("", "deck", false), None);
+
+        // Explicit PEERPARTY_NAME in the environment still takes precedence via set_default.
+        let mut e = ChildEnv::default();
+        e.set(penv::NAME, "CustomEnv");
+        settings_env(&mut e, &Prefs::default(), &store::GameOptions::default()).unwrap();
+        assert_eq!(e.get(penv::NAME).map(|v| v.to_string_lossy().into_owned()).as_deref(), Some("CustomEnv"));
     }
 
     #[test]
