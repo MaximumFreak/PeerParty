@@ -220,6 +220,9 @@ static WAYLAND_WINDOWS: std::sync::atomic::AtomicUsize = std::sync::atomic::Atom
 /// Per-monitor bitmask of native Wayland compositor surfaces currently holding
 /// `wl_keyboard` focus so switching between Monitor 0 and Monitor 1 never drops focus.
 static WAYLAND_FOCUSED_MASK: AtomicU64 = AtomicU64::new(0);
+/// Serializes `PEER_FOCUSED` updates across Wayland monitor threads so a slow X11
+/// roundtrip on Monitor 0's `Leave` cannot clobber a concurrent `Enter` on Monitor 1.
+static WAYLAND_FOCUS_LOCK: Mutex<()> = Mutex::new(());
 /// Active game instance PIDs belonging to this session so a newly mapped Proton/Wine game
 /// window receiving X11 focus in Desktop Mode does not falsely mark PeerParty unfocused.
 static SESSION_PIDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
@@ -272,11 +275,19 @@ fn xwayland_focus_belongs_to_session() -> bool {
     unsafe { get_focus(dpy, &mut focus_win, &mut revert) };
     let net_wm_pid = unsafe { (x.intern)(dpy, c"_NET_WM_PID".as_ptr(), 0) };
     let wine_style = unsafe { (x.intern)(dpy, c"_WINE_HWND_STYLE".as_ptr(), 0) };
+    let has_session = !lock(&SESSION_PIDS).is_empty();
     let belongs = focus_win > 1
         && (focus_belongs_to_peer(&x, dpy, focus_win, net_wm_pid)
-            || read_cardinal_property_raw(&x, dpy, focus_win, wine_style).is_some());
+            || (has_session
+                && window_net_wm_pid(&x, dpy, focus_win, net_wm_pid).is_none()
+                && read_cardinal_property_raw(&x, dpy, focus_win, wine_style).is_some()));
     unsafe { (x.close)(dpy) };
     belongs
+}
+
+/// Returns whether any native Wayland compositor surface currently holds `wl_keyboard` focus.
+pub(super) fn wayland_any_focused() -> bool {
+    WAYLAND_FOCUSED_MASK.load(Ordering::Acquire) != 0
 }
 
 /// Updates Desktop Mode focus state from native Wayland `wl_keyboard::Enter` / `Leave` on
@@ -288,8 +299,8 @@ pub(super) fn set_wayland_focus(monitor: usize, entered: bool) -> bool {
     } else {
         WAYLAND_FOCUSED_MASK.fetch_and(!bit, Ordering::AcqRel)
     };
-    let next_mask = super::wayland::wayland_focus_mask_update(prev_mask, monitor, entered);
-    let (xw_session, couch) = if next_mask == 0 {
+    let initial_next_mask = super::wayland::wayland_focus_mask_update(prev_mask, monitor, entered);
+    let (xw_session, couch) = if initial_next_mask == 0 {
         let couch = crate::host::is_couch_session() && WAYLAND_WINDOWS.load(Ordering::Acquire) > 0;
         let xw = xwayland_focus_belongs_to_session();
         if xw {
@@ -299,11 +310,16 @@ pub(super) fn set_wayland_focus(monitor: usize, entered: bool) -> bool {
     } else {
         (false, false)
     };
-    let next_focused = super::wayland::wayland_effective_focus(next_mask, xw_session, couch);
+    // Re-read the live mask under lock after the blocking X11 check so a concurrent
+    // `wl_keyboard::Enter` on another monitor can never be overwritten with `false`.
+    let _focus_guard = lock(&WAYLAND_FOCUS_LOCK);
+    let live_mask = WAYLAND_FOCUSED_MASK.load(Ordering::Acquire);
+    let next_focused = super::wayland::wayland_effective_focus(live_mask, xw_session, couch);
     let prev_focused = PEER_FOCUSED.swap(next_focused, Ordering::AcqRel);
-    if next_mask != prev_mask || next_focused != prev_focused {
+    drop(_focus_guard);
+    if live_mask != prev_mask || next_focused != prev_focused {
         crate::launch::shell_note(&format!(
-            "wayland: focus mon={monitor} entered={entered} mask={prev_mask:#x}->{next_mask:#x} xw_session={xw_session} couch={couch} peer_focused={prev_focused}->{next_focused}"
+            "wayland: focus mon={monitor} entered={entered} mask={prev_mask:#x}->{live_mask:#x} xw_session={xw_session} couch={couch} peer_focused={prev_focused}->{next_focused}"
         ));
     }
     next_focused

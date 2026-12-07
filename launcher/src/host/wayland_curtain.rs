@@ -133,6 +133,7 @@ mod imp {
         pending_outputs: Vec<(u32, wl_output::WlOutput)>,
         curtains: HashMap<u32, OutputCurtain>,
         total_attached: usize,
+        initialized: bool,
         closed: bool,
     }
 
@@ -264,11 +265,17 @@ mod imp {
                         }
                         "wl_output" => {
                             let out = registry.bind::<wl_output::WlOutput, _, _>(name, version.min(4), qh, name);
-                            state.attach_output(name, out, qh);
+                            if state.initialized {
+                                state.attach_output(name, out, qh);
+                            } else {
+                                state.pending_outputs.push((name, out));
+                            }
                         }
                         _ => {}
                     }
-                    state.flush_pending_outputs(qh);
+                    if state.initialized {
+                        state.flush_pending_outputs(qh);
+                    }
                 }
                 wl_registry::Event::GlobalRemove { name } => {
                     if let Some(old) = state.curtains.remove(&name) {
@@ -398,6 +405,14 @@ mod imp {
                 let _ = t.join();
             }
         }
+
+        /// Waits for the curtain thread to exit on its own (compositor disconnect/hangup or
+        /// `max_lifetime`) without dismissing its surfaces early.
+        pub fn wait(&mut self) {
+            if let Some(t) = self.thread.take() {
+                let _ = t.join();
+            }
+        }
     }
 
     impl Drop for WaylandCurtain {
@@ -424,12 +439,14 @@ mod imp {
             pending_outputs: Vec::new(),
             curtains: HashMap::new(),
             total_attached: 0,
+            initialized: false,
             closed: false,
         };
         if queue.roundtrip(&mut state).is_err() {
             crate::launch::shell_note(&format!("curtain[{label}]: initial roundtrip failed"));
             return;
         }
+        state.initialized = true;
         state.flush_pending_outputs(&qh);
         let _ = queue.roundtrip(&mut state);
         let _ = conn.flush();
@@ -457,9 +474,17 @@ mod imp {
             if let Some(guard) = queue.prepare_read() {
                 let mut pfd = libc::pollfd { fd: guard.connection_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 };
                 let rc = unsafe { libc::poll(&mut pfd, 1, 40) };
-                if rc > 0 && (pfd.revents & libc::POLLIN != 0) {
-                    if guard.read().is_err() {
-                        break "read-error";
+                if rc > 0 {
+                    if pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                        drop(guard);
+                        break "compositor-hangup";
+                    }
+                    if pfd.revents & libc::POLLIN != 0 {
+                        if guard.read().is_err() {
+                            break "read-error";
+                        }
+                    } else {
+                        drop(guard);
                     }
                 } else {
                     drop(guard);

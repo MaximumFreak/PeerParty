@@ -61,21 +61,25 @@ fn main() -> ExitCode {
     // PeerParty's files (portable.rs).
     let args: Vec<OsString> = env::args_os().skip(1).collect();
     #[cfg(unix)]
-    if args.is_empty()
-        && let Some(exec) = backend::linux::handoff::consume_pending_handoff_exec()
-    {
-        if let Some(pid_file) = &exec.pid_file {
-            let _ = std::fs::write(pid_file, format!("{}\n", std::process::id()));
+    if args.is_empty() {
+        if let Some(exec) = backend::linux::handoff::consume_pending_handoff_exec() {
+            if let Some(pid_file) = &exec.pid_file {
+                let _ = std::fs::write(pid_file, format!("{}\n", std::process::id()));
+            }
+            // Single-threaded at process entry: mark couch mode for the Steam-launched session.
+            unsafe { env::set_var("PEERPARTY_COUCH", "1") };
+            launch::shell_note(&format!(
+                "handoff: Steam rungameid launched PeerParty (pid={}, args={})",
+                std::process::id(),
+                exec.args.len()
+            ));
+            backend::attach_console();
+            return cli::execute(exec.args.into_iter().map(OsString::from).collect());
         }
-        // Single-threaded at process entry: mark couch mode for the Steam-launched session.
-        unsafe { env::set_var("PEERPARTY_COUCH", "1") };
-        launch::shell_note(&format!(
-            "handoff: Steam rungameid launched PeerParty (pid={}, args={})",
-            std::process::id(),
-            exec.args.len()
-        ));
-        backend::attach_console();
-        return cli::execute(exec.args.into_iter().map(OsString::from).collect());
+        if backend::linux::handoff::appliance_handoff_active() {
+            launch::shell_note("handoff: ignoring late no-arg launch while appliance handoff is active");
+            return ExitCode::SUCCESS;
+        }
     }
     let restarted = |flag: &str| args.len() == 1 && args[0] == flag;
     if args.is_empty() || restarted("--updated") || restarted("--moved") {

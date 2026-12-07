@@ -180,6 +180,7 @@ mod imp {
     use crate::host::x11::{
         ForwardedInput, OUT_OF_DATE, PresentInfo, SUBOPTIMAL, Shared, SwapFns, Want, WaylandWindowGuard, apply_pending_bounds_update,
         demote_xwayland_game_windows, drop_swap, effective_overlay, lock, make_swap, push_forwarded, set_wayland_focus, should_detach_old_ring,
+        wayland_any_focused,
         should_hide_x11_cursor, sync_swap_extent, vsync_divisor_interval,
     };
 
@@ -374,8 +375,14 @@ mod imp {
                         WEnum::Unknown(u) => (u & 1) != 0,
                     };
                     if (current || o.phys_w == 0) && width > 0 && height > 0 {
-                        o.phys_w = width as u32;
-                        o.phys_h = height as u32;
+                        let (w, h) = (width as u32, height as u32);
+                        if o.phys_w != w || o.phys_h != h {
+                            o.phys_w = w;
+                            o.phys_h = h;
+                            if state.target_output_idx == Some(idx) {
+                                state.size_changed = true;
+                            }
+                        }
                     }
                 }
                 wl_output::Event::Scale { factor } => {
@@ -409,9 +416,12 @@ mod imp {
                     o.log_y = y;
                 }
                 zxdg_output_v1::Event::LogicalSize { width, height } => {
-                    if width > 0 && height > 0 {
+                    if width > 0 && height > 0 && (o.log_w != width || o.log_h != height) {
                         o.log_w = width;
                         o.log_h = height;
+                        if state.target_output_idx == Some(idx) {
+                            state.size_changed = true;
+                        }
                     }
                 }
                 zxdg_output_v1::Event::Name { name } => {
@@ -554,7 +564,10 @@ mod imp {
                 wl_keyboard::Event::Leave { .. } => {
                     let still_focused = set_wayland_focus(state.monitor, false);
                     state.last_ptr_phys = None;
-                    if !still_focused {
+                    // Always release held keyboard keys when no native Wayland compositor
+                    // surface holds wl_keyboard focus (even if couch mode keeps peer_focused
+                    // true), so dialogs or overlays can never leave a key stuck down.
+                    if !still_focused || !wayland_any_focused() {
                         crate::host::unix::input::clear_keys();
                         push_forwarded(ForwardedInput::ReleaseAll);
                     }

@@ -203,14 +203,13 @@ impl CompositorWindow {
     }
 
     /// Effective resolution scale (`MIN_RENDER_SCALE..=100`) for copy `i` (per-player override
-    /// or global, resolving `RENDER_SCALE_AUTO` against copy `i`'s actual pane dimensions and
-    /// active player count).
+    /// or global, resolving `RENDER_SCALE_AUTO` against copy `i`'s aspect-fitted virtual pane
+    /// dimensions and active player count).
     pub fn pane_render_scale(&self, i: usize) -> u8 {
         let raw = self.pane_render_scales.get(i).copied().flatten().unwrap_or(self.render_scale);
         if raw == peerparty_protocol::session::RENDER_SCALE_AUTO {
-            let told = self.told_panes();
-            if let Some(r) = told.get(i).or_else(|| self.panes.get(i)) {
-                return peerparty_protocol::session::auto_low_power_render_scale_for(r.width, r.height, self.count);
+            if let Some((w, h)) = self.unscaled_virtual_size(i) {
+                return peerparty_protocol::session::auto_low_power_render_scale_for(w, h, self.count);
             }
         }
         peerparty_protocol::session::resolve_render_scale_for(1280, 800, raw, self.count)
@@ -970,20 +969,27 @@ impl CompositorWindow {
         &self.slots
     }
 
-    /// The virtual render size `(width, height)` copy `i` is told for its pane (swapping
-    /// dimensions when rotated 90°/270°, and applying `render_scale` when below 100%).
-    pub fn virtual_size(&self, i: usize) -> Option<(u32, u32)> {
+    /// Unscaled aspect-fitted virtual size `(width, height)` for copy `i` before applying
+    /// `render_scale`.
+    fn unscaled_virtual_size(&self, i: usize) -> Option<(u32, u32)> {
         let pane = self.told_panes().get(i).copied()?;
         let mb = self.pane_bounds(i);
         let slot = self.slots.get(i).copied().unwrap_or_else(|| PaneSlot::new(peerparty_protocol::session::NormRect::FULL));
-        let (w, h) = if self.zoomed && i == self.focus {
+        Some(if self.zoomed && i == self.focus {
             if slot.is_quarter_turn() { (pane.height, pane.width) } else { (pane.width, pane.height) }
         } else if slot.is_quarter_turn() {
             slot.virtual_size_for(pane.width, pane.height, mb.width, mb.height)
         } else {
             slot.aspect.size_for(pane, slot.fit, mb.width, mb.height)
-        };
-        Some(peerparty_protocol::session::scale_dimensions_for(w, h, self.pane_render_scale(i), self.count))
+        })
+    }
+
+    /// The virtual render size `(width, height)` copy `i` is told for its pane (swapping
+    /// dimensions when rotated 90°/270°, and applying `render_scale` when below 100%).
+    pub fn virtual_size(&self, i: usize) -> Option<(u32, u32)> {
+        let (w, h) = self.unscaled_virtual_size(i)?;
+        let raw = self.pane_render_scale_override(i).unwrap_or(self.render_scale);
+        Some(peerparty_protocol::session::scale_dimensions_for(w, h, raw, self.count))
     }
 
     /// Pane `i` on the virtual desktop, as its copy is told it (`told_panes`).

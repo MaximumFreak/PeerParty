@@ -567,8 +567,9 @@ pub fn set_peerparty_allow_desktop_config(raw: &[u8], allow: u32) -> Result<Opti
                         fields.push(VdfEntry { key: "AllowDesktopConfig".into(), value: VdfValue::U32(allow) });
                         changed = true;
                     }
-                    found_appid = Some(appid.unwrap_or_else(|| steam_shortcut_appid(&exe, &appname)));
-                    break;
+                    if found_appid.is_none() {
+                        found_appid = Some(appid.unwrap_or_else(|| steam_shortcut_appid(&exe, &appname)));
+                    }
                 }
             }
             break;
@@ -585,12 +586,22 @@ pub fn set_peerparty_allow_desktop_config(raw: &[u8], allow: u32) -> Result<Opti
 
 /// Ensures every Steam user profile's PeerParty shortcut has `AllowDesktopConfig = 0` so
 /// launching PeerParty via `steam://rungameid/<id>` in Desktop Mode automatically engages
-/// Steam Input's Gamepad Action Set. Returns the 64-bit `rungameid` if registered.
+/// Steam Input's Gamepad Action Set. Returns the 64-bit `rungameid` if registered,
+/// preferring the most recently active Steam user profile on multi-account systems.
 #[cfg(unix)]
 pub fn ensure_peerparty_gamepad_shortcut() -> Option<u64> {
     let steam_root = find_steam_root()?;
+    let mut user_dirs = steam_user_dirs(&steam_root);
+    user_dirs.sort_by_key(|dir| {
+        let cfg = dir.join("config");
+        let mtime = fs::metadata(cfg.join("localconfig.vdf"))
+            .or_else(|_| fs::metadata(cfg.join("shortcuts.vdf")))
+            .and_then(|m| m.modified())
+            .ok();
+        std::cmp::Reverse(mtime)
+    });
     let mut best_appid: Option<u32> = None;
-    for user_dir in steam_user_dirs(&steam_root) {
+    for user_dir in user_dirs {
         let cfg = user_dir.join("config");
         if !cfg.is_dir() {
             continue;
@@ -601,34 +612,32 @@ pub fn ensure_peerparty_gamepad_shortcut() -> Option<u64> {
         if best_appid.is_none() {
             best_appid = Some(appid);
         }
-        if allow_desktop != Some(0) {
-            match set_peerparty_allow_desktop_config(&raw, 0) {
-                Ok(Some((_, updated))) => {
-                    let bak = cfg.join("shortcuts.vdf.peerparty.bak");
-                    if !bak.exists() {
-                        let _ = fs::copy(&vdf_path, &bak);
-                    }
-                    let tmp = unique_tmp_path(&vdf_path);
-                    if fs::write(&tmp, &updated).is_ok() && fs::rename(&tmp, &vdf_path).is_ok() {
-                        crate::launch::shell_note(&format!(
-                            "steamos: updated {} AllowDesktopConfig={allow_desktop:?}->0 (appid={appid})",
-                            vdf_path.display()
-                        ));
-                    } else {
-                        let _ = fs::remove_file(&tmp);
-                        crate::launch::shell_note(&format!(
-                            "steamos: failed writing AllowDesktopConfig=0 to {}",
-                            vdf_path.display()
-                        ));
-                    }
+        match set_peerparty_allow_desktop_config(&raw, 0) {
+            Ok(Some((_, updated))) => {
+                let bak = cfg.join("shortcuts.vdf.peerparty.bak");
+                if !bak.exists() {
+                    let _ = fs::copy(&vdf_path, &bak);
                 }
-                Ok(None) => {}
-                Err(e) => {
+                let tmp = unique_tmp_path(&vdf_path);
+                if fs::write(&tmp, &updated).is_ok() && fs::rename(&tmp, &vdf_path).is_ok() {
                     crate::launch::shell_note(&format!(
-                        "steamos: failed parsing {} for AllowDesktopConfig update: {e}",
+                        "steamos: updated {} AllowDesktopConfig={allow_desktop:?}->0 (appid={appid})",
+                        vdf_path.display()
+                    ));
+                } else {
+                    let _ = fs::remove_file(&tmp);
+                    crate::launch::shell_note(&format!(
+                        "steamos: failed writing AllowDesktopConfig=0 to {}",
                         vdf_path.display()
                     ));
                 }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                crate::launch::shell_note(&format!(
+                    "steamos: failed parsing {} for AllowDesktopConfig update: {e}",
+                    vdf_path.display()
+                ));
             }
         }
     }
