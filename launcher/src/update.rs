@@ -50,6 +50,45 @@ const REPO: &str = "MaximumFreak/PeerParty";
 const API: &str = "https://api.github.com";
 /// Commit SHA embedded by `build.rs` (lowercase hex, or empty when built outside git).
 const BUILD_SHA: &str = env!("PEERPARTY_BUILD_SHA");
+/// Build channel embedded by `build.rs` (`"nightly"` for rolling nightly builds, else `""`).
+const BUILD_CHANNEL: &str = env!("PEERPARTY_BUILD_CHANNEL");
+
+/// True when this binary was built as a rolling Nightly release.
+pub fn is_nightly_build() -> bool {
+    BUILD_CHANNEL == "nightly"
+}
+
+/// Human-readable version for the running build: `nightly (<short-sha>)` on nightly
+/// builds, or `CARGO_PKG_VERSION` (e.g. `1.5.4`) otherwise.
+pub fn current_version() -> String {
+    format_current_version(BUILD_CHANNEL, BUILD_SHA, env!("CARGO_PKG_VERSION"))
+}
+
+/// Prefixed version tag for badges and bug reports: `nightly (<short-sha>)` on nightly
+/// builds, or `v<CARGO_PKG_VERSION>` (e.g. `v1.5.4`) otherwise.
+pub fn current_version_tag() -> String {
+    format_current_version_tag(BUILD_CHANNEL, BUILD_SHA, env!("CARGO_PKG_VERSION"))
+}
+
+fn format_current_version(channel: &str, sha: &str, pkg_ver: &str) -> String {
+    if channel == "nightly" {
+        if sha.len() >= 7 {
+            format!("nightly ({})", &sha[..7])
+        } else {
+            "nightly".to_string()
+        }
+    } else {
+        pkg_ver.to_string()
+    }
+}
+
+fn format_current_version_tag(channel: &str, sha: &str, pkg_ver: &str) -> String {
+    if channel == "nightly" {
+        format_current_version(channel, sha, pkg_ver)
+    } else {
+        format!("v{pkg_ver}")
+    }
+}
 
 /// The release asset that is PeerParty on this platform.
 #[cfg(windows)]
@@ -865,5 +904,15 @@ mod tests {
     #[test]
     fn the_old_exe_sits_beside_the_new_one() {
         assert_eq!(old_path(Path::new(r"C:\x\peerparty.exe")), Path::new(r"C:\x\peerparty.exe.old"));
+    }
+
+    #[test]
+    fn formats_stable_and_nightly_current_versions() {
+        assert_eq!(format_current_version("", "5986f04abcdef", "1.5.4"), "1.5.4");
+        assert_eq!(format_current_version_tag("", "5986f04abcdef", "1.5.4"), "v1.5.4");
+        assert_eq!(format_current_version("nightly", "5986f04abcdef", "1.5.4"), "nightly (5986f04)");
+        assert_eq!(format_current_version_tag("nightly", "5986f04abcdef", "1.5.4"), "nightly (5986f04)");
+        assert_eq!(format_current_version("nightly", "", "1.5.4"), "nightly");
+        assert_eq!(format_current_version_tag("nightly", "", "1.5.4"), "nightly");
     }
 }

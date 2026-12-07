@@ -1096,7 +1096,7 @@ pub fn draw_launching_shell(
                 (None, "Shift+Tab", t!("shell.hint_resume")),
                 (None, "Esc", t!("shell.hint_resume")),
             ];
-            bottom_hint_bar(ui, &hints, Style::Xbox, &format!("PeerParty v{}", env!("CARGO_PKG_VERSION")));
+            bottom_hint_bar(ui, &hints, Style::Xbox, &format!("PeerParty {}", crate::update::current_version_tag()));
         });
 
     (cancelled, chrome_action, titlebar_drag_rect)

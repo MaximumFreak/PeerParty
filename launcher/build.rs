@@ -323,6 +323,12 @@ fn emit_build_sha(root: &Path) {
             .unwrap_or_default()
     });
     println!("cargo:rustc-env=PEERPARTY_BUILD_SHA={sha}");
+    println!("cargo:rerun-if-env-changed=PEERPARTY_BUILD_CHANNEL");
+    let channel = env::var("PEERPARTY_BUILD_CHANNEL")
+        .ok()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    println!("cargo:rustc-env=PEERPARTY_BUILD_CHANNEL={channel}");
 }
 
 /// Optional build-time 256x256 PNG icon export (used by Linux AppImage packaging in CI).

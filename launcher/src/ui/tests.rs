@@ -1259,7 +1259,7 @@ fn bottom_hint_bar_fits_hold_confirm_across_verbose_locales_at_handheld_zoom() {
             let mut shell_shown = 0usize;
             let mut app_shown = 0usize;
             let mut grid_shown = 0usize;
-            let right_ver = format!("PeerParty v{}", env!("CARGO_PKG_VERSION"));
+            let right_ver = format!("PeerParty {}", crate::update::current_version_tag());
             run_test_frame(&ctx, raw, |ui| {
                 egui::Panel::bottom("shell-hold-test")
                     .resizable(false)

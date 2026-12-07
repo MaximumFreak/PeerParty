@@ -328,6 +328,7 @@ jobs:
           )
           $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
           $env:PEERPARTY_HOOK_RUSTFLAGS = $env:CARGO_ENCODED_RUSTFLAGS
+          $env:PEERPARTY_BUILD_CHANNEL = "nightly"
           Remove-Item Env:PEERPARTY_HOOKS -ErrorAction SilentlyContinue
 
           cargo build --profile testexe --locked -p peerparty
@@ -418,6 +419,7 @@ jobs:
       - name: Build Linux / SteamOS binary (testexe profile)
         env:
           PEERPARTY_HOOKS: none
+          PEERPARTY_BUILD_CHANNEL: nightly
           PEERPARTY_ICON_OUT: ${{ github.workspace }}/linux-out/peerparty.png
         run: |
           CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"

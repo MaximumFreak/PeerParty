@@ -365,10 +365,12 @@ impl App {
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width());
             widgets::card_title(ui, Icon::Help, theme::WARN, t!("settings.troubleshoot"), "");
-            widgets::setting(ui, t!("settings.logs"), t!("settings.logs_sub"), |ui| {
-                logs = widgets::button(ui, Some(Icon::Open), t!("settings.logs_open"), Kind::Secondary).clicked();
-            });
-            widgets::divider(ui);
+            if !in_gaming_mode() {
+                widgets::setting(ui, t!("settings.logs"), t!("settings.logs_sub"), |ui| {
+                    logs = widgets::button(ui, Some(Icon::Open), t!("settings.logs_open"), Kind::Secondary).clicked();
+                });
+                widgets::divider(ui);
+            }
             widgets::setting(ui, t!("settings.setup_again"), t!("settings.setup_again_sub"), |ui| {
                 ui.add_enabled_ui(!self.embedded_live_session, |ui| {
                     setup = widgets::button(ui, Some(Icon::Bolt), t!("settings.setup_again_go"), Kind::Secondary).clicked();
@@ -473,12 +475,14 @@ impl App {
                         if r.clicked() {
                             start_upload = true;
                         }
-                        let open_r = widgets::button(ui, Some(Icon::Folder), t!("settings.logs_open"), Kind::Secondary);
-                        if log_count == 0 {
-                            first_focus(&open_r, &mut self.nav.focus_first);
-                        }
-                        if open_r.clicked() {
-                            open_logs = true;
+                        if !in_gaming_mode() {
+                            let open_r = widgets::button(ui, Some(Icon::Folder), t!("settings.logs_open"), Kind::Secondary);
+                            if log_count == 0 {
+                                first_focus(&open_r, &mut self.nav.focus_first);
+                            }
+                            if open_r.clicked() {
+                                open_logs = true;
+                            }
                         }
                     });
                 }
@@ -609,23 +613,29 @@ impl App {
                 ui.vertical(|ui| {
                     ui.label(RichText::new("PeerParty").font(theme::strong(20.0)).color(TEXT));
                     ui.add_space(-6.0);
-                    ui.label(RichText::new(t!("settings.version", version = env!("CARGO_PKG_VERSION"))).color(TEXT2));
+                    ui.label(RichText::new(t!("settings.version", version = crate::update::current_version())).color(TEXT2));
                 });
             });
             ui.add_space(8.0);
             ui.add(egui::Label::new(RichText::new(t!("settings.about_text")).color(TEXT2)).wrap());
-            ui.add_space(8.0);
-            let r = widgets::button(ui, Some(Icon::Folder), t!("settings.data_folder"), Kind::Secondary);
-            first_focus(&r, &mut self.nav.focus_first);
-            data = r.clicked();
+            if !in_gaming_mode() {
+                ui.add_space(8.0);
+                let r = widgets::button(ui, Some(Icon::Folder), t!("settings.data_folder"), Kind::Secondary);
+                first_focus(&r, &mut self.nav.focus_first);
+                data = r.clicked();
+            }
             // A test run's own folder (PEERPARTY_DATA_DIR) has nothing to switch to.
             if crate::portable::mode() != crate::portable::Mode::Named {
                 ui.add_space(4.0);
                 widgets::divider(ui);
                 let was = crate::portable::mode() == crate::portable::Mode::Portable;
                 let mut on = was;
+                let focus = &mut self.nav.focus_first;
                 widgets::setting(ui, t!("settings.portable"), &t!("settings.portable_sub", folder = crate::portable::FOLDER), |ui| {
-                    widgets::switch(ui, &mut on);
+                    let r = widgets::switch(ui, &mut on);
+                    if in_gaming_mode() {
+                        first_focus(&r, focus);
+                    }
                 });
                 if on != was {
                     portable = Some(on);
@@ -662,6 +672,19 @@ impl App {
             Err(SwitchError::InUse(program)) => self.say(t!("settings.portable_in_use", program = program), false),
             Err(SwitchError::Failed(dir, error)) => self.say(t!("settings.portable_failed", folder = dir.display(), error = error), false),
         }
+    }
+}
+
+/// True under SteamOS Gaming Mode (Gamescope), where launching a desktop file manager
+/// steals focus and leaves no easy way back to PeerParty.
+fn in_gaming_mode() -> bool {
+    #[cfg(unix)]
+    {
+        crate::backend::linux::display::in_gamescope()
+    }
+    #[cfg(not(unix))]
+    {
+        false
     }
 }
 

@@ -174,7 +174,7 @@ impl App {
                                 ui.add(egui::Label::new(RichText::new(t!("update.available", version = r.version)).font(theme::strong(17.0)).color(TEXT)).wrap());
                             });
                             ui.add_space(4.0);
-                            ui.label(RichText::new(format!("v{} -> {}", env!("CARGO_PKG_VERSION"), r.version)).size(12.5).color(TEXT3));
+                            ui.label(RichText::new(format!("{} -> {}", update::current_version_tag(), r.version)).size(12.5).color(TEXT3));
                             ui.add_space(10.0);
                             ui.add(egui::Label::new(RichText::new(t!("update.available_sub")).size(13.0).color(TEXT2)).wrap());
                             ui.add_space(18.0);
@@ -301,8 +301,11 @@ impl App {
             ui.set_width(ui.available_width());
             widgets::card_title(ui, Icon::Refresh, theme::ACCENT, t!("update.title"), t!("update.sub"));
             let on = &mut self.settings.check_updates;
+            let focus = &mut self.nav.focus_first;
             widgets::setting(ui, t!("update.auto"), t!("update.auto_sub"), |ui| {
-                toggled = widgets::switch(ui, on).changed();
+                let r = widgets::switch(ui, on);
+                super::first_focus(&r, focus);
+                toggled = r.changed();
             });
             let restarting = matches!(status, Some(Status::Restarting));
             let channels = [
@@ -340,7 +343,7 @@ impl App {
             match &status {
                 None | Some(Status::UpToDate) | Some(Status::Failed(_)) => {
                     match &status {
-                        Some(Status::UpToDate) => status_row(ui, Some(theme::GOOD), &t!("update.up_to_date", version = env!("CARGO_PKG_VERSION")), TEXT),
+                        Some(Status::UpToDate) => status_row(ui, Some(theme::GOOD), &t!("update.up_to_date", version = update::current_version()), TEXT),
                         Some(Status::Failed(why)) => widgets::note(ui, Icon::Warning, theme::WARN, why),
                         _ => status_row(ui, None, t!("update.never"), TEXT2),
                     }
