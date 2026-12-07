@@ -1026,6 +1026,7 @@ fn log_failure(log_dir: &Path, exe: &Path, e: LaunchError) -> LaunchError {
         option_env!("PEERPARTY_DESCRIBE").unwrap_or("no git"),
         exe.display()
     );
+    let text = peerparty_core::redact::log_line(&text);
     use std::io::Write;
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
         let _ = f.write_all(text.as_bytes());
@@ -1450,11 +1451,13 @@ pub fn log_exit(log_dir: &Path, exe: &Path, pid: u32, line: &str) {
         .lines()
         .filter_map(|l| l.split_once("] gap: ").map(|(_, g)| g.to_string()))
         .collect();
+    let line = peerparty_core::redact::log_line(line);
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
         let _ = write!(f, "[launcher {clock}] {line}\r\n");
         if !gaps.is_empty() {
             let _ = write!(f, "[launcher {clock}] peerparty didn't answer {} kind(s) of call this run:\r\n", gaps.len());
             for g in &gaps {
+                let g = peerparty_core::redact::log_line(g);
                 let _ = write!(f, "[launcher {clock}]   gap: {g}\r\n");
             }
         }
@@ -1495,6 +1498,7 @@ pub fn shell_note(line: &str) {
     });
     let Some(path) = path.as_ref() else { return };
     let [_, _, _, hour, minute, second] = platform::local_time();
+    let line = peerparty_core::redact::log_line(line);
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(path) {
         let _ = write!(f, "[shell {hour:02}:{minute:02}:{second:02}] {line}\r\n");
     }
@@ -1508,6 +1512,7 @@ pub fn note(pid: u32, line: &str) {
     let dir = LOG_DIR.read().ok().and_then(|g| g.clone());
     let Some(path) = dir.and_then(|d| find_log(&d, pid)) else { return };
     let [_, _, _, hour, minute, second] = platform::local_time();
+    let line = peerparty_core::redact::log_line(line);
     if let Ok(mut f) = fs::OpenOptions::new().append(true).open(&path) {
         let _ = write!(f, "[launcher {hour:02}:{minute:02}:{second:02}] {line}\r\n");
     }
@@ -1855,6 +1860,42 @@ mod tests {
         assert!(name.starts_with("Made Up-") && name.ends_with("-launcher.log"), "{name}");
         let text = fs::read_to_string(&logs[0]).unwrap();
         assert!(text.contains("didn't start: SuspendThread failed [inject]"), "{text}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn launcher_logs_redact_usernames_in_paths() {
+        let dir = env::temp_dir().join(format!("peerparty-redact-log-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let exe = if cfg!(windows) { Path::new(r"C:\Users\Robin\Games\MadeUp.exe") } else { Path::new("/home/robin/Games/MadeUp.exe") };
+        let _ = log_failure(&dir, exe, LaunchError::Inject(r"missing C:\Users\Robin\AppData\Local\peerparty\hook.dll".into()));
+        let failure_log = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.to_string_lossy().ends_with("-launcher.log"))
+            .unwrap();
+        let text = fs::read_to_string(&failure_log).unwrap();
+        assert!(!text.contains("Robin") && !text.contains("robin"), "username leaked in launcher failure log: {text}");
+        if cfg!(windows) {
+            assert!(text.contains(r"C:\Users\<user>\Games\MadeUp.exe"), "{text}");
+        } else {
+            assert!(text.contains("/home/<user>/Games/MadeUp.exe"), "{text}");
+        }
+        assert!(text.contains(r"C:\Users\<user>\AppData\Local\peerparty\hook.dll"), "{text}");
+
+        log_exit(&dir, exe, 7777, r"C:\Users\Robin\starter.exe ended; game went on in /home/alex/game");
+        let exit_log = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.to_string_lossy().ends_with("-7777.log"))
+            .unwrap();
+        let exit_text = fs::read_to_string(&exit_log).unwrap();
+        assert!(!exit_text.contains("Robin") && !exit_text.contains("alex"), "username leaked in exit log: {exit_text}");
+        assert!(exit_text.contains(r"C:\Users\<user>\starter.exe"), "{exit_text}");
+        assert!(exit_text.contains("/home/<user>/game"), "{exit_text}");
         let _ = fs::remove_dir_all(&dir);
     }
 

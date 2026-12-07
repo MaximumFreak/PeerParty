@@ -73,8 +73,10 @@ pub fn line(args: fmt::Arguments) {
         return;
     }
     let ms = log.start.elapsed().as_millis();
+    let body = format!("{args}");
+    let body = peerparty_core::redact::log_line(&body);
     let mut text = format!(
-        "[{:>4}.{:03} t{:<5}] {args}\r\n",
+        "[{:>4}.{:03} t{:<5}] {body}\r\n",
         ms / 1000,
         ms % 1000,
         unsafe { GetCurrentThreadId() }
