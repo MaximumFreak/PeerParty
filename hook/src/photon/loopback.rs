@@ -971,7 +971,7 @@ fn join_game_and_join_random_match_same_app_id_across_app_versions() {
     mb.ok(op::AUTHENTICATE, vec![(key::TOKEN, Value::Str(tok_b.clone()))]);
     mb.ok(op::JOIN_LOBBY, vec![]);
     let dup = mb.request(op::CREATE_GAME, vec![(key::GAME_ID, Value::Str("CODE42".into()))]);
-    assert_eq!(dup.return_code, err::GAME_ID_ALREADY_EXISTS);
+    assert_eq!(dup.ret, err::GAME_ID_ALREADY_EXISTS);
     let jr = mb.ok(op::JOIN_GAME, vec![(key::GAME_ID, Value::Str("CODE42".into()))]);
     let gs_b = addr(&str_param(&jr, key::ADDRESS));
     let mut gb = Client::connect("GB", gs_b, Proto::V18, None);
@@ -979,7 +979,7 @@ fn join_game_and_join_random_match_same_app_id_across_app_versions() {
     let joined = gb.ok(op::JOIN_GAME, vec![(key::GAME_ID, Value::Str("CODE42".into()))]);
     assert_eq!(param(&joined.params, key::ACTOR_NR), Some(&Value::Int(2)));
 
-    // A third client with another app_version under the same app_id finds and joins "CODE42" via JOIN_RANDOM.
+    // A third client with another app_version under the same app_id finds and joins "CODE42" via JOIN_RANDOM_GAME.
     let mut c = Client::connect("C", ns, Proto::V18, None);
     let r = c.ok(
         op::AUTHENTICATE,
@@ -994,7 +994,7 @@ fn join_game_and_join_random_match_same_app_id_across_app_versions() {
     let mut mc = Client::connect("MC", master_c, Proto::V18, None);
     mc.ok(op::AUTHENTICATE, vec![(key::TOKEN, Value::Str(tok_c.clone()))]);
     mc.ok(op::JOIN_LOBBY, vec![]);
-    let rr = mc.ok(op::JOIN_RANDOM, vec![]);
+    let rr = mc.ok(op::JOIN_RANDOM_GAME, vec![]);
     assert_eq!(str_param(&rr, key::GAME_ID), "CODE42");
     let gs_c = addr(&str_param(&rr, key::ADDRESS));
     let mut gc = Client::connect("GC", gs_c, Proto::V18, None);
@@ -1018,9 +1018,9 @@ fn join_game_and_join_random_match_same_app_id_across_app_versions() {
     md.ok(op::AUTHENTICATE, vec![(key::TOKEN, Value::Str(tok_d))]);
     md.ok(op::JOIN_LOBBY, vec![]);
     let miss_join = md.request(op::JOIN_GAME, vec![(key::GAME_ID, Value::Str("CODE42".into()))]);
-    assert_eq!(miss_join.return_code, err::GAME_DOES_NOT_EXIST);
-    let miss_rand = md.request(op::JOIN_RANDOM, vec![]);
-    assert_eq!(miss_rand.return_code, err::NO_RANDOM_MATCH);
+    assert_eq!(miss_join.ret, err::GAME_DOES_NOT_EXIST);
+    let miss_rand = md.request(op::JOIN_RANDOM_GAME, vec![]);
+    assert_eq!(miss_rand.ret, err::NO_RANDOM_MATCH);
 
     host.stop();
 }
