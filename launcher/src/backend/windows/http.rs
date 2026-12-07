@@ -1,5 +1,5 @@
-//! HTTPS GET and file downloads over WinHTTP (Windows' own client: its proxy
-//! settings, its certificate checks), for GitHub's API and release assets (update.rs).
+//! HTTPS GET, POST, and file downloads over WinHTTP (Windows' own client: its proxy
+//! settings, its certificate checks), for GitHub's API and release assets.
 
 use std::ffi::c_void;
 use std::io::Write;
@@ -156,5 +156,68 @@ pub fn download_to_file(
         }
         writer.flush().map_err(|e| format!("flush: {e}"))?;
         Ok(downloaded)
+    }
+}
+
+pub fn post(url: &str, headers: &[(&str, &str)], body: &[u8], max: usize) -> Result<Vec<u8>, String> {
+    let rest = url.strip_prefix("https://").ok_or("only https")?;
+    let (host, path) = match rest.split_once('/') {
+        Some((h, p)) => (h, format!("/{p}")),
+        None => (rest, "/".to_string()),
+    };
+    let mut hdr_text = String::new();
+    for (k, v) in headers {
+        if k.contains(['\r', '\n']) || v.contains(['\r', '\n']) {
+            return Err("invalid header".into());
+        }
+        hdr_text.push_str(k);
+        hdr_text.push_str(": ");
+        hdr_text.push_str(v);
+        hdr_text.push_str("\r\n");
+    }
+    hdr_text.push_str("Cache-Control: no-cache\r\n");
+    let body_len = u32::try_from(body.len()).map_err(|_| "request body too large".to_string())?;
+    unsafe {
+        let agent = w(&format!("PeerParty/{}", env!("CARGO_PKG_VERSION")));
+        let session = H(WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, std::ptr::null(), std::ptr::null(), 0));
+        if session.0.is_null() {
+            return Err(err("WinHttpOpen"));
+        }
+        WinHttpSetTimeouts(session.0, 10_000, 10_000, 15_000, 15_000);
+        let conn = H(WinHttpConnect(session.0, w(host).as_ptr(), INTERNET_DEFAULT_HTTPS_PORT as u16, 0));
+        if conn.0.is_null() {
+            return Err(err("WinHttpConnect"));
+        }
+        let req = H(WinHttpOpenRequest(conn.0, w("POST").as_ptr(), w(&path).as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), WINHTTP_FLAG_SECURE));
+        if req.0.is_null() {
+            return Err(err("WinHttpOpenRequest"));
+        }
+        let hdrs = w(&hdr_text);
+        let body_ptr = if body.is_empty() { std::ptr::null() } else { body.as_ptr().cast() };
+        if WinHttpSendRequest(req.0, hdrs.as_ptr(), u32::MAX, body_ptr, body_len, body_len, 0) == 0 || WinHttpReceiveResponse(req.0, std::ptr::null_mut()) == 0 {
+            return Err(err("the request failed"));
+        }
+        let mut code = 0u32;
+        let mut len = 4u32;
+        WinHttpQueryHeaders(req.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, std::ptr::null(), (&mut code as *mut u32).cast(), &mut len, std::ptr::null_mut());
+        if !(200..300).contains(&code) {
+            return Err(format!("HTTP {code}"));
+        }
+        let mut out = Vec::new();
+        let mut buf = vec![0u8; 16 * 1024];
+        loop {
+            let mut n = 0u32;
+            if WinHttpReadData(req.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut n) == 0 {
+                return Err(err("reading the answer"));
+            }
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..n as usize]);
+            if out.len() > max {
+                return Err("the answer is too long".into());
+            }
+        }
+        Ok(out)
     }
 }
