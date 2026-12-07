@@ -237,6 +237,8 @@ impl SessionHost {
             c.wait_for_present_since(0, before, Duration::from_millis(150));
             #[cfg(windows)]
             crate::ui::shell_win::finish_session_morph_transition(c.hwnd() as windows_sys::Win32::Foundation::HWND);
+            #[cfg(unix)]
+            crate::backend::linux::handoff::signal_curtain_dismiss();
         }
         #[cfg(windows)]
         crate::launch::shell_note(&format!(

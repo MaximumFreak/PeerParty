@@ -74,6 +74,8 @@ mod vkblit;
 mod vkblit_shaders;
 #[cfg(any(unix, test))]
 mod wayland;
+#[cfg(any(unix, test))]
+pub(crate) mod wayland_curtain;
 #[cfg(unix)]
 mod x11;
 #[cfg(unix)]

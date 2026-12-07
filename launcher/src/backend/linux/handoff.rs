@@ -40,6 +40,28 @@ pub const DEFAULT_TTL_SECS: u64 = 180;
 pub const TICKET_FILENAME: &str = "multidisplay-handoff.json";
 /// Hidden autostart desktop file written under `$XDG_CONFIG_HOME/autostart`.
 pub const AUTOSTART_FILENAME: &str = "peerparty-handoff.desktop";
+/// Transient tmpfs sentinel under `$XDG_RUNTIME_DIR` that activates Bare KWin Appliance mode
+/// for a single multi-display handoff session (auto-clears on reboot or `ExecStopPost`).
+pub const APPLIANCE_SENTINEL_FILENAME: &str = "peerparty-handoff.active";
+/// Transient tmpfs signal file touched by the child session once Frame 0 is presented,
+/// telling the parent handoff process to dismiss the native Wayland Launching Curtain.
+pub const CURTAIN_DISMISS_FILENAME: &str = "peerparty-curtain-dismiss";
+/// Runtime systemd drop-in filename written under `$XDG_RUNTIME_DIR/systemd/user/<unit>.d/`.
+pub const APPLIANCE_DROPIN_NAME: &str = "99-peerparty-handoff.conf";
+/// Transient runtime systemd user service that launches `--resume-handoff` right after KWin.
+pub const APPLIANCE_SERVICE_NAME: &str = "peerparty-handoff.service";
+/// Plasma desktop chrome units skipped via `ConditionPathExists=!%t/peerparty-handoff.active`
+/// during an automated multi-display appliance handoff (never failing parent targets).
+pub const APPLIANCE_SUPPRESSED_UNITS: &[&str] = &[
+    "plasma-plasmashell.service",
+    "plasma-ksplash.service",
+    "plasma-kscreen-osd.service",
+];
+/// Plasma user targets that pull in `peerparty-handoff.service` as soon as KWin is up.
+pub const APPLIANCE_TARGET_WANTS: &[&str] = &[
+    "plasma-core.target.wants",
+    "plasma-workspace-wayland.target.wants",
+];
 
 /// Physical DRM display connector targeted by a multi-display handoff.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,8 +203,130 @@ pub fn autostart_desktop_content(exe: &Path) -> String {
          Exec={exec_bin} --resume-handoff\n\
          Terminal=false\n\
          NoDisplay=true\n\
-         X-KDE-autostart-phase=2\n"
+         X-KDE-autostart-phase=0\n"
     )
+}
+
+/// Formats `exe --resume-handoff` for a systemd `ExecStart=` directive (`%` escaped as `%%`,
+/// quoted when the path contains whitespace or special characters).
+pub fn systemd_exec_start(exe: &Path) -> String {
+    let raw = exe.to_string_lossy();
+    let escaped_pct = raw.replace('%', "%%");
+    let needs_quote = escaped_pct.is_empty()
+        || escaped_pct
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | ';'));
+    let exec_bin = if needs_quote {
+        let mut out = String::with_capacity(escaped_pct.len() + 2);
+        out.push('"');
+        for c in escaped_pct.chars() {
+            if matches!(c, '"' | '\\') {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+        out.push('"');
+        out
+    } else {
+        escaped_pct
+    };
+    format!("{exec_bin} --resume-handoff")
+}
+
+/// Drop-in content that cleanly skips a Plasma desktop chrome unit while PeerParty's
+/// tmpfs handoff sentinel exists (using `ConditionPathExists=!` so parent targets never fail).
+pub fn appliance_dropin_content() -> String {
+    format!("[Unit]\nConditionPathExists=!%t/{APPLIANCE_SENTINEL_FILENAME}\n")
+}
+
+/// Transient systemd user unit that runs `--resume-handoff` immediately after KWin starts.
+pub fn appliance_service_content(exe: &Path) -> String {
+    let exec = systemd_exec_start(exe);
+    format!(
+        "[Unit]\n\
+         Description=PeerParty Multi-Display Appliance Handoff\n\
+         After=plasma-kwin_wayland.service\n\
+         PartOf=graphical-session.target\n\
+         ConditionPathExists=%t/{APPLIANCE_SENTINEL_FILENAME}\n\
+         \n\
+         [Service]\n\
+         Type=oneshot\n\
+         ExecStart={exec}\n\
+         ExecStopPost=-/bin/rm -f %t/{APPLIANCE_SENTINEL_FILENAME}\n"
+    )
+}
+
+/// Installs transient tmpfs runtime drop-ins and `peerparty-handoff.service` under
+/// `runtime_dir` (`$XDG_RUNTIME_DIR`). Returns the list of written paths for diagnostic
+/// logging. Never writes outside `runtime_dir` and auto-clears on reboot.
+pub fn install_appliance_runtime(runtime_dir: &Path, exe: &Path, extra_suppressed: &[&str]) -> Result<Vec<PathBuf>, String> {
+    let mut created = Vec::new();
+    let sentinel = runtime_dir.join(APPLIANCE_SENTINEL_FILENAME);
+    fs::write(&sentinel, format!("pid={}\n", std::process::id()))
+        .map_err(|e| format!("{}: {e}", sentinel.display()))?;
+    created.push(sentinel);
+    let _ = fs::remove_file(runtime_dir.join(CURTAIN_DISMISS_FILENAME));
+
+    let sd_user = runtime_dir.join("systemd").join("user");
+    fs::create_dir_all(&sd_user).map_err(|e| format!("{}: {e}", sd_user.display()))?;
+
+    let dropin_body = appliance_dropin_content();
+    for unit in APPLIANCE_SUPPRESSED_UNITS.iter().chain(extra_suppressed.iter()) {
+        let dir = sd_user.join(format!("{unit}.d"));
+        fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let conf = dir.join(APPLIANCE_DROPIN_NAME);
+        fs::write(&conf, &dropin_body).map_err(|e| format!("{}: {e}", conf.display()))?;
+        created.push(conf);
+    }
+
+    let svc = sd_user.join(APPLIANCE_SERVICE_NAME);
+    fs::write(&svc, appliance_service_content(exe)).map_err(|e| format!("{}: {e}", svc.display()))?;
+    created.push(svc);
+
+    for wants in APPLIANCE_TARGET_WANTS {
+        let wdir = sd_user.join(wants);
+        fs::create_dir_all(&wdir).map_err(|e| format!("{}: {e}", wdir.display()))?;
+        let link = wdir.join(APPLIANCE_SERVICE_NAME);
+        let _ = fs::remove_file(&link);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(format!("../{APPLIANCE_SERVICE_NAME}"), &link)
+                .map_err(|e| format!("{}: {e}", link.display()))?;
+        }
+        #[cfg(not(unix))]
+        {
+            fs::write(&link, format!("../{APPLIANCE_SERVICE_NAME}\n"))
+                .map_err(|e| format!("{}: {e}", link.display()))?;
+        }
+        created.push(link);
+    }
+    Ok(created)
+}
+
+/// Removes the transient `peerparty-handoff.service` and its `.wants/` links so it cannot
+/// re-trigger while the handoff session is running.
+pub fn remove_appliance_service(runtime_dir: &Path) {
+    let sd_user = runtime_dir.join("systemd").join("user");
+    for wants in APPLIANCE_TARGET_WANTS {
+        let wdir = sd_user.join(wants);
+        let _ = fs::remove_file(wdir.join(APPLIANCE_SERVICE_NAME));
+        let _ = fs::remove_dir(&wdir);
+    }
+    let _ = fs::remove_file(sd_user.join(APPLIANCE_SERVICE_NAME));
+}
+
+/// Removes all transient Bare KWin Appliance tmpfs files under `runtime_dir` (sentinel,
+/// curtain dismiss signal, unit drop-ins, and `peerparty-handoff.service`).
+pub fn cleanup_appliance_runtime(runtime_dir: &Path, extra_suppressed: &[&str]) {
+    let _ = fs::remove_file(runtime_dir.join(APPLIANCE_SENTINEL_FILENAME));
+    let _ = fs::remove_file(runtime_dir.join(CURTAIN_DISMISS_FILENAME));
+    remove_appliance_service(runtime_dir);
+    let sd_user = runtime_dir.join("systemd").join("user");
+    for unit in APPLIANCE_SUPPRESSED_UNITS.iter().chain(extra_suppressed.iter()) {
+        let dir = sd_user.join(format!("{unit}.d"));
+        let _ = fs::remove_file(dir.join(APPLIANCE_DROPIN_NAME));
+        let _ = fs::remove_dir(&dir);
+    }
 }
 
 /// Resolves the executable path written into the autostart entry: prefers `$APPIMAGE` when
@@ -274,6 +418,32 @@ pub fn autostart_path() -> Option<PathBuf> {
     super::xdg_dir("XDG_CONFIG_HOME", ".config").map(|c| c.join("autostart").join(AUTOSTART_FILENAME))
 }
 
+/// Resolves the user's tmpfs runtime directory (`$XDG_RUNTIME_DIR`, or `/run/user/<euid>`).
+#[cfg(unix)]
+pub fn runtime_dir() -> Option<PathBuf> {
+    if let Some(v) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(v));
+    }
+    let uid = unsafe { libc::geteuid() };
+    let p = PathBuf::from(format!("/run/user/{uid}"));
+    p.is_dir().then_some(p)
+}
+
+/// Signals the parent `--resume-handoff` process to dismiss its native Wayland Launching
+/// Curtain now that the session compositor has presented Frame 0. No-op outside an active
+/// SteamOS multi-display appliance handoff.
+pub fn signal_curtain_dismiss() {
+    #[cfg(unix)]
+    if let Some(rt) = runtime_dir()
+        && rt.join(APPLIANCE_SENTINEL_FILENAME).exists()
+    {
+        let dismiss = rt.join(CURTAIN_DISMISS_FILENAME);
+        if fs::write(&dismiss, b"ready\n").is_ok() {
+            crate::launch::shell_note(&format!("curtain: signaled session-ready ({})", dismiss.display()));
+        }
+    }
+}
+
 /// Searches `$PATH` and standard SteamOS paths for an executable named `name`.
 #[cfg(unix)]
 fn find_executable(name: &str) -> Option<PathBuf> {
@@ -314,40 +484,77 @@ fn handoff_log(msg: &str) {
     crate::launch::shell_note(msg);
 }
 
-/// Best-effort `systemctl --user daemon-reload` so `systemd-xdg-autostart-generator` picks
-/// up (or unloads) `~/.config/autostart/peerparty-handoff.desktop` while `systemd --user`
-/// stays alive across the Gaming Mode <-> Plasma session transition.
+/// Runs `systemctl --user daemon-reload` and logs its exit status so `systemd --user`
+/// picks up (or unloads) tmpfs runtime drop-ins, `peerparty-handoff.service`, and XDG
+/// autostart entries while staying alive across Gaming Mode <-> Plasma transitions.
 #[cfg(unix)]
-fn reload_systemd_user() {
+fn reload_systemd_user(context: &str) {
+    let Some(systemctl) = find_executable("systemctl") else {
+        handoff_log(&format!("handoff[{context}]: systemctl not found; skipped daemon-reload"));
+        return;
+    };
+    match std::process::Command::new(&systemctl)
+        .args(["--user", "daemon-reload"])
+        .stdin(std::process::Stdio::null())
+        .output()
+    {
+        Ok(out) => {
+            let err = String::from_utf8_lossy(&out.stderr);
+            let detail = err.trim();
+            if detail.is_empty() {
+                handoff_log(&format!("handoff[{context}]: systemctl --user daemon-reload -> {}", out.status));
+            } else {
+                handoff_log(&format!("handoff[{context}]: systemctl --user daemon-reload -> {} ({detail})", out.status));
+            }
+        }
+        Err(e) => handoff_log(&format!("handoff[{context}]: systemctl --user daemon-reload error: {e}")),
+    }
+}
+
+/// Logs `systemctl --user is-active` states for key Plasma/Steam units for field diagnostics.
+#[cfg(unix)]
+fn log_systemd_unit_states(context: &str, units: &[&str]) {
+    let Some(systemctl) = find_executable("systemctl") else { return };
+    let mut parts = Vec::with_capacity(units.len());
+    for &unit in units {
+        let state = std::process::Command::new(&systemctl)
+            .args(["--user", "is-active", unit])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map(|o| {
+                let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                if s.is_empty() { format!("exit({})", o.status) } else { s }
+            })
+            .unwrap_or_else(|_| "err".into());
+        parts.push(format!("{unit}={state}"));
+    }
+    handoff_log(&format!("handoff[{context}]: units: {}", parts.join(", ")));
+}
+
+/// Best-effort unmask of legacy runtime `plasma-kscreen-osd.service` masks from earlier
+/// versions, plus optional recovery start of `plasma-plasmashell.service` if returning to
+/// Gaming Mode fails so the user is never stranded on a bare KWin desktop.
+#[cfg(unix)]
+fn unmask_legacy_kscreen_osd() {
     let Some(systemctl) = find_executable("systemctl") else { return };
     let _ = std::process::Command::new(&systemctl)
-        .args(["--user", "daemon-reload"])
+        .args(["--user", "unmask", "--runtime", "plasma-kscreen-osd.service"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status();
 }
 
-/// Temporarily suppresses (or restores) KDE Plasma's `plasma-kscreen-osd.service` popup
-/// during an automated multi-display handoff using a runtime-only mask (`/run/user/...`,
-/// automatically cleared on logout/reboot and never touching persistent KDE settings).
 #[cfg(unix)]
-fn set_kscreen_osd_suppressed(suppress: bool) {
+fn restore_plasmashell_fallback() {
     let Some(systemctl) = find_executable("systemctl") else { return };
-    let run = |args: &[&str]| {
-        let _ = std::process::Command::new(&systemctl)
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-    };
-    if suppress {
-        run(&["--user", "mask", "--runtime", "plasma-kscreen-osd.service"]);
-        run(&["--user", "stop", "plasma-kscreen-osd.service"]);
-    } else {
-        run(&["--user", "unmask", "--runtime", "plasma-kscreen-osd.service"]);
-    }
+    handoff_log("handoff: restoring plasma-plasmashell.service so desktop stays usable");
+    let _ = std::process::Command::new(&systemctl)
+        .args(["--user", "start", "plasma-plasmashell.service"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
 }
 
 /// Executes the preferred SteamOS session switcher (`steamosctl` first, falling back to
@@ -413,8 +620,21 @@ pub fn initiate_handoff(game_name: &str, args: Vec<String>) -> Result<(), String
     let a_path = autostart_path().ok_or_else(|| "HOME / XDG_CONFIG_HOME is not set".to_string())?;
     let ticket = HandoffTicket::new(game_name.to_string(), args, connectors, now_unix_secs());
     write_handoff_files(&ticket, &t_path, &a_path, &exe)?;
-    set_kscreen_osd_suppressed(true);
-    reload_systemd_user();
+    let rt_dir = runtime_dir();
+    if let Some(rt) = rt_dir.as_deref() {
+        match install_appliance_runtime(rt, &exe, &[]) {
+            Ok(paths) => {
+                let list: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+                handoff_log(&format!("handoff: installed Bare KWin Appliance tmpfs files ({}): {}", list.len(), list.join(", ")));
+            }
+            Err(e) => {
+                handoff_log(&format!("handoff: tmpfs appliance setup failed ({e}); continuing with XDG autostart fallback"));
+            }
+        }
+    } else {
+        handoff_log("handoff: XDG_RUNTIME_DIR unavailable; continuing with XDG autostart fallback");
+    }
+    reload_systemd_user("initiate");
 
     handoff_log(&format!(
         "handoff: switching to multi-display session for {:?} across {} displays (exe={})",
@@ -425,38 +645,52 @@ pub fn initiate_handoff(game_name: &str, args: Vec<String>) -> Result<(), String
     if let Err(e) = switch_session(true) {
         let _ = fs::remove_file(&a_path);
         let _ = fs::remove_file(&t_path);
-        set_kscreen_osd_suppressed(false);
-        reload_systemd_user();
+        if let Some(rt) = rt_dir.as_deref() {
+            cleanup_appliance_runtime(rt, &[]);
+        }
+        reload_systemd_user("initiate-rollback");
         return Err(e);
     }
     Ok(())
 }
 
-/// Entrypoint for `peerparty --resume-handoff` invoked by Plasma autostart:
-/// 1. Immediately deletes the autostart entry and consumes the ticket (crash-safe).
-/// 2. Extends all requested physical displays via `kscreen-doctor` (if available).
-/// 3. Runs the split-screen session with `PEERPARTY_COUCH=1`.
-/// 4. Returns seamlessly to SteamOS Gaming Mode on exit.
+/// Entrypoint for `peerparty --resume-handoff` invoked by `peerparty-handoff.service`
+/// (or Plasma XDG autostart fallback):
+/// 1. Immediately deletes the autostart entry, transient service, and consumes the ticket.
+/// 2. Immediately raises the native Wayland Launching Curtain over every output.
+/// 3. Extends all requested physical displays via `kscreen-doctor` behind the curtain.
+/// 4. Runs the split-screen session with `PEERPARTY_COUCH=1` (curtain dismisses once Frame 0 paints).
+/// 5. Cleans up tmpfs Bare KWin Appliance drop-ins and returns seamlessly to Gaming Mode.
 #[cfg(unix)]
 pub fn run_resume_handoff() -> std::process::ExitCode {
     use std::process::{Command, ExitCode, Stdio};
     use std::time::{Duration, Instant};
 
+    let rt_dir = runtime_dir();
     let t_path = ticket_path();
     let a_path = autostart_path().unwrap_or_else(|| PathBuf::from("/tmp/peerparty-handoff.desktop"));
     let Some(ticket) = consume_handoff_files(&t_path, &a_path, now_unix_secs()) else {
         handoff_log("handoff: no valid pending multi-display handoff ticket; exiting");
         return ExitCode::SUCCESS;
     };
-    reload_systemd_user();
-    // RAII guard: always unmasks plasma-kscreen-osd.service on every exit path.
-    struct KscreenOsdGuard;
-    impl Drop for KscreenOsdGuard {
+    if let Some(rt) = rt_dir.as_deref() {
+        remove_appliance_service(rt);
+        let _ = fs::remove_file(rt.join(CURTAIN_DISMISS_FILENAME));
+    }
+
+    // RAII guard: always removes tmpfs Bare KWin Appliance sentinel/drop-ins and reloads
+    // systemd --user on every exit path (including errors or panics).
+    struct ApplianceGuard(Option<PathBuf>);
+    impl Drop for ApplianceGuard {
         fn drop(&mut self) {
-            set_kscreen_osd_suppressed(false);
+            if let Some(rt) = self.0.as_deref() {
+                cleanup_appliance_runtime(rt, &[]);
+            }
+            unmask_legacy_kscreen_osd();
+            reload_systemd_user("cleanup");
         }
     }
-    let _osd_guard = KscreenOsdGuard;
+    let appliance_guard = ApplianceGuard(rt_dir.clone());
 
     let xdg_desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
     let session_type = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
@@ -468,6 +702,16 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
         "handoff: resuming {:?} (desktop={xdg_desktop:?} session={session_type:?} wl={wl_disp:?} x11={x_disp:?} gs_env={gs_disp:?} in_gs={in_gs})",
         ticket.game_name
     ));
+    log_systemd_unit_states(
+        "resume",
+        &[
+            "plasma-kwin_wayland.service",
+            "plasma-plasmashell.service",
+            "plasma-ksplash.service",
+            "plasma-kscreen-osd.service",
+            "app-steam@autostart.service",
+        ],
+    );
 
     if in_gs {
         handoff_log("handoff: still inside Gamescope; aborting handoff to avoid loop");
@@ -478,14 +722,13 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
     // display probes, kscreen-doctor, or the child session (single-threaded here).
     unsafe { std::env::remove_var("GAMESCOPE_WAYLAND_DISPLAY") };
 
-    // If Plasma autostart ran before WAYLAND_DISPLAY / DISPLAY was exported, probe live
-    // Wayland and X11 sockets briefly and set the discovered variable on this process so
-    // kscreen-doctor, enumerate_monitors(), and the child session all share it.
+    // If launched right after KWin before WAYLAND_DISPLAY / DISPLAY was exported into our
+    // unit environment, probe live Wayland and X11 sockets briefly and export them so the
+    // curtain, kscreen-doctor, enumerate_monitors(), and the child session all share them.
     if wl_disp.is_empty() && x_disp.is_empty() {
-        let rt = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
         let wait_start = Instant::now();
         while wait_start.elapsed() < Duration::from_secs(6) {
-            let found_wl = rt.as_deref().and_then(|dir| {
+            let found_wl = rt_dir.as_deref().and_then(|dir| {
                 fs::read_dir(dir).ok()?.flatten().find_map(|e| {
                     let name = e.file_name().to_string_lossy().into_owned();
                     (name.starts_with("wayland-")
@@ -495,7 +738,7 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
                 })
             });
             if let Some(wl) = found_wl {
-                handoff_log(&format!("handoff: discovered live Wayland socket {wl:?}"));
+                handoff_log(&format!("handoff: discovered live Wayland socket {wl:?} in {}ms", wait_start.elapsed().as_millis()));
                 unsafe { std::env::set_var("WAYLAND_DISPLAY", &wl) };
                 break;
             }
@@ -510,54 +753,86 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
                 })
             });
             if let Some(x11) = found_x11 {
-                handoff_log(&format!("handoff: discovered live X11 display {x11:?}"));
+                handoff_log(&format!("handoff: discovered live X11 display {x11:?} in {}ms", wait_start.elapsed().as_millis()));
                 unsafe { std::env::set_var("DISPLAY", &x11) };
                 break;
             }
-            std::thread::sleep(Duration::from_millis(200));
+            std::thread::sleep(Duration::from_millis(100));
         }
     }
 
-    // Dismiss/suppress KScreen's multi-monitor OSD popup before applying layout.
-    set_kscreen_osd_suppressed(true);
+    // Raise the native Wayland Launching Curtain IMMEDIATELY before kscreen-doctor touches
+    // outputs so the screen stays dark and branded from frame 0 through mode-setting.
+    let dismiss_path = rt_dir.as_deref().map(|rt| rt.join(CURTAIN_DISMISS_FILENAME));
+    let mut launch_curtain = crate::host::wayland_curtain::WaylandCurtain::start(
+        dismiss_path,
+        Duration::from_secs(15),
+        "launch",
+    );
+    handoff_log(&format!("handoff: launch curtain active={}", launch_curtain.is_some()));
 
-    // Automatically enable and extend the physical connectors so the user never has to open
-    // KDE Display Configuration.
+    // Automatically enable and extend the physical connectors behind the curtain so the
+    // user never has to open KDE Display Configuration.
     let kscreen_args = build_kscreen_doctor_args(&ticket.connectors);
     if !kscreen_args.is_empty()
         && let Some(kscreen) = find_executable("kscreen-doctor")
     {
         handoff_log(&format!("handoff: applying display layout via kscreen-doctor: {}", kscreen_args.join(" ")));
-        let run_kscreen = || {
-            Command::new(&kscreen)
+        let run_kscreen = |attempt: u8| {
+            let t0 = Instant::now();
+            let res = Command::new(&kscreen)
                 .args(&kscreen_args)
                 .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
+                .output();
+            match &res {
+                Ok(out) => {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    handoff_log(&format!(
+                        "handoff: kscreen-doctor attempt {attempt} -> {} in {}ms (stdout={:?}, stderr={:?})",
+                        out.status,
+                        t0.elapsed().as_millis(),
+                        stdout.trim(),
+                        stderr.trim(),
+                    ));
+                }
+                Err(e) => {
+                    handoff_log(&format!(
+                        "handoff: kscreen-doctor attempt {attempt} spawn error after {}ms: {e}",
+                        t0.elapsed().as_millis()
+                    ));
+                }
+            }
+            res.map(|o| o.status)
         };
-        let mut ks_status = run_kscreen();
+        let mut ks_status = run_kscreen(1);
         if !ks_status.as_ref().is_ok_and(|s| s.success()) {
-            handoff_log(&format!("handoff: kscreen-doctor attempt 1 failed ({ks_status:?}); retrying once"));
-            std::thread::sleep(Duration::from_millis(500));
-            ks_status = run_kscreen();
+            std::thread::sleep(Duration::from_millis(400));
+            ks_status = run_kscreen(2);
         }
-        handoff_log(&format!("handoff: kscreen-doctor finished: {ks_status:?}"));
+        let _ = ks_status;
         // Wait up to 4s for KWin/KScreen to publish >= 2 active outputs.
         let settle = Instant::now();
         while settle.elapsed() < Duration::from_secs(4) {
             if super::display::enumerate_monitors().len() >= 2 {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(200));
+            std::thread::sleep(Duration::from_millis(150));
         }
-        handoff_log(&format!("handoff: active monitors after kscreen-doctor: {}", super::display::enumerate_monitors().len()));
+        handoff_log(&format!(
+            "handoff: active monitors after kscreen-doctor: {} (settled in {}ms)",
+            super::display::enumerate_monitors().len(),
+            settle.elapsed().as_millis(),
+        ));
     }
 
     let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_file());
     let cur_exe = std::env::current_exe().ok();
     let Some(exe) = handoff_exec_path(appimage.as_deref(), cur_exe.as_deref()) else {
         handoff_log("handoff: could not resolve PeerParty executable path");
+        drop(launch_curtain);
+        drop(appliance_guard);
+        restore_plasmashell_fallback();
         return ExitCode::from(1);
     };
     handoff_log(&format!("handoff: launching {:?} ({} args)", ticket.game_name, ticket.args.len()));
@@ -573,12 +848,31 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
             false
         }
     };
-    drop(_osd_guard);
+    if let Some(c) = launch_curtain.as_mut() {
+        c.dismiss();
+    }
+    drop(launch_curtain);
+
+    let mut return_curtain = if ticket.return_to_gaming_mode && can_handoff_to_plasma() {
+        crate::host::wayland_curtain::WaylandCurtain::start(None, Duration::from_secs(8), "return")
+    } else {
+        None
+    };
+
+    drop(appliance_guard);
+    let mut returned_to_gaming_mode = false;
     if ticket.return_to_gaming_mode && can_handoff_to_plasma() {
         handoff_log(&format!("handoff: session finished (ok={exit_ok}); returning to Gaming Mode"));
-        if let Err(e) = switch_session(false) {
-            handoff_log(&format!("handoff: failed to return to Gaming Mode: {e}"));
+        match switch_session(false) {
+            Ok(()) => returned_to_gaming_mode = true,
+            Err(e) => handoff_log(&format!("handoff: failed to return to Gaming Mode: {e}")),
         }
+    }
+    if !returned_to_gaming_mode {
+        if let Some(c) = return_curtain.as_mut() {
+            c.dismiss();
+        }
+        restore_plasmashell_fallback();
     }
     if exit_ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
 }
@@ -706,5 +1000,43 @@ mod tests {
             handoff_exec_path(Some(Path::new("/tmp/bad\nExec=evil")), Some(Path::new("/usr/bin/peerparty"))),
             Some(PathBuf::from("/usr/bin/peerparty"))
         );
+    }
+
+    #[test]
+    fn appliance_runtime_dropins_service_and_cleanup_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("peerparty-appliance-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let exe = Path::new("/opt/My Apps/peerparty 100%");
+        let exec_line = systemd_exec_start(exe);
+        assert_eq!(exec_line, "\"/opt/My Apps/peerparty 100%%\" --resume-handoff");
+
+        let desktop = autostart_desktop_content(Path::new("/usr/bin/peerparty"));
+        assert!(desktop.contains("X-KDE-autostart-phase=0"));
+
+        let created = install_appliance_runtime(&dir, Path::new("/usr/bin/peerparty"), &["app-steam@autostart.service"]).unwrap();
+        assert!(created.len() >= 7, "sentinel + 4 drop-ins + service + 2 target wants: {created:?}");
+        assert!(dir.join(APPLIANCE_SENTINEL_FILENAME).is_file());
+        let dropin = fs::read_to_string(dir.join("systemd/user/plasma-plasmashell.service.d").join(APPLIANCE_DROPIN_NAME)).unwrap();
+        assert!(dropin.contains("ConditionPathExists=!%t/peerparty-handoff.active"));
+        assert!(dir.join("systemd/user/app-steam@autostart.service.d").join(APPLIANCE_DROPIN_NAME).is_file());
+        let svc = fs::read_to_string(dir.join("systemd/user").join(APPLIANCE_SERVICE_NAME)).unwrap();
+        assert!(svc.contains("After=plasma-kwin_wayland.service"));
+        assert!(svc.contains("ExecStart=/usr/bin/peerparty --resume-handoff"));
+        assert!(svc.contains("ExecStopPost=-/bin/rm -f %t/peerparty-handoff.active"));
+
+        remove_appliance_service(&dir);
+        assert!(!dir.join("systemd/user").join(APPLIANCE_SERVICE_NAME).exists());
+        assert!(dir.join(APPLIANCE_SENTINEL_FILENAME).exists(), "sentinel stays until full cleanup");
+
+        fs::write(dir.join(CURTAIN_DISMISS_FILENAME), b"ready\n").unwrap();
+        cleanup_appliance_runtime(&dir, &["app-steam@autostart.service"]);
+        assert!(!dir.join(APPLIANCE_SENTINEL_FILENAME).exists());
+        assert!(!dir.join(CURTAIN_DISMISS_FILENAME).exists());
+        assert!(!dir.join("systemd/user/plasma-plasmashell.service.d").exists());
+        assert!(!dir.join("systemd/user/app-steam@autostart.service.d").exists());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
