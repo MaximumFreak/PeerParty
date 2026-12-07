@@ -241,60 +241,107 @@ impl VirtualAspect {
     }
 }
 
+/// Minimum supported manual/auto render scale percentage (`33%` = 1/3, which maps
+/// 4K `3840x2160` panes cleanly to `1280x720` for low-power handheld APUs).
+pub const MIN_RENDER_SCALE: u8 = 33;
+
 /// Sentinel `render_scale` value enabling per-pane automatic performance scaling on
 /// high-resolution displays (e.g. 4K TVs driven by a low-power handheld APU).
 pub const RENDER_SCALE_AUTO: u8 = 1;
 
-/// Chooses an automatic render-scale percentage (`50..=100`) for a pane of `(width, height)`
-/// so low-power / handheld GPUs keep handheld panels (e.g. 1280x800) native while scaling
-/// high-resolution external displays (1080p / 1440p / 4K) down and letting the compositor
-/// upscale them cleanly.
-pub fn auto_low_power_render_scale(width: u32, height: u32) -> u8 {
-    let pixels = u64::from(width) * u64::from(height);
-    if pixels >= 6_000_000 {
-        50
-    } else if pixels >= 3_000_000 {
-        67
-    } else if pixels >= 1_800_000 {
-        75
-    } else {
-        100
-    }
+/// Per-pane target pixel budget used by `RENDER_SCALE_AUTO` for `players` simultaneous
+/// copies on a low-power handheld APU (`~1.05M px` for 1-2 players so 1280x800 stays native
+/// and 4K/1440p target 720p; `~700k px` for 3+ players).
+pub fn auto_low_power_pixel_budget(players: usize) -> u64 {
+    if players >= 3 { 700_000 } else { 1_050_000 }
 }
 
-/// Resolves a configured `scale_pct` (`RENDER_SCALE_AUTO`, `0`, or `50..=100`) into an
-/// effective percentage (`50..=100`) for a pane of `(width, height)`.
-pub fn resolve_render_scale(width: u32, height: u32, scale_pct: u8) -> u8 {
+/// Chooses an automatic render-scale percentage (`MIN_RENDER_SCALE..=100`) for a pane of
+/// `(width, height)` with `players` active copies so low-power / handheld GPUs keep handheld
+/// panels (e.g. 1280x800 at 2P) native while scaling high-resolution external displays
+/// (1080p / 1440p / 4K) to ~720p and letting the compositor upscale them with CAS.
+pub fn auto_low_power_render_scale_for(width: u32, height: u32, players: usize) -> u8 {
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels == 0 {
+        return 100;
+    }
+    let target_px = auto_low_power_pixel_budget(players);
+    if pixels <= target_px {
+        return 100;
+    }
+    // Pick the highest clean step whose scaled pixel count fits within ~110% of the
+    // per-pane handheld budget (at 2P: 1280x800 -> 100%, 1080p -> 67%, 1440p -> 50%
+    // [1280x720], 4K -> 33% [1280x720]).
+    let budget = target_px * 11 / 10;
+    for pct in [85u8, 75, 67, 50, 40, MIN_RENDER_SCALE] {
+        let scaled = if pct == MIN_RENDER_SCALE {
+            pixels / 9
+        } else {
+            pixels * u64::from(pct) * u64::from(pct) / 10_000
+        };
+        if scaled <= budget {
+            return pct;
+        }
+    }
+    MIN_RENDER_SCALE
+}
+
+/// Chooses an automatic render-scale percentage (`MIN_RENDER_SCALE..=100`) for a 2-player
+/// pane of `(width, height)`.
+pub fn auto_low_power_render_scale(width: u32, height: u32) -> u8 {
+    auto_low_power_render_scale_for(width, height, 2)
+}
+
+/// Resolves a configured `scale_pct` (`RENDER_SCALE_AUTO`, `0`, or `MIN_RENDER_SCALE..=100`)
+/// into an effective percentage (`MIN_RENDER_SCALE..=100`) for a pane of `(width, height)`
+/// with `players` simultaneous copies.
+pub fn resolve_render_scale_for(width: u32, height: u32, scale_pct: u8, players: usize) -> u8 {
     if scale_pct == RENDER_SCALE_AUTO {
-        auto_low_power_render_scale(width, height)
+        auto_low_power_render_scale_for(width, height, players)
     } else if scale_pct == 0 || scale_pct >= 100 {
         100
     } else {
-        scale_pct.clamp(50, 100)
+        scale_pct.clamp(MIN_RENDER_SCALE, 100)
     }
 }
 
-/// Scales a pane's virtual render dimensions by `scale_pct` (`RENDER_SCALE_AUTO`, `50..=100`;
-/// `0` or `>= 100` leaves them untouched). Results are rounded to even pixels and kept above
-/// a safe minimum floor so games never receive degenerate swapchain sizes.
-pub fn scale_dimensions(width: u32, height: u32, scale_pct: u8) -> (u32, u32) {
+/// Resolves a configured `scale_pct` (`RENDER_SCALE_AUTO`, `0`, or `MIN_RENDER_SCALE..=100`)
+/// into an effective percentage (`MIN_RENDER_SCALE..=100`) for a 2-player pane.
+pub fn resolve_render_scale(width: u32, height: u32, scale_pct: u8) -> u8 {
+    resolve_render_scale_for(width, height, scale_pct, 2)
+}
+
+/// Scales a pane's virtual render dimensions by `scale_pct` (`RENDER_SCALE_AUTO`,
+/// `MIN_RENDER_SCALE..=100`; `0` or `>= 100` keeps native even pixels) for `players`
+/// simultaneous copies. Results are rounded to even pixels and kept above a safe minimum
+/// floor so games never receive degenerate swapchain sizes.
+pub fn scale_dimensions_for(width: u32, height: u32, scale_pct: u8, players: usize) -> (u32, u32) {
     if width == 0 || height == 0 {
         return (width, height);
     }
-    let effective = resolve_render_scale(width, height, scale_pct);
+    let effective = resolve_render_scale_for(width, height, scale_pct, players);
     if effective >= 100 {
         // Keep even dimensions even at 100% so off-by-1 fractional-scale rounding
         // never hands an odd swapchain height to D3D/Vulkan engines.
         return ((width & !1).max(width.min(2)), (height & !1).max(height.min(2)));
     }
-    let pct = u64::from(effective);
     let min_w = width.min(320) & !1;
     let min_h = height.min(200) & !1;
-    let mut w = ((u64::from(width) * pct + 50) / 100) as u32;
-    let mut h = ((u64::from(height) * pct + 50) / 100) as u32;
+    let (mut w, mut h) = if effective == MIN_RENDER_SCALE {
+        // Treat 33% as exact 1/3 so 3840x2160 resolves to exact 1280x720 (3x integer upscale).
+        (((u64::from(width) + 1) / 3) as u32, ((u64::from(height) + 1) / 3) as u32)
+    } else {
+        let pct = u64::from(effective);
+        (((u64::from(width) * pct + 50) / 100) as u32, ((u64::from(height) * pct + 50) / 100) as u32)
+    };
     w = (w & !1).clamp(min_w, width);
     h = (h & !1).clamp(min_h, height);
     (w.max(width.min(2)), h.max(height.min(2)))
+}
+
+/// Scales a pane's virtual render dimensions by `scale_pct` for a 2-player session.
+pub fn scale_dimensions(width: u32, height: u32, scale_pct: u8) -> (u32, u32) {
+    scale_dimensions_for(width, height, scale_pct, 2)
 }
 
 /// One pane in a resolution-independent custom layout.
@@ -1006,12 +1053,19 @@ mod tests {
         assert_eq!(scale_dimensions(960, 1080, 50), (480, 540));
         assert_eq!(scale_dimensions(960, 540, 67), (642, 362));
         assert_eq!(scale_dimensions(300, 180, 50), (300, 180), "never shrinks below safe floor when already small");
-        assert_eq!(auto_low_power_render_scale(3840, 2160), 50);
-        assert_eq!(auto_low_power_render_scale(2560, 1440), 67);
-        assert_eq!(auto_low_power_render_scale(1920, 1080), 75);
+        assert_eq!(auto_low_power_render_scale(3840, 2160), 33);
+        assert_eq!(auto_low_power_render_scale(2560, 1440), 50);
+        assert_eq!(auto_low_power_render_scale(1920, 1080), 67);
         assert_eq!(auto_low_power_render_scale(1280, 800), 100);
-        assert_eq!(scale_dimensions(3840, 2160, RENDER_SCALE_AUTO), (1920, 1080));
+        assert_eq!(scale_dimensions(3840, 2160, RENDER_SCALE_AUTO), (1280, 720));
+        assert_eq!(scale_dimensions(2560, 1440, RENDER_SCALE_AUTO), (1280, 720));
+        assert_eq!(scale_dimensions(1920, 1080, RENDER_SCALE_AUTO), (1286, 724));
         assert_eq!(scale_dimensions(1280, 800, RENDER_SCALE_AUTO), (1280, 800));
+        assert_eq!(scale_dimensions(3840, 2160, 33), (1280, 720));
+        assert_eq!(auto_low_power_render_scale_for(1920, 1080, 4), 50);
+        assert_eq!(scale_dimensions_for(1920, 1080, RENDER_SCALE_AUTO, 4), (960, 540));
+        assert_eq!(auto_low_power_render_scale_for(2560, 1440, 4), 40);
+        assert_eq!(auto_low_power_render_scale_for(960, 540, 4), 100);
     }
 
     #[test]

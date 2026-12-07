@@ -217,6 +217,9 @@ impl PerfFix {
     pub fn label(self) -> String {
         match self {
             Self::LockSharedFps(fps) => t!("perf.fix_lock_fps", fps = fps),
+            Self::SetRenderScale(pct) if pct == peerparty_protocol::session::RENDER_SCALE_AUTO => {
+                format!("{} + CAS", t!("shell.fps_auto"))
+            }
             Self::SetRenderScale(pct) => t!("perf.fix_scale", pct = pct),
             Self::SetHalfRefresh => t!("perf.fix_half_refresh").to_string(),
             Self::EnableVramBudget => t!("perf.fix_vram_budget").to_string(),
@@ -679,10 +682,8 @@ pub fn diagnose_issues(copies: &[CopyPerf], system: &SystemPerf, diag: DiagConte
         let pct = ((u64::from(system.vram_used_mib) * 100) / u64::from(system.vram_budget_mib)).min(100);
         let fix = if !diag.vram_budget_on {
             Some(PerfFix::EnableVramBudget)
-        } else if diag.render_scale == 0 || diag.render_scale > 75 {
-            Some(PerfFix::SetRenderScale(75))
         } else {
-            None
+            suggested_lower_scale(copies, diag.render_scale, 75).map(PerfFix::SetRenderScale)
         };
         issues.push(PerfIssue {
             severity: IssueSeverity::Warning,
@@ -697,13 +698,7 @@ pub fn diagnose_issues(copies: &[CopyPerf], system: &SystemPerf, diag: DiagConte
         && gpu_pct >= 95.0
         && let Some(slow) = active_fps.iter().find(|c| c.fps < c.monitor_hz.max(30) as f32 * 0.85)
     {
-        let next_scale = if diag.render_scale == 0 || diag.render_scale > 85 {
-            Some(85)
-        } else if diag.render_scale > 75 {
-            Some(75)
-        } else {
-            None
-        };
+        let next_scale = suggested_lower_scale(copies, diag.render_scale, 85);
         issues.push(PerfIssue {
             severity: IssueSeverity::Warning,
             title: t!("perf.issue_gpu_title", pct = format!("{gpu_pct:.0}")),
@@ -773,6 +768,37 @@ pub fn diagnose_issues(copies: &[CopyPerf], system: &SystemPerf, diag: DiagConte
     }
 
     issues
+}
+
+/// Suggests the next lower render scale when GPU or VRAM is saturated. When any active
+/// copy renders at high resolution (e.g. 4K or 1440p) above the handheld pixel budget,
+/// recommends `auto_low_power_render_scale_for` directly; otherwise steps down through
+/// `[85, 75, 67, 50, 40, 33]`.
+fn suggested_lower_scale(copies: &[CopyPerf], current_scale: u8, first_step: u8) -> Option<u8> {
+    let cur = if current_scale == 0 || current_scale == peerparty_protocol::session::RENDER_SCALE_AUTO {
+        copies.iter().filter(|c| !c.gone).map(|c| c.render_scale).max().unwrap_or(100)
+    } else {
+        current_scale
+    };
+    if cur <= peerparty_protocol::session::MIN_RENDER_SCALE {
+        return None;
+    }
+    let live_count = copies.iter().filter(|c| !c.gone).count().max(1);
+    if let Some((w, h)) = copies
+        .iter()
+        .filter(|c| !c.gone && c.viewport.0 > 0 && c.viewport.1 > 0)
+        .map(|c| c.viewport)
+        .max_by_key(|&(w, h)| u64::from(w) * u64::from(h))
+        && u64::from(w) * u64::from(h) >= 3_000_000
+    {
+        let auto = peerparty_protocol::session::auto_low_power_render_scale_for(w, h, live_count);
+        if auto < cur {
+            return Some(auto);
+        }
+    }
+    [85u8, 75, 67, 50, 40, peerparty_protocol::session::MIN_RENDER_SCALE]
+        .into_iter()
+        .find(|&s| s <= first_step && s < cur)
 }
 
 #[cfg(test)]
@@ -929,5 +955,38 @@ mod tests {
         p2_slow.fps_1pct_low = 32.0;
         let issues = diagnose_issues(&[p1, p2_slow], &sys, DiagContext::default());
         assert!(issues.iter().any(|i| i.title.contains("Uneven framerates")), "{issues:?}");
+    }
+
+    #[test]
+    fn gpu_bottleneck_on_4k_pane_suggests_33_percent_and_steps_down_cleanly() {
+        let mut c0 = mk_copy(0, 28.0, 30.0, CaptureKind::PixelCopy);
+        c0.viewport = (3840, 2160);
+        c0.render_scale = 100;
+        let c1 = mk_copy(1, 58.0, 25.0, CaptureKind::PixelCopy);
+        let sys = SystemPerf {
+            logical_cores: 8,
+            cpu_pct: 50.0,
+            gpu_pct: Some(99.0),
+            gpu_name: "Test APU".into(),
+            gpu_temp_c: None,
+            gpu_power_w: None,
+            ram_used_mib: 6000,
+            ram_total_mib: 16384,
+            vram_used_mib: 2000,
+            vram_budget_mib: 8000,
+            target_hz: 60,
+            cpu_history: Vec::new(),
+            gpu_history: Vec::new(),
+        };
+        let diag = DiagContext { vram_budget_on: true, cpu_balance_on: true, priority_boost_on: true, render_scale: 100 };
+        let issues = diagnose_issues(&[c0.clone(), c1.clone()], &sys, diag);
+        let gpu_issue = issues.iter().find(|i| i.title.contains("GPU bottleneck")).expect("gpu issue");
+        assert_eq!(gpu_issue.fix, Some(PerfFix::SetRenderScale(33)));
+
+        // Already at 33%: falls back to half-refresh rather than suggesting a lower scale.
+        let diag33 = DiagContext { render_scale: 33, ..diag };
+        let issues33 = diagnose_issues(&[c0, c1], &sys, diag33);
+        let gpu_issue33 = issues33.iter().find(|i| i.title.contains("GPU bottleneck")).expect("gpu issue at 33%");
+        assert_eq!(gpu_issue33.fix, Some(PerfFix::SetHalfRefresh));
     }
 }

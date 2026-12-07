@@ -726,6 +726,22 @@ impl CompositorWindow {
             spec.dpi = Some(mb.dpi);
             spec.focus_spoof = many;
             if spec != inst.spec {
+                let raw_scale = self.pane_render_scale_override(i).unwrap_or(self.render_scale);
+                let eff_scale = self.pane_render_scale(i);
+                let auto_tag = if raw_scale == peerparty_protocol::session::RENDER_SCALE_AUTO {
+                    format!("auto(budget={}px)", peerparty_protocol::session::auto_low_power_pixel_budget(self.count))
+                } else {
+                    format!("{raw_scale}%")
+                };
+                let cas_active = self.upscale && (vw < pane.width || vh < pane.height);
+                crate::launch::shell_note(&format!(
+                    "scale: P{} mon={mon} pane={}x{} players={} cfg={auto_tag} -> {eff_scale}% virtual={vw}x{vh} cas={cas_active} (upscale={})",
+                    i + 1,
+                    pane.width,
+                    pane.height,
+                    self.count,
+                    self.upscale
+                ));
                 inst.spec = spec;
                 if !inst.gone {
                     inst.send_instance();

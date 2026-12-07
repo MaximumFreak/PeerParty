@@ -1724,6 +1724,7 @@ pub(super) struct Shared {
     pub(super) hide_cursor: AtomicBool,
     pub(super) idle_hide_cursor: AtomicBool,
     pub(super) sync_interval: AtomicU8,
+    pub(super) upscale: AtomicBool,
     pub(super) refresh_hz: AtomicU32,
     pub(super) resized: AtomicBool,
     pub(super) close: AtomicBool,
@@ -1769,6 +1770,7 @@ impl LinuxWindow {
                 hide_cursor: AtomicBool::new(false),
                 idle_hide_cursor: AtomicBool::new(false),
                 sync_interval: AtomicU8::new(1),
+                upscale: AtomicBool::new(true),
                 refresh_hz: AtomicU32::new(60),
                 resized: AtomicBool::new(false),
                 close: AtomicBool::new(false),
@@ -1947,6 +1949,13 @@ impl LinuxWindow {
     pub fn set_sync_interval(&self, interval: u8) {
         self.shared.sync_interval.store(interval.min(4), Ordering::Release);
         self.shared.wake();
+    }
+
+    /// Enables or disables GPU Contrast Adaptive Sharpening (CAS) on upscaled panes.
+    pub fn set_upscale(&self, upscale: bool) {
+        if self.shared.upscale.swap(upscale, Ordering::AcqRel) != upscale {
+            self.shared.wake();
+        }
     }
 
     /// Updates the hosting monitor's refresh rate (Hz) used to pace fractional VSync
@@ -2412,6 +2421,7 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
         return;
     };
     let mut cur_sync = shared.sync_interval.load(Ordering::Acquire);
+    let mut cur_upscale = shared.upscale.load(Ordering::Acquire);
     let mut swap = make_swap(&mut b, &f, surface, (w, h), cur_sync, None);
     let _ = ready.send(swap.is_some());
     if swap.is_none() {
@@ -2833,6 +2843,11 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                 dirty = true;
             }
         }
+        let want_upscale = shared.upscale.load(Ordering::Acquire);
+        if want_upscale != cur_upscale {
+            cur_upscale = want_upscale;
+            dirty = true;
+        }
         // Each copy's newest frame & RingHeader pacing flags.
         let mut fresh = false;
         let any_visible = shared.session_any_visible.load(Ordering::Acquire) || wants.iter().any(|w| w.dest.width > 0 && w.dest.height > 0);
@@ -2961,7 +2976,7 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
             } else {
                 w.dest
             };
-            panes_buf.push(BlitPane { dest, uv: w.uv, z: w.z, rotation: w.rotation, frames: w.frames.clone(), take: *t });
+            panes_buf.push(BlitPane { dest, uv: w.uv, z: w.z, rotation: w.rotation, sharpen: cur_upscale, frames: w.frames.clone(), take: *t });
         }
         let (target, rendered) = {
             let s = swap.as_ref().unwrap();
@@ -3211,6 +3226,7 @@ mod tests {
             hide_cursor: AtomicBool::new(false),
             idle_hide_cursor: AtomicBool::new(false),
             sync_interval: AtomicU8::new(1),
+            upscale: AtomicBool::new(true),
             refresh_hz: AtomicU32::new(60),
             resized: AtomicBool::new(false),
             close: AtomicBool::new(false),
@@ -3243,6 +3259,7 @@ mod tests {
             hide_cursor: AtomicBool::new(false),
             idle_hide_cursor: AtomicBool::new(false),
             sync_interval: AtomicU8::new(1),
+            upscale: AtomicBool::new(true),
             refresh_hz: AtomicU32::new(60),
             resized: AtomicBool::new(false),
             close: AtomicBool::new(false),
@@ -3302,6 +3319,7 @@ mod tests {
             hide_cursor: AtomicBool::new(false),
             idle_hide_cursor: AtomicBool::new(false),
             sync_interval: AtomicU8::new(1),
+            upscale: AtomicBool::new(true),
             refresh_hz: AtomicU32::new(60),
             resized: AtomicBool::new(false),
             close: AtomicBool::new(false),
@@ -3413,6 +3431,7 @@ mod tests {
             hide_cursor: AtomicBool::new(false),
             idle_hide_cursor: AtomicBool::new(false),
             sync_interval: AtomicU8::new(1),
+            upscale: AtomicBool::new(true),
             refresh_hz: AtomicU32::new(60),
             resized: AtomicBool::new(false),
             close: AtomicBool::new(false),

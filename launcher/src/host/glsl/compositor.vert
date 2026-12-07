@@ -7,6 +7,8 @@
 layout(push_constant) uniform Push {
     vec4 dest_ndc;
     vec4 uv_rect;
+    vec2 src_inv;
+    float sharpen;
     uint mode;
     uint rotation;
 } pc;

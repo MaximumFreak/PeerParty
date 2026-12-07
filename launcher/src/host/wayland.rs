@@ -870,6 +870,7 @@ mod imp {
             return;
         };
         let mut cur_sync = shared.sync_interval.load(Ordering::Acquire);
+        let mut cur_upscale = shared.upscale.load(Ordering::Acquire);
         let mut swap = make_swap(&mut b, &f, vk_surface, phys_size, cur_sync, None);
         if swap.is_none() {
             unsafe { (f.destroy_surface)(b.instance, vk_surface, 0) };
@@ -944,6 +945,11 @@ mod imp {
             let want_sync = shared.sync_interval.load(Ordering::Acquire);
             let sync_mode_changed = (want_sync == 0) != (cur_sync == 0);
             cur_sync = want_sync;
+            let want_upscale = shared.upscale.load(Ordering::Acquire);
+            if want_upscale != cur_upscale {
+                cur_upscale = want_upscale;
+                dirty = true;
+            }
             if state.size_changed || state.scale_changed || sync_mode_changed {
                 state.size_changed = false;
                 state.scale_changed = false;
@@ -1154,7 +1160,7 @@ mod imp {
                 } else {
                     w.dest
                 };
-                panes_buf.push(BlitPane { dest, uv: w.uv, z: w.z, rotation: w.rotation, frames: w.frames.clone(), take: *t });
+                panes_buf.push(BlitPane { dest, uv: w.uv, z: w.z, rotation: w.rotation, sharpen: cur_upscale, frames: w.frames.clone(), take: *t });
             }
             let (target, rendered) = {
                 let s = swap.as_ref().unwrap();

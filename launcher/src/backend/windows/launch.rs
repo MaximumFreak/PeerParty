@@ -285,7 +285,7 @@ pub fn start_session(t: Target, base_env: ChildEnv, split: &SplitScreen, prefs: 
         });
         let virt = pane.and_then(|p| {
             let (w, h) = slots.get(slot as usize)?.aspect.size_for(p, slots[slot as usize].fit, b.width, b.height);
-            Some(peerparty_protocol::session::scale_dimensions(w, h, split.render_scale))
+            Some(peerparty_protocol::session::scale_dimensions_for(w, h, split.render_scale, count as usize))
         });
         let initial_snap = prewarmed_input.as_mut().map(|p| p.initial_snapshot(slot as usize));
         match ctx.spawn_slot(slot, pane, virt, initial_snap) {
