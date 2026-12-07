@@ -356,12 +356,14 @@ fn install_now() {
         r.get_mem_props2_khr = com::proc(m, c"vkGetPhysicalDeviceMemoryProperties2KHR").unwrap_or(0);
     }
     // The surface export always: a game calling it directly still has its windows known.
-    let surface = with_lock(|| patch(&X_CREATE_SURFACE, m, c"vkCreateWin32SurfaceKHR", create_surface_export as CreateSurface));
+    let surface_addr = com::proc(m, c"vkCreateWin32SurfaceKHR");
+    let surface = with_lock(|| patch(&X_CREATE_SURFACE, surface_addr, create_surface_export as CreateSurface));
     if surface == 0 {
         log!("present: Vulkan's vkCreateWin32SurfaceKHR export not patched (a surface made through it has no window known)");
     }
     if super::vram::share().is_some() {
-        let _ = with_lock(|| patch(&X_GET_MEM_PROPS2, m, c"vkGetPhysicalDeviceMemoryProperties2", get_mem_props2_export as GetMemProps2));
+        let mem_props2_addr = com::proc(m, c"vkGetPhysicalDeviceMemoryProperties2");
+        let _ = with_lock(|| patch(&X_GET_MEM_PROPS2, mem_props2_addr, get_mem_props2_export as GetMemProps2));
     }
     if super::capture::wanted() && !EXPORTS_PATCHED.swap(true, Ordering::AcqRel) {
         patch_exports(m);
@@ -394,11 +396,11 @@ static X_GET_MEM_PROPS2: ExportDetour<GetMemProps2> = OnceLock::new();
 /// wrapped again.
 static PATCHED: Mutex<Vec<Pfn>> = Mutex::new(Vec::new());
 
-fn patch<T>(slot: &OnceLock<GenericDetour<T>>, m: windows_sys::Win32::Foundation::HMODULE, name: &CStr, detour: T) -> usize
+fn patch<T>(slot: &OnceLock<GenericDetour<T>>, addr: Option<usize>, detour: T) -> usize
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    let Some(addr) = com::proc(m, name) else { return 0 };
+    let Some(addr) = addr else { return 0 };
     let target: T = unsafe { T::from_ptr(addr as *const ()) };
     let Ok(h) = (unsafe { GenericDetour::new(target, detour) }) else { return 0 };
     if slot.set(h).is_err() {
@@ -414,14 +416,23 @@ where
 
 /// The loader's own exports, for a game that calls them directly.
 fn patch_exports(m: windows_sys::Win32::Foundation::HMODULE) {
+    // Resolve every export before taking HOOK_LOCK: GetProcAddress acquires the loader
+    // lock (under Wine especially), while module-load callbacks take HOOK_LOCK under it.
+    let create_device = com::proc(m, c"vkCreateDevice");
+    let get_queue = com::proc(m, c"vkGetDeviceQueue");
+    let get_queue2 = com::proc(m, c"vkGetDeviceQueue2");
+    let create_swapchain = com::proc(m, c"vkCreateSwapchainKHR");
+    let destroy_swapchain = com::proc(m, c"vkDestroySwapchainKHR");
+    let present = com::proc(m, c"vkQueuePresentKHR");
+    let destroy_device = com::proc(m, c"vkDestroyDevice");
     let n = with_lock(|| {
-        patch(&X_CREATE_DEVICE, m, c"vkCreateDevice", create_device_export as CreateDevice)
-            + patch(&X_GET_QUEUE, m, c"vkGetDeviceQueue", get_queue_export as GetQueue)
-            + patch(&X_GET_QUEUE2, m, c"vkGetDeviceQueue2", get_queue2_export as GetQueue2)
-            + patch(&X_CREATE_SWAPCHAIN, m, c"vkCreateSwapchainKHR", create_swapchain_export as CreateSwapchain)
-            + patch(&X_DESTROY_SWAPCHAIN, m, c"vkDestroySwapchainKHR", destroy_swapchain_export as DestroySwapchain)
-            + patch(&X_PRESENT, m, c"vkQueuePresentKHR", queue_present_export as QueuePresent)
-            + patch(&X_DESTROY_DEVICE, m, c"vkDestroyDevice", destroy_device_export as DestroyDevice)
+        patch(&X_CREATE_DEVICE, create_device, create_device_export as CreateDevice)
+            + patch(&X_GET_QUEUE, get_queue, get_queue_export as GetQueue)
+            + patch(&X_GET_QUEUE2, get_queue2, get_queue2_export as GetQueue2)
+            + patch(&X_CREATE_SWAPCHAIN, create_swapchain, create_swapchain_export as CreateSwapchain)
+            + patch(&X_DESTROY_SWAPCHAIN, destroy_swapchain, destroy_swapchain_export as DestroySwapchain)
+            + patch(&X_PRESENT, present, queue_present_export as QueuePresent)
+            + patch(&X_DESTROY_DEVICE, destroy_device, destroy_device_export as DestroyDevice)
     });
     log!("present: {n} of Vulkan's exports patched too (the session's window draws this copy's frames)");
 }

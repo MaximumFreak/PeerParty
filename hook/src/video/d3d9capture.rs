@@ -663,16 +663,18 @@ pub fn redirect(system: windows_sys::Win32::Foundation::HMODULE) {
             None => log!("video: PEERPARTY_DXVK is set, but no DXVK d3d9.dll for this game's architecture is there; Direct3D 9 is drawn as it is"),
         }
     }
+    let a9 = com::proc(system, c"Direct3DCreate9");
+    let a9ex = com::proc(system, c"Direct3DCreate9Ex");
     let mut n = 0;
     crate::sys::hook::with_lock(|| {
-        if let Some(a) = com::proc(system, c"Direct3DCreate9") {
+        if let Some(a) = a9 {
             let target: Create9 = unsafe { std::mem::transmute(a) };
             if let Ok(h) = unsafe { GenericDetour::new(target, create9 as Create9) } {
                 let _ = CREATE9.set(h);
                 n += usize::from(crate::sys::hook::frozen(a, || unsafe { CREATE9.get().unwrap().enable() }).is_ok());
             }
         }
-        if let Some(a) = com::proc(system, c"Direct3DCreate9Ex") {
+        if let Some(a) = a9ex {
             let target: Create9Ex = unsafe { std::mem::transmute(a) };
             if let Ok(h) = unsafe { GenericDetour::new(target, create9ex as Create9Ex) } {
                 let _ = CREATE9EX.set(h);
