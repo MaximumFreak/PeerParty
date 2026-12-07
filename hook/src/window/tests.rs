@@ -191,8 +191,14 @@ fn the_window_stays_in_its_pane() {
     assert_eq!(kept_window_pos(p, 0, 0, 1920, 1080, 0), (960, 0, 960, 1080, SWP_NOZORDER_FLAG));
     assert_eq!(kept_window_pos(p, 5, 6, 7, 8, SWP_NOMOVE | SWP_NOSIZE), (5, 6, 7, 8, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER_FLAG), "only the z-order");
     assert_eq!(kept_style(GWL_STYLE, WS_OVERLAPPEDWINDOW) & (WS_CAPTION | WS_THICKFRAME | WS_POPUP), WS_POPUP);
-    let ex = kept_style(GWL_EXSTYLE, WS_EX_TOPMOST | WS_EX_APPWINDOW);
-    assert_eq!(ex & (WS_EX_TOPMOST | WS_EX_APPWINDOW | WS_EX_TOOLWINDOW), WS_EX_TOOLWINDOW);
+    let ex = kept_style_for(GWL_EXSTYLE, WS_EX_TOPMOST | WS_EX_APPWINDOW, false);
+    assert_eq!(ex & (WS_EX_TOPMOST | WS_EX_APPWINDOW | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE), WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
+    let ex_wine = kept_style_for(GWL_EXSTYLE, WS_EX_TOPMOST, true);
+    assert_eq!(
+        ex_wine & (WS_EX_TOPMOST | WS_EX_APPWINDOW | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE),
+        WS_EX_APPWINDOW | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        "Wine/Proton keeps WS_EX_APPWINDOW so winex11.drv creates a managed window instead of an override_redirect popup"
+    );
     assert_eq!(kept_style(-21, 7), 7, "GWLP_USERDATA is the game's");
     assert_eq!((kept_show(6), kept_show(3), kept_show(5), kept_show(0), kept_show(8)), (4, 4, 4, 0, 8));
 }
