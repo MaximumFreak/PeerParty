@@ -137,10 +137,10 @@ pub fn logs_dir() -> PathBuf {
     std::env::temp_dir().join("peerparty").join("logs")
 }
 
-/// A program's icon: a Windows program's resources aren't read here, so none (the
-/// window draws its letter tile instead).
-pub fn exe_icon(_exe: &Path, _size: i32) -> Option<Rgba> {
-    None
+/// A Windows program's own icon at about `size` pixels, read directly from its PE
+/// `RT_GROUP_ICON` / `RT_ICON` resources.
+pub fn exe_icon(exe: &Path, size: i32) -> Option<Rgba> {
+    super::pe_icon::extract_exe_icon(exe, size)
 }
 
 fn spawn_xdg_open(target: std::ffi::OsString) {
