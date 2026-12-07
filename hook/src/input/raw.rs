@@ -288,6 +288,15 @@ fn keep_raw_with(report: &mut [u8], header: usize, pol: &Policy) -> bool {
         return true;
     }
     let kind = u32::from_le_bytes([report[0], report[1], report[2], report[3]]);
+    // Mask claimed `Shift+<vk>` overlay hotkeys from Raw Input keyboard reports in all
+    // policies so neither the game nor an in-process overlay opens on PeerParty's chord.
+    if kind == RIM_TYPEKEYBOARD && has_overlay_hotkeys() && report.len() >= header + 8 {
+        let flags = u16::from_le_bytes([report[header + 2], report[header + 3]]);
+        let vk = u16::from_le_bytes([report[header + 6], report[header + 7]]);
+        if suppress_raw_keyboard_hotkey(vk, flags & 1 != 0, real_shift_down()) {
+            return false;
+        }
+    }
     // RAWINPUTHEADER: type, size, then the device's handle (its low bytes first in a
     // 64-bit header too).
     let dev = || isize::from_le_bytes(report[8..8 + size_of::<isize>()].try_into().unwrap());
@@ -435,7 +444,7 @@ pub(super) unsafe extern "system" fn raw_input_buffer(data: *mut u8, size: *mut 
         return n;
     }
     let pol = policy();
-    if matches!(pol, Policy::PassThrough) {
+    if matches!(pol, Policy::PassThrough) && !has_overlay_hotkeys() {
         return n;
     }
     first_use_with(&USED_RAW_BUFFER, || format!("Raw Input in batches (GetRawInputBuffer, {}-byte headers)", batch_layout().0));

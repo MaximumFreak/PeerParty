@@ -99,11 +99,17 @@ pub(super) fn count_dispatched(msg: *const Msg) {
 }
 
 pub(super) unsafe extern "system" fn detour_dispatch_w(msg: *const Msg) -> isize {
+    if !msg.is_null() && crate::input::should_suppress_key_msg(unsafe { (*msg).message }, unsafe { (*msg).wparam }) {
+        return 0;
+    }
     count_dispatched(msg);
     DISPATCH_W.get().map_or(0, |h| unsafe { h.call(msg) })
 }
 
 pub(super) unsafe extern "system" fn detour_dispatch_a(msg: *const Msg) -> isize {
+    if !msg.is_null() && crate::input::should_suppress_key_msg(unsafe { (*msg).message }, unsafe { (*msg).wparam }) {
+        return 0;
+    }
     count_dispatched(msg);
     DISPATCH_A.get().map_or(0, |h| unsafe { h.call(msg) })
 }

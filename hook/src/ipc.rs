@@ -430,6 +430,7 @@ fn command(cmd: HostMsg) {
                 crate::overlay::pads_released();
             }
         }
+        HostMsg::Hotkeys { vks } => crate::input::set_overlay_hotkeys(&vks),
         HostMsg::Note { text } => {
             // A line from the overlay host for the game's log.
             log!("{}", text.chars().take(300).collect::<String>());

@@ -296,6 +296,11 @@ pub fn take_hotkey() -> Option<u32> {
     Some(HOTKEY_HIT.swap(0, Ordering::Relaxed)).filter(|&vk| vk != 0)
 }
 
+/// Whether `vk` is currently one of PeerParty's watched `Shift+<vk>` overlay hotkeys.
+pub fn is_watched_hotkey(vk: u32) -> bool {
+    usize::try_from(vk).ok().and_then(|i| HOTKEYS.get(i)).is_some_and(|h| h.load(Ordering::Relaxed))
+}
+
 /// Whether the hotkeys are being watched for right now (and the host isn't stalled).
 fn watching() -> bool {
     WATCHING.load(Ordering::Relaxed) && !ON.load(Ordering::Relaxed) && now_ms().saturating_sub(HEARTBEAT.load(Ordering::Relaxed)) < STALLED_MS

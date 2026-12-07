@@ -163,9 +163,14 @@ pub(super) unsafe extern "system" fn async_key_state(vkey: i32) -> i16 {
         return 0;
     }
     match kbm_policy() {
-        KbmPolicy::PassThrough => ASYNC_KEY.get().map_or(0, |h| unsafe { h.call(vkey) }),
+        KbmPolicy::PassThrough => {
+            if suppress_key_state_hotkey(vkey, real_shift_down()) {
+                return 0;
+            }
+            ASYNC_KEY.get().map_or(0, |h| unsafe { h.call(vkey) })
+        }
         KbmPolicy::BlockAll => {
-            if shm::attached() {
+            if shm::attached() || suppress_key_state_hotkey(vkey, real_shift_down()) {
                 0
             } else {
                 let answer = ASYNC_KEY.get().map_or(0, |h| unsafe { h.call(vkey) });
@@ -177,6 +182,9 @@ pub(super) unsafe extern "system" fn async_key_state(vkey: i32) -> i16 {
             static TOLD: AtomicBool = AtomicBool::new(false);
             if !TOLD.swap(true, Ordering::Relaxed) {
                 log!("input: the game reads GetAsyncKeyState (keyboard active={})", kb.active);
+            }
+            if suppress_key_state_hotkey(vkey, (kb.active && kb.is_down(0x10)) || real_shift_down()) {
+                return 0;
             }
             let v = virtual_kbm_key_state(vkey, &kb, &mouse);
             match usize::try_from(vkey).ok().and_then(|k| ASYNC_DOWN.get(k)) {
@@ -201,9 +209,14 @@ pub(super) unsafe extern "system" fn key_state(vkey: i32) -> i16 {
         return 0;
     }
     match kbm_policy() {
-        KbmPolicy::PassThrough => KEY_STATE.get().map_or(0, |h| unsafe { h.call(vkey) }),
+        KbmPolicy::PassThrough => {
+            if suppress_key_state_hotkey(vkey, real_shift_down()) {
+                return 0;
+            }
+            KEY_STATE.get().map_or(0, |h| unsafe { h.call(vkey) })
+        }
         KbmPolicy::BlockAll => {
-            if shm::attached() {
+            if shm::attached() || suppress_key_state_hotkey(vkey, real_shift_down()) {
                 toggle_of(vkey)
             } else {
                 let answer = KEY_STATE.get().map_or(0, |h| unsafe { h.call(vkey) });
@@ -215,6 +228,9 @@ pub(super) unsafe extern "system" fn key_state(vkey: i32) -> i16 {
             static TOLD: AtomicBool = AtomicBool::new(false);
             if !TOLD.swap(true, Ordering::Relaxed) {
                 log!("input: the game reads GetKeyState (keyboard active={})", kb.active);
+            }
+            if suppress_key_state_hotkey(vkey, (kb.active && kb.is_down(0x10)) || real_shift_down()) {
+                return toggle_of(vkey);
             }
             let v = virtual_kbm_key_state(vkey, &kb, &mouse);
             // The lock keys' toggles are the keyboard's own (`toggle_of`); any other
@@ -228,12 +244,31 @@ pub(super) unsafe extern "system" fn key_state(vkey: i32) -> i16 {
     }
 }
 
+fn mask_keyboard_state_hotkeys(buf: &mut [u8], shift_down: bool) {
+    if !has_overlay_hotkeys() || buf.len() < 256 {
+        return;
+    }
+    if shift_down || ((buf[0x10] | buf[0xA0] | buf[0xA1]) & 0x80) != 0 {
+        for (vk, slot) in buf.iter_mut().enumerate().take(256) {
+            if OVERLAY_HOTKEYS[vk].load(Ordering::Relaxed) {
+                *slot &= !0x80;
+            }
+        }
+    }
+}
+
 pub(super) unsafe extern "system" fn keyboard_state(out: *mut u8) -> i32 {
     if out.is_null() {
         return 0;
     }
     match policy() {
-        Policy::PassThrough => KEYBOARD_STATE.get().map_or(0, |h| unsafe { h.call(out) }),
+        Policy::PassThrough => {
+            let rc = KEYBOARD_STATE.get().map_or(0, |h| unsafe { h.call(out) });
+            if rc != 0 {
+                mask_keyboard_state_hotkeys(unsafe { std::slice::from_raw_parts_mut(out, 256) }, real_shift_down());
+            }
+            rc
+        }
         Policy::BlockAll => {
             if shm::attached() {
                 unsafe { std::ptr::write_bytes(out, 0, 256) };
@@ -243,12 +278,15 @@ pub(super) unsafe extern "system" fn keyboard_state(out: *mut u8) -> i32 {
                 1
             } else {
                 let rc = KEYBOARD_STATE.get().map_or(0, |h| unsafe { h.call(out) });
-                if rc != 0 && overlay::visible() {
-                    let buf = unsafe { std::slice::from_raw_parts(out, 256) };
-                    // Every key's state is followed; the call counts once at most.
-                    let pressed = buf.iter().enumerate().fold(false, |any, (vk, b)| key_pressed(2, vk, b & 0x80 != 0) | any);
-                    if pressed {
-                        REACHED_KEYS.fetch_add(1, Ordering::Relaxed);
+                if rc != 0 {
+                    let buf = unsafe { std::slice::from_raw_parts_mut(out, 256) };
+                    mask_keyboard_state_hotkeys(buf, real_shift_down());
+                    if overlay::visible() {
+                        // Every key's state is followed; the call counts once at most.
+                        let pressed = buf.iter().enumerate().fold(false, |any, (vk, b)| key_pressed(2, vk, b & 0x80 != 0) | any);
+                        if pressed {
+                            REACHED_KEYS.fetch_add(1, Ordering::Relaxed);
+                        }
                     }
                 }
                 rc
@@ -263,6 +301,7 @@ pub(super) unsafe extern "system" fn keyboard_state(out: *mut u8) -> i32 {
             for (vk, slot) in buf.iter_mut().enumerate() {
                 *slot = if virtual_async_key_state(vk as i32, &snap) < 0 { 0x80 } else { 0 } | toggle_of(vk as i32) as u8;
             }
+            mask_keyboard_state_hotkeys(buf, real_shift_down());
             1
         }
     }

@@ -645,11 +645,21 @@ impl SessionHost {
             }
         }
         let multi_mon = self.compositor.as_ref().is_some_and(|c| c.monitors().len() > 1);
+        let claimed_hotkeys: Vec<u32> = if self.prefs.overlay {
+            self.hotkeys().iter().filter(|(on, _)| *on).map(|(_, vk)| *vk).collect()
+        } else {
+            Vec::new()
+        };
+        for i in 0..self.panes.len() {
+            if self.panes[i].sent_hotkeys.as_ref() != Some(&claimed_hotkeys) {
+                self.instances[i].send(&HostMsg::Hotkeys { vks: claimed_hotkeys.clone() });
+                self.panes[i].sent_hotkeys = Some(claimed_hotkeys.clone());
+            }
+        }
         if front && self.prefs.overlay && !gamebar && (!self.shell_active() || multi_mon) {
             if !self.shell_active() {
                 // The game doesn't get the opening hotkeys (input.rs `watch_hotkeys`).
-                let vks: Vec<u32> = self.hotkeys().iter().filter(|(on, _)| *on).map(|(_, vk)| *vk).collect();
-                input::watch_hotkeys(&vks);
+                input::watch_hotkeys(&claimed_hotkeys);
             } else {
                 input::watch_hotkeys(&[]);
             }
