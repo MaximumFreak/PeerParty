@@ -368,7 +368,7 @@ impl App {
                 let left_m = (slide_pad + step_slide).max(0);
                 let right_m = (STEP_GUTTER + slide_pad - step_slide).max(0);
                 let content_w = (width - f32::from(STEP_GUTTER)).max(120.0);
-                egui::ScrollArea::vertical()
+                widgets::vscroll()
                     .id_salt(("welcome-step", w.step))
                     .max_width(scroll_w)
                     .max_height((screen.height() - 220.0).max(160.0))

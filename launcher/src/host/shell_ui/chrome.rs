@@ -434,7 +434,7 @@ impl ShellUi {
                             .show(ui, |ui| {
                                 let top_hi = Rect::from_min_size(panel_rect.min + vec2(14.0, 1.0), vec2((panel_rect.width() - 28.0).max(0.0), 1.0));
                                 ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(26));
-                                egui::ScrollArea::vertical().id_salt("shell-players-scroll").auto_shrink([false, false]).show(ui, |ui| {
+                                crate::ui::widgets::vscroll().id_salt("shell-players-scroll").auto_shrink([false, false]).show(ui, |ui| {
                                     if self.pad_scroll_y.abs() > 1.0 {
                                         let dy = self.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
                                         ui.scroll_with_delta_animation(vec2(0.0, dy), egui::style::ScrollAnimation::none());
@@ -517,12 +517,12 @@ impl ShellUi {
                             .show(ui, |ui| {
                                 let top_hi = Rect::from_min_size(panel_rect.min + vec2(14.0, 1.0), vec2((panel_rect.width() - 28.0).max(0.0), 1.0));
                                 ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(26));
-                                let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+                                let mut scroll = crate::ui::widgets::vscroll().auto_shrink([false, false]);
                                 if self.tab == ShellTab::Inputs {
                                     // Disable drag-to-scroll on Inputs so dragging device cards vertically
                                     // never fights the list scroll.
                                     scroll = scroll.scroll_source(egui::scroll_area::ScrollSource {
-                                        drag: egui::scroll_area::ScrollSource::SCROLL_BAR.drag,
+                                        drag: egui::scroll_area::DragScroll::Never,
                                         ..egui::scroll_area::ScrollSource::ALL
                                     });
                                 }

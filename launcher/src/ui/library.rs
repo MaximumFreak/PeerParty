@@ -288,7 +288,7 @@ impl App {
         let gap = GAP + if cols > 1 { spare / (cols - 1) as f32 } else { 0.0 };
         let scroll_to = std::mem::take(&mut self.lib.scroll_to_selected);
         widgets::bleed(ui, GRID_PAD, |ui| {
-            let mut area = egui::ScrollArea::vertical().id_salt("grid").auto_shrink([false, false]);
+            let mut area = widgets::vscroll().id_salt("grid").auto_shrink([false, false]);
             if scroll_to {
                 let at = self.lib.selected.as_ref().and_then(|k| visible.iter().position(|&i| store::key_of(&self.lib.entries[i].exe) == *k));
                 if let Some(o) = at.and_then(|a| self.offset_for(ui, ui.make_persistent_id("grid"), a / cols, CARD_H + GAP, GRID_PAD, ui.available_height())) {
@@ -548,7 +548,7 @@ impl App {
             0.0
         };
         widgets::bleed(ui, LIST_PAD, |ui| {
-            let mut area = egui::ScrollArea::vertical().id_salt("list").auto_shrink([false, false]);
+            let mut area = widgets::vscroll().id_salt("list").auto_shrink([false, false]);
             if scroll_to {
                 let at = self.lib.selected.as_ref().and_then(|k| visible.iter().position(|&i| store::key_of(&self.lib.entries[i].exe) == *k));
                 if let Some(o) = at.and_then(|a| self.offset_for(ui, ui.make_persistent_id("list"), a, ROW_H, LIST_PAD, ui.available_height())) {

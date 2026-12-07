@@ -1044,7 +1044,7 @@ impl App {
                         self.nav.pad_mode = false;
                     }
                 }
-                egui::Event::PointerButton { pos, .. } => {
+                egui::Event::PointerButton { pos, .. } | egui::Event::Touch { pos, .. } => {
                     self.nav.last_pointer_pos = Some(*pos);
                     widgets::set_nav_mode(false);
                     self.nav.pad_mode = false;

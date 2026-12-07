@@ -1470,4 +1470,94 @@ fn pad_mode_ignores_startup_pointer_and_jitter_but_exits_on_deliberate_move() {
         }],
     );
     assert!(!app.nav.pad_mode, "explicit pointer click must exit pad_mode");
+
+    // Touch events also exit pad_mode cleanly.
+    app.nav.pad_mode = true;
+    widgets::set_nav_mode(true);
+    feed(
+        &mut app,
+        true,
+        vec![egui::Event::Touch {
+            device_id: egui::TouchDeviceId(0),
+            id: egui::TouchId(1),
+            phase: egui::TouchPhase::Start,
+            pos: pos2(200.0, 200.0),
+            force: None,
+        }],
+    );
+    assert!(!app.nav.pad_mode, "touch event must exit pad_mode");
+}
+
+#[test]
+fn pointer_drag_scrolls_library_grid_without_touch_event() {
+    let ctx = egui::Context::default();
+    let mut app = App::with(ctx.clone(), Settings { onboarded: true, ..Settings::default() }, false);
+    // Populate enough games to overflow a 1280x800 viewport vertically.
+    app.lib.entries = (0..36)
+        .map(|i| Game {
+            name: format!("Test Game {i:02}"),
+            exe: PathBuf::from(format!("/games/game-{i:02}/game.exe")),
+            dir: PathBuf::from(format!("/games/game-{i:02}")),
+            source: Source::Folder,
+            cover: None,
+            art: None,
+        })
+        .collect();
+    app.lib.category = Category::All;
+    let first_key = store::key_of(&app.lib.entries[0].exe);
+    let first_card_id = egui::Id::unique(("card-rect", first_key.as_str()));
+
+    let mut time = 0.0;
+    let mut step = |events: Vec<egui::Event>| {
+        time += 0.016;
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        run_test_frame(&ctx, raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                app.library(ui);
+            });
+        });
+    };
+
+    // Render twice so egui ScrollArea records content_size and registers its drag rect.
+    step(vec![]);
+    step(vec![]);
+    let first_rect = ctx
+        .data(|d| d.get_temp::<egui::Rect>(first_card_id))
+        .expect("first card should be visible before scrolling");
+    let first_top_before = first_rect.top();
+
+    // Start the swipe directly on top of the first card to ensure card clicks don't block drag-scroll.
+    let start_pos = first_rect.center();
+    // Simulate a Steam Deck Gamescope touchscreen swipe (primary pointer drag, no Event::Touch).
+    step(vec![
+        egui::Event::PointerMoved(start_pos),
+        egui::Event::PointerButton {
+            pos: start_pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    for step_i in 1..=6 {
+        step(vec![egui::Event::PointerMoved(pos2(start_pos.x, start_pos.y - step_i as f32 * 30.0))]);
+    }
+    ctx.data_mut(|d| d.insert_temp(first_card_id, egui::Rect::NOTHING));
+    step(vec![egui::Event::PointerButton {
+        pos: pos2(start_pos.x, start_pos.y - 180.0),
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+
+    assert!(app.lib.selected.is_none(), "touch-dragging the library grid must not accidentally click/select a card");
+    let first_after = ctx.data(|d| d.get_temp::<egui::Rect>(first_card_id)).unwrap_or(egui::Rect::NOTHING);
+    assert!(
+        first_after == egui::Rect::NOTHING || first_after.top() < first_top_before - 30.0,
+        "pointer drag without Event::Touch must scroll the library grid upward (before={first_top_before}, after={first_after:?})"
+    );
 }

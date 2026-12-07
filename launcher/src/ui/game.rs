@@ -36,7 +36,7 @@ impl App {
             let p = ui.painter();
             fx::light(p, pos2(full.center().x, full.top() + 160.0), vec2(full.width() * 0.85, 340.0), glow.gamma_multiply(0.18));
         }
-        egui::ScrollArea::vertical().id_salt("game").auto_shrink([false, false]).show(ui, |ui| {
+        widgets::vscroll().id_salt("game").auto_shrink([false, false]).show(ui, |ui| {
             if self.nav.pad_scroll_y.abs() > 1.0 && self.input_stage.is_none() && self.focus_in_details(ui.ctx()) {
                 let dy = self.nav.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
                 ui.scroll_with_delta_animation(vec2(0.0, dy), egui::style::ScrollAnimation::none());
@@ -231,7 +231,7 @@ impl App {
                 Some((k, list)) if k == key => list.clone(),
                 _ => Vec::new(),
             };
-            egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+            widgets::vscroll().max_height(300.0).show(ui, |ui| {
                 for p in &list {
                     let rel = p.strip_prefix(&g.dir).unwrap_or(p).display().to_string();
                     let found = store::key_of(p) == key;
@@ -839,7 +839,7 @@ impl App {
                             ui.label(egui::RichText::new(t!("game.input_none_found")).size(12.5).color(TEXT3));
                             ui.add_space(2.0);
                         } else {
-                            egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                            widgets::vscroll().max_height(220.0).show(ui, |ui| {
                                 for dev in &devices {
                                     let owns_dev = |slot: usize| {
                                         o.split_input(slot) == dev.id

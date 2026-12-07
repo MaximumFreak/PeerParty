@@ -1033,7 +1033,7 @@ pub fn draw_launching_shell(
                 .show(ui, |ui| {
                     let top_hi = Rect::from_min_size(panel_rect.min + vec2(14.0, 1.0), vec2((panel_rect.width() - 28.0).max(0.0), 1.0));
                     ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(26));
-                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    super::widgets::vscroll().auto_shrink([false, false]).show(ui, |ui| {
                         ui.label(RichText::new(t!("together.title")).font(theme::strong(18.0)).color(TEXT));
                         ui.label(RichText::new(t!("shell.launching_panel_sub")).font(theme::font(11.5)).color(TEXT3));
                         ui.add_space(10.0);
