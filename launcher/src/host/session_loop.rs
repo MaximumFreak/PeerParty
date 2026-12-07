@@ -86,7 +86,10 @@ impl SessionHost {
         let hwnd = focus.map_or_else(|| c.hwnd(), |f| c.hwnd_for_pane(f));
         let comp_front = front && !overlay_open && !self.kbm_off && hwnd != 0 && desktop::in_front(std::process::id());
         match focus {
-            Some(f) => c.pane_projection(f, true, comp_front),
+            // Live in-process OS cursor projection requires native Win32 cursor coordinates;
+            // under Linux/Wine the compositor projects X11/Wayland coordinates into SHM and
+            // forwards `WM_MOUSEMOVE` directly.
+            Some(f) => c.pane_projection(f, cfg!(windows), comp_front),
             None => peerparty_protocol::input_shm::PaneProjection { compositor_hwnd: hwnd, ..Default::default() },
         }
     }

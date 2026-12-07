@@ -46,6 +46,8 @@ const DIM: Color32 = theme::TEXT2;
 #[derive(Default, Clone, Debug, PartialEq)]
 pub struct GameState {
     pub me: String,
+    /// This copy's own PeerId hex string (used to match local copies across isolated prefixes).
+    pub me_id: String,
     /// Which of this PC's player slots this copy holds: 0 is the first player, 1 and up
     /// another copy of the game on this PC (another player, saves of its own).
     pub me_slot: u32,
@@ -248,6 +250,7 @@ impl GameState {
             other_version: v.get("lan_other_version").and_then(Value::as_f64).map_or(0, |n| n.max(0.0) as u64),
             newer_version: v.get("lan_newer_version").and_then(Value::as_bool).unwrap_or(false),
             me: v.get("me").map(|m| s(m, "name")).unwrap_or_default(),
+            me_id: v.get("me").map(|m| s(m, "id")).unwrap_or_default(),
             me_slot: v.get("me").and_then(|m| m.get("slot")).and_then(Value::as_u64).map_or(0, |n| n as u32),
             me_ip: v.get("me").map(|m| local_ip_only(&s(m, "ip"))).unwrap_or_default(),
             me_stand_in: v.get("me").map(|m| local_ip_only(&s(m, "stand_in"))).unwrap_or_default(),

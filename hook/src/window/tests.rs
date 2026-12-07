@@ -649,3 +649,32 @@ fn helper_windows_sink_behind_compositor_without_sinking_dialogs_or_children() {
     assert_eq!(helper_window_pos_zorder(0x200, -2, SWP_NOMOVE, 0x999), (-2, SWP_NOMOVE));
     assert_eq!(helper_window_pos_zorder(0x200, 0, SWP_SHOWWINDOW_FLAG, 0), (0, SWP_SHOWWINDOW_FLAG));
 }
+
+#[test]
+fn forwarded_win_input_helpers_pack_mouse_and_key_messages() {
+    use peerparty_protocol::input_shm::{MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_X1, MOUSE_X2};
+    assert_eq!(mk_wparam(0), 0);
+    assert_eq!(mk_wparam(MOUSE_LEFT | MOUSE_RIGHT | MOUSE_MIDDLE | MOUSE_X1 | MOUSE_X2), 0x0073);
+    assert_eq!(point_lparam(320, 400), ((320u32) | (400u32 << 16)) as isize);
+    assert_eq!(point_lparam(-5, -10), (((-5i16 as u16) as u32) | (((-10i16 as u16) as u32) << 16)) as isize);
+    assert_eq!(mouse_button_msg(MOUSE_LEFT, true), Some((0x0201, 0)));
+    assert_eq!(mouse_button_msg(MOUSE_LEFT, false), Some((0x0202, 0)));
+    assert_eq!(mouse_button_msg(MOUSE_RIGHT, true), Some((0x0204, 0)));
+    assert_eq!(mouse_button_msg(MOUSE_X1, true), Some((0x020B, 1 << 16)));
+    assert_eq!(mouse_button_msg(MOUSE_X2, false), Some((0x020C, 2 << 16)));
+    assert_eq!(mouse_button_msg(0, true), None);
+
+    // Key down/up lparam must not set FORWARDED_KEY so TranslateMessage still emits WM_CHAR.
+    assert_eq!(key_wparam(0xA0), 0x10);
+    assert_eq!(key_wparam(0xA3), 0x11);
+    assert_eq!(key_wparam(0xA5), 0x12);
+    assert_eq!(key_wparam(0x41), 0x41);
+    let down = key_lparam(0x41, 0x1E, true);
+    assert_eq!(down & peerparty_protocol::session::FORWARDED_KEY, 0);
+    assert_eq!((down >> 16) & 0xff, 0x1E);
+    let up = key_lparam(0x41, 0x1E, false);
+    assert_ne!(up & (1isize << 30), 0);
+    assert_ne!(up & (1isize << 31), 0);
+    // Extended navigation key (Left Arrow = 0x25) sets bit 24.
+    assert_ne!(key_lparam(0x25, 0x4B, true) & (1isize << 24), 0);
+}

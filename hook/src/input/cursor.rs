@@ -545,6 +545,11 @@ pub(crate) fn on_forwarded_mouse_move(hwnd: isize, lparam: isize) -> isize {
         return ((gx as u16 as u32) | ((gy as u16 as u32) << 16)) as isize;
     }
     if !snap.pane.live_os() {
+        let gx = (lparam & 0xffff) as i16 as i32;
+        let gy = ((lparam >> 16) & 0xffff) as i16 as i32;
+        let mut pt = POINT { x: gx, y: gy };
+        unsafe { ClientToScreen(h, &mut pt) };
+        super::remember_cursor(pt.x, pt.y);
         return lparam;
     }
     let mut pos = live_client_pos(&snap.pane, h);

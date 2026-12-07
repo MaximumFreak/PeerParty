@@ -415,6 +415,82 @@ pub enum HostMsg {
     /// This copy's assigned controller arrived, changed, or went away: tell its windows
     /// so engines that only re-check controllers on `WM_DEVICECHANGE` scan again.
     DevicesChanged,
+    /// Forwarded mouse/keyboard input from a non-Windows compositor (Linux X11/Wayland)
+    /// delivered to the game window's Win32 message queue in `hook`.
+    WinInput(WinInput),
+}
+
+/// Forwarded mouse or keyboard event for a non-Windows compositor to inject into a Wine
+/// game window's Win32 message queue (`PostMessageW` in `hook`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WinInput {
+    MouseMove { x: i32, y: i32, buttons: u32 },
+    MouseButton { x: i32, y: i32, bit: u32, down: bool, buttons: u32 },
+    MouseWheel { x: i32, y: i32, delta: i32, buttons: u32 },
+    Key { vk: u8, down: bool },
+}
+
+impl WinInput {
+    pub fn to_json(&self) -> Json {
+        match *self {
+            WinInput::MouseMove { x, y, buttons } => Json::obj(vec![
+                ("kind", Json::str("mm")),
+                ("x", Json::int(i64::from(x))),
+                ("y", Json::int(i64::from(y))),
+                ("b", Json::u64(u64::from(buttons))),
+            ]),
+            WinInput::MouseButton { x, y, bit, down, buttons } => Json::obj(vec![
+                ("kind", Json::str("mb")),
+                ("x", Json::int(i64::from(x))),
+                ("y", Json::int(i64::from(y))),
+                ("bit", Json::u64(u64::from(bit))),
+                ("d", Json::Bool(down)),
+                ("b", Json::u64(u64::from(buttons))),
+            ]),
+            WinInput::MouseWheel { x, y, delta, buttons } => Json::obj(vec![
+                ("kind", Json::str("mw")),
+                ("x", Json::int(i64::from(x))),
+                ("y", Json::int(i64::from(y))),
+                ("w", Json::int(i64::from(delta))),
+                ("b", Json::u64(u64::from(buttons))),
+            ]),
+            WinInput::Key { vk, down } => Json::obj(vec![
+                ("kind", Json::str("k")),
+                ("vk", Json::u64(u64::from(vk))),
+                ("d", Json::Bool(down)),
+            ]),
+        }
+    }
+
+    pub fn from_json(v: &Json) -> Option<WinInput> {
+        let i32_at = |k: &str| v.get(k).as_i64().and_then(|n| i32::try_from(n).ok());
+        let u32_at = |k: &str| v.get(k).as_u64().and_then(|n| u32::try_from(n).ok());
+        match v.get("kind").as_str()? {
+            "mm" => Some(WinInput::MouseMove {
+                x: i32_at("x")?,
+                y: i32_at("y")?,
+                buttons: u32_at("b").unwrap_or(0),
+            }),
+            "mb" => Some(WinInput::MouseButton {
+                x: i32_at("x")?,
+                y: i32_at("y")?,
+                bit: u32_at("bit")?,
+                down: flag(v, "d"),
+                buttons: u32_at("b").unwrap_or(0),
+            }),
+            "mw" => Some(WinInput::MouseWheel {
+                x: i32_at("x")?,
+                y: i32_at("y")?,
+                delta: i32_at("w")?,
+                buttons: u32_at("b").unwrap_or(0),
+            }),
+            "k" => Some(WinInput::Key {
+                vk: u32_at("vk").and_then(|n| u8::try_from(n).ok())?,
+                down: flag(v, "d"),
+            }),
+            _ => None,
+        }
+    }
 }
 
 impl HostMsg {
@@ -452,6 +528,7 @@ impl HostMsg {
                 t("capture", fields)
             }
             HostMsg::DevicesChanged => t("devices_changed", vec![]),
+            HostMsg::WinInput(ev) => t("win_input", vec![("ev", ev.to_json())]),
         }
     }
 
@@ -486,6 +563,7 @@ impl HostMsg {
             "input_shm" => HostMsg::InputShm { name: s("name")? },
             "capture" => HostMsg::Capture { enabled: flag(v, "enabled"), ring: s("ring"), event: s("event"), pace: s("pace"), pixels: flag(v, "pixels") },
             "devices_changed" => HostMsg::DevicesChanged,
+            "win_input" => HostMsg::WinInput(WinInput::from_json(v.get("ev"))?),
             _ => return None,
         })
     }
@@ -873,6 +951,10 @@ mod tests {
             HostMsg::Capture { enabled: true, ring: None, event: None, pace: None, pixels: false },
             HostMsg::Capture { enabled: false, ring: None, event: None, pace: None, pixels: false },
             HostMsg::DevicesChanged,
+            HostMsg::WinInput(WinInput::MouseMove { x: 320, y: 240, buttons: 1 }),
+            HostMsg::WinInput(WinInput::MouseButton { x: 100, y: 200, bit: 1, down: true, buttons: 1 }),
+            HostMsg::WinInput(WinInput::MouseWheel { x: 100, y: 200, delta: -120, buttons: 0 }),
+            HostMsg::WinInput(WinInput::Key { vk: 0x41, down: true }),
         ] {
             let line = m.to_line();
             assert!(!line.contains('\n'));

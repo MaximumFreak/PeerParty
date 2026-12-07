@@ -1193,9 +1193,9 @@ const XA_WM_SIZE_HINTS: Atom = 41;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ForwardedInput {
     Key { monitor: usize, vk: u8, down: bool },
-    MouseMove { monitor: usize, dx: i32, dy: i32 },
+    MouseMove { monitor: usize, cx: i32, cy: i32, dx: i32, dy: i32 },
     MouseButton { monitor: usize, cx: i32, cy: i32, bit: u32, down: bool },
-    MouseWheel { monitor: usize, delta: i32 },
+    MouseWheel { monitor: usize, cx: i32, cy: i32, delta: i32 },
     ReleaseAll,
 }
 
@@ -1203,14 +1203,18 @@ static FORWARDED: Mutex<Vec<ForwardedInput>> = Mutex::new(Vec::new());
 
 pub(super) fn push_forwarded(ev: ForwardedInput) {
     let mut q = lock(&FORWARDED);
-    if let ForwardedInput::MouseMove { monitor, dx, dy } = ev
+    if let ForwardedInput::MouseMove { monitor, cx, cy, dx, dy } = ev
         && let Some(ForwardedInput::MouseMove {
             monitor: pm,
+            cx: pcx,
+            cy: pcy,
             dx: pdx,
             dy: pdy,
         }) = q.last_mut()
         && *pm == monitor
     {
+        *pcx = cx;
+        *pcy = cy;
         *pdx = pdx.saturating_add(dx);
         *pdy = pdy.saturating_add(dy);
         return;
@@ -2219,14 +2223,14 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                             if captured_here {
                                 super::unix::input::push_wheel(1.0);
                             } else {
-                                push_forwarded(ForwardedInput::MouseWheel { monitor, delta: 120 });
+                                push_forwarded(ForwardedInput::MouseWheel { monitor, cx, cy, delta: 120 });
                             }
                         }
                         5 if down => {
                             if captured_here {
                                 super::unix::input::push_wheel(-1.0);
                             } else {
-                                push_forwarded(ForwardedInput::MouseWheel { monitor, delta: -120 });
+                                push_forwarded(ForwardedInput::MouseWheel { monitor, cx, cy, delta: -120 });
                             }
                         }
                         8 => {
@@ -2255,8 +2259,8 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
                     let captured_here = super::unix::input::is_captured_on(monitor);
                     if captured_here {
                         super::unix::input::push_pos(abs_x, abs_y);
-                    } else if dx != 0 || dy != 0 {
-                        push_forwarded(ForwardedInput::MouseMove { monitor, dx, dy });
+                    } else {
+                        push_forwarded(ForwardedInput::MouseMove { monitor, cx: ev.x, cy: ev.y, dx, dy });
                     }
                 }
                 LEAVE_NOTIFY => {
@@ -3084,15 +3088,15 @@ mod tests {
         assert_eq!(keysym_to_vk(0xFFEB), Some(0x5B)); // Super_L
 
         let _ = drain_input();
-        push_forwarded(ForwardedInput::MouseMove { monitor: 1, dx: 4, dy: -2 });
-        push_forwarded(ForwardedInput::MouseMove { monitor: 1, dx: 10, dy: -5 });
-        push_forwarded(ForwardedInput::MouseMove { monitor: 0, dx: 3, dy: 1 });
+        push_forwarded(ForwardedInput::MouseMove { monitor: 1, cx: 100, cy: 50, dx: 4, dy: -2 });
+        push_forwarded(ForwardedInput::MouseMove { monitor: 1, cx: 110, cy: 45, dx: 10, dy: -5 });
+        push_forwarded(ForwardedInput::MouseMove { monitor: 0, cx: 20, cy: 30, dx: 3, dy: 1 });
         let got = drain_input();
         assert_eq!(
             got,
             vec![
-                ForwardedInput::MouseMove { monitor: 1, dx: 14, dy: -7 },
-                ForwardedInput::MouseMove { monitor: 0, dx: 3, dy: 1 },
+                ForwardedInput::MouseMove { monitor: 1, cx: 110, cy: 45, dx: 14, dy: -7 },
+                ForwardedInput::MouseMove { monitor: 0, cx: 20, cy: 30, dx: 3, dy: 1 },
             ]
         );
     }
@@ -3106,7 +3110,7 @@ mod tests {
 
         // Queue fallback events for both monitors before capture starts on Monitor 1.
         push_forwarded(ForwardedInput::Key { monitor: 0, vk: b'W', down: true });
-        push_forwarded(ForwardedInput::MouseMove { monitor: 0, dx: 5, dy: -2 });
+        push_forwarded(ForwardedInput::MouseMove { monitor: 0, cx: 50, cy: 40, dx: 5, dy: -2 });
         push_forwarded(ForwardedInput::Key { monitor: 1, vk: b'A', down: true });
         push_forwarded(ForwardedInput::MouseButton { monitor: 1, cx: 10, cy: 20, bit: MOUSE_LEFT, down: true });
 
@@ -3116,7 +3120,7 @@ mod tests {
             drain_input(),
             vec![
                 ForwardedInput::Key { monitor: 0, vk: b'W', down: true },
-                ForwardedInput::MouseMove { monitor: 0, dx: 5, dy: -2 },
+                ForwardedInput::MouseMove { monitor: 0, cx: 50, cy: 40, dx: 5, dy: -2 },
             ]
         );
 
