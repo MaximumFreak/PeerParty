@@ -506,17 +506,17 @@ jobs:
             https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool-x86_64.AppImage
           ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool-x86_64.AppImage \
-            PeerParty.AppDir release-assets/PeerParty-x86_64.AppImage
-          chmod 755 release-assets/PeerParty-x86_64.AppImage
+            PeerParty.AppDir release-assets/PeerParty-Linux-SteamOS.AppImage
+          chmod 755 release-assets/PeerParty-Linux-SteamOS.AppImage
 
           python3 - << 'EOF'
           import pathlib
-          elf = pathlib.Path("release-assets/PeerParty-x86_64.AppImage").read_bytes()[:4]
+          elf = pathlib.Path("release-assets/PeerParty-Linux-SteamOS.AppImage").read_bytes()[:4]
           assert elf == b"\x7fELF", f"Expected ELF AppImage, got {elf!r}"
           EOF
 
-          HASH="$(sha256sum release-assets/PeerParty-x86_64.AppImage | awk '{print $1}')"
-          printf "%s  PeerParty-x86_64.AppImage\n" "$HASH" > release-assets/PeerParty-x86_64.AppImage.sha256
+          HASH="$(sha256sum release-assets/PeerParty-Linux-SteamOS.AppImage | awk '{print $1}')"
+          printf "%s  PeerParty-Linux-SteamOS.AppImage\n" "$HASH" > release-assets/PeerParty-Linux-SteamOS.AppImage.sha256
           echo "sha256=$HASH" >> "$GITHUB_OUTPUT"
 
       - name: Update rolling nightly tag and pre-release
@@ -529,7 +529,7 @@ jobs:
           SHORT_SHA="${TARGET_SHA:0:7}"
           STAMP="$(date -u '+%Y-%m-%d %H:%M UTC')"
           TITLE="PeerParty Nightly (${SHORT_SHA})"
-          NOTES=$(printf 'Rolling build from `main`.\n\nCommit: `%s`\nBuilt: %s\n\nSHA-256 checksums:\n- `peerparty.exe`: `%s`\n- `PeerParty-x86_64.AppImage`: `%s`\n' "$TARGET_SHA" "$STAMP" "$WIN_SHA" "$LINUX_SHA")
+          NOTES=$(printf 'Rolling build from `main`.\n\nCommit: `%s`\nBuilt: %s\n\nSHA-256 checksums:\n- `peerparty.exe`: `%s`\n- `PeerParty-Linux-SteamOS.AppImage`: `%s`\n' "$TARGET_SHA" "$STAMP" "$WIN_SHA" "$LINUX_SHA")
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -545,18 +545,20 @@ jobs:
             gh release upload nightly \
               release-assets/peerparty.exe \
               release-assets/peerparty.exe.sha256 \
-              release-assets/PeerParty-x86_64.AppImage \
-              release-assets/PeerParty-x86_64.AppImage.sha256 \
+              release-assets/PeerParty-Linux-SteamOS.AppImage \
+              release-assets/PeerParty-Linux-SteamOS.AppImage.sha256 \
               THIRD-PARTY-NOTICES.md \
               --clobber
             gh release delete-asset nightly peerparty-linux-x86_64.tar.gz --yes 2>/dev/null || true
             gh release delete-asset nightly peerparty-linux-x86_64.tar.gz.sha256 --yes 2>/dev/null || true
+            gh release delete-asset nightly PeerParty-x86_64.AppImage --yes 2>/dev/null || true
+            gh release delete-asset nightly PeerParty-x86_64.AppImage.sha256 --yes 2>/dev/null || true
           else
             gh release create nightly \
               release-assets/peerparty.exe \
               release-assets/peerparty.exe.sha256 \
-              release-assets/PeerParty-x86_64.AppImage \
-              release-assets/PeerParty-x86_64.AppImage.sha256 \
+              release-assets/PeerParty-Linux-SteamOS.AppImage \
+              release-assets/PeerParty-Linux-SteamOS.AppImage.sha256 \
               THIRD-PARTY-NOTICES.md \
               --target "$TARGET_SHA" \
               --title "$TITLE" \

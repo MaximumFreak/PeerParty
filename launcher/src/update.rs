@@ -7,7 +7,7 @@
 //! installs while a game runs through PeerParty.
 //!
 //! When the user chooses to update, PeerParty downloads the release's platform asset
-//! (`peerparty.exe` on Windows, `PeerParty-x86_64.AppImage` on Linux) directly over
+//! (`peerparty.exe` on Windows, `PeerParty-Linux-SteamOS.AppImage` on Linux) directly over
 //! HTTPS into a temporary staging file (using WinHTTP on Windows and `curl` on Linux,
 //! never opening a web browser) and checks that it matches the release's magic header,
 //! size, and SHA-256:
@@ -15,7 +15,7 @@
 //! - the SHA-256 GitHub publishes for the asset (the `digest` in the releases API, read
 //!   over HTTPS), or, for a release without one,
 //! - the one in a plain checksum file published beside it (`peerparty.exe.sha256`,
-//!   `PeerParty-x86_64.AppImage.sha256`, `peerparty-release.txt` or `SHA256SUMS`,
+//!   `PeerParty-Linux-SteamOS.AppImage.sha256`, `peerparty-release.txt` or `SHA256SUMS`,
 //!   core/src/release.rs), fetched from GitHub over HTTPS.
 //!
 //! A release with neither is announced but not installed from the window, which says so.
@@ -94,7 +94,7 @@ fn format_current_version_tag(channel: &str, sha: &str, pkg_ver: &str) -> String
 #[cfg(windows)]
 const ASSET: &str = "peerparty.exe";
 #[cfg(target_os = "linux")]
-const ASSET: &str = "PeerParty-x86_64.AppImage";
+const ASSET: &str = "PeerParty-Linux-SteamOS.AppImage";
 #[cfg(not(any(windows, target_os = "linux")))]
 const ASSET: &str = "peerparty.exe";
 
@@ -103,7 +103,7 @@ const ASSET: &str = "peerparty.exe";
 #[cfg(windows)]
 const CHECKSUM_FILES: &[&str] = &["peerparty.exe.sha256", "peerparty-release.txt", "SHA256SUMS", "SHA256SUMS.txt"];
 #[cfg(target_os = "linux")]
-const CHECKSUM_FILES: &[&str] = &["PeerParty-x86_64.AppImage.sha256", "SHA256SUMS", "SHA256SUMS.txt"];
+const CHECKSUM_FILES: &[&str] = &["PeerParty-Linux-SteamOS.AppImage.sha256", "SHA256SUMS", "SHA256SUMS.txt"];
 #[cfg(not(any(windows, target_os = "linux")))]
 const CHECKSUM_FILES: &[&str] = &["peerparty.exe.sha256", "peerparty-release.txt", "SHA256SUMS", "SHA256SUMS.txt"];
 
