@@ -14,11 +14,40 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::{icon_art, steamos_art};
 
+/// Serializes writes to `~/.local/share/peerparty` so startup auto-sync and a manual
+/// "Add to Steam Gaming Mode" click can never race on the install directory.
+static INSTALL_LOCK: Mutex<()> = Mutex::new(());
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn unique_tmp_path(dst: &Path) -> PathBuf {
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut name = dst.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(format!(".tmp.{}.{seq}", std::process::id()));
+    dst.with_file_name(name)
+}
+
 /// Maximum nesting depth for binary VDF maps (guards against malformed input).
 const MAX_VDF_DEPTH: usize = 32;
+
+/// Filename written inside `~/.local/share/peerparty` to record the installed build version.
+pub const VERSION_FILE: &str = ".version";
+
+/// Build version identifier for the currently running PeerParty binary.
+pub fn current_build_id() -> String {
+    crate::update::current_version_tag()
+}
+
+/// Returns true when the SteamOS prompt dismissal applies to the currently running build.
+/// Dismissals from a different (or legacy unstamped) build reset so launching a newly
+/// downloaded AppImage while unregistered offers Gaming Mode setup again.
+pub fn is_prompt_dismissed(dismissed: bool, dismissed_version: Option<&str>, current_build: &str) -> bool {
+    dismissed && dismissed_version.is_some_and(|v| v == current_build)
+}
 
 /// Whether the SteamOS Gaming Mode setup prompt should be shown in the launcher UI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -350,17 +379,20 @@ pub fn is_registered_in_vdf(raw: &[u8]) -> bool {
     false
 }
 
-/// Returns true if any Steam user profile under `steam_root` has PeerParty in `shortcuts.vdf`.
+/// Returns true if every Steam user profile with a `config/` directory under `steam_root`
+/// has PeerParty registered in `shortcuts.vdf`.
 pub fn is_registered_in_steam_root(steam_root: &Path) -> bool {
-    for user_dir in steam_user_dirs(steam_root) {
-        let vdf = user_dir.join("config").join("shortcuts.vdf");
-        if let Ok(raw) = fs::read(&vdf)
-            && is_registered_in_vdf(&raw)
-        {
-            return true;
-        }
+    let profiles: Vec<PathBuf> = steam_user_dirs(steam_root)
+        .into_iter()
+        .filter(|user_dir| user_dir.join("config").is_dir())
+        .collect();
+    if profiles.is_empty() {
+        return false;
     }
-    false
+    profiles.iter().all(|user_dir| {
+        let vdf = user_dir.join("config").join("shortcuts.vdf");
+        fs::read(&vdf).is_ok_and(|raw| is_registered_in_vdf(&raw))
+    })
 }
 
 /// Returns true if PeerParty is already registered in Steam's `shortcuts.vdf` on this system.
@@ -508,8 +540,11 @@ fn copy_atomic(src: &Path, dst: &Path, executable: bool) -> Result<(), String> {
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
-    let tmp = dst.with_extension(format!("tmp.{}", std::process::id()));
-    fs::copy(src, &tmp).map_err(|e| format!("copy {} -> {}: {e}", src.display(), dst.display()))?;
+    let tmp = unique_tmp_path(dst);
+    if let Err(e) = fs::copy(src, &tmp) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("copy {} -> {}: {e}", src.display(), dst.display()));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -540,6 +575,93 @@ fn desktop_entry_content(install_dir: &Path) -> String {
     )
 }
 
+fn write_version_stamp(install_dir: &Path, build_id: &str) -> Result<(), String> {
+    let dst = install_dir.join(VERSION_FILE);
+    let tmp = unique_tmp_path(&dst);
+    if let Err(e) = fs::write(&tmp, format!("{}\n", build_id.trim())) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("{}: {e}", tmp.display()));
+    }
+    fs::rename(&tmp, &dst).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("{}: {e}", dst.display())
+    })
+}
+
+fn parse_stable_semver(tag: &str) -> Option<(u32, u32, u32)> {
+    let s = tag.trim().strip_prefix('v').unwrap_or(tag.trim());
+    let mut parts = s.split('.');
+    let major = parts.next()?.parse::<u32>().ok()?;
+    let minor = parts.next()?.parse::<u32>().ok()?;
+    let patch = parts.next()?.parse::<u32>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+/// Returns true when both tags are plain stable semvers and `running` is strictly older
+/// than `installed` (so launching an older AppImage won't silently downgrade Gaming Mode).
+pub fn is_older_semver(running: &str, installed: &str) -> bool {
+    match (parse_stable_semver(running), parse_stable_semver(installed)) {
+        (Some(r), Some(i)) => r < i,
+        _ => false,
+    }
+}
+
+/// Returns true when the running process is executing from `install_dir/peerparty`
+/// (either directly via `current_exe` or as an AppImage via `$APPIMAGE`).
+pub fn is_running_from_install_dir(current_exe: &Path, appimage_env: Option<&Path>, install_dir: &Path) -> bool {
+    let installed_bin = install_dir.join("peerparty");
+    same_file(current_exe, &installed_bin) || appimage_env.is_some_and(|a| same_file(a, &installed_bin))
+}
+
+/// Returns true when an installed copy already exists in `install_dir`, we are running from
+/// an external binary/AppImage, and the installed copy is missing a `.version` stamp or
+/// differs from `current_build` without being a newer stable semver.
+pub fn should_sync_installed_copy(current_exe: &Path, appimage_env: Option<&Path>, install_dir: &Path, current_build: &str) -> bool {
+    if !install_dir.join("peerparty").is_file() {
+        return false;
+    }
+    if is_running_from_install_dir(current_exe, appimage_env, install_dir) {
+        return false;
+    }
+    let running = current_build.trim();
+    match fs::read_to_string(install_dir.join(VERSION_FILE)) {
+        Ok(raw) => {
+            let installed = raw.trim();
+            if installed.is_empty() {
+                true
+            } else if installed == running {
+                false
+            } else {
+                !is_older_semver(running, installed)
+            }
+        }
+        Err(_) => true,
+    }
+}
+
+/// Atomically updates `peerparty`, sibling `peerparty.exe` (if present), and `.version` in
+/// `install_dir` without touching `shortcuts.vdf`. Returns true if `peerparty.exe` was copied.
+pub fn sync_installed_binaries(current_exe: &Path, install_dir: &Path, build_id: &str) -> Result<bool, String> {
+    let _guard = INSTALL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let installed_bin = install_dir.join("peerparty");
+    copy_atomic(current_exe, &installed_bin, true)?;
+
+    let mut copied_windows_exe = false;
+    if let Some(exe_dir) = current_exe.parent() {
+        let sibling_exe = exe_dir.join("peerparty.exe");
+        if sibling_exe.is_file() {
+            copy_atomic(&sibling_exe, &install_dir.join("peerparty.exe"), true)?;
+            copied_windows_exe = true;
+        }
+    }
+
+    write_version_stamp(install_dir, build_id)?;
+    Ok(copied_windows_exe)
+}
+
 /// Installs PeerParty into `paths` (no root/sudo) and registers it in Steam's
 /// `shortcuts.vdf` when `paths.steam_root` is present.
 pub fn install_to(paths: &InstallPaths) -> Result<InstallReport, String> {
@@ -548,16 +670,8 @@ pub fn install_to(paths: &InstallPaths) -> Result<InstallReport, String> {
     }
 
     let installed_bin = paths.install_dir.join("peerparty");
-    copy_atomic(&paths.current_exe, &installed_bin, true)?;
-
-    let mut copied_windows_exe = false;
-    if let Some(exe_dir) = paths.current_exe.parent() {
-        let sibling_exe = exe_dir.join("peerparty.exe");
-        if sibling_exe.is_file() {
-            copy_atomic(&sibling_exe, &paths.install_dir.join("peerparty.exe"), true)?;
-            copied_windows_exe = true;
-        }
-    }
+    let build_id = current_build_id();
+    let copied_windows_exe = sync_installed_binaries(&paths.current_exe, &paths.install_dir, &build_id)?;
 
     #[cfg(unix)]
     {
@@ -660,6 +774,40 @@ pub fn install_self() -> Result<InstallReport, String> {
 #[cfg(not(unix))]
 pub fn install_self() -> Result<InstallReport, String> {
     Err("SteamOS Gaming Mode installation is only available on Linux/SteamOS".into())
+}
+
+/// If PeerParty is already installed under `~/.local/share/peerparty` and the user launches
+/// a newer/different binary (such as a freshly downloaded AppImage in Desktop Mode),
+/// atomically updates the installed binaries and `.version` stamp in place.
+/// Also refreshes `.version` when running directly from `~/.local/share/peerparty` (e.g.
+/// after an in-app update inside Gaming Mode).
+#[cfg(unix)]
+pub fn sync_installed_self_if_needed() -> Option<Result<String, String>> {
+    let home = crate::backend::linux::home()?;
+    let current_exe = std::env::current_exe().ok()?;
+    let appimage_env = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()).map(PathBuf::from);
+    let local_share = crate::backend::linux::xdg_dir("XDG_DATA_HOME", ".local/share").unwrap_or_else(|| home.join(".local/share"));
+    let install_dir = local_share.join("peerparty");
+    let build_id = current_build_id();
+
+    if is_running_from_install_dir(&current_exe, appimage_env.as_deref(), &install_dir) {
+        let existing = fs::read_to_string(install_dir.join(VERSION_FILE)).ok();
+        if existing.as_deref().map(str::trim) != Some(build_id.as_str()) {
+            let _ = write_version_stamp(&install_dir, &build_id);
+        }
+        return None;
+    }
+
+    if !should_sync_installed_copy(&current_exe, appimage_env.as_deref(), &install_dir, &build_id) {
+        return None;
+    }
+
+    Some(sync_installed_binaries(&current_exe, &install_dir, &build_id).map(|_| build_id))
+}
+
+#[cfg(not(unix))]
+pub fn sync_installed_self_if_needed() -> Option<Result<String, String>> {
+    None
 }
 
 #[cfg(test)]
@@ -858,7 +1006,81 @@ mod tests {
         let report2 = install_to(&reinstall_paths).unwrap();
         assert_eq!(report2.appid, Some(appid));
         assert_eq!(fs::read(reinstall_paths.install_dir.join("peerparty")).unwrap(), b"fake-linux-elf");
+        assert_eq!(fs::read_to_string(reinstall_paths.install_dir.join(VERSION_FILE)).unwrap().trim(), current_build_id());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn is_registered_requires_all_profiles_with_config_dir() {
+        let root = temp_dir("multi-profile");
+        let steam_root = root.join("Steam");
+        let cfg_a = steam_root.join("userdata/11111111/config");
+        let cfg_b = steam_root.join("userdata/22222222/config");
+        let empty_c = steam_root.join("userdata/33333333");
+        fs::create_dir_all(&cfg_a).unwrap();
+        fs::create_dir_all(&cfg_b).unwrap();
+        fs::create_dir_all(&empty_c).unwrap();
+
+        let (_, pp_vdf) = upsert_shortcuts_vdf(None, "/opt/peerparty", "/opt", "/opt/peerparty.png").unwrap();
+        fs::write(cfg_a.join("shortcuts.vdf"), &pp_vdf).unwrap();
+        // Profile B has no PeerParty shortcut yet -> not registered overall.
+        assert!(!is_registered_in_steam_root(&steam_root));
+
+        // Once profile B also has PeerParty, registered is true (empty profile C without config/ ignored).
+        fs::write(cfg_b.join("shortcuts.vdf"), &pp_vdf).unwrap();
+        assert!(is_registered_in_steam_root(&steam_root));
+
+        // Removing PeerParty from profile B makes registered false again.
+        fs::write(cfg_b.join("shortcuts.vdf"), b"").unwrap();
+        assert!(!is_registered_in_steam_root(&steam_root));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn should_sync_installed_copy_respects_version_and_prevents_downgrade() {
+        let root = temp_dir("auto-sync");
+        let install_dir = root.join("installed");
+        let download_dir = root.join("downloads");
+        fs::create_dir_all(&install_dir).unwrap();
+        fs::create_dir_all(&download_dir).unwrap();
+
+        let installed_bin = install_dir.join("peerparty");
+        let downloaded_bin = download_dir.join("peerparty");
+        let downloaded_win = download_dir.join("peerparty.exe");
+        fs::write(&installed_bin, b"old-elf").unwrap();
+        fs::write(&downloaded_bin, b"new-elf").unwrap();
+        fs::write(&downloaded_win, b"new-pe").unwrap();
+
+        // Missing .version stamp (legacy install) -> should sync.
+        assert!(should_sync_installed_copy(&downloaded_bin, None, &install_dir, "nightly (abc1234)"));
+        // Running from install_dir itself (directly or via APPIMAGE) -> never sync.
+        assert!(!should_sync_installed_copy(&installed_bin, None, &install_dir, "nightly (abc1234)"));
+        assert!(!should_sync_installed_copy(&downloaded_bin, Some(&installed_bin), &install_dir, "nightly (abc1234)"));
+
+        // Perform sync and verify binaries + version stamp updated.
+        assert!(sync_installed_binaries(&downloaded_bin, &install_dir, "v1.6.0").unwrap());
+        assert_eq!(fs::read(&installed_bin).unwrap(), b"new-elf");
+        assert_eq!(fs::read(install_dir.join("peerparty.exe")).unwrap(), b"new-pe");
+        assert_eq!(fs::read_to_string(install_dir.join(VERSION_FILE)).unwrap().trim(), "v1.6.0");
+
+        // Same version -> no sync.
+        assert!(!should_sync_installed_copy(&downloaded_bin, None, &install_dir, "v1.6.0"));
+        // Older stable semver -> no silent downgrade.
+        assert!(!should_sync_installed_copy(&downloaded_bin, None, &install_dir, "v1.5.4"));
+        // Newer stable semver or nightly -> sync.
+        assert!(should_sync_installed_copy(&downloaded_bin, None, &install_dir, "v1.6.1"));
+        assert!(should_sync_installed_copy(&downloaded_bin, None, &install_dir, "nightly (def5678)"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prompt_dismissal_is_scoped_to_build_version() {
+        assert!(!is_prompt_dismissed(false, Some("v1.6.0"), "v1.6.0"));
+        assert!(is_prompt_dismissed(true, Some("v1.6.0"), "v1.6.0"));
+        assert!(!is_prompt_dismissed(true, Some("v1.5.4"), "v1.6.0"));
+        assert!(!is_prompt_dismissed(true, None, "v1.6.0"));
     }
 }

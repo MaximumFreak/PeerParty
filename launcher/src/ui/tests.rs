@@ -795,17 +795,27 @@ fn steamos_prompt_state_and_ui_renders() {
     assert!(!app.show_steamos_prompt());
     app.steamos.deferred = false;
 
-    // Permanently dismissed ("Don't ask again") -> hidden and persists via serde.
+    // Dismissed ("Don't ask again") for the current build -> hidden and persists via serde.
     app.settings.steamos_prompt_dismissed = true;
+    app.settings.steamos_prompt_dismissed_version = Some(crate::steamos::current_build_id());
     assert!(!app.show_steamos_prompt());
     let json = serde_json::to_string(&app.settings).unwrap();
     let roundtrip: Settings = serde_json::from_str(&json).unwrap();
     assert!(roundtrip.steamos_prompt_dismissed);
+    assert_eq!(roundtrip.steamos_prompt_dismissed_version.as_deref(), Some(crate::steamos::current_build_id().as_str()));
     let legacy: Settings = serde_json::from_str("{}").unwrap();
     assert!(!legacy.steamos_prompt_dismissed);
+    assert_eq!(legacy.steamos_prompt_dismissed_version, None);
+
+    // Dismissed on an older/different build (or legacy unstamped dismissal) -> re-shown.
+    app.settings.steamos_prompt_dismissed_version = Some("v0.0.1-old".into());
+    assert!(app.show_steamos_prompt());
+    app.settings.steamos_prompt_dismissed_version = None;
+    assert!(app.show_steamos_prompt());
 
     // Already registered -> hidden even if not dismissed.
     app.settings.steamos_prompt_dismissed = false;
+    app.settings.steamos_prompt_dismissed_version = None;
     app.steamos.registered = true;
     assert!(!app.show_steamos_prompt());
 

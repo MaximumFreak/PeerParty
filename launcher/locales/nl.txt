@@ -1043,6 +1043,7 @@ steamos.dont_ask = Niet meer vragen
 steamos.installing = PeerParty toevoegen aan Steam Gaming-modus…
 steamos.installed_steam = PeerParty is toegevoegd aan Steam Gaming-modus. Schakel naar Gaming-modus of herstart Steam om het bij niet-Steam-spellen te zien.
 steamos.installed_desktop = PeerParty is geïnstalleerd in ~/.local/share/peerparty en toegevoegd aan je programmastarter.
+steamos.auto_updated = Gaming-modus-installatie bijgewerkt naar {version}.
 steamos.install_failed = Kan Steam Gaming-modus niet instellen: {error}
 steamos.settings_title = Steam Gaming-modus
 steamos.settings_sub = Installeer PeerParty voor deze gebruiker en voeg het toe aan Steam als niet-Steam-spel (geen root vereist).

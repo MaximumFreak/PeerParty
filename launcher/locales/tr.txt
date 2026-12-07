@@ -1043,6 +1043,7 @@ steamos.dont_ask = Bir daha sorma
 steamos.installing = PeerParty, Steam Oyun Modu'na ekleniyor…
 steamos.installed_steam = PeerParty, Steam Oyun Modu'na eklendi. Steam Dışı Oyunlar altında görmek için Oyun Modu'na geçin veya Steam'i yeniden başlatın.
 steamos.installed_desktop = PeerParty ~/.local/share/peerparty dizinine kuruldu ve uygulama başlatıcınıza eklendi.
+steamos.auto_updated = Oyun Modu kurulumu {version} sürümüne güncellendi.
 steamos.install_failed = Steam Oyun Modu ayarlanamadı: {error}
 steamos.settings_title = Steam Oyun Modu
 steamos.settings_sub = PeerParty'yi bu kullanıcı için kurun ve Steam'e Steam dışı oyun olarak ekleyin (root gerekmez).

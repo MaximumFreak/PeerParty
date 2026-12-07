@@ -1003,28 +1003,45 @@ pub(super) struct SteamOsState {
     pub(super) deferred: bool,
     /// Background installation worker, if currently running.
     pub(super) installing: Option<Receiver<Result<crate::steamos::InstallReport, String>>>,
+    /// Background startup sync worker that refreshes an outdated `~/.local/share/peerparty`
+    /// copy when a newer AppImage/binary is launched from outside the install directory.
+    pub(super) syncing: Option<Receiver<Option<Result<String, String>>>>,
     /// Whether the Steam Gaming Mode card appears in Settings > General (Linux/SteamOS).
     pub(super) show_settings_card: bool,
 }
 
 impl SteamOsState {
-    fn detect(live: bool) -> Self {
+    fn detect(live: bool, ctx: &egui::Context) -> Self {
         if !live {
             return SteamOsState {
                 on_steamos: false,
                 registered: false,
                 deferred: false,
                 installing: None,
+                syncing: None,
                 show_settings_card: false,
             };
         }
         let on_steamos = crate::steamos::is_steamos();
         let registered = if cfg!(unix) { crate::steamos::is_registered() } else { false };
+        let syncing = if cfg!(unix) {
+            let (tx, rx) = channel();
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let res = crate::steamos::sync_installed_self_if_needed();
+                let _ = tx.send(res);
+                ctx.request_repaint();
+            });
+            Some(rx)
+        } else {
+            None
+        };
         SteamOsState {
             on_steamos,
             registered,
             deferred: false,
             installing: None,
+            syncing,
             show_settings_card: cfg!(unix),
         }
     }
@@ -1184,6 +1201,7 @@ impl App {
     fn with(ctx: egui::Context, settings: Settings, scan: bool) -> App {
         let welcome = (!settings.onboarded).then(|| welcome::Welcome::new(&settings.prefs));
         let lib = LibraryState::new(&ctx, settings.folders.clone(), scan);
+        let steamos = SteamOsState::detect(scan, &ctx);
         let settings_base = settings.clone();
         let mut app = App {
             nav: InputNav::start(ctx.clone()),
@@ -1216,7 +1234,7 @@ impl App {
             embedded_live_session: false,
             library_scan_started: scan,
             pending_switch_game: None,
-            steamos: SteamOsState::detect(scan),
+            steamos,
             #[cfg(windows)]
             titlebar_drag_rect: None,
             #[cfg(not(windows))]
@@ -1245,7 +1263,12 @@ impl App {
         if self.steamos.installing.is_some() {
             return true;
         }
-        crate::steamos::prompt_decision(self.steamos.on_steamos, self.steamos.registered, self.settings.steamos_prompt_dismissed)
+        let dismissed = crate::steamos::is_prompt_dismissed(
+            self.settings.steamos_prompt_dismissed,
+            self.settings.steamos_prompt_dismissed_version.as_deref(),
+            &crate::steamos::current_build_id(),
+        );
+        crate::steamos::prompt_decision(self.steamos.on_steamos, self.steamos.registered, dismissed)
             == crate::steamos::PromptDecision::Show
     }
 
@@ -1264,12 +1287,33 @@ impl App {
     }
 
     pub(super) fn poll_steamos_install(&mut self) {
+        if let Some(rx) = &self.steamos.syncing {
+            match rx.try_recv() {
+                Ok(Some(Ok(version))) => {
+                    self.steamos.syncing = None;
+                    self.say(t!("steamos.auto_updated", version = version), true);
+                }
+                Ok(Some(Err(err))) => {
+                    self.steamos.syncing = None;
+                    eprintln!("peerparty: steamos auto-sync failed: {err}");
+                }
+                Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.steamos.syncing = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
         let Some(rx) = &self.steamos.installing else { return };
         match rx.try_recv() {
             Ok(Ok(report)) => {
                 self.steamos.installing = None;
                 self.steamos.registered = true;
                 self.steamos.deferred = false;
+                if self.settings.steamos_prompt_dismissed || self.settings.steamos_prompt_dismissed_version.is_some() {
+                    self.settings.steamos_prompt_dismissed = false;
+                    self.settings.steamos_prompt_dismissed_version = None;
+                    self.save_settings();
+                }
                 if report.profiles_updated > 0 {
                     self.say(t!("steamos.installed_steam"), true);
                 } else {

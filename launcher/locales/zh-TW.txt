@@ -1029,6 +1029,7 @@ steamos.dont_ask = 不再詢問
 steamos.installing = 正在將 PeerParty 新增至 Steam 遊戲模式…
 steamos.installed_steam = 已將 PeerParty 新增至 Steam 遊戲模式。請切換至遊戲模式或重新啟動 Steam，於非 Steam 遊戲中檢視。
 steamos.installed_desktop = 已將 PeerParty 安裝至 ~/.local/share/peerparty 並新增至應用程式啟動器。
+steamos.auto_updated = 已將遊戲模式安裝更新至 {version}。
 steamos.install_failed = 無法設定 Steam 遊戲模式：{error}
 steamos.settings_title = Steam 遊戲模式
 steamos.settings_sub = 為目前使用者安裝 PeerParty 並將其作為非 Steam 遊戲新增至 Steam（無需 root 權限）。

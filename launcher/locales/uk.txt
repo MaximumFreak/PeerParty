@@ -1059,6 +1059,7 @@ steamos.dont_ask = Більше не питати
 steamos.installing = Додавання PeerParty до ігрового режиму Steam…
 steamos.installed_steam = PeerParty додано до ігрового режиму Steam. Перейдіть в ігровий режим або перезапустіть Steam, щоб побачити його у сторонніх іграх.
 steamos.installed_desktop = PeerParty встановлено у ~/.local/share/peerparty та додано до меню програм.
+steamos.auto_updated = Встановлення для ігрового режиму оновлено до {version}.
 steamos.install_failed = Не вдалося налаштувати ігровий режим Steam: {error}
 steamos.settings_title = Ігровий режим Steam
 steamos.settings_sub = Встановіть PeerParty для цього користувача та додайте його до Steam як сторонню гру (без прав root).

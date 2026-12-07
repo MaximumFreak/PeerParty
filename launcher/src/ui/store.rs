@@ -550,6 +550,10 @@ pub struct Settings {
     pub update_checked: u64,
     /// The SteamOS "Add to Steam Gaming Mode" prompt was dismissed with "Don't ask again".
     pub steamos_prompt_dismissed: bool,
+    /// Build version tag when the SteamOS prompt was dismissed; launching a newer/different
+    /// build while unregistered shows the prompt again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steamos_prompt_dismissed_version: Option<String>,
     pub prefs: Prefs,
     /// Where the window was and its size, the last time it settled (moved, resized,
     /// maximized). None: starts maximized on first run (centred at default size on restore).
@@ -601,6 +605,7 @@ impl Default for Settings {
             update_channel: crate::update::Channel::Stable,
             update_checked: 0,
             steamos_prompt_dismissed: false,
+            steamos_prompt_dismissed_version: None,
             prefs: Prefs::default(),
             window: None,
             unread: false,

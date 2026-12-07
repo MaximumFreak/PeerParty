@@ -120,6 +120,7 @@ impl App {
             self.steamos.deferred = true;
         } else if dont_ask {
             self.settings.steamos_prompt_dismissed = true;
+            self.settings.steamos_prompt_dismissed_version = Some(crate::steamos::current_build_id());
             self.save_settings();
         }
     }

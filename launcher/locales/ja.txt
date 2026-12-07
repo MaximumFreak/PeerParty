@@ -1029,6 +1029,7 @@ steamos.dont_ask = 次回から表示しない
 steamos.installing = PeerParty を Steam ゲーミングモードに追加しています…
 steamos.installed_steam = PeerParty を Steam ゲーミングモードに追加しました。非 Steam ゲームに表示するには、ゲーミングモードに切り替えるか Steam を再起動してください。
 steamos.installed_desktop = PeerParty を ~/.local/share/peerparty にインストールし、アプリランチャーに追加しました。
+steamos.auto_updated = ゲーミングモードのインストールを {version} に更新しました。
 steamos.install_failed = Steam ゲーミングモードの設定に失敗しました: {error}
 steamos.settings_title = Steam ゲーミングモード
 steamos.settings_sub = このユーザー向けに PeerParty をインストールし、非 Steam ゲームとして Steam に追加します（root 権限不要）。
