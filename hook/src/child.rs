@@ -13,10 +13,12 @@
 //! program started from inside it is followed, as long as the process starting it hasn't
 //! become the game itself (loaded a game SDK): a starter (Unreal's `<Game>.exe`
 //! bootstrap, a Unity or .NET launcher, any `Launcher.exe` beside the game) passes the
-//! hook on, a game starting a helper of its own doesn't. Never followed: anything outside
-//! that folder, crash reporters, Epic's helper, anti-cheat starters (the game refuses
-//! anti-cheat anyway) and installers of redistributables (`never_followed`). Without a
-//! folder from the launcher, Unreal's layout still marks its starter (`unreal_root`).
+//! hook on, a game starting a helper of its own doesn't. Before a game SDK loads, a
+//! program unpacked into the user's temp folder (self-extracting wrappers such as
+//! IExpress, 7-Zip/WinRAR SFX, or single-file bundles) is also followed. Never followed:
+//! anything else outside that folder, crash reporters, Epic's helper, anti-cheat starters
+//! (the game refuses anti-cheat anyway) and installers of redistributables (`never_followed`).
+//! Without a folder from the launcher, Unreal's layout still marks its starter (`unreal_root`).
 //! With `PEERPARTY_FOLLOW=1` (any game) every child is followed. In the helper the hook
 //! does nothing else: no pipe to the launcher, no LAN.
 //!
@@ -673,9 +675,87 @@ fn is_companion_server(path: &str, cmdline: &str, self_path: Option<&str>) -> bo
     self_path.is_some_and(|me| me == path) && has_server_arg(cmdline)
 }
 
+/// Expands Windows 8.3 short path components (`~1`) via `GetLongPathNameW` without
+/// opening file handles through `CreateFileW` (which could re-enter save file hooks).
+fn long_path_name(s: &str) -> Option<String> {
+    use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
+    let src = wide(s);
+    let need = unsafe { GetLongPathNameW(src.as_ptr(), std::ptr::null_mut(), 0) } as usize;
+    if need == 0 || need > 32768 {
+        return None;
+    }
+    let mut buf = vec![0u16; need];
+    let got = unsafe { GetLongPathNameW(src.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if got == 0 || got >= buf.len() {
+        return None;
+    }
+    Some(String::from_utf16_lossy(&buf[..got]))
+}
+
+/// Normalizes a candidate temp folder and rejects paths too broad to treat as temp
+/// (relative paths, drive/UNC roots, `%WINDIR%`/`%SystemRoot%`, or bare `%USERPROFILE%`,
+/// which `GetTempPathW` falls back to when `TEMP`/`TMP` are unset).
+fn safe_temp_dir(path: &str, windir: Option<&str>, userprofile: Option<&str>) -> Option<String> {
+    let dir = norm_dir(path)?;
+    let is_deep_drive = dir.len() > 3 && dir.as_bytes()[0].is_ascii_alphabetic() && dir.as_bytes()[1] == b':' && dir.as_bytes()[2] == b'\\';
+    let is_deep_unc = dir
+        .strip_prefix(r"\\")
+        .is_some_and(|rest| rest.split('\\').filter(|c| !c.is_empty()).count() >= 3);
+    if !is_deep_drive && !is_deep_unc {
+        return None;
+    }
+    if windir.and_then(norm_dir).is_some_and(|w| dir == w) {
+        return None;
+    }
+    if userprofile.and_then(norm_dir).is_some_and(|u| dir == u) {
+        return None;
+    }
+    Some(dir)
+}
+
+/// The user's temp folder(s), lower case with a trailing backslash: self-extracting
+/// game wrappers (IExpress, 7-Zip/WinRAR SFX, PyInstaller, .NET single-file, etc.)
+/// unpack the real game executable into a temp folder before starting it. Both raw
+/// and long-path forms are kept so 8.3 short paths match long paths.
+fn temp_roots() -> &'static [String] {
+    static ROOTS: OnceLock<Vec<String>> = OnceLock::new();
+    ROOTS.get_or_init(|| {
+        let windir = std::env::var("SystemRoot").or_else(|_| std::env::var("WINDIR")).ok();
+        let userprofile = std::env::var("USERPROFILE").ok();
+        let mut out = Vec::new();
+        let mut push = |raw: String| {
+            if let Some(d) = safe_temp_dir(&raw, windir.as_deref(), userprofile.as_deref())
+                && !out.contains(&d)
+            {
+                out.push(d);
+            }
+            if let Some(long) = long_path_name(&raw)
+                && let Some(d) = safe_temp_dir(&long, windir.as_deref(), userprofile.as_deref())
+                && !out.contains(&d)
+            {
+                out.push(d);
+            }
+        };
+        push(std::env::temp_dir().to_string_lossy().into_owned());
+        for var in ["TEMP", "TMP"] {
+            if let Ok(v) = std::env::var(var) {
+                push(v);
+            }
+        }
+        out
+    })
+}
+
 /// Whether a child started as `image` gets the hook, and if not, why.
 fn follow_verdict(image: &str, cmdline: &str) -> Result<Follow, &'static str> {
-    let path = norm_path(image);
+    let mut path = norm_path(image);
+    // Resolve 8.3 short names (common in IExpress and older SFX wrappers) so both
+    // `never_followed` and folder prefix checks see the real path.
+    if path.contains('~')
+        && let Some(long) = long_path_name(image.trim().trim_matches('"'))
+    {
+        path = norm_path(&long);
+    }
     if is_peerparty(&path, crate::config::HookConfig::global().exe.as_deref().map(norm_path).as_deref()) {
         return Err("PeerParty itself");
     }
@@ -687,6 +767,7 @@ fn follow_verdict(image: &str, cmdline: &str) -> Result<Follow, &'static str> {
         follow_all(),
         package_roots(),
         game_root().or(unreal_root()),
+        temp_roots(),
         SDK_SEEN.load(Ordering::Relaxed),
     )
 }
@@ -698,6 +779,7 @@ fn is_peerparty(path: &str, exe: Option<&str>) -> bool {
     exe.is_some_and(|e| e == path) || path.rsplit('\\').next() == Some("peerparty.exe")
 }
 
+#[allow(clippy::too_many_arguments)]
 fn verdict(
     path: &str,
     cmdline: &str,
@@ -705,6 +787,7 @@ fn verdict(
     all: bool,
     packages: &[String],
     root: Option<&str>,
+    temps: &[String],
     sdk_seen: bool,
 ) -> Result<Follow, &'static str> {
     if let Some(why) = never_followed(path) {
@@ -721,6 +804,7 @@ fn verdict(
     if packages.iter().any(|r| path.starts_with(r.as_str())) {
         return Ok(mode);
     }
+    let in_temp = temps.iter().any(|t| path.starts_with(t.as_str()));
     match root {
         Some(root) if path.starts_with(root) => {
             if !sdk_seen {
@@ -731,7 +815,21 @@ fn verdict(
                 Err("this process is the game (a game SDK loaded), so what it starts isn't")
             }
         }
+        Some(_) if in_temp => {
+            if !sdk_seen {
+                Ok(Follow::HandOver)
+            } else {
+                Err("this process is the game (a game SDK loaded), so what it starts isn't")
+            }
+        }
         Some(_) => Err("outside the game's folder"),
+        None if !packages.is_empty() && in_temp => {
+            if !sdk_seen {
+                Ok(Follow::HandOver)
+            } else {
+                Err("this process is the game (a game SDK loaded), so what it starts isn't")
+            }
+        }
         None => Err("not part of the game"),
     }
 }
@@ -1337,7 +1435,7 @@ unsafe extern "system" fn create_hook(
 
 #[cfg(test)]
 mod tests {
-    use super::{Follow, companion_block, console_program, console_subsystem, filter_block, game_window_min, has_server_arg, hidden_console, is_peerparty, program_of, is_unreal_starter_dir, norm_dir, norm_path, verdict};
+    use super::{Follow, companion_block, console_program, console_subsystem, filter_block, game_window_min, has_server_arg, hidden_console, is_peerparty, program_of, is_unreal_starter_dir, norm_dir, norm_path, safe_temp_dir, verdict};
     use super::{CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, CREATE_SUSPENDED, DETACHED_PROCESS};
     use std::fs;
 
@@ -1374,7 +1472,7 @@ mod tests {
     }
 
     fn follows(image: &str, root: &str, sdk_seen: bool) -> bool {
-        verdict(&norm_path(image), "", None, false, &[], norm_dir(root).as_deref(), sdk_seen).is_ok()
+        verdict(&norm_path(image), "", None, false, &[], norm_dir(root).as_deref(), &[], sdk_seen).is_ok()
     }
 
     /// A split-screen copy's window is its pane's size: a quarter of a small screen is
@@ -1431,21 +1529,72 @@ mod tests {
         // companion servers (by exe name or same-exe server flags) are.
         assert!(!follows(r"D:\Games\Some Game\Tool.exe", root, true));
         assert_eq!(
-            verdict(&norm_path(r"D:\Games\Some Game\TerrariaServer.exe"), "", None, false, &[], norm_dir(root).as_deref(), true),
+            verdict(&norm_path(r"D:\Games\Some Game\TerrariaServer.exe"), "", None, false, &[], norm_dir(root).as_deref(), &[], true),
             Ok(Follow::CompanionServer)
         );
         assert_eq!(
-            verdict(&norm_path(r"D:\Games\Some Game\Server.exe"), "", None, false, &[], norm_dir(root).as_deref(), true),
+            verdict(&norm_path(r"D:\Games\Some Game\Server.exe"), "", None, false, &[], norm_dir(root).as_deref(), &[], true),
             Ok(Follow::CompanionServer)
         );
         let me = norm_path(r"D:\Games\Some Game\Game.exe");
         assert_eq!(
-            verdict(&me, r#""D:\Games\Some Game\Game.exe" -server -port 7777"#, Some(&me), false, &[], norm_dir(root).as_deref(), true),
+            verdict(&me, r#""D:\Games\Some Game\Game.exe" -server -port 7777"#, Some(&me), false, &[], norm_dir(root).as_deref(), &[], true),
             Ok(Follow::CompanionServer)
         );
-        assert!(verdict(&me, r#""D:\Games\Some Game\Game.exe" --help"#, Some(&me), false, &[], norm_dir(root).as_deref(), true).is_err());
+        assert!(verdict(&me, r#""D:\Games\Some Game\Game.exe" --help"#, Some(&me), false, &[], norm_dir(root).as_deref(), &[], true).is_err());
         // No folder: nothing.
-        assert!(verdict(&norm_path(r"D:\Games\Some Game\Game.exe"), "", None, false, &[], None, false).is_err());
+        assert!(verdict(&norm_path(r"D:\Games\Some Game\Game.exe"), "", None, false, &[], None, &[], false).is_err());
+    }
+
+    #[test]
+    fn follows_self_extracting_children_in_temp_before_sdk() {
+        let root = norm_dir(r"D:\Games\Some Game");
+        let temps = vec![norm_dir(r"C:\Users\player\AppData\Local\Temp").unwrap()];
+        // Self-extracting wrapper (e.g. IExpress, 7-Zip SFX, single-file bundle)
+        // unpacking the real game into %TEMP% before any SDK loads.
+        assert_eq!(
+            verdict(&norm_path(r"C:\Users\player\AppData\Local\Temp\IXP000.TMP\game.exe"), "", None, false, &[], root.as_deref(), &temps, false),
+            Ok(Follow::HandOver)
+        );
+        assert_eq!(
+            verdict(&norm_path(r"C:\Users\player\AppData\Local\Temp\unpacked.exe"), "", None, false, &[], root.as_deref(), &temps, false),
+            Ok(Follow::HandOver)
+        );
+        // Once this process is already the game (SDK loaded), temp children are left alone.
+        assert!(verdict(&norm_path(r"C:\Users\player\AppData\Local\Temp\IXP000.TMP\game.exe"), "", None, false, &[], root.as_deref(), &temps, true).is_err());
+        // Installers, crash reporters, helpers, and anti-cheat in %TEMP% are still never followed.
+        for blocked in [
+            r"C:\Users\player\AppData\Local\Temp\IXP000.TMP\setup.exe",
+            r"C:\Users\player\AppData\Local\Temp\vcredist_x64.exe",
+            r"C:\Users\player\AppData\Local\Temp\CrashHandler.exe",
+            r"C:\Users\player\AppData\Local\Temp\start_protected_game.exe",
+        ] {
+            assert!(verdict(&norm_path(blocked), "", None, false, &[], root.as_deref(), &temps, false).is_err(), "{blocked}");
+        }
+        // Prefix boundary: a sibling folder starting with the temp path is not temp.
+        assert!(verdict(&norm_path(r"C:\Users\player\AppData\Local\Temp2\game.exe"), "", None, false, &[], root.as_deref(), &temps, false).is_err());
+        // Packaged games follow temp-unpacked children too, while no-root/no-package doesn't.
+        let packages = vec![norm_dir(r"C:\XboxGames\Some Game\Content").unwrap()];
+        assert_eq!(
+            verdict(&norm_path(r"C:\Users\player\AppData\Local\Temp\IXP000.TMP\game.exe"), "", None, false, &packages, None, &temps, false),
+            Ok(Follow::HandOver)
+        );
+        assert!(verdict(&norm_path(r"C:\Users\player\AppData\Local\Temp\IXP000.TMP\game.exe"), "", None, false, &[], None, &temps, false).is_err());
+
+        // Overly broad temp candidates (roots, relative paths, %WINDIR%, %USERPROFILE%) are rejected.
+        let win = Some(r"C:\Windows");
+        let prof = Some(r"C:\Users\player");
+        assert_eq!(
+            safe_temp_dir(r"C:\Users\player\AppData\Local\Temp", win, prof).as_deref(),
+            Some(r"c:\users\player\appdata\local\temp\")
+        );
+        assert_eq!(
+            safe_temp_dir(r"\\server\share\temp", win, prof).as_deref(),
+            Some(r"\\server\share\temp\")
+        );
+        for bad in [r"C:\", r"\\server\share", "tmp", ".", r"\temp", r"C:\Windows", r"C:\Users\player"] {
+            assert!(safe_temp_dir(bad, win, prof).is_none(), "{bad}");
+        }
     }
 
     #[test]
@@ -1475,16 +1624,16 @@ mod tests {
         assert!(follows(r"D:\Games\Some Game\Sentry Tower.exe", root, false), "a game's own name");
         assert!(follows(r"D:\Games\Some Game\Upcoming.exe", root, false), "a game's own name");
         // Even when following everything.
-        assert!(verdict(&norm_path(r"C:\x\start_protected_game.exe"), "", None, true, &[], None, false).is_err());
-        assert!(verdict(&norm_path(r"C:\x\Game.exe"), "", None, true, &[], None, false).is_ok());
+        assert!(verdict(&norm_path(r"C:\x\start_protected_game.exe"), "", None, true, &[], None, &[], false).is_err());
+        assert!(verdict(&norm_path(r"C:\x\Game.exe"), "", None, true, &[], None, &[], false).is_ok());
     }
 
     #[test]
     fn packaged_games_follow_their_package() {
         let packages = vec![norm_dir(r"C:\XboxGames\Some Game\Content").unwrap()];
-        assert_eq!(verdict(&norm_path(r"C:\XboxGames\Some Game\Content\Game.exe"), "", None, false, &packages, None, false), Ok(Follow::HandOver));
-        assert_eq!(verdict(&norm_path(r"C:\XboxGames\Some Game\Content\GameServer.exe"), "", None, false, &packages, None, true), Ok(Follow::CompanionServer));
-        assert!(verdict(&norm_path(r"C:\Windows\GamingServicesUI.exe"), "", None, false, &packages, None, false).is_err());
+        assert_eq!(verdict(&norm_path(r"C:\XboxGames\Some Game\Content\Game.exe"), "", None, false, &packages, None, &[], false), Ok(Follow::HandOver));
+        assert_eq!(verdict(&norm_path(r"C:\XboxGames\Some Game\Content\GameServer.exe"), "", None, false, &packages, None, &[], true), Ok(Follow::CompanionServer));
+        assert!(verdict(&norm_path(r"C:\Windows\GamingServicesUI.exe"), "", None, false, &packages, None, &[], false).is_err());
     }
 
     #[test]
@@ -1537,18 +1686,18 @@ mod tests {
         // Additional verdict edge cases: PEERPARTY_FOLLOW=1 + sdk_seen, and pre-SDK server exe.
         let root = norm_dir(r"D:\Games\Some Game");
         assert_eq!(
-            verdict(&norm_path(r"D:\Games\Some Game\TerrariaServer.exe"), "", None, false, &[], root.as_deref(), false),
+            verdict(&norm_path(r"D:\Games\Some Game\TerrariaServer.exe"), "", None, false, &[], root.as_deref(), &[], false),
             Ok(Follow::HandOver)
         );
         assert_eq!(
-            verdict(&norm_path(r"C:\Other\TerrariaServer.exe"), "", None, true, &[], None, true),
+            verdict(&norm_path(r"C:\Other\TerrariaServer.exe"), "", None, true, &[], None, &[], true),
             Ok(Follow::CompanionServer)
         );
         assert_eq!(
-            verdict(&norm_path(r"C:\Other\Tool.exe"), "", None, true, &[], None, true),
+            verdict(&norm_path(r"C:\Other\Tool.exe"), "", None, true, &[], None, &[], true),
             Ok(Follow::HandOver)
         );
-        assert!(verdict(&norm_path(r"C:\Other\TerrariaServer.exe"), "", None, false, &[], root.as_deref(), true).is_err());
+        assert!(verdict(&norm_path(r"C:\Other\TerrariaServer.exe"), "", None, false, &[], root.as_deref(), &[], true).is_err());
     }
 
     #[test]
