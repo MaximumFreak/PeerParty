@@ -1137,3 +1137,5 @@ perf.notices_view = Bekijken
 perf.notice_resolved = Opgelost
 perf.notice_applied = Toegepast
 perf.notices_refresh = Vernieuwen
+toast.overlay_menu_title = PeerParty-menu
+toast.overlay_menu_detail = Altijd openen: {keys}

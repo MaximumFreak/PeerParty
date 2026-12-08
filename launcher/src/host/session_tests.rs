@@ -1137,3 +1137,24 @@
             assert_eq!(r1.header().sync_divisor(), 2);
         }
     }
+
+    #[test]
+    fn overlay_hint_toast_fires_once_per_monitor_and_respects_prefs() {
+        let mut host = make_test_host(2);
+        // Toast pref off: does not fire or consume the one-shot flag.
+        host.prefs.toasts = false;
+        host.maybe_show_overlay_hint_toast();
+        assert!(!host.overlay_hint_shown);
+        assert!(host.panes[0].overlay.toast_list().is_empty());
+
+        // Single-monitor 2P split screen: fires once on Pane 0 only (not duplicated on Pane 1).
+        host.prefs.toasts = true;
+        host.maybe_show_overlay_hint_toast();
+        assert!(host.overlay_hint_shown);
+        assert_eq!(host.panes[0].overlay.toast_list().len(), 1);
+        assert!(host.panes[1].overlay.toast_list().is_empty());
+
+        // Calling again is a no-op (one-shot per session).
+        host.maybe_show_overlay_hint_toast();
+        assert_eq!(host.panes[0].overlay.toast_list().len(), 1);
+    }

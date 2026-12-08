@@ -1119,3 +1119,5 @@ perf.notices_view = 檢視
 perf.notice_resolved = 已解決
 perf.notice_applied = 已套用
 perf.notices_refresh = 重新整理
+toast.overlay_menu_title = PeerParty 選單
+toast.overlay_menu_detail = 隨時開啟：{keys}

@@ -1119,3 +1119,5 @@ perf.notices_view = 表示
 perf.notice_resolved = 解決済み
 perf.notice_applied = 適用済み
 perf.notices_refresh = 更新
+toast.overlay_menu_title = PeerParty メニュー
+toast.overlay_menu_detail = いつでも開く: {keys}

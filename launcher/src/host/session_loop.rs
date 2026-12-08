@@ -692,6 +692,12 @@ impl SessionHost {
         for i in 0..self.panes.len() {
             self.release_pads(i);
         }
+        if !self.overlay_hint_shown
+            && !self.shell_active()
+            && self.instances.iter().any(|inst| !inst.gone && (inst.viewport.is_some() || inst.surface.is_some()))
+        {
+            self.maybe_show_overlay_hint_toast();
+        }
         self.frame_toasts();
         self.frame_perf_hud();
         self.tick_handheld_auto_pacer();

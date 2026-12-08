@@ -216,6 +216,21 @@ impl ShellUi {
                             let bar = Rect::from_min_size(pos2(pr.left() + 8.0, pr.bottom() - 3.5), vec2((pr.width() - 16.0) * pct, 2.5));
                             bg_painter.rect_filled(bar, 1.5, GOOD);
                         }
+                        if !view.overlay_hint.is_empty() && sr.height() > 140.0 {
+                            let hint_lbl = format!(
+                                "{} · {}",
+                                t!("toast.overlay_menu_title"),
+                                t!("toast.overlay_menu_detail", keys = &view.overlay_hint)
+                            );
+                            let max_hw = (sr.width() - 36.0).max(120.0);
+                            let mut hjob = egui::text::LayoutJob::simple_singleline(hint_lbl, theme::font(11.5), TEXT2.gamma_multiply(ease));
+                            hjob.wrap = egui::text::TextWrapping::truncate_at_width(max_hw);
+                            let hgal = bg_painter.layout_job(hjob);
+                            let hr = Rect::from_center_size(pos2(sr.center().x, pr.top() - 18.0), hgal.size() + vec2(20.0, 10.0));
+                            bg_painter.rect_filled(hr, 8.0, Color32::from_rgba_unmultiplied(16, 20, 30, (215.0 * ease) as u8));
+                            bg_painter.rect_stroke(hr, 8.0, Stroke::new(1.0, theme::line().gamma_multiply(ease)), StrokeKind::Inside);
+                            bg_painter.galley(hr.center() - hgal.size() * 0.5, hgal, TEXT2.gamma_multiply(ease));
+                        }
                         if pressed_now && (pr.contains(cursor) || hovered_stage) {
                             *ask_close_shell = true;
                         }

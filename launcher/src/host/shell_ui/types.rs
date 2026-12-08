@@ -100,6 +100,8 @@ pub struct ShellSessionView {
     pub kbm_devices: Vec<KbmDeviceInfo>,
     pub pad_devices: Vec<DeviceInfo>,
     pub seated_pads: Vec<Vec<String>>,
+    /// Active button combo / hotkey hint for opening the in-game PeerParty menu.
+    pub overlay_hint: String,
 }
 
 impl ShellSessionView {

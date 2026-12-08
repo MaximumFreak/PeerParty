@@ -1160,3 +1160,5 @@ perf.notices_view = Показать
 perf.notice_resolved = Решено
 perf.notice_applied = Применено
 perf.notices_refresh = Обновить
+toast.overlay_menu_title = Меню PeerParty
+toast.overlay_menu_detail = Открыть в любой момент: {keys}

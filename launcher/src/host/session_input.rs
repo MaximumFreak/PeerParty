@@ -846,6 +846,45 @@ impl SessionHost {
         }
     }
 
+    /// Concise shortcut hint for the launch-time in-game toast and launching banner,
+    /// tailored to couch/handheld vs desktop controller/keyboard setups.
+    pub(super) fn overlay_toast_hint(&self) -> Option<String> {
+        let chord = self.effective_chord();
+        let has_chord = self.chord_opens() && chord.count_ones() >= 2;
+        let has_guide = self.guide_opens();
+        let keys = self.key_names().join(" / ");
+        let mut parts: Vec<String> = Vec::new();
+        if is_couch_session() {
+            if has_chord {
+                parts.push(crate::t!("hint.chord_held", buttons = pad::names(chord)));
+            }
+            if has_guide {
+                parts.push(crate::t!("overlay.home_button").to_string());
+            }
+            if parts.is_empty() && !keys.is_empty() {
+                parts.push(keys);
+            }
+        } else {
+            if !keys.is_empty() {
+                parts.push(keys);
+            }
+            let has_pad = !self.pads.per.is_empty() || self.pads.all != 0;
+            if has_pad || parts.is_empty() {
+                if has_guide {
+                    parts.push(crate::t!("overlay.home_button").to_string());
+                }
+                if has_chord {
+                    parts.push(crate::t!("hint.chord_held", buttons = pad::names(chord)));
+                }
+            }
+        }
+        match parts.len() {
+            0 => None,
+            1 => Some(parts.remove(0)),
+            n => Some(crate::t!("hint.or", first = parts[..n - 1].join(", "), last = parts[n - 1])),
+        }
+    }
+
     /// What closes it (besides B), for the overlay's footer. The Home button only opens.
     pub(super) fn close_hint(&self) -> String {
         let mut parts = self.key_names();
