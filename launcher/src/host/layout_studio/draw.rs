@@ -669,8 +669,13 @@ impl LayoutStudio {
                                             pad_hint_item(ui, Glyph::West, t!("studio.ratio_prefix"), style);
                                             pad_hint_item(ui, Glyph::Lt, t!("studio.sound"), style);
                                             pad_hint_item(ui, Glyph::Rt, t!("studio.zoom"), style);
-                                            pad_hint_item(ui, Glyph::Back, t!("studio.pad_sync"), style);
+                                            pad_hint_item(ui, Glyph::Back, t!("shell.hint_rotate"), style);
                                             pad_hint_item(ui, Glyph::East, t!("studio.done"), style);
+                                        }
+                                        PadMode::Toolbar { .. } => {
+                                            pad_hint_item(ui, Glyph::Dpad, t!("shell.hint_navigate"), style);
+                                            pad_hint_item(ui, Glyph::South, t!("hint.select"), style);
+                                            pad_hint_item(ui, Glyph::East, t!("hint.back"), style);
                                         }
                                         PadMode::Adjust => {
                                             pad_hint_item(ui, Glyph::Dpad, t!("studio.pad_resize"), style);

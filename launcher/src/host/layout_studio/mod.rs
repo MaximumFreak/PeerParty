@@ -609,10 +609,18 @@ impl LayoutStudio {
                     }
                     match vk {
                         0x1B => close_asked = true, // Esc
-                        0x25 => self.select_dir(-1, 0, info.monitor_count.max(1)),
-                        0x26 => self.select_dir(0, -1, info.monitor_count.max(1)),
-                        0x27 => self.select_dir(1, 0, info.monitor_count.max(1)),
-                        0x28 => self.select_dir(0, 1, info.monitor_count.max(1)),
+                        0x25 => {
+                            self.select_dir(-1, 0, info.monitor_count.max(1));
+                        }
+                        0x26 => {
+                            self.select_dir(0, -1, info.monitor_count.max(1));
+                        }
+                        0x27 => {
+                            self.select_dir(1, 0, info.monitor_count.max(1));
+                        }
+                        0x28 => {
+                            self.select_dir(0, 1, info.monitor_count.max(1));
+                        }
                         0x4D => self.move_selected_monitor(info.monitor_count, &mut actions),
                         0x52 => self.rotate_selected(info.monitor_count, &mut actions),
                         _ => {}
