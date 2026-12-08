@@ -98,13 +98,9 @@ pub fn swapchain_scale_120(swap_size: (u32, u32), logical_size: (u32, u32), fall
 }
 
 /// Present-mode bucket for detecting when a `sync_interval` change requires recreating the
-/// Wayland Vulkan swapchain (`0` = unsynced, `1` = `MAILBOX` VSync, `>=2` = `FIFO` divisor).
+/// Wayland Vulkan swapchain (`0` = unsynced `IMMEDIATE`/`MAILBOX`, `>=1` = synced `MAILBOX`).
 fn wayland_sync_bucket(sync_interval: u8) -> u8 {
-    match sync_interval {
-        0 => 0,
-        1 => 1,
-        _ => 2,
-    }
+    u8::from(sync_interval != 0)
 }
 
 /// Pure update helper for the per-monitor Wayland keyboard focus bitmask.
@@ -220,7 +216,8 @@ mod imp {
     use crate::host::x11::{
         ForwardedInput, OUT_OF_DATE, PresentInfo, SUBOPTIMAL, Shared, SwapFns, Want, WaylandWindowGuard, apply_pending_bounds_update,
         demote_xwayland_game_windows, drop_swap, effective_overlay, lock, make_swap_for, minimize_steam_windows, present_mode_name,
-        push_forwarded, set_wayland_focus, should_detach_old_ring, should_hide_x11_cursor, sync_swap_extent, vsync_divisor_interval,
+        push_forwarded, set_wayland_focus, should_detach_old_ring, should_hide_x11_cursor, sync_swap_extent,
+        VK_PRESENT_MODE_MAILBOX_KHR, vsync_divisor_interval_for,
         wayland_any_focused,
     };
 
@@ -1227,7 +1224,8 @@ mod imp {
                 }
                 continue;
             }
-            if let Some(min_gap) = vsync_divisor_interval(cur_sync, shared.refresh_hz.load(Ordering::Acquire))
+            let is_mailbox = swap.as_ref().is_some_and(|s| s.present_mode == VK_PRESENT_MODE_MAILBOX_KHR);
+            if let Some(min_gap) = vsync_divisor_interval_for(cur_sync, shared.refresh_hz.load(Ordering::Acquire), is_mailbox)
                 && let Some(prev) = last_present
             {
                 let elapsed = prev.elapsed();
@@ -1307,7 +1305,16 @@ mod imp {
             let pi = PresentInfo { s_type: 1000001001, next: 0, wait_count: 1, waits: &rendered, swap_count: 1, swaps: &swap_handle, indices: &index, results: std::ptr::null_mut() };
             let r = unsafe { (f.present)(b.queue, &pi) };
             if r == 0 || r == SUBOPTIMAL {
-                last_present = Some(Instant::now());
+                let now = Instant::now();
+                last_present = Some(if is_mailbox
+                    && let Some(gap) = vsync_divisor_interval_for(cur_sync, shared.refresh_hz.load(Ordering::Acquire), true)
+                    && let Some(prev) = last_present
+                {
+                    let next = prev + gap;
+                    if now.saturating_duration_since(next) <= gap { next } else { now }
+                } else {
+                    now
+                });
             }
             for i in drawn {
                 if let (Some(frames), Some((slot, _))) = (&wants[i].frames, takes.get(i).copied().flatten()) {
@@ -1485,5 +1492,9 @@ mod tests {
         assert_eq!(select_target_output_index(&outputs, None, tv, 0), Some(1));
         assert_eq!(select_target_output_index(&outputs, None, deck, 1), Some(0));
         assert_eq!(select_target_output_index(&[], Some("HDMI-A-1"), tv, 0), None);
+        assert_eq!(wayland_sync_bucket(0), 0);
+        assert_eq!(wayland_sync_bucket(1), 1);
+        assert_eq!(wayland_sync_bucket(2), 1);
+        assert_eq!(wayland_sync_bucket(3), 1);
     }
 }
