@@ -306,6 +306,26 @@ pub fn parse_edid_monitor_name(edid: &[u8]) -> Option<String> {
     None
 }
 
+/// Extracts the raw EDID `(manufacture_id, product_id)` pair from bytes `8..12`
+/// (matching the hex values exposed in `/proc/asound/card*/eld#*` for disambiguating
+/// identical-name HDMI/DP monitors). Note: EDID bytes `8..10` are big-endian PNP ID
+/// (same endianness as Linux's `eld` `manufacture_id` when read as little-endian u16?
+/// Linux `snd_hdmi_eld` stores `manufacture_id = get_unaligned_le16(&buf[16])` and
+/// `product_id = get_unaligned_le16(&buf[18])`, matching EDID bytes `8..10` and `10..12`
+/// interpreted as little-endian `u16`).
+pub fn parse_edid_ids(edid: &[u8]) -> Option<(u16, u16)> {
+    const HEADER: [u8; 8] = [0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00];
+    if edid.len() < 128 || edid[..8] != HEADER {
+        return None;
+    }
+    let mfg = u16::from_le_bytes([edid[8], edid[9]]);
+    let prod = u16::from_le_bytes([edid[10], edid[11]]);
+    if mfg == 0 && prod == 0 {
+        return None;
+    }
+    Some((mfg, prod))
+}
+
 /// Pure predicate deciding whether PeerParty's Linux session compositor should prefer native
 /// Wayland (`VK_KHR_wayland_surface` + `wp_fractional_scale_v1` + `wp_viewporter`) over X11.
 pub fn want_native_wayland(wayland_display: Option<&str>, gamescope: bool, backend_env: Option<&str>) -> bool {
@@ -396,6 +416,8 @@ pub fn env_scale_dpi(qt: Option<&str>, gdk: Option<&str>) -> Option<u32> {
 pub struct DrmDisplayInfo {
     pub connector: String,
     pub friendly_name: String,
+    /// Optional raw EDID `(manufacture_id, product_id)` for ALSA ELD disambiguation.
+    pub edid_ids: Option<(u16, u16)>,
     pub width: u32,
     pub height: u32,
     pub refresh_hz: u32,
@@ -438,7 +460,9 @@ pub fn read_drm_displays_with_edid(drm_root: &Path) -> Vec<DrmDisplayInfo> {
         let connector = clean_drm_connector(&raw_name);
         let is_internal = connector.starts_with("eDP") || connector.starts_with("DSI") || connector.starts_with("LVDS");
         let (w, h) = if is_internal && h > w { (h, w) } else { (w, h) };
-        let edid_name = std::fs::read(p.join("edid")).ok().and_then(|bytes| parse_edid_monitor_name(&bytes));
+        let edid_bytes = std::fs::read(p.join("edid")).ok();
+        let edid_name = edid_bytes.as_deref().and_then(parse_edid_monitor_name);
+        let edid_ids = edid_bytes.as_deref().and_then(parse_edid_ids);
         let friendly_name = edid_name.unwrap_or_else(|| {
             if is_internal {
                 "Internal Display".into()
@@ -449,6 +473,7 @@ pub fn read_drm_displays_with_edid(drm_root: &Path) -> Vec<DrmDisplayInfo> {
         found.push(DrmDisplayInfo {
             connector,
             friendly_name,
+            edid_ids,
             width: w,
             height: h,
             refresh_hz: hz,

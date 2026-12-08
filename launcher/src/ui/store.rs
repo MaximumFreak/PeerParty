@@ -67,6 +67,12 @@ pub struct GameOptions {
     /// The monitor the split-screen window opens on (`--monitor`, from 1:
     /// `MonitorBounds::all`'s numbers); 0 or 1 is the main one.
     pub split_monitor: u8,
+    /// Route each player's game audio to the display's linked audio output (`--audio-per-display`);
+    /// `None` follows `Prefs::audio_per_display`.
+    pub split_audio_per_display: Option<bool>,
+    /// Optional per-player audio output overrides (`"auto"`, `"default"`, or PipeWire sink name).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub split_audio_outputs: Vec<String>,
     /// How the split-screen window shows the copies (`PEERPARTY_COMPOSITOR`): "" (the
     /// default: their frames, drawn on the GPU), "dwm" (their windows) or "pixels".
     pub compositor: String,
@@ -311,6 +317,8 @@ impl Default for GameOptions {
             split_input_names: HashMap::new(),
             split_no_kbm: false,
             split_monitor: 0,
+            split_audio_per_display: None,
+            split_audio_outputs: Vec::new(),
             compositor: String::new(),
             args: String::new(),
             exe: None,
@@ -427,6 +435,10 @@ pub struct Prefs {
     /// Show live RTSS-style frametime graph inside the performance HUD (Compact/Full modes).
     #[serde(default = "default_true")]
     pub perf_hud_graph: bool,
+    /// Route each split-screen player's game audio to the sound device linked to their
+    /// display on Linux/SteamOS multi-monitor sessions. Off by default (opt-in).
+    #[serde(default)]
+    pub audio_per_display: bool,
 }
 
 fn default_true() -> bool {
@@ -462,6 +474,7 @@ impl Default for Prefs {
             haptics: true,
             perf_hud: "off".into(),
             perf_hud_graph: true,
+            audio_per_display: false,
         }
     }
 }

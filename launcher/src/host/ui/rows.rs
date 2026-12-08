@@ -296,13 +296,17 @@ impl Overlay {
         let state = if self.audio_muted { t!("studio.muted") } else { t!("common.on") };
         let title = format!("{}: {state}", t!("studio.sound"));
         let tone = if self.audio_muted { Tone::Warn } else { Tone::Good };
+        let detail = match &self.audio_output {
+            Some(out) if !out.is_empty() => format!("{} · {}", t!("shell.audio_output_detail", device = out), t!("studio.tip_mute")),
+            _ => t!("studio.tip_mute").to_string(),
+        };
         Row {
             id: "game_audio".into(),
             value: state.into(),
             main: Action::ToggleGameAudioMute,
             main_label: t!("overlay.change"),
             selectable: true,
-            ..Row::info(title, t!("studio.tip_mute")).icon(Icon::Bell, tone)
+            ..Row::info(title, detail).icon(Icon::Bell, tone)
         }
     }
 

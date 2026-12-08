@@ -303,6 +303,12 @@ pub struct SessionLook {
     pub all_inputs: Vec<SlotInput>,
     /// Optional pre-launch scanned controller hub prepared before spawning copy 0.
     pub prewarmed_input: Option<PrewarmedInput>,
+    /// Route each copy's audio to the PipeWire sink linked to its display (Unix).
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub audio_per_display: bool,
+    /// Optional per-player audio output override tokens (Unix).
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub audio_outputs: Vec<String>,
 }
 
 /// Runs a split-screen session until every copy in it has ended: one window shows them
@@ -370,6 +376,21 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
     let all_inputs = if look.all_inputs.is_empty() { inputs } else { look.all_inputs };
     host.set_inputs(all_inputs);
     host.set_kbm_off(look.no_kbm);
+    #[cfg(unix)]
+    {
+        let targets: Vec<audio::SlotAudioTarget> = (0..total)
+            .map(|slot| {
+                let raw = look.audio_outputs.get(slot).map(String::as_str).unwrap_or("");
+                audio::SlotAudioTarget::from_token(raw, look.audio_per_display)
+            })
+            .collect();
+        host.audio.configure_routing(look.audio_per_display, targets);
+        for i in 0..host.instances.len() {
+            let mon_name = host.compositor.as_ref().and_then(|c| c.pane_monitor_name(i)).map(str::to_string);
+            let lpid = host.instances[i].launch_pid;
+            host.audio.register_slot(i, lpid, mon_name);
+        }
+    }
     let draws = host.compositor.as_ref().is_some_and(|c| c.draws_frames());
     for i in 0..host.instances.len() {
         let event = host.compositor.as_ref().and_then(|c| c.frame_event_for(i));

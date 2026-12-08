@@ -101,6 +101,15 @@ pub struct ShellSessionView {
     pub seated_pads: Vec<Vec<String>>,
     /// Active button combo / hotkey hint for opening the in-game PeerParty menu.
     pub overlay_hint: String,
+    /// Whether per-display audio routing is currently enabled (Linux/SteamOS).
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub audio_per_display: bool,
+    /// Selectable PipeWire audio outputs for per-player override (Linux/SteamOS).
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub audio_sinks: Vec<crate::host::audio::AudioSinkOption>,
+    /// Compact active audio output labels parallel to `players` (Linux/SteamOS).
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub player_audio_labels: Vec<String>,
 }
 
 impl ShellSessionView {
@@ -168,6 +177,10 @@ pub enum ShellAction {
     SwitchGame(SwitchGameRequest),
     SyncPrefs(Prefs, Prefs),
     ToggleMute(usize),
+    #[cfg(unix)]
+    SetAudioPerDisplay(bool),
+    #[cfg(unix)]
+    CyclePlayerAudioSink(usize),
     ToggleZoom(usize),
     AcceptInvite(usize, u64),
     DeclineInvite(usize, u64),

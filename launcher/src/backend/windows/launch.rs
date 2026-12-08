@@ -342,6 +342,8 @@ pub fn start_session(t: Target, base_env: ChildEnv, split: &SplitScreen, prefs: 
             total_count: count as usize,
             all_inputs,
             prewarmed_input,
+            audio_per_display: false,
+            audio_outputs: Vec::new(),
         },
         spawner,
         &exe,

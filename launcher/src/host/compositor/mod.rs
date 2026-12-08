@@ -938,6 +938,18 @@ impl CompositorWindow {
         self.slots.get(i).map_or(0, |s| usize::from(s.monitor).min(self.monitors.len().saturating_sub(1)))
     }
 
+    /// Stable OS connector/device name for monitor `m` (e.g. `eDP-1`, `HDMI-A-1`).
+    #[cfg(unix)]
+    pub fn monitor_name(&self, m: usize) -> Option<&str> {
+        self.last_enumerated_names.get(m).and_then(|n| n.as_deref())
+    }
+
+    /// Stable OS connector/device name for the monitor hosting copy `i`.
+    #[cfg(unix)]
+    pub fn pane_monitor_name(&self, i: usize) -> Option<&str> {
+        self.monitor_name(self.pane_monitor(i))
+    }
+
     /// Bounds of the monitor hosting copy `i`.
     pub fn pane_bounds(&self, i: usize) -> MonitorBounds {
         self.monitor_bounds(self.pane_monitor(i))

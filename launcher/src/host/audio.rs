@@ -1,15 +1,79 @@
-//! Per-copy audio mute for split-screen sessions.
+//! Per-copy audio mute and (on Linux/SteamOS) per-display / per-player PipeWire sink routing
+//! for split-screen sessions.
 //!
-//! On Windows, walks WASAPI's audio session enumerator (`IAudioSessionManager2`) via
-//! `ole32.dll` in System32 only (no new import-table dependencies) and mutes or unmutes
-//! every audio session belonging to a copy's PID. Anything we muted is unmuted on Drop
-//! so a process is never left silent if the host exits.
+//! - On Windows: walks WASAPI's audio session enumerator (`IAudioSessionManager2`) via
+//!   `ole32.dll` in System32 only (no new import-table dependencies) and mutes or unmutes
+//!   every audio session belonging to a copy's PID.
+//! - On Unix (SteamOS / Linux): runs a single debounced background worker (`peerparty-audio`)
+//!   fed by `pactl subscribe` + explicit session wakeups. Streams are matched by launch-time
+//!   `PULSE_PROP` / `PIPEWIRE_PROPS` (`peerparty.session` + `peerparty.slot`) with a fallback
+//!   to each copy's Linux host `launch_pid` process group & `/proc` tree (surviving Wine's
+//!   Windows-PID handoff and `pressure-vessel` PID namespaces).
+//!
+//! Anything we muted is unmuted on Drop, and the `pactl subscribe` child is killed and reaped
+//! cleanly so no orphan process or residual audio state is left behind.
 
 use std::collections::HashSet;
+
+/// Desired audio output target for one split-screen player slot.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum SlotAudioTarget {
+    /// Follow the system default sink (no forced stream moves).
+    #[default]
+    SystemDefault,
+    /// Follow the PipeWire sink mapped to this pane's current display connector.
+    FollowDisplay,
+    /// Explicitly pinned to a specific PipeWire sink name (e.g. Bluetooth earbuds or TV).
+    Sink(String),
+}
+
+impl SlotAudioTarget {
+    /// Parses a persisted/CLI token (`""`/`"auto"` -> `FollowDisplay` when `per_display`
+    /// else `SystemDefault`, `"default"` -> `SystemDefault`, `"display"` -> `FollowDisplay`,
+    /// anything else -> `Sink(token)`).
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub fn from_token(raw: &str, per_display_default: bool) -> SlotAudioTarget {
+        let t = raw.trim();
+        if t.is_empty() || t.eq_ignore_ascii_case("auto") {
+            if per_display_default {
+                SlotAudioTarget::FollowDisplay
+            } else {
+                SlotAudioTarget::SystemDefault
+            }
+        } else if t.eq_ignore_ascii_case("default") {
+            SlotAudioTarget::SystemDefault
+        } else if t.eq_ignore_ascii_case("display") {
+            SlotAudioTarget::FollowDisplay
+        } else {
+            SlotAudioTarget::Sink(t.to_string())
+        }
+    }
+
+    /// Serializes to a CLI / `ui.json` token.
+    #[allow(dead_code)]
+    pub fn to_token(&self) -> String {
+        match self {
+            SlotAudioTarget::SystemDefault => "default".into(),
+            SlotAudioTarget::FollowDisplay => "auto".into(),
+            SlotAudioTarget::Sink(name) => name.clone(),
+        }
+    }
+}
+
+/// Lightweight selectable audio output entry surfaced to the Unified Shell UI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct AudioSinkOption {
+    pub name: String,
+    pub label: String,
+    pub is_default: bool,
+}
 
 #[derive(Default)]
 pub struct AudioMixer {
     muted: HashSet<u32>,
+    #[cfg(unix)]
+    router: unix_audio::UnixAudioRouter,
 }
 
 impl AudioMixer {
@@ -17,11 +81,13 @@ impl AudioMixer {
         AudioMixer::default()
     }
 
+    #[cfg_attr(unix, allow(dead_code))]
     pub fn is_muted(&self, pid: u32) -> bool {
         pid != 0 && self.muted.contains(&pid)
     }
 
     /// Toggles mute for `pid` and returns the new muted state.
+    #[cfg_attr(unix, allow(dead_code))]
     pub fn toggle(&mut self, pid: u32) -> bool {
         if pid == 0 {
             return false;
@@ -32,6 +98,7 @@ impl AudioMixer {
     }
 
     /// Sets whether process `pid` is muted.
+    #[cfg_attr(unix, allow(dead_code))]
     pub fn set_muted(&mut self, pid: u32, mute: bool) {
         if pid == 0 {
             return;
@@ -44,21 +111,60 @@ impl AudioMixer {
         #[cfg(windows)]
         win::apply_pid_mute(pid, mute);
         #[cfg(unix)]
-        unix_audio::apply_pid_mute(pid, mute);
+        self.router.set_pid_muted(pid, mute);
+    }
+
+    /// Slot-aware mute query: on Unix uses the slot's tracked mute state (immune to
+    /// Wine's Windows-PID overwrite), on Windows queries by `pid`.
+    pub fn is_slot_muted(&self, slot: usize, pid: u32) -> bool {
+        #[cfg(unix)]
+        {
+            if let Some(m) = self.router.is_slot_muted(slot) {
+                return m;
+            }
+        }
+        let _ = slot;
+        self.is_muted(pid)
+    }
+
+    /// Slot-aware mute toggle: updates both `muted` PID tracking and Unix slot routing.
+    pub fn toggle_slot(&mut self, slot: usize, pid: u32) -> bool {
+        #[cfg(unix)]
+        {
+            let mute = !self.is_slot_muted(slot, pid);
+            if pid != 0 {
+                if mute {
+                    self.muted.insert(pid);
+                } else {
+                    self.muted.remove(&pid);
+                }
+            }
+            self.router.set_slot_muted(slot, mute);
+            return mute;
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = slot;
+            self.toggle(pid)
+        }
     }
 
     /// Re-applies active mutes (a game that starts audio lazily after launch opens its
     /// audio session after the user may already have muted it). Batches all muted PIDs
     /// into one off-thread COM / `pactl` pass instead of blocking the host thread.
     pub fn refresh(&self) {
-        if self.muted.is_empty() {
-            return;
-        }
-        let pids: Vec<u32> = self.muted.iter().copied().collect();
         #[cfg(windows)]
-        win::apply_pids_mute_async(pids, true);
+        {
+            if self.muted.is_empty() {
+                return;
+            }
+            let pids: Vec<u32> = self.muted.iter().copied().collect();
+            win::apply_pids_mute_async(pids, true);
+        }
         #[cfg(unix)]
-        unix_audio::apply_pids_mute(pids, true);
+        {
+            self.router.wake();
+        }
     }
 
     /// Updates tracked PID when a starter process hands off to the real game process.
@@ -68,8 +174,77 @@ impl AudioMixer {
             #[cfg(windows)]
             win::apply_pid_mute(new, true);
             #[cfg(unix)]
-            unix_audio::apply_pid_mute(new, true);
+            self.router.wake();
         }
+    }
+
+    /// Configures per-display routing mode and optional initial per-slot targets (Unix).
+    #[cfg(unix)]
+    pub fn configure_routing(&mut self, per_display: bool, targets: Vec<SlotAudioTarget>) {
+        self.router.configure(per_display, targets);
+    }
+
+    /// Registers a launched split-screen slot's real Linux host `launch_pid` and current
+    /// display connector name (e.g. `eDP-1`, `HDMI-A-1`).
+    #[cfg(unix)]
+    pub fn register_slot(&mut self, slot: usize, launch_pid: u32, monitor_name: Option<String>) {
+        self.router.register_slot(slot, launch_pid, monitor_name);
+    }
+
+    /// Updates the current display connector names for all slots (after layout change or hotplug).
+    #[cfg(unix)]
+    pub fn update_slot_monitors(&mut self, monitors: Vec<Option<String>>) {
+        self.router.update_slot_monitors(monitors);
+    }
+
+    /// Live toggle for per-display routing in the Unified Shell.
+    #[cfg(unix)]
+    pub fn set_per_display(&mut self, on: bool) {
+        self.router.set_per_display(on);
+    }
+
+    /// Live per-player audio output override from the Unified Shell.
+    #[cfg(unix)]
+    #[allow(dead_code)]
+    pub fn set_slot_target(&mut self, slot: usize, target: SlotAudioTarget) {
+        self.router.set_slot_target(slot, target);
+    }
+
+    /// Cycles slot `slot`'s audio output through Auto (Display) -> Default -> each available sink.
+    #[cfg(unix)]
+    pub fn cycle_slot_target(&mut self, slot: usize) -> SlotAudioTarget {
+        self.router.cycle_slot_target(slot)
+    }
+
+    /// Whether per-display routing is currently enabled.
+    #[cfg(unix)]
+    pub fn per_display_enabled(&self) -> bool {
+        self.router.per_display_enabled()
+    }
+
+    /// Non-blocking snapshot of selectable PipeWire sinks for the Unified Shell.
+    #[cfg(unix)]
+    pub fn available_sinks(&self) -> Vec<AudioSinkOption> {
+        self.router.available_sinks()
+    }
+
+    /// Compact label describing slot `slot`'s current audio output for Unified Shell & Overlay.
+    #[cfg(unix)]
+    pub fn slot_output_label(&self, slot: usize) -> String {
+        self.router.slot_output_label(slot)
+    }
+
+    /// Returns slot `slot`'s current `SlotAudioTarget`.
+    #[cfg(unix)]
+    #[allow(dead_code)]
+    pub fn slot_target(&self, slot: usize) -> SlotAudioTarget {
+        self.router.slot_target(slot)
+    }
+
+    /// Pops any pending fallback toast (e.g. when a pinned Bluetooth headset disconnects).
+    #[cfg(unix)]
+    pub fn take_fallback_toast(&self) -> Option<String> {
+        self.router.take_fallback_toast()
     }
 }
 
@@ -80,16 +255,14 @@ impl Drop for AudioMixer {
             win::apply_pid_mute(pid, false);
         }
         #[cfg(unix)]
-        for &pid in &self.muted {
-            unix_audio::apply_pid_mute_sync(pid, false);
-        }
+        self.router.shutdown();
     }
 }
 
 /// Parses `pactl list sink-inputs` output and returns every sink-input index whose
 /// `application.process.id` matches any PID in `pids` (and, when `only_needing_mute` is
 /// `Some(want)`, skips streams whose `Mute:` state already matches `want`).
-#[cfg(any(unix, test))]
+#[cfg(test)]
 fn parse_pactl_sink_inputs_filtered(output: &str, pids: &HashSet<u32>, only_needing_mute: Option<bool>) -> Vec<u32> {
     let mut out = Vec::new();
     let mut cur_id: Option<u32> = None;
@@ -133,12 +306,745 @@ fn parse_pactl_sink_inputs(output: &str, pids: &HashSet<u32>) -> Vec<u32> {
 
 #[cfg(unix)]
 mod unix_audio {
-    use std::collections::HashSet;
-    use std::process::{Command, Stdio};
+    use std::collections::{HashMap, HashSet};
+    use std::io::{BufRead, BufReader};
+    use std::process::{Child, Command, Stdio};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::thread::JoinHandle;
+    use std::time::{Duration, Instant};
 
-    /// Collects `root_pid` and all descendant PIDs from `/proc/<pid>/task/*/children`
-    /// (essential for Proton where the audio stream belongs to a child wine/game process).
-    fn process_tree(root_pid: u32) -> HashSet<u32> {
+    use crate::backend::linux::audio_map::{
+        self, LiveAudioSnapshot, SinkInput, format_snapshot_diagnostics, short_sink_label,
+    };
+
+    use super::{AudioSinkOption, SlotAudioTarget};
+
+    #[derive(Clone, Debug, Default)]
+    struct SlotState {
+        launch_pid: u32,
+        monitor_name: Option<String>,
+        target: SlotAudioTarget,
+        muted: bool,
+        resolved_label: String,
+        pinned_missing_notified: bool,
+    }
+
+    struct SharedState {
+        host_pid: u32,
+        per_display: bool,
+        slots: Vec<SlotState>,
+        legacy_muted_pids: HashSet<u32>,
+        snapshot: LiveAudioSnapshot,
+        last_logged_sig: String,
+        /// Remembered `(stream_id -> (slot, sink_index))` so we log transitions once.
+        last_stream_routes: HashMap<u32, (usize, u32)>,
+        /// Throttled unmatched-stream diagnostic counter.
+        unmatched_log_count: u8,
+        last_unmatched_log: Option<Instant>,
+        pending_toast: Option<String>,
+        dirty_sinks: bool,
+        dirty_streams: bool,
+        stop: bool,
+    }
+
+    impl Default for SharedState {
+        fn default() -> Self {
+            SharedState {
+                host_pid: std::process::id(),
+                per_display: false,
+                slots: Vec::new(),
+                legacy_muted_pids: HashSet::new(),
+                snapshot: LiveAudioSnapshot::default(),
+                last_logged_sig: String::new(),
+                last_stream_routes: HashMap::new(),
+                unmatched_log_count: 0,
+                last_unmatched_log: None,
+                pending_toast: None,
+                dirty_sinks: true,
+                dirty_streams: true,
+                stop: false,
+            }
+        }
+    }
+
+    pub(super) struct UnixAudioRouter {
+        state: Arc<(Mutex<SharedState>, Condvar)>,
+        subscribe_child: Arc<Mutex<Option<Child>>>,
+        started: AtomicBool,
+        worker: Option<JoinHandle<()>>,
+        sub_thread: Option<JoinHandle<()>>,
+    }
+
+    impl Default for UnixAudioRouter {
+        fn default() -> Self {
+            UnixAudioRouter {
+                state: Arc::new((Mutex::new(SharedState::default()), Condvar::new())),
+                subscribe_child: Arc::new(Mutex::new(None)),
+                started: AtomicBool::new(false),
+                worker: None,
+                sub_thread: None,
+            }
+        }
+    }
+
+    impl UnixAudioRouter {
+        fn ensure_started(&mut self) {
+            if self.started.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            let st_w = self.state.clone();
+            let worker = std::thread::Builder::new()
+                .name("peerparty-audio".into())
+                .spawn(move || worker_loop(st_w))
+                .ok();
+            let st_s = self.state.clone();
+            let sub_child = self.subscribe_child.clone();
+            let sub_thread = std::thread::Builder::new()
+                .name("peerparty-audio-sub".into())
+                .spawn(move || subscribe_loop(st_s, sub_child))
+                .ok();
+            self.worker = worker;
+            self.sub_thread = sub_thread;
+        }
+
+        pub(super) fn configure(&mut self, per_display: bool, targets: Vec<SlotAudioTarget>) {
+            {
+                let mut g = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+                g.per_display = per_display;
+                if g.slots.len() < targets.len() {
+                    g.slots.resize_with(targets.len(), SlotState::default);
+                }
+                for (i, t) in targets.into_iter().enumerate() {
+                    g.slots[i].target = t;
+                }
+                g.dirty_sinks = true;
+                g.dirty_streams = true;
+            }
+            self.ensure_started();
+            self.state.1.notify_all();
+        }
+
+        pub(super) fn register_slot(&mut self, slot: usize, launch_pid: u32, monitor_name: Option<String>) {
+            {
+                let mut g = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+                if g.slots.len() <= slot {
+                    let per_display = g.per_display;
+                    g.slots.resize_with(slot + 1, || SlotState {
+                        target: if per_display {
+                            SlotAudioTarget::FollowDisplay
+                        } else {
+                            SlotAudioTarget::SystemDefault
+                        },
+                        ..SlotState::default()
+                    });
+                }
+                g.slots[slot].launch_pid = launch_pid;
+                g.slots[slot].monitor_name = monitor_name;
+                g.dirty_streams = true;
+            }
+            self.ensure_started();
+            self.state.1.notify_all();
+        }
+
+        pub(super) fn update_slot_monitors(&mut self, monitors: Vec<Option<String>>) {
+            let mut changed = false;
+            {
+                let mut g = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+                if g.slots.len() < monitors.len() {
+                    let per_display = g.per_display;
+                    g.slots.resize_with(monitors.len(), || SlotState {
+                        target: if per_display {
+                            SlotAudioTarget::FollowDisplay
+                        } else {
+                            SlotAudioTarget::SystemDefault
+                        },
+                        ..SlotState::default()
+                    });
+                }
+                for (i, mon) in monitors.into_iter().enumerate() {
+                    if g.slots[i].monitor_name != mon {
+                        g.slots[i].monitor_name = mon;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    g.dirty_sinks = true;
+                    g.dirty_streams = true;
+                }
+            }
+            if changed {
+                crate::launch::shell_note("[audio-route] monitor assignment changed -> resyncing streams");
+                self.ensure_started();
+                self.state.1.notify_all();
+            }
+        }
+
+        pub(super) fn set_per_display(&mut self, on: bool) {
+            {
+                let mut g = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+                g.per_display = on;
+                for s in &mut g.slots {
+                    if !matches!(s.target, SlotAudioTarget::Sink(_)) {
+                        s.target = if on {
+                            SlotAudioTarget::FollowDisplay
+                        } else {
+                            SlotAudioTarget::SystemDefault
+                        };
+                    }
+                }
+                g.dirty_sinks = true;
+                g.dirty_streams = true;
+            }
+            crate::launch::shell_note(&format!("[audio-route] live toggle per_display={on}"));
+            self.ensure_started();
+            self.state.1.notify_all();
+        }
+
+        pub(super) fn set_slot_target(&mut self, slot: usize, target: SlotAudioTarget) {
+            {
+                let mut g = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+                if g.slots.len() <= slot {
+                    g.slots.resize_with(slot + 1, SlotState::default);
+                }
+                g.slots[slot].target = target.clone();
+                g.slots[slot].pinned_missing_notified = false;
+                g.dirty_streams = true;
+            }
+            crate::launch::shell_note(&format!("[audio-route] P{} target set to {:?}", slot + 1, target));
+            self.ensure_started();
+            self.state.1.notify_all();
+        }
+
+        pub(super) fn cycle_slot_target(&mut self, slot: usize) -> SlotAudioTarget {
+            let next = {
+                let g = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+                let cur = g.slots.get(slot).map(|s| s.target.clone()).unwrap_or_default();
+                let mut choices = vec![SlotAudioTarget::FollowDisplay, SlotAudioTarget::SystemDefault];
+                for s in &g.snapshot.sinks {
+                    if s.active_port_available {
+                        choices.push(SlotAudioTarget::Sink(s.name.clone()));
+                    }
+                }
+                let pos = choices.iter().position(|c| c == &cur).unwrap_or(0);
+                choices[(pos + 1) % choices.len()].clone()
+            };
+            self.set_slot_target(slot, next.clone());
+            next
+        }
+
+        pub(super) fn set_slot_muted(&mut self, slot: usize, mute: bool) {
+            {
+                let mut g = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+                if g.slots.len() <= slot {
+                    g.slots.resize_with(slot + 1, SlotState::default);
+                }
+                g.slots[slot].muted = mute;
+                g.dirty_streams = true;
+            }
+            self.ensure_started();
+            self.state.1.notify_all();
+        }
+
+        pub(super) fn is_slot_muted(&self, slot: usize) -> Option<bool> {
+            let g = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+            g.slots.get(slot).map(|s| s.muted)
+        }
+
+        pub(super) fn set_pid_muted(&mut self, pid: u32, mute: bool) {
+            {
+                let mut g = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+                if mute {
+                    g.legacy_muted_pids.insert(pid);
+                } else {
+                    g.legacy_muted_pids.remove(&pid);
+                }
+                g.dirty_streams = true;
+            }
+            self.ensure_started();
+            self.state.1.notify_all();
+        }
+
+        pub(super) fn per_display_enabled(&self) -> bool {
+            self.state.0.lock().unwrap_or_else(|e| e.into_inner()).per_display
+        }
+
+        pub(super) fn available_sinks(&self) -> Vec<AudioSinkOption> {
+            let g = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+            g.snapshot
+                .sinks
+                .iter()
+                .filter(|s| s.active_port_available)
+                .map(|s| AudioSinkOption {
+                    name: s.name.clone(),
+                    label: short_sink_label(s),
+                    is_default: s.is_default,
+                })
+                .collect()
+        }
+
+        pub(super) fn slot_output_label(&self, slot: usize) -> String {
+            let g = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(st) = g.slots.get(slot) else {
+                return "Default".into();
+            };
+            if !st.resolved_label.is_empty() {
+                return st.resolved_label.clone();
+            }
+            match &st.target {
+                SlotAudioTarget::SystemDefault => "Default".into(),
+                SlotAudioTarget::FollowDisplay => "Auto".into(),
+                SlotAudioTarget::Sink(name) => g
+                    .snapshot
+                    .sinks
+                    .iter()
+                    .find(|s| &s.name == name)
+                    .map(short_sink_label)
+                    .unwrap_or_else(|| "Pinned".into()),
+            }
+        }
+
+        #[allow(dead_code)]
+        pub(super) fn slot_target(&self, slot: usize) -> SlotAudioTarget {
+            self.state
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .slots
+                .get(slot)
+                .map(|s| s.target.clone())
+                .unwrap_or_default()
+        }
+
+        pub(super) fn take_fallback_toast(&self) -> Option<String> {
+            self.state.0.lock().unwrap_or_else(|e| e.into_inner()).pending_toast.take()
+        }
+
+        pub(super) fn wake(&self) {
+            if !self.started.load(Ordering::Acquire) {
+                return;
+            }
+            {
+                let mut g = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+                g.dirty_streams = true;
+            }
+            self.state.1.notify_all();
+        }
+
+        pub(super) fn shutdown(&mut self) {
+            if !self.started.load(Ordering::Acquire) {
+                return;
+            }
+            // Signal stop & kill `pactl subscribe` child so the reader thread unblocks immediately.
+            let muted_roots: Vec<(usize, u32)> = {
+                let mut g = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+                g.stop = true;
+                g.slots
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.muted)
+                    .map(|(i, s)| (i, s.launch_pid))
+                    .collect()
+            };
+            let legacy_muted: Vec<u32> = self
+                .state
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .legacy_muted_pids
+                .iter()
+                .copied()
+                .collect();
+            self.state.1.notify_all();
+
+            if let Ok(mut child_guard) = self.subscribe_child.lock()
+                && let Some(mut child) = child_guard.take()
+            {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            if let Some(h) = self.worker.take() {
+                let _ = h.join();
+            }
+            if let Some(h) = self.sub_thread.take() {
+                let _ = h.join();
+            }
+
+            // Unmute any streams we muted during the session before exiting.
+            if !muted_roots.is_empty() || !legacy_muted.is_empty() {
+                let host_pid = std::process::id();
+                let streams = audio_map::list_sink_inputs();
+                let mut pid_trees: Vec<HashSet<u32>> = Vec::new();
+                for &(_, lpid) in &muted_roots {
+                    if lpid != 0 {
+                        pid_trees.push(process_tree_and_pgid(lpid));
+                    }
+                }
+                for &lpid in &legacy_muted {
+                    if lpid != 0 {
+                        pid_trees.push(process_tree_and_pgid(lpid));
+                    }
+                }
+                for si in &streams {
+                    if !si.muted {
+                        continue;
+                    }
+                    let tag_match = si.peerparty_session == Some(host_pid)
+                        && si.peerparty_slot.is_some_and(|sl| muted_roots.iter().any(|(i, _)| *i == sl));
+                    let pid_match = si.process_id.is_some_and(|p| pid_trees.iter().any(|t| t.contains(&p)));
+                    if tag_match || pid_match {
+                        let _ = Command::new("pactl")
+                            .args(["set-sink-input-mute", &si.index.to_string(), "0"])
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .status();
+                    }
+                }
+            }
+            crate::launch::shell_note("[audio-route] worker & pactl subscribe shut down cleanly");
+        }
+    }
+
+    fn subscribe_loop(state: Arc<(Mutex<SharedState>, Condvar)>, child_slot: Arc<Mutex<Option<Child>>>) {
+        if state.0.lock().unwrap_or_else(|e| e.into_inner()).stop {
+            return;
+        }
+        let Ok(mut child) = Command::new("pactl")
+            .args(["subscribe"])
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            crate::launch::shell_note("[audio-route] pactl subscribe unavailable; using periodic polling");
+            return;
+        };
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return;
+        };
+        // Atomically check `stop` under `child_slot` so `shutdown()` can never miss `child`
+        // and deadlock in `sub_thread.join()`.
+        {
+            let mut cg = child_slot.lock().unwrap_or_else(|e| e.into_inner());
+            if state.0.lock().unwrap_or_else(|e| e.into_inner()).stop {
+                let _ = child.kill();
+                let _ = child.wait();
+                return;
+            }
+            *cg = Some(child);
+        }
+        let reader = BufReader::new(stdout);
+        for line in reader.lines().map_while(Result::ok) {
+            let lower = line.to_ascii_lowercase();
+            let is_sink_input = lower.contains("on sink-input") && (lower.contains("'new'") || lower.contains("'change'"));
+            let is_sink = lower.contains("on sink ") && !lower.contains("on sink-input")
+                && (lower.contains("'new'") || lower.contains("'change'") || lower.contains("'remove'"));
+            if !is_sink_input && !is_sink {
+                continue;
+            }
+            let mut g = state.0.lock().unwrap_or_else(|e| e.into_inner());
+            if g.stop {
+                break;
+            }
+            if is_sink {
+                g.dirty_sinks = true;
+            }
+            g.dirty_streams = true;
+            state.1.notify_all();
+        }
+        if let Ok(mut g) = child_slot.lock()
+            && let Some(mut c) = g.take()
+        {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+
+    fn worker_loop(state: Arc<(Mutex<SharedState>, Condvar)>) {
+        let (lock, cv) = &*state;
+        loop {
+            let (refresh_sinks, refresh_streams) = {
+                let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                if g.stop {
+                    return;
+                }
+                if !g.dirty_sinks && !g.dirty_streams {
+                    let (ng, _) = cv.wait_timeout(g, Duration::from_secs(2)).unwrap_or_else(|e| e.into_inner());
+                    g = ng;
+                    if g.stop {
+                        return;
+                    }
+                }
+                let ds = g.dirty_sinks;
+                let dr = g.dirty_streams || ds;
+                g.dirty_sinks = false;
+                g.dirty_streams = false;
+                (ds, dr)
+            };
+
+            // Brief debounce (~150 ms) to coalesce bursts of PipeWire events.
+            if refresh_sinks || refresh_streams {
+                std::thread::sleep(Duration::from_millis(150));
+                let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                if g.stop {
+                    return;
+                }
+                let do_sinks = refresh_sinks || g.dirty_sinks;
+                g.dirty_sinks = false;
+                g.dirty_streams = false;
+                drop(g);
+
+                if do_sinks {
+                    let snap = audio_map::resolve_live_snapshot();
+                    let sig = format!(
+                        "{}|{}|{}",
+                        snap.default_sink.as_deref().unwrap_or(""),
+                        snap.sinks.iter().map(|s| format!("{}:{}", s.name, s.active_port_available)).collect::<Vec<_>>().join(","),
+                        snap.routes.iter().map(|r| format!("{}={}", r.connector, r.sink_name.as_deref().unwrap_or(""))).collect::<Vec<_>>().join(",")
+                    );
+                    let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    if g.stop {
+                        return;
+                    }
+                    if sig != g.last_logged_sig {
+                        g.last_logged_sig = sig;
+                        for line in format_snapshot_diagnostics(&snap) {
+                            crate::launch::shell_note(&line);
+                        }
+                    }
+                    g.snapshot = snap;
+                }
+                sync_streams_once(lock);
+            }
+        }
+    }
+
+    fn sync_streams_once(lock: &Mutex<SharedState>) {
+        let (host_pid, slots_cfg, snap, legacy_muted) = {
+            let g = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if g.stop || (g.slots.is_empty() && g.legacy_muted_pids.is_empty()) {
+                return;
+            }
+            (g.host_pid, g.slots.clone(), g.snapshot.clone(), g.legacy_muted_pids.clone())
+        };
+
+        // Compute desired sink (index, name, short label) for each slot.
+        let mut desired: Vec<(Option<(u32, String)>, String, Option<String>)> = Vec::with_capacity(slots_cfg.len());
+        let any_routing_active = slots_cfg.iter().any(|s| !matches!(s.target, SlotAudioTarget::SystemDefault));
+        let any_mute_active = slots_cfg.iter().any(|s| s.muted) || !legacy_muted.is_empty();
+
+        for (i, st) in slots_cfg.iter().enumerate() {
+            match &st.target {
+                SlotAudioTarget::SystemDefault => {
+                    desired.push((None, "Default".into(), None));
+                }
+                SlotAudioTarget::FollowDisplay => {
+                    let route = st.monitor_name.as_deref().and_then(|mon| {
+                        snap.routes.iter().find(|r| r.connector.eq_ignore_ascii_case(mon))
+                    });
+                    if let Some(r) = route
+                        && let (Some(idx), Some(name)) = (r.sink_index, r.sink_name.as_ref())
+                    {
+                        let short = snap
+                            .sinks
+                            .iter()
+                            .find(|s| s.index == idx)
+                            .map(short_sink_label)
+                            .unwrap_or_else(|| r.connector.clone());
+                        desired.push((Some((idx, name.clone())), format!("Auto ({short})"), None));
+                    } else {
+                        desired.push((None, "Auto (Default)".into(), None));
+                    }
+                }
+                SlotAudioTarget::Sink(sink_name) => {
+                    if let Some(s) = snap.sinks.iter().find(|s| &s.name == sink_name && s.active_port_available) {
+                        desired.push((Some((s.index, s.name.clone())), short_sink_label(s), None));
+                    } else {
+                        let toast = (!st.pinned_missing_notified)
+                            .then(|| format!("Player {} audio fell back to System Default", i + 1));
+                        desired.push((None, "Default (Offline)".into(), toast));
+                    }
+                }
+            }
+        }
+
+        // Update cached labels & fallback toast.
+        {
+            let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+            for (i, (_, lbl, toast)) in desired.iter().enumerate() {
+                if let Some(s) = g.slots.get_mut(i) {
+                    s.resolved_label = lbl.clone();
+                    if let Some(msg) = toast {
+                        s.pinned_missing_notified = true;
+                        g.pending_toast = Some(msg.clone());
+                        crate::launch::shell_note(&format!("[audio-route] {msg}"));
+                    }
+                }
+            }
+        }
+
+        if !any_routing_active && !any_mute_active {
+            return;
+        }
+
+        let streams = audio_map::list_sink_inputs();
+        // Pre-build PID/PGID sets for slots as fallback when `peerparty.slot` isn't present.
+        let slot_pid_sets: Vec<HashSet<u32>> = slots_cfg
+            .iter()
+            .map(|s| {
+                if s.launch_pid != 0 {
+                    process_tree_and_pgid(s.launch_pid)
+                } else {
+                    HashSet::new()
+                }
+            })
+            .collect();
+        let legacy_pid_set: HashSet<u32> = legacy_muted
+            .iter()
+            .flat_map(|&p| process_tree_and_pgid(p))
+            .collect();
+
+        let mut matched_slots: HashSet<usize> = HashSet::new();
+        for si in &streams {
+            let mut matched: Option<(usize, &'static str)> = None;
+            if si.peerparty_session == Some(host_pid)
+                && let Some(sl) = si.peerparty_slot
+                && sl < slots_cfg.len()
+            {
+                matched = Some((sl, "tag"));
+            }
+            if matched.is_none()
+                && let Some(pid) = si.process_id
+            {
+                for (sl, set) in slot_pid_sets.iter().enumerate() {
+                    if set.contains(&pid) {
+                        matched = Some((sl, "pgid/tree"));
+                        break;
+                    }
+                }
+            }
+
+            if let Some((sl, how)) = matched {
+                matched_slots.insert(sl);
+                // 1. Apply mute if needed.
+                let want_mute = slots_cfg[sl].muted;
+                if si.muted != want_mute {
+                    let flag = if want_mute { "1" } else { "0" };
+                    let ok = Command::new("pactl")
+                        .args(["set-sink-input-mute", &si.index.to_string(), flag])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status()
+                        .is_ok_and(|s| s.success());
+                    crate::launch::shell_note(&format!(
+                        "[audio-route] mute P{} stream=#{} app={:?} match={how} mute={want_mute} ok={ok}",
+                        sl + 1,
+                        si.index,
+                        si.app_name
+                    ));
+                }
+                // 2. Move stream if a target sink is resolved and differs from current sink.
+                if let Some((target_idx, target_name)) = &desired[sl].0
+                    && si.sink_index != *target_idx
+                {
+                    let out = Command::new("pactl")
+                        .args(["move-sink-input", &si.index.to_string(), target_name])
+                        .stdin(Stdio::null())
+                        .output();
+                    let (ok, err) = match out {
+                        Ok(o) => (o.status.success(), String::from_utf8_lossy(&o.stderr).trim().to_string()),
+                        Err(e) => (false, e.to_string()),
+                    };
+                    crate::launch::shell_note(&format!(
+                        "[audio-route] move P{} stream=#{} app={:?} pid={:?} match={how} sink {} -> {} ({target_name}) ok={ok}{}",
+                        sl + 1,
+                        si.index,
+                        si.app_name,
+                        si.process_id,
+                        si.sink_index,
+                        target_idx,
+                        if err.is_empty() { String::new() } else { format!(" err={err:?}") }
+                    ));
+                    if ok {
+                        let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        g.last_stream_routes.insert(si.index, (sl, *target_idx));
+                    }
+                } else if let Some((target_idx, target_name)) = &desired[sl].0 {
+                    // Log once when a stream is already on its target sink (e.g. via PULSE_SINK).
+                    let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    if g.last_stream_routes.get(&si.index) != Some(&(sl, *target_idx)) {
+                        g.last_stream_routes.insert(si.index, (sl, *target_idx));
+                        crate::launch::shell_note(&format!(
+                            "[audio-route] verified P{} stream=#{} app={:?} pid={:?} match={how} already on sink {} ({target_name})",
+                            sl + 1,
+                            si.index,
+                            si.app_name,
+                            si.process_id,
+                            target_idx
+                        ));
+                    }
+                }
+            } else if !legacy_pid_set.is_empty()
+                && si.process_id.is_some_and(|p| legacy_pid_set.contains(&p))
+                && !si.muted
+            {
+                let _ = Command::new("pactl")
+                    .args(["set-sink-input-mute", &si.index.to_string(), "1"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
+
+        // Throttled diagnostic dump if routing is active and a launched slot has no matched
+        // stream yet, so first-run Steam Deck logs show every active sink-input & its props.
+        if any_routing_active && !streams.is_empty() {
+            let missing_any = slots_cfg
+                .iter()
+                .enumerate()
+                .any(|(i, s)| s.launch_pid != 0 && desired[i].0.is_some() && !matched_slots.contains(&i));
+            if missing_any {
+                let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let due = g.unmatched_log_count < 3
+                    && g.last_unmatched_log.is_none_or(|t| t.elapsed() >= Duration::from_secs(10));
+                if due {
+                    g.unmatched_log_count += 1;
+                    g.last_unmatched_log = Some(Instant::now());
+                    drop(g);
+                    log_unmatched_streams(&streams, host_pid);
+                }
+            }
+        }
+    }
+
+    fn log_unmatched_streams(streams: &[SinkInput], host_pid: u32) {
+        crate::launch::shell_note(&format!(
+            "[audio-route] diagnostic: {} active sink-inputs (host_pid={host_pid}):",
+            streams.len()
+        ));
+        for si in streams {
+            crate::launch::shell_note(&format!(
+                "[audio-route]   stream #{}: sink={} app={:?} pid={:?} pp_session={:?} pp_slot={:?} muted={}",
+                si.index,
+                si.sink_index,
+                si.app_name,
+                si.process_id,
+                si.peerparty_session,
+                si.peerparty_slot,
+                si.muted
+            ));
+        }
+    }
+
+    /// Collects `root_pid`, every descendant in `/proc/<pid>/task/*/children`, and every
+    /// process sharing process group `root_pid` (since `spawn_slot` sets `process_group(0)`).
+    fn process_tree_and_pgid(root_pid: u32) -> HashSet<u32> {
         let mut seen = HashSet::new();
         let mut stack = vec![root_pid];
         while let Some(pid) = stack.pop() {
@@ -158,52 +1064,29 @@ mod unix_audio {
                 }
             }
         }
+        // Also scan `/proc/*/stat` for PGID == root_pid to catch reparented Wine/Proton helpers.
+        if let Ok(rd) = std::fs::read_dir("/proc") {
+            for entry in rd.flatten() {
+                let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+                    continue;
+                };
+                if seen.contains(&pid) || seen.len() > 512 {
+                    continue;
+                }
+                if let Ok(stat) = std::fs::read_to_string(entry.path().join("stat"))
+                    && let Some((_, after_comm)) = stat.rsplit_once(')')
+                {
+                    let mut fields = after_comm.split_whitespace();
+                    // fields: 0=state, 1=ppid, 2=pgrp
+                    if let Some(pgrp) = fields.nth(2).and_then(|s| s.parse::<u32>().ok())
+                        && pgrp == root_pid
+                    {
+                        seen.insert(pid);
+                    }
+                }
+            }
+        }
         seen
-    }
-
-    pub(super) fn apply_pids_mute_sync(roots: &[u32], mute: bool) {
-        let mut pids = HashSet::new();
-        for &root in roots {
-            pids.extend(process_tree(root));
-        }
-        if pids.is_empty() {
-            return;
-        }
-        let Ok(out) = Command::new("pactl")
-            .args(["list", "sink-inputs"])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-        else {
-            return;
-        };
-        if !out.status.success() {
-            return;
-        }
-        let text = String::from_utf8_lossy(&out.stdout);
-        let flag = if mute { "1" } else { "0" };
-        for id in super::parse_pactl_sink_inputs_filtered(&text, &pids, Some(mute)) {
-            let _ = Command::new("pactl")
-                .args(["set-sink-input-mute", &id.to_string(), flag])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-        }
-    }
-
-    pub(super) fn apply_pid_mute_sync(pid: u32, mute: bool) {
-        apply_pids_mute_sync(&[pid], mute);
-    }
-
-    pub(super) fn apply_pid_mute(pid: u32, mute: bool) {
-        apply_pids_mute(vec![pid], mute);
-    }
-
-    pub(super) fn apply_pids_mute(pids: Vec<u32>, mute: bool) {
-        let _ = std::thread::Builder::new().name("peerparty-audio-mute".into()).spawn(move || {
-            apply_pids_mute_sync(&pids, mute);
-        });
     }
 }
 
@@ -364,6 +1247,18 @@ mod tests {
         assert!(m.is_muted(dummy - 1));
         assert!(!m.toggle(dummy - 1));
         assert!(!m.is_muted(dummy - 1));
+    }
+
+    #[test]
+    fn slot_audio_target_tokens_round_trip() {
+        assert_eq!(SlotAudioTarget::from_token("", true), SlotAudioTarget::FollowDisplay);
+        assert_eq!(SlotAudioTarget::from_token("", false), SlotAudioTarget::SystemDefault);
+        assert_eq!(SlotAudioTarget::from_token("default", true), SlotAudioTarget::SystemDefault);
+        assert_eq!(SlotAudioTarget::from_token("display", false), SlotAudioTarget::FollowDisplay);
+        assert_eq!(
+            SlotAudioTarget::from_token("bluez_output.AA_BB", false),
+            SlotAudioTarget::Sink("bluez_output.AA_BB".into())
+        );
     }
 
     #[test]

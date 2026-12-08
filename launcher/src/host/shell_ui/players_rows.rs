@@ -68,6 +68,19 @@ impl ShellUi {
                             if shell_chrome::pill_button(ui, if pl.muted { t!("studio.muted") } else { t!("studio.sound") }, pl.muted) {
                                 actions.push(ShellAction::ToggleMute(pl.index));
                             }
+                            #[cfg(unix)]
+                            if view.monitor_count >= 2 || view.audio_sinks.len() > 1 {
+                                let out_lbl = view
+                                    .player_audio_labels
+                                    .get(pl.index)
+                                    .filter(|s| !s.is_empty())
+                                    .map(String::as_str)
+                                    .unwrap_or("Default");
+                                let active_route = view.audio_per_display || out_lbl != "Default";
+                                if shell_chrome::pill_button(ui, &t!("shell.audio_output_pill", device = out_lbl), active_route) {
+                                    actions.push(ShellAction::CyclePlayerAudioSink(pl.index));
+                                }
+                            }
                             if let Some(peer) = matched_peer
                                 && shell_chrome::pill_button(ui, if expanded { "▴" } else { t!("overlay.details") }, expanded)
                             {

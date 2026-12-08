@@ -631,6 +631,8 @@ pub struct Overlay {
     pub seats: Option<Seats>,
     /// Whether this pane's game audio is muted via `AudioMixer`.
     pub audio_muted: bool,
+    /// Optional active audio output label shown in the compact overlay's Game Audio row (Linux).
+    pub audio_output: Option<String>,
     /// Live per-copy FPS from `PerfMonitor`.
     pub fps: Option<f32>,
     /// Live per-copy frame time in milliseconds from `PerfMonitor`.
@@ -779,6 +781,7 @@ impl Overlay {
             blocked: None,
             seats: None,
             audio_muted: false,
+            audio_output: None,
             fps: None,
             frame_ms: None,
             can_open_full_menu: false,
