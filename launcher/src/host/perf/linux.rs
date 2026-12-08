@@ -195,6 +195,7 @@ pub struct PlatformGpuSampler {
     prev_engine_ns: HashMap<u32, (Instant, u64)>,
     proc_gpu_pct: HashMap<u32, f32>,
     proc_vram_mib: HashMap<u32, u32>,
+    gpu_pct_ema: Option<f32>,
     gpu_name: Option<String>,
     nvml: Option<NvmlHandle>,
     nvml_tried: bool,
@@ -207,6 +208,7 @@ impl Default for PlatformGpuSampler {
             prev_engine_ns: HashMap::new(),
             proc_gpu_pct: HashMap::new(),
             proc_vram_mib: HashMap::new(),
+            gpu_pct_ema: None,
             gpu_name: None,
             nvml: None,
             nvml_tried: false,
@@ -274,10 +276,12 @@ impl PlatformGpuSampler {
             }
         }
 
-        // On Intel GPUs without `gpu_busy_percent`, approximate system GPU % from active DRM clients.
-        if out.gpu_pct.is_none() && any_group_gpu {
-            out.gpu_pct = Some(sum_group_gpu.clamp(0.0, 100.0));
-        }
+        // Combine kernel time-integrated DRM fdinfo engine % with an EMA over sysfs
+        // `gpu_busy_percent` so frame-paced workloads (e.g. 30/45 FPS on Steam Deck) report
+        // steady GPU utilization instead of bouncing 0% <-> 100% on instantaneous samples.
+        let fd_sum = any_group_gpu.then_some(sum_group_gpu.clamp(0.0, 100.0));
+        self.gpu_pct_ema = smooth_linux_gpu_pct(self.gpu_pct_ema, out.gpu_pct, fd_sum);
+        out.gpu_pct = self.gpu_pct_ema;
         out
     }
 
@@ -288,6 +292,34 @@ impl PlatformGpuSampler {
     pub fn process_vram_mib(&self, launch_pid: u32) -> Option<u32> {
         self.proc_vram_mib.get(&launch_pid).copied()
     }
+}
+
+/// Smooths Linux GPU utilization by combining kernel time-integrated `drm-engine` fdinfo
+/// (`fdinfo_sum`, summed over the full sample window) with an EMA over instantaneous sysfs
+/// `gpu_busy_percent` (`sysfs_busy`), eliminating 0% <-> 100% inter-frame flicker when
+/// games are frame-paced.
+pub fn smooth_linux_gpu_pct(prev_ema: Option<f32>, sysfs_busy: Option<f32>, fdinfo_sum: Option<f32>) -> Option<f32> {
+    let target = match (
+        fdinfo_sum.map(|v| v.clamp(0.0, 100.0)),
+        sysfs_busy.map(|v| v.clamp(0.0, 100.0)),
+    ) {
+        (Some(fd), Some(sys)) if fd >= 1.0 => {
+            if sys < 1.0 {
+                // Instantaneous 0% inter-frame idle gap while DRM clients actively rendered.
+                fd
+            } else {
+                (fd * 0.80 + sys * 0.20).max(fd).clamp(0.0, 100.0)
+            }
+        }
+        (Some(fd), None) => fd,
+        (_, Some(sys)) => sys,
+        (None, None) => return prev_ema,
+    };
+    let smoothed = match prev_ema {
+        Some(prev) => prev * 0.65 + target * 0.35,
+        None => target,
+    };
+    Some(smoothed.clamp(0.0, 100.0))
 }
 
 /// Computes effective `(used_mib, total_mib, unified_apu)` for AMDGPU / Linux DRM devices.
