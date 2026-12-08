@@ -325,17 +325,8 @@ mod run {
         let shared_pids: Arc<std::sync::Mutex<Vec<(u32, Arc<AtomicBool>)>>> = Arc::new(std::sync::Mutex::new(Vec::with_capacity(count as usize)));
 
         let audio_routing_any = split.audio_per_display || split.audio_outputs.iter().any(|s| !s.trim().is_empty());
-        let initial_audio_snap = if audio_routing_any || monitors.len() >= 2 {
-            let snap = crate::backend::linux::audio_map::resolve_live_snapshot();
-            if audio_routing_any {
-                for line in crate::backend::linux::audio_map::format_snapshot_diagnostics(&snap) {
-                    crate::launch::shell_note(&line);
-                }
-            }
-            Some(snap)
-        } else {
-            None
-        };
+        let initial_audio_snap = (audio_routing_any || monitors.len() >= 2)
+            .then(crate::backend::linux::audio_map::resolve_live_snapshot);
         let host_pid = std::process::id();
 
         let spawn_slot = {

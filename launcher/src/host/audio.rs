@@ -328,6 +328,14 @@ mod unix_audio {
         muted: bool,
         resolved_label: String,
         pinned_missing_notified: bool,
+        /// Set when switching back to `SystemDefault` mid-session so streams previously
+        /// routed to another sink move back to the system default sink immediately.
+        restore_default: bool,
+        /// When `launch_pid` was registered, used to avoid noisy unmatched-stream logs
+        /// before the game finishes initializing audio.
+        registered_at: Option<Instant>,
+        /// True once at least one PipeWire stream has been matched to this slot.
+        ever_matched: bool,
     }
 
     struct SharedState {
@@ -441,6 +449,8 @@ mod unix_audio {
                 }
                 g.slots[slot].launch_pid = launch_pid;
                 g.slots[slot].monitor_name = monitor_name;
+                g.slots[slot].registered_at = Some(Instant::now());
+                g.slots[slot].ever_matched = false;
                 g.dirty_streams = true;
             }
             self.ensure_started();
@@ -489,6 +499,7 @@ mod unix_audio {
                         s.target = if on {
                             SlotAudioTarget::FollowDisplay
                         } else {
+                            s.restore_default = true;
                             SlotAudioTarget::SystemDefault
                         };
                     }
@@ -507,6 +518,7 @@ mod unix_audio {
                 if g.slots.len() <= slot {
                     g.slots.resize_with(slot + 1, SlotState::default);
                 }
+                g.slots[slot].restore_default = matches!(target, SlotAudioTarget::SystemDefault);
                 g.slots[slot].target = target.clone();
                 g.slots[slot].pinned_missing_notified = false;
                 g.dirty_streams = true;
@@ -834,13 +846,21 @@ mod unix_audio {
 
         // Compute desired sink (index, name, short label) for each slot.
         let mut desired: Vec<(Option<(u32, String)>, String, Option<String>)> = Vec::with_capacity(slots_cfg.len());
-        let any_routing_active = slots_cfg.iter().any(|s| !matches!(s.target, SlotAudioTarget::SystemDefault));
+        let any_routing_active = slots_cfg
+            .iter()
+            .any(|s| !matches!(s.target, SlotAudioTarget::SystemDefault) || s.restore_default);
         let any_mute_active = slots_cfg.iter().any(|s| s.muted) || !legacy_muted.is_empty();
+        let default_sink_pair: Option<(u32, String)> = snap
+            .default_sink
+            .as_deref()
+            .and_then(|def| snap.sinks.iter().find(|s| s.name == def))
+            .map(|s| (s.index, s.name.clone()));
 
         for (i, st) in slots_cfg.iter().enumerate() {
             match &st.target {
                 SlotAudioTarget::SystemDefault => {
-                    desired.push((None, "Default".into(), None));
+                    let target = if st.restore_default { default_sink_pair.clone() } else { None };
+                    desired.push((target, "Default".into(), None));
                 }
                 SlotAudioTarget::FollowDisplay => {
                     let route = st.monitor_name.as_deref().and_then(|mon| {
@@ -973,10 +993,22 @@ mod unix_audio {
                     if ok {
                         let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
                         g.last_stream_routes.insert(si.index, (sl, *target_idx));
+                        if let Some(s) = g.slots.get_mut(sl) {
+                            s.ever_matched = true;
+                            if matches!(s.target, SlotAudioTarget::SystemDefault) {
+                                s.restore_default = false;
+                            }
+                        }
                     }
                 } else if let Some((target_idx, target_name)) = &desired[sl].0 {
                     // Log once when a stream is already on its target sink (e.g. via PULSE_SINK).
                     let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(s) = g.slots.get_mut(sl) {
+                        s.ever_matched = true;
+                        if matches!(s.target, SlotAudioTarget::SystemDefault) {
+                            s.restore_default = false;
+                        }
+                    }
                     if g.last_stream_routes.get(&si.index) != Some(&(sl, *target_idx)) {
                         g.last_stream_routes.insert(si.index, (sl, *target_idx));
                         crate::launch::shell_note(&format!(
@@ -987,6 +1019,11 @@ mod unix_audio {
                             si.process_id,
                             target_idx
                         ));
+                    }
+                } else {
+                    let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(s) = g.slots.get_mut(sl) {
+                        s.ever_matched = true;
                     }
                 }
             } else if !legacy_pid_set.is_empty()
@@ -1002,13 +1039,16 @@ mod unix_audio {
             }
         }
 
-        // Throttled diagnostic dump if routing is active and a launched slot has no matched
-        // stream yet, so first-run Steam Deck logs show every active sink-input & its props.
+        // Throttled diagnostic dump only if a slot has been running >= 10 s with routing
+        // active and has never matched a stream yet (avoids startup/shutdown log noise).
         if any_routing_active && !streams.is_empty() {
-            let missing_any = slots_cfg
-                .iter()
-                .enumerate()
-                .any(|(i, s)| s.launch_pid != 0 && desired[i].0.is_some() && !matched_slots.contains(&i));
+            let missing_any = slots_cfg.iter().enumerate().any(|(i, s)| {
+                s.launch_pid != 0
+                    && !s.ever_matched
+                    && s.registered_at.is_some_and(|t| t.elapsed() >= Duration::from_secs(10))
+                    && desired[i].0.is_some()
+                    && !matched_slots.contains(&i)
+            });
             if missing_any {
                 let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
                 let due = g.unmatched_log_count < 3
