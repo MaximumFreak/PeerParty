@@ -918,7 +918,14 @@ impl App {
                     let (player, left) = waiting.unwrap_or_default();
                     t!("game.start_now", player = player, n = left)
                 }
-                (true, _) => t!("game.play_split", n = o.players.clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8)),
+                (true, _) => {
+                    let n = o.players.clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8);
+                    if is_one_player_per_monitor(o, monitors().len().max(1)) {
+                        t!("game.play_multi_screen", n = n)
+                    } else {
+                        t!("game.play_split", n = n)
+                    }
+                }
                 (false, true) => t!("game.play_two").to_string(),
                 (false, false) if o.play_as >= 2 => t!("game.play_as", name = self.player_name(u32::from(o.play_as) - 1)),
                 (false, false) => t!("game.play").to_string(),
@@ -1771,9 +1778,31 @@ fn ordered_monitor_indices(count: usize, split_monitor: u8) -> Vec<usize> {
     out
 }
 
+/// True when a multi-player managed session places every active player on their
+/// own dedicated monitor (no monitor is split between 2+ players).
+fn is_one_player_per_monitor(o: &GameOptions, mon_count: usize) -> bool {
+    let player_count = usize::from(o.players.clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8));
+    if mon_count < player_count {
+        return false;
+    }
+    let preset = if o.effective_split_layout() == "custom" {
+        peerparty_protocol::session::LayoutPreset::parse_slots(&o.split_custom_layout)
+            .map(peerparty_protocol::session::LayoutPreset::Slots)
+            .unwrap_or_else(|| crate::launch::SplitScreen::layout_named(o.effective_split_layout()).unwrap_or(peerparty_protocol::session::LayoutPreset::Horizontal))
+    } else {
+        crate::launch::SplitScreen::layout_named(o.effective_split_layout()).unwrap_or(peerparty_protocol::session::LayoutPreset::Horizontal)
+    };
+    let slots = preset.to_slots_for(player_count, mon_count);
+    if slots.len() < player_count {
+        return false;
+    }
+    let mut seen_monitors = std::collections::HashSet::with_capacity(player_count);
+    slots.iter().take(player_count).all(|s| seen_monitors.insert(s.monitor))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::ordered_monitor_indices;
+    use super::{is_one_player_per_monitor, ordered_monitor_indices, GameOptions};
 
     #[test]
     fn ordered_monitor_indices_matches_session_anchor() {
@@ -1784,5 +1813,20 @@ mod tests {
         assert_eq!(ordered_monitor_indices(3, 2), vec![1, 0, 2]);
         assert_eq!(ordered_monitor_indices(3, 3), vec![2, 0, 1]);
         assert_eq!(ordered_monitor_indices(2, 5), vec![0, 1]);
+    }
+
+    #[test]
+    fn one_player_per_monitor_detects_dedicated_screens() {
+        let mut o = GameOptions { players: 2, split_layout: "monitors".into(), ..GameOptions::default() };
+        assert!(is_one_player_per_monitor(&o, 2));
+        assert!(!is_one_player_per_monitor(&o, 1));
+
+        o.players = 3;
+        assert!(!is_one_player_per_monitor(&o, 2));
+        assert!(is_one_player_per_monitor(&o, 3));
+
+        o.players = 2;
+        o.split_layout = "horizontal".into();
+        assert!(!is_one_player_per_monitor(&o, 2));
     }
 }

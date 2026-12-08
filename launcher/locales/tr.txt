@@ -648,6 +648,7 @@ update.err_platform = Bu PeerParty sürüm sayfasından güncellenir: sürümdek
 
 nav.split_session = {game} ({n} oyunculu bölünmüş ekran)
 game.play_split = Bölünmüş ekranda oyna ({n} oyuncu)
+game.play_multi_screen = Birden fazla ekranda oyna ({n} oyuncu)
 game.split_screen = Bölünmüş ekran
 game.split_screen_sub = Ayrı pencereler yerine tüm oyuncuları tek bir paylaşılan pencerede tut
 game.split_layout = Düzen
