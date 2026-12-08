@@ -273,10 +273,147 @@ pub fn is_safe_connector_name(name: &str) -> bool {
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
 }
 
+/// Strips ANSI SGR color escape sequences from `kscreen-doctor -o` output.
+fn strip_ansi_escapes(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for nc in chars.by_ref() {
+                if nc.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn is_internal_connector_name(name: &str) -> bool {
+    let up = name.to_ascii_uppercase();
+    up.starts_with("EDP") || up.starts_with("DSI") || up.starts_with("LVDS")
+}
+
+/// Mode override chosen for an external connector during handheld multi-display handoff.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KscreenModeOverride {
+    pub connector: String,
+    pub mode_id: String,
+    pub label: String,
+    pub width: u32,
+}
+
+/// Parses `kscreen-doctor -o` output and selects a `1920x1080@~60Hz` mode for any external
+/// `>1080p` connector whose active/preferred mode is capped at `<= 35 Hz` (such as a 4K TV
+/// running at `3840x2160@30Hz` over a USB-C HDMI 1.4 dock). Halves display scanout latency
+/// (`33 ms -> 16.6 ms`) while leaving internal panels and 60+ Hz external displays untouched.
+pub fn select_preferred_60hz_modes(kscreen_output: &str, connectors: &[ConnectorTarget]) -> Vec<KscreenModeOverride> {
+    let clean = strip_ansi_escapes(kscreen_output);
+    let wanted: Vec<&str> = connectors
+        .iter()
+        .filter(|c| is_safe_connector_name(&c.name) && !is_internal_connector_name(&c.name))
+        .map(|c| c.name.as_str())
+        .collect();
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+
+    let mut cur_output: Option<String> = None;
+    let mut in_modes = false;
+    let mut mode_entries: Vec<(String, String, u32, u32, f32, bool, bool)> = Vec::new();
+    let mut overrides = Vec::new();
+
+    let flush = |out_name: &Option<String>,
+                 entries: &mut Vec<(String, String, u32, u32, f32, bool, bool)>,
+                 overrides: &mut Vec<KscreenModeOverride>| {
+        if let Some(name) = out_name
+            && wanted.iter().any(|w| *w == name.as_str())
+            && !entries.is_empty()
+        {
+            // Current (`*`), else preferred (`!`), else first listed mode.
+            let active = entries
+                .iter()
+                .find(|e| e.5)
+                .or_else(|| entries.iter().find(|e| e.6))
+                .or_else(|| entries.first());
+            if let Some((_, _, cur_w, cur_h, cur_hz, _, _)) = active
+                && u64::from(*cur_w) * u64::from(*cur_h) > 1920 * 1080
+                && *cur_hz <= 35.0
+            {
+                // Pick the 1920x1080 mode >= 55 Hz closest to 60 Hz (e.g. 60 or 59.94).
+                let best = entries
+                    .iter()
+                    .filter(|(_, _, w, h, hz, _, _)| *w == 1920 && *h == 1080 && *hz >= 55.0)
+                    .min_by(|a, b| {
+                        let da = (a.4 - 60.0).abs();
+                        let db = (b.4 - 60.0).abs();
+                        da.total_cmp(&db)
+                    });
+                if let Some((id, label, w, _, _, _, _)) = best {
+                    overrides.push(KscreenModeOverride {
+                        connector: name.clone(),
+                        mode_id: id.clone(),
+                        label: label.clone(),
+                        width: *w,
+                    });
+                }
+            }
+        }
+        entries.clear();
+    };
+
+    for line in clean.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Output:") {
+            flush(&cur_output, &mut mode_entries, &mut overrides);
+            let name = rest.split_whitespace().nth(1).map(str::to_string);
+            cur_output = name;
+            in_modes = false;
+            continue;
+        }
+        let tokens_str = if let Some(rest) = trimmed.strip_prefix("Modes:") {
+            in_modes = true;
+            rest
+        } else if in_modes && !trimmed.is_empty() && trimmed.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            trimmed
+        } else {
+            if !trimmed.is_empty() {
+                in_modes = false;
+            }
+            continue;
+        };
+        for tok in tokens_str.split_whitespace() {
+            let Some((id, spec_raw)) = tok.split_once(':') else { continue };
+            if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+                continue;
+            }
+            let is_cur = spec_raw.contains('*');
+            let is_pref = spec_raw.contains('!');
+            let spec = spec_raw.trim_end_matches(|c| c == '*' || c == '!');
+            let Some((wh, hz_s)) = spec.split_once('@') else { continue };
+            let Some((w_s, h_s)) = wh.split_once('x') else { continue };
+            let (Ok(w), Ok(h), Ok(hz)) = (w_s.parse::<u32>(), h_s.parse::<u32>(), hz_s.parse::<f32>()) else {
+                continue;
+            };
+            if w > 0 && h > 0 && hz > 0.0 {
+                mode_entries.push((id.to_string(), spec.to_string(), w, h, hz, is_cur, is_pref));
+            }
+        }
+    }
+    flush(&cur_output, &mut mode_entries, &mut overrides);
+    overrides
+}
+
 /// Builds the `kscreen-doctor` argument list to enable and lay out `connectors` side by
-/// side from left to right, marking `connectors[0]` primary at `(0, 0)` so `--monitor`
-/// and `PaneSlot::monitor` indices match Gaming Mode's preview 1:1.
-pub fn build_kscreen_doctor_args(connectors: &[ConnectorTarget]) -> Vec<String> {
+/// side from left to right, applying any `mode_overrides` and marking `connectors[0]`
+/// primary at `(0, 0)` so `--monitor` and `PaneSlot::monitor` indices match Gaming Mode.
+pub fn build_kscreen_doctor_args_with_modes(
+    connectors: &[ConnectorTarget],
+    mode_overrides: &[KscreenModeOverride],
+) -> Vec<String> {
     let mut args = Vec::new();
     let mut x = 0u32;
     let mut valid_idx = 0usize;
@@ -285,14 +422,28 @@ pub fn build_kscreen_doctor_args(connectors: &[ConnectorTarget]) -> Vec<String> 
             continue;
         }
         args.push(format!("output.{}.enable", c.name));
+        let eff_w = if let Some(ov) = mode_overrides.iter().find(|m| m.connector == c.name) {
+            args.push(format!("output.{}.mode.{}", c.name, ov.mode_id));
+            ov.width
+        } else {
+            c.width
+        };
         args.push(format!("output.{}.position.{x},0", c.name));
         if valid_idx == 0 {
             args.push(format!("output.{}.primary", c.name));
         }
-        x = x.saturating_add(c.width);
+        x = x.saturating_add(eff_w);
         valid_idx += 1;
     }
     args
+}
+
+/// Builds the `kscreen-doctor` argument list to enable and lay out `connectors` side by
+/// side from left to right, marking `connectors[0]` primary at `(0, 0)` so `--monitor`
+/// and `PaneSlot::monitor` indices match Gaming Mode's preview 1:1.
+#[cfg(test)]
+pub fn build_kscreen_doctor_args(connectors: &[ConnectorTarget]) -> Vec<String> {
+    build_kscreen_doctor_args_with_modes(connectors, &[])
 }
 
 /// Builds the hidden XDG autostart `.desktop` entry that invokes `exe --resume-handoff`.
@@ -918,16 +1069,29 @@ fn try_launch_via_steam_rungameid(args: &[String], rt_dir: Option<&Path>) -> Opt
     let rungameid = crate::steamos::ensure_peerparty_gamepad_shortcut()?;
     let steam_bin = find_executable("steam")?;
 
-    // Wait briefly if app-steam@autostart.service is still spinning up.
+    // Wait briefly if app-steam@autostart.service is still spinning up; if Steam has not
+    // appeared after 1.5s, launch `steam -silent` (minimized to tray, no focus-stealing
+    // popup window) and wait up to 8s total so `steam://rungameid/` can engage Gamepad mode.
     #[cfg(target_os = "linux")]
     {
         let wait_steam = Instant::now();
-        while !super::steamdeck_hid::is_steam_client_running() && wait_steam.elapsed() < Duration::from_secs(3) {
+        let mut spawned_silent = false;
+        while !super::steamdeck_hid::is_steam_client_running() && wait_steam.elapsed() < Duration::from_secs(8) {
+            if !spawned_silent && wait_steam.elapsed() >= Duration::from_millis(1500) {
+                spawned_silent = true;
+                handoff_log("handoff: Steam not yet running after 1500ms; starting `steam -silent`");
+                let _ = Command::new(&steam_bin)
+                    .arg("-silent")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn();
+            }
             std::thread::sleep(Duration::from_millis(150));
         }
         let running = super::steamdeck_hid::is_steam_client_running();
         handoff_log(&format!(
-            "handoff: steam client readiness running={running} (waited {}ms)",
+            "handoff: steam client readiness running={running} spawned_silent={spawned_silent} (waited {}ms)",
             wait_steam.elapsed().as_millis()
         ));
         if !running {
@@ -1176,58 +1340,77 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
     handoff_log(&format!("handoff: launch curtain active={}", launch_curtain.is_some()));
 
     // Automatically enable and extend the physical connectors behind the curtain so the
-    // user never has to open KDE Display Configuration.
-    let kscreen_args = build_kscreen_doctor_args(&ticket.connectors);
-    if !kscreen_args.is_empty()
-        && let Some(kscreen) = find_executable("kscreen-doctor")
-    {
-        handoff_log(&format!("handoff: applying display layout via kscreen-doctor: {}", kscreen_args.join(" ")));
-        let run_kscreen = |attempt: u8| {
-            let t0 = Instant::now();
-            let res = Command::new(&kscreen)
-                .args(&kscreen_args)
-                .stdin(Stdio::null())
-                .output();
-            match &res {
-                Ok(out) => {
-                    let stdout = String::from_utf8_lossy(&out.stdout);
-                    let stderr = String::from_utf8_lossy(&out.stderr);
-                    handoff_log(&format!(
-                        "handoff: kscreen-doctor attempt {attempt} -> {} in {}ms (stdout={:?}, stderr={:?})",
-                        out.status,
-                        t0.elapsed().as_millis(),
-                        stdout.trim(),
-                        stderr.trim(),
-                    ));
-                }
-                Err(e) => {
-                    handoff_log(&format!(
-                        "handoff: kscreen-doctor attempt {attempt} spawn error after {}ms: {e}",
-                        t0.elapsed().as_millis()
-                    ));
-                }
-            }
-            res.map(|o| o.status)
-        };
-        let mut ks_status = run_kscreen(1);
-        if !ks_status.as_ref().is_ok_and(|s| s.success()) {
-            std::thread::sleep(Duration::from_millis(400));
-            ks_status = run_kscreen(2);
+    // user never has to open KDE Display Configuration. When an external 4K+ TV defaults
+    // to <=30 Hz (common on USB-C HDMI 1.4 docks), switch it to 1920x1080@60Hz to halve
+    // display scanout latency (33 ms -> 16.6 ms).
+    if let Some(kscreen) = find_executable("kscreen-doctor") {
+        let mode_overrides = Command::new(&kscreen)
+            .arg("-o")
+            .stdin(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| {
+                let text = String::from_utf8_lossy(&o.stdout);
+                select_preferred_60hz_modes(&text, &ticket.connectors)
+            })
+            .unwrap_or_default();
+        for ov in &mode_overrides {
+            handoff_log(&format!(
+                "handoff: upgrading 30Hz external display {} to {} (mode id {}) for lower scanout latency",
+                ov.connector, ov.label, ov.mode_id
+            ));
         }
-        let _ = ks_status;
-        // Wait up to 4s for KWin/KScreen to publish >= 2 active outputs.
-        let settle = Instant::now();
-        while settle.elapsed() < Duration::from_secs(4) {
-            if super::display::enumerate_monitors().len() >= 2 {
-                break;
+        let kscreen_args = build_kscreen_doctor_args_with_modes(&ticket.connectors, &mode_overrides);
+        if !kscreen_args.is_empty() {
+            handoff_log(&format!("handoff: applying display layout via kscreen-doctor: {}", kscreen_args.join(" ")));
+            let run_kscreen = |attempt: u8| {
+                let t0 = Instant::now();
+                let res = Command::new(&kscreen)
+                    .args(&kscreen_args)
+                    .stdin(Stdio::null())
+                    .output();
+                match &res {
+                    Ok(out) => {
+                        let stdout = String::from_utf8_lossy(&out.stdout);
+                        let stderr = String::from_utf8_lossy(&out.stderr);
+                        handoff_log(&format!(
+                            "handoff: kscreen-doctor attempt {attempt} -> {} in {}ms (stdout={:?}, stderr={:?})",
+                            out.status,
+                            t0.elapsed().as_millis(),
+                            stdout.trim(),
+                            stderr.trim(),
+                        ));
+                    }
+                    Err(e) => {
+                        handoff_log(&format!(
+                            "handoff: kscreen-doctor attempt {attempt} spawn error after {}ms: {e}",
+                            t0.elapsed().as_millis()
+                        ));
+                    }
+                }
+                res.map(|o| o.status)
+            };
+            let mut ks_status = run_kscreen(1);
+            if !ks_status.as_ref().is_ok_and(|s| s.success()) {
+                std::thread::sleep(Duration::from_millis(400));
+                ks_status = run_kscreen(2);
             }
-            std::thread::sleep(Duration::from_millis(150));
+            let _ = ks_status;
+            // Wait up to 4s for KWin/KScreen to publish >= 2 active outputs.
+            let settle = Instant::now();
+            while settle.elapsed() < Duration::from_secs(4) {
+                if super::display::enumerate_monitors().len() >= 2 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            handoff_log(&format!(
+                "handoff: active monitors after kscreen-doctor: {} (settled in {}ms)",
+                super::display::enumerate_monitors().len(),
+                settle.elapsed().as_millis(),
+            ));
         }
-        handoff_log(&format!(
-            "handoff: active monitors after kscreen-doctor: {} (settled in {}ms)",
-            super::display::enumerate_monitors().len(),
-            settle.elapsed().as_millis(),
-        ));
     }
 
     let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_file());
@@ -1544,5 +1727,51 @@ mod tests {
         assert_eq!(consume_handoff_exec(&exec_path, 1_700_000_200), None, "expired exec rejected");
         assert!(!exec_path.exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn selects_1080p60_override_only_for_30hz_external_4k_displays() {
+        let targets = vec![
+            ConnectorTarget { name: "eDP-1".into(), width: 1280, height: 800 },
+            ConnectorTarget { name: "DP-1".into(), width: 3840, height: 2160 },
+        ];
+        // ANSI-colored kscreen-doctor -o output with DP-1 stuck at 4K@30Hz.
+        let sample_30hz = "\
+\x1b[01;32mOutput:\x1b[0;0m 1 eDP-1
+        enabled
+        Modes:  1:1280x800@90*!  2:1280x800@60
+\x1b[01;32mOutput:\x1b[0;0m 2 DP-1
+        enabled
+        Modes:  1:3840x2160@30*!  2:3840x2160@24  3:1920x1080@60  4:1920x1080@59.94  5:1920x1080@50
+";
+        let ovs = select_preferred_60hz_modes(sample_30hz, &targets);
+        assert_eq!(
+            ovs,
+            vec![KscreenModeOverride {
+                connector: "DP-1".into(),
+                mode_id: "3".into(),
+                label: "1920x1080@60".into(),
+                width: 1920,
+            }]
+        );
+        let args = build_kscreen_doctor_args_with_modes(&targets, &ovs);
+        assert_eq!(
+            args,
+            vec![
+                "output.eDP-1.enable",
+                "output.eDP-1.position.0,0",
+                "output.eDP-1.primary",
+                "output.DP-1.enable",
+                "output.DP-1.mode.3",
+                "output.DP-1.position.1280,0",
+            ]
+        );
+
+        // External 4K@60Hz is left untouched (no mode override).
+        let sample_60hz = "\
+Output: 2 DP-1
+        Modes:  1:3840x2160@60*!  2:1920x1080@60
+";
+        assert!(select_preferred_60hz_modes(sample_60hz, &targets).is_empty());
     }
 }
