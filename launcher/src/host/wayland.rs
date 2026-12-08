@@ -219,9 +219,29 @@ mod imp {
     use crate::host::vkblit::{BlitPane, Blitter, OverlayPixels, PRESENT_SRC, Pfn, UNDEFINED, vkfn};
     use crate::host::x11::{
         ForwardedInput, OUT_OF_DATE, PresentInfo, SUBOPTIMAL, Shared, SwapFns, Want, WaylandWindowGuard, apply_pending_bounds_update,
-        demote_xwayland_game_windows, drop_swap, effective_overlay, lock, make_swap_for, present_mode_name, push_forwarded, set_wayland_focus,
-        should_detach_old_ring, should_hide_x11_cursor, sync_swap_extent, vsync_divisor_interval, wayland_any_focused,
+        demote_xwayland_game_windows, drop_swap, effective_overlay, lock, make_swap_for, minimize_steam_windows, present_mode_name,
+        push_forwarded, set_wayland_focus, should_detach_old_ring, should_hide_x11_cursor, sync_swap_extent, vsync_divisor_interval,
+        wayland_any_focused,
     };
+
+    /// Samples up to 64 evenly-spaced BGRA/RGBA pixels to check whether a captured frame
+    /// contains any non-black RGB content (diagnostic-only, called once per surface set).
+    fn sample_frame_nonblack(data: &[u8]) -> bool {
+        let pixels = data.len() / 4;
+        if pixels == 0 {
+            return false;
+        }
+        let step = (pixels / 64).max(1);
+        let mut idx = 0usize;
+        while idx < pixels {
+            let off = idx * 4;
+            if data[off] != 0 || data[off + 1] != 0 || data[off + 2] != 0 {
+                return true;
+            }
+            idx += step;
+        }
+        false
+    }
 
     #[repr(C)]
     #[allow(dead_code)]
@@ -987,6 +1007,7 @@ mod imp {
         let mut cur_toast: Option<Arc<OverlayPixels>> = None;
         let mut cur_stage: Option<((u32, u32), [f32; 4])> = None;
         let mut takes: Vec<Option<(usize, u32)>> = Vec::new();
+        let mut logged_frame_gen: Vec<Option<u32>> = Vec::new();
         let mut live_buf: Vec<bool> = Vec::new();
         let mut last_live: Vec<bool> = Vec::new();
         let mut panes_buf: Vec<BlitPane> = Vec::new();
@@ -1156,16 +1177,19 @@ mod imp {
                 }
             }
             if live_buf != last_live {
+                let newly_live = live_buf.iter().enumerate().any(|(i, &v)| v && !last_live.get(i).copied().unwrap_or(false));
                 last_live.clone_from(&live_buf);
                 lock(&shared.live).clone_from(&live_buf);
                 demote_xwayland_game_windows();
-                if monitor == 0 {
+                if newly_live {
+                    minimize_steam_windows();
+                }
+                if live_buf.iter().any(|&v| v) {
                     let now = Instant::now();
                     last_xwayland_demote = Some(now);
                     xwayland_demote_until = Some(now + Duration::from_secs(15));
                 }
-            } else if monitor == 0
-                && any_visible_source
+            } else if any_visible_source
                 && xwayland_demote_until.is_some_and(|until| Instant::now() < until)
                 && last_xwayland_demote.is_none_or(|t| t.elapsed() >= Duration::from_millis(1500))
             {
@@ -1273,6 +1297,26 @@ mod imp {
                 last_present = Some(Instant::now());
             }
             for i in drawn {
+                if let (Some(frames), Some((slot, _))) = (&wants[i].frames, takes.get(i).copied().flatten()) {
+                    if logged_frame_gen.len() <= i {
+                        logged_frame_gen.resize(i + 1, None);
+                    }
+                    if logged_frame_gen[i] != Some(frames.generation) {
+                        logged_frame_gen[i] = Some(frames.generation);
+                        let nonblack = sample_frame_nonblack(frames.slot(slot));
+                        let mode_name = swap.as_ref().map_or("NONE", |s| present_mode_name(s.present_mode));
+                        let (dst_w, dst_h) = panes_buf.get(i).map_or((0, 0), |p| (p.dest.width, p.dest.height));
+                        crate::launch::shell_note(&format!(
+                            "wayland: mon {monitor} first frame pane={} set={} src={}x{} dst={}x{} nonblack={nonblack} mode={mode_name}",
+                            i + 1,
+                            frames.generation,
+                            frames.width,
+                            frames.height,
+                            dst_w,
+                            dst_h,
+                        ));
+                    }
+                }
                 if !wants[i].preview
                     && let Some(ring) = &wants[i].ring
                 {

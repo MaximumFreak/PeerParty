@@ -369,8 +369,10 @@ impl D3d9Capture {
         let (w, h) = self.size;
         for &i in &order[..count] {
             let c = &self.copies[i];
-            // IDirect3DQuery9::GetData (7): S_OK once the GPU is past it.
-            if vcall!(c.query, 7, fn(usize, u32, u32) -> i32, 0, 0, 0) != 0 {
+            // IDirect3DQuery9::GetData (7) with D3DGETDATA_FLUSH (1): S_OK once the GPU is
+            // past it, flushing any queued command buffer under DXVK/Wine so readback slots
+            // never stall pending.
+            if vcall!(c.query, 7, fn(usize, u32, u32) -> i32, 0, 0, 1) != 0 {
                 break;
             }
             let taken = match &mut self.way {
