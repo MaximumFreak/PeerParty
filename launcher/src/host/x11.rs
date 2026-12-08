@@ -2241,7 +2241,7 @@ pub(super) struct PresentInfo {
 pub(super) const OUT_OF_DATE: i32 = -1_000_001_004;
 pub(super) const SUBOPTIMAL: i32 = 1_000_001_003;
 const VK_PRESENT_MODE_IMMEDIATE_KHR: u32 = 0;
-const VK_PRESENT_MODE_MAILBOX_KHR: u32 = 1;
+pub(super) const VK_PRESENT_MODE_MAILBOX_KHR: u32 = 1;
 const VK_PRESENT_MODE_FIFO_KHR: u32 = 2;
 
 /// Picks the best supported `VkPresentModeKHR` for `sync_interval`:
@@ -2258,9 +2258,10 @@ pub(super) fn present_mode_name(mode: u32) -> &'static str {
 
 /// Chooses the Vulkan swapchain present mode for `sync_interval`:
 /// - `0` prefers `IMMEDIATE` (unsynced / tearing) -> `MAILBOX` -> `FIFO`;
-/// - `1` with `prefer_mailbox_vsync` (native Wayland) prefers `MAILBOX` (tear-free VSync
-///   with zero stale-frame FIFO backlog when GPU is saturated) -> `FIFO`;
-/// - `>= 2` (fractional VSync divisors) or X11 uses `FIFO`.
+/// - `>= 1` with `prefer_mailbox_vsync` (native Wayland) always prefers `MAILBOX`
+///   (tear-free VSync with zero stale-frame FIFO backlog and no KWin/Mesa `wl_surface.frame`
+///   `vkQueuePresentKHR` deadlocks when focus or Unified Shell moves to another monitor) -> `FIFO`;
+/// - X11 uses `FIFO` for `>= 1`.
 fn choose_present_mode_for(sync_interval: u8, supported: &[u32], prefer_mailbox_vsync: bool) -> u32 {
     if sync_interval == 0 {
         if supported.contains(&VK_PRESENT_MODE_IMMEDIATE_KHR) {
@@ -2269,7 +2270,7 @@ fn choose_present_mode_for(sync_interval: u8, supported: &[u32], prefer_mailbox_
         if supported.contains(&VK_PRESENT_MODE_MAILBOX_KHR) {
             return VK_PRESENT_MODE_MAILBOX_KHR;
         }
-    } else if sync_interval == 1 && prefer_mailbox_vsync && supported.contains(&VK_PRESENT_MODE_MAILBOX_KHR) {
+    } else if prefer_mailbox_vsync && supported.contains(&VK_PRESENT_MODE_MAILBOX_KHR) {
         return VK_PRESENT_MODE_MAILBOX_KHR;
     }
     VK_PRESENT_MODE_FIFO_KHR
@@ -2280,17 +2281,30 @@ fn choose_present_mode(sync_interval: u8, supported: &[u32]) -> u32 {
     choose_present_mode_for(sync_interval, supported, false)
 }
 
-/// Minimum spacing before submitting the next FIFO present when a fractional VSync
-/// divisor (`2` = 1/2, `3` = 1/3, `4` = 1/4) is active. Targets `(n - 0.5) / hz` so
-/// `VK_PRESENT_MODE_FIFO_KHR` snaps cleanly onto the `n`-th vblank without slipping to `n + 1`.
-pub(super) fn vsync_divisor_interval(sync_interval: u8, refresh_hz: u32) -> Option<Duration> {
+/// Minimum spacing before submitting the next present when a fractional VSync divisor
+/// (`2` = 1/2, `3` = 1/3, `4` = 1/4) is active:
+/// - `mailbox == false` (`FIFO`): targets `(n - 0.5) / hz` so `VK_PRESENT_MODE_FIFO_KHR`
+///   snaps cleanly onto the `n`-th vblank without slipping to `n + 1`.
+/// - `mailbox == true` (native Wayland `MAILBOX`): targets `n / hz` directly since
+///   `MAILBOX` never blocks on `wl_surface.frame` and latches the latest buffer at vblank.
+pub(super) fn vsync_divisor_interval_for(sync_interval: u8, refresh_hz: u32, mailbox: bool) -> Option<Duration> {
     if sync_interval <= 1 {
         return None;
     }
     let hz = u64::from(refresh_hz.clamp(30, 480));
-    let half_vblanks = u64::from(sync_interval.min(4)) * 2 - 1;
-    let micros = (half_vblanks * 1_000_000) / (2 * hz);
+    let div = u64::from(sync_interval.min(4));
+    let micros = if mailbox {
+        (div * 1_000_000) / hz
+    } else {
+        let half_vblanks = div * 2 - 1;
+        (half_vblanks * 1_000_000) / (2 * hz)
+    };
     Some(Duration::from_micros(micros))
+}
+
+/// FIFO-mode fractional VSync divisor spacing (used by the X11 compositor path).
+pub(super) fn vsync_divisor_interval(sync_interval: u8, refresh_hz: u32) -> Option<Duration> {
+    vsync_divisor_interval_for(sync_interval, refresh_hz, false)
 }
 
 /// A swap chain for `surface` at `size` (the surface's own size where it says), after
@@ -2299,8 +2313,9 @@ pub(super) fn make_swap(b: &mut Blitter, f: &SwapFns, surface: u64, size: (u32, 
     make_swap_for(b, f, surface, size, sync_interval, old, false)
 }
 
-/// Swap chain constructor allowing native Wayland to prefer `MAILBOX` over `FIFO` at
-/// `sync_interval == 1` so saturated GPUs never accumulate a stale-frame FIFO backlog.
+/// Swap chain constructor allowing native Wayland to prefer `MAILBOX` over `FIFO` for all
+/// VSync intervals (`>= 1`) so saturated GPUs never accumulate a stale-frame FIFO backlog
+/// or deadlock inside KWin/Mesa `wl_surface.frame` present waits.
 pub(super) fn make_swap_for(
     b: &mut Blitter,
     f: &SwapFns,
@@ -2329,7 +2344,7 @@ pub(super) fn make_swap_for(
         return None;
     }
     let alpha = if caps[11] & 1 != 0 { 1 } else { caps[11] & caps[11].wrapping_neg() };
-    let need_query = sync_interval == 0 || (sync_interval == 1 && prefer_mailbox_vsync);
+    let need_query = sync_interval == 0 || prefer_mailbox_vsync;
     let mode = if need_query
         && let Some(get_modes) = f.present_modes
     {
@@ -3339,11 +3354,12 @@ mod tests {
         assert_eq!(choose_present_mode(0, &[2, 1]), VK_PRESENT_MODE_MAILBOX_KHR);
         assert_eq!(choose_present_mode(0, &[2]), VK_PRESENT_MODE_FIFO_KHR);
         assert_eq!(choose_present_mode(0, &[]), VK_PRESENT_MODE_FIFO_KHR);
-        // Native Wayland VSync prefers MAILBOX (zero stale FIFO backlog) when available,
-        // while keeping FIFO for fractional divisors (1/2, 1/3).
+        // Native Wayland VSync always prefers MAILBOX (tear-free, zero FIFO backlog, and
+        // avoids KWin/Mesa FIFO `wl_surface.frame` present deadlocks), even for fractional divisors.
         assert_eq!(choose_present_mode_for(1, &[0, 1, 2], true), VK_PRESENT_MODE_MAILBOX_KHR);
         assert_eq!(choose_present_mode_for(1, &[0, 2], true), VK_PRESENT_MODE_FIFO_KHR);
-        assert_eq!(choose_present_mode_for(2, &[0, 1, 2], true), VK_PRESENT_MODE_FIFO_KHR);
+        assert_eq!(choose_present_mode_for(2, &[0, 1, 2], true), VK_PRESENT_MODE_MAILBOX_KHR);
+        assert_eq!(choose_present_mode_for(2, &[0, 2], true), VK_PRESENT_MODE_FIFO_KHR);
         assert_eq!(choose_present_mode_for(0, &[0, 1, 2], true), VK_PRESENT_MODE_IMMEDIATE_KHR);
     }
 
@@ -3359,6 +3375,10 @@ mod tests {
         assert_eq!(vsync_divisor_interval(2, 90), Some(Duration::from_micros(16_666)));
         // 90 Hz: 1/3 VSync targets 2.5 vblanks (~27.78 ms -> 30 FPS).
         assert_eq!(vsync_divisor_interval(3, 90), Some(Duration::from_micros(27_777)));
+        // Native Wayland MAILBOX paces exact n/hz periods without FIFO vblank stalls.
+        assert_eq!(vsync_divisor_interval_for(2, 60, true), Some(Duration::from_micros(33_333)));
+        assert_eq!(vsync_divisor_interval_for(2, 90, true), Some(Duration::from_micros(22_222)));
+        assert_eq!(vsync_divisor_interval_for(3, 90, true), Some(Duration::from_micros(33_333)));
         // Clamps out-of-range refresh rates safely.
         assert_eq!(vsync_divisor_interval(2, 0), vsync_divisor_interval(2, 30));
     }
