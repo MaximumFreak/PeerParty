@@ -2211,10 +2211,6 @@ pub(super) fn make_swap_for(
     if extent.0 == 0 || extent.1 == 0 {
         return None;
     }
-    let mut min_images = caps[0].max(2);
-    if caps[1] != 0 {
-        min_images = min_images.min(caps[1]);
-    }
     let alpha = if caps[11] & 1 != 0 { 1 } else { caps[11] & caps[11].wrapping_neg() };
     let need_query = sync_interval == 0 || (sync_interval == 1 && prefer_mailbox_vsync);
     let mode = if need_query
@@ -2231,6 +2227,14 @@ pub(super) fn make_swap_for(
     } else {
         VK_PRESENT_MODE_FIFO_KHR
     };
+    let mut min_images = if mode == VK_PRESENT_MODE_MAILBOX_KHR {
+        caps[0].max(3)
+    } else {
+        caps[0].max(2)
+    };
+    if caps[1] != 0 {
+        min_images = min_images.min(caps[1]);
+    }
     let usage = (if can_render_target { 0x10 } else { 0 }) | (if can_transfer_dst { 0x2 } else { 0 });
     let old_swap = old.as_ref().map_or(0, |o| o.swap);
     let info = SwapchainInfo {
