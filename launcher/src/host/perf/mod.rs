@@ -202,6 +202,85 @@ pub enum IssueSeverity {
     Warning,
 }
 
+/// Stable diagnostic category used for hysteresis tracking and UI identity so notices
+/// never shift widget IDs or jump around when telemetry fluctuates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IssueKind {
+    UnevenFps,
+    HighVram,
+    GpuBottleneck,
+    HighCpu,
+    FrameStutter,
+    DwmFallback,
+}
+
+impl IssueKind {
+    const ALL: [IssueKind; 6] = [
+        Self::UnevenFps,
+        Self::HighVram,
+        Self::GpuBottleneck,
+        Self::HighCpu,
+        Self::FrameStutter,
+        Self::DwmFallback,
+    ];
+}
+
+/// Consecutive ~2 Hz samples an issue must persist before surfacing (1.0 s) and remain
+/// clear before dismissing (3.0 s), preventing threshold flicker in the Performance UI.
+const ISSUE_SHOW_STREAK: u8 = 2;
+const ISSUE_HIDE_STREAK: u8 = 6;
+
+#[derive(Clone, Debug)]
+struct TrackedIssue {
+    active: bool,
+    seen_streak: u8,
+    clear_streak: u8,
+    latest: PerfIssue,
+}
+
+/// Debounces raw `diagnose_issues` output across ~2 Hz samples so transient frame spikes
+/// never flicker notices in and out.
+#[derive(Default)]
+struct IssueTracker {
+    entries: HashMap<IssueKind, TrackedIssue>,
+}
+
+impl IssueTracker {
+    fn update(&mut self, raw: Vec<PerfIssue>) -> Vec<PerfIssue> {
+        let mut by_kind: HashMap<IssueKind, PerfIssue> = raw.into_iter().map(|i| (i.kind, i)).collect();
+        for kind in IssueKind::ALL {
+            if let Some(issue) = by_kind.remove(&kind) {
+                let entry = self.entries.entry(kind).or_insert_with(|| TrackedIssue {
+                    active: false,
+                    seen_streak: 0,
+                    clear_streak: 0,
+                    latest: issue.clone(),
+                });
+                entry.seen_streak = entry.seen_streak.saturating_add(1);
+                entry.clear_streak = 0;
+                entry.latest = issue;
+                if entry.seen_streak >= ISSUE_SHOW_STREAK {
+                    entry.active = true;
+                }
+            } else if let Some(entry) = self.entries.get_mut(&kind) {
+                entry.seen_streak = 0;
+                if entry.active {
+                    entry.clear_streak = entry.clear_streak.saturating_add(1);
+                    if entry.clear_streak >= ISSUE_HIDE_STREAK {
+                        self.entries.remove(&kind);
+                    }
+                } else {
+                    self.entries.remove(&kind);
+                }
+            }
+        }
+        IssueKind::ALL
+            .into_iter()
+            .filter_map(|k| self.entries.get(&k).filter(|e| e.active).map(|e| e.latest.clone()))
+            .collect()
+    }
+}
+
 /// One-click live remediation action attached to a diagnostic callout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PerfFix {
@@ -229,9 +308,10 @@ impl PerfFix {
     }
 }
 
-/// An actionable diagnostic callout shown at the top of the `Performance` tab.
+/// An actionable diagnostic callout shown in the `Performance` tab.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PerfIssue {
+    pub kind: IssueKind,
     pub severity: IssueSeverity,
     pub title: String,
     pub detail: String,
@@ -279,6 +359,7 @@ pub struct PerfMonitor {
     gpu: win::PlatformGpuSampler,
     #[cfg(unix)]
     gpu: linux::PlatformGpuSampler,
+    issue_tracker: IssueTracker,
     snapshot: PerfSnapshot,
 }
 
@@ -506,7 +587,8 @@ impl PerfMonitor {
             });
         }
 
-        let issues = diagnose_issues(&copies, &system, diag);
+        let raw_issues = diagnose_issues(&copies, &system, diag);
+        let issues = self.issue_tracker.update(raw_issues);
         self.snapshot = PerfSnapshot { copies, system, issues };
         &self.snapshot
     }
@@ -661,6 +743,7 @@ pub fn diagnose_issues(copies: &[CopyPerf], system: &SystemPerf, diag: DiagConte
                 30
             };
             issues.push(PerfIssue {
+                kind: IssueKind::UnevenFps,
                 severity: IssueSeverity::Warning,
                 title: t!("perf.issue_uneven_title").to_string(),
                 detail: t!(
@@ -686,6 +769,7 @@ pub fn diagnose_issues(copies: &[CopyPerf], system: &SystemPerf, diag: DiagConte
             suggested_lower_scale(copies, diag.render_scale, 75).map(PerfFix::SetRenderScale)
         };
         issues.push(PerfIssue {
+            kind: IssueKind::HighVram,
             severity: IssueSeverity::Warning,
             title: t!("perf.issue_vram_title", pct = pct),
             detail: t!("perf.issue_vram_detail", used = system.vram_used_mib, budget = system.vram_budget_mib),
@@ -700,6 +784,7 @@ pub fn diagnose_issues(copies: &[CopyPerf], system: &SystemPerf, diag: DiagConte
     {
         let next_scale = suggested_lower_scale(copies, diag.render_scale, 85);
         issues.push(PerfIssue {
+            kind: IssueKind::GpuBottleneck,
             severity: IssueSeverity::Warning,
             title: t!("perf.issue_gpu_title", pct = format!("{gpu_pct:.0}")),
             detail: t!(
@@ -723,6 +808,7 @@ pub fn diagnose_issues(copies: &[CopyPerf], system: &SystemPerf, diag: DiagConte
             Some(PerfFix::SetHalfRefresh)
         };
         issues.push(PerfIssue {
+            kind: IssueKind::HighCpu,
             severity: IssueSeverity::Warning,
             title: t!("perf.issue_cpu_title", pct = format!("{cpu_peak:.0}")),
             detail: t!("perf.issue_cpu_detail", threads = total_threads, cores = system.logical_cores),
@@ -741,6 +827,7 @@ pub fn diagnose_issues(copies: &[CopyPerf], system: &SystemPerf, diag: DiagConte
             Some(PerfFix::SetHalfRefresh)
         };
         issues.push(PerfIssue {
+            kind: IssueKind::FrameStutter,
             severity: IssueSeverity::Info,
             title: t!("perf.issue_stutter_title", p = stut.index + 1),
             detail: t!(
@@ -760,6 +847,7 @@ pub fn diagnose_issues(copies: &[CopyPerf], system: &SystemPerf, diag: DiagConte
         .collect();
     if !dwm_copies.is_empty() {
         issues.push(PerfIssue {
+            kind: IssueKind::DwmFallback,
             severity: IssueSeverity::Info,
             title: t!("perf.issue_dwm_title", players = dwm_copies.join(", ")),
             detail: t!("perf.issue_dwm_detail").to_string(),
@@ -995,5 +1083,43 @@ mod tests {
         let issues33 = diagnose_issues(&[c0, c1], &sys, diag33);
         let gpu_issue33 = issues33.iter().find(|i| i.title.contains("GPU bottleneck")).expect("gpu issue at 33%");
         assert_eq!(gpu_issue33.fix, Some(PerfFix::SetHalfRefresh));
+    }
+
+    #[test]
+    fn issue_tracker_debounces_spikes_and_holds_active_notices() {
+        let mk = |kind: IssueKind, title: &str| PerfIssue {
+            kind,
+            severity: IssueSeverity::Warning,
+            title: title.into(),
+            detail: String::new(),
+            fix: None,
+        };
+        let mut tracker = IssueTracker::default();
+
+        // Single transient spike must not surface.
+        assert!(tracker.update(vec![mk(IssueKind::GpuBottleneck, "GPU 96%")]).is_empty());
+        assert!(tracker.update(vec![]).is_empty());
+
+        // Two consecutive samples surface the notice.
+        assert!(tracker.update(vec![mk(IssueKind::GpuBottleneck, "GPU 96%")]).is_empty());
+        let active = tracker.update(vec![mk(IssueKind::GpuBottleneck, "GPU 98%")]);
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].kind, IssueKind::GpuBottleneck);
+        assert_eq!(active[0].title, "GPU 98%");
+
+        // Brief dips below threshold keep the notice steady until ISSUE_HIDE_STREAK clear samples.
+        for _ in 0..(ISSUE_HIDE_STREAK - 1) {
+            assert_eq!(tracker.update(vec![]).len(), 1);
+        }
+        // Re-occurring resets the clear streak.
+        let renewed = tracker.update(vec![mk(IssueKind::GpuBottleneck, "GPU 99%")]);
+        assert_eq!(renewed.len(), 1);
+        assert_eq!(renewed[0].title, "GPU 99%");
+
+        // Sustained clear removes it cleanly.
+        for _ in 0..(ISSUE_HIDE_STREAK - 1) {
+            assert_eq!(tracker.update(vec![]).len(), 1);
+        }
+        assert!(tracker.update(vec![]).is_empty());
     }
 }

@@ -21,58 +21,171 @@ impl ShellUi {
         ui.label(RichText::new(t!("shell.perf_sub")).font(theme::font(11.5)).color(TEXT3));
         ui.add_space(10.0);
 
-        // 1. Diagnostic Issue Callouts (with 1-click Auto-Fix buttons).
-        if !perf.issues.is_empty() {
-            for issue in &perf.issues {
-                let col = match issue.severity {
-                    IssueSeverity::Warning => WARN,
-                    IssueSeverity::Info => ACCENT_HI,
-                };
-                let is_out = egui::Frame::new()
-                    .fill(col.gamma_multiply(0.14))
-                    .stroke(Stroke::new(1.0, col.gamma_multiply(0.65)))
-                    .corner_radius(CornerRadius::same(R_MD))
-                    .inner_margin(egui::Margin { left: 14, right: 10, top: 10, bottom: 10 })
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new(&issue.title).font(theme::strong(12.5)).color(col));
-                        ui.add(egui::Label::new(RichText::new(&issue.detail).font(theme::font(11.5)).color(TEXT)).wrap());
-                        if let Some(fix) = issue.fix {
-                            ui.add_space(5.0);
-                            if shell_chrome::pill_button(ui, &fix.label(), false) {
-                                actions.push(ShellAction::ApplyPerfFix(fix));
-                            }
-                        }
-                    });
-                let ir = is_out.response.rect;
-                let p = ui.painter();
-                let bar = Rect::from_min_size(ir.min + vec2(1.0, 6.0), vec2(3.0, (ir.height() - 12.0).max(4.0)));
-                p.rect_filled(bar, 1.5, col);
-                let ihi = Rect::from_min_size(ir.min + vec2(R_MD as f32, 1.0), vec2((ir.width() - 2.0 * R_MD as f32).max(0.0), 1.0));
-                p.rect_filled(ihi, 0.5, Color32::from_white_alpha(20));
-                ui.add_space(5.0);
-            }
-        } else {
-            let ok_out = egui::Frame::new()
-                .fill(GOOD.gamma_multiply(0.12))
-                .stroke(Stroke::new(1.0, GOOD.gamma_multiply(0.45)))
+        // 1. Fixed-Height Performance Health Bar + Collapsible, Frozen-Order Notices Drawer.
+        // Keeping notices collapsed behind a fixed-height summary strip prevents live
+        // diagnostics from pushing controls around or shifting widget IDs during D-pad nav.
+        ui.push_id("perf-health-bar", |ui| {
+            let has_live = !perf.issues.is_empty();
+            let top_sev = perf.issues.iter().fold(None, |acc, i| match (acc, i.severity) {
+                (_, IssueSeverity::Warning) => Some(IssueSeverity::Warning),
+                (Some(IssueSeverity::Warning), _) => Some(IssueSeverity::Warning),
+                _ => Some(IssueSeverity::Info),
+            });
+            let bar_col = match top_sev {
+                Some(IssueSeverity::Warning) => WARN,
+                Some(IssueSeverity::Info) => ACCENT_HI,
+                None => GOOD,
+            };
+            let bar_out = egui::Frame::new()
+                .fill(bar_col.gamma_multiply(if has_live { 0.14 } else { 0.12 }))
+                .stroke(Stroke::new(1.0, bar_col.gamma_multiply(if has_live { 0.60 } else { 0.45 })))
                 .corner_radius(CornerRadius::same(R_MD))
-                .inner_margin(egui::Margin { left: 14, right: 12, top: 8, bottom: 8 })
+                .inner_margin(egui::Margin { left: 14, right: 10, top: 6, bottom: 6 })
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.add(egui::Label::new(RichText::new(t!("shell.perf_all_good")).font(theme::strong(12.0)).color(GOOD)).wrap());
+                    ui.set_min_height(26.0);
+                    widgets::action_row(
+                        ui,
+                        |ui| {
+                            if has_live || self.perf_notices_open {
+                                let lbl = if self.perf_notices_open { t!("perf.tune_hide") } else { t!("perf.notices_view") };
+                                let r = ui.push_id("notices-toggle", |ui| {
+                                    shell_chrome::pill_button_resp(ui, lbl, self.perf_notices_open)
+                                }).inner;
+                                take_panel_focus(&r, &mut self.focus_panel, true);
+                                if r.clicked() {
+                                    if self.perf_notices_open {
+                                        self.close_perf_notices();
+                                        if !has_live {
+                                            self.arm_panel_focus();
+                                        }
+                                    } else {
+                                        self.perf_notices_open = true;
+                                        self.perf_pinned_issues = perf.issues.clone();
+                                        self.perf_applied_fixes.clear();
+                                    }
+                                    self.dirty = true;
+                                }
+                            }
+                        },
+                        |ui| {
+                            if has_live {
+                                let count_txt = t!("perf.notices_count", n = perf.issues.len());
+                                let summary = perf
+                                    .issues
+                                    .first()
+                                    .map(|i| format!("{count_txt} · {}", i.title))
+                                    .unwrap_or(count_txt);
+                                ui.add(egui::Label::new(RichText::new(summary).font(theme::strong(12.0)).color(bar_col)).truncate());
+                            } else {
+                                ui.add(egui::Label::new(RichText::new(t!("shell.perf_all_good")).font(theme::strong(12.0)).color(GOOD)).truncate());
+                            }
+                        },
+                    );
                 });
-            let okr = ok_out.response.rect;
+            let br = bar_out.response.rect;
             let p = ui.painter();
-            let bar = Rect::from_min_size(okr.min + vec2(1.0, 6.0), vec2(3.0, (okr.height() - 12.0).max(4.0)));
-            p.rect_filled(bar, 1.5, GOOD);
-            let okhi = Rect::from_min_size(okr.min + vec2(R_MD as f32, 1.0), vec2((okr.width() - 2.0 * R_MD as f32).max(0.0), 1.0));
-            p.rect_filled(okhi, 0.5, Color32::from_white_alpha(20));
-            ui.add_space(8.0);
-        }
+            let stripe = Rect::from_min_size(br.min + vec2(1.0, 6.0), vec2(3.0, (br.height() - 12.0).max(4.0)));
+            p.rect_filled(stripe, 1.5, bar_col);
+            let hi = Rect::from_min_size(br.min + vec2(R_MD as f32, 1.0), vec2((br.width() - 2.0 * R_MD as f32).max(0.0), 1.0));
+            p.rect_filled(hi, 0.5, Color32::from_white_alpha(20));
+        });
+        ui.add_space(6.0);
+
+        ui.push_id("perf-notices-drawer", |ui| {
+            if !self.perf_notices_open {
+                return;
+            }
+            if self.perf_pinned_issues.is_empty() && !perf.issues.is_empty() {
+                self.perf_pinned_issues = perf.issues.clone();
+            }
+            let mut applied_now = Vec::new();
+            for pinned in &self.perf_pinned_issues {
+                ui.push_id(pinned.kind, |ui| {
+                    let live = perf.issues.iter().find(|i| i.kind == pinned.kind);
+                    let resolved = live.is_none();
+                    let applied = self.perf_applied_fixes.contains(&pinned.kind);
+                    let display = live.unwrap_or(pinned);
+                    let col = if resolved {
+                        GOOD
+                    } else {
+                        match display.severity {
+                            IssueSeverity::Warning => WARN,
+                            IssueSeverity::Info => ACCENT_HI,
+                        }
+                    };
+                    let is_out = egui::Frame::new()
+                        .fill(col.gamma_multiply(if resolved { 0.10 } else { 0.14 }))
+                        .stroke(Stroke::new(1.0, col.gamma_multiply(if resolved { 0.45 } else { 0.65 })))
+                        .corner_radius(CornerRadius::same(R_MD))
+                        .inner_margin(egui::Margin { left: 14, right: 10, top: 9, bottom: 9 })
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(&display.title).font(theme::strong(12.0)).color(col));
+                                if resolved {
+                                    mini_badge(ui, t!("perf.notice_resolved"), GOOD);
+                                }
+                            });
+                            ui.add(egui::Label::new(RichText::new(&display.detail).font(theme::font(11.0)).color(if resolved { TEXT2 } else { TEXT })).wrap());
+                            if let Some(fix) = pinned.fix.or(display.fix) {
+                                ui.add_space(5.0);
+                                let done = applied || resolved;
+                                let btn_lbl = if applied {
+                                    format!("✓ {}", t!("perf.notice_applied"))
+                                } else if resolved {
+                                    format!("✓ {}", t!("perf.notice_resolved"))
+                                } else {
+                                    fix.label()
+                                };
+                                // Keep the button interactive (no-op once applied/resolved) so egui
+                                // never drops D-pad focus when a fix completes.
+                                let r = shell_chrome::pill_button_resp(ui, &btn_lbl, done);
+                                if r.clicked() && !done {
+                                    actions.push(ShellAction::ApplyPerfFix(fix));
+                                    applied_now.push(pinned.kind);
+                                }
+                            }
+                        });
+                    let ir = is_out.response.rect;
+                    let p = ui.painter();
+                    let bar = Rect::from_min_size(ir.min + vec2(1.0, 6.0), vec2(3.0, (ir.height() - 12.0).max(4.0)));
+                    p.rect_filled(bar, 1.5, col);
+                    let ihi = Rect::from_min_size(ir.min + vec2(R_MD as f32, 1.0), vec2((ir.width() - 2.0 * R_MD as f32).max(0.0), 1.0));
+                    p.rect_filled(ihi, 0.5, Color32::from_white_alpha(20));
+                    ui.add_space(5.0);
+                });
+            }
+            if !applied_now.is_empty() {
+                for kind in applied_now {
+                    if !self.perf_applied_fixes.contains(&kind) {
+                        self.perf_applied_fixes.push(kind);
+                    }
+                }
+                self.dirty = true;
+            }
+            let has_unpinned = perf.issues.iter().any(|i| !self.perf_pinned_issues.iter().any(|p| p.kind == i.kind));
+            let has_resolved = self.perf_pinned_issues.iter().any(|p| !perf.issues.iter().any(|i| i.kind == p.kind));
+            if has_unpinned || has_resolved {
+                ui.horizontal(|ui| {
+                    if shell_chrome::pill_button(ui, t!("perf.notices_refresh"), false) {
+                        self.perf_pinned_issues = perf.issues.clone();
+                        self.perf_applied_fixes.clear();
+                        if self.perf_pinned_issues.is_empty() {
+                            self.perf_notices_open = false;
+                        }
+                        self.arm_panel_focus();
+                        self.dirty = true;
+                    }
+                });
+                ui.add_space(4.0);
+            }
+            ui.add_space(4.0);
+        });
 
         // 2. System CPU, GPU, VRAM & RAM Summary.
         let sys = &perf.system;
+        ui.push_id("perf-system", |ui| {
         let sys_hdr = t!("shell.sys_header", cores = sys.logical_cores, hz = sys.target_hz);
         shell_chrome::section_card(ui, Some(&sys_hdr), Some(Icon::Bolt), |ui| {
             if !sys.gpu_name.is_empty() || sys.gpu_temp_c.is_some() || sys.gpu_power_w.is_some() {
@@ -121,14 +234,18 @@ impl ShellUi {
                 shell_chrome::meter_bar(ui, t!("shell.sys_ram"), &format!("{} / {} MiB", sys.ram_used_mib, sys.ram_total_mib), frac, col);
             }
         });
+        });
         ui.add_space(8.0);
 
         // 3. Per-Player Telemetry + Inline Per-Player Resolution Scale & FPS Cap.
+        ui.push_id("perf-players", |ui| {
         shell_chrome::section_card(ui, Some(t!("shell.per_player_telemetry")), Some(Icon::Sliders), |ui| {
             // Graph mode switcher: FPS vs Frametime (ms) (RTSS signature!)
             ui.horizontal(|ui| {
                 ui.label(RichText::new(t!("perf.graph_label")).font(theme::font(11.0)).color(TEXT3));
-                if shell_chrome::pill_button(ui, "FPS", !self.perf_graph_frametime) {
+                let fps_r = shell_chrome::pill_button_resp(ui, "FPS", !self.perf_graph_frametime);
+                take_panel_focus(&fps_r, &mut self.focus_panel, true);
+                if fps_r.clicked() {
                     self.perf_graph_frametime = false;
                 }
                 if shell_chrome::pill_button(ui, t!("perf.graph_frametime"), self.perf_graph_frametime) {
@@ -138,6 +255,7 @@ impl ShellUi {
             ui.add_space(6.0);
 
             for c in &perf.copies {
+                ui.push_id(("perf-player", c.index), |ui| {
                 let pane_cap = view.pane_fps_caps.get(c.index).copied().flatten();
                 let eff_cap = pane_cap.unwrap_or(view.fps_cap);
                 let target_fps = copy_target_fps(eff_cap, view.sync, if c.monitor_hz >= 30 { c.monitor_hz } else { sys.target_hz });
@@ -198,9 +316,6 @@ impl ShellUi {
                                 perf_hud::paint_frametime_graph(ui.painter(), gr, &c.frame_ms_history, target_fps, col, 1.0);
                             } else {
                                 let sr = shell_chrome::sparkline(ui, &c.fps_history, target_fps, SAMPLE_SECS, col, 30.0);
-                                if c.fps_history.len() >= 2 {
-                                    take_panel_focus(&sr, &mut self.focus_panel, false);
-                                }
                                 if widgets::is_focused(&sr) {
                                     self.sparkline_focused = true;
                                 }
@@ -280,18 +395,21 @@ impl ShellUi {
                         }
                     });
                 ui.add_space(5.0);
+                });
             }
+        });
         });
         ui.add_space(8.0);
 
         // 4. Live Pacing, Resolution Scale & 1-Click Presets.
+        ui.push_id("perf-pacing", |ui| {
         shell_chrome::section_card(ui, Some(t!("shell.live_pacing")), Some(Icon::Brush), |ui| {
             // 1-click performance tuning presets
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(t!("perf.presets")).font(theme::font(11.5)).color(TEXT2));
                 for preset in PerfPreset::ALL {
                     let r = shell_chrome::pill_button_resp(ui, preset.label(), false).on_hover_text(preset.tip());
-                    take_panel_focus(&r, &mut self.focus_panel, false);
+                    take_panel_focus(&r, &mut self.focus_panel, true);
                     if r.clicked() {
                         actions.push(ShellAction::ApplyPerfPreset(preset));
                     }
@@ -343,9 +461,11 @@ impl ShellUi {
                 actions.push(ShellAction::SavePerfDefaults);
             }
         });
+        });
         ui.add_space(8.0);
 
         // 5. Hardware & Resource Optimization (with explicit Live vs Restart Required badges).
+        ui.push_id("perf-hardware", |ui| {
         shell_chrome::section_card(ui, Some(t!("perf.hardware_title")), Some(Icon::Settings), |ui| {
             // Share GPU memory budget (Restart required!)
             let mut vram_on = view.vram_budget_saved;
@@ -423,9 +543,11 @@ impl ShellUi {
                 },
             );
         });
+        });
         ui.add_space(8.0);
 
         // 6. In-Game Performance HUD Overlay (RTSS-style zero-hook compositor HUD).
+        ui.push_id("perf-hud", |ui| {
         shell_chrome::section_card(ui, Some(t!("perf.hud_title")), Some(Icon::Bolt), |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(t!("perf.hud_mode")).font(theme::font(11.5)).color(TEXT2));
@@ -453,6 +575,7 @@ impl ShellUi {
             );
             ui.add_space(2.0);
             ui.add(egui::Label::new(RichText::new(t!("perf.hud_sub")).font(theme::font(10.5)).color(TEXT3)).wrap());
+        });
         });
     }
 }

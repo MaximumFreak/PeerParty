@@ -18,7 +18,7 @@ use crate::host::input_hub::{KbmDeviceInfo, KbmKind};
 use crate::host::layout_studio::{LayoutStudio, PLAYER_COLORS, StudioInfo, StudioPad, StudioSync};
 #[cfg(test)]
 use crate::host::pad::{DeviceInfo, Style};
-use crate::host::perf::PerfSnapshot;
+use crate::host::perf::{IssueKind, PerfIssue, PerfSnapshot};
 use crate::host::render;
 #[cfg(test)]
 use crate::launch::InstanceInputs;
@@ -165,6 +165,13 @@ pub struct ShellUi {
     perf_selected_pane: Option<usize>,
     /// True to plot Frametime (ms) instead of FPS in the Performance panel's per-player sparklines.
     perf_graph_frametime: bool,
+    /// True while the expandable Performance Notices drawer is open.
+    perf_notices_open: bool,
+    /// Frozen notice list captured while `perf_notices_open` is true so cards never pop in/out
+    /// or jump vertically under D-pad/pointer navigation.
+    perf_pinned_issues: Vec<PerfIssue>,
+    /// Notice kinds whose 1-click fix was triggered while the notices drawer is open.
+    perf_applied_fixes: Vec<IssueKind>,
     last_nav_was_pad: bool,
     /// Anchor pointer position used to ignore synthetic startup `Input::Pos` and
     /// sub-threshold jitter while `last_nav_was_pad` is active.
@@ -267,6 +274,9 @@ impl ShellUi {
             sparkline_focused: false,
             perf_selected_pane: None,
             perf_graph_frametime: false,
+            perf_notices_open: false,
+            perf_pinned_issues: Vec::new(),
+            perf_applied_fixes: Vec::new(),
             last_nav_was_pad: false,
             pad_pointer_anchor: None,
             mouse_logged: false,
@@ -577,11 +587,21 @@ impl ShellUi {
             self.confirm_close = false;
             self.confirm_close_focus = false;
             self.dirty = true;
+        } else if self.tab == ShellTab::Performance && self.perf_notices_open {
+            self.close_perf_notices();
+            self.arm_panel_focus();
+            self.dirty = true;
         } else if self.block_armed.take().is_some() || self.expanded_peer.take().is_some() {
             self.dirty = true;
         } else {
             *close_reason = Some("Esc");
         }
+    }
+
+    fn close_perf_notices(&mut self) {
+        self.perf_notices_open = false;
+        self.perf_pinned_issues.clear();
+        self.perf_applied_fixes.clear();
     }
 
     fn handle_inputs_targeting_key(&mut self, vk: u32, view: &ShellSessionView, actions: &mut Vec<ShellAction>) -> bool {
@@ -646,6 +666,7 @@ impl ShellUi {
         self.tab_anim_at = Some(Instant::now());
         self.tab = next;
         self.clear_inputs_interaction();
+        self.close_perf_notices();
         self.confirm_close = false;
         self.confirm_close_focus = false;
         self.expanded_peer = None;
@@ -860,6 +881,7 @@ impl ShellUi {
         self.expanded_peer = None;
         self.block_armed = None;
         self.clear_inputs_interaction();
+        self.close_perf_notices();
         self.focus_panel = false;
         self.pad_repeat.reset();
         self.pad_scroll_y = 0.0;
@@ -897,6 +919,7 @@ impl ShellUi {
         self.block_armed = None;
         self.blocked_undo = None;
         self.clear_inputs_interaction();
+        self.close_perf_notices();
         self.focus_panel = false;
         self.toast = None;
         self.next_wakeup = None;

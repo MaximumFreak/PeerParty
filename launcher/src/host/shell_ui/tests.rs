@@ -1048,7 +1048,7 @@
 
     #[test]
     fn performance_tab_renders_live_stage_osd_and_per_player_controls() {
-        use crate::host::perf::{CaptureKind, CopyPerf, IssueSeverity, PerfFix, PerfHudMode, PerfIssue, SystemPerf};
+        use crate::host::perf::{CaptureKind, CopyPerf, IssueKind, IssueSeverity, PerfFix, PerfHudMode, PerfIssue, SystemPerf};
         let mut shell = ShellUi::new(false);
         let slots = peerparty_protocol::session::LayoutPreset::Horizontal.to_slots(2);
         shell.open(ShellTab::Performance, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, None, 0, true);
@@ -1123,6 +1123,7 @@
                 gpu_history: vec![80.0, 82.0],
             },
             issues: vec![PerfIssue {
+                kind: IssueKind::GpuBottleneck,
                 severity: IssueSeverity::Warning,
                 title: "Test issue".into(),
                 detail: "Test detail".into(),
@@ -1139,6 +1140,98 @@
                 td.clear();
             }
         }
+
+        // Expanding notices pins them and controller B collapses the drawer without closing the shell.
+        shell.perf_notices_open = true;
+        shell.perf_pinned_issues = perf.issues.clone();
+        shell.mark_dirty();
+        let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, 4.0, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        assert!(shell.perf_notices_open);
+        let pad_b = StudioPad { connected: true, buttons: crate::host::pad::EAST, ..Default::default() };
+        let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, 4.1, pad_b, &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer {
+            td.clear();
+        }
+        assert!(!shell.perf_notices_open, "B should collapse the notices drawer first");
+        assert!(shell.opening, "B collapsing notices must not close the shell");
+    }
+
+    #[test]
+    fn performance_notices_appearing_do_not_steal_or_shift_dpad_focus() {
+        use crate::host::perf::{CaptureKind, CopyPerf, IssueKind, IssueSeverity, PerfFix, PerfIssue, SystemPerf};
+        let mut shell = ShellUi::new(false);
+        let slots = peerparty_protocol::session::LayoutPreset::Horizontal.to_slots(2);
+        shell.open(ShellTab::Performance, slots, StudioSync::Full, false, (1280, 800), 1.0, 1.0, None, 0, false);
+        let info = StudioInfo {
+            screen: (1280, 800),
+            monitor_count: 1,
+            players: vec![],
+            keyboard: Some(0),
+            zoomed: None,
+            sync: StudioSync::Full,
+            pictures: vec![Some((640, 800)), Some((640, 800))],
+        };
+        let view = ShellSessionView {
+            game_name: "Deck Test".into(),
+            player_count: 2,
+            total_players: 2,
+            monitor_count: 1,
+            ..Default::default()
+        };
+        let copy = |i: usize| CopyPerf {
+            index: i,
+            name: format!("Player {}", i + 1),
+            pid: 3000 + i as u32,
+            gone: false,
+            fps: 45.0,
+            frame_ms: 22.2,
+            fps_1pct_low: 35.0,
+            frame_ms_p99: 28.5,
+            pacing_jitter_ms: 0.5,
+            cpu_pct: 30.0,
+            gpu_pct: Some(80.0),
+            vram_mib: Some(500),
+            ram_mib: 1024,
+            threads: 16,
+            capture: CaptureKind::PixelCopy,
+            api: "vulkan".into(),
+            viewport: (640, 800),
+            render_scale: 100,
+            monitor: 0,
+            monitor_hz: 90,
+            fps_history: vec![45.0, 44.0, 46.0],
+            frame_ms_history: vec![22.2, 22.7, 21.7],
+        };
+        let mut perf = PerfSnapshot {
+            copies: vec![copy(0), copy(1)],
+            system: SystemPerf { logical_cores: 8, target_hz: 90, ..Default::default() },
+            issues: Vec::new(),
+        };
+
+        // Initial render with 0 issues, then D-pad down to focus the first control in Per-Player Telemetry.
+        let pad_down = StudioPad { connected: true, buttons: crate::host::pad::DOWN, ..Default::default() };
+        let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, 1.0, pad_down, &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer { td.clear(); }
+        let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, 1.05, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer { td.clear(); }
+        let focused_before = shell.ctx.memory(|m| m.focused());
+        assert!(focused_before.is_some(), "D-pad should focus a Performance panel control");
+
+        // Suddenly surface 4 live notices: notices stay collapsed and focused widget ID must remain unchanged.
+        perf.issues = vec![
+            PerfIssue { kind: IssueKind::UnevenFps, severity: IssueSeverity::Warning, title: "Uneven".into(), detail: "d".into(), fix: Some(PerfFix::LockSharedFps(30)) },
+            PerfIssue { kind: IssueKind::HighVram, severity: IssueSeverity::Warning, title: "VRAM".into(), detail: "d".into(), fix: Some(PerfFix::SetRenderScale(33)) },
+            PerfIssue { kind: IssueKind::GpuBottleneck, severity: IssueSeverity::Warning, title: "GPU".into(), detail: "d".into(), fix: Some(PerfFix::SetRenderScale(33)) },
+            PerfIssue { kind: IssueKind::FrameStutter, severity: IssueSeverity::Info, title: "Stutter".into(), detail: "d".into(), fix: Some(PerfFix::EnablePriorityBoost) },
+        ];
+        shell.mark_dirty();
+        let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, 1.5, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer { td.clear(); }
+        assert!(!shell.perf_notices_open, "notices must not auto-expand");
+        assert_eq!(shell.ctx.memory(|m| m.focused()), focused_before, "new notices must not shift or steal D-pad focus");
     }
 
     #[test]
