@@ -728,24 +728,41 @@ fn kde_logout_fallback() {
             Err(e) => handoff_log(&format!("handoff: {prog} spawn error: {e}")),
         }
     }
-    if let Some(session_id) = std::env::var("XDG_SESSION_ID").ok().filter(|s| !s.trim().is_empty())
-        && let Some(loginctl) = find_executable("loginctl")
-    {
-        handoff_log(&format!("handoff: trying loginctl terminate-session {session_id}"));
-        match std::process::Command::new(&loginctl)
-            .args(["terminate-session", session_id.trim()])
-            .stdin(std::process::Stdio::null())
-            .output()
-        {
-            Ok(out) => {
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                handoff_log(&format!(
-                    "handoff: loginctl terminate-session -> {} (stderr={:?})",
-                    out.status,
-                    stderr.trim()
-                ));
+    if let Some(loginctl) = find_executable("loginctl") {
+        let session_id = std::env::var("XDG_SESSION_ID")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                let uid = unsafe { libc::geteuid() }.to_string();
+                let out = std::process::Command::new(&loginctl)
+                    .args(["show-user", &uid, "-p", "Display", "--value"])
+                    .stdin(std::process::Stdio::null())
+                    .output()
+                    .ok()?;
+                if !out.status.success() {
+                    return None;
+                }
+                let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                (!id.is_empty()).then_some(id)
+            });
+        if let Some(session_id) = session_id {
+            handoff_log(&format!("handoff: trying loginctl terminate-session {session_id}"));
+            match std::process::Command::new(&loginctl)
+                .args(["terminate-session", &session_id])
+                .stdin(std::process::Stdio::null())
+                .output()
+            {
+                Ok(out) => {
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    handoff_log(&format!(
+                        "handoff: loginctl terminate-session -> {} (stderr={:?})",
+                        out.status,
+                        stderr.trim()
+                    ));
+                }
+                Err(e) => handoff_log(&format!("handoff: loginctl terminate-session error: {e}")),
             }
-            Err(e) => handoff_log(&format!("handoff: loginctl terminate-session error: {e}")),
         }
     }
 }

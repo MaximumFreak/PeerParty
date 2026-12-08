@@ -1227,6 +1227,12 @@ mod imp {
                 swap = make_swap_for(&mut b, &f, vk_surface, next_swap, cur_sync, swap.take(), true);
                 if let Some(ns) = swap.as_ref() {
                     state.swap_size = ns.size;
+                    let eff_s120 = state.effective_scale_120();
+                    shared.live_scale_120.store(eff_s120, Ordering::Release);
+                    {
+                        let mut bnd = lock(&shared.bounds);
+                        bnd.dpi = scale_to_dpi(eff_s120 as f32 / 120.0);
+                    }
                     sync_swap_extent(shared, ns.size);
                 }
                 last_present = None;
@@ -1280,6 +1286,12 @@ mod imp {
                 swap = make_swap_for(&mut b, &f, vk_surface, next_swap, cur_sync, swap.take(), true);
                 let resized = swap.as_ref().is_some_and(|ns| {
                     state.swap_size = ns.size;
+                    let eff_s120 = state.effective_scale_120();
+                    shared.live_scale_120.store(eff_s120, Ordering::Release);
+                    {
+                        let mut bnd = lock(&shared.bounds);
+                        bnd.dpi = scale_to_dpi(eff_s120 as f32 / 120.0);
+                    }
                     sync_swap_extent(shared, ns.size)
                 });
                 if r == OUT_OF_DATE || resized {
