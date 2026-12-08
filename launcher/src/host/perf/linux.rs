@@ -434,7 +434,132 @@ fn query_group_drm_fdinfo(pids: &[u32]) -> (u64, u64) {
     (total_vram, total_engine_ns)
 }
 
-/// Applies or resets Linux `sched_setaffinity` live across each copy's process group.
+/// Parses a Linux sysfs CPU list (e.g. `"0,4"`, `"0-1"`, `"0-3,8-11"`) into sorted,
+/// deduplicated logical CPU indices.
+pub fn parse_cpu_list(spec: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    for part in spec.trim().split(',') {
+        let p = part.trim();
+        if p.is_empty() {
+            continue;
+        }
+        if let Some((a, b)) = p.split_once('-') {
+            if let (Ok(lo), Ok(hi)) = (a.trim().parse::<usize>(), b.trim().parse::<usize>()) {
+                let (start, end) = if lo <= hi { (lo, hi) } else { (hi, lo) };
+                for cpu in start..=end.min(start.saturating_add(1024)) {
+                    out.push(cpu);
+                }
+            }
+        } else if let Ok(cpu) = p.parse::<usize>() {
+            out.push(cpu);
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Partitions physical-core SMT sibling groups fairly across `count` split-screen copies
+/// so no two copies share SMT siblings of the same physical core when `groups.len() >= count`.
+///
+/// On a 4C/8T handheld (e.g. `[[0,1],[2,3],[4,5],[6,7]]` or `[[0,4],[1,5],[2,6],[3,7]]`),
+/// 2 players receive 2 dedicated physical cores (4 logical CPUs) each with zero cross-copy
+/// SMT contention.
+pub fn partition_physical_cores(groups: &[Vec<usize>], count: usize) -> Vec<Vec<usize>> {
+    if count == 0 {
+        return Vec::new();
+    }
+    if count == 1 || groups.is_empty() {
+        let mut all: Vec<usize> = groups.iter().flat_map(|g| g.iter().copied()).collect();
+        all.sort_unstable();
+        all.dedup();
+        return vec![all; count];
+    }
+    if groups.len() >= count {
+        let base = groups.len() / count;
+        let rem = groups.len() % count;
+        let mut out = Vec::with_capacity(count);
+        let mut cursor = 0usize;
+        for slot in 0..count {
+            let take = base + usize::from(slot < rem);
+            let mut cpus: Vec<usize> = groups[cursor..cursor + take]
+                .iter()
+                .flat_map(|g| g.iter().copied())
+                .collect();
+            cpus.sort_unstable();
+            cpus.dedup();
+            out.push(cpus);
+            cursor += take;
+        }
+        return out;
+    }
+    let mut all: Vec<usize> = groups.iter().flat_map(|g| g.iter().copied()).collect();
+    all.sort_unstable();
+    all.dedup();
+    if all.len() >= count * 2 {
+        let per = all.len() / count;
+        let mut out = Vec::with_capacity(count);
+        for slot in 0..count {
+            let start = slot * per;
+            let end = if slot + 1 == count { all.len() } else { start + per };
+            out.push(all[start..end].to_vec());
+        }
+        return out;
+    }
+    vec![all; count]
+}
+
+#[cfg(unix)]
+fn read_linux_physical_core_groups(total_cpus: usize) -> Vec<Vec<usize>> {
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for cpu in 0..total_cpus {
+        let path = format!("/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list");
+        let parsed = std::fs::read_to_string(&path).ok().map(|s| parse_cpu_list(&s)).unwrap_or_default();
+        let group = if parsed.is_empty() { vec![cpu] } else { parsed };
+        if !groups.contains(&group) {
+            groups.push(group);
+        }
+    }
+    groups.sort_by_key(|g| g.first().copied().unwrap_or(usize::MAX));
+    groups
+}
+
+#[cfg(unix)]
+fn cpu_set_from_list(cpus: &[usize]) -> libc::cpu_set_t {
+    let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+    unsafe { libc::CPU_ZERO(&mut set) };
+    for &cpu in cpus {
+        if cpu < libc::CPU_SETSIZE as usize {
+            unsafe { libc::CPU_SET(cpu, &mut set) };
+        }
+    }
+    set
+}
+
+/// Applies topology-aware physical-core CPU affinity to `pid` for copy `slot` of `count`
+/// at launch time. Returns `(assigned_cpus, physical_core_count)` when applied.
+#[cfg(unix)]
+pub fn apply_cpu_affinity_pid(pid: u32, slot: usize, count: usize) -> Option<(Vec<usize>, usize)> {
+    let total_cpus = std::thread::available_parallelism().map_or(0, |n| n.get());
+    if total_cpus < 4 || count < 2 || slot >= count {
+        return None;
+    }
+    let groups = read_linux_physical_core_groups(total_cpus);
+    let partitions = partition_physical_cores(&groups, count);
+    let cpus = partitions.get(slot)?.clone();
+    if cpus.is_empty() {
+        return None;
+    }
+    let set = cpu_set_from_list(&cpus);
+    let rc = unsafe { libc::sched_setaffinity(pid as libc::pid_t, std::mem::size_of::<libc::cpu_set_t>(), &set) };
+    if rc != 0 {
+        return None;
+    }
+    let phys_cores = groups.iter().filter(|g| g.iter().any(|c| cpus.contains(c))).count();
+    Some((cpus, phys_cores))
+}
+
+/// Applies or resets topology-aware Linux `sched_setaffinity` live across each copy's process group.
 #[cfg(unix)]
 pub fn apply_cpu_balance_live(launch_pids: &[u32], enable: bool) -> usize {
     let total_cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
@@ -445,24 +570,21 @@ pub fn apply_cpu_balance_live(launch_pids: &[u32], enable: bool) -> usize {
     let groups = query_process_groups(&active);
     let mut applied = 0usize;
     let count = active.len();
+    let partitions = if enable && count >= 2 && total_cpus >= 4 {
+        let phys_groups = read_linux_physical_core_groups(total_cpus);
+        Some(partition_physical_cores(&phys_groups, count))
+    } else {
+        None
+    };
+    let all_cpus: Vec<usize> = (0..total_cpus).collect();
     for (slot, launch_pid) in active.into_iter().enumerate() {
         let Some((_, _, _, member_pids)) = groups.get(&launch_pid) else { continue };
-        let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
-        unsafe { libc::CPU_ZERO(&mut set) };
-        if enable && count >= 2 && total_cpus >= count * 2 {
-            let per = total_cpus / count;
-            let start = slot * per;
-            let end = if slot + 1 == count { total_cpus } else { start + per };
-            for cpu in start..end {
-                if cpu < libc::CPU_SETSIZE as usize {
-                    unsafe { libc::CPU_SET(cpu, &mut set) };
-                }
-            }
-        } else {
-            for cpu in 0..total_cpus.min(libc::CPU_SETSIZE as usize) {
-                unsafe { libc::CPU_SET(cpu, &mut set) };
-            }
-        }
+        let cpus = partitions
+            .as_ref()
+            .and_then(|p| p.get(slot))
+            .map(|v| v.as_slice())
+            .unwrap_or(&all_cpus);
+        let set = cpu_set_from_list(cpus);
         let mut ok_any = false;
         for &pid in member_pids {
             let rc = unsafe { libc::sched_setaffinity(pid as libc::pid_t, std::mem::size_of::<libc::cpu_set_t>(), &set) };

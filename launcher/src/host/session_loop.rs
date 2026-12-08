@@ -745,26 +745,42 @@ impl SessionHost {
             self.auto_pacer.pause();
             return;
         }
+        if !self.auto_pace_logged {
+            self.auto_pace_logged = true;
+            let boosted = if !self.priority_boost {
+                let n = perf::apply_priority_boost_live(&self.instances, true);
+                if n > 0 {
+                    self.priority_boost = true;
+                }
+                n
+            } else {
+                live_count
+            };
+            crate::launch::shell_note(&format!(
+                "perf: handheld auto-pacer armed (live={live_count}, mode=Auto, priority_boost={boosted}/{live_count})"
+            ));
+        }
         let target_hz = self.cached_monitor_refresh_hz(0);
         let diag = self.diag_context();
         let snap = self.perf.sample(&self.instances, self.compositor.as_ref(), target_hz, &self.monitor_refresh_hz, diag);
-        let Some(next_cap) = self.auto_pacer.update(&snap.copies, snap.system.gpu_pct, now) else {
+        let Some(change) = self.auto_pacer.update(&snap.copies, snap.system.gpu_pct, now) else {
             return;
         };
         let prev_cap = self.auto_fps_cap;
-        self.auto_fps_cap = next_cap;
+        self.auto_fps_cap = change.cap;
         let gpu_str = snap.system.gpu_pct.map_or_else(|| "n/a".into(), |g| format!("{g:.0}%"));
         let copy_summary: Vec<String> = snap
             .copies
             .iter()
             .filter(|c| !c.gone)
-            .map(|c| format!("P{}={:.0}fps@{}Hz", c.index + 1, c.fps, c.monitor_hz))
+            .map(|c| format!("P{}={:.0}fps(low={:.0})@{}Hz", c.index + 1, c.fps, c.fps_1pct_low, c.monitor_hz))
             .collect();
         let fmt_cap = |cap: Option<u16>| cap.map_or_else(|| "off".to_string(), |f| format!("{f} FPS"));
         crate::launch::shell_note(&format!(
-            "perf: handheld auto-pace {} -> {} (gpu={gpu_str}, copies=[{}])",
+            "perf: handheld auto-pace {} -> {} (reason={}, gpu={gpu_str}, copies=[{}])",
             fmt_cap(prev_cap),
-            fmt_cap(next_cap),
+            fmt_cap(change.cap),
+            change.reason,
             copy_summary.join(", ")
         ));
         self.sync_all_fps_caps();

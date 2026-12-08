@@ -650,12 +650,10 @@ fn surface_usage(dev: usize, surface: u64) -> Option<u32> {
 }
 
 /// Picks a non-blocking present mode (`MAILBOX` preferred, then `IMMEDIATE`) when the
-/// compositor is pacing the copy on Windows, eliminating double-VSync stutter.
+/// compositor is pacing the copy on Windows, or in Linux pixel mode whenever PeerParty's
+/// frame pacer (`pace_active`) is actively capping this copy, eliminating double-VSync stutter.
 fn preferred_present_mode(dev: usize, surface: u64, given_mode: u32) -> u32 {
-    // Only override FIFO (2) when PeerParty's compositor has a real VBlank pace event
-    // (Windows shared-texture path) so Linux/pixel-mode games without VBlank pacing don't
-    // spin uncapped when the user hasn't set an FPS cap.
-    if given_mode != 2 || !super::capture::wanted() || super::capture::pixels() {
+    if given_mode != 2 || !super::capture::wanted() || (super::capture::pixels() && !super::capture::pace_active()) {
         return given_mode;
     }
     let Some(phys) = crate::sys::lock(&WORLD).devices.get(&dev).map(|d| d.phys) else { return given_mode };
