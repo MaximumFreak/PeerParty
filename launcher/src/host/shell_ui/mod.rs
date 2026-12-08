@@ -676,6 +676,7 @@ impl ShellUi {
                 m.surrender_focus(id);
             }
         });
+        crate::ui::nav::reset(&self.ctx);
         if focus_panel {
             self.arm_panel_focus();
         } else {

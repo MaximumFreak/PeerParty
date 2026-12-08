@@ -26,6 +26,7 @@ mod library;
 mod lnk;
 pub(crate) mod covers;
 pub mod mainexe;
+pub(crate) mod nav;
 mod pattern;
 mod padgate;
 mod pads;

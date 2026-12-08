@@ -365,18 +365,28 @@ impl ShellUi {
                         self.nav_prev_focus = self.ctx.memory(|m| m.focused());
                         self.nav_haptic_armed = true;
                     }
-                    for (bit, key) in [
-                        (pad::UP, Key::ArrowUp),
-                        (pad::DOWN, Key::ArrowDown),
-                        (pad::LEFT, Key::ArrowLeft),
-                        (pad::RIGHT, Key::ArrowRight),
-                        (pad::SOUTH, Key::Enter),
+                    for (bit, dir, key) in [
+                        (pad::UP, crate::ui::nav::NavDir::Up, Key::ArrowUp),
+                        (pad::DOWN, crate::ui::nav::NavDir::Down, Key::ArrowDown),
+                        (pad::LEFT, crate::ui::nav::NavDir::Left, Key::ArrowLeft),
+                        (pad::RIGHT, crate::ui::nav::NavDir::Right, Key::ArrowRight),
                     ] {
                         if nav_fire & bit != 0 {
-                            events.push(egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: Modifiers::NONE });
-                            events.push(egui::Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers: Modifiers::NONE });
-                            self.dirty = true;
+                            match crate::ui::nav::step(&self.ctx, dir) {
+                                crate::ui::nav::StepOutcome::Moved(_) => self.dirty = true,
+                                crate::ui::nav::StepOutcome::Blocked => {}
+                                crate::ui::nav::StepOutcome::PassThrough | crate::ui::nav::StepOutcome::Unhandled => {
+                                    events.push(egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: Modifiers::NONE });
+                                    events.push(egui::Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers: Modifiers::NONE });
+                                    self.dirty = true;
+                                }
+                            }
                         }
+                    }
+                    if nav_fire & pad::SOUTH != 0 {
+                        events.push(egui::Event::Key { key: Key::Enter, physical_key: Some(Key::Enter), pressed: true, repeat: false, modifiers: Modifiers::NONE });
+                        events.push(egui::Event::Key { key: Key::Enter, physical_key: Some(Key::Enter), pressed: false, repeat: false, modifiers: Modifiers::NONE });
+                        self.dirty = true;
                     }
                 }
             }

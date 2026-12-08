@@ -333,6 +333,7 @@ impl App {
                 .stroke(egui::Stroke::new(1.0, theme::line_strong()));
             let shell = ui.painter().add(egui::Shape::Noop);
             let out = frame.show(ui, |ui| {
+                super::nav::scope_trapped(ui, "modal-welcome", |ui| {
                 ui.set_width(scroll_w);
                 ui.set_max_width(scroll_w);
                 // Where you are in the setup: animated step pills + step counter.
@@ -418,6 +419,7 @@ impl App {
                             }
                         });
                     });
+                });
                 });
             });
             // The card's own light: a bloom round it and a glow from its top.

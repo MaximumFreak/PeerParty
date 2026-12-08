@@ -193,7 +193,9 @@ impl App {
         let ctx = ui.ctx().clone();
 
         // Compact "Now Playing" live session strip at the top of the embedded Library.
-        let live_out = egui::Frame::new()
+        let live_out = ui.push_id("embedded-now-playing", |ui| {
+        nav::scope(ui, "shell-library", |ui| {
+        egui::Frame::new()
             .fill(theme::CARD)
             .stroke(egui::Stroke::new(1.0, theme::line()))
             .corner_radius(egui::CornerRadius::same(theme::R_MD))
@@ -218,13 +220,15 @@ impl App {
                             }
                         }
                         if *confirm_close {
-                            let cancel = shell_chrome::pill_button_resp(ui, t!("common.cancel"), false);
-                            if armed_now {
-                                cancel.request_focus();
-                            }
-                            if cancel.clicked() {
-                                *confirm_close = false;
-                            }
+                            ui.push_id("embedded-close-cancel", |ui| {
+                                let cancel = shell_chrome::pill_button_resp(ui, t!("common.cancel"), false);
+                                if armed_now {
+                                    cancel.request_focus();
+                                }
+                                if cancel.clicked() {
+                                    *confirm_close = false;
+                                }
+                            });
                         }
                     },
                     |ui| {
@@ -241,15 +245,19 @@ impl App {
                         ui.add(egui::Label::new(egui::RichText::new(t!("shell.is_live", game = title)).font(theme::strong(13.5)).color(TEXT)).truncate());
                     },
                 );
-            });
+            })
+        })
+        }).inner;
         let lr = live_out.response.rect;
         let lhi = Rect::from_min_size(lr.min + vec2(theme::R_MD as f32, 1.0), vec2((lr.width() - 2.0 * theme::R_MD as f32).max(0.0), 1.0));
         ui.painter().rect_filled(lhi, 0.5, Color32::from_white_alpha(20));
 
         // Inline Switch Game confirmation bar when the player clicked Play on another game.
+        ui.push_id("embedded-switch-confirm", |ui| {
         if let Some(req) = self.pending_switch_game.clone() {
             ui.add_space(8.0);
-            let sw_out = egui::Frame::new()
+            let sw_out = nav::scope_trapped(ui, "shell-switch-confirm", |ui| {
+            egui::Frame::new()
                 .fill(ACCENT.gamma_multiply(0.14))
                 .stroke(egui::Stroke::new(1.2, ACCENT.gamma_multiply(0.65)))
                 .corner_radius(egui::CornerRadius::same(theme::R_MD))
@@ -277,11 +285,13 @@ impl App {
                             );
                         },
                     );
-                });
+                })
+            });
             let sr = sw_out.response.rect;
             let shi = Rect::from_min_size(sr.min + vec2(theme::R_MD as f32, 1.0), vec2((sr.width() - 2.0 * theme::R_MD as f32).max(0.0), 1.0));
             ui.painter().rect_filled(shi, 0.5, Color32::from_white_alpha(24));
         }
+        });
 
         ui.add_space(6.0);
 
@@ -289,6 +299,7 @@ impl App {
         let had_stage = self.input_stage.is_some();
         let mut content = ui.available_rect_before_wrap();
         if let Some(key) = self.lib.selected.clone() {
+            nav::bridge_horizontal(&ctx, "shell-library", "shell-details");
             let (det_ease, det_slide) = self.details_anim(&ctx);
             let wide = ui.available_width() >= 1120.0;
             egui::Panel::right("embedded-game-details")
@@ -306,7 +317,7 @@ impl App {
                         .corner_radius(egui::CornerRadius::same(14))
                         .shadow(egui::Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(76) })
                         .inner_margin(Margin::ZERO)
-                        .show(ui, |ui| self.details(ui, key));
+                        .show(ui, |ui| nav::scope(ui, "shell-details", |ui| self.details(ui, key)));
                     let pr = card_out.response.rect;
                     let phi = Rect::from_min_size(pr.min + vec2(14.0, 1.0), vec2((pr.width() - 28.0).max(0.0), 1.0));
                     ui.painter().rect_filled(phi, 0.5, Color32::from_white_alpha(26));
@@ -322,8 +333,9 @@ impl App {
                 let p = ui.painter();
                 let full = ui.clip_rect();
                 fx::light(p, pos2(full.left() + full.width() * 0.3, full.top() - 40.0), vec2(full.width() * 0.6, 260.0), ACCENT.gamma_multiply(0.06));
-                self.library(ui);
+                nav::scope(ui, "shell-library", |ui| self.library(ui));
             });
+        nav::bridge_down(&ctx, "shell-top-bar", "shell-library");
 
         if let Some(mut stage) = self.input_stage.take() {
             if !had_stage && live_pads.is_empty() && live_kbm.is_empty() {

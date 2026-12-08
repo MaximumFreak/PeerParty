@@ -37,6 +37,7 @@ impl ShellUi {
         ui.add_space(8.0);
 
         // Compact quick-action toolbar: Auto, Pads Only, KB/M On/Off + multi-cursor badge.
+        ui.push_id("inputs-toolbar", |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
             let auto_r = shell_chrome::pill_button_resp(ui, t!("input_stage.preset_auto"), false);
@@ -63,8 +64,10 @@ impl ShellUi {
                 ui.painter().galley(r.center() - gal.size() * 0.5, gal, ACCENT_HI);
             }
         });
+        });
 
-        // Selected / controller-picked device banner.
+        // Selected / controller-picked device banner (unconditional push_id so parent auto-IDs stay stable).
+        ui.push_id("inputs-selected-banner", |ui| {
         if let Some(sel) = self.selected_device.clone() {
             ui.add_space(8.0);
             let (_, dev_lbl) = sel.name_entry();
@@ -98,6 +101,7 @@ impl ShellUi {
                 self.dirty = true;
             }
         }
+        });
 
         ui.add_space(10.0);
 

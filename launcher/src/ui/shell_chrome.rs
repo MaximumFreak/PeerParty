@@ -144,7 +144,8 @@ fn tab_pill_inner(
     let pad_x = 11.0;
     let w = pad_x * 2.0 + icon_w + label_gal.size().x + badge_w;
     let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), sense);
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
+    let resp = ui.interact(rect, id, sense);
     let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
     let hov = theme::anim(ui.ctx(), id.with("h"), enabled && (resp.hovered() || widgets::is_focused(&resp)));
     let press = theme::anim(ui.ctx(), id.with("d"), enabled && resp.is_pointer_button_down_on());
@@ -357,7 +358,8 @@ pub fn window_controls(ui: &mut egui::Ui, maximized: bool) -> Option<WindowChrom
     let radius = CornerRadius::same(7);
 
     // 1. Close (far right)
-    let (r, resp) = ui.allocate_exact_size(btn_size, Sense::click());
+    let (r, _) = ui.allocate_exact_size(btn_size, Sense::hover());
+    let resp = ui.interact(r, ui.make_persistent_id("win-close"), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(t!("shell.win_close"));
     let hov = theme::anim(ui.ctx(), resp.id.with("h"), resp.hovered() || widgets::is_focused(&resp));
     let press = theme::anim(ui.ctx(), resp.id.with("d"), resp.is_pointer_button_down_on());
@@ -371,13 +373,14 @@ pub fn window_controls(ui: &mut egui::Ui, maximized: bool) -> Option<WindowChrom
     let d = 4.5;
     p.line_segment([pos2(c.x - d, c.y - d), pos2(c.x + d, c.y + d)], Stroke::new(1.4, fg));
     p.line_segment([pos2(c.x + d, c.y - d), pos2(c.x - d, c.y + d)], Stroke::new(1.4, fg));
-    widgets::ring(ui, &resp, 7.0);
+    widgets::ring_only(ui, &resp, 7.0);
     if resp.clicked() {
         act = Some(WindowChromeAction::Close);
     }
 
     // 2. Maximize / Restore
-    let (r, resp) = ui.allocate_exact_size(btn_size, Sense::click());
+    let (r, _) = ui.allocate_exact_size(btn_size, Sense::hover());
+    let resp = ui.interact(r, ui.make_persistent_id("win-max"), Sense::click());
     let resp = resp
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(if maximized { t!("shell.win_restore") } else { t!("shell.win_maximize") });
@@ -399,13 +402,14 @@ pub fn window_controls(ui: &mut egui::Ui, maximized: bool) -> Option<WindowChrom
     } else {
         p.rect_stroke(Rect::from_center_size(c, vec2(9.0, 9.0)), 1.5, Stroke::new(1.3, fg), StrokeKind::Middle);
     }
-    widgets::ring(ui, &resp, 7.0);
+    widgets::ring_only(ui, &resp, 7.0);
     if resp.clicked() {
         act = Some(WindowChromeAction::ToggleMaximize);
     }
 
     // 3. Minimize
-    let (r, resp) = ui.allocate_exact_size(btn_size, Sense::click());
+    let (r, _) = ui.allocate_exact_size(btn_size, Sense::hover());
+    let resp = ui.interact(r, ui.make_persistent_id("win-min"), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(t!("shell.win_minimize"));
     let hov = theme::anim(ui.ctx(), resp.id.with("h"), resp.hovered() || widgets::is_focused(&resp));
     let press = theme::anim(ui.ctx(), resp.id.with("d"), resp.is_pointer_button_down_on());
@@ -416,7 +420,7 @@ pub fn window_controls(ui: &mut egui::Ui, maximized: bool) -> Option<WindowChrom
     let c = r.center() + vec2(0.0, 0.6 * press);
     let fg = theme::mix(TEXT2, TEXT, hov.max(press));
     p.line_segment([pos2(c.x - 5.0, c.y + 0.5), pos2(c.x + 5.0, c.y + 0.5)], Stroke::new(1.4, fg));
-    widgets::ring(ui, &resp, 7.0);
+    widgets::ring_only(ui, &resp, 7.0);
     if resp.clicked() {
         act = Some(WindowChromeAction::Minimize);
     }
@@ -427,7 +431,9 @@ pub fn window_controls(ui: &mut egui::Ui, maximized: bool) -> Option<WindowChrom
 /// Renders the primary luminous `▶ Resume` CTA button in the in-game top bar.
 pub fn resume_button(ui: &mut egui::Ui, label: &str) -> Response {
     let gal = ui.painter().layout_no_wrap(label.to_string(), theme::strong(12.5), Color32::WHITE);
-    let (rect, resp) = ui.allocate_exact_size(vec2(gal.size().x + 24.0, 32.0), Sense::click());
+    let id = ui.make_persistent_id(("shell-resume", label));
+    let (rect, _) = ui.allocate_exact_size(vec2(gal.size().x + 24.0, 32.0), Sense::hover());
+    let resp = ui.interact(rect, id, Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let hot = theme::anim(ui.ctx(), resp.id.with("h"), resp.hovered() || widgets::is_focused(&resp));
     let press = theme::anim(ui.ctx(), resp.id.with("d"), resp.is_pointer_button_down_on());
@@ -446,36 +452,43 @@ pub fn resume_button(ui: &mut egui::Ui, label: &str) -> Response {
 /// Renders a refined elevated card with an optional icon + section title header,
 /// matching `widgets::card_with`'s glass sheen, subtle shadow, and specular top hairline.
 pub fn section_card(ui: &mut egui::Ui, title: Option<&str>, icon: Option<Icon>, body: impl FnOnce(&mut egui::Ui)) {
-    let bg = ui.painter().add(egui::Shape::Noop);
-    let out = egui::Frame::new()
-        .corner_radius(CornerRadius::same(R_MD))
-        .inner_margin(Margin::same(12))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            if let Some(title) = title {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    if let Some(ic) = icon {
-                        let (r, _) = ui.allocate_exact_size(vec2(15.0, 15.0), Sense::hover());
-                        ic.paint(ui.painter(), r.center(), 13.5, TEXT2);
-                    }
-                    ui.label(RichText::new(title).font(theme::strong(12.5)).color(TEXT2));
-                });
-                ui.add_space(6.0);
-            }
-            body(ui);
-        });
-    let rect = out.response.rect;
-    let r = R_MD as f32;
-    let top_hi = Rect::from_min_size(rect.min + vec2(r, 1.0), vec2((rect.width() - 2.0 * r).max(0.0), 1.0));
-    let shapes = vec![
-        egui::Shadow { offset: [0, 3], blur: 12, spread: 0, color: Color32::from_black_alpha(46) }.as_shape(rect, r).into(),
-        egui::Shape::rect_filled(rect, r, CARD),
-        fx::gradient_shape(rect, r, true, &[(0.0, Color32::from_white_alpha(12)), (0.28, Color32::TRANSPARENT)]),
-        egui::Shape::rect_filled(top_hi, 0.5, Color32::from_white_alpha(20)),
-        egui::Shape::rect_stroke(rect, r, Stroke::new(1.0, theme::line()), StrokeKind::Inside),
-    ];
-    ui.painter().set(bg, egui::Shape::Vec(shapes));
+    let draw = |ui: &mut egui::Ui| {
+        let bg = ui.painter().add(egui::Shape::Noop);
+        let out = egui::Frame::new()
+            .corner_radius(CornerRadius::same(R_MD))
+            .inner_margin(Margin::same(12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if let Some(title) = title {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if let Some(ic) = icon {
+                            let (r, _) = ui.allocate_exact_size(vec2(15.0, 15.0), Sense::hover());
+                            ic.paint(ui.painter(), r.center(), 13.5, TEXT2);
+                        }
+                        ui.label(RichText::new(title).font(theme::strong(12.5)).color(TEXT2));
+                    });
+                    ui.add_space(6.0);
+                }
+                body(ui);
+            });
+        let rect = out.response.rect;
+        let r = R_MD as f32;
+        let top_hi = Rect::from_min_size(rect.min + vec2(r, 1.0), vec2((rect.width() - 2.0 * r).max(0.0), 1.0));
+        let shapes = vec![
+            egui::Shadow { offset: [0, 3], blur: 12, spread: 0, color: Color32::from_black_alpha(46) }.as_shape(rect, r).into(),
+            egui::Shape::rect_filled(rect, r, CARD),
+            fx::gradient_shape(rect, r, true, &[(0.0, Color32::from_white_alpha(12)), (0.28, Color32::TRANSPARENT)]),
+            egui::Shape::rect_filled(top_hi, 0.5, Color32::from_white_alpha(20)),
+            egui::Shape::rect_stroke(rect, r, Stroke::new(1.0, theme::line()), StrokeKind::Inside),
+        ];
+        ui.painter().set(bg, egui::Shape::Vec(shapes));
+    };
+    if let Some(title) = title {
+        ui.push_id(("section-card", title), draw);
+    } else {
+        draw(ui);
+    }
 }
 
 /// Compact pill toggle button unified with `widgets.rs` hover/press physics, specular
@@ -606,6 +619,7 @@ pub fn sparkline(ui: &mut egui::Ui, samples: &[f32], target_fps: f32, sample_sec
     let sense = if samples.len() >= 2 { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), sense);
     let resp = if samples.len() >= 2 { resp.on_hover_cursor(egui::CursorIcon::Crosshair) } else { resp };
+    crate::ui::nav::register_with(ui, &resp, crate::ui::nav::NavFlags { locks_horizontal: samples.len() >= 2, locks_vertical: false });
     widgets::scroll_focused_into_view(ui, &resp);
     if !ui.is_rect_visible(rect) {
         return resp;

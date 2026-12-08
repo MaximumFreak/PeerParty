@@ -473,6 +473,7 @@ pub fn show_modal(
             let frame = egui::Frame::new().inner_margin(Margin::same(18));
             ui.scope_builder(egui::UiBuilder::new().max_rect(modal_rect), |ui| {
                 frame.show(ui, |ui| {
+                    super::nav::scope_trapped(ui, "modal-input-stage", |ui| {
                     // --- Header & Quick Presets ---
                     let full_title = format!("{} — {}", t!("input_stage.title"), stage.game_name);
                     let spacing_x = ui.spacing().item_spacing.x;
@@ -922,6 +923,7 @@ pub fn show_modal(
                         let mhi = Rect::from_min_size(mr.min + vec2(10.0, 1.0), vec2((mr.width() - 20.0).max(0.0), 1.0));
                         ui.painter().rect_filled(mhi, 0.5, Color32::from_white_alpha(16));
                     }
+                    });
                 });
             });
         });

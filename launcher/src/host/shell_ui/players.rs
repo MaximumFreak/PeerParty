@@ -39,11 +39,13 @@ impl ShellUi {
         let active_mic_muted = if !view.copies.is_empty() { !game.mic_on } else { view.voice_muted };
 
         // 1. Header: title, live lobby / room / game subtitle, Voice mic toggle, and Close Session.
+        ui.push_id("players-header", |ui| {
         widgets::action_row(
             ui,
             |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 self.confirm_close_btn_id = None;
+                ui.push_id("players-close-btn", |ui| {
                 if view.closing {
                     if shell_chrome::danger_button(ui, t!("shell.force_close"), true) {
                         actions.push(ShellAction::CloseSession);
@@ -68,23 +70,28 @@ impl ShellUi {
                         }
                     }
                     if self.confirm_close {
-                        let cancel = shell_chrome::pill_button_resp(ui, t!("common.cancel"), false);
-                        if std::mem::take(&mut self.confirm_close_focus) {
-                            cancel.request_focus();
-                        }
-                        if cancel.clicked() {
-                            self.confirm_close = false;
-                        }
+                        ui.push_id("players-close-cancel", |ui| {
+                            let cancel = shell_chrome::pill_button_resp(ui, t!("common.cancel"), false);
+                            if std::mem::take(&mut self.confirm_close_focus) {
+                                cancel.request_focus();
+                            }
+                            if cancel.clicked() {
+                                self.confirm_close = false;
+                            }
+                        });
                     }
                 }
-                let vr = shell_chrome::pill_button_resp(ui, if active_mic_muted { t!("shell.voice_muted") } else { t!("shell.voice_live") }, !active_mic_muted);
-                let has_urgent = self.gamebar_tip || view.firewall.is_some() || !view.invites.is_empty();
-                if !has_urgent {
-                    take_panel_focus(&vr, &mut self.focus_panel, true);
-                }
-                if vr.clicked() {
-                    actions.push(ShellAction::ToggleVoiceMute(active_copy));
-                }
+                });
+                ui.push_id("players-voice-btn", |ui| {
+                    let vr = shell_chrome::pill_button_resp(ui, if active_mic_muted { t!("shell.voice_muted") } else { t!("shell.voice_live") }, !active_mic_muted);
+                    let has_urgent = self.gamebar_tip || view.firewall.is_some() || !view.invites.is_empty();
+                    if !has_urgent {
+                        take_panel_focus(&vr, &mut self.focus_panel, true);
+                    }
+                    if vr.clicked() {
+                        actions.push(ShellAction::ToggleVoiceMute(active_copy));
+                    }
+                });
             },
             |ui| {
                 ui.vertical(|ui| {
@@ -110,78 +117,95 @@ impl ShellUi {
                 });
             },
         );
+        });
         ui.add_space(10.0);
 
         // 2. Urgent alerts & notices (Game Bar tip, Firewall, Unreachable LAN, Version mismatch, Layers off, Blocked Undo).
+        // Wrapped in one unconditional `push_id` so appearing/disappearing alerts never shift
+        // parent auto-IDs for the sections below.
+        ui.push_id("players-alerts", |ui| {
         if self.gamebar_tip {
-            let mut dismissed = false;
-            draw_warn_card(ui, Icon::Warning, WARN, t!("shell.gamebar_title"), t!("shell.gamebar_body"), |ui| {
-                let dr = shell_chrome::pill_button_resp(ui, t!("shell.dismiss"), false);
-                take_panel_focus(&dr, &mut self.focus_panel, true);
-                if dr.clicked() {
-                    dismissed = true;
+            ui.push_id("players-gamebar-tip", |ui| {
+                let mut dismissed = false;
+                draw_warn_card(ui, Icon::Warning, WARN, t!("shell.gamebar_title"), t!("shell.gamebar_body"), |ui| {
+                    let dr = shell_chrome::pill_button_resp(ui, t!("shell.dismiss"), false);
+                    take_panel_focus(&dr, &mut self.focus_panel, true);
+                    if dr.clicked() {
+                        dismissed = true;
+                    }
+                });
+                if dismissed {
+                    self.gamebar_tip = false;
                 }
             });
-            if dismissed {
-                self.gamebar_tip = false;
-            }
             ui.add_space(8.0);
         }
 
         if let Some(fw) = &view.firewall {
-            let mut fix_choice = None;
-            draw_warn_card(ui, Icon::Shield, WARN, &fw.title, &fw.detail, |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                if shell_chrome::pill_button(ui, t!("overlay.fix_public"), false) {
-                    fix_choice = Some(true);
-                }
-                let fr = shell_chrome::pill_button_resp(ui, t!("common.fix"), true);
-                take_panel_focus(&fr, &mut self.focus_panel, true);
-                if fr.clicked() {
-                    fix_choice = Some(false);
+            ui.push_id("players-firewall", |ui| {
+                let mut fix_choice = None;
+                draw_warn_card(ui, Icon::Shield, WARN, &fw.title, &fw.detail, |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if shell_chrome::pill_button(ui, t!("overlay.fix_public"), false) {
+                        fix_choice = Some(true);
+                    }
+                    let fr = shell_chrome::pill_button_resp(ui, t!("common.fix"), true);
+                    take_panel_focus(&fr, &mut self.focus_panel, true);
+                    if fr.clicked() {
+                        fix_choice = Some(false);
+                    }
+                });
+                if let Some(public) = fix_choice {
+                    actions.push(ShellAction::FixFirewall(public));
+                    self.show_toast(t!("shell.firewall_fixing"), ACCENT_HI);
                 }
             });
-            if let Some(public) = fix_choice {
-                actions.push(ShellAction::FixFirewall(public));
-                self.show_toast(t!("shell.firewall_fixing"), ACCENT_HI);
-            }
             ui.add_space(8.0);
         }
 
         if let Some(n) = game.lan_unreachable.filter(|&n| n > 0) {
-            draw_warn_card(ui, Icon::Warning, WARN, &t!("overlay.unreachable", n = n), t!("overlay.unreachable_detail"), |_| {});
+            ui.push_id("players-unreachable", |ui| {
+                draw_warn_card(ui, Icon::Warning, WARN, &t!("overlay.unreachable", n = n), t!("overlay.unreachable_detail"), |_| {});
+            });
             ui.add_space(8.0);
         }
 
         if game.other_version > 0 {
-            draw_warn_card(ui, Icon::Warning, WARN, &crate::host::ui::other_version_title(game), &crate::host::ui::other_version_detail(game), |_| {});
+            ui.push_id("players-version", |ui| {
+                draw_warn_card(ui, Icon::Warning, WARN, &crate::host::ui::other_version_title(game), &crate::host::ui::other_version_detail(game), |_| {});
+            });
             ui.add_space(8.0);
         }
 
         for layer in &game.layers_off {
-            let (title, detail) = crate::host::ui::layer_off_text(layer);
-            draw_warn_card(ui, Icon::Warning, WARN, &title, &detail, |_| {});
+            ui.push_id(("players-layer-off", layer), |ui| {
+                let (title, detail) = crate::host::ui::layer_off_text(layer);
+                draw_warn_card(ui, Icon::Warning, WARN, &title, &detail, |_| {});
+            });
             ui.add_space(8.0);
         }
 
         if let Some((ci, id, name, at)) = self.blocked_undo.clone() {
             if at.elapsed() < Duration::from_secs(30) {
-                let mut undo = false;
-                draw_warn_card(ui, Icon::Shield, WARN, &t!("overlay.blocked_now", name = name), t!("overlay.blocked_now_detail"), |ui| {
-                    if shell_chrome::pill_button(ui, t!("overlay.undo"), true) {
-                        undo = true;
+                ui.push_id("players-blocked-undo", |ui| {
+                    let mut undo = false;
+                    draw_warn_card(ui, Icon::Shield, WARN, &t!("overlay.blocked_now", name = name), t!("overlay.blocked_now_detail"), |ui| {
+                        if shell_chrome::pill_button(ui, t!("overlay.undo"), true) {
+                            undo = true;
+                        }
+                    });
+                    if undo {
+                        actions.push(ShellAction::UnblockPeer { copy_idx: ci, peer_id: id });
+                        self.blocked_undo = None;
+                        self.show_toast(t!("shell.peer_unblocked", name = name), GOOD);
                     }
                 });
-                if undo {
-                    actions.push(ShellAction::UnblockPeer { copy_idx: ci, peer_id: id });
-                    self.blocked_undo = None;
-                    self.show_toast(t!("shell.peer_unblocked", name = name), GOOD);
-                }
                 ui.add_space(8.0);
             } else {
                 self.blocked_undo = None;
             }
         }
+        });
 
         // 3. Invites & Room Codes across ALL local copies (only shown when non-empty).
         let mut photon_rooms: Vec<(usize, &crate::host::ui::LobbyInfo)> = Vec::new();
@@ -204,6 +228,7 @@ impl ShellUi {
                 Some(_) => true,
                 None => !game.invite_note.is_empty(),
             };
+        ui.push_id("players-invites", |ui| {
         if !view.invites.is_empty() || !photon_rooms.is_empty() || show_invite_block {
             shell_chrome::section_card(ui, Some(t!("shell.invites_and_codes")), Some(Icon::Bell), |ui| {
                 for (ci, l) in &photon_rooms {
@@ -329,6 +354,7 @@ impl ShellUi {
             });
             ui.add_space(8.0);
         }
+        });
 
         // Partition `active_game.peers` cleanly into our 4 buckets, matching local copies
         // onto our split-screen `view.players` rows so no local player ever appears twice.
@@ -372,7 +398,9 @@ impl ShellUi {
                 }
 
                 for (pl, matched_peer) in view.players.iter().zip(player_peers.iter()) {
-                    self.draw_local_player_row(ui, view, active_copy, game, pl, *matched_peer, actions, ask_close_shell);
+                    ui.push_id(("local-player", pl.index), |ui| {
+                        self.draw_local_player_row(ui, view, active_copy, game, pl, *matched_peer, actions, ask_close_shell);
+                    });
                 }
 
                 if !extra_local_players.is_empty() {
@@ -382,7 +410,9 @@ impl ShellUi {
                         ui.add_space(3.0);
                     }
                     for peer in &extra_local_players {
-                        self.draw_peer_row(ui, active_copy, view.total_players, game, peer, actions, ask_close_shell);
+                        ui.push_id(("local-peer", &peer.id), |ui| {
+                            self.draw_peer_row(ui, active_copy, view.total_players, game, peer, actions, ask_close_shell);
+                        });
                     }
                 }
             });
@@ -393,7 +423,9 @@ impl ShellUi {
         if !local_servers.is_empty() {
             shell_chrome::section_card(ui, Some(t!("shell.local_servers")), Some(Icon::Home), |ui| {
                 for peer in &local_servers {
-                    self.draw_peer_row(ui, active_copy, view.total_players, game, peer, actions, ask_close_shell);
+                    ui.push_id(("local-srv", &peer.id), |ui| {
+                        self.draw_peer_row(ui, active_copy, view.total_players, game, peer, actions, ask_close_shell);
+                    });
                 }
             });
             ui.add_space(8.0);
@@ -403,7 +435,9 @@ impl ShellUi {
         if !online_players.is_empty() {
             shell_chrome::section_card(ui, Some(t!("shell.online_players")), Some(Icon::Globe), |ui| {
                 for peer in &online_players {
-                    self.draw_peer_row(ui, active_copy, view.total_players, game, peer, actions, ask_close_shell);
+                    ui.push_id(("online-peer", &peer.id), |ui| {
+                        self.draw_peer_row(ui, active_copy, view.total_players, game, peer, actions, ask_close_shell);
+                    });
                 }
             });
             ui.add_space(8.0);
@@ -413,7 +447,9 @@ impl ShellUi {
         if !online_servers.is_empty() {
             shell_chrome::section_card(ui, Some(t!("shell.online_servers")), Some(Icon::Globe), |ui| {
                 for peer in &online_servers {
-                    self.draw_peer_row(ui, active_copy, view.total_players, game, peer, actions, ask_close_shell);
+                    ui.push_id(("online-srv", &peer.id), |ui| {
+                        self.draw_peer_row(ui, active_copy, view.total_players, game, peer, actions, ask_close_shell);
+                    });
                 }
             });
             ui.add_space(8.0);
@@ -422,7 +458,7 @@ impl ShellUi {
         // 5. Room Codes, Public Sessions, Invites & Voice, Internet Play, and Player Names (full `together.rs` cards).
         let reveal_a = self.launch_reveal_alpha();
         let updated_prefs = ui
-            .scope(|ui| {
+            .push_id("players-together-sections", |ui| {
                 if reveal_a < 0.999 {
                     ui.multiply_opacity(reveal_a);
                 }
