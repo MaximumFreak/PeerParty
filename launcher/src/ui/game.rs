@@ -71,12 +71,13 @@ impl App {
                 ui.add(egui::Label::new(egui::RichText::new(&g.name).font(theme::strong(23.0)).color(TEXT)).wrap());
                 let running = self.sessions.running(&key);
                 ui.add_space(12.0);
-                let net_focus = network_switch(ui, &mut o);
+                let net_focus = ui.push_id("game-net", |ui| network_switch(ui, &mut o)).inner;
                 ui.add_space(12.0);
-                self.play_button(ui, &g, &key, &o, &running, net_focus, &mut actions);
+                ui.push_id("game-play", |ui| self.play_button(ui, &g, &key, &o, &running, net_focus, &mut actions));
                 ui.add_space(10.0);
                 let xbox = g.source == Source::Xbox;
                 // Alone, as which player: only once another player has saves here.
+                ui.push_id("game-play-as", |ui| {
                 if !xbox && o.players <= 1 && (o.play_as >= 2 || self.later_saves(&key, &g, &o)) {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new(t!("game.play_as_label")).size(13.0).color(TEXT2));
@@ -91,19 +92,23 @@ impl App {
                     });
                     ui.add_space(6.0);
                 }
-                if !xbox {
-                    if o.players >= 2 {
-                        ui.add_space(4.0);
-                        widgets::card(ui, |ui| {
-                            ui.set_width(ui.available_width());
+                });
+                ui.push_id("game-local-players", |ui| {
+                    if !xbox {
+                        if o.players >= 2 {
+                            ui.add_space(4.0);
+                            widgets::card(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                self.local_players(ui, &key, &mut o);
+                            });
+                        } else {
                             self.local_players(ui, &key, &mut o);
-                        });
+                        }
                     } else {
-                        self.local_players(ui, &key, &mut o);
+                        widgets::note(ui, Icon::Info, TEXT3, t!("game.xbox_one_copy"));
                     }
-                } else {
-                    widgets::note(ui, Icon::Info, TEXT3, t!("game.xbox_one_copy"));
-                }
+                });
+                ui.push_id("game-steam-id", |ui| {
                 if let Some(exe) = self.steam_id_missing(&g, &key) {
                     ui.add_space(10.0);
                     widgets::note(ui, Icon::Warning, theme::WARN, t!("game.no_steam_id"));
@@ -114,51 +119,62 @@ impl App {
                         }
                     });
                 }
-                self.root_program_hint(ui, &g, &key, &mut o);
+                });
+                ui.push_id("game-root-hint", |ui| self.root_program_hint(ui, &g, &key, &mut o));
                 ui.add_space(12.0);
                 // With players on this PC the panel is about them: who can join shrinks to
                 // a line (unless the firewall needs fixing). With Official Servers nobody
                 // joins through PeerParty: a line says where online play goes instead.
-                if o.official_servers {
-                    official_card(ui);
-                } else {
-                    self.who_can_join(ui, &key, !xbox && o.players >= 2, &mut actions);
-                }
+                ui.push_id("game-who-join", |ui| {
+                    if o.official_servers {
+                        official_card(ui);
+                    } else {
+                        self.who_can_join(ui, &key, !xbox && o.players >= 2, &mut actions);
+                    }
+                });
                 // Players' saves: where more than one player is in play, or a later
                 // player has saves of its own.
+                ui.push_id("game-saves", |ui| {
                 if !xbox && (o.players >= 2 || o.play_as >= 2 || self.later_saves(&key, &g, &o)) {
                     ui.add_space(12.0);
                     self.saves_card(ui, &g, &key, &mut o, &running, &mut actions);
                 }
+                });
                 ui.add_space(12.0);
                 let own = o.auto_accept.is_some() || o.overlay.is_some() || o.voice.is_some() || o.steam_saves.is_some();
-                fold(ui, "game-own", Icon::Sliders, t!("game.own_title"), t!("game.own_sub"), own, |ui| {
-                    let p = self.settings.prefs.clone();
-                    // Invites and voice travel through PeerParty's network: with Official
-                    // Servers they're off whatever these say.
-                    let net = !o.official_servers;
-                    if !net {
-                        widgets::note(ui, Icon::Info, TEXT3, t!("game.adv_official"));
-                    }
-                    ui.add_enabled_ui(net, |ui| tri(ui, t!("game.own_auto_accept"), &mut o.auto_accept, p.auto_accept));
-                    tri(ui, t!("game.own_overlay"), &mut o.overlay, p.overlay);
-                    ui.add_enabled_ui(net, |ui| tri(ui, t!("game.own_voice"), &mut o.voice, p.voice));
-                    tri(ui, t!("game.own_saves"), &mut o.steam_saves, p.steam_saves);
+                ui.push_id("game-own-sec", |ui| {
+                    fold(ui, "game-own", Icon::Sliders, t!("game.own_title"), t!("game.own_sub"), own, |ui| {
+                        let p = self.settings.prefs.clone();
+                        // Invites and voice travel through PeerParty's network: with Official
+                        // Servers they're off whatever these say.
+                        let net = !o.official_servers;
+                        if !net {
+                            widgets::note(ui, Icon::Info, TEXT3, t!("game.adv_official"));
+                        }
+                        ui.add_enabled_ui(net, |ui| tri(ui, t!("game.own_auto_accept"), &mut o.auto_accept, p.auto_accept));
+                        tri(ui, t!("game.own_overlay"), &mut o.overlay, p.overlay);
+                        ui.add_enabled_ui(net, |ui| tri(ui, t!("game.own_voice"), &mut o.voice, p.voice));
+                        tri(ui, t!("game.own_saves"), &mut o.steam_saves, p.steam_saves);
+                    });
                 });
                 ui.add_space(6.0);
                 let adv = advanced_changed(&o);
-                fold(ui, "game-advanced", Icon::Code, t!("game.adv_title"), t!("game.adv_sub"), adv, |ui| {
-                    self.advanced(ui, &g, &key, &mut o, &mut actions);
+                ui.push_id("game-adv-sec", |ui| {
+                    fold(ui, "game-advanced", Icon::Code, t!("game.adv_title"), t!("game.adv_sub"), adv, |ui| {
+                        self.advanced(ui, &g, &key, &mut o, &mut actions);
+                    });
                 });
                 ui.add_space(14.0);
-                ui.horizontal_wrapped(|ui| {
-                    if widgets::button(ui, Some(Icon::Folder), t!("game.show_in_folder"), Kind::Ghost).clicked() {
-                        actions.push(Action::Reveal(o.exe.clone().unwrap_or_else(|| g.exe.clone())));
-                    }
-                    let hidden = self.hidden(&key);
-                    if widgets::button(ui, Some(Icon::Hidden), if hidden { t!("game.unhide") } else { t!("game.hide") }, Kind::Ghost).clicked() {
-                        actions.push(Action::Hide(key.clone(), !hidden));
-                    }
+                ui.push_id("game-footer", |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if widgets::button(ui, Some(Icon::Folder), t!("game.show_in_folder"), Kind::Ghost).clicked() {
+                            actions.push(Action::Reveal(o.exe.clone().unwrap_or_else(|| g.exe.clone())));
+                        }
+                        let hidden = self.hidden(&key);
+                        if widgets::button(ui, Some(Icon::Hidden), if hidden { t!("game.unhide") } else { t!("game.hide") }, Kind::Ghost).clicked() {
+                            actions.push(Action::Hide(key.clone(), !hidden));
+                        }
+                    });
                 });
             });
         });

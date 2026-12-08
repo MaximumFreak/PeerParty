@@ -260,6 +260,7 @@ impl App {
             ui.set_max_width((ui.available_width() - 26.0).min(1040.0));
             widgets::page_title(ui, t!("together.title"), t!("together.sub"));
             let has_online = RoomCode::parse(self.settings.prefs.room.trim()).is_some() || self.settings.prefs.public;
+            ui.push_id("together-inet-warn", |ui| {
             if has_online && !self.settings.prefs.internet {
                 let warn_out = egui::Frame::new()
                     .fill(theme::WARN.gamma_multiply(0.14))
@@ -284,28 +285,36 @@ impl App {
                 ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(20));
                 ui.add_space(12.0);
             }
-            self.name_card(ui);
+            });
+            ui.push_id("together-name", |ui| self.name_card(ui));
             ui.add_space(14.0);
             let two = ui.available_width() > 880.0;
             if two {
                 ui.columns(2, |cols| {
-                    self.home_card(&mut cols[0]);
-                    cols[0].add_space(14.0);
-                    self.public_card(&mut cols[0]);
-                    self.room_card(&mut cols[1]);
-                    cols[1].add_space(14.0);
-                    self.invites_card(&mut cols[1]);
+                    super::nav::scope(&mut cols[0], "together-col-0", |ui| {
+                        ui.push_id("together-home", |ui| self.home_card(ui));
+                        ui.add_space(14.0);
+                        ui.push_id("together-public", |ui| self.public_card(ui));
+                    });
+                    super::nav::scope(&mut cols[1], "together-col-1", |ui| {
+                        ui.push_id("together-room", |ui| self.room_card(ui));
+                        ui.add_space(14.0);
+                        ui.push_id("together-invites", |ui| self.invites_card(ui));
+                    });
                 });
+                super::nav::bridge_horizontal(ui.ctx(), "together-col-0", "together-col-1");
+                super::nav::bridge_vertical(ui.ctx(), "app-together", "together-col-0");
+                super::nav::bridge_vertical(ui.ctx(), "app-together", "together-col-1");
             } else {
-                self.home_card(ui);
+                ui.push_id("together-home", |ui| self.home_card(ui));
                 ui.add_space(14.0);
-                self.room_card(ui);
+                ui.push_id("together-room", |ui| self.room_card(ui));
                 ui.add_space(14.0);
-                self.public_card(ui);
+                ui.push_id("together-public", |ui| self.public_card(ui));
                 ui.add_space(14.0);
-                self.invites_card(ui);
+                ui.push_id("together-invites", |ui| self.invites_card(ui));
             }
-            self.internet_card(ui);
+            ui.push_id("together-internet", |ui| self.internet_card(ui));
             ui.add_space(30.0);
         });
         });
@@ -328,6 +337,7 @@ impl App {
         let before = self.settings.prefs.clone();
         let incoming_focus = self.together.focus_target;
         let has_online = RoomCode::parse(self.settings.prefs.room.trim()).is_some() || self.settings.prefs.public;
+        ui.push_id("together-inet-warn", |ui| {
         if has_online && !self.settings.prefs.internet {
             let warn_out = egui::Frame::new()
                 .fill(theme::WARN.gamma_multiply(0.14))
@@ -352,16 +362,17 @@ impl App {
             ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(20));
             ui.add_space(10.0);
         }
-        self.room_card(ui);
+        });
+        ui.push_id("together-room", |ui| self.room_card(ui));
         ui.add_space(10.0);
-        self.public_card(ui);
+        ui.push_id("together-public", |ui| self.public_card(ui));
         ui.add_space(10.0);
-        self.invites_card(ui);
-        self.internet_card(ui);
+        ui.push_id("together-invites", |ui| self.invites_card(ui));
+        ui.push_id("together-internet", |ui| self.internet_card(ui));
         ui.add_space(10.0);
-        self.name_card(ui);
+        ui.push_id("together-name", |ui| self.name_card(ui));
         ui.add_space(10.0);
-        self.home_card(ui);
+        ui.push_id("together-home", |ui| self.home_card(ui));
         if incoming_focus.is_some() && self.together.focus_target == incoming_focus {
             self.together.focus_target = None;
         }

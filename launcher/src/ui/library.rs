@@ -46,19 +46,23 @@ impl App {
         self.lib.steamos_banner_first = None;
         self.lib.empty_state_first = None;
         ui.add_space(20.0);
-        self.top_bar(ui);
+        ui.push_id("lib-top-bar", |ui| self.top_bar(ui));
         ui.add_space(10.0);
-        self.chips(ui);
-        if self.show_steamos_prompt() {
-            ui.add_space(10.0);
-            self.steamos_banner(ui);
-        }
+        ui.push_id("lib-chips", |ui| self.chips(ui));
+        ui.push_id("lib-steamos-banner", |ui| {
+            if self.show_steamos_prompt() {
+                ui.add_space(10.0);
+                self.steamos_banner(ui);
+            }
+        });
         // The scroll areas' own room (GRID_PAD / LIST_PAD) makes up the gap below the chips.
-        if self.settings.list_view {
-            self.list(ui);
-        } else {
-            self.grid(ui);
-        }
+        ui.push_id("lib-items", |ui| {
+            if self.settings.list_view {
+                self.list(ui);
+            } else {
+                self.grid(ui);
+            }
+        });
     }
 
     fn steamos_banner(&mut self, ui: &mut egui::Ui) {
@@ -142,6 +146,11 @@ impl App {
             if search.has_focus() && widgets::pad_mode(ui.ctx()) {
                 ui.memory_mut(|m| m.set_focus_lock_filter(search.id, egui::EventFilter::default()));
             }
+            super::nav::register_with(
+                ui,
+                &search,
+                super::nav::NavFlags { locks_horizontal: !widgets::pad_mode(ui.ctx()), locks_vertical: false },
+            );
             let foc = theme::anim(ui.ctx(), search.id.with("foc"), search.has_focus());
             let shot = theme::anim(ui.ctx(), search.id.with("hot"), search.hovered());
             if shot > 0.01 {
@@ -191,6 +200,7 @@ impl App {
                 widgets::spinner(ui, 16.0, TEXT3);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.push_id("lib-top-actions", |ui| {
                 let add = widgets::button(ui, Some(Icon::Add), if compact { "" } else { t!("library.add") }, widgets::Kind::Primary);
                 let add = if compact { add.on_hover_text(t!("library.add")) } else { add };
                 self.lib.top_bar_ids.insert(add.id);
@@ -217,6 +227,7 @@ impl App {
                     self.settings.list_view = !self.settings.list_view;
                     self.save_settings();
                 }
+                });
             });
         });
     }
@@ -366,7 +377,9 @@ impl App {
     fn card(&self, ui: &mut egui::Ui, i: usize, actions: &mut Vec<Action>, need: &mut Vec<String>) {
         let g = &self.lib.entries[i];
         let key = store::key_of(&g.exe);
-        let (rect, resp) = ui.allocate_exact_size(vec2(CARD_W, CARD_H), Sense::click());
+        let id = ui.make_persistent_id(("lib-card", &key));
+        let (rect, _) = ui.allocate_exact_size(vec2(CARD_W, CARD_H), Sense::hover());
+        let resp = ui.interact(rect, id, Sense::click());
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         widgets::scroll_focused_into_view(ui, &resp);
         if !ui.is_rect_visible(rect) {
@@ -568,10 +581,12 @@ impl App {
                 for &i in &visible[range] {
                     let g = &self.lib.entries[i];
                     let key = store::key_of(&g.exe);
+                    let row_id = ui.make_persistent_id(("lib-row", &key));
                     let (rect, resp) = ui
                         .horizontal(|ui| {
                             ui.add_space(LIST_PAD);
-                            ui.allocate_exact_size(vec2(width, ROW_H - 6.0), Sense::click())
+                            let (r, _) = ui.allocate_exact_size(vec2(width, ROW_H - 6.0), Sense::hover());
+                            (r, ui.interact(r, row_id, Sense::click()))
                         })
                         .inner;
                     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);

@@ -359,6 +359,7 @@ impl ShellUi {
 
                             // Expandable per-player Resolution Scale & per-player FPS Cap!
                             if selected {
+                                ui.push_id("tune-controls", |ui| {
                                 ui.add_space(6.0);
                                 widgets::divider(ui);
                                 ui.add_space(4.0);
@@ -390,6 +391,7 @@ impl ShellUi {
                                             actions.push(ShellAction::SetPaneFpsCap { index: c.index, cap: Some(cap) });
                                         }
                                     }
+                                });
                                 });
                             }
                         }

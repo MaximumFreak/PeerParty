@@ -263,6 +263,7 @@ impl ShellUi {
                 let full = Rect::from_min_size(pos2(0.0, top_y), vec2(screen.x, TOP_BAR_H));
                 shell_chrome::top_bar_backdrop(ui, full, 248);
                 egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 0)).show(ui, |ui| {
+                    crate::ui::nav::scope(ui, "shell-top-bar", |ui| {
                     ui.set_min_height(TOP_BAR_H);
                     ui.horizontal_centered(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
@@ -333,6 +334,7 @@ impl ShellUi {
                                 }
                             }
                         });
+                    });
                     });
                 });
             });
@@ -439,10 +441,13 @@ impl ShellUi {
                                         let dy = self.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
                                         ui.scroll_with_delta_animation(vec2(0.0, dy), egui::style::ScrollAnimation::none());
                                     }
-                                    updated_prefs = self.draw_players_panel(ui, view, pad_style, actions, ask_close_shell);
+                                    updated_prefs = crate::ui::nav::scope_trapped(ui, ("shell-panel", ShellTab::Players as u8), |ui| {
+                                        self.draw_players_panel(ui, view, pad_style, actions, ask_close_shell)
+                                    });
                                 });
                             });
                     });
+                crate::ui::nav::bridge_down(ui.ctx(), "shell-top-bar", ("shell-panel", ShellTab::Players as u8));
                 if self.opening && let Some((before, after)) = updated_prefs {
                     self.animations = after.effects;
                     self.haptics = after.haptics;
@@ -477,9 +482,12 @@ impl ShellUi {
                             .show(ui, |ui| {
                                 let top_hi = Rect::from_min_size(panel_rect.min + vec2(14.0, 1.0), vec2((panel_rect.width() - 28.0).max(0.0), 1.0));
                                 ui.painter().rect_filled(top_hi, 0.5, Color32::from_white_alpha(26));
-                                updated_prefs = self.ensure_app().draw_settings_embedded(ui);
+                                updated_prefs = crate::ui::nav::scope_trapped(ui, ("shell-panel", ShellTab::Settings as u8), |ui| {
+                                    self.ensure_app().draw_settings_embedded(ui)
+                                });
                             });
                     });
+                crate::ui::nav::bridge_down(ui.ctx(), "shell-top-bar", ("shell-panel", ShellTab::Settings as u8));
                 if self.opening && let Some((before, after)) = updated_prefs {
                     self.animations = after.effects;
                     let enabled_haptics = !self.haptics && after.haptics;
@@ -531,14 +539,17 @@ impl ShellUi {
                                         let dy = self.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
                                         ui.scroll_with_delta_animation(vec2(0.0, dy), egui::style::ScrollAnimation::none());
                                     }
-                                    match self.tab {
-                                        ShellTab::Inputs => self.draw_inputs_panel(ui, view, cursor, pressed_now, actions),
-                                        ShellTab::Performance => self.draw_performance_panel(ui, view, perf, actions),
-                                        _ => {}
-                                    }
+                                    crate::ui::nav::scope_trapped(ui, ("shell-panel", self.tab as u8), |ui| {
+                                        match self.tab {
+                                            ShellTab::Inputs => self.draw_inputs_panel(ui, view, cursor, pressed_now, actions),
+                                            ShellTab::Performance => self.draw_performance_panel(ui, view, perf, actions),
+                                            _ => {}
+                                        }
+                                    });
                                 });
                             });
                     });
+                crate::ui::nav::bridge_down(ui.ctx(), "shell-top-bar", ("shell-panel", self.tab as u8));
             }
         }
 
@@ -721,7 +732,8 @@ impl ShellUi {
                 shell_chrome::bottom_hint_bar(ui, &hints, pad_style, &right);
             });
 
-        // 5. Lightweight transient action feedback micro-toast above the bottom bar.
+        // 5. Finalize spatial focus tracking (nearest-survivor recovery) & transient toast.
+        crate::ui::nav::end_frame(ui.ctx());
         self.draw_toast(ui.ctx(), screen, ease);
     }
 

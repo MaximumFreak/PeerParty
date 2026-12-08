@@ -1450,3 +1450,77 @@
         assert_eq!(extra.len(), 1, "P1 must not appear as a duplicate in YOUR NETWORK");
         assert_eq!(extra[0].id, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
     }
+
+    #[test]
+    fn players_panel_traps_dpad_up_and_keeps_focus_when_alerts_appear() {
+        let _input_guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut shell = ShellUi::new(false);
+        let slots = peerparty_protocol::session::LayoutPreset::Horizontal.to_slots(2);
+        shell.open(ShellTab::Players, slots, StudioSync::Full, false, (1280, 800), 1.0, 1.0, None, 0, false);
+        let info = StudioInfo {
+            screen: (1280, 800),
+            monitor_count: 1,
+            players: vec![],
+            keyboard: Some(0),
+            zoomed: None,
+            sync: StudioSync::Full,
+            pictures: vec![Some((640, 800)), Some((640, 800))],
+        };
+        let mut view = ShellSessionView {
+            game_name: "Spatial Nav Test".into(),
+            player_count: 2,
+            total_players: 2,
+            monitor_count: 1,
+            players: vec![
+                ShellPlayerRow { index: 0, name: "P1".into(), gone: false, visual_state: PaneVisualState::GpuLive, muted: false, zoomed: false, monitor: 0, input_label: String::new(), has_pad: false, pad_pressed: false },
+                ShellPlayerRow { index: 1, name: "P2".into(), gone: false, visual_state: PaneVisualState::GpuLive, muted: false, zoomed: false, monitor: 0, input_label: String::new(), has_pad: false, pad_pressed: false },
+            ],
+            ..Default::default()
+        };
+        let perf = PerfSnapshot::default();
+        let mut t = 1.0;
+
+        // Land initial panel-first focus inside Players panel.
+        for _ in 0..2 {
+            let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, t, StudioPad::default(), &info, &view, &perf, true, 0, true);
+            if let Some((_, mut td)) = layer { td.clear(); }
+            t += 0.05;
+        }
+        let initial = shell.ctx.memory(|m| m.focused());
+        assert!(initial.is_some(), "Players panel should receive initial focus");
+
+        // Pressing Up at the top of the Players panel must stay trapped (never jump to the top bar).
+        let up = StudioPad { connected: true, buttons: crate::host::pad::UP, ..StudioPad::default() };
+        let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, t, up, &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer { td.clear(); }
+        t += 0.05;
+        let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, t, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer { td.clear(); }
+        t += 0.05;
+        assert_eq!(shell.ctx.memory(|m| m.focused()), initial, "Up at top of Players panel must not escape into top bar");
+
+        // Step Down onto a control inside Local Players, then suddenly surface a Firewall alert + Game Bar tip above it.
+        let down = StudioPad { connected: true, buttons: crate::host::pad::DOWN, ..StudioPad::default() };
+        let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, t, down, &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer { td.clear(); }
+        t += 0.05;
+        let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, t, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer { td.clear(); }
+        t += 0.05;
+        let below_alerts = shell.ctx.memory(|m| m.focused());
+        assert!(below_alerts.is_some() && below_alerts != initial, "Down should move into Local Players controls");
+
+        shell.gamebar_tip = true;
+        view.firewall = Some(crate::host::ui::Firewall {
+            title: "Firewall blocked".into(),
+            detail: "Allow PeerParty".into(),
+        });
+        shell.mark_dirty();
+        let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, t, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer { td.clear(); }
+        assert_eq!(
+            shell.ctx.memory(|m| m.focused()),
+            below_alerts,
+            "suddenly appearing alerts above must not shift or steal D-pad focus"
+        );
+    }

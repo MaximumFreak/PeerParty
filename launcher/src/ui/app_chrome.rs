@@ -488,10 +488,22 @@ impl App {
             self.nav.nav_prev_focus = self.ctx.memory(|m| m.focused());
             self.nav.nav_haptic_armed = true;
         }
-        for (bit, k) in [(pad::UP, Key::ArrowUp), (pad::DOWN, Key::ArrowDown), (pad::LEFT, Key::ArrowLeft), (pad::RIGHT, Key::ArrowRight), (pad::SOUTH, Key::Enter)] {
+        for (bit, dir, k) in [
+            (pad::UP, nav::NavDir::Up, Key::ArrowUp),
+            (pad::DOWN, nav::NavDir::Down, Key::ArrowDown),
+            (pad::LEFT, nav::NavDir::Left, Key::ArrowLeft),
+            (pad::RIGHT, nav::NavDir::Right, Key::ArrowRight),
+        ] {
             if fire & bit != 0 {
-                key(raw, k);
+                match nav::step(&self.ctx, dir) {
+                    nav::StepOutcome::Moved(_) => self.ctx.request_repaint(),
+                    nav::StepOutcome::Blocked => {}
+                    nav::StepOutcome::PassThrough | nav::StepOutcome::Unhandled => key(raw, k),
+                }
             }
+        }
+        if fire & pad::SOUTH != 0 {
+            key(raw, Key::Enter);
         }
     }
 
@@ -614,6 +626,7 @@ impl App {
                     m.surrender_focus(id);
                 }
             });
+            nav::reset(&self.ctx);
         }
         if self.view == View::Library && v != View::Library {
             // Free decoded library cover art whenever the Library tab isn't in view.
@@ -688,96 +701,106 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 if !self.sessions.sessions.is_empty() || !self.sessions.pending.is_empty() {
                     if !self.sessions.sessions.is_empty() {
-                        if !self.sessions.confirm_close {
-                            let r = widgets::button(ui, Some(Icon::Close), t!("nav.close_all"), widgets::Kind::Secondary);
-                            self.nav.shell_bar_ids.insert(r.id);
-                            if r.clicked() {
-                                self.sessions.confirm_close = true;
-                                self.sessions.confirm_close_focus = widgets::nav_mode();
+                        ui.push_id("top-bar-close-all", |ui| {
+                            if !self.sessions.confirm_close {
+                                let r = widgets::button(ui, Some(Icon::Close), t!("nav.close_all"), widgets::Kind::Secondary);
+                                self.nav.shell_bar_ids.insert(r.id);
+                                if r.clicked() {
+                                    self.sessions.confirm_close = true;
+                                    self.sessions.confirm_close_focus = widgets::nav_mode();
+                                }
+                            } else {
+                                let r = widgets::button(ui, Some(Icon::Close), t!("nav.close_all_confirm"), widgets::Kind::Danger);
+                                self.nav.shell_bar_ids.insert(r.id);
+                                self.nav.danger_confirm_btns[DangerConfirm::CloseAll as usize] = Some(r.id);
+                                if self.nav.pad_mode && widgets::is_focused(&r) {
+                                    widgets::paint_hold_confirm_overlay(ui, r.rect, 8.0, self.nav.close_hold.progress(Instant::now()), self.glyph_style());
+                                }
+                                if r.clicked() {
+                                    close_all = true;
+                                    self.sessions.confirm_close = false;
+                                    self.sessions.confirm_close_focus = false;
+                                }
+                                let cancel = widgets::button(ui, None, t!("common.cancel"), widgets::Kind::Ghost);
+                                self.nav.shell_bar_ids.insert(cancel.id);
+                                if std::mem::take(&mut self.sessions.confirm_close_focus) {
+                                    cancel.request_focus();
+                                }
+                                if cancel.clicked() {
+                                    self.sessions.confirm_close = false;
+                                }
                             }
+                        });
+                        ui.push_id("top-bar-invite", |ui| {
+                            let inv_r = widgets::button(ui, Some(Icon::People), t!("nav.invite_everyone"), widgets::Kind::Secondary)
+                                .on_hover_text(t!("nav.invite_everyone_tip"));
+                            self.nav.shell_bar_ids.insert(inv_r.id);
+                            if inv_r.clicked() {
+                                invite = true;
+                            }
+                        });
+                    }
+                    ui.push_id("top-bar-pending", |ui| {
+                        if let Some(pend) = self.sessions.pending.first() {
+                            let left = pend.at.saturating_duration_since(Instant::now()).as_secs() + 1;
+                            let r_cancel = widgets::icon_button(ui, Icon::Close, t!("common.cancel"));
+                            self.nav.shell_bar_ids.insert(r_cancel.id);
+                            if r_cancel.clicked() {
+                                cancel_pending = Some(pend.key.clone());
+                            }
+                            let r_start = widgets::button(ui, None, t!("nav.start_now"), widgets::Kind::Primary);
+                            self.nav.shell_bar_ids.insert(r_start.id);
+                            if r_start.clicked() {
+                                start_now = Some(pend.key.clone());
+                            }
+                            ui.label(egui::RichText::new(t!("nav.instance_in", game = pend.name, player = pend.player, n = left)).size(12.0).color(TEXT2));
                         } else {
-                            let r = widgets::button(ui, Some(Icon::Close), t!("nav.close_all_confirm"), widgets::Kind::Danger);
-                            self.nav.shell_bar_ids.insert(r.id);
-                            self.nav.danger_confirm_btns[DangerConfirm::CloseAll as usize] = Some(r.id);
-                            if self.nav.pad_mode && widgets::is_focused(&r) {
-                                widgets::paint_hold_confirm_overlay(ui, r.rect, 8.0, self.nav.close_hold.progress(Instant::now()), self.glyph_style());
-                            }
-                            if r.clicked() {
-                                close_all = true;
-                                self.sessions.confirm_close = false;
-                                self.sessions.confirm_close_focus = false;
-                            }
-                            let cancel = widgets::button(ui, None, t!("common.cancel"), widgets::Kind::Ghost);
-                            self.nav.shell_bar_ids.insert(cancel.id);
-                            if std::mem::take(&mut self.sessions.confirm_close_focus) {
-                                cancel.request_focus();
-                            }
-                            if cancel.clicked() {
-                                self.sessions.confirm_close = false;
-                            }
+                            let count = self.sessions.sessions.len();
+                            shell_chrome::status_pill(ui, &t!("shell.n_running", n = count), Some(theme::GOOD), false);
                         }
-                        let inv_r = widgets::button(ui, Some(Icon::People), t!("nav.invite_everyone"), widgets::Kind::Secondary)
-                            .on_hover_text(t!("nav.invite_everyone_tip"));
-                        self.nav.shell_bar_ids.insert(inv_r.id);
-                        if inv_r.clicked() {
-                            invite = true;
-                        }
-                    }
-                    if let Some(pend) = self.sessions.pending.first() {
-                        let left = pend.at.saturating_duration_since(Instant::now()).as_secs() + 1;
-                        let r_cancel = widgets::icon_button(ui, Icon::Close, t!("common.cancel"));
-                        self.nav.shell_bar_ids.insert(r_cancel.id);
-                        if r_cancel.clicked() {
-                            cancel_pending = Some(pend.key.clone());
-                        }
-                        let r_start = widgets::button(ui, None, t!("nav.start_now"), widgets::Kind::Primary);
-                        self.nav.shell_bar_ids.insert(r_start.id);
-                        if r_start.clicked() {
-                            start_now = Some(pend.key.clone());
-                        }
-                        ui.label(egui::RichText::new(t!("nav.instance_in", game = pend.name, player = pend.player, n = left)).size(12.0).color(TEXT2));
-                    } else {
-                        let count = self.sessions.sessions.len();
-                        shell_chrome::status_pill(ui, &t!("shell.n_running", n = count), Some(theme::GOOD), false);
-                    }
+                    });
                 } else {
-                    let pad_count = self.nav.pads.device_count();
-                    let summary = together::summary(&self.settings.prefs);
-                    let ver_text = crate::update::current_version_tag();
-                    let ver_w = shell_chrome::status_pill_width(ui, &ver_text, false);
-                    let pad_w = (pad_count > 0).then(|| shell_chrome::gamepad_pill_width(ui, pad_count));
-                    let room_w = (!summary.is_empty()).then(|| shell_chrome::status_pill_width(ui, &summary, true));
-                    let (show_ver, show_pad, show_room) = shell_chrome::fit_idle_top_bar_pills(
-                        ui.available_width(),
-                        ver_w,
-                        pad_w,
-                        room_w,
-                        ui.spacing().item_spacing.x,
-                    );
-                    if show_ver {
-                        shell_chrome::status_pill(ui, &ver_text, None, false);
-                    }
-                    if show_pad {
-                        let gp = shell_chrome::gamepad_pill(ui, pad_count, self.nav.pad_mode);
-                        if gp.hovered() {
-                            let tip: String = self.nav.pads.devices().into_iter().map(|d| d.label).collect::<Vec<_>>().join("\n");
-                            if !tip.is_empty() {
-                                gp.on_hover_text(tip);
+                    ui.push_id("top-bar-idle-pills", |ui| {
+                        let pad_count = self.nav.pads.device_count();
+                        let summary = together::summary(&self.settings.prefs);
+                        let ver_text = crate::update::current_version_tag();
+                        let ver_w = shell_chrome::status_pill_width(ui, &ver_text, false);
+                        let pad_w = (pad_count > 0).then(|| shell_chrome::gamepad_pill_width(ui, pad_count));
+                        let room_w = (!summary.is_empty()).then(|| shell_chrome::status_pill_width(ui, &summary, true));
+                        let (show_ver, show_pad, show_room) = shell_chrome::fit_idle_top_bar_pills(
+                            ui.available_width(),
+                            ver_w,
+                            pad_w,
+                            room_w,
+                            ui.spacing().item_spacing.x,
+                        );
+                        if show_ver {
+                            shell_chrome::status_pill(ui, &ver_text, None, false);
+                        }
+                        if show_pad {
+                            let gp = shell_chrome::gamepad_pill(ui, pad_count, self.nav.pad_mode);
+                            if gp.hovered() {
+                                let tip: String = self.nav.pads.devices().into_iter().map(|d| d.label).collect::<Vec<_>>().join("\n");
+                                if !tip.is_empty() {
+                                    gp.on_hover_text(tip);
+                                }
                             }
                         }
-                    }
-                    if show_room {
-                        let dot = if !self.settings.prefs.room.is_empty() || self.settings.prefs.public {
-                            Some(if self.settings.prefs.internet { theme::GOOD } else { theme::WARN })
-                        } else {
-                            Some(ACCENT)
-                        };
-                        let pill_r = shell_chrome::status_pill(ui, &summary, dot, true);
-                        self.nav.shell_bar_ids.insert(pill_r.id);
-                        if pill_r.clicked() {
-                            self.open_view(View::Together, false);
+                        if show_room {
+                            ui.push_id("top-bar-room-pill", |ui| {
+                                let dot = if !self.settings.prefs.room.is_empty() || self.settings.prefs.public {
+                                    Some(if self.settings.prefs.internet { theme::GOOD } else { theme::WARN })
+                                } else {
+                                    Some(ACCENT)
+                                };
+                                let pill_r = shell_chrome::status_pill(ui, &summary, dot, true);
+                                self.nav.shell_bar_ids.insert(pill_r.id);
+                                if pill_r.clicked() {
+                                    self.open_view(View::Together, false);
+                                }
+                            });
                         }
-                    }
+                    });
                 }
                 if self.custom_chrome && !self.embedded_live_session {
                     let mut drag_rect = ui.available_rect_before_wrap();
@@ -1248,7 +1271,13 @@ impl App {
             .resizable(false)
             .exact_size(52.0)
             .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin::ZERO))
-            .show(ui, |ui| self.unified_top_bar(ui));
+            .show(ui, |ui| nav::scope(ui, "app-top-bar", |ui| self.unified_top_bar(ui)));
+        let active_scope = match self.view {
+            View::Library => "app-library",
+            View::Together => "app-together",
+            View::Settings => "app-settings",
+        };
+        nav::bridge_down(&ctx, "app-top-bar", active_scope);
         egui::Panel::bottom("hints")
             .exact_size(shell_chrome::BOTTOM_BAR_H)
             .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(Margin::ZERO))
@@ -1291,7 +1320,7 @@ impl App {
                         .corner_radius(egui::CornerRadius::same(14))
                         .shadow(egui::Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(76) })
                         .inner_margin(Margin::ZERO)
-                        .show(ui, |ui| self.details(ui, key));
+                        .show(ui, |ui| nav::scope_trapped(ui, "app-details", |ui| self.details(ui, key)));
                     let pr = card_out.response.rect;
                     let phi = Rect::from_min_size(pr.min + vec2(14.0, 1.0), vec2((pr.width() - 28.0).max(0.0), 1.0));
                     ui.painter().rect_filled(phi, 0.5, Color32::from_white_alpha(26));
@@ -1323,9 +1352,9 @@ impl App {
                 ui.multiply_opacity(view_ease);
             }
             match self.view {
-                View::Library => self.library(ui),
-                View::Together => self.together_page(ui),
-                View::Settings => self.settings_page(ui),
+                View::Library => nav::scope(ui, "app-library", |ui| self.library(ui)),
+                View::Together => nav::scope_trapped(ui, "app-together", |ui| self.together_page(ui)),
+                View::Settings => nav::scope_trapped(ui, "app-settings", |ui| self.settings_page(ui)),
             }
         });
         if self.welcome.is_some() {
@@ -1358,6 +1387,7 @@ impl App {
         if self.update_modal_open() {
             self.update_modal(&ctx);
         }
+        nav::end_frame(&ctx);
         let value_changed = widgets::take_value_changed(&ctx);
         if self.nav.nav_haptic_armed {
             if value_changed {

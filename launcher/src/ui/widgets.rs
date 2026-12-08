@@ -12,6 +12,7 @@ use eframe::egui::{
 
 use super::fx;
 use super::icons::{self, Glyph, Icon};
+use super::nav::{self, NavFlags};
 use super::theme::{self, ACCENT, ACCENT_HI, CARD, CARD_HI, FIELD, TEXT, TEXT2, TEXT3, VIOLET};
 use crate::host::pad;
 
@@ -131,6 +132,7 @@ pub fn reset_focus_scroll(ctx: &egui::Context) {
 /// by controller or keyboard, even when `egui`'s directional `end_pass()` focus move
 /// does not report `r.gained_focus()` or the control starts outside the visible viewport.
 pub fn scroll_focused_into_view(ui: &Ui, r: &Response) {
+    nav::register(ui, r);
     if !focused(r) {
         return;
     }
@@ -144,11 +146,29 @@ pub fn scroll_focused_into_view(ui: &Ui, r: &Response) {
     }
 }
 
-/// The ring for a focused control. Automatically scrolls newly focused controls into
-/// view with generous bloom margin while navigating by controller or keyboard.
+/// The ring for a focused control. Automatically registers the control in spatial
+/// navigation and scrolls newly focused controls into view with generous bloom margin.
 pub fn ring(ui: &Ui, r: &Response, radius: f32) {
+    nav::register(ui, r);
+    ring_only(ui, r, radius);
+}
+
+/// Paints the focus ring without registering `r` in D-pad spatial navigation (for
+/// controls like window Minimize/Maximize/Close that should remain Tab/mouse-only).
+pub fn ring_only(ui: &Ui, r: &Response, radius: f32) {
     if focused(r) {
-        scroll_focused_into_view(ui, r);
+        if !r.sense.senses_click() {
+            fx::focus_ring(ui.painter(), r.rect, radius);
+            return;
+        }
+        let key = egui::Id::unique(LAST_SCROLLED_FOCUS_KEY);
+        let last = ui.ctx().data(|d| d.get_temp::<Option<egui::Id>>(key).flatten());
+        if last != Some(r.id) || r.gained_focus() {
+            ui.ctx().data_mut(|d| d.insert_temp(key, Some(r.id)));
+            let slack = (ui.clip_rect().height() - r.rect.height()).max(0.0);
+            let pad_y = (slack * 0.35).clamp(0.0, 56.0).max(18.0_f32.min(slack * 0.5));
+            ui.scroll_to_rect(r.rect.expand2(vec2(18.0, pad_y)), None);
+        }
         fx::focus_ring(ui.painter(), r.rect, radius);
     }
 }
@@ -475,11 +495,13 @@ pub fn stepper(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, lab
     let n = labels.len().max(1);
     let before = *index;
     let enabled = ui.is_enabled();
-    let (rect, mut resp) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
+    let id = ui.make_persistent_id(("stepper", &id_salt));
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover());
+    let mut resp = ui.interact(rect, id, Sense::click());
     if enabled {
         resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     }
-    let id = resp.id.with(id_salt);
+    nav::register_with(ui, &resp, NavFlags { locks_horizontal: true, locks_vertical: false });
     if resp.has_focus() {
         // Left / right change the value here instead of moving the focus.
         ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, EventFilter { horizontal_arrows: true, ..Default::default() }));
@@ -669,6 +691,7 @@ pub fn text_field(ui: &mut Ui, value: &mut String, hint: &str, width: f32, limit
         // Left/Right moves between adjacent fields instead of trapping focus in the caret.
         ui.memory_mut(|m| m.set_focus_lock_filter(r.id, EventFilter::default()));
     }
+    nav::register_with(ui, &r, NavFlags { locks_horizontal: !pad_mode(ui.ctx()), locks_vertical: false });
     scroll_focused_into_view(ui, &r);
     r
 }
@@ -733,7 +756,7 @@ pub fn setting<R>(ui: &mut Ui, title: &str, detail: &str, control: impl FnOnce(&
             }
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            out = Some(control(ui));
+            out = Some(ui.push_id(("setting", title), |ui| control(ui)).inner);
         });
     });
     out.unwrap()
@@ -804,7 +827,9 @@ pub fn chip(ui: &mut Ui, label: &str, count: Option<usize>, selected: bool) -> R
     let g = ui.painter().layout_no_wrap(label.to_string(), font, Color32::PLACEHOLDER);
     let cg = count.map(|n| ui.painter().layout_no_wrap(n.to_string(), theme::font(12.0), Color32::PLACEHOLDER));
     let w = g.size().x + 26.0 + cg.as_ref().map_or(0.0, |c| c.size().x + 8.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
+    let id = ui.make_persistent_id(("chip", label));
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
+    let resp = ui.interact(rect, id, Sense::click());
     let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
     let t = theme::anim(ui.ctx(), resp.id.with("sel"), selected);
     let hot = theme::anim(ui.ctx(), resp.id.with("hot"), enabled && (resp.hovered() || focused(&resp)));

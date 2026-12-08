@@ -161,6 +161,7 @@ impl App {
             .backdrop_color(Color32::from_black_alpha(185))
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
+                super::nav::scope_trapped(ui, "modal-update", |ui| {
                 let shell = ui.painter().add(egui::Shape::Noop);
                 let out = modal_frame.show(ui, |ui| {
                     ui.set_width(width);
@@ -260,6 +261,7 @@ impl App {
                 fx::spotlight(p, r, 18.0, pos2(r.center().x, r.top() + 2.0), r.width() * 0.6, ACCENT.gamma_multiply(0.12));
                 let top_hi = egui::Rect::from_min_size(r.min + vec2(18.0, 1.0), vec2((r.width() - 36.0).max(0.0), 1.0));
                 p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(28));
+                });
             });
 
         if !restarting && modal_resp.should_close() {
