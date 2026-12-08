@@ -721,17 +721,17 @@ impl SessionHost {
                     }
                 }
                 StudioAction::SetSync(mode) => {
+                    self.clear_auto_fps_cap("manual VSync change");
                     let on = mode.is_on();
                     self.sync_frames = on;
                     match mode {
-                        StudioSync::Full => {
+                        StudioSync::Full | StudioSync::Off => {
                             if self.fps_cap.sync_divisor() > 1 {
                                 self.fps_cap = crate::launch::FpsCap::Display;
                             }
                         }
                         StudioSync::Half => self.fps_cap = crate::launch::FpsCap::Divisor(2),
                         StudioSync::Third => self.fps_cap = crate::launch::FpsCap::Divisor(3),
-                        StudioSync::Off => {}
                     }
                     let interval = if on { self.fps_cap.sync_divisor() } else { 0 };
                     if let Some(c) = self.compositor.as_mut() {
@@ -739,7 +739,7 @@ impl SessionHost {
                     }
                     for (i, inst) in self.instances.iter().enumerate() {
                         inst.set_sync(on);
-                        inst.set_fps_cap(self.fps_cap, on, self.pane_refresh_hz(i));
+                        inst.set_fps_cap(self.effective_fps_cap_for(i), on, self.pane_refresh_hz(i));
                     }
                     let msg = match mode {
                         StudioSync::Full => "session: VSync set to full display refresh",

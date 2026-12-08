@@ -623,14 +623,13 @@ impl SessionHost {
                 let on = mode.is_on();
                 self.sync_frames = on;
                 match mode {
-                    StudioSync::Full => {
+                    StudioSync::Full | StudioSync::Off => {
                         if self.fps_cap.sync_divisor() > 1 {
                             self.fps_cap = crate::launch::FpsCap::Display;
                         }
                     }
                     StudioSync::Half => self.fps_cap = crate::launch::FpsCap::Divisor(2),
                     StudioSync::Third => self.fps_cap = crate::launch::FpsCap::Divisor(3),
-                    StudioSync::Off => {}
                 }
                 let interval = if on { self.fps_cap.sync_divisor() } else { 0 };
                 if let Some(c) = self.compositor.as_mut() {
