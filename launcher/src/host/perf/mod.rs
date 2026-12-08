@@ -911,6 +911,18 @@ mod tests {
         let parsed_xe = linux::parse_drm_fdinfo(xe).expect("intel xe fdinfo parsed");
         assert_eq!(parsed_xe.vram_bytes, 204800 * 1024);
         assert_eq!(parsed_xe.engine_ns, 50_000_000);
+
+        // Steam Deck APU (1 GiB carve-out + 7 GiB GTT) reports unified GPU memory.
+        let mib = 1024 * 1024u64;
+        assert_eq!(
+            linux::effective_amdgpu_vram_mib(978 * mib, 1024 * mib, Some(1800 * mib), Some(7168 * mib)),
+            (2778, 8192, true)
+        );
+        // Discrete GPU (8 GiB VRAM + 16 GiB GTT) keeps dedicated VRAM only.
+        assert_eq!(
+            linux::effective_amdgpu_vram_mib(6000 * mib, 8192 * mib, Some(2000 * mib), Some(16384 * mib)),
+            (6000, 8192, false)
+        );
     }
 
     #[test]

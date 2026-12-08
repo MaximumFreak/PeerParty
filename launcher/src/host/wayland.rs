@@ -67,6 +67,46 @@ pub fn fullscreen_physical_extent(
     (raw, false)
 }
 
+/// On low-power handhelds (e.g. SteamOS) with `wp_viewporter` available, caps oversized
+/// external-display Vulkan swapchains (such as 4K `3840x2160` TVs) to fit within
+/// `1920x1080` (aspect-preserving, even pixels). KWin's hardware DRM plane scaler upscales
+/// 1080p -> 4K at 0% GPU shader cost, slashing compositor swapchain VRAM and CAS fragment
+/// shading by 4x without triggering TV mode switches. Returns `(swap_extent, capped)`.
+pub fn handheld_swapchain_extent(phys: (u32, u32), has_viewport: bool, low_power: bool) -> ((u32, u32), bool) {
+    if !low_power || !has_viewport || phys.0 == 0 || phys.1 == 0 {
+        return (phys, false);
+    }
+    const MAX_W: u32 = 1920;
+    const MAX_H: u32 = 1080;
+    if u64::from(phys.0) * u64::from(phys.1) <= u64::from(MAX_W) * u64::from(MAX_H) {
+        return (phys, false);
+    }
+    let scale = (f64::from(MAX_W) / f64::from(phys.0)).min(f64::from(MAX_H) / f64::from(phys.1)).min(1.0);
+    let w = (((f64::from(phys.0) * scale).round() as u32) & !1).max(2).min(phys.0);
+    let h = (((f64::from(phys.1) * scale).round() as u32) & !1).max(2).min(phys.1);
+    ((w, h), (w, h) != phys)
+}
+
+/// Effective scale numerator (in 120ths) mapping Wayland surface-local logical coordinates
+/// into actual swapchain pixels. Matches `fallback_scale_120` normally, and automatically
+/// reflects a `wp_viewporter`-capped 1080p swapchain on a 4K output (`1.0x` = 120/120).
+pub fn swapchain_scale_120(swap_size: (u32, u32), logical_size: (u32, u32), fallback_scale_120: u32) -> u32 {
+    if swap_size.0 == 0 || logical_size.0 == 0 {
+        return fallback_scale_120.clamp(60, 480);
+    }
+    ((f64::from(swap_size.0) / f64::from(logical_size.0)) * 120.0).round().clamp(60.0, 480.0) as u32
+}
+
+/// Present-mode bucket for detecting when a `sync_interval` change requires recreating the
+/// Wayland Vulkan swapchain (`0` = unsynced, `1` = `MAILBOX` VSync, `>=2` = `FIFO` divisor).
+fn wayland_sync_bucket(sync_interval: u8) -> u8 {
+    match sync_interval {
+        0 => 0,
+        1 => 1,
+        _ => 2,
+    }
+}
+
 /// Pure update helper for the per-monitor Wayland keyboard focus bitmask.
 pub fn wayland_focus_mask_update(mask: u64, monitor: usize, entered: bool) -> u64 {
     let bit = 1u64 << monitor.min(63);
@@ -171,17 +211,16 @@ mod imp {
     use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
 
     use super::{
-        fullscreen_physical_extent, logical_to_physical_pos, physical_extent_for_fractional_scale, physical_to_logical_pos, select_target_output_index,
-        wayland_axis_to_wheel, wayland_button_to_mouse,
+        fullscreen_physical_extent, handheld_swapchain_extent, logical_to_physical_pos, physical_extent_for_fractional_scale, physical_to_logical_pos,
+        select_target_output_index, swapchain_scale_120, wayland_axis_to_wheel, wayland_button_to_mouse, wayland_sync_bucket,
     };
     use crate::backend::linux::display::{scale_to_dpi, wayland_fractional_scale};
     use crate::host::compositor::MonitorBounds;
     use crate::host::vkblit::{BlitPane, Blitter, OverlayPixels, PRESENT_SRC, Pfn, UNDEFINED, vkfn};
     use crate::host::x11::{
         ForwardedInput, OUT_OF_DATE, PresentInfo, SUBOPTIMAL, Shared, SwapFns, Want, WaylandWindowGuard, apply_pending_bounds_update,
-        demote_xwayland_game_windows, drop_swap, effective_overlay, lock, make_swap, push_forwarded, set_wayland_focus, should_detach_old_ring,
-        wayland_any_focused,
-        should_hide_x11_cursor, sync_swap_extent, vsync_divisor_interval,
+        demote_xwayland_game_windows, drop_swap, effective_overlay, lock, make_swap_for, present_mode_name, push_forwarded, set_wayland_focus,
+        should_detach_old_ring, should_hide_x11_cursor, sync_swap_extent, vsync_divisor_interval, wayland_any_focused,
     };
 
     #[repr(C)]
@@ -227,6 +266,9 @@ mod imp {
         configured: bool,
         pending_logical: Option<(u32, u32)>,
         logical_size: (u32, u32),
+        swap_size: (u32, u32),
+        has_viewport: bool,
+        low_power: bool,
         scale_120: u32,
         scale_changed: bool,
         size_changed: bool,
@@ -254,11 +296,16 @@ mod imp {
             (phys, log)
         }
 
-        fn resolve_physical_extent(&self) -> ((u32, u32), (u32, u32), bool) {
+        fn resolve_swapchain_extent(&self) -> ((u32, u32), (u32, u32), (u32, u32), bool, bool) {
             let raw = physical_extent_for_fractional_scale(self.logical_size.0, self.logical_size.1, self.scale_120);
             let (out_phys, out_log) = self.target_output_modes();
-            let (extent, snapped) = fullscreen_physical_extent(self.logical_size.0, self.logical_size.1, self.scale_120, out_phys, out_log);
-            (extent, raw, snapped)
+            let (phys, snapped) = fullscreen_physical_extent(self.logical_size.0, self.logical_size.1, self.scale_120, out_phys, out_log);
+            let (swap_ext, capped) = handheld_swapchain_extent(phys, self.has_viewport, self.low_power);
+            (swap_ext, phys, raw, snapped, capped)
+        }
+
+        fn effective_scale_120(&self) -> u32 {
+            swapchain_scale_120(self.swap_size, self.logical_size, self.scale_120)
         }
 
         fn sync_cursor_visibility(&mut self) {
@@ -510,8 +557,10 @@ mod imp {
                 if s120 != state.scale_120 {
                     state.scale_120 = s120;
                     state.scale_changed = true;
-                    state.shared.live_scale_120.store(s120, Ordering::Release);
-                    let dpi = scale_to_dpi(s120 as f32 / 120.0);
+                    let (next_swap, _, _, _, _) = state.resolve_swapchain_extent();
+                    let eff_s120 = swapchain_scale_120(next_swap, state.logical_size, s120);
+                    state.shared.live_scale_120.store(eff_s120, Ordering::Release);
+                    let dpi = scale_to_dpi(eff_s120 as f32 / 120.0);
                     let mut bnd = lock(&state.shared.bounds);
                     if bnd.dpi != dpi {
                         bnd.dpi = dpi;
@@ -602,7 +651,7 @@ mod imp {
             match event {
                 wl_pointer::Event::Enter { serial, surface_x, surface_y, .. } => {
                     state.pointer_enter_serial = Some(serial);
-                    let (cx, cy) = logical_to_physical_pos(surface_x, surface_y, state.scale_120);
+                    let (cx, cy) = logical_to_physical_pos(surface_x, surface_y, state.effective_scale_120());
                     state.pointer_pos_phys = (cx, cy);
                     state.last_ptr_phys = Some((cx, cy));
                     let bnd = *lock(&state.shared.bounds);
@@ -617,7 +666,7 @@ mod imp {
                 }
                 wl_pointer::Event::Motion { surface_x, surface_y, .. } => {
                     state.last_mouse_at = Instant::now();
-                    let (cx, cy) = logical_to_physical_pos(surface_x, surface_y, state.scale_120);
+                    let (cx, cy) = logical_to_physical_pos(surface_x, surface_y, state.effective_scale_120());
                     state.pointer_pos_phys = (cx, cy);
                     let (dx, dy) = match state.last_ptr_phys.replace((cx, cy)) {
                         Some((px, py)) => (cx.saturating_sub(px), cy.saturating_sub(py)),
@@ -746,6 +795,9 @@ mod imp {
             configured: false,
             pending_logical: None,
             logical_size: (target_bounds.width.max(1), target_bounds.height.max(1)),
+            swap_size: (0, 0),
+            has_viewport: false,
+            low_power: crate::steamos::is_steamos(),
             scale_120: init_scale_120,
             scale_changed: false,
             size_changed: false,
@@ -768,6 +820,7 @@ mod imp {
         let surface = compositor.create_surface(&qh, ());
         let frac_scale = state.frac_scale_mgr.as_ref().map(|m| m.get_fractional_scale(&surface, &qh, ()));
         let viewport = state.viewporter.as_ref().map(|v| v.get_viewport(&surface, &qh, ()));
+        state.has_viewport = viewport.is_some();
         let xdg_surf = wm_base.get_xdg_surface(&surface, &qh, ());
         let toplevel = xdg_surf.get_toplevel(&qh, ());
         toplevel.set_title(title.to_string());
@@ -812,13 +865,15 @@ mod imp {
         if let Some(vp) = &viewport {
             vp.set_destination(state.logical_size.0 as i32, state.logical_size.1 as i32);
         }
-        let (phys_size, raw_phys, snapped) = state.resolve_physical_extent();
-        shared.live_scale_120.store(state.scale_120, Ordering::Release);
+        let (swap_req, phys_size, raw_phys, snapped, capped) = state.resolve_swapchain_extent();
+        state.swap_size = swap_req;
+        let eff_scale_120 = state.effective_scale_120();
+        shared.live_scale_120.store(eff_scale_120, Ordering::Release);
         {
             let mut bnd = lock(&shared.bounds);
-            bnd.width = phys_size.0;
-            bnd.height = phys_size.1;
-            bnd.dpi = scale_to_dpi(state.scale_120 as f32 / 120.0);
+            bnd.width = swap_req.0;
+            bnd.height = swap_req.1;
+            bnd.dpi = scale_to_dpi(eff_scale_120 as f32 / 120.0);
         }
         let wl_display_ptr = conn.backend().display_ptr().cast::<c_void>();
         let wl_surface_ptr = surface.id().as_ptr().cast::<c_void>();
@@ -884,7 +939,7 @@ mod imp {
         };
         let mut cur_sync = shared.sync_interval.load(Ordering::Acquire);
         let mut cur_upscale = shared.upscale.load(Ordering::Acquire);
-        let mut swap = make_swap(&mut b, &f, vk_surface, phys_size, cur_sync, None);
+        let mut swap = make_swap_for(&mut b, &f, vk_surface, swap_req, cur_sync, None, true);
         if swap.is_none() {
             unsafe { (f.destroy_surface)(b.instance, vk_surface, 0) };
             drop(b);
@@ -893,13 +948,20 @@ mod imp {
         }
         shared.xid.store(wl_surface_ptr as u64, Ordering::Release);
         let _wl_guard = WaylandWindowGuard::register(monitor);
-        if let Some(s) = &swap {
+        let (actual_swap, mode_name, img_count) = if let Some(s) = &swap {
+            state.swap_size = s.size;
+            let eff_s120 = state.effective_scale_120();
+            shared.live_scale_120.store(eff_s120, Ordering::Release);
             let mut bnd = lock(&shared.bounds);
             bnd.width = s.size.0;
             bnd.height = s.size.1;
-        }
+            bnd.dpi = scale_to_dpi(eff_s120 as f32 / 120.0);
+            (s.size, present_mode_name(s.present_mode), s.images.len())
+        } else {
+            (swap_req, "NONE", 0)
+        };
         let open_msg = format!(
-            "wayland: mon {monitor} open logical={}x{} scale={:.3}x ({}/120) raw={}x{} -> phys={}x{} (snapped={snapped}, viewport={})",
+            "wayland: mon {monitor} open logical={}x{} scale={:.3}x ({}/120) raw={}x{} -> phys={}x{} swap={}x{} (snapped={snapped}, capped={capped}, mode={mode_name}, images={img_count}, viewport={})",
             state.logical_size.0,
             state.logical_size.1,
             state.scale_120 as f32 / 120.0,
@@ -908,6 +970,8 @@ mod imp {
             raw_phys.1,
             phys_size.0,
             phys_size.1,
+            actual_swap.0,
+            actual_swap.1,
             viewport.is_some()
         );
         eprintln!("peerparty: session: {open_msg}");
@@ -946,7 +1010,7 @@ mod imp {
                 state.pointer_pos_phys = (wx, wy);
                 state.last_ptr_phys = Some((wx, wy));
                 if let (Some(warp), Some(ptr), Some(serial)) = (&state.ptr_warp, &state.pointer, state.pointer_enter_serial) {
-                    let (lx, ly) = physical_to_logical_pos(wx, wy, state.scale_120);
+                    let (lx, ly) = physical_to_logical_pos(wx, wy, state.effective_scale_120());
                     warp.warp_pointer(&surface, ptr, lx, ly, serial);
                 }
             }
@@ -956,7 +1020,7 @@ mod imp {
             }
             state.sync_cursor_visibility();
             let want_sync = shared.sync_interval.load(Ordering::Acquire);
-            let sync_mode_changed = (want_sync == 0) != (cur_sync == 0);
+            let sync_mode_changed = wayland_sync_bucket(want_sync) != wayland_sync_bucket(cur_sync);
             cur_sync = want_sync;
             let want_upscale = shared.upscale.load(Ordering::Acquire);
             if want_upscale != cur_upscale {
@@ -969,10 +1033,22 @@ mod imp {
                 if let Some(vp) = &viewport {
                     vp.set_destination(state.logical_size.0 as i32, state.logical_size.1 as i32);
                 }
-                let (next_phys, raw_phys, snapped) = state.resolve_physical_extent();
-                if swap.as_ref().is_none_or(|s| s.size != next_phys) || sync_mode_changed {
+                let (next_swap, next_phys, raw_phys, snapped, capped) = state.resolve_swapchain_extent();
+                if swap.as_ref().is_none_or(|s| s.size != next_swap) || sync_mode_changed {
+                    b.wait();
+                    swap = make_swap_for(&mut b, &f, vk_surface, next_swap, cur_sync, swap.take(), true);
+                    let new_size = swap.as_ref().map_or(next_swap, |s| s.size);
+                    let mode_name = swap.as_ref().map_or("NONE", |s| present_mode_name(s.present_mode));
+                    let img_count = swap.as_ref().map_or(0, |s| s.images.len());
+                    state.swap_size = new_size;
+                    let eff_s120 = state.effective_scale_120();
+                    shared.live_scale_120.store(eff_s120, Ordering::Release);
+                    {
+                        let mut bnd = lock(&shared.bounds);
+                        bnd.dpi = scale_to_dpi(eff_s120 as f32 / 120.0);
+                    }
                     crate::launch::shell_note(&format!(
-                        "wayland: mon {monitor} resize logical={}x{} scale={:.3}x ({}/120) raw={}x{} -> phys={}x{} (snapped={snapped})",
+                        "wayland: mon {monitor} resize logical={}x{} scale={:.3}x ({}/120) raw={}x{} -> phys={}x{} swap={}x{} (snapped={snapped}, capped={capped}, mode={mode_name}, images={img_count})",
                         state.logical_size.0,
                         state.logical_size.1,
                         state.scale_120 as f32 / 120.0,
@@ -981,10 +1057,9 @@ mod imp {
                         raw_phys.1,
                         next_phys.0,
                         next_phys.1,
+                        new_size.0,
+                        new_size.1,
                     ));
-                    b.wait();
-                    swap = make_swap(&mut b, &f, vk_surface, next_phys, cur_sync, swap.take());
-                    let new_size = swap.as_ref().map_or(next_phys, |s| s.size);
                     sync_swap_extent(shared, new_size);
                     last_present = None;
                     dirty = true;
@@ -1104,7 +1179,7 @@ mod imp {
             if !fresh && !dirty {
                 let timeout_ms = if !any_visible_source {
                     200
-                } else if last_frame_at.elapsed() < Duration::from_millis(50) {
+                } else if last_frame_at.elapsed() < Duration::from_millis(120) {
                     2
                 } else {
                     12
@@ -1148,9 +1223,10 @@ mod imp {
             let mut index = 0u32;
             let r = unsafe { (f.acquire)(b.dev, swap_handle, 1_000_000_000, acq_sem, 0, &mut index) };
             if r == OUT_OF_DATE {
-                let (next_phys, _, _) = state.resolve_physical_extent();
-                swap = make_swap(&mut b, &f, vk_surface, next_phys, cur_sync, swap.take());
+                let (next_swap, _, _, _, _) = state.resolve_swapchain_extent();
+                swap = make_swap_for(&mut b, &f, vk_surface, next_swap, cur_sync, swap.take(), true);
                 if let Some(ns) = swap.as_ref() {
+                    state.swap_size = ns.size;
                     sync_swap_extent(shared, ns.size);
                 }
                 last_present = None;
@@ -1200,9 +1276,12 @@ mod imp {
             dirty = false;
             if r == OUT_OF_DATE || r == SUBOPTIMAL {
                 b.wait();
-                let (next_phys, _, _) = state.resolve_physical_extent();
-                swap = make_swap(&mut b, &f, vk_surface, next_phys, cur_sync, swap.take());
-                let resized = swap.as_ref().is_some_and(|ns| sync_swap_extent(shared, ns.size));
+                let (next_swap, _, _, _, _) = state.resolve_swapchain_extent();
+                swap = make_swap_for(&mut b, &f, vk_surface, next_swap, cur_sync, swap.take(), true);
+                let resized = swap.as_ref().is_some_and(|ns| {
+                    state.swap_size = ns.size;
+                    sync_swap_extent(shared, ns.size)
+                });
                 if r == OUT_OF_DATE || resized {
                     last_present = None;
                     dirty = true;
@@ -1278,6 +1357,16 @@ mod tests {
             fullscreen_physical_extent(640, 400, 120, Some((1280, 800)), Some((1280, 800))),
             ((640, 400), false)
         );
+
+        // Handheld wp_viewporter swapchain cap: 4K -> 1080p on SteamOS, untouched on desktop or <=1080p.
+        assert_eq!(handheld_swapchain_extent((3840, 2160), true, true), ((1920, 1080), true));
+        assert_eq!(handheld_swapchain_extent((2560, 1440), true, true), ((1920, 1080), true));
+        assert_eq!(handheld_swapchain_extent((1920, 1080), true, true), ((1920, 1080), false));
+        assert_eq!(handheld_swapchain_extent((1280, 800), true, true), ((1280, 800), false));
+        assert_eq!(handheld_swapchain_extent((3840, 2160), false, true), ((3840, 2160), false));
+        assert_eq!(handheld_swapchain_extent((3840, 2160), true, false), ((3840, 2160), false));
+        assert_eq!(swapchain_scale_120((1920, 1080), (1920, 1080), 240), 120);
+        assert_eq!(swapchain_scale_120((1280, 800), (948, 593), 162), 162);
 
         // Multi-monitor Wayland focus bitmask & effective focus decisions.
         let mut mask = 0u64;
