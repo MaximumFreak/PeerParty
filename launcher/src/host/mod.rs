@@ -354,6 +354,8 @@ struct NavState {
     session_keys: [bool; SESSION_KEYS.len()],
     /// When Home last went down on a controller a copy was given (`real_homes`).
     given_home_at: Option<Instant>,
+    /// Steam Deck Quick Access ("...") button held at the last tick (rising-edge latch).
+    qam_down: bool,
 }
 
 impl NavState {
@@ -368,6 +370,7 @@ impl NavState {
             diag_home: true,
             session_keys: [true; SESSION_KEYS.len()],
             given_home_at: None,
+            qam_down: false,
         }
     }
 }

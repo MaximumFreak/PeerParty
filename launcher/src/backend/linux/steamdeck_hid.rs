@@ -21,7 +21,9 @@
 
 #![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 
-use crate::host::pad::{BACK, DOWN, EAST, HOME, LB, LEFT, LSTICK, NORTH, RB, RIGHT, RSTICK, SOUTH, START, State, UP, WEST};
+use crate::host::pad::{
+    BACK, DOWN, EAST, HOME, LB, LEFT, LSTICK, NORTH, QUICK_ACCESS, RB, RIGHT, RSTICK, SOUTH, START, State, UP, WEST,
+};
 
 /// Valve Corporation USB Vendor ID.
 pub const VALVE_VID: u16 = 0x28de;
@@ -74,6 +76,8 @@ pub fn parse_deck_report(data: &[u8]) -> Option<State> {
 
     if b10 & (1 << 6) != 0 { buttons |= LSTICK; }
     if b11 & (1 << 2) != 0 { buttons |= RSTICK; }
+    // Byte 14 bit 2: Steam Deck Quick Access ("...") button (BTN_BASE in hid-steam.c).
+    if data[14] & (1 << 2) != 0 { buttons |= QUICK_ACCESS; }
 
     let lt_raw = u16::from_le_bytes([data[44], data[45]]);
     let rt_raw = u16::from_le_bytes([data[46], data[47]]);
@@ -457,6 +461,8 @@ mod tests {
         pkt[10] = 1 << 6;
         // Right stick click
         pkt[11] = 1 << 2;
+        // Quick Access ("...") button
+        pkt[14] = 1 << 2;
         // Triggers: LT = 32767 (full), RT = 16384 (~half)
         pkt[44..46].copy_from_slice(&32767u16.to_le_bytes());
         pkt[46..48].copy_from_slice(&16384u16.to_le_bytes());
@@ -467,7 +473,7 @@ mod tests {
         pkt[54..56].copy_from_slice(&(-16384i16).to_le_bytes());
 
         let s = parse_deck_report(&pkt).expect("valid 0x09 state");
-        assert_eq!(s.buttons, SOUTH | WEST | LB | RB | UP | BACK | HOME | START | LSTICK | RSTICK);
+        assert_eq!(s.buttons, SOUTH | WEST | LB | RB | UP | BACK | HOME | START | LSTICK | RSTICK | QUICK_ACCESS);
         assert!((s.lt - 1.0).abs() < 1e-4);
         assert!((s.rt - 0.5).abs() < 0.01);
         assert!((s.lx - 1.0).abs() < 1e-4);

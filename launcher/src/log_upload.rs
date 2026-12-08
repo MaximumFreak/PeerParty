@@ -31,8 +31,8 @@ const API: &str = "https://api.github.com";
 const GIST_HOST: &str = "https://gist.github.com";
 const BUILD_SHA: &str = env!("PEERPARTY_BUILD_SHA");
 
-const MAX_FILES: usize = 5;
-const MAX_FILE_BYTES: usize = 512 * 1024;
+const MAX_FILES: usize = 12;
+const MAX_FILE_BYTES: usize = 384 * 1024;
 const MAX_TOTAL_BYTES: usize = 1536 * 1024;
 const MAX_RESPONSE_BYTES: usize = 128 * 1024;
 // GitHub's POST /gists response echoes every uploaded file's JSON-escaped content.

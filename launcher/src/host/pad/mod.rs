@@ -78,6 +78,8 @@ pub const RIGHT: u32 = 1 << 12;
 /// The stick clicks (L3 / R3).
 pub const LSTICK: u32 = 1 << 13;
 pub const RSTICK: u32 = 1 << 14;
+/// Steam Deck Quick Access ("...") button (Desktop Mode overlay trigger; never forwarded to games).
+pub const QUICK_ACCESS: u32 = 1 << 15;
 /// Digital trigger bits for UI page-jump navigation (`Pads::triggers`).
 pub const TRIG_LT: u8 = 1 << 0;
 pub const TRIG_RT: u8 = 1 << 1;
