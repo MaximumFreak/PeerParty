@@ -903,10 +903,11 @@ fn suggested_lower_scale(copies: &[CopyPerf], current_scale: u8, first_step: u8)
 }
 
 const AUTO_PACE_TIERS: [u16; 3] = [60, 45, 30];
-const AUTO_PACE_DOWN_HOLD: Duration = Duration::from_secs(3);
+const AUTO_PACE_DOWN_HOLD: Duration = Duration::from_secs(5);
 const AUTO_PACE_UP_HOLD: Duration = Duration::from_secs(8);
 const AUTO_PACE_UP_BACKOFF: Duration = Duration::from_secs(30);
-const AUTO_PACE_COOLDOWN: Duration = Duration::from_secs(4);
+const AUTO_PACE_COOLDOWN: Duration = Duration::from_secs(8);
+const AUTO_PACE_SETTLE: Duration = Duration::from_secs(5);
 const AUTO_PACE_GPU_HIGH: f32 = 92.0;
 const AUTO_PACE_GPU_SAT: f32 = 95.0;
 const AUTO_PACE_GPU_LOW: f32 = 72.0;
@@ -921,12 +922,13 @@ pub struct AutoPaceChange {
 /// Closed-loop fair-share FPS pacer for low-power handheld APUs.
 ///
 /// When 2+ copies compete for a saturated GPU (`>= 92%` busy) and experience starvation,
-/// severe 1%-low frametime stutter, or sustained sub-50 FPS GPU saturation (`>= 95%`),
-/// this steps all copies onto a shared headroom-preserving tier (`[60, 45, 30]`) after
-/// `AUTO_PACE_DOWN_HOLD` so the faster copy yields GPU budget and drains render-queue
-/// latency. When GPU headroom returns (`<= 72%` busy with all copies meeting the cap and
-/// stable 1% lows) for `AUTO_PACE_UP_HOLD` (or `AUTO_PACE_UP_BACKOFF` when retrying a tier
-/// that recently stepped down), it steps back up and releases to `None`.
+/// sustained frametime stutter (low 1% lows backed by elevated MAD jitter), or sustained
+/// sub-50 FPS GPU saturation (`>= 95%`), this steps all copies onto a shared
+/// headroom-preserving tier (`[60, 45, 30]`) after `AUTO_PACE_DOWN_HOLD` so the faster
+/// copy yields GPU budget and drains render-queue latency. When GPU headroom returns
+/// (`<= 72%` busy with all copies meeting the cap and stable pacing) for
+/// `AUTO_PACE_UP_HOLD` (or `AUTO_PACE_UP_BACKOFF` when retrying a tier that recently
+/// stepped down), it steps back up and releases to `None`.
 #[derive(Debug, Default)]
 pub struct AutoFairPacer {
     active_cap: Option<u16>,
@@ -934,23 +936,39 @@ pub struct AutoFairPacer {
     pressure_since: Option<Instant>,
     headroom_since: Option<Instant>,
     last_change: Option<Instant>,
+    settle_until: Option<Instant>,
 }
 
 impl AutoFairPacer {
-    /// Clears both active cap and hysteresis timers (used on manual FPS/VSync changes).
+    /// Clears both active cap and hysteresis timers.
     pub fn reset(&mut self) {
         self.active_cap = None;
         self.last_failed_tier = None;
         self.pressure_since = None;
         self.headroom_since = None;
         self.last_change = None;
+        self.settle_until = None;
     }
 
-    /// Clears only the hysteresis hold timers while keeping any active cap steady (e.g.
-    /// while the Full Menu is open or a copy is on a loading screen).
+    /// Clears active cap and timers and enforces a short settle grace period so manual
+    /// FPS/VSync changes don't immediately re-trigger on stale transition frames.
+    pub fn reset_with_settle(&mut self, now: Instant) {
+        self.reset();
+        self.settle_until = Some(now + AUTO_PACE_SETTLE);
+    }
+
+    /// Clears only the hysteresis hold timers while keeping any active cap steady.
     pub fn pause(&mut self) {
         self.pressure_since = None;
         self.headroom_since = None;
+    }
+
+    /// Clears hysteresis timers and holds off new evaluations for `AUTO_PACE_SETTLE`
+    /// after `now` (used while the Full Menu is open or right as the pacer arms so
+    /// transition frames flush from the 120-frame window before counting).
+    pub fn pause_until_settled(&mut self, now: Instant) {
+        self.pause();
+        self.settle_until = Some(now + AUTO_PACE_SETTLE);
     }
 
     /// Evaluates the latest telemetry sample at `now`. Returns `Some(AutoPaceChange)` only
@@ -968,9 +986,14 @@ impl AutoFairPacer {
             return None;
         };
         if active.len() < 2 {
+            self.pause_until_settled(now);
+            return None;
+        }
+        if self.settle_until.is_some_and(|until| now < until) {
             self.pause();
             return None;
         }
+        self.settle_until = None;
         if self.last_change.is_some_and(|t| now.saturating_duration_since(t) < AUTO_PACE_COOLDOWN) {
             self.pause();
             return None;
@@ -985,12 +1008,11 @@ impl AutoFairPacer {
             lo_fps = lo_fps.min(c.fps);
             hi_fps = hi_fps.max(c.fps);
             sum_fps += c.fps;
-            if c.fps >= 15.0 && c.fps_1pct_low >= 1.0 && c.fps_1pct_low < c.fps * 0.72 {
+            if copy_stuttering(c, c.fps, 0.65) {
                 stuttering = true;
             }
             if let Some(cap) = self.active_cap
-                && c.fps_1pct_low >= 1.0
-                && c.fps_1pct_low < f32::from(cap) * 0.72
+                && copy_stuttering(c, f32::from(cap), 0.62)
             {
                 low_stutter_at_cap = true;
             }
@@ -1055,7 +1077,7 @@ impl AutoFairPacer {
 
         let stable_lows = active
             .iter()
-            .all(|c| self.active_cap.is_none_or(|cap| c.fps_1pct_low < 1.0 || c.fps_1pct_low >= f32::from(cap) * 0.75));
+            .all(|c| self.active_cap.is_none_or(|cap| !copy_stuttering(c, f32::from(cap), 0.72)));
         let has_headroom = self
             .active_cap
             .is_some_and(|cap| gpu <= AUTO_PACE_GPU_LOW && lo_fps >= f32::from(cap) * 0.90 && stable_lows);
@@ -1102,18 +1124,36 @@ impl AutoFairPacer {
     }
 }
 
+/// Detects sustained frametime stutter rather than isolated 1-2 frame GC/shader hitches.
+/// When live hook MAD jitter (`pacing_jitter_ms`) is available, requires both a low 1%-low
+/// ratio and elevated window-wide jitter so a smooth lock with a single 35 ms hitch holds steady.
+fn copy_stuttering(c: &CopyPerf, ref_fps: f32, ratio: f32) -> bool {
+    if c.fps < 15.0 || c.fps_1pct_low < 1.0 || c.fps_1pct_low >= ref_fps * ratio {
+        return false;
+    }
+    let has_ring_jitter = c.pacing_jitter_ms > 0.0
+        || matches!(c.capture, CaptureKind::PixelCopy | CaptureKind::GpuShared);
+    if has_ring_jitter {
+        let min_jitter = (c.frame_ms * 0.18).max(3.0);
+        c.pacing_jitter_ms >= min_jitter
+    } else {
+        true
+    }
+}
+
 fn next_down_cap(current: Option<u16>, lo_fps: f32, avg_fps: f32, hi_fps: f32) -> u16 {
     match current {
         None => {
             // Choose the highest clean tier that gives real GPU headroom below the faster
-            // copy (`< hi_fps * 0.92`) and stays achievable by the slower copy.
-            let sustain = lo_fps.min(avg_fps * 0.90);
+            // copy (`< hi_fps * 0.95`) and stays achievable by the slower copy (trying 60 FPS
+            // first when copies are near 54-60+ FPS instead of skipping straight to 45 FPS).
+            let sustain = lo_fps.min(avg_fps * 0.95);
             AUTO_PACE_TIERS
                 .iter()
                 .copied()
                 .find(|&tier| {
                     let t = f32::from(tier);
-                    t <= sustain * 1.05 && t < hi_fps * 0.92
+                    t <= sustain * 1.12 && t < hi_fps * 0.95
                 })
                 .unwrap_or(*AUTO_PACE_TIERS.last().unwrap())
         }
@@ -1399,19 +1439,19 @@ mod tests {
         let mut p2 = mk_copy(1, 47.0, 25.0, CaptureKind::PixelCopy);
         p2.monitor_hz = 60;
 
-        // Transient spikes (< 3 s) must not engage.
+        // Transient spikes (< 5 s) must not engage.
         assert_eq!(pacer.update(&[p1.clone(), p2.clone()], Some(100.0), t0), None);
-        assert_eq!(pacer.update(&[p1.clone(), p2.clone()], Some(100.0), t0 + Duration::from_secs(2)), None);
-        // Sustained 3 s starvation engages 30 FPS fair-share lock.
-        let ch = pacer.update(&[p1.clone(), p2.clone()], Some(100.0), t0 + Duration::from_secs(3)).expect("engaged");
+        assert_eq!(pacer.update(&[p1.clone(), p2.clone()], Some(100.0), t0 + Duration::from_secs(4)), None);
+        // Sustained 5 s starvation engages 30 FPS fair-share lock.
+        let ch = pacer.update(&[p1.clone(), p2.clone()], Some(100.0), t0 + Duration::from_secs(5)).expect("engaged");
         assert_eq!(ch.cap, Some(30));
         assert_eq!(pacer.active_cap, Some(30));
 
         // Already at floor (30 FPS): continued pressure does not spam changes.
-        assert_eq!(pacer.update(&[p1.clone(), p2.clone()], Some(96.0), t0 + Duration::from_secs(12)), None);
+        assert_eq!(pacer.update(&[p1.clone(), p2.clone()], Some(96.0), t0 + Duration::from_secs(20)), None);
 
         // Sustained GPU headroom at 30/30 FPS steps back up 30 -> 45 -> 60 -> None.
-        let mut t = t0 + Duration::from_secs(13);
+        let mut t = t0 + Duration::from_secs(21);
         let p1_30 = mk_copy(0, 30.0, 20.0, CaptureKind::PixelCopy);
         let p2_30 = mk_copy(1, 30.0, 20.0, CaptureKind::PixelCopy);
         assert_eq!(pacer.update(&[p1_30.clone(), p2_30.clone()], Some(65.0), t), None);
@@ -1419,11 +1459,11 @@ mod tests {
         t += Duration::from_secs(8);
         assert_eq!(pacer.update(&[p1_30, p2_30], Some(65.0), t), Some(AutoPaceChange { cap: Some(45), reason: "headroom" }));
 
-        // Cooldown holds steady for 4 s, then 8 s of headroom at 45/45 steps up to 60.
+        // Cooldown holds steady for 8 s, then 8 s of headroom at 45/45 steps up to 60.
         let p1_45 = mk_copy(0, 45.0, 20.0, CaptureKind::PixelCopy);
         let p2_45 = mk_copy(1, 45.0, 20.0, CaptureKind::PixelCopy);
-        assert_eq!(pacer.update(&[p1_45.clone(), p2_45.clone()], Some(60.0), t + Duration::from_secs(2)), None);
-        t += Duration::from_secs(5);
+        assert_eq!(pacer.update(&[p1_45.clone(), p2_45.clone()], Some(60.0), t + Duration::from_secs(5)), None);
+        t += Duration::from_secs(9);
         assert_eq!(pacer.update(&[p1_45.clone(), p2_45.clone()], Some(60.0), t), None);
         t += Duration::from_secs(8);
         assert_eq!(pacer.update(&[p1_45, p2_45], Some(60.0), t), Some(AutoPaceChange { cap: Some(60), reason: "headroom" }));
@@ -1431,7 +1471,7 @@ mod tests {
         // Sustained headroom at 60/60 releases back to None (uncapped Display).
         let p1_60 = mk_copy(0, 60.0, 20.0, CaptureKind::PixelCopy);
         let p2_60 = mk_copy(1, 60.0, 20.0, CaptureKind::PixelCopy);
-        t += Duration::from_secs(5);
+        t += Duration::from_secs(9);
         assert_eq!(pacer.update(&[p1_60.clone(), p2_60.clone()], Some(55.0), t), None);
         t += Duration::from_secs(8);
         assert_eq!(pacer.update(&[p1_60, p2_60], Some(55.0), t), Some(AutoPaceChange { cap: None, reason: "headroom" }));
@@ -1449,18 +1489,19 @@ mod tests {
         let mut p2 = mk_copy(1, 60.0, 20.0, CaptureKind::PixelCopy);
         p2.monitor_hz = 60;
         assert_eq!(pacer.update(&[p1.clone(), p2.clone()], Some(96.0), t0), None);
-        assert_eq!(pacer.update(&[p1, p2], Some(96.0), t0 + Duration::from_secs(5)), None);
+        assert_eq!(pacer.update(&[p1, p2], Some(96.0), t0 + Duration::from_secs(6)), None);
         assert_eq!(pacer.active_cap, None);
 
-        // Bottlenecked mixed-refresh with 1%-low stutter (44 FPS / 25 low @ 90 Hz vs
-        // 35 FPS @ 60 Hz, 99% GPU) must NOT be masked by monitor_hz ratios and locks 30 FPS.
+        // Bottlenecked mixed-refresh with real 1%-low + MAD jitter stutter (44 FPS / 25 low /
+        // 6.0 ms jitter @ 90 Hz vs 35 FPS @ 60 Hz, 99% GPU) locks 30 FPS after 5 s.
         let mut b1 = mk_copy(0, 44.0, 35.0, CaptureKind::PixelCopy);
         b1.monitor_hz = 90;
         b1.fps_1pct_low = 25.0;
+        b1.pacing_jitter_ms = 6.0;
         let mut b2 = mk_copy(1, 35.0, 35.0, CaptureKind::PixelCopy);
         b2.monitor_hz = 60;
         assert_eq!(pacer.update(&[b1.clone(), b2.clone()], Some(99.0), t0 + Duration::from_secs(10)), None);
-        let ch = pacer.update(&[b1, b2], Some(99.0), t0 + Duration::from_secs(13)).expect("stutter engaged");
+        let ch = pacer.update(&[b1, b2], Some(99.0), t0 + Duration::from_secs(15)).expect("stutter engaged");
         assert_eq!(ch, AutoPaceChange { cap: Some(30), reason: "starvation+stutter" });
 
         // Reset and test moderate bottleneck (58 vs 48 FPS -> locks 45 FPS), then solo release.
@@ -1471,26 +1512,67 @@ mod tests {
         s2.monitor_hz = 60;
         assert_eq!(pacer.update(&[s1.clone(), s2.clone()], Some(97.0), t0 + Duration::from_secs(20)), None);
         assert_eq!(
-            pacer.update(&[s1.clone(), s2.clone()], Some(97.0), t0 + Duration::from_secs(23)),
+            pacer.update(&[s1.clone(), s2.clone()], Some(97.0), t0 + Duration::from_secs(25)),
             Some(AutoPaceChange { cap: Some(45), reason: "starvation" })
         );
 
-        // Once locked at 45 FPS and both copies hold a smooth 45/45 FPS, high GPU alone
-        // must NOT trigger gpu_sat_low_fps (`lo_fps < 50`) to force a drop to 30 FPS.
+        // Once locked at 45 FPS and both copies hold 45/45 FPS, isolated 1-2 frame GC hitches
+        // (low 1% low = 28 FPS, low MAD jitter = 0.9 ms) and high GPU alone must NOT drop to 30 FPS.
         let mut h1 = mk_copy(0, 45.0, 25.0, CaptureKind::PixelCopy);
         h1.monitor_hz = 90;
+        h1.fps_1pct_low = 28.0;
+        h1.pacing_jitter_ms = 0.9;
         let mut h2 = mk_copy(1, 45.0, 25.0, CaptureKind::PixelCopy);
         h2.monitor_hz = 60;
-        assert_eq!(pacer.update(&[h1.clone(), h2.clone()], Some(97.0), t0 + Duration::from_secs(28)), None);
-        assert_eq!(pacer.update(&[h1, h2], Some(97.0), t0 + Duration::from_secs(33)), None);
+        h2.fps_1pct_low = 30.0;
+        h2.pacing_jitter_ms = 0.8;
+        assert_eq!(pacer.update(&[h1.clone(), h2.clone()], Some(98.0), t0 + Duration::from_secs(34)), None);
+        assert_eq!(pacer.update(&[h1, h2], Some(98.0), t0 + Duration::from_secs(41)), None);
         assert_eq!(pacer.active_cap, Some(45));
 
         // P2 exits -> immediately releases back to uncapped solo play.
         s2.gone = true;
         assert_eq!(
-            pacer.update(&[s1, s2], Some(97.0), t0 + Duration::from_secs(34)),
+            pacer.update(&[s1, s2], Some(97.0), t0 + Duration::from_secs(42)),
             Some(AutoPaceChange { cap: None, reason: "solo" })
         );
         assert_eq!(pacer.active_cap, None);
+    }
+
+    #[test]
+    fn auto_fair_pacer_settles_after_pause_and_tries_60_before_45() {
+        let mut pacer = AutoFairPacer::default();
+        let t0 = Instant::now();
+
+        let mut c1 = mk_copy(0, 58.0, 30.0, CaptureKind::PixelCopy);
+        c1.monitor_hz = 90;
+        c1.fps_1pct_low = 28.0;
+        c1.pacing_jitter_ms = 5.5;
+        let mut c2 = mk_copy(1, 68.0, 30.0, CaptureKind::PixelCopy);
+        c2.monitor_hz = 60;
+        c2.fps_1pct_low = 35.0;
+        c2.pacing_jitter_ms = 5.0;
+
+        // Pause when closing menu holds off for AUTO_PACE_SETTLE (5 s) before counting.
+        pacer.pause_until_settled(t0);
+        assert_eq!(pacer.update(&[c1.clone(), c2.clone()], Some(99.0), t0 + Duration::from_secs(4)), None);
+        assert_eq!(pacer.update(&[c1.clone(), c2.clone()], Some(99.0), t0 + Duration::from_secs(5)), None);
+        assert_eq!(pacer.update(&[c1.clone(), c2.clone()], Some(99.0), t0 + Duration::from_secs(9)), None);
+        // After 5 s settle + 5 s hold, 58/68 FPS tries 60 FPS first (never skipping to 45 FPS).
+        let ch = pacer.update(&[c1, c2], Some(99.0), t0 + Duration::from_secs(10)).expect("engaged at 60");
+        assert_eq!(ch, AutoPaceChange { cap: Some(60), reason: "stutter" });
+
+        // Once settled at 60/60 FPS, isolated GC hitches with low MAD jitter hold steady at 60 FPS.
+        let mut g1 = mk_copy(0, 60.0, 25.0, CaptureKind::PixelCopy);
+        g1.monitor_hz = 90;
+        g1.fps_1pct_low = 23.0;
+        g1.pacing_jitter_ms = 0.9;
+        let mut g2 = mk_copy(1, 60.0, 25.0, CaptureKind::PixelCopy);
+        g2.monitor_hz = 60;
+        g2.fps_1pct_low = 32.0;
+        g2.pacing_jitter_ms = 0.8;
+        assert_eq!(pacer.update(&[g1.clone(), g2.clone()], Some(98.0), t0 + Duration::from_secs(19)), None);
+        assert_eq!(pacer.update(&[g1, g2], Some(98.0), t0 + Duration::from_secs(26)), None);
+        assert_eq!(pacer.active_cap, Some(60));
     }
 }

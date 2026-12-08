@@ -268,7 +268,17 @@ impl InstanceConn {
         let h = ring.header();
         let has_pace = ring.pace_event_name().is_some();
         let (us, div) = match cap {
-            crate::launch::FpsCap::Display => (0u32, 1u8),
+            crate::launch::FpsCap::Display => {
+                if sync && !has_pace {
+                    // Platforms without a cross-process VBlank pace event (Linux/Wine)
+                    // pace Full VSync to the hosting monitor's refresh rate so occluded
+                    // XWayland windows on secondary outputs never run uncapped into MAILBOX.
+                    let hz = monitor_hz.clamp(30, 360);
+                    (1_000_000 / hz, 1)
+                } else {
+                    (0u32, 1u8)
+                }
+            }
             crate::launch::FpsCap::Divisor(d) => {
                 let d = d.clamp(2, 3);
                 if sync && has_pace {
@@ -562,6 +572,14 @@ mod tests {
             assert_eq!(ring.header().pace_us(), 1_000_000 * 2 / 360, "high Hz clamps to 360");
 
             inst.set_fps_cap(crate::launch::FpsCap::Display, true, 90);
+            assert_eq!(ring.header().pace_us(), 1_000_000 / 90);
+            assert_eq!(ring.header().sync_divisor(), 1);
+
+            inst.set_fps_cap(crate::launch::FpsCap::Display, true, 60);
+            assert_eq!(ring.header().pace_us(), 1_000_000 / 60);
+            assert_eq!(ring.header().sync_divisor(), 1);
+
+            inst.set_fps_cap(crate::launch::FpsCap::Display, false, 60);
             assert_eq!(ring.header().pace_us(), 0);
             assert_eq!(ring.header().sync_divisor(), 1);
         }

@@ -1130,6 +1130,19 @@
             host.compositor.as_mut().unwrap().set_layout(LayoutPreset::Slots(vec![s0, s1, s2]));
             host.sync_all_fps_caps();
             assert_eq!(r0.header().pace_us(), 1_000_000 * 2 / 60, "Pane 0 moved to 60 Hz TV");
+
+            // Full VSync (`Display`) paces each copy to its hosting monitor's refresh rate,
+            // while VSync Off clears `pace_us` to uncapped (0).
+            host.fps_cap = crate::launch::FpsCap::Display;
+            host.sync_frames = true;
+            host.sync_all_fps_caps();
+            assert_eq!(r0.header().pace_us(), 1_000_000 / 60, "Full VSync paces Pane 0 on 60 Hz TV");
+            assert_eq!(r1.header().pace_us(), 1_000_000 / 60, "Full VSync paces Pane 1 on 60 Hz TV");
+
+            host.sync_frames = false;
+            host.sync_all_fps_caps();
+            assert_eq!(r0.header().pace_us(), 0, "VSync Off leaves Pane 0 uncapped");
+            assert_eq!(r1.header().pace_us(), 0, "VSync Off leaves Pane 1 uncapped");
         }
         #[cfg(windows)]
         {

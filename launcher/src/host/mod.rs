@@ -828,7 +828,7 @@ impl SessionHost {
         if let Some(prev) = self.auto_fps_cap.take() {
             crate::launch::shell_note(&format!("perf: handheld auto-pace {prev} FPS -> off ({reason})"));
         }
-        self.auto_pacer.reset();
+        self.auto_pacer.reset_with_settle(Instant::now());
     }
 
     /// Re-applies the active FPS cap / VSync divisor to every running copy using its

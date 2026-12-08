@@ -748,11 +748,12 @@ impl SessionHost {
         // Pause hysteresis timers while the Full Menu is open so menu stalls never trigger
         // an immediate cap change upon closing.
         if self.shell_ui.is_visible() {
-            self.auto_pacer.pause();
+            self.auto_pacer.pause_until_settled(now);
             return;
         }
         if !self.auto_pace_logged {
             self.auto_pace_logged = true;
+            self.auto_pacer.pause_until_settled(now);
             let boosted = if !self.priority_boost {
                 let n = perf::apply_priority_boost_live(&self.instances, true);
                 if n > 0 {
@@ -779,7 +780,16 @@ impl SessionHost {
             .copies
             .iter()
             .filter(|c| !c.gone)
-            .map(|c| format!("P{}={:.0}fps(low={:.0})@{}Hz", c.index + 1, c.fps, c.fps_1pct_low, c.monitor_hz))
+            .map(|c| {
+                format!(
+                    "P{}={:.0}fps(low={:.0},jit={:.1}ms)@{}Hz",
+                    c.index + 1,
+                    c.fps,
+                    c.fps_1pct_low,
+                    c.pacing_jitter_ms,
+                    c.monitor_hz
+                )
+            })
             .collect();
         let fmt_cap = |cap: Option<u16>| cap.map_or_else(|| "off".to_string(), |f| format!("{f} FPS"));
         crate::launch::shell_note(&format!(
