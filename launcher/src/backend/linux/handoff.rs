@@ -59,6 +59,7 @@ pub const APPLIANCE_SUPPRESSED_UNITS: &[&str] = &[
     "plasma-ksplash.service",
     "plasma-kscreen-osd.service",
     "plasma-xdg-desktop-portal-kde.service",
+    STEAM_AUTOSTART_UNIT,
 ];
 /// Plasma user targets that pull in `peerparty-handoff.service` as soon as KWin is up.
 pub const APPLIANCE_TARGET_WANTS: &[&str] = &[
@@ -194,8 +195,11 @@ pub fn game_requires_steam_client(
 }
 
 /// Extra systemd user units suppressed in tmpfs for this handoff tier.
-pub fn extra_suppressed_units(requires_steam_client: bool) -> &'static [&'static str] {
-    if requires_steam_client { &[] } else { &[STEAM_AUTOSTART_UNIT] }
+/// `STEAM_AUTOSTART_UNIT` is always suppressed in `APPLIANCE_SUPPRESSED_UNITS` so KDE
+/// autostart never opens a visible Steam window in the background; when a game requires
+/// Steam, PeerParty starts `steam -silent -nochatui -nofriendsui` directly instead.
+pub fn extra_suppressed_units(_requires_steam_client: bool) -> &'static [&'static str] {
+    &[]
 }
 
 /// Atomically writes a short-lived `HandoffExec` payload for Steam `rungameid` handoff.
@@ -1105,9 +1109,11 @@ fn try_launch_via_steam_rungameid(args: &[String], rt_dir: Option<&Path>) -> Opt
 
     let uri = format!("steam://rungameid/{rungameid}");
 
-    // Wait briefly if app-steam@autostart.service is still spinning up.
-    // - Cold start (Steam not running after 1.5s): launch `steam -silent <uri>` ONCE so
-    //   Steam boots minimized to tray and executes the shortcut once login completes.
+    // `app-steam@autostart.service` is suppressed in tmpfs so KDE never opens a visible
+    // Steam window.
+    // - Cold start (Steam not running): launch `steam -silent -nochatui -nofriendsui <uri>`
+    //   ONCE immediately so Steam boots minimized to tray and runs the shortcut once login
+    //   completes.
     // - Already running: wait up to 6s for Steam's IPC pipe (`steam.pipe`) to exist, then
     //   invoke `steam -ifrunning <uri>` ONCE. Never loop `-ifrunning` while Steam is still
     //   logging in: Steam queues every write to `steam.pipe` and fires "Game already
@@ -1115,15 +1121,14 @@ fn try_launch_via_steam_rungameid(args: &[String], rt_dir: Option<&Path>) -> Opt
     let mut launched_steam = false;
     #[cfg(target_os = "linux")]
     {
-        let wait_steam = Instant::now();
-        while !super::steamdeck_hid::is_steam_client_running() && wait_steam.elapsed() < Duration::from_millis(1500) {
-            std::thread::sleep(Duration::from_millis(150));
-        }
         let running = super::steamdeck_hid::is_steam_client_running();
         if !running {
-            handoff_log(&format!("handoff: Steam not running after {}ms; starting `{} -silent {uri}`", wait_steam.elapsed().as_millis(), steam_bin.display()));
+            handoff_log(&format!(
+                "handoff: Steam not running; starting `{} -silent -nochatui -nofriendsui {uri}`",
+                steam_bin.display()
+            ));
             match Command::new(&steam_bin)
-                .args(["-silent", &uri])
+                .args(["-silent", "-nochatui", "-nofriendsui", &uri])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -1174,14 +1179,20 @@ fn try_launch_via_steam_rungameid(args: &[String], rt_dir: Option<&Path>) -> Opt
     };
 
     // Cold-starting Desktop Steam (`steam -silent <uri>`) typically takes 8-12s to finish
-    // login and launch PeerParty; wait up to 20s without re-sending the URI.
+    // login and launch PeerParty; wait up to 20s without re-sending the URI, and iconify
+    // any Steam X11 splash/main window that tries to map behind the loading curtain.
     let wait_start = Instant::now();
+    let mut last_minimize = wait_start;
     let timeout = Duration::from_secs(20);
     let mut launched_pid: Option<u32> = None;
     while wait_start.elapsed() < timeout {
         if let Some(pid) = read_pid() {
             launched_pid = Some(pid);
             break;
+        }
+        if last_minimize.elapsed() >= Duration::from_millis(500) {
+            last_minimize = Instant::now();
+            crate::host::minimize_steam_windows();
         }
         std::thread::sleep(Duration::from_millis(120));
     }
@@ -1774,8 +1785,9 @@ mod tests {
             false,
             &["--split-screen".into(), "/games/local.exe".into()]
         ));
+        assert!(APPLIANCE_SUPPRESSED_UNITS.contains(&STEAM_AUTOSTART_UNIT));
         assert!(extra_suppressed_units(true).is_empty());
-        assert_eq!(extra_suppressed_units(false), &[STEAM_AUTOSTART_UNIT]);
+        assert!(extra_suppressed_units(false).is_empty());
 
         // Older tickets without `requires_steam_client` deserialize safely to `true`.
         let legacy = r#"{"version":1,"created_unix":100,"ttl_secs":180,"game_name":"Test","args":["/g.exe"],"connectors":[{"name":"DP-1","width":1920,"height":1080},{"name":"eDP-1","width":1280,"height":800}],"return_to_gaming_mode":true}"#;

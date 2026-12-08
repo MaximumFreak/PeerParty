@@ -58,6 +58,7 @@ struct X {
     map: unsafe extern "C" fn(*mut Display, Window) -> c_int,
     raise_window: Option<unsafe extern "C" fn(*mut Display, Window) -> c_int>,
     lower_window: Option<unsafe extern "C" fn(*mut Display, Window) -> c_int>,
+    iconify_window: Option<unsafe extern "C" fn(*mut Display, Window, c_int) -> c_int>,
     set_input_focus: Option<unsafe extern "C" fn(*mut Display, Window, c_int, c_ulong) -> c_int>,
     get_window_attributes: Option<unsafe extern "C" fn(*mut Display, Window, *mut XWindowAttributes) -> c_int>,
     flush: unsafe extern "C" fn(*mut Display) -> c_int,
@@ -157,6 +158,8 @@ impl X {
         let raise_window = (!raise_p.is_null()).then(|| unsafe { std::mem::transmute(raise_p) });
         let lower_p = unsafe { libc::dlsym(lib.0, c"XLowerWindow".as_ptr()) };
         let lower_window = (!lower_p.is_null()).then(|| unsafe { std::mem::transmute(lower_p) });
+        let iconify_p = unsafe { libc::dlsym(lib.0, c"XIconifyWindow".as_ptr()) };
+        let iconify_window = (!iconify_p.is_null()).then(|| unsafe { std::mem::transmute(iconify_p) });
         let set_focus_p = unsafe { libc::dlsym(lib.0, c"XSetInputFocus".as_ptr()) };
         let set_input_focus = (!set_focus_p.is_null()).then(|| unsafe { std::mem::transmute(set_focus_p) });
         let attrs_p = unsafe { libc::dlsym(lib.0, c"XGetWindowAttributes".as_ptr()) };
@@ -180,6 +183,7 @@ impl X {
             map: f!(c"XMapWindow"),
             raise_window,
             lower_window,
+            iconify_window,
             set_input_focus,
             get_window_attributes,
             flush: f!(c"XFlush"),
@@ -1213,6 +1217,82 @@ pub(super) fn demote_xwayland_game_windows() -> usize {
     }
     unsafe { (x.close)(dpy) };
     demoted
+}
+
+/// Iconifies and lowers any viewable Steam X11 windows during an automated SteamOS
+/// appliance handoff so Steam's login/splash/library window never pops up over the
+/// loading curtain or Monitor 0.
+pub(crate) fn minimize_steam_windows() -> usize {
+    if std::env::var_os("DISPLAY").is_none_or(|v| v.is_empty()) {
+        return 0;
+    }
+    let Some(x) = X::load() else {
+        return 0;
+    };
+    ensure_nonfatal_x11_errors(&x);
+    let (Some(query_tree), Some(xfree)) = (x.query_tree, x.xfree) else {
+        return 0;
+    };
+    let dpy = unsafe { (x.open)(std::ptr::null()) };
+    if dpy.is_null() {
+        return 0;
+    }
+    let screen = unsafe { (x.default_screen)(dpy) };
+    let root_win = unsafe { (x.root)(dpy, screen) };
+    let a = |name: &CStr| unsafe { (x.intern)(dpy, name.as_ptr(), 0) };
+    let net_wm_pid = a(c"_NET_WM_PID");
+    let net_wm_state = a(c"_NET_WM_STATE");
+    let below = a(c"_NET_WM_STATE_BELOW");
+    let skip_taskbar = a(c"_NET_WM_STATE_SKIP_TASKBAR");
+    let mut root: Window = 0;
+    let mut parent: Window = 0;
+    let mut children: *mut Window = std::ptr::null_mut();
+    let mut nchildren: c_uint = 0;
+    let mut minimized = 0usize;
+    if unsafe { query_tree(dpy, root_win, &mut root, &mut parent, &mut children, &mut nchildren) } != 0 {
+        let slice = if children.is_null() {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(children, nchildren as usize) }
+        };
+        for &child in slice {
+            if child == 0 || is_peer_xid(child) {
+                continue;
+            }
+            let Some(pid) = window_net_wm_pid(&x, dpy, child, net_wm_pid) else {
+                continue;
+            };
+            if !is_steam_process(pid) {
+                continue;
+            }
+            let mut attrs: XWindowAttributes = unsafe { std::mem::zeroed() };
+            let viewable = x.get_window_attributes.is_some_and(|f| unsafe { f(dpy, child, &mut attrs) != 0 })
+                && attrs.map_state == IS_VIEWABLE
+                && attrs.width > 1
+                && attrs.height > 1;
+            if !viewable {
+                continue;
+            }
+            if net_wm_state != 0 && below != 0 && skip_taskbar != 0 {
+                send_ewmh_client_message(&x, dpy, root_win, child, net_wm_state, [1, below as c_long, skip_taskbar as c_long, 1, 0]);
+            }
+            if let Some(lower) = x.lower_window {
+                unsafe { lower(dpy, child) };
+            }
+            if let Some(iconify) = x.iconify_window {
+                unsafe { iconify(dpy, child, screen) };
+            }
+            minimized += 1;
+        }
+        if !children.is_null() {
+            unsafe { xfree(children.cast()) };
+        }
+    }
+    if minimized > 0 {
+        unsafe { (x.flush)(dpy) };
+    }
+    unsafe { (x.close)(dpy) };
+    minimized
 }
 
 /// Whether replacing `old` with `new` should clear `FLAG_COMPOSITOR_LIVE` and stop reading
