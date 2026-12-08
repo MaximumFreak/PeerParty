@@ -1480,26 +1480,37 @@
         let perf = PerfSnapshot::default();
         let mut t = 1.0;
 
-        // Land initial panel-first focus inside Players panel.
+        // Land initial panel-first focus inside Players panel (P1's Zoom button in Local Players).
         for _ in 0..2 {
             let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, t, StudioPad::default(), &info, &view, &perf, true, 0, true);
             if let Some((_, mut td)) = layer { td.clear(); }
             t += 0.05;
         }
-        let initial = shell.ctx.memory(|m| m.focused());
-        assert!(initial.is_some(), "Players panel should receive initial focus");
+        let below_alerts = shell.ctx.memory(|m| m.focused());
+        assert!(below_alerts.is_some(), "Players panel should receive initial focus");
 
-        // Pressing Up at the top of the Players panel must stay trapped (never jump to the top bar).
+        // Step Up to the top of the Players panel (Close Session), then verify pressing Up
+        // once more stays trapped and never escapes into the top bar.
         let up = StudioPad { connected: true, buttons: crate::host::pad::UP, ..StudioPad::default() };
+        for _ in 0..4 {
+            let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, t, up, &info, &view, &perf, true, 0, true);
+            if let Some((_, mut td)) = layer { td.clear(); }
+            t += 0.05;
+            let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, t, StudioPad::default(), &info, &view, &perf, true, 0, true);
+            if let Some((_, mut td)) = layer { td.clear(); }
+            t += 0.05;
+        }
+        let top_btn = shell.ctx.memory(|m| m.focused());
+        assert!(top_btn.is_some() && top_btn != below_alerts, "Up should reach header controls at top of Players panel");
         let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, t, up, &info, &view, &perf, true, 0, true);
         if let Some((_, mut td)) = layer { td.clear(); }
         t += 0.05;
         let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, t, StudioPad::default(), &info, &view, &perf, true, 0, true);
         if let Some((_, mut td)) = layer { td.clear(); }
         t += 0.05;
-        assert_eq!(shell.ctx.memory(|m| m.focused()), initial, "Up at top of Players panel must not escape into top bar");
+        assert_eq!(shell.ctx.memory(|m| m.focused()), top_btn, "Up at top of Players panel must not escape into top bar");
 
-        // Step Down onto a control inside Local Players, then suddenly surface a Firewall alert + Game Bar tip above it.
+        // Step Down back into Local Players, then suddenly surface a Firewall alert + Game Bar tip above it.
         let down = StudioPad { connected: true, buttons: crate::host::pad::DOWN, ..StudioPad::default() };
         let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, t, down, &info, &view, &perf, true, 0, true);
         if let Some((_, mut td)) = layer { td.clear(); }
@@ -1507,8 +1518,8 @@
         let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, t, StudioPad::default(), &info, &view, &perf, true, 0, true);
         if let Some((_, mut td)) = layer { td.clear(); }
         t += 0.05;
-        let below_alerts = shell.ctx.memory(|m| m.focused());
-        assert!(below_alerts.is_some() && below_alerts != initial, "Down should move into Local Players controls");
+        let in_local_players = shell.ctx.memory(|m| m.focused());
+        assert!(in_local_players.is_some() && in_local_players != top_btn, "Down should move into Local Players controls");
 
         shell.gamebar_tip = true;
         view.firewall = Some(crate::host::ui::Firewall {
@@ -1520,7 +1531,73 @@
         if let Some((_, mut td)) = layer { td.clear(); }
         assert_eq!(
             shell.ctx.memory(|m| m.focused()),
-            below_alerts,
+            in_local_players,
             "suddenly appearing alerts above must not shift or steal D-pad focus"
         );
+    }
+
+    #[test]
+    fn launching_focuses_stage_pane_and_enters_on_confirm() {
+        let _input_guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut shell = ShellUi::new(false);
+        let slots = peerparty_protocol::session::LayoutPreset::Horizontal.to_slots(2);
+        shell.open_launching(slots, StudioSync::Full, false, (1280, 800), 1.0, 1.0, None, 0, false);
+        let info = StudioInfo {
+            screen: (1280, 800),
+            monitor_count: 1,
+            players: vec![],
+            keyboard: Some(0),
+            zoomed: None,
+            sync: StudioSync::Full,
+            pictures: vec![None, None],
+        };
+        let view = ShellSessionView {
+            game_name: "Launch Focus Test".into(),
+            player_count: 2,
+            total_players: 2,
+            monitor_count: 1,
+            players: vec![
+                ShellPlayerRow { index: 0, name: "P1".into(), gone: false, visual_state: PaneVisualState::Starting, muted: false, zoomed: false, monitor: 0, input_label: String::new(), has_pad: false, pad_pressed: false },
+                ShellPlayerRow { index: 1, name: "P2".into(), gone: false, visual_state: PaneVisualState::Waiting, muted: false, zoomed: false, monitor: 0, input_label: String::new(), has_pad: false, pad_pressed: false },
+            ],
+            ..Default::default()
+        };
+        let perf = PerfSnapshot::default();
+        let mut t = 1.0;
+
+        // Initial focus during split-screen launch lands on the stage pane window.
+        for _ in 0..2 {
+            let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, t, StudioPad::default(), &info, &view, &perf, true, 0, true);
+            if let Some((_, mut td)) = layer { td.clear(); }
+            t += 0.05;
+        }
+        let stage_id = shell.ctx.memory(|m| m.focused());
+        assert!(stage_id.is_some(), "Stage pane window should receive initial focus while starting");
+
+        // Pressing Right bridges into the Players panel, and Left returns to the stage pane window.
+        let right = StudioPad { connected: true, buttons: crate::host::pad::RIGHT, ..StudioPad::default() };
+        let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, t, right, &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer { td.clear(); }
+        t += 0.05;
+        let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, t, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer { td.clear(); }
+        t += 0.05;
+        let panel_id = shell.ctx.memory(|m| m.focused());
+        assert!(panel_id.is_some() && panel_id != stage_id, "Right from stage pane should move focus into Players panel");
+
+        let left = StudioPad { connected: true, buttons: crate::host::pad::LEFT, ..StudioPad::default() };
+        let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, t, left, &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer { td.clear(); }
+        t += 0.05;
+        let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, t, StudioPad::default(), &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer { td.clear(); }
+        t += 0.05;
+        assert_eq!(shell.ctx.memory(|m| m.focused()), stage_id, "Left from Players panel should return focus to stage pane");
+
+        // Pressing South (A) while focused on the stage pane enters the game immediately.
+        let south = StudioPad { connected: true, buttons: crate::host::pad::SOUTH, ..StudioPad::default() };
+        let (actions, layer, _) = shell.tick((1280, 800), 1.0, 1.0, t, south, &info, &view, &perf, true, 0, true);
+        if let Some((_, mut td)) = layer { td.clear(); }
+        assert!(actions.iter().any(|a| matches!(a, ShellAction::Resume)), "Confirming focused stage pane should enter the session");
+        assert!(!shell.opening, "Shell should begin closing when entering from focused stage pane");
     }

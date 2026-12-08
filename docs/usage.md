@@ -897,8 +897,8 @@ into **Layout**): summoning the UI during a split-screen session smoothly zooms 
 games out into a framed **Live Stage** without resizing the running games, revealing one
 top tab bar shared with the main window (`LB` / `RB` or click):
 
-- **Session**: local players (mute, zoom), pending invites, LAN / online peers, voice
-  mute, and **Close Session**. Click the Live Stage (or press `Esc` / `B` / **▶ Resume**)
+- **Session**: local players (mute, zoom), pending invites, LAN / online peers, and
+  **Close Session**. Click the Live Stage (or press `Esc` / `B` / **▶ Resume**)
   to zoom smoothly back into fullscreen.
 - **Layout** (live Layout Studio inside the hero stage): drag dividers/corners to resize,
   drag panes to swap, **Scale** (`Fit`/`Crop`/`Stretch`), **Ratio** (`Auto`/`16:9`/`16:10`/

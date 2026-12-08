@@ -114,10 +114,41 @@ impl ShellUi {
                         clipped.galley(card.center() - gal.size() * 0.5, gal, col.gamma_multiply(ease));
                     }
                 }
-                let outer_glow = ACCENT.gamma_multiply(0.18 * ease);
-                let border_col = ACCENT.gamma_multiply(0.62 * ease);
-                bg_painter.rect_stroke(sr.expand(4.0), CornerRadius::same(13), Stroke::new(3.0, outer_glow), StrokeKind::Outside);
-                bg_painter.rect_stroke(sr.expand(1.5), CornerRadius::same(10), Stroke::new(1.8, border_col), StrokeKind::Outside);
+                let mut stage_focused = false;
+                let mut stage_hovered = false;
+                let mut stage_activated = false;
+                if self.tab == ShellTab::Players && !view.closing && ease >= 0.25 && sr.width() > 60.0 && sr.height() > 40.0 {
+                    egui::Area::new(egui::Id::unique("shell-stage-enter"))
+                        .order(egui::Order::Background)
+                        .fade_in(false)
+                        .interactable(self.opening)
+                        .fixed_pos(sr.min)
+                        .show(ui.ctx(), |ui| {
+                            ui.set_min_size(sr.size());
+                            ui.set_max_size(sr.size());
+                            crate::ui::nav::scope_trapped(ui, "shell-stage", |ui| {
+                                let (_, resp) = ui.allocate_exact_size(sr.size(), egui::Sense::click());
+                                crate::ui::nav::register(ui, &resp);
+                                if self.auto_zoom_pending {
+                                    take_panel_focus(&resp, &mut self.focus_panel, false);
+                                }
+                                stage_focused = widgets::is_focused(&resp);
+                                stage_hovered = resp.hovered();
+                                stage_activated = resp.clicked();
+                            });
+                        });
+                    crate::ui::nav::bridge_horizontal(ui.ctx(), "shell-stage", ("shell-panel", ShellTab::Players as u8));
+                }
+                if stage_focused {
+                    crate::ui::fx::focus_ring(&bg_painter, sr, 9.0);
+                } else {
+                    let outer_glow = ACCENT.gamma_multiply(0.18 * ease);
+                    let border_col = ACCENT.gamma_multiply(0.62 * ease);
+                    bg_painter.rect_stroke(sr.expand(4.0), CornerRadius::same(13), Stroke::new(3.0, outer_glow), StrokeKind::Outside);
+                    bg_painter.rect_stroke(sr.expand(1.5), CornerRadius::same(10), Stroke::new(1.8, border_col), StrokeKind::Outside);
+                }
+                let pointer_free = !ui.ctx().is_pointer_over_egui() || stage_hovered;
+                let mut hovered_mon_pill = false;
                 if !view.closing && self.tab != ShellTab::Layout && sr.width() > 180.0 {
                     if view.monitor_count > 1 {
                         // Paint monitor pills above the dimmed Inputs pane overlay so they stay
@@ -135,8 +166,9 @@ impl ShellUi {
                             let lbl = format!("M{}", m + 1);
                             let gal = mon_painter.layout_no_wrap(lbl, theme::strong(11.0), if active_m { Color32::WHITE } else { TEXT2 });
                             let mr = Rect::from_min_size(pos2(mx, my), gal.size() + vec2(14.0, 8.0));
-                            let hov_m = mr.contains(cursor) && self.pointer_visible && !egui::Popup::is_any_open(ui.ctx()) && !ui.ctx().is_pointer_over_egui();
+                            let hov_m = mr.contains(cursor) && self.pointer_visible && !egui::Popup::is_any_open(ui.ctx()) && pointer_free;
                             if hov_m {
+                                hovered_mon_pill = true;
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                             }
                             let hot = theme::anim(ui.ctx(), egui::Id::unique(("stage-mon-pill", m)), hov_m);
@@ -182,13 +214,14 @@ impl ShellUi {
                         && !hovered_perf_osd
                         && sr.contains(cursor)
                         && self.pointer_visible
+                        && !hovered_mon_pill
                         && !clicked_mon_pill
                         && !egui::Popup::is_any_open(ui.ctx())
-                        && !ui.ctx().is_pointer_over_egui();
+                        && pointer_free;
                     if hovered_stage {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
-                    let resume_t = theme::anim(ui.ctx(), egui::Id::unique("stage-resume-pill"), hovered_stage && !self.auto_zoom_pending);
+                    let resume_t = theme::anim(ui.ctx(), egui::Id::unique("stage-resume-pill"), (hovered_stage || stage_focused) && !self.auto_zoom_pending);
                     if self.auto_zoom_pending && self.tab == ShellTab::Players {
                         let target = view.total_players.max(view.player_count).max(1);
                         let live = perf.copies.iter().filter(|c| !c.gone && c.fps >= 0.5).count();
@@ -209,7 +242,14 @@ impl ShellUi {
                         bg_painter.rect_filled(pr, 10.0, pill_bg);
                         let top_hi = Rect::from_min_size(pr.min + vec2(10.0, 1.0), vec2((pr.width() - 20.0).max(0.0), 1.0));
                         bg_painter.rect_filled(top_hi, 0.5, Color32::from_white_alpha((26.0 * ease) as u8));
-                        bg_painter.rect_stroke(pr, 10.0, Stroke::new(1.2, if self.ready_since.is_some() { GOOD } else { ACCENT }), StrokeKind::Inside);
+                        let pill_stroke = if self.ready_since.is_some() {
+                            GOOD
+                        } else if stage_focused {
+                            ACCENT_HI
+                        } else {
+                            ACCENT
+                        };
+                        bg_painter.rect_stroke(pr, 10.0, Stroke::new(if stage_focused { 1.6 } else { 1.2 }, pill_stroke), StrokeKind::Inside);
                         bg_painter.galley(pr.center() - gal.size() * 0.5, gal, TEXT);
                         if let Some(since) = self.ready_since {
                             let pct = (since.elapsed().as_secs_f32() / AUTO_ZOOM_READY_HOLD_SECS).clamp(0.0, 1.0);
@@ -246,12 +286,16 @@ impl ShellUi {
                         bg_painter.rect_filled(pr, 10.0, pill_bg);
                         let top_hi = Rect::from_min_size(pr.min + vec2(10.0, 1.0), vec2((pr.width() - 20.0).max(0.0), 1.0));
                         bg_painter.rect_filled(top_hi, 0.5, Color32::from_white_alpha((28.0 * a) as u8));
-                        bg_painter.rect_stroke(pr, 10.0, Stroke::new(1.2, ACCENT.gamma_multiply(a)), StrokeKind::Inside);
+                        let stroke_col = if stage_focused { ACCENT_HI } else { ACCENT };
+                        bg_painter.rect_stroke(pr, 10.0, Stroke::new(if stage_focused { 1.6 } else { 1.2 }, stroke_col.gamma_multiply(a)), StrokeKind::Inside);
                         bg_painter.galley(pr.center() - gal.size() * 0.5, gal, text_col);
                         if pressed_now && hovered_stage {
                             *ask_close_shell = true;
                         }
                     }
+                }
+                if stage_activated && !released_now && !clicked_mon_pill && !egui::Popup::is_any_open(ui.ctx()) {
+                    *ask_close_shell = true;
                 }
             }
         }

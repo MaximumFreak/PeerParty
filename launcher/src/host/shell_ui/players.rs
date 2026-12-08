@@ -36,23 +36,31 @@ impl ShellUi {
         }
         let active_copy = self.active_copy;
         let game = view.copy_state(active_copy);
-        let active_mic_muted = if !view.copies.is_empty() { !game.mic_on } else { view.voice_muted };
 
-        // 1. Header: title, live lobby / room / game subtitle, Voice mic toggle, and Close Session.
+        // 1. Header: title, live lobby / room / game subtitle, and Close Session.
         ui.push_id("players-header", |ui| {
         widgets::action_row(
             ui,
             |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 self.confirm_close_btn_id = None;
+                let has_urgent = self.gamebar_tip || view.firewall.is_some() || !view.invites.is_empty();
+                let no_live_players = !view.players.iter().any(|p| !p.gone);
                 ui.push_id("players-close-btn", |ui| {
                 if view.closing {
-                    if shell_chrome::danger_button(ui, t!("shell.force_close"), true) {
+                    let fr = shell_chrome::danger_button_resp(ui, t!("shell.force_close"), true);
+                    if !has_urgent && no_live_players {
+                        take_panel_focus(&fr, &mut self.focus_panel, true);
+                    }
+                    if fr.clicked() {
                         actions.push(ShellAction::CloseSession);
                     }
                 } else {
                     let lbl = if self.confirm_close { t!("shell.confirm_close_all") } else { t!("shell.close_session") };
                     let r = shell_chrome::danger_button_resp(ui, lbl, self.confirm_close);
+                    if !has_urgent && no_live_players && !self.confirm_close {
+                        take_panel_focus(&r, &mut self.focus_panel, true);
+                    }
                     if self.confirm_close {
                         self.confirm_close_btn_id = Some(r.id);
                         if self.last_nav_was_pad && widgets::is_focused(&r) {
@@ -81,16 +89,6 @@ impl ShellUi {
                         });
                     }
                 }
-                });
-                ui.push_id("players-voice-btn", |ui| {
-                    let vr = shell_chrome::pill_button_resp(ui, if active_mic_muted { t!("shell.voice_muted") } else { t!("shell.voice_live") }, !active_mic_muted);
-                    let has_urgent = self.gamebar_tip || view.firewall.is_some() || !view.invites.is_empty();
-                    if !has_urgent {
-                        take_panel_focus(&vr, &mut self.focus_panel, true);
-                    }
-                    if vr.clicked() {
-                        actions.push(ShellAction::ToggleVoiceMute(active_copy));
-                    }
                 });
             },
             |ui| {
