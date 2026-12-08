@@ -100,15 +100,6 @@ pub enum StudioSync {
 }
 
 impl StudioSync {
-    /// Next mode when clicking the VSync pill or pressing Back (`Full -> Half -> Off -> Full`).
-    pub fn next(self) -> StudioSync {
-        match self {
-            StudioSync::Full => StudioSync::Half,
-            StudioSync::Half | StudioSync::Third => StudioSync::Off,
-            StudioSync::Off => StudioSync::Full,
-        }
-    }
-
     pub fn is_on(self) -> bool {
         !matches!(self, StudioSync::Off)
     }

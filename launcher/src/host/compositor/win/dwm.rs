@@ -376,6 +376,7 @@ impl HostWindow {
                 fit: PaneFit::Fit,
                 z: 0,
                 rotation: 0,
+                aspect: VirtualAspect::MatchPane,
                 src_size: (0, 0),
                 adopted_at: Instant::now(),
                 grace_retried: false,

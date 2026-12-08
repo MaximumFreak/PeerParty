@@ -158,7 +158,19 @@ impl LayoutStudio {
                     } else if fire & pad::RIGHT != 0 {
                         self.select_dir(1, 0, mon_count);
                     } else if fire & pad::UP != 0 {
-                        if !self.select_dir(0, -1, mon_count) {
+                        let has_above = selected.is_some_and(|cur| {
+                            let cur_mon = slot_monitor(&self.slots[cur], mon_count);
+                            let c = self.slots[cur].rect;
+                            let cy = f32::from(c.y) + f32::from(c.h) * 0.5;
+                            self.slots.iter().enumerate().any(|(i, s)| {
+                                i != cur
+                                    && slot_monitor(s, mon_count) == cur_mon
+                                    && (f32::from(s.rect.y) + f32::from(s.rect.h) * 0.5) < cy - 10.0
+                            })
+                        });
+                        if has_above {
+                            self.select_dir(0, -1, mon_count);
+                        } else {
                             let items = self.toolbar_items(info);
                             if !items.is_empty() {
                                 let count = self.slots.len();
