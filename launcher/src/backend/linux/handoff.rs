@@ -1063,11 +1063,22 @@ fn proc_live_start_time(pid: u32) -> Option<u64> {
     PathBuf::from(format!("/proc/{pid}")).exists().then_some(1)
 }
 
+#[cfg(target_os = "linux")]
+fn steam_ipc_pipe_ready() -> bool {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return true;
+    };
+    home.join(".steam/steam.pipe").exists() || home.join(".local/share/Steam/steam.pipe").exists()
+}
+
 /// Attempts to launch a Steam-store handoff session through Steam's Non-Steam PeerParty
-/// shortcut (`steam -ifrunning steam://rungameid/<id>`) so Steam Input automatically switches
+/// shortcut (`steam -silent steam://rungameid/<id>` on cold start or `steam -ifrunning
+/// steam://rungameid/<id>` when already running) so Steam Input automatically switches
 /// the Steam Deck controller from Desktop Config into Gamepad Action Set without manual
-/// Hold-Menu toggling. Returns `Some(true)` once the Steam-launched session finishes, or
-/// `None` if unavailable/timed out so the caller falls back cleanly to direct launch.
+/// Hold-Menu toggling. Sends the URI strictly once so Steam never queues duplicates that
+/// trigger a focus-stealing "Game already running" modal on Monitor 0. Returns `Some(true)`
+/// once the Steam-launched session finishes, or `None` if unavailable/timed out so the
+/// caller falls back cleanly to direct launch.
 #[cfg(unix)]
 fn try_launch_via_steam_rungameid(args: &[String], rt_dir: Option<&Path>) -> Option<bool> {
     use std::process::{Command, Stdio};
@@ -1075,36 +1086,6 @@ fn try_launch_via_steam_rungameid(args: &[String], rt_dir: Option<&Path>) -> Opt
 
     let rungameid = crate::steamos::ensure_peerparty_gamepad_shortcut()?;
     let steam_bin = find_executable("steam")?;
-
-    // Wait briefly if app-steam@autostart.service is still spinning up; if Steam has not
-    // appeared after 1.5s, launch `steam -silent` (minimized to tray, no focus-stealing
-    // popup window) and wait up to 8s total so `steam://rungameid/` can engage Gamepad mode.
-    #[cfg(target_os = "linux")]
-    {
-        let wait_steam = Instant::now();
-        let mut spawned_silent = false;
-        while !super::steamdeck_hid::is_steam_client_running() && wait_steam.elapsed() < Duration::from_secs(8) {
-            if !spawned_silent && wait_steam.elapsed() >= Duration::from_millis(1500) {
-                spawned_silent = true;
-                handoff_log("handoff: Steam not yet running after 1500ms; starting `steam -silent`");
-                let _ = Command::new(&steam_bin)
-                    .arg("-silent")
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn();
-            }
-            std::thread::sleep(Duration::from_millis(150));
-        }
-        let running = super::steamdeck_hid::is_steam_client_running();
-        handoff_log(&format!(
-            "handoff: steam client readiness running={running} spawned_silent={spawned_silent} (waited {}ms)",
-            wait_steam.elapsed().as_millis()
-        ));
-        if !running {
-            return None;
-        }
-    }
 
     let exec_path = crate::platform::data_dir().join(HANDOFF_EXEC_FILENAME);
     let pid_path = rt_dir
@@ -1123,8 +1104,53 @@ fn try_launch_via_steam_rungameid(args: &[String], rt_dir: Option<&Path>) -> Opt
     }
 
     let uri = format!("steam://rungameid/{rungameid}");
-    let invoke_steam = |attempt: u8| -> bool {
-        handoff_log(&format!("handoff: invoking {} -ifrunning {uri} (attempt {attempt})", steam_bin.display()));
+
+    // Wait briefly if app-steam@autostart.service is still spinning up.
+    // - Cold start (Steam not running after 1.5s): launch `steam -silent <uri>` ONCE so
+    //   Steam boots minimized to tray and executes the shortcut once login completes.
+    // - Already running: wait up to 6s for Steam's IPC pipe (`steam.pipe`) to exist, then
+    //   invoke `steam -ifrunning <uri>` ONCE. Never loop `-ifrunning` while Steam is still
+    //   logging in: Steam queues every write to `steam.pipe` and fires "Game already
+    //   running" popups that steal focus and raise Steam over Monitor 0.
+    let mut launched_steam = false;
+    #[cfg(target_os = "linux")]
+    {
+        let wait_steam = Instant::now();
+        while !super::steamdeck_hid::is_steam_client_running() && wait_steam.elapsed() < Duration::from_millis(1500) {
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        let running = super::steamdeck_hid::is_steam_client_running();
+        if !running {
+            handoff_log(&format!("handoff: Steam not running after {}ms; starting `{} -silent {uri}`", wait_steam.elapsed().as_millis(), steam_bin.display()));
+            match Command::new(&steam_bin)
+                .args(["-silent", &uri])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                Ok(_) => launched_steam = true,
+                Err(e) => {
+                    handoff_log(&format!("handoff: failed spawning steam -silent: {e}"));
+                    let _ = fs::remove_file(&exec_path);
+                    return None;
+                }
+            }
+        } else {
+            let pipe_wait = Instant::now();
+            while !steam_ipc_pipe_ready() && pipe_wait.elapsed() < Duration::from_secs(6) {
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            handoff_log(&format!(
+                "handoff: Steam already running (pipe_ready={}, waited {}ms); invoking {} -ifrunning {uri}",
+                steam_ipc_pipe_ready(),
+                pipe_wait.elapsed().as_millis(),
+                steam_bin.display()
+            ));
+        }
+    }
+
+    if !launched_steam {
         match Command::new(&steam_bin)
             .args(["-ifrunning", &uri])
             .stdin(Stdio::null())
@@ -1132,16 +1158,13 @@ fn try_launch_via_steam_rungameid(args: &[String], rt_dir: Option<&Path>) -> Opt
             .stderr(Stdio::null())
             .spawn()
         {
-            Ok(_) => true,
+            Ok(_) => {}
             Err(e) => {
                 handoff_log(&format!("handoff: failed spawning steam -ifrunning: {e}"));
-                false
+                let _ = fs::remove_file(&exec_path);
+                return None;
             }
         }
-    };
-    if !invoke_steam(1) {
-        let _ = fs::remove_file(&exec_path);
-        return None;
     }
 
     let read_pid = || -> Option<u32> {
@@ -1150,23 +1173,15 @@ fn try_launch_via_steam_rungameid(args: &[String], rt_dir: Option<&Path>) -> Opt
         (pid > 1).then_some(pid)
     };
 
-    // Cold-starting Desktop Steam (`steam -silent`) can take 5-12s before its IPC pipe
-    // accepts `steam://rungameid/` URIs. Re-send every 3s while `handoff-exec.json` is
-    // still unclaimed (up to 15s total) so automatic Gamepad mode engages reliably.
+    // Cold-starting Desktop Steam (`steam -silent <uri>`) typically takes 8-12s to finish
+    // login and launch PeerParty; wait up to 20s without re-sending the URI.
     let wait_start = Instant::now();
-    let timeout = Duration::from_secs(15);
-    let mut last_invoke = wait_start;
-    let mut attempt: u8 = 1;
+    let timeout = Duration::from_secs(20);
     let mut launched_pid: Option<u32> = None;
     while wait_start.elapsed() < timeout {
         if let Some(pid) = read_pid() {
             launched_pid = Some(pid);
             break;
-        }
-        if last_invoke.elapsed() >= Duration::from_secs(3) && exec_path.is_file() {
-            attempt = attempt.saturating_add(1);
-            last_invoke = Instant::now();
-            let _ = invoke_steam(attempt);
         }
         std::thread::sleep(Duration::from_millis(120));
     }
