@@ -12,14 +12,88 @@
 
 #![cfg_attr(not(unix), allow(dead_code))]
 
-/// Compact XRGB8888 buffer size scaled via `wp_viewporter` across every fullscreen output.
-pub const CURTAIN_W: u32 = 320;
-pub const CURTAIN_H: u32 = 180;
+/// HD XRGB8888 buffer size scaled via `wp_viewporter` across every fullscreen output.
+pub const CURTAIN_W: u32 = 1280;
+pub const CURTAIN_H: u32 = 720;
 
-/// Renders PeerParty's dark OLED-friendly backdrop (deep slate-navy `#0c0e14` with a soft
-/// central indigo/cyan radial glow and subtle twin-ring emblem) into little-endian
+/// Minimal 5x7 uppercase bitmap font used for the native Wayland loading curtain so it
+/// renders crisp branded typography with zero external font dependencies.
+fn glyph_5x7(ch: char) -> [u8; 7] {
+    match ch.to_ascii_uppercase() {
+        'A' => [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
+        'D' => [0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110],
+        'E' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111],
+        'G' => [0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110],
+        'I' => [0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        'M' => [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001],
+        'N' => [0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001],
+        'O' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+        'P' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
+        'R' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001],
+        'S' => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
+        'T' => [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
+        'U' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+        'Y' => [0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100],
+        '.' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100],
+        _ => [0; 7],
+    }
+}
+
+fn blend_xrgb(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, r: u8, g: u8, b: u8, a: f32) {
+    if x < 0 || y < 0 || x as usize >= w || y as usize >= h || a <= 0.0 {
+        return;
+    }
+    let off = (y as usize * w + x as usize) * 4;
+    let a = a.clamp(0.0, 1.0);
+    let inv = 1.0 - a;
+    buf[off] = (buf[off] as f32 * inv + b as f32 * a).round().clamp(0.0, 255.0) as u8;
+    buf[off + 1] = (buf[off + 1] as f32 * inv + g as f32 * a).round().clamp(0.0, 255.0) as u8;
+    buf[off + 2] = (buf[off + 2] as f32 * inv + r as f32 * a).round().clamp(0.0, 255.0) as u8;
+    buf[off + 3] = 0xff;
+}
+
+fn draw_centered_text(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    text: &str,
+    center_y: i32,
+    scale: i32,
+    tracking: i32,
+    rgb: (u8, u8, u8),
+) {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() || scale <= 0 {
+        return;
+    }
+    let glyph_w = 5 * scale;
+    let glyph_h = 7 * scale;
+    let total_w = chars.len() as i32 * glyph_w + (chars.len() as i32 - 1) * tracking;
+    let start_x = (w as i32 - total_w) / 2;
+    let start_y = center_y - glyph_h / 2;
+    for (idx, ch) in chars.into_iter().enumerate() {
+        let rows = glyph_5x7(ch);
+        let gx = start_x + idx as i32 * (glyph_w + tracking);
+        for (ry, bits) in rows.iter().enumerate() {
+            for rx in 0..5 {
+                if (bits >> (4 - rx)) & 1 != 0 {
+                    let px = gx + rx * scale;
+                    let py = start_y + ry as i32 * scale;
+                    for dy in 0..scale {
+                        for dx in 0..scale {
+                            blend_xrgb(buf, w, h, px + dx, py + dy, rgb.0, rgb.1, rgb.2, 1.0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Renders PeerParty's dark OLED-friendly branded loading screen (official PeerParty emblem,
+/// title, status message for `label`, and cyan-to-indigo accent bar) into little-endian
 /// `XRGB8888` bytes (`[b, g, r, 0xff]`).
-pub fn render_curtain_xrgb(width: u32, height: u32) -> Vec<u8> {
+pub fn render_curtain_xrgb_for(width: u32, height: u32, label: &str) -> Vec<u8> {
     let w = width as usize;
     let h = height as usize;
     if w == 0 || h == 0 {
@@ -27,45 +101,20 @@ pub fn render_curtain_xrgb(width: u32, height: u32) -> Vec<u8> {
     }
     let mut out = vec![0u8; w * h * 4];
     let cx = width as f32 * 0.5;
-    let cy = height as f32 * 0.5;
-    let min_dim = (width.min(height) as f32).max(1.0);
-    let ring_r = min_dim * 0.13;
-    let ring_dx = ring_r * 0.52;
-    let ring_thick = (min_dim * 0.022).max(1.25);
+    let cy = height as f32 * 0.44;
 
     for y in 0..h {
         let fy = y as f32 + 0.5;
-        let ny = (fy - cy) / (height as f32 * 0.5);
+        let ny = (fy - cy) / (height as f32 * 0.52);
         for x in 0..w {
             let fx = x as f32 + 0.5;
-            let nx = (fx - cx) / (width as f32 * 0.5);
-            // Soft centered radial glow over deep OLED-friendly slate (#0c0e14 -> #161d2e).
+            let nx = (fx - cx) / (width as f32 * 0.52);
+            // Soft centered radial glow over deep OLED-friendly slate (#0b0e15 -> #151e34).
             let r2 = nx * nx + ny * ny;
-            let glow = (-r2 * 1.8).exp();
-            let mut r = 12.0 + glow * 14.0;
-            let mut g = 14.0 + glow * 20.0;
-            let mut b = 20.0 + glow * 34.0;
-
-            // Subtle twin interlocking rings representing PeerParty split-screen.
-            let d_left = ((fx - (cx - ring_dx)).hypot(fy - cy) - ring_r).abs();
-            let d_right = ((fx - (cx + ring_dx)).hypot(fy - cy) - ring_r).abs();
-            let a_left = (1.0 - (d_left / ring_thick)).clamp(0.0, 1.0);
-            let a_right = (1.0 - (d_right / ring_thick)).clamp(0.0, 1.0);
-            if a_left > 0.0 {
-                // Soft sky-cyan (#38bdf8) at subtle opacity so it feels calm, not glaring.
-                let a = a_left * 0.65;
-                r = r * (1.0 - a) + 56.0 * a;
-                g = g * (1.0 - a) + 189.0 * a;
-                b = b * (1.0 - a) + 248.0 * a;
-            }
-            if a_right > 0.0 {
-                // Soft indigo (#818cf8)
-                let a = a_right * 0.65;
-                r = r * (1.0 - a) + 129.0 * a;
-                g = g * (1.0 - a) + 140.0 * a;
-                b = b * (1.0 - a) + 248.0 * a;
-            }
-
+            let glow = (-r2 * 1.9).exp();
+            let r = 11.0 + glow * 13.0;
+            let g = 14.0 + glow * 19.0;
+            let b = 21.0 + glow * 34.0;
             let off = (y * w + x) * 4;
             out[off] = b.round().clamp(0.0, 255.0) as u8;
             out[off + 1] = g.round().clamp(0.0, 255.0) as u8;
@@ -73,7 +122,67 @@ pub fn render_curtain_xrgb(width: u32, height: u32) -> Vec<u8> {
             out[off + 3] = 0xff;
         }
     }
+
+    let min_dim = width.min(height) as i32;
+    let icon_size = ((min_dim as f32 * 0.19).round() as usize).clamp(32, 160);
+    let icon_rgba = crate::icon_art::icon_rgba(icon_size);
+    let icon_x0 = (w as i32 - icon_size as i32) / 2;
+    let icon_y0 = (h as f32 * 0.36) as i32 - (icon_size as i32 / 2);
+    for iy in 0..icon_size {
+        for ix in 0..icon_size {
+            let s = (iy * icon_size + ix) * 4;
+            let a = icon_rgba[s + 3] as f32 / 255.0;
+            if a > 0.0 {
+                blend_xrgb(
+                    &mut out,
+                    w,
+                    h,
+                    icon_x0 + ix as i32,
+                    icon_y0 + iy as i32,
+                    icon_rgba[s],
+                    icon_rgba[s + 1],
+                    icon_rgba[s + 2],
+                    a,
+                );
+            }
+        }
+    }
+
+    let title_scale = (min_dim / 140).clamp(2, 6);
+    let title_y = icon_y0 + icon_size as i32 + (min_dim / 14).max(20);
+    draw_centered_text(&mut out, w, h, "PEERPARTY", title_y, title_scale, title_scale * 2, (241, 245, 249));
+
+    let sub_text = if label == "return" {
+        "RETURNING TO GAMING MODE..."
+    } else {
+        "STARTING YOUR SESSION..."
+    };
+    let sub_scale = (min_dim / 260).clamp(1, 3);
+    let sub_y = title_y + 7 * title_scale + (min_dim / 24).max(16);
+    draw_centered_text(&mut out, w, h, sub_text, sub_y, sub_scale, sub_scale + 1, (148, 163, 184));
+
+    // Sleek rounded cyan -> indigo accent bar under the loading message.
+    let bar_w = (width as f32 * 0.22).round() as i32;
+    let bar_h = (min_dim / 160).clamp(2, 5);
+    let bar_x0 = (w as i32 - bar_w) / 2;
+    let bar_y0 = sub_y + 7 * sub_scale + (min_dim / 28).max(14);
+    for dy in 0..bar_h {
+        for dx in 0..bar_w {
+            let t = dx as f32 / bar_w.max(1) as f32;
+            let edge = (t * 8.0).min((1.0 - t) * 8.0).clamp(0.0, 1.0);
+            let r = (56.0 * (1.0 - t) + 129.0 * t).round() as u8;
+            let g = (189.0 * (1.0 - t) + 140.0 * t).round() as u8;
+            let b = 248u8;
+            blend_xrgb(&mut out, w, h, bar_x0 + dx, bar_y0 + dy, r, g, b, 0.85 * edge);
+        }
+    }
+
     out
+}
+
+/// Renders PeerParty's launch loading curtain into little-endian `XRGB8888` bytes.
+pub fn render_curtain_xrgb(width: u32, height: u32) -> Vec<u8> {
+    render_curtain_xrgb_for(width, height, "launch")
 }
 
 #[cfg(unix)]
@@ -93,7 +202,7 @@ mod imp {
     use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
     use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
-    use super::{CURTAIN_H, CURTAIN_W, render_curtain_xrgb};
+    use super::{CURTAIN_H, CURTAIN_W, render_curtain_xrgb_for};
 
     struct OutputCurtain {
         output: wl_output::WlOutput,
@@ -143,7 +252,7 @@ mod imp {
                 return true;
             }
             let Some(shm) = &self.shm else { return false };
-            let pixels = render_curtain_xrgb(CURTAIN_W, CURTAIN_H);
+            let pixels = render_curtain_xrgb_for(CURTAIN_W, CURTAIN_H, self.label);
             let Some(mut file) = create_shm_file() else { return false };
             if file.write_all(&pixels).is_err() || file.flush().is_err() {
                 return false;

@@ -10,11 +10,11 @@
 //!   `SETTING_STEAM_WATCHDOG_ENABLE=0`), reads 250 Hz raw gamepad reports directly, and
 //!   restores Lizard Mode (`0x85` + `0x8e`) on drop.
 //! - When the Steam client IS running (Steam-store games), PeerParty never sends feature
-//!   reports (never fighting Steam Input). If Steam Input has already created its virtual
-//!   Xbox 360 pad (`28de:11ff`), this reader defers to it; otherwise it opens `/dev/hidraw*`
-//!   read-only (`O_RDONLY`) as a passive safety net (keeping gamepad buttons and `View+Menu`
-//!   working even if Steam stays in Desktop Config) and yields immediately if `28de:11ff`
-//!   appears later.
+//!   reports (never fighting Steam Input), and still opens `/dev/hidraw*` read-only
+//!   (`O_RDONLY`) unconditionally. The Deck's MCU streams 250 Hz `0x09` hardware reports
+//!   (all buttons, sticks, triggers, `View+Menu`, and `...` Quick Access) regardless of
+//!   whether Steam is in Desktop Config or Gamepad Action Set, so the Deck controller
+//!   works immediately without relying on Steam's virtual `28de:11ff` pad.
 //!
 //! All packet parsing, feature-report builders, and sysfs uevent/interface parsers are
 //! pure functions tested on both Windows and Linux.
@@ -291,8 +291,9 @@ mod imp {
     }
 
     /// Scans for the Steam Deck's `28de:1205` interface-2 `hidraw` node and opens a direct
-    /// reader when appropriate (active `O_RDWR` + lizard-mode disable when Steam is absent,
-    /// or passive `O_RDONLY` fallback when Steam is running without a `28de:11ff` virtual pad).
+    /// reader unconditionally (active `O_RDWR` + lizard-mode disable when Steam is absent,
+    /// or non-intrusive `O_RDONLY` when Steam is running so the Deck works regardless of
+    /// Steam Input Desktop Config vs Gamepad Action Set).
     pub fn scan(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>) {
         if threads.stopping() {
             return;
@@ -303,15 +304,6 @@ mod imp {
                 .iter()
                 .any(|h| h.alive.load(Ordering::Acquire) && h.path.starts_with(HIDRAW_PATH_PREFIX))
             {
-                return;
-            }
-            let has_virtual = guard
-                .iter()
-                .any(|h| h.alive.load(Ordering::Acquire) && h.vid == VALVE_VID && h.pid == STEAM_VIRTUAL_PID);
-            if has_virtual && is_steam_client_running() {
-                log_probe_once(
-                    "steamdeck_hid: active virtual_28de_11ff with steam_running=true -> deferring to Steam Input",
-                );
                 return;
             }
         }
