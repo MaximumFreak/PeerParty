@@ -583,6 +583,13 @@ struct SessionHost {
     sync_frames: bool,
     /// Per-copy frame rate cap (`Display`, `Divisor(2|3)`, or `Fixed(15..=240)`).
     fps_cap: crate::launch::FpsCap,
+    /// Closed-loop fair-share FPS cap applied automatically on SteamOS handhelds when
+    /// `fps_cap == FpsCap::Display` and no per-player FPS overrides are set.
+    auto_fps_cap: Option<u16>,
+    /// Hysteresis controller driving `auto_fps_cap` from live GPU and per-copy FPS telemetry.
+    auto_pacer: perf::AutoFairPacer,
+    /// Last time the handheld fair-share pacer sampled live telemetry (throttled to ~1 Hz).
+    auto_pace_at: Option<Instant>,
     /// True once the initial SteamOS / couch menu-chord hint toast has been shown.
     couch_chord_hint_shown: bool,
     game_title: String,
@@ -695,6 +702,9 @@ impl SessionHost {
             pixels: false,
             sync_frames: true,
             fps_cap: crate::launch::FpsCap::Display,
+            auto_fps_cap: None,
+            auto_pacer: perf::AutoFairPacer::default(),
+            auto_pace_at: None,
             couch_chord_hint_shown: false,
             game_title: title,
         };
@@ -797,12 +807,22 @@ impl SessionHost {
         }
     }
 
-    /// Effective FPS cap for copy `i` (per-player override if set, else global `self.fps_cap`).
+    /// Effective FPS cap for copy `i` (per-player override if set, else global `self.fps_cap`,
+    /// falling back to `self.auto_fps_cap` when global cap is `Display`).
     pub(super) fn effective_fps_cap_for(&self, i: usize) -> crate::launch::FpsCap {
         match self.pane_fps_caps.get(i).copied().flatten() {
             Some(fps) if fps > 0 => crate::launch::FpsCap::Fixed(fps.clamp(15, 240)),
-            _ => self.fps_cap,
+            _ if self.fps_cap != crate::launch::FpsCap::Display => self.fps_cap,
+            _ => self.auto_fps_cap.map_or(self.fps_cap, crate::launch::FpsCap::Fixed),
         }
+    }
+
+    /// Resets any active handheld auto-pace cap when the player manually changes FPS or sync.
+    pub(super) fn clear_auto_fps_cap(&mut self, reason: &str) {
+        if let Some(prev) = self.auto_fps_cap.take() {
+            crate::launch::shell_note(&format!("perf: handheld auto-pace {prev} FPS -> off ({reason})"));
+        }
+        self.auto_pacer.reset();
     }
 
     /// Re-applies the active FPS cap / VSync divisor to every running copy using its

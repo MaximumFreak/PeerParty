@@ -891,9 +891,165 @@ fn suggested_lower_scale(copies: &[CopyPerf], current_scale: u8, first_step: u8)
             return Some(auto);
         }
     }
-    [85u8, 75, 67, 50, 40, peerparty_protocol::session::MIN_RENDER_SCALE]
+    [85u8, 75, 67, 60, 50, 40, peerparty_protocol::session::MIN_RENDER_SCALE]
         .into_iter()
         .find(|&s| s <= first_step && s < cur)
+}
+
+const AUTO_PACE_TIERS: [u16; 3] = [60, 45, 30];
+const AUTO_PACE_DOWN_HOLD: Duration = Duration::from_secs(3);
+const AUTO_PACE_UP_HOLD: Duration = Duration::from_secs(8);
+const AUTO_PACE_COOLDOWN: Duration = Duration::from_secs(4);
+const AUTO_PACE_GPU_HIGH: f32 = 92.0;
+const AUTO_PACE_GPU_LOW: f32 = 72.0;
+
+/// Closed-loop fair-share FPS pacer for low-power handheld APUs.
+///
+/// When 2+ copies compete for a saturated GPU (`>= 92%` busy) and one copy starves another
+/// or drops below `35 FPS`, this steps all copies onto a shared frame-rate tier
+/// (`[60, 45, 30]`) after `AUTO_PACE_DOWN_HOLD` of sustained pressure so the faster copy
+/// yields GPU budget and drains render-queue latency. When GPU headroom returns
+/// (`<= 72%` busy with all copies meeting the cap) for `AUTO_PACE_UP_HOLD`, it steps back
+/// up and eventually releases to `None` (uncapped `Display`).
+#[derive(Debug, Default)]
+pub struct AutoFairPacer {
+    active_cap: Option<u16>,
+    pressure_since: Option<Instant>,
+    headroom_since: Option<Instant>,
+    last_change: Option<Instant>,
+}
+
+impl AutoFairPacer {
+    /// Clears both active cap and hysteresis timers (used on manual FPS/VSync changes).
+    pub fn reset(&mut self) {
+        self.active_cap = None;
+        self.pressure_since = None;
+        self.headroom_since = None;
+        self.last_change = None;
+    }
+
+    /// Clears only the hysteresis hold timers while keeping any active cap steady (e.g.
+    /// while the Full Menu is open or a copy is on a loading screen).
+    pub fn pause(&mut self) {
+        self.pressure_since = None;
+        self.headroom_since = None;
+    }
+
+    /// Evaluates the latest telemetry sample at `now`. Returns `Some(new_cap)` only when
+    /// the target cap changes (`Some(Some(30))` to lock 30 FPS, `Some(None)` to release).
+    pub fn update(&mut self, copies: &[CopyPerf], gpu_pct: Option<f32>, now: Instant) -> Option<Option<u16>> {
+        let live_count = copies.iter().filter(|c| !c.gone).count();
+        if live_count < 2 {
+            let had = self.active_cap.is_some();
+            self.reset();
+            return had.then_some(None);
+        }
+        let active: Vec<&CopyPerf> = copies.iter().filter(|c| !c.gone && c.fps >= 5.0).collect();
+        let Some(gpu) = gpu_pct else {
+            self.pause();
+            return None;
+        };
+        if active.len() < 2 {
+            self.pause();
+            return None;
+        }
+        if self.last_change.is_some_and(|t| now.saturating_duration_since(t) < AUTO_PACE_COOLDOWN) {
+            self.pause();
+            return None;
+        }
+
+        let mut lo_fps = f32::INFINITY;
+        let mut hi_fps = 0.0f32;
+        let mut sum_fps = 0.0f32;
+        for c in &active {
+            lo_fps = lo_fps.min(c.fps);
+            hi_fps = hi_fps.max(c.fps);
+            sum_fps += c.fps;
+        }
+        let avg_fps = sum_fps / active.len() as f32;
+
+        // Normalize pairwise FPS disparity by each copy's hosting monitor refresh so a
+        // healthy mixed-refresh session (e.g. 90 FPS on 90 Hz + 60 FPS on 60 Hz) never
+        // trips starvation detection.
+        let mut starving = false;
+        for (idx, a) in active.iter().enumerate() {
+            for b in &active[idx + 1..] {
+                let (hi, lo) = if a.fps >= b.fps { (*a, *b) } else { (*b, *a) };
+                if hi.fps - lo.fps < 8.0 || lo.fps >= hi.fps * 0.78 {
+                    continue;
+                }
+                let r_hi = hi.fps / hi.monitor_hz.max(30) as f32;
+                let r_lo = lo.fps / lo.monitor_hz.max(30) as f32;
+                let (r_max, r_min) = if r_hi >= r_lo { (r_hi, r_lo) } else { (r_lo, r_hi) };
+                if r_min < r_max * 0.78 {
+                    starving = true;
+                    break;
+                }
+            }
+            if starving {
+                break;
+            }
+        }
+
+        let under_pressure = gpu >= AUTO_PACE_GPU_HIGH
+            && (starving
+                || lo_fps < 35.0
+                || self.active_cap.is_some_and(|cap| lo_fps < f32::from(cap) * 0.85));
+        let has_headroom = self
+            .active_cap
+            .is_some_and(|cap| gpu <= AUTO_PACE_GPU_LOW && lo_fps >= f32::from(cap) * 0.90);
+
+        if under_pressure {
+            self.headroom_since = None;
+            let since = *self.pressure_since.get_or_insert(now);
+            if now.saturating_duration_since(since) >= AUTO_PACE_DOWN_HOLD {
+                let target = next_down_cap(self.active_cap, avg_fps, hi_fps);
+                if Some(target) != self.active_cap {
+                    self.active_cap = Some(target);
+                    self.last_change = Some(now);
+                    self.pause();
+                    return Some(self.active_cap);
+                }
+            }
+        } else if has_headroom {
+            self.pressure_since = None;
+            let since = *self.headroom_since.get_or_insert(now);
+            if now.saturating_duration_since(since) >= AUTO_PACE_UP_HOLD {
+                let next = next_up_cap(self.active_cap);
+                self.active_cap = next;
+                self.last_change = Some(now);
+                self.pause();
+                return Some(next);
+            }
+        } else {
+            self.pause();
+        }
+        None
+    }
+}
+
+fn next_down_cap(current: Option<u16>, avg_fps: f32, hi_fps: f32) -> u16 {
+    match current {
+        None => {
+            if avg_fps >= 54.0 && hi_fps > 62.0 {
+                AUTO_PACE_TIERS[0]
+            } else if avg_fps >= 42.0 {
+                AUTO_PACE_TIERS[1]
+            } else {
+                AUTO_PACE_TIERS[2]
+            }
+        }
+        Some(cur) => AUTO_PACE_TIERS
+            .iter()
+            .copied()
+            .find(|&tier| tier < cur)
+            .unwrap_or(*AUTO_PACE_TIERS.last().unwrap()),
+    }
+}
+
+fn next_up_cap(current: Option<u16>) -> Option<u16> {
+    let cur = current?;
+    AUTO_PACE_TIERS.iter().rev().copied().find(|&tier| tier > cur)
 }
 
 #[cfg(test)]
@@ -1133,5 +1289,81 @@ mod tests {
             assert_eq!(tracker.update(vec![]).len(), 1);
         }
         assert!(tracker.update(vec![]).is_empty());
+    }
+
+    #[test]
+    fn auto_fair_pacer_engages_on_sustained_gpu_starvation_and_steps_back_up() {
+        let mut pacer = AutoFairPacer::default();
+        let t0 = Instant::now();
+
+        let mut p1 = mk_copy(0, 20.0, 25.0, CaptureKind::PixelCopy);
+        p1.monitor_hz = 90;
+        let mut p2 = mk_copy(1, 47.0, 25.0, CaptureKind::PixelCopy);
+        p2.monitor_hz = 60;
+
+        // Transient spikes (< 3 s) must not engage.
+        assert_eq!(pacer.update(&[p1.clone(), p2.clone()], Some(100.0), t0), None);
+        assert_eq!(pacer.update(&[p1.clone(), p2.clone()], Some(100.0), t0 + Duration::from_secs(2)), None);
+        // Sustained 3 s starvation engages 30 FPS fair-share lock.
+        assert_eq!(pacer.update(&[p1.clone(), p2.clone()], Some(100.0), t0 + Duration::from_secs(3)), Some(Some(30)));
+        assert_eq!(pacer.active_cap, Some(30));
+
+        // Already at floor (30 FPS): continued pressure does not spam changes.
+        assert_eq!(pacer.update(&[p1.clone(), p2.clone()], Some(96.0), t0 + Duration::from_secs(12)), None);
+
+        // Sustained GPU headroom at 30/30 FPS steps back up 30 -> 45 -> 60 -> None.
+        let mut t = t0 + Duration::from_secs(13);
+        let p1_30 = mk_copy(0, 30.0, 20.0, CaptureKind::PixelCopy);
+        let p2_30 = mk_copy(1, 30.0, 20.0, CaptureKind::PixelCopy);
+        assert_eq!(pacer.update(&[p1_30.clone(), p2_30.clone()], Some(65.0), t), None);
+        assert_eq!(pacer.update(&[p1_30.clone(), p2_30.clone()], Some(65.0), t + Duration::from_secs(7)), None);
+        t += Duration::from_secs(8);
+        assert_eq!(pacer.update(&[p1_30, p2_30], Some(65.0), t), Some(Some(45)));
+
+        // Cooldown holds steady for 4 s, then 8 s of headroom at 45/45 steps up to 60.
+        let p1_45 = mk_copy(0, 45.0, 20.0, CaptureKind::PixelCopy);
+        let p2_45 = mk_copy(1, 45.0, 20.0, CaptureKind::PixelCopy);
+        assert_eq!(pacer.update(&[p1_45.clone(), p2_45.clone()], Some(60.0), t + Duration::from_secs(2)), None);
+        t += Duration::from_secs(5);
+        assert_eq!(pacer.update(&[p1_45.clone(), p2_45.clone()], Some(60.0), t), None);
+        t += Duration::from_secs(8);
+        assert_eq!(pacer.update(&[p1_45, p2_45], Some(60.0), t), Some(Some(60)));
+
+        // Sustained headroom at 60/60 releases back to None (uncapped Display).
+        let p1_60 = mk_copy(0, 60.0, 20.0, CaptureKind::PixelCopy);
+        let p2_60 = mk_copy(1, 60.0, 20.0, CaptureKind::PixelCopy);
+        t += Duration::from_secs(5);
+        assert_eq!(pacer.update(&[p1_60.clone(), p2_60.clone()], Some(55.0), t), None);
+        t += Duration::from_secs(8);
+        assert_eq!(pacer.update(&[p1_60, p2_60], Some(55.0), t), Some(None));
+        assert_eq!(pacer.active_cap, None);
+    }
+
+    #[test]
+    fn auto_fair_pacer_ignores_light_or_healthy_mixed_refresh_and_releases_when_solo() {
+        let mut pacer = AutoFairPacer::default();
+        let t0 = Instant::now();
+
+        // Healthy mixed-refresh (90 FPS on 90 Hz + 60 FPS on 60 Hz) never trips even at high GPU.
+        let mut p1 = mk_copy(0, 89.0, 20.0, CaptureKind::PixelCopy);
+        p1.monitor_hz = 90;
+        let mut p2 = mk_copy(1, 60.0, 20.0, CaptureKind::PixelCopy);
+        p2.monitor_hz = 60;
+        assert_eq!(pacer.update(&[p1.clone(), p2.clone()], Some(96.0), t0), None);
+        assert_eq!(pacer.update(&[p1, p2], Some(96.0), t0 + Duration::from_secs(5)), None);
+        assert_eq!(pacer.active_cap, None);
+
+        // Moderate starvation (38 vs 58 FPS -> avg 48) engages 45 FPS, then releases when P2 exits.
+        let mut s1 = mk_copy(0, 38.0, 25.0, CaptureKind::PixelCopy);
+        s1.monitor_hz = 90;
+        let mut s2 = mk_copy(1, 58.0, 25.0, CaptureKind::PixelCopy);
+        s2.monitor_hz = 60;
+        assert_eq!(pacer.update(&[s1.clone(), s2.clone()], Some(98.0), t0 + Duration::from_secs(10)), None);
+        assert_eq!(pacer.update(&[s1.clone(), s2.clone()], Some(98.0), t0 + Duration::from_secs(13)), Some(Some(45)));
+
+        // P2 exits -> immediately releases back to uncapped solo play.
+        s2.gone = true;
+        assert_eq!(pacer.update(&[s1, s2], Some(98.0), t0 + Duration::from_secs(14)), Some(None));
+        assert_eq!(pacer.active_cap, None);
     }
 }
