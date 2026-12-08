@@ -1134,3 +1134,5 @@ perf.notices_view = Göster
 perf.notice_resolved = Çözüldü
 perf.notice_applied = Uygulandı
 perf.notices_refresh = Yenile
+toast.overlay_menu_title = PeerParty Menüsü
+toast.overlay_menu_detail = İstediğin zaman aç: {keys}

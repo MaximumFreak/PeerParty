@@ -595,8 +595,8 @@ struct SessionHost {
     auto_pace_at: Option<Instant>,
     /// True once the handheld auto-pacer has logged its armed status for this session.
     auto_pace_logged: bool,
-    /// True once the initial SteamOS / couch menu-chord hint toast has been shown.
-    couch_chord_hint_shown: bool,
+    /// One-shot flag so the launch-time "PeerParty Menu" shortcut toast shows once per session.
+    overlay_hint_shown: bool,
     game_title: String,
 }
 
@@ -711,7 +711,7 @@ impl SessionHost {
             auto_pacer: perf::AutoFairPacer::default(),
             auto_pace_at: None,
             auto_pace_logged: false,
-            couch_chord_hint_shown: false,
+            overlay_hint_shown: false,
             game_title: title,
         };
         host.inputs = vec![SlotInput::Auto; host.instances.len()];

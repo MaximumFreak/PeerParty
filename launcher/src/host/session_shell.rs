@@ -441,17 +441,35 @@ impl SessionHost {
         let line = format!("session: unified shell closed ({why}); resumed live play");
         crate::launch::shell_note(&line);
         self.cur().send(&HostMsg::Note { text: line });
-        if is_couch_session() && !self.couch_chord_hint_shown && self.prefs.toasts {
-            let chord = self.effective_chord();
-            if chord.count_ones() >= 2
-                && let Some(pane) = self.panes.first_mut()
-            {
-                self.couch_chord_hint_shown = true;
-                pane.overlay.toast(
-                    "PeerParty Menu",
-                    crate::t!("hint.chord_held", buttons = pad::names(chord)),
-                );
+        self.maybe_show_overlay_hint_toast();
+    }
+
+    /// Shows a one-shot launch-time corner toast teaching players the active button combo /
+    /// hotkey to open the PeerParty overlay (once per session, one toast per active monitor).
+    pub(super) fn maybe_show_overlay_hint_toast(&mut self) {
+        if self.overlay_hint_shown || !self.prefs.toasts || self.shell_active() || self.panes.is_empty() {
+            return;
+        }
+        let Some(hint) = self.overlay_toast_hint() else {
+            return;
+        };
+        self.overlay_hint_shown = true;
+        let title = crate::t!("toast.overlay_menu_title");
+        let detail = crate::t!("toast.overlay_menu_detail", keys = hint);
+        if let Some(c) = self.compositor.as_ref() {
+            let mut seen_mons: Vec<usize> = Vec::new();
+            for i in 0..self.panes.len() {
+                if self.instances.get(i).is_some_and(|inst| inst.gone) {
+                    continue;
+                }
+                let m = c.pane_monitor(i);
+                if !seen_mons.contains(&m) {
+                    seen_mons.push(m);
+                    self.panes[i].overlay.toast(title, detail.clone());
+                }
             }
+        } else if let Some(pane) = self.panes.first_mut() {
+            pane.overlay.toast(title, detail);
         }
     }
 
@@ -1022,6 +1040,7 @@ impl SessionHost {
             kbm_devices,
             pad_devices,
             seated_pads,
+            overlay_hint: self.overlay_toast_hint().unwrap_or_default(),
         };
         let pad = self.shell_pad(shell_mon);
         let use_gpu = self.compositor.as_ref().is_some_and(|c| c.supports_gpu_overlay(shell_mon));

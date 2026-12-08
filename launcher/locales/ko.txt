@@ -1119,3 +1119,5 @@ perf.notices_view = 보기
 perf.notice_resolved = 해결됨
 perf.notice_applied = 적용됨
 perf.notices_refresh = 새로고침
+toast.overlay_menu_title = PeerParty 메뉴
+toast.overlay_menu_detail = 언제든지 열기: {keys}

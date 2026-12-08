@@ -467,75 +467,73 @@ impl App {
         let can_play = !running || self.sessions.pending.iter().any(|pend| pend.key == key);
         if self.nav.pad_mode && sel > 0.02 && grid_focused && self.welcome.is_none() {
             // Flagship console-style "[A] Play" + "[X] Options" floating action pills with smooth spring-in.
+            // Fits side-by-side on standard/handheld cards and stacks cleanly if a narrow card
+            // or verbose locale would otherwise clip the "Options" label.
             let g_style = self.glyph_style();
             let slide_y = (1.0 - sel) * 4.0;
-            let pill_y = rect.bottom() - 78.0 + slide_y;
-            let pill_h = 26.0;
-            let gap = 6.0;
-            let max_row_w = (rect.width() - 16.0).max(40.0);
+            let pill_h = 25.0;
+            let h_gap = 5.0;
+            let v_gap = 4.0;
+            let max_row_w = (rect.width() - 12.0).max(40.0);
 
             let opt_glyph = super::icons::Glyph::West;
             let opt_gw = super::icons::glyph_width(opt_glyph);
             let opt_lbl = t!("hint.options");
-            let opt_gal = p.layout_no_wrap(opt_lbl.into(), theme::strong(11.0), TEXT.gamma_multiply(sel));
-            let opt_full_w = opt_gw + opt_gal.size().x + 18.0;
-            let opt_compact_w = opt_gw + 14.0;
+            let opt_gal = p.layout_no_wrap(opt_lbl.into(), theme::strong(10.5), TEXT.gamma_multiply(sel));
+            let opt_w = (opt_gw + opt_gal.size().x + 15.0).min(max_row_w);
 
             let play_info = can_play.then(|| {
                 let play_lbl = t!("hint.play");
                 let gw = super::icons::glyph_width(super::icons::Glyph::South);
-                let lg = p.layout_no_wrap(play_lbl.into(), theme::strong(11.5), Color32::WHITE.gamma_multiply(sel));
-                let pw = gw + lg.size().x + 20.0;
+                let lg = p.layout_no_wrap(play_lbl.into(), theme::strong(11.0), Color32::WHITE.gamma_multiply(sel));
+                let pw = (gw + lg.size().x + 16.0).min(max_row_w);
                 (gw, lg, pw)
             });
 
-            let (play_w, show_opt_text, opt_w) = if let Some((_, _, pw)) = &play_info {
-                if *pw + gap + opt_full_w <= max_row_w {
-                    (*pw, true, opt_full_w)
-                } else if *pw + gap + opt_compact_w <= max_row_w {
-                    (*pw, false, opt_compact_w)
+            let side_by_side = play_info.as_ref().is_none_or(|(_, _, pw)| *pw + h_gap + opt_w <= max_row_w);
+            let bottom_y = rect.bottom() - 78.0 + slide_y;
+
+            let (play_rect, opt_rect) = if let Some((_, _, pw)) = &play_info {
+                if side_by_side {
+                    let total_w = *pw + h_gap + opt_w;
+                    let sx = (rect.center().x - total_w * 0.5).clamp(rect.left() + 6.0, (rect.right() - 6.0 - total_w).max(rect.left() + 6.0));
+                    (
+                        Some(Rect::from_min_size(pos2(sx, bottom_y), vec2(*pw, pill_h))),
+                        Rect::from_min_size(pos2(sx + *pw + h_gap, bottom_y), vec2(opt_w, pill_h)),
+                    )
                 } else {
-                    (*pw, false, 0.0)
+                    let px = (rect.center().x - *pw * 0.5).clamp(rect.left() + 6.0, (rect.right() - 6.0 - *pw).max(rect.left() + 6.0));
+                    let ox = (rect.center().x - opt_w * 0.5).clamp(rect.left() + 6.0, (rect.right() - 6.0 - opt_w).max(rect.left() + 6.0));
+                    (
+                        Some(Rect::from_min_size(pos2(px, bottom_y - pill_h - v_gap), vec2(*pw, pill_h))),
+                        Rect::from_min_size(pos2(ox, bottom_y), vec2(opt_w, pill_h)),
+                    )
                 }
-            } else if opt_full_w <= max_row_w {
-                (0.0, true, opt_full_w)
             } else {
-                (0.0, false, opt_compact_w)
+                let ox = (rect.center().x - opt_w * 0.5).clamp(rect.left() + 6.0, (rect.right() - 6.0 - opt_w).max(rect.left() + 6.0));
+                (None, Rect::from_min_size(pos2(ox, bottom_y), vec2(opt_w, pill_h)))
             };
 
-            let total_w = if play_w > 0.0 && opt_w > 0.0 {
-                play_w + gap + opt_w
-            } else {
-                play_w + opt_w
-            };
-            let mut x = (rect.center().x - total_w * 0.5).clamp(rect.left() + 8.0, (rect.right() - 8.0 - total_w).max(rect.left() + 8.0));
-
-            if let Some((glyph_w, lg, pw)) = play_info {
-                let pill = Rect::from_min_size(pos2(x, pill_y), vec2(pw, pill_h));
-                fx::shadow(&p, pill, 13.0, 12, 3, (120.0 * sel) as u8);
-                fx::glow(&p, pill, 13.0, ACCENT.gamma_multiply(0.32 * sel), 8.0);
-                p.rect_filled(pill, 13.0, Color32::from_rgba_unmultiplied(16, 20, 32, (232.0 * sel) as u8));
+            if let (Some((glyph_w, lg, _)), Some(pill)) = (play_info, play_rect) {
+                fx::shadow(&p, pill, 12.5, 12, 3, (120.0 * sel) as u8);
+                fx::glow(&p, pill, 12.5, ACCENT.gamma_multiply(0.32 * sel), 8.0);
+                p.rect_filled(pill, 12.5, Color32::from_rgba_unmultiplied(16, 20, 32, (232.0 * sel) as u8));
                 let phi = Rect::from_min_size(pill.min + vec2(10.0, 1.0), vec2((pill.width() - 20.0).max(0.0), 1.0));
                 p.rect_filled(phi, 0.5, Color32::from_white_alpha((44.0 * sel) as u8));
-                p.rect_stroke(pill, 13.0, Stroke::new(1.0, ACCENT_HI.gamma_multiply(0.65 * sel)), StrokeKind::Inside);
-                super::icons::glyph_alpha(&p, pos2(pill.left() + 8.0 + glyph_w * 0.5, pill.center().y), super::icons::Glyph::South, g_style, sel);
-                p.galley(pos2(pill.left() + 8.0 + glyph_w + 5.0, pill.center().y - lg.size().y * 0.5), lg, Color32::WHITE);
-                x += pw + gap;
+                p.rect_stroke(pill, 12.5, Stroke::new(1.0, ACCENT_HI.gamma_multiply(0.65 * sel)), StrokeKind::Inside);
+                super::icons::glyph_alpha(&p, pos2(pill.left() + 6.0 + glyph_w * 0.5, pill.center().y), super::icons::Glyph::South, g_style, sel);
+                p.galley(pos2(pill.left() + 6.0 + glyph_w + 4.0, pill.center().y - lg.size().y * 0.5), lg, Color32::WHITE);
             }
 
-            if opt_w > 0.0 {
-                let pill = Rect::from_min_size(pos2(x, pill_y), vec2(opt_w, pill_h));
-                fx::shadow(&p, pill, 13.0, 10, 3, (100.0 * sel) as u8);
-                p.rect_filled(pill, 13.0, Color32::from_rgba_unmultiplied(16, 20, 32, (224.0 * sel) as u8));
+            {
+                let pill = opt_rect;
+                fx::shadow(&p, pill, 12.5, 10, 3, (100.0 * sel) as u8);
+                p.rect_filled(pill, 12.5, Color32::from_rgba_unmultiplied(16, 20, 32, (224.0 * sel) as u8));
                 let phi = Rect::from_min_size(pill.min + vec2(10.0, 1.0), vec2((pill.width() - 20.0).max(0.0), 1.0));
                 p.rect_filled(phi, 0.5, Color32::from_white_alpha((28.0 * sel) as u8));
-                p.rect_stroke(pill, 13.0, Stroke::new(1.0, theme::line_strong().gamma_multiply(sel)), StrokeKind::Inside);
-                if show_opt_text {
-                    super::icons::glyph_alpha(&p, pos2(pill.left() + 7.0 + opt_gw * 0.5, pill.center().y), opt_glyph, g_style, sel);
-                    p.galley(pos2(pill.left() + 7.0 + opt_gw + 4.0, pill.center().y - opt_gal.size().y * 0.5), opt_gal, TEXT);
-                } else {
-                    super::icons::glyph_alpha(&p, pill.center(), opt_glyph, g_style, sel);
-                }
+                p.rect_stroke(pill, 12.5, Stroke::new(1.0, theme::line_strong().gamma_multiply(sel)), StrokeKind::Inside);
+                super::icons::glyph_alpha(&p, pos2(pill.left() + 6.0 + opt_gw * 0.5, pill.center().y), opt_glyph, g_style, sel);
+                p.with_clip_rect(pill.shrink2(vec2(4.0, 0.0))).galley(pos2(pill.left() + 6.0 + opt_gw + 4.0, pill.center().y - opt_gal.size().y * 0.5), opt_gal, TEXT);
             }
         }
         if !self.nav.pad_mode && hot > 0.05 && can_play && self.welcome.is_none() {
