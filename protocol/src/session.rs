@@ -250,16 +250,20 @@ pub const MIN_RENDER_SCALE: u8 = 33;
 pub const RENDER_SCALE_AUTO: u8 = 1;
 
 /// Per-pane target pixel budget used by `RENDER_SCALE_AUTO` for `players` simultaneous
-/// copies on a low-power handheld APU (`~1.05M px` for 1-2 players so 1280x800 stays native
-/// and 4K/1440p target 720p; `~700k px` for 3+ players).
+/// copies on a low-power handheld APU (`~1.05M px` for 1 player so 1280x800 stays native;
+/// `~750k px` for 2 players so 1280x800 targets 85% [1088x680] and 1080p targets 60%
+/// [1152x648] for balanced GPU load across both panes; `~550k px` for 3+ players).
 pub fn auto_low_power_pixel_budget(players: usize) -> u64 {
-    if players >= 3 { 700_000 } else { 1_050_000 }
+    match players {
+        0 | 1 => 1_050_000,
+        2 => 750_000,
+        _ => 550_000,
+    }
 }
 
 /// Chooses an automatic render-scale percentage (`MIN_RENDER_SCALE..=100`) for a pane of
-/// `(width, height)` with `players` active copies so low-power / handheld GPUs keep handheld
-/// panels (e.g. 1280x800 at 2P) native while scaling high-resolution external displays
-/// (1080p / 1440p / 4K) to ~720p and letting the compositor upscale them with CAS.
+/// `(width, height)` with `players` active copies so low-power / handheld GPUs balance
+/// pixel load across simultaneous copies and let the compositor upscale them with CAS.
 pub fn auto_low_power_render_scale_for(width: u32, height: u32, players: usize) -> u8 {
     let pixels = u64::from(width) * u64::from(height);
     if pixels == 0 {
@@ -270,10 +274,10 @@ pub fn auto_low_power_render_scale_for(width: u32, height: u32, players: usize) 
         return 100;
     }
     // Pick the highest clean step whose scaled pixel count fits within ~110% of the
-    // per-pane handheld budget (at 2P: 1280x800 -> 100%, 1080p -> 67%, 1440p -> 50%
-    // [1280x720], 4K -> 33% [1280x720]).
+    // per-pane handheld budget (at 2P: 1280x800 -> 85% [1088x680], 1080p -> 60%
+    // [1152x648], 1440p -> 40% [1024x576], 4K -> 33% [1280x720]).
     let budget = target_px * 11 / 10;
-    for pct in [85u8, 75, 67, 50, 40, MIN_RENDER_SCALE] {
+    for pct in [85u8, 75, 67, 60, 50, 40, MIN_RENDER_SCALE] {
         let scaled = if pct == MIN_RENDER_SCALE {
             pixels / 9
         } else {
@@ -1053,15 +1057,20 @@ mod tests {
         assert_eq!(scale_dimensions(960, 1080, 50), (480, 540));
         assert_eq!(scale_dimensions(960, 540, 67), (642, 362));
         assert_eq!(scale_dimensions(300, 180, 50), (300, 180), "never shrinks below safe floor when already small");
+        assert_eq!(auto_low_power_render_scale_for(1280, 800, 1), 100);
+        assert_eq!(scale_dimensions_for(1280, 800, RENDER_SCALE_AUTO, 1), (1280, 800));
+        assert_eq!(auto_low_power_render_scale_for(1920, 1080, 1), 67);
         assert_eq!(auto_low_power_render_scale(3840, 2160), 33);
-        assert_eq!(auto_low_power_render_scale(2560, 1440), 50);
-        assert_eq!(auto_low_power_render_scale(1920, 1080), 67);
-        assert_eq!(auto_low_power_render_scale(1280, 800), 100);
+        assert_eq!(auto_low_power_render_scale(2560, 1440), 40);
+        assert_eq!(auto_low_power_render_scale(1920, 1080), 60);
+        assert_eq!(auto_low_power_render_scale(1280, 800), 85);
         assert_eq!(scale_dimensions(3840, 2160, RENDER_SCALE_AUTO), (1280, 720));
-        assert_eq!(scale_dimensions(2560, 1440, RENDER_SCALE_AUTO), (1280, 720));
-        assert_eq!(scale_dimensions(1920, 1080, RENDER_SCALE_AUTO), (1286, 724));
-        assert_eq!(scale_dimensions(1280, 800, RENDER_SCALE_AUTO), (1280, 800));
+        assert_eq!(scale_dimensions(2560, 1440, RENDER_SCALE_AUTO), (1024, 576));
+        assert_eq!(scale_dimensions(1920, 1080, RENDER_SCALE_AUTO), (1152, 648));
+        assert_eq!(scale_dimensions(1280, 800, RENDER_SCALE_AUTO), (1088, 680));
         assert_eq!(scale_dimensions(3840, 2160, 33), (1280, 720));
+        assert_eq!(auto_low_power_render_scale_for(1280, 800, 4), 75);
+        assert_eq!(scale_dimensions_for(1280, 800, RENDER_SCALE_AUTO, 4), (960, 600));
         assert_eq!(auto_low_power_render_scale_for(1920, 1080, 4), 50);
         assert_eq!(scale_dimensions_for(1920, 1080, RENDER_SCALE_AUTO, 4), (960, 540));
         assert_eq!(auto_low_power_render_scale_for(2560, 1440, 4), 40);

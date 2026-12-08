@@ -460,7 +460,7 @@ impl SessionHost {
                 if draws {
                     conn.make_ring(self.pixels);
                     conn.set_sync(self.sync_frames);
-                    conn.set_fps_cap(self.fps_cap, self.sync_frames, self.pane_refresh_hz(slot as usize));
+                    conn.set_fps_cap(self.effective_fps_cap_for(slot as usize), self.sync_frames, self.pane_refresh_hz(slot as usize));
                     conn.send_capture(event.as_deref());
                 }
                 let seat_idx = self.instances.len();
@@ -694,6 +694,7 @@ impl SessionHost {
         }
         self.frame_toasts();
         self.frame_perf_hud();
+        self.tick_handheld_auto_pacer();
         let open: Vec<bool> = (0..self.panes.len()).map(|i| self.pane_blocked_by_ui(i)).collect();
         let pads_held: Vec<bool> = self.panes.iter().map(|p| !p.visible && p.nav.pads_held.is_some()).collect();
         // The keyboard and mouse are the focused player's only while the session is in
@@ -715,6 +716,59 @@ impl SessionHost {
         self.update_pointer(front);
     }
 
+
+    /// Runs the closed-loop handheld fair-share FPS pacer at ~1 Hz on SteamOS split-screen
+    /// sessions when no manual FPS cap or per-player override is set.
+    fn tick_handheld_auto_pacer(&mut self) {
+        if !crate::steamos::is_steamos() || self.compositor.is_none() {
+            return;
+        }
+        if self.fps_cap != crate::launch::FpsCap::Display || self.pane_fps_caps.iter().any(Option::is_some) {
+            return;
+        }
+        let now = Instant::now();
+        if self.auto_pace_at.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(1)) {
+            return;
+        }
+        self.auto_pace_at = Some(now);
+        let live_count = self.instances.iter().filter(|i| !i.gone).count();
+        if live_count < 2 {
+            if self.auto_fps_cap.is_some() {
+                self.clear_auto_fps_cap("fewer than 2 live copies");
+                self.sync_all_fps_caps();
+            }
+            return;
+        }
+        // Pause hysteresis timers while the Full Menu is open so menu stalls never trigger
+        // an immediate cap change upon closing.
+        if self.shell_ui.is_visible() {
+            self.auto_pacer.pause();
+            return;
+        }
+        let target_hz = self.cached_monitor_refresh_hz(0);
+        let diag = self.diag_context();
+        let snap = self.perf.sample(&self.instances, self.compositor.as_ref(), target_hz, &self.monitor_refresh_hz, diag);
+        let Some(next_cap) = self.auto_pacer.update(&snap.copies, snap.system.gpu_pct, now) else {
+            return;
+        };
+        let prev_cap = self.auto_fps_cap;
+        self.auto_fps_cap = next_cap;
+        let gpu_str = snap.system.gpu_pct.map_or_else(|| "n/a".into(), |g| format!("{g:.0}%"));
+        let copy_summary: Vec<String> = snap
+            .copies
+            .iter()
+            .filter(|c| !c.gone)
+            .map(|c| format!("P{}={:.0}fps@{}Hz", c.index + 1, c.fps, c.monitor_hz))
+            .collect();
+        let fmt_cap = |cap: Option<u16>| cap.map_or_else(|| "off".to_string(), |f| format!("{f} FPS"));
+        crate::launch::shell_note(&format!(
+            "perf: handheld auto-pace {} -> {} (gpu={gpu_str}, copies=[{}])",
+            fmt_cap(prev_cap),
+            fmt_cap(next_cap),
+            copy_summary.join(", ")
+        ));
+        self.sync_all_fps_caps();
+    }
 
     /// Every overlay draws its next frame whole (the panes moved or changed size).
     pub(super) fn redraw_all(&mut self) {

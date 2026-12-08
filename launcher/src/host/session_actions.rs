@@ -303,6 +303,7 @@ impl SessionHost {
                 }
                 ShellAction::SetSync(mode) => self.apply_studio_action(StudioAction::SetSync(mode)),
                 ShellAction::SetFpsCap(cap) => {
+                    self.clear_auto_fps_cap("manual FPS cap");
                     self.pane_fps_caps.clear();
                     self.fps_cap = if cap == 0 {
                         crate::launch::FpsCap::Display
@@ -357,6 +358,7 @@ impl SessionHost {
                     );
                 }
                 ShellAction::SetPaneFpsCap { index, cap } => {
+                    self.clear_auto_fps_cap("per-player FPS cap");
                     if self.pane_fps_caps.len() <= index {
                         self.pane_fps_caps.resize(index + 1, None);
                     }
@@ -621,6 +623,7 @@ impl SessionHost {
                 self.layout_studio.dirty = true;
             }
             StudioAction::SetSync(mode) => {
+                self.clear_auto_fps_cap("manual VSync change");
                 let on = mode.is_on();
                 self.sync_frames = on;
                 match mode {
@@ -639,7 +642,7 @@ impl SessionHost {
                 }
                 for (i, inst) in self.instances.iter().enumerate() {
                     inst.set_sync(on);
-                    inst.set_fps_cap(self.fps_cap, on, self.pane_refresh_hz(i));
+                    inst.set_fps_cap(self.effective_fps_cap_for(i), on, self.pane_refresh_hz(i));
                 }
                 let msg = match mode {
                     StudioSync::Full => "session: VSync set to full display refresh",
