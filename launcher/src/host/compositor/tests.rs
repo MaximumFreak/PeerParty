@@ -786,3 +786,56 @@
         // Wrong monitor returns None.
         assert_eq!(c.map_unix_pane_client(1, 1, 960, 400, true), None);
     }
+
+    #[test]
+    fn compute_fit_rotated_aspect_crops_internal_letterbox_and_zooms_on_fill() {
+        use peerparty_protocol::session::VirtualAspect;
+        // 2P side-by-side pane on 1280x800: 640x800 pane receiving a 640x800 frame that
+        // internally letterboxes a 16:9 image (640x360 active region, 220px black bars top/bottom).
+        let pane = r(0, 0, 640, 800);
+        let ratio_16_9 = VirtualAspect::Ratio { num: 16, den: 9 };
+
+        // Auto (MatchPane) leaves full UVs untouched when src == pane.
+        let (dest_auto, uv_auto) = compute_fit_rotated_aspect(pane, 640, 800, PaneFit::Fill, 0, VirtualAspect::MatchPane);
+        assert_eq!(dest_auto, pane);
+        assert_eq!(uv_auto, [0.0, 0.0, 1.0, 1.0]);
+
+        // Ratio 16:9 + Scale Fit: crops out the internal letterbox bars in UV (v in 0.275..0.725)
+        // and places the 16:9 picture centered at 640x360 inside the 640x800 pane.
+        let (dest_fit, uv_fit) = compute_fit_rotated_aspect(pane, 640, 800, PaneFit::Fit, 0, ratio_16_9);
+        assert_eq!(dest_fit, r(0, 220, 640, 360));
+        assert!((uv_fit[0] - 0.0).abs() < 1e-4);
+        assert!((uv_fit[1] - 0.275).abs() < 1e-4);
+        assert!((uv_fit[2] - 1.0).abs() < 1e-4);
+        assert!((uv_fit[3] - 0.725).abs() < 1e-4);
+
+        // Ratio 16:9 + Scale Crop (Fill): zooms the 640x360 active picture to fill the 640x800
+        // pane edge-to-edge by cropping left/right equally (u in 0.275..0.725, v in 0.275..0.725).
+        let (dest_fill, uv_fill) = compute_fit_rotated_aspect(pane, 640, 800, PaneFit::Fill, 0, ratio_16_9);
+        assert_eq!(dest_fill, pane);
+        assert!((uv_fill[0] - 0.275).abs() < 1e-4);
+        assert!((uv_fill[1] - 0.275).abs() < 1e-4);
+        assert!((uv_fill[2] - 0.725).abs() < 1e-4);
+        assert!((uv_fill[3] - 0.725).abs() < 1e-4);
+
+        // Mouse click at the center of the zoomed pane maps to the center of the 640x800 source.
+        assert_eq!(map_point_to_source_uv_rotated(320, 400, dest_fill, uv_fill, 640, 800, 0), Some((320, 400)));
+        // Top-left corner of the zoomed pane maps to the top-left of the cropped active region.
+        assert_eq!(map_point_to_source_uv_rotated(0, 0, dest_fill, uv_fill, 640, 800, 0), Some((176, 220)));
+
+        // Ratio 16:9 + Scale Stretch: stretches the 640x360 active region to fill 640x800.
+        let (dest_stretch, uv_stretch) = compute_fit_rotated_aspect(pane, 640, 800, PaneFit::Stretch, 0, ratio_16_9);
+        assert_eq!(dest_stretch, pane);
+        assert!((uv_stretch[0] - 0.0).abs() < 1e-4);
+        assert!((uv_stretch[1] - 0.275).abs() < 1e-4);
+        assert!((uv_stretch[2] - 1.0).abs() < 1e-4);
+        assert!((uv_stretch[3] - 0.725).abs() < 1e-4);
+
+        // When the game already honors the 16:9 virtual resize (640x360), no extra vertical crop occurs.
+        let (dest_native, uv_native) = compute_fit_rotated_aspect(pane, 640, 360, PaneFit::Fill, 0, ratio_16_9);
+        assert_eq!(dest_native, pane);
+        assert!((uv_native[0] - 0.275).abs() < 1e-4);
+        assert!((uv_native[1] - 0.0).abs() < 1e-4);
+        assert!((uv_native[2] - 0.725).abs() < 1e-4);
+        assert!((uv_native[3] - 1.0).abs() < 1e-4);
+    }

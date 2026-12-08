@@ -223,30 +223,45 @@ fn controller_browse_and_adjust_modes_work_end_to_end() {
     let mut actions = Vec::new();
     s.handle_pad(idle, &test_info(2), &mut actions);
     assert!(actions.is_empty(), "letting go of the press that opened it does nothing: {actions:?}");
-    let mut info = test_info(2);
+    let info = test_info(2);
     let mut actions = Vec::new();
 
-    // Browse: LT mutes, RT toggles Full Screen, Back cycles VSync (Full -> Half -> Off -> Full).
+    // Browse: LT mutes, RT toggles Full Screen, Back rotates the selected pane 90° CW.
     assert!(!s.handle_pad(StudioPad { lt: true, ..idle }, &info, &mut actions));
     assert_eq!(actions, vec![StudioAction::ToggleMute(0)]);
     actions.clear();
     assert!(!s.handle_pad(StudioPad { rt: true, ..idle }, &info, &mut actions));
     assert_eq!(actions, vec![StudioAction::ToggleZoom(0)]);
     actions.clear();
+    assert_eq!(s.slots[0].rotation_degrees(), 0);
     assert!(!s.handle_pad(StudioPad { buttons: pad::BACK, ..idle }, &info, &mut actions));
-    assert_eq!(actions, vec![StudioAction::SetSync(StudioSync::Half)]);
+    assert_eq!(s.slots[0].rotation_degrees(), 90);
+    assert!(matches!(actions.last(), Some(StudioAction::Commit(_))));
     actions.clear();
     assert!(!s.handle_pad(idle, &info, &mut actions));
-    info.sync = StudioSync::Half;
-    assert!(!s.handle_pad(StudioPad { buttons: pad::BACK, ..idle }, &info, &mut actions));
-    assert_eq!(actions, vec![StudioAction::SetSync(StudioSync::Off)]);
+    // Reset rotation back to 0° before continuing.
+    s.slots[0].rotation = 0;
+
+    // Browse: D-pad Up when no pane is above moves focus into the floating top toolbar.
+    assert!(!s.handle_pad(StudioPad { buttons: pad::UP, ..idle }, &info, &mut actions));
+    assert!(s.is_pad_toolbar());
+    assert!(!s.handle_pad(idle, &info, &mut actions));
+    // Right + A selects the next layout preset (Top / bottom).
+    assert!(!s.handle_pad(StudioPad { buttons: pad::RIGHT, ..idle }, &info, &mut actions));
+    assert!(!s.handle_pad(idle, &info, &mut actions));
+    assert!(!s.handle_pad(StudioPad { buttons: pad::SOUTH, ..idle }, &info, &mut actions));
+    assert_eq!(actions, vec![StudioAction::Preset(LayoutPreset::Vertical)]);
     actions.clear();
     assert!(!s.handle_pad(idle, &info, &mut actions));
-    info.sync = StudioSync::Off;
-    assert!(!s.handle_pad(StudioPad { buttons: pad::BACK, ..idle }, &info, &mut actions));
-    assert_eq!(actions, vec![StudioAction::SetSync(StudioSync::Full)]);
+    // Left + A returns to Side by side, then Down returns to Browse mode.
+    assert!(!s.handle_pad(StudioPad { buttons: pad::LEFT, ..idle }, &info, &mut actions));
+    assert!(!s.handle_pad(idle, &info, &mut actions));
+    assert!(!s.handle_pad(StudioPad { buttons: pad::SOUTH, ..idle }, &info, &mut actions));
+    assert_eq!(actions, vec![StudioAction::Preset(LayoutPreset::Horizontal)]);
     actions.clear();
-    info.sync = StudioSync::Full;
+    assert!(!s.handle_pad(idle, &info, &mut actions));
+    assert!(!s.handle_pad(StudioPad { buttons: pad::DOWN, ..idle }, &info, &mut actions));
+    assert_eq!(s.pad_mode, PadMode::Browse);
     // Release buttons before entering Adjust mode.
     assert!(!s.handle_pad(idle, &info, &mut actions));
 

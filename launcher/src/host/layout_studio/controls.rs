@@ -4,7 +4,7 @@ use peerparty_protocol::session::{NORM_SCALE, PaneSlot};
 use super::super::pad;
 use super::geometry::*;
 use super::*;
-use crate::ui::icons::{self, Glyph};
+use crate::ui::icons::{self, Glyph, Icon};
 use crate::ui::fx;
 use crate::ui::theme::{self, ACCENT, ACCENT_HI, TEXT, TEXT2, WARN};
 use crate::ui::widgets;
@@ -37,20 +37,33 @@ pub(super) fn pad_hint_pair(ui: &mut egui::Ui, a: Glyph, b: Glyph, label: &str, 
 }
 
 pub(super) fn pill_button(ui: &mut egui::Ui, label: &str, active: bool, primary: bool, glyph: Option<Glyph>, style: pad::Style, tip: Option<&str>) -> bool {
-    pill_button_inner(ui, label, active, primary, false, glyph, style, tip)
+    pill_button_inner(ui, None, label, active, primary, false, false, glyph, style, tip)
 }
 
-pub(super) fn pill_button_warn(ui: &mut egui::Ui, label: &str, active: bool, warn: bool, glyph: Option<Glyph>, style: pad::Style, tip: Option<&str>) -> bool {
-    pill_button_inner(ui, label, active, false, warn, glyph, style, tip)
+#[allow(clippy::too_many_arguments)]
+pub(super) fn pill_button_icon(ui: &mut egui::Ui, icon: Icon, label: &str, active: bool, primary: bool, glyph: Option<Glyph>, style: pad::Style, tip: Option<&str>) -> bool {
+    pill_button_inner(ui, Some(icon), label, active, primary, false, false, glyph, style, tip)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn pill_button_focused(ui: &mut egui::Ui, label: &str, active: bool, primary: bool, focused: bool, glyph: Option<Glyph>, style: pad::Style, tip: Option<&str>) -> bool {
+    pill_button_inner(ui, None, label, active, primary, false, focused, glyph, style, tip)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn pill_button_warn(ui: &mut egui::Ui, label: &str, active: bool, warn: bool, focused: bool, glyph: Option<Glyph>, style: pad::Style, tip: Option<&str>) -> bool {
+    pill_button_inner(ui, None, label, active, false, warn, focused, glyph, style, tip)
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn pill_button_inner(
     ui: &mut egui::Ui,
+    icon: Option<Icon>,
     label: &str,
     active: bool,
     primary: bool,
     warn: bool,
+    pad_focused: bool,
     glyph: Option<Glyph>,
     style: pad::Style,
     tip: Option<&str>,
@@ -60,10 +73,11 @@ pub(super) fn pill_button_inner(
     let base_fg = if warn { WARN } else if primary || active { TEXT } else { TEXT2 };
     let gal = ui.painter().layout_no_wrap(label.to_string(), theme::strong(12.0), Color32::PLACEHOLDER);
     let gw = glyph.map(|gl| icons::glyph_width(gl) + 5.0).unwrap_or(0.0);
-    let size = vec2(gal.size().x + gw + 16.0, 24.0);
+    let iw = if icon.is_some() { 14.0 + if label.is_empty() { 0.0 } else { 4.0 } } else { 0.0 };
+    let size = vec2(gal.size().x + gw + iw + 16.0, 24.0);
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let hov = theme::anim(ui.ctx(), resp.id.with("h"), resp.hovered() || widgets::is_focused(&resp));
+    let hov = theme::anim(ui.ctx(), resp.id.with("h"), resp.hovered() || widgets::is_focused(&resp) || pad_focused);
     let press = theme::anim(ui.ctx(), resp.id.with("d"), resp.is_pointer_button_down_on());
     let draw_rect = rect.translate(vec2(0.0, 0.6 * press));
     let bg = theme::mix(base_fill, hover_fill, hov);
@@ -92,7 +106,14 @@ pub(super) fn pill_button_inner(
         icons::glyph(p, pos2(x + w * 0.5, draw_rect.center().y), gl, style);
         x += w + 5.0;
     }
+    if let Some(ic) = icon {
+        ic.paint(p, pos2(x + 7.0, draw_rect.center().y), 13.0, fg);
+        x += 18.0;
+    }
     p.galley(pos2(x, draw_rect.center().y - gal.size().y / 2.0), gal, fg);
+    if pad_focused {
+        fx::focus_ring(p, draw_rect, 7.0);
+    }
     widgets::ring(ui, &resp, 7.0);
     let resp = match tip {
         Some(text) => resp.on_hover_text(text),

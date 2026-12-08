@@ -100,15 +100,6 @@ pub enum StudioSync {
 }
 
 impl StudioSync {
-    /// Next mode when clicking the VSync pill or pressing Back (`Full -> Half -> Off -> Full`).
-    pub fn next(self) -> StudioSync {
-        match self {
-            StudioSync::Full => StudioSync::Half,
-            StudioSync::Half | StudioSync::Third => StudioSync::Off,
-            StudioSync::Off => StudioSync::Full,
-        }
-    }
-
     pub fn is_on(self) -> bool {
         !matches!(self, StudioSync::Off)
     }
@@ -153,14 +144,10 @@ pub enum StudioAction {
     ToggleMute(usize),
     /// Toggle full-window view ("Full Screen") for copy `i`.
     ToggleZoom(usize),
-    /// Cycle keyboard/mouse target (+1/-1 across players + Off).
-    KeyboardStep(i32),
     /// Change compositor VSync pacing (`Full`, `Half`, `Third`, `Off`) live.
     SetSync(StudioSync),
     /// Persist custom slots for this game in `ui.json`.
     Save(Vec<PaneSlot>),
-    /// Persist VSync mode for this game in `ui.json`.
-    SaveSync(StudioSync),
     /// Exit Layout Studio.
     Close,
 }
@@ -170,6 +157,8 @@ enum PadMode {
     /// Selecting panes and triggering quick actions on the selected pane / toolbar.
     #[default]
     Browse,
+    /// Navigating the floating top toolbar (presets, monitors, fit pictures, snap, reset).
+    Toolbar { index: usize },
     /// Resizing, moving, or swapping the selected pane with the controller.
     Adjust,
 }
@@ -241,9 +230,8 @@ pub struct LayoutStudio {
     pub slots: Vec<PaneSlot>,
     /// Monitor currently shown and edited in Layout Studio (0-based).
     pub active_monitor: usize,
-    /// Initial slots and sync setting when Studio opened (for Reset and Done auto-save).
+    /// Initial slots when Studio opened (for Reset and Done auto-save).
     initial: Vec<PaneSlot>,
-    initial_sync: StudioSync,
     pub(crate) selected: usize,
     snap: bool,
     drag: Option<DragMode>,
@@ -325,6 +313,10 @@ impl LayoutStudio {
         self.pad_mode == PadMode::Adjust
     }
 
+    pub(crate) fn is_pad_toolbar(&self) -> bool {
+        matches!(self.pad_mode, PadMode::Toolbar { .. })
+    }
+
     pub(crate) fn exit_pad_adjust(&mut self) {
         self.pad_mode = PadMode::Browse;
     }
@@ -340,7 +332,6 @@ impl LayoutStudio {
             slots: Vec::new(),
             active_monitor: 0,
             initial: Vec::new(),
-            initial_sync: StudioSync::Full,
             selected: 0,
             snap: true,
             drag: None,
@@ -378,11 +369,10 @@ impl LayoutStudio {
 
     /// Opens Layout Studio over the live session with `slots`, initial `focus` pane,
     /// current `sync` mode, and initial controller snapshot `pad`.
-    pub fn open(&mut self, slots: Vec<PaneSlot>, focus: usize, sync: StudioSync, bounds: ScreenRect, overlay_scale: f32, pad: StudioPad) {
+    pub fn open(&mut self, slots: Vec<PaneSlot>, focus: usize, _sync: StudioSync, bounds: ScreenRect, overlay_scale: f32, pad: StudioPad) {
         self.active = true;
         self.slots = slots.clone();
         self.initial = slots;
-        self.initial_sync = sync;
         self.selected = focus.min(self.slots.len().saturating_sub(1));
         self.active_monitor = self.slots.get(self.selected).map_or(0, |s| usize::from(s.monitor));
         self.drag = None;
@@ -610,10 +600,18 @@ impl LayoutStudio {
                     }
                     match vk {
                         0x1B => close_asked = true, // Esc
-                        0x25 => self.select_dir(-1, 0, info.monitor_count.max(1)),
-                        0x26 => self.select_dir(0, -1, info.monitor_count.max(1)),
-                        0x27 => self.select_dir(1, 0, info.monitor_count.max(1)),
-                        0x28 => self.select_dir(0, 1, info.monitor_count.max(1)),
+                        0x25 => {
+                            self.select_dir(-1, 0, info.monitor_count.max(1));
+                        }
+                        0x26 => {
+                            self.select_dir(0, -1, info.monitor_count.max(1));
+                        }
+                        0x27 => {
+                            self.select_dir(1, 0, info.monitor_count.max(1));
+                        }
+                        0x28 => {
+                            self.select_dir(0, 1, info.monitor_count.max(1));
+                        }
                         0x4D => self.move_selected_monitor(info.monitor_count, &mut actions),
                         0x52 => self.rotate_selected(info.monitor_count, &mut actions),
                         _ => {}
@@ -682,9 +680,6 @@ impl LayoutStudio {
             }
             if self.slots != self.initial {
                 actions.push(StudioAction::Save(self.slots.clone()));
-            }
-            if info.sync != self.initial_sync {
-                actions.push(StudioAction::SaveSync(info.sync));
             }
             actions.push(StudioAction::Close);
             return (actions, None);

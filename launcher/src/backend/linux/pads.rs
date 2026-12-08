@@ -94,6 +94,120 @@ pub(crate) fn is_virtual_xbox_pad(bus: u16, product: &str) -> bool {
     bus == 0x06 && product.to_ascii_lowercase().contains("microsoft x-box")
 }
 
+/// Extracts the trailing numeric pad index from a Steam Input virtual Xbox 360 name
+/// (e.g. `"Microsoft X-Box 360 pad 0"` -> `Some(0)`, `"Microsoft X-Box 360 pad 1"` -> `Some(1)`).
+#[cfg(any(unix, test))]
+pub(crate) fn virtual_xbox_pad_index(product: &str) -> Option<u32> {
+    product.trim().rsplit_once(' ')?.1.parse::<u32>().ok()
+}
+
+/// True for an external physical (non-virtual) controller — i.e., not `BUS_VIRTUAL` (0x06)
+/// and not the Steam Deck's own built-in controller (`28de:1205`).
+#[cfg(any(unix, test))]
+pub(crate) fn is_external_physical_pad(bus: u16, vid: u16, pid: u16) -> bool {
+    bus != 0x06
+        && !(vid == super::steamdeck_hid::VALVE_VID && pid == super::steamdeck_hid::STEAM_DECK_PID)
+}
+
+/// Minimal identity of a live or candidate evdev/hidraw pad used for Steam Input
+/// virtual-pad deduplication.
+#[cfg(any(unix, test))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PadSummary {
+    pub path: String,
+    pub bus: u16,
+    pub vid: u16,
+    pub pid: u16,
+    pub product: String,
+}
+
+/// Outcome of reconciling Steam Input virtual Xbox 360 pads against live physical pads.
+#[cfg(any(unix, test))]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct VirtualPadPlan {
+    /// Existing open virtual pad paths that are now redundant and must be evicted.
+    pub evict_paths: Vec<String>,
+    /// Newly discovered virtual pad paths that should be opened.
+    pub open_paths: Vec<String>,
+}
+
+/// Decides which Steam Input virtual Xbox 360 pads (`BUS_VIRTUAL = 0x06`) to keep,
+/// open, or evict given the currently alive pads (`existing`) and newly probed virtual
+/// pad candidates (`new_virtual`).
+///
+/// Steam Input mirrors every managed physical controller onto a virtual `uinput` Xbox
+/// 360 pad (`28de:11ff` or `045e:028e`, named `"Microsoft X-Box 360 pad N"`), regardless
+/// of the physical controller's own VID/PID (e.g. a DualSense `054c:0df2` is mirrored as
+/// `28de:11ff`).
+///
+/// Rules:
+/// - On a Steam Deck (`has_deck_hw == true`), the built-in controller (`28de:1205`)
+///   defers to Steam Input's virtual pad when Steam is running, so 1 virtual slot
+///   (preferring the lowest `"pad N"` index, i.e. `pad 0`) is reserved for the Deck
+///   unless direct `hidraw:` owns it without any `28de:11ff` virtual pad present.
+/// - On non-Deck Linux (`has_deck_hw == false`), 0 virtual slots are reserved.
+/// - Each alive external physical pad (`bus != 0x06` and not `28de:1205`) accounts for
+///   up to 1 redundant virtual pad beyond the reserved Deck slot.
+/// - Any remaining virtual pads beyond `deck_reserved + external_physical` (e.g. Remote
+///   Play or a controller with no physical evdev gamepad) are kept.
+/// - Virtual pads are prioritized by `(virtual_xbox_pad_index, event_node_num, path)` so
+///   `pad 0` is always kept ahead of `pad 1`, `pad 2`, etc., regardless of scan or
+///   hotplug arrival order.
+#[cfg(any(unix, test))]
+pub(crate) fn plan_virtual_pads(
+    existing: &[PadSummary],
+    new_virtual: &[PadSummary],
+    has_deck_hw: bool,
+) -> VirtualPadPlan {
+    let external_physical = existing
+        .iter()
+        .filter(|p| is_external_physical_pad(p.bus, p.vid, p.pid))
+        .count();
+
+    let mut all_virtual: Vec<(&PadSummary, bool)> = Vec::new();
+    for p in existing {
+        if is_virtual_xbox_pad(p.bus, &p.product) {
+            all_virtual.push((p, true));
+        }
+    }
+    for p in new_virtual {
+        if is_virtual_xbox_pad(p.bus, &p.product) && !all_virtual.iter().any(|(e, _)| e.path == p.path) {
+            all_virtual.push((p, false));
+        }
+    }
+
+    all_virtual.sort_by(|(a, _), (b, _)| {
+        virtual_xbox_pad_index(&a.product)
+            .unwrap_or(u32::MAX)
+            .cmp(&virtual_xbox_pad_index(&b.product).unwrap_or(u32::MAX))
+            .then_with(|| event_node_num(&a.path).unwrap_or(u32::MAX).cmp(&event_node_num(&b.path).unwrap_or(u32::MAX)))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+
+    let has_hidraw_deck = existing
+        .iter()
+        .any(|p| p.path.starts_with(super::steamdeck_hid::HIDRAW_PATH_PREFIX));
+    let has_steam_virtual = all_virtual
+        .iter()
+        .any(|(p, _)| p.vid == super::steamdeck_hid::VALVE_VID && p.pid == super::steamdeck_hid::STEAM_VIRTUAL_PID);
+    let deck_reserved = usize::from(has_deck_hw && (!has_hidraw_deck || has_steam_virtual));
+
+    let total_virtual = all_virtual.len();
+    let keep_virtual = total_virtual.min(deck_reserved.max(total_virtual.saturating_sub(external_physical)));
+
+    let mut plan = VirtualPadPlan::default();
+    for (idx, (pad, is_existing)) in all_virtual.into_iter().enumerate() {
+        if idx < keep_virtual {
+            if !is_existing {
+                plan.open_paths.push(pad.path.clone());
+            }
+        } else if is_existing {
+            plan.evict_paths.push(pad.path.clone());
+        }
+    }
+    plan
+}
+
 /// A key or button code as the logical layout's button.
 ///
 /// When `xbox_labels` is false (Linux gamepad spec: `hid-playstation`, `hid-nintendo`),
@@ -614,18 +728,90 @@ mod device {
             .map(|e| e.path().to_string_lossy().into_owned())
             .collect();
         paths.sort_by(|a, b| super::event_node_num(a).cmp(&super::event_node_num(b)).then_with(|| a.cmp(b)));
+
+        let mut physical = Vec::new();
+        let mut virtual_xbox = Vec::new();
         for path in paths {
             if threads.stopping() {
                 return;
             }
-            if list.lock().unwrap().iter().any(|h| h.path == path) {
+            if list.lock().unwrap().iter().any(|h| h.alive.load(Ordering::Acquire) && h.path == path) {
                 continue;
             }
             if NON_GAMEPADS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| p == &path) {
                 continue;
             }
-            open(list, threads, path);
+            let Some(probed) = probe(path) else { continue };
+            if super::is_virtual_xbox_pad(probed.bus, &probed.product) {
+                virtual_xbox.push(probed);
+            } else {
+                physical.push(probed);
+            }
         }
+
+        // 1. Open newly discovered physical (non-virtual) pads first so virtual-pad
+        //    deduplication sees them immediately regardless of `/dev/input/eventN` order.
+        for probed in physical {
+            if threads.stopping() {
+                return;
+            }
+            open(list, threads, probed);
+        }
+
+        // 2. Reconcile Steam Input virtual Xbox 360 pads (`BUS_VIRTUAL = 0x06`) against
+        //    live physical pads: evict any previously opened virtual pads that became
+        //    redundant when a physical pad arrived, and open only non-redundant new ones.
+        #[cfg(target_os = "linux")]
+        let has_deck_hw = crate::backend::linux::steamdeck_hid::has_deck_hardware();
+        #[cfg(not(target_os = "linux"))]
+        let has_deck_hw = false;
+
+        let plan = {
+            let mut guard = list.lock().unwrap();
+            let existing: Vec<super::PadSummary> = guard
+                .iter()
+                .filter(|h| h.alive.load(Ordering::Acquire))
+                .map(|h| super::PadSummary {
+                    path: h.path.clone(),
+                    bus: h.bus,
+                    vid: h.vid,
+                    pid: h.pid,
+                    product: h.product.clone(),
+                })
+                .collect();
+            let new_virtual: Vec<super::PadSummary> = virtual_xbox
+                .iter()
+                .map(|p| super::PadSummary {
+                    path: p.path.clone(),
+                    bus: p.bus,
+                    vid: p.vid,
+                    pid: p.pid,
+                    product: p.product.clone(),
+                })
+                .collect();
+            let plan = super::plan_virtual_pads(&existing, &new_virtual, has_deck_hw);
+            if !plan.evict_paths.is_empty() {
+                guard.retain(|h| {
+                    if plan.evict_paths.iter().any(|p| p == &h.path) {
+                        h.alive.store(false, Ordering::Release);
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
+            plan
+        };
+
+        for probed in virtual_xbox {
+            if threads.stopping() {
+                return;
+            }
+            if plan.open_paths.iter().any(|p| p == &probed.path) {
+                open(list, threads, probed);
+            }
+        }
+
         #[cfg(target_os = "linux")]
         crate::backend::linux::steamdeck_hid::scan(list, threads);
     }
@@ -730,12 +916,24 @@ mod device {
         }
     }
 
-    fn open(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, path: String) {
-        let Ok(mut file) = std::fs::File::open(&path) else { return };
+    struct ProbedPad {
+        file: std::fs::File,
+        path: String,
+        keys: [u8; 96],
+        bus: u16,
+        vid: u16,
+        pid: u16,
+        product: String,
+        phys: String,
+        uniq: String,
+    }
+
+    fn probe(path: String) -> Option<ProbedPad> {
+        let file = std::fs::File::open(&path).ok()?;
         let fd = file.as_raw_fd();
         let mut keys = [0u8; 96];
         if unsafe { libc::ioctl(fd, EVIOCGBIT_KEY, keys.as_mut_ptr()) } < 0 {
-            return;
+            return None;
         }
         let has = |code: u16| keys[usize::from(code / 8)] & (1 << (code % 8)) != 0;
         // Gamepads only (a keyboard or mouse has no BTN_SOUTH).
@@ -744,16 +942,22 @@ mod device {
             if cache.len() < 128 && !cache.iter().any(|p| p == &path) {
                 cache.push(path);
             }
-            return;
+            return None;
         }
         let mut id = [0u16; 4];
         if unsafe { libc::ioctl(fd, EVIOCGID, id.as_mut_ptr()) } < 0 {
-            return;
+            return None;
         }
         let (bus, vid, pid) = (id[0], id[1], id[2]);
         let product = read_ioctl_str(fd, EVIOCGNAME);
         let phys = read_ioctl_str(fd, EVIOCGPHYS);
         let uniq = read_ioctl_str(fd, EVIOCGUNIQ);
+        Some(ProbedPad { file, path, keys, bus, vid, pid, product, phys, uniq })
+    }
+
+    fn open(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, probed: ProbedPad) {
+        let ProbedPad { mut file, path, keys, bus, vid, pid, product, phys, uniq } = probed;
+        let fd = file.as_raw_fd();
         // Skip duplicate kernel hid-steam evdev 28de:1205 when direct hidraw reader owns it.
         if bus != 0x06
             && vid == super::super::steamdeck_hid::VALVE_VID
@@ -761,15 +965,6 @@ mod device {
             && list.lock().unwrap().iter().any(|h| {
                 h.alive.load(Ordering::Acquire) && h.path.starts_with(super::super::steamdeck_hid::HIDRAW_PATH_PREFIX)
             })
-        {
-            return;
-        }
-        // Only suppress a Steam Input virtual Xbox 360 pad (`BUS_VIRTUAL = 0x06`) when a
-        // physical (non-virtual) pad with the exact same VID/PID is already tracked; never
-        // drop a second Steam Input virtual controller (e.g. P2 in SteamOS Gaming Mode) or
-        // Steam Deck's own virtual controller when another physical controller is connected.
-        if super::is_virtual_xbox_pad(bus, &product)
-            && list.lock().unwrap().iter().any(|h| h.alive.load(Ordering::Acquire) && h.bus != 0x06 && h.vid == vid && h.pid == pid)
         {
             return;
         }
@@ -859,18 +1054,6 @@ mod device {
                 guard.retain(|h| {
                     if h.path.starts_with(super::super::steamdeck_hid::HIDRAW_PATH_PREFIX) {
                         crate::launch::shell_note("steamdeck_hid: yielding passive hidraw reader to Steam Input virtual pad 28de:11ff");
-                        h.alive.store(false, Ordering::Release);
-                        false
-                    } else {
-                        true
-                    }
-                });
-            } else if bus != 0x06 {
-                // If a Steam Input virtual Xbox 360 pad for this same VID/PID was opened
-                // earlier (e.g. lower event node or earlier hotplug), evict it now that the
-                // physical pad is present so both never emit duplicate input.
-                guard.retain(|h| {
-                    if super::is_virtual_xbox_pad(h.bus, &h.product) && h.vid == vid && h.pid == pid {
                         h.alive.store(false, Ordering::Release);
                         false
                     } else {
@@ -1072,5 +1255,165 @@ mod tests {
             assert!(!device::is_fatal_ff_errno(libc::EINTR));
             assert!(!device::is_fatal_ff_errno(libc::EINVAL));
         }
+    }
+
+    fn pad(path: &str, bus: u16, vid: u16, pid: u16, product: &str) -> PadSummary {
+        PadSummary {
+            path: path.into(),
+            bus,
+            vid,
+            pid,
+            product: product.into(),
+        }
+    }
+
+    fn vpad(path: &str, idx: u32) -> PadSummary {
+        pad(
+            path,
+            0x06,
+            crate::backend::linux::steamdeck_hid::VALVE_VID,
+            crate::backend::linux::steamdeck_hid::STEAM_VIRTUAL_PID,
+            &format!("Microsoft X-Box 360 pad {idx}"),
+        )
+    }
+
+    #[test]
+    fn steam_deck_with_one_external_dualsense_suppresses_virtual_mirror() {
+        let dualsense = pad("/dev/input/event15", 0x05, 0x054c, 0x0df2, "DualSense Edge Wireless Controller");
+        let pad0 = vpad("/dev/input/event10", 0);
+        let pad1 = vpad("/dev/input/event16", 1);
+
+        assert_eq!(virtual_xbox_pad_index("Microsoft X-Box 360 pad 0"), Some(0));
+        assert_eq!(virtual_xbox_pad_index("Microsoft X-Box 360 pad 1"), Some(1));
+        assert_eq!(virtual_xbox_pad_index("Microsoft X-Box 360 pad"), None);
+        assert!(is_external_physical_pad(0x05, 0x054c, 0x0df2));
+        assert!(!is_external_physical_pad(0x03, 0x28de, 0x1205));
+        assert!(!is_external_physical_pad(0x06, 0x28de, 0x11ff));
+
+        // Simultaneous scan: physical opened first, then virtuals reconciled -> open pad 0 only.
+        let plan = plan_virtual_pads(&[dualsense.clone()], &[pad0.clone(), pad1.clone()], true);
+        assert_eq!(plan.open_paths, vec!["/dev/input/event10"]);
+        assert!(plan.evict_paths.is_empty());
+
+        // Physical-before-virtual hotplug: pad 0 + DualSense already open, pad 1 arrives -> suppressed.
+        let plan = plan_virtual_pads(&[pad0.clone(), dualsense.clone()], &[pad1.clone()], true);
+        assert!(plan.open_paths.is_empty());
+        assert!(plan.evict_paths.is_empty());
+
+        // Virtual-before-physical hotplug: pad 0 + pad 1 already open, DualSense arrives -> evict pad 1.
+        let plan = plan_virtual_pads(&[pad0.clone(), pad1.clone(), dualsense.clone()], &[], true);
+        assert!(plan.open_paths.is_empty());
+        assert_eq!(plan.evict_paths, vec!["/dev/input/event16"]);
+
+        // Also works when virtual mirror reports 045e:028e instead of 28de:11ff.
+        let pad1_ms = pad("/dev/input/event17", 0x06, 0x045e, 0x028e, "Microsoft X-Box 360 pad 1");
+        let plan = plan_virtual_pads(&[pad0, dualsense], &[pad1_ms], true);
+        assert!(plan.open_paths.is_empty());
+        assert!(plan.evict_paths.is_empty());
+    }
+
+    #[test]
+    fn steam_deck_with_two_external_controllers_keeps_only_deck_virtual_pad() {
+        let dualsense = pad("/dev/input/event15", 0x05, 0x054c, 0x0df2, "DualSense Edge Wireless Controller");
+        let switch_pro = pad("/dev/input/event16", 0x05, 0x057e, 0x2009, "Pro Controller");
+        let pad0 = vpad("/dev/input/event10", 0);
+        let pad1 = vpad("/dev/input/event11", 1);
+        let pad2 = vpad("/dev/input/event12", 2);
+
+        // All 3 mirrored by Steam Input -> keep pad 0 only (total 3 controllers: pad 0 + 2 physical).
+        let plan = plan_virtual_pads(
+            &[dualsense.clone(), switch_pro.clone()],
+            &[pad0.clone(), pad1.clone(), pad2.clone()],
+            true,
+        );
+        assert_eq!(plan.open_paths, vec!["/dev/input/event10"]);
+        assert!(plan.evict_paths.is_empty());
+
+        // Virtual-before-physical: all 3 virtuals open, then 2 physicals arrive -> evict pad 1 and pad 2.
+        let plan = plan_virtual_pads(
+            &[pad0.clone(), pad1.clone(), pad2, dualsense.clone(), switch_pro.clone()],
+            &[],
+            true,
+        );
+        assert!(plan.open_paths.is_empty());
+        assert_eq!(plan.evict_paths, vec!["/dev/input/event11", "/dev/input/event12"]);
+
+        // Only 1 of the 2 external pads uses Steam Input (pad 0 + pad 1) -> still keep pad 0, drop pad 1.
+        let plan = plan_virtual_pads(&[dualsense.clone(), switch_pro.clone()], &[pad0.clone(), pad1], true);
+        assert_eq!(plan.open_paths, vec!["/dev/input/event10"]);
+        assert!(plan.evict_paths.is_empty());
+
+        // Neither external pad uses Steam Input (only Deck pad 0 exists) -> keep pad 0.
+        let plan = plan_virtual_pads(&[dualsense, switch_pro], &[pad0], true);
+        assert_eq!(plan.open_paths, vec!["/dev/input/event10"]);
+        assert!(plan.evict_paths.is_empty());
+    }
+
+    #[test]
+    fn desktop_linux_with_steam_input_suppresses_virtual_mirrors_without_hiding_standalone_virtuals() {
+        let dualsense = pad("/dev/input/event15", 0x05, 0x054c, 0x0df2, "DualSense Wireless Controller");
+        let pad0 = vpad("/dev/input/event10", 0);
+        let pad1 = vpad("/dev/input/event11", 1);
+
+        // Physical-before-virtual: 1 DualSense + Steam Input pad 0 -> suppress pad 0 (1 controller total).
+        let plan = plan_virtual_pads(&[dualsense.clone()], &[pad0.clone()], false);
+        assert!(plan.open_paths.is_empty());
+        assert!(plan.evict_paths.is_empty());
+
+        // Virtual-before-physical: pad 0 already open, DualSense arrives -> evict pad 0.
+        let plan = plan_virtual_pads(&[pad0.clone(), dualsense.clone()], &[], false);
+        assert!(plan.open_paths.is_empty());
+        assert_eq!(plan.evict_paths, vec!["/dev/input/event10"]);
+
+        // No physical pads, 1 standalone virtual pad (e.g. Remote Play) -> keep pad 0.
+        let plan = plan_virtual_pads(&[], &[pad0.clone()], false);
+        assert_eq!(plan.open_paths, vec!["/dev/input/event10"]);
+        assert!(plan.evict_paths.is_empty());
+
+        // 1 physical DualSense + 2 virtual pads (1 mirror + 1 Remote Play) -> keep 1 virtual pad.
+        let plan = plan_virtual_pads(&[dualsense], &[pad0, pad1], false);
+        assert_eq!(plan.open_paths, vec!["/dev/input/event10"]);
+        assert!(plan.evict_paths.is_empty());
+    }
+
+    #[test]
+    fn steam_deck_builtin_only_and_hidraw_handoff_behavior() {
+        let pad0 = vpad("/dev/input/event10", 0);
+        let hidraw_deck = pad("hidraw:/dev/hidraw3", 0x03, 0x28de, 0x1205, "Valve Steam Deck Controller (HID)");
+        let dualsense = pad("/dev/input/event15", 0x05, 0x054c, 0x0df2, "DualSense Edge Wireless Controller");
+
+        // Steam Deck with ONLY built-in controller -> must keep pad 0.
+        let plan = plan_virtual_pads(&[], &[pad0.clone()], true);
+        assert_eq!(plan.open_paths, vec!["/dev/input/event10"]);
+        assert!(plan.evict_paths.is_empty());
+
+        // Passive hidraw open first, then Steam Input 28de:11ff pad 0 arrives -> open pad 0 so open() yields hidraw.
+        let plan = plan_virtual_pads(&[hidraw_deck.clone()], &[pad0], true);
+        assert_eq!(plan.open_paths, vec!["/dev/input/event10"]);
+        assert!(plan.evict_paths.is_empty());
+
+        // Active hidraw (no 28de:11ff) + external DualSense + non-Steam 045e:028e virtual mirror -> suppress mirror.
+        let non_steam_vpad = pad("/dev/input/event16", 0x06, 0x045e, 0x028e, "Microsoft X-Box 360 pad 0");
+        let plan = plan_virtual_pads(&[hidraw_deck, dualsense], &[non_steam_vpad], true);
+        assert!(plan.open_paths.is_empty());
+        assert!(plan.evict_paths.is_empty());
+    }
+
+    #[test]
+    fn hotplug_reverse_order_and_unplug_recovery() {
+        let dualsense = pad("/dev/input/event15", 0x05, 0x054c, 0x0df2, "DualSense Edge Wireless Controller");
+        let pad1_early = vpad("/dev/input/event10", 1);
+        let pad0_late = vpad("/dev/input/event16", 0);
+
+        // If pad 1 somehow opened first on a lower event node alongside DualSense and pad 0 arrives later,
+        // converge to keeping pad 0 and evicting pad 1.
+        let plan = plan_virtual_pads(&[pad1_early.clone(), dualsense], &[pad0_late.clone()], true);
+        assert_eq!(plan.open_paths, vec!["/dev/input/event16"]);
+        assert_eq!(plan.evict_paths, vec!["/dev/input/event10"]);
+
+        // After DualSense is unplugged, if a second virtual pad remains in /dev/input, it opens cleanly again.
+        let plan = plan_virtual_pads(&[pad0_late], &[pad1_early], true);
+        assert_eq!(plan.open_paths, vec!["/dev/input/event10"]);
+        assert!(plan.evict_paths.is_empty());
     }
 }

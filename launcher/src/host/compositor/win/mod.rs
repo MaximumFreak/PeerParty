@@ -197,6 +197,7 @@ struct Shown {
     fit: PaneFit,
     z: u8,
     rotation: u8,
+    aspect: peerparty_protocol::session::VirtualAspect,
     src_size: (u32, u32),
     adopted_at: Instant,
     grace_retried: bool,
@@ -246,9 +247,9 @@ pub struct HostWindow {
     last_move_at: Vec<Instant>,
     /// The real cursor is kept inside this copy's pane (`confine`).
     confined: Option<usize>,
-    /// Each copy's display pane, fit, z, and rotation, as `show`/`preview_pane` last
-    /// saw them (whether or not its window is known yet).
-    display: Vec<(PaneRect, PaneFit, u8, u8)>,
+    /// Each copy's display pane, fit, z, rotation, and virtual aspect, as `show`/`preview_pane`
+    /// last saw them (whether or not its window is known yet).
+    display: Vec<(PaneRect, PaneFit, u8, u8, peerparty_protocol::session::VirtualAspect)>,
     /// Keys and buttons down in a game window, where (and how) they went.
     pressed: Vec<(Held, isize, LPARAM)>,
     /// What changed in each copy's pane, for its log (`take_notes`).

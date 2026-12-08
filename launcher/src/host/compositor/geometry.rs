@@ -1,4 +1,4 @@
-use peerparty_protocol::session::{LayoutPreset, PaneFit, PaneRect};
+use peerparty_protocol::session::{LayoutPreset, PaneFit, PaneRect, VirtualAspect};
 
 /// The presets `cycle_layout` goes through, in order (for 3 copies, the 2+1 and 1+2
 /// layouts come first so no quarter sits empty). When 2+ monitors are active, `MultiMonitor`
@@ -88,6 +88,47 @@ pub fn compute_fit(pane: PaneRect, src_w: u32, src_h: u32, fit: PaneFit) -> (Pan
     }
 }
 
+/// Computes the centered active content sub-rectangle `(eff_w, eff_h, uv_rect)` inside a
+/// `src_w x src_h` frame when an explicit `VirtualAspect::Ratio` is selected.
+///
+/// Games that ignore virtual display resize requests (e.g. fixed-aspect exclusive fullscreen
+/// engines) often keep submitting frames at the pane's raw dimensions with internal black
+/// letterbox/pillarbox bars painted into the backbuffer. Cropping to the centered `num:den`
+/// region first strips those internal bars so `PaneFit::Fill` (Crop/Zoom) and `Stretch`
+/// operate on the actual game picture instead of no-oping when `src == pane`.
+pub fn active_aspect_uv(src_w: u32, src_h: u32, aspect: VirtualAspect) -> (u32, u32, [f32; 4]) {
+    const FULL: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+    if src_w == 0 || src_h == 0 {
+        return (src_w, src_h, FULL);
+    }
+    let VirtualAspect::Ratio { num, den } = aspect else {
+        return (src_w, src_h, FULL);
+    };
+    if num == 0 || den == 0 {
+        return (src_w, src_h, FULL);
+    }
+    let lhs = u64::from(src_w) * u64::from(den);
+    let rhs = u64::from(src_h) * u64::from(num);
+    if lhs.abs_diff(rhs) * 100 <= lhs.max(rhs) {
+        return (src_w, src_h, FULL);
+    }
+    if lhs > rhs {
+        // Source is wider than target ratio (pillarboxed inside source): crop left/right.
+        let eff_w = ((u64::from(src_h) * u64::from(num) + u64::from(den) / 2) / u64::from(den))
+            .clamp(1, u64::from(src_w)) as u32;
+        let keep = (eff_w as f64 / src_w as f64).clamp(0.05, 1.0) as f32;
+        let pad = (1.0 - keep) * 0.5;
+        (eff_w, src_h, [pad, 0.0, 1.0 - pad, 1.0])
+    } else {
+        // Source is taller than target ratio (letterboxed inside source): crop top/bottom.
+        let eff_h = ((u64::from(src_w) * u64::from(den) + u64::from(num) / 2) / u64::from(num))
+            .clamp(1, u64::from(src_h)) as u32;
+        let keep = (eff_h as f64 / src_h as f64).clamp(0.05, 1.0) as f32;
+        let pad = (1.0 - keep) * 0.5;
+        (src_w, eff_h, [0.0, pad, 1.0, 1.0 - pad])
+    }
+}
+
 /// Computes `(dest_rect, uv_rect)` for a `src_w x src_h` frame inside `pane` with
 /// clockwise 90° `rotation` (`0..=3`), swapping effective source dimensions and UV crop
 /// axes on 90°/270° turns so Fill/Fit behave naturally on rotated panes.
@@ -98,6 +139,30 @@ pub fn compute_fit_rotated(pane: PaneRect, src_w: u32, src_h: u32, fit: PaneFit,
     } else {
         compute_fit(pane, src_w, src_h, fit)
     }
+}
+
+/// Like [`compute_fit_rotated`], but first narrows the sampled source region to the
+/// centered [`VirtualAspect::Ratio`] rectangle when `aspect` is explicit and differs from
+/// `src_w x src_h`.
+pub fn compute_fit_rotated_aspect(
+    pane: PaneRect,
+    src_w: u32,
+    src_h: u32,
+    fit: PaneFit,
+    rotation: u8,
+    aspect: VirtualAspect,
+) -> (PaneRect, [f32; 4]) {
+    let (eff_w, eff_h, active_uv) = active_aspect_uv(src_w, src_h, aspect);
+    let (dest, sub_uv) = compute_fit_rotated(pane, eff_w, eff_h, fit, rotation);
+    let u_span = active_uv[2] - active_uv[0];
+    let v_span = active_uv[3] - active_uv[1];
+    let uv = [
+        active_uv[0] + sub_uv[0] * u_span,
+        active_uv[1] + sub_uv[1] * v_span,
+        active_uv[0] + sub_uv[2] * u_span,
+        active_uv[1] + sub_uv[3] * v_span,
+    ];
+    (dest, uv)
 }
 
 /// Maps a point `(cx, cy)` in compositor client coordinates inside fitted rect `dest`

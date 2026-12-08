@@ -42,7 +42,7 @@ pub(crate) mod win;
 #[cfg(test)]
 mod tests;
 
-pub use geometry::{compute_fit_rotated, fit_aspect};
+pub use geometry::{compute_fit_rotated_aspect, fit_aspect};
 #[cfg(any(windows, test))]
 pub use geometry::effective_source_size;
 #[cfg(test)]
@@ -1074,16 +1074,19 @@ impl CompositorWindow {
         #[cfg(windows)]
         {
             let shown = self.display_panes();
-            let slot_meta: Vec<(PaneFit, u8, u8, usize)> = self
+            let slot_meta: Vec<(PaneFit, u8, u8, peerparty_protocol::session::VirtualAspect, usize)> = self
                 .slots
                 .iter()
-                .map(|s| (s.fit, s.z, s.rotation, usize::from(s.monitor).min(self.monitors.len().saturating_sub(1))))
+                .map(|s| (s.fit, s.z, s.rotation, s.aspect, usize::from(s.monitor).min(self.monitors.len().saturating_sub(1))))
                 .collect();
             for m in 0..self.outputs.len() {
                 let Some(w) = self.outputs[m].as_mut() else { continue };
                 let target_m = if self.stage_host_monitor == Some(m) { self.stage_monitor.unwrap_or(m) } else { m };
                 for (i, inst) in instances.iter().enumerate() {
-                    let (fit, z, rot, mon) = slot_meta.get(i).copied().unwrap_or((PaneFit::Fit, 0, 0, 0));
+                    let (fit, z, rot, aspect, mon) = slot_meta
+                        .get(i)
+                        .copied()
+                        .unwrap_or((PaneFit::Fit, 0, 0, peerparty_protocol::session::VirtualAspect::MatchPane, 0));
                     let on_target = mon == target_m;
                     let owned_here = self.pane_owner.get(i).copied().flatten() == Some(m);
                     if !owned_here || target_m != m {
@@ -1096,7 +1099,7 @@ impl CompositorWindow {
                     }
                     let display_pane = if on_target { shown.get(i).copied().unwrap_or(HIDDEN) } else { HIDDEN };
                     let vp = inst.viewport.as_ref().map(|v| (v.width, v.height));
-                    w.preview_pane(i, display_pane, fit, z, rot, vp);
+                    w.preview_pane(i, display_pane, fit, z, rot, aspect, vp);
                 }
                 w.push_panes();
             }
@@ -1104,16 +1107,16 @@ impl CompositorWindow {
         #[cfg(unix)]
         {
             let shown = self.display_panes();
-            let slot_meta: Vec<(PaneFit, u8, u8, usize)> = self
+            let slot_meta: Vec<(PaneFit, u8, u8, peerparty_protocol::session::VirtualAspect, usize)> = self
                 .slots
                 .iter()
-                .map(|s| (s.fit, s.z, s.rotation, usize::from(s.monitor).min(self.monitors.len().saturating_sub(1))))
+                .map(|s| (s.fit, s.z, s.rotation, s.aspect, usize::from(s.monitor).min(self.monitors.len().saturating_sub(1))))
                 .collect();
             for m in 0..self.outputs.len() {
                 let Some(w) = self.outputs[m].as_mut() else { continue };
                 let target_m = if self.stage_host_monitor == Some(m) { self.stage_monitor.unwrap_or(m) } else { m };
                 for (i, inst) in instances.iter().enumerate() {
-                    let mon = slot_meta.get(i).map_or(0, |s| s.3);
+                    let mon = slot_meta.get(i).map_or(0, |s| s.4);
                     let on_target = mon == target_m;
                     let owned_here = self.pane_owner.get(i).copied().flatten() == Some(m);
                     if !owned_here || target_m != m {
@@ -1127,7 +1130,10 @@ impl CompositorWindow {
                 }
                 let mon_panes: Vec<(PaneRect, [f32; 4], u8, u8)> = (0..shown.len())
                     .map(|i| {
-                        let (fit, z, rot, mon) = slot_meta.get(i).copied().unwrap_or((PaneFit::Fit, 0, 0, 0));
+                        let (fit, z, rot, aspect, mon) = slot_meta
+                            .get(i)
+                            .copied()
+                            .unwrap_or((PaneFit::Fit, 0, 0, peerparty_protocol::session::VirtualAspect::MatchPane, 0));
                         if mon != target_m {
                             return (HIDDEN, [0.0, 0.0, 1.0, 1.0], z, rot);
                         }
@@ -1139,7 +1145,7 @@ impl CompositorWindow {
                             .map(|f| (f.width, f.height))
                             .or_else(|| instances.get(i).and_then(|inst| inst.viewport.as_ref()).map(|v| (v.width, v.height)))
                             .unwrap_or((0, 0));
-                        let (dest, uv) = compute_fit_rotated(p, sw, sh, fit, rot);
+                        let (dest, uv) = compute_fit_rotated_aspect(p, sw, sh, fit, rot, aspect);
                         (dest, uv, z, rot)
                     })
                     .collect();

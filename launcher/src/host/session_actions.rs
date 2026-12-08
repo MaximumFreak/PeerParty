@@ -618,10 +618,6 @@ impl SessionHost {
                     self.close_layout_studio();
                 }
             }
-            StudioAction::KeyboardStep(d) => {
-                self.keyboard_step(d);
-                self.layout_studio.dirty = true;
-            }
             StudioAction::SetSync(mode) => {
                 self.clear_auto_fps_cap("manual VSync change");
                 let on = mode.is_on();
@@ -669,41 +665,6 @@ impl SessionHost {
                 self.update_capture();
                 self.save_custom_layout(&slots);
                 self.panes_stale = true;
-            }
-            StudioAction::SaveSync(mode) => {
-                let what = match mode {
-                    StudioSync::Full => "full display refresh",
-                    StudioSync::Half => "1/2 display refresh",
-                    StudioSync::Third => "1/3 display refresh",
-                    StudioSync::Off => "off",
-                };
-                self.cur().send(&HostMsg::Note { text: format!("session: VSync saved as this game's setting ({what}); the next start uses it") });
-                let key = self.key.clone();
-                crate::ui::store::Settings::update(|s| {
-                    let g = s.games.entry(key).or_default();
-                    match mode {
-                        StudioSync::Full => {
-                            g.split_no_sync = false;
-                            if g.split_fps.sync_divisor() > 1 {
-                                g.split_fps = crate::launch::FpsCap::Display;
-                            }
-                        }
-                        StudioSync::Half => {
-                            g.split_no_sync = false;
-                            g.split_fps = crate::launch::FpsCap::Divisor(2);
-                        }
-                        StudioSync::Third => {
-                            g.split_no_sync = false;
-                            g.split_fps = crate::launch::FpsCap::Divisor(3);
-                        }
-                        StudioSync::Off => {
-                            g.split_no_sync = true;
-                            if g.split_fps.sync_divisor() > 1 {
-                                g.split_fps = crate::launch::FpsCap::Display;
-                            }
-                        }
-                    }
-                });
             }
             StudioAction::Close => self.close_layout_studio(),
         }

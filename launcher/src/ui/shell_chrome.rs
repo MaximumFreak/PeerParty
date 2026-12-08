@@ -505,6 +505,7 @@ pub fn pill_button_resp(ui: &mut egui::Ui, label: &str, active: bool) -> Respons
     let (rect, resp) = ui.allocate_exact_size(vec2(gal.size().x + 18.0, 26.0), if enabled { Sense::click() } else { Sense::hover() });
     let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
     if enabled {
+        crate::ui::nav::register(ui, &resp);
         widgets::scroll_focused_into_view(ui, &resp);
     }
     if ui.is_rect_visible(rect) {
@@ -535,7 +536,7 @@ pub fn pill_button_resp(ui: &mut egui::Ui, label: &str, active: bool) -> Respons
         let gal = if fg == TEXT { gal } else { p.layout_no_wrap(label.to_string(), theme::strong(11.5), fg) };
         p.galley(rect.center() - gal.size() * 0.5 + vec2(0.0, 0.6 * press), gal, fg);
         if enabled {
-            widgets::ring(ui, &resp, r);
+            widgets::ring_only(ui, &resp, r);
         }
     }
     resp
@@ -555,6 +556,7 @@ pub fn danger_button_resp(ui: &mut egui::Ui, label: &str, armed: bool) -> Respon
     let (rect, resp) = ui.allocate_exact_size(vec2(gal.size().x + 20.0, 28.0), if enabled { Sense::click() } else { Sense::hover() });
     let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
     if enabled {
+        crate::ui::nav::register(ui, &resp);
         widgets::scroll_focused_into_view(ui, &resp);
     }
     if ui.is_rect_visible(rect) {
@@ -580,7 +582,7 @@ pub fn danger_button_resp(ui: &mut egui::Ui, label: &str, armed: bool) -> Respon
         let gal = if fg == TEXT { gal } else { p.layout_no_wrap(label.to_string(), theme::strong(12.0), fg) };
         p.galley(rect.center() - gal.size() * 0.5 + vec2(0.0, 0.6 * press), gal, fg);
         if enabled {
-            widgets::ring(ui, &resp, r);
+            widgets::ring_only(ui, &resp, r);
         }
     }
     resp

@@ -255,6 +255,12 @@ mod imp {
         None
     }
 
+    /// Returns true when the Steam Deck's built-in controller (`28de:1205`, USB
+    /// interface 2) is present in `/sys/class/hidraw`.
+    pub fn has_deck_hardware() -> bool {
+        discover_deck_hidraw().is_some()
+    }
+
     fn send_feature_65(fd: libc::c_int, packet: &[u8; 65]) -> Result<(), i32> {
         let mut buf = *packet;
         let rc = unsafe { libc::ioctl(fd, HIDIOCSFEATURE_65, buf.as_mut_ptr()) };
@@ -437,7 +443,7 @@ mod imp {
 }
 
 #[cfg(target_os = "linux")]
-pub use imp::{is_steam_client_running, scan};
+pub use imp::{has_deck_hardware, is_steam_client_running, scan};
 
 #[cfg(test)]
 mod tests {
