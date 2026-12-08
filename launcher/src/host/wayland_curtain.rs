@@ -181,6 +181,7 @@ pub fn render_curtain_xrgb_for(width: u32, height: u32, label: &str) -> Vec<u8> 
 }
 
 /// Renders PeerParty's launch loading curtain into little-endian `XRGB8888` bytes.
+#[cfg(test)]
 pub fn render_curtain_xrgb(width: u32, height: u32) -> Vec<u8> {
     render_curtain_xrgb_for(width, height, "launch")
 }

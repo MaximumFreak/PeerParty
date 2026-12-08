@@ -30,6 +30,7 @@ pub const VALVE_VID: u16 = 0x28de;
 /// Steam Deck built-in controller ("Neptune") USB Product ID.
 pub const STEAM_DECK_PID: u16 = 0x1205;
 /// Steam Input virtual Xbox 360 pad Product ID.
+#[cfg(test)]
 pub const STEAM_VIRTUAL_PID: u16 = 0x11ff;
 /// USB interface carrying raw 64-byte Steam Deck HID input/feature reports (0 and 1 are lizard mouse/kbd).
 pub const DECK_HID_INTERFACE: u32 = 2;
@@ -168,7 +169,7 @@ mod imp {
     use std::sync::{Arc, Mutex};
 
     use super::{
-        DECK_HID_INTERFACE, HIDRAW_PATH_PREFIX, REPORT_LEN, STEAM_DECK_PID, STEAM_VIRTUAL_PID, VALVE_VID,
+        DECK_HID_INTERFACE, HIDRAW_PATH_PREFIX, REPORT_LEN, STEAM_DECK_PID, VALVE_VID,
         build_lizard_disable_reports, build_lizard_restore_reports, parse_deck_report, parse_hidraw_uevent,
         parse_usb_interface_num,
     };
