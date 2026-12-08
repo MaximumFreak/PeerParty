@@ -92,6 +92,21 @@ impl SessionHost {
     }
 
     pub(super) fn check_open(&mut self) {
+        // Steam Deck Quick Access ("...") button in Desktop Mode (never inside Gamescope,
+        // where SteamOS owns "..."): single press opens/toggles the Performance tab.
+        #[cfg(unix)]
+        let qam_allowed = !crate::backend::linux::display::in_gamescope();
+        #[cfg(not(unix))]
+        let qam_allowed = false;
+        let qam_held = qam_allowed
+            && (self.pads.per.iter().copied().fold(self.pads.spare, |a, b| a | b) & pad::QUICK_ACCESS != 0);
+        if qam_held && !self.nav.qam_down && self.compositor.as_ref().is_some_and(|c| c.hwnd() != 0) {
+            self.nav.qam_down = true;
+            self.open_shell_on(0, Some(self.focus), shell_ui::ShellTab::Performance, "Quick Access (...) button", true, false);
+            return;
+        }
+        self.nav.qam_down = qam_held;
+
         let opens = self.collect_open_triggers();
         for (i, why, home, from_global_kbm) in opens {
             if let Some((target_mon, panes_on_mon)) = self.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| {
