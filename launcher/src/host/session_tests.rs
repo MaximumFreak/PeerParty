@@ -687,6 +687,12 @@
         assert!(should_open_full_shell_on_trigger(false, 1, 1, false, true));
         assert!(!should_open_full_shell_on_trigger(false, 1, 1, false, false));
         assert!(!should_open_full_shell_on_trigger(true, 0, 2, false, true));
+
+        // Couch triggers on a secondary monitor must open ShellUi on that monitor (not Monitor 0).
+        assert_eq!(full_shell_monitor_on_trigger(false, 1, 1, false, true), Some(1));
+        assert_eq!(full_shell_monitor_on_trigger(false, 0, 1, false, true), Some(0));
+        assert_eq!(full_shell_monitor_on_trigger(false, 1, 1, false, false), None);
+        assert_eq!(full_shell_monitor_on_trigger(true, 1, 1, false, true), None);
     }
 
     /// When monitor reconciliation drops/recreates a secondary output after a bounds shift,
