@@ -163,7 +163,7 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: hook-dlls
-          key: ci-hooks-testexe-v2-${{ steps.plan.outputs.hook_hash }}
+          key: hooks-testexe-v3-${{ steps.plan.outputs.hook_hash }}
           lookup-only: true
           enableCrossOsArchive: true
 
@@ -326,13 +326,30 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci-win-testexe-hook-x64
+          shared-key: ci-win-testexe-hook-x64-v2
           cache-workspace-crates: true
 
       - name: Build and verify x64 hook DLL
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $workspace = (Get-Location).Path
+          $target = Join-Path $workspace "target"
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+
+          $flags = @(
+            "--remap-path-prefix=$env:USERPROFILE=~",
+            "--remap-path-prefix=$cargoHome=~/.cargo",
+            "--remap-path-prefix=$rustupHome=~/.rustup",
+            "--remap-path-prefix=$target=target",
+            "--remap-path-prefix=$workspace=.",
+            "-Clink-arg=/PDBALTPATH:%_PDB%",
+            "-Ctarget-feature=+crt-static",
+            "-Cforce-frame-pointers=yes"
+          )
+          $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
+
           cargo build --profile testexe --locked -p peerparty_hook --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { throw "x64 hook build failed" }
           $dll = "target/x86_64-pc-windows-msvc/testexe/peerparty_hook.dll"
@@ -385,13 +402,30 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci-win-testexe-hook-x86
+          shared-key: ci-win-testexe-hook-x86-v2
           cache-workspace-crates: true
 
       - name: Build and verify x86 hook DLL
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $workspace = (Get-Location).Path
+          $target = Join-Path $workspace "target"
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+
+          $flags = @(
+            "--remap-path-prefix=$env:USERPROFILE=~",
+            "--remap-path-prefix=$cargoHome=~/.cargo",
+            "--remap-path-prefix=$rustupHome=~/.rustup",
+            "--remap-path-prefix=$target=target",
+            "--remap-path-prefix=$workspace=.",
+            "-Clink-arg=/PDBALTPATH:%_PDB%",
+            "-Ctarget-feature=+crt-static",
+            "-Cforce-frame-pointers=yes"
+          )
+          $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
+
           cargo build --profile testexe --locked -p peerparty_hook --target i686-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { throw "x86 hook build failed" }
           $dll = "target/i686-pc-windows-msvc/testexe/peerparty_hook.dll"
@@ -439,7 +473,7 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: hook-dlls
-          key: ci-hooks-testexe-v2-${{ needs.changes.outputs.hook_hash }}
+          key: hooks-testexe-v3-${{ needs.changes.outputs.hook_hash }}
           enableCrossOsArchive: true
 
       - name: Download freshly built x64 hook DLL
@@ -462,7 +496,7 @@ jobs:
         uses: actions/cache/save@v5
         with:
           path: hook-dlls
-          key: ci-hooks-testexe-v2-${{ needs.changes.outputs.hook_hash }}
+          key: hooks-testexe-v3-${{ needs.changes.outputs.hook_hash }}
           enableCrossOsArchive: true
 
       - name: Install pinned Rust toolchain
@@ -490,12 +524,35 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci-win-testexe-launcher
+          shared-key: ci-win-testexe-launcher-v2
           cache-workspace-crates: true
 
       - name: Build launcher (with non-test warning check)
         shell: pwsh
-        run: cargo rustc --profile testexe --locked -p peerparty --bin peerparty -- -D dead_code -D unused_imports
+        env:
+          PEERPARTY_BUILD_CHANNEL: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || '' }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $workspace = (Get-Location).Path
+          $target = Join-Path $workspace "target"
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+
+          $flags = @(
+            "--remap-path-prefix=$env:USERPROFILE=~",
+            "--remap-path-prefix=$cargoHome=~/.cargo",
+            "--remap-path-prefix=$rustupHome=~/.rustup",
+            "--remap-path-prefix=$target=target",
+            "--remap-path-prefix=$workspace=.",
+            "-Clink-arg=/PDBALTPATH:%_PDB%",
+            "-Ctarget-feature=+crt-static"
+          )
+          $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
+          $env:PEERPARTY_HOOK_RUSTFLAGS = $env:CARGO_ENCODED_RUSTFLAGS
+          Remove-Item Env:PEERPARTY_HOOKS -ErrorAction SilentlyContinue
+
+          cargo rustc --profile testexe --locked -p peerparty --bin peerparty -- -D dead_code -D unused_imports
+          if ($LASTEXITCODE -ne 0) { throw "cargo rustc --profile testexe failed" }
 
       - name: Verify embedded hooks, static CRT, and DLL search safety
         shell: pwsh
@@ -633,13 +690,19 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci-linux-testexe-launcher
+          shared-key: ci-linux-testexe-launcher-v2
           cache-workspace-crates: true
 
       - name: Build Linux / SteamOS launcher (with non-test warning check)
         env:
           PEERPARTY_HOOKS: none
-        run: cargo rustc --profile testexe --locked -p peerparty --bin peerparty -- -D dead_code -D unused_imports
+          PEERPARTY_BUILD_CHANNEL: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || '' }}
+          PEERPARTY_ICON_OUT: ${{ github.workspace }}/linux-out/peerparty.png
+        run: |
+          CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
+          RUSTUP_HOME_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
+          export RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$CARGO_HOME_DIR=~/.cargo --remap-path-prefix=$RUSTUP_HOME_DIR=~/.rustup --remap-path-prefix=$PWD=."
+          cargo rustc --profile testexe --locked -p peerparty --bin peerparty -- -D dead_code -D unused_imports
 
       - name: Verify Linux ELF binary
         run: |
@@ -647,7 +710,9 @@ jobs:
           import pathlib
           elf = pathlib.Path("target/testexe/peerparty").read_bytes()[:4]
           assert elf == b"\x7fELF", f"Expected ELF binary, got {elf!r}"
-          print("Verified Linux ELF binary.")
+          png = pathlib.Path("linux-out/peerparty.png").read_bytes()[:8]
+          assert png == b"\x89PNG\r\n\x1a\n", f"Expected PNG icon, got {png!r}"
+          print("Verified Linux ELF binary and PNG icon.")
           EOF
 
       - name: Upload Linux launcher build artifact
@@ -656,6 +721,15 @@ jobs:
           name: peerparty-linux-x86_64
           path: target/testexe/peerparty
           retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload Linux AppImage icon
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v6
+        with:
+          name: peerparty-linux-icon
+          path: linux-out/peerparty.png
+          retention-days: 1
           if-no-files-found: error
 
   check:
@@ -726,3 +800,170 @@ jobs:
               sys.exit(f"Linux CI gate failed: {bad}")
           print("All required Linux checks passed.")
           EOF
+
+  publish-nightly:
+    name: Publish Rolling Nightly Pre-release
+    needs: [check, check-linux]
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      needs.check.result == 'success' &&
+      needs.check-linux.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: nightly-release
+      cancel-in-progress: false
+    permissions:
+      contents: write
+
+    steps:
+      - name: Verify commit is still main HEAD
+        id: guard
+        env:
+          TARGET_SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          MAIN_SHA="$(git ls-remote "https://github.com/${REPO}.git" refs/heads/main | awk '{print $1}')"
+          NIGHTLY_SHA="$(git ls-remote "https://github.com/${REPO}.git" refs/tags/nightly | awk '{print $1}')"
+          echo "target SHA:  $TARGET_SHA"
+          echo "main HEAD:   ${MAIN_SHA:-<none>}"
+          echo "nightly tag: ${NIGHTLY_SHA:-<none>}"
+          if [ -z "$MAIN_SHA" ]; then
+            echo "Failed to resolve refs/heads/main" >&2
+            exit 1
+          fi
+          if [ "$MAIN_SHA" != "$TARGET_SHA" ]; then
+            echo "should_publish=false" >> "$GITHUB_OUTPUT"
+            echo "A newer commit is already on main; skipping superseded nightly publish."
+          elif [ "$NIGHTLY_SHA" = "$TARGET_SHA" ]; then
+            echo "should_publish=false" >> "$GITHUB_OUTPUT"
+            echo "Nightly tag already points to this commit; skipping publish."
+          else
+            echo "should_publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check out repository
+        if: steps.guard.outputs.should_publish == 'true'
+        uses: actions/checkout@v6
+
+      - name: Download Windows CI binary
+        if: steps.guard.outputs.should_publish == 'true'
+        uses: actions/download-artifact@v7
+        with:
+          name: peerparty-exe
+          path: release-assets
+
+      - name: Download Linux CI binary
+        if: steps.guard.outputs.should_publish == 'true'
+        uses: actions/download-artifact@v7
+        with:
+          name: peerparty-linux-x86_64
+          path: linux-bin
+
+      - name: Download Linux AppImage icon
+        if: steps.guard.outputs.should_publish == 'true'
+        uses: actions/download-artifact@v7
+        with:
+          name: peerparty-linux-icon
+          path: linux-bin
+
+      - name: Package Linux AppImage and checksums
+        id: package
+        if: steps.guard.outputs.should_publish == 'true'
+        run: |
+          WIN_SHA="$(sha256sum release-assets/peerparty.exe | awk '{print $1}')"
+          printf "%s  peerparty.exe\n" "$WIN_SHA" > release-assets/peerparty.exe.sha256
+          echo "win_sha256=$WIN_SHA" >> "$GITHUB_OUTPUT"
+
+          mkdir -p PeerParty.AppDir/usr/bin
+          install -m 755 linux-bin/peerparty PeerParty.AppDir/usr/bin/peerparty
+          install -m 755 release-assets/peerparty.exe PeerParty.AppDir/usr/bin/peerparty.exe
+          install -m 644 THIRD-PARTY-NOTICES.md PeerParty.AppDir/THIRD-PARTY-NOTICES.md
+          install -m 644 linux-bin/peerparty.png PeerParty.AppDir/peerparty.png
+          install -m 644 linux-bin/peerparty.png PeerParty.AppDir/.DirIcon
+
+          cat << 'EOF' > PeerParty.AppDir/peerparty.desktop
+          [Desktop Entry]
+          Type=Application
+          Name=PeerParty
+          Comment=Split screen + LAN for PC games
+          Exec=peerparty
+          Icon=peerparty
+          Categories=Game;
+          Terminal=false
+          StartupWMClass=peerparty
+          EOF
+
+          cat << 'EOF' > PeerParty.AppDir/AppRun
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/peerparty" "$@"
+          EOF
+          chmod 755 PeerParty.AppDir/AppRun
+
+          curl -fsSL -o appimagetool-x86_64.AppImage \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool-x86_64.AppImage
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool-x86_64.AppImage \
+            PeerParty.AppDir release-assets/PeerParty-Linux-SteamOS.AppImage
+          chmod 755 release-assets/PeerParty-Linux-SteamOS.AppImage
+
+          python3 - << 'EOF'
+          import pathlib
+          elf = pathlib.Path("release-assets/PeerParty-Linux-SteamOS.AppImage").read_bytes()[:4]
+          assert elf == b"\x7fELF", f"Expected ELF AppImage, got {elf!r}"
+          EOF
+
+          LINUX_SHA="$(sha256sum release-assets/PeerParty-Linux-SteamOS.AppImage | awk '{print $1}')"
+          printf "%s  PeerParty-Linux-SteamOS.AppImage\n" "$LINUX_SHA" > release-assets/PeerParty-Linux-SteamOS.AppImage.sha256
+          echo "linux_sha256=$LINUX_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Update rolling nightly tag and pre-release
+        if: steps.guard.outputs.should_publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WIN_SHA: ${{ steps.package.outputs.win_sha256 }}
+          LINUX_SHA: ${{ steps.package.outputs.linux_sha256 }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          SHORT_SHA="${TARGET_SHA:0:7}"
+          STAMP="$(date -u '+%Y-%m-%d %H:%M UTC')"
+          TITLE="PeerParty Nightly (${SHORT_SHA})"
+          NOTES=$(printf 'Rolling build from `main`.\n\nCommit: `%s`\nBuilt: %s\n\nSHA-256 checksums:\n- `peerparty.exe`: `%s`\n- `PeerParty-Linux-SteamOS.AppImage`: `%s`\n' "$TARGET_SHA" "$STAMP" "$WIN_SHA" "$LINUX_SHA")
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f nightly "$TARGET_SHA"
+          git push -f origin refs/tags/nightly
+
+          if gh release view nightly >/dev/null 2>&1; then
+            gh release edit nightly \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --target "$TARGET_SHA" \
+              --prerelease
+            gh release upload nightly \
+              release-assets/peerparty.exe \
+              release-assets/peerparty.exe.sha256 \
+              release-assets/PeerParty-Linux-SteamOS.AppImage \
+              release-assets/PeerParty-Linux-SteamOS.AppImage.sha256 \
+              THIRD-PARTY-NOTICES.md \
+              --clobber
+            gh release delete-asset nightly peerparty-linux-x86_64.tar.gz --yes 2>/dev/null || true
+            gh release delete-asset nightly peerparty-linux-x86_64.tar.gz.sha256 --yes 2>/dev/null || true
+            gh release delete-asset nightly PeerParty-x86_64.AppImage --yes 2>/dev/null || true
+            gh release delete-asset nightly PeerParty-x86_64.AppImage.sha256 --yes 2>/dev/null || true
+          else
+            gh release create nightly \
+              release-assets/peerparty.exe \
+              release-assets/peerparty.exe.sha256 \
+              release-assets/PeerParty-Linux-SteamOS.AppImage \
+              release-assets/PeerParty-Linux-SteamOS.AppImage.sha256 \
+              THIRD-PARTY-NOTICES.md \
+              --target "$TARGET_SHA" \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --prerelease
+          fi

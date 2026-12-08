@@ -1,17 +1,15 @@
 name: Nightly
 
 on:
-  push:
-    branches: [main]
   schedule:
-    # Catches PRs auto-merged by GITHUB_TOKEN (which suppresses on: push).
-    # Exits in ~5s without building when `nightly` already matches `main`.
+    # Fallback for manual rebuilds or PRs auto-merged by GITHUB_TOKEN (which suppresses on: push).
+    # Normal pushes to main publish directly from CI; this exits in ~5s when `nightly` already matches `main`.
     - cron: "23 * * * *"
   workflow_dispatch:
 
 concurrency:
   group: nightly-release
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -66,7 +64,7 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: hook-dlls
-          key: nightly-hooks-testexe-v2-${{ steps.meta.outputs.hook_hash }}
+          key: hooks-testexe-v3-${{ steps.meta.outputs.hook_hash }}
           lookup-only: true
           enableCrossOsArchive: true
 
@@ -254,7 +252,7 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: hook-dlls
-          key: nightly-hooks-testexe-v2-${{ needs.check.outputs.hook_hash }}
+          key: hooks-testexe-v3-${{ needs.check.outputs.hook_hash }}
           enableCrossOsArchive: true
 
       - name: Download freshly built x64 hook DLL
@@ -277,7 +275,7 @@ jobs:
         uses: actions/cache/save@v5
         with:
           path: hook-dlls
-          key: nightly-hooks-testexe-v2-${{ needs.check.outputs.hook_hash }}
+          key: hooks-testexe-v3-${{ needs.check.outputs.hook_hash }}
           enableCrossOsArchive: true
 
       - name: Install pinned Rust toolchain
