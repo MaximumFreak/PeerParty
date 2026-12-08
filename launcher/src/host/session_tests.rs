@@ -684,7 +684,8 @@
         assert!(!should_open_full_shell_on_trigger(false, 0, 2, false, false));
         assert!(should_open_full_shell_on_trigger(false, 0, 2, true, false));
         assert!(should_open_full_shell_on_trigger(false, 0, 1, false, false));
-        assert!(!should_open_full_shell_on_trigger(false, 1, 1, false, true));
+        assert!(should_open_full_shell_on_trigger(false, 1, 1, false, true));
+        assert!(!should_open_full_shell_on_trigger(false, 1, 1, false, false));
         assert!(!should_open_full_shell_on_trigger(true, 0, 2, false, true));
     }
 

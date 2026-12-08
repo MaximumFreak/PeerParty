@@ -387,7 +387,15 @@ impl Pads {
         //        `tentative` so typing on KB/M first migrates the untouched pad to the next
         //        open seat without a misleading boot toast.
         if !self.open.is_empty() && self.scanned() {
+            let has_builtin_deck = live.iter().any(|l| is_steam_deck_builtin(&l.name));
             let has_physical_hid = live.iter().any(|l| matches!(l.id, Seat::Device { .. }) && !is_steam_virtual_pad(&l.name));
+            // Skip Steam Input virtual pads (`28de:11ff`) during boot pre-seating when the
+            // built-in Deck pad (`28de:1205`) is present (so `28de:1205` takes Seat 0 and
+            // hands off on first input) or on non-SteamOS hosts alongside physical pads.
+            // On SteamOS when Steam Input suppresses `28de:1205` and exposes the Deck only
+            // as `28de:11ff`, keep `28de:11ff` eligible so it takes Seat 0 (priority 1)
+            // ahead of external TV controllers (priority 2) instead of giving Seat 0 away.
+            let skip_steam_vpad = has_builtin_deck || (has_physical_hid && !crate::steamos::is_steamos());
             let empty_explicit: Vec<usize> = (0..self.seats.len())
                 .filter(|&k| {
                     self.explicit_pads.get(k) == Some(&true)
@@ -402,7 +410,7 @@ impl Pads {
                     .filter(|l| {
                         self.seat_of(&l.id).is_none()
                             && !self.pinned_to_open_seat(l.pin)
-                            && !(has_physical_hid && is_steam_virtual_pad(&l.name))
+                            && !(skip_steam_vpad && is_steam_virtual_pad(&l.name))
                             && !self.known.iter().any(|k| k.id.same(&l.id) && k.twin_of.is_some())
                     })
                     .collect();
@@ -440,7 +448,7 @@ impl Pads {
                         l.kind == DeviceKind::Gamepad
                             && self.seat_of(&l.id).is_none()
                             && !self.pinned_to_open_seat(l.pin)
-                            && !(has_physical_hid && is_steam_virtual_pad(&l.name))
+                            && !(skip_steam_vpad && is_steam_virtual_pad(&l.name))
                             && !self.known.iter().any(|k| k.id.same(&l.id) && k.twin_of.is_some())
                     })
                     .collect();

@@ -664,6 +664,7 @@ update.err_platform = Цей PeerParty оновлюється зі сторін�
 
 nav.split_session = {game} (розділений екран, {n} гравці)
 game.play_split = Грати на розділеному екрані ({n} гравці)
+game.play_multi_screen = Грати на кількох екранах ({n} гравці)
 game.split_screen = Розділений екран
 game.split_screen_sub = Тримати всіх гравців в одному спільному вікні замість окремих вікон
 game.split_layout = Розташування

@@ -634,6 +634,7 @@ update.err_platform = 이 PeerParty는 릴리스 페이지에서 업데이트합
 
 nav.split_session = {game} ({n}인 분할 화면)
 game.play_split = 분할 화면으로 플레이 ({n}인)
+game.play_multi_screen = 여러 화면으로 플레이 ({n}인)
 game.split_screen = 분할 화면
 game.split_screen_sub = 별도 창 대신 모든 플레이어를 하나의 공유 창에 표시합니다
 game.split_layout = 레이아웃

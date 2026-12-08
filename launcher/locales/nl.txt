@@ -648,6 +648,7 @@ update.err_platform = Deze PeerParty werk je bij via de releasepagina: de peerpa
 
 nav.split_session = {game} (splitscreen, {n} spelers)
 game.play_split = Speel in splitscreen ({n} spelers)
+game.play_multi_screen = Speel op meerdere schermen ({n} spelers)
 game.split_screen = Splitscreen
 game.split_screen_sub = Houd alle spelers in één gedeeld venster in plaats van aparte vensters
 game.split_layout = Indeling

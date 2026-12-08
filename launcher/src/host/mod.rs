@@ -960,7 +960,7 @@ pub(super) fn should_open_launching_shell(unified_mode: bool, is_unix: bool, ove
 /// Whether an overlay open trigger on `target_mon` should open the full Unified Shell
 /// (`ShellUi`) directly instead of a per-pane Compact Overlay.
 /// Single-pane Monitor 0, global KBM hotkeys on Monitor 0, and SteamOS / couch sessions on
-/// Monitor 0 open `ShellUi` directly so handheld/TV players always get the full console UI.
+/// any monitor open `ShellUi` directly so handheld/TV players always get the full console UI.
 pub(super) fn should_open_full_shell_on_trigger(
     shell_visible: bool,
     target_mon: usize,
@@ -968,7 +968,7 @@ pub(super) fn should_open_full_shell_on_trigger(
     from_global_kbm: bool,
     couch: bool,
 ) -> bool {
-    !shell_visible && target_mon == 0 && (panes_on_mon <= 1 || from_global_kbm || couch)
+    !shell_visible && (couch || (target_mon == 0 && (panes_on_mon <= 1 || from_global_kbm)))
 }
 
 /// Whether Home / Guide opens the overlay.

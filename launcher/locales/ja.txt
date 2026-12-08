@@ -634,6 +634,7 @@ update.err_platform = この PeerParty はリリースページから更新し�
 
 nav.split_session = {game}（{n}人・画面分割）
 game.play_split = 画面分割でプレイ（{n}人）
+game.play_multi_screen = 複数画面でプレイ（{n}人）
 game.split_screen = 画面分割
 game.split_screen_sub = 別々のウィンドウではなく、全員を 1 つの共有ウィンドウに表示します
 game.split_layout = レイアウト

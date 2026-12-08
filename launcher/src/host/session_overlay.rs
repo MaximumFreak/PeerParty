@@ -119,9 +119,9 @@ impl SessionHost {
                     continue;
                 }
                 // Single-pane Monitor 0, global KBM hotkeys on Monitor 0, and SteamOS /
-                // couch sessions on Monitor 0 open the Full Unified Shell (`ShellUi`);
-                // secondary monitors and desktop multi-pane monitors open the Per-Pane
-                // Compact Overlay so sibling monitors and panes stay unblocked.
+                // couch sessions on any monitor open the Full Unified Shell (`ShellUi`);
+                // desktop secondary monitors and desktop multi-pane monitors open the
+                // Per-Pane Compact Overlay so sibling monitors and panes stay unblocked.
                 if should_open_full_shell_on_trigger(self.shell_ui.is_visible(), target_mon, panes_on_mon, from_global_kbm, is_couch_session()) {
                     self.open_shell_on(0, Some(i), shell_ui::ShellTab::Players, &why, !home, home);
                     break;

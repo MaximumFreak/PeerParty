@@ -634,6 +634,7 @@ update.err_platform = 此 PeerParty 需從發布頁面更新：發布中的 peer
 
 nav.split_session = {game}（{n}人分割畫面）
 game.play_split = 分割畫面遊玩（{n}人）
+game.play_multi_screen = 多螢幕遊玩（{n}人）
 game.split_screen = 分割畫面
 game.split_screen_sub = 將所有玩家放在同一個共用視窗中，而不是分成多個獨立視窗
 game.split_layout = 版面配置
