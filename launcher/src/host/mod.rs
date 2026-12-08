@@ -590,6 +590,8 @@ struct SessionHost {
     auto_pacer: perf::AutoFairPacer,
     /// Last time the handheld fair-share pacer sampled live telemetry (throttled to ~1 Hz).
     auto_pace_at: Option<Instant>,
+    /// True once the handheld auto-pacer has logged its armed status for this session.
+    auto_pace_logged: bool,
     /// True once the initial SteamOS / couch menu-chord hint toast has been shown.
     couch_chord_hint_shown: bool,
     game_title: String,
@@ -705,6 +707,7 @@ impl SessionHost {
             auto_fps_cap: None,
             auto_pacer: perf::AutoFairPacer::default(),
             auto_pace_at: None,
+            auto_pace_logged: false,
             couch_chord_hint_shown: false,
             game_title: title,
         };

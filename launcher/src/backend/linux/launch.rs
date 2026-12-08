@@ -249,29 +249,23 @@ mod run {
         Ok(launch::report_exit(log_dir, &t.exe, pid, code, Some(started.elapsed())))
     }
 
-    /// Applies fair-share Linux CPU affinity (`sched_setaffinity`) for copy `slot` of
-    /// `count` copies when the host has >= 4 logical CPUs and CPU balancing is enabled.
-    /// On 6+ logical-CPU handheld APUs (e.g., 4C/8T Steam Deck), reserves the last CPU
-    /// thread as uncontended headroom for the Vulkan compositor, Gamescope, and wineserver.
+    /// Applies topology-aware physical-core CPU affinity (`sched_setaffinity`) for copy
+    /// `slot` of `count` copies so SMT siblings of each physical core stay grouped within
+    /// a single player's process tree, plus best-effort `nice -5` on SteamOS handhelds.
     fn apply_cpu_affinity(pid: u32, slot: u32, count: u32) {
-        let total = std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(0);
-        if total < 4 || count < 2 {
-            return;
+        let aff = crate::host::perf::apply_cpu_affinity_pid(pid, slot as usize, count as usize);
+        let nice_ok = if crate::steamos::is_steamos() && count >= 2 {
+            Some(unsafe { libc::setpriority(libc::PRIO_PROCESS, pid as libc::id_t, -5) } == 0)
+        } else {
+            None
+        };
+        if let Some((cpus, phys_cores)) = aff {
+            let nice_tag = nice_ok.map_or_else(String::new, |ok| format!(" nice=-5(ok={ok})"));
+            crate::launch::shell_note(&format!(
+                "cpu: P{} affinity={cpus:?} ({phys_cores} physical cores){nice_tag}",
+                slot + 1
+            ));
         }
-        let budget = if total >= 6 && (total - 1) / count >= 2 { total - 1 } else { total };
-        let per = (budget / count).max(2).min(budget);
-        let start = (slot * per) % budget;
-        #[cfg(target_os = "linux")]
-        unsafe {
-            let mut set: libc::cpu_set_t = std::mem::zeroed();
-            libc::CPU_ZERO(&mut set);
-            for offset in 0..per {
-                libc::CPU_SET(((start + offset) % budget) as usize, &mut set);
-            }
-            let _ = libc::sched_setaffinity(pid as libc::pid_t, std::mem::size_of::<libc::cpu_set_t>(), &set);
-        }
-        #[cfg(not(target_os = "linux"))]
-        let _ = (pid, start);
     }
 
     /// Runs `split.instances` copies in one `SessionHost` (`run_session`), with prewarmed

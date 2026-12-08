@@ -673,15 +673,22 @@ fn presenting(swap: usize, flags: u32, real: impl FnOnce(bool) -> i32) -> i32 {
     }
     let (_guard, outer) = PresentGuard::enter();
     let mut pace_active = false;
+    let mut suppress_sync = false;
     if outer && flags & 1 == 0 {
         if !super::lower_layer_presents(|| window_of(swap)) {
             super::presented();
             pace_active = capture::sync_active() || capture::pace_active();
+            suppress_sync = pace_active;
+        } else if capture::pace_active() {
+            // Vulkan (`vulkan.rs`) calls `capture::pace()` itself; clear DXGI's sync
+            // interval so DXVK/VKD3D doesn't double-VSync on an occluded XWayland window
+            // while PeerParty's frame pacer is already capping this copy.
+            suppress_sync = true;
         }
 
         let _ = std::panic::catch_unwind(|| on_present(swap));
     }
-    let hr = real(pace_active);
+    let hr = real(suppress_sync);
     drop(_guard);
     if outer && pace_active {
         capture::pace();
