@@ -608,6 +608,13 @@ impl ShellUi {
                             (Some(Glyph::Back), "", t!("shell.hint_search")),
                             (Some(Glyph::RStick), "", t!("hint.scroll")),
                         ],
+                        ShellTab::Performance if self.perf_notices_open => vec![
+                            (Some(Glyph::Dpad), "", t!("shell.hint_navigate")),
+                            (Some(Glyph::South), "", t!("hint.select")),
+                            (Some(Glyph::East), "", t!("perf.tune_hide")),
+                            (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
+                            (Some(Glyph::RStick), "", t!("hint.scroll")),
+                        ],
                         ShellTab::Performance if spark_focused => vec![
                             (Some(Glyph::Dpad), "", t!("shell.hint_scrub")),
                             (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
@@ -654,6 +661,12 @@ impl ShellUi {
                             (None, "Ctrl+F", t!("shell.hint_search")),
                             (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
                             (None, "Esc", t!("shell.hint_return")),
+                        ],
+                        ShellTab::Performance if self.perf_notices_open => vec![
+                            (None, "↑↓", t!("shell.hint_navigate")),
+                            (None, "Enter", t!("hint.select")),
+                            (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
+                            (None, "Esc", t!("perf.tune_hide")),
                         ],
                         ShellTab::Performance if spark_focused => vec![
                             (None, "←→", t!("shell.hint_scrub")),

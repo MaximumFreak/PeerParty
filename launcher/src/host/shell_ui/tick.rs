@@ -307,6 +307,10 @@ impl ShellUi {
                     self.confirm_close = false;
                     self.confirm_close_focus = false;
                     self.dirty = true;
+                } else if self.tab == ShellTab::Performance && self.perf_notices_open {
+                    self.close_perf_notices();
+                    self.arm_panel_focus();
+                    self.dirty = true;
                 } else if self.block_armed.take().is_some() || self.expanded_peer.take().is_some() {
                     self.dirty = true;
                 } else {
