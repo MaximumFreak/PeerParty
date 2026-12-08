@@ -730,6 +730,16 @@ pub fn short_sink_label(sink: &AudioSink) -> String {
     }
     if sink.is_hdmi_or_dp() {
         let trimmed = sink.description.trim();
+        // PipeWire HDMI/DP descriptions on SteamOS/Linux often end with the EDID monitor
+        // name in brackets, e.g. "Radeon High Definition Audio Controller ... [LG TV SSCR2]".
+        if let Some(bracketed) = trimmed
+            .rsplit_once('[')
+            .and_then(|(_, rest)| rest.strip_suffix(']'))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return truncate_label(bracketed, 18);
+        }
         if !trimmed.is_empty() {
             return truncate_label(trimmed, 18);
         }
@@ -1172,5 +1182,26 @@ product_id\t\t0x7705
         assert_eq!(parsed[0].process_id, Some(12345));
         assert_eq!(parsed[0].peerparty_session, Some(9999));
         assert_eq!(parsed[0].peerparty_slot, Some(1));
+    }
+
+    #[test]
+    fn short_sink_label_extracts_bracketed_hdmi_monitor_name() {
+        let tv = AudioSink {
+            name: "alsa_output.pci-0000_04_00.1.hdmi-stereo-extra2".into(),
+            description: "Radeon High Definition Audio Controller Digital Stereo (HDMI 3) [LG TV SSCR2]".into(),
+            active_port: "hdmi-output-2".into(),
+            active_port_available: true,
+            ..AudioSink::default()
+        };
+        assert_eq!(short_sink_label(&tv), "LG TV SSCR2");
+
+        let deck = AudioSink {
+            name: "alsa_output.pci-0000_04_00.5-platform-nau8821-max.HiFi__Speaker__sink".into(),
+            description: "Audio Coprocessor Speaker".into(),
+            active_port: "[Out] Speaker".into(),
+            active_port_available: true,
+            ..AudioSink::default()
+        };
+        assert_eq!(short_sink_label(&deck), "Deck Speakers");
     }
 }
