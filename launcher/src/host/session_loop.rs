@@ -464,7 +464,14 @@ impl SessionHost {
                     conn.send_capture(event.as_deref());
                 }
                 let seat_idx = self.instances.len();
+                #[cfg(unix)]
+                let launch_pid = conn.launch_pid;
                 self.instances.push(conn);
+                #[cfg(unix)]
+                {
+                    let mon_name = self.compositor.as_ref().and_then(|c| c.pane_monitor_name(seat_idx)).map(str::to_string);
+                    self.audio.register_slot(seat_idx, launch_pid, mon_name);
+                }
                 let mut pane_ov = PaneOverlay::new(self.game_title.clone());
                 if self.prefs.toasts {
                     self.pending_seat_toasts.retain(|(s, name)| {
@@ -548,6 +555,14 @@ impl SessionHost {
         if self.audio_refresh.elapsed() >= Duration::from_secs(2) {
             self.audio_refresh = Instant::now();
             self.audio.refresh();
+            #[cfg(unix)]
+            if let Some(msg) = self.audio.take_fallback_toast()
+                && self.prefs.toasts
+                && let Some(p) = self.panes.get_mut(self.focus)
+            {
+                p.overlay.toast(msg, String::new());
+                p.render.dirty = true;
+            }
         }
         self.firewall_tick();
         let front = self.in_front();
@@ -940,6 +955,7 @@ impl SessionHost {
                 }
             }
             self.reset_recreated_monitor_overlays(&recreated, mon_count);
+            self.sync_audio_monitors();
         }
         if hz_changed {
             self.monitor_refresh_at = None;
@@ -978,6 +994,7 @@ impl SessionHost {
         let mut keyed: Option<usize> = None;
         let mut toggle_studio = false;
         let mut cycle_hud = false;
+        let mut layout_cycled = false;
         let ours = c.hwnd() != 0 && desktop::in_front(std::process::id());
         let held = ours || self.instances.iter().any(|i| i.in_front());
         let chord = held && ctrl_alt(down);
@@ -995,6 +1012,7 @@ impl SessionHost {
                         if self.layout_studio.active {
                             self.layout_studio.set_slots(c.slots().to_vec());
                         }
+                        layout_cycled = true;
                         self.panes_stale = true;
                     }
                     1 => {
@@ -1039,6 +1057,9 @@ impl SessionHost {
                 }
             }
             self.nav.session_keys[k] = d;
+        }
+        if layout_cycled {
+            self.sync_audio_monitors();
         }
         if let Some(i) = keyed {
             let pid = self.instances.get(self.focus).map_or(0, |inst| inst.pid);

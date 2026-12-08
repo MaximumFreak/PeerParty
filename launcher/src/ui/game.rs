@@ -484,6 +484,19 @@ impl App {
                     if widgets::stepper(ui, "split-monitor", &labels, &mut i, ui.available_width()).changed() {
                         o.split_monitor = if i == 0 { 0 } else { (i + 1) as u8 };
                     }
+                    #[cfg(unix)]
+                    {
+                        ui.add_space(6.0);
+                        let mut per_disp = o.split_audio_per_display.unwrap_or(self.settings.prefs.audio_per_display);
+                        stacked(ui, t!("game.audio_per_display"), t!("game.audio_per_display_sub"), |ui| {
+                            if widgets::switch(ui, &mut per_disp).changed() {
+                                o.split_audio_per_display = Some(per_disp);
+                            }
+                        });
+                        if per_disp && let Some(preview) = cached_display_audio_preview() {
+                            ui.add(egui::Label::new(egui::RichText::new(preview).size(11.5).color(TEXT3)).wrap());
+                        }
+                    }
                 }
                 widgets::divider(ui);
                 self.player_devices(ui, key, o);
@@ -1539,6 +1552,46 @@ fn monitors() -> Vec<crate::host::MonitorInfo> {
 /// When running inside SteamOS Gaming Mode (Gamescope) with 2+ physically connected
 /// displays, returns the DRM display count (cached for 3s) so Game Options can explain
 /// why Gamescope only exposes 1 virtual screen.
+#[cfg(unix)]
+fn cached_display_audio_preview() -> Option<String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    type Cache = Option<(std::time::Instant, String)>;
+    static CACHE: std::sync::Mutex<Cache> = std::sync::Mutex::new(None);
+    static REFRESHING: AtomicBool = AtomicBool::new(false);
+
+    let (cached, stale) = {
+        let g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        match g.as_ref() {
+            Some((at, s)) => (Some(s.clone()), at.elapsed() >= Duration::from_secs(5)),
+            None => (None, true),
+        }
+    };
+    if stale && !REFRESHING.swap(true, Ordering::AcqRel) {
+        let _ = std::thread::Builder::new().name("peerparty-audio-preview".into()).spawn(|| {
+            let snap = crate::backend::linux::audio_map::resolve_live_snapshot();
+            let parts: Vec<String> = snap
+                .routes
+                .iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    let target = r
+                        .sink_index
+                        .and_then(|idx| snap.sinks.iter().find(|s| s.index == idx))
+                        .map(crate::backend::linux::audio_map::short_sink_label)
+                        .unwrap_or_else(|| t!("game.audio_no_device").to_string());
+                    format!("M{} ({}) → {target}", i + 1, r.connector)
+                })
+                .collect();
+            let line = parts.join(" · ");
+            if !line.is_empty() {
+                *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), line));
+            }
+            REFRESHING.store(false, Ordering::Release);
+        });
+    }
+    cached
+}
+
 #[cfg(unix)]
 fn gamescope_hidden_displays() -> Option<usize> {
     if !crate::backend::linux::display::in_gamescope() {

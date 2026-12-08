@@ -201,6 +201,14 @@ impl App {
                 }
                 widgets::divider(ui);
             }
+            #[cfg(unix)]
+            {
+                let p = &mut self.settings.prefs;
+                widgets::setting(ui, t!("settings.audio_per_display"), t!("settings.audio_per_display_sub"), |ui| {
+                    widgets::switch(ui, &mut p.audio_per_display);
+                });
+                widgets::divider(ui);
+            }
             let after = &mut self.settings.after_launch;
             widgets::setting(ui, t!("settings.after_launch"), t!("settings.after_launch_sub"), |ui| {
                 let mut v = if after == "keep" { "keep" } else { "minimize" };

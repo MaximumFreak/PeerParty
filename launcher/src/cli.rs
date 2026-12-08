@@ -175,6 +175,20 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, String>
                 args.next();
                 launch.split.get_or_insert_with(SplitScreen::default).no_cpu_balance = true;
             }
+            Some("--audio-per-display") => {
+                args.next();
+                launch.split.get_or_insert_with(SplitScreen::default).audio_per_display = true;
+            }
+            Some("--audio-outputs") => {
+                args.next();
+                let list = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
+                let outputs: Vec<String> = list
+                    .split(',')
+                    .take(SplitScreen::MAX_INSTANCES as usize)
+                    .map(|s| s.trim().to_string())
+                    .collect();
+                launch.split.get_or_insert_with(SplitScreen::default).audio_outputs = outputs;
+            }
             Some("--names") => {
                 args.next();
                 let list = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
@@ -519,7 +533,7 @@ mod tests {
         assert!(why_lines);
         assert_eq!(launch.first, PathBuf::from("game.exe"));
         assert_eq!(launch.args, args(&["-windowed"]));
-        assert_eq!(launch.split, Some(SplitScreen { instances: 4, layout: LayoutPreset::Grid2x2, inputs: vec![SlotInput::KeyboardMouse, SlotInput::Auto], no_kbm: false, names: vec!["".into(), "Sam".into(), "Robin".into()], monitor: None, stagger: launch::StaggerMode::Smart, no_sync: false, render_scale: 100, no_upscale: false, fps: launch::FpsCap::Display, no_vram_budget: false, no_cpu_balance: false }));
+        assert_eq!(launch.split, Some(SplitScreen { instances: 4, layout: LayoutPreset::Grid2x2, inputs: vec![SlotInput::KeyboardMouse, SlotInput::Auto], no_kbm: false, names: vec!["".into(), "Sam".into(), "Robin".into()], monitor: None, stagger: launch::StaggerMode::Smart, no_sync: false, render_scale: 100, no_upscale: false, fps: launch::FpsCap::Display, no_vram_budget: false, no_cpu_balance: false, audio_per_display: false, audio_outputs: Vec::new() }));
         let split = launch.split.as_ref().unwrap();
         assert_eq!((split.name(0), split.name(1), split.name(3)), (None, Some("Sam".into()), None));
         assert_eq!(
@@ -550,8 +564,9 @@ mod tests {
         assert_eq!(split(&["--split-screen", "--layout", &slots_arg, "game.exe"]).layout, LayoutPreset::Slots(LayoutPreset::pip_slots(2)));
         let s = split(&["--split-screen", "--monitor", "2", "game.exe"]);
         assert_eq!(s.monitor, Some(2));
-        let perf = split(&["--split-screen", "--render-scale", "75%", "--no-upscale", "--fps", "60", "--no-vram-budget", "--no-cpu-balance", "game.exe"]);
-        assert_eq!((perf.render_scale, perf.no_upscale, perf.fps, perf.no_vram_budget, perf.no_cpu_balance), (75, true, launch::FpsCap::Fixed(60), true, true));
+        let perf = split(&["--split-screen", "--render-scale", "75%", "--no-upscale", "--fps", "60", "--no-vram-budget", "--no-cpu-balance", "--audio-per-display", "--audio-outputs", "auto,bluez_output.AA_BB", "game.exe"]);
+        assert_eq!((perf.render_scale, perf.no_upscale, perf.fps, perf.no_vram_budget, perf.no_cpu_balance, perf.audio_per_display), (75, true, launch::FpsCap::Fixed(60), true, true, true));
+        assert_eq!(perf.audio_outputs, vec!["auto".to_string(), "bluez_output.AA_BB".to_string()]);
         let Command::Launch { launch: auto_scale, .. } = parse(args(&["--split-screen", "--render-scale", "auto", "game.exe"])).unwrap() else { panic!() };
         assert_eq!(auto_scale.split.unwrap().render_scale, peerparty_protocol::session::RENDER_SCALE_AUTO);
         let third_scale = split(&["--split-screen", "--render-scale", "33%", "game.exe"]);

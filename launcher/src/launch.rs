@@ -297,6 +297,10 @@ pub struct SplitScreen {
     pub no_vram_budget: bool,
     /// Turn off CPU core partitioning and worker thread scaling (`--no-cpu-balance`).
     pub no_cpu_balance: bool,
+    /// Route each copy's audio to the PipeWire sink linked to its display (`--audio-per-display`).
+    pub audio_per_display: bool,
+    /// Optional per-player audio output tokens (`--audio-outputs auto,default,<sink>,...`).
+    pub audio_outputs: Vec<String>,
 }
 
 /// Per-copy split-screen frame rate cap (`--fps`).
@@ -857,6 +861,8 @@ impl Default for SplitScreen {
             fps: FpsCap::Display,
             no_vram_budget: false,
             no_cpu_balance: false,
+            audio_per_display: false,
+            audio_outputs: Vec::new(),
         }
     }
 }
@@ -1837,7 +1843,7 @@ mod tests {
         assert_eq!(SplitScreen::layout_named("1+2"), Some(LayoutPreset::BottomTwo));
         assert_eq!(SplitScreen::layout_named("grid"), Some(LayoutPreset::Grid2x2));
         assert_eq!(SplitScreen::layout_named("diagonal"), None);
-        assert_eq!(SplitScreen::default(), SplitScreen { instances: 2, layout: LayoutPreset::Horizontal, inputs: Vec::new(), no_kbm: false, names: Vec::new(), monitor: None, stagger: StaggerMode::Smart, no_sync: false, render_scale: 100, no_upscale: false, fps: FpsCap::Display, no_vram_budget: false, no_cpu_balance: false });
+        assert_eq!(SplitScreen::default(), SplitScreen { instances: 2, layout: LayoutPreset::Horizontal, inputs: Vec::new(), no_kbm: false, names: Vec::new(), monitor: None, stagger: StaggerMode::Smart, no_sync: false, render_scale: 100, no_upscale: false, fps: FpsCap::Display, no_vram_budget: false, no_cpu_balance: false, audio_per_display: false, audio_outputs: Vec::new() });
         assert_eq!(FpsCap::parse("0"), Some(FpsCap::Display));
         assert_eq!(FpsCap::parse("1/2"), Some(FpsCap::Divisor(2)));
         assert_eq!(FpsCap::parse("half"), Some(FpsCap::Divisor(2)));

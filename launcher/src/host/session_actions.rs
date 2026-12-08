@@ -142,6 +142,21 @@ impl SessionHost {
                     self.refresh_hints();
                 }
                 ShellAction::ToggleMute(i) => self.apply_studio_action(StudioAction::ToggleMute(i)),
+                #[cfg(unix)]
+                ShellAction::SetAudioPerDisplay(on) => {
+                    self.audio.set_per_display(on);
+                    self.sync_audio_monitors();
+                }
+                #[cfg(unix)]
+                ShellAction::CyclePlayerAudioSink(i) => {
+                    let next = self.audio.cycle_slot_target(i);
+                    let lbl = self.audio.slot_output_label(i);
+                    if let Some(inst) = self.instances.get(i) {
+                        inst.send(&HostMsg::Note {
+                            text: format!("session: player {} audio output -> {lbl} ({next:?})", i + 1),
+                        });
+                    }
+                }
                 ShellAction::ToggleZoom(i) => self.apply_studio_action(StudioAction::ToggleZoom(i)),
                 ShellAction::ToggleVoiceMute(ci) => {
                     if let Some(inst) = self.instances.get_mut(ci) {
@@ -583,6 +598,7 @@ impl SessionHost {
                         self.panes[i].overlay.toast("Layout updated", "Pane arrangement changed");
                     }
                 }
+                self.sync_audio_monitors();
                 self.panes_stale = true;
             }
             StudioAction::Preset(preset) => {
@@ -592,11 +608,12 @@ impl SessionHost {
                 }
                 self.reconcile_pane_overlay_monitors();
                 self.update_capture();
+                self.sync_audio_monitors();
                 self.panes_stale = true;
             }
             StudioAction::ToggleMute(i) => {
                 if let Some(inst) = self.instances.get(i) {
-                    let muted = self.audio.toggle(inst.pid);
+                    let muted = self.audio.toggle_slot(i, inst.pid);
                     let msg = if muted {
                         format!("session: muted player {}'s game audio", i + 1)
                     } else {
@@ -663,9 +680,21 @@ impl SessionHost {
                 self.reconcile_pane_overlay_monitors();
                 self.update_capture();
                 self.save_custom_layout(&slots);
+                self.sync_audio_monitors();
                 self.panes_stale = true;
             }
             StudioAction::Close => self.close_layout_studio(),
+        }
+    }
+
+    /// Pushes each pane's current display connector name to the Linux audio router so
+    /// per-display routing follows screen swaps, presets, and dock/undock hotplugs.
+    pub(super) fn sync_audio_monitors(&mut self) {
+        #[cfg(unix)]
+        if let Some(c) = self.compositor.as_ref() {
+            let n = self.total_count.max(self.instances.len());
+            let mons: Vec<Option<String>> = (0..n).map(|i| c.pane_monitor_name(i).map(str::to_string)).collect();
+            self.audio.update_slot_monitors(mons);
         }
     }
 

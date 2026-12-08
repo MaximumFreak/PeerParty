@@ -20,6 +20,7 @@
 // Linux's alone and unused there.
 #![cfg_attr(not(unix), allow(dead_code))]
 
+pub mod audio_map;
 #[cfg(unix)]
 pub mod console;
 #[cfg(unix)]

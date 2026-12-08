@@ -162,6 +162,13 @@ impl App {
                 args.push("--monitor".into());
                 args.push(o.split_monitor.to_string());
             }
+            if o.split_audio_per_display.unwrap_or(self.settings.prefs.audio_per_display) {
+                args.push("--audio-per-display".into());
+            }
+            if o.split_audio_outputs.iter().any(|s| !s.trim().is_empty()) {
+                args.push("--audio-outputs".into());
+                args.push(o.split_audio_outputs.join(","));
+            }
         } else if o.players >= 2 && g.source != Source::Xbox {
             args.push("--multi-instance".into());
         } else if o.play_as >= 2 && g.source != Source::Xbox {

@@ -612,7 +612,7 @@ impl SessionHost {
                         } else {
                             inst.spec.identity_override.clone().unwrap_or_default()
                         };
-                        PlayerInfo { name, muted: self.audio.is_muted(inst.pid), starting: false, gone: inst.gone, input_summary }
+                        PlayerInfo { name, muted: self.audio.is_slot_muted(i, inst.pid), starting: false, gone: inst.gone, input_summary }
                     }
                     None => PlayerInfo { name: String::new(), muted: false, starting: true, gone: false, input_summary },
                 }
@@ -687,6 +687,7 @@ impl SessionHost {
                         c.set_zoomed(false);
                         c.set_layout(LayoutPreset::Slots(slots));
                     }
+                    self.sync_audio_monitors();
                     self.panes_stale = true;
                 }
                 StudioAction::Preset(preset) => {
@@ -694,11 +695,12 @@ impl SessionHost {
                         c.set_zoomed(false);
                         c.set_layout(preset);
                     }
+                    self.sync_audio_monitors();
                     self.panes_stale = true;
                 }
                 StudioAction::ToggleMute(i) => {
                     if let Some(inst) = self.instances.get(i) {
-                        let muted = self.audio.toggle(inst.pid);
+                        let muted = self.audio.toggle_slot(i, inst.pid);
                         let msg = if muted {
                             format!("session: muted player {}'s game audio", i + 1)
                         } else {
@@ -802,7 +804,7 @@ impl SessionHost {
                         } else {
                             inst.spec.identity_override.clone().unwrap_or_default()
                         };
-                        PlayerInfo { name, muted: self.audio.is_muted(inst.pid), starting: false, gone: inst.gone, input_summary }
+                        PlayerInfo { name, muted: self.audio.is_slot_muted(i, inst.pid), starting: false, gone: inst.gone, input_summary }
                     }
                     None => PlayerInfo { name: String::new(), muted: false, starting: true, gone: false, input_summary },
                 }
@@ -907,7 +909,7 @@ impl SessionHost {
                 name,
                 gone: inst.gone,
                 visual_state,
-                muted: self.audio.is_muted(inst.pid),
+                muted: self.audio.is_slot_muted(i, inst.pid),
                 zoomed: self.compositor.as_ref().is_some_and(|c| c.zoomed() && c.focused() == i),
                 monitor: self.compositor.as_ref().map_or(0, |c| c.pane_monitor(i) as u8),
                 input_label,
@@ -1003,6 +1005,14 @@ impl SessionHost {
         let pane_fps_caps: Vec<Option<u16>> = (0..total_players)
             .map(|i| self.pane_fps_caps.get(i).copied().flatten())
             .collect();
+        #[cfg(unix)]
+        let (audio_per_display, audio_sinks, player_audio_labels) = (
+            self.audio.per_display_enabled(),
+            self.audio.available_sinks(),
+            (0..total_players).map(|i| self.audio.slot_output_label(i)).collect::<Vec<_>>(),
+        );
+        #[cfg(not(unix))]
+        let (audio_per_display, audio_sinks, player_audio_labels) = (false, Vec::new(), Vec::new());
         let view = shell_ui::ShellSessionView {
             game_name: self.game_title.clone(),
             player_count: total_players.saturating_sub(gone_count).max(1),
@@ -1041,6 +1051,9 @@ impl SessionHost {
             pad_devices,
             seated_pads,
             overlay_hint: self.overlay_toast_hint().unwrap_or_default(),
+            audio_per_display,
+            audio_sinks,
+            player_audio_labels,
         };
         let pad = self.shell_pad(shell_mon);
         let use_gpu = self.compositor.as_ref().is_some_and(|c| c.supports_gpu_overlay(shell_mon));

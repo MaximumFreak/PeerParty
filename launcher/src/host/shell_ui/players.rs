@@ -379,18 +379,35 @@ impl ShellUi {
         if !view.players.is_empty() || !extra_local_players.is_empty() {
             shell_chrome::section_card(ui, Some(t!("shell.local_players")), Some(Icon::People), |ui| {
                 let live_local_count = view.players.iter().filter(|p| !p.gone).count();
-                if live_local_count > 1 {
+                #[cfg(unix)]
+                let show_screen_audio = view.monitor_count >= 2;
+                #[cfg(not(unix))]
+                let show_screen_audio = false;
+                if live_local_count > 1 || show_screen_audio {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-                        ui.label(RichText::new(t!("shell.control_as")).font(theme::strong(11.0)).color(TEXT3));
-                        for p in view.players.iter().filter(|p| !p.gone) {
-                            let is_active = p.index == active_copy;
-                            let lbl = format!("P{} {}", p.index + 1, p.name);
-                            if shell_chrome::pill_button(ui, &lbl, is_active) && !is_active {
-                                self.active_copy = p.index;
-                                self.expanded_peer = None;
-                                self.block_armed = None;
-                                self.dirty = true;
+                        if live_local_count > 1 {
+                            ui.label(RichText::new(t!("shell.control_as")).font(theme::strong(11.0)).color(TEXT3));
+                            for p in view.players.iter().filter(|p| !p.gone) {
+                                let is_active = p.index == active_copy;
+                                let lbl = format!("P{} {}", p.index + 1, p.name);
+                                if shell_chrome::pill_button(ui, &lbl, is_active) && !is_active {
+                                    self.active_copy = p.index;
+                                    self.expanded_peer = None;
+                                    self.block_armed = None;
+                                    self.dirty = true;
+                                }
+                            }
+                        }
+                        #[cfg(unix)]
+                        if show_screen_audio {
+                            let lbl = if view.audio_per_display {
+                                t!("shell.screen_audio_on")
+                            } else {
+                                t!("shell.screen_audio_off")
+                            };
+                            if shell_chrome::pill_button(ui, lbl, view.audio_per_display) {
+                                actions.push(ShellAction::SetAudioPerDisplay(!view.audio_per_display));
                             }
                         }
                     });

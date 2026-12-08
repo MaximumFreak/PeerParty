@@ -296,6 +296,20 @@ mod run {
         let shared_waiters: Arc<std::sync::Mutex<Vec<(u32, Waiter)>>> = Arc::new(std::sync::Mutex::new(Vec::with_capacity(count as usize)));
         let shared_pids: Arc<std::sync::Mutex<Vec<(u32, Arc<AtomicBool>)>>> = Arc::new(std::sync::Mutex::new(Vec::with_capacity(count as usize)));
 
+        let audio_routing_any = split.audio_per_display || split.audio_outputs.iter().any(|s| !s.trim().is_empty());
+        let initial_audio_snap = if audio_routing_any || monitors.len() >= 2 {
+            let snap = crate::backend::linux::audio_map::resolve_live_snapshot();
+            if audio_routing_any {
+                for line in crate::backend::linux::audio_map::format_snapshot_diagnostics(&snap) {
+                    crate::launch::shell_note(&line);
+                }
+            }
+            Some(snap)
+        } else {
+            None
+        };
+        let host_pid = std::process::id();
+
         let spawn_slot = {
             let command = command.clone();
             let base_env = base_env.clone();
@@ -306,6 +320,7 @@ mod run {
             let slots = slots.clone();
             let shared_waiters = shared_waiters.clone();
             let shared_pids = shared_pids.clone();
+            let initial_audio_snap = initial_audio_snap.clone();
             move |slot: u32,
                   pane: Option<peerparty_protocol::session::PaneRect>,
                   virt: Option<(u32, u32)>,
@@ -374,10 +389,54 @@ mod run {
                 }
                 let mut cmd = std::process::Command::new(&slot_cmd[0]);
                 cmd.args(&slot_cmd[1..]);
+                // Stamp each split-screen copy with session+slot PipeWire/PulseAudio metadata
+                // so streams survive `pressure-vessel` PID namespaces and never pollute
+                // WirePlumber's solo-launch `restore-stream` profile.
+                let pulse_tag = format!("peerparty.session={host_pid} peerparty.slot={slot} application.id=peerparty.slot.{slot}");
+                let merged_pulse_prop = match env.get("PULSE_PROP") {
+                    Some(prev) if !prev.is_empty() => format!("{} {pulse_tag}", prev.to_string_lossy()),
+                    _ => pulse_tag,
+                };
+                env.set("PULSE_PROP", merged_pulse_prop.clone());
+                let pw_props = format!("{{ peerparty.session = {host_pid} peerparty.slot = {slot} }}");
+                env.set_default("PIPEWIRE_PROPS", pw_props.clone());
+
+                let mut chosen_sink: Option<String> = None;
+                let slot_tok = split.audio_outputs.get(slot as usize).map(String::as_str).unwrap_or("");
+                let target = crate::host::audio::SlotAudioTarget::from_token(slot_tok, split.audio_per_display);
+                match &target {
+                    crate::host::audio::SlotAudioTarget::Sink(s) => {
+                        chosen_sink = Some(s.clone());
+                    }
+                    crate::host::audio::SlotAudioTarget::FollowDisplay => {
+                        if let Some(snap) = &initial_audio_snap {
+                            let mon_idx = slots.get(slot as usize).map_or(0, |s| usize::from(s.monitor));
+                            if let Some(route) = snap.routes.get(mon_idx) {
+                                chosen_sink = route.sink_name.clone();
+                            }
+                        }
+                    }
+                    crate::host::audio::SlotAudioTarget::SystemDefault => {}
+                }
+                if let Some(sink) = &chosen_sink {
+                    env.set_default("PULSE_SINK", sink.clone());
+                    env.set_default("PIPEWIRE_NODE", sink.clone());
+                }
+
                 env.apply(&mut cmd);
                 cmd.process_group(0);
                 let mut child = cmd.spawn().map_err(|e| LaunchError::os(format!("{}: {e}", Path::new(&slot_cmd[0]).display()), &e))?;
                 let pid = child.id();
+                if audio_routing_any {
+                    crate::launch::shell_note(&format!(
+                        "[audio-route] spawn P{} launch_pid={pid} target={:?} initial_sink={:?} PULSE_PROP={:?} PIPEWIRE_PROPS={:?}",
+                        slot + 1,
+                        target,
+                        chosen_sink.as_deref().unwrap_or("<default>"),
+                        merged_pulse_prop,
+                        pw_props
+                    ));
+                }
                 eprintln!(
                     "peerparty: session: started player {}/{count} (pid {pid}, bin={}{})",
                     slot + 1,
@@ -451,6 +510,8 @@ mod run {
             total_count: count as usize,
             all_inputs,
             prewarmed_input,
+            audio_per_display: split.audio_per_display,
+            audio_outputs: split.audio_outputs.clone(),
         };
         host::run_session(launches, look, spawner, &t.exe, prefs, false);
 

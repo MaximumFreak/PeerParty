@@ -663,7 +663,12 @@ impl SessionHost {
             self.panes[i].overlay.seats = seats;
             self.panes[i].render.dirty = true;
         }
-        let audio_muted = self.audio.is_muted(self.instances[i].pid);
+        let audio_muted = self.audio.is_slot_muted(i, self.instances[i].pid);
+        #[cfg(unix)]
+        let audio_output = (self.audio.per_display_enabled() || self.compositor.as_ref().is_some_and(|c| c.monitors().len() > 1))
+            .then(|| self.audio.slot_output_label(i));
+        #[cfg(not(unix))]
+        let audio_output: Option<String> = None;
         let pane_mon = self.compositor.as_ref().map_or(0, |c| c.pane_monitor(i));
         let target_hz = self.cached_monitor_refresh_hz(pane_mon);
         let diag = self.diag_context();
@@ -689,12 +694,14 @@ impl SessionHost {
         {
             let ov = &mut self.panes[i].overlay;
             if ov.audio_muted != audio_muted
+                || ov.audio_output != audio_output
                 || ov.fps != fps
                 || ov.frame_ms != frame_ms
                 || ov.can_open_full_menu != can_open_full_menu
                 || ov.monitor_label != monitor_label
             {
                 ov.audio_muted = audio_muted;
+                ov.audio_output = audio_output;
                 ov.fps = fps;
                 ov.frame_ms = frame_ms;
                 ov.can_open_full_menu = can_open_full_menu;
@@ -935,7 +942,7 @@ impl SessionHost {
                 }
                 Cmd::ToggleGameAudioMute => {
                     if let Some(inst) = self.instances.get(i) {
-                        let muted = self.audio.toggle(inst.pid);
+                        let muted = self.audio.toggle_slot(i, inst.pid);
                         self.panes[i].overlay.audio_muted = muted;
                         self.panes[i].render.dirty = true;
                         let msg = if muted {
