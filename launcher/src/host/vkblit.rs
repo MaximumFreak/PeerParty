@@ -1304,21 +1304,32 @@ impl Blitter {
     }
 
     /// Waits only for the current frame-in-flight slot (`self.slot`) so CPU staging and
-    /// command recording overlap the other slot's GPU execution.
-    pub fn wait_slot(&mut self) {
+    /// command recording overlap the other slot's GPU execution. Returns `false` if the
+    /// fence did not signal within 1 s so callers can re-check shutdown flags instead of
+    /// hanging indefinitely on a stalled compositor/swapchain.
+    pub fn wait_slot(&mut self) -> bool {
+        const FENCE_WAIT_NS: u64 = 1_000_000_000;
         let s = self.slot;
         if self.in_flight[s] {
-            unsafe { (self.fx.wait_fences)(self.dev, 1, &self.fences[s], 1, u64::MAX) };
+            let r = unsafe { (self.fx.wait_fences)(self.dev, 1, &self.fences[s], 1, FENCE_WAIT_NS) };
+            if r != 0 {
+                return false;
+            }
             self.in_flight[s] = false;
         }
+        true
     }
 
-    /// Waits for every in-flight submission (used on resize, pane teardown, drop, and tests).
+    /// Waits for every in-flight submission (used on resize, pane teardown, drop, and tests)
+    /// with a bounded per-slot fence timeout so teardown cannot deadlock on a wedged queue.
     pub fn wait(&mut self) {
+        const FENCE_WAIT_NS: u64 = 1_000_000_000;
         for s in 0..FRAMES {
             if self.in_flight[s] {
-                unsafe { (self.fx.wait_fences)(self.dev, 1, &self.fences[s], 1, u64::MAX) };
-                self.in_flight[s] = false;
+                let r = unsafe { (self.fx.wait_fences)(self.dev, 1, &self.fences[s], 1, FENCE_WAIT_NS) };
+                if r == 0 {
+                    self.in_flight[s] = false;
+                }
             }
         }
     }
@@ -1920,7 +1931,10 @@ impl Blitter {
 
 impl Drop for Blitter {
     fn drop(&mut self) {
-        unsafe { (self.fx.device_idle)(self.dev) };
+        self.wait();
+        if !self.in_flight.iter().any(|&f| f) {
+            unsafe { (self.fx.device_idle)(self.dev) };
+        }
         for p in std::mem::take(&mut self.panes).into_iter().flatten() {
             self.drop_pane(p);
         }

@@ -242,6 +242,9 @@ pub trait StopCopy: Send {
 
 /// How long the copies have to close (and save) after being asked before they're ended.
 const CLOSE_WAIT: Duration = Duration::from_secs(6);
+/// Hard cap after `terminate_instances` (`SIGKILL`/forced close) before the session loop
+/// detaches any wedged child so SteamOS handoff can always return to Gaming Mode.
+const FORCE_CLOSE_WAIT: Duration = Duration::from_secs(4);
 
 /// Close all in the launcher's window, for a session running in this process: taken by
 /// its next tick, as its own window's Close is.
@@ -478,6 +481,7 @@ struct SessionHost {
     /// copies still running after `CLOSE_WAIT` are ended, once (`ended_all`).
     closing_since: Option<Instant>,
     ended_all: bool,
+    ended_all_at: Option<Instant>,
     nav: NavState,
     key: String,
     prefs: Prefs,
@@ -646,6 +650,7 @@ impl SessionHost {
             panes_stale: compositor.is_some(),
             closing_since: None,
             ended_all: false,
+            ended_all_at: None,
             compositor,
             nav: NavState::new(),
             key: crate::ui::store::key_of(exe),

@@ -1305,5 +1305,16 @@ impl CompositorWindow {
     pub fn gpu_wake_handle(&self) -> Option<Arc<crate::host::gpu::WakeHandle>> {
         self.gpu_wake_handle_for(0)
     }
+}
 
+#[cfg(unix)]
+impl Drop for CompositorWindow {
+    fn drop(&mut self) {
+        // Signal all output render threads to quit in parallel before `Vec<Option<LinuxWindow>>`
+        // drops and joins them sequentially, so Monitor 1 begins tearing down immediately while
+        // Monitor 0 exits.
+        for w in self.outputs.iter().flatten() {
+            w.request_quit();
+        }
+    }
 }

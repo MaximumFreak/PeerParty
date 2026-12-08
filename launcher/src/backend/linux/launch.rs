@@ -82,6 +82,34 @@ pub fn wine_paths(vars: &[&str], get: impl Fn(&str) -> Option<OsString>) -> Vec<
         .collect()
 }
 
+/// Parses the parent PID (`ppid`, field 4) from a Linux `/proc/<pid>/stat` line, handling
+/// process names that contain spaces or nested parentheses.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn parse_proc_ppid(stat: &str) -> Option<u32> {
+    let after_comm = stat.rsplit_once(')')?.1;
+    after_comm.split_whitespace().nth(1)?.parse::<u32>().ok().filter(|&p| p > 0)
+}
+
+/// Collects all descendant PIDs of `root_pid` from a `ppid -> children` map, skipping
+/// PIDs `<= 1`, `self_pid`, and cycles.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn collect_descendants(root_pid: u32, self_pid: u32, children: &std::collections::HashMap<u32, Vec<u32>>) -> Vec<u32> {
+    let mut stack = vec![root_pid];
+    let mut seen = std::collections::HashSet::from([root_pid]);
+    let mut out = Vec::new();
+    while let Some(p) = stack.pop() {
+        if let Some(kids) = children.get(&p) {
+            for &k in kids {
+                if k > 1 && k != self_pid && seen.insert(k) {
+                    out.push(k);
+                    stack.push(k);
+                }
+            }
+        }
+    }
+    out
+}
+
 #[cfg(unix)]
 pub use run::{attach, resolve, start, start_session};
 
@@ -455,9 +483,27 @@ mod run {
         host::run_session(launches, look, spawner, &t.exe, prefs, false);
 
         // The first player's exit, unless another player's game ended with an error.
+        // Share a single bounded deadline across all waiters so a wedged child never
+        // delays teardown linearly with player count.
+        const WAITER_JOIN_TIMEOUT: Duration = Duration::from_secs(3);
+        let until = Instant::now() + WAITER_JOIN_TIMEOUT;
         let waiters = std::mem::take(&mut *shared_waiters.lock().unwrap_or_else(|e| e.into_inner()));
         let mut exits = Vec::with_capacity(waiters.len());
         for (i, (pid, waiter)) in waiters.into_iter().enumerate() {
+            while !waiter.is_finished() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if !waiter.is_finished() {
+                unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
+                kill_descendants(pid, libc::SIGKILL);
+                launch::shell_note(&format!(
+                    "session: player {} (pid {pid}) waiter did not exit within {}s; detaching",
+                    i + 1,
+                    WAITER_JOIN_TIMEOUT.as_secs()
+                ));
+                exits.push(launch::report_exit(log_dir, &t.exe, pid, Some(137), None));
+                continue;
+            }
             let (status, ran) = waiter.join().map_err(|_| LaunchError::Other("waiting for the game failed".into()))?;
             let status = status.map_err(|e| LaunchError::Other(format!("waiting for the game: {e}")))?;
             let code = status.code().map(|c| c as u32).or_else(|| status.signal().map(|s| 128 + s as u32));
@@ -472,11 +518,39 @@ mod run {
 
     type Waiter = std::thread::JoinHandle<(std::io::Result<std::process::ExitStatus>, Duration)>;
 
+    /// Sends `sig` to any live Linux descendant processes of `root_pid` discovered via `/proc`,
+    /// catching children (such as `pressure-vessel` / `setsid` Wine helpers) that moved into a
+    /// separate process group outside `-root_pid`.
+    #[cfg(target_os = "linux")]
+    fn kill_descendants(root_pid: u32, sig: libc::c_int) {
+        let self_pid = std::process::id();
+        let Ok(rd) = std::fs::read_dir("/proc") else { return };
+        let mut children: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+        for entry in rd.flatten() {
+            let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
+            if pid <= 1 || pid == self_pid {
+                continue;
+            }
+            if let Ok(stat) = std::fs::read_to_string(entry.path().join("stat"))
+                && let Some(ppid) = super::parse_proc_ppid(&stat)
+            {
+                children.entry(ppid).or_default().push(pid);
+            }
+        }
+        for k in super::collect_descendants(root_pid, self_pid, &children) {
+            unsafe { libc::kill(k as libc::pid_t, sig) };
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn kill_descendants(_root_pid: u32, _sig: libc::c_int) {}
+
     /// A session that couldn't start every copy: the ones started go (their whole process
     /// groups), and are waited for.
     fn abandon(pids: &[(u32, Arc<AtomicBool>)], waiters: Vec<(u32, Waiter)>, e: LaunchError) -> LaunchError {
         for (pid, _) in pids {
             unsafe { libc::kill(-(*pid as libc::pid_t), libc::SIGKILL) };
+            kill_descendants(*pid, libc::SIGKILL);
         }
         for (_, w) in waiters {
             let _ = w.join();
@@ -502,6 +576,7 @@ mod run {
         fn force(&self) {
             if !self.ended.load(Ordering::SeqCst) {
                 unsafe { libc::kill(-(self.pid as libc::pid_t), libc::SIGKILL) };
+                kill_descendants(self.pid, libc::SIGKILL);
             }
         }
     }
@@ -593,5 +668,20 @@ mod tests {
             // On Windows a path starting with `/` isn't absolute: nothing to change there.
             if cfg!(unix) { vec![("PEERPARTY_LOG_DIR".to_string(), r"Z:\tmp\peerparty\logs".to_string())] } else { vec![] }
         );
+    }
+
+    #[test]
+    fn proc_ppid_and_descendants_handle_parens_cycles_and_self() {
+        assert_eq!(parse_proc_ppid("4200 (foo (bar)) S 3100 3100 3100"), Some(3100));
+        assert_eq!(parse_proc_ppid("1 (init) S 0 0 0"), None);
+        assert_eq!(parse_proc_ppid("malformed"), None);
+
+        let mut tree = std::collections::HashMap::new();
+        tree.insert(100, vec![200, 300, 999]);
+        tree.insert(200, vec![400, 1, 100]); // includes pid 1 and cycle back to root
+        tree.insert(400, vec![500]);
+        let mut got = collect_descendants(100, 999, &tree);
+        got.sort_unstable();
+        assert_eq!(got, vec![200, 300, 400, 500]);
     }
 }
