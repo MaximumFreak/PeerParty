@@ -658,10 +658,14 @@ impl ShellUi {
                 self.ready_since = None;
             } else {
                 let target = view.total_players.max(view.player_count).max(1);
+                let gone = perf.copies.iter().filter(|c| c.gone).count();
+                let effective_target = target.saturating_sub(gone).max(1);
                 let live = perf.copies.iter().filter(|c| !c.gone && c.fps >= 0.5).count();
                 let elapsed = self.launch_started.map_or(Duration::ZERO, |t| t.elapsed());
-                let all_live = live >= target;
-                let fallback_ready = (live >= 1 && elapsed >= Duration::from_secs(5)) || elapsed >= Duration::from_secs(12);
+                let all_live = live >= effective_target;
+                let partial_wait = if effective_target >= 2 { Duration::from_secs(18) } else { Duration::from_secs(5) };
+                let total_wait = if effective_target >= 2 { Duration::from_secs(24) } else { Duration::from_secs(12) };
+                let fallback_ready = (live >= 1 && elapsed >= partial_wait) || elapsed >= total_wait;
                 if all_live || fallback_ready {
                     let since = *self.ready_since.get_or_insert_with(Instant::now);
                     if since.elapsed() >= Duration::from_secs_f32(AUTO_ZOOM_READY_HOLD_SECS) {
