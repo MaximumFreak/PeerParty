@@ -187,13 +187,15 @@ pub(crate) fn plan_virtual_pads(
     let has_hidraw_deck = existing
         .iter()
         .any(|p| p.path.starts_with(super::steamdeck_hid::HIDRAW_PATH_PREFIX));
-    let has_steam_virtual = all_virtual
-        .iter()
-        .any(|(p, _)| p.vid == super::steamdeck_hid::VALVE_VID && p.pid == super::steamdeck_hid::STEAM_VIRTUAL_PID);
-    let deck_reserved = usize::from(has_deck_hw && (!has_hidraw_deck || has_steam_virtual));
+    // Reserve 1 virtual Xbox pad slot for the Deck ONLY when direct `hidraw:` is unavailable.
+    // Once `steamdeck_hid` is reading `28de:1205` directly, it covers the Deck itself so all
+    // redundant Steam Input `28de:11ff` mirrors (for the Deck and external physical pads) are
+    // suppressed/evicted, keeping exact 1:1 hardware seating.
+    let deck_reserved = usize::from(has_deck_hw && !has_hidraw_deck);
+    let physical_covered = external_physical + usize::from(has_hidraw_deck);
 
     let total_virtual = all_virtual.len();
-    let keep_virtual = total_virtual.min(deck_reserved.max(total_virtual.saturating_sub(external_physical)));
+    let keep_virtual = total_virtual.min(deck_reserved.max(total_virtual.saturating_sub(physical_covered)));
 
     let mut plan = VirtualPadPlan::default();
     for (idx, (pad, is_existing)) in all_virtual.into_iter().enumerate() {
@@ -758,7 +760,13 @@ mod device {
             open(list, threads, probed);
         }
 
-        // 2. Reconcile Steam Input virtual Xbox 360 pads (`BUS_VIRTUAL = 0x06`) against
+        // 2. Open the direct Steam Deck `hidraw` reader first (if Deck hardware is present)
+        //    so `plan_virtual_pads` sees `has_hidraw_deck = true` on the very first pass and
+        //    suppresses redundant Steam Input `28de:11ff` virtual mirrors immediately.
+        #[cfg(target_os = "linux")]
+        crate::backend::linux::steamdeck_hid::scan(list, threads);
+
+        // 3. Reconcile Steam Input virtual Xbox 360 pads (`BUS_VIRTUAL = 0x06`) against
         //    live physical pads: evict any previously opened virtual pads that became
         //    redundant when a physical pad arrived, and open only non-redundant new ones.
         #[cfg(target_os = "linux")]
@@ -811,9 +819,6 @@ mod device {
                 open(list, threads, probed);
             }
         }
-
-        #[cfg(target_os = "linux")]
-        crate::backend::linux::steamdeck_hid::scan(list, threads);
     }
 
     /// Watches `/dev/input` with Linux `inotify` (`IN_CREATE | IN_ATTRIB | IN_MOVED_TO`)
@@ -1045,22 +1050,6 @@ mod device {
         };
         {
             let mut guard = list.lock().unwrap();
-            if super::is_virtual_xbox_pad(bus, &product)
-                && vid == super::super::steamdeck_hid::VALVE_VID
-                && pid == super::super::steamdeck_hid::STEAM_VIRTUAL_PID
-            {
-                // Steam Input virtual pad appeared: yield any passive direct hidraw reader
-                // so the Deck's built-in controls never double-seat across Seat 0 and Seat 1.
-                guard.retain(|h| {
-                    if h.path.starts_with(super::super::steamdeck_hid::HIDRAW_PATH_PREFIX) {
-                        crate::launch::shell_note("steamdeck_hid: yielding passive hidraw reader to Steam Input virtual pad 28de:11ff");
-                        h.alive.store(false, Ordering::Release);
-                        false
-                    } else {
-                        true
-                    }
-                });
-            }
             guard.push(Hid {
                 path,
                 bus,
@@ -1379,20 +1368,31 @@ mod tests {
     #[test]
     fn steam_deck_builtin_only_and_hidraw_handoff_behavior() {
         let pad0 = vpad("/dev/input/event10", 0);
+        let pad1 = vpad("/dev/input/event11", 1);
         let hidraw_deck = pad("hidraw:/dev/hidraw3", 0x03, 0x28de, 0x1205, "Valve Steam Deck Controller (HID)");
         let dualsense = pad("/dev/input/event15", 0x05, 0x054c, 0x0df2, "DualSense Edge Wireless Controller");
 
-        // Steam Deck with ONLY built-in controller -> must keep pad 0.
+        // Steam Deck with ONLY built-in controller and no hidraw fallback -> keep pad 0.
         let plan = plan_virtual_pads(&[], &[pad0.clone()], true);
         assert_eq!(plan.open_paths, vec!["/dev/input/event10"]);
         assert!(plan.evict_paths.is_empty());
 
-        // Passive hidraw open first, then Steam Input 28de:11ff pad 0 arrives -> open pad 0 so open() yields hidraw.
-        let plan = plan_virtual_pads(&[hidraw_deck.clone()], &[pad0], true);
-        assert_eq!(plan.open_paths, vec!["/dev/input/event10"]);
+        // Direct hidraw active + Steam Input 28de:11ff pad 0 arrives -> suppress pad 0 (hidraw owns Deck).
+        let plan = plan_virtual_pads(&[hidraw_deck.clone()], &[pad0.clone()], true);
+        assert!(plan.open_paths.is_empty());
         assert!(plan.evict_paths.is_empty());
 
-        // Active hidraw (no 28de:11ff) + external DualSense + non-Steam 045e:028e virtual mirror -> suppress mirror.
+        // Direct hidraw + external DualSense + 2 Steam Input virtual mirrors -> suppress both mirrors.
+        let plan = plan_virtual_pads(&[hidraw_deck.clone(), dualsense.clone()], &[pad0.clone(), pad1], true);
+        assert!(plan.open_paths.is_empty());
+        assert!(plan.evict_paths.is_empty());
+
+        // If pad 0 was opened before hidraw arrived, evict pad 0 once hidraw is active.
+        let plan = plan_virtual_pads(&[pad0, hidraw_deck.clone()], &[], true);
+        assert!(plan.open_paths.is_empty());
+        assert_eq!(plan.evict_paths, vec!["/dev/input/event10"]);
+
+        // Active hidraw + external DualSense + non-Steam 045e:028e virtual mirror -> suppress mirror.
         let non_steam_vpad = pad("/dev/input/event16", 0x06, 0x045e, 0x028e, "Microsoft X-Box 360 pad 0");
         let plan = plan_virtual_pads(&[hidraw_deck, dualsense], &[non_steam_vpad], true);
         assert!(plan.open_paths.is_empty());
