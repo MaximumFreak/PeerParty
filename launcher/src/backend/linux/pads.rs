@@ -1141,19 +1141,42 @@ mod device {
     /// Input events through `DeckInputBlender` so custom Steam Input mappings work whenever
     /// Gamepad Mode is active while `hidraw` stays ready as an instant fallback.
     #[cfg(target_os = "linux")]
-    fn attach_deck_steam_companion(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, probed: Probed) {
+    fn attach_deck_steam_companion(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, probed: ProbedPad) {
         use std::os::unix::fs::OpenOptionsExt;
 
-        let Probed { mut file, path, ranges, xbox_labels, ff_rumble, product, .. } = probed;
+        let ProbedPad { mut file, path, bus, vid, product, .. } = probed;
         let Some((blender, state, deck_alive)) =
             crate::backend::linux::steamdeck_hid::claim_steam_companion(&path)
         else {
             return;
         };
 
-        let ff = if ff_rumble {
+        let fd = file.as_raw_fd();
+        let xbox_labels = super::uses_xbox_labels(bus, vid, &product);
+        let range = |axis: u16| {
+            let mut info = [0i32; 6];
+            (unsafe { libc::ioctl(fd, eviocgabs(axis), info.as_mut_ptr()) } >= 0 && info[2] > info[1])
+                .then_some(AbsRange { min: info[1], max: info[2] })
+        };
+        let default = Ranges::default();
+        let ranges = Ranges {
+            x: range(super::ABS_X).unwrap_or(default.x),
+            y: range(super::ABS_Y).unwrap_or(default.y),
+            rx: range(super::ABS_RX).unwrap_or(default.rx),
+            ry: range(super::ABS_RY).unwrap_or(default.ry),
+            z: range(super::ABS_Z).unwrap_or(default.z),
+            rz: range(super::ABS_RZ).unwrap_or(default.rz),
+        };
+
+        let mut ev_bits = [0u8; 4];
+        let has_ev_ff = unsafe { libc::ioctl(fd, EVIOCGBIT_EV, ev_bits.as_mut_ptr()) } >= 0
+            && ev_bits[usize::from(super::EV_FF / 8)] & (1 << (super::EV_FF % 8)) != 0;
+        let mut ff_bits = [0u8; 16];
+        let has_rumble = has_ev_ff
+            && unsafe { libc::ioctl(fd, EVIOCGBIT_FF, ff_bits.as_mut_ptr()) } >= 0
+            && ff_bits[usize::from(super::FF_RUMBLE / 8)] & (1 << (super::FF_RUMBLE % 8)) != 0;
+        let ff = if has_rumble {
             std::fs::OpenOptions::new()
-                .read(true)
                 .write(true)
                 .custom_flags(libc::O_NONBLOCK)
                 .open(&path)
@@ -1176,8 +1199,7 @@ mod device {
             "steamdeck_hid: attached Steam Input companion {path} ({product:?}, rumble={has_ff})"
         ));
 
-        let mut init_t = Translate::new_with_labels(ranges, xbox_labels);
-        seed_state(&file, &mut init_t);
+        let init_t = Translate::with_xbox_labels(ranges, xbox_labels);
         let stop = threads.clone();
         let vpath = path.clone();
         let read = move || {
