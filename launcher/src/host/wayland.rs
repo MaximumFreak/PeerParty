@@ -1158,8 +1158,8 @@ mod imp {
             if live_buf != last_live {
                 last_live.clone_from(&live_buf);
                 lock(&shared.live).clone_from(&live_buf);
+                demote_xwayland_game_windows();
                 if monitor == 0 {
-                    demote_xwayland_game_windows();
                     let now = Instant::now();
                     last_xwayland_demote = Some(now);
                     xwayland_demote_until = Some(now + Duration::from_secs(15));
