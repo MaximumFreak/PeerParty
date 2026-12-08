@@ -1026,8 +1026,14 @@ impl AutoFairPacer {
             .active_cap
             .is_some_and(|cap| lo_fps < f32::from(cap) * 0.88 || low_stutter_at_cap);
         let pressure_reason = if gpu >= AUTO_PACE_GPU_HIGH {
-            if self.active_cap.is_some() && cap_struggling {
-                Some(if low_stutter_at_cap { "step-down-stutter" } else { "step-down" })
+            if self.active_cap.is_some() {
+                if cap_struggling {
+                    Some(if low_stutter_at_cap { "step-down-stutter" } else { "step-down" })
+                } else if starving {
+                    Some("step-down-starvation")
+                } else {
+                    None
+                }
             } else if starving && stuttering {
                 Some("starvation+stutter")
             } else if starving {
@@ -1441,10 +1447,20 @@ mod tests {
             Some(AutoPaceChange { cap: Some(45), reason: "starvation" })
         );
 
+        // Once locked at 45 FPS and both copies hold a smooth 45/45 FPS, high GPU alone
+        // must NOT trigger gpu_sat_low_fps (`lo_fps < 50`) to force a drop to 30 FPS.
+        let mut h1 = mk_copy(0, 45.0, 25.0, CaptureKind::PixelCopy);
+        h1.monitor_hz = 90;
+        let mut h2 = mk_copy(1, 45.0, 25.0, CaptureKind::PixelCopy);
+        h2.monitor_hz = 60;
+        assert_eq!(pacer.update(&[h1.clone(), h2.clone()], Some(97.0), t0 + Duration::from_secs(28)), None);
+        assert_eq!(pacer.update(&[h1, h2], Some(97.0), t0 + Duration::from_secs(33)), None);
+        assert_eq!(pacer.active_cap, Some(45));
+
         // P2 exits -> immediately releases back to uncapped solo play.
         s2.gone = true;
         assert_eq!(
-            pacer.update(&[s1, s2], Some(97.0), t0 + Duration::from_secs(24)),
+            pacer.update(&[s1, s2], Some(97.0), t0 + Duration::from_secs(34)),
             Some(AutoPaceChange { cap: None, reason: "solo" })
         );
         assert_eq!(pacer.active_cap, None);
