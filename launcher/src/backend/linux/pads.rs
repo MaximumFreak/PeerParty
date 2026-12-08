@@ -766,6 +766,33 @@ mod device {
         #[cfg(target_os = "linux")]
         crate::backend::linux::steamdeck_hid::scan(list, threads);
 
+        // 2b. Attach Steam Input's lowest-index Deck virtual pad (`28de:11ff`, pad 0) as an
+        //     internal companion to `steamdeck_hid` (not a separate seat!) so custom Steam
+        //     Input mappings and Deck vibration (`FF_RUMBLE`) work seamlessly whenever Steam
+        //     Input Gamepad Mode is active, while `hidraw` guarantees zero-downtime fallback.
+        #[cfg(target_os = "linux")]
+        if crate::backend::linux::steamdeck_hid::needs_steam_companion() {
+            let best_idx = virtual_xbox
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| {
+                    p.vid == crate::backend::linux::steamdeck_hid::VALVE_VID
+                        && p.pid == crate::backend::linux::steamdeck_hid::STEAM_VIRTUAL_PID
+                })
+                .min_by(|(_, a), (_, b)| {
+                    super::virtual_xbox_pad_index(&a.product)
+                        .unwrap_or(u32::MAX)
+                        .cmp(&super::virtual_xbox_pad_index(&b.product).unwrap_or(u32::MAX))
+                        .then_with(|| super::event_node_num(&a.path).unwrap_or(u32::MAX).cmp(&super::event_node_num(&b.path).unwrap_or(u32::MAX)))
+                        .then_with(|| a.path.cmp(&b.path))
+                })
+                .map(|(idx, _)| idx);
+            if let Some(idx) = best_idx {
+                let companion = virtual_xbox.remove(idx);
+                attach_deck_steam_companion(list, threads, companion);
+            }
+        }
+
         // 3. Reconcile Steam Input virtual Xbox 360 pads (`BUS_VIRTUAL = 0x06`) against
         //    live physical pads: evict any previously opened virtual pads that became
         //    redundant when a physical pad arrived, and open only non-redundant new ones.
@@ -1105,6 +1132,105 @@ mod device {
         if !threads.spawn("peerparty-pad-evdev", read) {
             // Stopping, or no thread: the device (closed with the unrun reader) isn't read.
             list.lock().unwrap().retain(|e| !Arc::ptr_eq(&e.alive, &alive));
+        }
+    }
+
+    /// Attaches Steam Input's Deck virtual Xbox 360 pad (`28de:11ff`, pad 0) internally to
+    /// the direct `steamdeck_hid` Deck controller: wires its `FF_RUMBLE` handle onto the
+    /// Deck's `Hid` entry (restoring native Deck haptics/vibration) and feeds live Steam
+    /// Input events through `DeckInputBlender` so custom Steam Input mappings work whenever
+    /// Gamepad Mode is active while `hidraw` stays ready as an instant fallback.
+    #[cfg(target_os = "linux")]
+    fn attach_deck_steam_companion(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, probed: ProbedPad) {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let ProbedPad { mut file, path, bus, vid, product, .. } = probed;
+        let Some((blender, state, deck_alive)) =
+            crate::backend::linux::steamdeck_hid::claim_steam_companion(&path)
+        else {
+            return;
+        };
+
+        let fd = file.as_raw_fd();
+        let xbox_labels = super::uses_xbox_labels(bus, vid, &product);
+        let range = |axis: u16| {
+            let mut info = [0i32; 6];
+            (unsafe { libc::ioctl(fd, eviocgabs(axis), info.as_mut_ptr()) } >= 0 && info[2] > info[1])
+                .then_some(AbsRange { min: info[1], max: info[2] })
+        };
+        let default = Ranges::default();
+        let ranges = Ranges {
+            x: range(super::ABS_X).unwrap_or(default.x),
+            y: range(super::ABS_Y).unwrap_or(default.y),
+            rx: range(super::ABS_RX).unwrap_or(default.rx),
+            ry: range(super::ABS_RY).unwrap_or(default.ry),
+            z: range(super::ABS_Z).unwrap_or(default.z),
+            rz: range(super::ABS_RZ).unwrap_or(default.rz),
+        };
+
+        let mut ev_bits = [0u8; 4];
+        let has_ev_ff = unsafe { libc::ioctl(fd, EVIOCGBIT_EV, ev_bits.as_mut_ptr()) } >= 0
+            && ev_bits[usize::from(super::EV_FF / 8)] & (1 << (super::EV_FF % 8)) != 0;
+        let mut ff_bits = [0u8; 16];
+        let has_rumble = has_ev_ff
+            && unsafe { libc::ioctl(fd, EVIOCGBIT_FF, ff_bits.as_mut_ptr()) } >= 0
+            && ff_bits[usize::from(super::FF_RUMBLE / 8)] & (1 << (super::FF_RUMBLE % 8)) != 0;
+        let ff = if has_rumble {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&path)
+                .ok()
+                .map(|f| Arc::new(Mutex::new(FfHandle { file: f, effect_id: -1, last_at: None, disabled: false })))
+        } else {
+            None
+        };
+        let has_ff = ff.is_some();
+        if let Some(ff_handle) = ff {
+            let mut guard = list.lock().unwrap();
+            if let Some(deck) = guard.iter_mut().find(|h| {
+                h.alive.load(Ordering::Acquire)
+                    && h.path.starts_with(crate::backend::linux::steamdeck_hid::HIDRAW_PATH_PREFIX)
+            }) {
+                deck.ff = Some(ff_handle);
+            }
+        }
+        crate::launch::shell_note(&format!(
+            "steamdeck_hid: attached Steam Input companion {path} ({product:?}, rumble={has_ff})"
+        ));
+
+        let init_t = Translate::with_xbox_labels(ranges, xbox_labels);
+        let stop = threads.clone();
+        let vpath = path.clone();
+        let read = move || {
+            let mut t = init_t;
+            let mut buf = [0u8; EVENT_SIZE * 64];
+            while !stop.stopping() && deck_alive.load(Ordering::Acquire) {
+                let mut ready = libc::pollfd { fd: file.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+                match unsafe { libc::poll(&mut ready, 1, POLL_MS) } {
+                    0 => continue,
+                    n if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => continue,
+                    n if n < 0 => break,
+                    _ => {}
+                }
+                if ready.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                    break;
+                }
+                let Ok(n) = file.read(&mut buf) else { break };
+                if n == 0 {
+                    break;
+                }
+                for e in events(&buf[..n]) {
+                    if let Some(s) = t.apply(e) {
+                        let out = blender.lock().unwrap_or_else(|e| e.into_inner()).on_steam(s);
+                        *state.lock().unwrap() = out;
+                    }
+                }
+            }
+            crate::backend::linux::steamdeck_hid::release_steam_companion(&vpath);
+        };
+        if !threads.spawn("peerparty-deck-steam-input", read) {
+            crate::backend::linux::steamdeck_hid::release_steam_companion(&path);
         }
     }
 }

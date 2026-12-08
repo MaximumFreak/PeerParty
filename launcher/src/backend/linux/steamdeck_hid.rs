@@ -30,7 +30,6 @@ pub const VALVE_VID: u16 = 0x28de;
 /// Steam Deck built-in controller ("Neptune") USB Product ID.
 pub const STEAM_DECK_PID: u16 = 0x1205;
 /// Steam Input virtual Xbox 360 pad Product ID.
-#[cfg(test)]
 pub const STEAM_VIRTUAL_PID: u16 = 0x11ff;
 /// USB interface carrying raw 64-byte Steam Deck HID input/feature reports (0 and 1 are lizard mouse/kbd).
 pub const DECK_HID_INTERFACE: u32 = 2;
@@ -107,6 +106,79 @@ pub fn parse_deck_report(data: &[u8]) -> Option<State> {
     Some(State { buttons, lx, ly, rx, ry, lt, rt })
 }
 
+/// How long `hidraw` must show active input while Steam Input (`28de:11ff`) stays
+/// completely idle before falling back from Steam Input to direct `hidraw` (e.g. if Steam
+/// switched back to Desktop Config mid-session).
+pub const STEAM_INPUT_SILENCE_FALLBACK: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Combines direct Steam Deck hardware `hidraw` reports (`28de:1205`) with Steam Input's
+/// virtual Xbox 360 pad (`28de:11ff`, pad 0) into a single logical Deck controller:
+/// - Starts on `hidraw` so the Deck works immediately even if Steam stays in Desktop Config.
+/// - Switches to Steam Input (`28de:11ff`) on the first live event from `28de:11ff`,
+///   preserving 100% of custom Steam Input mappings (back paddles, gyro-to-stick, action
+///   layers) while still merging the `...` Quick Access button from `hidraw`.
+/// - Automatically falls back to `hidraw` if `hidraw` sees active input while `28de:11ff`
+///   stays completely silent for `STEAM_INPUT_SILENCE_FALLBACK`.
+#[derive(Debug, Default)]
+pub struct DeckInputBlender {
+    hidraw: State,
+    steam: State,
+    steam_live: bool,
+    hidraw_only_since: Option<std::time::Instant>,
+}
+
+impl DeckInputBlender {
+    pub fn on_hidraw(&mut self, s: State, now: std::time::Instant) -> State {
+        self.hidraw = s;
+        if self.steam_live {
+            // Ignore Quick Access (`...`) alone when checking for Steam Input silence,
+            // since Steam's virtual Xbox 360 pad does not expose the `...` button.
+            let hidraw_gamepad_active = State { buttons: s.buttons & !QUICK_ACCESS, ..s }.in_use();
+            if hidraw_gamepad_active && !self.steam.in_use() {
+                let since = *self.hidraw_only_since.get_or_insert(now);
+                if now.duration_since(since) >= STEAM_INPUT_SILENCE_FALLBACK {
+                    self.steam_live = false;
+                    self.hidraw_only_since = None;
+                }
+            } else {
+                self.hidraw_only_since = None;
+            }
+        }
+        self.effective()
+    }
+
+    pub fn on_steam(&mut self, s: State) -> State {
+        self.steam = s;
+        if s.in_use() {
+            self.steam_live = true;
+            self.hidraw_only_since = None;
+        }
+        self.effective()
+    }
+
+    pub fn on_steam_disconnected(&mut self) -> State {
+        self.steam = State::default();
+        self.steam_live = false;
+        self.hidraw_only_since = None;
+        self.effective()
+    }
+
+    #[cfg(test)]
+    pub fn is_steam_live(&self) -> bool {
+        self.steam_live
+    }
+
+    pub fn effective(&self) -> State {
+        if self.steam_live {
+            let mut out = self.steam;
+            out.buttons |= self.hidraw.buttons & QUICK_ACCESS;
+            out
+        } else {
+            self.hidraw
+        }
+    }
+}
+
 /// Builds the two 65-byte `HIDIOCSFEATURE` packets (`report_id = 0x00` + 64-byte payload)
 /// that disable Steam Deck Lizard Mode and the firmware Steam-client watchdog.
 pub fn build_lizard_disable_reports() -> [[u8; 65]; 2] {
@@ -169,11 +241,56 @@ mod imp {
     use std::sync::{Arc, Mutex};
 
     use super::{
-        DECK_HID_INTERFACE, HIDRAW_PATH_PREFIX, REPORT_LEN, STEAM_DECK_PID, VALVE_VID,
+        DECK_HID_INTERFACE, DeckInputBlender, HIDRAW_PATH_PREFIX, REPORT_LEN, STEAM_DECK_PID, VALVE_VID,
         build_lizard_disable_reports, build_lizard_restore_reports, parse_deck_report, parse_hidraw_uevent,
         parse_usb_interface_num,
     };
     use crate::host::pad::{DeviceKind, Hid, State, Style, Threads};
+
+    struct DeckBridge {
+        blender: Arc<Mutex<DeckInputBlender>>,
+        state: Arc<Mutex<State>>,
+        alive: Arc<AtomicBool>,
+        steam_vpad_path: Option<String>,
+    }
+
+    static DECK_BRIDGE: Mutex<Option<DeckBridge>> = Mutex::new(None);
+
+    /// True when the direct Steam Deck `hidraw` reader is alive and does not yet have a
+    /// Steam Input `28de:11ff` companion attached for custom mappings and rumble.
+    pub fn needs_steam_companion() -> bool {
+        let guard = DECK_BRIDGE.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .as_ref()
+            .is_some_and(|b| b.alive.load(Ordering::Acquire) && b.steam_vpad_path.is_none())
+    }
+
+    /// Claims the Steam Input companion slot for `vpad_path` (`28de:11ff`, pad 0), returning
+    /// the shared blender, Deck `Hid` state, and Deck `alive` flag.
+    pub fn claim_steam_companion(
+        vpad_path: &str,
+    ) -> Option<(Arc<Mutex<DeckInputBlender>>, Arc<Mutex<State>>, Arc<AtomicBool>)> {
+        let mut guard = DECK_BRIDGE.lock().unwrap_or_else(|e| e.into_inner());
+        let b = guard.as_mut()?;
+        if !b.alive.load(Ordering::Acquire) || b.steam_vpad_path.is_some() {
+            return None;
+        }
+        b.steam_vpad_path = Some(vpad_path.to_string());
+        Some((b.blender.clone(), b.state.clone(), b.alive.clone()))
+    }
+
+    /// Releases the Steam Input companion slot when its evdev reader exits and reverts the
+    /// Deck controller immediately to `hidraw`.
+    pub fn release_steam_companion(vpad_path: &str) {
+        let mut guard = DECK_BRIDGE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(b) = guard.as_mut()
+            && b.steam_vpad_path.as_deref() == Some(vpad_path)
+        {
+            b.steam_vpad_path = None;
+            let s = b.blender.lock().unwrap_or_else(|e| e.into_inner()).on_steam_disconnected();
+            *b.state.lock().unwrap_or_else(|e| e.into_inner()) = s;
+        }
+    }
 
     /// Linux `HIDIOCSFEATURE(65)` ioctl request (`_IOWR('H', 0x06, [u8; 65])`).
     const HIDIOCSFEATURE_65: libc::c_ulong = (3 << 30) | (65 << 16) | ((b'H' as libc::c_ulong) << 8) | 0x06;
@@ -374,7 +491,17 @@ mod imp {
 
         let state = Arc::new(Mutex::new(State::default()));
         let alive = Arc::new(AtomicBool::new(true));
+        let blender = Arc::new(Mutex::new(DeckInputBlender::default()));
         let inst_key = fnv1a64(hid_path.as_bytes());
+        {
+            let mut bridge = DECK_BRIDGE.lock().unwrap_or_else(|e| e.into_inner());
+            *bridge = Some(DeckBridge {
+                blender: blender.clone(),
+                state: state.clone(),
+                alive: alive.clone(),
+                steam_vpad_path: None,
+            });
+        }
         {
             let mut guard = list.lock().unwrap();
             // Evict any silent kernel hid-steam evdev 28de:1205 entry so the Deck's built-in
@@ -424,7 +551,8 @@ mod imp {
                     continue;
                 }
                 if let Some(s) = parse_deck_report(&buf[..n]) {
-                    *state.lock().unwrap() = s;
+                    let out = blender.lock().unwrap_or_else(|e| e.into_inner()).on_hidraw(s, std::time::Instant::now());
+                    *state.lock().unwrap() = out;
                 }
             }
             reader_alive.store(false, Ordering::Release);
@@ -436,7 +564,7 @@ mod imp {
 }
 
 #[cfg(target_os = "linux")]
-pub use imp::{has_deck_hardware, is_steam_client_running, scan};
+pub use imp::{claim_steam_companion, has_deck_hardware, is_steam_client_running, needs_steam_companion, release_steam_companion, scan};
 
 #[cfg(test)]
 mod tests {
@@ -506,5 +634,45 @@ mod tests {
         assert_eq!(parse_usb_interface_num("02\n"), Some(2));
         assert_eq!(parse_usb_interface_num("00"), Some(0));
         assert_eq!(parse_usb_interface_num("zz"), None);
+    }
+
+    #[test]
+    fn deck_input_blender_prefers_live_steam_input_and_falls_back_to_hidraw() {
+        let t0 = std::time::Instant::now();
+        let mut b = DeckInputBlender::default();
+
+        // Starts on hidraw (works immediately even in Desktop Config).
+        let out = b.on_hidraw(State { buttons: SOUTH, ..State::default() }, t0);
+        assert!(!b.is_steam_live());
+        assert_eq!(out.buttons, SOUTH);
+
+        // First live Steam Input event switches to Steam Input mappings (e.g. remapped NORTH)
+        // while preserving Quick Access (`...`) from hidraw.
+        let out = b.on_steam(State { buttons: NORTH, ..State::default() });
+        assert!(b.is_steam_live());
+        assert_eq!(out.buttons, NORTH);
+
+        let out = b.on_hidraw(State { buttons: QUICK_ACCESS, ..State::default() }, t0 + std::time::Duration::from_millis(400));
+        assert!(b.is_steam_live(), "Quick Access alone must not trigger silence fallback");
+        assert_eq!(out.buttons, NORTH | QUICK_ACCESS);
+
+        // Release Steam Input, then press hidraw buttons while Steam stays silent >= 250ms
+        // (e.g. switched back to Desktop Config) -> falls back to hidraw automatically.
+        let _ = b.on_steam(State::default());
+        let t1 = t0 + std::time::Duration::from_millis(500);
+        let out = b.on_hidraw(State { buttons: EAST, ..State::default() }, t1);
+        assert!(b.is_steam_live());
+        assert_eq!(out.buttons, 0);
+
+        let out = b.on_hidraw(State { buttons: EAST, ..State::default() }, t1 + STEAM_INPUT_SILENCE_FALLBACK);
+        assert!(!b.is_steam_live());
+        assert_eq!(out.buttons, EAST);
+
+        // Disconnect clears Steam state and reverts cleanly.
+        let _ = b.on_steam(State { buttons: WEST, ..State::default() });
+        assert!(b.is_steam_live());
+        let out = b.on_steam_disconnected();
+        assert!(!b.is_steam_live());
+        assert_eq!(out.buttons, EAST);
     }
 }
