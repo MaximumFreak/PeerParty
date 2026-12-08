@@ -1178,18 +1178,20 @@ mod imp {
             }
             if live_buf != last_live {
                 let newly_live = live_buf.iter().enumerate().any(|(i, &v)| v && !last_live.get(i).copied().unwrap_or(false));
+                let any_live = live_buf.iter().any(|&v| v);
                 last_live.clone_from(&live_buf);
                 lock(&shared.live).clone_from(&live_buf);
-                demote_xwayland_game_windows();
-                if newly_live {
-                    minimize_steam_windows();
-                }
-                if live_buf.iter().any(|&v| v) {
+                if any_live && !shared.quit.load(Ordering::Acquire) {
+                    demote_xwayland_game_windows();
+                    if newly_live {
+                        minimize_steam_windows();
+                    }
                     let now = Instant::now();
                     last_xwayland_demote = Some(now);
                     xwayland_demote_until = Some(now + Duration::from_secs(15));
                 }
             } else if any_visible_source
+                && !shared.quit.load(Ordering::Acquire)
                 && xwayland_demote_until.is_some_and(|until| Instant::now() < until)
                 && last_xwayland_demote.is_none_or(|t| t.elapsed() >= Duration::from_millis(1500))
             {
@@ -1238,7 +1240,15 @@ mod imp {
             if fresh {
                 last_frame_at = Instant::now();
             }
-            b.wait_slot();
+            if shared.quit.load(Ordering::Acquire) {
+                break;
+            }
+            if !b.wait_slot() {
+                continue;
+            }
+            if shared.quit.load(Ordering::Acquire) {
+                break;
+            }
             let acq_sem = swap.as_ref().unwrap().acquired[b.frame_slot()];
             let (swap_handle, swap_size, swap_format, can_render_target) = {
                 let s = swap.as_ref().unwrap();
@@ -1290,6 +1300,9 @@ mod imp {
             let drawn = b.record_with_overlay_fmt(target, swap_size, swap_format, can_render_target, UNDEFINED, PRESENT_SRC, &panes_buf, active_overlay, active_overlay_rev);
             if !b.submit(acq_sem, rendered) {
                 continue;
+            }
+            if shared.quit.load(Ordering::Acquire) {
+                break;
             }
             let pi = PresentInfo { s_type: 1000001001, next: 0, wait_count: 1, waits: &rendered, swap_count: 1, swaps: &swap_handle, indices: &index, results: std::ptr::null_mut() };
             let r = unsafe { (f.present)(b.queue, &pi) };

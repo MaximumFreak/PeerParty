@@ -41,6 +41,7 @@ impl SessionHost {
                             self.closing_since = Some(Instant::now());
                         } else if !self.ended_all {
                             self.ended_all = true;
+                            self.ended_all_at = Some(Instant::now());
                             c.terminate_instances(&self.instances, "Force Close in Unified Shell");
                         }
                     } else if self.closing_since.is_none() {

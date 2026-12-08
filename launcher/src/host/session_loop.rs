@@ -4,6 +4,15 @@ use peerparty_protocol::ipc::HostMsg;
 
 use super::*;
 
+/// Computes the next full-tick deadline without pushing an unexpired deadline forward on
+/// early wakes (which would starve `tick()` / `CLOSE_WAIT` when `open == true` and
+/// `has_unblocked_kbm_instance()` is active), while still allowing `open` to tighten a
+/// longer idle deadline.
+fn next_step_due(due: Instant, now: Instant, open: bool, wait_ms: u32) -> Instant {
+    let target = now + Duration::from_millis(wait_ms.into());
+    if now >= due || (open && target < due) { target } else { due }
+}
+
 impl SessionHost {
     pub(super) fn run(mut self) {
         // When the next whole tick is due. The raw input of a moving mouse wakes the wait
@@ -20,9 +29,7 @@ impl SessionHost {
     pub(crate) fn step(&mut self, due: &mut Instant, others: &mut u64) -> bool {
         let open = self.any_open() || self.shell_active();
         let now = Instant::now();
-        if open || now >= *due {
-            *due = now + Duration::from_millis(self.tick_wait(open).into());
-        }
+        *due = next_step_due(*due, now, open, self.tick_wait(open));
         let rem = due.saturating_duration_since(now);
         let wait_ms = if rem.is_zero() {
             0
@@ -33,7 +40,13 @@ impl SessionHost {
             return false;
         }
         let o = self.input.kbm_others();
-        if (!open || self.has_unblocked_kbm_instance()) && o == *others && Instant::now() < *due && !(open && input::pending()) {
+        if self.closing_since.is_none()
+            && !self.panes_stale
+            && (!open || self.has_unblocked_kbm_instance())
+            && o == *others
+            && Instant::now() < *due
+            && !(open && input::pending())
+        {
             if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.kbm_tick())) {
                 self.tick_failed(e);
             }
@@ -50,12 +63,20 @@ impl SessionHost {
 
     /// Tears down input capture, direct routing, and flushes saved preferences after a session ends.
     pub(crate) fn finish(mut self) {
+        let had_compositor = self.compositor.is_some();
+        if had_compositor || self.closing_since.is_some() {
+            crate::launch::shell_note("session: all copies exited; finishing host");
+        }
         self.input.set_direct_routing(input_hub::DirectRouting::default());
         #[cfg(windows)]
         input::set_local_fallback_monitor(None);
         input::capture(false);
         input::watch_hotkeys(&[]);
         self.saver.finish();
+        if had_compositor {
+            self.compositor = None;
+            crate::launch::shell_note("session: compositor closed");
+        }
     }
 
     /// A tick panicked: said (the first few times) in the focused copy's log.
@@ -908,9 +929,10 @@ impl SessionHost {
     /// changed.
     pub(super) fn session_tick(&mut self) {
         let shell_on = self.shell_active();
+        let poll_monitors = self.closing_since.is_none();
         let (reconciled, hz_changed) = {
             let Some(c) = self.compositor.as_mut() else { return };
-            let rec = if c.tick() {
+            let rec = if c.tick_with_poll(poll_monitors) {
                 self.panes_stale = true;
                 Some((c.take_recreated_outputs(), c.take_monitor_remap(), c.monitors().len(), c.slots().to_vec()))
             } else {
@@ -963,11 +985,25 @@ impl SessionHost {
             } else if !self.ended_all {
                 // Asked again while they close: ended now.
                 self.ended_all = true;
+                self.ended_all_at = Some(Instant::now());
                 c.terminate_instances(&self.instances, &format!("{how} again while closing"));
             }
         } else if !self.ended_all && self.closing_since.is_some_and(|t| t.elapsed() >= CLOSE_WAIT) {
             self.ended_all = true;
+            self.ended_all_at = Some(Instant::now());
             c.terminate_instances(&self.instances, &format!("still running {} s after being asked to close", CLOSE_WAIT.as_secs()));
+        } else if self.ended_all && self.ended_all_at.is_some_and(|t| t.elapsed() >= FORCE_CLOSE_WAIT) {
+            c.terminate_instances(&self.instances, &format!("still alive {} s after force close; detaching", FORCE_CLOSE_WAIT.as_secs()));
+            crate::launch::shell_note(&format!(
+                "session: detaching remaining copy(ies) {}s after force close so session can exit",
+                FORCE_CLOSE_WAIT.as_secs()
+            ));
+            for inst in &mut self.instances {
+                if !inst.gone {
+                    inst.end();
+                }
+            }
+            return;
         }
         let click = c.take_click_with_monitor();
         let clicked_pane = if self.kbm_off || shell_on { None } else { click.and_then(|(m, x, y)| c.pane_at_on(m, x, y)) };
@@ -1219,5 +1255,26 @@ impl SessionHost {
             self.instances[i].send(&HostMsg::PadsHeld { on: false });
         }
     }
+}
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn next_step_due_never_pushes_unexpired_deadline_forward_when_open() {
+        let t0 = Instant::now();
+        let due = t0 + Duration::from_millis(20);
+        let early_wake = t0 + Duration::from_millis(5);
+        // An early wake with open=true and a 33ms wait must keep the 20ms deadline
+        // instead of pushing it out to t0+38ms and starving tick()/CLOSE_WAIT.
+        assert_eq!(next_step_due(due, early_wake, true, 33), due);
+        // A shorter animation wait (8ms -> t0+13ms) still tightens the deadline.
+        assert_eq!(next_step_due(due, early_wake, true, 8), early_wake + Duration::from_millis(8));
+        // Once expired, the deadline advances from `now`.
+        let expired = t0 + Duration::from_millis(25);
+        assert_eq!(next_step_due(due, expired, true, 33), expired + Duration::from_millis(33));
+        // When closed, unexpired deadlines remain untouched even for shorter waits.
+        assert_eq!(next_step_due(due, early_wake, false, 4), due);
+    }
 }

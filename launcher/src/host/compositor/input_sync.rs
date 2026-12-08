@@ -31,7 +31,14 @@ impl CompositorWindow {
 
     /// Picks up any output window's resize/move/DPI changes and runtime monitor hotplug
     /// or dock/undock topology changes. Returns whether panes or monitors changed.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn tick(&mut self) -> bool {
+        self.tick_with_poll(true)
+    }
+
+    /// Like [`tick`], but allows callers (e.g. session shutdown) to skip periodic OS
+    /// display enumeration probes (`poll_monitors = false`).
+    pub fn tick_with_poll(&mut self, poll_monitors: bool) -> bool {
         let mut changed = false;
         #[cfg(windows)]
         {
@@ -41,7 +48,7 @@ impl CompositorWindow {
                     display_changed = true;
                 }
             }
-            if display_changed && self.open_windows && self.reconcile_monitors_info(super::MonitorBounds::all_info()) {
+            if poll_monitors && display_changed && self.open_windows && self.reconcile_monitors_info(super::MonitorBounds::all_info()) {
                 changed = true;
             }
             for m in 0..self.outputs.len() {
@@ -57,7 +64,7 @@ impl CompositorWindow {
         }
         #[cfg(unix)]
         {
-            if self.open_windows && self.last_monitor_poll.elapsed() >= std::time::Duration::from_secs(2) {
+            if poll_monitors && self.open_windows && self.last_monitor_poll.elapsed() >= std::time::Duration::from_secs(2) {
                 self.last_monitor_poll = std::time::Instant::now();
                 if self.reconcile_monitors_info(super::MonitorBounds::all_info()) {
                     changed = true;

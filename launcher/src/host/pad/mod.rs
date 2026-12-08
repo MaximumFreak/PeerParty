@@ -813,12 +813,19 @@ impl Pads {
 }
 
 impl Drop for Pads {
-    /// Stops any active rumble, the scan, and the readers, and waits for them.
+    /// Stops any active rumble, the scan, and the readers, and waits for them (bounded by
+    /// `STOP_WAIT` so a blocked device probe cannot stall session teardown).
     fn drop(&mut self) {
         self.stop_rumble();
         self.threads.stop.store(true, Ordering::Release);
         if let Some(t) = self.scan.take() {
-            let _ = t.join();
+            let until = Instant::now() + STOP_WAIT;
+            while !t.is_finished() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if t.is_finished() {
+                let _ = t.join();
+            }
         }
         self.threads.stop_all(STOP_WAIT);
     }

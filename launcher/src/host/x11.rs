@@ -101,15 +101,29 @@ struct X {
 
 struct Lib(*mut c_void);
 
-impl Drop for Lib {
-    fn drop(&mut self) {
-        unsafe { libc::dlclose(self.0) };
-    }
-}
+unsafe impl Send for X {}
+unsafe impl Sync for X {}
+
+/// Serializes one-shot helper X11 connections (`xwayland_focus_belongs_to_session`,
+/// `demote_xwayland_game_windows`, `minimize_steam_windows`, `set_gamescope_launcher_focus`)
+/// so concurrent multi-monitor Wayland threads never race `XOpenDisplay`/`XCloseDisplay`.
+static X11_HELPER_LOCK: Mutex<()> = Mutex::new(());
+static X_LIB: std::sync::OnceLock<Option<X>> = std::sync::OnceLock::new();
 
 impl X {
+    fn get() -> Option<&'static X> {
+        X_LIB.get_or_init(Self::load).as_ref()
+    }
+
     fn load() -> Option<X> {
         let lib = [c"libX11.so.6", c"libX11.so"].iter().map(|n| unsafe { libc::dlopen(n.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) }).find(|h| !h.is_null())?;
+        // Initialize Xlib thread safety before any XOpenDisplay call so concurrent
+        // Wayland/X11 threads cannot deadlock or corrupt global libX11 state.
+        let init_threads_p = unsafe { libc::dlsym(lib, c"XInitThreads".as_ptr()) };
+        if !init_threads_p.is_null() {
+            let init_threads: unsafe extern "C" fn() -> c_int = unsafe { std::mem::transmute(init_threads_p) };
+            unsafe { init_threads() };
+        }
         let lib = Lib(lib);
         macro_rules! f {
             ($n:literal) => {{
@@ -267,9 +281,10 @@ fn xwayland_focus_belongs_to_session() -> bool {
     if std::env::var_os("DISPLAY").is_none_or(|v| v.is_empty()) {
         return false;
     }
-    let Some(x) = X::load() else { return false };
+    let _guard = lock(&X11_HELPER_LOCK);
+    let Some(x) = X::get() else { return false };
     let Some(get_focus) = x.get_input_focus else { return false };
-    ensure_nonfatal_x11_errors(&x);
+    ensure_nonfatal_x11_errors(x);
     let dpy = unsafe { (x.open)(std::ptr::null()) };
     if dpy.is_null() {
         return false;
@@ -281,10 +296,10 @@ fn xwayland_focus_belongs_to_session() -> bool {
     let wine_style = unsafe { (x.intern)(dpy, c"_WINE_HWND_STYLE".as_ptr(), 0) };
     let has_session = !lock(&SESSION_PIDS).is_empty();
     let belongs = focus_win > 1
-        && (focus_belongs_to_peer(&x, dpy, focus_win, net_wm_pid)
+        && (focus_belongs_to_peer(x, dpy, focus_win, net_wm_pid)
             || (has_session
-                && window_net_wm_pid(&x, dpy, focus_win, net_wm_pid).is_none()
-                && read_cardinal_property_raw(&x, dpy, focus_win, wine_style).is_some()));
+                && window_net_wm_pid(x, dpy, focus_win, net_wm_pid).is_none()
+                && read_cardinal_property_raw(x, dpy, focus_win, wine_style).is_some()));
     unsafe { (x.close)(dpy) };
     belongs
 }
@@ -304,8 +319,8 @@ pub(super) fn set_wayland_focus(monitor: usize, entered: bool) -> bool {
         WAYLAND_FOCUSED_MASK.fetch_and(!bit, Ordering::AcqRel)
     };
     let initial_next_mask = super::wayland::wayland_focus_mask_update(prev_mask, monitor, entered);
-    let (xw_session, couch) = if initial_next_mask == 0 {
-        let couch = crate::host::is_couch_session() && WAYLAND_WINDOWS.load(Ordering::Acquire) > 0;
+    let (xw_session, couch) = if initial_next_mask == 0 && WAYLAND_WINDOWS.load(Ordering::Acquire) > 0 {
+        let couch = crate::host::is_couch_session();
         let xw = xwayland_focus_belongs_to_session();
         if xw {
             demote_xwayland_game_windows();
@@ -1089,9 +1104,11 @@ pub(crate) fn set_gamescope_launcher_focus(active: bool) -> usize {
     if !crate::backend::linux::display::in_gamescope() {
         return 0;
     }
-    let Some(x) = X::load() else {
+    let _guard = lock(&X11_HELPER_LOCK);
+    let Some(x) = X::get() else {
         return 0;
     };
+    ensure_nonfatal_x11_errors(x);
     let dpy = unsafe { (x.open)(std::ptr::null()) };
     if dpy.is_null() {
         return 0;
@@ -1136,10 +1153,11 @@ pub(super) fn demote_xwayland_game_windows() -> usize {
     if std::env::var_os("DISPLAY").is_none_or(|v| v.is_empty()) {
         return 0;
     }
-    let Some(x) = X::load() else {
+    let _guard = lock(&X11_HELPER_LOCK);
+    let Some(x) = X::get() else {
         return 0;
     };
-    ensure_nonfatal_x11_errors(&x);
+    ensure_nonfatal_x11_errors(x);
     let (Some(query_tree), Some(xfree)) = (x.query_tree, x.xfree) else {
         return 0;
     };
@@ -1226,10 +1244,11 @@ pub(crate) fn minimize_steam_windows() -> usize {
     if std::env::var_os("DISPLAY").is_none_or(|v| v.is_empty()) {
         return 0;
     }
-    let Some(x) = X::load() else {
+    let _guard = lock(&X11_HELPER_LOCK);
+    let Some(x) = X::get() else {
         return 0;
     };
-    ensure_nonfatal_x11_errors(&x);
+    ensure_nonfatal_x11_errors(x);
     let (Some(query_tree), Some(xfree)) = (x.query_tree, x.xfree) else {
         return 0;
     };
@@ -2123,6 +2142,13 @@ impl LinuxWindow {
         self.shared.wake();
     }
 
+    /// Signals the window's render thread to exit without waiting for it to join.
+    /// Used by `CompositorWindow::drop` so multi-monitor windows tear down in parallel.
+    pub fn request_quit(&self) {
+        self.shared.quit.store(true, Ordering::Release);
+        self.shared.wake();
+    }
+
     /// Whether pane `i` is drawn (its copy's frames have come).
     #[allow(dead_code)]
     pub fn live(&self, i: usize) -> bool {
@@ -2132,10 +2158,21 @@ impl LinuxWindow {
 
 impl Drop for LinuxWindow {
     fn drop(&mut self) {
-        self.shared.quit.store(true, Ordering::Release);
-        self.shared.wake();
+        const DROP_JOIN_TIMEOUT: Duration = Duration::from_millis(1500);
+        self.request_quit();
         if let Some(t) = self.thread.take() {
-            let _ = t.join();
+            let until = Instant::now() + DROP_JOIN_TIMEOUT;
+            while !t.is_finished() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if t.is_finished() {
+                let _ = t.join();
+            } else {
+                crate::launch::shell_note(&format!(
+                    "compositor: window thread did not exit within {}ms; detaching",
+                    DROP_JOIN_TIMEOUT.as_millis()
+                ));
+            }
         }
     }
 }
@@ -2374,11 +2411,11 @@ pub(super) fn drop_swap(b: &mut Blitter, f: &SwapFns, s: Swap) {
 /// The window's thread: creates the X11 window at `target_bounds`, sets up Vulkan
 /// presentation, pumps X11 input/configure/close events, and blits panes + overlay.
 fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CStr, ready: &mpsc::Sender<bool>) {
-    let Some(x) = X::load() else {
+    let Some(x) = X::get() else {
         let _ = ready.send(false);
         return;
     };
-    ensure_nonfatal_x11_errors(&x);
+    ensure_nonfatal_x11_errors(x);
     let dpy = unsafe { (x.open)(std::ptr::null()) };
     if dpy.is_null() {
         let _ = ready.send(false);
@@ -3080,7 +3117,15 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
         if fresh {
             last_frame_at = Instant::now();
         }
-        b.wait_slot();
+        if shared.quit.load(Ordering::Acquire) {
+            break;
+        }
+        if !b.wait_slot() {
+            continue;
+        }
+        if shared.quit.load(Ordering::Acquire) {
+            break;
+        }
         let acq_sem = swap.as_ref().unwrap().acquired[b.frame_slot()];
         let (swap_handle, swap_size, swap_format, can_render_target) = {
             let s = swap.as_ref().unwrap();
@@ -3124,6 +3169,9 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
         let drawn = b.record_with_overlay_fmt(target, swap_size, swap_format, can_render_target, UNDEFINED, PRESENT_SRC, &panes_buf, active_overlay, active_overlay_rev);
         if !b.submit(acq_sem, rendered) {
             continue;
+        }
+        if shared.quit.load(Ordering::Acquire) {
+            break;
         }
         let pi = PresentInfo { s_type: 1000001001, next: 0, wait_count: 1, waits: &rendered, swap_count: 1, swaps: &swap_handle, indices: &index, results: std::ptr::null_mut() };
         let r = unsafe { (f.present)(b.queue, &pi) };
