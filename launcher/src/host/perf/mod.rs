@@ -905,6 +905,7 @@ fn suggested_lower_scale(copies: &[CopyPerf], current_scale: u8, first_step: u8)
 const AUTO_PACE_TIERS: [u16; 3] = [60, 45, 30];
 const AUTO_PACE_DOWN_HOLD: Duration = Duration::from_secs(3);
 const AUTO_PACE_UP_HOLD: Duration = Duration::from_secs(8);
+const AUTO_PACE_UP_BACKOFF: Duration = Duration::from_secs(30);
 const AUTO_PACE_COOLDOWN: Duration = Duration::from_secs(4);
 const AUTO_PACE_GPU_HIGH: f32 = 92.0;
 const AUTO_PACE_GPU_SAT: f32 = 95.0;
@@ -924,10 +925,12 @@ pub struct AutoPaceChange {
 /// this steps all copies onto a shared headroom-preserving tier (`[60, 45, 30]`) after
 /// `AUTO_PACE_DOWN_HOLD` so the faster copy yields GPU budget and drains render-queue
 /// latency. When GPU headroom returns (`<= 72%` busy with all copies meeting the cap and
-/// stable 1% lows) for `AUTO_PACE_UP_HOLD`, it steps back up and releases to `None`.
+/// stable 1% lows) for `AUTO_PACE_UP_HOLD` (or `AUTO_PACE_UP_BACKOFF` when retrying a tier
+/// that recently stepped down), it steps back up and releases to `None`.
 #[derive(Debug, Default)]
 pub struct AutoFairPacer {
     active_cap: Option<u16>,
+    last_failed_tier: Option<u16>,
     pressure_since: Option<Instant>,
     headroom_since: Option<Instant>,
     last_change: Option<Instant>,
@@ -937,6 +940,7 @@ impl AutoFairPacer {
     /// Clears both active cap and hysteresis timers (used on manual FPS/VSync changes).
     pub fn reset(&mut self) {
         self.active_cap = None;
+        self.last_failed_tier = None;
         self.pressure_since = None;
         self.headroom_since = None;
         self.last_change = None;
@@ -1062,6 +1066,11 @@ impl AutoFairPacer {
             if now.saturating_duration_since(since) >= AUTO_PACE_DOWN_HOLD {
                 let target = next_down_cap(self.active_cap, lo_fps, avg_fps, hi_fps);
                 if Some(target) != self.active_cap {
+                    if let Some(prev) = self.active_cap
+                        && target < prev
+                    {
+                        self.last_failed_tier = Some(prev);
+                    }
                     self.active_cap = Some(target);
                     self.last_change = Some(now);
                     self.pause();
@@ -1070,9 +1079,17 @@ impl AutoFairPacer {
             }
         } else if has_headroom {
             self.pressure_since = None;
+            let next = next_up_cap(self.active_cap);
+            let up_hold = if next.is_some() && next == self.last_failed_tier {
+                AUTO_PACE_UP_BACKOFF
+            } else {
+                AUTO_PACE_UP_HOLD
+            };
             let since = *self.headroom_since.get_or_insert(now);
-            if now.saturating_duration_since(since) >= AUTO_PACE_UP_HOLD {
-                let next = next_up_cap(self.active_cap);
+            if now.saturating_duration_since(since) >= up_hold {
+                if next.is_none() {
+                    self.last_failed_tier = None;
+                }
                 self.active_cap = next;
                 self.last_change = Some(now);
                 self.pause();
@@ -1237,6 +1254,17 @@ mod tests {
         assert_eq!(linux::partition_physical_cores(&strided_4c8t, 4), vec![vec![0, 4], vec![1, 5], vec![2, 6], vec![3, 7]]);
         let adjacent_4c8t = vec![vec![0, 1], vec![2, 3], vec![4, 5], vec![6, 7]];
         assert_eq!(linux::partition_physical_cores(&adjacent_4c8t, 2), vec![vec![0, 1, 2, 3], vec![4, 5, 6, 7]]);
+
+        // GPU % smoothing ignores 0% inter-frame idle gaps when DRM fdinfo shows active load,
+        // and dampens 0% <-> 100% instantaneous sysfs spikes.
+        let mut ema = None;
+        for sys in [100.0, 0.0, 100.0, 0.0, 100.0] {
+            ema = linux::smooth_linux_gpu_pct(ema, Some(sys), Some(60.0));
+            let v = ema.expect("smoothed value");
+            assert!((60.0..=70.0).contains(&v), "expected steady ~60-68% GPU, got {v}");
+        }
+        let s1 = linux::smooth_linux_gpu_pct(Some(80.0), Some(0.0), None).unwrap();
+        assert!((50.0..=55.0).contains(&s1), "sysfs-only EMA should damp 80->0 jump, got {s1}");
     }
 
     #[test]
