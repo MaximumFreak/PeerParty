@@ -143,13 +143,6 @@ impl SessionHost {
                 }
                 ShellAction::ToggleMute(i) => self.apply_studio_action(StudioAction::ToggleMute(i)),
                 ShellAction::ToggleZoom(i) => self.apply_studio_action(StudioAction::ToggleZoom(i)),
-                ShellAction::ToggleVoiceMute(ci) => {
-                    if let Some(inst) = self.instances.get_mut(ci) {
-                        let on = !inst.state.mic_on;
-                        inst.state.mic_on = on;
-                        inst.send(&HostMsg::Mic { on });
-                    }
-                }
                 ShellAction::AcceptInvite(ci, id) => {
                     let is_code = self
                         .instances

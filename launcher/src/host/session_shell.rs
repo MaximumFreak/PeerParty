@@ -1014,7 +1014,6 @@ impl SessionHost {
             focus_copy,
             firewall,
             room_code: (!self.prefs.room.is_empty()).then(|| self.prefs.room.clone()),
-            voice_muted: !self.cur().state.mic_on,
             kbm_off: self.kbm_off,
             kbm_player: (!self.kbm_off).then_some(self.focus),
             sync: self.studio_sync(),
