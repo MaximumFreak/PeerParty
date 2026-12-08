@@ -1140,21 +1140,24 @@
 
     #[test]
     fn overlay_hint_toast_fires_once_per_monitor_and_respects_prefs() {
-        let mut host = make_test_host(2);
+        let mut host = multi_monitor_session();
         // Toast pref off: does not fire or consume the one-shot flag.
         host.prefs.toasts = false;
         host.maybe_show_overlay_hint_toast();
         assert!(!host.overlay_hint_shown);
         assert!(host.panes[0].overlay.toast_list().is_empty());
 
-        // Single-monitor 2P split screen: fires once on Pane 0 only (not duplicated on Pane 1).
+        // Multi-monitor (Pane 0 on M0, Panes 1 & 2 on M1): fires once on Pane 0 and once on
+        // Pane 1, without duplicating onto sibling Pane 2 on the same monitor.
         host.prefs.toasts = true;
         host.maybe_show_overlay_hint_toast();
         assert!(host.overlay_hint_shown);
         assert_eq!(host.panes[0].overlay.toast_list().len(), 1);
-        assert!(host.panes[1].overlay.toast_list().is_empty());
+        assert_eq!(host.panes[1].overlay.toast_list().len(), 1);
+        assert!(host.panes[2].overlay.toast_list().is_empty());
 
         // Calling again is a no-op (one-shot per session).
         host.maybe_show_overlay_hint_toast();
         assert_eq!(host.panes[0].overlay.toast_list().len(), 1);
+        assert_eq!(host.panes[1].overlay.toast_list().len(), 1);
     }
