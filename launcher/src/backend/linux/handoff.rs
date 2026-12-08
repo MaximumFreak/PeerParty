@@ -52,10 +52,13 @@ pub const APPLIANCE_DROPIN_NAME: &str = "99-peerparty-handoff.conf";
 pub const APPLIANCE_SERVICE_NAME: &str = "peerparty-handoff.service";
 /// Plasma desktop chrome units skipped via `ConditionPathExists=!%t/peerparty-handoff.active`
 /// during an automated multi-display appliance handoff (never failing parent targets).
+/// Suppressing `plasma-xdg-desktop-portal-kde.service` prevents Steam's Wayland ScreenCast
+/// probe from popping up KDE's "Choose which screen to share" dialog over the game.
 pub const APPLIANCE_SUPPRESSED_UNITS: &[&str] = &[
     "plasma-plasmashell.service",
     "plasma-ksplash.service",
     "plasma-kscreen-osd.service",
+    "plasma-xdg-desktop-portal-kde.service",
 ];
 /// Plasma user targets that pull in `peerparty-handoff.service` as soon as KWin is up.
 pub const APPLIANCE_TARGET_WANTS: &[&str] = &[
@@ -1002,6 +1005,10 @@ pub fn initiate_handoff(game_name: &str, args: Vec<String>, requires_steam_clien
     if let Some(rt) = rt_dir.as_deref() {
         match install_appliance_runtime(rt, &exe, extra_sup) {
             Ok(paths) => {
+                // Remove the XDG autostart `.desktop` entry when `peerparty-handoff.service`
+                // is installed so KDE autostart cannot spawn a duplicate `--resume-handoff`
+                // process seconds later while the appliance session is already running.
+                let _ = fs::remove_file(&a_path);
                 let list: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
                 handoff_log(&format!(
                     "handoff: installed Bare KWin Appliance tmpfs files (requires_steam={requires_steam_client}, count={}): {}",
@@ -1116,16 +1123,24 @@ fn try_launch_via_steam_rungameid(args: &[String], rt_dir: Option<&Path>) -> Opt
     }
 
     let uri = format!("steam://rungameid/{rungameid}");
-    handoff_log(&format!("handoff: invoking {} -ifrunning {uri}", steam_bin.display()));
-    if let Err(e) = Command::new(&steam_bin)
-        .args(["-ifrunning", &uri])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    {
+    let invoke_steam = |attempt: u8| -> bool {
+        handoff_log(&format!("handoff: invoking {} -ifrunning {uri} (attempt {attempt})", steam_bin.display()));
+        match Command::new(&steam_bin)
+            .args(["-ifrunning", &uri])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(_) => true,
+            Err(e) => {
+                handoff_log(&format!("handoff: failed spawning steam -ifrunning: {e}"));
+                false
+            }
+        }
+    };
+    if !invoke_steam(1) {
         let _ = fs::remove_file(&exec_path);
-        handoff_log(&format!("handoff: failed spawning steam -ifrunning: {e}"));
         return None;
     }
 
@@ -1135,13 +1150,23 @@ fn try_launch_via_steam_rungameid(args: &[String], rt_dir: Option<&Path>) -> Opt
         (pid > 1).then_some(pid)
     };
 
+    // Cold-starting Desktop Steam (`steam -silent`) can take 5-12s before its IPC pipe
+    // accepts `steam://rungameid/` URIs. Re-send every 3s while `handoff-exec.json` is
+    // still unclaimed (up to 15s total) so automatic Gamepad mode engages reliably.
     let wait_start = Instant::now();
-    let timeout = Duration::from_secs(8);
+    let timeout = Duration::from_secs(15);
+    let mut last_invoke = wait_start;
+    let mut attempt: u8 = 1;
     let mut launched_pid: Option<u32> = None;
     while wait_start.elapsed() < timeout {
         if let Some(pid) = read_pid() {
             launched_pid = Some(pid);
             break;
+        }
+        if last_invoke.elapsed() >= Duration::from_secs(3) && exec_path.is_file() {
+            attempt = attempt.saturating_add(1);
+            last_invoke = Instant::now();
+            let _ = invoke_steam(attempt);
         }
         std::thread::sleep(Duration::from_millis(120));
     }
@@ -1190,6 +1215,25 @@ fn try_launch_via_steam_rungameid(args: &[String], rt_dir: Option<&Path>) -> Opt
     Some(true)
 }
 
+/// Parses the owner PID from an active `peerparty-handoff.active` sentinel marked
+/// `phase=running` (returns `None` for pending or unowned sentinels).
+pub fn parse_running_sentinel_pid(content: &str) -> Option<u32> {
+    let mut running = false;
+    let mut pid: Option<u32> = None;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed == "phase=running" {
+            running = true;
+        } else if let Some(rest) = trimmed.strip_prefix("pid=")
+            && let Ok(p) = rest.trim().parse::<u32>()
+            && p > 1
+        {
+            pid = Some(p);
+        }
+    }
+    running.then_some(pid).flatten()
+}
+
 /// Entrypoint for `peerparty --resume-handoff` invoked by `peerparty-handoff.service`
 /// (or Plasma XDG autostart fallback):
 /// 1. Immediately deletes the autostart entry, transient service, and consumes the ticket.
@@ -1206,16 +1250,32 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
     let t_path = ticket_path();
     let a_path = autostart_path().unwrap_or_else(|| PathBuf::from("/tmp/peerparty-handoff.desktop"));
     let Some(ticket) = consume_handoff_files(&t_path, &a_path, now_unix_secs()) else {
-        handoff_log("handoff: no valid pending multi-display handoff ticket; exiting");
-        if let Some(rt) = rt_dir.as_deref()
-            && rt.join(APPLIANCE_SENTINEL_FILENAME).exists()
-        {
-            cleanup_appliance_runtime(rt, &[STEAM_AUTOSTART_UNIT]);
-            restore_plasmashell_fallback();
+        if let Some(rt) = rt_dir.as_deref() {
+            let sentinel = rt.join(APPLIANCE_SENTINEL_FILENAME);
+            if let Ok(content) = fs::read_to_string(&sentinel) {
+                if let Some(owner_pid) = parse_running_sentinel_pid(&content)
+                    && owner_pid != std::process::id()
+                    && proc_live_start_time(owner_pid).is_some()
+                {
+                    handoff_log(&format!(
+                        "handoff: duplicate --resume-handoff detected while owner pid={owner_pid} is active; exiting without touching appliance"
+                    ));
+                    return ExitCode::SUCCESS;
+                }
+                handoff_log("handoff: no valid pending multi-display handoff ticket with stale sentinel; restoring desktop");
+                cleanup_appliance_runtime(rt, &[STEAM_AUTOSTART_UNIT]);
+                restore_plasmashell_fallback();
+                return ExitCode::SUCCESS;
+            }
         }
+        handoff_log("handoff: no valid pending multi-display handoff ticket; exiting");
         return ExitCode::SUCCESS;
     };
     if let Some(rt) = rt_dir.as_deref() {
+        let _ = fs::write(
+            rt.join(APPLIANCE_SENTINEL_FILENAME),
+            format!("phase=running\npid={}\n", std::process::id()),
+        );
         let _ = fs::remove_file(rt.join(CURTAIN_DISMISS_FILENAME));
     }
 
@@ -1334,7 +1394,7 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
     let dismiss_path = rt_dir.as_deref().map(|rt| rt.join(CURTAIN_DISMISS_FILENAME));
     let mut launch_curtain = crate::host::wayland_curtain::WaylandCurtain::start(
         dismiss_path,
-        Duration::from_secs(15),
+        Duration::from_secs(25),
         "launch",
     );
     handoff_log(&format!("handoff: launch curtain active={}", launch_curtain.is_some()));
@@ -1773,5 +1833,11 @@ Output: 2 DP-1
         Modes:  1:3840x2160@60*!  2:1920x1080@60
 ";
         assert!(select_preferred_60hz_modes(sample_60hz, &targets).is_empty());
+
+        // Sentinel owner parsing distinguishes active handoff owners from pending/stale sentinels.
+        assert_eq!(parse_running_sentinel_pid("phase=running\npid=26977\n"), Some(26977));
+        assert_eq!(parse_running_sentinel_pid("pid=26977\n"), None);
+        assert_eq!(parse_running_sentinel_pid("phase=running\npid=1\n"), None);
+        assert!(APPLIANCE_SUPPRESSED_UNITS.contains(&"plasma-xdg-desktop-portal-kde.service"));
     }
 }
