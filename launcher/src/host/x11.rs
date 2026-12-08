@@ -2069,6 +2069,7 @@ pub(super) struct Swap {
     /// Per frame-in-flight slot: the semaphore signalled by `vkAcquireNextImageKHR`.
     pub(super) acquired: [u64; FRAMES],
     pub(super) format: u32,
+    pub(super) present_mode: u32,
     pub(super) can_render_target: bool,
     pub(super) size: (u32, u32),
 }
@@ -2127,9 +2128,23 @@ const VK_PRESENT_MODE_MAILBOX_KHR: u32 = 1;
 const VK_PRESENT_MODE_FIFO_KHR: u32 = 2;
 
 /// Picks the best supported `VkPresentModeKHR` for `sync_interval`:
-/// `0` prefers `IMMEDIATE` (unsynced / tearing) -> `MAILBOX` -> `FIFO`;
-/// `>= 1` uses `FIFO` (VSync).
-fn choose_present_mode(sync_interval: u8, supported: &[u32]) -> u32 {
+/// Human-readable Vulkan swapchain present mode name for diagnostic logs.
+pub(super) fn present_mode_name(mode: u32) -> &'static str {
+    match mode {
+        VK_PRESENT_MODE_IMMEDIATE_KHR => "IMMEDIATE",
+        VK_PRESENT_MODE_MAILBOX_KHR => "MAILBOX",
+        VK_PRESENT_MODE_FIFO_KHR => "FIFO",
+        3 => "FIFO_RELAXED",
+        _ => "OTHER",
+    }
+}
+
+/// Chooses the Vulkan swapchain present mode for `sync_interval`:
+/// - `0` prefers `IMMEDIATE` (unsynced / tearing) -> `MAILBOX` -> `FIFO`;
+/// - `1` with `prefer_mailbox_vsync` (native Wayland) prefers `MAILBOX` (tear-free VSync
+///   with zero stale-frame FIFO backlog when GPU is saturated) -> `FIFO`;
+/// - `>= 2` (fractional VSync divisors) or X11 uses `FIFO`.
+fn choose_present_mode_for(sync_interval: u8, supported: &[u32], prefer_mailbox_vsync: bool) -> u32 {
     if sync_interval == 0 {
         if supported.contains(&VK_PRESENT_MODE_IMMEDIATE_KHR) {
             return VK_PRESENT_MODE_IMMEDIATE_KHR;
@@ -2137,8 +2152,15 @@ fn choose_present_mode(sync_interval: u8, supported: &[u32]) -> u32 {
         if supported.contains(&VK_PRESENT_MODE_MAILBOX_KHR) {
             return VK_PRESENT_MODE_MAILBOX_KHR;
         }
+    } else if sync_interval == 1 && prefer_mailbox_vsync && supported.contains(&VK_PRESENT_MODE_MAILBOX_KHR) {
+        return VK_PRESENT_MODE_MAILBOX_KHR;
     }
     VK_PRESENT_MODE_FIFO_KHR
+}
+
+#[cfg(test)]
+fn choose_present_mode(sync_interval: u8, supported: &[u32]) -> u32 {
+    choose_present_mode_for(sync_interval, supported, false)
 }
 
 /// Minimum spacing before submitting the next FIFO present when a fractional VSync
@@ -2155,8 +2177,22 @@ pub(super) fn vsync_divisor_interval(sync_interval: u8, refresh_hz: u32) -> Opti
 }
 
 /// A swap chain for `surface` at `size` (the surface's own size where it says), after
-/// `old` (whose objects go).
+/// `old` (whose objects go). Uses `FIFO` for VSync (X11/XWayland path).
 pub(super) fn make_swap(b: &mut Blitter, f: &SwapFns, surface: u64, size: (u32, u32), sync_interval: u8, old: Option<Swap>) -> Option<Swap> {
+    make_swap_for(b, f, surface, size, sync_interval, old, false)
+}
+
+/// Swap chain constructor allowing native Wayland to prefer `MAILBOX` over `FIFO` at
+/// `sync_interval == 1` so saturated GPUs never accumulate a stale-frame FIFO backlog.
+pub(super) fn make_swap_for(
+    b: &mut Blitter,
+    f: &SwapFns,
+    surface: u64,
+    size: (u32, u32),
+    sync_interval: u8,
+    old: Option<Swap>,
+    prefer_mailbox_vsync: bool,
+) -> Option<Swap> {
     let mut caps = [0u32; 13];
     unsafe { (f.caps)(b.phys, surface, &mut caps) };
     let can_render_target = (caps[12] & 0x10 != 0) && b.has_gpu_compositor();
@@ -2180,7 +2216,8 @@ pub(super) fn make_swap(b: &mut Blitter, f: &SwapFns, surface: u64, size: (u32, 
         min_images = min_images.min(caps[1]);
     }
     let alpha = if caps[11] & 1 != 0 { 1 } else { caps[11] & caps[11].wrapping_neg() };
-    let mode = if sync_interval == 0
+    let need_query = sync_interval == 0 || (sync_interval == 1 && prefer_mailbox_vsync);
+    let mode = if need_query
         && let Some(get_modes) = f.present_modes
     {
         let mut mc = 0u32;
@@ -2190,7 +2227,7 @@ pub(super) fn make_swap(b: &mut Blitter, f: &SwapFns, surface: u64, size: (u32, 
             unsafe { get_modes(b.phys, surface, &mut mc, modes.as_mut_ptr()) };
             modes.truncate(mc as usize);
         }
-        choose_present_mode(sync_interval, &modes)
+        choose_present_mode_for(sync_interval, &modes, prefer_mailbox_vsync)
     } else {
         VK_PRESENT_MODE_FIFO_KHR
     };
@@ -2236,7 +2273,7 @@ pub(super) fn make_swap(b: &mut Blitter, f: &SwapFns, surface: u64, size: (u32, 
     };
     let rendered = images.iter().map(|_| sem()).collect();
     let acquired = [sem(), sem()];
-    Some(Swap { swap, images, rendered, acquired, format: format[0], can_render_target, size: extent })
+    Some(Swap { swap, images, rendered, acquired, format: format[0], present_mode: mode, can_render_target, size: extent })
 }
 
 pub(super) fn drop_swap(b: &mut Blitter, f: &SwapFns, s: Swap) {
@@ -2924,7 +2961,7 @@ fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds, title: &CS
             // when no panes are visible) so Steam Deck CPUs enter deep C-states.
             let timeout_ms = if !any_visible_source {
                 200
-            } else if last_frame_at.elapsed() < Duration::from_millis(50) {
+            } else if last_frame_at.elapsed() < Duration::from_millis(120) {
                 2
             } else {
                 12
@@ -3170,6 +3207,12 @@ mod tests {
         assert_eq!(choose_present_mode(0, &[2, 1]), VK_PRESENT_MODE_MAILBOX_KHR);
         assert_eq!(choose_present_mode(0, &[2]), VK_PRESENT_MODE_FIFO_KHR);
         assert_eq!(choose_present_mode(0, &[]), VK_PRESENT_MODE_FIFO_KHR);
+        // Native Wayland VSync prefers MAILBOX (zero stale FIFO backlog) when available,
+        // while keeping FIFO for fractional divisors (1/2, 1/3).
+        assert_eq!(choose_present_mode_for(1, &[0, 1, 2], true), VK_PRESENT_MODE_MAILBOX_KHR);
+        assert_eq!(choose_present_mode_for(1, &[0, 2], true), VK_PRESENT_MODE_FIFO_KHR);
+        assert_eq!(choose_present_mode_for(2, &[0, 1, 2], true), VK_PRESENT_MODE_FIFO_KHR);
+        assert_eq!(choose_present_mode_for(0, &[0, 1, 2], true), VK_PRESENT_MODE_IMMEDIATE_KHR);
     }
 
     #[test]

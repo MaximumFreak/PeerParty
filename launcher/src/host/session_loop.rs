@@ -147,9 +147,16 @@ impl SessionHost {
         } else if open || self.panes.iter().any(|p| p.overlay.has_toasts()) {
             16
         } else if self.compositor.is_some() && self.in_front() {
-            // 60 Hz in split-screen so brief taps claiming seats and virtual pad updates
-            // stay snappy.
-            16
+            // 250 Hz on Linux (where `wait()` uses `thread::sleep`) so evdev/hidraw pad
+            // states reach `input_shm` in ~2-4 ms instead of waiting up to 16 ms.
+            #[cfg(unix)]
+            {
+                4
+            }
+            #[cfg(not(unix))]
+            {
+                16
+            }
         } else if self.in_front() {
             33
         } else {

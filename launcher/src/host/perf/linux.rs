@@ -290,8 +290,30 @@ impl PlatformGpuSampler {
     }
 }
 
+/// Computes effective `(used_mib, total_mib, unified_apu)` for AMDGPU / Linux DRM devices.
+/// On unified-memory APUs (e.g. Steam Deck's 1 GiB BIOS VRAM carve-out + 6-8 GiB GTT pool),
+/// combines `vram + gtt` when `vram_total <= 2 GiB` and `gtt_total > vram_total` so live
+/// telemetry reflects true shared GPU headroom instead of false-alarming at 95% carve-out.
+pub fn effective_amdgpu_vram_mib(vram_used: u64, vram_total: u64, gtt_used: Option<u64>, gtt_total: Option<u64>) -> (u32, u32, bool) {
+    const TWO_GIB: u64 = 2 * 1024 * 1024 * 1024;
+    if vram_total > 0
+        && vram_total <= TWO_GIB
+        && let Some(gt) = gtt_total
+        && gt > vram_total
+    {
+        let gu = gtt_used.unwrap_or(0);
+        let used = (vram_used.saturating_add(gu) / (1024 * 1024)) as u32;
+        let total = (vram_total.saturating_add(gt) / (1024 * 1024)) as u32;
+        return (used.min(total), total, true);
+    }
+    ((vram_used / (1024 * 1024)) as u32, (vram_total / (1024 * 1024)) as u32, false)
+}
+
 #[cfg(unix)]
 fn query_sysfs_drm_system(cached_name: &mut Option<String>) -> GpuSystemSample {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static APU_LOGGED: AtomicBool = AtomicBool::new(false);
+
     let mut out = GpuSystemSample::default();
     let Ok(rd) = std::fs::read_dir("/sys/class/drm") else { return out };
     let mut entries: Vec<_> = rd.flatten().collect();
@@ -305,6 +327,8 @@ fn query_sysfs_drm_system(cached_name: &mut Option<String>) -> GpuSystemSample {
         let dev = entry.path().join("device");
         let used = std::fs::read_to_string(dev.join("mem_info_vram_used")).ok().and_then(|s| s.trim().parse::<u64>().ok());
         let total = std::fs::read_to_string(dev.join("mem_info_vram_total")).ok().and_then(|s| s.trim().parse::<u64>().ok());
+        let gtt_used = std::fs::read_to_string(dev.join("mem_info_gtt_used")).ok().and_then(|s| s.trim().parse::<u64>().ok());
+        let gtt_total = std::fs::read_to_string(dev.join("mem_info_gtt_total")).ok().and_then(|s| s.trim().parse::<u64>().ok());
         let busy = std::fs::read_to_string(dev.join("gpu_busy_percent")).ok().and_then(|s| s.trim().parse::<f32>().ok());
         if total.is_none() && busy.is_none() {
             continue;
@@ -312,8 +336,18 @@ fn query_sysfs_drm_system(cached_name: &mut Option<String>) -> GpuSystemSample {
         if let (Some(u), Some(t)) = (used, total)
             && t > 0
         {
-            out.vram_used_mib = (u / (1024 * 1024)) as u32;
-            out.vram_budget_mib = (t / (1024 * 1024)) as u32;
+            let (eff_u, eff_t, unified) = effective_amdgpu_vram_mib(u, t, gtt_used, gtt_total);
+            out.vram_used_mib = eff_u;
+            out.vram_budget_mib = eff_t;
+            if unified && !APU_LOGGED.swap(true, Ordering::AcqRel) {
+                crate::launch::shell_note(&format!(
+                    "perf: AMD APU unified GPU memory detected (vram={}/{} MiB + gtt={}/{} MiB -> {eff_u}/{eff_t} MiB)",
+                    u / (1024 * 1024),
+                    t / (1024 * 1024),
+                    gtt_used.unwrap_or(0) / (1024 * 1024),
+                    gtt_total.unwrap_or(0) / (1024 * 1024),
+                ));
+            }
         }
         if let Some(b) = busy {
             out.gpu_pct = Some(b.clamp(0.0, 100.0));
