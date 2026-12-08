@@ -3,10 +3,11 @@ use peerparty_protocol::session::{NORM_SCALE, PaneFit, VirtualAspect};
 
 use super::controls::*;
 use super::geometry::*;
+use super::pad_nav::ToolbarItem;
 use super::*;
 use crate::t;
 use crate::ui::fx;
-use crate::ui::icons::Glyph;
+use crate::ui::icons::{Glyph, Icon};
 use crate::ui::theme::{ACCENT, ACCENT_HI, GOOD, TEXT, TEXT2, WARN};
 
 impl LayoutStudio {
@@ -79,6 +80,7 @@ impl LayoutStudio {
         let style = self.pad_style;
         let pad_browse = self.using_pad && self.pad_mode == PadMode::Browse;
         let pad_adjust = self.using_pad && self.pad_mode == PadMode::Adjust;
+        let toolbar_focus = self.focused_toolbar_item(info);
 
         // Track interactive button rects so direct pane drags don't steal button clicks.
         let mut ui_blocked: Vec<Rect> = Vec::new();
@@ -114,7 +116,8 @@ impl LayoutStudio {
                                 for m in 0..mon_count {
                                     let n_here = self.slots.iter().filter(|s| slot_monitor(s, mon_count) == m).count();
                                     let lbl = format!("M{} ({n_here})", m + 1);
-                                    if pill_button(ui, &lbl, m == active_mon, false, None, style, Some(t!("studio.tip_monitor"))) {
+                                    let focused = toolbar_focus == Some(ToolbarItem::Monitor(m));
+                                    if pill_button_focused(ui, &lbl, m == active_mon, false, focused, None, style, Some(t!("studio.tip_monitor"))) {
                                         self.set_active_monitor(m, mon_count);
                                     }
                                 }
@@ -125,7 +128,8 @@ impl LayoutStudio {
                             }
                             for (label, preset, tip) in preset_list(count, mon_count) {
                                 let is_cur = preset.to_slots_for(count, mon_count) == self.slots;
-                                if pill_button(ui, label, is_cur, false, None, style, tip) {
+                                let focused = toolbar_focus.as_ref() == Some(&ToolbarItem::Preset(preset.clone()));
+                                if pill_button_focused(ui, label, is_cur, false, focused, None, style, tip) {
                                     self.slots = preset.to_slots_for(count, mon_count);
                                     self.active_monitor = self.slots.get(self.selected).map_or(0, |s| slot_monitor(s, mon_count));
                                     self.drag = None;
@@ -137,7 +141,16 @@ impl LayoutStudio {
                                 inline_glyph(ui, Glyph::Rb, style);
                             }
                             if let Some(f) = &fitted
-                                && pill_button(ui, t!("studio.fit_pictures"), false, false, pad_browse.then_some(Glyph::LStick), style, Some(t!("studio.tip_fit_pictures")))
+                                && pill_button_focused(
+                                    ui,
+                                    t!("studio.fit_pictures"),
+                                    false,
+                                    false,
+                                    toolbar_focus == Some(ToolbarItem::FitPictures),
+                                    pad_browse.then_some(Glyph::LStick),
+                                    style,
+                                    Some(t!("studio.tip_fit_pictures")),
+                                )
                             {
                                 self.slots = f.clone();
                                 self.drag = None;
@@ -145,46 +158,33 @@ impl LayoutStudio {
                                 self.dirty = true;
                             }
                             crate::ui::shell_chrome::top_bar_divider(ui);
-                            let kbm_label = match info.keyboard {
-                                Some(k) => format!("KBM: P{}", k + 1),
-                                None => format!("KBM: {}", t!("common.off")),
-                            };
-                            if pill_button(ui, &kbm_label, info.keyboard.is_some(), false, None, style, Some(t!("studio.tip_kbm"))) {
-                                actions.push(StudioAction::KeyboardStep(1));
-                                self.dirty = true;
-                            }
-                            let sync_label = match info.sync {
-                                StudioSync::Full => t!("studio.sync_full"),
-                                StudioSync::Half => t!("studio.sync_half"),
-                                StudioSync::Third => t!("studio.sync_third"),
-                                StudioSync::Off => t!("studio.sync_off"),
-                            };
-                            let sync_glyph = (pad_browse && !(embedded && mon_count > 1)).then_some(Glyph::Back);
-                            if pill_button(ui, sync_label, info.sync.is_on(), false, sync_glyph, style, Some(t!("studio.tip_sync"))) {
-                                actions.push(StudioAction::SetSync(info.sync.next()));
-                                self.dirty = true;
-                            }
                             let alt_bypass = self.snap && self.alt_down;
                             let snap_label = if alt_bypass { t!("studio.snap_alt_off") } else { t!("studio.snap") };
                             let snap_glyph = pad_adjust.then_some(Glyph::North);
-                            if pill_button_warn(ui, snap_label, self.snap && !alt_bypass, alt_bypass, snap_glyph, style, Some(t!("studio.tip_snap"))) {
+                            let snap_focused = toolbar_focus == Some(ToolbarItem::Snap);
+                            if pill_button_warn(ui, snap_label, self.snap && !alt_bypass, alt_bypass, snap_focused, snap_glyph, style, Some(t!("studio.tip_snap"))) {
                                 self.snap = !self.snap;
                                 self.dirty = true;
                             }
-                            crate::ui::shell_chrome::top_bar_divider(ui);
                             let layout_changed = self.slots != self.initial;
-                            let sync_changed = info.sync != self.initial_sync;
-                            if (layout_changed || sync_changed)
-                                && pill_button(ui, t!("studio.reset"), false, false, pad_browse.then_some(Glyph::RStick), style, Some(t!("studio.tip_reset")))
+                            if layout_changed {
+                                crate::ui::shell_chrome::top_bar_divider(ui);
+                            }
+                            if layout_changed
+                                && pill_button_focused(
+                                    ui,
+                                    t!("studio.reset"),
+                                    false,
+                                    false,
+                                    toolbar_focus == Some(ToolbarItem::Reset),
+                                    pad_browse.then_some(Glyph::RStick),
+                                    style,
+                                    Some(t!("studio.tip_reset")),
+                                )
                             {
-                                if layout_changed {
-                                    self.slots = self.initial.clone();
-                                    self.drag = None;
-                                    actions.push(StudioAction::Commit(self.slots.clone()));
-                                }
-                                if sync_changed {
-                                    actions.push(StudioAction::SetSync(self.initial_sync));
-                                }
+                                self.slots = self.initial.clone();
+                                self.drag = None;
+                                actions.push(StudioAction::Commit(self.slots.clone()));
                                 self.dirty = true;
                             }
                             let done_glyph = if pad_browse {
@@ -199,9 +199,6 @@ impl LayoutStudio {
                             {
                                 if layout_changed {
                                     actions.push(StudioAction::Save(self.slots.clone()));
-                                }
-                                if sync_changed {
-                                    actions.push(StudioAction::SaveSync(info.sync));
                                 }
                                 actions.push(StudioAction::Close);
                             }
@@ -320,8 +317,9 @@ impl LayoutStudio {
                                     self.dirty = true;
                                 }
                                 let rot_deg = self.slots[i].rotation_degrees();
-                                let rot_lbl = if rot_deg == 0 { "↻ 0°".to_string() } else { format!("↻ {rot_deg}°") };
-                                if pill_button(ui, &rot_lbl, rot_deg != 0, false, None, style, Some(t!("studio.tip_rotate"))) {
+                                let rot_lbl = format!("{rot_deg}°");
+                                let rot_glyph = (show_pad && !(embedded && mon_count > 1)).then_some(Glyph::Back);
+                                if pill_button_icon(ui, Icon::Refresh, &rot_lbl, rot_deg != 0, false, rot_glyph, style, Some(t!("studio.tip_rotate"))) {
                                     self.slots[i].rotate_cw();
                                     self.selected = i;
                                     actions.push(StudioAction::Commit(self.slots.clone()));

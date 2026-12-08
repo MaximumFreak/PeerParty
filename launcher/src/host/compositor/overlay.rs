@@ -222,7 +222,7 @@ impl CompositorWindow {
                 let slot = self.slots.get(i).copied().unwrap_or_else(|| PaneSlot::new(peerparty_protocol::session::NormRect::FULL));
                 let display_pane = if on_target { shown.get(i).copied().unwrap_or(HIDDEN) } else { HIDDEN };
                 let vp = inst.viewport.as_ref().map(|v| (v.width, v.height));
-                wh.preview_pane(i, display_pane, slot.fit, slot.z, slot.rotation, vp);
+                wh.preview_pane(i, display_pane, slot.fit, slot.z, slot.rotation, slot.aspect, vp);
             }
             wh.push_panes();
         }
@@ -251,7 +251,7 @@ impl CompositorWindow {
                     .map(|f| (f.width, f.height))
                     .or_else(|| instances.get(i).and_then(|inst| inst.viewport.as_ref()).map(|v| (v.width, v.height)))
                     .unwrap_or((0, 0));
-                let (dest, uv) = super::compute_fit_rotated(p, sw, sh, slot.fit, slot.rotation);
+                let (dest, uv) = super::compute_fit_rotated_aspect(p, sw, sh, slot.fit, slot.rotation, slot.aspect);
                 mon_panes.push((dest, uv, slot.z, slot.rotation));
             }
             wh.show_panes(mon_panes);

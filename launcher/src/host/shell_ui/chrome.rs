@@ -589,6 +589,12 @@ impl ShellUi {
                 ui.set_max_size(vec2(screen.x, BOTTOM_BAR_H));
                 let hints: Vec<(Option<Glyph>, &str, &str)> = if pad_hints && nav_active {
                     match self.tab {
+                        ShellTab::Layout if self.studio.is_pad_toolbar() => vec![
+                            (Some(Glyph::Dpad), "", t!("shell.hint_navigate")),
+                            (Some(Glyph::South), "", t!("hint.select")),
+                            (Some(Glyph::East), "", t!("hint.back")),
+                            (Some(Glyph::Lb), "", t!("shell.hint_switch_tab")),
+                        ],
                         ShellTab::Layout if self.studio.is_pad_adjusting() => {
                             let mut h = vec![
                                 (Some(Glyph::Dpad), "", t!("studio.pad_resize")),

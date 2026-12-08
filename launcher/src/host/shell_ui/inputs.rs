@@ -218,7 +218,7 @@ impl ShellUi {
 
         let card_sense = if pointer_over_pill { Sense::hover() } else { Sense::click() };
         let resp = ui.interact(rect, id, card_sense);
-        take_panel_focus(&resp, &mut self.focus_panel, true);
+        take_panel_focus(&resp, &mut self.focus_panel, false);
         let resp = if pointer_over_pill { resp } else { resp.on_hover_cursor(egui::CursorIcon::Grab) };
         let focused = widgets::is_focused(&resp);
         if focused {

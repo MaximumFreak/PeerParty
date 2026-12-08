@@ -9,7 +9,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::maintain::restore_dialog_focus;
 use super::{GAME_CHROME, HostWindow, Shown, is_peer_compositor, notify_active};
-use crate::host::compositor::{MonitorBounds, PaneFit, PaneRect, compute_fit_rotated, effective_source_size};
+use crate::host::compositor::{MonitorBounds, PaneFit, PaneRect, compute_fit_rotated_aspect, effective_source_size};
+use peerparty_protocol::session::VirtualAspect;
 use crate::host::gpu::{FULL_UV, PaneDraw, RingBlock, SharedSurface};
 
 pub(super) type Thumbnail = isize;
@@ -393,17 +394,19 @@ impl HostWindow {
         }
     }
 
-    /// Updates pane `i`'s visual destination, fit mode, Z-order, and rotation
+    /// Updates pane `i`'s visual destination, fit mode, Z-order, rotation, and virtual aspect
     /// immediately for live Layout Studio dragging without touching the game window's Win32 bounds.
-    pub fn preview_pane(&mut self, i: usize, display_pane: PaneRect, fit: PaneFit, z: u8, rotation: u8, viewport: Option<(u32, u32)>) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn preview_pane(&mut self, i: usize, display_pane: PaneRect, fit: PaneFit, z: u8, rotation: u8, aspect: VirtualAspect, viewport: Option<(u32, u32)>) {
         if self.display.len() <= i {
-            self.display.resize(i + 1, (crate::host::compositor::HIDDEN, PaneFit::Fit, 0, 0));
+            self.display.resize(i + 1, (crate::host::compositor::HIDDEN, PaneFit::Fit, 0, 0, VirtualAspect::MatchPane));
         }
-        self.display[i] = (display_pane, fit, z, rotation);
+        self.display[i] = (display_pane, fit, z, rotation, aspect);
         if let Some(Some(s)) = self.shown.get_mut(i) {
             s.fit = fit;
             s.z = z;
             s.rotation = rotation;
+            s.aspect = aspect;
             self.update(i, display_pane, viewport, false, false);
         }
     }
@@ -411,14 +414,14 @@ impl HostWindow {
     /// Shows window `source` (0: none) in pane `i` of the client area; a display pane
     /// of no size hides its thumbnail.
     #[allow(clippy::too_many_arguments)]
-    pub fn show(&mut self, i: usize, source: u64, layout_pane: PaneRect, display_pane: PaneRect, fit: PaneFit, z: u8, rotation: u8, bounds: MonitorBounds, viewport: Option<(u32, u32)>) {
+    pub fn show(&mut self, i: usize, source: u64, layout_pane: PaneRect, display_pane: PaneRect, fit: PaneFit, z: u8, rotation: u8, aspect: VirtualAspect, bounds: MonitorBounds, viewport: Option<(u32, u32)>) {
         if self.shown.len() <= i {
             self.shown.resize_with(i + 1, || None);
         }
         if self.display.len() <= i {
-            self.display.resize(i + 1, (crate::host::compositor::HIDDEN, PaneFit::Fit, 0, 0));
+            self.display.resize(i + 1, (crate::host::compositor::HIDDEN, PaneFit::Fit, 0, 0, VirtualAspect::MatchPane));
         }
-        self.display[i] = (display_pane, fit, z, rotation);
+        self.display[i] = (display_pane, fit, z, rotation, aspect);
         if self.shown[i].as_ref().is_some_and(|s| s.source != source) {
             let old = self.shown[i].take().expect("checked");
             if old.thumbnail != 0
@@ -453,6 +456,7 @@ impl HostWindow {
                 fit,
                 z,
                 rotation,
+                aspect,
                 src_size: (0, 0),
                 adopted_at: Instant::now(),
                 grace_retried: false,
@@ -467,6 +471,7 @@ impl HostWindow {
             s.fit = fit;
             s.z = z;
             s.rotation = rotation;
+            s.aspect = aspect;
         }
         if self.shown[i].as_ref().is_some_and(|s| s.layout_pane != layout_pane || s.bounds != bounds) {
             if let Some(s) = self.shown[i].as_mut() {
@@ -554,11 +559,11 @@ impl HostWindow {
                 let (dest, uv, z, rotation) = match self.shown.get(i).and_then(|s| s.as_ref()) {
                     Some(s) => (s.dest, s.uv, s.z, s.rotation),
                     None => match (surface.as_ref().map(|s| s.size), self.display.get(i)) {
-                        (Some((w, h)), Some(&(p, fit, z, rot))) if w > 0 && h > 0 => {
-                            let (d, uv) = compute_fit_rotated(p, w, h, fit, rot);
+                        (Some((w, h)), Some(&(p, fit, z, rot, aspect))) if w > 0 && h > 0 => {
+                            let (d, uv) = compute_fit_rotated_aspect(p, w, h, fit, rot, aspect);
                             (d, uv, z, rot)
                         }
-                        _ => (crate::host::compositor::HIDDEN, FULL_UV, self.display.get(i).map_or(0, |&(_, _, z, _)| z), 0),
+                        _ => (crate::host::compositor::HIDDEN, FULL_UV, self.display.get(i).map_or(0, |&(_, _, z, _, _)| z), 0),
                     },
                 };
                 let pane = self
@@ -566,7 +571,7 @@ impl HostWindow {
                     .get(i)
                     .and_then(|s| s.as_ref())
                     .map(|s| s.display_pane)
-                    .or_else(|| self.display.get(i).map(|&(p, _, _, _)| p))
+                    .or_else(|| self.display.get(i).map(|&(p, _, _, _, _)| p))
                     .unwrap_or(crate::host::compositor::HIDDEN);
                 let input = self.pane_inputs.get(i).cloned().flatten();
                 let accent = crate::host::layout_studio::player_accent_rgba(i);
@@ -630,7 +635,7 @@ impl HostWindow {
             _ => (0, 0),
         };
         let src_size = frames.unwrap_or_else(|| effective_source_size(client, dwm_src, viewport));
-        let (dest, uv) = compute_fit_rotated(display_pane, src_size.0, src_size.1, s.fit, s.rotation);
+        let (dest, uv) = compute_fit_rotated_aspect(display_pane, src_size.0, src_size.1, s.fit, s.rotation, s.aspect);
         if !force && s.display_pane == display_pane && s.dest == dest && s.uv == uv && s.src_size == src_size {
             return;
         }

@@ -260,6 +260,7 @@ pub fn wide_status(ui: &mut Ui, icon: Option<Icon>, label: &str, color: Color32,
 }
 
 fn paint_button(ui: &Ui, resp: &Response, rect: Rect, icon: Option<Icon>, galley: std::sync::Arc<egui::Galley>, kind: Kind, r: f32) {
+    nav::register(ui, resp);
     scroll_focused_into_view(ui, resp);
     if !ui.is_rect_visible(rect) {
         return;
@@ -622,6 +623,7 @@ pub fn menu_item(ui: &mut Ui, icon: Option<Icon>, label: &str, selected: bool) -
         resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     }
     let mut elided = false;
+    nav::register(ui, &resp);
     scroll_focused_into_view(ui, &resp);
     if ui.is_rect_visible(rect) {
         let hot = theme::anim(ui.ctx(), resp.id.with("hot"), enabled && (resp.hovered() || focused(&resp)));
