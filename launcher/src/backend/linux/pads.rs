@@ -688,7 +688,16 @@ mod device {
             if !is_kb && !is_mouse {
                 continue;
             }
+            let mut id = [0u16; 4];
+            let (bustype, vendor, product) = if unsafe { libc::ioctl(fd, EVIOCGID, id.as_mut_ptr()) } >= 0 {
+                (id[0], id[1], id[2])
+            } else {
+                (0, 0, 0)
+            };
             let label = read_ioctl_str(fd, EVIOCGNAME);
+            if crate::host::input_hub::linux_raw::is_steam_virtual_kbm(bustype, vendor, product, &label) {
+                continue;
+            }
             let phys = read_ioctl_str(fd, EVIOCGPHYS);
             let uniq = read_ioctl_str(fd, EVIOCGUNIQ);
             let key_seed = if !uniq.is_empty() { uniq.as_str() } else if !phys.is_empty() { phys.as_str() } else { path.as_str() };

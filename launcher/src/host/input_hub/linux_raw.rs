@@ -32,6 +32,31 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
     h
 }
 
+/// Returns true for Steam Input's virtual `uinput` Desktop-Config keyboard/mouse
+/// (`BUS_VIRTUAL = 0x06`) and the Steam Deck's built-in lizard-mode HID keyboard/mouse
+/// (`28de:1205` / `28de:11ff`). Filtering these out prevents Steam Desktop Config
+/// bindings (e.g. A -> Enter, B -> Esc, R2 -> Left Click) from leaking into Player 1's
+/// game while PeerParty is already routing the Deck's gamepad directly.
+pub(crate) fn is_steam_virtual_kbm(bustype: u16, vendor: u16, product: u16, name: &str) -> bool {
+    const BUS_VIRTUAL: u16 = 0x06;
+    const VALVE_VID: u16 = 0x28de;
+    if vendor == VALVE_VID && matches!(product, 0x1205 | 0x11ff) {
+        return true;
+    }
+    if bustype == BUS_VIRTUAL {
+        let lower = name.to_ascii_lowercase();
+        if lower.is_empty()
+            || lower.contains("steam")
+            || lower.contains("valve")
+            || lower.contains("virtual")
+            || lower.contains("xtest")
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Computes the canonical `(keyboard_key, mouse_key)` pair for a Linux evdev device from
 /// its `uniq`/`phys`/`path` seed, identical to `backend::linux::pads::list_kbm_devices()`.
 pub(crate) fn kbm_device_keys(seed: &str, is_kb: bool, is_mouse: bool) -> (Option<u64>, Option<u64>) {
@@ -307,6 +332,13 @@ mod runtime {
     static OVERLAY_REQ: AtomicU32 = AtomicU32::new(0);
     static EVDEV_HAS_KB: AtomicBool = AtomicBool::new(false);
     static EVDEV_HAS_MOUSE: AtomicBool = AtomicBool::new(false);
+    static EVDEV_READABLE: AtomicBool = AtomicBool::new(false);
+    static STEAM_VIRTUAL_KB_SEEN: AtomicBool = AtomicBool::new(false);
+    static STEAM_VIRTUAL_MS_SEEN: AtomicBool = AtomicBool::new(false);
+    static SYNTHETIC_DROP_LOGGED: AtomicBool = AtomicBool::new(false);
+    static PHYSICAL_KB_DOWN: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
+    static PHYSICAL_KB_LAST_MS: [AtomicU64; 256] = [const { AtomicU64::new(0) }; 256];
+    static PHYSICAL_MS_BTN_LAST_MS: AtomicU64 = AtomicU64::new(0);
 
     struct ActivityMap {
         entries: HashMap<u64, (u64, String)>,
@@ -609,8 +641,12 @@ mod runtime {
             for &ev in events {
                 match ev {
                     RawEvent::Key { device, vk, down } => {
-                        if record_activity && down {
-                            note_activity(device, &vk_short_label(vk));
+                        if record_activity {
+                            PHYSICAL_KB_DOWN[vk as usize].store(down, Ordering::Release);
+                            if down {
+                                PHYSICAL_KB_LAST_MS[vk as usize].store(mono_ms(), Ordering::Release);
+                                note_activity(device, &vk_short_label(vk));
+                            }
                         }
                         if direct_keyboard(&mut st, device, vk, down) && !cleared_kbs.contains(&device) {
                             cleared_kbs.push(device);
@@ -620,6 +656,7 @@ mod runtime {
                         if record_activity {
                             match ev {
                                 RawEvent::Buttons { down, .. } if down != 0 => {
+                                    PHYSICAL_MS_BTN_LAST_MS.store(mono_ms(), Ordering::Release);
                                     let lbl = if down & MOUSE_LEFT != 0 {
                                         "L-Click"
                                     } else if down & MOUSE_RIGHT != 0 {
@@ -771,10 +808,61 @@ mod runtime {
         ((2u32 << 30) | (size << 16) | (0x45 << 8) | nr) as libc::c_ulong
     }
 
+    const EVIOCGID: libc::c_ulong = ior(0x02, 8);
+    const EVIOCGNAME: libc::c_ulong = ior(0x06, 128);
     const EVIOCGPHYS: libc::c_ulong = ior(0x07, 128);
     const EVIOCGUNIQ: libc::c_ulong = ior(0x08, 128);
     const EVIOCGBIT_EV: libc::c_ulong = ior(0x20, 4);
     const EVIOCGBIT_KEY: libc::c_ulong = ior(0x21, 96);
+
+    /// Returns true when a compositor-forwarded `wl_keyboard` / X11 key-down event has no
+    /// backing physical `evdev` keyboard on a Steam Deck / Steam Input system (meaning it
+    /// originated from Steam Input's virtual Desktop Config, e.g. A -> Enter pausing the game).
+    pub(crate) fn should_drop_synthetic_wayland_key(vk: u8, down: bool) -> bool {
+        if !down || !EVDEV_READABLE.load(Ordering::Acquire) {
+            return false;
+        }
+        let guard_active = STEAM_VIRTUAL_KB_SEEN.load(Ordering::Acquire)
+            || crate::backend::linux::steamdeck_hid::has_deck_hardware();
+        if !guard_active {
+            return false;
+        }
+        if EVDEV_HAS_KB.load(Ordering::Acquire) {
+            if PHYSICAL_KB_DOWN[vk as usize].load(Ordering::Acquire) {
+                return false;
+            }
+            let last = PHYSICAL_KB_LAST_MS[vk as usize].load(Ordering::Acquire);
+            if last != 0 && mono_ms().saturating_sub(last) <= 120 {
+                return false;
+            }
+        }
+        if !SYNTHETIC_DROP_LOGGED.swap(true, Ordering::AcqRel) {
+            crate::launch::shell_note(&format!(
+                "input: suppressed synthetic compositor key (vk=0x{vk:02x}) with no matching physical keyboard (Steam Desktop Config guard)"
+            ));
+        }
+        true
+    }
+
+    /// Returns true when a compositor-forwarded mouse button press has no backing physical
+    /// `evdev` mouse on a Steam Deck / Steam Input system (Steam Desktop Config R2/L2 clicks).
+    pub(crate) fn should_drop_synthetic_wayland_mouse_button(down: bool) -> bool {
+        if !down || !EVDEV_READABLE.load(Ordering::Acquire) {
+            return false;
+        }
+        let guard_active = STEAM_VIRTUAL_MS_SEEN.load(Ordering::Acquire)
+            || crate::backend::linux::steamdeck_hid::has_deck_hardware();
+        if !guard_active {
+            return false;
+        }
+        if EVDEV_HAS_MOUSE.load(Ordering::Acquire) {
+            let last = PHYSICAL_MS_BTN_LAST_MS.load(Ordering::Acquire);
+            if last != 0 && mono_ms().saturating_sub(last) <= 120 {
+                return false;
+            }
+        }
+        true
+    }
 
     fn read_ioctl_str(fd: libc::c_int, req: libc::c_ulong) -> String {
         let mut buf = [0u8; 128];
@@ -809,6 +897,7 @@ mod runtime {
             let Ok(file) = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&path) else {
                 continue;
             };
+            EVDEV_READABLE.store(true, Ordering::Release);
             let fd = file.as_raw_fd();
             let mut ev_bits = [0u8; 4];
             let mut keys = [0u8; 96];
@@ -825,6 +914,22 @@ mod runtime {
             let is_kb = has_ev(1) && has_key(30) && has_key(28); // KEY_A + KEY_ENTER
             let is_mouse = has_ev(2) && has_key(0x110); // EV_REL + BTN_LEFT
             if !is_kb && !is_mouse {
+                continue;
+            }
+            let mut id = [0u16; 4];
+            let (bustype, vendor, product) = if unsafe { libc::ioctl(fd, EVIOCGID, id.as_mut_ptr()) } >= 0 {
+                (id[0], id[1], id[2])
+            } else {
+                (0, 0, 0)
+            };
+            let name = read_ioctl_str(fd, EVIOCGNAME);
+            if super::is_steam_virtual_kbm(bustype, vendor, product, &name) {
+                if is_kb {
+                    STEAM_VIRTUAL_KB_SEEN.store(true, Ordering::Release);
+                }
+                if is_mouse {
+                    STEAM_VIRTUAL_MS_SEEN.store(true, Ordering::Release);
+                }
                 continue;
             }
             let phys = read_ioctl_str(fd, EVIOCGPHYS);
@@ -995,6 +1100,7 @@ mod runtime {
 pub(crate) use runtime::{
     activity_for, ensure_global_monitor, evdev_has_keyboard, evdev_has_mouse, feed_x11_button,
     feed_x11_key, feed_x11_motion, feed_x11_wheel, release_x11_fallback, set_routing,
+    should_drop_synthetic_wayland_key, should_drop_synthetic_wayland_mouse_button,
     take_overlay_instance,
 };
 
@@ -1032,6 +1138,16 @@ mod tests {
         assert_eq!(evdev_mouse_button(0x113), Some(MOUSE_X1));
         assert_eq!(evdev_mouse_button(0x114), Some(MOUSE_X2));
         assert_eq!(evdev_mouse_button(0x130), None);
+
+        // Steam Input virtual Desktop-Config keyboards/mice and Steam Deck lizard-mode HID
+        // devices are filtered out, while real USB/Bluetooth/laptop keyboards pass through.
+        assert!(is_steam_virtual_kbm(0x03, 0x28de, 0x1205, "Valve Software Steam Deck"));
+        assert!(is_steam_virtual_kbm(0x06, 0x28de, 0x11ff, "Steam Virtual Gamepad"));
+        assert!(is_steam_virtual_kbm(0x06, 0x0000, 0x0000, "Steam Virtual Keyboard"));
+        assert!(is_steam_virtual_kbm(0x06, 0x0000, 0x0000, ""));
+        assert!(!is_steam_virtual_kbm(0x03, 0x046d, 0xc31c, "Logitech USB Keyboard"));
+        assert!(!is_steam_virtual_kbm(0x05, 0x05ac, 0x024f, "Keychron K2"));
+        assert!(!is_steam_virtual_kbm(0x11, 0x0001, 0x0001, "AT Translated Set 2 keyboard"));
     }
 
     #[test]
