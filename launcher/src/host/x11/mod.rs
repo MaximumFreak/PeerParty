@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 use peerparty_protocol::session::PaneRect;
 
 use super::compositor::MonitorBounds;
+use super::dmabuf::DmabufReceiver;
 use super::ring::{PixelFrames, RingBlock};
 use super::vkblit::OverlayPixels;
 
@@ -91,6 +92,7 @@ pub(super) struct Want {
     pub(super) rotation: u8,
     pub(super) ring: Option<Arc<RingBlock>>,
     pub(super) frames: Option<Arc<PixelFrames>>,
+    pub(super) dmabuf: Option<Arc<DmabufReceiver>>,
     /// True when borrowing another monitor's pane for cross-monitor Live Stage preview:
     /// never mutates ring ownership flags (`FLAG_COMPOSITOR_LIVE`/`FLAG_HIDDEN`/`stop_reading`/`presented`).
     pub(super) preview: bool,
@@ -134,6 +136,7 @@ pub struct LinuxWindow {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
     surfaces: Vec<(Option<Arc<RingBlock>>, Option<Arc<PixelFrames>>, bool)>,
+    dmabufs: Vec<Option<Arc<DmabufReceiver>>>,
     panes: Vec<(PaneRect, [f32; 4], u8, u8)>,
 }
 
@@ -178,7 +181,7 @@ impl LinuxWindow {
                 .spawn(move || super::wayland::run(&s, monitor, bounds, out_owned.as_deref(), &title_owned, &tx))
             {
                 if rx.recv_timeout(Duration::from_secs(5)).unwrap_or(false) {
-                    return Some(LinuxWindow { shared, thread: Some(thread), surfaces: Vec::new(), panes: Vec::new() });
+                    return Some(LinuxWindow { shared, thread: Some(thread), surfaces: Vec::new(), dmabufs: Vec::new(), panes: Vec::new() });
                 }
                 shared.quit.store(true, Ordering::Release);
                 shared.wake();
@@ -197,7 +200,7 @@ impl LinuxWindow {
             eprintln!("peerparty: session: no window of its own (no X display, or no Vulkan device that can show one); the copies show themselves");
             return None;
         }
-        Some(LinuxWindow { shared, thread: Some(thread), surfaces: Vec::new(), panes: Vec::new() })
+        Some(LinuxWindow { shared, thread: Some(thread), surfaces: Vec::new(), dmabufs: Vec::new(), panes: Vec::new() })
     }
 
     /// Returns live Wayland `wp_fractional_scale_v1` scale factor (`Some(scale)`) when
@@ -364,6 +367,39 @@ impl LinuxWindow {
         self.set_pixels_inner(i, frames, ring, true);
     }
 
+    /// Attaches or clears pane `i`'s zero-copy DMA-BUF receiver, binding any already-attached
+    /// `RingBlock` and registering a wake callback so incoming frames render immediately.
+    #[allow(dead_code)] // Wired by session launch in Phase 3/4.
+    pub fn set_dmabuf(&mut self, i: usize, dmabuf: Option<Arc<DmabufReceiver>>) {
+        if self.dmabufs.len() <= i {
+            self.dmabufs.resize(i + 1, None);
+        }
+        let same = match (&self.dmabufs[i], &dmabuf) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        if let Some(old) = self.dmabufs[i].take() {
+            old.set_wake(None);
+            old.bind_ring(None);
+        }
+        if let Some(d) = &dmabuf {
+            let ring = self
+                .surfaces
+                .get(i)
+                .filter(|(_, _, preview)| !preview)
+                .and_then(|(r, _, _)| r.clone());
+            d.bind_ring(ring);
+            let s = self.shared.clone();
+            d.set_wake(Some(Arc::new(move || s.wake())));
+        }
+        self.dmabufs[i] = dmabuf;
+        self.push();
+    }
+
     fn set_pixels_inner(&mut self, i: usize, frames: Option<Arc<PixelFrames>>, ring: Option<Arc<RingBlock>>, preview: bool) {
         if self.surfaces.len() <= i {
             self.surfaces.resize(i + 1, (None, None, false));
@@ -382,6 +418,11 @@ impl LinuxWindow {
             return;
         }
         self.surfaces[i] = (ring, frames, preview);
+        if !preview
+            && let Some(d) = self.dmabufs.get(i).and_then(Option::as_ref)
+        {
+            d.bind_ring(self.surfaces[i].0.clone());
+        }
         self.push();
     }
 
@@ -401,12 +442,13 @@ impl LinuxWindow {
     }
 
     fn push(&self) {
-        let n = self.panes.len().max(self.surfaces.len());
+        let n = self.panes.len().max(self.surfaces.len()).max(self.dmabufs.len());
         let wants: Vec<Want> = (0..n)
             .map(|i| {
                 let (ring, frames, preview) = self.surfaces.get(i).cloned().unwrap_or((None, None, false));
+                let dmabuf = self.dmabufs.get(i).cloned().flatten();
                 let (dest, uv, z, rotation) = self.panes.get(i).copied().unwrap_or((PaneRect { x: 0, y: 0, width: 0, height: 0 }, [0.0, 0.0, 1.0, 1.0], 0, 0));
-                Want { dest, uv, z, rotation, ring, frames, preview }
+                Want { dest, uv, z, rotation, ring, frames, dmabuf, preview }
             })
             .collect();
         let mut w = lock(&self.shared.want);
@@ -433,6 +475,9 @@ impl LinuxWindow {
 impl Drop for LinuxWindow {
     fn drop(&mut self) {
         const DROP_JOIN_TIMEOUT: Duration = Duration::from_millis(1500);
+        for d in self.dmabufs.drain(..).flatten() {
+            d.set_wake(None);
+        }
         self.request_quit();
         if let Some(t) = self.thread.take() {
             let until = Instant::now() + DROP_JOIN_TIMEOUT;

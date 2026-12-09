@@ -42,6 +42,7 @@
 pub(crate) mod audio;
 pub(crate) mod compositor;
 mod desktop;
+pub(crate) mod dmabuf;
 mod firewall_watch;
 mod frame;
 #[cfg(windows)]

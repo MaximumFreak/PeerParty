@@ -257,6 +257,7 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
     let mut cur_toast: Option<Arc<OverlayPixels>> = None;
     let mut cur_stage: Option<((u32, u32), [f32; 4])> = None;
     let mut takes: Vec<Option<(usize, u32)>> = Vec::new();
+    let mut dmabuf_seqs: Vec<u64> = Vec::new();
     let mut live_buf: Vec<bool> = Vec::new();
     let mut last_live: Vec<bool> = Vec::new();
     let mut panes_buf: Vec<BlitPane> = Vec::new();
@@ -633,11 +634,18 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
                         (None, None) => true,
                         _ => false,
                     };
-                    if !same {
+                    let same_dmabuf = match (&old.dmabuf, &new.dmabuf) {
+                        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    if !same || !same_dmabuf {
                         takes[i] = None;
+                        dmabuf_seqs[i] = 0;
                         b.forget(i);
                     }
-                    if should_detach_old_ring(old.preview, new.preview, same, new.frames.is_some())
+                    let new_has_source = new.frames.is_some() || new.dmabuf.is_some();
+                    if should_detach_old_ring(old.preview, new.preview, same && same_dmabuf, new_has_source)
                         && let Some(r) = &old.ring
                     {
                         r.header().set_flag(FLAG_COMPOSITOR_LIVE, false);
@@ -647,6 +655,7 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
                 }
                 wants = w.1.clone();
                 takes.resize(wants.len(), None);
+                dmabuf_seqs.resize(wants.len(), 0);
                 dirty = true;
             }
         }
@@ -660,33 +669,43 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
         let any_visible = shared.session_any_visible.load(Ordering::Acquire) || wants.iter().any(|w| w.dest.width > 0 && w.dest.height > 0);
         for (i, want) in wants.iter().enumerate() {
             let visible = want.dest.width > 0 && want.dest.height > 0;
+            let has_dmabuf_surface = want.dmabuf.as_ref().is_some_and(|d| d.surface().is_some());
             if !want.preview
                 && let Some(ring) = &want.ring
             {
-                ring.header().set_flag(FLAG_COMPOSITOR_LIVE, want.frames.is_some());
+                ring.header().set_flag(FLAG_COMPOSITOR_LIVE, want.frames.is_some() || has_dmabuf_surface);
                 ring.header().set_flag(FLAG_HIDDEN, any_visible && !visible);
             }
-            let (Some(frames), Some(ring)) = (&want.frames, &want.ring) else { continue };
             if visible {
-                let frame = if want.preview {
-                    ring.header().peek_published(frames.generation)
-                } else {
-                    ring.header().take(frames.generation)
-                };
-                if let Some(p) = frame {
-                    if takes[i] != Some((p.slot, p.seq)) {
+                if let Some(dmabuf) = &want.dmabuf {
+                    let seq = dmabuf.latest_seq();
+                    if seq != dmabuf_seqs[i] {
+                        dmabuf_seqs[i] = seq;
                         fresh = true;
                     }
-                    takes[i] = Some((p.slot, p.seq));
+                }
+                if let (Some(frames), Some(ring)) = (&want.frames, &want.ring) {
+                    let frame = if want.preview {
+                        ring.header().peek_published(frames.generation)
+                    } else {
+                        ring.header().take(frames.generation)
+                    };
+                    if let Some(p) = frame {
+                        if takes[i] != Some((p.slot, p.seq)) {
+                            fresh = true;
+                        }
+                        takes[i] = Some((p.slot, p.seq));
+                    }
                 }
             }
         }
         live_buf.clear();
         let mut any_visible_source = false;
-        for (w, t) in wants.iter().zip(&takes) {
-            let is_live = w.frames.is_some() && t.is_some();
+        for (i, (w, t)) in wants.iter().zip(&takes).enumerate() {
+            let has_dmabuf = w.dmabuf.as_ref().is_some_and(|d| d.surface().is_some());
+            let is_live = (w.frames.is_some() && t.is_some()) || (has_dmabuf && dmabuf_seqs[i] > 0);
             live_buf.push(is_live);
-            if w.frames.is_some() && w.dest.width > 0 && w.dest.height > 0 {
+            if (w.frames.is_some() || has_dmabuf) && w.dest.width > 0 && w.dest.height > 0 {
                 any_visible_source = true;
             }
         }
@@ -791,7 +810,7 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
             } else {
                 w.dest
             };
-            panes_buf.push(BlitPane { dest, uv: w.uv, z: w.z, rotation: w.rotation, sharpen: cur_upscale, frames: w.frames.clone(), take: *t });
+            panes_buf.push(BlitPane { dest, uv: w.uv, z: w.z, rotation: w.rotation, sharpen: cur_upscale, frames: w.frames.clone(), take: *t, dmabuf: w.dmabuf.clone() });
         }
         let (target, rendered) = {
             let s = swap.as_ref().unwrap();
