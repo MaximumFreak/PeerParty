@@ -70,6 +70,7 @@ pub fn init(module: *mut core::ffi::c_void) {
     let exe_name = exe.file_stem().and_then(|s| s.to_str()).unwrap_or("game");
     let dll_dir = dll.parent().unwrap_or(Path::new(".")).to_path_buf();
     if let Some(path) = log::open(dll_dir, exe_name) {
+        log::install_panic_hook();
         log!(
             "peerparty_hook {} exe={} dll={} log={}",
             env!("CARGO_PKG_VERSION"),

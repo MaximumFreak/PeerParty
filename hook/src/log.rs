@@ -7,7 +7,7 @@ use std::fmt;
 use std::fs::File;
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex, Once, OnceLock};
 use std::time::Instant;
 
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
@@ -32,6 +32,12 @@ thread_local! {
     /// Set while this thread is inside PeerParty code, so hooked calls made by our own
     /// logging (file writes, name lookups) aren't logged again.
     static BUSY: Cell<bool> = const { Cell::new(false) };
+    /// Set while this thread is inside the panic hook, so a panic during logging
+    /// cannot recurse endlessly.
+    static IN_PANIC: Cell<bool> = const { Cell::new(false) };
+    /// Set while this thread holds `Log::file`, so a panic from inside `line` skips
+    /// re-locking the non-reentrant mutex.
+    static WRITING: Cell<bool> = const { Cell::new(false) };
 }
 
 pub fn open(dll_dir: PathBuf, exe_name: &str) -> Option<PathBuf> {
@@ -82,6 +88,8 @@ pub fn line(args: fmt::Arguments) {
         unsafe { GetCurrentThreadId() }
     );
     if let Ok(mut f) = log.file.lock() {
+        let _ = WRITING.try_with(|w| w.set(true));
+        let _writing = ClearWriting;
         let before = log.written.fetch_add(text.len() as u64, std::sync::atomic::Ordering::Relaxed);
         if before >= MAX_BYTES {
             return;
@@ -93,6 +101,75 @@ pub fn line(args: fmt::Arguments) {
         // A spike log is only useful if a crash still leaves it on disk.
         let _ = f.flush();
     }
+}
+
+struct ClearWriting;
+impl Drop for ClearWriting {
+    fn drop(&mut self) {
+        let _ = WRITING.try_with(|w| w.set(false));
+    }
+}
+
+struct ClearPanic;
+impl Drop for ClearPanic {
+    fn drop(&mut self) {
+        let _ = IN_PANIC.try_with(|p| p.set(false));
+    }
+}
+
+/// Installs a panic hook once so both caught (`catch_unwind`) and uncaught panics
+/// inside the injected DLL are written to the hook log rather than disappearing into
+/// a GUI game's absent stderr. Chains to the previous hook afterwards.
+pub fn install_panic_hook() {
+    static INSTALLED: Once = Once::new();
+    INSTALLED.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            log_panic(info);
+            prev(info);
+        }));
+    });
+}
+
+fn panic_payload(payload: &(dyn std::any::Any + Send)) -> &str {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("<non-string panic>")
+}
+
+fn format_panic_line(tname: &str, tid: u32, loc: Option<(&str, u32, u32)>, msg: &str) -> String {
+    match loc {
+        Some((file, line, col)) => format!("panic on thread {tname} (tid {tid}) at {file}:{line}:{col}: {msg}"),
+        None => format!("panic on thread {tname} (tid {tid}) at <unknown>: {msg}"),
+    }
+}
+
+fn format_panic(info: &std::panic::PanicHookInfo<'_>) -> String {
+    let thread = std::thread::current();
+    let tname = thread.name().unwrap_or("<unnamed>");
+    let tid = unsafe { GetCurrentThreadId() };
+    let loc = info.location().map(|l| (l.file(), l.line(), l.column()));
+    format_panic_line(tname, tid, loc, panic_payload(info.payload()))
+}
+
+fn log_panic_with(emit: impl FnOnce()) -> bool {
+    if !IN_PANIC.try_with(|p| !p.replace(true)).unwrap_or(false) {
+        return false;
+    }
+    let _guard = ClearPanic;
+    if WRITING.try_with(Cell::get).unwrap_or(true) {
+        return false;
+    }
+    emit();
+    true
+}
+
+fn log_panic(info: &std::panic::PanicHookInfo<'_>) {
+    log_panic_with(|| {
+        line(format_args!("{}", format_panic(info)));
+    });
 }
 
 struct ClearBusy;
@@ -169,4 +246,67 @@ pub fn throttle(map: &Mutex<HashMap<String, u64>>, key: &str, first: u64) -> Opt
 #[macro_export]
 macro_rules! log {
     ($($t:tt)*) => { $crate::log::line(format_args!($($t)*)) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panic_payload_extracts_str_string_and_other() {
+        let s: &str = "static boom";
+        assert_eq!(panic_payload(&s), "static boom");
+        let owned = String::from("owned boom");
+        assert_eq!(panic_payload(&owned), "owned boom");
+        let other = 42u32;
+        assert_eq!(panic_payload(&other), "<non-string panic>");
+    }
+
+    #[test]
+    fn format_panic_line_includes_thread_location_and_message() {
+        assert_eq!(
+            format_panic_line("peerparty-ipc", 1234, Some(("hook/src/ipc.rs", 42, 9)), "boom"),
+            "panic on thread peerparty-ipc (tid 1234) at hook/src/ipc.rs:42:9: boom"
+        );
+        assert_eq!(
+            format_panic_line("<unnamed>", 7, None, "<non-string panic>"),
+            "panic on thread <unnamed> (tid 7) at <unknown>: <non-string panic>"
+        );
+    }
+
+    #[test]
+    fn panic_log_guards_reentrancy_and_file_write() {
+        let mut calls = 0;
+        assert!(log_panic_with(|| {
+            calls += 1;
+            // Re-entering while already logging a panic must be skipped.
+            assert!(!log_panic_with(|| {
+                calls += 100;
+            }));
+        }));
+        assert_eq!(calls, 1);
+
+        // A panic inside the logger must still clear IN_PANIC on unwind.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = log_panic_with(|| panic!("logger failed"));
+        }));
+        assert!(log_panic_with(|| {
+            calls += 1;
+        }));
+        assert_eq!(calls, 2);
+
+        // Holding `Log::file` on the current thread must skip logging to avoid self-deadlock.
+        {
+            let _ = WRITING.try_with(|w| w.set(true));
+            let _writing = ClearWriting;
+            assert!(!log_panic_with(|| {
+                calls += 100;
+            }));
+        }
+        assert_eq!(calls, 2);
+        assert!(log_panic_with(|| {
+            calls += 1;
+        }));
+        assert_eq!(calls, 3);
+    }
 }
