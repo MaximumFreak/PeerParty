@@ -550,6 +550,28 @@ fn only_the_lobbys_key_speaks_for_it() {
     assert!(held.lobby.claim.holds("x", me) && held.lobby.claim.term == 3 && held.lobby.claim.key == l.claim.key);
 }
 
+#[test]
+fn lobby_secret_is_withheld_from_strangers_and_non_migrating_lobbies() {
+    let (owner, friend, stranger) = (PeerId([1; 16]), PeerId([2; 16]), PeerId([3; 16]));
+    let mut l = Lobby::new("eos.lobby");
+    l.id = "pub".into();
+    l.owner = owner;
+    l.host_migration = true;
+    // Trusted (LAN/room) members get the secret when migration is on; strangers do not.
+    assert_eq!(secret_for_member(&l, friend, false, Some(SECRET)), SECRET);
+    assert_eq!(secret_for_member(&l, stranger, true, Some(SECRET)), [0; 32]);
+    // Explicitly handing ownership to a stranger (close_hosted / promote) transfers the secret to the new owner only.
+    let mut handed = l.clone();
+    handed.owner = stranger;
+    assert_eq!(secret_for_member(&handed, stranger, true, Some(SECRET)), SECRET);
+    assert_eq!(secret_for_member(&handed, PeerId([4; 16]), true, Some(SECRET)), [0; 32]);
+    // With host migration off, nobody receives the secret.
+    l.host_migration = false;
+    assert_eq!(secret_for_member(&l, friend, false, Some(SECRET)), [0; 32]);
+    assert_eq!(secret_for_member(&l, owner, false, Some(SECRET)), [0; 32]);
+    assert_eq!(secret_for_member(&l, stranger, true, Some(SECRET)), [0; 32]);
+}
+
 /// Joining a lobby whose key we have (a search result): an answer under another key
 /// is ignored, even a LAN player's, and the key's own is taken at once, even a public
 /// player's. With no key in hand (a bare id) an answer must still be signed.
