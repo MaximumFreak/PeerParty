@@ -95,6 +95,9 @@ pub struct InstanceConn {
     pub surface: Option<Surface>,
     /// The block saying which of its shared frames is newest (a session's copies).
     pub ring: Option<std::sync::Arc<super::ring::RingBlock>>,
+    /// Zero-copy DMA-BUF receiver for this copy on Linux/Unix (if active).
+    #[cfg(unix)]
+    pub dmabuf: Option<std::sync::Arc<super::dmabuf::DmabufReceiver>>,
     game_window: GameWindow,
     hwnd_checked: Option<Instant>,
     /// Whether it was told it plays as a later slot (`toast.later_slot`).
@@ -184,6 +187,8 @@ impl InstanceConn {
             viewport: None,
             surface: None,
             ring: None,
+            #[cfg(unix)]
+            dmabuf: None,
             game_window: GameWindow::none(),
             hwnd_checked: None,
             slot_told: false,

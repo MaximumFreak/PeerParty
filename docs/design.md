@@ -673,10 +673,12 @@ compositor with automatic Proton/SLR launch) share the same session host and pro
   graphics adapter, handle duplication, or device failure) or when the user explicitly
   picks `PEERPARTY_COMPOSITOR=dwm`; panes waiting for their first GPU frame stay in the
   starting state instead of registering temporary thumbnails. On Linux / SteamOS, each output
-  opens an X11 borderless window placed via `libXrandr` (`backend/linux/display.rs`) and
-  presents shared pixel frames through Vulkan (`vkblit.rs`) with UV cropping, rotation,
-  stage zoom, Z-order sorting, and alpha-composited Unified Shell overlays.
-- **Frames** (`protocol/src/frame_ring.rs`, `hook/src/video/capture.rs`). At each
+  opens a Wayland or X11 borderless window placed via `libXrandr` (`backend/linux/display.rs`)
+  and presents zero-copy DMA-BUF frames (or shared CPU pixel frames as fallback) through
+  Vulkan (`vkblit.rs`) with UV cropping, rotation, stage zoom, Z-order sorting, and
+  alpha-composited Unified Shell overlays.
+- **Frames** (`protocol/src/frame_ring.rs`, `protocol/src/dmabuf.rs`, `hook/src/video/capture.rs`,
+  `vk_layer/`, `launcher/src/host/dmabuf.rs`, `launcher/src/backend/linux/vk_layer.rs`). At each
   present, after the overlay is drawn, the hook copies the back buffer on the GPU into
   one of three shared textures and publishes the slot in a small shared-memory ring.
   Two shared fences do the waiting, both on the GPU: the window waits on the hook's
@@ -686,8 +688,31 @@ compositor with automatic Proton/SLR launch) share the same session host and pro
   Vulkan and OpenGL go through a Direct3D 11 device of PeerParty's own on the same
   adapter; Direct3D 9Ex opens a texture shared by that device, and plain Direct3D 9 reads
   its frames back (or, with `PEERPARTY_DXVK`, is drawn through Vulkan and shares them as
-  a Vulkan game does). `PEERPARTY_COMPOSITOR=pixels` reads every frame back into a file
-  instead, the way a game under Wine has to.
+  a Vulkan game does).
+  - **Linux / SteamOS zero-copy DMA-BUF sharing**: For Vulkan and DXVK/VKD3D-Proton games
+    on Linux / SteamOS, PeerParty bundles a native Vulkan implicit capture layer
+    (`libpeerparty_vk_layer.so`, built from `vk_layer/` into `PeerParty.AppDir/usr/lib/`).
+    Before launching split-screen slots, `backend/linux/vk_layer.rs` atomically stages the
+    `.so` (`0o755`) and a generated `VkLayer_peerparty_capture.json` manifest into
+    `<data_dir>/vk_layer/` (`~/.local/share/peerparty/vk_layer/`), outside the AppImage
+    `/tmp/.mount_*` FUSE mount that SteamOS's `pressure-vessel` container hides, and also
+    writes the manifest atomically (best-effort) into
+    `${XDG_DATA_HOME:-$HOME/.local/share}/vulkan/implicit_layer.d/` so Vulkan Loader
+    >= 1.0.30 and `pressure-vessel` discover the implicit layer automatically (gated by
+    `enable_environment: PEERPARTY_VK_LAYER=1`). Each slot binds a per-slot `0600` Unix
+    domain socket (`DmabufReceiver` in `shared_frame_dir()`) and passes
+    `PEERPARTY_DMABUF_SOCK`, `PEERPARTY_VK_LAYER=1`, and `VK_ADD_IMPLICIT_LAYER_PATH` to
+    the child process (scrubbing `PEERPARTY_VK_LAYER` and `PEERPARTY_DMABUF_SOCK` whenever
+    DMA-BUF is disabled). On swapchain present, the layer copies into a 3-slot ring of linear
+    DMA-BUF-exported `VkImage`s and sends their fds (`DmabufSurface`) plus per-frame
+    `sync_fd` (`DmabufFrame`) over `PEERPARTY_DMABUF_SOCK` via `SCM_RIGHTS` (receiving
+    `DmabufRelease` replies once the compositor finishes sampling). `VkBlit` imports the
+    DMA-BUF images directly into the host Vulkan device and synchronizes on `sync_fd`,
+    toggling `RingHeader::FLAG_DMABUF_ACTIVE` only after import succeeds so the Windows
+    hook inside Proton bypasses CPU readback while preserving ring-based frame pacing.
+    If the layer `.so` is absent, staging fails, the game does not use Vulkan, or DMA-BUF
+    import fails, every stage fails open to the CPU SHM `PixelFrames` path; setting
+    `PEERPARTY_COMPOSITOR=pixels` forces the CPU SHM path explicitly on either OS.
 - **Frame pacing** (`protocol/src/frame_ring.rs`, `host/gpu.rs`, `hook/src/video/capture.rs`).
   With **Sync games to screen** on (the default; `--no-sync` or Layout Studio turns it off),
   each copy's ring header carries `FLAG_SYNC_WANTED` and `FLAG_COMPOSITOR_LIVE` alongside a

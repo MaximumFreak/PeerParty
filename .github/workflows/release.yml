@@ -413,9 +413,9 @@ jobs:
       - name: Run Linux workspace tests
         env:
           PEERPARTY_HOOKS: none
-        run: cargo test --locked -p peerparty_core -p peerparty_protocol -p peerparty
+        run: cargo test --locked -p peerparty_core -p peerparty_protocol -p peerparty -p peerparty_vk_layer
 
-      - name: Build shipping Linux / SteamOS binary
+      - name: Build shipping Linux / SteamOS binary and Vulkan capture layer
         env:
           PEERPARTY_HOOKS: none
           PEERPARTY_ICON_OUT: ${{ github.workspace }}/linux-out/peerparty.png
@@ -424,17 +424,21 @@ jobs:
           RUSTUP_HOME_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
           export RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$CARGO_HOME_DIR=~/.cargo --remap-path-prefix=$RUSTUP_HOME_DIR=~/.rustup --remap-path-prefix=$PWD=."
           cargo build --release --locked -p peerparty
+          cargo build --release --locked -p peerparty_vk_layer
 
-      - name: Verify Linux ELF binary
+      - name: Verify Linux ELF binaries
         run: |
           cp target/release/peerparty linux-out/peerparty
+          cp target/release/libpeerparty_vk_layer.so linux-out/libpeerparty_vk_layer.so
           python3 - << 'EOF'
           import pathlib
           elf = pathlib.Path("linux-out/peerparty").read_bytes()[:4]
           assert elf == b"\x7fELF", f"Expected ELF binary, got {elf!r}"
+          layer_elf = pathlib.Path("linux-out/libpeerparty_vk_layer.so").read_bytes()[:4]
+          assert layer_elf == b"\x7fELF", f"Expected ELF shared library, got {layer_elf!r}"
           png = pathlib.Path("linux-out/peerparty.png").read_bytes()[:8]
           assert png == b"\x89PNG\r\n\x1a\n", f"Expected PNG icon, got {png!r}"
-          print("Verified Linux ELF binary and PNG icon.")
+          print("Verified Linux ELF binary, Vulkan capture layer .so, and PNG icon.")
           EOF
 
       - name: Upload Linux release binary
@@ -471,9 +475,10 @@ jobs:
       - name: Package Linux AppImage (peerparty + Proton peerparty.exe)
         id: package
         run: |
-          mkdir -p PeerParty.AppDir/usr/bin
+          mkdir -p PeerParty.AppDir/usr/bin PeerParty.AppDir/usr/lib
           install -m 755 linux-bin/peerparty PeerParty.AppDir/usr/bin/peerparty
           install -m 755 release-assets/peerparty.exe PeerParty.AppDir/usr/bin/peerparty.exe
+          install -m 755 linux-bin/libpeerparty_vk_layer.so PeerParty.AppDir/usr/lib/libpeerparty_vk_layer.so
           install -m 644 THIRD-PARTY-NOTICES.md PeerParty.AppDir/THIRD-PARTY-NOTICES.md
           install -m 644 linux-bin/peerparty.png PeerParty.AppDir/peerparty.png
           install -m 644 linux-bin/peerparty.png PeerParty.AppDir/.DirIcon

@@ -328,6 +328,12 @@ mod run {
         let initial_audio_snap = (audio_routing_any || monitors.len() >= 2)
             .then(crate::backend::linux::audio_map::resolve_live_snapshot);
         let host_pid = std::process::id();
+        let use_dmabuf = !compositor.as_deref().is_some_and(|v| {
+            matches!(v.trim().to_ascii_lowercase().as_str(), "pixels" | "dwm" | "off" | "none")
+        });
+        let vk_layer_dir = use_dmabuf
+            .then(|| crate::backend::linux::vk_layer::stage_layer(env::current_exe().ok().as_deref(), &crate::platform::data_dir()))
+            .flatten();
 
         let spawn_slot = {
             let command = command.clone();
@@ -340,6 +346,7 @@ mod run {
             let shared_waiters = shared_waiters.clone();
             let shared_pids = shared_pids.clone();
             let initial_audio_snap = initial_audio_snap.clone();
+            let vk_layer_dir = vk_layer_dir.clone();
             move |slot: u32,
                   pane: Option<peerparty_protocol::session::PaneRect>,
                   virt: Option<(u32, u32)>,
@@ -396,6 +403,28 @@ mod run {
                     }
                     env.set(penv::INPUT_SHM, b.name.clone());
                 }
+                let dmabuf = if let Some(layer_dir) = &vk_layer_dir {
+                    match host::dmabuf::DmabufReceiver::create(&crate::backend::linux::shared_frame_dir(), host_pid, slot) {
+                        Some(rx) => {
+                            env.set(penv::DMABUF_SOCK, rx.sock_path());
+                            env.set(penv::VK_LAYER, "1");
+                            let existing = env.get("VK_ADD_IMPLICIT_LAYER_PATH").map(|v| v.to_string_lossy().into_owned());
+                            let merged = crate::backend::linux::vk_layer::append_vk_layer_path(existing.as_deref(), layer_dir);
+                            env.set("VK_ADD_IMPLICIT_LAYER_PATH", merged);
+                            Some(rx)
+                        }
+                        None => {
+                            env.remove(penv::VK_LAYER);
+                            env.remove(penv::DMABUF_SOCK);
+                            eprintln!("peerparty: dmabuf: couldn't create socket for slot {slot}; using CPU SHM frame path");
+                            None
+                        }
+                    }
+                } else {
+                    env.remove(penv::VK_LAYER);
+                    env.remove(penv::DMABUF_SOCK);
+                    None
+                };
 
                 let slot_cmd = crate::backend::linux::proton::command_for_split_slot(&command, slot, count, simultaneous);
                 let has_compat = env.get("STEAM_COMPAT_DATA_PATH").is_some_and(|v| !v.is_empty());
@@ -478,7 +507,7 @@ mod run {
                 shared_pids.lock().push((pid, ended.clone()));
                 shared_waiters.lock().push((pid, waiter));
                 let stop = GroupStop { pid, ended: ended.clone() };
-                Ok(SessionLaunch { process: ended, pid, pipe, spec, input: split.input(slot), input_block, stop: Some(Box::new(stop)) })
+                Ok(SessionLaunch { process: ended, pid, pipe, spec, input: split.input(slot), input_block, dmabuf, stop: Some(Box::new(stop)) })
             }
         };
 
