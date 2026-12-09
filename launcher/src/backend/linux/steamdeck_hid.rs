@@ -313,6 +313,15 @@ mod imp {
         }
     }
 
+    fn proc_is_live(pid_str: &str) -> bool {
+        let Ok(raw) = fs::read_to_string(format!("/proc/{pid_str}/stat")) else {
+            return false;
+        };
+        let Some(rparen) = raw.rfind(')') else { return false };
+        let Some(state) = raw[rparen + 1..].split_whitespace().next() else { return false };
+        !matches!(state, "Z" | "X" | "x")
+    }
+
     /// Best-effort check for whether the desktop Steam client is currently running.
     pub fn is_steam_client_running() -> bool {
         if let Some(home) = crate::backend::linux::home() {
@@ -320,6 +329,7 @@ mod imp {
             if let Ok(raw) = fs::read_to_string(&pid_file)
                 && let Ok(pid) = raw.trim().parse::<u32>()
                 && pid > 1
+                && proc_is_live(&pid.to_string())
                 && let Ok(comm) = fs::read_to_string(format!("/proc/{pid}/comm"))
                 && comm.trim().to_ascii_lowercase().contains("steam")
             {
@@ -335,7 +345,7 @@ mod imp {
             }
             if let Ok(comm) = fs::read_to_string(entry.path().join("comm")) {
                 let c = comm.trim();
-                if c == "steam" || c == "steamwebhelper" {
+                if (c == "steam" || c == "steamwebhelper") && proc_is_live(&s) {
                     return true;
                 }
             }

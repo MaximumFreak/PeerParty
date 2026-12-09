@@ -1075,6 +1075,51 @@ fn steam_ipc_pipe_ready() -> bool {
     home.join(".steam/steam.pipe").exists() || home.join(".local/share/Steam/steam.pipe").exists()
 }
 
+/// Returns true when a NUL-separated `/proc/<pid>/cmdline` belongs to Gaming Mode
+/// Steam (`-gamepadui`, `-tenfoot`, or `-steamos3`).
+#[cfg(any(target_os = "linux", test))]
+fn cmdline_is_gamepadui(cmdline: &[u8]) -> bool {
+    cmdline.split(|&b| b == 0).any(|arg| {
+        matches!(arg, b"-gamepadui" | b"-tenfoot" | b"-steamos3")
+    })
+}
+
+/// Inspects live (non-zombie) main `steam` processes on Linux and distinguishes a
+/// Desktop Steam client from a Gaming Mode (`-gamepadui`) Steam client that may still
+/// be shutting down right after `steamosctl switch-to-desktop-mode`. Lingering
+/// `steamwebhelper` children alone are ignored because `steam -ifrunning` cannot talk
+/// to them.
+#[cfg(target_os = "linux")]
+fn detect_steam_state() -> (bool, bool) {
+    let mut desktop_running = false;
+    let mut gamepadui_running = false;
+    let Ok(rd) = fs::read_dir("/proc") else {
+        return (false, false);
+    };
+    for entry in rd.flatten() {
+        let name = entry.file_name();
+        let s = name.to_string_lossy();
+        if !s.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(pid) = s.parse::<u32>() else { continue };
+        let Ok(comm) = fs::read_to_string(entry.path().join("comm")) else { continue };
+        if comm.trim() != "steam" {
+            continue;
+        }
+        if proc_live_start_time(pid).is_none() {
+            continue;
+        }
+        let cmdline = fs::read(entry.path().join("cmdline")).unwrap_or_default();
+        if cmdline_is_gamepadui(&cmdline) {
+            gamepadui_running = true;
+        } else {
+            desktop_running = true;
+        }
+    }
+    (desktop_running, gamepadui_running)
+}
+
 /// Attempts to launch a Steam-store handoff session through Steam's Non-Steam PeerParty
 /// shortcut (`steam -silent steam://rungameid/<id>` on cold start or `steam -ifrunning
 /// steam://rungameid/<id>` when already running) so Steam Input automatically switches
@@ -1118,40 +1163,73 @@ fn try_launch_via_steam_rungameid(args: &[String], rt_dir: Option<&Path>) -> Opt
     //   invoke `steam -ifrunning <uri>` ONCE. Never loop `-ifrunning` while Steam is still
     //   logging in: Steam queues every write to `steam.pipe` and fires "Game already
     //   running" popups that steal focus and raise Steam over Monitor 0.
+    #[cfg(target_os = "linux")]
+    let spawn_cold_steam = || -> Result<(), std::io::Error> {
+        handoff_log(&format!(
+            "handoff: Steam not running; starting `{} -silent -nochatui -nofriendsui {uri}`",
+            steam_bin.display()
+        ));
+        Command::new(&steam_bin)
+            .args(["-silent", "-nochatui", "-nofriendsui", &uri])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(|_| ())
+    };
+
     let mut launched_steam = false;
     #[cfg(target_os = "linux")]
     {
-        let running = super::steamdeck_hid::is_steam_client_running();
-        if !running {
+        // Right after `steamosctl switch-to-desktop-mode`, Gaming Mode's `-gamepadui`
+        // Steam client can still be shutting down for a few seconds. Wait for it to exit
+        // before deciding whether Desktop Steam is already running so we never send
+        // `-ifrunning` into a dying Gaming Mode Steam process.
+        let (mut desktop_running, mut gamepadui_running) = detect_steam_state();
+        if gamepadui_running && !desktop_running {
+            let shutdown_wait = Instant::now();
+            while gamepadui_running && !desktop_running && shutdown_wait.elapsed() < Duration::from_secs(8) {
+                std::thread::sleep(Duration::from_millis(150));
+                let state = detect_steam_state();
+                desktop_running = state.0;
+                gamepadui_running = state.1;
+            }
             handoff_log(&format!(
-                "handoff: Steam not running; starting `{} -silent -nochatui -nofriendsui {uri}`",
-                steam_bin.display()
+                "handoff: Gaming Mode Steam still shutting down; waited {}ms (exited={}, desktop_running={})",
+                shutdown_wait.elapsed().as_millis(),
+                !gamepadui_running,
+                desktop_running,
             ));
-            match Command::new(&steam_bin)
-                .args(["-silent", "-nochatui", "-nofriendsui", &uri])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
+        }
+
+        if desktop_running {
+            let pipe_wait = Instant::now();
+            while !steam_ipc_pipe_ready()
+                && detect_steam_state().0
+                && pipe_wait.elapsed() < Duration::from_secs(6)
             {
-                Ok(_) => launched_steam = true,
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            desktop_running = detect_steam_state().0;
+            if desktop_running {
+                handoff_log(&format!(
+                    "handoff: Steam already running (pipe_ready={}, waited {}ms); invoking {} -ifrunning {uri}",
+                    steam_ipc_pipe_ready(),
+                    pipe_wait.elapsed().as_millis(),
+                    steam_bin.display()
+                ));
+            }
+        }
+
+        if !desktop_running {
+            match spawn_cold_steam() {
+                Ok(()) => launched_steam = true,
                 Err(e) => {
                     handoff_log(&format!("handoff: failed spawning steam -silent: {e}"));
                     let _ = fs::remove_file(&exec_path);
                     return None;
                 }
             }
-        } else {
-            let pipe_wait = Instant::now();
-            while !steam_ipc_pipe_ready() && pipe_wait.elapsed() < Duration::from_secs(6) {
-                std::thread::sleep(Duration::from_millis(150));
-            }
-            handoff_log(&format!(
-                "handoff: Steam already running (pipe_ready={}, waited {}ms); invoking {} -ifrunning {uri}",
-                steam_ipc_pipe_ready(),
-                pipe_wait.elapsed().as_millis(),
-                steam_bin.display()
-            ));
         }
     }
 
@@ -1181,7 +1259,7 @@ fn try_launch_via_steam_rungameid(args: &[String], rt_dir: Option<&Path>) -> Opt
     // Cold-starting Desktop Steam (`steam -silent <uri>`) typically takes 8-12s to finish
     // login and launch PeerParty; wait up to 20s without re-sending the URI, and iconify
     // any Steam X11 splash/main window that tries to map behind the loading curtain.
-    let wait_start = Instant::now();
+    let mut wait_start = Instant::now();
     let mut last_minimize = wait_start;
     let timeout = Duration::from_secs(20);
     let mut launched_pid: Option<u32> = None;
@@ -1189,6 +1267,23 @@ fn try_launch_via_steam_rungameid(args: &[String], rt_dir: Option<&Path>) -> Opt
         if let Some(pid) = read_pid() {
             launched_pid = Some(pid);
             break;
+        }
+        #[cfg(target_os = "linux")]
+        if !launched_steam && !detect_steam_state().0 {
+            // The Steam process we saw at t=0 was exiting and just vanished, so
+            // `-ifrunning` went nowhere. Cold-start Desktop Steam once and give it a
+            // fresh 20s boot window.
+            handoff_log("handoff: Steam exited while waiting on -ifrunning; recovering with cold start");
+            match spawn_cold_steam() {
+                Ok(()) => {
+                    launched_steam = true;
+                    wait_start = Instant::now();
+                }
+                Err(e) => {
+                    handoff_log(&format!("handoff: failed recovering with steam -silent: {e}"));
+                    break;
+                }
+            }
         }
         if last_minimize.elapsed() >= Duration::from_millis(500) {
             last_minimize = Instant::now();
@@ -1420,7 +1515,7 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
     let dismiss_path = rt_dir.as_deref().map(|rt| rt.join(CURTAIN_DISMISS_FILENAME));
     let mut launch_curtain = crate::host::wayland_curtain::WaylandCurtain::start(
         dismiss_path,
-        Duration::from_secs(25),
+        Duration::from_secs(35),
         "launch",
     );
     handoff_log(&format!("handoff: launch curtain active={}", launch_curtain.is_some()));
@@ -1866,5 +1961,12 @@ Output: 2 DP-1
         assert_eq!(parse_running_sentinel_pid("pid=26977\n"), None);
         assert_eq!(parse_running_sentinel_pid("phase=running\npid=1\n"), None);
         assert!(APPLIANCE_SUPPRESSED_UNITS.contains(&"plasma-xdg-desktop-portal-kde.service"));
+
+        // Gaming Mode Steam cmdline detection distinguishes `-gamepadui` / `-steamos3`
+        // teardown from a live Desktop Steam client.
+        assert!(cmdline_is_gamepadui(b"/home/deck/.local/share/Steam/ubuntu12_32/steam\0-gamepadui\0-steamos3\0"));
+        assert!(cmdline_is_gamepadui(b"steam\0-tenfoot\0"));
+        assert!(!cmdline_is_gamepadui(b"/home/deck/.local/share/Steam/ubuntu12_32/steam\0-silent\0-nochatui\0"));
+        assert!(!cmdline_is_gamepadui(b""));
     }
 }
