@@ -77,7 +77,7 @@ mod wayland;
 #[cfg(any(unix, test))]
 pub(crate) mod wayland_curtain;
 #[cfg(unix)]
-mod x11;
+pub(crate) mod x11;
 #[cfg(unix)]
 pub(crate) use x11::{minimize_steam_windows, set_gamescope_launcher_focus};
 mod ui;
@@ -495,6 +495,9 @@ struct SessionHost {
     /// was open at the last tick: the overlays leave the input to it meanwhile.
     gamebar: gamebar::GameBar,
     under_gamebar: bool,
+    /// Gamescope's Steam system UI (Steam menu, Quick Access `...` menu, OSK, or Steam
+    /// Home) currently owns focus over the session: pause all PeerParty UI and game input.
+    under_steam_overlay: bool,
     /// A hotkey left to a store's overlay has been mentioned (once a run).
     key_left_told: bool,
     /// The controllers last named in the game's log (none named yet: `None`).
@@ -661,6 +664,7 @@ impl SessionHost {
             started: Instant::now(),
             gamebar: gamebar::GameBar::new(),
             under_gamebar: false,
+            under_steam_overlay: false,
             key_left_told: false,
             pads_logged: None,
             panics: 0,
@@ -744,6 +748,9 @@ impl SessionHost {
     /// `ShellUi` on the same monitor (or the pane that invoked `ShellUi` if moved off
     /// `shell_monitor`, or all panes if `shell_monitor` was emptied without a seated invoker).
     pub(super) fn pane_blocked_by_ui(&self, i: usize) -> bool {
+        if self.under_steam_overlay {
+            return true;
+        }
         if self.panes.get(i).is_some_and(|p| p.visible) {
             return true;
         }

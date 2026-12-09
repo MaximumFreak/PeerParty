@@ -388,7 +388,7 @@ impl SessionHost {
         } else {
             None
         };
-        let ui_wants_capture = (overlay || shell) && !self.under_gamebar;
+        let ui_wants_capture = (overlay || shell) && !self.under_gamebar && !self.under_steam_overlay;
         let want_capture = ui_wants_capture && !avoid_swallow;
         #[cfg(unix)]
         if want_capture {
@@ -553,7 +553,7 @@ impl SessionHost {
         input::heartbeat();
         // Forward queued mouse/key messages and publish KBM immediately before controller
         // polling and window maintenance so clicks and moves never stall behind a full tick.
-        if (!self.any_open() && !self.shell_active()) || self.has_unblocked_kbm_instance() {
+        if !self.under_steam_overlay && ((!self.any_open() && !self.shell_active()) || self.has_unblocked_kbm_instance()) {
             self.kbm_tick();
         }
         // Poll controllers before handling hook messages: when the game opens the
@@ -620,6 +620,15 @@ impl SessionHost {
             self.under_gamebar = gamebar;
             self.gamebar_changed(gamebar);
         }
+        #[cfg(unix)]
+        let steam_overlay = crate::host::x11::gamescope_steam_overlay_active();
+        #[cfg(not(unix))]
+        let steam_overlay = false;
+        if steam_overlay != self.under_steam_overlay {
+            self.under_steam_overlay = steam_overlay;
+            self.steam_overlay_changed(steam_overlay);
+        }
+        let sys_overlay = gamebar || steam_overlay;
         let was_focus_open = self.panes[self.focus].visible;
         for i in 0..self.panes.len() {
             if !self.panes[i].visible {
@@ -634,9 +643,9 @@ impl SessionHost {
                 self.instances[i].send(&HostMsg::Note { text: "overlay: closed again: it was to be drawn inside the game's frames (the game is fullscreen, or drawing is set to in-game) and the game's graphics API isn't one PeerParty draws into".into() });
                 self.hide(i);
                 self.panes[i].overlay.toast(crate::t!("toast.cant_draw"), crate::t!("toast.cant_draw_detail"));
-            } else if gamebar {
-                // Game Bar has the controller, keyboard and mouse. Buttons pressed in
-                // it don't act here once it closes.
+            } else if sys_overlay {
+                // Game Bar or SteamOS menu has the controller, keyboard and mouse.
+                // Buttons pressed in it don't act here once it closes.
                 let pad = self.pane_pad(i);
                 let nav = &mut self.panes[i].nav;
                 nav.pad_prev = pad;
@@ -651,9 +660,9 @@ impl SessionHost {
             let fg = if !shell_front { Some(desktop::foreground()) } else { None };
             let fg_is_gamebar = fg.as_ref().is_some_and(|f| is_gamebar_pid(f.pid));
             let guide_grace = self.shell_opened_by_guide_at.is_some_and(|t| t.elapsed() < Duration::from_millis(600));
-            if gamebar || fg_is_gamebar {
-                // Game Bar popped up (e.g. from the same Xbox Guide press): keep the shell
-                // open underneath and pause input until Game Bar closes.
+            if sys_overlay || fg_is_gamebar {
+                // Game Bar or SteamOS menu popped up: keep the shell open underneath and
+                // pause input until the system menu closes.
                 let pad_btns = self.shell_pad(self.shell_monitor.unwrap_or(0)).buttons;
                 self.shell_ui.sync_pad_held(pad_btns);
                 if fg_is_gamebar && !self.under_gamebar {
@@ -683,8 +692,10 @@ impl SessionHost {
             }
         } else if self.layout_studio.active {
             let fg_is_gamebar = !shell_front && is_gamebar_pid(desktop::foreground().pid);
-            if gamebar || fg_is_gamebar {
-                // Pause while Game Bar is over us.
+            if sys_overlay || fg_is_gamebar {
+                // Pause while Game Bar or SteamOS menu is over us.
+                let pad_btns = self.shell_pad(self.layout_studio.active_monitor).buttons;
+                self.layout_studio.sync_pad_held(pad_btns);
             } else if !shell_front {
                 self.close_layout_studio();
             } else {
@@ -703,7 +714,7 @@ impl SessionHost {
                 self.panes[i].sent_hotkeys = Some(claimed_hotkeys.clone());
             }
         }
-        if front && self.prefs.overlay && !gamebar && (!self.shell_active() || multi_mon) {
+        if front && self.prefs.overlay && !sys_overlay && (!self.shell_active() || multi_mon) {
             if !self.shell_active() {
                 // The game doesn't get the opening hotkeys (input.rs `watch_hotkeys`).
                 input::watch_hotkeys(&claimed_hotkeys);

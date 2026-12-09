@@ -410,6 +410,13 @@ impl LayoutStudio {
         self.render.invalidate();
     }
 
+    /// Syncs held gamepad buttons while paused under a system overlay (Game Bar / SteamOS
+    /// menu) so buttons held when dismissing the menu do not fire on resume.
+    pub fn sync_pad_held(&mut self, buttons: u32) {
+        self.pad_prev = buttons;
+        self.repeat.reset();
+    }
+
     /// Closes Layout Studio and hides its layered window.
     pub fn close(&mut self) {
         if !self.active {

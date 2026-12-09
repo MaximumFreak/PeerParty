@@ -38,6 +38,11 @@ impl App {
             self.nav.repeat.reset();
             self.nav.trig_repeat.reset();
             self.nav.close_hold.reset();
+            if raw.focused && !session_owns_screen {
+                // Window still has OS focus while a system overlay (e.g. SteamOS menu)
+                // owns input; re-poll periodically so controller nav resumes once it closes.
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
             return;
         }
         let stage_scrolling = self.input_stage.as_ref().is_none_or(|s| !s.wizard_active() && !s.is_closing());
@@ -1366,7 +1371,11 @@ impl App {
             let count = usize::from(o.players.clamp(2, crate::launch::SplitScreen::MAX_INSTANCES as u8));
             let names: Vec<String> = (0..count).map(|i| self.player_name(i as u32)).collect();
             let pads = self.nav.pads.devices();
-            let active_pad = self.nav.pads.active_device();
+            #[cfg(unix)]
+            let stage_front = ctx.input(|i| i.focused) && platform::in_front() && !self.hidden_for_session;
+            #[cfg(not(unix))]
+            let stage_front = ctx.input(|i| i.focused) && platform::in_front();
+            let active_pad = if stage_front { self.nav.pads.active_device() } else { None };
             let kbm = crate::host::input_hub::list_kbm_devices();
             let (closed, changed) = input_stage::show_modal(&ctx, &mut stage, &mut o, &names, &pads, active_pad.as_ref(), &kbm);
             if changed {

@@ -1139,6 +1139,177 @@ pub(crate) fn set_gamescope_launcher_focus(active: bool) -> usize {
     updated
 }
 
+/// X11 `PropertyNotify` event type and root-window `PropertyChangeMask`.
+const PROPERTY_NOTIFY: c_int = 28;
+const PROPERTY_CHANGE_MASK: c_long = 1 << 22;
+
+#[repr(C)]
+#[allow(dead_code)]
+struct XPropertyEvent {
+    type_: c_int,
+    serial: c_ulong,
+    send_event: c_int,
+    display: *mut Display,
+    window: Window,
+    atom: Atom,
+    time: c_ulong,
+    state: c_int,
+}
+
+static GAMESCOPE_STEAM_OVERLAY: AtomicBool = AtomicBool::new(false);
+static GAMESCOPE_OVERLAY_WATCHER: std::sync::Once = std::sync::Once::new();
+
+/// Pure predicate: whether Gamescope's root focus properties indicate that Steam's system
+/// UI (Steam button menu, Quick Access `...` menu, Steam OSK, or Steam Home/Library)
+/// currently holds input focus over PeerParty.
+///
+/// Fails open (`false`) when `GAMESCOPE_FOCUSED_APP` is absent or zero so input is never
+/// wedged on nested or non-Steam Gamescope setups.
+pub(super) fn gamescope_steam_overlay_state(
+    focused_app: Option<u32>,
+    focused_app_gfx: Option<u32>,
+    our_app_id: Option<u32>,
+    focused_window_is_peer: bool,
+) -> bool {
+    let Some(app) = focused_app.filter(|&a| a != 0) else {
+        return false;
+    };
+    if app != GAMESCOPE_NON_STEAM_GAME_ID {
+        return false;
+    }
+    if our_app_id.is_some_and(|ours| ours != GAMESCOPE_NON_STEAM_GAME_ID) {
+        return true;
+    }
+    if focused_window_is_peer {
+        return false;
+    }
+    focused_app_gfx.is_some_and(|gfx| gfx != 0 && gfx != GAMESCOPE_NON_STEAM_GAME_ID)
+}
+
+/// Returns true under Gamescope (SteamOS Game Mode) while Steam's own UI (Steam menu,
+/// Quick Access `...` menu, Steam OSK, or Steam Home) owns input focus. Lazily starts a
+/// zero-CPU `PropertyNotify` watcher on Gamescope's control X11 root window (`:0`,
+/// falling back to the current `DISPLAY`) on first call.
+pub fn gamescope_steam_overlay_active() -> bool {
+    if !crate::backend::linux::display::in_gamescope() {
+        return false;
+    }
+    GAMESCOPE_OVERLAY_WATCHER.call_once(|| {
+        let _ = std::thread::Builder::new()
+            .name("peerparty-gs-focus".into())
+            .spawn(watch_gamescope_overlay);
+    });
+    GAMESCOPE_STEAM_OVERLAY.load(Ordering::Acquire)
+}
+
+fn watch_gamescope_overlay() {
+    let Some(x) = X::get() else { return };
+    ensure_nonfatal_x11_errors(x);
+    let Some(conn_fn) = x.connection_number else { return };
+
+    // In SteamOS Game Mode, Gamescope runs Steam on DISPLAY=:0 (where it publishes
+    // GAMESCOPE_FOCUSED_APP / GAMESCOPE_FOCUSED_APP_GFX / GAMESCOPE_FOCUSED_WINDOW on the
+    // root window) and games/non-Steam apps on DISPLAY=:1. Probe :0 first, then fall back
+    // to the current DISPLAY for single-Xwayland Gamescope setups.
+    let cur_display = std::env::var("DISPLAY").ok();
+    let candidates: &[Option<&CStr>] = if cur_display.as_deref() != Some(":0") {
+        &[Some(c":0"), None]
+    } else {
+        &[None]
+    };
+
+    let mut chosen: Option<(*mut Display, Window, Atom, Atom, Atom, bool, &'static str)> = None;
+    for &cand in candidates {
+        let ptr = cand.map_or(std::ptr::null(), CStr::as_ptr);
+        let dpy = unsafe { (x.open)(ptr) };
+        if dpy.is_null() {
+            continue;
+        }
+        let screen = unsafe { (x.default_screen)(dpy) };
+        let root = unsafe { (x.root)(dpy, screen) };
+        let a = |n: &CStr| unsafe { (x.intern)(dpy, n.as_ptr(), 0) };
+        let focused_app_atom = a(c"GAMESCOPE_FOCUSED_APP");
+        let focused_gfx_atom = a(c"GAMESCOPE_FOCUSED_APP_GFX");
+        let focused_win_atom = a(c"GAMESCOPE_FOCUSED_WINDOW");
+        let focusable_apps_atom = a(c"GAMESCOPE_FOCUSABLE_APPS");
+        let has_gs_props = read_cardinal_property_raw(x, dpy, root, focused_app_atom).is_some()
+            || read_cardinal_property_raw(x, dpy, root, focused_gfx_atom).is_some()
+            || read_cardinal_property_raw(x, dpy, root, focused_win_atom).is_some()
+            || read_cardinal_property_raw(x, dpy, root, focusable_apps_atom).is_some();
+        if has_gs_props {
+            let is_default = cand.is_none();
+            let label = if is_default { "DISPLAY" } else { ":0" };
+            chosen = Some((dpy, root, focused_app_atom, focused_gfx_atom, focused_win_atom, is_default, label));
+            break;
+        }
+        unsafe { (x.close)(dpy) };
+    }
+
+    let Some((dpy, root, focused_app_atom, focused_gfx_atom, focused_win_atom, is_default, label)) = chosen else {
+        crate::launch::shell_note("gamescope: focus watcher found no GAMESCOPE_FOCUSED_APP root property");
+        return;
+    };
+
+    let our_app_id = gamescope_steam_game_id(
+        std::env::var("SteamAppId").ok().as_deref(),
+        std::env::var("SteamGameId").ok().as_deref(),
+    );
+
+    let read_state = || -> (Option<u32>, Option<u32>, bool) {
+        let f_app = read_cardinal_property_raw(x, dpy, root, focused_app_atom);
+        let f_gfx = read_cardinal_property_raw(x, dpy, root, focused_gfx_atom);
+        let f_win = read_cardinal_property_raw(x, dpy, root, focused_win_atom);
+        let win_is_peer = is_default && f_win.is_some_and(|w| is_peer_xid(w as Window));
+        let active = gamescope_steam_overlay_state(f_app, f_gfx, our_app_id, win_is_peer);
+        (f_app, f_gfx, active)
+    };
+
+    unsafe {
+        (x.select_input)(dpy, root, PROPERTY_CHANGE_MASK);
+        (x.flush)(dpy);
+    }
+
+    let (init_app, init_gfx, mut last_active) = read_state();
+    GAMESCOPE_STEAM_OVERLAY.store(last_active, Ordering::Release);
+    crate::launch::shell_note(&format!(
+        "gamescope: focus watcher attached (display={label} our_app={our_app_id:?} focused_app={init_app:?} focused_gfx={init_gfx:?} steam_overlay={last_active})"
+    ));
+
+    let fd = unsafe { conn_fn(dpy) };
+    let mut ev: [c_long; 24] = [0; 24];
+    loop {
+        while unsafe { (x.pending)(dpy) } > 0 {
+            unsafe { (x.next_event)(dpy, &mut ev) };
+            let prop: &XPropertyEvent = unsafe { &*(&ev as *const [c_long; 24]).cast::<XPropertyEvent>() };
+            if prop.type_ == PROPERTY_NOTIFY
+                && (prop.atom == focused_app_atom || prop.atom == focused_gfx_atom || prop.atom == focused_win_atom)
+            {
+                let (f_app, f_gfx, active) = read_state();
+                if active != last_active {
+                    last_active = active;
+                    GAMESCOPE_STEAM_OVERLAY.store(active, Ordering::Release);
+                    crate::launch::shell_note(&format!(
+                        "gamescope: focus changed (focused_app={f_app:?} focused_gfx={f_gfx:?} steam_overlay={active})"
+                    ));
+                }
+            }
+        }
+        let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        let rc = unsafe { libc::poll(&mut pfd, 1, 500) };
+        if rc < 0 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            break;
+        }
+        if pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+            break;
+        }
+    }
+    GAMESCOPE_STEAM_OVERLAY.store(false, Ordering::Release);
+    unsafe { (x.close)(dpy) };
+}
+
 /// Pushes viewable Proton/Wine XWayland child game windows below PeerParty's native
 /// Wayland compositor windows on Plasma/GNOME Wayland (setting `_NET_WM_STATE_BELOW`,
 /// `_NET_WM_STATE_SKIP_TASKBAR`, `_NET_WM_STATE_SKIP_PAGER`, and lowering them in X11
@@ -3589,6 +3760,29 @@ mod tests {
         assert_eq!(parse_launcher_pid(Some("0")), None);
         assert_eq!(parse_launcher_pid(Some("bad")), None);
         assert_eq!(parse_launcher_pid(None), None);
+    }
+
+    #[test]
+    fn gamescope_steam_overlay_state_detects_steam_menus_and_fails_open() {
+        let peer_shortcut = Some(0x9000_0001u32);
+        // Normal PeerParty focus (shortcut appid) -> not in Steam overlay.
+        assert!(!gamescope_steam_overlay_state(peer_shortcut, peer_shortcut, peer_shortcut, false));
+        // Steam menu / Quick Access `...` menu over PeerParty: focused_app=769, gfx=PeerParty.
+        assert!(gamescope_steam_overlay_state(Some(769), peer_shortcut, peer_shortcut, false));
+        // Steam Home / Library while PeerParty runs in background: focused_app=769, gfx=769.
+        assert!(gamescope_steam_overlay_state(Some(769), Some(769), peer_shortcut, false));
+        // Solo Steam game (480) launched from PeerParty: focused_app=480 -> not Steam overlay.
+        assert!(!gamescope_steam_overlay_state(Some(480), Some(480), peer_shortcut, false));
+        // Steam menu / QAM over solo Steam game (480): focused_app=769, gfx=480.
+        assert!(gamescope_steam_overlay_state(Some(769), Some(480), peer_shortcut, false));
+        // Missing or zero focused_app fails open.
+        assert!(!gamescope_steam_overlay_state(None, peer_shortcut, peer_shortcut, false));
+        assert!(!gamescope_steam_overlay_state(Some(0), peer_shortcut, peer_shortcut, false));
+        // Nested Gamescope without SteamGameId (our_app_id=None): PeerParty window itself
+        // stays focused; only treat 769 as overlay when underlying gfx is a different app.
+        assert!(!gamescope_steam_overlay_state(Some(769), Some(769), None, false));
+        assert!(!gamescope_steam_overlay_state(Some(769), Some(480), None, true));
+        assert!(gamescope_steam_overlay_state(Some(769), Some(480), None, false));
     }
 
     #[test]
