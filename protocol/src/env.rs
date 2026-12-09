@@ -79,6 +79,11 @@ pub const DXVK: &str = "PEERPARTY_DXVK";
 /// `0` / `off`: keep plain Direct3D 9 on the legacy driver + CPU readback instead of
 /// Windows' built-in Direct3D 9On12 zero-copy GPU capture in split screen. Unset: on.
 pub const D3D9ON12: &str = "PEERPARTY_D3D9ON12";
+/// Unix domain socket path for zero-copy Linux DMA-BUF frame handoff between the native
+/// Linux Vulkan capture layer and the Linux host compositor.
+pub const DMABUF_SOCK: &str = "PEERPARTY_DMABUF_SOCK";
+/// Set to `1` to enable PeerParty's native Linux Vulkan implicit capture layer.
+pub const VK_LAYER: &str = "PEERPARTY_VK_LAYER";
 /// Fair-share GPU memory budget divisor for split-screen copies (`2..=16`): clamps the
 /// VRAM budget reported to each copy (`QueryVideoMemoryInfo` / `VK_EXT_memory_budget`) so
 /// engines size their texture streaming pools for sharing one GPU instead of thrashing.

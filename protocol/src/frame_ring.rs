@@ -21,7 +21,7 @@
 //! | 56 | released: four release-fence values, one per slot |
 //! | 88 | presents: how many frames the compositor has shown |
 //! | 96 | released_gen: four generations, the one each `released` value is of (0: none) |
-//! | 112 | flags: compositor frame-pacing bits (`FLAG_SYNC_WANTED`, `FLAG_COMPOSITOR_LIVE`, `FLAG_HIDDEN`) |
+//! | 112 | flags: compositor frame-pacing and capture bits (`FLAG_SYNC_WANTED`, `FLAG_COMPOSITOR_LIVE`, `FLAG_HIDDEN`, `FLAG_DMABUF_ACTIVE`) |
 //! | 116 | pace_us: minimum frame interval in microseconds (`0`: uncapped / VBlank only) |
 //! | 120 | sync_divisor: compositor VSync interval (`0` or `1`: full refresh, `2`: 1/2, `3`: 1/3) |
 //! | 124 | pad |
@@ -66,6 +66,10 @@ pub const FLAG_COMPOSITOR_LIVE: u32 = 1 << 1;
 /// pane is hidden (another pane is zoomed full-screen), so the hook throttles this copy
 /// to a low background tick rate while keeping its network and simulation alive.
 pub const FLAG_HIDDEN: u32 = 1 << 2;
+/// `RingHeader::flags`: set by the Linux compositor when a zero-copy DMA-BUF surface is
+/// actively imported for this slot, telling the Wine/Proton hook to skip CPU pixel
+/// readback.
+pub const FLAG_DMABUF_ACTIVE: u32 = 1 << 3;
 
 /// `DXGI_COLOR_SPACE_TYPE`s a frame's values are in (`SurfaceMsg::color_space`).
 /// sRGB-encoded, BT.709 primaries: what every SDR frame is.
@@ -262,6 +266,12 @@ impl RingHeader {
     /// window is actively presenting.
     pub fn hidden(&self) -> bool {
         self.flags.load(Ordering::Acquire) & FLAG_HIDDEN != 0
+    }
+
+    /// Whether the Linux compositor currently has a zero-copy DMA-BUF surface actively
+    /// imported for this slot (so the Wine/Proton hook can skip CPU pixel readback).
+    pub fn dmabuf_active(&self) -> bool {
+        self.flags.load(Ordering::Acquire) & FLAG_DMABUF_ACTIVE != 0
     }
 
     /// Target minimum frame interval in microseconds (`0`: no explicit FPS cap).
@@ -842,5 +852,17 @@ mod tests {
         assert!((s.p99_ms - 22.4).abs() < 0.15, "{s:?}");
         assert!((s.max_ms - 31.8).abs() < 0.15, "{s:?}");
         assert!((s.jitter_ms - 1.3).abs() < 0.15, "{s:?}");
+    }
+
+    #[test]
+    fn dmabuf_active_flag_round_trips() {
+        let r = block();
+        assert!(!r.dmabuf_active());
+        assert!(!r.set_flag(FLAG_DMABUF_ACTIVE, true));
+        assert!(r.dmabuf_active());
+        assert!(!r.pace_active(), "DMA-BUF capture flag does not enable pacing");
+        assert!(r.set_flag(FLAG_DMABUF_ACTIVE, true));
+        assert!(r.set_flag(FLAG_DMABUF_ACTIVE, false));
+        assert!(!r.dmabuf_active());
     }
 }
