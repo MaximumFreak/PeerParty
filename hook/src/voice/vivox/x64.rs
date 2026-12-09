@@ -328,10 +328,12 @@ impl Out {
         Out { p, owned: Vec::new() }
     }
 
-    fn response(req: usize, kind: i32) -> Out {
+    fn response(req: usize, kind: i32, owned: bool) -> Out {
         let mut o = Out::new(MSG_RESPONSE);
         o.i32(RESP_TYPE, kind).i32(RESP_RETURN_CODE, 0).i32(RESP_STATUS_CODE, 0).ptr(RESP_REQUEST, req);
-        o.owned.push(req);
+        if owned {
+            o.owned.push(req);
+        }
         o
     }
 
@@ -596,6 +598,28 @@ impl Default for State {
 }
 
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
+/// Requests allocated by PeerParty's `vx_req_*_create` hooks that haven't yet been
+/// handed to an `Out` response or freed via `destroy_req`. Only these may be passed to
+/// `HeapFree(GetProcessHeap(), ...)`: unintercepted `vx_req_*_create` exports allocate
+/// on the real Vivox DLL's own heap.
+static OWNED_REQS: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(Mutex::default);
+
+fn alloc_req(kind: i32) -> usize {
+    let p = heap_alloc(REQ_SIZE);
+    if p != 0 {
+        unsafe {
+            wr_i32(p, MSG_TYPE, MSG_REQUEST);
+            ((p + MSG_CREATE_TIME) as *mut u64).write_unaligned(now_ms());
+            wr_i32(p, REQ_TYPE, kind);
+        }
+        crate::sys::lock(&OWNED_REQS).insert(p);
+    }
+    p
+}
+
+fn take_owned_req(req: usize) -> bool {
+    req != 0 && crate::sys::lock(&OWNED_REQS).remove(&req)
+}
 
 /// The real SDK's functions, by name (for when PeerParty doesn't answer).
 static REAL: OnceLock<HashMap<String, usize>> = OnceLock::new();
@@ -809,10 +833,14 @@ unsafe extern "C" fn vx_get_message(out: *mut usize) -> i32 {
     }
 }
 
-/// Messages are freed on PeerParty's schedule (see `FREE_AFTER`), whoever asks.
+/// Messages are freed on PeerParty's schedule (see `FREE_AFTER`), whoever asks; an
+/// unissued request PeerParty allocated is freed here so it doesn't leak.
 unsafe extern "C" fn vx_destroy_message(msg: usize) -> i32 {
     if !active() {
         return unsafe { call1("vx_destroy_message", msg) };
+    }
+    if take_owned_req(msg) {
+        heap_free(msg);
     }
     E_SUCCESS
 }
@@ -820,6 +848,9 @@ unsafe extern "C" fn vx_destroy_message(msg: usize) -> i32 {
 unsafe extern "C" fn destroy_req(req: usize) -> i32 {
     if !active() {
         return unsafe { call1("destroy_req", req) };
+    }
+    if take_owned_req(req) {
+        heap_free(req);
     }
     E_SUCCESS
 }
@@ -888,16 +919,11 @@ unsafe fn create(name: &str, kind: i32, out: *mut usize) -> i32 {
     if out.is_null() {
         return E_INVALID_ARGUMENT;
     }
-    let p = heap_alloc(REQ_SIZE);
+    let p = alloc_req(kind);
     if p == 0 {
         return abi::E_INVALID_ARGUMENT;
     }
-    unsafe {
-        wr_i32(p, MSG_TYPE, MSG_REQUEST);
-        ((p + MSG_CREATE_TIME) as *mut u64).write_unaligned(now_ms());
-        wr_i32(p, REQ_TYPE, kind);
-        out.write(p);
-    }
+    unsafe { out.write(p) };
     E_SUCCESS
 }
 
@@ -949,7 +975,7 @@ fn request_name(kind: i32) -> String {
 
 impl State {
     fn handle(&mut self, lan: Option<&'static Lan>, req: usize, kind: i32) -> Vec<Out> {
-        let mut outs = vec![Out::response(req, kind)];
+        let mut outs = vec![Out::response(req, kind, take_owned_req(req))];
         match kind {
             req::CONNECTOR_CREATE => {
                 let handle = unsafe { rd_str(req, CONNECTOR_CREATE_HANDLE) };
@@ -1629,5 +1655,40 @@ mod tests {
             assert_eq!(rd_i32(e.p, PART_ADDED_CURRENT_USER), 1);
         }
         e.free();
+    }
+
+    #[test]
+    fn only_peerparty_allocated_requests_are_freed_with_responses() {
+        let mut s = State::default();
+
+        // A request PeerParty allocated transfers ownership to the response once.
+        let mine = alloc_req(req::CONNECTOR_INITIATE_SHUTDOWN);
+        assert_ne!(mine, 0);
+        let outs = s.handle(None, mine, req::CONNECTOR_INITIATE_SHUTDOWN);
+        assert_eq!(outs.len(), 1);
+        assert_eq!(unsafe { rd_ptr(outs[0].p, RESP_REQUEST) }, mine);
+        assert!(outs[0].owned.contains(&mine));
+        assert!(!take_owned_req(mine), "already transferred to Out");
+        for o in outs {
+            o.free();
+        }
+
+        // A request from an unintercepted real-DLL creator (not on the process heap)
+        // stays referenced on the response without being added to `Out::owned`.
+        let mut foreign = [0u8; REQ_SIZE];
+        let fp = foreign.as_mut_ptr() as usize;
+        let outs = s.handle(None, fp, 999);
+        assert_eq!(outs.len(), 1);
+        assert_eq!(unsafe { rd_ptr(outs[0].p, RESP_REQUEST) }, fp);
+        assert!(!outs[0].owned.contains(&fp));
+        for o in outs {
+            o.free();
+        }
+
+        // An unissued PeerParty request is freed once by `take_owned_req`.
+        let unissued = alloc_req(req::CONNECTOR_INITIATE_SHUTDOWN);
+        assert!(take_owned_req(unissued));
+        heap_free(unissued);
+        assert!(!take_owned_req(unissued));
     }
 }

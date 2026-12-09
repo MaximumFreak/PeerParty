@@ -256,19 +256,45 @@ impl Server {
         self.links.get(a) == Some(b) || self.links.get(b) == Some(a)
     }
 
+    /// Drops any bindings from `addr` (and their links) so closing a DTLS session never
+    /// leaves an allocation behind to receive plaintext traffic.
+    fn unbind_addr(&mut self, addr: SocketAddr) {
+        let before = self.bound.len();
+        self.bound.retain(|_, (a, _, _)| *a != addr);
+        if self.bound.len() != before {
+            let (bound, hosts) = (&self.bound, &self.hosts);
+            self.links.retain(|c, h| bound.contains_key(c) && hosts.contains_key(h));
+        }
+    }
+
     /// One datagram from `from`, plain or DTLS: what to send where.
     pub fn datagram(&mut self, from: SocketAddr, pkt: &[u8], now: Instant) -> Vec<(SocketAddr, Vec<u8>)> {
         let mut out = vec![];
-        let msgs = if dtls::is_dtls(pkt) {
-            if !self.tls.contains_key(&from) {
+        let from_dtls = dtls::is_dtls(pkt);
+        let msgs = if from_dtls {
+            if self.cookie_secret.is_empty() {
+                self.cookie_secret = random_bytes(32);
+            }
+            if let Some(s) = self.tls.get_mut(&from) {
+                // Any new ClientHello on an existing session must prove it came from
+                // `from` (echo our cookie) before it may replace the session; a
+                // ClientHello without a cookie gets a HelloVerifyRequest without
+                // touching the live session, and malformed ones are ignored in `s.recv`.
+                match dtls::check_hello(&self.cookie_secret, from.to_string().as_bytes(), pkt) {
+                    dtls::Hello::Verify(hvr) => return vec![(from, hvr)],
+                    dtls::Hello::Verified if !s.is_own_hello(pkt) => {
+                        log!("ugs relay: DTLS reconnect from {from}");
+                        *s = dtls::Session::new(now);
+                    }
+                    dtls::Hello::Verified if s.is_open() => return out,
+                    dtls::Hello::Verified | dtls::Hello::Other => {}
+                }
+            } else {
                 if self.tls.len() >= MAX_TLS {
                     return out;
                 }
                 // Nothing is kept for an address until it has echoed its cookie, so
                 // datagrams from made-up addresses use up nothing.
-                if self.cookie_secret.is_empty() {
-                    self.cookie_secret = random_bytes(32);
-                }
                 match dtls::check_hello(&self.cookie_secret, from.to_string().as_bytes(), pkt) {
                     dtls::Hello::Verify(hvr) => return vec![(from, hvr)],
                     dtls::Hello::Other => return out,
@@ -292,6 +318,7 @@ impl Server {
             }
             if r.closed {
                 self.tls.remove(&from);
+                self.unbind_addr(from);
             }
             out.extend(r.send.into_iter().map(|p| (from, p)));
             r.data
@@ -308,6 +335,7 @@ impl Server {
                 match self.tls.get_mut(&to) {
                     // A DTLS client still in its handshake gets nothing in the clear.
                     Some(s) => out.extend(s.seal(&p).map(|p| (to, p))),
+                    None if to == from && from_dtls => {}
                     None => out.push((to, p)),
                 }
             }
@@ -1011,6 +1039,62 @@ mod tests {
         assert!(!s.tls.contains_key(&addr(9)));
         s.expire(now + IDLE + Duration::from_secs(1));
         assert!(s.tls.is_empty());
+    }
+
+    #[test]
+    fn spoofed_client_hello_cannot_teardown_or_downgrade_dtls_session() {
+        let now = Instant::now();
+        let (host, a) = ([1u8; 16], [2u8; 16]);
+        let mut s = server(host, 4, &[a], now);
+        let mut h = dtls_bind(&mut s, 1, &host, true, now);
+        let mut ca = dtls_bind(&mut s, 2, &a, false, now);
+        let out = s.datagram(addr(2), &ca.seal(&connect(&a, &host)), now);
+        assert_eq!(ca.recv(&out[0].1).1, vec![pair(ACCEPTED, &host, &a)]);
+
+        // Unauthenticated epoch-0 ClientHello from a's address gets only a
+        // HelloVerifyRequest; the live DTLS session stays open and sealed.
+        let mut spoof = dtls::client::Client::new(&a, &key(&a), true);
+        let out = s.datagram(addr(2), &spoof.hello(), now);
+        assert_eq!(out.len(), 1);
+        assert!(s.tls.get(&addr(2)).is_some_and(|sess| sess.is_open()));
+
+        // Malformed epoch-0 ClientHello from a's address is silently ignored.
+        let m = dtls::handshake_msg(1, 0, &[0xFE, 0xFD, 1, 2, 3]);
+        let mut malformed = vec![22, 0xFE, 0xFD, 0, 0, 0, 0, 0, 0, 0, 9];
+        malformed.extend_from_slice(&(m.len() as u16).to_be_bytes());
+        malformed.extend_from_slice(&m);
+        assert!(s.datagram(addr(2), &malformed, now).is_empty());
+        assert!(s.tls.get(&addr(2)).is_some_and(|sess| sess.is_open()));
+
+        // Sealed host-to-client traffic still works after both spoofs.
+        let down = relay_msg(&host, &a, b"still sealed");
+        let out = s.datagram(addr(1), &h.seal(&down), now);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].0, addr(2));
+        assert!(dtls::is_dtls(&out[0].1));
+        assert_eq!(ca.recv(&out[0].1).1, vec![down]);
+
+        // Legitimate reconnect from the same address (echoing the cookie) succeeds.
+        let mut ca2 = dtls::client::Client::new(&a, &key(&a), true);
+        let out = s.datagram(addr(2), &ca2.hello(), now);
+        let (again, _) = ca2.recv(&out[0].1);
+        let out = s.datagram(addr(2), &again.unwrap(), now);
+        let (f3, _) = ca2.recv(&out[0].1);
+        let out = s.datagram(addr(2), &f3.unwrap(), now);
+        ca2.recv(&out[0].1);
+        assert!(ca2.open);
+        let down2 = relay_msg(&host, &a, b"after reconnect");
+        let out = s.datagram(addr(1), &h.seal(&down2), now);
+        assert_eq!(ca2.recv(&out[0].1).1, vec![down2]);
+
+        // Closing the DTLS session unbinds the client so host-to-client traffic never
+        // falls back to plaintext.
+        let _ = s.datagram(addr(2), &ca2.close_notify(), now);
+        assert!(!s.tls.contains_key(&addr(2)));
+        let after_close = relay_msg(&host, &a, b"never plaintext");
+        let out = s.datagram(addr(1), &h.seal(&after_close), now);
+        assert!(out.iter().all(|(to, _)| *to != addr(2)), "must not send plaintext to closed DTLS peer");
+        assert_eq!(h.recv(&out[0].1).1, vec![error(&host, ERR_NOT_CONNECTED)]);
     }
 
     #[test]

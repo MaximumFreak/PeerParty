@@ -36,7 +36,7 @@ use std::sync::LazyLock;
 use peerparty_core::sync::{Mutex, RwLock};
 
 use crate::log;
-use crate::sys::win::{readable, writable};
+use crate::sys::win::{executable, readable, writable};
 use crate::sys::pe::Export;
 use crate::steam::obj::{call_real, unwrap};
 use crate::sys::vtable::vmethod;
@@ -126,9 +126,9 @@ pub unsafe fn rewrite_raw(p: *mut u8, len: usize) -> usize {
 // ---- classic dispatch ----
 
 const W: usize = size_of::<usize>();
-/// Slots copied from a callback class's vtable: CCallbackBase's three, and room for a
-/// subclass's own virtuals.
-const SLOTS: usize = 16;
+/// Upper bound on slots copied from a callback subclass's vtable; copying stops earlier
+/// as soon as a slot past `CCallbackBase`'s three isn't an executable code pointer.
+const MAX_SLOTS: usize = 256;
 
 /// Original vtable -> PeerParty's copy (its slot 0).
 static COPIES: LazyLock<Mutex<HashMap<usize, usize>>> = LazyLock::new(Mutex::default);
@@ -186,12 +186,20 @@ fn copy_vtable(vtable: usize) -> Option<usize> {
     }
     let rtti = if readable(vtable - W, W) { unsafe { *((vtable - W) as *const usize) } } else { 0 };
     let mut v = vec![vtable, rtti];
-    for i in 0..SLOTS {
-        let at = vtable + i * W;
+    for i in 0..MAX_SLOTS {
+        let Some(at) = vtable.checked_add(i * W) else {
+            break;
+        };
         if !readable(at, W) {
             break;
         }
-        v.push(unsafe { *(at as *const usize) });
+        let slot = unsafe { *(at as *const usize) };
+        // Always keep CCallbackBase's three slots; stop copying subclass virtuals once
+        // the table leaves executable code pointers.
+        if i >= 3 && !executable(slot) {
+            break;
+        }
+        v.push(slot);
     }
     // MSVC puts the two Run overloads in reverse declaration order: the call result's
     // first, then the callback's (steam.rs `deliver_registered`).
@@ -652,6 +660,32 @@ mod tests {
     }
     vmethod! {
         fn test_size(_this: usize) -> i32 { 16 }
+    }
+    vmethod! {
+        fn test_extra(_this: usize) -> i32 { 42 }
+    }
+
+    #[test]
+    fn copy_vtable_preserves_subclass_slots_beyond_16() {
+        // RTTI slot (0), 3 CCallbackBase slots, 21 subclass virtual slots (24 total),
+        // then a non-executable sentinel (0) marking the end of the vtable.
+        let mut raw = vec![
+            0usize,
+            test_run_result as *const () as usize,
+            test_run as *const () as usize,
+            test_size as *const () as usize,
+        ];
+        raw.extend(std::iter::repeat_n(test_extra as *const () as usize, 21));
+        raw.push(0usize);
+        let vt = raw.as_ptr() as usize + W;
+        let copy = copy_vtable(vt).unwrap();
+        let slot23 = unsafe { *((copy + 23 * W) as *const usize) };
+        assert_eq!(slot23, test_extra as *const () as usize);
+        #[cfg(target_arch = "x86")]
+        let f: unsafe extern "thiscall" fn(usize) -> i32 = unsafe { std::mem::transmute(slot23) };
+        #[cfg(not(target_arch = "x86"))]
+        let f: unsafe extern "C" fn(usize) -> i32 = unsafe { std::mem::transmute(slot23) };
+        assert_eq!(unsafe { f(0) }, 42);
     }
 
     #[test]

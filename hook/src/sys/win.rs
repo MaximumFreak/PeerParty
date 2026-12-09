@@ -5,8 +5,8 @@ use std::ffi::CStr;
 
 use windows_sys::Win32::Foundation::HMODULE;
 use windows_sys::Win32::System::Memory::{
-    MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_READONLY,
-    PAGE_READWRITE, PAGE_WRITECOPY, VirtualQuery,
+    MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD,
+    PAGE_READONLY, PAGE_READWRITE, PAGE_WRITECOPY, VirtualQuery,
 };
 
 /// `s` as a NUL-terminated UTF-16 string.
@@ -56,6 +56,15 @@ fn can_write(protect: u32) -> bool {
     matches!(protect & 0xff, PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)
 }
 
+fn can_exec(protect: u32) -> bool {
+    matches!(protect & 0xff, PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)
+}
+
+/// Whether `p` points into executable memory.
+pub fn executable(p: usize) -> bool {
+    query(p).is_some_and(|i| can_exec(i.Protect))
+}
+
 /// Where the readable region `p` is in ends.
 pub fn readable_end(p: usize) -> Option<usize> {
     let info = query(p).filter(|i| can_read(i.Protect))?;
@@ -99,6 +108,7 @@ mod tests {
         assert!(!readable(usize::MAX - 4, 8), "a span past the end of memory");
         let code = wide as fn(&str) -> Vec<u16> as usize;
         assert!(readable(code, 16) && !writable(code, 16), "code reads, doesn't write");
+        assert!(executable(code) && !executable(p) && !executable(0));
         assert!(readable_end(p).is_some_and(|e| e >= p + v.len()));
     }
 

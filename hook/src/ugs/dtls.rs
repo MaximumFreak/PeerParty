@@ -300,6 +300,17 @@ impl Session {
         self.state == State::Open
     }
 
+    /// Whether `d` starts with a ClientHello carrying this session's `client_random`
+    /// (a replay or retransmission of the handshake that opened it).
+    pub fn is_own_hello(&self, d: &[u8]) -> bool {
+        let Some(&(CT_HANDSHAKE, _, seq, frag)) = records(d).first() else { return false };
+        if seq >> 48 != 0 {
+            return false;
+        }
+        let Some(&(HS_CLIENT_HELLO, _, body, _)) = handshake_msgs(frag).as_ref().and_then(|m| m.first()) else { return false };
+        ClientHello::parse(body).is_some_and(|h| h.random == self.client_random)
+    }
+
     /// Whether an authenticated epoch-1 record was seen before (or is too old to tell),
     /// and if not, notes it.
     fn replayed(&mut self, seq: u64) -> bool {
@@ -413,7 +424,15 @@ impl Session {
     ) -> bool {
         match (kind, self.state) {
             (HS_CLIENT_HELLO, _) if epoch == 0 => {
+                if self.state == State::Open {
+                    // Once open, a plain ClientHello could be anyone's: a real reconnect
+                    // proves its address through `check_hello` and starts a new Session.
+                    return false;
+                }
                 let Some(hello) = ClientHello::parse(body) else {
+                    if self.state != State::Hello {
+                        return false;
+                    }
                     return self.fail(r, ALERT_HANDSHAKE_FAILURE, "an unreadable ClientHello".into());
                 };
                 if self.state != State::Hello {
@@ -739,6 +758,10 @@ pub mod client {
         pub fn seal(&mut self, data: &[u8]) -> Vec<u8> {
             self.record(CT_APP, 1, data)
         }
+
+        pub fn close_notify(&mut self) -> Vec<u8> {
+            self.record(CT_ALERT, 1, &[1, 0])
+        }
     }
 }
 
@@ -963,5 +986,52 @@ mod tests {
     fn plain_relay_messages_are_not_dtls() {
         assert!(!is_dtls(&[0xDA, 0x72, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
         assert!(!is_dtls(&[22, 0xFE, 0xFD]));
+    }
+
+    #[test]
+    fn spoofed_or_malformed_client_hello_does_not_disrupt_open_session() {
+        let now = Instant::now();
+        let psk = vec![7u8; 64];
+        let id = [3u8; 16];
+        let key = psk.clone();
+        let lookup = move |i: &[u8]| (i == id).then(|| key.clone());
+        let mut s = Session::new(now);
+        let mut c = Client::new(&id, &psk, true);
+        let r = s.recv(&c.hello(), now, &lookup);
+        let (f3, _) = c.recv(&r.send[0]);
+        let r = s.recv(&f3.unwrap(), now, &lookup);
+        assert!(r.opened);
+        c.recv(&r.send[0]);
+        assert!(c.open && s.is_open());
+
+        // Malformed epoch-0 ClientHello (truncated body).
+        let mut bad_body = vec![CT_HANDSHAKE, DTLS12[0], DTLS12[1], 0, 0, 0, 0, 0, 0, 0, 5];
+        let m = handshake_msg(HS_CLIENT_HELLO, 0, &[0xFE, 0xFD, 1, 2, 3]);
+        bad_body.extend_from_slice(&(m.len() as u16).to_be_bytes());
+        bad_body.extend_from_slice(&m);
+        let r = s.recv(&bad_body, now, &lookup);
+        assert!(!r.closed && r.send.is_empty() && s.is_open());
+
+        // Valid epoch-0 ClientHello with a different random (unauthenticated spoof).
+        let mut other = Client::new(&id, &psk, true);
+        let r = s.recv(&other.hello(), now, &lookup);
+        assert!(!r.closed && r.send.is_empty() && s.is_open());
+
+        // Epoch-0 ClientHello with no supported cipher suite.
+        let mut b = DTLS12.to_vec();
+        b.extend_from_slice(&[0x55; 32]);
+        b.extend_from_slice(&[0, 0, 0, 2, 0xC0, 0x2B, 1, 0]);
+        let m = handshake_msg(HS_CLIENT_HELLO, 0, &b);
+        let mut bad_suite = vec![CT_HANDSHAKE, DTLS12[0], DTLS12[1], 0, 0, 0, 0, 0, 0, 0, 6];
+        bad_suite.extend_from_slice(&(m.len() as u16).to_be_bytes());
+        bad_suite.extend_from_slice(&m);
+        let r = s.recv(&bad_suite, now, &lookup);
+        assert!(!r.closed && r.send.is_empty() && s.is_open());
+
+        // Live session still exchanges sealed application data both ways.
+        let r = s.recv(&c.seal(b"still alive"), now, &lookup);
+        assert_eq!(r.data, vec![b"still alive".to_vec()]);
+        let down = s.seal(b"reply").unwrap();
+        assert_eq!(c.recv(&down).1, vec![b"reply".to_vec()]);
     }
 }
