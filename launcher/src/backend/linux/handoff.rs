@@ -1068,11 +1068,28 @@ fn proc_live_start_time(pid: u32) -> Option<u64> {
 }
 
 #[cfg(target_os = "linux")]
+fn fifo_has_reader(path: &Path) -> bool {
+    use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+    let Ok(meta) = fs::metadata(path) else { return false };
+    if !meta.file_type().is_fifo() {
+        return false;
+    }
+    // Opening a FIFO with O_WRONLY | O_NONBLOCK succeeds iff a live reader currently has
+    // it open, and fails immediately with ENXIO when the FIFO is stale on disk.
+    fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .is_ok()
+}
+
+#[cfg(target_os = "linux")]
 fn steam_ipc_pipe_ready() -> bool {
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
-        return true;
+    let Some(home) = super::home() else {
+        return false;
     };
-    home.join(".steam/steam.pipe").exists() || home.join(".local/share/Steam/steam.pipe").exists()
+    fifo_has_reader(&home.join(".steam/steam.pipe"))
+        || fifo_has_reader(&home.join(".local/share/Steam/steam.pipe"))
 }
 
 /// Returns true when a NUL-separated `/proc/<pid>/cmdline` belongs to Gaming Mode
@@ -1084,11 +1101,21 @@ fn cmdline_is_gamepadui(cmdline: &[u8]) -> bool {
     })
 }
 
+/// Returns true for short-lived `/usr/bin/steam` CLI wrappers (`-ifrunning`, `-shutdown`)
+/// whose `/proc/<pid>/comm` is also `"steam"` but which are not a running Desktop Steam
+/// client.
+#[cfg(any(target_os = "linux", test))]
+fn cmdline_is_transient_steam(cmdline: &[u8]) -> bool {
+    cmdline
+        .split(|&b| b == 0)
+        .any(|arg| matches!(arg, b"-ifrunning" | b"-shutdown"))
+}
+
 /// Inspects live (non-zombie) main `steam` processes on Linux and distinguishes a
 /// Desktop Steam client from a Gaming Mode (`-gamepadui`) Steam client that may still
 /// be shutting down right after `steamosctl switch-to-desktop-mode`. Lingering
-/// `steamwebhelper` children alone are ignored because `steam -ifrunning` cannot talk
-/// to them.
+/// `steamwebhelper` children and transient `-ifrunning`/`-shutdown` wrappers are ignored
+/// because `steam -ifrunning` cannot talk to them.
 #[cfg(target_os = "linux")]
 fn detect_steam_state() -> (bool, bool) {
     let mut desktop_running = false;
@@ -1111,6 +1138,9 @@ fn detect_steam_state() -> (bool, bool) {
             continue;
         }
         let cmdline = fs::read(entry.path().join("cmdline")).unwrap_or_default();
+        if cmdline_is_transient_steam(&cmdline) {
+            continue;
+        }
         if cmdline_is_gamepadui(&cmdline) {
             gamepadui_running = true;
         } else {
@@ -1118,6 +1148,60 @@ fn detect_steam_state() -> (bool, bool) {
         }
     }
     (desktop_running, gamepadui_running)
+}
+
+#[cfg(target_os = "linux")]
+fn spawn_steam_silent(steam_bin: &Path, uri: Option<&str>) -> std::io::Result<()> {
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new(steam_bin);
+    cmd.args(["-silent", "-nochatui", "-nofriendsui"]);
+    if let Some(u) = uri {
+        cmd.arg(u);
+    }
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    Ok(())
+}
+
+/// Ensures Desktop Steam is running with a live IPC pipe before falling back to direct
+/// launch for a game that requires `SteamAPI_Init`.
+#[cfg(target_os = "linux")]
+fn ensure_steam_client_ready_for_direct_launch() {
+    use std::time::{Duration, Instant};
+
+    let mut pipe_ready = steam_ipc_pipe_ready();
+    if pipe_ready {
+        return;
+    }
+    let mut spawned = false;
+    let wait = Instant::now();
+    let mut last_minimize = wait;
+    while !pipe_ready && wait.elapsed() < Duration::from_secs(15) {
+        if !spawned && !detect_steam_state().0 {
+            spawned = true;
+            if let Some(steam_bin) = find_executable("steam") {
+                handoff_log(&format!(
+                    "handoff: direct launch requires Steam; starting `{} -silent -nochatui -nofriendsui`",
+                    steam_bin.display()
+                ));
+                if let Err(e) = spawn_steam_silent(&steam_bin, None) {
+                    handoff_log(&format!("handoff: failed starting Steam for direct launch: {e}"));
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        if last_minimize.elapsed() >= Duration::from_millis(500) {
+            last_minimize = Instant::now();
+            crate::host::minimize_steam_windows();
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        pipe_ready = steam_ipc_pipe_ready();
+    }
+    handoff_log(&format!(
+        "handoff: direct-launch Steam readiness pipe_ready={pipe_ready} (waited {}ms)",
+        wait.elapsed().as_millis()
+    ));
 }
 
 /// Attempts to launch a Steam-store handoff session through Steam's Non-Steam PeerParty
@@ -1204,20 +1288,26 @@ fn try_launch_via_steam_rungameid(args: &[String], rt_dir: Option<&Path>) -> Opt
 
         if desktop_running {
             let pipe_wait = Instant::now();
-            while !steam_ipc_pipe_ready()
-                && detect_steam_state().0
-                && pipe_wait.elapsed() < Duration::from_secs(6)
-            {
+            let mut pipe_ready = steam_ipc_pipe_ready();
+            while !pipe_ready && desktop_running && pipe_wait.elapsed() < Duration::from_secs(6) {
                 std::thread::sleep(Duration::from_millis(150));
+                desktop_running = detect_steam_state().0;
+                if desktop_running {
+                    pipe_ready = steam_ipc_pipe_ready();
+                }
             }
-            desktop_running = detect_steam_state().0;
-            if desktop_running {
+            if desktop_running && pipe_ready {
                 handoff_log(&format!(
-                    "handoff: Steam already running (pipe_ready={}, waited {}ms); invoking {} -ifrunning {uri}",
-                    steam_ipc_pipe_ready(),
+                    "handoff: Steam already running (pipe_ready=true, waited {}ms); invoking {} -ifrunning {uri}",
                     pipe_wait.elapsed().as_millis(),
                     steam_bin.display()
                 ));
+            } else {
+                handoff_log(&format!(
+                    "handoff: Desktop Steam has no live IPC pipe (desktop_running={desktop_running}, pipe_ready={pipe_ready}, waited {}ms); falling back to cold start",
+                    pipe_wait.elapsed().as_millis(),
+                ));
+                desktop_running = false;
             }
         }
 
@@ -1617,6 +1707,10 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
     let exit_ok = match steam_result {
         Some(ok) => ok,
         None => {
+            #[cfg(target_os = "linux")]
+            if ticket.requires_steam_client && !steam_ipc_pipe_ready() {
+                ensure_steam_client_ready_for_direct_launch();
+            }
             let mut cmd = Command::new(&exe);
             cmd.args(&ticket.args).env("PEERPARTY_COUCH", "1");
             match cmd.status() {
@@ -1963,10 +2057,53 @@ Output: 2 DP-1
         assert!(APPLIANCE_SUPPRESSED_UNITS.contains(&"plasma-xdg-desktop-portal-kde.service"));
 
         // Gaming Mode Steam cmdline detection distinguishes `-gamepadui` / `-steamos3`
-        // teardown from a live Desktop Steam client.
+        // teardown from a live Desktop Steam client, and ignores transient CLI wrappers.
         assert!(cmdline_is_gamepadui(b"/home/deck/.local/share/Steam/ubuntu12_32/steam\0-gamepadui\0-steamos3\0"));
         assert!(cmdline_is_gamepadui(b"steam\0-tenfoot\0"));
         assert!(!cmdline_is_gamepadui(b"/home/deck/.local/share/Steam/ubuntu12_32/steam\0-silent\0-nochatui\0"));
         assert!(!cmdline_is_gamepadui(b""));
+        assert!(cmdline_is_transient_steam(b"/usr/bin/steam\0-ifrunning\0steam://rungameid/1\0"));
+        assert!(cmdline_is_transient_steam(b"/usr/bin/steam\0-shutdown\0"));
+        assert!(!cmdline_is_transient_steam(b"/home/deck/.local/share/Steam/ubuntu12_32/steam\0-silent\0"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fifo_has_reader_distinguishes_stale_fifo_from_live_ipc_pipe() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let dir = std::env::temp_dir().join(format!("peerparty-fifo-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let missing = dir.join("missing.pipe");
+        assert!(!fifo_has_reader(&missing));
+
+        let regular = dir.join("regular.pipe");
+        fs::write(&regular, b"").unwrap();
+        assert!(!fifo_has_reader(&regular));
+
+        let fifo = dir.join("steam.pipe");
+        let c_fifo = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        let rc = unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) };
+        assert_eq!(rc, 0, "mkfifo should succeed");
+
+        // Stale FIFO with no reader returns false (ENXIO on O_WRONLY | O_NONBLOCK).
+        assert!(!fifo_has_reader(&fifo));
+
+        // Open a non-blocking reader: now a live reader is attached.
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo)
+            .unwrap();
+        assert!(fifo_has_reader(&fifo));
+
+        drop(reader);
+        assert!(!fifo_has_reader(&fifo));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
