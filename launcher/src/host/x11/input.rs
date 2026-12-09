@@ -1,0 +1,182 @@
+//! X11 forwarded input queue, keysym-to-VK translation, and the non-blocking `WakePipe`.
+
+use std::ffi::c_int;
+use std::sync::Mutex;
+
+use super::ffi::KeySym;
+use super::lock;
+
+/// Queued X11 keyboard/mouse input forwarded from any monitor's compositor window to the
+/// focused game pane (click-to-focus on all setups + X11 fallback KBM routing when evdev
+/// keyboards/mice are unreadable).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForwardedInput {
+    Key { monitor: usize, vk: u8, down: bool },
+    MouseMove { monitor: usize, cx: i32, cy: i32, dx: i32, dy: i32 },
+    MouseButton { monitor: usize, cx: i32, cy: i32, bit: u32, down: bool },
+    MouseWheel { monitor: usize, cx: i32, cy: i32, delta: i32 },
+    ReleaseAll,
+}
+
+static FORWARDED: Mutex<Vec<ForwardedInput>> = Mutex::new(Vec::new());
+
+pub(in crate::host) fn push_forwarded(ev: ForwardedInput) {
+    let mut q = lock(&FORWARDED);
+    if let ForwardedInput::MouseMove { monitor, cx, cy, dx, dy } = ev
+        && let Some(ForwardedInput::MouseMove {
+            monitor: pm,
+            cx: pcx,
+            cy: pcy,
+            dx: pdx,
+            dy: pdy,
+        }) = q.last_mut()
+        && *pm == monitor
+    {
+        *pcx = cx;
+        *pcy = cy;
+        *pdx = pdx.saturating_add(dx);
+        *pdy = pdy.saturating_add(dy);
+        return;
+    }
+    if q.len() < 1024 {
+        q.push(ev);
+    }
+}
+
+/// Drains queued X11 game input events across all monitor compositor windows.
+pub fn drain_input() -> Vec<ForwardedInput> {
+    std::mem::take(&mut *lock(&FORWARDED))
+}
+
+/// Discards queued X11 game input events belonging to `mon` (or all monitors when `None`),
+/// preserving unblocked monitors' queued fallback input while UI capture is active elsewhere.
+pub fn discard_input_for_monitor(mon: Option<usize>) {
+    let mut q = lock(&FORWARDED);
+    match mon {
+        None => q.clear(),
+        Some(target) => q.retain(|ev| match *ev {
+            ForwardedInput::Key { monitor, .. }
+            | ForwardedInput::MouseMove { monitor, .. }
+            | ForwardedInput::MouseButton { monitor, .. }
+            | ForwardedInput::MouseWheel { monitor, .. } => monitor != target,
+            ForwardedInput::ReleaseAll => true,
+        }),
+    }
+}
+
+/// Translates an X11 keysym to a Windows Virtual-Key code (`VK_*`) understood by `host/mod.rs`,
+/// `layout_studio.rs`, and `InputBlock` SHM.
+pub(super) fn keysym_to_vk(sym: KeySym) -> Option<u32> {
+    let s = sym as u32;
+    Some(match s {
+        0xFF1B => 0x1B, // Escape
+        0xFF09 | 0xFE20 => 0x09, // Tab / ISO_Left_Tab (Shift+Tab)
+        0xFF08 => 0x08, // BackSpace
+        0xFF0D | 0xFF8D => 0x0D, // Return / KP_Enter
+        0x0020 => 0x20, // Space
+        0xFF63 => 0x2D, // Insert
+        0xFFFF => 0x2E, // Delete
+        0xFF50 => 0x24, // Home
+        0xFF57 => 0x23, // End
+        0xFF51 => 0x25, // Left
+        0xFF52 => 0x26, // Up
+        0xFF53 => 0x27, // Right
+        0xFF54 => 0x28, // Down
+        0xFF55 => 0x21, // Page_Up
+        0xFF56 => 0x22, // Page_Down
+        0xFFE1 => 0xA0, // Shift_L
+        0xFFE2 => 0xA1, // Shift_R
+        0xFFE3 => 0xA2, // Control_L
+        0xFFE4 => 0xA3, // Control_R
+        0xFFE9 => 0xA4, // Alt_L
+        0xFFEA => 0xA5, // Alt_R
+        0xFFEB => 0x5B, // Super_L
+        0xFFEC => 0x5C, // Super_R
+        0xFFE5 => 0x14, // Caps_Lock
+        0xFF7F => 0x90, // Num_Lock
+        0xFF14 => 0x91, // Scroll_Lock
+        0xFF13 => 0x13, // Pause
+        0xFFBE..=0xFFC9 => 0x70 + (s - 0xFFBE), // F1..F12
+        0x0030..=0x0039 => s, // '0'..'9'
+        0x0021 => 0x31, // '!' -> '1'
+        0x0040 => 0x32, // '@' -> '2'
+        0x0023 => 0x33, // '#' -> '3'
+        0x0024 => 0x34, // '$' -> '4'
+        0x0025 => 0x35, // '%' -> '5'
+        0x005E => 0x36, // '^' -> '6'
+        0x0026 => 0x37, // '&' -> '7'
+        0x002A => 0x38, // '*' -> '8'
+        0x0028 => 0x39, // '(' -> '9'
+        0x0029 => 0x30, // ')' -> '0'
+        0xFFB0..=0xFFB9 => 0x60 + (s - 0xFFB0), // KP_0..KP_9
+        0xFFAA => 0x6A, // KP_Multiply
+        0xFFAB => 0x6B, // KP_Add
+        0xFFAD => 0x6D, // KP_Subtract
+        0xFFAE => 0x6E, // KP_Decimal
+        0xFFAF => 0x6F, // KP_Divide
+        0x0041..=0x005A => s, // 'A'..'Z'
+        0x0061..=0x007A => s - 0x20, // 'a'..'z' -> 'A'..'Z'
+        0x002C | 0x003C => 0xBC, // ',' / '<' (VK_OEM_COMMA)
+        0x002D | 0x005F => 0xBD, // '-' / '_' (VK_OEM_MINUS)
+        0x002E | 0x003E => 0xBE, // '.' / '>' (VK_OEM_PERIOD)
+        0x002F | 0x003F => 0xBF, // '/' / '?' (VK_OEM_2)
+        0x003B | 0x003A => 0xBA, // ';' / ':' (VK_OEM_1)
+        0x003D | 0x002B => 0xBB, // '=' / '+' (VK_OEM_PLUS)
+        0x0027 | 0x0022 => 0xDE, // '\'' / '"' (VK_OEM_7)
+        0x005B | 0x007B => 0xDB, // '[' / '{'
+        0x005D | 0x007D => 0xDD, // ']' / '}'
+        0x005C | 0x007C => 0xDC, // '\\' / '|' (VK_OEM_5)
+        0x0060 | 0x007E => 0xC0, // '`' / '~' (VK_OEM_3)
+        _ => return None,
+    })
+}
+
+/// Non-blocking self-pipe so the host thread wakes the X11/Wayland/Vulkan compositor thread
+/// immediately via `poll()` without 500 Hz busy-sleeping.
+pub(in crate::host) struct WakePipe {
+    pub(in crate::host) read_fd: c_int,
+    write_fd: c_int,
+}
+
+impl WakePipe {
+    pub(super) fn new() -> Option<WakePipe> {
+        let mut fds = [-1 as c_int; 2];
+        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+            return None;
+        }
+        for &fd in &fds {
+            unsafe {
+                let fl = libc::fcntl(fd, libc::F_GETFL);
+                if fl >= 0 {
+                    let _ = libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
+                }
+                let fdfl = libc::fcntl(fd, libc::F_GETFD);
+                if fdfl >= 0 {
+                    let _ = libc::fcntl(fd, libc::F_SETFD, fdfl | libc::FD_CLOEXEC);
+                }
+            }
+        }
+        Some(WakePipe { read_fd: fds[0], write_fd: fds[1] })
+    }
+
+    pub(super) fn wake(&self) {
+        let b: u8 = 1;
+        unsafe {
+            let _ = libc::write(self.write_fd, (&b as *const u8).cast(), 1);
+        }
+    }
+
+    pub(in crate::host) fn drain(&self) {
+        let mut buf = [0u8; 64];
+        while unsafe { libc::read(self.read_fd, buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
+    }
+}
+
+impl Drop for WakePipe {
+    fn drop(&mut self) {
+        unsafe {
+            libc::close(self.read_fd);
+            libc::close(self.write_fd);
+        }
+    }
+}

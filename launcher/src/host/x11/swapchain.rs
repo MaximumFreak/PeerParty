@@ -1,0 +1,251 @@
+//! Vulkan swapchain creation, teardown, present mode selection, and fractional VSync pacing.
+
+use std::time::Duration;
+
+use crate::host::vkblit::{Blitter, FRAMES};
+
+/// The swap chain and what goes with it.
+pub(in crate::host) struct Swap {
+    pub(in crate::host) swap: u64,
+    pub(in crate::host) images: Vec<u64>,
+    /// Per image: the semaphore the present waits on.
+    pub(in crate::host) rendered: Vec<u64>,
+    /// Per frame-in-flight slot: the semaphore signalled by `vkAcquireNextImageKHR`.
+    pub(in crate::host) acquired: [u64; FRAMES],
+    pub(in crate::host) format: u32,
+    pub(in crate::host) present_mode: u32,
+    pub(in crate::host) can_render_target: bool,
+    pub(in crate::host) size: (u32, u32),
+}
+
+pub(in crate::host) struct SwapFns {
+    pub(in crate::host) caps: unsafe extern "system" fn(usize, u64, *mut [u32; 13]) -> i32,
+    pub(in crate::host) formats: unsafe extern "system" fn(usize, u64, *mut u32, *mut [u32; 2]) -> i32,
+    pub(in crate::host) present_modes: Option<unsafe extern "system" fn(usize, u64, *mut u32, *mut u32) -> i32>,
+    pub(in crate::host) create: unsafe extern "system" fn(usize, *const SwapchainInfo, usize, *mut u64) -> i32,
+    pub(in crate::host) destroy: unsafe extern "system" fn(usize, u64, usize),
+    pub(in crate::host) images: unsafe extern "system" fn(usize, u64, *mut u32, *mut u64) -> i32,
+    pub(in crate::host) acquire: unsafe extern "system" fn(usize, u64, u64, u64, u64, *mut u32) -> i32,
+    pub(in crate::host) present: unsafe extern "system" fn(usize, *const PresentInfo) -> i32,
+    pub(in crate::host) destroy_surface: unsafe extern "system" fn(usize, u64, usize),
+}
+
+#[repr(C)]
+pub(in crate::host) struct SwapchainInfo {
+    s_type: u32,
+    next: usize,
+    flags: u32,
+    surface: u64,
+    min_images: u32,
+    format: u32,
+    color_space: u32,
+    width: u32,
+    height: u32,
+    layers: u32,
+    usage: u32,
+    sharing: u32,
+    family_count: u32,
+    families: usize,
+    transform: u32,
+    alpha: u32,
+    mode: u32,
+    clipped: u32,
+    old: u64,
+}
+
+#[repr(C)]
+pub(in crate::host) struct PresentInfo {
+    pub(in crate::host) s_type: u32,
+    pub(in crate::host) next: usize,
+    pub(in crate::host) wait_count: u32,
+    pub(in crate::host) waits: *const u64,
+    pub(in crate::host) swap_count: u32,
+    pub(in crate::host) swaps: *const u64,
+    pub(in crate::host) indices: *const u32,
+    pub(in crate::host) results: *mut i32,
+}
+
+pub(in crate::host) const OUT_OF_DATE: i32 = -1_000_001_004;
+pub(in crate::host) const SUBOPTIMAL: i32 = 1_000_001_003;
+pub(super) const VK_PRESENT_MODE_IMMEDIATE_KHR: u32 = 0;
+pub(in crate::host) const VK_PRESENT_MODE_MAILBOX_KHR: u32 = 1;
+pub(super) const VK_PRESENT_MODE_FIFO_KHR: u32 = 2;
+
+/// Picks the best supported `VkPresentModeKHR` for `sync_interval`:
+/// Human-readable Vulkan swapchain present mode name for diagnostic logs.
+pub(in crate::host) fn present_mode_name(mode: u32) -> &'static str {
+    match mode {
+        VK_PRESENT_MODE_IMMEDIATE_KHR => "IMMEDIATE",
+        VK_PRESENT_MODE_MAILBOX_KHR => "MAILBOX",
+        VK_PRESENT_MODE_FIFO_KHR => "FIFO",
+        3 => "FIFO_RELAXED",
+        _ => "OTHER",
+    }
+}
+
+/// Chooses the Vulkan swapchain present mode for `sync_interval`:
+/// - `0` prefers `IMMEDIATE` (unsynced / tearing) -> `MAILBOX` -> `FIFO`;
+/// - `>= 1` with `prefer_mailbox_vsync` (native Wayland) always prefers `MAILBOX`
+///   (tear-free VSync with zero stale-frame FIFO backlog and no KWin/Mesa `wl_surface.frame`
+///   `vkQueuePresentKHR` deadlocks when focus or Unified Shell moves to another monitor) -> `FIFO`;
+/// - X11 uses `FIFO` for `>= 1`.
+pub(super) fn choose_present_mode_for(sync_interval: u8, supported: &[u32], prefer_mailbox_vsync: bool) -> u32 {
+    if sync_interval == 0 {
+        if supported.contains(&VK_PRESENT_MODE_IMMEDIATE_KHR) {
+            return VK_PRESENT_MODE_IMMEDIATE_KHR;
+        }
+        if supported.contains(&VK_PRESENT_MODE_MAILBOX_KHR) {
+            return VK_PRESENT_MODE_MAILBOX_KHR;
+        }
+    } else if prefer_mailbox_vsync && supported.contains(&VK_PRESENT_MODE_MAILBOX_KHR) {
+        return VK_PRESENT_MODE_MAILBOX_KHR;
+    }
+    VK_PRESENT_MODE_FIFO_KHR
+}
+
+#[cfg(test)]
+pub(super) fn choose_present_mode(sync_interval: u8, supported: &[u32]) -> u32 {
+    choose_present_mode_for(sync_interval, supported, false)
+}
+
+/// Minimum spacing before submitting the next present when a fractional VSync divisor
+/// (`2` = 1/2, `3` = 1/3, `4` = 1/4) is active:
+/// - `mailbox == false` (`FIFO`): targets `(n - 0.5) / hz` so `VK_PRESENT_MODE_FIFO_KHR`
+///   snaps cleanly onto the `n`-th vblank without slipping to `n + 1`.
+/// - `mailbox == true` (native Wayland `MAILBOX`): targets `n / hz` directly since
+///   `MAILBOX` never blocks on `wl_surface.frame` and latches the latest buffer at vblank.
+pub(in crate::host) fn vsync_divisor_interval_for(sync_interval: u8, refresh_hz: u32, mailbox: bool) -> Option<Duration> {
+    if sync_interval <= 1 {
+        return None;
+    }
+    let hz = u64::from(refresh_hz.clamp(30, 480));
+    let div = u64::from(sync_interval.min(4));
+    let micros = if mailbox {
+        (div * 1_000_000) / hz
+    } else {
+        let half_vblanks = div * 2 - 1;
+        (half_vblanks * 1_000_000) / (2 * hz)
+    };
+    Some(Duration::from_micros(micros))
+}
+
+/// FIFO-mode fractional VSync divisor spacing (used by the X11 compositor path).
+pub(super) fn vsync_divisor_interval(sync_interval: u8, refresh_hz: u32) -> Option<Duration> {
+    vsync_divisor_interval_for(sync_interval, refresh_hz, false)
+}
+
+/// A swap chain for `surface` at `size` (the surface's own size where it says), after
+/// `old` (whose objects go). Uses `FIFO` for VSync (X11/XWayland path).
+pub(super) fn make_swap(b: &mut Blitter, f: &SwapFns, surface: u64, size: (u32, u32), sync_interval: u8, old: Option<Swap>) -> Option<Swap> {
+    make_swap_for(b, f, surface, size, sync_interval, old, false)
+}
+
+/// Swap chain constructor allowing native Wayland to prefer `MAILBOX` over `FIFO` for all
+/// VSync intervals (`>= 1`) so saturated GPUs never accumulate a stale-frame FIFO backlog
+/// or deadlock inside KWin/Mesa `wl_surface.frame` present waits.
+pub(in crate::host) fn make_swap_for(
+    b: &mut Blitter,
+    f: &SwapFns,
+    surface: u64,
+    size: (u32, u32),
+    sync_interval: u8,
+    old: Option<Swap>,
+    prefer_mailbox_vsync: bool,
+) -> Option<Swap> {
+    let mut caps = [0u32; 13];
+    unsafe { (f.caps)(b.phys, surface, &mut caps) };
+    let can_render_target = (caps[12] & 0x10 != 0) && b.has_gpu_compositor();
+    let can_transfer_dst = caps[12] & 0x2 != 0;
+    if !can_render_target && !can_transfer_dst {
+        eprintln!("peerparty: session: the window's swap chain supports neither render target nor transfer");
+        return None;
+    }
+    let mut n = 0u32;
+    unsafe { (f.formats)(b.phys, surface, &mut n, std::ptr::null_mut()) };
+    let mut formats = vec![[0u32; 2]; n as usize];
+    unsafe { (f.formats)(b.phys, surface, &mut n, formats.as_mut_ptr()) };
+    // BGRA or RGBA, UNORM, sRGB-encoded.
+    let format = formats.iter().take(n as usize).find(|f| f[0] == 44 && f[1] == 0).or_else(|| formats.iter().find(|f| f[0] == 37 && f[1] == 0)).copied()?;
+    let extent = if caps[2] != u32::MAX { (caps[2], caps[3]) } else { (size.0.clamp(caps[4], caps[6].max(1)), size.1.clamp(caps[5], caps[7].max(1))) };
+    if extent.0 == 0 || extent.1 == 0 {
+        return None;
+    }
+    let alpha = if caps[11] & 1 != 0 { 1 } else { caps[11] & caps[11].wrapping_neg() };
+    let need_query = sync_interval == 0 || prefer_mailbox_vsync;
+    let mode = if need_query
+        && let Some(get_modes) = f.present_modes
+    {
+        let mut mc = 0u32;
+        unsafe { get_modes(b.phys, surface, &mut mc, std::ptr::null_mut()) };
+        let mut modes = vec![0u32; mc as usize];
+        if mc > 0 {
+            unsafe { get_modes(b.phys, surface, &mut mc, modes.as_mut_ptr()) };
+            modes.truncate(mc as usize);
+        }
+        choose_present_mode_for(sync_interval, &modes, prefer_mailbox_vsync)
+    } else {
+        VK_PRESENT_MODE_FIFO_KHR
+    };
+    let mut min_images = if mode == VK_PRESENT_MODE_MAILBOX_KHR {
+        caps[0].max(3)
+    } else {
+        caps[0].max(2)
+    };
+    if caps[1] != 0 {
+        min_images = min_images.min(caps[1]);
+    }
+    let usage = (if can_render_target { 0x10 } else { 0 }) | (if can_transfer_dst { 0x2 } else { 0 });
+    let old_swap = old.as_ref().map_or(0, |o| o.swap);
+    let info = SwapchainInfo {
+        s_type: 1000001000,
+        next: 0,
+        flags: 0,
+        surface,
+        min_images,
+        format: format[0],
+        color_space: format[1],
+        width: extent.0,
+        height: extent.1,
+        layers: 1,
+        usage,
+        sharing: 0,
+        family_count: 0,
+        families: 0,
+        transform: caps[10],
+        alpha,
+        mode,
+        clipped: 1,
+        old: old_swap,
+    };
+    let mut swap = 0u64;
+    let made = unsafe { (f.create)(b.dev, &info, 0, &mut swap) } == 0;
+    if let Some(o) = old {
+        drop_swap(b, f, o);
+    }
+    if !made {
+        return None;
+    }
+    let mut count = 0u32;
+    unsafe { (f.images)(b.dev, swap, &mut count, std::ptr::null_mut()) };
+    let mut images = vec![0u64; count as usize];
+    unsafe { (f.images)(b.dev, swap, &mut count, images.as_mut_ptr()) };
+    let sem = || {
+        let mut s = 0u64;
+        unsafe { (b.fx.create_semaphore)(b.dev, &[9, 0, 0], 0, &mut s) };
+        s
+    };
+    let rendered = images.iter().map(|_| sem()).collect();
+    let acquired = [sem(), sem()];
+    Some(Swap { swap, images, rendered, acquired, format: format[0], present_mode: mode, can_render_target, size: extent })
+}
+
+pub(in crate::host) fn drop_swap(b: &mut Blitter, f: &SwapFns, s: Swap) {
+    unsafe { (b.fx.device_idle)(b.dev) };
+    b.clear_targets();
+    unsafe {
+        for sem in s.rendered.into_iter().chain(s.acquired) {
+            (b.fx.destroy_semaphore)(b.dev, sem, 0);
+        }
+        (f.destroy)(b.dev, s.swap, 0);
+    }
+}
