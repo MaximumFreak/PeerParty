@@ -138,6 +138,15 @@ pub(super) fn settle(answers: &[(PeerId, JoinResult, crate::lobby::Claim, bool)]
     Settled::Take(best)
 }
 
+/// The lobby secret a member may receive in `Msg::State`: only when host migration is on,
+/// and only for trusted (LAN/room) members or the member explicitly named as the new owner.
+pub(super) fn secret_for_member(lobby: &Lobby, member: PeerId, stranger: bool, secret: Option<[u8; 32]>) -> [u8; 32] {
+    match secret {
+        Some(s) if lobby.host_migration && (member == lobby.owner || !stranger) => s,
+        _ => [0; 32],
+    }
+}
+
 impl Lan {
     // ---- lobbies ----
 
@@ -526,17 +535,26 @@ impl State {
         self.join_secrets.insert(id.into(), secret.into());
     }
 
-    /// The owner's snapshot to every other member.
-    /// The lobby's snapshot to its members, with its secret (see `crate::lobby::Claim`).
+    /// The lobby's snapshot to its members, with its secret only when host migration is
+    /// on and only to trusted members or the new owner (see `crate::lobby::Claim`).
     pub(super) fn broadcast(&mut self, lobby: &Lobby) {
         let secret = self.lobbies.get(&lobby.id).and_then(|h| h.secret);
         self.broadcast_with(lobby, secret);
     }
 
     pub(super) fn broadcast_with(&mut self, lobby: &Lobby, secret: Option<[u8; 32]>) {
-        let msg = Msg::State { lobby: lobby.clone(), secret: secret.unwrap_or([0; 32]) };
+        let plain = Msg::State { lobby: lobby.clone(), secret: [0; 32] };
+        let with_secret = secret
+            .filter(|s| lobby.host_migration && *s != [0; 32])
+            .map(|s| Msg::State { lobby: lobby.clone(), secret: s });
         for m in &lobby.members {
-            self.send_to(m.id, &msg);
+            let stranger = self.peers.get(&m.id).is_none_or(|p| p.stranger);
+            let msg = if secret_for_member(lobby, m.id, stranger, secret) != [0; 32] {
+                with_secret.as_ref().unwrap_or(&plain)
+            } else {
+                &plain
+            };
+            self.send_to(m.id, msg);
         }
     }
 

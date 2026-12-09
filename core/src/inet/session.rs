@@ -571,16 +571,26 @@ pub(super) fn on_packet(sh: &Arc<Shared>, ss: &mut HashMap<SocketAddr, Session>,
             if d.len() < CONFIRM_AD + 16 || d[HEAD..HEAD + 8] != cx.room_id {
                 return acts;
             }
-            let Some(s) = ss.get_mut(&from) else { return acts };
+            let Some(s) = ss.get(&from) else { return acts };
             let sender: [u8; 48] = d[HEAD + 8..HEAD + 56].try_into().unwrap();
             if d[HEAD + 56..CONFIRM_AD] != s.eph.blob[..] || s.confirmed {
                 return acts;
             }
-            if s.peer != Some(sender) && !s.set_peer(&cx, sender) {
-                return acts;
-            }
-            let Some(plain) = s.keys.as_ref().and_then(|k| k.open(crypto::CONFIRM_COUNTER, &d[..CONFIRM_AD], &d[CONFIRM_AD..])) else {
-                return acts;
+            // Verify the AEAD tag before committing `s.peer` / `s.keys` so a forged
+            // CONFIRM cannot poison a half-open session or block stale-punch eviction.
+            let (plain, derived) = if s.peer == Some(sender) {
+                let Some(plain) = s.keys.as_ref().and_then(|k| k.open(crypto::CONFIRM_COUNTER, &d[..CONFIRM_AD], &d[CONFIRM_AD..])) else {
+                    return acts;
+                };
+                (plain, None)
+            } else {
+                let Some(k) = Keys::derive(cx.psk, &s.eph, &sender) else {
+                    return acts;
+                };
+                let Some(plain) = k.open(crypto::CONFIRM_COUNTER, &d[..CONFIRM_AD], &d[CONFIRM_AD..]) else {
+                    return acts;
+                };
+                (plain, Some(k))
             };
             // The body is signed with the player's own key, over both sides' fresh
             // keys, so it can't be replayed or moved to another session.
@@ -686,6 +696,10 @@ pub(super) fn on_packet(sh: &Arc<Shared>, ss: &mut HashMap<SocketAddr, Session>,
                 acts.push(Act::Ended(old, true));
             }
             let s = ss.get_mut(&from).unwrap();
+            if let Some(k) = derived {
+                s.peer = Some(sender);
+                s.keys = Some(k);
+            }
             s.confirmed = true;
             s.last_rx = now;
             // Only now, with the handshake finished: an init alone proves nothing (a
@@ -961,4 +975,113 @@ pub(super) fn tick_sessions(sh: &Arc<Shared>, ss: &mut HashMap<SocketAddr, Sessi
         acts.push(Act::Ended(addr, was_up));
     }
     acts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct DummyHost(PeerId);
+
+    impl Host for DummyHost {
+        fn me(&self) -> PeerId { self.0 }
+        fn name(&self) -> String { "me".into() }
+        fn game(&self) -> String { "test:g".into() }
+        fn knows(&self, _: PeerId) -> bool { false }
+        fn mesh_port(&self) -> u16 { 0 }
+        fn dial_local(&self, _: u16, _: PeerId) {}
+        fn tunnel_up(&self, _: SocketAddr, _: Tunnel) {}
+        fn tunnel_down(&self, _: SocketAddr, _: bool) {}
+        fn tunnel_closed(&self, _: SocketAddr) {}
+        fn log(&self, _: &str) {}
+    }
+
+    fn test_shared(now: Instant) -> Arc<Shared> {
+        let cfg = Config::new(RoomCode::generate());
+        let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let local_port = sock.local_addr().unwrap().port();
+        let me_id = PeerId::random();
+        Arc::new(Shared {
+            _own: Vec::new(),
+            room_id: cfg.room.room_id(),
+            init_key: cfg.room.init_key(),
+            psk: cfg.room.psk(),
+            disc: Mutex::new(Disc {
+                dht: None,
+                next_lookup: now,
+                started: now,
+                stun_servers: Vec::new(),
+                stun_tx: HashMap::new(),
+                stun_mapped: HashMap::new(),
+                next_stun: now,
+                cands: HashMap::new(),
+                statics: Vec::new(),
+                selves: HashSet::new(),
+                banned: HashMap::new(),
+                given_up: HashMap::new(),
+                next_resolve: now,
+                next_save: now + Duration::from_secs(60),
+            }),
+            cfg,
+            host: Arc::new(DummyHost(me_id)),
+            sock,
+            sock6: None,
+            own6: Mutex::new((None, Vec::new())),
+            local_port,
+            me: PeerInfo { id: me_id, game: "test:g".into(), name: "me".into() },
+            stop: AtomicBool::new(false),
+            sessions: Mutex::new(HashMap::new()),
+            drained: Condvar::new(),
+            workers: Arc::new(Workers::default()),
+            naps: Naps::default(),
+            ended: Mutex::new(Vec::new()),
+            next_gen: Mutex::new(0),
+            pubs: None,
+            limit: Mutex::new(public::RateLimit::new(PUBLIC_INIT_BURST, PUBLIC_INIT_RATE)),
+            max_sessions: MAX_SESSIONS,
+            blocked_addrs: Mutex::new(HashMap::new()),
+            cooldown: Mutex::new(HashMap::new()),
+            recent_blocks: Mutex::new(Vec::new()),
+            mapping: Mutex::new(None),
+            map_note: Mutex::new(None),
+            stop_mapping: AtomicBool::new(false),
+            full_logged: Mutex::new(HashSet::new()),
+            room_sig: Some(RoomSig { key: Arc::new(public::IdentityKey::generate()) }),
+            cookie_key: crypto::random_array(),
+            cookie_t0: now,
+            cookies: Mutex::new(public::RateLimit::new(COOKIE_BURST, COOKIE_RATE)),
+        })
+    }
+
+    #[test]
+    fn forged_confirm_does_not_mutate_peer_or_keys() {
+        let now = Instant::now();
+        let sh = test_shared(now);
+        let from: SocketAddr = "127.0.0.1:45678".parse().unwrap();
+        let mut ss = HashMap::new();
+        ss.insert(from, Session::new(from, 1, now, false, Mode::Room));
+        let our_blob = ss[&from].eph.blob;
+
+        let attacker = Ephemeral::new();
+        let mut forged = head(T_CONFIRM).to_vec();
+        forged.extend_from_slice(&sh.room_id);
+        forged.extend_from_slice(&attacker.blob);
+        forged.extend_from_slice(&our_blob);
+        forged.extend_from_slice(&[0xAA; 32]);
+
+        let acts = on_packet(&sh, &mut ss, from, &forged, now);
+        assert!(acts.is_empty());
+        assert!(ss[&from].peer.is_none(), "forged CONFIRM must not set s.peer");
+        assert!(ss[&from].keys.is_none(), "forged CONFIRM must not set s.keys");
+        assert!(!ss[&from].confirmed);
+
+        // Even when a session already has a peer blob, a forged CONFIRM with another
+        // sender blob must not overwrite it.
+        let real = Ephemeral::new();
+        assert!(ss.get_mut(&from).unwrap().set_peer(&sh.cx(), real.blob));
+        let acts = on_packet(&sh, &mut ss, from, &forged, now);
+        assert!(acts.is_empty());
+        assert_eq!(ss[&from].peer, Some(real.blob), "forged CONFIRM must not overwrite s.peer");
+        assert!(!ss[&from].confirmed);
+    }
 }

@@ -367,9 +367,24 @@ fn from_gateway(found: Vec<(Ipv4Addr, String)>, gateway: Option<Ipv4Addr>) -> Ve
     }
 }
 
+fn take_ssdp_reply(out: &mut Vec<(Ipv4Addr, String)>, ip: Ipv4Addr, text: &str, gateway: Option<Ipv4Addr>) -> bool {
+    if !is_lan(ip) || !gateway.is_none_or(|g| g == ip) || !text.starts_with("HTTP/1.") {
+        return false;
+    }
+    if let Some(loc) = header(text, "location")
+        && parse_url(loc).is_some_and(|(h, _)| h.ip() == IpAddr::V4(ip))
+        && !out.iter().any(|(_, l)| l == loc)
+        && out.len() < 4
+    {
+        out.push((ip, loc.to_string()));
+        return true;
+    }
+    false
+}
+
 /// Gateways answering an SSDP search on the LAN: (address, description URL). With the
-/// default `gateway` known, only its answer cuts the wait short: a printer answering
-/// first mustn't end the search before the router (MX lets it wait up to 2 s).
+/// default `gateway` known, only its answers are kept: other LAN devices answering
+/// first mustn't fill the cap or end the search before the router (MX lets it wait up to 2 s).
 pub fn ssdp_search(lan: Ipv4Addr, gateway: Option<Ipv4Addr>, wait: Duration) -> Vec<(Ipv4Addr, String)> {
     let Ok(sock) = UdpSocket::bind((lan, 0)) else { return Vec::new() };
     let _ = sock.set_multicast_ttl_v4(2);
@@ -396,19 +411,9 @@ pub fn ssdp_search(lan: Ipv4Addr, gateway: Option<Ipv4Addr>, wait: Duration) -> 
         };
         let IpAddr::V4(ip) = from.ip() else { continue };
         let text = String::from_utf8_lossy(&buf[..n]);
-        if !is_lan(ip) || !text.starts_with("HTTP/1.") {
-            continue;
-        }
-        if let Some(loc) = header(&text, "location")
-            && parse_url(loc).is_some_and(|(h, _)| h.ip() == IpAddr::V4(ip))
-            && !out.iter().any(|(_, l)| l == loc)
-            && out.len() < 4
-        {
-            out.push((ip, loc.to_string()));
+        if take_ssdp_reply(&mut out, ip, &text, gateway) {
             // The first answer is usually all there is: don't wait out the rest.
-            if gateway.is_none_or(|g| g == ip) {
-                until = until.min(Instant::now() + Duration::from_millis(300));
-            }
+            until = until.min(Instant::now() + Duration::from_millis(300));
         }
     }
     out
@@ -904,6 +909,29 @@ mod tests {
         let kept = from_gateway(answers.clone(), Some(Ipv4Addr::new(192, 168, 1, 1)));
         assert_eq!(kept, vec![answers[1].clone()]);
         assert_eq!(from_gateway(answers.clone(), None), answers);
+    }
+
+    #[test]
+    fn ssdp_filters_non_gateway_replies_before_the_cap() {
+        let gw = Ipv4Addr::new(192, 168, 1, 1);
+        let reply = |ip: Ipv4Addr| format!("HTTP/1.1 200 OK\r\nLOCATION: http://{ip}:1900/igd.xml\r\n\r\n");
+        let mut out = Vec::new();
+        for host in 10..16u8 {
+            let other = Ipv4Addr::new(192, 168, 1, host);
+            assert!(!take_ssdp_reply(&mut out, other, &reply(other), Some(gw)));
+        }
+        assert!(out.is_empty(), "non-gateway replies must not fill the cap");
+        assert!(take_ssdp_reply(&mut out, gw, &reply(gw), Some(gw)));
+        assert_eq!(out, vec![(gw, "http://192.168.1.1:1900/igd.xml".to_string())]);
+
+        // Without a known gateway, up to 4 distinct LAN replies are kept.
+        let mut any = Vec::new();
+        for host in 10..16u8 {
+            let ip = Ipv4Addr::new(192, 168, 1, host);
+            let added = take_ssdp_reply(&mut any, ip, &reply(ip), None);
+            assert_eq!(added, host < 14);
+        }
+        assert_eq!(any.len(), 4);
     }
 
     #[test]
