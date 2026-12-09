@@ -4,12 +4,17 @@
 //! launcher and core prefer recovering state over cascading `PoisonError` panics. Every
 //! lock acquisition here unwraps poisoned guards via `into_inner()`, eliminating
 //! `.lock().unwrap()` and `.unwrap_or_else(|e| e.into_inner())` boilerplate.
+//!
+//! [`traced`] holds a named mutex that also reports who holds it when a wait is long or a deadlock.
 
 use std::fmt;
 use std::sync::TryLockError;
 use std::time::Duration;
 
 pub use std::sync::{MutexGuard, RwLockReadGuard, RwLockWriteGuard, WaitTimeoutResult};
+
+pub mod traced;
+pub use traced::set_reporter;
 
 /// A mutual exclusion primitive that never poisons.
 pub struct Mutex<T: ?Sized>(std::sync::Mutex<T>);

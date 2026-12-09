@@ -74,6 +74,9 @@ pub extern "system" fn DllMain(
         // LoadLibrary of the hook runs on the game's main thread, under the
         // loader lock, before the entry point. Keep going even if init panics
         // so a bug here doesn't fail the load with an empty error.
+        // Before any lock of core's traced mutexes is taken: what a wait on one finds goes to the log
+        // (`deadlock: ...` for a cycle or a lock held twice, `lock: ...` for a gone holder or a long wait).
+        peerparty_core::sync::set_reporter(|text| log!("{text}"));
         let _ = std::panic::catch_unwind(AssertUnwindSafe(|| watch::init(module)));
         loaded();
     }

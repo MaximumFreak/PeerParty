@@ -536,7 +536,7 @@ impl Lan {
             }
             let arrived = s.inbox.arrived.clone();
             s.inbox.waiting += 1;
-            s = arrived.wait_timeout(s, left).0;
+            s = s.wait_timeout(&arrived, left);
             s.inbox.waiting -= 1;
         }
     }
