@@ -116,14 +116,8 @@ impl X {
     }
 
     fn load() -> Option<X> {
+        crate::backend::linux::display::init_x11_threads();
         let lib = [c"libX11.so.6", c"libX11.so"].iter().map(|n| unsafe { libc::dlopen(n.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) }).find(|h| !h.is_null())?;
-        // Initialize Xlib thread safety before any XOpenDisplay call so concurrent
-        // Wayland/X11 threads cannot deadlock or corrupt global libX11 state.
-        let init_threads_p = unsafe { libc::dlsym(lib, c"XInitThreads".as_ptr()) };
-        if !init_threads_p.is_null() {
-            let init_threads: unsafe extern "C" fn() -> c_int = unsafe { std::mem::transmute(init_threads_p) };
-            unsafe { init_threads() };
-        }
         let lib = Lib(lib);
         macro_rules! f {
             ($n:literal) => {{

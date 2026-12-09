@@ -56,6 +56,9 @@ fn main() -> ExitCode {
     backend::only_system_dlls();
     // Before any thread: a `peerparty-data` folder beside the exe is PeerParty's folder.
     portable::init();
+    #[cfg(unix)]
+    backend::linux::display::init_x11_threads();
+    launch::install_crash_handlers();
     // No arguments: the window. `--updated`: the window, started by the update that
     // put this exe in place (update.rs); `--moved`: by the window that moved
     // PeerParty's files (portable.rs).
@@ -66,8 +69,13 @@ fn main() -> ExitCode {
             if let Some(pid_file) = &exec.pid_file {
                 let _ = std::fs::write(pid_file, format!("{}\n", std::process::id()));
             }
-            // Single-threaded at process entry: mark couch mode for the Steam-launched session.
-            unsafe { env::set_var("PEERPARTY_COUCH", "1") };
+            // Single-threaded at process entry: mark couch mode for the Steam-launched session
+            // and keep Steam's implicit Vulkan overlay layer out of PeerParty's own
+            // multi-monitor Wayland compositor instances.
+            unsafe {
+                env::set_var("PEERPARTY_COUCH", "1");
+                env::set_var("DISABLE_VK_LAYER_VALVE_steam_overlay_1", "1");
+            }
             launch::shell_note(&format!(
                 "handoff: Steam rungameid launched PeerParty (pid={}, args={})",
                 std::process::id(),

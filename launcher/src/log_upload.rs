@@ -191,8 +191,15 @@ fn load_token_from(path: &Path) -> Option<String> {
     if trimmed.is_empty() { None } else { Some(trimmed.to_string()) }
 }
 
+/// Only HTTP 401 indicates an invalid, expired, or revoked OAuth token. HTTP 403 on
+/// `POST /gists` is commonly a GitHub secondary/abuse rate limit and must not wipe a
+/// valid saved sign-in.
 fn is_auth_error(err: &str) -> bool {
-    err.contains("401") || err.contains("403")
+    err.contains("401")
+}
+
+fn is_forbidden_error(err: &str) -> bool {
+    err.contains("403")
 }
 
 pub fn client_id() -> String {
@@ -238,9 +245,14 @@ pub fn run_cli() -> Result<u32, String> {
         match upload_gist(&saved, &bundle) {
             Ok(url) => Some(url),
             Err(e) if is_auth_error(&e) => {
+                crate::launch::shell_note(&format!("log-upload: saved GitHub token rejected ({e}); clearing saved token"));
                 let _ = fs::remove_file(token_path());
                 eprintln!("Saved GitHub sign-in expired or was revoked; starting a fresh sign-in...");
                 None
+            }
+            Err(e) if is_forbidden_error(&e) => {
+                crate::launch::shell_note(&format!("log-upload: GitHub returned 403 ({e}); keeping saved token"));
+                return Err("GitHub returned HTTP 403 (rate limit or permission error). Your sign-in was kept — wait a moment and try again, or sign out and reconnect if it persists.".into());
             }
             Err(e) => return Err(e),
         }
@@ -261,10 +273,9 @@ pub fn run_cli() -> Result<u32, String> {
             eprintln!("Waiting for GitHub authorization...");
 
             let token = poll_for_token(&client_id(), &device, || false)?;
-            eprintln!("Uploading secret Gist...");
-            let url = upload_gist(&token, &bundle)?;
             save_token(&token);
-            url
+            eprintln!("Uploading secret Gist...");
+            upload_gist(&token, &bundle)?
         }
     };
     let issue_url = build_issue_url(&gist_url);
@@ -297,10 +308,15 @@ fn run_flow(generation: u64, log_dir: &Path, wake: &(dyn Fn() + Send + Sync)) ->
                 return Ok(());
             }
             Err(e) if is_auth_error(&e) => {
+                crate::launch::shell_note(&format!("log-upload: saved GitHub token rejected ({e}); clearing saved token"));
                 let _ = fs::remove_file(token_path());
                 if !set_status(generation, Status::RequestingCode, wake) {
                     return Ok(());
                 }
+            }
+            Err(e) if is_forbidden_error(&e) => {
+                crate::launch::shell_note(&format!("log-upload: GitHub returned 403 ({e}); keeping saved token"));
+                return Err("GitHub returned HTTP 403 (rate limit or permission error). Your sign-in was kept — wait a moment and try again, or sign out and reconnect if it persists.".into());
             }
             Err(e) => return Err(e),
         }
@@ -322,6 +338,7 @@ fn run_flow(generation: u64, log_dir: &Path, wake: &(dyn Fn() + Send + Sync)) ->
     if GEN.load(Ordering::Acquire) != generation {
         return Ok(());
     }
+    save_token(&token);
     if !set_status(generation, Status::Uploading { file_count }, wake) {
         return Ok(());
     }
@@ -330,7 +347,6 @@ fn run_flow(generation: u64, log_dir: &Path, wake: &(dyn Fn() + Send + Sync)) ->
     if GEN.load(Ordering::Acquire) != generation {
         return Ok(());
     }
-    save_token(&token);
     let issue_url = build_issue_url(&gist_url);
     set_status(generation, Status::Done { gist_url, issue_url, file_count }, wake);
     Ok(())
@@ -686,7 +702,9 @@ mod tests {
 
         assert!(is_auth_error("HTTP 401"));
         assert!(is_auth_error("curl: (22) The requested URL returned error: 401"));
-        assert!(is_auth_error("HTTP 403"));
+        assert!(!is_auth_error("HTTP 403"));
+        assert!(is_forbidden_error("HTTP 403"));
+        assert!(is_forbidden_error("curl: (22) The requested URL returned error: 403"));
         assert!(!is_auth_error("HTTP 500"));
         assert!(!is_auth_error("could not resolve host"));
     }
