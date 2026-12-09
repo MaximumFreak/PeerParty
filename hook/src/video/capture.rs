@@ -242,6 +242,15 @@ pub fn pace_active() -> bool {
     unsafe { RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE) }.is_some_and(|h| h.pace_active())
 }
 
+/// Whether the Linux compositor currently has a zero-copy DMA-BUF surface actively
+/// imported for this slot (so the Wine/Proton Vulkan hook can skip CPU pixel readback).
+pub fn dmabuf_active() -> bool {
+    if !enabled() {
+        return false;
+    }
+    with_ring(|h| h.dmabuf_active()).unwrap_or(false)
+}
+
 fn wait_vblank(h: &RingHeader, pace: HANDLE) {
     if pace.is_null() {
         return;

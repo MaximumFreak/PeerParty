@@ -9,6 +9,8 @@
 //! - `shm`: the overlay frame block's header and its sequence lock.
 //! - `frame_ring`: which of a split-screen copy's shared frame textures the compositor
 //!   may draw and which the game's hook may write.
+//! - `dmabuf`: binary Unix-socket wire protocol (`SCM_RIGHTS`) for zero-copy Linux
+//!   DMA-BUF frame handoff between the native Vulkan layer and the host compositor.
 //! - `input_shm`: one copy's virtual input block (controller, keyboard, mouse, wheel),
 //!   under the same kind of sequence lock.
 //! - `transport`: where the control connection and the frame block are (named pipes and
@@ -20,6 +22,7 @@
 //! alike.
 
 pub mod catalog;
+pub mod dmabuf;
 pub mod env;
 pub mod frame_ring;
 pub mod input_shm;

@@ -293,6 +293,8 @@ pub(super) struct VkCapture {
     /// The device can import shared textures (else its frames can only be read back).
     can_import: bool,
     readback: Option<Readback>,
+    /// True while `capture::dmabuf_active()` is set and CPU pixel readback is bypassed.
+    dmabuf_bypass: bool,
 }
 
 unsafe impl Send for VkCapture {}
@@ -316,6 +318,7 @@ impl VkCapture {
             more: None,
             can_import,
             readback: None,
+            dmabuf_bypass: false,
         }
     }
 
@@ -752,6 +755,27 @@ fn copies_on(d: &mut super::Dev, family: u32) -> bool {
 /// or the game's semaphores; the thread hands it over once finished. The semaphore the
 /// present must wait on instead, or None when this frame isn't copied.
 fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64> {
+    if capture::dmabuf_active() {
+        let mut w = crate::sys::lock(&WORLD);
+        let dev = w.queues.get(&queue).map(|&(dev, _)| dev);
+        if let Some(dev) = dev
+            && let Some(d) = w.devices.get_mut(&dev)
+        {
+            let fx = d.funcs.as_ref();
+            if let Some(c) = d.capture.as_mut() {
+                if c.readback.is_some()
+                    && let Some(fx) = fx
+                {
+                    c.drop_readback(fx, dev);
+                }
+                if !c.dmabuf_bypass {
+                    c.dmabuf_bypass = true;
+                    log!("video: zero-copy DMA-BUF active; skipping CPU pixel readback");
+                }
+            }
+        }
+        return None;
+    }
     let mut w = crate::sys::lock(&WORLD);
     let (dev, family) = *w.queues.get(&queue)?;
     let swap_id = unsafe { *info.swaps };
@@ -774,6 +798,10 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
     let (sw, sh, format, space) = (swap.width, swap.height, swap.format, swap.color_space);
     let phys = d.phys;
     let c = d.capture.as_mut()?;
+    if c.dmabuf_bypass {
+        c.dmabuf_bypass = false;
+        log!("video: zero-copy DMA-BUF inactive; resuming CPU pixel readback");
+    }
     if c.more.is_none() {
         let gdpa = super::GET_DEVICE_PROC.get()?;
         c.more = more(|n| unsafe { gdpa.call(dev, n.as_ptr()) });
