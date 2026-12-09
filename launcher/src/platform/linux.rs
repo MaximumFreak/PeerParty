@@ -174,10 +174,11 @@ pub fn quiet(cmd: &mut std::process::Command) -> &mut std::process::Command {
     cmd
 }
 
-/// Whether the window is the one the player uses: under Gamescope the app in front is
-/// the only one, and a desktop doesn't say, so yes.
+/// Whether the window is the one the player uses: under Gamescope, pauses controller
+/// input whenever Steam's system UI (Steam menu, Quick Access `...` menu, OSK, or Steam
+/// Home) owns focus; on a regular desktop returns true.
 pub fn in_front() -> bool {
-    true
+    !crate::host::x11::gamescope_steam_overlay_active()
 }
 
 /// Only one launcher window runs per user: a second would keep its own copy of the

@@ -17,7 +17,7 @@ impl SessionHost {
     /// (`ShellUi`, standalone `LayoutStudio`, or a pane's Compact Overlay) renders its
     /// own cursor on that monitor.
     pub(super) fn overlay_owns_mask(&self, ours: bool, hw_shell_cursor: bool) -> u64 {
-        if !ours || self.under_gamebar {
+        if !ours || self.under_gamebar || self.under_steam_overlay {
             return 0;
         }
         let Some(c) = self.compositor.as_ref() else { return 0 };

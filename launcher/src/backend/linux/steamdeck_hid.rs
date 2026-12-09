@@ -128,7 +128,21 @@ pub struct DeckInputBlender {
 }
 
 impl DeckInputBlender {
+    #[cfg(test)]
     pub fn on_hidraw(&mut self, s: State, now: std::time::Instant) -> State {
+        self.on_hidraw_with_overlay(s, now, false)
+    }
+
+    pub fn on_hidraw_with_overlay(&mut self, s: State, now: std::time::Instant, steam_overlay_active: bool) -> State {
+        if steam_overlay_active {
+            // While Steam's own Gamescope menu (Steam / `...` / OSK) is open, Steam
+            // intentionally mutes its virtual pad (`28de:11ff`). Suppress raw `hidraw`
+            // output completely (whether `steam_live` is true or false) and never treat
+            // that silence as a Desktop Config fallback.
+            self.hidraw = State::default();
+            self.hidraw_only_since = None;
+            return State::default();
+        }
         self.hidraw = s;
         if self.steam_live {
             // Ignore Quick Access (`...`) alone when checking for Steam Input silence,
@@ -573,7 +587,11 @@ mod imp {
                     continue;
                 }
                 if let Some(s) = parse_deck_report(&buf[..n]) {
-                    let out = blender.lock().unwrap_or_else(|e| e.into_inner()).on_hidraw(s, std::time::Instant::now());
+                    let steam_overlay = crate::host::x11::gamescope_steam_overlay_active();
+                    let out = blender
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .on_hidraw_with_overlay(s, std::time::Instant::now(), steam_overlay);
                     *state.lock().unwrap() = out;
                 }
             }
@@ -696,5 +714,40 @@ mod tests {
         let out = b.on_steam_disconnected();
         assert!(!b.is_steam_live());
         assert_eq!(out.buttons, EAST);
+    }
+
+    #[test]
+    fn deck_input_blender_does_not_fall_back_to_hidraw_while_steam_overlay_active() {
+        let t0 = std::time::Instant::now();
+        let mut b = DeckInputBlender::default();
+        let _ = b.on_steam(State { buttons: SOUTH, ..State::default() });
+        let _ = b.on_steam(State::default());
+        assert!(b.is_steam_live());
+
+        // While Steam's own menu (Steam / `...`) is open, Steam mutes `28de:11ff` while
+        // hardware `hidraw` continues emitting menu navigation buttons. Never trip the
+        // 250ms silence fallback back to raw `hidraw`.
+        let out = b.on_hidraw_with_overlay(State { buttons: DOWN, ..State::default() }, t0, true);
+        assert!(b.is_steam_live());
+        assert_eq!(out.buttons, 0);
+
+        let out = b.on_hidraw_with_overlay(
+            State { buttons: SOUTH, ..State::default() },
+            t0 + STEAM_INPUT_SILENCE_FALLBACK + std::time::Duration::from_secs(2),
+            true,
+        );
+        assert!(b.is_steam_live(), "Steam overlay silence must not revert DeckInputBlender to raw hidraw");
+        assert_eq!(out.buttons, 0);
+
+        // Even when Steam Input is not live (e.g. Desktop Config / raw hidraw mode),
+        // an active SteamOS overlay must suppress raw hidraw and Quick Access reports.
+        let mut raw = DeckInputBlender::default();
+        let out = raw.on_hidraw_with_overlay(
+            State { buttons: SOUTH | QUICK_ACCESS, ..State::default() },
+            t0,
+            true,
+        );
+        assert!(!raw.is_steam_live());
+        assert_eq!(out.buttons, 0);
     }
 }

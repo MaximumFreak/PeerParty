@@ -64,6 +64,12 @@ impl PadThread {
                     was_front = false;
                     haptic_tx.store(0, Ordering::Relaxed);
                     pads.stop_rumble();
+                    if last_devs.iter().any(|d| d.active) {
+                        for d in &mut last_devs {
+                            d.active = false;
+                        }
+                        *devs_shared.lock().unwrap_or_else(|e| e.into_inner()) = last_devs.clone();
+                    }
                     if last != 0 || last_ry != 0.0 || last_trig != 0 {
                         last = 0;
                         last_ry = 0.0;

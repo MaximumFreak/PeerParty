@@ -185,6 +185,42 @@ impl SessionHost {
         }
     }
 
+    /// Gamescope's Steam system UI (Steam menu, Quick Access `...` menu, OSK, or Steam
+    /// Home) opened or closed over the session. While open, all PeerParty UI and game
+    /// inputs are paused; on close, any buttons still held (e.g. `B` closing the menu)
+    /// are latched until released so they cannot act in PeerParty or the running games.
+    pub(super) fn steam_overlay_changed(&mut self, open: bool) {
+        let text = if open {
+            "overlay: SteamOS menu opened; pausing PeerParty input"
+        } else {
+            "overlay: SteamOS menu closed; resuming PeerParty input"
+        };
+        crate::launch::shell_note(&format!("{text} (shell_visible={})", self.shell_ui.is_visible()));
+        self.update_capture();
+        if !open {
+            if self.shell_ui.is_visible() {
+                let pad_btns = self.shell_pad(self.shell_monitor.unwrap_or(0)).buttons;
+                self.shell_ui.sync_pad_held(pad_btns);
+            }
+            if self.layout_studio.active {
+                let pad_btns = self.shell_pad(self.layout_studio.active_monitor).buttons;
+                self.layout_studio.sync_pad_held(pad_btns);
+            }
+            for i in 0..self.panes.len() {
+                let pad = self.pane_pad(i);
+                if self.panes[i].visible {
+                    let p = &mut self.panes[i];
+                    p.nav.pad_prev = pad;
+                    p.nav.repeat.reset();
+                    p.render.dirty = true;
+                } else if pad != 0 {
+                    self.panes[i].nav.pads_held = Some(Instant::now());
+                    self.instances[i].send(&HostMsg::PadsHeld { on: true });
+                }
+            }
+        }
+    }
+
     /// Where copy `i`'s overlay opens by itself (`Overlay::landing`), with its session's
     /// players known first.
     pub(super) fn landing(&mut self, i: usize) -> Page {
