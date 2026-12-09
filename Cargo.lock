@@ -1947,6 +1947,14 @@ name = "peerparty_protocol"
 version = "1.5.4"
 
 [[package]]
+name = "peerparty_vk_layer"
+version = "1.5.4"
+dependencies = [
+ "libc",
+ "peerparty_protocol",
+]
+
+[[package]]
 name = "peniko"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
