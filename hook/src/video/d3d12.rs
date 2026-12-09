@@ -9,7 +9,8 @@
 //! game resizes its swap chain.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
+use peerparty_core::sync::Mutex;
 
 use retour::GenericDetour;
 

@@ -18,7 +18,7 @@
 //! for other games it takes `PEERPARTY_STEAM_WEB=1`. `PEERPARTY_STEAM_WEB=0`, the Steam
 //! layer turned off or Steam's official servers turn it off.
 
-use std::sync::Mutex;
+use peerparty_core::sync::Mutex;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 

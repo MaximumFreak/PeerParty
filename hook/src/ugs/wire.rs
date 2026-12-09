@@ -18,7 +18,8 @@ use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
+use peerparty_core::sync::Mutex;
 use std::time::Duration;
 
 use crate::util::json::Json;

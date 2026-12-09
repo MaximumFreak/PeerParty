@@ -4,7 +4,7 @@
 
 use std::ffi::c_void;
 use std::sync::LazyLock;
-use std::sync::Mutex;
+use peerparty_core::sync::Mutex;
 use std::collections::HashSet;
 
 use windows_sys::Win32::Foundation::HANDLE;

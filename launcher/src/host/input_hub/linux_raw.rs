@@ -312,7 +312,8 @@ mod runtime {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-    use std::sync::{Arc, Mutex, OnceLock};
+    use std::sync::{Arc, OnceLock};
+    use peerparty_core::sync::Mutex;
     use std::time::{Duration, Instant};
 
     use peerparty_protocol::input_shm::{MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_X1, MOUSE_X2};
@@ -369,7 +370,7 @@ mod runtime {
             }
             LAST_MOVE.set((key, now));
         }
-        if let Ok(mut map) = activity_store().try_lock() {
+        if let Some(mut map) = activity_store().try_lock() {
             if let Some(entry) = map.entries.get_mut(&key) {
                 entry.0 = now;
                 if entry.1 != label {
@@ -388,7 +389,7 @@ mod runtime {
     /// Returns `(active_within_700ms, last_activity_label)` for Touch-to-Identify on Linux.
     pub(crate) fn activity_for(key: u64) -> (bool, String) {
         let now = mono_ms();
-        let map = activity_store().lock().unwrap_or_else(|e| e.into_inner());
+        let map = activity_store().lock();
         match map.entries.get(&key) {
             Some((t, lbl)) if now.saturating_sub(*t) < 700 => (true, lbl.clone()),
             _ => (false, String::new()),
@@ -445,7 +446,7 @@ mod runtime {
         if st.routing_ver == ver {
             return;
         }
-        let next = routing_store().lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let next = routing_store().lock().clone();
         let old_paused = st.routing.paused;
         let old_routing = std::mem::replace(&mut st.routing, next);
         for (&dev, old_target) in &old_routing.keyboards {
@@ -508,10 +509,10 @@ mod runtime {
     }
 
     pub(crate) fn set_routing(r: DirectRouting) {
-        *routing_store().lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(r);
+        *routing_store().lock() = Arc::new(r);
         ROUTING_VER.fetch_add(1, Ordering::Release);
         // Apply pause/deactivation key releases immediately rather than waiting for the next event.
-        let mut st = direct_state().lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = direct_state().lock();
         refresh_routing(&mut st);
     }
 
@@ -634,7 +635,7 @@ mod runtime {
         }
         let mut cleared_kbs: Vec<u64> = Vec::new();
         {
-            let mut st = direct_state().lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = direct_state().lock();
             refresh_routing(&mut st);
             let mut mouse_batch: Vec<RawEvent> = Vec::new();
             let mut mouse_dev: Option<u64> = None;
@@ -694,7 +695,7 @@ mod runtime {
                 direct_mouse(&mut st, dev, &mouse_batch);
             }
         }
-        let mut kbm = raw_kbm().lock().unwrap_or_else(|e| e.into_inner());
+        let mut kbm = raw_kbm().lock();
         for &ev in events {
             if let RawEvent::Key { device, .. } = ev
                 && cleared_kbs.contains(&device)
@@ -713,24 +714,24 @@ mod runtime {
     /// Releases all held keys/buttons for a disconnected or `SYN_DROPPED` evdev device.
     fn release_device(kb_key: Option<u64>, ms_key: Option<u64>) {
         if let Some(kb) = kb_key {
-            let mut st = direct_state().lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = direct_state().lock();
             refresh_routing(&mut st);
             if let Some(target) = st.routing.keyboards.get(&kb).cloned() {
                 release_held_keys(&mut st, kb, &target);
             } else {
                 st.kb_states.remove(&kb);
             }
-            let mut kbm = raw_kbm().lock().unwrap_or_else(|e| e.into_inner());
+            let mut kbm = raw_kbm().lock();
             if let Some(state) = kbm.keyboards.get_mut(&kb) {
                 state.keys = [0u32; 8];
             }
         }
         if let Some(ms) = ms_key {
-            let mut st = direct_state().lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = direct_state().lock();
             refresh_routing(&mut st);
             let clear = [RawEvent::Buttons { device: ms, down: 0, up: MOUSE_LEFT | MOUSE_RIGHT | MOUSE_MIDDLE | MOUSE_X1 | MOUSE_X2 }];
             direct_mouse(&mut st, ms, &clear);
-            let mut kbm = raw_kbm().lock().unwrap_or_else(|e| e.into_inner());
+            let mut kbm = raw_kbm().lock();
             if let Some(state) = kbm.mice.get_mut(&ms) {
                 state.buttons = 0;
             }
@@ -740,7 +741,7 @@ mod runtime {
     /// Feeds a shared-focus X11 key event when evdev keyboards are unavailable.
     pub(crate) fn feed_x11_key(vk: u8, down: bool) {
         {
-            let mut st = direct_state().lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = direct_state().lock();
             st.x11_held_keys[vk as usize] = down;
         }
         dispatch_events(&[RawEvent::Key { device: X11_FALLBACK_KB_KEY, vk, down }], false);
@@ -760,7 +761,7 @@ mod runtime {
             return;
         }
         {
-            let mut st = direct_state().lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = direct_state().lock();
             if down {
                 st.x11_held_buttons |= bit;
             } else {
@@ -788,7 +789,7 @@ mod runtime {
     pub(crate) fn release_x11_fallback() {
         let mut to_release: Vec<RawEvent> = Vec::new();
         {
-            let mut st = direct_state().lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = direct_state().lock();
             for (vk, held) in st.x11_held_keys.iter_mut().enumerate() {
                 if *held {
                     *held = false;
@@ -1208,7 +1209,7 @@ mod tests {
     fn direct_routing_and_x11_fallback_update_shm_and_release_cleanly() {
         use crate::host::input_hub::{DirectKbTarget, DirectMouseTarget, DirectRouting, InputBlock};
 
-        let _guard = crate::host::unix::input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::host::unix::input::TEST_LOCK.lock();
 
         let dir = std::env::temp_dir();
         let block = InputBlock::create_file(&dir, std::process::id()).expect("shm block");

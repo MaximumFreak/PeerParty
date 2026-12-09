@@ -32,7 +32,8 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_char;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex, RwLock};
+use std::sync::LazyLock;
+use peerparty_core::sync::{Mutex, RwLock};
 
 use crate::log;
 use crate::sys::win::{readable, writable};
@@ -293,7 +294,7 @@ const FLAT: &[&str] = &[
 
 /// steam_api's exports: the real flat functions this module stands in front of.
 pub fn note(exports: &[Export]) {
-    let mut real = REAL.write().unwrap();
+    let mut real = REAL.write();
     for e in exports {
         if FLAT.contains(&e.name.as_str()) {
             real.insert(e.name.clone(), e.addr as usize);
@@ -302,7 +303,7 @@ pub fn note(exports: &[Export]) {
 }
 
 fn real(name: &str) -> Option<usize> {
-    REAL.read().unwrap().get(name).copied()
+    REAL.read().get(name).copied()
 }
 
 /// PeerParty's stand-in for flat function `name`, if it maps SteamIDs or guards output buffers.

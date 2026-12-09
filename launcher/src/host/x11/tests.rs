@@ -1,6 +1,7 @@
 use std::ffi::c_long;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use peerparty_core::sync::Mutex;
 use std::time::Duration;
 
 use peerparty_protocol::input_shm::MOUSE_LEFT;
@@ -421,7 +422,7 @@ fn pending_bounds_skips_x11_move_on_dpi_only_and_defers_extent_until_configure()
 
 #[test]
 fn keysym_to_vk_covers_shifted_symbols_and_forwarded_input_coalesces_motion() {
-    let _guard = crate::host::unix::input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::host::unix::input::TEST_LOCK.lock();
     assert_eq!(keysym_to_vk(0x0021), Some(0x31)); // '!' -> '1'
     assert_eq!(keysym_to_vk(0x003F), Some(0xBF)); // '?' -> VK_OEM_2
     assert_eq!(keysym_to_vk(0x007E), Some(0xC0)); // '~' -> VK_OEM_3
@@ -444,7 +445,7 @@ fn keysym_to_vk_covers_shifted_symbols_and_forwarded_input_coalesces_motion() {
 
 #[test]
 fn capture_scoping_preserves_unblocked_monitor_x11_fallback_forwarding() {
-    let _guard = crate::host::unix::input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::host::unix::input::TEST_LOCK.lock();
     let _ = drain_input();
     crate::host::unix::input::capture(false);
     crate::host::unix::input::set_capture_monitor(Some(1));

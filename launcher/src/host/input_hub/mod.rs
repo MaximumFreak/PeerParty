@@ -217,7 +217,7 @@ impl InputHub {
     fn with_kbm<T>(&mut self, f: impl FnOnce(&mut Kbm) -> T) -> T {
         #[cfg(any(windows, unix))]
         {
-            let mut kbm = raw_kbm().lock().unwrap_or_else(|e| e.into_inner());
+            let mut kbm = raw_kbm().lock();
             f(&mut kbm)
         }
         #[cfg(not(any(windows, unix)))]
@@ -691,7 +691,7 @@ pub fn ensure_kbm_monitor() {}
 
 /// The keyboards and mice raw input / evdev has seen, written by the dedicated input thread.
 #[cfg(any(windows, unix))]
-pub(super) fn raw_kbm() -> &'static std::sync::Mutex<Kbm> {
-    static KBM: std::sync::OnceLock<std::sync::Mutex<Kbm>> = std::sync::OnceLock::new();
+pub(super) fn raw_kbm() -> &'static peerparty_core::sync::Mutex<Kbm> {
+    static KBM: std::sync::OnceLock<peerparty_core::sync::Mutex<Kbm>> = std::sync::OnceLock::new();
     KBM.get_or_init(Default::default)
 }

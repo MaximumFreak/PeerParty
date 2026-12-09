@@ -44,7 +44,8 @@ mod renderer;
 mod tests;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use peerparty_core::sync::Mutex;
 use std::thread::JoinHandle;
 
 use peerparty_protocol::frame_ring::SLOTS;
@@ -99,7 +100,7 @@ fn system_proc(dll: &str, name: &std::ffi::CStr) -> Option<usize> {
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
     static LOADED: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
     let m = {
-        let mut l = LOADED.lock().unwrap_or_else(|e| e.into_inner());
+        let mut l = LOADED.lock();
         let l = l.get_or_insert_with(HashMap::new);
         match l.get(dll) {
             Some(&m) => m,
@@ -515,7 +516,7 @@ impl Gpu {
     /// The panes to draw, by copy.
     pub fn set(&self, panes: Vec<PaneDraw>) {
         self.shared.hold_frame.store(false, Ordering::Release);
-        let mut w = self.shared.want.lock().unwrap_or_else(|e| e.into_inner());
+        let mut w = self.shared.want.lock();
         if w.1 != panes {
             w.0 += 1;
             w.1 = panes;
@@ -544,7 +545,7 @@ impl Gpu {
 
     /// Whether pane `i` is drawn here (its thumbnail hidden).
     pub fn live(&self, i: usize) -> bool {
-        self.shared.live.lock().unwrap_or_else(|e| e.into_inner()).get(i).copied().unwrap_or(false)
+        self.shared.live.lock().get(i).copied().unwrap_or(false)
     }
 
     /// Whether the GPU device itself failed to initialize.
@@ -555,7 +556,7 @@ impl Gpu {
     /// Whether pane `i` (or the GPU device itself) failed to open/draw its frames.
     pub fn failed(&self, i: usize) -> bool {
         self.shared.device_failed.load(Ordering::Acquire)
-            || self.shared.failed.lock().unwrap_or_else(|e| e.into_inner()).get(i).copied().unwrap_or(false)
+            || self.shared.failed.lock().get(i).copied().unwrap_or(false)
     }
 
     /// Queues an `egui` underlay texture delta in-order without waking the render thread
@@ -564,7 +565,7 @@ impl Gpu {
         if delta.is_empty() {
             return;
         }
-        let mut ui = self.shared.ui.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ui = self.shared.ui.lock();
         ui.underlay_deltas.push(delta);
     }
 
@@ -574,7 +575,7 @@ impl Gpu {
         if delta.is_empty() {
             return;
         }
-        let mut ui = self.shared.ui.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ui = self.shared.ui.lock();
         ui.overlay_deltas.push(delta);
     }
 
@@ -588,7 +589,7 @@ impl Gpu {
     /// Updates GPU Layer 0 (underlay / launcher shell) and queues any `egui` texture deltas.
     #[allow(dead_code)]
     pub fn set_underlay(&self, layer: Option<super::gpu_egui::EguiLayer>, delta: eframe::egui::TexturesDelta) {
-        let mut ui = self.shared.ui.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ui = self.shared.ui.lock();
         ui.underlay = layer;
         if !delta.is_empty() {
             ui.underlay_deltas.push(delta);
@@ -608,7 +609,7 @@ impl Gpu {
         delta: eframe::egui::TexturesDelta,
         size_override: Option<(u32, u32)>,
     ) {
-        let mut ui = self.shared.ui.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ui = self.shared.ui.lock();
         ui.underlay = layer;
         if !delta.is_empty() {
             ui.underlay_deltas.push(delta);
@@ -624,7 +625,7 @@ impl Gpu {
     /// Updates GPU Layer 2 (live overlay / Layout Studio / Input Stage) and queues any
     /// `egui` texture deltas.
     pub fn set_overlay(&self, layer: Option<super::gpu_egui::EguiLayer>, delta: eframe::egui::TexturesDelta) {
-        let mut ui = self.shared.ui.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ui = self.shared.ui.lock();
         ui.overlay = layer;
         if !delta.is_empty() {
             ui.overlay_deltas.push(delta);
@@ -645,13 +646,13 @@ impl Gpu {
         stage: Option<StageTransform>,
     ) {
         {
-            let mut s = self.shared.stage.lock().unwrap_or_else(|e| e.into_inner());
+            let mut s = self.shared.stage.lock();
             if s.1 != stage {
                 s.0 = s.0.wrapping_add(1);
                 s.1 = stage;
             }
         }
-        let mut ui = self.shared.ui.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ui = self.shared.ui.lock();
         ui.underlay = None;
         for mut d in ui.underlay_deltas.drain(..) {
             d.clear();
@@ -671,7 +672,7 @@ impl Gpu {
     /// so launcher cover art does not consume RAM/VRAM during gameplay and DWM/GDI fallbacks
     /// can show through once the overlay closes.
     pub fn clear_underlay_and_evict(&self) {
-        let mut ui = self.shared.ui.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ui = self.shared.ui.lock();
         ui.underlay = None;
         for mut d in ui.underlay_deltas.drain(..) {
             d.clear();
@@ -686,7 +687,7 @@ impl Gpu {
     /// the same persistent `Gpu` and D3D11 device seamlessly return to idle launcher mode.
     pub fn reset_for_launcher(&self) {
         {
-            let mut w = self.shared.want.lock().unwrap_or_else(|e| e.into_inner());
+            let mut w = self.shared.want.lock();
             if !w.1.is_empty() {
                 w.0 = w.0.wrapping_add(1);
                 w.1.clear();
@@ -694,13 +695,13 @@ impl Gpu {
         }
         self.shared.session_any_visible.store(false, Ordering::Release);
         {
-            let mut s = self.shared.stage.lock().unwrap_or_else(|e| e.into_inner());
+            let mut s = self.shared.stage.lock();
             if s.1.take().is_some() {
                 s.0 = s.0.wrapping_add(1);
             }
         }
         let has_underlay = {
-            let mut ui = self.shared.ui.lock().unwrap_or_else(|e| e.into_inner());
+            let mut ui = self.shared.ui.lock();
             ui.overlay = None;
             for mut d in ui.overlay_deltas.drain(..) {
                 d.clear();
@@ -722,7 +723,7 @@ impl Gpu {
 
     /// Clears GPU Layer 2 (overlay / Layout Studio) immediately.
     pub fn clear_overlay(&self) {
-        let mut ui = self.shared.ui.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ui = self.shared.ui.lock();
         if ui.overlay.take().is_some() {
             ui.rev = ui.rev.wrapping_add(1);
             drop(ui);
@@ -733,7 +734,7 @@ impl Gpu {
     /// Sets (or clears) the GPU stage zoom transform mapping Layer 1 game panes into a
     /// zoomed-out frame without resizing the running games.
     pub fn set_stage_transform(&self, stage: Option<StageTransform>) {
-        let mut s = self.shared.stage.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = self.shared.stage.lock();
         if s.1 != stage {
             s.0 = s.0.wrapping_add(1);
             s.1 = stage;

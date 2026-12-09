@@ -616,7 +616,7 @@ fn off_monitor_esc_does_not_dismiss_layout_studio() {
         }
     }
 
-    let _guard = UnixInputGuard(input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner()));
+    let _guard = UnixInputGuard(input::TEST_LOCK.lock());
     input::clear_keys();
     input::set_capture_monitor(Some(1));
     input::capture(true);
@@ -665,7 +665,7 @@ fn off_monitor_alt_does_not_leak_into_layout_studio() {
         }
     }
 
-    let _guard = UnixInputGuard(input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner()));
+    let _guard = UnixInputGuard(input::TEST_LOCK.lock());
     input::clear_keys();
     input::set_capture_monitor(Some(1));
     input::capture(true);

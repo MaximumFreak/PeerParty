@@ -447,7 +447,7 @@ impl App {
             }
             // PeerParty returns the game's own exit code; only a quick failure is news.
             if code != Some(0) && s.started.elapsed() < Duration::from_secs(20) {
-                let text = s.stderr.lock().unwrap().clone();
+                let text = s.stderr.lock().clone();
                 let why = why_text(&text).unwrap_or_else(|| t!("snack.exited_at_once").to_string());
                 // A split-screen session is one start, not player 1's alone.
                 let text = if s.split_players >= 2 { t!("snack.didnt_start_split", game = s.name, why = why) } else { t!("snack.didnt_start", game = s.name, n = s.player, why = why) };

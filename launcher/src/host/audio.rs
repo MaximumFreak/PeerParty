@@ -310,7 +310,8 @@ mod unix_audio {
     use std::io::{BufRead, BufReader};
     use std::process::{Child, Command, Stdio};
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Condvar, Mutex};
+    use std::sync::Arc;
+    use peerparty_core::sync::{Condvar, Mutex};
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
 
@@ -422,7 +423,7 @@ mod unix_audio {
 
         pub(super) fn configure(&mut self, per_display: bool, targets: Vec<SlotAudioTarget>) {
             {
-                let mut g = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+                let mut g = self.state.0.lock();
                 g.per_display = per_display;
                 if g.slots.len() < targets.len() {
                     g.slots.resize_with(targets.len(), SlotState::default);
@@ -439,7 +440,7 @@ mod unix_audio {
 
         pub(super) fn register_slot(&mut self, slot: usize, launch_pid: u32, monitor_name: Option<String>) {
             {
-                let mut g = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+                let mut g = self.state.0.lock();
                 if g.slots.len() <= slot {
                     let per_display = g.per_display;
                     g.slots.resize_with(slot + 1, || SlotState {
@@ -464,7 +465,7 @@ mod unix_audio {
         pub(super) fn update_slot_monitors(&mut self, monitors: Vec<Option<String>>) {
             let mut changed = false;
             {
-                let mut g = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+                let mut g = self.state.0.lock();
                 if g.slots.len() < monitors.len() {
                     let per_display = g.per_display;
                     g.slots.resize_with(monitors.len(), || SlotState {
@@ -496,7 +497,7 @@ mod unix_audio {
 
         pub(super) fn set_per_display(&mut self, on: bool) {
             {
-                let mut g = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+                let mut g = self.state.0.lock();
                 g.per_display = on;
                 for s in &mut g.slots {
                     if !matches!(s.target, SlotAudioTarget::Sink(_)) {
@@ -518,7 +519,7 @@ mod unix_audio {
 
         pub(super) fn set_slot_target(&mut self, slot: usize, target: SlotAudioTarget) {
             {
-                let mut g = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+                let mut g = self.state.0.lock();
                 if g.slots.len() <= slot {
                     g.slots.resize_with(slot + 1, SlotState::default);
                 }
@@ -534,7 +535,7 @@ mod unix_audio {
 
         pub(super) fn cycle_slot_target(&mut self, slot: usize) -> SlotAudioTarget {
             let next = {
-                let g = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+                let g = self.state.0.lock();
                 let cur = g.slots.get(slot).map(|s| s.target.clone()).unwrap_or_default();
                 let mut choices = vec![SlotAudioTarget::FollowDisplay, SlotAudioTarget::SystemDefault];
                 for s in &g.snapshot.sinks {
@@ -551,7 +552,7 @@ mod unix_audio {
 
         pub(super) fn set_slot_muted(&mut self, slot: usize, mute: bool) {
             {
-                let mut g = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+                let mut g = self.state.0.lock();
                 if g.slots.len() <= slot {
                     g.slots.resize_with(slot + 1, SlotState::default);
                 }
@@ -563,13 +564,13 @@ mod unix_audio {
         }
 
         pub(super) fn is_slot_muted(&self, slot: usize) -> Option<bool> {
-            let g = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+            let g = self.state.0.lock();
             g.slots.get(slot).map(|s| s.muted)
         }
 
         pub(super) fn set_pid_muted(&mut self, pid: u32, mute: bool) {
             {
-                let mut g = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+                let mut g = self.state.0.lock();
                 if mute {
                     g.legacy_muted_pids.insert(pid);
                 } else {
@@ -582,11 +583,11 @@ mod unix_audio {
         }
 
         pub(super) fn per_display_enabled(&self) -> bool {
-            self.state.0.lock().unwrap_or_else(|e| e.into_inner()).per_display
+            self.state.0.lock().per_display
         }
 
         pub(super) fn available_sinks(&self) -> Vec<AudioSinkOption> {
-            let g = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+            let g = self.state.0.lock();
             g.snapshot
                 .sinks
                 .iter()
@@ -600,7 +601,7 @@ mod unix_audio {
         }
 
         pub(super) fn slot_output_label(&self, slot: usize) -> String {
-            let g = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+            let g = self.state.0.lock();
             let Some(st) = g.slots.get(slot) else {
                 return "Default".into();
             };
@@ -625,7 +626,6 @@ mod unix_audio {
             self.state
                 .0
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
                 .slots
                 .get(slot)
                 .map(|s| s.target.clone())
@@ -633,7 +633,7 @@ mod unix_audio {
         }
 
         pub(super) fn take_fallback_toast(&self) -> Option<String> {
-            self.state.0.lock().unwrap_or_else(|e| e.into_inner()).pending_toast.take()
+            self.state.0.lock().pending_toast.take()
         }
 
         pub(super) fn wake(&self) {
@@ -641,7 +641,7 @@ mod unix_audio {
                 return;
             }
             {
-                let mut g = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+                let mut g = self.state.0.lock();
                 g.dirty_streams = true;
             }
             self.state.1.notify_all();
@@ -653,7 +653,7 @@ mod unix_audio {
             }
             // Signal stop & kill `pactl subscribe` child so the reader thread unblocks immediately.
             let muted_roots: Vec<(usize, u32)> = {
-                let mut g = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+                let mut g = self.state.0.lock();
                 g.stop = true;
                 g.slots
                     .iter()
@@ -666,16 +666,13 @@ mod unix_audio {
                 .state
                 .0
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
                 .legacy_muted_pids
                 .iter()
                 .copied()
                 .collect();
             self.state.1.notify_all();
 
-            if let Ok(mut child_guard) = self.subscribe_child.lock()
-                && let Some(mut child) = child_guard.take()
-            {
+            if let Some(mut child) = self.subscribe_child.lock().take() {
                 let _ = child.kill();
                 let _ = child.wait();
             }
@@ -722,7 +719,6 @@ mod unix_audio {
                 .state
                 .0
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
                 .saved_default_sink
                 .take();
             if let Some(orig) = saved_default_sink {
@@ -743,7 +739,7 @@ mod unix_audio {
     }
 
     fn subscribe_loop(state: Arc<(Mutex<SharedState>, Condvar)>, child_slot: Arc<Mutex<Option<Child>>>) {
-        if state.0.lock().unwrap_or_else(|e| e.into_inner()).stop {
+        if state.0.lock().stop {
             return;
         }
         let Ok(mut child) = Command::new("pactl")
@@ -765,8 +761,8 @@ mod unix_audio {
         // Atomically check `stop` under `child_slot` so `shutdown()` can never miss `child`
         // and deadlock in `sub_thread.join()`.
         {
-            let mut cg = child_slot.lock().unwrap_or_else(|e| e.into_inner());
-            if state.0.lock().unwrap_or_else(|e| e.into_inner()).stop {
+            let mut cg = child_slot.lock();
+            if state.0.lock().stop {
                 let _ = child.kill();
                 let _ = child.wait();
                 return;
@@ -782,7 +778,7 @@ mod unix_audio {
             if !is_sink_input && !is_sink {
                 continue;
             }
-            let mut g = state.0.lock().unwrap_or_else(|e| e.into_inner());
+            let mut g = state.0.lock();
             if g.stop {
                 break;
             }
@@ -792,9 +788,7 @@ mod unix_audio {
             g.dirty_streams = true;
             state.1.notify_all();
         }
-        if let Ok(mut g) = child_slot.lock()
-            && let Some(mut c) = g.take()
-        {
+        if let Some(mut c) = child_slot.lock().take() {
             let _ = c.kill();
             let _ = c.wait();
         }
@@ -804,12 +798,12 @@ mod unix_audio {
         let (lock, cv) = &*state;
         loop {
             let (refresh_sinks, refresh_streams) = {
-                let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let mut g = lock.lock();
                 if g.stop {
                     return;
                 }
                 if !g.dirty_sinks && !g.dirty_streams {
-                    let (ng, _) = cv.wait_timeout(g, Duration::from_secs(2)).unwrap_or_else(|e| e.into_inner());
+                    let (ng, _) = cv.wait_timeout(g, Duration::from_secs(2));
                     g = ng;
                     if g.stop {
                         return;
@@ -825,7 +819,7 @@ mod unix_audio {
             // Brief debounce (~150 ms) to coalesce bursts of PipeWire events.
             if refresh_sinks || refresh_streams {
                 std::thread::sleep(Duration::from_millis(150));
-                let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let mut g = lock.lock();
                 if g.stop {
                     return;
                 }
@@ -842,7 +836,7 @@ mod unix_audio {
                         snap.sinks.iter().map(|s| format!("{}:{}", s.name, s.active_port_available)).collect::<Vec<_>>().join(","),
                         snap.routes.iter().map(|r| format!("{}={}", r.connector, r.sink_name.as_deref().unwrap_or(""))).collect::<Vec<_>>().join(",")
                     );
-                    let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut g = lock.lock();
                     if g.stop {
                         return;
                     }
@@ -861,7 +855,7 @@ mod unix_audio {
 
     fn sync_streams_once(lock: &Mutex<SharedState>) {
         let (host_pid, slots_cfg, snap, legacy_muted) = {
-            let g = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let g = lock.lock();
             if g.stop || (g.slots.is_empty() && g.legacy_muted_pids.is_empty()) {
                 return;
             }
@@ -918,7 +912,7 @@ mod unix_audio {
 
         // Update cached labels & fallback toast.
         {
-            let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let mut g = lock.lock();
             for (i, (_, lbl, toast)) in desired.iter().enumerate() {
                 if let Some(s) = g.slots.get_mut(i) {
                     s.resolved_label = lbl.clone();
@@ -957,7 +951,7 @@ mod unix_audio {
                     .status()
                     .is_ok_and(|s| s.success());
                 if ok {
-                    let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut g = lock.lock();
                     if g.saved_default_sink.is_none() {
                         g.saved_default_sink = prev.clone();
                     }
@@ -1051,7 +1045,7 @@ mod unix_audio {
                         if err.is_empty() { String::new() } else { format!(" err={err:?}") }
                     ));
                     if ok {
-                        let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut g = lock.lock();
                         g.last_stream_routes.insert(si.index, (sl, *target_idx));
                         if let Some(s) = g.slots.get_mut(sl) {
                             s.ever_matched = true;
@@ -1062,7 +1056,7 @@ mod unix_audio {
                     }
                 } else if let Some((target_idx, target_name)) = &desired[sl].0 {
                     // Log once when a stream is already on its target sink (e.g. via PULSE_SINK).
-                    let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut g = lock.lock();
                     if let Some(s) = g.slots.get_mut(sl) {
                         s.ever_matched = true;
                         if matches!(s.target, SlotAudioTarget::SystemDefault) {
@@ -1081,7 +1075,7 @@ mod unix_audio {
                         ));
                     }
                 } else {
-                    let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut g = lock.lock();
                     if let Some(s) = g.slots.get_mut(sl) {
                         s.ever_matched = true;
                     }
@@ -1110,7 +1104,7 @@ mod unix_audio {
                     && !matched_slots.contains(&i)
             });
             if missing_any {
-                let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let mut g = lock.lock();
                 let due = g.unmatched_log_count < 3
                     && g.last_unmatched_log.is_none_or(|t| t.elapsed() >= Duration::from_secs(10));
                 if due {

@@ -307,7 +307,7 @@ pub(super) fn tick(inner: &Inner, s: &mut State, now: Instant) -> Vec<Start> {
 /// handshakes on it.
 fn register(inner: &Inner, mesh: SocketAddr, far: PeerId, name: String, trust: Trust, key: Option<String>) {
     let tunnel = inet::Tunnel { id: far, public: trust == Trust::Public, key, name };
-    let mut m = inner.tunnels.lock().unwrap();
+    let mut m = inner.tunnels.lock();
     if m.len() >= 1024 {
         m.retain(|_, e| e.down.is_none_or(|d| d.elapsed() < Duration::from_secs(60)));
     }
@@ -324,7 +324,7 @@ fn register(inner: &Inner, mesh: SocketAddr, far: PeerId, name: String, trust: T
 }
 
 fn unregister(inner: &Inner, mesh: SocketAddr) {
-    if let Some(e) = inner.tunnels.lock().unwrap().get_mut(&mesh) {
+    if let Some(e) = inner.tunnels.lock().get_mut(&mesh) {
         e.down.get_or_insert_with(Instant::now);
     }
 }
@@ -399,14 +399,14 @@ fn pump(this: Weak<Inner>, key: EndKey, addr: SocketAddr, tcp: TcpStream, rx: Re
             Ok(n) => n,
         };
         let Some(inner) = this.upgrade() else { break };
-        let mut s = inner.state.lock().unwrap();
+        let mut s = inner.state.lock();
         loop {
             match out(&inner, &mut s, key, &buf[..n]) {
                 Out::Sent => break,
                 // Woken when the far end's answer keys the connection or the engine ticks
                 // (`Inner::wake`); the player in between's queue draining says nothing, so
                 // that is looked at again after WAIT_AT_MOST.
-                Out::Wait => s = inner.wake.wait_timeout(s, WAIT_AT_MOST).unwrap().0,
+                Out::Wait => s = inner.wake.wait_timeout(s, WAIT_AT_MOST).0,
                 Out::Closed => break 'read,
             }
         }
@@ -442,7 +442,7 @@ fn out(inner: &Inner, s: &mut State, key: EndKey, data: &[u8]) -> Out {
 fn closed(this: &Weak<Inner>, key: EndKey, addr: SocketAddr) {
     let Some(inner) = this.upgrade() else { return };
     unregister(&inner, addr);
-    let mut s = inner.state.lock().unwrap();
+    let mut s = inner.state.lock();
     if s.relay.ends.remove(&key).is_some() {
         let (hop, far, stream) = key;
         s.send_to(hop, &Msg::RelayEnd { stream, from: inner.me, to: far });

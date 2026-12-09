@@ -6,7 +6,8 @@ use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
+use peerparty_core::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use peerparty_core::{Attr, Event, Lobby, PeerId, Permission, Query, Value};

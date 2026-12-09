@@ -17,7 +17,7 @@
 //! `PEERPARTY_UGS_DIR` replaces the folder, for tests.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use peerparty_core::sync::Mutex;
 
 use crate::util::json::Json;
 use crate::log;

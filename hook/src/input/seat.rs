@@ -92,7 +92,7 @@ pub(super) fn note_seat_snap(snap: &InputSnapshot, flags: u32) {
                 };
             }
         }
-        *SEAT_PADS.lock().unwrap_or_else(|e| e.into_inner()) = Some((resting, count as u8));
+        *SEAT_PADS.lock() = Some((resting, count as u8));
         reset_xinput_shm_fallback();
     }
     note_seat(&snap.pad, flags, snap.any_pad_connected());
@@ -186,7 +186,7 @@ pub(super) fn replay_opening(out: *mut u8) {
 /// pad, then lost it when the overlay closed and was left with no controller.
 pub(super) fn seat() -> Option<InputSnapshot> {
     #[cfg(test)]
-    if TEST_POLICY.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+    if TEST_POLICY.lock().is_some() {
         return None;
     }
     let seen = SEAT_SEEN.load(Ordering::Relaxed);
@@ -194,7 +194,7 @@ pub(super) fn seat() -> Option<InputSnapshot> {
         return None;
     }
     let flags = SEAT_FLAGS.load(Ordering::Relaxed);
-    if let Some((pads, count)) = *SEAT_PADS.lock().unwrap_or_else(|e| e.into_inner()) {
+    if let Some((pads, count)) = *SEAT_PADS.lock() {
         let pad = if count > 0 { pads[0] } else { VirtualPad::default() };
         return Some(InputSnapshot { mode: InputMode::Virtual, flags, pad, pads, pad_count: count, ..Default::default() });
     }
@@ -345,7 +345,7 @@ pub(super) static USED_STEAM_INPUT: AtomicBool = AtomicBool::new(false);
 /// Into the log when a Steam Input controller starts or stops being the copy's own.
 pub(super) fn note_steam_handle(handle: u64, own: bool) {
     static SEEN: Mutex<Vec<(u64, bool)>> = Mutex::new(Vec::new());
-    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut seen = SEEN.lock();
     match seen.iter_mut().find(|(h, _)| *h == handle) {
         Some((_, was)) if *was == own => return,
         Some((_, was)) => *was = own,

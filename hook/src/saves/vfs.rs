@@ -29,7 +29,8 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, RwLock};
+use std::sync::{Arc, LazyLock};
+use peerparty_core::sync::{Mutex, RwLock};
 
 use peerparty_protocol::saves::{self as layout, Discovered, Roots, Zone};
 
@@ -103,7 +104,7 @@ const COPY_UP_MAX: u64 = 256 << 20;
 
 /// The copy's state, once `start` ran.
 pub fn state() -> Option<Arc<State>> {
-    STATE.read().unwrap_or_else(|e| e.into_inner()).clone()
+    STATE.read().clone()
 }
 
 /// This game's id for its saves: the launcher's, else one from the exe's path.
@@ -198,7 +199,7 @@ pub fn start(slot: u32) {
         }
         load_game_dir_files(&st);
     }
-    *STATE.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(st));
+    *STATE.write() = Some(Arc::new(st));
 }
 
 /// What the player has in the game's folder already, and what it deleted there.
@@ -645,11 +646,11 @@ pub(crate) mod tests {
         crate::sys::lock(&NOTED).clear();
         crate::sys::lock(&NOTED_GAME_DIR).clear();
         crate::sys::lock(&NOTED_REGISTRY).clear();
-        *STATE.write().unwrap() = Some(Arc::new(st));
+        *STATE.write() = Some(Arc::new(st));
     }
 
     pub fn uninstall() {
-        *STATE.write().unwrap() = None;
+        *STATE.write() = None;
     }
 
     fn base(name: &str) -> PathBuf {

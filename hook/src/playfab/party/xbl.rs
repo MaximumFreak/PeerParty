@@ -22,7 +22,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::ffi::{CString, c_char, c_void};
-use std::sync::Mutex;
+use peerparty_core::sync::Mutex;
 
 use crate::log;
 use crate::sys::pe::Export;

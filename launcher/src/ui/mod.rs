@@ -58,7 +58,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use peerparty_core::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, Margin, Sense, TextureHandle, TextureOptions, pos2, vec2};
@@ -770,7 +771,7 @@ impl SessionManager {
             if let Some(mut pipe) = pipe {
                 let mut buf = String::new();
                 let _ = pipe.read_to_string(&mut buf);
-                sink.lock().unwrap().push_str(&buf);
+                sink.lock().push_str(&buf);
             }
             let code = child.wait().ok().and_then(|s| s.code());
             let _ = tx.send((id, code));

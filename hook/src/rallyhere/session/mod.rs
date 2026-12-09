@@ -32,7 +32,8 @@ mod routes;
 mod tests;
 
 use std::collections::HashMap;
-use std::sync::{Condvar, LazyLock, Mutex, Once, OnceLock};
+use std::sync::{LazyLock, Once, OnceLock};
+use peerparty_core::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use peerparty_core::{Attr, Event, Filter, JoinResult, Lan, LobbyError, Lobby, Member, MemberStatus, Op, Permission, PeerId, Query, Value, find_attr};

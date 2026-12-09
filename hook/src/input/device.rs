@@ -9,7 +9,8 @@
 //! unplugged (hid.rs).
 
 use std::cell::Cell;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
+use peerparty_core::sync::Mutex;
 
 use peerparty_protocol::input_shm::{InputSnapshot, hid_instance_key, hid_key};
 
@@ -334,7 +335,7 @@ pub(super) fn record_path(path: Vec<u16>, d: Option<Hid>) {
     if path.is_empty() {
         return;
     }
-    let mut paths = PATHS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut paths = PATHS.lock();
     if let Some(entry) = paths.iter_mut().find(|(p, _, _)| *p == path) {
         if entry.1.is_none() {
             entry.1 = d;
@@ -350,7 +351,7 @@ pub(super) fn record_path(path: Vec<u16>, d: Option<Hid>) {
 /// Raw Input device `dev`, a HID one. None when asked again from inside its own lookup
 /// (not remembered, so the outer lookup decides).
 pub(super) fn of_raw(dev: isize) -> Option<Hid> {
-    if let Some(&(_, d, _)) = RAW.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(r, _, _)| *r == dev) {
+    if let Some(&(_, d, _)) = RAW.lock().iter().find(|(r, _, _)| *r == dev) {
         return d;
     }
     if LOOKING.with(|l| l.replace(true)) {
@@ -369,7 +370,7 @@ pub(super) fn of_raw(dev: isize) -> Option<Hid> {
     if let (Some(p), Some(hid)) = (path, d) {
         record_path(p, Some(hid));
     }
-    let mut known = RAW.lock().unwrap_or_else(|e| e.into_inner());
+    let mut known = RAW.lock();
     if known.len() >= 64 {
         known.remove(0);
     }
@@ -382,7 +383,6 @@ pub(super) fn of_raw(dev: isize) -> Option<Hid> {
 pub(super) fn raw_ig_index(dev: isize) -> Option<Option<u8>> {
     let _ = of_raw(dev);
     RAW.lock()
-        .unwrap_or_else(|e| e.into_inner())
         .iter()
         .find(|(r, _, _)| *r == dev)
         .and_then(|(_, _, ig)| *ig)
@@ -395,7 +395,6 @@ pub(super) fn raw_handle_for_hid(key: u64) -> Option<isize> {
         return None;
     }
     RAW.lock()
-        .unwrap_or_else(|e| e.into_inner())
         .iter()
         .rev()
         .find(|(_, d, _)| d.is_some_and(|h| h.is(key)))
@@ -496,20 +495,20 @@ fn matches_anchor(d: &Hid, anchor: &Hid) -> bool {
 
 /// Sets or clears the active cloaked `&IG_` standby anchor (`None` when leaving Standby).
 pub(super) fn set_standby_anchor(anchor: Option<Hid>) {
-    *STANDBY_ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = anchor;
+    *STANDBY_ANCHOR.lock() = anchor;
 }
 
 /// Latches `anchor` as the cloaked `&IG_` standby anchor only if none is latched yet,
 /// preventing `raw_device_list()` from clobbering an `&IG_` handle already opened by
 /// `CreateFileW` while in Standby. Returns the active anchor.
 pub(super) fn latch_standby_anchor(anchor: Hid) -> Hid {
-    let mut guard = STANDBY_ANCHOR.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = STANDBY_ANCHOR.lock();
     *guard.get_or_insert(anchor)
 }
 
 /// Returns the currently latched cloaked `&IG_` standby anchor, if any.
 pub(super) fn standby_anchor() -> Option<Hid> {
-    *STANDBY_ANCHOR.lock().unwrap_or_else(|e| e.into_inner())
+    *STANDBY_ANCHOR.lock()
 }
 
 /// Whether this copy has a connected pure-virtual controller (`xinput_slot: None`,
@@ -536,7 +535,7 @@ pub(super) fn is_standby_anchor_path(path: &[u16], d: &Hid, snap: &InputSnapshot
     if !is_xinput_path(path) && !crate::sys::wine::is_wine() {
         return false;
     }
-    let mut guard = STANDBY_ANCHOR.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = STANDBY_ANCHOR.lock();
     if let Some(anchor) = *guard {
         matches_anchor(d, &anchor)
     } else if d.placed() {
@@ -561,7 +560,7 @@ pub(super) fn is_standby_handle(h: usize, d: &Hid, snap: &InputSnapshot) -> bool
     if !is_ig && !crate::sys::wine::is_wine() {
         return false;
     }
-    let mut guard = STANDBY_ANCHOR.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = STANDBY_ANCHOR.lock();
     if let Some(anchor) = *guard {
         matches_anchor(d, &anchor)
     } else if d.placed() {
@@ -588,12 +587,12 @@ pub(crate) fn refuse_open(path: &[u16]) -> bool {
     // connected XInput controller in every split-screen copy.
     let mut path: Vec<u16> = path.iter().copied().take_while(|c| *c != 0).collect();
     path.push(0);
-    let known = PATHS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(p, _, _)| *p == path).map(|(_, d, r)| (*d, *r));
+    let known = PATHS.lock().iter().find(|(p, _, _)| *p == path).map(|(_, d, r)| (*d, *r));
     let (d, prev_refused) = match known {
         Some((d, r)) => (d, r),
         None => {
             let d = of_path(&path);
-            let mut paths = PATHS.lock().unwrap_or_else(|e| e.into_inner());
+            let mut paths = PATHS.lock();
             if paths.len() >= 64 {
                 paths.remove(0);
             }
@@ -608,7 +607,7 @@ pub(crate) fn refuse_open(path: &[u16]) -> bool {
     let standby_anchor = is_others(&d, &snap) && d.placed() && is_standby_anchor_path(&path, &d, &snap);
     let refuse = is_others(&d, &snap) && d.placed() && !standby_anchor;
     if d.controller && prev_refused != Some(refuse) {
-        if let Some(entry) = PATHS.lock().unwrap_or_else(|e| e.into_inner()).iter_mut().find(|(p, _, _)| *p == path) {
+        if let Some(entry) = PATHS.lock().iter_mut().find(|(p, _, _)| *p == path) {
             entry.2 = Some(refuse);
         }
         let what = if refuse {
@@ -652,7 +651,7 @@ fn opened(path: &[u16], h: isize) {
     // (`input_shm::hid_instance_key` takes them with where it's plugged in).
     let text = String::from_utf16_lossy(path);
     let inst = ids_in_path(&text).and_then(|(vid, pid)| hid_instance_key(vid, pid, &text)).unwrap_or(0);
-    let mut hs = OPENED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut hs = OPENED.lock();
     hs.retain(|(k, _, _)| *k != h as usize);
     if hs.len() >= 64 {
         hs.remove(0);
@@ -674,13 +673,13 @@ impl Drop for Restore {
 /// Whether the hook saw handle `h` opened (`Some`), and as an XInput controller's HID
 /// side (`Some(true)`).
 pub(super) fn opened_seen(h: usize) -> Option<bool> {
-    OPENED.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _, _)| *k == h).map(|(_, x, _)| *x)
+    OPENED.lock().iter().find(|(k, _, _)| *k == h).map(|(_, x, _)| *x)
 }
 
 /// The key by where it's plugged in of the device the game opened as handle `h`, when the
 /// hook saw the path (and it was a HID one).
 fn opened_inst(h: usize) -> Option<u64> {
-    OPENED.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _, i)| *k == h && *i != 0).map(|(_, _, i)| *i)
+    OPENED.lock().iter().find(|(k, _, i)| *k == h && *i != 0).map(|(_, _, i)| *i)
 }
 
 /// The vendor and product ids in a HID path (`VID_054C&PID_0CE6`, Bluetooth Classic's
@@ -732,7 +731,7 @@ static SIDES: Mutex<Vec<Placed>> = Mutex::new(Vec::new());
 /// path). None when no device present matches, or more than one does (two identical pads
 /// without serial numbers: which is which can't be told).
 pub(super) fn place(d: &Hid) -> Option<(u64, bool)> {
-    if let Some(&(_, _, _, s)) = SIDES.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(v, p, k, _)| (*v, *p, *k) == (d.vid, d.pid, d.key)) {
+    if let Some(&(_, _, _, s)) = SIDES.lock().iter().find(|(v, p, k, _)| (*v, *p, *k) == (d.vid, d.pid, d.key)) {
         return s;
     }
     let paths = hid_interface_paths();
@@ -760,7 +759,7 @@ pub(super) fn place(d: &Hid) -> Option<(u64, bool)> {
         (Some((_, false)), _) => format!("not an XInput controller's ({}): judged as if its opening had been seen", shown.join(", ")),
     };
     log!("input: HID {:04x}:{:04x} was opened before the hook could see its path; {what}", d.vid, d.pid);
-    let mut s = SIDES.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = SIDES.lock();
     if s.len() >= 64 {
         s.remove(0);
     }
@@ -776,7 +775,6 @@ pub(super) fn cached_path_for(key: u64) -> Option<Vec<u16>> {
     }
     PATHS
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
         .iter()
         .find(|(_, d, _)| d.is_some_and(|h| h.is(key)))
         .map(|(p, _, _)| p.clone())
@@ -823,7 +821,7 @@ pub(super) fn kbm_key_of_raw(dev: isize) -> u64 {
         })
         .unwrap_or(0);
     let key = if key != 0 { key } else { dev as usize as u64 };
-    let _g = KBM_CACHE_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = KBM_CACHE_WRITE.lock();
     for probe in 0..KBM_CACHE_CAP {
         let idx = (start + probe) & (KBM_CACHE_CAP - 1);
         let h = KBM_CACHE_DEV[idx].load(Ordering::Relaxed);
@@ -840,10 +838,10 @@ pub(super) fn kbm_key_of_raw(dev: isize) -> u64 {
 /// Raw Input handle or path may be stale (a handle reused, a device in another port).
 pub(super) fn forget_devices() {
     use std::sync::atomic::Ordering;
-    RAW.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    PATHS.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    SIDES.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    let _g = KBM_CACHE_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    RAW.lock().clear();
+    PATHS.lock().clear();
+    SIDES.lock().clear();
+    let _g = KBM_CACHE_WRITE.lock();
     KBM_CACHE_GEN.fetch_add(1, Ordering::AcqRel);
     for i in 0..KBM_CACHE_CAP {
         KBM_CACHE_DEV[i].store(0, Ordering::Release);

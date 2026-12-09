@@ -7,7 +7,8 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use peerparty_core::sync::Mutex;
 
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Stroke, vec2};
 
@@ -144,7 +145,6 @@ pub fn install_fonts(ctx: &egui::Context) {
         let f = crate::platform::fallback_font(c, crate::i18n::font_lang())?;
         let data = loaded
             .lock()
-            .ok()?
             .entry(f.path.clone())
             .or_insert_with(|| load(&f))
             .clone()?;

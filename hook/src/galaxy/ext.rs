@@ -28,7 +28,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CString, c_char};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
+use peerparty_core::sync::Mutex;
 
 use super::{
     Gid, SIGNED_IN, by_value, c_str, copy_out, friends_list, galaxy_id, gid, lan, later, my_id, my_name, name_of, ours, peer_of, real_method,

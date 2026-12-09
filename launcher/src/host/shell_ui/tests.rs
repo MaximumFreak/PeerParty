@@ -30,7 +30,7 @@
 
     #[test]
     fn shell_ui_renders_all_six_unified_tabs_and_animates_open_close() {
-        let _input_guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _input_guard = input::TEST_LOCK.lock();
         let mut shell = ShellUi::new(true);
         let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
         shell.open(ShellTab::Performance, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, Some((600, 400)), 0, true);
@@ -73,7 +73,7 @@
 
     #[test]
     fn players_tab_renders_live_session_overlay_features_and_room_settings() {
-        let _input_guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _input_guard = input::TEST_LOCK.lock();
         crate::i18n::set("en");
         let mut shell = ShellUi::new(true);
         let slots = vec![
@@ -175,7 +175,7 @@
 
     #[test]
     fn players_tab_command_centre_deduplicates_local_peers_and_tracks_multi_copy_alerts() {
-        let _input_guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _input_guard = input::TEST_LOCK.lock();
         crate::i18n::set("en");
         let mut shell = ShellUi::new(true);
         let slots = vec![
@@ -262,7 +262,7 @@
 
     #[test]
     fn launch_mode_starts_framed_on_players_tab_and_cancels_auto_zoom_on_tab_switch() {
-        let _input_guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _input_guard = input::TEST_LOCK.lock();
         let mut shell = ShellUi::new(true);
         let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
         shell.open_launching(slots, StudioSync::Full, true, (1920, 1080), 1.0, 1.0, Some((600, 400)), 0, true);
@@ -302,7 +302,7 @@
 
     #[test]
     fn unfocused_shell_ignores_input_and_syncs_cursor_on_return() {
-        let _input_guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _input_guard = input::TEST_LOCK.lock();
         let mut shell = ShellUi::new(true);
         let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
         shell.open_launching(slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, Some((200, 150)), 0, true);
@@ -480,7 +480,7 @@
 
     #[test]
     fn inputs_tab_renders_categorized_devices_and_dimmed_live_panes() {
-        let _input_guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _input_guard = input::TEST_LOCK.lock();
         let mut shell = ShellUi::new(true);
         let (slots, info, view) = sample_inputs_view();
         shell.open(ShellTab::Inputs, slots, StudioSync::Full, true, (1920, 1080), 1.0, 1.0, Some((200, 200)), 0, true);
@@ -502,7 +502,7 @@
 
     #[test]
     fn inputs_tab_drag_drop_assigns_to_pane_and_snaps_back_on_miss() {
-        let _input_guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _input_guard = input::TEST_LOCK.lock();
         let mut shell = ShellUi::new(true);
         let (slots, info, view) = sample_inputs_view();
         shell.open(ShellTab::Inputs, slots, StudioSync::Full, true, (1920, 1080), 1.0, 1.0, Some((1500, 300)), 0, true);
@@ -555,7 +555,7 @@
 
     #[test]
     fn inputs_tab_controller_pick_step_assign_and_cancel_flow() {
-        let _input_guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _input_guard = input::TEST_LOCK.lock();
         let mut shell = ShellUi::new(true);
         let (slots, info, view) = sample_inputs_view();
         shell.open(ShellTab::Inputs, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, None, 0, false);
@@ -620,7 +620,7 @@
 
     #[test]
     fn inputs_tab_quick_assign_pills_toggle_assign_and_unassign() {
-        let _input_guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _input_guard = input::TEST_LOCK.lock();
         let mut shell = ShellUi::new(true);
         let (slots, info, mut view) = sample_inputs_view();
         shell.open(ShellTab::Inputs, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, Some((200, 200)), 0, true);
@@ -726,7 +726,7 @@
 
     #[test]
     fn inputs_tab_keyboard_pane_targeting_arrows_and_enter() {
-        let _input_guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _input_guard = input::TEST_LOCK.lock();
         let mut shell = ShellUi::new(true);
         let (slots, info, view) = sample_inputs_view();
         shell.open(ShellTab::Inputs, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, None, 0, false);
@@ -767,7 +767,7 @@
 
     #[test]
     fn open_launching_warmup_passes_produce_deltas_and_final_layer() {
-        let _input_guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _input_guard = input::TEST_LOCK.lock();
         let mut shell = ShellUi::new(true);
         let (slots, info, view) = sample_inputs_view();
         shell.open_launching(slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, None, 0, true);
@@ -816,7 +816,7 @@
 
     #[test]
     fn inputs_tab_controller_nav_skips_player_mini_pills() {
-        let _input_guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _input_guard = input::TEST_LOCK.lock();
         let mut shell = ShellUi::new(true);
         let (slots, info, view) = sample_inputs_view();
         shell.open(ShellTab::Inputs, slots, StudioSync::Full, false, (1920, 1080), 1.0, 1.0, None, 0, false);
@@ -926,7 +926,7 @@
             }
         }
 
-        let _guard = UnixInputGuard(input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner()));
+        let _guard = UnixInputGuard(input::TEST_LOCK.lock());
         input::clear_keys();
         input::set_capture_monitor(Some(1));
         input::capture(true);
@@ -994,7 +994,7 @@
             }
         }
 
-        let _guard = UnixInputGuard(input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner()));
+        let _guard = UnixInputGuard(input::TEST_LOCK.lock());
         input::clear_keys();
         input::set_capture_monitor(Some(1));
         input::capture(true);
@@ -1236,7 +1236,7 @@
 
     #[test]
     fn shift_from_os_self_heals_while_hook_shift_persists() {
-        let _lock = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lock = input::TEST_LOCK.lock();
         let _ = input::take();
         let mut shell = ShellUi::new(false);
         let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
@@ -1289,7 +1289,7 @@
                 let _ = input::take();
             }
         }
-        let _lock = CleanupGuard(input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner()));
+        let _lock = CleanupGuard(input::TEST_LOCK.lock());
         let _ = input::take();
         let mut shell = ShellUi::new(false);
         let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
@@ -1359,7 +1359,7 @@
                 let _ = input::take();
             }
         }
-        let _lock = CleanupGuard(input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner()));
+        let _lock = CleanupGuard(input::TEST_LOCK.lock());
         let _ = input::take();
         let mut shell = ShellUi::new(false);
         shell.on_steamos = true;
@@ -1453,7 +1453,7 @@
 
     #[test]
     fn players_panel_traps_dpad_up_and_keeps_focus_when_alerts_appear() {
-        let _input_guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _input_guard = input::TEST_LOCK.lock();
         let mut shell = ShellUi::new(false);
         let slots = peerparty_protocol::session::LayoutPreset::Horizontal.to_slots(2);
         shell.open(ShellTab::Players, slots, StudioSync::Full, false, (1280, 800), 1.0, 1.0, None, 0, false);
@@ -1538,7 +1538,7 @@
 
     #[test]
     fn launching_focuses_stage_pane_and_enters_on_confirm() {
-        let _input_guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _input_guard = input::TEST_LOCK.lock();
         let mut shell = ShellUi::new(false);
         let slots = peerparty_protocol::session::LayoutPreset::Horizontal.to_slots(2);
         shell.open_launching(slots, StudioSync::Full, false, (1280, 800), 1.0, 1.0, None, 0, false);

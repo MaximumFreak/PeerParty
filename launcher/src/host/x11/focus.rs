@@ -2,7 +2,7 @@
 //! session process-tree matching.
 
 use std::ffi::{c_int, c_uint};
-use std::sync::Mutex;
+use peerparty_core::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 

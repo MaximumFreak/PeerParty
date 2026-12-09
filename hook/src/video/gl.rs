@@ -17,7 +17,8 @@
 //! GL-on-Vulkan driver (Zink) the Vulkan hooks see the frames last and draw and copy them
 //! there (`super::lower_layer_presents`).
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
+use peerparty_core::sync::Mutex;
 
 use retour::GenericDetour;
 

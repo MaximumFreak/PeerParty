@@ -26,7 +26,8 @@
 //! reports the viewport (`super::lower_layer_presents`).
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
+use peerparty_core::sync::Mutex;
 
 use retour::GenericDetour;
 

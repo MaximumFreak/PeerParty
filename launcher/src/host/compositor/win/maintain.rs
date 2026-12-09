@@ -388,7 +388,7 @@ impl HostWindow {
         let labels = pane_labels(&state);
         let mut new_notes = Vec::new();
         {
-            let Ok(mut held) = self.data().labels.lock() else { return };
+            let mut held = self.data().labels.lock();
             if *held == labels {
                 return;
             }

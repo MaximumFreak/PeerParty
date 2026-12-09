@@ -27,7 +27,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CString, c_char};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex, RwLock};
+use std::sync::LazyLock;
+use peerparty_core::sync::{Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use peerparty_core::{Event, PeerId};
@@ -132,7 +133,7 @@ struct LobbyInvite {
 
 pub fn attach(base: usize, module_name: &str, exports: &[Export]) {
     {
-        let mut real = REAL.write().unwrap();
+        let mut real = REAL.write();
         for e in exports {
             if e.name.starts_with("SteamAPI_ISteamFriends_")
                 || STEAM_INPUT_READS.contains(&e.name.as_str())
@@ -189,7 +190,6 @@ pub fn joined_by_lobby_or_connect(presence: &[(String, String)]) -> bool {
 pub fn my_connect() -> String {
     MY_PRESENCE
         .lock()
-        .unwrap()
         .get("connect")
         .cloned()
         .unwrap_or_default()
@@ -707,7 +707,7 @@ pub fn c_str(s: &str) -> *const c_char {
 }
 
 fn real(name: &str) -> Option<usize> {
-    REAL.read().unwrap().get(name).copied()
+    REAL.read().get(name).copied()
 }
 
 /// Calls the real method. For a stand-in (steamobj.rs) whose interface version has the
@@ -1255,7 +1255,6 @@ unsafe extern "C" fn rich_presence_key_by_index(this: usize, id: u64, index: i32
 pub fn publish_presence() {
     let mut kv: Vec<(String, String)> = MY_PRESENCE
         .lock()
-        .unwrap()
         .iter()
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
@@ -1976,7 +1975,7 @@ mod tests {
             out
         }
         {
-            let mut r = REAL.write().unwrap();
+            let mut r = REAL.write();
             r.insert("SteamAPI_ISteamInput_GetDigitalActionData".into(), fake_digital as *const () as usize);
             r.insert("SteamAPI_ISteamInput_GetAnalogActionData".into(), fake_analog as *const () as usize);
         }
@@ -2039,7 +2038,6 @@ mod tests {
         let proxy = crate::steam::obj::wrap(real, v);
         assert_ne!(proxy, real, "ISteamFriends is a stand-in");
         REAL.write()
-            .unwrap()
             .insert("SteamAPI_ISteamFriends_RequestUserInformation".into(), flat_for_015 as *const () as usize);
 
         let id = 0x0110_0001_0BED_6549;

@@ -237,9 +237,7 @@ pub(super) fn reset_session_pointer_statics() {
     LAST_MOUSE_MS.store(0, Ordering::Relaxed);
     STILL_MOVES.store(0, Ordering::Relaxed);
     POINTER_CHANGED.store(0, Ordering::Relaxed);
-    if let Ok(mut q) = input_queue().lock() {
-        q.clear();
-    }
+    input_queue().lock().clear();
 }
 
 

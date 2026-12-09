@@ -261,7 +261,8 @@ pub use unix::*;
 #[cfg(unix)]
 mod unix {
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Condvar, Mutex};
+    use std::sync::Arc;
+    use peerparty_core::sync::{Condvar, Mutex};
     use std::time::{Duration, Instant};
 
     use super::{Foreground, Rect};
@@ -273,7 +274,7 @@ mod unix {
 
     /// Wakes `wait()` immediately when a child game exits, eliminating 200 Hz sleep polling.
     pub fn notify_ended() {
-        let _g = EXIT_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = EXIT_WAKE.0.lock();
         EXIT_WAKE.1.notify_all();
     }
 
@@ -291,7 +292,7 @@ mod unix {
             return false;
         }
         let until = Instant::now() + Duration::from_millis(u64::from(ms));
-        let mut guard = EXIT_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = EXIT_WAKE.0.lock();
         loop {
             if ended.load(Ordering::Acquire) {
                 return true;
@@ -300,7 +301,7 @@ mod unix {
             if left.is_zero() {
                 return false;
             }
-            let (g, _) = EXIT_WAKE.1.wait_timeout(guard, left).unwrap_or_else(|e| e.into_inner());
+            let (g, _) = EXIT_WAKE.1.wait_timeout(guard, left);
             guard = g;
         }
     }

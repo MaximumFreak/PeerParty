@@ -57,7 +57,7 @@ type CreateInternal = unsafe extern "system" fn(
 static CREATE: OnceLock<GenericDetour<CreateInternal>> = OnceLock::new();
 
 /// The grant events made for followed children, by pid, until their claim is answered.
-static GRANTS: std::sync::Mutex<Vec<(u32, usize)>> = std::sync::Mutex::new(Vec::new());
+static GRANTS: peerparty_core::sync::Mutex<Vec<(u32, usize)>> = peerparty_core::sync::Mutex::new(Vec::new());
 /// Whether a child's claim to be the game was granted (the first one only).
 static GRANTED: AtomicBool = AtomicBool::new(false);
 /// Whether this process itself was started by a followed starter (`claim_later`).

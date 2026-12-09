@@ -24,7 +24,7 @@
 //!   on over and over.
 //! - `frame_ready`: the launcher's shared frame for drawing inside the game (present.rs).
 
-use std::sync::Mutex;
+use peerparty_core::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 

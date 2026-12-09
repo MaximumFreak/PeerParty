@@ -220,17 +220,17 @@ fn copy_name(base: &str, slot: u32, other: Option<String>) -> String {
 }
 
 /// The name a split-screen session gave this copy's player (`want_name`).
-static WANTED_NAME: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static WANTED_NAME: crate::sync::Mutex<Option<String>> = crate::sync::Mutex::new(None);
 
 /// This process's player goes by `name` (a split-screen session's name for its player,
 /// over the PC's naming of its copies). Blank: no name of its own.
 pub fn want_name(name: &str) {
     let name: String = name.trim().chars().take(32).collect();
-    *WANTED_NAME.lock().unwrap_or_else(|e| e.into_inner()) = (!name.is_empty()).then_some(name);
+    *WANTED_NAME.lock() = (!name.is_empty()).then_some(name);
 }
 
 fn wanted_name() -> Option<String> {
-    WANTED_NAME.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    WANTED_NAME.lock().clone()
 }
 
 impl Identity {

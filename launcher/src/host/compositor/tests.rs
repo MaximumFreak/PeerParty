@@ -607,7 +607,7 @@
     fn unix_pane_projection_and_cursor_screen_map_multi_monitor_coordinates() {
         use peerparty_protocol::input_shm::{POINTER_COMPOSITOR_FRONT, POINTER_LIVE_OS};
 
-        let _guard = crate::host::unix::input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::host::unix::input::TEST_LOCK.lock();
         let m0 = MonitorBounds { x: 0, y: 0, width: 1280, height: 800, dpi: 96 };
         let m1 = MonitorBounds { x: 1280, y: 0, width: 1920, height: 1080, dpi: 144 };
         let c = CompositorWindow::new_multi(LayoutPreset::MultiMonitor, vec![m0, m1], 2);

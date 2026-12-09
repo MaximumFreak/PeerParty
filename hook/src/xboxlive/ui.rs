@@ -22,7 +22,8 @@
 //! xgameruntime.dll before it is hooked.
 
 use std::collections::HashSet;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
+use peerparty_core::sync::Mutex;
 
 use retour::GenericDetour;
 

@@ -15,7 +15,8 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
+use std::sync::{Arc, OnceLock, Weak};
+use crate::sync::{Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -492,7 +493,7 @@ fn crosses_internet(e: &TunnelEntry) -> bool {
 impl Inner {
     /// Logs traffic on a channel that was dropped, once per peer and socket.
     fn note_drop(&self, peer: PeerId, socket: &str, why: &str) {
-        let mut d = self.drop_logged.lock().unwrap();
+        let mut d = self.drop_logged.lock();
         if d.len() >= 4096 || !d.insert((peer, format!("{socket} {why}"))) {
             return;
         }
@@ -504,12 +505,12 @@ impl Inner {
         if !conn.addr.ip().is_loopback() {
             return None;
         }
-        self.tunnels.lock().unwrap().get(&conn.addr).map(|e| e.tunnel.clone())
+        self.tunnels.lock().get(&conn.addr).map(|e| e.tunnel.clone())
     }
 
     /// The address games are told a peer on this connection is at (see `Lan::peer_ip`).
     fn shown_ip(&self, conn: &Conn) -> IpAddr {
-        if conn.addr.ip().is_loopback() && self.tunnels.lock().unwrap().contains_key(&conn.addr) {
+        if conn.addr.ip().is_loopback() && self.tunnels.lock().contains_key(&conn.addr) {
             return crate::redact::stand_in(&conn.peer.0).into();
         }
         conn.addr.ip()
@@ -517,14 +518,14 @@ impl Inner {
 
     /// Asked for every message that comes in: looked up without copying the tunnel.
     fn is_public(&self, conn: &Conn) -> bool {
-        conn.addr.ip().is_loopback() && self.tunnels.lock().unwrap().get(&conn.addr).is_some_and(|e| e.tunnel.public)
+        conn.addr.ip().is_loopback() && self.tunnels.lock().get(&conn.addr).is_some_and(|e| e.tunnel.public)
     }
 
     fn trust(&self, conn: &Conn) -> Trust {
         if !conn.addr.ip().is_loopback() {
             return Trust::Lan;
         }
-        match self.tunnels.lock().unwrap().get(&conn.addr).map(|e| (e.tunnel.public, e.relayed)) {
+        match self.tunnels.lock().get(&conn.addr).map(|e| (e.tunnel.public, e.relayed)) {
             Some((_, Some(t))) => t,
             Some((true, None)) => Trust::Public,
             Some((false, None)) => Trust::Room,
@@ -538,12 +539,12 @@ impl Inner {
     /// (`Lan::peer_direct_ip`): the LAN address the game could open a socket to is one
     /// this PC can't reach.
     fn internet(&self, conn: &Conn) -> bool {
-        conn.addr.ip().is_loopback() && self.tunnels.lock().unwrap().get(&conn.addr).is_some_and(crosses_internet)
+        conn.addr.ip().is_loopback() && self.tunnels.lock().get(&conn.addr).is_some_and(crosses_internet)
     }
 
     /// Whether a connection runs through another player (`relay`).
     fn relayed(&self, conn: &Conn) -> bool {
-        conn.addr.ip().is_loopback() && self.tunnels.lock().unwrap().get(&conn.addr).is_some_and(|e| e.relayed.is_some())
+        conn.addr.ip().is_loopback() && self.tunnels.lock().get(&conn.addr).is_some_and(|e| e.relayed.is_some())
     }
 
     /// A peer's live connection is gone (it closed, or the peer showed us through
@@ -686,7 +687,7 @@ impl Inner {
     fn deliver_early(&self, peer: PeerId) {
         loop {
             let (c, m, cut) = {
-                let mut s = self.state.lock().unwrap();
+                let mut s = self.state.lock();
                 let Some(p) = s.peers.get_mut(&peer) else { return };
                 // Lost and back again meanwhile: the next decision delivers what's left.
                 if p.waiting || !p.draining {
@@ -744,11 +745,11 @@ struct NetSide {
 
 impl NetSide {
     fn room(&self) -> Option<Arc<inet::Inet>> {
-        self.room.lock().unwrap().clone()
+        self.room.lock().clone()
     }
 
     fn public(&self) -> Option<Arc<inet::Inet>> {
-        self.public.lock().unwrap().clone()
+        self.public.lock().clone()
     }
 }
 
@@ -965,7 +966,7 @@ impl inet::Host for InetHost {
         self.mesh.dial_local(port, id);
     }
     fn tunnel_up(&self, mesh: SocketAddr, t: inet::Tunnel) {
-        let mut m = self.inner.tunnels.lock().unwrap();
+        let mut m = self.inner.tunnels.lock();
         if m.len() >= 1024 {
             // Down long enough that whatever ran on them is long cut (RETIRE_GRACE).
             m.retain(|_, e| e.down.is_none_or(|d| d.elapsed() < Duration::from_secs(60)));
@@ -983,13 +984,13 @@ impl inet::Host for InetHost {
     }
     fn tunnel_down(&self, mesh: SocketAddr, leaving: bool) {
         // Kept until the mesh connection on it is gone (`Sink::disconnected`).
-        if let Some(e) = self.inner.tunnels.lock().unwrap().get_mut(&mesh) {
+        if let Some(e) = self.inner.tunnels.lock().get_mut(&mesh) {
             e.down.get_or_insert_with(Instant::now);
         }
         // Its peer left for good: when the mesh connection ends, so does the peer,
         // without waiting for it to come back (LINK_GRACE).
         if leaving {
-            let mut s = self.inner.state.lock().unwrap();
+            let mut s = self.inner.state.lock();
             let who = s.peers.iter_mut().find(|(_, p)| p.conn.addr == mesh).map(|(id, p)| {
                 p.bye = true;
                 *id
@@ -1003,7 +1004,7 @@ impl inet::Host for InetHost {
     }
     fn tunnel_closed(&self, mesh: SocketAddr) {
         // Gone already (`Sink::disconnected`) when the connection ended as it should.
-        if let Some(e) = self.inner.tunnels.lock().unwrap().get_mut(&mesh) {
+        if let Some(e) = self.inner.tunnels.lock().get_mut(&mesh) {
             e.closed.get_or_insert_with(Instant::now);
         }
     }
@@ -1025,7 +1026,7 @@ impl Lan {
         // One starts at a time: two first callers at once would each bind the ports and
         // claim an identity slot, and the one not kept would hold them for good.
         static STARTING: Mutex<()> = Mutex::new(());
-        let _starting = STARTING.lock().unwrap_or_else(|e| e.into_inner());
+        let _starting = STARTING.lock();
         if let Some(lan) = GLOBAL.get() {
             return Ok(lan.clone());
         }
@@ -1114,7 +1115,7 @@ impl Lan {
             switching: Mutex::new(()),
         });
         // The identity's slot lock lives as long as the engine.
-        *inner.identity.lock().unwrap() = Some(opts.identity);
+        *inner.identity.lock() = Some(opts.identity);
         (inner.log)(&format!(
             "lan started id={} name={} game={} tcp={port}",
             inner.me, inner.name, inner.game
@@ -1161,11 +1162,11 @@ impl Lan {
         };
         if let Some(cfg) = &net.room_cfg {
             let i = start(cfg, false);
-            *net.room.lock().unwrap() = i;
+            *net.room.lock() = i;
         }
         if let Some(cfg) = &net.public_cfg {
             let i = start(cfg, true);
-            *net.public.lock().unwrap() = i;
+            *net.public.lock() = i;
         }
     }
 
@@ -1186,7 +1187,7 @@ impl Lan {
     /// start again from the same settings and find their players again. Returns whether
     /// anything changed.
     pub fn set_internet(&self, on: bool) -> bool {
-        let _one = self.net.switching.lock().unwrap();
+        let _one = self.net.switching.lock();
         if on == self.internet_on() {
             return false;
         }
@@ -1199,8 +1200,8 @@ impl Lan {
             return true;
         }
         self.net.on.store(false, std::sync::atomic::Ordering::Relaxed);
-        let room = self.net.room.lock().unwrap().take();
-        let public = self.net.public.lock().unwrap().take();
+        let room = self.net.room.lock().take();
+        let public = self.net.public.lock().take();
         for i in [room, public].into_iter().flatten() {
             i.stop();
         }
@@ -1208,7 +1209,7 @@ impl Lan {
         // ended; this doesn't wait for the mesh to notice). LAN connections stay.
         let mut dropped = 0;
         {
-            let mut s = self.inner.state.lock().unwrap();
+            let mut s = self.inner.state.lock();
             let internet: Vec<PeerId> = s.peers.iter().filter(|(_, p)| p.trust != Trust::Lan).map(|(id, _)| *id).collect();
             for id in internet {
                 let p = s.peers.get_mut(&id).unwrap();
@@ -1251,7 +1252,7 @@ impl Lan {
     }
 
     pub fn peers(&self) -> Vec<(PeerId, String)> {
-        let s = self.inner.state.lock().unwrap();
+        let s = self.inner.state.lock();
         s.peers
             .iter()
             .map(|(id, p)| (*id, p.name.clone()))
@@ -1263,7 +1264,7 @@ impl Lan {
     /// longest. Two peers can share a stand-in address (`crate::redact::stand_in`); a
     /// newcomer, or a stranger, then doesn't take it from the peer that had it.
     pub fn peers_by_standing(&self) -> Vec<PeerId> {
-        let s = self.inner.state.lock().unwrap();
+        let s = self.inner.state.lock();
         by_standing(s.peers.iter().map(|(id, p)| (p.trust, p.relayed, p.joined, *id)))
     }
 
@@ -1271,7 +1272,7 @@ impl Lan {
         if id == self.inner.me {
             return Some(self.inner.name.clone());
         }
-        let s = self.inner.state.lock().unwrap();
+        let s = self.inner.state.lock();
         s.peers.get(&id).map(|p| p.name.clone())
     }
 
@@ -1281,7 +1282,7 @@ impl Lan {
     /// Fixed for as long as the peer stays: a peer that moves to the LAN keeps its
     /// stand-in here (games key players by it); `peer_direct_ip` has the LAN address.
     pub fn peer_ip(&self, id: PeerId) -> Option<IpAddr> {
-        self.inner.state.lock().unwrap().peers.get(&id).map(|p| p.shown)
+        self.inner.state.lock().peers.get(&id).map(|p| p.shown)
     }
 
     /// The peer's LAN address when its live connection is on the LAN (what a game can
@@ -1346,7 +1347,7 @@ impl Lan {
     /// this one: for each, whether its version is newer than ours. The overlay says so,
     /// rather than the player wondering why a friend never shows up.
     pub fn other_versions(&self) -> Vec<bool> {
-        let v = self.inner.versions.lock().unwrap();
+        let v = self.inner.versions.lock();
         v.values()
             .filter(|(_, at)| at.elapsed() < OTHER_VERSION_FOR)
             .map(|(version, _)| *version > crate::wire::VERSION)
@@ -1366,7 +1367,7 @@ impl Lan {
     #[cfg(any(test, feature = "test-util"))]
     #[doc(hidden)]
     pub fn sever(&self, id: PeerId) {
-        self.inner.severed.lock().unwrap().insert(id);
+        self.inner.severed.lock().insert(id);
         self.cut_connection(id);
     }
 
@@ -1375,7 +1376,7 @@ impl Lan {
     #[cfg(any(test, feature = "test-util"))]
     #[doc(hidden)]
     pub fn sever_unnoticed(&self, id: PeerId) {
-        self.inner.unnoticed.lock().unwrap().insert(id);
+        self.inner.unnoticed.lock().insert(id);
         self.sever(id);
     }
 
@@ -1383,8 +1384,8 @@ impl Lan {
     #[cfg(any(test, feature = "test-util"))]
     #[doc(hidden)]
     pub fn mend(&self, id: PeerId) {
-        self.inner.severed.lock().unwrap().remove(&id);
-        self.inner.unnoticed.lock().unwrap().remove(&id);
+        self.inner.severed.lock().remove(&id);
+        self.inner.unnoticed.lock().remove(&id);
     }
 
     /// Whether we reach a peer only through another player (see `relay`).
@@ -1422,7 +1423,7 @@ impl Lan {
     /// (TICKET_LEN bytes, starting with TICKET_MAGIC). `check_auth_ticket` on another PC
     /// says whose ticket it is: no player can sign in as another.
     pub fn auth_ticket(&self) -> Option<Vec<u8>> {
-        let key = self.inner.identity.lock().unwrap().as_ref().map(|i| i.key.clone())?;
+        let key = self.inner.identity.lock().as_ref().map(|i| i.key.clone())?;
         let nonce: [u8; 16] = crate::crypto::random_array();
         // Not bound to the game's key: a dedicated server is often another app id
         // than its game's, and checks its players' tickets all the same.
@@ -1468,7 +1469,7 @@ impl Lan {
         };
         let fp = t.key.clone().ok_or("no key")?;
         p.block(&fp, &t.name).map_err(|e| e.to_string())?;
-        if let Some(p) = self.inner.state.lock().unwrap().peers.get_mut(&id) {
+        if let Some(p) = self.inner.state.lock().peers.get_mut(&id) {
             p.bye = true;
         }
         conn.close();
@@ -1489,7 +1490,7 @@ impl Lan {
     /// straight away, it finds its slot free and is the same player (core's id.rs).
     /// Never blocks.
     pub fn release_slot(&self) {
-        if let Ok(mut id) = self.inner.identity.try_lock() {
+        if let Some(mut id) = self.inner.identity.try_lock() {
             id.take();
         }
     }
@@ -1498,7 +1499,7 @@ impl Lan {
     pub fn release_port_maps(&self) {
         // try_lock: never blocks a game that's exiting (a switch in progress keeps its own).
         for m in [&self.net.room, &self.net.public] {
-            if let Ok(g) = m.try_lock()
+            if let Some(g) = m.try_lock()
                 && let Some(i) = g.as_ref()
             {
                 i.release_port_map();
@@ -1510,12 +1511,12 @@ impl Lan {
     /// told it's for good.
     pub fn shutdown(&self) {
         self.net.on.store(false, std::sync::atomic::Ordering::Relaxed);
-        for i in [self.net.room.lock().unwrap().take(), self.net.public.lock().unwrap().take()].into_iter().flatten() {
+        for i in [self.net.room.lock().take(), self.net.public.lock().take()].into_iter().flatten() {
             i.stop();
         }
         self.mesh.stop();
         let peers: Vec<Arc<Conn>> = {
-            let mut s = self.inner.state.lock().unwrap();
+            let mut s = self.inner.state.lock();
             for p in s.peers.values_mut() {
                 p.bye = true;
             }
@@ -1546,7 +1547,7 @@ impl Lan {
     fn tick_locked(&self) -> (Vec<relay::Start>, Vec<PeerId>) {
         let now = Instant::now();
         let mut gave_up = Vec::new();
-        let mut s = self.inner.state.lock().unwrap();
+        let mut s = self.inner.state.lock();
         s.forget_closed_unread(now);
         for line in s.traffic_report(now) {
             (self.inner.log)(&line);
@@ -1693,7 +1694,7 @@ impl Lan {
     /// the bridge's close should have (the peer leaves, or gets its grace).
     fn cut_closed_tunnels(&self, s: &State, now: Instant) {
         let due: Vec<SocketAddr> = {
-            let mut t = self.inner.tunnels.lock().unwrap();
+            let mut t = self.inner.tunnels.lock();
             t.iter_mut()
                 .filter(|(_, e)| e.closed.is_some_and(|c| now.duration_since(c) >= TUNNEL_END_WAIT))
                 .map(|(a, e)| {
@@ -1717,7 +1718,7 @@ impl Lan {
     }
 
     pub fn poll(&self) -> Vec<Event> {
-        let mut s = self.inner.state.lock().unwrap();
+        let mut s = self.inner.state.lock();
         s.events.drain(..).collect()
     }
 
@@ -1725,7 +1726,7 @@ impl Lan {
 
     /// Replaces our presence (rich presence) and tells every peer.
     pub fn set_presence(&self, kv: Vec<(String, String)>) {
-        let mut s = self.inner.state.lock().unwrap();
+        let mut s = self.inner.state.lock();
         if s.my_presence == kv {
             return;
         }
@@ -1734,18 +1735,18 @@ impl Lan {
     }
 
     pub fn my_presence(&self) -> Vec<(String, String)> {
-        self.inner.state.lock().unwrap().my_presence.clone()
+        self.inner.state.lock().my_presence.clone()
     }
 
     /// A peer's last presence.
     pub fn presence(&self, peer: PeerId) -> Vec<(String, String)> {
-        let s = self.inner.state.lock().unwrap();
+        let s = self.inner.state.lock();
         s.presence.get(&peer).cloned().unwrap_or_default()
     }
 
     /// Asks `to` (or every peer) to join us. Returns how many peers it went to.
     pub fn invite(&self, to: Option<PeerId>, connect: &str, lobby: Option<&Lobby>) -> usize {
-        let mut s = self.inner.state.lock().unwrap();
+        let mut s = self.inner.state.lock();
         let msg = Msg::Invite {
             connect: connect.into(),
             lobby: lobby.map(|l| l.public_view()),
@@ -1772,7 +1773,7 @@ impl Lan {
     /// always for a LAN or room player; for a public player only once we invited them
     /// or while they are in a lobby with us.
     pub fn knows(&self, peer: PeerId) -> bool {
-        self.inner.state.lock().unwrap().known(peer)
+        self.inner.state.lock().known(peer)
     }
 }
 
@@ -1799,7 +1800,7 @@ impl Inner {
         let mut n = 0u64;
         loop {
             let (c, m) = {
-                let mut s = self.state.lock().unwrap();
+                let mut s = self.state.lock();
                 let Some(p) = s.peers.get_mut(&peer) else { return };
                 let recv = p.link.recv();
                 if p.gap.first_key_value().is_none_or(|(&k, _)| k > recv) {
@@ -1847,7 +1848,7 @@ impl Inner {
         // what came, which drop what we already have. A number counted (and
         // acknowledged) is a message delivered, held, or dropped on purpose, never one
         // lost because the peer went, or started waiting, between the two.
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.lock();
         if ordered {
             let Some(p) = s.peers.get_mut(&conn.peer) else {
                 return;
@@ -2044,14 +2045,14 @@ impl Inner {
 impl Sink for Inner {
     fn connected(&self, conn: &Arc<Conn>, name: String) -> bool {
         #[cfg(any(test, feature = "test-util"))]
-        if self.severed.lock().unwrap().contains(&conn.peer) && !self.relayed(conn) {
+        if self.severed.lock().contains(&conn.peer) && !self.relayed(conn) {
             conn.close();
             return false;
         }
         if self.is_public(conn) {
             conn.scrub_as(crate::redact::stand_in(&self.me.0), scrub_outbound);
         }
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.lock();
         let preferred = self.me.min(conn.peer);
         if let Some(existing) = s.peers.get_mut(&conn.peer)
             && existing.gone.is_some()
@@ -2152,9 +2153,9 @@ impl Sink for Inner {
     }
 
     fn disconnected(&self, conn: &Arc<Conn>) {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.lock();
         {
-            let mut t = self.tunnels.lock().unwrap();
+            let mut t = self.tunnels.lock();
             if t.get(&conn.addr).is_some_and(|e| e.down.is_some()) {
                 t.remove(&conn.addr);
             }
@@ -2174,7 +2175,7 @@ impl Sink for Inner {
             return;
         }
         #[cfg(any(test, feature = "test-util"))]
-        if self.unnoticed.lock().unwrap().contains(&conn.peer) {
+        if self.unnoticed.lock().contains(&conn.peer) {
             (self.log)(&format!("lan peer {}: its connection closed, unnoticed (test)", conn.peer));
             return;
         }
@@ -2182,7 +2183,7 @@ impl Sink for Inner {
     }
 
     fn knows(&self, peer: PeerId) -> bool {
-        self.state.lock().unwrap().peers.get(&peer).is_some_and(Peer::connected)
+        self.state.lock().peers.get(&peer).is_some_and(Peer::connected)
     }
 
     fn upgradable(&self, peer: PeerId) -> bool {
@@ -2190,12 +2191,12 @@ impl Sink for Inner {
     }
 
     fn conn(&self, peer: PeerId) -> Option<Arc<Conn>> {
-        self.state.lock().unwrap().peers.get(&peer).filter(|p| p.connected()).map(|p| p.conn.clone())
+        self.state.lock().peers.get(&peer).filter(|p| p.connected()).map(|p| p.conn.clone())
     }
 
     fn other_version(&self, id: PeerId, version: u16) {
         let now = Instant::now();
-        let mut v = self.versions.lock().unwrap();
+        let mut v = self.versions.lock();
         if v.len() >= 64 {
             v.retain(|_, (_, at)| now.duration_since(*at) < OTHER_VERSION_FOR);
         }

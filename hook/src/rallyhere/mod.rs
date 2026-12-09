@@ -47,7 +47,8 @@ pub mod users;
 mod voip;
 
 use std::path::PathBuf;
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{LazyLock, OnceLock};
+use peerparty_core::sync::Mutex;
 
 use peerparty_core::{Lan, PeerId};
 use config::Config;
@@ -559,7 +560,7 @@ pub mod tests_support {
     pub fn call_with(world: &World, st: &mut State, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Reply {
         let shared = Mutex::new(std::mem::replace(st, State::new(None)));
         let r = route(world, &shared, &request(method, path, headers, body));
-        *st = shared.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *st = shared.into_inner();
         r
     }
 

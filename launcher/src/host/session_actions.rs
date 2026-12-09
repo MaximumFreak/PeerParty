@@ -52,7 +52,7 @@ impl SessionHost {
                     self.input.stop_rumble();
                     self.shell_ui.cancel_auto_zoom();
                     if UNIFIED_SHELL_MODE.load(std::sync::atomic::Ordering::Acquire) {
-                        *PENDING_SWITCH_GAME.lock().unwrap_or_else(|e| e.into_inner()) = Some(req);
+                        *PENDING_SWITCH_GAME.lock() = Some(req);
                     } else if let Ok(exe) = std::env::current_exe() {
                         let _ = std::process::Command::new(exe).args(&req.args).spawn();
                     }

@@ -8,7 +8,7 @@
 //! arrives as base64 of `"<PLATFORM>:<id>"`, from the game: it is bounded and decoded
 //! defensively, and anything that isn't text is refused. Only the leader writes the link.
 
-use std::sync::Mutex;
+use peerparty_core::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use peerparty_core::{Attr, Filter, Lan, Lobby, Op, Query, Value, find_attr};

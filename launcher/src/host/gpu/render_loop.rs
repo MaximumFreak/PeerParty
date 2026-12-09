@@ -387,7 +387,7 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
         }
         // What the session wants.
         {
-            let w = shared.want.lock().unwrap_or_else(|e| e.into_inner());
+            let w = shared.want.lock();
             if w.0 != seen {
                 seen = w.0;
                 if w.1.len() < panes.len() {
@@ -452,7 +452,7 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
         }
         // GPU `egui` UI layers (underlay + overlay) and accumulated texture deltas.
         {
-            let mut ui = shared.ui.lock().unwrap_or_else(|e| e.into_inner());
+            let mut ui = shared.ui.lock();
             if ui.rev != ui_seen {
                 ui_seen = ui.rev;
                 if ui.evict_underlay {
@@ -482,7 +482,7 @@ pub(super) fn run(hwnd: usize, shared: &Shared, frames: HANDLE, wake: HANDLE, pa
         }
         // Optional GPU stage zoom transform (zoom-out shell frame).
         {
-            let s = shared.stage.lock().unwrap_or_else(|e| e.into_inner());
+            let s = shared.stage.lock();
             if s.0 != stage_seen {
                 stage_seen = s.0;
                 stage = s.1;
@@ -801,7 +801,7 @@ pub(super) fn set_live(shared: &Shared, panes: &[Pane], presenting: bool) {
         }
     }
     // Called every frame: the list is made again only when it changed.
-    let mut l = shared.live.lock().unwrap_or_else(|e| e.into_inner());
+    let mut l = shared.live.lock();
     if l.len() != panes.len() || l.iter().zip(panes).any(|(&was, p)| was != has_frame(p)) {
         *l = panes.iter().map(has_frame).collect();
     }
@@ -821,7 +821,7 @@ pub(super) fn set_failed_with_uninit(shared: &Shared, panes: &[Pane], device_fai
             && (p.failed.is_some()
                 || (uninit_gpu && p.draw.surface.as_ref().is_some_and(|s| s.pixels.is_none() && luid_of(s.textures[0]).is_none())))
     };
-    let mut f = shared.failed.lock().unwrap_or_else(|e| e.into_inner());
+    let mut f = shared.failed.lock();
     if f.len() != panes.len() || f.iter().zip(panes).any(|(&was, p)| was != is_failed(p)) {
         *f = panes.iter().map(is_failed).collect();
     }

@@ -10,7 +10,8 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use peerparty_core::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, CursorIcon, Key, Modifiers, OutputCommand, PointerButton, Pos2, Rect, pos2, vec2};
@@ -189,7 +190,7 @@ fn make_egui_context(hwnd: HWND) -> egui::Context {
             return;
         }
         let at = Instant::now() + info.delay;
-        let mut d = DELAYED_REPAINT.lock().unwrap_or_else(|e| e.into_inner());
+        let mut d = DELAYED_REPAINT.lock();
         if d.is_none_or(|t| at < t) {
             *d = Some(at);
         }
@@ -388,14 +389,13 @@ static LAUNCH_T0: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// Marks `t+0ms` for split-screen launch transition diagnostics in `peerparty-shell-*.log`.
 fn mark_launch_start() {
-    *LAUNCH_T0.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    *LAUNCH_T0.lock() = Some(Instant::now());
 }
 
 /// Milliseconds elapsed since the active split-screen launch started (0 if none).
 pub(crate) fn launch_elapsed_ms() -> u128 {
     LAUNCH_T0
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
         .map_or(0, |t| t.elapsed().as_millis())
 }
 
@@ -428,7 +428,7 @@ fn save_window_placement_if_needed(hwnd: HWND, st: &ShellState) {
     if st.couch.load(Ordering::Relaxed) {
         return;
     }
-    let mut wp_guard = st.saved_wp.lock().unwrap_or_else(|e| e.into_inner());
+    let mut wp_guard = st.saved_wp.lock();
     if wp_guard.is_none() {
         let mut wp: WINDOWPLACEMENT = unsafe { std::mem::zeroed() };
         wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
@@ -438,10 +438,10 @@ fn save_window_placement_if_needed(hwnd: HWND, st: &ShellState) {
         if unsafe { IsZoomed(hwnd) == 0 && IsIconic(hwnd) == 0 } {
             let mut wr: RECT = unsafe { std::mem::zeroed() };
             if unsafe { GetWindowRect(hwnd, &mut wr) } != 0 {
-                *st.saved_screen_rect.lock().unwrap_or_else(|e| e.into_inner()) = Some(wr);
+                *st.saved_screen_rect.lock() = Some(wr);
             }
         } else {
-            *st.saved_screen_rect.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            *st.saved_screen_rect.lock() = None;
         }
     }
 }
@@ -474,8 +474,8 @@ unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut MorphParams
             ReleaseCapture();
         }
     }
-    st.events.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    *st.surrogate.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    st.events.lock().clear();
+    *st.surrogate.lock() = None;
 
     save_window_placement_if_needed(hwnd, st);
 
@@ -485,7 +485,7 @@ unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut MorphParams
     // Freeze the last presented Launching frame on DWM and keep DirectComposition active
     // across any SetWindowPos + set_sync_interval until `open_shell_launching` presents the
     // first fullscreen ShellUi frame atomically.
-    if let Some(g) = st.gpu.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+    if let Some(g) = st.gpu.lock().as_ref() {
         g.set_hold_frame(true);
         g.set_transparency(true);
     }
@@ -508,7 +508,7 @@ unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut MorphParams
     }
 
     // Apply game icons (falling back to PeerParty's own icons) and destroy any prior game icons.
-    let (pp_big, pp_small) = *st.peerparty_icons.lock().unwrap_or_else(|e| e.into_inner());
+    let (pp_big, pp_small) = *st.peerparty_icons.lock();
     let new_big = if !params.icon_big.is_null() { params.icon_big } else { pp_big as HICON };
     let new_small = if !params.icon_small.is_null() { params.icon_small } else { pp_small as HICON };
     unsafe {
@@ -520,7 +520,7 @@ unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut MorphParams
         }
     }
     let (old_big, old_small) = {
-        let mut gi = st.game_icons.lock().unwrap_or_else(|e| e.into_inner());
+        let mut gi = st.game_icons.lock();
         let old = *gi;
         *gi = (params.icon_big as usize, params.icon_small as usize);
         old
@@ -540,8 +540,8 @@ unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut MorphParams
     st.fullscreen_morphed.store(true, Ordering::Release);
     st.underlay_evicted.store(true, Ordering::Release);
     st.session_restored.store(false, Ordering::Release);
-    *st.drag_rect_px.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    params.out_gpu = st.gpu.lock().unwrap_or_else(|e| e.into_inner()).take();
+    *st.drag_rect_px.lock() = None;
+    params.out_gpu = st.gpu.lock().take();
     params.accepted = true;
 
     if !already_fullscreen {
@@ -583,11 +583,11 @@ unsafe fn morph_to_session(hwnd: HWND, st: &ShellState, params: &mut MorphParams
 /// `dwm_flush()` completes.
 unsafe fn finish_window_restore(hwnd: HWND, st: &ShellState) {
     st.fullscreen_morphed.store(false, Ordering::Release);
-    *st.saved_screen_rect.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *st.saved_screen_rect.lock() = None;
     set_window_corner_preference(hwnd, 0); // DWMWCP_DEFAULT
     st.restoring_placement.store(true, Ordering::Release);
     let couch = st.couch.load(Ordering::Relaxed);
-    if let Some(mut wp) = st.saved_wp.lock().unwrap_or_else(|e| e.into_inner()).take() {
+    if let Some(mut wp) = st.saved_wp.lock().take() {
         let want_max = wp.showCmd == SW_SHOWMAXIMIZED as u32
             || (wp.showCmd == SW_SHOWMINIMIZED as u32 && (wp.flags & WPF_RESTORETOMAXIMIZED) != 0);
         if wp.showCmd == SW_SHOWMINIMIZED as u32 {
@@ -683,13 +683,13 @@ unsafe fn restore_to_launcher(hwnd: HWND, st: &ShellState, keep_fullscreen: bool
     st.session_wdata.store(std::ptr::null_mut(), Ordering::Release);
     st.mode.store(MODE_LAUNCHER, Ordering::Release);
     st.session_restored.store(!keep_fullscreen, Ordering::Release);
-    *st.drag_rect_px.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *st.drag_rect_px.lock() = None;
     if let Some(g) = returned_gpu {
-        *st.gpu.lock().unwrap_or_else(|e| e.into_inner()) = Some(g);
+        *st.gpu.lock() = Some(g);
     }
 
     let title = wide("PeerParty");
-    let (pp_big, pp_small) = *st.peerparty_icons.lock().unwrap_or_else(|e| e.into_inner());
+    let (pp_big, pp_small) = *st.peerparty_icons.lock();
     unsafe {
         SetWindowTextW(hwnd, title.as_ptr());
         if pp_big != 0 {
@@ -700,7 +700,7 @@ unsafe fn restore_to_launcher(hwnd: HWND, st: &ShellState, keep_fullscreen: bool
         }
     }
     let (old_big, old_small) = {
-        let mut gi = st.game_icons.lock().unwrap_or_else(|e| e.into_inner());
+        let mut gi = st.game_icons.lock();
         let old = *gi;
         *gi = (0, 0);
         old
@@ -729,11 +729,11 @@ unsafe fn restore_to_launcher(hwnd: HWND, st: &ShellState, keep_fullscreen: bool
     let fg = unsafe { GetForegroundWindow() == hwnd };
     st.focused.store(fg, Ordering::Release);
     {
-        let mut ev = st.events.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ev = st.events.lock();
         ev.clear();
         ev.push_back(egui::Event::WindowFocused(fg));
     }
-    *st.surrogate.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *st.surrogate.lock() = None;
     st.resized.store(true, Ordering::Release);
     st.repaint.store(true, Ordering::Release);
     crate::launch::shell_note(&format!(
@@ -996,7 +996,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
     let ppp_bits = st.launching_ppp_bits.load(Ordering::Acquire);
     let ppp = if ppp_bits != 0 { f32::from_bits(ppp_bits) } else { (st.dpi.load(Ordering::Relaxed).max(96) as f32) / 96.0 };
     let push = |ev: egui::Event| {
-        st.events.lock().unwrap_or_else(|e| e.into_inner()).push_back(ev);
+        st.events.lock().push_back(ev);
         st.repaint.store(true, Ordering::Release);
     };
 
@@ -1060,7 +1060,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     }
                 }
             }
-            if let Some(dr) = *st.drag_rect_px.lock().unwrap_or_else(|e| e.into_inner()) {
+            if let Some(dr) = *st.drag_rect_px.lock() {
                 let mut pt = POINT { x, y };
                 if unsafe { ScreenToClient(hwnd, &mut pt) } != 0
                     && pt.x >= dr.left
@@ -1218,7 +1218,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         WM_CHAR => {
             let unit = wp as u16;
-            let mut sur = st.surrogate.lock().unwrap_or_else(|e| e.into_inner());
+            let mut sur = st.surrogate.lock();
             let ch = if (0xD800..=0xDBFF).contains(&unit) {
                 *sur = Some(unit);
                 None
@@ -1237,7 +1237,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         WM_SETCURSOR => {
             if (lp & 0xffff) as u32 == HTCLIENT {
-                let icon = *st.cursor.lock().unwrap_or_else(|e| e.into_inner());
+                let icon = *st.cursor.lock();
                 unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), win32_cursor(icon))) };
                 return 1;
             }
@@ -1297,7 +1297,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
 
     let couch = want_couch_fullscreen();
     state.couch.store(couch, Ordering::Release);
-    *state.peerparty_icons.lock().unwrap_or_else(|e| e.into_inner()) = (icon_big as usize, icon_small as usize);
+    *state.peerparty_icons.lock() = (icon_big as usize, icon_small as usize);
     let mon = crate::host::primary_monitor_bounds();
     let sys_dpi = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForSystem() }.max(96);
     state.dpi.store(sys_dpi, Ordering::Release);
@@ -1362,7 +1362,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
         "failed to initialize Direct3D 11 compositor shell".to_string()
     })?;
     initial_gpu.set_transparency(false);
-    *state.gpu.lock().unwrap_or_else(|e| e.into_inner()) = Some(initial_gpu);
+    *state.gpu.lock() = Some(initial_gpu);
     crate::launch::shell_note("d3d11 shell swap chain ready");
 
     let started = Instant::now();
@@ -1432,17 +1432,17 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 }
                 let from_size = client_size(hwnd);
                 let target_size = (target_bounds.width.max(1), target_bounds.height.max(1));
-                let use_dcomp_pre_resize = state.gpu.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(Gpu::is_composition);
+                let use_dcomp_pre_resize = state.gpu.lock().as_ref().is_some_and(Gpu::is_composition);
                 // Freeze the last clean Library frame while preparing Launching meshes so
                 // the render thread never races ahead to present a stale Library frame at
                 // the expanded fullscreen size.
-                if let Some(g) = state.gpu.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                if let Some(g) = state.gpu.lock().as_ref() {
                     g.set_hold_frame(true);
                 }
                 struct ClearSizeOverride<'a>(&'a ShellState);
                 impl Drop for ClearSizeOverride<'_> {
                     fn drop(&mut self) {
-                        if let Some(g) = self.0.gpu.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                        if let Some(g) = self.0.gpu.lock().as_ref() {
                             g.clear_target_size_override();
                             g.set_hold_frame(false);
                         }
@@ -1488,7 +1488,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 };
                 let present_launching = |frame: Option<(EguiLayer, egui::TexturesDelta)>, size: (u32, u32), dcomp_override: bool| {
                     let Some((layer, mut delta)) = frame else { return };
-                    let guard = state.gpu.lock().unwrap_or_else(|e| e.into_inner());
+                    let guard = state.gpu.lock();
                     if let Some(g) = guard.as_ref() {
                         let before = g.present_seq();
                         if dcomp_override {
@@ -1509,7 +1509,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 // land atomically on the exact same VSync (zero 1-frame taskbar clip/jump).
                 let pre_size = if use_dcomp_pre_resize { target_size } else { client_size(hwnd) };
                 if let Some((_, mut warm_delta)) = build_launching(pre_size) {
-                    if let Some(g) = state.gpu.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                    if let Some(g) = state.gpu.lock().as_ref() {
                         g.queue_underlay_delta(warm_delta);
                     } else {
                         warm_delta.clear();
@@ -1531,7 +1531,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                     i32::try_from(target_bounds.height).unwrap_or(i32::MAX),
                 );
                 state.fullscreen_morphed.store(true, Ordering::Release);
-                *state.drag_rect_px.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                *state.drag_rect_px.lock() = None;
                 unsafe {
                     let was_visible = IsWindowVisible(hwnd) != 0;
                     let is_fg = was_visible && GetForegroundWindow() == hwnd;
@@ -1595,7 +1595,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                             ));
                             let next_slots = crate::ui::shell_chrome::launching_slots_from_args(&req.args, usize::from(req.split_players));
                             let next_staggered = crate::ui::shell_chrome::launching_is_staggered(&req.args, usize::from(req.split_players));
-                            *t_meta.lock().unwrap_or_else(|e| e.into_inner()) = (req.name.clone(), req.split_players, next_slots, next_staggered, Instant::now());
+                            *t_meta.lock() = (req.name.clone(), req.split_players, next_slots, next_staggered, Instant::now());
                             cur_key = req.key;
                             cur_name = req.name;
                             cur_args = req.args;
@@ -1676,7 +1676,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                     break;
                 }
                 let (fallback_name, fallback_players) = {
-                    let g = sess.launch_meta.lock().unwrap_or_else(|e| e.into_inner());
+                    let g = sess.launch_meta.lock();
                     (g.0.clone(), g.1)
                 };
                 let (key, name, split_players, res, pending_non_split_switch) = match outcome {
@@ -1691,7 +1691,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 // Ensure the persistent `Gpu` is present (it was returned by `HostWindow::drop`;
                 // only fall back to recreating it if the session thread panicked without returning it).
                 {
-                    let mut gg = state.gpu.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut gg = state.gpu.lock();
                     if gg.is_none() {
                         *gg = Gpu::start(hwnd);
                     }
@@ -1699,7 +1699,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                         g.set_transparency(false);
                     }
                 }
-                if state.gpu.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+                if state.gpu.lock().is_none() {
                     crate::launch::shell_note("error: Gpu::start failed after session exit");
                     app_slot = Some(app);
                     break;
@@ -1740,7 +1740,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                         app.set_window_chrome(!couch, unsafe { IsZoomed(hwnd) != 0 });
                         app.step_logic(&ctx);
                         let out = ctx.run_ui(raw, |ui| app.draw_frame(ui));
-                        if let Some(g) = state.gpu.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                        if let Some(g) = state.gpu.lock().as_ref() {
                             g.queue_underlay_delta(out.textures_delta);
                         } else {
                             let mut td = out.textures_delta;
@@ -1781,7 +1781,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                     app.step_logic(&ctx);
                     let out = ctx.run_ui(raw, |ui| app.draw_frame(ui));
                     let shapes = ctx.tessellate(out.shapes, ppp);
-                    let guard = state.gpu.lock().unwrap_or_else(|e| e.into_inner());
+                    let guard = state.gpu.lock();
                     if let Some(g) = guard.as_ref() {
                         let before = g.present_seq();
                         g.set_underlay(Some(EguiLayer { shapes, pixels_per_point: ppp }), out.textures_delta);
@@ -1797,7 +1797,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 // Restore desktop window chrome & placement (if morphed and not couch) without
                 // black flashes or DWM bounce animations.
                 if !couch && state.fullscreen_morphed.load(Ordering::Acquire) {
-                    let glide_target = (*state.saved_screen_rect.lock().unwrap_or_else(|e| e.into_inner()))
+                    let glide_target = (*state.saved_screen_rect.lock())
                         .map(clamp_glide_target_to_surviving_monitor);
                     if let Some(dst) = glide_target {
                         // Paint warmed-up Library first while still borderless fullscreen so the
@@ -1893,7 +1893,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 ctx = make_egui_context(hwnd);
             }
             let (cur_name, cur_players, cur_slots, cur_staggered) = {
-                let g = sess.launch_meta.lock().unwrap_or_else(|e| e.into_inner());
+                let g = sess.launch_meta.lock();
                 (g.0.clone(), g.1, g.2.clone(), g.3)
             };
 
@@ -1903,7 +1903,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             let ppp = launching_ppp(state.dpi.load(Ordering::Relaxed), sess.overlay_scale);
             state.launching_ppp_bits.store(ppp.to_bits(), Ordering::Release);
             let screen = vec2(cw as f32 / ppp, ch as f32 / ppp);
-            let events: Vec<egui::Event> = state.events.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
+            let events: Vec<egui::Event> = state.events.lock().drain(..).collect();
             let mut raw = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
                 time: Some(started.elapsed().as_secs_f64()),
@@ -1931,13 +1931,13 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 );
             });
             let popup_open = egui::Popup::is_any_open(&ctx);
-            *state.drag_rect_px.lock().unwrap_or_else(|e| e.into_inner()) =
+            *state.drag_rect_px.lock() =
                 if !couch && !state.fullscreen_morphed.load(Ordering::Acquire) && !popup_open {
                     drag_rect.map(|r| rect_to_px(r, ppp))
                 } else {
                     None
                 };
-            *state.cursor.lock().unwrap_or_else(|e| e.into_inner()) = out.platform_output.cursor_icon;
+            *state.cursor.lock() = out.platform_output.cursor_icon;
             if cancel {
                 crate::host::close_session();
             }
@@ -1955,7 +1955,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 }
             }
             let shapes = ctx.tessellate(out.shapes, ppp);
-            if let Some(g) = state.gpu.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            if let Some(g) = state.gpu.lock().as_ref() {
                 g.set_underlay(Some(EguiLayer { shapes, pixels_per_point: ppp }), out.textures_delta);
             } else {
                 let mut td = out.textures_delta;
@@ -1971,7 +1971,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             break;
         };
 
-        if let Some(at) = DELAYED_REPAINT.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        if let Some(at) = DELAYED_REPAINT.lock().take() {
             next_repaint = Some(next_repaint.map_or(at, |t| t.min(at)));
         }
         let due = next_repaint.is_some_and(|t| Instant::now() >= t);
@@ -1980,7 +1980,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             let (cw, ch) = client_size(hwnd);
             let ppp = (state.dpi.load(Ordering::Relaxed).max(96) as f32) / 96.0;
             let screen = vec2(cw as f32 / ppp, ch as f32 / ppp);
-            let events: Vec<egui::Event> = state.events.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
+            let events: Vec<egui::Event> = state.events.lock().drain(..).collect();
             let mut raw = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
                 time: Some(started.elapsed().as_secs_f64()),
@@ -1995,7 +1995,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             app.step_logic(&ctx);
             let out = ctx.run_ui(raw, |ui| app.draw_frame(ui));
             let popup_open = egui::Popup::is_any_open(&ctx);
-            *state.drag_rect_px.lock().unwrap_or_else(|e| e.into_inner()) =
+            *state.drag_rect_px.lock() =
                 if !couch && !state.fullscreen_morphed.load(Ordering::Acquire) && !popup_open && !app.has_modal() {
                     app.titlebar_drag_rect().map(|r| rect_to_px(r, ppp))
                 } else {
@@ -2003,7 +2003,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 };
 
             // Apply cursor, clipboard copy, open URL, and viewport commands.
-            *state.cursor.lock().unwrap_or_else(|e| e.into_inner()) = out.platform_output.cursor_icon;
+            *state.cursor.lock() = out.platform_output.cursor_icon;
             for cmd in &out.platform_output.commands {
                 match cmd {
                     OutputCommand::CopyText(s) if !s.is_empty() => write_clipboard_text(hwnd, s),
@@ -2019,7 +2019,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                                 ReleaseCapture();
                                 SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, 0);
                             }
-                            let mut ev = state.events.lock().unwrap_or_else(|e| e.into_inner());
+                            let mut ev = state.events.lock();
                             ev.push_back(egui::Event::PointerButton {
                                 pos: Pos2::ZERO,
                                 button: PointerButton::Primary,
@@ -2057,7 +2057,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 // Skip presenting the click frame (which otherwise races with the
                 // immediately-following fullscreen launch handoff): preserve any font-atlas
                 // deltas in order and jump straight into `take_inprocess_split()`.
-                if let Some(g) = state.gpu.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                if let Some(g) = state.gpu.lock().as_ref() {
                     g.queue_underlay_delta(out.textures_delta);
                 } else {
                     let mut td = out.textures_delta;
@@ -2069,7 +2069,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             }
 
             let shapes = ctx.tessellate(out.shapes, ppp);
-            if let Some(g) = state.gpu.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            if let Some(g) = state.gpu.lock().as_ref() {
                 g.set_underlay(Some(EguiLayer { shapes, pixels_per_point: ppp }), out.textures_delta);
             } else {
                 let mut td = out.textures_delta;
@@ -2097,10 +2097,10 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
     if !couch && !state.fullscreen_morphed.load(Ordering::Acquire) && let Some(app) = app_slot.as_mut() {
         app.save_window_place(window_place(hwnd));
     }
-    let shutdown_gpu = state.gpu.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let shutdown_gpu = state.gpu.lock().take();
     drop(shutdown_gpu);
     let (old_big, old_small) = {
-        let mut gi = state.game_icons.lock().unwrap_or_else(|e| e.into_inner());
+        let mut gi = state.game_icons.lock();
         let old = *gi;
         *gi = (0, 0);
         old

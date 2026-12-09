@@ -11,7 +11,8 @@
 //! - **Nearest-survivor focus recovery** when the currently focused control disappears
 //!   (e.g. dismissing an alert, closing a confirmation, or a device/peer disconnecting).
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use peerparty_core::sync::Mutex;
 
 use eframe::egui::{self, Pos2, Rect, Response, Ui};
 
@@ -137,13 +138,13 @@ fn run_scope<R>(ui: &mut Ui, scope_id: egui::Id, trapped: bool, add: impl FnOnce
     let st_arc = state_for(ui.ctx());
     let pass_nr = ui.ctx().cumulative_pass_nr();
     {
-        let mut st = st_arc.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = st_arc.lock();
         rotate_if_new_pass(&mut st, pass_nr);
         st.scope_stack.push(ScopeEntry { id: scope_id, trapped });
     }
     let out = add(ui);
     {
-        let mut st = st_arc.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = st_arc.lock();
         if st.scope_stack.last().is_some_and(|e| e.id == scope_id) {
             st.scope_stack.pop();
         }
@@ -156,7 +157,7 @@ fn run_scope<R>(ui: &mut Ui, scope_id: egui::Id, trapped: bool, add: impl FnOnce
 pub fn bridge_horizontal(ctx: &egui::Context, a: impl std::hash::Hash + std::fmt::Debug, b: impl std::hash::Hash + std::fmt::Debug) {
     let st_arc = state_for(ctx);
     let pass_nr = ctx.cumulative_pass_nr();
-    let mut st = st_arc.lock().unwrap_or_else(|e| e.into_inner());
+    let mut st = st_arc.lock();
     rotate_if_new_pass(&mut st, pass_nr);
     st.cur_h_bridges.push((egui::Id::unique(a), egui::Id::unique(b)));
 }
@@ -166,7 +167,7 @@ pub fn bridge_horizontal(ctx: &egui::Context, a: impl std::hash::Hash + std::fmt
 pub fn bridge_down(ctx: &egui::Context, from: impl std::hash::Hash + std::fmt::Debug, to: impl std::hash::Hash + std::fmt::Debug) {
     let st_arc = state_for(ctx);
     let pass_nr = ctx.cumulative_pass_nr();
-    let mut st = st_arc.lock().unwrap_or_else(|e| e.into_inner());
+    let mut st = st_arc.lock();
     rotate_if_new_pass(&mut st, pass_nr);
     st.cur_down_bridges.push((egui::Id::unique(from), egui::Id::unique(to)));
 }
@@ -176,7 +177,7 @@ pub fn bridge_down(ctx: &egui::Context, from: impl std::hash::Hash + std::fmt::D
 pub fn bridge_vertical(ctx: &egui::Context, a: impl std::hash::Hash + std::fmt::Debug, b: impl std::hash::Hash + std::fmt::Debug) {
     let st_arc = state_for(ctx);
     let pass_nr = ctx.cumulative_pass_nr();
-    let mut st = st_arc.lock().unwrap_or_else(|e| e.into_inner());
+    let mut st = st_arc.lock();
     rotate_if_new_pass(&mut st, pass_nr);
     st.cur_v_bridges.push((egui::Id::unique(a), egui::Id::unique(b)));
 }
@@ -204,7 +205,7 @@ pub fn register_with(ui: &Ui, resp: &Response, flags: NavFlags) {
     let pass_nr = ctx.cumulative_pass_nr();
     let layer = ui.layer_id();
     let popup_open = egui::Popup::is_any_open(ctx);
-    let mut st = st_arc.lock().unwrap_or_else(|e| e.into_inner());
+    let mut st = st_arc.lock();
     rotate_if_new_pass(&mut st, pass_nr);
     // Modals and top bars push an explicit scope; open popups render in their own
     // Foreground layer with an empty scope stack.
@@ -241,7 +242,7 @@ pub fn register_with(ui: &Ui, resp: &Response, flags: NavFlags) {
 /// Clears sticky anchor and recovery memory (e.g. when leaving nav mode or switching tabs).
 pub fn reset(ctx: &egui::Context) {
     let st_arc = state_for(ctx);
-    let mut st = st_arc.lock().unwrap_or_else(|e| e.into_inner());
+    let mut st = st_arc.lock();
     st.anchor = None;
     st.anchor_for_id = None;
     st.last_focus = None;
@@ -254,7 +255,7 @@ pub fn step(ctx: &egui::Context, dir: NavDir) -> StepOutcome {
     let focused = ctx.memory(|m| m.focused());
     let popup_open = egui::Popup::is_any_open(ctx);
     let st_arc = state_for(ctx);
-    let mut st = st_arc.lock().unwrap_or_else(|e| e.into_inner());
+    let mut st = st_arc.lock();
 
     // Use `cur_nodes` if we're called mid-frame after UI built them, otherwise `prev_nodes`
     // (the standard case when `step` runs in `raw_input_hook` / pre-frame `tick`).
@@ -387,7 +388,7 @@ pub fn end_frame(ctx: &egui::Context) {
     let popup_open = egui::Popup::is_any_open(ctx);
     let focused = ctx.memory(|m| m.focused());
     let st_arc = state_for(ctx);
-    let mut st = st_arc.lock().unwrap_or_else(|e| e.into_inner());
+    let mut st = st_arc.lock();
 
     if !nav_on {
         st.anchor = None;
@@ -664,7 +665,7 @@ mod tests {
 
         {
             let st_arc = state_for(&ctx);
-            let mut st = st_arc.lock().unwrap();
+            let mut st = st_arc.lock();
             st.prev_nodes = vec![a_left, a_right, wide, b_left, b_right];
         }
         ctx.memory_mut(|m| m.request_focus(a_right.id));
@@ -701,7 +702,7 @@ mod tests {
 
         {
             let st_arc = state_for(&ctx);
-            let mut st = st_arc.lock().unwrap();
+            let mut st = st_arc.lock();
             st.prev_nodes = vec![top_tab, panel_btn];
         }
         ctx.memory_mut(|m| m.request_focus(panel_btn.id));
@@ -721,7 +722,7 @@ mod tests {
         ctx.memory_mut(|m| m.request_focus(doomed.id));
         {
             let st_arc = state_for(&ctx);
-            let mut st = st_arc.lock().unwrap();
+            let mut st = st_arc.lock();
             st.cur_nodes = vec![top, doomed, neighbor];
         }
         end_frame(&ctx);
@@ -729,7 +730,7 @@ mod tests {
         // Frame 2: `doomed` disappears; `end_frame` must recover focus to `neighbor` (closest), not `top`.
         {
             let st_arc = state_for(&ctx);
-            let mut st = st_arc.lock().unwrap();
+            let mut st = st_arc.lock();
             st.cur_nodes = vec![top, neighbor];
         }
         end_frame(&ctx);

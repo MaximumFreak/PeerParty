@@ -19,7 +19,8 @@
 //! completed through a completion port isn't seen, and gets the device's own report.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
+use peerparty_core::sync::Mutex;
 
 use retour::GenericDetour;
 
@@ -117,7 +118,7 @@ fn known_hid(h: usize) -> bool {
     if is_gone(h) {
         return true;
     }
-    if KNOWN_ANY.load(Ordering::Acquire) && KNOWN.lock().unwrap().iter().any(|(k, d)| *k == h && d.is_some()) {
+    if KNOWN_ANY.load(Ordering::Acquire) && KNOWN.lock().iter().any(|(k, d)| *k == h && d.is_some()) {
         return true;
     }
     device::opened_seen(h).is_some()
@@ -193,7 +194,7 @@ fn is_gone(h: usize) -> bool {
     if !GONE_ANY.load(Ordering::Acquire) {
         return false;
     }
-    let g = GONE.lock().unwrap();
+    let g = GONE.lock();
     !g.is_empty() && g.contains(&h)
 }
 
@@ -231,7 +232,7 @@ unsafe extern "system" fn device_io_control(h: usize, code: u32, inb: *const u8,
             };
             overwrite_standby_rest(h, outb, n);
         } else if err == ERROR_IO_PENDING {
-            let mut p = PENDING.lock().unwrap();
+            let mut p = PENDING.lock();
             p.retain(|(o, _, _)| *o != ol as usize);
             if p.len() >= 64 {
                 p.remove(0);
@@ -298,17 +299,17 @@ fn arm<T: retour::Function + Copy>(cell: &OnceLock<GenericDetour<T>>, addr: usiz
 /// The overlay closed: the reports held for this opening go. Which handles are devices,
 /// and which are unplugged for this copy, stay known.
 pub fn hidden() {
-    HELD.lock().unwrap().clear();
-    PENDING.lock().unwrap().clear();
+    HELD.lock().clear();
+    PENDING.lock().clear();
 }
 
 /// Controllers came or went (`HostMsg::DevicesChanged`): every device handle is judged
 /// again at its next read, a handle unplugged for this copy too (it may be its own now).
 pub fn devices_changed() {
-    KNOWN.lock().unwrap().clear();
-    STANDBY_REST.lock().unwrap().clear();
+    KNOWN.lock().clear();
+    STANDBY_REST.lock().clear();
     let n = {
-        let mut g = GONE.lock().unwrap();
+        let mut g = GONE.lock();
         let n = g.len();
         g.clear();
         n
@@ -321,19 +322,19 @@ pub fn devices_changed() {
 /// A fresh CreateFile returned handle `h`: drop any stale entry from an earlier closed
 /// handle that happened to share the same numeric value.
 pub(super) fn reopened(h: usize) {
-    GONE.lock().unwrap().retain(|k| *k != h);
-    KNOWN.lock().unwrap().retain(|(k, _)| *k != h);
-    LAST_READ.lock().unwrap().retain(|(k, _)| *k != h);
-    HELD.lock().unwrap().retain(|(k, _)| *k != h);
-    STANDBY_REST.lock().unwrap().retain(|(k, _)| *k != h);
-    PENDING.lock().unwrap().retain(|(_, k, _)| *k != h);
+    GONE.lock().retain(|k| *k != h);
+    KNOWN.lock().retain(|(k, _)| *k != h);
+    LAST_READ.lock().retain(|(k, _)| *k != h);
+    HELD.lock().retain(|(k, _)| *k != h);
+    STANDBY_REST.lock().retain(|(k, _)| *k != h);
+    PENDING.lock().retain(|(_, k, _)| *k != h);
 }
 
 /// Whether `h` is a HID device (not a file, pipe or console, and hid.dll answers for
 /// it), and what it is.
 fn device_of(h: usize) -> Option<device::Hid> {
     {
-        let mut known = KNOWN.lock().unwrap();
+        let mut known = KNOWN.lock();
         if let Some(i) = known.iter().position(|(k, _)| *k == h) {
             let hid = known[i].1;
             // Most recently used last: the one dropped when full is the longest unread.
@@ -357,7 +358,7 @@ fn device_of(h: usize) -> Option<device::Hid> {
     });
     let d = if is_hid { device::of_handle(h) } else { None };
     {
-        let mut known = KNOWN.lock().unwrap();
+        let mut known = KNOWN.lock();
         if known.len() >= KNOWN_MAX {
             known.remove(0);
         }
@@ -415,7 +416,7 @@ fn judge(h: usize) -> Read {
             UNPLUGGED_READS.fetch_add(1, Ordering::Relaxed);
             return Read::Unplugged;
         };
-        let mut g = GONE.lock().unwrap();
+        let mut g = GONE.lock();
         g.retain(|k| *k != h);
         GONE_ANY.store(!g.is_empty(), Ordering::Release);
         drop(g);
@@ -428,7 +429,7 @@ fn judge(h: usize) -> Read {
             // cloaked standby anchor which stays at rest), and only its own is held.
             (Some(d), Some(seat)) if device::is_standby_handle(h, &d, &seat) => Read::Standby,
             (Some(d), Some(seat)) if device::is_others(&d, &seat) && device::may_unplug_for(h, &d, &seat) => {
-                let mut g = GONE.lock().unwrap();
+                let mut g = GONE.lock();
                 if !g.contains(&h) && g.len() < 64 {
                     g.push(h);
                 }
@@ -452,7 +453,7 @@ fn judge(h: usize) -> Read {
             } else if device::is_standby_handle(h, &d, &snap) {
                 (Read::Standby, "cloaked &IG_ standby anchor at rest")
             } else if device::may_unplug_for(h, &d, &snap) {
-                let mut g = GONE.lock().unwrap();
+                let mut g = GONE.lock();
                 if !g.contains(&h) && g.len() < 64 {
                     g.push(h);
                 }
@@ -473,7 +474,7 @@ static LAST_READ: Mutex<Vec<(usize, Read)>> = Mutex::new(Vec::new());
 
 /// Into the log when handle `h` (device `d`) starts reading as `r`, and why.
 fn note_read(h: usize, d: &device::Hid, r: Read, why: &str) {
-    let mut last = LAST_READ.lock().unwrap();
+    let mut last = LAST_READ.lock();
     match last.iter_mut().find(|(k, _)| *k == h) {
         Some((_, was)) if *was == r => return,
         Some((_, was)) => *was = r,
@@ -503,7 +504,7 @@ fn hold(h: usize, buf: *mut u8, n: u32) {
         return;
     }
     let fresh = crate::overlay::hid_reports_fresh();
-    let mut held = HELD.lock().unwrap();
+    let mut held = HELD.lock();
     match held.iter_mut().find(|(k, _)| *k == h) {
         Some((_, r)) if fresh => {
             r.clear();
@@ -536,7 +537,7 @@ unsafe fn serve_held(h: usize, buf: *mut u8, len: u32) -> Option<u32> {
     if buf.is_null() {
         return None;
     }
-    let held = HELD.lock().unwrap();
+    let held = HELD.lock();
     let (_, r) = held.iter().find(|(k, _)| *k == h)?;
     if r.is_empty() || r.len() > len as usize {
         return None;
@@ -547,11 +548,11 @@ unsafe fn serve_held(h: usize, buf: *mut u8, len: u32) -> Option<u32> {
 
 /// Returns (and caches) a neutral resting HID input report for standby handle `h`.
 fn standby_rest_for(h: usize) -> Option<Vec<u8>> {
-    if let Some((_, r)) = STANDBY_REST.lock().unwrap().iter().find(|(k, _)| *k == h) {
+    if let Some((_, r)) = STANDBY_REST.lock().iter().find(|(k, _)| *k == h) {
         return Some(r.clone());
     }
     let built = device::build_rest_report(h)?;
-    let mut cache = STANDBY_REST.lock().unwrap();
+    let mut cache = STANDBY_REST.lock();
     if let Some((_, r)) = cache.iter().find(|(k, _)| *k == h) {
         return Some(r.clone());
     }
@@ -671,7 +672,7 @@ unsafe extern "system" fn read_file(h: usize, buf: *mut u8, len: u32, read: *mut
                 hold(h, buf, n);
             }
         } else if err == ERROR_IO_PENDING && !ol.is_null() {
-            let mut p = PENDING.lock().unwrap();
+            let mut p = PENDING.lock();
             p.retain(|(o, _, _)| *o != ol as usize);
             if p.len() >= 64 {
                 p.remove(0);
@@ -684,7 +685,7 @@ unsafe extern "system" fn read_file(h: usize, buf: *mut u8, len: u32, read: *mut
 }
 
 fn forget(ol: *mut Overlapped) {
-    let mut p = PENDING.lock().unwrap();
+    let mut p = PENDING.lock();
     if !p.is_empty() {
         p.retain(|(o, _, _)| *o != ol as usize);
     }
@@ -704,7 +705,7 @@ unsafe extern "system" fn read_file_ex(h: usize, buf: *mut u8, len: u32, ol: *mu
         }
         (Read::Held | Read::Standby, Some(f)) if !ol.is_null() => {
             {
-                let mut p = EX_PENDING.lock().unwrap();
+                let mut p = EX_PENDING.lock();
                 p.retain(|(o, _, _, _)| *o != ol as usize);
                 if p.len() >= 64 {
                     p.remove(0);
@@ -714,7 +715,7 @@ unsafe extern "system" fn read_file_ex(h: usize, buf: *mut u8, len: u32, ol: *mu
             let ok = unsafe { real.call(h, buf, len, ol, Some(held_done)) };
             if ok == 0 {
                 let err = last_error();
-                EX_PENDING.lock().unwrap().retain(|(o, _, _, _)| *o != ol as usize);
+                EX_PENDING.lock().retain(|(o, _, _, _)| *o != ol as usize);
                 set_last_error(err);
             }
             ok
@@ -727,7 +728,7 @@ unsafe extern "system" fn read_file_ex(h: usize, buf: *mut u8, len: u32, ol: *mu
 /// report before invoking the game's own completion routine.
 unsafe extern "system" fn held_done(err: u32, n: u32, ol: *mut Overlapped) {
     let entry = {
-        let mut p = EX_PENDING.lock().unwrap();
+        let mut p = EX_PENDING.lock();
         p.iter().position(|(o, _, _, _)| *o == ol as usize).map(|i| p.swap_remove(i))
     };
     let Some((_, h, buf, f)) = entry else { return };
@@ -754,7 +755,7 @@ const WAIT_IO_COMPLETION_ERR: u32 = 192;
 
 fn finished(h: usize, ol: *mut Overlapped, n: *mut u32, standby: bool) {
     let entry = {
-        let mut p = PENDING.lock().unwrap();
+        let mut p = PENDING.lock();
         let i = p.iter().position(|(o, k, _)| *o == ol as usize && *k == h);
         i.map(|i| p.swap_remove(i))
     };
@@ -777,7 +778,7 @@ pub(crate) fn on_overlapped_result(h: usize, ol: *mut Overlapped, n: *mut u32, o
         }
         set_last_error(err);
     }
-    if ok && !PENDING.lock().unwrap().is_empty() {
+    if ok && !PENDING.lock().is_empty() {
         let err = last_error();
         match judge(h) {
             Read::Held => finished(h, ol, n, false),
@@ -807,7 +808,7 @@ mod tests {
         for f in &files {
             assert!(device_of(f.as_raw_handle() as usize).is_none());
         }
-        let known = KNOWN.lock().unwrap();
+        let known = KNOWN.lock();
         assert!(!files.iter().any(|f| known.iter().any(|(k, _)| *k == f.as_raw_handle() as usize)), "no file handle is kept");
         drop(known);
         drop(files);

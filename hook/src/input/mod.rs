@@ -87,7 +87,8 @@ use xinput::{in_xinput, note_own_hid_read, own_hid_read, pad_of_xinput, real_xin
 
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Mutex, Once, OnceLock};
+use std::sync::{Once, OnceLock};
+use peerparty_core::sync::Mutex;
 
 use peerparty_protocol::input_shm::{
     INPUT_FLAG_CLAIM_PRESS, INPUT_FLAG_PAD_HELD, INPUT_FLAG_PAD_STANDBY, InputMode, InputSnapshot, MOUSE_LEFT, MOUSE_MIDDLE,
@@ -147,7 +148,7 @@ static TEST_POLICY: Mutex<Option<Policy>> = Mutex::new(None);
 /// attached: two relaxed/acquire atomic loads, zero locks.
 pub fn policy() -> Policy {
     #[cfg(test)]
-    if let Some(p) = *TEST_POLICY.lock().unwrap_or_else(|e| e.into_inner()) {
+    if let Some(p) = *TEST_POLICY.lock() {
         return p;
     }
     if pads_held_back() {
@@ -528,7 +529,7 @@ pub fn devices_changed() -> DeviceChange {
     sync_seat_from_shm(pads_held_back());
     let change = if shm::attached() {
         let mut now = [(false, 0u32, 0u64); peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE];
-        if let Some((pads, count)) = *SEAT_PADS.lock().unwrap_or_else(|e| e.into_inner()) {
+        if let Some((pads, count)) = *SEAT_PADS.lock() {
             let n = (count as usize).min(now.len());
             for i in 0..n {
                 let p = pads[i];
@@ -542,7 +543,7 @@ pub fn devices_changed() -> DeviceChange {
             );
         }
         let prev = {
-            let mut last = LAST_NOTIFIED_SEAT.lock().unwrap_or_else(|e| e.into_inner());
+            let mut last = LAST_NOTIFIED_SEAT.lock();
             std::mem::replace(&mut *last, now)
         };
         let mut arrived = false;
@@ -817,7 +818,7 @@ where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
     with_lock(|| {
-        let mut addrs = slots.addrs.lock().unwrap_or_else(|e| e.into_inner());
+        let mut addrs = slots.addrs.lock();
         if addrs.contains(&addr) {
             return None;
         }

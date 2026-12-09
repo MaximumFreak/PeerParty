@@ -36,7 +36,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::{CString, c_char};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{LazyLock, OnceLock};
+use peerparty_core::sync::Mutex;
 
 use peerparty_core::{Attr, Event, JoinResult, Lan, Lobby, MemberStatus, PeerId, Permission, Query, Value};
 use retour::GenericDetour;

@@ -68,7 +68,7 @@ impl Pads {
         self.correlate_xinput_hid();
         {
             let hid = self.hid.clone();
-            let mut hid = hid.lock().unwrap();
+            let mut hid = hid.lock();
             hid.retain(|h| h.alive.load(Ordering::Acquire));
             #[cfg(target_os = "linux")]
             if let Some(ref last_path) = self.hid_last_active
@@ -78,7 +78,7 @@ impl Pads {
             }
             let meta: Vec<(Seat, u64)> = hid.iter().map(|h| (device_seat(h, &hid), hid_pin_key(h, &hid))).collect();
             for (h, (id, pin_key)) in hid.iter_mut().zip(meta) {
-                let s = *h.state.lock().unwrap_or_else(|e| e.into_inner());
+                let s = *h.state.lock();
                 #[cfg(target_os = "linux")]
                 if h.ff.is_some() && s.in_use() && self.hid_last_active.as_deref() != Some(h.path.as_str()) {
                     self.hid_last_active = Some(h.path.clone());
@@ -222,7 +222,7 @@ impl Pads {
     /// Xbox controller and isolate other players' controllers.
     #[cfg(windows)]
     pub(super) fn correlate_xinput_hid(&mut self) {
-        let mut ig = self.x_ig.lock().unwrap();
+        let mut ig = self.x_ig.lock();
         ig.retain(|h| h.alive.load(Ordering::Relaxed));
         for i in 0..4 {
             if !self.connected[i] {
@@ -243,7 +243,7 @@ impl Pads {
         let snap: Vec<(u16, u16, Option<u8>, u64, State)> = ig
             .iter()
             .filter(|h| h.inst_key != 0)
-            .map(|h| (h.vid, h.pid, h.ig_index, h.inst_key, *h.state.lock().unwrap()))
+            .map(|h| (h.vid, h.pid, h.ig_index, h.inst_key, *h.state.lock()))
             .collect();
         drop(ig);
         if snap.is_empty() {
@@ -321,7 +321,7 @@ impl Pads {
     /// whose controller is away now. A seat isn't handed to another controller while
     /// one is open (`free_seat`), so a copy given seat 0 doesn't get the next player's.
     pub fn readings(&self) -> Vec<Option<Reading>> {
-        let hid = self.hid.lock().unwrap();
+        let hid = self.hid.lock();
         let mut out: Vec<Option<Reading>> = self
             .seats
             .iter()
@@ -368,7 +368,7 @@ impl Pads {
                         name: format!("HID {:04x}:{:04x}", h.vid, h.pid),
                         style: h.style,
                         kind: h.kind,
-                        state: *h.state.lock().unwrap(),
+                        state: *h.state.lock(),
                         xinput: None,
                         // On Linux/SteamOS, `h.key(&hid)` is a Linux evdev hash (`phys`/`path`/`uniq`)
                         // that never matches Windows/Wine HID paths inside Proton. Sending a
@@ -395,7 +395,7 @@ impl Pads {
     pub fn found(&self) -> Vec<String> {
         let mut out: Vec<String> = (0..4).filter(|&i| self.xinput.is_some() && self.connected[i]).map(|i| format!("XInput slot {i}")).collect();
         let x_count = out.len();
-        for h in self.hid.lock().unwrap().iter().filter(|h| h.alive.load(Ordering::Relaxed)) {
+        for h in self.hid.lock().iter().filter(|h| h.alive.load(Ordering::Relaxed)) {
             out.push(format!("HID {:04x}:{:04x}", h.vid, h.pid));
         }
         if self.wgi_snap.len() > x_count {
@@ -449,9 +449,9 @@ impl Pads {
             }
         }
         {
-            let hid = self.hid.lock().unwrap();
+            let hid = self.hid.lock();
             for h in hid.iter().filter(|h| h.alive.load(Ordering::Relaxed)) {
-                let state = *h.state.lock().unwrap();
+                let state = *h.state.lock();
                 let pin = DevicePin::Hid(hid_pin_key(h, &hid));
                 let badge = match (h.kind, h.style) {
                     (DeviceKind::Wheel, _) => "Wheel".to_string(),
@@ -521,8 +521,8 @@ impl Pads {
                 }
             }
         }
-        for h in self.hid.lock().unwrap().iter().filter(|h| h.alive.load(Ordering::Relaxed)) {
-            merge(*h.state.lock().unwrap());
+        for h in self.hid.lock().iter().filter(|h| h.alive.load(Ordering::Relaxed)) {
+            merge(*h.state.lock());
         }
         for w in &self.wgi_snap {
             merge(w.state);
@@ -548,7 +548,7 @@ impl Pads {
                 ry = s.ry;
             }
         };
-        let hid = self.hid.lock().unwrap();
+        let hid = self.hid.lock();
         for &seat_idx in flat_seats {
             let Some(seat) = self.seats.get(seat_idx).and_then(Option::as_ref) else { continue };
             match seat {
@@ -565,7 +565,7 @@ impl Pads {
                 }
                 s @ Seat::Device { .. } => {
                     if let Some(h) = hid.iter().find(|h| h.alive.load(Ordering::Relaxed) && device_seat(h, &hid).same(s)) {
-                        merge(*h.state.lock().unwrap());
+                        merge(*h.state.lock());
                     }
                 }
             }
@@ -589,9 +589,9 @@ impl Pads {
                 }
             }
         }
-        for h in self.hid.lock().unwrap().iter().filter(|h| h.alive.load(Ordering::Relaxed)) {
+        for h in self.hid.lock().iter().filter(|h| h.alive.load(Ordering::Relaxed)) {
             let serial_hint = h.path.rsplit('#').nth(1).unwrap_or("");
-            out.push((format!("HID {:04x}:{:04x} {:?} {:?} ({serial_hint})", h.vid, h.pid, h.kind, h.style), h.state.lock().unwrap().with_stick()));
+            out.push((format!("HID {:04x}:{:04x} {:?} {:?} ({serial_hint})", h.vid, h.pid, h.kind, h.style), h.state.lock().with_stick()));
         }
         if self.wgi_snap.len() > x_count {
             for (idx, w) in self.wgi_snap.iter().enumerate().skip(x_count) {

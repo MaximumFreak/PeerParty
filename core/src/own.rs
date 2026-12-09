@@ -9,12 +9,12 @@
 //! as one (a public stranger as a LAN player, or under a friend's id). So every socket
 //! of ours that listens says so here, and the forwarder never delivers to one.
 
-use std::sync::Mutex;
+use crate::sync::Mutex;
 
 static HELD: Mutex<Vec<(bool, u16)>> = Mutex::new(Vec::new());
 
 fn held() -> std::sync::MutexGuard<'static, Vec<(bool, u16)>> {
-    HELD.lock().unwrap_or_else(|e| e.into_inner())
+    HELD.lock()
 }
 
 /// A port of ours, off limits to the forwarder until this is dropped (with its socket).

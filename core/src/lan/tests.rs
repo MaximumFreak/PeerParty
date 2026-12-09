@@ -448,19 +448,19 @@ fn a_push_wakes_a_waiting_reader() {
     let s = Arc::new(Mutex::new(Inbox::default()));
     let (s2, start) = (s.clone(), Instant::now());
     let waiter = std::thread::spawn(move || {
-        let mut g = s2.lock().unwrap();
+        let mut g = s2.lock();
         let arrived = g.arrived.clone();
         g.waiting += 1;
         while g.len == 0 && start.elapsed() < Duration::from_secs(10) {
-            g = arrived.wait_timeout(g, Duration::from_secs(10)).unwrap().0;
+            g = arrived.wait_timeout(g, Duration::from_secs(10)).0;
         }
         g.waiting -= 1;
         start.elapsed()
     });
-    while s.lock().unwrap().waiting == 0 {
+    while s.lock().waiting == 0 {
         std::thread::yield_now();
     }
-    s.lock().unwrap().push(packet(1, 4));
+    s.lock().push(packet(1, 4));
     assert!(waiter.join().unwrap() < Duration::from_secs(5));
 }
 

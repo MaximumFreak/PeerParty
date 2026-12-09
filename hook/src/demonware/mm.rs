@@ -13,7 +13,7 @@
 //! an answer, all of them if none does, since on a LAN the one being joined is there).
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use peerparty_core::sync::Mutex;
 
 use crate::log;
 
@@ -169,7 +169,6 @@ fn publish() {
     let prefix = key_prefix();
     let kv: Vec<(String, String)> = MINE
         .lock()
-        .unwrap()
         .values()
         .map(|s| (format!("{prefix}{}", hex(&s.id)), s.encode()))
         .collect();

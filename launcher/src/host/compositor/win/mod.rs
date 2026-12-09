@@ -7,7 +7,8 @@ mod tests;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
+use peerparty_core::sync::Mutex;
 use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
@@ -167,11 +168,11 @@ fn compositor_hwnds() -> &'static Mutex<Vec<usize>> {
 }
 
 fn is_peer_compositor(hwnd: usize) -> bool {
-    hwnd != 0 && compositor_hwnds().lock().is_ok_and(|list| list.contains(&hwnd))
+    hwnd != 0 && compositor_hwnds().lock().contains(&hwnd)
 }
 
 fn primary_compositor_hwnd() -> Option<usize> {
-    compositor_hwnds().lock().ok().and_then(|list| list.first().copied()).filter(|&h| h != 0)
+    compositor_hwnds().lock().first().copied().filter(|&h| h != 0)
 }
 
 
@@ -283,7 +284,7 @@ impl HostWindow {
         if hwnd.is_null() || unsafe { IsWindow(hwnd) } == 0 {
             return None;
         }
-        let first_output = compositor_hwnds().lock().is_ok_and(|l| l.is_empty());
+        let first_output = compositor_hwnds().lock().is_empty();
         if first_output {
             reset_session_pointer_statics();
         }
@@ -295,9 +296,7 @@ impl HostWindow {
             wdata_val.stage_active.store(true, Ordering::Release);
         }
         let wdata = Box::into_raw(Box::new(wdata_val));
-        if let Ok(mut list) = compositor_hwnds().lock() {
-            list.push(hwnd as usize);
-        }
+        compositor_hwnds().lock().push(hwnd as usize);
         let icon_big = extract_icon(exe, 32);
         let icon_small = extract_icon(exe, 16);
         let mut params = crate::ui::shell_win::MorphParams {
@@ -319,9 +318,7 @@ impl HostWindow {
             );
         }
         if !params.accepted {
-            if let Ok(mut list) = compositor_hwnds().lock() {
-                list.retain(|&h| h != hwnd as usize);
-            }
+            compositor_hwnds().lock().retain(|&h| h != hwnd as usize);
             unsafe {
                 drop(Box::from_raw(wdata));
                 if !icon_big.is_null() {
@@ -391,7 +388,7 @@ impl HostWindow {
             };
             unsafe { RegisterClassW(&wc) };
         });
-        let first_output = compositor_hwnds().lock().is_ok_and(|l| l.is_empty());
+        let first_output = compositor_hwnds().lock().is_empty();
         if first_output {
             reset_session_pointer_statics();
         }
@@ -420,9 +417,7 @@ impl HostWindow {
         }
         let wdata = Box::into_raw(Box::new(WindowData::new(monitor)));
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, wdata as isize) };
-        if let Ok(mut list) = compositor_hwnds().lock() {
-            list.push(hwnd as usize);
-        }
+        compositor_hwnds().lock().push(hwnd as usize);
         let icon_big = extract_icon(exe, 32);
         let icon_small = extract_icon(exe, 16);
         unsafe {
@@ -583,11 +578,10 @@ impl Drop for HostWindow {
         if self.confined.is_some() {
             unsafe { ClipCursor(std::ptr::null()) };
         }
-        let last_output = if let Ok(mut list) = compositor_hwnds().lock() {
+        let last_output = {
+            let mut list = compositor_hwnds().lock();
             list.retain(|&h| h != self.hwnd as usize);
             list.is_empty()
-        } else {
-            true
         };
         if last_output {
             HIDE_POINTER.store(false, Ordering::Relaxed);

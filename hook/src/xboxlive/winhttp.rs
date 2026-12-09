@@ -10,7 +10,8 @@
 //! Nothing a request does is changed.
 
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{LazyLock, OnceLock};
+use peerparty_core::sync::Mutex;
 
 use retour::GenericDetour;
 

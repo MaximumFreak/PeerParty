@@ -1,6 +1,7 @@
 #[cfg(windows)]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use peerparty_core::sync::Mutex;
 use super::*;
 
 /// XInput is Windows' alone.
@@ -341,12 +342,12 @@ pub(super) fn scan_hid(list: &Arc<Mutex<Vec<Hid>>>, x_ig: &Arc<Mutex<Vec<IgHid>>
             return;
         }
         if path.to_ascii_lowercase().contains("ig_") {
-            if !x_ig.lock().unwrap().iter().any(|h| h.path == path && h.alive.load(Ordering::Relaxed)) {
+            if !x_ig.lock().iter().any(|h| h.path == path && h.alive.load(Ordering::Relaxed)) {
                 open_ig_hid(x_ig, threads, path);
             }
             continue;
         }
-        if list.lock().unwrap().iter().any(|h| h.path == path) {
+        if list.lock().iter().any(|h| h.path == path) {
             continue;
         }
         open_hid(list, threads, path);
@@ -412,7 +413,7 @@ pub(super) fn open_ig_hid(list: &Arc<Mutex<Vec<IgHid>>>, threads: &Arc<Threads>,
     if !readable {
         unsafe { HidD_FreePreparsedData(pre) };
         unsafe { CloseHandle(h) };
-        list.lock().unwrap().push(IgHid { path, vid: attr.VendorID, pid: attr.ProductID, product, ig_index, inst_key, state, alive });
+        list.lock().push(IgHid { path, vid: attr.VendorID, pid: attr.ProductID, product, ig_index, inst_key, state, alive });
         return;
     }
     let ranges = Ranges {
@@ -431,7 +432,7 @@ pub(super) fn open_ig_hid(list: &Arc<Mutex<Vec<IgHid>>>, threads: &Arc<Threads>,
     };
     let len = caps.InputReportByteLength as usize;
     let (h_raw, stop, reader_alive, reader_state) = (h as usize, threads.clone(), alive.clone(), state.clone());
-    list.lock().unwrap().push(IgHid { path, vid: attr.VendorID, pid: attr.ProductID, product, ig_index, inst_key, state, alive: alive.clone() });
+    list.lock().push(IgHid { path, vid: attr.VendorID, pid: attr.ProductID, product, ig_index, inst_key, state, alive: alive.clone() });
     let read = move || {
         let mut buf = vec![0u8; len.max(64)];
         while !stop.stopping() {
@@ -441,7 +442,7 @@ pub(super) fn open_ig_hid(list: &Arc<Mutex<Vec<IgHid>>>, threads: &Arc<Threads>,
                 break;
             }
             if let Some(s) = parse_generic(pre, ranges, &buf[..got as usize]) {
-                *reader_state.lock().unwrap() = s;
+                *reader_state.lock() = s;
             }
         }
         reader_alive.store(false, Ordering::Relaxed);
@@ -449,7 +450,7 @@ pub(super) fn open_ig_hid(list: &Arc<Mutex<Vec<IgHid>>>, threads: &Arc<Threads>,
         unsafe { CloseHandle(h_raw as _) };
     };
     if !threads.spawn("peerparty-ig-hid", read) {
-        list.lock().unwrap().retain(|e| !Arc::ptr_eq(&e.alive, &alive));
+        list.lock().retain(|e| !Arc::ptr_eq(&e.alive, &alive));
         unsafe { HidD_FreePreparsedData(pre) };
         unsafe { CloseHandle(h) };
     }
@@ -592,18 +593,18 @@ pub(super) fn open_hid(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, path
                 Some(s)
             });
             if let Some(s) = parsed {
-                *state.lock().unwrap() = s;
+                *state.lock() = s;
             }
         }
         alive.store(false, Ordering::Relaxed);
         unsafe { HidD_FreePreparsedData(pre) };
         unsafe { windows_sys::Win32::Foundation::CloseHandle(h as _) };
     };
-    list.lock().unwrap().push(entry);
+    list.lock().push(entry);
     if !threads.spawn("peerparty-pad-hid", read) {
         // Stopping, or no thread: the reader never ran, so the device is taken off the
         // list and its handles are freed here.
-        list.lock().unwrap().retain(|e| !Arc::ptr_eq(&e.alive, &alive));
+        list.lock().retain(|e| !Arc::ptr_eq(&e.alive, &alive));
         unsafe { HidD_FreePreparsedData(pre) };
         unsafe { windows_sys::Win32::Foundation::CloseHandle(h as _) };
     }

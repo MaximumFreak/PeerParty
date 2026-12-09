@@ -156,8 +156,8 @@ pub struct SessionLaunch {
 pub(super) static UNIFIED_SHELL_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 #[cfg(windows)]
 static PERSISTENT_SHELL_HWND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-pub(super) static STASHED_APP: std::sync::Mutex<Option<Box<crate::ui::App>>> = std::sync::Mutex::new(None);
-pub(super) static PENDING_SWITCH_GAME: std::sync::Mutex<Option<crate::ui::SwitchGameRequest>> = std::sync::Mutex::new(None);
+pub(super) static STASHED_APP: peerparty_core::sync::Mutex<Option<Box<crate::ui::App>>> = peerparty_core::sync::Mutex::new(None);
+pub(super) static PENDING_SWITCH_GAME: peerparty_core::sync::Mutex<Option<crate::ui::SwitchGameRequest>> = peerparty_core::sync::Mutex::new(None);
 
 /// Marks whether `SessionHost` is running inside the unified GPU shell process.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -198,7 +198,6 @@ pub(crate) fn persistent_shell_hwnd() -> usize {
 pub(crate) fn has_pending_split_switch() -> bool {
     PENDING_SWITCH_GAME
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
         .as_ref()
         .is_some_and(|r| r.split_players >= 2)
 }
@@ -207,19 +206,19 @@ pub(crate) fn has_pending_split_switch() -> bool {
 /// in-game Unified Shell reuses the exact same scanned Library, Play Together, and Settings.
 #[cfg(windows)]
 pub(crate) fn stash_launcher_app(app: Box<crate::ui::App>) {
-    *STASHED_APP.lock().unwrap_or_else(|e| e.into_inner()) = Some(app);
+    *STASHED_APP.lock() = Some(app);
 }
 
 /// Reclaims the live `App` after an in-process split-screen session ends.
 #[cfg(windows)]
 pub(crate) fn take_returned_launcher_app() -> Option<Box<crate::ui::App>> {
-    STASHED_APP.lock().unwrap_or_else(|e| e.into_inner()).take()
+    STASHED_APP.lock().take()
 }
 
 /// Takes any "Switch Game" launch queued from the in-game Library tab before the session closed.
 #[cfg(windows)]
 pub(crate) fn take_pending_switch_game() -> Option<crate::ui::SwitchGameRequest> {
-    PENDING_SWITCH_GAME.lock().unwrap_or_else(|e| e.into_inner()).take()
+    PENDING_SWITCH_GAME.lock().take()
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]

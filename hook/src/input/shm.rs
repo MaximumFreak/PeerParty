@@ -4,7 +4,7 @@
 //! (`ShmBacking::FileMmap`, used by a Linux host with a game under Wine) read-only and
 //! reads lock-free seqlock snapshots for `input::policy()`.
 
-use std::sync::Mutex;
+use peerparty_core::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 
 use peerparty_protocol::input_shm::{
@@ -43,7 +43,7 @@ thread_local! {
 }
 
 type PadsCache = (usize, u32, u8, [VirtualPad; MAX_PADS_PER_INSTANCE], u32);
-static LAST_PADS: std::sync::Mutex<Option<PadsCache>> = std::sync::Mutex::new(None);
+static LAST_PADS: peerparty_core::sync::Mutex<Option<PadsCache>> = peerparty_core::sync::Mutex::new(None);
 
 /// Last `(base, header_seq, pad_seq)` observed by this thread, for skipping redundant
 /// seat hashing when neither SHM block changed since the previous `policy()` call.
@@ -255,7 +255,7 @@ pub fn read() -> Option<InputSnapshot> {
                     if let Some((s, count, pads, claim_mask)) = mp.read_stable() {
                         let entry = (base, s, count, pads, claim_mask);
                         let _ = SEEN_PADS.try_with(|c| c.set(Some(entry)));
-                        if let Ok(mut g) = LAST_PADS.try_lock() {
+                        if let Some(mut g) = LAST_PADS.try_lock() {
                             *g = Some(entry);
                         }
                         got = Some((count, pads, claim_mask));
@@ -273,7 +273,7 @@ pub fn read() -> Option<InputSnapshot> {
                         .ok()
                         .flatten()
                         .filter(|(b, ..)| *b == base)
-                        .or_else(|| LAST_PADS.lock().ok().and_then(|g| *g).filter(|(b, ..)| *b == base))
+                        .or_else(|| (*LAST_PADS.lock()).filter(|(b, ..)| *b == base))
                         .map(|(_, _, count, pads, claim_mask)| (count, pads, claim_mask))
                 });
                 match fallback {
@@ -346,7 +346,7 @@ pub(super) fn read_from(header: &InputHeader) -> Option<InputSnapshot> {
             for i in 0..TRIES {
                 if let Some(snap) = header.read_stable() {
                     let _ = SEEN.try_with(|c| c.set(Some((at, snap.seq, snap))));
-                    if let Ok(mut g) = LAST.try_lock() {
+                    if let Some(mut g) = LAST.try_lock() {
                         *g = Some((at, snap));
                     }
                     return Some(snap);

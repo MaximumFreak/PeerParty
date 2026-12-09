@@ -2,7 +2,7 @@
 //! shared-memory overlay pixels and reads lock-free complete frames for the graphics
 //! backends to composite onto the game's back buffer.
 
-use std::sync::Mutex;
+use peerparty_core::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
 use peerparty_protocol::shm::{FrameHeader, HEADER_SIZE, fits};
@@ -163,7 +163,7 @@ pub fn frame() -> Option<Frame> {
     let (header, size) = header()?;
     if !header.is_visible() {
         if HELD.swap(false, Ordering::AcqRel) {
-            *COPY.lock().unwrap_or_else(|e| e.into_inner()) = Vec::new();
+            *COPY.lock() = Vec::new();
         }
         return None;
     }
@@ -188,7 +188,7 @@ impl Frame {
             return None;
         }
         let n = self.w as usize * self.h as usize;
-        let mut copy = COPY.lock().unwrap_or_else(|e| e.into_inner());
+        let mut copy = COPY.lock();
         HELD.store(true, Ordering::Release);
         copy.clear();
         copy.reserve(n);

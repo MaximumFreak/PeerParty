@@ -612,7 +612,7 @@ impl Drop for SessionHost {
         if UNIFIED_SHELL_MODE.load(std::sync::atomic::Ordering::Acquire)
             && let Some(app) = self.shell_ui.take_app()
         {
-            *STASHED_APP.lock().unwrap_or_else(|e| e.into_inner()) = Some(app);
+            *STASHED_APP.lock() = Some(app);
         }
     }
 }
@@ -727,7 +727,7 @@ impl SessionHost {
         host.profiles = vec![InstanceInputs::auto(); host.instances.len()];
         host.seat_map = (0..host.instances.len()).map(|i| vec![i]).collect();
         host.kbm_player = vec![false; host.instances.len()];
-        if let Some(app) = STASHED_APP.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        if let Some(app) = STASHED_APP.lock().take() {
             host.shell_ui.set_app(app);
             host.shell_ui.sync_prefs(&host.prefs);
         }

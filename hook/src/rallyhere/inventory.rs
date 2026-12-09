@@ -8,7 +8,8 @@
 //! claims, catalog purchases) is refused as a store call, the way PlayFab's stand-in
 //! refuses its own. Nothing here reports an item or an entitlement as owned.
 
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
+use peerparty_core::sync::Mutex;
 
 use crate::log;
 use crate::util::encoding;

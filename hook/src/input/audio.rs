@@ -19,7 +19,8 @@
 //! numbers them as Windows does.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
+use peerparty_core::sync::Mutex;
 
 use retour::GenericDetour;
 
@@ -203,7 +204,7 @@ unsafe extern "system" fn create_instance(this: usize, outer: usize, iid: *const
 
 /// Controllers changed: which devices are other players' is looked at again.
 pub(super) fn devices_changed() {
-    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *CACHE.lock() = None;
 }
 
 fn arm<T: retour::Function + Copy>(cell: &OnceLock<GenericDetour<T>>, addr: usize, detour: T, label: &str) -> usize {
@@ -252,7 +253,7 @@ fn others_containers() -> Vec<[u8; 16]> {
         _ => return Vec::new(),
     };
     let who = seat.as_ref().map_or((false, 0), |s| (s.pad.connected, s.pad.hid_key));
-    if let Some((at, w, c)) = CACHE.lock().unwrap().as_ref()
+    if let Some((at, w, c)) = CACHE.lock().as_ref()
         && *w == who
         && at.elapsed() < std::time::Duration::from_secs(2)
     {
@@ -276,7 +277,7 @@ fn others_containers() -> Vec<[u8; 16]> {
             keep
         })
         .collect();
-    *CACHE.lock().unwrap() = Some((std::time::Instant::now(), who, found.clone()));
+    *CACHE.lock() = Some((std::time::Instant::now(), who, found.clone()));
     found
 }
 
@@ -349,7 +350,7 @@ unsafe extern "system" fn enum_endpoints(this: usize, flow: u32, mask: u32, out:
         return hr;
     }
     let coll = unsafe { *out };
-    let mut filtered = FILTERED.lock().unwrap();
+    let mut filtered = FILTERED.lock();
     filtered.retain(|(c, _)| *c != coll);
     drop(filtered);
     let (Some(count), Some(item)) = (COUNT.get(), ITEM.get()) else { return hr };
@@ -374,7 +375,7 @@ unsafe extern "system" fn enum_endpoints(this: usize, flow: u32, mask: u32, out:
         release(dev);
     }
     if kept.len() < n as usize {
-        let mut filtered = FILTERED.lock().unwrap();
+        let mut filtered = FILTERED.lock();
         if filtered.len() >= 32 {
             filtered.remove(0);
         }
@@ -410,7 +411,7 @@ unsafe extern "system" fn default_endpoint(this: usize, flow: u32, role: u32, ou
     if n > 0 {
         unsafe { item(coll, 0, &mut first) };
     }
-    FILTERED.lock().unwrap().retain(|(c, _)| *c != coll);
+    FILTERED.lock().retain(|(c, _)| *c != coll);
     release(coll);
     if first == 0 {
         log!("input: sound devices: the default one is another player's controller's, and no other is there: none");
@@ -444,7 +445,7 @@ unsafe extern "system" fn get_count(coll: usize, n: *mut u32) -> i32 {
     let hr = unsafe { COUNT.get().unwrap().call(coll, n) };
     if hr >= 0
         && !n.is_null()
-        && let Some(k) = FILTERED.lock().unwrap().iter().find(|(c, _)| *c == coll).map(|(_, k)| k.len())
+        && let Some(k) = FILTERED.lock().iter().find(|(c, _)| *c == coll).map(|(_, k)| k.len())
     {
         unsafe { *n = k as u32 };
     }
@@ -453,7 +454,7 @@ unsafe extern "system" fn get_count(coll: usize, n: *mut u32) -> i32 {
 
 unsafe extern "system" fn item(coll: usize, i: u32, out: *mut usize) -> i32 {
     let real = ITEM.get().unwrap();
-    let mapped = FILTERED.lock().unwrap().iter().find(|(c, _)| *c == coll).map(|(_, k)| k.get(i as usize).copied());
+    let mapped = FILTERED.lock().iter().find(|(c, _)| *c == coll).map(|(_, k)| k.get(i as usize).copied());
     match mapped {
         None => unsafe { real.call(coll, i, out) },
         Some(Some(j)) => unsafe { real.call(coll, j, out) },

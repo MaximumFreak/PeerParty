@@ -27,7 +27,8 @@ use std::io::{BufReader, Read, Write};
 #[cfg(windows)]
 use std::os::windows::io::FromRawHandle;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use peerparty_core::sync::Mutex;
 
 use peerparty_protocol::ipc::{HookMsg, HostMsg, MAX_HOOK_LINE, read_line_capped};
 use peerparty_protocol::json::Json;
@@ -68,7 +69,7 @@ pub struct Commands {
 impl Commands {
     /// Sends `msg` to the newest connection; whether there is one.
     pub fn send(&self, msg: &HostMsg) -> bool {
-        let connected = self.current.lock().unwrap().is_some();
+        let connected = self.current.lock().is_some();
         connected && self.tx.send(msg.to_line()).is_ok()
     }
 }
@@ -206,7 +207,7 @@ fn listen(name: String, first: (usize, usize), tx: Sender<HookMsg>, current: Cur
         // The hook opens -up, then -down.
         let up = connect(up);
         let down = connect(down);
-        *current.lock().unwrap() = Some(Box::new(down));
+        *current.lock() = Some(Box::new(down));
         let tx = tx.clone();
         let _ = std::thread::Builder::new().name("peerparty-pipe-in".into()).spawn(move || reader(up, tx));
     }
@@ -218,7 +219,7 @@ fn listen_tcp(server: TcpIpcServer, tx: Sender<HookMsg>, current: Current) {
     loop {
         match server.accept() {
             Ok(IpcStreams { read, write }) => {
-                *current.lock().unwrap() = Some(Box::new(write));
+                *current.lock() = Some(Box::new(write));
                 let tx = tx.clone();
                 let _ = std::thread::Builder::new().name("peerparty-pipe-in".into()).spawn(move || reader(read, tx));
             }
@@ -245,7 +246,7 @@ fn reader(stream: impl Read, tx: Sender<HookMsg>) {
 
 fn writer(current: Current, rx: Receiver<String>) {
     for msg in rx {
-        let mut cur = current.lock().unwrap();
+        let mut cur = current.lock();
         if let Some(out) = cur.as_mut() {
             if out.write_all(msg.as_bytes()).and_then(|_| out.write_all(b"\n")).and_then(|_| out.flush()).is_err() {
                 *cur = None;

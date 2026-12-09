@@ -10,7 +10,8 @@
 //! notifications and the cursor it gave, and the game simply polls again.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Condvar, LazyLock, Mutex};
+use std::sync::LazyLock;
+use peerparty_core::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::Reply;
@@ -164,7 +165,7 @@ pub fn long_poll(me: &str, player: &str, query: &[(String, String)]) -> Reply {
             if left.is_zero() {
                 break;
             }
-            all = cv.wait_timeout(all, left).unwrap_or_else(|e| e.into_inner()).0;
+            all = cv.wait_timeout(all, left).0;
             if all.get(&key).is_some_and(newer) {
                 break;
             }

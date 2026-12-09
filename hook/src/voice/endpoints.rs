@@ -9,7 +9,8 @@
 //! communications default until it comes back.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, Once};
+use std::sync::{Arc, LazyLock, Once};
+use peerparty_core::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use super::com::{self, CAPTURE, COMMUNICATIONS, CONSOLE, RENDER, release};

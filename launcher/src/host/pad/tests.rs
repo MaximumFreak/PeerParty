@@ -146,7 +146,7 @@ fn reader_threads_stop_and_are_joined() {
     assert!(threads.stop_all(Duration::from_secs(5)), "every thread ended");
     assert!(t0.elapsed() < Duration::from_secs(2), "promptly: {:?}", t0.elapsed());
     assert_eq!(ran.load(Ordering::SeqCst), 3);
-    assert!(threads.handles.lock().unwrap().is_empty());
+    assert!(threads.handles.lock().is_empty());
     assert!(!threads.spawn("too-late", || {}), "nothing starts once stopping");
     #[cfg(windows)]
     unsafe {
@@ -165,7 +165,7 @@ fn pads_stop_their_threads_when_dropped() {
     let threads = pads.threads.clone();
     drop(pads);
     assert!(threads.stopping());
-    assert!(threads.handles.lock().unwrap().is_empty(), "joined");
+    assert!(threads.handles.lock().is_empty(), "joined");
 }
 
 /// Each controller apart, by slot: what a session hands out by index.
@@ -186,7 +186,7 @@ fn readings_list_each_controller_apart() {
 /// the first takes seat 0 again.
 #[test]
 fn a_controller_keeps_its_seat_while_another_is_away() {
-    let _g = FAKE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = FAKE_LOCK.lock();
     let mut pads = Pads::new();
     pads.xinput = Some(fake_two);
     pads.last_scan = Some(Instant::now());
@@ -209,14 +209,14 @@ static FAKE_SLOT0: AtomicBool = AtomicBool::new(true);
 /// What slot 0 holds (B, unless a test says otherwise).
 static FAKE_SLOT0_BUTTONS: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0x2000);
 /// The tests that change FAKE_SLOT0 / FAKE_SLOT0_BUTTONS run one at a time.
-static FAKE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static FAKE_LOCK: peerparty_core::sync::Mutex<()> = peerparty_core::sync::Mutex::new(());
 
 /// A controller that's plugged in but never used (a controller app's parked virtual
 /// pad) takes no seat: the one used after it takes seat 0, and it gets seat 1 only
 /// once it's used.
 #[test]
 fn a_controller_takes_a_seat_when_its_first_used() {
-    let _g = FAKE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = FAKE_LOCK.lock();
     let mut pads = Pads::new();
     pads.xinput = Some(fake_two);
     pads.last_scan = Some(Instant::now());
@@ -321,7 +321,7 @@ fn home_counts_only_after_it_was_seen_up() {
 /// `wButtons`.
 static FAKE_PADS: [std::sync::atomic::AtomicU32; 4] = [const { std::sync::atomic::AtomicU32::new(u32::MAX) }; 4];
 /// The tests that use FAKE_PADS run one at a time.
-static FAKE_PADS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static FAKE_PADS_LOCK: peerparty_core::sync::Mutex<()> = peerparty_core::sync::Mutex::new(());
 unsafe extern "system" fn fake_pads(pad: u32, s: *mut [u8; STATE_LEN]) -> u32 {
     match FAKE_PADS.get(pad as usize).map(|b| b.load(Ordering::Relaxed)) {
         Some(b) if b != u32::MAX => {
@@ -334,7 +334,7 @@ unsafe extern "system" fn fake_pads(pad: u32, s: *mut [u8; STATE_LEN]) -> u32 {
 
 /// Pads reading `FAKE_PADS` (all empty) and the HID devices the test adds.
 fn fake_session() -> (std::sync::MutexGuard<'static, ()>, Pads) {
-    let g = FAKE_PADS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let g = FAKE_PADS_LOCK.lock();
     for p in &FAKE_PADS {
         p.store(u32::MAX, Ordering::Relaxed);
     }
@@ -381,7 +381,7 @@ fn add_hid_styled(pads: &Pads, path: &str, vid: u16, pid: u16, style: Style, ser
         serial_key,
         inst_key: 0,
     };
-    pads.hid.lock().unwrap().push(h);
+    pads.hid.lock().push(h);
     (state, alive)
 }
 
@@ -420,18 +420,18 @@ fn one_pad_seen_twice_takes_one_seat() {
     pads.set_open(vec![Open::Yes, Open::Yes]);
     let (ds4, _alive) = add_hid(&pads, "hid-ds4", 7);
     set_x(0, 0x1000);
-    *ds4.lock().unwrap() = State { buttons: SOUTH, ..Default::default() };
+    *ds4.lock() = State { buttons: SOUTH, ..Default::default() };
     poll(&mut pads);
     assert_eq!(names(&pads), [Some("XInput slot 0".to_string()), None], "one seat, not two");
     assert!(pads.notes.iter().any(|n| n.contains("one pad seen twice")), "{:?}", pads.notes);
     assert!(pads.spare == 0, "the twin works nothing of its own");
     set_x(0, 0);
-    *ds4.lock().unwrap() = State::default();
+    *ds4.lock() = State::default();
     poll(&mut pads);
     // The real one's press a poll behind the virtual one's is the same pad's too.
     set_x(0, 0x2000);
     poll(&mut pads);
-    *ds4.lock().unwrap() = State { buttons: EAST, ..Default::default() };
+    *ds4.lock() = State { buttons: EAST, ..Default::default() };
     poll(&mut pads);
     assert_eq!(names(&pads), [Some("XInput slot 0".to_string()), None]);
     // The remapper closes: its pad goes, the real one keeps the seat.
@@ -450,20 +450,20 @@ fn a_twin_that_disagrees_is_a_controller_of_its_own() {
     pads.set_open(vec![Open::Yes, Open::Yes]);
     let (hid, _alive) = add_hid(&pads, "hid-twin-check", 99);
     set_x(0, 0x1000);
-    *hid.lock().unwrap() = State { buttons: SOUTH, ..Default::default() };
+    *hid.lock() = State { buttons: SOUTH, ..Default::default() };
     poll(&mut pads);
     assert_eq!(names(&pads), [Some("XInput slot 0".to_string()), None]);
     set_x(0, 0);
-    *hid.lock().unwrap() = State { buttons: EAST, ..Default::default() };
+    *hid.lock() = State { buttons: EAST, ..Default::default() };
     let mut told = false;
     for _ in 0..TWIN_DISAGREES {
         poll(&mut pads);
         told |= pads.notes.iter().any(|n| n.contains("after all"));
     }
     assert!(told);
-    *hid.lock().unwrap() = State::default();
+    *hid.lock() = State::default();
     poll(&mut pads);
-    *hid.lock().unwrap() = State { buttons: EAST, ..Default::default() };
+    *hid.lock() = State { buttons: EAST, ..Default::default() };
     poll(&mut pads);
     assert_eq!(names(&pads), [Some("XInput slot 0".to_string()), Some("HID 054c:09cc".to_string())]);
 }
@@ -499,7 +499,7 @@ fn distinct_xinput_slots_never_twin_and_exact_auto_pre_seats() {
     pads4.last_scan = Some(Instant::now());
     pads4.set_open(vec![Open::Yes, Open::Yes]);
     let (h, _a) = add_hid(&pads4, "hid-drift", 55);
-    *h.lock().unwrap() = State { lx: 0.7, ..Default::default() };
+    *h.lock() = State { lx: 0.7, ..Default::default() };
     set_x(0, u32::MAX);
     set_x(1, u32::MAX);
     set_x(2, u32::MAX);
@@ -508,7 +508,7 @@ fn distinct_xinput_slots_never_twin_and_exact_auto_pre_seats() {
     pads4.set_open(vec![Open::No, Open::No]);
     poll(&mut pads4);
     pads4.set_open(vec![Open::Yes, Open::No]);
-    *h.lock().unwrap() = State { lx: 0.7, buttons: SOUTH, ..Default::default() };
+    *h.lock() = State { lx: 0.7, buttons: SOUTH, ..Default::default() };
     poll(&mut pads4);
     assert_eq!(names(&pads4)[0], Some("HID 054c:09cc".into()));
 }
@@ -520,7 +520,7 @@ fn seats_follow_serials_and_are_reused_last() {
     let (_g, mut pads) = fake_session();
     pads.set_open(vec![Open::Yes, Open::Yes]);
     let (a, a_alive) = add_hid(&pads, "usb-path-a", 42);
-    *a.lock().unwrap() = State { buttons: NORTH, ..Default::default() };
+    *a.lock() = State { buttons: NORTH, ..Default::default() };
     poll(&mut pads);
     assert_eq!(pads.newly_seated, [(0, "HID 054c:09cc".to_string())]);
     // Unplugged, back over Bluetooth on another path.
@@ -528,7 +528,7 @@ fn seats_follow_serials_and_are_reused_last() {
     poll(&mut pads);
     assert_eq!(names(&pads), [None, None]);
     let (b, b_alive) = add_hid(&pads, "bt-path-b", 42);
-    *b.lock().unwrap() = State { buttons: NORTH, ..Default::default() };
+    *b.lock() = State { buttons: NORTH, ..Default::default() };
     poll(&mut pads);
     assert!(pads.newly_seated.is_empty(), "{:?}", pads.newly_seated);
     assert_eq!(names(&pads), [Some("HID 054c:09cc".to_string()), None], "its own seat again");
@@ -809,14 +809,14 @@ fn haptic_params_and_roundtrip() {
 #[cfg(windows)]
 #[test]
 fn xinput_rumble_starts_rate_limits_and_stops_cleanly() {
-    use std::sync::Mutex as StdMutex;
+    use peerparty_core::sync::Mutex as StdMutex;
     static CALLS: StdMutex<Vec<(u32, u16, u16)>> = StdMutex::new(Vec::new());
     unsafe extern "system" fn fake_set(slot: u32, vib: *const XInputVibration) -> u32 {
         let v = unsafe { *vib };
-        CALLS.lock().unwrap().push((slot, v.left, v.right));
+        CALLS.lock().push((slot, v.left, v.right));
         0
     }
-    CALLS.lock().unwrap().clear();
+    CALLS.lock().clear();
     let mut pads = Pads::new();
     pads.xinput_set = Some(fake_set);
     pads.connected[1] = true;
@@ -841,7 +841,7 @@ fn xinput_rumble_starts_rate_limits_and_stops_cleanly() {
     pads.x_state[2] = State::default();
     pads.x_last_active = Some(1);
     pads.rumble(Haptic::Launch);
-    let calls = CALLS.lock().unwrap().clone();
+    let calls = CALLS.lock().clone();
     assert_eq!(calls.len(), 6, "expected Tick(1), Launch(1), Stop(1), Launch(2), TickStop(2), Launch(1): {calls:?}");
     assert_eq!(calls[0], (1, 0, 0x2600));
     assert_eq!(calls[1], (1, 0x1600, 0x3600));
@@ -862,21 +862,21 @@ fn style_switches_on_stick_and_trigger_activity_and_rescan_clears_last_scan() {
     pads.poll();
 
     // Left stick deflection on PlayStation switches UI glyphs immediately.
-    ps.lock().unwrap().ly = 0.85;
+    ps.lock().ly = 0.85;
     pads.poll();
     assert_eq!(pads.style, Style::PlayStation);
-    ps.lock().unwrap().ly = 0.0;
+    ps.lock().ly = 0.0;
     pads.poll();
 
     // Right stick scroll on Nintendo switches UI glyphs immediately.
-    nin.lock().unwrap().ry = -0.75;
+    nin.lock().ry = -0.75;
     pads.poll();
     assert_eq!(pads.style, Style::Nintendo);
-    nin.lock().unwrap().ry = 0.0;
+    nin.lock().ry = 0.0;
     pads.poll();
 
     // Trigger press on Xbox switches UI glyphs back immediately.
-    xb.lock().unwrap().rt = 0.80;
+    xb.lock().rt = 0.80;
     pads.poll();
     assert_eq!(pads.style, Style::Xbox);
 
@@ -906,18 +906,18 @@ fn steam_deck_builtin_gets_seat_zero_and_hands_off_to_steam_virtual_pad() {
 
     // DualSense + its Steam Input virtual pad pressing SOUTH together twins vpad_ps to
     // Seat 1 without stealing Seat 0 from the quiet Steam Deck.
-    ps.lock().unwrap().buttons = SOUTH;
-    vpad_ps.lock().unwrap().buttons = SOUTH;
+    ps.lock().buttons = SOUTH;
+    vpad_ps.lock().buttons = SOUTH;
     pads.poll();
     assert!(matches!(pads.seats[0], Some(Seat::Device { ref path, .. }) if path == "dev/event9"));
     assert!(matches!(pads.seats[1], Some(Seat::Device { ref path, .. }) if path == "dev/event5"));
-    ps.lock().unwrap().buttons = 0;
-    vpad_ps.lock().unwrap().buttons = 0;
+    ps.lock().buttons = 0;
+    vpad_ps.lock().buttons = 0;
     pads.poll();
 
     // Now the Steam Deck's virtual pad (28de:11ff) sends input while 28de:1205 stays quiet:
     // it seamlessly takes Seat 0 from 28de:1205 while DualSense keeps Seat 1.
-    vpad_deck.lock().unwrap().buttons = SOUTH;
+    vpad_deck.lock().buttons = SOUTH;
     pads.poll();
     assert!(matches!(pads.seats[0], Some(Seat::Device { ref path, .. }) if path == "dev/event12"));
     assert!(matches!(pads.seats[1], Some(Seat::Device { ref path, .. }) if path == "dev/event5"));
@@ -938,7 +938,7 @@ fn steam_deck_only_hands_off_seat_zero_before_taking_empty_seat_one() {
 
     // When Steam Input's virtual pad fires, it replaces the quiet Deck on Seat 0 rather
     // than claiming Seat 1.
-    vpad.lock().unwrap().buttons = SOUTH;
+    vpad.lock().buttons = SOUTH;
     pads.poll();
     assert!(matches!(pads.seats[0], Some(Seat::Device { ref path, .. }) if path == "dev/event12"));
     assert!(pads.seats[1].is_none());

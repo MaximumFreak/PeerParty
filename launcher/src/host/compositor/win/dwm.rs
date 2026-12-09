@@ -603,7 +603,7 @@ impl HostWindow {
     /// opaque HWND flip-model swap chain enables Independent Flip and tearing.
     pub(super) fn sync_transparency(&self) {
         let Some(gpu) = self.gpu.as_ref() else { return };
-        let has_labels = self.data().labels.lock().is_ok_and(|l| !l.is_empty());
+        let has_labels = !self.data().labels.lock().is_empty();
         let mut any_drawn = false;
         let mut need_fallback = false;
         for (i, slot) in self.shown.iter().enumerate() {

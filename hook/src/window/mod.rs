@@ -7,7 +7,8 @@
 //! a single atomic flag check.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, Once, OnceLock};
+use std::sync::{Once, OnceLock};
+use peerparty_core::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use peerparty_protocol::session::{InstanceSpec, PaneRect};

@@ -15,7 +15,8 @@
 //! so a hook passing it on does no harm.
 
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
+use peerparty_core::sync::Mutex;
 
 use retour::GenericDetour;
 use windows_sys::Win32::Foundation::POINT;

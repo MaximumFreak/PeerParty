@@ -20,7 +20,8 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
+use peerparty_core::sync::Mutex;
 
 use crate::host::{MonitorBounds, MonitorInfo};
 
@@ -359,7 +360,7 @@ pub fn record_output_dpi_source(name: &str, per_output: bool) {
     if name.is_empty() {
         return;
     }
-    let mut map = per_output_dpi_map().lock().unwrap_or_else(|e| e.into_inner());
+    let mut map = per_output_dpi_map().lock();
     map.insert(name.to_ascii_lowercase(), per_output);
 }
 
@@ -370,7 +371,7 @@ pub fn output_has_per_output_dpi(name: &str) -> bool {
     if name.is_empty() {
         return false;
     }
-    let map = per_output_dpi_map().lock().unwrap_or_else(|e| e.into_inner());
+    let map = per_output_dpi_map().lock();
     map.get(&name.to_ascii_lowercase()).copied().unwrap_or(false)
 }
 
@@ -930,7 +931,8 @@ pub mod wayland_outputs {
 #[cfg(unix)]
 mod xrandr {
     use std::ffi::{CStr, c_char, c_int, c_long, c_uint, c_ulong, c_ushort, c_void};
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::OnceLock;
+    use peerparty_core::sync::Mutex;
 
     use super::{MonitorBounds, MonitorInfo, env_scale_dpi, parse_xft_dpi, xrr_mode_hz};
 
@@ -1199,7 +1201,7 @@ mod xrandr {
     /// the host main thread. Reopens once automatically if the X11 connection dropped.
     fn with_display<T>(x11: &X11Fns, mut f: impl FnMut(*mut Display) -> Option<T>) -> Option<T> {
         static CONN: Mutex<Option<usize>> = Mutex::new(None);
-        let mut guard = CONN.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = CONN.lock();
         for attempt in 0..2 {
             let dpy = match *guard {
                 Some(raw) => raw as *mut Display,

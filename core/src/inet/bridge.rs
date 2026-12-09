@@ -83,7 +83,7 @@ pub(super) fn start_bridge(sh: Arc<Shared>, addr: SocketAddr, epoch: u64, id: Pe
             Ok(t) => t,
             Err(e) => {
                 sh.log(&format!("{}: couldn't connect the tunnel to our mesh: {e}", redact::addr(addr)));
-                if let Some(s) = sh.sessions.lock().unwrap().get_mut(&addr).filter(|s| s.epoch == epoch) {
+                if let Some(s) = sh.sessions.lock().get_mut(&addr).filter(|s| s.epoch == epoch) {
                     s.bridging = false;
                     s.next_bridge = Instant::now() + Duration::from_secs(10);
                 }
@@ -92,7 +92,7 @@ pub(super) fn start_bridge(sh: Arc<Shared>, addr: SocketAddr, epoch: u64, id: Pe
         };
         if let Err(e) = attach(&sh, addr, epoch, tcp) {
             sh.log(&format!("{}: tunnel bridge failed: {e}", redact::addr(addr)));
-            if let Some(s) = sh.sessions.lock().unwrap().get_mut(&addr).filter(|s| s.epoch == epoch) {
+            if let Some(s) = sh.sessions.lock().get_mut(&addr).filter(|s| s.epoch == epoch) {
                 s.bridging = false;
                 s.next_bridge = Instant::now() + Duration::from_secs(10);
             }
@@ -119,7 +119,7 @@ pub(super) fn attach(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, tcp: TcpStr
     let tag = redact::addr(addr);
     // Tell the engine what this connection is before any of the peer's bytes reach it.
     let tunnel = {
-        let mut ss = sh.sessions.lock().unwrap();
+        let mut ss = sh.sessions.lock();
         let Some(s) = ss.get_mut(&addr).filter(|s| s.epoch == epoch) else {
             let _ = tcp.shutdown(std::net::Shutdown::Both);
             return Ok(());
@@ -134,7 +134,7 @@ pub(super) fn attach(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, tcp: TcpStr
     let id = tunnel.id;
     sh.host.tunnel_up(mesh, tunnel);
     {
-        let mut ss = sh.sessions.lock().unwrap();
+        let mut ss = sh.sessions.lock();
         let Some(s) = ss.get_mut(&addr).filter(|s| s.epoch == epoch) else {
             drop(ss);
             let _ = tcp.shutdown(std::net::Shutdown::Both);
@@ -240,7 +240,7 @@ pub(super) fn attach(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, tcp: TcpStr
                 }
                 // Room in the session's stream: woken as acks come (`Shared::drained`),
                 // and looked at again now and then regardless.
-                let mut ss = sh.sessions.lock().unwrap();
+                let mut ss = sh.sessions.lock();
                 loop {
                     if closed.load(Ordering::Relaxed) || sh.stop.load(Ordering::Relaxed) {
                         return;
@@ -253,7 +253,7 @@ pub(super) fn attach(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, tcp: TcpStr
                         s.flush(&sh.cx(), Instant::now());
                         break;
                     }
-                    ss = sh.drained.wait_timeout(ss, Duration::from_millis(50)).unwrap().0;
+                    ss = sh.drained.wait_timeout(ss, Duration::from_millis(50)).0;
                 }
             }
             closed.store(true, Ordering::Relaxed);
@@ -270,7 +270,7 @@ pub(super) fn attach(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, tcp: TcpStr
                 if !from.ip().is_loopback() || port == 0 || from.port() != port {
                     continue;
                 }
-                let mut ss = sh.sessions.lock().unwrap();
+                let mut ss = sh.sessions.lock();
                 let Some(s) = ss.get_mut(&addr).filter(|s| s.epoch == epoch) else { return };
                 s.send_dgram(&sh.cx(), &buf[..n], Instant::now());
             }
@@ -280,7 +280,7 @@ pub(super) fn attach(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, tcp: TcpStr
     })();
     if let Err(e) = spawned {
         closed.store(true, Ordering::Relaxed);
-        let bridge = sh.sessions.lock().unwrap().get_mut(&addr).filter(|s| s.epoch == epoch).and_then(|s| s.bridge.take());
+        let bridge = sh.sessions.lock().get_mut(&addr).filter(|s| s.epoch == epoch).and_then(|s| s.bridge.take());
         if let Some(b) = bridge {
             b.shut();
             sh.host.tunnel_down(b.mesh, false);

@@ -17,7 +17,8 @@
 //!
 //! Slots are from d3d9.h, IDirect3DDevice9 in declaration order.
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
+use peerparty_core::sync::Mutex;
 
 #[path = "d3d9capture.rs"]
 mod d3d9capture;

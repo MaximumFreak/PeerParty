@@ -697,7 +697,8 @@ fn upnp_map(controls: &[Control], client: Ipv4Addr, port: u16) -> Result<Mapping
 mod tests {
     use super::*;
     use std::net::TcpListener;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
+    use crate::sync::Mutex;
 
     const LO: Ipv4Addr = Ipv4Addr::LOCALHOST;
     const PUB: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 5);
@@ -711,7 +712,7 @@ mod tests {
         std::thread::spawn(move || {
             let mut buf = [0u8; 1100];
             while let Ok((n, from)) = s.recv_from(&mut buf) {
-                log.lock().unwrap().push(buf[..n].to_vec());
+                log.lock().push(buf[..n].to_vec());
                 if let Some(r) = answer(&buf[..n]) {
                     let _ = s.send_to(&r, from);
                 }
@@ -740,7 +741,7 @@ mod tests {
         assert_eq!(m.lease, Duration::from_secs(LEASE.into()));
         assert!(m.renew_at() > Instant::now() + Duration::from_secs(3000));
         {
-            let s = seen.lock().unwrap();
+            let s = seen.lock();
             let r = &s[0];
             assert_eq!(&r[8..24], &LO.to_ipv6_mapped().octets());
             assert_eq!(r[36], 17);
@@ -749,11 +750,11 @@ mod tests {
         }
         m.renew().unwrap();
         assert_eq!(m.external_port, 40000);
-        let nonce = seen.lock().unwrap()[0][24..36].to_vec();
-        assert_eq!(seen.lock().unwrap().last().unwrap()[24..36], nonce[..], "a renewal keeps the nonce");
+        let nonce = seen.lock()[0][24..36].to_vec();
+        assert_eq!(seen.lock().last().unwrap()[24..36], nonce[..], "a renewal keeps the nonce");
         m.remove();
         std::thread::sleep(Duration::from_millis(200));
-        let s = seen.lock().unwrap();
+        let s = seen.lock();
         assert_eq!(be32(&s.last().unwrap()[4..]), 0, "deleting asks for no lifetime");
     }
 
@@ -849,7 +850,7 @@ mod tests {
                     }
                 }
                 let req = String::from_utf8_lossy(&raw).into_owned();
-                log.lock().unwrap().push(req.clone());
+                log.lock().push(req.clone());
                 let (code, body) = if req.starts_with("GET /desc.xml") {
                     let ctl = if foreign_control { "http://192.0.2.9/ctl" } else { "ctl" };
                     (200, format!(
@@ -891,7 +892,7 @@ mod tests {
         assert_eq!(m.external(), Some(SocketAddr::new(PUB.into(), m.external_port)));
         assert_eq!(m.lease, Duration::from_secs(UPNP_LEASE.into()));
         m.remove();
-        let s = seen.lock().unwrap();
+        let s = seen.lock();
         let add = s.iter().rev().find(|r| r.contains("#AddPortMapping")).unwrap();
         assert!(add.contains("<NewInternalClient>127.0.0.1<") && add.contains("<NewInternalPort>1234<") && add.contains("<NewProtocol>UDP<"));
         assert!(s.last().unwrap().contains("#DeletePortMapping") && s.last().unwrap().contains(&format!("<NewExternalPort>{}<", m.external_port)));

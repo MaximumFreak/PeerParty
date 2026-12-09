@@ -30,7 +30,8 @@ mod users;
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{LazyLock, OnceLock};
+use peerparty_core::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use peerparty_core::{Event, Lan, Lobby, PeerId};
@@ -156,7 +157,6 @@ pub(crate) fn listener_registered(id: u64) -> bool {
 pub(crate) fn listeners(kind: Kind, socket: Option<&str>) -> Vec<(usize, usize)> {
     LISTENERS
         .lock()
-        .unwrap()
         .values()
         .filter(|l| l.kind == kind)
         .filter(|l| match (&l.socket, socket) {

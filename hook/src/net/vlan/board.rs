@@ -178,9 +178,7 @@ pub(super) fn board_port_op(st: &State, is_udp: bool, loopback: bool, port: u16,
         }
     });
     // Force next snapshot read to refresh.
-    if let Ok(mut g) = st.snap.lock() {
-        g.0 = Instant::now() - Duration::from_secs(10);
-    }
+    st.snap.lock().0 = Instant::now() - Duration::from_secs(10);
 }
 
 pub(super) fn board_mcast_op(st: &State, group: Ipv4Addr, port: u16, add: bool) {
@@ -205,9 +203,7 @@ pub(super) fn board_mcast_op(st: &State, group: Ipv4Addr, port: u16, add: bool) 
             }
         }
     });
-    if let Ok(mut g) = st.snap.lock() {
-        g.0 = Instant::now() - Duration::from_secs(10);
-    }
+    st.snap.lock().0 = Instant::now() - Duration::from_secs(10);
 }
 
 pub(super) fn snapshot_board(st: &State, force: bool) -> Vec<SlotSnap> {

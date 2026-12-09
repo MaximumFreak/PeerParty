@@ -1,5 +1,6 @@
 use std::sync::atomic::Ordering;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
+use peerparty_core::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use peerparty_protocol::input_shm::WM_APP_CURSOR;
@@ -59,19 +60,15 @@ pub(super) fn input_queue() -> &'static Mutex<Vec<ForwardedInput>> {
 }
 
 fn push_input(ev: ForwardedInput) {
-    if let Ok(mut q) = input_queue().lock()
-        && q.len() < 256
-    {
+    let mut q = input_queue().lock();
+    if q.len() < 256 {
         q.push(ev);
     }
 }
 
 /// Drains and coalesces back-to-back `WM_MOUSEMOVE` events from all compositor outputs.
 pub(in super::super) fn drain_input() -> Vec<ForwardedInput> {
-    let events: Vec<ForwardedInput> = match input_queue().lock() {
-        Ok(mut q) => std::mem::take(&mut *q),
-        Err(_) => return Vec::new(),
-    };
+    let events: Vec<ForwardedInput> = std::mem::take(&mut *input_queue().lock());
     if events.is_empty() {
         return events;
     }
@@ -314,7 +311,7 @@ pub(super) fn paint_labels(h: HWND, wd: Option<&WindowData>) {
         unsafe { EndPaint(h, &ps) };
         return;
     }
-    let labels = wd.and_then(|d| d.labels.lock().ok().map(|l| l.clone())).unwrap_or_default();
+    let labels = wd.map(|d| d.labels.lock().clone()).unwrap_or_default();
     unsafe {
         SetBkMode(dc, TRANSPARENT as i32);
         SetTextColor(dc, 0x00a0_a0a0);

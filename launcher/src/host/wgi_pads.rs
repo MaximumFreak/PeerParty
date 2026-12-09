@@ -10,7 +10,8 @@
 //! stopped cleanly when dropped.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use peerparty_core::sync::Mutex;
 use std::thread::JoinHandle;
 
 use super::pad::{BACK, DOWN, EAST, LB, LEFT, LSTICK, NORTH, RB, RIGHT, RSTICK, SOUTH, START, State, UP, WEST};
@@ -109,12 +110,12 @@ impl WgiPads {
     /// Injects synthetic WGI gamepads in unit tests.
     #[cfg(test)]
     pub fn set_fake(&self, pads: Vec<WgiPad>) {
-        *self.list.lock().unwrap_or_else(|e| e.into_inner()) = pads;
+        *self.list.lock() = pads;
     }
 
     /// Latest snapshot of connected WGI gamepads.
     pub fn snapshot(&self) -> Vec<WgiPad> {
-        self.list.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.list.lock().clone()
     }
 }
 
@@ -130,7 +131,8 @@ impl Drop for WgiPads {
 #[cfg(windows)]
 mod win {
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
+    use peerparty_core::sync::Mutex;
     use std::time::Duration;
 
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
@@ -323,7 +325,7 @@ mod win {
                 }
                 meta_cache.retain(|k, _| seen_ptrs.contains(k));
                 let pad_count = out.len();
-                *list.lock().unwrap_or_else(|e| e.into_inner()) = out;
+                *list.lock() = out;
                 // Poll at 250 Hz only when >4 Xbox/GIP pads are active (XInput covers 0..4
                 // with 0 ms latency); 20 Hz when 1..=4 pads exist, 4 Hz when idle.
                 let sleep_ms = if pad_count > 4 { 4 } else if pad_count > 0 { 50 } else { 250 };

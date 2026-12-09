@@ -24,27 +24,26 @@ pub(crate) mod vtable;
 pub(crate) mod win;
 pub(crate) mod wine;
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use peerparty_core::sync::{Mutex, MutexGuard};
 
 /// Locks `m`, whatever happened to the last holder. Detours and SDK callbacks run on
 /// the game's threads, where a panic can't unwind (it would end the game): a lock some
 /// other thread poisoned by panicking mid-update is taken as it is, rather than turning
 /// every later call through that hook into another panic.
 pub(crate) fn lock<T: ?Sized>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
+    m.lock()
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn a_poisoned_lock_is_still_taken() {
-        static M: std::sync::Mutex<u32> = std::sync::Mutex::new(1);
+        static M: peerparty_core::sync::Mutex<u32> = peerparty_core::sync::Mutex::new(1);
         let _ = std::thread::spawn(|| {
-            let _g = M.lock().unwrap();
+            let _g = M.lock();
             panic!("poisons it");
         })
         .join();
-        assert!(M.is_poisoned());
         *super::lock(&M) += 1;
         assert_eq!(*super::lock(&M), 2);
     }

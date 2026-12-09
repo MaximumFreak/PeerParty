@@ -7,7 +7,8 @@ use std::fmt;
 use std::fs::File;
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::{LazyLock, Mutex, Once, OnceLock};
+use std::sync::{LazyLock, Once, OnceLock};
+use peerparty_core::sync::Mutex;
 use std::time::Instant;
 
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
@@ -87,20 +88,19 @@ pub fn line(args: fmt::Arguments) {
         ms % 1000,
         unsafe { GetCurrentThreadId() }
     );
-    if let Ok(mut f) = log.file.lock() {
-        let _ = WRITING.try_with(|w| w.set(true));
-        let _writing = ClearWriting;
-        let before = log.written.fetch_add(text.len() as u64, std::sync::atomic::Ordering::Relaxed);
-        if before >= MAX_BYTES {
-            return;
-        }
-        if before + text.len() as u64 >= MAX_BYTES {
-            text.push_str(&format!("[log] this log reached {} MiB: nothing more is written to it this run\r\n", MAX_BYTES >> 20));
-        }
-        let _ = f.write_all(text.as_bytes());
-        // A spike log is only useful if a crash still leaves it on disk.
-        let _ = f.flush();
+    let mut f = log.file.lock();
+    let _ = WRITING.try_with(|w| w.set(true));
+    let _writing = ClearWriting;
+    let before = log.written.fetch_add(text.len() as u64, std::sync::atomic::Ordering::Relaxed);
+    if before >= MAX_BYTES {
+        return;
     }
+    if before + text.len() as u64 >= MAX_BYTES {
+        text.push_str(&format!("[log] this log reached {} MiB: nothing more is written to it this run\r\n", MAX_BYTES >> 20));
+    }
+    let _ = f.write_all(text.as_bytes());
+    // A spike log is only useful if a crash still leaves it on disk.
+    let _ = f.flush();
 }
 
 struct ClearWriting;
@@ -212,7 +212,7 @@ pub fn gap(layer: &str, what: &str) {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (layer, what).hash(&mut h);
-    if SEEN.lock().is_ok_and(|mut s| s.insert(h.finish())) {
+    if SEEN.lock().insert(h.finish()) {
         crate::log!("gap: {layer} {what}");
     }
 }
@@ -224,7 +224,7 @@ const MAX_KEYS: usize = 4096;
 /// `first` times, then at every power of two, so hot calls show their rate without
 /// flooding the log.
 pub fn throttle(map: &Mutex<HashMap<String, u64>>, key: &str, first: u64) -> Option<u64> {
-    let mut m = map.lock().ok()?;
+    let mut m = map.lock();
     // Keys carry what varies (a host name, an id): a game that looks up thousands of
     // names mustn't grow this without end. Full, the counts start over.
     if m.len() >= MAX_KEYS && !m.contains_key(key) {
