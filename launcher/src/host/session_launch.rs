@@ -148,6 +148,9 @@ pub struct SessionLaunch {
     /// Virtual input block created before launch so `PEERPARTY_INPUT_SHM` is present at
     /// process start (None falls back to creating one when the host starts).
     pub input_block: Option<InputBlock>,
+    /// Zero-copy DMA-BUF frame receiver created before launch on Linux/Unix.
+    #[cfg(unix)]
+    pub dmabuf: Option<std::sync::Arc<super::dmabuf::DmabufReceiver>>,
     /// What closes this copy, every program of it (a starter's game too).
     pub stop: Option<Box<dyn StopCopy>>,
 }
@@ -325,6 +328,10 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
         .map(|l| {
             let mut c = InstanceConn::new(l.spec, l.process, l.pid, l.pipe);
             c.input = l.input_block;
+            #[cfg(unix)]
+            {
+                c.dmabuf = l.dmabuf;
+            }
             c.stop = l.stop;
             c
         })
@@ -404,6 +411,15 @@ pub fn run_session(instances: Vec<SessionLaunch>, look: SessionLook, spawner: Op
             inst.set_sync(host.sync_frames);
             inst.set_fps_cap(host.fps_cap, host.sync_frames, hz);
             inst.send_capture(event.as_deref());
+        }
+        #[cfg(unix)]
+        if draws
+            && let Some(dmabuf) = inst.dmabuf.clone()
+        {
+            let ring = inst.ring.clone();
+            if let Some(comp) = host.compositor.as_mut() {
+                comp.set_dmabuf(i, Some(dmabuf), ring);
+            }
         }
     }
     // Poll and publish once immediately so pre-launched InputBlocks carry any pinned or

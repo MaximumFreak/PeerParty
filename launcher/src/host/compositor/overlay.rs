@@ -75,6 +75,61 @@ impl CompositorWindow {
         }
     }
 
+    /// Attaches or clears copy `i`'s zero-copy DMA-BUF receiver on its owning Linux output,
+    /// caching it so cross-monitor pane moves carry the receiver along with its ring block.
+    #[cfg(unix)]
+    pub fn set_dmabuf(
+        &mut self,
+        i: usize,
+        dmabuf: Option<Arc<crate::host::dmabuf::DmabufReceiver>>,
+        ring: Option<Arc<crate::host::ring::RingBlock>>,
+    ) {
+        if self.cached_dmabufs.len() <= i {
+            self.cached_dmabufs.resize(i + 1, None);
+        }
+        self.cached_dmabufs[i] = dmabuf.clone();
+        if ring.is_some() {
+            if self.cached_pixels.len() <= i {
+                self.cached_pixels.resize(i + 1, (None, None));
+            }
+            if self.cached_pixels[i].0.is_none() {
+                self.cached_pixels[i].0 = ring.clone();
+            }
+        }
+        let mon = self.pane_monitor(i);
+        let mon_previewing_other = self.stage_host_monitor == Some(mon) && self.stage_monitor.is_some_and(|sm| sm != mon);
+        if !mon_previewing_other
+            && let Some(w) = self.outputs.get_mut(mon).and_then(Option::as_mut)
+        {
+            if let Some((cached_ring, cached_frames)) = self.cached_pixels.get(i).cloned()
+                && cached_frames.is_none()
+                && cached_ring.is_some()
+            {
+                w.set_pixels(i, None, cached_ring);
+            }
+            w.set_dmabuf(i, dmabuf);
+        }
+    }
+
+    /// Returns copy `i`'s active Linux frame dimensions, preferring a live DMA-BUF surface
+    /// over cached CPU `PixelFrames`.
+    #[cfg(unix)]
+    pub(super) fn unix_source_size(&self, i: usize) -> Option<(u32, u32)> {
+        self.cached_dmabufs
+            .get(i)
+            .and_then(Option::as_ref)
+            .and_then(|d| d.surface())
+            .map(|s| (s.surface.width, s.surface.height))
+            .filter(|&(w, h)| w > 0 && h > 0)
+            .or_else(|| {
+                self.cached_pixels
+                    .get(i)
+                    .and_then(|(_, f)| f.as_ref())
+                    .map(|f| (f.width, f.height))
+                    .filter(|&(w, h)| w > 0 && h > 0)
+            })
+    }
+
     /// Drops copy `i`'s shared frame surface across all outputs.
     pub fn clear_frames(&mut self, i: usize) {
         #[cfg(windows)]
@@ -246,9 +301,13 @@ impl CompositorWindow {
                     mon_panes.push((HIDDEN, [0.0, 0.0, 1.0, 1.0], slot.z, slot.rotation));
                     continue;
                 }
-                let (sw, sh) = frames
-                    .as_ref()
-                    .map(|f| (f.width, f.height))
+                let (sw, sh) = self
+                    .cached_dmabufs
+                    .get(i)
+                    .and_then(Option::as_ref)
+                    .and_then(|d| d.surface())
+                    .map(|s| (s.surface.width, s.surface.height))
+                    .or_else(|| frames.as_ref().map(|f| (f.width, f.height)))
                     .or_else(|| instances.get(i).and_then(|inst| inst.viewport.as_ref()).map(|v| (v.width, v.height)))
                     .unwrap_or((0, 0));
                 let (dest, uv) = super::compute_fit_rotated_aspect(p, sw, sh, slot.fit, slot.rotation, slot.aspect);

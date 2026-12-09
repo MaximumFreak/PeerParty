@@ -1,0 +1,323 @@
+//! Runtime staging of PeerParty's native Linux Vulkan implicit capture layer
+//! (`libpeerparty_vk_layer.so` + `VkLayer_peerparty_capture.json`) for zero-copy
+//! DMA-BUF split-screen frame sharing.
+//!
+//! AppImage FUSE mounts live under `/tmp/.mount_*`, which SteamOS's `pressure-vessel`
+//! container hides behind a private tmpfs. Copying the `.so` and generating its Vulkan
+//! layer manifest under `<data_dir>/vk_layer/` (`~/.local/share/peerparty/vk_layer/`)
+//! makes both visible to Proton/Wine Vulkan loaders inside the container.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Shared library filename for the native Linux Vulkan capture layer.
+pub const LAYER_SO_NAME: &str = "libpeerparty_vk_layer.so";
+/// Vulkan implicit layer manifest filename generated beside the staged `.so`.
+pub const LAYER_MANIFEST_NAME: &str = "VkLayer_peerparty_capture.json";
+/// Subdirectory under `<data_dir>` holding the staged layer `.so` and JSON manifest.
+pub const LAYER_DIR_NAME: &str = "vk_layer";
+/// Registered Khronos layer name in `VkLayer_peerparty_capture.json`.
+pub const LAYER_NAME: &str = "VK_LAYER_PEERPARTY_capture";
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn unique_tmp_path(dir: &Path, stem: &str) -> PathBuf {
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    dir.join(format!(".{stem}.tmp.{}.{seq}", std::process::id()))
+}
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Builds the Khronos Vulkan implicit layer manifest JSON referencing `library_path`
+/// and the exact C symbols exported by `vk_layer/src/lib.rs`.
+pub fn manifest_json(library_path: &Path) -> String {
+    let escaped = json_escape(&library_path.to_string_lossy());
+    format!(
+        "{{\n  \"file_format_version\": \"1.2.1\",\n  \"layer\": {{\n    \"name\": \"{LAYER_NAME}\",\n    \"type\": \"GLOBAL\",\n    \"library_path\": \"{escaped}\",\n    \"library_arch\": \"64\",\n    \"api_version\": \"1.3.0\",\n    \"implementation_version\": \"1\",\n    \"description\": \"PeerParty zero-copy DMA-BUF split-screen capture layer\",\n    \"functions\": {{\n      \"vkNegotiateLoaderLayerInterfaceVersion\": \"vkNegotiateLoaderLayerInterfaceVersion\",\n      \"vkGetInstanceProcAddr\": \"vkGetInstanceProcAddr\",\n      \"vkGetDeviceProcAddr\": \"vkGetDeviceProcAddr\"\n    }},\n    \"enable_environment\": {{\n      \"PEERPARTY_VK_LAYER\": \"1\"\n    }},\n    \"disable_environment\": {{\n      \"DISABLE_PEERPARTY_VK_LAYER\": \"1\"\n    }}\n  }}\n}}\n"
+    )
+}
+
+/// Locates `libpeerparty_vk_layer.so` relative to the running executable:
+/// 1. `../lib/libpeerparty_vk_layer.so` (AppImage `usr/bin/peerparty` -> `usr/lib/`).
+/// 2. Sibling `libpeerparty_vk_layer.so` (dev `target/release/` or `target/debug/`).
+pub fn find_layer_so(self_exe: Option<&Path>) -> Option<PathBuf> {
+    let me = self_exe?;
+    let mut candidates = Vec::with_capacity(2);
+    if let Some(prefix) = me.parent().and_then(Path::parent) {
+        candidates.push(prefix.join("lib").join(LAYER_SO_NAME));
+    }
+    candidates.push(me.with_file_name(LAYER_SO_NAME));
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// User-wide Khronos Vulkan implicit layer manifest directory:
+/// `${XDG_DATA_HOME:-$HOME/.local/share}/vulkan/implicit_layer.d`.
+pub fn default_implicit_layer_dir() -> Option<PathBuf> {
+    super::xdg_dir("XDG_DATA_HOME", ".local/share").map(|d| d.join("vulkan").join("implicit_layer.d"))
+}
+
+fn write_manifest_atomic(dir: &Path, manifest: &str) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let manifest_path = dir.join(LAYER_MANIFEST_NAME);
+    let manifest_current = fs::read_to_string(&manifest_path).ok().as_deref() == Some(manifest);
+    if !manifest_current {
+        let tmp_json = unique_tmp_path(dir, LAYER_MANIFEST_NAME);
+        if let Err(e) = fs::write(&tmp_json, manifest).and_then(|_| fs::rename(&tmp_json, &manifest_path)) {
+            let _ = fs::remove_file(&tmp_json);
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+/// Stages `src_so` and its generated manifest JSON into `<data_dir>/vk_layer/` using
+/// atomic temp-file + rename writes so concurrent slot launches never observe partial
+/// files, and best-effort mirrors the manifest into `implicit_dir` (normally
+/// `${XDG_DATA_HOME:-$HOME/.local/share}/vulkan/implicit_layer.d`). Skips copying the
+/// `.so` when the staged copy already matches length and mtime.
+pub fn stage_layer_from(src_so: &Path, data_dir: &Path, implicit_dir: Option<&Path>) -> io::Result<PathBuf> {
+    let layer_dir = data_dir.join(LAYER_DIR_NAME);
+    fs::create_dir_all(&layer_dir)?;
+
+    let staged_so = layer_dir.join(LAYER_SO_NAME);
+    let up_to_date = match (fs::metadata(src_so), fs::metadata(&staged_so)) {
+        (Ok(src), Ok(dst)) => {
+            src.len() == dst.len()
+                && src
+                    .modified()
+                    .ok()
+                    .is_some_and(|sm| dst.modified().ok().is_some_and(|dm| dm >= sm))
+        }
+        _ => false,
+    };
+    if !up_to_date {
+        let tmp_so = unique_tmp_path(&layer_dir, LAYER_SO_NAME);
+        let copy_res = fs::copy(src_so, &tmp_so).and_then(|_| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&tmp_so, fs::Permissions::from_mode(0o755))?;
+            }
+            fs::rename(&tmp_so, &staged_so)
+        });
+        if let Err(e) = copy_res {
+            let _ = fs::remove_file(&tmp_so);
+            return Err(e);
+        }
+    }
+
+    let manifest = manifest_json(&staged_so);
+    write_manifest_atomic(&layer_dir, &manifest)?;
+
+    if let Some(imp_dir) = implicit_dir
+        && imp_dir != layer_dir.as_path()
+        && let Err(e) = write_manifest_atomic(imp_dir, &manifest)
+    {
+        eprintln!(
+            "peerparty: vk_layer: couldn't write implicit manifest into {}: {e}",
+            imp_dir.display()
+        );
+    }
+
+    Ok(layer_dir)
+}
+
+/// Locates and stages the Vulkan capture layer into `<data_dir>/vk_layer/` and mirrors
+/// its manifest into `${XDG_DATA_HOME:-$HOME/.local/share}/vulkan/implicit_layer.d`.
+/// Fails open cleanly by logging and returning `None` so callers fall back to CPU SHM.
+pub fn stage_layer(self_exe: Option<&Path>, data_dir: &Path) -> Option<PathBuf> {
+    let Some(src_so) = find_layer_so(self_exe) else {
+        eprintln!("peerparty: vk_layer: {LAYER_SO_NAME} not found; using CPU SHM frame path");
+        return None;
+    };
+    let implicit_dir = default_implicit_layer_dir();
+    match stage_layer_from(&src_so, data_dir, implicit_dir.as_deref()) {
+        Ok(dir) => Some(dir),
+        Err(e) => {
+            eprintln!(
+                "peerparty: vk_layer: couldn't stage {} into {}: {e}; using CPU SHM frame path",
+                src_so.display(),
+                data_dir.display()
+            );
+            None
+        }
+    }
+}
+
+/// Appends `layer_dir` to an existing `VK_ADD_IMPLICIT_LAYER_PATH` value using `:`,
+/// avoiding duplicate entries when `layer_dir` is already present.
+pub fn append_vk_layer_path(existing: Option<&str>, layer_dir: &Path) -> String {
+    let dir_str = layer_dir.to_string_lossy();
+    match existing.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(prev) => {
+            if prev.split(':').any(|entry| entry == dir_str.as_ref()) {
+                prev.to_string()
+            } else {
+                format!("{prev}:{dir_str}")
+            }
+        }
+        None => dir_str.into_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_test_dir(tag: &str) -> PathBuf {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("peerparty-vklayer-test-{tag}-{}-{seq}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn manifest_json_has_expected_fields_and_escapes_path() {
+        let lib = Path::new("/home/player/.local/share/peerparty/vk_layer/libpeerparty_vk_layer.so");
+        let text = manifest_json(lib);
+        let json = peerparty_protocol::Json::parse(&text).expect("valid manifest JSON");
+        assert_eq!(json.get("file_format_version").as_str(), Some("1.2.1"));
+        let layer = json.get("layer");
+        assert_eq!(layer.get("name").as_str(), Some(LAYER_NAME));
+        assert_eq!(layer.get("type").as_str(), Some("GLOBAL"));
+        assert_eq!(layer.get("library_path").as_str(), Some(lib.to_string_lossy().as_ref()));
+        assert_eq!(layer.get("library_arch").as_str(), Some("64"));
+        let funcs = layer.get("functions");
+        assert_eq!(
+            funcs.get("vkNegotiateLoaderLayerInterfaceVersion").as_str(),
+            Some("vkNegotiateLoaderLayerInterfaceVersion")
+        );
+        assert_eq!(funcs.get("vkGetInstanceProcAddr").as_str(), Some("vkGetInstanceProcAddr"));
+        assert_eq!(funcs.get("vkGetDeviceProcAddr").as_str(), Some("vkGetDeviceProcAddr"));
+        assert_eq!(layer.get("enable_environment").get("PEERPARTY_VK_LAYER").as_str(), Some("1"));
+        assert_eq!(layer.get("disable_environment").get("DISABLE_PEERPARTY_VK_LAYER").as_str(), Some("1"));
+
+        // Verify backslashes and quotes in paths escape cleanly into valid JSON.
+        let tricky = Path::new(r#"C:\Users\p "1"\vk_layer\libpeerparty_vk_layer.so"#);
+        let tricky_json = peerparty_protocol::Json::parse(&manifest_json(tricky)).expect("escaped JSON");
+        assert_eq!(
+            tricky_json.get("layer").get("library_path").as_str(),
+            Some(tricky.to_string_lossy().as_ref())
+        );
+    }
+
+    #[test]
+    fn find_layer_so_checks_appimage_lib_and_sibling() {
+        let root = temp_test_dir("find");
+
+        // AppImage layout: usr/bin/peerparty -> usr/lib/libpeerparty_vk_layer.so
+        let app_bin = root.join("app/usr/bin/peerparty");
+        let app_lib = root.join("app/usr/lib").join(LAYER_SO_NAME);
+        fs::create_dir_all(app_bin.parent().unwrap()).unwrap();
+        fs::create_dir_all(app_lib.parent().unwrap()).unwrap();
+        fs::write(&app_bin, b"bin").unwrap();
+        fs::write(&app_lib, b"so").unwrap();
+        assert_eq!(find_layer_so(Some(&app_bin)), Some(app_lib));
+
+        // Dev build layout: target/release/peerparty -> target/release/libpeerparty_vk_layer.so
+        let dev_bin = root.join("dev/target/release/peerparty");
+        let dev_so = root.join("dev/target/release").join(LAYER_SO_NAME);
+        fs::create_dir_all(dev_bin.parent().unwrap()).unwrap();
+        fs::write(&dev_bin, b"bin").unwrap();
+        fs::write(&dev_so, b"so").unwrap();
+        assert_eq!(find_layer_so(Some(&dev_bin)), Some(dev_so));
+
+        // Missing layout fails open with None.
+        let empty_bin = root.join("empty/bin/peerparty");
+        fs::create_dir_all(empty_bin.parent().unwrap()).unwrap();
+        fs::write(&empty_bin, b"bin").unwrap();
+        assert_eq!(find_layer_so(Some(&empty_bin)), None);
+        assert_eq!(find_layer_so(None), None);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stage_layer_from_copies_atomically_and_updates_on_change() {
+        let root = temp_test_dir("stage");
+        let src_so = root.join(LAYER_SO_NAME);
+        let data_dir = root.join("data");
+        let implicit_dir = root.join("xdg_data/vulkan/implicit_layer.d");
+        fs::write(&src_so, b"\x7fELF-v1").unwrap();
+
+        let staged_dir = stage_layer_from(&src_so, &data_dir, Some(&implicit_dir)).expect("initial stage");
+        assert_eq!(staged_dir, data_dir.join(LAYER_DIR_NAME));
+        let staged_so = staged_dir.join(LAYER_SO_NAME);
+        let manifest_path = staged_dir.join(LAYER_MANIFEST_NAME);
+        let implicit_manifest_path = implicit_dir.join(LAYER_MANIFEST_NAME);
+        assert_eq!(fs::read(&staged_so).unwrap(), b"\x7fELF-v1");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&staged_so).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o755);
+        }
+        for path in [&manifest_path, &implicit_manifest_path] {
+            let manifest_text = fs::read_to_string(path).unwrap();
+            let parsed = peerparty_protocol::Json::parse(&manifest_text).expect("manifest parses");
+            assert_eq!(
+                parsed.get("layer").get("library_path").as_str(),
+                Some(staged_so.to_string_lossy().as_ref())
+            );
+            assert_eq!(parsed.get("layer").get("library_arch").as_str(), Some("64"));
+        }
+
+        // Re-staging an unchanged .so succeeds and leaves no stray temp files.
+        let staged_dir2 = stage_layer_from(&src_so, &data_dir, Some(&implicit_dir)).expect("repeat stage");
+        assert_eq!(staged_dir2, staged_dir);
+        let entries: Vec<String> = fs::read_dir(&staged_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries.len(), 2);
+        let imp_entries: Vec<String> = fs::read_dir(&implicit_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(imp_entries.len(), 1);
+
+        // Updating the source .so length triggers a fresh atomic copy.
+        fs::write(&src_so, b"\x7fELF-v2-longer").unwrap();
+        stage_layer_from(&src_so, &data_dir, None).expect("updated stage");
+        assert_eq!(fs::read(&staged_so).unwrap(), b"\x7fELF-v2-longer");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn append_vk_layer_path_handles_empty_existing_and_duplicate() {
+        let dir = Path::new("/home/player/.local/share/peerparty/vk_layer");
+        assert_eq!(append_vk_layer_path(None, dir), "/home/player/.local/share/peerparty/vk_layer");
+        assert_eq!(append_vk_layer_path(Some("   "), dir), "/home/player/.local/share/peerparty/vk_layer");
+        assert_eq!(
+            append_vk_layer_path(Some("/usr/share/vulkan/implicit_layer.d"), dir),
+            "/usr/share/vulkan/implicit_layer.d:/home/player/.local/share/peerparty/vk_layer"
+        );
+        assert_eq!(
+            append_vk_layer_path(
+                Some("/usr/share/vulkan/implicit_layer.d:/home/player/.local/share/peerparty/vk_layer"),
+                dir
+            ),
+            "/usr/share/vulkan/implicit_layer.d:/home/player/.local/share/peerparty/vk_layer"
+        );
+    }
+}

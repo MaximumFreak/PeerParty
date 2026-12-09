@@ -369,7 +369,6 @@ impl LinuxWindow {
 
     /// Attaches or clears pane `i`'s zero-copy DMA-BUF receiver, binding any already-attached
     /// `RingBlock` and registering a wake callback so incoming frames render immediately.
-    #[allow(dead_code)] // Wired by session launch in Phase 3/4.
     pub fn set_dmabuf(&mut self, i: usize, dmabuf: Option<Arc<DmabufReceiver>>) {
         if self.dmabufs.len() <= i {
             self.dmabufs.resize(i + 1, None);

@@ -62,7 +62,7 @@ jobs:
           if bad:
               sys.exit("Banned binary or archive files tracked in git:\n" + "\n".join(bad))
 
-          for manifest in ["core/Cargo.toml", "protocol/Cargo.toml", "hook/Cargo.toml", "launcher/Cargo.toml"]:
+          for manifest in ["core/Cargo.toml", "protocol/Cargo.toml", "hook/Cargo.toml", "launcher/Cargo.toml", "vk_layer/Cargo.toml"]:
               text = pathlib.Path(manifest).read_text(encoding="utf-8")
               if not re.search(r"(?m)^license(\.workspace)?\s*=", text):
                   sys.exit(f"{manifest}: missing license field")
@@ -136,6 +136,9 @@ jobs:
                   elif f.startswith("launcher/"):
                       test_launcher = True
                       win_build = True
+                      linux_build = True
+                  elif f.startswith("vk_layer/"):
+                      test_launcher = True
                       linux_build = True
                   elif non_code_re.match(f):
                       continue
@@ -713,10 +716,12 @@ jobs:
           shared-key: ci-linux-dev-launcher
           cache-workspace-crates: true
 
-      - name: Run launcher tests
+      - name: Run launcher and vk_layer tests
         env:
           PEERPARTY_HOOKS: none
-        run: cargo test --locked -p peerparty
+        run: |
+          cargo test --locked -p peerparty
+          cargo test --locked -p peerparty_vk_layer
 
   linux-clippy:
     name: Linux Clippy
@@ -756,7 +761,7 @@ jobs:
         env:
           PEERPARTY_HOOKS: none
         run: |
-          cargo clippy --locked --no-deps -p peerparty_core -p peerparty_protocol -p peerparty -- \
+          cargo clippy --locked --no-deps -p peerparty_core -p peerparty_protocol -p peerparty -p peerparty_vk_layer -- \
             -D warnings \
             -A clippy::collapsible_if \
             -A clippy::type_complexity \
@@ -807,7 +812,7 @@ jobs:
           shared-key: ci-linux-testexe-launcher-v2
           cache-workspace-crates: true
 
-      - name: Build Linux / SteamOS launcher (with non-test warning check)
+      - name: Build Linux / SteamOS launcher and Vulkan capture layer (with non-test warning check)
         env:
           PEERPARTY_HOOKS: none
           PEERPARTY_BUILD_CHANNEL: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || '' }}
@@ -817,16 +822,19 @@ jobs:
           RUSTUP_HOME_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
           export RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$CARGO_HOME_DIR=~/.cargo --remap-path-prefix=$RUSTUP_HOME_DIR=~/.rustup --remap-path-prefix=$PWD=."
           cargo rustc --profile testexe --locked -p peerparty --bin peerparty -- -D dead_code -D unused_imports
+          cargo build --locked --release -p peerparty_vk_layer
 
-      - name: Verify Linux ELF binary
+      - name: Verify Linux ELF binaries
         run: |
           python3 - << 'EOF'
           import pathlib
           elf = pathlib.Path("target/testexe/peerparty").read_bytes()[:4]
           assert elf == b"\x7fELF", f"Expected ELF binary, got {elf!r}"
+          layer_elf = pathlib.Path("target/release/libpeerparty_vk_layer.so").read_bytes()[:4]
+          assert layer_elf == b"\x7fELF", f"Expected ELF shared library, got {layer_elf!r}"
           png = pathlib.Path("linux-out/peerparty.png").read_bytes()[:8]
           assert png == b"\x89PNG\r\n\x1a\n", f"Expected PNG icon, got {png!r}"
-          print("Verified Linux ELF binary and PNG icon.")
+          print("Verified Linux ELF binary, Vulkan capture layer .so, and PNG icon.")
           EOF
 
       - name: Upload Linux launcher build artifact
@@ -834,6 +842,14 @@ jobs:
         with:
           name: peerparty-linux-x86_64
           path: target/testexe/peerparty
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload Linux Vulkan capture layer artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: peerparty-linux-vk-layer
+          path: target/release/libpeerparty_vk_layer.so
           retention-days: 14
           if-no-files-found: error
 
@@ -978,6 +994,13 @@ jobs:
           name: peerparty-linux-x86_64
           path: linux-bin
 
+      - name: Download Linux Vulkan capture layer
+        if: steps.guard.outputs.should_publish == 'true'
+        uses: actions/download-artifact@v7
+        with:
+          name: peerparty-linux-vk-layer
+          path: linux-bin
+
       - name: Download Linux AppImage icon
         if: steps.guard.outputs.should_publish == 'true'
         uses: actions/download-artifact@v7
@@ -993,9 +1016,10 @@ jobs:
           printf "%s  peerparty.exe\n" "$WIN_SHA" > release-assets/peerparty.exe.sha256
           echo "win_sha256=$WIN_SHA" >> "$GITHUB_OUTPUT"
 
-          mkdir -p PeerParty.AppDir/usr/bin
+          mkdir -p PeerParty.AppDir/usr/bin PeerParty.AppDir/usr/lib
           install -m 755 linux-bin/peerparty PeerParty.AppDir/usr/bin/peerparty
           install -m 755 release-assets/peerparty.exe PeerParty.AppDir/usr/bin/peerparty.exe
+          install -m 755 linux-bin/libpeerparty_vk_layer.so PeerParty.AppDir/usr/lib/libpeerparty_vk_layer.so
           install -m 644 THIRD-PARTY-NOTICES.md PeerParty.AppDir/THIRD-PARTY-NOTICES.md
           install -m 644 linux-bin/peerparty.png PeerParty.AppDir/peerparty.png
           install -m 644 linux-bin/peerparty.png PeerParty.AppDir/.DirIcon

@@ -84,7 +84,7 @@ mod imp {
     }
 
     /// Sends a length-framed payload with optional `SCM_RIGHTS` file descriptors over `fd`.
-    #[allow(dead_code)] // Called by tests and Phase 3/4 sender helpers.
+    #[cfg(test)]
     pub fn send_msg_with_fds(fd: RawFd, payload: &[u8], fds: &[RawFd]) -> io::Result<()> {
         send_msg_with_fds_flags(fd, payload, fds, libc::MSG_NOSIGNAL)
     }
@@ -245,7 +245,6 @@ mod imp {
     impl DmabufReceiver {
         /// Binds a `0600` Unix domain socket in `dir` for `(pid, slot)` and spawns its
         /// background receiver thread.
-        #[allow(dead_code)] // Wired by session launch in Phase 3/4.
         pub fn create(dir: &Path, pid: u32, slot: u32) -> Option<Arc<DmabufReceiver>> {
             let path = dir.join(format!("peerparty-dmabuf-{pid}-{slot}-{}.sock", token()));
             let _ = std::fs::remove_file(&path);
@@ -287,7 +286,6 @@ mod imp {
             Some(Arc::new(DmabufReceiver { sock_path, inner, thread: Some(thread) }))
         }
 
-        #[allow(dead_code)] // Wired by session launch in Phase 3/4.
         pub fn sock_path(&self) -> &str {
             &self.sock_path
         }

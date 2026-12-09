@@ -122,6 +122,8 @@ pub struct CompositorWindow {
     #[cfg(unix)]
     cached_pixels: Vec<(Option<Arc<crate::host::ring::RingBlock>>, Option<Arc<crate::host::ring::PixelFrames>>)>,
     #[cfg(unix)]
+    cached_dmabufs: Vec<Option<Arc<crate::host::dmabuf::DmabufReceiver>>>,
+    #[cfg(unix)]
     unix_toast_keys: Vec<Option<u64>>,
     #[cfg(unix)]
     last_monitor_poll: std::time::Instant,
@@ -184,6 +186,8 @@ impl CompositorWindow {
             outputs: (0..n_mon).map(|_| None).collect(),
             #[cfg(unix)]
             cached_pixels: Vec::new(),
+            #[cfg(unix)]
+            cached_dmabufs: Vec::new(),
             #[cfg(unix)]
             unix_toast_keys: vec![None; n_mon],
             #[cfg(unix)]
@@ -1151,10 +1155,12 @@ impl CompositorWindow {
                         }
                         let p = shown[i];
                         let (sw, sh) = self
-                            .cached_pixels
+                            .cached_dmabufs
                             .get(i)
-                            .and_then(|(_, f)| f.as_ref())
-                            .map(|f| (f.width, f.height))
+                            .and_then(Option::as_ref)
+                            .and_then(|d| d.surface())
+                            .map(|s| (s.surface.width, s.surface.height))
+                            .or_else(|| self.cached_pixels.get(i).and_then(|(_, f)| f.as_ref()).map(|f| (f.width, f.height)))
                             .or_else(|| instances.get(i).and_then(|inst| inst.viewport.as_ref()).map(|v| (v.width, v.height)))
                             .unwrap_or((0, 0));
                         let (dest, uv) = compute_fit_rotated_aspect(p, sw, sh, fit, rot, aspect);

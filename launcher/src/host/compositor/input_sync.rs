@@ -416,11 +416,7 @@ impl CompositorWindow {
             }
         }
         let (src_w, src_h) = self
-            .cached_pixels
-            .get(pane_idx)
-            .and_then(|(_, f)| f.as_ref())
-            .map(|f| (f.width, f.height))
-            .filter(|&(w, h)| w > 0 && h > 0)
+            .unix_source_size(pane_idx)
             .unwrap_or((dest.width, dest.height));
         super::map_point_to_source_uv_rotated(cx, cy, dest, uv, src_w, src_h, rot)
     }
@@ -475,11 +471,7 @@ impl CompositorWindow {
                 return None;
             }
             let (src_w, src_h) = self
-                .cached_pixels
-                .get(i)
-                .and_then(|(_, f)| f.as_ref())
-                .map(|f| (f.width, f.height))
-                .filter(|&(w, h)| w > 0 && h > 0)
+                .unix_source_size(i)
                 .unwrap_or((dest.width, dest.height));
             let (gx, gy) = if let Some((abs_x, abs_y)) = crate::host::unix::input::last_cursor_pos() {
                 let cx = abs_x.saturating_sub(bounds.x);
@@ -848,13 +840,18 @@ impl CompositorWindow {
                         && let Some(old_w) = self.outputs.get_mut(prev).and_then(Option::as_mut)
                     {
                         old_w.set_pixels(i, None, None);
+                        old_w.set_dmabuf(i, None);
                     }
                     if let Some(new_w) = self.outputs.get_mut(mon).and_then(Option::as_mut) {
-                        if !instances[i].gone
-                            && let Some((ring, frames)) = self.cached_pixels.get(i).cloned()
-                            && (ring.is_some() || frames.is_some())
-                        {
-                            new_w.set_pixels(i, frames, ring);
+                        if !instances[i].gone {
+                            if let Some((ring, frames)) = self.cached_pixels.get(i).cloned()
+                                && (ring.is_some() || frames.is_some())
+                            {
+                                new_w.set_pixels(i, frames, ring);
+                            }
+                            if let Some(dmabuf) = self.cached_dmabufs.get(i).cloned().flatten() {
+                                new_w.set_dmabuf(i, Some(dmabuf));
+                            }
                         }
                         self.pane_owner[i] = Some(mon);
                     } else {
@@ -879,10 +876,12 @@ impl CompositorWindow {
                             return (HIDDEN, [0.0, 0.0, 1.0, 1.0], z, rot);
                         }
                         let (sw, sh) = self
-                            .cached_pixels
+                            .cached_dmabufs
                             .get(i)
-                            .and_then(|(_, f)| f.as_ref())
-                            .map(|f| (f.width, f.height))
+                            .and_then(Option::as_ref)
+                            .and_then(|d| d.surface())
+                            .map(|s| (s.surface.width, s.surface.height))
+                            .or_else(|| self.cached_pixels.get(i).and_then(|(_, f)| f.as_ref()).map(|f| (f.width, f.height)))
                             .or_else(|| instances.get(i).and_then(|inst| inst.viewport.as_ref()).map(|v| (v.width, v.height)))
                             .unwrap_or((0, 0));
                         let (dest, uv) = super::compute_fit_rotated_aspect(p, sw, sh, fit, rot, aspect);
@@ -895,6 +894,7 @@ impl CompositorWindow {
                     let on_display = owner == display_mon;
                     if inst.gone {
                         w.set_pixels(i, None, None);
+                        w.set_dmabuf(i, None);
                     } else if previewing_other {
                         if on_display {
                             let (ring, frames) = self.cached_pixels.get(i).cloned().unwrap_or((None, None));
@@ -908,6 +908,8 @@ impl CompositorWindow {
                     } else if on_this {
                         let (ring, frames) = self.cached_pixels.get(i).cloned().unwrap_or((None, None));
                         w.set_pixels(i, frames, ring);
+                        let dmabuf = self.cached_dmabufs.get(i).cloned().flatten();
+                        w.set_dmabuf(i, dmabuf);
                     } else {
                         w.set_preview_pixels(i, None, None);
                     }

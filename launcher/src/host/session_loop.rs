@@ -445,7 +445,11 @@ impl SessionHost {
             StaggerMode::Fixed(secs) => self.last_spawned_at.elapsed() >= Duration::from_secs(secs.into()),
             StaggerMode::Smart => {
                 let Some(last) = self.instances.last() else { return };
-                if last.gone || last.surface.is_some() || self.last_spawned_at.elapsed() >= SMART_STAGGER_MAX {
+                #[cfg(unix)]
+                let has_dmabuf = last.dmabuf.as_ref().is_some_and(|d| d.surface().is_some());
+                #[cfg(not(unix))]
+                let has_dmabuf = false;
+                if last.gone || last.surface.is_some() || has_dmabuf || self.last_spawned_at.elapsed() >= SMART_STAGGER_MAX {
                     true
                 } else if last.best_hwnd() != 0 || last.viewport.as_ref().is_some_and(|v| v.width > 0 && v.height > 0) {
                     let since = *self.stagger_ready_at.get_or_insert(now);
@@ -475,6 +479,10 @@ impl SessionHost {
                 let input = launch.input;
                 let mut conn = InstanceConn::new(launch.spec, launch.process, launch.pid, launch.pipe);
                 conn.input = launch.input_block;
+                #[cfg(unix)]
+                {
+                    conn.dmabuf = launch.dmabuf;
+                }
                 conn.stop = launch.stop;
                 conn.make_input_block();
                 let event = self.compositor.as_ref().and_then(|c| c.frame_event_for(slot as usize));
@@ -484,6 +492,13 @@ impl SessionHost {
                     conn.set_sync(self.sync_frames);
                     conn.set_fps_cap(self.effective_fps_cap_for(slot as usize), self.sync_frames, self.pane_refresh_hz(slot as usize));
                     conn.send_capture(event.as_deref());
+                }
+                #[cfg(unix)]
+                if draws
+                    && let Some(dmabuf) = conn.dmabuf.clone()
+                    && let Some(comp) = self.compositor.as_mut()
+                {
+                    comp.set_dmabuf(slot as usize, Some(dmabuf), conn.ring.clone());
                 }
                 let seat_idx = self.instances.len();
                 #[cfg(unix)]
