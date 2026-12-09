@@ -574,7 +574,7 @@ mod imp {
 }
 
 #[cfg(target_os = "linux")]
-pub use imp::{claim_steam_companion, has_deck_hardware, is_steam_client_running, needs_steam_companion, release_steam_companion, scan};
+pub use imp::{claim_steam_companion, has_deck_hardware, needs_steam_companion, release_steam_companion, scan};
 
 #[cfg(test)]
 mod tests {
