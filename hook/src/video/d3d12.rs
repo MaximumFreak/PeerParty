@@ -91,6 +91,18 @@ static DIRECT: [AtomicUsize; MAX_QUEUES] = [const { AtomicUsize::new(0) }; MAX_Q
 static IGNORED: [AtomicUsize; MAX_IGNORED] = [const { AtomicUsize::new(0) }; MAX_IGNORED];
 static IGNORED_NEXT: AtomicUsize = AtomicUsize::new(0);
 
+fn clear_ignored() {
+    for slot in &IGNORED {
+        slot.store(0, Ordering::Relaxed);
+    }
+}
+
+fn unignore(queue: usize) {
+    for slot in &IGNORED {
+        let _ = slot.compare_exchange(queue, 0, Ordering::Relaxed, Ordering::Relaxed);
+    }
+}
+
 fn note_queue(queue: usize) {
     if DIRECT.iter().any(|d| d.load(Ordering::Relaxed) == queue) || IGNORED.iter().any(|d| d.load(Ordering::Relaxed) == queue) {
         return;
@@ -127,6 +139,21 @@ fn note_queue(queue: usize) {
     }
 }
 
+/// An `AddRef`'d `ID3D12CommandQueue` reference, released on drop.
+pub struct QueueRef(usize);
+
+impl QueueRef {
+    pub fn raw(&self) -> usize {
+        self.0
+    }
+}
+
+impl Drop for QueueRef {
+    fn drop(&mut self) {
+        release(self.0);
+    }
+}
+
 /// Swap chains and the queue each was made on (AddRef'd, kept).
 static SWAP_QUEUES: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
 
@@ -140,6 +167,7 @@ pub fn note_swap(swap: usize, device: usize) {
     if queue == 0 {
         return;
     }
+    unignore(queue);
     let old = {
         let mut q = crate::sys::lock(&SWAP_QUEUES);
         if let Some(e) = q.iter_mut().find(|(s, _)| *s == swap) {
@@ -158,9 +186,13 @@ pub fn note_swap(swap: usize, device: usize) {
     }
 }
 
-/// The queue Direct3D 12 swap chain `swap` was made on, if its making was seen.
-pub fn swap_queue(swap: usize) -> Option<usize> {
-    crate::sys::lock(&SWAP_QUEUES).iter().find(|(s, _)| *s == swap).map(|(_, q)| *q)
+/// The queue Direct3D 12 swap chain `swap` was made on, if its making was seen,
+/// AddRef'd while holding `SWAP_QUEUES`.
+pub fn swap_queue(swap: usize) -> Option<QueueRef> {
+    let q = crate::sys::lock(&SWAP_QUEUES);
+    let queue = q.iter().find(|(s, _)| *s == swap).map(|(_, q)| *q)?;
+    vcall!(queue, 1, fn() -> u32);
+    Some(QueueRef(queue))
 }
 
 /// Drops `swap`'s held command-queue reference (when its window is destroyed).
@@ -169,6 +201,7 @@ pub fn forget_swap(swap: usize) {
         let mut q = crate::sys::lock(&SWAP_QUEUES);
         q.iter().position(|(s, _)| *s == swap).map(|i| q.remove(i).1)
     };
+    clear_ignored();
     if let Some(queue) = old {
         release(queue);
     }
@@ -196,27 +229,25 @@ pub fn forget_device(device: usize) {
         }
         out
     };
+    clear_ignored();
     for queue in removed {
         release(queue);
     }
 }
 
 /// The queue an overlay for `swap` on `device` submits on (as `Renderer::new` picks it),
-/// AddRef'd: the caller releases it.
-fn acquire_queue(device: usize, swap: usize) -> Option<usize> {
-    if let Some(q) = crate::sys::lock(&SWAP_QUEUES).iter().find(|(s, _)| *s == swap).map(|(_, q)| *q) {
-        vcall!(q, 1, fn() -> u32);
-        return Some(q);
-    }
-    let q = crate::sys::lock(&QUEUES).iter().find(|(_, d)| *d == device).map(|(q, _)| *q)?;
-    vcall!(q, 1, fn() -> u32);
-    Some(q)
+/// AddRef'd while holding the map lock: released when the guard drops.
+fn acquire_queue(device: usize, swap: usize) -> Option<QueueRef> {
+    swap_queue(swap).or_else(|| queue_of(device))
 }
 
-/// The first direct queue of `device` the game submitted on (not AddRef'd: kept alive
-/// by `QUEUES`).
-pub fn queue_of(device: usize) -> Option<usize> {
-    crate::sys::lock(&QUEUES).iter().find(|(_, d)| *d == device).map(|(q, _)| *q)
+/// The first direct queue of `device` the game submitted on, AddRef'd while holding
+/// `QUEUES`.
+pub fn queue_of(device: usize) -> Option<QueueRef> {
+    let q = crate::sys::lock(&QUEUES);
+    let queue = q.iter().find(|(_, d)| *d == device).map(|(q, _)| *q)?;
+    vcall!(queue, 1, fn() -> u32);
+    Some(QueueRef(queue))
 }
 
 /// Whether a direct queue of `device` has been seen yet.
@@ -240,16 +271,16 @@ impl Renderer {
     /// first direct queue the game submitted on), so the overlay is ordered with the
     /// game's frame and its present.
     pub fn new(device: usize, swap: usize) -> Option<Renderer> {
-        let queue = acquire_queue(device, swap)?;
+        let queue_ref = acquire_queue(device, swap)?;
+        let queue = queue_ref.raw();
         type Create = unsafe extern "system" fn(usize, u32, *const u32, u32, *const usize, u32, u32, *mut usize, *mut usize, *mut u32) -> i32;
         let Some(create_ptr) = com::proc(com::load("d3d11.dll"), c"D3D11On12CreateDevice") else {
-            release(queue);
             return None;
         };
         let create: Create = unsafe { std::mem::transmute(create_ptr) };
         let (mut d11, mut ctx) = (0usize, 0usize);
         let hr = unsafe { create(device, 0x20, std::ptr::null(), 0, &queue, 1, 0, &mut d11, &mut ctx, std::ptr::null_mut()) };
-        release(queue);
+        drop(queue_ref);
         if hr < 0 || d11 == 0 {
             release(ctx);
             log!("present: D3D11On12CreateDevice failed ({hr:#x})");

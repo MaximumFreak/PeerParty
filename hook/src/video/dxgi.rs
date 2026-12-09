@@ -483,7 +483,7 @@ fn drawer(s: &mut State) -> Option<&mut Drawer> {
     let (kind, swap) = (s.kind, s.swap);
     // The swap chain moved to another queue (ResizeBuffers1): drawn on that one now.
     if let Some(Drawer::D3d12(r)) = &s.drawer
-        && d3d12::swap_queue(swap).is_some_and(|q| q != r.queue)
+        && d3d12::swap_queue(swap).is_some_and(|q| q.raw() != r.queue)
     {
         s.drawer = None;
     }
@@ -597,7 +597,7 @@ fn on_present(swap: usize) {
                 // the one it was made on, else the first direct queue the game used (its
                 // ExecuteCommandLists hook goes in now if d3d12.dll came after the others).
                 match d3d12::swap_queue(swap).or_else(|| d3d12::queue_of(dev)) {
-                    Some(queue) => s.capture12.capture(dev, queue, swap, space),
+                    Some(queue) => s.capture12.capture(dev, queue.raw(), swap, space),
                     None => {
                         d3d12::install();
                         crate::log::throttled("video: d3d12 queue", 1, |_| log!("video: waiting to see the Direct3D 12 game's command queue before copying its frames"));
@@ -892,7 +892,7 @@ mod tests {
         assert!(hr >= 0 && swap != 0, "CreateSwapChainForHwnd {hr:#x}");
         // What fullscreen.rs's CreateSwapChainForHwnd hook notes.
         d3d12::note_swap(swap, queue);
-        assert_eq!(d3d12::swap_queue(swap), Some(queue));
+        assert_eq!(d3d12::swap_queue(swap).map(|q| q.raw()), Some(queue));
         for _ in 0..3 {
             on_present(swap);
             let hr = vcall!(swap, 8, fn(u32, u32) -> i32, 0, 0);
@@ -945,13 +945,13 @@ mod tests {
         d3d12::note_swap(swap, queue);
         on_present(swap);
         assert!(crate::sys::lock(&STATES).iter().any(|s| s.swap == swap && s.window == hwnd));
-        assert_eq!(d3d12::swap_queue(swap), Some(queue));
+        assert_eq!(d3d12::swap_queue(swap).map(|q| q.raw()), Some(queue));
 
         // Dropping the window calls DestroyWindow -> WM_DESTROY / WM_NCDESTROY.
         drop(win);
         assert!(!crate::window::is_wrapped_for_test(hwnd), "window unwrapped on WM_NCDESTROY");
         assert!(!crate::sys::lock(&STATES).iter().any(|s| s.swap == swap), "swap chain state released");
-        assert_eq!(d3d12::swap_queue(swap), None, "D3D12 swap queue released");
+        assert!(d3d12::swap_queue(swap).is_none(), "D3D12 swap queue released");
 
         capture::configure(false, None, None);
         for o in [swap, queue, dev, adapter, f4, f2, factory] {

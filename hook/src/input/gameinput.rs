@@ -1046,6 +1046,9 @@ fn replay_device_callbacks(own_id: usize) {
             continue;
         }
         let token = r.token.load(Ordering::Acquire);
+        if token == 0 {
+            continue;
+        }
         let f: DeviceCallback = unsafe { std::mem::transmute(r.callback) };
         // Disconnect any previously announced controller that is no longer this copy's own.
         let stale: Vec<(usize, usize, u32)> = {
@@ -1306,11 +1309,14 @@ fn register_device(i: usize, this: usize, device: usize, kind: u32, status_filte
     }
     let hr = unsafe { h.call(this, device, kind, status_filter, enum_kind, raw, device_relay as DeviceCallback as usize, token) };
     if hr < 0 {
-        let mut relays = DEVICE_RELAYS.lock();
-        if let Some(k) = relays.iter().position(|(p, _)| *p == raw) {
-            relays.swap_remove(k);
+        arc.stopped.store(true, Ordering::Release);
+        {
+            let mut relays = DEVICE_RELAYS.lock();
+            if let Some(k) = relays.iter().position(|(p, _)| *p == raw) {
+                relays.swap_remove(k);
+            }
         }
-        drop(relays);
+        arc.wait_idle();
         drop(unsafe { Arc::from_raw(raw as *const DeviceRelay) });
     } else {
         if !token.is_null() {
@@ -1318,6 +1324,23 @@ fn register_device(i: usize, this: usize, device: usize, kind: u32, status_filte
             if t != 0 {
                 arc.token.store(t, Ordering::Release);
             }
+        }
+        let mut replayed = false;
+        if let Some(dev) = own_for_seat() {
+            replay_device_callbacks(dev);
+            replayed = true;
+        }
+        let extra_devs: Vec<usize> = {
+            let stamp = super::seat_stamp();
+            let extra = OWN_EXTRA.lock();
+            if extra.0 == stamp { extra.1.iter().map(|&(_, d, _)| d).collect() } else { Vec::new() }
+        };
+        for dev in extra_devs {
+            replay_device_callbacks(dev);
+            replayed = true;
+        }
+        if !replayed && !SEEN_DEVICES.lock().is_empty() {
+            wake_probe();
         }
         log!("input: GameInput device callback (kinds {kind:#x}, status {status_filter:#x}) gated");
     }
@@ -1366,7 +1389,7 @@ fn unregister(i: usize, this: usize, token: u64) -> bool {
 /// A callback unregistered: once GameInput says it's gone (no call of it is running),
 /// its relay is freed. A system-button or other callback's token isn't ours, and isn't found.
 fn unregistered(token: u64, gone: bool) {
-    if !gone {
+    if !gone || token == 0 {
         return;
     }
     let relay = {
