@@ -1,0 +1,643 @@
+//! Raw `#[repr(C)]` Vulkan types, constants, and Khronos loader layer interface structs
+//! used by PeerParty's native Linux Vulkan DMA-BUF capture layer.
+
+#![allow(dead_code)]
+
+use std::ffi::{c_char, c_int, c_void};
+
+pub type VkResult = i32;
+pub type VkBool32 = u32;
+pub type VkFlags = u32;
+pub type VkDeviceSize = u64;
+pub type VkStructureType = u32;
+pub type VkFormat = u32;
+pub type VkColorSpaceKHR = u32;
+
+// Dispatchable handles (pointer-sized; first word is the loader dispatch table pointer).
+pub type VkInstance = *mut c_void;
+pub type VkPhysicalDevice = *mut c_void;
+pub type VkDevice = *mut c_void;
+pub type VkQueue = *mut c_void;
+pub type VkCommandBuffer = *mut c_void;
+
+// Non-dispatchable handles (always 64-bit on all platforms).
+pub type VkSurfaceKHR = u64;
+pub type VkSwapchainKHR = u64;
+pub type VkImage = u64;
+pub type VkDeviceMemory = u64;
+pub type VkCommandPool = u64;
+pub type VkFence = u64;
+pub type VkSemaphore = u64;
+
+// --- Result codes ------------------------------------------------------------------------
+
+pub const VK_SUCCESS: VkResult = 0;
+pub const VK_NOT_READY: VkResult = 1;
+pub const VK_SUBOPTIMAL_KHR: VkResult = 1000001003;
+pub const VK_ERROR_INITIALIZATION_FAILED: VkResult = -3;
+
+pub const VK_FALSE: VkBool32 = 0;
+pub const VK_TRUE: VkBool32 = 1;
+
+// --- Structure types (VkStructureType) ---------------------------------------------------
+
+pub const VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO: VkStructureType = 3;
+pub const VK_STRUCTURE_TYPE_SUBMIT_INFO: VkStructureType = 4;
+pub const VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO: VkStructureType = 5;
+pub const VK_STRUCTURE_TYPE_FENCE_CREATE_INFO: VkStructureType = 8;
+pub const VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO: VkStructureType = 9;
+pub const VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO: VkStructureType = 14;
+pub const VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO: VkStructureType = 39;
+pub const VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO: VkStructureType = 40;
+pub const VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO: VkStructureType = 42;
+pub const VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER: VkStructureType = 45;
+pub const VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO: VkStructureType = 47;
+pub const VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO: VkStructureType = 48;
+pub const VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR: VkStructureType = 1000001000;
+pub const VK_STRUCTURE_TYPE_PRESENT_INFO_KHR: VkStructureType = 1000001001;
+pub const VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO: VkStructureType = 1000072001;
+pub const VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO: VkStructureType = 1000072002;
+pub const VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR: VkStructureType = 1000074002;
+pub const VK_STRUCTURE_TYPE_EXPORT_FENCE_CREATE_INFO: VkStructureType = 1000113000;
+pub const VK_STRUCTURE_TYPE_FENCE_GET_FD_INFO_KHR: VkStructureType = 1000115001;
+pub const VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO: VkStructureType = 1000127001;
+pub const VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT: VkStructureType = 1000158003;
+pub const VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT: VkStructureType = 1000158005;
+
+// --- Khronos loader layer interface constants --------------------------------------------
+
+pub const LAYER_NEGOTIATE_INTERFACE_STRUCT: u32 = 1;
+pub const CURRENT_LOADER_LAYER_INTERFACE_VERSION: u32 = 2;
+pub const VK_LAYER_LINK_INFO: u32 = 0;
+
+// --- Image / memory / barrier / sync constants -------------------------------------------
+
+pub const VK_IMAGE_TYPE_2D: u32 = 1;
+pub const VK_IMAGE_TILING_LINEAR: u32 = 1;
+pub const VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT: u32 = 1000158000;
+
+pub const VK_IMAGE_USAGE_TRANSFER_SRC_BIT: VkFlags = 0x0000_0001;
+pub const VK_IMAGE_USAGE_TRANSFER_DST_BIT: VkFlags = 0x0000_0002;
+pub const VK_IMAGE_USAGE_SAMPLED_BIT: VkFlags = 0x0000_0004;
+
+pub const VK_IMAGE_LAYOUT_UNDEFINED: u32 = 0;
+pub const VK_IMAGE_LAYOUT_GENERAL: u32 = 1;
+pub const VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL: u32 = 6;
+pub const VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL: u32 = 7;
+pub const VK_IMAGE_LAYOUT_PRESENT_SRC_KHR: u32 = 1000001002;
+
+pub const VK_SAMPLE_COUNT_1_BIT: VkFlags = 0x0000_0001;
+pub const VK_SHARING_MODE_EXCLUSIVE: u32 = 0;
+
+pub const VK_IMAGE_ASPECT_COLOR_BIT: VkFlags = 0x0000_0001;
+pub const VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT: VkFlags = 0x0000_0080;
+
+pub const VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT: VkFlags = 0x0000_0200;
+pub const VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT: VkFlags = 0x0000_0008;
+
+pub const VK_QUEUE_FAMILY_IGNORED: u32 = u32::MAX;
+pub const VK_QUEUE_FAMILY_EXTERNAL: u32 = 0xFFFF_FFFE;
+
+pub const VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT: VkFlags = 0x0000_0002;
+pub const VK_COMMAND_BUFFER_LEVEL_PRIMARY: u32 = 0;
+pub const VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT: VkFlags = 0x0000_0001;
+
+pub const VK_FENCE_CREATE_SIGNALED_BIT: VkFlags = 0x0000_0001;
+
+pub const VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT: VkFlags = 0x0000_0001;
+pub const VK_PIPELINE_STAGE_TRANSFER_BIT: VkFlags = 0x0000_1000;
+pub const VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT: VkFlags = 0x0000_2000;
+
+pub const VK_ACCESS_TRANSFER_READ_BIT: VkFlags = 0x0000_0800;
+pub const VK_ACCESS_TRANSFER_WRITE_BIT: VkFlags = 0x0000_1000;
+pub const VK_ACCESS_MEMORY_READ_BIT: VkFlags = 0x0000_8000;
+
+pub const VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT: VkFlags = 0x0000_0001;
+
+pub const VK_MAX_EXTENSION_NAME_SIZE: usize = 256;
+pub const VK_MAX_MEMORY_TYPES: usize = 32;
+pub const VK_MAX_MEMORY_HEAPS: usize = 16;
+
+// --- Function pointer types --------------------------------------------------------------
+
+pub type PfnVkVoidFunction = Option<unsafe extern "C" fn()>;
+pub type PfnVkGetInstanceProcAddr = unsafe extern "C" fn(VkInstance, *const c_char) -> PfnVkVoidFunction;
+pub type PfnVkGetDeviceProcAddr = unsafe extern "C" fn(VkDevice, *const c_char) -> PfnVkVoidFunction;
+pub type PfnGetPhysicalDeviceProcAddr = unsafe extern "C" fn(VkInstance, *const c_char) -> PfnVkVoidFunction;
+
+pub type PfnVkCreateInstance = unsafe extern "C" fn(*const VkInstanceCreateInfo, *const c_void, *mut VkInstance) -> VkResult;
+pub type PfnVkDestroyInstance = unsafe extern "C" fn(VkInstance, *const c_void);
+pub type PfnVkCreateDevice = unsafe extern "C" fn(VkPhysicalDevice, *const VkDeviceCreateInfo, *const c_void, *mut VkDevice) -> VkResult;
+pub type PfnVkDestroyDevice = unsafe extern "C" fn(VkDevice, *const c_void);
+pub type PfnVkEnumerateDeviceExtensionProperties = unsafe extern "C" fn(VkPhysicalDevice, *const c_char, *mut u32, *mut VkExtensionProperties) -> VkResult;
+pub type PfnVkGetPhysicalDeviceMemoryProperties = unsafe extern "C" fn(VkPhysicalDevice, *mut VkPhysicalDeviceMemoryProperties);
+pub type PfnVkGetDeviceQueue = unsafe extern "C" fn(VkDevice, u32, u32, *mut VkQueue);
+pub type PfnVkGetDeviceQueue2 = unsafe extern "C" fn(VkDevice, *const VkDeviceQueueInfo2, *mut VkQueue);
+
+pub type PfnVkCreateSwapchainKHR = unsafe extern "C" fn(VkDevice, *const VkSwapchainCreateInfoKHR, *const c_void, *mut VkSwapchainKHR) -> VkResult;
+pub type PfnVkDestroySwapchainKHR = unsafe extern "C" fn(VkDevice, VkSwapchainKHR, *const c_void);
+pub type PfnVkGetSwapchainImagesKHR = unsafe extern "C" fn(VkDevice, VkSwapchainKHR, *mut u32, *mut VkImage) -> VkResult;
+pub type PfnVkQueuePresentKHR = unsafe extern "C" fn(VkQueue, *const VkPresentInfoKHR) -> VkResult;
+
+pub type PfnVkCreateImage = unsafe extern "C" fn(VkDevice, *const VkImageCreateInfo, *const c_void, *mut VkImage) -> VkResult;
+pub type PfnVkDestroyImage = unsafe extern "C" fn(VkDevice, VkImage, *const c_void);
+pub type PfnVkGetImageMemoryRequirements = unsafe extern "C" fn(VkDevice, VkImage, *mut VkMemoryRequirements);
+pub type PfnVkGetImageSubresourceLayout = unsafe extern "C" fn(VkDevice, VkImage, *const VkImageSubresource, *mut VkSubresourceLayout);
+pub type PfnVkGetImageDrmFormatModifierPropertiesEXT = unsafe extern "C" fn(VkDevice, VkImage, *mut VkImageDrmFormatModifierPropertiesEXT) -> VkResult;
+pub type PfnVkAllocateMemory = unsafe extern "C" fn(VkDevice, *const VkMemoryAllocateInfo, *const c_void, *mut VkDeviceMemory) -> VkResult;
+pub type PfnVkFreeMemory = unsafe extern "C" fn(VkDevice, VkDeviceMemory, *const c_void);
+pub type PfnVkBindImageMemory = unsafe extern "C" fn(VkDevice, VkImage, VkDeviceMemory, VkDeviceSize) -> VkResult;
+pub type PfnVkGetMemoryFdKHR = unsafe extern "C" fn(VkDevice, *const VkMemoryGetFdInfoKHR, *mut c_int) -> VkResult;
+
+pub type PfnVkCreateCommandPool = unsafe extern "C" fn(VkDevice, *const VkCommandPoolCreateInfo, *const c_void, *mut VkCommandPool) -> VkResult;
+pub type PfnVkDestroyCommandPool = unsafe extern "C" fn(VkDevice, VkCommandPool, *const c_void);
+pub type PfnVkAllocateCommandBuffers = unsafe extern "C" fn(VkDevice, *const VkCommandBufferAllocateInfo, *mut VkCommandBuffer) -> VkResult;
+pub type PfnVkResetCommandBuffer = unsafe extern "C" fn(VkCommandBuffer, VkFlags) -> VkResult;
+pub type PfnVkBeginCommandBuffer = unsafe extern "C" fn(VkCommandBuffer, *const VkCommandBufferBeginInfo) -> VkResult;
+pub type PfnVkEndCommandBuffer = unsafe extern "C" fn(VkCommandBuffer) -> VkResult;
+pub type PfnVkCmdPipelineBarrier = unsafe extern "C" fn(
+    VkCommandBuffer,
+    VkFlags,
+    VkFlags,
+    VkFlags,
+    u32,
+    *const c_void,
+    u32,
+    *const c_void,
+    u32,
+    *const VkImageMemoryBarrier,
+);
+pub type PfnVkCmdCopyImage = unsafe extern "C" fn(
+    VkCommandBuffer,
+    VkImage,
+    u32,
+    VkImage,
+    u32,
+    u32,
+    *const VkImageCopy,
+);
+pub type PfnVkQueueSubmit = unsafe extern "C" fn(VkQueue, u32, *const VkSubmitInfo, VkFence) -> VkResult;
+
+pub type PfnVkCreateFence = unsafe extern "C" fn(VkDevice, *const VkFenceCreateInfo, *const c_void, *mut VkFence) -> VkResult;
+pub type PfnVkDestroyFence = unsafe extern "C" fn(VkDevice, VkFence, *const c_void);
+pub type PfnVkResetFences = unsafe extern "C" fn(VkDevice, u32, *const VkFence) -> VkResult;
+pub type PfnVkGetFenceStatus = unsafe extern "C" fn(VkDevice, VkFence) -> VkResult;
+pub type PfnVkWaitForFences = unsafe extern "C" fn(VkDevice, u32, *const VkFence, VkBool32, u64) -> VkResult;
+pub type PfnVkGetFenceFdKHR = unsafe extern "C" fn(VkDevice, *const VkFenceGetFdInfoKHR, *mut c_int) -> VkResult;
+
+pub type PfnVkCreateSemaphore = unsafe extern "C" fn(VkDevice, *const VkSemaphoreCreateInfo, *const c_void, *mut VkSemaphore) -> VkResult;
+pub type PfnVkDestroySemaphore = unsafe extern "C" fn(VkDevice, VkSemaphore, *const c_void);
+pub type PfnVkDeviceWaitIdle = unsafe extern "C" fn(VkDevice) -> VkResult;
+
+// --- Loader layer interface structs ------------------------------------------------------
+
+#[repr(C)]
+pub struct VkNegotiateLayerInterface {
+    pub s_type: u32,
+    pub p_next: *mut c_void,
+    pub loader_layer_interface_version: u32,
+    pub pfn_get_instance_proc_addr: Option<PfnVkGetInstanceProcAddr>,
+    pub pfn_get_device_proc_addr: Option<PfnVkGetDeviceProcAddr>,
+    pub pfn_get_physical_device_proc_addr: Option<PfnGetPhysicalDeviceProcAddr>,
+}
+
+#[repr(C)]
+pub struct VkLayerInstanceLink {
+    pub p_next: *mut VkLayerInstanceLink,
+    pub pfn_next_get_instance_proc_addr: Option<PfnVkGetInstanceProcAddr>,
+    pub pfn_next_get_physical_device_proc_addr: Option<PfnGetPhysicalDeviceProcAddr>,
+}
+
+#[repr(C)]
+pub struct VkLayerInstanceCreateInfo {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub function: u32,
+    pub p_layer_info: *mut VkLayerInstanceLink,
+}
+
+#[repr(C)]
+pub struct VkLayerDeviceLink {
+    pub p_next: *mut VkLayerDeviceLink,
+    pub pfn_next_get_instance_proc_addr: Option<PfnVkGetInstanceProcAddr>,
+    pub pfn_next_get_device_proc_addr: Option<PfnVkGetDeviceProcAddr>,
+}
+
+#[repr(C)]
+pub struct VkLayerDeviceCreateInfo {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub function: u32,
+    pub p_layer_info: *mut VkLayerDeviceLink,
+}
+
+#[repr(C)]
+pub struct VkBaseInStructure {
+    pub s_type: VkStructureType,
+    pub p_next: *const VkBaseInStructure,
+}
+
+// --- Core & WSI structs ------------------------------------------------------------------
+
+#[repr(C)]
+pub struct VkInstanceCreateInfo {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub flags: VkFlags,
+    pub p_application_info: *const c_void,
+    pub enabled_layer_count: u32,
+    pub pp_enabled_layer_names: *const *const c_char,
+    pub enabled_extension_count: u32,
+    pub pp_enabled_extension_names: *const *const c_char,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkDeviceCreateInfo {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub flags: VkFlags,
+    pub queue_create_info_count: u32,
+    pub p_queue_create_infos: *const c_void,
+    pub enabled_layer_count: u32,
+    pub pp_enabled_layer_names: *const *const c_char,
+    pub enabled_extension_count: u32,
+    pub pp_enabled_extension_names: *const *const c_char,
+    pub p_enabled_features: *const c_void,
+}
+
+#[repr(C)]
+pub struct VkDeviceQueueInfo2 {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub flags: VkFlags,
+    pub queue_family_index: u32,
+    pub queue_index: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkExtensionProperties {
+    pub extension_name: [c_char; VK_MAX_EXTENSION_NAME_SIZE],
+    pub spec_version: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VkExtent2D {
+    pub width: u32,
+    pub height: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VkExtent3D {
+    pub width: u32,
+    pub height: u32,
+    pub depth: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VkOffset3D {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkSwapchainCreateInfoKHR {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub flags: VkFlags,
+    pub surface: VkSurfaceKHR,
+    pub min_image_count: u32,
+    pub image_format: VkFormat,
+    pub image_color_space: VkColorSpaceKHR,
+    pub image_extent: VkExtent2D,
+    pub image_array_layers: u32,
+    pub image_usage: VkFlags,
+    pub image_sharing_mode: u32,
+    pub queue_family_index_count: u32,
+    pub p_queue_family_indices: *const u32,
+    pub pre_transform: VkFlags,
+    pub composite_alpha: VkFlags,
+    pub present_mode: u32,
+    pub clipped: VkBool32,
+    pub old_swapchain: VkSwapchainKHR,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPresentInfoKHR {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub wait_semaphore_count: u32,
+    pub p_wait_semaphores: *const VkSemaphore,
+    pub swapchain_count: u32,
+    pub p_swapchains: *const VkSwapchainKHR,
+    pub p_image_indices: *const u32,
+    pub p_results: *mut VkResult,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VkMemoryType {
+    pub property_flags: VkFlags,
+    pub heap_index: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VkMemoryHeap {
+    pub size: VkDeviceSize,
+    pub flags: VkFlags,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceMemoryProperties {
+    pub memory_type_count: u32,
+    pub memory_types: [VkMemoryType; VK_MAX_MEMORY_TYPES],
+    pub memory_heap_count: u32,
+    pub memory_heaps: [VkMemoryHeap; VK_MAX_MEMORY_HEAPS],
+}
+
+impl Default for VkPhysicalDeviceMemoryProperties {
+    fn default() -> Self {
+        Self {
+            memory_type_count: 0,
+            memory_types: [VkMemoryType::default(); VK_MAX_MEMORY_TYPES],
+            memory_heap_count: 0,
+            memory_heaps: [VkMemoryHeap::default(); VK_MAX_MEMORY_HEAPS],
+        }
+    }
+}
+
+#[repr(C)]
+pub struct VkImageCreateInfo {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub flags: VkFlags,
+    pub image_type: u32,
+    pub format: VkFormat,
+    pub extent: VkExtent3D,
+    pub mip_levels: u32,
+    pub array_layers: u32,
+    pub samples: VkFlags,
+    pub tiling: u32,
+    pub usage: VkFlags,
+    pub sharing_mode: u32,
+    pub queue_family_index_count: u32,
+    pub p_queue_family_indices: *const u32,
+    pub initial_layout: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VkMemoryRequirements {
+    pub size: VkDeviceSize,
+    pub alignment: VkDeviceSize,
+    pub memory_type_bits: u32,
+}
+
+#[repr(C)]
+pub struct VkMemoryAllocateInfo {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub allocation_size: VkDeviceSize,
+    pub memory_type_index: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VkImageSubresource {
+    pub aspect_mask: VkFlags,
+    pub mip_level: u32,
+    pub array_layer: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VkSubresourceLayout {
+    pub offset: VkDeviceSize,
+    pub size: VkDeviceSize,
+    pub row_pitch: VkDeviceSize,
+    pub array_pitch: VkDeviceSize,
+    pub depth_pitch: VkDeviceSize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VkImageSubresourceRange {
+    pub aspect_mask: VkFlags,
+    pub base_mip_level: u32,
+    pub level_count: u32,
+    pub base_array_layer: u32,
+    pub layer_count: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VkImageSubresourceLayers {
+    pub aspect_mask: VkFlags,
+    pub mip_level: u32,
+    pub base_array_layer: u32,
+    pub layer_count: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VkImageCopy {
+    pub src_subresource: VkImageSubresourceLayers,
+    pub src_offset: VkOffset3D,
+    pub dst_subresource: VkImageSubresourceLayers,
+    pub dst_offset: VkOffset3D,
+    pub extent: VkExtent3D,
+}
+
+#[repr(C)]
+pub struct VkImageMemoryBarrier {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub src_access_mask: VkFlags,
+    pub dst_access_mask: VkFlags,
+    pub old_layout: u32,
+    pub new_layout: u32,
+    pub src_queue_family_index: u32,
+    pub dst_queue_family_index: u32,
+    pub image: VkImage,
+    pub subresource_range: VkImageSubresourceRange,
+}
+
+#[repr(C)]
+pub struct VkCommandPoolCreateInfo {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub flags: VkFlags,
+    pub queue_family_index: u32,
+}
+
+#[repr(C)]
+pub struct VkCommandBufferAllocateInfo {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub command_pool: VkCommandPool,
+    pub level: u32,
+    pub command_buffer_count: u32,
+}
+
+#[repr(C)]
+pub struct VkCommandBufferBeginInfo {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub flags: VkFlags,
+    pub p_inheritance_info: *const c_void,
+}
+
+#[repr(C)]
+pub struct VkSubmitInfo {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub wait_semaphore_count: u32,
+    pub p_wait_semaphores: *const VkSemaphore,
+    pub p_wait_dst_stage_mask: *const VkFlags,
+    pub command_buffer_count: u32,
+    pub p_command_buffers: *const VkCommandBuffer,
+    pub signal_semaphore_count: u32,
+    pub p_signal_semaphores: *const VkSemaphore,
+}
+
+#[repr(C)]
+pub struct VkFenceCreateInfo {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub flags: VkFlags,
+}
+
+#[repr(C)]
+pub struct VkSemaphoreCreateInfo {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub flags: VkFlags,
+}
+
+// --- External memory, DRM format modifier, and external fence structs --------------------
+
+#[repr(C)]
+pub struct VkExternalMemoryImageCreateInfo {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub handle_types: VkFlags,
+}
+
+#[repr(C)]
+pub struct VkExportMemoryAllocateInfo {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub handle_types: VkFlags,
+}
+
+#[repr(C)]
+pub struct VkMemoryDedicatedAllocateInfo {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub image: VkImage,
+    pub buffer: u64,
+}
+
+#[repr(C)]
+pub struct VkMemoryGetFdInfoKHR {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub memory: VkDeviceMemory,
+    pub handle_type: VkFlags,
+}
+
+#[repr(C)]
+pub struct VkImageDrmFormatModifierListCreateInfoEXT {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub drm_format_modifier_count: u32,
+    pub p_drm_format_modifiers: *const u64,
+}
+
+#[repr(C)]
+pub struct VkImageDrmFormatModifierPropertiesEXT {
+    pub s_type: VkStructureType,
+    pub p_next: *mut c_void,
+    pub drm_format_modifier: u64,
+}
+
+#[repr(C)]
+pub struct VkExportFenceCreateInfo {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub handle_types: VkFlags,
+}
+
+#[repr(C)]
+pub struct VkFenceGetFdInfoKHR {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub fence: VkFence,
+    pub handle_type: VkFlags,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::mem::{offset_of, size_of};
+
+    #[test]
+    fn vulkan_structure_types_match_spec() {
+        assert_eq!(VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, 3);
+        assert_eq!(VK_STRUCTURE_TYPE_SUBMIT_INFO, 4);
+        assert_eq!(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, 5);
+        assert_eq!(VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, 8);
+        assert_eq!(VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, 9);
+        assert_eq!(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, 14);
+        assert_eq!(VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, 39);
+        assert_eq!(VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, 40);
+        assert_eq!(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, 42);
+        assert_eq!(VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, 45);
+        assert_eq!(VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO, 47);
+        assert_eq!(VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO, 48);
+        assert_eq!(VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, 1000001000);
+        assert_eq!(VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, 1000001001);
+        assert_eq!(VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO, 1000072001);
+        assert_eq!(VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, 1000072002);
+        assert_eq!(VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, 1000074002);
+        assert_eq!(VK_STRUCTURE_TYPE_EXPORT_FENCE_CREATE_INFO, 1000113000);
+        assert_eq!(VK_STRUCTURE_TYPE_FENCE_GET_FD_INFO_KHR, 1000115001);
+        assert_eq!(VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, 1000127001);
+        assert_eq!(VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT, 1000158003);
+        assert_eq!(VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT, 1000158005);
+        assert_eq!(VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, 0x0000_0200);
+        assert_eq!(VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT, 0x0000_0008);
+        assert_eq!(VK_IMAGE_TILING_LINEAR, 1);
+        assert_eq!(VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT, 1000158000);
+        assert_eq!(VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT, 0x0000_0080);
+        assert_eq!(VK_QUEUE_FAMILY_EXTERNAL, 0xFFFF_FFFE);
+    }
+
+    #[test]
+    fn vulkan_struct_layouts_match_c_abi() {
+        assert_eq!(size_of::<VkExtensionProperties>(), 260);
+        assert_eq!(size_of::<VkPhysicalDeviceMemoryProperties>(), 520);
+        assert_eq!(size_of::<VkMemoryRequirements>(), 24);
+        assert_eq!(size_of::<VkSubresourceLayout>(), 40);
+        assert_eq!(size_of::<VkImageCopy>(), 68);
+        assert_eq!(offset_of!(VkLayerInstanceCreateInfo, p_layer_info), size_of::<usize>() * 3);
+        assert_eq!(offset_of!(VkLayerDeviceCreateInfo, p_layer_info), size_of::<usize>() * 3);
+        assert_eq!(size_of::<VkNegotiateLayerInterface>(), size_of::<usize>() * 6);
+        assert_eq!(offset_of!(VkExternalMemoryImageCreateInfo, handle_types), size_of::<usize>() * 2);
+        assert_eq!(offset_of!(VkExportMemoryAllocateInfo, handle_types), size_of::<usize>() * 2);
+        assert_eq!(offset_of!(VkMemoryDedicatedAllocateInfo, image), size_of::<usize>() * 2);
+        assert_eq!(offset_of!(VkMemoryGetFdInfoKHR, memory), size_of::<usize>() * 2);
+        assert_eq!(offset_of!(VkExportFenceCreateInfo, handle_types), size_of::<usize>() * 2);
+        assert_eq!(offset_of!(VkFenceGetFdInfoKHR, fence), size_of::<usize>() * 2);
+        assert_eq!(offset_of!(VkImageDrmFormatModifierPropertiesEXT, drm_format_modifier), size_of::<usize>() * 2);
+    }
+}
