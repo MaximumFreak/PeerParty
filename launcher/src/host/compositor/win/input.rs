@@ -11,7 +11,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::cursor::{HIDE_POINTER, LAST_MOUSE_MS, POINTER_CHANGED, STILL_MOVES, desired_cursor_at, mono_ms, moved, pointer_over_focused};
 use super::dwm::client_size;
-use super::{ForwardedInput, HostWindow, WindowData, in_dpi_of, is_peer_compositor, on_frames, release_of, window_data};
+use super::{ForwardedInput, HostWindow, WindowData, compositor_monitor, in_dpi_of, is_peer_compositor, on_frames, release_of, window_data};
 use crate::host::compositor::map_point_to_source_uv_rotated;
 use crate::host::instance::InstanceConn;
 
@@ -228,8 +228,10 @@ pub(crate) unsafe fn handle_session_msg(h: HWND, m: u32, w: WPARAM, l: LPARAM, w
             let screen_pt = POINT { x: i32::from(l as u16 as i16), y: i32::from((l >> 16) as u16 as i16) };
             let wheel_mon = {
                 let under = unsafe { WindowFromPoint(screen_pt) };
-                if !under.is_null() && is_peer_compositor(under as usize) {
-                    window_data(under).map(|d| d.monitor)
+                if under == h {
+                    wd.map(|d| d.monitor)
+                } else if !under.is_null() {
+                    compositor_monitor(under as usize).or_else(|| wd.map(|d| d.monitor))
                 } else {
                     wd.map(|d| d.monitor)
                 }

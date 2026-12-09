@@ -701,7 +701,7 @@ pub struct Blitter {
     mem_types: Vec<u32>,
     panes: Vec<Option<PaneImage>>,
     gfx: Option<Gfx>,
-    overlay_stage: Option<OverlayStage>,
+    overlay_stage: [Option<OverlayStage>; FRAMES],
     /// Reusable scratch vectors to avoid per-frame allocations on the render thread.
     barriers_scratch: Vec<ImageBarrier>,
     destroy_instance: unsafe extern "system" fn(usize, usize),
@@ -1178,7 +1178,7 @@ impl Blitter {
             mem_types,
             panes: Vec::new(),
             gfx,
-            overlay_stage: None,
+            overlay_stage: [const { None }; FRAMES],
             barriers_scratch: Vec::with_capacity(8),
             destroy_instance,
         };
@@ -1743,11 +1743,13 @@ impl Blitter {
         }
         drawn.sort_by_key(|&i| (panes[i].z, i));
 
-        let cmd = self.cmds[self.slot];
+        let slot = self.slot;
+        let cmd = self.cmds[slot];
         let any_rotated = drawn.iter().any(|&i| (panes[i].rotation & 3) != 0);
-        if (valid_ov.is_some() || any_rotated) && size.0 > 0 && size.1 > 0 && self.ensure_overlay_stage(size) {
-            let stage_ptr = self.overlay_stage.as_ref().expect("ensured").mapped;
-            let stage_buf = self.overlay_stage.as_ref().expect("ensured").buffer;
+        if (valid_ov.is_some() || any_rotated) && size.0 > 0 && size.1 > 0 && self.ensure_overlay_stage(slot, size) {
+            let stage = self.overlay_stage[slot].as_ref().expect("ensured");
+            let stage_ptr = stage.mapped;
+            let stage_buf = stage.buffer;
             let out_len = size.0 as usize * size.1 as usize * 4;
             let dst = unsafe { std::slice::from_raw_parts_mut(stage_ptr, out_len) };
             for px in dst.chunks_exact_mut(4) {
@@ -1857,20 +1859,26 @@ impl Blitter {
         drawn
     }
 
-    fn ensure_overlay_stage(&mut self, size: (u32, u32)) -> bool {
-        if self.overlay_stage.as_ref().is_some_and(|s| s.size == size) {
+    fn destroy_overlay_stage(&self, stage: OverlayStage) {
+        unsafe {
+            (self.fx.destroy_buffer)(self.dev, stage.buffer, 0);
+            (self.fx.free_mem)(self.dev, stage.memory, 0);
+        }
+    }
+
+    fn ensure_overlay_stage(&mut self, slot: usize, size: (u32, u32)) -> bool {
+        if self.overlay_stage[slot].as_ref().is_some_and(|s| s.size == size) {
             return true;
         }
-        self.wait();
-        if let Some(old) = self.overlay_stage.take() {
-            unsafe {
-                (self.fx.destroy_buffer)(self.dev, old.buffer, 0);
-                (self.fx.free_mem)(self.dev, old.memory, 0);
+        if self.overlay_stage[slot].is_some() {
+            self.wait();
+            if let Some(old) = self.overlay_stage[slot].take() {
+                self.destroy_overlay_stage(old);
             }
         }
         let bytes = size.0 as usize * size.1 as usize * 4;
         let Some((buffer, memory, mapped)) = self.buffer(bytes, 0x1) else { return false };
-        self.overlay_stage = Some(OverlayStage { size, buffer, memory, mapped });
+        self.overlay_stage[slot] = Some(OverlayStage { size, buffer, memory, mapped });
         true
     }
 
@@ -1941,10 +1949,9 @@ impl Drop for Blitter {
         if let Some(g) = self.gfx.take() {
             g.destroy(self.dev, Some(&self.fx));
         }
-        if let Some(old) = self.overlay_stage.take() {
-            unsafe {
-                (self.fx.destroy_buffer)(self.dev, old.buffer, 0);
-                (self.fx.free_mem)(self.dev, old.memory, 0);
+        for i in 0..FRAMES {
+            if let Some(old) = self.overlay_stage[i].take() {
+                self.destroy_overlay_stage(old);
             }
         }
         unsafe {
@@ -2179,7 +2186,7 @@ mod tests {
         }];
         b.wait_slot();
         assert_eq!(b.record_with_overlay_fmt(target, (w, h), B8G8R8A8_UNORM, true, UNDEFINED, TRANSFER_SRC, &panes, Some(&ov), 1), vec![0]);
-        assert!(b.overlay_stage.is_none(), "GPU path must not allocate CPU overlay staging buffer");
+        assert!(b.overlay_stage.iter().all(Option::is_none), "GPU path must not allocate CPU overlay staging buffer");
         assert!(b.submit(0, 0));
         // Second frame in flight uses slot 1 without touching CPU overlay fallback.
         b.wait_slot();

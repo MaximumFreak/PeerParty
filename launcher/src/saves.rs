@@ -742,8 +742,13 @@ impl GameSaves {
         };
         let done = self.install(&stage, slot, &mut report);
         let _ = std::fs::remove_dir_all(&stage);
-        report.backup = Some(backup);
-        done.map(|()| report)
+        report.backup = Some(backup.clone());
+        if let Err(e) = done {
+            // What was there comes back.
+            let _ = self.restore_from(slot, &self.player_dir(slot).join(layout::BACKUPS).join(&backup));
+            return Err(e);
+        }
+        Ok(report)
     }
 
     fn restore_from(&self, slot: u32, backup: &Path) -> Result<(), SaveError> {
@@ -1497,6 +1502,28 @@ mod tests {
         assert!(r.roaming.as_deref().is_some_and(|p| p.ends_with("Roaming")));
         assert!(r.documents.as_deref().is_some_and(|p| p.ends_with("Documents")));
         assert!(r.saved_games.as_deref().is_some_and(|p| p.ends_with("Saved Games")));
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    /// A restore whose install fails part-way puts the player's previous saves back.
+    #[test]
+    fn failed_restore_rolls_back_previous_saves() {
+        let b = base("restore-rollback");
+        let g = game(&b);
+        let mine = layout::sandbox_path(&g.player_dir(1).join("fs"), Zone::Roaming, "Foo");
+        std::fs::create_dir_all(&mine).unwrap();
+        std::fs::write(mine.join("live.sav"), "current").unwrap();
+        // A backup whose files install fine but whose registry.json is corrupt, failing install() mid-way.
+        let bad = g.player_dir(1).join(layout::BACKUPS).join("20260101-000000-corrupt");
+        let bad_fs = layout::sandbox_path(&bad.join("fs"), Zone::Roaming, "Foo");
+        std::fs::create_dir_all(&bad_fs).unwrap();
+        std::fs::write(bad_fs.join("live.sav"), "stale").unwrap();
+        std::fs::write(bad.join("snapshot.txt"), "player\t2\r\n").unwrap();
+        std::fs::write(bad.join("registry.json"), "{not json").unwrap();
+
+        let err = g.restore(1, "20260101-000000-corrupt");
+        assert!(matches!(err, Err(SaveError::Io(_))), "expected Io error from corrupt registry.json, got {err:?}");
+        assert_eq!(read(&mine.join("live.sav")), "current", "failed restore must roll back to pre-restore saves");
         let _ = std::fs::remove_dir_all(&b);
     }
 }

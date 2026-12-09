@@ -74,3 +74,27 @@ fn overlay_and_idle_pointer_hide_are_isolated_per_window_data() {
     assert!(!desired_cursor_at(std::ptr::null_mut(), Some(&mon1)).is_null(), "Monitor 1 must keep its cursor visible");
 }
 
+#[test]
+fn compositor_registry_tracks_hwnd_monitor_pairs() {
+    let h0 = 0xDEAD_0001usize;
+    let h1 = 0xDEAD_0002usize;
+    {
+        let mut list = compositor_hwnds().lock();
+        list.push((h0, 0));
+        list.push((h1, 1));
+    }
+    assert!(is_peer_compositor(h0));
+    assert!(is_peer_compositor(h1));
+    assert!(!is_peer_compositor(0));
+    assert_eq!(compositor_monitor(h0), Some(0));
+    assert_eq!(compositor_monitor(h1), Some(1));
+    assert_eq!(compositor_monitor(0), None);
+    assert_eq!(compositor_monitor(0xDEAD_0003usize), None);
+    {
+        let mut list = compositor_hwnds().lock();
+        list.retain(|&(h, _)| h != h0 && h != h1);
+    }
+    assert!(!is_peer_compositor(h0));
+    assert_eq!(compositor_monitor(h0), None);
+}
+
