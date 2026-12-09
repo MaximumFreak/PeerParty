@@ -160,19 +160,25 @@ fn window_data<'a>(h: HWND) -> Option<&'a WindowData> {
     (!p.is_null()).then(|| unsafe { &*p })
 }
 
-/// Registry of active PeerParty compositor HWNDs so switching focus between Monitor 1
-/// and Monitor 2's compositor windows never emits `ReleaseAll`.
-fn compositor_hwnds() -> &'static Mutex<Vec<usize>> {
-    static HWNDS: OnceLock<Mutex<Vec<usize>>> = OnceLock::new();
+/// Registry of active PeerParty compositor `(hwnd, monitor)` pairs so switching focus
+/// between Monitor 1 and Monitor 2's compositor windows never emits `ReleaseAll`, and
+/// wheel routing can resolve any compositor HWND's monitor without reading `GWLP_USERDATA`
+/// (which holds `*const ShellState` on the persistent `shell_win` HWND).
+fn compositor_hwnds() -> &'static Mutex<Vec<(usize, usize)>> {
+    static HWNDS: OnceLock<Mutex<Vec<(usize, usize)>>> = OnceLock::new();
     HWNDS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
 fn is_peer_compositor(hwnd: usize) -> bool {
-    hwnd != 0 && compositor_hwnds().lock().contains(&hwnd)
+    hwnd != 0 && compositor_hwnds().lock().iter().any(|&(h, _)| h == hwnd)
+}
+
+fn compositor_monitor(hwnd: usize) -> Option<usize> {
+    (hwnd != 0).then(|| compositor_hwnds().lock().iter().find_map(|&(h, m)| (h == hwnd).then_some(m))).flatten()
 }
 
 fn primary_compositor_hwnd() -> Option<usize> {
-    compositor_hwnds().lock().first().copied().filter(|&h| h != 0)
+    compositor_hwnds().lock().first().map(|&(h, _)| h).filter(|&h| h != 0)
 }
 
 
@@ -296,7 +302,7 @@ impl HostWindow {
             wdata_val.stage_active.store(true, Ordering::Release);
         }
         let wdata = Box::into_raw(Box::new(wdata_val));
-        compositor_hwnds().lock().push(hwnd as usize);
+        compositor_hwnds().lock().push((hwnd as usize, monitor));
         let icon_big = extract_icon(exe, 32);
         let icon_small = extract_icon(exe, 16);
         let mut params = crate::ui::shell_win::MorphParams {
@@ -318,7 +324,7 @@ impl HostWindow {
             );
         }
         if !params.accepted {
-            compositor_hwnds().lock().retain(|&h| h != hwnd as usize);
+            compositor_hwnds().lock().retain(|&(h, _)| h != hwnd as usize);
             unsafe {
                 drop(Box::from_raw(wdata));
                 if !icon_big.is_null() {
@@ -417,7 +423,7 @@ impl HostWindow {
         }
         let wdata = Box::into_raw(Box::new(WindowData::new(monitor)));
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, wdata as isize) };
-        compositor_hwnds().lock().push(hwnd as usize);
+        compositor_hwnds().lock().push((hwnd as usize, monitor));
         let icon_big = extract_icon(exe, 32);
         let icon_small = extract_icon(exe, 16);
         unsafe {
@@ -580,7 +586,7 @@ impl Drop for HostWindow {
         }
         let last_output = {
             let mut list = compositor_hwnds().lock();
-            list.retain(|&h| h != self.hwnd as usize);
+            list.retain(|&(h, _)| h != self.hwnd as usize);
             list.is_empty()
         };
         if last_output {
