@@ -347,6 +347,9 @@ mod unix_audio {
         last_logged_sig: String,
         /// Remembered `(stream_id -> (slot, sink_index))` so we log transitions once.
         last_stream_routes: HashMap<u32, (usize, u32)>,
+        /// Original system default sink captured before temporarily setting the default sink
+        /// to Player 1's sink during split-audio sessions so hardware volume buttons control P1.
+        saved_default_sink: Option<String>,
         /// Throttled unmatched-stream diagnostic counter.
         unmatched_log_count: u8,
         last_unmatched_log: Option<Instant>,
@@ -366,6 +369,7 @@ mod unix_audio {
                 snapshot: LiveAudioSnapshot::default(),
                 last_logged_sig: String::new(),
                 last_stream_routes: HashMap::new(),
+                saved_default_sink: None,
                 unmatched_log_count: 0,
                 last_unmatched_log: None,
                 pending_toast: None,
@@ -714,6 +718,26 @@ mod unix_audio {
                     }
                 }
             }
+            let saved_default_sink = self
+                .state
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .saved_default_sink
+                .take();
+            if let Some(orig) = saved_default_sink {
+                let ok = Command::new("pactl")
+                    .args(["set-default-sink", &orig])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success());
+                crate::launch::shell_note(&format!(
+                    "[audio-route] restored default sink to {:?} (ok={ok})",
+                    orig
+                ));
+            }
             crate::launch::shell_note("[audio-route] worker & pactl subscribe shut down cleanly");
         }
     }
@@ -909,6 +933,42 @@ mod unix_audio {
 
         if !any_routing_active && !any_mute_active {
             return;
+        }
+
+        // When multi-player per-display routing assigns Player 1 and another player to
+        // distinct sinks (e.g. P1 on Steam Deck built-in speakers, P2 on TV HDMI), point the
+        // system default sink at Player 1's sink so the handheld's hardware Volume +/- keys
+        // adjust Player 1 instead of Player 2. The original default sink is restored on exit.
+        if any_routing_active
+            && slots_cfg.len() >= 2
+            && let Some((Some((_, p1_sink)), _, _)) = desired.first()
+        {
+            let other_distinct = desired
+                .iter()
+                .skip(1)
+                .any(|(t, _, _)| t.as_ref().is_some_and(|(_, name)| name != p1_sink));
+            if other_distinct && snap.default_sink.as_deref() != Some(p1_sink.as_str()) {
+                let prev = snap.default_sink.clone();
+                let ok = Command::new("pactl")
+                    .args(["set-default-sink", p1_sink])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if ok {
+                    let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    if g.saved_default_sink.is_none() {
+                        g.saved_default_sink = prev.clone();
+                    }
+                    g.snapshot.default_sink = Some(p1_sink.clone());
+                    crate::launch::shell_note(&format!(
+                        "[audio-route] set default sink to P1's sink {:?} (was {:?}) so hardware volume buttons control Player 1",
+                        p1_sink,
+                        prev.as_deref().unwrap_or("<none>")
+                    ));
+                }
+            }
         }
 
         let streams = audio_map::list_sink_inputs();

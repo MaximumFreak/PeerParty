@@ -237,6 +237,9 @@ impl CompositorWindow {
                         }
                     }
                     ForwardedInput::Key { monitor: _, vk, down } => {
+                        if linux_raw::should_drop_synthetic_wayland_key(vk, down) {
+                            continue;
+                        }
                         if use_x11_kb && (forward_kb || !down) {
                             linux_raw::feed_x11_key(vk, down);
                         }
@@ -261,6 +264,9 @@ impl CompositorWindow {
                         }
                     }
                     ForwardedInput::MouseButton { monitor, cx, cy, bit, down } => {
+                        if linux_raw::should_drop_synthetic_wayland_mouse_button(down) {
+                            continue;
+                        }
                         let mut just_switched = false;
                         if down
                             && bit == MOUSE_LEFT
