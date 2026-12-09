@@ -84,6 +84,7 @@ impl SessionHost {
         self.panics += 1;
         if self.panics <= 3 {
             let what = e.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| e.downcast_ref::<String>().cloned()).unwrap_or_default();
+            crate::launch::shell_note(&format!("session: host tick panicked ({what}); continuing"));
             self.cur().send(&HostMsg::Note { text: format!("overlay: the overlay's host failed a tick ({what}); it carries on") });
         }
     }

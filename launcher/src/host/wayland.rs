@@ -553,6 +553,7 @@ mod imp {
                     }
                 }
                 xdg_toplevel::Event::Close => {
+                    crate::launch::shell_note(&format!("wayland: mon {} xdg_toplevel Close received", state.monitor));
                     state.shared.close.store(true, Ordering::Release);
                 }
                 _ => {}
@@ -1020,7 +1021,8 @@ mod imp {
             if let Some(w) = &shared.wake {
                 w.drain();
             }
-            if queue.dispatch_pending(&mut state).is_err() {
+            if let Err(e) = queue.dispatch_pending(&mut state) {
+                crate::launch::shell_note(&format!("wayland: mon {monitor} dispatch_pending failed: {e}"));
                 shared.close.store(true, Ordering::Release);
                 break;
             }

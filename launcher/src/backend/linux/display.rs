@@ -630,6 +630,13 @@ pub fn desktop_dpi() -> u32 {
         .unwrap_or(96)
 }
 
+/// Initializes Xlib thread safety and a non-fatal X11 error handler at process entry,
+/// before any thread or `XOpenDisplay` call runs.
+#[cfg(unix)]
+pub fn init_x11_threads() {
+    xrandr::init_x11_threads();
+}
+
 /// Enumerates all active monitors on Linux / SteamOS:
 /// `PEERPARTY_SCREEN` override -> native Wayland (`wl_output` + `zxdg_output_v1`) ->
 /// XRandR (enriched with Wayland/KDE/RandR per-output scales) -> X11 root screen ->
@@ -1077,9 +1084,49 @@ mod xrandr {
             .find(|h| !h.is_null())
     }
 
+    unsafe extern "C" fn ignore_x11_error(_dpy: *mut Display, _err: *mut c_void) -> c_int {
+        0
+    }
+
+    unsafe extern "C" fn log_x11_io_error(_dpy: *mut Display) -> c_int {
+        crate::launch::shell_note("x11: fatal X11 I/O error; libX11 is exiting");
+        0
+    }
+
+    /// Initializes Xlib thread safety (`XInitThreads`) and installs non-fatal/diagnostic X11
+    /// error handlers once, before the process's first `XOpenDisplay` call. Calling
+    /// `XInitThreads` after an earlier `XOpenDisplay` leaves existing `Display*` connections
+    /// with null lock tables and races libX11's global lock state across multi-monitor threads.
+    pub(crate) fn init_x11_threads() {
+        static INIT: std::sync::Once = std::sync::Once::new();
+        INIT.call_once(|| {
+            let Some(lib) = dlopen_permanent(&[c"libX11.so.6", c"libX11.so"]) else {
+                return;
+            };
+            let init_p = unsafe { libc::dlsym(lib, c"XInitThreads".as_ptr()) };
+            if !init_p.is_null() {
+                let init_threads: unsafe extern "C" fn() -> c_int = unsafe { std::mem::transmute(init_p) };
+                unsafe { init_threads() };
+            }
+            let err_p = unsafe { libc::dlsym(lib, c"XSetErrorHandler".as_ptr()) };
+            if !err_p.is_null() {
+                let set_err: unsafe extern "C" fn(Option<unsafe extern "C" fn(*mut Display, *mut c_void) -> c_int>) -> *mut c_void =
+                    unsafe { std::mem::transmute(err_p) };
+                unsafe { set_err(Some(ignore_x11_error)) };
+            }
+            let io_err_p = unsafe { libc::dlsym(lib, c"XSetIOErrorHandler".as_ptr()) };
+            if !io_err_p.is_null() {
+                let set_io_err: unsafe extern "C" fn(Option<unsafe extern "C" fn(*mut Display) -> c_int>) -> *mut c_void =
+                    unsafe { std::mem::transmute(io_err_p) };
+                unsafe { set_io_err(Some(log_x11_io_error)) };
+            }
+        });
+    }
+
     fn x11_fns() -> Option<&'static X11Fns> {
         static FNS: OnceLock<Option<X11Fns>> = OnceLock::new();
         FNS.get_or_init(|| {
+            init_x11_threads();
             let lib = dlopen_permanent(&[c"libX11.so.6", c"libX11.so"])?;
             macro_rules! sym {
                 ($n:literal) => {{

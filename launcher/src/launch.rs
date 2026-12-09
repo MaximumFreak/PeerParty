@@ -1496,6 +1496,140 @@ static LOG_DIR: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None
 /// shell lifecycle, focus/Game Bar, input routing) always leave a clear diagnostic trail.
 static SHELL_LOG: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
 
+#[cfg(unix)]
+mod crash_log {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const MAX_PATH: usize = 512;
+    static mut LOG_PATH_BUF: [u8; MAX_PATH] = [0; MAX_PATH];
+    static LOG_PATH_READY: AtomicBool = AtomicBool::new(false);
+
+    /// Records the resolved shell log path in a lock-free NUL-terminated buffer so the
+    /// async-signal-safe fatal signal handler can append a crash line without allocating.
+    pub(super) fn publish_path(path: &Path) {
+        let bytes = OsStr::as_bytes(path.as_os_str());
+        if bytes.is_empty() || bytes.len() >= MAX_PATH || bytes.contains(&0) {
+            return;
+        }
+        if !LOG_PATH_READY.load(Ordering::Acquire) {
+            unsafe {
+                let dst = std::ptr::addr_of_mut!(LOG_PATH_BUF) as *mut u8;
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
+                *dst.add(bytes.len()) = 0;
+            }
+            LOG_PATH_READY.store(true, Ordering::Release);
+        }
+    }
+
+    fn signal_name(sig: libc::c_int) -> &'static [u8] {
+        match sig {
+            libc::SIGSEGV => b"SIGSEGV",
+            libc::SIGBUS => b"SIGBUS",
+            libc::SIGABRT => b"SIGABRT",
+            libc::SIGILL => b"SIGILL",
+            libc::SIGFPE => b"SIGFPE",
+            libc::SIGTERM => b"SIGTERM",
+            _ => b"SIGNAL",
+        }
+    }
+
+    fn push_bytes(buf: &mut [u8], len: &mut usize, src: &[u8]) {
+        let take = src.len().min(buf.len().saturating_sub(*len));
+        buf[*len..*len + take].copy_from_slice(&src[..take]);
+        *len += take;
+    }
+
+    fn push_u32(buf: &mut [u8], len: &mut usize, mut v: u32) {
+        let mut tmp = [0u8; 10];
+        let mut n = 0usize;
+        if v == 0 {
+            tmp[0] = b'0';
+            n = 1;
+        } else {
+            while v > 0 && n < tmp.len() {
+                tmp[n] = b'0' + (v % 10) as u8;
+                v /= 10;
+                n += 1;
+            }
+        }
+        while n > 0 {
+            n -= 1;
+            if *len < buf.len() {
+                buf[*len] = tmp[n];
+                *len += 1;
+            }
+        }
+    }
+
+    extern "C" fn handle_fatal_signal(sig: libc::c_int) {
+        if LOG_PATH_READY.load(Ordering::Acquire) {
+            unsafe {
+                let path = std::ptr::addr_of!(LOG_PATH_BUF) as *const libc::c_char;
+                let fd = libc::open(path, libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND, 0o644 as libc::c_uint);
+                if fd >= 0 {
+                    let mut line = [0u8; 128];
+                    let mut n = 0usize;
+                    push_bytes(&mut line, &mut n, b"[shell] fatal signal ");
+                    push_bytes(&mut line, &mut n, signal_name(sig));
+                    push_bytes(&mut line, &mut n, b" (");
+                    push_u32(&mut line, &mut n, sig.max(0) as u32);
+                    push_bytes(&mut line, &mut n, b") pid=");
+                    push_u32(&mut line, &mut n, libc::getpid().max(0) as u32);
+                    push_bytes(&mut line, &mut n, b"\r\n");
+                    let _ = libc::write(fd, line.as_ptr().cast(), n);
+                    let _ = libc::close(fd);
+                }
+            }
+        }
+        // SA_RESETHAND restored SIG_DFL before entry, so re-raising delivers the exact OS
+        // signal and exit status without recursing.
+        unsafe { libc::raise(sig) };
+    }
+
+    pub(super) fn install_signal_handlers() {
+        for sig in [libc::SIGSEGV, libc::SIGBUS, libc::SIGABRT, libc::SIGILL, libc::SIGFPE, libc::SIGTERM] {
+            unsafe {
+                let mut sa: libc::sigaction = std::mem::zeroed();
+                sa.sa_sigaction = handle_fatal_signal as *const () as usize;
+                sa.sa_flags = libc::SA_RESETHAND | libc::SA_NODEFER;
+                libc::sigemptyset(&mut sa.sa_mask);
+                libc::sigaction(sig, &sa, std::ptr::null_mut());
+            }
+        }
+    }
+}
+
+/// Installs a process-wide panic hook (and Unix async-signal-safe fatal signal handler) so
+/// unexpected crashes in headless/Gaming Mode handoff sessions leave a diagnostic line in
+/// `peerparty-shell-*.log` before terminating.
+pub fn install_crash_handlers() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let thread = std::thread::current();
+            let tname = thread.name().unwrap_or("<unnamed>");
+            let loc = info
+                .location()
+                .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+                .unwrap_or_else(|| "<unknown>".into());
+            let msg = info
+                .payload()
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("<non-string panic>");
+            shell_note(&format!("panic on thread {tname} at {loc}: {msg}"));
+            prev(info);
+        }));
+        #[cfg(unix)]
+        crash_log::install_signal_handlers();
+    });
+}
+
 /// Where the hooks' logs go, for `note`.
 pub fn set_log_dir(dir: &Path) {
     if let Ok(mut guard) = LOG_DIR.write() {
@@ -1518,7 +1652,10 @@ pub fn shell_note(line: &str) {
         let _ = prune_logs(&dir, MAX_KEPT_LOGS);
         let [year, month, day, hour, minute, second] = platform::local_time();
         let pid = std::process::id();
-        Some(dir.join(format!("peerparty-shell-{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}-{pid}.log")))
+        let p = dir.join(format!("peerparty-shell-{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}-{pid}.log"));
+        #[cfg(unix)]
+        crash_log::publish_path(&p);
+        Some(p)
     });
     let Some(path) = path.as_ref() else { return };
     let [_, _, _, hour, minute, second] = platform::local_time();
