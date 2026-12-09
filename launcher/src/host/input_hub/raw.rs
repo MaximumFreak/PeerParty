@@ -133,7 +133,7 @@ pub(crate) mod raw_win {
             0xA2 | 0xA3 | 0x11 => "Ctrl".into(),
             0xA4 | 0xA5 | 0x12 => "Alt".into(),
             0x70..=0x7B => format!("F{}", vk - 0x6F),
-            _ => format!("Key {vk:#02X}"),
+            _ => format!("Key {vk:#04X}"),
         }
     }
 

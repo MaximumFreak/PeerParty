@@ -356,7 +356,7 @@ pub fn table_remove(t: &mut Table, key: &Value) {
     t.retain(|(k, _)| k != key);
 }
 
-pub fn param<'a>(p: &'a Params, key: u8) -> Option<&'a Value> {
+pub fn param(p: &Params, key: u8) -> Option<&Value> {
     p.iter().find(|(k, _)| *k == key).map(|(_, v)| v)
 }
 

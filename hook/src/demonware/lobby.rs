@@ -111,6 +111,7 @@ pub mod typed {
     pub fn u8(out: &mut Vec<u8>, v: u8) {
         out.extend_from_slice(&[UBYTE, v]);
     }
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn u16(out: &mut Vec<u8>, v: u16) {
         out.push(UINT16);
         out.extend_from_slice(&v.to_le_bytes());

@@ -691,7 +691,7 @@ pub fn arrival_text(p: &Peer) -> Option<String> {
 /// Players of this game who run another PeerParty: they never show up as players, and
 /// this says why.
 pub fn other_version_title(st: &GameState) -> String {
-    t!("overlay.other_version", n = st.other_version).into()
+    t!("overlay.other_version", n = st.other_version)
 }
 
 pub fn other_version_detail(st: &GameState) -> String {

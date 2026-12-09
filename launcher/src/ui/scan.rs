@@ -180,7 +180,7 @@ fn steam_art(steam: &Path, id: &str) -> (Option<PathBuf>, Option<PathBuf>) {
 /// The games in Steam's libraries `libs` (`steam`: Steam's own folder, for the art).
 pub fn steam_games(steam: &Path, libs: &[PathBuf], send: &dyn Fn(Game)) {
     for lib in libs {
-        let Ok(entries) = fs::read_dir(&lib) else { continue };
+        let Ok(entries) = fs::read_dir(lib) else { continue };
         for e in entries.flatten() {
             let file = e.file_name().to_string_lossy().to_lowercase();
             if !(file.starts_with("appmanifest_") && file.ends_with(".acf")) {

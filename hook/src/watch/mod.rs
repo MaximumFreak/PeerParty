@@ -955,7 +955,7 @@ fn ldr_entries() -> Vec<*mut LdrEntry> {
     let mut cur = unsafe { (*head).flink };
     let mut out = Vec::new();
     for _ in 0..512 {
-        if cur.is_null() || cur == head as *mut ListEntry {
+        if cur.is_null() || std::ptr::eq(cur, head) {
             break;
         }
         let ptr = cur.cast::<LdrEntry>();

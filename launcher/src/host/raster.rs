@@ -171,8 +171,7 @@ pub fn damage(old: &[egui::epaint::ClippedShape], new: &[egui::epaint::ClippedSh
         }
         let mut r = r;
         // Merge with every rectangle it touches, until none does.
-        loop {
-            let Some(i) = rects.iter().position(|q| overlaps(*q, [r[0] - 8, r[1] - 8, r[2] + 8, r[3] + 8])) else { break };
+        while let Some(i) = rects.iter().position(|q| overlaps(*q, [r[0] - 8, r[1] - 8, r[2] + 8, r[3] + 8])) {
             r = union(r, rects.swap_remove(i));
         }
         rects.push(r);

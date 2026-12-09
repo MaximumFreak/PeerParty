@@ -855,7 +855,7 @@ pub fn launching_slots_from_args(args: &[String], player_count: usize) -> Vec<pe
         .or_else(|| args.iter().find_map(|a| a.strip_prefix("--layout=")));
     let preset = layout_arg
         .and_then(crate::launch::SplitScreen::layout_named)
-        .unwrap_or_else(|| match count {
+        .unwrap_or(match count {
             1 => peerparty_protocol::session::LayoutPreset::Single,
             2 => peerparty_protocol::session::LayoutPreset::Horizontal,
             3 => peerparty_protocol::session::LayoutPreset::TopTwo,

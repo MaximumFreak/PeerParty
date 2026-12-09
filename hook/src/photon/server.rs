@@ -1445,7 +1445,7 @@ impl Server {
         };
         let gk = match code {
             op::CREATE_GAME => {
-                let name = requested.unwrap_or_else(|| uuid_like());
+                let name = requested.unwrap_or_else(uuid_like);
                 if self.find_game_key(&app, &name).is_some() {
                     return fail(self, err::GAME_ID_ALREADY_EXISTS, "A game with the specified id already exist.");
                 }
@@ -1535,7 +1535,7 @@ impl Server {
                 match found.first().map(|(k, _)| k.clone()) {
                     Some(k) => k,
                     None if mode == 1 => {
-                        let name = requested.unwrap_or_else(|| uuid_like());
+                        let name = requested.unwrap_or_else(uuid_like);
                         if self.find_game_key(&app, &name).is_some() {
                             return fail(self, err::GAME_ID_ALREADY_EXISTS, "A game with the specified id already exist.");
                         }

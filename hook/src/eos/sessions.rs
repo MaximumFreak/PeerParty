@@ -216,6 +216,8 @@ struct Handles {
     searches: HashMap<usize, Box<SearchObj>>,
     finds: HashMap<u64, (usize, usize, usize, bool)>,
     details: HashMap<usize, Box<Lobby>>,
+    // Box keeps the String's heap address stable for the FFI handle key.
+    #[allow(clippy::box_collection)]
     actives: HashMap<usize, Box<String>>,
     /// core id -> (name, presence, callback, client data) for a join in flight.
     joins: HashMap<String, (String, bool, usize, usize)>,

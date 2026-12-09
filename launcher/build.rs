@@ -360,10 +360,10 @@ fn build_number(root: &Path, version: &str) -> (u32, String) {
     // script again and relinked the exe (a minute) with nothing changed.
     let git = root.join(".git");
     let mut watch: Vec<PathBuf> = ["HEAD", "refs/tags", "packed-refs"].iter().map(|p| git.join(p)).collect();
-    if let Ok(head) = std::fs::read_to_string(git.join("HEAD")) {
-        if let Some(r) = head.trim().strip_prefix("ref: ") {
-            watch.push(git.join(r));
-        }
+    if let Ok(head) = std::fs::read_to_string(git.join("HEAD"))
+        && let Some(r) = head.trim().strip_prefix("ref: ")
+    {
+        watch.push(git.join(r));
     }
     for p in watch.iter().filter(|p| p.exists()) {
         println!("cargo:rerun-if-changed={}", p.display());
@@ -389,7 +389,7 @@ fn build_number(root: &Path, version: &str) -> (u32, String) {
         println!("cargo:rustc-env=PEERPARTY_DESCRIBE={}", text.trim());
     }
     let clean = text.trim().trim_end_matches("-dirty");
-    (clean.rsplitn(3, '-').nth(1).and_then(|n| n.parse().ok()).unwrap_or(0), text.trim().to_string())
+    (clean.rsplit('-').nth(1).and_then(|n| n.parse().ok()).unwrap_or(0), text.trim().to_string())
 }
 
 /// The exe's icon, manifest and VERSIONINFO (the package version plus the build

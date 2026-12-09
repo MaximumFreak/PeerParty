@@ -699,12 +699,11 @@ impl CompositorWindow {
         for (i, inst) in instances.iter().enumerate().filter(|(_, inst)| !inst.gone) {
             crate::launch::note(inst.pid, &format!("session: player {}'s game is ended ({why})", i + 1));
             eprintln!("peerparty: session: player {}'s game is ended ({why})", i + 1);
-            match inst.stop.as_ref() {
-                Some(s) => s.force(),
-                None => {
-                    #[cfg(windows)]
-                    win::terminate(inst.pid);
-                }
+            if let Some(s) = inst.stop.as_ref() {
+                s.force();
+            } else {
+                #[cfg(windows)]
+                win::terminate(inst.pid);
             }
         }
     }

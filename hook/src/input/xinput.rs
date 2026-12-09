@@ -599,7 +599,7 @@ pub(crate) fn virtual_capabilities(out: &mut [u8; 20]) {
 pub(super) fn caps_log_tag(r: Route, rc: u32) -> u64 {
     let kind: u32 = match r {
         Route::Absent => 0,
-        Route::Real(k) => 1 + u32::from(k),
+        Route::Real(k) => 1 + k,
         Route::Virtual => 10,
         Route::Standby => 11,
     };

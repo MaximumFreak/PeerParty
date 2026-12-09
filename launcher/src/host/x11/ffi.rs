@@ -14,7 +14,7 @@ type Pixmap = c_ulong;
 pub(super) type Cursor = c_ulong;
 
 #[repr(C)]
-struct XColor {
+pub(super) struct XColor {
     pixel: c_ulong,
     red: u16,
     green: u16,

@@ -463,7 +463,7 @@ fn device_is_controller(device: usize) -> bool {
         None
     };
     unsafe { release(d) };
-    supported.map_or(true, held_kind)
+    supported.is_none_or(held_kind)
 }
 
 /// A reading's gamepad state (`GetGamepadState`, slot 22 of the v0 reading); None for a

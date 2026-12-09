@@ -227,11 +227,10 @@ pub(super) fn route_profile_excluding(
     pinned_kbs: &[u64],
     pinned_mice: &[u64],
 ) -> InputSnapshot {
-    let mut s = InputSnapshot::default();
     // Preserve `idle_pane` (carrying `compositor_hwnd`) even in `BlockAll` so newly
     // created/shown game windows stay tucked behind the fullscreen compositor while the
     // launching shell or overlay is open.
-    s.pane = idle_pane;
+    let mut s = InputSnapshot { pane: idle_pane, ..Default::default() };
     if overlay_open || profile.mode == InstanceInputMode::WatchOnly {
         s.mode = InputMode::BlockAll;
         return s;

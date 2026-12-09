@@ -191,6 +191,7 @@ pub fn query_process_groups(launch_pids: &[u32]) -> HashMap<u32, (u64, u32, u32,
 }
 
 #[cfg(unix)]
+#[derive(Default)]
 pub struct PlatformGpuSampler {
     prev_engine_ns: HashMap<u32, (Instant, u64)>,
     proc_gpu_pct: HashMap<u32, f32>,
@@ -199,21 +200,6 @@ pub struct PlatformGpuSampler {
     gpu_name: Option<String>,
     nvml: Option<NvmlHandle>,
     nvml_tried: bool,
-}
-
-#[cfg(unix)]
-impl Default for PlatformGpuSampler {
-    fn default() -> Self {
-        Self {
-            prev_engine_ns: HashMap::new(),
-            proc_gpu_pct: HashMap::new(),
-            proc_vram_mib: HashMap::new(),
-            gpu_pct_ema: None,
-            gpu_name: None,
-            nvml: None,
-            nvml_tried: false,
-        }
-    }
 }
 
 #[cfg(unix)]

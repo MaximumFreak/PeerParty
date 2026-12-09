@@ -1112,7 +1112,7 @@ pub fn tick() {
     let Some(lan) = lan() else { return };
     let mut fresh = Vec::new();
     while let Some(mut p) = lan.receive_where(None, |s| s.starts_with(CHAT_SOCKET)) {
-        if let Some(lobby) = p.socket[CHAT_SOCKET.len()..].parse::<u64>().ok() {
+        if let Ok(lobby) = p.socket[CHAT_SOCKET.len()..].parse::<u64>() {
             crate::steam::lan::ids_in(p.peer, &mut p.data);
             fresh.push((lobby, p.peer, p.data));
         }

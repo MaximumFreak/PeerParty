@@ -610,6 +610,7 @@ pub(super) fn tag_list(v: &str) -> Vec<String> {
 /// Whether a server passes a request's filters: each in turn, all of them; "and",
 /// "or", "nand" and "nor" take the next N filters (groups within groups too), as Steam's
 /// master server reads them.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn passes(l: &Lobby, filters: &[(String, String)]) -> bool {
     rejecting_filter(l, filters).is_none()
 }
@@ -654,43 +655,40 @@ pub(super) fn one_filter(l: &Lobby, item: &ServerItem, filters: &[(String, Strin
             _ => !results.iter().any(|r| *r),
         };
     }
-    {
-        let ok = match key.as_str() {
-            "gamedir" => text(l, "gamedir").eq_ignore_ascii_case(v),
-            "map" => text(l, "map").eq_ignore_ascii_case(v),
-            "dedicated" => text(l, "dedicated") == "1",
-            // Steam's "full" and "empty": servers that aren't.
-            "notfull" | "full" => item.max_players == 0 || item.players < item.max_players,
-            "hasplayers" | "empty" => item.players > 0,
-            "noplayers" => item.players == 0,
-            "gameaddr" => {
-                let ip = std::net::Ipv4Addr::from(item.ip).to_string();
-                v.split_once(':').map_or(v.trim() == ip, |(a, p)| a == ip && p.parse() == Ok(item.connection_port))
-            }
-            "password" => (text(l, "password") == "1") == (v.trim() == "1"),
-            "name_match" => wildcard(v, &text(l, "name")),
-            "version_match" => wildcard(v, &text(l, "version")),
-            "gametagsand" => {
-                let have = tag_list(&text(l, "tags"));
-                tag_list(v).iter().all(|t| have.contains(t))
-            }
-            "gametagsnor" => {
-                let have = tag_list(&text(l, "tags"));
-                !tag_list(v).iter().any(|t| have.contains(t))
-            }
-            "gamedataand" => {
-                let have = tag_list(&text(l, "gamedata"));
-                tag_list(v).iter().all(|t| have.contains(t))
-            }
-            "gamedataor" => {
-                let have = tag_list(&text(l, "gamedata"));
-                tag_list(v).iter().any(|t| have.contains(t))
-            }
-            // Secure (VAC), region, app id, white/black lists and the rest don't apply
-            // to LAN servers.
-            _ => true,
-        };
-        ok
+    match key.as_str() {
+        "gamedir" => text(l, "gamedir").eq_ignore_ascii_case(v),
+        "map" => text(l, "map").eq_ignore_ascii_case(v),
+        "dedicated" => text(l, "dedicated") == "1",
+        // Steam's "full" and "empty": servers that aren't.
+        "notfull" | "full" => item.max_players == 0 || item.players < item.max_players,
+        "hasplayers" | "empty" => item.players > 0,
+        "noplayers" => item.players == 0,
+        "gameaddr" => {
+            let ip = std::net::Ipv4Addr::from(item.ip).to_string();
+            v.split_once(':').map_or(v.trim() == ip, |(a, p)| a == ip && p.parse() == Ok(item.connection_port))
+        }
+        "password" => (text(l, "password") == "1") == (v.trim() == "1"),
+        "name_match" => wildcard(v, &text(l, "name")),
+        "version_match" => wildcard(v, &text(l, "version")),
+        "gametagsand" => {
+            let have = tag_list(&text(l, "tags"));
+            tag_list(v).iter().all(|t| have.contains(t))
+        }
+        "gametagsnor" => {
+            let have = tag_list(&text(l, "tags"));
+            !tag_list(v).iter().any(|t| have.contains(t))
+        }
+        "gamedataand" => {
+            let have = tag_list(&text(l, "gamedata"));
+            tag_list(v).iter().all(|t| have.contains(t))
+        }
+        "gamedataor" => {
+            let have = tag_list(&text(l, "gamedata"));
+            tag_list(v).iter().any(|t| have.contains(t))
+        }
+        // Secure (VAC), region, app id, white/black lists and the rest don't apply
+        // to LAN servers.
+        _ => true,
     }
 }
 

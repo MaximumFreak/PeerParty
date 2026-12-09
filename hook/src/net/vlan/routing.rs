@@ -68,7 +68,7 @@ pub(super) fn build_sa(addr: SocketAddrV4, v6: bool) -> ([u8; 28], i32) {
 pub(super) unsafe fn is_udp_socket(s: usize) -> bool {
     let mut t = 0i32;
     let mut n = size_of::<i32>() as i32;
-    unsafe { getsockopt(s, SOL_SOCKET, SO_TYPE, (&mut t as *mut i32).cast(), &mut n) == 0 && t == SOCK_DGRAM as i32 }
+    unsafe { getsockopt(s, SOL_SOCKET, SO_TYPE, (&mut t as *mut i32).cast(), &mut n) == 0 && t == SOCK_DGRAM }
 }
 
 /// Gets the kernel local address of socket `s` (calling the real unhooked `getsockname`).

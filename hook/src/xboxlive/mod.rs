@@ -169,14 +169,14 @@ pub fn own_xuid_in(host: &str, path: &str) -> Option<u64> {
     let path = path.split('?').next().unwrap_or_default();
     let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
     let host = host.split(':').next().unwrap_or_default().trim_end_matches('.').to_ascii_lowercase();
-    let mine = match (host.as_str(), segs.as_slice()) {
-        ("social.xboxlive.com", ["users", _, "people"]) => true,
-        ("profile.xboxlive.com", ["users", _, "profile", "settings", "people", _]) => true,
-        ("userpresence.xboxlive.com", ["users", _, "devices", "current", ..] | ["users", _, "groups", _]) => true,
-        ("privacy.xboxlive.com", ["users", _, "people", "avoid" | "mute"] | ["users", _, "permission", "validate"]) => true,
-        ("achievements.xboxlive.com", ["users", _, "achievements", ..]) => true,
-        _ => false,
-    };
+    let mine = matches!(
+        (host.as_str(), segs.as_slice()),
+        ("social.xboxlive.com", ["users", _, "people"])
+            | ("profile.xboxlive.com", ["users", _, "profile", "settings", "people", _])
+            | ("userpresence.xboxlive.com", ["users", _, "devices", "current", ..] | ["users", _, "groups", _])
+            | ("privacy.xboxlive.com", ["users", _, "people", "avoid" | "mute"] | ["users", _, "permission", "validate"])
+            | ("achievements.xboxlive.com", ["users", _, "achievements", ..])
+    );
     if mine { api::parse_xuid(segs[1]) } else { None }
 }
 

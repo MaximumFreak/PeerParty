@@ -434,7 +434,7 @@ impl App {
             Some(Status::Done { .. }) => 4,
             Some(Status::Failed(_)) => 5,
         };
-        let tag_id = egui::Id::new("help_upload_status_tag");
+        let tag_id = egui::Id::unique("help_upload_status_tag");
         let prev_tag: Option<u8> = ctx.data(|d| d.get_temp(tag_id));
         if prev_tag.is_some_and(|p| p != status_tag) {
             self.nav.focus_first = true;

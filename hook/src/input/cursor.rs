@@ -92,7 +92,7 @@ pub(super) struct Anchor {
 
 /// The game's own cursor state: recentering anchor, clip, `ShowCursor` display count,
 /// last `SetCursor` shape and short-lived `CopyIcon` copies kept alive for the host.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct Own {
     pub anchor: Option<Anchor>,
     pub last_set: Option<Instant>,
@@ -106,25 +106,6 @@ pub(super) struct Own {
     pub shape_gen: u32,
     pub held_copies: [isize; 2],
     pub held_next: usize,
-}
-
-impl Default for Own {
-    fn default() -> Own {
-        Own {
-            anchor: None,
-            last_set: None,
-            recentering: false,
-            clip: None,
-            clip_norm: None,
-            show_count: 0,
-            has_shape: false,
-            shape_handle: 0,
-            hidden_shape: false,
-            shape_gen: 0,
-            held_copies: [0; 2],
-            held_next: 0,
-        }
-    }
 }
 
 static OWN: Mutex<Own> = Mutex::new(Own {

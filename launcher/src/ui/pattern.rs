@@ -157,7 +157,7 @@ fn go(n: &Node, s: &[u8], i: usize, k: &mut dyn FnMut(usize) -> bool) -> bool {
             one(ranges.iter().any(|&(lo, hi)| (lo..=hi).contains(&c) || (lo..=hi).contains(&c.to_ascii_lowercase()) || (lo..=hi).contains(&c.to_ascii_uppercase())))
         }
     };
-    next.is_some_and(|e| k(e))
+    next.is_some_and(k)
 }
 
 fn seq_go(items: &[Node], s: &[u8], i: usize, k: &mut dyn FnMut(usize) -> bool) -> bool {

@@ -102,6 +102,7 @@ pub enum CloseReason {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Event {
     PeerJoined(PeerId),
     PeerLeft(PeerId),

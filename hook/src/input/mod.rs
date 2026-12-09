@@ -109,6 +109,7 @@ use xinput::{OWN_HID_READ, hook_xinput, reset_xinput_shm_fallback};
 
 /// What the input hooks do on the current call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Policy {
     PassThrough,
     BlockAll,

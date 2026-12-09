@@ -433,7 +433,7 @@ impl PaneSlot {
         let mut fields = vec![
             ("rect", self.rect.to_json()),
             ("fit", Json::str(self.fit.as_str())),
-            ("aspect", Json::str(&self.aspect.label())),
+            ("aspect", Json::str(self.aspect.label())),
             ("z", Json::u64(self.z.into())),
         ];
         if self.keep_picture {

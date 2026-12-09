@@ -38,14 +38,20 @@ mod zorder;
 mod tests;
 
 pub use device::notify_devices_changed;
+#[cfg(test)]
 pub use display::{spoof_system_metric};
 pub(crate) use display::{monitor_device_name, pane_monitor, screen_for_caller, modes_for_caller};
+#[cfg(test)]
 pub use focus::{clean_forwarded_key_lparam, should_suppress_focus_loss, spoof_focus_hwnd, spoof_foreground_call, spoof_raw_input_wparam, upgrade_raw_input_device};
 #[cfg(test)]
 pub(crate) use focus::{is_wrapped_for_test, wrap_window_for_test};
+#[cfg_attr(not(test), allow(unused_imports))]
 pub use messages::{forwarded_key, log_mouse, post_forwarded_input, track_mouse_flags};
+#[cfg_attr(not(test), allow(unused_imports))]
 pub use placement::{contained_ex_style, kept_show, kept_style, kept_style_for, kept_window_pos, kept_window_pos_zorder, helper_window_pos_zorder, restore_from_compositor, should_contain_created_window, should_defer_create_visible, should_sink_helper_window};
+#[cfg_attr(not(test), allow(unused_imports))]
 pub(crate) use placement::{sync_window_size, target_window_size};
+#[cfg(test)]
 pub use zorder::{dialog_pane_place, pane_place, show_leaves_front};
 
 #[allow(unused_imports)]

@@ -158,7 +158,7 @@ impl InputHub {
         let mut next = vec![(pad::State::default(), 0u32); new_len];
         for &(old, new) in old_to_new {
             if new < new_len && let Some(prev) = self.last_pads.get(old) {
-                next[new] = prev.clone();
+                next[new] = *prev;
             }
         }
         self.last_pads = next;

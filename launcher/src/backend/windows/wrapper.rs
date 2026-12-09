@@ -179,9 +179,9 @@ fn expand(line: &str, script: &Path, dir: &Path, args: &[String], vars: &[(Strin
             }
             out.push_str(&d);
             rest = &after[4..];
-        } else if after.starts_with('*') {
+        } else if let Some(r) = after.strip_prefix('*') {
             out.push_str(&args.join(" "));
-            rest = &after[1..];
+            rest = r;
         } else if let Some(d) = after.chars().next().and_then(|c| c.to_digit(10)) {
             if d == 0 {
                 out.push_str(&script.to_string_lossy());

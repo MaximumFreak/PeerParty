@@ -984,7 +984,7 @@ unsafe extern "C" fn detour_next(pipe: i32, msg: *mut CallbackMsg) -> bool {
     if !msg.is_null() && !in_run_callbacks() {
         dispatched();
         let mut out = crate::sys::lock(&OUTSTANDING);
-        if !out.contains_key(&pipe) {
+        if let std::collections::hash_map::Entry::Vacant(e) = out.entry(pipe) {
             // The game server's dispatch gets its callbacks; every other one the rest.
             let server = crate::steam::gs::server_dispatch(pipe);
             let next = {
@@ -1018,9 +1018,8 @@ unsafe extern "C" fn detour_next(pipe: i32, msg: *mut CallbackMsg) -> bool {
                 log::throttled(&format!("steam-lan manual {id}"), 8, |n| {
                     log!("steam-lan delivered callback {id} ({} bytes, n={n})", data.len())
                 });
-                if out.insert(pipe, data).is_none() {
-                    OUTSTANDING_N.fetch_add(1, Ordering::AcqRel);
-                }
+                e.insert(data);
+                OUTSTANDING_N.fetch_add(1, Ordering::AcqRel);
                 return true;
             }
         }

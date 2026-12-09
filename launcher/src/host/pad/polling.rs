@@ -105,7 +105,7 @@ impl Pads {
         }
         self.wgi_stick.retain(|id, _| self.wgi_snap.iter().any(|w| w.id == *id));
         for (idx, w) in self.wgi_snap.iter().enumerate() {
-            let pinned = self.pins.iter().any(|p| *p == Some(DevicePin::Wgi(w.id)));
+            let pinned = self.pins.contains(&Some(DevicePin::Wgi(w.id)));
             let seated = self.seats.iter().any(|s| matches!(s, Some(Seat::Wgi(id)) if *id == w.id));
             if !wgi_overflow && !pinned && !seated {
                 continue;

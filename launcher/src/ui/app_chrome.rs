@@ -1335,7 +1335,7 @@ impl App {
             self.details_anim_at = None;
         }
         let selected_glow = (self.view == View::Library)
-            .then(|| self.lib.selected.as_deref())
+            .then_some(self.lib.selected.as_deref())
             .flatten()
             .and_then(|k| self.lib.game(k).map(|g| self.icons.glow_of(g, k)));
         let target_ambient = selected_glow.unwrap_or(ACCENT);

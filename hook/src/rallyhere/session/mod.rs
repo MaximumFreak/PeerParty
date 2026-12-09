@@ -44,6 +44,7 @@ use crate::log;
 use crate::util::json::Json;
 
 
+#[cfg_attr(not(test), allow(unused_imports))]
 pub use events::{Why, changes, on_events, start_pump, told};
 pub(super) use routes::{apply, find, no_lan, not_found, not_owner, search};
 #[allow(unused_imports)]

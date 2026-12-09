@@ -264,6 +264,7 @@ struct List {
     filters: Vec<(String, String)>,
     response: usize,
     search: Option<u64>,
+    #[allow(clippy::vec_box)]
     items: Vec<Box<ServerItem>>,
     refreshing: bool,
 }

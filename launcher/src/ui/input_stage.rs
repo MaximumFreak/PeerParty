@@ -450,8 +450,8 @@ pub fn show_modal(
         });
     let _ = backdrop;
 
-    let modal_w = (screen.width() - 32.0).min(1080.0).max(320.0);
-    let modal_h = (screen.height() - 32.0).min(720.0).max(320.0);
+    let modal_w = (screen.width() - 32.0).clamp(320.0, 1080.0);
+    let modal_h = (screen.height() - 32.0).clamp(320.0, 720.0);
     let y_glide = if theme::effects() { (1.0 - ease) * if closing { 6.0 } else { 8.0 } } else { 0.0 };
     let modal_rect = Rect::from_center_size(screen.center() + vec2(0.0, y_glide), vec2(modal_w, modal_h));
 

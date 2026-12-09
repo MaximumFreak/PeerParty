@@ -500,7 +500,13 @@ fn merge(e: &mut Entry, dir: &Path, force: bool) -> bool {
 fn merge_all(force: bool) -> bool {
     let Some(dir) = dir() else { return false };
     let mut files = crate::sys::lock(&FILES);
-    files.values_mut().fold(false, |left, e| !merge(e, &dir, force) || left)
+    let mut left = false;
+    for e in files.values_mut() {
+        if !merge(e, &dir, force) {
+            left = true;
+        }
+    }
+    left
 }
 
 /// A thread merging what the game writes once it has closed the file.

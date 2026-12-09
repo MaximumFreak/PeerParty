@@ -272,7 +272,7 @@ pub fn start_session(t: Target, base_env: ChildEnv, split: &SplitScreen, prefs: 
 
     let simultaneous = count <= 1 || split.stagger == launch::StaggerMode::Fixed(0);
     let initial_count = if simultaneous { count } else { 1 };
-    let copies = std::sync::Arc::new(peerparty_core::sync::Mutex::new(Vec::<SessionCopy>::with_capacity(count as usize)));
+    let copies = std::rc::Rc::new(std::cell::RefCell::new(Vec::<SessionCopy>::with_capacity(count as usize)));
     let mut launches: Vec<SessionLaunch> = Vec::with_capacity(initial_count as usize);
 
     for slot in 0..initial_count {
@@ -291,7 +291,7 @@ pub fn start_session(t: Target, base_env: ChildEnv, split: &SplitScreen, prefs: 
         match ctx.spawn_slot(slot, pane, virt, initial_snap) {
             Ok((launch, copy)) => {
                 launches.push(launch);
-                copies.lock().push(copy);
+                copies.borrow_mut().push(copy);
             }
             Err(e) => {
                 // The copies started already go: every program of each (a starter may
@@ -301,7 +301,7 @@ pub fn start_session(t: Target, base_env: ChildEnv, split: &SplitScreen, prefs: 
                         stop.force();
                     }
                 }
-                let started: Vec<SessionCopy> = std::mem::take(&mut *copies.lock());
+                let started: Vec<SessionCopy> = std::mem::take(&mut *copies.borrow_mut());
                 for c in started {
                     unsafe { c.wait(log_dir, &exe) };
                 }
@@ -314,7 +314,7 @@ pub fn start_session(t: Target, base_env: ChildEnv, split: &SplitScreen, prefs: 
         let copies = copies.clone();
         Box::new(move |slot, pane, virt, initial_snap| {
             let (launch, copy) = ctx.spawn_slot(slot, pane, virt, initial_snap).map_err(|e| e.to_string())?;
-            copies.lock().push(copy);
+            copies.borrow_mut().push(copy);
             Ok(launch)
         }) as host::PendingSpawner
     });
@@ -353,7 +353,7 @@ pub fn start_session(t: Target, base_env: ChildEnv, split: &SplitScreen, prefs: 
 
     // PeerParty's exit code is the first player's, unless another player's game crashed:
     // a session is as good as its worst copy.
-    let copies: Vec<SessionCopy> = std::mem::take(&mut *copies.lock());
+    let copies: Vec<SessionCopy> = std::mem::take(&mut *copies.borrow_mut());
     let mut exits = Vec::with_capacity(copies.len());
     for (i, c) in copies.into_iter().enumerate() {
         let exited = unsafe { c.wait(log_dir, &exe) };

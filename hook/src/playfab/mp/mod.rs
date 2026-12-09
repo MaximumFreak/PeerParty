@@ -734,6 +734,7 @@ enum JoinKind {
     Arranged,
 }
 
+#[allow(clippy::large_enum_variant)]
 enum Phase {
     Joining {
         kind: JoinKind,
@@ -845,6 +846,7 @@ struct State {
     lobby_changes: Batches,
     ticket_changes: Batches,
     /// Snapshots replaced since the last batch began.
+    #[allow(clippy::vec_box)]
     retired: Vec<Box<View>>,
 }
 
