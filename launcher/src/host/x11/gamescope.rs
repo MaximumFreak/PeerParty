@@ -829,14 +829,14 @@ pub(super) unsafe fn raise_compositor_window(
     reclaim_focus: bool,
 ) {
     if in_gs && above != 0 {
-        unsafe { send_ewmh_client_message(x, dpy, root_win, win, net_wm_state, [1, above as c_long, 0, 1, 0]) };
+        send_ewmh_client_message(x, dpy, root_win, win, net_wm_state, [1, above as c_long, 0, 1, 0]);
     }
     if let Some(raise) = x.raise_window {
         unsafe { raise(dpy, win) };
     }
     if reclaim_focus {
         if net_active_window != 0 {
-            unsafe { send_ewmh_client_message(x, dpy, root_win, win, net_active_window, [1, 0, 0, 0, 0]) };
+            send_ewmh_client_message(x, dpy, root_win, win, net_active_window, [1, 0, 0, 0, 0]);
         }
         if let Some(set_focus) = x.set_input_focus {
             // RevertToParent (2), CurrentTime (0).

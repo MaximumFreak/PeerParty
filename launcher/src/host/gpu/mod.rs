@@ -335,6 +335,7 @@ impl PartialEq for PaneDraw {
     }
 }
 
+#[derive(Default)]
 struct UiLayers {
     rev: u64,
     underlay: Option<super::gpu_egui::EguiLayer>,
@@ -343,20 +344,6 @@ struct UiLayers {
     overlay: Option<super::gpu_egui::EguiLayer>,
     overlay_deltas: Vec<eframe::egui::TexturesDelta>,
     evict_overlay: bool,
-}
-
-impl Default for UiLayers {
-    fn default() -> UiLayers {
-        UiLayers {
-            rev: 0,
-            underlay: None,
-            underlay_deltas: Vec::new(),
-            evict_underlay: false,
-            overlay: None,
-            overlay_deltas: Vec::new(),
-            evict_overlay: false,
-        }
-    }
 }
 
 impl Drop for UiLayers {

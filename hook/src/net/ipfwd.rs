@@ -1015,7 +1015,7 @@ unsafe fn is_datagram(s: usize) -> bool {
     use windows_sys::Win32::Networking::WinSock::{SO_TYPE, SOCK_DGRAM, SOL_SOCKET, getsockopt};
     let mut t = 0i32;
     let mut n = size_of::<i32>() as i32;
-    unsafe { getsockopt(s, SOL_SOCKET, SO_TYPE, (&mut t as *mut i32).cast(), &mut n) == 0 && t == SOCK_DGRAM as i32 }
+    unsafe { getsockopt(s, SOL_SOCKET, SO_TYPE, (&mut t as *mut i32).cast(), &mut n) == 0 && t == SOCK_DGRAM }
 }
 
 /// Where a `connect` to `to` really goes: a UDP socket to the forwarder's local socket

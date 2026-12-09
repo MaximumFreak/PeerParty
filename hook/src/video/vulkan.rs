@@ -1930,9 +1930,9 @@ fn draw(queue: usize, info: &PresentInfo) -> Option<u64> {
     let image = *swap.images.get(index)?;
     let (sw, sh) = (swap.width, swap.height);
     // Command pool and ring for this queue family.
-    if !d.pools.contains_key(&family) {
+    if let std::collections::hash_map::Entry::Vacant(e) = d.pools.entry(family) {
         let ring = command_ring(fx, dev, family, RING, true)?;
-        d.pools.insert(family, ring);
+        e.insert(ring);
     }
     // Wait on the next ring slot's own fence up front so its staging buffer can be
     // written without draining unrelated in-flight frames on other slots.

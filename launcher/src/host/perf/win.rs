@@ -92,6 +92,7 @@ impl D3dkmtQueryStatistics {
 type D3dkmtQueryStatsFn = unsafe extern "system" fn(*mut D3dkmtQueryStatistics) -> i32;
 
 /// Cached WDDM adapter metadata + delta state for ~2 Hz System & Per-Process GPU telemetry.
+#[derive(Default)]
 pub struct PlatformGpuSampler {
     initialized: bool,
     query_fn: Option<D3dkmtQueryStatsFn>,
@@ -108,26 +109,6 @@ pub struct PlatformGpuSampler {
     proc_vram_mib: HashMap<u32, u32>,
     /// PIDs for which we already logged a per-process D3DKMT query error (avoid spamming logs).
     logged_proc_err: HashSet<u32>,
-}
-
-impl Default for PlatformGpuSampler {
-    fn default() -> Self {
-        Self {
-            initialized: false,
-            query_fn: None,
-            luid: (0, 0),
-            gpu_name: String::new(),
-            dedicated_vram_mib: 0,
-            node_count: 0,
-            dedicated_segments: Vec::new(),
-            last_at: None,
-            prev_sys_nodes: Vec::new(),
-            prev_proc_nodes: HashMap::new(),
-            proc_gpu_pct: HashMap::new(),
-            proc_vram_mib: HashMap::new(),
-            logged_proc_err: HashSet::new(),
-        }
-    }
 }
 
 impl PlatformGpuSampler {

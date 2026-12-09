@@ -78,11 +78,11 @@ pub fn version() -> Option<&'static str> {
 
 fn probe_version() -> Option<String> {
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
-    let ntdll = unsafe { GetModuleHandleA(b"ntdll.dll\0".as_ptr()) };
+    let ntdll = unsafe { GetModuleHandleA(c"ntdll.dll".as_ptr().cast()) };
     if ntdll.is_null() {
         return None;
     }
-    let f = unsafe { GetProcAddress(ntdll, b"wine_get_version\0".as_ptr()) }?;
+    let f = unsafe { GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()) }?;
     let get: unsafe extern "C" fn() -> *const c_char = unsafe { std::mem::transmute(f) };
     let p = unsafe { get() };
     // A short ASCII string Wine keeps for the process's life; anything else reads as
@@ -188,11 +188,11 @@ fn dos_file_name(path: &str) -> Option<String> {
     if path.contains('\0') {
         return None;
     }
-    let k32 = unsafe { GetModuleHandleA(b"kernel32.dll\0".as_ptr()) };
+    let k32 = unsafe { GetModuleHandleA(c"kernel32.dll".as_ptr().cast()) };
     if k32.is_null() {
         return None;
     }
-    let f = unsafe { GetProcAddress(k32, b"wine_get_dos_file_name\0".as_ptr()) }?;
+    let f = unsafe { GetProcAddress(k32, c"wine_get_dos_file_name".as_ptr().cast()) }?;
     let get: unsafe extern "C" fn(*const c_char) -> *mut u16 = unsafe { std::mem::transmute(f) };
     let unix: Vec<u8> = path.bytes().chain(Some(0)).collect();
     let p = unsafe { get(unix.as_ptr().cast()) };

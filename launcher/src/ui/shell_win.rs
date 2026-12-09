@@ -755,8 +755,8 @@ fn create_icon(size: usize) -> HICON {
         let color = windows_sys::Win32::Graphics::Gdi::CreateBitmap(size as i32, size as i32, 1, 32, bgra.as_ptr().cast());
         let mask_bytes = vec![0u8; (size * size).div_ceil(8)];
         let mask = windows_sys::Win32::Graphics::Gdi::CreateBitmap(size as i32, size as i32, 1, 1, mask_bytes.as_ptr().cast());
-        let mut ii = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
-        let icon = CreateIconIndirect(&mut ii);
+        let ii = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
+        let icon = CreateIconIndirect(&ii);
         windows_sys::Win32::Graphics::Gdi::DeleteObject(color);
         windows_sys::Win32::Graphics::Gdi::DeleteObject(mask);
         icon

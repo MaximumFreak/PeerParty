@@ -585,10 +585,7 @@ fn opens_root(provider: *const u8, flags: u32, para: *const core::ffi::c_void) -
         // Named providers ("System", "SystemRegistry") take a wide store name.
         let name = unsafe { std::ffi::CStr::from_ptr(provider as *const core::ffi::c_char) };
         let name = name.to_bytes();
-        if !(name.eq_ignore_ascii_case(b"System") || name.eq_ignore_ascii_case(b"SystemRegistry")) {
-            return false;
-        }
-        true
+        name.eq_ignore_ascii_case(b"System") || name.eq_ignore_ascii_case(b"SystemRegistry")
     };
     // At most 5 units: "ROOT" and its terminator.
     let mut text = [0u16; 5];

@@ -333,7 +333,7 @@ pub fn paint_system_ribbon(p: &egui::Painter, top_right: Pos2, max_w: f32, sys: 
         sep(&mut job);
         job.append("GPU ", 0.0, egui::TextFormat::simple(font.clone(), a(COL_GPU)));
         let gc = if gp >= 95.0 { WARN } else { TEXT };
-        job.append(&fmt_gpu_pct(gp).trim_start().to_string(), 0.0, egui::TextFormat::simple(font.clone(), a(gc)));
+        job.append(fmt_gpu_pct(gp).trim_start(), 0.0, egui::TextFormat::simple(font.clone(), a(gc)));
         if let Some(tc) = sys.gpu_temp_c {
             let tc_col = if tc >= 85.0 { WARN } else { TEXT2 };
             job.append(&format!(" {tc:.0}°C"), 0.0, egui::TextFormat::simple(font.clone(), a(tc_col)));

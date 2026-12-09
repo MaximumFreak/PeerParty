@@ -67,6 +67,7 @@ impl Names {
         self.into_iter()
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn contains(self, name: &str) -> bool {
         self.iter().any(|n| *n == name)
     }

@@ -579,7 +579,7 @@ pub fn passes(view: &Json, filter: &Json) -> bool {
 fn sort(views: &mut [Json], order: &[Json]) {
     if order.is_empty() {
         // Oldest first, so every copy lists the LAN's lobbies the same way.
-        views.sort_by(|a, b| text(a, "created").cmp(&text(b, "created")));
+        views.sort_by_key(|a| text(a, "created"));
         return;
     }
     views.sort_by(|a, b| {
@@ -758,7 +758,7 @@ fn quick_join(body: &Json) -> Reply {
         .map(|l| (with_version(render(&l, lan.me()), 1, &now_iso()), l))
         .filter(|(v, _)| filters.iter().all(|f| passes(v, f)))
         .collect();
-    candidates.sort_by(|a, b| text(&a.0, "created").cmp(&text(&b.0, "created")));
+    candidates.sort_by_key(|a| text(&a.0, "created"));
     for (_, l) in candidates {
         let r = join_found(l, body);
         if r.0 == 200 {

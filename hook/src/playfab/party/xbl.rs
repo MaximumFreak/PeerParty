@@ -54,6 +54,7 @@ unsafe impl Send for Change {}
 
 #[derive(Default)]
 struct State {
+    #[allow(clippy::vec_box)]
     users: Vec<Box<ChatUser>>,
     handles: Vec<usize>,
     queue: VecDeque<Change>,

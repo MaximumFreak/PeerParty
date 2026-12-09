@@ -77,7 +77,7 @@ fn extract_from_reader<R: Read + Seek>(r: &mut R, target_size: u32) -> Option<Rg
         let Some(mut entries) = parse_group_icon_dir(&group_bytes) else {
             continue;
         };
-        entries.sort_by(|a, b| icon_rank(a, target_size).cmp(&icon_rank(b, target_size)));
+        entries.sort_by_key(|a| icon_rank(a, target_size));
 
         for entry in entries {
             let Some(icon_off) = find_id_entry(&icon_nodes, u32::from(entry.id)) else {

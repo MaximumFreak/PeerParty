@@ -282,7 +282,7 @@ fn paint_button(ui: &Ui, resp: &Response, rect: Rect, icon: Option<Icon>, galley
                 let b = theme::mix(theme::mix(theme::mix(ACCENT, VIOLET, 0.55), ACCENT_HI, hot * 0.2), theme::BG, 0.14 * press);
                 fx::gradient(p, rect, r, false, &[(0.0, a), (1.0, b)]);
                 fx::gradient(p, rect.shrink(1.0), r - 1.0, true, &[(0.0, Color32::from_white_alpha((44.0 * (1.0 - 0.5 * press)) as u8)), (0.5, Color32::TRANSPARENT)]);
-                (Color32::WHITE, -1.0 * press)
+                (Color32::WHITE, -press)
             }
         }
         Kind::Secondary => {
@@ -296,7 +296,7 @@ fn paint_button(ui: &Ui, resp: &Response, rect: Rect, icon: Option<Icon>, galley
                 p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((16.0 + 10.0 * hot) as u8));
             }
             p.rect_stroke(rect, r, Stroke::new(1.0, theme::mix(theme::line(), theme::line_strong(), hot)), StrokeKind::Inside);
-            (TEXT, -1.0 * press)
+            (TEXT, -press)
         }
         Kind::Ghost => {
             if hot > 0.0 || press > 0.0 {
@@ -313,7 +313,7 @@ fn paint_button(ui: &Ui, resp: &Response, rect: Rect, icon: Option<Icon>, galley
                     p.rect_filled(rect, r, theme::BAD.gamma_multiply(0.14 * hot + 0.14 * press));
                 }
                 p.rect_stroke(rect, r, Stroke::new(1.0, theme::BAD.gamma_multiply(0.42 + 0.35 * hot)), StrokeKind::Inside);
-                (theme::BAD, -1.0 * press)
+                (theme::BAD, -press)
             }
         }
     };

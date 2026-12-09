@@ -1349,7 +1349,7 @@ mod xrandr {
                             let hz = modes
                                 .iter()
                                 .find(|m| m.id == ci.mode)
-                                .map_or(60, |m| xrr_mode_hz(m.dot_clock as u64, m.h_total, m.v_total));
+                                .map_or(60, |m| xrr_mode_hz(m.dot_clock, m.h_total, m.v_total));
                             let primary = oid == primary_out;
                             let xrr_scale = if let (Some(get_tf), Some(xfree)) = (xrr.get_crtc_transform, x11.xfree) {
                                 let mut attrs: *mut XRRCrtcTransformAttributes = std::ptr::null_mut();

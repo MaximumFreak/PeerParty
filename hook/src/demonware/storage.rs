@@ -312,7 +312,7 @@ fn list_publisher_files(pattern: &str, max_results: usize, offset: usize) -> Vec
             entries.push((name, meta.len() as u32, ts));
         }
     }
-    entries.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+    entries.sort_by_key(|a| a.0.to_ascii_lowercase());
     entries
         .into_iter()
         .skip(offset)

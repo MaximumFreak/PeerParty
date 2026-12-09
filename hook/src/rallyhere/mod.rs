@@ -121,7 +121,8 @@ fn hosts() -> &'static [String] {
             return Vec::new();
         }
         // A refused config.json has had its one log line (config::load_from): off, quietly.
-        let local = Some(config::load()).filter(|_| !config::refused());
+        let loaded = config::load();
+        let local = (!config::refused()).then_some(loaded);
         let hosts = choose_hosts(&c.rallyhere_hosts, local);
         if local.is_some() && decide(c.rallyhere, !hosts.is_empty()) == Decision::MissingHosts {
             log!("rallyhere: PEERPARTY_RALLYHERE is on but no hosts are known (PEERPARTY_RALLYHERE_HOSTS or \"hosts\" in config.json): staying off");
@@ -142,7 +143,7 @@ pub fn is_host(host: &str) -> bool {
 
 fn matches(hosts: &[String], host: &str) -> bool {
     let h = config::normalize(host);
-    !h.is_empty() && hosts.iter().any(|x| *x == h)
+    !h.is_empty() && hosts.contains(&h)
 }
 
 /// Whether the stand-in is on for this game (see the module comment).

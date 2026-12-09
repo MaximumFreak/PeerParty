@@ -108,7 +108,7 @@ pub fn clamp_mask(mask: usize, cap: u32) -> usize {
     let mut rem = mask;
     let mut kept = 0u32;
     while rem != 0 && kept < cap {
-        let lsb = rem & rem.wrapping_neg();
+        let lsb = rem.isolate_lowest_one();
         out |= lsb;
         rem ^= lsb;
         kept += 1;

@@ -238,7 +238,7 @@ unsafe fn companion_block<T: Copy + Into<u32> + From<u8>>(
         push(v, &mut line);
         entries.push(line);
     }
-    entries.sort_by(|a, b| env_key_upper(a).cmp(&env_key_upper(b)));
+    entries.sort_by_key(|a| env_key_upper(a));
     let mut out = Vec::new();
     for entry in entries {
         out.extend_from_slice(&entry);

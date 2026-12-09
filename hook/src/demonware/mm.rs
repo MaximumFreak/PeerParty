@@ -241,9 +241,9 @@ pub fn answer(task: u8, args: &[u8]) -> Option<Vec<Vec<u8>>> {
                 r.u32()?;
             }
             let mut mine = crate::sys::lock(&MINE);
-            if mine.contains_key(&id) {
+            if let std::collections::btree_map::Entry::Occupied(mut e) = mine.entry(id) {
                 if let Some(s) = Session::from_info(id, r.rest()) {
-                    mine.insert(id, s);
+                    e.insert(s);
                     drop(mine);
                     publish();
                 }

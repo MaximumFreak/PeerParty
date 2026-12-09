@@ -229,7 +229,7 @@ pub(crate) unsafe fn handle_session_msg(h: HWND, m: u32, w: WPARAM, l: LPARAM, w
             let wheel_mon = {
                 let under = unsafe { WindowFromPoint(screen_pt) };
                 if !under.is_null() && is_peer_compositor(under as usize) {
-                    unsafe { window_data(under) }.map(|d| d.monitor)
+                    window_data(under).map(|d| d.monitor)
                 } else {
                     wd.map(|d| d.monitor)
                 }

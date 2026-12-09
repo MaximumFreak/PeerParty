@@ -294,7 +294,7 @@ pub(super) unsafe extern "system" fn detour_gethostname(name: *mut u8, namelen: 
         && namelen > 0
     {
         let bytes = synth.as_bytes();
-        if bytes.len() + 1 <= namelen as usize {
+        if bytes.len() < namelen as usize {
             unsafe {
                 std::ptr::copy_nonoverlapping(bytes.as_ptr(), name, bytes.len());
                 *name.add(bytes.len()) = 0;
@@ -315,7 +315,7 @@ pub(super) unsafe extern "system" fn detour_gethostnamew(name: *mut u16, namelen
         && namelen > 0
     {
         let w: Vec<u16> = synth.encode_utf16().collect();
-        if w.len() + 1 <= namelen as usize {
+        if w.len() < namelen as usize {
             unsafe {
                 std::ptr::copy_nonoverlapping(w.as_ptr(), name, w.len());
                 *name.add(w.len()) = 0;

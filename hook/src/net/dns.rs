@@ -184,7 +184,7 @@ pub fn attach_dnsapi(exports: &[Export]) -> usize {
         arm(&DNSW, target, detour_dnsw, "DnsQuery_W")
     });
     if let Some(e) = exports.iter().find(|e| e.name == "DnsRecordCopyEx") {
-        let _ = RECORD_COPY.set(unsafe { std::mem::transmute::<*const (), RecordCopyEx>(e.addr as *const ()) });
+        let _ = RECORD_COPY.set(unsafe { std::mem::transmute::<*const (), RecordCopyEx>(e.addr) });
     }
     // Windows 8 and later.
     if exports.iter().any(|e| e.name == "DnsQueryEx") {

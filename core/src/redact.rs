@@ -673,8 +673,7 @@ fn replace_path_prefix(s: &str, needle: &str, repl: &str) -> Option<String> {
     let drive_prefix = needle.len() >= 2 && needle.as_bytes()[0].is_ascii_alphabetic() && needle.as_bytes()[1] == b':';
     let mut out: Option<String> = None;
     let mut last = 0;
-    let mut iter = s.char_indices();
-    while let Some((i, _)) = iter.next() {
+    for (i, _) in s.char_indices() {
         if i < last {
             continue;
         }

@@ -343,20 +343,13 @@ pub fn command_for_split_slot(command: &[OsString], slot: u32, count: u32, simul
         return command.to_vec();
     }
     let mut out = Vec::with_capacity(command.len());
-    let mut after_verb_flag = false;
     for arg in command {
         let s = arg.to_string_lossy();
         if s == "--verb=waitforexitandrun" {
             out.push(OsString::from("--verb=run"));
-            after_verb_flag = false;
-        } else if after_verb_flag && s == "waitforexitandrun" {
-            out.push(OsString::from("run"));
-            after_verb_flag = false;
         } else if s == "waitforexitandrun" {
             out.push(OsString::from("run"));
-            after_verb_flag = false;
         } else {
-            after_verb_flag = s == "--verb";
             out.push(arg.clone());
         }
     }

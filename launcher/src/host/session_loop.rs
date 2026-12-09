@@ -914,10 +914,10 @@ impl SessionHost {
                 }
             }
             self.monitor_overlay_owner = next_owners;
-            self.shell_last_gpu_mon = self.shell_last_gpu_mon.and_then(|m| map_mon(m));
+            self.shell_last_gpu_mon = self.shell_last_gpu_mon.and_then(&map_mon);
             #[cfg(unix)]
             {
-                self.studio_last_unix_mon = self.studio_last_unix_mon.and_then(|m| map_mon(m));
+                self.studio_last_unix_mon = self.studio_last_unix_mon.and_then(&map_mon);
             }
         }
         let shell_mon_gone = if let Some(old_m) = self.shell_monitor {

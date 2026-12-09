@@ -188,7 +188,7 @@ fn create(clsid: &Guid, iid: &Guid) -> Result<usize, String> {
 /// process id.
 pub fn start(pkg: &Package, peerparty: &Path, args: &str, env: &[(String, String)]) -> Result<u32, String> {
     let debug = create(&CLSID_PACKAGE_DEBUG_SETTINGS, &IID_IPACKAGE_DEBUG_SETTINGS)?;
-    let command = wide(&format!("\"{}\" --attach", peerparty.display()));
+    let command = wide(format!("\"{}\" --attach", peerparty.display()));
     let mut block: Vec<u16> = Vec::new();
     for (k, v) in env {
         block.extend(OsStr::new(&format!("{k}={v}")).encode_wide());

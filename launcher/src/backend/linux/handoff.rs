@@ -337,7 +337,7 @@ pub fn select_preferred_60hz_modes(kscreen_output: &str, connectors: &[Connector
                  entries: &mut Vec<(String, String, u32, u32, f32, bool, bool)>,
                  overrides: &mut Vec<KscreenModeOverride>| {
         if let Some(name) = out_name
-            && wanted.iter().any(|w| *w == name.as_str())
+            && wanted.contains(&name.as_str())
             && !entries.is_empty()
         {
             // Current (`*`), else preferred (`!`), else first listed mode.
@@ -399,7 +399,7 @@ pub fn select_preferred_60hz_modes(kscreen_output: &str, connectors: &[Connector
             }
             let is_cur = spec_raw.contains('*');
             let is_pref = spec_raw.contains('!');
-            let spec = spec_raw.trim_end_matches(|c| c == '*' || c == '!');
+            let spec = spec_raw.trim_end_matches(['*', '!']);
             let Some((wh, hz_s)) = spec.split_once('@') else { continue };
             let Some((w_s, h_s)) = wh.split_once('x') else { continue };
             let (Ok(w), Ok(h), Ok(hz)) = (w_s.parse::<u32>(), h_s.parse::<u32>(), hz_s.parse::<f32>()) else {

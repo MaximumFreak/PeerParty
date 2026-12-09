@@ -503,7 +503,7 @@ vmethod! {
     fn requested_entry(_this: usize, _index: u32, rank: *mut u32, score: *mut i32, user: *mut u64) {
         ours();
         unsafe {
-            for p in [rank as *mut u32, score as *mut u32] {
+            for p in [rank, score as *mut u32] {
                 if !p.is_null() {
                     *p = 0;
                 }

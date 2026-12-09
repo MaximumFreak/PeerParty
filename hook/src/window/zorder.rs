@@ -119,7 +119,7 @@ pub(super) unsafe extern "system" fn detour_show_window(h: isize, cmd: i32) -> i
 
 pub(super) unsafe extern "system" fn detour_destroy_window(h: isize) -> i32 {
     let Some(hook) = DESTROY_WINDOW.get() else { return 0 };
-    VIRTUAL_CAPTURE.with(|c| if c.get() == h as isize { c.set(0); });
+    VIRTUAL_CAPTURE.with(|c| if c.get() == h { c.set(0); });
     hand_foreground_on_leaving(h, true);
     let rc = unsafe { hook.call(h) };
     if rc != 0 {

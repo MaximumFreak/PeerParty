@@ -75,10 +75,7 @@ impl App {
             }
             return true;
         }
-        if self.pending_switch_game.take().is_some() {
-            return true;
-        }
-        false
+        self.pending_switch_game.take().is_some()
     }
 
     /// Requests keyboard focus on the Library search input (e.g. on `Ctrl+F` inside `ShellUi`).

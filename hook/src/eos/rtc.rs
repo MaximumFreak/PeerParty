@@ -492,7 +492,7 @@ struct VolumeOptions {
 /// Sending volume scales our voice as it goes to the room; receiving volume scales
 /// everything PeerParty plays from it.
 unsafe extern "system" fn update_sending_volume(_h: usize, o: *const VolumeOptions, cd: usize, cb: usize) {
-    update_volume(o, cd, cb, |room, v| voice::set_sending_volume(room, v))
+    update_volume(o, cd, cb, voice::set_sending_volume)
 }
 
 unsafe extern "system" fn update_receiving_volume(_h: usize, o: *const VolumeOptions, cd: usize, cb: usize) {

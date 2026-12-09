@@ -691,10 +691,8 @@ impl ShellUi {
         if matches!(self.tab, ShellTab::Library | ShellTab::Settings) {
             self.ensure_app().request_embedded_focus();
             self.focus_panel = false;
-        } else if self.tab == ShellTab::Layout {
-            self.focus_panel = false;
         } else {
-            self.focus_panel = true;
+            self.focus_panel = self.tab != ShellTab::Layout;
         }
     }
 

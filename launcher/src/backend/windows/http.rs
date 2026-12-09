@@ -37,7 +37,7 @@ pub fn get(url: &str, accept: &str, max: usize) -> Result<Vec<u8>, String> {
             return Err(err("WinHttpOpen"));
         }
         WinHttpSetTimeouts(session.0, 10_000, 10_000, 15_000, 15_000);
-        let conn = H(WinHttpConnect(session.0, w(host).as_ptr(), INTERNET_DEFAULT_HTTPS_PORT as u16, 0));
+        let conn = H(WinHttpConnect(session.0, w(host).as_ptr(), INTERNET_DEFAULT_HTTPS_PORT, 0));
         if conn.0.is_null() {
             return Err(err("WinHttpConnect"));
         }
@@ -95,7 +95,7 @@ pub fn download_to_file(
             return Err(err("WinHttpOpen"));
         }
         WinHttpSetTimeouts(session.0, 15_000, 15_000, 30_000, 60_000);
-        let conn = H(WinHttpConnect(session.0, w(host).as_ptr(), INTERNET_DEFAULT_HTTPS_PORT as u16, 0));
+        let conn = H(WinHttpConnect(session.0, w(host).as_ptr(), INTERNET_DEFAULT_HTTPS_PORT, 0));
         if conn.0.is_null() {
             return Err(err("WinHttpConnect"));
         }
@@ -184,7 +184,7 @@ pub fn post(url: &str, headers: &[(&str, &str)], body: &[u8], max: usize) -> Res
             return Err(err("WinHttpOpen"));
         }
         WinHttpSetTimeouts(session.0, 10_000, 10_000, 15_000, 15_000);
-        let conn = H(WinHttpConnect(session.0, w(host).as_ptr(), INTERNET_DEFAULT_HTTPS_PORT as u16, 0));
+        let conn = H(WinHttpConnect(session.0, w(host).as_ptr(), INTERNET_DEFAULT_HTTPS_PORT, 0));
         if conn.0.is_null() {
             return Err(err("WinHttpConnect"));
         }
