@@ -22,11 +22,17 @@
 
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_void};
+#[cfg(unix)]
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::sync::Arc;
 
+#[cfg(unix)]
+use peerparty_protocol::dmabuf::{DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR, MAX_PLANES};
 use peerparty_protocol::frame_ring::COLOR_SPACE_HDR10;
 use peerparty_protocol::session::PaneRect;
 
+#[cfg(unix)]
+use super::dmabuf::{DmabufReceiver, DmabufSurfaceSet};
 use super::ring::PixelFrames;
 use super::vkblit_shaders::{COMPOSITOR_FRAG, COMPOSITOR_VERT};
 
@@ -35,8 +41,8 @@ pub type Pfn = usize;
 /// Frames in flight: 2 allows CPU staging + command recording of frame N+1 to overlap
 /// GPU upload + shading + presentation of frame N without adding display latency.
 pub const FRAMES: usize = 2;
-/// Maximum simultaneous sampled-image descriptor sets (panes + overlay).
-const MAX_DESC_SETS: u32 = 32;
+/// Maximum simultaneous sampled-image descriptor sets (panes + DMA-BUF slots + overlay).
+const MAX_DESC_SETS: u32 = 64;
 
 /// The functions used, looked up through `vkGetInstanceProcAddr` / `vkGetDeviceProcAddr`.
 pub struct Vk {
@@ -662,6 +668,130 @@ pub struct OverlayPixels {
     pub rgba: Vec<u8>,
 }
 
+#[cfg(unix)]
+const VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT: u32 = 0x200;
+#[cfg(unix)]
+const VK_IMAGE_TILING_LINEAR: u32 = 1;
+#[cfg(unix)]
+const VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT: u32 = 1_000_158_000;
+#[cfg(unix)]
+const VK_SEMAPHORE_IMPORT_TEMPORARY_BIT: u32 = 0x1;
+#[cfg(unix)]
+const VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT: u32 = 0x10;
+
+#[cfg(unix)]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ExtProp {
+    name: [c_char; 256],
+    spec_version: u32,
+}
+
+#[cfg(unix)]
+#[repr(C)]
+struct ExternalMemoryImageCreateInfo {
+    s_type: u32,
+    next: usize,
+    handle_types: u32,
+}
+
+#[cfg(unix)]
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct SubresourceLayout {
+    offset: u64,
+    size: u64,
+    row_pitch: u64,
+    array_pitch: u64,
+    depth_pitch: u64,
+}
+
+#[cfg(unix)]
+#[repr(C)]
+struct ImageDrmFormatModifierExplicitCreateInfo {
+    s_type: u32,
+    next: usize,
+    drm_format_modifier: u64,
+    drm_format_modifier_plane_count: u32,
+    plane_layouts: *const SubresourceLayout,
+}
+
+#[cfg(unix)]
+#[repr(C)]
+struct MemoryFdProperties {
+    s_type: u32,
+    next: usize,
+    memory_type_bits: u32,
+}
+
+#[cfg(unix)]
+#[repr(C)]
+struct ImportMemoryFdInfo {
+    s_type: u32,
+    next: usize,
+    handle_type: u32,
+    fd: i32,
+}
+
+#[cfg(unix)]
+#[repr(C)]
+struct MemoryDedicatedAllocateInfo {
+    s_type: u32,
+    next: usize,
+    image: u64,
+    buffer: u64,
+}
+
+#[cfg(unix)]
+#[repr(C)]
+struct ImportSemaphoreFdInfo {
+    s_type: u32,
+    next: usize,
+    semaphore: u64,
+    flags: u32,
+    handle_type: u32,
+    fd: i32,
+}
+
+#[cfg(unix)]
+#[derive(Default)]
+struct DmabufExt {
+    external_memory_fd: bool,
+    external_memory_dma_buf: bool,
+    image_drm_format_modifier: bool,
+    get_memory_fd_properties: Option<unsafe extern "system" fn(usize, u32, i32, *mut MemoryFdProperties) -> i32>,
+    import_semaphore_fd: Option<unsafe extern "system" fn(usize, *const ImportSemaphoreFdInfo) -> i32>,
+}
+
+#[cfg(unix)]
+impl DmabufExt {
+    fn can_import(&self) -> bool {
+        self.external_memory_fd && self.external_memory_dma_buf
+    }
+}
+
+#[cfg(unix)]
+struct ImportedSlot {
+    image: u64,
+    mem: u64,
+    view: u64,
+    set: u64,
+    layout: u32,
+}
+
+#[cfg(unix)]
+struct DmabufPane {
+    receiver: Arc<DmabufReceiver>,
+    generation: u32,
+    width: u32,
+    height: u32,
+    shader_mode: u32,
+    slots: Vec<ImportedSlot>,
+    current_slot: Option<usize>,
+    last_seq: u32,
+    needs_barrier: bool,
+}
+
 /// A pane to draw: where, its source UV crop, Z-order, clockwise 90° rotation, CAS flag, and frames with slot/sequence.
 pub struct BlitPane {
     pub dest: PaneRect,
@@ -671,6 +801,8 @@ pub struct BlitPane {
     pub sharpen: bool,
     pub frames: Option<Arc<PixelFrames>>,
     pub take: Option<(usize, u32)>,
+    #[cfg(unix)]
+    pub dmabuf: Option<Arc<DmabufReceiver>>,
 }
 
 /// Host-visible staging buffer used only by the legacy CPU fallback when GPU shaders aren't available.
@@ -700,6 +832,22 @@ pub struct Blitter {
     slot: usize,
     mem_types: Vec<u32>,
     panes: Vec<Option<PaneImage>>,
+    #[cfg(unix)]
+    dmabuf_ext: DmabufExt,
+    #[cfg(unix)]
+    dmabuf_panes: Vec<Option<DmabufPane>>,
+    #[cfg(unix)]
+    dmabuf_failed: Vec<Option<(usize, u32)>>,
+    #[cfg(unix)]
+    pending_wait_sems: Vec<(u64, u32)>,
+    #[cfg(unix)]
+    slot_temp_sems: [Vec<u64>; FRAMES],
+    #[cfg(unix)]
+    slot_releases: [Vec<(Arc<DmabufReceiver>, u32, u8)>; FRAMES],
+    #[cfg(unix)]
+    wait_sems_scratch: Vec<u64>,
+    #[cfg(unix)]
+    wait_stages_scratch: Vec<u32>,
     gfx: Option<Gfx>,
     overlay_stage: Option<OverlayStage>,
     /// Reusable scratch vectors to avoid per-frame allocations on the render thread.
@@ -1061,11 +1209,21 @@ impl Blitter {
         let vk = Vk::load()?;
         type CreateInstance = unsafe extern "system" fn(*const InstanceInfo, usize, *mut usize) -> i32;
         let create_instance = vkfn!(vk.instance_fn(0, c"vkCreateInstance"), CreateInstance)?;
-        let app = AppInfo { s_type: 0, next: 0, name: c"PeerParty".as_ptr(), version: 1, engine: std::ptr::null(), engine_version: 0, api: 1 << 22 };
         let exts: Vec<*const c_char> = instance_exts.iter().map(|e| e.as_ptr()).collect();
-        let ii = InstanceInfo { s_type: 1, next: 0, flags: 0, app: &app, layer_count: 0, layers: 0, ext_count: exts.len() as u32, exts: exts.as_ptr() };
         let mut instance = 0usize;
-        if unsafe { create_instance(&ii, 0, &mut instance) } != 0 || instance == 0 {
+        #[cfg(unix)]
+        let apis = [(1u32 << 22) | (1u32 << 12), 1u32 << 22];
+        #[cfg(not(unix))]
+        let apis = [1u32 << 22];
+        for api in apis {
+            let app = AppInfo { s_type: 0, next: 0, name: c"PeerParty".as_ptr(), version: 1, engine: std::ptr::null(), engine_version: 0, api };
+            let ii = InstanceInfo { s_type: 1, next: 0, flags: 0, app: &app, layer_count: 0, layers: 0, ext_count: exts.len() as u32, exts: exts.as_ptr() };
+            if unsafe { create_instance(&ii, 0, &mut instance) } == 0 && instance != 0 {
+                break;
+            }
+            instance = 0;
+        }
+        if instance == 0 {
             return None;
         }
         let destroy_instance = vkfn!(vk.instance_fn(instance, c"vkDestroyInstance"), unsafe extern "system" fn(usize, usize))?;
@@ -1104,17 +1262,93 @@ impl Blitter {
         })?;
         let priority = 1.0f32;
         let qi = QueueInfo { s_type: 2, next: 0, flags: 0, family, count: 1, priorities: &priority };
-        let exts: Vec<*const c_char> = device_exts.iter().map(|e| e.as_ptr()).collect();
+        let base_exts: Vec<*const c_char> = device_exts.iter().map(|e| e.as_ptr()).collect();
+        #[cfg(unix)]
+        let (mut dmabuf_ext, mut exts, mut want_ext_sem_fd) = {
+            type EnumDevExts = unsafe extern "system" fn(usize, *const c_char, *mut u32, *mut ExtProp) -> i32;
+            let mut ext_flags = DmabufExt::default();
+            let mut all_exts = base_exts.clone();
+            let mut has_ext_sem_fd = false;
+            if let Some(enum_exts) = vkfn!(vk.instance_fn(instance, c"vkEnumerateDeviceExtensionProperties"), EnumDevExts) {
+                let mut ec = 0u32;
+                if unsafe { enum_exts(phys, std::ptr::null(), &mut ec, std::ptr::null_mut()) } == 0 && ec > 0 {
+                    let mut props = vec![ExtProp { name: [0; 256], spec_version: 0 }; ec as usize];
+                    if unsafe { enum_exts(phys, std::ptr::null(), &mut ec, props.as_mut_ptr()) } == 0 {
+                        let has = |target: &CStr| {
+                            props.iter().take(ec as usize).any(|p| {
+                                unsafe { CStr::from_ptr(p.name.as_ptr()) == target }
+                            })
+                        };
+                        let mut push_ext = |target: &'static CStr| {
+                            if !device_exts.contains(&target) {
+                                all_exts.push(target.as_ptr());
+                            }
+                        };
+                        let has_ext_mem = has(c"VK_KHR_external_memory");
+                        let has_ext_mem_fd = has(c"VK_KHR_external_memory_fd");
+                        let has_dma_buf = has(c"VK_EXT_external_memory_dma_buf");
+                        let has_fmt_list = has(c"VK_KHR_image_format_list");
+                        let has_drm_mod = has(c"VK_EXT_image_drm_format_modifier");
+                        has_ext_sem_fd = has(c"VK_KHR_external_semaphore_fd");
+
+                        if has_ext_mem {
+                            push_ext(c"VK_KHR_external_memory");
+                        }
+                        if has_ext_mem_fd {
+                            push_ext(c"VK_KHR_external_memory_fd");
+                            ext_flags.external_memory_fd = true;
+                        }
+                        if has_dma_buf {
+                            push_ext(c"VK_EXT_external_memory_dma_buf");
+                            ext_flags.external_memory_dma_buf = true;
+                        }
+                        if has_dma_buf && has_drm_mod && has_fmt_list {
+                            push_ext(c"VK_KHR_image_format_list");
+                            push_ext(c"VK_EXT_image_drm_format_modifier");
+                            ext_flags.image_drm_format_modifier = true;
+                        }
+                        if has_ext_sem_fd {
+                            push_ext(c"VK_KHR_external_semaphore_fd");
+                        }
+                    }
+                }
+            }
+            (ext_flags, all_exts, has_ext_sem_fd)
+        };
+        #[cfg(not(unix))]
+        let exts = base_exts;
         let di = DeviceInfo { s_type: 3, next: 0, flags: 0, queue_count: 1, queues: &qi, layer_count: 0, layers: 0, ext_count: exts.len() as u32, exts: exts.as_ptr(), features: 0 };
         type CreateDevice = unsafe extern "system" fn(usize, *const DeviceInfo, usize, *mut usize) -> i32;
         let create_device = vkfn!(vk.instance_fn(instance, c"vkCreateDevice"), CreateDevice)?;
         let mut dev = 0usize;
         if unsafe { create_device(phys, &di, 0, &mut dev) } != 0 || dev == 0 {
+            #[cfg(unix)]
+            if exts.len() > base_exts.len() {
+                exts = base_exts;
+                dmabuf_ext = DmabufExt::default();
+                want_ext_sem_fd = false;
+                let di_base = DeviceInfo { s_type: 3, next: 0, flags: 0, queue_count: 1, queues: &qi, layer_count: 0, layers: 0, ext_count: exts.len() as u32, exts: exts.as_ptr(), features: 0 };
+                if unsafe { create_device(phys, &di_base, 0, &mut dev) } != 0 || dev == 0 {
+                    return None;
+                }
+            } else {
+                return None;
+            }
+            #[cfg(not(unix))]
             return None;
         }
         type Gdpa = unsafe extern "system" fn(usize, *const c_char) -> Pfn;
         let gdpa = vkfn!(vk.instance_fn(instance, c"vkGetDeviceProcAddr"), Gdpa)?;
         let d = |n: &CStr| unsafe { gdpa(dev, n.as_ptr()) };
+        #[cfg(unix)]
+        {
+            if dmabuf_ext.external_memory_fd {
+                dmabuf_ext.get_memory_fd_properties = vkfn!(d(c"vkGetMemoryFdPropertiesKHR"), _);
+            }
+            if want_ext_sem_fd {
+                dmabuf_ext.import_semaphore_fd = vkfn!(d(c"vkImportSemaphoreFdKHR"), _);
+            }
+        }
         macro_rules! f {
             ($n:literal) => {
                 vkfn!(d($n), _)?
@@ -1177,6 +1411,22 @@ impl Blitter {
             slot: 0,
             mem_types,
             panes: Vec::new(),
+            #[cfg(unix)]
+            dmabuf_ext,
+            #[cfg(unix)]
+            dmabuf_panes: Vec::new(),
+            #[cfg(unix)]
+            dmabuf_failed: Vec::new(),
+            #[cfg(unix)]
+            pending_wait_sems: Vec::new(),
+            #[cfg(unix)]
+            slot_temp_sems: [Vec::new(), Vec::new()],
+            #[cfg(unix)]
+            slot_releases: [Vec::new(), Vec::new()],
+            #[cfg(unix)]
+            wait_sems_scratch: Vec::with_capacity(8),
+            #[cfg(unix)]
+            wait_stages_scratch: Vec::with_capacity(8),
             gfx,
             overlay_stage: None,
             barriers_scratch: Vec::with_capacity(8),
@@ -1303,6 +1553,342 @@ impl Blitter {
         }
     }
 
+    #[cfg(unix)]
+    fn drop_dmabuf_pane(&self, p: DmabufPane) {
+        for slot in p.slots {
+            if let Some(g) = self.gfx.as_ref() {
+                g.free_image_set(self.dev, slot.view, slot.set);
+            }
+            unsafe {
+                (self.fx.destroy_image)(self.dev, slot.image, 0);
+                (self.fx.free_mem)(self.dev, slot.mem, 0);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn finish_slot_dmabuf(&mut self, s: usize) {
+        for sem in self.slot_temp_sems[s].drain(..) {
+            unsafe { (self.fx.destroy_semaphore)(self.dev, sem, 0) };
+        }
+        for (dmabuf, generation, slot) in self.slot_releases[s].drain(..) {
+            dmabuf.send_release(generation, slot);
+        }
+    }
+
+    #[cfg(unix)]
+    fn import_dmabuf_surface(&self, pane_idx: usize, dmabuf: &Arc<DmabufReceiver>, set: &DmabufSurfaceSet) -> Option<DmabufPane> {
+        let s = &set.surface;
+        let (vk_fmt, _bpp, shader_mode) = raw_vk_format(s.dxgi_format, s.color_space)?;
+        let plane_count = usize::from(s.plane_count);
+        if plane_count == 0 || plane_count > MAX_PLANES || set.fds.is_empty() {
+            return None;
+        }
+        let gfx = self.gfx.as_ref()?;
+        let use_modifier = s.drm_modifier != DRM_FORMAT_MOD_INVALID && self.dmabuf_ext.image_drm_format_modifier;
+        if !use_modifier
+            && ((s.drm_modifier != DRM_FORMAT_MOD_INVALID && s.drm_modifier != DRM_FORMAT_MOD_LINEAR)
+                || plane_count != 1)
+        {
+            return None;
+        }
+        let mut plane_layouts = [SubresourceLayout::default(); MAX_PLANES];
+        for (dst, src) in plane_layouts.iter_mut().zip(s.planes.iter()).take(plane_count) {
+            dst.offset = u64::from(src.offset);
+            dst.row_pitch = u64::from(src.stride);
+        }
+
+        let mut slots = Vec::with_capacity(set.fds.len());
+        for fd in &set.fds {
+            let dup_raw = unsafe { libc::dup(fd.as_raw_fd()) };
+            if dup_raw < 0 {
+                self.drop_dmabuf_pane(DmabufPane {
+                    receiver: dmabuf.clone(),
+                    generation: s.generation,
+                    width: s.width,
+                    height: s.height,
+                    shader_mode,
+                    slots,
+                    current_slot: None,
+                    last_seq: 0,
+                    needs_barrier: false,
+                });
+                return None;
+            }
+            let dup_fd = unsafe { OwnedFd::from_raw_fd(dup_raw) };
+
+            let mod_info = ImageDrmFormatModifierExplicitCreateInfo {
+                s_type: 1_000_158_004,
+                next: 0,
+                drm_format_modifier: s.drm_modifier,
+                drm_format_modifier_plane_count: u32::from(s.plane_count),
+                plane_layouts: plane_layouts.as_ptr(),
+            };
+            let ext_info = ExternalMemoryImageCreateInfo {
+                s_type: 1_000_072_001,
+                next: if use_modifier { &mod_info as *const _ as usize } else { 0 },
+                handle_types: VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+            };
+            let ii = ImageInfo {
+                s_type: 14,
+                next: &ext_info as *const _ as usize,
+                flags: 0,
+                image_type: 1,
+                format: vk_fmt,
+                extent: [s.width, s.height, 1],
+                mips: 1,
+                layers: 1,
+                samples: 1,
+                tiling: if use_modifier { VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT } else { VK_IMAGE_TILING_LINEAR },
+                usage: 0x4, // SAMPLED
+                sharing: 0,
+                family_count: 0,
+                families: 0,
+                initial_layout: UNDEFINED,
+            };
+            let mut image = 0u64;
+            if unsafe { (self.fx.create_image)(self.dev, &ii, 0, &mut image) } != 0 || image == 0 {
+                self.drop_dmabuf_pane(DmabufPane {
+                    receiver: dmabuf.clone(),
+                    generation: s.generation,
+                    width: s.width,
+                    height: s.height,
+                    shader_mode,
+                    slots,
+                    current_slot: None,
+                    last_seq: 0,
+                    needs_barrier: false,
+                });
+                return None;
+            }
+            let mut reqs = [0u64; 3];
+            unsafe { (self.fx.image_reqs)(self.dev, image, &mut reqs) };
+            let mut type_bits = reqs[2];
+            if let Some(get_props) = self.dmabuf_ext.get_memory_fd_properties {
+                let mut fd_props = MemoryFdProperties { s_type: 1_000_074_001, next: 0, memory_type_bits: 0 };
+                if unsafe { get_props(self.dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, dup_fd.as_raw_fd(), &mut fd_props) } == 0 {
+                    type_bits &= u64::from(fd_props.memory_type_bits);
+                }
+            }
+            let Some(type_index) = self.memory_type(type_bits, 0x1).or_else(|| self.memory_type(type_bits, 0)) else {
+                unsafe { (self.fx.destroy_image)(self.dev, image, 0) };
+                self.drop_dmabuf_pane(DmabufPane {
+                    receiver: dmabuf.clone(),
+                    generation: s.generation,
+                    width: s.width,
+                    height: s.height,
+                    shader_mode,
+                    slots,
+                    current_slot: None,
+                    last_seq: 0,
+                    needs_barrier: false,
+                });
+                return None;
+            };
+            let dedicated = MemoryDedicatedAllocateInfo { s_type: 1_000_127_001, next: 0, image, buffer: 0 };
+            let import_info = ImportMemoryFdInfo {
+                s_type: 1_000_074_000,
+                next: &dedicated as *const _ as usize,
+                handle_type: VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+                fd: dup_fd.as_raw_fd(),
+            };
+            let ma = MemAlloc {
+                s_type: 5,
+                next: &import_info as *const _ as usize,
+                size: reqs[0],
+                type_index,
+            };
+            let mut mem = 0u64;
+            if unsafe { (self.fx.alloc_mem)(self.dev, &ma, 0, &mut mem) } != 0 || mem == 0 {
+                unsafe { (self.fx.destroy_image)(self.dev, image, 0) };
+                // dup_fd drops here and closes cleanly on failure.
+                self.drop_dmabuf_pane(DmabufPane {
+                    receiver: dmabuf.clone(),
+                    generation: s.generation,
+                    width: s.width,
+                    height: s.height,
+                    shader_mode,
+                    slots,
+                    current_slot: None,
+                    last_seq: 0,
+                    needs_barrier: false,
+                });
+                return None;
+            }
+            // Vulkan took ownership of dup_fd on successful vkAllocateMemory.
+            let _ = dup_fd.into_raw_fd();
+
+            if unsafe { (self.fx.bind_image)(self.dev, image, mem, 0) } != 0 {
+                unsafe {
+                    (self.fx.destroy_image)(self.dev, image, 0);
+                    (self.fx.free_mem)(self.dev, mem, 0);
+                }
+                self.drop_dmabuf_pane(DmabufPane {
+                    receiver: dmabuf.clone(),
+                    generation: s.generation,
+                    width: s.width,
+                    height: s.height,
+                    shader_mode,
+                    slots,
+                    current_slot: None,
+                    last_seq: 0,
+                    needs_barrier: false,
+                });
+                return None;
+            }
+            let Some((view, desc_set)) = gfx.alloc_image_set(self.dev, image, vk_fmt) else {
+                unsafe {
+                    (self.fx.destroy_image)(self.dev, image, 0);
+                    (self.fx.free_mem)(self.dev, mem, 0);
+                }
+                self.drop_dmabuf_pane(DmabufPane {
+                    receiver: dmabuf.clone(),
+                    generation: s.generation,
+                    width: s.width,
+                    height: s.height,
+                    shader_mode,
+                    slots,
+                    current_slot: None,
+                    last_seq: 0,
+                    needs_barrier: false,
+                });
+                return None;
+            };
+            slots.push(ImportedSlot { image, mem, view, set: desc_set, layout: UNDEFINED });
+        }
+
+        eprintln!(
+            "peerparty: vkblit: pane {pane_idx} imported zero-copy DMA-BUF surface ({}x{}, gen {}, mod {:#x})",
+            s.width, s.height, s.generation, s.drm_modifier
+        );
+        Some(DmabufPane {
+            receiver: dmabuf.clone(),
+            generation: s.generation,
+            width: s.width,
+            height: s.height,
+            shader_mode,
+            slots,
+            current_slot: None,
+            last_seq: 0,
+            needs_barrier: false,
+        })
+    }
+
+    #[cfg(unix)]
+    fn consume_sync_fd(&mut self, sync_fd: OwnedFd) {
+        if let Some(import_sem) = self.dmabuf_ext.import_semaphore_fd {
+            let mut sem = 0u64;
+            if unsafe { (self.fx.create_semaphore)(self.dev, &[9, 0, 0], 0, &mut sem) } == 0 && sem != 0 {
+                let info = ImportSemaphoreFdInfo {
+                    s_type: 1_000_079_000,
+                    next: 0,
+                    semaphore: sem,
+                    flags: VK_SEMAPHORE_IMPORT_TEMPORARY_BIT,
+                    handle_type: VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
+                    fd: sync_fd.as_raw_fd(),
+                };
+                if unsafe { import_sem(self.dev, &info) } == 0 {
+                    // Vulkan consumed the sync fd on success.
+                    let _ = sync_fd.into_raw_fd();
+                    self.pending_wait_sems.push((sem, 0x80)); // VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                    self.slot_temp_sems[self.slot].push(sem);
+                    return;
+                }
+                unsafe { (self.fx.destroy_semaphore)(self.dev, sem, 0) };
+            }
+        }
+        // Fallback when VK_KHR_external_semaphore_fd is unavailable: bounded poll on sync_fd.
+        let mut pfd = libc::pollfd { fd: sync_fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        unsafe { libc::poll(&mut pfd, 1, 16) };
+    }
+
+    #[cfg(unix)]
+    fn prepare_dmabuf_pane(&mut self, i: usize, dmabuf: &Arc<DmabufReceiver>) -> bool {
+        if self.dmabuf_panes.len() <= i {
+            self.dmabuf_panes.resize_with(i + 1, || None);
+        }
+        if self.dmabuf_failed.len() <= i {
+            self.dmabuf_failed.resize(i + 1, None);
+        }
+        if !self.dmabuf_ext.can_import() || self.gfx.is_none() {
+            dmabuf.set_imported(false);
+            return false;
+        }
+        let Some(set) = dmabuf.surface() else {
+            if self.dmabuf_panes[i].is_some() {
+                self.wait();
+                if let Some(old) = self.dmabuf_panes[i].take() {
+                    self.drop_dmabuf_pane(old);
+                }
+            }
+            self.dmabuf_failed[i] = None;
+            dmabuf.set_imported(false);
+            return false;
+        };
+
+        let gen_id = set.surface.generation;
+        let rx_key = (Arc::as_ptr(dmabuf) as usize, gen_id);
+        let same = self.dmabuf_panes[i]
+            .as_ref()
+            .is_some_and(|p| Arc::ptr_eq(&p.receiver, dmabuf) && p.generation == gen_id);
+
+        if !same {
+            if self.dmabuf_failed[i] == Some(rx_key) {
+                return false;
+            }
+            if self.dmabuf_panes[i].is_some() {
+                self.wait();
+                if let Some(old) = self.dmabuf_panes[i].take() {
+                    self.drop_dmabuf_pane(old);
+                }
+            }
+            match self.import_dmabuf_surface(i, dmabuf, &set) {
+                Some(imported) => {
+                    self.dmabuf_failed[i] = None;
+                    self.dmabuf_panes[i] = Some(imported);
+                    dmabuf.set_imported(true);
+                }
+                None => {
+                    self.dmabuf_failed[i] = Some(rx_key);
+                    dmabuf.set_imported(false);
+                    return false;
+                }
+            }
+        }
+
+        let mut release_prev = None;
+        let mut sync_to_wait = None;
+        let has_slot = if let Some(dp) = self.dmabuf_panes[i].as_mut() {
+            if let Some((frame, sync_fd)) = dmabuf.take_frame()
+                && frame.generation == dp.generation
+                && usize::from(frame.slot) < dp.slots.len()
+            {
+                let new_slot = usize::from(frame.slot);
+                if let Some(old_slot) = dp.current_slot
+                    && old_slot != new_slot
+                {
+                    release_prev = Some((dp.receiver.clone(), dp.generation, old_slot as u8));
+                }
+                if dp.current_slot != Some(new_slot) || frame.seq != dp.last_seq {
+                    dp.current_slot = Some(new_slot);
+                    dp.last_seq = frame.seq;
+                    dp.needs_barrier = true;
+                }
+                sync_to_wait = sync_fd;
+            }
+            dp.current_slot.is_some()
+        } else {
+            false
+        };
+        if let Some(rel) = release_prev {
+            self.slot_releases[self.slot].push(rel);
+        }
+        if let Some(sync_fd) = sync_to_wait {
+            self.consume_sync_fd(sync_fd);
+        }
+        has_slot
+    }
+
     /// Waits only for the current frame-in-flight slot (`self.slot`) so CPU staging and
     /// command recording overlap the other slot's GPU execution. Returns `false` if the
     /// fence did not signal within 1 s so callers can re-check shutdown flags instead of
@@ -1316,6 +1902,8 @@ impl Blitter {
                 return false;
             }
             self.in_flight[s] = false;
+            #[cfg(unix)]
+            self.finish_slot_dmabuf(s);
         }
         true
     }
@@ -1329,6 +1917,8 @@ impl Blitter {
                 let r = unsafe { (self.fx.wait_fences)(self.dev, 1, &self.fences[s], 1, FENCE_WAIT_NS) };
                 if r == 0 {
                     self.in_flight[s] = false;
+                    #[cfg(unix)]
+                    self.finish_slot_dmabuf(s);
                 }
             }
         }
@@ -1552,17 +2142,28 @@ impl Blitter {
         let (pass, opaque_pipe, blend_pipe) = self.gfx.as_mut()?.pass_for(self.dev, target_format)?;
         let framebuffer = self.gfx.as_mut()?.framebuffer_for(self.dev, target, size, target_format, pass)?;
 
-        let mut drawn = Vec::with_capacity(panes.len());
+        #[cfg(unix)]
+        self.pending_wait_sems.clear();
+
+        let mut drawn: Vec<(usize, bool)> = Vec::with_capacity(panes.len());
         for (i, pane) in panes.iter().enumerate() {
+            if pane.dest.width == 0 || pane.dest.height == 0 {
+                continue;
+            }
+            #[cfg(unix)]
+            if let Some(dmabuf) = &pane.dmabuf
+                && self.prepare_dmabuf_pane(i, dmabuf)
+            {
+                drawn.push((i, true));
+                continue;
+            }
             if let (Some(f), Some(t)) = (&pane.frames, pane.take)
-                && pane.dest.width > 0
-                && pane.dest.height > 0
                 && self.stage(i, f, t, true)
             {
-                drawn.push(i);
+                drawn.push((i, false));
             }
         }
-        drawn.sort_by_key(|&i| (panes[i].z, i));
+        drawn.sort_by_key(|&(i, _)| (panes[i].z, i));
 
         let ov_staged = if let Some(ov) = valid_ov {
             let key = (overlay_rev, ov.rgba.as_ptr() as usize);
@@ -1592,8 +2193,9 @@ impl Blitter {
 
         // 1. Batch pre-upload barriers (UNDEFINED / SHADER_READ -> TRANSFER_DST).
         self.barriers_scratch.clear();
-        for &i in &drawn {
-            if let Some(p) = self.panes[i].as_ref()
+        for &(i, is_dmabuf) in &drawn {
+            if !is_dmabuf
+                && let Some(p) = self.panes[i].as_ref()
                 && !p.copied
             {
                 let src_acc = if p.layout == SHADER_READ { 0x20 } else { 0 };
@@ -1617,9 +2219,22 @@ impl Blitter {
                 (self.fx.barrier)(cmd, 0x80 | 0x1, 0x1000, 0, 0, 0, 0, 0, self.barriers_scratch.len() as u32, self.barriers_scratch.as_ptr());
             }
 
-            // 2. Copy newly staged panes and (only when dirty) the overlay texture.
+            // 2. Copy newly staged panes (zero copy for DMA-BUF panes) and (only when dirty) the overlay texture.
             self.barriers_scratch.clear();
-            for &i in &drawn {
+            for &(i, is_dmabuf) in &drawn {
+                if is_dmabuf {
+                    #[cfg(unix)]
+                    if let Some(dp) = self.dmabuf_panes[i].as_mut()
+                        && let Some(cur) = dp.current_slot
+                        && let Some(slot_img) = dp.slots.get_mut(cur)
+                        && (slot_img.layout != SHADER_READ || dp.needs_barrier)
+                    {
+                        self.barriers_scratch.push(bar(slot_img.image, slot_img.layout, SHADER_READ, 0, 0x20));
+                        slot_img.layout = SHADER_READ;
+                        dp.needs_barrier = false;
+                    }
+                    continue;
+                }
                 if let Some(p) = self.panes[i].as_mut()
                     && !p.copied
                 {
@@ -1640,7 +2255,7 @@ impl Blitter {
                 self.barriers_scratch.push(bar(o.image, TRANSFER_DST, SHADER_READ, 0x1000, 0x20));
             }
             if !self.barriers_scratch.is_empty() {
-                (self.fx.barrier)(cmd, 0x1000, 0x80, 0, 0, 0, 0, 0, self.barriers_scratch.len() as u32, self.barriers_scratch.as_ptr());
+                (self.fx.barrier)(cmd, 0x1000 | 0x80 | 0x1, 0x80, 0, 0, 0, 0, 0, self.barriers_scratch.len() as u32, self.barriers_scratch.as_ptr());
             }
 
             // 3. Transition target into COLOR_ATTACHMENT_OPTIMAL and run one render pass.
@@ -1660,8 +2275,23 @@ impl Blitter {
             let inv_h = 2.0 / size.1 as f32;
             if !drawn.is_empty() {
                 (g.f.bind_pipeline)(cmd, 0, opaque_pipe);
-                for &i in &drawn {
-                    let Some(p) = self.panes[i].as_ref() else { continue };
+                for &(i, is_dmabuf) in &drawn {
+                    #[cfg(unix)]
+                    let (desc_set, src_size, shader_mode) = if is_dmabuf {
+                        let Some(dp) = self.dmabuf_panes[i].as_ref() else { continue };
+                        let Some(cur) = dp.current_slot else { continue };
+                        let Some(slot_img) = dp.slots.get(cur) else { continue };
+                        (slot_img.set, (dp.width, dp.height), dp.shader_mode)
+                    } else {
+                        let Some(p) = self.panes[i].as_ref() else { continue };
+                        (p.set, (p.frames.width, p.frames.height), p.shader_mode)
+                    };
+                    #[cfg(not(unix))]
+                    let (desc_set, src_size, shader_mode) = {
+                        let _ = is_dmabuf;
+                        let Some(p) = self.panes[i].as_ref() else { continue };
+                        (p.set, (p.frames.width, p.frames.height), p.shader_mode)
+                    };
                     let d = panes[i].dest;
                     let x0 = d.x as f32 * inv_w - 1.0;
                     let y0 = d.y as f32 * inv_h - 1.0;
@@ -1672,7 +2302,6 @@ impl Blitter {
                     let v0 = uv[1].clamp(0.0, 1.0);
                     let du = (uv[2] - uv[0]).clamp(0.0, 1.0);
                     let dv = (uv[3] - uv[1]).clamp(0.0, 1.0);
-                    let src_size = (p.frames.width, p.frames.height);
                     let src_inv = [
                         if src_size.0 > 0 { 1.0 / src_size.0 as f32 } else { 0.0 },
                         if src_size.1 > 0 { 1.0 / src_size.1 as f32 } else { 0.0 },
@@ -1683,10 +2312,10 @@ impl Blitter {
                         uv_rect: [u0, v0, du, dv],
                         src_inv,
                         sharpen,
-                        mode: p.shader_mode,
+                        mode: shader_mode,
                         rotation: u32::from(panes[i].rotation & 3),
                     };
-                    (g.f.bind_sets)(cmd, 0, g.pipeline_layout, 0, 1, &p.set, 0, 0);
+                    (g.f.bind_sets)(cmd, 0, g.pipeline_layout, 0, 1, &desc_set, 0, 0);
                     (g.f.push)(cmd, g.pipeline_layout, 0x1 | 0x10, 0, std::mem::size_of::<Push>() as u32, &push);
                     (g.f.draw)(cmd, 4, 1, 0, 0);
                 }
@@ -1716,7 +2345,7 @@ impl Blitter {
             let to_final = bar(target, COLOR_ATTACHMENT, final_layout, 0x100, dst_acc);
             (self.fx.barrier)(cmd, 0x400, dst_stage, 0, 0, 0, 0, 0, 1, &to_final);
         }
-        Some(drawn)
+        Some(drawn.into_iter().map(|(i, _)| i).collect())
     }
 
     /// Fallback `vkCmdBlitImage` / CPU path if a driver cannot render into the target image.
@@ -1886,6 +2515,31 @@ impl Blitter {
             (self.fx.end)(cmd);
             (self.fx.reset_fences)(self.dev, 1, &fence);
         }
+        #[cfg(unix)]
+        let si = {
+            self.wait_sems_scratch.clear();
+            self.wait_stages_scratch.clear();
+            if wait != 0 {
+                self.wait_sems_scratch.push(wait);
+                self.wait_stages_scratch.push(stage);
+            }
+            for (sem, st) in self.pending_wait_sems.drain(..) {
+                self.wait_sems_scratch.push(sem);
+                self.wait_stages_scratch.push(st);
+            }
+            SubmitInfo {
+                s_type: 4,
+                next: 0,
+                wait_count: self.wait_sems_scratch.len() as u32,
+                waits: if self.wait_sems_scratch.is_empty() { std::ptr::null() } else { self.wait_sems_scratch.as_ptr() },
+                stages: if self.wait_stages_scratch.is_empty() { std::ptr::null() } else { self.wait_stages_scratch.as_ptr() },
+                cmd_count: 1,
+                cmds: &cmd,
+                signal_count: u32::from(signal != 0),
+                signals: &signal,
+            }
+        };
+        #[cfg(not(unix))]
         let si = SubmitInfo {
             s_type: 4,
             next: 0,
@@ -1905,11 +2559,25 @@ impl Blitter {
 
     /// Pane `i`'s images go (its copy left, or it's shown another way).
     pub fn forget(&mut self, i: usize) {
-        if self.panes.get(i).is_some_and(Option::is_some) {
+        let has_px = self.panes.get(i).is_some_and(Option::is_some);
+        #[cfg(unix)]
+        let has_dma = self.dmabuf_panes.get(i).is_some_and(Option::is_some);
+        #[cfg(not(unix))]
+        let has_dma = false;
+        if has_px || has_dma {
             self.wait();
             if let Some(p) = self.panes.get_mut(i).and_then(Option::take) {
                 self.drop_pane(p);
             }
+            #[cfg(unix)]
+            if let Some(dp) = self.dmabuf_panes.get_mut(i).and_then(Option::take) {
+                dp.receiver.set_imported(false);
+                self.drop_dmabuf_pane(dp);
+            }
+        }
+        #[cfg(unix)]
+        if let Some(f) = self.dmabuf_failed.get_mut(i) {
+            *f = None;
         }
     }
 
@@ -1937,6 +2605,17 @@ impl Drop for Blitter {
         }
         for p in std::mem::take(&mut self.panes).into_iter().flatten() {
             self.drop_pane(p);
+        }
+        #[cfg(unix)]
+        {
+            for dp in std::mem::take(&mut self.dmabuf_panes).into_iter().flatten() {
+                dp.receiver.set_imported(false);
+                self.drop_dmabuf_pane(dp);
+            }
+            self.pending_wait_sems.clear();
+            for s in 0..FRAMES {
+                self.finish_slot_dmabuf(s);
+            }
         }
         if let Some(g) = self.gfx.take() {
             g.destroy(self.dev, Some(&self.fx));
@@ -2088,9 +2767,9 @@ mod tests {
         let (w, h) = (64u32, 32u32);
         let (target, target_mem) = b.image(w, h, 0x1 | 0x2).expect("a target");
         let panes = [
-            BlitPane { dest: PaneRect { x: 0, y: 0, width: 32, height: 32 }, uv: [0.0, 0.0, 1.0, 1.0], z: 0, rotation: 0, sharpen: true, frames: Some(red.clone()), take: Some((2, 7)) },
-            BlitPane { dest: PaneRect { x: 40, y: 8, width: 16, height: 16 }, uv: [0.0, 0.0, 1.0, 1.0], z: 1, rotation: 0, sharpen: true, frames: Some(hdr.clone()), take: Some((2, 1)) },
-            BlitPane { dest: PaneRect { x: 0, y: 0, width: 0, height: 0 }, uv: [0.0, 0.0, 1.0, 1.0], z: 0, rotation: 0, sharpen: false, frames: None, take: None },
+            BlitPane { dest: PaneRect { x: 0, y: 0, width: 32, height: 32 }, uv: [0.0, 0.0, 1.0, 1.0], z: 0, rotation: 0, sharpen: true, frames: Some(red.clone()), take: Some((2, 7)), #[cfg(unix)] dmabuf: None },
+            BlitPane { dest: PaneRect { x: 40, y: 8, width: 16, height: 16 }, uv: [0.0, 0.0, 1.0, 1.0], z: 1, rotation: 0, sharpen: true, frames: Some(hdr.clone()), take: Some((2, 1)), #[cfg(unix)] dmabuf: None },
+            BlitPane { dest: PaneRect { x: 0, y: 0, width: 0, height: 0 }, uv: [0.0, 0.0, 1.0, 1.0], z: 0, rotation: 0, sharpen: false, frames: None, take: None, #[cfg(unix)] dmabuf: None },
         ];
         b.wait_slot();
         assert_eq!(b.record(target, (w, h), UNDEFINED, TRANSFER_SRC, &panes), vec![0, 1]);
@@ -2176,6 +2855,8 @@ mod tests {
             sharpen: false,
             frames: Some(quad.clone()),
             take: Some((1, 1)),
+            #[cfg(unix)]
+            dmabuf: None,
         }];
         b.wait_slot();
         assert_eq!(b.record_with_overlay_fmt(target, (w, h), B8G8R8A8_UNORM, true, UNDEFINED, TRANSFER_SRC, &panes, Some(&ov), 1), vec![0]);
@@ -2231,8 +2912,8 @@ mod tests {
 
         let make_panes = |seq: u32| {
             [
-                BlitPane { dest: PaneRect { x: 0, y: 0, width: 640, height: 800 }, uv: [0.0, 0.0, 1.0, 1.0], z: 0, rotation: 0, sharpen: true, frames: Some(p1.clone()), take: Some((2, seq)) },
-                BlitPane { dest: PaneRect { x: 640, y: 0, width: 640, height: 800 }, uv: [0.0, 0.0, 1.0, 1.0], z: 0, rotation: 0, sharpen: true, frames: Some(p2.clone()), take: Some((2, seq)) },
+                BlitPane { dest: PaneRect { x: 0, y: 0, width: 640, height: 800 }, uv: [0.0, 0.0, 1.0, 1.0], z: 0, rotation: 0, sharpen: true, frames: Some(p1.clone()), take: Some((2, seq)), #[cfg(unix)] dmabuf: None },
+                BlitPane { dest: PaneRect { x: 640, y: 0, width: 640, height: 800 }, uv: [0.0, 0.0, 1.0, 1.0], z: 0, rotation: 0, sharpen: true, frames: Some(p2.clone()), take: Some((2, seq)), #[cfg(unix)] dmabuf: None },
             ]
         };
 
