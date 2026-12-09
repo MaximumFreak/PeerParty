@@ -252,7 +252,8 @@ mod imp {
     use std::os::fd::AsRawFd;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
+    use peerparty_core::sync::Mutex;
 
     use super::{
         DECK_HID_INTERFACE, DeckInputBlender, HIDRAW_PATH_PREFIX, REPORT_LEN, STEAM_DECK_PID, VALVE_VID,
@@ -273,7 +274,7 @@ mod imp {
     /// True when the direct Steam Deck `hidraw` reader is alive and does not yet have a
     /// Steam Input `28de:11ff` companion attached for custom mappings and rumble.
     pub fn needs_steam_companion() -> bool {
-        let guard = DECK_BRIDGE.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = DECK_BRIDGE.lock();
         guard
             .as_ref()
             .is_some_and(|b| b.alive.load(Ordering::Acquire) && b.steam_vpad_path.is_none())
@@ -284,7 +285,7 @@ mod imp {
     pub fn claim_steam_companion(
         vpad_path: &str,
     ) -> Option<(Arc<Mutex<DeckInputBlender>>, Arc<Mutex<State>>, Arc<AtomicBool>)> {
-        let mut guard = DECK_BRIDGE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = DECK_BRIDGE.lock();
         let b = guard.as_mut()?;
         if !b.alive.load(Ordering::Acquire) || b.steam_vpad_path.is_some() {
             return None;
@@ -296,13 +297,13 @@ mod imp {
     /// Releases the Steam Input companion slot when its evdev reader exits and reverts the
     /// Deck controller immediately to `hidraw`.
     pub fn release_steam_companion(vpad_path: &str) {
-        let mut guard = DECK_BRIDGE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = DECK_BRIDGE.lock();
         if let Some(b) = guard.as_mut()
             && b.steam_vpad_path.as_deref() == Some(vpad_path)
         {
             b.steam_vpad_path = None;
-            let s = b.blender.lock().unwrap_or_else(|e| e.into_inner()).on_steam_disconnected();
-            *b.state.lock().unwrap_or_else(|e| e.into_inner()) = s;
+            let s = b.blender.lock().on_steam_disconnected();
+            *b.state.lock() = s;
         }
     }
 
@@ -453,7 +454,7 @@ mod imp {
             return;
         }
         {
-            let guard = list.lock().unwrap();
+            let guard = list.lock();
             if guard
                 .iter()
                 .any(|h| h.alive.load(Ordering::Acquire) && h.path.starts_with(HIDRAW_PATH_PREFIX))
@@ -530,7 +531,7 @@ mod imp {
         let blender = Arc::new(Mutex::new(DeckInputBlender::default()));
         let inst_key = fnv1a64(hid_path.as_bytes());
         {
-            let mut bridge = DECK_BRIDGE.lock().unwrap_or_else(|e| e.into_inner());
+            let mut bridge = DECK_BRIDGE.lock();
             *bridge = Some(DeckBridge {
                 blender: blender.clone(),
                 state: state.clone(),
@@ -539,7 +540,7 @@ mod imp {
             });
         }
         {
-            let mut guard = list.lock().unwrap();
+            let mut guard = list.lock();
             // Evict any silent kernel hid-steam evdev 28de:1205 entry so the Deck's built-in
             // controls never appear twice in the device list.
             guard.retain(|h| {
@@ -590,9 +591,8 @@ mod imp {
                     let steam_overlay = crate::host::x11::gamescope_steam_overlay_active();
                     let out = blender
                         .lock()
-                        .unwrap_or_else(|e| e.into_inner())
                         .on_hidraw_with_overlay(s, std::time::Instant::now(), steam_overlay);
-                    *state.lock().unwrap() = out;
+                    *state.lock() = out;
                 }
             }
             reader_alive.store(false, Ordering::Release);

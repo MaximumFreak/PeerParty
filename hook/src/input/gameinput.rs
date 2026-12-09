@@ -19,7 +19,8 @@
 //! Nothing here calls into GameInput from a load notification: `GameInputCreate` and
 //! `GameInputInitialize` are hooked by export, and the objects they return give the rest.
 
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::Arc;
+use peerparty_core::sync::{Condvar, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use peerparty_protocol::input_shm::{InputSnapshot, VirtualPad};
@@ -284,7 +285,7 @@ fn versions() -> Vec<Found> {
 /// Calls the real `GameInputCreate` at `addr` (through its hook's original once hooked:
 /// the hook would hook the object it makes, which `versions` does itself).
 fn call_create(addr: usize, out: &mut usize) -> i32 {
-    let i = CREATE.addrs.lock().unwrap_or_else(|e| e.into_inner()).iter().position(|a| *a == addr);
+    let i = CREATE.addrs.lock().iter().position(|a| *a == addr);
     match i.and_then(|i| CREATE.hooks[i].get()) {
         Some(h) => unsafe { h.call(out) },
         None => unsafe { std::mem::transmute::<usize, Create>(addr)(out) },
@@ -292,7 +293,7 @@ fn call_create(addr: usize, out: &mut usize) -> i32 {
 }
 
 fn call_initialize(addr: usize, iid: &[u8; 16], out: &mut usize) -> i32 {
-    let i = INITIALIZE.addrs.lock().unwrap_or_else(|e| e.into_inner()).iter().position(|a| *a == addr);
+    let i = INITIALIZE.addrs.lock().iter().position(|a| *a == addr);
     match i.and_then(|i| INITIALIZE.hooks[i].get()) {
         Some(h) => unsafe { h.call(iid, out) },
         None => unsafe { std::mem::transmute::<usize, Initialize>(addr)(iid, out) },
@@ -302,7 +303,7 @@ fn call_initialize(addr: usize, iid: &[u8; 16], out: &mut usize) -> i32 {
 /// Calls the real `IGameInput::GetCurrentReading` on `gi` (bypassing our detour).
 fn call_current(gi: usize, kind: u32, device: usize, out: &mut usize) -> i32 {
     let addr = unsafe { *(*(gi as *const *const usize)).add(4) };
-    let i = CURRENT.addrs.lock().unwrap_or_else(|e| e.into_inner()).iter().position(|a| *a == addr);
+    let i = CURRENT.addrs.lock().iter().position(|a| *a == addr);
     match i.and_then(|i| CURRENT.hooks[i].get()) {
         Some(h) => unsafe { h.call(gi, kind, device, out) },
         None => unsafe { std::mem::transmute::<usize, Current>(addr)(gi, kind, device, out) },
@@ -338,7 +339,7 @@ fn hook_found(found: &[Found]) -> usize {
     let mut n = 0;
     for f in found {
         if matches!(f.api, Api::V0 | Api::V1To3) {
-            let mut prev = PREV_VTABLES.lock().unwrap_or_else(|e| e.into_inner());
+            let mut prev = PREV_VTABLES.lock();
             if !prev.contains(&(f.vt as usize)) {
                 prev.push(f.vt as usize);
             }
@@ -382,7 +383,7 @@ unsafe fn add_ref(obj: usize) {
 }
 
 pub fn hidden() {
-    let held: Vec<(u32, usize, usize)> = HELD.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
+    let held: Vec<(u32, usize, usize)> = HELD.lock().drain(..).collect();
     for (_, _, r) in held {
         unsafe { release(r) };
     }
@@ -390,10 +391,10 @@ pub fn hidden() {
 
 /// Controllers changed: the copy's own device is learnt again.
 pub(super) fn devices_changed() {
-    *OWN.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    OWN_EXTRA.lock().unwrap_or_else(|e| e.into_inner()).1.clear();
-    if !DEVICE_RELAYS.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
-        && !SEEN_DEVICES.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    *OWN.lock() = None;
+    OWN_EXTRA.lock().1.clear();
+    if !DEVICE_RELAYS.lock().is_empty()
+        && !SEEN_DEVICES.lock().is_empty()
     {
         wake_probe();
     }
@@ -531,7 +532,7 @@ fn gamepad_matches(want: &GamepadState, got: &GamepadState) -> bool {
 
 fn own_for_seat() -> Option<usize> {
     let stamp = super::seat_stamp();
-    OWN.lock().unwrap_or_else(|e| e.into_inner()).and_then(|(s, d, _)| (s == stamp).then_some(d))
+    OWN.lock().and_then(|(s, d, _)| (s == stamp).then_some(d))
 }
 
 /// Learns `dev` as this copy's controller for the current seat (unless another device was
@@ -539,7 +540,7 @@ fn own_for_seat() -> Option<usize> {
 fn learn_own(dev: usize, how: &str) -> bool {
     let stamp = super::seat_stamp();
     let learned = {
-        let mut own = OWN.lock().unwrap_or_else(|e| e.into_inner());
+        let mut own = OWN.lock();
         if let Some((s, d, _)) = *own
             && s == stamp
         {
@@ -560,7 +561,7 @@ fn learn_own(dev: usize, how: &str) -> bool {
 /// `OWN_DISAGREES` consecutive mismatches so a coincidence self-corrects.
 fn verify_own(dev: usize, want: &GamepadState, got: &GamepadState) -> bool {
     let stamp = super::seat_stamp();
-    let mut own = OWN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut own = OWN.lock();
     let Some((s, d, ref mut disagrees)) = *own else { return false };
     if s != stamp || d != dev {
         return false;
@@ -609,7 +610,7 @@ fn own_reading(reading: usize, snap: &InputSnapshot) -> bool {
     // Additional ports `1..count`: match already-learned extra devices or learn a free port.
     let stamp = super::seat_stamp();
     let got = gamepad_state(reading);
-    let mut extra = OWN_EXTRA.lock().unwrap_or_else(|e| e.into_inner());
+    let mut extra = OWN_EXTRA.lock();
     if extra.0 != stamp {
         extra.0 = stamp;
         extra.1.clear();
@@ -655,7 +656,7 @@ fn is_own_device(dev_id: usize) -> bool {
         return true;
     }
     let stamp = super::seat_stamp();
-    let extra = OWN_EXTRA.lock().unwrap_or_else(|e| e.into_inner());
+    let extra = OWN_EXTRA.lock();
     extra.0 == stamp && extra.1.iter().any(|(_, d, _)| *d == dev_id)
 }
 
@@ -669,7 +670,7 @@ fn all_own_known(snap: &InputSnapshot) -> bool {
         return true;
     }
     let stamp = super::seat_stamp();
-    let extra = OWN_EXTRA.lock().unwrap_or_else(|e| e.into_inner());
+    let extra = OWN_EXTRA.lock();
     extra.0 == stamp && extra.1.len() + 1 >= count
 }
 
@@ -680,7 +681,7 @@ fn own_known() -> bool {
 
 fn has_previous(this: usize) -> bool {
     let vt = unsafe { *(this as *const usize) };
-    PREV_VTABLES.lock().unwrap_or_else(|e| e.into_inner()).contains(&vt)
+    PREV_VTABLES.lock().contains(&vt)
 }
 
 /// How far back or on a split-screen copy looks for its own device's reading.
@@ -708,7 +709,7 @@ fn current(i: usize, this: usize, kind: u32, device: usize, out: *mut usize) -> 
     // The held reading: AddRef'd under the lock (another thread's `hidden` may let it
     // go), the real call made outside it.
     {
-        let held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+        let held = HELD.lock();
         if let Some(&(_, _, r)) = held.iter().find(|(k, d, _)| *k == kind && *d == device) {
             unsafe { add_ref(r) };
             unsafe { *out = r };
@@ -718,7 +719,7 @@ fn current(i: usize, this: usize, kind: u32, device: usize, out: *mut usize) -> 
     let hr = unsafe { h.call(this, kind, device, out) };
     if hr >= 0 && unsafe { *out } != 0 {
         let r = unsafe { *out };
-        let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+        let mut held = HELD.lock();
         if !held.iter().any(|(k, d, _)| *k == kind && *d == device) {
             unsafe { add_ref(r) };
             held.push((kind, device, r));
@@ -890,7 +891,7 @@ struct DeviceRelay {
 
 impl Drop for DeviceRelay {
     fn drop(&mut self) {
-        let announced: Vec<(usize, usize, u32)> = self.announced.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
+        let announced: Vec<(usize, usize, u32)> = self.announced.lock().drain(..).collect();
         for (_, dev, _) in announced {
             if dev != 0 {
                 unsafe { release(dev) };
@@ -906,7 +907,7 @@ struct InFlight<'a>(&'a DeviceRelay);
 
 impl<'a> InFlight<'a> {
     fn enter(r: &'a DeviceRelay) -> Self {
-        let mut g = r.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = r.in_flight.lock();
         g.push(std::thread::current().id());
         InFlight(r)
     }
@@ -915,7 +916,7 @@ impl<'a> InFlight<'a> {
 impl Drop for InFlight<'_> {
     fn drop(&mut self) {
         let me = std::thread::current().id();
-        let mut g = self.0.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.0.in_flight.lock();
         if let Some(pos) = g.iter().rposition(|id| *id == me) {
             g.swap_remove(pos);
         }
@@ -926,14 +927,14 @@ impl Drop for InFlight<'_> {
 impl DeviceRelay {
     fn wait_idle(&self) {
         let me = std::thread::current().id();
-        let mut g = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.in_flight.lock();
         while g.iter().any(|id| *id != me) {
-            g = self.in_flight_cv.wait(g).unwrap_or_else(|e| e.into_inner());
+            g = self.in_flight_cv.wait(g);
         }
     }
 
     fn record_announced(&self, dev_id: usize, device: usize, status: u32) {
-        let mut ann = self.announced.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ann = self.announced.lock();
         if let Some(entry) = ann.iter_mut().find(|(id, _, _)| *id == dev_id) {
             entry.2 = status;
         } else {
@@ -943,7 +944,7 @@ impl DeviceRelay {
     }
 
     fn take_announced(&self, dev_id: usize) -> Option<(usize, u32)> {
-        let mut ann = self.announced.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ann = self.announced.lock();
         ann.iter().position(|(id, _, _)| *id == dev_id).map(|k| {
             let (_, dev, st) = ann.swap_remove(k);
             (dev, st)
@@ -954,7 +955,7 @@ impl DeviceRelay {
 fn note_seen_device(dev_id: usize, device: usize, timestamp: u64, status: u32) {
     let mut old_ref = 0usize;
     {
-        let mut seen = SEEN_DEVICES.lock().unwrap_or_else(|e| e.into_inner());
+        let mut seen = SEEN_DEVICES.lock();
         if status & DEVICE_CONNECTED != 0 {
             if let Some(s) = seen.iter_mut().find(|s| s.id == dev_id) {
                 s.timestamp = timestamp;
@@ -1025,7 +1026,7 @@ unsafe extern "system" fn device_relay(token: u64, relay_ptr: usize, device: usi
 /// `own_id` is learnt (or after a seat swap).
 fn replay_device_callbacks(own_id: usize) {
     let own_seen = {
-        let seen = SEEN_DEVICES.lock().unwrap_or_else(|e| e.into_inner());
+        let seen = SEEN_DEVICES.lock();
         seen.iter().find(|s| s.id == own_id).map(|s| {
             unsafe { add_ref(s.device) };
             (s.device, s.timestamp, s.status)
@@ -1033,7 +1034,6 @@ fn replay_device_callbacks(own_id: usize) {
     };
     let relays: Vec<Arc<DeviceRelay>> = DEVICE_RELAYS
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
         .iter()
         .map(|(_, a)| a.clone())
         .collect();
@@ -1049,7 +1049,7 @@ fn replay_device_callbacks(own_id: usize) {
         let f: DeviceCallback = unsafe { std::mem::transmute(r.callback) };
         // Disconnect any previously announced controller that is no longer this copy's own.
         let stale: Vec<(usize, usize, u32)> = {
-            let mut ann = r.announced.lock().unwrap_or_else(|e| e.into_inner());
+            let mut ann = r.announced.lock();
             let mut out = Vec::new();
             let mut k = 0;
             while k < ann.len() {
@@ -1070,7 +1070,7 @@ fn replay_device_callbacks(own_id: usize) {
         }
         // Announce this copy's own controller if it is connected and not yet announced.
         if let Some((own_dev, ts, status)) = own_seen {
-            let already = r.announced.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(id, _, _)| *id == own_id);
+            let already = r.announced.lock().iter().any(|(id, _, _)| *id == own_id);
             if !already && !r.stopped.load(Ordering::Acquire) {
                 r.record_announced(own_id, own_dev, status);
                 log!("input: GameInput controller {own_id:#x} announced to device callback (token {token:#x})");
@@ -1088,7 +1088,7 @@ fn wake_probe() {
         let _ = std::thread::Builder::new().name("peerparty-gi-probe".into()).spawn(probe_loop);
     }
     let (lock, cv) = &PROBE_WAKE;
-    let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let mut g = lock.lock();
     *g = g.wrapping_add(1);
     cv.notify_all();
 }
@@ -1104,11 +1104,11 @@ fn probe_loop() {
             _ => None,
         };
         let should_poll = snap.as_ref().is_some_and(|s| !all_own_known(s))
-            && !DEVICE_RELAYS.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
-            && !SEEN_DEVICES.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+            && !DEVICE_RELAYS.lock().is_empty()
+            && !SEEN_DEVICES.lock().is_empty();
         if !should_poll {
-            let g = lock.lock().unwrap_or_else(|e| e.into_inner());
-            drop(cv.wait(g).unwrap_or_else(|e| e.into_inner()));
+            let g = lock.lock();
+            drop(cv.wait(g));
             continue;
         }
         if let Some(snap) = snap {
@@ -1123,7 +1123,7 @@ fn probe_loop() {
             }
             if count > 1 {
                 let learned_ports: Vec<usize> = {
-                    let extra = OWN_EXTRA.lock().unwrap_or_else(|e| e.into_inner());
+                    let extra = OWN_EXTRA.lock();
                     if extra.0 == stamp {
                         extra.1.iter().map(|(p, _, _)| *p).collect()
                     } else {
@@ -1145,7 +1145,6 @@ fn probe_loop() {
             if !wanted.is_empty() {
                 let relay = DEVICE_RELAYS
                     .lock()
-                    .unwrap_or_else(|e| e.into_inner())
                     .iter()
                     .find(|(_, a)| !a.stopped.load(Ordering::Acquire) && a.gi != 0)
                     .map(|(_, a)| a.clone());
@@ -1153,7 +1152,7 @@ fn probe_loop() {
                     let _guard = InFlight::enter(&r);
                     if !r.stopped.load(Ordering::Acquire) {
                         let devs: Vec<(usize, usize)> = {
-                            let seen = SEEN_DEVICES.lock().unwrap_or_else(|e| e.into_inner());
+                            let seen = SEEN_DEVICES.lock();
                             seen.iter()
                                 .filter(|s| !is_own_device(s.id))
                                 .map(|s| {
@@ -1190,7 +1189,7 @@ fn probe_loop() {
                                     learn_own(dev_id, how);
                                 } else if super::seat_stamp() == stamp {
                                     let added = {
-                                        let mut extra = OWN_EXTRA.lock().unwrap_or_else(|e| e.into_inner());
+                                        let mut extra = OWN_EXTRA.lock();
                                         if extra.0 != stamp {
                                             extra.0 = stamp;
                                             extra.1.clear();
@@ -1214,8 +1213,8 @@ fn probe_loop() {
                 }
             }
         }
-        let g = lock.lock().unwrap_or_else(|e| e.into_inner());
-        drop(cv.wait_timeout(g, std::time::Duration::from_millis(25)).unwrap_or_else(|e| e.into_inner()));
+        let g = lock.lock();
+        drop(cv.wait_timeout(g, std::time::Duration::from_millis(25)));
     }
 }
 
@@ -1225,7 +1224,7 @@ fn registered(token: *mut u64, relay: usize) {
     if token.is_null() {
         return;
     }
-    let mut relays = RELAYS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut relays = RELAYS.lock();
     if relays.len() < 256 {
         relays.push((unsafe { *token }, relay));
     }
@@ -1300,14 +1299,14 @@ fn register_device(i: usize, this: usize, device: usize, kind: u32, status_filte
     });
     let raw = Arc::into_raw(arc.clone()) as usize;
     {
-        let mut relays = DEVICE_RELAYS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut relays = DEVICE_RELAYS.lock();
         if relays.len() < 256 {
             relays.push((raw, arc.clone()));
         }
     }
     let hr = unsafe { h.call(this, device, kind, status_filter, enum_kind, raw, device_relay as DeviceCallback as usize, token) };
     if hr < 0 {
-        let mut relays = DEVICE_RELAYS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut relays = DEVICE_RELAYS.lock();
         if let Some(k) = relays.iter().position(|(p, _)| *p == raw) {
             relays.swap_remove(k);
         }
@@ -1333,7 +1332,7 @@ fn stop_device_relay(token: u64) {
     if token == 0 {
         return;
     }
-    let relays = DEVICE_RELAYS.lock().unwrap_or_else(|e| e.into_inner());
+    let relays = DEVICE_RELAYS.lock();
     for (_, arc) in relays.iter() {
         if arc.token.load(Ordering::Acquire) == token {
             arc.stopped.store(true, Ordering::Release);
@@ -1371,14 +1370,14 @@ fn unregistered(token: u64, gone: bool) {
         return;
     }
     let relay = {
-        let mut relays = RELAYS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut relays = RELAYS.lock();
         relays.iter().position(|(t, _)| *t == token).map(|k| relays.swap_remove(k).1)
     };
     if let Some(r) = relay {
         drop(unsafe { Box::from_raw(r as *mut Relay) });
     }
     let dev_relay = {
-        let mut relays = DEVICE_RELAYS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut relays = DEVICE_RELAYS.lock();
         relays.iter().position(|(_, a)| a.token.load(Ordering::Acquire) == token).map(|k| relays.swap_remove(k))
     };
     if let Some((raw, arc)) = dev_relay {
@@ -1435,7 +1434,7 @@ mod tests {
     #[test]
     fn relays_count_what_reaches_the_game() {
         let _turn = crate::overlay::test_turn();
-        let _turn = super::super::tests::GAMEINPUT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = super::super::tests::GAMEINPUT_TESTS.lock();
         unsafe extern "system" fn game(_: u64, _: usize, _: usize) {}
         unsafe extern "system" fn game_v0(_: u64, _: usize, _: usize, _: bool) {}
         let kb = relay_for(game as Callback as usize, 0, KEYBOARD);
@@ -1467,7 +1466,7 @@ mod tests {
     #[test]
     fn a_reading_polled_again_counts_once() {
         let _turn = crate::overlay::test_turn();
-        let _turn = super::super::tests::GAMEINPUT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = super::super::tests::GAMEINPUT_TESTS.lock();
         take_reached();
         crate::overlay::set_visible_for_test(true);
         for r in [0x1000, 0x1000, 0x1000, 0x2000] {
@@ -1566,7 +1565,7 @@ mod tests {
     #[test]
     fn device_relay_filters_and_replays_own_controller_only() {
         let _turn = crate::overlay::test_turn();
-        let _turn = super::super::tests::GAMEINPUT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = super::super::tests::GAMEINPUT_TESTS.lock();
         let pad_a = make_fake_device(GAMEPAD);
         let pad_b = make_fake_device(GAMEPAD);
         let kb = make_fake_device(KEYBOARD);
@@ -1577,9 +1576,9 @@ mod tests {
         assert!(!device_is_controller(kb_ptr));
 
         static EVENTS: Mutex<Vec<(usize, u32, u32)>> = Mutex::new(Vec::new());
-        EVENTS.lock().unwrap().clear();
+        EVENTS.lock().clear();
         unsafe extern "system" fn on_device(_: u64, _: usize, dev: usize, _: u64, cur: u32, prev: u32) {
-            EVENTS.lock().unwrap().push((dev, cur, prev));
+            EVENTS.lock().push((dev, cur, prev));
         }
 
         let snap = InputSnapshot {
@@ -1587,9 +1586,9 @@ mod tests {
             pad: VirtualPad { connected: true, ..Default::default() },
             ..Default::default()
         };
-        *super::super::TEST_POLICY.lock().unwrap() = Some(Policy::Virtual(snap));
-        *OWN.lock().unwrap() = None;
-        SEEN_DEVICES.lock().unwrap().clear();
+        *super::super::TEST_POLICY.lock() = Some(Policy::Virtual(snap));
+        *OWN.lock() = None;
+        SEEN_DEVICES.lock().clear();
 
         let arc = Arc::new(DeviceRelay {
             gi: 0,
@@ -1604,23 +1603,23 @@ mod tests {
             announced: Mutex::new(Vec::new()),
         });
         let raw = Arc::into_raw(arc.clone()) as usize;
-        DEVICE_RELAYS.lock().unwrap().push((raw, arc.clone()));
+        DEVICE_RELAYS.lock().push((raw, arc.clone()));
 
         // Keyboard passes through immediately; both gamepads are held while OWN is unknown.
         unsafe { device_relay(0x99, raw, kb_ptr, 1, DEVICE_CONNECTED, 0) };
         unsafe { device_relay(0x99, raw, a_ptr, 2, DEVICE_CONNECTED, 0) };
         unsafe { device_relay(0x99, raw, b_ptr, 3, DEVICE_CONNECTED, 0) };
-        assert_eq!(*EVENTS.lock().unwrap(), vec![(kb_ptr, DEVICE_CONNECTED, 0)]);
+        assert_eq!(*EVENTS.lock(), vec![(kb_ptr, DEVICE_CONNECTED, 0)]);
 
         // Learning pad B as this copy's own announces B alone (never A).
         learn_own(b_ptr, "test");
-        assert_eq!(*EVENTS.lock().unwrap(), vec![(kb_ptr, DEVICE_CONNECTED, 0), (b_ptr, DEVICE_CONNECTED, 0)]);
+        assert_eq!(*EVENTS.lock(), vec![(kb_ptr, DEVICE_CONNECTED, 0), (b_ptr, DEVICE_CONNECTED, 0)]);
 
         // Seat swap: clearing OWN and learning pad A disconnects B and connects A.
         devices_changed();
         learn_own(a_ptr, "test swap");
         assert_eq!(
-            *EVENTS.lock().unwrap(),
+            *EVENTS.lock(),
             vec![
                 (kb_ptr, DEVICE_CONNECTED, 0),
                 (b_ptr, DEVICE_CONNECTED, 0),
@@ -1640,16 +1639,16 @@ mod tests {
 
         // Unregistering frees the relay cleanly and stops further replays.
         unregistered(0x99, true);
-        assert!(DEVICE_RELAYS.lock().unwrap().is_empty());
-        SEEN_DEVICES.lock().unwrap().drain(..).for_each(|s| unsafe { release(s.device) });
-        *OWN.lock().unwrap() = None;
-        *super::super::TEST_POLICY.lock().unwrap() = None;
+        assert!(DEVICE_RELAYS.lock().is_empty());
+        SEEN_DEVICES.lock().drain(..).for_each(|s| unsafe { release(s.device) });
+        *OWN.lock() = None;
+        *super::super::TEST_POLICY.lock() = None;
     }
 
     #[test]
     fn versions_and_callbacks() {
         let _turn = crate::overlay::test_turn();
-        let _turn = super::super::tests::GAMEINPUT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = super::super::tests::GAMEINPUT_TESTS.lock();
         for dll in ["GameInput.dll", "GameInputRedist.dll"] {
             let wide: Vec<u16> = dll.encode_utf16().chain(Some(0)).collect();
             unsafe { windows_sys::Win32::System::LibraryLoader::LoadLibraryW(wide.as_ptr()) };
@@ -1660,8 +1659,8 @@ mod tests {
             return;
         }
         hook_found(&found);
-        let hooked6 = |a: &Mutex<[usize; 6]>| a.lock().unwrap().iter().filter(|a| **a != 0).count();
-        let hooked8 = |a: &Mutex<[usize; 8]>| a.lock().unwrap().iter().filter(|a| **a != 0).count();
+        let hooked6 = |a: &Mutex<[usize; 6]>| a.lock().iter().filter(|a| **a != 0).count();
+        let hooked8 = |a: &Mutex<[usize; 8]>| a.lock().iter().filter(|a| **a != 0).count();
         if found.iter().any(|f| f.api != Api::V0) {
             assert!(hooked6(&REGISTER.addrs) > 0, "v1+ RegisterReadingCallback hooked");
         }
@@ -1699,17 +1698,17 @@ mod tests {
                 let hr = unsafe { reg(gi, 0, 0x10, 0x1234, game as Callback as usize, &mut token) };
                 eprintln!("RegisterReadingCallback: {hr:#x}, token {token:#x}");
                 assert!(hr >= 0 && token != 0);
-                assert!(RELAYS.lock().unwrap().iter().any(|(t, _)| *t == token), "its relay kept by its token");
+                assert!(RELAYS.lock().iter().any(|(t, _)| *t == token), "its relay kept by its token");
                 assert!(unsafe { unreg(gi, token) });
-                assert!(!RELAYS.lock().unwrap().iter().any(|(t, _)| *t == token), "freed once unregistered");
+                assert!(!RELAYS.lock().iter().any(|(t, _)| *t == token), "freed once unregistered");
 
                 unsafe extern "system" fn dev_cb(_: u64, _: usize, _: usize, _: u64, _: u32, _: u32) {}
                 let mut dtoken = 0u64;
                 let hr = unsafe { reg_dev(gi, 0, GAMEPAD, DEVICE_CONNECTED, 0, 0, dev_cb as DeviceCallback as usize, &mut dtoken) };
                 assert!(hr >= 0 && dtoken != 0, "RegisterDeviceCallback works through hook: {hr:#x}");
-                assert!(DEVICE_RELAYS.lock().unwrap().iter().any(|(_, a)| a.token.load(Ordering::Acquire) == dtoken));
+                assert!(DEVICE_RELAYS.lock().iter().any(|(_, a)| a.token.load(Ordering::Acquire) == dtoken));
                 assert!(unsafe { unreg(gi, dtoken) });
-                assert!(!DEVICE_RELAYS.lock().unwrap().iter().any(|(_, a)| a.token.load(Ordering::Acquire) == dtoken));
+                assert!(!DEVICE_RELAYS.lock().iter().any(|(_, a)| a.token.load(Ordering::Acquire) == dtoken));
                 assert!(has_previous(gi), "v1..v3 recorded in PREV_VTABLES for GetPreviousReading");
                 unsafe { release(gi) };
             }
@@ -1721,7 +1720,7 @@ mod tests {
     #[test]
     fn readings_say_their_device() {
         let _turn = crate::overlay::test_turn();
-        let _turn = super::super::tests::GAMEINPUT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = super::super::tests::GAMEINPUT_TESTS.lock();
         for dll in ["GameInput.dll", "GameInputRedist.dll"] {
             let wide: Vec<u16> = dll.encode_utf16().chain(Some(0)).collect();
             unsafe { windows_sys::Win32::System::LibraryLoader::LoadLibraryW(wide.as_ptr()) };
@@ -1762,6 +1761,6 @@ mod tests {
 /// How many `GetCurrentReading` and `GetNextReading` methods are hooked.
 #[cfg(test)]
 pub(super) fn reads_hooked() -> usize {
-    let n = |a: &Mutex<[usize; 8]>| a.lock().unwrap().iter().filter(|a| **a != 0 && **a != usize::MAX).count();
+    let n = |a: &Mutex<[usize; 8]>| a.lock().iter().filter(|a| **a != 0 && **a != usize::MAX).count();
     n(&CURRENT.addrs) + n(&NEXT.addrs)
 }

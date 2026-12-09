@@ -337,7 +337,7 @@ pub(crate) fn search(lan: &Lan, query: Query, deadline: Instant) -> Vec<Lobby> {
         if left.is_zero() {
             return Vec::new();
         }
-        w = cv.wait_timeout(w, left).unwrap().0;
+        w = cv.wait_timeout(w, left).0;
     }
 }
 
@@ -354,7 +354,7 @@ pub(super) fn wait_join(lan: &Lan, lobby: &str, deadline: Instant) -> JoinResult
         if left.is_zero() {
             return JoinResult::TimedOut;
         }
-        w = cv.wait_timeout(w, left).unwrap().0;
+        w = cv.wait_timeout(w, left).0;
     }
 }
 

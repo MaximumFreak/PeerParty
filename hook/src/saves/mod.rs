@@ -70,7 +70,8 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
+use peerparty_core::sync::Mutex;
 
 use crate::log;
 use crate::sys::read;

@@ -17,7 +17,7 @@
 //! name) and restored once the viewport updates or times out.
 
 use std::ffi::{CStr, c_char};
-use std::sync::Mutex;
+use peerparty_core::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 

@@ -46,7 +46,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{LazyLock, OnceLock};
+use peerparty_core::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::log;

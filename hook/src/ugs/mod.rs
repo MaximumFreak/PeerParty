@@ -40,7 +40,8 @@ pub mod lobby;
 pub mod relay;
 pub mod wire;
 
-use std::sync::{Condvar, LazyLock, Mutex, OnceLock};
+use std::sync::{LazyLock, OnceLock};
+use peerparty_core::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use peerparty_core::{Event, JoinResult, Lobby, PeerId};
@@ -223,12 +224,12 @@ pub fn start_pump() {
                 match ev {
                     Event::SearchDone { search, results } => {
                         let (m, cv) = &*WAITS;
-                        m.lock().unwrap().searches.insert(search, results);
+                        m.lock().searches.insert(search, results);
                         cv.notify_all();
                     }
                     Event::JoinDone { lobby, result } => {
                         let (m, cv) = &*WAITS;
-                        m.lock().unwrap().joins.insert(lobby.clone(), result);
+                        m.lock().joins.insert(lobby.clone(), result);
                         cv.notify_all();
                         touched.push(lobby);
                     }
@@ -270,7 +271,7 @@ pub fn search(query: peerparty_core::Query, wait: Duration) -> Vec<Lobby> {
     let id = lan.search(query);
     let (m, cv) = &*WAITS;
     let deadline = Instant::now() + wait;
-    let mut w = m.lock().unwrap();
+    let mut w = m.lock();
     loop {
         if let Some(r) = w.searches.remove(&id) {
             return r;
@@ -280,7 +281,7 @@ pub fn search(query: peerparty_core::Query, wait: Duration) -> Vec<Lobby> {
             log!("ugs: LAN search timed out");
             return Vec::new();
         }
-        w = cv.wait_timeout(w, left).unwrap().0;
+        w = cv.wait_timeout(w, left).0;
     }
 }
 
@@ -288,7 +289,7 @@ pub fn search(query: peerparty_core::Query, wait: Duration) -> Vec<Lobby> {
 pub fn wait_join(lobby: &str, wait: Duration) -> JoinResult {
     let (m, cv) = &*WAITS;
     let deadline = Instant::now() + wait;
-    let mut w = m.lock().unwrap();
+    let mut w = m.lock();
     loop {
         if let Some(r) = w.joins.remove(lobby) {
             return r;
@@ -297,7 +298,7 @@ pub fn wait_join(lobby: &str, wait: Duration) -> JoinResult {
         if left.is_zero() {
             return JoinResult::TimedOut;
         }
-        w = cv.wait_timeout(w, left).unwrap().0;
+        w = cv.wait_timeout(w, left).0;
     }
 }
 

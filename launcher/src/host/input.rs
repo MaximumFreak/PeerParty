@@ -22,7 +22,7 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use peerparty_core::sync::Mutex;
 
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -163,7 +163,7 @@ pub fn set_local_fallback_monitor(mon: Option<usize>) {
         LOCAL_BUTTONS[0].store(false, Ordering::Relaxed);
         LOCAL_BUTTONS[1].store(false, Ordering::Relaxed);
         if next == usize::MAX {
-            QUEUE.lock().unwrap().clear();
+            QUEUE.lock().clear();
         }
     }
 }
@@ -256,7 +256,7 @@ pub fn capture(on: bool) {
         unsafe { PostThreadMessageW(t, if on { INSTALL } else { REMOVE }, 0, 0) };
     }
     if !on {
-        QUEUE.lock().unwrap().clear();
+        QUEUE.lock().clear();
     }
 }
 
@@ -267,7 +267,7 @@ pub fn watch_hotkeys(vks: &[u32]) {
     // Skip the 256-atomic write pass when the watched VK set hasn't changed since last tick.
     static LAST_VKS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
     let changed = {
-        let mut last = LAST_VKS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut last = LAST_VKS.lock();
         if last.as_slice() == vks {
             false
         } else {
@@ -309,7 +309,7 @@ fn watching() -> bool {
 /// Input taken since the last call, oldest first.
 pub fn take() -> Vec<Input> {
     WOKEN.store(false, Ordering::Relaxed);
-    QUEUE.lock().unwrap().drain(..).collect()
+    QUEUE.lock().drain(..).collect()
 }
 
 /// Whether input is waiting to be taken.
@@ -318,7 +318,7 @@ pub fn pending() -> bool {
 }
 
 fn push(i: Input) {
-    let mut q = QUEUE.lock().unwrap();
+    let mut q = QUEUE.lock();
     if q.len() < 4096 {
         q.push_back(i);
     }
@@ -530,7 +530,7 @@ mod tests {
     #[test]
     fn global_esc_down_is_disabled_during_local_fallback_monitor() {
         let _guard = InputGuard {
-            _lock: TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner()),
+            _lock: TEST_LOCK.lock(),
             prev_on: ON.swap(false, Ordering::AcqRel),
             prev_mon: LOCAL_FALLBACK_MON.load(Ordering::Acquire),
         };

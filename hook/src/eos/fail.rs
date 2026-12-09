@@ -8,7 +8,8 @@
 //! cleans up, so one ten-argument handler per class serves every count.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
+use peerparty_core::sync::Mutex;
 
 use super::abi::result;
 
@@ -196,7 +197,7 @@ static CALLED: [AtomicBool; THUNKS] = [const { AtomicBool::new(false) }; THUNKS]
 
 unsafe extern "system" fn called(id: usize) {
     if CALLED.get(id).is_some_and(|c| !c.swap(true, Ordering::Relaxed)) {
-        let name = NAMES.lock().ok().and_then(|n| n.get(id).copied()).unwrap_or("?");
+        let name = NAMES.lock().get(id).copied().unwrap_or("?");
         crate::log::gap("eos", &format!("{name} (outside the LAN layer: answered as offline)"));
     }
 }

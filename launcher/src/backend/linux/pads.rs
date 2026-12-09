@@ -514,7 +514,8 @@ mod device {
     use std::io::Read;
     use std::os::fd::AsRawFd;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
+    use peerparty_core::sync::Mutex;
 
     use super::{AbsRange, BTN_SOUTH, EVENT_SIZE, Ranges, Translate, events, fnv1a64};
     use crate::host::input_hub::{KbmDeviceInfo, KbmKind};
@@ -746,10 +747,10 @@ mod device {
             if threads.stopping() {
                 return;
             }
-            if list.lock().unwrap().iter().any(|h| h.alive.load(Ordering::Acquire) && h.path == path) {
+            if list.lock().iter().any(|h| h.alive.load(Ordering::Acquire) && h.path == path) {
                 continue;
             }
-            if NON_GAMEPADS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| p == &path) {
+            if NON_GAMEPADS.lock().iter().any(|p| p == &path) {
                 continue;
             }
             let Some(probed) = probe(path) else { continue };
@@ -811,7 +812,7 @@ mod device {
         let has_deck_hw = false;
 
         let plan = {
-            let mut guard = list.lock().unwrap();
+            let mut guard = list.lock();
             let existing: Vec<super::PadSummary> = guard
                 .iter()
                 .filter(|h| h.alive.load(Ordering::Acquire))
@@ -941,7 +942,7 @@ mod device {
                     }
                 }
                 if saw_event_node {
-                    NON_GAMEPADS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                    NON_GAMEPADS.lock().clear();
                     // Brief settle so udev/logind finishes applying session ACLs on fast USB
                     // devices, plus a single non-blocking 180 ms follow-up retry for slower
                     // Bluetooth reconnects whose ACLs arrive after IN_CREATE.
@@ -979,7 +980,7 @@ mod device {
         let has = |code: u16| keys[usize::from(code / 8)] & (1 << (code % 8)) != 0;
         // Gamepads only (a keyboard or mouse has no BTN_SOUTH).
         if !has(BTN_SOUTH) {
-            let mut cache = NON_GAMEPADS.lock().unwrap_or_else(|e| e.into_inner());
+            let mut cache = NON_GAMEPADS.lock();
             if cache.len() < 128 && !cache.iter().any(|p| p == &path) {
                 cache.push(path);
             }
@@ -1003,7 +1004,7 @@ mod device {
         if bus != 0x06
             && vid == super::super::steamdeck_hid::VALVE_VID
             && pid == super::super::steamdeck_hid::STEAM_DECK_PID
-            && list.lock().unwrap().iter().any(|h| {
+            && list.lock().iter().any(|h| {
                 h.alive.load(Ordering::Acquire) && h.path.starts_with(super::super::steamdeck_hid::HIDRAW_PATH_PREFIX)
             })
         {
@@ -1085,7 +1086,7 @@ mod device {
             }
         };
         {
-            let mut guard = list.lock().unwrap();
+            let mut guard = list.lock();
             guard.push(Hid {
                 path,
                 bus,
@@ -1129,18 +1130,18 @@ mod device {
                 }
                 for e in events(&buf[..n]) {
                     if let Some(s) = t.apply(e) {
-                        *state.lock().unwrap() = s;
+                        *state.lock() = s;
                     }
                 }
             }
             // Clear any held buttons/axes before marking dead so sleep/wake or sudden
             // disconnects never leave a ghost button stuck in the UI or overlay.
-            *state.lock().unwrap_or_else(|e| e.into_inner()) = crate::host::pad::State::default();
+            *state.lock() = crate::host::pad::State::default();
             alive.store(false, Ordering::Release);
         };
         if !threads.spawn("peerparty-pad-evdev", read) {
             // Stopping, or no thread: the device (closed with the unrun reader) isn't read.
-            list.lock().unwrap().retain(|e| !Arc::ptr_eq(&e.alive, &alive));
+            list.lock().retain(|e| !Arc::ptr_eq(&e.alive, &alive));
         }
     }
 
@@ -1196,7 +1197,7 @@ mod device {
         };
         let has_ff = ff.is_some();
         if let Some(ff_handle) = ff {
-            let mut guard = list.lock().unwrap();
+            let mut guard = list.lock();
             if let Some(deck) = guard.iter_mut().find(|h| {
                 h.alive.load(Ordering::Acquire)
                     && h.path.starts_with(crate::backend::linux::steamdeck_hid::HIDRAW_PATH_PREFIX)
@@ -1231,8 +1232,8 @@ mod device {
                 }
                 for e in events(&buf[..n]) {
                     if let Some(s) = t.apply(e) {
-                        let out = blender.lock().unwrap_or_else(|e| e.into_inner()).on_steam(s);
-                        *state.lock().unwrap() = out;
+                        let out = blender.lock().on_steam(s);
+                        *state.lock() = out;
                     }
                 }
             }

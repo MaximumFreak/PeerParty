@@ -29,7 +29,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
+use peerparty_core::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
 use peerparty_core::{Attr, Event, Lobby, PeerId, Query, Value};

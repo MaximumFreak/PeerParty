@@ -38,7 +38,8 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::sync::{Arc, Weak};
+use crate::sync::{Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -347,7 +348,7 @@ impl Forwarder {
     /// `relay_broadcast` skips them (local loopback fan-out already reaches them).
     pub fn set_local_peers(&self, peers: &[PeerId]) {
         {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.st.lock();
             st.local_peers.clear();
             st.local_peers.extend(peers.iter().copied());
         }
@@ -396,7 +397,7 @@ impl Forwarder {
         let any_relay = if any_inet {
             true
         } else if vlan {
-            let st = self.st.lock().unwrap();
+            let st = self.st.lock();
             ids.iter().any(|p| self.should_relay_to(*p, &st.local_peers, true))
         } else {
             false
@@ -415,7 +416,7 @@ impl Forwarder {
         if ip.is_loopback() || ip.is_unspecified() {
             return false;
         }
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.st.lock();
         if st.subnets_at.is_none_or(|t| t.elapsed() >= SUBNETS_FRESH) {
             st.subnets = crate::mesh::subnet_broadcasts();
             st.subnets_at = Some(Instant::now());
@@ -440,7 +441,7 @@ impl Forwarder {
         let standing = self.lan.peers_by_standing();
         let any_inet = standing.iter().any(|p| self.lan.peer_is_internet(*p));
         let peers: Vec<PeerId> = {
-            let st = self.st.lock().unwrap();
+            let st = self.st.lock();
             standing
                 .into_iter()
                 .filter(|p| self.should_relay_to(*p, &st.local_peers, vlan))
@@ -453,7 +454,7 @@ impl Forwarder {
             return;
         }
         {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.st.lock();
             let now = Instant::now();
             let prev = st.bcast_at.unwrap_or(now);
             let tokens = if st.bcast_at.is_none() {
@@ -517,7 +518,7 @@ impl Forwarder {
         } else {
             return None;
         };
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.st.lock();
         let find = |st: &St| {
             let list = if vlan_lookup { &st.vlan_peers } else { &st.peers };
             list.iter().find(|(a, _)| *a == ip).map(|(_, p)| *p)
@@ -573,7 +574,7 @@ impl Forwarder {
     /// What our game should see as the sender of a datagram from `from`: the peer's
     /// stand-in and port, when `from` is one of our aliases.
     pub fn udp_from(&self, from: SocketAddr) -> Option<SocketAddrV4> {
-        let st = self.st.lock().unwrap();
+        let st = self.st.lock();
         let a = st.by_addr.get(&from)?;
         Some(SocketAddrV4::new(a.shown, a.remote))
     }
@@ -581,11 +582,11 @@ impl Forwarder {
     /// What our game should see as the peer of a TCP socket connected to `local`
     /// (handed out by `tcp_dest`): the peer's original stand-in and remote port.
     pub fn tcp_peer_dest_of(&self, local: SocketAddrV4) -> Option<SocketAddrV4> {
-        self.st.lock().unwrap().tcp_dests.get(&local).map(|(_, dest)| *dest)
+        self.st.lock().tcp_dests.get(&local).map(|(_, dest)| *dest)
     }
 
     fn remove_tcp_dest(&self, addr: SocketAddrV4, id: u64) {
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.st.lock();
         if st.tcp_dests.get(&addr).is_some_and(|(n, _)| *n == id) {
             st.tcp_dests.remove(&addr);
         }
@@ -596,7 +597,7 @@ impl Forwarder {
         let peer = self.peer_at(*dest.ip())?;
         let me = self.arc()?;
         self.ensure_pump();
-        let count = self.st.lock().unwrap().tcp.keys().filter(|(p, _)| *p == peer).count();
+        let count = self.st.lock().tcp.keys().filter(|(p, _)| *p == peer).count();
         if count >= MAX_TCP_PER_PEER {
             (self.log)("ipfwd: too many TCP streams to one peer; refusing another");
             return None;
@@ -609,7 +610,7 @@ impl Forwarder {
         let n = self.next.fetch_add(1, Ordering::Relaxed);
         let socket = format!("{TCP_PREFIX}{}:{n}", dest.port());
         let own = crate::own::tcp(addr.port());
-        self.st.lock().unwrap().tcp_dests.insert(addr, (n, dest));
+        self.st.lock().tcp_dests.insert(addr, (n, dest));
         let spawned = thread::Builder::new()
             .name("peerparty-ipfwd-accept".into())
             .spawn(move || {
@@ -644,13 +645,13 @@ impl Forwarder {
             Event::ChanRequest { peer, socket } if socket.starts_with(PREFIX) => self.request(*peer, socket),
             Event::ChanOpen { peer, socket } => {
                 if let Some(t) = self.find_tcp(*peer, socket) {
-                    t.flow.lock().unwrap().open = true;
+                    t.flow.lock().open = true;
                     t.cv.notify_all();
                 }
             }
             Event::ChanClosed { peer, socket, .. } => {
                 {
-                    let mut st = self.st.lock().unwrap();
+                    let mut st = self.st.lock();
                     if st.connecting.remove(&(*peer, socket.clone())) {
                         self.sync_incoming_tcp(&st);
                         self.tcp_cv.notify_all();
@@ -665,7 +666,7 @@ impl Forwarder {
             }
             Event::PeerLeft(peer) => {
                 let (tcps, aliases): (Vec<_>, Vec<_>) = {
-                    let mut st = self.st.lock().unwrap();
+                    let mut st = self.st.lock();
                     st.connecting.retain(|(p, _)| p != peer);
                     st.pub_udp_budget.remove(peer);
                     self.sync_incoming_tcp(&st);
@@ -701,7 +702,7 @@ impl Forwarder {
     pub fn forwarded_peer(&self, game_sees: SocketAddr) -> Option<PeerId> {
         // The alias knows its peer: not through its stand-in address, which two peers
         // can share and which `peer_at` reads from a list that may not have it yet.
-        if let Some(a) = self.st.lock().unwrap().by_addr.get(&game_sees) {
+        if let Some(a) = self.st.lock().by_addr.get(&game_sees) {
             return Some(a.peer);
         }
         self.forwarded_tcp_peer(game_sees)
@@ -710,7 +711,7 @@ impl Forwarder {
     /// The internet peer behind a TCP connection the game accepted from `game_sees`
     /// (checks only server-side forwarded TCP streams, never UDP aliases).
     pub fn forwarded_tcp_peer(&self, game_sees: SocketAddr) -> Option<PeerId> {
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.st.lock();
         let find_tcp = |st: &St| {
             st.tcp
                 .values()
@@ -730,7 +731,7 @@ impl Forwarder {
             let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
                 return find_tcp(&st);
             };
-            st = self.tcp_cv.wait_timeout(st, rem).unwrap().0;
+            st = self.tcp_cv.wait_timeout(st, rem).0;
             if let Some(peer) = find_tcp(&st) {
                 return Some(peer);
             }
@@ -742,7 +743,7 @@ impl Forwarder {
 
     /// Streams and aliases alive (tests, the overlay).
     pub fn counts(&self) -> (usize, usize) {
-        let st = self.st.lock().unwrap();
+        let st = self.st.lock();
         (st.tcp.len(), st.udp.len())
     }
 
@@ -750,7 +751,7 @@ impl Forwarder {
         if !socket.starts_with(TCP_PREFIX) {
             return None;
         }
-        self.st.lock().unwrap().tcp.get(&(peer, socket.to_string())).cloned()
+        self.st.lock().tcp.get(&(peer, socket.to_string())).cloned()
     }
 
     fn request(&self, peer: PeerId, socket: &str) {
@@ -769,7 +770,7 @@ impl Forwarder {
         let key = (peer, socket.to_string());
         let is_public = self.lan.peer_trust(peer).is_none_or(|t| t == Trust::Public);
         let (count, public_total) = {
-            let st = self.st.lock().unwrap();
+            let st = self.st.lock();
             if st.tcp.contains_key(&key) || st.connecting.contains(&key) {
                 // Asked again while it's open or connecting: the one there stands.
                 return;
@@ -798,7 +799,7 @@ impl Forwarder {
         };
         let socket = socket.to_string();
         {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.st.lock();
             st.connecting.insert(key.clone());
             self.sync_incoming_tcp(&st);
         }
@@ -815,7 +816,7 @@ impl Forwarder {
                 Ok(s) => me.run_tcp(peer, socket, s, false, None),
                 Err(e) => {
                     {
-                        let mut st = me.st.lock().unwrap();
+                        let mut st = me.st.lock();
                         let still = st.connecting.remove(&key);
                         me.sync_incoming_tcp(&st);
                         me.tcp_cv.notify_all();
@@ -829,7 +830,7 @@ impl Forwarder {
             }
         });
         if spawned.is_err() {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.st.lock();
             st.connecting.remove(&gone);
             self.sync_incoming_tcp(&st);
             self.tcp_cv.notify_all();
@@ -850,7 +851,7 @@ impl Forwarder {
         let local_addr = stream.local_addr().ok();
         let (Ok(read_half), Ok(write_half)) = (stream.try_clone(), stream.try_clone()) else {
             if !opener {
-                let mut st = self.st.lock().unwrap();
+                let mut st = self.st.lock();
                 st.connecting.remove(&(peer, socket.clone()));
                 self.sync_incoming_tcp(&st);
                 self.tcp_cv.notify_all();
@@ -874,7 +875,7 @@ impl Forwarder {
             cv: Condvar::new(),
         });
         {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.st.lock();
             let key = (peer, socket.clone());
             // Closed, or the peer gone, while connecting: nobody wants it now.
             if !opener && !st.connecting.remove(&key) {
@@ -919,16 +920,16 @@ impl Forwarder {
                         lan.send(t.peer, &t.socket, CONTROL, &m, true, true, false);
                     }
                 }
-                t.flow.lock().unwrap().writing = false;
+                t.flow.lock().writing = false;
                 t.cv.notify_all();
             })
         };
         // Game → peer.
         {
-            let mut f = t.flow.lock().unwrap();
+            let mut f = t.flow.lock();
             let deadline = Instant::now() + OPEN_WAIT;
             while !f.open && !f.closed && Instant::now() < deadline {
-                f = t.cv.wait_timeout(f, Duration::from_millis(100)).unwrap().0;
+                f = t.cv.wait_timeout(f, Duration::from_millis(100)).0;
             }
             if !f.open {
                 f.closed = true;
@@ -938,9 +939,9 @@ impl Forwarder {
         let mut buf = vec![0u8; CHUNK];
         loop {
             {
-                let mut f = t.flow.lock().unwrap();
+                let mut f = t.flow.lock();
                 while !f.closed && f.sent - f.acked >= WINDOW {
-                    f = t.cv.wait_timeout(f, Duration::from_millis(500)).unwrap().0;
+                    f = t.cv.wait_timeout(f, Duration::from_millis(500)).0;
                 }
                 if f.closed {
                     break;
@@ -954,7 +955,7 @@ impl Forwarder {
                 Ok(n) => n,
             };
             match self.lan.send(peer, &socket, DATA, &buf[..n], true, true, false) {
-                SendResult::Sent | SendResult::Held => t.flow.lock().unwrap().sent += n as u64,
+                SendResult::Sent | SendResult::Held => t.flow.lock().sent += n as u64,
                 _ => {
                     t.kill();
                     break;
@@ -962,10 +963,10 @@ impl Forwarder {
             }
         }
         {
-            let mut f = t.flow.lock().unwrap();
+            let mut f = t.flow.lock();
             f.reading = false;
             while !f.closed && (f.writing || !f.peer_done) {
-                f = t.cv.wait_timeout(f, Duration::from_millis(500)).unwrap().0;
+                f = t.cv.wait_timeout(f, Duration::from_millis(500)).0;
             }
             if !f.closed {
                 drop(f);
@@ -977,7 +978,7 @@ impl Forwarder {
             let _ = h.join();
         }
         self.lan.close(peer, Some(&socket));
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.st.lock();
         let key = (peer, socket);
         // Only this stream's entry: a later one under the same name isn't ours to drop.
         if st.tcp.get(&key).is_some_and(|x| Arc::ptr_eq(x, &t)) {
@@ -995,7 +996,7 @@ impl Forwarder {
 
     fn alias(&self, peer: PeerId, remote: u16, local: u16, shown: Ipv4Addr) -> Option<Arc<Alias>> {
         let key = (peer, remote, local);
-        if let Some(a) = self.st.lock().unwrap().udp.get(&key)
+        if let Some(a) = self.st.lock().udp.get(&key)
             && !a.dead.load(Ordering::Relaxed)
         {
             return Some(a.clone());
@@ -1003,7 +1004,7 @@ impl Forwarder {
         let ip = self.owner(Proto::Udp, local).map_or(IpAddr::V4(Ipv4Addr::LOCALHOST), |p| p.udp_target());
         let me = self.arc()?;
         let is_public = self.lan.peer_trust(peer).is_none_or(|t| t == Trust::Public);
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.st.lock();
         if let Some(a) = st.udp.get(&key)
             && !a.dead.load(Ordering::Relaxed)
         {
@@ -1063,7 +1064,7 @@ impl Forwarder {
                 me.lan.send(a2.peer, UDP_SOCKET, DATA, &buf[..n + 4], false, true, true);
             }
             a2.dead.store(true, Ordering::Relaxed);
-            let mut st = me.st.lock().unwrap();
+            let mut st = me.st.lock();
             if st.udp.get(&key).is_some_and(|x| Arc::ptr_eq(x, &a2)) {
                 st.udp.remove(&key);
             }
@@ -1073,7 +1074,7 @@ impl Forwarder {
         });
         if spawned.is_err() {
             a.dead.store(true, Ordering::Relaxed);
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.st.lock();
             if st.udp.get(&key).is_some_and(|x| Arc::ptr_eq(x, &a)) {
                 st.udp.remove(&key);
             }
@@ -1113,7 +1114,7 @@ impl Forwarder {
             return None;
         }
         {
-            let st = self.st.lock().unwrap();
+            let st = self.st.lock();
             if let Some((at, owned)) = &st.owned {
                 let found = owned.get(proto, port);
                 if (found.is_some() && at.elapsed() < OWNER_CACHE) || at.elapsed() < OWNER_REFRESH {
@@ -1123,7 +1124,7 @@ impl Forwarder {
         }
         let owned = Owned::read();
         let found = owned.get(proto, port);
-        self.st.lock().unwrap().owned = Some((Instant::now(), owned));
+        self.st.lock().owned = Some((Instant::now(), owned));
         found
     }
 
@@ -1131,7 +1132,7 @@ impl Forwarder {
     /// (discovery probes/adverts to ports we haven't replied to yet). Once our game
     /// answers that peer, `answering == true` and gameplay traffic isn't throttled here.
     fn take_public_udp_budget(&self, peer: PeerId) -> bool {
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.st.lock();
         let now = Instant::now();
         if !st.pub_udp_budget.contains_key(&peer) && st.pub_udp_budget.len() >= MAX_PUBLIC_BUDGET_PEERS {
             // Evict the oldest idle entry to keep memory bounded.
@@ -1163,7 +1164,7 @@ impl Forwarder {
             // the port, as it just used it. Only a port a peer is first to name is
             // looked up. (Looked up always, a socket opened since the tables were last
             // read lost the answer to its first datagram.)
-            let answering = self.st.lock().unwrap().udp.get(&(p.peer, src, dst)).is_some_and(|a| !a.dead.load(Ordering::Relaxed));
+            let answering = self.st.lock().udp.get(&(p.peer, src, dst)).is_some_and(|a| !a.dead.load(Ordering::Relaxed));
             if !answering {
                 if is_excluded_broadcast(SocketAddrV4::new(Ipv4Addr::BROADCAST, dst)) {
                     return;
@@ -1195,17 +1196,17 @@ impl Forwarder {
                 }
             }
             (CONTROL, Some(&EOF)) => {
-                if let Some(tx) = t.out.lock().unwrap().take() {
+                if let Some(tx) = t.out.lock().take() {
                     let _ = tx.send(Vec::new());
                 }
             }
             (CONTROL, Some(&DONE)) => {
-                t.flow.lock().unwrap().peer_done = true;
+                t.flow.lock().peer_done = true;
                 t.cv.notify_all();
             }
             (CONTROL, Some(&ACK)) if p.data.len() == 9 => {
                 let n = u64::from_be_bytes(p.data[1..9].try_into().unwrap());
-                let mut f = t.flow.lock().unwrap();
+                let mut f = t.flow.lock();
                 if n <= f.sent && n > f.acked {
                     f.acked = n;
                 }
@@ -1287,7 +1288,7 @@ impl Alias {
 impl Tcp {
     fn enqueue(&self, data: Vec<u8>) -> bool {
         let len = data.len();
-        let out = self.out.lock().unwrap();
+        let out = self.out.lock();
         let Some(tx) = out.as_ref() else { return true };
         if self.queued.fetch_add(len, Ordering::Relaxed).saturating_add(len) > RECV_QUEUE_MAX {
             self.queued.fetch_sub(len, Ordering::Relaxed);
@@ -1302,8 +1303,8 @@ impl Tcp {
     }
 
     fn kill(&self) {
-        self.flow.lock().unwrap().closed = true;
-        self.out.lock().unwrap().take();
+        self.flow.lock().closed = true;
+        self.out.lock().take();
         let _ = self.stream.shutdown(Shutdown::Both);
         self.cv.notify_all();
     }
@@ -1563,7 +1564,7 @@ mod tests {
             accepted += chunk;
             assert!(accepted <= RECV_QUEUE_MAX, "exceeded cap without cutting");
         }
-        assert!(t.flow.lock().unwrap().closed);
+        assert!(t.flow.lock().closed);
         assert!(t.queued.load(Ordering::Relaxed) <= RECV_QUEUE_MAX);
     }
 

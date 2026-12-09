@@ -13,7 +13,8 @@ pub(crate) mod ipfwd;
 pub(crate) mod vlan;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{LazyLock, OnceLock};
+use peerparty_core::sync::Mutex;
 
 use peerparty_core::{Event, Lan};
 use peerparty_protocol::catalog;

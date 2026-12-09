@@ -20,7 +20,8 @@ pub(crate) mod raw_win {
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-    use std::sync::{Arc, Mutex, OnceLock};
+    use std::sync::{Arc, OnceLock};
+    use peerparty_core::sync::Mutex;
     use std::time::Instant;
 
     use peerparty_protocol::input_shm::{
@@ -59,7 +60,7 @@ pub(crate) mod raw_win {
     }
 
     pub(crate) fn set_routing(r: DirectRouting) {
-        *routing_store().lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(r);
+        *routing_store().lock() = Arc::new(r);
         ROUTING_VER.fetch_add(1, Ordering::Release);
     }
 
@@ -100,7 +101,7 @@ pub(crate) mod raw_win {
             }
             LAST_MOVE.set((key, now));
         }
-        if let Ok(mut map) = activity_store().try_lock() {
+        if let Some(mut map) = activity_store().try_lock() {
             if let Some(entry) = map.entries.get_mut(&key) {
                 entry.0 = now;
                 if entry.1 != label {
@@ -282,7 +283,7 @@ pub(crate) mod raw_win {
         }
         list.truncate(got as usize);
         let now = mono_ms();
-        let act_snap: HashMap<u64, (u64, String)> = activity_store().lock().unwrap_or_else(|e| e.into_inner()).entries.clone();
+        let act_snap: HashMap<u64, (u64, String)> = activity_store().lock().entries.clone();
         let mut out = Vec::new();
         let mut seen_keys = std::collections::HashSet::new();
         let (mut kb_ord, mut ms_ord) = (0usize, 0usize);
@@ -459,7 +460,7 @@ pub(crate) mod raw_win {
     pub(crate) fn refresh_routing(st: &mut ThreadState) {
         let ver = ROUTING_VER.load(Ordering::Acquire);
         if st.routing_ver != ver {
-            let next = routing_store().lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let next = routing_store().lock().clone();
             let old_paused = st.routing.paused;
             let old_routing = std::mem::replace(&mut st.routing, next);
             for (&dev, old_target) in &old_routing.keyboards {
@@ -737,7 +738,7 @@ pub(crate) mod raw_win {
                                     }
                                     direct_keyboard(&mut st, device, vk, k.MakeCode, k.Flags, down);
                                 }
-                                let mut kbm = super::raw_kbm().lock().unwrap_or_else(|e| e.into_inner());
+                                let mut kbm = super::raw_kbm().lock();
                                 kbm.apply(ev);
                             }
                         }
@@ -766,7 +767,7 @@ pub(crate) mod raw_win {
                                     }
                                 }
                                 direct_mouse(&mut st, device, &events);
-                                let mut kbm = super::raw_kbm().lock().unwrap_or_else(|e| e.into_inner());
+                                let mut kbm = super::raw_kbm().lock();
                                 for ev in events {
                                     kbm.apply(ev);
                                 }

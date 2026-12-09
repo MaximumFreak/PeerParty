@@ -36,7 +36,8 @@
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
+use peerparty_core::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -192,7 +193,7 @@ fn cancel_slot() -> &'static Mutex<Option<Arc<AtomicBool>>> {
 }
 
 fn cancel_active_download() {
-    if let Some(flag) = cancel_slot().lock().unwrap_or_else(|e| e.into_inner()).take() {
+    if let Some(flag) = cancel_slot().lock().take() {
         flag.store(true, AtomicOrdering::SeqCst);
     }
 }
@@ -204,15 +205,15 @@ fn state() -> &'static Mutex<Option<Status>> {
 
 /// The last check's result, or `None` before any.
 pub fn status() -> Option<Status> {
-    state().lock().unwrap_or_else(|e| e.into_inner()).clone()
+    state().lock().clone()
 }
 
 fn set(s: Status) {
-    *state().lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
+    *state().lock() = Some(s);
 }
 
 fn set_if_download_active(gen_id: u64, cancel_flag: &AtomicBool, s: Status) -> bool {
-    let mut guard = state().lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = state().lock();
     if DOWNLOAD_GEN.load(AtomicOrdering::SeqCst) != gen_id || cancel_flag.load(AtomicOrdering::Relaxed) {
         return false;
     }
@@ -225,7 +226,7 @@ pub fn reset() {
     CHECK_GEN.fetch_add(1, AtomicOrdering::SeqCst);
     DOWNLOAD_GEN.fetch_add(1, AtomicOrdering::SeqCst);
     cancel_active_download();
-    let prev = state().lock().unwrap_or_else(|e| e.into_inner()).take();
+    let prev = state().lock().take();
     if let Some(Status::Ready(_, path)) = prev {
         let _ = std::fs::remove_file(path);
     }
@@ -529,7 +530,7 @@ pub fn download(r: Release, wake: impl Fn() + Send + 'static) {
     let gen_id = DOWNLOAD_GEN.fetch_add(1, AtomicOrdering::SeqCst) + 1;
     let cancel_flag = Arc::new(AtomicBool::new(false));
     {
-        let mut slot = cancel_slot().lock().unwrap_or_else(|e| e.into_inner());
+        let mut slot = cancel_slot().lock();
         if let Some(prev) = slot.replace(Arc::clone(&cancel_flag)) {
             prev.store(true, AtomicOrdering::SeqCst);
         }
@@ -582,7 +583,7 @@ pub fn download(r: Release, wake: impl Fn() + Send + 'static) {
 pub fn cancel() {
     cancel_active_download();
     DOWNLOAD_GEN.fetch_add(1, AtomicOrdering::SeqCst);
-    let mut guard = state().lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = state().lock();
     match guard.take() {
         Some(Status::Downloading(r, ..)) => *guard = Some(Status::Available(r)),
         Some(Status::Ready(r, path)) => {

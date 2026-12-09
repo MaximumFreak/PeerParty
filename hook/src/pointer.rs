@@ -13,7 +13,8 @@
 //! at the message being handled.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
+use peerparty_core::sync::Mutex;
 
 use retour::GenericDetour;
 
@@ -188,7 +189,7 @@ static SHOWN: Mutex<Pointer> = Mutex::new(NO_POINTER);
 
 /// The game window is about to handle a pointer message made with pointer `p`.
 pub fn show(p: Pointer) {
-    *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = p;
+    *SHOWN.lock() = p;
 }
 
 /// Mouse message `m` the game window `h` got as the pointer messages it stands for
@@ -204,7 +205,7 @@ pub fn convert(h: windows_sys::Win32::Foundation::HWND, m: u32, w: usize, l: isi
         unsafe { windows_sys::Win32::Graphics::Gdi::ClientToScreen(h, &mut pt) };
     }
     TARGET.store(h as usize, Ordering::Relaxed);
-    translate(&mut POINTER.lock().unwrap_or_else(|e| e.into_inner()), m, w, pt.x, pt.y)
+    translate(&mut POINTER.lock(), m, w, pt.x, pt.y)
 }
 
 static TARGET: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -278,7 +279,7 @@ unsafe extern "system" fn is_on() -> i32 {
 
 /// The mouse pointer's `POINTER_INFO` as the message being handled has it.
 fn info_now() -> PointerInfo {
-    let p = *SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let p = *SHOWN.lock();
     let mut count = 0i64;
     unsafe { QueryPerformanceCounter(&mut count) };
     // HIMETRIC: hundredths of a millimetre, at 96 pixels to the inch.

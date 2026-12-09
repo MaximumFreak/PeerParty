@@ -13,7 +13,8 @@
 //! - Otherwise: uploaded into the shared textures of a `D3d11Ring` on a Direct3D 11
 //!   device of PeerParty's own, as a Vulkan or OpenGL game's frames are copied there.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use peerparty_core::sync::Mutex;
 
 use peerparty_protocol::frame_ring::{bytes_per_pixel, pixels_size, slot_bytes};
 use peerparty_protocol::ipc::SurfaceMsg;

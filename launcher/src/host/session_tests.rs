@@ -832,7 +832,7 @@
     impl InputTestGuard {
         fn lock() -> Self {
             Self {
-                _lock: input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner()),
+                _lock: input::TEST_LOCK.lock(),
             }
         }
     }

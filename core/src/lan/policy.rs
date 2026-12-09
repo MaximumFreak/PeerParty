@@ -2,7 +2,7 @@
 //! player may send and is sent: rations, caps on what reaches the game (`cap_public`), and
 //! addresses replaced with stand-ins on the way in and out (`scrub_public`).
 
-use std::sync::Mutex;
+use crate::sync::Mutex;
 
 use super::*;
 
@@ -142,7 +142,7 @@ pub fn allow_longer_public_values(namespace: &'static str, bytes: usize) {
         return;
     }
     let bytes = bytes.clamp(PUBLIC_VALUE_BYTES, PUBLIC_VALUE_BYTES_LONG);
-    let mut granted = LONG_VALUES.lock().unwrap_or_else(|e| e.into_inner());
+    let mut granted = LONG_VALUES.lock();
     if let Some(slot) = granted.iter_mut().find(|(n, _)| *n == namespace) {
         slot.1 = slot.1.max(bytes);
     } else {
@@ -151,7 +151,7 @@ pub fn allow_longer_public_values(namespace: &'static str, bytes: usize) {
 }
 
 pub(super) fn public_value_limit(namespace: &str) -> usize {
-    LONG_VALUES.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(n, _)| *n == namespace).map_or(PUBLIC_VALUE_BYTES, |(_, n)| *n)
+    LONG_VALUES.lock().iter().find(|(n, _)| *n == namespace).map_or(PUBLIC_VALUE_BYTES, |(_, n)| *n)
 }
 
 /// The text cap for member attributes of `namespace`, or the usual cap when that lobby
@@ -355,7 +355,7 @@ impl Inner {
         // A member update names a lobby but not its namespace. `receive` holds no state
         // lock here, so this one is taken only to read that lobby, then let go.
         let member_limit = if let Msg::MemberAttrs { lobby, .. } = &msg {
-            let s = self.state.lock().unwrap();
+            let s = self.state.lock();
             Some(member_value_limit(s.lobbies.get(lobby).map(|h| h.lobby.namespace.as_str())))
         } else {
             None

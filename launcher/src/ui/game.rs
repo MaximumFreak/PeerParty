@@ -1516,8 +1516,8 @@ fn advanced_changed(o: &GameOptions) -> bool {
 /// Gaming Mode and trigger an automatic one-button handoff on Play.
 fn monitors() -> Vec<crate::host::MonitorInfo> {
     type Seen = Option<(std::time::Instant, Vec<crate::host::MonitorInfo>)>;
-    static SEEN: std::sync::Mutex<Seen> = std::sync::Mutex::new(None);
-    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    static SEEN: peerparty_core::sync::Mutex<Seen> = peerparty_core::sync::Mutex::new(None);
+    let mut seen = SEEN.lock();
     match seen.as_ref() {
         Some((at, v)) if at.elapsed() < Duration::from_secs(3) => v.clone(),
         _ => {
@@ -1556,11 +1556,11 @@ fn monitors() -> Vec<crate::host::MonitorInfo> {
 fn cached_display_audio_preview() -> Option<String> {
     use std::sync::atomic::{AtomicBool, Ordering};
     type Cache = Option<(std::time::Instant, String)>;
-    static CACHE: std::sync::Mutex<Cache> = std::sync::Mutex::new(None);
+    static CACHE: peerparty_core::sync::Mutex<Cache> = peerparty_core::sync::Mutex::new(None);
     static REFRESHING: AtomicBool = AtomicBool::new(false);
 
     let (cached, stale) = {
-        let g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let g = CACHE.lock();
         match g.as_ref() {
             Some((at, s)) => (Some(s.clone()), at.elapsed() >= Duration::from_secs(5)),
             None => (None, true),
@@ -1584,7 +1584,7 @@ fn cached_display_audio_preview() -> Option<String> {
                 .collect();
             let line = parts.join(" · ");
             if !line.is_empty() {
-                *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), line));
+                *CACHE.lock() = Some((std::time::Instant::now(), line));
             }
             REFRESHING.store(false, Ordering::Release);
         });
@@ -1598,8 +1598,8 @@ fn gamescope_hidden_displays() -> Option<usize> {
         return None;
     }
     type Seen = Option<(std::time::Instant, usize)>;
-    static SEEN: std::sync::Mutex<Seen> = std::sync::Mutex::new(None);
-    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    static SEEN: peerparty_core::sync::Mutex<Seen> = peerparty_core::sync::Mutex::new(None);
+    let mut seen = SEEN.lock();
     let n = match seen.as_ref() {
         Some((at, n)) if at.elapsed() < Duration::from_secs(3) => *n,
         _ => {

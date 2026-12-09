@@ -253,10 +253,10 @@ fn xinput_calls_go_to_the_copys_own_controller() {
     let m = module("xinput1_4.dll").unwrap();
     let set: SetState = unsafe { std::mem::transmute(proc_addr(m, c"XInputSetState".as_ptr().cast()).unwrap()) };
     let mut v = [0u8; 4];
-    *TEST_POLICY.lock().unwrap() = Some(Policy::Virtual(snap(true, None)));
+    *TEST_POLICY.lock() = Some(Policy::Virtual(snap(true, None)));
     let virtual_rc = unsafe { set(0, v.as_mut_ptr()) };
     let other_rc = unsafe { set(1, v.as_mut_ptr()) };
-    *TEST_POLICY.lock().unwrap() = None;
+    *TEST_POLICY.lock() = None;
     assert_eq!((virtual_rc, other_rc), (0, ERROR_DEVICE_NOT_CONNECTED));
     // A wrapper DLL (xinput1_3) forwarding a remapped slot (> 0) into hooked xinput1_4
     // must pass through instead of being rejected by `pad != 0`.
@@ -273,10 +273,10 @@ fn xinput_calls_go_to_the_copys_own_controller() {
                 let _g = XInputCall::enter();
                 unsafe { get14(slot, direct.as_mut_ptr()) }
             };
-            *TEST_POLICY.lock().unwrap() = Some(Policy::Virtual(snap(true, Some(slot as u8))));
+            *TEST_POLICY.lock() = Some(Policy::Virtual(snap(true, Some(slot as u8))));
             let mut routed = [0u8; 16];
             let got = unsafe { get13(0, routed.as_mut_ptr()) };
-            *TEST_POLICY.lock().unwrap() = None;
+            *TEST_POLICY.lock() = None;
             assert_eq!(got, expected, "xinput1_3 controller 0 -> real slot {slot}");
         }
     }
@@ -303,7 +303,7 @@ fn virtual_kbm_async_key_state() {
 #[test]
 fn gameinput_readings_hold_still() {
     let _turn = crate::overlay::test_turn();
-    let _turn = GAMEINPUT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = GAMEINPUT_TESTS.lock();
     load("GameInput.dll");
     let Some(m) = module("gameinput.dll") else { return };
     gameinput::install();
@@ -418,14 +418,14 @@ fn raw_keyboard_and_mouse_held_while_shown() {
     // Hidden: with the controller hold on too (the overlay closed with a button still down) as without.
     let _reset = PolicyReset;
     for policy in [None, Some(Policy::BlockAll)] {
-        *TEST_POLICY.lock().unwrap() = policy;
+        *TEST_POLICY.lock() = policy;
         for (report, ..) in &cases {
             let mut c = report.clone();
             assert!(keep_raw(&mut c, header));
             assert_eq!(&c, report, "untouched");
         }
     }
-    *TEST_POLICY.lock().unwrap() = None;
+    *TEST_POLICY.lock() = None;
     assert_eq!((HELD_RAW_KEYS.load(Ordering::Relaxed), HELD_RAW_MOUSE.load(Ordering::Relaxed)), (0, 0), "hidden: nothing held");
 
     crate::overlay::set_visible_for_test(true);
@@ -500,7 +500,7 @@ fn raw_mouse_batch_is_held_and_packed() {
 #[test]
 fn hide_reports_held_raw_keyboard_and_mouse() {
     let _turn = crate::overlay::test_turn();
-    let _turn = GAMEINPUT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = GAMEINPUT_TESTS.lock();
     HELD_XINPUT.store(1, Ordering::Relaxed);
     HELD_RAW.store(2, Ordering::Relaxed);
     HELD_RAW_KEYS.store(4, Ordering::Relaxed);
@@ -572,7 +572,7 @@ fn cursor_counts_a_move_during_the_opening() {
 #[test]
 fn hide_reports_and_resets_what_reached_the_game() {
     let _turn = crate::overlay::test_turn();
-    let _turn = GAMEINPUT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = GAMEINPUT_TESTS.lock();
     take_reached();
     REACHED_RAW_KEYS.store(1, Ordering::Relaxed);
     REACHED_RAW_MOUSE.store(2, Ordering::Relaxed);
@@ -589,7 +589,7 @@ fn hide_reports_and_resets_what_reached_the_game() {
 struct PolicyReset;
 impl Drop for PolicyReset {
     fn drop(&mut self) {
-        *TEST_POLICY.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *TEST_POLICY.lock() = None;
     }
 }
 
@@ -603,7 +603,7 @@ fn xinput_reads_rest_while_the_overlay_shows() {
     let get: GetState = unsafe { std::mem::transmute(proc_addr(m, c"XInputGetState".as_ptr().cast()).unwrap()) };
     // Also test Virtual mode regardless of physical pad presence.
     let vpad = VirtualPad { connected: true, buttons: 0x2000, thumb_lx: 10000, packet_number: 9, ..Default::default() };
-    *TEST_POLICY.lock().unwrap() = Some(Policy::Virtual(InputSnapshot {
+    *TEST_POLICY.lock() = Some(Policy::Virtual(InputSnapshot {
         mode: InputMode::Virtual,
         pad: vpad,
         ..Default::default()
@@ -613,7 +613,7 @@ fn xinput_reads_rest_while_the_overlay_shows() {
     assert_eq!(u32::from_le_bytes(s[0..4].try_into().unwrap()), 9);
     assert_eq!(u16::from_le_bytes(s[4..6].try_into().unwrap()), 0x2000);
     assert_eq!(unsafe { get(1, s.as_mut_ptr()) }, ERROR_DEVICE_NOT_CONNECTED, "slots 1..3 hidden");
-    *TEST_POLICY.lock().unwrap() = None;
+    *TEST_POLICY.lock() = None;
 
     let mut s = [0xAAu8; 16];
     if unsafe { get(0, s.as_mut_ptr()) } != 0 {
@@ -659,7 +659,7 @@ fn steam_input_native_mode_and_xinput_capabilities_ex() {
         ..Default::default()
     };
     // XInput slot match vs native action mode (`-1`) fallback by connected handle index.
-    *TEST_POLICY.lock().unwrap() = Some(Policy::Virtual(snap(true, Some(1))));
+    *TEST_POLICY.lock() = Some(Policy::Virtual(snap(true, Some(1))));
     let handles = [0x101u64, 0x102u64, 0x103u64];
     assert!(!steam_input_held(0x102, |_| Some(1), || handles.to_vec()));
     assert!(steam_input_held(0x101, |_| Some(0), || handles.to_vec()));
@@ -669,7 +669,7 @@ fn steam_input_native_mode_and_xinput_capabilities_ex() {
     assert!(steam_input_visible(0x102, |_| Some(-1), &handles));
     assert!(!steam_input_visible(0x101, |_| Some(-1), &handles));
     // Disconnected seat hides and holds all Steam Input handles.
-    *TEST_POLICY.lock().unwrap() = Some(Policy::Virtual(snap(false, None)));
+    *TEST_POLICY.lock() = Some(Policy::Virtual(snap(false, None)));
     assert!(steam_input_held(0x101, |_| Some(-1), || handles.to_vec()));
     assert!(!steam_input_visible(0x101, |_| Some(-1), &handles));
     // XInputGetCapabilitiesEx (ordinal 108) routes virtual pad on 0 and hides 1..3.
@@ -678,14 +678,14 @@ fn steam_input_native_mode_and_xinput_capabilities_ex() {
     let m = module("xinput1_4.dll").unwrap();
     if let Some(a) = proc_addr(m, 108 as *const u8) {
         let caps_ex: GetCapabilitiesEx = unsafe { std::mem::transmute(a) };
-        *TEST_POLICY.lock().unwrap() = Some(Policy::Virtual(snap(true, None)));
+        *TEST_POLICY.lock() = Some(Policy::Virtual(snap(true, None)));
         let mut out = [0u8; 32];
         assert_eq!(unsafe { caps_ex(1, 0, 0, out.as_mut_ptr()) }, 0);
         assert_eq!(u16::from_le_bytes([out[20], out[21]]), 0x045E);
         assert_eq!(u16::from_le_bytes([out[22], out[23]]), 0x028E);
         assert_eq!(unsafe { caps_ex(1, 1, 0, out.as_mut_ptr()) }, ERROR_DEVICE_NOT_CONNECTED);
     }
-    *TEST_POLICY.lock().unwrap() = None;
+    *TEST_POLICY.lock() = None;
 }
 
 #[test]

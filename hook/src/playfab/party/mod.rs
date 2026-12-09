@@ -35,7 +35,8 @@ mod tests;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{CString, c_char};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
+use peerparty_core::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use peerparty_core::{Attr, Event, JoinResult, Lan, Lobby, Member, MemberStatus, Packet, PeerId, SendResult, Value, find_attr, set_attr};

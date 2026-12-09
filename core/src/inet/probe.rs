@@ -24,7 +24,7 @@ pub(super) fn portmap_loop(sh: &Arc<Shared>) {
     let mut fails = 0u32;
     while !sh.stop_mapping.load(Ordering::Relaxed) {
         if Instant::now() >= next {
-            let cur = sh.mapping.lock().unwrap().clone();
+            let cur = sh.mapping.lock().clone();
             let renewing = cur.is_some();
             let res = match cur {
                 Some(mut m) => m.renew().map(|_| m),
@@ -66,7 +66,7 @@ pub(super) fn set_mapping(sh: &Arc<Shared>, m: Option<portmap::Mapping>, why: Op
     };
     let ext = m.as_ref().and_then(portmap::Mapping::external);
     {
-        let mut cur = sh.mapping.lock().unwrap();
+        let mut cur = sh.mapping.lock();
         if sh.stop_mapping.load(Ordering::Relaxed) {
             if let Some(m) = m {
                 m.remove();
@@ -75,12 +75,12 @@ pub(super) fn set_mapping(sh: &Arc<Shared>, m: Option<portmap::Mapping>, why: Op
         }
         *cur = m;
     }
-    let mut n = sh.map_note.lock().unwrap();
+    let mut n = sh.map_note.lock();
     if n.as_deref() != Some(note.as_str()) {
         sh.log(&format!("port mapping: {}", why.map(|w| w.to_string()).unwrap_or(note.clone())));
         *n = Some(note);
         drop(n);
-        let mut d = sh.disc.lock().unwrap();
+        let mut d = sh.disc.lock();
         if let Some(e) = ext {
             d.selves.insert(e);
         }

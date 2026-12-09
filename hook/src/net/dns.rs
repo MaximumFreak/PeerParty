@@ -285,7 +285,7 @@ pub fn bypass_this_thread() {
 /// lookups that finish later can keep pointing at it (a handful of addresses at most).
 fn interned(ip: String) -> (&'static std::ffi::CStr, &'static [u16]) {
     type Texts = Vec<(String, &'static std::ffi::CStr, &'static [u16])>;
-    static TEXTS: std::sync::Mutex<Texts> = std::sync::Mutex::new(Vec::new());
+    static TEXTS: peerparty_core::sync::Mutex<Texts> = peerparty_core::sync::Mutex::new(Vec::new());
     let mut t = crate::sys::lock(&TEXTS);
     if let Some((_, a, w)) = t.iter().find(|(s, _, _)| *s == ip) {
         return (a, w);

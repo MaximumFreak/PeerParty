@@ -8,7 +8,7 @@
 //! - `gamebar`: Windows Game Bar stub (not present on Linux).
 
 pub mod input {
-    use std::sync::Mutex;
+    use peerparty_core::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -82,9 +82,7 @@ pub mod input {
             }
         } else if was && !on {
             CAPTURE_MONITOR.store(usize::MAX, Ordering::Release);
-            if let Ok(mut q) = QUEUE.lock() {
-                q.clear();
-            }
+            QUEUE.lock().clear();
         }
     }
 
@@ -93,10 +91,9 @@ pub mod input {
     }
 
     pub fn watch_hotkeys(vks: &[u32]) {
-        if let Ok(mut w) = WATCHED_HOTKEYS.lock() {
-            w.clear();
-            w.extend_from_slice(vks);
-        }
+        let mut w = WATCHED_HOTKEYS.lock();
+        w.clear();
+        w.extend_from_slice(vks);
     }
 
     pub fn take_hotkey() -> Option<u32> {
@@ -105,11 +102,11 @@ pub mod input {
     }
 
     pub fn take() -> Vec<Input> {
-        QUEUE.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default()
+        std::mem::take(&mut *QUEUE.lock())
     }
 
     pub fn pending() -> bool {
-        QUEUE.lock().is_ok_and(|q| !q.is_empty())
+        !QUEUE.lock().is_empty()
     }
 
     pub fn key_down(vk: i32) -> bool {
@@ -151,17 +148,16 @@ pub mod input {
         }
         if is_captured() {
             if accepts_input_from(monitor) {
-                if let Ok(mut q) = QUEUE.lock() {
-                    if q.len() < 512 {
-                        q.push(Input::Key { vk, down });
-                    }
+                let mut q = QUEUE.lock();
+                if q.len() < 512 {
+                    q.push(Input::Key { vk, down });
                 }
                 return true;
             }
             return false;
         }
         if down && key_down(0x10) && !alt_down() {
-            if WATCHED_HOTKEYS.lock().is_ok_and(|w| w.contains(&vk)) {
+            if WATCHED_HOTKEYS.lock().contains(&vk) {
                 HOTKEY_HIT.store(vk, Ordering::Release);
             }
         }
@@ -173,15 +169,14 @@ pub mod input {
         if !is_captured() || (dx == 0 && dy == 0) {
             return;
         }
-        if let Ok(mut q) = QUEUE.lock() {
-            if let Some(Input::Move { dx: px, dy: py }) = q.last_mut() {
-                *px = px.saturating_add(dx);
-                *py = py.saturating_add(dy);
-                return;
-            }
-            if q.len() < 512 {
-                q.push(Input::Move { dx, dy });
-            }
+        let mut q = QUEUE.lock();
+        if let Some(Input::Move { dx: px, dy: py }) = q.last_mut() {
+            *px = px.saturating_add(dx);
+            *py = py.saturating_add(dy);
+            return;
+        }
+        if q.len() < 512 {
+            q.push(Input::Move { dx, dy });
         }
     }
 
@@ -207,15 +202,14 @@ pub mod input {
         if !is_captured() {
             return;
         }
-        if let Ok(mut q) = QUEUE.lock() {
-            if let Some(Input::Pos { x: px, y: py }) = q.last_mut() {
-                *px = x;
-                *py = y;
-                return;
-            }
-            if q.len() < 512 {
-                q.push(Input::Pos { x, y });
-            }
+        let mut q = QUEUE.lock();
+        if let Some(Input::Pos { x: px, y: py }) = q.last_mut() {
+            *px = x;
+            *py = y;
+            return;
+        }
+        if q.len() < 512 {
+            q.push(Input::Pos { x, y });
         }
     }
 
@@ -223,10 +217,9 @@ pub mod input {
         if !is_captured() {
             return;
         }
-        if let Ok(mut q) = QUEUE.lock() {
-            if q.len() < 512 {
-                q.push(Input::Button { left, down });
-            }
+        let mut q = QUEUE.lock();
+        if q.len() < 512 {
+            q.push(Input::Button { left, down });
         }
     }
 
@@ -234,10 +227,9 @@ pub mod input {
         if !is_captured() || delta == 0.0 {
             return;
         }
-        if let Ok(mut q) = QUEUE.lock() {
-            if q.len() < 512 {
-                q.push(Input::Wheel(delta));
-            }
+        let mut q = QUEUE.lock();
+        if q.len() < 512 {
+            q.push(Input::Wheel(delta));
         }
     }
 
@@ -289,7 +281,7 @@ mod tests {
 
     #[test]
     fn capture_monitor_scopes_pointer_and_keyboard_events() {
-        let _guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = input::TEST_LOCK.lock();
         input::clear_keys();
         input::set_capture_monitor(None);
         assert!(input::accepts_input_from(0));
@@ -332,7 +324,7 @@ mod tests {
 
     #[test]
     fn push_pos_coalesces_consecutive_positions() {
-        let _guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = input::TEST_LOCK.lock();
         input::capture(true);
         let _ = input::take();
         input::push_pos(100, 200);
@@ -354,7 +346,7 @@ mod tests {
 
     #[test]
     fn record_cursor_pos_tracks_position_even_when_uncaptured() {
-        let _guard = input::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = input::TEST_LOCK.lock();
         input::capture(false);
         input::record_cursor_pos(2240, 540);
         assert_eq!(input::last_cursor_pos(), Some((2240, 540)));

@@ -22,7 +22,7 @@
 //! A copy alone (no input block) has the real cursor, and its calls go through.
 
 use std::cell::Cell;
-use std::sync::Mutex;
+use peerparty_core::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};

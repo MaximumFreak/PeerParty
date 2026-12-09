@@ -26,7 +26,8 @@ use std::fmt;
 use std::io;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use crate::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -173,7 +174,7 @@ impl Blocklist {
 
     fn open_with(path: Option<PathBuf>, header: &'static str) -> Blocklist {
         let b = Blocklist { path, st: Mutex::new(BlockState::default()), header };
-        b.reload(&mut b.st.lock().unwrap());
+        b.reload(&mut b.st.lock());
         b
     }
 
@@ -216,7 +217,7 @@ impl Blocklist {
     /// Re-reads the file if it changed (looked at every 2 s at most). True when it did.
     pub fn refresh(&self) -> bool {
         let Some(p) = &self.path else { return false };
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.st.lock();
         if st.checked.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
             return false;
         }
@@ -229,7 +230,7 @@ impl Blocklist {
     }
 
     pub fn is_blocked(&self, fp: &str) -> bool {
-        self.st.lock().unwrap().set.contains_key(fp)
+        self.st.lock().set.contains_key(fp)
     }
 
     fn save(&self, st: &mut BlockState) -> io::Result<()> {
@@ -252,7 +253,7 @@ impl Blocklist {
     /// Blocks a fingerprint (`note`: who it was). False if it already was.
     pub fn add(&self, fp: &str, note: &str) -> io::Result<bool> {
         let fp = normalize_fingerprint(fp).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a player fingerprint"))?;
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.st.lock();
         if self.path.is_some() {
             self.reload(&mut st);
         }
@@ -269,7 +270,7 @@ impl Blocklist {
 
     pub fn remove(&self, fp: &str) -> io::Result<bool> {
         let Some(fp) = normalize_fingerprint(fp) else { return Ok(false) };
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.st.lock();
         if self.path.is_some() {
             self.reload(&mut st);
         }
@@ -281,7 +282,7 @@ impl Blocklist {
     }
 
     pub fn len(&self) -> usize {
-        self.st.lock().unwrap().set.len()
+        self.st.lock().set.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -290,7 +291,7 @@ impl Blocklist {
 
     /// Every blocked fingerprint with its note, sorted.
     pub fn list(&self) -> Vec<(String, String)> {
-        let mut v: Vec<_> = self.st.lock().unwrap().set.iter().map(|(a, b)| (a.clone(), b.clone())).collect();
+        let mut v: Vec<_> = self.st.lock().set.iter().map(|(a, b)| (a.clone(), b.clone())).collect();
         v.sort();
         v
     }
@@ -298,7 +299,7 @@ impl Blocklist {
     /// Removes every entry in a single disk write, returning the sorted entries that were
     /// removed. If writing fails, restores the in-memory set so it stays in sync with disk.
     pub fn clear(&self) -> io::Result<Vec<(String, String)>> {
-        let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = self.st.lock();
         if self.path.is_some() {
             self.reload(&mut st);
         }
@@ -321,7 +322,7 @@ impl Blocklist {
         if entries.is_empty() {
             return Ok(Vec::new());
         }
-        let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = self.st.lock();
         if self.path.is_some() {
             self.reload(&mut st);
         }
@@ -430,7 +431,7 @@ impl Pins {
         let Some(p) = &self.path else { return };
         let stamp = mtime(p);
         let read = read_pins(p);
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.st.lock();
         st.stamp = stamp;
         st.in_file = st.in_file.max(read.len());
         for (id, key) in read {
@@ -443,14 +444,14 @@ impl Pins {
     pub fn refresh(&self) -> bool {
         let Some(p) = &self.path else { return false };
         {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.st.lock();
             if st.checked.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
                 return false;
             }
             st.checked = Some(Instant::now());
         }
         let stamp = mtime(p);
-        if stamp == self.st.lock().unwrap().stamp {
+        if stamp == self.st.lock().stamp {
             return false;
         }
         self.reload();
@@ -460,7 +461,7 @@ impl Pins {
     /// Whether we've seen `key` before (pinned for some id). From memory, so it may be
     /// asked under the sessions' lock.
     pub fn knows_key(&self, key: &[u8; KEY_LEN]) -> bool {
-        self.st.lock().unwrap().keys.contains(key)
+        self.st.lock().keys.contains(key)
     }
 
     /// Remembers `key` (in the file for the first `MAX_PINS`, then in memory for this
@@ -468,7 +469,7 @@ impl Pins {
     /// writes the file: never under the sessions' lock (see `Act::RememberPin`).
     pub fn remember(&self, id: PeerId, key: &[u8; KEY_LEN]) {
         let line = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.st.lock();
             if !st.add(id, *key) || self.path.is_none() || st.in_file >= MAX_PINS {
                 return;
             }
@@ -707,7 +708,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         let _ = std::fs::write(&p, format!("garbage\n{fp} # hand-edited\n"));
         // As if the 2 s between looks at the file had passed.
-        b.st.lock().unwrap().checked = None;
+        b.st.lock().checked = None;
         assert!(b.refresh(), "the edit was seen");
         assert!(b.is_blocked(&fp), "{:?}", b.list());
         let _ = std::fs::remove_dir_all(&dir);

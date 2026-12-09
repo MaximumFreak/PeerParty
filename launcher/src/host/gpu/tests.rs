@@ -757,20 +757,20 @@ fn set_failed_tracks_per_pane_and_device_failure_states() {
     let mut panes = vec![Pane::default(), Pane::default()];
     set_failed(&shared, &panes, false);
     assert!(!shared.device_failed.load(Ordering::Acquire));
-    assert_eq!(*shared.failed.lock().unwrap(), vec![false, false]);
+    assert_eq!(*shared.failed.lock(), vec![false, false]);
 
     panes[1].failed = Some(dummy);
     set_failed(&shared, &panes, false);
-    assert_eq!(*shared.failed.lock().unwrap(), vec![false, true]);
+    assert_eq!(*shared.failed.lock(), vec![false, true]);
 
     set_failed(&shared, &panes, true);
     assert!(shared.device_failed.load(Ordering::Acquire));
-    assert_eq!(*shared.failed.lock().unwrap(), vec![false, true]);
+    assert_eq!(*shared.failed.lock(), vec![false, true]);
 
     reset_gpu(&mut panes);
     set_failed(&shared, &panes, false);
     assert!(!shared.device_failed.load(Ordering::Acquire));
-    assert_eq!(*shared.failed.lock().unwrap(), vec![false, false]);
+    assert_eq!(*shared.failed.lock(), vec![false, false]);
 }
 
 #[test]
@@ -827,10 +827,10 @@ fn atomic_underlay_with_size_override_clears_hold_and_updates_size() {
     assert!(!shared.hold_frame.load(Ordering::Acquire));
     assert!(shared.instant_present.load(Ordering::Acquire));
     assert_eq!(unpack_size_override(shared.target_size_override.load(Ordering::Acquire)), Some((3440, 1440)));
-    assert_eq!(shared.ui.lock().unwrap().rev, 1);
+    assert_eq!(shared.ui.lock().rev, 1);
 
     // Clearing the override resets it quietly without incrementing `ui.rev`.
     gpu.clear_target_size_override();
     assert_eq!(shared.target_size_override.load(Ordering::Acquire), 0);
-    assert_eq!(shared.ui.lock().unwrap().rev, 1);
+    assert_eq!(shared.ui.lock().rev, 1);
 }

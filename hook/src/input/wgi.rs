@@ -16,7 +16,8 @@
 //!   controller alone: its gamepad once learnt, else its XInput slot.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
+use peerparty_core::sync::Mutex;
 
 use peerparty_protocol::input_shm::VirtualPad;
 use retour::GenericDetour;
@@ -288,11 +289,11 @@ fn raw_meta_of(raw: usize) -> Option<RawMeta> {
     if raw == 0 {
         return None;
     }
-    if let Some(&(_, m)) = RAW_META.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(p, _)| *p == raw) {
+    if let Some(&(_, m)) = RAW_META.lock().iter().find(|(p, _)| *p == raw) {
         return m;
     }
     let meta = unsafe { query_raw_meta(raw) };
-    let mut cache = RAW_META.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cache = RAW_META.lock();
     if cache.len() >= 32 {
         cache.remove(0);
     }
@@ -590,13 +591,13 @@ pub(super) fn devices_changed() {
     for l in [&GAMEPADS, &NAVS, &RAWS] {
         l.forget();
     }
-    *ONE.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    *NAV_ONE.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    MULTI_GAMEPADS.lock().unwrap_or_else(|e| e.into_inner()).1.clear();
-    STAMPS.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    AXES.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    REST.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    RAW_META.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    *ONE.lock() = None;
+    *NAV_ONE.lock() = None;
+    MULTI_GAMEPADS.lock().1.clear();
+    STAMPS.lock().clear();
+    AXES.lock().clear();
+    REST.lock().clear();
+    RAW_META.lock().clear();
     TRIED.store(0, Ordering::Relaxed);
 }
 
@@ -756,7 +757,7 @@ pub(super) fn status() -> &'static str {
 }
 
 pub fn hidden() {
-    AXES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    AXES.lock().clear();
 }
 
 /// Converts XInput `wButtons` to `Windows.Gaming.Input.GamepadButtons` (GameInput's
@@ -828,7 +829,7 @@ static MULTI_GAMEPADS: Mutex<(u64, Vec<(usize, usize, std::time::Instant)>)> = M
 
 fn assign_multi_gamepad(this: usize, port_count: usize, now: std::time::Instant) -> Option<usize> {
     let stamp = super::seat_stamp();
-    let mut g = MULTI_GAMEPADS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut g = MULTI_GAMEPADS.lock();
     if g.0 != stamp {
         g.0 = stamp;
         g.1.clear();
@@ -910,7 +911,7 @@ static STAMPS: Mutex<Vec<(usize, VirtualPad, u64)>> = Mutex::new(Vec::new());
 /// copy's stick where it was until the pad underneath moved, which could be another
 /// player's.
 fn stamp(this: usize, pad: &VirtualPad, real_ts: u64) -> u64 {
-    let mut stamps = STAMPS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut stamps = STAMPS.lock();
     let same = |a: &VirtualPad, b: &VirtualPad| {
         (a.connected, a.buttons, a.left_trigger, a.right_trigger, a.thumb_lx, a.thumb_ly, a.thumb_rx, a.thumb_ry)
             == (b.connected, b.buttons, b.left_trigger, b.right_trigger, b.thumb_lx, b.thumb_ly, b.thumb_rx, b.thumb_ry)
@@ -970,7 +971,7 @@ impl Learner {
     /// Object `this` read `real` buttons while the copy's controller has `own` down.
     fn learn(&self, this: usize, real: u32, own: u32) {
         let stamp = super::seat_stamp();
-        let mut l = self.learnt.lock().unwrap_or_else(|e| e.into_inner());
+        let mut l = self.learnt.lock();
         if let Some((s, d, ref mut disagrees)) = *l
             && s == stamp
         {
@@ -1008,12 +1009,12 @@ impl Learner {
                 return (d != 0 && s == super::seat_stamp()).then_some(d == this);
             }
         }
-        let l = *self.learnt.lock().unwrap_or_else(|e| e.into_inner());
+        let l = *self.learnt.lock();
         l.filter(|(s, _, _)| *s == super::seat_stamp()).map(|(_, d, _)| d == this)
     }
 
     fn forget(&self) {
-        let mut l = self.learnt.lock().unwrap_or_else(|e| e.into_inner());
+        let mut l = self.learnt.lock();
         *l = None;
         self.write_cache(0, 0);
     }
@@ -1033,7 +1034,7 @@ static NAV_ONE: Mutex<Option<(usize, std::time::Instant)>> = Mutex::new(None);
 /// second controller. The first one read takes it, and another once it hasn't been read
 /// for two seconds (the game let it go).
 fn stand_in(slot: &Mutex<Option<(usize, std::time::Instant)>>, this: usize, now: std::time::Instant) -> bool {
-    let mut one = slot.lock().unwrap_or_else(|e| e.into_inner());
+    let mut one = slot.lock();
     match *one {
         Some((p, _)) if p == this => {}
         Some((_, t)) if now.duration_since(t) < std::time::Duration::from_secs(2) => return false,
@@ -1067,7 +1068,7 @@ unsafe extern "system" fn raw_reading(
         if !axes.is_null()
             && n_axes > 0
             && n_axes <= 64
-            && let Ok(mut rest) = REST.try_lock()
+            && let Some(mut rest) = REST.try_lock()
         {
             let now = unsafe { std::slice::from_raw_parts(axes, n_axes as usize) };
             if !rest.iter().any(|(c, _)| *c == this) && rest.len() < 16 {
@@ -1157,7 +1158,7 @@ unsafe extern "system" fn raw_reading(
         let now = unsafe { std::slice::from_raw_parts_mut(axes, n_axes as usize) };
         // Both read under their locks (AXES, then REST) rather than copied out: a held
         // controller is polled every frame.
-        let mut held = AXES.lock().unwrap_or_else(|e| e.into_inner());
+        let mut held = AXES.lock();
         let at = match held.iter().position(|(c, _)| *c == this) {
             Some(i) if held[i].1.len() == now.len() => i,
             Some(_) => return hr,
@@ -1172,7 +1173,7 @@ unsafe extern "system" fn raw_reading(
             }
         };
         let at_open = &held[at].1;
-        let rest = REST.lock().unwrap_or_else(|e| e.into_inner());
+        let rest = REST.lock();
         let learnt = rest.iter().find(|(c, r)| *c == this && r.len() == now.len()).map(|(_, r)| r);
         for (i, v) in now.iter_mut().enumerate() {
             *v = held_axis(learnt.and_then(|r| r[i].rest()), at_open[i]);
@@ -1190,7 +1191,7 @@ unsafe extern "system" fn put_vibration(this: usize, v: Vibration) -> i32 {
     let motor = |x: f64| (x.clamp(0.0, 1.0) * 65535.0) as u16;
     if snap.effective_pad_count() > 1 {
         let port = {
-            let g = MULTI_GAMEPADS.lock().unwrap_or_else(|e| e.into_inner());
+            let g = MULTI_GAMEPADS.lock();
             if g.0 == super::seat_stamp() {
                 g.1.iter().find(|(p, _, _)| *p == this).map(|(_, port, _)| *port)
             } else {
@@ -1450,7 +1451,7 @@ mod tests {
     fn one_gamepad_carries_the_controller() {
         let t0 = std::time::Instant::now();
         let later = |ms| t0 + std::time::Duration::from_millis(ms);
-        *ONE.lock().unwrap() = None;
+        *ONE.lock() = None;
         assert!(the_one(0xA0, t0), "the first read takes it");
         assert!(!the_one(0xB0, later(10)), "another pad: at rest");
         assert!(the_one(0xA0, later(20)));

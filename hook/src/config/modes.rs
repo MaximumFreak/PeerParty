@@ -15,7 +15,8 @@
 //! two seconds.
 
 use std::net::{TcpStream, ToSocketAddrs};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
+use peerparty_core::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use peerparty_protocol::catalog::{AutoProbe, SDKS, SdkEntry, sdk_entry, sdk_label};

@@ -144,7 +144,7 @@ impl Lan {
     /// Creates a lobby we own. An empty id gets a fresh one.
     pub fn create_lobby(&self, mut lobby: Lobby) -> Result<Lobby, LobbyError> {
         let me = self.inner.me;
-        let mut s = self.inner.state.lock().unwrap();
+        let mut s = self.inner.state.lock();
         if lobby.id.is_empty() {
             lobby.id = crate::lobby::new_lobby_id();
         }
@@ -168,7 +168,7 @@ impl Lan {
 
     /// Our current copy of a lobby we're in.
     pub fn lobby(&self, id: &str) -> Option<Lobby> {
-        let s = self.inner.state.lock().unwrap();
+        let s = self.inner.state.lock();
         s.lobbies
             .get(id)
             .filter(|h| h.role != Role::Joining)
@@ -176,13 +176,13 @@ impl Lan {
     }
 
     pub fn is_owner(&self, id: &str) -> bool {
-        let s = self.inner.state.lock().unwrap();
+        let s = self.inner.state.lock();
         s.lobbies.get(id).is_some_and(|h| h.role == Role::Hosting)
     }
 
     /// Starts a search; `Event::SearchDone` carries the results. Lobbies we host count.
     pub fn search(&self, query: Query) -> u64 {
-        let mut s = self.inner.state.lock().unwrap();
+        let mut s = self.inner.state.lock();
         s.next_search += 1;
         let id = s.next_search;
         let max = query.max_results.max(1) as usize;
@@ -230,7 +230,7 @@ impl Lan {
 
     /// Joins with a secret the lobby's owner checks (its password, an invitation).
     pub fn join_with(&self, target: &Lobby, secret: &str) -> Result<(), LobbyError> {
-        let mut s = self.inner.state.lock().unwrap();
+        let mut s = self.inner.state.lock();
         if s.lobbies.contains_key(&target.id) {
             return Err(LobbyError::AlreadyIn);
         }
@@ -258,7 +258,7 @@ impl Lan {
 
     /// `join_by_id` with a secret the owner checks.
     pub fn join_by_id_with(&self, namespace: &str, id: &str, secret: &str) -> Result<(), LobbyError> {
-        let mut s = self.inner.state.lock().unwrap();
+        let mut s = self.inner.state.lock();
         if s.lobbies.contains_key(id) {
             return Err(LobbyError::AlreadyIn);
         }
@@ -286,13 +286,13 @@ impl Lan {
     /// with, on the owner's PC: what only the owner may decide (a password, an
     /// invitation) isn't left to the joiner's own copy.
     pub fn set_join_check(&self, namespace: &str, check: JoinCheck) {
-        self.inner.state.lock().unwrap().join_checks.insert(namespace.into(), check);
+        self.inner.state.lock().join_checks.insert(namespace.into(), check);
     }
 
     /// Leaves a lobby. The owner leaving hands it on, or closes it.
     pub fn leave(&self, id: &str) -> Result<(), LobbyError> {
         let me = self.inner.me;
-        let mut s = self.inner.state.lock().unwrap();
+        let mut s = self.inner.state.lock();
         let Some(held) = s.lobbies.remove(id) else {
             return Err(LobbyError::NotFound);
         };
@@ -328,7 +328,7 @@ impl Lan {
     /// Ends a lobby we own for everyone. For a lobby we only joined it's a leave.
     pub fn destroy(&self, id: &str) -> Result<(), LobbyError> {
         let me = self.inner.me;
-        let mut s = self.inner.state.lock().unwrap();
+        let mut s = self.inner.state.lock();
         let Some(held) = s.lobbies.remove(id) else {
             return Err(LobbyError::NotFound);
         };
@@ -355,7 +355,7 @@ impl Lan {
         member_remove: &[String],
     ) -> Result<(), LobbyError> {
         let me = self.inner.me;
-        let mut s = self.inner.state.lock().unwrap();
+        let mut s = self.inner.state.lock();
         let Some(held) = s.lobbies.get_mut(id) else {
             return Err(LobbyError::NotFound);
         };
@@ -397,7 +397,7 @@ impl Lan {
     }
 
     pub fn kick(&self, id: &str, target: PeerId) -> Result<(), LobbyError> {
-        let mut s = self.inner.state.lock().unwrap();
+        let mut s = self.inner.state.lock();
         let held = s.lobbies.get_mut(id).ok_or(LobbyError::NotFound)?;
         if held.role != Role::Hosting {
             return Err(LobbyError::NotOwner);
@@ -422,7 +422,7 @@ impl Lan {
     }
 
     pub fn promote(&self, id: &str, target: PeerId) -> Result<(), LobbyError> {
-        let mut s = self.inner.state.lock().unwrap();
+        let mut s = self.inner.state.lock();
         let held = s.lobbies.get_mut(id).ok_or(LobbyError::NotFound)?;
         if held.role != Role::Hosting {
             return Err(LobbyError::NotOwner);
@@ -448,7 +448,7 @@ impl Lan {
     /// Lobbies in `namespace` we're in (hosting or joined), most useful for "invite
     /// everyone to where I am".
     pub fn my_lobbies(&self, namespace: &str) -> Vec<Lobby> {
-        let s = self.inner.state.lock().unwrap();
+        let s = self.inner.state.lock();
         s.lobbies
             .values()
             .filter(|h| h.role != Role::Joining && h.lobby.namespace == namespace)

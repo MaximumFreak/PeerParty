@@ -6,7 +6,7 @@ use super::*;
 impl Pads {
     pub fn hold_home(&mut self) {
         self.x_home = [true; 4];
-        for h in self.hid.lock().unwrap().iter_mut() {
+        for h in self.hid.lock().iter_mut() {
             h.home = true;
         }
     }
@@ -97,7 +97,7 @@ impl Pads {
         self.last_live_count > 0
             || self.connected.iter().any(|&c| c)
             || !self.wgi_snap.is_empty()
-            || self.hid.lock().unwrap().iter().any(|h| h.alive.load(Ordering::Relaxed))
+            || self.hid.lock().iter().any(|h| h.alive.load(Ordering::Relaxed))
     }
 
     /// Runs/waits for the initial HID + `&IG_` device scan synchronously (bounded to
@@ -131,7 +131,7 @@ impl Pads {
         }
         self.poll();
         let x_count = self.connected.iter().filter(|&&c| c).count();
-        let hid_count = self.hid.lock().unwrap().iter().filter(|h| h.alive.load(Ordering::Relaxed)).count();
+        let hid_count = self.hid.lock().iter().filter(|h| h.alive.load(Ordering::Relaxed)).count();
         let wgi_count = self.wgi_snap.len();
         self.notes.push(format!(
             "input: pre-launch controller scan finished in {} ms (scanned={}, xinput={x_count}, hid={hid_count}, wgi={wgi_count})",
@@ -203,7 +203,7 @@ impl Pads {
 
     /// What each seat holds now (None: no controller).
     pub fn seat_info(&self) -> Vec<Option<SeatInfo>> {
-        let hid = self.hid.lock().unwrap();
+        let hid = self.hid.lock();
         self.seats
             .iter()
             .map(|s| {
@@ -226,7 +226,7 @@ impl Pads {
             Seat::XInput(slot) => DevicePin::XInput(*slot),
             Seat::Wgi(id) => DevicePin::Wgi(*id),
             Seat::Device { .. } => {
-                let hid = self.hid.lock().unwrap();
+                let hid = self.hid.lock();
                 let h = hid.iter().find(|h| h.alive.load(Ordering::Relaxed) && device_seat(h, &hid).same(s))?;
                 DevicePin::Hid(hid_pin_key(h, &hid))
             }
@@ -241,7 +241,7 @@ impl Pads {
     pub(super) fn xinput_slot_product(&self, slot: u32) -> String {
         let key = self.x_hid_keys.get(slot as usize).copied().unwrap_or(0);
         if key != 0
-            && let Some(p) = self.x_ig.lock().unwrap().iter().find(|h| h.inst_key == key && !h.product.is_empty()).map(|h| h.product.clone())
+            && let Some(p) = self.x_ig.lock().iter().find(|h| h.inst_key == key && !h.product.is_empty()).map(|h| h.product.clone())
         {
             return p;
         }
@@ -261,7 +261,7 @@ impl Pads {
             Seat::XInput(_) => (String::new(), DeviceKind::Gamepad),
             Seat::Wgi(id) => (self.wgi_snap.iter().find(|w| w.id == *id).map(|w| w.product.clone()).unwrap_or_default(), DeviceKind::Gamepad),
             Seat::Device { .. } => {
-                let hid = self.hid.lock().unwrap();
+                let hid = self.hid.lock();
                 hid.iter()
                     .find(|h| device_seat(h, &hid).same(s))
                     .map(|h| (h.product.clone(), h.kind))

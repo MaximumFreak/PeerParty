@@ -124,7 +124,7 @@ enum KbmPolicy {
 /// ~560-byte `InputSnapshot` + `MultiPadsBlock` + seat hashing on 256-VK polling loops.
 fn kbm_policy() -> KbmPolicy {
     #[cfg(test)]
-    if let Some(p) = *TEST_POLICY.lock().unwrap_or_else(|e| e.into_inner()) {
+    if let Some(p) = *TEST_POLICY.lock() {
         return match p {
             Policy::PassThrough => KbmPolicy::PassThrough,
             Policy::BlockAll => KbmPolicy::BlockAll,

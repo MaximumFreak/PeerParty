@@ -153,7 +153,7 @@ pub(super) fn unix_now() -> u64 {
 /// Starts a session to `addr` unless there is one: it punches until answered, for
 /// `punch_for` at most.
 pub(super) fn punch(sh: &Arc<Shared>, addr: SocketAddr, punch_for: Duration) -> bool {
-    let mut ss = sh.sessions.lock().unwrap();
+    let mut ss = sh.sessions.lock();
     if ss.contains_key(&addr) || ss.len() >= sh.max_sessions {
         return false;
     }
@@ -186,7 +186,7 @@ pub(super) fn kick_blocked(sh: &Arc<Shared>) {
     let now = Instant::now();
     let mut acts = Vec::new();
     {
-        let mut ss = sh.sessions.lock().unwrap();
+        let mut ss = sh.sessions.lock();
         let cx = sh.cx();
         let gone: Vec<SocketAddr> =
             ss.values().filter(|s| s.fp.as_deref().is_some_and(|f| p.blocked.is_blocked(f))).map(|s| s.addr).collect();
@@ -212,12 +212,12 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
         p.pins.refresh();
     }
     // Names first, without the lock: DNS can take a while.
-    let resolve_due = sh.disc.lock().unwrap().next_resolve <= now;
+    let resolve_due = sh.disc.lock().next_resolve <= now;
     if resolve_due {
         let seeds = if sh.cfg.dht { resolve(&sh.cfg.bootstrap) } else { Vec::new() };
         let stuns = resolve(&sh.cfg.stun);
         let statics = resolve_peers(&sh.cfg.peers, sh.sock6.is_some(), sh.cfg.allow_private);
-        let mut d = sh.disc.lock().unwrap();
+        let mut d = sh.disc.lock();
         let ok = (seeds.is_empty() == sh.cfg.bootstrap.is_empty() || !sh.cfg.dht)
             && stuns.is_empty() == sh.cfg.stun.is_empty()
             && statics.len() >= sh.cfg.peers.len().min(1);
@@ -243,8 +243,8 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
             }
         }
     }
-    let ended: Vec<(SocketAddr, bool)> = std::mem::take(&mut *sh.ended.lock().unwrap());
-    let mut d = sh.disc.lock().unwrap();
+    let ended: Vec<(SocketAddr, bool)> = std::mem::take(&mut *sh.ended.lock());
+    let mut d = sh.disc.lock();
     let d = &mut *d;
     let local = sh.sock.local_addr().ok();
     for (addr, up) in ended {
@@ -282,7 +282,7 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
         }
     }
     // DHT: announce and look up this hour's topic (and the last hour's, early on).
-    let connected = sh.sessions.lock().unwrap().values().any(|s| s.confirmed);
+    let connected = sh.sessions.lock().values().any(|s| s.confirmed);
     if let Some(x) = &mut d.dht {
         let slot = unix_now() / SLOT_SECS;
         for done in x.tick(now) {
@@ -389,7 +389,7 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
         v.into_iter().map(|(a, c)| (*a, c.answered)).collect()
     };
     let mut room = {
-        let ss = sh.sessions.lock().unwrap();
+        let ss = sh.sessions.lock();
         let cap = sh.max_sessions * PUNCHING_QUARTERS / 4;
         cap.saturating_sub(ss.values().filter(|s| !s.inbound && !s.confirmed && s.peer.is_none()).count())
     };

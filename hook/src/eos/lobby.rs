@@ -7,7 +7,8 @@
 
 use std::collections::HashMap;
 use std::ffi::c_char;
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
+use peerparty_core::sync::Mutex;
 
 use peerparty_core::{
     Attr, Event, Filter, JoinResult, Lan, Lobby, LobbyError, MemberStatus, Op, Permission, Query,
@@ -399,7 +400,6 @@ unsafe extern "system" fn join_lobby(
     let target = (!o.is_null())
         .then(|| {
             H.lock()
-                .unwrap()
                 .details
                 .get(&unsafe { (*o).LobbyDetailsHandle })
                 .map(|l| (**l).clone())
@@ -800,7 +800,6 @@ unsafe extern "system" fn invite_id_by_index(
     let i = unsafe { (*o).Index } as usize;
     let Some(id) = H
         .lock()
-        .unwrap()
         .invites
         .get(i)
         .map(|(id, _, _)| id.clone())
@@ -840,7 +839,6 @@ unsafe extern "system" fn copy_by_invite(
     let id = unsafe { text((*o).Value as *const c_char) }.unwrap_or_default();
     let lobby = H
         .lock()
-        .unwrap()
         .invites
         .iter()
         .find(|(i, _, _)| *i == id)
@@ -1257,7 +1255,6 @@ unsafe extern "system" fn search_find(h: usize, _o: usize, cd: usize, cb: usize)
 
 unsafe extern "system" fn search_count(h: usize, _o: usize) -> u32 {
     H.lock()
-        .unwrap()
         .searches
         .get(&h)
         .filter(|s| !s.searching)

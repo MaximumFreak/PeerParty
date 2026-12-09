@@ -258,7 +258,7 @@ impl DisplayProbe {
                 let Some(p) = weak.upgrade() else { break };
                 let m = p.monitor.load(std::sync::atomic::Ordering::Acquire);
                 let d = display_of(m);
-                *p.seen.lock().unwrap_or_else(|e| e.into_inner()) = Some((m, d));
+                *p.seen.lock() = Some((m, d));
             }
         });
         p
@@ -266,7 +266,7 @@ impl DisplayProbe {
 
     /// The newest look at `monitor` since the last call, if there is one.
     pub(super) fn take(&self, monitor: usize) -> Option<Display> {
-        self.seen.lock().unwrap_or_else(|e| e.into_inner()).take().filter(|(m, _)| *m == monitor).map(|(_, d)| d)
+        self.seen.lock().take().filter(|(m, _)| *m == monitor).map(|(_, d)| d)
     }
 }
 

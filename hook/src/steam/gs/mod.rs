@@ -40,7 +40,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_char;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{LazyLock, OnceLock};
+use peerparty_core::sync::Mutex;
 
 use peerparty_core::{Attr, Event, Lan, Lobby, Permission, PeerId, Query, Value};
 use retour::GenericDetour;

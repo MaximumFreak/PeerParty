@@ -14,7 +14,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use peerparty_core::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::{icon_art, steamos_art};
@@ -830,7 +830,7 @@ pub fn should_sync_installed_copy(current_exe: &Path, appimage_env: Option<&Path
 /// Atomically updates `peerparty`, sibling `peerparty.exe` (if present), and `.version` in
 /// `install_dir` without touching `shortcuts.vdf`. Returns true if `peerparty.exe` was copied.
 pub fn sync_installed_binaries(current_exe: &Path, install_dir: &Path, build_id: &str) -> Result<bool, String> {
-    let _guard = INSTALL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = INSTALL_LOCK.lock();
     let installed_bin = install_dir.join("peerparty");
     copy_atomic(current_exe, &installed_bin, true)?;
 

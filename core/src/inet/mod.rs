@@ -41,7 +41,8 @@ use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::sync::{Arc, mpsc};
+use crate::sync::{Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -421,7 +422,7 @@ struct Done(Arc<Workers>);
 
 impl Drop for Done {
     fn drop(&mut self) {
-        let mut n = self.0.running.lock().unwrap_or_else(|e| e.into_inner());
+        let mut n = self.0.running.lock();
         *n = n.saturating_sub(1);
         if *n == 0 {
             self.0.idle.notify_all();
@@ -432,8 +433,8 @@ impl Drop for Done {
 impl Workers {
     /// Waits up to `limit` for every worker to end; whether they did.
     fn wait_idle(&self, limit: Duration) -> bool {
-        let n = self.running.lock().unwrap_or_else(|e| e.into_inner());
-        let (n, _) = self.idle.wait_timeout_while(n, limit, |n| *n > 0).unwrap_or_else(|e| e.into_inner());
+        let n = self.running.lock();
+        let (n, _) = self.idle.wait_timeout_while(n, limit, |n| *n > 0);
         *n == 0
     }
 }
@@ -448,15 +449,15 @@ struct Naps {
 impl Naps {
     /// Sleeps `d`, or until `stop`; whether we're stopping.
     fn nap(&self, d: Duration) -> bool {
-        let g = self.stopping.lock().unwrap_or_else(|e| e.into_inner());
+        let g = self.stopping.lock();
         if *g {
             return true;
         }
-        *self.wake.wait_timeout(g, d).unwrap_or_else(|e| e.into_inner()).0
+        *self.wake.wait_timeout(g, d).0
     }
 
     fn stop(&self) {
-        *self.stopping.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        *self.stopping.lock() = true;
         self.wake.notify_all();
     }
 }
@@ -464,7 +465,7 @@ impl Naps {
 /// Runs `f` on a thread of its own, counted in `sh.workers` (see `Workers`).
 fn spawn(sh: &Arc<Shared>, name: &str, f: impl FnOnce(Arc<Shared>) + Send + 'static) -> io::Result<()> {
     let w = sh.workers.clone();
-    *w.running.lock().unwrap() += 1;
+    *w.running.lock() += 1;
     let done = Done(w.clone());
     let sh = sh.clone();
     match thread::Builder::new().name(name.into()).spawn(move || {
@@ -472,7 +473,7 @@ fn spawn(sh: &Arc<Shared>, name: &str, f: impl FnOnce(Arc<Shared>) + Send + 'sta
         f(sh);
     }) {
         Ok(h) => {
-            let mut hs = w.handles.lock().unwrap();
+            let mut hs = w.handles.lock();
             hs.retain(|h| !h.is_finished());
             hs.push(h);
             Ok(())
@@ -497,13 +498,13 @@ impl Shared {
         }
     }
     fn new_keys_cooling(&self, ip: IpAddr, now: Instant) -> bool {
-        let mut c = self.cooldown.lock().unwrap();
+        let mut c = self.cooldown.lock();
         c.retain(|_, until| *until > now);
         c.contains_key(&public::limit_key(ip))
     }
 
     fn is_blocked_addr(&self, a: SocketAddr, now: Instant) -> bool {
-        let mut b = self.blocked_addrs.lock().unwrap();
+        let mut b = self.blocked_addrs.lock();
         b.retain(|_, until| *until > now);
         b.contains_key(&a)
     }
@@ -512,18 +513,18 @@ impl Shared {
     /// unblocking forgives it (whichever way the block found it).
     fn block_addr(&self, a: SocketAddr, fp: Option<&str>, now: Instant) {
         if let Some(fp) = fp.and_then(public::normalize_fingerprint) {
-            let mut r = self.recent_blocks.lock().unwrap();
+            let mut r = self.recent_blocks.lock();
             if r.len() >= RECENT_BLOCKS {
                 r.remove(0);
             }
             r.push((fp, a));
         }
-        let mut b = self.blocked_addrs.lock().unwrap();
+        let mut b = self.blocked_addrs.lock();
         if b.len() < 4096 {
             b.insert(a, now + BLOCKED_FOR);
         }
         drop(b);
-        let mut c = self.cooldown.lock().unwrap();
+        let mut c = self.cooldown.lock();
         if c.len() < 4096 {
             c.insert(public::limit_key(a.ip()), now + NEW_KEY_COOLDOWN);
         }
@@ -558,7 +559,7 @@ impl Shared {
         let Some(port) = self.sock6.as_ref().and_then(|s| s.local_addr().ok()).map(|a| a.port()) else {
             return Vec::new();
         };
-        let mut c = self.own6.lock().unwrap();
+        let mut c = self.own6.lock();
         if c.0.is_some_and(|t| now.duration_since(t) < ADVERT_EVERY) {
             return c.1.clone();
         }
@@ -581,7 +582,7 @@ impl Shared {
     }
 
     fn epoch(&self) -> u64 {
-        let mut g = self.next_gen.lock().unwrap();
+        let mut g = self.next_gen.lock();
         *g += 1;
         *g
     }
@@ -769,7 +770,7 @@ impl Inet {
             ..Default::default()
         };
         {
-            let d = self.sh.disc.lock().unwrap();
+            let d = self.sh.disc.lock();
             let mapped: Vec<SocketAddr> = d.stun_mapped.values().copied().collect();
             st.nat = Nat::classify(None, &mapped);
             st.public = mapped.first().copied().or(d.dht.as_ref().and_then(|x| x.external)).map(redact::own);
@@ -779,8 +780,8 @@ impl Inet {
             }
             st.candidates = d.cands.len();
         }
-        st.port_map = self.sh.map_note.lock().unwrap().clone();
-        let s = self.sh.sessions.lock().unwrap();
+        st.port_map = self.sh.map_note.lock().clone();
+        let s = self.sh.sessions.lock();
         st.peers = s.values().map(Session::status).collect();
         st.peers.sort_by(|a, b| a.tag.cmp(&b.tag));
         st
@@ -816,16 +817,16 @@ impl Inet {
         let removed = p.blocked.remove(fp)?;
         let norm = public::normalize_fingerprint(fp).unwrap_or_default();
         let addrs: Vec<SocketAddr> = {
-            let mut r = self.sh.recent_blocks.lock().unwrap();
+            let mut r = self.sh.recent_blocks.lock();
             let addrs = r.iter().filter(|(f, _)| *f == norm).map(|(_, a)| *a).collect();
             r.retain(|(f, _)| *f != norm);
             addrs
         };
         let now = Instant::now();
         for a in &addrs {
-            self.sh.blocked_addrs.lock().unwrap().remove(a);
-            self.sh.cooldown.lock().unwrap().remove(&public::limit_key(a.ip()));
-            let mut d = self.sh.disc.lock().unwrap();
+            self.sh.blocked_addrs.lock().remove(a);
+            self.sh.cooldown.lock().remove(&public::limit_key(a.ip()));
+            let mut d = self.sh.disc.lock();
             d.banned.remove(a);
             // Punched again now, not when its schedule from before the block comes round
             // (a punch's PUNCH_FOR, or a back-off): the player is back at once even if
@@ -864,7 +865,7 @@ impl Inet {
     /// Deletes the router's port mapping (the game is exiting). Never blocks on a lock.
     pub fn release_port_map(&self) {
         self.sh.stop_mapping.store(true, Ordering::Relaxed);
-        if let Ok(mut m) = self.sh.mapping.try_lock()
+        if let Some(mut m) = self.sh.mapping.try_lock()
             && let Some(m) = m.take()
         {
             m.remove();
@@ -881,7 +882,7 @@ impl Inet {
         self.release_port_map();
         let now = Instant::now();
         let gone: Vec<Session> = {
-            let mut s = self.sh.sessions.lock().unwrap();
+            let mut s = self.sh.sessions.lock();
             let cx = self.sh.cx();
             for v in s.values_mut().filter(|v| v.confirmed) {
                 v.send_close(&cx, now, true);
@@ -895,7 +896,7 @@ impl Inet {
             }
         }
         {
-            let d = self.sh.disc.lock().unwrap();
+            let d = self.sh.disc.lock();
             if let Some(x) = &d.dht {
                 save_nodes(&self.sh.cfg.node_cache, &x.good_nodes());
             }
@@ -903,7 +904,7 @@ impl Inet {
         self.sh.drained.notify_all();
         self.sh.wake_receivers();
         if self.sh.workers.wait_idle(STOP_WAIT) {
-            for h in std::mem::take(&mut *self.sh.workers.handles.lock().unwrap()) {
+            for h in std::mem::take(&mut *self.sh.workers.handles.lock()) {
                 let _ = h.join();
             }
         } else {
@@ -920,7 +921,7 @@ fn recv_loop(sh: &Arc<Shared>) {
         if d.first() == Some(&MAGIC) {
             if d.len() >= HEAD && d[1] == PROTO {
                 let acts = {
-                    let mut s = sh.sessions.lock().unwrap();
+                    let mut s = sh.sessions.lock();
                     on_packet(sh, &mut s, from, d, Instant::now())
                 };
                 sh.drained.notify_all();
@@ -928,7 +929,7 @@ fn recv_loop(sh: &Arc<Shared>) {
             }
         } else if stun::is_stun(d) {
             if let Some((txid, mapped)) = stun::parse_response(d) {
-                let mut disc = sh.disc.lock().unwrap();
+                let mut disc = sh.disc.lock();
                 if let Some(server) = disc.stun_tx.remove(&txid) {
                     if disc.stun_mapped.insert(server, mapped) != Some(mapped) {
                         sh.log(&format!("stun: {} sees us as {}", redact::addr(server), redact::own(mapped)));
@@ -937,7 +938,7 @@ fn recv_loop(sh: &Arc<Shared>) {
                 }
             }
         } else if dht::is_dht(d) {
-            let mut disc = sh.disc.lock().unwrap();
+            let mut disc = sh.disc.lock();
             if let Some(x) = &mut disc.dht {
                 let before = x.external;
                 x.handle(from, d);
@@ -962,7 +963,7 @@ fn recv6_loop(sh: &Arc<Shared>) {
         let d = &buf[..n];
         if d.len() >= HEAD && d[0] == MAGIC && d[1] == PROTO && matches!(d[2], T_INIT | T_CONFIRM | T_DATA | T_COOKIE) {
             let acts = {
-                let mut s = sh.sessions.lock().unwrap();
+                let mut s = sh.sessions.lock();
                 on_packet(sh, &mut s, from, d, Instant::now())
             };
             sh.drained.notify_all();
@@ -975,7 +976,7 @@ fn tick_loop(sh: &Arc<Shared>) {
     while !sh.stop.load(Ordering::Relaxed) {
         let now = Instant::now();
         let acts = {
-            let mut ss = sh.sessions.lock().unwrap();
+            let mut ss = sh.sessions.lock();
             tick_sessions(sh, &mut ss, now)
         };
         run(sh, acts);
@@ -999,10 +1000,10 @@ fn run(sh: &Arc<Shared>, acts: Vec<Act>) {
                 }
             }
             Act::Log(s) => sh.log(&s),
-            Act::Ended(addr, up) => sh.ended.lock().unwrap().push((addr, up)),
+            Act::Ended(addr, up) => sh.ended.lock().push((addr, up)),
             Act::Heard(addr) => {
                 let now = Instant::now();
-                let mut d = sh.disc.lock().unwrap();
+                let mut d = sh.disc.lock();
                 d.given_up.remove(&addr);
                 if d.cands.len() < MAX_CANDS || d.cands.contains_key(&addr) {
                     let c = d.cands.entry(addr).or_insert_with(|| Cand::new(false, now));
@@ -1012,7 +1013,7 @@ fn run(sh: &Arc<Shared>, acts: Vec<Act>) {
                 }
             }
             Act::Ban(addr) => {
-                sh.disc.lock().unwrap().banned.insert(addr, Instant::now() + Duration::from_secs(600));
+                sh.disc.lock().banned.insert(addr, Instant::now() + Duration::from_secs(600));
             }
             Act::RememberPin(id, key) => {
                 if let Some(p) = &sh.pubs {

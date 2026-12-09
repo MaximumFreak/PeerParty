@@ -74,7 +74,7 @@ pub(super) fn is_controller_raw_devnotify(d: &RawInputDevice) -> bool {
 }
 
 pub(super) fn record_raw_devnotify(slice: &[RawInputDevice], fallback: isize) {
-    let mut hwnds = RAW_DEVNOTIFY_HWNDS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut hwnds = RAW_DEVNOTIFY_HWNDS.lock();
     for d in slice {
         let target = if d.hwnd_target != 0 { d.hwnd_target as usize } else { fallback as usize };
         if target == 0 {
@@ -272,7 +272,7 @@ pub fn notify_devices_changed(change: &crate::input::DeviceChange) {
             hwnds.push(h);
         }
     }
-    let raw_notify_hwnds = RAW_DEVNOTIFY_HWNDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let raw_notify_hwnds = RAW_DEVNOTIFY_HWNDS.lock().clone();
     let job = DeviceNotifyJob {
         hwnds,
         message_only,
@@ -283,7 +283,7 @@ pub fn notify_devices_changed(change: &crate::input::DeviceChange) {
         removal_raw_handle: change.removed.then_some(change.removal_raw_handle).flatten(),
     };
     if let Some(tx) = device_notify_sender() {
-        let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send(job);
+        let _ = tx.lock().send(job);
     } else {
         let _ = deliver_device_change(&job);
     }

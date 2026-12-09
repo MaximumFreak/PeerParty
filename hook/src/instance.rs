@@ -20,7 +20,8 @@
 //! name.
 
 use std::collections::HashSet;
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{LazyLock, OnceLock};
+use peerparty_core::sync::Mutex;
 
 use retour::GenericDetour;
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, GetLastError, SetLastError};

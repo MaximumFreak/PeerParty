@@ -28,17 +28,17 @@ const TO_CLIENT: &str = "steam:p2p:gc";
 
 /// Game server hosts this client has sent to: their replies need no accepting, as on
 /// Steam, where the session the client opened carries both ways.
-static CONTACTED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<peerparty_core::PeerId>>> =
+static CONTACTED: std::sync::LazyLock<peerparty_core::sync::Mutex<std::collections::HashSet<peerparty_core::PeerId>>> =
     std::sync::LazyLock::new(Default::default);
 
 /// The channels each side has used with each remote SteamID (client side false, game
 /// server side true): Steam ends a session when the last of them is closed.
-static USED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(bool, u64), std::collections::HashSet<i32>>>> =
+static USED: std::sync::LazyLock<peerparty_core::sync::Mutex<std::collections::HashMap<(bool, u64), std::collections::HashSet<i32>>>> =
     std::sync::LazyLock::new(Default::default);
 
 /// `(server_ip, server_port)` connections handled locally by `InitiateGameConnection` so
 /// `TerminateGameConnection` can finish as a clean no-op without hitting `steam_api`.
-static GAME_CONNS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<(u32, u16)>>> =
+static GAME_CONNS: std::sync::LazyLock<peerparty_core::sync::Mutex<std::collections::HashSet<(u32, u16)>>> =
     std::sync::LazyLock::new(Default::default);
 const MAX_GAME_CONNS: usize = 64;
 
@@ -182,7 +182,7 @@ fn session_state(lan: &Lan, server: bool, remote: u64) -> Option<SessionState> {
 /// Whether a lost session is news: not reported for the same side and SteamID in the
 /// last two seconds.
 fn first_failure(server: bool, remote: u64) -> bool {
-    static LAST: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(bool, u64), std::time::Instant>>> =
+    static LAST: std::sync::LazyLock<peerparty_core::sync::Mutex<std::collections::HashMap<(bool, u64), std::time::Instant>>> =
         std::sync::LazyLock::new(Default::default);
     let mut m = crate::sys::lock(&LAST);
     let now = std::time::Instant::now();
@@ -401,7 +401,7 @@ impl ExtInbox {
     }
 }
 
-static EXT_INBOX: std::sync::LazyLock<std::sync::Mutex<ExtInbox>> =
+static EXT_INBOX: std::sync::LazyLock<peerparty_core::sync::Mutex<ExtInbox>> =
     std::sync::LazyLock::new(Default::default);
 
 fn next_packet_size(lan: &Lan, server: bool, chan: i32) -> Option<usize> {

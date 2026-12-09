@@ -27,7 +27,8 @@
 
 use std::collections::HashMap;
 use std::ffi::c_char;
-use std::sync::{LazyLock, Mutex, OnceLock, RwLock};
+use std::sync::{LazyLock, OnceLock};
+use peerparty_core::sync::{Mutex, RwLock};
 
 use retour::GenericDetour;
 
@@ -164,7 +165,7 @@ pub fn wrap_as(real: usize, version: &str, server: bool) -> usize {
     if real == 0 || !crate::net::enabled() {
         return real;
     }
-    if REALS.read().unwrap().contains_key(&real) {
+    if REALS.read().contains_key(&real) {
         return real;
     }
     if let Some(p) = crate::sys::lock(&PROXIES).get(&(real, server)) {
@@ -207,11 +208,10 @@ pub fn wrap_as(real: usize, version: &str, server: bool) -> usize {
             return *p;
         }
         proxies.insert((real, server), proxy);
-        REALS.write().unwrap().insert(proxy, real);
+        REALS.write().insert(proxy, real);
     }
     if !server {
         SEEN.lock()
-            .unwrap()
             .entry(family(version))
             .or_insert((real, version));
     }
@@ -246,7 +246,7 @@ fn noted(family: &str, server: bool) -> bool {
 /// slot forwards straight to steam_api like any other (`vtable::forwarded`).
 unsafe extern "C" fn note_forwarded(this: usize, slot: usize) {
     let _ = std::panic::catch_unwind(|| {
-        if !REALS.read().unwrap().contains_key(&this) {
+        if !REALS.read().contains_key(&this) {
             return;
         }
         let proxy = unsafe { &*(this as *const Proxy) };
@@ -265,7 +265,7 @@ unsafe extern "C" fn note_forwarded(this: usize, slot: usize) {
 /// methods it doesn't answer at all.
 pub fn passed_on(this: usize, method: &str, why: impl FnOnce() -> String) {
     static SEEN_PASSES: LazyLock<Mutex<std::collections::HashSet<(usize, String)>>> = LazyLock::new(Mutex::default);
-    let (version, server) = if REALS.read().unwrap().contains_key(&this) {
+    let (version, server) = if REALS.read().contains_key(&this) {
         let p = unsafe { &*(this as *const Proxy) };
         (p.version, p.server)
     } else {
@@ -283,7 +283,7 @@ pub fn passed_on(this: usize, method: &str, why: impl FnOnce() -> String) {
 
 /// Whether `p` is one of PeerParty's stand-ins.
 pub fn is_stand_in(p: usize) -> bool {
-    REALS.read().unwrap().contains_key(&p)
+    REALS.read().contains_key(&p)
 }
 
 /// The interface versions PeerParty has handed out stand-ins for, sorted, for the log
@@ -291,7 +291,6 @@ pub fn is_stand_in(p: usize) -> bool {
 pub fn stand_ins() -> Vec<&'static str> {
     let mut v: Vec<&'static str> = REALS
         .read()
-        .unwrap()
         .keys()
         .map(|p| unsafe { (*(*p as *const Proxy)).version })
         .collect();
@@ -314,12 +313,12 @@ pub fn invite_diagnosis() -> String {
 
 /// The real object behind a stand-in (anything else comes back as is).
 pub fn unwrap(p: usize) -> usize {
-    REALS.read().unwrap().get(&p).copied().unwrap_or(p)
+    REALS.read().get(&p).copied().unwrap_or(p)
 }
 
 /// (real object, real method) for a stand-in's method `name`.
 pub unsafe fn real_method(this: usize, name: &str) -> Option<(usize, usize)> {
-    if !REALS.read().unwrap().contains_key(&this) {
+    if !REALS.read().contains_key(&this) {
         return None;
     }
     let proxy = unsafe { &*(this as *const Proxy) };
@@ -331,7 +330,7 @@ pub unsafe fn real_method(this: usize, name: &str) -> Option<(usize, usize)> {
 /// Whether `this` is one of our stand-ins for a game server's interface (one the game
 /// fetched on the game server's pipe, or through the game server's accessors).
 pub fn is_server(this: usize) -> bool {
-    REALS.read().unwrap().contains_key(&this) && unsafe { (*(this as *const Proxy)).server }
+    REALS.read().contains_key(&this) && unsafe { (*(this as *const Proxy)).server }
 }
 
 /// A real interface the game has fetched (family "SteamUser"), as its stand-in, for
@@ -682,7 +681,7 @@ static DECOY_CALLED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::
 fn probe_flat_id(arg_bytes: usize, class: &dyn Fn(*mut u64) -> u64) -> Option<Probe> {
     use std::sync::atomic::Ordering::Relaxed;
     static TRYING: Mutex<()> = Mutex::new(());
-    let Ok(_trying) = TRYING.try_lock() else { return None };
+    let Some(_trying) = TRYING.try_lock() else { return None };
     match FLAT_ID.load(Relaxed) {
         ID_CLASS => {
             let mut id = 0u64;
@@ -856,7 +855,7 @@ fn flat_method(name: &str) -> Option<&str> {
 /// The stand-in's own method `name` (PeerParty's, or the stub to the real one), when
 /// `this` is a stand-in whose version has that method.
 unsafe fn member(this: usize, name: &str) -> Option<usize> {
-    if !REALS.read().unwrap().contains_key(&this) {
+    if !REALS.read().contains_key(&this) {
         return None;
     }
     let proxy = unsafe { &*(this as *const Proxy) };
@@ -869,11 +868,11 @@ unsafe fn member(this: usize, name: &str) -> Option<usize> {
 fn stand_in_slot(version: &'static str, name: &str) -> Option<usize> {
     static SLOTS: LazyLock<RwLock<HashMap<usize, HashMap<String, Option<usize>>>>> = LazyLock::new(RwLock::default);
     let key = version.as_ptr() as usize;
-    if let Some(&i) = SLOTS.read().unwrap_or_else(|e| e.into_inner()).get(&key).and_then(|m| m.get(name)) {
+    if let Some(&i) = SLOTS.read().get(&key).and_then(|m| m.get(name)) {
         return i;
     }
     let i = slot(version, name);
-    SLOTS.write().unwrap_or_else(|e| e.into_inner()).entry(key).or_default().insert(name.to_string(), i);
+    SLOTS.write().entry(key).or_default().insert(name.to_string(), i);
     i
 }
 

@@ -248,7 +248,7 @@ enum Done {
     /// without locking `CpuFrames` across the multi-MB memcpy.
     DeliverFile { bits: usize, stride: u32, mem: u64, coherent: bool, file: Arc<PixelFile> },
     /// Fallback when `CpuFrames` writes into a non-file target.
-    Deliver { bits: usize, kind: Kind, stride: u32, mem: u64, coherent: bool, frames: Arc<std::sync::Mutex<CpuFrames>> },
+    Deliver { bits: usize, kind: Kind, stride: u32, mem: u64, coherent: bool, frames: Arc<peerparty_core::sync::Mutex<CpuFrames>> },
 }
 
 struct Job {
@@ -263,7 +263,7 @@ struct Readback {
     buffers: Vec<(u64, u64, *mut u8, bool)>,
     kind: Kind,
     stride: u32,
-    frames: Arc<std::sync::Mutex<CpuFrames>>,
+    frames: Arc<peerparty_core::sync::Mutex<CpuFrames>>,
     cached_file: Option<(u64, Arc<PixelFile>)>,
 }
 
@@ -393,7 +393,7 @@ impl VkCapture {
                 }
             }
         }
-        let frames = frames.unwrap_or_else(|| Arc::new(std::sync::Mutex::new(CpuFrames::new(self.luid, "vulkan"))));
+        let frames = frames.unwrap_or_else(|| Arc::new(peerparty_core::sync::Mutex::new(CpuFrames::new(self.luid, "vulkan"))));
         self.readback = Some(Readback { buffers, kind, stride, frames, cached_file: None });
         true
     }

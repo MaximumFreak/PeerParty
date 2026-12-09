@@ -18,7 +18,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_char;
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
+use peerparty_core::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use peerparty_core::{Event, Lan, PeerId};

@@ -465,7 +465,7 @@ pub(super) fn on_packet(sh: &Arc<Shared>, ss: &mut HashMap<SocketAddr, Session>,
                 // Nothing is kept for an address until it shows it gets our packets
                 // (COOKIE_FOR): it's sent a cookie, and comes back with it.
                 if !ss.contains_key(&from) && !(n == INIT_COOKIE_LEN && sh.cookie_ok(from, &blob, &d[INIT_LEN - 16..INIT_LEN], now)) {
-                    if sh.cookies.lock().unwrap().allow(IpAddr::V4(Ipv4Addr::UNSPECIFIED), now) {
+                    if sh.cookies.lock().allow(IpAddr::V4(Ipv4Addr::UNSPECIFIED), now) {
                         let mut p = head(T_COOKIE).to_vec();
                         p.extend_from_slice(&cx.room_id);
                         p.extend_from_slice(&blob);
@@ -488,7 +488,7 @@ pub(super) fn on_packet(sh: &Arc<Shared>, ss: &mut HashMap<SocketAddr, Session>,
                             return acts;
                         }
                     }
-                    if !sh.limit.lock().unwrap().allow(from.ip(), now) {
+                    if !sh.limit.lock().allow(from.ip(), now) {
                         return acts;
                     }
                 }
@@ -508,7 +508,7 @@ pub(super) fn on_packet(sh: &Arc<Shared>, ss: &mut HashMap<SocketAddr, Session>,
                             acts.push(Act::Ended(old, false));
                         }
                         None => {
-                            let mut logged = sh.full_logged.lock().unwrap();
+                            let mut logged = sh.full_logged.lock();
                             if logged.len() < 1024 && logged.insert(from) {
                                 acts.push(Act::Log(format!(
                                     "{} is punching through to us, but all {} sessions are in use: ignored",

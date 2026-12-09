@@ -21,7 +21,8 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_char;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{LazyLock, OnceLock};
+use peerparty_core::sync::Mutex;
 use std::time::Instant;
 
 use peerparty_core::{CloseReason, Event, Lan, PeerId};

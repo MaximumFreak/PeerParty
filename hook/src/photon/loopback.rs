@@ -13,7 +13,8 @@ use super::server::{err, ev, key, op};
 use super::value::*;
 use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use peerparty_core::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const APP: &str = "11111111-2222-3333-4444-555555555555";
@@ -181,7 +182,7 @@ fn start() -> (Host, Arc<Mutex<Vec<String>>>) {
         advertise: Box::new(|_| "127.0.0.1".into()),
         player: Box::new(|_| None),
         allow: Arc::new(|_| true),
-        log: Arc::new(move |s: &str| l2.lock().unwrap().push(s.to_owned())),
+        log: Arc::new(move |s: &str| l2.lock().push(s.to_owned())),
     })
     .unwrap();
     (host, logs)
@@ -356,7 +357,7 @@ fn two_clients_play_through_name_master_and_game_servers() {
     b.leave();
 
     std::thread::sleep(Duration::from_millis(300));
-    let logs = logs.lock().unwrap().join("\n");
+    let logs = logs.lock().join("\n");
     assert!(logs.contains("photon: serving on 127.0.0.1"), "{logs}");
     assert!(logs.contains("created room 'room1' as actor 1"), "{logs}");
     assert!(logs.contains("joined room 'room1' as actor 2"), "{logs}");
@@ -404,7 +405,7 @@ fn photon_chat_channels_and_private_messages() {
     a.ok(cop::ADD_FRIENDS, vec![(ckey::FRIENDS, Value::Strs(vec!["bob".into()]))]);
     let e = a.event(cev::STATUS_UPDATE);
     assert_eq!(param(&e.params, ckey::STATUS), Some(&Value::Int(super::chat::ONLINE)));
-    let logs = logs.lock().unwrap().join("\n");
+    let logs = logs.lock().join("\n");
     assert!(logs.contains("Photon Chat"), "{logs}");
     host.stop();
 }
@@ -431,7 +432,7 @@ fn bad_tokens_are_refused_cleanly() {
     // Unsupported op: -2 with a message.
     let r = alt.request(199, vec![]);
     assert_eq!(r.ret, -2);
-    let logs = logs.lock().unwrap().join("\n");
+    let logs = logs.lock().join("\n");
     assert!(logs.contains("unsupported operation 199"), "{logs}");
     host.stop();
 }
@@ -671,7 +672,7 @@ fn fusion_host_and_client_meet_through_the_plugin() {
     let e = a.event(101);
     assert_eq!(param(&e.params, key::ACTOR_NR), Some(&Value::Int(2)));
     assert_eq!(param(&e.params, key::DATA), Some(&Value::Bytes(vec![1, 2, 3])));
-    let logs = logs.lock().unwrap().join("
+    let logs = logs.lock().join("
 ");
     assert!(logs.contains("Fusion host joined as actor 1"), "{logs}");
     host.stop();
@@ -720,7 +721,7 @@ fn fusion_shared_peers_connect_to_the_plugin_server() {
     // State packets (notify data) follow on the server's own clock.
     let state = relay(&mut a);
     assert_eq!(state[0], 3, "a notify data packet");
-    let logs = logs.lock().unwrap().join("
+    let logs = logs.lock().join("
 ");
     assert!(logs.contains("Fusion Shared server up"), "{logs}");
     assert!(logs.contains("Fusion Shared player 1 is actor 2"), "{logs}");
@@ -754,7 +755,7 @@ fn fusion_2_1_master_client_requests_change_the_rooms_master_client() {
         let props = param(&e.params, key::PROPERTIES).and_then(Value::as_table).unwrap().clone();
         assert_eq!(table_get(&props, &Value::Byte(248)), Some(&Value::Int(2)));
     }
-    let logs = logs.lock().unwrap().join("\n");
+    let logs = logs.lock().join("\n");
     assert!(logs.contains("actor 2 is the master client of room 'fusion' now"), "{logs}");
     host.stop();
 }
@@ -832,7 +833,7 @@ fn tcp_clients_sign_in_and_are_redirected_over_tcp() {
     let r = m.request(op::CREATE_GAME, vec![(key::GAME_ID, Value::Str("tcproom".into()))]);
     assert_eq!(r.ret, 0, "{:?}", r.debug);
     assert_eq!(addr(&str_param(&r, key::ADDRESS)).port(), host.tcp_ports[2]);
-    let logs = logs.lock().unwrap().join("\n");
+    let logs = logs.lock().join("\n");
     assert!(logs.contains("TCP"), "{logs}");
     host.stop();
 }

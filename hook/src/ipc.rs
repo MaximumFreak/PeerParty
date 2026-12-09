@@ -25,7 +25,8 @@
 use std::io::{BufReader, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Once};
+use peerparty_core::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use peerparty_core::PeerId;
@@ -521,7 +522,7 @@ fn detect_foreign_overlays(split_screen: bool, steam_overlay_env: bool, steam_dl
 /// This PC's primary private LAN IPv4 address (never a public internet address), cached
 /// briefly so `state()` doesn't re-enumerate adapters every second.
 fn own_lan_ip() -> Option<std::net::Ipv4Addr> {
-    static CACHE: std::sync::Mutex<Option<(Instant, Option<std::net::Ipv4Addr>)>> = std::sync::Mutex::new(None);
+    static CACHE: peerparty_core::sync::Mutex<Option<(Instant, Option<std::net::Ipv4Addr>)>> = peerparty_core::sync::Mutex::new(None);
     let now = Instant::now();
     if let Some((at, ip)) = *crate::sys::lock(&CACHE)
         && now.saturating_duration_since(at) < Duration::from_secs(10)
@@ -811,7 +812,7 @@ pub(crate) fn on_this_pc(peer: peerparty_core::PeerId) -> bool {
     if crate::net::vlan::vlan_ip_for_peer(peer).is_some() {
         return true;
     }
-    static SEEN: std::sync::Mutex<Vec<(peerparty_core::PeerId, bool)>> = std::sync::Mutex::new(Vec::new());
+    static SEEN: peerparty_core::sync::Mutex<Vec<(peerparty_core::PeerId, bool)>> = peerparty_core::sync::Mutex::new(Vec::new());
     let mut seen = crate::sys::lock(&SEEN);
     if let Some((_, here)) = seen.iter().find(|(p, _)| *p == peer) {
         return *here;

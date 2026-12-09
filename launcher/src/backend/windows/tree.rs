@@ -10,7 +10,8 @@
 //! woke up) and crash reporters aren't waited for.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use peerparty_core::sync::Mutex;
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, WAIT_FAILED, WAIT_OBJECT_0};
@@ -74,7 +75,7 @@ impl Tree {
         let (out, first, ev) = (result.clone(), first as usize, done as usize);
         std::thread::spawn(move || {
             let ended = self.wait(first as HANDLE, pid, exe);
-            *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(ended);
+            *out.lock() = Some(ended);
             unsafe { SetEvent(ev as HANDLE) };
         });
         (done, result)

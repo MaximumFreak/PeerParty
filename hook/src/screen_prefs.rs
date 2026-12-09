@@ -219,7 +219,7 @@ fn missing_with(name: Option<String>, pane: Option<(u32, u32)>, kind: *mut u32, 
     }
     unsafe { (data as *mut u32).write_unaligned(v) };
     // Each value once: which ones the engine asks for tells how it picks its size.
-    static TOLD_MISSING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    static TOLD_MISSING: peerparty_core::sync::Mutex<Vec<String>> = peerparty_core::sync::Mutex::new(Vec::new());
     let name = name.unwrap_or_default();
     let first = {
         let mut told = crate::sys::lock(&TOLD_MISSING);
@@ -588,14 +588,14 @@ mod tests {
 
     #[test]
     fn only_set_resolution_is_registered_through_the_wrapper() {
-        static SEEN: std::sync::Mutex<Vec<(String, usize)>> = std::sync::Mutex::new(Vec::new());
-        static ASKED: std::sync::Mutex<Vec<(i32, i32, usize, usize)>> = std::sync::Mutex::new(Vec::new());
+        static SEEN: peerparty_core::sync::Mutex<Vec<(String, usize)>> = peerparty_core::sync::Mutex::new(Vec::new());
+        static ASKED: peerparty_core::sync::Mutex<Vec<(i32, i32, usize, usize)>> = peerparty_core::sync::Mutex::new(Vec::new());
         unsafe extern "C" fn runtime_add(name: *const u8, f: usize) {
             let n = unsafe { std::ffi::CStr::from_ptr(name.cast()) }.to_string_lossy().into_owned();
-            SEEN.lock().unwrap().push((n, f));
+            SEEN.lock().push((n, f));
         }
         unsafe extern "C" fn engine_set_resolution(w: i32, h: i32, mode: usize, rate: usize) {
-            ASKED.lock().unwrap().push((w, h, mode, rate));
+            ASKED.lock().push((w, h, mode, rate));
         }
         REAL_ADD_IL2CPP.store(runtime_add as AddInternalCall as usize, Ordering::Release);
         let engine = engine_set_resolution as SetResolution as usize;
@@ -603,11 +603,11 @@ mod tests {
             add_il2cpp(c"UnityEngine.Screen::get_width".as_ptr().cast(), 0x1234);
             add_il2cpp(c"UnityEngine.Screen::SetResolution_Injected".as_ptr().cast(), engine);
         }
-        let seen = SEEN.lock().unwrap().clone();
+        let seen = SEEN.lock().clone();
         assert_eq!(seen[0], ("UnityEngine.Screen::get_width".into(), 0x1234));
         assert_eq!(seen[1].1, set_resolution as SetResolution as usize);
         // No pane active in tests: passes size and mode straight through.
         unsafe { set_resolution(1280, 720, 3, 0xdead) };
-        assert_eq!(ASKED.lock().unwrap().as_slice(), &[(1280, 720, 3, 0xdead)]);
+        assert_eq!(ASKED.lock().as_slice(), &[(1280, 720, 3, 0xdead)]);
     }
 }

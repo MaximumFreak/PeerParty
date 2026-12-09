@@ -35,7 +35,8 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStrea
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
+use crate::sync::{Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -224,7 +225,7 @@ impl Conn {
         if frame.len() > self.frame_max() {
             return false;
         }
-        let guard = self.tx.lock().unwrap();
+        let guard = self.tx.lock();
         let Some(tx) = guard.as_ref() else { return true };
         let len = frame.len();
         if self.queued.fetch_add(len, Ordering::Relaxed) + len > SEND_QUEUE_MAX {
@@ -249,7 +250,7 @@ impl Conn {
             let seq = self.peer_seq.load(Ordering::Relaxed);
             let mut d = unreliable_datagram(self.local, seq.then_some(self.epoch), msg);
             if d.len() <= MAX_DATAGRAM {
-                let to = *self.udp.lock().unwrap();
+                let to = *self.udp.lock();
                 if let Some(to) = to {
                     if seq {
                         set_seq(&mut d, self.seq.fetch_add(1, Ordering::Relaxed));
@@ -274,7 +275,7 @@ impl Conn {
     }
 
     fn ping(&self) {
-        let to = *self.udp.lock().unwrap();
+        let to = *self.udp.lock();
         if let Some(to) = to {
             let body = caps_body(self.epoch, None);
             let _ = self.data.send_to(&datagram(DGRAM_PING, self.local, &body), to);
@@ -282,7 +283,7 @@ impl Conn {
     }
 
     pub fn close(&self) {
-        self.tx.lock().unwrap().take();
+        self.tx.lock().take();
         let _ = self.stream.shutdown(std::net::Shutdown::Both);
     }
 
@@ -291,7 +292,7 @@ impl Conn {
     pub fn bye(&self) {
         self.send(&Msg::Bye);
         self.ending.store(true, Ordering::Relaxed);
-        self.tx.lock().unwrap().take();
+        self.tx.lock().take();
     }
 
     /// Takes a connection that lost a tie-break out of service gently: nothing new is
@@ -304,7 +305,7 @@ impl Conn {
         if self.retired.swap(true, Ordering::Relaxed) {
             return;
         }
-        self.tx.lock().unwrap().take();
+        self.tx.lock().take();
         Reaper::cut_later(self.clone(), Instant::now() + RETIRE_GRACE);
     }
 
@@ -329,7 +330,7 @@ impl Reaper {
         });
         match reaper {
             Some(r) => {
-                r.due.lock().unwrap().push((at, conn));
+                r.due.lock().push((at, conn));
                 r.wake.notify_one();
             }
             // No thread to wait with: cut now rather than never.
@@ -340,7 +341,7 @@ impl Reaper {
     }
 
     fn run(&self) {
-        let mut due = self.due.lock().unwrap();
+        let mut due = self.due.lock();
         loop {
             let now = Instant::now();
             let (cut, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut *due).into_iter().partition(|(at, _)| *at <= now);
@@ -350,12 +351,12 @@ impl Reaper {
                 for (_, conn) in cut {
                     let _ = conn.stream.shutdown(std::net::Shutdown::Both);
                 }
-                due = self.due.lock().unwrap();
+                due = self.due.lock();
                 continue;
             }
             due = match due.iter().map(|(at, _)| *at).min() {
-                Some(next) => self.wake.wait_timeout(due, next.saturating_duration_since(now)).unwrap().0,
-                None => self.wake.wait(due).unwrap(),
+                Some(next) => self.wake.wait_timeout(due, next.saturating_duration_since(now)).0,
+                None => self.wake.wait(due),
             };
         }
     }
@@ -540,7 +541,7 @@ pub(crate) struct Upgrades {
 impl Upgrades {
     /// Peers whose last `n` or more LAN dials timed out, the last within `within`.
     pub(crate) fn timed_out(&self, n: u32, within: Duration) -> Vec<(PeerId, u32)> {
-        let mut t = self.timeouts.lock().unwrap();
+        let mut t = self.timeouts.lock();
         t.retain(|_, (_, at)| at.elapsed() < within);
         let mut out: Vec<(PeerId, u32)> = t.iter().filter(|(_, (k, _))| *k >= n).map(|(p, (k, _))| (*p, *k)).collect();
         out.sort();
@@ -551,12 +552,12 @@ impl Upgrades {
     /// that drops connections), so it is tried less often, up to every 30 s, instead of
     /// at every beacon: each try holds a thread for a handshake timeout.
     fn backing_off(&self, id: PeerId) -> bool {
-        let t = self.timeouts.lock().unwrap();
+        let t = self.timeouts.lock();
         t.get(&id).is_some_and(|(n, at)| *n >= 3 && at.elapsed() < Duration::from_secs((u64::from(*n) * 5).min(30)))
     }
 
     fn dialed(&self, id: PeerId, timed_out: bool) {
-        let mut t = self.timeouts.lock().unwrap();
+        let mut t = self.timeouts.lock();
         if !timed_out {
             t.remove(&id);
             return;
@@ -581,7 +582,7 @@ fn wanted(id: PeerId, cfg: &Config, sink: &Arc<dyn Sink>, upgrades: &Upgrades) -
         return false;
     }
     let now = Instant::now();
-    let mut last = upgrades.last.lock().unwrap();
+    let mut last = upgrades.last.lock();
     if last.get(&id).is_some_and(|t| now.duration_since(*t) < cfg.lan_upgrade_every) {
         return false;
     }
@@ -716,7 +717,7 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
                     // elsewhere could otherwise redirect our traffic (a ping) or inject
                     // channel data.
                     let elsewhere = elsewhere(from, conn.addr, conn.udp_said);
-                    if elsewhere && !foreign_ok(kind, body, conn.epoch, conn.seq_in.lock().unwrap().epoch()) {
+                    if elsewhere && !foreign_ok(kind, body, conn.epoch, conn.seq_in.lock().epoch()) {
                         foreign += 1;
                         if foreign <= 3 || foreign.is_power_of_two() {
                             sink.log(&format!(
@@ -732,10 +733,10 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
                             // A ping from another of the peer's addresses gets its pong
                             // there, but our traffic keeps going where it went.
                             if !elsewhere {
-                                *conn.udp.lock().unwrap() = Some(from);
+                                *conn.udp.lock() = Some(from);
                             }
                             let echo = parse_caps(body).map(|(_, epoch, _)| {
-                                conn.seq_in.lock().unwrap().set_epoch(epoch);
+                                conn.seq_in.lock().set_epoch(epoch);
                                 epoch
                             });
                             // An older copy pings with an empty body and gets an empty pong
@@ -759,7 +760,7 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
                                 sink.log(&format!("lan udp to {peer} works ({})", crate::redact::lan(from)));
                             }
                             if let Some((caps, epoch, echo)) = caps {
-                                conn.seq_in.lock().unwrap().set_epoch(epoch);
+                                conn.seq_in.lock().set_epoch(epoch);
                                 if caps & CAP_SEQ != 0
                                     && echo == Some(conn.epoch)
                                     && !conn.peer_seq.swap(true, Ordering::Relaxed)
@@ -777,7 +778,7 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
                             let Some((epoch, seq, body)) = parse_seq(body) else {
                                 continue;
                             };
-                            let fresh = conn.seq_in.lock().unwrap().accept(epoch, seq);
+                            let fresh = conn.seq_in.lock().accept(epoch, seq);
                             if !fresh {
                                 let n = conn.dgram_drops.fetch_add(1, Ordering::Relaxed) + 1;
                                 if n <= 3 || n.is_power_of_two() {
@@ -895,7 +896,7 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
                         // only one of the copies sharing the discovery port: each copy
                         // says on the board what it heard, and the others dial that too.
                         let mut now_heard: Vec<(PeerId, IpAddr, u16)> = {
-                            let mut h = heard.lock().unwrap();
+                            let mut h = heard.lock();
                             h.retain(|_, (_, _, at)| at.elapsed() < HEARD_FOR);
                             h.iter().map(|(id, (ip, port, _))| (*id, *ip, *port)).collect()
                         };
@@ -940,7 +941,7 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
                         continue;
                     };
                     if cfg.lan() && b.id != cfg.me && b.game == cfg.game && !from.ip().is_loopback() {
-                        let mut h = heard.lock().unwrap();
+                        let mut h = heard.lock();
                         if h.len() < 256 || h.contains_key(&b.id) {
                             h.insert(b.id, (from.ip(), b.port, Instant::now()));
                         }
@@ -980,7 +981,7 @@ fn dial(
 ) {
     let addr = SocketAddr::new(ip, port);
     {
-        let mut d = dialing.lock().unwrap();
+        let mut d = dialing.lock();
         if d.len() >= 4096 || !d.insert((id, addr)) {
             return;
         }
@@ -989,7 +990,7 @@ fn dial(
     thread::spawn(move || {
         if lan && !cfg.lan() {
             sink.log(&format!("lan dial {} dropped: LAN discovery was turned off", crate::redact::lan(addr)));
-            dialing.lock().unwrap().remove(&(id, addr));
+            dialing.lock().remove(&(id, addr));
             return;
         }
         let connected = TcpStream::connect_timeout(&addr, cfg.handshake_timeout);
@@ -1003,7 +1004,7 @@ fn dial(
         if let Err(e) = result {
             sink.log(&format!("lan dial {} failed: {e}", crate::redact::lan(addr)));
         }
-        dialing.lock().unwrap().remove(&(id, addr));
+        dialing.lock().remove(&(id, addr));
     });
 }
 
@@ -1281,7 +1282,7 @@ fn handshake(
             .name("peerparty-ping".into())
             .spawn(move || {
                 let mut slept = Duration::ZERO;
-                while !conn.udp_ok.load(Ordering::Relaxed) && conn.tx.lock().unwrap().is_some() {
+                while !conn.udp_ok.load(Ordering::Relaxed) && conn.tx.lock().is_some() {
                     let early = conn.pings.load(Ordering::Relaxed) < PINGS;
                     if early || slept >= PING_LATER {
                         conn.pings.fetch_add(1, Ordering::Relaxed);
@@ -1520,7 +1521,7 @@ mod tests {
             assert!(sent < 200, "never cut");
         }
         assert!(conn.queued.load(Ordering::Relaxed) <= SEND_QUEUE_MAX);
-        assert!(conn.tx.lock().unwrap().is_none(), "the queue is closed");
+        assert!(conn.tx.lock().is_none(), "the queue is closed");
         assert_eq!(rx.try_iter().count(), sent - 1, "the frame that didn't fit wasn't queued");
         // The connection is shut: the peer sees the end.
         b.set_read_timeout(Some(Duration::from_secs(2))).unwrap();

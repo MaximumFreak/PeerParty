@@ -28,7 +28,8 @@
 //! from these files (`title_data`).
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
+use peerparty_core::sync::Mutex;
 
 use super::config::{self, InstanceDefaults, TitleFile};
 use crate::log;

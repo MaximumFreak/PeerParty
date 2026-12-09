@@ -1489,7 +1489,7 @@ pub fn log_exit(log_dir: &Path, exe: &Path, pid: u32, line: &str) {
 }
 
 /// The folder the hooks write their logs in, once a launch said (`set_log_dir`).
-static LOG_DIR: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
+static LOG_DIR: peerparty_core::sync::RwLock<Option<PathBuf>> = peerparty_core::sync::RwLock::new(None);
 
 /// Process-wide launcher/shell log file (`peerparty-shell-<date>-<time>-<pid>.log`),
 /// created lazily on first `shell_note()` call so non-game issues (window sizing, GPU
@@ -1632,9 +1632,7 @@ pub fn install_crash_handlers() {
 
 /// Where the hooks' logs go, for `note`.
 pub fn set_log_dir(dir: &Path) {
-    if let Ok(mut guard) = LOG_DIR.write() {
-        *guard = Some(dir.to_path_buf());
-    }
+    *LOG_DIR.write() = Some(dir.to_path_buf());
 }
 
 /// Appends a timestamped diagnostic line to the launcher/shell log in `%TEMP%\peerparty\logs`
@@ -1670,7 +1668,7 @@ pub fn shell_note(line: &str) {
 /// out when that log isn't there yet.
 pub fn note(pid: u32, line: &str) {
     use std::io::Write;
-    let dir = LOG_DIR.read().ok().and_then(|g| g.clone());
+    let dir = LOG_DIR.read().clone();
     let Some(path) = dir.and_then(|d| find_log(&d, pid)) else { return };
     let [_, _, _, hour, minute, second] = platform::local_time();
     let line = peerparty_core::redact::log_line(line);

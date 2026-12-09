@@ -321,8 +321,8 @@ mod run {
         let simultaneous = count <= 1 || split.stagger == launch::StaggerMode::Fixed(0);
         let initial_count = if simultaneous { count } else { 1 };
 
-        let shared_waiters: Arc<std::sync::Mutex<Vec<(u32, Waiter)>>> = Arc::new(std::sync::Mutex::new(Vec::with_capacity(count as usize)));
-        let shared_pids: Arc<std::sync::Mutex<Vec<(u32, Arc<AtomicBool>)>>> = Arc::new(std::sync::Mutex::new(Vec::with_capacity(count as usize)));
+        let shared_waiters: Arc<peerparty_core::sync::Mutex<Vec<(u32, Waiter)>>> = Arc::new(peerparty_core::sync::Mutex::new(Vec::with_capacity(count as usize)));
+        let shared_pids: Arc<peerparty_core::sync::Mutex<Vec<(u32, Arc<AtomicBool>)>>> = Arc::new(peerparty_core::sync::Mutex::new(Vec::with_capacity(count as usize)));
 
         let audio_routing_any = split.audio_per_display || split.audio_outputs.iter().any(|s| !s.trim().is_empty());
         let initial_audio_snap = (audio_routing_any || monitors.len() >= 2)
@@ -475,8 +475,8 @@ mod run {
                     host::notify_ended();
                     (status, started.elapsed())
                 });
-                shared_pids.lock().unwrap_or_else(|e| e.into_inner()).push((pid, ended.clone()));
-                shared_waiters.lock().unwrap_or_else(|e| e.into_inner()).push((pid, waiter));
+                shared_pids.lock().push((pid, ended.clone()));
+                shared_waiters.lock().push((pid, waiter));
                 let stop = GroupStop { pid, ended: ended.clone() };
                 Ok(SessionLaunch { process: ended, pid, pipe, spec, input: split.input(slot), input_block, stop: Some(Box::new(stop)) })
             }
@@ -499,8 +499,8 @@ mod run {
             match spawn_slot(slot, pane, virt, initial_snap) {
                 Ok(l) => launches.push(l),
                 Err(e) => {
-                    let pids = std::mem::take(&mut *shared_pids.lock().unwrap_or_else(|e| e.into_inner()));
-                    let waiters = std::mem::take(&mut *shared_waiters.lock().unwrap_or_else(|e| e.into_inner()));
+                    let pids = std::mem::take(&mut *shared_pids.lock());
+                    let waiters = std::mem::take(&mut *shared_waiters.lock());
                     return Err(abandon(&pids, waiters, e));
                 }
             }
@@ -539,7 +539,7 @@ mod run {
         // delays teardown linearly with player count.
         const WAITER_JOIN_TIMEOUT: Duration = Duration::from_secs(3);
         let until = Instant::now() + WAITER_JOIN_TIMEOUT;
-        let waiters = std::mem::take(&mut *shared_waiters.lock().unwrap_or_else(|e| e.into_inner()));
+        let waiters = std::mem::take(&mut *shared_waiters.lock());
         let mut exits = Vec::with_capacity(waiters.len());
         for (i, (pid, waiter)) in waiters.into_iter().enumerate() {
             while !waiter.is_finished() && Instant::now() < until {

@@ -215,10 +215,10 @@ const NOTE_STUB: usize = 128;
 /// Every slot's noting stub for `note`, in one executable block per note (a game asks
 /// for one; a test process may ask for more).
 fn note_stubs(note: Note) -> Option<usize> {
-    static BLOCKS: OnceLock<std::sync::Mutex<Vec<(usize, usize)>>> = OnceLock::new();
+    static BLOCKS: OnceLock<peerparty_core::sync::Mutex<Vec<(usize, usize)>>> = OnceLock::new();
     let base = stubs()?;
     let f = note as usize;
-    let mut blocks = BLOCKS.get_or_init(Default::default).lock().unwrap();
+    let mut blocks = BLOCKS.get_or_init(Default::default).lock();
     if let Some(&(_, block)) = blocks.iter().find(|&&(n, _)| n == f) {
         return (block != 0).then_some(block);
     }
@@ -334,9 +334,9 @@ mod tests {
         assert!(forward_stub(MAX_SLOTS).is_none() && forward_stub(0).is_some());
     }
 
-    static NOTED: std::sync::Mutex<Vec<(usize, usize)>> = std::sync::Mutex::new(Vec::new());
+    static NOTED: peerparty_core::sync::Mutex<Vec<(usize, usize)>> = peerparty_core::sync::Mutex::new(Vec::new());
     unsafe extern "C" fn note(this: usize, slot: usize) {
-        NOTED.lock().unwrap().push((this, slot));
+        NOTED.lock().push((this, slot));
         let vt = unsafe { *(this as *const *const usize) };
         unsafe { forwarded(vt, slot) };
     }
@@ -370,7 +370,7 @@ mod tests {
         assert_eq!(unsafe { slot(1)(this, 6) }, real + 26);
         let m: Many = unsafe { std::mem::transmute(*vt.add(2)) };
         assert_eq!(unsafe { m(this, 1, 2.0, 3, 4.0, 5, 6.0) }, real + 654321, "register and stack arguments, floats too");
-        let noted: Vec<(usize, usize)> = NOTED.lock().unwrap().iter().copied().filter(|(t, _)| *t == this).collect();
+        let noted: Vec<(usize, usize)> = NOTED.lock().iter().copied().filter(|(t, _)| *t == this).collect();
         assert_eq!(noted, vec![(this, 1), (this, 2)], "each forwarded slot once, ours never");
     }
 

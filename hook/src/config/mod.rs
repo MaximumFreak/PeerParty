@@ -292,7 +292,7 @@ static CURRENT: AtomicPtr<HookConfig> = AtomicPtr::new(std::ptr::null_mut());
 pub fn screen_on(id: &str) -> bool {
     let on = HookConfig::global().screen_on(id);
     if !on {
-        static TOLD: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        static TOLD: peerparty_core::sync::Mutex<Vec<String>> = peerparty_core::sync::Mutex::new(Vec::new());
         let first = {
             let mut t = crate::sys::lock(&TOLD);
             !t.iter().any(|x| x == id) && {
@@ -313,8 +313,8 @@ pub fn screen_on(id: &str) -> bool {
 /// the other had just set.
 #[cfg(test)]
 pub fn reload() {
-    static RELOAD: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one = RELOAD.lock().unwrap_or_else(|e| e.into_inner());
+    static RELOAD: peerparty_core::sync::Mutex<()> = peerparty_core::sync::Mutex::new(());
+    let _one = RELOAD.lock();
     CURRENT.store(Box::into_raw(Box::new(HookConfig::from_env())), Ordering::Release);
 }
 

@@ -355,7 +355,7 @@ unsafe extern "system" fn delete_cache(_h: usize, _o: usize, cd: usize, cb: usiz
 /// transfer is still running (the SDK allows it), and may hand back one it never got.
 /// The transfer keeps its own share of the request, and a handle not in here is no
 /// request at all.
-static REQUESTS: std::sync::Mutex<Vec<std::sync::Arc<Request>>> = std::sync::Mutex::new(Vec::new());
+static REQUESTS: peerparty_core::sync::Mutex<Vec<std::sync::Arc<Request>>> = peerparty_core::sync::Mutex::new(Vec::new());
 
 fn new_request(filename: &str) -> std::sync::Arc<Request> {
     let r = std::sync::Arc::new(Request { filename: filename.to_string(), done: AtomicBool::new(false), canceled: AtomicBool::new(false) });

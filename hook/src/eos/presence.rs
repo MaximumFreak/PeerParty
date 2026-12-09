@@ -9,7 +9,8 @@
 
 use std::collections::BTreeMap;
 use std::ffi::c_char;
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
+use peerparty_core::sync::Mutex;
 
 use peerparty_core::{Event, Lan, PeerId};
 

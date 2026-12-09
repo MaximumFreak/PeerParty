@@ -38,7 +38,8 @@
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{LazyLock, OnceLock};
+use peerparty_core::sync::Mutex;
 
 use retour::GenericDetour;
 
@@ -318,11 +319,7 @@ pub fn loaded() {
 /// is putting the hooks in already, if one is (it may need the loader lock this thread
 /// holds, to load winevulkan.dll).
 pub fn loaded_in_loader() {
-    let _one = match LOADING.try_lock() {
-        Ok(g) => g,
-        Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
-        Err(std::sync::TryLockError::WouldBlock) => return,
-    };
+    let Some(_one) = LOADING.try_lock() else { return };
     install_now();
 }
 

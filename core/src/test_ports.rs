@@ -24,7 +24,8 @@
 
 use std::fs::{File, OpenOptions};
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
+use crate::sync::Mutex;
 
 /// Ports in a block.
 pub const BLOCK: u16 = 64;
@@ -45,7 +46,7 @@ pub fn claim(n: u16) -> u16 {
     // Somewhere random to start, so processes started together don't all try the same
     // blocks first.
     let start = u16::from_le_bytes(crate::crypto::random_array::<2>()) % blocks;
-    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    let mut held = HELD.lock();
     let ephemeral = ephemeral();
     // Blocks clear of the ephemeral range first, then the others.
     let order = (0..blocks).map(|i| (start + i) % blocks);

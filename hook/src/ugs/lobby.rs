@@ -27,7 +27,8 @@
 //! accepted and change nothing: a LAN lobby lives as long as its host's copy does.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
+use peerparty_core::sync::Mutex;
 use std::time::Duration;
 
 use peerparty_core::{find_attr, remove_attr, set_attr, Attr, Filter, JoinResult, Lobby, LobbyError, Member, MemberStatus, Op, PeerId, Query, Value};

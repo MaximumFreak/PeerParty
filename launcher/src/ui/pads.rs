@@ -5,7 +5,8 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use peerparty_core::sync::Mutex;
 use std::time::Duration;
 
 use eframe::egui;
@@ -68,7 +69,7 @@ impl PadThread {
                         for d in &mut last_devs {
                             d.active = false;
                         }
-                        *devs_shared.lock().unwrap_or_else(|e| e.into_inner()) = last_devs.clone();
+                        *devs_shared.lock() = last_devs.clone();
                     }
                     if last != 0 || last_ry != 0.0 || last_trig != 0 {
                         last = 0;
@@ -106,7 +107,7 @@ impl PadThread {
                 if devs_changed {
                     let count = now_devs.len();
                     last_devs = now_devs.clone();
-                    *devs_shared.lock().unwrap_or_else(|e| e.into_inner()) = now_devs;
+                    *devs_shared.lock() = now_devs;
                     devs_count.store(count, Ordering::Release);
                     devs_gen.fetch_add(1, Ordering::Release);
                 }
@@ -145,7 +146,7 @@ impl PadThread {
 
     /// Connected controllers, wheels, and sticks as last polled.
     pub fn devices(&self) -> Vec<DeviceInfo> {
-        self.devices.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.devices.lock().clone()
     }
 
     /// Number of currently connected controllers, wheels, and sticks (lock-free, zero allocation).
@@ -160,7 +161,7 @@ impl PadThread {
 
     /// First currently active connected device (button down, stick/wheel moved, or pedal pressed).
     pub fn active_device(&self) -> Option<DeviceInfo> {
-        self.devices.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|d| d.active).cloned()
+        self.devices.lock().iter().find(|d| d.active).cloned()
     }
 
     /// The buttons held now, and any that went down and up again since the last look:

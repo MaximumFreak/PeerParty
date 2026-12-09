@@ -3,7 +3,7 @@
 //! when the peer asks first, established when both agree, closed when either side or
 //! the network ends it.
 
-use std::sync::Mutex;
+use peerparty_core::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use peerparty_core::{CloseReason, Event, Lan, SendResult};

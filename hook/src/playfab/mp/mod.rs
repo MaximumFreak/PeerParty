@@ -24,7 +24,8 @@ use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CString, c_char};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
+use peerparty_core::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use peerparty_core::{Attr, Event, JoinResult, Lan, Lobby, Member, MemberStatus, PeerId, Permission, Query, Value};
@@ -886,8 +887,8 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usi
 /// the copy `pump` took just before answers (locking again would hang the game).
 pub fn current_connect() -> Option<String> {
     match STATE.try_lock() {
-        Ok(s) => joined_connect(&s),
-        Err(_) => crate::sys::lock(&JOINED).clone(),
+        Some(s) => joined_connect(&s),
+        None => crate::sys::lock(&JOINED).clone(),
     }
 }
 

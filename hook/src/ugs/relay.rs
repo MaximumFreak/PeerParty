@@ -54,7 +54,8 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{LazyLock, OnceLock};
+use peerparty_core::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use peerparty_core::{Attr, Filter, Lobby, Op, Query, Value};
@@ -490,7 +491,7 @@ struct Alloc {
 /// This copy's requests to codes' hosts for an allocation: None while waiting, then the
 /// answer (None again inside: refused).
 type Answer = Option<Option<(AllocId, Vec<u8>)>>;
-static ANSWERS: LazyLock<(Mutex<HashMap<u64, (peerparty_core::PeerId, Answer)>>, std::sync::Condvar)> = LazyLock::new(Default::default);
+static ANSWERS: LazyLock<(Mutex<HashMap<u64, (peerparty_core::PeerId, Answer)>>, peerparty_core::sync::Condvar)> = LazyLock::new(Default::default);
 
 static ALLOCS: LazyLock<Mutex<HashMap<String, Alloc>>> = LazyLock::new(Mutex::default);
 
@@ -680,7 +681,7 @@ fn ask_host(lan: &peerparty_core::Lan, host: peerparty_core::PeerId, code: &str)
             w.remove(&ask);
             return None;
         }
-        w = cv.wait_timeout(w, left).unwrap_or_else(|e| e.into_inner()).0;
+        w = cv.wait_timeout(w, left).0;
     }
 }
 

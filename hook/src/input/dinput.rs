@@ -27,7 +27,8 @@
 //! format of its size.
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
+use peerparty_core::sync::Mutex;
 
 use peerparty_protocol::input_shm::{InputSnapshot, VirtualKeyboard, VirtualPad};
 use retour::GenericDetour;
@@ -177,7 +178,7 @@ fn release(obj: usize) -> u32 {
 /// The hook of `di`'s interface's `CreateDevice` (its `call` is the real one), once hooked.
 fn real_create_device(di: usize) -> Option<&'static GenericDetour<CreateDevice>> {
     let at = slot(di, 3);
-    let i = CREATE_DEVICE.addrs.lock().unwrap().iter().position(|a| *a == at)?;
+    let i = CREATE_DEVICE.addrs.lock().iter().position(|a| *a == at)?;
     CREATE_DEVICE.hooks[i].get()
 }
 
@@ -358,7 +359,7 @@ struct PropRange {
 /// Device `this`, asked once: its kind (`GetCapabilities`, slot 3) and, for a HID one,
 /// which it is (`DIPROP_GUIDANDPATH` through `GetProperty`, slot 5).
 fn dev(this: usize) -> Dev {
-    if let Some(d) = DEVS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|d| d.this == this) {
+    if let Some(d) = DEVS.lock().iter().find(|d| d.this == this) {
         return d.clone();
     }
     type GetCaps = unsafe extern "system" fn(usize, *mut [u32; 11]) -> i32;
@@ -387,7 +388,7 @@ fn dev(this: usize) -> Dev {
         (None, false)
     };
     let d = Dev { this, kind, hid, xinput_side, format: None, ranges: None, last: None, last_mouse: None };
-    let mut devs = DEVS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut devs = DEVS.lock();
     if let Some(known) = devs.iter().find(|k| k.this == this) {
         return known.clone();
     }
@@ -399,14 +400,14 @@ fn dev(this: usize) -> Dev {
 }
 
 fn update(this: usize, f: impl FnOnce(&mut Dev)) {
-    if let Some(d) = DEVS.lock().unwrap_or_else(|e| e.into_inner()).iter_mut().find(|d| d.this == this) {
+    if let Some(d) = DEVS.lock().iter_mut().find(|d| d.this == this) {
         f(d);
     }
 }
 
 /// The overlay closed: ranges are asked again at the next read.
 pub(super) fn hidden() {
-    for d in DEVS.lock().unwrap_or_else(|e| e.into_inner()).iter_mut() {
+    for d in DEVS.lock().iter_mut() {
         d.ranges = None;
     }
 }
@@ -664,7 +665,7 @@ static STANDBY_DEV: AtomicUsize = AtomicUsize::new(0);
 static STANDBY_GUID: Mutex<Option<[u8; 16]>> = Mutex::new(None);
 
 fn allow_standby_guid(guid: &[u8; 16]) -> bool {
-    let mut guard = STANDBY_GUID.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = STANDBY_GUID.lock();
     match *guard {
         Some(g) => g == *guid,
         None => {
@@ -681,7 +682,7 @@ fn bound_port(this: usize, ports: &[(usize, VirtualPad, u32)], real_down: u32) -
         return None;
     }
     let stamp = super::seat_stamp();
-    let mut guard = BOUND.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = BOUND.lock();
     if guard.0 != stamp {
         guard.0 = stamp;
         guard.1.clear();
@@ -765,7 +766,6 @@ fn joystick(d: &Dev, snap: &InputSnapshot, real_down: u32) -> Joy {
         // Yield if the game already opened this copy's real own joystick on another handle.
         let has_other_own = DEVS
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
             .iter()
             .any(|o| o.this != d.this && o.kind == Kind::Joystick && o.hid.is_some_and(|h| device::is_own(&h, snap)));
         if has_other_own {
@@ -1257,8 +1257,8 @@ fn dev_release(i: usize, this: usize) -> u32 {
     let left = unsafe { h.call(this) };
     if left == 0 {
         let _ = STANDBY_DEV.compare_exchange(this, 0, Ordering::Relaxed, Ordering::Relaxed);
-        DEVS.lock().unwrap_or_else(|e| e.into_inner()).retain(|d| d.this != this);
-        let mut b = BOUND.lock().unwrap_or_else(|e| e.into_inner());
+        DEVS.lock().retain(|d| d.this != this);
+        let mut b = BOUND.lock();
         b.1.retain(|(d, _, _)| *d != this);
     }
     left
@@ -1396,10 +1396,10 @@ fn send_command(i: usize, this: usize, flags: u32) -> i32 {
 /// Controllers changed: which device is which is asked again, and the virtual pad's
 /// joystick chosen again.
 pub(super) fn devices_changed() {
-    DEVS.lock().unwrap_or_else(|e| e.into_inner()).iter_mut().for_each(|d| d.ranges = None);
-    BOUND.lock().unwrap_or_else(|e| e.into_inner()).1.clear();
+    DEVS.lock().iter_mut().for_each(|d| d.ranges = None);
+    BOUND.lock().1.clear();
     if STANDBY_DEV.load(Ordering::Relaxed) == 0 {
-        *STANDBY_GUID.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *STANDBY_GUID.lock() = None;
     }
 }
 
@@ -1587,7 +1587,7 @@ mod tests {
         // `BOUND` and `STANDBY_DEV` are process-wide and `bound_port` drops its bindings when
         // the seat stamp moves, which the seat tests in `input` do: take turns with them.
         let _turn = crate::overlay::test_turn();
-        BOUND.lock().unwrap().1.clear();
+        BOUND.lock().1.clear();
         let one = |own_down| vec![(0, VirtualPad { connected: true, ..Default::default() }, own_down)];
         assert!(bound_port(0xA, &one(0), 0).is_some(), "the first one read");
         assert!(bound_port(0xB, &one(0), 0).is_none());
@@ -1595,14 +1595,14 @@ mod tests {
         assert!(bound_port(0xB, &one(2), 2).is_some(), "its buttons went down with the controller's: learnt");
         assert!(bound_port(0xA, &one(1), 1).is_none(), "learnt holds");
         // Multi-pad: 2 controllers in one copy bind to 2 distinct DirectInput joysticks; a 3rd rests.
-        BOUND.lock().unwrap().1.clear();
+        BOUND.lock().1.clear();
         let p0 = VirtualPad { connected: true, buttons: 0x1000, ..Default::default() };
         let p1 = VirtualPad { connected: true, buttons: 0x2000, ..Default::default() };
         let two = vec![(0, p0, 1), (1, p1, 1)];
         assert_eq!(bound_port(0xA, &two, 0), Some(p0));
         assert_eq!(bound_port(0xB, &two, 0), Some(p1));
         assert_eq!(bound_port(0xC, &two, 0), None, "third joystick rests");
-        BOUND.lock().unwrap().1.clear();
+        BOUND.lock().1.clear();
     }
 
     #[test]
@@ -1610,7 +1610,7 @@ mod tests {
         // `BOUND` and `STANDBY_DEV` are process-wide and `bound_port` drops its bindings when
         // the seat stamp moves, which the seat tests in `input` do: take turns with them.
         let _turn = crate::overlay::test_turn();
-        BOUND.lock().unwrap().1.clear();
+        BOUND.lock().1.clear();
         let dev_ptr = 0xDEAD_BEEFusize;
         STANDBY_DEV.store(dev_ptr, Ordering::Relaxed);
         let d = Dev {
@@ -1637,6 +1637,6 @@ mod tests {
         assert_eq!(joystick(&d, &claimed, 0), Joy::Pad(pad));
 
         STANDBY_DEV.store(0, Ordering::Relaxed);
-        BOUND.lock().unwrap().1.clear();
+        BOUND.lock().1.clear();
     }
 }

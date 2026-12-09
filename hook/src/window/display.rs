@@ -237,9 +237,7 @@ pub(super) fn pane_mode(key: String, wide: bool, mode: u32, dm: *mut u8, call: i
     }
     let cur_mon = pane_monitor().unwrap_or(0);
     if MODE_LISTS_MONITOR.swap(cur_mon, Ordering::AcqRel) != cur_mon {
-        if let Ok(mut lists) = MODE_LISTS.lock() {
-            lists.clear();
-        }
+        MODE_LISTS.lock().clear();
     }
     let (w, h) = modes_for_caller()?;
     let (off_size, off_w, off_h, full) = if wide {

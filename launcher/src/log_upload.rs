@@ -13,7 +13,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
+use peerparty_core::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::Deserialize;
@@ -67,22 +68,18 @@ fn set_status(generation: u64, next: Status, wake: &(dyn Fn() + Send + Sync)) ->
     if GEN.load(Ordering::Acquire) != generation {
         return false;
     }
-    if let Ok(mut g) = state().lock() {
-        *g = Some(next);
-    }
+    *state().lock() = Some(next);
     wake();
     true
 }
 
 pub fn status() -> Option<Status> {
-    state().lock().ok().and_then(|g| g.clone())
+    state().lock().clone()
 }
 
 pub fn cancel() {
     GEN.fetch_add(1, Ordering::AcqRel);
-    if let Ok(mut g) = state().lock() {
-        *g = None;
-    }
+    *state().lock() = None;
 }
 
 fn token_path() -> PathBuf {
@@ -219,9 +216,7 @@ pub fn recent_log_count() -> usize {
 /// state change so the UI repaints immediately.
 pub fn start_in_background(wake: impl Fn() + Send + Sync + 'static) {
     let generation = GEN.fetch_add(1, Ordering::AcqRel) + 1;
-    if let Ok(mut g) = state().lock() {
-        *g = Some(Status::RequestingCode);
-    }
+    *state().lock() = Some(Status::RequestingCode);
     wake();
     std::thread::Builder::new()
         .name("peerparty-log-upload".into())

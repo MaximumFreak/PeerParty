@@ -21,7 +21,8 @@
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
+use peerparty_core::sync::Mutex;
 
 use peerparty_core::fwd::{self, Forwarder};
 use peerparty_core::Event;
@@ -1741,7 +1742,7 @@ mod tests {
     unsafe extern "system" fn routine(_: u32, _: u32, _: *mut u8, _: u32) {}
 
     /// The tests that use PENDING run one at a time (one of them clears it).
-    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static SERIAL: peerparty_core::sync::Mutex<()> = peerparty_core::sync::Mutex::new(());
 
     #[test]
     fn overlapped_receives_are_tracked_until_collected() {

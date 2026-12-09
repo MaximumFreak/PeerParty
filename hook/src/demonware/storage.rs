@@ -20,7 +20,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
+use peerparty_core::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::log;
@@ -603,7 +604,7 @@ pub fn note_lpc_write(path: &str, finalized: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
+    use peerparty_core::sync::Mutex;
 
     static TEST_LOCK: Mutex<()> = Mutex::new(());
 

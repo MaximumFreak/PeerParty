@@ -18,7 +18,8 @@
 //! Neither side waits for the other on the CPU: a slot whose release the session's GPU
 //! hasn't passed yet is not written (`RingHeader::pick`), and that frame isn't copied.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use peerparty_core::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use peerparty_protocol::frame_ring::{RingHeader, SLOTS};
@@ -141,7 +142,7 @@ pub fn configure_as(on: bool, ring: Option<&str>, event: Option<&str>, pace: Opt
     LAST_PACED_PRESENT.store(0, Ordering::Release);
     NEXT_FRAME_US.store(0, Ordering::Release);
     LAST_INTERVAL_US.store(0, Ordering::Release);
-    if let Ok(mut win) = FRAME_WINDOW.try_lock() {
+    if let Some(mut win) = FRAME_WINDOW.try_lock() {
         win.reset();
     }
     // A new setup gets new sets: none of the old ones is drawn or reported again.
@@ -566,7 +567,7 @@ pub fn publish(generation: u32, slot: usize, ready: u64) {
     if let Some(h) = unsafe { RingHeader::from_raw(link.view, peerparty_protocol::frame_ring::BLOCK_SIZE) } {
         h.publish(generation, slot, ready);
         let now_us = mono_us();
-        if let Ok(mut win) = FRAME_WINDOW.try_lock()
+        if let Some(mut win) = FRAME_WINDOW.try_lock()
             && let Some((avg, p99, max, jit)) = win.record(now_us)
         {
             h.set_perf_summary(avg, p99, max, jit);

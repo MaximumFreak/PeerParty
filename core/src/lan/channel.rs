@@ -346,7 +346,7 @@ impl Lan {
         allow_delayed: bool,
         auto_accept: bool,
     ) -> SendResult {
-        let mut s = self.inner.state.lock().unwrap();
+        let mut s = self.inner.state.lock();
         if voice_socket(socket)
             && !self.public_voice()
             && s.peers.get(&peer).is_some_and(|p| p.trust == Trust::Public)
@@ -416,18 +416,18 @@ impl Lan {
 
     /// Whether unreliable data to `peer` travels over UDP yet.
     pub fn udp_ready(&self, peer: PeerId) -> bool {
-        let s = self.inner.state.lock().unwrap();
+        let s = self.inner.state.lock();
         s.peers.get(&peer).is_some_and(|p| p.gone.is_none() && p.conn.udp_ready())
     }
 
     /// Whether our datagrams to `peer` carry sequence numbers (it runs this version too).
     pub fn udp_sequenced(&self, peer: PeerId) -> bool {
-        let s = self.inner.state.lock().unwrap();
+        let s = self.inner.state.lock();
         s.peers.get(&peer).is_some_and(|p| p.gone.is_none() && p.conn.udp_sequenced())
     }
 
     pub fn accept(&self, peer: PeerId, socket: &str) {
-        let mut s = self.inner.state.lock().unwrap();
+        let mut s = self.inner.state.lock();
         let key = (peer, socket.to_string());
         match s.chans.get(&key).map(|c| c.state) {
             Some(ChanState::Open) => {}
@@ -463,7 +463,7 @@ impl Lan {
 
     /// Closes our channels with `peer` on `socket`, or on every socket.
     pub fn close(&self, peer: PeerId, socket: Option<&str>) {
-        let mut s = self.inner.state.lock().unwrap();
+        let mut s = self.inner.state.lock();
         let keys: Vec<_> = s
             .chans
             .keys()
@@ -477,7 +477,7 @@ impl Lan {
 
     /// Our channel with `peer` on `socket`, if there is one.
     pub fn channel_info(&self, peer: PeerId, socket: &str) -> Option<ChanInfo> {
-        let s = self.inner.state.lock().unwrap();
+        let s = self.inner.state.lock();
         let c = s.chans.get(by(&(peer, socket)))?;
         Some(ChanInfo {
             open: c.state == ChanState::Open,
@@ -490,7 +490,7 @@ impl Lan {
 
     /// Closes every channel on `socket`.
     pub fn close_socket(&self, socket: &str) {
-        let mut s = self.inner.state.lock().unwrap();
+        let mut s = self.inner.state.lock();
         let keys: Vec<_> = s
             .chans
             .keys()
@@ -517,7 +517,7 @@ impl Lan {
         channel: Option<u8>,
         want: impl Fn(&str) -> bool,
     ) -> Option<usize> {
-        let s = self.inner.state.lock().unwrap();
+        let s = self.inner.state.lock();
         s.inbox.peek_len(channel, want)
     }
 
@@ -525,7 +525,7 @@ impl Lan {
     /// for a thread that reads its sockets' packets as they come rather than polling.
     pub fn wait_for_packet(&self, timeout: Duration, want: impl Fn(&str) -> bool) -> bool {
         let deadline = Instant::now() + timeout;
-        let mut s = self.inner.state.lock().unwrap();
+        let mut s = self.inner.state.lock();
         loop {
             if s.inbox.peek_len(None, &want).is_some() {
                 return true;
@@ -536,13 +536,13 @@ impl Lan {
             }
             let arrived = s.inbox.arrived.clone();
             s.inbox.waiting += 1;
-            s = arrived.wait_timeout(s, left).unwrap().0;
+            s = arrived.wait_timeout(s, left).0;
             s.inbox.waiting -= 1;
         }
     }
 
     pub fn receive_where(&self, channel: Option<u8>, want: impl Fn(&str) -> bool) -> Option<Packet> {
-        let mut s = self.inner.state.lock().unwrap();
+        let mut s = self.inner.state.lock();
         let p = s.inbox.take(channel, want)?;
         if let Some(c) = s.chans.get_mut(by(&(p.peer, p.socket.as_str()))) {
             c.traffic.note_read();
@@ -555,12 +555,12 @@ impl Lan {
     /// one text for the log: for a front end to log when the game ends a session (had
     /// the link gone quiet first?).
     pub fn describe_link(&self, peer: PeerId) -> String {
-        self.inner.state.lock().unwrap().link_text(peer, Instant::now(), false)
+        self.inner.state.lock().link_text(peer, Instant::now(), false)
     }
 
     /// Drops queued packets, both received and held for sending.
     pub fn clear(&self, peer: Option<PeerId>, socket: Option<&str>) {
-        let mut s = self.inner.state.lock().unwrap();
+        let mut s = self.inner.state.lock();
         let hit =
             |p: &PeerId, k: &str| peer.is_none_or(|x| x == *p) && socket.is_none_or(|x| x == k);
         s.inbox.retain(|p| !hit(&p.peer, &p.socket));
@@ -573,7 +573,7 @@ impl Lan {
 
     /// (packets, bytes) waiting to be received.
     pub fn inbox_size(&self) -> (u64, u64) {
-        let s = self.inner.state.lock().unwrap();
+        let s = self.inner.state.lock();
         (s.inbox.len as u64, s.inbox.bytes as u64)
     }
 }

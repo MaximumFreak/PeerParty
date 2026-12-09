@@ -30,7 +30,8 @@ pub(crate) mod lobbychat;
 pub(crate) mod typing;
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, Once};
+use std::sync::Once;
+use peerparty_core::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use peerparty_core::{Event, Lobby, PeerId};

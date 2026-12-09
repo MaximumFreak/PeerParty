@@ -5,7 +5,8 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::Arc;
+use peerparty_core::sync::{Condvar, Mutex};
 
 use eframe::egui;
 use egui::load::{ImageLoadResult, ImageLoader, ImagePoll, LoadError, SizeHint};
@@ -66,19 +67,19 @@ impl FileImages {
                 let shared = self.shared.clone();
                 std::thread::spawn(move || loop {
                     let (uri, ctx) = {
-                        let mut q = shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut q = shared.queue.lock();
                         loop {
                             if let Some(job) = q.pop_front() {
                                 break job;
                             }
-                            q = shared.wake.wait(q).unwrap_or_else(|e| e.into_inner());
+                            q = shared.wake.wait(q);
                         }
                     };
                     let entry = match decode(&uri) {
                         Ok(img) => Entry::Ready(Arc::new(img)),
                         Err(e) => Entry::Failed(e),
                     };
-                    let mut cache = shared.cache.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut cache = shared.cache.lock();
                     // Forgotten while it loaded: not put back.
                     if let Some(slot) = cache.get_mut(&uri) {
                         *slot = entry;
@@ -100,7 +101,7 @@ impl ImageLoader for FileImages {
         if !uri.starts_with("file://") {
             return Err(LoadError::NotSupported);
         }
-        let mut cache = self.shared.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = self.shared.cache.lock();
         match cache.get(uri) {
             Some(Entry::Ready(img)) => return Ok(ImagePoll::Ready { image: img.clone() }),
             Some(Entry::Failed(e)) => return Err(LoadError::Loading(e.clone())),
@@ -110,26 +111,26 @@ impl ImageLoader for FileImages {
         cache.insert(uri.to_string(), Entry::Pending);
         drop(cache);
         self.start();
-        self.shared.queue.lock().unwrap_or_else(|e| e.into_inner()).push_back((uri.to_string(), ctx.clone()));
+        self.shared.queue.lock().push_back((uri.to_string(), ctx.clone()));
         self.shared.wake.notify_one();
         Ok(ImagePoll::Pending { size: None })
     }
 
     fn forget(&self, uri: &str) {
-        self.shared.cache.lock().unwrap_or_else(|e| e.into_inner()).remove(uri);
+        self.shared.cache.lock().remove(uri);
     }
 
     fn forget_all(&self) {
-        self.shared.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.shared.cache.lock().clear();
     }
 
     fn byte_size(&self) -> usize {
-        let cache = self.shared.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let cache = self.shared.cache.lock();
         cache.values().map(|e| if let Entry::Ready(img) = e { img.pixels.len() * 4 } else { 0 }).sum()
     }
 
     fn has_pending(&self) -> bool {
-        self.shared.cache.lock().unwrap_or_else(|e| e.into_inner()).values().any(|e| matches!(e, Entry::Pending))
+        self.shared.cache.lock().values().any(|e| matches!(e, Entry::Pending))
     }
 }
 

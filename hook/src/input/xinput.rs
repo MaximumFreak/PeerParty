@@ -8,7 +8,7 @@ pub(super) fn reset_xinput_shm_fallback() {
         XINPUT_PHYS_USE_SHM[i].store(false, Ordering::Release);
         XINPUT_SHM_PKT_OFFSET[i].store(0, Ordering::Relaxed);
         XINPUT_DEAD_SINCE_MS[i].store(0, Ordering::Relaxed);
-        REAL_XINPUT_CACHE[i].lock().unwrap_or_else(|e| e.into_inner()).at_us = 0;
+        REAL_XINPUT_CACHE[i].lock().at_us = 0;
     }
 }
 
@@ -424,7 +424,7 @@ pub(super) fn real_xinput(slot: u32) -> Option<[u8; 16]> {
     }
     let now_us = if idx < 4 {
         let now = since_start_us();
-        let c = REAL_XINPUT_CACHE[idx].lock().unwrap_or_else(|e| e.into_inner());
+        let c = REAL_XINPUT_CACHE[idx].lock();
         if c.at_us != 0 && now.saturating_sub(c.at_us) < REAL_XINPUT_TTL_US {
             return c.state;
         }
@@ -438,7 +438,7 @@ pub(super) fn real_xinput(slot: u32) -> Option<[u8; 16]> {
     let _g = XInputCall::enter();
     let res = (unsafe { h.call(slot, s.as_mut_ptr()) } == 0).then(|| s[..16].try_into().unwrap());
     if idx < 4 {
-        let mut c = REAL_XINPUT_CACHE[idx].lock().unwrap_or_else(|e| e.into_inner());
+        let mut c = REAL_XINPUT_CACHE[idx].lock();
         c.at_us = now_us;
         c.state = res;
     }

@@ -2,7 +2,7 @@
 //! EWMH property helpers, and Xinerama monitor matching.
 
 use std::ffi::{c_char, c_int, c_long, c_short, c_uint, c_ulong, c_void};
-use std::sync::Mutex;
+use peerparty_core::sync::Mutex;
 
 use crate::host::compositor::MonitorBounds;
 

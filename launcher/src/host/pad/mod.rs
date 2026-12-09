@@ -56,7 +56,8 @@ pub(crate) use hid::style_of;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use peerparty_core::sync::Mutex;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -374,7 +375,7 @@ impl Threads {
             return false;
         }
         let Ok(t) = std::thread::Builder::new().name(name.into()).spawn(f) else { return false };
-        let mut handles = self.handles.lock().unwrap_or_else(|e| e.into_inner());
+        let mut handles = self.handles.lock();
         // The ones that ended (their device went) are joined as new ones start.
         let (done, running): (Vec<_>, Vec<_>) = std::mem::take(&mut *handles).into_iter().partition(|t| t.is_finished());
         *handles = running;
@@ -391,7 +392,7 @@ impl Threads {
     pub(crate) fn stop_all(&self, wait: Duration) -> bool {
         self.stop.store(true, Ordering::Release);
         let until = Instant::now() + wait;
-        let mut handles = std::mem::take(&mut *self.handles.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut handles = std::mem::take(&mut *self.handles.lock());
         loop {
             let (done, running): (Vec<_>, Vec<_>) = handles.into_iter().partition(|t| t.is_finished());
             for t in done {
@@ -721,11 +722,11 @@ impl Pads {
         #[cfg(target_os = "linux")]
         {
             let target = {
-                let hid = self.hid.lock().unwrap_or_else(|e| e.into_inner());
+                let hid = self.hid.lock();
                 let active = hid.iter().find(|h| {
                     h.alive.load(Ordering::Acquire)
                         && h.ff.is_some()
-                        && h.state.lock().unwrap_or_else(|e| e.into_inner()).in_use()
+                        && h.state.lock().in_use()
                 });
                 let last_active = self.hid_last_active.as_deref().and_then(|path| {
                     hid.iter().find(|h| h.alive.load(Ordering::Acquire) && h.ff.is_some() && h.path == path)
@@ -736,7 +737,7 @@ impl Pads {
                     .and_then(|h| h.ff.clone())
             };
             if let Some(ff) = target {
-                ff.lock().unwrap_or_else(|e| e.into_inner()).pulse(haptic);
+                ff.lock().pulse(haptic);
             }
         }
         #[cfg(windows)]
