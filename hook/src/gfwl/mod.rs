@@ -145,89 +145,107 @@ fn is_xlive_wide(ptr: *const u16) -> bool {
     file.eq_ignore_ascii_case("xlive.dll") || file.eq_ignore_ascii_case("xlive")
 }
 
-unsafe extern "system" fn detour_gmha(name: *const u8) -> usize {
-    if is_xlive_ansi(name) {
-        return SYNTHETIC_HANDLE.load(Ordering::Acquire);
-    }
-    unsafe { DETOUR_GMHA.get().unwrap().call(name) }
-}
-
-unsafe extern "system" fn detour_gmhw(name: *const u16) -> usize {
-    if is_xlive_wide(name) {
-        return SYNTHETIC_HANDLE.load(Ordering::Acquire);
-    }
-    unsafe { DETOUR_GMHW.get().unwrap().call(name) }
-}
-
-unsafe extern "system" fn detour_gmhexa(flags: u32, name: *const u8, out: *mut usize) -> i32 {
-    if flags & 0x4 == 0 && is_xlive_ansi(name) {
-        if !out.is_null() {
-            unsafe { out.write_unaligned(SYNTHETIC_HANDLE.load(Ordering::Acquire)) };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_gmha(name: *const u8) -> usize {
+        if is_xlive_ansi(name) {
+            return SYNTHETIC_HANDLE.load(Ordering::Acquire);
         }
-        return 1;
+        unsafe { DETOUR_GMHA.get().unwrap().call(name) }
     }
-    unsafe { DETOUR_GMHEXA.get().unwrap().call(flags, name, out) }
 }
 
-unsafe extern "system" fn detour_gmhexw(flags: u32, name: *const u16, out: *mut usize) -> i32 {
-    if flags & 0x4 == 0 && is_xlive_wide(name) {
-        if !out.is_null() {
-            unsafe { out.write_unaligned(SYNTHETIC_HANDLE.load(Ordering::Acquire)) };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_gmhw(name: *const u16) -> usize {
+        if is_xlive_wide(name) {
+            return SYNTHETIC_HANDLE.load(Ordering::Acquire);
         }
-        return 1;
+        unsafe { DETOUR_GMHW.get().unwrap().call(name) }
     }
-    unsafe { DETOUR_GMHEXW.get().unwrap().call(flags, name, out) }
 }
 
-unsafe extern "system" fn detour_lla(name: *const u8) -> usize {
-    if is_xlive_ansi(name) {
-        return SYNTHETIC_HANDLE.load(Ordering::Acquire);
-    }
-    unsafe { DETOUR_LLA.get().unwrap().call(name) }
-}
-
-unsafe extern "system" fn detour_llw(name: *const u16) -> usize {
-    if is_xlive_wide(name) {
-        return SYNTHETIC_HANDLE.load(Ordering::Acquire);
-    }
-    unsafe { DETOUR_LLW.get().unwrap().call(name) }
-}
-
-unsafe extern "system" fn detour_llexa(name: *const u8, file: usize, flags: u32) -> usize {
-    if is_xlive_ansi(name) {
-        return SYNTHETIC_HANDLE.load(Ordering::Acquire);
-    }
-    unsafe { DETOUR_LLEXA.get().unwrap().call(name, file, flags) }
-}
-
-unsafe extern "system" fn detour_llexw(name: *const u16, file: usize, flags: u32) -> usize {
-    if is_xlive_wide(name) {
-        return SYNTHETIC_HANDLE.load(Ordering::Acquire);
-    }
-    unsafe { DETOUR_LLEXW.get().unwrap().call(name, file, flags) }
-}
-
-unsafe extern "system" fn detour_gpa(module: usize, name: *const u8) -> usize {
-    let synth = SYNTHETIC_HANDLE.load(Ordering::Acquire);
-    if synth != 0 && module == synth {
-        let addr = name as usize;
-        if addr <= 0xFFFF {
-            let ord = addr as u16;
-            if let Some(f) = ordinals::resolve_ordinal(ord) {
-                return f;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_gmhexa(flags: u32, name: *const u8, out: *mut usize) -> i32 {
+        if flags & 0x4 == 0 && is_xlive_ansi(name) {
+            if !out.is_null() {
+                unsafe { out.write_unaligned(SYNTHETIC_HANDLE.load(Ordering::Acquire)) };
             }
-            ordinals::log_missing_ordinal(ord);
+            return 1;
+        }
+        unsafe { DETOUR_GMHEXA.get().unwrap().call(flags, name, out) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_gmhexw(flags: u32, name: *const u16, out: *mut usize) -> i32 {
+        if flags & 0x4 == 0 && is_xlive_wide(name) {
+            if !out.is_null() {
+                unsafe { out.write_unaligned(SYNTHETIC_HANDLE.load(Ordering::Acquire)) };
+            }
+            return 1;
+        }
+        unsafe { DETOUR_GMHEXW.get().unwrap().call(flags, name, out) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_lla(name: *const u8) -> usize {
+        if is_xlive_ansi(name) {
+            return SYNTHETIC_HANDLE.load(Ordering::Acquire);
+        }
+        unsafe { DETOUR_LLA.get().unwrap().call(name) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_llw(name: *const u16) -> usize {
+        if is_xlive_wide(name) {
+            return SYNTHETIC_HANDLE.load(Ordering::Acquire);
+        }
+        unsafe { DETOUR_LLW.get().unwrap().call(name) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_llexa(name: *const u8, file: usize, flags: u32) -> usize {
+        if is_xlive_ansi(name) {
+            return SYNTHETIC_HANDLE.load(Ordering::Acquire);
+        }
+        unsafe { DETOUR_LLEXA.get().unwrap().call(name, file, flags) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_llexw(name: *const u16, file: usize, flags: u32) -> usize {
+        if is_xlive_wide(name) {
+            return SYNTHETIC_HANDLE.load(Ordering::Acquire);
+        }
+        unsafe { DETOUR_LLEXW.get().unwrap().call(name, file, flags) }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn detour_gpa(module: usize, name: *const u8) -> usize {
+        let synth = SYNTHETIC_HANDLE.load(Ordering::Acquire);
+        if synth != 0 && module == synth {
+            let addr = name as usize;
+            if addr <= 0xFFFF {
+                let ord = addr as u16;
+                if let Some(f) = ordinals::resolve_ordinal(ord) {
+                    return f;
+                }
+                ordinals::log_missing_ordinal(ord);
+                return 0;
+            }
+            if let Ok(s) = unsafe { CStr::from_ptr(name.cast()) }.to_str() {
+                if let Some(f) = ordinals::resolve_name(s) {
+                    return f;
+                }
+                ordinals::log_missing_name(s);
+            }
             return 0;
         }
-        if let Ok(s) = unsafe { CStr::from_ptr(name.cast()) }.to_str() {
-            if let Some(f) = ordinals::resolve_name(s) {
-                return f;
-            }
-            ordinals::log_missing_name(s);
-        }
-        return 0;
+        unsafe { DETOUR_GPA.get().unwrap().call(module, name) }
     }
-    unsafe { DETOUR_GPA.get().unwrap().call(module, name) }
 }
 
 fn install_loader_hooks() {

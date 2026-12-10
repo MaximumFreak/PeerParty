@@ -295,159 +295,161 @@ pub(crate) fn is_wrapped_for_test(hwnd: usize) -> bool {
     crate::sys::lock(&WRAPPED).iter().any(|x| x.hwnd == hwnd)
 }
 
-pub(super) unsafe extern "system" fn focus_proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{CallWindowProcA, CallWindowProcW, DefWindowProcA, DefWindowProcW, WNDPROC};
-    let me = crate::sys::lock(&WRAPPED).iter().find(|x| x.hwnd == h as usize).copied();
-    let (old, unicode) = me.map_or((0, true), |x| (x.old, x.unicode));
-    // The procedure it wraps handing the same message back: one that holds the wrapper as
-    // its own previous procedure (set past PeerParty's hooks). Windows' default answers
-    // it, where calling on would go round until the stack runs out.
-    if FORWARDING.with(|f| f.get()) == (h as usize, m, w, l) {
-        crate::log::throttled("window: proc loop", 1, |_| {
-            log!("window: window 0x{:x}'s procedure handed message 0x{m:x} back to PeerParty's focus wrapper that gave it; Windows' default answers it (the game's procedure holds the wrapper as its previous one)", h as usize);
-        });
-        return unsafe { if unicode { DefWindowProcW(h, m, w, l) } else { DefWindowProcA(h, m, w, l) } };
-    }
-    if should_suppress_focus_loss(m, w, FOCUS_SPOOF.load(Ordering::Relaxed)) {
-        static TOLD: AtomicBool = AtomicBool::new(false);
-        if !TOLD.swap(true, Ordering::Relaxed) {
-            log!("window: a focus loss (message 0x{m:x}) didn't reach the game");
-        }
-        // WM_NCACTIVATE's answer lets the frame go inactive: TRUE, as if drawn.
-        return isize::from(m == WM_NCACTIVATE);
-    }
-    struct ForwardingGuard((usize, u32, usize, isize));
-    impl Drop for ForwardingGuard {
-        fn drop(&mut self) {
-            FORWARDING.with(|f| f.set(self.0));
-        }
-    }
-    struct SynthCursorGuard(bool);
-    impl Drop for SynthCursorGuard {
-        fn drop(&mut self) {
-            if !self.0 {
-                let _ = crate::input::end_synth_setcursor();
-            }
-            IN_SYNTH_SETCURSOR.with(|f| f.set(false));
-        }
-    }
-    let call = |m: u32, w: usize, l: isize| -> isize {
-        if old == 0 {
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn focus_proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CallWindowProcA, CallWindowProcW, DefWindowProcA, DefWindowProcW, WNDPROC};
+        let me = crate::sys::lock(&WRAPPED).iter().find(|x| x.hwnd == h as usize).copied();
+        let (old, unicode) = me.map_or((0, true), |x| (x.old, x.unicode));
+        // The procedure it wraps handing the same message back: one that holds the wrapper as
+        // its own previous procedure (set past PeerParty's hooks). Windows' default answers
+        // it, where calling on would go round until the stack runs out.
+        if FORWARDING.with(|f| f.get()) == (h as usize, m, w, l) {
+            crate::log::throttled("window: proc loop", 1, |_| {
+                log!("window: window 0x{:x}'s procedure handed message 0x{m:x} back to PeerParty's focus wrapper that gave it; Windows' default answers it (the game's procedure holds the wrapper as its previous one)", h as usize);
+            });
             return unsafe { if unicode { DefWindowProcW(h, m, w, l) } else { DefWindowProcA(h, m, w, l) } };
         }
-        let proc: WNDPROC = unsafe { std::mem::transmute::<usize, WNDPROC>(old) };
-        let _guard = ForwardingGuard(FORWARDING.with(|f| f.replace((h as usize, m, w, l))));
-        unsafe { if unicode { CallWindowProcW(proc, h, m, w, l) } else { CallWindowProcA(proc, h, m, w, l) } }
-    };
-    let mut w = w;
-    let mut l = l;
-    // Where the window really is, also in the `WM_MOVE` `tell_true_place` posted (its
-    // place may have changed since).
-    if m == WM_MOVE {
-        crate::sys::lock(&MOVE_TELL).owed = None;
-        if contained(h as isize).is_some()
-            && let Some(o) = client_origin(h as isize)
-        {
-            l = move_lparam(o);
+        if should_suppress_focus_loss(m, w, FOCUS_SPOOF.load(Ordering::Relaxed)) {
+            static TOLD: AtomicBool = AtomicBool::new(false);
+            if !TOLD.swap(true, Ordering::Relaxed) {
+                log!("window: a focus loss (message 0x{m:x}) didn't reach the game");
+            }
+            // WM_NCACTIVATE's answer lets the frame go inactive: TRUE, as if drawn.
+            return isize::from(m == WM_NCACTIVATE);
         }
-    }
-    let spoof = FOCUS_SPOOF.load(Ordering::Relaxed);
-    if spoof && m == WM_MOUSEMOVE {
-        l = crate::input::on_forwarded_mouse_move(h as isize, l);
-    }
-    let marked_key = spoof && matches!(m, WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP) && l & peerparty_protocol::session::FORWARDED_KEY != 0;
-    let clean_l = clean_forwarded_key_lparam(m, l, spoof);
-    if clean_l != l {
-        l = clean_l;
-        crate::log::throttled("window: forwarded key clean", 1, |_| {
-            log!("window: cleared FORWARDED_KEY mark before delivering forwarded key message to window 0x{:x}", h as usize);
-        });
-    }
-    let spoof_w = spoof_raw_input_wparam(m, w, spoof);
-    if spoof_w != w {
-        w = spoof_w;
-        crate::log::throttled("window: wm_input foreground", 1, |_| {
-            log!("window: rewrote WM_INPUT wParam from RIM_INPUTSINK to RIM_INPUT on window 0x{:x}", h as usize);
-        });
-    }
-    // Windows runs a game's own keyboard and mouse hooks (`WH_KEYBOARD`, `WH_MOUSE`) only
-    // for input it takes from the devices, never for what the session posts: they get the
-    // forwarded input here, as they would have played alone (msghook.rs). A mouse message
-    // while one of this process's windows is the real one in front may be the device's
-    // own, which Windows handed them already.
-    if spoof {
-        let took = if marked_key {
-            crate::msghook::forwarded_key(w, l)
-        } else if crate::msghook::is_mouse_message(m) && crate::msghook::any() && !real_foreground_is_ours() {
-            crate::msghook::forwarded_mouse(h as isize, m, w, l)
-        } else {
-            false
-        };
-        if took {
-            return 0;
-        }
-    }
-    // The game's window sits behind the session's, so Windows never sends it WM_SETCURSOR.
-    // Synthesize it right before forwarded mouse moves and button presses (just as Windows
-    // does), so engines that set their cursor in WM_SETCURSOR or via WNDCLASS.hCursor
-    // update the session's hardware pointer immediately. Skip on WM_MOUSEMOVE while the
-    // game is already hiding or recentering its cursor (3D camera aim) to avoid redundant
-    // synchronous WndProc re-entry on every mouse packet.
-    if spoof
-        && matches!(m, WM_MOUSEMOVE | 0x0201 | 0x0203 | 0x0204 | 0x0206 | 0x0207 | 0x0209 | 0x020B | 0x020D)
-        && !(m == WM_MOUSEMOVE && crate::input::cursor_suppressed())
-        && !IN_SYNTH_SETCURSOR.with(|f| f.replace(true))
-    {
-        let mut guard = SynthCursorGuard(false);
-        crate::input::begin_synth_setcursor();
-        let sc_l = (HTCLIENT | ((m as usize & 0xffff) << 16)) as isize;
-        let _ = call(WM_SETCURSOR, h as usize, sc_l);
-        let called_set_cursor = crate::input::end_synth_setcursor();
-        guard.0 = true;
-        drop(guard);
-        if !called_set_cursor {
-            let cur = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursor() } as isize;
-            if cur != 0 {
-                crate::input::observe_thread_cursor(cur);
-            } else {
-                crate::log::throttled("window: setcursor none", 1, |_| {
-                    log!("window: the game's window 0x{:x} answered WM_SETCURSOR without setting a cursor, and its thread has none: the session's pointer is left as it is over its pane", h as usize);
-                });
+        struct ForwardingGuard((usize, u32, usize, isize));
+        impl Drop for ForwardingGuard {
+            fn drop(&mut self) {
+                FORWARDING.with(|f| f.set(self.0));
             }
         }
-    }
-    // A game that took the mouse as pointer messages gets the forwarded mouse as those
-    // (pointer.rs).
-    if let Some(msgs) = crate::pointer::convert(h, m, w, l) {
-        let mut rc = 0;
-        for (m, w, l, p) in msgs {
-            crate::pointer::show(p);
-            rc = call(m, w, l);
+        struct SynthCursorGuard(bool);
+        impl Drop for SynthCursorGuard {
+            fn drop(&mut self) {
+                if !self.0 {
+                    let _ = crate::input::end_synth_setcursor();
+                }
+                IN_SYNTH_SETCURSOR.with(|f| f.set(false));
+            }
         }
-        return rc;
+        let call = |m: u32, w: usize, l: isize| -> isize {
+            if old == 0 {
+                return unsafe { if unicode { DefWindowProcW(h, m, w, l) } else { DefWindowProcA(h, m, w, l) } };
+            }
+            let proc: WNDPROC = unsafe { std::mem::transmute::<usize, WNDPROC>(old) };
+            let _guard = ForwardingGuard(FORWARDING.with(|f| f.replace((h as usize, m, w, l))));
+            unsafe { if unicode { CallWindowProcW(proc, h, m, w, l) } else { CallWindowProcA(proc, h, m, w, l) } }
+        };
+        let mut w = w;
+        let mut l = l;
+        // Where the window really is, also in the `WM_MOVE` `tell_true_place` posted (its
+        // place may have changed since).
+        if m == WM_MOVE {
+            crate::sys::lock(&MOVE_TELL).owed = None;
+            if contained(h as isize).is_some()
+                && let Some(o) = client_origin(h as isize)
+            {
+                l = move_lparam(o);
+            }
+        }
+        let spoof = FOCUS_SPOOF.load(Ordering::Relaxed);
+        if spoof && m == WM_MOUSEMOVE {
+            l = crate::input::on_forwarded_mouse_move(h as isize, l);
+        }
+        let marked_key = spoof && matches!(m, WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP) && l & peerparty_protocol::session::FORWARDED_KEY != 0;
+        let clean_l = clean_forwarded_key_lparam(m, l, spoof);
+        if clean_l != l {
+            l = clean_l;
+            crate::log::throttled("window: forwarded key clean", 1, |_| {
+                log!("window: cleared FORWARDED_KEY mark before delivering forwarded key message to window 0x{:x}", h as usize);
+            });
+        }
+        let spoof_w = spoof_raw_input_wparam(m, w, spoof);
+        if spoof_w != w {
+            w = spoof_w;
+            crate::log::throttled("window: wm_input foreground", 1, |_| {
+                log!("window: rewrote WM_INPUT wParam from RIM_INPUTSINK to RIM_INPUT on window 0x{:x}", h as usize);
+            });
+        }
+        // Windows runs a game's own keyboard and mouse hooks (`WH_KEYBOARD`, `WH_MOUSE`) only
+        // for input it takes from the devices, never for what the session posts: they get the
+        // forwarded input here, as they would have played alone (msghook.rs). A mouse message
+        // while one of this process's windows is the real one in front may be the device's
+        // own, which Windows handed them already.
+        if spoof {
+            let took = if marked_key {
+                crate::msghook::forwarded_key(w, l)
+            } else if crate::msghook::is_mouse_message(m) && crate::msghook::any() && !real_foreground_is_ours() {
+                crate::msghook::forwarded_mouse(h as isize, m, w, l)
+            } else {
+                false
+            };
+            if took {
+                return 0;
+            }
+        }
+        // The game's window sits behind the session's, so Windows never sends it WM_SETCURSOR.
+        // Synthesize it right before forwarded mouse moves and button presses (just as Windows
+        // does), so engines that set their cursor in WM_SETCURSOR or via WNDCLASS.hCursor
+        // update the session's hardware pointer immediately. Skip on WM_MOUSEMOVE while the
+        // game is already hiding or recentering its cursor (3D camera aim) to avoid redundant
+        // synchronous WndProc re-entry on every mouse packet.
+        if spoof
+            && matches!(m, WM_MOUSEMOVE | 0x0201 | 0x0203 | 0x0204 | 0x0206 | 0x0207 | 0x0209 | 0x020B | 0x020D)
+            && !(m == WM_MOUSEMOVE && crate::input::cursor_suppressed())
+            && !IN_SYNTH_SETCURSOR.with(|f| f.replace(true))
+        {
+            let mut guard = SynthCursorGuard(false);
+            crate::input::begin_synth_setcursor();
+            let sc_l = (HTCLIENT | ((m as usize & 0xffff) << 16)) as isize;
+            let _ = call(WM_SETCURSOR, h as usize, sc_l);
+            let called_set_cursor = crate::input::end_synth_setcursor();
+            guard.0 = true;
+            drop(guard);
+            if !called_set_cursor {
+                let cur = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursor() } as isize;
+                if cur != 0 {
+                    crate::input::observe_thread_cursor(cur);
+                } else {
+                    crate::log::throttled("window: setcursor none", 1, |_| {
+                        log!("window: the game's window 0x{:x} answered WM_SETCURSOR without setting a cursor, and its thread has none: the session's pointer is left as it is over its pane", h as usize);
+                    });
+                }
+            }
+        }
+        // A game that took the mouse as pointer messages gets the forwarded mouse as those
+        // (pointer.rs).
+        if let Some(msgs) = crate::pointer::convert(h, m, w, l) {
+            let mut rc = 0;
+            for (m, w, l, p) in msgs {
+                crate::pointer::show(p);
+                rc = call(m, w, l);
+            }
+            return rc;
+        }
+        if m == WM_DESTROY || m == WM_NCDESTROY {
+            // Release PeerParty's swap chain COM refs before the game's destroy handler tears
+            // down its graphics device.
+            crate::video::window_destroyed(h as usize);
+        }
+        if spoof && m == WM_ACTIVATEAPP && w != 0 {
+            crate::log::throttled("window: activateapp", 1, |_| {
+                log!("window: the game's window 0x{:x} is told it's the active program (WM_ACTIVATEAPP)", h as usize);
+            });
+        }
+        let _focus_gain = (spoof && ((m == WM_ACTIVATE && (w & 0xffff) != 0) || m == WM_SETFOCUS)).then(crate::input::suppress_focus_click_buttons);
+        let rc = call(m, w, l);
+        if me.is_some_and(|x| x.owed_active) {
+            tell_active_owed(h as usize);
+        }
+        if m == WM_NCDESTROY {
+            // The window's last message: its entry goes (a later window may get its handle).
+            crate::sys::lock(&WRAPPED).retain(|x| x.hwnd != h as usize);
+            forget_window(h as usize);
+            crate::video::window_destroyed(h as usize);
+        }
+        rc
     }
-    if m == WM_DESTROY || m == WM_NCDESTROY {
-        // Release PeerParty's swap chain COM refs before the game's destroy handler tears
-        // down its graphics device.
-        crate::video::window_destroyed(h as usize);
-    }
-    if spoof && m == WM_ACTIVATEAPP && w != 0 {
-        crate::log::throttled("window: activateapp", 1, |_| {
-            log!("window: the game's window 0x{:x} is told it's the active program (WM_ACTIVATEAPP)", h as usize);
-        });
-    }
-    let _focus_gain = (spoof && ((m == WM_ACTIVATE && (w & 0xffff) != 0) || m == WM_SETFOCUS)).then(crate::input::suppress_focus_click_buttons);
-    let rc = call(m, w, l);
-    if me.is_some_and(|x| x.owed_active) {
-        tell_active_owed(h as usize);
-    }
-    if m == WM_NCDESTROY {
-        // The window's last message: its entry goes (a later window may get its handle).
-        crate::sys::lock(&WRAPPED).retain(|x| x.hwnd != h as usize);
-        forget_window(h as usize);
-        crate::video::window_destroyed(h as usize);
-    }
-    rc
 }
 
 /// Pure helper: adds `RIDEV_INPUTSINK` to keyboard, mouse and controller (joystick,
@@ -590,108 +592,120 @@ pub fn spoof_foreground_call(is_contained: bool, focus_spoof: bool) -> bool {
     is_contained && focus_spoof
 }
 
-pub(super) unsafe extern "system" fn detour_get_foreground() -> isize {
-    let real = GET_FOREGROUND.get().map_or(0, |h| unsafe { h.call() });
-    let spoof = FOCUS_SPOOF.load(Ordering::Relaxed);
-    // The game's own window (the usual answer) is ours: no lookups.
-    if !spoof || (real != 0 && real as usize == PRIMARY_HWND.load(Ordering::Relaxed)) {
-        return real;
-    }
-    spoof_focus_hwnd(real, is_our_window(real), live_primary(), true)
-}
-
-pub(super) unsafe extern "system" fn detour_set_foreground_window(h: isize) -> i32 {
-    maybe_promote_contained(h);
-    if spoof_foreground_call(contained(h).is_some(), FOCUS_SPOOF.load(Ordering::Relaxed)) {
-        crate::log::throttled("window: set foreground spoof", 3, |_| {
-            log!("window: the game called SetForegroundWindow(0x{h:x}) on its pane window: answered true without stealing the session's foreground");
-        });
-        return 1;
-    }
-    SET_FOREGROUND.get().map_or(0, |f| unsafe { f.call(h) })
-}
-
-pub(super) unsafe extern "system" fn detour_bring_window_to_top(h: isize) -> i32 {
-    maybe_promote_contained(h);
-    if contained(h).is_some() {
-        crate::log::throttled("window: bring to top", 3, |_| {
-            log!("window: the game called BringWindowToTop(0x{h:x}) on its pane window: kept behind the session's window");
-        });
-        return 1;
-    }
-    BRING_TO_TOP.get().map_or(0, |f| unsafe { f.call(h) })
-}
-
-pub(super) unsafe extern "system" fn detour_get_active() -> isize {
-    let real = GET_ACTIVE.get().map_or(0, |h| unsafe { h.call() });
-    let spoof = FOCUS_SPOOF.load(Ordering::Relaxed);
-    // The game's own window (the usual answer) is ours: no lookups.
-    if !spoof || (real != 0 && real as usize == PRIMARY_HWND.load(Ordering::Relaxed)) {
-        return real;
-    }
-    spoof_focus_hwnd(real, is_our_window(real), live_primary(), true)
-}
-
-pub(super) unsafe extern "system" fn detour_get_focus() -> isize {
-    let real = GET_FOCUS.get().map_or(0, |h| unsafe { h.call() });
-    let spoof = FOCUS_SPOOF.load(Ordering::Relaxed);
-    // The game's own window (the usual answer) is ours: no lookups.
-    if !spoof || (real != 0 && real as usize == PRIMARY_HWND.load(Ordering::Relaxed)) {
-        return real;
-    }
-    spoof_focus_hwnd(real, is_our_window(real), live_primary(), true)
-}
-
-pub(super) unsafe extern "system" fn detour_register_raw_input(
-    devices: *const RawInputDevice,
-    count: u32,
-    cb_size: u32,
-) -> i32 {
-    let Some(hook) = REGISTER_RAW_INPUT.get() else { return 0 };
-    if !wants_hooks()
-        || sinks_skipped()
-        || devices.is_null()
-        || count == 0
-        || count > 64
-        || cb_size as usize != std::mem::size_of::<RawInputDevice>()
-    {
-        return unsafe { hook.call(devices, count, cb_size) };
-    }
-    let slice = unsafe { std::slice::from_raw_parts(devices, count as usize) };
-    let mut patched: Vec<RawInputDevice> = slice.to_vec();
-    let fallback = PRIMARY_HWND.load(Ordering::Relaxed) as isize;
-    let mut upgraded = 0usize;
-    for d in &mut patched {
-        if upgrade_raw_input_device(d, fallback) {
-            upgraded += 1;
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_get_foreground() -> isize {
+        let real = GET_FOREGROUND.get().map_or(0, |h| unsafe { h.call() });
+        let spoof = FOCUS_SPOOF.load(Ordering::Relaxed);
+        // The game's own window (the usual answer) is ours: no lookups.
+        if !spoof || (real != 0 && real as usize == PRIMARY_HWND.load(Ordering::Relaxed)) {
+            return real;
         }
+        spoof_focus_hwnd(real, is_our_window(real), live_primary(), true)
     }
-    if upgraded > 0 {
-        let rc = unsafe { hook.call(patched.as_ptr(), patched.len() as u32, cb_size) };
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_set_foreground_window(h: isize) -> i32 {
+        maybe_promote_contained(h);
+        if spoof_foreground_call(contained(h).is_some(), FOCUS_SPOOF.load(Ordering::Relaxed)) {
+            crate::log::throttled("window: set foreground spoof", 3, |_| {
+                log!("window: the game called SetForegroundWindow(0x{h:x}) on its pane window: answered true without stealing the session's foreground");
+            });
+            return 1;
+        }
+        SET_FOREGROUND.get().map_or(0, |f| unsafe { f.call(h) })
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_bring_window_to_top(h: isize) -> i32 {
+        maybe_promote_contained(h);
+        if contained(h).is_some() {
+            crate::log::throttled("window: bring to top", 3, |_| {
+                log!("window: the game called BringWindowToTop(0x{h:x}) on its pane window: kept behind the session's window");
+            });
+            return 1;
+        }
+        BRING_TO_TOP.get().map_or(0, |f| unsafe { f.call(h) })
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_get_active() -> isize {
+        let real = GET_ACTIVE.get().map_or(0, |h| unsafe { h.call() });
+        let spoof = FOCUS_SPOOF.load(Ordering::Relaxed);
+        // The game's own window (the usual answer) is ours: no lookups.
+        if !spoof || (real != 0 && real as usize == PRIMARY_HWND.load(Ordering::Relaxed)) {
+            return real;
+        }
+        spoof_focus_hwnd(real, is_our_window(real), live_primary(), true)
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_get_focus() -> isize {
+        let real = GET_FOCUS.get().map_or(0, |h| unsafe { h.call() });
+        let spoof = FOCUS_SPOOF.load(Ordering::Relaxed);
+        // The game's own window (the usual answer) is ours: no lookups.
+        if !spoof || (real != 0 && real as usize == PRIMARY_HWND.load(Ordering::Relaxed)) {
+            return real;
+        }
+        spoof_focus_hwnd(real, is_our_window(real), live_primary(), true)
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_register_raw_input(
+        devices: *const RawInputDevice,
+        count: u32,
+        cb_size: u32,
+    ) -> i32 {
+        let Some(hook) = REGISTER_RAW_INPUT.get() else { return 0 };
+        if !wants_hooks()
+            || sinks_skipped()
+            || devices.is_null()
+            || count == 0
+            || count > 64
+            || cb_size as usize != std::mem::size_of::<RawInputDevice>()
+        {
+            return unsafe { hook.call(devices, count, cb_size) };
+        }
+        let slice = unsafe { std::slice::from_raw_parts(devices, count as usize) };
+        let mut patched: Vec<RawInputDevice> = slice.to_vec();
+        let fallback = PRIMARY_HWND.load(Ordering::Relaxed) as isize;
+        let mut upgraded = 0usize;
+        for d in &mut patched {
+            if upgrade_raw_input_device(d, fallback) {
+                upgraded += 1;
+            }
+        }
+        if upgraded > 0 {
+            let rc = unsafe { hook.call(patched.as_ptr(), patched.len() as u32, cb_size) };
+            if rc != 0 {
+                record_raw_devnotify(&patched, fallback);
+                RAW_SINKS_UPGRADED.store(true, Ordering::Relaxed);
+                crate::log::throttled("window: register raw input", 4, |_| {
+                    let summary: Vec<String> = patched
+                        .iter()
+                        .map(|d| format!("{}:{} flags={:#x} hwnd=0x{:x}", d.usage_page, d.usage, d.flags, d.hwnd_target as usize))
+                        .collect();
+                    log!("window: RegisterRawInputDevices upgraded {upgraded} of {count} device(s) to RIDEV_INPUTSINK [{}]", summary.join(", "));
+                });
+                return rc;
+            }
+        }
+        let rc = unsafe { hook.call(devices, count, cb_size) };
         if rc != 0 {
-            record_raw_devnotify(&patched, fallback);
-            RAW_SINKS_UPGRADED.store(true, Ordering::Relaxed);
-            crate::log::throttled("window: register raw input", 4, |_| {
-                let summary: Vec<String> = patched
+            record_raw_devnotify(slice, fallback);
+            crate::log::throttled("window: register raw input passthrough", 4, |_| {
+                let summary: Vec<String> = slice
                     .iter()
                     .map(|d| format!("{}:{} flags={:#x} hwnd=0x{:x}", d.usage_page, d.usage, d.flags, d.hwnd_target as usize))
                     .collect();
-                log!("window: RegisterRawInputDevices upgraded {upgraded} of {count} device(s) to RIDEV_INPUTSINK [{}]", summary.join(", "));
+                log!("window: RegisterRawInputDevices passed through {count} device(s) [{}]", summary.join(", "));
             });
-            return rc;
         }
+        rc
     }
-    let rc = unsafe { hook.call(devices, count, cb_size) };
-    if rc != 0 {
-        record_raw_devnotify(slice, fallback);
-        crate::log::throttled("window: register raw input passthrough", 4, |_| {
-            let summary: Vec<String> = slice
-                .iter()
-                .map(|d| format!("{}:{} flags={:#x} hwnd=0x{:x}", d.usage_page, d.usage, d.flags, d.hwnd_target as usize))
-                .collect();
-            log!("window: RegisterRawInputDevices passed through {count} device(s) [{}]", summary.join(", "));
-        });
-    }
-    rc
 }
 

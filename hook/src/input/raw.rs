@@ -88,12 +88,16 @@ pub(super) fn raw_device_info(real: &GenericDetour<GetRawInputDeviceInfo>, dev: 
     unsafe { real.call(dev, cmd, data, size) }
 }
 
-pub(super) unsafe extern "system" fn raw_device_info_w(dev: isize, cmd: u32, data: *mut u8, size: *mut u32) -> u32 {
-    RAW_INFO_W.get().map_or(u32::MAX, |h| raw_device_info(h, dev, cmd, data, size))
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn raw_device_info_w(dev: isize, cmd: u32, data: *mut u8, size: *mut u32) -> u32 {
+        RAW_INFO_W.get().map_or(u32::MAX, |h| raw_device_info(h, dev, cmd, data, size))
+    }
 }
 
-pub(super) unsafe extern "system" fn raw_device_info_a(dev: isize, cmd: u32, data: *mut u8, size: *mut u32) -> u32 {
-    RAW_INFO_A.get().map_or(u32::MAX, |h| raw_device_info(h, dev, cmd, data, size))
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn raw_device_info_a(dev: isize, cmd: u32, data: *mut u8, size: *mut u32) -> u32 {
+        RAW_INFO_A.get().map_or(u32::MAX, |h| raw_device_info(h, dev, cmd, data, size))
+    }
 }
 
 /// `RAWINPUTDEVICELIST`: the device's handle and its type.
@@ -113,142 +117,144 @@ thread_local! {
     static LISTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Raw Input's devices, without other players' game controllers in a split-screen copy
-/// (`device::is_others`): the copy never learns they're there.
-pub(super) unsafe extern "system" fn raw_device_list(list: *mut RawDevice, count: *mut u32, size: u32) -> u32 {
-    let Some(real) = RAW_LIST.get() else { return u32::MAX };
-    if LISTING.with(|l| l.replace(true)) {
-        return unsafe { real.call(list, count, size) };
-    }
-    struct Done;
-    impl Drop for Done {
-        fn drop(&mut self) {
-            LISTING.with(|l| l.set(false));
-        }
-    }
-    let _done = Done;
-    let Policy::Virtual(snap) = topology() else { return unsafe { real.call(list, count, size) } };
-    RAW_LIST_PROBES.fetch_add(1, Ordering::Relaxed);
-    if count.is_null() || size as usize != size_of::<RawDevice>() {
-        return unsafe { real.call(list, count, size) };
-    }
-    // Every device there is, then the ones this copy may see.
-    let mut all: Vec<RawDevice> = Vec::new();
-    for _ in 0..4 {
-        let mut n = 0u32;
-        if unsafe { real.call(std::ptr::null_mut(), &mut n, size) } == u32::MAX {
+crate::sys::ffi::ffi_fn! {
+    /// Raw Input's devices, without other players' game controllers in a split-screen copy
+    /// (`device::is_others`): the copy never learns they're there.
+    pub(super) unsafe extern "system" fn raw_device_list(list: *mut RawDevice, count: *mut u32, size: u32) -> u32 {
+        let Some(real) = RAW_LIST.get() else { return u32::MAX };
+        if LISTING.with(|l| l.replace(true)) {
             return unsafe { real.call(list, count, size) };
         }
-        all = vec![RawDevice { handle: 0, kind: 0 }; n as usize + 4];
-        let mut room = all.len() as u32;
-        let got = unsafe { real.call(all.as_mut_ptr(), &mut room, size) };
-        if got != u32::MAX {
-            all.truncate(got as usize);
-            break;
+        struct Done;
+        impl Drop for Done {
+            fn drop(&mut self) {
+                LISTING.with(|l| l.set(false));
+            }
         }
-        all.clear();
-    }
-    let standby_anchor = if device::needs_carrier_anchor(&snap) {
-        let ig_candidates: Vec<(isize, Option<u8>)> = all
-            .iter()
-            .filter(|d| d.kind == RIM_TYPEHID)
-            .filter_map(|d| {
-                let h = device::of_raw(d.handle)?;
-                if !h.controller {
-                    return None;
-                }
-                let ig = device::raw_ig_index(d.handle)?;
-                Some((d.handle, ig))
-            })
-            .collect();
-        let wine_fallback = if ig_candidates.is_empty() && crate::sys::wine::is_wine() {
-            all.iter()
+        let _done = Done;
+        let Policy::Virtual(snap) = topology() else { return unsafe { real.call(list, count, size) } };
+        RAW_LIST_PROBES.fetch_add(1, Ordering::Relaxed);
+        if count.is_null() || size as usize != size_of::<RawDevice>() {
+            return unsafe { real.call(list, count, size) };
+        }
+        // Every device there is, then the ones this copy may see.
+        let mut all: Vec<RawDevice> = Vec::new();
+        for _ in 0..4 {
+            let mut n = 0u32;
+            if unsafe { real.call(std::ptr::null_mut(), &mut n, size) } == u32::MAX {
+                return unsafe { real.call(list, count, size) };
+            }
+            all = vec![RawDevice { handle: 0, kind: 0 }; n as usize + 4];
+            let mut room = all.len() as u32;
+            let got = unsafe { real.call(all.as_mut_ptr(), &mut room, size) };
+            if got != u32::MAX {
+                all.truncate(got as usize);
+                break;
+            }
+            all.clear();
+        }
+        let standby_anchor = if device::needs_carrier_anchor(&snap) {
+            let ig_candidates: Vec<(isize, Option<u8>)> = all
+                .iter()
                 .filter(|d| d.kind == RIM_TYPEHID)
-                .find(|d| device::of_raw(d.handle).is_some_and(|h| h.controller))
-                .map(|d| d.handle)
-        } else {
-            None
-        };
-        let latched = device::standby_anchor();
-        let chosen = latched
-            .and_then(|a| {
+                .filter_map(|d| {
+                    let h = device::of_raw(d.handle)?;
+                    if !h.controller {
+                        return None;
+                    }
+                    let ig = device::raw_ig_index(d.handle)?;
+                    Some((d.handle, ig))
+                })
+                .collect();
+            let wine_fallback = if ig_candidates.is_empty() && crate::sys::wine::is_wine() {
                 all.iter()
                     .filter(|d| d.kind == RIM_TYPEHID)
-                    .find_map(|d| {
-                        let h = device::of_raw(d.handle)?;
-                        if !h.controller {
-                            return None;
-                        }
-                        if !crate::sys::wine::is_wine() && device::raw_ig_index(d.handle).is_none() {
-                            return None;
-                        }
-                        ((a.inst != 0 && h.inst == a.inst) || (a.key != 0 && h.key == a.key)).then_some(d.handle)
-                    })
-            })
-            .or_else(|| pick_standby_ig_anchor(&ig_candidates))
-            .or(wine_fallback)
-            .unwrap_or(0);
-        STANDBY_RAW_HANDLE.store(chosen, Ordering::Relaxed);
-        if let Some(h) = (chosen != 0).then(|| device::of_raw(chosen)).flatten() {
-            let _ = device::latch_standby_anchor(h);
-        }
-        if chosen != 0 {
-            if !snap.any_pad_connected() {
-                WAS_STANDBY.store(true, Ordering::Relaxed);
+                    .find(|d| device::of_raw(d.handle).is_some_and(|h| h.controller))
+                    .map(|d| d.handle)
+            } else {
+                None
+            };
+            let latched = device::standby_anchor();
+            let chosen = latched
+                .and_then(|a| {
+                    all.iter()
+                        .filter(|d| d.kind == RIM_TYPEHID)
+                        .find_map(|d| {
+                            let h = device::of_raw(d.handle)?;
+                            if !h.controller {
+                                return None;
+                            }
+                            if !crate::sys::wine::is_wine() && device::raw_ig_index(d.handle).is_none() {
+                                return None;
+                            }
+                            ((a.inst != 0 && h.inst == a.inst) || (a.key != 0 && h.key == a.key)).then_some(d.handle)
+                        })
+                })
+                .or_else(|| pick_standby_ig_anchor(&ig_candidates))
+                .or(wine_fallback)
+                .unwrap_or(0);
+            STANDBY_RAW_HANDLE.store(chosen, Ordering::Relaxed);
+            if let Some(h) = (chosen != 0).then(|| device::of_raw(chosen)).flatten() {
+                let _ = device::latch_standby_anchor(h);
             }
-            static STANDBY_RAW_TOLD: AtomicBool = AtomicBool::new(false);
-            if !STANDBY_RAW_TOLD.swap(true, Ordering::Relaxed) {
-                log!("input: Raw Input's device list exposing cloaked &IG_ carrier anchor (handle=0x{:x})", chosen as usize);
-            }
-        }
-        chosen
-    } else {
-        STANDBY_RAW_HANDLE.store(0, Ordering::Relaxed);
-        device::set_standby_anchor(None);
-        0
-    };
-    static TOLD: AtomicBool = AtomicBool::new(false);
-    let log_dropped = !TOLD.load(Ordering::Relaxed);
-    let before = all.len();
-    let mut dropped = Vec::new();
-    all.retain(|d| match d.kind {
-        RIM_TYPEHID => {
-            if standby_anchor != 0 && d.handle == standby_anchor {
-                return true;
-            }
-            if let Some(h) = device::of_raw(d.handle)
-                && device::is_others(&h, &snap)
-            {
-                if log_dropped {
-                    dropped.push(format!("{:04x}:{:04x}", h.vid, h.pid));
+            if chosen != 0 {
+                if !snap.any_pad_connected() {
+                    WAS_STANDBY.store(true, Ordering::Relaxed);
                 }
-                return false;
+                static STANDBY_RAW_TOLD: AtomicBool = AtomicBool::new(false);
+                if !STANDBY_RAW_TOLD.swap(true, Ordering::Relaxed) {
+                    log!("input: Raw Input's device list exposing cloaked &IG_ carrier anchor (handle=0x{:x})", chosen as usize);
+                }
             }
-            true
+            chosen
+        } else {
+            STANDBY_RAW_HANDLE.store(0, Ordering::Relaxed);
+            device::set_standby_anchor(None);
+            0
+        };
+        static TOLD: AtomicBool = AtomicBool::new(false);
+        let log_dropped = !TOLD.load(Ordering::Relaxed);
+        let before = all.len();
+        let mut dropped = Vec::new();
+        all.retain(|d| match d.kind {
+            RIM_TYPEHID => {
+                if standby_anchor != 0 && d.handle == standby_anchor {
+                    return true;
+                }
+                if let Some(h) = device::of_raw(d.handle)
+                    && device::is_others(&h, &snap)
+                {
+                    if log_dropped {
+                        dropped.push(format!("{:04x}:{:04x}", h.vid, h.pid));
+                    }
+                    return false;
+                }
+                true
+            }
+            RIM_TYPEKEYBOARD if snap.keyboard.device_key != 0 => {
+                device::kbm_key_of_raw(d.handle) == snap.keyboard.device_key
+            }
+            RIM_TYPEMOUSE if snap.mouse.device_key != 0 => {
+                device::kbm_key_of_raw(d.handle) == snap.mouse.device_key
+            }
+            _ => true,
+        });
+        if before != all.len() && !TOLD.swap(true, Ordering::Relaxed) {
+            log!("input: Raw Input's device list leaves out {} other players' controllers ({})", before - all.len(), dropped.join(", "));
         }
-        RIM_TYPEKEYBOARD if snap.keyboard.device_key != 0 => {
-            device::kbm_key_of_raw(d.handle) == snap.keyboard.device_key
+        let n = all.len() as u32;
+        if list.is_null() {
+            unsafe { *count = n };
+            return 0;
         }
-        RIM_TYPEMOUSE if snap.mouse.device_key != 0 => {
-            device::kbm_key_of_raw(d.handle) == snap.mouse.device_key
+        if unsafe { *count } < n {
+            unsafe { *count = n };
+            unsafe { windows_sys::Win32::Foundation::SetLastError(ERROR_INSUFFICIENT_BUFFER) };
+            return u32::MAX;
         }
-        _ => true,
-    });
-    if before != all.len() && !TOLD.swap(true, Ordering::Relaxed) {
-        log!("input: Raw Input's device list leaves out {} other players' controllers ({})", before - all.len(), dropped.join(", "));
+        unsafe { std::ptr::copy_nonoverlapping(all.as_ptr(), list, all.len()) };
+        n
     }
-    let n = all.len() as u32;
-    if list.is_null() {
-        unsafe { *count = n };
-        return 0;
-    }
-    if unsafe { *count } < n {
-        unsafe { *count = n };
-        unsafe { windows_sys::Win32::Foundation::SetLastError(ERROR_INSUFFICIENT_BUFFER) };
-        return u32::MAX;
-    }
-    unsafe { std::ptr::copy_nonoverlapping(all.as_ptr(), list, all.len()) };
-    n
 }
 
 
@@ -257,16 +263,18 @@ pub(super) const RIM_TYPEMOUSE: u32 = 0;
 pub(super) const RIM_TYPEKEYBOARD: u32 = 1;
 pub(super) const RIM_TYPEHID: u32 = 2;
 
-pub(super) unsafe extern "system" fn raw_input_data(h: isize, cmd: u32, data: *mut u8, size: *mut u32, header: u32) -> u32 {
-    let Some(d) = RAW.get() else { return u32::MAX };
-    let rc = unsafe { d.call(h, cmd, data, size, header) };
-    if cmd != RID_INPUT || data.is_null() || rc == u32::MAX || (rc as usize) < 4 {
-        return rc;
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn raw_input_data(h: isize, cmd: u32, data: *mut u8, size: *mut u32, header: u32) -> u32 {
+        let Some(d) = RAW.get() else { return u32::MAX };
+        let rc = unsafe { d.call(h, cmd, data, size, header) };
+        if cmd != RID_INPUT || data.is_null() || rc == u32::MAX || (rc as usize) < 4 {
+            return rc;
+        }
+        // `rc`: the bytes written to `data` (the process's own layout, whatever Windows'
+        // is: `GetRawInputData` converts it).
+        let report = unsafe { std::slice::from_raw_parts_mut(data, rc as usize) };
+        if keep_raw(report, RAW_HEADER) { rc } else { u32::MAX }
     }
-    // `rc`: the bytes written to `data` (the process's own layout, whatever Windows'
-    // is: `GetRawInputData` converts it).
-    let report = unsafe { std::slice::from_raw_parts_mut(data, rc as usize) };
-    if keep_raw(report, RAW_HEADER) { rc } else { u32::MAX }
 }
 
 /// Whether one raw input report (`RAWINPUT`, a `header`-byte header first) reaches the
@@ -451,23 +459,25 @@ pub(super) fn batch_layout() -> (usize, usize) {
     if size_of::<usize>() == 8 || wow64() { (24, 8) } else { (16, 4) }
 }
 
-/// Raw input read in batches: the reports a copy shouldn't get (`keep_raw`) are taken
-/// out and the rest moved up, each where the next block starts (aligned in memory, as
-/// `NEXTRAWINPUTBLOCK` finds it).
-pub(super) unsafe extern "system" fn raw_input_buffer(data: *mut u8, size: *mut u32, header: u32) -> u32 {
-    let Some(d) = RAW_BUFFER.get() else { return u32::MAX };
-    let n = unsafe { d.call(data, size, header) };
-    if data.is_null() || n == 0 || n == u32::MAX {
-        return n;
+crate::sys::ffi::ffi_fn! {
+    /// Raw input read in batches: the reports a copy shouldn't get (`keep_raw`) are taken
+    /// out and the rest moved up, each where the next block starts (aligned in memory, as
+    /// `NEXTRAWINPUTBLOCK` finds it).
+    pub(super) unsafe extern "system" fn raw_input_buffer(data: *mut u8, size: *mut u32, header: u32) -> u32 {
+        let Some(d) = RAW_BUFFER.get() else { return u32::MAX };
+        let n = unsafe { d.call(data, size, header) };
+        if data.is_null() || n == 0 || n == u32::MAX {
+            return n;
+        }
+        let pol = policy();
+        if matches!(pol, Policy::PassThrough) && !has_overlay_hotkeys() {
+            return n;
+        }
+        first_use_with(&USED_RAW_BUFFER, || format!("Raw Input in batches (GetRawInputBuffer, {}-byte headers)", batch_layout().0));
+        // `size`: the buffer's size in bytes (the reports are inside it).
+        let room = unsafe { size.as_ref() }.map_or(0, |s| *s as usize);
+        unsafe { filter_batch(data, room, n, batch_layout(), |report, hdr| keep_raw_with(report, hdr, &pol)) }
     }
-    let pol = policy();
-    if matches!(pol, Policy::PassThrough) && !has_overlay_hotkeys() {
-        return n;
-    }
-    first_use_with(&USED_RAW_BUFFER, || format!("Raw Input in batches (GetRawInputBuffer, {}-byte headers)", batch_layout().0));
-    // `size`: the buffer's size in bytes (the reports are inside it).
-    let room = unsafe { size.as_ref() }.map_or(0, |s| *s as usize);
-    unsafe { filter_batch(data, room, n, batch_layout(), |report, hdr| keep_raw_with(report, hdr, &pol)) }
 }
 
 /// Keeps the `n` reports in the `room` bytes at `data` that `keep` takes (`layout`: the

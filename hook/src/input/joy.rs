@@ -119,48 +119,52 @@ pub(super) fn pack_ex(pad: Option<&VirtualPad>) -> [u32; 9] {
     ]
 }
 
-unsafe extern "system" fn get_pos_ex(id: u32, info: *mut u32) -> u32 {
-    let Some(h) = POS_EX.get() else { return JOYERR_UNPLUGGED };
-    let joy = which(id);
-    match joy {
-        Joy::Real => unsafe { h.call(id, info) },
-        Joy::Absent => JOYERR_UNPLUGGED,
-        Joy::Rest | Joy::Pad(_) => {
-            // JOYINFOEX: dwSize, dwFlags, then the words `pack_ex` fills.
-            if info.is_null() || unsafe { *info } < 52 {
-                return unsafe { h.call(id, info) };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_pos_ex(id: u32, info: *mut u32) -> u32 {
+        let Some(h) = POS_EX.get() else { return JOYERR_UNPLUGGED };
+        let joy = which(id);
+        match joy {
+            Joy::Real => unsafe { h.call(id, info) },
+            Joy::Absent => JOYERR_UNPLUGGED,
+            Joy::Rest | Joy::Pad(_) => {
+                // JOYINFOEX: dwSize, dwFlags, then the words `pack_ex` fills.
+                if info.is_null() || unsafe { *info } < 52 {
+                    return unsafe { h.call(id, info) };
+                }
+                let words = pack_ex(match &joy {
+                    Joy::Pad(p) => Some(p),
+                    _ => None,
+                });
+                for (i, w) in words.into_iter().enumerate() {
+                    unsafe { *info.add(2 + i) = w };
+                }
+                JOYERR_NOERROR
             }
-            let words = pack_ex(match &joy {
-                Joy::Pad(p) => Some(p),
-                _ => None,
-            });
-            for (i, w) in words.into_iter().enumerate() {
-                unsafe { *info.add(2 + i) = w };
-            }
-            JOYERR_NOERROR
         }
     }
 }
 
-unsafe extern "system" fn get_pos(id: u32, info: *mut u32) -> u32 {
-    let Some(h) = POS.get() else { return JOYERR_UNPLUGGED };
-    let joy = which(id);
-    match joy {
-        Joy::Real => unsafe { h.call(id, info) },
-        Joy::Absent => JOYERR_UNPLUGGED,
-        Joy::Rest | Joy::Pad(_) => {
-            if info.is_null() {
-                return unsafe { h.call(id, info) };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_pos(id: u32, info: *mut u32) -> u32 {
+        let Some(h) = POS.get() else { return JOYERR_UNPLUGGED };
+        let joy = which(id);
+        match joy {
+            Joy::Real => unsafe { h.call(id, info) },
+            Joy::Absent => JOYERR_UNPLUGGED,
+            Joy::Rest | Joy::Pad(_) => {
+                if info.is_null() {
+                    return unsafe { h.call(id, info) };
+                }
+                let w = pack_ex(match &joy {
+                    Joy::Pad(p) => Some(p),
+                    _ => None,
+                });
+                // JOYINFO: X, Y, Z, buttons (the first four).
+                for (i, v) in [w[0], w[1], w[2], w[6] & 0xF].into_iter().enumerate() {
+                    unsafe { *info.add(i) = v };
+                }
+                JOYERR_NOERROR
             }
-            let w = pack_ex(match &joy {
-                Joy::Pad(p) => Some(p),
-                _ => None,
-            });
-            // JOYINFO: X, Y, Z, buttons (the first four).
-            for (i, v) in [w[0], w[1], w[2], w[6] & 0xF].into_iter().enumerate() {
-                unsafe { *info.add(i) = v };
-            }
-            JOYERR_NOERROR
         }
     }
 }
@@ -232,12 +236,16 @@ fn caps(h: &GenericDetour<GetDevCaps>, id: usize, caps: *mut u8, size: u32, wide
     unsafe { h.call(id, caps, size) }
 }
 
-unsafe extern "system" fn caps_w(id: usize, out: *mut u8, size: u32) -> u32 {
-    CAPS_W.get().map_or(JOYERR_UNPLUGGED, |h| caps(h, id, out, size, true))
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn caps_w(id: usize, out: *mut u8, size: u32) -> u32 {
+        CAPS_W.get().map_or(JOYERR_UNPLUGGED, |h| caps(h, id, out, size, true))
+    }
 }
 
-unsafe extern "system" fn caps_a(id: usize, out: *mut u8, size: u32) -> u32 {
-    CAPS_A.get().map_or(JOYERR_UNPLUGGED, |h| caps(h, id, out, size, false))
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn caps_a(id: usize, out: *mut u8, size: u32) -> u32 {
+        CAPS_A.get().map_or(JOYERR_UNPLUGGED, |h| caps(h, id, out, size, false))
+    }
 }
 
 #[cfg(test)]

@@ -645,146 +645,158 @@ fn fit_clip_to_window(c: RECT) -> RECT {
     }
 }
 
-unsafe extern "system" fn set_cursor_pos(x: i32, y: i32) -> i32 {
-    if !ours() {
-        return SET_POS.get().map_or(0, |h| unsafe { h.call(x, y) });
-    }
-    let now = Instant::now();
-    let snap = match policy() {
-        Policy::Virtual(s) if s.mouse.active => Some(s),
-        _ => None,
-    };
-    let (recenter, changed_recenter, first_recenter, copy_for_publish) = {
-        let mut own = crate::sys::lock(&OWN);
-        let recenter = is_recentering_call(own.last_set, now);
-        own.last_set = Some(now);
-        let was_recentering = own.recentering;
-        let first = recenter && own.anchor.is_none();
-        if recenter {
-            own.recentering = true;
-            let base = snap.map(|s| (s.mouse.delta_x, s.mouse.delta_y));
-            own.anchor = Some(Anchor { x, y, base, at: now });
-        } else {
-            own.recentering = false;
-            own.anchor = None;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn set_cursor_pos(x: i32, y: i32) -> i32 {
+        if !ours() {
+            return SET_POS.get().map_or(0, |h| unsafe { h.call(x, y) });
         }
-        RECENTERING.store(own.recentering, Ordering::Relaxed);
-        (recenter, was_recentering != own.recentering, first, *own)
-    };
-    super::remember_cursor(x, y);
-    if changed_recenter {
-        publish_own(&copy_for_publish);
-    }
-    if first_recenter {
-        log!("input: the game recenters its cursor (SetCursorPos to ({x}, {y})): reading raw mouse deltas from there while it keeps recentering");
-    }
-    // One-shot warp (menu / UI): update `FastMouseBlock` in virtual-cursor mode, or
-    // inversely map to the compositor's pane and move the real OS cursor.
-    if !recenter
-        && let Some(s) = snap
-    {
-        let hwnd = crate::window::game_window() as HWND;
-        if !hwnd.is_null() {
-            if s.mouse.virtual_cursor {
-                let mut pt = POINT { x, y };
-                if unsafe { ScreenToClient(hwnd, &mut pt) != 0 }
-                    && let Some(fm) = shm::fast_mouse()
-                {
-                    fm.set_cursor(pt.x, pt.y);
-                }
-            } else if s.pane.live_os() && s.pane.compositor_front() {
-                let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-                let mut pt = POINT { x, y };
-                if unsafe { GetClientRect(hwnd, &mut rc) != 0 && ScreenToClient(hwnd, &mut pt) != 0 } {
-                    let (cw, ch) = ((rc.right - rc.left).max(0) as u32, (rc.bottom - rc.top).max(0) as u32);
-                    if let Some((sx, sy)) = s.pane.unproject_from_client(pt.x, pt.y, cw, ch)
-                        && let Some(real) = SET_POS.get()
+        let now = Instant::now();
+        let snap = match policy() {
+            Policy::Virtual(s) if s.mouse.active => Some(s),
+            _ => None,
+        };
+        let (recenter, changed_recenter, first_recenter, copy_for_publish) = {
+            let mut own = crate::sys::lock(&OWN);
+            let recenter = is_recentering_call(own.last_set, now);
+            own.last_set = Some(now);
+            let was_recentering = own.recentering;
+            let first = recenter && own.anchor.is_none();
+            if recenter {
+                own.recentering = true;
+                let base = snap.map(|s| (s.mouse.delta_x, s.mouse.delta_y));
+                own.anchor = Some(Anchor { x, y, base, at: now });
+            } else {
+                own.recentering = false;
+                own.anchor = None;
+            }
+            RECENTERING.store(own.recentering, Ordering::Relaxed);
+            (recenter, was_recentering != own.recentering, first, *own)
+        };
+        super::remember_cursor(x, y);
+        if changed_recenter {
+            publish_own(&copy_for_publish);
+        }
+        if first_recenter {
+            log!("input: the game recenters its cursor (SetCursorPos to ({x}, {y})): reading raw mouse deltas from there while it keeps recentering");
+        }
+        // One-shot warp (menu / UI): update `FastMouseBlock` in virtual-cursor mode, or
+        // inversely map to the compositor's pane and move the real OS cursor.
+        if !recenter
+            && let Some(s) = snap
+        {
+            let hwnd = crate::window::game_window() as HWND;
+            if !hwnd.is_null() {
+                if s.mouse.virtual_cursor {
+                    let mut pt = POINT { x, y };
+                    if unsafe { ScreenToClient(hwnd, &mut pt) != 0 }
+                        && let Some(fm) = shm::fast_mouse()
                     {
-                        with_per_monitor_v2(|| unsafe { real.call(sx, sy) });
+                        fm.set_cursor(pt.x, pt.y);
+                    }
+                } else if s.pane.live_os() && s.pane.compositor_front() {
+                    let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                    let mut pt = POINT { x, y };
+                    if unsafe { GetClientRect(hwnd, &mut rc) != 0 && ScreenToClient(hwnd, &mut pt) != 0 } {
+                        let (cw, ch) = ((rc.right - rc.left).max(0) as u32, (rc.bottom - rc.top).max(0) as u32);
+                        if let Some((sx, sy)) = s.pane.unproject_from_client(pt.x, pt.y, cw, ch)
+                            && let Some(real) = SET_POS.get()
+                        {
+                            with_per_monitor_v2(|| unsafe { real.call(sx, sy) });
+                        }
                     }
                 }
             }
         }
+        1
     }
-    1
 }
 
-unsafe extern "system" fn clip_cursor(r: *const RECT) -> i32 {
-    if !ours() {
-        return CLIP.get().map_or(0, |h| unsafe { h.call(r) });
-    }
-    let clip = (!r.is_null()).then(|| unsafe { *r }).map(fit_clip_to_window);
-    let clip_norm = clip.and_then(normalize_clip);
-    let rect_eq = |a: Option<RECT>, b: Option<RECT>| match (a, b) {
-        (Some(x), Some(y)) => x.left == y.left && x.top == y.top && x.right == y.right && x.bottom == y.bottom,
-        (None, None) => true,
-        _ => false,
-    };
-    let (changed, copy) = {
-        let mut own = crate::sys::lock(&OWN);
-        let changed = !rect_eq(own.clip, clip) || own.clip_norm != clip_norm;
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn clip_cursor(r: *const RECT) -> i32 {
+        if !ours() {
+            return CLIP.get().map_or(0, |h| unsafe { h.call(r) });
+        }
+        let clip = (!r.is_null()).then(|| unsafe { *r }).map(fit_clip_to_window);
+        let clip_norm = clip.and_then(normalize_clip);
+        let rect_eq = |a: Option<RECT>, b: Option<RECT>| match (a, b) {
+            (Some(x), Some(y)) => x.left == y.left && x.top == y.top && x.right == y.right && x.bottom == y.bottom,
+            (None, None) => true,
+            _ => false,
+        };
+        let (changed, copy) = {
+            let mut own = crate::sys::lock(&OWN);
+            let changed = !rect_eq(own.clip, clip) || own.clip_norm != clip_norm;
+            if changed {
+                own.clip = clip;
+                own.clip_norm = clip_norm;
+            }
+            (changed, *own)
+        };
         if changed {
-            own.clip = clip;
-            own.clip_norm = clip_norm;
+            publish_own(&copy);
         }
-        (changed, *own)
-    };
-    if changed {
-        publish_own(&copy);
-    }
-    let on = clip.is_some();
-    if LOCKED.swap(on, Ordering::Relaxed) != on {
-        match clip {
-            Some(c) => log!("input: the game confined its cursor to ({}, {})-({}, {}): the session confines the mouse to its pane (visibility unchanged)", c.left, c.top, c.right, c.bottom),
-            None => log!("input: the game let its cursor go"),
+        let on = clip.is_some();
+        if LOCKED.swap(on, Ordering::Relaxed) != on {
+            match clip {
+                Some(c) => log!("input: the game confined its cursor to ({}, {})-({}, {}): the session confines the mouse to its pane (visibility unchanged)", c.left, c.top, c.right, c.bottom),
+                None => log!("input: the game let its cursor go"),
+            }
+            crate::ipc::send(peerparty_protocol::ipc::HookMsg::CursorLock { on });
         }
-        crate::ipc::send(peerparty_protocol::ipc::HookMsg::CursorLock { on });
-    }
-    1
-}
-
-unsafe extern "system" fn get_clip_cursor(out: *mut RECT) -> i32 {
-    if !ours() || out.is_null() {
-        return GET_CLIP.get().map_or(0, |h| unsafe { h.call(out) });
-    }
-    let clip = crate::sys::lock(&OWN).clip;
-    // Unclipped, the whole of the screen the game is told it has.
-    let r = clip.or_else(|| crate::window::virtual_size().map(|(w, h)| RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 }));
-    match r {
-        Some(r) => {
-            unsafe { *out = r };
-            1
-        }
-        None => GET_CLIP.get().map_or(0, |h| unsafe { h.call(out) }),
+        1
     }
 }
 
-unsafe extern "system" fn get_message_pos() -> u32 {
-    if ours() {
-        let mut pt = POINT { x: 0, y: 0 };
-        if unsafe { super::cursor_pos(&mut pt) } != 0 {
-            return u32::from(pt.x as u16) | (u32::from(pt.y as u16) << 16);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_clip_cursor(out: *mut RECT) -> i32 {
+        if !ours() || out.is_null() {
+            return GET_CLIP.get().map_or(0, |h| unsafe { h.call(out) });
+        }
+        let clip = crate::sys::lock(&OWN).clip;
+        // Unclipped, the whole of the screen the game is told it has.
+        let r = clip.or_else(|| crate::window::virtual_size().map(|(w, h)| RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 }));
+        match r {
+            Some(r) => {
+                unsafe { *out = r };
+                1
+            }
+            None => GET_CLIP.get().map_or(0, |h| unsafe { h.call(out) }),
         }
     }
-    MESSAGE_POS.get().map_or(0, |h| unsafe { h.call() })
 }
 
-unsafe extern "system" fn get_physical_cursor_pos(pt: *mut POINT) -> i32 {
-    if ours() {
-        return unsafe { super::cursor_pos(pt) };
-    }
-    PHYSICAL_POS.get().map_or(0, |h| unsafe { h.call(pt) })
-}
-
-unsafe extern "system" fn get_cursor_info(ci: *mut CursorInfo) -> i32 {
-    let rc = CURSOR_INFO.get().map_or(0, |h| unsafe { h.call(ci) });
-    if rc != 0 && ours() && !ci.is_null() {
-        let mut pt = POINT { x: 0, y: 0 };
-        if unsafe { super::cursor_pos(&mut pt) } != 0 {
-            unsafe { (*ci).pos = pt };
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_message_pos() -> u32 {
+        if ours() {
+            let mut pt = POINT { x: 0, y: 0 };
+            if unsafe { super::cursor_pos(&mut pt) } != 0 {
+                return u32::from(pt.x as u16) | (u32::from(pt.y as u16) << 16);
+            }
         }
+        MESSAGE_POS.get().map_or(0, |h| unsafe { h.call() })
     }
-    rc
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_physical_cursor_pos(pt: *mut POINT) -> i32 {
+        if ours() {
+            return unsafe { super::cursor_pos(pt) };
+        }
+        PHYSICAL_POS.get().map_or(0, |h| unsafe { h.call(pt) })
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn get_cursor_info(ci: *mut CursorInfo) -> i32 {
+        let rc = CURSOR_INFO.get().map_or(0, |h| unsafe { h.call(ci) });
+        if rc != 0 && ours() && !ci.is_null() {
+            let mut pt = POINT { x: 0, y: 0 };
+            if unsafe { super::cursor_pos(&mut pt) } != 0 {
+                unsafe { (*ci).pos = pt };
+            }
+        }
+        rc
+    }
 }
 
 /// Pure helper: steps a copy's virtual `ShowCursor` display count (`show != 0` adds 1,
@@ -794,24 +806,26 @@ pub(super) fn step_show_count(count: &mut i32, show: bool) -> (i32, bool) {
     (*count, *count < 0)
 }
 
-unsafe extern "system" fn show_cursor(show: i32) -> i32 {
-    if !ours() {
-        return SHOW_CURSOR.get().map_or(0, |h| unsafe { h.call(show) });
-    }
-    let (count, hidden, copy) = {
-        let mut own = crate::sys::lock(&OWN);
-        let (count, hidden) = step_show_count(&mut own.show_count, show != 0);
-        (count, hidden, *own)
-    };
-    if HIDDEN.swap(hidden, Ordering::Relaxed) != hidden {
-        static TOLD: AtomicBool = AtomicBool::new(false);
-        if !TOLD.swap(true, Ordering::Relaxed) {
-            log!("input: the game hides its cursor (ShowCursor): its own display count stays separate, and the session hides the pointer while its pane has focus");
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn show_cursor(show: i32) -> i32 {
+        if !ours() {
+            return SHOW_CURSOR.get().map_or(0, |h| unsafe { h.call(show) });
         }
-        publish_own(&copy);
-        crate::ipc::send(peerparty_protocol::ipc::HookMsg::CursorHide { hidden });
+        let (count, hidden, copy) = {
+            let mut own = crate::sys::lock(&OWN);
+            let (count, hidden) = step_show_count(&mut own.show_count, show != 0);
+            (count, hidden, *own)
+        };
+        if HIDDEN.swap(hidden, Ordering::Relaxed) != hidden {
+            static TOLD: AtomicBool = AtomicBool::new(false);
+            if !TOLD.swap(true, Ordering::Relaxed) {
+                log!("input: the game hides its cursor (ShowCursor): its own display count stays separate, and the session hides the pointer while its pane has focus");
+            }
+            publish_own(&copy);
+            crate::ipc::send(peerparty_protocol::ipc::HookMsg::CursorHide { hidden });
+        }
+        count
     }
-    count
 }
 
 fn record_cursor_shape(cursor: isize) {
@@ -872,29 +886,35 @@ fn record_cursor_shape(cursor: isize) {
     }
 }
 
-unsafe extern "system" fn set_cursor(cursor: isize) -> isize {
-    SYNTH_SETCURSOR_HIT.with(|f| f.set(true));
-    let prev = SET_CURSOR.get().map_or(0, |h| unsafe { h.call(cursor) });
-    if ours() || crate::window::focus_spoofed() {
-        record_cursor_shape(cursor);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn set_cursor(cursor: isize) -> isize {
+        SYNTH_SETCURSOR_HIT.with(|f| f.set(true));
+        let prev = SET_CURSOR.get().map_or(0, |h| unsafe { h.call(cursor) });
+        if ours() || crate::window::focus_spoofed() {
+            record_cursor_shape(cursor);
+        }
+        prev
     }
-    prev
 }
 
-unsafe extern "system" fn destroy_cursor(cursor: isize) -> i32 {
-    let rc = DESTROY_CURSOR.get().map_or(0, |h| unsafe { h.call(cursor) });
-    if rc != 0 && !IN_OWN_DESTROY.with(Cell::get) {
-        DESTROY_GEN.fetch_add(1, Ordering::Relaxed);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn destroy_cursor(cursor: isize) -> i32 {
+        let rc = DESTROY_CURSOR.get().map_or(0, |h| unsafe { h.call(cursor) });
+        if rc != 0 && !IN_OWN_DESTROY.with(Cell::get) {
+            DESTROY_GEN.fetch_add(1, Ordering::Relaxed);
+        }
+        rc
     }
-    rc
 }
 
-unsafe extern "system" fn destroy_icon(icon: isize) -> i32 {
-    let rc = DESTROY_ICON.get().map_or(0, |h| unsafe { h.call(icon) });
-    if rc != 0 && !IN_OWN_DESTROY.with(Cell::get) {
-        DESTROY_GEN.fetch_add(1, Ordering::Relaxed);
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn destroy_icon(icon: isize) -> i32 {
+        let rc = DESTROY_ICON.get().map_or(0, |h| unsafe { h.call(icon) });
+        if rc != 0 && !IN_OWN_DESTROY.with(Cell::get) {
+            DESTROY_GEN.fetch_add(1, Ordering::Relaxed);
+        }
+        rc
     }
-    rc
 }
 
 /// The cursor calls, in user32 (`hook_kbm`).

@@ -11,13 +11,15 @@ pub fn forwarded_key(msg: u32, lparam: isize) -> bool {
     matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) && lparam & peerparty_protocol::session::FORWARDED_KEY != 0
 }
 
-/// A forwarded key isn't made into a second character; it's "translated" all the same
-/// (what `TranslateMessage` says for any key message).
-pub(super) unsafe extern "system" fn detour_translate_message(msg: *const Msg) -> i32 {
-    if !msg.is_null() && forwarded_key(unsafe { (*msg).message }, unsafe { (*msg).lparam }) {
-        return 1;
+crate::sys::ffi::ffi_fn! {
+    /// A forwarded key isn't made into a second character; it's "translated" all the same
+    /// (what `TranslateMessage` says for any key message).
+    pub(super) unsafe extern "system" fn detour_translate_message(msg: *const Msg) -> i32 {
+        if !msg.is_null() && forwarded_key(unsafe { (*msg).message }, unsafe { (*msg).lparam }) {
+            return 1;
+        }
+        TRANSLATE.get().map_or(0, |h| unsafe { h.call(msg) })
     }
-    TRANSLATE.get().map_or(0, |h| unsafe { h.call(msg) })
 }
 
 pub(super) const TME_LEAVE: u32 = 0x0002;
@@ -37,24 +39,26 @@ pub fn track_mouse_flags(flags: u32, focus_spoof: bool) -> Option<u32> {
     (rest & 0x0001 != 0).then_some(rest)
 }
 
-pub(super) unsafe extern "system" fn detour_track_mouse(t: *mut TrackMouse) -> i32 {
-    let Some(h) = TRACK_MOUSE.get() else { return 0 };
-    if t.is_null() || unsafe { (*t).size } as usize != std::mem::size_of::<TrackMouse>() {
-        return unsafe { h.call(t) };
-    }
-    let flags = unsafe { (*t).flags };
-    match track_mouse_flags(flags, FOCUS_SPOOF.load(Ordering::Relaxed)) {
-        Some(f) if f == flags => unsafe { h.call(t) },
-        Some(f) => {
-            let mut copy = TrackMouse {
-                size: std::mem::size_of::<TrackMouse>() as u32,
-                flags: f,
-                hwnd: unsafe { (*t).hwnd },
-                hover_time: unsafe { (*t).hover_time },
-            };
-            unsafe { h.call(&mut copy) }
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_track_mouse(t: *mut TrackMouse) -> i32 {
+        let Some(h) = TRACK_MOUSE.get() else { return 0 };
+        if t.is_null() || unsafe { (*t).size } as usize != std::mem::size_of::<TrackMouse>() {
+            return unsafe { h.call(t) };
         }
-        None => 1,
+        let flags = unsafe { (*t).flags };
+        match track_mouse_flags(flags, FOCUS_SPOOF.load(Ordering::Relaxed)) {
+            Some(f) if f == flags => unsafe { h.call(t) },
+            Some(f) => {
+                let mut copy = TrackMouse {
+                    size: std::mem::size_of::<TrackMouse>() as u32,
+                    flags: f,
+                    hwnd: unsafe { (*t).hwnd },
+                    hover_time: unsafe { (*t).hover_time },
+                };
+                unsafe { h.call(&mut copy) }
+            }
+            None => 1,
+        }
     }
 }
 
@@ -98,20 +102,24 @@ pub(super) fn count_dispatched(msg: *const Msg) {
     }
 }
 
-pub(super) unsafe extern "system" fn detour_dispatch_w(msg: *const Msg) -> isize {
-    if !msg.is_null() && crate::input::should_suppress_key_msg(unsafe { (*msg).message }, unsafe { (*msg).wparam }) {
-        return 0;
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_dispatch_w(msg: *const Msg) -> isize {
+        if !msg.is_null() && crate::input::should_suppress_key_msg(unsafe { (*msg).message }, unsafe { (*msg).wparam }) {
+            return 0;
+        }
+        count_dispatched(msg);
+        DISPATCH_W.get().map_or(0, |h| unsafe { h.call(msg) })
     }
-    count_dispatched(msg);
-    DISPATCH_W.get().map_or(0, |h| unsafe { h.call(msg) })
 }
 
-pub(super) unsafe extern "system" fn detour_dispatch_a(msg: *const Msg) -> isize {
-    if !msg.is_null() && crate::input::should_suppress_key_msg(unsafe { (*msg).message }, unsafe { (*msg).wparam }) {
-        return 0;
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_dispatch_a(msg: *const Msg) -> isize {
+        if !msg.is_null() && crate::input::should_suppress_key_msg(unsafe { (*msg).message }, unsafe { (*msg).wparam }) {
+            return 0;
+        }
+        count_dispatched(msg);
+        DISPATCH_A.get().map_or(0, |h| unsafe { h.call(msg) })
     }
-    count_dispatched(msg);
-    DISPATCH_A.get().map_or(0, |h| unsafe { h.call(msg) })
 }
 
 pub(super) const PM_REMOVE: u32 = 0x0001;
@@ -130,36 +138,44 @@ pub(super) unsafe fn refresh_dequeued_mouse_move(msg: *mut Msg) {
     }
 }
 
-pub(super) unsafe extern "system" fn detour_peek_message_w(msg: *mut Msg, hwnd: isize, min: u32, max: u32, remove: u32) -> i32 {
-    let rc = PEEK_MSG_W.get().map_or(0, |h| unsafe { h.call(msg, hwnd, min, max, remove) });
-    if rc != 0 && (remove & PM_REMOVE) != 0 {
-        unsafe { refresh_dequeued_mouse_move(msg) };
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_peek_message_w(msg: *mut Msg, hwnd: isize, min: u32, max: u32, remove: u32) -> i32 {
+        let rc = PEEK_MSG_W.get().map_or(0, |h| unsafe { h.call(msg, hwnd, min, max, remove) });
+        if rc != 0 && (remove & PM_REMOVE) != 0 {
+            unsafe { refresh_dequeued_mouse_move(msg) };
+        }
+        rc
     }
-    rc
 }
 
-pub(super) unsafe extern "system" fn detour_peek_message_a(msg: *mut Msg, hwnd: isize, min: u32, max: u32, remove: u32) -> i32 {
-    let rc = PEEK_MSG_A.get().map_or(0, |h| unsafe { h.call(msg, hwnd, min, max, remove) });
-    if rc != 0 && (remove & PM_REMOVE) != 0 {
-        unsafe { refresh_dequeued_mouse_move(msg) };
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_peek_message_a(msg: *mut Msg, hwnd: isize, min: u32, max: u32, remove: u32) -> i32 {
+        let rc = PEEK_MSG_A.get().map_or(0, |h| unsafe { h.call(msg, hwnd, min, max, remove) });
+        if rc != 0 && (remove & PM_REMOVE) != 0 {
+            unsafe { refresh_dequeued_mouse_move(msg) };
+        }
+        rc
     }
-    rc
 }
 
-pub(super) unsafe extern "system" fn detour_get_message_w(msg: *mut Msg, hwnd: isize, min: u32, max: u32) -> i32 {
-    let rc = GET_MSG_W.get().map_or(-1, |h| unsafe { h.call(msg, hwnd, min, max) });
-    if rc > 0 {
-        unsafe { refresh_dequeued_mouse_move(msg) };
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_get_message_w(msg: *mut Msg, hwnd: isize, min: u32, max: u32) -> i32 {
+        let rc = GET_MSG_W.get().map_or(-1, |h| unsafe { h.call(msg, hwnd, min, max) });
+        if rc > 0 {
+            unsafe { refresh_dequeued_mouse_move(msg) };
+        }
+        rc
     }
-    rc
 }
 
-pub(super) unsafe extern "system" fn detour_get_message_a(msg: *mut Msg, hwnd: isize, min: u32, max: u32) -> i32 {
-    let rc = GET_MSG_A.get().map_or(-1, |h| unsafe { h.call(msg, hwnd, min, max) });
-    if rc > 0 {
-        unsafe { refresh_dequeued_mouse_move(msg) };
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_get_message_a(msg: *mut Msg, hwnd: isize, min: u32, max: u32) -> i32 {
+        let rc = GET_MSG_A.get().map_or(-1, |h| unsafe { h.call(msg, hwnd, min, max) });
+        if rc > 0 {
+            unsafe { refresh_dequeued_mouse_move(msg) };
+        }
+        rc
     }
-    rc
 }
 
 /// Pure helper: whether `pt` lies inside `rect` (Win32 right/bottom exclusive).
@@ -167,26 +183,28 @@ pub(super) fn point_in_rect(pt: POINT, r: RECT) -> bool {
     pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom
 }
 
-/// In split screen, the session compositor window sits in front of the game window, so
-/// `WindowFromPoint(GetCursorPos())` would return the compositor HWND instead of the game's
-/// own window. Games that gate hover/cursor rendering on `WindowFromPoint` then ignore the
-/// mouse. Return the game's primary window whenever `pt` lands inside its screen rect.
-pub(super) unsafe extern "system" fn detour_window_from_point(pt: POINT) -> isize {
-    if FOCUS_SPOOF.load(Ordering::Relaxed) {
-        let game = live_primary();
-        if game != 0 {
-            let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-            if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(game as HWND, &mut r) } != 0
-                && point_in_rect(pt, r)
-            {
-                crate::log::throttled("window: WindowFromPoint spoofed", 1, |_| {
-                    log!("window: WindowFromPoint({}, {}) spoofed to game window 0x{game:x} (compositor sits in front)", pt.x, pt.y);
-                });
-                return game;
+crate::sys::ffi::ffi_fn! {
+    /// In split screen, the session compositor window sits in front of the game window, so
+    /// `WindowFromPoint(GetCursorPos())` would return the compositor HWND instead of the game's
+    /// own window. Games that gate hover/cursor rendering on `WindowFromPoint` then ignore the
+    /// mouse. Return the game's primary window whenever `pt` lands inside its screen rect.
+    pub(super) unsafe extern "system" fn detour_window_from_point(pt: POINT) -> isize {
+        if FOCUS_SPOOF.load(Ordering::Relaxed) {
+            let game = live_primary();
+            if game != 0 {
+                let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(game as HWND, &mut r) } != 0
+                    && point_in_rect(pt, r)
+                {
+                    crate::log::throttled("window: WindowFromPoint spoofed", 1, |_| {
+                        log!("window: WindowFromPoint({}, {}) spoofed to game window 0x{game:x} (compositor sits in front)", pt.x, pt.y);
+                    });
+                    return game;
+                }
             }
         }
+        WINDOW_FROM_POINT.get().map_or(0, |h| unsafe { h.call(pt) })
     }
-    WINDOW_FROM_POINT.get().map_or(0, |h| unsafe { h.call(pt) })
 }
 
 pub(super) fn spoof_child_hit(parent: isize, pt: POINT, real: isize) -> isize {
@@ -203,53 +221,65 @@ pub(super) fn spoof_child_hit(parent: isize, pt: POINT, real: isize) -> isize {
     real
 }
 
-pub(super) unsafe extern "system" fn detour_child_window_from_point(parent: isize, pt: POINT) -> isize {
-    let real = CHILD_WINDOW_FROM_POINT.get().map_or(0, |h| unsafe { h.call(parent, pt) });
-    spoof_child_hit(parent, pt, real)
-}
-
-pub(super) unsafe extern "system" fn detour_child_window_from_point_ex(parent: isize, pt: POINT, flags: u32) -> isize {
-    let real = CHILD_WINDOW_FROM_POINT_EX.get().map_or(0, |h| unsafe { h.call(parent, pt, flags) });
-    spoof_child_hit(parent, pt, real)
-}
-
-pub(super) unsafe extern "system" fn detour_real_child_window_from_point(parent: isize, pt: POINT) -> isize {
-    let real = REAL_CHILD_WINDOW_FROM_POINT.get().map_or(0, |h| unsafe { h.call(parent, pt) });
-    spoof_child_hit(parent, pt, real)
-}
-
-/// `SetCapture` fails silently for background windows when the compositor holds foreground,
-/// breaking click-and-hold movement and dragging. Track virtual capture per thread (matching
-/// Win32's thread-local capture semantics) while focus-spoofing is active.
-pub(super) unsafe extern "system" fn detour_set_capture(hwnd: isize) -> isize {
-    let real = SET_CAPTURE.get().map_or(0, |h| unsafe { h.call(hwnd) });
-    if !FOCUS_SPOOF.load(Ordering::Relaxed) || hwnd == 0 {
-        return real;
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_child_window_from_point(parent: isize, pt: POINT) -> isize {
+        let real = CHILD_WINDOW_FROM_POINT.get().map_or(0, |h| unsafe { h.call(parent, pt) });
+        spoof_child_hit(parent, pt, real)
     }
-    let prev = VIRTUAL_CAPTURE.with(|c| c.replace(hwnd));
-    if real != 0 { real } else { prev }
 }
 
-pub(super) unsafe extern "system" fn detour_get_capture() -> isize {
-    let real = GET_CAPTURE.get().map_or(0, |h| unsafe { h.call() });
-    if real != 0 || !FOCUS_SPOOF.load(Ordering::Relaxed) {
-        return real;
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_child_window_from_point_ex(parent: isize, pt: POINT, flags: u32) -> isize {
+        let real = CHILD_WINDOW_FROM_POINT_EX.get().map_or(0, |h| unsafe { h.call(parent, pt, flags) });
+        spoof_child_hit(parent, pt, real)
     }
-    let h = VIRTUAL_CAPTURE.with(|c| c.get());
-    if h != 0 && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(h as HWND) } == 0 {
-        VIRTUAL_CAPTURE.with(|c| c.set(0));
-        return 0;
-    }
-    h
 }
 
-pub(super) unsafe extern "system" fn detour_release_capture() -> i32 {
-    let real = RELEASE_CAPTURE.get().map_or(0, |h| unsafe { h.call() });
-    if !FOCUS_SPOOF.load(Ordering::Relaxed) {
-        return real;
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_real_child_window_from_point(parent: isize, pt: POINT) -> isize {
+        let real = REAL_CHILD_WINDOW_FROM_POINT.get().map_or(0, |h| unsafe { h.call(parent, pt) });
+        spoof_child_hit(parent, pt, real)
     }
-    let had = VIRTUAL_CAPTURE.with(|c| c.replace(0)) != 0;
-    if real != 0 || had { 1 } else { 0 }
+}
+
+crate::sys::ffi::ffi_fn! {
+    /// `SetCapture` fails silently for background windows when the compositor holds foreground,
+    /// breaking click-and-hold movement and dragging. Track virtual capture per thread (matching
+    /// Win32's thread-local capture semantics) while focus-spoofing is active.
+    pub(super) unsafe extern "system" fn detour_set_capture(hwnd: isize) -> isize {
+        let real = SET_CAPTURE.get().map_or(0, |h| unsafe { h.call(hwnd) });
+        if !FOCUS_SPOOF.load(Ordering::Relaxed) || hwnd == 0 {
+            return real;
+        }
+        let prev = VIRTUAL_CAPTURE.with(|c| c.replace(hwnd));
+        if real != 0 { real } else { prev }
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_get_capture() -> isize {
+        let real = GET_CAPTURE.get().map_or(0, |h| unsafe { h.call() });
+        if real != 0 || !FOCUS_SPOOF.load(Ordering::Relaxed) {
+            return real;
+        }
+        let h = VIRTUAL_CAPTURE.with(|c| c.get());
+        if h != 0 && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(h as HWND) } == 0 {
+            VIRTUAL_CAPTURE.with(|c| c.set(0));
+            return 0;
+        }
+        h
+    }
+}
+
+crate::sys::ffi::ffi_fn! {
+    pub(super) unsafe extern "system" fn detour_release_capture() -> i32 {
+        let real = RELEASE_CAPTURE.get().map_or(0, |h| unsafe { h.call() });
+        if !FOCUS_SPOOF.load(Ordering::Relaxed) {
+            return real;
+        }
+        let had = VIRTUAL_CAPTURE.with(|c| c.replace(0)) != 0;
+        if real != 0 || had { 1 } else { 0 }
+    }
 }
 
 /// Into the log: the mouse and key input the game window was handed since the last time,
