@@ -408,7 +408,7 @@ impl Lan {
             let conn = s.peers.get(&peer).filter(|p| p.gone.is_none()).map(|p| p.conn.clone());
             drop(s);
             if let Some(conn) = conn {
-                conn.send_unreliable(&Msg::ChanData { socket: socket.into(), channel, reliable, data: data.to_vec() });
+                conn.send_unreliable_chan(socket, channel, reliable, data);
             }
         }
         SendResult::Sent

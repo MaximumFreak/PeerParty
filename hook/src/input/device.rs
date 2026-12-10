@@ -140,6 +140,7 @@ fn hid() -> Option<&'static HidFns> {
         let m = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
         (!m.is_null()).then_some(m)
     })?;
+    super::hid::module_loaded();
     let get = |name: &std::ffi::CStr| proc_addr(m, name.as_ptr().cast());
     FNS.get_or_init(|| {
         Some(unsafe {
@@ -636,6 +637,11 @@ pub(super) fn game_opens_pads() -> bool {
 /// path to tell an XInput controller's from another player's own, and is only unplugged
 /// when the devices present place it (`place`).
 static OPENED: Mutex<Vec<(usize, bool, u64)>> = Mutex::new(Vec::new());
+static OPENED_ANY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn opened_any() -> bool {
+    OPENED_ANY.load(std::sync::atomic::Ordering::Acquire)
+}
 
 /// The game opened `path` as handle `h` (CreateFile's result). Leaves the thread's
 /// last error as CreateFile set it.
@@ -657,6 +663,7 @@ fn opened(path: &[u16], h: isize) {
         hs.remove(0);
     }
     hs.push((h as usize, xinput, inst));
+    OPENED_ANY.store(true, std::sync::atomic::Ordering::Release);
     drop(hs);
     super::hid::reopened(h as usize);
 }

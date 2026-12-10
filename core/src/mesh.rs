@@ -243,25 +243,26 @@ impl Conn {
     }
 
 
-    /// Sends a message that may be lost: as a datagram when UDP reaches the peer and it
-    /// fits, else like `send`.
-    pub fn send_unreliable(&self, msg: &Msg) {
+    /// Zero-allocation UDP fast path for `Msg::ChanData`: encodes directly into a stack
+    /// buffer when UDP is ready and the wire datagram fits within `MAX_DATAGRAM`, only
+    /// materializing owned `String`/`Vec<u8>` fields on the TCP fallback path.
+    pub fn send_unreliable_chan(&self, socket: &str, channel: u8, reliable: bool, data: &[u8]) {
         if self.udp_ok.load(Ordering::Relaxed) {
             let seq = self.peer_seq.load(Ordering::Relaxed);
-            let mut d = unreliable_datagram(self.local, seq.then_some(self.epoch), msg);
-            if d.len() <= MAX_DATAGRAM {
+            let mut buf = [0u8; MAX_DATAGRAM];
+            if let Some(len) = encode_unreliable_chan(self.local, seq.then_some(self.epoch), socket, channel, reliable, data, &mut buf) {
                 let to = *self.udp.lock();
                 if let Some(to) = to {
                     if seq {
-                        set_seq(&mut d, self.seq.fetch_add(1, Ordering::Relaxed));
+                        set_seq(&mut buf[..len], self.seq.fetch_add(1, Ordering::Relaxed));
                     }
-                    if self.data.send_to(&d, to).is_ok() {
+                    if self.data.send_to(&buf[..len], to).is_ok() {
                         return;
                     }
                 }
             }
         }
-        self.send(msg);
+        self.send(&Msg::ChanData { socket: socket.into(), channel, reliable, data: data.to_vec() });
     }
 
     /// Whether our datagrams to this peer carry sequence numbers.
@@ -629,6 +630,7 @@ fn datagram(kind: u8, from: PeerId, body: &[u8]) -> Vec<u8> {
 
 /// A channel message as one datagram, built in one buffer: sequenced (with our `epoch`
 /// and a sequence number of 0 for `set_seq` to fill in once it is sent) or plain.
+#[cfg(any(test, feature = "test-util"))]
 pub(crate) fn unreliable_datagram(from: PeerId, epoch: Option<u32>, msg: &Msg) -> Vec<u8> {
     let kind = if epoch.is_some() { DGRAM_SEQ } else { DGRAM_MSG };
     let mut d = datagram_head(kind, from, SEQ_HEADER + 256);
@@ -637,6 +639,45 @@ pub(crate) fn unreliable_datagram(from: PeerId, epoch: Option<u32>, msg: &Msg) -
         d.extend_from_slice(&0u32.to_le_bytes());
     }
     msg.encode_onto(d)
+}
+
+/// Encodes a `Msg::ChanData` datagram directly into `out`, returning the written length
+/// when it fits (byte-for-byte identical to `unreliable_datagram` for `Msg::ChanData`).
+fn encode_unreliable_chan(from: PeerId, epoch: Option<u32>, socket: &str, channel: u8, reliable: bool, data: &[u8], out: &mut [u8]) -> Option<usize> {
+    let seq_len = if epoch.is_some() { SEQ_HEADER } else { 0 };
+    // Wire layout of Msg::ChanData: tag(1) + socket_len(4) + socket + channel(1) + reliable(1) + data_len(4) + data.
+    let total = DGRAM_HEADER
+        .checked_add(seq_len)?
+        .checked_add(11)?
+        .checked_add(socket.len())?
+        .checked_add(data.len())?;
+    if total > out.len() {
+        return None;
+    }
+    let socket_len = u32::try_from(socket.len()).ok()?;
+    let data_len = u32::try_from(data.len()).ok()?;
+    let kind = if epoch.is_some() { DGRAM_SEQ } else { DGRAM_MSG };
+    let mut pos = 0;
+    let mut put = |bytes: &[u8]| {
+        out[pos..pos + bytes.len()].copy_from_slice(bytes);
+        pos += bytes.len();
+    };
+    put(b"PP");
+    put(&VERSION.to_le_bytes());
+    put(&[kind]);
+    put(&from.0);
+    if let Some(epoch) = epoch {
+        put(&epoch.to_le_bytes());
+        put(&0u32.to_le_bytes());
+    }
+    put(&[13u8]);
+    put(&socket_len.to_le_bytes());
+    put(socket.as_bytes());
+    put(&[channel, reliable as u8]);
+    put(&data_len.to_le_bytes());
+    put(data);
+    debug_assert_eq!(pos, total);
+    Some(pos)
 }
 
 /// Writes a sequenced datagram's sequence number.
@@ -1713,5 +1754,25 @@ mod tests {
         let (kind, from, body) = parse_datagram(&d).unwrap();
         assert_eq!((kind, from), (DGRAM_SEQ, PeerId([3; 16])));
         assert_eq!(body, &b[..]);
+    }
+
+    #[test]
+    fn stack_encoded_unreliable_chan_matches_wire_encoder() {
+        let me = PeerId([0x42; 16]);
+        let payload = b"hello unreliable udp";
+        for epoch in [None, Some(0x1234_5678)] {
+            let msg = Msg::ChanData {
+                socket: "udp".into(),
+                channel: 2,
+                reliable: false,
+                data: payload.to_vec(),
+            };
+            let expected = unreliable_datagram(me, epoch, &msg);
+            let mut buf = [0u8; MAX_DATAGRAM];
+            let n = encode_unreliable_chan(me, epoch, "udp", 2, false, payload, &mut buf).unwrap();
+            assert_eq!(&buf[..n], expected.as_slice());
+        }
+        let mut small = [0u8; 16];
+        assert_eq!(encode_unreliable_chan(me, Some(1), "udp", 0, false, payload, &mut small), None);
     }
 }

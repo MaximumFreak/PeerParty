@@ -67,7 +67,16 @@ pub(super) fn take_counts() -> (u32, u32) {
 
 const ERROR_IO_PENDING: u32 = 997;
 
+static HID_DLL_LOADED: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn module_loaded() {
+    HID_DLL_LOADED.store(true, Ordering::Release);
+}
+
 pub fn install() -> usize {
+    if module("hid.dll").is_some() {
+        HID_DLL_LOADED.store(true, Ordering::Release);
+    }
     let Some(kb) = module("kernelbase.dll") else { return 0 };
     let mut n = 0;
     if let Some(a) = proc_addr(kb, c"ReadFile".as_ptr().cast()) {
@@ -111,6 +120,12 @@ pub(super) fn take_blocked_writes() -> u32 {
 }
 
 fn known_hid(h: usize) -> bool {
+    if !GONE_ANY.load(Ordering::Acquire)
+        && !KNOWN_ANY.load(Ordering::Acquire)
+        && !device::opened_any()
+    {
+        return false;
+    }
     // Fast path: disk files, pipes, and console handles are never HID devices (GetFileType != 0).
     if unsafe { windows_sys::Win32::Storage::FileSystem::GetFileType(h as _) } != 0 {
         return false;
@@ -398,6 +413,13 @@ enum Read {
 
 fn judge(h: usize) -> Read {
     if super::in_xinput() {
+        return Read::Real;
+    }
+    if !HID_DLL_LOADED.load(Ordering::Acquire)
+        && !GONE_ANY.load(Ordering::Acquire)
+        && !KNOWN_ANY.load(Ordering::Acquire)
+        && !device::opened_any()
+    {
         return Read::Real;
     }
     // Fast path: disk files, pipes, and console handles (`GetFileType != 0`) are never

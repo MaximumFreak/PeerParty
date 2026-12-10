@@ -1164,27 +1164,36 @@ impl Forwarder {
             // the port, as it just used it. Only a port a peer is first to name is
             // looked up. (Looked up always, a socket opened since the tables were last
             // read lost the answer to its first datagram.)
-            let answering = self.st.lock().udp.get(&(p.peer, src, dst)).is_some_and(|a| !a.dead.load(Ordering::Relaxed));
-            if !answering {
-                if is_excluded_broadcast(SocketAddrV4::new(Ipv4Addr::BROADCAST, dst)) {
-                    return;
-                }
-                if self.lan.peer_trust(p.peer).is_none_or(|t| t == Trust::Public) && !self.take_public_udp_budget(p.peer) {
-                    self.log_refused("ipfwd: rate-limited unsolicited UDP from a public peer");
-                    return;
-                }
-                if let Err(r) = self.for_peer(p.peer, Proto::Udp, dst) {
-                    if r == Refused::LoopbackOnly {
-                        self.log_refused(&format!("ipfwd: dropped datagrams for port {dst}: {}", r.why()));
+            let existing = self
+                .st
+                .lock()
+                .udp
+                .get(&(p.peer, src, dst))
+                .filter(|a| !a.dead.load(Ordering::Relaxed))
+                .cloned();
+            let a = match existing {
+                Some(a) => a,
+                None => {
+                    if is_excluded_broadcast(SocketAddrV4::new(Ipv4Addr::BROADCAST, dst)) {
+                        return;
                     }
-                    return;
+                    if self.lan.peer_trust(p.peer).is_none_or(|t| t == Trust::Public) && !self.take_public_udp_budget(p.peer) {
+                        self.log_refused("ipfwd: rate-limited unsolicited UDP from a public peer");
+                        return;
+                    }
+                    if let Err(r) = self.for_peer(p.peer, Proto::Udp, dst) {
+                        if r == Refused::LoopbackOnly {
+                            self.log_refused(&format!("ipfwd: dropped datagrams for port {dst}: {}", r.why()));
+                        }
+                        return;
+                    }
+                    let shown = self.display_address_of(p.peer);
+                    let Some(a) = self.alias(p.peer, src, dst, shown) else { return };
+                    a
                 }
-            }
-            let shown = self.display_address_of(p.peer);
-            if let Some(a) = self.alias(p.peer, src, dst, shown) {
-                a.touch();
-                let _ = a.sock.send_to(payload, a.target);
-            }
+            };
+            a.touch();
+            let _ = a.sock.send_to(payload, a.target);
             return;
         }
         let Some(t) = self.find_tcp(p.peer, &p.socket) else { return };
