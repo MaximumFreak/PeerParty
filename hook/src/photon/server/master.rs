@@ -1,0 +1,404 @@
+use super::super::sql;
+use super::*;
+
+impl Server {
+    // ------------------------------------------------------------ master server
+
+    pub(super) fn lobby_key(&self, id: u64, params: &Params) -> LobbyKey {
+        let c = &self.conns[&id];
+        let app = c.app.clone().unwrap_or_default();
+        match param(params, key::LOBBY_NAME).and_then(Value::as_str) {
+            Some(name) => {
+                let ty = param(params, key::LOBBY_TYPE).and_then(Value::as_u8).unwrap_or(0);
+                (app, name.to_owned(), ty)
+            }
+            // No lobby named: the one the client is in, else the default lobby
+            // (Photon's rule for CreateRoom / JoinRandom).
+            None => c.lobby.clone().filter(|_| param(params, key::LOBBY_TYPE).is_none()).unwrap_or((app, String::new(), 0)),
+        }
+    }
+
+    /// The lobby's visible rooms, joinable first, then full, then closed (Luxon
+    /// `Lobby::get_game_list`), at most 500.
+    pub(super) fn game_list(&self, lk: &LobbyKey) -> Table {
+        self.game_list_where(lk, None)
+    }
+
+    /// The lobby's rooms, those an SQL filter passes when there is one (in its order).
+    pub(super) fn game_list_where(&self, lk: &LobbyKey, filter: Option<&sql::Filter>) -> Table {
+        let Some(l) = self.lobbies.get(lk) else { return Vec::new() };
+        let mut rows: Vec<(u8, &String, &Game)> = l
+            .games
+            .iter()
+            .filter_map(|n| self.games.get(&(lk.0.clone(), n.clone())).map(|g| (n, g)))
+            .filter(|(_, g)| g.created && g.visible)
+            .filter(|(_, g)| filter.is_none_or(|f| f.matches(&|c| g.sql_prop(c))))
+            .map(|(n, g)| {
+                let full = g.max_players > 0 && g.actors.len() >= g.max_players as usize;
+                (if !g.open { 2 } else if full { 1 } else { 0 }, n, g)
+            })
+            .collect();
+        match filter.filter(|f| f.has_order()) {
+            Some(f) => rows.sort_by(|a, b| f.compare(&|c| a.2.sql_prop(c), &|c| b.2.sql_prop(c))),
+            None => rows.sort_by_key(|r| r.0),
+        }
+        rows.into_iter().take(MAX_LIST).map(|(_, n, g)| (Value::Str(n.clone()), Value::Hashtable(g.lobby_view()))).collect()
+    }
+
+    pub(super) fn on_join_lobby(&mut self, id: u64, req: &Request) {
+        let app = self.conns[&id].app.clone().unwrap_or_default();
+        let name = param(&req.params, key::LOBBY_NAME).and_then(Value::as_str).unwrap_or("").to_owned();
+        let ty = param(&req.params, key::LOBBY_TYPE).and_then(Value::as_u8).unwrap_or(0);
+        let lk = (app, name, ty);
+        if let Some(old) = self.conns.get_mut(&id).unwrap().lobby.take() {
+            if let Some(l) = self.lobbies.get_mut(&old) {
+                l.members.remove(&id);
+            }
+        }
+        self.lobbies.entry(lk.clone()).or_default().members.insert(id);
+        let c = self.conns.get_mut(&id).unwrap();
+        c.lobby = Some(lk.clone());
+        c.pending_list.clear();
+        let addr = c.addr;
+        self.log(&format!("photon: {addr} joined lobby '{}' (type {})", lk.1, lk.2));
+        self.respond(id, resp(op::JOIN_LOBBY, err::OK, None, vec![]), 0, false);
+        // Only the default lobby type pushes room lists (SQL lobbies use GetGameList,
+        // async-random lobbies have none).
+        if ty == 0 {
+            let list = self.game_list(&lk);
+            let e = EventMsg { code: ev::GAME_LIST, params: vec![(key::GAME_LIST, Value::Hashtable(list))] };
+            self.send(id, &Msg::Event(e), 0, true, false);
+        }
+    }
+
+    pub(super) fn on_leave_lobby(&mut self, id: u64) {
+        if let Some(old) = self.conns.get_mut(&id).unwrap().lobby.take() {
+            if let Some(l) = self.lobbies.get_mut(&old) {
+                l.members.remove(&id);
+            }
+        }
+        self.respond(id, resp(op::LEAVE_LOBBY, err::OK, None, vec![]), 0, false);
+    }
+
+    pub(super) fn on_get_game_list(&mut self, id: u64, req: &Request) {
+        let lk = self.lobby_key(id, &req.params);
+        let filter = match param(&req.params, key::SQL_FILTER).and_then(Value::as_str).map(sql::Filter::parse) {
+            Some(Err(why)) => {
+                self.log(&format!("photon: GetGameList SQL filter refused: {why}"));
+                return self.respond(id, resp(op::GET_GAME_LIST, err::INVALID_PARAMETERS, Some("Invalid SQL filter"), vec![]), 0, false);
+            }
+            Some(Ok(f)) => Some(f),
+            None => None,
+        };
+        let list = self.game_list_where(&lk, filter.as_ref());
+        self.respond(id, resp(op::GET_GAME_LIST, err::OK, None, vec![(key::GAME_LIST, Value::Hashtable(list))]), 0, false);
+    }
+
+    /// Luxon `MasterServer::get_lobby_stats`: player and room counts per lobby.
+    pub(super) fn lobby_stats(&self, app: &AppKey, want: impl Fn(&(String, u8)) -> bool) -> Params {
+        let mut keys: Vec<&LobbyKey> = self.lobbies.keys().filter(|k| &k.0 == app && want(&(k.1.clone(), k.2))).collect();
+        keys.sort_by(|a, b| (&a.1, a.2).cmp(&(&b.1, b.2)));
+        let (mut names, mut types, mut peers, mut counts) = (vec![], vec![], vec![], vec![]);
+        for k in keys {
+            let l = &self.lobbies[k];
+            let games: Vec<&Game> = l.games.iter().filter_map(|n| self.games.get(&(app.clone(), n.clone()))).collect();
+            names.push(k.1.clone());
+            types.push(k.2);
+            peers.push((l.members.len() + games.iter().map(|g| g.actors.len()).sum::<usize>()) as i32);
+            counts.push(games.iter().filter(|g| g.created).count() as i32);
+        }
+        vec![
+            (key::PEER_COUNT, Value::Ints(peers)),
+            (key::GAME_COUNT, Value::Ints(counts)),
+            (key::LOBBY_TYPE, Value::Bytes(types)),
+            (key::LOBBY_NAME, Value::Strs(names)),
+        ]
+    }
+
+    pub(super) fn on_lobby_stats(&mut self, id: u64, req: &Request) {
+        let app = self.conns[&id].app.clone().unwrap_or_default();
+        let names = param(&req.params, key::LOBBY_NAME).and_then(Value::as_strs);
+        let types = param(&req.params, key::LOBBY_TYPE).and_then(Value::as_bytes).map(<[u8]>::to_vec);
+        let params = match (names, types) {
+            (Some(n), Some(t)) => {
+                let want: HashSet<(String, u8)> = n.into_iter().zip(t).collect();
+                self.lobby_stats(&app, |k| want.contains(k))
+            }
+            _ => self.lobby_stats(&app, |_| true),
+        };
+        self.respond(id, resp(op::LOBBY_STATS, err::OK, None, params), 0, false);
+    }
+
+    pub(super) fn on_find_friends(&mut self, id: u64, req: &Request) {
+        let users = param(&req.params, 1).and_then(Value::as_strs).unwrap_or_default();
+        let (mut online, mut rooms) = (vec![], vec![]);
+        for u in &users {
+            let conns: Vec<&Conn> = self.conns.values().filter(|c| &c.user_id == u && c.kill_at.is_none()).collect();
+            online.push(!conns.is_empty());
+            let room = conns.iter().find(|c| c.actor != 0 && !c.left).and_then(|c| c.game.as_ref()).map(|g| g.1.clone());
+            rooms.push(room.unwrap_or_default());
+        }
+        let r = resp(op::FIND_FRIENDS, err::OK, None, vec![(1, Value::Bools(online)), (2, Value::Strs(rooms))]);
+        self.respond(id, r, 0, false);
+    }
+
+    /// Finds a room key by exact `(app_id, app_version, name)` first, then falls back to
+    /// any room under the same `app_id` with the same `name` (preferring created rooms).
+    /// Some games report different Photon `app_version` strings between copies (e.g. a
+    /// fallback version on a fresh save/Steam-init path vs a Steam-decorated version), and
+    /// on a local PeerParty Photon server both copies are the same game binary.
+    pub(super) fn find_game_key(&self, app: &AppKey, name: &str) -> Option<GameKey> {
+        let exact = (app.clone(), name.to_owned());
+        if self.games.contains_key(&exact) {
+            return Some(exact);
+        }
+        let mut fallback: Option<GameKey> = None;
+        for (k, g) in &self.games {
+            if k.0.0 == app.0 && k.1 == name {
+                if g.created {
+                    return Some(k.clone());
+                }
+                if fallback.is_none() {
+                    fallback = Some(k.clone());
+                }
+            }
+        }
+        fallback
+    }
+
+    /// Luxon `MasterServer::handle_create_game` / `handle_join_game` /
+    /// `handle_join_random_game`: pick or reserve the room, then send the client to
+    /// the game server with a token that carries the invitation.
+    pub(super) fn on_matchmaking(&mut self, id: u64, req: &Request, now: i64) {
+        let code = req.code;
+        let (app, user, ip, player) = {
+            let c = &self.conns[&id];
+            (c.app.clone().unwrap_or_default(), c.user_id.clone(), c.addr.ip(), (self.cfg.player)(c.addr))
+        };
+        let mode = param(&req.params, key::JOIN_MODE).and_then(Value::as_u8).unwrap_or(0);
+        let lk = self.lobby_key(id, &req.params);
+        let requested = param(&req.params, key::GAME_ID).and_then(Value::as_str).map(str::to_owned);
+        let expected_users = param(&req.params, key::ADD).and_then(Value::as_strs).unwrap_or_default();
+        let fail = |s: &mut Server, ret: i16, why: &str| {
+            let addr = s.conns[&id].addr;
+            s.log(&format!("photon: {addr} matchmaking op {code} failed: {why}"));
+            s.respond(id, resp(code, ret, Some(why), vec![]), 0, false);
+        };
+        let gk = match code {
+            op::CREATE_GAME => {
+                let name = requested.unwrap_or_else(uuid_like);
+                if self.find_game_key(&app, &name).is_some() {
+                    return fail(self, err::GAME_ID_ALREADY_EXISTS, "A game with the specified id already exist.");
+                }
+                self.reserve(&lk, &name, now);
+                (app.clone(), name)
+            }
+            op::JOIN_GAME => {
+                let Some(name) = requested else { return fail(self, err::INVALID_PARAMETERS, "Missing game id") };
+                let matched = self.find_game_key(&app, &name);
+                match matched.as_ref().and_then(|k| self.games.get(k).map(|g| (k, g))) {
+                    Some((k, g)) if g.created && mode == JOIN_MODE_REJOIN => {
+                        if let Err((ret, why)) = g.validate_rejoin(&user, player) {
+                            return fail(self, ret, why);
+                        }
+                        k.clone()
+                    }
+                    Some((k, g)) if g.created => {
+                        if let Err((ret, why)) = g.validate_join(&user, ip, now) {
+                            return fail(self, ret, why);
+                        }
+                        k.clone()
+                    }
+                    // Being created right now: let the game server sort it out.
+                    Some((k, _)) if mode == 1 => k.clone(),
+                    Some(_) => return fail(self, err::GAME_DOES_NOT_EXIST, "Game does not exist"),
+                    None if mode == 1 => {
+                        self.reserve(&lk, &name, now);
+                        (app.clone(), name)
+                    }
+                    None => return fail(self, err::GAME_DOES_NOT_EXIST, "Game does not exist"),
+                }
+            }
+            _ => {
+                let expected = param(&req.params, key::GAME_PROPERTIES).and_then(Value::as_table).cloned().unwrap_or_default();
+                // SQL lobbies (type 2) filter with SQL instead of expected properties.
+                let filter = match param(&req.params, key::SQL_FILTER).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(sql::Filter::parse) {
+                    Some(Err(why)) => return fail(self, err::INVALID_PARAMETERS, &format!("Invalid SQL filter: {why}")),
+                    Some(Ok(f)) => Some(f),
+                    None => None,
+                };
+                let mm = param(&req.params, key::MATCHMAKING_TYPE).and_then(Value::as_u8).unwrap_or(0);
+                let mut found: Vec<(GameKey, &Game)> = self
+                    .lobbies
+                    .get(&lk)
+                    .map(|l| {
+                        l.games
+                            .iter()
+                            .filter_map(|n| {
+                                let k = (app.clone(), n.clone());
+                                self.games.get(&k).map(|g| (k, g))
+                            })
+                            .filter(|(_, g)| g.visible && g.matches(&expected) && g.validate_join(&user, ip, now).is_ok())
+                            .filter(|(_, g)| filter.as_ref().is_none_or(|f| f.matches(&|c| g.sql_prop(c))))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if found.is_empty() {
+                    // Fallback across app_version within the same app_id and lobby.
+                    found = self
+                        .lobbies
+                        .iter()
+                        .filter(|(k, _)| k.0.0 == app.0 && k.0.1 != app.1 && k.1 == lk.1 && k.2 == lk.2)
+                        .flat_map(|(k, l)| {
+                            l.games.iter().filter_map(|n| {
+                                let gk = (k.0.clone(), n.clone());
+                                self.games.get(&gk).map(|g| (gk, g))
+                            })
+                        })
+                        .filter(|(_, g)| g.visible && g.matches(&expected) && g.validate_join(&user, ip, now).is_ok())
+                        .filter(|(_, g)| filter.as_ref().is_none_or(|f| f.matches(&|c| g.sql_prop(c))))
+                        .collect();
+                }
+                // 0 FillRoom: fullest first; 1 SerialMatching: oldest first (list
+                // order); 2 RandomMatching.
+                match mm {
+                    _ if filter.as_ref().is_some_and(|f| f.has_order()) => {
+                        let f = filter.as_ref().unwrap();
+                        found.sort_by(|a, b| f.compare(&|c| a.1.sql_prop(c), &|c| b.1.sql_prop(c)));
+                    }
+                    0 => found.sort_by_key(|(_, g)| std::cmp::Reverse(g.actors.len())),
+                    2 if !found.is_empty() => {
+                        let i = random_bytes(1)[0] as usize % found.len();
+                        found.swap(0, i);
+                    }
+                    _ => {}
+                }
+                match found.first().map(|(k, _)| k.clone()) {
+                    Some(k) => k,
+                    None if mode == 1 => {
+                        let name = requested.unwrap_or_else(uuid_like);
+                        if self.find_game_key(&app, &name).is_some() {
+                            return fail(self, err::GAME_ID_ALREADY_EXISTS, "A game with the specified id already exist.");
+                        }
+                        self.reserve(&lk, &name, now);
+                        (app.clone(), name)
+                    }
+                    None => return fail(self, err::NO_RANDOM_MATCH, "No match found"),
+                }
+            }
+        };
+        if gk.0.1 != app.1 {
+            let addr = self.conns[&id].addr;
+            self.log(&format!("photon: {addr} ({user}) matched room '{}' across app versions ('{}' -> '{}')", gk.1, app.1, gk.0.1));
+        }
+        let name = gk.1.clone();
+        if let Some(g) = self.games.get_mut(&gk) {
+            for u in expected_users {
+                g.expected.insert(u, now + PENDING_GAME_TTL);
+            }
+        }
+        let token = self.conns[&id].token.clone().unwrap();
+        if let Some(p) = self.tokens.get_mut(&token) {
+            p.invite = Some(gk);
+        }
+        let gs = self.address(&self.conns[&id], Role::Game);
+        let addr = self.conns[&id].addr;
+        let verb = match code {
+            op::CREATE_GAME => "create",
+            op::JOIN_GAME => "join",
+            _ => "join random",
+        };
+        self.log(&format!("photon: {addr} ({user}) {verb} room '{name}' -> game server {gs}"));
+        let r = resp(
+            code,
+            err::OK,
+            None,
+            vec![(key::ADDRESS, Value::Str(gs)), (key::TOKEN, Value::Str(token)), (key::GAME_ID, Value::Str(name))],
+        );
+        self.respond(id, r, 0, false);
+    }
+
+    /// A room the master handed out but no game server player has made yet.
+    pub(super) fn reserve(&mut self, lk: &LobbyKey, name: &str, now: i64) {
+        self.games.insert((lk.0.clone(), name.to_owned()), Game::new(lk.clone(), now));
+        self.lobbies.entry(lk.clone()).or_default().games.insert(name.to_owned());
+    }
+
+    pub(super) fn queue_list_change(&mut self, lk: &LobbyKey, name: &str, view: Option<Table>) {
+        if lk.2 != 0 {
+            return;
+        }
+        let Some(l) = self.lobbies.get(lk) else { return };
+        for m in l.members.clone() {
+            if let Some(c) = self.conns.get_mut(&m) {
+                c.pending_list.insert(name.to_owned(), view.clone());
+            }
+        }
+    }
+
+    pub(super) fn list_changed(&mut self, gk: &GameKey) {
+        let Some(g) = self.games.get(gk) else { return };
+        if !g.created {
+            return;
+        }
+        let (lk, view) = (g.lobby.clone(), g.visible.then(|| g.lobby_view()));
+        self.queue_list_change(&lk, &gk.1, view);
+    }
+
+    /// Event 229 (GameListUpdate) to lobby members with changes; a removed room is
+    /// `{251: true}` (Luxon `Lobby::send_game_list_updates`, sent as 229 because the
+    /// client handles 229 and 230 the same way).
+    pub(super) fn send_list_updates(&mut self) {
+        let ids: Vec<u64> = self.conns.iter().filter(|(_, c)| !c.pending_list.is_empty()).map(|(i, _)| *i).collect();
+        for id in ids {
+            let pending = std::mem::take(&mut self.conns.get_mut(&id).unwrap().pending_list);
+            let list: Table = pending
+                .into_iter()
+                .map(|(n, v)| {
+                    let v = v.unwrap_or_else(|| vec![(Value::Byte(prop::REMOVED), Value::Bool(true))]);
+                    (Value::Str(n), Value::Hashtable(v))
+                })
+                .collect();
+            let e = EventMsg { code: ev::GAME_LIST_UPDATE, params: vec![(key::GAME_LIST, Value::Hashtable(list))] };
+            self.send(id, &Msg::Event(e), 0, true, false);
+        }
+    }
+
+    /// Event 226 (AppStats) to master clients, unreliable (Luxon sends it every 5 s).
+    pub(super) fn send_app_stats(&mut self) {
+        let mut apps: HashMap<AppKey, (i32, i32, i32)> = HashMap::new();
+        for c in self.conns.values() {
+            if let Some(a) = &c.app {
+                let e = apps.entry(a.clone()).or_default();
+                match c.role() {
+                    Role::Master => e.2 += 1,
+                    Role::Game if c.actor != 0 && !c.left => e.0 += 1,
+                    _ => {}
+                }
+            }
+        }
+        for (k, g) in &self.games {
+            if g.created {
+                apps.entry(k.0.clone()).or_default().1 += 1;
+            }
+        }
+        let ids: Vec<(u64, AppKey)> = self
+            .conns
+            .iter()
+            .filter(|(_, c)| c.role() == Role::Master && c.app.is_some())
+            .map(|(i, c)| (*i, c.app.clone().unwrap()))
+            .collect();
+        for (id, app) in ids {
+            let (players, games, masters) = apps.get(&app).copied().unwrap_or_default();
+            let e = EventMsg {
+                code: ev::APP_STATS,
+                params: vec![
+                    (key::PEER_COUNT, Value::Int(players)),
+                    (key::GAME_COUNT, Value::Int(games)),
+                    (key::MASTER_PEER_COUNT, Value::Int(masters)),
+                ],
+            };
+            self.send(id, &Msg::Event(e), 0, false, false);
+        }
+    }
+}
