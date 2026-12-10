@@ -138,13 +138,30 @@ impl DmabufMsg {
 
     /// Encodes this message into its fixed little-endian binary wire representation.
     pub fn encode(&self) -> Vec<u8> {
-        let (tag, body_len) = match self {
-            DmabufMsg::Hello(_) => (TAG_HELLO, HELLO_BODY_LEN),
-            DmabufMsg::Surface(_) => (TAG_SURFACE, SURFACE_BODY_LEN),
-            DmabufMsg::Frame(_) => (TAG_FRAME, FRAME_BODY_LEN),
-            DmabufMsg::Release(_) => (TAG_RELEASE, RELEASE_BODY_LEN),
+        let mut out = Vec::with_capacity(self.encoded_len());
+        self.encode_into(&mut out);
+        out
+    }
+
+    /// Returns the encoded byte length of this message on the wire.
+    pub fn encoded_len(&self) -> usize {
+        let body_len = match self {
+            DmabufMsg::Hello(_) => HELLO_BODY_LEN,
+            DmabufMsg::Surface(_) => SURFACE_BODY_LEN,
+            DmabufMsg::Frame(_) => FRAME_BODY_LEN,
+            DmabufMsg::Release(_) => RELEASE_BODY_LEN,
         };
-        let mut out = Vec::with_capacity(HEADER_LEN + body_len);
+        HEADER_LEN + body_len
+    }
+
+    /// Appends this message's fixed little-endian binary wire representation to `out`.
+    pub fn encode_into(&self, out: &mut Vec<u8>) {
+        let tag = match self {
+            DmabufMsg::Hello(_) => TAG_HELLO,
+            DmabufMsg::Surface(_) => TAG_SURFACE,
+            DmabufMsg::Frame(_) => TAG_FRAME,
+            DmabufMsg::Release(_) => TAG_RELEASE,
+        };
         out.extend_from_slice(&MAGIC);
         out.extend_from_slice(&VERSION.to_le_bytes());
         out.push(tag);
@@ -180,7 +197,6 @@ impl DmabufMsg {
                 out.push(r.slot);
             }
         }
-        out
     }
 
     /// Decodes and validates a binary wire message, returning `None` on any magic,
