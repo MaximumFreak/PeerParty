@@ -8,3 +8,6 @@ license.workspace = true
 # No dependencies, on purpose: std only, so it builds in a moment for the x64 and x86
 # hooks and for Linux alike.
 [dependencies]
+
+[lints]
+workspace = true

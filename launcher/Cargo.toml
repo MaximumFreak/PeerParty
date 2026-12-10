@@ -45,3 +45,6 @@ winresource = "0.1"
 # Tests only: the name matchers (ui/pattern.rs, ui/mainexe.rs) are checked against it.
 [dev-dependencies]
 regex = "1"
+
+[lints]
+workspace = true

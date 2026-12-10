@@ -36,9 +36,23 @@ mod linux {
     use std::ffi::{CStr, c_char, c_void};
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::ptr;
-    use std::sync::{Arc, Mutex, OnceLock};
+    use std::sync::{Arc, MutexGuard, OnceLock};
 
     use peerparty_protocol::dmabuf::{vk_color_space_to_dxgi, vk_format_to_dxgi};
+
+    /// Non-poisoning mutex wrapper so a caught panic inside a Vulkan entry point
+    /// cannot permanently poison layer state for the rest of the game session.
+    pub(super) struct Mutex<T>(std::sync::Mutex<T>);
+
+    impl<T> Mutex<T> {
+        pub(super) const fn new(v: T) -> Self {
+            Self(std::sync::Mutex::new(v))
+        }
+
+        pub(super) fn lock(&self) -> MutexGuard<'_, T> {
+            self.0.lock().unwrap_or_else(|e| e.into_inner())
+        }
+    }
 
     use crate::capture::{CaptureFuncs, SwapchainCapture, SwapchainMeta};
     use crate::ipc::DmabufClient;
@@ -318,9 +332,7 @@ mod linux {
                         c"vkGetPhysicalDeviceMemoryProperties",
                     ),
                 };
-                if let Ok(mut map) = instances().lock() {
-                    map.insert(key, data);
-                }
+                instances().lock().insert(key, data);
             }
             res
         }))
@@ -336,7 +348,7 @@ mod linux {
                 return;
             }
             let key = dispatch_key(instance);
-            let data = instances().lock().ok().and_then(|mut map| map.remove(&key));
+            let data = instances().lock().remove(&key);
             if let Some(d) = data
                 && let Some(destroy) = d.destroy_instance
             {
@@ -379,10 +391,8 @@ mod linux {
             let inst_key = dispatch_key(physical_device);
             let (enumerate_ext, get_mem_props) = instances()
                 .lock()
-                .ok()
-                .and_then(|map| {
-                    map.get(&inst_key).map(|d| (d.enumerate_device_ext, d.get_phys_mem_props))
-                })
+                .get(&inst_key)
+                .map(|d| (d.enumerate_device_ext, d.get_phys_mem_props))
                 .unwrap_or((None, None));
 
             let mut mem_props = vk::VkPhysicalDeviceMemoryProperties::default();
@@ -496,9 +506,7 @@ mod linux {
                         next_generation: 1,
                     }),
                 });
-                if let Ok(mut map) = devices().lock() {
-                    map.insert(key, state);
-                }
+                devices().lock().insert(key, state);
             }
             res
         }))
@@ -511,10 +519,11 @@ mod linux {
                 return;
             }
             let key = dispatch_key(device);
-            let state = devices().lock().ok().and_then(|mut map| map.remove(&key));
+            let state = devices().lock().remove(&key);
             if let Some(state) = state {
                 let mut drained = Vec::new();
-                if let Ok(mut inner) = state.inner.lock() {
+                {
+                    let mut inner = state.inner.lock();
                     for (_, mut entry) in inner.swapchains.drain() {
                         if let Some(cap) = entry.capture.take() {
                             drained.push(cap);
@@ -541,15 +550,13 @@ mod linux {
         p_queue: *mut vk::VkQueue,
     ) {
         let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
-            let state = devices().lock().ok().and_then(|map| map.get(&dispatch_key(device)).cloned());
+            let state = devices().lock().get(&dispatch_key(device)).cloned();
             if let Some(state) = state {
                 if let Some(f) = state.get_device_queue {
                     f(device, queue_family_index, queue_index, p_queue);
                 }
                 if !p_queue.is_null() && !(*p_queue).is_null() {
-                    if let Ok(mut inner) = state.inner.lock() {
-                        inner.queue_families.insert(*p_queue as usize, queue_family_index);
-                    }
+                    state.inner.lock().queue_families.insert(*p_queue as usize, queue_family_index);
                 }
             }
         }));
@@ -561,16 +568,14 @@ mod linux {
         p_queue: *mut vk::VkQueue,
     ) {
         let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
-            let state = devices().lock().ok().and_then(|map| map.get(&dispatch_key(device)).cloned());
+            let state = devices().lock().get(&dispatch_key(device)).cloned();
             if let Some(state) = state {
                 if let Some(f) = state.get_device_queue2 {
                     f(device, p_queue_info, p_queue);
                 }
                 if !p_queue_info.is_null() && !p_queue.is_null() && !(*p_queue).is_null() {
                     let family = (*p_queue_info).queue_family_index;
-                    if let Ok(mut inner) = state.inner.lock() {
-                        inner.queue_families.insert(*p_queue as usize, family);
-                    }
+                    state.inner.lock().queue_families.insert(*p_queue as usize, family);
                 }
             }
         }));
@@ -583,9 +588,7 @@ mod linux {
         p_swapchain: *mut vk::VkSwapchainKHR,
     ) -> vk::VkResult {
         catch_unwind(AssertUnwindSafe(|| unsafe {
-            let Some(state) =
-                devices().lock().ok().and_then(|map| map.get(&dispatch_key(device)).cloned())
-            else {
+            let Some(state) = devices().lock().get(&dispatch_key(device)).cloned() else {
                 return vk::VK_ERROR_INITIALIZATION_FAILED;
             };
             let Some(next_create) = state.create_swapchain else {
@@ -643,12 +646,10 @@ mod linux {
                         color_space: vk_color_space_to_dxgi(orig.image_color_space),
                         images,
                     };
-                    if let Ok(mut inner) = state.inner.lock() {
-                        inner.swapchains.insert(
-                            swapchain,
-                            SwapchainEntry { meta, capture: None, capture_failed: false },
-                        );
-                    }
+                    state.inner.lock().swapchains.insert(
+                        swapchain,
+                        SwapchainEntry { meta, capture: None, capture_failed: false },
+                    );
                 }
             }
             res
@@ -662,16 +663,10 @@ mod linux {
         p_allocator: *const c_void,
     ) {
         let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
-            let Some(state) =
-                devices().lock().ok().and_then(|map| map.get(&dispatch_key(device)).cloned())
-            else {
+            let Some(state) = devices().lock().get(&dispatch_key(device)).cloned() else {
                 return;
             };
-            let removed = state
-                .inner
-                .lock()
-                .ok()
-                .and_then(|mut inner| inner.swapchains.remove(&swapchain));
+            let removed = state.inner.lock().swapchains.remove(&swapchain);
             if let Some(mut entry) = removed
                 && let Some(mut cap) = entry.capture.take()
                 && let Some(funcs) = state.capture_funcs.as_ref()
@@ -689,9 +684,7 @@ mod linux {
         p_present_info: *const vk::VkPresentInfoKHR,
     ) -> vk::VkResult {
         catch_unwind(AssertUnwindSafe(|| unsafe {
-            let Some(state) =
-                devices().lock().ok().and_then(|map| map.get(&dispatch_key(queue)).cloned())
-            else {
+            let Some(state) = devices().lock().get(&dispatch_key(queue)).cloned() else {
                 return vk::VK_ERROR_INITIALIZATION_FAILED;
             };
             let Some(next_present) = state.queue_present else {
@@ -713,7 +706,8 @@ mod linux {
             }
 
             let mut done_semaphore: Option<vk::VkSemaphore> = None;
-            if let Ok(mut inner) = state.inner.lock() {
+            {
+                let mut inner = state.inner.lock();
                 let queue_family = inner.queue_families.get(&(queue as usize)).copied().unwrap_or(0);
                 // Pick the first tracked swapchain in this present batch.
                 let mut target: Option<(vk::VkSwapchainKHR, usize)> = None;
@@ -838,10 +832,7 @@ mod linux {
             if instance.is_null() {
                 return None;
             }
-            let next_gipa = instances()
-                .lock()
-                .ok()
-                .and_then(|map| map.get(&dispatch_key(instance)).map(|d| d.next_gipa))?;
+            let next_gipa = instances().lock().get(&dispatch_key(instance)).map(|d| d.next_gipa)?;
             next_gipa(instance, p_name)
         }))
         .unwrap_or(None)
@@ -865,8 +856,7 @@ mod linux {
             if device.is_null() {
                 return None;
             }
-            let state =
-                devices().lock().ok().and_then(|map| map.get(&dispatch_key(device)).cloned())?;
+            let state = devices().lock().get(&dispatch_key(device)).cloned()?;
             if let Some(f) = intercepted_device_proc(name, state.capture_enabled) {
                 return Some(f);
             }
@@ -970,5 +960,22 @@ mod tests {
         assert!(unsafe { vkGetInstanceProcAddr(ptr::null_mut(), c"vkDoesNotExist".as_ptr()) }.is_none());
         assert!(unsafe { vkGetDeviceProcAddr(ptr::null_mut(), c"vkGetDeviceProcAddr".as_ptr()) }.is_some());
         assert!(unsafe { vkGetDeviceProcAddr(ptr::null_mut(), c"vkDoesNotExist".as_ptr()) }.is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn mutex_recovers_after_panic() {
+        let m = std::sync::Arc::new(linux::Mutex::new(1u32));
+        let m2 = std::sync::Arc::clone(&m);
+        assert!(
+            std::thread::spawn(move || {
+                let mut g = m2.lock();
+                *g = 2;
+                panic!("simulated panic while holding lock");
+            })
+            .join()
+            .is_err()
+        );
+        assert_eq!(*m.lock(), 2);
     }
 }

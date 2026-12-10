@@ -44,3 +44,6 @@ libc = "0.2"
 [dev-dependencies]
 # The integration tests (tests/) link the library without cfg(test).
 peerparty_core = { path = ".", features = ["test-util"] }
+
+[lints]
+workspace = true

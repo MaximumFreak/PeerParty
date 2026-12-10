@@ -26,3 +26,6 @@ winresource = "0.1"
 [dev-dependencies]
 # Tests claim their ports from core's allocator (core/src/test_ports.rs).
 peerparty_core = { path = "../core", features = ["test-util"] }
+
+[lints]
+workspace = true

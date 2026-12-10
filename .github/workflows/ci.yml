@@ -337,22 +337,7 @@ jobs:
         env:
           PEERPARTY_HOOKS: none
         run: |
-          cargo clippy --locked --no-deps -p peerparty_core -p peerparty_protocol -p peerparty_hook -p peerparty -- `
-            -D warnings `
-            -A clippy::collapsible_if `
-            -A clippy::type_complexity `
-            -A clippy::chunks_exact_to_as_chunks `
-            -A clippy::needless_borrow `
-            -A clippy::missing_transmute_annotations `
-            -A clippy::needless_return `
-            -A clippy::too_many_arguments `
-            -A clippy::empty_line_after_doc_comments `
-            -A clippy::manual_is_multiple_of `
-            -A clippy::doc_lazy_continuation `
-            -A clippy::manual_range_contains `
-            -A clippy::needless_range_loop `
-            -A clippy::collapsible_match `
-            -A clippy::question_mark
+          cargo clippy --locked --no-deps -p peerparty_core -p peerparty_protocol -p peerparty_hook -p peerparty -- -D warnings
 
   win-build-hook-x64:
     name: Windows Hook Build (x64)
@@ -761,22 +746,7 @@ jobs:
         env:
           PEERPARTY_HOOKS: none
         run: |
-          cargo clippy --locked --no-deps -p peerparty_core -p peerparty_protocol -p peerparty -p peerparty_vk_layer -- \
-            -D warnings \
-            -A clippy::collapsible_if \
-            -A clippy::type_complexity \
-            -A clippy::chunks_exact_to_as_chunks \
-            -A clippy::needless_borrow \
-            -A clippy::missing_transmute_annotations \
-            -A clippy::needless_return \
-            -A clippy::too_many_arguments \
-            -A clippy::empty_line_after_doc_comments \
-            -A clippy::manual_is_multiple_of \
-            -A clippy::doc_lazy_continuation \
-            -A clippy::manual_range_contains \
-            -A clippy::needless_range_loop \
-            -A clippy::collapsible_match \
-            -A clippy::question_mark
+          cargo clippy --locked --no-deps -p peerparty_core -p peerparty_protocol -p peerparty -p peerparty_vk_layer -- -D warnings
 
   linux-build:
     name: Linux Build (SteamOS / x86_64)
