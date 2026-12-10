@@ -20,23 +20,33 @@ macro_rules! vmethod {
         $(#[$m])*
         #[cfg(target_arch = "x86")]
         unsafe extern "thiscall" fn $name($($a: $t),*) -> usize {
+            #[inline(always)]
             unsafe fn inner($($a: $t),*) -> bool $body
-            unsafe { inner($($a),*) as usize }
+            crate::sys::ffi::catch_ffi(0usize, || unsafe { inner($($a),*) as usize })
         }
         $(#[$m])*
         #[cfg(not(target_arch = "x86"))]
         unsafe extern "C" fn $name($($a: $t),*) -> usize {
+            #[inline(always)]
             unsafe fn inner($($a: $t),*) -> bool $body
-            unsafe { inner($($a),*) as usize }
+            crate::sys::ffi::catch_ffi(0usize, || unsafe { inner($($a),*) as usize })
         }
     };
     ($(#[$m:meta])* fn $name:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? $body:block) => {
         $(#[$m])*
         #[cfg(target_arch = "x86")]
-        unsafe extern "thiscall" fn $name($($a: $t),*) $(-> $r)? $body
+        unsafe extern "thiscall" fn $name($($a: $t),*) $(-> $r)? {
+            #[inline(always)]
+            unsafe fn inner($($a: $t),*) $(-> $r)? $body
+            crate::sys::ffi::catch_ffi(crate::sys::ffi::FfiDefault::ffi_default(), || unsafe { inner($($a),*) })
+        }
         $(#[$m])*
         #[cfg(not(target_arch = "x86"))]
-        unsafe extern "C" fn $name($($a: $t),*) $(-> $r)? $body
+        unsafe extern "C" fn $name($($a: $t),*) $(-> $r)? {
+            #[inline(always)]
+            unsafe fn inner($($a: $t),*) $(-> $r)? $body
+            crate::sys::ffi::catch_ffi(crate::sys::ffi::FfiDefault::ffi_default(), || unsafe { inner($($a),*) })
+        }
     };
 }
 pub(crate) use vmethod;
