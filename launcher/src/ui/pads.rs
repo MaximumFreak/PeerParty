@@ -46,6 +46,7 @@ impl PadThread {
             let mut last_ry = 0.0f32;
             let mut last_trig = 0u8;
             let mut last_devs: Vec<DeviceInfo> = Vec::new();
+            let mut last_devs_sig: Option<u64> = None;
             let mut was_front = false;
             #[cfg(target_os = "linux")]
             let mut last_suspend_secs = crate::backend::linux::pads::suspend_secs();
@@ -69,6 +70,7 @@ impl PadThread {
                         for d in &mut last_devs {
                             d.active = false;
                         }
+                        last_devs_sig = None;
                         *devs_shared.lock() = last_devs.clone();
                     }
                     if last != 0 || last_ry != 0.0 || last_trig != 0 {
@@ -102,12 +104,10 @@ impl PadThread {
                 let b = pads.poll();
                 let ry = pads.right_stick_y;
                 let trig = pads.triggers;
-                let now_devs = pads.device_list();
-                let devs_changed = now_devs != last_devs;
+                let devs_changed = pads.sync_device_list(&mut last_devs_sig, &mut last_devs);
                 if devs_changed {
-                    let count = now_devs.len();
-                    last_devs = now_devs.clone();
-                    *devs_shared.lock() = now_devs;
+                    let count = last_devs.len();
+                    *devs_shared.lock() = last_devs.clone();
                     devs_count.store(count, Ordering::Release);
                     devs_gen.fetch_add(1, Ordering::Release);
                 }

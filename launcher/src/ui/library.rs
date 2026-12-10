@@ -6,7 +6,7 @@ use eframe::egui::{self, Align2, Color32, CornerRadius, Margin, Rect, Sense, Str
 use super::icons::Icon;
 use super::scan::{Game, Source};
 use super::theme::{self, ACCENT, ACCENT_HI, TEXT, TEXT2, TEXT3};
-use super::{Action, App, Category, IconSlot, file_uri, first_focus, fx, hover_in, store, widgets};
+use super::{Action, App, Category, IconSlot, file_uri, first_focus, fx, hover_in, widgets};
 use crate::t;
 
 const CARD_W: f32 = 164.0;
@@ -305,7 +305,7 @@ impl App {
         widgets::bleed(ui, GRID_PAD, |ui| {
             let mut area = widgets::vscroll().id_salt("grid").auto_shrink([false, false]);
             if scroll_to {
-                let at = self.lib.selected.as_ref().and_then(|k| visible.iter().position(|&i| store::key_of(&self.lib.entries[i].exe) == *k));
+                let at = self.lib.selected.as_ref().and_then(|k| visible.iter().position(|&i| self.lib.entry_key(i).as_ref() == k.as_str()));
                 if let Some(o) = at.and_then(|a| self.offset_for(ui, ui.make_persistent_id("grid"), a / cols, CARD_H + GAP, GRID_PAD, ui.available_height())) {
                     area = area.vertical_scroll_offset(o);
                 }
@@ -377,8 +377,8 @@ impl App {
 
     fn card(&self, ui: &mut egui::Ui, i: usize, actions: &mut Vec<Action>, need: &mut Vec<String>) {
         let g = &self.lib.entries[i];
-        let key = store::key_of(&g.exe);
-        let id = ui.make_persistent_id(("lib-card", &key));
+        let key = self.lib.entry_key(i);
+        let id = ui.make_persistent_id(("lib-card", key.as_ref()));
         let (rect, _) = ui.allocate_exact_size(vec2(CARD_W, CARD_H), Sense::hover());
         let resp = ui.interact(rect, id, Sense::click());
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -387,11 +387,11 @@ impl App {
             return;
         }
         #[cfg(test)]
-        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("card-rect", key.as_str())), rect));
-        if g.cover.is_none() && !self.icons.icons.contains_key(&key) {
-            need.push(key.clone());
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("card-rect", key.as_ref())), rect));
+        if g.cover.is_none() && !self.icons.icons.contains_key(key.as_ref()) {
+            need.push(key.to_string());
         }
-        let selected = self.lib.selected.as_deref() == Some(key.as_str());
+        let selected = self.lib.selected.as_deref() == Some(key.as_ref());
         let qp_rect = Rect::from_center_size(pos2(rect.right() - 24.0, rect.bottom() - 66.0), Vec2::splat(32.0));
         let qp_hovered = self.welcome.is_none() && hover_in(ui, qp_rect).is_some();
         let hot = theme::anim(ui.ctx(), resp.id.with("hot"), resp.hovered() || qp_hovered);
@@ -418,7 +418,7 @@ impl App {
         p.galley(pos2(rect.left() + 12.0, rect.bottom() - 12.0 - galley.size().y), galley, TEXT);
         let running = !self.sessions.running(&key).is_empty();
         let players = self.settings.options(&key).players;
-        let anticheat = self.lib.compat.get(&key).is_some_and(|c| c.anticheat.is_some());
+        let anticheat = self.lib.compat.get(key.as_ref()).is_some_and(|c| c.anticheat.is_some());
         let live_lbl = t!("library.live");
         let ac_lbl = t!("library.anticheat");
         let right_badge_w = if running {
@@ -471,7 +471,7 @@ impl App {
             p.rect_stroke(rect, r, Stroke::new(2.0, ACCENT_HI.gamma_multiply(alpha)), StrokeKind::Inside);
         }
         let mut quick_played = false;
-        let can_play = !running || self.sessions.pending.iter().any(|pend| pend.key == key);
+        let can_play = !running || self.sessions.pending.iter().any(|pend| pend.key == key.as_ref());
         if self.nav.pad_mode && sel > 0.02 && grid_focused && self.welcome.is_none() {
             // Flagship console-style "[A] Play" + "[X] Options" floating action pills with smooth spring-in.
             // Fits side-by-side on standard/handheld cards and stacks cleanly if a narrow card
@@ -559,15 +559,15 @@ impl App {
             p.circle_stroke(qp.center(), qr, Stroke::new(1.0, Color32::from_white_alpha((95.0 * (1.0 - 0.35 * qpress) * hot) as u8)));
             Icon::Play.paint(&p, qp.center() + vec2(1.0, 0.6 * qpress), 14.0, Color32::WHITE.gamma_multiply(hot));
             if qp_resp.clicked() {
-                actions.push(Action::Play(key.clone()));
+                actions.push(Action::Play(key.to_string()));
                 quick_played = true;
             }
         }
         if !quick_played && resp.clicked() {
-            actions.push(Action::Select(key.clone()));
+            actions.push(Action::Select(key.to_string()));
         }
         if !quick_played && resp.double_clicked() {
-            actions.push(Action::Play(key.clone()));
+            actions.push(Action::Play(key.to_string()));
         }
         // Only a name cut short has a tooltip (the whole name); the program's path is in
         // the list view and the game's Advanced.
@@ -624,7 +624,7 @@ impl App {
         widgets::bleed(ui, LIST_PAD, |ui| {
             let mut area = widgets::vscroll().id_salt("list").auto_shrink([false, false]);
             if scroll_to {
-                let at = self.lib.selected.as_ref().and_then(|k| visible.iter().position(|&i| store::key_of(&self.lib.entries[i].exe) == *k));
+                let at = self.lib.selected.as_ref().and_then(|k| visible.iter().position(|&i| self.lib.entry_key(i).as_ref() == k.as_str()));
                 if let Some(o) = at.and_then(|a| self.offset_for(ui, ui.make_persistent_id("list"), a, ROW_H, LIST_PAD, ui.available_height())) {
                     area = area.vertical_scroll_offset(o);
                 }
@@ -640,8 +640,8 @@ impl App {
                 let last = range.end == visible.len();
                 for &i in &visible[range] {
                     let g = &self.lib.entries[i];
-                    let key = store::key_of(&g.exe);
-                    let row_id = ui.make_persistent_id(("lib-row", &key));
+                    let key = self.lib.entry_key(i);
+                    let row_id = ui.make_persistent_id(("lib-row", key.as_ref()));
                     let (rect, resp) = ui
                         .horizontal(|ui| {
                             ui.add_space(LIST_PAD);
@@ -651,9 +651,9 @@ impl App {
                         .inner;
                     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                     widgets::scroll_focused_into_view(ui, &resp);
-                    let selected = self.lib.selected.as_deref() == Some(key.as_str());
+                    let selected = self.lib.selected.as_deref() == Some(key.as_ref());
                     let running = !self.sessions.running(&key).is_empty();
-                    let can_play = !running || self.sessions.pending.iter().any(|pend| pend.key == key);
+                    let can_play = !running || self.sessions.pending.iter().any(|pend| pend.key == key.as_ref());
                     let qp_rect = Rect::from_center_size(pos2(rect.right() - 26.0, rect.center().y), Vec2::splat(28.0));
                     let qp_hovered = can_play && self.welcome.is_none() && hover_in(ui, qp_rect).is_some();
                     let hot = theme::anim(ui.ctx(), resp.id.with("hot"), resp.hovered() || qp_hovered);
@@ -694,11 +694,11 @@ impl App {
                         p.rect_stroke(rect, 10.0, Stroke::new(1.0, stroke_col), StrokeKind::Inside);
                     }
                     let icon = Rect::from_min_size(rect.min + vec2(10.0, 7.0), Vec2::splat(rect.height() - 14.0));
-                    match self.icons.icons.get(&key) {
+                    match self.icons.icons.get(key.as_ref()) {
                         Some(IconSlot::Ready(tex)) => {
                             p.image(tex.id(), icon, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                         }
-                        None => need.push(key.clone()),
+                        None => need.push(key.to_string()),
                         _ => {
                             let base = theme::tint_for(&g.name);
                             let glow = self.icons.glow_of(g, &key);
@@ -725,7 +725,7 @@ impl App {
                     let origin = self.origin(g, &key);
                     let bw = (p.layout_no_wrap(origin.to_string(), theme::strong(11.0), TEXT).size().x + 14.0).min(110.0);
                     let players = self.settings.options(&key).players;
-                    let anticheat = self.lib.compat.get(&key).is_some_and(|c| c.anticheat.is_some());
+                    let anticheat = self.lib.compat.get(key.as_ref()).is_some_and(|c| c.anticheat.is_some());
                     let live_lbl = t!("library.live");
                     let ac_lbl = t!("library.anticheat");
                     let live_w = if running { p.layout_no_wrap(live_lbl.into(), theme::strong(10.5), theme::GOOD).size().x + 22.0 } else { 0.0 };
@@ -792,15 +792,15 @@ impl App {
                         p.circle_stroke(qp_rect.center(), qr, Stroke::new(1.0, Color32::from_white_alpha((95.0 * (1.0 - 0.35 * qpress) * hot) as u8)));
                         Icon::Play.paint(&p, qp_rect.center() + vec2(1.0, 0.5 * qpress), 12.5, Color32::WHITE.gamma_multiply(hot));
                         if qp_resp.clicked() {
-                            actions.push(Action::Play(key.clone()));
+                            actions.push(Action::Play(key.to_string()));
                             quick_played = true;
                         }
                     }
                     if !quick_played && resp.clicked() {
-                        actions.push(Action::Select(key.clone()));
+                        actions.push(Action::Select(key.to_string()));
                     }
                     if !quick_played && resp.double_clicked() {
-                        actions.push(Action::Play(key.clone()));
+                        actions.push(Action::Play(key.to_string()));
                     }
                     resp.context_menu(|ui| self.menu(ui, g, &key, &mut actions));
                 }

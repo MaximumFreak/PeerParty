@@ -556,6 +556,7 @@ mod imp {
                 bus: 0x03,
                 vid: VALVE_VID,
                 pid: STEAM_DECK_PID,
+                name: Arc::from(format!("HID {VALVE_VID:04x}:{STEAM_DECK_PID:04x}")),
                 product: "Valve Steam Deck Controller (HID)".into(),
                 style: Style::Xbox,
                 kind: DeviceKind::Gamepad,

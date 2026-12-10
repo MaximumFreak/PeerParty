@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -25,25 +24,9 @@ impl App {
     }
 
     pub(super) fn hidden(&self, key: &str) -> bool {
-        self.settings.hidden.iter().any(|h| h == key)
-    }
-
-    /// The keys of the games the player added, for `in_category`: worked out once for a
-    /// pass over the library, not once a game.
-    pub(super) fn added_keys(&self) -> HashSet<String> {
-        self.settings.added.iter().map(|p| store::key_of(p)).collect()
-    }
-
-    pub(super) fn in_category(&self, g: &Game, key: &str, c: Category, added: &HashSet<String>) -> bool {
-        let hidden = self.hidden(key);
-        match c {
-            Category::Hidden => hidden,
-            _ if hidden => false,
-            Category::All => true,
-            Category::Recent => self.lib.recent.contains_key(key),
-            Category::Multiplayer => self.lib.compat.get(key).is_some_and(compat::CompatInfo::is_multiplayer_ready),
-            Category::Source(s) => g.source == s && !(s == Source::Added && !added.contains(key)),
-        }
+        let mut cache = self.lib.cache.lock();
+        cache.sync_hidden(&self.settings.hidden);
+        cache.hidden_keys.contains(key)
     }
 
     /// Where a game came from, as the player sees it.
@@ -52,57 +35,35 @@ impl App {
     }
 
     pub(super) fn is_added(&self, key: &str) -> bool {
-        self.settings.added.iter().any(|p| store::key_of(p) == key)
-    }
-
-    /// How many games each filter has, in one pass over the library (drawn every frame).
-    pub(super) fn counts(&self) -> Vec<(Category, usize)> {
-        let mut counts: Vec<(Category, usize)> = [Category::All, Category::Recent, Category::Multiplayer]
-            .into_iter()
-            .chain([Source::Steam, Source::Epic, Source::Gog, Source::Xbox, Source::Folder, Source::Added].map(Category::Source))
-            .chain([Category::Hidden])
-            .map(|c| (c, 0))
-            .collect();
-        let added = self.added_keys();
-        for g in &self.lib.entries {
-            let key = store::key_of(&g.exe);
-            for (c, n) in counts.iter_mut() {
-                if self.in_category(g, &key, *c, &added) {
-                    *n += 1;
-                }
-            }
-        }
-        counts
+        let mut cache = self.lib.cache.lock();
+        cache.sync_added(&self.settings.added);
+        cache.added_keys.contains(key)
     }
 
     /// The filters with games in them, in order, and how many each has.
     pub(super) fn categories(&self) -> Vec<(Category, usize)> {
-        self.counts()
-            .into_iter()
-            .filter(|&(c, n)| matches!(c, Category::All | Category::Recent) || n > 0)
-            .collect()
+        let mut cache = self.lib.cache.lock();
+        cache.sync_counts(&self.lib, &self.settings);
+        cache.categories.clone()
     }
 
     /// What the grid shows: the filter, or All narrowed by the search.
     pub(super) fn visible(&self) -> Vec<usize> {
-        let needle = self.lib.search.trim().to_lowercase();
-        let shown = self.lib.shown();
-        let added = self.added_keys();
-        let mut v: Vec<usize> = self
-            .lib
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, g)| {
-                let key = store::key_of(&g.exe);
-                self.in_category(g, &key, shown, &added) && (needle.is_empty() || g.name.to_lowercase().contains(&needle) || key.contains(&needle))
-            })
-            .map(|(i, _)| i)
-            .collect();
-        if shown == Category::Recent {
-            v.sort_by_key(|i| std::cmp::Reverse(self.lib.recent.get(&store::key_of(&self.lib.entries[*i].exe)).copied()));
-        }
-        v
+        let mut cache = self.lib.cache.lock();
+        cache.sync_visible(&self.lib, &self.settings);
+        cache.visible.clone()
+    }
+
+    /// Number of games currently visible in the Library (zero allocation on cache hit).
+    pub(super) fn visible_len(&self) -> usize {
+        let mut cache = self.lib.cache.lock();
+        cache.sync_visible(&self.lib, &self.settings);
+        cache.visible.len()
+    }
+
+    /// Whether the current Library filter/search has no matching games.
+    pub(super) fn visible_is_empty(&self) -> bool {
+        self.visible_len() == 0
     }
 
     pub(super) fn say(&mut self, msg: impl Into<String>, ok: bool) {
@@ -700,8 +661,7 @@ impl App {
         self.view = View::Library;
         self.select_game(Some(key));
         self.lib.search.clear();
-        let added = self.added_keys();
-        if !self.lib.entries.iter().any(|g| self.in_category(g, &store::key_of(&g.exe), self.lib.category, &added)) {
+        if self.visible_is_empty() {
             self.lib.category = Category::All;
         }
     }

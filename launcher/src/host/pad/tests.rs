@@ -369,6 +369,7 @@ fn add_hid_styled(pads: &Pads, path: &str, vid: u16, pid: u16, style: Style, ser
         bus: 0x03,
         vid,
         pid,
+        name: Arc::from(format!("HID {vid:04x}:{pid:04x}")),
         product: String::new(),
         style,
         kind: DeviceKind::Gamepad,
@@ -901,16 +902,16 @@ fn steam_deck_builtin_gets_seat_zero_and_hands_off_to_steam_virtual_pad() {
 
     // Seat 0 (Player 1, built-in screen) gets the Steam Deck; Seat 1 gets the DualSense
     // (Steam Input virtual pads are skipped during boot pre-seating when physical pads exist).
-    assert!(matches!(pads.seats[0], Some(Seat::Device { ref path, .. }) if path == "dev/event9"));
-    assert!(matches!(pads.seats[1], Some(Seat::Device { ref path, .. }) if path == "dev/event5"));
+    assert!(matches!(pads.seats[0], Some(Seat::Device { ref path, .. }) if path.as_ref() == "dev/event9"));
+    assert!(matches!(pads.seats[1], Some(Seat::Device { ref path, .. }) if path.as_ref() == "dev/event5"));
 
     // DualSense + its Steam Input virtual pad pressing SOUTH together twins vpad_ps to
     // Seat 1 without stealing Seat 0 from the quiet Steam Deck.
     ps.lock().buttons = SOUTH;
     vpad_ps.lock().buttons = SOUTH;
     pads.poll();
-    assert!(matches!(pads.seats[0], Some(Seat::Device { ref path, .. }) if path == "dev/event9"));
-    assert!(matches!(pads.seats[1], Some(Seat::Device { ref path, .. }) if path == "dev/event5"));
+    assert!(matches!(pads.seats[0], Some(Seat::Device { ref path, .. }) if path.as_ref() == "dev/event9"));
+    assert!(matches!(pads.seats[1], Some(Seat::Device { ref path, .. }) if path.as_ref() == "dev/event5"));
     ps.lock().buttons = 0;
     vpad_ps.lock().buttons = 0;
     pads.poll();
@@ -919,8 +920,8 @@ fn steam_deck_builtin_gets_seat_zero_and_hands_off_to_steam_virtual_pad() {
     // it seamlessly takes Seat 0 from 28de:1205 while DualSense keeps Seat 1.
     vpad_deck.lock().buttons = SOUTH;
     pads.poll();
-    assert!(matches!(pads.seats[0], Some(Seat::Device { ref path, .. }) if path == "dev/event12"));
-    assert!(matches!(pads.seats[1], Some(Seat::Device { ref path, .. }) if path == "dev/event5"));
+    assert!(matches!(pads.seats[0], Some(Seat::Device { ref path, .. }) if path.as_ref() == "dev/event12"));
+    assert!(matches!(pads.seats[1], Some(Seat::Device { ref path, .. }) if path.as_ref() == "dev/event5"));
 }
 
 #[test]
@@ -933,13 +934,45 @@ fn steam_deck_only_hands_off_seat_zero_before_taking_empty_seat_one() {
     pads.poll();
 
     // Only the physical Deck is tentatively seated on Seat 0; Seat 1 stays open.
-    assert!(matches!(pads.seats[0], Some(Seat::Device { ref path, .. }) if path == "dev/event9"));
+    assert!(matches!(pads.seats[0], Some(Seat::Device { ref path, .. }) if path.as_ref() == "dev/event9"));
     assert!(pads.seats[1].is_none());
 
     // When Steam Input's virtual pad fires, it replaces the quiet Deck on Seat 0 rather
     // than claiming Seat 1.
     vpad.lock().buttons = SOUTH;
     pads.poll();
-    assert!(matches!(pads.seats[0], Some(Seat::Device { ref path, .. }) if path == "dev/event12"));
+    assert!(matches!(pads.seats[0], Some(Seat::Device { ref path, .. }) if path.as_ref() == "dev/event12"));
     assert!(pads.seats[1].is_none());
+}
+
+#[test]
+fn sync_device_list_skips_idle_and_detects_hotplug_and_activity() {
+    let (_g, mut pads) = fake_session();
+    let mut sig = None;
+    let mut cached = Vec::new();
+    // Initial empty sync sets the signature without reporting a change.
+    assert!(!pads.sync_device_list(&mut sig, &mut cached));
+    assert!(sig.is_some());
+    assert!(cached.is_empty());
+
+    // Plugging in a HID controller triggers a change; repeated idle ticks do not.
+    let (state, alive) = add_hid_styled(&pads, "dev/event20", 0x054c, 0x0ce6, Style::PlayStation, 77);
+    pads.poll();
+    assert!(pads.sync_device_list(&mut sig, &mut cached));
+    assert_eq!(cached.len(), 1);
+    assert!(!cached[0].active);
+    assert!(!pads.sync_device_list(&mut sig, &mut cached));
+
+    // Pressing a button flips `active` and is detected; holding steady does not re-trigger.
+    state.lock().buttons = SOUTH;
+    pads.poll();
+    assert!(pads.sync_device_list(&mut sig, &mut cached));
+    assert!(cached[0].active);
+    assert!(!pads.sync_device_list(&mut sig, &mut cached));
+
+    // Unplugging the controller removes it cleanly and refreshes cached HID metadata.
+    alive.store(false, Ordering::Release);
+    pads.poll();
+    assert!(pads.sync_device_list(&mut sig, &mut cached));
+    assert!(cached.is_empty());
 }

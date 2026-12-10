@@ -346,7 +346,7 @@ impl Pads {
         for l in live {
             match self.known.iter_mut().find(|k| k.id.same(&l.id)) {
                 Some(k) => k.id = l.id.clone(),
-                None => self.known.push(Known { id: l.id.clone(), name: l.name.clone(), style: l.style, used: false, buttons: 0, active_at: 0, twin_of: None, disagrees: 0 }),
+                None => self.known.push(Known { id: l.id.clone(), name: l.name.to_string(), style: l.style, used: false, buttons: 0, active_at: 0, twin_of: None, disagrees: 0 }),
             }
         }
         for s in self.seats.iter_mut().flatten() {
@@ -376,7 +376,7 @@ impl Pads {
                 self.seats[seat_idx] = Some(l.id.clone());
                 self.tentative[seat_idx] = false;
                 self.clear_claim_press(seat_idx);
-                self.newly_seated.push((seat_idx, l.name.clone()));
+                self.newly_seated.push((seat_idx, l.name.to_string()));
             }
         }
         // 2. Unambiguous boot pre-seating once initial device scan finishes:
@@ -421,7 +421,7 @@ impl Pads {
                         self.seats[seat_idx] = Some(l.id.clone());
                         self.tentative[seat_idx] = false;
                         self.clear_claim_press(seat_idx);
-                        self.newly_seated.push((seat_idx, l.name.clone()));
+                        self.newly_seated.push((seat_idx, l.name.to_string()));
                     }
                     self.notes.push(format!("input: pre-seated {count} controller(s) into explicit controller seat(s) at boot"));
                 } else if !unseated.is_empty() && !self.preseat_defer_logged {
@@ -465,7 +465,7 @@ impl Pads {
                         self.tentative[seat_idx] = is_tentative;
                         self.clear_claim_press(seat_idx);
                         if !is_tentative {
-                            self.newly_seated.push((seat_idx, l.name.clone()));
+                            self.newly_seated.push((seat_idx, l.name.to_string()));
                         }
                     }
                     if is_tentative {
@@ -501,7 +501,7 @@ impl Pads {
                 && self.tentative.get(seat_idx) == Some(&true)
             {
                 self.tentative[seat_idx] = false;
-                self.newly_confirmed.push((seat_idx, l.name.clone()));
+                self.newly_confirmed.push((seat_idx, l.name.to_string()));
                 self.notes.push(format!("input: {} confirmed tentative seat {seat_idx} on first input", l.name));
             }
             let k = &mut self.known[i];
@@ -574,7 +574,7 @@ impl Pads {
         }
         self.tentative[k] = false;
         self.claim_press[k] = (l.state.buttons != 0).then(Instant::now);
-        self.newly_seated.push((k, l.name.clone()));
+        self.newly_seated.push((k, l.name.to_string()));
     }
 
     /// Twin `known[i]` (`l`) of controller `of`: it takes `of`'s seat when `of` goes
@@ -659,6 +659,6 @@ pub(super) fn hid_pin_key(h: &Hid, all: &[Hid]) -> u64 {
 /// that's there has the same one (identical pads with one serial number).
 pub(super) fn device_seat(h: &Hid, all: &[Hid]) -> Seat {
     let shared = all.iter().any(|o| !Arc::ptr_eq(&o.alive, &h.alive) && o.alive.load(Ordering::Relaxed) && o.serial_key == h.serial_key);
-    Seat::Device { path: h.path.clone(), serial: if shared { 0 } else { h.serial_key } }
+    Seat::Device { path: Arc::from(h.path.as_str()), serial: if shared { 0 } else { h.serial_key } }
 }
 

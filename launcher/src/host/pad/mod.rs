@@ -295,6 +295,8 @@ pub(crate) struct Hid {
     pub(crate) bus: u16,
     pub(crate) vid: u16,
     pub(crate) pid: u16,
+    /// Preformatted log name (`"HID vvvv:pppp"`) so `Pads::poll` does not format per tick.
+    pub(crate) name: Arc<str>,
     /// Its product name, as the device gives it ("" for none).
     pub(crate) product: String,
     pub(crate) style: Style,
@@ -434,7 +436,7 @@ fn wake(_t: &JoinHandle<()>) {}
 enum Seat {
     XInput(u32),
     Wgi(u64),
-    Device { path: String, serial: u64 },
+    Device { path: Arc<str>, serial: u64 },
 }
 
 impl Seat {
@@ -520,7 +522,7 @@ struct IgHid {
 struct Live {
     id: Seat,
     pin: DevicePin,
-    name: String,
+    name: Arc<str>,
     style: Style,
     kind: DeviceKind,
     state: State,
@@ -641,6 +643,16 @@ pub struct Pads {
     /// What the last poll decided about seats besides that, for the game's log: a
     /// controller taken for another one seen twice, a seat handed on.
     pub notes: Vec<String>,
+    /// Reusable scratch buffer for `poll()` so hot-path polling allocates nothing.
+    live_buf: Vec<Live>,
+    /// Preformatted XInput slot names (`"XInput slot 0"`..`"XInput slot 3"`).
+    x_names: [Arc<str>; 4],
+    /// Cached `(Seat, pin_key)` per alive `Hid`, refreshed only when the `Hid` list changes.
+    hid_meta_sig: u64,
+    hid_meta: Vec<(Seat, u64)>,
+    /// Reusable snapshot buffer for `correlate_xinput_hid()` on Windows.
+    #[cfg(windows)]
+    ig_snap: Vec<(u16, u16, Option<u8>, u64, State)>,
 }
 
 impl Pads {
@@ -711,6 +723,17 @@ impl Pads {
             newly_seated: Vec::new(),
             newly_confirmed: Vec::new(),
             notes: Vec::new(),
+            live_buf: Vec::new(),
+            x_names: [
+                Arc::from("XInput slot 0"),
+                Arc::from("XInput slot 1"),
+                Arc::from("XInput slot 2"),
+                Arc::from("XInput slot 3"),
+            ],
+            hid_meta_sig: 0,
+            hid_meta: Vec::new(),
+            #[cfg(windows)]
+            ig_snap: Vec::new(),
         }
     }
 

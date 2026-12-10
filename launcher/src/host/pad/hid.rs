@@ -547,7 +547,8 @@ pub(super) fn open_hid(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>, path
         clutch: value_range(pre, 0x02, 0xC6),
     };
     let kind = classify_kind(caps.UsagePage, caps.Usage, &product, ranges.steering.is_some(), ranges.throttle.is_some());
-    let entry = Hid { path, vid: attr.VendorID, pid: attr.ProductID, product, style: style_of(attr.VendorID), kind, state: state.clone(), alive: alive.clone(), home: true, stick: 0, serial_key, inst_key };
+    let name: Arc<str> = Arc::from(format!("HID {:04x}:{:04x}", attr.VendorID, attr.ProductID));
+    let entry = Hid { path, vid: attr.VendorID, pid: attr.ProductID, name, product, style: style_of(attr.VendorID), kind, state: state.clone(), alive: alive.clone(), home: true, stick: 0, serial_key, inst_key };
     let (vid, pid, len) = (attr.VendorID, attr.ProductID, caps.InputReportByteLength as usize);
     let (h, pre) = (h as usize, pre);
     let stop = threads.clone();
