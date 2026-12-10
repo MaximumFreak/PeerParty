@@ -36,6 +36,7 @@ source.added = 已添加
 
 filter.all = 全部
 filter.recent = 最近
+filter.multiplayer = 多人联机
 filter.hidden = 已隐藏
 
 hint.play = 开始游戏
@@ -68,6 +69,8 @@ library.empty = 这里还没有游戏
 library.empty_sub = 添加游戏程序，或包含游戏的文件夹。
 
 game.close = 关闭（Esc）
+game.compat_sdks = 已检测到：{sdks}
+game.compat_anticheat = 检测到反作弊 ({file}) — PeerParty 不支持
 game.play = 开始游戏
 game.play_two = 在这台电脑上双人游戏
 game.play_another = 再启动一个实例
@@ -955,6 +958,7 @@ shell.win_minimize = 最小化
 shell.win_restore = 还原
 shell.zoom = 全屏
 library.live = 运行中
+library.anticheat = 反作弊
 shell.key_click = 点击
 shell.now = 当前
 shell.copy_telemetry = CPU {cpu}% · {threads} 线程 · {ram} MiB 内存 · M{mon}

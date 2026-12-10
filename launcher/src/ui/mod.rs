@@ -19,6 +19,7 @@
 //! started runs with the window behind, the process drops to background priority.
 
 pub mod fx;
+mod compat;
 mod game;
 pub mod icons;
 pub(crate) mod input_stage;
@@ -50,7 +51,7 @@ mod app_embedded;
 #[cfg(test)]
 mod tests;
 
-use app_actions::{brand_mark, file_uri, icon_worker, source_name, start_scan};
+use app_actions::{brand_mark, compat_worker, file_uri, icon_worker, source_name, start_scan};
 use app_chrome::{first_focus, hover_in};
 
 use std::collections::{HashMap, HashSet};
@@ -338,6 +339,7 @@ impl View {
 enum Category {
     All,
     Recent,
+    Multiplayer,
     Source(Source),
     Hidden,
 }
@@ -445,6 +447,19 @@ struct IconDone {
     glow: Option<Color32>,
 }
 
+/// Static compatibility scan request for one game, off the UI thread.
+pub(super) struct CompatJob {
+    pub(super) key: String,
+    pub(super) exe: PathBuf,
+    pub(super) dir: PathBuf,
+}
+
+pub(super) struct CompatDone {
+    pub(super) key: String,
+    pub(super) exe: PathBuf,
+    pub(super) info: compat::CompatInfo,
+}
+
 /// Scanned games, recent history, filter, search, and selection state.
 struct LibraryState {
     scanned: Vec<Game>,
@@ -485,6 +500,12 @@ struct LibraryState {
     /// Non-tool `.exe` files in a scanned game's root folder (its key, `mainexe::root_programs`),
     /// cached while its panel is open so a subfolder pick can offer a subtle root-folder hint.
     root_exes: Option<(String, Vec<PathBuf>)>,
+    /// Static SDK & anti-cheat scan results keyed by `store::key_of(&g.exe)`.
+    compat: HashMap<String, compat::CompatInfo>,
+    /// Game keys already queued for static compatibility inspection.
+    compat_queued: HashSet<String>,
+    compat_tx: Option<Sender<CompatJob>>,
+    compat_rx: Receiver<CompatDone>,
 }
 
 impl LibraryState {
@@ -497,6 +518,13 @@ impl LibraryState {
         if scan {
             start_scan(ctx, folders, found_tx);
         }
+        let (compat_tx, compat_rx) = if scan {
+            let (tx, rx) = compat_worker(ctx.clone());
+            (Some(tx), rx)
+        } else {
+            let (_tx, rx) = channel();
+            (None, rx)
+        };
         let mut lib = LibraryState {
             scanned: Vec::new(),
             rescanned: None,
@@ -520,6 +548,10 @@ impl LibraryState {
             details_rect: None,
             programs: None,
             root_exes: None,
+            compat: HashMap::new(),
+            compat_queued: HashSet::new(),
+            compat_tx,
+            compat_rx,
         };
         lib.reload_recent();
         if !lib.recent.is_empty() {
@@ -581,6 +613,15 @@ impl LibraryState {
         }
         self.recent = recent;
         self.entries = out;
+        if let Some(tx) = &self.compat_tx {
+            for g in &self.entries {
+                let key = store::key_of(&g.exe);
+                if self.compat_queued.insert(key.clone()) {
+                    let exe = settings.options(&key).exe.unwrap_or_else(|| g.exe.clone());
+                    let _ = tx.send(CompatJob { key, exe, dir: g.dir.clone() });
+                }
+            }
+        }
     }
 
     fn rescan(&mut self, ctx: &egui::Context, settings: &Settings) {
@@ -589,6 +630,12 @@ impl LibraryState {
         self.rescanned = Some(Vec::new());
         self.scanning = true;
         self.root_exes = None;
+        self.compat_queued.clear();
+        if self.compat_tx.is_none() {
+            let (ctx_tx, ctx_rx) = compat_worker(ctx.clone());
+            self.compat_tx = Some(ctx_tx);
+            self.compat_rx = ctx_rx;
+        }
         start_scan(ctx, settings.folders.clone(), tx);
         self.reload_recent();
         self.rebuild(settings);
@@ -598,6 +645,14 @@ impl LibraryState {
     fn poll_scan(&mut self, settings: &Settings) -> bool {
         let mut changed = false;
         let mut done = false;
+        while let Ok(c) = self.compat_rx.try_recv() {
+            let matches_current = self.entries.iter().find(|g| store::key_of(&g.exe) == c.key).is_some_and(|g| {
+                settings.options(&c.key).exe.as_deref().unwrap_or(&g.exe) == c.exe.as_path()
+            });
+            if matches_current {
+                self.compat.insert(c.key, c.info);
+            }
+        }
         while let Ok(f) = self.found_rx.try_recv() {
             match f {
                 Found::Game(g) => match self.rescanned.as_mut() {
@@ -619,6 +674,10 @@ impl LibraryState {
         }
         if changed {
             self.rebuild(settings);
+        }
+        if done {
+            let live: HashSet<String> = self.entries.iter().map(|g| store::key_of(&g.exe)).collect();
+            self.compat.retain(|k, _| live.contains(k));
         }
         done
     }

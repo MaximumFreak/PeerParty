@@ -69,6 +69,15 @@ impl App {
                 }
                 ui.add_space(18.0);
                 ui.add(egui::Label::new(egui::RichText::new(&g.name).font(theme::strong(23.0)).color(TEXT)).wrap());
+                if let Some(compat) = self.lib.compat.get(&key) {
+                    if let Some(ac) = &compat.anticheat {
+                        ui.add_space(6.0);
+                        widgets::note(ui, Icon::Shield, theme::WARN, &t!("game.compat_anticheat", file = ac));
+                    } else if !compat.sdks.is_empty() {
+                        ui.add_space(4.0);
+                        ui.add(egui::Label::new(egui::RichText::new(t!("game.compat_sdks", sdks = compat.sdk_summary())).size(12.0).color(TEXT3)).wrap());
+                    }
+                }
                 let running = self.sessions.running(&key);
                 ui.add_space(12.0);
                 let net_focus = ui.push_id("game-net", |ui| network_switch(ui, &mut o)).inner;
@@ -182,12 +191,18 @@ impl App {
             self.lib.selected = None;
         }
         if o != before {
+            let exe_changed = o.exe != before.exe;
             if o == GameOptions::default() {
                 self.settings.games.remove(&key);
             } else {
                 self.settings.games.insert(key.clone(), o);
             }
             self.save_settings();
+            if exe_changed {
+                self.lib.compat.remove(&key);
+                self.lib.compat_queued.remove(&key);
+                self.rebuild();
+            }
         }
         self.apply(actions);
     }
