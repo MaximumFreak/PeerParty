@@ -35,7 +35,7 @@ mod wire;
 
 pub use hex::{hex, unhex};
 pub use id::{Identity, PeerId, take_slot_from, want_name, want_slot};
-pub use lan::{ChanInfo, ChannelKind, CloseReason, Event, JoinCheck, Lan, LobbyError, MemberStatus, Options, PUBLIC_VALUE_BYTES, PUBLIC_VALUE_BYTES_LONG, Packet, SendResult, Trust, allow_longer_public_values, choose_internet, internet_wanted};
+pub use lan::{ChanInfo, ChanState, ChannelKind, CloseReason, Event, JoinCheck, Lan, LobbyError, MemberStatus, Options, PUBLIC_VALUE_BYTES, PUBLIC_VALUE_BYTES_LONG, Packet, SendResult, Trust, allow_longer_public_values, choose_internet, internet_wanted};
 #[cfg(any(test, feature = "test-util"))]
 pub use lan::{TestIntervals, TestTiming};
 pub use lobby::{

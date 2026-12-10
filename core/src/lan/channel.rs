@@ -70,7 +70,7 @@ pub(super) const PUBLIC_INBOX_BYTES: usize = 8 << 20;
 pub(super) const DELAYED_MAX_PACKETS: usize = 4096;
 pub(super) const DELAYED_MAX_BYTES: usize = 16 << 20;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum ChanState {
+pub enum ChanState {
     /// We asked; waiting for the peer.
     Pending,
     /// The peer asked; waiting for the game.
@@ -480,9 +480,7 @@ impl Lan {
         let s = self.inner.state.lock();
         let c = s.chans.get(by(&(peer, socket)))?;
         Some(ChanInfo {
-            open: c.state == ChanState::Open,
-            connecting: c.state == ChanState::Pending,
-            requested: c.state == ChanState::Requested,
+            state: c.state,
             held_packets: c.delayed.len(),
             held_bytes: c.delayed_bytes,
         })

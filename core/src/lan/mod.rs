@@ -28,6 +28,7 @@ mod relay;
 mod tests;
 
 use channel::*;
+pub use channel::ChanState;
 pub use lobby::JoinCheck;
 use lobby::*;
 pub use policy::{ChannelKind, PUBLIC_VALUE_BYTES, PUBLIC_VALUE_BYTES_LONG, Trust, allow_longer_public_values};
@@ -184,12 +185,7 @@ pub enum SendResult {
 /// Where a channel with a peer stands, for SDKs that report a session's state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChanInfo {
-    /// Both sides agreed.
-    pub open: bool,
-    /// We asked and the peer hasn't answered yet.
-    pub connecting: bool,
-    /// The peer asked and we haven't accepted yet.
-    pub requested: bool,
+    pub state: ChanState,
     /// Packets held until it opens, and their bytes.
     pub held_packets: usize,
     pub held_bytes: usize,
