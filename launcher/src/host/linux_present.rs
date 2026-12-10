@@ -2,7 +2,7 @@
 //! X11/Gamescope compositor backends (`wayland.rs` and `x11/event_loop.rs`).
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use peerparty_protocol::frame_ring::{FLAG_COMPOSITOR_LIVE, FLAG_HIDDEN};
@@ -184,21 +184,72 @@ pub(super) fn build_blit_panes(
     }
 }
 
-/// Returns `Some(sleep_duration)` when software VSync/MAILBOX pacing requires waiting
-/// before acquiring the next swapchain image.
-pub(super) fn pace_wait(
+const PACE_FINAL_WINDOW: Duration = Duration::from_millis(2);
+const PACE_SPIN_TAIL: Duration = Duration::from_micros(450);
+const PACE_MAX_POLL: Duration = Duration::from_millis(4);
+
+/// Action for software VSync/MAILBOX pacing before acquiring the next swapchain image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PaceAction {
+    /// Deadline reached (or software pacing inactive): acquire and present immediately.
+    PresentNow,
+    /// More than `PACE_FINAL_WINDOW` remains: poll display/wake fds for up to `ms` so
+    /// input, resize, and incoming frames stay responsive, then re-enter the loop.
+    PollMs(i32),
+    /// Within the final sub-2 ms window before `deadline`: sleep out the coarse portion,
+    /// spin the final `PACE_SPIN_TAIL` microseconds, re-poll sources, and present on time.
+    FinishAt(Instant),
+}
+
+pub(super) fn pace_action_at(
     is_mailbox: bool,
     cur_sync: u8,
     refresh_hz: u32,
     last_present: Option<Instant>,
-) -> Option<Duration> {
-    let min_gap = vsync_divisor_interval_for(cur_sync, refresh_hz, is_mailbox)?;
-    let prev = last_present?;
-    let elapsed = prev.elapsed();
-    if elapsed < min_gap {
-        Some(min_gap.saturating_sub(elapsed).min(Duration::from_millis(2)))
-    } else {
-        None
+    now: Instant,
+) -> PaceAction {
+    let Some(min_gap) = vsync_divisor_interval_for(cur_sync, refresh_hz, is_mailbox) else {
+        return PaceAction::PresentNow;
+    };
+    let Some(prev) = last_present else {
+        return PaceAction::PresentNow;
+    };
+    let deadline = prev + min_gap;
+    let Some(rem) = deadline.checked_duration_since(now) else {
+        return PaceAction::PresentNow;
+    };
+    if rem.is_zero() {
+        return PaceAction::PresentNow;
+    }
+    if rem <= PACE_FINAL_WINDOW {
+        return PaceAction::FinishAt(deadline);
+    }
+    let poll_dur = rem.saturating_sub(Duration::from_millis(1)).min(PACE_MAX_POLL);
+    PaceAction::PollMs(poll_dur.as_millis().clamp(1, i32::MAX as u128) as i32)
+}
+
+pub(super) fn pace_action(
+    is_mailbox: bool,
+    cur_sync: u8,
+    refresh_hz: u32,
+    last_present: Option<Instant>,
+) -> PaceAction {
+    pace_action_at(is_mailbox, cur_sync, refresh_hz, last_present, Instant::now())
+}
+
+/// Finishes the final sub-2 ms pacing window accurately: sleeps until `PACE_SPIN_TAIL`
+/// before `deadline`, then briefly spins so OS timer slack cannot overshoot the refresh.
+pub(super) fn finish_pace_deadline(deadline: Instant, quit: &AtomicBool) {
+    if let Some(rem) = deadline.checked_duration_since(Instant::now())
+        && rem > PACE_SPIN_TAIL
+    {
+        std::thread::sleep(rem - PACE_SPIN_TAIL);
+    }
+    while Instant::now() < deadline {
+        if quit.load(Ordering::Acquire) {
+            break;
+        }
+        std::hint::spin_loop();
     }
 }
 
@@ -313,5 +364,31 @@ mod tests {
         assert_eq!(next_present_timestamp(true, 2, 60, Some(base), stalled), stalled);
         // Non-mailbox always records `now`.
         assert_eq!(next_present_timestamp(false, 2, 60, Some(base), slightly_late), slightly_late);
+    }
+
+    #[test]
+    fn pace_action_splits_coarse_poll_and_sub_2ms_deadline_tail() {
+        let base = Instant::now();
+        let gap = vsync_divisor_interval_for(2, 60, true).unwrap();
+        let deadline = base + gap;
+
+        // Well before deadline: poll event fds up to 4 ms.
+        assert_eq!(pace_action_at(true, 2, 60, Some(base), base + Duration::from_millis(4)), PaceAction::PollMs(4));
+        // Just over the 2 ms window (e.g. 2.5 ms left): poll 1 ms so we land inside the tail.
+        assert_eq!(
+            pace_action_at(true, 2, 60, Some(base), deadline - Duration::from_micros(2500)),
+            PaceAction::PollMs(1)
+        );
+        // Inside the final 2 ms window: finish directly on exact deadline.
+        assert_eq!(
+            pace_action_at(true, 2, 60, Some(base), deadline - Duration::from_micros(1500)),
+            PaceAction::FinishAt(deadline)
+        );
+        // At or past deadline: present immediately.
+        assert_eq!(pace_action_at(true, 2, 60, Some(base), deadline), PaceAction::PresentNow);
+        assert_eq!(pace_action_at(true, 2, 60, Some(base), deadline + Duration::from_millis(1)), PaceAction::PresentNow);
+        // Full-rate and unsynced modes never software-pace.
+        assert_eq!(pace_action_at(true, 1, 60, Some(base), base), PaceAction::PresentNow);
+        assert_eq!(pace_action_at(true, 0, 60, Some(base), base), PaceAction::PresentNow);
     }
 }

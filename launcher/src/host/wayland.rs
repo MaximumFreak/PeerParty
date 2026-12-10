@@ -1151,10 +1151,39 @@ mod imp {
             }
             let is_mailbox = linux_present::swap_is_mailbox(swap.as_ref());
             let refresh_hz = shared.refresh_hz.load(Ordering::Acquire);
-            if let Some(wait) = linux_present::pace_wait(is_mailbox, cur_sync, refresh_hz, last_present) {
-                dirty = true;
-                std::thread::sleep(wait);
-                continue;
+            match linux_present::pace_action(is_mailbox, cur_sync, refresh_hz, last_present) {
+                linux_present::PaceAction::PresentNow => {}
+                linux_present::PaceAction::PollMs(timeout_ms) => {
+                    dirty = true;
+                    if let Some(guard) = queue.prepare_read() {
+                        let wl_fd = guard.connection_fd().as_raw_fd();
+                        let mut pfds = [libc::pollfd { fd: wl_fd, events: libc::POLLIN, revents: 0 }, libc::pollfd { fd: -1, events: libc::POLLIN, revents: 0 }];
+                        let mut nfds = 1usize;
+                        if let Some(w) = &shared.wake {
+                            pfds[1].fd = w.read_fd;
+                            nfds = 2;
+                        }
+                        let rc = unsafe { libc::poll(pfds.as_mut_ptr(), nfds as libc::nfds_t, timeout_ms) };
+                        if rc > 0 && (pfds[0].revents & libc::POLLIN != 0) {
+                            let _ = guard.read();
+                        } else {
+                            drop(guard);
+                        }
+                    } else {
+                        std::thread::sleep(Duration::from_millis(timeout_ms as u64));
+                    }
+                    continue;
+                }
+                linux_present::PaceAction::FinishAt(deadline) => {
+                    linux_present::finish_pace_deadline(deadline, &shared.quit);
+                    if shared.quit.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let (late_fresh, _) = linux_present::poll_sources(shared, &wants, &mut takes, &mut dmabuf_seqs, &mut live_buf);
+                    if late_fresh {
+                        last_frame_at = Instant::now();
+                    }
+                }
             }
             if fresh {
                 last_frame_at = Instant::now();

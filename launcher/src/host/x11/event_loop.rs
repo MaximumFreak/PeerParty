@@ -681,10 +681,37 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
         }
         let is_mailbox = linux_present::swap_is_mailbox(swap.as_ref());
         let refresh_hz = shared.refresh_hz.load(Ordering::Acquire);
-        if let Some(wait) = linux_present::pace_wait(is_mailbox, cur_sync, refresh_hz, last_present) {
-            dirty = true;
-            std::thread::sleep(wait);
-            continue;
+        match linux_present::pace_action(is_mailbox, cur_sync, refresh_hz, last_present) {
+            linux_present::PaceAction::PresentNow => {}
+            linux_present::PaceAction::PollMs(timeout_ms) => {
+                dirty = true;
+                let mut pfds = [libc::pollfd { fd: -1, events: libc::POLLIN, revents: 0 }; 2];
+                let mut nfds = 0usize;
+                if x11_fd >= 0 {
+                    pfds[nfds].fd = x11_fd;
+                    nfds += 1;
+                }
+                if let Some(w) = &shared.wake {
+                    pfds[nfds].fd = w.read_fd;
+                    nfds += 1;
+                }
+                if nfds > 0 {
+                    unsafe { libc::poll(pfds.as_mut_ptr(), nfds as libc::nfds_t, timeout_ms) };
+                } else {
+                    std::thread::sleep(Duration::from_millis(timeout_ms as u64));
+                }
+                continue;
+            }
+            linux_present::PaceAction::FinishAt(deadline) => {
+                linux_present::finish_pace_deadline(deadline, &shared.quit);
+                if shared.quit.load(Ordering::Acquire) {
+                    break;
+                }
+                let (late_fresh, _) = linux_present::poll_sources(shared, &wants, &mut takes, &mut dmabuf_seqs, &mut live_buf);
+                if late_fresh {
+                    last_frame_at = Instant::now();
+                }
+            }
         }
         if fresh {
             last_frame_at = Instant::now();
