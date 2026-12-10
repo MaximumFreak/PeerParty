@@ -532,7 +532,7 @@ fn a_sessions_players_are_all_running() {
     let ctx = egui::Context::default();
     let mut app = App::with(ctx, Settings { onboarded: true, ..Settings::default() }, false);
     let at = Instant::now();
-    app.sessions.sessions.push(Session { id: 3, key: "k".into(), name: "x".into(), player: 1, split_players: 3, started: at, stderr: Arc::default(), pid: 0 });
+    app.sessions.sessions.push(Session { id: 3, key: "k".into(), name: "x".into(), player: 1, split_players: 3, started: at, started_wall: SystemTime::now(), user_closed: false, stderr: Arc::default(), pid: 0 });
     assert_eq!(app.sessions.running("k"), vec![1, 2, 3]);
 }
 
@@ -609,7 +609,7 @@ fn window_renders() {
             let key = store::key_of(&a.lib.entries[3].exe);
             a.settings.games.remove(&key);
             let name = a.lib.entries[3].name.clone();
-            a.sessions.sessions.push(Session { id: 9_999, key: key.clone(), name: name.clone(), player: 1, split_players: 0, started: Instant::now(), stderr: Arc::default(), pid: 0 });
+            a.sessions.sessions.push(Session { id: 9_999, key: key.clone(), name: name.clone(), player: 1, split_players: 0, started: Instant::now(), started_wall: SystemTime::now(), user_closed: false, stderr: Arc::default(), pid: 0 });
             a.sessions.pending.push(PendingStart { at: Instant::now() + Duration::from_secs(9), key, name, args: vec![], player: 2 });
         }),
         ("game-another", &|a: &mut App| {
@@ -1130,6 +1130,8 @@ fn confirm_close_tracks_button_and_renders_hold_overlay() {
         player: 1,
         split_players: 2,
         started: Instant::now(),
+        started_wall: SystemTime::now(),
+        user_closed: false,
         stderr: Arc::default(),
         pid: 0,
     });

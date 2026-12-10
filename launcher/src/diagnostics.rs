@@ -129,7 +129,7 @@ pub fn find_run_logs(log_dir: &Path, exe: &Path, started_wall: SystemTime) -> Ve
         }
         all_recent.push((path, lower, mtime));
     }
-    all_recent.sort_by(|a, b| b.2.cmp(&a.2));
+    all_recent.sort_by_key(|a| std::cmp::Reverse(a.2));
 
     let mut matched: Vec<PathBuf> = all_recent
         .iter()
