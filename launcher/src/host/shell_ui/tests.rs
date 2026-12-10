@@ -269,7 +269,7 @@
         assert!(shell.is_visible());
         assert_eq!(shell.tab, ShellTab::Players);
         assert_eq!(shell.stage_t, 1.0);
-        assert!(shell.auto_zoom_pending);
+        assert!(shell.is_auto_zoom_pending());
         assert!(shell.is_animating());
 
         let info = StudioInfo {
@@ -294,7 +294,7 @@
         // Switching away from Session cancels auto-zoom so user stays in the shell uninterrupted.
         shell.tab = ShellTab::Layout;
         let (_, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, StudioPad::default(), &info, &view, &perf, true, 0, true);
-        assert!(!shell.auto_zoom_pending);
+        assert!(!shell.is_auto_zoom_pending());
         if let Some((_, mut td)) = layer {
             td.clear();
         }
@@ -330,7 +330,7 @@
         let (acts, layer, _) = shell.tick((1920, 1080), 1.0, 1.0, 1.0, b_pad, &info, &view, &perf, true, 0, false);
         assert!(acts.is_empty());
         assert!(shell.is_visible());
-        assert!(shell.opening);
+        assert!(shell.is_opening());
         if let Some((_, mut td)) = layer {
             td.clear();
         }
@@ -594,7 +594,7 @@
             td.clear();
         }
         assert!(acts.is_empty());
-        assert!(shell.opening, "B while targeting must cancel targeting, not close shell");
+        assert!(shell.is_opening(), "B while targeting must cancel targeting, not close shell");
         assert!(shell.pad_target_pane.is_none());
         assert!(shell.selected_device.is_none());
 
@@ -957,7 +957,7 @@
         if let Some((_, mut td)) = layer {
             td.clear();
         }
-        assert!(shell.is_visible() && shell.opening);
+        assert!(shell.is_visible() && shell.is_opening());
 
         // Esc pressed on unblocked Monitor 0 sets KEYS_DOWN[0x1B] but must not dismiss Monitor 1's ShellUi.
         assert!(!input::push_key_on(0, 0x1B, true));
@@ -968,7 +968,7 @@
             td.clear();
         }
         assert!(actions.is_empty(), "Monitor 0 Esc must not close Monitor 1 ShellUi (got {} actions)", actions.len());
-        assert!(shell.is_visible() && shell.opening);
+        assert!(shell.is_visible() && shell.is_opening());
         assert!(!input::push_key_on(0, 0x1B, false));
 
         // Esc pressed on captured Monitor 1 enters QUEUE and dismisses ShellUi.
@@ -978,7 +978,7 @@
             td.clear();
         }
         assert!(actions.iter().any(|a| matches!(a, ShellAction::Resume)), "Monitor 1 Esc must dismiss ShellUi (got {} actions)", actions.len());
-        assert!(!shell.opening);
+        assert!(!shell.is_opening());
     }
 
     #[cfg(unix)]
@@ -1156,7 +1156,7 @@
             td.clear();
         }
         assert!(!shell.perf_notices_open, "B should collapse the notices drawer first");
-        assert!(shell.opening, "B collapsing notices must not close the shell");
+        assert!(shell.is_opening(), "B collapsing notices must not close the shell");
     }
 
     #[test]
@@ -1599,5 +1599,5 @@
         let (actions, layer, _) = shell.tick((1280, 800), 1.0, 1.0, t, south, &info, &view, &perf, true, 0, true);
         if let Some((_, mut td)) = layer { td.clear(); }
         assert!(actions.iter().any(|a| matches!(a, ShellAction::Resume)), "Confirming focused stage pane should enter the session");
-        assert!(!shell.opening, "Shell should begin closing when entering from focused stage pane");
+        assert!(!shell.is_opening(), "Shell should begin closing when entering from focused stage pane");
     }

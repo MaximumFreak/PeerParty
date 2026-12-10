@@ -5,7 +5,7 @@ use eframe::egui::{self, Key, Modifiers, OutputCommand, Pos2, Rect, pos2, vec2};
 use super::chrome::draw_gpu_cursor;
 use super::geometry::{vk_to_key, vk_to_text};
 use super::inputs::{owner_of_device, step_target_pane};
-use super::{AUTO_ZOOM_READY_HOLD_SECS, ShellAction, ShellSessionView, ShellTab, ShellUi};
+use super::{AUTO_ZOOM_READY_HOLD_SECS, ShellAction, ShellPhase, ShellSessionView, ShellTab, ShellUi};
 use crate::host::desktop;
 use crate::host::gpu_egui;
 use crate::host::layout_studio::{StudioAction, StudioInfo, StudioPad};
@@ -71,10 +71,10 @@ impl ShellUi {
         };
         let esc_now = if accept_input { input::global_esc_down() } else { false };
         let wakeup_due = self.next_wakeup().is_some_and(|at| Instant::now() >= at);
-        let pad_scrolling = accept_input && self.opening && self.tab != ShellTab::Layout && pad.ry.abs() > 0.25;
+        let pad_scrolling = accept_input && self.is_opening() && self.tab != ShellTab::Layout && pad.ry.abs() > 0.25;
         let stick_active = (accept_input && self.tab == ShellTab::Layout && (pad.rx.abs() > 0.15 || pad.ry.abs() > 0.15)) || pad_scrolling;
         let close_holding = accept_input
-            && self.opening
+            && self.is_opening()
             && self.tab == ShellTab::Players
             && self.confirm_close
             && self.last_nav_was_pad
@@ -161,7 +161,7 @@ impl ShellUi {
         let pressed_pad = if accept_input { pad.buttons & !self.pad_prev } else { 0 };
         self.pad_prev = pad.buttons;
         let held_dirs = if accept_input { pad.buttons & dir_mask } else { 0 };
-        let repeat_pad = if accept_input && self.opening && self.tab != ShellTab::Layout {
+        let repeat_pad = if accept_input && self.is_opening() && self.tab != ShellTab::Layout {
             self.pad_repeat.step(held_dirs, Instant::now())
         } else {
             self.pad_repeat.reset();
@@ -179,7 +179,7 @@ impl ShellUi {
         if let Some(app) = self.app.as_mut() {
             app.set_embedded_pad_scroll(self.pad_scroll_y);
         }
-        if accept_input && self.opening {
+        if accept_input && self.is_opening() {
             let layout_pad_active = self.tab == ShellTab::Layout && (pad.lt || pad.rt || stick_active);
             if nav_fire != 0 || layout_pad_active || can_pad_scroll {
                 widgets::set_nav_mode(true);
@@ -652,32 +652,29 @@ impl ShellUi {
 
         // Auto-zoom from the framed Players launch view into fullscreen gameplay once the
         // live game copies are rendering (cancelled immediately if the user switches tabs).
-        if self.auto_zoom_pending && self.opening {
-            if self.tab != ShellTab::Players {
-                self.auto_zoom_pending = false;
-                self.ready_since = None;
-            } else {
-                let target = view.total_players.max(view.player_count).max(1);
-                let gone = perf.copies.iter().filter(|c| c.gone).count();
-                let effective_target = target.saturating_sub(gone).max(1);
-                let live = perf.copies.iter().filter(|c| !c.gone && c.fps >= 0.5).count();
-                let elapsed = self.launch_started.map_or(Duration::ZERO, |t| t.elapsed());
-                let all_live = live >= effective_target;
-                let partial_wait = if effective_target >= 2 { Duration::from_secs(18) } else { Duration::from_secs(5) };
-                let total_wait = if effective_target >= 2 { Duration::from_secs(24) } else { Duration::from_secs(12) };
-                let fallback_ready = (live >= 1 && elapsed >= partial_wait) || elapsed >= total_wait;
-                if all_live || fallback_ready {
-                    let since = *self.ready_since.get_or_insert_with(Instant::now);
-                    if since.elapsed() >= Duration::from_secs_f32(AUTO_ZOOM_READY_HOLD_SECS) {
-                        close_reason.get_or_insert("launch ready auto-zoom");
-                    }
-                } else {
-                    self.ready_since = None;
+        if self.tab != ShellTab::Players {
+            self.phase.cancel_auto_zoom();
+        } else if let ShellPhase::AutoZoom { launch_started, ready_since, .. } = &mut self.phase {
+            let target = view.total_players.max(view.player_count).max(1);
+            let gone = perf.copies.iter().filter(|c| c.gone).count();
+            let effective_target = target.saturating_sub(gone).max(1);
+            let live = perf.copies.iter().filter(|c| !c.gone && c.fps >= 0.5).count();
+            let elapsed = launch_started.elapsed();
+            let all_live = live >= effective_target;
+            let partial_wait = if effective_target >= 2 { Duration::from_secs(18) } else { Duration::from_secs(5) };
+            let total_wait = if effective_target >= 2 { Duration::from_secs(24) } else { Duration::from_secs(12) };
+            let fallback_ready = (live >= 1 && elapsed >= partial_wait) || elapsed >= total_wait;
+            if all_live || fallback_ready {
+                let since = *ready_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= Duration::from_secs_f32(AUTO_ZOOM_READY_HOLD_SECS) {
+                    close_reason.get_or_insert("launch ready auto-zoom");
                 }
+            } else {
+                *ready_since = None;
             }
         }
 
-        if let Some(why) = close_reason && self.opening && !view.closing {
+        if let Some(why) = close_reason && self.is_opening() && !view.closing {
             crate::launch::shell_note(&format!("shell_ui: begin_close triggered by {why}"));
             actions.extend(self.begin_close(studio_info));
         }
@@ -692,7 +689,7 @@ impl ShellUi {
         raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
 
         let cursor = self.cursor;
-        let show_cursor = accept_input && self.pointer_visible && self.opening;
+        let show_cursor = accept_input && self.pointer_visible && self.is_opening();
         let pointer_down = accept_input && self.pointer_down;
         let alt_down = accept_input && self.alt_down;
         let mut studio_actions = Vec::new();
@@ -732,7 +729,7 @@ impl ShellUi {
         {
             self.emit_haptic(pad::Haptic::Tick, &mut actions);
         }
-        if !accept_input || !self.opening {
+        if !accept_input || !self.is_opening() {
             self.close_hold.reset();
         }
 
@@ -774,7 +771,7 @@ impl ShellUi {
             actions.push(ShellAction::SwitchStageMonitor(mon));
             self.show_toast(t!("shell.toast_monitor", n = mon + 1), ACCENT_HI);
         }
-        if ask_close_shell && self.opening && !view.closing {
+        if ask_close_shell && self.is_opening() && !view.closing {
             crate::launch::shell_note("shell_ui: begin_close triggered by UI Resume / stage click");
             actions.extend(self.begin_close(studio_info));
         }
@@ -787,7 +784,7 @@ impl ShellUi {
         let egui_animating = repaint_delay.is_some_and(|d| d < Duration::from_secs(1));
         self.egui_fast_anim = repaint_delay.is_some_and(|d| d <= Duration::from_millis(16));
         let wakeup_due = self.next_wakeup.is_some_and(|at| self.last_frame >= at);
-        self.dirty = self.is_animating() || egui_animating || wakeup_due || (self.opening && (held_dirs != 0 || stick_active || close_holding));
+        self.dirty = self.is_animating() || egui_animating || wakeup_due || (self.is_opening() && (held_dirs != 0 || stick_active || close_holding));
         self.has_rendered_frame = true;
         self.last_tab = self.tab;
         self.last_stage_px = stage_px;
