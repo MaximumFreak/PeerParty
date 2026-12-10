@@ -406,7 +406,7 @@ fn pump(this: Weak<Inner>, key: EndKey, addr: SocketAddr, tcp: TcpStream, rx: Re
                 // Woken when the far end's answer keys the connection or the engine ticks
                 // (`Inner::wake`); the player in between's queue draining says nothing, so
                 // that is looked at again after WAIT_AT_MOST.
-                Out::Wait => s = inner.wake.wait_timeout(s, WAIT_AT_MOST).0,
+                Out::Wait => s = s.wait_timeout(&inner.wake, WAIT_AT_MOST),
                 Out::Closed => break 'read,
             }
         }

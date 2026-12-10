@@ -430,7 +430,7 @@ struct Inner {
     slot: u32,
     server: bool,
     game: String,
-    state: Mutex<State>,
+    state: crate::sync::traced::Mutex<State>,
     /// Signalled (with `state`) when something a thread waiting on the state may want
     /// came: a relayed connection keyed, the engine's tick (`relay::pump`).
     wake: Condvar,
@@ -627,7 +627,7 @@ impl Inner {
     /// on both sides and nothing missing that isn't kept (`link::can_resume`), decided
     /// alike on both sides from what each said. If so, each sends again what the other
     /// hasn't got and the game sees nothing; if not, the peer leaves and joins again.
-    fn session_from(&self, mut s: std::sync::MutexGuard<'_, State>, conn: &Arc<Conn>, mine: u64, yours: u64, theirs: Standing) {
+    fn session_from(&self, mut s: crate::sync::traced::MutexGuard<'_, State>, conn: &Arc<Conn>, mine: u64, yours: u64, theirs: Standing) {
         let peer = conn.peer;
         let Some(p) = s.peers.get_mut(&peer) else { return };
         if !p.waiting {
@@ -1052,7 +1052,7 @@ impl Lan {
             slot: opts.identity.slot,
             server: opts.identity.server,
             game: opts.game.clone(),
-            state: Mutex::new(State::default()),
+            state: crate::sync::traced::Mutex::new("lan.state", State::default()),
             wake: Condvar::new(),
             log: opts.log,
             tunnels: Mutex::new(HashMap::new()),
