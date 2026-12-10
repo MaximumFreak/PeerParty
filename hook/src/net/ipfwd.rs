@@ -1498,13 +1498,17 @@ fn overlapped_reused(ov: usize) {
 
 /// An overlapped receive finished (`ok`: successfully): its sender is fixed.
 fn completed(ov: usize, ok: bool) -> Option<Pending> {
+    completed_with(ov, ok, |s, from, fromlen| unsafe { fix_from(s, from, fromlen) })
+}
+
+fn completed_with(ov: usize, ok: bool, fix: impl FnOnce(usize, *mut u8, *mut i32)) -> Option<Pending> {
     let p = take_pending(ov)?;
     // fix_from checks the buffer still holds one of the forwarder's loopback aliases
     // or a virtual LAN backing address, so one the game has reused since is left alone;
     // one no longer there isn't read.
     if ok && p.cap > 0 && crate::sys::read::readable(p.from, p.cap as usize) {
         let mut len = p.cap;
-        unsafe { fix_from(p.socket, p.from as *mut u8, &mut len) };
+        fix(p.socket, p.from as *mut u8, &mut len);
     }
     Some(p)
 }
@@ -1555,8 +1559,12 @@ unsafe extern "system" fn detour_create_tp_io_k32(file: usize, callback: usize, 
     unsafe { wrap_tp_io(CREATE_TP_IO_K32.get().unwrap(), file, callback, context, env) }
 }
 
+fn should_wrap_io(callback: usize, active: bool, is_socket: impl FnOnce() -> bool) -> bool {
+    callback != 0 && active && is_socket()
+}
+
 unsafe fn wrap_tp_io(real: &GenericDetour<CreateTpIo>, file: usize, callback: usize, context: usize, env: usize) -> usize {
-    if callback == 0 || FWD.get().is_none() || !socket_like(file) {
+    if !should_wrap_io(callback, FWD.get().is_some() || crate::net::vlan::active(), || socket_like(file)) {
         return unsafe { real.call(file, callback, context, env) };
     }
     let callback = unsafe { std::mem::transmute::<usize, TpIoCallback>(callback) };
@@ -1579,7 +1587,7 @@ unsafe extern "system" fn tp_io_shim(instance: usize, context: usize, ov: *mut u
 /// BIND_ROUTINE).
 unsafe extern "system" fn detour_bind_io(file: usize, routine: usize, flags: u32) -> i32 {
     let real = BIND_IO.get().unwrap();
-    if routine == 0 || FWD.get().is_none() || !socket_like(file) {
+    if !should_wrap_io(routine, FWD.get().is_some() || crate::net::vlan::active(), || socket_like(file)) {
         return unsafe { real.call(file, routine, flags) };
     }
     if *BIND_ROUTINE.get_or_init(|| routine) != routine {
@@ -1907,5 +1915,57 @@ mod tests {
         assert_eq!(pass, ConnectPlan::Pass);
 
         crate::net::vlan::clear_own_socket(fake_sock);
+    }
+
+    #[test]
+    fn io_completion_wrapping_engages_for_vlan_only_mode() {
+        let mut probed = false;
+        assert!(!should_wrap_io(0, true, || {
+            probed = true;
+            true
+        }));
+        assert!(!should_wrap_io(0x1234, false, || {
+            probed = true;
+            true
+        }));
+        assert!(!probed, "should not probe handle type when callback is null or inactive");
+
+        assert!(should_wrap_io(0x1234, true, || true));
+        assert!(!should_wrap_io(0x1234, true, || false));
+    }
+
+    #[test]
+    fn completed_invokes_fixer_even_without_forwarder() {
+        let _one = crate::sys::lock(&SERIAL);
+        assert!(FWD.get().is_none());
+
+        let mut from = [0u8; 16];
+        from[0..2].copy_from_slice(&AF_INET.to_le_bytes());
+        from[2..4].copy_from_slice(&7777u16.to_be_bytes());
+        from[4..8].copy_from_slice(&[127, 0, 0, 1]);
+
+        let mut fixed = None;
+        note_pending(11, Pending { socket: 42, from: from.as_mut_ptr() as usize, cap: 16, routine: None, event: 0 });
+        assert!(
+            completed_with(11, true, |s, ptr, len| {
+                fixed = Some((s, ptr as usize, unsafe { *len }));
+            })
+            .is_some()
+        );
+        assert_eq!(fixed, Some((42, from.as_ptr() as usize, 16)));
+
+        let mut fixed_on_err = false;
+        note_pending(12, Pending { socket: 42, from: from.as_mut_ptr() as usize, cap: 16, routine: None, event: 0 });
+        assert!(
+            completed_with(12, false, |_, _, _| {
+                fixed_on_err = true;
+            })
+            .is_some()
+        );
+        assert!(!fixed_on_err);
+
+        // Calling completed() directly when FWD is None leaves the address untouched and does not panic.
+        note_pending(13, Pending { socket: 42, from: from.as_mut_ptr() as usize, cap: 16, routine: None, event: 0 });
+        assert!(completed(13, true).is_some());
     }
 }
