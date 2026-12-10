@@ -1,0 +1,453 @@
+use super::{
+    INPUT_FLAG_CLAIM_PRESS, INPUT_FLAG_PAD_STANDBY, KEY_WORDS, MAX_PADS_PER_INSTANCE,
+    POINTER_COMPOSITOR_FRONT,
+    POINTER_LIVE_OS,
+};
+
+/// What the hook does with the game's input calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum InputMode {
+    /// The game sees the real devices (one copy alone, or no hub yet).
+    #[default]
+    PassThrough = 0,
+    /// The game sees nothing (a copy that's only watched, or the overlay is open).
+    BlockAll = 1,
+    /// The game sees only this block's devices.
+    Virtual = 2,
+}
+
+impl InputMode {
+    /// The mode a word names, or None for one this build doesn't know.
+    pub fn from_u32(v: u32) -> Option<InputMode> {
+        Some(match v {
+            0 => InputMode::PassThrough,
+            1 => InputMode::BlockAll,
+            2 => InputMode::Virtual,
+            _ => return None,
+        })
+    }
+
+    pub fn as_u32(self) -> u32 {
+        self as u32
+    }
+}
+
+/// The copy's controller, as XInput describes one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct VirtualPad {
+    pub connected: bool,
+    /// XInput's `wButtons` in the low 16 bits; buttons XInput has no bit for (the guide
+    /// button's own, paddles, a touchpad press) in the high 16.
+    pub buttons: u32,
+    pub left_trigger: u8,
+    pub right_trigger: u8,
+    pub thumb_lx: i16,
+    pub thumb_ly: i16,
+    pub thumb_rx: i16,
+    pub thumb_ry: i16,
+    /// XInput's `dwPacketNumber`: changes whenever the state does.
+    pub packet_number: u32,
+    /// The real XInput slot this controller is (system-wide), when it is one.
+    pub xinput_slot: Option<u8>,
+    /// Its HID device's key (`hid_key`), 0 when it isn't one or can't be told apart.
+    pub hid_key: u64,
+    /// Stable `Windows.Gaming.Input` device identifier (`wgi_stable_id`, 0 when none).
+    /// Enables deterministic matching for Xbox / GIP controllers #1..#16 (including >4
+    /// XInput overflow pads).
+    pub wgi_id: u64,
+}
+
+/// A HID device's key, the same in the launcher and in the game: its vendor, product and
+/// serial number (case aside). Never 0, which means none.
+pub fn hid_key(vid: u16, pid: u16, serial: &str) -> u64 {
+    // FNV-1a, 64-bit.
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let text = format!("{vid:04x}:{pid:04x}:{}", serial.trim().to_lowercase());
+    for b in text.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h.max(1)
+}
+
+/// The part of a HID device interface path (`\\?\HID#VID_054C&PID_0CE6&MI_03&Col01#8&3a1b2c&0&0001#{guid}`)
+/// that names the physical device where it's plugged in, the same for each of its
+/// top-level collections and whoever reads the path (the session's own scan, Raw Input,
+/// DirectInput, the game's CreateFile): the device id without its collection, and (only
+/// when the path carries a `&ColNN` multi-collection suffix) the instance id without the
+/// trailing collection ordinal, lower case. Single-collection devices (such as XInput
+/// `&IG_XX` interfaces) keep their full instance id so identical pads on shared hubs or
+/// wireless receivers never collapse to the same key. None for a path that isn't a HID one.
+pub fn hid_instance(path: &str) -> Option<String> {
+    let lower = path.trim_end_matches('\0').to_ascii_lowercase();
+    let rest = lower.strip_prefix(r"\\?\").or_else(|| lower.strip_prefix(r"\\.\")).unwrap_or(&lower);
+    let mut parts = rest.split('#');
+    if parts.next()? != "hid" {
+        return None;
+    }
+    let raw_device: Vec<&str> = parts.next()?.split('&').filter(|p| !p.is_empty()).collect();
+    let has_col = raw_device.iter().any(|p| p.starts_with("col"));
+    let device: Vec<&str> = raw_device.into_iter().filter(|p| !p.starts_with("col")).collect();
+    let mut instance: Vec<&str> = parts.next()?.split('&').collect();
+    if device.is_empty() || instance.iter().all(|p| p.is_empty()) {
+        return None;
+    }
+    if has_col && instance.len() > 1 {
+        instance.pop();
+    }
+    Some(format!("{}#{}", device.join("&"), instance.join("&")))
+}
+
+/// Stable 64-bit FNV-1a identifier for a `Windows.Gaming.Input` device (shared between
+/// launcher `WgiPads` and hook `wgi.rs`, never 0). Uses `IRawGameController2::NonRoamableId`
+/// when available, falling back to `(vid, pid, ordinal)`.
+pub fn wgi_stable_id(non_roamable_id: &str, vid: u16, pid: u16, ordinal: usize) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let feed = |h: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *h ^= u64::from(b);
+            *h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    let trimmed = non_roamable_id.trim();
+    if !trimmed.is_empty() {
+        feed(&mut h, b"wgi:");
+        feed(&mut h, trimmed.as_bytes());
+    } else {
+        feed(&mut h, b"wgi-ord:");
+        feed(&mut h, &vid.to_le_bytes());
+        feed(&mut h, &pid.to_le_bytes());
+        feed(&mut h, &(ordinal as u32).to_le_bytes());
+    }
+    if h == 0 { 1 } else { h }
+}
+
+/// Stable 64-bit FNV-1a key for a Raw Input keyboard or mouse device interface path
+/// (`RIDI_DEVICENAME`), identical in launcher and hook (never 0 for a non-empty path).
+/// Normalizes prefix (`\\?\` / `\\.\`), ASCII case, and trailing NULs; strips the
+/// trailing interface GUID so the same physical port hashes consistently.
+pub fn kbm_device_key(path: &str) -> u64 {
+    let trimmed = path.trim_end_matches('\0').trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = lower.strip_prefix(r"\\?\").or_else(|| lower.strip_prefix(r"\\.\")).unwrap_or(&lower);
+    let core = match rest.rfind("#{") {
+        Some(at) => &rest[..at],
+        None => rest,
+    };
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in b"kbm:".iter().chain(core.as_bytes()) {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h.max(1)
+}
+
+/// A HID device's key by where it's plugged in (`hid_instance`), for one without a
+/// serial number of its own: never equal to a serial one (`hid_key`), never 0.
+pub fn hid_instance_key(vid: u16, pid: u16, path: &str) -> Option<u64> {
+    let instance = hid_instance(path)?;
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in format!("{vid:04x}:{pid:04x}@{instance}").bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    Some(h.max(1))
+}
+
+impl VirtualPad {
+    /// The buttons XInput knows (`XINPUT_GAMEPAD::wButtons`).
+    pub fn xinput_buttons(&self) -> u16 {
+        self.buttons as u16
+    }
+
+    /// The buttons XInput has no bit for.
+    pub fn extra_buttons(&self) -> u16 {
+        (self.buttons >> 16) as u16
+    }
+}
+
+/// The copy's mouse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct VirtualMouse {
+    pub active: bool,
+    /// Where the copy's cursor is, in its client pixels.
+    pub cursor_x: i32,
+    pub cursor_y: i32,
+    /// Motion and wheel so far, running totals that wrap (`motion_since`).
+    pub delta_x: i32,
+    pub delta_y: i32,
+    pub wheel_delta: i32,
+    /// `MOUSE_*`.
+    pub buttons: u32,
+    /// Pinned physical mouse key (`kbm_device_key`), or `0` for shared/any mouse.
+    pub device_key: u64,
+    /// Whether this mouse uses a compositor-rendered virtual cursor (≥2 mice active).
+    pub virtual_cursor: bool,
+}
+
+impl VirtualMouse {
+    /// The motion (x, y) and wheel between an earlier snapshot and this one.
+    pub fn motion_since(&self, earlier: &VirtualMouse) -> (i32, i32, i32) {
+        (self.delta_x.wrapping_sub(earlier.delta_x), self.delta_y.wrapping_sub(earlier.delta_y), self.wheel_delta.wrapping_sub(earlier.wheel_delta))
+    }
+
+    pub fn is_down(&self, button: u32) -> bool {
+        self.buttons & button != 0
+    }
+}
+
+/// The copy's keyboard: which keys are down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct VirtualKeyboard {
+    pub active: bool,
+    /// Bit `vk % 32` of word `vk / 32` for each Win32 virtual-key code.
+    pub keys: [u32; KEY_WORDS],
+    /// Pinned physical keyboard key (`kbm_device_key`), or `0` for shared/any keyboard.
+    pub device_key: u64,
+}
+
+impl VirtualKeyboard {
+    pub fn is_down(&self, vk: u8) -> bool {
+        self.keys[usize::from(vk >> 5)] & (1 << (vk & 31)) != 0
+    }
+
+    pub fn set(&mut self, vk: u8, down: bool) {
+        let (word, bit) = (&mut self.keys[usize::from(vk >> 5)], 1u32 << (vk & 31));
+        if down {
+            *word |= bit;
+        } else {
+            *word &= !bit;
+        }
+    }
+}
+
+/// The copy's wheel and pedals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct VirtualWheel {
+    pub connected: bool,
+    /// Left negative, right positive.
+    pub steer: i32,
+    /// Pedals, 0 released to `u16::MAX` pressed all the way.
+    pub throttle: u16,
+    pub brake: u16,
+    pub clutch: u16,
+    pub buttons: u32,
+}
+
+/// Where this copy's frames sit on screen (compositor physical pixels) and which UV
+/// sub-rect they sample, so the hook can map between the live OS hardware pointer and
+/// the game's client pixels in-process with zero IPC latency.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct PaneProjection {
+    pub dest_x: i32,
+    pub dest_y: i32,
+    pub dest_w: u32,
+    pub dest_h: u32,
+    /// `f32::to_bits` of `[u0, v0, u1, v1]`; all-zero means `[0.0, 0.0, 1.0, 1.0]`.
+    pub uv_bits: [u32; 4],
+    /// Session compositor HWND (`0` when none), for instant `WM_APP_CURSOR` wakeups.
+    pub compositor_hwnd: u64,
+    /// `POINTER_*` flags.
+    pub flags: u32,
+}
+
+impl PaneProjection {
+    pub fn uv_to_bits(uv: [f32; 4]) -> [u32; 4] {
+        [uv[0].to_bits(), uv[1].to_bits(), uv[2].to_bits(), uv[3].to_bits()]
+    }
+
+    /// Source UV sub-rectangle `[u0, v0, u1, v1]` in `0.0..=1.0`.
+    pub fn uv(&self) -> [f32; 4] {
+        if self.uv_bits == [0; 4] {
+            [0.0, 0.0, 1.0, 1.0]
+        } else {
+            self.uv_bits.map(f32::from_bits)
+        }
+    }
+
+    pub fn live_os(&self) -> bool {
+        self.flags & POINTER_LIVE_OS != 0 && self.dest_w > 0 && self.dest_h > 0
+    }
+
+    pub fn compositor_front(&self) -> bool {
+        self.flags & POINTER_COMPOSITOR_FRONT != 0
+    }
+
+    /// Projects a physical screen point `(sx, sy)` on the compositor into game client
+    /// pixels `(0..cw, 0..ch)`.
+    pub fn project_to_client(&self, sx: i32, sy: i32, cw: u32, ch: u32) -> Option<(i32, i32)> {
+        if self.dest_w == 0 || self.dest_h == 0 || cw == 0 || ch == 0 {
+            return None;
+        }
+        let uv = self.uv();
+        if !uv.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let rx = ((f64::from(sx) - f64::from(self.dest_x)) / f64::from(self.dest_w)).clamp(0.0, 1.0);
+        let ry = ((f64::from(sy) - f64::from(self.dest_y)) / f64::from(self.dest_h)).clamp(0.0, 1.0);
+        let u = f64::from(uv[0]) + rx * f64::from(uv[2] - uv[0]);
+        let v = f64::from(uv[1]) + ry * f64::from(uv[3] - uv[1]);
+        let gx = (u * f64::from(cw)).floor().clamp(0.0, f64::from(cw - 1)) as i32;
+        let gy = (v * f64::from(ch)).floor().clamp(0.0, f64::from(ch - 1)) as i32;
+        Some((gx, gy))
+    }
+
+    /// Inverse of `project_to_client`: maps a game client pixel `(gx, gy)` back to
+    /// physical screen coordinates inside the compositor's drawn frame rect.
+    pub fn unproject_from_client(&self, gx: i32, gy: i32, cw: u32, ch: u32) -> Option<(i32, i32)> {
+        if self.dest_w == 0 || self.dest_h == 0 || cw == 0 || ch == 0 {
+            return None;
+        }
+        let uv = self.uv();
+        if !uv.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let uw = f64::from(uv[2] - uv[0]);
+        let vh = f64::from(uv[3] - uv[1]);
+        if !(uw > 1e-6 && vh > 1e-6) {
+            return None;
+        }
+        let u = (f64::from(gx) + 0.5) / f64::from(cw);
+        let v = (f64::from(gy) + 0.5) / f64::from(ch);
+        let rx = ((u - f64::from(uv[0])) / uw).clamp(0.0, 1.0);
+        let ry = ((v - f64::from(uv[1])) / vh).clamp(0.0, 1.0);
+        let max_x = f64::from(self.dest_w - 1);
+        let max_y = f64::from(self.dest_h - 1);
+        let sx = self.dest_x.saturating_add((rx * f64::from(self.dest_w)).floor().clamp(0.0, max_x) as i32);
+        let sy = self.dest_y.saturating_add((ry * f64::from(self.dest_h)).floor().clamp(0.0, max_y) as i32);
+        Some((sx, sy))
+    }
+
+    /// Maps a normalized game client clip rect `[left, top, right, bottom]` in `0.0..=1.0`
+    /// to a physical screen rect `[left, top, right, bottom]` clamped inside `dest`.
+    pub fn project_clip_rect(&self, norm: [f32; 4]) -> Option<[i32; 4]> {
+        if self.dest_w == 0 || self.dest_h == 0 || !norm.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let uv = self.uv();
+        if !uv.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let uw = f64::from(uv[2] - uv[0]);
+        let vh = f64::from(uv[3] - uv[1]);
+        if !(uw > 1e-6 && vh > 1e-6) {
+            return None;
+        }
+        let max_r = (i64::from(self.dest_x) + i64::from(self.dest_w)).min(i64::from(i32::MAX)) as i32;
+        let max_b = (i64::from(self.dest_y) + i64::from(self.dest_h)).min(i64::from(i32::MAX)) as i32;
+        if max_r <= self.dest_x || max_b <= self.dest_y {
+            return None;
+        }
+        let map_x = |u: f32| {
+            let rx = ((f64::from(u) - f64::from(uv[0])) / uw).clamp(0.0, 1.0);
+            self.dest_x.saturating_add((rx * f64::from(self.dest_w)).round() as i32)
+        };
+        let map_y = |v: f32| {
+            let ry = ((f64::from(v) - f64::from(uv[1])) / vh).clamp(0.0, 1.0);
+            self.dest_y.saturating_add((ry * f64::from(self.dest_h)).round() as i32)
+        };
+        let l = map_x(norm[0].min(norm[2]));
+        let t = map_y(norm[1].min(norm[3]));
+        let r = map_x(norm[0].max(norm[2])).max(l.saturating_add(1));
+        let b = map_y(norm[1].max(norm[3])).max(t.saturating_add(1));
+        Some([l.clamp(self.dest_x, max_r - 1), t.clamp(self.dest_y, max_b - 1), r.clamp(self.dest_x + 1, max_r), b.clamp(self.dest_y + 1, max_b)])
+    }
+}
+
+/// The block's words at one moment (one `InputHeader::read_stable`), or what a writer
+/// publishes (its `seq` is the block's own, and ignored).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct InputSnapshot {
+    pub seq: u32,
+    pub mode: InputMode,
+    pub flags: u32,
+    /// Primary controller (port 0), kept in sync with `pads[0]` for single-pad callers.
+    pub pad: VirtualPad,
+    /// All controller ports routed to this copy (`0..pad_count`, up to 8).
+    pub pads: [VirtualPad; MAX_PADS_PER_INSTANCE],
+    /// Number of active ports in `pads` (`0..=8`; 0 falls back to `pad` for legacy tests).
+    pub pad_count: u8,
+    /// Bit `port` is set when port `port` is carrying a first-use claim press.
+    pub pad_claim_mask: u32,
+    pub mouse: VirtualMouse,
+    pub keyboard: VirtualKeyboard,
+    pub wheel: VirtualWheel,
+    pub pane: PaneProjection,
+}
+
+impl InputSnapshot {
+    /// Populates `pads`, `pad_count`, and mirrors `pads[0]` into `pad`.
+    pub fn with_pads(mut self, list: &[VirtualPad]) -> Self {
+        let n = list.len().min(MAX_PADS_PER_INSTANCE);
+        self.pads = [VirtualPad::default(); MAX_PADS_PER_INSTANCE];
+        for (dst, src) in self.pads.iter_mut().zip(list.iter().take(n)) {
+            *dst = *src;
+        }
+        self.pad_count = n as u8;
+        self.pad = if n > 0 { self.pads[0] } else { VirtualPad::default() };
+        self
+    }
+
+    /// Number of controller ports configured on this copy (honors legacy single-`pad` snapshots).
+    pub fn effective_pad_count(&self) -> usize {
+        let n = usize::from(self.pad_count).min(MAX_PADS_PER_INSTANCE);
+        if n > 0 { n } else { usize::from(self.pad.connected) }
+    }
+
+    /// Controller at in-game `port` (`0..MAX_PADS_PER_INSTANCE`), if present.
+    pub fn pad_at(&self, port: usize) -> Option<&VirtualPad> {
+        if port >= MAX_PADS_PER_INSTANCE {
+            return None;
+        }
+        let n = usize::from(self.pad_count).min(MAX_PADS_PER_INSTANCE);
+        if n > 0 {
+            (port < n).then_some(&self.pads[port])
+        } else if port == 0 && self.pad.connected {
+            Some(&self.pad)
+        } else {
+            None
+        }
+    }
+
+    /// Whether any controller port on this copy is currently connected.
+    pub fn any_pad_connected(&self) -> bool {
+        (0..self.effective_pad_count()).any(|i| self.pad_at(i).is_some_and(|p| p.connected))
+    }
+
+    /// Whether this copy's unseated controller port is in cloaked standby mode.
+    pub fn is_pad_standby(&self) -> bool {
+        self.flags & INPUT_FLAG_PAD_STANDBY != 0
+    }
+
+    /// Port index of the connected pad matching `hid_key`, if any.
+    pub fn port_for_hid(&self, key: u64) -> Option<usize> {
+        if key == 0 {
+            return None;
+        }
+        (0..self.effective_pad_count()).find(|&i| self.pad_at(i).is_some_and(|p| p.connected && p.hid_key == key))
+    }
+
+    /// Port index of the connected pad matching `wgi_id`, if any.
+    pub fn port_for_wgi(&self, id: u64) -> Option<usize> {
+        if id == 0 {
+            return None;
+        }
+        (0..self.effective_pad_count()).find(|&i| self.pad_at(i).is_some_and(|p| p.connected && p.wgi_id == id))
+    }
+
+    /// Port index of the connected pad matching real XInput slot `slot`, if any.
+    pub fn port_for_xinput(&self, slot: u8) -> Option<usize> {
+        (0..self.effective_pad_count()).find(|&i| self.pad_at(i).is_some_and(|p| p.connected && p.xinput_slot == Some(slot)))
+    }
+
+    /// Whether port `port` currently has a first-use claim press active.
+    pub fn port_claim_press(&self, port: usize) -> bool {
+        if port >= MAX_PADS_PER_INSTANCE {
+            return false;
+        }
+        (self.pad_claim_mask & (1u32 << port) != 0) || (port == 0 && self.flags & INPUT_FLAG_CLAIM_PRESS != 0)
+    }
+}
