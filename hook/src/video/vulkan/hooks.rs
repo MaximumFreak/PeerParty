@@ -1,0 +1,550 @@
+//! Vulkan loader/export detours and hooked entry points.
+
+use super::*;
+
+pub(super) type Pfn = usize;
+pub(super) type GetProc = unsafe extern "system" fn(usize, *const c_char) -> Pfn;
+pub(super) type CreateDevice = unsafe extern "system" fn(usize, *const u8, usize, *mut usize) -> i32;
+pub(super) type GetQueue = unsafe extern "system" fn(usize, u32, u32, *mut usize);
+pub(super) type GetQueue2 = unsafe extern "system" fn(usize, *const QueueInfo2, *mut usize);
+pub(super) type CreateSwapchain = unsafe extern "system" fn(usize, *const SwapchainInfo, usize, *mut u64) -> i32;
+pub(super) type QueuePresent = unsafe extern "system" fn(usize, *const PresentInfo) -> i32;
+pub(super) type DestroySwapchain = unsafe extern "system" fn(usize, u64, usize);
+pub(super) type DestroyDevice = unsafe extern "system" fn(usize, usize);
+pub(super) type CreateSurface = unsafe extern "system" fn(usize, *const SurfaceInfo, usize, *mut u64) -> i32;
+pub(super) type GetMemProps2 = unsafe extern "system" fn(usize, *mut super::super::vram::VkMemoryProperties2);
+
+pub(super) static GET_DEVICE_PROC: OnceLock<GenericDetour<GetProc>> = OnceLock::new();
+pub(super) static GET_INSTANCE_PROC: OnceLock<GenericDetour<GetProc>> = OnceLock::new();
+
+/// The real functions behind PeerParty's versions.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Real {
+    pub(super) create_device: Pfn,
+    pub(super) get_queue: Pfn,
+    pub(super) get_queue2: Pfn,
+    pub(super) create_swapchain: Pfn,
+    pub(super) destroy_swapchain: Pfn,
+    pub(super) present: Pfn,
+    pub(super) destroy_device: Pfn,
+    pub(super) create_surface: Pfn,
+    pub(super) get_mem_props2: Pfn,
+    pub(super) get_mem_props2_khr: Pfn,
+}
+
+/// The last ones the game was given by either lookup. `vkGetInstanceProcAddr`'s are the
+/// loader's, which work for every device; `vkGetDeviceProcAddr`'s are one device's driver
+/// functions, which must only be called for that device (`DEV_REAL`).
+pub(super) static REAL: Mutex<Real> = Mutex::new(Real {
+    create_device: 0,
+    get_queue: 0,
+    get_queue2: 0,
+    create_swapchain: 0,
+    destroy_swapchain: 0,
+    present: 0,
+    destroy_device: 0,
+    create_surface: 0,
+    get_mem_props2: 0,
+    get_mem_props2_khr: 0,
+});
+
+/// Per device: the real functions `vkGetDeviceProcAddr` gave for it.
+pub(super) static DEV_REAL: LazyLock<Mutex<HashMap<usize, Real>>> = LazyLock::new(Mutex::default);
+
+/// The real `which` for `dev`: its own driver's when the game looked it up on that device,
+/// else the last one handed out.
+pub(super) fn real_for(dev: Option<usize>, which: fn(&Real) -> Pfn) -> Pfn {
+    if let Some(d) = dev
+        && let Some(r) = crate::sys::lock(&DEV_REAL).get(&d)
+        && which(r) != 0
+    {
+        return which(r);
+    }
+    which(&crate::sys::lock(&REAL))
+}
+
+/// The surfaces made, and their windows (the most recent last, a few kept).
+pub(super) static SURFACES: Mutex<Vec<(u64, usize)>> = Mutex::new(Vec::new());
+pub(super) const MAX_SURFACES: usize = 32;
+/// The swap chains alive and their windows (0 when not known), and how many have one.
+pub(super) static WINDOWS: Mutex<Vec<(u64, usize)>> = Mutex::new(Vec::new());
+pub(super) static WINDOWED: AtomicUsize = AtomicUsize::new(0);
+
+pub(super) type ExportDetour<T> = OnceLock<GenericDetour<T>>;
+pub(super) static X_CREATE_DEVICE: ExportDetour<CreateDevice> = OnceLock::new();
+pub(super) static X_GET_QUEUE: ExportDetour<GetQueue> = OnceLock::new();
+pub(super) static X_GET_QUEUE2: ExportDetour<GetQueue2> = OnceLock::new();
+pub(super) static X_CREATE_SWAPCHAIN: ExportDetour<CreateSwapchain> = OnceLock::new();
+pub(super) static X_DESTROY_SWAPCHAIN: ExportDetour<DestroySwapchain> = OnceLock::new();
+pub(super) static X_PRESENT: ExportDetour<QueuePresent> = OnceLock::new();
+pub(super) static X_DESTROY_DEVICE: ExportDetour<DestroyDevice> = OnceLock::new();
+pub(super) static X_CREATE_SURFACE: ExportDetour<CreateSurface> = OnceLock::new();
+pub(super) static X_GET_MEM_PROPS2: ExportDetour<GetMemProps2> = OnceLock::new();
+/// The loader exports patched (`patch_exports`): a lookup that hands one out isn't
+/// wrapped again.
+pub(super) static PATCHED: Mutex<Vec<Pfn>> = Mutex::new(Vec::new());
+
+pub(super) fn patch<T>(slot: &OnceLock<GenericDetour<T>>, addr: Option<usize>, detour: T) -> usize
+where
+    T: retour::Function + Copy + Send + Sync + 'static,
+{
+    let Some(addr) = addr else { return 0 };
+    let target: T = unsafe { T::from_ptr(addr as *const ()) };
+    let Ok(h) = (unsafe { GenericDetour::new(target, detour) }) else { return 0 };
+    if slot.set(h).is_err() {
+        return 0; // patched already
+    }
+    if crate::sys::hook::frozen(addr, || unsafe { slot.get().unwrap().enable() }).is_ok() {
+        crate::sys::lock(&PATCHED).push(addr);
+        1
+    } else {
+        0
+    }
+}
+
+/// The loader's own exports, for a game that calls them directly.
+pub(super) fn patch_exports(m: windows_sys::Win32::Foundation::HMODULE) {
+    // Resolve every export before taking HOOK_LOCK: GetProcAddress acquires the loader
+    // lock (under Wine especially), while module-load callbacks take HOOK_LOCK under it.
+    let create_device = com::proc(m, c"vkCreateDevice");
+    let get_queue = com::proc(m, c"vkGetDeviceQueue");
+    let get_queue2 = com::proc(m, c"vkGetDeviceQueue2");
+    let create_swapchain = com::proc(m, c"vkCreateSwapchainKHR");
+    let destroy_swapchain = com::proc(m, c"vkDestroySwapchainKHR");
+    let present = com::proc(m, c"vkQueuePresentKHR");
+    let destroy_device = com::proc(m, c"vkDestroyDevice");
+    let n = with_lock(|| {
+        patch(&X_CREATE_DEVICE, create_device, create_device_export as CreateDevice)
+            + patch(&X_GET_QUEUE, get_queue, get_queue_export as GetQueue)
+            + patch(&X_GET_QUEUE2, get_queue2, get_queue2_export as GetQueue2)
+            + patch(&X_CREATE_SWAPCHAIN, create_swapchain, create_swapchain_export as CreateSwapchain)
+            + patch(&X_DESTROY_SWAPCHAIN, destroy_swapchain, destroy_swapchain_export as DestroySwapchain)
+            + patch(&X_PRESENT, present, queue_present_export as QueuePresent)
+            + patch(&X_DESTROY_DEVICE, destroy_device, destroy_device_export as DestroyDevice)
+    });
+    log!("present: {n} of Vulkan's exports patched too (the session's window draws this copy's frames)");
+}
+
+/// Our version of `name`, after noting the real one: for every device, or (a
+/// `vkGetDeviceProcAddr` lookup) for `dev`'s.
+pub(super) fn ours(name: &str, real: Pfn, dev: Option<usize>) -> Option<Pfn> {
+    if real == 0 || crate::sys::lock(&PATCHED).contains(&real) {
+        return None;
+    }
+    type Set = fn(&mut Real, Pfn);
+    let (set, mine): (Set, Pfn) = match name {
+        "vkCreateDevice" => (|r, p| r.create_device = p, create_device as *const () as usize),
+        "vkGetDeviceQueue" => (|r, p| r.get_queue = p, get_queue as *const () as usize),
+        "vkGetDeviceQueue2" => (|r, p| r.get_queue2 = p, get_queue2 as *const () as usize),
+        "vkCreateSwapchainKHR" => (|r, p| r.create_swapchain = p, create_swapchain as *const () as usize),
+        "vkDestroySwapchainKHR" => (|r, p| r.destroy_swapchain = p, destroy_swapchain as *const () as usize),
+        "vkQueuePresentKHR" => (|r, p| r.present = p, queue_present as *const () as usize),
+        "vkDestroyDevice" => (|r, p| r.destroy_device = p, destroy_device as *const () as usize),
+        "vkCreateWin32SurfaceKHR" => (|r, p| r.create_surface = p, create_surface as *const () as usize),
+        "vkGetPhysicalDeviceMemoryProperties2" if super::super::vram::share().is_some() => (|r, p| r.get_mem_props2 = p, get_mem_props2 as *const () as usize),
+        "vkGetPhysicalDeviceMemoryProperties2KHR" if super::super::vram::share().is_some() => (|r, p| r.get_mem_props2_khr = p, get_mem_props2_khr as *const () as usize),
+        _ => return None,
+    };
+    set(&mut crate::sys::lock(&REAL), real);
+    if let Some(d) = dev {
+        set(crate::sys::lock(&DEV_REAL).entry(d).or_default(), real);
+    }
+    Some(mine)
+}
+
+pub(super) fn name_of<'a>(name: *const c_char) -> &'a str {
+    if name.is_null() { "" } else { unsafe { CStr::from_ptr(name) }.to_str().unwrap_or("") }
+}
+
+pub(super) unsafe extern "system" fn get_device_proc(dev: usize, name: *const c_char) -> Pfn {
+    let real = unsafe { GET_DEVICE_PROC.get().unwrap().call(dev, name) };
+    std::panic::catch_unwind(|| ours(name_of(name), real, Some(dev))).ok().flatten().unwrap_or(real)
+}
+
+pub(super) unsafe extern "system" fn get_instance_proc(inst: usize, name: *const c_char) -> Pfn {
+    let real = unsafe { GET_INSTANCE_PROC.get().unwrap().call(inst, name) };
+    std::panic::catch_unwind(|| ours(name_of(name), real, None)).ok().flatten().unwrap_or(real)
+}
+
+pub(super) unsafe extern "system" fn create_surface(inst: usize, info: *const SurfaceInfo, alloc: usize, out: *mut u64) -> i32 {
+    let real: CreateSurface = unsafe { std::mem::transmute(real_for(None, |r| r.create_surface)) };
+    let r = unsafe { real(inst, info, alloc, out) };
+    note_surface(r, info, out);
+    r
+}
+
+pub(super) unsafe extern "system" fn create_surface_export(inst: usize, info: *const SurfaceInfo, alloc: usize, out: *mut u64) -> i32 {
+    let r = unsafe { X_CREATE_SURFACE.get().unwrap().call(inst, info, alloc, out) };
+    note_surface(r, info, out);
+    r
+}
+
+pub(super) unsafe extern "system" fn get_mem_props2(phys: usize, props: *mut super::super::vram::VkMemoryProperties2) {
+    let real: GetMemProps2 = unsafe { std::mem::transmute(real_for(None, |r| r.get_mem_props2)) };
+    unsafe { real(phys, props) };
+    let _ = std::panic::catch_unwind(|| super::super::vram::clamp_vulkan_budget(props));
+}
+
+pub(super) unsafe extern "system" fn get_mem_props2_khr(phys: usize, props: *mut super::super::vram::VkMemoryProperties2) {
+    let real: GetMemProps2 = unsafe { std::mem::transmute(real_for(None, |r| r.get_mem_props2_khr)) };
+    unsafe { real(phys, props) };
+    let _ = std::panic::catch_unwind(|| super::super::vram::clamp_vulkan_budget(props));
+}
+
+pub(super) unsafe extern "system" fn get_mem_props2_export(phys: usize, props: *mut super::super::vram::VkMemoryProperties2) {
+    unsafe { X_GET_MEM_PROPS2.get().unwrap().call(phys, props) };
+    let _ = std::panic::catch_unwind(|| super::super::vram::clamp_vulkan_budget(props));
+}
+
+pub(super) fn note_surface(r: i32, info: *const SurfaceInfo, out: *mut u64) {
+    if r != 0 || info.is_null() || out.is_null() {
+        return;
+    }
+    let (surface, hwnd) = unsafe { (*out, (*info).hwnd) };
+    let mut s = crate::sys::lock(&SURFACES);
+    s.retain(|e| e.0 != surface);
+    if s.len() >= MAX_SURFACES {
+        s.remove(0);
+    }
+    s.push((surface, hwnd));
+}
+
+pub(super) fn surface_window(surface: u64) -> usize {
+    crate::sys::lock(&SURFACES).iter().rev().find(|e| e.0 == surface).map_or(0, |e| e.1)
+}
+
+/// Whether a swap chain alive presents to `hwnd` (a translation layer's, when the game
+/// draws with another API).
+pub fn presents_to(hwnd: usize) -> bool {
+    hwnd != 0 && crate::sys::lock(&WINDOWS).iter().any(|w| w.1 == hwnd)
+}
+
+/// Whether Vulkan presents at all: a swap chain alive on a known window, or a present in
+/// the last second.
+pub fn presents_anywhere() -> bool {
+    WINDOWED.load(Ordering::Acquire) > 0 || presented_recently()
+}
+
+pub(super) fn note_window(swap: u64, hwnd: usize) {
+    if hwnd == 0 {
+        return;
+    }
+    let mut w = crate::sys::lock(&WINDOWS);
+    w.retain(|e| e.0 != swap);
+    if !w.iter().any(|e| e.1 == hwnd) {
+        crate::log::throttled("video: vk window", 4, |n| {
+            log!("video: a Vulkan swap chain presents to window 0x{hwnd:x}: drawn into and copied with Vulkan; the API above it, if any, leaves its frames alone (window {n})")
+        });
+    }
+    w.push((swap, hwnd));
+    WINDOWED.store(w.len(), Ordering::Release);
+}
+
+pub(super) fn forget_window(swaps: &[u64]) {
+    let mut w = crate::sys::lock(&WINDOWS);
+    w.retain(|e| !swaps.contains(&e.0));
+    WINDOWED.store(w.len(), Ordering::Release);
+}
+
+pub(super) unsafe extern "system" fn create_device(phys: usize, info: *const u8, alloc: usize, out: *mut usize) -> i32 {
+    let real: CreateDevice = unsafe { std::mem::transmute(real_for(None, |r| r.create_device)) };
+    creating_device(&|p, i, a, o| unsafe { real(p, i, a, o) }, phys, info, alloc, out)
+}
+
+pub(super) unsafe extern "system" fn create_device_export(phys: usize, info: *const u8, alloc: usize, out: *mut usize) -> i32 {
+    creating_device(&|p, i, a, o| unsafe { X_CREATE_DEVICE.get().unwrap().call(p, i, a, o) }, phys, info, alloc, out)
+}
+
+/// Makes the device, with what importing shared textures takes added for a split-screen
+/// copy whose frames the session draws (as the game asked, if the driver refuses).
+pub(super) fn creating_device(real: &dyn Fn(usize, *const u8, usize, *mut usize) -> i32, phys: usize, info: *const u8, alloc: usize, out: *mut usize) -> i32 {
+    let mut can_capture = false;
+    let mut r = None;
+    if super::super::capture::wanted() && !info.is_null() {
+        let given = unsafe { *(info as *const vkcapture::DeviceCreateInfo) };
+        let (more, possible) = vkcapture::extensions_for(phys, &given);
+        if let Some(list) = more {
+            let changed = vkcapture::DeviceCreateInfo { ext_count: list.len() as u32, exts: list.as_ptr(), ..given };
+            let hr = real(phys, &changed as *const vkcapture::DeviceCreateInfo as *const u8, alloc, out);
+            if hr == 0 {
+                can_capture = true;
+                r = Some(hr);
+            } else {
+                log!("video: the Vulkan device refused the extensions for shared textures ({hr}); made as the game asked");
+            }
+        } else {
+            can_capture = possible;
+        }
+    }
+    let r = r.unwrap_or_else(|| real(phys, info, alloc, out));
+    if r == 0 && !out.is_null() {
+        let d = unsafe { *out };
+        // Without importing, its frames can still be read back (pixel mode).
+        let capture = super::super::capture::wanted().then(|| vkcapture::VkCapture::new(vkcapture::luid(phys), can_capture));
+        crate::sys::lock(&WORLD).devices.insert(d, Dev::new(phys, capture));
+    }
+    r
+}
+
+pub(super) unsafe extern "system" fn get_queue(dev: usize, family: u32, index: u32, out: *mut usize) {
+    let real: GetQueue = unsafe { std::mem::transmute(real_for(Some(dev), |r| r.get_queue)) };
+    unsafe { real(dev, family, index, out) };
+    note_queue(out, dev, family);
+}
+
+pub(super) unsafe extern "system" fn get_queue_export(dev: usize, family: u32, index: u32, out: *mut usize) {
+    unsafe { X_GET_QUEUE.get().unwrap().call(dev, family, index, out) };
+    note_queue(out, dev, family);
+}
+
+pub(super) fn note_queue(out: *mut usize, dev: usize, family: u32) {
+    if !out.is_null() && unsafe { *out } != 0 {
+        crate::sys::lock(&WORLD).queues.insert(unsafe { *out }, (dev, family));
+    }
+}
+
+pub(super) unsafe extern "system" fn get_queue2(dev: usize, info: *const QueueInfo2, out: *mut usize) {
+    let real: GetQueue2 = unsafe { std::mem::transmute(real_for(Some(dev), |r| r.get_queue2)) };
+    unsafe { real(dev, info, out) };
+    if !info.is_null() {
+        note_queue(out, dev, unsafe { (*info).family });
+    }
+}
+
+pub(super) unsafe extern "system" fn get_queue2_export(dev: usize, info: *const QueueInfo2, out: *mut usize) {
+    unsafe { X_GET_QUEUE2.get().unwrap().call(dev, info, out) };
+    if !info.is_null() {
+        note_queue(out, dev, unsafe { (*info).family });
+    }
+}
+
+pub(super) unsafe extern "system" fn create_swapchain(dev: usize, info: *const SwapchainInfo, alloc: usize, out: *mut u64) -> i32 {
+    let real: CreateSwapchain = unsafe { std::mem::transmute(real_for(Some(dev), |r| r.create_swapchain)) };
+    creating_swapchain(&|d, i, a, o| unsafe { real(d, i, a, o) }, dev, info, alloc, out)
+}
+
+pub(super) unsafe extern "system" fn create_swapchain_export(dev: usize, info: *const SwapchainInfo, alloc: usize, out: *mut u64) -> i32 {
+    creating_swapchain(&|d, i, a, o| unsafe { X_CREATE_SWAPCHAIN.get().unwrap().call(d, i, a, o) }, dev, info, alloc, out)
+}
+
+/// The image usages `surface` supports for swap chains of `dev` (None when not known).
+pub(super) fn surface_usage(dev: usize, surface: u64) -> Option<u32> {
+    let phys = crate::sys::lock(&WORLD).devices.get(&dev)?.phys;
+    type Caps = unsafe extern "system" fn(usize, u64, *mut [u32; 13]) -> i32;
+    let caps: Caps = unsafe { std::mem::transmute(com::proc(module(), c"vkGetPhysicalDeviceSurfaceCapabilitiesKHR")?) };
+    let mut c = [0u32; 13];
+    // VkSurfaceCapabilitiesKHR: supportedUsageFlags is its last field.
+    (unsafe { caps(phys, surface, &mut c) } == 0).then_some(c[12])
+}
+
+/// Picks a non-blocking present mode (`MAILBOX` preferred, then `IMMEDIATE`) when the
+/// compositor is pacing the copy on Windows, or in Linux pixel mode whenever PeerParty's
+/// frame pacer (`pace_active`) is actively capping this copy, eliminating double-VSync stutter.
+pub(super) fn preferred_present_mode(dev: usize, surface: u64, given_mode: u32) -> u32 {
+    if given_mode != 2 || !super::super::capture::wanted() || (super::super::capture::pixels() && !super::super::capture::pace_active()) {
+        return given_mode;
+    }
+    let Some(phys) = crate::sys::lock(&WORLD).devices.get(&dev).map(|d| d.phys) else { return given_mode };
+    type GetModes = unsafe extern "system" fn(usize, u64, *mut u32, *mut u32) -> i32;
+    let Some(f) = com::proc(module(), c"vkGetPhysicalDeviceSurfacePresentModesKHR") else { return given_mode };
+    let get_modes: GetModes = unsafe { std::mem::transmute(f) };
+    let mut n = 0u32;
+    if unsafe { get_modes(phys, surface, &mut n, std::ptr::null_mut()) } != 0 || n == 0 {
+        return given_mode;
+    }
+    let mut modes = [0u32; 8];
+    let cap = (n as usize).min(modes.len());
+    let mut count = cap as u32;
+    if unsafe { get_modes(phys, surface, &mut count, modes.as_mut_ptr()) } < 0 {
+        return given_mode;
+    }
+    let list = &modes[..(count as usize).min(cap)];
+    // MAILBOX (1) never blocks and never tears; IMMEDIATE (0) is the fallback.
+    if list.contains(&1) {
+        1
+    } else if list.contains(&0) {
+        0
+    } else {
+        given_mode
+    }
+}
+
+/// Makes the swap chain with COLOR_ATTACHMENT (the overlay draws into its images) and,
+/// for a copy whose frames the session draws, TRANSFER_SRC, as far as the surface
+/// supports them. Tried once when the surface says what it supports, or when the game
+/// hands an old swap chain over (a failed try retires it, and a retired one can't be
+/// handed over again); else with less if the surface refuses, down to what the game
+/// asked.
+pub(super) fn creating_swapchain(real: &dyn Fn(usize, *const SwapchainInfo, usize, *mut u64) -> i32, dev: usize, info: *const SwapchainInfo, alloc: usize, out: *mut u64) -> i32 {
+    if info.is_null() {
+        return real(dev, info, alloc, out);
+    }
+    let given = unsafe { *info };
+    let mode = std::panic::catch_unwind(|| preferred_present_mode(dev, given.surface, given.mode)).unwrap_or(given.mode);
+    let wanted = if super::super::capture::wanted() { 0x10 | 0x1 } else { 0x10 }; // COLOR_ATTACHMENT, TRANSFER_SRC
+    let tries = match std::panic::catch_unwind(|| surface_usage(dev, given.surface)).ok().flatten() {
+        Some(supported) => vec![given.usage | wanted & supported],
+        // Every surface supports COLOR_ATTACHMENT.
+        None if given.old != 0 => vec![given.usage | 0x10],
+        None if wanted != 0x10 => vec![given.usage | wanted, given.usage | 0x10, given.usage],
+        None => vec![given.usage | 0x10, given.usage],
+    };
+    let mut r = 0;
+    for usage in tries {
+        let copy = SwapchainInfo { usage, mode, ..given };
+        r = real(dev, &copy, alloc, out);
+        if r == 0 {
+            if !out.is_null() {
+                let _ = std::panic::catch_unwind(|| note_swapchain(dev, unsafe { *out }, &copy));
+            }
+            return 0;
+        }
+        if given.old != 0 {
+            log!("video: the Vulkan swap chain couldn't be made with usage {usage:#x} ({r}); not tried again, its old one is retired");
+            return r;
+        }
+    }
+    r
+}
+
+pub(super) fn note_swapchain(dev: usize, swap: u64, info: &SwapchainInfo) {
+    let hwnd = surface_window(info.surface);
+    super::super::report_viewport(info.width, info.height, hwnd, "vulkan");
+    let s = Swap::new(dev, info);
+    if !s.drawable || super::super::capture::wanted() && !s.capturable {
+        log!(
+            "video: a Vulkan swap chain made without {} (usage {:#x}): {}",
+            if s.drawable { "TRANSFER_SRC" } else { "COLOR_ATTACHMENT" },
+            info.usage,
+            if s.drawable { "its frames aren't copied for the session" } else { "the overlay isn't drawn into it" }
+        );
+    }
+    crate::sys::lock(&WORLD).swaps.insert(swap, s);
+    note_window(swap, hwnd);
+}
+
+pub(super) unsafe extern "system" fn destroy_swapchain(dev: usize, swap: u64, alloc: usize) {
+    let real: DestroySwapchain = unsafe { std::mem::transmute(real_for(Some(dev), |r| r.destroy_swapchain)) };
+    let _ = std::panic::catch_unwind(|| forget_swapchain(dev, swap));
+    unsafe { real(dev, swap, alloc) }
+}
+
+pub(super) unsafe extern "system" fn destroy_swapchain_export(dev: usize, swap: u64, alloc: usize) {
+    let _ = std::panic::catch_unwind(|| forget_swapchain(dev, swap));
+    unsafe { X_DESTROY_SWAPCHAIN.get().unwrap().call(dev, swap, alloc) }
+}
+
+/// PeerParty's views and framebuffers of a swap chain's images go before it does, once
+/// the overlay's draws into them and the session's copies of them are done.
+pub(super) fn forget_swapchain(dev: usize, swap: u64) {
+    forget_window(&[swap]);
+    let mut w = crate::sys::lock(&WORLD);
+    let world = &mut *w;
+    if let (Some(s), Some(d)) = (world.swaps.remove(&swap), world.devices.get(&dev)) {
+        if let Some(c) = d.capture.as_ref() {
+            c.idle();
+        }
+        if let Some(fx) = d.funcs.as_ref() {
+            let fences: Vec<u64> = d.pools.values().flat_map(|p| p.1.iter().map(|r| r.1)).collect();
+            if !fences.is_empty() {
+                unsafe { (fx.wait_fences)(dev, fences.len() as u32, fences.as_ptr(), 1, 1_000_000_000) };
+            }
+            destroy_targets(fx, dev, s.targets);
+        }
+    }
+}
+
+pub(super) unsafe extern "system" fn destroy_device(dev: usize, alloc: usize) {
+    let real: DestroyDevice = unsafe { std::mem::transmute(real_for(Some(dev), |r| r.destroy_device)) };
+    let _ = std::panic::catch_unwind(|| forget_device(dev));
+    unsafe { real(dev, alloc) }
+}
+
+pub(super) unsafe extern "system" fn destroy_device_export(dev: usize, alloc: usize) {
+    let _ = std::panic::catch_unwind(|| forget_device(dev));
+    unsafe { X_DESTROY_DEVICE.get().unwrap().call(dev, alloc) }
+}
+
+/// Everything PeerParty made on a device goes before it does (after it's idle), with
+/// what it knew of its queues and swap chains.
+pub(super) fn forget_device(dev: usize) {
+    let (d, swaps) = {
+        let mut w = crate::sys::lock(&WORLD);
+        let Some(d) = w.devices.remove(&dev) else { return };
+        w.queues.retain(|_, q| q.0 != dev);
+        let ids: Vec<u64> = w.swaps.iter().filter(|(_, s)| s.dev == dev).map(|(id, _)| *id).collect();
+        let swaps: Vec<Swap> = ids.iter().filter_map(|id| w.swaps.remove(id)).collect();
+        forget_window(&ids);
+        (d, swaps)
+    };
+    let drew = d.gfx.is_some();
+    let copied = d.capture.as_ref().is_some_and(|c| c.made_anything());
+    d.destroy(dev, swaps);
+    crate::sys::lock(&DEV_REAL).remove(&dev);
+    if drew || copied {
+        log!("video: the game destroyed a Vulkan device; what PeerParty made on it (the overlay's objects, the frames' copies) went first");
+    }
+}
+
+/// When a Vulkan frame was last presented, in milliseconds since `BASE` (0: never).
+pub(super) static LAST_PRESENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(super) static BASE: OnceLock<std::time::Instant> = OnceLock::new();
+
+pub(super) fn now_ms() -> u64 {
+    BASE.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+pub(super) fn note_present() {
+    LAST_PRESENT.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether a Vulkan swap chain presented in the last second.
+pub fn presented_recently() -> bool {
+    let t = LAST_PRESENT.load(std::sync::atomic::Ordering::Relaxed);
+    t != 0 && now_ms().saturating_sub(t) < 1000
+}
+
+pub(super) unsafe extern "system" fn queue_present(queue: usize, info: *const PresentInfo) -> i32 {
+    let dev = crate::sys::lock(&WORLD).queues.get(&queue).map(|q| q.0);
+    let real: QueuePresent = unsafe { std::mem::transmute(real_for(dev, |r| r.present)) };
+    presenting(&|q, i| unsafe { real(q, i) }, queue, info)
+}
+
+pub(super) unsafe extern "system" fn queue_present_export(queue: usize, info: *const PresentInfo) -> i32 {
+    presenting(&|q, i| unsafe { X_PRESENT.get().unwrap().call(q, i) }, queue, info)
+}
+
+/// The overlay drawn into the image, then the image copied for the session's window;
+/// the present waits on whichever went last.
+pub(super) fn presenting(real: &dyn Fn(usize, *const PresentInfo) -> i32, queue: usize, info: *const PresentInfo) -> i32 {
+    if info.is_null() {
+        return real(queue, info);
+    }
+    note_present();
+    super::super::presented();
+    let i = unsafe { &*info };
+    let drew = std::panic::catch_unwind(|| draw(queue, i)).ok().flatten();
+    if drew.is_some() {
+        super::super::drew("Vulkan");
+    }
+    let copied = std::panic::catch_unwind(|| vkcapture::capture(queue, i, drew)).ok().flatten();
+    let r = match copied.or(drew) {
+        Some(sem) => {
+            let changed = PresentInfo {
+                s_type: i.s_type,
+                next: i.next,
+                wait_count: 1,
+                waits: &sem,
+                swap_count: i.swap_count,
+                swaps: i.swaps,
+                indices: i.indices,
+                results: i.results,
+            };
+            real(queue, &changed)
+        }
+        None => real(queue, info),
+    };
+    super::super::capture::pace();
+    r
+}
+

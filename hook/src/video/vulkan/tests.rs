@@ -1,0 +1,367 @@
+use super::*;
+
+#[repr(C)]
+struct AppInfo {
+    s_type: u32,
+    next: usize,
+    name: usize,
+    version: u32,
+    engine: usize,
+    engine_version: u32,
+    api: u32,
+}
+
+#[repr(C)]
+struct InstanceInfo {
+    s_type: u32,
+    next: usize,
+    flags: u32,
+    app: *const AppInfo,
+    layer_count: u32,
+    layers: usize,
+    ext_count: u32,
+    exts: usize,
+}
+
+#[repr(C)]
+struct QueueInfo {
+    s_type: u32,
+    next: usize,
+    flags: u32,
+    family: u32,
+    count: u32,
+    priorities: *const f32,
+}
+
+#[repr(C)]
+struct DeviceInfo {
+    s_type: u32,
+    next: usize,
+    flags: u32,
+    queue_count: u32,
+    queues: *const QueueInfo,
+    layer_count: u32,
+    layers: usize,
+    ext_count: u32,
+    exts: usize,
+    features: usize,
+}
+
+fn swapchain_info(surface: u64, old: u64) -> SwapchainInfo {
+    SwapchainInfo {
+        s_type: 1000001000,
+        next: 0,
+        flags: 0,
+        surface,
+        min_images: 2,
+        format: 44,
+        color_space: 0,
+        width: 64,
+        height: 32,
+        layers: 1,
+        usage: 0x10,
+        sharing: 0,
+        family_count: 0,
+        families: 0,
+        transform: 1,
+        alpha: 1,
+        mode: 2,
+        clipped: 1,
+        old,
+    }
+}
+
+/// A swap chain handed an old one is tried once (a failed try retires the old one,
+/// which can't be handed over again); without one, with less until the surface takes
+/// it, and it's known with the usage it got.
+#[test]
+fn a_swap_chain_replacing_another_is_tried_once() {
+    let calls = std::cell::RefCell::new(Vec::new());
+    let failing = |_: usize, i: *const SwapchainInfo, _: usize, _: *mut u64| {
+        calls.borrow_mut().push((unsafe { (*i).usage }, unsafe { (*i).old }));
+        -1000001004 // VK_ERROR_OUT_OF_DATE_KHR
+    };
+    let mut out = 0u64;
+    let info = SwapchainInfo { usage: 0x1, ..swapchain_info(0x51, 0x77) };
+    assert_eq!(creating_swapchain(&failing, 0xd1, &info, 0, &mut out), -1000001004);
+    assert_eq!(*calls.borrow(), vec![(0x11, 0x77)], "one try, with COLOR_ATTACHMENT");
+
+    // A surface that takes only what the game asked for (how many tries before it
+    // depends on whether capture is wanted, which another test may have turned on).
+    calls.borrow_mut().clear();
+    let exact = |_: usize, i: *const SwapchainInfo, _: usize, o: *mut u64| {
+        let usage = unsafe { (*i).usage };
+        calls.borrow_mut().push((usage, 0));
+        if usage != 0x2 {
+            return -3; // VK_ERROR_INITIALIZATION_FAILED
+        }
+        unsafe { *o = 0x5a5a };
+        0
+    };
+    let info = SwapchainInfo { usage: 0x2, ..swapchain_info(0x52, 0) };
+    assert_eq!(creating_swapchain(&exact, 0xd2, &info, 0, &mut out), 0);
+    let usages: Vec<u32> = calls.borrow().iter().map(|c| c.0).collect();
+    assert!(usages.len() >= 2 && usages[0] & 0x12 == 0x12, "with COLOR_ATTACHMENT first: {usages:x?}");
+    assert_eq!(*usages.last().unwrap(), 0x2, "as the game asked, the last try");
+    let world = crate::sys::lock(&WORLD);
+    let s = &world.swaps[&0x5a5a];
+    assert!(!s.drawable && !s.capturable && s.dev == 0xd2, "known, and not drawn into");
+    drop(world);
+    forget_swapchain(0xd2, 0x5a5a);
+}
+
+/// A swap chain made on a surface of a known window marks that window as presented
+/// by Vulkan (the API above it leaves its frames alone) from the moment it's made,
+/// until it's destroyed.
+#[test]
+fn a_vulkan_swap_chain_latches_its_window() {
+    let hwnd = 0x7e57_0001usize;
+    let mut surface = 0xabc0_0001u64;
+    let si = SurfaceInfo { s_type: 1000009000, next: 0, flags: 0, instance: 0, hwnd };
+    note_surface(0, &si, &mut surface);
+    assert!(!presents_to(hwnd));
+    assert_eq!(surface_window(surface), hwnd);
+    let swap = 0xabc0_0002u64;
+    // What `note_swapchain` does, without reporting a made-up window as the game's.
+    note_window(swap, surface_window(surface));
+    assert!(presents_to(hwnd) && presents_anywhere());
+    assert!(super::super::lower_layer_presents(|| hwnd), "latched, without a present yet");
+    assert!(!presents_to(hwnd + 1), "another window isn't");
+    forget_swapchain(0xd3, swap);
+    assert!(!presents_to(hwnd), "let go with the swap chain");
+}
+
+/// Draws a 64x32 `frame(x, y)` (premultiplied BGRA) the way a present draws it, over
+/// an image of `format` (`bpp` bytes a pixel) cleared to `clear`, with the pipeline for
+/// `enc`, on a device of the PC's own; the image's bytes after. None (skipped) without
+/// a Vulkan driver, or one that can't blend into `format`.
+fn draw_once(format: u32, bpp: u32, enc: Encoding, clear_to: [f32; 4], frame: impl Fn(usize, usize) -> u32) -> Option<Vec<u8>> {
+    let m = com::load("vulkan-1.dll");
+    let gipa: GetProc = unsafe { std::mem::transmute(com::proc(m, c"vkGetInstanceProcAddr")?) };
+    let ip = |inst: usize, n: &CStr| unsafe { gipa(inst, n.as_ptr()) };
+    type CreateInstance = unsafe extern "system" fn(*const InstanceInfo, usize, *mut usize) -> i32;
+    let create_instance: CreateInstance = unsafe { std::mem::transmute(ip(0, c"vkCreateInstance")) };
+    let app = AppInfo { s_type: 0, next: 0, name: 0, version: 0, engine: 0, engine_version: 0, api: 1 << 22 };
+    let ii = InstanceInfo { s_type: 1, next: 0, flags: 0, app: &app, layer_count: 0, layers: 0, ext_count: 0, exts: 0 };
+    let mut inst = 0usize;
+    if unsafe { create_instance(&ii, 0, &mut inst) } != 0 {
+        eprintln!("no Vulkan instance: skipped");
+        return None;
+    }
+    type Enumerate = unsafe extern "system" fn(usize, *mut u32, *mut usize) -> i32;
+    let enumerate: Enumerate = unsafe { std::mem::transmute(ip(inst, c"vkEnumeratePhysicalDevices")) };
+    let mut n = 1u32;
+    let mut phys = 0usize;
+    unsafe { enumerate(inst, &mut n, &mut phys) };
+    if phys == 0 {
+        eprintln!("no Vulkan device: skipped");
+        return None;
+    }
+    // optimalTilingFeatures: COLOR_ATTACHMENT_BLEND and TRANSFER_SRC.
+    type FormatProps = unsafe extern "system" fn(usize, u32, *mut [u32; 3]);
+    let format_props: FormatProps = unsafe { std::mem::transmute(ip(inst, c"vkGetPhysicalDeviceFormatProperties")) };
+    let mut fp = [0u32; 3];
+    unsafe { format_props(phys, format, &mut fp) };
+    if fp[1] & 0x100 == 0 {
+        eprintln!("this Vulkan device can't blend into format {format}: skipped");
+        return None;
+    }
+    type Families = unsafe extern "system" fn(usize, *mut u32, *mut [u32; 6]);
+    let families: Families = unsafe { std::mem::transmute(ip(inst, c"vkGetPhysicalDeviceQueueFamilyProperties")) };
+    let mut fc = 0u32;
+    unsafe { families(phys, &mut fc, std::ptr::null_mut()) };
+    let mut props = vec![[0u32; 6]; fc as usize];
+    unsafe { families(phys, &mut fc, props.as_mut_ptr()) };
+    let family = props.iter().position(|p| p[0] & 1 != 0).expect("a graphics queue") as u32;
+    let priority = 1.0f32;
+    let qi = QueueInfo { s_type: 2, next: 0, flags: 0, family, count: 1, priorities: &priority };
+    // The swap chain extension: PeerParty's drawing looks its functions up with the rest.
+    let exts = [c"VK_KHR_swapchain".as_ptr()];
+    let di = DeviceInfo { s_type: 3, next: 0, flags: 0, queue_count: 1, queues: &qi, layer_count: 0, layers: 0, ext_count: 1, exts: exts.as_ptr() as usize, features: 0 };
+    type CreateDev = unsafe extern "system" fn(usize, *const DeviceInfo, usize, *mut usize) -> i32;
+    let create_dev: CreateDev = unsafe { std::mem::transmute(ip(inst, c"vkCreateDevice")) };
+    let mut dev = 0usize;
+    assert_eq!(unsafe { create_dev(phys, &di, 0, &mut dev) }, 0);
+    let gdpa: GetProc = unsafe { std::mem::transmute(ip(inst, c"vkGetDeviceProcAddr")) };
+    let dp = |n: &CStr| unsafe { gdpa(dev, n.as_ptr()) };
+    let fx = funcs_with(dp, m).expect("device functions");
+    let get_queue: GetQueue = unsafe { std::mem::transmute(dp(c"vkGetDeviceQueue")) };
+    let mut queue = 0usize;
+    unsafe { get_queue(dev, family, 0, &mut queue) };
+
+    // The target, standing in for a swap chain image.
+    let (w, h) = (64u32, 32u32);
+    let ii = ImageInfo {
+        s_type: 14,
+        next: 0,
+        flags: 0,
+        image_type: 1,
+        format,
+        extent: [w, h, 1],
+        mips: 1,
+        layers: 1,
+        samples: 1,
+        tiling: 0,
+        usage: 0x10 | 0x1 | 0x2,
+        sharing: 0,
+        family_count: 0,
+        families: 0,
+        initial_layout: 0,
+    };
+    let mut target = 0u64;
+    assert_eq!(unsafe { (fx.create_image)(dev, &ii, 0, &mut target) }, 0);
+    let mut reqs = [0u64; 3];
+    unsafe { (fx.image_reqs)(dev, target, &mut reqs) };
+    let ma = MemAlloc { s_type: 5, next: 0, size: reqs[0], type_index: memory_type(&fx, phys, reqs[2], 0x1).unwrap() };
+    let mut tmem = 0u64;
+    assert_eq!(unsafe { (fx.alloc_mem)(dev, &ma, 0, &mut tmem) }, 0);
+    assert_eq!(unsafe { (fx.bind_image)(dev, target, tmem, 0) }, 0);
+    let vi = ViewInfo { s_type: 15, next: 0, flags: 0, image: target, view_type: 1, format, components: [0; 4], range: [1, 0, 1, 0, 1] };
+    let mut tview = 0u64;
+    assert_eq!(unsafe { (fx.create_view)(dev, &vi, 0, &mut tview) }, 0);
+
+    // The overlay's objects, with the frame put in staging by hand (copy_to reads the
+    // shared block, which a test doesn't have).
+    let mut g = Gfx::new(&fx, dev, phys).expect("pipeline objects");
+    let wait = || {};
+    assert!(g.ensure_frame_objects(&fx, dev, w, h, &wait));
+    let (sbuf, smem, sptr) = host_buffer(&fx, dev, phys, (w * h * 4) as usize, 0x1).unwrap();
+    let px = unsafe { std::slice::from_raw_parts_mut(sptr as *mut u32, (w * h) as usize) };
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            px[y * w as usize + x] = frame(x, y);
+        }
+    }
+    g.staging[0] = Some((sbuf, smem, sptr, (w * h * 4) as usize));
+    g.staged = Some((2, 0));
+    g.bind_view(&fx, dev, false, &wait);
+    let general = 1;
+    let pass = g.pass(&fx, dev, format, general, enc).expect("render pass and pipeline");
+    let fbi = FramebufferInfo { s_type: 37, next: 0, flags: 0, pass: pass.0, count: 1, attachments: &tview, width: w, height: h, layers: 1 };
+    let mut fb = 0u64;
+    assert_eq!(unsafe { (fx.create_framebuffer)(dev, &fbi, 0, &mut fb) }, 0);
+    let size = (w * h * bpp) as usize;
+    let (rbuf, _, rptr) = host_buffer(&fx, dev, phys, size, 0x2).unwrap();
+
+    let pool_info = Flagged { s_type: 39, next: 0, flags: 0x2, extra: family };
+    let mut pool = 0u64;
+    assert_eq!(unsafe { (fx.create_pool)(dev, &pool_info, 0, &mut pool) }, 0);
+    let ai = AllocInfo { s_type: 40, next: 0, pool, level: 0, count: 1 };
+    let mut cmd = 0usize;
+    assert_eq!(unsafe { (fx.alloc_cmd)(dev, &ai, &mut cmd) }, 0);
+    let begin = BeginInfo { s_type: 42, next: 0, flags: 0x1, inheritance: 0 };
+    let barrier = |old, new, src, dst| ImageBarrier {
+        s_type: 45,
+        next: 0,
+        src_access: src,
+        dst_access: dst,
+        old_layout: old,
+        new_layout: new,
+        src_family: u32::MAX,
+        dst_family: u32::MAX,
+        image: target,
+        aspect: 1,
+        base_mip: 0,
+        mips: 1,
+        base_layer: 0,
+        layers: 1,
+    };
+    type Clear = unsafe extern "system" fn(usize, u64, u32, *const [f32; 4], u32, *const [u32; 5]);
+    let clear: Clear = unsafe { std::mem::transmute(dp(c"vkCmdClearColorImage")) };
+    type CopyOut = unsafe extern "system" fn(usize, u64, u32, u64, u32, *const BufferImageCopy);
+    let copy_out: CopyOut = unsafe { std::mem::transmute(dp(c"vkCmdCopyImageToBuffer")) };
+    let region = BufferImageCopy { offset: 0, row_length: w, image_height: h, aspect: 1, mip: 0, base_layer: 0, layers: 1, x: 0, y: 0, z: 0, w, h, d: 1 };
+    unsafe {
+        (fx.begin)(cmd, &begin);
+        (fx.barrier)(cmd, 0x1, 0x1000, 0, 0, 0, 0, 0, 1, &barrier(0, general, 0, 0x1000));
+        clear(cmd, target, general, &clear_to, 1, &[1, 0, 1, 0, 1]);
+        (fx.barrier)(cmd, 0x1000, 0x400, 0, 0, 0, 0, 0, 1, &barrier(general, general, 0x1000, 0x80 | 0x100));
+    }
+    g.record(&fx, cmd, pass, fb, w, h);
+    unsafe {
+        (fx.barrier)(cmd, 0x400, 0x1000, 0, 0, 0, 0, 0, 1, &barrier(general, general, 0x100, 0x800));
+        copy_out(cmd, target, general, rbuf, 1, &region);
+        (fx.end)(cmd);
+    }
+    let submit = SubmitInfo {
+        s_type: 4,
+        next: 0,
+        wait_count: 0,
+        waits: std::ptr::null(),
+        stages: std::ptr::null(),
+        cmd_count: 1,
+        cmds: &cmd,
+        signal_count: 0,
+        signals: std::ptr::null(),
+    };
+    assert_eq!(unsafe { (fx.submit)(queue, 1, &submit, 0) }, 0);
+    let idle: unsafe extern "system" fn(usize) -> i32 = unsafe { std::mem::transmute(dp(c"vkQueueWaitIdle")) };
+    assert_eq!(unsafe { idle(queue) }, 0);
+    let out = unsafe { std::slice::from_raw_parts(rptr as *const u8, size) }.to_vec();
+    unsafe { (fx.device_wait_idle)(dev) };
+    g.destroy(&fx, dev);
+    let destroy_dev: unsafe extern "system" fn(usize, usize) = unsafe { std::mem::transmute(dp(c"vkDestroyDevice")) };
+    unsafe { destroy_dev(dev, 0) };
+    Some(out)
+}
+
+/// Pixel `(x, y)` of a 64-wide image read back, `bpp` bytes a pixel.
+fn pixel(out: &[u8], x: usize, y: usize, bpp: usize) -> &[u8] {
+    let at = (y * 64 + x) * bpp;
+    &out[at..at + bpp]
+}
+
+fn half(b: &[u8]) -> f32 {
+    let h = u16::from_le_bytes([b[0], b[1]]);
+    let (sign, exp, frac) = ((h >> 15) as i32, ((h >> 10) & 0x1f) as i32, (h & 0x3ff) as f32);
+    let v = if exp == 0 { frac * 2f32.powi(-24) } else { (1.0 + frac / 1024.0) * 2f32.powi(exp - 15) };
+    if sign == 1 { -v } else { v }
+}
+
+/// An image cleared blue, and a frame that is half clear (left) and half 50% red: the
+/// blend leaves blue on the clear half and mixes the other.
+#[test]
+fn draws_a_blended_frame_over_an_image() {
+    let Some(out) = draw_once(BGRA_UNORM, 4, Encoding::Plain, [0.0, 0.0, 1.0, 1.0], |x, _| if x >= 32 { 0x8080_0000 } else { 0 }) else { return };
+    let (left, right) = (pixel(&out, 4, 16, 4), pixel(&out, 60, 16, 4));
+    eprintln!("Vulkan blend: left {left:?}, right {right:?} (BGRA)");
+    assert_eq!(&left[..3], &[0xff, 0, 0], "left {left:?}");
+    assert!((right[2] as i32 - 128).abs() <= 2 && (right[0] as i32 - 127).abs() <= 2, "right {right:?}");
+}
+
+/// An scRGB image (float, linear light) cleared to half blue: where the frame is 50%
+/// red (the top half) it arrives as red at SDR white (2.5) times its coverage, blended
+/// in linear light; where it's clear (the bottom) the image is as it was.
+#[test]
+fn draws_the_frame_into_an_scrgb_image_at_sdr_white() {
+    let Some(out) = draw_once(97, 8, Encoding::ScRgb, [0.0, 0.0, 0.5, 1.0], |_, y| if y < 16 { 0x8080_0000 } else { 0 }) else { return };
+    let rgba = |x, y| {
+        let p = pixel(&out, x, y, 8);
+        [half(&p[0..2]), half(&p[2..4]), half(&p[4..6]), half(&p[6..8])]
+    };
+    let (top, bottom) = (rgba(32, 4), rgba(32, 28));
+    eprintln!("Vulkan scRGB: top {top:?}, bottom {bottom:?}");
+    let a = 128.0 / 255.0;
+    let near = |v: f32, want: f32| (v - want).abs() < 0.01;
+    assert!(near(top[0], 2.5 * a) && near(top[1], 0.0) && near(top[2], 0.5 * (1.0 - a)) && near(top[3], 1.0), "top {top:?}");
+    assert!(near(bottom[0], 0.0) && near(bottom[2], 0.5) && near(bottom[3], 1.0), "bottom (not flipped) {bottom:?}");
+}
+
+/// An HDR10 image (A2B10G10R10, PQ): the frame's opaque white (the top half) arrives
+/// as SDR white (200 nits) PQ-encoded; its clear half (the bottom) leaves the image
+/// black.
+#[test]
+fn draws_the_frame_into_an_hdr10_image_pq_encoded() {
+    let Some(out) = draw_once(64, 4, Encoding::Pq, [0.0, 0.0, 0.0, 0.0], |_, y| if y < 16 { 0xffff_ffff } else { 0 }) else { return };
+    let rgb = |x, y| {
+        let v = u32::from_le_bytes(pixel(&out, x, y, 4).try_into().unwrap());
+        [v & 0x3ff, (v >> 10) & 0x3ff, (v >> 20) & 0x3ff]
+    };
+    let (top, bottom) = (rgb(32, 4), rgb(32, 28));
+    // PQ of 200 / 10000 (BT.709 white is BT.2020 white).
+    let y = (200.0f64 / 10000.0).powf(0.1593017578125);
+    let want = (((0.8359375 + 18.8515625 * y) / (1.0 + 18.6875 * y)).powf(78.84375) * 1023.0).round() as i32;
+    eprintln!("Vulkan HDR10: top {top:?}, bottom {bottom:?}, white wanted {want}");
+    assert!(top.iter().all(|c| (*c as i32 - want).abs() <= 2), "top {top:?}, want {want}");
+    assert_eq!(bottom, [0, 0, 0], "bottom (not flipped)");
+}
