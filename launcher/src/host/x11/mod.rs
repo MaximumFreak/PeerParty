@@ -39,7 +39,7 @@ pub(super) use gamescope::demote_xwayland_game_windows;
 use input::WakePipe;
 pub(super) use input::push_forwarded;
 pub(super) use swapchain::{
-    OUT_OF_DATE, PresentInfo, SUBOPTIMAL, SwapFns, VK_PRESENT_MODE_MAILBOX_KHR, drop_swap,
+    OUT_OF_DATE, PresentInfo, SUBOPTIMAL, Swap, SwapFns, VK_PRESENT_MODE_MAILBOX_KHR, drop_swap,
     make_swap_for, present_mode_name, vsync_divisor_interval_for,
 };
 
