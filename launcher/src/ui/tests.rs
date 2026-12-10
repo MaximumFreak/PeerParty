@@ -1714,3 +1714,39 @@ fn dpad_navigation_scrolls_offscreen_buttons_into_view() {
     assert_eq!(ctx.memory(|m| m.focused()), Some(ids[8]), "ArrowDown x8 must advance focus to Action 8");
     assert!(final_scroll_y > 120.0, "ScrollArea must follow D-pad focus downward (scroll_y={final_scroll_y})");
 }
+
+#[test]
+fn library_cache_tracks_mutations_and_lookups() {
+    let ctx = egui::Context::default();
+    let mut app = App::with(ctx, Settings { onboarded: true, ..Settings::default() }, false);
+    app.lib.scanned = sample();
+    app.rebuild();
+    app.lib.category = Category::All;
+
+    let initial_len = app.visible_len();
+    assert_eq!(initial_len, app.lib.entries.len());
+    assert!(!app.visible_is_empty());
+
+    let first_key = app.lib.entry_key(0).to_string();
+    assert_eq!(app.lib.game(&first_key).map(|g| g.name.as_str()), Some(app.lib.entries[0].name.as_str()));
+
+    // Hiding a game invalidates counts, visible, and hidden() immediately.
+    app.settings.hidden.push(first_key.clone());
+    assert!(app.hidden(&first_key));
+    assert_eq!(app.visible_len(), initial_len - 1);
+    assert!(app.categories().iter().any(|&(c, n)| c == Category::Hidden && n == 1));
+
+    // Recent order updates invalidate cached Recent sort order.
+    let k1 = app.lib.entry_key(1).to_string();
+    let k2 = app.lib.entry_key(2).to_string();
+    app.lib.recent = HashMap::from([(k1.clone(), 10), (k2.clone(), 20)]);
+    app.lib.category = Category::Recent;
+    assert_eq!(app.visible(), vec![2, 1]);
+    app.lib.recent.insert(k1, 30);
+    assert_eq!(app.visible(), vec![1, 2]);
+
+    // Direct entries mutations invalidate entry_key and game() lookups.
+    app.lib.entries.clear();
+    assert!(app.visible_is_empty());
+    assert!(app.lib.game(&first_key).is_none());
+}

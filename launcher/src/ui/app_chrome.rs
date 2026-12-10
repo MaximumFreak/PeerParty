@@ -331,7 +331,7 @@ impl App {
         }
         let in_grid = self.view == View::Library && focused.is_none();
         if in_grid {
-            if self.visible().is_empty() {
+            if self.visible_is_empty() {
                 if fire & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::SOUTH) != 0 {
                     if fire & pad::UP != 0 {
                         if let Some(bid) = self.lib.steamos_banner_first {
@@ -372,7 +372,7 @@ impl App {
                 ctx.memory_mut(|m| m.surrender_focus(id));
                 self.lib.pre_search_selected = None;
                 if !self.lib.search.is_empty() {
-                    if !self.visible().is_empty() {
+                    if !self.visible_is_empty() {
                         self.ensure_visible_selection(None);
                     } else if let Some(eid) = self.lib.empty_state_first {
                         ctx.memory_mut(|m| m.request_focus(eid));
@@ -395,7 +395,7 @@ impl App {
             if self.lib.chip_ids.contains(&id) {
                 if let Some(bid) = self.lib.steamos_banner_first {
                     ctx.memory_mut(|m| m.request_focus(bid));
-                } else if !self.visible().is_empty() {
+                } else if !self.visible_is_empty() {
                     ctx.memory_mut(|m| m.surrender_focus(id));
                     self.lib.pre_search_selected = None;
                     self.ensure_visible_selection(None);
@@ -406,7 +406,7 @@ impl App {
                 return;
             }
             if self.lib.steamos_banner_ids.contains(&id) {
-                if !self.visible().is_empty() {
+                if !self.visible_is_empty() {
                     ctx.memory_mut(|m| m.surrender_focus(id));
                     self.lib.pre_search_selected = None;
                     self.ensure_visible_selection(None);
@@ -454,15 +454,15 @@ impl App {
             self.select_game(None);
             return;
         }
-        let keys: Vec<String> = visible.iter().map(|&i| store::key_of(&self.lib.entries[i].exe)).collect();
-        if let Some(pref) = preferred.filter(|k| keys.iter().any(|x| x == k)) {
+        if let Some(pref) = preferred.filter(|k| visible.iter().any(|&i| self.lib.entry_key(i).as_ref() == k.as_str())) {
             self.select_game(Some(pref));
             self.lib.scroll_to_selected = true;
             return;
         }
-        let cur_visible = self.lib.selected.as_ref().is_some_and(|k| keys.iter().any(|x| x == k));
+        let cur_visible = self.lib.selected.as_ref().is_some_and(|k| visible.iter().any(|&i| self.lib.entry_key(i).as_ref() == k.as_str()));
         if !cur_visible {
-            self.select_game(Some(keys[0].clone()));
+            let first = self.lib.entry_key(visible[0]).to_string();
+            self.select_game(Some(first));
             self.lib.scroll_to_selected = true;
         }
     }
@@ -524,8 +524,7 @@ impl App {
         if visible.is_empty() {
             return;
         }
-        let keys: Vec<String> = visible.iter().map(|&i| store::key_of(&self.lib.entries[i].exe)).collect();
-        let at = self.lib.selected.as_ref().and_then(|k| keys.iter().position(|x| x == k));
+        let at = self.lib.selected.as_ref().and_then(|k| visible.iter().position(|&i| self.lib.entry_key(i).as_ref() == k.as_str()));
         let step = if self.settings.list_view { 1 } else { self.lib.grid_cols.max(1) as i32 };
         if fire & pad::UP != 0 && at.is_some_and(|a| (a as i32) < step) {
             if let Some(bid) = self.lib.steamos_banner_first {
@@ -536,7 +535,7 @@ impl App {
             ctx.request_repaint();
             return;
         }
-        let mv = |d: i32| at.map_or(0, |a| (a as i32 + d).clamp(0, keys.len() as i32 - 1) as usize);
+        let mv = |d: i32| at.map_or(0, |a| (a as i32 + d).clamp(0, visible.len() as i32 - 1) as usize);
         let page_step = if self.settings.list_view { 8 } else { step * 2 };
         let next = if page_jump != 0 {
             Some(mv(page_jump.saturating_mul(page_step)))
@@ -552,7 +551,7 @@ impl App {
             None
         };
         if let Some(n) = next {
-            let next_key = keys[n].clone();
+            let next_key = self.lib.entry_key(visible[n]).to_string();
             if self.lib.selected.as_deref() != Some(next_key.as_str()) && self.nav.pad_mode && self.settings.prefs.haptics {
                 self.nav.pads.pulse(pad::Haptic::Tick);
             }
@@ -878,7 +877,7 @@ impl App {
     /// and the library game count or version on the right.
     pub(super) fn bottom_bar(&mut self, ui: &mut egui::Ui) -> usize {
         let style = self.glyph_style();
-        let visible_count = if self.view == View::Library { self.visible().len() } else { 0 };
+        let visible_count = if self.view == View::Library { self.visible_len() } else { 0 };
         let right = if self.view == View::Library {
             if self.lib.scanning {
                 t!("library.scanning").to_string()
@@ -1264,7 +1263,7 @@ impl App {
                     if let Some(&idx) = if home { visible.first() } else { visible.last() } {
                         widgets::set_nav_mode(true);
                         self.nav.pad_mode = false;
-                        self.select_game(Some(store::key_of(&self.lib.entries[idx].exe)));
+                        self.select_game(Some(self.lib.entry_key(idx).to_string()));
                         self.lib.scroll_to_selected = true;
                     }
                 }

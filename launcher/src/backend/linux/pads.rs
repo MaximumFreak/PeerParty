@@ -1119,6 +1119,7 @@ mod device {
                 bus,
                 vid,
                 pid,
+                name: Arc::from(format!("HID {vid:04x}:{pid:04x}")),
                 product,
                 style,
                 kind,

@@ -36,7 +36,8 @@ impl Pads {
                 })
                 .ok();
         }
-        let mut live: Vec<Live> = Vec::new();
+        let mut live = std::mem::take(&mut self.live_buf);
+        live.clear();
         let mut x_skipped = false;
         if let Some(get) = self.xinput {
             for pad in 0..4u32 {
@@ -76,8 +77,18 @@ impl Pads {
             {
                 self.hid_last_active = None;
             }
-            let meta: Vec<(Seat, u64)> = hid.iter().map(|h| (device_seat(h, &hid), hid_pin_key(h, &hid))).collect();
-            for (h, (id, pin_key)) in hid.iter_mut().zip(meta) {
+            let mut sig = hid.len() as u64;
+            for h in hid.iter() {
+                sig = sig.wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(Arc::as_ptr(&h.alive) as usize as u64);
+            }
+            if self.hid_meta_sig != sig || self.hid_meta.len() != hid.len() {
+                self.hid_meta.clear();
+                for h in hid.iter() {
+                    self.hid_meta.push((device_seat(h, &hid), hid_pin_key(h, &hid)));
+                }
+                self.hid_meta_sig = sig;
+            }
+            for (h, (id, pin_key)) in hid.iter_mut().zip(self.hid_meta.iter()) {
                 let s = *h.state.lock();
                 #[cfg(target_os = "linux")]
                 if h.ff.is_some() && s.in_use() && self.hid_last_active.as_deref() != Some(h.path.as_str()) {
@@ -87,7 +98,7 @@ impl Pads {
                 let pressed = home && !h.home;
                 h.home = home;
                 h.stick = s.stick(h.stick);
-                live.push(Live { id, pin: DevicePin::Hid(pin_key), name: format!("HID {:04x}:{:04x}", h.vid, h.pid), style: h.style, kind: h.kind, state: s, dir: h.stick, home: pressed });
+                live.push(Live { id: id.clone(), pin: DevicePin::Hid(*pin_key), name: Arc::clone(&h.name), style: h.style, kind: h.kind, state: s, dir: h.stick, home: pressed });
             }
         }
         // Extended Xbox / GIP controllers beyond XInput's 4-slot cap (`Windows.Gaming.Input`).
@@ -113,11 +124,11 @@ impl Pads {
             let entry = self.wgi_stick.entry(w.id).or_insert(0);
             *entry = w.state.stick(*entry);
             let dir = *entry;
-            let name = if w.vid != 0 || w.pid != 0 {
+            let name: Arc<str> = Arc::from(if w.vid != 0 || w.pid != 0 {
                 format!("WGI {:04x}:{:04x} #{}", w.vid, w.pid, idx + 1)
             } else {
                 format!("WGI gamepad #{}", idx + 1)
-            };
+            });
             live.push(Live { id: Seat::Wgi(w.id), pin: DevicePin::Wgi(w.id), name, style: Style::Xbox, kind: DeviceKind::Gamepad, state: w.state, dir, home: false });
         }
         self.place(&live);
@@ -170,7 +181,7 @@ impl Pads {
             }
             // A twin's Home is its pad's, which has one of its own.
             if l.home && !twin {
-                self.homes.push((seat, l.name.clone()));
+                self.homes.push((seat, l.name.to_string()));
             }
         }
         self.right_stick_y = ry_peak;
@@ -178,6 +189,8 @@ impl Pads {
         let rt_down = if self.triggers & TRIG_RT != 0 { rt_max > 0.30 } else { rt_max > 0.55 };
         self.triggers = (if lt_down { TRIG_LT } else { 0 }) | (if rt_down { TRIG_RT } else { 0 });
         self.last_buttons = all;
+        live.clear();
+        self.live_buf = live;
         all
     }
 
@@ -214,7 +227,7 @@ impl Pads {
         let pressed = home && !self.x_home[i];
         self.x_home[i] = home;
         self.x_stick[i] = b.stick(self.x_stick[i]);
-        live.push(Live { id: Seat::XInput(pad), pin: DevicePin::XInput(pad), name: format!("XInput slot {pad}"), style: Style::Xbox, kind: DeviceKind::Gamepad, state: b, dir: self.x_stick[i], home: pressed });
+        live.push(Live { id: Seat::XInput(pad), pin: DevicePin::XInput(pad), name: Arc::clone(&self.x_names[i]), style: Style::Xbox, kind: DeviceKind::Gamepad, state: b, dir: self.x_stick[i], home: pressed });
     }
 
     /// Pairs each connected XInput slot `0..3` with its `&IG_` HID device's instance key so
@@ -237,16 +250,20 @@ impl Pads {
                 self.x_hid_locked[i] = false;
             }
         }
-        if ig.is_empty() {
+        let needs_work = (0..4).any(|i| self.connected[i] && (!self.x_hid_locked[i] || self.x_hid_keys[i] == 0));
+        if ig.is_empty() || !needs_work {
             return;
         }
-        let snap: Vec<(u16, u16, Option<u8>, u64, State)> = ig
-            .iter()
-            .filter(|h| h.inst_key != 0)
-            .map(|h| (h.vid, h.pid, h.ig_index, h.inst_key, *h.state.lock()))
-            .collect();
+        let mut snap = std::mem::take(&mut self.ig_snap);
+        snap.clear();
+        snap.extend(
+            ig.iter()
+                .filter(|h| h.inst_key != 0)
+                .map(|h| (h.vid, h.pid, h.ig_index, h.inst_key, *h.state.lock())),
+        );
         drop(ig);
         if snap.is_empty() {
+            self.ig_snap = snap;
             return;
         }
         // 1. Live-input correlation: if an unlocked XInput slot is active and exactly one
@@ -256,9 +273,20 @@ impl Pads {
                 continue;
             }
             let xs = self.x_state[i];
-            let matches: Vec<&(u16, u16, Option<u8>, u64, State)> = snap.iter().filter(|(_, _, _, _, st)| state_alike(*st, xs)).collect();
-            if let [m] = matches.as_slice() {
-                let key = m.3;
+            let mut unique: Option<(u16, u16, u64)> = None;
+            let mut match_count = 0usize;
+            for &(vid, pid, _, key, st) in &snap {
+                if state_alike(st, xs) {
+                    match_count += 1;
+                    if match_count == 1 {
+                        unique = Some((vid, pid, key));
+                    } else {
+                        unique = None;
+                        break;
+                    }
+                }
+            }
+            if let Some((vid, pid, key)) = unique {
                 for j in 0..4 {
                     if j != i && self.x_hid_keys[j] == key && !self.x_hid_locked[j] {
                         self.x_hid_keys[j] = 0;
@@ -271,7 +299,7 @@ impl Pads {
                 if changed {
                     clear_claim_press_for_slot(&self.seats, &mut self.claim_press, i as u32);
                     self.x_products[i] = None;
-                    self.notes.push(format!("input: XInput slot {i} matched to HID {:04x}:{:04x} (hid_key={key:#x}) by live input", m.0, m.1));
+                    self.notes.push(format!("input: XInput slot {i} matched to HID {:04x}:{:04x} (hid_key={key:#x}) by live input", vid, pid));
                 }
             }
         }
@@ -312,6 +340,8 @@ impl Pads {
                 ));
             }
         }
+        snap.clear();
+        self.ig_snap = snap;
     }
 
 }
@@ -409,6 +439,79 @@ impl Pads {
     /// Live connected controllers, wheels, and sticks for the launcher UI device picker.
     pub fn device_list(&mut self) -> Vec<DeviceInfo> {
         self.device_list_for_ui(false)
+    }
+
+    /// Lightweight zero-allocation fingerprint of the fields that determine `device_list()`,
+    /// or `None` if a connected XInput slot has not yet lazily resolved its product name.
+    fn device_list_signature(&self) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut x_count = 0usize;
+        let mut any_x_active = false;
+        if self.xinput.is_some() {
+            for slot in 0..4u32 {
+                let i = slot as usize;
+                if !self.connected[i] {
+                    continue;
+                }
+                let product = self.x_products[i].as_deref()?;
+                x_count += 1;
+                let active = self.x_state[i].in_use();
+                any_x_active |= active;
+                (0u8, slot, product, active).hash(&mut h);
+            }
+        }
+        {
+            let hid = self.hid.lock();
+            for d in hid.iter().filter(|d| d.alive.load(Ordering::Relaxed)) {
+                let active = d.state.lock().in_use();
+                (
+                    1u8,
+                    Arc::as_ptr(&d.alive) as usize,
+                    d.vid,
+                    d.pid,
+                    d.product.as_str(),
+                    std::mem::discriminant(&d.style),
+                    std::mem::discriminant(&d.kind),
+                    active,
+                )
+                    .hash(&mut h);
+            }
+        }
+        let wgi_overflow = self.wgi_snap.len() > x_count;
+        (2u8, wgi_overflow, any_x_active, self.wgi_snap.len()).hash(&mut h);
+        if wgi_overflow {
+            for (idx, w) in self.wgi_snap.iter().enumerate() {
+                let active = w.state.in_use();
+                let twin_of_x = self.known.iter().any(|k| k.id == Seat::Wgi(w.id) && matches!(k.twin_of, Some(Seat::XInput(_))));
+                if twin_of_x {
+                    continue;
+                }
+                let show = idx >= x_count || (active && !any_x_active);
+                if !show {
+                    continue;
+                }
+                (3u8, idx, w.id, w.product.as_str(), active).hash(&mut h);
+            }
+        }
+        Some(h.finish())
+    }
+
+    /// Updates `cached` with the latest `device_list()` only when connected devices or their
+    /// active state changed, avoiding per-tick `Vec`/`String` allocations when idle.
+    pub fn sync_device_list(&mut self, last_sig: &mut Option<u64>, cached: &mut Vec<DeviceInfo>) -> bool {
+        if let Some(sig) = self.device_list_signature()
+            && *last_sig == Some(sig)
+        {
+            return false;
+        }
+        let now_devs = self.device_list();
+        *last_sig = self.device_list_signature();
+        if now_devs == *cached {
+            return false;
+        }
+        *cached = now_devs;
+        true
     }
 
     /// Live connected controllers, wheels, and sticks for UI device pickers. When
