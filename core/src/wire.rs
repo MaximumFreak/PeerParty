@@ -473,7 +473,7 @@ fn join_result(v: u8) -> Option<JoinResult> {
 impl Msg {
     /// Whether a message is numbered in a session (see `link`): everything on the
     /// ordered stream except what is about the stream itself, and unreliable channel
-    /// data, which may travel as a datagram instead (`Conn::send_unreliable`) and may be
+    /// data, which may travel as a datagram instead (`Conn::send_unreliable_chan`) and may be
     /// lost anyway.
     pub(crate) fn is_counted(&self) -> bool {
         !matches!(

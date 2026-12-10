@@ -89,18 +89,26 @@ pub struct State {
 }
 
 static STATE: RwLock<Option<Arc<State>>> = RwLock::new(None);
+static VFS_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Seed roots handled this run (lowercase `zone\rel`).
 static SEEDED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
 /// Paths in the game's folder (lowercase rel) the player has a file or folder of its own
 /// for, and the ones it deleted.
-static OWN: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
-static WHITEOUTS: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+static OWN: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(RwLock::default);
+static OWN_ANY: AtomicBool = AtomicBool::new(false);
+static WHITEOUTS: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(RwLock::default);
+static WHITEOUTS_ANY: AtomicBool = AtomicBool::new(false);
 /// Player 1's lines noted this run (`discovered.txt` holds them all).
 static NOTED: LazyLock<Mutex<HashSet<Discovered>>> = LazyLock::new(Mutex::default);
 static LISTING_GAP: AtomicBool = AtomicBool::new(false);
 /// A file in the game's folder bigger than this isn't copied in on a write (a game
 /// opening its archives for writing): the player shares the game's.
 const COPY_UP_MAX: u64 = 256 << 20;
+
+/// Fast lock-free check for whether `start` has populated `STATE`.
+pub fn active() -> bool {
+    VFS_ACTIVE.load(Ordering::Acquire)
+}
 
 /// The copy's state, once `start` ran.
 pub fn state() -> Option<Arc<State>> {
@@ -199,13 +207,15 @@ pub fn start(slot: u32) {
         }
         load_game_dir_files(&st);
     }
-    *STATE.write() = Some(Arc::new(st));
+    let mut state_guard = STATE.write();
+    *state_guard = Some(Arc::new(st));
+    VFS_ACTIVE.store(true, Ordering::Release);
 }
 
 /// What the player has in the game's folder already, and what it deleted there.
 fn load_game_dir_files(st: &State) {
     let base = st.fs.join(Zone::GameDir.dir_name());
-    let mut own = crate::sys::lock(&OWN);
+    let mut own = OWN.write();
     own.clear();
     fn walk(base: &Path, p: &Path, own: &mut HashSet<String>, left: &mut usize) {
         for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
@@ -223,11 +233,13 @@ fn load_game_dir_files(st: &State) {
         }
     }
     walk(&base, &base, &mut own, &mut 20_000);
-    let mut w = crate::sys::lock(&WHITEOUTS);
+    OWN_ANY.store(!own.is_empty(), Ordering::Release);
+    let mut w = WHITEOUTS.write();
     w.clear();
     if let Ok(text) = std::fs::read_to_string(st.player.join(layout::WHITEOUTS)) {
         w.extend(text.lines().map(|l| l.trim().to_lowercase()).filter(|l| !l.is_empty()).take(20_000));
     }
+    WHITEOUTS_ANY.store(!w.is_empty(), Ordering::Release);
     if !own.is_empty() || !w.is_empty() {
         log!("saves: player {} has {} files of its own in the game's folder, and deleted {} there", st.slot + 1, own.len(), w.len());
     }
@@ -235,7 +247,7 @@ fn load_game_dir_files(st: &State) {
 
 fn save_whiteouts(st: &State) {
     let text: String = {
-        let w = crate::sys::lock(&WHITEOUTS);
+        let w = WHITEOUTS.read();
         let mut v: Vec<&String> = w.iter().collect();
         v.sort();
         v.into_iter().map(|l| format!("{l}\r\n")).collect()
@@ -246,24 +258,38 @@ fn save_whiteouts(st: &State) {
     }
 }
 
+/// Resolves a NUL-terminated wide path via `GetFullPathNameW` using a stack buffer first,
+/// avoiding heap allocation on the common path (< 1024 UTF-16 units).
+unsafe fn full_path_raw(w: *const u16) -> Option<String> {
+    use windows_sys::Win32::Storage::FileSystem::GetFullPathNameW;
+    let mut stack = [0u16; 1024];
+    let n = unsafe { GetFullPathNameW(w, stack.len() as u32, stack.as_mut_ptr(), std::ptr::null_mut()) } as usize;
+    if n == 0 {
+        return None;
+    }
+    if n < stack.len() {
+        return Some(String::from_utf16_lossy(&stack[..n]));
+    }
+    if n > 1 << 16 {
+        return None;
+    }
+    let mut buf = vec![0u16; n + 1];
+    loop {
+        let m = unsafe { GetFullPathNameW(w, buf.len() as u32, buf.as_mut_ptr(), std::ptr::null_mut()) } as usize;
+        if m == 0 || m > 1 << 16 {
+            return None;
+        }
+        if m < buf.len() {
+            return Some(String::from_utf16_lossy(&buf[..m]));
+        }
+        buf.resize(m + 1, 0);
+    }
+}
+
 /// The full path of `path` (relative to the current folder, `..` resolved), any length.
 pub fn full_path(path: &str) -> Option<String> {
-    use windows_sys::Win32::Storage::FileSystem::GetFullPathNameW;
     let w: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
-    let mut buf = vec![0u16; 1024];
-    loop {
-        let n = unsafe { GetFullPathNameW(w.as_ptr(), buf.len() as u32, buf.as_mut_ptr(), std::ptr::null_mut()) } as usize;
-        if n == 0 {
-            return None;
-        }
-        if n < buf.len() {
-            return Some(String::from_utf16_lossy(&buf[..n]));
-        }
-        if n > 1 << 16 {
-            return None;
-        }
-        buf = vec![0u16; n + 1];
-    }
+    unsafe { full_path_raw(w.as_ptr()) }
 }
 
 /// A sandbox path as the game gets it: long ones with the Win32 long-path prefix, so a
@@ -312,39 +338,87 @@ pub fn route(path: &str, intent: Intent) -> Route {
         return Route::Same;
     }
     let Some(full) = full_path(path) else { return Route::Same };
-    let Some((zone, rel)) = layout::classify(&st.roots, &full) else { return Route::Same };
-    let sandbox = layout::sandbox_path(&st.fs, zone, &rel);
+    route_full(&st, &full, intent)
+}
+
+/// Wide-string fast path for `route`, avoiding the UTF-16 -> UTF-8 -> UTF-16 round-trip
+/// (and skipping string decoding completely on Player 1 read-only calls).
+pub unsafe fn route_w(name: *const u16, intent: Intent) -> Route {
+    let Some(st) = state() else { return Route::Same };
+    let _busy = Busy::enter();
+    if st.slot == 0 {
+        if intent.writes()
+            && let Some(path) = crate::sys::read::wstr(name as usize)
+        {
+            watch(&st, &path);
+        }
+        return Route::Same;
+    }
+    let Some(full) = (unsafe { full_path_raw(name) }) else { return Route::Same };
+    route_full(&st, &full, intent)
+}
+
+fn route_full(st: &State, full: &str, intent: Intent) -> Route {
+    let Some((zone, rel)) = layout::classify(&st.roots, full) else { return Route::Same };
     if zone != Zone::GameDir {
-        first_use(&st, zone, &rel, &full);
+        let sandbox = layout::sandbox_path(&st.fs, zone, &rel);
+        first_use(st, zone, &rel, full);
         if matches!(intent, Intent::Write | Intent::Create | Intent::Mkdir | Intent::MoveFrom) {
             ensure_parent(&sandbox);
         }
         return Route::To(as_game_path(&sandbox));
     }
-    game_dir_route(&st, &rel, &full, &sandbox, intent)
+    game_dir_route(st, &rel, full, intent)
 }
 
 /// The game's own folder: read through until written (module comment).
-fn game_dir_route(st: &State, rel: &str, real: &str, sandbox: &Path, intent: Intent) -> Route {
+fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
+    if matches!(intent, Intent::Read) {
+        if layout::strict_in_game_dir(rel) {
+            return Route::To(as_game_path(&layout::sandbox_path(&st.fs, Zone::GameDir, rel)));
+        }
+        let any_noted = NOTED_GAME_DIR_ANY.load(Ordering::Acquire);
+        let any_own = OWN_ANY.load(Ordering::Acquire);
+        let any_white = WHITEOUTS_ANY.load(Ordering::Acquire);
+        if !any_noted && !any_own && !any_white {
+            return Route::Same;
+        }
+        let key = rel.to_lowercase();
+        let redirect = (any_noted && NOTED_GAME_DIR.read().contains(&key))
+            || (any_own && OWN.read().contains(&key))
+            || (any_white && WHITEOUTS.read().contains(&key));
+        return if redirect {
+            Route::To(as_game_path(&layout::sandbox_path(&st.fs, Zone::GameDir, rel)))
+        } else {
+            Route::Same
+        };
+    }
+    let sandbox = layout::sandbox_path(&st.fs, Zone::GameDir, rel);
     let key = rel.to_lowercase();
-    let strict = layout::strict_in_game_dir(rel) || crate::sys::lock(&NOTED_GAME_DIR).contains(&key);
-    let own = crate::sys::lock(&OWN).contains(&key);
-    let deleted = crate::sys::lock(&WHITEOUTS).contains(&key);
-    let to = || Route::To(as_game_path(sandbox));
+    let strict = layout::strict_in_game_dir(rel) || (NOTED_GAME_DIR_ANY.load(Ordering::Acquire) && NOTED_GAME_DIR.read().contains(&key));
+    let own = OWN_ANY.load(Ordering::Acquire) && OWN.read().contains(&key);
+    let deleted = WHITEOUTS_ANY.load(Ordering::Acquire) && WHITEOUTS.read().contains(&key);
+    let to = || Route::To(as_game_path(&sandbox));
     let mine = |st: &State| {
-        crate::sys::lock(&OWN).insert(key.clone());
-        if crate::sys::lock(&WHITEOUTS).remove(&key) {
+        {
+            let mut o = OWN.write();
+            o.insert(key.clone());
+            OWN_ANY.store(true, Ordering::Release);
+        }
+        let removed = {
+            let mut w = WHITEOUTS.write();
+            let removed = w.remove(&key);
+            if removed {
+                WHITEOUTS_ANY.store(!w.is_empty(), Ordering::Release);
+            }
+            removed
+        };
+        if removed {
             save_whiteouts(st);
         }
     };
     match intent {
-        Intent::Read => {
-            if own || deleted || strict {
-                to()
-            } else {
-                Route::Same
-            }
-        }
+        Intent::Read => unreachable!(),
         Intent::Write | Intent::MoveFrom => {
             if own || strict || deleted {
                 // Moving from a whiteouted (deleted) path that the player does not own
@@ -352,13 +426,13 @@ fn game_dir_route(st: &State, rel: &str, real: &str, sandbox: &Path, intent: Int
                 if matches!(intent, Intent::MoveFrom) && !own && deleted {
                     return to();
                 }
-                ensure_parent(sandbox);
+                ensure_parent(&sandbox);
                 mine(st);
                 return to();
             }
             match std::fs::metadata(real) {
                 Ok(m) if m.is_dir() => {
-                    let _ = std::fs::create_dir_all(sandbox);
+                    let _ = std::fs::create_dir_all(&sandbox);
                     mine(st);
                     to()
                 }
@@ -369,8 +443,8 @@ fn game_dir_route(st: &State, rel: &str, real: &str, sandbox: &Path, intent: Int
                     Route::Same
                 }
                 Ok(_) => {
-                    ensure_parent(sandbox);
-                    match std::fs::copy(real, sandbox) {
+                    ensure_parent(&sandbox);
+                    match std::fs::copy(real, &sandbox) {
                         Ok(_) => {
                             log!("saves: player {} writes {real}: copied into its own folder first ({})", st.slot + 1, sandbox.display());
                             mine(st);
@@ -387,24 +461,34 @@ fn game_dir_route(st: &State, rel: &str, real: &str, sandbox: &Path, intent: Int
                     if matches!(intent, Intent::MoveFrom) {
                         return to();
                     }
-                    ensure_parent(sandbox);
+                    ensure_parent(&sandbox);
                     mine(st);
                     to()
                 }
             }
         }
         Intent::Create | Intent::Mkdir => {
-            ensure_parent(sandbox);
+            ensure_parent(&sandbox);
             mine(st);
             to()
         }
         Intent::Delete | Intent::RemoveDir => {
             let there = Path::new(real).exists();
             if own {
-                crate::sys::lock(&OWN).remove(&key);
+                let mut o = OWN.write();
+                o.remove(&key);
+                OWN_ANY.store(!o.is_empty(), Ordering::Release);
             }
             if there && !strict {
-                if crate::sys::lock(&WHITEOUTS).insert(key.clone()) {
+                let inserted = {
+                    let mut w = WHITEOUTS.write();
+                    let inserted = w.insert(key.clone());
+                    if inserted {
+                        WHITEOUTS_ANY.store(true, Ordering::Release);
+                    }
+                    inserted
+                };
+                if inserted {
                     log!("saves: player {} deleted {real}: gone for it, kept for player 1", st.slot + 1);
                     save_whiteouts(st);
                 }
@@ -425,16 +509,32 @@ pub fn gone(path: &str) {
     let Some(full) = full_path(path) else { return };
     if let Some((Zone::GameDir, rel)) = layout::classify(&st.roots, &full) {
         let key = rel.to_lowercase();
-        crate::sys::lock(&OWN).remove(&key);
-        if Path::new(&full).exists() && crate::sys::lock(&WHITEOUTS).insert(key) {
-            save_whiteouts(&st);
+        {
+            let mut o = OWN.write();
+            if o.remove(&key) {
+                OWN_ANY.store(!o.is_empty(), Ordering::Release);
+            }
+        }
+        if Path::new(&full).exists() {
+            let inserted = {
+                let mut w = WHITEOUTS.write();
+                let inserted = w.insert(key);
+                if inserted {
+                    WHITEOUTS_ANY.store(true, Ordering::Release);
+                }
+                inserted
+            };
+            if inserted {
+                save_whiteouts(&st);
+            }
         }
     }
 }
 
 /// Folders in the game's folder player 1 wrote saves into (from `discovered.txt`): a
 /// later player doesn't read through to them.
-static NOTED_GAME_DIR: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+static NOTED_GAME_DIR: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(RwLock::default);
+static NOTED_GAME_DIR_ANY: AtomicBool = AtomicBool::new(false);
 
 /// The first time a game's folder (`seed_root`) is used this run: an older PeerParty's
 /// twin of it is copied in, or (`seed`) player 1's, if the player has none of its own.
@@ -557,7 +657,7 @@ static NOTED_REGISTRY: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::d
 pub fn load_noted() {
     let Some(st) = state() else { return };
     let text = std::fs::read_to_string(st.first.join(layout::DISCOVERED)).unwrap_or_default();
-    let mut g = crate::sys::lock(&NOTED_GAME_DIR);
+    let mut g = NOTED_GAME_DIR.write();
     let mut r = crate::sys::lock(&NOTED_REGISTRY);
     for d in Discovered::parse_all(&text) {
         match d {
@@ -570,6 +670,7 @@ pub fn load_noted() {
             _ => {}
         }
     }
+    NOTED_GAME_DIR_ANY.store(!g.is_empty(), Ordering::Release);
 }
 
 /// The registry keys player 1's game was seen writing (`software\<vendor>\<product>`).
@@ -641,16 +742,23 @@ pub(crate) mod tests {
 
     pub fn install(st: State) {
         crate::sys::lock(&SEEDED).clear();
-        crate::sys::lock(&OWN).clear();
-        crate::sys::lock(&WHITEOUTS).clear();
+        OWN.write().clear();
+        OWN_ANY.store(false, Ordering::Release);
+        WHITEOUTS.write().clear();
+        WHITEOUTS_ANY.store(false, Ordering::Release);
         crate::sys::lock(&NOTED).clear();
-        crate::sys::lock(&NOTED_GAME_DIR).clear();
+        NOTED_GAME_DIR.write().clear();
+        NOTED_GAME_DIR_ANY.store(false, Ordering::Release);
         crate::sys::lock(&NOTED_REGISTRY).clear();
-        *STATE.write() = Some(Arc::new(st));
+        let mut state_guard = STATE.write();
+        *state_guard = Some(Arc::new(st));
+        VFS_ACTIVE.store(true, Ordering::Release);
     }
 
     pub fn uninstall() {
-        *STATE.write() = None;
+        let mut state_guard = STATE.write();
+        VFS_ACTIVE.store(false, Ordering::Release);
+        *state_guard = None;
     }
 
     fn base(name: &str) -> PathBuf {

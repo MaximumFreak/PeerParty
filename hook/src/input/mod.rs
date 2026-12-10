@@ -755,6 +755,10 @@ pub fn audio_loaded() {
 
 pub fn module_loaded(name: &str) {
     let lower = name.to_ascii_lowercase();
+    if matches!(lower.as_str(), "hid.dll" | "hid") {
+        hid::module_loaded();
+        return;
+    }
     let early = (crate::ipc::enabled() || shm::attached()) && !skipped();
     if lower == "combase.dll" {
         if early || INSTALLED.load(Ordering::Relaxed) {

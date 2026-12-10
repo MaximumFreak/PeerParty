@@ -35,11 +35,11 @@ fn route_str(path: Option<String>, intent: Intent) -> Route {
 
 /// `route` for a wide path.
 fn own_w(name: *const u16, intent: Intent) -> Own<u16> {
-    if name.is_null() || vfs::state().is_none() || BUSY.with(|b| b.get()) {
+    if name.is_null() || !vfs::active() || BUSY.with(|b| b.get()) {
         return Own::Same;
     }
     BUSY.with(|b| b.set(true));
-    let r = std::panic::catch_unwind(|| route_str(read::wstr(name as usize), intent)).unwrap_or(Route::Same);
+    let r = std::panic::catch_unwind(|| unsafe { vfs::route_w(name, intent) }).unwrap_or(Route::Same);
     BUSY.with(|b| b.set(false));
     match r {
         Route::Same => Own::Same,
@@ -51,7 +51,7 @@ fn own_w(name: *const u16, intent: Intent) -> Own<u16> {
 /// `route` for an ANSI path: the new one in the system code page.
 fn own_a(name: *const u8, intent: Intent) -> Own<u8> {
     use windows_sys::Win32::Globalization::{CP_ACP, WideCharToMultiByte};
-    if name.is_null() || vfs::state().is_none() || BUSY.with(|b| b.get()) {
+    if name.is_null() || !vfs::active() || BUSY.with(|b| b.get()) {
         return Own::Same;
     }
     BUSY.with(|b| b.set(true));
@@ -109,7 +109,7 @@ fn ini_a(name: *const u8, intent: Intent) -> Own<u8> {
 
 /// A move's source the call moved away (vfs.rs `gone`).
 fn gone_w(name: *const u16) {
-    if name.is_null() || vfs::state().is_none() || BUSY.with(|b| b.get()) {
+    if name.is_null() || !vfs::active() || BUSY.with(|b| b.get()) {
         return;
     }
     BUSY.with(|b| b.set(true));
@@ -118,7 +118,7 @@ fn gone_w(name: *const u16) {
 }
 
 fn gone_a(name: *const u8) {
-    if name.is_null() || vfs::state().is_none() || BUSY.with(|b| b.get()) {
+    if name.is_null() || !vfs::active() || BUSY.with(|b| b.get()) {
         return;
     }
     BUSY.with(|b| b.set(true));
@@ -783,11 +783,11 @@ unsafe extern "system" fn detour_set_info(handle: isize, class: i32, info: *mut 
     const LINK_EX: i32 = 23;
     let real = || unsafe { SET_INFO.get().unwrap().call(handle, class, info, size) };
     let harvest = crate::demonware::storage::harvest_wanted();
-    if !matches!(class, RENAME | LINK | RENAME_EX | LINK_EX) || (vfs::state().is_none() && !harvest) || BUSY.with(|b| b.get()) {
+    if !matches!(class, RENAME | LINK | RENAME_EX | LINK_EX) || (!vfs::active() && !harvest) || BUSY.with(|b| b.get()) {
         return real();
     }
     let Some((name_at, _len, target)) = rename_target(info, size) else { return real() };
-    let r = if vfs::state().is_some() {
+    let r = if vfs::active() {
         BUSY.with(|b| b.set(true));
         let r = std::panic::catch_unwind(|| vfs::route(&target, Intent::Create)).unwrap_or(Route::Same);
         BUSY.with(|b| b.set(false));
