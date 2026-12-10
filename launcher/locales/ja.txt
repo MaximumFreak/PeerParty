@@ -36,6 +36,7 @@ source.added = 追加したもの
 
 filter.all = すべて
 filter.recent = 最近
+filter.multiplayer = マルチプレイ
 filter.hidden = 非表示
 
 hint.play = プレイ
@@ -68,6 +69,8 @@ library.empty = まだゲームがありません
 library.empty_sub = ゲームのプログラムか、ゲームの入ったフォルダーを追加してください。
 
 game.close = 閉じる (Esc)
+game.compat_sdks = 検出: {sdks}
+game.compat_anticheat = アンチチートを検出 ({file}) — PeerParty では非対応
 game.play = プレイ
 game.play_two = この PC で 2 人でプレイ
 game.play_another = もう 1 つ起動
@@ -955,6 +958,7 @@ shell.win_minimize = 最小化
 shell.win_restore = 元に戻す
 shell.zoom = 拡大
 library.live = 実行中
+library.anticheat = アンチチート
 shell.key_click = クリック
 shell.now = 現在
 shell.copy_telemetry = CPU {cpu}% · {threads} スレッド · {ram} MiB RAM · M{mon}

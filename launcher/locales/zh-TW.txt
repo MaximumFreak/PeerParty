@@ -36,6 +36,7 @@ source.added = 已新增
 
 filter.all = 全部
 filter.recent = 最近
+filter.multiplayer = 多人連線
 filter.hidden = 已隱藏
 
 hint.play = 開始遊戲
@@ -68,6 +69,8 @@ library.empty = 這裡還沒有遊戲
 library.empty_sub = 新增遊戲的程式，或包含遊戲的資料夾。
 
 game.close = 關閉（Esc）
+game.compat_sdks = 已偵測：{sdks}
+game.compat_anticheat = 偵測到反作弊 ({file}) — PeerParty 不支援
 game.play = 開始遊戲
 game.play_two = 在這台電腦上雙人遊戲
 game.play_another = 再啟動一個執行個體
@@ -955,6 +958,7 @@ shell.win_minimize = 最小化
 shell.win_restore = 還原
 shell.zoom = 全螢幕
 library.live = 執行中
+library.anticheat = 反作弊
 shell.key_click = 點擊
 shell.now = 目前
 shell.copy_telemetry = CPU {cpu}% · {threads} 執行緒 · {ram} MiB 記憶體 · M{mon}

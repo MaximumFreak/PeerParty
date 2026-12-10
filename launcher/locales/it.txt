@@ -38,6 +38,7 @@ source.added = Aggiunti
 
 filter.all = Tutti
 filter.recent = Recenti
+filter.multiplayer = Multigiocatore
 filter.hidden = Nascosti
 
 hint.play = Gioca
@@ -71,6 +72,8 @@ library.empty = Ancora nessun gioco qui
 library.empty_sub = Aggiungi il programma di un gioco, o una cartella che contiene giochi.
 
 game.close = Chiudi (Esc)
+game.compat_sdks = Rilevato: {sdks}
+game.compat_anticheat = Anti-cheat rilevato ({file}) — non supportato da PeerParty
 game.play = Gioca
 game.play_two = Gioca in 2 su questo PC
 game.play_another = Avvia un’altra istanza
@@ -969,6 +972,7 @@ shell.win_minimize = Riduci a icona
 shell.win_restore = Ripristina
 shell.zoom = Ingrandisci
 library.live = LIVE
+library.anticheat = Anti-cheat
 shell.key_click = Clic
 shell.now = Ora
 shell.copy_telemetry = CPU {cpu}% · {threads} thread · {ram} MiB RAM · M{mon}

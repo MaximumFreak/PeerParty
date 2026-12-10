@@ -40,6 +40,7 @@ source.added = Добавленные
 
 filter.all = Все
 filter.recent = Недавние
+filter.multiplayer = Сетевая игра
 filter.hidden = Скрытые
 
 hint.play = Играть
@@ -74,6 +75,8 @@ library.empty = Здесь пока нет игр
 library.empty_sub = Добавьте программу игры или папку с играми.
 
 game.close = Закрыть (Esc)
+game.compat_sdks = Обнаружено: {sdks}
+game.compat_anticheat = Обнаружен античит ({file}) — не поддерживается PeerParty
 game.play = Играть
 game.play_two = Играть вдвоём на этом ПК
 game.play_another = Запустить ещё экземпляр
@@ -985,6 +988,7 @@ shell.win_minimize = Свернуть
 shell.win_restore = Восстановить
 shell.zoom = На весь экран
 library.live = В ЭФИРЕ
+library.anticheat = Античит
 shell.key_click = Клик
 shell.now = Сейчас
 shell.copy_telemetry = CPU {cpu}% · {threads} потоков · {ram} МиБ ОЗУ · M{mon}

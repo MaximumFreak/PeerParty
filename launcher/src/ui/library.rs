@@ -250,6 +250,7 @@ impl App {
                 let label = match c {
                     Category::All => t!("filter.all"),
                     Category::Recent => t!("filter.recent"),
+                    Category::Multiplayer => t!("filter.multiplayer"),
                     Category::Hidden => t!("filter.hidden"),
                     Category::Source(s) => super::source_name(s),
                 };
@@ -417,9 +418,13 @@ impl App {
         p.galley(pos2(rect.left() + 12.0, rect.bottom() - 12.0 - galley.size().y), galley, TEXT);
         let running = !self.sessions.running(&key).is_empty();
         let players = self.settings.options(&key).players;
+        let anticheat = self.lib.compat.get(&key).is_some_and(|c| c.anticheat.is_some());
         let live_lbl = t!("library.live");
+        let ac_lbl = t!("library.anticheat");
         let right_badge_w = if running {
             p.layout_no_wrap(live_lbl.into(), theme::strong(10.5), theme::GOOD).size().x + 22.0
+        } else if anticheat {
+            (p.layout_no_wrap(ac_lbl.into(), theme::strong(11.0), theme::WARN).size().x + 14.0).min(88.0)
         } else if players > 1 {
             p.layout_no_wrap(format!("{players}P"), theme::strong(11.0), Color32::WHITE).size().x + 14.0
         } else {
@@ -427,7 +432,9 @@ impl App {
         };
         let origin_max_w = (rect.width() - 20.0 - if right_badge_w > 0.0 { right_badge_w + 6.0 } else { 0.0 }).max(48.0);
         widgets::badge_capped(&p, rect.left_top() + vec2(10.0, 10.0), self.origin(g, &key), TEXT, true, origin_max_w);
-        if players > 1 && !running {
+        if anticheat && !running {
+            widgets::badge_capped(&p, pos2(rect.right() - 10.0 - right_badge_w, rect.top() + 10.0), ac_lbl, theme::WARN, false, 88.0);
+        } else if players > 1 && !running {
             widgets::badge(&p, pos2(rect.right() - 10.0 - right_badge_w, rect.top() + 10.0), &format!("{players}P"), ACCENT, false);
         }
         if running {
@@ -718,14 +725,21 @@ impl App {
                     let origin = self.origin(g, &key);
                     let bw = (p.layout_no_wrap(origin.to_string(), theme::strong(11.0), TEXT).size().x + 14.0).min(110.0);
                     let players = self.settings.options(&key).players;
+                    let anticheat = self.lib.compat.get(&key).is_some_and(|c| c.anticheat.is_some());
                     let live_lbl = t!("library.live");
+                    let ac_lbl = t!("library.anticheat");
                     let live_w = if running { p.layout_no_wrap(live_lbl.into(), theme::strong(10.5), theme::GOOD).size().x + 22.0 } else { 0.0 };
-                    let pw = if players > 1 && !running {
+                    let ac_w = if anticheat && !running {
+                        (p.layout_no_wrap(ac_lbl.into(), theme::strong(11.0), theme::WARN).size().x + 14.0).min(110.0)
+                    } else {
+                        0.0
+                    };
+                    let pw = if players > 1 && !running && ac_w == 0.0 {
                         p.layout_no_wrap(format!("{players}P"), theme::strong(11.0), Color32::WHITE).size().x + 14.0
                     } else {
                         0.0
                     };
-                    let extra_right = if running { live_w + 6.0 } else if pw > 0.0 { pw + 6.0 } else { 0.0 };
+                    let extra_right = if running { live_w + 6.0 } else if ac_w > 0.0 { ac_w + 6.0 } else if pw > 0.0 { pw + 6.0 } else { 0.0 };
                     let right_anchor = rect.right() - 14.0 - qp_reserve;
                     let badge_left = right_anchor - bw - extra_right;
                     let tx = icon.right() + 12.0;
@@ -746,6 +760,8 @@ impl App {
                         p.rect_stroke(lr, 10.0, Stroke::new(1.0, theme::GOOD.gamma_multiply(0.6)), StrokeKind::Inside);
                         fx::dot(&p, pos2(lr.left() + 9.5, lr.center().y), 3.2, theme::GOOD);
                         p.text(pos2(lr.left() + 16.5, lr.center().y), Align2::LEFT_CENTER, live_lbl, theme::strong(10.5), theme::GOOD);
+                    } else if ac_w > 0.0 {
+                        widgets::badge_capped(&p, pos2(right_anchor - bw - 6.0 - ac_w, rect.center().y - 10.0), ac_lbl, theme::WARN, false, 110.0);
                     } else if pw > 0.0 {
                         widgets::badge(&p, pos2(right_anchor - bw - 6.0 - pw, rect.center().y - 10.0), &format!("{players}P"), ACCENT, false);
                     }

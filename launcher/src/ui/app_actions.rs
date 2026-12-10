@@ -41,6 +41,7 @@ impl App {
             _ if hidden => false,
             Category::All => true,
             Category::Recent => self.lib.recent.contains_key(key),
+            Category::Multiplayer => self.lib.compat.get(key).is_some_and(compat::CompatInfo::is_multiplayer_ready),
             Category::Source(s) => g.source == s && !(s == Source::Added && !added.contains(key)),
         }
     }
@@ -56,7 +57,7 @@ impl App {
 
     /// How many games each filter has, in one pass over the library (drawn every frame).
     pub(super) fn counts(&self) -> Vec<(Category, usize)> {
-        let mut counts: Vec<(Category, usize)> = [Category::All, Category::Recent]
+        let mut counts: Vec<(Category, usize)> = [Category::All, Category::Recent, Category::Multiplayer]
             .into_iter()
             .chain([Source::Steam, Source::Epic, Source::Gog, Source::Xbox, Source::Folder, Source::Added].map(Category::Source))
             .chain([Category::Hidden])
@@ -824,6 +825,22 @@ pub(super) fn icon_worker(ctx: egui::Context) -> (Sender<IconJob>, Receiver<Icon
             let glow = job.picture.as_deref().and_then(|p| thumb(p, 24)).map(|t| t.pixels).or_else(|| icon.as_ref().map(|i| i.pixels.clone()));
             let glow = glow.and_then(|px| theme::glow_of(&px));
             if res_tx.send(IconDone { key: job.key, icon, glow }).is_err() {
+                return;
+            }
+            ctx.request_repaint();
+        }
+    });
+    (req_tx, res_rx)
+}
+
+/// Static SDK & anti-cheat compatibility scanner, off the UI thread.
+pub(super) fn compat_worker(ctx: egui::Context) -> (Sender<CompatJob>, Receiver<CompatDone>) {
+    let (req_tx, req_rx) = channel::<CompatJob>();
+    let (res_tx, res_rx) = channel();
+    std::thread::spawn(move || {
+        for job in req_rx {
+            let info = compat::inspect(&job.exe, &job.dir);
+            if res_tx.send(CompatDone { key: job.key, exe: job.exe, info }).is_err() {
                 return;
             }
             ctx.request_repaint();

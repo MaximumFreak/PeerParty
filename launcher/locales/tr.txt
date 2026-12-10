@@ -38,6 +38,7 @@ source.added = Eklenenler
 
 filter.all = Tümü
 filter.recent = Son oynananlar
+filter.multiplayer = Çok oyunculu
 filter.hidden = Gizli
 
 hint.play = Oyna
@@ -71,6 +72,8 @@ library.empty = Burada henüz oyun yok
 library.empty_sub = Bir oyunun programını ya da oyun içeren bir klasörü ekle.
 
 game.close = Kapat (Esc)
+game.compat_sdks = Algılandı: {sdks}
+game.compat_anticheat = Hile koruma algılandı ({file}) — PeerParty tarafından desteklenmiyor
 game.play = Oyna
 game.play_two = Bu bilgisayarda 2 oyuncuyla oyna
 game.play_another = Bir örnek daha başlat
@@ -969,6 +972,7 @@ shell.win_minimize = Simge durumuna küçült
 shell.win_restore = Geri yükle
 shell.zoom = Tam Ekran
 library.live = CANLI
+library.anticheat = Hile koruma
 shell.key_click = Tıkla
 shell.now = Şimdi
 shell.copy_telemetry = CPU %{cpu} · {threads} iş parçacığı · {ram} MiB RAM · M{mon}

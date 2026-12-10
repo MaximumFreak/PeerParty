@@ -38,6 +38,7 @@ source.added = Toegevoegd
 
 filter.all = Alle
 filter.recent = Recent
+filter.multiplayer = Multiplayer
 filter.hidden = Verborgen
 
 hint.play = Spelen
@@ -71,6 +72,8 @@ library.empty = Hier staan nog geen games
 library.empty_sub = Voeg het programma van een game toe, of een map met games.
 
 game.close = Sluiten (Esc)
+game.compat_sdks = Gedetecteerd: {sdks}
+game.compat_anticheat = Anti-cheat gedetecteerd ({file}) — niet ondersteund door PeerParty
 game.play = Spelen
 game.play_two = Met 2 spelers op deze pc spelen
 game.play_another = Nog een instantie starten
@@ -969,6 +972,7 @@ shell.win_minimize = Minimaliseren
 shell.win_restore = Herstellen
 shell.zoom = Zoomen
 library.live = LIVE
+library.anticheat = Anti-cheat
 shell.key_click = Klik
 shell.now = Nu
 shell.copy_telemetry = CPU {cpu}% · {threads} threads · {ram} MiB RAM · M{mon}

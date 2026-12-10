@@ -36,6 +36,7 @@ source.added = 추가됨
 
 filter.all = 전체
 filter.recent = 최근
+filter.multiplayer = 멀티플레이
 filter.hidden = 숨김
 
 hint.play = 플레이
@@ -68,6 +69,8 @@ library.empty = 아직 게임이 없습니다
 library.empty_sub = 게임 프로그램이나 게임이 들어 있는 폴더를 추가하세요.
 
 game.close = 닫기(Esc)
+game.compat_sdks = 감지됨: {sdks}
+game.compat_anticheat = 안티치트 감지됨 ({file}) — PeerParty에서 지원하지 않음
 game.play = 플레이
 game.play_two = 이 PC에서 2인 플레이
 game.play_another = 인스턴스 하나 더 시작
@@ -955,6 +958,7 @@ shell.win_minimize = 최소화
 shell.win_restore = 복원
 shell.zoom = 확대
 library.live = 실행 중
+library.anticheat = 안티치트
 shell.key_click = 클릭
 shell.now = 지금
 shell.copy_telemetry = CPU {cpu}% · {threads} 스레드 · {ram} MiB RAM · M{mon}
