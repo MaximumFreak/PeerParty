@@ -98,7 +98,6 @@ pub(super) struct ImportedSlot {
     pub(super) mem: u64,
     pub(super) view: u64,
     pub(super) set: u64,
-    pub(super) layout: u32,
 }
 
 pub(super) struct DmabufPane {
@@ -313,7 +312,7 @@ impl Blitter {
                 });
                 return None;
             };
-            slots.push(ImportedSlot { image, mem, view, set: desc_set, layout: UNDEFINED });
+            slots.push(ImportedSlot { image, mem, view, set: desc_set });
         }
 
         eprintln!(

@@ -218,11 +218,20 @@ impl Blitter {
         valid_ov: Option<&OverlayPixels>,
         overlay_rev: u64,
     ) -> Option<Vec<usize>> {
-        let (pass, opaque_pipe, blend_pipe) = self.gfx.as_mut()?.pass_for(self.dev, target_format)?;
-        let framebuffer = self.gfx.as_mut()?.framebuffer_for(self.dev, target, size, target_format, pass)?;
-
         #[cfg(unix)]
         self.pending_wait_sems.clear();
+
+        let (pass, opaque_pipe, blend_pipe) = self.gfx.as_mut()?.pass_for(self.dev, target_format)?;
+        let framebuffer = self.gfx.as_mut()?.framebuffer_for(self.dev, target, size, target_format, pass)?;
+        // Stage the GPU overlay before mutating any pane or DMA-BUF sync/release state so
+        // an overlay allocation failure falls back to `record_fallback` cleanly without
+        // leaving dangling DMA-BUF wait semaphores or slot releases queued on this slot.
+        let ov_staged = if let Some(ov) = valid_ov {
+            let key = (overlay_rev, ov.rgba.as_ptr() as usize);
+            Some(self.stage_overlay_gpu(ov, key)?)
+        } else {
+            None
+        };
 
         let mut drawn: Vec<(usize, bool)> = Vec::with_capacity(panes.len());
         for (i, pane) in panes.iter().enumerate() {
@@ -243,13 +252,6 @@ impl Blitter {
             }
         }
         drawn.sort_by_key(|&(i, _)| (panes[i].z, i));
-
-        let ov_staged = if let Some(ov) = valid_ov {
-            let key = (overlay_rev, ov.rgba.as_ptr() as usize);
-            Some(self.stage_overlay_gpu(ov, key)?)
-        } else {
-            None
-        };
 
         let slot = self.slot;
         let cmd = self.cmds[slot];
@@ -305,11 +307,10 @@ impl Blitter {
                     #[cfg(unix)]
                     if let Some(dp) = self.dmabuf_panes[i].as_mut()
                         && let Some(cur) = dp.current_slot
-                        && let Some(slot_img) = dp.slots.get_mut(cur)
-                        && (slot_img.layout != SHADER_READ || dp.needs_barrier)
+                        && let Some(slot_img) = dp.slots.get(cur)
+                        && dp.needs_barrier
                     {
-                        self.barriers_scratch.push(bar(slot_img.image, slot_img.layout, SHADER_READ, 0, 0x20));
-                        slot_img.layout = SHADER_READ;
+                        self.barriers_scratch.push(dmabuf_acquire_barrier(slot_img.image, self.family));
                         dp.needs_barrier = false;
                     }
                     continue;

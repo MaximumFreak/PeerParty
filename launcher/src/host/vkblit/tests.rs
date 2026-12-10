@@ -258,3 +258,16 @@ fn cas_strength_activates_only_when_enabled_and_upscaling() {
     assert_eq!(cas_strength_for_pane(full, (1080, 960), tall, true, 1), 0.0);
     assert_eq!(cas_strength_for_pane(full, (540, 480), tall, true, 1), CAS_STRENGTH);
 }
+
+#[test]
+fn dmabuf_acquire_barrier_matches_external_general_export() {
+    let b = dmabuf_acquire_barrier(0x1234, 3);
+    assert_eq!(b.s_type, 45);
+    assert_eq!(b.image, 0x1234);
+    assert_eq!(b.old_layout, GENERAL, "must preserve exported GENERAL contents instead of UNDEFINED");
+    assert_eq!(b.new_layout, SHADER_READ);
+    assert_eq!(b.src_family, VK_QUEUE_FAMILY_EXTERNAL);
+    assert_eq!(b.dst_family, 3);
+    assert_eq!(b.src_access, 0);
+    assert_eq!(b.dst_access, 0x20);
+}
