@@ -15,6 +15,7 @@
 pub(crate) mod com;
 pub(crate) mod detour;
 pub(crate) mod exitlog;
+pub(crate) mod ffi;
 pub(crate) mod hook;
 pub(crate) mod pe;
 pub(crate) mod read;
