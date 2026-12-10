@@ -24,8 +24,10 @@
 //! only and keeps a connection only once it has sent the run's token (transport.rs).
 
 use std::io::{BufReader, Read, Write};
+use std::net::SocketAddr;
 #[cfg(windows)]
 use std::os::windows::io::FromRawHandle;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use peerparty_core::sync::Mutex;
@@ -36,9 +38,9 @@ use peerparty_protocol::json::Json;
 use peerparty_protocol::transport::pipe_name;
 use peerparty_protocol::transport::{IpcEndpoint, IpcStreams, TcpIpcServer, token_from_bytes};
 #[cfg(windows)]
-use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE};
 #[cfg(windows)]
-use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND, PIPE_ACCESS_OUTBOUND};
+use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, OPEN_EXISTING, PIPE_ACCESS_INBOUND, PIPE_ACCESS_OUTBOUND};
 #[cfg(windows)]
 use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT};
 
@@ -48,13 +50,39 @@ use crate::backend::windows::owner_only;
 /// Where commands go: the newest connection's writing end.
 type Current = Arc<Mutex<Option<Box<dyn Write + Send>>>>;
 
+enum Wakeup {
+    #[cfg(windows)]
+    WinPipe(String),
+    Tcp(SocketAddr),
+}
+
 pub struct Pipe {
     /// Where the hook connects: it goes in the game's environment, in `env_key`.
     pub endpoint: IpcEndpoint,
     pub rx: Receiver<HookMsg>,
     tx: Sender<String>,
+    shutdown: Arc<AtomicBool>,
+    wakeup: Wakeup,
     #[cfg(unix)]
     current: Current,
+}
+
+impl Drop for Pipe {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::SeqCst);
+        match &self.wakeup {
+            #[cfg(windows)]
+            Wakeup::WinPipe(name) => {
+                // Non-blocking poke of both pipe ends to unblock ConnectNamedPipe;
+                // CreateFileW returns immediately if no server instance is waiting.
+                poke_named_pipe(&format!("{name}-up"), GENERIC_WRITE);
+                poke_named_pipe(&format!("{name}-down"), GENERIC_READ);
+            }
+            Wakeup::Tcp(addr) => {
+                let _ = std::net::TcpStream::connect_timeout(addr, std::time::Duration::from_millis(200));
+            }
+        }
+    }
 }
 
 /// Commands to the hook from another thread than the one reading `rx` (Linux's
@@ -98,26 +126,34 @@ impl Pipe {
         let name = pipe_name(std::process::id(), &peerparty_core::inet::crypto::random_array::<8>());
         let first = (make(&format!("{name}-up"), PIPE_ACCESS_INBOUND, true)?, make(&format!("{name}-down"), PIPE_ACCESS_OUTBOUND, true)?);
         let endpoint = IpcEndpoint::WinPipe { name: name.clone() };
-        Pipe::start(endpoint, move |tx, current| listen(name, first, tx, current))
+        let wakeup = Wakeup::WinPipe(name.clone());
+        Pipe::start(endpoint, wakeup, move |tx, current, shutdown| listen(name, first, tx, current, shutdown))
     }
 
     /// Listens on a free port of 127.0.0.1 instead, for connections that open with this
     /// run's random token.
     pub fn create_tcp() -> Option<Pipe> {
         let server = TcpIpcServer::bind(&token_from_bytes(&peerparty_core::inet::crypto::random_array::<16>())).ok()?;
+        let addr = server.local_addr().ok()?;
         let endpoint = server.endpoint().ok()?;
-        Pipe::start(endpoint, move |tx, current| listen_tcp(server, tx, current))
+        Pipe::start(endpoint, Wakeup::Tcp(addr), move |tx, current, shutdown| listen_tcp(server, tx, current, shutdown))
     }
 
-    fn start(endpoint: IpcEndpoint, listen: impl FnOnce(Sender<HookMsg>, Current) + Send + 'static) -> Option<Pipe> {
+    fn start(
+        endpoint: IpcEndpoint,
+        wakeup: Wakeup,
+        listen: impl FnOnce(Sender<HookMsg>, Current, Arc<AtomicBool>) + Send + 'static,
+    ) -> Option<Pipe> {
         let (in_tx, rx) = mpsc::channel();
         let (tx, out_rx) = mpsc::channel::<String>();
         let current: Current = Arc::new(Mutex::new(None));
+        let shutdown = Arc::new(AtomicBool::new(false));
         let listen_current = current.clone();
+        let listen_shutdown = shutdown.clone();
         let writer_current = current.clone();
         std::thread::Builder::new()
             .name("peerparty-pipe-listen".into())
-            .spawn(move || listen(in_tx, listen_current))
+            .spawn(move || listen(in_tx, listen_current, listen_shutdown))
             .ok()?;
         std::thread::Builder::new()
             .name("peerparty-pipe-out".into())
@@ -127,6 +163,8 @@ impl Pipe {
             endpoint,
             rx,
             tx,
+            shutdown,
+            wakeup,
             #[cfg(unix)]
             current,
         })
@@ -196,29 +234,61 @@ fn connect(h: usize) -> std::fs::File {
     unsafe { std::fs::File::from_raw_handle(h as _) }
 }
 
+#[cfg(windows)]
+fn poke_named_pipe(name: &str, access: u32) {
+    let wide = crate::backend::windows::wide(name);
+    let h = unsafe { CreateFileW(wide.as_ptr(), access, 0, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut()) };
+    if h != INVALID_HANDLE_VALUE {
+        unsafe { CloseHandle(h) };
+    }
+}
+
 /// Accepts connections one after another, each on a new pair of instances.
 #[cfg(windows)]
-fn listen(name: String, first: (usize, usize), tx: Sender<HookMsg>, current: Current) {
+fn listen(name: String, first: (usize, usize), tx: Sender<HookMsg>, current: Current, shutdown: Arc<AtomicBool>) {
     let mut pair = Some(first);
-    loop {
+    while !shutdown.load(Ordering::SeqCst) {
         let Some((up, down)) = pair.take().or_else(|| Some((make(&format!("{name}-up"), PIPE_ACCESS_INBOUND, false)?, make(&format!("{name}-down"), PIPE_ACCESS_OUTBOUND, false)?))) else {
             return;
         };
+        if shutdown.load(Ordering::SeqCst) {
+            unsafe {
+                CloseHandle(up as _);
+                CloseHandle(down as _);
+            }
+            return;
+        }
         // The hook opens -up, then -down.
         let up = connect(up);
+        if shutdown.load(Ordering::SeqCst) {
+            unsafe { CloseHandle(down as _) };
+            return;
+        }
         let down = connect(down);
+        if shutdown.load(Ordering::SeqCst) {
+            return;
+        }
         *current.lock() = Some(Box::new(down));
         let tx = tx.clone();
         let _ = std::thread::Builder::new().name("peerparty-pipe-in".into()).spawn(move || reader(up, tx));
+    }
+    if let Some((up, down)) = pair {
+        unsafe {
+            CloseHandle(up as _);
+            CloseHandle(down as _);
+        }
     }
 }
 
 /// Accepts TCP connections one after another; one from off this PC, or that doesn't
 /// open with the token, is dropped (`TcpIpcServer::accept`).
-fn listen_tcp(server: TcpIpcServer, tx: Sender<HookMsg>, current: Current) {
-    loop {
+fn listen_tcp(server: TcpIpcServer, tx: Sender<HookMsg>, current: Current, shutdown: Arc<AtomicBool>) {
+    while !shutdown.load(Ordering::Acquire) {
         match server.accept() {
             Ok(IpcStreams { read, write }) => {
+                if shutdown.load(Ordering::Acquire) {
+                    break;
+                }
                 *current.lock() = Some(Box::new(write));
                 let tx = tx.clone();
                 let _ = std::thread::Builder::new().name("peerparty-pipe-in".into()).spawn(move || reader(read, tx));
@@ -226,7 +296,12 @@ fn listen_tcp(server: TcpIpcServer, tx: Sender<HookMsg>, current: Current) {
             // A connection refused, or one that failed its handshake: on to the next.
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {}
             // Anything else may be the listener's own failure: no busy loop on it.
-            Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
+            Err(_) => {
+                if shutdown.load(Ordering::Acquire) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
         }
     }
 }
@@ -328,5 +403,20 @@ mod tests {
         assert!(TcpIpcClient::connect(*addr, &wrong, Duration::from_secs(5)).is_err(), "the wrong token");
         let IpcStreams { read, mut write } = TcpIpcClient::connect_endpoint(&endpoint, Duration::from_secs(5)).unwrap();
         exchange(&pipe, &mut write, read);
+    }
+
+    #[test]
+    fn drop_stops_tcp_listener() {
+        let pipe = Pipe::create_tcp().expect("the listener");
+        let IpcEndpoint::TcpToken { addr, .. } = pipe.endpoint else { panic!("{:?}", pipe.endpoint) };
+        drop(pipe);
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while std::time::Instant::now() < deadline {
+            if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(100)).is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("TCP listener on {addr} stayed open after Pipe::drop");
     }
 }
