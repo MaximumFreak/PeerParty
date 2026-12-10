@@ -691,6 +691,24 @@ fn forget(ol: *mut Overlapped) {
     }
 }
 
+fn ex_track(ol: *mut Overlapped, h: usize, buf: *mut u8, f: Completion) {
+    let mut p = EX_PENDING.lock();
+    p.retain(|(o, _, _, _)| *o != ol as usize);
+    p.push((ol as usize, h, buf as usize, f as usize));
+}
+
+fn ex_forget(ol: *mut Overlapped) {
+    let mut p = EX_PENDING.lock();
+    if !p.is_empty() {
+        p.retain(|(o, _, _, _)| *o != ol as usize);
+    }
+}
+
+fn ex_take(ol: *mut Overlapped) -> Option<(usize, usize, usize, usize)> {
+    let mut p = EX_PENDING.lock();
+    p.iter().position(|(o, _, _, _)| *o == ol as usize).map(|i| p.swap_remove(i))
+}
+
 /// `ReadFileEx`: the read's completion routine runs as an APC on the reading thread. A
 /// controller unplugged for this copy fails at once; one held still or in cloaked standby
 /// is read as it is, its report swapped for the held/resting one before the game's
@@ -704,18 +722,11 @@ unsafe extern "system" fn read_file_ex(h: usize, buf: *mut u8, len: u32, ol: *mu
             0
         }
         (Read::Held | Read::Standby, Some(f)) if !ol.is_null() => {
-            {
-                let mut p = EX_PENDING.lock();
-                p.retain(|(o, _, _, _)| *o != ol as usize);
-                if p.len() >= 64 {
-                    p.remove(0);
-                }
-                p.push((ol as usize, h, buf as usize, f as usize));
-            }
+            ex_track(ol, h, buf, f);
             let ok = unsafe { real.call(h, buf, len, ol, Some(held_done)) };
             if ok == 0 {
                 let err = last_error();
-                EX_PENDING.lock().retain(|(o, _, _, _)| *o != ol as usize);
+                ex_forget(ol);
                 set_last_error(err);
             }
             ok
@@ -727,11 +738,7 @@ unsafe extern "system" fn read_file_ex(h: usize, buf: *mut u8, len: u32, ol: *mu
 /// A held or standby `ReadFileEx` read finished: swap the buffer for the held/resting
 /// report before invoking the game's own completion routine.
 unsafe extern "system" fn held_done(err: u32, n: u32, ol: *mut Overlapped) {
-    let entry = {
-        let mut p = EX_PENDING.lock();
-        p.iter().position(|(o, _, _, _)| *o == ol as usize).map(|i| p.swap_remove(i))
-    };
-    let Some((_, h, buf, f)) = entry else { return };
+    let Some((_, h, buf, f)) = ex_take(ol) else { return };
     if err == 0 {
         match judge(h) {
             Read::Held => {
@@ -840,5 +847,39 @@ mod tests {
         assert_eq!(larger, [1, 2, 3, 4, 0, 0]);
         reopened(h);
         assert_eq!(unsafe { serve_held(h, buf.as_mut_ptr(), 8) }, None, "cleared on reopen");
+    }
+
+    /// More than 64 in-flight `ReadFileEx` reads never evict earlier entries, and
+    /// forgetting a failed read removes its entry so its stale callback never fires.
+    #[test]
+    fn ex_pending_retains_over_64_and_forgets_on_failure() {
+        static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        unsafe extern "system" fn count_done(_err: u32, _n: u32, _ol: *mut Overlapped) {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+        }
+
+        CALLS.store(0, Ordering::Relaxed);
+        let mut ols: Vec<Overlapped> = (0..80).map(|_| unsafe { std::mem::zeroed() }).collect();
+        for (i, ol) in ols.iter_mut().enumerate() {
+            ex_track(ol, 0x1000 + i, std::ptr::null_mut(), count_done);
+        }
+
+        // Simulates `real.call(...) == 0`: forgetting removes the entry so `held_done` won't fire.
+        ex_forget(&mut ols[0]);
+        unsafe { held_done(1, 0, &mut ols[0]) };
+        assert_eq!(CALLS.load(Ordering::Relaxed), 0);
+
+        // Re-track slot 0 and complete all 80 in-flight reads; none of the >64 entries are dropped.
+        ex_track(&mut ols[0], 0x1000, std::ptr::null_mut(), count_done);
+        for ol in &mut ols {
+            unsafe { held_done(1, 0, ol) };
+        }
+        assert_eq!(CALLS.load(Ordering::Relaxed), 80);
+
+        let p = EX_PENDING.lock();
+        assert!(!ols.iter().any(|ol| {
+            let ptr = ol as *const Overlapped as usize;
+            p.iter().any(|(o, _, _, _)| *o == ptr)
+        }));
     }
 }
