@@ -1,9 +1,10 @@
 # PeerParty
 
 **Make your PC games split screen + LAN.** PeerParty starts several copies of a game on
-one PC in a single split-screen window, each player with their own controller and their
-own saves, and lets copies on your network, or friends online, play together. No servers,
-no accounts, no internet needed for local play. Free, open source, one portable `.exe`.
+one PC in a single split-screen window (or across multiple monitors), each player with
+their own controller or keyboard and mouse and their own saves, and lets copies on your
+network, or friends online, play together. No servers, no accounts, no internet needed for
+local play. Free, open source, one portable binary for Windows and Linux / SteamOS.
 
 <p align="center">
   <a href="https://www.youtube.com/watch?v=EozvfkHUrTE"><img src="docs/images/trailer.jpg" width="820" alt="Watch the PeerParty trailer on YouTube (1:36)"></a>
@@ -28,9 +29,11 @@ Pick a game, pick how many players, press **Play**. Every player gets a copy of 
 of their own, and the copies meet in the game's own lobby as if they were on a LAN.
 
 - **One window, drawn on the graphics card.** Each copy's frames go straight into one
-  shared window, HDR included. Resize it, or open it on another monitor or the TV.
-- **A controller each**, or the keyboard and mouse for one player. Hand controllers
-  around, or the keyboard and mouse, while you play.
+  shared window (D3D11/DXGI on Windows, zero-copy Vulkan DMA-BUF under Proton on Linux /
+  SteamOS), HDR included. Resize it, or spread panes across multiple monitors and TVs.
+- **A controller, keyboard, or mouse each.** Assign controllers, keyboards, and mice
+  independently to any player in the visual **Input Stage** (or hand them around while
+  you play), with per-pane virtual cursors.
 - **Everyone's own saves.** Player 1 keeps the game's usual saves; the others get their
   own, kept apart. Copy, swap or restore saves between players from the launcher.
 - **Joining takes one click.** Host in one pane, press **Invite** in the overlay, and the
@@ -73,10 +76,12 @@ PC, or online, in the same lobby.
 
 <img src="docs/images/launcher.jpg" alt="The PeerParty launcher: a library of Steam games, one selected, set to four players in a split-screen grid">
 
-The launcher finds your Steam, Epic, GOG and Xbox app games, and any game folder you
-add. Choose the players on this PC, the layout and what each player plays with, then
-**Play**. It works with a mouse, a keyboard or a controller alone, and speaks your
-Windows language.
+The launcher finds your Steam (including Proton on Linux / SteamOS), Epic, GOG and
+Xbox app games, and any game folder you add. It scans each game's folder before launch
+to show which multiplayer SDKs it uses (and warn if anti-cheat is present), remembers
+which games worked before, and lets you choose the players on this PC, the layout and
+what each player plays with, then **Play**. It works with a mouse, a keyboard or a
+controller alone, and speaks your system language.
 
 ## Keeping multiplayer alive
 
@@ -120,7 +125,8 @@ what is covered and what can't be.
   [LEGAL.md](LEGAL.md).
 - **No anti-cheat games.** PeerParty stops a game in which EasyAntiCheat or BattlEye
   loads, or that starts an EOS Anti-Cheat session while PeerParty's EOS layer is on.
-- **Windows 10 or 11**, for 64-bit and 32-bit games.
+- **Windows 10 or 11** (64-bit and 32-bit games) and **Linux / SteamOS** (including
+  Steam Deck Gaming Mode and Desktop Mode via Proton).
 - **Games whose multiplayer runs on the publisher's own servers** (server-side game code,
   hosted dedicated servers) can't be played this way by any tool.
 
@@ -156,11 +162,17 @@ played this way.
 
 ### My game isn't working!
 
-Let's fix that. Every game you start through PeerParty writes a log of what PeerParty did
-in it. To find it, open the launcher's **Settings** and press **Open logs**, or paste
-`%TEMP%\peerparty\logs` into File Explorer's address bar. There is one file per run,
-named after the game's exe and the time it started (for example
-`game-20261109-183005-4242.log`); the newest one for the game is the one you want.
+Let's fix that. After a run exits with an issue, PeerParty's post-run diagnostics inspect
+the session logs automatically and surface a plain-English summary in the game panel
+(with a one-click **Upload logs** button to share redacted logs as a secret GitHub Gist,
+also available via `peerparty --upload-logs`).
+
+Every game you start through PeerParty writes a log of what PeerParty did in it. To find
+the files directly, open the launcher's **Settings** and press **Open logs**, or paste
+`%TEMP%\peerparty\logs` into File Explorer's address bar on Windows (`$TMPDIR/peerparty/logs`
+or `/tmp/peerparty/logs` on Linux). There is one file per run, named after the game's exe
+and the time it started (for example `game-20261109-183005-4242.log`); the newest one
+for the game is the one you want.
 
 If it's a peer-to-peer game, please [open an issue](../../issues) saying which game and
 store it was, what you tried and what happened, and attach that log.
@@ -266,19 +278,27 @@ the overlay stays open underneath and leaves the input to Game Bar until it clos
 
 ## Split screen
 
-A game's panel (Players: 2–4, **Split screen**) or `--split-screen` starts up to four
-copies of the game in one window, one pane per player:
+A game's panel (Players: 2–16, **Split screen**) or `--split-screen` starts up to
+sixteen copies of the game in one window or across multiple monitors, one pane per player:
 
 - **One window, drawn on the graphics card.** Each copy's frames go straight to the
-  session's window through shared GPU textures, HDR included; a copy whose frames can't
-  be shared that way shows its own window in its pane.
+  session's window through shared GPU textures (D3D11/DXGI on Windows, zero-copy Vulkan
+  DMA-BUF on Linux / SteamOS), HDR included; a copy whose frames can't be shared that
+  way shows its own window or pixel buffer in its pane.
+- **Multi-monitor & per-display audio.** Spread panes across multiple monitors (`--layout
+  monitors`, or drag panes onto any screen in Layout Studio), and on Linux / SteamOS
+  optionally route each pane's PipeWire audio to the display it sits on.
 - **Layout Studio** (Ctrl+Alt+E, or the overlay's Split screen tab > **Arrange panes**):
   drag the dividers and corners while the games run, swap two players, pick how each
   game fills its pane and the aspect ratio it renders at, mute a pane's sound. **Done**
   keeps the layout for the game. Ctrl+Alt+L switches layout, Ctrl+Alt+Z zooms a pane onto
-  the whole window, Ctrl+Alt+1–4 hands the keyboard and mouse to a pane.
+  the whole window, Ctrl+Alt+1–9 / Ctrl+Alt+0 hands the keyboard and mouse to a pane.
+- **Each player their own inputs.** Use the **Input Stage** to assign controllers,
+  keyboards, and mice independently to any player seat (with Touch-to-Identify and a
+  guided setup wizard), or let `Auto` seat them for you. Each player gets their own
+  virtual cursor and isolated Raw Input / WGI / XInput / HID / `evdev` view.
 - **Each player their own saves.** Player 1 plays with the game's own saves, the same
-  ones they have when playing alone; players 2–4 each have their own in PeerParty's
+  ones they have when playing alone; players 2–16 each have their own in PeerParty's
   folder. The game's files are never changed.
 - **Controllers only**, if you like (`--no-kbm`, or "Keyboard and mouse in games" off):
   bumping the mouse or keyboard then never reaches the games.
@@ -287,9 +307,9 @@ copies of the game in one window, one pane per player:
 - **Sync games to screen** (on unless `--no-sync`): no copy draws frames faster than
   the window shows them.
 
-What it does for now: Windows only; one keyboard and mouse plus controllers, for up to
-four players. Racing wheels and a keyboard and mouse per player are planned.
-[docs/usage.md](docs/usage.md#split-screen) has every option and key.
+What it does for now: Windows 10/11 (controllers, racing wheels / flight sticks, and
+multiple keyboards and mice) and Linux / SteamOS (Proton + Gamescope, `evdev` controllers
+and keyboard/mouse). [docs/usage.md](docs/usage.md#split-screen) has every option and key.
 
 ## Command line and Steam launch options
 
@@ -313,12 +333,12 @@ included. Options for one run go in front of the game's path (or of `%command%`)
 | `--public` | Turns public sessions on this run. |
 | `--set key=value` | Changes one setting this run, e.g. `name=Alex`, `voice=off`, `internet=off`. |
 | `--multi-instance` | Lets a second copy of the game start on the same PC. |
-| `--split-screen` | Starts 2–4 copies (`--instances N`, default 2) in one shared split-screen window (`--layout horizontal\|vertical\|top2\|bottom2\|grid\|slots:...`), each player on a controller or the keyboard and mouse (`--inputs auto\|kbm\|pad,...`), with names of their own (`--names A,B,...`). |
+| `--split-screen` | Starts 2–16 copies (`--instances N`, default 2) in one shared split-screen window or across monitors (`--layout horizontal\|vertical\|top2\|bottom2\|grid\|monitors\|slots:...`), each player on a controller, keyboard/mouse, or both (`--inputs auto\|kbm\|pad\|xinput:N\|wgi:ID\|hid:ID,...`), with names of their own (`--names A,B,...`). |
 | `--monitor N` | With `--split-screen`: the monitor the session's window opens on (1 the main one, 2.. the others, left to right). |
 | `--no-kbm` | With `--split-screen`: controllers only; the keyboard and mouse never reach the games. |
 | `--stagger smart\|0..60` | With `--split-screen`: start each copy once the one before is ready (`smart`, the default), or that many seconds apart (`0`: all at once). |
 | `--no-sync` | With `--split-screen`: turns off "Sync games to screen", which keeps each copy from drawing faster than the window shows its frames. |
-| `--player N` | Plays alone as player N (1–4): that player's saves, name and identity. |
+| `--player N` | Plays alone as player N (1–16): that player's saves, name and identity. |
 | `--copy-saves` | Later players start from a copy of player 1's saves; what they had is kept as a backup. Only when given. |
 | `--log-dir DIR` | Where the logs go. |
 
@@ -328,9 +348,10 @@ Commands on their own:
 |---|---|
 | `peerparty --new-room` | Makes a room code. |
 | `peerparty --net-test` | Checks this PC's path to the internet for internet play. |
+| `peerparty --upload-logs` | Uploads recent redacted logs as a secret GitHub Gist. |
 | `peerparty --invite` | The game in front invites every other player (bind it to a hotkey). |
 | `peerparty --saves <game.exe>` | Each player's saves for the game, and their backups. |
-| `peerparty --copy-save FROM TO <game.exe>` | Copies one player's saves to another (players 1–4); `--swap-saves A B`, `--reset-save N` and `--restore-save N BACKUP` too. What's replaced is backed up first. |
+| `peerparty --copy-save FROM TO <game.exe>` | Copies one player's saves to another (players 1–16); `--swap-saves A B`, `--reset-save N` and `--restore-save N BACKUP` too. What's replaced is backed up first. |
 | `peerparty --firewall game.exe` | Says whether Windows Firewall lets other players connect to the game; `--fix-firewall game.exe` (as administrator) lets them. |
 | `peerparty --blocked`, `--block FINGERPRINT`, `--unblock FINGERPRINT` | The public players you blocked. |
 | `peerparty --pads` | Lists the controllers the overlay reads. |
