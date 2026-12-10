@@ -310,7 +310,7 @@ fn keep_raw_with(report: &mut [u8], header: usize, pol: &Policy) -> bool {
     if kind == RIM_TYPEKEYBOARD && has_overlay_hotkeys() && report.len() >= header + 8 {
         let flags = u16::from_le_bytes([report[header + 2], report[header + 3]]);
         let vk = u16::from_le_bytes([report[header + 6], report[header + 7]]);
-        if suppress_raw_keyboard_hotkey(vk, flags & 1 != 0, real_shift_down()) {
+        if suppress_raw_keyboard_hotkey(vk, flags & 1 != 0, real_shift_down) {
             return false;
         }
     }

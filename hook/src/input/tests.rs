@@ -748,23 +748,24 @@ fn wgi_installs_with_a_pad() {
 fn overlay_hotkey_mask_suppresses_claimed_shift_chords_only() {
     let _turn = crate::overlay::test_turn();
     set_overlay_hotkeys(&[0x09, 0x72]); // VK_TAB, VK_F3
-    assert!(suppress_key_state_hotkey(0x09, true));
-    assert!(suppress_key_state_hotkey(0x72, true));
-    assert!(!suppress_key_state_hotkey(0x09, false), "plain Tab passes");
-    assert!(!suppress_key_state_hotkey(0x10, true), "Shift itself passes");
-    assert!(!suppress_key_state_hotkey(0x41, true), "unclaimed Shift+A passes");
+    assert!(suppress_key_state_hotkey(0x09, || true));
+    assert!(suppress_key_state_hotkey(0x72, || true));
+    assert!(!suppress_key_state_hotkey(0x09, || false), "plain Tab passes");
+    assert!(!suppress_key_state_hotkey(0x10, || panic!("shift probe must not run for unclaimed key")), "Shift itself passes");
+    assert!(!suppress_key_state_hotkey(0x41, || panic!("shift probe must not run for unclaimed key")), "unclaimed Shift+A passes");
 
     // Raw Input: press with Shift down is dropped, matching release is dropped even if
     // Shift was released first, and a subsequent plain Tab press/release passes.
-    assert!(suppress_raw_keyboard_hotkey(0x09, false, true));
-    assert!(suppress_raw_keyboard_hotkey(0x09, true, false));
-    assert!(!suppress_raw_keyboard_hotkey(0x09, true, false));
-    assert!(!suppress_raw_keyboard_hotkey(0x09, false, false));
+    assert!(suppress_raw_keyboard_hotkey(0x09, false, || true));
+    assert!(suppress_raw_keyboard_hotkey(0x09, true, || panic!("shift probe must not run on key release")));
+    assert!(!suppress_raw_keyboard_hotkey(0x09, true, || panic!("shift probe must not run on key release")));
+    assert!(!suppress_raw_keyboard_hotkey(0x09, false, || false));
+    assert!(!suppress_raw_keyboard_hotkey(0x41, false, || panic!("shift probe must not run for unclaimed key")));
 
-    // Clearing hotkeys restores pass-through immediately.
+    // Clearing hotkeys restores pass-through immediately without probing Shift.
     set_overlay_hotkeys(&[]);
-    assert!(!suppress_key_state_hotkey(0x09, true));
-    assert!(!suppress_raw_keyboard_hotkey(0x09, false, true));
+    assert!(!suppress_key_state_hotkey(0x09, || panic!("shift probe must not run when hotkeys are empty")));
+    assert!(!suppress_raw_keyboard_hotkey(0x09, false, || panic!("shift probe must not run when hotkeys are empty")));
 }
 
 #[test]

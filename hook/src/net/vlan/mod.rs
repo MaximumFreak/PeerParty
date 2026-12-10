@@ -65,7 +65,7 @@ use crate::log;
 use crate::sys::pe::Export;
 
 
-use board::{claim_slot, open_board, register_in_board, snapshot_board, unregister_from_board};
+use board::{claim_slot, open_board, register_in_board, unregister_from_board, with_snapshot};
 use hooks::GET_ADAPTERS_ADDRESSES;
 use routing::get_or_alloc_ext_alias;
 
@@ -396,11 +396,12 @@ pub fn own_slot_info() -> Option<(u32, PeerId, Ipv4Addr)> {
 /// Official Servers split-screen mode).
 pub fn local_peers_snapshot() -> Vec<(u32, PeerId, Ipv4Addr)> {
     let Some(st) = state() else { return Vec::new() };
-    let mut out: Vec<(u32, PeerId, Ipv4Addr)> = snapshot_board(st, false)
-        .into_iter()
-        .filter(|e| e.slot != st.slot as usize)
-        .map(|e| (e.slot as u32, e.peer_id, e.virtual_ip))
-        .collect();
+    let mut out: Vec<(u32, PeerId, Ipv4Addr)> = with_snapshot(st, false, |snap| {
+        snap.iter()
+            .filter(|e| e.slot != st.slot as usize)
+            .map(|e| (e.slot as u32, e.peer_id, e.virtual_ip))
+            .collect()
+    });
     out.sort_by_key(|(slot, _, _)| *slot);
     out
 }
@@ -412,11 +413,8 @@ fn peer_for_vlan_ip_in(st: &State, ip: Ipv4Addr) -> Option<PeerId> {
     if ip == st.virtual_ip {
         return Some(st.peer_id);
     }
-    snapshot_board(st, false)
-        .into_iter()
-        .find(|e| e.virtual_ip == ip)
-        .or_else(|| snapshot_board(st, true).into_iter().find(|e| e.virtual_ip == ip))
-        .map(|e| e.peer_id)
+    with_snapshot(st, false, |snap| snap.iter().find(|e| e.virtual_ip == ip).map(|e| e.peer_id))
+        .or_else(|| with_snapshot(st, true, |snap| snap.iter().find(|e| e.virtual_ip == ip).map(|e| e.peer_id)))
 }
 
 /// Resolves a local virtual LAN IP (`10.240.0.0/12`) to its slot's `PeerId`.
@@ -428,11 +426,8 @@ fn vlan_ip_for_peer_in(st: &State, peer: PeerId) -> Option<Ipv4Addr> {
     if peer == st.peer_id {
         return Some(st.virtual_ip);
     }
-    snapshot_board(st, false)
-        .into_iter()
-        .find(|e| e.peer_id == peer)
-        .or_else(|| snapshot_board(st, true).into_iter().find(|e| e.peer_id == peer))
-        .map(|e| e.virtual_ip)
+    with_snapshot(st, false, |snap| snap.iter().find(|e| e.peer_id == peer).map(|e| e.virtual_ip))
+        .or_else(|| with_snapshot(st, true, |snap| snap.iter().find(|e| e.peer_id == peer).map(|e| e.virtual_ip)))
 }
 
 /// Resolves a local slot's `PeerId` to its virtual LAN IP (`10.240.0.0/12`).
@@ -452,11 +447,8 @@ pub fn other_slot_peer_for_backing(ip: std::net::IpAddr) -> Option<PeerId> {
     if slot == st.slot as usize {
         return None;
     }
-    snapshot_board(st, false)
-        .into_iter()
-        .find(|e| e.slot == slot)
-        .or_else(|| snapshot_board(st, true).into_iter().find(|e| e.slot == slot))
-        .map(|e| e.peer_id)
+    with_snapshot(st, false, |snap| snap.iter().find(|e| e.slot == slot).map(|e| e.peer_id))
+        .or_else(|| with_snapshot(st, true, |snap| snap.iter().find(|e| e.slot == slot).map(|e| e.peer_id)))
 }
 
 pub fn lan_wanted() -> bool {
@@ -697,8 +689,7 @@ pub fn sync_forwarder(f: &Arc<Forwarder>) {
         return;
     }
     LAST_FWD_SYNC_MS.store(now_ms, Ordering::Relaxed);
-    let snap = snapshot_board(st, false);
-    let locals: Vec<PeerId> = snap.iter().map(|s| s.peer_id).collect();
+    let locals: Vec<PeerId> = with_snapshot(st, false, |snap| snap.iter().map(|s| s.peer_id).collect());
     f.set_local_peers(&locals);
 }
 

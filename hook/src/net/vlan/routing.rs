@@ -1,6 +1,6 @@
 #[allow(unused_imports)]
 use super::*;
-use super::board::{board_port_op, snapshot_board};
+use super::board::{board_port_op, with_snapshot};
 use super::hooks::{BIND, GETSOCKNAME};
 
 // --- Address parsing & helpers --------------------------------------------------------
@@ -210,11 +210,8 @@ pub unsafe fn rewrite_connect(s: usize, to: *const u8, len: i32, is_udp: bool) -
         let backing = if ip == st.virtual_ip {
             Some(st.backing_ip)
         } else {
-            snapshot_board(st, false)
-                .into_iter()
-                .find(|e| e.virtual_ip == ip)
-                .or_else(|| snapshot_board(st, true).into_iter().find(|e| e.virtual_ip == ip))
-                .map(|e| e.backing_ip)
+            with_snapshot(st, false, |snap| snap.iter().find(|e| e.virtual_ip == ip).map(|e| e.backing_ip))
+                .or_else(|| with_snapshot(st, true, |snap| snap.iter().find(|e| e.virtual_ip == ip).map(|e| e.backing_ip)))
         };
         if let Some(backing) = backing {
             unsafe { ensure_bound_vlan(s, st, is_udp, v6) };
@@ -242,9 +239,19 @@ pub unsafe fn rewrite_connect(s: usize, to: *const u8, len: i32, is_udp: bool) -
         if ip == Ipv4Addr::LOCALHOST {
             // 3-way rule for 127.0.0.1:P:
             // (a) Own slot bound 127.0.0.1:P -> own namespaced loopback (internal IPC).
-            let snap = snapshot_board(st, false);
-            let own_has = snap.iter().find(|e| e.slot == st.slot as usize).is_some_and(|e| {
-                if is_udp { e.loopback_udp_ports.contains(&port) } else { e.loopback_tcp_ports.contains(&port) }
+            let (own_has, host_backing) = with_snapshot(st, false, |snap| {
+                let own_has = snap.iter().find(|e| e.slot == st.slot as usize).is_some_and(|e| {
+                    if is_udp { e.loopback_udp_ports.contains(&port) } else { e.loopback_tcp_ports.contains(&port) }
+                });
+                let host_backing = if own_has {
+                    None
+                } else {
+                    snap.iter()
+                        .filter(|e| if is_udp { e.udp_ports.contains(&port) } else { e.tcp_ports.contains(&port) })
+                        .min_by_key(|e| e.slot)
+                        .map(|e| e.backing_ip)
+                };
+                (own_has, host_backing)
             });
             if own_has {
                 if let Some(ns) = to_slot_loopback(ip, st.loopback_base, st.loopback_span)
@@ -260,15 +267,10 @@ pub unsafe fn rewrite_connect(s: usize, to: *const u8, len: i32, is_udp: bool) -
             // (b) Another local slot (preferring Slot 0) hosts port P on virtual LAN ->
             //     bind our socket to our backing IP and route to that slot's backing IP so
             //     the host sees us with our unique virtual IP!
-            let host_slot = snap
-                .iter()
-                .filter(|e| if is_udp { e.udp_ports.contains(&port) } else { e.tcp_ports.contains(&port) })
-                .min_by_key(|e| e.slot)
-                .cloned();
-            if let Some(host) = host_slot {
+            if let Some(backing_ip) = host_backing {
                 unsafe { ensure_bound_vlan(s, st, is_udp, v6) };
-                note_aliased_peer(s, SocketAddrV4::new(host.backing_ip, port), ip);
-                let buf = unsafe { copy_with_addr(to, len, SocketAddrV4::new(host.backing_ip, port), v6) };
+                note_aliased_peer(s, SocketAddrV4::new(backing_ip, port), ip);
+                let buf = unsafe { copy_with_addr(to, len, SocketAddrV4::new(backing_ip, port), v6) };
                 return ConnectAction::Rewrite(buf);
             }
             // (c) Host-PC localhost service (not owned by any slot): untouched!
@@ -290,16 +292,16 @@ pub unsafe fn rewrite_connect(s: usize, to: *const u8, len: i32, is_udp: bool) -
 
     // 4. PC's real LAN IP: if a local slot owns this port, route to it with our unique IP.
     if real_interfaces(st).0.contains(&ip) && !peerparty_core::own::is_held(!is_udp, port) {
-        let snap = snapshot_board(st, false);
-        if let Some(host) = snap
-            .iter()
-            .filter(|e| if is_udp { e.udp_ports.contains(&port) } else { e.tcp_ports.contains(&port) })
-            .min_by_key(|e| e.slot)
-            .cloned()
-        {
+        let host_backing = with_snapshot(st, false, |snap| {
+            snap.iter()
+                .filter(|e| if is_udp { e.udp_ports.contains(&port) } else { e.tcp_ports.contains(&port) })
+                .min_by_key(|e| e.slot)
+                .map(|e| e.backing_ip)
+        });
+        if let Some(backing_ip) = host_backing {
             unsafe { ensure_bound_vlan(s, st, is_udp, v6) };
-            note_aliased_peer(s, SocketAddrV4::new(host.backing_ip, port), ip);
-            let buf = unsafe { copy_with_addr(to, len, SocketAddrV4::new(host.backing_ip, port), v6) };
+            note_aliased_peer(s, SocketAddrV4::new(backing_ip, port), ip);
+            let buf = unsafe { copy_with_addr(to, len, SocketAddrV4::new(backing_ip, port), v6) };
             return ConnectAction::Rewrite(buf);
         }
     }
@@ -381,22 +383,24 @@ pub(super) unsafe fn plan_udp_send_in(st: &State, s: usize, to: *const u8, len: 
             crate::sys::lock(&SOCKETS).get(&s),
             Some(SockKind::VlanBound { mcast_loop: true, .. })
         );
-        let snap = snapshot_board(st, false);
         let is_mcast = ip.is_multicast();
-        let mut targets = Vec::new();
-        for entry in &snap {
-            if entry.slot == st.slot as usize && !(is_mcast && mcast_loop) {
-                continue;
+        let targets = with_snapshot(st, false, |snap| {
+            let mut targets = Vec::new();
+            for entry in snap {
+                if entry.slot == st.slot as usize && !(is_mcast && mcast_loop) {
+                    continue;
+                }
+                let wants = if is_mcast {
+                    entry.mcast.iter().any(|&(g, p)| g == ip && p == port) || entry.udp_ports.contains(&port)
+                } else {
+                    entry.udp_ports.contains(&port)
+                };
+                if wants {
+                    targets.push(SocketAddrV4::new(entry.backing_ip, port));
+                }
             }
-            let wants = if is_mcast {
-                entry.mcast.iter().any(|&(g, p)| g == ip && p == port) || entry.udp_ports.contains(&port)
-            } else {
-                entry.udp_ports.contains(&port)
-            };
-            if wants {
-                targets.push(SocketAddrV4::new(entry.backing_ip, port));
-            }
-        }
+            targets
+        });
         return UdpSendAction::FanOut { targets, v6, local_port, dest };
     }
 
@@ -410,11 +414,13 @@ pub(super) unsafe fn plan_udp_send_in(st: &State, s: usize, to: *const u8, len: 
         let target = if ip == st.virtual_ip {
             Some((st.slot as usize, st.backing_ip))
         } else {
-            snapshot_board(st, false)
-                .into_iter()
-                .find(|e| e.virtual_ip == ip)
-                .or_else(|| snapshot_board(st, true).into_iter().find(|e| e.virtual_ip == ip))
-                .map(|e| (e.slot, e.backing_ip))
+            // Do not force a cross-process board refresh on miss: remote PeerParty peers
+            // are never on the local board, and the 50 ms snapshot TTL already picks up
+            // newly launched local slots without serializing every remote packet on the
+            // named board mutex.
+            with_snapshot(st, false, |snap| {
+                snap.iter().find(|e| e.virtual_ip == ip).map(|e| (e.slot, e.backing_ip))
+            })
         };
         if let Some((target_slot, backing)) = target {
             unsafe { ensure_bound_vlan(s, st, true, v6) };
@@ -438,8 +444,15 @@ pub(super) unsafe fn plan_udp_send_in(st: &State, s: usize, to: *const u8, len: 
             return UdpSendAction::Pass;
         }
         if ip == Ipv4Addr::LOCALHOST {
-            let snap = snapshot_board(st, false);
-            let own_has = snap.iter().find(|e| e.slot == st.slot as usize).is_some_and(|e| e.loopback_udp_ports.contains(&port));
+            let (own_has, host) = with_snapshot(st, false, |snap| {
+                let own_has = snap.iter().find(|e| e.slot == st.slot as usize).is_some_and(|e| e.loopback_udp_ports.contains(&port));
+                let host = if own_has {
+                    None
+                } else {
+                    snap.iter().filter(|e| e.udp_ports.contains(&port)).min_by_key(|e| e.slot).map(|e| (e.slot, e.backing_ip))
+                };
+                (own_has, host)
+            });
             if own_has {
                 if let Some(ns) = to_slot_loopback(ip, st.loopback_base, st.loopback_span)
                     && ns != ip
@@ -449,13 +462,13 @@ pub(super) unsafe fn plan_udp_send_in(st: &State, s: usize, to: *const u8, len: 
                 }
                 return UdpSendAction::Pass;
             }
-            if let Some(host) = snap.iter().filter(|e| e.udp_ports.contains(&port)).min_by_key(|e| e.slot) {
+            if let Some((host_slot, backing_ip)) = host {
                 unsafe { ensure_bound_vlan(s, st, true, v6) };
-                note_aliased_peer(s, SocketAddrV4::new(host.backing_ip, port), ip);
-                if should_log_udp_route(1, host.slot, port) {
-                    log!("vlan: udp route slot {} -> slot {} (127.0.0.1:{port} -> {}:{port})", st.slot, host.slot, host.backing_ip);
+                note_aliased_peer(s, SocketAddrV4::new(backing_ip, port), ip);
+                if should_log_udp_route(1, host_slot, port) {
+                    log!("vlan: udp route slot {} -> slot {host_slot} (127.0.0.1:{port} -> {backing_ip}:{port})", st.slot);
                 }
-                let buf = unsafe { copy_with_addr(to, len, SocketAddrV4::new(host.backing_ip, port), v6) };
+                let buf = unsafe { copy_with_addr(to, len, SocketAddrV4::new(backing_ip, port), v6) };
                 return UdpSendAction::Rewrite(buf);
             }
             return UdpSendAction::Pass;
@@ -471,14 +484,16 @@ pub(super) unsafe fn plan_udp_send_in(st: &State, s: usize, to: *const u8, len: 
 
     // 5. PC's real LAN IP: route to owning local slot if any.
     if real_interfaces(st).0.contains(&ip) && !peerparty_core::own::is_held(false, port) {
-        let snap = snapshot_board(st, false);
-        if let Some(host) = snap.iter().filter(|e| e.udp_ports.contains(&port)).min_by_key(|e| e.slot) {
+        let host = with_snapshot(st, false, |snap| {
+            snap.iter().filter(|e| e.udp_ports.contains(&port)).min_by_key(|e| e.slot).map(|e| (e.slot, e.backing_ip))
+        });
+        if let Some((host_slot, backing_ip)) = host {
             unsafe { ensure_bound_vlan(s, st, true, v6) };
-            note_aliased_peer(s, SocketAddrV4::new(host.backing_ip, port), ip);
-            if should_log_udp_route(2, host.slot, port) {
-                log!("vlan: udp route slot {} -> slot {} (lan:{port} -> {}:{port})", st.slot, host.slot, host.backing_ip);
+            note_aliased_peer(s, SocketAddrV4::new(backing_ip, port), ip);
+            if should_log_udp_route(2, host_slot, port) {
+                log!("vlan: udp route slot {} -> slot {host_slot} (lan:{port} -> {backing_ip}:{port})", st.slot);
             }
-            let buf = unsafe { copy_with_addr(to, len, SocketAddrV4::new(host.backing_ip, port), v6) };
+            let buf = unsafe { copy_with_addr(to, len, SocketAddrV4::new(backing_ip, port), v6) };
             return UdpSendAction::Rewrite(buf);
         }
     }
@@ -679,11 +694,8 @@ pub unsafe fn rewrite_inbound_addr(s: usize, sa: *mut u8, salen: *mut i32) {
         } else if peer_slot == st.slot as usize {
             Some(st.virtual_ip)
         } else {
-            snapshot_board(st, false)
-                .into_iter()
-                .find(|e| e.slot == peer_slot)
-                .or_else(|| snapshot_board(st, true).into_iter().find(|e| e.slot == peer_slot))
-                .map(|e| e.virtual_ip)
+            with_snapshot(st, false, |snap| snap.iter().find(|e| e.slot == peer_slot).map(|e| e.virtual_ip))
+                .or_else(|| with_snapshot(st, true, |snap| snap.iter().find(|e| e.slot == peer_slot).map(|e| e.virtual_ip)))
         };
         if let Some(shown_ip) = shown {
             unsafe { write_sa(sa, SocketAddrV4::new(shown_ip, src.port()), v6, len) };

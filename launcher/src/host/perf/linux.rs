@@ -436,9 +436,16 @@ fn query_group_drm_fdinfo(pids: &[u32]) -> (u64, u64) {
     let mut total_vram = 0u64;
     let mut total_engine_ns = 0u64;
     for &pid in pids {
-        let Ok(rd) = std::fs::read_dir(format!("/proc/{pid}/fdinfo")) else { continue };
+        let Ok(rd) = std::fs::read_dir(format!("/proc/{pid}/fd")) else { continue };
+        let fdinfo_dir = std::path::PathBuf::from(format!("/proc/{pid}/fdinfo"));
         for entry in rd.flatten() {
-            let Ok(text) = std::fs::read_to_string(entry.path()) else { continue };
+            // Only DRM render/card nodes emit `drm-*` fdinfo; filtering via symlink target
+            // skips hundreds of pipes, sockets, DLLs, and eventfds per Wine/Proton process.
+            let Ok(target) = std::fs::read_link(entry.path()) else { continue };
+            if !target.to_str().is_some_and(|s| s.starts_with("/dev/dri/")) {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(fdinfo_dir.join(entry.file_name())) else { continue };
             let Some(info) = parse_drm_fdinfo(&text) else { continue };
             if let Some(cid) = info.client_id
                 && !seen_clients.insert(cid)

@@ -290,18 +290,18 @@ pub(super) fn real_shift_down() -> bool {
 }
 
 #[inline]
-pub(super) fn suppress_key_state_hotkey(vkey: i32, shift_down: bool) -> bool {
-    shift_down && u32::try_from(vkey).is_ok_and(is_overlay_hotkey)
+pub(super) fn suppress_key_state_hotkey(vkey: i32, shift_down: impl FnOnce() -> bool) -> bool {
+    u32::try_from(vkey).is_ok_and(is_overlay_hotkey) && shift_down()
 }
 
 /// Returns true if a `RIM_TYPEKEYBOARD` Raw Input report (`vk`, `is_break`) should be
 /// dropped because it belongs to a claimed `Shift+<vk>` overlay hotkey (press or release).
-pub(super) fn suppress_raw_keyboard_hotkey(vk: u16, is_break: bool, shift_down: bool) -> bool {
+pub(super) fn suppress_raw_keyboard_hotkey(vk: u16, is_break: bool, shift_down: impl FnOnce() -> bool) -> bool {
     if !is_overlay_hotkey(u32::from(vk)) {
         return false;
     }
     let idx = vk as usize;
-    if !is_break && shift_down {
+    if !is_break && shift_down() {
         SUPPRESSED_RAW_HOTKEY[idx].store(true, Ordering::Relaxed);
         return true;
     }

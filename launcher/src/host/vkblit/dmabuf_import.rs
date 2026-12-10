@@ -127,8 +127,15 @@ impl Blitter {
     }
 
     pub(super) fn finish_slot_dmabuf(&mut self, s: usize) {
+        const MAX_POOLED_TEMP_SEMS: usize = 16;
+        // Once the slot's fence has signaled, temporary SYNC_FD imports revert to
+        // unsignaled per the Vulkan spec and the semaphores can be reused directly.
         for sem in self.slot_temp_sems[s].drain(..) {
-            unsafe { (self.fx.destroy_semaphore)(self.dev, sem, 0) };
+            if self.free_temp_sems.len() < MAX_POOLED_TEMP_SEMS {
+                self.free_temp_sems.push(sem);
+            } else {
+                unsafe { (self.fx.destroy_semaphore)(self.dev, sem, 0) };
+            }
         }
         for (dmabuf, generation, slot) in self.slot_releases[s].drain(..) {
             dmabuf.send_release(generation, slot);
@@ -334,8 +341,15 @@ impl Blitter {
 
     pub(super) fn consume_sync_fd(&mut self, sync_fd: OwnedFd) {
         if let Some(import_sem) = self.dmabuf_ext.import_semaphore_fd {
-            let mut sem = 0u64;
-            if unsafe { (self.fx.create_semaphore)(self.dev, &[9, 0, 0], 0, &mut sem) } == 0 && sem != 0 {
+            let sem = self.free_temp_sems.pop().unwrap_or_else(|| {
+                let mut s = 0u64;
+                if unsafe { (self.fx.create_semaphore)(self.dev, &[9, 0, 0], 0, &mut s) } == 0 {
+                    s
+                } else {
+                    0
+                }
+            });
+            if sem != 0 {
                 let info = ImportSemaphoreFdInfo {
                     s_type: 1_000_079_000,
                     next: 0,
