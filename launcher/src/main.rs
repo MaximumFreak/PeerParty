@@ -26,6 +26,7 @@ compile_error!("peerparty builds for Windows and for Linux (and other Unix syste
 mod anticheat;
 mod backend;
 mod cli;
+mod diagnostics;
 mod firewall;
 mod gameroot;
 mod hooks;

@@ -61,7 +61,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::Arc;
 use peerparty_core::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{self, Color32, Margin, Sense, TextureHandle, TextureOptions, pos2, vec2};
 #[cfg(test)]
@@ -358,6 +358,8 @@ struct Session {
     /// Number of players inside one split-screen session (0 for a normal single-copy process).
     split_players: u8,
     started: Instant,
+    started_wall: SystemTime,
+    user_closed: bool,
     stderr: Arc<Mutex<String>>,
     /// peerparty.exe's process id: Close all reaches it by `platform::close_game`.
     pid: u32,
@@ -384,6 +386,10 @@ enum Action {
     FixFirewall(PathBuf, bool),
     /// The Saves card's (saves.rs).
     Saves(String, saves::Op),
+    /// Start a one-click GitHub Gist log upload and jump to Settings > Help.
+    UploadLogs,
+    /// Dismiss the post-run diagnostic banner for a game.
+    DismissDiag(String),
 }
 
 /// Destructive two-step confirmation buttons protected by controller hold-to-confirm.
@@ -458,6 +464,14 @@ pub(super) struct CompatDone {
     pub(super) key: String,
     pub(super) exe: PathBuf,
     pub(super) info: compat::CompatInfo,
+}
+
+/// Pending background post-run diagnostic job.
+pub(super) struct PendingDiag {
+    pub(super) key: String,
+    pub(super) players: u8,
+    pub(super) run_duration: Duration,
+    pub(super) rx: Receiver<crate::diagnostics::RunDiagnosis>,
 }
 
 /// Scanned games, recent history, filter, search, and selection state.
@@ -842,7 +856,18 @@ impl SessionManager {
             }
             ctx.request_repaint();
         });
-        self.sessions.push(Session { id, key: key.into(), name: name.into(), player, split_players, started: Instant::now(), stderr, pid });
+        self.sessions.push(Session {
+            id,
+            key: key.into(),
+            name: name.into(),
+            player,
+            split_players,
+            started: Instant::now(),
+            started_wall: SystemTime::now(),
+            user_closed: false,
+            stderr,
+            pid,
+        });
         Ok(())
     }
 
@@ -850,7 +875,8 @@ impl SessionManager {
     fn close_all(&mut self) -> usize {
         self.pending.clear();
         let mut asked = 0;
-        for s in &self.sessions {
+        for s in &mut self.sessions {
+            s.user_closed = true;
             if platform::close_game(s.pid) {
                 asked += 1;
             }
@@ -1148,6 +1174,10 @@ pub(crate) struct App {
     settings_tab_slide_dir: f32,
     /// The Saves card's state.
     saves_view: saves::SavesView,
+    /// In-memory post-run diagnostic results keyed by `store::key_of(&g.exe)`.
+    diag: HashMap<String, crate::diagnostics::RunDiagnosis>,
+    /// Background post-run diagnostic jobs awaiting completion.
+    diag_rx: Vec<PendingDiag>,
     /// The window's new place and since when it's been there, saved once it settles
     /// (not on every step of a drag).
     window_settling: Option<(store::WindowPlace, Instant)>,
@@ -1287,6 +1317,8 @@ impl App {
             settings_tab_anim_at: None,
             settings_tab_slide_dir: 0.0,
             saves_view: saves::SavesView::default(),
+            diag: HashMap::new(),
+            diag_rx: Vec::new(),
             window_settling: None,
             inprocess_split_enabled: false,
             pending_inprocess_split: None,

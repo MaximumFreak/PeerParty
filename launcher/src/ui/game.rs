@@ -69,20 +69,68 @@ impl App {
                 }
                 ui.add_space(18.0);
                 ui.add(egui::Label::new(egui::RichText::new(&g.name).font(theme::strong(23.0)).color(TEXT)).wrap());
-                if let Some(compat) = self.lib.compat.get(&key) {
-                    if let Some(ac) = &compat.anticheat {
-                        ui.add_space(6.0);
-                        widgets::note(ui, Icon::Shield, theme::WARN, &t!("game.compat_anticheat", file = ac));
-                    } else if !compat.sdks.is_empty() {
-                        ui.add_space(4.0);
-                        ui.add(egui::Label::new(egui::RichText::new(t!("game.compat_sdks", sdks = compat.sdk_summary())).size(12.0).color(TEXT3)).wrap());
+                let compat = self.lib.compat.get(&key);
+                if let Some(ac) = compat.and_then(|c| c.anticheat.as_deref()) {
+                    ui.add_space(6.0);
+                    widgets::note(ui, Icon::Shield, theme::WARN, &t!("game.compat_anticheat", file = ac));
+                } else if let Some(lg) = &o.last_good {
+                    let sdks = if !lg.sdks.is_empty() {
+                        lg.sdks.join(", ")
+                    } else {
+                        compat.map_or_else(String::new, super::compat::CompatInfo::sdk_summary)
+                    };
+                    let mut parts = vec![t!("game.worked_before").to_string()];
+                    if lg.players >= 2 {
+                        parts.push(format!("{}P", lg.players));
                     }
+                    if !sdks.is_empty() {
+                        parts.push(sdks);
+                    }
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(egui::RichText::new(parts.join(" · ")).size(12.0).color(TEXT3)).wrap());
+                } else if let Some(c) = compat.filter(|c| !c.sdks.is_empty()) {
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(egui::RichText::new(t!("game.compat_sdks", sdks = c.sdk_summary())).size(12.0).color(TEXT3)).wrap());
                 }
                 let running = self.sessions.running(&key);
                 ui.add_space(12.0);
                 let net_focus = ui.push_id("game-net", |ui| network_switch(ui, &mut o)).inner;
                 ui.add_space(12.0);
                 ui.push_id("game-play", |ui| self.play_button(ui, &g, &key, &o, &running, net_focus, &mut actions));
+                if running.is_empty()
+                    && let Some(diag) = self.diag.get(&key)
+                    && let (Some(headline), Some(detail)) = (diag.headline(), diag.detail())
+                {
+                    ui.add_space(10.0);
+                    ui.push_id("game-diag", |ui| {
+                        egui::Frame::new()
+                            .fill(theme::WARN.gamma_multiply(0.10))
+                            .stroke(egui::Stroke::new(1.0, theme::WARN.gamma_multiply(0.45)))
+                            .corner_radius(CornerRadius::same(theme::R_MD))
+                            .inner_margin(egui::Margin::symmetric(12, 10))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal_top(|ui| {
+                                    let (r, _) = ui.allocate_exact_size(vec2(16.0, 18.0), Sense::hover());
+                                    Icon::Warning.paint(ui.painter(), r.center(), 15.0, theme::WARN);
+                                    ui.vertical(|ui| {
+                                        ui.add(egui::Label::new(egui::RichText::new(headline).font(theme::strong(13.0)).color(TEXT)).wrap());
+                                        ui.add_space(2.0);
+                                        ui.add(egui::Label::new(egui::RichText::new(detail).size(12.0).color(TEXT2)).wrap());
+                                    });
+                                });
+                                ui.add_space(8.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    if widgets::button(ui, None, t!("diag.upload_logs"), Kind::Secondary).clicked() {
+                                        actions.push(Action::UploadLogs);
+                                    }
+                                    if widgets::button(ui, None, t!("diag.dismiss"), Kind::Ghost).clicked() {
+                                        actions.push(Action::DismissDiag(key.clone()));
+                                    }
+                                });
+                            });
+                    });
+                }
                 ui.add_space(10.0);
                 let xbox = g.source == Source::Xbox;
                 // Alone, as which player: only once another player has saves here.

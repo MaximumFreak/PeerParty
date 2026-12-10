@@ -12,7 +12,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering};
 use std::sync::Arc;
 use peerparty_core::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{self, CursorIcon, Key, Modifiers, OutputCommand, PointerButton, Pos2, Rect, pos2, vec2};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -273,7 +273,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
         launch_meta: Arc<Mutex<(String, u8, Vec<peerparty_protocol::session::PaneSlot>, bool, Instant)>>,
         lib_count: usize,
         overlay_scale: f32,
-        done_rx: std::sync::mpsc::Receiver<(String, String, u8, Result<u32, String>, Option<crate::ui::SwitchGameRequest>)>,
+        done_rx: std::sync::mpsc::Receiver<(String, String, u8, SystemTime, Duration, Result<u32, String>, Option<crate::ui::SwitchGameRequest>)>,
         join: Option<std::thread::JoinHandle<()>>,
     }
     let mut active_session: Option<ActiveSession> = None;
@@ -483,6 +483,8 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                 let mut cur_name = t_name;
                 let mut cur_args = args;
                 let mut cur_players = split_players;
+                let mut cur_started_wall = SystemTime::now();
+                let mut cur_started = Instant::now();
                 let mut res;
                 let mut pending_non_split_switch = None;
                 loop {
@@ -500,6 +502,8 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                             cur_name = req.name;
                             cur_args = req.args;
                             cur_players = req.split_players;
+                            cur_started_wall = SystemTime::now();
+                            cur_started = Instant::now();
                             unsafe { PostMessageW(hwnd_raw as HWND, WM_APP_REPAINT, 0, 0) };
                             continue;
                         }
@@ -507,7 +511,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                     }
                     break;
                 }
-                let _ = tx.send((cur_key, cur_name, cur_players, res, pending_non_split_switch));
+                let _ = tx.send((cur_key, cur_name, cur_players, cur_started_wall, cur_started.elapsed(), res, pending_non_split_switch));
                 unsafe { PostMessageW(hwnd_raw as HWND, WM_APP_REPAINT, 0, 0) };
             }) {
                 Ok(handle) => {
@@ -579,9 +583,17 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                     let g = sess.launch_meta.lock();
                     (g.0.clone(), g.1)
                 };
-                let (key, name, split_players, res, pending_non_split_switch) = match outcome {
+                let (key, name, split_players, started_wall, run_duration, res, pending_non_split_switch) = match outcome {
                     Ok(v) => v,
-                    Err(()) => (String::new(), fallback_name, fallback_players, Err("session thread exited unexpectedly".into()), None),
+                    Err(()) => (
+                        String::new(),
+                        fallback_name,
+                        fallback_players,
+                        SystemTime::now(),
+                        Duration::ZERO,
+                        Err("session thread exited unexpectedly".into()),
+                        None,
+                    ),
                 };
                 let evicted = state.underlay_evicted.swap(false, Ordering::AcqRel);
                 crate::launch::shell_note(&format!(
@@ -614,7 +626,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
                     ctx = make_egui_context(hwnd);
                 }
                 app.reset_gpu_context(ctx.clone());
-                app.on_inprocess_split_ended(&key, &name, split_players, res);
+                app.on_inprocess_split_ended(&key, &name, split_players, started_wall, run_duration, res);
                 if let Some(req) = pending_non_split_switch {
                     app.queue_inprocess_switch(req);
                 }
