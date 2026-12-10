@@ -16,8 +16,8 @@ use crate::t;
 
 /// How long the Play button's spark lasts.
 const SPARK: Duration = Duration::from_millis(900);
-/// The panel's poster: 2:3, as the library's covers are.
-const POSTER: Vec2 = vec2(184.0, 276.0);
+/// The panel's compact 2:3 header thumbnail (keeps Play and split-screen controls above the fold).
+const POSTER: Vec2 = vec2(76.0, 114.0);
 
 impl App {
     pub(super) fn details(&mut self, ui: &mut egui::Ui, key: String) {
@@ -34,45 +34,23 @@ impl App {
         let glow = self.icons.glow_of(&g, &key);
         {
             let p = ui.painter();
-            fx::light(p, pos2(full.center().x, full.top() + 160.0), vec2(full.width() * 0.85, 340.0), glow.gamma_multiply(0.18));
+            fx::light(p, pos2(full.center().x, full.top() + 90.0), vec2(full.width() * 0.85, 240.0), glow.gamma_multiply(0.18));
         }
         widgets::vscroll().id_salt("game").auto_shrink([false, false]).show(ui, |ui| {
             if self.nav.pad_scroll_y.abs() > 1.0 && self.input_stage.is_none() && self.focus_in_details(ui.ctx()) {
                 let dy = self.nav.pad_scroll_y * ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
                 ui.scroll_with_delta_animation(vec2(0.0, dy), egui::style::ScrollAnimation::none());
             }
-            egui::Frame::new().inner_margin(egui::Margin { left: 26, right: 26, top: 22, bottom: 26 }).show(ui, |ui| {
+            egui::Frame::new().inner_margin(egui::Margin { left: 26, right: 26, top: 20, bottom: 26 }).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                // The picture: a 2:3 poster like the library's, whether or not the game
-                // has a cover (one without is drawn from its art or icon), with Close
-                // beside its top.
-                let top = ui.cursor().min;
-                ui.vertical_centered(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(vec2(POSTER.x, POSTER.y), Sense::hover());
-                    let p = ui.painter();
-                    fx::shadow(p, rect, 14.0, 30, 12, 150);
-                    fx::glow(p, rect, 14.0, glow.gamma_multiply(0.30), 34.0);
-                    let mut need = Vec::new();
-                    self.paint_picture(ui, &g, &key, rect, CornerRadius::same(14), &mut need);
-                    let p = ui.painter();
-                    fx::gradient(p, rect, 14.0, true, &[(0.0, Color32::from_white_alpha(18)), (0.24, Color32::TRANSPARENT)]);
-                    let top_hi = Rect::from_min_size(rect.min + vec2(14.0, 1.0), vec2((rect.width() - 28.0).max(0.0), 1.0));
-                    p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(38));
-                    p.rect_stroke(rect, 14.0, egui::Stroke::new(1.0, Color32::from_white_alpha(26)), egui::StrokeKind::Inside);
-                    self.request_icons(need);
-                });
-                // Drawn over the poster's row, taking no room of its own.
-                let at = Rect::from_min_size(pos2(top.x + ui.available_width() - 34.0, top.y), vec2(34.0, 34.0));
-                let mut corner = ui.new_child(egui::UiBuilder::new().max_rect(at));
-                if widgets::icon_button(&mut corner, Icon::Close, t!("game.close")).clicked() {
-                    close = true;
-                }
-                ui.add_space(18.0);
-                ui.add(egui::Label::new(egui::RichText::new(&g.name).font(theme::strong(23.0)).color(TEXT)).wrap());
+                // Compact horizontal header: 2:3 thumbnail on the left, title and detected SDKs
+                // or worked-before summary beside it, Close pinned top-right — reclaiming ~180px
+                // above the fold so Play and split-screen controls stay visible without scrolling.
+                let mut need = Vec::new();
                 let compat = self.lib.compat.get(&key);
-                if let Some(ac) = compat.and_then(|c| c.anticheat.as_deref()) {
-                    ui.add_space(6.0);
-                    widgets::note(ui, Icon::Shield, theme::WARN, &t!("game.compat_anticheat", file = ac));
+                let compat_ac = compat.and_then(|c| c.anticheat.clone());
+                let header_sub = if compat_ac.is_some() {
+                    None
                 } else if let Some(lg) = &o.last_good {
                     let sdks = if !lg.sdks.is_empty() {
                         lg.sdks.join(", ")
@@ -86,14 +64,49 @@ impl App {
                     if !sdks.is_empty() {
                         parts.push(sdks);
                     }
-                    ui.add_space(4.0);
-                    ui.add(egui::Label::new(egui::RichText::new(parts.join(" · ")).size(12.0).color(TEXT3)).wrap());
-                } else if let Some(c) = compat.filter(|c| !c.sdks.is_empty()) {
-                    ui.add_space(4.0);
-                    ui.add(egui::Label::new(egui::RichText::new(t!("game.compat_sdks", sdks = c.sdk_summary())).size(12.0).color(TEXT3)).wrap());
+                    Some(parts.join(" · "))
+                } else {
+                    compat.filter(|c| !c.sdks.is_empty()).map(|c| t!("game.compat_sdks", sdks = c.sdk_summary()))
+                };
+                let avail = ui.available_width();
+                let gap = 14.0;
+                let close_gap = 8.0;
+                let close_w = 34.0;
+                let title_w = (avail - POSTER.x - gap - close_gap - close_w).max(80.0);
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let (rect, _) = ui.allocate_exact_size(POSTER, Sense::hover());
+                    let p = ui.painter();
+                    fx::shadow(p, rect, 10.0, 18, 6, 130);
+                    fx::glow(p, rect, 10.0, glow.gamma_multiply(0.28), 18.0);
+                    self.paint_picture(ui, &g, &key, rect, CornerRadius::same(10), &mut need);
+                    let p = ui.painter();
+                    fx::gradient(p, rect, 10.0, true, &[(0.0, Color32::from_white_alpha(18)), (0.28, Color32::TRANSPARENT)]);
+                    let top_hi = Rect::from_min_size(rect.min + vec2(10.0, 1.0), vec2((rect.width() - 20.0).max(0.0), 1.0));
+                    p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(38));
+                    p.rect_stroke(rect, 10.0, egui::Stroke::new(1.0, Color32::from_white_alpha(26)), egui::StrokeKind::Inside);
+                    ui.add_space(gap);
+                    ui.vertical(|ui| {
+                        ui.set_width(title_w);
+                        ui.add_space(2.0);
+                        ui.add(egui::Label::new(egui::RichText::new(&g.name).font(theme::strong(20.0)).color(TEXT)).wrap());
+                        if let Some(sub) = &header_sub {
+                            ui.add_space(4.0);
+                            ui.add(egui::Label::new(egui::RichText::new(sub).size(12.0).color(TEXT3)).wrap());
+                        }
+                    });
+                    ui.add_space(close_gap);
+                    if widgets::icon_button(ui, Icon::Close, t!("game.close")).clicked() {
+                        close = true;
+                    }
+                });
+                self.request_icons(need);
+                if let Some(ac) = &compat_ac {
+                    ui.add_space(10.0);
+                    widgets::note(ui, Icon::Shield, theme::WARN, &t!("game.compat_anticheat", file = ac));
                 }
                 let running = self.sessions.running(&key);
-                ui.add_space(12.0);
+                ui.add_space(14.0);
                 let net_focus = ui.push_id("game-net", |ui| network_switch(ui, &mut o)).inner;
                 ui.add_space(12.0);
                 ui.push_id("game-play", |ui| self.play_button(ui, &g, &key, &o, &running, net_focus, &mut actions));
