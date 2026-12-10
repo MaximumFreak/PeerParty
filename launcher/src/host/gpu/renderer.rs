@@ -268,7 +268,7 @@ impl Renderer {
         }
         note_external_osd();
         self.egui = crate::host::gpu_egui::D3d11Egui::new(self.dev);
-        if !self.attach_swap_chain(f2, use_composition) {
+        if !self.attach_swap_chain(f2, use_composition, true) {
             return false;
         }
         if self.display.hdr {
@@ -280,7 +280,7 @@ impl Renderer {
     /// Creates and binds either a premultiplied DirectComposition flip swap chain (when
     /// GDI labels or fallback DWM thumbnails need to show through) or an opaque HWND
     /// flip-model swap chain (allowing Windows Independent Flip and tearing).
-    pub(super) fn attach_swap_chain(&mut self, f2: usize, use_composition: bool) -> bool {
+    pub(super) fn attach_swap_chain(&mut self, f2: usize, use_composition: bool, allow_no_tearing: bool) -> bool {
         let (w, h) = client_size(self.hwnd);
         let (w, h) = (w.max(1), h.max(1));
         let (format, space) = self.display.swap_format();
@@ -291,7 +291,7 @@ impl Renderer {
                     return false;
                 }
             }
-        } else if !self.setup_hwnd_flip(f2, w, h, format, false) {
+        } else if !self.setup_hwnd_flip(f2, w, h, format, allow_no_tearing) {
             self.hwnd_flip_failed = true;
             if !self.setup_composition(f2, w, h, format) {
                 self.dcomp_failed = true;
@@ -344,7 +344,12 @@ impl Renderer {
     /// Switches between DirectComposition and opaque HWND flip-model swap chain in place
     /// without recreating the D3D11 device or reopening any copy's shared textures.
     /// Returns true if the requested mode is now active.
+    #[cfg(test)]
     pub(super) fn switch_swap_chain(&mut self, use_composition: bool) -> bool {
+        self.switch_swap_chain_for(use_composition, true)
+    }
+
+    pub(super) fn switch_swap_chain_for(&mut self, use_composition: bool, allow_no_tearing: bool) -> bool {
         if self.composition == use_composition && self.swap != 0 {
             return true;
         }
@@ -355,7 +360,7 @@ impl Renderer {
             return false;
         }
         self.teardown_swap_chain();
-        let ok = self.attach_swap_chain(f2, use_composition);
+        let ok = self.attach_swap_chain(f2, use_composition, allow_no_tearing);
         release(f2);
         ok && self.composition == use_composition
     }

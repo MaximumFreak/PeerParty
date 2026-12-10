@@ -20,11 +20,11 @@
 
 use std::sync::Arc;
 use peerparty_core::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
-use peerparty_protocol::frame_ring::{RingHeader, SLOTS};
+use peerparty_protocol::frame_ring::{FLAG_COMPOSITOR_LIVE, RingHeader, SLOTS};
 use peerparty_protocol::ipc::{HookMsg, SurfaceMsg};
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND};
 
 use super::pixels::CpuFrames;
 use super::com::{
@@ -150,6 +150,9 @@ pub fn configure_as(on: bool, ring: Option<&str>, event: Option<&str>, pace: Opt
     crate::sys::lock(&REPORTED).clear();
     let epoch = EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
     let was = ENABLED.swap(ok, Ordering::AcqRel);
+    if !ok {
+        sync_cloak(0);
+    }
     if was && ok {
         log!("video: the session set up the frames again (setup {epoch}): new textures are made and reported at the next frame");
     }
@@ -264,6 +267,86 @@ pub fn dmabuf_active() -> bool {
         return false;
     }
     with_ring(|h| h.dmabuf_active()).unwrap_or(false)
+}
+
+/// Whether the Windows GPU compositor is currently presenting this copy's shared textures.
+pub fn compositor_live() -> bool {
+    if !enabled() || pixels() {
+        return false;
+    }
+    with_ring(|h| (h.flags.load(Ordering::Acquire) & FLAG_COMPOSITOR_LIVE) != 0).unwrap_or(false)
+}
+
+/// Pure decision helper: whether the in-process game pane HWND should be DWM-cloaked
+/// (`DWMWA_CLOAK`) so Windows DWM excludes the occluded game swap chain from composition
+/// and MPO plane contention while the session compositor is presenting its shared textures.
+pub(crate) fn should_cloak_pane(under_wine: bool, in_pane: bool, live: bool, hwnd: usize) -> bool {
+    !under_wine && in_pane && live && hwnd != 0
+}
+
+type DwmSetWindowAttributeFn = unsafe extern "system" fn(HWND, u32, *const core::ffi::c_void, u32) -> i32;
+
+fn dwm_set_window_attribute() -> Option<DwmSetWindowAttributeFn> {
+    static FN: std::sync::OnceLock<Option<DwmSetWindowAttributeFn>> = std::sync::OnceLock::new();
+    *FN.get_or_init(|| {
+        use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+        let dll = wide("dwmapi.dll");
+        let m = unsafe { LoadLibraryExW(dll.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+        let p = super::com::proc(m, c"DwmSetWindowAttribute")?;
+        Some(unsafe { std::mem::transmute::<usize, DwmSetWindowAttributeFn>(p) })
+    })
+}
+
+/// HWND currently DWM-cloaked by PeerParty in this process (`0`: none).
+static CLOAKED_HWND: AtomicUsize = AtomicUsize::new(0);
+static CLOAK_LOGGED: AtomicBool = AtomicBool::new(false);
+
+fn apply_dwm_cloak(hwnd: usize, cloak: bool) -> bool {
+    const DWMWA_CLOAK: u32 = 13;
+    if hwnd == 0 {
+        return false;
+    }
+    let Some(f) = dwm_set_window_attribute() else { return false };
+    let val: i32 = i32::from(cloak);
+    let hr = unsafe { f(hwnd as HWND, DWMWA_CLOAK, (&val as *const i32).cast(), 4) };
+    hr >= 0
+}
+
+/// Keeps `hwnd` DWM-cloaked while the Windows compositor is actively presenting this
+/// copy's shared textures (`FLAG_COMPOSITOR_LIVE`) and immediately uncloaks it whenever
+/// the compositor pauses, falls back to a DWM thumbnail, or stops. Steady-state cost is
+/// two relaxed/acquire atomic loads with zero Win32 calls.
+pub(crate) fn sync_cloak(hwnd: usize) {
+    let want = should_cloak_pane(
+        crate::sys::wine::is_wine(),
+        crate::window::in_pane(),
+        compositor_live(),
+        hwnd,
+    );
+    let target = if want { hwnd } else { 0 };
+    let cur = CLOAKED_HWND.load(Ordering::Acquire);
+    if cur == target {
+        return;
+    }
+    if cur != 0 && cur != target {
+        let _ = apply_dwm_cloak(cur, false);
+        CLOAKED_HWND.store(0, Ordering::Release);
+    }
+    if target != 0 {
+        if apply_dwm_cloak(target, true) {
+            CLOAKED_HWND.store(target, Ordering::Release);
+            if !CLOAK_LOGGED.swap(true, Ordering::Relaxed) {
+                log!("video: DWM-cloaked game pane window 0x{target:x} while compositor presents shared textures");
+            }
+        }
+    }
+}
+
+/// Clears cached DWM-cloak tracking when `hwnd` is destroyed.
+pub(crate) fn clear_cloak(hwnd: usize) {
+    if hwnd != 0 {
+        let _ = CLOAKED_HWND.compare_exchange(hwnd, 0, Ordering::AcqRel, Ordering::Acquire);
+    }
 }
 
 fn wait_vblank(h: &RingHeader, pace: HANDLE) {
@@ -1816,5 +1899,14 @@ pub(crate) mod tests {
 
         configure(false, None, None);
         unsafe { CloseHandle(pace_ev) };
+    }
+
+    #[test]
+    fn should_cloak_pane_requires_native_windows_live_pane_hwnd() {
+        assert!(should_cloak_pane(false, true, true, 0x1234));
+        assert!(!should_cloak_pane(true, true, true, 0x1234), "Wine never DWM-cloaks");
+        assert!(!should_cloak_pane(false, false, true, 0x1234), "solo mode never cloaks");
+        assert!(!should_cloak_pane(false, true, false, 0x1234), "inactive/fallback compositor uncloaks");
+        assert!(!should_cloak_pane(false, true, true, 0), "null hwnd never cloaks");
     }
 }

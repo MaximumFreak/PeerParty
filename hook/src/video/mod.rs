@@ -154,6 +154,8 @@ pub(crate) fn report_viewport(width: u32, height: u32, hwnd: usize, api: &'stati
     if hwnd != 0 {
         crate::window::note_game_window(hwnd);
     }
+    let cloak_hwnd = if hwnd != 0 { hwnd } else { crate::window::game_window() };
+    capture::sync_cloak(cloak_hwnd);
     if width == 0 || height == 0 {
         return;
     }
@@ -424,6 +426,7 @@ pub fn set_capture(enabled: bool, ring: Option<&str>, event: Option<&str>, pace:
 
 /// Drops any DXGI capture/drawer state bound to `hwnd` when that window is destroyed.
 pub(crate) fn window_destroyed(hwnd: usize) {
+    capture::clear_cloak(hwnd);
     fullscreen::forget_window(hwnd);
     if !skipped() {
         let _ = dxgi::window_destroyed(hwnd);

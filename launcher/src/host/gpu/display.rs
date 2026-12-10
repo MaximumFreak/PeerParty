@@ -24,12 +24,25 @@ pub(super) const MAX_WAIT_TIMEOUTS: u32 = 5;
 /// Present duration above which a stall is logged to the session's hook logs.
 pub(super) const PRESENT_STALL_MS: u128 = 200;
 
-/// Keeps DirectComposition whenever transparency is needed, VSync is active, tearing isn't
-/// supported, or the display is HDR scRGB (avoiding Independent Flip / MPO contention with
-/// background game swap chains). Only switches to an opaque HWND flip-model swap chain when
-/// unsynced tearing is actually requested on an SDR display.
+/// Keeps DirectComposition whenever transparency is needed (GDI labels or DWM thumbnail
+/// fallback), HDR scRGB is active (avoiding FP16 HWND MPO quirks), or unsynced tearing
+/// was requested without DXGI tearing support. When all visible panes are GPU-drawn on
+/// SDR, uses an opaque HWND flip-model swap chain for both VSync (Independent Flip,
+/// bypassing DWM composition) and unsynced tearing.
 pub(super) fn want_composition(need_transparency: bool, sync_interval: u32, allow_tearing: bool, hdr: bool) -> bool {
-    need_transparency || sync_interval > 0 || !allow_tearing || hdr
+    need_transparency || hdr || (sync_interval == 0 && !allow_tearing)
+}
+
+/// Maximum time to wait after a VBlank (`r.waitable` wakeup) for active synced panes to
+/// finish rendering before compositing the next VSync frame. Leaves a small headroom
+/// margin (`0.8..=2.5 ms`, at most 1/4 of the refresh period) so the GPU blit pass still
+/// lands cleanly before the upcoming VBlank.
+pub(super) fn late_latch_window(refresh_hz: u32, sync_interval: u32) -> std::time::Duration {
+    let hz = u64::from(refresh_hz.clamp(24, 500));
+    let div = u64::from(sync_interval.clamp(1, 4));
+    let period_us = (1_000_000 * div) / hz;
+    let margin_us = (period_us / 4).clamp(800, 2_500);
+    std::time::Duration::from_micros(period_us.saturating_sub(margin_us).max(1_000))
 }
 
 /// DXGI `Present(sync_interval, flags)` arguments: tearing is only legal when
@@ -277,10 +290,11 @@ unsafe impl Send for Renderer {}
 pub(super) struct Display {
     pub(super) hdr: bool,
     pub(super) sdr_white: f32,
+    pub(super) refresh_hz: u32,
 }
 
 impl Display {
-    pub(super) const SDR: Display = Display { hdr: false, sdr_white: 1.0 };
+    pub(super) const SDR: Display = Display { hdr: false, sdr_white: 1.0, refresh_hz: 60 };
 
     /// The swap chain's format and colour space for it: 16-bit float scRGB on an HDR
     /// display, 8-bit BGRA sRGB otherwise.
@@ -384,7 +398,22 @@ pub(super) fn display_of(monitor: usize) -> Display {
     let hdr = d.color_space == peerparty_protocol::frame_ring::COLOR_SPACE_HDR10;
     // 200 nits when Windows won't say: about where it puts SDR content by default.
     let sdr_white = if hdr { sdr_white_level(&d.device_name).unwrap_or(2.5) } else { 1.0 };
-    Display { hdr, sdr_white }
+    let refresh_hz = refresh_hz_of(&d.device_name).unwrap_or(60);
+    Display { hdr, sdr_white, refresh_hz }
+}
+
+/// Active refresh rate (Hz) of the Windows display `device` (`\\.\DISPLAY1`).
+fn refresh_hz_of(device: &[u16; 32]) -> Option<u32> {
+    use windows_sys::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
+    let mut dm: DEVMODEW = unsafe { std::mem::zeroed() };
+    dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+    if unsafe { EnumDisplaySettingsW(device.as_ptr(), ENUM_CURRENT_SETTINGS, &mut dm) } != 0
+        && dm.dmDisplayFrequency > 1
+    {
+        Some(dm.dmDisplayFrequency.clamp(24, 500))
+    } else {
+        None
+    }
 }
 
 /// Windows' SDR white level on the display `device` (`\\.\DISPLAY1`), in scRGB.
