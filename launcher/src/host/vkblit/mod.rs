@@ -135,6 +135,8 @@ pub struct Blitter {
     #[cfg(unix)]
     slot_temp_sems: [Vec<u64>; FRAMES],
     #[cfg(unix)]
+    free_temp_sems: Vec<u64>,
+    #[cfg(unix)]
     slot_releases: [Vec<(Arc<DmabufReceiver>, u32, u8)>; FRAMES],
     #[cfg(unix)]
     wait_sems_scratch: Vec<u64>,
@@ -376,6 +378,8 @@ impl Blitter {
             #[cfg(unix)]
             slot_temp_sems: [Vec::new(), Vec::new()],
             #[cfg(unix)]
+            free_temp_sems: Vec::new(),
+            #[cfg(unix)]
             slot_releases: [Vec::new(), Vec::new()],
             #[cfg(unix)]
             wait_sems_scratch: Vec::with_capacity(8),
@@ -600,6 +604,9 @@ impl Drop for Blitter {
             self.pending_wait_sems.clear();
             for s in 0..FRAMES {
                 self.finish_slot_dmabuf(s);
+            }
+            for sem in self.free_temp_sems.drain(..) {
+                unsafe { (self.fx.destroy_semaphore)(self.dev, sem, 0) };
             }
         }
         if let Some(g) = self.gfx.take() {

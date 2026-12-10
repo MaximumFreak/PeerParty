@@ -206,15 +206,15 @@ pub(super) fn board_mcast_op(st: &State, group: Ipv4Addr, port: u16, add: bool) 
     st.snap.lock().0 = Instant::now() - Duration::from_secs(10);
 }
 
-pub(super) fn snapshot_board(st: &State, force: bool) -> Vec<SlotSnap> {
+pub(super) fn with_snapshot<R>(st: &State, force: bool, f: impl FnOnce(&[SlotSnap]) -> R) -> R {
     {
         let g = crate::sys::lock(&st.snap);
         if !force && g.0.elapsed() < SNAPSHOT_TTL && !g.1.is_empty() {
-            return g.1.clone();
+            return f(&g.1);
         }
     }
     let Some(b) = &st.board else {
-        return vec![SlotSnap {
+        let single = [SlotSnap {
             slot: st.slot as usize,
             peer_id: st.peer_id,
             virtual_ip: st.virtual_ip,
@@ -225,6 +225,7 @@ pub(super) fn snapshot_board(st: &State, force: bool) -> Vec<SlotSnap> {
             loopback_tcp_ports: Vec::new(),
             mcast: Vec::new(),
         }];
+        return f(&single);
     };
     let fresh = with_board(b, |shm| {
         let mut out = Vec::new();
@@ -250,6 +251,6 @@ pub(super) fn snapshot_board(st: &State, force: bool) -> Vec<SlotSnap> {
     .unwrap_or_default();
     let mut g = crate::sys::lock(&st.snap);
     g.0 = Instant::now();
-    g.1 = fresh.clone();
-    fresh
+    g.1 = fresh;
+    f(&g.1)
 }
