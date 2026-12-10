@@ -6,7 +6,7 @@ use super::inputs::{
     PaneChip, draw_dashed_pill, draw_drag_ghost_card, effective_profiles, kbm_info_for, layout_pane_chips, owner_of_device,
 };
 use super::{
-    INPUT_DRAG_PICKUP_SECS, INPUT_DRAG_THRESHOLD, INPUT_DROP_RIPPLE_SECS, INPUT_SNAP_BACK_SECS,
+    DragPhase, INPUT_DRAG_PICKUP_SECS, INPUT_DRAG_THRESHOLD, INPUT_DROP_RIPPLE_SECS, INPUT_SNAP_BACK_SECS,
     InputDrag, ShellAction, ShellSessionView, ShellUi, SnapBack, map_slot_to_stage,
 };
 use crate::host::input_hub::KbmKind;
@@ -63,14 +63,13 @@ impl ShellUi {
         // 2. Step active drag-and-drop state machine (pickup threshold, spring-lerp, release).
         if let Some(drag) = self.input_drag.as_mut() {
             if pointer_down {
-                if !drag.active && cursor.distance(drag.start_pos) > INPUT_DRAG_THRESHOLD {
-                    drag.active = true;
-                    drag.picked_at = Some(now);
+                if !drag.is_active() && cursor.distance(drag.start_pos) > INPUT_DRAG_THRESHOLD {
+                    drag.phase = DragPhase::Active { picked_at: now };
                     drag.ghost_pos = drag.origin;
                     self.selected_device = None;
                     self.pad_target_pane = None;
                 }
-                if drag.active {
+                if drag.is_active() {
                     if self.animations {
                         let alpha = 1.0 - (-dt_s * 24.0).exp();
                         drag.ghost_pos = pos2(
@@ -86,7 +85,7 @@ impl ShellUi {
             }
             if released_now || !pointer_down {
                 let finished = self.input_drag.take().expect("drag present");
-                if finished.active {
+                if finished.is_active() {
                     let hit = self.pane_rects.iter().find(|(_, r)| r.contains(cursor)).copied();
                     let (_, label) = finished.device.name_entry();
                     if let Some((target, rect)) = hit {
@@ -125,11 +124,11 @@ impl ShellUi {
         self.drop_ripples.retain(|r| r.started_at.elapsed().as_secs_f32() < INPUT_DROP_RIPPLE_SECS);
         self.snap_backs.retain(|s| s.started_at.elapsed().as_secs_f32() < INPUT_SNAP_BACK_SECS);
 
-        let has_active_drag = self.input_drag.as_ref().is_some_and(|d| d.active);
+        let has_active_drag = self.input_drag.as_ref().is_some_and(InputDrag::is_active);
         let drag_dev_clone: Option<StageDevice> = self
             .input_drag
             .as_ref()
-            .filter(|d| d.active)
+            .filter(|d| d.is_active())
             .map(|d| d.device.clone())
             .or_else(|| self.selected_device.clone());
         let is_targeting = has_active_drag || self.pad_target_pane.is_some() || self.selected_device.is_some();
@@ -524,8 +523,7 @@ impl ShellUi {
                                     origin: cr.center(),
                                     start_pos: cursor,
                                     ghost_pos: cr.center(),
-                                    picked_at: None,
-                                    active: false,
+                                    phase: DragPhase::Pending,
                                 });
                                 self.dirty = true;
                             }
@@ -597,9 +595,9 @@ impl ShellUi {
             draw_drag_ghost_card(&fx_p, pos, &sb.device, None, false, 1.0 - 0.08 * t, fade);
         }
 
-        if let Some(drag) = self.input_drag.as_ref().filter(|d| d.active) {
+        if let Some(drag) = self.input_drag.as_ref().filter(|d| d.is_active()) {
             let pick_t = if self.animations {
-                drag.picked_at.map_or(1.0, |at| (at.elapsed().as_secs_f32() / INPUT_DRAG_PICKUP_SECS).clamp(0.0, 1.0))
+                drag.picked_at().map_or(1.0, |at| (at.elapsed().as_secs_f32() / INPUT_DRAG_PICKUP_SECS).clamp(0.0, 1.0))
             } else {
                 1.0
             };

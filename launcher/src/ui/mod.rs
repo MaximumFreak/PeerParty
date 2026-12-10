@@ -989,6 +989,10 @@ impl LibraryState {
     }
 }
 
+struct CloseConfirm {
+    focus: bool,
+}
+
 /// Running game sessions, queued second copies, and per-start save-copy toggles.
 struct SessionManager {
     sessions: Vec<Session>,
@@ -997,8 +1001,7 @@ struct SessionManager {
     ended_rx: Receiver<(u64, Option<i32>)>,
     pending: Vec<PendingStart>,
     /// Close all on the Now playing card asked first: Close all again closes everything.
-    confirm_close: bool,
-    confirm_close_focus: bool,
+    confirm_close: Option<CloseConfirm>,
     peerparty: PathBuf,
     /// The Play button's spark: when it was pressed, and a seed for its arcs.
     spark: Option<(Instant, u64)>,
@@ -1020,8 +1023,7 @@ impl SessionManager {
             ended_tx,
             ended_rx,
             pending: Vec::new(),
-            confirm_close: false,
-            confirm_close_focus: false,
+            confirm_close: None,
             peerparty,
             spark: None,
             background: false,

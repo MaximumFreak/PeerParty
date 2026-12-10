@@ -523,8 +523,7 @@
             origin: pos2(1500.0, 300.0),
             start_pos: pos2(1500.0, 300.0),
             ghost_pos: p2_center,
-            picked_at: Some(Instant::now()),
-            active: true,
+            phase: DragPhase::Active { picked_at: Instant::now() },
         });
         shell.cursor = p2_center;
         shell.pointer_down = false;
@@ -544,8 +543,7 @@
             origin: pos2(1500.0, 300.0),
             start_pos: pos2(1500.0, 300.0),
             ghost_pos: pos2(1600.0, 900.0),
-            picked_at: Some(Instant::now()),
-            active: true,
+            phase: DragPhase::Active { picked_at: Instant::now() },
         });
         actions.clear();
         shell.draw_inputs_stage_overlay(&shell.ctx.clone(), stage_rect, 1.0, &info, &view, pos2(1600.0, 900.0), false, false, true, false, &mut actions);
@@ -702,8 +700,7 @@
             origin: pos2(1500.0, 300.0),
             start_pos: pos2(1500.0, 300.0),
             ghost_pos: pos2(900.0, 400.0),
-            picked_at: Some(Instant::now()),
-            active: true,
+            phase: DragPhase::Active { picked_at: Instant::now() },
         });
         let mut esc_handled = false;
         let mut events = Vec::new();
@@ -1142,20 +1139,19 @@
         }
 
         // Expanding notices pins them and controller B collapses the drawer without closing the shell.
-        shell.perf_notices_open = true;
-        shell.perf_pinned_issues = perf.issues.clone();
+        shell.perf_notices = Some(PerfNoticesDrawer { pinned: perf.issues.clone(), applied: Vec::new() });
         shell.mark_dirty();
         let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, 4.0, StudioPad::default(), &info, &view, &perf, true, 0, true);
         if let Some((_, mut td)) = layer {
             td.clear();
         }
-        assert!(shell.perf_notices_open);
+        assert!(shell.perf_notices.is_some());
         let pad_b = StudioPad { connected: true, buttons: crate::host::pad::EAST, ..Default::default() };
         let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, 4.1, pad_b, &info, &view, &perf, true, 0, true);
         if let Some((_, mut td)) = layer {
             td.clear();
         }
-        assert!(!shell.perf_notices_open, "B should collapse the notices drawer first");
+        assert!(shell.perf_notices.is_none(), "B should collapse the notices drawer first");
         assert!(shell.is_opening(), "B collapsing notices must not close the shell");
     }
 
@@ -1230,7 +1226,7 @@
         shell.mark_dirty();
         let (_, layer, _) = shell.tick((1280, 800), 1.0, 1.0, 1.5, StudioPad::default(), &info, &view, &perf, true, 0, true);
         if let Some((_, mut td)) = layer { td.clear(); }
-        assert!(!shell.perf_notices_open, "notices must not auto-expand");
+        assert!(shell.perf_notices.is_none(), "notices must not auto-expand");
         assert_eq!(shell.ctx.memory(|m| m.focused()), focused_before, "new notices must not shift or steal D-pad focus");
     }
 

@@ -258,13 +258,20 @@ pub fn profiles() -> Profiles {
     })
 }
 
+#[derive(Default)]
+enum RefreshState {
+    #[default]
+    Idle,
+    InFlight(std::sync::mpsc::Receiver<(Vec<Rule>, Profiles)>),
+    Cooldown(Instant),
+}
+
 /// Checks a game: reads the rules (at most every few seconds; they're shared between
 /// games) and matches them.
 #[derive(Default)]
 pub struct Checker {
     seen: Option<(Instant, Vec<Rule>, Profiles)>,
-    pending: Option<std::sync::mpsc::Receiver<(Vec<Rule>, Profiles)>>,
-    last_attempt: Option<Instant>,
+    refresh: RefreshState,
 }
 
 impl Checker {
@@ -273,8 +280,7 @@ impl Checker {
     pub fn verdict(&mut self, exe: &Path) -> Verdict {
         if self.seen.as_ref().is_none_or(|(at, _, _)| at.elapsed() >= Self::FRESH) {
             self.seen = Some((Instant::now(), rules(), profiles()));
-            self.pending = None;
-            self.last_attempt = None;
+            self.refresh = RefreshState::Idle;
         }
         let (_, rules, p) = self.seen.as_ref().unwrap();
         assess(rules, exe, *p)
@@ -284,28 +290,30 @@ impl Checker {
     /// firewall rules and profiles on a background thread when missing or stale, calling
     /// `wake` when fresh data arrives. Returns `None` only while the first read is in flight.
     pub fn verdict_nonblocking(&mut self, exe: &Path, wake: impl FnOnce() + Send + 'static) -> Option<Verdict> {
-        if let Some(rx) = &self.pending {
+        if let RefreshState::InFlight(rx) = &self.refresh {
             match rx.try_recv() {
                 Ok((r, p)) => {
                     self.seen = Some((Instant::now(), r, p));
-                    self.pending = None;
+                    self.refresh = RefreshState::Idle;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                Err(_) => {
-                    self.pending = None;
-                    self.last_attempt = Some(Instant::now());
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.refresh = RefreshState::Cooldown(Instant::now());
                 }
             }
         }
-        let cooled = self.last_attempt.is_none_or(|at| at.elapsed() >= Self::FRESH);
-        if self.pending.is_none() && cooled && self.seen.as_ref().is_none_or(|(at, _, _)| at.elapsed() >= Self::FRESH) {
+        let ready = match &self.refresh {
+            RefreshState::Idle => true,
+            RefreshState::Cooldown(at) => at.elapsed() >= Self::FRESH,
+            RefreshState::InFlight(_) => false,
+        };
+        if ready && self.seen.as_ref().is_none_or(|(at, _, _)| at.elapsed() >= Self::FRESH) {
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let _ = tx.send((rules(), profiles()));
                 wake();
             });
-            self.pending = Some(rx);
-            self.last_attempt = Some(Instant::now());
+            self.refresh = RefreshState::InFlight(rx);
         }
         self.seen.as_ref().map(|(_, rules, p)| assess(rules, exe, *p))
     }
@@ -315,14 +323,13 @@ impl Checker {
     #[cfg(test)]
     pub fn letting_everything_in() -> Checker {
         let open = Profiles { current: 0, enabled: 0, block_all: 0, default_block: 0 };
-        Checker { seen: Some((Instant::now() + Duration::from_secs(3600), Vec::new(), open)), pending: None, last_attempt: None }
+        Checker { seen: Some((Instant::now() + Duration::from_secs(3600), Vec::new(), open)), refresh: RefreshState::Idle }
     }
 
     /// Reads them again next time (after a fix).
     pub fn forget(&mut self) {
         self.seen = None;
-        self.pending = None;
-        self.last_attempt = None;
+        self.refresh = RefreshState::Idle;
     }
 }
 

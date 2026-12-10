@@ -76,7 +76,7 @@ impl ShellUi {
         let close_holding = accept_input
             && self.is_opening()
             && self.tab == ShellTab::Players
-            && self.confirm_close
+            && self.confirm_close.is_some()
             && self.last_nav_was_pad
             && ((pad.buttons & pad::SOUTH != 0) || self.close_hold.is_animating(Instant::now()));
         let needs_redraw = !self.has_rendered_frame
@@ -190,8 +190,11 @@ impl ShellUi {
                 self.pointer_visible = false;
             }
             let now_hold = Instant::now();
-            let close_target = if self.tab == ShellTab::Players && self.confirm_close && self.last_nav_was_pad {
-                self.confirm_close_btn_id.filter(|&id| self.ctx.memory(|m| m.focused()) == Some(id))
+            let close_target = if self.tab == ShellTab::Players && self.last_nav_was_pad {
+                self.confirm_close
+                    .as_ref()
+                    .and_then(|c| c.btn_id)
+                    .filter(|&id| self.ctx.memory(|m| m.focused()) == Some(id))
             } else {
                 None
             };
@@ -212,9 +215,7 @@ impl ShellUi {
                 crate::ui::shared::HoldStep::Completed => {
                     self.emit_haptic(pad::Haptic::Launch, &mut actions);
                     actions.push(ShellAction::CloseSession);
-                    self.confirm_close = false;
-                    self.confirm_close_focus = false;
-                    self.confirm_close_btn_id = None;
+                    self.confirm_close = None;
                     self.dirty = true;
                 }
             }
@@ -303,11 +304,9 @@ impl ShellUi {
                     self.selected_device = None;
                     self.arm_panel_focus();
                     self.dirty = true;
-                } else if self.confirm_close {
-                    self.confirm_close = false;
-                    self.confirm_close_focus = false;
+                } else if self.confirm_close.take().is_some() {
                     self.dirty = true;
-                } else if self.tab == ShellTab::Performance && self.perf_notices_open {
+                } else if self.tab == ShellTab::Performance && self.perf_notices.is_some() {
                     self.close_perf_notices();
                     self.arm_panel_focus();
                     self.dirty = true;

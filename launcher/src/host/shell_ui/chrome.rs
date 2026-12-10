@@ -427,7 +427,7 @@ impl ShellUi {
             }
             ShellTab::Library => {
                 let rect = Rect::from_min_max(pos2(16.0, TOP_BAR_H + 10.0), pos2(screen.x - 16.0, screen.y - BOTTOM_BAR_H - 8.0));
-                let mut confirm_close = self.confirm_close;
+                let mut confirm_close = self.confirm_close.is_some();
                 let mut outcome = crate::ui::EmbeddedLibraryOutcome::default();
                 egui::Area::new(egui::Id::unique("shell-library-embedded"))
                     .order(egui::Order::Middle)
@@ -456,7 +456,11 @@ impl ShellUi {
                             });
                     });
                 if self.is_opening() {
-                    self.confirm_close = confirm_close;
+                    if confirm_close {
+                        self.confirm_close.get_or_insert(super::CloseConfirm { focus: false, btn_id: None });
+                    } else {
+                        self.confirm_close = None;
+                    }
                     if outcome.resume {
                         *ask_close_shell = true;
                     }
@@ -637,7 +641,9 @@ impl ShellUi {
         let spark_focused = self.sparkline_focused;
         let on_close_confirm = self.tab == ShellTab::Players
             && self.confirm_close
-            && self.confirm_close_btn_id.is_some_and(|id| ui.ctx().memory(|m| m.focused()) == Some(id));
+                .as_ref()
+                .and_then(|c| c.btn_id)
+                .is_some_and(|id| ui.ctx().memory(|m| m.focused()) == Some(id));
         egui::Area::new(egui::Id::unique("shell-bottom-bar"))
             .order(egui::Order::Foreground)
             .fade_in(false)
@@ -685,7 +691,7 @@ impl ShellUi {
                             (Some(Glyph::Back), "", t!("shell.hint_search")),
                             (Some(Glyph::RStick), "", t!("hint.scroll")),
                         ],
-                        ShellTab::Performance if self.perf_notices_open => vec![
+                        ShellTab::Performance if self.perf_notices.is_some() => vec![
                             (Some(Glyph::Dpad), "", t!("shell.hint_navigate")),
                             (Some(Glyph::South), "", t!("hint.select")),
                             (Some(Glyph::East), "", t!("perf.tune_hide")),
@@ -739,7 +745,7 @@ impl ShellUi {
                             (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),
                             (None, "Esc", t!("shell.hint_return")),
                         ],
-                        ShellTab::Performance if self.perf_notices_open => vec![
+                        ShellTab::Performance if self.perf_notices.is_some() => vec![
                             (None, "↑↓", t!("shell.hint_navigate")),
                             (None, "Enter", t!("hint.select")),
                             (None, "Ctrl+Tab", t!("shell.hint_switch_tab")),

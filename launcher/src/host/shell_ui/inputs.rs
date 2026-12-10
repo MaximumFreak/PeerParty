@@ -1,7 +1,7 @@
 use eframe::egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
 
 use super::chrome::take_panel_focus;
-use super::{InputDrag, ShellAction, ShellSessionView, ShellUi};
+use super::{DragPhase, InputDrag, ShellAction, ShellSessionView, ShellUi};
 use crate::host::input_hub::{KbmDeviceInfo, KbmKind};
 use crate::host::layout_studio::PLAYER_COLORS;
 use crate::host::pad::{self, DevicePin};
@@ -225,7 +225,7 @@ impl ShellUi {
             self.focused_device = Some(dev.clone());
         }
         let selected = self.selected_device.as_ref() == Some(dev);
-        let dragging_this = self.input_drag.as_ref().is_some_and(|d| d.active && d.device == *dev);
+        let dragging_this = self.input_drag.as_ref().is_some_and(|d| d.is_active() && d.device == *dev);
         let hot = theme::anim(ui.ctx(), id.with("hot"), resp.hovered() || focused || selected);
 
         let p = ui.painter();
@@ -375,8 +375,7 @@ impl ShellUi {
                 origin: rect.center(),
                 start_pos: cursor,
                 ghost_pos: rect.center(),
-                picked_at: None,
-                active: false,
+                phase: DragPhase::Pending,
             });
             self.dirty = true;
         }
