@@ -98,6 +98,17 @@ impl SessionHost {
         (0..self.instances.len()).map(|i| c.hwnd_for_pane(i)).collect()
     }
 
+    /// Fills `self.scratch_pane_hwnds` with per-pane compositor window handles without allocating.
+    fn fill_pane_compositor_hwnds(&mut self) {
+        self.scratch_pane_hwnds.clear();
+        let Some(c) = self.compositor.as_ref() else {
+            return;
+        };
+        for i in 0..self.instances.len() {
+            self.scratch_pane_hwnds.push(c.hwnd_for_pane(i));
+        }
+    }
+
     /// Screen-space pane projection of `focus` (with live-OS-pointer flag and foreground
     /// status), for in-process hardware `GetCursorPos` and one-shot `SetCursorPos` warps.
     pub(super) fn focus_pane_projection(&self, focus: Option<usize>, front: bool) -> peerparty_protocol::input_shm::PaneProjection {
@@ -133,9 +144,9 @@ impl SessionHost {
             focus.and_then(|f| self.compositor.as_ref().and_then(|c| c.cursor_screen(f)))
         };
         let focus_pane = self.focus_pane_projection(focus, front);
-        let pane_hwnds = self.pane_compositor_hwnds();
+        self.fill_pane_compositor_hwnds();
         self.sync_direct_routing(front);
-        self.input.publish_kbm_profiles(&mut self.instances, &self.profiles, focus, multi_mouse, focus_cursor, focus_pane, &pane_hwnds);
+        self.input.publish_kbm_profiles(&mut self.instances, &self.profiles, focus, multi_mouse, focus_cursor, focus_pane, &self.scratch_pane_hwnds);
         if self.compositor.as_ref().is_some_and(|c| c.take_cursor_dirty()) {
             self.update_pointer(front);
         }
@@ -764,8 +775,12 @@ impl SessionHost {
         self.frame_toasts();
         self.frame_perf_hud();
         self.tick_handheld_auto_pacer();
-        let open: Vec<bool> = (0..self.panes.len()).map(|i| self.pane_blocked_by_ui(i)).collect();
-        let pads_held: Vec<bool> = self.panes.iter().map(|p| !p.visible && p.nav.pads_held.is_some()).collect();
+        self.scratch_open.clear();
+        for i in 0..self.panes.len() {
+            self.scratch_open.push(self.pane_blocked_by_ui(i));
+        }
+        self.scratch_pads_held.clear();
+        self.scratch_pads_held.extend(self.panes.iter().map(|p| !p.visible && p.nav.pads_held.is_some()));
         // The keyboard and mouse are the focused player's only while the session is in
         // front, the focused pane is not blocked by an open UI layer, and KB/M to games is enabled.
         let focus = self.compositor.as_ref().map(|_| self.focus).filter(|_| front && !self.kbm_off && !self.pane_blocked_by_ui(self.focus));
@@ -776,9 +791,9 @@ impl SessionHost {
             self.compositor.as_ref().and_then(|c| c.cursor_screen(self.focus))
         };
         let focus_pane = self.focus_pane_projection(focus, front);
-        let pane_hwnds = self.pane_compositor_hwnds();
+        self.fill_pane_compositor_hwnds();
         self.sync_direct_routing(front);
-        self.input.publish_session_profiles(&mut self.instances, &self.profiles, &self.seat_map, &open, &pads_held, focus, virtual_cursors, focus_cursor, focus_pane, &pane_hwnds);
+        self.input.publish_session_profiles(&mut self.instances, &self.profiles, &self.seat_map, &self.scratch_open, &self.scratch_pads_held, focus, virtual_cursors, focus_cursor, focus_pane, &self.scratch_pane_hwnds);
         if let Some(c) = self.compositor.as_ref() {
             let _ = c.take_cursor_dirty();
         }
@@ -1196,9 +1211,10 @@ impl SessionHost {
                 self.open_layout_studio();
             }
         }
-        let pending: Vec<u32> = self.pending_spawns.iter().copied().collect();
+        self.scratch_pending.clear();
+        self.scratch_pending.extend(self.pending_spawns.iter().copied());
         if let Some(c) = self.compositor.as_mut() {
-            c.maintain(&self.instances, &pending);
+            c.maintain(&self.instances, &self.scratch_pending);
             // What changed in the panes, into each copy's log (a pane whose copy hasn't
             // started yet: player 1's).
             for (i, line) in c.take_notes() {
@@ -1229,9 +1245,12 @@ impl SessionHost {
         });
         let forward_kb = !overlay_open && !self.kbm_off && !any_pinned_kb && focus_kb_shared;
         let forward_mouse = !overlay_open && !self.kbm_off && !self.multi_mouse_active() && focus_ms_shared;
-        let can_click: Vec<bool> = (0..self.instances.len()).map(|i| self.click_can_focus(i)).collect();
+        self.scratch_can_click.clear();
+        for i in 0..self.instances.len() {
+            self.scratch_can_click.push(self.click_can_focus(i));
+        }
         let clicked_focus = match self.compositor.as_mut() {
-            Some(c) => c.forward_input(self.focus, forward_kb, forward_mouse, &can_click, &self.instances),
+            Some(c) => c.forward_input(self.focus, forward_kb, forward_mouse, &self.scratch_can_click, &self.instances),
             None => None,
         };
         if let Some(i) = clicked_focus.filter(|&i| i != self.focus && i < self.instances.len() && !self.instances[i].gone) {

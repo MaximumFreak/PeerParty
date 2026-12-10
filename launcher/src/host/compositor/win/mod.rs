@@ -283,6 +283,17 @@ pub struct HostWindow {
     reclaimed: u32,
     /// Current stage zoom transform applied to DWM fallback thumbnails as well as GPU panes.
     stage_transform: Option<crate::host::gpu::StageTransform>,
+    /// True when local pane geometry, surfaces, inputs, toasts, HUDs, or upscale changed
+    /// since the last `push_panes()`.
+    panes_dirty: bool,
+    /// Last `Gpu::state_rev()` observed by `push_panes()`.
+    last_gpu_state_rev: u64,
+    /// Signature of the last inputs to `label_panes()`, to skip per-tick allocations when unchanged.
+    last_label_sig: u64,
+    /// Last foreground HWND observed by `maintain()`, used to trigger immediate Z-order checks.
+    last_fg: usize,
+    /// Last time `maintain()` ran a periodic Z-order check (`is_above`) on game windows.
+    zorder_checked_at: Option<Instant>,
 }
 
 
@@ -378,6 +389,11 @@ impl HostWindow {
             docked: 0,
             reclaimed: 0,
             stage_transform: None,
+            panes_dirty: true,
+            last_gpu_state_rev: u64::MAX,
+            last_label_sig: u64::MAX,
+            last_fg: 0,
+            zorder_checked_at: None,
         })
     }
 
@@ -485,6 +501,11 @@ impl HostWindow {
             docked: 0,
             reclaimed: 0,
             stage_transform: None,
+            panes_dirty: true,
+            last_gpu_state_rev: u64::MAX,
+            last_label_sig: u64::MAX,
+            last_fg: 0,
+            zorder_checked_at: None,
         })
     }
 
@@ -506,6 +527,7 @@ impl HostWindow {
     pub fn set_upscale(&mut self, on: bool) {
         if self.upscale != on {
             self.upscale = on;
+            self.panes_dirty = true;
             // Only push when panes already exist so startup `set_quality` never clears
             // `Gpu::hold_frame` before `open_shell_launching()` presents.
             if !self.shown.is_empty() || !self.surfaces.is_empty() || !self.display.is_empty() {

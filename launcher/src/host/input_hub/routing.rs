@@ -41,15 +41,6 @@ impl Devices {
     pub fn combined_kbm(&self, cursor: Option<(i32, i32)>) -> (VirtualKeyboard, VirtualMouse) {
         combined_excluding(&self.keyboards, &self.mice, cursor, &[], &[])
     }
-
-    pub fn combined_kbm_excluding(
-        &self,
-        cursor: Option<(i32, i32)>,
-        exclude_kbs: &[u64],
-        exclude_mice: &[u64],
-    ) -> (VirtualKeyboard, VirtualMouse) {
-        combined_excluding(&self.keyboards, &self.mice, cursor, exclude_kbs, exclude_mice)
-    }
 }
 
 pub(super) fn combined_excluding(
@@ -227,6 +218,43 @@ pub(super) fn route_profile_excluding(
     pinned_kbs: &[u64],
     pinned_mice: &[u64],
 ) -> InputSnapshot {
+    route_profile_from(
+        profile,
+        flat_seats,
+        overlay_open,
+        is_focus,
+        multi_mouse,
+        focus_cursor,
+        focus_pane,
+        idle_pane,
+        &d.pads,
+        &d.pad_wheels,
+        &d.pad_claim_press,
+        &d.keyboards,
+        &d.mice,
+        pinned_kbs,
+        pinned_mice,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn route_profile_from(
+    profile: &InstanceInputs,
+    flat_seats: &[usize],
+    overlay_open: bool,
+    is_focus: bool,
+    multi_mouse: bool,
+    focus_cursor: Option<(i32, i32)>,
+    focus_pane: PaneProjection,
+    idle_pane: PaneProjection,
+    all_pads: &[VirtualPad],
+    all_pad_wheels: &[Option<VirtualWheel>],
+    all_pad_claim_press: &[bool],
+    keyboards: &HashMap<u64, VirtualKeyboard>,
+    mice: &HashMap<u64, VirtualMouse>,
+    pinned_kbs: &[u64],
+    pinned_mice: &[u64],
+) -> InputSnapshot {
     // Preserve `idle_pane` (carrying `compositor_hwnd`) even in `BlockAll` so newly
     // created/shown game windows stay tucked behind the fullscreen compositor while the
     // launching shell or overlay is open.
@@ -238,39 +266,48 @@ pub(super) fn route_profile_excluding(
     s.mode = InputMode::Virtual;
 
     // 1. Controllers (0..=8 ports mapped from `flat_seats` into `MultiPadsBlock`).
-    let mut pads = Vec::with_capacity(flat_seats.len().min(MAX_PADS_PER_INSTANCE));
+    let mut pads = [VirtualPad::default(); MAX_PADS_PER_INSTANCE];
+    let mut pad_count = 0usize;
     let mut claim_mask = 0u32;
     let mut wheel = VirtualWheel::default();
     for (port, &flat) in flat_seats.iter().take(MAX_PADS_PER_INSTANCE).enumerate() {
-        let p = d.pads.get(flat).copied().unwrap_or_default();
-        if d.pad_claim_press.get(flat).copied().unwrap_or(false) {
+        let p = all_pads.get(flat).copied().unwrap_or_default();
+        if all_pad_claim_press.get(flat).copied().unwrap_or(false) {
             claim_mask |= 1u32 << port;
             if port == 0 {
                 s.flags |= INPUT_FLAG_CLAIM_PRESS;
             }
         }
         if !wheel.connected
-            && let Some(w) = d.pad_wheels.get(flat).and_then(|w| *w)
+            && let Some(w) = all_pad_wheels.get(flat).and_then(|w| *w)
         {
             wheel = w;
         }
-        pads.push(p);
+        pads[port] = p;
+        pad_count = port + 1;
     }
-    s = s.with_pads(&pads);
+    s = s.with_pads(&pads[..pad_count]);
     s.pad_claim_mask = claim_mask;
     s.wheel = wheel;
+
+    let shared_kbm = if is_focus
+        && (profile.keyboard == KbmDeviceBinding::Shared || profile.mouse == KbmDeviceBinding::Shared)
+    {
+        Some(combined_excluding(keyboards, mice, focus_cursor, pinned_kbs, pinned_mice))
+    } else {
+        None
+    };
 
     // 2. Keyboard (independent of mouse).
     match profile.keyboard {
         KbmDeviceBinding::None => {}
         KbmDeviceBinding::Shared => {
-            if is_focus {
-                let (kb, _) = d.combined_kbm_excluding(focus_cursor, pinned_kbs, pinned_mice);
+            if let Some((kb, _)) = shared_kbm {
                 s.keyboard = kb;
             }
         }
         KbmDeviceBinding::Pinned(kb_key) => {
-            let mut kb = d.keyboards.get(&kb_key).copied().unwrap_or_default();
+            let mut kb = keyboards.get(&kb_key).copied().unwrap_or_default();
             kb.active = true;
             kb.device_key = kb_key;
             s.keyboard = kb;
@@ -281,8 +318,7 @@ pub(super) fn route_profile_excluding(
     match profile.mouse {
         KbmDeviceBinding::None => {}
         KbmDeviceBinding::Shared => {
-            if is_focus {
-                let (_, mut ms) = d.combined_kbm_excluding(focus_cursor, pinned_kbs, pinned_mice);
+            if let Some((_, mut ms)) = shared_kbm {
                 ms.virtual_cursor = multi_mouse;
                 s.mouse = ms;
                 if !multi_mouse {
@@ -291,7 +327,7 @@ pub(super) fn route_profile_excluding(
             }
         }
         KbmDeviceBinding::Pinned(ms_key) => {
-            let mut ms = d.mice.get(&ms_key).copied().unwrap_or_default();
+            let mut ms = mice.get(&ms_key).copied().unwrap_or_default();
             ms.active = true;
             ms.device_key = ms_key;
             ms.virtual_cursor = multi_mouse;

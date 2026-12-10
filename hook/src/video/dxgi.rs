@@ -452,19 +452,53 @@ fn kind_of(swap: usize) -> (Kind, Held) {
 
 /// `swap`'s state (made, or moved to the back as the most recently used).
 fn state_for<'a>(st: &'a mut Vec<State>, swap: usize, window: usize, evicted: &mut Vec<State>) -> &'a mut State {
-    let (kind, held) = kind_of(swap);
     if let Some(i) = st.iter().position(|s| s.swap == swap) {
-        let mut s = st.remove(i);
-        if s.kind == kind {
-            if window != 0 {
-                s.window = window;
+        // Fast path: check the cached device kind first so D3D12 doesn't pay a failing
+        // `IID_ID3D11DEVICE` QI every frame, and avoid shifting `Vec` when already at tail.
+        let same_device = match st[i].kind {
+            Kind::D3d11(dev) => {
+                let d = device(swap, &IID_ID3D11DEVICE);
+                if d != 0 {
+                    release(d);
+                }
+                d == dev
             }
-            st.push(s);
+            Kind::D3d12(dev) => {
+                let d = device(swap, &IID_ID3D12DEVICE);
+                if d != 0 {
+                    release(d);
+                }
+                d == dev
+            }
+            Kind::Other => false,
+        };
+        if same_device {
+            if window != 0 {
+                st[i].window = window;
+            }
+            if i + 1 != st.len() {
+                let s = st.remove(i);
+                st.push(s);
+            }
             return st.last_mut().unwrap();
         }
-        evicted.push(s);
+        let (kind, held) = kind_of(swap);
+        if st[i].kind == kind {
+            if window != 0 {
+                st[i].window = window;
+            }
+            if i + 1 != st.len() {
+                let s = st.remove(i);
+                st.push(s);
+            }
+            return st.last_mut().unwrap();
+        }
+        evicted.push(st.remove(i));
         log!("video: a swap chain made where a released one was (another device): its drawing and copying start over");
+        st.push(State { swap, window, kind, drawer: None, capture11: D3d11Capture::default(), capture12: D3d12Frames::default(), _device: held });
+        return st.last_mut().unwrap();
     }
+    let (kind, held) = kind_of(swap);
     if st.len() >= MAX_STATES {
         evicted.push(st.remove(0));
     }
@@ -503,7 +537,7 @@ fn drawer(s: &mut State) -> Option<&mut Drawer> {
 }
 
 /// Handles outbound capture, viewport reporting, and inbound overlay blitting for `swap`.
-fn on_present(swap: usize) {
+fn on_present(swap: usize, lower: bool) {
     let f = frame();
     let cap = capture::enabled();
     let dirty = VIEWPORT_DIRTY.swap(false, Ordering::AcqRel);
@@ -525,7 +559,6 @@ fn on_present(swap: usize) {
 
     // Drawn with Vulkan underneath: the Vulkan hooks draw into and copy these frames, and
     // what this side made for the swap chain goes (or the session would get two sets).
-    let lower = super::lower_layer_presents(|| desc.window);
     if lower {
         let removed = {
             let mut st = crate::sys::lock(&STATES);
@@ -676,9 +709,10 @@ fn presenting(swap: usize, flags: u32, real: impl FnOnce(bool) -> i32) -> i32 {
     let mut pace_active = false;
     let mut suppress_sync = false;
     if outer && flags & 1 == 0 {
-        if !super::lower_layer_presents(|| window_of(swap)) {
+        let lower = super::lower_layer_presents(|| window_of(swap));
+        if !lower {
             super::presented();
-            pace_active = capture::sync_active() || capture::pace_active();
+            pace_active = capture::pacing_wanted();
             suppress_sync = pace_active;
         } else if capture::pace_active() {
             // Vulkan (`vulkan.rs`) calls `capture::pace()` itself; clear DXGI's sync
@@ -687,7 +721,7 @@ fn presenting(swap: usize, flags: u32, real: impl FnOnce(bool) -> i32) -> i32 {
             suppress_sync = true;
         }
 
-        let _ = std::panic::catch_unwind(|| on_present(swap));
+        let _ = std::panic::catch_unwind(|| on_present(swap, lower));
     }
     let hr = real(suppress_sync);
     drop(_guard);
@@ -894,7 +928,7 @@ mod tests {
         d3d12::note_swap(swap, queue);
         assert_eq!(d3d12::swap_queue(swap).map(|q| q.raw()), Some(queue));
         for _ in 0..3 {
-            on_present(swap);
+            on_present(swap, false);
             let hr = vcall!(swap, 8, fn(u32, u32) -> i32, 0, 0);
             assert!(hr >= 0, "Present {hr:#x}");
         }
@@ -943,7 +977,7 @@ mod tests {
         let hr = vcall!(f2, 15, fn(usize, usize, *const u32, usize, usize, *mut usize) -> i32, queue, hwnd, desc.as_ptr(), 0, 0, &mut swap);
         assert!(hr >= 0 && swap != 0, "CreateSwapChainForHwnd {hr:#x}");
         d3d12::note_swap(swap, queue);
-        on_present(swap);
+        on_present(swap, false);
         assert!(crate::sys::lock(&STATES).iter().any(|s| s.swap == swap && s.window == hwnd));
         assert_eq!(d3d12::swap_queue(swap).map(|q| q.raw()), Some(queue));
 

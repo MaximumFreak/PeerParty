@@ -214,8 +214,10 @@ pub(super) fn contain_window(compositor: HWND, src: HWND, pane: PaneRect, bounds
 }
 
 /// Keeps `src` strictly behind `compositor` and inside `bounds` (without fighting a
-/// game that refuses to shrink below its minimum size).
-pub(super) fn keep_behind(compositor: HWND, src: HWND, bounds: MonitorBounds) {
+/// game that refuses to shrink below its minimum size). Walks the Win32 Z-order via
+/// `is_above` only when `check_zorder` is true (foreground change, startup grace, or
+/// periodic safety check).
+pub(super) fn keep_behind(compositor: HWND, src: HWND, bounds: MonitorBounds, check_zorder: bool) {
     if src.is_null() || unsafe { IsWindow(src) } == 0 || unsafe { IsHungAppWindow(src) } != 0 {
         return;
     }
@@ -235,7 +237,7 @@ pub(super) fn keep_behind(compositor: HWND, src: HWND, bounds: MonitorBounds) {
         let clamped_x = wr.left.clamp(bounds.x, max_x);
         let clamped_y = wr.top.clamp(bounds.y, max_y);
         let needs_move = have_rect && (clamped_x != wr.left || clamped_y != wr.top);
-        let above = is_above(src, compositor);
+        let above = check_zorder && is_above(src, compositor);
         if above {
             let fg = GetForegroundWindow();
             if is_peer_compositor(fg as usize) || fg == src {
@@ -286,12 +288,14 @@ impl HostWindow {
             self.confined = None;
             unsafe { ClipCursor(std::ptr::null()) };
         }
+        self.panes_dirty = true;
         self.push_panes();
     }
 
     pub fn set_dwm_mode(&mut self, dwm: bool) {
         if self.dwm_mode != dwm {
             self.dwm_mode = dwm;
+            self.panes_dirty = true;
             for i in 0..self.shown.len() {
                 let allow = self.pane_allows_dwm(i);
                 if let Some(s) = self.shown[i].as_mut()
@@ -327,6 +331,7 @@ impl HostWindow {
             self.surface_failed.resize(i + 1, false);
         }
         self.surface_failed[i] = true;
+        self.panes_dirty = true;
         let allow = self.pane_allows_dwm(i);
         if let Some(s) = self.shown.get_mut(i).and_then(Option::as_mut) {
             s.dwm_allowed = allow;
@@ -384,6 +389,7 @@ impl HostWindow {
                 dwm_allowed,
                 style,
             });
+            self.panes_dirty = true;
             return;
         }
         if self.shown[i].as_ref().is_some_and(|s| s.layout_pane != layout_pane || s.bounds != bounds) {
@@ -403,6 +409,7 @@ impl HostWindow {
             self.display.resize(i + 1, (crate::host::compositor::HIDDEN, PaneFit::Fit, 0, 0, VirtualAspect::MatchPane));
         }
         self.display[i] = (display_pane, fit, z, rotation, aspect);
+        self.panes_dirty = true;
         if let Some(Some(s)) = self.shown.get_mut(i) {
             s.fit = fit;
             s.z = z;
@@ -423,6 +430,7 @@ impl HostWindow {
             self.display.resize(i + 1, (crate::host::compositor::HIDDEN, PaneFit::Fit, 0, 0, VirtualAspect::MatchPane));
         }
         self.display[i] = (display_pane, fit, z, rotation, aspect);
+        self.panes_dirty = true;
         if self.shown[i].as_ref().is_some_and(|s| s.source != source) {
             let old = self.shown[i].take().expect("checked");
             if old.thumbnail != 0
@@ -506,6 +514,7 @@ impl HostWindow {
             *f = false;
         }
         self.surfaces[i] = (ring, surface, preview);
+        self.panes_dirty = true;
         // Fitted to the new frames' size before the drawing thread hears of them.
         if let Some((pane, src)) = self.shown.get(i).and_then(|s| s.as_ref()).map(|s| (s.display_pane, s.src_size)) {
             self.update(i, pane, Some(src).filter(|s| s.0 > 0), false, true);
@@ -527,6 +536,7 @@ impl HostWindow {
             return false;
         }
         self.pane_toasts[i] = toast;
+        self.panes_dirty = true;
         true
     }
 
@@ -544,6 +554,7 @@ impl HostWindow {
             return false;
         }
         self.pane_huds[i] = hud;
+        self.panes_dirty = true;
         true
     }
 
@@ -551,6 +562,7 @@ impl HostWindow {
     /// the thumbnails of the panes it draws (shows them again when it stops).
     pub fn push_panes(&mut self) {
         let Some(gpu) = self.gpu.as_ref() else { return };
+        let gpu_rev = gpu.state_rev();
         let n = self.shown.len().max(self.surfaces.len()).max(self.display.len()).max(self.pane_toasts.len()).max(self.pane_huds.len());
         let panes: Vec<PaneDraw> = (0..n)
             .map(|i| {
@@ -583,6 +595,8 @@ impl HostWindow {
             .collect();
         gpu.set(panes);
         let states: Vec<(bool, bool)> = (0..self.shown.len()).map(|i| (gpu.live(i), self.pane_allows_dwm(i))).collect();
+        self.panes_dirty = false;
+        self.last_gpu_state_rev = gpu_rev;
         for (i, (drawn, allow)) in states.into_iter().enumerate() {
             if let Some(s) = self.shown[i].as_mut()
                 && (s.drawn != drawn || s.dwm_allowed != allow)
@@ -640,6 +654,7 @@ impl HostWindow {
         if !force && s.display_pane == display_pane && s.dest == dest && s.uv == uv && s.src_size == src_size {
             return;
         }
+        let changed_geom = s.display_pane != display_pane || s.dest != dest || s.uv != uv || s.src_size != src_size;
         if log && (s.dest != dest || s.uv != uv || s.src_size != src_size) {
             let from = match (frames, viewport) {
                 (Some(_), _) => "its frames".to_string(),
@@ -656,6 +671,9 @@ impl HostWindow {
             ));
         }
         let allow_dwm = self.pane_allows_dwm(i);
+        if changed_geom {
+            self.panes_dirty = true;
+        }
         let Some(s) = self.shown[i].as_mut() else { return };
         s.display_pane = display_pane;
         s.dest = dest;

@@ -804,6 +804,7 @@ pub(super) fn set_live(shared: &Shared, panes: &[Pane], presenting: bool) {
     let mut l = shared.live.lock();
     if l.len() != panes.len() || l.iter().zip(panes).any(|(&was, p)| was != has_frame(p)) {
         *l = panes.iter().map(has_frame).collect();
+        shared.state_rev.fetch_add(1, Ordering::Release);
     }
 }
 
@@ -812,8 +813,10 @@ pub(super) fn set_failed(shared: &Shared, panes: &[Pane], device_failed: bool) {
 }
 
 pub(super) fn set_failed_with_uninit(shared: &Shared, panes: &[Pane], device_failed: bool, uninit_gpu: bool) {
+    let mut changed = false;
     if shared.device_failed.load(Ordering::Acquire) != device_failed {
         shared.device_failed.store(device_failed, Ordering::Release);
+        changed = true;
     }
     let is_failed = |p: &Pane| {
         p.opened.is_none()
@@ -824,6 +827,10 @@ pub(super) fn set_failed_with_uninit(shared: &Shared, panes: &[Pane], device_fai
     let mut f = shared.failed.lock();
     if f.len() != panes.len() || f.iter().zip(panes).any(|(&was, p)| was != is_failed(p)) {
         *f = panes.iter().map(is_failed).collect();
+        changed = true;
+    }
+    if changed {
+        shared.state_rev.fetch_add(1, Ordering::Release);
     }
 }
 

@@ -351,68 +351,75 @@ impl Pads {
     /// whose controller is away now. A seat isn't handed to another controller while
     /// one is open (`free_seat`), so a copy given seat 0 doesn't get the next player's.
     pub fn readings(&self) -> Vec<Option<Reading>> {
+        let mut out = Vec::with_capacity(self.seats.len());
+        self.fill_readings(&mut out, true);
+        out
+    }
+
+    /// Reuses `out` to populate current per-seat readings without heap allocations when
+    /// `with_names` is `false` (hot-path 60-250 Hz publishing).
+    pub fn fill_readings(&self, out: &mut Vec<Option<Reading>>, with_names: bool) {
         let hid = self.hid.lock();
-        let mut out: Vec<Option<Reading>> = self
-            .seats
-            .iter()
-            .enumerate()
-            .map(|(k, seat)| {
-                let claim_press = self.claim_press.get(k).is_some_and(Option::is_some);
-                match seat.as_ref()? {
-                    Seat::XInput(slot) => {
-                        let i = *slot as usize;
-                        let wgi_id = self
-                            .known
-                            .iter()
-                            .find_map(|k| match (&k.id, &k.twin_of) {
-                                (Seat::Wgi(wid), Some(Seat::XInput(s))) if s == slot => Some(*wid),
-                                _ => None,
-                            })
-                            .unwrap_or(0);
-                        (self.xinput.is_some() && self.connected[i]).then(|| Reading {
-                            name: format!("XInput slot {slot}"),
-                            style: Style::Xbox,
-                            kind: DeviceKind::Gamepad,
-                            state: self.x_state[i],
-                            xinput: Some((*slot, self.x_raw[i])),
-                            hid_key: self.x_hid_keys[i],
-                            wgi_id,
-                            claim_press,
+        out.clear();
+        for (k, seat) in self.seats.iter().enumerate() {
+            let claim_press = self.claim_press.get(k).is_some_and(Option::is_some);
+            let reading = match seat.as_ref() {
+                None => None,
+                Some(Seat::XInput(slot)) => {
+                    let i = *slot as usize;
+                    let wgi_id = self
+                        .known
+                        .iter()
+                        .find_map(|k| match (&k.id, &k.twin_of) {
+                            (Seat::Wgi(wid), Some(Seat::XInput(s))) if s == slot => Some(*wid),
+                            _ => None,
                         })
-                    }
-                    Seat::Wgi(id) => self.wgi_snap.iter().enumerate().find(|(_, w)| w.id == *id).map(|(idx, w)| Reading {
-                        name: if w.vid != 0 || w.pid != 0 {
-                            format!("WGI {:04x}:{:04x} #{}", w.vid, w.pid, idx + 1)
-                        } else {
-                            format!("WGI gamepad #{}", idx + 1)
-                        },
+                        .unwrap_or(0);
+                    (self.xinput.is_some() && self.connected[i]).then(|| Reading {
+                        name: if with_names { format!("XInput slot {slot}") } else { String::new() },
                         style: Style::Xbox,
                         kind: DeviceKind::Gamepad,
-                        state: w.state,
-                        xinput: None,
-                        hid_key: 0,
-                        wgi_id: w.id,
+                        state: self.x_state[i],
+                        xinput: Some((*slot, self.x_raw[i])),
+                        hid_key: self.x_hid_keys[i],
+                        wgi_id,
                         claim_press,
-                    }),
-                    s @ Seat::Device { .. } => hid.iter().find(|h| h.alive.load(Ordering::Relaxed) && device_seat(h, &hid).same(s)).map(|h| Reading {
-                        name: format!("HID {:04x}:{:04x}", h.vid, h.pid),
-                        style: h.style,
-                        kind: h.kind,
-                        state: *h.state.lock(),
-                        xinput: None,
-                        // On Linux/SteamOS, `h.key(&hid)` is a Linux evdev hash (`phys`/`path`/`uniq`)
-                        // that never matches Windows/Wine HID paths inside Proton. Sending a
-                        // non-zero unmatchable `hid_key` makes the hook delay XInput waiting for
-                        // a native HID open that can never match; `0` marks a pure SHM VirtualPad.
-                        hid_key: if cfg!(windows) { h.key(&hid) } else { 0 },
-                        wgi_id: 0,
-                        claim_press,
-                    }),
+                    })
                 }
-            })
-            .collect();
-        unique_keys(&mut out);
-        out
+                Some(Seat::Wgi(id)) => self.wgi_snap.iter().enumerate().find(|(_, w)| w.id == *id).map(|(idx, w)| Reading {
+                    name: if !with_names {
+                        String::new()
+                    } else if w.vid != 0 || w.pid != 0 {
+                        format!("WGI {:04x}:{:04x} #{}", w.vid, w.pid, idx + 1)
+                    } else {
+                        format!("WGI gamepad #{}", idx + 1)
+                    },
+                    style: Style::Xbox,
+                    kind: DeviceKind::Gamepad,
+                    state: w.state,
+                    xinput: None,
+                    hid_key: 0,
+                    wgi_id: w.id,
+                    claim_press,
+                }),
+                Some(s @ Seat::Device { .. }) => hid.iter().find(|h| h.alive.load(Ordering::Relaxed) && device_seat(h, &hid).same(s)).map(|h| Reading {
+                    name: if with_names { format!("HID {:04x}:{:04x}", h.vid, h.pid) } else { String::new() },
+                    style: h.style,
+                    kind: h.kind,
+                    state: *h.state.lock(),
+                    xinput: None,
+                    // On Linux/SteamOS, `h.key(&hid)` is a Linux evdev hash (`phys`/`path`/`uniq`)
+                    // that never matches Windows/Wine HID paths inside Proton. Sending a
+                    // non-zero unmatchable `hid_key` makes the hook delay XInput waiting for
+                    // a native HID open that can never match; `0` marks a pure SHM VirtualPad.
+                    hid_key: if cfg!(windows) { h.key(&hid) } else { 0 },
+                    wgi_id: 0,
+                    claim_press,
+                }),
+            };
+            out.push(reading);
+        }
+        unique_keys(out);
     }
 
     /// Whether the first HID scan is done, so `found` names every controller there is.
