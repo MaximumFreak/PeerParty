@@ -194,9 +194,7 @@ mod imp {
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
-    use peerparty_protocol::frame_ring::{FLAG_COMPOSITOR_LIVE, FLAG_HIDDEN};
     use peerparty_protocol::input_shm::MOUSE_LEFT;
-    use peerparty_protocol::session::PaneRect;
     use wayland_client::protocol::{wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat, wl_surface};
     use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop};
     use wayland_protocols::wp::fractional_scale::v1::client::{wp_fractional_scale_manager_v1, wp_fractional_scale_v1};
@@ -212,33 +210,14 @@ mod imp {
     };
     use crate::backend::linux::display::{scale_to_dpi, wayland_fractional_scale};
     use crate::host::compositor::MonitorBounds;
+    use crate::host::linux_present;
     use crate::host::vkblit::{BlitPane, Blitter, OverlayPixels, PRESENT_SRC, Pfn, UNDEFINED, vkfn};
     use crate::host::x11::{
         ForwardedInput, OUT_OF_DATE, PresentInfo, SUBOPTIMAL, Shared, SwapFns, Want, WaylandWindowGuard, apply_pending_bounds_update,
         demote_xwayland_game_windows, drop_swap, effective_overlay, lock, make_swap_for, minimize_steam_windows, present_mode_name,
-        push_forwarded, set_wayland_focus, should_detach_old_ring, should_hide_x11_cursor, sync_swap_extent,
-        VK_PRESENT_MODE_MAILBOX_KHR, vsync_divisor_interval_for,
+        push_forwarded, set_wayland_focus, should_hide_x11_cursor, sync_swap_extent,
         wayland_any_focused,
     };
-
-    /// Samples up to 64 evenly-spaced BGRA/RGBA pixels to check whether a captured frame
-    /// contains any non-black RGB content (diagnostic-only, called once per surface set).
-    fn sample_frame_nonblack(data: &[u8]) -> bool {
-        let pixels = data.len() / 4;
-        if pixels == 0 {
-            return false;
-        }
-        let step = (pixels / 64).max(1);
-        let mut idx = 0usize;
-        while idx < pixels {
-            let off = idx * 4;
-            if data[off] != 0 || data[off + 1] != 0 || data[off + 2] != 0 {
-                return true;
-            }
-            idx += step;
-        }
-        false
-    }
 
     #[repr(C)]
     #[allow(dead_code)]
@@ -1114,86 +1093,11 @@ mod imp {
                     dirty = true;
                 }
             }
-            {
-                let w = lock(&shared.want);
-                if w.0 != seen {
-                    seen = w.0;
-                    for (i, (old, new)) in wants.iter().zip(w.1.iter()).enumerate() {
-                        let same = match (&old.frames, &new.frames) {
-                            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                            (None, None) => true,
-                            _ => false,
-                        };
-                        let same_dmabuf = match (&old.dmabuf, &new.dmabuf) {
-                            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                            (None, None) => true,
-                            _ => false,
-                        };
-                        if !same || !same_dmabuf {
-                            takes[i] = None;
-                            dmabuf_seqs[i] = 0;
-                            b.forget(i);
-                        }
-                        let new_has_source = new.frames.is_some() || new.dmabuf.is_some();
-                        if should_detach_old_ring(old.preview, new.preview, same && same_dmabuf, new_has_source)
-                            && let Some(r) = &old.ring
-                        {
-                            r.header().set_flag(FLAG_COMPOSITOR_LIVE, false);
-                            r.header().set_flag(FLAG_HIDDEN, false);
-                            r.header().stop_reading();
-                        }
-                    }
-                    wants = w.1.clone();
-                    takes.resize(wants.len(), None);
-                    dmabuf_seqs.resize(wants.len(), 0);
-                    dirty = true;
-                }
+            if linux_present::sync_wants(shared, &mut seen, &mut wants, &mut takes, &mut dmabuf_seqs, &mut b) {
+                dirty = true;
             }
 
-            let mut fresh = false;
-            let any_visible = shared.session_any_visible.load(Ordering::Acquire) || wants.iter().any(|w| w.dest.width > 0 && w.dest.height > 0);
-            for (i, want) in wants.iter().enumerate() {
-                let visible = want.dest.width > 0 && want.dest.height > 0;
-                let has_dmabuf_surface = want.dmabuf.as_ref().is_some_and(|d| d.surface().is_some());
-                if !want.preview
-                    && let Some(ring) = &want.ring
-                {
-                    ring.header().set_flag(FLAG_COMPOSITOR_LIVE, want.frames.is_some() || has_dmabuf_surface);
-                    ring.header().set_flag(FLAG_HIDDEN, any_visible && !visible);
-                }
-                if visible {
-                    if let Some(dmabuf) = &want.dmabuf {
-                        let seq = dmabuf.latest_seq();
-                        if seq != dmabuf_seqs[i] {
-                            dmabuf_seqs[i] = seq;
-                            fresh = true;
-                        }
-                    }
-                    if let (Some(frames), Some(ring)) = (&want.frames, &want.ring) {
-                        let frame = if want.preview {
-                            ring.header().peek_published(frames.generation)
-                        } else {
-                            ring.header().take(frames.generation)
-                        };
-                        if let Some(p) = frame {
-                            if takes[i] != Some((p.slot, p.seq)) {
-                                fresh = true;
-                            }
-                            takes[i] = Some((p.slot, p.seq));
-                        }
-                    }
-                }
-            }
-            live_buf.clear();
-            let mut any_visible_source = false;
-            for (i, (w, t)) in wants.iter().zip(&takes).enumerate() {
-                let has_dmabuf = w.dmabuf.as_ref().is_some_and(|d| d.surface().is_some());
-                let is_live = (w.frames.is_some() && t.is_some()) || (has_dmabuf && dmabuf_seqs[i] > 0);
-                live_buf.push(is_live);
-                if (w.frames.is_some() || has_dmabuf) && w.dest.width > 0 && w.dest.height > 0 {
-                    any_visible_source = true;
-                }
-            }
+            let (fresh, any_visible_source) = linux_present::poll_sources(shared, &wants, &mut takes, &mut dmabuf_seqs, &mut live_buf);
             if live_buf != last_live {
                 let newly_live = live_buf.iter().enumerate().any(|(i, &v)| v && !last_live.get(i).copied().unwrap_or(false));
                 let any_live = live_buf.iter().any(|&v| v);
@@ -1245,16 +1149,12 @@ mod imp {
                 }
                 continue;
             }
-            let is_mailbox = swap.as_ref().is_some_and(|s| s.present_mode == VK_PRESENT_MODE_MAILBOX_KHR);
-            if let Some(min_gap) = vsync_divisor_interval_for(cur_sync, shared.refresh_hz.load(Ordering::Acquire), is_mailbox)
-                && let Some(prev) = last_present
-            {
-                let elapsed = prev.elapsed();
-                if elapsed < min_gap {
-                    dirty = true;
-                    std::thread::sleep(min_gap.saturating_sub(elapsed).min(Duration::from_millis(2)));
-                    continue;
-                }
+            let is_mailbox = linux_present::swap_is_mailbox(swap.as_ref());
+            let refresh_hz = shared.refresh_hz.load(Ordering::Acquire);
+            if let Some(wait) = linux_present::pace_wait(is_mailbox, cur_sync, refresh_hz, last_present) {
+                dirty = true;
+                std::thread::sleep(wait);
+                continue;
             }
             if fresh {
                 last_frame_at = Instant::now();
@@ -1295,21 +1195,7 @@ mod imp {
             if r != 0 && r != SUBOPTIMAL {
                 continue;
             }
-            panes_buf.clear();
-            for (w, t) in wants.iter().zip(&takes) {
-                let dest = if let Some(((sw, sh), r)) = cur_stage {
-                    let sx = r[2].max(1.0) / sw.max(1) as f32;
-                    let sy = r[3].max(1.0) / sh.max(1) as f32;
-                    let x0 = (r[0] + w.dest.x as f32 * sx).round();
-                    let y0 = (r[1] + w.dest.y as f32 * sy).round();
-                    let x1 = (r[0] + (w.dest.x as f32 + w.dest.width as f32) * sx).round();
-                    let y1 = (r[1] + (w.dest.y as f32 + w.dest.height as f32) * sy).round();
-                    PaneRect { x: x0 as i32, y: y0 as i32, width: (x1 - x0).max(0.0) as u32, height: (y1 - y0).max(0.0) as u32 }
-                } else {
-                    w.dest
-                };
-                panes_buf.push(BlitPane { dest, uv: w.uv, z: w.z, rotation: w.rotation, sharpen: cur_upscale, frames: w.frames.clone(), take: *t, dmabuf: w.dmabuf.clone() });
-            }
+            linux_present::build_blit_panes(&wants, &takes, cur_stage, cur_upscale, &mut panes_buf);
             let (target, rendered) = {
                 let s = swap.as_ref().unwrap();
                 (s.images[index as usize], s.rendered[index as usize])
@@ -1326,44 +1212,15 @@ mod imp {
             let pi = PresentInfo { s_type: 1000001001, next: 0, wait_count: 1, waits: &rendered, swap_count: 1, swaps: &swap_handle, indices: &index, results: std::ptr::null_mut() };
             let r = unsafe { (f.present)(b.queue, &pi) };
             if r == 0 || r == SUBOPTIMAL {
-                let now = Instant::now();
-                last_present = Some(if is_mailbox
-                    && let Some(gap) = vsync_divisor_interval_for(cur_sync, shared.refresh_hz.load(Ordering::Acquire), true)
-                    && let Some(prev) = last_present
-                {
-                    let next = prev + gap;
-                    if now.saturating_duration_since(next) <= gap { next } else { now }
-                } else {
-                    now
-                });
+                last_present = Some(linux_present::next_present_timestamp(
+                    is_mailbox,
+                    cur_sync,
+                    shared.refresh_hz.load(Ordering::Acquire),
+                    last_present,
+                    Instant::now(),
+                ));
             }
-            for i in drawn {
-                if let (Some(frames), Some((slot, _))) = (&wants[i].frames, takes.get(i).copied().flatten()) {
-                    if logged_frame_gen.len() <= i {
-                        logged_frame_gen.resize(i + 1, None);
-                    }
-                    if logged_frame_gen[i] != Some(frames.generation) {
-                        logged_frame_gen[i] = Some(frames.generation);
-                        let nonblack = sample_frame_nonblack(frames.slot(slot));
-                        let mode_name = swap.as_ref().map_or("NONE", |s| present_mode_name(s.present_mode));
-                        let (dst_w, dst_h) = panes_buf.get(i).map_or((0, 0), |p| (p.dest.width, p.dest.height));
-                        crate::launch::shell_note(&format!(
-                            "wayland: mon {monitor} first frame pane={} set={} src={}x{} dst={}x{} nonblack={nonblack} mode={mode_name}",
-                            i + 1,
-                            frames.generation,
-                            frames.width,
-                            frames.height,
-                            dst_w,
-                            dst_h,
-                        ));
-                    }
-                }
-                if !wants[i].preview
-                    && let Some(ring) = &wants[i].ring
-                {
-                    ring.header().presented();
-                }
-            }
+            linux_present::finish_drawn_panes("wayland", monitor, &wants, &takes, &panes_buf, drawn, &mut logged_frame_gen, swap.as_ref());
             dirty = false;
             if r == OUT_OF_DATE || r == SUBOPTIMAL {
                 b.wait();
@@ -1386,15 +1243,7 @@ mod imp {
             }
         }
 
-        for w in &wants {
-            if !w.preview
-                && let Some(r) = &w.ring
-            {
-                r.header().set_flag(FLAG_COMPOSITOR_LIVE, false);
-                r.header().set_flag(FLAG_HIDDEN, false);
-                r.header().stop_reading();
-            }
-        }
+        linux_present::detach_all_rings(&wants);
         b.wait();
         if let Some(s) = swap.take() {
             drop_swap(&mut b, &f, s);

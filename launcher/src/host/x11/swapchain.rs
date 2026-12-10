@@ -130,6 +130,7 @@ pub(in crate::host) fn vsync_divisor_interval_for(sync_interval: u8, refresh_hz:
 }
 
 /// FIFO-mode fractional VSync divisor spacing (used by the X11 compositor path).
+#[cfg(test)]
 pub(super) fn vsync_divisor_interval(sync_interval: u8, refresh_hz: u32) -> Option<Duration> {
     vsync_divisor_interval_for(sync_interval, refresh_hz, false)
 }

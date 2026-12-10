@@ -6,11 +6,10 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use peerparty_protocol::frame_ring::{FLAG_COMPOSITOR_LIVE, FLAG_HIDDEN};
 use peerparty_protocol::input_shm::{MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_X1, MOUSE_X2};
-use peerparty_protocol::session::PaneRect;
 
 use crate::host::compositor::MonitorBounds;
+use crate::host::linux_present;
 use crate::host::vkblit::{BlitPane, Blitter, OverlayPixels, PRESENT_SRC, Pfn, UNDEFINED, vkfn};
 
 use super::ffi::{
@@ -33,12 +32,10 @@ use super::gamescope::{
     set_gamescope_pid_window_focus, should_reclaim_stacking, sweep_gamescope_windows,
 };
 use super::input::{ForwardedInput, keysym_to_vk, push_forwarded};
-use super::swapchain::{
-    OUT_OF_DATE, PresentInfo, SUBOPTIMAL, SwapFns, drop_swap, make_swap, vsync_divisor_interval,
-};
+use super::swapchain::{OUT_OF_DATE, PresentInfo, SUBOPTIMAL, SwapFns, drop_swap, make_swap};
 use super::{
     Shared, Want, apply_pending_bounds_update, effective_overlay, lock,
-    pending_bounds_moves_window, should_detach_old_ring, sync_swap_extent, update_bounds_origin,
+    pending_bounds_moves_window, sync_swap_extent, update_bounds_origin,
 };
 
 /// The window's thread: creates the X11 window at `target_bounds`, sets up Vulkan
@@ -260,6 +257,7 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
     let mut dmabuf_seqs: Vec<u64> = Vec::new();
     let mut live_buf: Vec<bool> = Vec::new();
     let mut last_live: Vec<bool> = Vec::new();
+    let mut logged_frame_gen: Vec<Option<u32>> = Vec::new();
     let mut panes_buf: Vec<BlitPane> = Vec::new();
     let mut last_frame_at = Instant::now();
     let mut dirty = true;
@@ -624,40 +622,8 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
             }
         }
         // What the session wants.
-        {
-            let w = lock(&shared.want);
-            if w.0 != seen {
-                seen = w.0;
-                for (i, (old, new)) in wants.iter().zip(w.1.iter()).enumerate() {
-                    let same = match (&old.frames, &new.frames) {
-                        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                        (None, None) => true,
-                        _ => false,
-                    };
-                    let same_dmabuf = match (&old.dmabuf, &new.dmabuf) {
-                        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                        (None, None) => true,
-                        _ => false,
-                    };
-                    if !same || !same_dmabuf {
-                        takes[i] = None;
-                        dmabuf_seqs[i] = 0;
-                        b.forget(i);
-                    }
-                    let new_has_source = new.frames.is_some() || new.dmabuf.is_some();
-                    if should_detach_old_ring(old.preview, new.preview, same && same_dmabuf, new_has_source)
-                        && let Some(r) = &old.ring
-                    {
-                        r.header().set_flag(FLAG_COMPOSITOR_LIVE, false);
-                        r.header().set_flag(FLAG_HIDDEN, false);
-                        r.header().stop_reading();
-                    }
-                }
-                wants = w.1.clone();
-                takes.resize(wants.len(), None);
-                dmabuf_seqs.resize(wants.len(), 0);
-                dirty = true;
-            }
+        if linux_present::sync_wants(shared, &mut seen, &mut wants, &mut takes, &mut dmabuf_seqs, &mut b) {
+            dirty = true;
         }
         let want_upscale = shared.upscale.load(Ordering::Acquire);
         if want_upscale != cur_upscale {
@@ -665,50 +631,7 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
             dirty = true;
         }
         // Each copy's newest frame & RingHeader pacing flags.
-        let mut fresh = false;
-        let any_visible = shared.session_any_visible.load(Ordering::Acquire) || wants.iter().any(|w| w.dest.width > 0 && w.dest.height > 0);
-        for (i, want) in wants.iter().enumerate() {
-            let visible = want.dest.width > 0 && want.dest.height > 0;
-            let has_dmabuf_surface = want.dmabuf.as_ref().is_some_and(|d| d.surface().is_some());
-            if !want.preview
-                && let Some(ring) = &want.ring
-            {
-                ring.header().set_flag(FLAG_COMPOSITOR_LIVE, want.frames.is_some() || has_dmabuf_surface);
-                ring.header().set_flag(FLAG_HIDDEN, any_visible && !visible);
-            }
-            if visible {
-                if let Some(dmabuf) = &want.dmabuf {
-                    let seq = dmabuf.latest_seq();
-                    if seq != dmabuf_seqs[i] {
-                        dmabuf_seqs[i] = seq;
-                        fresh = true;
-                    }
-                }
-                if let (Some(frames), Some(ring)) = (&want.frames, &want.ring) {
-                    let frame = if want.preview {
-                        ring.header().peek_published(frames.generation)
-                    } else {
-                        ring.header().take(frames.generation)
-                    };
-                    if let Some(p) = frame {
-                        if takes[i] != Some((p.slot, p.seq)) {
-                            fresh = true;
-                        }
-                        takes[i] = Some((p.slot, p.seq));
-                    }
-                }
-            }
-        }
-        live_buf.clear();
-        let mut any_visible_source = false;
-        for (i, (w, t)) in wants.iter().zip(&takes).enumerate() {
-            let has_dmabuf = w.dmabuf.as_ref().is_some_and(|d| d.surface().is_some());
-            let is_live = (w.frames.is_some() && t.is_some()) || (has_dmabuf && dmabuf_seqs[i] > 0);
-            live_buf.push(is_live);
-            if (w.frames.is_some() || has_dmabuf) && w.dest.width > 0 && w.dest.height > 0 {
-                any_visible_source = true;
-            }
-        }
+        let (fresh, any_visible_source) = linux_present::poll_sources(shared, &wants, &mut takes, &mut dmabuf_seqs, &mut live_buf);
         if live_buf != last_live {
             let newly_live = pane_became_live(&last_live, &live_buf);
             last_live.clone_from(&live_buf);
@@ -756,15 +679,12 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
             }
             continue;
         }
-        if let Some(min_gap) = vsync_divisor_interval(cur_sync, shared.refresh_hz.load(Ordering::Acquire))
-            && let Some(prev) = last_present
-        {
-            let elapsed = prev.elapsed();
-            if elapsed < min_gap {
-                dirty = true;
-                std::thread::sleep(min_gap.saturating_sub(elapsed).min(Duration::from_millis(2)));
-                continue;
-            }
+        let is_mailbox = linux_present::swap_is_mailbox(swap.as_ref());
+        let refresh_hz = shared.refresh_hz.load(Ordering::Acquire);
+        if let Some(wait) = linux_present::pace_wait(is_mailbox, cur_sync, refresh_hz, last_present) {
+            dirty = true;
+            std::thread::sleep(wait);
+            continue;
         }
         if fresh {
             last_frame_at = Instant::now();
@@ -797,21 +717,7 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
         if r != 0 && r != SUBOPTIMAL {
             continue;
         }
-        panes_buf.clear();
-        for (w, t) in wants.iter().zip(&takes) {
-            let dest = if let Some(((sw, sh), r)) = cur_stage {
-                let sx = r[2].max(1.0) / sw.max(1) as f32;
-                let sy = r[3].max(1.0) / sh.max(1) as f32;
-                let x0 = (r[0] + w.dest.x as f32 * sx).round();
-                let y0 = (r[1] + w.dest.y as f32 * sy).round();
-                let x1 = (r[0] + (w.dest.x as f32 + w.dest.width as f32) * sx).round();
-                let y1 = (r[1] + (w.dest.y as f32 + w.dest.height as f32) * sy).round();
-                PaneRect { x: x0 as i32, y: y0 as i32, width: (x1 - x0).max(0.0) as u32, height: (y1 - y0).max(0.0) as u32 }
-            } else {
-                w.dest
-            };
-            panes_buf.push(BlitPane { dest, uv: w.uv, z: w.z, rotation: w.rotation, sharpen: cur_upscale, frames: w.frames.clone(), take: *t, dmabuf: w.dmabuf.clone() });
-        }
+        linux_present::build_blit_panes(&wants, &takes, cur_stage, cur_upscale, &mut panes_buf);
         let (target, rendered) = {
             let s = swap.as_ref().unwrap();
             (s.images[index as usize], s.rendered[index as usize])
@@ -828,15 +734,15 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
         let pi = PresentInfo { s_type: 1000001001, next: 0, wait_count: 1, waits: &rendered, swap_count: 1, swaps: &swap_handle, indices: &index, results: std::ptr::null_mut() };
         let r = unsafe { (f.present)(b.queue, &pi) };
         if r == 0 || r == SUBOPTIMAL {
-            last_present = Some(Instant::now());
+            last_present = Some(linux_present::next_present_timestamp(
+                is_mailbox,
+                cur_sync,
+                shared.refresh_hz.load(Ordering::Acquire),
+                last_present,
+                Instant::now(),
+            ));
         }
-        for i in drawn {
-            if !wants[i].preview
-                && let Some(ring) = &wants[i].ring
-            {
-                ring.header().presented();
-            }
-        }
+        linux_present::finish_drawn_panes("x11", monitor, &wants, &takes, &panes_buf, drawn, &mut logged_frame_gen, swap.as_ref());
         dirty = false;
         if r == OUT_OF_DATE || r == SUBOPTIMAL {
             b.wait();
@@ -849,15 +755,7 @@ pub(super) fn run(shared: &Shared, monitor: usize, target_bounds: MonitorBounds,
             }
         }
     }
-    for w in &wants {
-        if !w.preview
-            && let Some(r) = &w.ring
-        {
-            r.header().set_flag(FLAG_COMPOSITOR_LIVE, false);
-            r.header().set_flag(FLAG_HIDDEN, false);
-            r.header().stop_reading();
-        }
-    }
+    linux_present::detach_all_rings(&wants);
     b.wait();
     if let Some(s) = swap.take() {
         drop_swap(&mut b, &f, s);

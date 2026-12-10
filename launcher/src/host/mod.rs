@@ -78,6 +78,8 @@ mod wayland;
 #[cfg(any(unix, test))]
 pub(crate) mod wayland_curtain;
 #[cfg(unix)]
+mod linux_present;
+#[cfg(unix)]
 pub(crate) mod x11;
 #[cfg(unix)]
 pub(crate) use x11::{minimize_steam_windows, set_gamescope_launcher_focus};
