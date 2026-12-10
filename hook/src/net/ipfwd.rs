@@ -149,20 +149,23 @@ unsafe fn ov_event(ov: *mut u8) -> usize {
 /// their event that have finished (OVERLAPPED.Internal no longer STATUS_PENDING) get
 /// their sender fixed, before the game reads it.
 fn completed_by_events(handles: &[usize]) {
-    if handles.is_empty() || EVENT_PENDING.load(Ordering::Relaxed) == 0 {
+    if handles.is_empty() || !handles_may_match(handles) {
         return;
     }
-    let done: Vec<(usize, bool)> = {
+    let candidates: Vec<usize> = {
         let m = crate::sys::lock(&PENDING);
         m.iter()
             .filter(|(_, p)| p.event != 0 && handles.contains(&p.event))
-            .filter_map(|(ov, _)| {
-                crate::sys::read::readable(*ov, size_of::<usize>()).then(|| unsafe { std::ptr::read_volatile(*ov as *const usize) }).filter(|st| *st != STATUS_PENDING).map(|st| (*ov, st == 0))
-            })
+            .map(|(ov, _)| *ov)
             .collect()
     };
-    for (ov, ok) in done {
-        completed(ov, ok);
+    for ov in candidates {
+        if crate::sys::read::readable(ov, size_of::<usize>()) {
+            let st = unsafe { std::ptr::read_volatile(ov as *const usize) };
+            if st != STATUS_PENDING {
+                completed(ov, st == 0);
+            }
+        }
     }
 }
 
@@ -207,13 +210,25 @@ fn waits_matter() -> bool {
     EVENT_PENDING.load(Ordering::Relaxed) != 0
 }
 
+#[inline]
+fn event_bit(h: usize) -> u64 {
+    let x = (h as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    1u64 << (x >> 58)
+}
+
+#[inline]
+fn handles_may_match(handles: &[usize]) -> bool {
+    let mask = EVENT_MASK.load(Ordering::Acquire);
+    mask != 0 && handles.iter().any(|&h| h != 0 && (mask & event_bit(h)) != 0)
+}
+
 /// After a wait: fixes what finished, keeping the thread's last error.
 fn after_wait(handles: &[usize]) {
-    if handles.is_empty() || !waits_matter() {
+    if handles.is_empty() || !handles_may_match(handles) {
         return;
     }
     let err = unsafe { windows_sys::Win32::Foundation::GetLastError() };
-    completed_by_events(&handles);
+    completed_by_events(handles);
     unsafe { windows_sys::Win32::Foundation::SetLastError(err) };
 }
 
@@ -497,22 +512,22 @@ static PENDING: LazyLock<Mutex<HashMap<usize, Pending>>> = LazyLock::new(Mutex::
 static ANY_PENDING: AtomicBool = AtomicBool::new(false);
 /// How many of those name an event (`Pending::event`): only then can a wait finish one.
 static EVENT_PENDING: AtomicUsize = AtomicUsize::new(0);
+/// 64-bit bloom filter over active `Pending::event` handles so unrelated waits skip `PENDING`.
+static EVENT_MASK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// PENDING changed (`m` is it, locked): the counts the hooks read without the lock.
 fn counted(m: &HashMap<usize, Pending>) {
-    EVENT_PENDING.store(m.values().filter(|p| p.event != 0).count(), Ordering::Relaxed);
-    ANY_PENDING.store(!m.is_empty(), Ordering::Relaxed);
-}
-
-/// One entry in or out (`event`: its event), counted without a pass over the table.
-fn count_event(event: usize, added: bool) {
-    if event != 0 {
-        if added {
-            EVENT_PENDING.fetch_add(1, Ordering::Relaxed);
-        } else {
-            EVENT_PENDING.fetch_sub(1, Ordering::Relaxed);
+    let mut cnt = 0usize;
+    let mut mask = 0u64;
+    for p in m.values() {
+        if p.event != 0 {
+            cnt += 1;
+            mask |= event_bit(p.event);
         }
     }
+    EVENT_MASK.store(mask, Ordering::Release);
+    EVENT_PENDING.store(cnt, Ordering::Release);
+    ANY_PENDING.store(!m.is_empty(), Ordering::Relaxed);
 }
 /// More than this many in flight: the game collects them some way that isn't hooked,
 /// so the table is cleared rather than grown.
@@ -1458,11 +1473,19 @@ fn note_pending(ov: usize, p: Pending) {
         m.retain(|_, p| p.routine.is_some());
         counted(&m);
     }
-    if let Some(old) = m.insert(ov, p) {
-        count_event(old.event, false);
+    let new_event = p.event;
+    let old = m.insert(ov, p);
+    if old.is_some_and(|o| o.event != 0 && o.event != new_event) {
+        counted(&m);
+    } else {
+        if old.is_some_and(|o| o.event != 0) {
+            // Same event handle replaced: count and mask unchanged.
+        } else if new_event != 0 {
+            EVENT_MASK.fetch_or(event_bit(new_event), Ordering::Release);
+            EVENT_PENDING.fetch_add(1, Ordering::Release);
+        }
+        ANY_PENDING.store(true, Ordering::Relaxed);
     }
-    count_event(p.event, true);
-    ANY_PENDING.store(true, Ordering::Relaxed);
 }
 
 fn take_pending(ov: usize) -> Option<Pending> {
@@ -1471,10 +1494,9 @@ fn take_pending(ov: usize) -> Option<Pending> {
     }
     let mut m = crate::sys::lock(&PENDING);
     let p = m.remove(&ov);
-    if let Some(p) = &p {
-        count_event(p.event, false);
-    }
-    if m.is_empty() {
+    if p.as_ref().is_some_and(|p| p.event != 0) {
+        counted(&m);
+    } else if m.is_empty() {
         ANY_PENDING.store(false, Ordering::Relaxed);
     }
     p
@@ -1488,10 +1510,11 @@ fn overlapped_reused(ov: usize) {
         if m.get(&ov).is_some_and(|p| p.routine.is_none())
             && let Some(p) = m.remove(&ov)
         {
-            count_event(p.event, false);
-        }
-        if m.is_empty() {
-            ANY_PENDING.store(false, Ordering::Relaxed);
+            if p.event != 0 {
+                counted(&m);
+            } else if m.is_empty() {
+                ANY_PENDING.store(false, Ordering::Relaxed);
+            }
         }
     }
 }
