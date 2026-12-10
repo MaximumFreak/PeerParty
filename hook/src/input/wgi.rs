@@ -120,6 +120,8 @@ const IID_FLIGHT_STATICS: [u8; 16] = super::guid(0x5514924A, 0xFECC, 0x435E, [0x
 const IID_WHEEL_STATICS: [u8; 16] = super::guid(0x3AC12CD5, 0x581B, 0x4936, [0x9F, 0x94, 0x69, 0xF1, 0xE6, 0x51, 0x4C, 0x7D]);
 const IID_IRAW_GAME_CONTROLLER2: [u8; 16] = super::guid(0x43C0C035, 0xBB73, 0x4756, [0xA7, 0x87, 0x3E, 0xD6, 0xBE, 0xA6, 0x17, 0xBD]);
 const IID_IUNKNOWN: [u8; 16] = super::guid(0x00000000, 0x0000, 0x0000, [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46]);
+const IID_IINSPECTABLE: [u8; 16] = super::guid(0xAF86E2E0, 0xB12D, 0x4C6A, [0x9C, 0x5A, 0xD7, 0xAA, 0x65, 0x10, 0x1E, 0x90]);
+const IID_IWEAK_REFERENCE_SOURCE: [u8; 16] = super::guid(0x00000038, 0x0000, 0x0000, [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46]);
 const IID_IAGILEOBJECT: [u8; 16] = super::guid(0x94EA2B94, 0xE9CC, 0x49E0, [0xC0, 0xFF, 0xEE, 0x64, 0xCA, 0x8F, 0x5B, 0x90]);
 const IID_EVENT_HANDLER_GAMEPAD: [u8; 16] = super::guid(0x8A7639EE, 0x624A, 0x501A, [0xBB, 0x53, 0x56, 0x2D, 0x1E, 0xC1, 0x1B, 0x52]);
 const IID_EVENT_HANDLER_RAW: [u8; 16] = super::guid(0x00621C22, 0x42E8, 0x529F, [0x92, 0x70, 0x83, 0x6B, 0x32, 0x93, 0x1D, 0x72]);
@@ -255,7 +257,129 @@ struct RawMeta {
     hid_inst: u64,
 }
 
-static RAW_META: Mutex<Vec<(usize, Option<RawMeta>)>> = Mutex::new(Vec::new());
+struct RawMetaEntry {
+    raw: usize,
+    /// Owned `IWeakReference*` for `raw`: does not keep the controller alive, and
+    /// resolves to null once the original COM instance is destroyed so pointer reuse
+    /// (ABA) across disconnect/reconnect cannot return stale metadata.
+    weak_ref: usize,
+    meta: Option<RawMeta>,
+}
+
+struct RawMetaCache {
+    entries: Mutex<Vec<RawMetaEntry>>,
+}
+
+impl RawMetaCache {
+    const fn new() -> Self {
+        Self { entries: Mutex::new(Vec::new()) }
+    }
+
+    fn get_or_query(
+        &self,
+        raw: usize,
+        add_ref: impl Fn(usize),
+        is_alive: impl Fn(usize) -> bool,
+        release_weak: impl Fn(usize),
+        get_weak: impl Fn(usize) -> usize,
+        query: impl Fn(usize) -> Option<RawMeta>,
+    ) -> Option<RawMeta> {
+        if raw == 0 {
+            return None;
+        }
+        // Take a local strong ref to the cached `IWeakReference` under the lock, then
+        // run `Resolve`/`Release` outside the lock so no blocking or re-entrant COM call
+        // executes while holding `entries`.
+        let cached = {
+            let entries = self.entries.lock();
+            entries.iter().find(|e| e.raw == raw).map(|e| {
+                add_ref(e.weak_ref);
+                (e.weak_ref, e.meta)
+            })
+        };
+        if let Some((weak_ref, meta)) = cached {
+            if is_alive(weak_ref) {
+                release_weak(weak_ref);
+                return meta;
+            }
+            // Keep `weak_ref` alive across removal so its address cannot be reused by a
+            // concurrent insert before we match `e.weak_ref == weak_ref`.
+            let stale = {
+                let mut entries = self.entries.lock();
+                entries
+                    .iter()
+                    .position(|e| e.raw == raw && e.weak_ref == weak_ref)
+                    .map(|idx| entries.remove(idx).weak_ref)
+            };
+            release_weak(weak_ref);
+            if let Some(wr) = stale {
+                release_weak(wr);
+            }
+        }
+
+        let meta = query(raw);
+        let weak_ref = get_weak(raw);
+        if weak_ref != 0 {
+            let evicted = {
+                let mut entries = self.entries.lock();
+                let ev = if let Some(idx) = entries.iter().position(|e| e.raw == raw) {
+                    Some(entries.remove(idx).weak_ref)
+                } else if entries.len() >= 32 {
+                    Some(entries.remove(0).weak_ref)
+                } else {
+                    None
+                };
+                entries.push(RawMetaEntry { raw, weak_ref, meta });
+                ev
+            };
+            if let Some(wr) = evicted {
+                release_weak(wr);
+            }
+        }
+        meta
+    }
+
+    fn clear(&self, release_weak: impl Fn(usize)) {
+        let drained: Vec<usize> = {
+            let mut entries = self.entries.lock();
+            entries.drain(..).map(|e| e.weak_ref).collect()
+        };
+        for wr in drained {
+            release_weak(wr);
+        }
+    }
+}
+
+static RAW_META: RawMetaCache = RawMetaCache::new();
+
+/// Queries `IWeakReferenceSource::GetWeakReference` on a WinRT COM object (`0` if unsupported).
+unsafe fn get_weak_ref(obj: usize) -> usize {
+    let src = unsafe { query_interface_raw(obj, &IID_IWEAK_REFERENCE_SOURCE) };
+    if src == 0 {
+        return 0;
+    }
+    let get_weak: unsafe extern "system" fn(usize, *mut usize) -> i32 = unsafe { std::mem::transmute(slot(src, 3)) };
+    let mut weak = 0usize;
+    let ok = unsafe { get_weak(src, &mut weak) } >= 0;
+    unsafe { release(src) };
+    if ok { weak } else { 0 }
+}
+
+/// Returns `true` iff the WinRT object referenced by `IWeakReference` `weak` is still alive.
+unsafe fn weak_ref_alive(weak: usize) -> bool {
+    if weak == 0 {
+        return false;
+    }
+    let resolve: unsafe extern "system" fn(usize, *const [u8; 16], *mut usize) -> i32 = unsafe { std::mem::transmute(slot(weak, 3)) };
+    let mut resolved = 0usize;
+    let hr = unsafe { resolve(weak, &IID_IINSPECTABLE, &mut resolved) };
+    if hr >= 0 && resolved != 0 {
+        unsafe { release(resolved) };
+        true
+    } else {
+        false
+    }
+}
 
 /// Extracts a `hid_instance_key` from a WinRT `IRawGameController2::NonRoamableId` string
 /// (e.g. `HID\VID_045E&PID_028E&IG_00\7&1234&0&0000` or `\\?\HID#VID_...#...#{guid}`).
@@ -284,21 +408,17 @@ pub(super) fn hid_key_from_non_roamable(vid: u16, pid: u16, non_roamable: &str) 
     0
 }
 
-/// Reads and caches `(vid, pid, wgi_id, hid_inst)` for `IRawGameController` object `raw`.
+/// Reads and caches `(vid, pid, wgi_id, hid_inst)` for `IRawGameController` object `raw`,
+/// validating liveness via `IWeakReference` on cache hit to guard against COM pointer reuse.
 fn raw_meta_of(raw: usize) -> Option<RawMeta> {
-    if raw == 0 {
-        return None;
-    }
-    if let Some(&(_, m)) = RAW_META.lock().iter().find(|(p, _)| *p == raw) {
-        return m;
-    }
-    let meta = unsafe { query_raw_meta(raw) };
-    let mut cache = RAW_META.lock();
-    if cache.len() >= 32 {
-        cache.remove(0);
-    }
-    cache.push((raw, meta));
-    meta
+    RAW_META.get_or_query(
+        raw,
+        |wr| unsafe { add_ref_raw(wr) },
+        |wr| unsafe { weak_ref_alive(wr) },
+        |wr| unsafe { release(wr) },
+        |obj| unsafe { get_weak_ref(obj) },
+        |obj| unsafe { query_raw_meta(obj) },
+    )
 }
 
 unsafe fn query_raw_meta(raw: usize) -> Option<RawMeta> {
@@ -597,7 +717,7 @@ pub(super) fn devices_changed() {
     STAMPS.lock().clear();
     AXES.lock().clear();
     REST.lock().clear();
-    RAW_META.lock().clear();
+    RAW_META.clear(|wr| unsafe { release(wr) });
     TRIED.store(0, Ordering::Relaxed);
 }
 
@@ -1505,5 +1625,96 @@ mod tests {
         assert_eq!(hid_key_from_non_roamable(0x045e, 0x028e, path), want);
         assert_eq!(hid_key_from_non_roamable(0x045e, 0x028e, r"HID\VID_045E&PID_028E&IG_00\7&12345678&0&0000"), want);
         assert_eq!(hid_key_from_non_roamable(0x045e, 0x028e, r"USB\VID_045E&PID_028E\1234"), 0);
+    }
+
+    #[test]
+    fn raw_meta_cache_detects_pointer_reuse_via_weak_ref() {
+        use std::cell::RefCell;
+        use std::collections::HashMap;
+
+        struct MockWeak {
+            refs: usize,
+            alive: bool,
+        }
+
+        let weaks: RefCell<HashMap<usize, MockWeak>> = RefCell::new(HashMap::new());
+        let next_wr = RefCell::new(100usize);
+        let queries = RefCell::new(0usize);
+        let current_meta = RefCell::new(Some(RawMeta { vid: 0x045e, pid: 0x028e, wgi_id: 111, hid_inst: 1 }));
+        let cache = RawMetaCache::new();
+
+        let lookup = |raw: usize, give_weak: bool| {
+            cache.get_or_query(
+                raw,
+                |wr| weaks.borrow_mut().get_mut(&wr).unwrap().refs += 1,
+                |wr| weaks.borrow().get(&wr).is_some_and(|w| w.alive),
+                |wr| {
+                    let mut map = weaks.borrow_mut();
+                    let w = map.get_mut(&wr).unwrap();
+                    assert!(w.refs > 0, "double release of weak ref {wr}");
+                    w.refs -= 1;
+                },
+                |_| {
+                    if !give_weak {
+                        return 0;
+                    }
+                    let id = *next_wr.borrow();
+                    *next_wr.borrow_mut() += 1;
+                    weaks.borrow_mut().insert(id, MockWeak { refs: 1, alive: true });
+                    id
+                },
+                |_| {
+                    *queries.borrow_mut() += 1;
+                    *current_meta.borrow()
+                },
+            )
+        };
+
+        // 1. Initial lookup queries once and caches while alive.
+        assert_eq!(lookup(0x1000, true), Some(RawMeta { vid: 0x045e, pid: 0x028e, wgi_id: 111, hid_inst: 1 }));
+        assert_eq!(lookup(0x1000, true), Some(RawMeta { vid: 0x045e, pid: 0x028e, wgi_id: 111, hid_inst: 1 }));
+        assert_eq!(*queries.borrow(), 1);
+        assert_eq!(weaks.borrow()[&100].refs, 1);
+
+        // 2. Original COM object dies and a new controller (same VID/PID, different wgi_id)
+        //    is allocated at the exact same address 0x1000 (ABA reuse).
+        weaks.borrow_mut().get_mut(&100).unwrap().alive = false;
+        *current_meta.borrow_mut() = Some(RawMeta { vid: 0x045e, pid: 0x028e, wgi_id: 222, hid_inst: 2 });
+        assert_eq!(lookup(0x1000, true), Some(RawMeta { vid: 0x045e, pid: 0x028e, wgi_id: 222, hid_inst: 2 }));
+        assert_eq!(*queries.borrow(), 2);
+        assert_eq!(weaks.borrow()[&100].refs, 0, "stale weak ref must be released");
+        assert_eq!(weaks.borrow()[&101].refs, 1);
+
+        // 3. Object without IWeakReferenceSource returns metadata without poisoning the cache.
+        assert_eq!(lookup(0x2000, false), Some(RawMeta { vid: 0x045e, pid: 0x028e, wgi_id: 222, hid_inst: 2 }));
+        assert_eq!(lookup(0x2000, false), Some(RawMeta { vid: 0x045e, pid: 0x028e, wgi_id: 222, hid_inst: 2 }));
+        assert_eq!(*queries.borrow(), 4);
+
+        // 4. Failed query (None) is cached while alive (avoiding repeated 1000Hz COM queries)
+        //    and re-queried once the original object dies.
+        *current_meta.borrow_mut() = None;
+        assert_eq!(lookup(0x3000, true), None);
+        assert_eq!(lookup(0x3000, true), None);
+        assert_eq!(*queries.borrow(), 5);
+        weaks.borrow_mut().get_mut(&102).unwrap().alive = false;
+        *current_meta.borrow_mut() = Some(RawMeta { vid: 0x054c, pid: 0x0ce6, wgi_id: 333, hid_inst: 3 });
+        assert_eq!(lookup(0x3000, true), Some(RawMeta { vid: 0x054c, pid: 0x0ce6, wgi_id: 333, hid_inst: 3 }));
+        assert_eq!(*queries.borrow(), 6);
+        assert_eq!(weaks.borrow()[&102].refs, 0, "stale negative-cache weak ref released");
+
+        // 5. Capacity eviction at 32 entries releases the oldest weak ref cleanly.
+        for i in 0..34usize {
+            assert!(lookup(0x4000 + i * 8, true).is_some());
+        }
+        assert_eq!(weaks.borrow()[&101].refs, 0, "oldest entry evicted and weak ref released");
+
+        // 6. Clearing releases all remaining held weak refs.
+        cache.clear(|wr| {
+            let mut map = weaks.borrow_mut();
+            let w = map.get_mut(&wr).unwrap();
+            assert!(w.refs > 0);
+            w.refs -= 1;
+        });
+        assert!(weaks.borrow().values().all(|w| w.refs == 0), "all weak refs released on clear");
     }
 }
