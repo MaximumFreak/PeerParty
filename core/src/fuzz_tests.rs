@@ -94,6 +94,7 @@ fn sample_msgs() -> Vec<Msg> {
         Msg::Proof { sig: [4; 64] },
         Msg::Search { search: 9, query },
         Msg::SearchReply { search: 9, lobbies: vec![lobby.clone(), lobby.clone()] },
+        Msg::Join { lobby: "abc".into(), secret: "letmein".into() },
         Msg::JoinReply { lobby: "x".into(), result: JoinResult::Full, claim: crate::lobby::Claim::make(&[6; 32], "x", PeerId([1; 16]), 1) },
         Msg::State { lobby: lobby.clone(), secret: [6; 32] },
         Msg::ChanData { socket: "s".into(), channel: 3, reliable: true, data: vec![1, 2, 3, 4, 5] },

@@ -214,6 +214,8 @@ struct Peer {
     joined: Instant,
     /// The invites a public player may still send us (see PUBLIC_INVITE_BURST).
     invites: Ration,
+    /// The join requests a public player may still send us (see PUBLIC_JOIN_BURST).
+    joins: Ration,
     /// The presence changes a public player may still send us (PUBLIC_PRESENCE_BURST),
     /// and its newest one held back meanwhile (applied once the ration allows: the last
     /// word is never lost, only the ones in between).
@@ -285,6 +287,7 @@ impl Peer {
             moved_off: None,
             joined: now,
             invites: Ration::new(PUBLIC_INVITE_BURST, now),
+            joins: Ration::new(PUBLIC_JOIN_BURST, now),
             presences: Ration::new(PUBLIC_PRESENCE_BURST, now),
             presence_late: None,
             stranger: trust == Trust::Public,
@@ -1969,6 +1972,14 @@ impl Inner {
             {
                 drop(s);
                 self.note_drop(conn.peer, "invites", "ignored: this public player sends more than a player would");
+                return;
+            }
+            if let Msg::Join { .. } = &msg
+                && let Some(p) = s.peers.get_mut(&conn.peer)
+                && !p.joins.take(Instant::now(), PUBLIC_JOIN_BURST, PUBLIC_JOIN_EVERY)
+            {
+                drop(s);
+                self.note_drop(conn.peer, "joins", "ignored: this public player sends more than a player would");
                 return;
             }
             if let Msg::Presence { kv } = &msg

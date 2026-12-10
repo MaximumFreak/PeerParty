@@ -161,6 +161,7 @@ pub(super) fn member_value_limit(namespace: Option<&str>) -> usize {
 }
 pub(super) const PUBLIC_MEMBERS: usize = 64;
 pub(super) const PUBLIC_ID_BYTES: usize = 256;
+pub(super) const PUBLIC_JOIN_SECRET_BYTES: usize = 256;
 pub(super) const PUBLIC_CONNECT_BYTES: usize = 1024;
 /// Channels a public player may have with us at once (each stays until it's closed or
 /// the player leaves, and each new one is an event for the game), and how long a
@@ -184,6 +185,10 @@ pub(super) const JOINS_WAITING: usize = 64;
 pub(super) const INVITE_STANDS: Duration = Duration::from_secs(15 * 60);
 pub(super) const PUBLIC_INVITE_BURST: f32 = 5.0;
 pub(super) const PUBLIC_INVITE_EVERY: Duration = Duration::from_secs(4);
+/// Join requests a public player may send: this many at once, then one every
+/// `PUBLIC_JOIN_EVERY`.
+pub(super) const PUBLIC_JOIN_BURST: f32 = 16.0;
+pub(super) const PUBLIC_JOIN_EVERY: Duration = Duration::from_secs(1);
 /// A public player's presence changes: a few at once, then one every this long. Each
 /// one is an event every front end handles (Steam's persona callbacks and the like).
 pub(super) const PUBLIC_PRESENCE_BURST: f32 = 8.0;
@@ -325,6 +330,11 @@ fn cap_scoped(msg: &mut Msg, member_limit: impl Fn(&str) -> usize) -> bool {
         }
         Msg::State { lobby, .. } => return cap_lobby(lobby),
         Msg::MemberAttrs { lobby, attrs } => cap_attrs_to(attrs, member_limit(lobby)),
+        Msg::Join { lobby, secret } => {
+            if lobby.len() > PUBLIC_ID_BYTES || secret.len() > PUBLIC_JOIN_SECRET_BYTES {
+                return false;
+            }
+        }
         Msg::Invite { connect, lobby } => {
             if connect.len() > PUBLIC_CONNECT_BYTES || !plain_connect(connect) {
                 return false;

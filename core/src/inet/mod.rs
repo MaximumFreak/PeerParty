@@ -1217,6 +1217,7 @@ pub mod testing {
             Msg::Search { search: 1, query: Query::new("eos.lobby") },
             Msg::SearchReply { search: 1, lobbies: vec![lobby.clone(); 100] },
             Msg::Join { lobby: victim.into(), secret: String::new() },
+            Msg::Join { lobby: victim.into(), secret: big.clone() },
             Msg::OwnerCheck { lobby: victim.into(), owner: me },
             Msg::OwnerHere { lobby: victim.into() },
             Msg::JoinReply { lobby: victim.into(), result: JoinResult::Ok, claim: Default::default() },
