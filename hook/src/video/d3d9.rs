@@ -18,6 +18,7 @@
 //! Slots are from d3d9.h, IDirect3DDevice9 in declaration order.
 
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use peerparty_core::sync::Mutex;
 
 #[path = "d3d9capture.rs"]
@@ -68,6 +69,26 @@ struct Tex {
 unsafe impl Send for Tex {}
 
 static TEX: Mutex<Option<Tex>> = Mutex::new(None);
+/// Lock-free mirror of `TEX.is_some()` so steady-state frames when no overlay/toast is
+/// showing don't take `TEX`'s mutex.
+static HAS_TEX: AtomicBool = AtomicBool::new(false);
+/// True after `Present` returns `D3DERR_DEVICELOST` / `D3DERR_DEVICENOTRESET` until a
+/// `Reset` or `Present` succeeds again.
+static DEVICE_LOST: AtomicBool = AtomicBool::new(false);
+/// True once the split-screen-only `IDirect3D9` hooks (`CreateDevice*` and `d3d9modes`)
+/// have been installed.
+static SPLIT_HOOKED: AtomicBool = AtomicBool::new(false);
+
+const D3DERR_DEVICELOST: i32 = 0x8876_0868_u32 as i32;
+const D3DERR_DEVICENOTRESET: i32 = 0x8876_0869_u32 as i32;
+
+fn is_device_lost(hr: i32) -> bool {
+    matches!(hr, D3DERR_DEVICELOST | D3DERR_DEVICENOTRESET)
+}
+
+fn wants_split_hooks() -> bool {
+    crate::window::wants_hooks() || super::capture::wanted()
+}
 
 #[repr(C)]
 struct PresentParameters {
@@ -93,10 +114,12 @@ struct LockedRect {
     bits: *mut u8,
 }
 
-/// D3DCREATE_FPU_PRESERVE | D3DCREATE_SOFTWARE_VERTEXPROCESSING: the throwaway device
-/// runs on the game's thread (before its first Direct3DCreate9 in split screen), so it
-/// must never switch the calling thread's x87 FPU to 24-bit single precision.
-const THROWAWAY_BEHAVIOR: u32 = 0x02 | 0x20;
+/// D3DCREATE_FPU_PRESERVE | D3DCREATE_SOFTWARE_VERTEXPROCESSING | D3DCREATE_NOWINDOWCHANGES:
+/// the throwaway device may run on the game's thread (before its first Direct3DCreate9 in
+/// split screen) or mid-session behind an active exclusive-fullscreen D3D9 device, so it
+/// must never switch the calling thread's x87 FPU to 24-bit single precision or let
+/// Direct3D 9 touch window/focus state.
+const THROWAWAY_BEHAVIOR: u32 = 0x02 | 0x20 | 0x0800;
 
 /// Saves and restores the calling thread's x87 FPU control word around throwaway D3D9
 /// device creation on x86, in case a driver or wrapper alters FPU precision despite
@@ -145,6 +168,7 @@ pub fn install() -> bool {
         refresh: 0,
         interval: 0x8000_0000, // IMMEDIATE
     };
+    let want_split = wants_split_hooks();
     let mut addrs: Vec<(usize, &str)> = Vec::new();
     let mut modes = 0;
     if let Some(f) = com::proc(m, c"Direct3DCreate9") {
@@ -169,8 +193,10 @@ pub fn install() -> bool {
                 }
                 release(dev);
             }
-            addrs.push((com::slot(d3d, 16), "CreateDevice"));
-            modes += d3d9modes::install(d3d, false);
+            if want_split {
+                addrs.push((com::slot(d3d, 16), "CreateDevice"));
+                modes += d3d9modes::install(d3d, false);
+            }
             release(d3d);
         }
     }
@@ -180,7 +206,13 @@ pub fn install() -> bool {
         if unsafe { create(32, &mut d3d) } >= 0 && d3d != 0 {
             let mut dev = 0usize;
             // IDirect3D9Ex::CreateDeviceEx is slot 20.
-            if vcall!(d3d, 20, fn(u32, u32, usize, u32, *const PresentParameters, usize, *mut usize) -> i32, 0, 1, win.0 as usize, THROWAWAY_BEHAVIOR, &pp, 0, &mut dev) >= 0 && dev != 0 {
+            for kind in [1u32, 4] {
+                // HAL, else NULLREF.
+                if vcall!(d3d, 20, fn(u32, u32, usize, u32, *const PresentParameters, usize, *mut usize) -> i32, 0, kind, win.0 as usize, THROWAWAY_BEHAVIOR, &pp, 0, &mut dev) >= 0 {
+                    break;
+                }
+            }
+            if dev != 0 {
                 // Usually the plain device's functions; when not, hooked as their own.
                 for (slot, plain, own) in [(17, "Present", "Present (9Ex)"), (16, "Reset", "Reset (9Ex)")] {
                     let a = com::slot(dev, slot);
@@ -191,12 +223,14 @@ pub fn install() -> bool {
                 addrs.push((com::slot(dev, 132), "ResetEx"));
                 release(dev);
             }
-            let create = com::slot(d3d, 16);
-            if !addrs.iter().any(|(a, l)| *a == create && *l == "CreateDevice") {
-                addrs.push((create, "CreateDevice (9Ex)"));
+            if want_split {
+                let create = com::slot(d3d, 16);
+                if !addrs.iter().any(|(a, l)| *a == create && *l == "CreateDevice") {
+                    addrs.push((create, "CreateDevice (9Ex)"));
+                }
+                addrs.push((com::slot(d3d, 20), "CreateDeviceEx"));
+                modes += d3d9modes::install(d3d, true);
             }
-            addrs.push((com::slot(d3d, 20), "CreateDeviceEx"));
-            modes += d3d9modes::install(d3d, true);
             release(d3d);
         }
     }
@@ -216,11 +250,62 @@ pub fn install() -> bool {
             _ => arm(&CREATE_EX, addr, create_ex_hook as CreateDeviceEx, label),
         };
     }
+    if want_split {
+        SPLIT_HOOKED.store(true, Ordering::Release);
+    }
     if modes > 0 {
         log!("video: Direct3D 9's display-mode and adapter calls hooked ({modes}): in a split-screen pane they answer the pane's size and single monitor");
     }
     d3d9capture::mark_early_done();
     n > 0
+}
+
+/// Installs the split-screen-only `IDirect3D9` hooks (`CreateDevice*` and display-mode
+/// spoofing) if `install()` originally ran in single-instance mode and split screen
+/// began later (`window::attach_late`). Needs no throwaway device or window.
+pub(super) fn install_split_hooks() {
+    if SPLIT_HOOKED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let m = com::module("d3d9.dll");
+    if m.is_null() {
+        return;
+    }
+    let _early = d3d9capture::EarlyGuard::enter();
+    let mut addrs: Vec<(usize, &str)> = Vec::new();
+    let mut modes = 0;
+    if let Some(f) = com::proc(m, c"Direct3DCreate9") {
+        let create: unsafe extern "system" fn(u32) -> usize = unsafe { std::mem::transmute(f) };
+        let d3d = unsafe { create(32) };
+        if d3d != 0 {
+            addrs.push((com::slot(d3d, 16), "CreateDevice"));
+            modes += d3d9modes::install(d3d, false);
+            release(d3d);
+        }
+    }
+    if let Some(f) = com::proc(m, c"Direct3DCreate9Ex") {
+        let create: unsafe extern "system" fn(u32, *mut usize) -> i32 = unsafe { std::mem::transmute(f) };
+        let mut d3d = 0usize;
+        if unsafe { create(32, &mut d3d) } >= 0 && d3d != 0 {
+            let create = com::slot(d3d, 16);
+            if !addrs.iter().any(|(a, l)| *a == create && *l == "CreateDevice") {
+                addrs.push((create, "CreateDevice (9Ex)"));
+            }
+            addrs.push((com::slot(d3d, 20), "CreateDeviceEx"));
+            modes += d3d9modes::install(d3d, true);
+            release(d3d);
+        }
+    }
+    for (addr, label) in addrs {
+        match label {
+            "CreateDevice" => { arm(&CREATE, addr, create_hook as CreateDevice, label); }
+            "CreateDevice (9Ex)" => { arm(&CREATE_9EX, addr, create_9ex_hook as CreateDevice, label); }
+            _ => { arm(&CREATE_EX, addr, create_ex_hook as CreateDeviceEx, label); }
+        }
+    }
+    if modes > 0 {
+        log!("video: Direct3D 9's display-mode and adapter calls hooked ({modes}): in a split-screen pane they answer the pane's size and single monitor");
+    }
 }
 
 fn arm<T>(slot: &OnceLock<GenericDetour<T>>, addr: usize, detour: T, label: &str) -> usize
@@ -246,6 +331,7 @@ where
 }
 
 fn drop_texture() {
+    HAS_TEX.store(false, Ordering::Release);
     let tex = crate::sys::lock(&TEX).take();
     if let Some(t) = tex {
         release(t.sb);
@@ -293,6 +379,7 @@ fn texture(device: usize, w: u32, h: u32) -> Option<(HeldCom, HeldCom)> {
         }
         vcall!(device, 1, fn() -> u32);
         *g = Some(Tex { device, tex, sb, size: (w, h), seq: None });
+        HAS_TEX.store(true, Ordering::Release);
     }
     let t = g.as_mut()?;
     let f = frame()?;
@@ -363,7 +450,15 @@ fn report_size(device: usize, wnd: usize) {
 }
 
 fn draw(device: usize, wnd: usize) {
-    let Some(f) = frame() else { return };
+    let Some(f) = frame() else {
+        // Don't keep a D3DPOOL_DEFAULT texture + state block + device ref alive when
+        // no overlay/toast is showing: exclusive-fullscreen D3D9 devices lose their
+        // device on Alt+Tab, and holding default-pool resources across Reset fails it.
+        if HAS_TEX.load(Ordering::Acquire) {
+            drop_texture();
+        }
+        return;
+    };
     let Some((tex, sb)) = texture(device, f.w, f.h) else { return };
     // IDirect3DStateBlock9::Capture is slot 4 (reuses cached state block without allocating).
     if vcall!(sb.0, 4, fn() -> i32) < 0 {
@@ -451,17 +546,18 @@ impl Drop for PresentGuard {
 
 fn presenting(dev: usize, wnd: usize, real: impl FnOnce() -> i32) -> i32 {
     let (_guard, outer) = PresentGuard::enter();
-    if outer {
+    let lost = DEVICE_LOST.load(Ordering::Acquire);
+    if outer && !lost {
         // The size it presents at, to the session (only sent when it changes), as the
         // other APIs do: the pane is fitted to it.
         let _ = std::panic::catch_unwind(|| report_size(dev, wnd));
     }
     // Drawn with Vulkan underneath (DXVK): drawn into and copied there.
-    let lower = outer && super::lower_layer_presents(|| device_hwnd(dev, wnd));
+    let lower = outer && !lost && super::lower_layer_presents(|| device_hwnd(dev, wnd));
     if lower {
         d3d9capture::lower_layer_took_over();
     }
-    if outer && !lower {
+    if outer && !lost && !lower {
         super::presented();
         let _ = std::panic::catch_unwind(|| draw(dev, wnd));
         // After the overlay: the session shows the frame as the window would.
@@ -472,7 +568,16 @@ fn presenting(dev: usize, wnd: usize, real: impl FnOnce() -> i32) -> i32 {
     let hr = real();
     drop(_guard);
     if outer {
-        if !lower {
+        if is_device_lost(hr) {
+            DEVICE_LOST.store(true, Ordering::Release);
+            if HAS_TEX.load(Ordering::Acquire) {
+                drop_texture();
+            }
+            d3d9capture::release_all();
+        } else if hr >= 0 && lost {
+            DEVICE_LOST.store(false, Ordering::Release);
+        }
+        if !lower && !lost {
             super::capture::pace();
         }
         let _ = std::panic::catch_unwind(super::source::tick_present);
@@ -513,6 +618,7 @@ unsafe extern "system" fn swap_present_hook(sc: usize, src: usize, dst: usize, w
 
 fn finish_d3d9_reset(dev: usize, want_fs: bool, hr: i32) -> i32 {
     if hr >= 0 {
+        DEVICE_LOST.store(false, Ordering::Release);
         super::fullscreen::note_d3d9_fullscreen(dev, want_fs);
         if crate::window::in_pane() {
             crate::window::sync_window_size();
@@ -704,6 +810,15 @@ mod tests {
     fn throwaway_behavior_sets_fpu_preserve() {
         assert_ne!(THROWAWAY_BEHAVIOR & 0x02, 0, "D3DCREATE_FPU_PRESERVE must be set");
         assert_ne!(THROWAWAY_BEHAVIOR & 0x20, 0, "D3DCREATE_SOFTWARE_VERTEXPROCESSING must be set");
+        assert_ne!(THROWAWAY_BEHAVIOR & 0x0800, 0, "D3DCREATE_NOWINDOWCHANGES must be set");
+    }
+
+    #[test]
+    fn device_lost_hresults_are_detected() {
+        assert!(is_device_lost(D3DERR_DEVICELOST));
+        assert!(is_device_lost(D3DERR_DEVICENOTRESET));
+        assert!(!is_device_lost(0));
+        assert!(!is_device_lost(0x0876_0868)); // S_PRESENT_OCCLUDED
     }
 
     #[cfg(target_arch = "x86")]

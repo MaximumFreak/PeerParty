@@ -419,6 +419,7 @@ pub fn set_capture(enabled: bool, ring: Option<&str>, event: Option<&str>, pace:
 
     if enabled {
         ensure_hooks();
+        attach_split_screen();
     }
 }
 
@@ -435,6 +436,19 @@ pub(crate) fn window_destroyed(hwnd: usize) {
 pub fn ensure_viewport_hooks() {
     if !skipped() {
         ensure_hooks();
+    }
+}
+
+/// Installs split-screen-only Direct3D 9 hooks (`CreateDevice*` and `d3d9modes`) when
+/// split screen activates after Direct3D 9 was already hooked for single-instance play.
+pub(crate) fn attach_split_screen() {
+    if skipped() {
+        return;
+    }
+    let Some(_reentry) = TryInstallGuard::enter(Api::D3d9) else { return };
+    let _guard = crate::sys::lock(&INSTALL_LOCKS[Api::D3d9 as usize]);
+    if Api::D3d9.state().load(Ordering::Acquire) == HOOKED {
+        d3d9::install_split_hooks();
     }
 }
 

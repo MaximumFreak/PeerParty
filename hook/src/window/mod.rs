@@ -434,6 +434,7 @@ fn attach_late(slot: u32) {
     if module("mmdevapi.dll").is_some() {
         crate::input::audio_loaded();
     }
+    crate::video::attach_split_screen();
     log!("window: split screen began while the game ran: its window, raw input, saved screen size and audio were taken up now");
 }
 
