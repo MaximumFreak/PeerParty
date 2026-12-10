@@ -1,0 +1,42 @@
+name: Setup Rust (Linux)
+description: Optionally installs Linux GUI build dependencies and installs the pinned Rust toolchain.
+
+inputs:
+  install-gui-deps:
+    description: Install GTK/X11/Wayland/GL development packages
+    required: false
+    default: "false"
+  component:
+    description: Optional rustup component to install (e.g. clippy)
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Install Linux GUI build dependencies
+      if: inputs.install-gui-deps == 'true'
+      shell: bash
+      run: |
+        sudo apt-get update -qq -o Acquire::Retries=3
+        sudo apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 \
+          pkg-config libgtk-3-dev libx11-dev libxrandr-dev libxi-dev \
+          libxcursor-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+
+    - name: Install pinned Rust toolchain
+      shell: bash
+      env:
+        EXTRA_COMPONENT: ${{ inputs.component }}
+      run: |
+        set -euo pipefail
+        CHANNEL=$(sed -n 's/^channel *= *"\([^"]*\)"/\1/p' rust-toolchain.toml)
+        EXTRA=()
+        if [ -n "$EXTRA_COMPONENT" ]; then
+          EXTRA+=(--component "$EXTRA_COMPONENT")
+        fi
+        for i in 1 2 3; do
+          rustup toolchain install "$CHANNEL" --profile minimal "${EXTRA[@]}" --no-self-update && break
+          [ "$i" -eq 3 ] && exit 1
+          sleep $((i * 5))
+        done
+        echo "RUSTUP_TOOLCHAIN=$CHANNEL" >> "$GITHUB_ENV"

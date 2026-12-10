@@ -1,0 +1,41 @@
+name: Setup Rust (Windows)
+description: Excludes Cargo/workspace from Windows Defender and installs the pinned Rust toolchain.
+
+inputs:
+  target:
+    description: Optional rustup target triple to install (e.g. i686-pc-windows-msvc)
+    required: false
+    default: ""
+  component:
+    description: Optional rustup component to install (e.g. clippy)
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Exclude workspace and Cargo from Windows Defender
+      shell: pwsh
+      run: |
+        $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+        $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+        Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $cargoHome, $rustupHome, $env:RUNNER_TEMP -ErrorAction SilentlyContinue
+
+    - name: Install pinned Rust toolchain
+      shell: pwsh
+      env:
+        EXTRA_TARGET: ${{ inputs.target }}
+        EXTRA_COMPONENT: ${{ inputs.component }}
+      run: |
+        $ErrorActionPreference = "Stop"
+        $channel = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+        $extra = @()
+        if ($env:EXTRA_TARGET) { $extra += @("--target", $env:EXTRA_TARGET) }
+        if ($env:EXTRA_COMPONENT) { $extra += @("--component", $env:EXTRA_COMPONENT) }
+        for ($i = 1; $i -le 3; $i++) {
+          rustup toolchain install $channel --profile minimal @extra --no-self-update
+          if ($LASTEXITCODE -eq 0) { break }
+          if ($i -eq 3) { throw "rustup toolchain install failed" }
+          Start-Sleep -Seconds ($i * 5)
+        }
+        "RUSTUP_TOOLCHAIN=$channel" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
